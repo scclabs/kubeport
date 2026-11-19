@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -105,15 +106,44 @@ func Run(opts *Options, installers []Installer, schemeAddons ...func(*runtime.Sc
 		return err
 	}
 
+	enabled := enabledModules()
 	for _, in := range installers {
 		if in.Install == nil {
 			continue
+		}
+		// A module the chart disabled is not installed at all, rather than
+		// installed and paused: the point of `modules.train: false` is to not
+		// run the code, and a paused reconciler still costs a cache.
+		if enabled != nil {
+			if _, ok := enabled[in.Module]; !ok {
+				continue
+			}
 		}
 		if err := in.Install(mgr); err != nil {
 			return fmt.Errorf("operators: install module %s: %w", in.Module, err)
 		}
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+// enabledModules reads KP_MODULES, the comma-separated list the Helm chart
+// writes from `modules: {name: true}`.
+//
+// An unset or empty variable means "all modules", which is what a binary run
+// by hand should do; the chart always sets it, so a deployed cluster is
+// always explicit.
+func enabledModules() map[string]struct{} {
+	raw := strings.TrimSpace(os.Getenv("KP_MODULES"))
+	if raw == "" {
+		return nil
+	}
+	out := map[string]struct{}{}
+	for _, name := range strings.Split(raw, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			out[name] = struct{}{}
+		}
+	}
+	return out
 }
 
 // Client returns a client from the manager, or fails loudly.

@@ -221,6 +221,15 @@ func MCPTools() []Tool {
 			},
 		},
 		{
+			Name:        "kp_rl_submit",
+			Description: "Submit a reinforcement-learning job (rollout + trainer + environment roles). Pass the RLJob spec fields directly. The environment role comes from a warm sandbox claim, so this needs a sandbox pool with spare capacity.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"spec": map[string]any{"type": "object"}},
+				"required":   []string{"spec"},
+			},
+		},
+		{
 			Name:        "kp_sandbox_claim",
 			Description: "Claim a warm isolated sandbox and return its exec endpoint. Prefer this over creating pods when an agent needs to run untrusted code.",
 			InputSchema: map[string]any{
@@ -315,6 +324,8 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		err = client.Post(ctx, "/api/v1/devboxes", obj(""), &out)
 	case "kp_train_submit":
 		err = client.Post(ctx, "/api/v1/trainjobs", obj("spec"), &out)
+	case "kp_rl_submit":
+		err = client.Post(ctx, "/api/v1/rljobs", obj("spec"), &out)
 	case "kp_sandbox_claim":
 		err = client.Post(ctx, "/api/v1/sandboxclaims", obj(""), &out)
 	case "kp_sandbox_exec":

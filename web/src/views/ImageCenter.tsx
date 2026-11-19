@@ -1,0 +1,417 @@
+/**
+ * Image center writes: submit a build, and mirror a result to another registry.
+ *
+ * There is one write primitive here — create an ImageBuild — because that is
+ * how the image module models every image-producing operation. The mode is
+ * what differs: `BuildKit` builds from a context, `Commit` snapshots a devbox,
+ * `Import` mirrors an external reference, `Snapshot` exports a system disk.
+ *
+ * Cross-cluster sync is `spec.replicateTo`: the build pushes to its target
+ * registry, then mirrors the result to the named peer registries after it
+ * succeeds. Sync is therefore a second ImageBuild in `Import` mode pointed at a
+ * peer, not a separate endpoint — the hub has no image-specific route, and
+ * inventing a console-only one would be a second contract the CLI does not
+ * share.
+ *
+ * Names are generated here rather than server-side: the kind API requires a
+ * name on create and the image controller does not generate one, so a person
+ * is not asked to invent a Kubernetes name for "build this image".
+ */
+
+import { useState } from "react";
+import { createKind, type ListResponse, type ProjectedObject } from "../api";
+import { errorLine, useMutation } from "../useMutation";
+import { Notice, Pill } from "../ui";
+
+const MODES = ["BuildKit", "Commit", "Import", "Snapshot"] as const;
+type Mode = (typeof MODES)[number];
+
+/** Peer registries a build can mirror to, read from the ImageRegistry list. */
+export interface RegistryPeer {
+  /** Docker reference prefix, e.g. `harbor-shanghai.example.com`. */
+  target: string;
+  /** The name shown in the picker. */
+  label: string;
+}
+
+/** peerReplicas is the shape ImageRegistry.spec.replicas has on the wire. */
+interface RegistryReplica {
+  name?: string;
+  host?: string;
+}
+
+/**
+ * peersOf walks the ImageRegistry objects on the cluster and returns every peer
+ * the federation knows about, so the sync picker offers what the platform
+ * actually configured instead of asking for a free-text cluster name.
+ *
+ * It reads the full objects, not the list projection: `replicas` lives in the
+ * spec, and the list view drops spec.
+ */
+export function peersOf(registries: Array<Record<string, unknown>> | undefined): RegistryPeer[] {
+  if (!registries) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const peers: RegistryPeer[] = [];
+  for (const item of registries) {
+    const spec = item.spec as { replicas?: RegistryReplica[] } | undefined;
+    for (const peer of spec?.replicas ?? []) {
+      const host = (peer.host ?? "").trim();
+      if (!host || seen.has(host)) {
+        continue;
+      }
+      seen.add(host);
+      peers.push({ target: host, label: peer.name ? `${peer.name} · ${host}` : host });
+    }
+  }
+  return peers;
+}
+
+/** buildName derives a DNS-1123 name from a target reference plus a stamp. */
+function buildName(targetImage: string): string {
+  const base = targetImage
+    .replace(/^[^/]*\//, "") // drop the registry host
+    .replace(/[^a-z0-9-]+/gi, "-")
+    .replace(/^-+|-+$/g, "")
+    .toLowerCase()
+    .slice(0, 40);
+  const stamp = Date.now().toString(36);
+  return `${base || "image"}-${stamp}`;
+}
+
+/** Docker references: an optional host, then a path and an optional tag. */
+function validImage(value: string): boolean {
+  return /^[a-zA-Z0-9]([a-zA-Z0-9._\/:-]*[a-zA-Z0-9])?$/.test(value) && !value.endsWith("/");
+}
+
+/** Builds is the submit form above the image-builds table. */
+export function Builds({
+  cluster,
+  workspace,
+  registries,
+  list,
+  onChanged,
+}: {
+  cluster: string;
+  workspace: string;
+  /** Full ImageRegistry objects, for the mirror-to picker. */
+  registries: Array<Record<string, unknown>> | undefined;
+  list: ListResponse<ProjectedObject> | undefined;
+  onChanged: () => void;
+}) {
+  const [mode, setMode] = useState<Mode>("BuildKit");
+  const [target, setTarget] = useState("");
+  const [contextURL, setContextURL] = useState("");
+  const [dockerfile, setDockerfile] = useState("Dockerfile");
+  const [base, setBase] = useState("");
+  const [sourceRef, setSourceRef] = useState("");
+  const [platform, setPlatform] = useState("");
+  const [replicate, setReplicate] = useState<string[]>([]);
+  const [formError, setFormError] = useState("");
+
+  const peers = peersOf(registries);
+
+  const create = useMutation(
+    (body: Record<string, unknown>) => createKind(cluster, "imagebuilds", body, workspace),
+    () => {
+      onChanged();
+    },
+  );
+
+  const submit = () => {
+    if (!workspace) {
+      setFormError("select a workspace in the top bar: image builds run inside the tenant's build namespace");
+      return;
+    }
+    if (!target.trim() || !validImage(target.trim())) {
+      setFormError("target image must be a registry reference, e.g. harbor.example.com/acme/train:v3");
+      return;
+    }
+    if (mode === "BuildKit" && !contextURL.trim()) {
+      setFormError("a BuildKit build needs a context: the git URL of the source tree");
+      return;
+    }
+    if ((mode === "Commit" || mode === "Snapshot") && !sourceRef.trim()) {
+      setFormError(`a ${mode} build needs the devbox it snapshots`);
+      return;
+    }
+    if (mode === "Import" && !base.trim()) {
+      setFormError("an import needs the external image to mirror");
+      return;
+    }
+    setFormError("");
+    const spec: Record<string, unknown> = {
+      workspace,
+      mode,
+      targetImage: target.trim(),
+    };
+    if (base.trim()) {
+      spec.baseImage = base.trim();
+    }
+    if (mode === "BuildKit") {
+      spec.buildContext = {
+        type: "Git",
+        gitURL: contextURL.trim(),
+        dockerfile: dockerfile.trim() || "Dockerfile",
+      };
+    }
+    if (sourceRef.trim()) {
+      spec.sourceRef = sourceRef.trim();
+    }
+    if (platform.trim()) {
+      spec.platform = platform.trim();
+    }
+    if (replicate.length > 0) {
+      spec.replicateTo = replicate;
+    }
+    create.run(`submitted ${mode} build for ${target.trim()}`, {
+      name: buildName(target.trim()),
+      spec,
+    });
+  };
+
+  const busy = create.pending;
+
+  return (
+    <div className="card">
+      <div className="spread" style={{ marginBottom: 10 }}>
+        <div className="eyebrow">submit an image build</div>
+        <div className="tabs" role="tablist" aria-label="Build mode">
+          {MODES.map((m) => (
+            <button key={m} role="tab" aria-selected={m === mode} disabled={busy} onClick={() => setMode(m)}>
+              {m}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="form-grid">
+        <div className="field">
+          <label htmlFor="ib-target">Target image</label>
+          <input
+            id="ib-target"
+            type="text"
+            value={target}
+            disabled={busy}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="harbor.example.com/acme/train:v3"
+            onChange={(ev) => setTarget(ev.target.value)}
+          />
+        </div>
+        {mode === "BuildKit" ? (
+          <>
+            <div className="field">
+              <label htmlFor="ib-context">Context (git URL)</label>
+              <input
+                id="ib-context"
+                type="text"
+                value={contextURL}
+                disabled={busy}
+                spellCheck={false}
+                placeholder="https://github.com/acme/train.git#main"
+                onChange={(ev) => setContextURL(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ib-dockerfile">Dockerfile</label>
+              <input
+                id="ib-dockerfile"
+                type="text"
+                value={dockerfile}
+                disabled={busy}
+                spellCheck={false}
+                onChange={(ev) => setDockerfile(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ib-base">Base image</label>
+              <input
+                id="ib-base"
+                type="text"
+                value={base}
+                disabled={busy}
+                spellCheck={false}
+                placeholder="pytorch/pytorch:2.4-cuda12.1"
+                onChange={(ev) => setBase(ev.target.value)}
+              />
+            </div>
+          </>
+        ) : null}
+        {mode === "Import" ? (
+          <div className="field">
+            <label htmlFor="ib-source-image">Source image</label>
+            <input
+              id="ib-source-image"
+              type="text"
+              value={base}
+              disabled={busy}
+              spellCheck={false}
+              placeholder="docker.io/library/ubuntu:24.04"
+              onChange={(ev) => setBase(ev.target.value)}
+            />
+          </div>
+        ) : null}
+        {mode === "Commit" || mode === "Snapshot" ? (
+          <div className="field">
+            <label htmlFor="ib-source-ref">Source devbox</label>
+            <input
+              id="ib-source-ref"
+              type="text"
+              value={sourceRef}
+              disabled={busy}
+              spellCheck={false}
+              placeholder="devbox name"
+              onChange={(ev) => setSourceRef(ev.target.value)}
+            />
+          </div>
+        ) : null}
+        <div className="field">
+          <label htmlFor="ib-platform">Platform</label>
+          <input
+            id="ib-platform"
+            type="text"
+            value={platform}
+            disabled={busy}
+            spellCheck={false}
+            placeholder="linux/amd64"
+            onChange={(ev) => setPlatform(ev.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="ib-replicate">Also mirror to</label>
+          {peers.length === 0 ? (
+            <p className="mono muted" style={{ margin: 0 }}>
+              no peer registries configured on {cluster}; a sync can still be run from the table below
+            </p>
+          ) : (
+            <select
+              id="ib-replicate"
+              multiple
+              value={replicate}
+              disabled={busy}
+              size={Math.min(4, peers.length)}
+              onChange={(ev) => {
+                const chosen = Array.from(ev.target.selectedOptions, (o) => o.value);
+                setReplicate(chosen);
+              }}
+            >
+              {peers.map((p) => (
+                <option key={p.target} value={p.target}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div className="form-action">
+          <button className="btn primary" disabled={busy} onClick={submit}>
+            {busy ? "Submitting…" : "Submit build"}
+          </button>
+        </div>
+      </div>
+      {formError ? (
+        <div className="mono" style={{ color: "var(--warning-deep)", marginTop: 10 }}>
+          {formError}
+        </div>
+      ) : null}
+      {create.error ? (
+        <div style={{ marginTop: 12 }}>
+          <Notice kind="error" message="The build was not submitted." hint={errorLine(create.error)} />
+        </div>
+      ) : null}
+      {create.success ? <div className="mutation-ok mono">confirmed by {cluster}: {create.success}</div> : null}
+      {list ? (
+        <p className="mono muted" style={{ margin: "12px 0 0" }}>
+          {list.total} build{list.total === 1 ? "" : "s"} in this tenant on {cluster}. A submitted build is Pending
+          until the controller schedules it; the phase below comes from the cluster, not from this page.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * SyncAction mirrors one finished image into a peer registry.
+ *
+ * It is `Import` with the source already in this registry and `replicateTo`
+ * naming the peer, which is the description `kpctl image import` sends. The
+ * target reference keeps the path and tag and swaps the host.
+ */
+export function SyncAction({
+  cluster,
+  workspace,
+  targetImage,
+  peers,
+  onChanged,
+}: {
+  cluster: string;
+  workspace: string;
+  /** The built image reference to copy. */
+  targetImage: string;
+  peers: RegistryPeer[];
+  onChanged: () => void;
+}) {
+  const [peer, setPeer] = useState(peers[0]?.target ?? "");
+  const sync = useMutation(
+    (dest: string) => {
+      const path = targetImage.replace(/^[^/]*\//, "");
+      const name = buildName(`sync-${path}`);
+      return createKind(
+        cluster,
+        "imagebuilds",
+        {
+          name,
+          spec: {
+            workspace,
+            mode: "Import",
+            baseImage: targetImage,
+            targetImage: `${dest}/${path}`,
+            replicateTo: [dest],
+          },
+        },
+        workspace,
+      );
+    },
+    () => onChanged(),
+  );
+
+  if (peers.length === 0) {
+    return <span className="mono faint">no peers</span>;
+  }
+  return (
+    <span className="row" style={{ justifyContent: "flex-end" }}>
+      <select
+        aria-label={`Sync ${targetImage} to`}
+        value={peer}
+        disabled={sync.pending}
+        onChange={(ev) => setPeer(ev.target.value)}
+      >
+        {peers.map((p) => (
+          <option key={p.target} value={p.target}>
+            {p.label}
+          </option>
+        ))}
+      </select>
+      <button
+        className="btn"
+        disabled={sync.pending || !peer}
+        onClick={() => sync.run(`synced ${targetImage} to ${peer}`, peer)}
+        title={`Mirror ${targetImage} to ${peer}`}
+      >
+        {sync.pending ? "Syncing…" : "Sync"}
+      </button>
+      {sync.error ? <Pill label={sync.error.code} tone="failed" /> : null}
+      {sync.success ? <Pill label="sync submitted" tone="ready" /> : null}
+    </span>
+  );
+}
+
+/**
+ * ImageMeta is what the table needs from a build: the image it produces, which
+ * is what a person recognizes, rather than only the build object's name.
+ */
+export function buildTarget(item: ProjectedObject): string {
+  const spec = (item as unknown as { spec?: { targetImage?: string } }).spec;
+  return spec?.targetImage ?? "";
+}

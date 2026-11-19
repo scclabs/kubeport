@@ -149,7 +149,12 @@ export function subscribeKey(fn: () => void): () => void {
   return () => window.removeEventListener(API_KEY_EVENT, fn);
 }
 
-async function request<T>(path: string, workspace?: string): Promise<T> {
+/** requestJSON is the one fetch path every call shares, reads and writes. */
+async function requestJSON<T>(
+  path: string,
+  workspace?: string,
+  init: { method?: string; body?: unknown; idempotencyKey?: string } = {},
+): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   const key = storedKey();
   if (key) {
@@ -158,8 +163,20 @@ async function request<T>(path: string, workspace?: string): Promise<T> {
   if (workspace) {
     headers["X-Kubeport-Workspace"] = workspace;
   }
+  if (init.idempotencyKey) {
+    // The hub honours this on create, so a retry after a timeout converges on
+    // the object the first attempt made instead of failing ALREADY_EXISTS.
+    headers["X-Kubeport-Idempotency-Key"] = init.idempotencyKey;
+  }
+  if (init.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
 
-  const res = await fetch(path, { headers });
+  const res = await fetch(path, {
+    method: init.method ?? "GET",
+    headers,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
   const text = await res.text();
   let body: unknown = null;
   if (text) {
@@ -173,6 +190,193 @@ async function request<T>(path: string, workspace?: string): Promise<T> {
     throw new APIError(res.status, (body as APIErrorBody | null) ?? null);
   }
   return body as T;
+}
+
+// Every read below goes through requestJSON with the default GET, so there is
+// exactly one place that attaches the bearer token, the workspace header and
+// the structured error. Writes use the same function with a method and body.
+function request<T>(path: string, workspace?: string): Promise<T> {
+  return requestJSON<T>(path, workspace);
+}
+
+/** newIdempotencyKey is what a create sends when the caller has no stable id. */
+export function newIdempotencyKey(): string {
+  const rand = globalThis.crypto?.randomUUID?.();
+  return rand ?? `kp_web_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * kindPath names one kind on one cluster without the routing headers.
+ *
+ * The console always knows which cluster it is looking at, so it uses the
+ * per-cluster path rather than the header form: a copied request reproduces
+ * outside the browser, and a view that forgot to select a cluster gets a 404
+ * naming the path instead of silently acting on "whichever cluster is Ready".
+ */
+function kindPath(cluster: string, kind: string, name?: string): string {
+  const base = `/api/v1/clusters/${encodeURIComponent(cluster)}/kinds/${encodeURIComponent(kind)}`;
+  return name ? `${base}/${encodeURIComponent(name)}` : base;
+}
+
+/**
+ * createKind submits a manifest.
+ *
+ * A bare spec is accepted by the hub (it wraps it and lifts `name` out), but
+ * the console sends the full envelope because it also sends a generated name
+ * for kinds whose controller does not name them.
+ */
+export function createKind(
+  cluster: string,
+  kind: string,
+  manifest: Record<string, unknown>,
+  workspace?: string,
+): Promise<ProjectedObject> {
+  return requestJSON<ProjectedObject>(kindPath(cluster, kind), workspace, {
+    method: "POST",
+    body: manifest,
+    idempotencyKey: newIdempotencyKey(),
+  });
+}
+
+/** DeleteResult is what DELETE answers; a missing object is a soft success. */
+export interface DeleteResult {
+  deleted: boolean;
+  kind?: string;
+  name?: string;
+  reason?: string;
+}
+
+export function deleteKind(
+  cluster: string,
+  kind: string,
+  name: string,
+  workspace?: string,
+): Promise<DeleteResult> {
+  return requestJSON<DeleteResult>(kindPath(cluster, kind, name), workspace, { method: "DELETE" });
+}
+
+/**
+ * applyManifest is server-side apply, the only way to change an existing object.
+ *
+ * The kind API has no PATCH: it exposes create, delete and the fixed action
+ * vocabulary (`stop`, `scale`, …). Editing a Workspace's members is none of
+ * those, so it goes through the same endpoint `kpctl apply` uses. The hub
+ * force-applies as the `kpctl` field manager, which means the manifest must be
+ * the whole object: the caller reads it first, changes the one field, and
+ * sends it back.
+ */
+export interface ApplyResult {
+  kind: string;
+  name: string;
+  action: "created" | "configured" | string;
+  cluster: string;
+}
+
+export function applyManifest(
+  cluster: string,
+  manifest: Record<string, unknown>,
+  workspace?: string,
+): Promise<ApplyResult> {
+  return requestJSON<ApplyResult>("/api/v1/apply", workspace, {
+    method: "POST",
+    body: { manifest: JSON.stringify(manifest), cluster },
+  });
+}
+
+/** ExecResult is stdout, stderr and the exit status, kept separate. */
+export interface ExecResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+/**
+ * execSandbox runs one command in a claimed sandbox (POST …/{claim}:exec).
+ *
+ * The body is `{"command": [...]}` — an argv list, not a shell string — so a
+ * caller that wants pipes asks for `sh -c`. The reply is JSON rather than a
+ * byte stream because the caller needs the two streams and the exit code
+ * apart; a non-zero exit is a successful call with a failing command, not an
+ * API error.
+ */
+export function execSandbox(
+  cluster: string,
+  claim: string,
+  command: string[],
+  workspace?: string,
+  container?: string,
+): Promise<ExecResult> {
+  return requestJSON<ExecResult>(`${kindPath(cluster, "sandboxclaims", claim)}:exec`, workspace, {
+    method: "POST",
+    body: container ? { command, container } : { command },
+  });
+}
+
+/**
+ * releaseSandboxClaim returns a claim's sandbox to its pool early.
+ *
+ * It is the `release` action, which the hub turns into `spec.released: true`;
+ * the claim stays for audit, so an operator sees the same object move to
+ * phase Released rather than disappear.
+ */
+export function releaseSandboxClaim(
+  cluster: string,
+  claim: string,
+  workspace?: string,
+): Promise<Record<string, unknown>> {
+  return requestJSON<Record<string, unknown>>(
+    `${kindPath(cluster, "sandboxclaims", claim)}:release`,
+    workspace,
+    { method: "POST", body: {} },
+  );
+}
+
+/**
+ * listFull reads the whole manifest of every object of a kind (`view=full`).
+ *
+ * The list projection drops `spec`, which is where the fields a write form
+ * needs live (an ImageRegistry's peers, a claim's pool). The hub offers the
+ * full objects on the same endpoint, so a panel that needs them asks once.
+ */
+export function listFull(
+  cluster: string,
+  kind: string,
+  workspace?: string,
+): Promise<Array<Record<string, unknown>>> {
+  return requestJSON<{ items: Array<Record<string, unknown>> }>(
+    `${kindPath(cluster, kind)}?view=full`,
+    workspace,
+  ).then((list) => list.items ?? []);
+}
+
+/**
+ * fetchFull reads one object's whole manifest (see listFull).
+ *
+ * `listKind` projects to the list columns; a write needs the full document, so
+ * the workspace editor reads it this way and picks its object out. A
+ * cluster-scoped kind is filtered client-side because the kind list endpoint
+ * takes a label selector, not a name.
+ */
+export function fetchFull(
+  cluster: string,
+  kind: string,
+  name: string,
+  workspace?: string,
+): Promise<Record<string, unknown>> {
+  return listFull(cluster, kind, workspace).then((items) => {
+    const found = items.find((item) => {
+      const meta = item.metadata as { name?: string } | undefined;
+      return meta?.name === name;
+    });
+    if (!found) {
+      throw new APIError(404, {
+        code: "NOT_FOUND",
+        message: `${kind} ${name} was not found on ${cluster}`,
+        hint: "refresh the page; the object may have been deleted",
+      });
+    }
+    return found;
+  });
 }
 
 export interface Session {

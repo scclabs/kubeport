@@ -406,8 +406,9 @@ function SSHKeyCard({ workspace }: { workspace: string }) {
       )}
 
       <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "64ch" }}>
-        Tenant: {workspace || "— none selected"}. The console records keys in this browser only; the cluster reads them
-        from the Workspace object, so paste the stanza below into it (or run the `kpctl workspace` update).
+        Tenant: {workspace || "— none selected"}. Keys are recorded in this browser only; the cluster reads them from
+        the Workspace object. The workspace page manages membership and roles, not key lists, so paste the stanza
+        below into the object with `kpctl apply`.
       </p>
       {keys.length > 0 ? (
         <pre className="mono" style={{ margin: "8px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-all", color: "var(--ink)" }}>

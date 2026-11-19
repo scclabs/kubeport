@@ -24,6 +24,11 @@ image:
 
 # Per-module toggles. Disabling a module skips its installer; its CRDs stay
 # installed so that objects created elsewhere do not become orphans.
+#
+# Two spellings work and mean the same thing; the `train.enabled` form is the
+# one the install docs use:
+#   --set modules.train=false      this table
+#   --set train.enabled=false      a per-module block, which wins
 modules:
   workspace: true
   storage: true

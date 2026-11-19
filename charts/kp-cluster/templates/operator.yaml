@@ -45,6 +45,10 @@ spec:
             - --metrics-addr={{ .Values.operator.metricsAddr }}
             - --health-addr={{ .Values.operator.healthAddr }}
             - --sync-period=10m
+            {{- if .Values.operator.leaderElect }}
+            - --leader-elect=true
+            - --lease-id={{ .Release.Name }}-kp-all-in-one
+            {{- end }}
           env:
             - name: KP_MODULES
               value: {{ include "kp-cluster.enabledModules" . | quote }}
@@ -76,7 +80,7 @@ spec:
       {{- end }}
 {{- else }}
 {{- range $name, $component := dict "core" "kp-operator-core" "workload" "kp-operator-workload" }}
-{{- if and (eq $name "core") (or $.Values.modules.workspace $.Values.modules.storage $.Values.modules.catalog $.Values.modules.image $.Values.modules.metering $.Values.modules.gateway) }}
+{{- if and (eq $name "core") (or (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "workspace")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "storage")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "catalog")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "image")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "metering")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "gateway"))) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -148,7 +152,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
 {{- end }}
-{{- if and (eq $name "workload") (or $.Values.modules.devbox $.Values.modules.train $.Values.modules.infer $.Values.modules.rl $.Values.modules.sandbox) }}
+{{- if and (eq $name "workload") (or (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "devbox")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "train")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "infer")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "rl")) (include "kp-cluster.moduleEnabled" (dict "root" $ "name" "sandbox"))) }}
 ---
 apiVersion: apps/v1
 kind: Deployment

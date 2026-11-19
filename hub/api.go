@@ -140,6 +140,8 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 			return
 		}
 		writeJSON(w, http.StatusOK, obj)
+	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "SandboxClaim":
+		h.execSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && action != "":
 		h.actKind(w, r, kind, target, name, action)
 	case r.Method == http.MethodPost:
@@ -291,10 +293,16 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 		// object stays for audit, so this is a status-field patch, not a
 		// delete.
 		spec["released"] = true
-	case "exec", "upload", "download":
+	case "exec":
+		// SandboxClaim :exec is handled before this switch (hub/exec.go); any
+		// other kind has no command surface.
+		return nil, &apiError{status: http.StatusNotImplemented, code: "NOT_A_PATCH",
+			message: "exec is only available on a sandbox claim",
+			hint:    "only sandbox claims can be exec'd; use the SSH gateway for devboxes"}
+	case "upload", "download":
 		return nil, &apiError{status: http.StatusNotImplemented, code: "NOT_A_PATCH",
 			message: ":" + action + " is not a spec change",
-			hint:    "exec and file transfer need a byte stream; use `kpctl exec` against the workload or the /k8s proxy's pod/exec subresource"}
+			hint:    "file transfer needs a byte stream; use the /k8s proxy's pod/cp equivalent"}
 	default:
 		return nil, badRequest("unknown action :"+action,
 			"supported: stop, start, resume, pause, unpause, scale, rollout, resize, release")

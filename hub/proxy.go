@@ -97,4 +97,13 @@ func stripAuth(r *http.Request) {
 	r.Header.Del("Authorization")
 	r.Header.Del(identity.ImpersonateUserHeader)
 	r.Header.Del(identity.ImpersonateGroupHeader)
+	// Impersonate-Extra-* is also honoured by the API server, and a caller
+	// that could set one would be adding attributes to its own identity: a
+	// webhook or RBAC rule keyed on that attribute would then see a value the
+	// hub never derived.
+	for name := range r.Header {
+		if strings.HasPrefix(http.CanonicalHeaderKey(name), "Impersonate-Extra-") {
+			r.Header.Del(name)
+		}
+	}
 }

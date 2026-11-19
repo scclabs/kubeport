@@ -190,10 +190,16 @@ func (s *spoke) forward(req *http.Request) (*http.Response, error) {
 // with only a URL forwards every request as system:anonymous, and the spoke
 // rejects the impersonation header before the caller's own RBAC is reached.
 func spokeClient(kubeconfig string) (*spoke, error) {
-	cfg, err := rest.InClusterConfig()
-	if kubeconfig != "" {
-		cfg, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
+	// Explicit kubeconfig first: when one is given it is the answer, and
+	// asking for the in-cluster config first would log a failure that is not
+	// one for the ordinary case of running the agent outside the cluster.
+	build := func() (*rest.Config, error) {
+		if kubeconfig != "" {
+			return clientcmd.BuildConfigFromFlags("", kubeconfig)
+		}
+		return rest.InClusterConfig()
 	}
+	cfg, err := build()
 	if err != nil {
 		return nil, err
 	}

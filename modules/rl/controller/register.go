@@ -19,8 +19,6 @@ import (
 	"fmt"
 
 	ctrl "sigs.k8s.io/controller-runtime"
-
-	rlv1alpha1 "github.com/scclabs/kubeport/apis/rl/v1alpha1"
 )
 
 // Kinds reconciled by this module, in registration order.
@@ -32,14 +30,11 @@ var Kinds = []string{"RLJob"}
 // nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
-	_ = mgr
-	// Reconcilers land in migration stage 6. Until then the module is
-	// a compilable skeleton that owns its API group and its test harness.
+	if err := (&RLJobReconciler{}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("rl job controller: %w", err)
+	}
 	return nil
 }
-
-// scheme is referenced so the import is meaningful before reconcilers land.
-var _ = rlv1alpha1.GroupVersion
 
 // KindList describes the module for kpctl schema and the console.
 func KindList() []string {

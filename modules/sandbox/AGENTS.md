@@ -16,10 +16,35 @@
 
 ```
 modules/sandbox/
-  controller/   reconcilers; one file per kind + a Register(manager)
-  pkg/          module-internal helpers (not importable elsewhere by policy)
+  controller/   sandboxpool_controller.go  — sizes the pool, prunes excess
+                sandbox_controller.go      — pod + egress NetworkPolicy per sandbox
+                sandboxclaim_controller.go — binding, TTL reaper, release
+  pkg/sandboxpack/  pure layer: names, pod shape, NetworkPolicy, TTL arithmetic
   AGENTS.md     this file
 ```
+
+## How it fits together
+
+- **Ownership:** every Sandbox is controller-owned by its SandboxPool. Claims
+  own nothing but their own status — deleting a claim releases a sandbox, it
+  does not delete one.
+- **Binding is a compare-and-set.** The claim patches `status.claimRef` only on
+  a sandbox whose ref is empty, then reads it back to confirm it won. Speed is
+  secondary to never handing two agents the same sandbox; there is no per-tenant
+  boundary inside one.
+- **Release deletes the sandbox**, pod included. A released sandbox's filesystem
+  and network belong to the previous tenant, so a fresh one is created instead.
+- **TTL lives on the claim** (`status.expiresAt`), enforced by the claim
+  reconciler. `spec.released` is the early-release path; both end in `Released`.
+- **Egress:** `none` drops everything (no DNS), `egress-open` allows all,
+  `egress-allowlist` allows kube-dns plus `egressAllowlist` CIDRs on ports
+  80/443/8080/8443/9418. NetworkPolicy matches IPs, not names, so DNS-glob
+  entries are dropped and counted in the pool's `PoolReady` message.
+- **Isolation:** `spec.runtimeClassName` → pod runtime class. The pod never
+  mounts a service account token and always has `/opt/kubeport/bin` first in
+  `PATH` (agent installed by an init container from `sandbox-runtime`).
+- **Exec / upload:** `status.execEndpoint` and `status.uploadEndpoint` are
+  hub-relative paths, not absolute URLs. The hub prefixes its own origin.
 
 ## Dependencies
 

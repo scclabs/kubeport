@@ -231,6 +231,9 @@ type SandboxClaimStatus struct {
 	// ExpiresAt is the enforced release deadline.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+	// Conditions report why the claim is in its current phase.
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// ObservedGeneration is the last reconciled generation.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

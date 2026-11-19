@@ -97,6 +97,9 @@ const (
 	FinalizerDevbox = "devbox.scclabs.dev/finalizer"
 	// FinalizerTrainJob guards gang cleanup before a training job disappears.
 	FinalizerTrainJob = "train.scclabs.dev/finalizer"
+	// FinalizerRL guards RL role cleanup before a job disappears; a trainer
+	// left running would keep a checkpoint writer alive with no owner.
+	FinalizerRL = "rl.scclabs.dev/finalizer"
 	// FinalizerSandbox guards sandbox pool capacity accounting on deletion.
 	FinalizerSandbox = "sandbox.scclabs.dev/finalizer"
 	// FinalizerMetering guards flushing the final usage window before an object is gone.

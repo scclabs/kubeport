@@ -1,0 +1,192 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package rlpack
+
+import (
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	rlv1alpha1 "github.com/scclabs/kubeport/apis/rl/v1alpha1"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+)
+
+func testJob() *rlv1alpha1.RLJob {
+	return &rlv1alpha1.RLJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "grpo-run", Namespace: "ws-demo"},
+		Spec: rlv1alpha1.RLJobSpec{
+			Workspace:        "demo",
+			Framework:        rlv1alpha1.FrameworkVerl,
+			Algorithm:        rlv1alpha1.AlgorithmGRPO,
+			SharedVolumeName: "rl-shared",
+			Rollout: rlv1alpha1.RLRolloutRoleSpec{
+				Image:        "vllm/vllm:latest",
+				InstanceType: "a100",
+				Replicas:     2,
+			},
+			Trainer: rlv1alpha1.RLTrainerRoleSpec{
+				Image:        "verl/verl:latest",
+				InstanceType: "a100",
+				Nodes:        1,
+			},
+		},
+	}
+}
+
+func testFlavor(rdma bool) *workspacev1alpha1.InstanceTypeSpec {
+	gpu := int32(8)
+	return &workspacev1alpha1.InstanceTypeSpec{CPU: 64, Memory: "512Gi", GPU: &gpu, GPUType: "nvidia", RDMA: rdma}
+}
+
+func envOf(pod *corev1.Pod) map[string]string {
+	out := map[string]string{}
+	for _, e := range pod.Spec.Containers[0].Env {
+		out[e.Name] = e.Value
+	}
+	return out
+}
+
+func TestWeightSyncRejectsUnknownMode(t *testing.T) {
+	job := testJob()
+	job.Spec.Trainer.WeightSync = "carrier-pigeon"
+	if _, err := WeightSyncEnv(job); err == nil {
+		t.Fatal("an unimplemented weight-sync mode must be an error, not a silent downgrade")
+	}
+	// Every documented mode must be accepted.
+	for _, mode := range WeightSyncModes {
+		job.Spec.Trainer.WeightSync = mode
+		env, err := WeightSyncEnv(job)
+		if err != nil {
+			t.Fatalf("mode %s: %v", mode, err)
+		}
+		if env["KP_RL_WEIGHT_SYNC"] != mode {
+			t.Fatalf("mode %s not propagated: %q", mode, env["KP_RL_WEIGHT_SYNC"])
+		}
+	}
+}
+
+func TestWeightSyncContractIsSharedByEveryRole(t *testing.T) {
+	job := testJob()
+	rollout, err := RolloutPod(job, testFlavor(false), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trainer, err := TrainerPod(job, testFlavor(false), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	re, te := envOf(rollout), envOf(trainer)
+	for _, key := range []string{"KP_RL_JOB", "KP_RL_SYNC_MARKER", "KP_RL_CHECKPOINT", "KP_RL_ROLLOUT_HOST", "KP_RL_WEIGHT_SYNC"} {
+		if re[key] == "" || te[key] == "" {
+			t.Errorf("%s missing from a role env (rollout=%q trainer=%q)", key, re[key], te[key])
+		}
+		if re[key] != te[key] {
+			t.Errorf("%s disagrees between roles: rollout=%q trainer=%q", key, re[key], te[key])
+		}
+	}
+	if te["KP_RL_TRAINER_RANK"] != "0" || te["KP_RL_TRAINER_NODES"] != "1" {
+		t.Fatalf("trainer rank env = %v", te)
+	}
+}
+
+func TestSharedVolumeMountedInBothRoles(t *testing.T) {
+	job := testJob()
+	rollout, _ := RolloutPod(job, testFlavor(false), 0)
+	trainer, _ := TrainerPod(job, testFlavor(false), 0)
+	for name, pod := range map[string]*corev1.Pod{"rollout": rollout, "trainer": trainer} {
+		if len(pod.Spec.Volumes) != 1 || pod.Spec.Volumes[0].PersistentVolumeClaim == nil {
+			t.Fatalf("%s pod lacks the shared PVC: %+v", name, pod.Spec.Volumes)
+		}
+		if pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != "rl-shared" {
+			t.Fatalf("%s pod mounted the wrong volume", name)
+		}
+		if pod.Spec.Containers[0].VolumeMounts[0].MountPath != SharedVolumeMount {
+			t.Fatalf("%s pod mount path = %q", name, pod.Spec.Containers[0].VolumeMounts[0].MountPath)
+		}
+	}
+}
+
+func TestRolloutReplicaGPUsOverrideFlavor(t *testing.T) {
+	job := testJob()
+	job.Spec.Rollout.GPUsPerReplica = 4
+	pod, _ := RolloutPod(job, testFlavor(false), 0)
+	req := pod.Spec.Containers[0].Resources.Requests
+	if got := req[corev1.ResourceName("nvidia.com/gpu")]; got.Value() != 4 {
+		t.Fatalf("gpu request = %s, want 4", got.String())
+	}
+}
+
+func TestOnlyMultiNodeTrainerUsesHostNetwork(t *testing.T) {
+	job := testJob()
+	pod, _ := TrainerPod(job, testFlavor(true), 0)
+	if pod.Spec.HostNetwork {
+		t.Fatal("a single-node trainer must not take the host network")
+	}
+	job.Spec.Trainer.Nodes = 2
+	pod, _ = TrainerPod(job, testFlavor(true), 1)
+	if !pod.Spec.HostNetwork {
+		t.Fatal("a multi-node trainer needs the host network for NCCL")
+	}
+	if env := envOf(pod); env["NCCL_IB_HCA"] != "mlx5" {
+		t.Fatalf("RDMA flavor should select the IB HCA: %v", env)
+	}
+}
+
+func TestRolePhase(t *testing.T) {
+	readyPod := func(name string) corev1.Pod {
+		return corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Status: corev1.PodStatus{
+				Phase:      corev1.PodRunning,
+				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			},
+		}
+	}
+	failedPod := func(name string) corev1.Pod {
+		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.PodStatus{Phase: corev1.PodFailed}}
+	}
+
+	if ready, phase := RolePhase([]corev1.Pod{readyPod("a")}, 1); ready != 1 || phase != "Running" {
+		t.Fatalf("all ready = %d/%s", ready, phase)
+	}
+	if ready, phase := RolePhase([]corev1.Pod{readyPod("a")}, 2); ready != 1 || phase != "Starting" {
+		t.Fatalf("partial = %d/%s", ready, phase)
+	}
+	// Failure wins: a job with one dead trainer node is not progressing, even
+	// if other replicas are healthy.
+	if _, phase := RolePhase([]corev1.Pod{readyPod("a"), failedPod("b")}, 2); phase != "Failed" {
+		t.Fatalf("mixed = %s, want Failed", phase)
+	}
+	if _, phase := RolePhase(nil, 0); phase != "" {
+		t.Fatalf("no expected pods should not report a phase, got %s", phase)
+	}
+}
+
+func TestReplicasAndNodesDefaultToOne(t *testing.T) {
+	job := testJob()
+	job.Spec.Rollout.Replicas = 0
+	job.Spec.Trainer.Nodes = 0
+	if Replicas(job) != 1 || TrainerNodes(job) != 1 {
+		t.Fatalf("defaults = %d/%d", Replicas(job), TrainerNodes(job))
+	}
+}
+
+func TestRolloutHostIsNamespaced(t *testing.T) {
+	job := testJob()
+	if got := RolloutHost(job); got != "grpo-run-rollout.demo.svc" {
+		t.Fatalf("rollout host = %q", got)
+	}
+}

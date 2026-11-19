@@ -1,0 +1,357 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package rlpack is the rl module's pure layer.
+//
+// An RLJob has three role pools that must agree on one thing — how a rollout
+// worker learns that the policy changed. Everything else (replica counts,
+// images) comes straight from the spec, so this package exists mainly to keep
+// that one contract in one place: the shared-volume layout, the weight-sync
+// environment, and the service that names the rollout pool from inside the
+// cluster.
+package rlpack
+
+import (
+	"fmt"
+	"path"
+	"sort"
+	"strconv"
+
+	corev1 "k8s.io/api/core/v1"
+
+	rlv1alpha1 "github.com/scclabs/kubeport/apis/rl/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// Label role values. They make `kubectl get pods -l kubeport.scclabs.dev/rl-role`
+// answer "which part of the job is unhealthy" without a CRD lookup.
+const (
+	RoleRollout = "rollout"
+	RoleTrainer = "trainer"
+	RoleEnv     = "environment"
+)
+
+// LabelRole selects a role's pods.
+const LabelRole = "kubeport.scclabs.dev/rl-role"
+
+// LabelJob names the owning RLJob.
+const LabelJob = "kubeport.scclabs.dev/rl-job"
+
+// DefaultWeightSync is what a job with no explicit choice uses.
+const DefaultWeightSync = "shared-volume"
+
+// WeightSyncModes lists the modes this module implements.
+var WeightSyncModes = []string{"shared-volume", "nccl", "http"}
+
+// SharedVolumeMount is where the shared volume appears in every role.
+//
+// One path for all three roles means a trainer writes a checkpoint and a
+// rollout replica reads it with no configuration; the volume name is still the
+// job's choice, because tenants pick their storage class by object name.
+const SharedVolumeMount = "/kp-shared"
+
+// Ports inside a role container.
+const (
+	// RolloutPort is where the OpenAI-compatible generation endpoint listens.
+	RolloutPort int32 = 8000
+	// TrainerPort is the metric / control port of the trainer.
+	TrainerPort int32 = 9090
+	// EnvPort is the sandbox runtime's service port.
+	EnvPort int32 = 8080
+)
+
+// Replicas is the rollout pool size the controller enforces.
+//
+// The CRD defaults it to 1, but an object created before that default existed
+// (or by a client that dropped it) must not produce zero pods.
+func Replicas(job *rlv1alpha1.RLJob) int32 {
+	if job.Spec.Rollout.Replicas > 0 {
+		return job.Spec.Rollout.Replicas
+	}
+	return 1
+}
+
+// TrainerNodes is the trainer node count the controller enforces.
+func TrainerNodes(job *rlv1alpha1.RLJob) int32 {
+	if job.Spec.Trainer.Nodes > 0 {
+		return job.Spec.Trainer.Nodes
+	}
+	return 1
+}
+
+// RolloutServiceName is the service naming the rollout pool.
+func RolloutServiceName(job *rlv1alpha1.RLJob) string {
+	return wellknown.SanitizeName(job.Name) + "-rollout"
+}
+
+// RolloutHost is the in-cluster address of the rollout pool.
+func RolloutHost(job *rlv1alpha1.RLJob) string {
+	return fmt.Sprintf("%s.%s.svc", RolloutServiceName(job), wellknown.WorkspaceNamespace(job.Spec.Workspace))
+}
+
+// RolloutPodName is replica i's pod.
+func RolloutPodName(job *rlv1alpha1.RLJob, i int32) string {
+	return fmt.Sprintf("%s-rollout-%d", wellknown.SanitizeName(job.Name), i)
+}
+
+// TrainerPodName is trainer node i's pod.
+func TrainerPodName(job *rlv1alpha1.RLJob, i int32) string {
+	return fmt.Sprintf("%s-trainer-%d", wellknown.SanitizeName(job.Name), i)
+}
+
+// EnvClaimName is the SandboxClaim that evaluates episodes.
+func EnvClaimName(job *rlv1alpha1.RLJob) string {
+	return wellknown.SanitizeName(job.Name) + "-env"
+}
+
+// Labels are the labels every pod of the job carries.
+func Labels(job *rlv1alpha1.RLJob, role string) map[string]string {
+	out := wellknown.WorkloadLabels(job.Spec.Workspace, "", "", wellknown.WorkloadRL)
+	out["app.kubernetes.io/name"] = "rljob"
+	out[LabelJob] = job.Name
+	out[LabelRole] = role
+	return out
+}
+
+// CheckpointDir is the directory under the shared volume holding policy
+// checkpoints.
+func CheckpointDir() string { return path.Join(SharedVolumeMount, "checkpoints") }
+
+// SyncMarkerPath is where the trainer publishes the step it just saved.
+//
+// Rollout workers poll this rather than being told: a file is the one channel
+// all three frameworks already understand, and it survives a rollout pod
+// restart without the trainer needing to know it happened.
+func SyncMarkerPath() string { return path.Join(CheckpointDir(), "latest") }
+
+// WeightSyncEnv is the contract every role receives.
+//
+// All three modes share it so the trainer does not branch on mode when it
+// writes a checkpoint; the mode only changes how the rollout side is notified.
+// A mode this build does not implement is reported as an error rather than
+// silently downgraded — a silent downgrade would let a job train against stale
+// weights and look healthy.
+func WeightSyncEnv(job *rlv1alpha1.RLJob) (map[string]string, error) {
+	mode := job.Spec.Trainer.WeightSync
+	if mode == "" {
+		mode = DefaultWeightSync
+	}
+	switch mode {
+	case "shared-volume", "nccl", "http":
+	default:
+		return nil, fmt.Errorf("unsupported weightSync %q (want one of %v)", mode, WeightSyncModes)
+	}
+	env := map[string]string{
+		"KP_RL_JOB":          job.Name,
+		"KP_RL_FRAMEWORK":    string(job.Spec.Framework),
+		"KP_RL_ALGORITHM":    string(job.Spec.Algorithm),
+		"KP_RL_WEIGHT_SYNC":  mode,
+		"KP_RL_SHARED_DIR":   SharedVolumeMount,
+		"KP_RL_CHECKPOINT":   CheckpointDir(),
+		"KP_RL_SYNC_MARKER":  SyncMarkerPath(),
+		"KP_RL_ROLLOUT_HOST": RolloutHost(job),
+		"KP_RL_ROLLOUT_PORT": strconv.Itoa(int(RolloutPort)),
+	}
+	if job.Spec.Environment != nil {
+		env["KP_RL_ENV_CONCURRENCY"] = strconv.Itoa(int(max(job.Spec.Environment.Concurrency, 1)))
+		env["KP_RL_ENV_SANDBOX_POOL"] = job.Spec.Environment.SandboxPool
+		env["KP_RL_ENV_MAX_STEPS"] = strconv.Itoa(int(max(job.Spec.Environment.MaxStepsPerEpisode, 1)))
+		if job.Spec.Environment.RewardServiceURL != "" {
+			env["KP_RL_REWARD_URL"] = job.Spec.Environment.RewardServiceURL
+		}
+	}
+	if job.Spec.DatasetVersion != "" {
+		env["KP_RL_DATASET"] = job.Spec.DatasetVersion
+	}
+	if job.Spec.ModelVersion != "" {
+		env["KP_RL_MODEL"] = job.Spec.ModelVersion
+	}
+	return env, nil
+}
+
+// RolloutEnv is the generation pool's environment.
+func RolloutEnv(job *rlv1alpha1.RLJob) (map[string]string, error) {
+	env, err := WeightSyncEnv(job)
+	if err != nil {
+		return nil, err
+	}
+	env["KP_RL_REPLICA"] = strconv.Itoa(int(Replicas(job)))
+	return env, nil
+}
+
+// SharedVolumes returns the volume + mount for the job's shared volume.
+//
+// The volume is assumed to be provisioned by the storage module; a job that
+// names one that does not exist fails to start, which is the honest outcome —
+// silently using an emptyDir would make checkpoints disappear at restart.
+func SharedVolumes(job *rlv1alpha1.RLJob) ([]corev1.Volume, []corev1.VolumeMount) {
+	if job.Spec.SharedVolumeName == "" {
+		return nil, nil
+	}
+	vol := corev1.Volume{
+		Name: "shared",
+		VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: job.Spec.SharedVolumeName},
+		},
+	}
+	mount := corev1.VolumeMount{Name: "shared", MountPath: SharedVolumeMount}
+	return []corev1.Volume{vol}, []corev1.VolumeMount{mount}
+}
+
+// RolloutPod builds generation replica i.
+func RolloutPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
+	env, err := RolloutEnv(job)
+	if err != nil {
+		return nil, err
+	}
+	volumes, mounts := SharedVolumes(job)
+	labels := Labels(job, RoleRollout)
+	labels["statefulset.kubernetes.io/pod-name"] = RolloutPodName(job, i)
+
+	pod := kubeutil.Pod(&kubeutil.PodOptions{
+		Name:         RolloutPodName(job, i),
+		Namespace:    wellknown.WorkspaceNamespace(job.Spec.Workspace),
+		Labels:       labels,
+		Image:        job.Spec.Rollout.Image,
+		Args:         job.Spec.Rollout.Args,
+		Env:          env,
+		Resources:    rolloutResources(job, it),
+		Ports:        []corev1.ContainerPort{kubeutil.HTTPPort("http", RolloutPort)},
+		Volumes:      volumes,
+		Mounts:       mounts,
+		NodeSelector: kubeutil.CopyMap(it.NodeSelector),
+		Tolerations:  tolerations(it),
+		// A rollout pod is a service, not a one-shot job: it must come back
+		// after a node drain without the trainer noticing.
+		RestartPolicy: corev1.RestartPolicyAlways,
+		Owner:         job,
+	})
+	return pod, nil
+}
+
+// TrainerPod builds trainer node i.
+func TrainerPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
+	env, err := WeightSyncEnv(job)
+	if err != nil {
+		return nil, err
+	}
+	env["KP_RL_TRAINER_NODES"] = strconv.Itoa(int(TrainerNodes(job)))
+	env["KP_RL_TRAINER_RANK"] = strconv.Itoa(int(i))
+	env["KP_RL_TRAINER_MASTER"] = TrainerPodName(job, 0) + "." + wellknown.WorkspaceNamespace(job.Spec.Workspace) + ".svc"
+	env["NCCL_SOCKET_IFNAME"] = "eth0"
+	if it != nil && it.RDMA {
+		env["NCCL_IB_HCA"] = "mlx5"
+	}
+
+	volumes, mounts := SharedVolumes(job)
+	command := job.Spec.Trainer.Command
+	if len(command) == 0 {
+		// The framework images all ship an entrypoint that reads these
+		// variables; an empty command means "use it", not "run nothing".
+		command = nil
+	}
+
+	pod := kubeutil.Pod(&kubeutil.PodOptions{
+		Name:         TrainerPodName(job, i),
+		Namespace:    wellknown.WorkspaceNamespace(job.Spec.Workspace),
+		Labels:       Labels(job, RoleTrainer),
+		Image:        job.Spec.Trainer.Image,
+		Command:      command,
+		Args:         job.Spec.Trainer.Args,
+		Env:          env,
+		Resources:    kubeutil.ResourceList(it),
+		Ports:        []corev1.ContainerPort{kubeutil.HTTPPort("metrics", TrainerPort)},
+		Volumes:      volumes,
+		Mounts:       mounts,
+		NodeSelector: kubeutil.CopyMap(it.NodeSelector),
+		Tolerations:  tolerations(it),
+		// Multi-node NCCL and RDMA need the host network, exactly as the
+		// train module's workers do.
+		HostNetwork:   job.Spec.Trainer.Nodes > 1,
+		RestartPolicy: corev1.RestartPolicyNever,
+		Owner:         job,
+	})
+	return pod, nil
+}
+
+// rolloutResources is the rollout replica's resource request.
+//
+// The rollout pool often runs an inference-optimized flavor (more GPUs per
+// replica for tensor parallelism) that differs from the trainer's; when it
+// does, the replica's GPU count wins over the flavor's default.
+func rolloutResources(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec) corev1.ResourceList {
+	out := kubeutil.ResourceList(it)
+	if job.Spec.Rollout.GPUsPerReplica > 0 {
+		out[corev1.ResourceName(kubeutil.ResourceNVIDIA)] = kubeutil.MustQuantity(strconv.Itoa(int(job.Spec.Rollout.GPUsPerReplica)))
+	}
+	return out
+}
+
+func tolerations(it *workspacev1alpha1.InstanceTypeSpec) []corev1.Toleration {
+	var out []corev1.Toleration
+	if t := kubeutil.Toleration(it.Toleration); t != nil {
+		out = append(out, *t)
+	}
+	return out
+}
+
+// RolloutService is the headless service that gives the pool stable DNS.
+func RolloutService(job *rlv1alpha1.RLJob) *corev1.Service {
+	return kubeutil.ServiceFor(
+		RolloutServiceName(job),
+		wellknown.WorkspaceNamespace(job.Spec.Workspace),
+		Labels(job, RoleRollout),
+		[]corev1.ServicePort{kubeutil.ServicePort("http", RolloutPort)},
+		job,
+	)
+}
+
+// RolePhase aggregates one role's pods into a phase.
+//
+// A role is Ready only when every expected pod is ready; Failed wins over
+// Running because a job with one dead trainer node is not progressing even if
+// its rollout replicas look fine.
+func RolePhase(pods []corev1.Pod, want int32) (ready int32, phase string) {
+	if want <= 0 {
+		return 0, ""
+	}
+	failed := false
+	for i := range pods {
+		p := &pods[i]
+		switch {
+		case kubeutil.PodReady(p):
+			ready++
+		case p.Status.Phase == corev1.PodFailed:
+			failed = true
+		}
+	}
+	switch {
+	case failed:
+		return ready, wellknown.PhaseFailed
+	case ready >= want:
+		return ready, wellknown.PhaseRunning
+	default:
+		return ready, wellknown.PhaseStarting
+	}
+}
+
+// SortedPods is a stable ordering for status messages and tests.
+func SortedPods(pods []corev1.Pod) []corev1.Pod {
+	out := make([]corev1.Pod, len(pods))
+	copy(out, pods)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}

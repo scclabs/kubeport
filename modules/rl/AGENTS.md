@@ -16,10 +16,31 @@
 
 ```
 modules/rl/
-  controller/   reconcilers; one file per kind + a Register(manager)
-  pkg/          module-internal helpers (not importable elsewhere by policy)
+  controller/rljob_controller.go  — three role pools, one phase, three conditions
+  pkg/rlpack/                     — pure layer: names, pods, weight-sync contract
   AGENTS.md     this file
 ```
+
+## How it fits together
+
+- **Three independent role pools, one job:**
+  - *rollout* — N replica pods behind a service named `<job>-rollout`; restarts
+    must not be caused by a weight update.
+  - *trainer* — M node pods, `RestartPolicy: Never`, host network when `nodes > 1`
+    (NCCL/RDMA).
+  - *environment* — one **SandboxClaim**, owned by the RLJob. The rl module
+    never touches the sandbox behind it: `apis/sandbox` is the contract, the
+    sandbox module is the implementation. This is the boundary, not a shortcut.
+- **Weight sync is a contract, not a mechanism.** Every role gets the same
+  `KP_RL_*` environment (`rlpack.WeightSyncEnv`). `shared-volume` is the
+  reference implementation; `nccl` and `http` are accepted and advertised to the
+  trainer through `KP_RL_WEIGHT_SYNC`. An unsupported mode fails the job before
+  any pod is created — a silent downgrade would train against stale weights.
+- **Status is sampled, not evented:** RL steps and checkpoints advance inside
+  pods, so the reconciler requeues every 20 s and reports three conditions
+  (RolloutReady / TrainerReady / EnvironmentReady) rather than one.
+- **Runtime budget:** `spec.maxRuntimeSeconds` stops the job as `Succeeded`
+  (checkpoints are valid); `spec.suspend` pauses it without deleting it.
 
 ## Dependencies
 

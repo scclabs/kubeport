@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # the kpctl release assets
   packages: write
   id-token: write
 
@@ -28,8 +28,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # kpctl is not here on purpose: it is a binary an operator runs on a
+        # laptop, so it ships as a tarball (see the binaries job), not as
+        # something to pull into a cluster.
         component:
-          - kpctl
           - kp-hub
           - kp-cluster-agent
           - kp-all-in-one
@@ -66,6 +68,47 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,scope=${{ matrix.component }},mode=max
+
+  # kpctl is installed, not deployed: a dev machine, a jump host, and the
+  # agents that drive it all want a single static binary for their own
+  # platform. Building all four here keeps them one tag and one checksum file.
+  binaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            apis/go.sum
+      - name: cross-compile
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            goos="${target%/*}"; goarch="${target#*/}"
+            out="dist/kpctl_${version}_${goos}_${goarch}"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
+              -trimpath \
+              -ldflags "-s -w \
+                -X github.com/scclabs/kubeport/pkg/version.Version=${GITHUB_REF_NAME} \
+                -X github.com/scclabs/kubeport/pkg/version.Commit=${GITHUB_SHA} \
+                -X github.com/scclabs/kubeport/pkg/version.BuildDate=${stamp}" \
+              -o "$out" ./cmd/kpctl
+            tar -C dist -czf "${out}.tar.gz" "$(basename "$out")"
+            rm -f "$out"
+          done
+          cd dist && sha256sum ./*.tar.gz > checksums.txt && cat checksums.txt
+      - name: publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/checksums.txt
 
   charts:
     runs-on: ubuntu-latest

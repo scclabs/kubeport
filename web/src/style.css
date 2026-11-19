@@ -154,30 +154,49 @@ h3 {
   color: var(--faint);
 }
 
-/* ---- shell -------------------------------------------------------------- */
+/* ---- shell --------------------------------------------------------------
+ * Two layers, per the design: a global top bar that never moves (cluster,
+ * workspace, terminal, credentials) and the page below it. The bar is full
+ * width so the cluster switcher is the first thing on every page; the sidebar
+ * beneath it keeps the fleet one click away.
+ */
 .shell {
   display: grid;
+  overflow-x: clip;
   grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas:
+    "top top"
+    "side main";
   min-height: 100vh;
 }
 
-.sidebar {
-  border-right: 1px solid var(--hairline);
-  background: var(--elevated);
-  padding: var(--space-5) var(--space-3);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
+.topbar {
+  grid-area: top;
   position: sticky;
   top: 0;
-  height: 100vh;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  border-bottom: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--canvas) 88%, transparent);
+  backdrop-filter: saturate(1.4) blur(10px);
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-1) 0;
+  color: var(--ink);
+  border-right: 1px solid var(--hairline);
+  margin-right: var(--space-1);
+}
+.brand:hover {
+  text-decoration: none;
+  color: var(--ink);
 }
 .brand-mark {
   width: 22px;
@@ -189,13 +208,85 @@ h3 {
   font-weight: 600;
   font-size: 15px;
   letter-spacing: -0.02em;
+  display: block;
+  line-height: 1.1;
 }
 .brand-sub {
+  display: block;
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--mute);
+}
+
+.topbar-scopes {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+.topbar-actions .btn.active {
+  background: var(--hairline-soft);
+}
+
+/* The switcher is a label + control pair, minted like a spec-sheet field. */
+.switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.switcher .eyebrow {
+  white-space: nowrap;
+}
+.switcher select,
+.switcher input {
+  height: 30px;
+  width: 100%;
+  max-width: 260px;
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.switcher input {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  max-width: 190px;
+}
+.terminal-trigger {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sidebar {
+  grid-area: side;
+  border-right: 1px solid var(--hairline);
+  background: var(--elevated);
+  padding: var(--space-5) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  position: sticky;
+  top: 49px;
+  max-height: calc(100vh - 49px);
+  overflow-y: auto;
 }
 
 .nav {
@@ -230,6 +321,16 @@ h3 {
   font-size: 11px;
   color: var(--mute);
 }
+.nav .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+  display: inline-block;
+}
+.nav .dot.on {
+  background: var(--link);
+}
 
 .sidebar-foot {
   margin-top: auto;
@@ -241,6 +342,7 @@ h3 {
 }
 
 .main {
+  grid-area: main;
   min-width: 0;
   padding: var(--space-6) var(--space-6) var(--space-7);
 }
@@ -452,6 +554,26 @@ h3 {
   background: var(--elevated);
   overflow: hidden;
 }
+/* On a phone the four columns are wider than the screen; scrolling the table
+ * keeps the age readable instead of clipping it off the card. */
+@media (max-width: 640px) {
+  .table-wrap {
+    overflow-x: auto;
+  }
+  .table-wrap table {
+    min-width: 460px;
+  }
+  .main {
+    padding: var(--space-4) var(--space-3) var(--space-6);
+  }
+  .hero {
+    padding: var(--space-4);
+  }
+  h1 {
+    font-size: 26px;
+    line-height: 32px;
+  }
+}
 table {
   width: 100%;
   border-collapse: collapse;
@@ -535,10 +657,18 @@ td.num {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--elevated);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
 }
 .tabs button {
   height: 26px;
   padding: 0 10px;
+  white-space: nowrap;
+  flex: 0 0 auto;
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -657,23 +787,138 @@ select:focus-visible,
   gap: var(--space-3);
 }
 
+/* ---- AICoder terminal drawer -------------------------------------------- */
+.drawer-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgb(0 0 0 / 18%);
+  display: flex;
+  justify-content: flex-end;
+}
+.drawer {
+  width: min(520px, 100vw);
+  height: 100%;
+  background: var(--elevated);
+  border-left: 1px solid var(--hairline);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  animation: drawer-in 160ms ease-out;
+}
+@keyframes drawer-in {
+  from {
+    transform: translateX(12px);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drawer {
+    animation: none;
+  }
+}
+.drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  border-bottom: 1px solid var(--hairline);
+}
+.drawer-head h2 {
+  margin-top: 2px;
+}
+.drawer-body {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  overflow-y: auto;
+}
+.terminal-screen {
+  min-height: 220px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+  padding: var(--space-3);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
 /* ---- responsive --------------------------------------------------------- */
 @media (max-width: 900px) {
   .shell {
     grid-template-columns: 1fr;
+    grid-template-areas:
+      "top"
+      "side"
+      "main";
+  }
+  .topbar {
+    flex-wrap: wrap;
+    padding: var(--space-2) var(--space-4);
+  }
+  .brand {
+    margin-right: auto;
+    border-right: 0;
+  }
+  .topbar-actions {
+    margin-left: 0;
+  }
+  .terminal-trigger span,
+  .topbar-actions .btn span {
+    display: none;
+  }
+  .topbar-actions .btn {
+    padding: 0 9px;
+  }
+  .topbar-scopes {
+    order: 3;
+    flex: 1 1 100%;
+    gap: var(--space-3);
+  }
+  .switcher {
+    flex: 1 1 0;
+  }
+  .switcher select,
+  .switcher input {
+    max-width: none;
   }
   .sidebar {
     position: static;
-    height: auto;
+    max-height: none;
     border-right: 0;
     border-bottom: 1px solid var(--hairline);
+    padding: var(--space-3) var(--space-2);
+    gap: var(--space-3);
   }
-  .nav {
+  .sidebar-foot {
+    display: none;
+  }
+  /* One scrolling row of destinations; nested cluster lists fold into it. */
+  .sidebar > .nav {
     flex-direction: row;
     overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .sidebar > .nav::-webkit-scrollbar {
+    display: none;
+  }
+  .sidebar > .nav > .nav {
+    flex-direction: row;
+    gap: 2px;
+  }
+  .sidebar .nav a {
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
   .nav-label {
     display: none;
+  }
+  .detail-grid .spread {
+    align-items: flex-start;
+    flex-direction: column;
   }
   .main {
     padding: var(--space-5) var(--space-4) var(--space-6);

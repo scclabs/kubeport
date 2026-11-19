@@ -6,6 +6,10 @@
  * bookmarks `/clusters/beijing` and the browser asks the hub for that path.
  * Hash keeps every navigation client-side with no server rewrite, which means
  * the same bundle also opens from `file://` during development.
+ *
+ * A route may carry `?workspace=` (`#/clusters/beijing?workspace=team-a`).
+ * The workspace selector writes it there so a copied link reopens the same
+ * tenant scope, and the cluster view reads it when it lists namespaced kinds.
  */
 
 export interface Route {
@@ -18,12 +22,21 @@ export interface Route {
 export function parseRoute(hash: string): Route {
   const path = hash.replace(/^#/, "").replace(/^\/+/, "");
   const [head, second, third] = path.split("/");
+  // `second` may still be `<name>?workspace=<ws>`; split it apart before
+  // decoding so a workspace name containing a slash survives.
+  const [secondPath, query = ""] = (second ?? "").split("?");
+  const params = new URLSearchParams(query);
+  const scoped = params.get("workspace") || undefined;
+  const tab = third?.split("?")[0];
+
   switch (head) {
     case "clusters":
-      return second ? { view: "cluster", cluster: decodeURIComponent(second), tab: third } : { view: "overview" };
+      return secondPath
+        ? { view: "cluster", cluster: decodeURIComponent(secondPath), tab, workspace: scoped }
+        : { view: "overview" };
     case "workspaces":
-      return second
-        ? { view: "workspace", workspace: decodeURIComponent(second) }
+      return secondPath
+        ? { view: "workspace", workspace: decodeURIComponent(secondPath) }
         : { view: "workspace" };
     case "settings":
       return { view: "settings" };
@@ -33,19 +46,27 @@ export function parseRoute(hash: string): Route {
 }
 
 export function href(route: Route): string {
+  const scope = route.workspace ? `?workspace=${encodeURIComponent(route.workspace)}` : "";
   switch (route.view) {
-    case "cluster":
-      return `#/clusters/${encodeURIComponent(route.cluster ?? "")}${route.tab ? "/" + route.tab : ""}`;
+    case "cluster": {
+      const tab = route.tab ? `/${route.tab}` : "";
+      // The query has to follow the last path segment, so the tab goes first.
+      return `#/clusters/${encodeURIComponent(route.cluster ?? "")}${tab}${scope}`;
+    }
     case "workspace":
       return route.workspace ? `#/workspaces/${encodeURIComponent(route.workspace)}` : "#/workspaces";
     case "settings":
       return "#/settings";
     default:
-      return "#/";
+      return "#/" + scope;
   }
 }
 
 /** navigate updates the hash, which drives the render loop. */
 export function navigate(route: Route): void {
-  window.location.hash = href(route);
+  const next = href(route);
+  if (window.location.hash === next) {
+    return;
+  }
+  window.location.hash = next;
 }

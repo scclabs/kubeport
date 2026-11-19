@@ -74,7 +74,18 @@ export interface WorkspaceOverview {
   }>;
 }
 
+export interface ClusterOverview {
+  cluster: Cluster;
+  pods?: { running: number; total: number };
+}
+
+export interface VersionInfo {
+  version: string;
+  agents: number;
+}
+
 const KEY_STORAGE = "kp.apiKey";
+/** API_KEY_EVENT fires after storeKey, so every open view reloads together. */
 export const API_KEY_EVENT = "kp:api-key-changed";
 
 export function storedKey(): string {
@@ -98,6 +109,11 @@ export function storeKey(key: string): void {
     /* storage unavailable; nothing to persist */
   }
   window.dispatchEvent(new CustomEvent(API_KEY_EVENT));
+}
+
+export function subscribeKey(fn: () => void): () => void {
+  window.addEventListener(API_KEY_EVENT, fn);
+  return () => window.removeEventListener(API_KEY_EVENT, fn);
 }
 
 async function request<T>(path: string, workspace?: string): Promise<T> {
@@ -126,28 +142,33 @@ async function request<T>(path: string, workspace?: string): Promise<T> {
   return body as T;
 }
 
+/** hubVersion reports the hub build and how many agents are dialled in. */
+export function hubVersion(): Promise<VersionInfo> {
+  return request<VersionInfo>("/api/v1/version");
+}
+
 /** listClusters returns every registered cluster. */
 export function listClusters(): Promise<ListResponse<Cluster>> {
   return request<ListResponse<Cluster>>("/api/v1/clusters");
-}
-
-export interface ClusterOverview {
-  cluster: Cluster;
-  pods?: { running: number; total: number };
 }
 
 export function clusterOverview(name: string): Promise<ClusterOverview> {
   return request<ClusterOverview>(`/api/v1/clusters/${encodeURIComponent(name)}/overview`);
 }
 
-/** listKind reads one kind from one cluster, using the header-based routing. */
+/**
+ * listKind reads one kind from one cluster, using the header-based routing.
+ * When `workspace` is set the hub also accepts `?workspace=`, which is what
+ * makes a copied console URL reproducible outside the browser.
+ */
 export function listKind(
   cluster: string,
   kind: string,
   workspace?: string,
 ): Promise<ListResponse<ProjectedObject>> {
+  const path = `/api/v1/clusters/${encodeURIComponent(cluster)}/kinds/${encodeURIComponent(kind)}`;
   return request<ListResponse<ProjectedObject>>(
-    `/api/v1/clusters/${encodeURIComponent(cluster)}/kinds/${encodeURIComponent(kind)}`,
+    workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
     workspace,
   );
 }
@@ -156,13 +177,18 @@ export function workspaceOverview(workspace: string): Promise<WorkspaceOverview>
   return request<WorkspaceOverview>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/overview`);
 }
 
-export interface VersionInfo {
-  version: string;
-  agents: number;
-}
-
-export function hubVersion(): Promise<VersionInfo> {
-  return request<VersionInfo>("/api/v1/version");
+/**
+ * sandboxExecURL is the WebSocket URL the AICoder drawer dials.
+ *
+ * The hub does not serve this route yet — the semantic API refuses `exec`
+ * with an explicit "use kpctl exec" hint — so the caller treats a failed
+ * handshake as the expected state and says so, rather than reconnecting.
+ */
+export function sandboxExecURL(claim: string, workspace?: string): string {
+  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const path = `/api/v1/sandboxclaims/${encodeURIComponent(claim)}:exec`;
+  const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
+  return `${scheme}//${window.location.host}${path}${query}`;
 }
 
 /** describe renders an unknown thrown value as a sentence for the UI. */

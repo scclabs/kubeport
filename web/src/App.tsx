@@ -1,0 +1,292 @@
+/**
+ * The console shell: a persistent top bar, a fleet sidebar, the page.
+ *
+ * The design asks for a two-layer navigation — a global bar (cluster switcher,
+ * workspace scope, the AICoder terminal, credentials) that never moves, and
+ * the page below it. The sidebar keeps the fleet one click away and is what
+ * makes a large fleet navigable; the bar is what makes a *scoped* fleet
+ * navigable, because cluster and workspace apply to every page under it.
+ *
+ * There is no store and no cache: every page fetches from the hub, so a
+ * re-render only ever shows what the cluster said. The 30 s refresh exists
+ * because a console that shows a stale fleet is worse than one that shows none.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  API_KEY_EVENT,
+  hubVersion,
+  listClusters,
+  storedKey,
+  type Cluster,
+  type VersionInfo,
+} from "./api";
+import { href, navigate, type Route } from "./router";
+import { storedWorkspace, storeWorkspace, subscribeWorkspace } from "./workspace";
+import { TerminalDrawer } from "./terminal";
+import type { Fleet } from "./viewprops";
+import { OverviewView } from "./views/Overview";
+import { ClusterView } from "./views/Cluster";
+import { WorkspaceView } from "./views/Workspace";
+import { SettingsView } from "./views/Settings";
+
+export type { Fleet, ViewProps } from "./viewprops";
+
+const REFRESH_MS = 30_000;
+
+export function App({ route }: { route: Route }) {
+  const [clusters, setClusters] = useState<Cluster[]>([]);
+  const [version, setVersion] = useState<VersionInfo | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [workspace, setWorkspaceState] = useState<string>(() => storedWorkspace());
+  const [terminalOpen, setTerminalOpen] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [list, v] = await Promise.all([listClusters(), hubVersion()]);
+      setClusters(list.items);
+      setVersion(v);
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), REFRESH_MS);
+    const offKey = () => void load();
+    window.addEventListener(API_KEY_EVENT, offKey);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener(API_KEY_EVENT, offKey);
+    };
+  }, [load]);
+
+  // A workspace chosen in another tab — or by the picker on the workspaces page
+  // — applies here too, because the kind queries below read this value.
+  useEffect(() => subscribeWorkspace(setWorkspaceState), []);
+
+  const setWorkspace = useCallback(
+    (next: string) => {
+      storeWorkspace(next);
+      // Keep the URL honest: a link copied from the bar reopens the same scope.
+      if (route.view === "cluster" || route.view === "overview") {
+        navigate({ ...route, workspace: next || undefined });
+      }
+    },
+    [route],
+  );
+
+  const fleet: Fleet = useMemo(
+    () => ({ clusters, version, error, reload: () => void load() }),
+    [clusters, version, error, load],
+  );
+
+  // Nothing to show and nothing to ask with: the settings page is the only
+  // useful destination, so open on it rather than an empty dashboard.
+  const noKey = !storedKey();
+  const blocked = clusters.length === 0 && (Boolean(error) || noKey);
+
+  const body = () => {
+    if (blocked) {
+      return <main className="main"><SettingsView route={route} fleet={fleet} workspace={workspace} setWorkspace={setWorkspace} /></main>;
+    }
+    const props = { route, fleet, workspace, setWorkspace };
+    switch (route.view) {
+      case "cluster":
+        return <ClusterView {...props} />;
+      case "workspace":
+        return <WorkspaceView {...props} />;
+      case "settings":
+        return <SettingsView {...props} />;
+      default:
+        return <OverviewView {...props} />;
+    }
+  };
+
+  return (
+    <div className="shell">
+      <TopBar
+        route={route}
+        fleet={fleet}
+        workspace={workspace}
+        setWorkspace={setWorkspace}
+        onTerminal={() => setTerminalOpen(true)}
+      />
+      <Sidebar route={route} fleet={fleet} />
+      {body()}
+      <TerminalDrawer open={terminalOpen} onClose={() => setTerminalOpen(false)} workspace={workspace} />
+    </div>
+  );
+}
+
+function brand() {
+  return (
+    <a className="brand" href={href({ view: "overview" })}>
+      <span className="brand-mark" aria-hidden="true" />
+      <span>
+        <span className="brand-name">kubeport</span>
+        <span className="brand-sub">harbor</span>
+      </span>
+    </a>
+  );
+}
+
+function TopBar({
+  route,
+  fleet,
+  workspace,
+  setWorkspace,
+  onTerminal,
+}: {
+  route: Route;
+  fleet: Fleet;
+  workspace: string;
+  setWorkspace: (workspace: string) => void;
+  onTerminal: () => void;
+}) {
+  const ready = fleet.clusters.filter((c) => c.ready).length;
+  const sorted = [...fleet.clusters].sort((a, b) => a.name.localeCompare(b.name));
+  const [draft, setDraft] = useState(workspace);
+
+  useEffect(() => setDraft(workspace), [workspace]);
+
+  const applyWorkspace = () => {
+    const value = draft.trim();
+    setWorkspace(value);
+    if (value && route.view !== "workspace") {
+      navigate({ ...route, workspace: value });
+    }
+  };
+
+  return (
+    <header className="topbar">
+      {brand()}
+      <div className="topbar-scopes">
+        <label className="switcher">
+          <span className="eyebrow">cluster</span>
+          <select
+            aria-label="Cluster"
+            value={route.view === "cluster" ? (route.cluster ?? "") : ""}
+            onChange={(ev) => {
+              const name = ev.target.value;
+              if (name) {
+                navigate({ view: "cluster", cluster: name, tab: "devboxes", workspace: workspace || undefined });
+              } else {
+                navigate({ view: "overview", workspace: workspace || undefined });
+              }
+            }}
+          >
+            <option value="">All clusters · {ready}/{fleet.clusters.length} ready</option>
+            {sorted.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.displayName ? `${c.displayName} (${c.name})` : c.name} · {c.ready ? "ready" : c.phase || "unknown"}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="switcher">
+          <span className="eyebrow">workspace</span>
+          <input
+            type="text"
+            aria-label="Workspace"
+            placeholder="tenant workspace"
+            value={draft}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(ev) => setDraft(ev.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === "Enter") {
+                applyWorkspace();
+              }
+            }}
+            onBlur={() => {
+              if (draft.trim() !== workspace) {
+                applyWorkspace();
+              }
+            }}
+          />
+        </label>
+      </div>
+      <div className="topbar-actions">
+        <button className="btn terminal-trigger" onClick={onTerminal} title="Open the AICoder web terminal">
+          <TerminalIcon />
+          <span>AICoder</span>
+        </button>
+        <a className={`btn ${route.view === "settings" ? "active" : ""}`.trim()} href={href({ view: "settings" })}>
+          <KeyIcon />
+          <span>Keys</span>
+        </a>
+      </div>
+    </header>
+  );
+}
+
+function Sidebar({ route, fleet }: { route: Route; fleet: Fleet }) {
+  const ready = fleet.clusters.filter((c) => c.ready).length;
+  const sorted = [...fleet.clusters].sort((a, b) => a.name.localeCompare(b.name));
+
+  return (
+    <aside className="sidebar">
+      <nav className="nav">
+        <div className="nav-label eyebrow">Fleet</div>
+        <a href={href({ view: "overview" })} className={route.view === "overview" ? "active" : ""}>
+          Overview
+          <span className="count">{fleet.clusters.length}</span>
+        </a>
+        <a href={href({ view: "workspace" })} className={route.view === "workspace" ? "active" : ""}>
+          Workspaces
+        </a>
+        <a href={href({ view: "settings" })} className={route.view === "settings" ? "active" : ""}>
+          Settings
+        </a>
+
+        {sorted.length > 0 ? (
+          <div className="nav">
+            <div className="nav-label eyebrow">Clusters</div>
+            {sorted.map((c) => (
+              <a
+                key={c.name}
+                href={href({ view: "cluster", cluster: c.name })}
+                className={route.view === "cluster" && route.cluster === c.name ? "active" : ""}
+              >
+                <span className="row">
+                  <span className={`dot ${c.ready ? "on" : ""}`.trim()} />
+                  <span>{c.displayName || c.name}</span>
+                </span>
+                <span className="count">{c.connectMode === "Tunnel" ? "tunnel" : "direct"}</span>
+              </a>
+            ))}
+          </div>
+        ) : null}
+      </nav>
+
+      <div className="sidebar-foot">
+        <div className="eyebrow">Hub</div>
+        <div className="mono muted">
+          v{fleet.version?.version ?? "—"} · {ready}/{fleet.clusters.length} ready
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function TerminalIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M4.5 6.5 6.8 8.5 4.5 10.5M8.5 10.5h3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function KeyIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="5.5" cy="8" r="2.5" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M8 8h6.5M12 8v2.5M14 8v2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  );
+}

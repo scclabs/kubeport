@@ -1,0 +1,309 @@
+/**
+ * Settings: credentials for this browser.
+ *
+ * Two kinds of credential, both held client-side because the console has no
+ * server session:
+ *
+ *   - The API key, in localStorage and sent as a bearer header. "Log out" here
+ *     is a local wipe, and the page says so — an operator who assumes a cookie
+ *     was cleared would be wrong.
+ *   - SSH public keys, which the workspace CRD injects into the tenant's
+ *     `authorized_keys` secret (wellknown.DevBoxAuthorizedKeysSecret) for every
+ *     DevBox and sandbox this browser's operator opens. The console records
+ *     them and prints the exact `sshPublicKeys` stanza to put on the
+ *     Workspace; it does not apply the CRD.
+ */
+
+import { useEffect, useState } from "react";
+import { describe, storeKey, storedKey, type VersionInfo } from "../api";
+import type { ViewProps } from "../viewprops";
+import { Notice, PageHead, Pill } from "../ui";
+
+const SSH_STORAGE = "kp.sshPublicKeys";
+
+function storedSSHKeys(): string[] {
+  try {
+    const raw = localStorage.getItem(SSH_STORAGE);
+    if (!raw) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeSSHKeys(keys: string[]): void {
+  try {
+    if (keys.length > 0) {
+      localStorage.setItem(SSH_STORAGE, JSON.stringify(keys));
+    } else {
+      localStorage.removeItem(SSH_STORAGE);
+    }
+  } catch {
+    /* storage unavailable; the list just does not survive a reload */
+  }
+}
+
+/** isValidSSHKey checks the shape of an OpenSSH public key, not its algorithm. */
+function isValidSSHKey(key: string): boolean {
+  // Every accepted form is "<algorithm> <base64-blob>[ comment]" where the
+  // algorithm is whatever ssh-keygen prints on its own line. Matching that
+  // against a fixed list would go stale as OpenSSH adds key types; matching
+  // its shape does not, and the cluster rejects an invalid blob anyway.
+  const parts = key.trim().split(/\s+/);
+  if (parts.length < 2) {
+    return false;
+  }
+  const [algorithm, blob] = parts as [string, string];
+  return /^[A-Za-z0-9@._-]+$/.test(algorithm) && /^AAAA[0-9A-Za-z+/]+=*$/.test(blob);
+}
+
+export function SettingsView({ fleet, workspace }: ViewProps) {
+  return (
+    <main className="main">
+      <PageHead
+        title="Settings"
+        lede="This console is a thin client over the hub's semantic API. Everything it can do, `kpctl` can do with the same key."
+      />
+      <div className="detail-grid">
+        <div className="stack">
+          <APIKeyCard />
+          <SSHKeyCard workspace={workspace} />
+          <CLICard />
+        </div>
+        <div className="stack">
+          <HubCard version={fleet.version} error={fleet.error} />
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function APIKeyCard() {
+  const [value, setValue] = useState(() => storedKey());
+  const [saved, setSaved] = useState<"none" | "stored" | "cleared">("none");
+
+  const save = (next: string) => {
+    const trimmed = next.trim();
+    setValue(trimmed);
+    storeKey(trimmed);
+    setSaved(trimmed ? "stored" : "cleared");
+  };
+
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 12 }}>
+        credentials
+      </div>
+      <div className="field">
+        <label htmlFor="api-key">API key</label>
+        <div className="row">
+          <input
+            id="api-key"
+            type="password"
+            placeholder="kp_sk_…"
+            aria-label="API key"
+            value={value}
+            autoComplete="off"
+            spellCheck={false}
+            style={{ width: 340 }}
+            onChange={(ev) => setValue(ev.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === "Enter") {
+                save(value);
+              }
+            }}
+          />
+          <button className="btn primary" onClick={() => save(value)}>
+            Save
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              setValue("");
+              save("");
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      </div>
+      <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "60ch" }}>
+        Stored in localStorage, sent only to this origin as `Authorization: Bearer`. No cookie is set, so closing the tab
+        is not a logout — use Clear.
+      </p>
+      <div style={{ marginTop: 12 }}>
+        {saved === "stored" ? <Pill label="key stored for this browser" tone="ready" /> : null}
+        {saved === "cleared" ? <Pill label="key cleared" tone="degraded" /> : null}
+      </div>
+    </div>
+  );
+}
+
+function SSHKeyCard({ workspace }: { workspace: string }) {
+  const [keys, setKeys] = useState<string[]>(() => storedSSHKeys());
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+
+  // The list is per browser, so another tab closing a key should be visible
+  // here without a reload.
+  useEffect(() => {
+    const sync = (ev: StorageEvent) => {
+      if (ev.key === SSH_STORAGE) {
+        setKeys(storedSSHKeys());
+      }
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+
+  const add = () => {
+    const key = draft.trim();
+    if (!isValidSSHKey(key)) {
+      setError("an OpenSSH public key looks like `<type> AAAA… you@host` — paste the whole line from `cat ~/.ssh/id_<algo>.pub`");
+      return;
+    }
+    setError("");
+    const next = keys.includes(key) ? keys : [...keys, key];
+    setKeys(next);
+    storeSSHKeys(next);
+    setDraft("");
+  };
+  const remove = (key: string) => {
+    const next = keys.filter((k) => k !== key);
+    setKeys(next);
+    storeSSHKeys(next);
+  };
+
+  const stanza = JSON.stringify({ spec: { members: [{ name: "<you@tenant>", role: "member", sshPublicKeys: keys }] } }, null, 2);
+
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 12 }}>
+        ssh public keys
+      </div>
+      <div className="field">
+        <label htmlFor="ssh-key">Add a key</label>
+        <div className="row">
+          <input
+            id="ssh-key"
+            type="text"
+            placeholder="<type> AAAA… you@laptop"
+            aria-label="SSH public key"
+            value={draft}
+            autoComplete="off"
+            spellCheck={false}
+            style={{ flex: "1 1 340px" }}
+            onChange={(ev) => setDraft(ev.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === "Enter") {
+                add();
+              }
+            }}
+          />
+          <button className="btn" onClick={add}>
+            Add
+          </button>
+        </div>
+        {error ? (
+          <div className="mono" style={{ color: "var(--warning-deep)" }}>
+            {error}
+          </div>
+        ) : null}
+      </div>
+
+      {keys.length > 0 ? (
+        <div style={{ marginTop: 14 }}>
+          {keys.map((key) => {
+            const parts = key.split(/\s+/);
+            return (
+              <div key={key} className="spread" style={{ padding: "8px 0", borderBottom: "1px solid var(--hairline-soft)" }}>
+                <span className="mono" style={{ wordBreak: "break-all" }}>
+                  {parts[0]} …{key.slice(-24)}
+                  {parts[2] ? <span className="muted"> {parts[2]}</span> : null}
+                </span>
+                <button className="btn" onClick={() => remove(key)} aria-label={`Remove ${parts[0]} key`}>
+                  Remove
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="mono muted" style={{ margin: "14px 0 0" }}>
+          No keys yet. Keys are injected into the workspace authorized_keys secret, so a DevBox or sandbox started from
+          this tenant accepts `ssh root@&lt;devbox&gt;` without a password.
+        </p>
+      )}
+
+      <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "64ch" }}>
+        Tenant: {workspace || "— none selected"}. The console records keys in this browser only; the cluster reads them
+        from the Workspace object, so paste the stanza below into it (or run the `kpctl workspace` update).
+      </p>
+      {keys.length > 0 ? (
+        <pre className="mono" style={{ margin: "8px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-all", color: "var(--ink)" }}>
+          {stanza}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
+
+function CLICard() {
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 10 }}>
+        equivalent CLI
+      </div>
+      <pre className="mono" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
+        {"kpctl auth login --hub " + window.location.origin + " --api-key kp_sk_…"}
+      </pre>
+      <pre className="mono" style={{ margin: "8px 0 0", whiteSpace: "pre-wrap" }}>
+        {"kpctl auth kubeconfig --cluster <name> > ~/.kube/kubeport"}
+      </pre>
+    </div>
+  );
+}
+
+function HubCard({ version, error }: { version?: VersionInfo; error?: string }) {
+  return (
+    <div className="card">
+      <div className="eyebrow">hub</div>
+      <div style={{ marginTop: 10 }}>
+        {error && !version ? (
+          <HubError message={error} />
+        ) : version ? (
+          <>
+            <div className="spread" style={{ padding: "6px 0" }}>
+              <span className="muted">version</span>
+              <span className="mono">{version.version ?? "—"}</span>
+            </div>
+            <div className="spread" style={{ padding: "6px 0" }}>
+              <span className="muted">live agents</span>
+              <span className="mono">{version.agents ?? 0}</span>
+            </div>
+          </>
+        ) : (
+          // Not an error state: the page must be usable before the key is set,
+          // and the only "failure" at this point is that load() has not
+          // resolved yet.
+          <>
+            <div className="row">
+              <Pill label="no hub reached yet" tone="degraded" />
+            </div>
+            <p className="mono muted" style={{ margin: "10px 0 0" }}>
+              Save a key to contact the hub.
+            </p>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function HubError({ message }: { message: string }) {
+  const e = describe(new Error(message));
+  return <Notice kind="error" message={e.message} hint={e.hint ?? e.code} />;
+}

@@ -1,0 +1,72 @@
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The workload a freshly installed chart must be able to reconcile.
+#
+# Deliberately boring: no GPU, no network storage, no registry credentials.
+# The e2e job asks one question — does a chart built from this tree turn a
+# Workspace into a tenant and a DevBox into a running pod — and a fixture that
+# needs a node-class-specific flavor would answer a different question.
+#
+# test/e2e/e2e_test.go reads these by name; changing a name changes the test.
+---
+apiVersion: workspace.scclabs.dev/v1alpha1
+kind: Workspace
+metadata:
+  name: e2e
+spec:
+  displayName: E2E
+  # A role-bearing member is what makes the reconciler write a ClusterRole and
+  # a RoleBinding. Without one the RBAC path is never exercised, and that path
+  # is exactly what the chart's ClusterRole used to be missing.
+  members:
+    - name: e2e-user
+      role: owner
+  # A non-zero cap makes the reconciler write a ResourceQuota; zero means "no
+  # quota object" and would silently skip that half of the tenancy.
+  quota:
+    maxConcurrentJobs: 4
+---
+apiVersion: workspace.scclabs.dev/v1alpha1
+kind: InstanceType
+metadata:
+  name: e2e-small
+spec:
+  displayName: E2E Small
+  cpu: 1
+  memory: 1Gi
+---
+apiVersion: workspace.scclabs.dev/v1alpha1
+kind: ResourcePool
+metadata:
+  name: e2e
+spec:
+  displayName: E2E Pool
+  instanceTypes:
+    - e2e-small
+---
+# The smallest real workload: an always-running pod the operator owns, in the
+# namespace the Workspace reconciler created. `sshEnabled: false` keeps the
+# fixture from depending on an sshd-bearing image; the default entrypoint is
+# `sleep infinity`, so any shell-bearing image will do.
+apiVersion: devbox.scclabs.dev/v1alpha1
+kind: DevBox
+metadata:
+  name: e2e-box
+spec:
+  workspace: e2e
+  resourcePool: e2e
+  instanceType: e2e-small
+  image: busybox:1.36
+  sshEnabled: false

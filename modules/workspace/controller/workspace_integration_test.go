@@ -12,6 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build integration
+
+// These tests boot a real kube-apiserver + etcd through pkg/testenv. They are
+// behind a build tag, not merely skipped, because the skip is invisible: a
+// plain `go test ./...` would still pay the envtest bootstrap when the assets
+// happen to be installed, and CI would report "ok" having run nothing. The tag
+// makes the selection explicit — `make test` never sees this file, and
+// `make test-integration` is the only thing that does.
+
 package controller_test
 
 import (

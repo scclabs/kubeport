@@ -108,19 +108,57 @@ manifests: ## Render CRDs into the cluster chart (also the envtest fixture).
 
 ##@ Testing
 
+# Three tiers, three commands, no overlap:
+#
+#   make test              unit + pure tests, no cluster, no API server, fast.
+#   make test-integration  envtest: a real kube-apiserver+etcd, CRDs from the
+#                          chart. Files carry //go:build integration.
+#   make e2e               kind + Helm install + apply fixtures (hack/e2e).
+#
+# The split is enforced by build tags, not by t.Skip, so `make test` cannot
+# accidentally pick up a cluster test when KUBEBUILDER_ASSETS happens to be
+# set — which is exactly what used to happen here.
+
 .PHONY: test
-test: manifests $(SETUP_ENVTEST) ## Unit + control-plane tests. Scope with MOD=devbox.
+test: manifests $(SETUP_ENVTEST) ## Unit tests only (fast, no cluster). Scope with MOD=devbox.
+	@# No -tags=integration: anything behind that tag is invisible to this
+	@# target by construction, so the timeout budget belongs to the slow tiers.
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) --bin-dir $(LOCALBIN) -p path)" \
 		$(GO) test $(if $(MOD),./modules/$(MOD)/...,./...)
 ifeq ($(MOD),)
 	@cd $(APIS_DIR) && $(GO) test ./...
 endif
 
+# INTEGRATION_PKGS is the set of packages whose tests *exist only* under the
+# integration tag: the tagged package list minus the untagged one. Deriving it
+# from `go list` rather than hardcoding a tree means a new module's integration
+# tests are picked up without a Makefile edit, and the guard in the target below
+# fails when the tag compiles to nothing — the exact silent no-op this target
+# used to be.
+INTEGRATION_SCOPE := ./modules/... ./hub/...
+PACKAGES_WITH_TESTS = $(GO) list $(if $(1),-tags=$(1)) -f \
+	'{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $(INTEGRATION_SCOPE)
+INTEGRATION_PKGS = $(shell comm -13 \
+	<( $(call PACKAGES_WITH_TESTS,) | sort -u ) \
+	<( $(call PACKAGES_WITH_TESTS,integration) | sort -u ) 2>/dev/null)
+
 .PHONY: test-integration
-test-integration: $(SETUP_ENVTEST) manifests ## envtest integration tests (needs manifests).
+test-integration: manifests $(SETUP_ENVTEST) ## envtest control-plane tests (-tags=integration).
+	@# A gate that selects nothing passes silently, so assert that the tag
+	@# actually reaches at least one package whose tests it alone provides.
+	@if [ -z "$(INTEGRATION_PKGS)" ]; then \
+		echo "test-integration: no package gains tests under -tags=integration" >&2; \
+		echo "  (a test file is missing its //go:build integration line, or there are none)" >&2; \
+		exit 1; \
+	fi
+	@echo "integration-only packages:"; for p in $(INTEGRATION_PKGS); do echo "  $$p"; done
 	@echo "envtest assets: KUBEBUILDER_ASSETS=$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) --bin-dir $(LOCALBIN) -p path)"
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) --bin-dir $(LOCALBIN) -p path)" \
-		$(GO) test -tags=integration -count=1 -timeout 20m ./modules/... ./hub/...
+		$(GO) test -tags=integration -count=1 -timeout 20m $(INTEGRATION_PKGS)
+
+.PHONY: e2e
+e2e: ## Real-cluster smoke test: kind + Helm chart + fixtures (hack/e2e/run.sh).
+	@hack/e2e/run.sh
 
 .PHONY: lint
 lint: ## Architectural firewall + static checks (golangci-lint with depguard).

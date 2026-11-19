@@ -11,6 +11,8 @@
 coverage.out
 coverage.html
 .envtest/
+# hack/e2e/run.sh builds the operator here before baking it into an image.
+.e2e/
 
 # Go workspace files used for local multi-repo debugging
 go.work
@@ -20,6 +22,9 @@ go.work.sum
 web/node_modules/
 web/dist/
 web/.vite/
+
+# Claude Code agent worktrees: full checkouts of this repo, never source
+.claude/worktrees/
 
 # Editors / OS
 .DS_Store

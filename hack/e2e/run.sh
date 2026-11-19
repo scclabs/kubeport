@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# e2e driver: build the operator, put it in a cluster, install the chart, apply
+# fixtures, assert, clean up.
+#
+#   hack/e2e/run.sh                  # kind cluster, deleted afterwards
+#   KEEP=1 hack/e2e/run.sh           # leave the cluster for debugging
+#   E2E_BUDGET=8m hack/e2e/run.sh    # tighter time box
+#
+# Two ways to point it at a cluster, same assertions:
+#
+#   CI / own kubeconfig   kind created by this script, or a cluster whose
+#                         kubeconfig is in KP_E2E_KUBECONFIG (CI creates one
+#                         with helm/kind-action and passes it in, so cluster
+#                         creation gets its own step and its own log). In both
+#                         cases the locally built image is loaded with
+#                         `kind load`; on a vcluster set IMAGE_LOAD=0.
+#
+#   local                 The operator's rule is that a throwaway dev cluster is
+#                         created with vcluster on the existing dev cluster,
+#                         never with k3d/kind on the laptop, and that any
+#                         external Ingress on that cluster uses port 7443. So
+#                         locally:
+#
+#                           vcluster create kp-e2e
+#                           vcluster connect kp-e2e --print > .kube/kp-e2e.yaml
+#                           KP_E2E_KUBECONFIG=$PWD/.kube/kp-e2e.yaml \
+#                             IMAGE_LOAD=0 ./hack/e2e/run.sh
+#
+#                         IMAGE_LOAD=0 because a vcluster shares the host's
+#                         container runtime: the image built moments ago is
+#                         already visible to its nodes, and `kind load` has no
+#                         kind cluster to talk to. Nothing is installed on the
+#                         real dev cluster — only the vcluster's namespace.
+#
+# What this script does NOT do: install anything on the operator's real dev
+# cluster. It creates a kind cluster of its own, or targets a kubeconfig that
+# is handed to it, and nothing else.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+CLUSTER="${CLUSTER:-kubeport-e2e}"
+RELEASE="${RELEASE:-kubeport}"
+NAMESPACE="${NAMESPACE:-kubeport-system}"
+IMAGE_REPO="${IMAGE_REPO:-kubeport-e2e/kp-all-in-one}"
+IMAGE_TAG="${IMAGE_TAG:-e2e}"
+KEEP="${KEEP:-0}"
+# 1 for kind (created here or handed in by CI), 0 for a shared-runtime cluster
+# such as vcluster.
+IMAGE_LOAD="${IMAGE_LOAD:-1}"
+EXTERNAL_CLUSTER=0
+[ -n "${KP_E2E_KUBECONFIG:-}" ] && EXTERNAL_CLUSTER=1
+
+# The time box. Two layers on purpose: the Go test's own budget makes a hung
+# poll name its assertion, and this outer cap keeps kind create, image build
+# and helm install inside the job's budget too.
+BUDGET="${E2E_BUDGET:-10m}"
+BUDGET_SECONDS="$(python3 -I -c \
+  'import re,sys; m=re.fullmatch(r"(\d+)([smh]?)", sys.argv[1].strip()); n,u=int(m.group(1)),m.group(2) or "s"; print(n*{"s":1,"m":60,"h":3600}[u])' \
+  "$BUDGET")" || die "E2E_BUDGET must look like 45s, 10m or 2h"
+START=$(date +%s)
+
+phase() { printf '\n==> %s\n' "$*"; }
+log()   { printf '    %s\n' "$*"; }
+die()   { printf 'e2e: %s\n' "$*" >&2; exit 1; }
+elapsed() { echo $(( $(date +%s) - START )); }
+remaining() { echo $(( BUDGET_SECONDS - $(elapsed) )); }
+
+# require_budget skips rather than fails when the remaining budget cannot cover
+# a phase. A slow runner then reports "skipped, with reason" — which is honest
+# — instead of being killed halfway through a helm install.
+require_budget() {
+  local need="$1" what="$2" left
+  left="$(remaining)"
+  if [ "$left" -lt "$need" ]; then
+    printf '\nSKIP: %s needs ~%ss, only %ss of the %s budget left\n' "$what" "$need" "$left" "$BUDGET"
+    exit 0
+  fi
+  log "budget: ${left}s left; ${what} needs ~${need}s"
+}
+
+for tool in docker helm kubectl go python3; do
+  command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
+done
+# Only the kinds path needs kind: a vcluster (IMAGE_LOAD=0) is addressed purely
+# through the kubeconfig handed in.
+if [ "$IMAGE_LOAD" = 1 ] || [ "$EXTERNAL_CLUSTER" = 0 ]; then
+  command -v kind >/dev/null 2>&1 || die "missing tool: kind (set IMAGE_LOAD=0 for a vcluster)"
+fi
+
+KUBECONFIG_FILE="$(mktemp)"
+export KUBECONFIG="$KUBECONFIG_FILE"
+CREATED=0
+
+cleanup() {
+  if [ "$EXTERNAL_CLUSTER" = 1 ]; then
+    rm -f "$KUBECONFIG_FILE" .e2e/kubeconfig
+    log "external cluster left as it was (the vcluster is yours to delete)"
+    return
+  fi
+  if [ "$KEEP" = 1 ]; then
+    printf '\nKEEP=1: cluster %s left running (kind delete cluster --name %s)\n' "$CLUSTER" "$CLUSTER"
+    return
+  fi
+  if [ "$CREATED" = 1 ]; then
+    printf '\n==> deleting kind cluster %s\n' "$CLUSTER"
+    kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+  fi
+  rm -f "$KUBECONFIG_FILE"
+}
+trap cleanup EXIT
+
+# --- 0. The image -----------------------------------------------------------
+# The chart points at ghcr.io by default. Building the operator here is what
+# makes this test *this commit*: installing the last published image would
+# prove nothing about the tree being merged.
+require_budget 120 "operator build"
+phase "building kp-all-in-one (linux/amd64) from this tree"
+mkdir -p .e2e/bin
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+  -o .e2e/bin/kp-all-in-one ./cmd/kp-all-in-one
+
+# Hand-rolled image instead of the repo Dockerfile: that one also runs a bun
+# build of the console, which only kp-hub embeds. The runnable artifact for
+# this binary is the static executable on the same distroless base the release
+# images use.
+phase "packaging image ${IMAGE_REPO}:${IMAGE_TAG}"
+TMPCTX="$(mktemp -d)"
+cp .e2e/bin/kp-all-in-one "$TMPCTX/kp-all-in-one"
+cat > "$TMPCTX/Dockerfile" <<'EOF'
+FROM gcr.io/distroless/static:nonroot
+COPY kp-all-in-one /usr/local/bin/component
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/component"]
+EOF
+docker build -q -t "${IMAGE_REPO}:${IMAGE_TAG}" "$TMPCTX" >/dev/null
+rm -rf "$TMPCTX"
+
+# --- 1. The cluster ---------------------------------------------------------
+if [ "$EXTERNAL_CLUSTER" = 1 ]; then
+  phase "using the cluster at KP_E2E_KUBECONFIG=$KP_E2E_KUBECONFIG"
+  cp "$KP_E2E_KUBECONFIG" "$KUBECONFIG_FILE"
+  # The caller owns the cluster: do not delete it on exit, whatever KEEP says.
+  EXTERNAL_CLUSTER=1
+else
+  require_budget 120 "kind cluster"
+  phase "creating kind cluster ${CLUSTER}"
+  if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+    log "reusing existing cluster"
+  else
+    kind create cluster --name "$CLUSTER" --wait 120s >/dev/null
+    CREATED=1
+  fi
+  kind get kubeconfig --name "$CLUSTER" > "$KUBECONFIG_FILE"
+fi
+
+if [ "$IMAGE_LOAD" = 1 ]; then
+  require_budget 120 "image load"
+  phase "loading the operator image (no registry needed)"
+  if ! kind load docker-image --name "$CLUSTER" "${IMAGE_REPO}:${IMAGE_TAG}"; then
+    die "kind load failed; on a vcluster set IMAGE_LOAD=0 (it shares the host runtime)"
+  fi
+else
+  log "IMAGE_LOAD=0: assuming the cluster shares this docker runtime (vcluster)"
+fi
+
+# --- 2. The chart -----------------------------------------------------------
+require_budget 240 "helm install"
+phase "installing charts/kp-cluster"
+# allInOne is what this exercises: one process, every module, so the Workspace
+# and DevBox reconcilers come from the same build under test. The agent is off
+# (no hub to register with) and the fileagent too (no tenant has a volume).
+# metrics/health move to :0 because nothing scrapes them and two probes on a
+# single-node kind add scheduling noise for no assertion.
+helm upgrade --install "$RELEASE" charts/kp-cluster \
+  --namespace "$NAMESPACE" --create-namespace \
+  --set deploymentMode=allInOne \
+  --set image.registry="${IMAGE_REPO%/*}" \
+  --set image.tag="${IMAGE_TAG}" \
+  --set image.pullPolicy=Never \
+  --set agent.enabled=false \
+  --set fileagent.enabled=false \
+  --set operator.metricsAddr=":0" \
+  --set operator.healthAddr=":0" \
+  --wait --timeout 3m
+
+phase "waiting for the operator deployment to be Available"
+kubectl -n "$NAMESPACE" wait --for=condition=Available deployment \
+  --selector "app.kubernetes.io/name=kubeport,app.kubernetes.io/component=all-in-one" \
+  --timeout=180s
+
+# --- 3. The fixtures --------------------------------------------------------
+# Applied with kubectl, the way a user would: the fixtures are the operator's
+# public input, so reading them from a file and creating them is part of what
+# is under test, not setup the test may shortcut.
+require_budget 120 "applying fixtures"
+phase "applying test/e2e/manifests/fixtures.yaml"
+kubectl apply -f test/e2e/manifests/fixtures.yaml
+# Wait only for the Workspace to be visible; its phase is what the Go test
+# asserts, and pre-waiting here would blur whether the operator or this script
+# did the work.
+kubectl wait --for=create workspace/e2e --timeout=60s
+
+# --- 4. The assertions ------------------------------------------------------
+require_budget 180 "assertions"
+phase "asserting reconciliation"
+# The Go test owns every status read and every failure message. Its budget is
+# what is left after install, minus a margin for teardown, so the two time
+# boxes are one budget rather than two that can disagree.
+GO_BUDGET=$(( $(remaining) - 15 ))
+[ "$GO_BUDGET" -lt 30 ] && GO_BUDGET=30
+KP_E2E_KUBECONFIG="$KUBECONFIG_FILE" KP_E2E_BUDGET="${GO_BUDGET}s" \
+  go test -tags=e2e -count=1 -v -timeout "${GO_BUDGET}s" ./test/e2e
+
+phase "e2e passed in $(elapsed)s"

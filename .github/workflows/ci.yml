@@ -1,5 +1,21 @@
 # Continuous integration: prove the tree is buildable, testable, lint-clean and
 # within its own architecture rules before anything is published.
+#
+# Four go-side tiers, each in its own job so they fail independently and the
+# fast ones finish first:
+#
+#   go / apis / lint / web   compile, unit tests, generated-file drift, arch
+#                            firewall, console typecheck. No cluster.
+#   integration              envtest: a real kube-apiserver+etcd with the CRDs
+#                            the chart ships. Cluster, but no kubelet and no
+#                            RBAC enforcement — hence the tier below.
+#   e2e                      kind + Helm + the operator image built from this
+#                            commit + fixtures, asserted on status. This is the
+#                            only tier that sees the chart's ClusterRole.
+#
+# The three test tiers are selected by build tags (see the Makefile), not by
+# t.Skip, so "unit" cannot silently start running a control plane and
+# "integration" cannot silently select nothing.
 name: ci
 
 on:
@@ -16,7 +32,9 @@ concurrency:
 
 jobs:
   go:
+    name: build + unit
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -30,12 +48,12 @@ jobs:
       - name: vet
         run: make vet
       - name: generate and verify
-        run: |
-          make generate manifests
-          # Catches drift in generated Go and rendered charts, including the
-          # API module's zz_generated.deepcopy.go files.
-          git diff --exit-code -- apis charts
-      - name: test
+        # `make verify` re-runs controller-gen and fails on any diff, which is
+        # the same check as the old inline block but with the Makefile's list
+        # of controller-gen-owned paths, so it cannot drift from `make
+        # generate`'s output set.
+        run: make verify
+      - name: unit tests
         run: make test
       - name: architecture boundary
         run: go test ./test/boundary -run . -v
@@ -46,6 +64,7 @@ jobs:
   # purpose: an SDK should get CRD types, not controller-runtime.
   apis:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: apis
@@ -71,6 +90,7 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -85,12 +105,132 @@ jobs:
           version: v2.13.1
           install-only: true
       # `make lint` is two passes: the root module, then apis/, because a
-      # nested module is invisible to a `./...` sweep from above it.
+      # nested module is invisible to a `./...` sweep from above it. The
+      # build-tags in .golangci.yml make it cover the integration and e2e
+      # files too, which are otherwise not compiled during lint at all.
       - name: lint
         run: make lint
 
+  # envtest: reconciler + real apiserver + the chart's CRDs, no kubelet.
+  # Catches everything except RBAC (envtest's identity is cluster-admin) and
+  # anything that needs a scheduler — those are the e2e job's reason to exist.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            apis/go.sum
+      # Only the downloaded kube-apiserver/etcd binaries are cached. The
+      # setup-envtest *tool* is deliberately not: the Makefile installs it only
+      # when bin/setup-envtest is absent, so a cached (possibly older) binary
+      # would pin the tool to whatever version first populated the cache,
+      # silently ignoring a future bump. Installing a small Go program takes
+      # seconds; re-downloading ~90MB of assets happens on a cache miss only.
+      - name: cache kube-apiserver binaries
+        uses: actions/cache@v4
+        with:
+          path: bin/k8s
+          # Keyed on the same version as ENVTEST_K8S in the Makefile. Bumping
+          # one without the other only costs a cache miss, never a wrong
+          # binary, because `setup-envtest use 1.34.1` fetches on a miss.
+          key: envtest-binaries-${{ runner.os }}-1.34.1
+      # CRDs come from charts/kp-cluster/crds, which `make test-integration`
+      # regenerates first, so the suite always loads the manifests this commit
+      # would ship rather than a stale copy.
+      - name: integration (envtest)
+        run: make test-integration
+      # A skipped test is reported as `ok`. Assert that the control plane
+      # actually started: testenv.Start skips, rather than fails, when
+      # KUBEBUILDER_ASSETS is unusable, so without this check a broken asset
+      # download would look like a green suite that ran nothing. Scoped to this
+      # package's tests so an unrelated SKIP elsewhere cannot satisfy it.
+      - name: assert the control plane actually ran
+        run: |
+          set -o pipefail
+          # Absolute paths: setup-envtest echoes --bin-dir back verbatim, and go
+          # test runs each binary from the package directory, so a relative
+          # asset path that works at the repo root fails inside ./modules/...
+          KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.34.1 --bin-dir "$GITHUB_WORKSPACE/bin" -p path)" \
+            go test -tags=integration -count=1 -v ./modules/workspace/controller 2>&1 | tee /tmp/integration.log
+          grep -q -- '--- PASS: TestWorkspaceMaterializesTenant' /tmp/integration.log
+          if grep -q -- '--- SKIP' /tmp/integration.log; then
+            echo "integration tests skipped: KUBEBUILDER_ASSETS was not usable"
+            exit 1
+          fi
+
+  # kind inside the runner: the chart, the image and the RBAC rules together.
+  # This is the only job that can catch a missing rule in the chart's
+  # ClusterRole — the failure mode that leaves a Workspace in Pending forever
+  # while envtest, whose identity is cluster-admin, reports green.
+  e2e:
+    name: e2e (kind)
+    runs-on: ubuntu-latest
+    # Deliberately tight. A chart change that breaks reconciliation fails in
+    # minutes; a job that hangs waiting on a pod should fail at the timeout,
+    # not hold a runner for the default six hours.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            apis/go.sum
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      # The cluster is created here, not inside the driver, so "cluster did
+      # not come up" is its own step with its own log. The driver then treats
+      # it as an external cluster: it installs the chart and deletes nothing.
+      - name: create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          version: v0.27.0
+          cluster_name: kubeport-e2e
+      - name: point the driver at it
+        run: echo "KP_E2E_KUBECONFIG=$HOME/.kube/config" >> "$GITHUB_ENV"
+      # hack/e2e/run.sh owns the budget and exits 0 with a SKIP line when the
+      # remaining time cannot cover a phase. The Go test's own budget is set
+      # from what is left, so the two cannot disagree.
+      - name: e2e
+        env:
+          E2E_BUDGET: 12m
+          # kind shares the runner's docker daemon, so `kind load` is needed.
+          IMAGE_LOAD: "1"
+        run: |
+          set -o pipefail
+          hack/e2e/run.sh 2>&1 | tee /tmp/e2e.log
+      - name: collect diagnostics
+        if: failure()
+        run: |
+          echo '--- pods ---'
+          kubectl -n kubeport-system get pods -o wide || true
+          echo '--- operator deployment ---'
+          kubectl -n kubeport-system describe deployment -l app.kubernetes.io/name=kubeport || true
+          echo '--- workspaces ---'
+          kubectl get workspaces -o yaml || true
+          echo '--- devboxes ---'
+          kubectl get devboxes -o wide || true
+          echo '--- events ---'
+          kubectl -n kubeport-system get events --sort-by=.lastTimestamp | tail -40 || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-logs
+          path: /tmp/e2e.log
+          retention-days: 7
+
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

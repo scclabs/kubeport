@@ -16,6 +16,13 @@ version: "2"
 
 run:
   timeout: 5m
+  # Without these, `make lint` silently skips every tagged file: golangci-lint
+  # builds packages under the default constraints, so the envtest suite and the
+  # e2e harness would never be linted at all. Listing the tags here means the
+  # lint gate covers all three test tiers, not only the one CI runs fastest.
+  build-tags:
+    - integration
+    - e2e
 
 linters:
   default: none

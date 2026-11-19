@@ -89,7 +89,7 @@ func sandboxUpload(cmd *cobra.Command, cl *hubapi.Client, claim, local, remote s
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return &ui.Error{Code: "DECODE_FAILED", Message: err.Error()}
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "uploaded %s to %s (%d bytes)\n", local, out.Remote, out.Bytes)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "uploaded %s to %s (%d bytes)\n", local, out.Remote, out.Bytes)
 	return nil
 }
 
@@ -154,6 +154,6 @@ func sandboxDownload(cmd *cobra.Command, cl *hubapi.Client, claim, remote, local
 		cleanup()
 		return &ui.Error{Code: "RENAME_FAILED", Message: err.Error()}
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s to %s (%d bytes)\n", remote, local, n)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s to %s (%d bytes)\n", remote, local, n)
 	return nil
 }

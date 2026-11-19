@@ -30,7 +30,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,7 +52,11 @@ func main() {
 		caFile      = flag.String("tls-ca", envOr("KP_TLS_CA_FILE", "/etc/kubeport/tls/ca.crt"), "hub CA bundle")
 		kubeconfig  = flag.String("kubeconfig", envOr("KP_SPOKE_KUBECONFIG", ""), "spoke kubeconfig (default: the in-cluster service account)")
 		token       = flag.String("bootstrap-token", envOr("KP_BOOTSTRAP_TOKEN", ""), "one-time token from `kpctl cluster join`; exchanges for this cluster's certificate")
-		debug       = flag.Bool("debug", false, "enable debug logging")
+		transport   = flag.String("transport", envOr("KP_TRANSPORT", "auto"),
+			"tunnel framing: auto (ALPN picks http/2 when the hub offers it), h2 or yamux")
+		heartbeatInterval = flag.Duration("heartbeat-interval", 20*time.Second,
+			"how often to push a liveness heartbeat over the tunnel (0 disables it)")
+		debug = flag.Bool("debug", false, "enable debug logging")
 	)
 	flag.Parse()
 
@@ -86,9 +89,23 @@ func main() {
 		cancel()
 	}()
 
+	// One tunnel carries one HTTP exchange per hub call, whichever framing
+	// ALPN negotiated; the handler is the same either way, so a yamux agent
+	// and an h2 agent cannot drift into two behaviours.
 	backoff := time.Second
 	for ctx.Err() == nil {
-		t, err := tunnel.Dial(ctx, *hubURL, tunnel.Config{ClusterName: *clusterName, TLS: tlsCfg})
+		t, err := tunnel.DialAndServe(ctx, *hubURL, tunnel.Config{
+			ClusterName: *clusterName,
+			TLS:         tlsCfg,
+			Transport:   *transport,
+			// The heartbeat is what lets the hub separate "connected" from
+			// "connected and still working"; a yamux fallback simply carries
+			// none, and the hub treats that framing's connection as liveness.
+			HeartbeatInterval: *heartbeatInterval,
+			AgentVersion:      version.Version,
+			AgentCommit:       version.Commit,
+			Logger:            log,
+		}, spoke.forward)
 		if err != nil {
 			log.Warn("tunnel dial failed, retrying", "err", err, "backoff", backoff.String())
 			if !sleep(ctx, backoff) {
@@ -98,13 +115,15 @@ func main() {
 			continue
 		}
 		backoff = time.Second
-		log.Info("tunnel established", "hub", *hubURL, "cluster", *clusterName, "version", version.Version)
+		log.Info("tunnel established", "hub", *hubURL, "cluster", *clusterName,
+			"version", version.Version)
 
-		handler := func(ctx context.Context, conn net.Conn) {
-			tunnel.ServeConn(ctx, conn, spoke.forward)
+		// Block until the connection ends: Done closes on a dropped tunnel,
+		// ctx on a signal. Either way the loop redials above.
+		select {
+		case <-t.Done():
+		case <-ctx.Done():
 		}
-		t.Serve(ctx, handler)
-
 		log.Warn("tunnel lost, reconnecting")
 		_ = t.Close()
 	}

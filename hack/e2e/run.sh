@@ -185,8 +185,10 @@ phase "installing charts/kp-cluster"
 # allInOne is what this exercises: one process, every module, so the Workspace
 # and DevBox reconcilers come from the same build under test. The agent is off
 # (no hub to register with) and the fileagent too (no tenant has a volume).
-# metrics/health move to :0 because nothing scrapes them and two probes on a
-# single-node kind add scheduling noise for no assertion.
+# Metrics move to :0 because nothing scrapes them. Health stays on its port:
+# `--health-addr=:0` opens no listener, and the chart would then be probing a
+# closed port — the kubelet kills the container every 15 seconds and the Helm
+# install times out with a crash loop that looks like a reconciler bug.
 helm upgrade --install "$RELEASE" charts/kp-cluster \
   --namespace "$NAMESPACE" --create-namespace \
   --set deploymentMode=allInOne \

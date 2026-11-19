@@ -57,12 +57,14 @@ spec:
               containerPort: 8081
             - name: health
               containerPort: 8082
+          {{- if include "kp-cluster.probesServe" $ }}
           livenessProbe:
             httpGet: { path: /healthz, port: health }
             initialDelaySeconds: 15
           readinessProbe:
             httpGet: { path: /readyz, port: health }
             initialDelaySeconds: 5
+          {{- end }}
           resources:
             {{- toYaml .Values.operator.resources | nindent 12 }}
           securityContext:
@@ -130,12 +132,14 @@ spec:
               containerPort: 8081
             - name: health
               containerPort: 8082
+          {{- if include "kp-cluster.probesServe" $ }}
           livenessProbe:
             httpGet: { path: /healthz, port: health }
             initialDelaySeconds: 15
           readinessProbe:
             httpGet: { path: /readyz, port: health }
             initialDelaySeconds: 5
+          {{- end }}
           resources:
             {{- toYaml $.Values.operator.resources | nindent 12 }}
           securityContext:
@@ -198,12 +202,14 @@ spec:
               containerPort: 8081
             - name: health
               containerPort: 8082
+          {{- if include "kp-cluster.probesServe" $ }}
           livenessProbe:
             httpGet: { path: /healthz, port: health }
             initialDelaySeconds: 15
           readinessProbe:
             httpGet: { path: /readyz, port: health }
             initialDelaySeconds: 5
+          {{- end }}
           resources:
             {{- toYaml $.Values.operator.resources | nindent 12 }}
           securityContext:

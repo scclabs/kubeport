@@ -49,9 +49,14 @@ func (h *Hub) attach(cluster string, sess *yamux.Session) {
 	if prev, ok := h.tunnels[cluster]; ok && prev.Session() != nil {
 		_ = prev.Session().Close()
 	}
-	h.tunnels[cluster] = tunnel.NewTransport(sess, h.cfg.DefaultTimeout)
+	tr := tunnel.NewTransport(sess, h.cfg.DefaultTimeout)
+	h.tunnels[cluster] = tr
 	delete(h.configs, cluster)
 	h.mu.Unlock()
+
+	// The transport is now the route, so the inventory cache must rebind to it;
+	// the old informers were watching the previous session.
+	h.watchCluster(cluster, tunnelConfig(tr, h.cfg.DefaultTimeout))
 
 	h.log.Info("hub: cluster agent connected", "cluster", cluster)
 	go h.watchSession(cluster, sess)
@@ -66,8 +71,13 @@ func (h *Hub) watchSession(cluster string, sess *yamux.Session) {
 	if tr, ok := h.tunnels[cluster]; ok && tr.Session() == sess {
 		delete(h.tunnels, cluster)
 		delete(h.configs, cluster)
+		h.mu.Unlock()
+		// No route left, so no inventory: stale capacity numbers would let a
+		// scheduler pick a cluster that is not answering.
+		h.unwatchCluster(cluster)
+	} else {
+		h.mu.Unlock()
 	}
-	h.mu.Unlock()
 	h.log.Warn("hub: cluster agent disconnected", "cluster", cluster)
 }
 
@@ -91,11 +101,18 @@ const healthInterval = 60 * time.Second
 
 // startClusterHealthLoop probes every Direct cluster on a schedule so the
 // console and kpctl show a live phase without anyone having to issue a read.
+// The same tick retries watching any cluster the hub could not reach when it
+// started, so a cluster registered while the hub was down still appears on the
+// capacity board.
 func (h *Hub) startClusterHealthLoop(ctx context.Context) (stop func()) {
 	ticker := time.NewTicker(healthInterval)
 	done := make(chan struct{})
 	go func() {
 		defer ticker.Stop()
+		// Once at start: a hub restart must not show an empty capacity board
+		// for a full interval.
+		h.probeAll(ctx)
+		h.ensureInventorySubscribed()
 		for {
 			select {
 			case <-ctx.Done():
@@ -104,6 +121,7 @@ func (h *Hub) startClusterHealthLoop(ctx context.Context) (stop func()) {
 				return
 			case <-ticker.C:
 				h.probeAll(ctx)
+				h.ensureInventorySubscribed()
 			}
 		}
 	}()

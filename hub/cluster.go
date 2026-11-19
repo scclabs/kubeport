@@ -136,6 +136,9 @@ func (h *Hub) forget(cluster string) {
 	h.mu.Lock()
 	delete(h.configs, cluster)
 	h.mu.Unlock()
+	// The config is the route the informers were built on; dropping it without
+	// dropping them leaves the cache serving a credential that no longer works.
+	h.unwatchCluster(cluster)
 }
 
 // serverVersion reads the spoke's GitVersion.

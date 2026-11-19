@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
+	"github.com/scclabs/kubeport/hub/aggregator"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/tunnel"
 )
@@ -80,6 +81,11 @@ type Hub struct {
 	configs map[string]*rest.Config      // cluster -> base (non-impersonated) config
 	tunnels map[string]*tunnel.Transport // cluster -> live tunnel session
 
+	// inv is the cross-cluster inventory cache. invGen is bumped whenever a
+	// cluster's route changes so a stale informer is replaced, never reused.
+	inv    *aggregator.Cache
+	invGen map[string]uint64
+
 	sessions *sessionTracker
 	server   *http.Server
 }
@@ -116,6 +122,8 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 		keys:    keys,
 		configs: map[string]*rest.Config{},
 		tunnels: map[string]*tunnel.Transport{},
+		inv:     aggregator.New(),
+		invGen:  map[string]uint64{},
 	}, nil
 }
 
@@ -190,10 +198,13 @@ func (h *Hub) startTunnelServer(ctx context.Context) error {
 	return nil
 }
 
-// Close stops every tunnel and the HTTP server.
+// Close stops every tunnel, the inventory cache and the HTTP server.
 func (h *Hub) Close() error {
 	if h.sessions != nil {
 		_ = h.sessions.Close()
+	}
+	if h.inv != nil {
+		h.inv.Close()
 	}
 	if h.server != nil {
 		return h.server.Close()
@@ -287,6 +298,10 @@ func (h *Hub) baseConfig(mc *clusterv1alpha1.ManagedCluster) error {
 		h.mu.Lock()
 		h.configs[mc.Name] = cfg
 		h.mu.Unlock()
+		// A rebuilt config means the previous route is gone (credential or
+		// address changed), so the inventory informers built on it must be
+		// replaced rather than left retrying a dead endpoint.
+		h.watchCluster(mc.Name, cfg)
 		return nil
 	}
 }

@@ -28,7 +28,36 @@ remote.go    per-caller scoped dynamic client
 cluster.go   kubeconfig secrets, health probes, status writes
 tunnel.go    session table (attach / watch / hasTunnel)
 serve.go     console hosting, access log, transports
+aggregator/  cross-cluster SharedInformer cache + per-flavor startable counts
+inventory.go the cache's lifecycle hooks and its two HTTP endpoints
 ```
+
+## Inventory cache
+
+`aggregator` holds the two *inventory* kinds (`InstanceType`,
+`ResourcePool`) for every reachable cluster, so `/api/v1/inventory` and
+`kpctl cluster capacity` answer "where can this start" from memory instead of
+fanning out to N API servers per poll.
+
+Rules that keep it correct:
+
+- **Per-kind informer.** A client-go informer is bound to one resource and its
+  store only holds that resource. Subscribing two kinds means two informers,
+  each with its own store — sharing one silently returns the wrong kind.
+- **Generation, not reuse.** `Subscribe` is called whenever a cluster's route
+  changes (tunnel attached, direct config rebuilt) with a bumped generation. The
+  old informers are cancelled first: their reflector would otherwise retry
+  forever against a dead tunnel.
+- **Base identity.** Informers authenticate as the hub's base config, never an
+  impersonated caller — an informer tied to one key would die when it rotated.
+- **Cold is not zero.** An unsynced cluster reports `synced: false`; a caller
+  must not read a `0` before the first list as "no capacity".
+- **Hub may not import `modules/`.** So the cache reads objects as
+  `unstructured`, and the hub never learns what a `ResourcePool` means beyond
+  the two fields it divides.
+
+Workload listings (jobs, services, sandboxes) deliberately stay on the live
+path: a stale pod count is worse than a slow one.
 
 ## Two connection modes
 

@@ -38,6 +38,8 @@ import (
 //	/api/v1/clusters                     cluster inventory
 //	/api/v1/clusters/join                registration values for a new cluster
 //	/api/v1/clusters/{cluster}           one cluster, with its overview
+//	/api/v1/clusters/{cluster}/inventory per-flavor startable capacity
+//	/api/v1/inventory                    the same, across every cluster
 //	/api/v1/workspaces/{ws}/overview     tenant ladder across clusters
 //	/api/v1/apply                        server-side apply of a manifest
 //	/api/v1/clusters/{c}/kinds/{k}[/{n}] per-cluster addressing without headers
@@ -70,6 +72,8 @@ func (h *Hub) routes(mux *http.ServeMux) {
 		r.Post("/clusters/join", h.joinCluster)
 		r.Get("/clusters/{cluster}", h.getCluster)
 		r.Get("/clusters/{cluster}/overview", h.clusterOverview)
+		r.Get("/clusters/{cluster}/inventory", h.clusterInventory)
+		r.Get("/inventory", h.fleetInventory)
 
 		r.Get("/workspaces/{workspace}/overview", h.workspaceOverview)
 

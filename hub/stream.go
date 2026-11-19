@@ -80,7 +80,7 @@ func (h *Hub) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, kin
 	}
 	stream, err := clientsetFor(sc.cfg).CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, opts).Stream(r.Context())
 	if err != nil {
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	defer func() { _ = stream.Close() }()

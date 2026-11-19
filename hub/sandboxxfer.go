@@ -72,7 +72,7 @@ func (h *Hub) uploadSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, 
 	pr, pw := io.Pipe()
 	done := make(chan relayResult, 1)
 	go func() {
-		res := relayTar(r.Body, pw, remote)
+		res := relayTar(r.Body, pw)
 		_ = pw.CloseWithError(res.err)
 		done <- res
 	}()
@@ -222,7 +222,7 @@ type relayResult struct {
 }
 
 // relayTar re-emits a tar stream entry by entry, validating each header.
-func relayTar(src io.Reader, dst io.Writer, remote string) relayResult {
+func relayTar(src io.Reader, dst io.Writer) relayResult {
 	tr := tar.NewReader(src)
 	tw := tar.NewWriter(dst)
 	var res relayResult

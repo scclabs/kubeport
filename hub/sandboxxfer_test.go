@@ -17,7 +17,9 @@ package hub
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -57,7 +59,7 @@ func TestRelayTarForwardsThePayload(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	res := relayTar(bytes.NewReader(body.Bytes()), &out, "/work/data.bin")
+	res := relayTar(bytes.NewReader(body.Bytes()), &out)
 	if res.err != nil {
 		t.Fatalf("relayTar: %v", res.err)
 	}
@@ -88,7 +90,7 @@ func TestRelayTarRefusesAnEscape(t *testing.T) {
 	}
 	_ = tw.Close()
 
-	res := relayTar(bytes.NewReader(body.Bytes()), io.Discard, "/work/data.bin")
+	res := relayTar(bytes.NewReader(body.Bytes()), io.Discard)
 	if res.err == nil {
 		t.Fatal("an escaping entry was relayed")
 	}
@@ -98,12 +100,12 @@ func TestRelayTarRefusesAnEscape(t *testing.T) {
 }
 
 func TestTransferPath(t *testing.T) {
-	ok := httptest.NewRequest("GET", "/x?path=/work/data.bin", nil)
+	ok := httptest.NewRequestWithContext(context.Background(), "GET", "/x?path=/work/data.bin", http.NoBody)
 	if got, err := transferPath(ok); err != nil || got != "/work/data.bin" {
 		t.Fatalf("transferPath = %q, %v", got, err)
 	}
 	for _, bad := range []string{"", "work/x", "/work/../etc", "/work/./x", "/../x"} {
-		r := httptest.NewRequest("GET", "/x?path="+bad, nil)
+		r := httptest.NewRequestWithContext(context.Background(), "GET", "/x?path="+bad, http.NoBody)
 		if _, err := transferPath(r); err == nil {
 			t.Fatalf("transferPath accepted %q", bad)
 		}

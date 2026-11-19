@@ -84,7 +84,7 @@ func kindItems() []kindItem {
 func (h *Hub) authorizedClusters(ctx context.Context, p *identity.Principal) ([]ListItem, error) {
 	var list clusterv1alpha1.ManagedClusterList
 	if err := h.client.List(ctx, &list); err != nil {
-		return nil, fromAPI(err)
+		return nil, FromAPI(err)
 	}
 	items := make([]ListItem, 0, len(list.Items))
 	for i := range list.Items {
@@ -145,7 +145,7 @@ func (h *Hub) workspaceSummaryOf(ctx context.Context, p *identity.Principal, ws 
 
 	var list clusterv1alpha1.ManagedClusterList
 	if err := h.client.List(ctx, &list); err != nil {
-		return nil, fromAPI(err)
+		return nil, FromAPI(err)
 	}
 	ns := wellknown.WorkspaceNamespace(ws)
 
@@ -209,7 +209,7 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 
 	var list clusterv1alpha1.ManagedClusterList
 	if err := h.client.List(ctx, &list); err != nil {
-		return nil, fromAPI(err)
+		return nil, FromAPI(err)
 	}
 
 	// One goroutine per reachable cluster: a fleet of twenty must not take

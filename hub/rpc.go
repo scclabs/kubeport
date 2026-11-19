@@ -202,7 +202,7 @@ func (s *clusterRPC) Get(ctx context.Context, req *connect.Request[kubeportv1.Ge
 	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := s.h.client.Get(ctx, client.ObjectKey{Name: name}, &mc); err != nil {
-		return nil, rpcError(fromAPI(err))
+		return nil, rpcError(FromAPI(err))
 	}
 	item := s.h.toListItem(&mc)
 	return connect.NewResponse(&kubeportv1.GetClusterResponse{Cluster: clusterMessage(&item)}), nil
@@ -222,7 +222,7 @@ func (s *clusterRPC) Inventory(ctx context.Context, req *connect.Request[kubepor
 		// but cold one is a synced=false answer.
 		var mc clusterv1alpha1.ManagedCluster
 		if err := s.h.client.Get(ctx, client.ObjectKey{Name: name}, &mc); err != nil {
-			return nil, rpcError(fromAPI(err))
+			return nil, rpcError(FromAPI(err))
 		}
 		return connect.NewResponse(&kubeportv1.InventoryResponse{
 			Clusters: []*kubeportv1.ClusterInventory{inventoryMessage(s.h.inventoryFor(ctx, name))},
@@ -330,7 +330,7 @@ func (s *kindRPC) Get(ctx context.Context, req *connect.Request[kubeportv1.GetRe
 	}
 	sc, err := s.h.scope(ctx, c.principal, c.cluster, c.workspace)
 	if err != nil {
-		return nil, rpcError(fromAPI(err))
+		return nil, rpcError(FromAPI(err))
 	}
 	res := sc.dyn.Resource(kinds.GVR(&found))
 	var target dynamic.ResourceInterface = res
@@ -339,7 +339,7 @@ func (s *kindRPC) Get(ctx context.Context, req *connect.Request[kubeportv1.GetRe
 	}
 	obj, err := target.Get(ctx, req.Msg.GetName(), metav1.GetOptions{})
 	if err != nil {
-		return nil, rpcError(fromAPI(err))
+		return nil, rpcError(FromAPI(err))
 	}
 	raw, err := json.Marshal(obj.Object)
 	if err != nil {

@@ -27,7 +27,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hashicorp/yamux"
 	"k8s.io/client-go/rest"
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
@@ -60,9 +59,11 @@ type Manager struct {
 
 	mu sync.RWMutex
 	// configs records the resolved route: a non-nil config for Direct mode, a
-	// nil entry for Tunnel mode (liveness is the session, not the config).
+	// nil entry for Tunnel mode (liveness is the transport, not the config).
 	configs map[string]*rest.Config
-	tunnels map[string]*tunnel.Transport
+	// tunnels holds whichever framing each agent negotiated. The pool never
+	// inspects it: Tunnel mode is "is there a live Transport", h2 or yamux.
+	tunnels map[string]tunnel.Transport
 }
 
 // New builds a pool. build resolves Direct-mode kubeconfigs; on may be nil.
@@ -75,7 +76,7 @@ func New(timeout time.Duration, build BaseConfigBuilder, on SessionHandler) *Man
 		build:   build,
 		on:      on,
 		configs: map[string]*rest.Config{},
-		tunnels: map[string]*tunnel.Transport{},
+		tunnels: map[string]tunnel.Transport{},
 	}
 }
 
@@ -154,33 +155,34 @@ func (m *Manager) ensureBase(ctx context.Context, mc *clusterv1alpha1.ManagedClu
 	return nil
 }
 
-// Attach installs a live agent session.
+// Attach installs a live agent transport.
 //
-// A reconnecting agent replaces the previous session: the old transport is
-// closed and the cached route dropped, so the next request rebuilds against the
-// new session instead of writing into a dead one.
-func (m *Manager) Attach(cluster string, sess *yamux.Session) {
+// A reconnecting agent replaces the previous transport: the old one is closed
+// and the cached route dropped, so the next request rebuilds against the new
+// transport instead of writing into a dead one. Closing is what makes the old
+// watch goroutine finish, and it works the same for either framing.
+func (m *Manager) Attach(cluster string, tr tunnel.Transport) {
 	m.mu.Lock()
-	if prev, ok := m.tunnels[cluster]; ok && prev.Session() != nil {
-		_ = prev.Session().Close()
-	}
-	tr := tunnel.NewTransport(sess, m.timeout)
+	prev, had := m.tunnels[cluster]
 	m.tunnels[cluster] = tr
 	delete(m.configs, cluster)
 	m.mu.Unlock()
 
+	if had {
+		_ = prev.Close()
+	}
+
 	m.notifyAttach(cluster, m.tunnelConfig(tr))
-	go m.watch(cluster, sess)
+	go m.watch(cluster, tr)
 }
 
-// watch forgets a session when it ends.
-func (m *Manager) watch(cluster string, sess *yamux.Session) {
-	<-sess.CloseChan()
+// watch forgets a transport when it ends.
+func (m *Manager) watch(cluster string, tr tunnel.Transport) {
+	<-tr.Done()
 	m.mu.Lock()
-	// Only remove the mapping if it is still this session: a fast reconnect
+	// Only remove the mapping if it is still this transport: a fast reconnect
 	// may already have installed a newer one.
-	cur, ok := m.tunnels[cluster]
-	current := ok && cur.Session() == sess
+	current := m.tunnels[cluster] == tr
 	if current {
 		delete(m.tunnels, cluster)
 		delete(m.configs, cluster)
@@ -225,24 +227,50 @@ func (m *Manager) Invalidate(cluster string) {
 	m.mu.Unlock()
 }
 
-// CloseEveryTunnel closes each live session, for shutdown.
+// CloseEveryTunnel closes each live transport, for shutdown.
 func (m *Manager) CloseEveryTunnel() {
 	m.mu.Lock()
-	sessions := make([]*tunnel.Transport, 0, len(m.tunnels))
-	for _, tr := range m.tunnels {
-		sessions = append(sessions, tr)
-	}
-	m.tunnels = map[string]*tunnel.Transport{}
+	tunnels := m.tunnels
+	m.tunnels = map[string]tunnel.Transport{}
 	m.configs = map[string]*rest.Config{}
 	m.mu.Unlock()
-	for _, tr := range sessions {
-		if s := tr.Session(); s != nil {
-			_ = s.Close()
-		}
+	for _, tr := range tunnels {
+		_ = tr.Close()
 	}
 }
 
-func (m *Manager) tunnelConfig(tr *tunnel.Transport) *rest.Config {
+// Heartbeat returns the connection's heartbeat count and when the last beat
+// arrived. There is one only when the cluster's live transport is HTTP/2;
+// yamux has no heartbeat and reports zero.
+func (m *Manager) Heartbeat(cluster string) (count uint64, last time.Time, ok bool) {
+	m.mu.RLock()
+	tr := m.tunnels[cluster]
+	m.mu.RUnlock()
+	if tr == nil {
+		return 0, time.Time{}, false
+	}
+	if hb, isH2 := tr.(*tunnel.H2Transport); isH2 {
+		c, at := hb.Heartbeat()
+		return c, at, true
+	}
+	return 0, time.Time{}, false
+}
+
+// IsSilent reports whether a connected agent has not beaten within silence.
+//
+// A transport with no heartbeat (yamux) is judged by its connection alone: the
+// session closes when the peer goes away, so there is nothing to call silent. A
+// cluster with no tunnel is not silent, it is disconnected, and saying both
+// would make a caller choose which one to believe.
+func (m *Manager) IsSilent(cluster string, silence time.Duration) bool {
+	_, last, ok := m.Heartbeat(cluster)
+	if !ok || last.IsZero() {
+		return false
+	}
+	return time.Since(last) > silence
+}
+
+func (m *Manager) tunnelConfig(tr tunnel.Transport) *rest.Config {
 	return &rest.Config{
 		Host:          "https://" + tunnel.SpokeHost,
 		Transport:     tr,

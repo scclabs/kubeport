@@ -19,7 +19,6 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -28,100 +27,6 @@ import (
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
-
-// routes installs every hub endpoint:
-//
-//	/healthz, /readyz                    liveness and readiness
-//	/api/v1/version                      hub build
-//	/api/v1/kinds                        the addressable kind inventory
-//	/api/v1/openapi.json                 the semantic API as OpenAPI 3.1
-//	/api/v1/whoami                       the caller's server-side identity
-//	/api/v1/auth/methods                 which sign-in routes exist (public)
-//	/api/v1/auth/login, /auth/logout     password login -> session token
-//	/api/v1/auth/oidc/start, /callback   SSO: redirect out, session back
-//	/api/v1/rpc/...                      ConnectRPC over the same handlers (auth shared)
-//	/api/v1/clusters                     cluster inventory
-//	/api/v1/clusters/join                registration values for a new cluster
-//	/api/v1/clusters/enroll              one-time token exchange for an agent cert
-//	/api/v1/clusters/{cluster}           one cluster, with its overview
-//	/api/v1/clusters/{cluster}/inventory per-flavor startable capacity
-//	/api/v1/inventory                    the same, across every cluster
-//	/api/v1/workspaces/{ws}/overview     tenant ladder across clusters
-//	/api/v1/volumes/{v}/fs/{action}      list, stream or unpack volume files
-//	/api/v1/apply                        server-side apply of a manifest
-//	/api/v1/clusters/{c}/kinds/{k}[/{n}] per-cluster addressing without headers
-//	/api/v1/{kind}[/{name}[:action]]     semantic CRUD, kubectl-shaped
-//	/api/v1/{kind}/{name}/logs           log streaming
-//	/k8s/clusters/{cluster}/{api-path}   native Kubernetes API proxy
-//	/                                    embedded web console
-//
-// The semantic API deliberately mirrors kubectl's grammar — a noun, then a
-// name, then an optional action — because that is the shape an agent already
-// knows. The header-based routing (`X-Kubeport-Cluster`) exists so a script can
-// set the target once instead of threading it through every path.
-func (h *Hub) routes(mux *http.ServeMux) {
-	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.Recoverer, middleware.RealIP, h.accessLog)
-
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "agents": h.pool.TunnelCount()})
-	})
-	r.Get("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
-	})
-
-	r.Route("/api/v1", func(r chi.Router) {
-		r.Get("/version", h.version)
-		r.Get("/kinds", h.listKinds)
-		r.Get("/openapi.json", api.Handler())
-		r.Get("/whoami", h.whoami)
-		r.Get("/auth/methods", h.authMethods)
-		r.Post("/auth/login", h.login)
-		r.Post("/auth/logout", h.logout)
-		r.Get("/auth/oidc/start", h.oidcStart)
-		r.Get("/auth/oidc/callback", h.oidcCallback)
-		r.Post("/apply", h.apply)
-
-		r.Get("/clusters", h.listClusters)
-		r.Post("/clusters/join", h.joinCluster)
-		r.Post("/clusters/enroll", h.enrollAgent)
-		r.Get("/clusters/{cluster}", h.getCluster)
-		r.Get("/clusters/{cluster}/overview", h.clusterOverview)
-		r.Get("/clusters/{cluster}/inventory", h.clusterInventory)
-		r.Get("/inventory", h.fleetInventory)
-
-		r.Get("/workspaces/{workspace}/overview", h.workspaceOverview)
-
-		// Volume file transfer. Named before /{kind} so "volumes" is not
-		// mistaken for a kind, and spelled as a sub-path because the action
-		// (ls, cat, put) changes the semantics of the same resource.
-		r.HandleFunc("/volumes/{volume}/fs/{action}", h.proxyVolumeFile)
-		r.Get("/metering", h.metering)
-
-		// The agent-facing ConnectRPC surface. Mounted before /{kind} so the
-		// static prefix wins over the kind wildcard; both the bare prefix and
-		// its subtree are registered so a discovery request to /api/v1/rpc
-		// does not fall through to the semantic API and 404 as an unknown kind.
-		// Patterns inside this Route group are relative to /api/v1.
-		rpc := h.rpcHandler()
-		r.Handle("/rpc", rpc)
-		r.Handle("/rpc/*", rpc)
-
-		// Per-cluster addressing for callers that cannot set a header (a
-		// browser form, a plain curl). It shares the header path's handler.
-		r.HandleFunc("/clusters/{cluster}/kinds/{kind}", h.handleClusterKind)
-		r.HandleFunc("/clusters/{cluster}/kinds/{kind}/*", h.handleClusterKind)
-
-		r.HandleFunc("/{kind}", h.handleActiveClusterAPI)
-		r.HandleFunc("/{kind}/*", h.handleActiveClusterAPI)
-	})
-
-	r.Handle("/k8s/clusters/*", http.HandlerFunc(h.proxyKubernetes))
-
-	h.serveConsole(r)
-
-	mux.Handle("/", r)
-}
 
 // version reports the hub build so `kpctl version` can compare client and
 // server without a second call.
@@ -280,7 +185,7 @@ func (h *Hub) getCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, h.toListItem(&mc))
@@ -298,7 +203,7 @@ func (h *Hub) clusterOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	out := map[string]any{"cluster": h.toListItem(&mc)}
@@ -347,6 +252,17 @@ type ListItem struct {
 	// Ready only while an agent is attached, and the console needs to show a
 	// dropped agent before the next health probe notices.
 	AgentConnected bool `json:"agentConnected,omitempty"`
+	// AgentSilent separates "connected" from "connected and alive": true when
+	// the agent is attached but has not pushed a heartbeat recently. A dropped
+	// tunnel cannot produce this state, so a caller that sees it is looking at
+	// a live connection whose agent has wedged.
+	AgentSilent bool `json:"agentSilent,omitempty"`
+	// AgentVersion, LastHeartbeatAt and HeartbeatCount are what the agent last
+	// pushed. The count resets on reconnect, so a caller comparing two reads
+	// can tell a reconnecting agent from a stalled one.
+	AgentVersion    string       `json:"agentVersion,omitempty"`
+	LastHeartbeatAt *metav1.Time `json:"lastHeartbeatAt,omitempty"`
+	HeartbeatCount  int64        `json:"heartbeatCount,omitempty"`
 }
 
 func (h *Hub) toListItem(mc *clusterv1alpha1.ManagedCluster) ListItem {
@@ -360,6 +276,13 @@ func (h *Hub) toListItem(mc *clusterv1alpha1.ManagedCluster) ListItem {
 		EnabledCapabilities: mc.Spec.EnabledCapabilities,
 		Ready:               mc.Status.Phase == clusterv1alpha1.ClusterReady,
 		AgentConnected:      h.pool.HasTunnel(mc.Name),
+		// Silence is judged against the live transport, not the stored
+		// timestamp, so a listing asked between two status writes still knows
+		// whether the agent spoke 20 seconds ago or 20 minutes ago.
+		AgentSilent:     h.pool.IsSilent(mc.Name, agentSilenceAfter),
+		AgentVersion:    mc.Status.AgentVersion,
+		LastHeartbeatAt: mc.Status.LastHeartbeatAt,
+		HeartbeatCount:  mc.Status.HeartbeatCount,
 	}
 }
 
@@ -367,7 +290,7 @@ func (h *Hub) toListItem(mc *clusterv1alpha1.ManagedCluster) ListItem {
 // so a handler reads the same as it always did.
 func writeJSON(w http.ResponseWriter, status int, v any) { api.WriteJSON(w, status, v) }
 
-func writeErr(w http.ResponseWriter, err error) { api.WriteErr(w, err, fromAPI) }
+func writeErr(w http.ResponseWriter, err error) { api.WriteErr(w, err, FromAPI) }
 
 // fromAPI is passed to api.WriteErr so a Kubernetes status error becomes the
-// hub's vocabulary; it is declared in kindapi.go.
+// hub's vocabulary; it is FromAPI in kindapi.go, exported for hub/server.

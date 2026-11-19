@@ -37,7 +37,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hashicorp/yamux"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -45,6 +44,7 @@ import (
 	"github.com/scclabs/kubeport/hub/aggregator"
 	"github.com/scclabs/kubeport/hub/auth"
 	"github.com/scclabs/kubeport/hub/clustermgr"
+	"github.com/scclabs/kubeport/hub/server"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/tunnel"
 )
@@ -111,7 +111,6 @@ type Hub struct {
 	tunnelCA string
 
 	sessions *sessionTracker
-	server   *http.Server
 }
 
 // New wires the hub against the management cluster's controller-runtime client.
@@ -177,14 +176,8 @@ func (h *Hub) authenticate(r *http.Request) (*identity.Principal, error) {
 // Start launches the API server and the tunnel listener, blocking until ctx
 // is cancelled.
 func (h *Hub) Start(ctx context.Context) error {
-	mux := http.NewServeMux()
-	h.routes(mux)
-
-	h.server = &http.Server{
-		Addr:              h.cfg.ListenAddr,
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	server.MapError = FromAPI
+	gateway := server.New(h.Routes(), h.log)
 
 	if h.cfg.TunnelAddr != "" {
 		if h.cfg.TunnelTLS == nil {
@@ -201,23 +194,28 @@ func (h *Hub) Start(ctx context.Context) error {
 		stopHealth()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if err := h.server.Shutdown(shutdownCtx); err != nil {
+		if err := gateway.Shutdown(shutdownCtx); err != nil {
 			h.log.Error("hub: shutdown", "err", err)
 		}
 	}()
 
 	h.log.Info("hub: listening", "addr", h.cfg.ListenAddr, "tunnel", h.cfg.TunnelAddr)
-	if err := h.server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := gateway.Serve(h.cfg.ListenAddr); err != nil {
 		return err
 	}
 	return nil
 }
 
 func (h *Hub) startTunnelServer(ctx context.Context) error {
-	srv, err := tunnel.NewServer(h.cfg.TunnelAddr, tunnel.Config{TLS: h.cfg.TunnelTLS},
-		func(cluster string, sess *yamux.Session) {
+	srv, err := tunnel.NewServer(h.cfg.TunnelAddr, tunnel.Config{
+		TLS:         h.cfg.TunnelTLS,
+		OnHeartbeat: h.recordHeartbeat,
+	},
+		func(cluster string, tr tunnel.Transport) {
+			// One Transport is one live tunnel, whichever framing it
+			// negotiated; the pool never sees yamux or HTTP/2.
 			h.log.Info("hub: cluster agent connected", "cluster", cluster)
-			h.pool.Attach(cluster, sess)
+			h.pool.Attach(cluster, tr)
 		})
 	if err != nil {
 		return err
@@ -241,9 +239,6 @@ func (h *Hub) Close() error {
 	}
 	if h.inv != nil {
 		h.inv.Close()
-	}
-	if h.server != nil {
-		return h.server.Close()
 	}
 	return nil
 }

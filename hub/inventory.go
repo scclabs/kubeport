@@ -93,7 +93,7 @@ func (h *Hub) clusterInventory(w http.ResponseWriter, r *http.Request) {
 	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, h.inventoryFor(r.Context(), name))

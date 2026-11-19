@@ -112,7 +112,7 @@ func (h *Hub) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim, n
 	res := sc.dyn.Resource(kinds.GVR(kind)).Namespace(ns)
 	obj, err := res.Get(r.Context(), claim, metav1.GetOptions{})
 	if err != nil {
-		return nil, fromAPI(err)
+		return nil, FromAPI(err)
 	}
 	str := func(fields ...string) string {
 		cur := obj.Object
@@ -149,7 +149,7 @@ func (h *Hub) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim, n
 		LabelSelector: "app.kubernetes.io/name=" + strings.TrimSpace(name),
 	})
 	if err != nil {
-		return nil, fromAPI(err)
+		return nil, FromAPI(err)
 	}
 	if len(pods.Items) == 0 {
 		return nil, &api.Error{Status: http.StatusNotFound, Code: "NO_POD",

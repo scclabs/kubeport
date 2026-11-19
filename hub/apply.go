@@ -101,7 +101,7 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 
 	sc, err := h.scope(r.Context(), c.principal, c.cluster, c.workspace)
 	if err != nil {
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	ns := obj.GetNamespace()
@@ -141,7 +141,7 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 		obj.SetAnnotations(ann)
 	}
 	if _, err := target.Patch(r.Context(), obj.GetName(), types.ApplyPatchType, payload, opts); err != nil {
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, applyResult{

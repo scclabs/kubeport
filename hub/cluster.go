@@ -88,10 +88,17 @@ func (h *Hub) probe(ctx context.Context, mc *clusterv1alpha1.ManagedCluster) {
 	case clusterv1alpha1.ConnectTunnel:
 		if !h.pool.HasTunnel(mc.Name) {
 			mc.Status.Phase = clusterv1alpha1.ClusterUnhealthy
+			mc.Status.AgentSilent = false
 			setClusterCond(mc, metav1.ConditionFalse, "AgentDisconnected",
 				"no kp-cluster-agent is connected for this cluster")
 			break
 		}
+		// The beat is what says the agent is awake; the probe only says the
+		// spoke's APIServer answers. Judging silence here, on the same tick
+		// that writes status, keeps the console's answer from depending on how
+		// recently anyone happened to read the cluster.
+		_, lastBeat, _ := h.pool.Heartbeat(mc.Name)
+		judgeSilence(mc, lastBeat, now.Time)
 		version, err := h.serverVersion(ctx, mc.Name)
 		if err != nil {
 			mc.Status.Phase = clusterv1alpha1.ClusterUnhealthy
@@ -100,9 +107,13 @@ func (h *Hub) probe(ctx context.Context, mc *clusterv1alpha1.ManagedCluster) {
 		}
 		mc.Status.Phase = clusterv1alpha1.ClusterReady
 		mc.Status.KubernetesVersion = version
-		mc.Status.LastHeartbeatAt = &now
-		setClusterCond(mc, metav1.ConditionTrue, "AgentConnected",
-			"agent tunnel is live")
+		// Only a beat moves LastHeartbeatAt. Writing it from a successful probe
+		// would make a silent agent look alive, which is the one thing the
+		// field exists to prevent.
+		if !mc.Status.AgentSilent {
+			setClusterCond(mc, metav1.ConditionTrue, "AgentConnected",
+				"agent tunnel is live")
+		}
 	default:
 		if mc.Spec.KubeConfigSecretRef == "" {
 			mc.Status.Phase = clusterv1alpha1.ClusterUnhealthy

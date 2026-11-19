@@ -31,6 +31,7 @@ import (
 
 	kubeportv1 "github.com/scclabs/kubeport/hub/api/gen/kubeport/v1"
 	"github.com/scclabs/kubeport/hub/api/gen/kubeport/v1/kubeportv1connect"
+	"github.com/scclabs/kubeport/hub/server"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
@@ -59,14 +60,12 @@ func newRPCHub(t *testing.T) *Hub {
 }
 
 // newRPCserver mounts the hub's real route table and returns its base URL.
-// Using routes() rather than rpcHandler() alone is deliberate: the endpoint's
-// authentication must survive being reached at the path it is actually served
-// on, not only in isolation.
+// Using the gateway's Handler rather than rpcHandler() alone is deliberate:
+// the endpoint's authentication must survive being reached at the path it is
+// actually served on, not only in isolation.
 func newRPCserver(t *testing.T, h *Hub) *httptest.Server {
 	t.Helper()
-	mux := http.NewServeMux()
-	h.routes(mux)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(server.New(h.Routes(), h.log).Handler())
 	t.Cleanup(srv.Close)
 	return srv
 }

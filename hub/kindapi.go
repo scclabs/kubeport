@@ -77,7 +77,7 @@ func (h *Hub) resolveScope(ctx context.Context, p *identity.Principal, cluster, 
 	if cluster == "" {
 		var list clusterv1alpha1.ManagedClusterList
 		if err := h.client.List(ctx, &list); err != nil {
-			return nil, fromAPI(err)
+			return nil, FromAPI(err)
 		}
 		ready := make([]string, 0, len(list.Items))
 		for i := range list.Items {
@@ -118,7 +118,7 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 
 	sc, err := h.scope(r.Context(), c.principal, c.cluster, c.workspace)
 	if err != nil {
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	res := sc.dyn.Resource(kinds.GVR(kind))
@@ -135,7 +135,7 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 	case r.Method == http.MethodGet:
 		obj, err := target.Get(r.Context(), name, metav1.GetOptions{})
 		if err != nil {
-			writeErr(w, fromAPI(err))
+			writeErr(w, FromAPI(err))
 			return
 		}
 		writeJSON(w, http.StatusOK, obj)
@@ -156,7 +156,7 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 			return
 		}
 		if err != nil {
-			writeErr(w, fromAPI(err))
+			writeErr(w, FromAPI(err))
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "kind": kind.Kind, "name": name})
@@ -170,7 +170,7 @@ func (h *Hub) listKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind,
 	if r.URL.Query().Get("view") == "full" {
 		list, err := res.List(r.Context(), opts)
 		if err != nil {
-			writeErr(w, fromAPI(err))
+			writeErr(w, FromAPI(err))
 			return
 		}
 		writeJSON(w, http.StatusOK, list)
@@ -178,7 +178,7 @@ func (h *Hub) listKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind,
 	}
 	list, err := res.List(r.Context(), opts)
 	if err != nil {
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	items := make([]any, 0, len(list.Items))
@@ -220,7 +220,7 @@ func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kin
 				return
 			}
 		}
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
@@ -239,7 +239,7 @@ func (h *Hub) actKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, 
 			writeErr(w, api.NotFound(fmt.Sprintf("%s %q does not exist", kind.Kind, name), "run `kpctl "+kind.Name+" list` to see what exists"))
 			return
 		}
-		writeErr(w, fromAPI(err))
+		writeErr(w, FromAPI(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, obj)
@@ -418,8 +418,12 @@ func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return raw, nil
 }
 
-// fromAPI maps a Kubernetes status error onto the hub's error vocabulary.
-func fromAPI(err error) *api.Error {
+// FromAPI maps a Kubernetes or api error into the hub's error vocabulary.
+//
+// It is exported because the gateway package (hub/server) hands it to
+// api.WriteErr for the responses it writes itself: a miss on an unknown API
+// path, and a console that was not built into the image.
+func FromAPI(err error) *api.Error {
 	var ae *api.Error
 	if errors.As(err, &ae) {
 		return ae

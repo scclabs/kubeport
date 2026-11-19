@@ -22,9 +22,14 @@ hub.go        Config, Hub, New, Start, dial/dialFor
 auth/         caller authentication: bearer token -> *identity.Principal (API key today, OIDC/account login plug in here)
 clustermgr/   the route pool: Direct kubeconfig or live tunnel per cluster, invalidation on session drop
 aggregator/   cross-cluster SharedInformer cache + per-flavor startable counts
+server/       the wire layer: the route table, middleware chain and console host.
+              Owns no state and no handler — hub hands it a Routes table built
+              in http_table.go. server never imports a handler implementation.
 api/          the HTTP contract: structured errors + codes, the response writers,
               and the OpenAPI 3.1 document generated from the kind table
-routes.go     the route table + cluster/workspace overviews, /whoami
+routes.go     cluster/workspace overviews, /whoami, the kind-path adapters
+http_table.go the endpoint table as data: one named function per URL, handed
+              to server.New. Read this to see the whole API surface at once.
 kindapi.go    generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI
 apply.go      server-side apply + `clusters/join`, which mints the enrollment token
 bootstrap.go  enrollment: single-use token -> CSR -> CA-signed agent certificate
@@ -39,7 +44,7 @@ tunnel.go     the tunnel listener wrapper + the cluster health loop
 metering.go   cross-cluster usage rollups
 queries.go    the read projections BOTH protocols call (one implementation)
 rpc.go        ConnectRPC at /api/v1/rpc, same auth and scope as REST
-serve.go      console hosting, access log, transports
+serve.go      the hub build string and the per-cluster RoundTripper
 inventory.go  the cache's lifecycle hooks and its two HTTP endpoints
 ```
 

@@ -69,8 +69,8 @@ Consequences, all handled by the Makefile but easy to trip over:
 
 ### The twelve modules, one line each
 
-Read a module's own `AGENTS.md` before changing it — it is that module's local
-contract (CRDs, watched resources, promised fields).
+Read a module's own `AGENTS.md` before changing it: it is that module's local
+contract.
 
 - [workspace](modules/workspace/AGENTS.md) — tenants, pools, queues, instance types, SSH keys
 - [image](modules/image/AGENTS.md) — the image dock: build, commit, import, inspect, warm
@@ -138,7 +138,6 @@ and update `cli/schema.go` so `kpctl schema` knows it — an agent that cannot
 introspect a kind will invent its fields.
 
 ## Delivery
-
 Source is private; artifacts are public:
 `ghcr.io/scclabs/kubeport/{component}:{tag}`, Helm
 `oci://ghcr.io/scclabs/charts/{chart}`. Consumers set

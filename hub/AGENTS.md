@@ -30,14 +30,35 @@ apply.go      server-side apply + `clusters/join`, which mints the enrollment to
 bootstrap.go  enrollment: single-use token -> CSR -> CA-signed agent certificate
 stream.go     pod log resolution and streaming
 exec.go       exec/attach attachment
+sandboxxfer.go tar-over-exec file transfer for sandbox claims (:upload, :download)
+files.go      the volume file relay to the per-tenant kp-fileagent (service proxy)
 proxy.go      /k8s/clusters/{cluster}/... with impersonation
 remote.go     per-caller scoped dynamic client
 cluster.go    kubeconfig secrets, health probes, status writes
 tunnel.go     the tunnel listener wrapper + the cluster health loop
 metering.go   cross-cluster usage rollups
+queries.go    the read projections BOTH protocols call (one implementation)
+rpc.go        ConnectRPC at /api/v1/rpc, same auth and scope as REST
 serve.go      console hosting, access log, transports
 inventory.go  the cache's lifecycle hooks and its two HTTP endpoints
 ```
+
+## Two protocols, one implementation
+
+`kpctl` and the console speak REST; agents also get ConnectRPC at
+`/api/v1/rpc/...`, defined in `hub/api/proto/kubeport/v1` and generated into
+`hub/api/gen` (`buf generate`; the commands are in `hub/api/buf.gen.yaml`).
+Services: `ClusterService` (List, Get, Inventory), `WorkspaceService`
+(Overview, Quota), `KindService` (List, Get), `MeteringService` (Usage).
+
+This is not a second API. Every RPC method authenticates through `rpcAuth`,
+which calls the same `h.authenticate` every REST handler calls, then resolves
+its target through the same `resolveScope`, and finally calls the projection in
+`queries.go` that the REST handler also calls. **A new query goes in
+`queries.go`, never in an RPC method** — otherwise the two protocols begin
+answering the same question differently. An unauthenticated RPC call is
+rejected before the handler runs (`hub/rpc_test.go` pins this).
+
 
 ## Authentication
 

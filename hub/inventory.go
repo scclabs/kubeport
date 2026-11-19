@@ -78,14 +78,7 @@ func (h *Hub) fleetInventory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	views := make([]inventoryView, 0, len(h.inv.Clusters()))
-	for _, name := range h.inv.Clusters() {
-		if p.Authorize(name, "") != nil {
-			continue
-		}
-		views = append(views, h.inventoryOf(name))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"clusters": views})
+	writeJSON(w, http.StatusOK, map[string]any{"clusters": h.fleetInventoryFor(p)})
 }
 
 // clusterInventory is the same answer for one cluster.
@@ -103,13 +96,7 @@ func (h *Hub) clusterInventory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fromAPI(err))
 		return
 	}
-	if !h.inv.Synced(name) {
-		// The caller may be the first request after a hub restart. Wait for
-		// the first list instead of reporting a cold zero, but only as long as
-		// the cache's own bound allows.
-		h.inv.WaitForSync(r.Context(), name, aggregator.WaitTimeout)
-	}
-	writeJSON(w, http.StatusOK, h.inventoryOf(name))
+	writeJSON(w, http.StatusOK, h.inventoryFor(r.Context(), name))
 }
 
 func (h *Hub) inventoryOf(name string) inventoryView {

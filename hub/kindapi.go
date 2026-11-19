@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,18 +63,20 @@ func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 	if err != nil {
 		return nil, api.Unauthenticated(err.Error(), "run `kpctl auth login`")
 	}
-	cluster := r.Header.Get(api.HeaderCluster)
-	workspace := r.Header.Get(api.HeaderWorkspace)
-	// A key scoped to one workspace is pinned to it. Without this, omitting
-	// the header reached the cluster-wide path and escaped the scope check
-	// entirely, because Authorize only validates a workspace that was named.
-	if workspace == "" && len(p.Workspaces) == 1 {
-		workspace = p.Workspaces[0]
-	}
+	return h.resolveScope(r.Context(), p, r.Header.Get(api.HeaderCluster), r.Header.Get(api.HeaderWorkspace))
+}
 
+// resolveScope picks the cluster and tenant an authenticated caller targets.
+//
+// REST reads its target from headers (resolveCall); ConnectRPC reads it from
+// the request message. Both funnel through here so the fallback-to-the-sole-
+// Ready-cluster rule and the scope check are literally the same code, not two
+// copies that can drift.
+func (h *Hub) resolveScope(ctx context.Context, p *identity.Principal, cluster, workspace string) (*call, error) {
+	workspace = resolveWorkspace(p, workspace)
 	if cluster == "" {
 		var list clusterv1alpha1.ManagedClusterList
-		if err := h.client.List(r.Context(), &list); err != nil {
+		if err := h.client.List(ctx, &list); err != nil {
 			return nil, fromAPI(err)
 		}
 		ready := make([]string, 0, len(list.Items))
@@ -294,9 +297,11 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 			Message: "exec is only available on a sandbox claim",
 			Hint:    "only sandbox claims can be exec'd; use the SSH gateway for devboxes"}
 	case "upload", "download":
+		// Handled before this switch for a sandbox claim (hub/sandboxxfer.go).
+		// Any other kind reaching here is a misuse of the patch surface.
 		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
-			Message: ":" + action + " is not a spec change",
-			Hint:    "file transfer needs a byte stream; use the /k8s proxy's pod/cp equivalent"}
+			Message: ":" + action + " is only available on a sandbox claim",
+			Hint:    "use `kpctl sandbox " + action + "`"}
 	default:
 		return nil, api.BadRequest("unknown action :"+action,
 			"supported: stop, start, resume, pause, unpause, scale, rollout, resize, release")

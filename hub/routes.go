@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
-	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
@@ -40,6 +39,7 @@ import (
 //	/api/v1/auth/methods                 which sign-in routes exist (public)
 //	/api/v1/auth/login, /auth/logout     password login -> session token
 //	/api/v1/auth/oidc/start, /callback   SSO: redirect out, session back
+//	/api/v1/rpc/...                      ConnectRPC over the same handlers (auth shared)
 //	/api/v1/clusters                     cluster inventory
 //	/api/v1/clusters/join                registration values for a new cluster
 //	/api/v1/clusters/enroll              one-time token exchange for an agent cert
@@ -98,6 +98,15 @@ func (h *Hub) routes(mux *http.ServeMux) {
 		r.HandleFunc("/volumes/{volume}/fs/{action}", h.proxyVolumeFile)
 		r.Get("/metering", h.metering)
 
+		// The agent-facing ConnectRPC surface. Mounted before /{kind} so the
+		// static prefix wins over the kind wildcard; both the bare prefix and
+		// its subtree are registered so a discovery request to /api/v1/rpc
+		// does not fall through to the semantic API and 404 as an unknown kind.
+		// Patterns inside this Route group are relative to /api/v1.
+		rpc := h.rpcHandler()
+		r.Handle("/rpc", rpc)
+		r.Handle("/rpc/*", rpc)
+
 		// Per-cluster addressing for callers that cannot set a header (a
 		// browser form, a plain curl). It shares the header path's handler.
 		r.HandleFunc("/clusters/{cluster}/kinds/{kind}", h.handleClusterKind)
@@ -140,20 +149,7 @@ func (h *Hub) listKinds(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.caller(w, r); !ok {
 		return
 	}
-	items := make([]map[string]any, 0, len(kinds.Kinds))
-	for _, k := range kinds.Kinds {
-		items = append(items, map[string]any{
-			"name":          k.Name,
-			"kind":          k.Kind,
-			"group":         k.Group,
-			"version":       k.Version,
-			"plural":        k.Plural,
-			"namespaced":    k.Namespaced,
-			"clusterScoped": k.ClusterScoped,
-			"apiResource":   k.APIResource(),
-			"aliases":       k.Aliases,
-		})
-	}
+	items := kindItems()
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
@@ -265,19 +261,10 @@ func (h *Hub) listClusters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(r.Context(), &list); err != nil {
-		writeErr(w, fromAPI(err))
+	items, err := h.authorizedClusters(r.Context(), p)
+	if err != nil {
+		writeErr(w, err)
 		return
-	}
-	// A key scoped to some clusters must not discover the others: the fleet
-	// inventory is itself information about the platform.
-	items := make([]ListItem, 0, len(list.Items))
-	for i := range list.Items {
-		if p.Authorize(list.Items[i].Name, "") != nil {
-			continue
-		}
-		items = append(items, h.toListItem(&list.Items[i]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
@@ -338,54 +325,12 @@ func (h *Hub) workspaceOverview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
-	ws := chi.URLParam(r, "workspace")
-	if err := p.Authorize("", ws); err != nil {
-		writeErr(w, api.Forbidden(err.Error(), ""))
+	out, err := h.workspaceSummaryOf(r.Context(), p, chi.URLParam(r, "workspace"))
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
-
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(r.Context(), &list); err != nil {
-		writeErr(w, fromAPI(err))
-		return
-	}
-	ns := wellknown.WorkspaceNamespace(ws)
-
-	type clusterView struct {
-		Cluster string         `json:"cluster"`
-		Ready   bool           `json:"ready"`
-		Objects map[string]any `json:"objects,omitempty"`
-		Error   string         `json:"error,omitempty"`
-	}
-	views := make([]clusterView, 0, len(list.Items))
-	for i := range list.Items {
-		mc := &list.Items[i]
-		view := clusterView{Cluster: mc.Name, Ready: h.pool.HasTunnel(mc.Name) || mc.Status.Phase == clusterv1alpha1.ClusterReady}
-		if !view.Ready {
-			views = append(views, view)
-			continue
-		}
-		sc, err := h.scope(r.Context(), p, mc.Name, ws)
-		if err != nil {
-			view.Error = err.Error()
-			views = append(views, view)
-			continue
-		}
-		counts := map[string]any{}
-		for i := range kinds.Kinds {
-			k := &kinds.Kinds[i]
-			if !k.Namespaced {
-				continue
-			}
-			res := sc.dyn.Resource(kinds.GVR(k)).Namespace(ns)
-			if list, err := res.List(r.Context(), metav1.ListOptions{Limit: 500}); err == nil {
-				counts[k.Plural] = len(list.Items)
-			}
-		}
-		view.Objects = counts
-		views = append(views, view)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"workspace": ws, "namespace": ns, "clusters": views})
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ListItem is the cross-cluster inventory projection the console renders.

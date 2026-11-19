@@ -1,0 +1,65 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package kubeport.v1;
+
+option go_package = "github.com/scclabs/kubeport/hub/api/gen/kubeport/v1;kubeportv1";
+
+// MetricTotal is one metric's summed quantity over a window. Quantities are
+// decimal strings, exactly as UsageRecord stores them, because a billing total
+// that drifts in the last digit is a support ticket.
+message MetricTotal {
+  string metric = 1;
+  string quantity = 2;
+  string amount = 3;
+  string currency = 4;
+  int32 records = 5;
+}
+
+// ClusterUsage is one cluster's contribution to a usage answer.
+//
+// An error here means that cluster could not be read; the fleet total excludes
+// it and says so in UsageResponse.errors, because a silently omitted cluster
+// would under-bill.
+message ClusterUsage {
+  string cluster = 1;
+  string error = 2;
+  repeated MetricTotal totals = 3;
+  int32 record_count = 4;
+}
+
+message UsageRequest {
+  string workspace = 1;
+  // RFC3339 window bounds. Records are selected by window overlap, so a
+  // monthly window and a daily query both see a record that straddles the
+  // boundary.
+  string from = 2;
+  string to = 3;
+}
+
+message UsageResponse {
+  string workspace = 1;
+  string from = 2;
+  string to = 3;
+  repeated MetricTotal totals = 4;
+  repeated ClusterUsage clusters = 5;
+  repeated string errors = 6;
+}
+
+// MeteringService sums UsageRecords for one tenant across every cluster.
+service MeteringService {
+  rpc Usage(UsageRequest) returns (UsageResponse);
+}

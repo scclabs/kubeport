@@ -19,12 +19,10 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"sync"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
@@ -79,74 +77,13 @@ func (h *Hub) metering(w http.ResponseWriter, r *http.Request) {
 	if ws == "" {
 		ws = r.Header.Get(api.HeaderWorkspace)
 	}
-	if ws == "" && len(p.Workspaces) == 1 {
-		ws = p.Workspaces[0]
-	}
-	if err := p.Authorize("", ws); err != nil {
-		writeErr(w, api.Forbidden(err.Error(), ""))
-		return
-	}
+	ws = resolveWorkspace(p, ws)
 
-	from, to, err := parseWindow(q.Get("from"), q.Get("to"))
+	out, err := h.usage(r.Context(), p, ws, q.Get("from"), q.Get("to"))
 	if err != nil {
-		writeErr(w, api.BadRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z"))
+		writeErr(w, err)
 		return
 	}
-
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(r.Context(), &list); err != nil {
-		writeErr(w, fromAPI(err))
-		return
-	}
-
-	// One goroutine per reachable cluster: a fleet of twenty must not take
-	// twenty round trips in sequence.
-	views := make([]clusterMeters, len(list.Items))
-	var wg sync.WaitGroup
-	for i := range list.Items {
-		mc := &list.Items[i]
-		if !h.pool.HasTunnel(mc.Name) && mc.Status.Phase != clusterv1alpha1.ClusterReady {
-			views[i] = clusterMeters{Cluster: mc.Name, Error: "cluster is not ready"}
-			continue
-		}
-		wg.Add(1)
-		go func(i int, cluster string) {
-			defer wg.Done()
-			views[i] = h.clusterMeters(r.Context(), p, cluster, ws, from, to)
-		}(i, mc.Name)
-	}
-	wg.Wait()
-
-	out := usageTotals{
-		Workspace: ws,
-		From:      formatTime(from),
-		To:        formatTime(to),
-		Clusters:  views,
-	}
-	sum := map[string]*metricTotal{}
-	for i := range views {
-		if views[i].Error != "" {
-			out.Errors = append(out.Errors, views[i].Cluster+": "+views[i].Error)
-			continue
-		}
-		for _, t := range views[i].Totals {
-			acc, ok := sum[t.Metric]
-			if !ok {
-				acc = &metricTotal{Metric: t.Metric, Currency: t.Currency}
-				sum[t.Metric] = acc
-			}
-			acc.Quantity = addDecimal(acc.Quantity, t.Quantity)
-			acc.Amount = addDecimal(acc.Amount, t.Amount)
-			acc.Records += t.Records
-			if acc.Currency == "" {
-				acc.Currency = t.Currency
-			}
-		}
-	}
-	for _, t := range sum {
-		out.Totals = append(out.Totals, *t)
-	}
-	sort.Slice(out.Totals, func(i, j int) bool { return out.Totals[i].Metric < out.Totals[j].Metric })
 	writeJSON(w, http.StatusOK, out)
 }
 

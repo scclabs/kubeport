@@ -1,0 +1,78 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package kubeport.v1;
+
+option go_package = "github.com/scclabs/kubeport/hub/api/gen/kubeport/v1;kubeportv1";
+
+// KindInfo is one addressable kind. It is the same row GET /api/v1/kinds
+// emits, projected from pkg/kinds, so an agent cannot learn a kind over one
+// protocol that the other does not serve.
+message KindInfo {
+  string name = 1;
+  string kind = 2;
+  string group = 3;
+  string version = 4;
+  string plural = 5;
+  bool namespaced = 6;
+  bool cluster_scoped = 7;
+  string api_resource = 8;
+  repeated string aliases = 9;
+}
+
+message ListKindsRequest {}
+
+message ListKindsResponse {
+  repeated KindInfo items = 1;
+  int32 total = 2;
+}
+
+message GetResourceRequest {
+  // Any spelling LookupKind accepts: singular, plural or alias.
+  string kind = 1;
+  string name = 2;
+  // Empty cluster means the caller's sole Ready cluster.
+  string cluster = 3;
+  string workspace = 4;
+}
+
+message Resource {
+  string api_version = 1;
+  string kind = 2;
+  string name = 3;
+  string namespace = 4;
+  // json is the canonical object JSON, byte for byte what
+  // GET /api/v1/{kind}/{name} returns. It is carried as JSON rather than
+  // google.protobuf.Struct so the two protocols cannot diverge on how a
+  // Kubernetes object is projected.
+  bytes json = 5;
+}
+
+message GetResourceResponse {
+  Resource resource = 1;
+}
+
+// KindService publishes the catalog and reads one object through the same
+// impersonated path the REST CRUD routes use.
+//
+// Watch is deliberately absent: it needs a long-lived watch stream through the
+// tunnel, which has a different lifetime and failure model from these unary
+// queries. Agents poll the list today; a watch lands when the transport
+// carries it without inventing a second connection model.
+service KindService {
+  rpc List(ListKindsRequest) returns (ListKindsResponse);
+  rpc Get(GetResourceRequest) returns (GetResourceResponse);
+}

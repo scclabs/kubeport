@@ -40,6 +40,8 @@ apis/                    its own Go module: github.com/scclabs/kubeport/apis
 pkg/                     stateless libraries (kubeutil, tunnel, harbor, testenv, operators)
 modules/{name}/          one module: controller/ + pkg/ + AGENTS.md
 hub/                     kp-hub: semantic API, console host, tunnel server
+  server/                HTTP mechanics only: router, middleware, MapError, console
+  http_table.go          the one place a Routes table is built from Hub methods
 cli/                     kpctl (cli/ui = shared types, cli/hubapi = API client, cli/cmd = commands)
 cmd/                     thin entrypoints; they compose modules, nothing else
 charts/                  kubeport-hub, kubeport-cluster (CRDs live here, and envtest loads them)
@@ -126,6 +128,15 @@ reads status fields only.
 
 ## Conventions
 
+- **The tunnel negotiates its own framing.** `pkg/tunnel` offers `h2` and a
+  yamux label over ALPN on one port; an agent that sends no ALPN is served as
+  yamux, so an old fleet keeps connecting. On either framing one `RoundTrip` is
+  one exchange. The hub is the connection's only HTTP/2 client and the agent its
+  only server, which is why liveness is a hub-issued poll of `HeartbeatPath` and
+  not a push. The ALPN label must stay exactly `"h2"`: `net/http` refuses a
+  connection whose negotiated protocol is anything else before it reads a byte.
+  Never hand the hub's client an `*http.Client` over the tunnel conn — the pool
+  keys connections by address, sees a duplicate, and closes the tunnel.
 - **API groups**: `{module}.scclabs.dev/v1alpha1`. One group per module, owned
   by that module. Never put another module's types in your group.
 - **Workspaces are namespaces.** `Workspace` is cluster-scoped; every namespaced

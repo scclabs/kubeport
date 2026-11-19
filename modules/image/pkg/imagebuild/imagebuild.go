@@ -35,7 +35,19 @@ import (
 // HelperImage is the platform helper that performs snapshot, import and
 // commit work. It exists because those three modes are not a build: they copy
 // or export an existing filesystem, which BuildKit cannot express.
-const HelperImage = "ghcr.io/scclabs/kubeport/image-helper:latest"
+//
+// It is a variable, not a const, so the versioned release can pin the helper
+// to the same tag as the operators it reports to: a build pod running `latest`
+// against a `v1.4.0` control plane is how a status field quietly changes shape.
+var HelperImage = "ghcr.io/scclabs/kubeport/image-helper:latest"
+
+// SetHelperImage pins the helper tag. cmd/* call it from a --helper-image flag
+// or the release stamp, so no manifest can select a different helper by accident.
+func SetHelperImage(ref string) {
+	if ref != "" {
+		HelperImage = ref
+	}
+}
 
 // BuilderImage is the rootless BuildKit builder.
 const BuilderImage = "moby/buildkit:v0.16-rootless"

@@ -1,0 +1,42 @@
+# The image-helper image.
+#
+# It carries the helper binary *and* buildctl, because one build pod runs one
+# binary per mode and `build` mode is a relay to BuildKit. A single image for
+# all four modes means the chart can name one tag for every ImageBuild, and a
+# mode switch never becomes an image pull.
+#
+# This is separate from the root Dockerfile on purpose: that one produces a
+# distroless static image for the control plane, and BuildKit's tools are not
+# distroless-compatible. Mixing them would drag a shell and a package manager
+# into every component image.
+ARG GO_VERSION=1.26
+ARG BUILDKIT_IMAGE=moby/buildkit:v0.16-rootless
+
+FROM golang:${GO_VERSION} AS build
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_DATE=unknown
+WORKDIR /src
+ENV CGO_ENABLED=0 GOOS=linux
+COPY go.mod go.sum ./
+COPY apis/go.mod apis/go.sum ./apis/
+RUN go mod download && cd apis && go mod download
+COPY . .
+RUN go build -trimpath \
+      -ldflags "-s -w \
+        -X github.com/scclabs/kubeport/pkg/version.Version=${VERSION} \
+        -X github.com/scclabs/kubeport/pkg/version.Commit=${COMMIT} \
+        -X github.com/scclabs/kubeport/pkg/version.BuildDate=${BUILD_DATE}" \
+      -o /out/image-helper ./cmd/image-helper
+
+FROM ${BUILDKIT_IMAGE}
+
+# Root: the snapshot and commit modes read another workload's filesystem, which
+# needs the privileged mount the build pod already requests. The binary itself
+# does no setuid work, so the privilege comes from the pod spec, not the image.
+USER root
+COPY --from=build /out/image-helper /usr/local/bin/image-helper
+
+# The pod sets the entrypoint arguments (snapshot --source ...); this is the
+# command that is run when it does not.
+ENTRYPOINT ["/usr/local/bin/image-helper"]

@@ -153,7 +153,7 @@ func TestPodObservationCarriesBothMetrics(t *testing.T) {
 	}
 }
 
-func boundPVC(workspace string, gib string) *corev1.PersistentVolumeClaim {
+func boundPVC(workspace, gib string) *corev1.PersistentVolumeClaim {
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "disk-1",

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"time"
 
@@ -209,11 +210,12 @@ func (c *Collector) Sample(ctx context.Context) error {
 	}
 
 	var failures []error
-	for _, obs := range bySubject {
+	for i := range bySubject {
+		obs := &bySubject[i]
 		if obs.Subject.Empty() {
 			continue
 		}
-		first, ok := meteringpack.EarliestStart([]meteringpack.Observation{obs})
+		first, ok := meteringpack.EarliestStart([]meteringpack.Observation{*obs})
 		if !ok {
 			// The subject is visible but holding nothing this pass. Its open
 			// period still stands at whatever the last pass settled; zero is
@@ -237,7 +239,7 @@ func (c *Collector) Sample(ctx context.Context) error {
 func (c *Collector) settle(
 	ctx context.Context,
 	cluster string,
-	obs meteringpack.Observation,
+	obs *meteringpack.Observation,
 	period, now time.Time,
 	owned map[string]*meteringv1alpha1.UsageRecord,
 ) error {
@@ -263,16 +265,25 @@ func (c *Collector) settle(
 		WindowStart:  metav1.NewTime(period),
 		WindowEnd:    ptrTime(end),
 	}
-	quantity, err := meteringpack.QuantityInWindow(obs.Metric, []meteringpack.Observation{obs}, period, end)
+	quantity, err := meteringpack.QuantityInWindow(obs.Metric, []meteringpack.Observation{*obs}, period, end)
 	if err != nil {
 		return fmt.Errorf("quantity for %s: %w", obs.Subject.Key(), err)
 	}
 	spec.Quantity = quantity
 
+	// Nothing held, nothing billed. The collector observes every rate metric
+	// for every pod — a GPU pod is also a CPU pod — and a record with
+	// quantity 0 is a line a bill has to explain and no one can: it means the
+	// subject existed and consumed nothing, which is not a thing to charge
+	// for. A later pass that finds real usage creates the record then.
+	if isZeroQuantity(quantity) {
+		return nil
+	}
+
 	name := meteringpack.RecordNameForCluster(&spec, cluster)
 	live, ok := owned[name]
 	if !ok {
-		return c.create(ctx, name, spec, owned)
+		return c.create(ctx, name, &spec, owned)
 	}
 
 	sealed := live.Spec.WindowEnd != nil && !live.Spec.WindowEnd.Time.Before(meteringpack.PeriodEnd(period))
@@ -304,8 +315,19 @@ func (c *Collector) settle(
 	return nil
 }
 
+// isZeroQuantity reports a quantity that is numerically zero.
+//
+// It parses rather than string-compares, because "0", "0.0000" and "" all mean
+// the same thing to a bill and only one of them is what the arithmetic emits
+// today. A quantity that does not parse is not zero: it would be a bug, and
+// dropping the record would hide the bug behind a missing bill line.
+func isZeroQuantity(q string) bool {
+	r, ok := new(big.Rat).SetString(q)
+	return ok && r.Sign() == 0
+}
+
 // create writes a new record, tolerating a race with another collector.
-func (c *Collector) create(ctx context.Context, name string, spec meteringv1alpha1.UsageRecordSpec, owned map[string]*meteringv1alpha1.UsageRecord) error {
+func (c *Collector) create(ctx context.Context, name string, spec *meteringv1alpha1.UsageRecordSpec, owned map[string]*meteringv1alpha1.UsageRecord) error {
 	rec := &meteringv1alpha1.UsageRecord{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -318,7 +340,7 @@ func (c *Collector) create(ctx context.Context, name string, spec meteringv1alph
 				wellknown.LabelMetric:       string(spec.Metric),
 			},
 		},
-		Spec: spec,
+		Spec: *spec.DeepCopy(),
 	}
 	if err := c.Client.Create(ctx, rec); err != nil {
 		if apierrors.IsAlreadyExists(err) {

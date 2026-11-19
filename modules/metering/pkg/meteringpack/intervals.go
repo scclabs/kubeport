@@ -69,10 +69,10 @@ func EarliestStart(obs []Observation) (time.Time, bool) {
 		first time.Time
 		seen  bool
 	)
-	for _, o := range obs {
-		for _, i := range o.Intervals {
-			if !seen || i.Start.Before(first) {
-				first, seen = i.Start, true
+	for i := range obs {
+		for _, iv := range obs[i].Intervals {
+			if !seen || iv.Start.Before(first) {
+				first, seen = iv.Start, true
 			}
 		}
 	}
@@ -87,7 +87,8 @@ func EarliestStart(obs []Observation) (time.Time, bool) {
 func Merge(obs []Observation) []Observation {
 	index := map[string]int{}
 	out := make([]Observation, 0, len(obs))
-	for _, o := range obs {
+	for i := range obs {
+		o := &obs[i]
 		key := o.Subject.Key() + "\x00" + string(o.Metric)
 		i, ok := index[key]
 		if !ok {
@@ -160,22 +161,23 @@ func QuantityInWindow(metric meteringv1alpha1.UsageMetric, obs []Observation, wi
 	// integrated, so two sources describing the same span count once rather
 	// than twice.
 	var spans []Interval
-	for _, o := range obs {
-		spans = append(spans, o.Intervals...)
+	for i := range obs {
+		spans = append(spans, obs[i].Intervals...)
 	}
 	total := new(big.Rat)
-	for _, i := range Union(spans) {
-		overlap := overlapOf(i, windowStart, windowEnd)
+	u := Union(spans)
+	for i := range u {
+		overlap := overlapOf(u[i], windowStart, windowEnd)
 		if overlap <= 0 {
 			continue
 		}
-		part := new(big.Rat).Mul(rateUnits(metric, i.Units), inTimeUnit(metric, overlap))
+		part := new(big.Rat).Mul(rateUnits(metric, u[i].Units), inTimeUnit(metric, overlap))
 		total.Add(total, part)
 	}
-	for _, o := range obs {
-		if o.Leftover > 0 {
+	for i := range obs {
+		if obs[i].Leftover > 0 {
 			total.Add(total, new(big.Rat).Mul(
-				rateUnits(metric, o.Leftover),
+				rateUnits(metric, obs[i].Leftover),
 				inTimeUnit(metric, windowEnd.Sub(windowStart)),
 			))
 		}
@@ -235,12 +237,14 @@ func GaugeInWindow(obs []Observation, windowStart, windowEnd time.Time) int64 {
 		delta int64
 	}
 	var edges []edge
-	for _, o := range obs {
-		for _, i := range o.Intervals {
-			if overlapOf(i, windowStart, windowEnd) <= 0 {
+	for i := range obs {
+		spans := obs[i].Intervals
+		for j := range spans {
+			if overlapOf(spans[j], windowStart, windowEnd) <= 0 {
 				continue
 			}
-			edges = append(edges, edge{at: i.Start, delta: i.Units}, edge{at: i.End, delta: -i.Units})
+			edges = append(edges, edge{at: spans[j].Start, delta: spans[j].Units},
+				edge{at: spans[j].End, delta: -spans[j].Units})
 		}
 	}
 	sort.SliceStable(edges, func(a, b int) bool { return edges[a].at.Before(edges[b].at) })
@@ -254,9 +258,9 @@ func GaugeInWindow(obs []Observation, windowStart, windowEnd time.Time) int64 {
 			peak = live
 		}
 	}
-	for _, o := range obs {
-		if o.Leftover > peak {
-			peak = o.Leftover
+	for i := range obs {
+		if obs[i].Leftover > peak {
+			peak = obs[i].Leftover
 		}
 	}
 	return peak
@@ -310,12 +314,12 @@ type Subject struct {
 }
 
 // Key is a stable join key for observations of one subject.
-func (s Subject) Key() string {
+func (s *Subject) Key() string {
 	return s.Workspace + "\x00" + s.Kind + "\x00" + s.Name +
 		"\x00" + s.InstanceType + "\x00" + s.ResourcePool + "\x00" + s.BillingMode
 }
 
 // Empty reports whether the subject names no billable object at all.
-func (s Subject) Empty() bool {
+func (s *Subject) Empty() bool {
 	return s.Workspace == "" || s.Kind == ""
 }

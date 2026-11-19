@@ -17,13 +17,44 @@
 ```
 modules/metering/
   controller/   reconcilers; one file per kind + a Register(manager)
+    collector.go  the producer: samples the cluster on a ticker into UsageRecords
+    observe.go    cluster object → billable interval (pod, PVC, SandboxClaim)
   pkg/          module-internal helpers (not importable elsewhere by policy)
+    meteringpack/ interval arithmetic, windowing, record naming
   AGENTS.md     this file
 ```
 
+## The collector is the only producer
+
+Nothing outside this module writes a UsageRecord, and nothing inside it except
+`controller/collector.go`. The reconcilers price what the collector writes, so a
+collector that stops is not a failed controller — it is a silent gap in every
+bill. `MeteringCollecting` on `Workspace` status is how an operator sees it.
+
+The windowing rule is documented on `Collector.Sample`: hour-aligned UTC
+periods, one record named for (cluster, kind, subject, metric, period start),
+freeze at the boundary, quantity only ever raised while open. Nothing is kept in
+process memory between passes — a restart recomputes open periods from the
+workloads' own timestamps, so it is a no-op and two collectors agree.
+
+The collector reads cluster state generically, because it may not import
+`modules/devbox` or `modules/train`:
+
+| Source | How it is found | Metric |
+| --- | --- | --- |
+| Pods | `workspace.scclabs.dev/name` + `kubeport.scclabs.dev/workload-kind` labels | gpu-hour, cpu-hour |
+| PVCs | `workspace.scclabs.dev/name` label, `Bound` phase | storage-gib-hour |
+| SandboxClaims | `apis/sandbox` typed list, `spec.workspace` | sandbox-second |
+
+A label convention that changes upstream surfaces here as a mis-attributed
+record, not a compile error. Changing one is a two-module change.
+
 ## Dependencies
 
-apis/metering, apis/workspace; metrics-server / Kueue quota
+apis/metering, apis/workspace, apis/sandbox (SandboxClaim, read only),
+apis/wellknown; core Pods and PersistentVolumeClaims by label. No metrics-server
+and no Kueue quota: usage is derived from what the objects themselves state, so
+the bill does not depend on a monitoring stack being up.
 
 ## Tests
 

@@ -59,6 +59,12 @@ const (
 	// LabelBillingMode records how the workload is billed: subscription |
 	// elastic | spot | free.
 	LabelBillingMode = "metering.scclabs.dev/billing-mode"
+	// LabelMetric records the billable dimension a UsageRecord reports, so a
+	// tenant's usage can be selected by metric without reading every spec.
+	LabelMetric = "metering.scclabs.dev/metric"
+	// LabelClaim names the SandboxClaim that holds a sandbox, so the sandbox
+	// pod and the claim that bills for it can be joined without a lookup.
+	LabelClaim = "sandbox.scclabs.dev/claim"
 
 	// Legacy label names kept for migrating objects off the pre-monorepo
 	// repositories; controllers must tolerate them on read and never write them.

@@ -15,7 +15,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { describe, storeKey, storedKey, type VersionInfo } from "../api";
+import { describe, isSession, login, logout, storeKey, storedKey, type VersionInfo } from "../api";
 import type { ViewProps } from "../viewprops";
 import { Notice, PageHead, Pill } from "../ui";
 
@@ -69,6 +69,7 @@ export function SettingsView({ fleet, workspace }: ViewProps) {
       />
       <div className="detail-grid">
         <div className="stack">
+          <SignInCard />
           <APIKeyCard />
           <SSHKeyCard workspace={workspace} />
           <CLICard />
@@ -78,6 +79,116 @@ export function SettingsView({ fleet, workspace }: ViewProps) {
         </div>
       </div>
     </main>
+  );
+}
+
+/**
+ * SignInCard is the human path: a "name@tenant" password exchanged for a
+ * short-lived session token.
+ *
+ * The token it receives is stored exactly like an API key, so nothing else in
+ * the console changes. It is shown last, after the form, because a session
+ * expiring is the one thing a user cannot discover from a 401 alone.
+ */
+function SignInCard() {
+  const [user, setUser] = useState("");
+  const [password, setPassword] = useState("");
+  const [session, setSession] = useState<{ expiresAt: string; principal: string } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    // A session stored by an earlier visit still carries its expiry.
+    if (!isSession()) {
+      setSession(null);
+    }
+  }, []);
+
+  const submit = async () => {
+    if (!user.trim() || !password) {
+      setError("enter the account login (name@tenant) and its password");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const sess = await login(user.trim(), password);
+      setSession({ expiresAt: sess.expiresAt, principal: sess.principal });
+      setPassword("");
+    } catch (err) {
+      const d = describe(err);
+      setError(d.hint ? `${d.message} — ${d.hint}` : d.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const signOut = async () => {
+    await logout();
+    setSession(null);
+  };
+
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 12 }}>
+        sign in
+      </div>
+      <div className="field">
+        <label htmlFor="login-user">Account</label>
+        <input
+          id="login-user"
+          type="text"
+          placeholder="name@tenant"
+          autoComplete="username"
+          spellCheck={false}
+          value={user}
+          style={{ width: 340 }}
+          onChange={(ev) => setUser(ev.target.value)}
+        />
+      </div>
+      <div className="field">
+        <label htmlFor="login-password">Password</label>
+        <div className="row">
+          <input
+            id="login-password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            style={{ width: 340 }}
+            onChange={(ev) => setPassword(ev.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === "Enter") {
+                void submit();
+              }
+            }}
+          />
+          <button className="btn primary" disabled={busy} onClick={() => void submit()}>
+            {busy ? "Signing in…" : "Sign in"}
+          </button>
+        </div>
+      </div>
+      {error ? <Notice kind="error" message={"sign-in failed: " + error} /> : null}
+      <div style={{ marginTop: 12 }}>
+        {session ? (
+          <>
+            <Pill label={`signed in as ${session.principal}`} tone="ready" />
+            <p className="mono muted" style={{ margin: "10px 0 0" }}>
+              session expires {session.expiresAt}
+            </p>
+            <div style={{ marginTop: 10 }}>
+              <button className="btn" onClick={() => void signOut()}>
+                Sign out
+              </button>
+            </div>
+          </>
+        ) : isSession() ? (
+          <Pill label="session stored for this browser" tone="ready" />
+        ) : null}
+      </div>
+      <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "60ch" }}>
+        Signing in needs kp-hub started with `--accounts-file`. A session expires; an API key does not.
+      </p>
+    </div>
   );
 }
 
@@ -258,7 +369,7 @@ function CLICard() {
         equivalent CLI
       </div>
       <pre className="mono" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
-        {"kpctl auth login --hub " + window.location.origin + " --api-key kp_sk_…"}
+        {"kpctl auth login --hub " + window.location.origin + " --user name@tenant --password …"}
       </pre>
       <pre className="mono" style={{ margin: "8px 0 0", whiteSpace: "pre-wrap" }}>
         {"kpctl auth kubeconfig --cluster <name> > ~/.kube/kubeport"}

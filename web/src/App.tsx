@@ -24,6 +24,7 @@ import {
 import { href, navigate, type Route } from "./router";
 import { storedWorkspace, storeWorkspace, subscribeWorkspace } from "./workspace";
 import { TerminalDrawer } from "./terminal";
+import { PageHead } from "./ui";
 import type { Fleet } from "./viewprops";
 import { OverviewView } from "./views/Overview";
 import { ClusterView } from "./views/Cluster";
@@ -84,13 +85,29 @@ export function App({ route }: { route: Route }) {
   );
 
   // Nothing to show and nothing to ask with: the settings page is the only
-  // useful destination, so open on it rather than an empty dashboard.
+  // useful destination, so open on it rather than an empty dashboard. An
+  // expired session is the same situation one level deeper — the key is still
+  // in storage, the hub just rejects it — so the banner says which.
   const noKey = !storedKey();
   const blocked = clusters.length === 0 && (Boolean(error) || noKey);
+  const needsSignIn = noKey || (Boolean(error) && clusters.length === 0);
 
   const body = () => {
     if (blocked) {
-      return <main className="main"><SettingsView route={route} fleet={fleet} workspace={workspace} setWorkspace={setWorkspace} /></main>;
+      return (
+        <main className="main">
+          <PageHead
+            title={needsSignIn ? "Sign in" : "Settings"}
+            lede={
+              needsSignIn
+                ? "This console reads the fleet through kp-hub and holds no session of its own. Sign in with your " +
+                  "account, or paste an API key if you were given one."
+                : ""
+            }
+          />
+          <SettingsView route={route} fleet={fleet} workspace={workspace} setWorkspace={setWorkspace} />
+        </main>
+      );
     }
     const props = { route, fleet, workspace, setWorkspace };
     switch (route.view) {

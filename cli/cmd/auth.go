@@ -34,32 +34,73 @@ func NewAuthCommand(a *ui.Attributes) *cobra.Command {
 }
 
 func newAuthLogin(a *ui.Attributes) *cobra.Command {
-	var hub, key string
+	var hub, key, user, password string
 	c := &cobra.Command{
 		Use:   "login",
-		Short: "Store the hub endpoint and API key",
-		Args:  noArgs,
-		RunE: newRunE(a, func(_ *cobra.Command) error {
-			if hub == "" || key == "" {
+		Short: "Store the hub endpoint and a credential",
+		Long: `Store the hub endpoint and a credential.
+
+Two credentials work:
+
+  --api-key kp_sk_...        a long-lived machine key, written to the config file
+  --user NAME --password ... a person's login ("name@tenant"); the hub returns a
+                             short-lived session token, still stored in the config
+
+The second is what a human uses; the first is what CI uses.`,
+		Args: noArgs,
+		RunE: newRunE(a, func(c *cobra.Command) error {
+			if hub == "" {
 				return &ui.Error{
-					Code:    "MISSING_CREDENTIALS",
-					Message: "both --hub and --api-key are required in non-interactive mode",
-					Hint:    "create an API key in the console (starts with kp_sk_)",
+					Code:    "MISSING_HUB",
+					Message: "--hub is required",
+					Hint:    "run `kpctl auth login --hub https://hub.example --api-key kp_sk_...`",
 				}
 			}
+			token := key
+			var expires any
+			switch {
+			case key != "" && (user != "" || password != ""):
+				return &ui.Error{
+					Code:    "CONFLICTING_CREDENTIALS",
+					Message: "--api-key and --user are mutually exclusive",
+					Hint:    "pass one: an API key for automation, or user+password for a person",
+				}
+			case key == "" && (user == "" || password == ""):
+				return &ui.Error{
+					Code:    "MISSING_CREDENTIALS",
+					Message: "either --api-key, or both --user and --password, are required",
+					Hint:    "the login form is name@tenant; an API key starts with kp_sk_",
+				}
+			case key == "":
+				sess, err := hubapi.Login(c.Context(), hub, user, password)
+				if err != nil {
+					return err
+				}
+				token, expires = sess.Token, sess.ExpiresAt
+			}
+
 			cfg, err := ui.LoadConfig()
 			if err != nil {
 				return err
 			}
-			cfg.HubURL, cfg.APIKey = hub, key
+			cfg.HubURL, cfg.APIKey = hub, token
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
 			}
-			return emit(a, map[string]any{"hubURL": hub, "loggedIn": true})
+			out := map[string]any{"hubURL": hub, "loggedIn": true}
+			if expires != nil {
+				out["expiresAt"] = expires
+			}
+			if user != "" {
+				out["principal"] = user
+			}
+			return emit(a, out)
 		}),
 	}
 	c.Flags().StringVar(&hub, "hub", "", "kp-hub base URL")
 	c.Flags().StringVar(&key, "api-key", "", "API key (kp_sk_...)")
+	c.Flags().StringVar(&user, "user", "", "account login, name@tenant")
+	c.Flags().StringVar(&password, "password", "", "account password (prefer KP_PASSWORD in a shell history)")
 	return c
 }
 
@@ -68,10 +109,16 @@ func newAuthLogout(a *ui.Attributes) *cobra.Command {
 		Use:   "logout",
 		Short: "Remove the stored API key",
 		Args:  noArgs,
-		RunE: newRunE(a, func(_ *cobra.Command) error {
+		RunE: newRunE(a, func(c *cobra.Command) error {
 			cfg, err := ui.LoadConfig()
 			if err != nil {
 				return err
+			}
+			// End the hub-side session too, so a copied config is dead even
+			// before it is cleared locally. A key cannot be revoked this way;
+			// an operator rotates it in the key file.
+			if cfg.HubURL != "" && cfg.APIKey != "" {
+				_ = hubapi.Logout(c.Context(), cfg.HubURL, cfg.APIKey)
 			}
 			cfg.APIKey = ""
 			if err := ui.SaveConfig(cfg); err != nil {

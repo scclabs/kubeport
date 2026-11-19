@@ -194,7 +194,14 @@ func renderJSONL(w io.Writer, v any) error {
 }
 
 // Fail prints err in the active mode and returns the normalized *Error.
+//
+// A nil error means the command succeeded: it has to be handled first, because
+// a success that reached the error printer would be reported as a failure —
+// and dereferencing nil to build that report is a panic, not an error message.
 func Fail(a *Attributes, err error) error {
+	if err == nil {
+		return nil
+	}
 	var apiErr *Error
 	if !errors.As(err, &apiErr) {
 		apiErr = &Error{Code: "ERROR", Message: err.Error()}

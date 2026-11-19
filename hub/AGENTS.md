@@ -44,6 +44,18 @@ inventory.go  the cache's lifecycle hooks and its two HTTP endpoints
 caller as an unrestricted anonymous principal. A scoped key cannot see a
 cluster it was not granted — listings filter, they do not merely refuse writes.
 
+Two credentials resolve to the same `*identity.Principal`:
+
+| Credential | Where it lives | Lifetime | Who uses it |
+| --- | --- | --- | --- |
+| API key `kp_sk_…` | the operator's keys file | until rotated | agents, CI, scripts |
+| Session `kp_sess_…` | minted by `POST /api/v1/auth/login` | 12 h (in memory) | people, via the console or `kpctl auth login --user` |
+
+Sessions are in memory on purpose: a stolen hub disk holds no live credential,
+and a restart logging everyone out is the right trade for a control plane.
+Accounts live in `--accounts-file` as bcrypt hashes; `kpctl account hash`
+produces the stanza without the plaintext touching argv or history.
+
 The hub decides *who* the caller is; the spoke's RBAC decides what that
 identity may do, via impersonation (`pkg/identity.For`). Do not add workload
 authorization here: a second policy would be a second answer.

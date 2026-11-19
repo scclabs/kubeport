@@ -64,6 +64,9 @@ type Config struct {
 	// KeysFile is the API key store. Empty with AllowAnonymous=false rejects
 	// every request, which is the safe default for a public endpoint.
 	KeysFile string
+	// AccountsFile holds password logins ("user@tenant"). Empty disables
+	// /api/v1/auth/login while leaving API keys working.
+	AccountsFile string
 	// AllowAnonymous admits requests without a token. Appropriate only on a
 	// private network or behind an authenticating ingress.
 	AllowAnonymous bool
@@ -120,7 +123,11 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 
 	// Fail closed: hub/auth refuses to build without a key store unless the
 	// operator said --allow-anonymous out loud.
-	keys, err := auth.New(auth.Options{KeysFile: cfg.KeysFile, AllowAnonymous: cfg.AllowAnonymous})
+	keys, err := auth.New(auth.Options{
+		KeysFile:       cfg.KeysFile,
+		AccountsFile:   cfg.AccountsFile,
+		AllowAnonymous: cfg.AllowAnonymous,
+	})
 	if err != nil {
 		return nil, err
 	}

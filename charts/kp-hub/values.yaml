@@ -37,6 +37,15 @@ api:
   #   printf %s kp_sk_... | sha256sum
   keysSecret: ""
   keysSecretKey: keys.yaml
+  # Password logins for people, as an alternative to (or alongside) API keys.
+  # A Secret whose key `accounts.yaml` holds
+  #   {accounts: [{name: "alice@acme", passwordHash: "$2b$10$...", workspaces: [team-a]}]}
+  # Generate a hash with
+  #   kpctl account hash --password-stdin
+  # which never puts the plaintext in a shell history. A login returns a
+  # 12-hour session token; the password is never stored on the hub.
+  accountsSecret: ""
+  accountsSecretKey: accounts.yaml
   # Only for a private network or behind an authenticating ingress.
   allowAnonymous: false
   # External base URL clients (kpctl, agents, the console) should use.

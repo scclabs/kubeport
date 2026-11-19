@@ -100,6 +100,7 @@ required markers as JSON.
 
 	root.AddCommand(
 		cmd.NewAuthCommand(attrs),
+		cmd.NewAccountCommand(attrs),
 		cmd.NewClusterCommand(attrs),
 		cmd.NewWorkspaceCommand(attrs),
 		cmd.NewSSHKeyCommand(attrs),

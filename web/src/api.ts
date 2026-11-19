@@ -142,6 +142,65 @@ async function request<T>(path: string, workspace?: string): Promise<T> {
   return body as T;
 }
 
+export interface Session {
+  token: string;
+  expiresAt: string;
+  principal: string;
+}
+
+/**
+ * login exchanges a "name@tenant" password for a session token.
+ *
+ * The token is the same kind of bearer credential as an API key, so it goes
+ * through storeKey like any other and every view picks it up through
+ * API_KEY_EVENT. A session expires (12 h by default) while a key does not;
+ * the response says when, and the Settings page shows it.
+ */
+export async function login(user: string, password: string): Promise<Session> {
+  const res = await fetch("/api/v1/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ user, password }),
+  });
+  const text = await res.text();
+  let body: unknown = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+  }
+  if (!res.ok) {
+    throw new APIError(res.status, (body as APIErrorBody | null) ?? null);
+  }
+  const sess = body as Session;
+  storeKey(sess.token);
+  return sess;
+}
+
+/** logout ends the hub-side session (a no-op for a plain API key). */
+export async function logout(): Promise<void> {
+  const key = storedKey();
+  storeKey("");
+  if (!key) {
+    return;
+  }
+  try {
+    await fetch("/api/v1/auth/logout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+    });
+  } catch {
+    /* offline: the local wipe is what matters */
+  }
+}
+
+/** isSession reports whether the stored credential is a login session. */
+export function isSession(key: string = storedKey()): boolean {
+  return key.startsWith("kp_sess_");
+}
+
 /** hubVersion reports the hub build and how many agents are dialled in. */
 export function hubVersion(): Promise<VersionInfo> {
   return request<VersionInfo>("/api/v1/version");

@@ -65,14 +65,13 @@ func (h *Hub) proxyKubernetes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proxy := &httputil.ReverseProxy{
-		Director: func(req *http.Request) {
-			req.URL.Scheme = target.Scheme
-			req.URL.Host = target.Host
-			req.URL.Path = "/" + tail
-			if target.Path != "" {
-				req.URL.Path = strings.TrimRight(target.Path, "/") + req.URL.Path
-			}
-			req.Host = target.Host
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			req := pr.Out
+			pr.SetURL(target)
+			// SetURL copies target.Path; keep it and append the spoke path so
+			// a kubeconfig whose server carries a prefix still resolves.
+			req.URL.Path = strings.TrimRight(target.Path, "/") + "/" + tail
+			req.URL.RawPath = ""
 			// Impersonation is the only authorization the spoke sees; strip
 			// every inbound copy first so a client cannot add its own groups.
 			stripAuth(req)

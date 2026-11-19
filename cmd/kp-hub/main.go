@@ -34,18 +34,19 @@ import (
 
 func main() {
 	var (
-		listenAddr  = flag.String("listen-addr", envOr("KP_HUB_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
-		tunnelAddr  = flag.String("tunnel-addr", envOr("KP_HUB_TUNNEL_ADDR", ":9443"), "mTLS reverse-tunnel listen address (empty disables)")
-		consoleDir  = flag.String("console-dir", envOr("KP_HUB_CONSOLE_DIR", ""), "built web/ directory (empty disables the console)")
-		keysFile    = flag.String("keys-file", envOr("KP_HUB_KEYS_FILE", ""), "API key store (YAML)")
-		anon        = flag.Bool("allow-anonymous", envOr("KP_HUB_ALLOW_ANONYMOUS", "") == "true", "accept requests without an API key (private networks only)")
-		tlsCert     = flag.String("tunnel-tls-cert", envOr("KP_HUB_TLS_CERT_FILE", ""), "tunnel listener server certificate")
-		tlsKey      = flag.String("tunnel-tls-key", envOr("KP_HUB_TLS_KEY_FILE", ""), "tunnel listener server key")
-		tlsCA       = flag.String("tunnel-tls-ca", envOr("KP_HUB_TLS_CA_FILE", ""), "CA bundle that signed the agent certificates")
-		enrollCAKey = flag.String("enroll-ca-key", envOr("KP_HUB_ENROLL_CA_KEY", ""), "private key of the client CA, enabling one-time cluster enrollment")
-		metricsAddr = flag.String("metrics-addr", ":8081", "metrics listen address")
-		healthAddr  = flag.String("health-addr", ":8082", "health probe listen address")
-		debug       = flag.Bool("debug", false, "enable debug logging")
+		listenAddr   = flag.String("listen-addr", envOr("KP_HUB_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
+		tunnelAddr   = flag.String("tunnel-addr", envOr("KP_HUB_TUNNEL_ADDR", ":9443"), "mTLS reverse-tunnel listen address (empty disables)")
+		consoleDir   = flag.String("console-dir", envOr("KP_HUB_CONSOLE_DIR", ""), "built web/ directory (empty disables the console)")
+		keysFile     = flag.String("keys-file", envOr("KP_HUB_KEYS_FILE", ""), "API key store (YAML)")
+		accountsFile = flag.String("accounts-file", envOr("KP_HUB_ACCOUNTS_FILE", ""), "password login accounts (YAML, bcrypt hashes)")
+		anon         = flag.Bool("allow-anonymous", envOr("KP_HUB_ALLOW_ANONYMOUS", "") == "true", "accept requests without an API key (private networks only)")
+		tlsCert      = flag.String("tunnel-tls-cert", envOr("KP_HUB_TLS_CERT_FILE", ""), "tunnel listener server certificate")
+		tlsKey       = flag.String("tunnel-tls-key", envOr("KP_HUB_TLS_KEY_FILE", ""), "tunnel listener server key")
+		tlsCA        = flag.String("tunnel-tls-ca", envOr("KP_HUB_TLS_CA_FILE", ""), "CA bundle that signed the agent certificates")
+		enrollCAKey  = flag.String("enroll-ca-key", envOr("KP_HUB_ENROLL_CA_KEY", ""), "private key of the client CA, enabling one-time cluster enrollment")
+		metricsAddr  = flag.String("metrics-addr", ":8081", "metrics listen address")
+		healthAddr   = flag.String("health-addr", ":8082", "health probe listen address")
+		debug        = flag.Bool("debug", false, "enable debug logging")
 	)
 	flag.Parse()
 
@@ -114,6 +115,7 @@ func main() {
 		TunnelAddr:     *tunnelAddr,
 		ConsoleDir:     *consoleDir,
 		KeysFile:       *keysFile,
+		AccountsFile:   *accountsFile,
 		AllowAnonymous: *anon,
 		TunnelTLS:      tunnelTLS,
 		TunnelCAPEM:    tunnelCAPEM,

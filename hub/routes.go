@@ -37,6 +37,7 @@ import (
 //	/api/v1/version                      hub build
 //	/api/v1/kinds                        the addressable kind inventory
 //	/api/v1/whoami                       the caller's server-side identity
+//	/api/v1/auth/login, /auth/logout     password login -> session token
 //	/api/v1/clusters                     cluster inventory
 //	/api/v1/clusters/join                registration values for a new cluster
 //	/api/v1/clusters/enroll              one-time token exchange for an agent cert
@@ -70,6 +71,8 @@ func (h *Hub) routes(mux *http.ServeMux) {
 		r.Get("/version", h.version)
 		r.Get("/kinds", h.listKinds)
 		r.Get("/whoami", h.whoami)
+		r.Post("/auth/login", h.login)
+		r.Post("/auth/logout", h.logout)
 		r.Post("/apply", h.apply)
 
 		r.Get("/clusters", h.listClusters)

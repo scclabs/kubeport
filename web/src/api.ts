@@ -84,6 +84,39 @@ export interface VersionInfo {
   agents: number;
 }
 
+/** MetricTotal is one billed metric, summed across the fleet. */
+export interface MetricTotal {
+  metric: string;
+  /** Decimal strings, not numbers: a billing total that drifts is a ticket. */
+  quantity: string;
+  amount?: string;
+  currency?: string;
+  records: number;
+}
+
+/** ClusterMeters is one cluster's share of a usage window. */
+export interface ClusterMeters {
+  cluster: string;
+  error?: string;
+  totals?: MetricTotal[];
+  recordCount: number;
+}
+
+/**
+ * UsageTotals is the cross-cluster answer to "what did this tenant consume".
+ *
+ * `errors` matters as much as `totals`: a total that silently omitted an
+ * unreachable cluster would under-bill, so the page has to show them.
+ */
+export interface UsageTotals {
+  workspace?: string;
+  from?: string;
+  to?: string;
+  totals: MetricTotal[];
+  clusters: ClusterMeters[];
+  errors?: string[];
+}
+
 const KEY_STORAGE = "kp.apiKey";
 /** API_KEY_EVENT fires after storeKey, so every open view reloads together. */
 export const API_KEY_EVENT = "kp:api-key-changed";
@@ -293,8 +326,43 @@ export function listKind(
   );
 }
 
+/** workspaceOverview is the per-cluster object counts for one tenant. */
 export function workspaceOverview(workspace: string): Promise<WorkspaceOverview> {
   return request<WorkspaceOverview>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/overview`);
+}
+
+/**
+ * getKind reads one cluster-scoped object by name.
+ *
+ * The Workspace CRD is the tenant's policy document — members, pools, quota,
+ * storage classes — and it lives in exactly one cluster (the one that owns the
+ * tenant), so the caller reads it from whichever spoke has it.
+ */
+export function getKind(cluster: string, kind: string, name: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    `/api/v1/clusters/${encodeURIComponent(cluster)}/kinds/${encodeURIComponent(kind)}/${encodeURIComponent(name)}`,
+  );
+}
+
+/**
+ * usageTotals asks every cluster what this tenant consumed in a window.
+ *
+ * The hub fans out; the console only renders. `from`/`to` are RFC3339, and an
+ * absent window means the hub picks the default one.
+ */
+export function usageTotals(workspace: string, from?: string, to?: string): Promise<UsageTotals> {
+  const q = new URLSearchParams();
+  if (workspace) {
+    q.set("workspace", workspace);
+  }
+  if (from) {
+    q.set("from", from);
+  }
+  if (to) {
+    q.set("to", to);
+  }
+  const query = q.toString();
+  return request<UsageTotals>(`/api/v1/metering${query ? `?${query}` : ""}`, workspace);
 }
 
 /**

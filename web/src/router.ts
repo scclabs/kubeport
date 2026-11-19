@@ -13,7 +13,7 @@
  */
 
 export interface Route {
-  view: "overview" | "cluster" | "workspace" | "settings";
+  view: "overview" | "cluster" | "workspace" | "billing" | "settings";
   cluster?: string;
   workspace?: string;
   tab?: string;
@@ -38,6 +38,8 @@ export function parseRoute(hash: string): Route {
       return secondPath
         ? { view: "workspace", workspace: decodeURIComponent(secondPath) }
         : { view: "workspace" };
+    case "billing":
+      return { view: "billing" };
     case "settings":
       return { view: "settings" };
     default:
@@ -55,6 +57,8 @@ export function href(route: Route): string {
     }
     case "workspace":
       return route.workspace ? `#/workspaces/${encodeURIComponent(route.workspace)}` : "#/workspaces";
+    case "billing":
+      return "#/billing";
     case "settings":
       return "#/settings";
     default:

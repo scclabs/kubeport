@@ -30,6 +30,7 @@ import { OverviewView } from "./views/Overview";
 import { ClusterView } from "./views/Cluster";
 import { WorkspaceView } from "./views/Workspace";
 import { SettingsView } from "./views/Settings";
+import { BillingView } from "./views/Billing";
 
 export type { Fleet, ViewProps } from "./viewprops";
 
@@ -115,6 +116,8 @@ export function App({ route }: { route: Route }) {
         return <ClusterView {...props} />;
       case "workspace":
         return <WorkspaceView {...props} />;
+      case "billing":
+        return <BillingView {...props} />;
       case "settings":
         return <SettingsView {...props} />;
       default:
@@ -255,6 +258,9 @@ function Sidebar({ route, fleet }: { route: Route; fleet: Fleet }) {
         </a>
         <a href={href({ view: "workspace" })} className={route.view === "workspace" ? "active" : ""}>
           Workspaces
+        </a>
+        <a href={href({ view: "billing" })} className={route.view === "billing" ? "active" : ""}>
+          Billing
         </a>
 
         {sorted.length > 0 ? (

@@ -45,6 +45,8 @@ export function pageTitle(route: Route): string {
       return `${route.workspace ?? "Workspaces"} · kubeport`;
     case "settings":
       return "Settings · kubeport";
+    case "billing":
+      return `${route.workspace ?? "Billing"} · kubeport`;
     default:
       return "kubeport hub";
   }

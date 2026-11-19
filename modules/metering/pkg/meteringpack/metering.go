@@ -113,8 +113,17 @@ func Amount(quantity, price, freeTier string) (string, error) {
 
 // formatRat renders a rational as a decimal string with 4 places, trimmed.
 func formatRat(r *big.Rat) string {
+	return formatRatAt(r, 4)
+}
+
+// formatRatAt renders a rational with up to places decimals, trimmed.
+//
+// The collector writes an open window on every tick, so the quantity it
+// stores moves; four places is the resolution a GiB-hour needs, and two is
+// enough for a claim-second count.
+func formatRatAt(r *big.Rat, places int) string {
 	f, _ := r.Float64()
-	out := fmt.Sprintf("%.4f", f)
+	out := fmt.Sprintf("%.*f", places, f)
 	for len(out) > 1 && out[len(out)-1] == '0' {
 		out = out[:len(out)-1]
 	}
@@ -135,7 +144,19 @@ func WindowKey(workloadKind, workloadName string, metric meteringv1alpha1.UsageM
 
 // RecordName is the full object name of a usage record.
 func RecordName(spec *meteringv1alpha1.UsageRecordSpec) string {
-	return sanitize(WindowKey(spec.WorkloadKind, spec.WorkloadName, spec.Metric, spec.WindowStart.Time))
+	return RecordNameFor("", spec.WorkloadKind, spec.WorkloadName, spec.Metric, spec.WindowStart.Time)
+}
+
+// RecordNameForCluster is RecordName widened by the compute cluster.
+//
+// A record's name must be unique on the cluster that holds it. Two tenants
+// whose workspaces carry the same billable name — every workspace has a
+// "devbox" — and whose windows start in the same hour would otherwise collide,
+// and the second Create would be silently dropped as AlreadyExists. The
+// cluster part makes the name unique where it has to be; the hub still keys
+// its fan-out on spec.workspace, not on the name.
+func RecordNameForCluster(spec *meteringv1alpha1.UsageRecordSpec, cluster string) string {
+	return RecordNameFor(cluster, spec.WorkloadKind, spec.WorkloadName, spec.Metric, spec.WindowStart.Time)
 }
 
 // CloseWindow bounds an open window at now.

@@ -32,6 +32,11 @@ func Register(mgr ctrl.Manager) error {
 	if err := (&BillingRuleReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("billingrule controller: %w", err)
 	}
+	// The collector is the producer the rest of the module consumes: without
+	// it there is no UsageRecord to price, so it starts with the reconcilers.
+	if err := (&Collector{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("usage collector: %w", err)
+	}
 	return nil
 }
 

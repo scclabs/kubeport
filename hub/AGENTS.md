@@ -23,6 +23,7 @@ auth/         caller authentication: bearer token -> *identity.Principal (API ke
 clustermgr/   the route pool: Direct kubeconfig or live tunnel per cluster, invalidation on session drop
 aggregator/   cross-cluster SharedInformer cache + per-flavor startable counts
 routes.go     the route table + cluster/workspace overviews, /whoami
+openapi.go    the semantic API as OpenAPI 3.1, generated from the kind table
 api.go        generic CRUD: serveKind, create, actions-as-merge-patch, errors
 apply.go      server-side apply + `clusters/join`, which mints the enrollment token
 bootstrap.go  enrollment: single-use token -> CSR -> CA-signed agent certificate
@@ -85,6 +86,12 @@ authorization here: a second policy would be a second answer.
 `GET /api/v1/whoami` returns the `principal` string (`user@tenant`), which is
 exactly the impersonated Kubernetes user — `kpctl sshkey add` uses it as the
 key owner without asking.
+
+`GET /api/v1/openapi.json` describes the semantic API in OpenAPI 3.1. It is
+generated from `pkg/kinds` plus `pkg/schema`, never hand-written, so a kind
+added to the table appears in the document with no second edit. The same
+catalog backs `kpctl schema` and the MCP tool descriptions — one copy, three
+readers.
 
 ## Enrollment and the tunnel
 

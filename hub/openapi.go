@@ -1,0 +1,291 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"net/http"
+	"sort"
+
+	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/schema"
+)
+
+// The semantic API's OpenAPI document.
+//
+// Generated from the kind table rather than hand-written: every kind the hub
+// can address gets the same five operations, so a document that listed them
+// by hand would be correct on the day it was written and wrong the day a CRD
+// was added. Clients that read it — an agent generating calls, a form
+// generator, a type checker — therefore never learn about a kind the hub does
+// not serve.
+//
+// OpenAPI 3.1, not 3.0: 3.1 schemas are JSON Schema 2020-12, which is what the
+// `kpctl schema` output already is, so the two agree field for field.
+
+func (h *Hub) openapi(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, buildOpenAPI())
+}
+
+func buildOpenAPI() map[string]any {
+	paths := map[string]any{}
+	tags := []map[string]string{}
+
+	for i := range kinds.Kinds {
+		k := &kinds.Kinds[i]
+		name := "/api/v1/" + k.Plural
+		ref := "#/components/schemas/" + k.Kind
+		namespaced := k.Namespaced
+
+		paths[name] = map[string]any{
+			"get": operation(k.Kind, "list "+k.Plural, "List "+k.Plural+" across the fleet.",
+				[]any{
+					queryParam("cluster", "read from this cluster only"),
+					queryParam("workspace", "read from this tenant workspace only"),
+					queryParam("fieldSelector", "label selector, as in kubectl"),
+				}, map[string]any{"200": jsonResponse("A page of objects.", map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"items": map[string]any{"type": "array", "items": refOrNil(ref)},
+						"total": map[string]any{"type": "integer"},
+					},
+				})}),
+			"post": operation(k.Kind, "create "+k.Plural, "Create one "+k.Kind+". Honors scclabs.dev/idempotency-key.",
+				[]any{clusterParam(), workspaceParam(namespaced)},
+				map[string]any{
+					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
+					"409": errorResponse("An object of that name already exists."),
+				}, bodyRef(&k.Kind)),
+		}
+		paths[name+"/{name}"] = map[string]any{
+			"get": operation(k.Kind, "get "+k.Plural, "Read one "+k.Kind+".",
+				[]any{nameParam(), clusterParam(), workspaceParam(namespaced)},
+				map[string]any{"200": jsonResponse("The object.", map[string]any{"$ref": ref}),
+					"404": errorResponse("No such object.")}),
+			"patch": operation(k.Kind, "update "+k.Plural, "Merge-patch one "+k.Kind+".",
+				[]any{nameParam(), clusterParam(), workspaceParam(namespaced)},
+				map[string]any{"200": jsonResponse("The patched object.", map[string]any{"$ref": ref}),
+					"404": errorResponse("No such object.")}, bodyRef(&k.Kind)),
+			"delete": operation(k.Kind, "delete "+k.Plural, "Delete one "+k.Kind+".",
+				[]any{nameParam(), clusterParam(), workspaceParam(namespaced)},
+				map[string]any{"204": map[string]any{"description": "Deleted."},
+					"404": errorResponse("No such object.")}),
+		}
+		paths[name+"/{name}:{action}"] = map[string]any{
+			"post": operation(k.Kind, "act on "+k.Plural,
+				"Invoke a named action on one "+k.Kind+". The hub only patches spec or status; it never mutates derived resources.",
+				[]any{nameParam(), clusterParam(), workspaceParam(namespaced), actionParam()},
+				map[string]any{"200": jsonResponse("The object after the action.", map[string]any{"$ref": ref}),
+					"404": errorResponse("No such object.")}, optionalBody()),
+		}
+		tags = append(tags, map[string]string{"name": k.Kind, "description": k.Group + "/" + k.Version})
+	}
+
+	paths["/api/v1/clusters"] = map[string]any{
+		"get": operation("Clusters", "list clusters", "Every ManagedCluster the hub knows, with health.", nil,
+			map[string]any{"200": jsonResponse("The fleet.", map[string]any{"$ref": "#/components/schemas/ClusterList"})}),
+	}
+	paths["/api/v1/inventory"] = map[string]any{
+		"get": operation("Clusters", "startable capacity", "Per-flavor startable counts, from the aggregator cache.", nil,
+			map[string]any{"200": jsonResponse("Capacity per cluster and flavor.", map[string]any{"type": "object"})}),
+	}
+	paths["/api/v1/metering"] = map[string]any{
+		"get": operation("Metering", "usage totals", "Sum UsageRecords for one tenant across every cluster.",
+			[]any{workspaceParam(true), queryParam("from", "RFC3339 window start"), queryParam("to", "RFC3339 window end")},
+			map[string]any{"200": jsonResponse("Totals and the per-cluster split.", map[string]any{"type": "object"})}),
+	}
+	paths["/api/v1/whoami"] = map[string]any{
+		"get": operation("Identity", "who am I", "The caller's server-side identity, exactly as the spokes impersonate it.", nil,
+			map[string]any{"200": jsonResponse("The principal.", map[string]any{"$ref": "#/components/schemas/Principal"})}),
+	}
+
+	tags = append(tags,
+		map[string]string{"name": "Clusters", "description": "the aggregation plane"},
+		map[string]string{"name": "Metering", "description": "usage and billing"},
+		map[string]string{"name": "Identity", "description": "who the caller is"},
+	)
+	sort.Slice(tags, func(i, j int) bool { return tags[i]["name"] < tags[j]["name"] })
+
+	return map[string]any{
+		"openapi": "3.1.0",
+		"info": map[string]any{
+			"title":       "kubeport hub",
+			"version":     Version,
+			"description": "One semantic API over every compute cluster. Every call is relayed to a spoke as the caller's impersonated identity.",
+		},
+		"servers":  []any{map[string]any{"url": "/"}},
+		"security": []any{map[string][]string{"bearer": {}}},
+		"paths":    paths,
+		"tags":     tags,
+		"components": map[string]any{
+			"securitySchemes": map[string]any{
+				"bearer": map[string]any{
+					"type":        "http",
+					"scheme":      "bearer",
+					"description": "An API key (kp_sk_...) or a session token from /api/v1/auth/login.",
+				},
+			},
+			"schemas": componentSchemas(),
+		},
+	}
+}
+
+func componentSchemas() map[string]any {
+	out := map[string]any{
+		"Error": map[string]any{
+			"type":     "object",
+			"required": []string{"code", "message"},
+			"properties": map[string]any{
+				"code":      map[string]any{"type": "string"},
+				"message":   map[string]any{"type": "string"},
+				"hint":      map[string]any{"type": "string"},
+				"retryable": map[string]any{"type": "boolean"},
+			},
+		},
+		"Principal": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"principal":  map[string]any{"type": "string", "description": "user@tenant, the impersonated identity"},
+				"user":       map[string]any{"type": "string"},
+				"keyID":      map[string]any{"type": "string"},
+				"groups":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"workspaces": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"clusters":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			},
+		},
+		"ClusterList": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ManagedCluster"}},
+				"total": map[string]any{"type": "integer"},
+			},
+		},
+	}
+	// One schema per kind, from the same catalog `kpctl schema` prints.
+	for i := range kinds.Kinds {
+		k := &kinds.Kinds[i]
+		props := map[string]any{
+			"apiVersion": map[string]any{"type": "string"},
+			"kind":       map[string]any{"type": "string"},
+			"metadata":   map[string]any{"$ref": "#/components/schemas/ObjectMeta"},
+			"spec":       map[string]any{"type": "object", "description": "see /api/v1/kinds and `kpctl schema " + k.Name + "`"},
+			"status":     map[string]any{"type": "object"},
+		}
+		required := []string{"metadata"}
+		if entry, ok := schema.Lookup(k.Name); ok {
+			fields := map[string]any{}
+			for field, doc := range entry.Spec {
+				fields[field] = fieldSchema(doc)
+			}
+			props["spec"] = map[string]any{"type": "object", "properties": fields}
+			required = append(required, "spec")
+		}
+		out[k.Kind] = map[string]any{"type": "object", "required": required, "properties": props}
+	}
+	out["ObjectMeta"] = map[string]any{
+		"type":     "object",
+		"required": []string{"name"},
+		"properties": map[string]any{
+			"name":              map[string]any{"type": "string"},
+			"namespace":         map[string]any{"type": "string"},
+			"labels":            map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			"annotations":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			"creationTimestamp": map[string]any{"type": "string", "format": "date-time"},
+		},
+	}
+	return out
+}
+
+// fieldSchema maps a catalog FieldDoc onto a JSON Schema property.
+func fieldSchema(d schema.FieldDoc) map[string]any {
+	typ := d.Type
+	if typ == "[]object" {
+		return map[string]any{"type": "array", "items": map[string]any{"type": "object"}}
+	}
+	s := map[string]any{"type": typ}
+	if len(d.Enum) > 0 {
+		s["enum"] = d.Enum
+	}
+	if d.Note != "" {
+		s["description"] = d.Note
+	}
+	return s
+}
+
+func refOrNil(ref string) map[string]any { return map[string]any{"$ref": ref} }
+
+func operation(kind, id, summary string, params []any, responses map[string]any, body ...map[string]any) map[string]any {
+	op := map[string]any{
+		"operationId": id,
+		"summary":     summary,
+		"tags":        []string{kind},
+		"responses":   responses,
+	}
+	if len(params) > 0 {
+		op["parameters"] = params
+	}
+	if len(body) > 0 && body[0] != nil {
+		op["requestBody"] = map[string]any{
+			"required": true,
+			"content":  map[string]any{"application/json": map[string]any{"schema": body[0]}},
+		}
+	}
+	return op
+}
+
+func bodyRef(kind *string) map[string]any {
+	return map[string]any{"$ref": "#/components/schemas/" + *kind}
+}
+
+// optionalBody lets an action carry parameters but does not require them.
+func optionalBody() map[string]any { return nil }
+
+func jsonResponse(description string, body map[string]any) map[string]any {
+	return map[string]any{
+		"description": description,
+		"content":     map[string]any{"application/json": map[string]any{"schema": body}},
+	}
+}
+
+func errorResponse(description string) map[string]any {
+	return jsonResponse(description, map[string]any{"$ref": "#/components/schemas/Error"})
+}
+
+func queryParam(name, description string) map[string]any {
+	return map[string]any{"name": name, "in": "query", "required": false,
+		"description": description, "schema": map[string]any{"type": "string"}}
+}
+
+func clusterParam() map[string]any {
+	return map[string]any{"name": headerCluster, "in": "header", "required": false,
+		"description": "target cluster; the query parameter `cluster` is equivalent",
+		"schema":      map[string]any{"type": "string"}}
+}
+
+func workspaceParam(needed bool) map[string]any {
+	return map[string]any{"name": headerWorkspace, "in": "header", "required": needed,
+		"description": "tenant workspace for a namespaced kind",
+		"schema":      map[string]any{"type": "string"}}
+}
+
+func nameParam() map[string]any {
+	return map[string]any{"name": "name", "in": "path", "required": true,
+		"schema": map[string]any{"type": "string"}}
+}
+
+func actionParam() map[string]any {
+	return map[string]any{"name": "action", "in": "path", "required": true,
+		"description": "one of the kind's actions, e.g. start, stop, scale, logs",
+		"schema":      map[string]any{"type": "string"}}
+}

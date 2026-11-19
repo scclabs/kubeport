@@ -20,13 +20,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 
 	kpcli "github.com/scclabs/kubeport/cli/cmd"
 	"github.com/scclabs/kubeport/cli/hubapi"
 	"github.com/scclabs/kubeport/cli/ui"
+	"github.com/scclabs/kubeport/pkg/schema"
 )
 
 // JSON-RPC 2.0 error codes used by the MCP surface.
@@ -381,9 +381,9 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		kind := str("kind")
 		// Case-insensitive, like `kpctl schema`: a model that says "DevBox"
 		// should not be told the kind does not exist.
-		entry, ok := schemaCatalog[strings.ToLower(kind)]
+		entry, ok := schema.Lookup(kind)
 		if !ok {
-			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: "no schema for " + kind, Hint: "known: " + fmt.Sprint(KnownKinds())}
+			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: "no schema for " + kind, Hint: "known: " + fmt.Sprint(schema.Known())}
 		}
 		return entry, nil
 	default:

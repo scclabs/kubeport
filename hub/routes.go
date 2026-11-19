@@ -36,6 +36,7 @@ import (
 //	/healthz, /readyz                    liveness and readiness
 //	/api/v1/version                      hub build
 //	/api/v1/kinds                        the addressable kind inventory
+//	/api/v1/openapi.json                 the semantic API as OpenAPI 3.1
 //	/api/v1/whoami                       the caller's server-side identity
 //	/api/v1/auth/methods                 which sign-in routes exist (public)
 //	/api/v1/auth/login, /auth/logout     password login -> session token
@@ -72,6 +73,7 @@ func (h *Hub) routes(mux *http.ServeMux) {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/version", h.version)
 		r.Get("/kinds", h.listKinds)
+		r.Get("/openapi.json", h.openapi)
 		r.Get("/whoami", h.whoami)
 		r.Get("/auth/methods", h.authMethods)
 		r.Post("/auth/login", h.login)

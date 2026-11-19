@@ -74,8 +74,15 @@ type inventoryView struct {
 // the in-memory cache, which is the whole point of aggregator: the console's
 // capacity board polls this and must not touch N API servers each time.
 func (h *Hub) fleetInventory(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
 	views := make([]inventoryView, 0, len(h.inv.Clusters()))
 	for _, name := range h.inv.Clusters() {
+		if p.Authorize(name, "") != nil {
+			continue
+		}
 		views = append(views, h.inventoryOf(name))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"clusters": views})
@@ -83,7 +90,14 @@ func (h *Hub) fleetInventory(w http.ResponseWriter, r *http.Request) {
 
 // clusterInventory is the same answer for one cluster.
 func (h *Hub) clusterInventory(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
 	name := chi.URLParam(r, "cluster")
+	if !h.requireCluster(w, p, name) {
+		return
+	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
 		writeErr(w, fromAPI(err))

@@ -27,6 +27,7 @@ import (
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -98,6 +99,10 @@ func (h *Hub) routes(mux *http.ServeMux) {
 
 // version reports the hub build so `kpctl version` can compare client and
 // server without a second call.
+//
+// It is deliberately unauthenticated: `kpctl version` compares client and
+// server before anyone has logged in, and the build string reveals nothing
+// about the tenants the hub serves.
 func (h *Hub) version(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": Version,
@@ -110,7 +115,14 @@ func (h *Hub) version(w http.ResponseWriter, _ *http.Request) {
 // An agent that cannot introspect kinds invents fields, so this endpoint is part
 // of the product, not a debug aid: it is what `kpctl schema` renders and what a
 // model reads before it writes a manifest.
-func (h *Hub) listKinds(w http.ResponseWriter, _ *http.Request) {
+//
+// Authentication is required even though the table is the same for everyone:
+// it is the platform's schema, and a hub that answers it anonymously tells an
+// unauthenticated caller what a kubeport install is.
+func (h *Hub) listKinds(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.caller(w, r); !ok {
+		return
+	}
 	items := make([]map[string]any, 0, len(kinds.Kinds))
 	for _, k := range kinds.Kinds {
 		items = append(items, map[string]any{
@@ -126,6 +138,33 @@ func (h *Hub) listKinds(w http.ResponseWriter, _ *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+}
+
+// caller authenticates the request and answers 401 itself.
+//
+// Read endpoints used to be registered with no handler-level check, so a hub
+// with a key store still answered /clusters and /inventory to anyone. Every
+// endpoint that reads platform state now goes through here or resolveCall.
+func (h *Hub) caller(w http.ResponseWriter, r *http.Request) (*identity.Principal, bool) {
+	p, err := h.authenticate(r)
+	if err != nil {
+		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED",
+			message: err.Error(),
+			hint:    "run `kpctl auth login`, or set KP_API_KEY"})
+		return nil, false
+	}
+	return p, true
+}
+
+// requireCluster checks the caller's key may reach one named cluster.
+func (h *Hub) requireCluster(w http.ResponseWriter, p *identity.Principal, cluster string) bool {
+	if err := p.Authorize(cluster, ""); err != nil {
+		writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN",
+			message: err.Error(),
+			hint:    "this API key is scoped to other clusters"})
+		return false
+	}
+	return true
 }
 
 // whoami reports who the hub thinks the caller is.
@@ -198,20 +237,36 @@ func (h *Hub) serveKindByPath(w http.ResponseWriter, r *http.Request, kindName, 
 
 // listClusters is the cross-cluster inventory.
 func (h *Hub) listClusters(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
 	var list clusterv1alpha1.ManagedClusterList
 	if err := h.client.List(r.Context(), &list); err != nil {
 		writeErr(w, fromAPI(err))
 		return
 	}
+	// A key scoped to some clusters must not discover the others: the fleet
+	// inventory is itself information about the platform.
 	items := make([]ListItem, 0, len(list.Items))
 	for i := range list.Items {
+		if p.Authorize(list.Items[i].Name, "") != nil {
+			continue
+		}
 		items = append(items, h.toListItem(&list.Items[i]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
 func (h *Hub) getCluster(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
 	name := chi.URLParam(r, "cluster")
+	if !h.requireCluster(w, p, name) {
+		return
+	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
 		writeErr(w, fromAPI(err))
@@ -222,7 +277,14 @@ func (h *Hub) getCluster(w http.ResponseWriter, r *http.Request) {
 
 // clusterOverview summarizes one cluster for the console's landing card.
 func (h *Hub) clusterOverview(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
 	name := chi.URLParam(r, "cluster")
+	if !h.requireCluster(w, p, name) {
+		return
+	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
 		writeErr(w, fromAPI(err))

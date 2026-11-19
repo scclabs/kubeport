@@ -40,6 +40,9 @@ files.go      the volume file relay to the per-tenant kp-fileagent (service prox
 proxy.go      /k8s/clusters/{cluster}/... with impersonation
 remote.go     per-caller scoped dynamic client
 cluster.go    kubeconfig secrets, health probes, status writes
+heartbeat.go  the hub's poll-driven liveness: answered beats -> ManagedCluster
+              status (every third beat), and AgentSilent judged from the
+              transport rather than from the timestamp it writes
 tunnel.go     the tunnel listener wrapper + the cluster health loop
 metering.go   cross-cluster usage rollups
 queries.go    the read projections BOTH protocols call (one implementation)

@@ -179,6 +179,18 @@ func (s *sessions) lookup(token string, now time.Time) (*identity.Principal, boo
 	return sess.principal, true
 }
 
+// setPrincipal replaces the principal a session resolves to.
+//
+// Login issues from an Account, whose name yields the principal; an SSO login
+// has scopes that no Account name carries, so the caller stores the real one
+// under the same token.
+func (s *sessions) setPrincipal(token string, p *identity.Principal, expires time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := identity.HashToken(token)
+	s.byToken[key] = session{name: p.QualifiedUser(), principal: p, expires: expires}
+}
+
 // revoke ends one session.
 func (s *sessions) revoke(token string) bool {
 	key := identity.HashToken(token)

@@ -15,7 +15,19 @@
  */
 
 import { useEffect, useState } from "react";
-import { describe, isSession, login, logout, storeKey, storedKey, type VersionInfo } from "../api";
+import {
+  authMethods,
+  describe,
+  isSession,
+  login,
+  logout,
+  ssoURL,
+  storeKey,
+  storedKey,
+  type AuthMethods,
+  type VersionInfo,
+} from "../api";
+import { ssoFailure } from "../document";
 import type { ViewProps } from "../viewprops";
 import { Notice, PageHead, Pill } from "../ui";
 
@@ -96,6 +108,22 @@ function SignInCard() {
   const [session, setSession] = useState<{ expiresAt: string; principal: string } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [methods, setMethods] = useState<AuthMethods | null>(null);
+  // Read once on mount: the hub redirects back here with `?error=` when the
+  // provider refuses, and the fragment is already stripped by the router.
+  const [ssoErr] = useState(() => ssoFailure() ?? "");
+
+  useEffect(() => {
+    let live = true;
+    void authMethods().then((m) => {
+      if (live) {
+        setMethods(m);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => {
     // A session stored by an earlier visit still carries its expiry.
@@ -133,40 +161,68 @@ function SignInCard() {
       <div className="eyebrow" style={{ marginBottom: 12 }}>
         sign in
       </div>
-      <div className="field">
-        <label htmlFor="login-user">Account</label>
-        <input
-          id="login-user"
-          type="text"
-          placeholder="name@tenant"
-          autoComplete="username"
-          spellCheck={false}
-          value={user}
-          style={{ width: 340 }}
-          onChange={(ev) => setUser(ev.target.value)}
-        />
-      </div>
-      <div className="field">
-        <label htmlFor="login-password">Password</label>
-        <div className="row">
-          <input
-            id="login-password"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            style={{ width: 340 }}
-            onChange={(ev) => setPassword(ev.target.value)}
-            onKeyDown={(ev) => {
-              if (ev.key === "Enter") {
-                void submit();
-              }
+      {ssoErr ? <Notice kind="error" message={"single sign-on failed: " + ssoErr} /> : null}
+      {methods?.oidc ? (
+        <div className="field">
+          <button
+            className="btn primary"
+            onClick={() => {
+              // A full navigation: the hub answers with a redirect to the
+              // provider, which needs the browser rather than a fetch.
+              window.location.href = ssoURL;
             }}
-          />
-          <button className="btn primary" disabled={busy} onClick={() => void submit()}>
-            {busy ? "Signing in…" : "Sign in"}
+          >
+            Sign in with SSO
           </button>
+          <p className="mono muted" style={{ margin: "8px 0 0", maxWidth: "60ch" }}>
+            Your identity provider signs you in and returns here. The tenant comes from the provider: a
+            `tenant` claim, or the domain of your email.
+          </p>
         </div>
-      </div>
+      ) : null}
+      {methods?.oidc && methods.password ? (
+        <div className="eyebrow muted" style={{ margin: "16px 0 12px" }}>
+          or with an account
+        </div>
+      ) : null}
+      {methods && !methods.password ? null : (
+        <>
+          <div className="field">
+            <label htmlFor="login-user">Account</label>
+            <input
+              id="login-user"
+              type="text"
+              placeholder="name@tenant"
+              autoComplete="username"
+              spellCheck={false}
+              value={user}
+              style={{ width: 340 }}
+              onChange={(ev) => setUser(ev.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="login-password">Password</label>
+            <div className="row">
+              <input
+                id="login-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                style={{ width: 340 }}
+                onChange={(ev) => setPassword(ev.target.value)}
+                onKeyDown={(ev) => {
+                  if (ev.key === "Enter") {
+                    void submit();
+                  }
+                }}
+              />
+              <button className="btn primary" disabled={busy} onClick={() => void submit()}>
+                {busy ? "Signing in…" : "Sign in"}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
       {error ? <Notice kind="error" message={"sign-in failed: " + error} /> : null}
       <div style={{ marginTop: 12 }}>
         {session ? (
@@ -186,7 +242,7 @@ function SignInCard() {
         ) : null}
       </div>
       <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "60ch" }}>
-        Signing in needs kp-hub started with `--accounts-file`. A session expires; an API key does not.
+        Signing in needs kp-hub started with `--accounts-file` (or `--oidc-issuer` for SSO). A session expires; an API key does not.
       </p>
     </div>
   );

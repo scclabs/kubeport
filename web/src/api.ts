@@ -201,6 +201,67 @@ export function isSession(key: string = storedKey()): boolean {
   return key.startsWith("kp_sess_");
 }
 
+/** AuthMethods is which sign-in routes the hub offers. */
+export interface AuthMethods {
+  password: boolean;
+  oidc: boolean;
+}
+
+/**
+ * authMethods asks the hub what it can sign people in with.
+ *
+ * Public by design: a login page cannot need a login to know whether to show
+ * one. Failing it must not break the page, so an unreachable hub reads as
+ * "password only" and the form still offers to paste a key.
+ */
+export async function authMethods(): Promise<AuthMethods> {
+  const res = await fetch("/api/v1/auth/methods", { headers: { Accept: "application/json" } });
+  if (!res.ok) {
+    return { password: false, oidc: false };
+  }
+  const body = (await res.json()) as Partial<AuthMethods>;
+  return { password: body.password === true, oidc: body.oidc === true };
+}
+
+/**
+ * ssoURL is where the browser goes to start single sign-on.
+ *
+ * A full navigation, not fetch: the hub answers 302 to the identity provider
+ * and the provider needs the browser, its cookies and its own login page.
+ */
+export const ssoURL = "/api/v1/auth/oidc/start";
+
+/**
+ * takeSSOToken consumes the credential an SSO callback left in the fragment.
+ *
+ * The hub redirects to `#/settings?token=kp_sess_…` — the fragment because a
+ * browser never sends it to a server, so it stays out of access logs. Reading
+ * it here, once, and rewriting the URL without it means a reload or a copied
+ * link does not carry the credential.
+ */
+export function takeSSOToken(): { token?: string; error?: string } {
+  const hash = window.location.hash;
+  const q = hash.indexOf("?");
+  if (q < 0) {
+    return {};
+  }
+  const params = new URLSearchParams(hash.slice(q + 1));
+  const token = params.get("token") ?? undefined;
+  const error = params.get("error") ?? undefined;
+  if (!token && !error) {
+    return {};
+  }
+  params.delete("token");
+  params.delete("error");
+  const rest = params.toString();
+  const clean = hash.slice(0, q) + (rest ? `?${rest}` : "");
+  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${clean || "#/"}`);
+  if (token) {
+    storeKey(token);
+  }
+  return { token, error };
+}
+
 /** hubVersion reports the hub build and how many agents are dialled in. */
 export function hubVersion(): Promise<VersionInfo> {
   return request<VersionInfo>("/api/v1/version");

@@ -46,6 +46,20 @@ api:
   # 12-hour session token; the password is never stored on the hub.
   accountsSecret: ""
   accountsSecretKey: accounts.yaml
+  # Single sign-on for the console (authorization code + PKCE). A browser that
+  # signs in this way lands back on api.externalURL, so OIDC needs it set and
+  # the provider must have
+  #   <externalURL>/api/v1/auth/oidc/callback
+  # registered as a redirect URI.
+  oidc:
+    issuer: ""
+    clientId: ""
+    # Preferred: a Secret holding the client secret under `clientSecret`.
+    # Set clientSecret directly only if the chart values themselves are
+    # already protected.
+    clientSecret: ""
+    clientSecretSecret: ""
+    clientSecretKey: clientSecret
   # Only for a private network or behind an authenticating ingress.
   allowAnonymous: false
   # External base URL clients (kpctl, agents, the console) should use.

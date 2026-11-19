@@ -3,7 +3,24 @@
  */
 
 import { useEffect, useState } from "react";
+import { takeSSOToken } from "./api";
 import { parseRoute, type Route } from "./router";
+
+// An SSO callback lands on `#/settings?token=…`. Taking it here — before the
+// first parse — means the route is already the clean `#/settings` by the time
+// anything renders, and the credential enters localStorage exactly once.
+let ssoError: string | undefined;
+const took = takeSSOToken();
+if (took.error) {
+  ssoError = took.error;
+}
+
+/** ssoFailure returns and clears the error an SSO callback left behind. */
+export function ssoFailure(): string | undefined {
+  const e = ssoError;
+  ssoError = undefined;
+  return e;
+}
 
 export function useRoute(): Route {
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));

@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/scclabs/kubeport/hub/auth"
 )
@@ -84,6 +85,42 @@ func (h *Hub) login(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: expires.UTC().Format("2006-01-02T15:04:05Z07:00"),
 		Principal: p.QualifiedUser(),
 	})
+}
+
+// oidcStart redirects the browser to the identity provider.
+func (h *Hub) oidcStart(w http.ResponseWriter, r *http.Request) {
+	loc, err := h.keys.OIDCStart()
+	if err != nil {
+		writeErr(w, &apiError{status: http.StatusNotFound, code: "OIDC_UNAVAILABLE",
+			message: err.Error(), hint: "start kp-hub with --oidc-issuer and --oidc-client-id"})
+		return
+	}
+	http.Redirect(w, r, loc, http.StatusFound)
+}
+
+// oidcCallback completes SSO and hands the console its session token.
+//
+// The token goes in the URL fragment, not the query: a fragment is never sent
+// to a server, so it stays out of access logs and Referer headers.
+func (h *Hub) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if e := q.Get("error"); e != "" {
+		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "SSO_FAILED",
+			message: "the identity provider refused the login: " + e,
+			hint:    q.Get("error_description")})
+		return
+	}
+	token, p, _, err := h.keys.OIDCFinish(q.Get("state"), q.Get("code"))
+	if err != nil {
+		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "SSO_FAILED", message: err.Error()})
+		return
+	}
+	dest := h.cfg.ConsoleURL
+	if dest == "" {
+		dest = "/"
+	}
+	h.log.Info("hub: single sign-on", "principal", p.QualifiedUser())
+	http.Redirect(w, r, dest+"#/settings?token="+url.QueryEscape(token), http.StatusFound)
 }
 
 // logout ends the session the request carries.

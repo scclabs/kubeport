@@ -53,6 +53,9 @@ type Options struct {
 	AccountsFile string
 	// SessionTTL bounds how long a login lasts. Zero means DefaultSessionTTL.
 	SessionTTL time.Duration
+	// OIDC configures single sign-on. A nil OIDC leaves password login and API
+	// keys working and answers the SSO endpoints with a hint.
+	OIDC *OIDCOptions
 	// AllowAnonymous admits requests with no token. Only for a private
 	// network or behind an authenticating ingress.
 	AllowAnonymous bool
@@ -69,6 +72,7 @@ type Store struct {
 	keys     *identity.Store
 	accounts []Account
 	sessions *sessions
+	oidc     *oidcProvider
 }
 
 // New builds the authenticator, failing closed.
@@ -86,19 +90,26 @@ func New(opts Options) (*Store, error) {
 		accts = loaded
 	}
 
+	st := &Store{accounts: accts, sessions: newSessions(opts.SessionTTL)}
+	if opts.OIDC != nil {
+		st.oidc = newOIDC(opts.OIDC)
+	}
+
 	switch {
 	case opts.KeysFile != "":
 		keys, err := identity.Load(opts.KeysFile)
 		if err != nil {
 			return nil, err
 		}
-		return &Store{keys: keys, accounts: accts, sessions: newSessions(opts.SessionTTL)}, nil
-	case opts.AllowAnonymous || len(accts) > 0:
+		st.keys = keys
+		return st, nil
+	case opts.AllowAnonymous || len(accts) > 0 || st.oidc != nil:
 		// Accounts alone are a complete answer: a hub whose only callers are
 		// humans needs no key file, and admitting an unauthenticated token
 		// would defeat the point.
 		keys, _ := identity.NewStore(nil, opts.AllowAnonymous)
-		return &Store{keys: keys, accounts: accts, sessions: newSessions(opts.SessionTTL)}, nil
+		st.keys = keys
+		return st, nil
 	default:
 		return nil, ErrNoStore
 	}
@@ -128,6 +139,49 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 
 // SessionPrefix marks a token this hub minted at login.
 const SessionPrefix = "kp_sess_"
+
+// OIDCStart returns the provider URL a browser should be sent to.
+func (s *Store) OIDCStart() (string, error) {
+	if s == nil || s.oidc == nil {
+		return "", ErrOIDCUnavailable
+	}
+	return s.oidc.Start(time.Now())
+}
+
+// OIDCFinish validates a callback and issues the session.
+func (s *Store) OIDCFinish(state, code string) (string, *identity.Principal, time.Time, error) {
+	if s == nil || s.oidc == nil {
+		return "", nil, time.Time{}, ErrOIDCUnavailable
+	}
+	claims, err := s.oidc.Finish(state, code, time.Now())
+	if err != nil {
+		return "", nil, time.Time{}, err
+	}
+	return s.SessionForOIDC(claims)
+}
+
+// OIDCEnabled reports whether SSO is configured, for the console to show the
+// button and for /auth/login's response.
+func (s *Store) OIDCEnabled() bool { return s != nil && s.oidc != nil }
+
+// Methods is what a browser needs to render a sign-in form: which ways in
+// exist, and nothing about who they would let through. It is deliberately
+// answerable without a credential — a login page that first requires logging
+// in is not a login page.
+type Methods struct {
+	// Password is true when an accounts file is loaded.
+	Password bool `json:"password"`
+	// OIDC is true when single sign-on is configured.
+	OIDC bool `json:"oidc"`
+}
+
+// Methods describes the configured login routes.
+func (s *Store) Methods() Methods {
+	if s == nil {
+		return Methods{}
+	}
+	return Methods{Password: len(s.accounts) > 0, OIDC: s.oidc != nil}
+}
 
 // Bearer extracts a bearer token from the Authorization header.
 func Bearer(r *http.Request) string {

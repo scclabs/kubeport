@@ -79,6 +79,12 @@ type Config struct {
 	// AgentCA signs the client certificates enrollment issues. Nil disables
 	// enrollment while leaving Tunnel-mode clusters registered out of band.
 	AgentCA *AgentCA
+	// OIDC configures console single sign-on. Nil disables it; API keys and
+	// password logins keep working.
+	OIDC *auth.OIDCOptions
+	// ConsoleURL is where a finished SSO login lands, normally the hub's
+	// external URL.
+	ConsoleURL string
 }
 
 // Hub is the running aggregation service.
@@ -127,6 +133,7 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 		KeysFile:       cfg.KeysFile,
 		AccountsFile:   cfg.AccountsFile,
 		AllowAnonymous: cfg.AllowAnonymous,
+		OIDC:           cfg.OIDC,
 	})
 	if err != nil {
 		return nil, err

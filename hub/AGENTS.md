@@ -49,12 +49,34 @@ Two credentials resolve to the same `*identity.Principal`:
 | Credential | Where it lives | Lifetime | Who uses it |
 | --- | --- | --- | --- |
 | API key `kp_sk_…` | the operator's keys file | until rotated | agents, CI, scripts |
-| Session `kp_sess_…` | minted by `POST /api/v1/auth/login` | 12 h (in memory) | people, via the console or `kpctl auth login --user` |
+| Session `kp_sess_…` | minted by `POST /api/v1/auth/login` or an SSO callback | 12 h (in memory) | people, via the console or `kpctl auth login --user` |
 
 Sessions are in memory on purpose: a stolen hub disk holds no live credential,
 and a restart logging everyone out is the right trade for a control plane.
 Accounts live in `--accounts-file` as bcrypt hashes; `kpctl account hash`
 produces the stanza without the plaintext touching argv or history.
+
+`GET /api/v1/auth/methods` is public and answers `{password, oidc}` so the
+console can render a sign-in form before anyone has a credential. It names no
+account, provider or policy.
+
+### SSO
+
+`--oidc-issuer` + `--oidc-client-id` + `--external-url` enable authorization
+code with PKCE (`hub/auth/oidc.go`, stdlib only). `--external-url` is required
+because the finished login redirects back to the console. The provider must
+register `<external-url>/api/v1/auth/oidc/callback`.
+
+The ID token is accepted only when its signature verifies against the
+provider's JWKS with `RS256`, its `iss` equals the discovered issuer, its `aud`
+names this client, and it has not expired. Claims become the same
+`*identity.Principal` a password login produces: `user@tenant` from
+`preferred_username`/`email`/`sub` plus a `tenant` claim or the email domain,
+with optional `groups` and `kubeport.{workspaces,clusters}` scopes. The token
+returned to the browser rides in the URL **fragment** (`#/settings?token=…`),
+which browsers never send to a server; the console reads it once and rewrites
+the URL.
+
 
 The hub decides *who* the caller is; the spoke's RBAC decides what that
 identity may do, via impersonation (`pkg/identity.For`). Do not add workload

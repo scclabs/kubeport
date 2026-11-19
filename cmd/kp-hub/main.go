@@ -21,6 +21,7 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"strings"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -29,6 +30,7 @@ import (
 
 	apis "github.com/scclabs/kubeport/apis/scheme"
 	"github.com/scclabs/kubeport/hub"
+	"github.com/scclabs/kubeport/hub/auth"
 	"github.com/scclabs/kubeport/pkg/tunnel"
 )
 
@@ -39,6 +41,10 @@ func main() {
 		consoleDir   = flag.String("console-dir", envOr("KP_HUB_CONSOLE_DIR", ""), "built web/ directory (empty disables the console)")
 		keysFile     = flag.String("keys-file", envOr("KP_HUB_KEYS_FILE", ""), "API key store (YAML)")
 		accountsFile = flag.String("accounts-file", envOr("KP_HUB_ACCOUNTS_FILE", ""), "password login accounts (YAML, bcrypt hashes)")
+		externalURL  = flag.String("external-url", envOr("KP_HUB_EXTERNAL_URL", ""), "public base URL of this hub (SSO redirects back here)")
+		oidcIssuer   = flag.String("oidc-issuer", envOr("KP_HUB_OIDC_ISSUER", ""), "OIDC issuer URL (enables SSO)")
+		oidcClientID = flag.String("oidc-client-id", envOr("KP_HUB_OIDC_CLIENT_ID", ""), "OIDC client id")
+		oidcSecret   = flag.String("oidc-client-secret", envOr("KP_HUB_OIDC_CLIENT_SECRET", ""), "OIDC client secret")
 		anon         = flag.Bool("allow-anonymous", envOr("KP_HUB_ALLOW_ANONYMOUS", "") == "true", "accept requests without an API key (private networks only)")
 		tlsCert      = flag.String("tunnel-tls-cert", envOr("KP_HUB_TLS_CERT_FILE", ""), "tunnel listener server certificate")
 		tlsKey       = flag.String("tunnel-tls-key", envOr("KP_HUB_TLS_KEY_FILE", ""), "tunnel listener server key")
@@ -110,12 +116,30 @@ func main() {
 		os.Exit(1)
 	}
 
+	var oidc *auth.OIDCOptions
+	if *oidcIssuer != "" {
+		if *oidcClientID == "" {
+			log.Error("--oidc-issuer needs --oidc-client-id")
+			os.Exit(1)
+		}
+		base := strings.TrimRight(*externalURL, "/")
+		oidc = &auth.OIDCOptions{
+			Issuer:       *oidcIssuer,
+			ClientID:     *oidcClientID,
+			ClientSecret: *oidcSecret,
+			RedirectURL:  base + "/api/v1/auth/oidc/callback",
+			ConsoleURL:   base,
+		}
+	}
+
 	h, err := hub.New(hub.Config{
 		ListenAddr:     *listenAddr,
 		TunnelAddr:     *tunnelAddr,
 		ConsoleDir:     *consoleDir,
 		KeysFile:       *keysFile,
 		AccountsFile:   *accountsFile,
+		ConsoleURL:     *externalURL,
+		OIDC:           oidc,
 		AllowAnonymous: *anon,
 		TunnelTLS:      tunnelTLS,
 		TunnelCAPEM:    tunnelCAPEM,

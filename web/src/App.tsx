@@ -248,7 +248,7 @@ function Sidebar({ route, fleet }: { route: Route; fleet: Fleet }) {
   return (
     <aside className="sidebar">
       <nav className="nav">
-        <div className="nav-label eyebrow">Fleet</div>
+        <div className="nav-label eyebrow">Aggregation plane</div>
         <a href={href({ view: "overview" })} className={route.view === "overview" ? "active" : ""}>
           Overview
           <span className="count">{fleet.clusters.length}</span>
@@ -256,13 +256,10 @@ function Sidebar({ route, fleet }: { route: Route; fleet: Fleet }) {
         <a href={href({ view: "workspace" })} className={route.view === "workspace" ? "active" : ""}>
           Workspaces
         </a>
-        <a href={href({ view: "settings" })} className={route.view === "settings" ? "active" : ""}>
-          Settings
-        </a>
 
         {sorted.length > 0 ? (
           <div className="nav">
-            <div className="nav-label eyebrow">Clusters</div>
+            <div className="nav-label eyebrow">Compute clusters</div>
             {sorted.map((c) => (
               <a
                 key={c.name}
@@ -278,6 +275,13 @@ function Sidebar({ route, fleet }: { route: Route; fleet: Fleet }) {
             ))}
           </div>
         ) : null}
+
+        <div className="nav-label eyebrow" style={{ marginTop: 16 }}>
+          This browser
+        </div>
+        <a href={href({ view: "settings" })} className={route.view === "settings" ? "active" : ""}>
+          Credentials & keys
+        </a>
       </nav>
 
       <div className="sidebar-foot">

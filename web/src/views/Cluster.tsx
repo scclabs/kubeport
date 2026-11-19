@@ -15,13 +15,32 @@ import { useAsync } from "../useAsync";
 import type { ViewProps } from "../viewprops";
 import { ClusterPill, Empty, Meter, Notice, PageHead, Pill, phaseToneForObject, timeAgo } from "../ui";
 
-const TABS: Array<{ id: string; kind: string; label: string; namespaced: boolean }> = [
-  { id: "devboxes", kind: "devboxes", label: "DevBoxes", namespaced: true },
-  { id: "trainjobs", kind: "trainjobs", label: "Train jobs", namespaced: true },
-  { id: "inferservices", kind: "inferservices", label: "Inference", namespaced: true },
-  { id: "sandboxclaims", kind: "sandboxclaims", label: "Sandboxes", namespaced: true },
-  { id: "imagebuilds", kind: "imagebuilds", label: "Image builds", namespaced: true },
-  { id: "resourcepools", kind: "resourcepools", label: "Resource pools", namespaced: false },
+/**
+ * The tabs follow the console's two-layer information architecture:
+ *
+ *   platform  the shared底座 — pools and queues, storage, the image dock,
+ *             metering. Everything a tenant consumes without knowing which
+ *             workload kind it is for.
+ *   workspace the 智算 surface — dev boxes, training, inference, RL, sandboxes.
+ *
+ * Grouping is not cosmetic: it mirrors the chart's two operator deployments
+ * (core and workload), so an operator looking at a cluster sees the same split
+ * they configured. Each tab names a kind from the hub's table; a kind absent
+ * from a cluster's modules simply lists empty rather than disappearing, which
+ * keeps the layout stable across clusters with different module sets.
+ */
+const TABS: Array<{ id: string; kind: string; label: string; namespaced: boolean; group: "platform" | "workspace" }> = [
+  { id: "resourcepools", kind: "resourcepools", label: "Pools & queues", namespaced: false, group: "platform" },
+  { id: "instancetypes", kind: "instancetypes", label: "Instance types", namespaced: false, group: "platform" },
+  { id: "sharedvolumes", kind: "sharedvolumes", label: "Shared storage", namespaced: false, group: "platform" },
+  { id: "objectmounts", kind: "objectmounts", label: "Object mounts", namespaced: true, group: "platform" },
+  { id: "clusterimages", kind: "clusterimages", label: "Images", namespaced: false, group: "platform" },
+  { id: "imagebuilds", kind: "imagebuilds", label: "Image builds", namespaced: true, group: "platform" },
+  { id: "devboxes", kind: "devboxes", label: "DevBoxes", namespaced: true, group: "workspace" },
+  { id: "trainjobs", kind: "trainjobs", label: "Train jobs", namespaced: true, group: "workspace" },
+  { id: "inferservices", kind: "inferservices", label: "Inference", namespaced: true, group: "workspace" },
+  { id: "rljobs", kind: "rljobs", label: "Reinforcement", namespaced: true, group: "workspace" },
+  { id: "sandboxclaims", kind: "sandboxclaims", label: "Sandboxes", namespaced: true, group: "workspace" },
 ];
 
 export function ClusterView({ route, fleet, workspace }: ViewProps) {
@@ -81,18 +100,26 @@ function Workloads({
 
   return (
     <section>
-      <div className="spread">
-        <div className="eyebrow">workloads</div>
-        <div className="tabs" role="tablist">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              role="tab"
-              aria-selected={t.id === tab.id}
-              onClick={() => navigate({ view: "cluster", cluster, tab: t.id, workspace: workspace || undefined })}
-            >
-              {t.label}
-            </button>
+      <div className="spread" style={{ alignItems: "flex-start", gap: 16 }}>
+        <div className="stack">
+          {(["platform", "workspace"] as const).map((group) => (
+            <div key={group}>
+              <div className="eyebrow" style={{ marginBottom: 6 }}>
+                {group === "platform" ? "base · pools, storage, images" : "compute · dev, train, serve, sandbox"}
+              </div>
+              <div className="tabs" role="tablist" aria-label={group}>
+                {TABS.filter((t) => t.group === group).map((t) => (
+                  <button
+                    key={t.id}
+                    role="tab"
+                    aria-selected={t.id === tab.id}
+                    onClick={() => navigate({ view: "cluster", cluster, tab: t.id, workspace: workspace || undefined })}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           ))}
         </div>
       </div>

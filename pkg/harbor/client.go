@@ -168,6 +168,35 @@ func (c *Client) CreateRobotAccount(ctx context.Context, project, name string) (
 	return &out, nil
 }
 
+// RobotAccountName is Harbor's canonical robot name inside a project.
+//
+// Harbor mints a robot as "{project}+{name}" under the "robot$" prefix and
+// the API expects that suffix, so callers pass the account's short name and
+// get the wire name back here.
+func RobotAccountName(project, name string) string {
+	return project + "+" + strings.TrimPrefix(name, "robot$")
+}
+
+// FindRobot returns the robot account with the given short name, or nil.
+func (c *Client) FindRobot(ctx context.Context, project, name string) (*RobotAccount, error) {
+	want := RobotAccountName(project, name)
+	for page := 1; ; page++ {
+		var batch []RobotAccount
+		path := fmt.Sprintf("/api/v2.0/robots?page=%d&page_size=100", page)
+		if err := c.do(ctx, http.MethodGet, path, nil, &batch); err != nil {
+			return nil, err
+		}
+		for i := range batch {
+			if batch[i].Name == want {
+				return &batch[i], nil
+			}
+		}
+		if len(batch) < 100 {
+			return nil, nil
+		}
+	}
+}
+
 // Repository summarizes one repository in a project.
 type Repository struct {
 	Name      string `json:"name"`

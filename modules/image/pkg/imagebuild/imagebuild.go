@@ -1,0 +1,299 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package imagebuild is the image module's pure layer: Harbor project naming,
+// pull-secret shape, warm-cache daemonsets and the four build-mode pod specs.
+// It holds no client, so every shape is unit testable.
+package imagebuild
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// HelperImage is the platform helper that performs snapshot, import and
+// commit work. It exists because those three modes are not a build: they copy
+// or export an existing filesystem, which BuildKit cannot express.
+const HelperImage = "ghcr.io/scclabs/kubeport/image-helper:latest"
+
+// BuilderImage is the rootless BuildKit builder.
+const BuilderImage = "moby/buildkit:v0.16-rootless"
+
+// ProjectName is the Harbor project of a tenant.
+//
+// It is the workspace name sanitized rather than derived from the object name,
+// so two ImageRepository objects cannot claim the same Harbor project and
+// fight over its quota.
+func ProjectName(repo *imagev1alpha1.ImageRepository) string {
+	if repo.Spec.Project != "" {
+		return wellknown.SanitizeName(repo.Spec.Project)
+	}
+	return wellknown.SanitizeName(repo.Spec.Workspace)
+}
+
+// RobotName is the least-privilege robot account of a tenant.
+func RobotName(workspace string) string {
+	return "robot$" + wellknown.SanitizeName(workspace)
+}
+
+// QuotaBytes converts the spec's GiB cap to Harbor's byte storage limit.
+func QuotaBytes(repo *imagev1alpha1.ImageRepository) int64 {
+	if repo.Spec.QuotaGiB <= 0 {
+		return -1 // Harbor's "unlimited"
+	}
+	return int64(repo.Spec.QuotaGiB) << 30
+}
+
+// PullSecret builds the in-namespace docker config secret.
+//
+// The credential is the tenant robot account rather than the registry admin:
+// a workload that mounts this secret can push only to its own project, which
+// is the whole point of giving each tenant a project.
+func PullSecret(repo *imagev1alpha1.ImageRepository, namespace, host, username, password string) *corev1.Secret {
+	auth := base64.StdEncoding.EncodeToString([]byte(userPassword(username, password)))
+	config := fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, host, auth)
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      wellknown.ImagePullSecretName,
+			Namespace: namespace,
+			Labels: map[string]string{
+				wellknown.LabelWorkspace:       repo.Spec.Workspace,
+				"app.kubernetes.io/managed-by": "kubeport",
+			},
+		},
+		Type:       corev1.SecretTypeDockerConfigJson,
+		StringData: map[string]string{corev1.DockerConfigJsonKey: config},
+	}
+}
+
+// PullSecretFromStatus mirrors the pull secret into the devbox docker config
+// secret, which devboxes mount so `docker push` works without a login.
+func PullSecretFromStatus(repo *imagev1alpha1.ImageRepository, namespace, host, username, password string) *corev1.Secret {
+	sec := PullSecret(repo, namespace, host, username, password)
+	sec.Name = wellknown.DevBoxDockerConfigSecret
+	return sec
+}
+
+// WarmDaemonSet pre-pulls an image onto selected nodes.
+//
+// It is a DaemonSet of tiny sleep pods rather than a scheduled job because the
+// kubelet pulls an image on the node where the pod is *bound*: the daemonset is
+// the only way to make each node do the pull itself, and keeping one replica
+// alive per node keeps the image from being evicted by the kubelet's GC.
+func WarmDaemonSet(img *imagev1alpha1.ClusterImage) *DaemonSetSpec {
+	return &DaemonSetSpec{
+		Name:         "kp-warm-" + wellknown.SanitizeName(img.Name),
+		Namespace:    wellknown.SystemNamespace,
+		Image:        img.Spec.Image,
+		NodeSelector: kubeutil.CopyMap(img.Spec.Warmup.NodeSelector),
+		Labels: map[string]string{
+			"kubeport.scclabs.dev/warm-image": wellknown.SanitizeName(img.Name),
+			"app.kubernetes.io/managed-by":    "kubeport",
+		},
+	}
+}
+
+// DaemonSetSpec is the subset of a DaemonSet the warm cache needs. It is a
+// plain struct so the shape is testable without constructing a full object.
+type DaemonSetSpec struct {
+	Name         string
+	Namespace    string
+	Image        string
+	NodeSelector map[string]string
+	Labels       map[string]string
+}
+
+// Selector is the label set tying the daemonset to its pods.
+func (d DaemonSetSpec) Selector() map[string]string {
+	return map[string]string{"kubeport.scclabs.dev/warm-image": d.Labels["kubeport.scclabs.dev/warm-image"]}
+}
+
+// BuildPodName names one build attempt.
+func BuildPodName(build *imagev1alpha1.ImageBuild) string {
+	return "kp-build-" + wellknown.SanitizeName(build.Name)
+}
+
+// BuildNamespace is the tenant build namespace, which isolates rootless
+// BuildKit privileges and build-log RBAC from the tenant's workload namespace.
+func BuildNamespace(build *imagev1alpha1.ImageBuild) string {
+	return wellknown.BuildNamespace(build.Spec.Workspace)
+}
+
+// BuildPod renders the pod that performs one ImageBuild.
+//
+// Each mode maps onto a different helper invocation, but all four share a
+// single pod shape and a single log-based status contract: the helper prints
+// its result as one JSON line on stdout, which the reconciler reads back into
+// status. That is cheaper to operate than four separate result paths.
+func BuildPod(build *imagev1alpha1.ImageBuild) (*corev1.Pod, error) {
+	args, err := buildArgs(build)
+	if err != nil {
+		return nil, err
+	}
+	image := BuilderImage
+	if build.Spec.Mode != imagev1alpha1.BuildModeBuildKit {
+		image = HelperImage
+	}
+	ns := BuildNamespace(build)
+	opts := &kubeutil.PodOptions{
+		Name:          BuildPodName(build),
+		Namespace:     ns,
+		Labels:        workloadLabels(build),
+		Image:         image,
+		Args:          args,
+		Env:           buildEnv(build),
+		Resources:     corev1.ResourceList{corev1.ResourceCPU: kubeutil.MustQuantity("4"), corev1.ResourceMemory: kubeutil.MustQuantity("8Gi")},
+		RestartPolicy: corev1.RestartPolicyNever,
+		Owner:         build,
+	}
+	pod := kubeutil.Pod(opts)
+	pod.Spec.ServiceAccountName = "kp-image-builder"
+	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(build.Spec.Workspace)
+	if ctx := build.Spec.BuildContext; ctx != nil && ctx.Type == "PVC" && ctx.PVCName != "" {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+			Name: "build-context",
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: ctx.PVCName},
+			},
+		})
+		mount := "/workspace"
+		if ctx.SubPath != "" {
+			mount = "/workspace/" + ctx.SubPath
+		}
+		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{Name: "build-context", MountPath: mount})
+	}
+	if build.Spec.Mode == imagev1alpha1.BuildModeSnapshot || build.Spec.Mode == imagev1alpha1.BuildModeCommit {
+		// The helper reads the source filesystem directly: a snapshot reads the
+		// devbox upper dir, a commit reads the running container's rootfs.
+		pod.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{
+			Privileged: kubeutil.PtrTo(true),
+		}
+	}
+	return pod, nil
+}
+
+// buildArgs is the mode-specific helper contract.
+func buildArgs(build *imagev1alpha1.ImageBuild) ([]string, error) {
+	target := build.Spec.TargetImage
+	switch build.Spec.Mode {
+	case imagev1alpha1.BuildModeBuildKit:
+		args := []string{"build", "--frontend", "dockerfile.v0", "--output", "type=image,name=" + target + ",push=true"}
+		if build.Spec.Platform != "" {
+			args = append(args, "--opt", "platform="+build.Spec.Platform)
+		}
+		return args, nil
+	case imagev1alpha1.BuildModeSnapshot:
+		if build.Spec.SourceRef == "" {
+			return nil, fmt.Errorf("snapshot build needs spec.sourceRef naming the devbox")
+		}
+		return []string{"snapshot", "--source", build.Spec.SourceRef, "--target", target}, nil
+	case imagev1alpha1.BuildModeImport:
+		if build.Spec.BaseImage == "" {
+			return nil, fmt.Errorf("import build needs spec.baseImage to mirror")
+		}
+		return []string{"import", "--source", build.Spec.BaseImage, "--target", target}, nil
+	case imagev1alpha1.BuildModeCommit:
+		if build.Spec.SourceRef == "" {
+			return nil, fmt.Errorf("commit build needs spec.sourceRef naming the workload")
+		}
+		return []string{"commit", "--source", build.Spec.SourceRef, "--target", target}, nil
+	default:
+		return nil, fmt.Errorf("unsupported build mode %q", build.Spec.Mode)
+	}
+}
+
+// buildEnv passes the build context through the environment rather than
+// through many positional flags, so the helper's CLI stays stable.
+func buildEnv(build *imagev1alpha1.ImageBuild) map[string]string {
+	env := map[string]string{
+		"KP_BUILD_MODE":   string(build.Spec.Mode),
+		"KP_BUILD_TARGET": build.Spec.TargetImage,
+	}
+	if build.Spec.BaseImage != "" {
+		env["KP_BUILD_BASE"] = build.Spec.BaseImage
+	}
+	if build.Spec.Platform != "" {
+		env["KP_BUILD_PLATFORM"] = build.Spec.Platform
+	}
+	if ctx := build.Spec.BuildContext; ctx != nil {
+		env["KP_BUILD_CONTEXT_TYPE"] = ctx.Type
+		if ctx.GitURL != "" {
+			env["KP_BUILD_GIT_URL"] = ctx.GitURL
+		}
+		if ctx.GitRef != "" {
+			env["KP_BUILD_GIT_REF"] = ctx.GitRef
+		}
+		if ctx.Dockerfile != "" {
+			env["KP_BUILD_DOCKERFILE"] = ctx.Dockerfile
+		}
+	}
+	if build.Spec.TimeoutSeconds > 0 {
+		env["KP_BUILD_TIMEOUT"] = strconv.Itoa(int(build.Spec.TimeoutSeconds))
+	}
+	return env
+}
+
+// workloadLabels are carried by every build pod and reported in status.
+func workloadLabels(build *imagev1alpha1.ImageBuild) map[string]string {
+	return map[string]string{
+		wellknown.LabelWorkspace:     build.Spec.Workspace,
+		wellknown.LabelWorkloadKind:  wellknown.WorkloadImageBuild,
+		"kubeport.scclabs.dev/build": build.Name,
+		"app.kubernetes.io/name":     "imagebuild",
+	}
+}
+
+// Result is the one-line JSON the helper prints on success.
+type Result struct {
+	Image     string `json:"image"`
+	Digest    string `json:"digest"`
+	SizeBytes int64  `json:"sizeBytes"`
+}
+
+// ParseResult extracts the result line from build logs.
+//
+// The helper may print progress; only the last line that parses as a Result is
+// authoritative, and its absence on a succeeded pod is a failure rather than an
+// empty success.
+func ParseResult(log string) (*Result, bool) {
+	lines := strings.Split(log, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var r Result
+		if err := json.Unmarshal([]byte(line), &r); err != nil || r.Image == "" {
+			continue
+		}
+		return &r, true
+	}
+	return nil, false
+}
+
+// userPassword is the basic-auth payload of a docker config entry.
+func userPassword(user, password string) string {
+	return user + ":" + password
+}

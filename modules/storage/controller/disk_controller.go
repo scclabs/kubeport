@@ -1,0 +1,216 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/modules/storage/pkg/storagepack"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// Conditions the storage module owns.
+const (
+	condValid   = "Valid"
+	condReady   = "Ready"
+	condBound   = "Bound"
+	condSyncing = "SyncReady"
+)
+
+// requeueStorage re-checks claim binding.
+const requeueStorage = 2 * time.Minute
+
+// SharedVolumeReconciler verifies that a declared filesystem exists.
+//
+// The object is a registry entry plus an allow-list, not a resource: the CSI
+// driver owns the filesystem, and kubeport's job is to make sure a workload
+// cannot mount a class that does not exist or a tenant that was not allowed.
+type SharedVolumeReconciler struct {
+	client.Client
+}
+
+// SetupWithManager registers the shared-volume controller.
+func (r *SharedVolumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&storagev1alpha1.SharedVolume{}).
+		Named("sharedvolume").
+		Complete(r)
+}
+
+// Reconcile validates the export and confirms its StorageClass.
+func (r *SharedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var sv storagev1alpha1.SharedVolume
+	if err := r.Get(ctx, req.NamespacedName, &sv); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	base := sv.DeepCopy()
+
+	if err := storagepack.ValidateSharedVolume(&sv); err != nil {
+		sv.Status.Phase = phaseInvalid
+		kubeutil.SetCondition(&sv.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message: err.Error(), ObservedGeneration: sv.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &sv, base)
+	}
+
+	var sc storagev1.StorageClass
+	err := r.Get(ctx, client.ObjectKey{Name: sv.Spec.StorageClassName}, &sc)
+	switch {
+	case apierrors.IsNotFound(err):
+		sv.Status.Phase = wellknown.PhasePending
+		kubeutil.SetCondition(&sv.Status.Conditions, &metav1.Condition{
+			Type: condReady, Status: metav1.ConditionFalse, Reason: "StorageClassMissing",
+			Message:            "storage class " + sv.Spec.StorageClassName + " is not installed",
+			ObservedGeneration: sv.Generation,
+		})
+		return ctrl.Result{RequeueAfter: requeueStorage}, r.writeStatus(ctx, &sv, base)
+	case err != nil:
+		return ctrl.Result{}, fmt.Errorf("get storage class: %w", err)
+	}
+
+	sv.Status.Phase = wellknown.PhaseRunning
+	sv.Status.Capacity = sv.Spec.Capacity
+	kubeutil.SetCondition(&sv.Status.Conditions, &metav1.Condition{
+		Type: condReady, Status: metav1.ConditionTrue, Reason: "StorageClassReady",
+		Message: "backed by " + sv.Spec.StorageClassName, ObservedGeneration: sv.Generation,
+	})
+	return ctrl.Result{RequeueAfter: requeueStorage}, r.writeStatus(ctx, &sv, base)
+}
+
+func (r *SharedVolumeReconciler) writeStatus(ctx context.Context, sv, base *storagev1alpha1.SharedVolume) error {
+	sv.Status.ObservedGeneration = sv.Generation
+	if err := r.Status().Patch(ctx, sv, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("patch sharedvolume status: %w", err)
+	}
+	return nil
+}
+
+// CloudDiskReconciler materializes a personal disk as a PVC.
+//
+// The claim is created in the tenant namespace and is not owned by the
+// CloudDisk: the disk outlives the devbox that mounted it, and a PVC must
+// survive a devbox rebuild or the user loses their work.
+type CloudDiskReconciler struct {
+	client.Client
+}
+
+// SetupWithManager registers the disk controller.
+func (r *CloudDiskReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&storagev1alpha1.CloudDisk{}).
+		Named("clouddisk").
+		Complete(r)
+}
+
+// Reconcile ensures the claim exists and grows to the requested size.
+func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var disk storagev1alpha1.CloudDisk
+	if err := r.Get(ctx, req.NamespacedName, &disk); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !disk.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, &disk)
+	}
+	base := disk.DeepCopy()
+
+	want, err := storagepack.DiskClaim(&disk)
+	if err != nil {
+		disk.Status.Phase = phaseInvalid
+		kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message: err.Error(), ObservedGeneration: disk.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &disk, base)
+	}
+
+	var cur corev1.PersistentVolumeClaim
+	getErr := r.Get(ctx, client.ObjectKey{Namespace: want.Namespace, Name: want.Name}, &cur)
+	if apierrors.IsNotFound(getErr) {
+		if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
+			return ctrl.Result{}, fmt.Errorf("create disk claim: %w", err)
+		}
+		disk.Status.Phase = wellknown.PhasePending
+		disk.Status.PVCName = want.Name
+		return ctrl.Result{RequeueAfter: requeueStorage}, r.writeStatus(ctx, &disk, base)
+	}
+	if getErr != nil {
+		return ctrl.Result{}, fmt.Errorf("get disk claim: %w", getErr)
+	}
+
+	// Growth only: a shrinking request is rejected by the API server on most
+	// classes anyway, and silently ignoring it is kinder than failing.
+	if requested := want.Spec.Resources.Requests[corev1.ResourceStorage]; cur.Spec.Resources.Requests.Storage().Cmp(requested) < 0 {
+		cur.Spec.Resources.Requests[corev1.ResourceStorage] = requested
+		if err := r.Update(ctx, &cur); err != nil {
+			return ctrl.Result{}, fmt.Errorf("grow disk claim: %w", err)
+		}
+	}
+
+	disk.Status.PVCName = cur.Name
+	disk.Status.Phase = wellknown.PhaseRunning
+	if cur.Status.Phase == corev1.ClaimPending {
+		disk.Status.Phase = wellknown.PhasePending
+	}
+	kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
+		Type: condBound, Status: condStatus(cur.Status.Phase == corev1.ClaimBound),
+		Reason: "Observed", Message: "claim " + cur.Name + " is " + string(cur.Status.Phase),
+		ObservedGeneration: disk.Generation,
+	})
+	if capacity, ok := cur.Status.Capacity[corev1.ResourceStorage]; ok {
+		disk.Status.UsedBytes = capacity.Value()
+	}
+	return ctrl.Result{RequeueAfter: requeueStorage}, r.writeStatus(ctx, &disk, base)
+}
+
+// finalize removes the claim when the user asked the disk to die with its owner.
+func (r *CloudDiskReconciler) finalize(ctx context.Context, disk *storagev1alpha1.CloudDisk) error {
+	if !disk.Spec.DeleteWithOwner {
+		// A personal disk is the user's data: deleting the CloudDisk object
+		// without deleteWithOwner detaches the claim rather than destroying it.
+		return nil
+	}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name: storagepack.DiskClaimName(disk), Namespace: wellknown.WorkspaceNamespace(disk.Spec.Workspace),
+	}}
+	return kubeutil.DeleteIfExists(ctx, r.Client, claim)
+}
+
+func (r *CloudDiskReconciler) writeStatus(ctx context.Context, disk, base *storagev1alpha1.CloudDisk) error {
+	disk.Status.ObservedGeneration = disk.Generation
+	if err := r.Status().Patch(ctx, disk, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("patch clouddisk status: %w", err)
+	}
+	return nil
+}
+
+// condStatus maps a boolean onto a condition status.
+func condStatus(ok bool) metav1.ConditionStatus {
+	if ok {
+		return metav1.ConditionTrue
+	}
+	return metav1.ConditionFalse
+}

@@ -19,8 +19,6 @@ import (
 	"fmt"
 
 	ctrl "sigs.k8s.io/controller-runtime"
-
-	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
 )
 
 // Kinds reconciled by this module, in registration order.
@@ -28,18 +26,25 @@ var Kinds = []string{"ClusterImage", "ImageRegistry", "ImageRepository", "ImageB
 
 // Register installs the image controllers on mgr.
 //
-// It is deliberately the module's only entry point: pkg/install calls it, and
+// It is deliberately the module's only entry point: cmd/ calls it, and
 // nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
-	_ = mgr
-	// Reconcilers land in migration stage 2. Until then the module is
-	// a compilable skeleton that owns its API group and its test harness.
+	harborClient := NewHarborClient()
+	if err := (&ClusterImageReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("clusterimage controller: %w", err)
+	}
+	if err := (&ImageRegistryReconciler{Client: mgr.GetClient(), Prober: harborClient}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("imageregistry controller: %w", err)
+	}
+	if err := (&ImageRepositoryReconciler{Client: mgr.GetClient(), Harbor: harborClient}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("imagerepository controller: %w", err)
+	}
+	if err := (&ImageBuildReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("imagebuild controller: %w", err)
+	}
 	return nil
 }
-
-// scheme is referenced so the import is meaningful before reconcilers land.
-var _ = imagev1alpha1.GroupVersion
 
 // KindList describes the module for kpctl schema and the console.
 func KindList() []string {

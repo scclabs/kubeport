@@ -1,0 +1,222 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/modules/image/pkg/imagebuild"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// ImageBuildReconciler executes one image production request.
+//
+// A build is a pod, not a Job: the build controller wants its own pod-level
+// timeout, its own log-tail capture into status, and no retry storm — a failed
+// build is a user error far more often than a transient one, and re-running a
+// 40-minute build because the pod was evicted wastes more than it saves.
+type ImageBuildReconciler struct {
+	client.Client
+	// Logs reads a pod's container log; it is injected so the controller does
+	// not need the REST config and so tests can fake build output.
+	Logs PodLogReader
+}
+
+// PodLogReader reads a pod container's log tail.
+type PodLogReader func(ctx context.Context, namespace, pod, container string) (string, error)
+
+// requeueBuild is the poll interval while a build pod runs.
+const requeueBuild = 10 * time.Second
+
+// SetupWithManager registers the build controller.
+func (r *ImageBuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&imagev1alpha1.ImageBuild{}).
+		Owns(&corev1.Pod{}).
+		Named("imagebuild").
+		Complete(r)
+}
+
+// Reconcile runs the build pod to completion and records the result.
+func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var build imagev1alpha1.ImageBuild
+	if err := r.Get(ctx, req.NamespacedName, &build); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !build.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, &build)
+	}
+	base := build.DeepCopy()
+
+	if isTerminal(&build) {
+		return ctrl.Result{}, nil
+	}
+	if build.Status.StartTime != nil && timedOut(&build) {
+		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "Timeout", "build exceeded spec.timeoutSeconds")
+	}
+
+	want, err := imagebuild.BuildPod(&build)
+	if err != nil {
+		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "InvalidSpec", err.Error())
+	}
+	if err := r.ensureBuildNamespace(ctx, &build); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	var pod corev1.Pod
+	getErr := r.Get(ctx, client.ObjectKeyFromObject(want), &pod)
+	if apierrors.IsNotFound(getErr) {
+		if err := controllerutil.SetControllerReference(&build, want, r.Scheme()); err != nil {
+			return ctrl.Result{}, fmt.Errorf("own build pod: %w", err)
+		}
+		if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
+			return ctrl.Result{}, fmt.Errorf("create build pod: %w", err)
+		}
+		now := metav1.Now()
+		build.Status.StartTime = &now
+		build.Status.Phase = phaseBuilding
+		kubeutil.SetCondition(&build.Status.Conditions, &metav1.Condition{
+			Type: condBuild, Status: metav1.ConditionFalse, Reason: "Running",
+			Message: "build pod started", ObservedGeneration: build.Generation,
+		})
+		return ctrl.Result{RequeueAfter: requeueBuild}, r.writeStatus(ctx, &build, base)
+	}
+	if getErr != nil {
+		return ctrl.Result{}, fmt.Errorf("get build pod: %w", getErr)
+	}
+
+	switch pod.Status.Phase {
+	case corev1.PodSucceeded:
+		log := r.logTail(ctx, &pod)
+		result, ok := imagebuild.ParseResult(log)
+		if !ok {
+			return r.finish(ctx, &build, base, wellknown.PhaseFailed, "NoResult",
+				"build finished without a result line; log tail: "+log)
+		}
+		build.Status.Image = result.Image
+		build.Status.Digest = result.Digest
+		build.Status.SizeBytes = result.SizeBytes
+		return r.finish(ctx, &build, base, wellknown.PhaseSucceeded, "Succeeded", "image "+result.Image)
+	case corev1.PodFailed:
+		log := r.logTail(ctx, &pod)
+		build.Status.LogTail = log
+		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "BuildFailed", log)
+	}
+	return ctrl.Result{RequeueAfter: requeueBuild}, nil
+}
+
+// ensureBuildNamespace guarantees the tenant build namespace exists.
+//
+// The workspace module owns the tenant's workload namespace; the build
+// namespace is this module's own isolation boundary, so it creates it here
+// rather than waiting for a module it is forbidden to import.
+func (r *ImageBuildReconciler) ensureBuildNamespace(ctx context.Context, build *imagev1alpha1.ImageBuild) error {
+	ns := imagebuild.BuildNamespace(build)
+	_, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, build.Spec.Workspace, nil)
+	return err
+}
+
+// logTail reads the last chunk of the build pod's output.
+func (r *ImageBuildReconciler) logTail(ctx context.Context, pod *corev1.Pod) string {
+	if r.Logs == nil {
+		return ""
+	}
+	// The reader is bounded, so a runaway build log cannot bloat the status
+	// subresource a client has to parse.
+	out, err := r.Logs(ctx, pod.Namespace, pod.Name, pod.Spec.Containers[0].Name)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// finish records a terminal build state.
+func (r *ImageBuildReconciler) finish(ctx context.Context, build, base *imagev1alpha1.ImageBuild, phase, reason, msg string) (ctrl.Result, error) {
+	now := metav1.Now()
+	build.Status.Phase = phase
+	build.Status.CompletionTime = &now
+	status := metav1.ConditionTrue
+	if phase != wellknown.PhaseSucceeded {
+		status = metav1.ConditionFalse
+	}
+	kubeutil.SetCondition(&build.Status.Conditions, &metav1.Condition{
+		Type: condBuild, Status: status, Reason: reason, Message: msg,
+		ObservedGeneration: build.Generation,
+	})
+	if err := r.writeStatus(ctx, build, base); err != nil {
+		return ctrl.Result{}, err
+	}
+	// The pod is removed once its result is safely in status; a build pod
+	// holds privileged access and should not linger.
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildNamespace(build),
+	}}
+	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
+}
+
+// timedOut reports whether the build exceeded its budget.
+func timedOut(build *imagev1alpha1.ImageBuild) bool {
+	limit := build.Spec.TimeoutSeconds
+	if limit <= 0 {
+		limit = 3600
+	}
+	return time.Since(build.Status.StartTime.Time) > time.Duration(limit)*time.Second
+}
+
+// isTerminal reports whether no further work is needed.
+func isTerminal(build *imagev1alpha1.ImageBuild) bool {
+	switch build.Status.Phase {
+	case wellknown.PhaseSucceeded, wellknown.PhaseFailed:
+		return true
+	}
+	return false
+}
+
+// finalize removes the build pod.
+func (r *ImageBuildReconciler) finalize(ctx context.Context, build *imagev1alpha1.ImageBuild) error {
+	if !kubeutil.HasFinalizer(build, wellknown.FinalizerImageBuild) {
+		return nil
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildNamespace(build),
+	}}
+	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
+		return err
+	}
+	kubeutil.RemoveFinalizer(build, wellknown.FinalizerImageBuild)
+	return r.Update(ctx, build)
+}
+
+func (r *ImageBuildReconciler) writeStatus(ctx context.Context, build, base *imagev1alpha1.ImageBuild) error {
+	build.Status.ObservedGeneration = build.Generation
+	if err := r.Status().Patch(ctx, build, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("patch imagebuild status: %w", err)
+	}
+	return nil
+}

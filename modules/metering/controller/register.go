@@ -19,27 +19,21 @@ import (
 	"fmt"
 
 	ctrl "sigs.k8s.io/controller-runtime"
-
-	meteringv1alpha1 "github.com/scclabs/kubeport/apis/metering/v1alpha1"
 )
 
 // Kinds reconciled by this module, in registration order.
 var Kinds = []string{"UsageRecord", "BillingRule"}
 
 // Register installs the metering controllers on mgr.
-//
-// It is deliberately the module's only entry point: pkg/install calls it, and
-// nothing else may, so a binary composes modules without knowing their
-// internals.
 func Register(mgr ctrl.Manager) error {
-	_ = mgr
-	// Reconcilers land in migration stage 2. Until then the module is
-	// a compilable skeleton that owns its API group and its test harness.
+	if err := (&UsageRecordReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("usagerecord controller: %w", err)
+	}
+	if err := (&BillingRuleReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("billingrule controller: %w", err)
+	}
 	return nil
 }
-
-// scheme is referenced so the import is meaningful before reconcilers land.
-var _ = meteringv1alpha1.GroupVersion
 
 // KindList describes the module for kpctl schema and the console.
 func KindList() []string {

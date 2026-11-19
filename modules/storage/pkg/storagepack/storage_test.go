@@ -1,0 +1,133 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package storagepack
+
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
+)
+
+func TestClaimNameIsTheCrossModuleContract(t *testing.T) {
+	// Workload modules mount these names verbatim; a change here breaks pods
+	// in every other module, which is why the rule is tested rather than assumed.
+	cases := map[string]string{
+		ClaimName("cloudDisk", "Work Disk"):       "kp-clouddisk-work-disk",
+		ClaimName("sharedVolume", "Fast_Scratch"): "kp-sharedvolume-fast-scratch",
+		ClaimName("modelVersion", "qwen/v1"):      "kp-modelversion-qwen-v1",
+	}
+	for got, want := range cases {
+		if got != want {
+			t.Fatalf("claim name = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestDiskClaimRequiresPositiveSize(t *testing.T) {
+	disk := &storagev1alpha1.CloudDisk{
+		ObjectMeta: metav1.ObjectMeta{Name: "work"},
+		Spec:       storagev1alpha1.CloudDiskSpec{Workspace: "acme", Size: "0Gi"},
+	}
+	if _, err := DiskClaim(disk); err == nil {
+		t.Fatal("a zero-size disk must be rejected")
+	}
+	disk.Spec.Size = "500Gi"
+	claim, err := DiskClaim(disk)
+	if err != nil {
+		t.Fatalf("DiskClaim: %v", err)
+	}
+	if claim.Namespace != "acme" || claim.Name != "kp-clouddisk-work" {
+		t.Fatalf("claim = %s/%s", claim.Namespace, claim.Name)
+	}
+	if got := claim.Spec.Resources.Requests.Storage().String(); got != "500Gi" {
+		t.Fatalf("size = %s", got)
+	}
+}
+
+func TestSharedVolumeAllowList(t *testing.T) {
+	sv := &storagev1alpha1.SharedVolume{}
+	if !AllowsWorkspace(sv, "anyone") {
+		t.Fatal("an empty allow-list means every tenant")
+	}
+	sv.Spec.AllowedWorkspaces = []string{"acme"}
+	if AllowsWorkspace(sv, "other") {
+		t.Fatal("a listed volume must not leak to other tenants")
+	}
+	if !AllowsWorkspace(sv, "acme") {
+		t.Fatal("the allowed tenant must be allowed")
+	}
+}
+
+func TestTenantSubPathExpandsTemplate(t *testing.T) {
+	sv := &storagev1alpha1.SharedVolume{Spec: storagev1alpha1.SharedVolumeSpec{
+		SubPathTemplate: "/tenants/{workspace}/data",
+	}}
+	if got := TenantSubPath(sv, "Acme ML"); got != "tenants/acme-ml/data" {
+		t.Fatalf("subPath = %q", got)
+	}
+	sv.Spec.SubPathTemplate = ""
+	if got := TenantSubPath(sv, "acme"); got != "" {
+		t.Fatalf("empty template subPath = %q", got)
+	}
+}
+
+func TestValidateSharedVolume(t *testing.T) {
+	sv := &storagev1alpha1.SharedVolume{Spec: storagev1alpha1.SharedVolumeSpec{
+		Backend: storagev1alpha1.BackendLustre, StorageClassName: "lustre",
+	}}
+	if err := ValidateSharedVolume(sv); err != nil {
+		t.Fatalf("ValidateSharedVolume: %v", err)
+	}
+	sv.Spec.Backend = "cephfs"
+	if err := ValidateSharedVolume(sv); err == nil {
+		t.Fatal("an unknown backend must be rejected")
+	}
+	sv.Spec.Backend = storagev1alpha1.BackendLustre
+	sv.Spec.StorageClassName = ""
+	if err := ValidateSharedVolume(sv); err == nil {
+		t.Fatal("a volume without a storage class must be rejected")
+	}
+}
+
+func TestObjectMountEnv(t *testing.T) {
+	env := ObjectMountEnv(&storagev1alpha1.ObjectMount{Spec: storagev1alpha1.ObjectMountSpec{
+		Type: storagev1alpha1.ObjectStoreType("S3"), Endpoint: "s3.example.com",
+		Bucket: "data", Prefix: "raw/", Region: "cn-north-1", CacheSizeGiB: 200,
+	}})
+	if env["KP_OBJECT_BUCKET"] != "data" || env["KP_OBJECT_PREFIX"] != "raw/" {
+		t.Fatalf("env = %v", env)
+	}
+	if env["KP_OBJECT_CACHE_GIB"] != "200" {
+		t.Fatalf("cache = %q", env["KP_OBJECT_CACHE_GIB"])
+	}
+}
+
+func TestSyncPodUsesSharedVolumeWhenNamed(t *testing.T) {
+	pd := &storagev1alpha1.PublicData{
+		ObjectMeta: metav1.ObjectMeta{Name: "openwebtext"},
+		Spec: storagev1alpha1.PublicDataSpec{
+			Kind: "huggingface-dataset", Source: "hf://openwebtext", SharedVolume: "fast",
+		},
+	}
+	pod := SyncPod(pd)
+	if pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != "kp-sharedvolume-fast" {
+		t.Fatalf("claim = %q", pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
+	}
+	if pod.Name != "kp-sync-openwebtext" {
+		t.Fatalf("pod name = %q", pod.Name)
+	}
+}

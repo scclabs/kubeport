@@ -1,0 +1,159 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package gatewaypack is the gateway module's pure layer: port allocation,
+// route targets and the gateway workload shape. It holds no client.
+package gatewaypack
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+)
+
+// DefaultPortLow / DefaultPortHigh bound the route port range.
+const (
+	DefaultPortLow  int32 = 30000
+	DefaultPortHigh int32 = 40000
+)
+
+// DefaultTargetPort is the SSH port inside a devbox.
+const DefaultTargetPort int32 = 22
+
+// ParsePortRange reads a "low-high" range.
+func ParsePortRange(r string) (low, high int32, err error) {
+	if r == "" {
+		return DefaultPortLow, DefaultPortHigh, nil
+	}
+	a, b, ok := strings.Cut(r, "-")
+	if !ok {
+		return 0, 0, fmt.Errorf("port range %q must be low-high, e.g. 30000-40000", r)
+	}
+	l, err := strconv.Atoi(strings.TrimSpace(a))
+	if err != nil {
+		return 0, 0, fmt.Errorf("port range low %q: %w", a, err)
+	}
+	h, err := strconv.Atoi(strings.TrimSpace(b))
+	if err != nil {
+		return 0, 0, fmt.Errorf("port range high %q: %w", b, err)
+	}
+	if l <= 0 || h <= l || h > 65535 {
+		return 0, 0, fmt.Errorf("port range %q is not a valid interval", r)
+	}
+	return int32(l), int32(h), nil
+}
+
+// TargetPort is the effective container port of a route.
+func TargetPort(r *gatewayv1alpha1.SSHRoute) int32 {
+	if r.Spec.TargetPort > 0 {
+		return r.Spec.TargetPort
+	}
+	return DefaultTargetPort
+}
+
+// TargetNamespace resolves the namespace a route points at.
+//
+// A route may target an injected namespace (a build namespace, a system pod),
+// so the default is the tenant namespace rather than the route's own.
+func TargetNamespace(r *gatewayv1alpha1.SSHRoute) string {
+	if r.Spec.TargetNamespace != "" {
+		return r.Spec.TargetNamespace
+	}
+	return wellknown.WorkspaceNamespace(r.Spec.Workspace)
+}
+
+// TargetService is the Kubernetes service a route forwards to.
+//
+// Workload kinds map onto the service naming each module creates: a devbox's
+// service is its own name, an infer service's service is the InferService
+// name. Keeping the mapping here means the gateway never reads another
+// module's internals, only the names those modules document.
+func TargetService(r *gatewayv1alpha1.SSHRoute) string {
+	switch r.Spec.TargetKind {
+	case "pod":
+		// A bare pod has no service; the gateway forwards to the pod IP via
+		// the service it creates itself.
+		return r.Spec.TargetName
+	default:
+		return r.Spec.TargetName
+	}
+}
+
+// AllocatePort picks the first free port in the range.
+//
+// Allocation is deterministic on purpose: a route that is deleted and
+// re-created gets a new port, but two live routes never share one, and a
+// caller can recompute the answer from status without talking to the gateway.
+func AllocatePort(taken map[int32]bool, low, high, requested int32) (int32, error) {
+	if requested > 0 {
+		if requested < low || requested > high {
+			return 0, fmt.Errorf("requested port %d is outside the range %d-%d", requested, low, high)
+		}
+		if taken[requested] {
+			return 0, fmt.Errorf("requested port %d is already allocated", requested)
+		}
+		return requested, nil
+	}
+	for p := low; p <= high; p++ {
+		if !taken[p] {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free port in %d-%d", low, high)
+}
+
+// URL is the connection string reported in status.
+func URL(host string, port int32, protocol string) string {
+	switch protocol {
+	case "http":
+		return fmt.Sprintf("http://%s:%d", host, port)
+	case "https":
+		return fmt.Sprintf("https://%s:%d", host, port)
+	default:
+		return fmt.Sprintf("ssh://%s:%d", host, port)
+	}
+}
+
+// ValidateRoute checks the route contract.
+func ValidateRoute(r *gatewayv1alpha1.SSHRoute) error {
+	if r.Spec.Workspace == "" {
+		return fmt.Errorf("spec.workspace is required")
+	}
+	if r.Spec.TargetName == "" {
+		return fmt.Errorf("spec.targetName is required")
+	}
+	switch r.Spec.TargetKind {
+	case "devbox", "aicoder", "infer", "train", "pod", "service":
+	default:
+		return fmt.Errorf("spec.targetKind %q is not routable", r.Spec.TargetKind)
+	}
+	switch r.Spec.AuthMode {
+	case "", "public-key", "token", "none":
+	default:
+		return fmt.Errorf("spec.authMode %q is not supported", r.Spec.AuthMode)
+	}
+	if (r.Spec.Protocol == "http" || r.Spec.Protocol == "https") && r.Spec.Hostname == "" {
+		return fmt.Errorf("an HTTP route needs spec.hostname")
+	}
+	return nil
+}
+
+// GatewayServiceName is the fixed service name of the gateway itself.
+const GatewayServiceName = "kp-ssh-gateway"
+
+// GatewayPodName is the fixed pod name of the gateway.
+const GatewayPodName = "kp-ssh-gateway"

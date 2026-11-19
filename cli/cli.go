@@ -41,17 +41,20 @@ func Execute() error {
 	attrs := &ui.Attributes{}
 	root := NewRoot(attrs)
 	err := root.Execute()
-	if err != nil {
-		var alreadyPrinted *ui.Error
-		if !errors.As(err, &alreadyPrinted) {
-			err = ui.Fail(attrs, err)
-		}
+	if err == nil || errors.Is(err, errHelpJSON) {
+		// --help-json already printed its answer; it is not a failure.
+		return nil
+	}
+	var alreadyPrinted *ui.Error
+	if !errors.As(err, &alreadyPrinted) {
+		err = ui.Fail(attrs, err)
 	}
 	return err
 }
 
 // NewRoot builds the command tree. It is exported so tests can drive it.
 func NewRoot(attrs *ui.Attributes) *cobra.Command {
+	var helpJSON bool
 	root := &cobra.Command{
 		Use:   "kpctl",
 		Short: "kubeport multi-cluster AI compute control client",
@@ -63,10 +66,22 @@ reinforcement learning and sandboxes.
 Machine mode: every command accepts -o json|yaml|jsonl and honors KP_AGENT=1,
 which disables colour, spinners and every y/N prompt. Failures print a
 structured object on stderr: {"code","message","hint","retryable"}.
+
+Schema: 'kpctl schema KIND' prints a kind's JSON Schema, and any command
+accepts --help-json to print its exact flag types, defaults, enums and
+required markers as JSON.
 `),
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
+		PersistentPreRunE: func(c *cobra.Command, args []string) error {
+			// --help-json is answered before anything else: resolving the
+			// client config could fail on a machine that never configured
+			// kpctl, and an agent reading a schema asks about a command, not
+			// an account. The command execution is abandoned either way.
+			if helpJSONRequested(c) {
+				describeTo(c, args)
+				return errHelpJSON
+			}
 			return attrs.Resolve()
 		},
 	}
@@ -81,6 +96,7 @@ structured object on stderr: {"code","message","hint","retryable"}.
 	pf.Var(&attrs.Timeout, "timeout", "wait timeout, e.g. 15m (default 15m)")
 	pf.StringVar(&attrs.IdempotencyKey, "idempotency-key", "", "make this call idempotent across retries")
 	pf.BoolVar(&attrs.NoColor, "no-color", false, "disable ANSI colour")
+	pf.BoolVar(&helpJSON, HelpJSONFlag, false, "print this command's machine-readable schema as JSON and exit")
 
 	root.AddCommand(
 		cmd.NewAuthCommand(attrs),
@@ -100,6 +116,12 @@ structured object on stderr: {"code","message","hint","retryable"}.
 		NewMCPCommand(attrs),
 		cmd.NewVersionCommand(),
 	)
+
+	// After the tree is complete: every command, not just the root, gets the
+	// --help-json guard, because a command that installs its own help
+	// function would otherwise hide the flag. The fallback is cobra's own
+	// help, captured from a bare command before anything replaces it.
+	installHelpFunc(root, (&cobra.Command{}).HelpFunc())
 	return root
 }
 

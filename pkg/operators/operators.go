@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,7 +77,22 @@ func ParseFlags(defaultLease string) *Options {
 func Run(opts *Options, installers []Installer, schemeAddons ...func(*runtime.Scheme) error) error {
 	ctrl.SetLogger(zap.New(zap.UseDevMode(opts.Debug)))
 
+	// apis.Scheme() registers kubeport's own groups and nothing else — it is a
+	// nested module that may not depend on client-go. The manager's scheme also
+	// has to carry the built-in groups, because most modules own or watch a core
+	// object: Workspace owns a Namespace, DevBox owns Pods and Services, the
+	// pool controllers watch Nodes, and sandbox owns NetworkPolicies. Without
+	// this every such controller fails at start with "no kind is registered for
+	// the type v1.Namespace", mgr.Start returns, and the process exits 1 in a
+	// leader-election crash loop.
+	//
+	// envtest never saw it: pkg/testenv builds its scheme from clientgoscheme
+	// directly, so the integration tier had the registration the real binary
+	// was missing. That asymmetry is why this only failed in the e2e job.
 	scheme := apis.Scheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("operators: register built-in kinds: %w", err)
+	}
 	for _, add := range schemeAddons {
 		if err := add(scheme); err != nil {
 			return fmt.Errorf("operators: register scheme: %w", err)

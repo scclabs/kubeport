@@ -224,9 +224,17 @@ phase "asserting reconciliation"
 # The Go test owns every status read and every failure message. Its budget is
 # what is left after install, minus a margin for teardown, so the two time
 # boxes are one budget rather than two that can disagree.
+#
+# -timeout is deliberately LARGER than the test's own context budget. Setting
+# both to the same value makes them race, and the loser of that race is the
+# failure message: `go test`'s alarm fires first, SIGQUITs the process and
+# dumps every goroutine, so the log says "panic: test timed out after 9m5s"
+# and never says which assertion was still waiting or what it last saw. The
+# context in TestWorkspaceAndDevBoxReconcile expires first and fails with the
+# last observed state; -timeout is the backstop for a wedged process.
 GO_BUDGET=$(( $(remaining) - 15 ))
 [ "$GO_BUDGET" -lt 30 ] && GO_BUDGET=30
 KP_E2E_KUBECONFIG="$KUBECONFIG_FILE" KP_E2E_BUDGET="${GO_BUDGET}s" \
-  go test -tags=e2e -count=1 -v -timeout "${GO_BUDGET}s" ./test/e2e
+  go test -tags=e2e -count=1 -v -timeout "$(( GO_BUDGET + 60 ))s" ./test/e2e
 
 phase "e2e passed in $(elapsed)s"

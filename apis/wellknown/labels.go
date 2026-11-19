@@ -1,0 +1,161 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package wellknown
+
+const (
+	// Domain is the platform-wide API group and metadata domain suffix.
+	// Every CRD group is "{module}.scclabs.dev".
+	Domain = "scclabs.dev"
+
+	// SystemNamespace hosts every kubeport control-plane component on a
+	// spoke (compute) cluster.
+	SystemNamespace = "kubeport-system"
+	// HubNamespace hosts the global aggregation control plane (kp-hub).
+	HubNamespace = "kubeport-system"
+	// BuildNamespacePrefix is the suffix used by BuildNamespace.
+	BuildNamespacePrefix = "-build"
+
+	// Core group names, exposed for RBAC and API discovery clients.
+	GroupCluster   = "cluster." + Domain
+	GroupWorkspace = "workspace." + Domain
+	GroupImage     = "image." + Domain
+	GroupStorage   = "storage." + Domain
+	GroupCatalog   = "catalog." + Domain
+	GroupDevbox    = "devbox." + Domain
+	GroupTrain     = "train." + Domain
+	GroupInfer     = "infer." + Domain
+	GroupRL        = "rl." + Domain
+	GroupSandbox   = "sandbox." + Domain
+	GroupGateway   = "gateway." + Domain
+	GroupMetering  = "metering." + Domain
+)
+
+const (
+	// LabelWorkspace marks the owning tenant project (the primary Namespace name).
+	LabelWorkspace = "workspace.scclabs.dev/name"
+	// LabelCluster marks the compute cluster / availability zone the object lives in.
+	LabelCluster = "cluster.scclabs.dev/name"
+	// LabelResourcePool selects the target resource pool.
+	LabelResourcePool = "workspace.scclabs.dev/resource-pool"
+	// LabelQueue selects the target queue inside a resource pool.
+	LabelQueue = "workspace.scclabs.dev/queue"
+	// LabelInstanceType records the selected compute instance type.
+	LabelInstanceType = "workspace.scclabs.dev/instance-type"
+	// LabelWorkloadKind classifies the workload: devbox | aicoder | train |
+	// infer | rl | sandbox | imagebuild.
+	LabelWorkloadKind = "kubeport.scclabs.dev/workload-kind"
+	// LabelBillingMode records how the workload is billed: subscription |
+	// elastic | spot | free.
+	LabelBillingMode = "metering.scclabs.dev/billing-mode"
+
+	// Legacy label names kept for migrating objects off the pre-monorepo
+	// repositories; controllers must tolerate them on read and never write them.
+	LabelLegacyWorkspace    = "workspace.wutz.io/name"
+	LabelLegacyResourcePool = "workspace.wutz.io/resource-pool"
+	LabelLegacyInstanceType = "workspace.wutz.io/instance-type"
+)
+
+const (
+	// AnnotationDisplayName is the human display name shown in the console.
+	AnnotationDisplayName = "kubeport.scclabs.dev/display-name"
+	// AnnotationCreatedBy records the principal ("user@tenant") that created the object.
+	AnnotationCreatedBy = "kubeport.scclabs.dev/created-by"
+	// AnnotationIdempotencyKey carries the client-supplied idempotency key so
+	// retried create calls (kpctl --idempotency-key) resolve to one object.
+	AnnotationIdempotencyKey = "kubeport.scclabs.dev/idempotency-key"
+	// AnnotationSuspendReason records why a devbox / service was auto-suspended.
+	AnnotationSuspendReason = "kubeport.scclabs.dev/suspend-reason"
+	// AnnotationTTLExpiresAt holds the RFC3339 deadline enforced by the sandbox TTL reaper.
+	AnnotationTTLExpiresAt = "sandbox.scclabs.dev/ttl-expires-at"
+	// AnnotationLastActiveAt holds the RFC3339 timestamp of the last user activity,
+	// used by idle auto-shutdown on devboxes and warm-pool scaling.
+	AnnotationLastActiveAt = "devbox.scclabs.dev/last-active-at"
+	// AnnotationClaimedBy records the principal or agent that claimed a sandbox.
+	AnnotationClaimedBy = "sandbox.scclabs.dev/claimed-by"
+)
+
+const (
+	// FinalizerWorkspace guards deletion ordering of a tenant namespace.
+	FinalizerWorkspace = "workspace.scclabs.dev/finalizer"
+	// FinalizerImageBuild guards remote build execution until the image is committed.
+	FinalizerImageBuild = "image.scclabs.dev/finalizer"
+	// FinalizerStorage guards volume release / snapshot-taking on deletion.
+	FinalizerStorage = "storage.scclabs.dev/finalizer"
+	// FinalizerDevbox guards upper-dir snapshotting before a devbox disappears.
+	FinalizerDevbox = "devbox.scclabs.dev/finalizer"
+	// FinalizerSandbox guards sandbox pool capacity accounting on deletion.
+	FinalizerSandbox = "sandbox.scclabs.dev/finalizer"
+	// FinalizerMetering guards flushing the final usage window before an object is gone.
+	FinalizerMetering = "metering.scclabs.dev/finalizer"
+)
+
+// Fixed object names. These names are a cross-module contract: modules/image
+// produces them, modules/{devbox,train,infer,rl,sandbox} consume them.
+const (
+	// DefaultImageRegistryName is the ClusterImage registry that every workload
+	// binds to when the user selects no explicit registry.
+	DefaultImageRegistryName = "default"
+	// ImagePullSecretName is the per-workspace secret holding registry
+	// credentials so workloads pull tenant images without interactive login.
+	ImagePullSecretName = "kubeport-registry-pull"
+	// DevBoxDockerConfigSecret is the docker config secret mounted into devboxes
+	// so `docker push` / `crane` inside the box authenticate out of the box.
+	DevBoxDockerConfigSecret = "kubeport-docker-config"
+	// DevBoxUpperDirSubPath is the subPath of the persistent system disk that
+	// holds the writable overlay upper directory.
+	DevBoxUpperDirSubPath = "upper"
+	// DevBoxAuthorizedKeysSecret is the workspace secret holding the merged
+	// SSH authorized_keys injected into every devbox / aicoder instance.
+	DevBoxAuthorizedKeysSecret = "kubeport-ssh-authorized-keys"
+	// ClusterAgentTLSSecretName holds the client certificate a tunnel-mode
+	// kp-cluster-agent presents to kp-hub.
+	ClusterAgentTLSSecretName = "kubeport-cluster-agent-tls"
+)
+
+// Workload kinds carried by LabelWorkloadKind.
+const (
+	WorkloadDevBox     = "devbox"
+	WorkloadAICoder    = "aicoder"
+	WorkloadTrain      = "train"
+	WorkloadInfer      = "infer"
+	WorkloadRL         = "rl"
+	WorkloadSandbox    = "sandbox"
+	WorkloadImageBuild = "imagebuild"
+)
+
+// Billing modes carried by LabelBillingMode.
+const (
+	BillingSubscription = "subscription"
+	BillingElastic      = "elastic"
+	BillingSpot         = "spot"
+	BillingFree         = "free"
+)
+
+// Phase is the platform-wide lifecycle vocabulary. Every CRD status.phase
+// uses one of these strings so kpctl, the web console and AI agents can
+// reason about any workload without kind-specific knowledge.
+type Phase = string
+
+const (
+	PhasePending   Phase = "Pending"
+	PhaseStarting  Phase = "Starting"
+	PhaseRunning   Phase = "Running"
+	PhasePaused    Phase = "Paused"
+	PhaseStopping  Phase = "Stopping"
+	PhaseStopped   Phase = "Stopped"
+	PhaseSucceeded Phase = "Succeeded"
+	PhaseFailed    Phase = "Failed"
+	PhaseDeleting  Phase = "Deleting"
+)

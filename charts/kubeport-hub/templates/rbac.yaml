@@ -1,0 +1,47 @@
+{{- /* Copyright 2026 The scclabs Authors. Licensed under the Apache License, Version 2.0. */ -}}
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "kubeport-hub.sa" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport-hub.labels" . | nindent 4 }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-kp-hub
+  labels:
+    {{- include "kubeport-hub.labels" . | nindent 4 }}
+rules:
+  # The hub reads ManagedCluster and impersonates workspace users on spokes —
+  # the impersonation happens on the spoke's API server, not here.
+  - apiGroups: ["cluster.scclabs.dev"]
+    resources: ["managedclusters"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["cluster.scclabs.dev"]
+    resources: ["managedclusters/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-kp-hub
+  labels:
+    {{- include "kubeport-hub.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-kp-hub
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kubeport-hub.sa" . }}
+    namespace: {{ .Release.Namespace }}

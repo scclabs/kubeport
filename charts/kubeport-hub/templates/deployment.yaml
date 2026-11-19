@@ -1,0 +1,153 @@
+{{- /* Copyright 2026 The scclabs Authors. Licensed under the Apache License, Version 2.0. */ -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-kp-hub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport-hub.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubeport-hub
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubeport-hub
+        app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "kubeport-hub.sa" . }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hub
+          image: {{ include "kubeport-hub.image" (dict "Values" .Values "name" "kp-hub") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --listen-addr={{ .Values.api.listenAddr }}
+            {{- if .Values.tunnel.enabled }}
+            - --tunnel-addr={{ .Values.tunnel.listenAddr }}
+            {{- end }}
+            {{- if .Values.console.enabled }}
+            - --console-dir=/srv/console
+            {{- end }}
+            - --metrics-addr=:8081
+            - --health-addr=:8082
+          env:
+            {{- if .Values.api.externalURL }}
+            - name: KP_HUB_EXTERNAL_URL
+              value: {{ .Values.api.externalURL | quote }}
+            {{- end }}
+            {{- if .Values.tunnel.enabled }}
+            # The tunnel listener refuses to start without this pair.
+            - name: KP_HUB_TLS_CERT
+              value: /etc/kubeport/tls/tls.crt
+            - name: KP_HUB_TLS_KEY
+              value: /etc/kubeport/tls/tls.key
+            - name: KP_HUB_TLS_CA
+              value: /etc/kubeport/tls/ca.crt
+            {{- end }}
+          {{- if .Values.tunnel.enabled }}
+          volumeMounts:
+            - name: hub-tls
+              mountPath: /etc/kubeport/tls
+              readOnly: true
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+            {{- if .Values.tunnel.enabled }}
+            - name: tunnel
+              containerPort: 9443
+            {{- end }}
+            - name: metrics
+              containerPort: 8081
+            - name: health
+              containerPort: 8082
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: health }
+            initialDelaySeconds: 3
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      {{- if .Values.tunnel.enabled }}
+      volumes:
+        - name: hub-tls
+          secret:
+            secretName: {{ required "tunnel.secretName is required when the tunnel is enabled" .Values.tunnel.secretName }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-kp-hub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport-hub.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    {{- if .Values.tunnel.enabled }}
+    - name: tunnel
+      port: 9443
+      targetPort: tunnel
+    {{- end }}
+  selector:
+    app.kubernetes.io/name: kubeport-hub
+    app.kubernetes.io/instance: {{ .Release.Name }}
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-kp-hub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport-hub.labels" . | nindent 4 }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts: [{{ .Values.ingress.host | quote }}]
+      {{- with .Values.ingress.tls.secretName }}
+      secretName: {{ . }}
+      {{- end }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-kp-hub
+                port:
+                  number: 80
+{{- end }}

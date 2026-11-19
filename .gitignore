@@ -1,0 +1,31 @@
+# Binaries
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test / coverage
+*.test
+coverage.out
+coverage.html
+.envtest/
+
+# Go workspace files used for local multi-repo debugging
+go.work
+go.work.sum
+
+# Front-end
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local kubeport client state
+.kubeport/

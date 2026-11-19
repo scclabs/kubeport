@@ -1,0 +1,83 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+*/ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-kubeport-operator
+  labels:
+    {{- include "kubeport-cluster.labels" . | nindent 4 }}
+rules:
+  # Every kubeport API group. Reconciler-level narrowing is expressed through
+  # the operator's per-module installers, not through RBAC: one ClusterRole per
+  # module would triplicate the manifests for no security gain, because all
+  # modules share one pod service account.
+  - apiGroups:
+      - cluster.scclabs.dev
+      - workspace.scclabs.dev
+      - image.scclabs.dev
+      - storage.scclabs.dev
+      - catalog.scclabs.dev
+      - devbox.scclabs.dev
+      - train.scclabs.dev
+      - infer.scclabs.dev
+      - rl.scclabs.dev
+      - sandbox.scclabs.dev
+      - gateway.scclabs.dev
+      - metering.scclabs.dev
+    resources: ["*"]
+    verbs: ["*"]
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/exec
+      - pods/log
+      - pods/portforward
+      - services
+      - secrets
+      - configmaps
+      - persistentvolumeclaims
+      - namespaces
+      - events
+      - nodes
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets", "deployments", "replicasets", "controllerrevisions"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["resourceflavors", "clusterqueues", "localqueues", "workloads"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["scheduling.volcano.sh"]
+    resources: ["podgroups", "queues"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["leaderworkerset.x-k8s.io"]
+    resources: ["leaderworkersets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csidrivers"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-kubeport-operator
+  labels:
+    {{- include "kubeport-cluster.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-kubeport-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kubeport-cluster.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}

@@ -1,0 +1,135 @@
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+SHELL := /bin/bash
+
+MODULE   := github.com/scclabs/kubeport
+REGISTRY ?= ghcr.io/scclabs/kubeport
+TAG      ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+GO       ?= go
+GOFLAGS  ?=
+MOD      ?=
+
+CONTROLLER_GEN   ?= controller-gen
+GOLANGCI_LINT    ?= golangci-lint
+ENVTEST_K8S      ?= 1.34.1
+LOCALBIN         := $(CURDIR)/bin
+SETUP_ENVTEST    := $(LOCALBIN)/setup-envtest
+CONTROLLER_TOOLS_VERSION := v0.19.0
+GOLANGCI_LINT_VERSION    := v2.13.1
+
+CRD_DIR   := charts/kubeport-cluster/crds
+RBDIR     := charts/kubeport-cluster/rbac
+
+BINARIES := kpctl kp-hub kp-cluster-agent kp-all-in-one kp-operator-core kp-operator-workload
+
+.PHONY: all
+all: fmt vet generate manifests build
+
+##@ Development
+
+.PHONY: fmt
+fmt: ## Format all Go sources.
+	$(GO) fmt ./...
+
+.PHONY: vet
+vet: ## Run go vet.
+	$(GO) vet ./...
+
+.PHONY: build
+build: ## Build every binary into bin/.
+	@mkdir -p bin
+	@for b in $(BINARIES); do \
+		echo "building bin/$$b"; \
+		CGO_ENABLED=0 $(GO) build $(GOFLAGS) -trimpath -o bin/$$b ./cmd/$$b || exit 1; \
+	done
+
+.PHONY: run-hub
+run-hub: ## Run kp-hub locally.
+	$(GO) run ./cmd/kp-hub
+
+.PHONY: run-kpctl
+run-kpctl: ## Run kpctl locally.
+	$(GO) run ./cmd/kpctl --
+
+##@ Code generation
+
+.PHONY: tools
+tools: $(LOCALBIN) ## Install pinned generator binaries into bin/.
+	@GOBIN=$(LOCALBIN) $(GO) install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_TOOLS_VERSION)
+	@GOBIN=$(LOCALBIN) $(GO) install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+
+.PHONY: generate
+generate: ## Generate DeepCopy implementations for every API group.
+	$(CONTROLLER_GEN) object:headerFile=hack/boilerplate.go.txt paths=./apis/...
+
+.PHONY: manifests
+manifests: ## Render CRDs into the cluster chart (also the envtest fixture).
+	@mkdir -p $(CRD_DIR) $(RBDIR)
+	$(CONTROLLER_GEN) crd paths=./apis/... \
+		output:crd:artifacts:config=$(CRD_DIR)
+	$(CONTROLLER_GEN) rbac:roleName=kubeport-controller \
+		paths=./modules/... paths=./hub/... \
+		output:rbac:artifacts:config=$(RBDIR)
+
+##@ Testing
+
+.PHONY: test
+test: ## Unit tests. Scope with MOD=devbox.
+	$(GO) test $(if $(MOD),./modules/$(MOD)/...,./...)
+
+.PHONY: test-integration
+test-integration: $(SETUP_ENVTEST) manifests ## envtest integration tests (needs manifests).
+	@echo "envtest assets: KUBEBUILDER_ASSETS=$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) --bin-dir $(LOCALBIN) -p path)"
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) --bin-dir $(LOCALBIN) -p path)" \
+		$(GO) test -tags=integration -count=1 -timeout 20m ./modules/... ./hub/...
+
+.PHONY: lint
+lint: ## Architectural firewall + static checks (golangci-lint with depguard).
+	$(GOLANGCI_LINT) run ./...
+
+.PHONY: verify
+verify: generate manifests ## Fail if generated files are stale.
+	@git diff --exit-code --stat -- '*.go' 'charts/**' || \
+		{ echo "generated files are stale: run 'make generate manifests' and commit"; exit 1; }
+
+$(LOCALBIN):
+	@mkdir -p $(LOCALBIN)
+
+$(SETUP_ENVTEST): | $(LOCALBIN)
+	@GOBIN=$(LOCALBIN) $(GO) install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+
+##@ Packaging
+
+.PHONY: images
+images: ## Build multi-arch-free local images for every component.
+	@for b in kp-hub kp-cluster-agent kp-all-in-one kp-operator-core kp-operator-workload; do \
+		docker build --build-arg BIN=$$b -t $(REGISTRY)/$$b:$(TAG) . || exit 1; \
+	done
+
+.PHONY: chart-hub
+chart-hub: ## Package the hub chart.
+	helm package charts/kubeport-hub --destination dist
+
+.PHONY: chart-cluster
+chart-cluster: ## Package the cluster chart.
+	helm package charts/kubeport-cluster --destination dist
+
+.PHONY: help
+help: ## Show this help.
+	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} \
+		/^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2 } \
+		/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) }' $(MAKEFILE_LIST)
+
+.DEFAULT_GOAL := help

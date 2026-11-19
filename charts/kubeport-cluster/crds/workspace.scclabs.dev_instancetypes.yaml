@@ -1,0 +1,136 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: instancetypes.workspace.scclabs.dev
+spec:
+  group: workspace.scclabs.dev
+  names:
+    categories:
+    - kubeport
+    kind: InstanceType
+    listKind: InstanceTypeList
+    plural: instancetypes
+    shortNames:
+    - it
+    singular: instancetype
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.cpu
+      name: CPU
+      type: integer
+    - jsonPath: .spec.memory
+      name: Memory
+      type: string
+    - jsonPath: .spec.gpu
+      name: GPU
+      type: integer
+    - jsonPath: .spec.gpuType
+      name: GPUType
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          InstanceType is the platform-wide instance specification used by devbox,
+          train, infer, rl and sandbox alike. Conversion to corev1.ResourceList lives
+          in modules/workspace/pkg/instancetype and stays a pure function.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: InstanceTypeSpec is the resource shape of one selectable
+              flavor.
+            properties:
+              billingFloorSeconds:
+                description: BillingFloorSeconds is the minimum billable duration
+                  of a workload.
+                format: int32
+                type: integer
+              cpu:
+                description: CPU is the requested CPU cores.
+                format: int32
+                minimum: 1
+                type: integer
+              cpuSetPinning:
+                description: CPUSetPinning asks the kubelet for exclusive (static)
+                  CPU allocation.
+                type: boolean
+              displayName:
+                description: DisplayName is the console label, e.g. "8×H800 + 2TB
+                  NVMe".
+                type: string
+              ephemeralStorage:
+                description: EphemeralStorage is the local scratch disk size, e.g.
+                  "2Ti".
+                type: string
+              gpu:
+                description: GPU is the number of GPUs in this flavor.
+                format: int32
+                type: integer
+              gpuMemoryGiB:
+                description: GPUMemoryGiB is the per-card memory.
+                format: int32
+                type: integer
+              gpuType:
+                description: GPUType is the accelerator model, e.g. H800 | A100 |
+                  L40S.
+                type: string
+              memory:
+                description: |-
+                  Memory is the requested memory, either a plain byte count or a
+                  Kubernetes quantity such as "64Gi".
+                type: string
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: NodeSelector pins the flavor to specific nodes.
+                type: object
+              rdma:
+                description: RDMA requests one RDMA device via the rdma/hca extended
+                  resource.
+                type: boolean
+              systemDiskGiB:
+                description: SystemDiskGiB is the persistent system disk size for
+                  devboxes.
+                format: int32
+                type: integer
+              toleration:
+                description: Toleration carries the pool/bare-metal toleration this
+                  flavor requires.
+                properties:
+                  effect:
+                    type: string
+                  key:
+                    type: string
+                  operator:
+                    type: string
+                  value:
+                    type: string
+                type: object
+            required:
+            - cpu
+            - memory
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}

@@ -1,0 +1,332 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// +kubebuilder:validation:Enum=DDP;MPI;Ray;Torchrun
+type TrainFramework string
+
+const (
+	FrameworkDDP   TrainFramework = "DDP"
+	FrameworkMPI   TrainFramework = "MPI"
+	FrameworkRay   TrainFramework = "Ray"
+	FrameworkTorch TrainFramework = "Torchrun"
+)
+
+// TrainJobSpec declares one distributed training run.
+type TrainJobSpec struct {
+	// Workspace is the owning tenant.
+	Workspace string `json:"workspace"`
+	// DisplayName is the console label.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// Owner is the human account that submitted the job.
+	// +optional
+	Owner string `json:"owner,omitempty"`
+	// Framework selects the launcher topology.
+	Framework TrainFramework `json:"framework"`
+	// Image is the training image.
+	Image string `json:"image"`
+	// ResourcePool is the scheduling pool.
+	ResourcePool string `json:"resourcePool"`
+	// Queue is the Kueue queue absorbing this job's quota.
+	// +optional
+	Queue string `json:"queue,omitempty"`
+	// InstanceType is the per-worker flavor.
+	InstanceType string `json:"instanceType"`
+	// Workers is the worker count; one worker means single-node training.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	Workers int32 `json:"workers"`
+	// Command is the launcher command line.
+	Command []string `json:"command"`
+	// Args are launcher arguments.
+	// +optional
+	Args []string `json:"args,omitempty"`
+	// Env is the environment for every worker.
+	// +optional
+	Env map[string]string `json:"env,omitempty"`
+	// RDMA requests RDMA devices for inter-node all-reduce.
+	// +optional
+	RDMA bool `json:"rdma,omitempty"`
+	// Suspend pauses the job's pods while keeping queue position.
+	// +optional
+	Suspend bool `json:"suspend,omitempty"`
+	// Volumes mounts shared volumes, datasets and model versions.
+	// +optional
+	Volumes []TrainVolume `json:"volumes,omitempty"`
+	// Checkpoint configures automatic checkpoint persistence.
+	// +optional
+	Checkpoint *TrainCheckpoint `json:"checkpoint,omitempty"`
+	// MaxRuntimeSeconds hard-stops the job (0 = unlimited).
+	// +optional
+	MaxRuntimeSeconds int64 `json:"maxRuntimeSeconds,omitempty"`
+	// Priority is the queue priority class name.
+	// +optional
+	Priority string `json:"priority,omitempty"`
+}
+
+// TrainVolume mounts storage into training workers.
+type TrainVolume struct {
+	// Kind is sharedVolume | datasetVersion | modelVersion | cloudDisk | pvc.
+	// +kubebuilder:validation:Enum=sharedVolume;datasetVersion;modelVersion;cloudDisk;pvc
+	Kind string `json:"kind"`
+	// Name is the referenced object.
+	Name string `json:"name"`
+	// MountPath overrides the conventional mount path.
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
+	// SubPath mounts a sub directory.
+	// +optional
+	SubPath string `json:"subPath,omitempty"`
+	// ReadOnly mounts read-only.
+	// +optional
+	ReadOnly bool `json:"readOnly,omitempty"`
+}
+
+// TrainCheckpoint configures checkpointing to shared storage.
+type TrainCheckpoint struct {
+	// Volume is the shared volume receiving checkpoints.
+	Volume string `json:"volume"`
+	// Path is the directory inside that volume.
+	// +kubebuilder:default=/mnt/shared/checkpoints
+	// +optional
+	Path string `json:"path,omitempty"`
+	// IntervalSeconds is the periodic save cadence.
+	// +optional
+	IntervalSeconds int32 `json:"intervalSeconds,omitempty"`
+	// Keep is the number of recent checkpoints retained.
+	// +optional
+	Keep int32 `json:"keep,omitempty"`
+}
+
+// TrainJobStatus is the job lifecycle and runtime position.
+type TrainJobStatus struct {
+	// Phase is Pending | Running | Succeeded | Failed | Suspended.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// Workers is the number of workers that reached Ready.
+	// +optional
+	Workers int32 `json:"workers,omitempty"`
+	// ActiveWorkers is the number of workers currently running.
+	// +optional
+	ActiveWorkers int32 `json:"activeWorkers,omitempty"`
+	// MasterAddr is the rendezvous address for the launcher.
+	// +optional
+	MasterAddr string `json:"masterAddr,omitempty"`
+	// StartTime / CompletionTime bound the run.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+	// +optional
+	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
+	// LatestCheckpoint is the newest checkpoint path.
+	// +optional
+	LatestCheckpoint string `json:"latestCheckpoint,omitempty"`
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=tj,categories=kubeport
+// +kubebuilder:printcolumn:name="Framework",type=string,JSONPath=`.spec.framework`
+// +kubebuilder:printcolumn:name="Workers",type=integer,JSONPath=`.spec.workers`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// TrainJob is one distributed training run scheduled through Volcano Gang.
+type TrainJob struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   TrainJobSpec   `json:"spec,omitempty"`
+	Status TrainJobStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// TrainJobList contains a list of TrainJob.
+type TrainJobList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []TrainJob `json:"items"`
+}
+
+// TrainJobGroupSpec declares a batch of training jobs run in order or in parallel.
+type TrainJobGroupSpec struct {
+	// Workspace is the owning tenant.
+	Workspace string `json:"workspace"`
+	// DisplayName is the console label.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// Mode is Sequential | Parallel.
+	// +kubebuilder:validation:Enum=Sequential;Parallel
+	// +kubebuilder:default=Sequential
+	Mode string `json:"mode"`
+	// Jobs are the member jobs created and tracked by the group.
+	Jobs []TrainJobGroupMember `json:"jobs"`
+	// Sweep optionally expands the jobs into a parameter grid.
+	// +optional
+	Sweep *TrainSweepSpec `json:"sweep,omitempty"`
+}
+
+// TrainJobGroupMember is one templated job inside a group.
+type TrainJobGroupMember struct {
+	// Name is the member name.
+	Name string `json:"name"`
+	// TrainJob is the job template; metadata.name is overridden.
+	TrainJob TrainJobSpec `json:"trainJob"`
+}
+
+// TrainSweepSpec expands a group over a parameter grid.
+type TrainSweepSpec struct {
+	// EnvKeys are the environment keys swept; jobs are the Cartesian product.
+	EnvKeys []string `json:"envKeys"`
+	// Values maps each key to the candidate values.
+	Values map[string][]string `json:"values"`
+}
+
+// TrainJobGroupStatus aggregates member states.
+type TrainJobGroupStatus struct {
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// +optional
+	TotalJobs int32 `json:"totalJobs,omitempty"`
+	// +optional
+	SucceededJobs int32 `json:"succeededJobs,omitempty"`
+	// +optional
+	FailedJobs int32 `json:"failedJobs,omitempty"`
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=tjg,categories=kubeport
+
+// TrainJobGroup is a batch of training jobs, optionally expanded as a sweep.
+type TrainJobGroup struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   TrainJobGroupSpec   `json:"spec,omitempty"`
+	Status TrainJobGroupStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// TrainJobGroupList contains a list of TrainJobGroup.
+type TrainJobGroupList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []TrainJobGroup `json:"items"`
+}
+
+// BenchmarkSuiteSpec declares a thousand-card scale benchmark template.
+type BenchmarkSuiteSpec struct {
+	// Workspace is the owning tenant.
+	Workspace string `json:"workspace"`
+	// DisplayName is the console label.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// Pattern is all-reduce | nccl-test | llama-pretrain | resnet | custom.
+	// +kubebuilder:validation:Enum=all-reduce;nccl-test;llama-pretrain;resnet;custom
+	Pattern string `json:"pattern"`
+	// Image is the benchmark image.
+	Image string `json:"image"`
+	// ResourcePool is the scheduling pool.
+	ResourcePool string `json:"resourcePool"`
+	// InstanceType is the per-worker flavor.
+	InstanceType string `json:"instanceType"`
+	// Ladder lists the worker counts to sweep, e.g. [8, 64, 256, 1024].
+	// +kubebuilder:default={8,64,256}
+	Ladder []int32 `json:"ladder"`
+	// RDMA enables the RDMA fabric during the run.
+	// +kubebuilder:default=true
+	// +optional
+	RDMA bool `json:"rdma,omitempty"`
+	// DurationSeconds bounds each ladder step.
+	// +kubebuilder:default=600
+	// +optional
+	DurationSeconds int32 `json:"durationSeconds,omitempty"`
+	// ReportVolume receives the raw benchmark output.
+	// +optional
+	ReportVolume string `json:"reportVolume,omitempty"`
+}
+
+// BenchmarkSuiteStatus reports the ladder progress and the best result.
+type BenchmarkSuiteStatus struct {
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// +optional
+	CurrentStep int32 `json:"currentStep,omitempty"`
+	// +optional
+	BestThroughput string `json:"bestThroughput,omitempty"`
+	// +optional
+	Results []BenchmarkResult `json:"results,omitempty"`
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// BenchmarkResult is one ladder step's outcome.
+type BenchmarkResult struct {
+	// Workers is the step's worker count.
+	Workers int32 `json:"workers"`
+	// Throughput is the reported metric, e.g. "312 TFLOPS/GPU".
+	Throughput string `json:"throughput,omitempty"`
+	// ScalingEfficiency is the efficiency versus the first step, e.g. "0.92".
+	ScalingEfficiency string `json:"scalingEfficiency,omitempty"`
+	// Passed indicates the step met its correctness/latency gate.
+	Passed bool `json:"passed"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=bs,categories=kubeport
+
+// BenchmarkSuite is a multi-step scale-out validation template.
+type BenchmarkSuite struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   BenchmarkSuiteSpec   `json:"spec,omitempty"`
+	Status BenchmarkSuiteStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// BenchmarkSuiteList contains a list of BenchmarkSuite.
+type BenchmarkSuiteList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []BenchmarkSuite `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(
+		&TrainJob{}, &TrainJobList{},
+		&TrainJobGroup{}, &TrainJobGroupList{},
+		&BenchmarkSuite{}, &BenchmarkSuiteList{},
+	)
+}

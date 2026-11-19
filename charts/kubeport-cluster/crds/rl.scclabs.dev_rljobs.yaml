@@ -1,0 +1,307 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: rljobs.rl.scclabs.dev
+spec:
+  group: rl.scclabs.dev
+  names:
+    categories:
+    - kubeport
+    kind: RLJob
+    listKind: RLJobList
+    plural: rljobs
+    shortNames:
+    - rlj
+    singular: rljob
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.algorithm
+      name: Algorithm
+      type: string
+    - jsonPath: .status.step
+      name: Step
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: RLJob coordinates Rollout, Environment and Trainer role pools.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: RLJobSpec declares one multi-role reinforcement learning
+              job.
+            properties:
+              algorithm:
+                default: grpo
+                description: Algorithm selects the policy-optimization objective.
+                enum:
+                - grpo
+                - ppo
+                - dpo
+                - agentic
+                type: string
+              datasetVersion:
+                description: DatasetVersion is the prompt / trajectory corpus version.
+                type: string
+              displayName:
+                description: DisplayName is the console label.
+                type: string
+              environment:
+                description: Environment is the optional interactive evaluation pool
+                  (sandbox based).
+                properties:
+                  concurrency:
+                    default: 32
+                    description: Concurrency is the simultaneous sandbox claims.
+                    format: int32
+                    type: integer
+                  maxStepsPerEpisode:
+                    default: 16
+                    description: MaxStepsPerEpisode bounds tool-call turns.
+                    format: int32
+                    type: integer
+                  rewardServiceURL:
+                    description: RewardServiceURL optionally forwards traces to an
+                      external reward model.
+                    type: string
+                  sandboxPool:
+                    description: SandboxPool is the SandboxPool serving environment
+                      evaluations.
+                    type: string
+                required:
+                - sandboxPool
+                type: object
+              framework:
+                description: Framework selects the training framework.
+                enum:
+                - verl
+                - openrlhf
+                - custom-ray
+                type: string
+              maxRuntimeSeconds:
+                description: MaxRuntimeSeconds hard-stops the job (0 = unlimited).
+                format: int64
+                type: integer
+              modelVersion:
+                description: ModelVersion is the initial policy checkpoint.
+                type: string
+              rollout:
+                description: Rollout is the sampling / generation role pool.
+                properties:
+                  args:
+                    description: Args are server arguments.
+                    items:
+                      type: string
+                    type: array
+                  gpusPerReplica:
+                    description: GPUsPerReplica is used for cross-node tensor parallelism.
+                    format: int32
+                    type: integer
+                  image:
+                    description: Image is the rollout server image (vLLM / SGLang).
+                    type: string
+                  instanceType:
+                    description: InstanceType is the per-replica flavor.
+                    type: string
+                  replicas:
+                    default: 1
+                    description: Replicas is the generation replica count.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  resourcePool:
+                    description: ResourcePool is the scheduling pool (may be an elastic
+                      inference pool).
+                    type: string
+                required:
+                - image
+                - instanceType
+                - replicas
+                - resourcePool
+                type: object
+              sharedVolumeName:
+                description: SharedVolumeName is the shared storage mounted for checkpoints
+                  and trajectories.
+                type: string
+              suspend:
+                description: Suspend pauses the job while keeping queue position.
+                type: boolean
+              trainer:
+                description: Trainer is the policy-update role pool.
+                properties:
+                  args:
+                    description: Args are trainer arguments.
+                    items:
+                      type: string
+                    type: array
+                  command:
+                    description: Command overrides the trainer entrypoint.
+                    items:
+                      type: string
+                    type: array
+                  image:
+                    description: Image is the trainer image.
+                    type: string
+                  instanceType:
+                    description: InstanceType is the per-node flavor (typically 8-GPU
+                      RDMA).
+                    type: string
+                  nodes:
+                    default: 1
+                    description: Nodes is the trainer node count.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  resourcePool:
+                    description: ResourcePool is the RDMA training pool.
+                    type: string
+                  weightSync:
+                    default: shared-volume
+                    description: WeightSync selects how weights reach the rollout
+                      pool.
+                    enum:
+                    - shared-volume
+                    - nccl
+                    - http
+                    type: string
+                required:
+                - image
+                - instanceType
+                - nodes
+                - resourcePool
+                type: object
+              workspace:
+                description: Workspace is the owning tenant.
+                type: string
+            required:
+            - framework
+            - rollout
+            - trainer
+            - workspace
+            type: object
+          status:
+            description: RLJobStatus tracks the synchronized role lifecycle.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              envReady:
+                type: boolean
+              lastWeightSyncTime:
+                description: LastWeightSyncTime records the most recent rollout weight
+                  refresh.
+                format: date-time
+                type: string
+              latestCheckpoint:
+                description: LatestCheckpoint is the newest persisted policy checkpoint.
+                type: string
+              metrics:
+                additionalProperties:
+                  type: string
+                description: Metrics are the latest reward / KL / throughput values
+                  surfaced to the console.
+                type: object
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                description: Phase is Pending | Running | Succeeded | Failed | Suspended.
+                type: string
+              rolloutReady:
+                description: RolloutReady / TrainerReady / EnvReady report role readiness.
+                type: boolean
+              step:
+                description: Step is the current optimization step.
+                format: int64
+                type: integer
+              totalSteps:
+                description: TotalSteps is the planned step count.
+                format: int64
+                type: integer
+              trainerReady:
+                type: boolean
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

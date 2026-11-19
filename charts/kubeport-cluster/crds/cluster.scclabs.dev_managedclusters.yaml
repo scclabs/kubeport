@@ -1,0 +1,292 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: managedclusters.cluster.scclabs.dev
+spec:
+  group: cluster.scclabs.dev
+  names:
+    categories:
+    - kubeport
+    kind: ManagedCluster
+    listKind: ManagedClusterList
+    plural: managedclusters
+    shortNames:
+    - mc
+    singular: managedcluster
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.displayName
+      name: Display
+      type: string
+    - jsonPath: .spec.region
+      name: Region
+      type: string
+    - jsonPath: .spec.connectMode
+      name: Mode
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.kubernetesVersion
+      name: Version
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ManagedCluster registers one compute cluster with kp-hub so that every
+          authenticated user and AI agent can operate it through one endpoint.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ManagedClusterSpec declares one compute cluster registered
+              with kp-hub.
+            properties:
+              apiServerURL:
+                description: APIServerURL is the spoke APIServer address (Direct mode
+                  only).
+                type: string
+              connectMode:
+                default: Direct
+                description: ConnectMode selects how kp-hub reaches the spoke APIServer.
+                enum:
+                - Direct
+                - Tunnel
+                type: string
+              displayName:
+                description: |-
+                  DisplayName is the human label shown in the cluster switcher,
+                  e.g. "华北一区 (H800 智算池)".
+                minLength: 1
+                type: string
+              enabledCapabilities:
+                description: |-
+                  EnabledCapabilities lists the modules the spoke runs so the hub can
+                  hide unsupported operations: devbox, train, infer, rl, sandbox.
+                items:
+                  type: string
+                type: array
+              harborExternalURL:
+                description: |-
+                  HarborExternalURL advertises the spoke's Harbor endpoint to the console
+                  and kpctl so image references resolve without manual discovery.
+                type: string
+              kubeConfigSecretRef:
+                description: |-
+                  KubeConfigSecretRef names a secret in the hub namespace holding a
+                  least-privilege ServiceAccount kubeconfig (Direct mode only).
+                type: string
+              labels:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Labels are copied onto hub-side aggregation entries to support
+                  pool affinity and cost attribution.
+                type: object
+              region:
+                description: Region is the coarse geo/network zone used for aggregation
+                  and latency routing.
+                type: string
+              sshGatewayHostPort:
+                description: SSHGatewayHostPort is the "host:port" of the spoke's
+                  SSH gateway.
+                type: string
+              tunnel:
+                description: Tunnel declares the reverse-tunnel parameters (Tunnel
+                  mode only).
+                properties:
+                  bootstrapSecretRef:
+                    description: |-
+                      BootstrapSecretRef names the one-time registration token in the spoke's
+                      system namespace. It is consumed (and invalidated) on first successful join.
+                    type: string
+                  hubURL:
+                    description: HubURL is the kp-hub base URL the agent dials, e.g.
+                      https://hub.example.com.
+                    type: string
+                  namespaceSelector:
+                    description: |-
+                      NamespaceSelector restricts which spoke namespaces the tunnel may proxy
+                      to; empty means every namespace authorized by RBAC.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  tlsSecretRef:
+                    description: TLSSecretRef names the mTLS client certificate the
+                      agent presents.
+                    type: string
+                required:
+                - hubURL
+                type: object
+            required:
+            - connectMode
+            - displayName
+            - region
+            type: object
+          status:
+            description: ManagedClusterStatus is the hub's observed view of a spoke.
+            properties:
+              agentVersion:
+                description: AgentVersion is the running kp-cluster-agent build.
+                type: string
+              availableGPU:
+                format: int32
+                type: integer
+              conditions:
+                description: Conditions carry the detailed connection / credential
+                  / version checks.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              kubernetesVersion:
+                description: KubernetesVersion is the spoke's reported server version.
+                type: string
+              lastHeartbeatAt:
+                description: LastHeartbeatAt is when the hub last heard from the spoke.
+                format: date-time
+                type: string
+              nodeCount:
+                description: |-
+                  NodeCount and AvailableGPU mirror cheap inventory used by the console
+                  switcher before the full informer cache has synced.
+                format: int32
+                type: integer
+              observedGeneration:
+                description: ObservedGeneration is the last generation reconciled
+                  by kp-hub.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is the connection health summary.
+                enum:
+                - Pending
+                - Ready
+                - Unhealthy
+                - Unknown
+                - Deleting
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

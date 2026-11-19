@@ -1,0 +1,349 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: inferservices.infer.scclabs.dev
+spec:
+  group: infer.scclabs.dev
+  names:
+    categories:
+    - kubeport
+    kind: InferService
+    listKind: InferServiceList
+    plural: inferservices
+    shortNames:
+    - isvc
+    singular: inferservice
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.readyReplicas
+      name: Replicas
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.url
+      name: URL
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: InferService is one model serving deployment with staged upgrades.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: InferServiceSpec declares a model serving deployment.
+            properties:
+              args:
+                description: Args are server arguments, e.g. --max-model-len 32768.
+                items:
+                  type: string
+                type: array
+              autoscaling:
+                description: Autoscaling optionally scales replicas on load.
+                properties:
+                  maxReplicas:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  metric:
+                    default: queue-depth
+                    description: Metric is qps | gpu-cache | queue-depth | custom.
+                    enum:
+                    - qps
+                    - gpu-cache
+                    - queue-depth
+                    - custom
+                    type: string
+                  minReplicas:
+                    description: MinReplicas / MaxReplicas bound the replica range.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  target:
+                    description: Target is the metric target, e.g. "5" QPS per replica.
+                    type: string
+                required:
+                - maxReplicas
+                - minReplicas
+                type: object
+              displayName:
+                description: DisplayName is the console label.
+                type: string
+              distributed:
+                description: |-
+                  Distributed enables cross-node tensor/pipeline parallelism through
+                  LeaderWorkerSet (one leader plus N workers per replica).
+                properties:
+                  parallelism:
+                    default: tensor
+                    description: Parallelism selects tensor | pipeline | expert |
+                      data.
+                    enum:
+                    - tensor
+                    - pipeline
+                    - expert
+                    - data
+                    type: string
+                  pipelineParallelSize:
+                    description: PipelineParallelSize is the PP degree.
+                    format: int32
+                    type: integer
+                  rdma:
+                    description: RDMA requests RDMA devices for KV-cache transfer.
+                    type: boolean
+                  tensorParallelSize:
+                    description: TensorParallelSize is the TP degree.
+                    format: int32
+                    type: integer
+                  workers:
+                    default: 1
+                    description: Workers is the number of workers per replica (LeaderWorkerSet
+                      size - 1).
+                    format: int32
+                    minimum: 1
+                    type: integer
+                required:
+                - workers
+                type: object
+              env:
+                additionalProperties:
+                  type: string
+                description: Env is the server environment.
+                type: object
+              image:
+                description: Image is the inference server image (vLLM / SGLang /
+                  Triton).
+                type: string
+              instanceType:
+                description: InstanceType is the serving flavor (one replica per instance).
+                type: string
+              model:
+                description: Model is the catalogue model version mounted at /mnt/models.
+                type: string
+              modelVersion:
+                description: ModelVersion pins a specific ModelVersion object.
+                type: string
+              port:
+                default: 8000
+                description: Port is the server port.
+                format: int32
+                type: integer
+              replicas:
+                default: 1
+                description: Replicas is the desired replica count.
+                format: int32
+                minimum: 0
+                type: integer
+              resourcePool:
+                description: ResourcePool is the scheduling pool.
+                type: string
+              rollout:
+                description: Rollout controls canary / batch upgrades.
+                properties:
+                  canaryReplicas:
+                    default: 1
+                    description: CanaryReplicas is the initial canary size.
+                    format: int32
+                    type: integer
+                  canaryTrafficPercent:
+                    description: CanaryTrafficPercent routes a share of traffic to
+                      the canary step.
+                    format: int32
+                    type: integer
+                  maxUnavailable:
+                    default: 1
+                    description: MaxUnavailable bounds how many replicas may go down
+                      at once.
+                    format: int32
+                    type: integer
+                  strategy:
+                    default: Canary
+                    description: Strategy is RollingUpdate | Canary.
+                    enum:
+                    - RollingUpdate
+                    - Canary
+                    type: string
+                type: object
+              schedule:
+                description: Schedule optionally scales to zero outside business hours.
+                properties:
+                  scaleDownCron:
+                    description: ScaleDownCron scales the service to zero.
+                    type: string
+                  scaleUpCron:
+                    description: ScaleUpCron brings the service back to its desired
+                      replicas.
+                    type: string
+                  timezone:
+                    default: Asia/Shanghai
+                    description: Timezone is an IANA zone applied to Cron expressions.
+                    type: string
+                required:
+                - scaleDownCron
+                - scaleUpCron
+                type: object
+              servePath:
+                default: /health
+                description: ServePath is the health/ready HTTP path.
+                type: string
+              sshPublicKeys:
+                description: SSHPublicKeys injects debugging access into the leader.
+                items:
+                  type: string
+                type: array
+              volumes:
+                description: Volumes mounts model versions, shared volumes or object
+                  stores.
+                items:
+                  description: InferVolume mounts storage into serving replicas.
+                  properties:
+                    kind:
+                      description: Kind is modelVersion | sharedVolume | cloudDisk
+                        | pvc | objectMount.
+                      enum:
+                      - modelVersion
+                      - sharedVolume
+                      - cloudDisk
+                      - pvc
+                      - objectMount
+                      type: string
+                    mountPath:
+                      description: MountPath overrides the conventional mount path.
+                      type: string
+                    name:
+                      description: Name is the referenced object.
+                      type: string
+                    readOnly:
+                      type: boolean
+                    subPath:
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                type: array
+              workspace:
+                description: Workspace is the owning tenant.
+                type: string
+            required:
+            - image
+            - instanceType
+            - replicas
+            - resourcePool
+            - workspace
+            type: object
+          status:
+            description: InferServiceStatus is the serving lifecycle and endpoints.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              currentRevision:
+                description: CurrentRevision / TargetRevision track an in-flight rollout.
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                description: Phase is Deploying | Running | Degraded | Stopped | Failed.
+                type: string
+              readyReplicas:
+                format: int32
+                type: integer
+              scaledDown:
+                description: ScaledDown reports that schedule-driven scale-to-zero
+                  is active.
+                type: boolean
+              targetRevision:
+                type: string
+              totalReplicas:
+                format: int32
+                type: integer
+              updatedReplicas:
+                format: int32
+                type: integer
+              url:
+                description: URL is the public service endpoint.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

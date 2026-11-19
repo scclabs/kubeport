@@ -1,0 +1,66 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+*/ -}}
+{{- if and .Values.agent.enabled .Values.agent.hubURL }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-kp-cluster-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeport-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+spec:
+  replicas: {{ .Values.agent.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubeport
+      app.kubernetes.io/component: agent
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubeport
+        app.kubernetes.io/component: agent
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ include "kubeport-cluster.serviceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: {{ include "kubeport-cluster.image" (dict "Values" .Values "name" "kp-cluster-agent") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --hub={{ .Values.agent.hubURL }}
+            - --cluster={{ .Values.agent.clusterName | default .Release.Name }}
+            - --connect-mode={{ .Values.agent.connectMode }}
+          env:
+            # The agent holds no long-lived credential: it presents the
+            # per-cluster client certificate kp-hub issued at registration.
+            - name: KP_AGENT_CERT
+              value: /etc/kubeport/tls/tls.crt
+            - name: KP_AGENT_KEY
+              value: /etc/kubeport/tls/tls.key
+            - name: KP_AGENT_CA
+              value: /etc/kubeport/tls/ca.crt
+          volumeMounts:
+            - name: agent-tls
+              mountPath: /etc/kubeport/tls
+              readOnly: true
+          resources:
+            {{- toYaml .Values.agent.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: agent-tls
+          secret:
+            secretName: {{ .Release.Name }}-kp-agent-tls
+            optional: false
+{{- end }}

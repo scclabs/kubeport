@@ -1,0 +1,74 @@
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+replicaCount: 2
+
+image:
+  registry: ghcr.io/scclabs/kubeport
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# The hub watches ManagedCluster objects; it does not need the spoke CRDs.
+# Point it at the management cluster's kubeconfig, or leave empty to run with
+# the in-cluster service account.
+kubeconfigSecret: ""
+
+api:
+  listenAddr: ":8080"
+  # External base URL clients (kpctl, agents, the console) should use.
+  externalURL: ""
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+# Ingress for the API and console. The scclabs dev clusters expose ingress on
+# 7443, so that is the documented default here.
+ingress:
+  enabled: false
+  className: nginx
+  host: kubeport.example.com
+  port: 7443
+  tls:
+    enabled: true
+    secretName: ""
+
+# The reverse tunnel is mTLS-only: the hub presents a serving certificate and
+# verifies each agent against the cluster CA. Never expose it without TLS.
+tunnel:
+  enabled: true
+  listenAddr: ":9443"
+  # Name of a TLS secret holding tls.crt, tls.key and ca.crt.
+  secretName: ""
+
+console:
+  enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+serviceAccount:
+  create: true
+  name: ""
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []

@@ -1,0 +1,131 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: sandboxclaims.sandbox.scclabs.dev
+spec:
+  group: sandbox.scclabs.dev
+  names:
+    categories:
+    - kubeport
+    kind: SandboxClaim
+    listKind: SandboxClaimList
+    plural: sandboxclaims
+    shortNames:
+    - sc
+    singular: sandboxclaim
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.pool
+      name: Pool
+      type: string
+    - jsonPath: .status.sandboxName
+      name: Sandbox
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.expiresAt
+      name: Expires
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: SandboxClaim is a millisecond-scale lease on an isolated sandbox.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SandboxClaimSpec is an AI agent's request for an isolated
+              sandbox.
+            properties:
+              bootstrapFiles:
+                additionalProperties:
+                  type: string
+                description: BootstrapFiles are written into the sandbox before the
+                  claim is Ready.
+                type: object
+              command:
+                description: Command overrides the sandbox entrypoint.
+                items:
+                  type: string
+                type: array
+              env:
+                additionalProperties:
+                  type: string
+                description: Env overrides the pool environment for this claim.
+                type: object
+              pool:
+                description: Pool is the SandboxPool to claim from.
+                type: string
+              ttlSeconds:
+                default: 1800
+                description: |-
+                  TTLSeconds is the claim lifetime; the claim is released automatically
+                  when it elapses (0 falls back to the pool default).
+                format: int32
+                type: integer
+              waitPolicy:
+                default: WaitForWarm
+                description: WaitPolicy is Immediate | WaitForWarm (queue for a warm
+                  slot up to TTL).
+                enum:
+                - Immediate
+                - WaitForWarm
+                type: string
+              workspace:
+                description: Workspace is the claiming tenant.
+                type: string
+            required:
+            - pool
+            - workspace
+            type: object
+          status:
+            description: SandboxClaimStatus is the claim lifecycle and the handle
+              agents use.
+            properties:
+              execEndpoint:
+                description: ExecEndpoint is the WebSocket exec URL kpctl / MCP use
+                  to run commands.
+                type: string
+              expiresAt:
+                description: ExpiresAt is the enforced release deadline.
+                format: date-time
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the last reconciled generation.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is Pending | Bound | Running | Released | Failed.
+                type: string
+              sandboxName:
+                description: SandboxName is the bound Sandbox object.
+                type: string
+              uploadEndpoint:
+                description: UploadEndpoint is the HTTP file upload/download URL.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

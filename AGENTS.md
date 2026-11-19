@@ -1,0 +1,110 @@
+# kubeport — agent guide
+
+kubeport is a modular monorepo for cloud-native AI compute: dev machines,
+distributed training, inference, image dock, parallel/object storage, catalog,
+metering, reinforcement learning, high-density sandboxes — plus `kubeport-hub`,
+the multi-cluster aggregation plane, and `kpctl`, the agent-native CLI.
+
+Module path: `github.com/scclabs/kubeport`. Go 1.25.
+
+## The one rule that matters
+
+**Modules never import each other.** `modules/{A}` may import `apis/` and
+`pkg/` and nothing else. It may not import `modules/{B}`, and it may not import
+`hub/`. This is enforced twice — by `depguard` in `make lint` and by
+`test/boundary` in `go test ./...` — so a violation fails the build, not a
+review.
+
+Why: two modules that import each other are one module with two names. The
+design's whole point is that `train` can be developed, tested and upgraded
+without re-validating `rl`.
+
+When two modules need the same thing:
+
+| Need | Home |
+| --- | --- |
+| A typed object both sides produce/consume | `apis/{group}/v1alpha1` |
+| A stateless helper (retry, patch, client) | `pkg/{name}` |
+| Shared business logic | **refactor**: usually it is a missing CRD or a missing controller |
+
+## Layout
+
+```
+apis/{group}/v1alpha1/   CRD types — the only cross-module contract
+  wellknown/             labels, annotations, finalizers, fixed names
+  scheme/                one registration point for every binary
+pkg/                     stateless libraries (kubeutil, tunnel, harbor, testenv, operators)
+modules/{name}/          one module: controller/ + pkg/ + AGENTS.md
+hub/                     kp-hub: semantic API, console host, tunnel server
+cli/                     kpctl (cli/ui = shared types, cli/hubapi = API client, cli/cmd = commands)
+cmd/                     thin entrypoints; they compose modules, nothing else
+charts/                  kubeport-hub, kubeport-cluster (CRDs live here, and envtest loads them)
+web/                     React console
+test/boundary/           architecture tests
+```
+
+`cmd/` is where composition happens: `kp-operator-core` wires the six
+control-plane modules, `kp-operator-workload` the five workload modules,
+`kp-all-in-one` all eleven. A module's `controller.Register` is its only entry
+point — that is what keeps modules independently compilable.
+
+## Daily loop
+
+```bash
+make generate manifests   # after touching apis/
+make test                 # go test ./...   (MOD=devbox to scope)
+make lint                 # depguard firewall + static checks
+make build                # bin/kpctl, bin/kp-hub, ...
+make test-integration     # envtest; needs `make manifests` first
+```
+
+`make verify` fails if generated code is stale. Commit generated files.
+
+## Conventions
+
+- **API groups**: `{module}.scclabs.dev/v1alpha1`. One group per module, owned
+  by that module. Never put another module's types in your group.
+- **Workspaces are namespaces.** `Workspace` is cluster-scoped; every namespaced
+  object carries `scclabs.dev/workspace` and lives in the workspace namespace.
+  Use `apis/wellknown` helpers (`WorkspaceNamespace`, `WorkloadLabels`) rather
+  than formatting names by hand.
+- **Status, not logs.** Reconcilers report through `status.phase` and
+  `status.conditions`. `pkg/kubeutil.SetCondition` is the canonical helper.
+  Nothing waits by scraping logs — `kpctl --wait` polls status.
+- **Idempotency.** Create paths honour the `scclabs.dev/idempotency-key`
+  annotation, so an agent may retry a `kpctl` call after a timeout.
+- **Fixed secret names** (`ImagePullSecretName`, `DevBoxDockerConfigSecret`,
+  …) live in `apis/wellknown` as constants. Read them from there; never retype
+  the string.
+- **Never prompt in agent mode.** `KP_AGENT=1` means no y/N, no colour, JSON
+  output, structured errors on stderr: `{"code","message","hint","retryable"}`.
+
+## Adding a module
+
+1. `apis/{name}/v1alpha1/` — types + `groupversion_info.go`, register in
+   `apis/scheme`.
+2. `modules/{name}/controller/register.go` — `Register(ctrl.Manager) error` and
+   the kind list.
+3. `modules/{name}/AGENTS.md` — scope, boundary rules, dependencies (the
+   boundary test requires it).
+4. Wire it into the right `cmd/*` entrypoint.
+5. `make generate manifests`, then `make test lint`.
+
+## Adding a kind to an existing module
+
+Edit the group's `types.go`, `make generate manifests`, add the reconciler,
+and update `cli/schema.go` so `kpctl schema` knows it — an agent that cannot
+introspect a kind will invent its fields.
+
+## Delivery
+
+Source is private; artifacts are public:
+`ghcr.io/scclabs/kubeport/{component}:{tag}`, Helm
+`oci://ghcr.io/scclabs/charts/{chart}`. Consumers set
+`GOPRIVATE=github.com/scclabs/*` and authenticate to GHCR.
+
+## Secrets and credentials
+
+Client config is `~/.kubeport/config.yaml` (0600). `KP_API_KEY`, `KP_HUB_URL`,
+`KP_CLUSTER`, `KP_WORKSPACE` override it per process, which is how parallel
+agents target different tenants without racing on the file.

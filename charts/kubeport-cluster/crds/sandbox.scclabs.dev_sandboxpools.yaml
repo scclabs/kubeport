@@ -1,0 +1,223 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: sandboxpools.sandbox.scclabs.dev
+spec:
+  group: sandbox.scclabs.dev
+  names:
+    categories:
+    - kubeport
+    kind: SandboxPool
+    listKind: SandboxPoolList
+    plural: sandboxpools
+    shortNames:
+    - sp
+    singular: sandboxpool
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.runtimeClassName
+      name: Runtime
+      type: string
+    - jsonPath: .status.warm
+      name: Warm
+      type: integer
+    - jsonPath: .status.claimed
+      name: Claimed
+      type: integer
+    - jsonPath: .status.total
+      name: Total
+      type: integer
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: SandboxPool is a dense, pre-warmed pool of isolated execution
+          environments.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SandboxPoolSpec declares a warm pool of isolated sandboxes.
+            properties:
+              defaultTTLSeconds:
+                default: 1800
+                description: |-
+                  DefaultTTLSeconds force-destroys a claimed sandbox when its TTL elapses,
+                  so leaked claims cannot hold capacity.
+                format: int32
+                minimum: 0
+                type: integer
+              displayName:
+                description: DisplayName is the console label.
+                type: string
+              egressAllowlist:
+                description: EgressAllowlist is the DNS glob allowlist applied in
+                  egress-allowlist mode.
+                items:
+                  type: string
+                type: array
+              env:
+                additionalProperties:
+                  type: string
+                description: Env is the default sandbox environment.
+                type: object
+              idleSnapshot:
+                description: IdleSnapshot snapshots a released sandbox's state for
+                  fast resume.
+                type: boolean
+              image:
+                description: |-
+                  Image is the sandbox base image; a warmup-enabled ClusterImage keeps
+                  pod start latency flat.
+                type: string
+              instanceType:
+                description: |-
+                  InstanceType is the per-sandbox flavor, usually a light CPU shape such
+                  as 2C4G, or a sliced-GPU shape for GUI / simulation work.
+                type: string
+              maxPoolSize:
+                description: MaxPoolSize caps concurrent sandboxes including claimed
+                  ones.
+                format: int32
+                minimum: 1
+                type: integer
+              networkMode:
+                default: egress-allowlist
+                description: |-
+                  NetworkMode is none | egress-allowlist | egress-open. The default denies
+                  public egress unless an allowlist is declared.
+                enum:
+                - none
+                - egress-allowlist
+                - egress-open
+                type: string
+              resourcePool:
+                description: ResourcePool is the scheduling pool.
+                type: string
+              runtimeClassName:
+                default: gvisor
+                description: RuntimeClassName selects the isolation boundary.
+                enum:
+                - gvisor
+                - kata
+                - runc-rootless
+                type: string
+              warmPoolSize:
+                description: |-
+                  WarmPoolSize is the number of idle, ready sandboxes kept resident so a
+                  claim is satisfied in milliseconds.
+                format: int32
+                minimum: 0
+                type: integer
+              workspace:
+                description: Workspace is the owning tenant.
+                type: string
+            required:
+            - image
+            - instanceType
+            - maxPoolSize
+            - warmPoolSize
+            type: object
+          status:
+            description: SandboxPoolStatus reports pool utilization.
+            properties:
+              claimed:
+                description: Claimed is the number of claimed sandboxes.
+                format: int32
+                type: integer
+              claimsPerSecond:
+                description: ClaimsPerSecond is the recent claim throughput.
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                type: string
+              total:
+                description: Total is warm + claimed.
+                format: int32
+                type: integer
+              warm:
+                description: Warm is the number of idle, ready sandboxes.
+                format: int32
+                type: integer
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

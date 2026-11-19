@@ -1,0 +1,101 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: billingrules.metering.scclabs.dev
+spec:
+  group: metering.scclabs.dev
+  names:
+    categories:
+    - kubeport
+    kind: BillingRule
+    listKind: BillingRuleList
+    plural: billingrules
+    shortNames:
+    - br
+    singular: billingrule
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.metric
+      name: Metric
+      type: string
+    - jsonPath: .spec.unitPrice
+      name: Price
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: BillingRule is the price catalogue entry used to convert usage
+          into cost.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: BillingRuleSpec prices one metric for one pool / instance
+              / billing mode.
+            properties:
+              billingMode:
+                description: BillingMode narrows the rule to one charge model.
+                type: string
+              currency:
+                default: CNY
+                description: Currency is the ISO code.
+                type: string
+              effectiveFrom:
+                description: EffectiveFrom / EffectiveTo bound the rule's validity.
+                format: date-time
+                type: string
+              effectiveTo:
+                format: date-time
+                type: string
+              freeTier:
+                description: FreeTier is the monthly quantity charged at zero (decimal
+                  string).
+                type: string
+              instanceType:
+                description: InstanceType narrows the rule to one flavor (empty =
+                  every flavor).
+                type: string
+              metric:
+                description: Metric is the priced dimension.
+                enum:
+                - gpu-hour
+                - cpu-hour
+                - storage-gib-hour
+                - registry-gib
+                - object-gib
+                - sandbox-second
+                type: string
+              resourcePool:
+                description: ResourcePool narrows the rule to one pool (empty = every
+                  pool).
+                type: string
+              unitPrice:
+                description: UnitPrice is the decimal price per unit.
+                type: string
+            required:
+            - metric
+            - unitPrice
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}

@@ -1,0 +1,119 @@
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - asasalint
+    - bodyclose
+    - copyloopvar
+    - depguard
+    - errcheck
+    - errorlint
+    - forbidigo
+    - gocritic
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+    - usestdlibvars
+    - whitespace
+
+  settings:
+    # The architectural firewall from the design, §2.2.
+    #
+    # A module is a unit of ownership: it may import apis/ (the shared
+    # contract) and pkg/ (stateless libraries), and nothing else. It may not
+    # import another module, because that turns "independent module" into
+    # "distributed monolith" — a change in train would then require
+    # re-testing rl.
+    depguard:
+      rules:
+        modules-isolation:
+          list-mode: lax
+          files:
+            - "modules/**"
+          deny:
+            - pkg: "github.com/scclabs/kubeport/hub"
+              desc: >-
+                modules must never import hub: the spoke operates with no hub
+                present, and hub is the aggregation plane, not a library
+            - pkg: "github.com/scclabs/kubeport/modules"
+              desc: >-
+                a module may not import another module. Share the contract
+                through apis/ and behaviour through pkg/ instead.
+        hub-isolation:
+          list-mode: lax
+          files:
+            - "hub/**"
+          deny:
+            - pkg: "github.com/scclabs/kubeport/modules"
+              desc: >-
+                hub aggregates spokes over the API, it does not link their
+                reconcilers; importing a module would make the hub a spoke
+
+    forbidigo:
+      forbid:
+        - pattern: '^fmt\.Print.*$'
+          msg: "use structured output (cli/ui.Render) or a logger, never raw prints"
+        - pattern: '^log\.Print.*$'
+          msg: "controllers log through logr; main packages use slog"
+      analyze-types: true
+
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+
+    revive:
+      rules:
+        - name: package-comments
+          disabled: true
+        - name: exported
+          disabled: true
+
+  exclusions:
+    rules:
+      # Generated deepcopy and CRD-adjacent files are not hand-written.
+      - path: "zz_generated\\..*\\.go$"
+        linters:
+          - revive
+          - gocritic
+          - unparam
+      # Test helpers may print and may ignore errors for brevity.
+      - path: "_test\\.go$"
+        linters:
+          - forbidigo
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/scclabs/kubeport

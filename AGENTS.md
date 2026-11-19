@@ -67,6 +67,24 @@ Consequences, all handled by the Makefile but easy to trip over:
   so in-repo builds use the working tree. Bump both modules together.
 - `gofmt -l .` from the root also skips `apis/`; run it in both.
 
+### The twelve modules, one line each
+
+Read a module's own `AGENTS.md` before changing it — it is that module's local
+contract (CRDs, watched resources, promised fields).
+
+- [workspace](modules/workspace/AGENTS.md) — tenants, pools, queues, instance types, SSH keys
+- [image](modules/image/AGENTS.md) — the image dock: build, commit, import, inspect, warm
+- [storage](modules/storage/AGENTS.md) — cloud disks, parallel volumes, object mounts, public data
+- [catalog](modules/catalog/AGENTS.md) — model and dataset versions
+- [gateway](modules/gateway/AGENTS.md) — SSH routes into dev boxes
+- [metering](modules/metering/AGENTS.md) — usage records and billing rules
+- [devbox](modules/devbox/AGENTS.md) — the AI dev machine, SSH-key injected
+- [train](modules/train/AGENTS.md) — TrainJob, groups, sweeps, benchmarks
+- [infer](modules/infer/AGENTS.md) — InferService and its rollouts
+- [rl](modules/rl/AGENTS.md) — RLJob: rollout + sandbox env + trainer roles
+- [sandbox](modules/sandbox/AGENTS.md) — warm SandboxPools and claims
+- [hub](hub/AGENTS.md) — not a module: the aggregation plane (auth, tunnel, inventory)
+
 `cmd/` is where composition happens: `kp-operator-core` wires the six
 control-plane modules, `kp-operator-workload` the five workload modules,
 `kp-all-in-one` all eleven. A module's `controller.Register` is its only entry

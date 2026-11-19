@@ -83,12 +83,11 @@ contract (CRDs, watched resources, promised fields).
 - [infer](modules/infer/AGENTS.md) — InferService and its rollouts
 - [rl](modules/rl/AGENTS.md) — RLJob: rollout + sandbox env + trainer roles
 - [sandbox](modules/sandbox/AGENTS.md) — warm SandboxPools and claims
-- [hub](hub/AGENTS.md) — not a module: the aggregation plane (auth, tunnel, inventory)
+- [hub](hub/AGENTS.md) — the aggregation plane (auth, tunnel, inventory), not a module
 
-`cmd/` is where composition happens: `kp-operator-core` wires the six
-control-plane modules, `kp-operator-workload` the five workload modules,
-`kp-all-in-one` all eleven. A module's `controller.Register` is its only entry
-point — that is what keeps modules independently compilable.
+`cmd/` is where composition happens: `kp-operator-core` wires six control-plane
+modules, `kp-operator-workload` five workload modules, `kp-all-in-one` eleven. A
+module's `controller.Register` is its only entry point.
 
 ## Daily loop
 

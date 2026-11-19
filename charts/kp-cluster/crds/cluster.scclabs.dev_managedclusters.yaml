@@ -190,6 +190,21 @@ spec:
           status:
             description: ManagedClusterStatus is the hub's observed view of a spoke.
             properties:
+              agentSilent:
+                description: |-
+                  AgentSilent is true when an agent is connected but has not answered a
+                  heartbeat poll for longer than the hub's silence threshold. It is the state
+                  the console and `kpctl cluster list` need to separate "connected and
+                  working" from "connected but wedged", which a connectivity phase alone
+                  cannot express.
+                type: boolean
+              agentStartedAt:
+                description: |-
+                  AgentStartedAt is when the agent process started, as the agent reported
+                  it. Comparing it with HeartbeatCount's reset tells a reconnect apart from
+                  a restart without either side having to log.
+                format: date-time
+                type: string
               agentVersion:
                 description: AgentVersion is the running kp-cluster-agent build.
                 type: string
@@ -257,6 +272,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              heartbeatCount:
+                description: |-
+                  HeartbeatCount is the sequence number of the last heartbeat the agent
+                  answered on the current connection. It resets when the agent reconnects,
+                  so a stalled link is visible as an unchanging count rather than only as
+                  an ageing timestamp — the hub records it from the answer to its own poll,
+                  never from a health probe.
+                format: int64
+                type: integer
               kubernetesVersion:
                 description: KubernetesVersion is the spoke's reported server version.
                 type: string

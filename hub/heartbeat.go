@@ -29,22 +29,23 @@ import (
 
 // Heartbeat cadence constants.
 //
-// The agent beats every 20s. The hub writes every third beat rather than every
-// beat: fifty clusters would otherwise spend 150 status patches a minute
-// recording a timestamp whose only reader is a person or a console refresh. The
-// silence threshold is 90s, so it takes two skipped writes plus jitter before a
-// healthy cluster is called silent — never one skipped beat.
+// The hub polls every 20s — the agent never pushes, because the hub is the
+// connection's only HTTP/2 client. It writes every third answered beat rather
+// than every beat: fifty clusters would otherwise spend 150 status patches a
+// minute recording a timestamp whose only reader is a person or a console
+// refresh. The silence threshold is 90s, so it takes two skipped writes plus
+// jitter before a healthy cluster is called silent — never one skipped beat.
 const (
 	heartbeatWriteEvery = 3
 	agentSilenceAfter   = 90 * time.Second
 )
 
-// recordHeartbeat writes a pushed heartbeat onto ManagedCluster status.
+// recordHeartbeat writes an answered heartbeat onto ManagedCluster status.
 //
-// This is a push, not a probe: it fires when the agent says something, which is
-// the only way the hub hears from a spoke whose APIServer is slow but whose
-// agent and network are fine. It is also the only writer of LastHeartbeatAt —
-// a successful health probe must not touch it, or a connected-but-wedged agent
+// The answer is what the agent returned from the hub's own poll, which is the
+// only way the hub hears from a spoke whose APIServer is slow but whose agent
+// and network are fine. It is also the only writer of LastHeartbeatAt — a
+// successful health probe must not touch it, or a connected-but-wedged agent
 // would look alive.
 //
 // A failed write is logged and dropped: the next beat is 20s away, and losing
@@ -87,7 +88,7 @@ func (h *Hub) writeHeartbeat(cluster string, hb *tunnel.Heartbeat) {
 	}
 	kubeutil.SetCondition(&mc.Status.Conditions, &metav1.Condition{
 		Type: "AgentHeartbeat", Status: metav1.ConditionTrue, Reason: "HeartbeatReceived",
-		Message:            "agent pushed heartbeat " + strconv.FormatUint(hb.Sequence, 10),
+		Message:            "agent answered heartbeat poll " + strconv.FormatUint(hb.Sequence, 10),
 		ObservedGeneration: mc.Generation, LastTransitionTime: now,
 	})
 
@@ -104,10 +105,10 @@ func (h *Hub) writeHeartbeat(cluster string, hb *tunnel.Heartbeat) {
 // and would put a healthy agent one write away from looking stalled.
 //
 // A zero lastBeat means the framing carries no heartbeat (a pre-ALPN yamux
-// agent). Silence is then not judged at all: that framing's only failure is the
-// session closing, and an old agent must not permanently display as silent for
-// the crime of predating ALPN. Its stored LastHeartbeatAt is still written from
-// the successful probe, which is all it can honestly report.
+// agent): the poll is an HTTP/2 exchange and yamux has no equivalent, so silence
+// is not judged at all there. That framing's only failure is the session
+// closing, and an old agent must not permanently display as silent for the
+// crime of predating ALPN.
 //
 // The condition is only touched on a transition. Conditions carry
 // LastTransitionTime, and re-asserting the same one every minute would rewrite
@@ -123,7 +124,7 @@ func judgeSilence(mc *clusterv1alpha1.ManagedCluster, lastBeat, now time.Time) {
 	status, reason, msg := metav1.ConditionTrue, "HeartbeatReceived", "agent heartbeat is current"
 	if silent {
 		status, reason, msg = metav1.ConditionFalse, "AgentSilent",
-			"agent is connected but has sent no heartbeat within "+agentSilenceAfter.String()
+			"agent is connected but has not answered a heartbeat poll within "+agentSilenceAfter.String()
 	}
 	kubeutil.SetCondition(&mc.Status.Conditions, &metav1.Condition{
 		Type: "AgentHeartbeat", Status: status, Reason: reason, Message: msg,

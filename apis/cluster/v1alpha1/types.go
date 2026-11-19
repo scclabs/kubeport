@@ -113,6 +113,25 @@ type ManagedClusterStatus struct {
 	// LastHeartbeatAt is when the hub last heard from the spoke.
 	// +optional
 	LastHeartbeatAt *metav1.Time `json:"lastHeartbeatAt,omitempty"`
+	// HeartbeatCount is the sequence number of the last heartbeat the agent
+	// answered on the current connection. It resets when the agent reconnects,
+	// so a stalled link is visible as an unchanging count rather than only as
+	// an ageing timestamp — the hub records it from the answer to its own poll,
+	// never from a health probe.
+	// +optional
+	HeartbeatCount int64 `json:"heartbeatCount,omitempty"`
+	// AgentStartedAt is when the agent process started, as the agent reported
+	// it. Comparing it with HeartbeatCount's reset tells a reconnect apart from
+	// a restart without either side having to log.
+	// +optional
+	AgentStartedAt *metav1.Time `json:"agentStartedAt,omitempty"`
+	// AgentSilent is true when an agent is connected but has not answered a
+	// heartbeat poll for longer than the hub's silence threshold. It is the state
+	// the console and `kpctl cluster list` need to separate "connected and
+	// working" from "connected but wedged", which a connectivity phase alone
+	// cannot express.
+	// +optional
+	AgentSilent bool `json:"agentSilent,omitempty"`
 	// NodeCount and AvailableGPU mirror cheap inventory used by the console
 	// switcher before the full informer cache has synced.
 	// +optional

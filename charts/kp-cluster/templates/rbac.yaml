@@ -45,6 +45,23 @@ rules:
   - apiGroups: ["apps"]
     resources: ["statefulsets", "deployments", "replicasets", "controllerrevisions"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Tenancy materialization is the one reconciler that writes RBAC and quota
+  # objects rather than kubeport kinds: the Workspace controller creates a
+  # ClusterRole per membership role, binds it into the tenant namespace, and
+  # caps the namespace with a ResourceQuota. Without these rules the reconcile
+  # stops at "clusterroles.rbac.authorization.k8s.io is forbidden" and the
+  # Workspace sits in Pending forever — a failure the envtest suite cannot see,
+  # because envtest's admin kubeconfig bypasses RBAC entirely.
+  #
+  # Scoped to the objects the reconciler actually writes: no wildcard, no
+  # escalade, no bind. The ClusterRole rules it writes are fixed templates from
+  # modules/workspace/pkg/tenancy, not user input.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles", "rolebindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

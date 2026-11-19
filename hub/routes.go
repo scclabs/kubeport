@@ -60,7 +60,7 @@ func (h *Hub) routes(mux *http.ServeMux) {
 	r.Use(middleware.RequestID, middleware.Recoverer, middleware.RealIP, h.accessLog)
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "agents": h.tunnelCount()})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "agents": h.pool.TunnelCount()})
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
@@ -108,7 +108,7 @@ func (h *Hub) routes(mux *http.ServeMux) {
 func (h *Hub) version(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": Version,
-		"agents":  h.tunnelCount(),
+		"agents":  h.pool.TunnelCount(),
 	})
 }
 
@@ -338,7 +338,7 @@ func (h *Hub) workspaceOverview(w http.ResponseWriter, r *http.Request) {
 	views := make([]clusterView, 0, len(list.Items))
 	for i := range list.Items {
 		mc := &list.Items[i]
-		view := clusterView{Cluster: mc.Name, Ready: h.hasTunnel(mc.Name) || mc.Status.Phase == clusterv1alpha1.ClusterReady}
+		view := clusterView{Cluster: mc.Name, Ready: h.pool.HasTunnel(mc.Name) || mc.Status.Phase == clusterv1alpha1.ClusterReady}
 		if !view.Ready {
 			views = append(views, view)
 			continue
@@ -392,7 +392,7 @@ func (h *Hub) toListItem(mc *clusterv1alpha1.ManagedCluster) ListItem {
 		KubernetesVersion:   mc.Status.KubernetesVersion,
 		EnabledCapabilities: mc.Spec.EnabledCapabilities,
 		Ready:               mc.Status.Phase == clusterv1alpha1.ClusterReady,
-		AgentConnected:      h.hasTunnel(mc.Name),
+		AgentConnected:      h.pool.HasTunnel(mc.Name),
 	}
 }
 

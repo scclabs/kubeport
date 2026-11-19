@@ -44,10 +44,10 @@ func (h *Hub) watchCluster(cluster string, cfg *rest.Config) {
 	if cfg == nil {
 		return
 	}
-	h.mu.Lock()
+	h.invMu.Lock()
 	h.invGen[cluster]++
 	gen := h.invGen[cluster]
-	h.mu.Unlock()
+	h.invMu.Unlock()
 
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {

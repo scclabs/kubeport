@@ -104,7 +104,7 @@ func (h *Hub) metering(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	for i := range list.Items {
 		mc := &list.Items[i]
-		if !h.hasTunnel(mc.Name) && mc.Status.Phase != clusterv1alpha1.ClusterReady {
+		if !h.pool.HasTunnel(mc.Name) && mc.Status.Phase != clusterv1alpha1.ClusterReady {
 			views[i] = clusterMeters{Cluster: mc.Name, Error: "cluster is not ready"}
 			continue
 		}

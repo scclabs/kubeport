@@ -86,7 +86,7 @@ func (h *Hub) probe(ctx context.Context, mc *clusterv1alpha1.ManagedCluster) {
 
 	switch mc.Spec.ConnectMode {
 	case clusterv1alpha1.ConnectTunnel:
-		if !h.hasTunnel(mc.Name) {
+		if !h.pool.HasTunnel(mc.Name) {
 			mc.Status.Phase = clusterv1alpha1.ClusterUnhealthy
 			setClusterCond(mc, metav1.ConditionFalse, "AgentDisconnected",
 				"no kp-cluster-agent is connected for this cluster")
@@ -133,9 +133,7 @@ func (h *Hub) probe(ctx context.Context, mc *clusterv1alpha1.ManagedCluster) {
 
 // forget drops cached connection state for a cluster.
 func (h *Hub) forget(cluster string) {
-	h.mu.Lock()
-	delete(h.configs, cluster)
-	h.mu.Unlock()
+	h.pool.Invalidate(cluster)
 	// The config is the route the informers were built on; dropping it without
 	// dropping them leaves the cache serving a credential that no longer works.
 	h.unwatchCluster(cluster)

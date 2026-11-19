@@ -43,6 +43,8 @@ import (
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/hub/aggregator"
+	"github.com/scclabs/kubeport/hub/auth"
+	"github.com/scclabs/kubeport/hub/clustermgr"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/tunnel"
 )
@@ -81,14 +83,15 @@ type Hub struct {
 	cfg    Config
 	log    *slog.Logger
 	client client.Client
-	keys   *identity.Store
+	keys   *auth.Store
 
-	mu      sync.RWMutex
-	configs map[string]*rest.Config      // cluster -> base (non-impersonated) config
-	tunnels map[string]*tunnel.Transport // cluster -> live tunnel session
+	// pool owns the route to every cluster; clustermgr decides which one is
+	// current and invalidates it when a session drops.
+	pool *clustermgr.Manager
 
 	// inv is the cross-cluster inventory cache. invGen is bumped whenever a
 	// cluster's route changes so a stale informer is replaced, never reused.
+	invMu  sync.Mutex
 	inv    *aggregator.Cache
 	invGen map[string]uint64
 
@@ -115,54 +118,46 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 		log = slog.Default()
 	}
 
-	var keys *identity.Store
-	switch {
-	case cfg.KeysFile != "":
-		loaded, err := identity.Load(cfg.KeysFile)
-		if err != nil {
-			return nil, fmt.Errorf("hub: load API keys: %w", err)
-		}
-		keys = loaded
-	case cfg.AllowAnonymous:
-		keys, _ = identity.NewStore(nil, true)
-	default:
-		// Fail closed. A hub with no key store used to admit every caller as
-		// an unrestricted principal, so a default chart install served the
-		// whole platform anonymously. Refusing to start is the safe reading
-		// of "configured nothing"; --allow-anonymous says it out loud.
-		return nil, errors.New("hub: no API key store configured; pass --keys-file or --allow-anonymous")
+	// Fail closed: hub/auth refuses to build without a key store unless the
+	// operator said --allow-anonymous out loud.
+	keys, err := auth.New(auth.Options{KeysFile: cfg.KeysFile, AllowAnonymous: cfg.AllowAnonymous})
+	if err != nil {
+		return nil, err
 	}
 
-	return &Hub{
+	h := &Hub{
 		cfg:      cfg,
 		log:      log,
 		client:   c,
 		keys:     keys,
-		configs:  map[string]*rest.Config{},
-		tunnels:  map[string]*tunnel.Transport{},
 		inv:      aggregator.New(),
 		invGen:   map[string]uint64{},
 		tokens:   newBootstrapCache(),
 		agentCA:  cfg.AgentCA,
 		tunnelCA: cfg.TunnelCAPEM,
-	}, nil
+	}
+	// The pool's callback is the hub: a session attaching or dropping is what
+	// rebinds the inventory cache to the current route.
+	h.pool = clustermgr.New(cfg.DefaultTimeout, h.directConfig, sessionHooks{h: h})
+	return h, nil
+}
+
+// sessionHooks binds the hub's caches to a tunnelled route.
+//
+// A session attaching or dropping is exactly when the inventory cache must
+// rebind or drop, so the hub is clustermgr's listener rather than a poller.
+type sessionHooks struct{ h *Hub }
+
+func (s sessionHooks) Attach(cluster string, cfg *rest.Config) { s.h.watchCluster(cluster, cfg) }
+
+func (s sessionHooks) Detach(cluster string) {
+	s.h.log.Warn("hub: cluster agent disconnected", "cluster", cluster)
+	s.h.unwatchCluster(cluster)
 }
 
 // authenticate resolves the caller's principal from the Authorization header.
 func (h *Hub) authenticate(r *http.Request) (*identity.Principal, error) {
-	if h.keys == nil {
-		return &identity.Principal{User: "anonymous"}, nil
-	}
-	return h.keys.Authenticate(bearer(r))
-}
-
-func bearer(r *http.Request) string {
-	const prefix = "Bearer "
-	auth := r.Header.Get("Authorization")
-	if len(auth) > len(prefix) && auth[:len(prefix)] == prefix {
-		return auth[len(prefix):]
-	}
-	return ""
+	return h.keys.Authenticate(r)
 }
 
 // Start launches the API server and the tunnel listener, blocking until ctx
@@ -206,7 +201,10 @@ func (h *Hub) Start(ctx context.Context) error {
 
 func (h *Hub) startTunnelServer(ctx context.Context) error {
 	srv, err := tunnel.NewServer(h.cfg.TunnelAddr, tunnel.Config{TLS: h.cfg.TunnelTLS},
-		func(cluster string, sess *yamux.Session) { h.attach(cluster, sess) })
+		func(cluster string, sess *yamux.Session) {
+			h.log.Info("hub: cluster agent connected", "cluster", cluster)
+			h.pool.Attach(cluster, sess)
+		})
 	if err != nil {
 		return err
 	}
@@ -223,6 +221,9 @@ func (h *Hub) startTunnelServer(ctx context.Context) error {
 func (h *Hub) Close() error {
 	if h.sessions != nil {
 		_ = h.sessions.Close()
+	}
+	if h.pool != nil {
+		h.pool.CloseEveryTunnel()
 	}
 	if h.inv != nil {
 		h.inv.Close()
@@ -247,84 +248,29 @@ type remote struct {
 
 // dial resolves how the hub reaches the named cluster.
 //
-// The result is cached per cluster and dropped when a tunnel is replaced or a
-// probe fails, so a reconnect never leaves the hub pinned to a dead session.
+// Clustermgr owns the route table; the hub only adapts the answer to the shape
+// its handlers already use.
 func (h *Hub) dial(ctx context.Context, cluster string) (*remote, error) {
-	h.mu.RLock()
-	cfg, cached := h.configs[cluster]
-	tr := h.tunnels[cluster]
-	h.mu.RUnlock()
-
-	if cached {
-		if cfg != nil {
-			return &remote{cluster: cluster, config: cfg}, nil
+	rt, err := h.pool.Resolve(ctx, cluster, func(ctx context.Context, name string) (*clusterv1alpha1.ManagedCluster, error) {
+		var mc clusterv1alpha1.ManagedCluster
+		if err := h.client.Get(ctx, client.ObjectKey{Name: name}, &mc); err != nil {
+			return nil, err
 		}
-		// A nil entry records Tunnel mode; liveness is the session itself.
-		if tr == nil {
-			return nil, fmt.Errorf("hub: cluster %s has no live tunnel", cluster)
-		}
-		return &remote{cluster: cluster, config: tunnelConfig(tr, h.cfg.DefaultTimeout)}, nil
-	}
-
-	var mc clusterv1alpha1.ManagedCluster
-	if err := h.client.Get(ctx, client.ObjectKey{Name: cluster}, &mc); err != nil {
+		return &mc, nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return h.dialFor(&mc)
+	return &remote{cluster: rt.Cluster, config: rt.Config}, nil
 }
 
+// dialFor resolves one ManagedCluster the caller already holds.
 func (h *Hub) dialFor(mc *clusterv1alpha1.ManagedCluster) (*remote, error) {
-	if err := h.baseConfig(mc); err != nil {
+	rt, err := h.pool.ResolveCluster(context.Background(), mc)
+	if err != nil {
 		return nil, err
 	}
-	h.mu.RLock()
-	cfg := h.configs[mc.Name]
-	tr := h.tunnels[mc.Name]
-	h.mu.RUnlock()
-
-	if cfg == nil && tr != nil {
-		cfg = tunnelConfig(tr, h.cfg.DefaultTimeout)
-	}
-	if cfg == nil {
-		return nil, fmt.Errorf("hub: cluster %s is not reachable", mc.Name)
-	}
-	return &remote{cluster: mc.Name, config: cfg}, nil
-}
-
-// baseConfig builds or reuses the non-impersonated connection to a cluster.
-func (h *Hub) baseConfig(mc *clusterv1alpha1.ManagedCluster) error {
-	h.mu.RLock()
-	_, cached := h.configs[mc.Name]
-	h.mu.RUnlock()
-	if cached {
-		return nil
-	}
-
-	switch mc.Spec.ConnectMode {
-	case clusterv1alpha1.ConnectTunnel:
-		if !h.hasTunnel(mc.Name) {
-			return fmt.Errorf("hub: cluster %s (Tunnel) has no live agent", mc.Name)
-		}
-		// The transport is looked up per call, so caching a nil marker is
-		// correct: it records the mode, not a connection.
-		h.mu.Lock()
-		h.configs[mc.Name] = nil
-		h.mu.Unlock()
-		return nil
-	default:
-		cfg, err := h.directConfig(mc)
-		if err != nil {
-			return err
-		}
-		h.mu.Lock()
-		h.configs[mc.Name] = cfg
-		h.mu.Unlock()
-		// A rebuilt config means the previous route is gone (credential or
-		// address changed), so the inventory informers built on it must be
-		// replaced rather than left retrying a dead endpoint.
-		h.watchCluster(mc.Name, cfg)
-		return nil
-	}
+	return &remote{cluster: rt.Cluster, config: rt.Config}, nil
 }
 
 // directConfig builds a client for a Direct-mode cluster from its kubeconfig
@@ -333,11 +279,11 @@ func (h *Hub) baseConfig(mc *clusterv1alpha1.ManagedCluster) error {
 // An explicit secret is mandatory: falling back to the hub's own in-cluster
 // credentials would grant the hub its own rights at every spoke and defeat
 // impersonation.
-func (h *Hub) directConfig(mc *clusterv1alpha1.ManagedCluster) (*rest.Config, error) {
+func (h *Hub) directConfig(ctx context.Context, mc *clusterv1alpha1.ManagedCluster) (*rest.Config, error) {
 	if mc.Spec.KubeConfigSecretRef == "" {
 		return nil, fmt.Errorf("hub: cluster %s (Direct) has no kubeConfigSecretRef", mc.Name)
 	}
-	raw, err := h.secretData(context.Background(), mc.Spec.KubeConfigSecretRef, "kubeconfig")
+	raw, err := h.secretData(ctx, mc.Spec.KubeConfigSecretRef, "kubeconfig")
 	if err != nil {
 		return nil, err
 	}
@@ -352,14 +298,4 @@ func (h *Hub) directConfig(mc *clusterv1alpha1.ManagedCluster) (*rest.Config, er
 	cfg.QPS = 50
 	cfg.Burst = 100
 	return cfg, nil
-}
-
-// tunnelConfig adapts a live tunnel into a REST config.
-func tunnelConfig(tr *tunnel.Transport, timeout time.Duration) *rest.Config {
-	return &rest.Config{
-		Host:          "https://" + tunnel.SpokeHost,
-		Transport:     tr,
-		Timeout:       timeout,
-		ContentConfig: rest.ContentConfig{AcceptContentTypes: "application/json", ContentType: "application/json"},
-	}
 }

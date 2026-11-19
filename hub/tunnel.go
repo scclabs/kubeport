@@ -18,8 +18,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/hashicorp/yamux"
-
 	"github.com/scclabs/kubeport/pkg/tunnel"
 )
 
@@ -38,63 +36,6 @@ func (t *sessionTracker) Serve(ctx context.Context) error { return t.srv.Serve(c
 
 // Close stops accepting new agents.
 func (t *sessionTracker) Close() error { return t.srv.Close() }
-
-// attach installs a live agent session for a cluster.
-//
-// A reconnecting agent replaces the previous session: the old transport is
-// closed and the cached REST config is dropped, so the next request rebuilds
-// against the new session instead of writing into a dead one.
-func (h *Hub) attach(cluster string, sess *yamux.Session) {
-	h.mu.Lock()
-	if prev, ok := h.tunnels[cluster]; ok && prev.Session() != nil {
-		_ = prev.Session().Close()
-	}
-	tr := tunnel.NewTransport(sess, h.cfg.DefaultTimeout)
-	h.tunnels[cluster] = tr
-	delete(h.configs, cluster)
-	h.mu.Unlock()
-
-	// The transport is now the route, so the inventory cache must rebind to it;
-	// the old informers were watching the previous session.
-	h.watchCluster(cluster, tunnelConfig(tr, h.cfg.DefaultTimeout))
-
-	h.log.Info("hub: cluster agent connected", "cluster", cluster)
-	go h.watchSession(cluster, sess)
-}
-
-// watchSession forgets the session when it ends.
-func (h *Hub) watchSession(cluster string, sess *yamux.Session) {
-	<-sess.CloseChan()
-	h.mu.Lock()
-	// Only remove the mapping if it is still this session: a fast reconnect
-	// may already have installed a newer one.
-	if tr, ok := h.tunnels[cluster]; ok && tr.Session() == sess {
-		delete(h.tunnels, cluster)
-		delete(h.configs, cluster)
-		h.mu.Unlock()
-		// No route left, so no inventory: stale capacity numbers would let a
-		// scheduler pick a cluster that is not answering.
-		h.unwatchCluster(cluster)
-	} else {
-		h.mu.Unlock()
-	}
-	h.log.Warn("hub: cluster agent disconnected", "cluster", cluster)
-}
-
-// hasTunnel reports whether an agent is currently connected.
-func (h *Hub) hasTunnel(cluster string) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	_, ok := h.tunnels[cluster]
-	return ok
-}
-
-// tunnelCount is the number of connected agents, for the status endpoint.
-func (h *Hub) tunnelCount() int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return len(h.tunnels)
-}
 
 // healthInterval is how often the hub re-probes Direct-mode clusters.
 const healthInterval = 60 * time.Second

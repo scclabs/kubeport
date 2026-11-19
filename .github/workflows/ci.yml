@@ -100,10 +100,15 @@ jobs:
             go.sum
             apis/go.sum
       # Puts golangci-lint on PATH without running it.
-      - uses: golangci/golangci-lint-action@v6
+      #
+      # v7 is required, not preferred: the action's v6 refuses a v2.x release
+      # ("invalid version string", since v2 binaries changed the version
+      # scheme), and the config here is a v2 one. Pinning the action below the
+      # linter is how a green local `make lint` and a red CI job diverge.
+      - uses: golangci/golangci-lint-action@v7
         with:
           version: v2.13.1
-          install-only: true
+          install-mode: binary
       # `make lint` is two passes: the root module, then apis/, because a
       # nested module is invisible to a `./...` sweep from above it. The
       # build-tags in .golangci.yml make it cover the integration and e2e

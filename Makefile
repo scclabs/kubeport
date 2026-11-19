@@ -86,8 +86,9 @@ manifests: ## Render CRDs into the cluster chart (also the envtest fixture).
 ##@ Testing
 
 .PHONY: test
-test: ## Unit tests. Scope with MOD=devbox.
-	$(GO) test $(if $(MOD),./modules/$(MOD)/...,./...)
+test: manifests $(SETUP_ENVTEST) ## Unit + control-plane tests. Scope with MOD=devbox.
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) --bin-dir $(LOCALBIN) -p path)" \
+		$(GO) test $(if $(MOD),./modules/$(MOD)/...,./...)
 
 .PHONY: test-integration
 test-integration: $(SETUP_ENVTEST) manifests ## envtest integration tests (needs manifests).

@@ -45,6 +45,12 @@ func SSHPrincipal(user, tenant string) string {
 	return user + "@" + tenant
 }
 
+// ImpersonationUser returns the Kubernetes user name a workspace member is
+// impersonated as. Roles bind to this name inside the tenant namespace.
+func ImpersonationUser(user string) string {
+	return user
+}
+
 // ImpersonationGroup is the RBAC group every tenant member belongs to.
 func ImpersonationGroup(tenant string) string {
 	return "kp:workspace:" + tenant

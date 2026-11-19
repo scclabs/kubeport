@@ -1,0 +1,166 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package tenancy
+
+import (
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+)
+
+func testWorkspace() *workspacev1alpha1.Workspace {
+	return &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "ACME",
+			Members: []workspacev1alpha1.WorkspaceMember{
+				{Name: "zhangsan", Role: "owner", SSHPublicKeys: []string{"ssh-rsa AAAAone"}},
+				{Name: "lisi", Role: "member"},
+				{Name: "wangwu", Role: "member"},
+			},
+			Quota: workspacev1alpha1.WorkspaceQuota{MaxConcurrentJobs: 10, MaxStorageGiB: 2},
+		},
+	}
+}
+
+func TestRolesAreDeduplicatedAndSorted(t *testing.T) {
+	got := Roles(testWorkspace())
+	want := []string{"member", "owner"}
+	if len(got) != len(want) {
+		t.Fatalf("Roles() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("Roles() = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestRoleBindingBindsEveryMemberOfTheRole(t *testing.T) {
+	ws := testWorkspace()
+	rb := RoleBinding(ws, "member", "acme")
+	if rb.Namespace != "acme" || rb.Name != RoleBindingName("member") {
+		t.Fatalf("unexpected binding identity %s/%s", rb.Namespace, rb.Name)
+	}
+	if got := len(rb.Subjects); got != 2 {
+		t.Fatalf("subjects = %d, want 2", got)
+	}
+	// The binding must point at the cluster-scoped role, not a namespace-local
+	// one: a namespace admin could otherwise edit their own grants.
+	if rb.RoleRef.Kind != "ClusterRole" {
+		t.Fatalf("roleRef kind = %q, want ClusterRole", rb.RoleRef.Kind)
+	}
+	if rb.RoleRef.Name != RoleName("acme", "member") {
+		t.Fatalf("roleRef name = %q", rb.RoleRef.Name)
+	}
+}
+
+func TestClusterRoleVerbsNarrow(t *testing.T) {
+	ws := testWorkspace()
+	viewer := ClusterRole(ws, "viewer")
+	if len(viewer.Rules) != 1 {
+		t.Fatalf("rules = %d", len(viewer.Rules))
+	}
+	for _, v := range viewer.Rules[0].Verbs {
+		if v == "delete" {
+			t.Fatalf("viewer must not delete")
+		}
+	}
+}
+
+func TestAuthorizedKeysCollectsOnlyKeys(t *testing.T) {
+	keys := AuthorizedKeys(testWorkspace())
+	if len(keys) != 1 || keys[0] != "ssh-rsa AAAAone" {
+		t.Fatalf("AuthorizedKeys() = %v", keys)
+	}
+	sec := AuthorizedKeysSecret(testWorkspace(), "acme")
+	if sec.Namespace != "acme" || sec.Name != wellknown.DevBoxAuthorizedKeysSecret {
+		t.Fatalf("secret identity %s/%s", sec.Namespace, sec.Name)
+	}
+	if got := sec.StringData["authorized_keys"]; got != "ssh-rsa AAAAone\n" {
+		t.Fatalf("authorized_keys = %q", got)
+	}
+}
+
+func TestResourceQuotaOnlyEmitsConfiguredCaps(t *testing.T) {
+	q := ResourceQuota(testWorkspace(), "acme")
+	if q == nil {
+		t.Fatal("quota is nil")
+	}
+	if _, ok := q.Spec.Hard["pods"]; !ok {
+		t.Fatalf("pods cap missing: %v", q.Spec.Hard)
+	}
+	if _, ok := q.Spec.Hard["limits.cpu"]; ok {
+		t.Fatal("cpu cap must not be invented")
+	}
+	if got := q.Spec.Hard[corev1.ResourceRequestsStorage]; got.String() != "2Gi" {
+		t.Fatalf("storage cap = %s, want 2Gi", got.String())
+	}
+
+	empty := testWorkspace()
+	empty.Spec.Quota = workspacev1alpha1.WorkspaceQuota{}
+	if ResourceQuota(empty, "acme") != nil {
+		t.Fatal("an empty quota spec must not produce a quota object")
+	}
+}
+
+func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
+	q := &workspacev1alpha1.Queue{
+		ObjectMeta: metav1.ObjectMeta{Name: "train", Namespace: "acme"},
+		Spec: workspacev1alpha1.QueueSpec{
+			Workspace:        "acme",
+			ResourcePool:     "h800",
+			NominalQuota:     8,
+			BorrowLimit:      4,
+			PreemptionPolicy: "Never",
+		},
+	}
+	cq := ClusterQueue(q, "train", "h800")
+	if cq.GetName() != "acme-train" {
+		t.Fatalf("name = %q", cq.GetName())
+	}
+	groups, _, _ := unstructured.NestedSlice(cq.Object, "spec", "resourceGroups")
+	flavors, _, _ := unstructured.NestedSlice(groups[0].(map[string]any), "flavors")
+	res, _, _ := unstructured.NestedSlice(flavors[0].(map[string]any), "resources")
+	quota := res[0].(map[string]any)
+	if quota["nominalQuota"] != int64(8) || quota["borrowingLimit"] != int64(4) {
+		t.Fatalf("quota = %v", quota)
+	}
+	preemption, _, _ := unstructured.NestedString(cq.Object, "spec", "preemption", "withinClusterQueue")
+	if preemption != "Never" {
+		t.Fatalf("preemption = %q", preemption)
+	}
+	nsSel, _, _ := unstructured.NestedStringSlice(cq.Object, "spec", "namespaceSelector", "matchLabels", wellknown.LabelWorkspace)
+	_ = nsSel
+}
+
+func TestPhaseReflectsSuspendAndReadiness(t *testing.T) {
+	ws := testWorkspace()
+	if got := Phase(ws, true); got != wellknown.PhaseRunning {
+		t.Fatalf("ready phase = %q", got)
+	}
+	if got := Phase(ws, false); got != wellknown.PhasePending {
+		t.Fatalf("unready phase = %q", got)
+	}
+	ws.Spec.Suspend = true
+	if got := Phase(ws, true); got != "Suspended" {
+		t.Fatalf("suspended phase = %q", got)
+	}
+}

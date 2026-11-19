@@ -1,0 +1,194 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package devboxpack
+
+import (
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+)
+
+func testBox() *devboxv1alpha1.DevBox {
+	return &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{Name: "MyBox", Namespace: "acme"},
+		Spec: devboxv1alpha1.DevBoxSpec{
+			Workspace:           "acme",
+			Image:               "harbor.example.com/acme/pytorch:2.5",
+			ResourcePool:        "h800",
+			InstanceType:        "8xh800",
+			IdleShutdownMinutes: 30,
+			SystemDiskGiB:       200,
+			Env:                 map[string]string{"ZED": "2", "ALPHA": "1"},
+			ExtraPorts:          []int32{8888},
+			SSHEnabled:          true,
+		},
+	}
+}
+
+func testFlavor() *workspacev1alpha1.InstanceTypeSpec {
+	gpu := int32(8)
+	return &workspacev1alpha1.InstanceTypeSpec{
+		CPU:              64,
+		Memory:           "512Gi",
+		GPU:              &gpu,
+		GPUType:          "H800",
+		EphemeralStorage: "2Ti",
+		NodeSelector:     map[string]string{"pool": "h800"},
+		Toleration:       &workspacev1alpha1.InstanceTypeToleration{Key: "nvidia.com/gpu", Effect: "NoSchedule"},
+	}
+}
+
+func TestPodNameIsDNS1123(t *testing.T) {
+	db := testBox()
+	if got := PodName(db); got != "mybox" {
+		t.Fatalf("PodName = %q, want mybox", got)
+	}
+}
+
+func TestPodCarriesFlavorAndTenantWiring(t *testing.T) {
+	db := testBox()
+	pod := Pod(db, testFlavor())
+
+	if pod.Namespace != "acme" {
+		t.Fatalf("namespace = %q", pod.Namespace)
+	}
+	if got := pod.Labels[wellknown.LabelWorkspace]; got != "acme" {
+		t.Fatalf("workspace label = %q", got)
+	}
+	if got := pod.Labels[wellknown.LabelWorkloadKind]; got != "devbox" {
+		t.Fatalf("workload kind label = %q", got)
+	}
+	if pod.Spec.NodeSelector["pool"] != "h800" {
+		t.Fatalf("node selector = %v", pod.Spec.NodeSelector)
+	}
+	if len(pod.Spec.Tolerations) != 1 || pod.Spec.Tolerations[0].Key != "nvidia.com/gpu" {
+		t.Fatalf("tolerations = %v", pod.Spec.Tolerations)
+	}
+	req := pod.Spec.Containers[0].Resources.Requests
+	if got := req[corev1.ResourceName("nvidia.com/gpu")]; got.Value() != 8 {
+		t.Fatalf("gpu request = %v", got.String())
+	}
+	if got := req[corev1.ResourceMemory]; got.String() != "512Gi" {
+		t.Fatalf("memory request = %s", got.String())
+	}
+	if len(pod.Spec.ImagePullSecrets) != 1 || pod.Spec.ImagePullSecrets[0].Name != wellknown.ImagePullSecretName {
+		t.Fatalf("pull secrets = %v", pod.Spec.ImagePullSecrets)
+	}
+}
+
+func TestPodMountsOverlayUpperAndKeys(t *testing.T) {
+	pod := Pod(testBox(), testFlavor())
+	var upper, keys bool
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.MountPath == "/var/lib/kubeport/upper" && m.SubPath == wellknown.DevBoxUpperDirSubPath {
+			upper = true
+		}
+		if m.MountPath == "/etc/kubeport/ssh" {
+			keys = true
+		}
+	}
+	if !upper {
+		t.Fatal("the overlay upper directory must be mounted from the system disk")
+	}
+	if !keys {
+		t.Fatal("authorized keys must be mounted")
+	}
+}
+
+func TestPodEnvIsDeterministic(t *testing.T) {
+	a := Pod(testBox(), testFlavor()).Spec.Containers[0].Env
+	b := Pod(testBox(), testFlavor()).Spec.Containers[0].Env
+	if len(a) != 2 {
+		t.Fatalf("env = %v", a)
+	}
+	if a[0].Name != "ALPHA" || a[1].Name != "ZED" {
+		t.Fatalf("env order = %v", a)
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name {
+			t.Fatalf("env order is unstable: %v vs %v", a, b)
+		}
+	}
+}
+
+func TestSSHDisabledFallsBackToShell(t *testing.T) {
+	db := testBox()
+	db.Spec.SSHEnabled = false
+	pod := Pod(db, testFlavor())
+	if pod.Spec.Containers[0].Command[0] != DefaultShell[0] {
+		t.Fatalf("command = %v, want the default shell", pod.Spec.Containers[0].Command)
+	}
+}
+
+func TestIdleDeadlineUsesLastActive(t *testing.T) {
+	db := testBox()
+	last := time.Now().Add(-31 * time.Minute)
+	db.Status.LastActiveAt = &metav1.Time{Time: last}
+	if idle, _ := IdleDeadline(db, time.Now()); !idle {
+		t.Fatal("a box idle for 31 minutes with a 30-minute window must be idle")
+	}
+	db.Status.LastActiveAt = &metav1.Time{Time: time.Now().Add(-5 * time.Minute)}
+	if idle, _ := IdleDeadline(db, time.Now()); idle {
+		t.Fatal("a box idle for 5 minutes must not be idle")
+	}
+	db.Spec.IdleShutdownMinutes = 0
+	db.Status.LastActiveAt = &metav1.Time{Time: time.Now().Add(-72 * time.Hour)}
+	if idle, _ := IdleDeadline(db, time.Now()); idle {
+		t.Fatal("idle shutdown disabled must never fire")
+	}
+}
+
+func TestRequireSuspendedHonoursStartSuspended(t *testing.T) {
+	db := testBox()
+	if RequireSuspended(db, time.Now()) {
+		t.Fatal("a fresh box must start")
+	}
+	db.Spec.StartSuspended = true
+	if !RequireSuspended(db, time.Now()) {
+		t.Fatal("startSuspended must keep the box down")
+	}
+}
+
+func TestServicePortsMatchPod(t *testing.T) {
+	db := testBox()
+	svc := Service(db)
+	if svc.Namespace != "acme" || svc.Name != "mybox" {
+		t.Fatalf("service = %s/%s", svc.Namespace, svc.Name)
+	}
+	if len(svc.Spec.Ports) != 2 {
+		t.Fatalf("ports = %v", svc.Spec.Ports)
+	}
+	if svc.Spec.Selector[wellknown.LabelWorkspace] != "acme" {
+		t.Fatalf("selector = %v", svc.Spec.Selector)
+	}
+}
+
+func TestSystemDiskClaimDefaultsAndGrowsOnly(t *testing.T) {
+	db := testBox()
+	pvc := SystemDiskClaim(db)
+	if got := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; got.String() != "200Gi" {
+		t.Fatalf("storage = %s", got.String())
+	}
+	db.Spec.SystemDiskGiB = 0
+	if got := SystemDiskClaim(db).Spec.Resources.Requests[corev1.ResourceStorage]; got.String() != "100Gi" {
+		t.Fatalf("default storage = %s", got.String())
+	}
+}

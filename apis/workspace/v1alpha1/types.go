@@ -270,6 +270,7 @@ type QueueList struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=it,categories=kubeport
 // +kubebuilder:printcolumn:name="CPU",type=integer,JSONPath=`.spec.cpu`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.memory`
@@ -283,7 +284,26 @@ type InstanceType struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec InstanceTypeSpec `json:"spec,omitempty"`
+	Spec   InstanceTypeSpec   `json:"spec,omitempty"`
+	Status InstanceTypeStatus `json:"status,omitempty"`
+}
+
+// InstanceTypeStatus makes a flavor's usability observable.
+//
+// Flavor validation has to be visible: a broken flavor used to surface as a
+// mysterious pod failure inside whichever module consumed it, and the operator
+// had no way to tell which of twelve flavors was at fault.
+type InstanceTypeStatus struct {
+	// Phase is Ready | Invalid.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// ObservedGeneration is the last validated generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // InstanceTypeSpec is the resource shape of one selectable flavor.

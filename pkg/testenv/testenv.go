@@ -64,6 +64,15 @@ func Start(t testing.TB) *Env {
 		t.Fatalf("testenv: CRD directory %s: %v (run `make manifests` first)", dir, err)
 	}
 
+	// Without the API-server binaries envtest cannot run; skip rather than
+	// fail so `go test ./...` stays usable on a laptop before `make tools` and
+	// `make test-integration` have fetched them.
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		if _, err := os.Stat("/usr/local/kubebuilder/bin/etcd"); err != nil {
+			t.Skip("testenv: set KUBEBUILDER_ASSETS (run `make test-integration`) to run control-plane tests")
+		}
+	}
+
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{dir},
 		ErrorIfCRDPathMissing: true,

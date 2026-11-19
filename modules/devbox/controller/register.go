@@ -12,34 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package controller holds the devbox reconcilers.
+// Package controller holds the devbox reconciliers.
 package controller
 
 import (
 	"fmt"
 
 	ctrl "sigs.k8s.io/controller-runtime"
-
-	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 )
 
 // Kinds reconciled by this module, in registration order.
 var Kinds = []string{"DevBox", "AICoder"}
 
 // Register installs the devbox controllers on mgr.
-//
-// It is deliberately the module's only entry point: pkg/install calls it, and
-// nothing else may, so a binary composes modules without knowing their
-// internals.
 func Register(mgr ctrl.Manager) error {
-	_ = mgr
-	// Reconcilers land in migration stage 3. Until then the module is
-	// a compilable skeleton that owns its API group and its test harness.
+	if err := (&DevBoxReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("devbox controller: %w", err)
+	}
+	if err := (&AICoderReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("aicoder controller: %w", err)
+	}
 	return nil
 }
-
-// scheme is referenced so the import is meaningful before reconcilers land.
-var _ = devboxv1alpha1.GroupVersion
 
 // KindList describes the module for kpctl schema and the console.
 func KindList() []string {

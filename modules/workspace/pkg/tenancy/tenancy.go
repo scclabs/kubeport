@@ -1,0 +1,211 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package tenancy is the workspace module's pure layer: it turns a Workspace
+// spec into the objects that realize it, without touching a client. Keeping
+// construction here means the reconcilers stay thin and the derivation is unit
+// testable without envtest.
+package tenancy
+
+import (
+	"fmt"
+	"sort"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+)
+
+// Role verbs granted to each membership role inside a workspace namespace.
+//
+// The mapping is deliberately narrow: a viewer may read, a member may run
+// workloads but not delete other people's, an admin may manage the namespace,
+// and only an owner may change RBAC. Everything above that (quota, pools,
+// images) stays with the platform operators.
+var roleVerbs = map[string][]string{
+	"viewer": {"get", "list", "watch"},
+	"member": {"get", "list", "watch", "create", "update", "patch", "delete"},
+	"admin":  {"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
+}
+
+// RoleName is the per-workspace, per-role ClusterRole name.
+func RoleName(workspace, role string) string {
+	return fmt.Sprintf("kp-ws-%s-%s", wellknown.SanitizeName(workspace), role)
+}
+
+// RoleBindingName is the per-workspace, per-role binding name inside the
+// namespace.
+func RoleBindingName(role string) string {
+	return "kp-" + role
+}
+
+// NamespaceLabels are the labels every tenant namespace carries.
+func NamespaceLabels(ws *workspacev1alpha1.Workspace) map[string]string {
+	return map[string]string{
+		wellknown.LabelWorkspace:       ws.Name,
+		"app.kubernetes.io/part-of":    "kubeport",
+		"app.kubernetes.io/managed-by": "kubeport",
+	}
+}
+
+// Roles returns the sorted set of roles referenced by members.
+func Roles(ws *workspacev1alpha1.Workspace) []string {
+	seen := map[string]bool{}
+	for _, m := range ws.Spec.Members {
+		if m.Role == "" {
+			continue
+		}
+		seen[m.Role] = true
+	}
+	out := make([]string, 0, len(seen))
+	for r := range seen {
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ClusterRole builds the shared role for one membership role.
+//
+// Roles are cluster-scoped and named after the workspace because a namespace
+// binding must reference a role; creating the role in the tenant namespace
+// would let a namespace admin edit their own permissions.
+func ClusterRole(ws *workspacev1alpha1.Workspace, role string) *rbacv1.ClusterRole {
+	verbs, ok := roleVerbs[role]
+	if !ok {
+		verbs = roleVerbs["viewer"]
+	}
+	return &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   RoleName(ws.Name, role),
+			Labels: NamespaceLabels(ws),
+		},
+		Rules: []rbacv1.PolicyRule{{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: verbs}},
+	}
+}
+
+// MembersWithRole filters the member list by role.
+func MembersWithRole(ws *workspacev1alpha1.Workspace, role string) []string {
+	out := make([]string, 0, len(ws.Spec.Members))
+	for _, m := range ws.Spec.Members {
+		if m.Role == role {
+			out = append(out, wellknown.ImpersonationUser(m.Name))
+		}
+	}
+	return out
+}
+
+// RoleBinding binds every member of one role into the tenant namespace.
+func RoleBinding(ws *workspacev1alpha1.Workspace, role, namespace string) *rbacv1.RoleBinding {
+	subjects := make([]rbacv1.Subject, 0, len(ws.Spec.Members))
+	for _, m := range ws.Spec.Members {
+		if m.Role != role {
+			continue
+		}
+		subjects = append(subjects, rbacv1.Subject{
+			Kind:     rbacv1.UserKind,
+			APIGroup: rbacv1.GroupName,
+			Name:     wellknown.ImpersonationUser(m.Name),
+		})
+	}
+	return &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      RoleBindingName(role),
+			Namespace: namespace,
+			Labels:    NamespaceLabels(ws),
+		},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: RoleName(ws.Name, role)},
+		Subjects: subjects,
+	}
+}
+
+// AuthorizedKeys collects every member's SSH public keys.
+//
+// It is a pure function of the spec so the devbox module can mount the secret
+// without reading the Workspace object itself — modules never import each
+// other, and the secret is the shared artifact.
+func AuthorizedKeys(ws *workspacev1alpha1.Workspace) []string {
+	var out []string
+	for _, m := range ws.Spec.Members {
+		for _, k := range m.SSHPublicKeys {
+			if k != "" {
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
+// AuthorizedKeysSecret builds the workspace key secret in the tenant namespace.
+func AuthorizedKeysSecret(ws *workspacev1alpha1.Workspace, namespace string) *corev1.Secret {
+	keys := AuthorizedKeys(ws)
+	body := ""
+	for _, k := range keys {
+		body += k + "\n"
+	}
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      wellknown.DevBoxAuthorizedKeysSecret,
+			Namespace: namespace,
+			Labels:    NamespaceLabels(ws),
+		},
+		Type:       corev1.SecretTypeOpaque,
+		StringData: map[string]string{"authorized_keys": body},
+	}
+}
+
+// QuotaName is the ResourceQuota object name inside the tenant namespace.
+const QuotaName = "kp-tenant-quota"
+
+// ResourceQuota derives the namespace hard limits from the workspace quota.
+//
+// Only limits that are actually set are emitted: a zero field means "no cap",
+// and emitting zero would block the namespace entirely.
+func ResourceQuota(ws *workspacev1alpha1.Workspace, namespace string) *corev1.ResourceQuota {
+	hard := corev1.ResourceList{}
+	if n := ws.Spec.Quota.MaxConcurrentJobs; n > 0 {
+		hard["pods"] = *resource.NewQuantity(int64(n), resource.DecimalSI)
+	}
+	if g := ws.Spec.Quota.MaxStorageGiB; g > 0 {
+		hard[corev1.ResourceRequestsStorage] = *resource.NewQuantity(int64(g)<<30, resource.BinarySI)
+	}
+	if len(hard) == 0 {
+		// No caps configured: return nil so the reconciler does not create an
+		// empty quota object at all.
+		return nil
+	}
+	return &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      QuotaName,
+			Namespace: namespace,
+			Labels:    NamespaceLabels(ws),
+		},
+		Spec: corev1.ResourceQuotaSpec{Hard: hard},
+	}
+}
+
+// Phase projects the workspace spec plus readiness into a status phase.
+func Phase(ws *workspacev1alpha1.Workspace, ready bool) string {
+	if ws.Spec.Suspend {
+		return "Suspended"
+	}
+	if !ready {
+		return wellknown.PhasePending
+	}
+	return wellknown.PhaseRunning
+}

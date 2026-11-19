@@ -1,0 +1,321 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// WorkspaceReconciler materializes a tenant.
+//
+// A Workspace is a promise about isolation: create it and the tenant gets a
+// namespace, the RBAC that lets named people into that namespace and nothing
+// else, an SSH key secret its workloads mount, and a quota object that makes
+// overruns loud. Deleting it takes all of that away again.
+type WorkspaceReconciler struct {
+	client.Client
+}
+
+// condition types this reconciler owns.
+const (
+	condNamespace = "NamespaceReady"
+	condRBAC      = "RBACReady"
+	condKeys      = "AuthorizedKeysReady"
+	condQuota     = "QuotaReady"
+)
+
+// SetupWithManager registers the workspace controller.
+func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&workspacev1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Owns(&corev1.Namespace{}).
+		Named("workspace").
+		Complete(r)
+}
+
+// Reconcile drives one Workspace to its declared state.
+func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	log := ctrl.LoggerFrom(ctx)
+
+	var ws workspacev1alpha1.Workspace
+	if err := r.Get(ctx, req.NamespacedName, &ws); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	if !ws.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, &ws)
+	}
+
+	base := ws.DeepCopy()
+	if ok := kubeutil.AddFinalizer(&ws, wellknown.FinalizerWorkspace); ok {
+		if err := r.Update(ctx, &ws); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+		}
+	}
+
+	ns := wellknown.WorkspaceNamespace(ws.Name)
+	created, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, ws.Name, &ws)
+	if err != nil {
+		r.setCondition(&ws, condNamespace, metav1.ConditionFalse, "CreateFailed", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+	}
+	if created {
+		log.Info("provisioned tenant namespace", "workspace", ws.Name, "namespace", ns)
+	}
+	r.setCondition(&ws, condNamespace, metav1.ConditionTrue, "Provisioned", "namespace "+ns+" is ready")
+	ws.Status.Namespace = ns
+
+	// The build namespace is separate so rootless BuildKit privileges never
+	// co-mingle with a tenant's runtime pods.
+	buildNS := wellknown.BuildNamespace(ws.Name)
+	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, buildNS, ws.Name, &ws); err != nil {
+		r.setCondition(&ws, condNamespace, metav1.ConditionFalse, "BuildNamespaceFailed", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+	}
+
+	if err := r.ensureRBAC(ctx, &ws, ns); err != nil {
+		r.setCondition(&ws, condRBAC, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+	}
+	r.setCondition(&ws, condRBAC, metav1.ConditionTrue, "Applied", "role bindings match the member list")
+
+	if err := r.ensureAuthorizedKeys(ctx, &ws, ns); err != nil {
+		r.setCondition(&ws, condKeys, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+	}
+	r.setCondition(&ws, condKeys, metav1.ConditionTrue, "Applied", "authorized_keys secret is current")
+
+	if err := r.ensureQuota(ctx, &ws, ns); err != nil {
+		r.setCondition(&ws, condQuota, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+	}
+	r.setCondition(&ws, condQuota, metav1.ConditionTrue, "Applied", "resource quota is current")
+
+	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace) &&
+		kubeutil.IsConditionTrue(ws.Status.Conditions, condRBAC)
+	ws.Status.Phase = tenancy.Phase(&ws, ready)
+	ws.Status.ObservedGeneration = ws.Generation
+
+	if err := r.writeStatus(ctx, &ws, base); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
+}
+
+// ensureRBAC creates one ClusterRole per membership role and binds the
+// members into the namespace.
+func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	roles := tenancy.Roles(ws)
+	keep := map[string]bool{}
+	for _, role := range roles {
+		keep[tenancy.RoleName(ws.Name, role)] = true
+
+		var cr rbacv1.ClusterRole
+		key := client.ObjectKey{Name: tenancy.RoleName(ws.Name, role)}
+		err := r.Get(ctx, key, &cr)
+		desired := tenancy.ClusterRole(ws, role)
+		switch {
+		case apierrors.IsNotFound(err):
+			if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
+				return fmt.Errorf("own clusterrole: %w", err)
+			}
+			if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("create clusterrole %s: %w", desired.Name, err)
+			}
+		case err != nil:
+			return fmt.Errorf("get clusterrole %s: %w", desired.Name, err)
+		default:
+			cr.Rules = desired.Rules
+			cr.Labels = desired.Labels
+			if err := r.Update(ctx, &cr); err != nil {
+				return fmt.Errorf("update clusterrole %s: %w", cr.Name, err)
+			}
+		}
+
+		var rb rbacv1.RoleBinding
+		rbKey := client.ObjectKey{Namespace: ns, Name: tenancy.RoleBindingName(role)}
+		wantBinding := tenancy.RoleBinding(ws, role, ns)
+		err = r.Get(ctx, rbKey, &rb)
+		switch {
+		case apierrors.IsNotFound(err):
+			if err := controllerutil.SetControllerReference(ws, wantBinding, r.Scheme()); err == nil {
+				if err := r.Create(ctx, wantBinding); err != nil && !apierrors.IsAlreadyExists(err) {
+					return fmt.Errorf("create rolebinding %s/%s: %w", ns, wantBinding.Name, err)
+				}
+			}
+		case err != nil:
+			return fmt.Errorf("get rolebinding %s/%s: %w", ns, rbKey.Name, err)
+		default:
+			rb.Subjects = wantBinding.Subjects
+			if err := r.Update(ctx, &rb); err != nil {
+				return fmt.Errorf("update rolebinding %s/%s: %w", ns, rb.Name, err)
+			}
+		}
+	}
+
+	// Bindings for roles that no longer have members must go, or a removed
+	// member keeps access after their entry disappears from the spec.
+	var bindings rbacv1.RoleBindingList
+	if err := r.List(ctx, &bindings, client.InNamespace(ns), client.MatchingLabels(tenancy.NamespaceLabels(ws))); err != nil {
+		return fmt.Errorf("list rolebindings in %s: %w", ns, err)
+	}
+	for i := range bindings.Items {
+		rb := &bindings.Items[i]
+		role := rb.Name
+		if len(role) > 3 && role[:3] == "kp-" {
+			role = role[3:]
+		}
+		if keep[tenancy.RoleName(ws.Name, role)] && len(rb.Subjects) > 0 {
+			continue
+		}
+		if err := r.Delete(ctx, rb); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete stale rolebinding %s/%s: %w", ns, rb.Name, err)
+		}
+	}
+	return nil
+}
+
+// ensureAuthorizedKeys keeps the tenant key secret in step with the members'
+// published keys.
+func (r *WorkspaceReconciler) ensureAuthorizedKeys(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	desired := tenancy.AuthorizedKeysSecret(ws, ns)
+	var cur corev1.Secret
+	key := client.ObjectKey{Namespace: ns, Name: desired.Name}
+	err := r.Get(ctx, key, &cur)
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
+			return fmt.Errorf("own secret: %w", err)
+		}
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create secret %s/%s: %w", ns, desired.Name, err)
+		}
+		return nil
+	case err != nil:
+		return fmt.Errorf("get secret %s/%s: %w", ns, desired.Name, err)
+	}
+	want := desired.StringData["authorized_keys"]
+	if string(cur.Data["authorized_keys"]) == want {
+		return nil
+	}
+	cur.Data = map[string][]byte{"authorized_keys": []byte(want)}
+	if err := r.Update(ctx, &cur); err != nil {
+		return fmt.Errorf("update secret %s/%s: %w", ns, cur.Name, err)
+	}
+	return nil
+}
+
+// ensureQuota creates the namespace quota when the spec declares caps, and
+// removes it when the last cap is dropped.
+func (r *WorkspaceReconciler) ensureQuota(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	desired := tenancy.ResourceQuota(ws, ns)
+	var cur corev1.ResourceQuota
+	key := client.ObjectKey{Namespace: ns, Name: tenancy.QuotaName}
+	err := r.Get(ctx, key, &cur)
+	if desired == nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("get resourcequota %s/%s: %w", ns, key.Name, err)
+		}
+		if err := r.Delete(ctx, &cur); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete resourcequota %s/%s: %w", ns, key.Name, err)
+		}
+		return nil
+	}
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
+			return fmt.Errorf("own resourcequota: %w", err)
+		}
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create resourcequota %s/%s: %w", ns, key.Name, err)
+		}
+	case err != nil:
+		return fmt.Errorf("get resourcequota %s/%s: %w", ns, key.Name, err)
+	default:
+		cur.Spec.Hard = desired.Spec.Hard
+		if err := r.Update(ctx, &cur); err != nil {
+			return fmt.Errorf("update resourcequota %s/%s: %w", ns, key.Name, err)
+		}
+	}
+	return nil
+}
+
+// finalize removes the tenant namespaces once every owned object is gone.
+func (r *WorkspaceReconciler) finalize(ctx context.Context, ws *workspacev1alpha1.Workspace) error {
+	if !kubeutil.HasFinalizer(ws, wellknown.FinalizerWorkspace) {
+		return nil
+	}
+	for _, ns := range []string{wellknown.BuildNamespace(ws.Name), wellknown.WorkspaceNamespace(ws.Name)} {
+		if ns == wellknown.SystemNamespace {
+			continue
+		}
+		obj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+		// Only delete a namespace this workspace actually owns; a name clash
+		// with a platform namespace must never destroy it.
+		var live corev1.Namespace
+		if err := r.Get(ctx, client.ObjectKey{Name: ns}, &live); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("get namespace %s: %w", ns, err)
+		}
+		if live.Labels[wellknown.LabelWorkspace] != ws.Name {
+			continue
+		}
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, obj); err != nil {
+			return err
+		}
+	}
+
+	kubeutil.RemoveFinalizer(ws, wellknown.FinalizerWorkspace)
+	return r.Update(ctx, ws)
+}
+
+func (r *WorkspaceReconciler) setCondition(ws *workspacev1alpha1.Workspace, condType string, status metav1.ConditionStatus, reason, msg string) {
+	kubeutil.SetCondition(&ws.Status.Conditions, &metav1.Condition{
+		Type:               condType,
+		Status:             status,
+		Reason:             reason,
+		Message:            msg,
+		ObservedGeneration: ws.Generation,
+	})
+}
+
+func (r *WorkspaceReconciler) writeStatus(ctx context.Context, ws, base *workspacev1alpha1.Workspace) error {
+	ws.Status.ObservedGeneration = ws.Generation
+	if err := r.Status().Patch(ctx, ws, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("patch workspace status: %w", err)
+	}
+	return nil
+}

@@ -1,0 +1,172 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// QueueReconciler projects a Queue onto Kueue.
+//
+// Queue is the platform-shaped, tenant-facing object; Kueue is the scheduler.
+// Projecting rather than exposing Kueue directly keeps the CLI schema stable
+// when the scheduler changes and lets the queue carry platform concepts
+// (workspace, pool, billing) that Kueue has no field for.
+type QueueReconciler struct {
+	client.Client
+	RESTMapper meta.RESTMapper
+}
+
+// condProjected reports whether the Kueue pair exists.
+const condProjected = "KueueProjected"
+
+// SetupWithManager registers the queue controller.
+func (r *QueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.RESTMapper == nil {
+		r.RESTMapper = mgr.GetRESTMapper()
+	}
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&workspacev1alpha1.Queue{}).
+		Named("queue").
+		Complete(r)
+}
+
+// Reconcile keeps the ClusterQueue / LocalQueue pair in step with the Queue.
+func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var q workspacev1alpha1.Queue
+	if err := r.Get(ctx, req.NamespacedName, &q); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	base := q.DeepCopy()
+
+	if !q.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.cleanup(ctx, &q)
+	}
+
+	if !r.kueueInstalled() {
+		// Kueue is optional: the platform chart may be installed with the
+		// built-in scheduler instead. Record it and stop retrying rather than
+		// erroring on every resync.
+		q.Status.State = "Suspended"
+		kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
+			Type:               condProjected,
+			Status:             metav1.ConditionFalse,
+			Reason:             "KueueNotInstalled",
+			Message:            "kueue.x-k8s.io/v1beta1 is not served by this cluster; queues are recorded but not projected",
+			ObservedGeneration: q.Generation,
+		})
+		q.Status.ObservedGeneration = q.Generation
+		return ctrl.Result{}, r.writeStatus(ctx, &q, base)
+	}
+
+	flavor := "default"
+	if q.Spec.ResourcePool != "" {
+		flavor = q.Spec.ResourcePool
+	}
+	cq := tenancy.ClusterQueue(&q, q.Name, flavor)
+	if err := r.applyUnstructured(ctx, cq); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	lq := tenancy.LocalQueue(&q, q.Namespace)
+	if err := r.applyUnstructured(ctx, lq); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	q.Status.State = tenancy.QueueState(false, q.Status.AdmittedGPU, q.Status.PendingJobs)
+	q.Status.ObservedGeneration = q.Generation
+	kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
+		Type:               condProjected,
+		Status:             metav1.ConditionTrue,
+		Reason:             "Applied",
+		Message:            fmt.Sprintf("ClusterQueue %s and LocalQueue %s/%s are current", cq.GetName(), lq.GetNamespace(), lq.GetName()),
+		ObservedGeneration: q.Generation,
+	})
+	return ctrl.Result{}, r.writeStatus(ctx, &q, base)
+}
+
+// kueueInstalled reports whether the Kueue CRDs are served.
+func (r *QueueReconciler) kueueInstalled() bool {
+	if r.RESTMapper == nil {
+		return false
+	}
+	_, err := r.RESTMapper.RESTMapping(tenancy.ClusterQueueGVK.GroupKind(), tenancy.ClusterQueueGVK.Version)
+	return err == nil
+}
+
+// applyUnstructured creates or updates the spec of an unstructured object.
+func (r *QueueReconciler) applyUnstructured(ctx context.Context, obj *unstructured.Unstructured) error {
+	var cur unstructured.Unstructured
+	cur.SetGroupVersionKind(obj.GroupVersionKind())
+	err := r.Get(ctx, client.ObjectKeyFromObject(obj), &cur)
+	if apierrors.IsNotFound(err) {
+		if err := r.Create(ctx, obj); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create %s %s: %w", obj.GetKind(), obj.GetName(), err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get %s %s: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	want, _, _ := unstructured.NestedMap(obj.Object, "spec")
+	cur.Object["spec"] = want
+	if err := r.Update(ctx, &cur); err != nil {
+		return fmt.Errorf("update %s %s: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	return nil
+}
+
+// cleanup deletes the derived Kueue objects when the Queue goes away.
+func (r *QueueReconciler) cleanup(ctx context.Context, q *workspacev1alpha1.Queue) error {
+	if !r.kueueInstalled() {
+		return nil
+	}
+	for _, ref := range []struct {
+		gvk schema.GroupVersionKind
+		key client.ObjectKey
+	}{
+		{tenancy.LocalQueueGVK, client.ObjectKey{Namespace: q.Namespace, Name: q.Name}},
+		{tenancy.ClusterQueueGVK, client.ObjectKey{Name: tenancy.ClusterQueueName(q.Namespace, q.Name)}},
+	} {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(ref.gvk)
+		obj.SetNamespace(ref.key.Namespace)
+		obj.SetName(ref.key.Name)
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, obj); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *QueueReconciler) writeStatus(ctx context.Context, q, base *workspacev1alpha1.Queue) error {
+	if err := r.Status().Patch(ctx, q, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("patch queue status: %w", err)
+	}
+	return nil
+}

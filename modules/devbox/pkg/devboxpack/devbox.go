@@ -1,0 +1,307 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package devboxpack is the devbox module's pure layer: it turns a DevBox spec
+// plus its InstanceType and workspace keys into the pod and service that
+// realize it. No client, no manager — which makes the pod shape unit-testable
+// and keeps the reconciler to sequencing.
+package devboxpack
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// PodName is the deterministic pod name of a devbox.
+//
+// Determinism matters more than uniqueness here: a suspend/start cycle reuses
+// the name, so `kpctl devbox exec` keeps working across a restart.
+func PodName(db *devboxv1alpha1.DevBox) string {
+	return wellknown.SanitizeName(db.Name)
+}
+
+// SSHPort is the in-container sshd port. The gateway forwards to it.
+const SSHPort = 2222
+
+// DefaultShell is the entrypoint that keeps a devbox alive.
+var DefaultShell = []string{"/bin/sh", "-c", "sleep infinity"}
+
+// SSHDCommand runs sshd in the foreground after installing the injected keys.
+//
+// The keys arrive in a secret that is mounted read-only, so the container
+// copies them to a writable location first; sshd refuses a group- or
+// world-readable authorized_keys file, hence the chmod.
+var SSHDCommand = []string{"/bin/sh", "-c", `
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+if [ -f /etc/kubeport/ssh/authorized_keys ]; then
+  cat /etc/kubeport/ssh/authorized_keys > /root/.ssh/authorized_keys
+  chmod 600 /root/.ssh/authorized_keys
+fi
+mkdir -p /run/sshd
+exec /usr/sbin/sshd -D -e -p ` + strconv.Itoa(SSHPort)}
+
+// Pod builds the devbox pod.
+//
+// Layout: the image's root filesystem stays immutable, while the writable
+// upper layer is a subdirectory of a per-devbox PVC. That is what makes
+// "resize the instance" a no-op for installed packages — the disk is an
+// overlay, not a copy of the container.
+func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *corev1.Pod {
+	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
+	labels := wellknown.WorkloadLabels(db.Spec.Workspace, db.Spec.ResourcePool, db.Spec.InstanceType, "devbox")
+	labels["app.kubernetes.io/name"] = "devbox"
+	labels[wellknown.LabelWorkloadKind+"-claim"] = db.Name
+
+	var (
+		volumes []corev1.Volume
+		mounts  []corev1.VolumeMount
+	)
+
+	// Persistent system disk + overlay upper layer.
+	volumes = append(volumes, corev1.Volume{
+		Name: "system-disk",
+		VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SystemDiskClaimName(db)},
+		},
+	})
+	mounts = append(mounts, corev1.VolumeMount{
+		Name:      "system-disk",
+		MountPath: "/var/lib/kubeport/upper",
+		SubPath:   wellknown.DevBoxUpperDirSubPath,
+	})
+
+	// SSH authorized keys collected by the workspace controller.
+	keyVol, keyMount := kubeutil.SSHKeyVolume(wellknown.DevBoxAuthorizedKeysSecret)
+	volumes = append(volumes, keyVol)
+	mounts = append(mounts, keyMount)
+
+	// Registry credential for private images.
+	volumes = append(volumes, corev1.Volume{
+		Name: "docker-config",
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: wellknown.DevBoxDockerConfigSecret,
+				Optional:   kubeutil.PtrTo(true),
+			},
+		},
+	})
+	mounts = append(mounts, corev1.VolumeMount{Name: "docker-config", MountPath: "/root/.docker", ReadOnly: true})
+
+	for i, v := range db.Spec.Volumes {
+		name := fmt.Sprintf("user-%d", i)
+		vol, mount := userVolume(name, v)
+		if vol == nil {
+			continue
+		}
+		volumes = append(volumes, *vol)
+		mounts = append(mounts, mount)
+	}
+
+	ports := []corev1.ContainerPort{kubeutil.HTTPPort("ssh", SSHPort)}
+	for _, p := range db.Spec.ExtraPorts {
+		ports = append(ports, kubeutil.HTTPPort(fmt.Sprintf("p%d", p), p))
+	}
+
+	nodeSelector := map[string]string{}
+	var tolerations []corev1.Toleration
+	var resources corev1.ResourceList
+	if it != nil {
+		resources = kubeutil.ResourceList(it)
+		nodeSelector = kubeutil.CopyMap(it.NodeSelector)
+		if t := kubeutil.Toleration(it.Toleration); t != nil {
+			tolerations = append(tolerations, *t)
+		}
+	}
+
+	command := db.Spec.Command
+	args := db.Spec.Args
+	if db.Spec.SSHEnabled && len(command) == 0 {
+		command = SSHDCommand
+	}
+	if len(command) == 0 {
+		command = DefaultShell
+	}
+
+	opts := &kubeutil.PodOptions{
+		Name:                  PodName(db),
+		Namespace:             ns,
+		Labels:                labels,
+		Image:                 db.Spec.Image,
+		Command:               command,
+		Args:                  args,
+		Env:                   db.Spec.Env,
+		Resources:             resources,
+		Ports:                 ports,
+		Volumes:               volumes,
+		Mounts:                mounts,
+		NodeSelector:          nodeSelector,
+		Tolerations:           tolerations,
+		Owner:                 db,
+		RestartPolicy:         corev1.RestartPolicyAlways,
+		ShareProcessNamespace: true,
+	}
+	pod := kubeutil.Pod(opts)
+	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(db.Spec.Workspace)
+	pod.Annotations = map[string]string{
+		wellknown.AnnotationLastActiveAt: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if db.Spec.SystemDiskGiB > 0 {
+		// Nothing to set on the pod: the quota is enforced by the PVC size.
+		if pod.Annotations == nil {
+			pod.Annotations = map[string]string{}
+		}
+		pod.Annotations["kubeport.scclabs.dev/system-disk-gib"] = strconv.Itoa(int(db.Spec.SystemDiskGiB))
+	}
+	return pod
+}
+
+// Service builds the ClusterIP service the SSH gateway and port forwards use.
+func Service(db *devboxv1alpha1.DevBox) *corev1.Service {
+	labels := map[string]string{
+		wellknown.LabelWorkspace:               db.Spec.Workspace,
+		"app.kubernetes.io/name":               "devbox",
+		wellknown.LabelWorkloadKind + "-claim": db.Name,
+	}
+	ports := []corev1.ServicePort{kubeutil.ServicePort("ssh", SSHPort)}
+	for _, p := range db.Spec.ExtraPorts {
+		ports = append(ports, kubeutil.ServicePort(fmt.Sprintf("p%d", p), p))
+	}
+	return kubeutil.ServiceFor(PodName(db), wellknown.WorkspaceNamespace(db.Spec.Workspace), labels, ports, db)
+}
+
+// SystemDiskClaimName is the PVC holding the devbox overlay upper layer.
+func SystemDiskClaimName(db *devboxv1alpha1.DevBox) string {
+	return wellknown.SanitizeName(db.Name) + "-system"
+}
+
+// SystemDiskClaim builds the PVC for the overlay upper layer.
+func SystemDiskClaim(db *devboxv1alpha1.DevBox) *corev1.PersistentVolumeClaim {
+	size := db.Spec.SystemDiskGiB
+	if size <= 0 {
+		size = 100
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      SystemDiskClaimName(db),
+			Namespace: wellknown.WorkspaceNamespace(db.Spec.Workspace),
+			Labels: map[string]string{
+				wellknown.LabelWorkspace: db.Spec.Workspace,
+				"app.kubernetes.io/name": "devbox",
+			},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: kubeutil.MustQuantity(strconv.Itoa(int(size)) + "Gi")},
+			},
+		},
+	}
+	if db.Spec.StorageClassName != "" {
+		sc := db.Spec.StorageClassName
+		pvc.Spec.StorageClassName = &sc
+	}
+	return pvc
+}
+
+// IdleDeadline reports whether the box has been idle past its configured
+// window, and the timestamp that should drive that decision.
+func IdleDeadline(db *devboxv1alpha1.DevBox, now time.Time) (bool, time.Time) {
+	if db.Spec.IdleShutdownMinutes <= 0 {
+		return false, time.Time{}
+	}
+	// A box with neither a creation stamp nor a recorded activity has simply
+	// not been observed yet; treating that as "infinitely idle" would suspend
+	// every devbox on its first reconcile.
+	last := db.CreationTimestamp.Time
+	if last.IsZero() {
+		last = now
+	}
+	if db.Status.LastActiveAt != nil {
+		last = db.Status.LastActiveAt.Time
+	}
+	if db.Spec.IdleShutdownMinutes == 0 {
+		return false, last
+	}
+	deadline := last.Add(time.Duration(db.Spec.IdleShutdownMinutes) * time.Minute)
+	return now.After(deadline), deadline
+}
+
+// RequireSuspended reports whether the box should currently have no pod.
+func RequireSuspended(db *devboxv1alpha1.DevBox, now time.Time) bool {
+	if db.Spec.StartSuspended {
+		return true
+	}
+	idle, _ := IdleDeadline(db, now)
+	return idle
+}
+
+// userVolume converts one DevBoxVolume into a pod volume and mount.
+//
+// Only the kinds whose backing object has no cluster-scoped controller of its
+// own are mapped directly; anything else (object stores, shared volumes) is
+// expected to have produced a PVC in the tenant namespace with the same name.
+func userVolume(name string, v devboxv1alpha1.DevBoxVolume) (*corev1.Volume, corev1.VolumeMount) {
+	mountPath := v.MountPath
+	switch v.Kind {
+	case "pvc":
+		if mountPath == "" {
+			mountPath = "/mnt/" + v.Name
+		}
+		vol := &corev1.Volume{
+			Name: name,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: v.Name, ReadOnly: v.ReadOnly},
+			},
+		}
+		return vol, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: v.SubPath, ReadOnly: v.ReadOnly}
+	case "sharedVolume", "cloudDisk", "objectMount", "publicData":
+		if mountPath == "" {
+			mountPath = "/mnt/" + v.Name
+		}
+		// These are materialized as a PVC by the storage module; the devbox
+		// only consumes the resulting claim so the modules stay independent.
+		claim := "kp-" + strings.ToLower(v.Kind) + "-" + wellknown.SanitizeName(v.Name)
+		vol := &corev1.Volume{
+			Name: name,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: v.ReadOnly},
+			},
+		}
+		return vol, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: v.SubPath, ReadOnly: v.ReadOnly}
+	default:
+		return nil, corev1.VolumeMount{}
+	}
+}
+
+// SortedEnvKeys is a small helper so tests and callers see a stable order.
+func SortedEnvKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

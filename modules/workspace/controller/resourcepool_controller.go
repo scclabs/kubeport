@@ -1,0 +1,171 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// ResourcePoolReconciler projects real node capacity into pool status.
+//
+// The pool is the unit an operator cares about: "how many GPUs do we have, how
+// many are free, is any node unhealthy". Deriving it from the live node list
+// rather than from a static inventory means a drained or failed node shrinks
+// the pool immediately, which is what the console and the admission path both
+// need.
+type ResourcePoolReconciler struct {
+	client.Client
+}
+
+// condCapacity is the condition describing node inventory health.
+const condCapacity = "CapacityObserved"
+
+// SetupWithManager registers the pool controller plus a node watch.
+func (r *ResourcePoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&workspacev1alpha1.ResourcePool{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.poolsForNode)).
+		Named("resourcepool").
+		Complete(r)
+}
+
+// poolsForNode enqueues every pool whose selector matches the node.
+func (r *ResourcePoolReconciler) poolsForNode(ctx context.Context, obj client.Object) []reconcile.Request {
+	node, ok := obj.(*corev1.Node)
+	if !ok {
+		return nil
+	}
+	var pools workspacev1alpha1.ResourcePoolList
+	if err := r.List(ctx, &pools); err != nil {
+		return nil
+	}
+	out := make([]reconcile.Request, 0, len(pools.Items))
+	for i := range pools.Items {
+		sel := labels.SelectorFromSet(pools.Items[i].Spec.NodeSelector)
+		if sel.Matches(labels.Set(node.Labels)) {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKey{Name: pools.Items[i].Name}})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Reconcile recomputes pool capacity from matching nodes.
+func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var pool workspacev1alpha1.ResourcePool
+	if err := r.Get(ctx, req.NamespacedName, &pool); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	base := pool.DeepCopy()
+
+	var nodes corev1.NodeList
+	if err := r.List(ctx, &nodes); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list nodes: %w", err)
+	}
+	sel := labels.SelectorFromSet(pool.Spec.NodeSelector)
+
+	var total, healthy, totalGPU, allocated int32
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		if !sel.Matches(labels.Set(node.Labels)) {
+			continue
+		}
+		total++
+		ready := false
+		for _, c := range node.Status.Conditions {
+			if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue {
+				ready = true
+				break
+			}
+		}
+		if ready {
+			healthy++
+		}
+		gpuQ := node.Status.Capacity[corev1.ResourceName(kubeutil.ResourceNVIDIA)]
+		allocQ := node.Status.Allocatable[corev1.ResourceName(kubeutil.ResourceNVIDIA)]
+		gpu := int32(gpuQ.Value())
+		if gpu == 0 {
+			gpu = int32(allocQ.Value())
+		}
+		totalGPU += gpu
+		allocated += allocatedGPUOnNode(ctx, r.Client, node)
+	}
+
+	free := totalGPU - allocated
+	if free < 0 {
+		free = 0
+	}
+	pool.Status.TotalNodes = total
+	pool.Status.HealthyNodes = healthy
+	pool.Status.TotalGPU = totalGPU
+	pool.Status.AllocatedGPU = allocated
+	pool.Status.FreeGPU = free
+	pool.Status.ObservedGeneration = pool.Generation
+	pool.Status.Phase = wellknown.PhaseRunning
+	if healthy < total {
+		pool.Status.Phase = "Degraded"
+	}
+	if total == 0 {
+		pool.Status.Phase = wellknown.PhasePending
+	}
+	kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+		Type:               condCapacity,
+		Status:             metav1.ConditionTrue,
+		Reason:             "Observed",
+		Message:            fmt.Sprintf("%d nodes, %d GPUs, %d free", total, totalGPU, free),
+		ObservedGeneration: pool.Generation,
+	})
+
+	if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
+		return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
+	}
+	return ctrl.Result{}, nil
+}
+
+// allocatedGPUOnNode sums GPU requests of pods already assigned to node.
+func allocatedGPUOnNode(ctx context.Context, c client.Client, node *corev1.Node) int32 {
+	var pods corev1.PodList
+	if err := c.List(ctx, &pods, client.MatchingFields{"spec.nodeName": node.Name}); err != nil {
+		return 0
+	}
+	var sum int32
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for j := range p.Spec.Containers {
+			q := p.Spec.Containers[j].Resources.Requests[corev1.ResourceName(kubeutil.ResourceNVIDIA)]
+			sum += int32(q.Value())
+		}
+	}
+	return sum
+}

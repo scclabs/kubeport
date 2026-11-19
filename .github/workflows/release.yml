@@ -1,0 +1,87 @@
+# Publish images and the Helm charts.
+#
+# Triggers on a semver tag. Every image is multi-arch because kubeport targets
+# whatever an operator already runs — amd64 clusters are the norm, and Apple
+# silicon developers run the same tag through a local registry.
+#
+# Consumers:
+#   images  ghcr.io/scclabs/kubeport/<component>:<tag>
+#   charts  oci://ghcr.io/scclabs/charts/<chart>
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component:
+          - kpctl
+          - kp-hub
+          - kp-cluster-agent
+          - kp-all-in-one
+          - kp-operator-core
+          - kp-operator-workload
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.component }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=,format=short
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            BIN=${{ matrix.component }}
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ github.event.head_commit.timestamp }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,scope=${{ matrix.component }},mode=max
+
+  charts:
+    runs-on: ubuntu-latest
+    needs: images
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      - name: package and push
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
+          for chart in charts/*/; do
+            name="$(basename "$chart")"
+            helm package "$chart" --version "$version" --app-version "$GITHUB_REF_NAME" --destination /tmp/charts
+            helm push "/tmp/charts/${name}-${version}.tgz" "oci://${REGISTRY}/scclabs/charts"
+          done

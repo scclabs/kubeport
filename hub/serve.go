@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +24,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/client-go/rest"
+
+	"github.com/scclabs/kubeport/web/console"
 )
 
 // Version is the hub build, injected with -ldflags at release time.
@@ -77,11 +80,13 @@ func (w *statusWriter) Flush() {
 // rather than 404. Asset requests that miss do 404, so a missing file is
 // obvious in the browser instead of silently returning HTML.
 func (h *Hub) serveConsole(r chi.Router) {
-	if h.cfg.ConsoleDir == "" {
+	// An explicit --console-dir wins so a developer can iterate on the built
+	// bundle without re-linking the binary. Otherwise use the embedded copy,
+	// which is what a release image carries.
+	files, indexExists := h.consoleSource()
+	if files == nil {
 		return
 	}
-	index := filepath.Join(h.cfg.ConsoleDir, "index.html")
-	fs := http.FileServer(http.Dir(h.cfg.ConsoleDir))
 
 	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
 		p := req.URL.Path
@@ -89,21 +94,40 @@ func (h *Hub) serveConsole(r chi.Router) {
 			writeErr(w, &apiError{status: http.StatusNotFound, code: "NOT_FOUND", message: "no such endpoint: " + p})
 			return
 		}
+		// An asset request that misses must 404 rather than fall through to
+		// index.html: returning HTML for a missing .js file turns a build
+		// mistake into a blank page with no error in the console.
 		if filepath.Ext(p) != "" {
-			if _, err := os.Stat(filepath.Join(h.cfg.ConsoleDir, filepath.Clean(p))); err != nil {
+			if _, err := fs.Stat(files, strings.TrimPrefix(filepath.Clean(p), "/")); err != nil {
 				http.NotFound(w, req)
 				return
 			}
-			fs.ServeHTTP(w, req)
+			http.FileServer(http.FS(files)).ServeHTTP(w, req)
 			return
 		}
-		if _, err := os.Stat(index); err != nil {
+		if !indexExists {
 			writeErr(w, &apiError{status: http.StatusNotFound, code: "NO_CONSOLE",
-				message: "the console is not built into this hub image"})
+				message: "the console is not built into this hub image",
+				hint:    "build web/ with `npm run build` and the binary with `-tags console`"})
 			return
 		}
-		http.ServeFile(w, req, index)
+		req.URL.Path = "/"
+		http.FileServer(http.FS(files)).ServeHTTP(w, req)
 	})
+}
+
+// consoleSource picks the console to serve: a directory when configured, else
+// the embedded bundle.
+func (h *Hub) consoleSource() (fs.FS, bool) {
+	if h.cfg.ConsoleDir != "" {
+		if _, err := os.Stat(filepath.Join(h.cfg.ConsoleDir, "index.html")); err == nil {
+			return os.DirFS(h.cfg.ConsoleDir), true
+		}
+	}
+	if embedded := console.FS(); embedded != nil {
+		return embedded, true
+	}
+	return nil, false
 }
 
 // clusterTransport picks the RoundTripper for a cluster.

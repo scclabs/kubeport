@@ -1,0 +1,6 @@
+dist/
+# The embed directive needs at least one matching file at build time. This
+# placeholder is committed so `go build -tags console` works in a checkout that
+# has not run `npm run build`; the release image overwrites it with the real
+# bundle and sets Available() accordingly.
+!dist/.keep

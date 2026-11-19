@@ -48,12 +48,25 @@ vet: ## Run go vet.
 	$(GO) vet ./...
 
 .PHONY: build
-build: ## Build every binary into bin/.
+build: web ## Build every binary into bin/.
 	@mkdir -p bin
 	@for b in $(BINARIES); do \
 		echo "building bin/$$b"; \
-		CGO_ENABLED=0 $(GO) build $(GOFLAGS) -trimpath -o bin/$$b ./cmd/$$b || exit 1; \
+		tags=""; if [ "$$b" = "kp-hub" ]; then tags="-tags console"; fi; \
+		CGO_ENABLED=0 $(GO) build $(GOFLAGS) $$tags -trimpath -o bin/$$b ./cmd/$$b || exit 1; \
 	done
+
+# The web/ lockfile is bun.lock, so bun is preferred; npm works too and is what
+# a contributor without bun will have.
+.PHONY: web
+web: ## Build the console bundle into web/dist (embedded into kp-hub).
+	@cd web && { command -v bun >/dev/null 2>&1 && bun install --frozen-lockfile && bun run build; } \
+		|| { command -v npm >/dev/null 2>&1 && npm install --no-package-lock && npm run build; } \
+		|| { echo "neither bun nor npm found; skipping console build"; exit 0; }
+
+.PHONY: web-dev
+web-dev: ## Run the console dev server against a local hub.
+	@cd web && { command -v bun >/dev/null 2>&1 && bun install && bun run dev; } || npm install --no-package-lock && npm run dev
 
 .PHONY: run-hub
 run-hub: ## Run kp-hub locally.

@@ -1,0 +1,63 @@
+# Continuous integration: prove the tree is buildable, testable, lint-clean and
+# within its own architecture rules before anything is published.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: vet
+        run: go vet ./...
+      - name: generate and verify
+        run: |
+          make generate manifests
+          git diff --exit-code -- apis charts
+      - name: test
+        run: go test ./...
+      - name: architecture boundary
+        run: go test ./test/boundary -run . -v
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: v2.13.1
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: install
+        working-directory: web
+        run: bun install --frozen-lockfile
+      - name: typecheck
+        working-directory: web
+        run: bun run --bun tsc --noEmit
+      - name: build
+        working-directory: web
+        run: bun run build

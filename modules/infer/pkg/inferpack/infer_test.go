@@ -1,0 +1,172 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package inferpack
+
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	inferv1alpha1 "github.com/scclabs/kubeport/apis/infer/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+)
+
+func testService() *inferv1alpha1.InferService {
+	return &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "acme", Generation: 3},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:    "acme",
+			Image:        "harbor.example.com/acme/vllm:0.7",
+			Model:        "qwen-72b",
+			ModelVersion: "qwen-72b/v1",
+			ResourcePool: "h800",
+			InstanceType: "1xh800",
+			Replicas:     2,
+			Args:         []string{"--max-model-len", "32768"},
+		},
+	}
+}
+
+func testFlavor() *workspacev1alpha1.InstanceTypeSpec {
+	gpu := int32(1)
+	return &workspacev1alpha1.InstanceTypeSpec{CPU: 16, Memory: "128Gi", GPU: &gpu, GPUType: "H800"}
+}
+
+func TestDefaultsComeFromSpec(t *testing.T) {
+	svc := testService()
+	if Port(svc) != 8000 {
+		t.Fatalf("port = %d", Port(svc))
+	}
+	if ServePath(svc) != "/health" {
+		t.Fatalf("path = %q", ServePath(svc))
+	}
+	svc.Spec.Port = 9000
+	if ServiceURL(svc) != "http://qwen.acme.svc:9000" {
+		t.Fatalf("url = %q", ServiceURL(svc))
+	}
+}
+
+func TestReplicaPodMountsModelAndPublishesPorts(t *testing.T) {
+	pod := Pod(testService(), testFlavor(), 1, "3")
+	if pod.Name != "qwen-1" || pod.Namespace != "acme" {
+		t.Fatalf("pod = %s/%s", pod.Namespace, pod.Name)
+	}
+	if pod.Labels["kubeport.scclabs.dev/service"] != "qwen" {
+		t.Fatalf("labels = %v", pod.Labels)
+	}
+	if pod.Labels["kubeport.scclabs.dev/revision"] != "3" {
+		t.Fatalf("revision label = %q", pod.Labels["kubeport.scclabs.dev/revision"])
+	}
+	if pod.Labels[wellknown.LabelWorkloadKind] != "infer" {
+		t.Fatalf("kind label = %q", pod.Labels[wellknown.LabelWorkloadKind])
+	}
+	var found bool
+	for _, v := range pod.Spec.Volumes {
+		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "kp-modelversion-qwen-72b-v1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("model claim not mounted: %v", pod.Spec.Volumes)
+	}
+	if pod.Spec.Containers[0].ReadinessProbe == nil {
+		t.Fatal("serving pods must gate readiness on the server")
+	}
+	if pod.Spec.Containers[0].Env[0].Name == "" {
+		t.Fatal("env must be populated")
+	}
+}
+
+func TestServerEnvCarriesModelAndParallelism(t *testing.T) {
+	svc := testService()
+	svc.Spec.Env = map[string]string{"CUDA_VISIBLE_DEVICES": "0"}
+	svc.Spec.Distributed = &inferv1alpha1.DistributedInferenceSpec{
+		Workers: 4, Parallelism: "tensor", TensorParallelSize: 4,
+	}
+	env := ServerEnv(svc)
+	if env["KP_MODEL"] != "qwen-72b" || env["KP_MODEL_VERSION"] != "qwen-72b/v1" {
+		t.Fatalf("model env = %v", env)
+	}
+	if env["KP_WORKERS"] != "4" || env["KP_TENSOR_PARALLEL_SIZE"] != "4" {
+		t.Fatalf("parallelism env = %v", env)
+	}
+	if env["CUDA_VISIBLE_DEVICES"] != "0" {
+		t.Fatal("user env must survive")
+	}
+}
+
+func TestServiceSelectsReplicas(t *testing.T) {
+	svc := Service(testService())
+	if svc.Name != "qwen" || svc.Namespace != "acme" {
+		t.Fatalf("service = %s/%s", svc.Namespace, svc.Name)
+	}
+	if svc.Spec.Selector["kubeport.scclabs.dev/service"] != "qwen" {
+		t.Fatalf("selector = %v", svc.Spec.Selector)
+	}
+	if len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 8000 {
+		t.Fatalf("ports = %v", svc.Spec.Ports)
+	}
+}
+
+func TestLeaderWorkerSetNeedsDistributed(t *testing.T) {
+	if LeaderWorkerSet(testService()) != nil {
+		t.Fatal("a single-node service must not create an LWS")
+	}
+	svc := testService()
+	svc.Spec.Distributed = &inferv1alpha1.DistributedInferenceSpec{Workers: 3, Parallelism: "pipeline"}
+	lws := LeaderWorkerSet(svc)
+	if lws == nil {
+		t.Fatal("distributed service needs an LWS")
+	}
+	size, _, _ := unstructured.NestedInt64(lws.Object, "spec", "leaderWorkerTemplate", "size")
+	if size != 4 {
+		t.Fatalf("lws size = %d, want leader + 3 workers", size)
+	}
+	replicas, _, _ := unstructured.NestedInt64(lws.Object, "spec", "replicas")
+	if replicas != 2 {
+		t.Fatalf("lws replicas = %d", replicas)
+	}
+}
+
+func TestReplicasHonoursAutoscalingFloor(t *testing.T) {
+	svc := testService()
+	svc.Spec.Replicas = 0
+	svc.Spec.Autoscaling = &inferv1alpha1.InferAutoscalingSpec{MinReplicas: 2, MaxReplicas: 8}
+	if got := Replicas(svc, false); got != 2 {
+		t.Fatalf("Replicas = %d, want the autoscaling floor", got)
+	}
+	if got := Replicas(svc, true); got != 0 {
+		t.Fatalf("scaled-down Replicas = %d", got)
+	}
+}
+
+func TestPhase(t *testing.T) {
+	cases := []struct {
+		desired, ready, total int32
+		want                  string
+	}{
+		{0, 0, 0, wellknown.PhaseStopped},
+		{2, 0, 0, "Deploying"},
+		{2, 2, 2, wellknown.PhaseRunning},
+		{2, 1, 2, "Degraded"},
+	}
+	for _, tc := range cases {
+		if got := Phase(tc.desired, tc.ready, tc.total); got != tc.want {
+			t.Fatalf("Phase(%d,%d,%d) = %q, want %q", tc.desired, tc.ready, tc.total, got, tc.want)
+		}
+	}
+}

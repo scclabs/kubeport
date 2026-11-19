@@ -1,0 +1,160 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/modules/train/pkg/trainpack"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
+)
+
+// BenchmarkSuiteReconciler walks a worker-count ladder.
+//
+// Scale-out validation is the question "at what node count does this cluster
+// stop scaling". Answering it means running the same job at 8, 64, 256 and
+// 1024 workers, one step at a time, recording each result. The suite is a
+// state machine over the ladder: create step N, wait for it, record, advance.
+type BenchmarkSuiteReconciler struct {
+	client.Client
+}
+
+// SetupWithManager registers the benchmark controller.
+func (r *BenchmarkSuiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&trainv1alpha1.BenchmarkSuite{}).
+		Owns(&trainv1alpha1.TrainJob{}).
+		Named("benchmarksuite").
+		Complete(r)
+}
+
+// Reconcile advances the ladder.
+func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var suite trainv1alpha1.BenchmarkSuite
+	if err := r.Get(ctx, req.NamespacedName, &suite); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	base := suite.DeepCopy()
+	ns := wellknown.WorkspaceNamespace(suite.Spec.Workspace)
+
+	ladder := append([]int32(nil), suite.Spec.Ladder...)
+	if len(ladder) == 0 {
+		ladder = []int32{8, 64, 256}
+	}
+	sort.Slice(ladder, func(i, j int) bool { return ladder[i] < ladder[j] })
+
+	step := int(suite.Status.CurrentStep)
+	if step >= len(ladder) {
+		suite.Status.Phase = wellknown.PhaseSucceeded
+		suite.Status.ObservedGeneration = suite.Generation
+		return ctrl.Result{}, r.writeStatus(ctx, &suite, base)
+	}
+
+	name := trainpack.BenchmarkJobName(&suite, ladder[step])
+	var job trainv1alpha1.TrainJob
+	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &job)
+	if apierrors.IsNotFound(err) {
+		cmd, cmdErr := trainpack.BenchmarkPatterns(suite.Spec.Pattern, ladder[step])
+		if cmdErr != nil {
+			kubeutil.SetCondition(&suite.Status.Conditions, &metav1.Condition{
+				Type: condWorkers, Status: metav1.ConditionFalse, Reason: "InvalidPattern",
+				Message: cmdErr.Error(), ObservedGeneration: suite.Generation,
+			})
+			suite.Status.Phase = wellknown.PhaseFailed
+			suite.Status.ObservedGeneration = suite.Generation
+			return ctrl.Result{}, r.writeStatus(ctx, &suite, base)
+		}
+		desired := &trainv1alpha1.TrainJob{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: ns,
+				Labels: map[string]string{
+					wellknown.LabelWorkspace:         suite.Spec.Workspace,
+					"kubeport.scclabs.dev/benchmark": suite.Name,
+				},
+			},
+			Spec: trainv1alpha1.TrainJobSpec{
+				Workspace:         suite.Spec.Workspace,
+				DisplayName:       fmt.Sprintf("%s @ %d workers", suite.Name, ladder[step]),
+				Framework:         trainv1alpha1.FrameworkTorch,
+				Image:             suite.Spec.Image,
+				ResourcePool:      suite.Spec.ResourcePool,
+				InstanceType:      suite.Spec.InstanceType,
+				Workers:           ladder[step],
+				Command:           cmd,
+				RDMA:              suite.Spec.RDMA,
+				MaxRuntimeSeconds: int64(suite.Spec.DurationSeconds) + 300,
+			},
+		}
+		if len(cmd) == 0 {
+			desired.Spec.Command = []string{"bash", "-lc", "echo custom benchmark"}
+		}
+		if err := controllerutil.SetControllerReference(&suite, desired, r.Scheme()); err != nil {
+			return ctrl.Result{}, fmt.Errorf("own benchmark job: %w", err)
+		}
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return ctrl.Result{}, fmt.Errorf("create benchmark job: %w", err)
+		}
+		suite.Status.Phase = wellknown.PhaseRunning
+		suite.Status.ObservedGeneration = suite.Generation
+		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &suite, base)
+	}
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("get benchmark job: %w", err)
+	}
+
+	switch job.Status.Phase {
+	case wellknown.PhaseSucceeded:
+		result := trainv1alpha1.BenchmarkResult{
+			Workers:    ladder[step],
+			Throughput: job.Status.LatestCheckpoint,
+			Passed:     true,
+		}
+		suite.Status.Results = append(suite.Status.Results, result)
+		if result.Throughput != "" {
+			suite.Status.BestThroughput = result.Throughput
+		}
+		suite.Status.CurrentStep++
+		suite.Status.Phase = wellknown.PhaseRunning
+		suite.Status.ObservedGeneration = suite.Generation
+		if int(suite.Status.CurrentStep) >= len(ladder) {
+			suite.Status.Phase = wellknown.PhaseSucceeded
+		}
+		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &suite, base)
+	case wellknown.PhaseFailed:
+		suite.Status.Results = append(suite.Status.Results, trainv1alpha1.BenchmarkResult{Workers: ladder[step], Passed: false})
+		suite.Status.Phase = wellknown.PhaseFailed
+		suite.Status.ObservedGeneration = suite.Generation
+		return ctrl.Result{}, r.writeStatus(ctx, &suite, base)
+	}
+	return ctrl.Result{RequeueAfter: requeueShort}, nil
+}
+
+func (r *BenchmarkSuiteReconciler) writeStatus(ctx context.Context, s, base *trainv1alpha1.BenchmarkSuite) error {
+	if err := r.Status().Patch(ctx, s, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("patch benchmarksuite status: %w", err)
+	}
+	return nil
+}

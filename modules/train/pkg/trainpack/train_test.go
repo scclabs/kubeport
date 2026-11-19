@@ -1,0 +1,187 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package trainpack
+
+import (
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+)
+
+func testJob() *trainv1alpha1.TrainJob {
+	return &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "llama", Namespace: "acme"},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:    "acme",
+			Framework:    trainv1alpha1.FrameworkTorch,
+			Image:        "harbor.example.com/acme/torch:2.5",
+			ResourcePool: "h800",
+			Queue:        "acme-train",
+			InstanceType: "8xh800",
+			Workers:      4,
+			Command:      []string{"torchrun", "train.py"},
+			RDMA:         true,
+			Env:          map[string]string{"WANDB": "1"},
+			Checkpoint:   &trainv1alpha1.TrainCheckpoint{Volume: "ckpt", Path: "/mnt/ckpt", IntervalSeconds: 600},
+		},
+	}
+}
+
+func testFlavor() *workspacev1alpha1.InstanceTypeSpec {
+	gpu := int32(8)
+	return &workspacev1alpha1.InstanceTypeSpec{CPU: 64, Memory: "512Gi", GPU: &gpu, GPUType: "H800"}
+}
+
+func TestMasterAddrIsRankZeroDNS(t *testing.T) {
+	job := testJob()
+	if got := MasterAddr(job); got != "llama-0.acme.svc:29500" {
+		t.Fatalf("MasterAddr = %q", got)
+	}
+}
+
+func TestRendezvousEnvCarriesRankAndWorld(t *testing.T) {
+	job := testJob()
+	env := RendezvousEnv(job, 2)
+	if env["RANK"] != "2" || env["WORLD_SIZE"] != "4" {
+		t.Fatalf("env = %v", env)
+	}
+	if env["MASTER_ADDR"] != "llama-0.acme.svc" || env["MASTER_PORT"] != "29500" {
+		t.Fatalf("rendezvous = %v", env)
+	}
+	if env["WANDB"] != "1" {
+		t.Fatal("user env must survive")
+	}
+	if env["NCCL_IB_HCA"] != "mlx5" {
+		t.Fatal("RDMA jobs must pin the InfiniBand HCA")
+	}
+	if env["KP_CHECKPOINT_INTERVAL"] != "600" {
+		t.Fatal("checkpoint cadence must reach the worker")
+	}
+}
+
+func TestWorkerLabelsAndRank(t *testing.T) {
+	job := testJob()
+	pod := Worker(job, testFlavor(), 3)
+	if pod.Name != "llama-3" {
+		t.Fatalf("pod name = %q", pod.Name)
+	}
+	if pod.Labels["kubeport.scclabs.dev/rank"] != "3" {
+		t.Fatalf("rank label = %q", pod.Labels["kubeport.scclabs.dev/rank"])
+	}
+	if pod.Labels[wellknown.LabelWorkloadKind] != "train" {
+		t.Fatalf("kind label = %q", pod.Labels[wellknown.LabelWorkloadKind])
+	}
+	if pod.Labels["kueue.x-k8s.io/queue-name"] != "acme-train" {
+		t.Fatal("the job must declare its Kueue local queue")
+	}
+	if !pod.Spec.HostNetwork {
+		t.Fatal("multi-node RDMA needs host networking")
+	}
+	if got := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceName("rdma/hca")]; got.Value() != 1 {
+		t.Fatalf("rdma request = %v", got.String())
+	}
+}
+
+func TestSingleWorkerHasNoHostNetwork(t *testing.T) {
+	job := testJob()
+	job.Spec.Workers = 1
+	if Worker(job, testFlavor(), 0).Spec.HostNetwork {
+		t.Fatal("a single-node job must not take the host network")
+	}
+}
+
+func TestMasterServiceIsHeadless(t *testing.T) {
+	svc := MasterService(testJob())
+	if svc.Spec.ClusterIP != corev1.ClusterIPNone {
+		t.Fatalf("clusterIP = %q, want None", svc.Spec.ClusterIP)
+	}
+	if svc.Spec.Selector["kubeport.scclabs.dev/job"] != "llama" {
+		t.Fatalf("selector = %v", svc.Spec.Selector)
+	}
+}
+
+func TestPodGroupNeedsEveryWorker(t *testing.T) {
+	pg := PodGroup(testJob())
+	member, _, _ := unstructured.NestedInt64(pg.Object, "spec", "minMember")
+	if member != 4 {
+		t.Fatalf("minMember = %d", member)
+	}
+	if pg.GetNamespace() != "acme" || pg.GetName() != "llama" {
+		t.Fatalf("podgroup = %s/%s", pg.GetNamespace(), pg.GetName())
+	}
+}
+
+func TestPhaseAggregatesWorkers(t *testing.T) {
+	cases := []struct {
+		name   string
+		phases []corev1.PodPhase
+		want   string
+	}{
+		{"none", nil, wellknown.PhasePending},
+		{"starting", []corev1.PodPhase{corev1.PodPending, corev1.PodPending}, wellknown.PhaseStarting},
+		{"running", []corev1.PodPhase{corev1.PodRunning, corev1.PodPending}, wellknown.PhaseRunning},
+		{"succeeded", []corev1.PodPhase{corev1.PodSucceeded, corev1.PodSucceeded}, wellknown.PhaseSucceeded},
+		{"one failed", []corev1.PodPhase{corev1.PodSucceeded, corev1.PodFailed}, wellknown.PhaseFailed},
+	}
+	for _, tc := range cases {
+		pods := make([]corev1.Pod, len(tc.phases))
+		for i, p := range tc.phases {
+			pods[i].Status.Phase = p
+		}
+		if got := Phase(pods); got != tc.want {
+			t.Fatalf("%s: Phase = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestExpandSweepIsCartesianAndStable(t *testing.T) {
+	combos := ExpandSweep(&trainv1alpha1.TrainSweepSpec{
+		EnvKeys: []string{"LR", "BS"},
+		Values:  map[string][]string{"LR": {"1e-4", "1e-5"}, "BS": {"32", "64"}},
+	})
+	if len(combos) != 4 {
+		t.Fatalf("combos = %d, want 4", len(combos))
+	}
+	again := ExpandSweep(&trainv1alpha1.TrainSweepSpec{
+		EnvKeys: []string{"BS", "LR"},
+		Values:  map[string][]string{"LR": {"1e-4", "1e-5"}, "BS": {"32", "64"}},
+	})
+	for i := range combos {
+		if combos[i]["LR"] != again[i]["LR"] || combos[i]["BS"] != again[i]["BS"] {
+			t.Fatalf("sweep order is unstable: %v vs %v", combos, again)
+		}
+	}
+	if name := SweepJobName("sweep", "base", combos[0]); name != SweepJobName("sweep", "base", again[0]) {
+		t.Fatalf("sweep job names differ: %q vs %q", name, SweepJobName("sweep", "base", again[0]))
+	}
+}
+
+func TestGroupPhase(t *testing.T) {
+	if got := GroupPhase(3, 3, 0); got != wellknown.PhaseSucceeded {
+		t.Fatalf("all succeeded = %q", got)
+	}
+	if got := GroupPhase(3, 1, 1); got != wellknown.PhaseFailed {
+		t.Fatalf("any failed = %q", got)
+	}
+	if got := GroupPhase(3, 1, 0); got != wellknown.PhaseRunning {
+		t.Fatalf("partial = %q", got)
+	}
+}

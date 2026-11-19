@@ -95,6 +95,8 @@ const (
 	FinalizerStorage = "storage.scclabs.dev/finalizer"
 	// FinalizerDevbox guards upper-dir snapshotting before a devbox disappears.
 	FinalizerDevbox = "devbox.scclabs.dev/finalizer"
+	// FinalizerTrainJob guards gang cleanup before a training job disappears.
+	FinalizerTrainJob = "train.scclabs.dev/finalizer"
 	// FinalizerSandbox guards sandbox pool capacity accounting on deletion.
 	FinalizerSandbox = "sandbox.scclabs.dev/finalizer"
 	// FinalizerMetering guards flushing the final usage window before an object is gone.

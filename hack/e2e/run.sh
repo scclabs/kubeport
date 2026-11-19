@@ -217,6 +217,16 @@ kubectl apply -f test/e2e/manifests/fixtures.yaml
 # asserts, and pre-waiting here would blur whether the operator or this script
 # did the work.
 kubectl wait --for=create workspace/e2e --timeout=60s
+# DevBox is namespaced and belongs in the namespace the Workspace controller
+# creates from the object above. Applying it in the same pass never worked: at
+# apply time that namespace does not exist, and once it did, the box was in
+# Default while its pod was materialized in the tenant namespace. Waiting on the
+# namespace existing is the script's half of a user's own workflow ("create the
+# project, then start a dev machine inside it"); the Go test still owns the
+# assertion that the box reaches Running.
+phase "applying test/e2e/manifests/devbox.yaml into the tenant namespace"
+kubectl wait --for=jsonpath='{.status.phase}'=Running workspace/e2e --timeout=120s
+kubectl -n e2e apply -f test/e2e/manifests/devbox.yaml
 
 # --- 4. The assertions ------------------------------------------------------
 require_budget 180 "assertions"

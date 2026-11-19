@@ -55,18 +55,6 @@ spec:
   displayName: E2E Pool
   instanceTypes:
     - e2e-small
----
-# The smallest real workload: an always-running pod the operator owns, in the
-# namespace the Workspace reconciler created. `sshEnabled: false` keeps the
-# fixture from depending on an sshd-bearing image; the default entrypoint is
-# `sleep infinity`, so any shell-bearing image will do.
-apiVersion: devbox.scclabs.dev/v1alpha1
-kind: DevBox
-metadata:
-  name: e2e-box
-spec:
-  workspace: e2e
-  resourcePool: e2e
-  instanceType: e2e-small
-  image: busybox:1.36
-  sshEnabled: false
+# The DevBox is not here: it is namespaced, and its namespace is the one the
+# Workspace controller creates. It lives in devbox.yaml and is applied only
+# after the Workspace has reached Running; see hack/e2e/run.sh.

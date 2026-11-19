@@ -155,7 +155,11 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 	t.Logf("waiting for DevBox/%s to reach %s", fixtureDevBox, wellknown.PhaseRunning)
 	waitFor(t, ctx, "DevBox phase", func(ctx context.Context) (bool, error) {
 		var db devboxv1alpha1.DevBox
-		if err := c.Get(ctx, client.ObjectKey{Name: fixtureDevBox}, &db); err != nil {
+		// DevBox is namespaced and lives in the tenant namespace. A bare
+		// ObjectKey here would fail client-side with "an empty namespace may
+		// not be set when a resource name is provided" and never issue a
+		// request — which looks like the reconciler misbehaving, not the test.
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: fixtureDevBox}, &db); err != nil {
 			return false, err
 		}
 		if db.Status.Phase == wellknown.PhaseFailed {
@@ -169,8 +173,8 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 	})
 
 	var db devboxv1alpha1.DevBox
-	if err := c.Get(ctx, client.ObjectKey{Name: fixtureDevBox}, &db); err != nil {
-		t.Fatalf("get devbox: %v", err)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: fixtureDevBox}, &db); err != nil {
+		t.Fatalf("get devbox %s/%s: %v", ns, fixtureDevBox, err)
 	}
 	if db.Status.PodName == "" {
 		t.Fatal("DevBox reports Running but status.podName is empty")

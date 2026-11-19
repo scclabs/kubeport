@@ -1,0 +1,254 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package volumeio
+
+import (
+	"archive/tar"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+// MaxEntryBytes bounds a single extracted file.
+//
+// The cap exists because the agent runs as the tenant: an unbounded upload is
+// an unbounded write into the tenant's quota, and the first symptom would be a
+// full shared filesystem for every other tenant on it. Decompression ratios
+// make a byte cap on the compressed stream useless, so it is applied per entry
+// after the header is read.
+const MaxEntryBytes int64 = 64 << 30 // 64 GiB
+
+// WriteTar streams the subtree named by src as a tar archive rooted at the
+// destination's base name.
+//
+// Streaming, not staging: a 5 TiB dataset is moved through the client's
+// connection, never through a temporary copy on the agent's node.
+func WriteTar(w io.Writer, root, src string) error {
+	return WriteTarAs(w, root, src, "")
+}
+
+// WriteTarAs is WriteTar with an explicit archive name for the root entry.
+//
+// Upload uses it: the file being sent is named by its local basename, and the
+// archive must say "x.tar.gz", not the temporary path the client chose. An
+// empty as keeps WriteTar's behaviour of using the volume path.
+func WriteTarAs(w io.Writer, root, src, as string) error {
+	full, err := Resolve(root, src)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		return err
+	}
+	tw := tar.NewWriter(w)
+	prefix := path.Clean("/" + strings.ReplaceAll(src, "\\", "/"))
+	if as != "" {
+		prefix = "/" + strings.Trim(as, "/")
+	}
+
+	walk := func(p string, fi os.FileInfo) error {
+		rel, err := filepath.Rel(full, p)
+		if err != nil {
+			return err
+		}
+		name := prefix
+		if rel != "." {
+			name = path.Join(prefix, filepath.ToSlash(rel))
+		}
+		name = strings.TrimPrefix(name, "/")
+		if name == "" {
+			name = "."
+		}
+		h, err := tar.FileInfoHeader(fi, "")
+		if err != nil {
+			return err
+		}
+		if fi.Mode().IsRegular() && fi.Size() > MaxEntryBytes {
+			return fmt.Errorf("%s is %d bytes, over the %d-byte single-file limit", name, fi.Size(), MaxEntryBytes)
+		}
+		h.Name = name
+		// The archive is content, not a restore: it carries permissions so an
+		// executable stays executable, but not the owner, because the UID on
+		// the source node means nothing on the destination and a root-owned
+		// tar extracted by a non-root consumer fails for the wrong reason.
+		h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "", ""
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() {
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		_, err = io.CopyN(tw, f, fi.Size())
+		return err
+	}
+
+	if !info.IsDir() {
+		if err := walk(full, info); err != nil {
+			return err
+		}
+		return tw.Close()
+	}
+	err = filepath.Walk(full, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		// A symlink is archived as a symlink and never descended into: tar's
+		// own behaviour, kept explicit so a link cycle inside a volume cannot
+		// turn a download into an infinite stream.
+		return walk(p, fi)
+	})
+	if err != nil {
+		return err
+	}
+	return tw.Close()
+}
+
+// checkNoSymlinkEscape refuses a destination whose real parent is outside root,
+// the extraction directory the caller named.
+//
+// Resolve proves the *textual* path is inside the volume. It cannot prove the
+// path visits only real directories: an uploader may first write a symlink
+// (a legitimate tar entry) and then a file "through" it, and the join would
+// follow the link out to wherever it points. EvalSymlinks on the parent is the
+// only way to see that, so the extraction asks the filesystem rather than the
+// string.
+func checkNoSymlinkEscape(root, dest string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	// Both sides must be canonical or the comparison is a string game: on
+	// macOS /var is a link to /private/var, so a resolved parent never shares
+	// the root's spelling and every entry looks like an escape.
+	if canon, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = canon
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dest))
+	if err != nil {
+		// The parent is created on demand; a missing one cannot be a link.
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	rel, err := filepath.Rel(absRoot, parent)
+	if err != nil {
+		return err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return errors.New("path follows a symlink out of the volume")
+	}
+	return nil
+}
+
+// ExtractTar unpacks a tar stream into dir.
+//
+// Every entry is re-rooted under dir with JoinRemote and the resolved path is
+// checked again after join, so a crafted "../.." header cannot write outside
+// the volume. Special files (devices, fifos) are refused rather than skipped
+// silently: an archive that contains one is not one this service produces, and
+// ignoring it would make the extraction "succeed" while dropping data.
+func ExtractTar(r io.Reader, root, dir string, overwrite bool) (int, error) {
+	target, err := Resolve(root, dir)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(target, 0o750); err != nil {
+		return 0, err
+	}
+	tr := tar.NewReader(r)
+	n := 0
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return n, nil
+		}
+		if err != nil {
+			return n, err
+		}
+		name := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(h.Name, "\\", "/")), "/")
+		if name == "" || name == "." {
+			continue
+		}
+		dest, err := Resolve(target, name)
+		if err != nil {
+			return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
+		}
+		if err := checkNoSymlinkEscape(target, dest); err != nil {
+			return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(dest, 0o750); err != nil {
+				return n, err
+			}
+		case tar.TypeReg:
+			if h.Size > MaxEntryBytes {
+				return n, fmt.Errorf("archive entry %q is %d bytes, over the %d-byte limit", h.Name, h.Size, MaxEntryBytes)
+			}
+			if !overwrite {
+				if _, err := os.Stat(dest); err == nil {
+					return n, fmt.Errorf("%s already exists (pass --force to overwrite)", name)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+				return n, err
+			}
+			mode := os.FileMode(0o640)
+			if h.Mode&0o111 != 0 {
+				mode = 0o750
+			}
+			f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			if err != nil {
+				return n, err
+			}
+			// LimitReader, not CopyN: a header that claims a size the stream
+			// does not carry must fail here rather than pad the file.
+			if _, err := io.CopyN(f, tr, h.Size); err != nil {
+				_ = f.Close()
+				return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
+			}
+			if err := f.Close(); err != nil {
+				return n, err
+			}
+		case tar.TypeSymlink:
+			if !overwrite {
+				if _, err := os.Lstat(dest); err == nil {
+					return n, fmt.Errorf("%s already exists (pass --force to overwrite)", name)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+				return n, err
+			}
+			_ = os.Remove(dest)
+			if err := os.Symlink(h.Linkname, dest); err != nil {
+				return n, err
+			}
+		default:
+			return n, fmt.Errorf("archive entry %q has unsupported type %q", h.Name, string(h.Typeflag))
+		}
+		n++
+	}
+}

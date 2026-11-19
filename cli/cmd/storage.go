@@ -15,10 +15,21 @@
 package cmd
 
 import (
+	"archive/tar"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/kubeport/cli/hubapi"
 	"github.com/scclabs/kubeport/cli/ui"
+	"github.com/scclabs/kubeport/pkg/volumeio"
 )
 
 // NewStorageCommand builds `kpctl storage`.
@@ -42,8 +53,55 @@ func NewStorageCommand(a *ui.Attributes) *cobra.Command {
 		nouns("publicdata", "publicdatas", "read-only public data",
 			simpleList(a, "publicdatas", "", "List read-only public data pools")),
 		fileTransfer(a),
+		volumeList(a),
 	)
 	return c
+}
+
+// volumeList is `kpctl storage ls VOLUME:PATH [PATH]` — the directory listing
+// the console's file manager renders and an agent reads before downloading.
+func volumeList(a *ui.Attributes) *cobra.Command {
+	return &cobra.Command{
+		Use:   "ls VOLUME[:PATH] [PATH]",
+		Short: "List files and directories on a shared volume",
+		Long: `List one directory of a shared parallel volume.
+
+The volume is namespace-less and cluster-wide, so the path is addressed as
+VOLUME:PATH. Without a path the volume root is listed; a second argument sets
+the path independently, which reads better in a pipeline.
+
+  kpctl storage ls lustre:/
+  kpctl storage ls lustre /datasets/imagenet`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := hubapi.NewClient(a)
+			if err != nil {
+				return err
+			}
+			src, err := parseFileRef(args[0])
+			if err != nil {
+				return err
+			}
+			if !src.remote {
+				return &ui.Error{
+					Code:    "BAD_ARGS",
+					Message: args[0] + " is not a volume path",
+					Hint:    "address a volume as VOLUME:PATH, e.g. lustre:/datasets",
+				}
+			}
+			if len(args) == 2 {
+				src.path = args[1]
+			}
+			q := url.Values{}
+			q.Set("path", src.path)
+			var out any
+			if err := cl.Get(cmd.Context(),
+				"/api/v1/volumes/"+url.PathEscape(src.volume)+"/fs/ls?"+q.Encode(), &out); err != nil {
+				return err
+			}
+			return emit(a, out)
+		}),
+	}
 }
 
 // nouns groups one `list` under its own noun, with the plural as an alias.
@@ -73,37 +131,242 @@ func simpleList(a *ui.Attributes, noun, _, desc string) *cobra.Command {
 	}
 }
 
+// fileTransfer is `kpctl storage cp`: one positional source, one positional
+// destination, either side spelled volume:/path.
+//
+// The flags it used to take (--upload/--download/--to/--read-only) are gone
+// with the stub: two positions in the order they are written is what `cp`
+// means everywhere, and --force replaces --read-only because "refuse to
+// overwrite" is the safe default, not an opt-in.
 func fileTransfer(a *ui.Attributes) *cobra.Command {
-	var (
-		upload   string
-		download string
-		to       string
-		readOnly bool
-	)
+	var force bool
 	c := &cobra.Command{
-		Use:   "cp",
-		Short: "Stream files to and from a workload through the gateway",
-		Args:  noArgs,
-		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			if (upload == "") == (download == "") {
+		Use:   "cp SRC DST",
+		Short: "Copy files between a local path and a shared volume",
+		Long: `Copy files between this machine and a shared volume mounted in a compute
+cluster.
+
+Either side may be remote, written as VOLUME:PATH. Exactly one side must be
+local: a copy between two volumes is a job for a pod on the cluster, not a
+stream through this laptop.
+
+  kpctl storage cp ./dataset.tar  lustre:/datasets/
+  kpctl storage cp lustre:/ckpt/last.pt ./last.pt`,
+		Args: cobra.ExactArgs(2),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := hubapi.NewClient(a)
+			if err != nil {
+				return err
+			}
+			src, err := parseFileRef(args[0])
+			if err != nil {
+				return err
+			}
+			dst, err := parseFileRef(args[1])
+			if err != nil {
+				return err
+			}
+			switch {
+			case src.remote && dst.remote:
 				return &ui.Error{
-					Code:    "BAD_ARGS",
-					Message: "exactly one of --upload or --download is required",
-					Hint:    `use --upload ./local.tar --to devbox/box1:/opt/`,
+					Code:    "BOTH_REMOTE",
+					Message: "both sides are volumes: " + src.raw + " and " + dst.raw,
+					Hint:    "run the copy on a devbox, or pass one local path",
+				}
+			case !src.remote && !dst.remote:
+				return &ui.Error{
+					Code:    "NO_REMOTE_SIDE",
+					Message: "neither side is a volume: " + src.raw + " and " + dst.raw,
+					Hint:    "address a volume as VOLUME:PATH, e.g. lustre:/datasets",
 				}
 			}
-			return &ui.Error{
-				Code:    "NOT_IMPLEMENTED",
-				Message: "file transfer lands with the gateway module port",
-				Hint:    "track modules/gateway in the repository",
+
+			if src.remote {
+				return downloadFile(a, cmd, cl, src, dst.local)
 			}
+			return uploadFile(a, cmd, cl, src.local, dst, force)
 		}),
 	}
-	c.Flags().StringVar(&upload, "upload", "", "local path to upload")
-	c.Flags().StringVar(&download, "download", "", "remote path to download")
-	c.Flags().StringVar(&to, "to", "", "target as kind/name:path")
-	c.Flags().BoolVar(&readOnly, "read-only", false, "refuse overwriting remote content")
+	c.Flags().BoolVar(&force, "force", false, "overwrite existing remote content")
 	return c
+}
+
+// fileRef is one side of a copy: a volume path, or a local path.
+type fileRef struct {
+	raw    string
+	remote bool
+	volume string
+	path   string
+	local  string
+}
+
+// parseFileRef splits VOLUME:PATH.
+//
+// The test is a colon with no slash before it, so "./a:b" and "/tmp/a:b" stay
+// local while "lustre:/x" and "lustre:data" are volume paths. A Windows drive
+// letter ("C:\\x") is therefore local, which is what a caller typing it means.
+func parseFileRef(s string) (fileRef, error) {
+	i := strings.IndexByte(s, ':')
+	if i <= 0 || strings.ContainsAny(s[:i], "/\\") || isDriveLetter(s[:i], s[i+1:]) {
+		if s == "" {
+			return fileRef{}, &ui.Error{Code: "BAD_ARGS", Message: "empty path"}
+		}
+		return fileRef{raw: s, local: s}, nil
+	}
+	vol, p := s[:i], s[i+1:]
+	if vol == "" {
+		return fileRef{}, &ui.Error{Code: "BAD_ARGS", Message: "missing volume name in " + s}
+	}
+	if p == "" {
+		p = "/"
+	}
+	return fileRef{raw: s, remote: true, volume: vol, path: p}, nil
+}
+
+// isDriveLetter reports "C:\..." and "C:/...", which are local on Windows.
+//
+// Without this a Windows user's upload silently became a volume named "C". A
+// one-letter volume is still addressable when it is written the way every
+// other volume is, "v:/path", because the slash follows the colon there.
+func isDriveLetter(head, rest string) bool {
+	if len(head) != 1 || (head[0] < 'A' || head[0] > 'Z') && (head[0] < 'a' || head[0] > 'z') {
+		return false
+	}
+	return strings.HasPrefix(rest, `\`) || strings.HasPrefix(rest, "/")
+}
+
+// dirOf returns the containing directory of a local path, or the path itself
+// when it is an existing directory. cp keeps the source basename in the
+// destination, so "cp x.y volume:/d" lands at /d/x.y.
+func dirOf(p string) (string, bool) {
+	st, err := os.Stat(p)
+	return p, err == nil && st.IsDir()
+}
+
+func downloadFile(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, src fileRef, local string) error {
+	dir, isDir := dirOf(local)
+	if isDir {
+		return &ui.Error{
+			Code:    "NEEDS_NAME",
+			Message: "downloading " + src.raw + " into a directory needs a target name",
+			Hint:    "the archive is a tar stream; choose a file, e.g. ./" + path.Base(src.path) + ".tar",
+		}
+	}
+	_ = dir
+	q := url.Values{}
+	q.Set("path", src.path)
+	resp, err := cl.Stream(cmd.Context(), http.MethodGet,
+		"/api/v1/volumes/"+url.PathEscape(src.volume)+"/fs/cat?"+q.Encode(), nil, "")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// Write next to the target and rename on success: an interrupted download
+	// must not leave a half file that looks like a finished one.
+	tmp := local + ".kp-part"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return &ui.Error{Code: "LOCAL_WRITE_FAILED", Message: err.Error()}
+	}
+	n, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return &ui.Error{Code: "DOWNLOAD_FAILED", Message: copyErr.Error(), Retryable: true,
+			Hint: "re-run the copy; partial data was removed"}
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return &ui.Error{Code: "LOCAL_WRITE_FAILED", Message: closeErr.Error()}
+	}
+	if err := os.Rename(tmp, local); err != nil {
+		_ = os.Remove(tmp)
+		return &ui.Error{Code: "LOCAL_WRITE_FAILED", Message: err.Error()}
+	}
+	return emit(a, map[string]any{
+		"source": src.raw, "target": local, "bytes": n, "format": "tar",
+	})
+}
+
+func uploadFile(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, local string, dst fileRef, force bool) error {
+	st, err := os.Stat(local)
+	if err != nil {
+		return &ui.Error{Code: "LOCAL_READ_FAILED", Message: err.Error(),
+			Hint: "the local side of an upload must exist"}
+	}
+	if st.IsDir() {
+		return &ui.Error{
+			Code:    "DIRECTORY_UPLOAD",
+			Message: local + " is a directory",
+			Hint:    "tar it first: tar -cf " + path.Base(local) + ".tar -C " + path.Dir(local) + " " + path.Base(local),
+		}
+	}
+	// The archive is named after the local basename whatever the remote path
+	// says: cp means "put this file there", so the file keeps its name.
+	name := path.Base(local)
+	dstPath, err := volumeio.JoinRemote(dst.path, name)
+	if err != nil {
+		return &ui.Error{Code: "BAD_ARGS", Message: err.Error()}
+	}
+
+	pr, pw := io.Pipe()
+	go func() {
+		pw.CloseWithError(writeLocalTar(pw, local, name))
+	}()
+	q := url.Values{}
+	q.Set("path", destDir(dstPath))
+	q.Set("overwrite", strconv.FormatBool(force))
+	resp, err := cl.Stream(cmd.Context(), http.MethodPut,
+		"/api/v1/volumes/"+url.PathEscape(dst.volume)+"/fs/put?"+q.Encode(), pr, "application/x-tar")
+	if err != nil {
+		_ = pr.CloseWithError(err)
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return emit(a, map[string]any{
+		"source": local, "target": dst.volume + ":" + dstPath, "bytes": st.Size(), "format": "tar",
+		"entries": out["entries"],
+	})
+}
+
+// writeLocalTar streams one local file as tar with the requested name.
+func writeLocalTar(w io.Writer, local, name string) error {
+	tw := tar.NewWriter(w)
+	st, err := os.Stat(local)
+	if err != nil {
+		return err
+	}
+	h, err := tar.FileInfoHeader(st, "")
+	if err != nil {
+		return err
+	}
+	h.Name = name
+	h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "", ""
+	if err := tw.WriteHeader(h); err != nil {
+		return err
+	}
+	f, err := os.Open(local)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := io.Copy(tw, f); err != nil {
+		return err
+	}
+	return tw.Close()
+}
+
+// destDir is the directory an upload extracts into.
+func destDir(remote string) string {
+	d := path.Dir(remote)
+	if d == "." {
+		return "/"
+	}
+	return d
 }
 
 // NewCatalogCommand builds `kpctl catalog`.

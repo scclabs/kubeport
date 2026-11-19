@@ -40,7 +40,7 @@ RBDIR     := charts/kp-cluster/rbac
 APIS_DIR  := $(CURDIR)/apis
 BOILERPLATE := $(CURDIR)/hack/boilerplate.go.txt
 
-BINARIES := kpctl kp-hub kp-cluster-agent kp-all-in-one kp-operator-core kp-operator-workload
+BINARIES := kpctl kp-hub kp-cluster-agent kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload
 
 .PHONY: all
 all: fmt vet generate manifests build
@@ -129,7 +129,10 @@ lint: ## Architectural firewall + static checks (golangci-lint with depguard).
 
 .PHONY: verify
 verify: generate manifests ## Fail if generated files are stale.
-	@git diff --exit-code --stat -- '*.go' 'charts/**' || \
+	@# Only the files controller-gen owns. Comparing every '*.go' made this gate
+	@# equivalent to "refuse to run on a dirty tree" — a working change always
+	@# failed it, so the one thing it exists to catch went unnoticed.
+	@git diff --exit-code --stat -- '*zz_generated*.go' 'charts/kp-cluster/rbac' || \
 		{ echo "generated files are stale: run 'make generate manifests' and commit"; exit 1; }
 
 $(LOCALBIN):
@@ -142,7 +145,7 @@ $(SETUP_ENVTEST): | $(LOCALBIN)
 
 .PHONY: images
 images: ## Build multi-arch-free local images for every component.
-	@for b in kp-hub kp-cluster-agent kp-all-in-one kp-operator-core kp-operator-workload; do \
+	@for b in kp-hub kp-cluster-agent kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload; do \
 		docker build --build-arg BIN=$$b -t $(REGISTRY)/$$b:$(TAG) . || exit 1; \
 	done
 

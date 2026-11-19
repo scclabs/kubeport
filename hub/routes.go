@@ -47,6 +47,7 @@ import (
 //	/api/v1/clusters/{cluster}/inventory per-flavor startable capacity
 //	/api/v1/inventory                    the same, across every cluster
 //	/api/v1/workspaces/{ws}/overview     tenant ladder across clusters
+//	/api/v1/volumes/{v}/fs/{action}      list, stream or unpack volume files
 //	/api/v1/apply                        server-side apply of a manifest
 //	/api/v1/clusters/{c}/kinds/{k}[/{n}] per-cluster addressing without headers
 //	/api/v1/{kind}[/{name}[:action]]     semantic CRUD, kubectl-shaped
@@ -90,6 +91,11 @@ func (h *Hub) routes(mux *http.ServeMux) {
 		r.Get("/inventory", h.fleetInventory)
 
 		r.Get("/workspaces/{workspace}/overview", h.workspaceOverview)
+
+		// Volume file transfer. Named before /{kind} so "volumes" is not
+		// mistaken for a kind, and spelled as a sub-path because the action
+		// (ls, cat, put) changes the semantics of the same resource.
+		r.HandleFunc("/volumes/{volume}/fs/{action}", h.proxyVolumeFile)
 		r.Get("/metering", h.metering)
 
 		// Per-cluster addressing for callers that cannot set a header (a

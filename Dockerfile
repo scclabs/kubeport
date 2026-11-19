@@ -1,9 +1,9 @@
 # Multi-stage image for every kubeport component.
 #
-# One Dockerfile, six binaries. `--build-arg BIN=kp-hub` selects which; the Go
-# stage compiles only that package, so an image build never pays for the other
-# five. Splitting per component would mean six copies of this file drifting
-# apart, which is exactly what a monorepo is for avoiding.
+# One Dockerfile, one binary per component. `--build-arg BIN=kp-hub` selects
+# which; the Go stage compiles only that package, so an image build never pays
+# for the rest. Splitting per component would mean one copy of this file per
+# component drifting apart, which is exactly what a monorepo is for avoiding.
 #
 # Stage 1 builds the console once. It is only embedded in kp-hub, but building
 # it here keeps `docker build` a single command rather than a Makefile dance

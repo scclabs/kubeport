@@ -1,0 +1,112 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+*/ -}}
+{{- /*
+The file agent serves `kpctl storage ls` and `kpctl storage cp`.
+
+It is namespaced deliberately. The hub has no filesystem and a shared parallel
+volume is a namespaced PVC, so the process that can read one must run beside it.
+One Deployment per tenant namespace, mounting that tenant's claims at
+/volumes/<volume-name>; the hub reaches it through the spoke's service proxy, so
+the caller still arrives impersonated and the spoke's RBAC decides access.
+*/ -}}
+{{- if .Values.fileagent.enabled }}
+{{- range .Values.fileagent.namespaces }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kp-fileagent
+  namespace: {{ .name }}
+  labels:
+    app.kubernetes.io/name: kubeport
+    app.kubernetes.io/component: fileagent
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+spec:
+  replicas: 1
+  # Never two at once: the agent writes into the same files, and an upload in
+  # flight would be interrupted by a rolling replace.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubeport
+      app.kubernetes.io/component: fileagent
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubeport
+        app.kubernetes.io/component: fileagent
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fileagent
+          image: {{ include "kp-cluster.image" (dict "Values" $.Values "Chart" $.Chart "name" "kp-fileagent") }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args:
+            - --listen-addr=:{{ $.Values.fileagent.port }}
+            - --root=/volumes
+          env:
+            # Names, not paths, are what the CLI addresses; the agent reads the
+            # annotation to find where each one is mounted.
+            - name: KP_FILEAGENT_DISCOVER
+              value: "1"
+          ports:
+            - name: http
+              containerPort: {{ $.Values.fileagent.port }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $.Values.fileagent.resources | nindent 12 }}
+          volumeMounts:
+            {{- range .volumes }}
+            - name: {{ .claim }}
+              mountPath: /volumes/{{ .name }}
+              readOnly: {{ .readOnly | default false }}
+            {{- end }}
+      volumes:
+        {{- range .volumes }}
+        - name: {{ .claim }}
+          persistentVolumeClaim:
+            claimName: {{ .claim }}
+            readOnly: {{ .readOnly | default false }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Values.fileagent.serviceName }}
+  namespace: {{ .name }}
+  labels:
+    app.kubernetes.io/name: kubeport
+    app.kubernetes.io/component: fileagent
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+spec:
+  selector:
+    app.kubernetes.io/name: kubeport
+    app.kubernetes.io/component: fileagent
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+  ports:
+    - name: http
+      port: {{ $.Values.fileagent.port }}
+      targetPort: http
+{{- end }}
+{{- end }}

@@ -84,6 +84,20 @@ const (
 	AnnotationLastActiveAt = "devbox.scclabs.dev/last-active-at"
 	// AnnotationClaimedBy records the principal or agent that claimed a sandbox.
 	AnnotationClaimedBy = "sandbox.scclabs.dev/claimed-by"
+	// AnnotationFileMount names the directory under the file agent's volume root
+	// where this SharedVolume is mounted. The file agent serves `kpctl storage ls`
+	// and `cp` from those mounts; a volume without the annotation is addressed by
+	// its own name, so an operator who mounts one conventionally needs no
+	// annotation at all.
+	AnnotationFileMount = "storage.scclabs.dev/file-mount"
+)
+
+const (
+	// FileAgentServiceName is the in-cluster service the hub proxies volume
+	// reads and writes through. It is fixed so the hub never has to discover it.
+	FileAgentServiceName = "kp-fileagent"
+	// FileAgentPort is the file agent's listen port.
+	FileAgentPort = 8080
 )
 
 const (

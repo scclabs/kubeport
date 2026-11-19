@@ -87,18 +87,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	if c.Cluster != "" {
-		req.Header.Set("X-Kubeport-Cluster", c.Cluster)
-	}
-	if c.Workspace != "" {
-		req.Header.Set("X-Kubeport-Workspace", c.Workspace)
-	}
-	if c.IdempotencyKey != "" {
-		req.Header.Set("X-Kubeport-Idempotency-Key", c.IdempotencyKey)
-	}
+	c.decorate(req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -149,4 +138,64 @@ func (c *Client) Post(ctx context.Context, path string, body, out any) error {
 // Delete is a convenience wrapper for DELETE requests.
 func (c *Client) Delete(ctx context.Context, path string, out any) error {
 	return c.Do(ctx, http.MethodDelete, path, nil, out)
+}
+
+// Stream performs a request whose response is consumed as a byte stream.
+//
+// Do reads at most 32 MiB and decodes JSON, which is right for every semantic
+// route and wrong for a file: a multi-terabyte read must reach disk as it
+// arrives, never through the client's heap. The caller closes the response.
+// The http.Client carries no timeout for the same reason — a long download is
+// progress, not a hang — so cancellation comes from ctx.
+func (c *Client) Stream(ctx context.Context, method, path string, body io.Reader, contentType string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.HubURL+path, body)
+	if err != nil {
+		return nil, &ui.Error{Code: "BAD_REQUEST", Message: err.Error()}
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	c.decorate(req)
+	stream := &http.Client{Transport: c.http.Transport}
+	resp, err := stream.Do(req)
+	if err != nil {
+		return nil, &ui.Error{
+			Code:      "HUB_UNREACHABLE",
+			Message:   err.Error(),
+			Hint:      "check VPN / DNS for " + c.HubURL,
+			Retryable: true,
+		}
+	}
+	if resp.StatusCode < 300 {
+		return resp, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var apiErr ui.Error
+	if json.Unmarshal(raw, &apiErr) == nil && apiErr.Code != "" {
+		return nil, &apiErr
+	}
+	return nil, &ui.Error{
+		Code:      "HTTP_" + strings.ReplaceAll(resp.Status, " ", "_"),
+		Message:   strings.TrimSpace(string(raw)),
+		Retryable: resp.StatusCode >= 500,
+	}
+}
+
+// decorate applies the endpoint, credential and scoping headers every request
+// carries. It exists so the streamed path and the JSON path cannot drift on
+// which identity they present.
+func (c *Client) decorate(req *http.Request) {
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
+	if c.Cluster != "" {
+		req.Header.Set("X-Kubeport-Cluster", c.Cluster)
+	}
+	if c.Workspace != "" {
+		req.Header.Set("X-Kubeport-Workspace", c.Workspace)
+	}
+	if c.IdempotencyKey != "" {
+		req.Header.Set("X-Kubeport-Idempotency-Key", c.IdempotencyKey)
+	}
 }

@@ -34,6 +34,7 @@ jobs:
         component:
           - kp-hub
           - kp-cluster-agent
+          - kp-fileagent
           - kp-all-in-one
           - kp-operator-core
           - kp-operator-workload
@@ -89,25 +90,34 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           mkdir -p dist
           stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             goos="${target%/*}"; goarch="${target#*/}"
             out="dist/kpctl_${version}_${goos}_${goarch}"
+            bin="$out"
+            # Windows users expect a .exe and a .zip; a bare ELF-style tarball
+            # named without the suffix is not double-clickable.
+            if [ "$goos" = "windows" ]; then bin="${out}.exe"; fi
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
               -trimpath \
               -ldflags "-s -w \
                 -X github.com/scclabs/kubeport/pkg/version.Version=${GITHUB_REF_NAME} \
                 -X github.com/scclabs/kubeport/pkg/version.Commit=${GITHUB_SHA} \
                 -X github.com/scclabs/kubeport/pkg/version.BuildDate=${stamp}" \
-              -o "$out" ./cmd/kpctl
-            tar -C dist -czf "${out}.tar.gz" "$(basename "$out")"
-            rm -f "$out"
+              -o "$bin" ./cmd/kpctl
+            if [ "$goos" = "windows" ]; then
+              ( cd dist && zip -q "$(basename "$out").zip" "$(basename "$bin")" )
+            else
+              tar -C dist -czf "${out}.tar.gz" "$(basename "$bin")"
+            fi
+            rm -f "$bin"
           done
-          cd dist && sha256sum ./*.tar.gz > checksums.txt && cat checksums.txt
+          cd dist && sha256sum ./*.tar.gz ./*.zip > checksums.txt && cat checksums.txt
       - name: publish
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.tar.gz
+            dist/*.zip
             dist/checksums.txt
 
   charts:

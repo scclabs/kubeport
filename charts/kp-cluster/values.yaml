@@ -88,6 +88,38 @@ sandbox:
   #  - gvisor
   #  - kata
 
+# Volume file transfer: `kpctl storage ls` and `kpctl storage cp`.
+#
+# One agent per tenant namespace, holding that tenant's storage claims. The hub
+# reaches it through the spoke's service proxy, so it exposes no ingress and
+# authenticates nobody itself — the caller arrives impersonated and the spoke's
+# RBAC decides whether it may reach the service.
+#
+# A namespace with no volumes still gets the Service: `storage ls` then answers
+# "volume not mounted here", which is a better error than a 404 from a service
+# that was never created.
+fileagent:
+  enabled: true
+  # Fixed: the hub builds this address, and apis/wellknown pins the same string.
+  serviceName: kp-fileagent
+  port: 8080
+  # Each entry is one tenant namespace and the claims to mount under /volumes.
+  #   - name: team-a-kp-az1
+  #     volumes:
+  #       - name: lustre
+  #         claim: team-a-lustre
+  #       - name: scratch
+  #         claim: team-a-scratch
+  #         readOnly: true
+  namespaces: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
 serviceAccount:
   create: true
   name: ""

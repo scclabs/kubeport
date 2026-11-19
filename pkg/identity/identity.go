@@ -197,6 +197,22 @@ const (
 	ImpersonateGroupHeader = "Impersonate-Group"
 )
 
+// QualifiedUser is the caller's own login, "{user}@{tenant}".
+//
+// It is the name a WorkspaceMember carries, so it is what attributes a
+// registered SSH key or an audit record to a person. It is derived exactly as
+// For derives the impersonated user, so the two can never disagree.
+func (p *Principal) QualifiedUser() string {
+	user := p.User
+	if user == "" {
+		user = "anonymous"
+	}
+	if p.KeyID != "" && !strings.Contains(user, "@") {
+		user += "@" + p.KeyID
+	}
+	return user
+}
+
 // For builds the spoke-side identity for a caller acting on a workspace.
 //
 // The tenant group is derived here, server-side, from the workspace the
@@ -206,16 +222,10 @@ func (p *Principal) For(cluster, workspace string) (Impersonation, error) {
 	if err := p.Authorize(cluster, workspace); err != nil {
 		return Impersonation{}, err
 	}
-	user := p.User
-	if user == "" {
-		user = "anonymous"
-	}
 	// "{user}@{tenant}" is the workspace member's own login, which is the name
 	// the tenant RoleBinding binds. Appending the key id here would make every
 	// scoped request fail authorization at the spoke.
-	if p.KeyID != "" && !strings.Contains(user, "@") {
-		user += "@" + p.KeyID
-	}
+	user := p.QualifiedUser()
 	groups := []string{GroupRelay}
 	groups = append(groups, p.Groups...)
 	if workspace != "" {

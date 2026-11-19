@@ -100,6 +100,25 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 				"apiKey":    masked,
 				"linked":    hubURL != "" && apiKey != "",
 			}
+			// The server-side view is the one that matters: it is what every
+			// authorization decision uses, and it is what attributes a key or
+			// an audit record to a person.
+			if out["linked"] == true {
+				cl, err := hubapi.NewClient(a)
+				if err == nil {
+					var me struct {
+						User       string   `json:"user"`
+						Principal  string   `json:"principal"`
+						Workspaces []string `json:"workspaces"`
+					}
+					if err := cl.Get(c.Context(), "/api/v1/whoami", &me); err == nil {
+						out["principal"] = me.Principal
+						out["user"] = me.User
+					} else {
+						out["serverError"] = err.Error()
+					}
+				}
+			}
 			return emit(a, out)
 		}),
 	}

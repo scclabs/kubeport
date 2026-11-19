@@ -102,6 +102,7 @@ required markers as JSON.
 		cmd.NewAuthCommand(attrs),
 		cmd.NewClusterCommand(attrs),
 		cmd.NewWorkspaceCommand(attrs),
+		cmd.NewSSHKeyCommand(attrs),
 		cmd.NewImageCommand(attrs),
 		cmd.NewStorageCommand(attrs),
 		cmd.NewCatalogCommand(attrs),

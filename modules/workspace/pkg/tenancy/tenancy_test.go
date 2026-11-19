@@ -90,7 +90,7 @@ func TestAuthorizedKeysCollectsOnlyKeys(t *testing.T) {
 	if len(keys) != 1 || keys[0] != "ssh-rsa AAAAone" {
 		t.Fatalf("AuthorizedKeys() = %v", keys)
 	}
-	sec := AuthorizedKeysSecret(testWorkspace(), "acme")
+	sec := AuthorizedKeysSecret(testWorkspace(), "acme", nil)
 	if sec.Namespace != "acme" || sec.Name != wellknown.DevBoxAuthorizedKeysSecret {
 		t.Fatalf("secret identity %s/%s", sec.Namespace, sec.Name)
 	}

@@ -372,5 +372,69 @@ func init() {
 		&ResourcePool{}, &ResourcePoolList{},
 		&Queue{}, &QueueList{},
 		&InstanceType{}, &InstanceTypeList{},
+		&SSHKey{}, &SSHKeyList{},
 	)
+}
+
+// SSHKey is a user's public key registered once at the hub and injected into
+// every workload the user creates, in any cluster, without re-uploading it.
+//
+// It lives in the workspace group so it shares the tenant's authorization
+// model: the key belongs to a Workspace and its owner names the member
+// (a WorkspaceMember.Name, e.g. "alice@acme"). The workspace module merges
+// every key whose owner is a member into the tenant's authorized_keys secret,
+// which is the same artifact DevBox and AICoder already mount.
+// +kubebuilder:object:root=true
+// +kubebuilder:resource:shortName=sk,categories=kubeport
+// +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.owner`
+// +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`
+// +kubebuilder:printcolumn:name="Fingerprint",type=string,JSONPath=`.status.fingerprint`
+type SSHKey struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   SSHKeySpec   `json:"spec,omitempty"`
+	Status SSHKeyStatus `json:"status,omitempty"`
+}
+
+// SSHKeySpec is the key material and its owner.
+type SSHKeySpec struct {
+	// Owner is the WorkspaceMember.Name that owns the key, e.g. "alice@acme".
+	Owner string `json:"owner"`
+	// Type is the key algorithm. It is derived when omitted and validated
+	// against the public key's own prefix, so a mismatch is rejected rather
+	// than silently stored.
+	// +kubebuilder:validation:Enum=ssh-ed25519;ssh-rsa;ecdsa-sha2-nistp256
+	// +optional
+	Type string `json:"type,omitempty"`
+	// PublicKey is one authorized_keys line, e.g. "ssh-ed25519 AAAA... user@host".
+	PublicKey string `json:"publicKey"`
+	// Comment is the optional trailing comment, kept for display.
+	// +optional
+	Comment string `json:"comment,omitempty"`
+}
+
+// SSHKeyStatus is the observed fingerprint.
+type SSHKeyStatus struct {
+	// Fingerprint is the SHA-256 fingerprint in OpenSSH form (SHA256:...).
+	// +optional
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Conditions report whether the key parsed and whether its declared type
+	// matches the key body.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// ObservedGeneration is the last reconciled generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// SSHKeyList is the list wire form.
+type SSHKeyList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []SSHKey `json:"items"`
 }

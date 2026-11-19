@@ -160,6 +160,15 @@ var schemaCatalog = map[string]SchemaEntry{
 			"cpuSetPinning": {Type: "boolean"},
 		},
 	},
+	"sshkey": {
+		Kind: "SSHKey", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"owner":     {Type: "string", Required: true, Note: "the WorkspaceMember.Name the key belongs to, e.g. alice@acme"},
+			"publicKey": {Type: "string", Required: true, Note: "one authorized_keys line, e.g. \"ssh-ed25519 AAAA... alice@laptop\""},
+			"type":      {Type: "string", Enum: []string{"ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256"}, Note: "derived from the key body when omitted"},
+			"comment":   {Type: "string"},
+		},
+	},
 	"clusterimage": {
 		Kind: "ClusterImage", APIVersion: "image.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
@@ -217,6 +226,7 @@ var SpecTypes = map[string]string{
 	"sandboxclaim":   "SandboxClaimSpec",
 	"workspace":      "WorkspaceSpec",
 	"instancetype":   "InstanceTypeSpec",
+	"sshkey":         "SSHKeySpec",
 	"clusterimage":   "ClusterImageSpec",
 	"imagebuild":     "ImageBuildSpec",
 	"managedcluster": "ManagedClusterSpec",

@@ -35,6 +35,7 @@ import (
 //	/healthz, /readyz                    liveness and readiness
 //	/api/v1/version                      hub build
 //	/api/v1/kinds                        the addressable kind inventory
+//	/api/v1/whoami                       the caller's server-side identity
 //	/api/v1/clusters                     cluster inventory
 //	/api/v1/clusters/join                registration values for a new cluster
 //	/api/v1/clusters/{cluster}           one cluster, with its overview
@@ -66,6 +67,7 @@ func (h *Hub) routes(mux *http.ServeMux) {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/version", h.version)
 		r.Get("/kinds", h.listKinds)
+		r.Get("/whoami", h.whoami)
 		r.Post("/apply", h.apply)
 
 		r.Get("/clusters", h.listClusters)
@@ -124,6 +126,30 @@ func (h *Hub) listKinds(w http.ResponseWriter, _ *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+}
+
+// whoami reports who the hub thinks the caller is.
+//
+// kpctl cannot derive its own member name from an API key — the key is opaque —
+// so anything that must be attributed to the caller (a registered SSH key, an
+// audit trail) asks the hub rather than guessing. It returns the same principal
+// every other request is authorized against, which is what makes the answer
+// trustworthy.
+func (h *Hub) whoami(w http.ResponseWriter, r *http.Request) {
+	p, err := h.authenticate(r)
+	if err != nil {
+		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED", message: err.Error()})
+		return
+	}
+	out := map[string]any{
+		"user":       p.User,
+		"keyID":      p.KeyID,
+		"principal":  p.QualifiedUser(),
+		"groups":     p.Groups,
+		"workspaces": p.Workspaces,
+		"clusters":   p.Clusters,
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleClusterKind routes /clusters/{cluster}/kinds/{kind}[/{name}] by folding

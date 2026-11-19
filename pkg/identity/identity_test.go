@@ -71,6 +71,22 @@ func TestForNamesTheWorkspaceMember(t *testing.T) {
 	}
 }
 
+func TestQualifiedUserMatchesTheImpersonatedName(t *testing.T) {
+	for _, p := range []Principal{
+		{User: "alice", KeyID: "corp"},
+		{User: "zhangsan@acme", KeyID: "acme"},
+		{User: "alice"},
+	} {
+		im, err := p.For("", "")
+		if err != nil {
+			t.Fatalf("For: %v", err)
+		}
+		if got := p.QualifiedUser(); got != im.User {
+			t.Fatalf("QualifiedUser() = %q, impersonated %q; they must not disagree", got, im.User)
+		}
+	}
+}
+
 func TestForLeavesAnAlreadyQualifiedLoginAlone(t *testing.T) {
 	p := Principal{User: "zhangsan@acme", KeyID: "acme"}
 	im, err := p.For("", "acme")

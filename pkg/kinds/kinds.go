@@ -61,6 +61,7 @@ var Kinds = []Kind{
 	{Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspaces", ClusterScoped: true, Aliases: []string{"ws"}},
 	{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes", ClusterScoped: true, Aliases: []string{"flavor", "it"}},
 	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", ClusterScoped: true, Aliases: []string{"pool"}},
+	{Name: "sshkey", Kind: "SSHKey", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "sshkeys", Namespaced: true, Aliases: []string{"key"}},
 
 	// Dev machines.
 	{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true, Aliases: []string{"db"}},

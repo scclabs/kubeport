@@ -152,8 +152,11 @@ func AuthorizedKeys(ws *workspacev1alpha1.Workspace) []string {
 }
 
 // AuthorizedKeysSecret builds the workspace key secret in the tenant namespace.
-func AuthorizedKeysSecret(ws *workspacev1alpha1.Workspace, namespace string) *corev1.Secret {
-	keys := AuthorizedKeys(ws)
+//
+// registered carries the workspace's SSHKey objects: a key registered once at
+// the hub is injected here without being copied into every member's spec.
+func AuthorizedKeysSecret(ws *workspacev1alpha1.Workspace, namespace string, registered []workspacev1alpha1.SSHKey) *corev1.Secret {
+	keys := KeyLines(ws, registered)
 	body := ""
 	for _, k := range keys {
 		body += k + "\n"

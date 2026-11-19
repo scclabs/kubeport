@@ -206,7 +206,11 @@ func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alp
 // ensureAuthorizedKeys keeps the tenant key secret in step with the members'
 // published keys.
 func (r *WorkspaceReconciler) ensureAuthorizedKeys(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
-	desired := tenancy.AuthorizedKeysSecret(ws, ns)
+	var keys workspacev1alpha1.SSHKeyList
+	if err := r.List(ctx, &keys, client.InNamespace(ns)); err != nil {
+		return fmt.Errorf("list ssh keys in %s: %w", ns, err)
+	}
+	desired := tenancy.AuthorizedKeysSecret(ws, ns, keys.Items)
 	var cur corev1.Secret
 	key := client.ObjectKey{Namespace: ns, Name: desired.Name}
 	err := r.Get(ctx, key, &cur)

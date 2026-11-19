@@ -9,7 +9,7 @@
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
-- Owns the API group `workspace.scclabs.dev/v1alpha1`, kinds: Workspace, ResourcePool, Queue, InstanceType.
+- Owns the API group `workspace.scclabs.dev/v1alpha1`, kinds: Workspace, ResourcePool, Queue, InstanceType, SSHKey.
 - Deepcopy code is generated: never hand-edit `zz_generated.deepcopy.go`.
 
 ## Layout
@@ -20,6 +20,24 @@ modules/workspace/
   pkg/          module-internal helpers (not importable elsewhere by policy)
   AGENTS.md     this file
 ```
+
+## SSH keys
+
+`SSHKey` is a user's public key registered once (through `kpctl sshkey add`,
+which hits the hub) and injected everywhere that person works. The flow is:
+
+1. `SSHKeyReconciler` parses the line (`pkg/tenancy.ParseSSHKey`) and publishes
+   `status.fingerprint` in OpenSSH `SHA256:` form plus a `Parsed` condition. A
+   key sshd would silently ignore is rejected here, not at login time.
+2. `WorkspaceReconciler.ensureAuthorizedKeys` lists the workspace's SSHKeys and
+   builds `authorized_keys` from `tenancy.KeyLines(ws, keys)`, which merges each
+   member's inline `spec.members[].sshPublicKeys` with every registered key.
+
+A key whose `spec.owner` is not (or no longer) a `WorkspaceMember.Name` is
+dropped, so removing a member revokes their SSH access at the next reconcile
+with no second step. The output is the same secret (`DevBoxAuthorizedKeysSecret`)
+DevBox and AICoder already mount, which is why neither module needs to know this
+kind exists.
 
 ## Dependencies
 

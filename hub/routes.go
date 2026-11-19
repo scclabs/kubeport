@@ -185,15 +185,26 @@ func (h *Hub) whoami(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED", message: err.Error()})
 		return
 	}
+	// Empty lists are rendered as [] rather than null: a console that checks
+	// `.length` and a script that iterates both expect a list, and "no scope
+	// restriction" (empty) reads as "nothing" when it serializes to null.
 	out := map[string]any{
 		"user":       p.User,
 		"keyID":      p.KeyID,
 		"principal":  p.QualifiedUser(),
-		"groups":     p.Groups,
-		"workspaces": p.Workspaces,
-		"clusters":   p.Clusters,
+		"groups":     orEmpty(p.Groups),
+		"workspaces": orEmpty(p.Workspaces),
+		"clusters":   orEmpty(p.Clusters),
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// orEmpty keeps a JSON list a list.
+func orEmpty(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
 }
 
 // handleClusterKind routes /clusters/{cluster}/kinds/{kind}[/{name}] by folding

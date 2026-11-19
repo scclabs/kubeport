@@ -17,6 +17,7 @@ package hub
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -179,25 +180,36 @@ func (h *Hub) joinCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The token is the one credential with no prior relationship, so it is
+	// single-use and time-boxed. Values carry it because that is what the
+	// design asks an operator to commit; it is worthless after the first
+	// agent dials, which is the point.
+	token, expires, err := h.tokens.issue(name, time.Now())
+	if err != nil {
+		writeErr(w, &apiError{status: http.StatusInternalServerError, code: "TOKEN_FAILED", message: err.Error()})
+		return
+	}
 	values := map[string]any{
-		"cluster": map[string]any{
-			"name":        name,
-			"connectMode": "Tunnel",
-			"hubURL":      hubURLFor(r),
-			"tunnelAddr":  h.cfg.TunnelAddr,
-		},
-		"clusterAgent": map[string]any{
-			"enabled": true,
-			"hubURL":  hubURLFor(r),
+		"name": name,
+		"agent": map[string]any{
+			"enabled":        true,
+			"hubURL":         hubURLFor(r),
+			"clusterName":    name,
+			"bootstrapToken": token,
 		},
 	}
+	next := []string{
+		"helm install kp-cluster oci://ghcr.io/scclabs/charts/kp-cluster -n kubeport-system --create-namespace -f values.yaml",
+		"kubectl get managedcluster " + name + " -w   # in the hub cluster",
+	}
+	if h.agentCA == nil {
+		next = append(next, "the hub has no agent CA (--tunnel-tls-ca), so the agent cannot enroll; install its certificate secret out of band")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name":   name,
-		"values": values,
-		"nextSteps": []string{
-			"helm install kp-cluster oci://ghcr.io/scclabs/charts/kp-cluster -n kubeport-system -f values.yaml",
-			"kubectl get managedcluster " + name + " -w   # in the hub cluster",
-		},
+		"name":      name,
+		"values":    values,
+		"expiresAt": expires.UTC().Format(time.RFC3339),
+		"nextSteps": next,
 	})
 }
 

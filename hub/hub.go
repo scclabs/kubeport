@@ -68,6 +68,12 @@ type Config struct {
 	// TunnelTLS is the tunnel listener's mTLS configuration. Required when
 	// TunnelAddr is set.
 	TunnelTLS *tls.Config
+	// TunnelCAPEM is the PEM bundle agents verify the hub against. It is what
+	// enrollment hands back, so the agent needs no second file to install.
+	TunnelCAPEM string
+	// AgentCA signs the client certificates enrollment issues. Nil disables
+	// enrollment while leaving Tunnel-mode clusters registered out of band.
+	AgentCA *AgentCA
 }
 
 // Hub is the running aggregation service.
@@ -85,6 +91,12 @@ type Hub struct {
 	// cluster's route changes so a stale informer is replaced, never reused.
 	inv    *aggregator.Cache
 	invGen map[string]uint64
+
+	// tokens holds pending cluster enrollments; agentCA signs the client
+	// certificates an enrolled agent presents on its tunnel.
+	tokens   *bootstrapCache
+	agentCA  *AgentCA
+	tunnelCA string
 
 	sessions *sessionTracker
 	server   *http.Server
@@ -122,14 +134,17 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 	}
 
 	return &Hub{
-		cfg:     cfg,
-		log:     log,
-		client:  c,
-		keys:    keys,
-		configs: map[string]*rest.Config{},
-		tunnels: map[string]*tunnel.Transport{},
-		inv:     aggregator.New(),
-		invGen:  map[string]uint64{},
+		cfg:      cfg,
+		log:      log,
+		client:   c,
+		keys:     keys,
+		configs:  map[string]*rest.Config{},
+		tunnels:  map[string]*tunnel.Transport{},
+		inv:      aggregator.New(),
+		invGen:   map[string]uint64{},
+		tokens:   newBootstrapCache(),
+		agentCA:  cfg.AgentCA,
+		tunnelCA: cfg.TunnelCAPEM,
 	}, nil
 }
 

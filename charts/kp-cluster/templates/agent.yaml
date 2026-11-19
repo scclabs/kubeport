@@ -3,6 +3,9 @@ Copyright 2026 The scclabs Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 */ -}}
 {{- if and .Values.agent.enabled .Values.agent.hubURL }}
+{{- if and (not .Values.agent.bootstrapToken) (not .Values.agent.certSecret) }}
+{{- fail "agent.enabled needs either agent.bootstrapToken (from `kpctl cluster join`) or agent.certSecret (a pre-provisioned tls.crt/tls.key/ca.crt secret)" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -37,6 +40,11 @@ spec:
           args:
             - --hub-url={{ .Values.agent.hubURL }}
             - --cluster-name={{ .Values.agent.clusterName | default .Release.Name }}
+            {{- if .Values.agent.bootstrapToken }}
+            # Exchanged once for this cluster's certificate; the agent generates
+            # its own key, so the token cannot be used to impersonate the spoke.
+            - --bootstrap-token={{ .Values.agent.bootstrapToken }}
+            {{- end }}
             - --tls-cert=/etc/kubeport/tls/tls.crt
             - --tls-key=/etc/kubeport/tls/tls.key
             - --tls-ca=/etc/kubeport/tls/ca.crt
@@ -46,9 +54,13 @@ spec:
             - name: KP_CLUSTER_NAME
               value: {{ .Values.agent.clusterName | default .Release.Name }}
           volumeMounts:
+            {{- if .Values.agent.certSecret }}
+            # Only needed when the certificate is provisioned out of band: with
+            # a bootstrap token the agent enrolls and needs no files.
             - name: agent-tls
               mountPath: /etc/kubeport/tls
               readOnly: true
+            {{- end }}
           resources:
             {{- toYaml .Values.agent.resources | nindent 12 }}
           securityContext:
@@ -57,8 +69,10 @@ spec:
             capabilities:
               drop: ["ALL"]
       volumes:
+        {{- if .Values.agent.certSecret }}
         - name: agent-tls
           secret:
-            secretName: {{ .Release.Name }}-kp-agent-tls
+            secretName: {{ .Values.agent.certSecret }}
             optional: false
+        {{- end }}
 {{- end }}

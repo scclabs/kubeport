@@ -52,13 +52,21 @@ spec:
               value: {{ .Values.api.externalURL | quote }}
             {{- end }}
             {{- if .Values.tunnel.enabled }}
-            # The tunnel listener refuses to start without this pair.
-            - name: KP_HUB_TLS_CERT
+            # The tunnel listener refuses to start without this pair. The
+            # variable names are the ones cmd/kp-hub actually reads.
+            - name: KP_HUB_TLS_CERT_FILE
               value: /etc/kubeport/tls/tls.crt
-            - name: KP_HUB_TLS_KEY
+            - name: KP_HUB_TLS_KEY_FILE
               value: /etc/kubeport/tls/tls.key
-            - name: KP_HUB_TLS_CA
+            - name: KP_HUB_TLS_CA_FILE
               value: /etc/kubeport/tls/ca.crt
+            {{- if .Values.tunnel.caKeySecret }}
+            # Enrollment signs agent certificates with this CA, so an issued
+            # certificate can never fail verification for a reason nobody can
+            # see. Without it the hub serves tunnels but cannot enroll agents.
+            - name: KP_HUB_ENROLL_CA_KEY
+              value: /etc/kubeport/tls-ca/ca.key
+            {{- end }}
             {{- end }}
           {{- if or .Values.tunnel.enabled .Values.api.keysSecret }}
           volumeMounts:
@@ -66,6 +74,11 @@ spec:
             - name: hub-tls
               mountPath: /etc/kubeport/tls
               readOnly: true
+            {{- if .Values.tunnel.caKeySecret }}
+            - name: hub-ca-key
+              mountPath: /etc/kubeport/tls-ca
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- if .Values.api.keysSecret }}
             - name: hub-keys
@@ -103,6 +116,11 @@ spec:
         - name: hub-tls
           secret:
             secretName: {{ required "tunnel.secretName is required when the tunnel is enabled" .Values.tunnel.secretName }}
+        {{- if .Values.tunnel.caKeySecret }}
+        - name: hub-ca-key
+          secret:
+            secretName: {{ .Values.tunnel.caKeySecret }}
+        {{- end }}
         {{- end }}
         {{- if .Values.api.keysSecret }}
         - name: hub-keys

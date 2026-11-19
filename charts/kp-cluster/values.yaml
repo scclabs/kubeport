@@ -59,6 +59,14 @@ agent:
   # Direct mode is a ManagedCluster-side choice and needs no agent at all.
   hubURL: ""
   clusterName: ""
+  # One-time token minted by `kpctl cluster join`. The agent exchanges it for
+  # this cluster's client certificate on first start, so no certificate has to
+  # be moved by hand. A restarted pod does not need a new token: it re-reads
+  # its existing certificate.
+  bootstrapToken: ""
+  # Alternative to bootstrapToken: a Secret holding tls.crt/tls.key/ca.crt that
+  # was provisioned out of band (an on-prem CA, a sealed secret).
+  certSecret: ""
   replicas: 1
   resources:
     requests:

@@ -67,6 +67,11 @@ tunnel:
   listenAddr: ":9443"
   # Name of a TLS secret holding tls.crt, tls.key and ca.crt.
   secretName: ""
+  # Optional Secret holding ca.key for the same CA as ca.crt. With it the hub
+  # signs a client certificate for each cluster that redeems a join token, so
+  # `kpctl cluster join` is enough to bring a cluster up. Without it, agents
+  # need a certificate provisioned out of band.
+  caKeySecret: ""
 
 console:
   enabled: true

@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -46,6 +47,7 @@ func main() {
 		keyFile     = flag.String("tls-key", envOr("KP_TLS_KEY_FILE", "/etc/kubeport/tls/tls.key"), "client key")
 		caFile      = flag.String("tls-ca", envOr("KP_TLS_CA_FILE", "/etc/kubeport/tls/ca.crt"), "hub CA bundle")
 		apiServer   = flag.String("apiserver", envOr("KP_APISERVER_URL", ""), "spoke API server URL (default: in-cluster config)")
+		token       = flag.String("bootstrap-token", envOr("KP_BOOTSTRAP_TOKEN", ""), "one-time token from `kpctl cluster join`; exchanges for this cluster's certificate")
 		debug       = flag.Bool("debug", false, "enable debug logging")
 	)
 	flag.Parse()
@@ -60,9 +62,9 @@ func main() {
 		os.Exit(2)
 	}
 
-	tlsCfg, err := tunnel.TLSConfigFromFiles(*certFile, *keyFile, *caFile, *clusterName)
+	tlsCfg, err := agentTLS(*hubURL, *clusterName, *token, *certFile, *keyFile, *caFile)
 	if err != nil {
-		log.Error("unable to load TLS material", "err", err)
+		log.Error("unable to obtain TLS material", "err", err)
 		os.Exit(1)
 	}
 
@@ -101,6 +103,29 @@ func main() {
 		log.Warn("tunnel lost, reconnecting")
 		_ = t.Close()
 	}
+}
+
+// agentTLS resolves the agent's mutual-TLS configuration.
+//
+// A bootstrap token is the normal path: the chart hands the agent a one-time
+// token, this process generates its own key, and the hub signs the CSR. The
+// static file path is kept for operators who provision certificates
+// themselves, and it is also the fallback when a token has already been used —
+// a restarted pod must not need a new token, so an enrollment failure with
+// files present is logged rather than fatal.
+func agentTLS(hubURL, cluster, token, certFile, keyFile, caFile string) (*tls.Config, error) {
+	if token != "" {
+		cert, caPEM, err := tunnel.Enroll(hubURL, token, cluster)
+		if err == nil {
+			return tunnel.TLSConfigFromEnrollment(&cert, caPEM, cluster)
+		}
+		if _, statErr := os.Stat(certFile); statErr != nil {
+			return nil, err
+		}
+		slog.Warn("bootstrap token could not be redeemed; falling back to the installed certificate",
+			"err", err)
+	}
+	return tunnel.TLSConfigFromFiles(certFile, keyFile, caFile, cluster)
 }
 
 // spoke is the transport toward the local APIServer plus its resolved address.

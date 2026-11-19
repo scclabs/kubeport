@@ -16,6 +16,9 @@ package tunnel
 
 import (
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 )
@@ -72,4 +75,32 @@ func ServerTLSConfigFromFiles(certFile, keyFile, caFile string) (*tls.Config, er
 		ClientCAs:    pool,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 	}, nil
+}
+
+// LoadClientCA parses a PEM bundle into the certificates it contains.
+//
+// The hub needs both halves: the pool it verifies agents against, and the
+// certificate whose key signs the ones it issues at enrollment — one CA, so an
+// issued certificate cannot fail verification for a reason nobody can see.
+func LoadClientCA(caPEM []byte) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	for {
+		var block *pem.Block
+		block, caPEM = pem.Decode(caPEM)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("tunnel: parse CA certificate: %w", err)
+		}
+		certs = append(certs, cert)
+	}
+	if len(certs) == 0 {
+		return nil, errors.New("tunnel: CA bundle contains no certificate")
+	}
+	return certs, nil
 }

@@ -42,6 +42,7 @@ func main() {
 		tlsCert     = flag.String("tunnel-tls-cert", envOr("KP_HUB_TLS_CERT_FILE", ""), "tunnel listener server certificate")
 		tlsKey      = flag.String("tunnel-tls-key", envOr("KP_HUB_TLS_KEY_FILE", ""), "tunnel listener server key")
 		tlsCA       = flag.String("tunnel-tls-ca", envOr("KP_HUB_TLS_CA_FILE", ""), "CA bundle that signed the agent certificates")
+		enrollCAKey = flag.String("enroll-ca-key", envOr("KP_HUB_ENROLL_CA_KEY", ""), "private key of the client CA, enabling one-time cluster enrollment")
 		metricsAddr = flag.String("metrics-addr", ":8081", "metrics listen address")
 		healthAddr  = flag.String("health-addr", ":8082", "health probe listen address")
 		debug       = flag.Bool("debug", false, "enable debug logging")
@@ -76,6 +77,26 @@ func main() {
 		}
 	}
 
+	// Enrollment reuses the tunnel's client CA, so a certificate it issues can
+	// never fail verification for a reason nobody can see. Without the CA key
+	// the hub still serves tunnels registered out of band; it just cannot issue
+	// a certificate.
+	var agentCA *hub.AgentCA
+	var tunnelCAPEM string
+	if *tlsCA != "" {
+		if caPEM, err := os.ReadFile(*tlsCA); err == nil { // #nosec G304 -- operator-supplied path
+			tunnelCAPEM = string(caPEM)
+			if *enrollCAKey != "" {
+				keyPEM, err := os.ReadFile(*enrollCAKey)
+				if err != nil {
+					log.Error("unable to read --enroll-ca-key; cluster enrollment stays disabled", "err", err)
+				} else if agentCA, err = hub.LoadAgentCA(caPEM, keyPEM); err != nil {
+					log.Error("unable to load the enrollment CA; cluster enrollment stays disabled", "err", err)
+				}
+			}
+		}
+	}
+
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 apis.Scheme(),
 		Metrics:                metricsserver.Options{BindAddress: *metricsAddr},
@@ -95,6 +116,8 @@ func main() {
 		KeysFile:       *keysFile,
 		AllowAnonymous: *anon,
 		TunnelTLS:      tunnelTLS,
+		TunnelCAPEM:    tunnelCAPEM,
+		AgentCA:        agentCA,
 	}, mgr.GetClient(), log)
 	if err != nil {
 		log.Error("unable to build hub", "err", err)

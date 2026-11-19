@@ -21,10 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // HandshakeMagic prefixes every tunnel preamble so garbage connections fail fast.
@@ -55,16 +53,6 @@ func ReadHandshake(r *bufio.Reader) (string, error) {
 		return "", errors.New("tunnel: bad handshake")
 	}
 	return strings.TrimPrefix(line, HandshakeMagic), nil
-}
-
-func peerClusterName(conn net.Conn) string {
-	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
-	name, err := ReadHandshake(bufio.NewReader(conn))
-	if err != nil {
-		return ""
-	}
-	return name
 }
 
 const frameHeaderSize = 4

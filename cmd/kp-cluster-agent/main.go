@@ -173,10 +173,23 @@ func (s *spoke) forward(req *http.Request) (*http.Response, error) {
 		if merr != nil {
 			return nil, err
 		}
+		// A synthetic response must be framed on its own. The tunnel writes it
+		// with Response.Write, which emits HTTP/0.0 and no length when Proto is
+		// unset and the body's length is unknown — a message that only parses
+		// because the stream is closed immediately after. Setting the version
+		// and the length makes the response self-terminating, so a reader that
+		// waits for a terminator, or a stream kept open for the next exchange,
+		// still sees one whole response.
 		return &http.Response{
-			StatusCode: http.StatusBadGateway,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(bytes.NewReader(body)),
+			Status:        "502 Bad Gateway",
+			StatusCode:    http.StatusBadGateway,
+			Proto:         "HTTP/1.1",
+			ProtoMajor:    1,
+			ProtoMinor:    1,
+			Header:        http.Header{"Content-Type": []string{"application/json"}},
+			Body:          io.NopCloser(bytes.NewReader(body)),
+			ContentLength: int64(len(body)),
+			Request:       out,
 		}, nil
 	}
 	return resp, nil
@@ -203,8 +216,20 @@ func spokeClient(kubeconfig string) (*spoke, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A kubeconfig supplies an address, the CA and the credential — but only
+	// the first is mandatory to parse, so a server-only kubeconfig yields a
+	// working transport that authenticates as nobody. The agent would start,
+	// report its tunnel established, and then fail every forwarded request at
+	// the spoke with an error about impersonation, sending the operator to look
+	// at RBAC when the credential was never there. Refuse at startup instead,
+	// where the message can name the real cause.
 	if err := rest.LoadTLSFiles(cfg); err != nil {
 		return nil, err
+	}
+	if !hasCredential(cfg) {
+		return nil, fmt.Errorf("agent: the config for %s carries no client credential "+
+			"(no token, certificate or basic auth); forwarded requests would reach the spoke "+
+			"as system:anonymous", cfg.Host)
 	}
 	cfg.QPS = 100
 	cfg.Burst = 200
@@ -222,6 +247,22 @@ func spokeClient(kubeconfig string) (*spoke, error) {
 		host:   u.Host,
 		scheme: u.Scheme,
 	}, nil
+}
+
+// hasCredential reports whether cfg would authenticate to the spoke at all.
+//
+// rest.TransportFor installs a bearer round-tripper only when the config has a
+// token or basic auth, and the TLS client certificate (if any) comes from
+// CertFile/CertData. A config with none of these is not an error to client-go;
+// it simply produces an anonymous client.
+func hasCredential(cfg *rest.Config) bool {
+	return cfg.BearerToken != "" ||
+		cfg.BearerTokenFile != "" ||
+		cfg.CertFile != "" ||
+		len(cfg.CertData) > 0 ||
+		(cfg.Username != "" && cfg.Password != "") ||
+		cfg.ExecProvider != nil ||
+		cfg.AuthProvider != nil
 }
 
 func nextBackoff(d time.Duration) time.Duration {

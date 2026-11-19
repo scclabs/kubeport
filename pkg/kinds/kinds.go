@@ -62,9 +62,11 @@ var Kinds = []Kind{
 	{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes", ClusterScoped: true, Aliases: []string{"flavor", "it"}},
 	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", ClusterScoped: true, Aliases: []string{"pool"}},
 	{Name: "sshkey", Kind: "SSHKey", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "sshkeys", Namespaced: true, Aliases: []string{"key"}},
+	{Name: "queue", Kind: "Queue", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "queues", Namespaced: true, Aliases: []string{"q"}},
 
 	// Dev machines.
 	{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true, Aliases: []string{"db"}},
+	{Name: "aicoder", Kind: "AICoder", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "aicoders", Namespaced: true},
 
 	// Images.
 	{Name: "image", Kind: "ClusterImage", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "clusterimages", ClusterScoped: true, Aliases: []string{"clusterimage", "climage"}},
@@ -87,7 +89,9 @@ var Kinds = []Kind{
 	{Name: "trainjob", Kind: "TrainJob", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobs", Namespaced: true, Aliases: []string{"job"}},
 	{Name: "trainjobgroup", Kind: "TrainJobGroup", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobgroups", Namespaced: true},
 	{Name: "benchmarksuite", Kind: "BenchmarkSuite", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "benchmarksuites", Namespaced: true, Aliases: []string{"benchmark"}},
-	{Name: "sweep", Kind: "TrainSweep", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainsweeps", Namespaced: true},
+	// There is no TrainSweep object: a sweep is a field of TrainJobGroup
+	// (spec.sweep), so listing it here would advertise a kind no cluster can
+	// serve and every request for it would 404 at the spoke.
 	{Name: "inferservice", Kind: "InferService", Group: "infer.scclabs.dev", Version: "v1alpha1", Plural: "inferservices", Namespaced: true, Aliases: []string{"infer", "serve"}},
 
 	// Reinforcement learning.
@@ -99,6 +103,7 @@ var Kinds = []Kind{
 	{Name: "sandboxclaim", Kind: "SandboxClaim", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxclaims", Namespaced: true, Aliases: []string{"claim"}},
 
 	// Access.
+	{Name: "sshgateway", Kind: "SSHGateway", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshgateways", ClusterScoped: true},
 	{Name: "sshroute", Kind: "SSHRoute", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshroutes", Namespaced: true, Aliases: []string{"route"}},
 
 	// Metering.

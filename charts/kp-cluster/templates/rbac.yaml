@@ -73,9 +73,16 @@ rules:
   # Without it every tunnelled request fails with "cannot impersonate resource
   # users" — which the caller sees as a 502 that names no cause.
   #
-  # The grant is on impersonation only. What the impersonated user may then
-  # touch is still decided by bindings for that user, so this does not widen
-  # what any tenant can reach.
+  # The impersonation rule itself does not widen what a tenant can reach: what
+  # the impersonated user may touch is decided by that user's own bindings. Two
+  # caveats an operator should know, though. First, `impersonate` on groups
+  # would allow Impersonate-Group: system:masters, which is cluster-admin
+  # through a binding nobody here wrote — the hub refuses to relay any group
+  # under system: for that reason (pkg/identity.relayableGroups), but the verb
+  # itself is broad. Second, this same service account holds the rules above,
+  # which include secrets, pods/exec and wildcard verbs on every kubeport
+  # group; a compromised agent pod is already cluster-admin. Treat the agent's
+  # token as a root credential and render it only into that pod.
   - apiGroups: [""]
     resources: ["users", "groups", "serviceaccounts"]
     verbs: ["impersonate"]

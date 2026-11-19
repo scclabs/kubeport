@@ -45,6 +45,33 @@ const (
 	GroupAnonymous = "system:unauthenticated"
 )
 
+// reservedGroupsPrefix is the prefix Kubernetes itself uses for the groups it
+// assigns: system:masters (cluster-admin by virtue of a built-in binding),
+// system:authenticated, system:serviceaccounts, system:nodes. A principal's
+// Groups come from an operator-written key file or an OIDC claim, and both are
+// external input; relaying one of these verbatim would hand the caller a
+// built-in cluster-admin binding that no tenant RBAC ever intended, so they are
+// dropped before impersonation.
+const reservedGroupsPrefix = "system:"
+
+// relayableGroups keeps the caller's own groups and drops the ones Kubernetes
+// reserves.
+//
+// This is the producer-side fix rather than an RBAC one: the spoke's
+// ClusterRole must grant impersonate on groups for the tenant group the hub
+// derives, so narrowing the agent's grant would break every tenant. The
+// escalation is closed where the group list is built instead.
+func relayableGroups(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, g := range in {
+		if strings.HasPrefix(g, reservedGroupsPrefix) {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
 // Principal is one authenticated caller.
 type Principal struct {
 	// User is the identity a human sees, e.g. "alice@corp". It never reaches
@@ -227,7 +254,7 @@ func (p *Principal) For(cluster, workspace string) (Impersonation, error) {
 	// scoped request fail authorization at the spoke.
 	user := p.QualifiedUser()
 	groups := []string{GroupRelay}
-	groups = append(groups, p.Groups...)
+	groups = append(groups, relayableGroups(p.Groups)...)
 	if workspace != "" {
 		groups = append(groups, "kp:workspace:"+workspace)
 	}

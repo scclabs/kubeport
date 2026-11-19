@@ -66,12 +66,21 @@ func TestForwardReportsUnreachableSpokeAsStatus(t *testing.T) {
 	if st.Status != metav1.StatusFailure || st.Code != http.StatusBadGateway {
 		t.Fatalf("status fields = %q/%d, want Failure/502", st.Status, st.Code)
 	}
-	// The message must carry the real cause, not a placeholder.
+	// The message must carry the real cause. Asserting the host is present is
+	// what distinguishes a preserved transport error from a placeholder: the
+	// degraded form client-go produces for an undecodable body is "the server
+	// rejected our request for an unknown reason", which contains no detail.
 	if !strings.Contains(st.Message, host) {
 		t.Fatalf("message does not name the spoke: %q", st.Message)
 	}
-	if strings.Contains(st.Message, "unknown") {
+	if strings.Contains(st.Message, "for an unknown reason") ||
+		strings.Contains(st.Message, "has prevented the request from succeeding") {
 		t.Fatalf("message degraded to the placeholder: %q", st.Message)
+	}
+	// A caller must be able to tell this apart from an authorization failure:
+	// the spoke is unreachable, retrying may work.
+	if st.Reason != metav1.StatusReasonInternalError {
+		t.Fatalf("reason = %q, want InternalError", st.Reason)
 	}
 }
 

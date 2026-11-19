@@ -16,6 +16,7 @@ package identity
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -68,6 +69,35 @@ func TestForNamesTheWorkspaceMember(t *testing.T) {
 	want := []string{GroupRelay, "kp:workspace:team-a"}
 	if len(im.Groups) != len(want) || im.Groups[1] != want[1] {
 		t.Fatalf("groups = %v, want %v", im.Groups, want)
+	}
+}
+
+// TestForDropsReservedGroups is the escalation guard: system:masters carries
+// cluster-admin through a binding the operator never wrote, so a group named in
+// a key file or an OIDC claim must not be able to hand it to the caller.
+func TestForDropsReservedGroups(t *testing.T) {
+	p := Principal{
+		User:   "alice",
+		KeyID:  "corp",
+		Groups: []string{"system:masters", "data-team", "system:authenticated"},
+	}
+	im, err := p.For("bj", "team-a")
+	if err != nil {
+		t.Fatalf("For: %v", err)
+	}
+	want := []string{GroupRelay, "data-team", "kp:workspace:team-a"}
+	if len(im.Groups) != len(want) {
+		t.Fatalf("groups = %v, want %v", im.Groups, want)
+	}
+	for i := range want {
+		if im.Groups[i] != want[i] {
+			t.Fatalf("groups = %v, want %v", im.Groups, want)
+		}
+	}
+	for _, g := range im.Groups {
+		if strings.HasPrefix(g, "system:") {
+			t.Fatalf("reserved group %q was relayed: %v", g, im.Groups)
+		}
 	}
 }
 

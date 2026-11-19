@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -100,9 +101,34 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 			if len(args) == 1 {
 				ws = args[0]
 			}
-			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(ws), &out); err != nil {
+			if ws == "" {
+				return &ui.Error{
+					Code:    "NO_WORKSPACE",
+					Message: "no workspace selected",
+					Hint:    "pass a workspace name or run `kpctl workspace use <name>`",
+				}
+			}
+			// The quota comes from the Workspace object on the compute cluster,
+			// not from the hub's own store. There is no bespoke quota route:
+			// reading one Workspace is a CRUD verb, so it goes through the same
+			// generic /{kind}/{name} path every other kind uses, with the hub
+			// impersonating this caller at the spoke. A tenant's object is named
+			// per cluster ("team-a-kp-az1"), because the same tenant can be
+			// materialized on several.
+			name := ws
+			if cl.Cluster != "" && !strings.HasSuffix(ws, "-"+cl.Cluster) {
+				name = ws + "-" + cl.Cluster
+			}
+			var obj map[string]any
+			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(name), &obj); err != nil {
 				return err
+			}
+			out := map[string]any{"workspace": name, "cluster": cl.Cluster}
+			if spec, ok := obj["spec"].(map[string]any); ok {
+				out["quota"] = spec["quota"]
+			}
+			if status, ok := obj["status"]; ok {
+				out["used"] = status
 			}
 			return emit(a, out)
 		}),

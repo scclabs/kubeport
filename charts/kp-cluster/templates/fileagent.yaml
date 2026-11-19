@@ -41,6 +41,7 @@ spec:
         app.kubernetes.io/component: fileagent
         app.kubernetes.io/instance: {{ $.Release.Name }}
     spec:
+      serviceAccountName: kp-fileagent
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -108,5 +109,52 @@ spec:
     - name: http
       port: {{ $.Values.fileagent.port }}
       targetPort: http
+{{- end }}
+{{- end }}
+
+{{- if .Values.fileagent.enabled }}
+{{- range .Values.fileagent.namespaces }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kp-fileagent
+  namespace: {{ .name }}
+  labels:
+    app.kubernetes.io/name: kubeport
+    app.kubernetes.io/component: fileagent
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+---
+# The file agent's own identity: it discovers which volumes are mounted, and
+# does nothing else with the API. No secrets, no exec, no writes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $.Release.Name }}-fileagent
+  labels:
+    app.kubernetes.io/name: kubeport
+    app.kubernetes.io/component: fileagent
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+rules:
+  - apiGroups: ["storage.scclabs.dev"]
+    resources: ["sharedvolumes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $.Release.Name }}-fileagent
+  labels:
+    app.kubernetes.io/name: kubeport
+    app.kubernetes.io/component: fileagent
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $.Release.Name }}-fileagent
+subjects:
+  - kind: ServiceAccount
+    name: kp-fileagent
+    namespace: {{ .name }}
 {{- end }}
 {{- end }}

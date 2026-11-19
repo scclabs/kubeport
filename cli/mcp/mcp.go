@@ -12,14 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package cli
+// Package mcp is the Model Context Protocol server `kpctl mcp serve` runs.
+//
+// It lives in its own package for the same reason pkg/schema does: the
+// protocol loop, the tool schemas and the calls behind them are one unit that
+// an MCP host depends on, and none of them needs the rest of the CLI. The
+// cobra wiring that starts it stays in cli/.
+package mcp
 
 import (
 	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -37,28 +42,6 @@ const (
 	rpcInvalidParams  = -32602
 	rpcInternalError  = -32603
 )
-
-// NewMCPCommand builds `kpctl mcp`.
-//
-// `kpctl mcp serve` exposes the platform's controls as strongly typed MCP
-// tools over stdio, so Claude Code, Cursor or any MCP host gains cluster
-// inventory, job submission, log inspection and sandbox execution without a
-// Python or Node glue layer.
-func NewMCPCommand(a *ui.Attributes) *cobra.Command {
-	c := &cobra.Command{
-		Use:   "mcp",
-		Short: "Model Context Protocol server for AI agents",
-	}
-	c.AddCommand(&cobra.Command{
-		Use:   "serve",
-		Short: "Serve MCP over stdio (JSON-RPC 2.0)",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return ServeMCP(cmd, a, os.Stdin, os.Stdout)
-		},
-	})
-	return c
-}
 
 // JSON-RPC envelope types. MCP is request/notification based, so every
 // inbound message is routed by method and the id is echoed back.
@@ -90,8 +73,8 @@ type Tool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-// ServeMCP runs the stdio JSON-RPC loop until r is exhausted.
-func ServeMCP(cmd *cobra.Command, a *ui.Attributes, r io.Reader, w io.Writer) error {
+// Serve runs the stdio JSON-RPC loop until r is exhausted.
+func Serve(cmd *cobra.Command, a *ui.Attributes, r io.Reader, w io.Writer) error {
 	in := bufio.NewReaderSize(r, 1<<20)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)

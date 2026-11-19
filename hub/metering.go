@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
@@ -70,25 +71,25 @@ type clusterMeters struct {
 func (h *Hub) metering(w http.ResponseWriter, r *http.Request) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED", message: err.Error()})
+		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
 	q := r.URL.Query()
 	ws := q.Get("workspace")
 	if ws == "" {
-		ws = r.Header.Get(headerWorkspace)
+		ws = r.Header.Get(api.HeaderWorkspace)
 	}
 	if ws == "" && len(p.Workspaces) == 1 {
 		ws = p.Workspaces[0]
 	}
 	if err := p.Authorize("", ws); err != nil {
-		writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN", message: err.Error()})
+		writeErr(w, api.Forbidden(err.Error(), ""))
 		return
 	}
 
 	from, to, err := parseWindow(q.Get("from"), q.Get("to"))
 	if err != nil {
-		writeErr(w, badRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z"))
+		writeErr(w, api.BadRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z"))
 		return
 	}
 

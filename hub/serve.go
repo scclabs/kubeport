@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"k8s.io/client-go/rest"
 
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/web/console"
 )
 
@@ -42,7 +43,7 @@ func (h *Hub) accessLog(next http.Handler) http.Handler {
 		next.ServeHTTP(sw, r)
 		h.log.Debug("hub: request",
 			"method", r.Method, "path", r.URL.Path, "status", sw.status,
-			"duration", time.Since(start).String(), "cluster", r.Header.Get(headerCluster),
+			"duration", time.Since(start).String(), "cluster", r.Header.Get(api.HeaderCluster),
 		)
 	})
 }
@@ -91,7 +92,7 @@ func (h *Hub) serveConsole(r chi.Router) {
 	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
 		p := req.URL.Path
 		if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/k8s/") {
-			writeErr(w, &apiError{status: http.StatusNotFound, code: "NOT_FOUND", message: "no such endpoint: " + p})
+			writeErr(w, api.NotFound("no such endpoint: "+p, ""))
 			return
 		}
 		// An asset request that misses must 404 rather than fall through to
@@ -106,9 +107,9 @@ func (h *Hub) serveConsole(r chi.Router) {
 			return
 		}
 		if !indexExists {
-			writeErr(w, &apiError{status: http.StatusNotFound, code: "NO_CONSOLE",
-				message: "the console is not built into this hub image",
-				hint:    "build web/ with `npm run build` and the binary with `-tags console`"})
+			writeErr(w, &api.Error{Status: http.StatusNotFound, Code: "NO_CONSOLE",
+				Message: "the console is not built into this hub image",
+				Hint:    "build web/ with `npm run build` and the binary with `-tags console`"})
 			return
 		}
 		req.URL.Path = "/"

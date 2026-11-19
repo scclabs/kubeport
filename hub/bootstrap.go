@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/tunnel"
 )
 
@@ -136,9 +137,9 @@ type enrollResponse struct {
 // spoke even with the token.
 func (h *Hub) enrollAgent(w http.ResponseWriter, r *http.Request) {
 	if h.agentCA == nil {
-		writeErr(w, &apiError{status: http.StatusServiceUnavailable, code: "NO_AGENT_CA",
-			message: errNoAgentCA.Error(),
-			hint:    "run kp-hub with --tunnel-tls-cert/key/ca; enrollment reuses that CA"})
+		writeErr(w, &api.Error{Status: http.StatusServiceUnavailable, Code: "NO_AGENT_CA",
+			Message: errNoAgentCA.Error(),
+			Hint:    "run kp-hub with --tunnel-tls-cert/key/ca; enrollment reuses that CA"})
 		return
 	}
 	var req enrollRequest
@@ -147,41 +148,41 @@ func (h *Hub) enrollAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Token == "" || req.CSR == "" {
-		writeErr(w, badRequest("enroll needs a token and a csr", `{"token":"...","cluster":"bj","csr":"<base64 DER>"}`))
+		writeErr(w, api.BadRequest("enroll needs a token and a csr", `{"token":"...","cluster":"bj","csr":"<base64 DER>"}`))
 		return
 	}
 	cluster, err := h.tokens.consume(req.Token, time.Now())
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "BAD_TOKEN", message: err.Error(),
-			hint: "run `kpctl cluster join --name <cluster>` on the hub to mint a new token"})
+		writeErr(w, &api.Error{Status: http.StatusUnauthorized, Code: "BAD_TOKEN", Message: err.Error(),
+			Hint: "run `kpctl cluster join --name <cluster>` on the hub to mint a new token"})
 		return
 	}
 	if req.Cluster != "" && req.Cluster != cluster {
 		// The token names its cluster; a token minted for one cluster must not
 		// enroll another.
-		writeErr(w, &apiError{status: http.StatusForbidden, code: "TOKEN_CLUSTER_MISMATCH",
-			message: fmt.Sprintf("this token enrolls cluster %q, not %q", cluster, req.Cluster)})
+		writeErr(w, &api.Error{Status: http.StatusForbidden, Code: "TOKEN_CLUSTER_MISMATCH",
+			Message: fmt.Sprintf("this token enrolls cluster %q, not %q", cluster, req.Cluster)})
 		return
 	}
 
 	der, err := base64.StdEncoding.DecodeString(req.CSR)
 	if err != nil {
-		writeErr(w, badRequest("csr is not base64 DER", "base64.StdEncoding.EncodeToString(csr.Raw)"))
+		writeErr(w, api.BadRequest("csr is not base64 DER", "base64.StdEncoding.EncodeToString(csr.Raw)"))
 		return
 	}
 	csr, err := x509.ParseCertificateRequest(der)
 	if err != nil {
-		writeErr(w, badRequest("csr: "+err.Error(), "generate it with x509.CreateCertificateRequest"))
+		writeErr(w, api.BadRequest("csr: "+err.Error(), "generate it with x509.CreateCertificateRequest"))
 		return
 	}
 	if err := csr.CheckSignature(); err != nil {
-		writeErr(w, badRequest("csr signature is invalid", "the agent must sign the CSR with the key it will present"))
+		writeErr(w, api.BadRequest("csr signature is invalid", "the agent must sign the CSR with the key it will present"))
 		return
 	}
 
 	leaf, err := signAgentCert(h.agentCA, cluster, csr)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusInternalServerError, code: "SIGN_FAILED", message: err.Error()})
+		writeErr(w, &api.Error{Status: http.StatusInternalServerError, Code: "SIGN_FAILED", Message: err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusCreated, enrollResponse{
@@ -274,7 +275,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 		return err
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
-		return badRequest("invalid JSON body: "+err.Error(), "")
+		return api.BadRequest("invalid JSON body: "+err.Error(), "")
 	}
 	return nil
 }

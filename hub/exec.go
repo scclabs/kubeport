@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
 
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -61,15 +62,15 @@ func (h *Hub) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, ki
 	}
 	var req execRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
-		writeErr(w, badRequest("exec body: "+err.Error(), `{"command": ["sh","-c","echo hi"]}`))
+		writeErr(w, api.BadRequest("exec body: "+err.Error(), `{"command": ["sh","-c","echo hi"]}`))
 		return
 	}
 	if len(req.Command) == 0 {
-		writeErr(w, badRequest("exec needs a command", `{"command": ["sh","-c","echo hi"]}`))
+		writeErr(w, api.BadRequest("exec needs a command", `{"command": ["sh","-c","echo hi"]}`))
 		return
 	}
 	if ns == "" {
-		writeErr(w, badRequest("exec needs a workspace", "pass --workspace so the hub knows which namespace the sandbox is in"))
+		writeErr(w, api.BadRequest("exec needs a workspace", "pass --workspace so the hub knows which namespace the sandbox is in"))
 		return
 	}
 
@@ -100,9 +101,9 @@ func (h *Hub) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, ki
 		VersionedParams(opts, scheme.ParameterCodec)
 	executor, err := remotecommand.NewSPDYExecutor(sc.cfg, http.MethodPost, request.URL())
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusBadGateway, code: "EXEC_UNAVAILABLE",
-			message: "cannot reach the sandbox exec endpoint: " + err.Error(),
-			hint:    "Tunnel-mode clusters carry one HTTP exchange per stream; exec needs Direct mode"})
+		writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: "EXEC_UNAVAILABLE",
+			Message: "cannot reach the sandbox exec endpoint: " + err.Error(),
+			Hint:    "Tunnel-mode clusters carry one HTTP exchange per stream; exec needs Direct mode"})
 		return
 	}
 	runErr := executor.StreamWithContext(r.Context(), remotecommand.StreamOptions{
@@ -157,9 +158,9 @@ func (h *Hub) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim, n
 		name = str("status", "sandboxName")
 	}
 	if name == "" {
-		return nil, &apiError{status: http.StatusConflict, code: "NOT_BOUND",
-			message: "claim " + claim + " has no bound sandbox yet",
-			hint:    "retry with --wait, or check the claim's status.phase"}
+		return nil, &api.Error{Status: http.StatusConflict, Code: "NOT_BOUND",
+			Message: "claim " + claim + " has no bound sandbox yet",
+			Hint:    "retry with --wait, or check the claim's status.phase"}
 	}
 
 	// The pod may be named exactly like the sandbox or carry it as a label;
@@ -174,9 +175,9 @@ func (h *Hub) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim, n
 		return nil, fromAPI(err)
 	}
 	if len(pods.Items) == 0 {
-		return nil, &apiError{status: http.StatusNotFound, code: "NO_POD",
-			message: "sandbox " + name + " has no pod in " + ns,
-			hint:    "the sandbox may still be starting; check `kpctl sandbox list`"}
+		return nil, &api.Error{Status: http.StatusNotFound, Code: "NO_POD",
+			Message: "sandbox " + name + " has no pod in " + ns,
+			Hint:    "the sandbox may still be starting; check `kpctl sandbox list`"}
 	}
 	return &pods.Items[0], nil
 }

@@ -31,17 +31,15 @@ import (
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// Header names kpctl sets. The config file and command flags are resolved
-// client-side into these, so the hub never reads environment variables.
-const (
-	headerCluster   = "X-Kubeport-Cluster"
-	headerWorkspace = "X-Kubeport-Workspace"
-	headerIdemKey   = "X-Kubeport-Idempotency-Key"
-)
+// headerIdemKey carries the idempotency key kpctl sets. The routing headers
+// (X-Kubeport-Cluster / -Workspace) live in hub/api beside the document that
+// describes them.
+const headerIdemKey = "X-Kubeport-Idempotency-Key"
 
 // maxBody bounds a manifest so one request cannot exhaust hub memory.
 const maxBody = 16 << 20
@@ -62,12 +60,10 @@ type call struct {
 func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		return nil, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED",
-			message: err.Error(),
-			hint:    "run `kpctl auth login`, or set KP_API_KEY"}
+		return nil, api.Unauthenticated(err.Error(), "run `kpctl auth login`")
 	}
-	cluster := r.Header.Get(headerCluster)
-	workspace := r.Header.Get(headerWorkspace)
+	cluster := r.Header.Get(api.HeaderCluster)
+	workspace := r.Header.Get(api.HeaderWorkspace)
 	// A key scoped to one workspace is pinned to it. Without this, omitting
 	// the header reached the cluster-wide path and escaped the scope check
 	// entirely, because Authorize only validates a workspace that was named.
@@ -90,17 +86,17 @@ func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 		case 1:
 			cluster = ready[0]
 		case 0:
-			return nil, &apiError{status: http.StatusServiceUnavailable, code: "NO_CLUSTER",
-				message: "no cluster is ready",
-				hint:    "check `kpctl cluster list`; a Tunnel cluster is Ready only while its agent is connected"}
+			return nil, &api.Error{Status: http.StatusServiceUnavailable, Code: "NO_CLUSTER",
+				Message: "no cluster is ready",
+				Hint:    "check `kpctl cluster list`; a Tunnel cluster is Ready only while its agent is connected"}
 		default:
-			return nil, &apiError{status: http.StatusBadRequest, code: "CLUSTER_REQUIRED",
-				message: "several clusters are available",
-				hint:    "pass --cluster, set KP_CLUSTER, or run `kpctl cluster use <name>`"}
+			return nil, &api.Error{Status: http.StatusBadRequest, Code: "CLUSTER_REQUIRED",
+				Message: "several clusters are available",
+				Hint:    "pass --cluster, set KP_CLUSTER, or run `kpctl cluster use <name>`"}
 		}
 	}
 	if err := p.Authorize(cluster, workspace); err != nil {
-		return nil, &apiError{status: http.StatusForbidden, code: "FORBIDDEN", message: err.Error()}
+		return nil, api.Forbidden(err.Error(), "")
 	}
 	return &call{principal: p, cluster: cluster, workspace: workspace}, nil
 }
@@ -158,7 +154,7 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "kind": kind.Kind, "name": name})
 	default:
-		writeErr(w, methodNotAllowed(r.Method))
+		writeErr(w, api.MethodNotAllowed(r.Method))
 	}
 }
 
@@ -199,7 +195,7 @@ func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kin
 	var target dynamic.ResourceInterface = res
 	if kind.Namespaced {
 		if ns == "" {
-			writeErr(w, badRequest("namespaced kind "+kind.Kind+" needs a workspace",
+			writeErr(w, api.BadRequest("namespaced kind "+kind.Kind+" needs a workspace",
 				"set --workspace, KP_WORKSPACE, or run `kpctl workspace use <name>`"))
 			return
 		}
@@ -233,9 +229,7 @@ func (h *Hub) actKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, 
 	obj, err := res.Patch(r.Context(), name, types.MergePatchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			writeErr(w, &apiError{status: http.StatusNotFound, code: "NOT_FOUND",
-				message: fmt.Sprintf("%s %q does not exist", kind.Kind, name),
-				hint:    "run `kpctl " + kind.Name + " list` to see what exists"})
+			writeErr(w, api.NotFound(fmt.Sprintf("%s %q does not exist", kind.Kind, name), "run `kpctl "+kind.Name+" list` to see what exists"))
 			return
 		}
 		writeErr(w, fromAPI(err))
@@ -254,7 +248,7 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 	body := map[string]any{}
 	if raw, _ := io.ReadAll(io.LimitReader(r.Body, maxBody)); len(raw) > 0 {
 		if err := json.Unmarshal(raw, &body); err != nil {
-			return nil, badRequest("invalid action body: "+err.Error(), "")
+			return nil, api.BadRequest("invalid action body: "+err.Error(), "")
 		}
 	}
 	spec := map[string]any{}
@@ -270,13 +264,13 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 	case "scale":
 		replicas, ok := body["replicas"]
 		if !ok {
-			return nil, badRequest("scale needs a replicas field", `{"replicas": 2}`)
+			return nil, api.BadRequest("scale needs a replicas field", `{"replicas": 2}`)
 		}
 		spec["replicas"] = replicas
 	case "rollout":
 		image, ok := body["image"].(string)
 		if !ok || image == "" {
-			return nil, badRequest("rollout needs an image", `{"image": "registry/name:tag"}`)
+			return nil, api.BadRequest("rollout needs an image", `{"image": "registry/name:tag"}`)
 		}
 		spec["image"] = image
 	case "resize":
@@ -285,7 +279,7 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 		// recreated, and reports that through status.
 		instanceType, ok := body["instanceType"].(string)
 		if !ok || instanceType == "" {
-			return nil, badRequest("resize needs an instanceType", `{"instanceType": "a100-1"}`)
+			return nil, api.BadRequest("resize needs an instanceType", `{"instanceType": "a100-1"}`)
 		}
 		spec["instanceType"] = instanceType
 	case "release":
@@ -296,15 +290,15 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 	case "exec":
 		// SandboxClaim :exec is handled before this switch (hub/exec.go); any
 		// other kind has no command surface.
-		return nil, &apiError{status: http.StatusNotImplemented, code: "NOT_A_PATCH",
-			message: "exec is only available on a sandbox claim",
-			hint:    "only sandbox claims can be exec'd; use the SSH gateway for devboxes"}
+		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
+			Message: "exec is only available on a sandbox claim",
+			Hint:    "only sandbox claims can be exec'd; use the SSH gateway for devboxes"}
 	case "upload", "download":
-		return nil, &apiError{status: http.StatusNotImplemented, code: "NOT_A_PATCH",
-			message: ":" + action + " is not a spec change",
-			hint:    "file transfer needs a byte stream; use the /k8s proxy's pod/cp equivalent"}
+		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
+			Message: ":" + action + " is not a spec change",
+			Hint:    "file transfer needs a byte stream; use the /k8s proxy's pod/cp equivalent"}
 	default:
-		return nil, badRequest("unknown action :"+action,
+		return nil, api.BadRequest("unknown action :"+action,
 			"supported: stop, start, resume, pause, unpause, scale, rollout, resize, release")
 	}
 	return json.Marshal(map[string]any{"spec": spec})
@@ -319,7 +313,7 @@ func namespaceFor(kind *kinds.Kind, c *call, r *http.Request) string {
 	if !kind.Namespaced || kind.ClusterScoped {
 		return ""
 	}
-	ws := r.Header.Get(headerWorkspace)
+	ws := r.Header.Get(api.HeaderWorkspace)
 	if ws == "" {
 		ws = c.workspace
 	}
@@ -335,13 +329,13 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 	if !json.Valid(raw) {
 		converted, err := yaml.YAMLToJSON(raw)
 		if err != nil {
-			return nil, badRequest("manifest is neither JSON nor YAML: "+err.Error(), "")
+			return nil, api.BadRequest("manifest is neither JSON nor YAML: "+err.Error(), "")
 		}
 		jsonRaw = converted
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(jsonRaw, &doc); err != nil {
-		return nil, badRequest("decode manifest: "+err.Error(), "")
+		return nil, api.BadRequest("decode manifest: "+err.Error(), "")
 	}
 
 	obj := &unstructured.Unstructured{Object: doc}
@@ -369,7 +363,7 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 		}
 	}
 	if obj.GetName() == "" {
-		return nil, badRequest("manifest has no name",
+		return nil, api.BadRequest("manifest has no name",
 			"add a name field or metadata.name, or pass the name in the request path")
 	}
 	if obj.GetAPIVersion() == "" {
@@ -407,55 +401,34 @@ func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 	defer func() { _ = r.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
 	if err != nil {
-		return nil, badRequest("read body: "+err.Error(), "")
+		return nil, api.BadRequest("read body: "+err.Error(), "")
 	}
 	if len(raw) == 0 {
-		return nil, badRequest("empty body", "pipe a JSON or YAML manifest on stdin")
+		return nil, api.BadRequest("empty body", "pipe a JSON or YAML manifest on stdin")
 	}
 	return raw, nil
 }
 
-// apiError is the structured failure every endpoint returns.
-type apiError struct {
-	status    int
-	code      string
-	message   string
-	hint      string
-	retryable bool
-}
-
-func (e *apiError) Error() string { return e.code + ": " + e.message }
-
-func badRequest(message, hint string) *apiError {
-	return &apiError{status: http.StatusBadRequest, code: "BAD_REQUEST", message: message, hint: hint}
-}
-
-func methodNotAllowed(method string) *apiError {
-	return &apiError{status: http.StatusMethodNotAllowed, code: "METHOD_NOT_ALLOWED", message: method + " is not supported here"}
-}
-
 // fromAPI maps a Kubernetes status error onto the hub's error vocabulary.
-func fromAPI(err error) *apiError {
-	var ae *apiError
+func fromAPI(err error) *api.Error {
+	var ae *api.Error
 	if errors.As(err, &ae) {
 		return ae
 	}
 	switch {
 	case apierrors.IsNotFound(err):
-		return &apiError{status: http.StatusNotFound, code: "NOT_FOUND", message: err.Error()}
+		return api.NotFound(err.Error(), "")
 	case apierrors.IsForbidden(err):
-		return &apiError{status: http.StatusForbidden, code: "FORBIDDEN",
-			message: err.Error(),
-			hint:    "the API key is valid but its identity lacks RBAC for this resource in the target cluster"}
+		return api.Forbidden(err.Error(), "the API key is valid but its identity lacks RBAC for this resource in the target cluster")
 	case apierrors.IsConflict(err):
-		return &apiError{status: http.StatusConflict, code: "CONFLICT", message: err.Error(), retryable: true}
+		return &api.Error{Status: http.StatusConflict, Code: "CONFLICT", Message: err.Error(), Retryable: true}
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
-		return &apiError{status: http.StatusUnprocessableEntity, code: "INVALID", message: err.Error()}
+		return &api.Error{Status: http.StatusUnprocessableEntity, Code: "INVALID", Message: err.Error()}
 	case apierrors.IsAlreadyExists(err):
-		return &apiError{status: http.StatusConflict, code: "ALREADY_EXISTS", message: err.Error()}
+		return &api.Error{Status: http.StatusConflict, Code: "ALREADY_EXISTS", Message: err.Error()}
 	case apierrors.IsServerTimeout(err), apierrors.IsTimeout(err), apierrors.IsTooManyRequests(err):
-		return &apiError{status: http.StatusServiceUnavailable, code: "CLUSTER_BUSY", message: err.Error(), retryable: true}
+		return &api.Error{Status: http.StatusServiceUnavailable, Code: "CLUSTER_BUSY", Message: err.Error(), Retryable: true}
 	default:
-		return &apiError{status: http.StatusBadGateway, code: "CLUSTER_ERROR", message: err.Error(), retryable: true}
+		return &api.Error{Status: http.StatusBadGateway, Code: "CLUSTER_ERROR", Message: err.Error(), Retryable: true}
 	}
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package api
 
 import (
 	"net/http"
@@ -21,6 +21,10 @@ import (
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/schema"
 )
+
+// version is the documented API version. It moves with the hub's build only
+// when the wire shape changes, which is what a client pinning it expects.
+const version = "v1alpha1"
 
 // The semantic API's OpenAPI document.
 //
@@ -34,11 +38,15 @@ import (
 // OpenAPI 3.1, not 3.0: 3.1 schemas are JSON Schema 2020-12, which is what the
 // `kpctl schema` output already is, so the two agree field for field.
 
-func (h *Hub) openapi(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, buildOpenAPI())
+// Handler serves the document as JSON.
+func Handler() http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, Build())
+	}
 }
 
-func buildOpenAPI() map[string]any {
+// Build returns the OpenAPI 3.1 document.
+func Build() map[string]any {
 	paths := map[string]any{}
 	tags := []map[string]string{}
 
@@ -121,7 +129,7 @@ func buildOpenAPI() map[string]any {
 		"openapi": "3.1.0",
 		"info": map[string]any{
 			"title":       "kubeport hub",
-			"version":     Version,
+			"version":     version,
 			"description": "One semantic API over every compute cluster. Every call is relayed to a spoke as the caller's impersonated identity.",
 		},
 		"servers":  []any{map[string]any{"url": "/"}},
@@ -268,13 +276,13 @@ func queryParam(name, description string) map[string]any {
 }
 
 func clusterParam() map[string]any {
-	return map[string]any{"name": headerCluster, "in": "header", "required": false,
+	return map[string]any{"name": HeaderCluster, "in": "header", "required": false,
 		"description": "target cluster; the query parameter `cluster` is equivalent",
 		"schema":      map[string]any{"type": "string"}}
 }
 
 func workspaceParam(needed bool) map[string]any {
-	return map[string]any{"name": headerWorkspace, "in": "header", "required": needed,
+	return map[string]any{"name": HeaderWorkspace, "in": "header", "required": needed,
 		"description": "tenant workspace for a namespaced kind",
 		"schema":      map[string]any{"type": "string"}}
 }

@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -51,7 +52,7 @@ func podPrefixForKind(kind *kinds.Kind) bool {
 // hub buffering a single line.
 func (h *Hub) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, name, ns string) {
 	if !podPrefixForKind(kind) {
-		writeErr(w, badRequest(kind.Kind+" has no pod logs", "logs are available for DevBox, TrainJob, InferService, RLJob, Sandbox and ImageBuild"))
+		writeErr(w, api.BadRequest(kind.Kind+" has no pod logs", "logs are available for DevBox, TrainJob, InferService, RLJob, Sandbox and ImageBuild"))
 		return
 	}
 	q := r.URL.Query()
@@ -116,7 +117,7 @@ func (h *Hub) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, kin
 // module can never silently break log streaming here.
 func (h *Hub) resolvePod(r *http.Request, sc *scoped, kind *kinds.Kind, name, ns string) (*corev1.Pod, error) {
 	if ns == "" {
-		return nil, badRequest("logs need a workspace", "pass --workspace so the hub knows which namespace to read")
+		return nil, api.BadRequest("logs need a workspace", "pass --workspace so the hub knows which namespace to read")
 	}
 	cs := clientsetFor(sc.cfg)
 
@@ -141,9 +142,9 @@ func (h *Hub) resolvePod(r *http.Request, sc *scoped, kind *kinds.Kind, name, ns
 	// workload (devbox, sandbox) is named.
 	pod, getErr := cs.CoreV1().Pods(ns).Get(r.Context(), name, metav1.GetOptions{})
 	if getErr != nil {
-		return nil, &apiError{status: http.StatusNotFound, code: "POD_NOT_FOUND",
-			message: fmt.Sprintf("no pod carries logs for %s %s yet", kind.Kind, name),
-			hint:    "wait for the workload to reach Running, then retry"}
+		return nil, &api.Error{Status: http.StatusNotFound, Code: "POD_NOT_FOUND",
+			Message: fmt.Sprintf("no pod carries logs for %s %s yet", kind.Kind, name),
+			Hint:    "wait for the workload to reach Running, then retry"}
 	}
 	return pod, nil
 }

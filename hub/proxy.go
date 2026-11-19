@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
@@ -33,34 +34,34 @@ import (
 func (h *Hub) proxyKubernetes(w http.ResponseWriter, r *http.Request) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED", message: err.Error()})
+		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
 
 	rest := strings.TrimPrefix(r.URL.Path, "/k8s/clusters/")
 	cluster, tail, ok := strings.Cut(rest, "/")
 	if !ok || cluster == "" {
-		writeErr(w, badRequest("missing cluster name", "path is /k8s/clusters/{cluster}/{api-path}"))
+		writeErr(w, api.BadRequest("missing cluster name", "path is /k8s/clusters/{cluster}/{api-path}"))
 		return
 	}
-	workspace := r.Header.Get(headerWorkspace)
+	workspace := r.Header.Get(api.HeaderWorkspace)
 	im, err := p.For(cluster, workspace)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN", message: err.Error()})
+		writeErr(w, api.Forbidden(err.Error(), ""))
 		return
 	}
 
 	rm, err := h.dial(r.Context(), cluster)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusServiceUnavailable, code: "CLUSTER_UNAVAILABLE",
-			message: err.Error(), hint: "check `kpctl cluster list` and the cluster's ManagedCluster conditions"})
+		writeErr(w, &api.Error{Status: http.StatusServiceUnavailable, Code: "CLUSTER_UNAVAILABLE",
+			Message: err.Error(), Hint: "check `kpctl cluster list` and the cluster's ManagedCluster conditions"})
 		return
 	}
 
 	target, err := url.Parse(rm.config.Host)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusBadGateway, code: "BAD_CLUSTER_CONFIG",
-			message: "cluster " + cluster + " has an invalid API server address: " + err.Error()})
+		writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: "BAD_CLUSTER_CONFIG",
+			Message: "cluster " + cluster + " has an invalid API server address: " + err.Error()})
 		return
 	}
 
@@ -83,8 +84,8 @@ func (h *Hub) proxyKubernetes(w http.ResponseWriter, r *http.Request) {
 		Transport:     clusterTransport(rm),
 		FlushInterval: -1, // stream logs and watches immediately
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			writeErr(w, &apiError{status: http.StatusBadGateway, code: "CLUSTER_UNAVAILABLE",
-				message: "cluster " + cluster + " did not answer: " + err.Error(), retryable: true})
+			writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: "CLUSTER_UNAVAILABLE",
+				Message: "cluster " + cluster + " did not answer: " + err.Error(), Retryable: true})
 		},
 	}
 	proxy.ServeHTTP(w, r)

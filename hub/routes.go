@@ -15,8 +15,6 @@
 package hub
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -27,6 +25,7 @@ import (
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
@@ -73,7 +72,7 @@ func (h *Hub) routes(mux *http.ServeMux) {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/version", h.version)
 		r.Get("/kinds", h.listKinds)
-		r.Get("/openapi.json", h.openapi)
+		r.Get("/openapi.json", api.Handler())
 		r.Get("/whoami", h.whoami)
 		r.Get("/auth/methods", h.authMethods)
 		r.Post("/auth/login", h.login)
@@ -160,9 +159,7 @@ func (h *Hub) listKinds(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) caller(w http.ResponseWriter, r *http.Request) (*identity.Principal, bool) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED",
-			message: err.Error(),
-			hint:    "run `kpctl auth login`, or set KP_API_KEY"})
+		writeErr(w, api.Unauthenticated(err.Error(), "run `kpctl auth login`"))
 		return nil, false
 	}
 	return p, true
@@ -171,9 +168,7 @@ func (h *Hub) caller(w http.ResponseWriter, r *http.Request) (*identity.Principa
 // requireCluster checks the caller's key may reach one named cluster.
 func (h *Hub) requireCluster(w http.ResponseWriter, p *identity.Principal, cluster string) bool {
 	if err := p.Authorize(cluster, ""); err != nil {
-		writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN",
-			message: err.Error(),
-			hint:    "this API key is scoped to other clusters"})
+		writeErr(w, api.Forbidden(err.Error(), "this API key is scoped to other clusters"))
 		return false
 	}
 	return true
@@ -189,7 +184,7 @@ func (h *Hub) requireCluster(w http.ResponseWriter, p *identity.Principal, clust
 func (h *Hub) whoami(w http.ResponseWriter, r *http.Request) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED", message: err.Error()})
+		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
 	// Empty lists are rendered as [] rather than null: a console that checks
@@ -217,10 +212,10 @@ func orEmpty(v []string) []string {
 // handleClusterKind routes /clusters/{cluster}/kinds/{kind}[/{name}] by folding
 // the path segments into the headers the shared handler already reads.
 func (h *Hub) handleClusterKind(w http.ResponseWriter, r *http.Request) {
-	r.Header.Set(headerCluster, chi.URLParam(r, "cluster"))
+	r.Header.Set(api.HeaderCluster, chi.URLParam(r, "cluster"))
 	tail := chi.URLParam(r, "*")
-	if v := r.URL.Query().Get("workspace"); v != "" && r.Header.Get(headerWorkspace) == "" {
-		r.Header.Set(headerWorkspace, v)
+	if v := r.URL.Query().Get("workspace"); v != "" && r.Header.Get(api.HeaderWorkspace) == "" {
+		r.Header.Set(api.HeaderWorkspace, v)
 	}
 	h.serveKindByPath(w, r, chi.URLParam(r, "kind"), tail)
 }
@@ -240,7 +235,7 @@ func (h *Hub) handleActiveClusterAPI(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) serveKindByPath(w http.ResponseWriter, r *http.Request, kindName, tail string) {
 	found, err := kinds.LookupKind(kindName)
 	if err != nil {
-		writeErr(w, badRequest(err.Error(), "GET /api/v1/kinds lists every addressable kind"))
+		writeErr(w, api.BadRequest(err.Error(), "GET /api/v1/kinds lists every addressable kind"))
 		return
 	}
 	c, err := h.resolveCall(r)
@@ -334,12 +329,12 @@ func (h *Hub) clusterOverview(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) workspaceOverview(w http.ResponseWriter, r *http.Request) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED", message: err.Error()})
+		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
 	ws := chi.URLParam(r, "workspace")
 	if err := p.Authorize("", ws); err != nil {
-		writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN", message: err.Error()})
+		writeErr(w, api.Forbidden(err.Error(), ""))
 		return
 	}
 
@@ -417,30 +412,11 @@ func (h *Hub) toListItem(mc *clusterv1alpha1.ManagedCluster) ListItem {
 	}
 }
 
-// writeJSON writes one JSON document with the hub's content type.
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
+// writeJSON and writeErr are the hub/api writers under this package's names,
+// so a handler reads the same as it always did.
+func writeJSON(w http.ResponseWriter, status int, v any) { api.WriteJSON(w, status, v) }
 
-// writeErr renders an apiError, or wraps anything else as a cluster error.
-func writeErr(w http.ResponseWriter, err error) {
-	var ae *apiError
-	if !errors.As(err, &ae) {
-		ae = fromAPI(err)
-	}
-	out := APIError{Code: ae.code, Message: ae.message, Hint: ae.hint, Retryable: ae.retryable}
-	writeJSON(w, ae.status, out)
-}
+func writeErr(w http.ResponseWriter, err error) { api.WriteErr(w, err, fromAPI) }
 
-// APIError is the structured error every hub endpoint returns so kpctl and AI
-// agents can react without parsing prose. Its field names are the same
-// `{"code","message","hint","retryable"}` shape kpctl emits in agent mode, so
-// one decoder handles both hops.
-type APIError struct {
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	Hint      string `json:"hint,omitempty"`
-	Retryable bool   `json:"retryable"`
-}
+// fromAPI is passed to api.WriteErr so a Kubernetes status error becomes the
+// hub's vocabulary; it is declared in kindapi.go.

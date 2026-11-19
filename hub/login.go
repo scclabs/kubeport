@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/hub/auth"
 )
 
@@ -47,33 +48,31 @@ type loginResponse struct {
 // login exchanges "user@tenant" plus a password for a session token.
 func (h *Hub) login(w http.ResponseWriter, r *http.Request) {
 	if h.keys == nil {
-		writeErr(w, &apiError{status: http.StatusServiceUnavailable, code: "NO_ACCOUNTS",
-			message: "this hub has no accounts configured",
-			hint:    "start kp-hub with --accounts-file, or authenticate with an API key"})
+		writeErr(w, &api.Error{Status: http.StatusServiceUnavailable, Code: "NO_ACCOUNTS",
+			Message: "this hub has no accounts configured",
+			Hint:    "start kp-hub with --accounts-file, or authenticate with an API key"})
 		return
 	}
 	var req loginRequest
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 	if err != nil {
-		writeErr(w, badRequest("unreadable request body", "send {\"user\":\"alice@acme\",\"password\":\"...\"}"))
+		writeErr(w, api.BadRequest("unreadable request body", "send {\"user\":\"alice@acme\",\"password\":\"...\"}"))
 		return
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
-		writeErr(w, badRequest("request body is not JSON", "send {\"user\":\"alice@acme\",\"password\":\"...\"}"))
+		writeErr(w, api.BadRequest("request body is not JSON", "send {\"user\":\"alice@acme\",\"password\":\"...\"}"))
 		return
 	}
 
 	token, p, expires, err := h.keys.Login(req.User, req.Password)
 	switch {
 	case errors.Is(err, auth.ErrAccountDisabled):
-		writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN", message: err.Error(),
-			hint: "ask an operator to re-enable the account"})
+		writeErr(w, api.Forbidden(err.Error(), "ask an operator to re-enable the account"))
 		return
 	case errors.Is(err, auth.ErrBadCredentials):
 		// Same answer for an unknown user and a wrong password: a login form
 		// that distinguishes them enumerates accounts for free.
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED",
-			message: "invalid user or password", hint: "the login is {\"user\":\"<name>@<tenant>\"}"})
+		writeErr(w, api.Unauthenticated("invalid user or password", "the login is {\"user\":\"<name>@<tenant>\"}"))
 		return
 	case err != nil:
 		writeErr(w, err)
@@ -91,8 +90,8 @@ func (h *Hub) login(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) oidcStart(w http.ResponseWriter, r *http.Request) {
 	loc, err := h.keys.OIDCStart()
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusNotFound, code: "OIDC_UNAVAILABLE",
-			message: err.Error(), hint: "start kp-hub with --oidc-issuer and --oidc-client-id"})
+		writeErr(w, &api.Error{Status: http.StatusNotFound, Code: "OIDC_UNAVAILABLE",
+			Message: err.Error(), Hint: "start kp-hub with --oidc-issuer and --oidc-client-id"})
 		return
 	}
 	http.Redirect(w, r, loc, http.StatusFound)
@@ -105,14 +104,14 @@ func (h *Hub) oidcStart(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "SSO_FAILED",
-			message: "the identity provider refused the login: " + e,
-			hint:    q.Get("error_description")})
+		writeErr(w, &api.Error{Status: http.StatusUnauthorized, Code: "SSO_FAILED",
+			Message: "the identity provider refused the login: " + e,
+			Hint:    q.Get("error_description")})
 		return
 	}
 	token, p, _, err := h.keys.OIDCFinish(q.Get("state"), q.Get("code"))
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "SSO_FAILED", message: err.Error()})
+		writeErr(w, &api.Error{Status: http.StatusUnauthorized, Code: "SSO_FAILED", Message: err.Error()})
 		return
 	}
 	dest := h.cfg.ConsoleURL

@@ -29,6 +29,7 @@ import (
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -72,29 +73,29 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 	if req.Cluster != "" {
 		c.cluster = req.Cluster
 		if err := c.principal.Authorize(c.cluster, c.workspace); err != nil {
-			writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN", message: err.Error()})
+			writeErr(w, api.Forbidden(err.Error(), ""))
 			return
 		}
 	}
 
 	jsonRaw, err := yaml.YAMLToJSON([]byte(req.Manifest))
 	if err != nil {
-		writeErr(w, badRequest("manifest is not valid YAML: "+err.Error(), ""))
+		writeErr(w, api.BadRequest("manifest is not valid YAML: "+err.Error(), ""))
 		return
 	}
 	var obj unstructured.Unstructured
 	if err := json.Unmarshal(jsonRaw, &obj.Object); err != nil {
-		writeErr(w, badRequest("decode manifest: "+err.Error(), ""))
+		writeErr(w, api.BadRequest("decode manifest: "+err.Error(), ""))
 		return
 	}
 	found, err := kinds.LookupKind(obj.GetKind())
 	if err != nil {
-		writeErr(w, badRequest(err.Error(), "GET /api/v1/kinds lists every addressable kind"))
+		writeErr(w, api.BadRequest(err.Error(), "GET /api/v1/kinds lists every addressable kind"))
 		return
 	}
 	kind := &found
 	if obj.GetName() == "" {
-		writeErr(w, badRequest("manifest has no metadata.name", ""))
+		writeErr(w, api.BadRequest("manifest has no metadata.name", ""))
 		return
 	}
 
@@ -106,7 +107,7 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 	ns := obj.GetNamespace()
 	if kind.Namespaced && ns == "" {
 		if c.workspace == "" {
-			writeErr(w, badRequest("manifest for "+kind.Kind+" has no namespace and no workspace was selected",
+			writeErr(w, api.BadRequest("manifest for "+kind.Kind+" has no namespace and no workspace was selected",
 				"set metadata.namespace, --workspace, or KP_WORKSPACE"))
 			return
 		}
@@ -127,7 +128,7 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 
 	payload, err := json.Marshal(obj.Object)
 	if err != nil {
-		writeErr(w, badRequest("encode manifest: "+err.Error(), ""))
+		writeErr(w, api.BadRequest("encode manifest: "+err.Error(), ""))
 		return
 	}
 	opts := metav1.PatchOptions{FieldManager: "kpctl", Force: ptr(true)}
@@ -157,26 +158,24 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) joinCluster(w http.ResponseWriter, r *http.Request) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED", message: err.Error()})
+		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
 	if p.KeyID == "" && len(p.Workspaces) > 0 {
 		// A tenant key may not mint a cluster registration.
-		writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN",
-			message: "this key is scoped to tenant workspaces and cannot register a cluster",
-			hint:    "use an administrative key"})
+		writeErr(w, api.Forbidden("this key is scoped to tenant workspaces and cannot register a cluster", "use an administrative key"))
 		return
 	}
 	name := r.URL.Query().Get("name")
 	if name == "" {
-		writeErr(w, badRequest("missing name", "POST /api/v1/clusters/join?name=beijing-gpu"))
+		writeErr(w, api.BadRequest("missing name", "POST /api/v1/clusters/join?name=beijing-gpu"))
 		return
 	}
 
 	var existing clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &existing); err == nil {
-		writeErr(w, &apiError{status: http.StatusConflict, code: "ALREADY_JOINED",
-			message: "cluster " + name + " is already registered"})
+		writeErr(w, &api.Error{Status: http.StatusConflict, Code: "ALREADY_JOINED",
+			Message: "cluster " + name + " is already registered"})
 		return
 	}
 
@@ -186,7 +185,7 @@ func (h *Hub) joinCluster(w http.ResponseWriter, r *http.Request) {
 	// agent dials, which is the point.
 	token, expires, err := h.tokens.issue(name, time.Now())
 	if err != nil {
-		writeErr(w, &apiError{status: http.StatusInternalServerError, code: "TOKEN_FAILED", message: err.Error()})
+		writeErr(w, &api.Error{Status: http.StatusInternalServerError, Code: "TOKEN_FAILED", Message: err.Error()})
 		return
 	}
 	values := map[string]any{

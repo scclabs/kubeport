@@ -22,9 +22,10 @@ hub.go        Config, Hub, New, Start, dial/dialFor
 auth/         caller authentication: bearer token -> *identity.Principal (API key today, OIDC/account login plug in here)
 clustermgr/   the route pool: Direct kubeconfig or live tunnel per cluster, invalidation on session drop
 aggregator/   cross-cluster SharedInformer cache + per-flavor startable counts
+api/          the HTTP contract: structured errors + codes, the response writers,
+              and the OpenAPI 3.1 document generated from the kind table
 routes.go     the route table + cluster/workspace overviews, /whoami
-openapi.go    the semantic API as OpenAPI 3.1, generated from the kind table
-api.go        generic CRUD: serveKind, create, actions-as-merge-patch, errors
+kindapi.go    generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI
 apply.go      server-side apply + `clusters/join`, which mints the enrollment token
 bootstrap.go  enrollment: single-use token -> CSR -> CA-signed agent certificate
 stream.go     pod log resolution and streaming

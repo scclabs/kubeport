@@ -16,54 +16,259 @@ package hub
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
 // routes installs every hub endpoint:
 //
-//	/healthz, /readyz              liveness and readiness
-//	/api/v1/clusters               cross-cluster inventory
-//	/api/v1/clusters/{cluster}     single cluster detail
-//	/api/v1/workspaces/{ws}/overview  tenant ladder
-//	/k8s/clusters/{cluster}/*      native Kubernetes API proxy
-//	/                             embedded web console
+//	/healthz, /readyz                    liveness and readiness
+//	/api/v1/version                      hub build
+//	/api/v1/kinds                        the addressable kind inventory
+//	/api/v1/clusters                     cluster inventory
+//	/api/v1/clusters/join                registration values for a new cluster
+//	/api/v1/clusters/{cluster}           one cluster, with its overview
+//	/api/v1/workspaces/{ws}/overview     tenant ladder across clusters
+//	/api/v1/apply                        server-side apply of a manifest
+//	/api/v1/clusters/{c}/kinds/{k}[/{n}] per-cluster addressing without headers
+//	/api/v1/{kind}[/{name}[:action]]     semantic CRUD, kubectl-shaped
+//	/api/v1/{kind}/{name}/logs           log streaming
+//	/k8s/clusters/{cluster}/{api-path}   native Kubernetes API proxy
+//	/                                    embedded web console
+//
+// The semantic API deliberately mirrors kubectl's grammar — a noun, then a
+// name, then an optional action — because that is the shape an agent already
+// knows. The header-based routing (`X-Kubeport-Cluster`) exists so a script can
+// set the target once instead of threading it through every path.
 func (h *Hub) routes(mux *http.ServeMux) {
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.Recoverer, middleware.RealIP)
+	r.Use(middleware.RequestID, middleware.Recoverer, middleware.RealIP, h.accessLog)
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "agents": h.tunnelCount()})
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 	})
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Get("/version", h.version)
+		r.Get("/kinds", h.listKinds)
+		r.Post("/apply", h.apply)
+
 		r.Get("/clusters", h.listClusters)
+		r.Post("/clusters/join", h.joinCluster)
 		r.Get("/clusters/{cluster}", h.getCluster)
+		r.Get("/clusters/{cluster}/overview", h.clusterOverview)
+
+		r.Get("/workspaces/{workspace}/overview", h.workspaceOverview)
+
+		// Per-cluster addressing for callers that cannot set a header (a
+		// browser form, a plain curl). It shares the header path's handler.
+		r.HandleFunc("/clusters/{cluster}/kinds/{kind}", h.handleClusterKind)
+		r.HandleFunc("/clusters/{cluster}/kinds/{kind}/*", h.handleClusterKind)
+
+		r.HandleFunc("/{kind}", h.handleActiveClusterAPI)
+		r.HandleFunc("/{kind}/*", h.handleActiveClusterAPI)
 	})
 
 	r.Handle("/k8s/clusters/*", http.HandlerFunc(h.proxyKubernetes))
 
-	if h.cfg.ConsoleDir != "" {
-		fs := http.FileServer(http.Dir(h.cfg.ConsoleDir))
-		r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
-			if strings.HasPrefix(req.URL.Path, "/api/") || strings.HasPrefix(req.URL.Path, "/k8s/") {
-				http.NotFound(w, req)
-				return
-			}
-			fs.ServeHTTP(w, req)
-		})
-	}
+	h.serveConsole(r)
 
 	mux.Handle("/", r)
+}
+
+// version reports the hub build so `kpctl version` can compare client and
+// server without a second call.
+func (h *Hub) version(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version": Version,
+		"agents":  h.tunnelCount(),
+	})
+}
+
+// listKinds publishes the kind table.
+//
+// An agent that cannot introspect kinds invents fields, so this endpoint is part
+// of the product, not a debug aid: it is what `kpctl schema` renders and what a
+// model reads before it writes a manifest.
+func (h *Hub) listKinds(w http.ResponseWriter, _ *http.Request) {
+	items := make([]map[string]any, 0, len(kinds.Kinds))
+	for _, k := range kinds.Kinds {
+		items = append(items, map[string]any{
+			"name":          k.Name,
+			"kind":          k.Kind,
+			"group":         k.Group,
+			"version":       k.Version,
+			"plural":        k.Plural,
+			"namespaced":    k.Namespaced,
+			"clusterScoped": k.ClusterScoped,
+			"apiResource":   k.APIResource(),
+			"aliases":       k.Aliases,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+}
+
+// handleClusterKind routes /clusters/{cluster}/kinds/{kind}[/{name}] by folding
+// the path segments into the headers the shared handler already reads.
+func (h *Hub) handleClusterKind(w http.ResponseWriter, r *http.Request) {
+	r.Header.Set(headerCluster, chi.URLParam(r, "cluster"))
+	tail := chi.URLParam(r, "*")
+	if v := r.URL.Query().Get("workspace"); v != "" && r.Header.Get(headerWorkspace) == "" {
+		r.Header.Set(headerWorkspace, v)
+	}
+	h.serveKindByPath(w, r, chi.URLParam(r, "kind"), tail)
+}
+
+// handleActiveClusterAPI routes /{kind}[/{name}] against the caller's cluster.
+//
+// The cluster comes from the header or the caller's sole Ready cluster; that
+// resolution happens in resolveCall so the error a caller sees names the fix
+// (pass --cluster) rather than a generic 404.
+func (h *Hub) handleActiveClusterAPI(w http.ResponseWriter, r *http.Request) {
+	tail := chi.URLParam(r, "*")
+	h.serveKindByPath(w, r, chi.URLParam(r, "kind"), tail)
+}
+
+// serveKindByPath resolves the kind, splits an optional action off the name and
+// hands off to serveKind.
+func (h *Hub) serveKindByPath(w http.ResponseWriter, r *http.Request, kindName, tail string) {
+	found, err := kinds.LookupKind(kindName)
+	if err != nil {
+		writeErr(w, badRequest(err.Error(), "GET /api/v1/kinds lists every addressable kind"))
+		return
+	}
+	c, err := h.resolveCall(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+
+	tail = strings.Trim(tail, "/")
+	// /{kind}/{name}/logs is the conventional spelling; the colon form is
+	// accepted too because it reads better on a command line.
+	if name, action, ok := strings.Cut(tail, "/"); ok && action == "logs" {
+		tail = name + ":logs"
+	}
+	h.serveKind(w, r, c, &found, tail)
+}
+
+// listClusters is the cross-cluster inventory.
+func (h *Hub) listClusters(w http.ResponseWriter, r *http.Request) {
+	var list clusterv1alpha1.ManagedClusterList
+	if err := h.client.List(r.Context(), &list); err != nil {
+		writeErr(w, fromAPI(err))
+		return
+	}
+	items := make([]ListItem, 0, len(list.Items))
+	for i := range list.Items {
+		items = append(items, h.toListItem(&list.Items[i]))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+}
+
+func (h *Hub) getCluster(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "cluster")
+	var mc clusterv1alpha1.ManagedCluster
+	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
+		writeErr(w, fromAPI(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, h.toListItem(&mc))
+}
+
+// clusterOverview summarizes one cluster for the console's landing card.
+func (h *Hub) clusterOverview(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "cluster")
+	var mc clusterv1alpha1.ManagedCluster
+	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
+		writeErr(w, fromAPI(err))
+		return
+	}
+	out := map[string]any{"cluster": h.toListItem(&mc)}
+	if rm, err := h.dial(r.Context(), name); err == nil {
+		if ns, err := listPodsFor(r.Context(), rm.config, metav1.NamespaceAll); err == nil {
+			running := 0
+			for i := range ns {
+				if ns[i].DeletionTimestamp == nil && ns[i].Status.Phase == "Running" {
+					running++
+				}
+			}
+			out["pods"] = map[string]any{"running": running, "total": len(ns)}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// workspaceOverview answers "what does this tenant have, everywhere" — the
+// question a developer asks before starting work, which no single cluster can
+// answer.
+func (h *Hub) workspaceOverview(w http.ResponseWriter, r *http.Request) {
+	p, err := h.authenticate(r)
+	if err != nil {
+		writeErr(w, &apiError{status: http.StatusUnauthorized, code: "UNAUTHENTICATED", message: err.Error()})
+		return
+	}
+	ws := chi.URLParam(r, "workspace")
+	if err := p.Authorize("", ws); err != nil {
+		writeErr(w, &apiError{status: http.StatusForbidden, code: "FORBIDDEN", message: err.Error()})
+		return
+	}
+
+	var list clusterv1alpha1.ManagedClusterList
+	if err := h.client.List(r.Context(), &list); err != nil {
+		writeErr(w, fromAPI(err))
+		return
+	}
+	ns := wellknown.WorkspaceNamespace(ws)
+
+	type clusterView struct {
+		Cluster string         `json:"cluster"`
+		Ready   bool           `json:"ready"`
+		Objects map[string]any `json:"objects,omitempty"`
+		Error   string         `json:"error,omitempty"`
+	}
+	views := make([]clusterView, 0, len(list.Items))
+	for i := range list.Items {
+		mc := &list.Items[i]
+		view := clusterView{Cluster: mc.Name, Ready: h.hasTunnel(mc.Name) || mc.Status.Phase == clusterv1alpha1.ClusterReady}
+		if !view.Ready {
+			views = append(views, view)
+			continue
+		}
+		sc, err := h.scope(r.Context(), p, mc.Name, ws)
+		if err != nil {
+			view.Error = err.Error()
+			views = append(views, view)
+			continue
+		}
+		counts := map[string]any{}
+		for i := range kinds.Kinds {
+			k := &kinds.Kinds[i]
+			if !k.Namespaced {
+				continue
+			}
+			res := sc.dyn.Resource(kinds.GVR(k)).Namespace(ns)
+			if list, err := res.List(r.Context(), metav1.ListOptions{Limit: 500}); err == nil {
+				counts[k.Plural] = len(list.Items)
+			}
+		}
+		view.Objects = counts
+		views = append(views, view)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspace": ws, "namespace": ns, "clusters": views})
 }
 
 // ListItem is the cross-cluster inventory projection the console renders.
@@ -76,48 +281,13 @@ type ListItem struct {
 	KubernetesVersion   string   `json:"kubernetesVersion,omitempty"`
 	EnabledCapabilities []string `json:"enabledCapabilities,omitempty"`
 	Ready               bool     `json:"ready"`
+	// AgentConnected is live state, not reported state: a Tunnel cluster is
+	// Ready only while an agent is attached, and the console needs to show a
+	// dropped agent before the next health probe notices.
+	AgentConnected bool `json:"agentConnected,omitempty"`
 }
 
-func (h *Hub) listClusters(w http.ResponseWriter, r *http.Request) {
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(r.Context(), &list); err != nil {
-		writeError(w, http.StatusInternalServerError, "LIST_FAILED", err.Error())
-		return
-	}
-	items := make([]ListItem, 0, len(list.Items))
-	for i := range list.Items {
-		items = append(items, toListItem(&list.Items[i]))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
-}
-
-func (h *Hub) getCluster(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "cluster")
-	var mc clusterv1alpha1.ManagedCluster
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
-		writeError(w, http.StatusNotFound, "CLUSTER_NOT_FOUND", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, toListItem(&mc))
-}
-
-func (h *Hub) proxyKubernetes(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/k8s/clusters/")
-	cluster, _, ok := strings.Cut(rest, "/")
-	if !ok || cluster == "" {
-		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "missing cluster name")
-		return
-	}
-	proxy, err := h.ProxyTarget(cluster)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error())
-		return
-	}
-	r.URL.Path = "/" + strings.TrimPrefix(r.URL.Path, "/k8s/clusters/"+cluster)
-	proxy.ServeHTTP(w, r)
-}
-
-func toListItem(mc *clusterv1alpha1.ManagedCluster) ListItem {
+func (h *Hub) toListItem(mc *clusterv1alpha1.ManagedCluster) ListItem {
 	return ListItem{
 		Name:                mc.Name,
 		DisplayName:         mc.Spec.DisplayName,
@@ -127,24 +297,34 @@ func toListItem(mc *clusterv1alpha1.ManagedCluster) ListItem {
 		KubernetesVersion:   mc.Status.KubernetesVersion,
 		EnabledCapabilities: mc.Spec.EnabledCapabilities,
 		Ready:               mc.Status.Phase == clusterv1alpha1.ClusterReady,
+		AgentConnected:      h.hasTunnel(mc.Name),
 	}
 }
 
+// writeJSON writes one JSON document with the hub's content type.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeErr renders an apiError, or wraps anything else as a cluster error.
+func writeErr(w http.ResponseWriter, err error) {
+	var ae *apiError
+	if !errors.As(err, &ae) {
+		ae = fromAPI(err)
+	}
+	out := APIError{Code: ae.code, Message: ae.message, Hint: ae.hint, Retryable: ae.retryable}
+	writeJSON(w, ae.status, out)
+}
+
 // APIError is the structured error every hub endpoint returns so kpctl and AI
-// agents can react without parsing prose.
+// agents can react without parsing prose. Its field names are the same
+// `{"code","message","hint","retryable"}` shape kpctl emits in agent mode, so
+// one decoder handles both hops.
 type APIError struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	Hint      string `json:"hint,omitempty"`
 	Retryable bool   `json:"retryable"`
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, APIError{Code: code, Message: message, Retryable: status >= 500})
 }

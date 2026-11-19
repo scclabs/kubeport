@@ -35,18 +35,16 @@ spec:
           image: {{ include "kubeport-cluster.image" (dict "Values" .Values "name" "kp-cluster-agent") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - --hub={{ .Values.agent.hubURL }}
-            - --cluster={{ .Values.agent.clusterName | default .Release.Name }}
-            - --connect-mode={{ .Values.agent.connectMode }}
+            - --hub-url={{ .Values.agent.hubURL }}
+            - --cluster-name={{ .Values.agent.clusterName | default .Release.Name }}
+            - --tls-cert=/etc/kubeport/tls/tls.crt
+            - --tls-key=/etc/kubeport/tls/tls.key
+            - --tls-ca=/etc/kubeport/tls/ca.crt
           env:
             # The agent holds no long-lived credential: it presents the
-            # per-cluster client certificate kp-hub issued at registration.
-            - name: KP_AGENT_CERT
-              value: /etc/kubeport/tls/tls.crt
-            - name: KP_AGENT_KEY
-              value: /etc/kubeport/tls/tls.key
-            - name: KP_AGENT_CA
-              value: /etc/kubeport/tls/ca.crt
+            # per-cluster client certificate issued for this cluster only.
+            - name: KP_CLUSTER_NAME
+              value: {{ .Values.agent.clusterName | default .Release.Name }}
           volumeMounts:
             - name: agent-tls
               mountPath: /etc/kubeport/tls

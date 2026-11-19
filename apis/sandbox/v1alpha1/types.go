@@ -207,6 +207,11 @@ type SandboxClaimSpec struct {
 	// Command overrides the sandbox entrypoint.
 	// +optional
 	Command []string `json:"command,omitempty"`
+	// Released asks the controller to return this claim's sandbox to the pool
+	// early, instead of waiting for TTLSeconds to elapse. The claim object is
+	// kept for audit; the controller moves it to phase Released.
+	// +optional
+	Released bool `json:"released,omitempty"`
 }
 
 // SandboxClaimStatus is the claim lifecycle and the handle agents use.

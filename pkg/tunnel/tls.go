@@ -45,3 +45,31 @@ func TLSConfigFromFiles(certFile, keyFile, caFile, serverName string) (*tls.Conf
 		ServerName:   serverName,
 	}, nil
 }
+
+// ServerTLSConfigFromFiles builds the hub-side mTLS configuration.
+//
+// ClientAuth is RequireAndVerifyClientCert: an agent certificate is the only
+// credential that may open a tunnel, so an unauthenticated listener would be a
+// remote shell into every spoke the hub can reach. ServerName is left empty —
+// the hub is the server here, and it verifies the agent's certificate chain,
+// not its own name.
+func ServerTLSConfigFromFiles(certFile, keyFile, caFile string) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("tunnel: load hub key pair: %w", err)
+	}
+	caPEM, err := os.ReadFile(caFile) // #nosec G304 -- operator-supplied path
+	if err != nil {
+		return nil, fmt.Errorf("tunnel: read CA bundle: %w", err)
+	}
+	pool, err := VerifyPeerCerts(caPEM)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		ClientCAs:    pool,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+	}, nil
+}

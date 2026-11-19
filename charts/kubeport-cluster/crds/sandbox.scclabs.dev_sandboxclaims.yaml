@@ -76,6 +76,12 @@ spec:
               pool:
                 description: Pool is the SandboxPool to claim from.
                 type: string
+              released:
+                description: |-
+                  Released asks the controller to return this claim's sandbox to the pool
+                  early, instead of waiting for TTLSeconds to elapse. The claim object is
+                  kept for audit; the controller moves it to phase Released.
+                type: boolean
               ttlSeconds:
                 default: 1800
                 description: |-

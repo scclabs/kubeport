@@ -157,7 +157,7 @@ func NewGetCommand(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			path := "/api/v1/resources/" + url.PathEscape(args[0])
+			path := "/api/v1/" + url.PathEscape(args[0])
 			if len(args) == 2 {
 				path += "/" + url.PathEscape(args[1])
 			}

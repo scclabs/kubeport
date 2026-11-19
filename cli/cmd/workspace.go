@@ -101,7 +101,7 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 				ws = args[0]
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(ws)+"/quota", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(ws), &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -126,7 +126,7 @@ func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/"+which, &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/api/v1/"+map[string]string{"pools": "resourcepools", "queues": "resourcepools"}[which], &out); err != nil {
 				return err
 			}
 			return emit(a, out)

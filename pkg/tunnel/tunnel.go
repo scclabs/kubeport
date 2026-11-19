@@ -12,19 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package tunnel is the mTLS reverse-tunnel transport between kp-hub and
+// Package tunnel is the mTLS reverse tunnel between kp-hub and
 // kp-cluster-agent.
 //
-// A tunnel-mode spoke sits behind NAT or a one-way firewall and therefore
-// cannot accept inbound connections. The agent dials kp-hub, and the hub then
-// multiplexes K8s API, log and exec streams over that single long-lived
-// connection using yamux-style stream framing on top of a WebSocket upgrade.
-// Both sides only ever speak this package's Dial/Listen contract, so the
-// headers a spoke sees are ordinary HTTP requests.
+// A tunnel-mode spoke sits behind NAT or a one-way firewall and cannot accept
+// inbound connections. The agent dials kp-hub once; both sides then run a
+// yamux session over that connection so every HTTP exchange — a GET, a watch,
+// a log tail, an exec — gets its own stream and never queues behind another.
+//
+// On the hub side a Transport implements http.RoundTripper, so client-go, the
+// Kubernetes proxy and the hub's own API handlers all reach the spoke through
+// exactly the same path.
+//
+// Wire format, per stream: one HTTP/1.1 request, then one HTTP/1.1 response.
+// That is deliberately not the Kubernetes API surface — the agent terminates
+// TLS and talks to its local APIServer over loopback, so no certificate for
+// the spoke API is ever shipped to the hub.
 package tunnel
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -36,6 +42,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 // Config is shared by client and server.
@@ -48,9 +56,9 @@ type Config struct {
 	TLS *tls.Config
 	// HandshakeTimeout bounds dial and accept setup.
 	HandshakeTimeout time.Duration
-	// HeartbeatInterval drives keepalive pings. Zero disables heartbeats.
-	HeartbeatInterval time.Duration
-	// MaxStreamsPerConn caps concurrent multiplexed streams per connection.
+	// KeepAliveInterval drives yamux keepalive pings. Zero uses 20s.
+	KeepAliveInterval time.Duration
+	// MaxStreamsPerConn caps concurrent streams per connection.
 	MaxStreamsPerConn int
 }
 
@@ -59,8 +67,8 @@ func (c *Config) withDefaults() Config {
 	if out.HandshakeTimeout == 0 {
 		out.HandshakeTimeout = 15 * time.Second
 	}
-	if out.HeartbeatInterval == 0 {
-		out.HeartbeatInterval = 20 * time.Second
+	if out.KeepAliveInterval == 0 {
+		out.KeepAliveInterval = 20 * time.Second
 	}
 	if out.MaxStreamsPerConn == 0 {
 		out.MaxStreamsPerConn = 256
@@ -68,21 +76,32 @@ func (c *Config) withDefaults() Config {
 	return out
 }
 
+func (c *Config) yamuxConfig() *yamux.Config {
+	cfg := yamux.DefaultConfig()
+	cfg.KeepAliveInterval = c.KeepAliveInterval
+	cfg.ConnectionWriteTimeout = 30 * time.Second
+	cfg.LogOutput = io.Discard
+	cfg.MaxStreamWindowSize = 4 << 20
+	return cfg
+}
+
 // ErrClosed is returned once the tunnel has been shut down.
 var ErrClosed = errors.New("tunnel: closed")
 
-// Tunnel is the agent-side dialed connection to the hub.
+// Tunnel is the agent-side connection to the hub.
 type Tunnel struct {
-	cfg    Config
-	conn   net.Conn
-	mu     sync.Mutex
-	closed bool
-	done   chan struct{}
+	cfg   Config
+	conn  net.Conn
+	sess  *yamux.Session
+	mu    sync.Mutex
+	done  chan struct{}
+	close sync.Once
 }
 
 // Dial opens the reverse tunnel from a compute cluster to kp-hub.
 //
-// hubURL is the https base URL of kp-hub; /tunnel/v1/connect is appended.
+// hubURL is the https base URL of kp-hub; the tunnel listener address is
+// derived from it (port 9443 unless the URL names one explicitly).
 func Dial(ctx context.Context, hubURL string, cfg Config) (*Tunnel, error) {
 	cfg = cfg.withDefaults()
 	if cfg.ClusterName == "" {
@@ -92,14 +111,11 @@ func Dial(ctx context.Context, hubURL string, cfg Config) (*Tunnel, error) {
 		return nil, errors.New("tunnel: TLS configuration is required (mTLS only)")
 	}
 
-	host, err := tunnelHost(hubURL)
+	host, err := TunnelAddress(hubURL)
 	if err != nil {
 		return nil, err
 	}
 
-	// tls.Dialer carries the caller's context into the handshake, so a
-	// cancelled reconcile aborts the dial instead of blocking for the full
-	// timeout.
 	dialer := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: cfg.HandshakeTimeout},
 		Config:    cfg.TLS,
@@ -108,14 +124,31 @@ func Dial(ctx context.Context, hubURL string, cfg Config) (*Tunnel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tunnel: dial %s: %w", host, err)
 	}
+	if err := WriteHandshake(conn, cfg.ClusterName); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("tunnel: handshake: %w", err)
+	}
 
-	t := &Tunnel{cfg: cfg, conn: conn, done: make(chan struct{})}
-	go t.heartbeat()
+	sess, err := yamux.Client(conn, cfg.yamuxConfig())
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("tunnel: start session: %w", err)
+	}
+
+	t := &Tunnel{cfg: cfg, conn: conn, sess: sess, done: make(chan struct{})}
+	go func() {
+		<-sess.CloseChan()
+		t.closeOnce()
+	}()
 	return t, nil
 }
 
-// Conn exposes the underlying stream. The hub proxies HTTP requests over it.
-func (t *Tunnel) Conn() net.Conn { return t.conn }
+func (t *Tunnel) closeOnce() {
+	t.close.Do(func() { close(t.done) })
+}
+
+// Session exposes the yamux session. The hub opens a stream per exchange.
+func (t *Tunnel) Session() *yamux.Session { return t.sess }
 
 // Done is closed when the tunnel shuts down.
 func (t *Tunnel) Done() <-chan struct{} { return t.done }
@@ -124,29 +157,27 @@ func (t *Tunnel) Done() <-chan struct{} { return t.done }
 func (t *Tunnel) Close() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed {
+	if t.sess == nil {
 		return nil
 	}
-	t.closed = true
-	close(t.done)
-	return t.conn.Close()
+	err := t.sess.Close()
+	_ = t.conn.Close()
+	t.sess = nil
+	t.closeOnce()
+	return err
 }
 
-func (t *Tunnel) heartbeat() {
-	ticker := time.NewTicker(t.cfg.HeartbeatInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-t.done:
+// Serve runs fn for every inbound stream until the session ends.
+//
+// The agent calls this with a handler that parses one HTTP exchange and
+// answers it against the local APIServer.
+func (t *Tunnel) Serve(ctx context.Context, handler func(context.Context, net.Conn)) {
+	for ctx.Err() == nil {
+		stream, err := t.sess.AcceptStream()
+		if err != nil {
 			return
-		case <-ticker.C:
-			// A zero-length write keeps the NAT mapping alive; real
-			// heartbeat framing lives above this transport in later stages.
-			if _, err := t.conn.Write(nil); err != nil {
-				_ = t.Close()
-				return
-			}
 		}
+		go handler(ctx, stream)
 	}
 }
 
@@ -154,11 +185,15 @@ func (t *Tunnel) heartbeat() {
 type Server struct {
 	cfg    Config
 	ln     net.Listener
-	onDial func(cluster string, conn net.Conn)
+	onDial func(cluster string, session *yamux.Session)
 }
 
 // NewServer binds the hub tunnel listener on addr.
-func NewServer(addr string, cfg Config, onDial func(cluster string, conn net.Conn)) (*Server, error) {
+//
+// cfg.TLS must carry a serving certificate and client CAs: the tunnel is mTLS
+// only, and an agent that cannot present a certificate is dropped during the
+// TLS handshake, before any cluster name is read.
+func NewServer(addr string, cfg Config, onDial func(cluster string, session *yamux.Session)) (*Server, error) {
 	if cfg.TLS == nil || len(cfg.TLS.Certificates) == 0 {
 		return nil, errors.New("tunnel: server requires a serving certificate")
 	}
@@ -193,15 +228,42 @@ func (s *Server) Addr() net.Addr { return s.ln.Addr() }
 func (s *Server) Close() error { return s.ln.Close() }
 
 func (s *Server) handle(ctx context.Context, conn net.Conn) {
-	defer func() { _ = conn.Close() }()
 	cluster := peerClusterName(conn)
 	if cluster == "" {
+		_ = conn.Close()
+		return
+	}
+	sess, err := yamux.Server(conn, s.cfg.yamuxConfig())
+	if err != nil {
+		_ = conn.Close()
 		return
 	}
 	if s.onDial != nil {
-		s.onDial(cluster, conn)
+		s.onDial(cluster, sess)
 	}
+	<-sess.CloseChan()
 	<-ctx.Done()
+}
+
+// TunnelAddress resolves the hub tunnel endpoint from a public hub URL.
+//
+// The tunnel listener is a separate port from the API so that the API can sit
+// behind an ordinary L7 ingress while the tunnel keeps its own mTLS listener;
+// the default is 9443.
+func TunnelAddress(hubURL string) (string, error) {
+	u, err := url.Parse(hubURL)
+	if err != nil {
+		return "", fmt.Errorf("tunnel: parse hub URL: %w", err)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("tunnel: hub URL %q has no host", hubURL)
+	}
+	host := u.Hostname()
+	port := "9443"
+	if u.Port() != "" && u.Port() != "443" && u.Port() != "80" {
+		port = u.Port()
+	}
+	return net.JoinHostPort(host, port), nil
 }
 
 // VerifyPeerCerts is a helper for building agent-side tls.Config values that
@@ -214,44 +276,10 @@ func VerifyPeerCerts(caPEM []byte) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// ReadHandshake reads the magic prefix plus the newline-terminated cluster
-// name written by WriteHandshake.
-func ReadHandshake(r io.Reader) (string, error) {
-	line, err := bufio.NewReader(r).ReadString('\n')
-	if err != nil {
-		return "", fmt.Errorf("tunnel: read handshake: %w", err)
-	}
-	line = strings.TrimSuffix(line, "\n")
-	if !strings.HasPrefix(line, HandshakeMagic) {
-		return "", errors.New("tunnel: bad handshake magic")
-	}
-	name := strings.TrimPrefix(line, HandshakeMagic)
-	if name == "" {
-		return "", errors.New("tunnel: empty cluster name in handshake")
+// SanitizeClusterName rejects names that would corrupt the handshake line.
+func SanitizeClusterName(name string) (string, error) {
+	if name == "" || strings.ContainsAny(name, "\r\n ") {
+		return "", fmt.Errorf("tunnel: invalid cluster name %q", name)
 	}
 	return name, nil
-}
-
-// tunnelHost turns the hub base URL into a dialable host:port. https maps to
-// 443 and http to 80 when the URL omits a port.
-func tunnelHost(hubURL string) (string, error) {
-	u, err := url.Parse(hubURL)
-	if err != nil {
-		return "", fmt.Errorf("tunnel: parse hub URL: %w", err)
-	}
-	if u.Hostname() == "" {
-		return "", fmt.Errorf("tunnel: hub URL %q has no host", hubURL)
-	}
-	port := u.Port()
-	if port == "" {
-		switch u.Scheme {
-		case "https", "wss":
-			port = "443"
-		case "http", "ws":
-			port = "80"
-		default:
-			return "", fmt.Errorf("tunnel: unsupported scheme %q", u.Scheme)
-		}
-	}
-	return net.JoinHostPort(u.Hostname(), port), nil
 }

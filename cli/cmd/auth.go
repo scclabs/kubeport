@@ -15,6 +15,8 @@
 package cmd
 
 import (
+	"os"
+
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/kubeport/cli/hubapi"
@@ -27,7 +29,7 @@ func NewAuthCommand(a *ui.Attributes) *cobra.Command {
 		Use:   "auth",
 		Short: "Manage login state and API keys",
 	}
-	c.AddCommand(newAuthLogin(a), newAuthLogout(a), newAuthWhoami(a), newAuthToken(a))
+	c.AddCommand(newAuthLogin(a), newAuthLogout(a), newAuthWhoami(a), newAuthKubeconfig(a))
 	return c
 }
 
@@ -103,29 +105,67 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 	}
 }
 
-func newAuthToken(a *ui.Attributes) *cobra.Command {
-	var scopes []string
+// newAuthKubeconfig builds `kpctl auth kubeconfig`.
+//
+// The hub is not a token issuer: as the aggregation plane, it accepts the same
+// API key over the Kubernetes proxy that kpctl itself sends. So "logging
+// kubectl in" is emitting a kubeconfig whose server is /k8s/clusters/{cluster}
+// and whose token is the API key — no second credential to rotate, and the
+// spoke still applies the caller's impersonated RBAC.
+func newAuthKubeconfig(a *ui.Attributes) *cobra.Command {
+	var cluster string
 	c := &cobra.Command{
-		Use:   "token",
-		Short: "Mint a short-lived token for kubectl",
+		Use:   "kubeconfig",
+		Short: "Print a kubeconfig that points kubectl at any cluster through kp-hub",
 		Args:  noArgs,
-		RunE: newRunE(a, func(cmd *cobra.Command) error {
+		RunE: newRunE(a, func(_ *cobra.Command) error {
+			if cluster == "" {
+				return &ui.Error{
+					Code:    "CLUSTER_REQUIRED",
+					Message: "--cluster is required",
+					Hint:    "run `kpctl cluster list` to see the registered clusters",
+				}
+			}
 			cl, err := hubapi.NewClient(a)
 			if err != nil {
 				return err
 			}
-			var out map[string]any
-			body := map[string]any{"scopes": scopes}
-			if err := cl.Post(cmd.Context(), "/api/v1/auth/token", body, &out); err != nil {
-				return err
+			if cl.APIKey == "" {
+				return &ui.Error{
+					Code:    "NO_API_KEY",
+					Message: "no API key configured",
+					Hint:    "run `kpctl auth login --hub <url> --api-key kp_sk_...`",
+				}
 			}
-			return emit(a, out)
+			name := "kubeport-" + cluster
+			out := map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Config",
+				"clusters": []any{map[string]any{
+					"name": name,
+					"cluster": map[string]any{
+						"server": cl.HubURL + "/k8s/clusters/" + cluster,
+					},
+				}},
+				"users": []any{map[string]any{
+					"name": name,
+					"user": map[string]any{"token": cl.APIKey},
+				}},
+				"contexts": []any{map[string]any{
+					"name":    name,
+					"context": map[string]any{"cluster": name, "user": name, "namespace": ""},
+				}},
+				"current-context": name,
+			}
+			return ui.Render(os.Stdout, "yaml", out)
 		}),
 	}
-	c.Flags().StringSliceVar(&scopes, "scope", nil, "restrict the token to these scopes")
+	c.Flags().StringVar(&cluster, "cluster", "", "cluster the kubeconfig targets (required)")
 	return c
 }
 
+// mustConfig is the tolerant config read used by commands that only report
+// state: a corrupt or missing file degrades to defaults instead of failing.
 func mustConfig() *ui.Config {
 	cfg, err := ui.LoadConfig()
 	if err != nil {

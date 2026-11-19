@@ -28,10 +28,10 @@ func NewStorageCommand(a *ui.Attributes) *cobra.Command {
 		Short: "Shared parallel storage, cloud disks, object mounts and file transfer",
 	}
 	c.AddCommand(
-		simpleList(a, "volume", "shared volumes", "List shared parallel volumes with capacity"),
-		simpleList(a, "disk", "cloud disks", "List cloud disks and their bindings"),
-		simpleList(a, "object", "object mounts", "List object store mounts and cache sizes"),
-		simpleList(a, "public-data", "public datasets", "List read-only public data pools"),
+		simpleList(a, "sharedvolumes", "shared volumes", "List shared parallel volumes with capacity"),
+		simpleList(a, "clouddisks", "cloud disks", "List cloud disks and their bindings"),
+		simpleList(a, "objectmounts", "object mounts", "List object store mounts and cache sizes"),
+		simpleList(a, "publicdatas", "public datasets", "List read-only public data pools"),
 		fileTransfer(a),
 	)
 	return c
@@ -49,7 +49,7 @@ func simpleList(a *ui.Attributes, noun, _, desc string) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/storage/"+noun, &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/api/v1/"+noun, &out); err != nil {
 				return err
 			}
 			return emit(a, out)

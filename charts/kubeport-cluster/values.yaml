@@ -55,10 +55,8 @@ operator:
 # standalone; the hub simply cannot see it.
 agent:
   enabled: true
-  # connectMode mirrors ManagedCluster.spec.connectMode:
-  #   Tunnel  the agent dials kp-hub over mTLS; nothing is exposed inbound
-  #   Direct  the hub reaches this cluster's API through a kubeconfig secret
-  connectMode: Tunnel
+  # The agent always dials out (Tunnel mode): nothing is exposed inbound.
+  # Direct mode is a ManagedCluster-side choice and needs no agent at all.
   hubURL: ""
   clusterName: ""
   replicas: 1

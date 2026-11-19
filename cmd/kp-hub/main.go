@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"log/slog"
 	"os"
@@ -28,6 +29,7 @@ import (
 
 	apis "github.com/scclabs/kubeport/apis/scheme"
 	"github.com/scclabs/kubeport/hub"
+	"github.com/scclabs/kubeport/pkg/tunnel"
 )
 
 func main() {
@@ -35,6 +37,11 @@ func main() {
 		listenAddr  = flag.String("listen-addr", envOr("KP_HUB_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
 		tunnelAddr  = flag.String("tunnel-addr", envOr("KP_HUB_TUNNEL_ADDR", ":9443"), "mTLS reverse-tunnel listen address (empty disables)")
 		consoleDir  = flag.String("console-dir", envOr("KP_HUB_CONSOLE_DIR", ""), "built web/ directory (empty disables the console)")
+		keysFile    = flag.String("keys-file", envOr("KP_HUB_KEYS_FILE", ""), "API key store (YAML)")
+		anon        = flag.Bool("allow-anonymous", envOr("KP_HUB_ALLOW_ANONYMOUS", "") == "true", "accept requests without an API key (private networks only)")
+		tlsCert     = flag.String("tunnel-tls-cert", envOr("KP_HUB_TLS_CERT_FILE", ""), "tunnel listener server certificate")
+		tlsKey      = flag.String("tunnel-tls-key", envOr("KP_HUB_TLS_KEY_FILE", ""), "tunnel listener server key")
+		tlsCA       = flag.String("tunnel-tls-ca", envOr("KP_HUB_TLS_CA_FILE", ""), "CA bundle that signed the agent certificates")
 		metricsAddr = flag.String("metrics-addr", ":8081", "metrics listen address")
 		healthAddr  = flag.String("health-addr", ":8082", "health probe listen address")
 		debug       = flag.Bool("debug", false, "enable debug logging")
@@ -51,11 +58,29 @@ func main() {
 
 	cfg := ctrl.GetConfigOrDie()
 
+	// The tunnel listener needs mTLS to exist at all: without client
+	// certificates the listener is an unauthenticated SSH-into-everything
+	// endpoint, so a missing certificate disables it rather than weakening it.
+	var tunnelTLS *tls.Config
+	if *tunnelAddr != "" {
+		if *tlsCert == "" || *tlsKey == "" || *tlsCA == "" {
+			log.Error("tunnel listener disabled: --tunnel-tls-cert/key/ca are required", "addr", *tunnelAddr)
+			*tunnelAddr = ""
+		} else {
+			var err error
+			tunnelTLS, err = tunnel.ServerTLSConfigFromFiles(*tlsCert, *tlsKey, *tlsCA)
+			if err != nil {
+				log.Error("unable to load tunnel TLS material", "err", err)
+				os.Exit(1)
+			}
+		}
+	}
+
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 apis.Scheme(),
 		Metrics:                metricsserver.Options{BindAddress: *metricsAddr},
 		HealthProbeBindAddress: *healthAddr,
-		WebhookServer:          webhook.NewServer(webhook.Options{Port: 9443}),
+		WebhookServer:          webhook.NewServer(webhook.Options{Port: 9444}),
 		LeaderElection:         false,
 	})
 	if err != nil {
@@ -63,11 +88,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	h := hub.New(hub.Config{
-		ListenAddr: *listenAddr,
-		TunnelAddr: *tunnelAddr,
-		ConsoleDir: *consoleDir,
+	h, err := hub.New(hub.Config{
+		ListenAddr:     *listenAddr,
+		TunnelAddr:     *tunnelAddr,
+		ConsoleDir:     *consoleDir,
+		KeysFile:       *keysFile,
+		AllowAnonymous: *anon,
+		TunnelTLS:      tunnelTLS,
 	}, mgr.GetClient(), log)
+	if err != nil {
+		log.Error("unable to build hub", "err", err)
+		os.Exit(1)
+	}
 
 	if err := mgr.Add(ctrlRunnable{start: func(ctx context.Context) error { return h.Start(ctx) }}); err != nil {
 		log.Error("unable to add hub runnable", "err", err)
@@ -83,7 +115,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	log.Info("starting kp-hub")
+	log.Info("starting kp-hub", "version", hub.Version)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		log.Error("hub exited", "err", err)
 		os.Exit(1)

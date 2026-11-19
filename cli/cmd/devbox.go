@@ -123,10 +123,11 @@ func newDevboxLifecycle(a *ui.Attributes, verb string) *cobra.Command {
 	}
 }
 
+// verbAction maps a CLI verb onto the hub's action vocabulary. They happen to
+// share names; keeping the function means a future verb that does not (such as
+// a `hibernate` alias) has one place to land.
 func verbAction(verb string) string {
 	switch verb {
-	case "stop":
-		return "suspend"
 	case "start":
 		return "resume"
 	default:

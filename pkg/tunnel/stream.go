@@ -12,10 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package tunnel provides the chunked, length-prefixed stream helpers the
-// hub and agent use on top of the raw connection: a handshake preamble, a
-// framed reader and writer, and an HTTP request tunnel that lets the hub's
-// client-go RoundTripper reuse one connection per cluster.
 package tunnel
 
 import (
@@ -27,17 +23,38 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"sync"
+	"strings"
 	"time"
 )
 
 // HandshakeMagic prefixes every tunnel preamble so garbage connections fail fast.
-const HandshakeMagic = "KP-TUNNEL/1 "
+//
+// Version 2 means one yamux stream per HTTP exchange; version 1 was a single
+// serialized stream and cannot carry a watch or a log tail alongside anything
+// else.
+const HandshakeMagic = "KP-TUNNEL/2 "
+
+// SpokeHost is the placeholder Host every tunneled request carries. The agent
+// rewrites it to the spoke APIServer, so the hub never needs the spoke address.
+const SpokeHost = "spoke.kubeport.internal"
 
 // WriteHandshake writes the magic, cluster name and a newline.
 func WriteHandshake(w io.Writer, cluster string) error {
 	_, err := fmt.Fprintf(w, "%s%s\n", HandshakeMagic, cluster)
 	return err
+}
+
+// ReadHandshake parses the magic and returns the cluster name.
+func ReadHandshake(r *bufio.Reader) (string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, HandshakeMagic) {
+		return "", errors.New("tunnel: bad handshake")
+	}
+	return strings.TrimPrefix(line, HandshakeMagic), nil
 }
 
 func peerClusterName(conn net.Conn) string {
@@ -73,6 +90,9 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	n := binary.BigEndian.Uint32(hdr[:])
+	if n == 0 {
+		return nil, errors.New("tunnel: empty frame")
+	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return nil, err
@@ -80,60 +100,62 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 	return buf, nil
 }
 
-// Transport adapts a tunnel connection into an http.RoundTripper so that a
-// single client-go client can proxy K8s API, watch and log streams to a
-// spoke without any inbound connectivity on the spoke.
-type Transport struct {
-	mu   sync.Mutex
-	conn net.Conn
+// writeExchange serializes one request onto a stream.
+//
+// http.Request.Write handles both a known Content-Length and chunked framing,
+// so the request travels as ordinary HTTP/1.1 and the agent can hand it to
+// the APIServer with a plain UpgradeAwareHandler.
+func writeExchange(w io.Writer, req *http.Request) error {
+	clone := req.Clone(req.Context())
+	clone.RequestURI = ""
+	if clone.URL != nil {
+		clone.URL.Scheme = ""
+		clone.URL.Host = ""
+	}
+	clone.Host = SpokeHost
+	return clone.Write(w)
 }
 
-// NewTransport wraps a live tunnel connection.
-func NewTransport(conn net.Conn) *Transport { return &Transport{conn: conn} }
+// readExchange parses one request written by writeExchange.
+func readExchange(r *bufio.Reader) (*http.Request, error) {
+	req, err := http.ReadRequest(r)
+	if err != nil {
+		return nil, err
+	}
+	return req, nil
+}
 
-// RoundTrip serializes one request/response pair over the tunnel.
+// writeResponse serializes one response onto a stream.
 //
-// RoundTrip must never be returned to the caller concurrently: the tunnel is
-// a single ordered stream, so requests are serialized by mu.
-func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+// A response body whose length is unknown is written chunked, which is what
+// makes `logs -f` and long watch calls stream as they arrive rather than
+// buffering until the tail finishes.
+func writeResponse(w io.Writer, resp *http.Response) error {
+	clone := *resp
+	clone.Close = true
+	clone.Request = nil
+	return clone.Write(w)
+}
 
-	ctx, cancel := context.WithCancel(req.Context())
-	defer cancel()
+// readResponse parses one response written by writeResponse. The caller owns
+// the returned body and must close it.
+func readResponse(r *bufio.Reader) (*http.Response, error) {
+	return http.ReadResponse(r, nil)
+}
 
-	if t.conn == nil {
-		return nil, ErrClosed
-	}
-
-	if err := req.Write(t.conn); err != nil {
-		return nil, fmt.Errorf("tunnel: write request: %w", err)
-	}
-	canceled := make(chan struct{})
+// streamContext closes a tunnel stream when ctx is cancelled.
+//
+// yamux streams expose no deadline, so context cancellation is expressed as
+// closing the stream: the peer sees EOF and the in-flight request aborts
+// instead of hanging for its full server-side timeout.
+func streamContext(ctx context.Context, s io.Closer) (stop func()) {
+	done := make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = t.conn.SetReadDeadline(time.Now())
-		case <-canceled:
+			_ = s.Close()
+		case <-done:
 		}
 	}()
-	defer close(canceled)
-
-	resp, err := http.ReadResponse(bufio.NewReader(t.conn), req)
-	if err != nil {
-		return nil, fmt.Errorf("tunnel: read response: %w", err)
-	}
-	return resp, nil
-}
-
-// Close drops the tunnel connection.
-func (t *Transport) Close() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.conn == nil {
-		return nil
-	}
-	err := t.conn.Close()
-	t.conn = nil
-	return err
+	return func() { close(done) }
 }

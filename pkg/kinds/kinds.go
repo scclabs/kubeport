@@ -1,0 +1,150 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package kinds
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+// Kind is one addressable kubeport resource across every spoke.
+//
+// The hub keeps its own table rather than rediscovering each spoke: the table
+// is what lets `kpctl get devbox` answer identically on a cluster whose CRDs
+// are one minor version behind, and it is what `kpctl schema` is checked
+// against.
+type Kind struct {
+	// Name is the lowercase singular used on the command line, e.g. "devbox".
+	Name string
+	// Kind is the Go/CRD kind, e.g. "DevBox".
+	Kind string
+	// Group is the API group, e.g. "devbox.scclabs.dev".
+	Group string
+	// Version is the served version, e.g. "v1alpha1".
+	Version string
+	// Plural is the API resource name, e.g. "devboxes".
+	Plural string
+	// Namespaced reports whether the object lives in a tenant namespace.
+	Namespaced bool
+	// ClusterScopedKinds live in the system namespace even though their CRD
+	// is cluster-scoped on the spoke.
+	ClusterScoped bool
+	// Aliases are alternate spellings accepted by the API.
+	Aliases []string
+}
+
+// APIResource returns the dynamic-client address.
+func (k *Kind) APIResource() string { return k.Plural + "." + k.Group }
+
+// GVKString is "group/version/Kind", matching the spokes' KindList entries.
+func (k *Kind) GVKString() string { return k.Group + "/" + k.Version + "/" + k.Kind }
+
+// Kinds is the complete table. Adding a CRD here is what makes it addressable
+// through the hub; a kind absent from this table is invisible to kpctl.
+var Kinds = []Kind{
+	// Workspace tenancy.
+	{Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspaces", ClusterScoped: true, Aliases: []string{"ws"}},
+	{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes", ClusterScoped: true, Aliases: []string{"flavor", "it"}},
+	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", ClusterScoped: true, Aliases: []string{"pool"}},
+
+	// Dev machines.
+	{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true, Aliases: []string{"db"}},
+
+	// Images.
+	{Name: "image", Kind: "ClusterImage", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "clusterimages", ClusterScoped: true, Aliases: []string{"clusterimage", "climage"}},
+	{Name: "imagerepository", Kind: "ImageRepository", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imagerepositories", Namespaced: true, Aliases: []string{"repo"}},
+	{Name: "imagebuild", Kind: "ImageBuild", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imagebuilds", Namespaced: true, Aliases: []string{"build"}},
+
+	// Storage.
+	{Name: "clouddisk", Kind: "CloudDisk", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "clouddisks", Namespaced: true, Aliases: []string{"disk"}},
+	{Name: "sharedvolume", Kind: "SharedVolume", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "sharedvolumes", ClusterScoped: true, Aliases: []string{"volume"}},
+	{Name: "publicdata", Kind: "PublicData", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "publicdatas", ClusterScoped: true},
+	{Name: "objectmount", Kind: "ObjectMount", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "objectmounts", Namespaced: true, Aliases: []string{"bucket"}},
+
+	// Catalog.
+	{Name: "model", Kind: "Model", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "models", Namespaced: true, Aliases: []string{"mdl"}},
+	{Name: "modelversion", Kind: "ModelVersion", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "modelversions", Namespaced: true, Aliases: []string{"mv"}},
+	{Name: "dataset", Kind: "Dataset", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "datasets", Namespaced: true, Aliases: []string{"ds"}},
+	{Name: "datasetversion", Kind: "DatasetVersion", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "datasetversions", Namespaced: true, Aliases: []string{"dv"}},
+
+	// Training and inference.
+	{Name: "trainjob", Kind: "TrainJob", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobs", Namespaced: true, Aliases: []string{"job"}},
+	{Name: "trainjobgroup", Kind: "TrainJobGroup", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobgroups", Namespaced: true},
+	{Name: "benchmarksuite", Kind: "BenchmarkSuite", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "benchmarksuites", Namespaced: true, Aliases: []string{"benchmark"}},
+	{Name: "sweep", Kind: "TrainSweep", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainsweeps", Namespaced: true},
+	{Name: "inferservice", Kind: "InferService", Group: "infer.scclabs.dev", Version: "v1alpha1", Plural: "inferservices", Namespaced: true, Aliases: []string{"infer", "serve"}},
+
+	// Reinforcement learning.
+	{Name: "rljob", Kind: "RLJob", Group: "rl.scclabs.dev", Version: "v1alpha1", Plural: "rljobs", Namespaced: true},
+
+	// Sandboxes.
+	{Name: "sandboxpool", Kind: "SandboxPool", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxpools", Namespaced: true},
+	{Name: "sandbox", Kind: "Sandbox", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxes", Namespaced: true},
+	{Name: "sandboxclaim", Kind: "SandboxClaim", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxclaims", Namespaced: true, Aliases: []string{"claim"}},
+
+	// Access.
+	{Name: "sshroute", Kind: "SSHRoute", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshroutes", Namespaced: true, Aliases: []string{"route"}},
+
+	// Metering.
+	{Name: "billingrule", Kind: "BillingRule", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "billingrules", ClusterScoped: true},
+	{Name: "usagerecord", Kind: "UsageRecord", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "usagerecords", Namespaced: true},
+
+	// Aggregation.
+	{Name: "managedcluster", Kind: "ManagedCluster", Group: "cluster.scclabs.dev", Version: "v1alpha1", Plural: "managedclusters", ClusterScoped: true, Aliases: []string{"cluster"}},
+}
+
+var kindIndex = func() map[string]Kind {
+	idx := make(map[string]Kind, len(Kinds)*3)
+	for _, k := range Kinds {
+		idx[k.Name] = k
+		idx[strings.ToLower(k.Kind)] = k
+		idx[k.Plural] = k
+		for _, a := range k.Aliases {
+			idx[a] = k
+		}
+	}
+	return idx
+}()
+
+// LookupKind resolves a user-supplied name, alias or plural.
+func LookupKind(name string) (Kind, error) {
+	if k, ok := kindIndex[strings.ToLower(strings.TrimSpace(name))]; ok {
+		return k, nil
+	}
+	known := make([]string, 0, len(Kinds))
+	for _, k := range Kinds {
+		known = append(known, k.Name)
+	}
+	sort.Strings(known)
+	return Kind{}, fmt.Errorf("unknown kind %q; known kinds: %s", name, strings.Join(known, ", "))
+}
+
+// GVR returns the dynamic-client address of a kind.
+func GVR(k *Kind) schema.GroupVersionResource {
+	return schema.GroupVersionResource{Group: k.Group, Version: k.Version, Resource: k.Plural}
+}
+
+// LookupGVK resolves a Kind by GVR pieces, used by the generic object routes.
+func LookupGVK(group, version, plural string) (Kind, error) {
+	for _, k := range Kinds {
+		if k.Group == group && k.Version == version && k.Plural == plural {
+			return k, nil
+		}
+	}
+	return Kind{}, fmt.Errorf("unknown resource %s/%s/%s", group, version, plural)
+}

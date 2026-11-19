@@ -5,31 +5,31 @@ metadata:
   name: {{ .Release.Name }}-kp-hub
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kubeport-hub.labels" . | nindent 4 }}
+    {{- include "kp-hub.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
-      app.kubernetes.io/name: kubeport-hub
+      app.kubernetes.io/name: kp-hub
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: kubeport-hub
+        app.kubernetes.io/name: kp-hub
         app.kubernetes.io/instance: {{ .Release.Name }}
       {{- with .Values.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "kubeport-hub.sa" . }}
+      serviceAccountName: {{ include "kp-hub.sa" . }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: hub
-          image: {{ include "kubeport-hub.image" (dict "Values" .Values "name" "kp-hub") }}
+          image: {{ include "kp-hub.image" (dict "Values" .Values "Chart" .Chart "name" "kp-hub") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --listen-addr={{ .Values.api.listenAddr }}
@@ -38,6 +38,11 @@ spec:
             {{- end }}
             {{- if .Values.console.enabled }}
             - --console-dir=/srv/console
+            {{- end }}
+            {{- if .Values.api.keysSecret }}
+            - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
+            {{- else }}
+            - --allow-anonymous={{ .Values.api.allowAnonymous }}
             {{- end }}
             - --metrics-addr=:8081
             - --health-addr=:8082
@@ -55,11 +60,18 @@ spec:
             - name: KP_HUB_TLS_CA
               value: /etc/kubeport/tls/ca.crt
             {{- end }}
-          {{- if .Values.tunnel.enabled }}
+          {{- if or .Values.tunnel.enabled .Values.api.keysSecret }}
           volumeMounts:
+            {{- if .Values.tunnel.enabled }}
             - name: hub-tls
               mountPath: /etc/kubeport/tls
               readOnly: true
+            {{- end }}
+            {{- if .Values.api.keysSecret }}
+            - name: hub-keys
+              mountPath: /etc/kubeport/keys
+              readOnly: true
+            {{- end }}
           {{- end }}
           ports:
             - name: http
@@ -85,11 +97,19 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-      {{- if .Values.tunnel.enabled }}
+      {{- if or .Values.tunnel.enabled .Values.api.keysSecret }}
       volumes:
+        {{- if .Values.tunnel.enabled }}
         - name: hub-tls
           secret:
             secretName: {{ required "tunnel.secretName is required when the tunnel is enabled" .Values.tunnel.secretName }}
+        {{- end }}
+        {{- if .Values.api.keysSecret }}
+        - name: hub-keys
+          secret:
+            secretName: {{ .Values.api.keysSecret }}
+            optional: false
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
@@ -106,7 +126,7 @@ metadata:
   name: {{ .Release.Name }}-kp-hub
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kubeport-hub.labels" . | nindent 4 }}
+    {{- include "kp-hub.labels" . | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
@@ -119,7 +139,7 @@ spec:
       targetPort: tunnel
     {{- end }}
   selector:
-    app.kubernetes.io/name: kubeport-hub
+    app.kubernetes.io/name: kp-hub
     app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if .Values.ingress.enabled }}
 ---
@@ -129,7 +149,7 @@ metadata:
   name: {{ .Release.Name }}-kp-hub
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kubeport-hub.labels" . | nindent 4 }}
+    {{- include "kp-hub.labels" . | nindent 4 }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   {{- if .Values.ingress.tls.enabled }}

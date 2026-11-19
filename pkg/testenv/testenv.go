@@ -15,7 +15,7 @@
 // Package testenv is the shared envtest harness the whole monorepo uses.
 //
 // It boots a real kube-apiserver + etcd, installs every *.scclabs.dev CRD from
-// charts/kubeport-cluster/crds so contract tests run against the exact
+// charts/kp-cluster/crds so contract tests run against the exact
 // manifests that ship, and returns a configured controller-runtime client.
 package testenv
 
@@ -51,14 +51,14 @@ type Env struct {
 //
 // Binary discovery follows envtest: KUBEBUILDER_ASSETS, or a setup-envtest
 // download consulted by `make test-integration`. The CRD directory defaults
-// to charts/kubeport-cluster/crds relative to the repository root and can be
+// to charts/kp-cluster/crds relative to the repository root and can be
 // overridden with KP_TESTENV_CRDS.
 func Start(t testing.TB) *Env {
 	t.Helper()
 
 	dir := os.Getenv("KP_TESTENV_CRDS")
 	if dir == "" {
-		dir = filepath.Join(RepoRoot(t), "charts", "kubeport-cluster", "crds")
+		dir = filepath.Join(RepoRoot(t), "charts", "kp-cluster", "crds")
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("testenv: CRD directory %s: %v (run `make manifests` first)", dir, err)

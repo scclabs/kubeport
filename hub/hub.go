@@ -113,6 +113,12 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 		keys = loaded
 	case cfg.AllowAnonymous:
 		keys, _ = identity.NewStore(nil, true)
+	default:
+		// Fail closed. A hub with no key store used to admit every caller as
+		// an unrestricted principal, so a default chart install served the
+		// whole platform anonymously. Refusing to start is the safe reading
+		// of "configured nothing"; --allow-anonymous says it out loud.
+		return nil, errors.New("hub: no API key store configured; pass --keys-file or --allow-anonymous")
 	}
 
 	return &Hub{

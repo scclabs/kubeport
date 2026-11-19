@@ -68,6 +68,12 @@ func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 	}
 	cluster := r.Header.Get(headerCluster)
 	workspace := r.Header.Get(headerWorkspace)
+	// A key scoped to one workspace is pinned to it. Without this, omitting
+	// the header reached the cluster-wide path and escaped the scope check
+	// entirely, because Authorize only validates a workspace that was named.
+	if workspace == "" && len(p.Workspaces) == 1 {
+		workspace = p.Workspaces[0]
+	}
 
 	if cluster == "" {
 		var list clusterv1alpha1.ManagedClusterList

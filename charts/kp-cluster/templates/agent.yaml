@@ -9,7 +9,7 @@ metadata:
   name: {{ .Release.Name }}-kp-cluster-agent
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kubeport-cluster.labels" . | nindent 4 }}
+    {{- include "kp-cluster.labels" . | nindent 4 }}
     app.kubernetes.io/component: agent
 spec:
   replicas: {{ .Values.agent.replicas }}
@@ -25,14 +25,14 @@ spec:
         app.kubernetes.io/component: agent
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
-      serviceAccountName: {{ include "kubeport-cluster.serviceAccountName" . }}
+      serviceAccountName: {{ include "kp-cluster.serviceAccountName" . }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: agent
-          image: {{ include "kubeport-cluster.image" (dict "Values" .Values "name" "kp-cluster-agent") }}
+          image: {{ include "kp-cluster.image" (dict "Values" .Values "Chart" .Chart "name" "kp-cluster-agent") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --hub-url={{ .Values.agent.hubURL }}

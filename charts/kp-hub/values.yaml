@@ -26,6 +26,19 @@ kubeconfigSecret: ""
 
 api:
   listenAddr: ":8080"
+  # Authentication. The hub refuses to start with neither a key store nor
+  # allowAnonymous, because "no keys configured" used to mean every caller was
+  # admitted as an unrestricted anonymous principal.
+  #
+  # Preferred: create a Secret whose key `keys.yaml` holds
+  #   {anonymous: false, keys: [{user: alice@corp, keyID: corp,
+  #                              hash: <sha256 of the kp_sk_ token>}]}
+  # and point keysSecret at it. Generate a hash with
+  #   printf %s kp_sk_... | sha256sum
+  keysSecret: ""
+  keysSecretKey: keys.yaml
+  # Only for a private network or behind an authenticating ingress.
+  allowAnonymous: false
   # External base URL clients (kpctl, agents, the console) should use.
   externalURL: ""
   resources:

@@ -12,7 +12,7 @@ metadata:
   name: {{ $allinone }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kubeport-cluster.labels" . | nindent 4 }}
+    {{- include "kp-cluster.labels" . | nindent 4 }}
     app.kubernetes.io/component: all-in-one
 spec:
   replicas: 1
@@ -32,14 +32,14 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "kubeport-cluster.serviceAccountName" . }}
+      serviceAccountName: {{ include "kp-cluster.serviceAccountName" . }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: {{ include "kubeport-cluster.image" (dict "Values" .Values "name" "kp-all-in-one") }}
+          image: {{ include "kp-cluster.image" (dict "Values" .Values "Chart" .Chart "name" "kp-all-in-one") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --metrics-addr={{ .Values.operator.metricsAddr }}
@@ -47,7 +47,7 @@ spec:
             - --sync-period=10m
           env:
             - name: KP_MODULES
-              value: {{ include "kubeport-cluster.enabledModules" . | quote }}
+              value: {{ include "kp-cluster.enabledModules" . | quote }}
           ports:
             - name: metrics
               containerPort: 8081
@@ -84,7 +84,7 @@ metadata:
   name: {{ if eq $name "core" }}{{ $full }}{{ else }}{{ $workload }}{{ end }}
   namespace: {{ $.Release.Namespace }}
   labels:
-    {{- include "kubeport-cluster.labels" $ | nindent 4 }}
+    {{- include "kp-cluster.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $name }}
 spec:
   replicas: {{ $.Values.operator.replicas }}
@@ -104,14 +104,14 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "kubeport-cluster.serviceAccountName" $ }}
+      serviceAccountName: {{ include "kp-cluster.serviceAccountName" $ }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: {{ include "kubeport-cluster.image" (dict "Values" $.Values "name" $component) }}
+          image: {{ include "kp-cluster.image" (dict "Values" $.Values "Chart" $.Chart "name" $component) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args:
             - --metrics-addr={{ $.Values.operator.metricsAddr }}
@@ -120,7 +120,7 @@ spec:
             - --lease-id={{ $.Release.Name }}-kp-{{ $name }}
           env:
             - name: KP_MODULES
-              value: {{ include "kubeport-cluster.enabledModules" $ | quote }}
+              value: {{ include "kp-cluster.enabledModules" $ | quote }}
           ports:
             - name: metrics
               containerPort: 8081
@@ -156,7 +156,7 @@ metadata:
   name: {{ $workload }}
   namespace: {{ $.Release.Namespace }}
   labels:
-    {{- include "kubeport-cluster.labels" $ | nindent 4 }}
+    {{- include "kp-cluster.labels" $ | nindent 4 }}
     app.kubernetes.io/component: workload
 spec:
   replicas: {{ $.Values.operator.replicas }}
@@ -172,14 +172,14 @@ spec:
         app.kubernetes.io/component: workload
         app.kubernetes.io/instance: {{ $.Release.Name }}
     spec:
-      serviceAccountName: {{ include "kubeport-cluster.serviceAccountName" $ }}
+      serviceAccountName: {{ include "kp-cluster.serviceAccountName" $ }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: {{ include "kubeport-cluster.image" (dict "Values" $.Values "name" "kp-operator-workload") }}
+          image: {{ include "kp-cluster.image" (dict "Values" $.Values "Chart" $.Chart "name" "kp-operator-workload") }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args:
             - --metrics-addr={{ $.Values.operator.metricsAddr }}
@@ -188,7 +188,7 @@ spec:
             - --lease-id={{ $.Release.Name }}-kp-workload
           env:
             - name: KP_MODULES
-              value: {{ include "kubeport-cluster.enabledModules" $ | quote }}
+              value: {{ include "kp-cluster.enabledModules" $ | quote }}
           ports:
             - name: metrics
               containerPort: 8081

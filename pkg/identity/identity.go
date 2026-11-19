@@ -210,10 +210,11 @@ func (p *Principal) For(cluster, workspace string) (Impersonation, error) {
 	if user == "" {
 		user = "anonymous"
 	}
-	if p.KeyID != "" {
-		// "alice@corp:acme" — the key id keeps two organisations' identically
-		// named users distinct in a shared audit trail.
-		user += ":" + p.KeyID
+	// "{user}@{tenant}" is the workspace member's own login, which is the name
+	// the tenant RoleBinding binds. Appending the key id here would make every
+	// scoped request fail authorization at the spoke.
+	if p.KeyID != "" && !strings.Contains(user, "@") {
+		user += "@" + p.KeyID
 	}
 	groups := []string{GroupRelay}
 	groups = append(groups, p.Groups...)

@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -63,21 +64,27 @@ func (h *Hub) scope(ctx context.Context, p *identity.Principal, cluster, workspa
 
 // wellKnownUID renders the impersonated username.
 //
+// It must equal the WorkspaceMember.Name the tenant RoleBinding binds
+// (wellknown.ImpersonationUser), or the spoke's authorizer finds no subject
+// and every scoped request is 403. Members are named "{user}@{tenant}", so a
+// key whose principal is already a global login is used verbatim; anything
+// else is completed with the key's tenant.
+//
 // Kubernetes usernames have no escaping, so the value is restricted to a safe
 // alphabet: a caller's own string is never trusted to be a valid username.
 func wellKnownUID(p *identity.Principal, workspace string) string {
 	user := sanitizeIdentity(p.User)
-	key := sanitizeIdentity(p.KeyID)
-	switch {
-	case workspace != "" && key != "":
-		return user + "@" + key + "#" + sanitizeIdentity(workspace)
-	case key != "":
-		return user + "@" + key
-	case workspace != "":
-		return user + "#" + sanitizeIdentity(workspace)
-	default:
+	if strings.Contains(user, "@") {
 		return user
 	}
+	tenant := sanitizeIdentity(p.KeyID)
+	if tenant == "" {
+		tenant = sanitizeIdentity(workspace)
+	}
+	if tenant == "" {
+		return user
+	}
+	return user + "@" + tenant
 }
 
 func sanitizeIdentity(s string) string {

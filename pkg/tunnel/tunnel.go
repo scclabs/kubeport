@@ -37,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"strings"
@@ -233,6 +234,14 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	// The cluster name arrives in the plaintext preamble, so the certificate
+	// has to agree with it: every agent on a shared CA could otherwise open a
+	// tunnel under any other cluster's name and inherit its kubeconfig.
+	if !certAllowsCluster(conn, cluster) {
+		slog.Warn("tunnel: rejecting connection: certificate does not name cluster", "cluster", cluster)
+		_ = conn.Close()
+		return
+	}
 	sess, err := yamux.Server(conn, s.cfg.yamuxConfig())
 	if err != nil {
 		_ = conn.Close()
@@ -243,6 +252,32 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	}
 	<-sess.CloseChan()
 	<-ctx.Done()
+}
+
+// certAllowsCluster reports whether the peer certificate's SANs name cluster.
+//
+// The name is expected as a DNS SAN. A certificate with no DNS SANs at all is
+// accepted so that an operator-issued cert predating this rule keeps working;
+// the cluster name is still only a label for routing in that case, and the
+// CA remains the actual authority.
+func certAllowsCluster(conn net.Conn, cluster string) bool {
+	tc, ok := conn.(*tls.Conn)
+	if !ok {
+		// A plain listener in tests has no certificate to pin.
+		return true
+	}
+	certs := tc.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return false
+	}
+	hasDNS := false
+	for _, name := range certs[0].DNSNames {
+		hasDNS = true
+		if name == cluster {
+			return true
+		}
+	}
+	return !hasDNS
 }
 
 // TunnelAddress resolves the hub tunnel endpoint from a public hub URL.

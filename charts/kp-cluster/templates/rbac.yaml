@@ -5,9 +5,9 @@ Licensed under the Apache License, Version 2.0 (the "License");
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ .Release.Name }}-kubeport-operator
+  name: {{ .Release.Name }}-operator
   labels:
-    {{- include "kubeport-cluster.labels" . | nindent 4 }}
+    {{- include "kp-cluster.labels" . | nindent 4 }}
 rules:
   # Every kubeport API group. Reconciler-level narrowing is expressed through
   # the operator's per-module installers, not through RBAC: one ClusterRole per
@@ -70,14 +70,14 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ .Release.Name }}-kubeport-operator
+  name: {{ .Release.Name }}-operator
   labels:
-    {{- include "kubeport-cluster.labels" . | nindent 4 }}
+    {{- include "kp-cluster.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ .Release.Name }}-kubeport-operator
+  name: {{ .Release.Name }}-operator
 subjects:
   - kind: ServiceAccount
-    name: {{ include "kubeport-cluster.serviceAccountName" . }}
+    name: {{ include "kp-cluster.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}

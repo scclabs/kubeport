@@ -29,8 +29,8 @@ SETUP_ENVTEST    := $(LOCALBIN)/setup-envtest
 CONTROLLER_TOOLS_VERSION := v0.19.0
 GOLANGCI_LINT_VERSION    := v2.13.1
 
-CRD_DIR   := charts/kubeport-cluster/crds
-RBDIR     := charts/kubeport-cluster/rbac
+CRD_DIR   := charts/kp-cluster/crds
+RBDIR     := charts/kp-cluster/rbac
 
 # apis/ is its own Go module (github.com/scclabs/kubeport/apis), so the root
 # `go` commands stop at its directory: ./... does not descend into it, and
@@ -148,11 +148,11 @@ images: ## Build multi-arch-free local images for every component.
 
 .PHONY: chart-hub
 chart-hub: ## Package the hub chart.
-	helm package charts/kubeport-hub --destination dist
+	helm package charts/kp-hub --destination dist
 
 .PHONY: chart-cluster
 chart-cluster: ## Package the cluster chart.
-	helm package charts/kubeport-cluster --destination dist
+	helm package charts/kp-cluster --destination dist
 
 .PHONY: help
 help: ## Show this help.

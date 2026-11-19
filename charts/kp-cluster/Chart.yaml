@@ -13,7 +13,7 @@
 # limitations under the License.
 
 apiVersion: v2
-name: kubeport-cluster
+name: kp-cluster
 description: |
   kubeport compute-cluster control plane: CRDs, the module operators and the
   cluster agent that registers this cluster with kp-hub.

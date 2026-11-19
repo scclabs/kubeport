@@ -2,12 +2,12 @@
 Copyright 2026 The scclabs Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 */ -}}
-{{- define "kubeport-cluster.image" -}}
+{{- define "kp-cluster.image" -}}
 {{- $tag := .Values.image.tag | default .Chart.AppVersion -}}
 {{- printf "%s/%s:%s" .Values.image.registry .name $tag -}}
 {{- end -}}
 
-{{- define "kubeport-cluster.labels" -}}
+{{- define "kp-cluster.labels" -}}
 app.kubernetes.io/name: kubeport
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
@@ -15,7 +15,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: kubeport
 {{- end -}}
 
-{{- define "kubeport-cluster.serviceAccountName" -}}
+{{- define "kp-cluster.serviceAccountName" -}}
 {{- if .Values.serviceAccount.name -}}
 {{ .Values.serviceAccount.name }}
 {{- else -}}
@@ -25,7 +25,7 @@ app.kubernetes.io/part-of: kubeport
 
 {{- /* enabledModules renders the comma-separated module list passed to the
        operators through the KP_MODULES environment variable. */ -}}
-{{- define "kubeport-cluster.enabledModules" -}}
+{{- define "kp-cluster.enabledModules" -}}
 {{- $on := list -}}
 {{- range $name, $enabled := .Values.modules -}}
 {{- if $enabled -}}{{- $on = append $on $name -}}{{- end -}}

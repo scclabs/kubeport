@@ -3,10 +3,10 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "kubeport-hub.sa" . }}
+  name: {{ include "kp-hub.sa" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "kubeport-hub.labels" . | nindent 4 }}
+    {{- include "kp-hub.labels" . | nindent 4 }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -14,7 +14,7 @@ kind: ClusterRole
 metadata:
   name: {{ .Release.Name }}-kp-hub
   labels:
-    {{- include "kubeport-hub.labels" . | nindent 4 }}
+    {{- include "kp-hub.labels" . | nindent 4 }}
 rules:
   # The hub reads ManagedCluster and impersonates workspace users on spokes —
   # the impersonation happens on the spoke's API server, not here.
@@ -36,12 +36,12 @@ kind: ClusterRoleBinding
 metadata:
   name: {{ .Release.Name }}-kp-hub
   labels:
-    {{- include "kubeport-hub.labels" . | nindent 4 }}
+    {{- include "kp-hub.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ .Release.Name }}-kp-hub
 subjects:
   - kind: ServiceAccount
-    name: {{ include "kubeport-hub.sa" . }}
+    name: {{ include "kp-hub.sa" . }}
     namespace: {{ .Release.Namespace }}

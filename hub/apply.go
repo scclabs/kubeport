@@ -195,7 +195,7 @@ func (h *Hub) joinCluster(w http.ResponseWriter, r *http.Request) {
 		"name":   name,
 		"values": values,
 		"nextSteps": []string{
-			"helm install kp-cluster oci://ghcr.io/scclabs/charts/kubeport-cluster -n kubeport-system -f values.yaml",
+			"helm install kp-cluster oci://ghcr.io/scclabs/charts/kp-cluster -n kubeport-system -f values.yaml",
 			"kubectl get managedcluster " + name + " -w   # in the hub cluster",
 		},
 	})

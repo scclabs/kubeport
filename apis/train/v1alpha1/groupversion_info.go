@@ -20,11 +20,12 @@ package v1alpha1
 
 import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/scheme"
+
+	"github.com/scclabs/kubeport/apis/internal/scheme"
 )
 
 var (
 	GroupVersion  = schema.GroupVersion{Group: "train.scclabs.dev", Version: "v1alpha1"}
-	SchemeBuilder = &scheme.Builder{GroupVersion: GroupVersion}
+	SchemeBuilder = scheme.NewBuilder(GroupVersion)
 	AddToScheme   = SchemeBuilder.AddToScheme
 )

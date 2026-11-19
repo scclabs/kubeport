@@ -5,7 +5,8 @@ distributed training, inference, image dock, parallel/object storage, catalog,
 metering, reinforcement learning, high-density sandboxes — plus `kubeport-hub`,
 the multi-cluster aggregation plane, and `kpctl`, the agent-native CLI.
 
-Module path: `github.com/scclabs/kubeport`. Go 1.25.
+Module path: `github.com/scclabs/kubeport`. Go 1.25. The API contract is a
+nested module, `github.com/scclabs/kubeport/apis`.
 
 ## The one rule that matters
 
@@ -30,9 +31,12 @@ When two modules need the same thing:
 ## Layout
 
 ```
-apis/{group}/v1alpha1/   CRD types — the only cross-module contract
+apis/                    its own Go module: github.com/scclabs/kubeport/apis
+  go.mod                 depends on k8s.io/apimachinery only — no controller-runtime
+  {group}/v1alpha1/      CRD types — the only cross-module contract
   wellknown/             labels, annotations, finalizers, fixed names
   scheme/                one registration point for every binary
+  internal/scheme/       typed SchemeBuilder (replaces controller-runtime's)
 pkg/                     stateless libraries (kubeutil, tunnel, harbor, testenv, operators)
 modules/{name}/          one module: controller/ + pkg/ + AGENTS.md
 hub/                     kp-hub: semantic API, console host, tunnel server
@@ -43,6 +47,26 @@ web/                     React console
 test/boundary/           architecture tests
 ```
 
+### apis/ is a separate module
+
+`apis/` has its own `go.mod` (`github.com/scclabs/kubeport/apis`) so an
+external SDK can `go get github.com/scclabs/kubeport/apis@v...` and receive
+CRD types, DeepCopy and `wellknown` — and nothing else. It must stay free of
+controller-runtime and client-go; CI fails if either appears in its
+dependency graph. That is why the group builders come from
+`apis/internal/scheme` rather than `sigs.k8s.io/controller-runtime/pkg/scheme`.
+
+Consequences, all handled by the Makefile but easy to trip over:
+
+- Root `go build ./...`, `go vet ./...`, `go test ./...` and `golangci-lint
+  run ./...` **do not descend into `apis/`** — a nested module is its own
+  world. Use `make vet`, `make test`, `make lint`, or `cd apis` first.
+- `controller-gen` from the repo root cannot see `./apis/...`. `make
+  generate` and `make manifests` run it from inside `apis/`.
+- The root `go.mod` pins `replace github.com/scclabs/kubeport/apis => ./apis`,
+  so in-repo builds use the working tree. Bump both modules together.
+- `gofmt -l .` from the root also skips `apis/`; run it in both.
+
 `cmd/` is where composition happens: `kp-operator-core` wires the six
 control-plane modules, `kp-operator-workload` the five workload modules,
 `kp-all-in-one` all eleven. A module's `controller.Register` is its only entry
@@ -51,9 +75,9 @@ point — that is what keeps modules independently compilable.
 ## Daily loop
 
 ```bash
-make generate manifests   # after touching apis/
-make test                 # go test ./...   (MOD=devbox to scope)
-make lint                 # depguard firewall + static checks
+make generate manifests   # after touching apis/ (runs controller-gen inside apis/)
+make test                 # go test ./... in both modules (MOD=devbox to scope)
+make lint                 # depguard firewall + static checks, both modules
 make build                # bin/kpctl, bin/kp-hub, ...
 make test-integration     # envtest; needs `make manifests` first
 ```

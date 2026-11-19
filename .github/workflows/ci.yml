@@ -23,16 +23,51 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # apis/ is its own module: its go.sum is a separate cache key input.
+          cache-dependency-path: |
+            go.sum
+            apis/go.sum
       - name: vet
-        run: go vet ./...
+        run: make vet
       - name: generate and verify
         run: |
           make generate manifests
+          # Catches drift in generated Go and rendered charts, including the
+          # API module's zz_generated.deepcopy.go files.
           git diff --exit-code -- apis charts
       - name: test
-        run: go test ./...
+        run: make test
       - name: architecture boundary
         run: go test ./test/boundary -run . -v
+
+  # The API module is published for external SDKs, so it must build, test and
+  # vet on its own — from inside apis/, not through the root module's ./...
+  # which stops at the nested go.mod. Its dependency graph is kept small on
+  # purpose: an SDK should get CRD types, not controller-runtime.
+  apis:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apis
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apis/go.mod
+          cache: true
+          cache-dependency-path: apis/go.sum
+      - name: vet
+        run: go vet ./...
+      - name: build
+        run: go build ./...
+      - name: test
+        run: go test ./...
+      - name: no controller-runtime
+        run: |
+          if go list -deps ./... | grep -E 'sigs\.k8s\.io/controller-runtime|k8s\.io/client-go'; then
+            echo "apis must not depend on controller-runtime or client-go"
+            exit 1
+          fi
 
   lint:
     runs-on: ubuntu-latest
@@ -41,9 +76,18 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            apis/go.sum
+      # Puts golangci-lint on PATH without running it.
       - uses: golangci/golangci-lint-action@v6
         with:
           version: v2.13.1
+          install-only: true
+      # `make lint` is two passes: the root module, then apis/, because a
+      # nested module is invisible to a `./...` sweep from above it.
+      - name: lint
+        run: make lint
 
   web:
     runs-on: ubuntu-latest

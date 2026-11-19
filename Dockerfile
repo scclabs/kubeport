@@ -27,8 +27,12 @@ ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 WORKDIR /src
 ENV CGO_ENABLED=0 GOOS=linux
+# Both modules' manifests first: the root go.mod replaces
+# github.com/scclabs/kubeport/apis with ./apis, so `go mod download` needs the
+# API module's go.mod here too, or it fails before any source is copied.
 COPY go.mod go.sum ./
-RUN go mod download
+COPY apis/go.mod apis/go.sum ./apis/
+RUN go mod download && cd apis && go mod download
 COPY . .
 COPY --from=web /src/web/dist ./web/console/dist
 # The console is compiled into kp-hub only; the tag is harmless elsewhere but

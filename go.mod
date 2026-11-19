@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/go-chi/chi/v5 v5.2.3
 	github.com/hashicorp/yamux v0.1.2
+	github.com/scclabs/kubeport/apis v0.0.0
 	github.com/spf13/cobra v1.10.1
 	k8s.io/api v0.34.1
 	k8s.io/apimachinery v0.34.1
@@ -12,6 +13,10 @@ require (
 	sigs.k8s.io/controller-runtime v0.22.3
 	sigs.k8s.io/yaml v1.6.0
 )
+
+// apis/ is its own module so an external SDK can depend on the CRD types
+// without controller-runtime. In-repo builds resolve it from the working tree.
+replace github.com/scclabs/kubeport/apis => ./apis
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect

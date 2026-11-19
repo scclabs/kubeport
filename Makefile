@@ -32,6 +32,14 @@ GOLANGCI_LINT_VERSION    := v2.13.1
 CRD_DIR   := charts/kubeport-cluster/crds
 RBDIR     := charts/kubeport-cluster/rbac
 
+# apis/ is its own Go module (github.com/scclabs/kubeport/apis), so the root
+# `go` commands stop at its directory: ./... does not descend into it, and
+# controller-gen run from here cannot see its packages. Every target that has
+# to cross that seam does so explicitly, from inside apis/, with paths made
+# absolute here so the artifact locations stay the same as before.
+APIS_DIR  := $(CURDIR)/apis
+BOILERPLATE := $(CURDIR)/hack/boilerplate.go.txt
+
 BINARIES := kpctl kp-hub kp-cluster-agent kp-all-in-one kp-operator-core kp-operator-workload
 
 .PHONY: all
@@ -40,12 +48,14 @@ all: fmt vet generate manifests build
 ##@ Development
 
 .PHONY: fmt
-fmt: ## Format all Go sources.
+fmt: ## Format all Go sources (root module and apis/).
 	$(GO) fmt ./...
+	@cd $(APIS_DIR) && $(GO) fmt ./...
 
 .PHONY: vet
 vet: ## Run go vet.
 	$(GO) vet ./...
+	@cd $(APIS_DIR) && $(GO) vet ./...
 
 .PHONY: build
 build: web ## Build every binary into bin/.
@@ -85,13 +95,13 @@ tools: $(LOCALBIN) ## Install pinned generator binaries into bin/.
 
 .PHONY: generate
 generate: ## Generate DeepCopy implementations for every API group.
-	$(CONTROLLER_GEN) object:headerFile=hack/boilerplate.go.txt paths=./apis/...
+	@cd $(APIS_DIR) && $(CONTROLLER_GEN) object:headerFile=$(BOILERPLATE) paths=./...
 
 .PHONY: manifests
 manifests: ## Render CRDs into the cluster chart (also the envtest fixture).
 	@mkdir -p $(CRD_DIR) $(RBDIR)
-	$(CONTROLLER_GEN) crd paths=./apis/... \
-		output:crd:artifacts:config=$(CRD_DIR)
+	@cd $(APIS_DIR) && $(CONTROLLER_GEN) crd paths=./... \
+		output:crd:artifacts:config=$(CURDIR)/$(CRD_DIR)
 	$(CONTROLLER_GEN) rbac:roleName=kubeport-controller \
 		paths=./modules/... paths=./hub/... \
 		output:rbac:artifacts:config=$(RBDIR)
@@ -102,6 +112,9 @@ manifests: ## Render CRDs into the cluster chart (also the envtest fixture).
 test: manifests $(SETUP_ENVTEST) ## Unit + control-plane tests. Scope with MOD=devbox.
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) --bin-dir $(LOCALBIN) -p path)" \
 		$(GO) test $(if $(MOD),./modules/$(MOD)/...,./...)
+ifeq ($(MOD),)
+	@cd $(APIS_DIR) && $(GO) test ./...
+endif
 
 .PHONY: test-integration
 test-integration: $(SETUP_ENVTEST) manifests ## envtest integration tests (needs manifests).
@@ -112,6 +125,7 @@ test-integration: $(SETUP_ENVTEST) manifests ## envtest integration tests (needs
 .PHONY: lint
 lint: ## Architectural firewall + static checks (golangci-lint with depguard).
 	$(GOLANGCI_LINT) run ./...
+	@cd $(APIS_DIR) && $(GOLANGCI_LINT) run ./...
 
 .PHONY: verify
 verify: generate manifests ## Fail if generated files are stale.

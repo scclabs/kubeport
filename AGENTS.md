@@ -93,13 +93,36 @@ module's `controller.Register` is its only entry point.
 
 ```bash
 make generate manifests   # after touching apis/ (runs controller-gen inside apis/)
-make test                 # go test ./... in both modules (MOD=devbox to scope)
+make test                 # unit only: no cluster, no API server
 make lint                 # depguard firewall + static checks, both modules
 make build                # bin/kpctl, bin/kp-hub, ...
-make test-integration     # envtest; needs `make manifests` first
+make test-integration     # envtest: real apiserver + the chart's CRDs
+make e2e                  # kind + Helm + this tree's operator, end to end
 ```
 
 `make verify` fails if generated code is stale. Commit generated files.
+
+### The three test tiers
+
+Selected by build tags, not by `t.Skip` — a skipped test still reports `ok`,
+which is how the integration suite spent months running nowhere.
+
+| Tier | Tag | Command | Sees |
+| --- | --- | --- | --- |
+| unit | — | `make test` | reconciler logic; no API object store |
+| integration | `integration` | `make test-integration` | envtest apiserver, chart CRDs, no kubelet |
+| e2e | `e2e` | `make e2e` | chart + image + **RBAC** + a real kubelet |
+
+A new envtest test goes in a file whose first line is `//go:build integration`
+and calls `pkg/testenv.Start`. `make test-integration` derives its package list
+from `go list` and fails if the tag selects nothing, so a forgotten tag is a
+red build, not a silently empty run.
+
+The e2e tier exists for what envtest structurally cannot see: envtest's identity
+is cluster-admin, so a missing rule in `charts/kp-cluster/templates/rbac.yaml`
+looks green there and leaves every Workspace in Pending on a real cluster.
+`hack/e2e/run.sh` drives it; `test/e2e/e2e_test.go` holds the assertions and
+reads status fields only.
 
 ## Conventions
 

@@ -25,6 +25,7 @@
 package scheme
 
 import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -52,9 +53,18 @@ func (b *Builder) Register(objects ...runtime.Object) {
 }
 
 // AddToScheme registers every object the builder knows about on s, together
-// with the group-version itself. Registering the same type twice is harmless:
-// a scheme tolerates an identical re-registration.
+// with the group-version itself and that group-version's meta types.
+// Registering the same type twice is harmless: a scheme tolerates an identical
+// re-registration.
 func (b *Builder) AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(b.groupVersion, b.types...)
+	// The group's own meta types, not only the global "v1" ones. A typed
+	// client encodes *metav1.ListOptions into the body of every list request
+	// and expects the receiving group-version to convert it back; a group
+	// registered without them fails each list with "v1.ListOptions is not
+	// suitable for converting to <group>". controller-runtime's Builder does
+	// this too, and this package exists to reproduce that Builder's behaviour
+	// without importing it.
+	metav1.AddToGroupVersion(s, b.groupVersion)
 	return nil
 }

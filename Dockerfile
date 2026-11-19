@@ -9,7 +9,7 @@
 # it here keeps `docker build` a single command rather than a Makefile dance
 # that CI would have to replicate.
 
-ARG GO_VERSION=1.25
+ARG GO_VERSION=1.26
 ARG NODE_IMAGE=oven/bun:1.3-alpine
 
 FROM ${NODE_IMAGE} AS web

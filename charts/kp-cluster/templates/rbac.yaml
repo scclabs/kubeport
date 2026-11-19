@@ -66,6 +66,19 @@ rules:
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses", "csidrivers"]
     verbs: ["get", "list", "watch"]
+  # Impersonation is how kp-hub authorizes: it resolves the caller, then
+  # forwards the request carrying Impersonate-User/Impersonate-Group, and this
+  # cluster's own RBAC decides what that identity may do. The agent is the
+  # process that presents those headers, so its service account needs the verb.
+  # Without it every tunnelled request fails with "cannot impersonate resource
+  # users" — which the caller sees as a 502 that names no cause.
+  #
+  # The grant is on impersonation only. What the impersonated user may then
+  # touch is still decided by bindings for that user, so this does not widen
+  # what any tenant can reach.
+  - apiGroups: [""]
+    resources: ["users", "groups", "serviceaccounts"]
+    verbs: ["impersonate"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

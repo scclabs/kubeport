@@ -22,10 +22,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -33,7 +36,9 @@ import (
 	"os"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/scclabs/kubeport/pkg/tunnel"
 	"github.com/scclabs/kubeport/pkg/version"
@@ -46,7 +51,7 @@ func main() {
 		certFile    = flag.String("tls-cert", envOr("KP_TLS_CERT_FILE", "/etc/kubeport/tls/tls.crt"), "client certificate")
 		keyFile     = flag.String("tls-key", envOr("KP_TLS_KEY_FILE", "/etc/kubeport/tls/tls.key"), "client key")
 		caFile      = flag.String("tls-ca", envOr("KP_TLS_CA_FILE", "/etc/kubeport/tls/ca.crt"), "hub CA bundle")
-		apiServer   = flag.String("apiserver", envOr("KP_APISERVER_URL", ""), "spoke API server URL (default: in-cluster config)")
+		kubeconfig  = flag.String("kubeconfig", envOr("KP_SPOKE_KUBECONFIG", ""), "spoke kubeconfig (default: the in-cluster service account)")
 		token       = flag.String("bootstrap-token", envOr("KP_BOOTSTRAP_TOKEN", ""), "one-time token from `kpctl cluster join`; exchanges for this cluster's certificate")
 		debug       = flag.Bool("debug", false, "enable debug logging")
 	)
@@ -68,7 +73,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	spoke, err := spokeClient(*apiServer)
+	spoke, err := spokeClient(*kubeconfig)
 	if err != nil {
 		log.Error("unable to build the spoke API client", "err", err)
 		os.Exit(1)
@@ -150,22 +155,47 @@ func (s *spoke) forward(req *http.Request) (*http.Response, error) {
 		out.URL.Path = "/"
 	}
 	out.Close = true
-	return s.client.Do(out)
+	resp, err := s.client.Do(out)
+	if err != nil {
+		// Report the failure as a Kubernetes Status, not the hub's own error
+		// shape: the caller that receives it is a client-go client, which
+		// decodes only a Status. Anything else reaches the operator as the
+		// literal string "unknown" — the transport error is lost at exactly
+		// the moment it is the only thing worth knowing.
+		status := metav1.Status{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+			Status:   metav1.StatusFailure,
+			Code:     http.StatusBadGateway,
+			Reason:   metav1.StatusReasonInternalError,
+			Message:  "spoke " + s.host + " unreachable from the cluster agent: " + err.Error(),
+		}
+		body, merr := json.Marshal(status)
+		if merr != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(body)),
+		}, nil
+	}
+	return resp, nil
 }
 
 // spokeClient builds the transport the agent uses toward its APIServer.
-func spokeClient(apiServer string) (*spoke, error) {
+//
+// A kubeconfig, not a bare URL, because the transport needs three things and a
+// URL supplies one: the server address, the CA that signed its certificate,
+// and the credential that authorizes the forwarded request. An agent started
+// with only a URL forwards every request as system:anonymous, and the spoke
+// rejects the impersonation header before the caller's own RBAC is reached.
+func spokeClient(kubeconfig string) (*spoke, error) {
 	cfg, err := rest.InClusterConfig()
-	if err != nil {
-		// An out-of-cluster agent still works as long as it names its server;
-		// this is how the agent is exercised against a dev cluster.
-		if apiServer == "" {
-			return nil, err
-		}
-		cfg = &rest.Config{Host: apiServer}
+	if kubeconfig != "" {
+		cfg, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
 	}
-	if apiServer != "" {
-		cfg.Host = apiServer
+	if err != nil {
+		return nil, err
 	}
 	if err := rest.LoadTLSFiles(cfg); err != nil {
 		return nil, err

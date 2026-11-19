@@ -179,7 +179,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: {{ include "kubeport-cluster.image" (dict "Values" $.Values "name" $component) }}
+          image: {{ include "kubeport-cluster.image" (dict "Values" $.Values "name" "kp-operator-workload") }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args:
             - --metrics-addr={{ $.Values.operator.metricsAddr }}

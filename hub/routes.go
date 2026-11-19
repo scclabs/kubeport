@@ -76,6 +76,7 @@ func (h *Hub) routes(mux *http.ServeMux) {
 		r.Get("/inventory", h.fleetInventory)
 
 		r.Get("/workspaces/{workspace}/overview", h.workspaceOverview)
+		r.Get("/metering", h.metering)
 
 		// Per-cluster addressing for callers that cannot set a header (a
 		// browser form, a plain curl). It shares the header path's handler.

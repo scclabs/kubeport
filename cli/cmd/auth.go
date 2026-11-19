@@ -29,7 +29,7 @@ func NewAuthCommand(a *ui.Attributes) *cobra.Command {
 		Use:   "auth",
 		Short: "Manage login state and API keys",
 	}
-	c.AddCommand(newAuthLogin(a), newAuthLogout(a), newAuthWhoami(a), newAuthKubeconfig(a))
+	c.AddCommand(newAuthLogin(a), newAuthLogout(a), newAuthWhoami(a), newAuthToken(a), newAuthKubeconfig(a))
 	return c
 }
 
@@ -101,6 +101,34 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 				"linked":    hubURL != "" && apiKey != "",
 			}
 			return emit(a, out)
+		}),
+	}
+}
+
+// newAuthToken prints the bearer token kpctl would send.
+//
+// Scripts and CI already have the key; the point is that they should not
+// re-implement the flag/env/file precedence to find it. It prints the key
+// itself, so it is the one command an agent must not echo into a transcript.
+func newAuthToken(a *ui.Attributes) *cobra.Command {
+	return &cobra.Command{
+		Use:   "token",
+		Short: "Print the effective API key, for use in Authorization headers",
+		Args:  noArgs,
+		RunE: newRunE(a, func(_ *cobra.Command) error {
+			_, apiKey, _, _ := a.Effective(mustConfig())
+			if apiKey == "" {
+				return &ui.Error{
+					Code:    "NO_CREDENTIALS",
+					Message: "no API key configured",
+					Hint:    "run `kpctl auth login --hub URL --api-key kp_sk_...` or set KP_API_KEY",
+				}
+			}
+			if a.Output != "table" {
+				return emit(a, map[string]any{"token": apiKey})
+			}
+			_, _ = os.Stdout.WriteString(apiKey + "\n")
+			return nil
 		}),
 	}
 }

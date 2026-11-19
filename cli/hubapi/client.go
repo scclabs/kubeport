@@ -36,6 +36,9 @@ type Client struct {
 	APIKey    string
 	Cluster   string
 	Workspace string
+	// IdempotencyKey is sent as X-Kubeport-Idempotency-Key, which the hub
+	// records as an annotation so a retried create does not double-book.
+	IdempotencyKey string
 
 	http *http.Client
 }
@@ -56,11 +59,12 @@ func NewClient(a *ui.Attributes) (*Client, error) {
 		}
 	}
 	return &Client{
-		HubURL:    strings.TrimRight(hubURL, "/"),
-		APIKey:    apiKey,
-		Cluster:   cluster,
-		Workspace: workspace,
-		http:      &http.Client{Timeout: 60 * time.Second},
+		HubURL:         strings.TrimRight(hubURL, "/"),
+		APIKey:         apiKey,
+		Cluster:        cluster,
+		Workspace:      workspace,
+		IdempotencyKey: a.IdempotencyKey,
+		http:           &http.Client{Timeout: 60 * time.Second},
 	}, nil
 }
 
@@ -91,6 +95,9 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 	}
 	if c.Workspace != "" {
 		req.Header.Set("X-Kubeport-Workspace", c.Workspace)
+	}
+	if c.IdempotencyKey != "" {
+		req.Header.Set("X-Kubeport-Idempotency-Key", c.IdempotencyKey)
 	}
 
 	resp, err := c.http.Do(req)

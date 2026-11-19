@@ -22,18 +22,34 @@ import (
 )
 
 // NewStorageCommand builds `kpctl storage`.
+//
+// Each noun is its own parent command. Flattening them all to `storage list`
+// meant four children registered the same name and only the last resolved, so
+// `storage list` quietly answered about public datasets and the other three
+// kinds were unreachable.
 func NewStorageCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "storage",
 		Short: "Shared parallel storage, cloud disks, object mounts and file transfer",
 	}
 	c.AddCommand(
-		simpleList(a, "sharedvolumes", "shared volumes", "List shared parallel volumes with capacity"),
-		simpleList(a, "clouddisks", "cloud disks", "List cloud disks and their bindings"),
-		simpleList(a, "objectmounts", "object mounts", "List object store mounts and cache sizes"),
-		simpleList(a, "publicdatas", "public datasets", "List read-only public data pools"),
+		nouns("volume", "volumes", "shared parallel volumes",
+			simpleList(a, "sharedvolumes", "", "List shared parallel volumes with capacity")),
+		nouns("disk", "disks", "cloud disks",
+			simpleList(a, "clouddisks", "", "List cloud disks and their bindings")),
+		nouns("objectmount", "objectmounts", "object store mounts",
+			simpleList(a, "objectmounts", "", "List object store mounts and cache sizes")),
+		nouns("publicdata", "publicdatas", "read-only public data",
+			simpleList(a, "publicdatas", "", "List read-only public data pools")),
 		fileTransfer(a),
 	)
+	return c
+}
+
+// nouns groups one `list` under its own noun, with the plural as an alias.
+func nouns(use, alias, short string, list *cobra.Command) *cobra.Command {
+	c := &cobra.Command{Use: use, Aliases: []string{alias}, Short: short}
+	c.AddCommand(list)
 	return c
 }
 
@@ -91,15 +107,20 @@ func fileTransfer(a *ui.Attributes) *cobra.Command {
 }
 
 // NewCatalogCommand builds `kpctl catalog`.
+//
+// `model` and `dataset` are parents, not leaves: both used to be registered as
+// `catalog list`, so only the last one survived and `kpctl catalog list` had no
+// way to reach models at all.
 func NewCatalogCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
-		Use:     "catalog",
-		Aliases: []string{"models", "datasets"},
-		Short:   "Models, model versions, datasets and RL trajectory corpora",
+		Use:   "catalog",
+		Short: "Models, model versions, datasets and RL trajectory corpora",
 	}
 	c.AddCommand(
-		simpleList(a, "models", "", "List model families"),
-		simpleList(a, "datasets", "", "List datasets and RL trajectory corpora"),
+		nouns("model", "models", "model families",
+			simpleList(a, "models", "", "List model families")),
+		nouns("dataset", "datasets", "datasets and trajectory corpora",
+			simpleList(a, "datasets", "", "List datasets and RL trajectory corpora")),
 	)
 	return c
 }

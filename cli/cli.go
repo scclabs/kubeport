@@ -31,10 +31,23 @@ import (
 )
 
 // Execute runs the root command.
+//
+// The error is printed here, once, and not by cobra: the root sets
+// SilenceErrors so that arg/flag/pre-run failures — which never reach a RunE
+// and therefore never pass through ui.Fail — still produce a message instead
+// of exiting silently. RunE failures arrive already printed by ui.Fail and are
+// recognised as such.
 func Execute() error {
 	attrs := &ui.Attributes{}
 	root := NewRoot(attrs)
-	return root.Execute()
+	err := root.Execute()
+	if err != nil {
+		var alreadyPrinted *ui.Error
+		if !errors.As(err, &alreadyPrinted) {
+			err = ui.Fail(attrs, err)
+		}
+	}
+	return err
 }
 
 // NewRoot builds the command tree. It is exported so tests can drive it.
@@ -65,7 +78,7 @@ structured object on stderr: {"code","message","hint","retryable"}.
 	pf.StringVar(&attrs.HubURL, "hub", "", "kp-hub base URL")
 	pf.StringVar(&attrs.APIKey, "api-key", "", "API key (kp_sk_...)")
 	pf.BoolVar(&attrs.Wait, "wait", false, "block until the resource reaches its terminal state")
-	pf.Var(&attrs.Timeout, "timeout", "wait timeout, e.g. 15m")
+	pf.Var(&attrs.Timeout, "timeout", "wait timeout, e.g. 15m (default 15m)")
 	pf.StringVar(&attrs.IdempotencyKey, "idempotency-key", "", "make this call idempotent across retries")
 	pf.BoolVar(&attrs.NoColor, "no-color", false, "disable ANSI colour")
 

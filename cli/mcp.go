@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -221,6 +222,22 @@ func MCPTools() []Tool {
 			},
 		},
 		{
+			Name:        "kp_image_build",
+			Description: "Build a container image from a Dockerfile or a source repository and push it to the workspace registry. Returns an ImageBuild whose status carries the image reference the devbox or job should then use.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":       map[string]any{"type": "string"},
+					"source":     map[string]any{"type": "string", "description": "git URL or image reference"},
+					"dockerfile": map[string]any{"type": "string", "description": "path to the Dockerfile inside the context"},
+					"context":    map[string]any{"type": "string", "description": "build context, defaults to the source root"},
+					"target":     map[string]any{"type": "string", "description": "multi-stage build target"},
+					"args":       map[string]any{"type": "object", "description": "build args, string to string"},
+				},
+				"required": []string{"name", "source"},
+			},
+		},
+		{
 			Name:        "kp_rl_submit",
 			Description: "Submit a reinforcement-learning job (rollout + trainer + environment roles). Pass the RLJob spec fields directly. The environment role comes from a warm sandbox claim, so this needs a sandbox pool with spare capacity.",
 			InputSchema: map[string]any{
@@ -278,6 +295,11 @@ func MCPTools() []Tool {
 	}
 }
 
+// devboxCreateFields is the devbox create payload the hub accepts, mirroring
+// the kp_devbox_create schema. Listing it once keeps the schema and the body
+// from drifting apart.
+var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool"}
+
 func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMessage) (any, error) {
 	args := map[string]json.RawMessage{}
 	if len(raw) > 0 {
@@ -321,22 +343,45 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 	case "kp_instancetype_list":
 		err = client.Get(ctx, "/api/v1/instancetypes", &out)
 	case "kp_devbox_create":
-		err = client.Post(ctx, "/api/v1/devboxes", obj(""), &out)
+		// Only the documented fields enter the body. Posting the whole
+		// arguments object smuggled `cluster` and `workspace` in as spec
+		// fields, which the API server then rejects as unknown.
+		body := map[string]any{}
+		for _, k := range devboxCreateFields {
+			if v := obj(k); v != nil {
+				body[k] = v
+			}
+		}
+		err = client.Post(ctx, "/api/v1/devboxes", body, &out)
+	case "kp_image_build":
+		body := map[string]any{}
+		for _, k := range []string{"name", "source", "dockerfile", "context", "target", "args"} {
+			if v := obj(k); v != nil {
+				body[k] = v
+			}
+		}
+		err = client.Post(ctx, "/api/v1/imagebuilds", body, &out)
 	case "kp_train_submit":
 		err = client.Post(ctx, "/api/v1/trainjobs", obj("spec"), &out)
 	case "kp_rl_submit":
 		err = client.Post(ctx, "/api/v1/rljobs", obj("spec"), &out)
 	case "kp_sandbox_claim":
-		err = client.Post(ctx, "/api/v1/sandboxclaims", obj(""), &out)
+		body := map[string]any{"pool": str("pool")}
+		if ttl := obj("ttlSeconds"); ttl != nil {
+			body["ttlSeconds"] = ttl
+		}
+		err = client.Post(ctx, "/api/v1/sandboxclaims", body, &out)
 	case "kp_sandbox_exec":
 		path := "/api/v1/sandboxclaims/" + str("claim") + ":exec"
-		err = client.Post(ctx, path, obj(""), &out)
+		err = client.Post(ctx, path, map[string]any{"command": obj("command")}, &out)
 	case "kp_logs":
 		path := fmt.Sprintf("/api/v1/%s/%s/logs", str("kind"), str("name"))
 		err = client.Get(ctx, path, &out)
 	case "kp_schema":
 		kind := str("kind")
-		entry, ok := schemaCatalog[kind]
+		// Case-insensitive, like `kpctl schema`: a model that says "DevBox"
+		// should not be told the kind does not exist.
+		entry, ok := schemaCatalog[strings.ToLower(kind)]
 		if !ok {
 			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: "no schema for " + kind, Hint: "known: " + fmt.Sprint(KnownKinds())}
 		}

@@ -32,10 +32,10 @@ func NewTrainCommand(a *ui.Attributes) *cobra.Command {
 	c.AddCommand(
 		newTrainSubmit(a),
 		simpleList(a, "trainjobs", "", "List training jobs with workers and phase"),
-		newTrainAction(a, "get"),
-		newTrainAction(a, "logs"),
-		newTrainAction(a, "exec"),
-		newTrainAction(a, "stop"),
+		newWorkloadAction(a, "trainjobs", "get"),
+		newWorkloadAction(a, "trainjobs", "logs"),
+		newWorkloadAction(a, "trainjobs", "exec"),
+		newWorkloadAction(a, "trainjobs", "stop"),
 		newBenchmark(a),
 	)
 	return c
@@ -63,12 +63,18 @@ func newTrainSubmit(a *ui.Attributes) *cobra.Command {
 	return c
 }
 
-func newTrainAction(a *ui.Attributes, verb string) *cobra.Command {
+// newWorkloadAction builds one verb against one workload family.
+//
+// The family is a parameter because a copy of this helper hard-coded to
+// trainjobs silently sent `infer logs` and `rl get` to the training API: the
+// commands existed and exit 0, they just answered about the wrong object.
+func newWorkloadAction(a *ui.Attributes, plural, verb string) *cobra.Command {
 	short := map[string]string{
-		"get":  "Show one training job",
-		"logs": "Stream worker logs",
-		"exec": "Execute a command inside a worker",
-		"stop": "Stop a training job",
+		"get":    "Show one object in full",
+		"logs":   "Stream logs",
+		"exec":   "Execute a command in a running replica",
+		"stop":   "Stop the object",
+		"status": "Show role-by-role progress",
 	}[verb]
 	return &cobra.Command{
 		Use:   verb + " NAME",
@@ -79,15 +85,26 @@ func newTrainAction(a *ui.Attributes, verb string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			base := "/api/v1/" + plural + "/" + url.PathEscape(args[0])
 			var out any
-			if verb == "stop" {
-				if err := cl.Post(cmd.Context(), "/api/v1/trainjobs/"+url.PathEscape(args[0])+":stop", nil, &out); err != nil {
+			switch verb {
+			case "stop", "exec":
+				// Both are actions, and both are writes: an exec that read
+				// would look like it succeeded while running nothing.
+				if err := cl.Post(cmd.Context(), base+":"+verb, nil, &out); err != nil {
 					return err
 				}
-				return emit(a, out)
-			}
-			if err := cl.Get(cmd.Context(), "/api/v1/trainjobs/"+url.PathEscape(args[0])+"/"+verb, &out); err != nil {
-				return err
+			case "status":
+				// `status` is the rl-era spelling of the same document `get`
+				// returns; the hub has no action by that name, so it must not
+				// be posted as one.
+				if err := cl.Get(cmd.Context(), base, &out); err != nil {
+					return err
+				}
+			default:
+				if err := cl.Get(cmd.Context(), base+"/"+verb, &out); err != nil {
+					return err
+				}
 			}
 			return emit(a, out)
 		}),
@@ -127,7 +144,7 @@ func NewInferCommand(a *ui.Attributes) *cobra.Command {
 		simpleList(a, "inferservices", "", "List inference services with replicas and URL"),
 		newInferScale(a),
 		newInferRollout(a),
-		newTrainAction(a, "logs"),
+		newWorkloadAction(a, "inferservices", "logs"),
 	)
 	return c
 }
@@ -212,9 +229,10 @@ func NewRLCommand(a *ui.Attributes) *cobra.Command {
 	c.AddCommand(
 		newManifestSubmit(a, "rl", "RLJob", "Submit a multi-role RL job"),
 		simpleList(a, "rljobs", "", "List RL jobs with step progress and role readiness"),
-		newTrainAction(a, "get"),
-		newTrainAction(a, "logs"),
-		newTrainAction(a, "stop"),
+		newWorkloadAction(a, "rljobs", "get"),
+		newWorkloadAction(a, "rljobs", "status"),
+		newWorkloadAction(a, "rljobs", "logs"),
+		newWorkloadAction(a, "rljobs", "stop"),
 	)
 	return c
 }
@@ -240,10 +258,9 @@ func newSandboxClaim(a *ui.Attributes) *cobra.Command {
 	var (
 		pool string
 		ttl  int32
-		wait bool
 	)
 	c := &cobra.Command{
-		Use:   "claim",
+		Use:   "claim --pool POOL",
 		Short: "Claim a sandbox from a warm pool",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
@@ -251,20 +268,22 @@ func newSandboxClaim(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !wait && !a.Wait {
+			if pool == "" {
 				return &ui.Error{
-					Code:    "WAIT_REQUIRED",
-					Message: "sandbox claims are bound asynchronously",
-					Hint:    "pass --wait (recommended) or --no-wait to receive the claim id immediately",
+					Code:    "BAD_ARGS",
+					Message: "--pool is required",
+					Hint:    "list pools with `kpctl sandbox pool list`",
 				}
 			}
-			body := map[string]any{"pool": pool, "ttlSeconds": ttl, "workspace": cl.Workspace}
+			body := map[string]any{"pool": pool, "ttlSeconds": ttl}
+			if a.Workspace != "" {
+				body["workspace"] = a.Workspace
+			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/sandboxclaims", body, "sandbox claim")
 		}),
 	}
 	c.Flags().StringVar(&pool, "pool", "", "SandboxPool name (required)")
 	c.Flags().Int32Var(&ttl, "ttl", 1800, "claim lifetime in seconds")
-	c.Flags().BoolVar(&wait, "wait-bound", false, "wait until the claim is bound")
 	return c
 }
 

@@ -103,8 +103,12 @@ func newManifestSubmit(a *ui.Attributes, command, kind, short string) *cobra.Com
 }
 
 // NewApplyCommand builds `kpctl apply`.
+//
+// The cluster comes from the global --cluster (resolved by hubapi.Client), not
+// from a private flag: two spellings for the same thing meant `kpctl apply
+// --cluster bj` silently applied to the active cluster instead.
 func NewApplyCommand(a *ui.Attributes) *cobra.Command {
-	var file, cluster string
+	var file string
 	c := &cobra.Command{
 		Use:   "apply [-f FILE]",
 		Short: "Declaratively apply kubeport resources",
@@ -119,7 +123,10 @@ func NewApplyCommand(a *ui.Attributes) *cobra.Command {
 				return readErr
 			}
 			var out any
-			body := map[string]any{"manifest": string(raw), "cluster": cluster}
+			body := map[string]any{"manifest": string(raw)}
+			if a.IdempotencyKey != "" {
+				body["idempotencyKey"] = a.IdempotencyKey
+			}
 			if err := cl.Post(cmd.Context(), "/api/v1/apply", body, &out); err != nil {
 				return err
 			}
@@ -127,7 +134,6 @@ func NewApplyCommand(a *ui.Attributes) *cobra.Command {
 		}),
 	}
 	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
-	c.Flags().StringVar(&cluster, "target-cluster", "", "apply into this cluster instead of the active one")
 	return c
 }
 

@@ -17,6 +17,9 @@ package cmd
 import (
 	"fmt"
 	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -173,12 +176,11 @@ func newDevboxSSH(a *ui.Attributes) *cobra.Command {
 			var info struct {
 				SSHHost string `json:"sshHost"`
 				SSHPort int32  `json:"sshPort"`
-				Owner   string `json:"owner"`
 			}
 			if err := cl.Get(cmd.Context(), "/api/v1/devboxes/"+url.PathEscape(args[0]), &info); err != nil {
 				return err
 			}
-			if info.SSHHost == "" {
+			if info.SSHHost == "" || info.SSHPort == 0 {
 				return &ui.Error{
 					Code:      "SSH_NOT_READY",
 					Message:   "devbox " + args[0] + " has no SSH endpoint yet",
@@ -190,14 +192,30 @@ func newDevboxSSH(a *ui.Attributes) *cobra.Command {
 			if user == "" {
 				user = "root"
 			}
-			target := fmt.Sprintf("%s@%s", user, info.SSHHost)
-			if info.SSHPort != 0 {
-				target = fmt.Sprintf("%s -p %d %s", target, info.SSHPort, "")
+			// The port is always explicit. The old code formatted the port into
+			// a string it then threw away and reported `ssh -p <port>`, hiding
+			// that nothing was ever executed.
+			argv := []string{
+				"-p", strconv.Itoa(int(info.SSHPort)),
+				"-o", "StrictHostKeyChecking=accept-new",
+				user + "@" + info.SSHHost,
 			}
-			_ = target
-			return emit(a, map[string]any{
-				"ssh": fmt.Sprintf("ssh -p %d %s@%s", info.SSHPort, user, info.SSHHost),
-			})
+			if len(args) > 1 {
+				argv = append(argv, args[1:]...)
+			}
+
+			// An agent has no TTY, so hand it the command instead of spawning a
+			// session that would immediately fail on stdin.
+			if a.Agent || a.Output != "table" {
+				return emit(a, map[string]any{"command": append([]string{"ssh"}, argv...)})
+			}
+
+			sc := exec.CommandContext(cmd.Context(), "ssh", argv...)
+			sc.Stdin, sc.Stdout, sc.Stderr = os.Stdin, os.Stdout, os.Stderr
+			if err := sc.Run(); err != nil {
+				return &ui.Error{Code: "SSH_FAILED", Message: err.Error(), Hint: "check the devbox is Running and your key is authorized"}
+			}
+			return nil
 		}),
 	}
 	c.Flags().StringVar(&sshUser, "user", "root", "SSH user")

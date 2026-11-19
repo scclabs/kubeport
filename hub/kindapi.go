@@ -141,6 +141,10 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 		writeJSON(w, http.StatusOK, obj)
 	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "SandboxClaim":
 		h.execSandbox(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodPost && action == "upload" && kind.Kind == "SandboxClaim":
+		h.uploadSandbox(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodGet && action == "download" && kind.Kind == "SandboxClaim":
+		h.downloadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && action != "":
 		h.actKind(w, r, kind, target, name, action)
 	case r.Method == http.MethodPost:

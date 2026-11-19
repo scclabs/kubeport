@@ -22,7 +22,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
 
 	"github.com/scclabs/kubeport/hub/api"
@@ -74,7 +73,6 @@ func (h *Hub) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, ki
 		return
 	}
 
-	cs := clientsetFor(sc.cfg)
 	pod, err := h.sandboxPod(r, sc, kind, claim, ns)
 	if err != nil {
 		writeErr(w, err)
@@ -87,29 +85,8 @@ func (h *Hub) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, ki
 
 	stdout := &syncBuffer{}
 	stderr := &syncBuffer{}
-	opts := &corev1.PodExecOptions{
-		Container: container,
-		Command:   req.Command,
-		Stdout:    true,
-		Stderr:    true,
-	}
-	request := cs.CoreV1().RESTClient().Post().
-		Resource("pods").
-		Namespace(pod.Namespace).
-		Name(pod.Name).
-		SubResource("exec").
-		VersionedParams(opts, scheme.ParameterCodec)
-	executor, err := remotecommand.NewSPDYExecutor(sc.cfg, http.MethodPost, request.URL())
-	if err != nil {
-		writeErr(w, &api.Error{Status: http.StatusBadGateway, Code: "EXEC_UNAVAILABLE",
-			Message: "cannot reach the sandbox exec endpoint: " + err.Error(),
-			Hint:    "Tunnel-mode clusters carry one HTTP exchange per stream; exec needs Direct mode"})
-		return
-	}
-	runErr := executor.StreamWithContext(r.Context(), remotecommand.StreamOptions{
-		Stdout: stdout,
-		Stderr: stderr,
-	})
+	runErr := h.streamExec(r.Context(), sc, pod, container, req.Command,
+		remotecommand.StreamOptions{Stdout: stdout, Stderr: stderr})
 	resp := execResponse{Stdout: stdout.String(), Stderr: stderr.String()}
 	if runErr != nil {
 		// A non-zero exit is the command's result, not a hub failure: report

@@ -307,24 +307,44 @@ func newSandboxExec(a *ui.Attributes) *cobra.Command {
 	}
 }
 
+// newSandboxTransfer builds `kpctl sandbox upload` and `cp`-style `download`.
+//
+// The payload crosses the wire as a tar stream, because that is the one file
+// tool every sandbox image has: no sftp, no shared mount, and `cp` cannot
+// carry a directory. The hub re-emits the tar entry by entry so the sandbox
+// only ever sees names it has vetted.
 func newSandboxTransfer(a *ui.Attributes, verb string) *cobra.Command {
-	return &cobra.Command{
-		Use:   verb + " CLAIM LOCAL REMOTE",
+	usage := verb + " CLAIM LOCAL REMOTE"
+	if verb == "download" {
+		usage = "download CLAIM REMOTE [LOCAL]"
+	}
+	c := &cobra.Command{
+		Use:   usage,
 		Short: "Move a file in or out of a claimed sandbox",
-		Args:  cobra.ExactArgs(3),
+		Long: `Move a file in or out of a claimed sandbox.
+
+Remote paths are absolute and address the sandbox's own filesystem, so
+"REMOTE" is where the file ends up (upload) or where it is read from
+(download). Download without LOCAL writes to the local basename.`,
+		Args: cobra.RangeArgs(2, 3),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := hubapi.NewClient(a)
 			if err != nil {
 				return err
 			}
-			var out any
-			body := map[string]string{"local": args[1], "remote": args[2]}
-			if err := cl.Post(cmd.Context(), "/api/v1/sandboxclaims/"+url.PathEscape(args[0])+":"+verb, body, &out); err != nil {
-				return err
+			claim := url.PathEscape(args[0])
+			if verb == "upload" {
+				local, remote := args[1], args[2]
+				return sandboxUpload(cmd, cl, claim, local, remote)
 			}
-			return emit(a, out)
+			local := ""
+			if len(args) == 3 {
+				local = args[2]
+			}
+			return sandboxDownload(cmd, cl, claim, args[1], local)
 		}),
 	}
+	return c
 }
 
 func newSandboxRelease(a *ui.Attributes) *cobra.Command {

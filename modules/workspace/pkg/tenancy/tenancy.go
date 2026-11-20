@@ -47,11 +47,13 @@ var roleVerbs = map[string][]string{
 	"viewer": {"get", "list", "watch"},
 	"member": {"get", "list", "watch", "create", "update", "patch", "delete"},
 	"admin":  {"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
-	// An owner differs from an admin only in being able to delegate: bind and
-	// escalate are what allow a RoleBinding this owner writes to grant access
-	// the owner does not hold. Both are namespaced here, because the binding is
-	// namespace-scoped and cannot reference anything outside the tenant.
-	"owner": {"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection", "bind", "escalate"},
+	// An owner holds the admin verbs and nothing more. `bind` and `escalate`
+	// are what would let a RoleBinding an owner writes grant access the owner
+	// does not hold — and a role containing them cannot be created by the
+	// operator at all, because Kubernetes refuses to let a caller grant a verb
+	// it does not hold itself. Delegating to a role outside the tenant is
+	// therefore a platform decision, not a workspace one.
+	"owner": {"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
 }
 
 // RoleName is the per-workspace, per-role ClusterRole name.

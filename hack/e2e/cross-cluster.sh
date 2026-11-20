@@ -28,25 +28,31 @@
 #   - an impersonated identity with no RBAC on the spoke (authorization) —
 #     which it had, because `kp:workspace:<ws>` was minted and bound nowhere.
 #
-# The spokes run the real operator, and the script creates only the Workspace.
-# Everything that makes the tenant reachable — the namespace, the per-role
-# ClusterRoles, and the RoleBinding for `kp:workspace:<ws>` — has to come from
-# the tenancy reconciler, because that reconciler is what a hand-written copy
-# would let drift. The third failure above was exactly such a drift.
+# Both spokes run the real operator and get nothing but a Workspace. Everything
+# that makes the tenant reachable — the namespace, the per-role ClusterRoles,
+# and the RoleBinding for `kp:workspace:<ws>` — has to come from the tenancy
+# reconciler, because a hand-written copy would pass while the code it copies is
+# wrong, and a copy that drifts from the code is how the original gap stayed
+# invisible: AGENTS.md promised that binding and nothing emitted it.
 #
-# Topology (three single-node clusters, all on docker's shared `kind` bridge,
-# which is what makes spoke-to-spoke-by-IP reachable without extra plumbing):
+# Topology (two single-node clusters on docker's shared `kind` bridge):
 #
-#   kp-cc-hub   kp-hub + both spokes' kubeconfig Secrets + ManagedCluster objects
-#   kp-cc-az1   operator + Workspace fleet-a, an SSHKey in it
-#   kp-cc-az2   operator + Workspace fleet-b, and nothing else
+#   kp-cc-az1   kp-hub + operator + Workspace fleet-a, an SSHKey in it
+#   kp-cc-az2   operator + Workspace fleet-b
+#
+# The hub lives in az1 rather than in a third cluster of its own. Three control
+# planes on a 4-core runner does not fit: whichever cluster is unlucky loses
+# kube-proxy, and its pods then cannot reach their own api-server's service IP,
+# so the operator never acquires its lease and the tier fails for a reason that
+# has nothing to do with the product. Two clusters is the shape this tier is
+# about, and az1 hosting the hub costs one pod, not one control plane.
 #
 # Usage:  hack/e2e/cross-cluster.sh          # create, assert, delete
 #         KP_CC_KEEP=1 hack/e2e/cross-cluster.sh
 set -euo pipefail
 
-HUB_CLUSTER="${KP_CC_HUB_CLUSTER:-kp-cc-hub}"
 SPOKES="${KP_CC_SPOKES:-kp-cc-az1 kp-cc-az2}"
+HUB_CLUSTER="${KP_CC_HUB_CLUSTER:-kp-cc-az1}"
 KEEP="${KP_CC_KEEP:-0}"
 IMAGE_REPO="${KP_CC_IMAGE_REPO:-kp-fleet}"
 IMAGE_TAG="${KP_CC_IMAGE_TAG:-cc}"
@@ -114,7 +120,7 @@ done
 
 # --- 2. Clusters ------------------------------------------------------------
 # Every kind cluster defaults to pod 10.244.0.0/16 and service 10.96.0.0/16.
-# All of these share one docker bridge, so three of them put the same pod and
+# Both of these share one docker bridge, so two of them put the same pod and
 # service addresses on the same L2 segment: ARP for 10.244.0.2 resolves to
 # whichever node answers first, and a pod reaches an api-server in a different
 # cluster — or none. The symptom is a controller that cannot acquire its lease
@@ -132,9 +138,9 @@ EOF
   printf '%s' "$out"
 }
 
-phase "creating kind clusters ${HUB_CLUSTER} ${SPOKES}"
-idx=4
-for c in "$HUB_CLUSTER" $SPOKES; do
+phase "creating kind clusters ${SPOKES}"
+idx=5
+for c in $SPOKES; do
   if kind get clusters 2>/dev/null | grep -qx "$c"; then
     log "reusing existing cluster $c"
   else
@@ -145,11 +151,28 @@ for c in "$HUB_CLUSTER" $SPOKES; do
 done
 wait || die "a kind cluster failed to come up"
 
-for c in "$HUB_CLUSTER" $SPOKES; do
+for c in $SPOKES; do
   kind get kubeconfig --name "$c" > "$WORKDIR/$c.kubeconfig" || die "no kubeconfig for $c"
   chmod 600 "$WORKDIR/$c.kubeconfig"
 done
-HUB_KUBECONFIG="$WORKDIR/$HUB_CLUSTER.kubeconfig"
+
+spoke() {
+  local s=$1; shift
+  kubectl --kubeconfig "$WORKDIR/$s.kubeconfig" "$@"
+}
+
+# Every pod in kube-system Running and Ready, before anything is installed on
+# top. A cluster whose kube-proxy lost the race for CPU still answers `kind
+# create --wait` — the apiserver is healthy, only the dataplane is not — and
+# then every pod in it fails on a service IP. Waiting here turns that into a
+# clear failure in twenty seconds instead of a five-minute lease-retry timeout
+# that reads like an operator bug.
+phase "waiting for kube-system on each cluster"
+for c in $SPOKES; do
+  spoke "$c" wait --for=condition=Ready pods --all -n kube-system --timeout=240s >/dev/null \
+    || { spoke "$c" -n kube-system get pods -o wide || true; die "$c never got a healthy kube-system"; }
+  log "$c dataplane ready"
+done
 
 phase "loading images"
 for s in $SPOKES; do
@@ -158,75 +181,14 @@ done
 kind load docker-image "$HUB_IMAGE" --name "$HUB_CLUSTER" >/dev/null &
 wait || die "loading an image into a kind cluster failed"
 
-hub() { kubectl --kubeconfig "$HUB_KUBECONFIG" "$@"; }
-spoke() {
-  local s=$1; shift
-  kubectl --kubeconfig "$WORKDIR/$s.kubeconfig" "$@"
-}
+hub() { spoke "$HUB_CLUSTER" "$@"; }
+HUB_KUBECONFIG="$WORKDIR/$HUB_CLUSTER.kubeconfig"
 
-# --- 3. The hub -------------------------------------------------------------
-phase "installing kp-hub into $HUB_CLUSTER"
-# The hub watches ManagedCluster, which ships in the cluster chart; a hub
-# cluster runs no operator, so the CRD is applied on its own.
-hub apply -f charts/kp-cluster/crds/cluster.scclabs.dev_managedclusters.yaml >/dev/null
-helm upgrade --install hub ./charts/kp-hub \
-  --kubeconfig "$HUB_KUBECONFIG" \
-  --namespace "$HUB_NS" --create-namespace \
-  --set image.registry="$IMAGE_REPO" \
-  --set image.tag="$IMAGE_TAG" \
-  --set image.pullPolicy=Never \
-  --set api.allowAnonymous=true \
-  --set tunnel.enabled=false \
-  --wait --timeout 5m >/dev/null
-log "hub running in $HUB_NS"
-
-# --- 4. The spokes ----------------------------------------------------------
+# --- 3. The spokes ----------------------------------------------------------
 # Each spoke runs the real operator, because the assertion below is about what
 # the product's own tenancy reconciler grants — not about what this script can
-# write by hand. A hand-written copy of that RBAC would pass while the code it
-# copies is wrong, and a copy that drifts from the code is how the original gap
-# stayed invisible: AGENTS.md promised the group binding and nothing emitted it.
-# The reconciler is under test on the FIRST spoke only. Running a full
-# control plane plus an operator on every spoke is what a compute cluster
-# looks like, but three of them on one runner is not: on a 4-core box the
-# third cluster's kube-proxy lands in CrashLoopBackOff and nothing in it can
-# reach a service IP, so the tier fails for a reason that has nothing to do
-# with the product. The second spoke is a routing target — it proves the hub
-# keeps two clusters apart, which needs an API server, not an operator.
-FIRST_SPOKE="${SPOKES%% *}"
-ws_for() { case "$1" in *az1) echo fleet-a;; *) echo fleet-b;; esac; }
+# write by hand.
 for s in $SPOKES; do
-  if [ "$s" != "$FIRST_SPOKE" ]; then
-    phase "seeding $s (routing target only)"
-    spoke "$s" apply -f charts/kp-cluster/crds/ >/dev/null
-    ws="$(ws_for "$s")"
-    spoke "$s" create namespace "$ws" >/dev/null
-    spoke "$s" apply -f - >/dev/null <<EOF
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: kp-ws-$ws-group
-rules:
-  - apiGroups: ["*"]
-    resources: ["*"]
-    verbs: ["get", "list", "watch"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: kp-group
-  namespace: $ws
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: kp-ws-$ws-group
-subjects:
-  - apiGroup: rbac.authorization.k8s.io
-    kind: Group
-    name: kp:workspace:$ws
-EOF
-    continue
-  fi
   phase "installing the operator on $s"
   helm upgrade --install kp ./charts/kp-cluster \
     --kubeconfig "$WORKDIR/$s.kubeconfig" \
@@ -242,8 +204,9 @@ EOF
     --wait --timeout 5m >/dev/null
 done
 
+ws_for() { case "$1" in *az1) echo fleet-a;; *) echo fleet-b;; esac; }
+
 for s in $SPOKES; do
-  [ "$s" = "$FIRST_SPOKE" ] || continue
   ws="$(ws_for "$s")"
   # Only the Workspace is applied. The namespace, the per-role ClusterRoles and
   # both RoleBindings — including the one for kp:workspace:<ws> — have to come
@@ -261,10 +224,6 @@ spec:
 EOF
 
   phase "waiting for $s to reconcile $ws"
-  # Two minutes was not enough on a runner hosting three control planes and
-  # three operators: the workspace controller's first API calls time out while
-  # the apiserver is still warming up, and leader election alone can take a
-  # minute. Five minutes costs nothing when it passes in ten seconds.
   ready=""
   for _ in $(seq 1 60); do
     if spoke "$s" get rolebinding kp-group -n "$ws" >/dev/null 2>&1; then ready=1; break; fi
@@ -286,7 +245,7 @@ done
 # On az1 only, an object inside the tenant namespace: the one thing that makes
 # the two clusters distinguishable, so "az2 does not answer with az1's object"
 # cannot pass by accident.
-spoke "${SPOKES%% *}" apply -f - >/dev/null <<'EOF'
+spoke "$HUB_CLUSTER" apply -f - >/dev/null <<'EOF'
 apiVersion: workspace.scclabs.dev/v1alpha1
 kind: SSHKey
 metadata:
@@ -296,6 +255,21 @@ spec:
   owner: alice@fleet-a
   publicKey: ssh-rsa AAAAone
 EOF
+
+# --- 4. The hub -------------------------------------------------------------
+# Installed from its chart, so this tier also covers the chart's own values, but
+# into the hub cluster rather than a cluster of its own.
+phase "installing kp-hub into $HUB_CLUSTER"
+helm upgrade --install hub ./charts/kp-hub \
+  --kubeconfig "$HUB_KUBECONFIG" \
+  --namespace "$HUB_NS" --create-namespace \
+  --set image.registry="$IMAGE_REPO" \
+  --set image.tag="$IMAGE_TAG" \
+  --set image.pullPolicy=Never \
+  --set api.allowAnonymous=true \
+  --set tunnel.enabled=false \
+  --wait --timeout 5m >/dev/null
+log "hub running in $HUB_NS on $HUB_CLUSTER"
 
 # --- 5. Registration --------------------------------------------------------
 # Direct mode: the hub reads a kubeconfig out of a Secret in its own namespace
@@ -364,7 +338,7 @@ for attempt in $(seq 1 15); do
 done
 if [ -n "$missing" ]; then
   hub -n "$HUB_NS" get managedclusters -o wide || true
-  hub -n "$HUB_NS" get pods -o wide || true
+  hub get pods -A -o wide || true
   die "cluster list never showed:$missing
 $listed"
 fi

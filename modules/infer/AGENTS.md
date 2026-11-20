@@ -25,6 +25,16 @@ modules/infer/
 
 apis/infer, apis/catalog, apis/workspace; LeaderWorkerSet; KEDA
 
+## Contract
+
+- Owns `InferService`, `InferVolume`.
+- Emits the serving pod, its `Service`, and `status.url`. Clients, the gateway
+  and the console all read that field; nothing else formats an endpoint.
+- Emits a `LeaderWorkerSet` when that CRD is installed, so one model can be
+  sharded across nodes. Absent the CRD the same spec serves from standalone
+  pods and loses only the cross-node sharding — never serving as a whole.
+- Reads outside its own kinds: pods (ready count) and the Service it owns.
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/infer/...`.
@@ -32,6 +42,10 @@ apis/infer, apis/catalog, apis/workspace; LeaderWorkerSet; KEDA
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

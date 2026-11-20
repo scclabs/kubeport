@@ -32,5 +32,10 @@ func inodeOf(fi os.FileInfo) (fileKey, bool) {
 	if !ok {
 		return fileKey{}, false
 	}
+	// The conversion is redundant on linux (Stat_t.Dev is uint64 there) and
+	// required on darwin (it is int32), and the tag covers both. unconvert
+	// judges one GOOS at a time, so it flags the linux view.
+	//
+	//nolint:unconvert // Stat_t.Dev is int32 on darwin and uint64 on linux
 	return fileKey{dev: uint64(st.Dev), ino: st.Ino}, true
 }

@@ -77,6 +77,16 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	base := db.DeepCopy()
 	now := r.Now()
+	// A DevBox is commonly applied in the same manifest as the Workspace that
+	// owns its namespace, and the two controllers race. Nothing watches the
+	// namespace's birth on this object's behalf, so without this wait the first
+	// reconcile's PVC create fails with "namespaces \"e2e\" not found" and the
+	// box latches Failed until something else touches it.
+	if ready, err := r.awaitNamespace(ctx, &db, base); err != nil {
+		return ctrl.Result{}, err
+	} else if !ready {
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+	}
 
 	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
 	if !db.DeletionTimestamp.IsZero() {
@@ -174,6 +184,31 @@ func (r *DevBoxReconciler) pause(ctx context.Context, db, base *devboxv1alpha1.D
 	})
 	db.Status.ObservedGeneration = db.Generation
 	return r.writeStatus(ctx, db, base)
+}
+
+// awaitNamespace reports whether the tenant namespace exists yet.
+//
+// It also writes the Pending phase, so a box waiting on tenancy says so in its
+// status rather than sitting at an empty phase and looking stuck.
+func (r *DevBoxReconciler) awaitNamespace(ctx context.Context, db, base *devboxv1alpha1.DevBox) (bool, error) {
+	nsName := wellknown.WorkspaceNamespace(db.Spec.Workspace)
+	var ns corev1.Namespace
+	err := r.Get(ctx, client.ObjectKey{Name: nsName}, &ns)
+	if err == nil {
+		return true, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("get tenant namespace %s: %w", nsName, err)
+	}
+	if base.Status.Phase == wellknown.PhasePending {
+		// Already reported: skip the patch so a poll every two seconds does not
+		// rewrite the same status.
+		return false, nil
+	}
+	r.setState(db, wellknown.PhasePending, condPod, metav1.ConditionFalse, "WorkspacePending",
+		"tenant namespace "+nsName+" does not exist yet")
+	db.Status.ObservedGeneration = db.Generation
+	return false, r.writeStatus(ctx, db, base)
 }
 
 // ensureDisk creates or grows the overlay PVC.

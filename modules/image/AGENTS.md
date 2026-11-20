@@ -25,6 +25,20 @@ modules/image/
 
 apis/image, apis/devbox (commit source); pkg/harbor; BuildKit
 
+## Contract
+
+- Owns `ClusterImage`, `ImageRegistry`, `ImageRepository`, `ImageBuild`.
+- Emits `ImagePullSecretName` into every tenant namespace: the docker config
+  workloads mount, so no workload carries registry credentials of its own and a
+  rotation is one Secret update rather than a redeploy everywhere.
+- Emits `BuildNamespace(workspace)` (`{workspace}-build`), where build pods run.
+  It is a namespace apart from the tenant's deliberately: a build must not be
+  able to read tenant volumes, and this namespace is what enforces that.
+- Emits `DevBoxDockerConfigSecret` for dev boxes, and the prewarm DaemonSet on
+  the nodes whose labels select an image.
+- Reads outside its own kinds: Nodes (prewarm placement), pods (build progress),
+  Secrets (registry credentials it provisions).
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/image/...`.
@@ -32,6 +46,10 @@ apis/image, apis/devbox (commit source); pkg/harbor; BuildKit
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

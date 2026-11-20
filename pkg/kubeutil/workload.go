@@ -17,15 +17,17 @@ package kubeutil
 import (
 	"fmt"
 	"sort"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"github.com/scclabs/kubeport/apis/scheme"
+	apischeme "github.com/scclabs/kubeport/apis/scheme"
 	"github.com/scclabs/kubeport/apis/wellknown"
 )
 
@@ -161,9 +163,9 @@ func EnvVars(env map[string]string) []corev1.EnvVar {
 
 // OwnerRef builds the controller owner reference for an object.
 //
-// The GVK is resolved through the registered platform scheme rather than read
-// from TypeMeta: controller-runtime clears TypeMeta on objects it decodes, so
-// a TypeMeta-based owner reference silently produces an empty apiVersion.
+// The GVK is resolved through the platform scheme rather than read from
+// TypeMeta: controller-runtime clears TypeMeta on objects it decodes, so a
+// TypeMeta-based owner reference silently produces an empty apiVersion.
 func OwnerRef(owner metav1.Object) metav1.OwnerReference {
 	isController := true
 	ref := metav1.OwnerReference{
@@ -172,7 +174,7 @@ func OwnerRef(owner metav1.Object) metav1.OwnerReference {
 		Controller: &isController,
 	}
 	if obj, ok := owner.(runtime.Object); ok {
-		if gvk, err := apiutil.GVKForObject(obj, scheme.Scheme()); err == nil {
+		if gvk, err := apiutil.GVKForObject(obj, platformScheme()); err == nil {
 			ref.APIVersion, ref.Kind = gvk.GroupVersion().String(), gvk.Kind
 		}
 	}
@@ -181,7 +183,40 @@ func OwnerRef(owner metav1.Object) metav1.OwnerReference {
 
 // GVKOf resolves the group/version/kind of a typed platform object.
 func GVKOf(obj runtime.Object) (schema.GroupVersionKind, error) {
-	return apiutil.GVKForObject(obj, scheme.Scheme())
+	return apiutil.GVKForObject(obj, platformScheme())
+}
+
+// platformScheme is the scheme OwnerRef and GVKOf resolve against.
+//
+// It cannot be client-go's global scheme: the owners these helpers receive are
+// kubeport kinds (*workspacev1alpha1.Workspace, *devboxv1alpha1.DevBox, ...)
+// and the global scheme has never heard of them. Asking it returns an error,
+// OwnerRef swallows that and hands back an empty apiVersion and kind, and the
+// API server rejects the create with "ownerReferences[0].apiVersion: Required"
+// — a failure that points at the Namespace rather than at the reference.
+//
+// Registered once, on first use, from the two groups every owner can belong
+// to; a second registration of the same type is a no-op for the rest of the
+// process.
+var platformSchemeOnce sync.Once
+
+var platformSchemeCache *runtime.Scheme
+
+func platformScheme() *runtime.Scheme {
+	platformSchemeOnce.Do(func() {
+		s := runtime.NewScheme()
+		// Client-go's global scheme is already fully populated and is not
+		// owned by this package, so adopting it is safe — but registering the
+		// core groups into a private copy is cheaper to reason about.
+		if err := clientgoscheme.AddToScheme(s); err != nil {
+			panic(fmt.Sprintf("kubeutil: register built-in kinds: %v", err))
+		}
+		if err := apischeme.AddToScheme(s); err != nil {
+			panic(fmt.Sprintf("kubeutil: register platform kinds: %v", err))
+		}
+		platformSchemeCache = s
+	})
+	return platformSchemeCache
 }
 
 // EnvFromSecret turns a secret name into an envFrom source.

@@ -25,6 +25,21 @@ modules/train/
 
 apis/train, apis/workspace; Volcano PodGroup; Kueue
 
+## Contract
+
+- Owns `TrainJob`, `TrainJobGroup`, `BenchmarkSuite`, `BenchmarkResult`,
+  `TrainCheckpoint`, `TrainVolume`.
+- Emits the master `Service` every rank resolves as its rendezvous point, and
+  one pod per rank. The service name is the contract; ranks find each other
+  through it, not through environment variables this module also sets.
+- `TrainJobGroup` fans a sweep out into member `TrainJob`s and reads back only
+  their status. The two never share a control path, which is why a member can
+  fail without wedging the group.
+- `BenchmarkSuite` drives the thousand-card stress run and reports one
+  `BenchmarkResult` per measured point, which is what makes "千卡压测" a status
+  field rather than a log to read.
+- Reads outside its own kinds: worker pods and the master Service.
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/train/...`.
@@ -32,6 +47,10 @@ apis/train, apis/workspace; Volcano PodGroup; Kueue
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

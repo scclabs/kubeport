@@ -100,10 +100,15 @@ jobs:
             go.sum
             apis/go.sum
       # Puts golangci-lint on PATH without running it.
-      - uses: golangci/golangci-lint-action@v6
+      #
+      # v7 is required, not preferred: the action's v6 refuses a v2.x release
+      # ("invalid version string", since v2 binaries changed the version
+      # scheme), and the config here is a v2 one. Pinning the action below the
+      # linter is how a green local `make lint` and a red CI job diverge.
+      - uses: golangci/golangci-lint-action@v7
         with:
           version: v2.13.1
-          install-only: true
+          install-mode: binary
       # `make lint` is two passes: the root module, then apis/, because a
       # nested module is invisible to a `./...` sweep from above it. The
       # build-tags in .golangci.yml make it cover the integration and e2e
@@ -195,6 +200,13 @@ jobs:
         with:
           version: v0.27.0
           cluster_name: kubeport-e2e
+          # Two nodes: the control plane runs the platform, the worker exists to
+          # run tenant pods. A single-node cluster has no core left to hand out
+          # once the API server, kube-system, local-path and the operator are
+          # placed, so the fixture's 1-core flavor never schedules. The file
+          # carries the reasoning and the label the fixture's InstanceType
+          # selects on.
+          config: hack/e2e/kind-config.yaml
       - name: point the driver at it
         run: echo "KP_E2E_KUBECONFIG=$HOME/.kube/config" >> "$GITHUB_ENV"
       # hack/e2e/run.sh owns the budget and exits 0 with a SKIP line when the
@@ -208,24 +220,53 @@ jobs:
         run: |
           set -o pipefail
           hack/e2e/run.sh 2>&1 | tee /tmp/e2e.log
+      # Everything below is written to one file and uploaded, because the
+      # runner is destroyed with the cluster: a diagnostic that only reaches
+      # the step log is gone the moment the job scrolls past. The restart
+      # reason is the field that matters — a bare RESTARTS count says a
+      # process died without saying whether the kubelet killed it (OOMKilled,
+      # probe failure) or it exited on its own, and the operator's own log
+      # says what it was doing when that happened.
       - name: collect diagnostics
         if: failure()
         run: |
+          exec > >(tee /tmp/diagnostics.log) 2>&1
           echo '--- pods ---'
           kubectl -n kubeport-system get pods -o wide || true
+          echo '--- pod status (why it restarted) ---'
+          kubectl -n kubeport-system get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{range .status.containerStatuses[*]}  restarts={.restartCount} lastState={.lastState} state={.state}{"\n"}{end}{end}' || true
+          echo '--- operator log (current) ---'
+          kubectl -n kubeport-system logs -l app.kubernetes.io/name=kubeport --tail=200 --all-containers || true
+          echo '--- operator log (previous container) ---'
+          kubectl -n kubeport-system logs -l app.kubernetes.io/name=kubeport --tail=300 --all-containers --previous || true
           echo '--- operator deployment ---'
           kubectl -n kubeport-system describe deployment -l app.kubernetes.io/name=kubeport || true
+          echo '--- tenant objects ---'
+          kubectl get namespaces -l scclabs.dev/workspace || true
+          kubectl get clusterroles,rolebindings -A | grep -E 'kp-|e2e' || true
           echo '--- workspaces ---'
           kubectl get workspaces -o yaml || true
           echo '--- devboxes ---'
-          kubectl get devboxes -o wide || true
+          # -A matters: the box lives in the tenant namespace, and a bare
+          # `kubectl get devboxes` reports "No resources found in default
+          # namespace", which reads like the object was never created.
+          kubectl get devboxes -A -o wide || true
+          echo '--- workload pod ---'
+          kubectl -n e2e get pod,svc,pvc,devbox -o wide || true
+          kubectl -n e2e describe pod -l app.kubernetes.io/name=devbox || true
+          echo '--- node capacity ---'
+          kubectl get nodes -o wide || true
+          kubectl describe nodes | grep -A6 'Allocated resources' || true
           echo '--- events ---'
           kubectl -n kubeport-system get events --sort-by=.lastTimestamp | tail -40 || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: e2e-logs
-          path: /tmp/e2e.log
+          path: |
+            /tmp/e2e.log
+            /tmp/diagnostics.log
           retention-days: 7
 
   web:

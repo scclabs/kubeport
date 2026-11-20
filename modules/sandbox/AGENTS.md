@@ -50,6 +50,20 @@ modules/sandbox/
 
 apis/sandbox, apis/workspace; gVisor / Kata runtime classes
 
+## Contract
+
+- Owns `SandboxPool`, `Sandbox`, `SandboxClaim`.
+- Emits a pod plus a `NetworkPolicy` per sandbox. The egress policy is part of
+  the sandbox, not something a caller remembers to add — `none`, `open` and
+  `allowlist` are three shapes of the same owned object.
+- `SandboxPool` keeps warm sandboxes ready and `SandboxClaim` binds one, so a
+  claim is a status change on an existing pod rather than a pod start. That is
+  where the sub-second claim time comes from, and why the pool's warm count is
+  the number to watch, not the pod age.
+- Emits `status.phase` per sandbox and the pool's warm/ready counts that the
+  console's hot-pool panel renders.
+- Reads outside its own kinds: pods (readiness) and the policies it owns.
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/sandbox/...`.
@@ -57,6 +71,10 @@ apis/sandbox, apis/workspace; gVisor / Kata runtime classes
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

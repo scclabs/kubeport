@@ -21,7 +21,7 @@ GO       ?= go
 GOFLAGS  ?=
 MOD      ?=
 
-CONTROLLER_GEN   ?= controller-gen
+CONTROLLER_GEN   ?= $(CURDIR)/bin/controller-gen
 GOLANGCI_LINT    ?= golangci-lint
 ENVTEST_K8S      ?= 1.34.1
 LOCALBIN         := $(CURDIR)/bin
@@ -94,11 +94,11 @@ tools: $(LOCALBIN) ## Install pinned generator binaries into bin/.
 	@GOBIN=$(LOCALBIN) $(GO) install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
 
 .PHONY: generate
-generate: ## Generate DeepCopy implementations for every API group.
+generate: $(CONTROLLER_GEN) ## Generate DeepCopy implementations for every API group.
 	@cd $(APIS_DIR) && $(CONTROLLER_GEN) object:headerFile=$(BOILERPLATE) paths=./...
 
 .PHONY: manifests
-manifests: ## Render CRDs into the cluster chart (also the envtest fixture).
+manifests: $(CONTROLLER_GEN) ## Render CRDs into the cluster chart (also the envtest fixture).
 	@mkdir -p $(CRD_DIR) $(RBDIR)
 	@cd $(APIS_DIR) && $(CONTROLLER_GEN) crd paths=./... \
 		output:crd:artifacts:config=$(CURDIR)/$(CRD_DIR)
@@ -175,6 +175,15 @@ verify: generate manifests ## Fail if generated files are stale.
 
 $(LOCALBIN):
 	@mkdir -p $(LOCALBIN)
+
+# The generators are pinned and installed into bin/, so `make generate` works on
+# a machine that has Go and nothing else — which is what a CI job is. Leaving
+# CONTROLLER_GEN as a bare `controller-gen` made every job that ran generate
+# fail with 127 unless someone had happened to install it globally first; the
+# symptom (a green local run, a red CI run) is exactly what a pinned rule in
+# the Makefile prevents.
+$(CONTROLLER_GEN): | $(LOCALBIN)
+	@GOBIN=$(LOCALBIN) $(GO) install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_TOOLS_VERSION)
 
 $(SETUP_ENVTEST): | $(LOCALBIN)
 	@GOBIN=$(LOCALBIN) $(GO) install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest

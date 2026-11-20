@@ -60,6 +60,11 @@ const TABS: Array<{ id: string; kind: string; label: string; namespaced: boolean
   { id: "trainjobs", kind: "trainjobs", label: "Train jobs", namespaced: true, group: "workspace" },
   { id: "inferservices", kind: "inferservices", label: "Inference", namespaced: true, group: "workspace" },
   { id: "rljobs", kind: "rljobs", label: "RL jobs", namespaced: true, group: "workspace" },
+  { id: "benchmarksuites", kind: "benchmarksuites", label: "Benchmarks", namespaced: true, group: "workspace" },
+  { id: "sandboxpools", kind: "sandboxpools", label: "Sandbox pools", namespaced: true, group: "platform" },
+  // The hot pool is the number that matters for claims: a pool at warm 0 is
+  // technically healthy and hands out nothing, so it gets a panel above its
+  // rows rather than a list row whose phase reads Running.
   { id: "sandboxclaims", kind: "sandboxclaims", label: "Sandboxes", namespaced: true, group: "workspace" },
 ];
 
@@ -118,9 +123,16 @@ function Workloads({
   const scope = tab.namespaced ? workspace || undefined : undefined;
   const list = useAsync(() => listKind(cluster, tab.kind, scope), [cluster, tab.kind, scope]);
 
-  // Full objects are only needed by the panels that write. Asking for them on
-  // every tab would double every page load for a column nobody is reading.
-  const needsFull = tab.id === "imagebuilds" || tab.id === "clusterimages";
+  // Full objects are only needed by the tabs that render more than the
+  // projected columns: the write panels, and the three status panels below.
+  // Asking for them everywhere would double every page load for a column
+  // nobody is reading.
+  const needsFull =
+    tab.id === "imagebuilds" ||
+    tab.id === "clusterimages" ||
+    tab.id === "rljobs" ||
+    tab.id === "sandboxpools" ||
+    tab.id === "benchmarksuites";
   const full = useAsync(
     () => (needsFull ? listFull(cluster, tab.kind, scope) : Promise.resolve([])),
     [cluster, tab.kind, scope, needsFull],
@@ -217,12 +229,204 @@ function Workloads({
             />
           ) : null}
         </div>
+      ) : tab.id === "sandboxpools" ? (
+        <div className="stack" style={{ marginTop: 12 }}>
+          <PoolPanel full={full.data} />
+          <div className="table-wrap">
+            <KindTable cluster={cluster} tab={tab} workspace={workspace} state={list} />
+          </div>
+        </div>
+      ) : tab.id === "rljobs" ? (
+        <div className="stack" style={{ marginTop: 12 }}>
+          <RoleTopology full={full.data} />
+          <div className="table-wrap">
+            <KindTable cluster={cluster} tab={tab} workspace={workspace} state={list} />
+          </div>
+        </div>
+      ) : tab.id === "benchmarksuites" ? (
+        <div className="stack" style={{ marginTop: 12 }}>
+          <LadderPanel full={full.data} />
+          <div className="table-wrap">
+            <KindTable cluster={cluster} tab={tab} workspace={workspace} state={list} />
+          </div>
+        </div>
       ) : (
         <div className="table-wrap" style={{ marginTop: 12 }}>
           <KindTable cluster={cluster} tab={tab} workspace={workspace} state={list} />
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * PoolPanel is the sandbox hot-pool readout.
+ *
+ * A pool's phase says it reconciled; its warm count says whether a claim will
+ * be instant. Those are different facts, and only the second is why anyone runs
+ * a pool, so it is drawn as a meter rather than left in a YAML field.
+ */
+function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const pools = (full ?? []) as Array<{
+    metadata?: { name?: string; namespace?: string };
+    status?: { phase?: string; warm?: number; claimed?: number; total?: number; claimsPerSecond?: string };
+  }>;
+  if (pools.length === 0) {
+    return null;
+  }
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 10 }}>
+        hot pools · warm capacity is what makes a claim instant
+      </div>
+      <div className="stack">
+        {pools.map((p) => {
+          const name = p.metadata?.name ?? "—";
+          const st = p.status ?? {};
+          const warm = st.warm ?? 0;
+          const total = st.total ?? 0;
+          return (
+            <div key={`${p.metadata?.namespace ?? ""}/${name}`} className="stack" style={{ gap: 6 }}>
+              <div className="spread">
+                <span className="name">{name}</span>
+                <span className="mono faint">
+                  {st.phase ?? "—"}
+                  {st.claimsPerSecond ? ` · ${st.claimsPerSecond} claims/s` : ""}
+                  {p.metadata?.namespace ? ` · ${p.metadata.namespace}` : ""}
+                </span>
+              </div>
+              <Meter label="warm / total" used={warm} total={total} />
+              <div className="mono faint">
+                warm {warm} · claimed {st.claimed ?? 0} · total {total}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * RoleTopology draws an RLJob as the three roles it is: rollout, environment
+ * and trainer.
+ *
+ * The design calls this "角色拓扑监控", and it is a panel rather than a phase
+ * pill because the failure mode it exists for is one role ready while another
+ * is not — a job that reads Running while its trainer is still fetching
+ * weights. Per-role readiness is what makes that visible.
+ */
+function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const jobs = (full ?? []) as Array<{
+    metadata?: { name?: string; namespace?: string };
+    spec?: { rollout?: { replicas?: number }; environment?: { replicas?: number } | null; trainer?: { replicas?: number } };
+    status?: {
+      phase?: string;
+      step?: number;
+      totalSteps?: number;
+      rolloutReady?: boolean;
+      envReady?: boolean;
+      trainerReady?: boolean;
+      lastWeightSyncTime?: string;
+      latestCheckpoint?: string;
+    };
+  }>;
+  if (jobs.length === 0) {
+    return null;
+  }
+  const role = (label: string, ready: boolean | undefined, present: boolean, replicas?: number) =>
+    present ? (
+      <Pill
+        label={`${label} ${replicas ? `${replicas}× ` : ""}${ready ? "ready" : "starting"}`}
+        tone={ready ? "ready" : "degraded"}
+      />
+    ) : null;
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 10 }}>
+        role topology · rollout regenerates, environment evaluates, trainer updates
+      </div>
+      <div className="stack">
+        {jobs.map((j) => {
+          const name = j.metadata?.name ?? "—";
+          const st = j.status ?? {};
+          const step = st.step ?? 0;
+          const total = st.totalSteps ?? 0;
+          return (
+            <div key={`${j.metadata?.namespace ?? ""}/${name}`} className="stack" style={{ gap: 6 }}>
+              <div className="spread">
+                <span className="name">{name}</span>
+                <span className="mono faint">
+                  {st.phase ?? "—"}
+                  {j.metadata?.namespace ? ` · ${j.metadata.namespace}` : ""}
+                </span>
+              </div>
+              <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                {role("rollout", st.rolloutReady, Boolean(j.spec?.rollout), j.spec?.rollout?.replicas)}
+                {role("env", st.envReady, Boolean(j.spec?.environment), j.spec?.environment?.replicas)}
+                {role("trainer", st.trainerReady, Boolean(j.spec?.trainer), j.spec?.trainer?.replicas)}
+              </div>
+              {total > 0 ? <Meter label="optimization step" used={step} total={total} /> : null}
+              <div className="mono faint">
+                weights synced {timeAgo(st.lastWeightSyncTime)}
+                {st.latestCheckpoint ? ` · checkpoint ${st.latestCheckpoint}` : ""}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * LadderPanel draws a BenchmarkSuite as the sweep it is.
+ *
+ * The ladder is the point of the thousand-card run — 8, 64, 256, 1024 workers,
+ * one throughput per step — so progress is the ladder position, not a bar over
+ * an unknown total.
+ */
+function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const suites = (full ?? []) as Array<{
+    metadata?: { name?: string; namespace?: string };
+    spec?: { pattern?: string; ladder?: number[]; rdma?: boolean };
+    status?: { phase?: string; currentStep?: number; bestThroughput?: string; results?: unknown[] };
+  }>;
+  if (suites.length === 0) {
+    return null;
+  }
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 10 }}>
+        scale ladder · one throughput per worker count
+      </div>
+      <div className="stack">
+        {suites.map((s) => {
+          const name = s.metadata?.name ?? "—";
+          const st = s.status ?? {};
+          const ladder = s.spec?.ladder ?? [];
+          const at = st.currentStep ?? 0;
+          return (
+            <div key={`${s.metadata?.namespace ?? ""}/${name}`} className="stack" style={{ gap: 6 }}>
+              <div className="spread">
+                <span className="name">{name}</span>
+                <span className="mono faint">
+                  {s.spec?.pattern ?? "—"} · {st.phase ?? "—"}
+                  {s.spec?.rdma ? " · rdma" : ""}
+                  {s.metadata?.namespace ? ` · ${s.metadata.namespace}` : ""}
+                </span>
+              </div>
+              {ladder.length > 0 ? <Meter label="ladder step" used={at} total={ladder.length} /> : null}
+              <div className="mono faint">
+                {ladder.length > 0 ? `at ${ladder[Math.min(at, ladder.length - 1)] ?? "—"} workers` : "no ladder"}
+                {st.bestThroughput ? ` · best ${st.bestThroughput}` : ""}
+                {st.results ? ` · ${st.results.length} results` : ""}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

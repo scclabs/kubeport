@@ -25,6 +25,22 @@ modules/devbox/
 
 apis/devbox, apis/storage, apis/workspace; StatefulSet/Pod; overlayfs
 
+## Contract
+
+- Owns `DevBox`, `DevBoxVolume`, `AICoder`.
+- Emits the box's pod and, when `sshEnabled` is set, its Service.
+- Emits the system-disk claim mounted at `DevBoxUpperDirSubPath` (`upper/`).
+  That subpath is the contract: it is what makes pause and resume keep the
+  filesystem changes above the image, and moving it silently loses every box's
+  state on the next restart.
+- Emits the authorized-keys Secret, merged from every `SSHKey` in the workspace,
+  so a key added to the tenant reaches running boxes without a rebuild.
+- Consumes `ImagePullSecretName` and `DevBoxDockerConfigSecret` by constant; it
+  never creates registry credentials.
+- Reads outside its own kinds: pods, the system-disk claim, Services, and the
+  tenant namespace — which it waits for rather than latching Failed, because the
+  Workspace controller may create it moments after the box.
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/devbox/...`.
@@ -32,6 +48,10 @@ apis/devbox, apis/storage, apis/workspace; StatefulSet/Pod; overlayfs
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

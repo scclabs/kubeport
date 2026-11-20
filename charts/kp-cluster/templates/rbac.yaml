@@ -53,9 +53,20 @@ rules:
   # Workspace sits in Pending forever — a failure the envtest suite cannot see,
   # because envtest's admin kubeconfig bypasses RBAC entirely.
   #
-  # Scoped to the objects the reconciler actually writes: no wildcard, no
-  # escalade, no bind. The ClusterRole rules it writes are fixed templates from
+  # Scoped to the objects the reconciler actually writes, with no escalate and
+  # no bind. The ClusterRole rules it writes are fixed templates from
   # modules/workspace/pkg/tenancy, not user input.
+  #
+  # The wildcard read below is the operator's right to *grant*: Kubernetes refuses a
+  # ClusterRole create that confers anything the creator does not already hold
+  # ("is attempting to grant RBAC permissions not currently held"). tenancy.go
+  # writes each tenant role as `apiGroups: ["*"], resources: ["*"]` with the
+  # verbs of the membership role — the RoleBinding into the tenant namespace is
+  # what scopes it — so the operator has to hold that same breadth itself before
+  # it can hand it out.
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles", "rolebindings"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

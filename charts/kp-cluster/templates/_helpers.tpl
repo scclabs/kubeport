@@ -47,6 +47,22 @@ app.kubernetes.io/part-of: kubeport
 {{- join "," $on -}}
 {{- end -}}
 
+{{- /* probesServe reports whether the operator serves its health endpoints.
+
+       A `:0` health address is the operators' documented way to say "no
+       probe server at all": controller-runtime opens no listener, so the
+       kubelet's liveness probe gets "connection refused" and kills the
+       container on a loop. The chart must therefore drop the probes and the
+       whole deployment is meant to be judged by its readiness gate alone,
+       which is what hack/e2e/run.sh relies on when it sets healthAddr=:0.
+       Emitting a probe against a port nothing listens on is a 15-second
+       crash loop, not a health check. */ -}}
+{{- define "kp-cluster.probesServe" -}}
+{{- $addr := .Values.operator.healthAddr | default "" | toString -}}
+{{- $port := $addr | splitList ":" | last -}}
+{{- if and (ne $addr "") (ne $port "0") -}}true{{- end -}}
+{{- end -}}
+
 {{- /* moduleEnabled reports whether one module is on, using the same two
        spellings as enabledModules. */ -}}
 {{- define "kp-cluster.moduleEnabled" -}}

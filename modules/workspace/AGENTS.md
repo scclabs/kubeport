@@ -43,6 +43,22 @@ kind exists.
 
 apis/workspace, apis/cluster; Kueue ClusterQueue/LocalQueue; the namespace it creates
 
+## Contract
+
+- Owns `Workspace`, `ResourcePool`, `Queue`, `InstanceType` (and its taint and
+  toleration types), `SSHKey`, `WorkspaceMember`, `WorkspaceQuota`.
+- Emits the tenant namespace, `WorkspaceNamespace(workspace)`. Every namespaced
+  object in the platform lives there, and the rest of the tree addresses it
+  through that function rather than formatting a name.
+- Emits the rules for `ImpersonationGroup(tenant)` (`kp:workspace:<tenant>`): a
+  ClusterRole and its binding. The hub impersonates this group, so these rules
+  are what make an impersonated request authorized inside the cluster — a
+  missing verb here shows up as a 403 from the hub, not as a failed apply here.
+- Emits a per-tenant `ResourceQuota` and the `scclabs.dev/workspace` and
+  `scclabs.dev/resource-pool` labels that metering and the console select on.
+- Reads outside its own kinds: Nodes (a pool *is* a node set, so a label change
+  re-reconciles that pool) and pods in tenant namespaces (pool utilisation).
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/workspace/...`.
@@ -50,6 +66,10 @@ apis/workspace, apis/cluster; Kueue ClusterQueue/LocalQueue; the namespace it cr
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

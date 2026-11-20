@@ -70,7 +70,12 @@ func SetPlaintextRegistries(hosts []string) {
 const BuildServiceAccount = "kp-image-builder"
 
 // BuilderImage is the rootless BuildKit builder.
-const BuilderImage = "moby/buildkit:v0.16-rootless"
+//
+// The tag is a published one: `v0.16-rootless` reads plausible and is what this
+// said, but BuildKit never published it, so every build pod would have sat in
+// ImagePullBackOff on a tag that cannot be resolved. Release tags carry the
+// `-rootless` suffix on the version, not the other way round.
+const BuilderImage = "moby/buildkit:v0.35.1-rootless"
 
 // ProjectName is the Harbor project of a tenant.
 //

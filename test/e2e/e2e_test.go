@@ -59,6 +59,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
+	inferv1alpha1 "github.com/scclabs/kubeport/apis/infer/v1alpha1"
+	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/testenv"
@@ -70,8 +73,16 @@ import (
 const (
 	fixtureWorkspace    = "e2e"
 	fixtureDevBox       = "e2e-box"
-	tenantQuotaName     = "kp-tenant-quota"
-	tenantOwnerRoleName = "kp-owner"
+	fixtureImageBuild   = "e2e-snapshot"
+	fixtureTrainJob     = "e2e-train"
+	fixtureInferService = "e2e-serve"
+	// What the snapshot is told to push. The host is the in-cluster registry
+	// the driver deploys into the release namespace; keep it in step with
+	// test/e2e/manifests/imagebuild.yaml and the driver's
+	// image.plaintextRegistries value.
+	fixtureSnapshotImage = "kp-registry.kp-system.svc:5000/e2e/snapshot:1"
+	tenantQuotaName      = "kp-tenant-quota"
+	tenantOwnerRoleName  = "kp-owner"
 )
 
 // defaultBudget bounds the whole test. The CI job has its own job-level
@@ -190,12 +201,93 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 		t.Fatalf("devbox pod %s/%s: %s", ns, pod.Name, describePodConditions(pod.Status.Conditions))
 	}
 
-	// 5. Operator health, last: a Running workload with a crash-looping
+	// 5. The export leg: the running box becomes an image. A snapshot is the
+	// only mode whose source is another module's object, so this is where the
+	// claim naming contract (wellknown.DevBoxSystemDiskClaim) and the helper's
+	// registry access are both proven on a real kubelet.
+	t.Logf("waiting for ImageBuild/%s to reach %s", fixtureImageBuild, wellknown.PhaseSucceeded)
+	waitFor(t, ctx, "ImageBuild phase", func(ctx context.Context) (bool, error) {
+		var ib imagev1alpha1.ImageBuild
+		if err := c.Get(ctx, client.ObjectKey{Name: fixtureImageBuild}, &ib); err != nil {
+			return false, err
+		}
+		if ib.Status.Phase == wellknown.PhaseFailed {
+			return false, fmt.Errorf("ImageBuild is Failed: %s", describeConditions(ib.Status.Conditions))
+		}
+		if ib.Status.Phase != wellknown.PhaseSucceeded {
+			return false, fmt.Errorf("phase=%s; %s", ib.Status.Phase, describeConditions(ib.Status.Conditions))
+		}
+		if ib.Status.Digest == "" {
+			return false, fmt.Errorf("succeeded without a digest, so nothing was pushed")
+		}
+		return true, nil
+	})
+	var ib imagev1alpha1.ImageBuild
+	if err := c.Get(ctx, client.ObjectKey{Name: fixtureImageBuild}, &ib); err != nil {
+		t.Fatalf("get imagebuild %s: %v", fixtureImageBuild, err)
+	}
+	if ib.Status.Image != fixtureSnapshotImage {
+		t.Fatalf("ImageBuild reports image %q, want %q", ib.Status.Image, fixtureSnapshotImage)
+	}
+
+	// 6. Train: the same operator build turns an image reference into workers
+	// and a master address, and reports Succeeded only once the workers' own
+	// exit is observed.
+	t.Logf("waiting for TrainJob/%s to reach %s", fixtureTrainJob, wellknown.PhaseSucceeded)
+	waitFor(t, ctx, "TrainJob phase", func(ctx context.Context) (bool, error) {
+		var tj trainv1alpha1.TrainJob
+		if err := c.Get(ctx, client.ObjectKey{Name: fixtureTrainJob}, &tj); err != nil {
+			return false, err
+		}
+		switch tj.Status.Phase {
+		case wellknown.PhaseSucceeded:
+			return true, nil
+		case wellknown.PhaseFailed:
+			return false, fmt.Errorf("TrainJob is Failed: %s", describeConditions(tj.Status.Conditions))
+		}
+		return false, fmt.Errorf("phase=%s activeWorkers=%d; %s",
+			tj.Status.Phase, tj.Status.ActiveWorkers, describeConditions(tj.Status.Conditions))
+	})
+	var tj trainv1alpha1.TrainJob
+	if err := c.Get(ctx, client.ObjectKey{Name: fixtureTrainJob}, &tj); err != nil {
+		t.Fatalf("get trainjob %s: %v", fixtureTrainJob, err)
+	}
+	if tj.Status.MasterAddr == "" {
+		t.Fatal("TrainJob succeeded but status.masterAddr is empty: the workers never agreed on a rendezvous point")
+	}
+
+	// 7. Serve: readyReplicas counts pods whose HTTP probe passed, so this is
+	// an endpoint that answers rather than a pod that exists.
+	t.Logf("waiting for InferService/%s to report a ready replica", fixtureInferService)
+	waitFor(t, ctx, "InferService ready replicas", func(ctx context.Context) (bool, error) {
+		var is inferv1alpha1.InferService
+		if err := c.Get(ctx, client.ObjectKey{Name: fixtureInferService}, &is); err != nil {
+			return false, err
+		}
+		if is.Status.Phase == wellknown.PhaseFailed {
+			return false, fmt.Errorf("InferService is Failed: %s", describeConditions(is.Status.Conditions))
+		}
+		if is.Status.ReadyReplicas < 1 {
+			return false, fmt.Errorf("readyReplicas=%d/%d phase=%s; %s",
+				is.Status.ReadyReplicas, is.Status.TotalReplicas, is.Status.Phase, describeConditions(is.Status.Conditions))
+		}
+		return true, nil
+	})
+	var is inferv1alpha1.InferService
+	if err := c.Get(ctx, client.ObjectKey{Name: fixtureInferService}, &is); err != nil {
+		t.Fatalf("get inferservice %s: %v", fixtureInferService, err)
+	}
+	if is.Status.URL == "" {
+		t.Fatal("InferService is ready but reports no URL, so nothing could call it")
+	}
+
+	// 8. Operator health, last: a Running workload with a crash-looping
 	// operator means something the workload assertion could not explain.
 	// Deployment readiness is a status field; nothing here reads logs.
 	assertDeploymentsReady(t, ctx, c)
 
-	t.Logf("e2e satisfied: workspace=%s namespace=%s devbox=%s pod=%s", fixtureWorkspace, ns, fixtureDevBox, pod.Name)
+	t.Logf("e2e satisfied: workspace=%s namespace=%s devbox=%s pod=%s image=%s train=%s serve=%s",
+		fixtureWorkspace, ns, fixtureDevBox, pod.Name, ib.Status.Image, fixtureTrainJob, is.Status.URL)
 }
 
 // kubeconfig resolves the cluster under test.

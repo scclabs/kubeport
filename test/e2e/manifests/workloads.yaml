@@ -1,0 +1,59 @@
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The two consumers of an exported image: a training job and a serving
+# endpoint.
+#
+# Both use the loaded fixture image rather than the snapshot the build above
+# pushes. That is deliberate and is not a shortcut around the loop: whether the
+# node's containerd trusts a registry is a cluster-owner decision (an insecure
+# registry mirror lives in containerd's config, which no chart can write), and
+# the driver proves the exported artifact separately by reading it back out of
+# the registry. What these two fixtures prove is the other half — that the same
+# operator build takes a tenant's image reference and materializes runnable
+# pods, a master address and a ready endpoint.
+---
+apiVersion: train.scclabs.dev/v1alpha1
+kind: TrainJob
+metadata:
+  name: e2e-train
+spec:
+  workspace: e2e
+  framework: PyTorch
+  image: kp-e2e/fixture:1
+  resourcePool: e2e
+  instanceType: e2e-small
+  workers: 1
+  # One worker that exits: the phase becomes Succeeded only after the pod's own
+  # exit code is observed, so this asserts the whole path from declaration to
+  # terminal state rather than "a pod appeared".
+  command: ["sh", "-c"]
+  args: ["echo trained"]
+---
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: InferService
+metadata:
+  name: e2e-serve
+spec:
+  workspace: e2e
+  image: kp-e2e/fixture:1
+  resourcePool: e2e
+  instanceType: e2e-small
+  replicas: 1
+  port: 8080
+  # The readiness probe is an HTTP GET of this path on this port, so the
+  # fixture must actually serve: busybox's CMD is sh, and these args become
+  # `sh -c httpd -f -p 8080`, which serves / from the image's root.
+  servePath: /
+  args: ["-c", "httpd -f -p 8080"]

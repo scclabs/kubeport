@@ -193,11 +193,38 @@ docker build -q --platform linux/amd64 -t "$FIXTURE_IMAGE" "$TMPFIX" >/dev/null 
   || die "build ${FIXTURE_IMAGE} from ${FIXTURE_BASE}"
 rm -rf "$TMPFIX"
 
+# The image helper is the process that performs a snapshot, so the export leg
+# runs whatever this tree builds, exactly like the operator itself. The chart
+# derives its reference as "<image.registry>/image-helper:<image.tag>", which
+# is why the name below is not a free choice.
+HELPER_IMAGE="${HELPER_IMAGE:-${IMAGE_REPO%/*}/image-helper:${IMAGE_TAG}}"
+require_budget 90 "image helper build"
+phase "building ${HELPER_IMAGE} from this tree"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+  -o .e2e/bin/image-helper ./cmd/image-helper
+TMPHELP="$(mktemp -d)"
+cp .e2e/bin/image-helper "$TMPHELP/image-helper"
+cat > "$TMPHELP/Dockerfile" <<'EOF'
+FROM gcr.io/distroless/static
+COPY image-helper /usr/local/bin/component
+# Root, not nonroot: a snapshot has to read a devbox's upper dir, whose files
+# are owned by whatever uid the devbox's image ran as.
+ENTRYPOINT ["/usr/local/bin/component"]
+EOF
+docker build -q -t "$HELPER_IMAGE" "$TMPHELP" >/dev/null
+rm -rf "$TMPHELP"
+
+# The in-cluster registry the snapshot pushes into. Pulled here so a registry
+# failure names itself on this log rather than appearing as an ImagePullBackOff
+# in the middle of the assertion phase.
+REGISTRY_IMAGE="${REGISTRY_IMAGE:-registry:2}"
+docker image inspect "$REGISTRY_IMAGE" >/dev/null 2>&1 || docker pull -q "$REGISTRY_IMAGE" >/dev/null
+
 if [ "$IMAGE_LOAD" = 1 ]; then
   require_budget 180 "image load"
-  phase "loading the operator and fixture images (no registry needed)"
+  phase "loading the operator, helper and fixture images (no registry needed)"
   # No --nodes: on a multi-node cluster this loads every node.
-  if ! kind load docker-image --name "$CLUSTER" "${IMAGE_REPO}:${IMAGE_TAG}" "$FIXTURE_IMAGE"; then
+  if ! kind load docker-image --name "$CLUSTER" "${IMAGE_REPO}:${IMAGE_TAG}" "$FIXTURE_IMAGE" "$HELPER_IMAGE" "$REGISTRY_IMAGE"; then
     die "kind load failed; on a vcluster set IMAGE_LOAD=0 (it shares the host runtime)"
   fi
 else
@@ -220,6 +247,7 @@ helm upgrade --install "$RELEASE" charts/kp-cluster \
   --set image.registry="${IMAGE_REPO%/*}" \
   --set image.tag="${IMAGE_TAG}" \
   --set image.pullPolicy=Never \
+  --set 'image.plaintextRegistries={kp-registry.'"${NAMESPACE}"'.svc:5000}' \
   --set agent.enabled=false \
   --set fileagent.enabled=false \
   --set operator.metricsAddr=":0" \
@@ -252,6 +280,64 @@ kubectl wait --for=create workspace/e2e --timeout=60s
 phase "applying test/e2e/manifests/devbox.yaml into the tenant namespace"
 kubectl wait --for=jsonpath='{.status.phase}'=Running workspace/e2e --timeout=120s
 kubectl -n e2e apply -f test/e2e/manifests/devbox.yaml
+
+# --- 3b. The loop: devbox -> image -> train -> serve -------------------------
+require_budget 240 "the export and serve loop"
+phase "deploying the in-cluster registry"
+kubectl -n "$NAMESPACE" apply -f test/e2e/manifests/registry.yaml
+kubectl -n "$NAMESPACE" rollout status deployment/kp-registry --timeout=120s
+
+# A snapshot mounts the devbox's system disk, so the box has to be Running
+# before the build is submitted — the reconciler fails the build by name rather
+# than waiting, which is what makes a wrong order a fast failure.
+kubectl -n e2e wait --for=jsonpath='{.status.phase}'=Running devbox/e2e-box --timeout=180s
+
+phase "exporting the devbox into an image"
+kubectl apply -f test/e2e/manifests/imagebuild.yaml
+# The build either succeeds or has already failed with a reason; waiting on the
+# phase alone would turn a Failed build into a timeout. `kubectl wait` cannot
+# express "either terminal state", so poll both.
+exported=0
+for _ in $(seq 1 60); do
+  phase_now="$(kubectl get imagebuild e2e-snapshot -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  case "$phase_now" in
+    Succeeded) exported=1; break ;;
+    Failed)
+      kubectl get imagebuild e2e-snapshot -o jsonpath='{.status.conditions[?(@.type=="Build")].message}{"\n"}' >&2 || true
+      die "image export failed"
+      ;;
+  esac
+  sleep 5
+done
+[ "$exported" = 1 ] || die "image export did not finish in 300s"
+
+# The push landed somewhere real: read the registry back. The helper's status
+# only asserts what it intended to push; this asserts what the registry holds.
+# A tenant-side pod does the read, not `kubectl exec` into the registry: the
+# registry image is deliberately minimal and may carry no shell.
+phase "reading the exported image back out of the registry"
+kubectl -n e2e delete pod kp-catalog-check --ignore-not-found >/dev/null 2>&1 || true
+kubectl -n e2e run kp-catalog-check --image="$FIXTURE_IMAGE" --restart=Never \
+  --command -- wget -q -O - "http://kp-registry.${NAMESPACE}.svc:5000/v2/_catalog" >/dev/null
+kubectl -n e2e wait --for=jsonpath='{.status.phase}'=Succeeded pod/kp-catalog-check --timeout=60s \
+  || die "could not read the registry catalog"
+catalog="$(kubectl -n e2e logs kp-catalog-check)"
+case "$catalog" in
+  *e2e/snapshot*) log "registry catalog: $catalog" ;;
+  *) die "the exported image is not in the registry: ${catalog:-<empty>}" ;;
+esac
+
+phase "running the exported workload shapes"
+kubectl apply -f test/e2e/manifests/workloads.yaml
+kubectl -n e2e wait --for=jsonpath='{.status.phase}'=Succeeded trainjob/e2e-train --timeout=180s
+# Ready is the phase inferpack derives from the readiness probes, so this waits
+# for an HTTP 200 on / — a pod that exists but does not serve stays Pending.
+for _ in $(seq 1 36); do
+  ready="$(kubectl -n e2e get inferservice e2e-serve -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
+  [ "${ready:-0}" -ge 1 ] && break
+  sleep 5
+done
+[ "${ready:-0}" -ge 1 ] || die "inference endpoint never became ready"
 
 # --- 4. The assertions ------------------------------------------------------
 require_budget 180 "assertions"

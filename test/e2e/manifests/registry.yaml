@@ -1,0 +1,88 @@
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# A registry inside the cluster, so the export leg has somewhere to push.
+#
+# Real deployments push to Harbor through the ImageRepository reconciler; that
+# needs a Harbor instance and a robot account, neither of which a throwaway
+# cluster has. What this exercises is the helper's side of the same contract:
+# an HTTP push to a named host, which is exactly the exception
+# image.plaintextRegistries exists for.
+#
+# Anonymous push is the registry's default when no auth is configured, so no
+# secret is involved and a failure is a wiring failure rather than a credential
+# one. The name is fixed: the ImageBuild fixture and the helm value both spell
+# it, and the driver reads it back out of /v2/_catalog.
+#
+# Applied into the release namespace (the driver passes -n), so the host is
+# "kp-registry.<release-namespace>.svc:5000". Keep the ImageBuild fixture's
+# targetImage in step if that namespace ever changes.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kp-registry
+  labels:
+    app.kubernetes.io/name: kp-registry
+    app.kubernetes.io/part-of: kubeport
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kp-registry
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kp-registry
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: registry
+          image: registry:2
+          imagePullPolicy: IfNotPresent
+          env:
+            # The content is a throwaway layer of a throwaway box; keeping it in
+            # an emptyDir means the registry holds nothing a test could later
+            # be accused of depending on across runs.
+            - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
+              value: /var/lib/registry
+          ports:
+            - name: http
+              containerPort: 5000
+          readinessProbe:
+            httpGet:
+              path: /v2/
+              port: http
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/registry
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kp-registry
+  labels:
+    app.kubernetes.io/name: kp-registry
+    app.kubernetes.io/part-of: kubeport
+spec:
+  selector:
+    app.kubernetes.io/name: kp-registry
+  ports:
+    - name: http
+      port: 5000
+      targetPort: http

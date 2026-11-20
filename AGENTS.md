@@ -102,7 +102,9 @@ A new envtest test starts with `//go:build integration` and calls
 The e2e tier covers what envtest structurally cannot: envtest's identity is
 cluster-admin, so a missing rule in `charts/kp-cluster/templates/rbac.yaml` looks
 green there and leaves every Workspace in Pending on a real cluster.
-`hack/e2e/run.sh` drives it; `test/e2e/e2e_test.go` asserts on status fields only.
+`hack/e2e/run.sh` drives the whole loop — Workspace → DevBox → snapshot into an
+in-cluster registry → TrainJob → InferService — and `test/e2e/e2e_test.go`
+asserts on status fields only.
 
 ## Conventions
 

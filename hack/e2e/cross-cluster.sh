@@ -61,13 +61,21 @@ die()  { printf '\nFAILED: %s\n' "$*" >&2; exit 1; }
 created=()
 cleanup() {
   local code=$?
-  if [ "${#created[@]}" -gt 0 ] && [ "$KEEP" != 1 ]; then
-    phase "deleting kind clusters: ${created[*]}"
-    for c in "${created[@]}"; do
+  # The port-forward is owned here rather than in a second EXIT trap: a second
+  # `trap ... EXIT` replaces the first, and cleanup's `$?` would then read the
+  # `kill`'s status instead of the assertion's — a failing run would exit 0 and
+  # this job would report green. That is the exact failure mode the tier exists
+  # to catch, so it must not be its own.
+  if [ -n "${PF_PID:-}" ]; then kill "$PF_PID" 2>/dev/null || true; fi
+  if [ "$KEEP" != 1 ]; then
+    for c in ${created[@]+"${created[@]}"}; do
+      echo "  deleting kind cluster $c"
       kind delete cluster --name "$c" >/dev/null 2>&1 || true
     done
-  elif [ "${#created[@]}" -gt 0 ]; then
-    printf '\nKP_CC_KEEP=1: left %s running\n' "${created[*]}"
+  else
+    for c in ${created[@]+"${created[@]}"}; do
+      printf '\nKP_CC_KEEP=1: left %s running\n' "$c"
+    done
   fi
   if [ "$KEEP" != 1 ]; then rm -rf "$WORKDIR"; fi
   exit $code
@@ -244,7 +252,6 @@ hub -n "$HUB_NS" rollout status deploy/kp-hub --timeout=180s >/dev/null
 kubectl --kubeconfig "$HUB_KUBECONFIG" -n "$HUB_NS" port-forward svc/kp-hub "$HUB_PORT":80 \
   >"$WORKDIR/port-forward.log" 2>&1 &
 PF_PID=$!
-trap 'kill $PF_PID 2>/dev/null || true; cleanup' EXIT
 for _ in $(seq 1 30); do
   curl -fsS "http://127.0.0.1:${HUB_PORT}/healthz" >/dev/null 2>&1 && break
   sleep 1
@@ -256,6 +263,7 @@ kp() { "$KPCTL" --hub "http://127.0.0.1:${HUB_PORT}" --no-color "$@"; }
 
 # --- 6. Assertions ----------------------------------------------------------
 phase "asserting both clusters are registered and healthy"
+missing=""
 for _ in $(seq 1 60); do
   listed="$(kp cluster list -o json 2>/dev/null || true)"
   missing=""
@@ -265,7 +273,7 @@ for _ in $(seq 1 60); do
   [ -z "$missing" ] && break
   sleep 2
 done
-[ -z "${missing:-x}" ] || die "cluster list never showed:$missing
+[ -z "$missing" ] || die "cluster list never showed:$missing
 $listed"
 log "kpctl cluster list sees $(echo $SPOKES)"
 

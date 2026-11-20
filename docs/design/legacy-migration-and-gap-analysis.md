@@ -1,47 +1,49 @@
-# 前身子项目导入映射与模块设计缺口补齐总表
+# 前身子项目导入映射、模块缺口补齐与架构审查改进总表
 
-本文档对照合仓前的子项目矩阵规划清单，系统盘点各历史独立代码库向 `kubeport` 模块化单仓的导入映射关系、当前实现成熟度评估，以及基于第一性原理与 CQRS 读写分离原则完成的架构补齐结论（含新增可观测性子模块与计量数据库归档设计）。
+本文档汇总三部分核心内容：(1) 合仓前各独立子项目向 `kubeport` 单仓的导入映射与功能补齐矩阵；(2) CQRS 双平面与双轨第三方集成定位；(3) **对现有原型代码与早期设计逐模块交叉审查发现的 12 项深层工程缺陷及其改进规范总账本**。
 
-## 1. 架构合仓背景与双轨集成定位
+## 1. 架构基线与双轨集成定位
 
-合仓前的租户、开发机、训练、推理、存储、镜像、网关与计量分散在多个独立子项目中（使用 `*.wutz.dev` / `*.wutz.io` API 组）。合仓后的 `kubeport` 从分布式系统与大规模生产负载的**第一性原理**出发，确立四条核心架构边界：
+1. **推荐第三方标准集成路径（Tier 1，覆盖 90% 团队）：直接对接 `kp-hub` 统一 REST / ConnectRPC 接口**
+   - 算力编排走无状态 CRD 转发与 Kubernetes User Impersonation；
+   - 高频可观测性查询（多 Rank 实时/历史日志、GPU/RDMA/LLM 指标、受限 PromQL）旁路 `kube-apiserver` 直连集群 `kp-o11y-gateway`；
+   - 海量长周期计量流水由集群 72h `UsageRecord` Outbox 异步幂等归档至中心 PostgreSQL / ClickHouse 数据库并定期 GC etcd，支撑亚秒级跨月多维聚合。
+2. **底层内核集成路径（Tier 2，面向 10% 自有监控与数仓底座团队）：仅部署 `charts/kp-cluster` 对接 K8s CRD**
+   - 算力集群 Operator 与零控制器依赖 `apis/` 子模块保持 100% 断网闭环自治。
+3. **机制与商业策略彻底剥离**：全栈不内置免费功能、赠送额度、套餐折扣或余额停机逻辑。
 
-1. **CQRS 读写分离与双轨第三方集成定位**：
-   - **推荐标准路径（对接 `kp-hub` 统一 REST / ConnectRPC 接口，覆盖 90% 第三方团队）**：考虑到可观测性（日志流、GPU/RDMA/LLM 监控曲线）的高频并发查询会压迫 `kube-apiserver`，且海量小时级计量流水（单集群每月百万级记录）必须从关系型/分析型数据库（PostgreSQL / ClickHouse）索引查询，**强烈推荐第三方业务平台直接对接 `kp-hub` 统一网关接口**，一站式获得多集群编排、旁路加速可观测性与数据库级毫秒计量聚合。
-   - **底层内核路径（仅部署 `charts/kp-cluster` 对接 K8s CRD，面向 10% 基础设施团队）**：算力集群侧的 Kubernetes Operator 套件与零依赖 `apis/` 子模块依然保持 100% 断网闭环自治；已有成熟多集群 K8s 管控面、全局监控中心与自研计费数仓的底层团队可仅集成 Operator。
-2. **基础设施机制（Mechanism）与商业产品策略（Policy）严格剥离**：无论是算力集群 Operator 还是中心 `kp-hub`（含计量归档库），均只负责确定性物理资源编排、客观遥测信号与物理消耗事实统计；**绝不内置任何产品侧商业规则**（无默认免费功能、无赠送额度、无套餐折扣或欠费停机逻辑）。
-3. **高频遥测与长周期账单不滞留 etcd**：可观测性时序指标与历史归档日志存储在算力集群 [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) 与 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)（或 Prometheus / Loki）并经 `kp-o11y-gateway` 旁路读取；计量 `UsageRecord` CR 在 etcd 中仅作为短周期（如 72 小时）断网防丢 Outbox 缓冲，异步落库至 PostgreSQL / ClickHouse 后自动 GC。
-4. **主干交付与实验前瞻分层**：当前核心交付聚焦**开发机（`devbox`）、训练任务（`train`）、推理服务（`infer`）及配套底座（含可观测性与计量）**；**强化学习（`rl`）与安全沙箱（`sandbox`）**作为实验性（Experimental）功能提前完成架构设计并支持按需裁剪。
+## 2. 前身子项目导入与模块补齐全景矩阵
 
-## 2. 前身子项目导入映射与设计补齐全景矩阵
+| 领域 | 原规划子项与前身子项目 | KubePort 对应模块 (`v1alpha1`) | 设计文档与补齐结论 |
+| :--- | :--- | :--- | :--- |
+| **租户** | 工作空间（`wutz/workspace`） | `modules/workspace` (`workspace.scclabs.dev`) | [租户工作空间设计](./workspace.md) + [零信任安全与准入控制](../architecture/security-and-admission.md) |
+| **计算（主力）** | 开发机（`wutz/devpilot`） | `modules/devbox` (`devbox.scclabs.dev`) | [开发机与轻量工作台设计](./devbox.md) |
+| **计算（主力）** | 训练任务（`wutz/trainpilot`） | `modules/train` (`train.scclabs.dev`) | [分布式训练与压测设计](./train.md) |
+| **计算（主力）** | 推理服务（`wutz/inferpilot`） | `modules/infer` (`infer.scclabs.dev`) | [推理服务设计](./infer.md) |
+| **存储（配套）** | 全闪存储管理 + 对象存储挂载 | `modules/storage` (`storage.scclabs.dev`) | [存储管理设计](./storage.md)（补齐原生 PVC 六大缺口与 [JuiceFS CSI](https://juicefs.com/docs/csi/introduction/) 缓存挂载） |
+| **存储（配套）** | 镜像管理与构建（`imagedock` / `wutz/imagebuild`） | `modules/image` (`image.scclabs.dev`) | [镜像船坞与构建设计](./image.md) |
+| **存储（配套）** | 模型（`wutz/modeldock`）+ 数据集管理 | `modules/catalog` (`catalog.scclabs.dev`) | [模型与数据集目录设计](./catalog.md) |
+| **网络（配套）** | SSH（`wutz/sshgateway`）+ 文件（`wutz/fileserver`）+ HTTP 网关 | `modules/gateway` (`gateway.scclabs.dev`) | [网络与对外服务网关设计](./gateway-and-network.md) |
+| **可观测（新增）** | 伴随式日志、GPU/LLM 指标与故障归因 | `modules/observability` (`o11y.scclabs.dev`) | [可观测性子模块设计](./observability.md) |
+| **计量（重设计）** | 计量系统（`wutz/kubemeter`） | `modules/metering` (`metering.scclabs.dev`) | [资源计量与归档库设计](./metering.md) |
+| **统一网关** | 多集群统一 API 与客户端 | `hub/` + `cli/` + `web/` (`cluster.scclabs.dev`) | [统一 API 网关设计](./hub-and-clients.md) + [第三方 API 对接参考](../deployment/api-integration-reference.md) |
+| **实验前瞻** | 强化学习 + 安全沙箱 | `modules/rl` + `modules/sandbox` | [强化学习设计](./experimental-rl.md) · [安全沙箱设计](./experimental-sandbox.md) |
 
-| 领域分类 | 原规划子项与前身子项目 | 合仓前状态评估 | KubePort 对应模块与 API Group | 当前状态 | 第一性原理重构与缺失补齐说明 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **租户** | 工作空间（`wutz/workspace`：网络隔离、实例规格、资源池化、资源配额、资源队列） | 已实现核心包（[instancetype](https://pkg.go.dev/github.com/wutz/workspace/pkg/instancetype)、[kf](https://pkg.go.dev/github.com/wutz/workspace/pkg/kf)、[harbor](https://pkg.go.dev/github.com/wutz/workspace/pkg/harbor)） | `modules/workspace`<br>`workspace.scclabs.dev/v1alpha1` | 核心控制器已实现；网络策略自动渲染待落地 | 详见 [租户工作空间设计](./workspace.md)：导入离散槽位可启动数算法与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 队列映射，**补齐基于 [Cilium](https://docs.cilium.io/en/stable/) / NetworkPolicy 的零信任东西向隔离设计** |
-| **计算（核心）** | 开发机（`wutz/devpilot`） | 初步完备，待深度测试验证 | `modules/devbox`<br>`devbox.scclabs.dev/v1alpha1` | `DevBox` 与 `AICoder` 已实现并通过 E2E | 详见 [开发机与轻量工作台设计](./devbox.md)：基于算存解耦原语构建持久化 `upper/` 系统盘、挂起释放算力、`0-GPU` 纯 CPU 改配、cgroup v2 `CPUSet` 透传与三层验证矩阵 |
-| **计算（核心）** | 训练任务（`wutz/trainpilot`） | 初步实现，待深度测试验证 | `modules/train`<br>`train.scclabs.dev/v1alpha1` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` 已实现 | 详见 [分布式训练与压测设计](./train.md)：统一 DNS Rendezvous 与 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 成组调度，**补齐交换机拓扑亲和、硬件故障隔离续训与千卡阶梯压测矩阵** |
-| **计算（核心）** | 推理服务（`wutz/inferpilot`） | 初步设计，待完善设计简化依赖 | `modules/infer`<br>`infer.scclabs.dev/v1alpha1` | `InferService` 已实现（零强制外部网格） | 详见 [推理服务设计](./infer.md)：**大幅简化依赖**（有序独立 Pod + 可选 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) + 可选 [llm-d](https://llm-d.ai/docs/architecture)），支持零副本释放显存与灰度升级 |
-| **存储（配套）** | 全闪存储管理（复用 PVC）+ 对象存储挂载 | **待研究缺口 / 待调研** | `modules/storage`<br>`storage.scclabs.dev/v1alpha1` | 四类存储 CRD 已定义，`SharedVolume`/`CloudDisk`/`PublicData` 已实现 | 详见 [存储管理设计](./storage.md)：**专项补齐裸用原生 PVC 六大能力缺口增强设计，以及 [JuiceFS CSI](https://juicefs.com/docs/csi/introduction/) 节点本地 NVMe 读缓存挂载架构** |
-| **存储（配套）** | 镜像管理与构建（基于 [Harbor](https://goharbor.io/)，原 `imagedock` / `wutz/imagebuild`） | **待设计统一接口** | `modules/image` + `cmd/image-helper`<br>`image.scclabs.dev/v1alpha1` | 四类 CRD 与四模构建已实现并通过 E2E | 详见 [镜像船坞与构建设计](./image.md)：导入 [imagebuild](https://pkg.go.dev/github.com/wutz/imagebuild/pkg/imagebuild)，统一四模 `ImageBuild`、免运行时特权快照导出、声明式物理配额与末位标签级联 GC |
-| **存储（配套）** | 模型管理（`wutz/modeldock`）+ 数据集管理 | 模型初步实现；**数据集待调研** | `modules/catalog`<br>`catalog.scclabs.dev/v1alpha1` | `Model`/`ModelVersion` 与 `Dataset`/`DatasetVersion` 已实现 | 详见 [模型与数据集目录设计](./catalog.md)：统一不可变版本快照与离卡纯 CPU 异步物化原语，**补齐多阶段训练数据集版本化与 SHA-256 校验去重** |
-| **网络（配套）** | SSH 网关（`wutz/sshgateway`）+ 文件服务（`wutz/fileserver`）+ HTTP 网关 | SSH/文件初步实现；**HTTP 缺失设计** | `modules/gateway` + `cmd/kp-fileagent`<br>`gateway.scclabs.dev/v1alpha1` | `SSHGateway`/`SSHRoute` 与 `kp-fileagent` 已实现 | 详见 [网络与对外服务网关设计](./gateway-and-network.md)：导入 [sshgateway](https://pkg.go.dev/github.com/wutz/sshgateway/pkg/sshgateway)，**专项补齐 Ingress / [Gateway API](https://gateway-api.sigs.k8s.io/) 七层南北向双栈路由规范** |
-| **可观测（新增配套）** | 计算负载伴随式日志、GPU/RDMA/LLM 监控指标与硬件故障归因 | **原规划缺失，本次专项新增设计** | `modules/observability` + `kp-o11y-gateway`<br>`o11y.scclabs.dev/v1alpha1` | `hub/stream.go` 仅含基础单 Pod 实时流；**完整模块与查询网关已完成设计规划** | 详见 [可观测性子模块设计](./observability.md)：**新增规划**双态多 Rank 日志、[DCGM](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) + [vLLM](https://docs.vllm.ai/en/latest/design/metrics/) 标准化指标、节点硬件故障归因及旁路 APIServer 的 `kp-o11y-gateway` 双模接口 |
-| **计量（配套）** | 计量系统（`wutz/kubemeter`） | **需要重新设计** | `modules/metering` + `kp-hub` 归档库<br>`metering.scclabs.dev/v1alpha1` | 集群侧整点窗口 `Collector` 已实现；**中心 DB 归档与 GC 已完成设计升级** | 详见 [资源计量与归档库设计](./metering.md)：集群 `UsageRecord` CR 作 72h 防丢 Outbox 缓冲，增量同步至 PostgreSQL / ClickHouse 支撑 `kp-hub` 毫秒级多维聚合查询并定期 GC etcd |
-| **实验前瞻** | 后训练强化学习（`rl`）+ 高密度安全沙箱（`sandbox`） | **提前架构设计（实验性）** | `modules/rl` + `modules/sandbox`<br>`{rl,sandbox}.scclabs.dev/v1alpha1` | 实验版原型已落地，支持 Helm 独立开关 | 详见 [强化学习架构设计](./experimental-rl.md) 与 [安全沙箱架构设计](./experimental-sandbox.md)：三角色异构协同与 [gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/)/[Kata](https://katacontainers.io/) 常驻热池 CAS 领用 |
-| **统一 API 平面** | 多集群统一网关与客户端（`hub` / `cli` / `web`） | **升级为推荐第三方标准集成面** | `hub/` + `cli/` + `web/`<br>`cluster.scclabs.dev/v1alpha1` | 控制透传、控制台与 `kpctl`/MCP 已实现；可观测旁路与计量 DB 待接入 | 详见 [统一 API 网关与客户端设计](./hub-and-clients.md)：整合无状态 CRD 编排、高频可观测旁路与计量数据库查询，同时服务第三方平台接入与独立部署演示 |
+## 3. 全模块不合理设计审查与改进总账本（Code-vs-Target Hardening Ledger）
 
-## 3. 历史遗留标签平滑迁移机制
+通过对当前代码库与早期设计的逐行交叉审计，识别出以下 **12 项关键工程缺陷**，均已在各模块设计文档中完成改进方案定稿，供后续编码迭代按优先级逐项收敛：
 
-原独立子项目使用 `workspace.wutz.io/*` 标签，`kubeport` 统一收敛至 `*.scclabs.dev`（见 `apis/wellknown/labels.go`），同时直接作为可观测采集器（[vlagent](https://docs.victoriametrics.com/victorialogs/vlagent/) / Prometheus Relabeling）与计量采集器的唯一关联维度：
-- `workspace.scclabs.dev/name`（兼容旧 `workspace.wutz.io/name`）
-- `workspace.scclabs.dev/resource-pool`（兼容旧 `workspace.wutz.io/resource-pool`）
-- `workspace.scclabs.dev/instance-type`（兼容旧 `workspace.wutz.io/instance-type`）
-- `kubeport.scclabs.dev/workload-kind`（统一取值为 `devbox` / `aicoder` / `train` / `infer` / `rl` / `sandbox` / `imagebuild`）
-
-存量集群升级可执行幂等脚本 `hack/migrate-from-legacy.sh --apply` 原地补齐新标签。
-
-## 4. 后续核心工程演进清单
-
-1. **落地 `modules/observability` 与 `kp-o11y-gateway`**：实现 `ObservabilityConfig` / `AlertRule` 调谐器，部署基于 PromQL/LogsQL 语法树强制注入 `namespace="{ws}"` 的集群侧无状态查询网关，并在 `kp-hub` 打通旁路流式转发与 `kpctl top / diagnose` 子命令。
-2. **落地 `kp-hub` 计量数据库 Ingestor 与集群 Outbox GC**：在 `kp-hub` 接入 PostgreSQL / ClickHouse 存储适配器替代全内存 `List(Limit: 5000)`，并在 `modules/metering` 增加已归档过期 `UsageRecord` CR 的定期回收器。
-3. **补齐租户网络策略、对象存储 CSI 卷派生与七层 `HTTPRoute` / Cron 缩容控制器**：按对应模块设计文档逐项闭环。
+| 优先级 | 涉及模块 | 原实现 / 早期设计中的不合理点 | 改进后的工程规范（详见对应设计文档） |
+| :--- | :--- | :--- | :--- |
+| **P0** | **全局计算负载** (`kubeutil`) | 未挂载内存型共享内存卷，容器默认 `64MiB` 共享内存导致 PyTorch `DataLoader`、NCCL 机内通信与 vLLM 多卡 IPC 启动即崩溃（`Bus error`） | 为 `DevBox`、`TrainJob`、`InferService`、`RLJob` 默认自动注入 `medium: Memory`、`sizeLimit` 为请求内存 `50%` 的共享内存卷（受容器内存 cgroup 约束） |
+| **P0** | **`workspace` + 全负载** | 各负载控制器仅读取了 `InstanceType` 选择器而忽略了 `ResourcePool` 的 `NodeSelector`/`Taints` 与租户白名单，存在跨池混跑与越权占卡漏洞 | 引入准入控制 Webhook/CEL 校验命名空间与池白名单，并通过 `PlacementFor(pool, it)` 强制合并池级选择器与污点容忍；禁止租户直建裸 Pod 绕过控制器 |
+| **P0** | **`storage` + `catalog`** | 集群级 `SharedVolume` / `PublicData` / 公共 `ModelVersion` 未在租户命名空间物化 PVC（Pod 无法跨空间挂 PVC 永久 `Pending`）；且仅靠 Pod `SubPath` 隔离易被绕过越权读全盘；`catalogpack` 对空容量调用 `MustParse` 会触发进程 Panic | 新增跨命名空间静态 PV/PVC 投影控制器，将租户子目录根路径物理下沉锚定在静态 PV CSI 属性层；将 `MustParse` 替换为安全错误返回，物化改为 `.staging` + SHA-256 原子提交信标，并禁止辅助下载 Pod 落入 GPU 节点产生碎片 |
+| **P0** | **`train`** | Worker 未设置 `hostname`/`subdomain` 且 `MASTER_ADDR` 拼为不可解析的 `{job}-0.{ns}.svc`；Volcano `PodGroup.minResources` 硬编码为 `1C1G` 导致伪成组死锁；单节点失败后未立即清理其余活跃节点导致空烧卡时 | 显式注入 `hostname` + `subdomain: {job}-master` 对齐标准 FQDN `{job}-0.{job}-master.{ns}.svc`；`minResources` 精确等于 `Workers × InstanceType`；任一节点失败立即全组止损，支持 `maxRetries` 递增 `attempt` 整组续训 |
+| **P0** | **`infer`** | 版本变更时在单个循环内一次性删除全部旧副本导致线上 100% 断流；启用 `distributed` 时创建完 LWS 未返回又重复创建单机 Pod 双倍抢卡；缺少 `StartupProbe` 导致大模型加载超 90s 被误杀重启 | 实施受 `maxUnavailable` 门控的逐批滚动升级与 `{svc}-stable`/`{svc}-canary` 双 Service 权重切流；严格互斥执行单机 Pod 与 LWS 分支；增加最长 30m `StartupProbe` 与 `preStop` 流式优雅排空 |
+| **P0** | **`devbox`** | 仅挂载 `/var/lib/kubeport/upper` 空目录导致用户主目录与 `conda/pip` 包挂起即丢；运行态 `ensurePod` 忽略规格变更导致 `resize` 失效；直接跨节点重建 RWO 卷易触发 `Multi-Attach` | 默认采用零特权用户空间目录树持久化映射（覆盖主目录与 `conda/usr-local`）；基于 `pod-spec-hash` 执行“优雅终止旧 Pod → 确认 RWO 卷解绑 → 创建新 Pod”状态机，强制要求网络块存储 |
+| **P1** | **`metering` + `hub`** | `5m` 轮询间隔导致运行不足 5 分钟即停止/删除的短任务 100% 漏计；同一小时内同实例多次启停被 `AtLeast` 吞掉增量；`hub/metering.go` 使用 `float64` 求和且 `List(Limit: 5000)` 截断 | 增加 Pod 删除前强制结清钩子（Finalizer / 终止事件即时刷盘）与按 Pod UID 切片累加机制；精确界定 `PodScheduled → FinishedAt` 物理槽位区间；全链路统一 `big.Rat` / PostgreSQL `NUMERIC(24,6)` 并落地 72h Outbox 归档与 GC |
+| **P1** | **`image`** | 强迫用户按构建模式区分提交至 `{workspace}` 或 `{workspace}-build` 两个命名空间；活跃开发机直接挂盘快照存在脏页风险；`podLogTail` 从头截取 8KiB 会丢弃末尾结果 JSON | 所有 `ImageBuild` 统一提交于主空间 `{workspace}`（跨空间 BuildKit Pod 改用标签 Watch + Finalizer 管理）；优先采用 CSI `VolumeSnapshot` 一致性克隆提取；改用 `/dev/termination-log` 原子回传构建产物 JSON |
+| **P1** | **`gateway`** | 分散在 `SSHRouteReconciler` 中并发读取分配端口存在 TOCTOU 双发撞端口竞态；每租户常驻 `kp-fileagent` 在多租户规模下浪费内存 | 主推单端口 `sshpiperd` 用户名路由模式（零端口分配）；端口池模式收敛至单一 `SSHGatewayReconciler` 原子锁分配；`kp-fileagent` 升级为按需秒级唤醒与空闲 30m 缩至 0 |
+| **P1** | **`observability`** | 仅支持单活跃 Pod 实时流，崩溃/挂起后日志丢失且无 GPU/LLM 指标与硬件故障归因 | 落地 `modules/observability` 与旁路 APIServer 的 `kp-o11y-gateway`，提供双态多 Rank 日志、标准化指标与脱敏节点硬件异常归因 |
+| **P2** | **`rl` (实验)** | `SharedVolume` 未加 `kp-sharedvolume-` 前缀断链；采样池与训练池独立申请易发生跨作业死锁 | 统一卷推导函数，接入 Kueue 多角色联合原子准入与权重原子重命名发布 |
+| **P2** | **`sandbox` (实验)** | 主容器运行 `sleep infinity` 未启动 `sandbox-agent :8080`；硬编码覆盖镜像 `PATH`；池镜像更新不刷新存量 `Warm` 实例 | 改由 `sandbox-agent serve` 作为 PID 1 入口守护并收割僵尸进程、动态前置拼接 `PATH`、按 `template-hash` 滚动刷新空闲热池 |

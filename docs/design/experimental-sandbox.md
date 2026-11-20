@@ -1,57 +1,47 @@
 # 实验性功能提前架构设计：智能体高密度安全沙箱（`modules/sandbox`）
 
 > **状态声明：实验性功能（Experimental / Alpha）**
-> 本项目当前核心生产交付目标为开发机（`devbox`）、训练任务（`train`）、推理服务（`infer`）及配套底座服务。安全沙箱（`sandbox`）模块作为支撑 AI Agent 工具执行与强化学习代码评测的实验性功能完成提前架构设计与首版原型建模，在 `charts/kp-cluster` 中可通过 `--set modules.sandbox=false` 独立关闭。
+> 本项目当前核心生产交付目标为开发机（`devbox`）、训练任务（`train`）、推理服务（`infer`）及配套底座服务。安全沙箱（`sandbox`）模块作为支撑 AI Agent 工具执行与强化学习代码评测的实验性功能完成提前架构设计与原型建模，在 `charts/kp-cluster` 中可通过 `--set modules.sandbox=false` 独立关闭。
 
 - **API Group / Version**：`sandbox.scclabs.dev/v1alpha1`
 - **隔离运行时生态**：[gVisor (`runsc`)](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/)、[Kata Containers](https://katacontainers.io/)、Kubernetes `RuntimeClass` 与 `NetworkPolicy`
-- **协同模块契约**：为外部 AI Agent（经 `kpctl sandbox` 或 `kpctl mcp serve`）及内部 `modules/rl`（`RLJob` 环境评测池）提供百毫秒级强隔离代码执行环境，并由 `modules/metering` 按 `sandbox-second` 秒级精度客观记录物理持有时长。
+- **模块定位**：通过 **`SandboxPool`（常驻热池） → `Sandbox`（单实例隔离载体） → `SandboxClaim`（CAS 原子租约）** 三元模型，提供百毫秒级领用与用完即毁的强隔离不可信代码执行环境。
 
-## 1. 第一性原理推导：不可信瞬态代码执行的三个刚性约束
-
-当智能体或强化学习验证器需要高频运行大模型动态合成的代码时，其物理与安全需求同常规长周期微服务或 `Job` 完全相反：
-
-1. **延迟下界约束（Sub-Second Allocation vs. Pod Cold-Start）**：Kubernetes 创建新 Pod 经历调度、CNI 配网、挂载卷到容器入口启动存在数秒固有延迟，无法支撑单轮 RL 上千次单元测试或 Agent 连续工具调用。消除冷启动的唯一第一性原理路径是**空间换时间——预先维持已启动就绪的常驻热池（Warm Pool），领用退化为纯控制面指针原子绑定**。
-2. **不可信代码零信任边界（Kernel & Network Isolation）**：模型生成的代码等同于任意外部攻击载荷。共享宿主机 Linux 内核的标准 `runc` 容器面临内核系统调用逃逸风险，且默认注入的集群凭证与内网连通性会导致横向渗透。因此必须实施**用户态内核 / 轻量虚拟化隔离 + 零凭证挂载 + 默认阻断内网出站**。
-3. **状态零残留铁律（Destroy-on-Release）**：已被领用执行过未知代码的沙箱可能残留后台驻留进程或被篡改的文件系统，**绝不能清理后放回空闲池二次复用**——释放或租约（TTL）到期必须彻底销毁底层实例，并由池控制器在后台异步补充全新干净实例。
-
-## 2. 常驻热池 + CAS 无锁绑定 + 用完即毁状态机
-
-`modules/sandbox` 采用三元声明式模型——**`SandboxPool`（容量水位控制器） $\rightarrow$ `Sandbox`（单实例隔离载体） $\rightarrow$ `SandboxClaim`（并发领用租约）**：
+## 1. 常驻热池 + CAS 无锁绑定 + 用完即毁状态机
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Warm: SandboxPool 维持 warmPoolSize 个就绪实例<br/>(gVisor/Kata + NetworkPolicy + 注入 sandbox-agent)
-    Warm --> Claimed: SandboxClaim 发起 CAS 乐观并发抢占<br/>(仅当 status.claimRef 为空时写入并二次读回确认胜出)
-    Claimed --> Running: 注入初始文件 bootstrapFiles，暴露 execEndpoint / uploadEndpoint
+    [*] --> Warm: SandboxPool 维持 warmPoolSize 个就绪 Pod<br/>(PID 1 运行 sandbox-agent serve :8080)
+    Warm --> Claimed: SandboxClaim 乐观锁 CAS 绑定<br/>(校验 status.claimRef 为空且 poolHash 为最新)
+    Claimed --> Running: 写入 bootstrapFiles，返回流式 exec / files 端点
     Running --> Releasing: 主动标记 spec.released=true 或到达 TTL (status.expiresAt)
-    Releasing --> [*]: 彻底删除 Sandbox CR 及底层 Pod 与临时文件系统<br/>(零脏状态复用；SandboxPool 异步补齐全新 Warm 实例)
+    Releasing --> [*]: 5s 内强制销毁 Sandbox CR 与底层脏 Pod<br/>(绝不回收复用；Pool 异步补充全新干净实例)
 ```
 
-### 2.1 三大调谐器职责解耦（源码见 `modules/sandbox/controller/`）
+## 2. 不合理功能点审查与关键架构改进（Design Refinements）
 
-1. **`SandboxPoolReconciler`（热池水位恒定控制）**：
-   - 按单调递增序号 `{pool}-0001, {pool}-0002...`（重启后从存量最大序号续接，绝不碰撞历史实例名）维持 `warmPoolSize` 个 `Warm` 态空闲实例，并保证 `Warm + Claimed <= maxPoolSize`；
-   - 通过元数据注解 `sandbox.scclabs.dev/claim-ref` 消除状态子资源异步回写窗口内的误缩容竞态。
-2. **`SandboxReconciler`（隔离载体与网络策略原子物化）**：
-   - 为每个 `Sandbox` 同步创建底层隔离 Pod `{sbx}-sbx` 及同生命周期绑定的专属 `NetworkPolicy` `{sbx}-netpol`。
-3. **`SandboxClaimReconciler`（CAS 防双发抢占与 TTL 强制回收）**：
-   - **Compare-And-Set 互斥保证**：高并发 Agent 同时申领时，仅挑取 `status.claimRef == ""` 的 `Warm` 实例执行带版本校验的更新，并在写入后二次读回确认 `claimRef` 确为自身后才置为 `Bound`，从根本上杜绝两个调用方拿到同一沙箱；
-   - **强制租约上限（TTL Reaper）**：根据 `claim.spec.ttlSeconds`（缺省取池级 `defaultTTLSeconds: 1800`）计算 `status.expiresAt`，到期自动将租约归档为 `Released` 并级联销毁底层 `Sandbox`，彻底杜绝异常中断的会话泄漏集群算力。
+经逐行审查现有沙箱原型代码（`modules/sandbox/pkg/sandboxpack/sandbox.go` 与控制器），识别并修正以下四项会导致执行不可达、环境变量覆盖或热池陈旧的严重工程缺陷：
 
-## 3. 五层纵深安全隔离矩阵（`pkg/sandboxpack`）
+### 2.1 【重大改进一】修复 `sandbox-agent` 只拷贝未启动导致 `:8080` 执行端口不可达的致命缺陷
 
-每个沙箱 Pod 在纯函数构造阶段强制注入五层不可绕过的防御约束：
+- **原代码缺陷诊断**：`sandboxpack.Pod` 虽然用 InitContainer 将 `sandbox-agent` 拷贝到了共享内存卷，但主容器的 `Command` 却写成了 `sleep infinity`！这意味着容器启动后**根本没有任何进程监听 `ExecPort (:8080)`**，`kp-hub` 转发来的远程代码执行与文件上传请求会 100% `Connection refused`；同时用户代码派生的孤儿后台子进程在 `sleep` 作为 PID 1 时无人收割（`waitpid`），会产生大量僵尸进程。
+- **改进后的 PID 1 守护包装器架构**：
+  - 主容器固定以静态编译的 `/opt/kubeport/bin/sandbox-agent serve --port 8080` 作为 **PID 1 入口守护进程**（若用户自定义了后台常驻子命令，则由 `sandbox-agent` 作为父进程拉起并托管生命周期）；
+  - `sandbox-agent` 同时承担三项核心职责：(1) 作为合法的 Linux `init` 进程自动收割一切孤儿子进程；(2) 提供带单次超时熔断与输出流控的进程组执行接口（超时使用负 PID 杀灭整个进程树 `-pgid`，防止子孙进程残留）；(3) 配置 HTTP `ReadinessProbe` 探测 `:8080/healthz`，确保只有代理真正就绪的沙箱才进入 `Warm` 可领用池。
 
-| 隔离维度 | 底层机制设计 | 消除的威胁面 |
-| :--- | :--- | :--- |
-| **1. 系统调用 / 虚拟化边界 (`RuntimeClass`)** | 默认强制绑定 `runtimeClassName: gvisor`（[gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) 用户态安全内核拦截过滤 syscall），支持按池切换为 `kata`（[Kata Containers](https://katacontainers.io/) 硬件虚拟化 MicroVM）或 `runc-rootless` | 阻断利用宿主机内核漏洞提权逃逸 |
-| **2. 集群控制面零凭据暴露** | 强制硬编码 `automountServiceAccountToken: false` 与 `enableServiceLinks: false` | 彻底切断沙箱内访问 Kubernetes APIServer 或通过环境变量枚举同命名空间服务拓扑 |
-| **3. 三档强制出站网络隔离** | 每实例绑定专属 `NetworkPolicy`：<br>• `none`：完全断网（含阻断 DNS，适合纯代码评测）；<br>• `egress-allowlist`（默认）：仅放行集群 DNS 与白名单网段受限端口；<br>• `egress-open`：允许外部网络但仍阻断集群东西向内网网段 | 阻断反向 Shell、未授权外联与内网横向探测 |
-| **4. 零侵入静态执行代理注入** | 通过 InitContainer 将静态链接的 `sandbox-agent` 拷贝至内存卷并前置加入 `PATH`，任意标准基础镜像无需预装守护进程即可响应受控命令执行 | 避免修改用户评测镜像或运行高权限 SSH 服务 |
-| **5. 磁盘定额与秒级强杀回收** | 工作区挂载严格限定 `SizeLimit` 的临时卷，设置 `terminationGracePeriodSeconds: 5` | 防止恶意死循环写爆节点磁盘，确保释放时 5 秒内彻底回收内核与内存资源 |
+### 2.2 【重大改进二】修复 `addPath` 硬编码覆盖用户镜像原有 `PATH`（破坏 Conda / Node / Rust 工具链）的缺陷
 
-## 4. 执行流传输与后续演进
+- **原代码缺陷诊断**：`sandboxpack.addPath` 直接注入了写死的系统默认路径字符串，覆盖掉了自定义评测镜像 Dockerfile `ENV PATH` 中预置的虚拟环境目录（如 `/opt/conda/bin`、`/root/.cargo/bin`），导致评测脚本报 `python: command not found` 或命中错误的系统旧版解释器。
+- **改进设计**：不在 Pod Spec 静态覆盖 `PATH`，而是在 `sandbox-agent` 启动子进程时读取容器镜像自身的原始运行时 `os.Getenv("PATH")`，动态将平台工具目录前置拼接，100% 保留用户评测镜像的工具链环境。
 
-- **统一流式交互通道**：`SandboxClaimStatus` 输出标准相对端点 `/api/v1/sandboxes/{claim}/exec` 与 `/api/v1/sandboxes/{claim}/files`；`kpctl sandbox upload / download` 基于内存 Tar 流安全校验传输多文件代码树与运行产物，无需容器内包含额外外部工具。
-- **后续演进方向**：探索对接 MicroVM / 内存增量快照（`spec.idleSnapshot`），支撑多轮长周期交互会话在空闲时挂起落盘、恢复时亚秒级唤醒内存上下文。
+### 2.3 【重大改进三】补齐 `SandboxPool` 镜像更新时的热池滚动换血机制（Template Hash Rollout）
+
+- **原设计缺失**：当管理员更新 `SandboxPool.spec.image` 或 `env` 升级评测依赖包后，已处于 `Warm` 态的存量空闲沙箱不会更新，导致新提交的 `SandboxClaim` 持续领到旧版本镜像实例。
+- **改进设计**：`SandboxPoolReconciler` 计算池规格摘要写入 `Sandbox` 标签 `sandbox.scclabs.dev/template-hash`：
+  1. `SandboxClaim` 抢占时**仅挑选匹配当前最新 `template-hash` 的 `Warm` 实例**；
+  2. 池调谐器对持有旧 Hash 且未被领用（`Warm`）的陈旧空闲沙箱执行分批优雅销毁并补建新 Hash 实例，而已被领用（`Claimed`）的实例不受打扰直至正常释放。
+
+### 2.4 【重大改进四】加固容器安全上下文与 `SizeLimit` 严格校验
+
+1. **补齐最小权限 `SecurityContext`**：除强制绑定 `RuntimeClass`（[gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata](https://katacontainers.io/)）与禁用 `AutomountServiceAccountToken` 外，显式注入 `allowPrivilegeEscalation: false`、`capabilities: {drop: ["ALL"]}` 及 `seccompProfile: {type: RuntimeDefault}`。
+2. **修复非法 `SizeLimit` 静默回退为无限磁盘的漏洞**：原 `sandboxpack.sizeLimit` 对解析失败的字符串返回 `nil`（变成无上限内存/磁盘卷，恶意代码可写瘫宿主机 Kubelet）；改进后默认强制赋予池级保底磁盘定额（如 `10Gi`），并在准入层严格拒绝非法格式。

@@ -2,83 +2,61 @@
 
 - **API Group / Version**：`devbox.scclabs.dev/v1alpha1`
 - **前身子项目来源**：导入自 `wutz/devpilot`
-- **底层生态协同**：Kubernetes PVC（Overlay 增量子目录）、Kubelet Static CPU Manager、Linux cgroup v2 `cpuset`、OpenSSH
-- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），基于**“计算槽位与根文件系统状态正交解耦”**第一性原理，提供带持久化系统盘的交互式开发环境（`DevBox`）与纯 CPU 轻量工作台（`AICoder`）。
+- **底层生态协同**：网络全闪块存储 CSI（RWO）、Linux Overlay / 目录持久化映射、内存型共享内存卷（`dshm`）、Kubelet Static CPU Manager、OpenSSH
+- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），基于**计算槽位与持久化开发环境正交解耦**原语，提供交互式开发环境（`DevBox`）与纯 CPU 轻量工作台（`AICoder`）。
 
-## 1. 第一性原理推导：为什么不能直接用普通 Pod 或重型 VM 做 AI 开发机？
+## 1. 第一性原理推导：交互式 AI 开发环境的三个物理诉求
 
-交互式模型研发与批处理训练存在本质的物理负载差异：**开发者的环境状态（Conda/uv 虚拟环境、编译好的算子、SSH/IDE 配置）需要持续数周至数月不丢失，而对昂贵 GPU 算力的实际占用却是高度间歇、脉冲式的**（编写代码、清洗数据、等待编译或夜间休息时 GPU 利用率接近 0%）。
-
-- 若直接使用原生 Kubernetes `Pod` / `Deployment`：一旦销毁 Pod 释放 GPU 或跨节点调整规格，容器可写层（ephemeral upperdir）立即随之清空；
-- 若使用传统全虚拟化 VM：不仅引入虚拟化损耗与庞大的整盘块镜像维护成本，还割裂了“开发机调试环境 $\rightarrow$ 分布式训练容器镜像”的 OCI 分层复用链路。
-
-从第一性原理出发，`modules/devbox` 将交互式开发环境拆解为三个相互正交的物理层：
-
-1. **只读基础层（Immutable OCI Base Image）**：直接复用集群标准容器镜像（CUDA / PyTorch），零格式转换启动。
-2. **持久化增量状态层（Persistent Writable Upper Layer）**：每个 `DevBox` 独立绑定一块生命周期持久的块存储 PVC `{devbox}-system`，所有环境变更收敛在固定子路径 `upper/`（`wellknown.DevBoxUpperDirSubPath = "upper"`）。
-3. **按需绑定的瞬态计算载体（Ephemeral Compute Pod）**：
-   - **挂起（`Paused`）即彻底释放物理算力**：停止开发机时直接删除底层 Pod，100% 归还 GPU/CPU/内存槽位供集群其他任务调度，仅保留 `{devbox}-system` PVC；
-   - **跨规格无缝热迁移（含 `gpu: 0` 纯 CPU 模式）**：修改 `spec.instanceType` 在纯 CPU 规格（`gpu: 0`）与单卡/多卡 GPU 规格之间任意切换时，新 Pod 重新挂载同一块 `{devbox}-system` PVC，已安装软件与本地状态完整保留；
-   - **零特权 OCI 镜像固化**：`modules/image` 的 `image-helper snapshot` 直接读取该 PVC 的 `upper/` 目录构建标准 OCI 增量层追加至基础镜像之上，宿主机无需暴露容器运行时特权套接字。
-4. **纯 CPU 轻量工作台（`AICoder`）**：针对仅需 Git 代码管理、数据拉取校验、命令行编排或 Web 终端交互的轻量任务，提供定向调度在纯 CPU 辅助资源池上的 `AICoder` 实例，从调度源头避免非加速任务占用 GPU 节点槽位（其 CPU、内存与存储消耗同样纳入集群统一配额与物理计量，不内置商业“免费池”耦合）。
-
-```mermaid
-stateDiagram-v2
-    [*] --> Pending: 提交 DevBox CR (等待租户 Namespace / 资源池调度)
-    Pending --> Starting: 绑定 {devbox}-system PVC 并创建计算 Pod + Service
-    Starting --> Running: Pod Ready (注入 SSH 公钥、Registry 凭据、cgroup CPUSet 拓扑)
-    Running --> Paused: 手动挂起 / startSuspended=true / 连续空闲超时自动挂起<br/>(删除计算 Pod 释放 100% 算力槽位，持久化保留系统盘 PVC)
-    Paused --> Starting: 手动唤醒 或 调整 InstanceType (支持 0-GPU <-> N-GPU 无损切换)
-    Running --> Failed: 容器异常退出或镜像拉取失败
-    Paused --> [*]: 删除 DevBox CR (Finalizer 级联回收 Pod 与系统盘 PVC)
-    Running --> [*]: 删除 DevBox CR
-```
+1. **脉冲式算力占用与长期环境保留**：算法工程师的软件环境（Conda/uv 虚拟环境、编译算子、SSH/Git/IDE 配置）需持续数周不丢失，而 GPU 实际算力占用呈高度间歇性。通过将可变环境落入独立块存储 PVC `{devbox}-system`、将计算封装为瞬态 Pod，实现挂起（`Paused`）即 100% 释放 GPU/CPU/内存槽位。
+2. **跨硬件规格无损迁移（`0-GPU` ↔ `N-GPU`）**：纯编码、阅读日志或编译扩展阶段可热切换至 `gpu: 0` 纯 CPU 规格，上卡调试时再切回多卡 GPU 规格，底层挂载同一块网络块存储系统盘。
+3. **纯 CPU 辅助工作台（`AICoder`）离卡分流**：提供固定调度在纯 CPU 辅助池上的轻量终端/Web IDE 实例，专门承载 Git 操作、数据集预处理校验与命令行编排，避免非加速任务占用 GPU 节点槽位。
 
 ## 2. CRD API 详细规范
 
-源码位于 `apis/devbox/v1alpha1/types.go`，包含两个命名空间级资源：
+源码位于 `apis/devbox/v1alpha1/types.go`，包含 `DevBox` 与 `AICoder` 两个命名空间级资源：
 
-### 2.1 `DevBox`（持久化交互式开发机）
+- **`DevBoxSpec` 关键字段**：`workspace`、`resourcePool`、`instanceType`、`image`、`systemDiskGiB`（默认 `100` GiB，仅支持单向在线扩容）、`shmSize`（可选，默认分配实例内存的 `50%`）、`startSuspended`、`idleShutdownMinutes`（默认 `30` 分钟）、`volumes[]`、`cpuSet`、`sshEnabled`、`extraPorts[]`。
+- **`DevBoxStatus` 关键字段**：`phase`（`Pending` | `Starting` | `Running` | `Stopping` | `Paused` | `Failed`）、`podName`、`nodeName`、`appliedSpecHash`、`sshHost`、`sshPort`、`accessURLs`、`systemDiskUsedGiB`（由 Kubelet Volume Stats 真实采集而非回显请求值）、`lastActiveAt`。
 
-- **核心 Spec 字段**：
-  - `workspace` / `resourcePool` / `instanceType`：指定租户空间、物理资源池与硬件规格向量（当指向 `gpu: 0` 的 `InstanceType` 时以纯 CPU 模式运行）。
-  - `image`：基础容器镜像引用。
-  - `systemDiskGiB` / `storageClassName`：持久化增量盘容量上限（默认 `100` GiB；遵循块文件系统安全约束，仅允许单向在线扩容，拒绝缩容）。
-  - `startSuspended` / `idleShutdownMinutes`：创建即挂起开关，以及无活跃会话自动挂起阈值（默认 `30` 分钟，`0` 表示禁用自动挂起）。
-  - `volumes[]`：统一挂载声明，支持 `sharedVolume`、`cloudDisk`、`objectMount`、`publicData` 与原生 `pvc`。
-  - `cpuSet`：请求 Kubelet Static CPU Manager 独占绑核并向容器环境透传物理核拓扑。
-  - `sshEnabled` / `sshPublicKeys[]` / `extraPorts[]`：默认启用容器内 `2222` 端口 `sshd` 并生成 ClusterIP `Service` 供网关路由；`extraPorts` 声明需通过七层网关暴露的调试端口（如 Jupyter、TensorBoard、Gradio）。
-- **核心 Status 字段**：
-  - `phase`：`Pending` | `Starting` | `Running` | `Paused` | `Failed`。
-  - `podName` / `nodeName` / `sshHost` / `sshPort` / `accessURLs` / `systemDiskUsedGiB` / `lastActiveAt`。
+## 3. 不合理功能点审查与关键架构改进（Design Refinements）
 
-### 2.2 `AICoder`（纯 CPU 轻量工作台）
+对照早期原型代码（`devboxpack/devbox.go` 与 `devbox_controller.go`），识别并修正以下四项核心工程缺陷：
 
-- 面向轻量编码与数据准备场景，声明 `workspace`、`image`、`resourcePool`（指向集群纯 CPU 辅助资源池）、`instanceType`（如 `2c4g`）、`idleShutdownMinutes`（默认 `15` 分钟）与 `repositories[]`，在 `status.webURL` 输出在线终端/IDE 访问地址。
+### 3.1 【重大改进一】消除“伪 Overlay 持久化”陷阱，落盘真实用户环境与包目录
 
-## 3. 关键工程实现机制
+- **原原型缺陷诊断**：早期代码仅将 `{devbox}-system` PVC 的 `upper/` 子目录挂载到了 `/var/lib/kubeport/upper`，并未与容器根文件系统或常用软件路径建立映射。用户在终端执行 `pip install`、`conda install`、修改用户主目录或 VS Code Server 插件（默认安装在用户主目录下）时实际写入容器临时层，一旦挂起或改配即全部丢失；而若在普通容器内直接执行内核 `mount -t overlay` 又需要授予高危 `CAP_SYS_ADMIN` 特权，存在多租户容器逃逸风险。
+- **改进后的双档无特权持久化架构**：
+  1. **默认安全模式（User-Space Environment Overlay，零特权开箱即用）**：InitContainer 在首次初始化 `{devbox}-system` PVC 时创建标准持久化目录树（`upper/root`、`upper/home`、`upper/opt-conda`、`upper/usr-local`），将镜像原始目录种子同步至空卷后，主容器直接通过 `SubPath` 挂载覆盖用户主目录（含 `.ssh`、`.vscode-server`、`.cursor-server`、`.cache/uv`）以及 `/opt/conda`、`/usr/local` 等核心工具链路径，并默认注入 `CONDA_ENVS_PATH`、`UV_PROJECT_ENVIRONMENT`、`PIP_USER` 指向持久化层；`image-helper snapshot` 同步按对应相对路径构建标准 OCI 增量层，**全程无需 `privileged` 或 `SYS_ADMIN` 特权**。
+  2. **可选整根持久化模式（Containerd Remote/PVC Snapshotter 模式）**：在受控专属节点池配置定制 RuntimeClass Snapshotter，由宿主机 kubelet/containerd 在容器外部将 `{devbox}-system/upper` 原生挂载为根文件系统 OverlayFS `upperdir`，满足 `apt-get install` 级系统库持久化诉求且容器内仍保持零特权。
 
-### 3.1 命名空间并发创建自愈（`awaitNamespace`）
+### 3.2 【重大改进二】修复运行态 `resize` 改配静默失效与 RWO `Multi-Attach` 跨节点死锁
 
-外部平台或 GitOps 流水线常在同一事务批次中同时下发集群级 `Workspace` 与命名空间级 `DevBox`。`DevBoxReconciler` 在下发 PVC 前先探测目标命名空间是否已由 `WorkspaceReconciler` 创建完毕；若尚未就绪则置 `Phase = Pending`（`Reason = WorkspacePending`）并以 `2s` 周期重入队列，消除跨控制器启动竞态导致的伪失败。
+- **原原型缺陷诊断**：
+  1. 早期 `ensurePod` 只要检测到同名 Pod 存在便直接 `return nil`，导致用户修改 `spec.instanceType` 或 `spec.image` 执行在线改配时，控制器静默忽略变更，旧规格 Pod 一直运行；
+  2. `{devbox}-system` 为 `ReadWriteOnce`（RWO）块存储卷：其一，若底层误用节点本地盘（Local PV），从 CPU 节点改配至 GPU 节点时因卷钉死在旧节点而永久 `Pending`；其二，若删除旧 Pod 后未等旧节点 Kubelet 完成卸载（Detach）就立即在新节点创建新 Pod，CSI 会抛出 `Multi-Attach error for volume` 长时间阻塞启动。
+- **改进后的确定性改配与卷迁移状态机**：
 
-### 3.2 免密凭证注入与跨模块零导入卷推导（`pkg/devboxpack`）
+```mermaid
+stateDiagram-v2
+    Running --> Stopping: 检测到 pod-spec-hash 变更 (修改 InstanceType / Image / Volumes)
+    Stopping --> Detaching: 删除旧 Pod，等待 Pod 对象从 APIServer 彻底消失
+    Detaching --> Starting: 确认 VolumeAttachment 已从旧节点解绑，创建带新 Hash 的 Pod
+    Starting --> Running: 新节点挂载同一块网络块盘并就绪
+```
 
-1. **SSH 公钥严格权限收敛**：只读挂载租户 `kubeport-ssh-authorized-keys` Secret，容器入口脚本在拉起 `sshd` 前自动将其同步至用户 SSH 授权密钥路径并收敛权限为 `0700` / `0600`，满足 OpenSSH 强制安全检查。
-2. **租户镜像仓库免交互鉴权**：自动挂载 `kubeport-docker-config` Secret 并注入 `ImagePullSecrets: [kubeport-registry-pull]`，使容器内构建或镜像同步工具直接具备当前租户仓库读写凭据。
-3. **确定性存储卷推导**：严格按 `apis/wellknown` 命名契约将 `sharedVolume`、`cloudDisk`、`objectMount`、`publicData` 映射为 `kp-{kind}-{sanitizedName}` PVC 引用，完全不依赖 `modules/storage` 代码包。
+  - **网络块存储硬约束**：`DevBox` 系统盘 `StorageClass` 必须采用支持跨节点重挂的网络全闪块存储（如 Ceph RBD All-Flash、NVMe-oF），准入层拦截绑定 `WaitForFirstConsumer` 本地盘类型；
+  - **Spec 摘要比对**：纯函数计算影响 Pod 拓扑的关键字段摘要写入 Pod 注解 `kubeport.scclabs.dev/pod-spec-hash`；一旦不一致，状态转入 `Stopping` 先优雅终止旧 Pod（给予 `15s` 刷盘宽限期），确认旧 Pod 完全退出释放 RWO 锁后再拉起新规格 Pod。
 
-### 3.3 Linux 容器 cgroup v2 `CPUSet` 物理核透传与空闲回收
+### 3.3 【重大改进三】默认注入大容量内存共享卷（POSIX Shared Memory）
 
-1. **消除宿主机总核数视图误导**：在 Linux 容器命名空间中，默认内核处理器信息接口仍展示宿主机整机全部逻辑核（如 128 核），若 PyTorch DataLoader 或编译任务直接按整机核数派生工作线程，会在容器 cgroup CPU 配额内引发剧烈上下文切换抖动。开发机启动钩子直接解析容器 cgroup v2 `cpuset.cpus.effective` 与对应 GPU PCIe 亲和的 NUMA 节点，注入标准环境变量 `KP_CPUSET` 与 `KP_CPUSET_NUMA`，供工作负载精准设置线程数与 `taskset` 亲和性。
-2. **确定性空闲截止时间计算（`devboxpack.IdleDeadline`）**：
-   - 纯函数以 `max(creationTimestamp, status.lastActiveAt) + idleShutdownMinutes` 计算精确挂起时刻 `deadline`；
-   - 调谐器动态按 `min(5m, time.Until(deadline))` 设定精确唤醒定时器，到期即刻删除计算 Pod 转入 `Paused` 释放算力；活跃 SSH 连接或显式续期操作通过刷新 `lastActiveAt` 顺延窗口。
+- **原原型缺陷诊断**：容器默认共享内存仅 `64MiB`，用户在开发机内调试多进程 PyTorch `DataLoader` 或单机多卡 `torchrun` 时会立即触发 `Bus error`。
+- **改进设计**：`kubeutil.Pod` 为所有 `DevBox` 自动挂载 `EmptyDir{Medium: Memory, SizeLimit: shmSize}`（默认取 `InstanceType.Memory` 的 `50%`），其内存占用受容器自身 cgroup `memory.max` 硬上限约束，既彻底解决调试崩溃，又严防写爆宿主机物理内存。
 
-## 4. 深度测试验证矩阵（针对“待深度测试验证”补齐）
+### 3.4 【重大改进四】真实活跃度探测与外部网关坐标闭环
 
-| 测试层级 | 验证场景 | 核心断言指标 |
-| :--- | :--- | :--- |
-| **纯函数单测 (`make test MOD=devbox`)** | `Pod()` 五类存储卷挂载映射、`SystemDiskClaim` 默认容量与单向扩容保护、`IdleDeadline` 零值保护与超时边界判定 | 零集群 I/O 毫秒级执行，核心分支覆盖率 $\ge 85\%$ |
-| **控制面集成测试 (`make test-integration`)** | `Workspace` 与 `DevBox` 并发提交自愈、`StartSuspended` 零 Pod 创建直达 `Paused`、系统盘扩容下发与缩容拦截、空闲超时自动删 Pod 保 PVC | 基于 `envtest` 真实 APIServer 校验状态机收敛 |
-| **真实集群 E2E (`make e2e`)** | 启动 `DevBox` $\rightarrow$ 在持久化 `upper/` 写入文件 $\rightarrow$ 挂起再唤醒校验文件完好 $\rightarrow$ 切换 `0-GPU` 规格校验重调度 $\rightarrow$ 触发 `ImageBuild(mode=Snapshot)` 导出新镜像拉起 `TrainJob` | `hack/e2e/run.sh` 端到端闭环通过 |
+- **真实闲置判定**：早期 `lastActiveAt` 仅在 Pod 创建时写一次，若不更新会导致正在敲代码的开发机到 30 分钟被强行关机！改进后由 `SSHGateway`（活跃 TCP 连接计数）与七层 Web 终端/Jupyter 代理每 `5m` 将活跃会话心跳回写至 `DevBox` 的 `devbox.scclabs.dev/last-active-at` 注解，只有真正无连接且无 GPU 活跃计算（GPU SM 活跃度低于阈值）持续满 `idleShutdownMinutes` 才自动转入 `Paused`。
+- **外部 SSH 路由自动联动**：当 `spec.sshEnabled: true` 时，`DevBoxReconciler` 自动确保同名 `SSHRoute` 存在，并将网关就绪后的外部可达 `host` 与 `port` 回填至 `DevBox.status.sshHost / sshPort`（取代原先不可从集群外直连的 `{pod}.{ns}:2222` 内部地址）。
+
+### 3.5 `CPUSet` 独占绑核与 Guaranteed QoS 对齐
+
+Kubelet `static` CPU Manager 策略仅对 **Guaranteed QoS**（即所有容器 `requests.cpu == limits.cpu` 为整数且 `requests.memory == limits.memory`）的 Pod 分配独占物理核。`kubeutil.Pod` 已严格设置 `Requests == Limits`；当 `spec.cpuSet: true` 时，准入层额外校验所选 `InstanceType.CPU` 为正整数，并在启动钩子中解析容器 cgroup v2 有效核集注入 `KP_CPUSET` 与 `KP_CPUSET_NUMA` 环境变量。

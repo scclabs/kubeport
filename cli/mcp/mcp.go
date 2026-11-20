@@ -22,6 +22,8 @@ package mcp
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -197,7 +199,7 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_train_submit",
-			Description: "Submit a distributed training job. Pass the TrainJob spec fields directly; the call waits for the acceptance response.",
+			Description: "Submit a distributed training job. Pass the TrainJob spec fields directly; the call waits for the acceptance response. The workspace and the object name are filled from the session unless the spec sets them.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"spec": map[string]any{"type": "object"}},
@@ -222,7 +224,7 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_rl_submit",
-			Description: "Submit a reinforcement-learning job (rollout + trainer + environment roles). Pass the RLJob spec fields directly. The environment role comes from a warm sandbox claim, so this needs a sandbox pool with spare capacity.",
+			Description: "Submit a reinforcement-learning job (rollout + trainer + environment roles). Pass the RLJob spec fields directly: framework, algorithm (grpo for group-relative policy optimization), rollout, trainer, and optionally environment with the claim from kp_sandbox_claim. The workspace and the object name are filled from the session unless the spec sets them.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"spec": map[string]any{"type": "object"}},
@@ -231,12 +233,15 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_sandbox_claim",
-			Description: "Claim a warm isolated sandbox and return its exec endpoint. Prefer this over creating pods when an agent needs to run untrusted code.",
+			Description: "Claim a warm isolated sandbox and return its exec endpoint. Prefer this over creating pods when an agent needs to run untrusted code. The claim is named after the request unless a name is given; the reply carries the name the exec call needs.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"pool":       map[string]any{"type": "string"},
 					"ttlSeconds": map[string]any{"type": "integer", "default": 1800},
+					"name":       map[string]any{"type": "string", "description": "optional claim name; defaults to one derived from the request"},
+					"workspace":  map[string]any{"type": "string"},
+					"cluster":    map[string]any{"type": "string"},
 				},
 				"required": []string{"pool"},
 			},
@@ -282,6 +287,54 @@ func MCPTools() []Tool {
 // the kp_devbox_create schema. Listing it once keeps the schema and the body
 // from drifting apart.
 var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool"}
+
+// createBody completes a create payload with the two fields the hub's route
+// requires and an agent should not have to supply.
+//
+//   - metadata.name. The hub refuses a manifest without a name, and a claim or
+//     a job is named by the platform rather than by the model. Supplying one is
+//     allowed; omitting it derives one from the arguments, so a retried
+//     identical call converges on the object the first call created instead of
+//     submitting the work twice. That is the retry an agent performs after a
+//     timeout, and duplicating a job is worse than any name it could pick.
+//   - spec.workspace. Every namespaced kind in the contract requires it. The
+//     session already resolved the tenant, so the server states it once here
+//     instead of asking every model to echo it back — and a model that echoed a
+//     different one would have the call rejected by the spoke, or accept it and
+//     record the job against the wrong tenant.
+//
+// A body that already carries either field keeps it: the caller who named the
+// object means it.
+func createBody(prefix string, body map[string]any, workspace string) map[string]any {
+	if body == nil {
+		body = map[string]any{}
+	}
+	if workspace != "" {
+		if _, set := body["workspace"]; !set {
+			body["workspace"] = workspace
+		}
+	}
+	if n, ok := body["name"].(string); ok && n != "" {
+		return body
+	}
+	// encoding/json sorts map keys, so the digest is stable across calls and
+	// across processes.
+	raw, err := json.Marshal(body)
+	if err != nil {
+		raw = []byte(fmt.Sprint(body))
+	}
+	sum := sha256.Sum256(raw)
+	body["name"] = fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(sum[:4]))
+	return body
+}
+
+// specBody is the arguments object a submit tool posts as the kind's spec.
+func specBody(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return map[string]any{}
+}
 
 func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMessage) (any, error) {
 	args := map[string]json.RawMessage{}
@@ -335,7 +388,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 				body[k] = v
 			}
 		}
-		err = client.Post(ctx, "/api/v1/devboxes", body, &out)
+		err = client.Post(ctx, "/api/v1/devboxes", createBody("devbox", body, callAttrs.Workspace), &out)
 	case "kp_image_build":
 		body := map[string]any{}
 		for _, k := range []string{"name", "source", "dockerfile", "context", "target", "args"} {
@@ -343,17 +396,24 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 				body[k] = v
 			}
 		}
-		err = client.Post(ctx, "/api/v1/imagebuilds", body, &out)
+		err = client.Post(ctx, "/api/v1/imagebuilds", createBody("build", body, callAttrs.Workspace), &out)
 	case "kp_train_submit":
-		err = client.Post(ctx, "/api/v1/trainjobs", obj("spec"), &out)
+		err = client.Post(ctx, "/api/v1/trainjobs",
+			createBody("train", specBody(obj("spec")), callAttrs.Workspace), &out)
 	case "kp_rl_submit":
-		err = client.Post(ctx, "/api/v1/rljobs", obj("spec"), &out)
+		err = client.Post(ctx, "/api/v1/rljobs",
+			createBody("rl", specBody(obj("spec")), callAttrs.Workspace), &out)
 	case "kp_sandbox_claim":
 		body := map[string]any{"pool": str("pool")}
 		if ttl := obj("ttlSeconds"); ttl != nil {
 			body["ttlSeconds"] = ttl
 		}
-		err = client.Post(ctx, "/api/v1/sandboxclaims", body, &out)
+		// A claim is named by the platform unless the caller asks for a
+		// particular one, and the name is what the exec call refers back to.
+		if n := str("name"); n != "" {
+			body["name"] = n
+		}
+		err = client.Post(ctx, "/api/v1/sandboxclaims", createBody("claim", body, callAttrs.Workspace), &out)
 	case "kp_sandbox_exec":
 		path := "/api/v1/sandboxclaims/" + str("claim") + ":exec"
 		err = client.Post(ctx, path, map[string]any{"command": obj("command")}, &out)

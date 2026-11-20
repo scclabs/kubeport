@@ -17,8 +17,12 @@ package controller
 
 import (
 	"fmt"
+	"os"
+	"strings"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/scclabs/kubeport/modules/image/pkg/imagebuild"
 )
 
 // Kinds reconciled by this module, in registration order.
@@ -30,6 +34,18 @@ var Kinds = []string{"ClusterImage", "ImageRegistry", "ImageRepository", "ImageB
 // nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
+	// Pin the helper before any build is admitted. Left at its default the
+	// helper is `:latest`, so a control plane at v1.4.0 would run a helper from
+	// whatever main last published and read a status shape it may no longer
+	// understand. The value arrives from the chart's image tag, which is why it
+	// is read here rather than compiled in.
+	imagebuild.SetHelperImage(os.Getenv("KP_IMAGE_HELPER"))
+	// Same shape for the HTTP exception: the deployment names the hosts, and
+	// the default (unset) means every registry is spoken to over TLS.
+	if hosts := os.Getenv("KP_PLAINTEXT_REGISTRIES"); hosts != "" {
+		imagebuild.SetPlaintextRegistries(strings.Split(hosts, ","))
+	}
+
 	harborClient := NewHarborClient()
 	if err := (&ClusterImageReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("clusterimage controller: %w", err)

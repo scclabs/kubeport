@@ -7,6 +7,18 @@ Licensed under the Apache License, Version 2.0 (the "License");
 {{- printf "%s/%s:%s" .Values.image.registry .name $tag -}}
 {{- end -}}
 
+{{- /*
+The image-helper tag. It is the same tag as the operators on purpose: the
+helper's result contract (one JSON line on stdout) is read by this module's
+reconciler, so a helper from another release is a status field that quietly
+changes shape. A build pod running :latest against a pinned control plane is
+exactly that failure.
+*/ -}}
+{{- define "kp-cluster.helperImage" -}}
+{{- $tag := .Values.image.tag | default .Chart.AppVersion -}}
+{{- printf "%s/image-helper:%s" .Values.image.registry $tag -}}
+{{- end -}}
+
 {{- define "kp-cluster.labels" -}}
 app.kubernetes.io/name: kubeport
 app.kubernetes.io/instance: {{ .Release.Name }}

@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/scclabs/kubeport/modules/image/pkg/imagehelper"
 )
@@ -51,6 +52,11 @@ func main() {
 		os.Exit(2)
 	}
 	ctx := context.Background()
+	// The build pod carries the deployment's HTTP-registry exception in its
+	// environment; nothing else in this binary needs configuring.
+	if hosts := os.Getenv("KP_PLAINTEXT_REGISTRIES"); hosts != "" {
+		imagehelper.SetPlaintextRegistries(strings.Split(hosts, ","))
+	}
 	var err error
 	switch os.Args[1] {
 	case "snapshot":

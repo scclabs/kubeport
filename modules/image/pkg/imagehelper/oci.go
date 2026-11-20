@@ -216,9 +216,30 @@ func NewClient(ref Ref, cred Credential) *Client {
 	return &Client{Ref: ref, Cred: cred, HTTP: &http.Client{Timeout: 5 * time.Minute}}
 }
 
+// plaintextRegistries is the set of hosts that speak plain HTTP.
+//
+// Loopback is implicit: a development registry on 127.0.0.1 cannot have a
+// certificate anyone trusts. Anything else has to be named explicitly by the
+// operator (see SetPlaintextRegistries), because defaulting a registry host to
+// HTTP would silently downgrade every push to a real registry.
+var plaintextRegistries []string
+
+// SetPlaintextRegistries names the registry hosts to talk to over HTTP.
+func SetPlaintextRegistries(hosts []string) {
+	for i := range hosts {
+		hosts[i] = strings.TrimSpace(hosts[i])
+	}
+	plaintextRegistries = hosts
+}
+
 func (c *Client) scheme() string {
 	if strings.HasPrefix(c.Ref.Registry, "localhost") || strings.Contains(c.Ref.Registry, "127.0.0.1") {
 		return "http"
+	}
+	for _, host := range plaintextRegistries {
+		if host != "" && host == c.Ref.Registry {
+			return "http"
+		}
 	}
 	return "https"
 }

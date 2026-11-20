@@ -91,7 +91,7 @@ func TestBuildPodPerMode(t *testing.T) {
 		{imagev1alpha1.BuildModeCommit, HelperImage, "commit"},
 	}
 	for _, tc := range cases {
-		pod, err := BuildPod(testBuild(tc.mode))
+		pod, err := BuildPod(testBuild(tc.mode), BuildSource{})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.mode, err)
 		}
@@ -113,13 +113,80 @@ func TestBuildPodPerMode(t *testing.T) {
 func TestBuildPodRejectsMissingSource(t *testing.T) {
 	b := testBuild(imagev1alpha1.BuildModeSnapshot)
 	b.Spec.SourceRef = ""
-	if _, err := BuildPod(b); err == nil {
+	if _, err := BuildPod(b, BuildSource{}); err == nil {
 		t.Fatal("a snapshot without a source must fail before a pod is created")
 	}
 	b = testBuild(imagev1alpha1.BuildModeImport)
 	b.Spec.BaseImage = ""
-	if _, err := BuildPod(b); err == nil {
+	if _, err := BuildPod(b, BuildSource{}); err == nil {
 		t.Fatal("an import without a base image must fail before a pod is created")
+	}
+}
+
+func TestBuildPodMountsSnapshotSource(t *testing.T) {
+	b := testBuild(imagev1alpha1.BuildModeSnapshot)
+	pod, err := BuildPod(b, BuildSource{Claim: "box-1-system", SubPath: "upper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.MountPath == "/source" {
+			found = m.Name == "build-source" && m.SubPath == "upper"
+		}
+	}
+	if !found {
+		t.Fatalf("snapshot pod must mount the system claim at /source/upper; mounts = %v", pod.Spec.Containers[0].VolumeMounts)
+	}
+	if sc := pod.Spec.Containers[0].SecurityContext; sc == nil || sc.Privileged == nil || !*sc.Privileged {
+		t.Fatal("exporting a filesystem needs a privileged helper")
+	}
+	// The claim is the only source of truth the helper has: it must be the one
+	// the devbox module created, not a name this module invents.
+	if got := wellknown.DevBoxSystemDiskClaim("box-1"); got != "box-1-system" {
+		t.Fatalf("claim naming drifted: %q", got)
+	}
+}
+
+func TestBuildPodCommitUsesContextAsSource(t *testing.T) {
+	b := testBuild(imagev1alpha1.BuildModeCommit)
+	b.Spec.BuildContext = &imagev1alpha1.ImageBuildContext{Type: "PVC", PVCName: "wk-rootfs", SubPath: "rootfs"}
+	pod, err := BuildPod(b, BuildSource{Claim: "wk-rootfs", SubPath: "rootfs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources, contexts int
+	for _, v := range pod.Spec.Containers[0].VolumeMounts {
+		switch v.Name {
+		case "build-source":
+			sources++
+			if v.MountPath != "/source" || v.SubPath != "rootfs" {
+				t.Fatalf("source mount = %s/%s", v.MountPath, v.SubPath)
+			}
+		case "build-context":
+			contexts++
+		}
+	}
+	if sources != 1 || contexts != 0 {
+		t.Fatalf("one volume must be one mount: source=%d context=%d", sources, contexts)
+	}
+}
+
+func TestBuildPodForwardsPlaintextRegistries(t *testing.T) {
+	t.Cleanup(func() { SetPlaintextRegistries(nil) })
+	SetPlaintextRegistries([]string{"registry.kp.svc:5000"})
+	pod, err := BuildPod(testBuild(imagev1alpha1.BuildModeImport), BuildSource{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	for _, e := range pod.Spec.Containers[0].Env {
+		if e.Name == "KP_PLAINTEXT_REGISTRIES" {
+			got = e.Value
+		}
+	}
+	if got != "registry.kp.svc:5000" {
+		t.Fatalf("KP_PLAINTEXT_REGISTRIES = %q", got)
 	}
 }
 

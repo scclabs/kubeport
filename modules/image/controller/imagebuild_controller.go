@@ -78,7 +78,11 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "Timeout", "build exceeded spec.timeoutSeconds")
 	}
 
-	want, err := imagebuild.BuildPod(&build)
+	source, err := r.resolveSource(ctx, &build)
+	if err != nil {
+		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "InvalidSpec", err.Error())
+	}
+	want, err := imagebuild.BuildPod(&build, source)
 	if err != nil {
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "InvalidSpec", err.Error())
 	}
@@ -128,6 +132,45 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: requeueBuild}, nil
 }
 
+// resolveSource names the filesystem a non-BuildKit mode exports.
+//
+// A snapshot is a devbox's system disk: its overlay upper layer is exactly
+// "what the user installed", so a snapshot exports the upper/ subpath of the
+// claim the devbox module wrote. The name comes from wellknown rather than
+// from a format string here, because devbox creates the same claim and a drift
+// between the two would produce an image of an empty directory.
+//
+// The claim is checked before the pod exists. A missing claim leaves the pod
+// Pending on a volume it can never get, and the timeout that eventually fires
+// reports "build exceeded spec.timeoutSeconds" — true, and useless. "devbox
+// has no system disk yet" points at the actual cause.
+func (r *ImageBuildReconciler) resolveSource(ctx context.Context, build *imagev1alpha1.ImageBuild) (imagebuild.BuildSource, error) {
+	switch build.Spec.Mode {
+	case imagev1alpha1.BuildModeSnapshot:
+		ns := wellknown.WorkspaceNamespace(build.Spec.Workspace)
+		claim := wellknown.DevBoxSystemDiskClaim(build.Spec.SourceRef)
+		var pvc corev1.PersistentVolumeClaim
+		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: claim}, &pvc)
+		if apierrors.IsNotFound(err) {
+			return imagebuild.BuildSource{}, fmt.Errorf(
+				"devbox %q has no system disk claim %q in namespace %q: start the devbox first, then submit the snapshot",
+				build.Spec.SourceRef, claim, ns)
+		}
+		if err != nil {
+			return imagebuild.BuildSource{}, fmt.Errorf("get devbox system disk claim %q: %w", claim, err)
+		}
+		return imagebuild.BuildSource{Claim: claim, SubPath: wellknown.DevBoxUpperDirSubPath}, nil
+	case imagev1alpha1.BuildModeCommit:
+		// A commit exports a workload's root filesystem, which the runtime keeps
+		// somewhere only that runtime knows. The spec therefore names the volume
+		// that holds it, and the pod mounts it at /source instead of /workspace.
+		if ctxSpec := build.Spec.BuildContext; ctxSpec != nil && ctxSpec.Type == "PVC" && ctxSpec.PVCName != "" {
+			return imagebuild.BuildSource{Claim: ctxSpec.PVCName, SubPath: ctxSpec.SubPath}, nil
+		}
+	}
+	return imagebuild.BuildSource{}, nil
+}
+
 // ensureBuildNamespace guarantees the tenant build namespace exists.
 //
 // The workspace module owns the tenant's workload namespace; the build
@@ -135,8 +178,23 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // rather than waiting for a module it is forbidden to import.
 func (r *ImageBuildReconciler) ensureBuildNamespace(ctx context.Context, build *imagev1alpha1.ImageBuild) error {
 	ns := imagebuild.BuildNamespace(build)
-	_, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, build.Spec.Workspace, nil)
-	return err
+	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, build.Spec.Workspace, nil); err != nil {
+		return err
+	}
+	// The build pod names a service account, and Kubernetes refuses to admit a
+	// pod whose account does not exist — so a build in a fresh tenant would sit
+	// at ContainerCreating forever with no event pointing here. The account is
+	// created with the namespace because the namespace name is per-tenant and
+	// the chart cannot enumerate it.
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+		Name:      imagebuild.BuildServiceAccount,
+		Namespace: ns,
+		Labels:    map[string]string{wellknown.LabelWorkspace: build.Spec.Workspace},
+	}}
+	if err := r.Create(ctx, sa); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create build service account: %w", err)
+	}
+	return nil
 }
 
 // logTail reads the last chunk of the build pod's output.

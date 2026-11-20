@@ -39,6 +39,7 @@ rules:
       - configmaps
       - persistentvolumeclaims
       - namespaces
+      - serviceaccounts
       - events
       - nodes
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

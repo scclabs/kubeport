@@ -194,7 +194,7 @@ func Service(db *devboxv1alpha1.DevBox) *corev1.Service {
 
 // SystemDiskClaimName is the PVC holding the devbox overlay upper layer.
 func SystemDiskClaimName(db *devboxv1alpha1.DevBox) string {
-	return wellknown.SanitizeName(db.Name) + "-system"
+	return wellknown.DevBoxSystemDiskClaim(db.Name)
 }
 
 // SystemDiskClaim builds the PVC for the overlay upper layer.

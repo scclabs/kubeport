@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
@@ -172,6 +173,33 @@ func TestBuildPodPinsSnapshotSourceNode(t *testing.T) {
 	}
 	if pod.Spec.NodeName != "" {
 		t.Fatalf("unpinned pod nodeName = %q, want empty", pod.Spec.NodeName)
+	}
+}
+
+// TestBuildPodHelperReservationFitsBesideItsSource pins the other half of the
+// snapshot's scheduling: the helper used to reserve as much CPU as BuildKit,
+// which no node hosting the devbox it reads had left. A Pending pod is not a
+// failure the controller can name, so it read as a broken volume for the whole
+// timeout.
+func TestBuildPodHelperReservationFitsBesideItsSource(t *testing.T) {
+	for _, mode := range []imagev1alpha1.ImageBuildMode{
+		imagev1alpha1.BuildModeSnapshot, imagev1alpha1.BuildModeCommit, imagev1alpha1.BuildModeImport,
+	} {
+		pod, err := BuildPod(testBuild(mode), BuildSource{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cpu := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU]
+		if cpu.MilliValue() > 1000 {
+			t.Fatalf("%s helper reserves %s CPU; a helper must fit beside the workload it reads", mode, cpu.String())
+		}
+	}
+	buildkit, err := BuildPod(testBuild(imagev1alpha1.BuildModeBuildKit), BuildSource{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpu := buildkit.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU]; cpu.MilliValue() < 1000 {
+		t.Fatalf("BuildKit reserves %s CPU; compiling a Dockerfile wants a real box", cpu.String())
 	}
 }
 

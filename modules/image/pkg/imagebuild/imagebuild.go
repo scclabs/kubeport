@@ -231,7 +231,7 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 		Image:         image,
 		Args:          args,
 		Env:           buildEnv(build),
-		Resources:     corev1.ResourceList{corev1.ResourceCPU: kubeutil.MustQuantity("4"), corev1.ResourceMemory: kubeutil.MustQuantity("8Gi")},
+		Resources:     buildResources(build),
 		RestartPolicy: corev1.RestartPolicyNever,
 		Owner:         build,
 	}
@@ -285,6 +285,27 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 		}
 	}
 	return pod, nil
+}
+
+// buildResources is the pod's reservation, which kubeutil.Pod makes a hard
+// limit as well.
+//
+// BuildKit compiles a user's Dockerfile and gets the larger box. The helper
+// copies a filesystem and streams it to a registry: it is I/O bound, and its
+// old 4-CPU reservation made a snapshot unschedulable on a node that also
+// hosts a devbox — the pod sat Pending until the build timed out, which reads
+// exactly like a broken volume.
+func buildResources(build *imagev1alpha1.ImageBuild) corev1.ResourceList {
+	if build.Spec.Mode == imagev1alpha1.BuildModeBuildKit {
+		return corev1.ResourceList{
+			corev1.ResourceCPU:    kubeutil.MustQuantity("4"),
+			corev1.ResourceMemory: kubeutil.MustQuantity("8Gi"),
+		}
+	}
+	return corev1.ResourceList{
+		corev1.ResourceCPU:    kubeutil.MustQuantity("500m"),
+		corev1.ResourceMemory: kubeutil.MustQuantity("1Gi"),
+	}
 }
 
 // buildArgs is the mode-specific helper contract.

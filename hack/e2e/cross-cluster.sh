@@ -78,7 +78,10 @@ cleanup() {
       printf '\nKP_CC_KEEP=1: left %s running\n' "$c"
     done
   fi
-  if [ "$KEEP" != 1 ]; then rm -rf "$WORKDIR"; fi
+  # Keep the workdir when the run failed: the CI diagnostics step reads the
+  # kubeconfigs out of it, and deleting them on the way out is how the first
+  # failure produced no evidence at all.
+  if [ "$KEEP" != 1 ] && [ "$code" = 0 ]; then rm -rf "$WORKDIR"; fi
   exit $code
 }
 trap cleanup EXIT
@@ -218,10 +221,14 @@ spec:
 EOF
 
   phase "waiting for $s to reconcile $ws"
+  # Two minutes was not enough on a runner hosting three control planes and
+  # three operators: the workspace controller's first API calls time out while
+  # the apiserver is still warming up, and leader election alone can take a
+  # minute. Five minutes costs nothing when it passes in ten seconds.
   ready=""
   for _ in $(seq 1 60); do
     if spoke "$s" get rolebinding kp-group -n "$ws" >/dev/null 2>&1; then ready=1; break; fi
-    sleep 2
+    sleep 5
   done
   [ -n "$ready" ] || {
     spoke "$s" get workspaces -o wide || true

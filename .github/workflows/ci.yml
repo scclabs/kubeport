@@ -315,6 +315,11 @@ jobs:
           version: v0.27.0
           install_only: true
       - name: cross-cluster
+        env:
+          # Keep the clusters and the driver's workdir alive after a failure so
+          # the diagnostics step below has kubeconfigs to read. The runner is
+          # discarded either way.
+          KP_CC_KEEP: "1"
         run: |
           set -o pipefail
           hack/e2e/cross-cluster.sh 2>&1 | tee /tmp/fleet.log

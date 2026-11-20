@@ -249,7 +249,11 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 		// the only registries a snapshot cannot reach the ones the operator
 		// just vouched for; a real registry still gets the credential error.
 		if !imagehelper.IsPlaintext(ref.Registry) {
-			return err
+			// Name what this process was configured with: "no credential" alone
+			// cannot distinguish a missing secret from an operator that never
+			// forwarded the plaintext list into this pod.
+			return fmt.Errorf("%w (pushing to %q; plaintext registries here: %v)",
+				err, ref.Registry, imagehelper.PlaintextHosts())
 		}
 	}
 	client := imagehelper.NewClient(ref, cred)

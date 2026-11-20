@@ -174,8 +174,18 @@ func TestDiffIDsFromConfig(t *testing.T) {
 
 func TestDigestFromMetadata(t *testing.T) {
 	raw := []byte(`{"containerimage.digest":"sha256:abc","containerimage.config.digest":"sha256:cfg"}`)
-	if got := DigestFromMetadata(raw); got != "sha256:abc" {
-		t.Fatalf("metadata digest = %q", got)
+	// BuildKit writes one digest per layer as well, so the answer must be the
+	// image's own digest every time, not whichever key the map yielded first.
+	for i := 0; i < 50; i++ {
+		if got := DigestFromMetadata(raw); got != "sha256:abc" {
+			t.Fatalf("metadata digest = %q", got)
+		}
+	}
+	if got := DigestFromMetadata([]byte(`{"containerimage.config.digest":"sha256:cfg"}`)); got != "sha256:cfg" {
+		t.Fatalf("fallback digest = %q", got)
+	}
+	if got := DigestFromMetadata([]byte("not json")); got != "" {
+		t.Fatalf("unparseable metadata = %q", got)
 	}
 }
 
@@ -218,5 +228,16 @@ func TestIsPlaintext(t *testing.T) {
 		if got := IsPlaintext(host); got != want {
 			t.Fatalf("IsPlaintext(%q) = %v, want %v", host, got, want)
 		}
+	}
+	// The error message quotes this answer, so it must be what the process was
+	// configured with — and a caller must not be able to rewrite it by keeping
+	// a reference to the slice it passed in.
+	got := PlaintextHosts()
+	if len(got) != 1 || got[0] != "kp-registry.kp-system.svc:5000" {
+		t.Fatalf("PlaintextHosts = %v", got)
+	}
+	got[0] = "tampered"
+	if PlaintextHosts()[0] != "kp-registry.kp-system.svc:5000" {
+		t.Fatal("PlaintextHosts hands out the live slice")
 	}
 }

@@ -48,6 +48,14 @@ func Register(mgr ctrl.Manager) error {
 	}
 
 	harborClient := NewHarborClient()
+	// Record the build configuration once, in the process that will act on it.
+	// Both values are read from the environment and forwarded into every build
+	// pod, so "the helper says it has no plaintext registry" is answered here:
+	// either this process never saw the setting, or it saw it and the pod did.
+	ctrl.Log.WithName("image").WithValues(
+		"helperImage", imagebuild.HelperImage,
+		"plaintextRegistries", imagebuild.PlaintextRegistries,
+	).Info("image module configured")
 	if err := (&ClusterImageReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("clusterimage controller: %w", err)
 	}

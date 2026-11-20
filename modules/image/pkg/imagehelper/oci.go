@@ -34,6 +34,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -230,6 +231,16 @@ func SetPlaintextRegistries(hosts []string) {
 		hosts[i] = strings.TrimSpace(hosts[i])
 	}
 	plaintextRegistries = hosts
+}
+
+// PlaintextHosts returns the hosts this process speaks HTTP to.
+//
+// Exported for error messages: when a push fails for want of a credential, the
+// first question is what the helper was told about the target's scheme, and the
+// answer has to come from the process that failed rather than from whoever
+// edited the deployment.
+func PlaintextHosts() []string {
+	return append([]string(nil), plaintextRegistries...)
 }
 
 func (c *Client) scheme() string {
@@ -487,15 +498,31 @@ func DigestFromMetadata(raw []byte) string {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return ""
 	}
-	for k, v := range m {
-		if strings.HasSuffix(k, "digest") {
-			if s, ok := v.(string); ok && strings.HasPrefix(s, "sha256:") {
-				return s
-			}
+	// BuildKit's metadata carries several digests — the image, its config, and
+	// one per layer — and only the first names what was actually pushed. Read
+	// it by name; the fallback walks the remaining keys in sorted order so the
+	// answer cannot depend on Go's map iteration order, which would otherwise
+	// report a config digest as the image digest on some runs and not others.
+	if s, ok := m[metadataImageDigest].(string); ok && strings.HasPrefix(s, "sha256:") {
+		return s
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		if k != metadataImageDigest && strings.HasSuffix(k, "digest") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && strings.HasPrefix(s, "sha256:") {
+			return s
 		}
 	}
 	return ""
 }
+
+// metadataImageDigest is the key BuildKit writes for the pushed manifest.
+const metadataImageDigest = "containerimage.digest"
 
 // BuildConfig renders the image config for a finished layer set.
 //

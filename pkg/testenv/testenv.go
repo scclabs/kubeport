@@ -31,8 +31,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	apis "github.com/scclabs/kubeport/apis/scheme"
 )
@@ -115,6 +119,48 @@ func Scheme() *runtime.Scheme {
 		panic(err)
 	}
 	return s
+}
+
+// Manager boots a controller-runtime manager against the envtest control
+// plane, registers the given controllers and returns once the cache has synced.
+//
+// It exists because every module's integration test needs the same six
+// manager options and the same shutdown ordering, and a copy per module is how
+// one of them ends up with a metrics server fighting another test for a port.
+// The manager stops with the test.
+func Manager(t testing.TB, env *Env, register func(ctrl.Manager) error) ctrl.Manager {
+	t.Helper()
+	// controller-runtime drops every reconcile error when no logger is set, so
+	// a controller that is panicking or failing looks exactly like one that is
+	// slow, and the test reports a timeout with nothing behind it.
+	ctrl.SetLogger(zap.New(zap.UseDevMode(true), zap.WriteTo(os.Stderr)))
+	mgr, err := ctrl.NewManager(env.Config, ctrl.Options{
+		Scheme:                 Scheme(),
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Controller:             config.Controller{SkipNameValidation: &[]bool{true}[0]},
+	})
+	if err != nil {
+		t.Fatalf("testenv: manager: %v", err)
+	}
+	if err := register(mgr); err != nil {
+		t.Fatalf("testenv: register controllers: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Log("testenv: manager did not stop within 10s")
+		}
+	})
+	if !mgr.GetCache().WaitForCacheSync(ctx) {
+		t.Fatal("testenv: cache did not sync")
+	}
+	return mgr
 }
 
 // WaitFor polls condition until it holds or the timeout elapses.

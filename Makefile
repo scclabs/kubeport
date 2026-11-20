@@ -135,7 +135,10 @@ endif
 # tests are picked up without a Makefile edit, and the guard in the target below
 # fails when the tag compiles to nothing — the exact silent no-op this target
 # used to be.
-INTEGRATION_SCOPE := ./modules/... ./hub/...
+# ./test/... is in scope because the composition test that boots every module in
+# one manager lives outside modules/ — the boundary rule forbids a module
+# importing its siblings, so the place all eleven are composed has to be here.
+INTEGRATION_SCOPE := ./modules/... ./hub/... ./test/...
 PACKAGES_WITH_TESTS = $(GO) list $(if $(1),-tags=$(1)) -f \
 	'{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $(INTEGRATION_SCOPE)
 INTEGRATION_PKGS = $(shell comm -13 \

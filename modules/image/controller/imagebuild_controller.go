@@ -17,11 +17,13 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -74,11 +76,25 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if isTerminal(&build) {
 		return ctrl.Result{}, nil
 	}
+	// The build pod is owned by this object, and an owner reference cannot
+	// cross namespaces: the garbage collector cannot resolve an owner in
+	// another namespace, treats it as gone, and deletes the pod. A build
+	// submitted in the wrong namespace would then run and vanish on every
+	// pass, for as long as its timeout allows. Naming the mistake is the only
+	// failure mode that tells the submitter what to change.
+	if want := imagebuild.BuildPodNamespace(&build); build.Namespace != want {
+		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "WrongNamespace",
+			fmt.Sprintf("an ImageBuild must live in %q, where its build pod runs, not %q: the pod is owned by it and an owner reference cannot cross namespaces", want, build.Namespace))
+	}
 	if build.Status.StartTime != nil && timedOut(&build) {
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "Timeout", "build exceeded spec.timeoutSeconds")
 	}
 
-	want, err := imagebuild.BuildPod(&build)
+	source, err := r.resolveSource(ctx, &build)
+	if err != nil {
+		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "InvalidSpec", err.Error())
+	}
+	want, err := imagebuild.BuildPod(&build, source)
 	if err != nil {
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "InvalidSpec", err.Error())
 	}
@@ -128,15 +144,130 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: requeueBuild}, nil
 }
 
-// ensureBuildNamespace guarantees the tenant build namespace exists.
+// resolveSource names the filesystem a non-BuildKit mode exports.
+//
+// A snapshot is a devbox's system disk: its overlay upper layer is exactly
+// "what the user installed", so a snapshot exports the upper/ subpath of the
+// claim the devbox module wrote. The name comes from wellknown rather than
+// from a format string here, because devbox creates the same claim and a drift
+// between the two would produce an image of an empty directory.
+//
+// The claim is checked before the pod exists. A missing claim leaves the pod
+// Pending on a volume it can never get, and the timeout that eventually fires
+// reports "build exceeded spec.timeoutSeconds" — true, and useless. "devbox
+// has no system disk yet" points at the actual cause.
+func (r *ImageBuildReconciler) resolveSource(ctx context.Context, build *imagev1alpha1.ImageBuild) (imagebuild.BuildSource, error) {
+	switch build.Spec.Mode {
+	case imagev1alpha1.BuildModeSnapshot:
+		ns := wellknown.WorkspaceNamespace(build.Spec.Workspace)
+		claim := wellknown.DevBoxSystemDiskClaim(build.Spec.SourceRef)
+		var pvc corev1.PersistentVolumeClaim
+		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: claim}, &pvc)
+		if apierrors.IsNotFound(err) {
+			return imagebuild.BuildSource{}, fmt.Errorf(
+				"devbox %q has no system disk claim %q in namespace %q: start the devbox first, then submit the snapshot",
+				build.Spec.SourceRef, claim, ns)
+		}
+		if err != nil {
+			return imagebuild.BuildSource{}, fmt.Errorf("get devbox system disk claim %q: %w", claim, err)
+		}
+		return imagebuild.BuildSource{
+			Claim:    claim,
+			SubPath:  wellknown.DevBoxUpperDirSubPath,
+			NodeName: r.sourceNode(ctx, ns, &pvc, build.Spec.SourceRef),
+		}, nil
+	case imagev1alpha1.BuildModeCommit:
+		// A commit exports a workload's root filesystem, which the runtime keeps
+		// somewhere only that runtime knows. The spec therefore names the volume
+		// that holds it, and the pod mounts it at /source instead of /workspace.
+		if ctxSpec := build.Spec.BuildContext; ctxSpec != nil && ctxSpec.Type == "PVC" && ctxSpec.PVCName != "" {
+			return imagebuild.BuildSource{Claim: ctxSpec.PVCName, SubPath: ctxSpec.SubPath}, nil
+		}
+	}
+	return imagebuild.BuildSource{}, nil
+}
+
+// sourceNode names the node the source volume is attached to, so the build pod
+// can be scheduled to it.
+//
+// The claim's selected-node annotation is the authoritative answer and outlives
+// the devbox: it is what the provisioner wrote when the volume was created, so a
+// snapshot of a stopped devbox is still placed correctly. The devbox pod is the
+// fallback for a volume bound by hand. An empty result is not an error — a
+// freshly created claim may not have been bound yet — but it is also the shape
+// of the failure this exists to prevent, so the caller is told why nothing is
+// pinned.
+func (r *ImageBuildReconciler) sourceNode(ctx context.Context, ns string, pvc *corev1.PersistentVolumeClaim, devbox string) string {
+	if node := pvc.Annotations["volume.kubernetes.io/selected-node"]; node != "" {
+		return node
+	}
+	var pod corev1.Pod
+	key := client.ObjectKey{Namespace: ns, Name: wellknown.SanitizeName(devbox)}
+	if err := r.Get(ctx, key, &pod); err == nil {
+		return pod.Spec.NodeName
+	}
+	return ""
+}
+
+// ensureBuildNamespace guarantees the namespace a build pod runs in exists.
 //
 // The workspace module owns the tenant's workload namespace; the build
 // namespace is this module's own isolation boundary, so it creates it here
 // rather than waiting for a module it is forbidden to import.
 func (r *ImageBuildReconciler) ensureBuildNamespace(ctx context.Context, build *imagev1alpha1.ImageBuild) error {
-	ns := imagebuild.BuildNamespace(build)
-	_, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, build.Spec.Workspace, nil)
-	return err
+	ns := imagebuild.BuildPodNamespace(build)
+	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, build.Spec.Workspace, nil); err != nil {
+		return err
+	}
+	// The build pod names a service account, and Kubernetes refuses to admit a
+	// pod whose account does not exist — so a build in a fresh tenant would sit
+	// at ContainerCreating forever with no event pointing here. The account is
+	// created with the namespace because the namespace name is per-tenant and
+	// the chart cannot enumerate it.
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+		Name:      imagebuild.BuildServiceAccount,
+		Namespace: ns,
+		Labels:    map[string]string{wellknown.LabelWorkspace: build.Spec.Workspace},
+	}}
+	if err := r.Create(ctx, sa); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create build service account: %w", err)
+	}
+	return nil
+}
+
+// podLogTail builds the reader the reconciler injects.
+//
+// Bounded in both directions: the tail asks for the last 200 lines, and the
+// copy stops after 8KiB, because this text lands in the status subresource a
+// client has to parse. The helper prints one JSON line last, so a tail that
+// reaches back 200 lines always contains it or the error that replaced it.
+func podLogTail(cs kubernetes.Interface) PodLogReader {
+	return func(ctx context.Context, namespace, pod, container string) (string, error) {
+		tail := int64(200)
+		stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, &corev1.PodLogOptions{
+			Container: container,
+			TailLines: &tail,
+		}).Stream(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = stream.Close() }()
+
+		const maxLog = 8 << 10
+		out := make([]byte, 0, maxLog)
+		chunk := make([]byte, 4<<10)
+		for len(out) < maxLog {
+			n, readErr := stream.Read(chunk)
+			out = append(out, chunk[:n]...)
+			if readErr != nil {
+				break
+			}
+		}
+		if len(out) > maxLog {
+			out = out[:maxLog]
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
 }
 
 // logTail reads the last chunk of the build pod's output.
@@ -172,7 +303,7 @@ func (r *ImageBuildReconciler) finish(ctx context.Context, build, base *imagev1a
 	// The pod is removed once its result is safely in status; a build pod
 	// holds privileged access and should not linger.
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildNamespace(build),
+		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildPodNamespace(build),
 	}}
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
 		return ctrl.Result{}, err
@@ -204,7 +335,7 @@ func (r *ImageBuildReconciler) finalize(ctx context.Context, build *imagev1alpha
 		return nil
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildNamespace(build),
+		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildPodNamespace(build),
 	}}
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
 		return err

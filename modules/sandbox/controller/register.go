@@ -30,13 +30,17 @@ var Kinds = []string{"SandboxPool", "Sandbox", "SandboxClaim"}
 // nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
-	if err := (&PoolReconciler{}).SetupWithManager(mgr); err != nil {
+	// Client is passed here rather than inside each SetupWithManager: a
+	// reconciler built without one holds a nil interface, and the panic that
+	// follows on its first Get is swallowed by controller-runtime's recover
+	// and retried forever. The pool simply never warms and no log says why.
+	if err := (&PoolReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("sandbox pool controller: %w", err)
 	}
-	if err := (&SandboxReconciler{}).SetupWithManager(mgr); err != nil {
+	if err := (&SandboxReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("sandbox controller: %w", err)
 	}
-	if err := (&ClaimReconciler{}).SetupWithManager(mgr); err != nil {
+	if err := (&ClaimReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("sandbox claim controller: %w", err)
 	}
 	return nil

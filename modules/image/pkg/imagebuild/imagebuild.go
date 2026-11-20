@@ -49,6 +49,26 @@ func SetHelperImage(ref string) {
 	}
 }
 
+// PlaintextRegistries names registry hosts the helper must reach over HTTP.
+//
+// It is empty by default and set from the deployment's configuration, so the
+// secure answer needs no decision and the exception is one explicit line. The
+// case it exists for is a registry inside the cluster, on a pod network where
+// the only certificate available would be one the helper cannot trust.
+var PlaintextRegistries []string
+
+// SetPlaintextRegistries configures the HTTP registry hosts passed to the helper.
+func SetPlaintextRegistries(hosts []string) {
+	PlaintextRegistries = hosts
+}
+
+// BuildServiceAccount is the account every build pod runs as.
+//
+// A dedicated account with no bindings, rather than the namespace default: a
+// build runs a helper it did not write, so "what may this pod do to the API"
+// has to have a recorded answer, and the answer is nothing.
+const BuildServiceAccount = "kp-image-builder"
+
 // BuilderImage is the rootless BuildKit builder.
 const BuilderImage = "moby/buildkit:v0.16-rootless"
 
@@ -152,13 +172,49 @@ func BuildNamespace(build *imagev1alpha1.ImageBuild) string {
 	return wellknown.BuildNamespace(build.Spec.Workspace)
 }
 
+// BuildSource is the volume a snapshot or commit reads.
+//
+// The helper never talks to another pod: it is handed the filesystem as a
+// volume, and the volume is the contract. The reconciler resolves which claim
+// that is — the name alone would make the pod spec lie about what it exports.
+type BuildSource struct {
+	Claim   string
+	SubPath string
+	// NodeName is the node the claim's volume is attached to.
+	//
+	// A devbox system disk is ReadWriteOnce and, on a provisioner without
+	// migration, lives on exactly one node. The helper pod has no other reason
+	// to be anywhere, and a scheduler that places it elsewhere leaves it at
+	// ContainerCreating on a volume it can never attach — for the whole
+	// timeoutSeconds, reported as "build timed out" rather than as a placement
+	// mistake. Empty means "unknown": the pod is left to the scheduler.
+	NodeName string
+}
+
+// BuildPodNamespace is the namespace a build pod runs in.
+//
+// Snapshot and commit read a tenant volume, and a PersistentVolumeClaim is
+// only mountable from a pod in its own namespace — there is no cross-namespace
+// volume reference in Kubernetes at all. Those modes therefore run beside the
+// volume they read, in the tenant's namespace. The isolation the build
+// namespace buys is worth having for BuildKit, which executes a user-supplied
+// Dockerfile; the helper does not run user code, and it reads a volume the
+// tenant's own devbox already has mounted.
+func BuildPodNamespace(build *imagev1alpha1.ImageBuild) string {
+	switch build.Spec.Mode {
+	case imagev1alpha1.BuildModeSnapshot, imagev1alpha1.BuildModeCommit:
+		return wellknown.WorkspaceNamespace(build.Spec.Workspace)
+	}
+	return BuildNamespace(build)
+}
+
 // BuildPod renders the pod that performs one ImageBuild.
 //
 // Each mode maps onto a different helper invocation, but all four share a
 // single pod shape and a single log-based status contract: the helper prints
 // its result as one JSON line on stdout, which the reconciler reads back into
 // status. That is cheaper to operate than four separate result paths.
-func BuildPod(build *imagev1alpha1.ImageBuild) (*corev1.Pod, error) {
+func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod, error) {
 	args, err := buildArgs(build)
 	if err != nil {
 		return nil, err
@@ -167,7 +223,7 @@ func BuildPod(build *imagev1alpha1.ImageBuild) (*corev1.Pod, error) {
 	if build.Spec.Mode != imagev1alpha1.BuildModeBuildKit {
 		image = HelperImage
 	}
-	ns := BuildNamespace(build)
+	ns := BuildPodNamespace(build)
 	opts := &kubeutil.PodOptions{
 		Name:          BuildPodName(build),
 		Namespace:     ns,
@@ -175,35 +231,104 @@ func BuildPod(build *imagev1alpha1.ImageBuild) (*corev1.Pod, error) {
 		Image:         image,
 		Args:          args,
 		Env:           buildEnv(build),
-		Resources:     corev1.ResourceList{corev1.ResourceCPU: kubeutil.MustQuantity("4"), corev1.ResourceMemory: kubeutil.MustQuantity("8Gi")},
+		Resources:     buildResources(build),
 		RestartPolicy: corev1.RestartPolicyNever,
 		Owner:         build,
 	}
 	pod := kubeutil.Pod(opts)
-	pod.Spec.ServiceAccountName = "kp-image-builder"
+	pod.Spec.ServiceAccountName = BuildServiceAccount
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(build.Spec.Workspace)
-	if ctx := build.Spec.BuildContext; ctx != nil && ctx.Type == "PVC" && ctx.PVCName != "" {
+
+	// The helper pushes, so it needs the registry credential the tenant already
+	// has for pulling: the same secret, mounted as a docker config. Optional
+	// because a namespace whose secret has not been emitted yet must still run
+	// a build — the helper then falls back to anonymous for a plaintext
+	// registry, and names the missing credential for a real one.
+	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+		Name: "docker-config",
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: wellknown.ImagePullSecretName,
+				Optional:   kubeutil.PtrTo(true),
+				Items: []corev1.KeyToPath{
+					{Key: corev1.DockerConfigJsonKey, Path: "config.json"},
+				},
+			},
+		},
+	})
+	pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
+		corev1.VolumeMount{Name: "docker-config", MountPath: "/var/run/kubeport/dockerconfig", ReadOnly: true})
+	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{
+		Name: "DOCKER_CONFIG", Value: "/var/run/kubeport/dockerconfig",
+	})
+	// A commit may take its source from the build context: the spec names the
+	// volume holding the workload's root filesystem, and that same volume is
+	// the /source mount below. Mounting it twice under two paths would make the
+	// pod spec read as two sources.
+	ctxSpec := build.Spec.BuildContext
+	contextIsSource := build.Spec.Mode == imagev1alpha1.BuildModeCommit && source.Claim != "" &&
+		ctxSpec != nil && ctxSpec.PVCName == source.Claim
+	if ctxSpec != nil && ctxSpec.Type == "PVC" && ctxSpec.PVCName != "" && !contextIsSource {
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
 			Name: "build-context",
 			VolumeSource: corev1.VolumeSource{
-				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: ctx.PVCName},
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: ctxSpec.PVCName},
 			},
 		})
 		mount := "/workspace"
-		if ctx.SubPath != "" {
-			mount = "/workspace/" + ctx.SubPath
+		if ctxSpec.SubPath != "" {
+			mount = "/workspace/" + ctxSpec.SubPath
 		}
 		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
 			corev1.VolumeMount{Name: "build-context", MountPath: mount})
 	}
 	if build.Spec.Mode == imagev1alpha1.BuildModeSnapshot || build.Spec.Mode == imagev1alpha1.BuildModeCommit {
 		// The helper reads the source filesystem directly: a snapshot reads the
-		// devbox upper dir, a commit reads the running container's rootfs.
+		// devbox upper dir, a commit reads the running container's rootfs. It
+		// gets there through a mounted volume, so the pod spec shows exactly
+		// which claim becomes an image.
+		if source.Claim != "" {
+			pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+				Name: "build-source",
+				VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: source.Claim},
+				},
+			})
+			pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
+				corev1.VolumeMount{Name: "build-source", MountPath: "/source", SubPath: source.SubPath})
+			// Pinned rather than merely preferred: a ReadWriteOnce volume that is
+			// already attached elsewhere cannot be mounted a second time, so a pod
+			// scheduled to the wrong node never starts and never fails on its own.
+			// NodeName is set instead of a nodeSelector because the node running
+			// the devbox need not satisfy this build's own selector.
+			pod.Spec.NodeName = source.NodeName
+		}
 		pod.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{
 			Privileged: kubeutil.PtrTo(true),
 		}
 	}
 	return pod, nil
+}
+
+// buildResources is the pod's reservation, which kubeutil.Pod makes a hard
+// limit as well.
+//
+// BuildKit compiles a user's Dockerfile and gets the larger box. The helper
+// copies a filesystem and streams it to a registry: it is I/O bound, and its
+// old 4-CPU reservation made a snapshot unschedulable on a node that also
+// hosts a devbox — the pod sat Pending until the build timed out, which reads
+// exactly like a broken volume.
+func buildResources(build *imagev1alpha1.ImageBuild) corev1.ResourceList {
+	if build.Spec.Mode == imagev1alpha1.BuildModeBuildKit {
+		return corev1.ResourceList{
+			corev1.ResourceCPU:    kubeutil.MustQuantity("4"),
+			corev1.ResourceMemory: kubeutil.MustQuantity("8Gi"),
+		}
+	}
+	return corev1.ResourceList{
+		corev1.ResourceCPU:    kubeutil.MustQuantity("500m"),
+		corev1.ResourceMemory: kubeutil.MustQuantity("1Gi"),
+	}
 }
 
 // buildArgs is the mode-specific helper contract.
@@ -263,6 +388,11 @@ func buildEnv(build *imagev1alpha1.ImageBuild) map[string]string {
 	}
 	if build.Spec.TimeoutSeconds > 0 {
 		env["KP_BUILD_TIMEOUT"] = strconv.Itoa(int(build.Spec.TimeoutSeconds))
+	}
+	// Forwarded, not derived: the helper is the process that opens the
+	// connection, so this is the environment where the setting has to arrive.
+	if len(PlaintextRegistries) > 0 {
+		env["KP_PLAINTEXT_REGISTRIES"] = strings.Join(PlaintextRegistries, ",")
 	}
 	return env
 }

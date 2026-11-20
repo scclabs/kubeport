@@ -39,6 +39,17 @@ func ImagePullSecretRef(workspace string) string {
 	return ImagePullSecretName
 }
 
+// DevBoxSystemDiskClaim is the claim holding a dev box's overlay upper layer.
+//
+// It lives here rather than in the devbox module because it is a cross-module
+// contract: devbox writes the claim, and the image module mounts that same
+// claim to snapshot a box into an image. A formatted string in both places is
+// two owners of one name, which is how a snapshot silently starts exporting an
+// empty directory.
+func DevBoxSystemDiskClaim(devbox string) string {
+	return SanitizeName(devbox) + "-system"
+}
+
 // SSHPrincipal is the Kubernetes identity the hub impersonates when acting on
 // behalf of a human or agent: "{user}@{tenant}".
 func SSHPrincipal(user, tenant string) string {

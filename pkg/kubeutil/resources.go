@@ -145,11 +145,15 @@ func CopyMap(m map[string]string) map[string]string {
 
 // MergeMaps overlays src onto dst and returns dst, allocating when needed.
 func MergeMaps(dst, src map[string]string) map[string]string {
-	if len(src) == 0 {
-		return dst
-	}
+	// Always return a writable map. Returning dst as-is when src is empty
+	// hands back nil for two empty inputs, and every caller that then sets a
+	// key of its own — sandboxpack.Pod adding HOME to the pool's env — panics
+	// on a nil map at the moment its input is most ordinary.
 	if dst == nil {
 		dst = make(map[string]string, len(src))
+	}
+	if len(src) == 0 {
+		return dst
 	}
 	for k, v := range src {
 		dst[k] = v

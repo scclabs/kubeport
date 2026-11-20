@@ -21,6 +21,12 @@ image:
   registry: ghcr.io/scclabs/kubeport
   tag: ""          # defaults to .Chart.AppVersion
   pullPolicy: IfNotPresent
+  # Registry hosts the image helper must reach over plain HTTP. Empty by
+  # default, because the secure answer needs no decision: naming a host
+  # downgrades that host and nothing else. The case it exists for is a registry
+  # running inside the cluster, where the only certificate available would be
+  # one the helper has no way to trust.
+  plaintextRegistries: []
 
 # Per-module toggles. Disabling a module skips its installer; its CRDs stay
 # installed so that objects created elsewhere do not become orphans.

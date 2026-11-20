@@ -31,9 +31,13 @@ apis/image, apis/devbox (commit source); pkg/harbor; BuildKit
 - Emits `ImagePullSecretName` into every tenant namespace: the docker config
   workloads mount, so no workload carries registry credentials of its own and a
   rotation is one Secret update rather than a redeploy everywhere.
-- Emits `BuildNamespace(workspace)` (`{workspace}-build`), where build pods run.
-  It is a namespace apart from the tenant's deliberately: a build must not be
-  able to read tenant volumes, and this namespace is what enforces that.
+- Emits `BuildNamespace(workspace)` (`{workspace}-build`), where BuildKit builds
+  run. It is a namespace apart from the tenant's deliberately: a build executes
+  a user-supplied Dockerfile and must not be able to read tenant volumes.
+  Snapshot and commit builds are the exception and run in the tenant namespace
+  (`BuildPodNamespace`): they read a tenant PVC, and Kubernetes can only mount a
+  claim from a pod in its own namespace. They are also pinned to the node
+  holding that volume, since a ReadWriteOnce disk cannot be attached twice.
 - Emits `DevBoxDockerConfigSecret` for dev boxes, and the prewarm DaemonSet on
   the nodes whose labels select an image.
 - Reads outside its own kinds: Nodes (prewarm placement), pods (build progress),

@@ -92,6 +92,11 @@ func (r *AICoderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	desired := devboxpack.Pod(projected, &it.Spec)
 	desired.Name = wellknown.SanitizeName(aic.Name)
+	// The builder stamps the DevBox it was handed as the pod's owner, and that
+	// DevBox ([projected]) is a fiction invented to reuse the pod shape. Left
+	// in place, SetControllerReference sees a pod already owned by a DevBox
+	// controller and refuses, so the pod is never created at all.
+	desired.OwnerReferences = nil
 	desired.Labels[wellknown.LabelWorkloadKind] = "aicoder"
 	desired.Spec.Containers[0].Ports = append(desired.Spec.Containers[0].Ports, kubeutil.HTTPPort("http", AICoderPort))
 	if err := ctrl.SetControllerReference(&aic, desired, r.Scheme()); err != nil {

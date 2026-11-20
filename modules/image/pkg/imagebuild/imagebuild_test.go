@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
@@ -91,7 +92,7 @@ func TestBuildPodPerMode(t *testing.T) {
 		{imagev1alpha1.BuildModeCommit, HelperImage, "commit"},
 	}
 	for _, tc := range cases {
-		pod, err := BuildPod(testBuild(tc.mode))
+		pod, err := BuildPod(testBuild(tc.mode), BuildSource{})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.mode, err)
 		}
@@ -101,7 +102,10 @@ func TestBuildPodPerMode(t *testing.T) {
 		if pod.Spec.Containers[0].Args[0] != tc.arg {
 			t.Fatalf("%s: args = %v", tc.mode, pod.Spec.Containers[0].Args)
 		}
-		if pod.Namespace != wellknown.BuildNamespace("acme") {
+		// A snapshot or commit mounts a tenant claim, and a claim can only be
+		// mounted from its own namespace, so those modes run in the tenant's
+		// namespace; BuildKit runs isolated in the build namespace.
+		if pod.Namespace != BuildPodNamespace(testBuild(tc.mode)) {
 			t.Fatalf("%s: namespace = %q", tc.mode, pod.Namespace)
 		}
 		if pod.Labels[wellknown.LabelWorkloadKind] != wellknown.WorkloadImageBuild {
@@ -113,13 +117,148 @@ func TestBuildPodPerMode(t *testing.T) {
 func TestBuildPodRejectsMissingSource(t *testing.T) {
 	b := testBuild(imagev1alpha1.BuildModeSnapshot)
 	b.Spec.SourceRef = ""
-	if _, err := BuildPod(b); err == nil {
+	if _, err := BuildPod(b, BuildSource{}); err == nil {
 		t.Fatal("a snapshot without a source must fail before a pod is created")
 	}
 	b = testBuild(imagev1alpha1.BuildModeImport)
 	b.Spec.BaseImage = ""
-	if _, err := BuildPod(b); err == nil {
+	if _, err := BuildPod(b, BuildSource{}); err == nil {
 		t.Fatal("an import without a base image must fail before a pod is created")
+	}
+}
+
+func TestBuildPodMountsSnapshotSource(t *testing.T) {
+	b := testBuild(imagev1alpha1.BuildModeSnapshot)
+	pod, err := BuildPod(b, BuildSource{Claim: "box-1-system", SubPath: "upper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.MountPath == "/source" {
+			found = m.Name == "build-source" && m.SubPath == "upper"
+		}
+	}
+	if !found {
+		t.Fatalf("snapshot pod must mount the system claim at /source/upper; mounts = %v", pod.Spec.Containers[0].VolumeMounts)
+	}
+	if sc := pod.Spec.Containers[0].SecurityContext; sc == nil || sc.Privileged == nil || !*sc.Privileged {
+		t.Fatal("exporting a filesystem needs a privileged helper")
+	}
+	// The claim is the only source of truth the helper has: it must be the one
+	// the devbox module created, not a name this module invents.
+	if got := wellknown.DevBoxSystemDiskClaim("box-1"); got != "box-1-system" {
+		t.Fatalf("claim naming drifted: %q", got)
+	}
+}
+
+// TestBuildPodPinsSnapshotSourceNode pins the placement half of the snapshot
+// contract: the source claim is ReadWriteOnce, so a helper pod that lands on
+// another node waits on a volume it can never attach — silently, for the whole
+// build timeout.
+func TestBuildPodPinsSnapshotSourceNode(t *testing.T) {
+	b := testBuild(imagev1alpha1.BuildModeSnapshot)
+	pod, err := BuildPod(b, BuildSource{Claim: "box-1-system", SubPath: "upper", NodeName: "worker-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pod.Spec.NodeName != "worker-1" {
+		t.Fatalf("snapshot pod nodeName = %q, want worker-1", pod.Spec.NodeName)
+	}
+	// Without a resolved node the pod must stay schedulable rather than pinned
+	// to the empty string, which no node matches.
+	pod, err = BuildPod(b, BuildSource{Claim: "box-1-system", SubPath: "upper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pod.Spec.NodeName != "" {
+		t.Fatalf("unpinned pod nodeName = %q, want empty", pod.Spec.NodeName)
+	}
+}
+
+// TestBuildPodHelperReservationFitsBesideItsSource pins the other half of the
+// snapshot's scheduling: the helper used to reserve as much CPU as BuildKit,
+// which no node hosting the devbox it reads had left. A Pending pod is not a
+// failure the controller can name, so it read as a broken volume for the whole
+// timeout.
+func TestBuildPodHelperReservationFitsBesideItsSource(t *testing.T) {
+	for _, mode := range []imagev1alpha1.ImageBuildMode{
+		imagev1alpha1.BuildModeSnapshot, imagev1alpha1.BuildModeCommit, imagev1alpha1.BuildModeImport,
+	} {
+		pod, err := BuildPod(testBuild(mode), BuildSource{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cpu := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU]
+		if cpu.MilliValue() > 1000 {
+			t.Fatalf("%s helper reserves %s CPU; a helper must fit beside the workload it reads", mode, cpu.String())
+		}
+	}
+	buildkit, err := BuildPod(testBuild(imagev1alpha1.BuildModeBuildKit), BuildSource{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpu := buildkit.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU]; cpu.MilliValue() < 1000 {
+		t.Fatalf("BuildKit reserves %s CPU; compiling a Dockerfile wants a real box", cpu.String())
+	}
+}
+
+// TestBuildPodNamespaceFollowsSource is the reason snapshots stopped hanging at
+// ContainerCreating: Kubernetes resolves a claim name only inside the pod's own
+// namespace, so a pod in {workspace}-build can never mount the devbox's disk.
+func TestBuildPodNamespaceFollowsSource(t *testing.T) {
+	cases := map[imagev1alpha1.ImageBuildMode]string{
+		imagev1alpha1.BuildModeSnapshot: wellknown.WorkspaceNamespace("acme"),
+		imagev1alpha1.BuildModeCommit:   wellknown.WorkspaceNamespace("acme"),
+		imagev1alpha1.BuildModeBuildKit: wellknown.BuildNamespace("acme"),
+		imagev1alpha1.BuildModeImport:   wellknown.BuildNamespace("acme"),
+	}
+	for mode, want := range cases {
+		if got := BuildPodNamespace(testBuild(mode)); got != want {
+			t.Fatalf("%s: namespace = %q, want %q", mode, got, want)
+		}
+	}
+}
+
+func TestBuildPodCommitUsesContextAsSource(t *testing.T) {
+	b := testBuild(imagev1alpha1.BuildModeCommit)
+	b.Spec.BuildContext = &imagev1alpha1.ImageBuildContext{Type: "PVC", PVCName: "wk-rootfs", SubPath: "rootfs"}
+	pod, err := BuildPod(b, BuildSource{Claim: "wk-rootfs", SubPath: "rootfs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources, contexts int
+	for _, v := range pod.Spec.Containers[0].VolumeMounts {
+		switch v.Name {
+		case "build-source":
+			sources++
+			if v.MountPath != "/source" || v.SubPath != "rootfs" {
+				t.Fatalf("source mount = %s/%s", v.MountPath, v.SubPath)
+			}
+		case "build-context":
+			contexts++
+		}
+	}
+	if sources != 1 || contexts != 0 {
+		t.Fatalf("one volume must be one mount: source=%d context=%d", sources, contexts)
+	}
+}
+
+func TestBuildPodForwardsPlaintextRegistries(t *testing.T) {
+	t.Cleanup(func() { SetPlaintextRegistries(nil) })
+	SetPlaintextRegistries([]string{"registry.kp.svc:5000"})
+	pod, err := BuildPod(testBuild(imagev1alpha1.BuildModeImport), BuildSource{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	for _, e := range pod.Spec.Containers[0].Env {
+		if e.Name == "KP_PLAINTEXT_REGISTRIES" {
+			got = e.Value
+		}
+	}
+	if got != "registry.kp.svc:5000" {
+		t.Fatalf("KP_PLAINTEXT_REGISTRIES = %q", got)
 	}
 }
 
@@ -151,5 +290,40 @@ func TestWarmDaemonSetSelectorTracksTheImage(t *testing.T) {
 	}
 	if ds.NodeSelector["gpu"] != "h800" {
 		t.Fatalf("node selector = %v", ds.NodeSelector)
+	}
+}
+
+// TestBuildPodMountsRegistryCredential pins how a build authenticates a push:
+// the tenant's pull secret, mounted as a docker config the helper reads. The
+// mount is optional on purpose — a namespace whose secret has not been emitted
+// must still start, and a plaintext registry serves anonymously.
+func TestBuildPodMountsRegistryCredential(t *testing.T) {
+	pod, err := BuildPod(testBuild(imagev1alpha1.BuildModeSnapshot), BuildSource{Claim: "box-1-system", SubPath: "upper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secret *corev1.SecretVolumeSource
+	for i := range pod.Spec.Volumes {
+		if pod.Spec.Volumes[i].Name == "docker-config" {
+			secret = pod.Spec.Volumes[i].Secret
+		}
+	}
+	if secret == nil {
+		t.Fatal("build pod has no docker-config volume; a push to a real registry has no credential")
+	}
+	if secret.SecretName != wellknown.ImagePullSecretName || secret.Optional == nil || !*secret.Optional {
+		t.Fatalf("secret = %s optional = %v", secret.SecretName, secret.Optional)
+	}
+	if len(secret.Items) != 1 || secret.Items[0].Key != corev1.DockerConfigJsonKey || secret.Items[0].Path != "config.json" {
+		t.Fatalf("items = %+v, want .dockerconfigjson -> config.json", secret.Items)
+	}
+	var dockerConfig string
+	for _, env := range pod.Spec.Containers[0].Env {
+		if env.Name == "DOCKER_CONFIG" {
+			dockerConfig = env.Value
+		}
+	}
+	if dockerConfig != "/var/run/kubeport/dockerconfig" {
+		t.Fatalf("DOCKER_CONFIG = %q, want the mount path", dockerConfig)
 	}
 }

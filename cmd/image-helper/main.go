@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/scclabs/kubeport/modules/image/pkg/imagehelper"
 )
@@ -51,6 +52,11 @@ func main() {
 		os.Exit(2)
 	}
 	ctx := context.Background()
+	// The build pod carries the deployment's HTTP-registry exception in its
+	// environment; nothing else in this binary needs configuring.
+	if hosts := os.Getenv("KP_PLAINTEXT_REGISTRIES"); hosts != "" {
+		imagehelper.SetPlaintextRegistries(strings.Split(hosts, ","))
+	}
 	var err error
 	switch os.Args[1] {
 	case "snapshot":
@@ -235,10 +241,30 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 	if err != nil {
 		return err
 	}
-	cred, err := imagehelper.CredentialFromEnv(ref.Registry)
-	if err != nil {
-		return err
+	// The credential is optional, and the push is attempted either way. A
+	// registry the operator declared plaintext is a local or in-cluster one, and
+	// those commonly serve anonymously — but whether this one does is a question
+	// only the registry answers. Deciding it up front from the plaintext list
+	// makes the helper answer for a registry that never asked, and it is a second
+	// copy of a rule the scheme already applies; when the two disagree the push
+	// fails for a reason that names neither. A push that does need a credential
+	// fails with the registry's own 401, and the lookup error is attached to it.
+	cred, credErr := imagehelper.CredentialFromEnv(ref.Registry)
+	fail := func(err error) error {
+		if credErr == nil {
+			return err
+		}
+		// Both halves wrap: the push failure is the symptom and the lookup
+		// failure is the cause, and a caller asking either question should not
+		// have to parse the message to get an answer.
+		return fmt.Errorf("%w (no registry credential for %q: %w; plaintext registries here: %q)",
+			err, ref.Registry, credErr, imagehelper.PlaintextHosts())
 	}
+	// One line before the attempt, so the pod log carries the two things a
+	// failure is read against: the scheme in use and the configured hosts, quoted
+	// so a stray byte in either is visible rather than silently unequal.
+	fmt.Fprintf(os.Stderr, "image-helper: pushing %s over %s (plaintext registries: %q)\n",
+		ref.String(), imagehelper.Scheme(ref.Registry), imagehelper.PlaintextHosts())
 	client := imagehelper.NewClient(ref, cred)
 
 	// A base image contributes its own layers beneath the new one. Without it
@@ -254,7 +280,7 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 
 	layerDesc, err := client.PushBlob(ctx, imagehelper.MediaTypeLayerGzip, layer)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	cfg, err := imagehelper.BuildConfig(layer, append(inheritedDiff, diffIDs...), comment, ref)
 	if err != nil {
@@ -262,7 +288,7 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 	}
 	cfgDesc, err := client.PushBlob(ctx, imagehelper.MediaTypeConfig, cfg)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	m := imagehelper.Manifest{
 		SchemaVersion: 2,
@@ -272,7 +298,7 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 	}
 	d, err := client.PushManifest(ctx, &m)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	return emit(Result{Image: ref.String(), Digest: d.Digest, SizeBytes: layerDesc.Size + cfgDesc.Size})
 }

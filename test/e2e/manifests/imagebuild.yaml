@@ -1,0 +1,50 @@
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The export leg of the loop: a running devbox becomes an image.
+#
+# This is the one fixture that exercises the helper, its service account, the
+# plain-HTTP registry exception and the cross-module claim naming all at once —
+# each of which was a separate way for the leg to be silently broken.
+#
+# Applied after DevBox/e2e-box is Running; the reconciler refuses a snapshot of
+# a devbox whose system disk it cannot find, and names it.
+#
+# sourceRef is the DevBox name. The claim is derived from it (wellknown
+# DevBoxSystemDiskClaim), so renaming the box renames the claim and this fixture
+# keeps working without a second name to keep in step.
+---
+apiVersion: image.scclabs.dev/v1alpha1
+kind: ImageBuild
+metadata:
+  # The ImageBuild lives beside its build pod — the pod is owned by this
+  # object, and an owner reference cannot cross namespaces, so the garbage
+  # collector would delete a pod whose owner sits in another namespace. A
+  # snapshot's pod runs in the tenant's namespace, next to the disk it reads.
+  namespace: e2e
+  name: e2e-snapshot
+spec:
+  workspace: e2e
+  mode: Snapshot
+  sourceRef: e2e-box
+  # Pushed into the in-cluster registry the driver deploys. The host appears in
+  # image.plaintextRegistries in the helm install, which is what makes the
+  # helper speak HTTP to it; the same host is what the driver reads back from
+  # the registry's catalog.
+  #
+  # The driver rewrites this host from its own ${REGISTRY_HOST} before applying,
+  # because the registry's namespace is a knob; the value here is that default
+  # and is what a manual apply against a default install gets.
+  targetImage: kp-registry.kubeport-system.svc:5000/e2e/snapshot:1
+  timeoutSeconds: 300

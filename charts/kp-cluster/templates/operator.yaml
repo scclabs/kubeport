@@ -52,6 +52,12 @@ spec:
           env:
             - name: KP_MODULES
               value: {{ include "kp-cluster.enabledModules" . | quote }}
+            - name: KP_IMAGE_HELPER
+              value: {{ include "kp-cluster.helperImage" (dict "Values" .Values "Chart" .Chart) | quote }}
+            {{- with .Values.image.plaintextRegistries }}
+            - name: KP_PLAINTEXT_REGISTRIES
+              value: {{ join "," . | quote }}
+            {{- end }}
           ports:
             - name: metrics
               containerPort: 8081
@@ -127,6 +133,12 @@ spec:
           env:
             - name: KP_MODULES
               value: {{ include "kp-cluster.enabledModules" $ | quote }}
+            - name: KP_IMAGE_HELPER
+              value: {{ include "kp-cluster.helperImage" (dict "Values" $.Values "Chart" $.Chart) | quote }}
+            {{- with $.Values.image.plaintextRegistries }}
+            - name: KP_PLAINTEXT_REGISTRIES
+              value: {{ join "," . | quote }}
+            {{- end }}
           ports:
             - name: metrics
               containerPort: 8081
@@ -197,6 +209,12 @@ spec:
           env:
             - name: KP_MODULES
               value: {{ include "kp-cluster.enabledModules" $ | quote }}
+            - name: KP_IMAGE_HELPER
+              value: {{ include "kp-cluster.helperImage" (dict "Values" $.Values "Chart" $.Chart) | quote }}
+            {{- with $.Values.image.plaintextRegistries }}
+            - name: KP_PLAINTEXT_REGISTRIES
+              value: {{ join "," . | quote }}
+            {{- end }}
           ports:
             - name: metrics
               containerPort: 8081

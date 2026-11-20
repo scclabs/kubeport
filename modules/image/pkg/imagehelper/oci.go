@@ -34,6 +34,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -216,11 +217,61 @@ func NewClient(ref Ref, cred Credential) *Client {
 	return &Client{Ref: ref, Cred: cred, HTTP: &http.Client{Timeout: 5 * time.Minute}}
 }
 
-func (c *Client) scheme() string {
-	if strings.HasPrefix(c.Ref.Registry, "localhost") || strings.Contains(c.Ref.Registry, "127.0.0.1") {
+// plaintextRegistries is the set of hosts that speak plain HTTP.
+//
+// Loopback is implicit: a development registry on 127.0.0.1 cannot have a
+// certificate anyone trusts. Anything else has to be named explicitly by the
+// operator (see SetPlaintextRegistries), because defaulting a registry host to
+// HTTP would silently downgrade every push to a real registry.
+var plaintextRegistries []string
+
+// SetPlaintextRegistries names the registry hosts to talk to over HTTP.
+func SetPlaintextRegistries(hosts []string) {
+	for i := range hosts {
+		hosts[i] = strings.TrimSpace(hosts[i])
+	}
+	plaintextRegistries = hosts
+}
+
+// PlaintextHosts returns the hosts this process speaks HTTP to.
+//
+// Exported for error messages: when a push fails for want of a credential, the
+// first question is what the helper was told about the target's scheme, and the
+// answer has to come from the process that failed rather than from whoever
+// edited the deployment.
+func PlaintextHosts() []string {
+	return append([]string(nil), plaintextRegistries...)
+}
+
+func (c *Client) scheme() string { return Scheme(c.Ref.Registry) }
+
+// Scheme reports the scheme a client uses for host.
+//
+// Exported so a caller can say which one it took: a push that failed against a
+// registry speaking the other protocol reads as an auth or connectivity
+// problem, and the scheme it actually used is the first thing to rule out.
+func Scheme(host string) string {
+	if IsPlaintext(host) {
 		return "http"
 	}
 	return "https"
+}
+
+// IsPlaintext reports whether host is spoken to over HTTP.
+//
+// It answers the same question scheme does, for callers that must decide
+// something else about the registry — a plaintext registry is almost always a
+// local or in-cluster one, which commonly serves anonymously.
+func IsPlaintext(host string) bool {
+	if strings.HasPrefix(host, "localhost") || strings.Contains(host, "127.0.0.1") {
+		return true
+	}
+	for _, h := range plaintextRegistries {
+		if h != "" && h == host {
+			return true
+		}
+	}
+	return false
 }
 
 // authenticate performs the bearer-token handshake.
@@ -454,15 +505,31 @@ func DigestFromMetadata(raw []byte) string {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return ""
 	}
-	for k, v := range m {
-		if strings.HasSuffix(k, "digest") {
-			if s, ok := v.(string); ok && strings.HasPrefix(s, "sha256:") {
-				return s
-			}
+	// BuildKit's metadata carries several digests — the image, its config, and
+	// one per layer — and only the first names what was actually pushed. Read
+	// it by name; the fallback walks the remaining keys in sorted order so the
+	// answer cannot depend on Go's map iteration order, which would otherwise
+	// report a config digest as the image digest on some runs and not others.
+	if s, ok := m[metadataImageDigest].(string); ok && strings.HasPrefix(s, "sha256:") {
+		return s
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		if k != metadataImageDigest && strings.HasSuffix(k, "digest") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && strings.HasPrefix(s, "sha256:") {
+			return s
 		}
 	}
 	return ""
 }
+
+// metadataImageDigest is the key BuildKit writes for the pushed manifest.
+const metadataImageDigest = "containerimage.digest"
 
 // BuildConfig renders the image config for a finished layer set.
 //

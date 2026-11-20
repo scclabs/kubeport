@@ -200,12 +200,15 @@ jobs:
         with:
           version: v0.27.0
           cluster_name: kubeport-e2e
-          # Two nodes: the control plane runs the platform, the worker exists to
-          # run tenant pods. A single-node cluster has no core left to hand out
-          # once the API server, kube-system, local-path and the operator are
-          # placed, so the fixture's 1-core flavor never schedules. The file
-          # carries the reasoning and the label the fixture's InstanceType
-          # selects on.
+          # A control plane plus three tenant workers. The control plane runs
+          # the platform; the workers exist to run tenant pods. A single-node
+          # cluster has no core left to hand out once the API server,
+          # kube-system, local-path and the operator are placed, so the
+          # fixture's 1-core flavor never schedules — and since a full-core pod
+          # never shares a two-core node with a second one, the loop's three
+          # resident tenant pods (devbox, training worker, serving replica)
+          # need a node each. The file carries the reasoning and the label the
+          # fixture's InstanceType selects on.
           config: hack/e2e/kind-config.yaml
       - name: point the driver at it
         run: echo "KP_E2E_KUBECONFIG=$HOME/.kube/config" >> "$GITHUB_ENV"

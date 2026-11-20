@@ -90,6 +90,16 @@ const (
 	AnnotationLastActiveAt = "devbox.scclabs.dev/last-active-at"
 	// AnnotationClaimedBy records the principal or agent that claimed a sandbox.
 	AnnotationClaimedBy = "sandbox.scclabs.dev/claimed-by"
+	// AnnotationClaimRef names the SandboxClaim a sandbox was spawned for.
+	//
+	// It duplicates status.claimRef on purpose. status is a subresource, so it
+	// cannot be written in the same call that creates the sandbox: a freshly
+	// spawned sandbox is briefly unclaimed as far as status reads go, and the
+	// pool — whose reconcile runs on its own schedule — would count that as
+	// spare capacity and prune the sandbox out from under the claim. Metadata
+	// is written atomically with the object, so the pool sees the claim from
+	// the first moment the sandbox exists.
+	AnnotationClaimRef = "sandbox.scclabs.dev/claim-ref"
 	// AnnotationFileMount names the directory under the file agent's volume root
 	// where this SharedVolume is mounted. The file agent serves `kpctl storage ls`
 	// and `cp` from those mounts; a volume without the annotation is addressed by

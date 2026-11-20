@@ -46,3 +46,7 @@ nodes:
   - role: worker
     labels:
       scclabs.dev/tenant-pool: "true"
+  - role: worker
+    labels:
+      scclabs.dev/tenant-pool: "true"
+

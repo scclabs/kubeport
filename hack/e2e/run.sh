@@ -57,6 +57,13 @@ cd "$ROOT"
 CLUSTER="${CLUSTER:-kubeport-e2e}"
 RELEASE="${RELEASE:-kubeport}"
 NAMESPACE="${NAMESPACE:-kubeport-system}"
+# The in-cluster registry the driver deploys, named once. Three places have to
+# agree on it — the chart's plaintext exception, the ImageBuild fixture and the
+# catalog read — and they once did not: the fixture said kp-system while the
+# registry was deployed into the release namespace, so the helper dialed a name
+# that does not exist and the push failed with "no such host" behind an error
+# about a missing credential.
+REGISTRY_HOST="kp-registry.${NAMESPACE}.svc:5000"
 IMAGE_REPO="${IMAGE_REPO:-kubeport-e2e/kp-all-in-one}"
 IMAGE_TAG="${IMAGE_TAG:-e2e}"
 KEEP="${KEEP:-0}"
@@ -256,7 +263,7 @@ helm upgrade --install "$RELEASE" charts/kp-cluster \
   --set image.registry="${IMAGE_REPO%/*}" \
   --set image.tag="${IMAGE_TAG}" \
   --set image.pullPolicy=Never \
-  --set 'image.plaintextRegistries={kp-registry.'"${NAMESPACE}"'.svc:5000}' \
+  --set "image.plaintextRegistries={${REGISTRY_HOST}}" \
   --set agent.enabled=false \
   --set fileagent.enabled=false \
   --set operator.metricsAddr=":0" \
@@ -328,7 +335,11 @@ dump_export_failure() {
 }
 
 phase "exporting the devbox into an image"
-kubectl apply -f test/e2e/manifests/imagebuild.yaml
+# Rendered rather than applied literally: the fixture is a static file and the
+# registry's namespace is a knob, so the host is substituted from the one value
+# the chart was installed with.
+sed "s|kp-registry\.[^/]*\.svc:5000|${REGISTRY_HOST}|g" \
+  test/e2e/manifests/imagebuild.yaml | kubectl apply -f -
 # The build either succeeds or has already failed with a reason; waiting on the
 # phase alone would turn a Failed build into a timeout. `kubectl wait` cannot
 # express "either terminal state", so poll both.
@@ -362,7 +373,7 @@ fi
 phase "reading the exported image back out of the registry"
 kubectl -n e2e delete pod kp-catalog-check --ignore-not-found >/dev/null 2>&1 || true
 kubectl -n e2e run kp-catalog-check --image="$FIXTURE_IMAGE" --restart=Never \
-  --command -- wget -q -O - "http://kp-registry.${NAMESPACE}.svc:5000/v2/_catalog" >/dev/null
+  --command -- wget -q -O - "http://${REGISTRY_HOST}/v2/_catalog" >/dev/null
 kubectl -n e2e wait --for=jsonpath='{.status.phase}'=Succeeded pod/kp-catalog-check --timeout=60s \
   || die "could not read the registry catalog"
 catalog="$(kubectl -n e2e logs kp-catalog-check)"
@@ -400,6 +411,7 @@ phase "asserting reconciliation"
 GO_BUDGET=$(( $(remaining) - 15 ))
 [ "$GO_BUDGET" -lt 30 ] && GO_BUDGET=30
 KP_E2E_KUBECONFIG="$KUBECONFIG_FILE" KP_E2E_BUDGET="${GO_BUDGET}s" \
+  KP_E2E_REGISTRY_HOST="${REGISTRY_HOST}" \
   go test -tags=e2e -count=1 -v -timeout "$(( GO_BUDGET + 60 ))s" ./test/e2e
 
 phase "e2e passed in $(elapsed)s"

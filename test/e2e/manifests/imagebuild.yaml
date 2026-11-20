@@ -42,5 +42,9 @@ spec:
   # image.plaintextRegistries in the helm install, which is what makes the
   # helper speak HTTP to it; the same host is what the driver reads back from
   # the registry's catalog.
-  targetImage: kp-registry.kp-system.svc:5000/e2e/snapshot:1
+  #
+  # The driver rewrites this host from its own ${REGISTRY_HOST} before applying,
+  # because the registry's namespace is a knob; the value here is that default
+  # and is what a manual apply against a default install gets.
+  targetImage: kp-registry.kubeport-system.svc:5000/e2e/snapshot:1
   timeoutSeconds: 300

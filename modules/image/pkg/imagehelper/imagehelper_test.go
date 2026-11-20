@@ -217,15 +217,15 @@ func TestBuildConfigRecordsPlatform(t *testing.T) {
 // in-cluster and serves anonymously, everything else must have one.
 func TestIsPlaintext(t *testing.T) {
 	t.Cleanup(func() { SetPlaintextRegistries(nil) })
-	SetPlaintextRegistries([]string{"kp-registry.kp-system.svc:5000"})
+	SetPlaintextRegistries([]string{"kp-registry.kubeport-system.svc:5000"})
 
 	cases := map[string]bool{
-		"localhost:5000":                      true,
-		"127.0.0.1:5000":                      true,
-		"kp-registry.kp-system.svc:5000":      true,
-		"harbor.example.com":                  false,
-		"ghcr.io":                             false,
-		"kp-registry.kp-system.svc:5000.evil": false,
+		"localhost:5000":                            true,
+		"127.0.0.1:5000":                            true,
+		"kp-registry.kubeport-system.svc:5000":      true,
+		"harbor.example.com":                        false,
+		"ghcr.io":                                   false,
+		"kp-registry.kubeport-system.svc:5000.evil": false,
 	}
 	for host, want := range cases {
 		if got := IsPlaintext(host); got != want {
@@ -236,14 +236,14 @@ func TestIsPlaintext(t *testing.T) {
 	// configured with — and a caller must not be able to rewrite it by keeping
 	// a reference to the slice it passed in.
 	got := PlaintextHosts()
-	if len(got) != 1 || got[0] != "kp-registry.kp-system.svc:5000" {
+	if len(got) != 1 || got[0] != "kp-registry.kubeport-system.svc:5000" {
 		t.Fatalf("PlaintextHosts = %v", got)
 	}
 	got[0] = "tampered"
-	if PlaintextHosts()[0] != "kp-registry.kp-system.svc:5000" {
+	if PlaintextHosts()[0] != "kp-registry.kubeport-system.svc:5000" {
 		t.Fatal("PlaintextHosts hands out the live slice")
 	}
-	if s := Scheme("kp-registry.kp-system.svc:5000"); s != "http" {
+	if s := Scheme("kp-registry.kubeport-system.svc:5000"); s != "http" {
 		t.Fatalf("Scheme = %q, want http", s)
 	}
 	if s := Scheme("harbor.example.com"); s != "https" {

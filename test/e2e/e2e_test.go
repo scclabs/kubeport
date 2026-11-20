@@ -76,14 +76,24 @@ const (
 	fixtureImageBuild   = "e2e-snapshot"
 	fixtureTrainJob     = "e2e-train"
 	fixtureInferService = "e2e-serve"
-	// What the snapshot is told to push. The host is the in-cluster registry
-	// the driver deploys into the release namespace; keep it in step with
-	// test/e2e/manifests/imagebuild.yaml and the driver's
-	// image.plaintextRegistries value.
-	fixtureSnapshotImage = "kp-registry.kp-system.svc:5000/e2e/snapshot:1"
-	tenantQuotaName      = "kp-tenant-quota"
-	tenantOwnerRoleName  = "kp-owner"
+	tenantQuotaName     = "kp-tenant-quota"
+	tenantOwnerRoleName = "kp-owner"
 )
+
+// fixtureSnapshotImage is what the snapshot is told to push.
+//
+// The host comes from the driver, which owns the registry's namespace: spelled
+// out here, the constant drifted from the release namespace the registry is
+// actually deployed into, and the fixture then pointed at a namespace with no
+// such Service. The fallback is the driver's default, so a hand-run test
+// against a default install still asserts something real.
+var fixtureSnapshotImage = func() string {
+	host := os.Getenv("KP_E2E_REGISTRY_HOST")
+	if host == "" {
+		host = "kp-registry.kubeport-system.svc:5000"
+	}
+	return host + "/e2e/snapshot:1"
+}()
 
 // defaultBudget bounds the whole test. The CI job has its own job-level
 // timeout; this one exists so a hung poll fails naming the assertion and the

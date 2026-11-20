@@ -254,7 +254,10 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 		if credErr == nil {
 			return err
 		}
-		return fmt.Errorf("%w (no registry credential for %q: %v; plaintext registries here: %q)",
+		// Both halves wrap: the push failure is the symptom and the lookup
+		// failure is the cause, and a caller asking either question should not
+		// have to parse the message to get an answer.
+		return fmt.Errorf("%w (no registry credential for %q: %w; plaintext registries here: %q)",
 			err, ref.Registry, credErr, imagehelper.PlaintextHosts())
 	}
 	// One line before the attempt, so the pod log carries the two things a

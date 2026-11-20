@@ -208,7 +208,12 @@ func (r *ClaimReconciler) bind(ctx context.Context, sc *sandboxv1alpha1.SandboxC
 		if !sbx.DeletionTimestamp.IsZero() || sbx.Status.Phase == wellknown.PhaseFailed {
 			continue
 		}
-		if sbx.Status.ClaimRef != "" || sbx.Status.Phase == sandboxpack.PhaseClaimed || sbx.Status.Phase == sandboxpack.PhaseReleasing {
+		// An annotation is enough to disqualify a candidate: a sandbox another
+		// claim spawned is unclaimed in status for one round trip, and its
+		// phase is still empty, which is exactly the shape of a warm slot.
+		if sbx.Status.ClaimRef != "" || sbx.Status.Phase == sandboxpack.PhaseClaimed ||
+			sbx.Status.Phase == sandboxpack.PhaseReleasing ||
+			sbx.Annotations[wellknown.AnnotationClaimRef] != "" {
 			continue
 		}
 		if sbx.Status.Phase != sandboxpack.PhaseWarm && sbx.Status.Phase != "" {
@@ -280,17 +285,12 @@ func (r *ClaimReconciler) spawn(ctx context.Context, sc *sandboxv1alpha1.Sandbox
 		Name:      sandboxpack.SandboxName(pool.Name, nextSequence(pool, list)),
 		Namespace: ns,
 		Labels:    sandboxpack.PoolLabels(pool.Name),
+		// The claim is announced in metadata at creation, not only in the
+		// status patch below: the pool reconciles on its own schedule and a
+		// sandbox it reads as unclaimed is capacity it will prune.
+		Annotations: map[string]string{wellknown.AnnotationClaimRef: sc.Name},
 	}}
 	sbx.Spec = sandboxv1alpha1.SandboxSpec{Pool: pool.Name, Workspace: sc.Spec.Workspace}
-	sbx.Status.ClaimRef = sc.Name
-	sbx.Status.Phase = sandboxpack.PhaseClaimed
-	t := metav1.NewTime(now)
-	sbx.Status.ClaimedAt = &t
-	if deadline, ok := sandboxpack.TTLLimit(sc, pool, now); ok {
-		d := metav1.NewTime(deadline)
-		sbx.Status.ExpiresAt = &d
-		sc.Status.ExpiresAt = &d
-	}
 	// Owned by the pool, not the claim: the pool is what reaps sandboxes it
 	// no longer needs, and a claim may be deleted while its sandbox is still
 	// being torn down.
@@ -302,6 +302,29 @@ func (r *ClaimReconciler) spawn(ctx context.Context, sc *sandboxv1alpha1.Sandbox
 			return false, nil
 		}
 		return false, fmt.Errorf("create sandbox %s/%s: %w", ns, sbx.Name, err)
+	}
+
+	// Status is a subresource, so anything staged on the object before Create
+	// is dropped by the API server. Writing the binding only in memory made
+	// the sandbox born unclaimed: warm as far as the pool's count was
+	// concerned, so its very next pass pruned the sandbox out from under the
+	// claim that had just spawned it. The binding goes through the status
+	// subresource instead, exactly as tryClaim writes it on a warm sandbox.
+	base := sbx.DeepCopy()
+	sbx.Status.ClaimRef = sc.Name
+	sbx.Status.Phase = sandboxpack.PhaseClaimed
+	t := metav1.NewTime(now)
+	sbx.Status.ClaimedAt = &t
+	if deadline, ok := sandboxpack.TTLLimit(sc, pool, now); ok {
+		d := metav1.NewTime(deadline)
+		sbx.Status.ExpiresAt = &d
+		sc.Status.ExpiresAt = &d
+	}
+	if err := r.Status().Patch(ctx, sbx, client.MergeFrom(base)); err != nil {
+		// The sandbox exists but carries no owner: deleting it is the pool's
+		// job, and it will, because an unclaimed sandbox is capacity the pool
+		// did not ask for. The claim retries and spawns another.
+		return false, fmt.Errorf("bind spawned sandbox %s: %w", sbx.Name, err)
 	}
 	sc.Status.SandboxName = sbx.Name
 	sc.Status.Phase = sandboxpack.ClaimPhaseBound

@@ -30,7 +30,10 @@ var Kinds = []string{"RLJob"}
 // nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
-	if err := (&RLJobReconciler{}).SetupWithManager(mgr); err != nil {
+	// Client is passed explicitly: a reconciler built without one holds a nil
+	// interface and panics on its first Get, which controller-runtime recovers
+	// and retries silently, so the job never leaves Pending and no log says why.
+	if err := (&RLJobReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("rl job controller: %w", err)
 	}
 	return nil

@@ -190,7 +190,12 @@ func classify(pool *sandboxv1alpha1.SandboxPool, list []sandboxv1alpha1.Sandbox)
 		if !sbx.DeletionTimestamp.IsZero() || sbx.Status.Phase == sandboxpack.PhaseReleasing {
 			continue
 		}
-		if sbx.Status.ClaimRef == "" && sbx.Status.Phase != sandboxpack.PhaseClaimed {
+		// The annotation counts as a claim even when status.claimRef has not
+		// landed yet: a sandbox spawned for a claim is created with the
+		// annotation and bound by a status patch one round trip later, and
+		// counting it warm in that window is what makes the pool prune it.
+		if sbx.Status.ClaimRef == "" && sbx.Annotations[wellknown.AnnotationClaimRef] == "" &&
+			sbx.Status.Phase != sandboxpack.PhaseClaimed {
 			warm++
 			continue
 		}
@@ -240,7 +245,8 @@ func (r *PoolReconciler) prune(ctx context.Context, ns string, list []sandboxv1a
 			}
 			return fmt.Errorf("re-read sandbox %s: %w", name, err)
 		}
-		if live.Status.ClaimRef != "" || live.Status.Phase == sandboxpack.PhaseClaimed {
+		if live.Status.ClaimRef != "" || live.Status.Phase == sandboxpack.PhaseClaimed ||
+			live.Annotations[wellknown.AnnotationClaimRef] != "" {
 			continue
 		}
 		if err := r.Delete(ctx, live); err != nil && !apierrors.IsNotFound(err) {

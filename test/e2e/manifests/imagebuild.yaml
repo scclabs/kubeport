@@ -28,6 +28,11 @@
 apiVersion: image.scclabs.dev/v1alpha1
 kind: ImageBuild
 metadata:
+  # The ImageBuild lives beside its build pod — the pod is owned by this
+  # object, and an owner reference cannot cross namespaces, so the garbage
+  # collector would delete a pod whose owner sits in another namespace. A
+  # snapshot's pod runs in the tenant's namespace, next to the disk it reads.
+  namespace: e2e
   name: e2e-snapshot
 spec:
   workspace: e2e

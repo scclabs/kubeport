@@ -74,6 +74,16 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if isTerminal(&build) {
 		return ctrl.Result{}, nil
 	}
+	// The build pod is owned by this object, and an owner reference cannot
+	// cross namespaces: the garbage collector cannot resolve an owner in
+	// another namespace, treats it as gone, and deletes the pod. A build
+	// submitted in the wrong namespace would then run and vanish on every
+	// pass, for as long as its timeout allows. Naming the mistake is the only
+	// failure mode that tells the submitter what to change.
+	if want := imagebuild.BuildPodNamespace(&build); build.Namespace != want {
+		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "WrongNamespace",
+			fmt.Sprintf("an ImageBuild must live in %q, where its build pod runs, not %q: the pod is owned by it and an owner reference cannot cross namespaces", want, build.Namespace))
+	}
 	if build.Status.StartTime != nil && timedOut(&build) {
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "Timeout", "build exceeded spec.timeoutSeconds")
 	}

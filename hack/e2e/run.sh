@@ -309,7 +309,7 @@ kubectl -n e2e wait --for=jsonpath='{.status.phase}'=Running devbox/e2e-box --ti
 dump_export_failure() {
   set +e
   printf '\n--- imagebuild ---\n' >&2
-  kubectl get imagebuild e2e-snapshot -o yaml >&2
+  kubectl -n e2e get imagebuild e2e-snapshot -o yaml >&2
   printf '\n--- build pod ---\n' >&2
   # A snapshot pod runs in the tenant namespace: a claim is mountable only from
   # its own namespace. Both are printed because the placement is the thing that
@@ -339,11 +339,11 @@ exported=0
 # useless. Ten seconds of slack past the build's own deadline is enough for the
 # controller's 10s requeue to observe it.
 for _ in $(seq 1 900); do
-  phase_now="$(kubectl get imagebuild e2e-snapshot -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  phase_now="$(kubectl -n e2e get imagebuild e2e-snapshot -o jsonpath='{.status.phase}' 2>/dev/null || true)"
   case "$phase_now" in
     Succeeded) exported=1; break ;;
     Failed)
-      kubectl get imagebuild e2e-snapshot -o jsonpath='{.status.conditions[?(@.type=="Build")].message}{"\n"}' >&2 || true
+      kubectl -n e2e get imagebuild e2e-snapshot -o jsonpath='{.status.conditions[?(@.type=="Build")].message}{"\n"}' >&2 || true
       dump_export_failure
       die "image export failed"
       ;;

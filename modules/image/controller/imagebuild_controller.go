@@ -159,7 +159,11 @@ func (r *ImageBuildReconciler) resolveSource(ctx context.Context, build *imagev1
 		if err != nil {
 			return imagebuild.BuildSource{}, fmt.Errorf("get devbox system disk claim %q: %w", claim, err)
 		}
-		return imagebuild.BuildSource{Claim: claim, SubPath: wellknown.DevBoxUpperDirSubPath}, nil
+		return imagebuild.BuildSource{
+			Claim:    claim,
+			SubPath:  wellknown.DevBoxUpperDirSubPath,
+			NodeName: r.sourceNode(ctx, ns, &pvc, build.Spec.SourceRef),
+		}, nil
 	case imagev1alpha1.BuildModeCommit:
 		// A commit exports a workload's root filesystem, which the runtime keeps
 		// somewhere only that runtime knows. The spec therefore names the volume
@@ -171,13 +175,35 @@ func (r *ImageBuildReconciler) resolveSource(ctx context.Context, build *imagev1
 	return imagebuild.BuildSource{}, nil
 }
 
-// ensureBuildNamespace guarantees the tenant build namespace exists.
+// sourceNode names the node the source volume is attached to, so the build pod
+// can be scheduled to it.
+//
+// The claim's selected-node annotation is the authoritative answer and outlives
+// the devbox: it is what the provisioner wrote when the volume was created, so a
+// snapshot of a stopped devbox is still placed correctly. The devbox pod is the
+// fallback for a volume bound by hand. An empty result is not an error — a
+// freshly created claim may not have been bound yet — but it is also the shape
+// of the failure this exists to prevent, so the caller is told why nothing is
+// pinned.
+func (r *ImageBuildReconciler) sourceNode(ctx context.Context, ns string, pvc *corev1.PersistentVolumeClaim, devbox string) string {
+	if node := pvc.Annotations["volume.kubernetes.io/selected-node"]; node != "" {
+		return node
+	}
+	var pod corev1.Pod
+	key := client.ObjectKey{Namespace: ns, Name: wellknown.SanitizeName(devbox)}
+	if err := r.Get(ctx, key, &pod); err == nil {
+		return pod.Spec.NodeName
+	}
+	return ""
+}
+
+// ensureBuildNamespace guarantees the namespace a build pod runs in exists.
 //
 // The workspace module owns the tenant's workload namespace; the build
 // namespace is this module's own isolation boundary, so it creates it here
 // rather than waiting for a module it is forbidden to import.
 func (r *ImageBuildReconciler) ensureBuildNamespace(ctx context.Context, build *imagev1alpha1.ImageBuild) error {
-	ns := imagebuild.BuildNamespace(build)
+	ns := imagebuild.BuildPodNamespace(build)
 	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, build.Spec.Workspace, nil); err != nil {
 		return err
 	}
@@ -230,7 +256,7 @@ func (r *ImageBuildReconciler) finish(ctx context.Context, build, base *imagev1a
 	// The pod is removed once its result is safely in status; a build pod
 	// holds privileged access and should not linger.
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildNamespace(build),
+		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildPodNamespace(build),
 	}}
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
 		return ctrl.Result{}, err
@@ -262,7 +288,7 @@ func (r *ImageBuildReconciler) finalize(ctx context.Context, build *imagev1alpha
 		return nil
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildNamespace(build),
+		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildPodNamespace(build),
 	}}
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
 		return err

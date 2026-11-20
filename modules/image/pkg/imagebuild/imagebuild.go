@@ -180,6 +180,32 @@ func BuildNamespace(build *imagev1alpha1.ImageBuild) string {
 type BuildSource struct {
 	Claim   string
 	SubPath string
+	// NodeName is the node the claim's volume is attached to.
+	//
+	// A devbox system disk is ReadWriteOnce and, on a provisioner without
+	// migration, lives on exactly one node. The helper pod has no other reason
+	// to be anywhere, and a scheduler that places it elsewhere leaves it at
+	// ContainerCreating on a volume it can never attach — for the whole
+	// timeoutSeconds, reported as "build timed out" rather than as a placement
+	// mistake. Empty means "unknown": the pod is left to the scheduler.
+	NodeName string
+}
+
+// BuildPodNamespace is the namespace a build pod runs in.
+//
+// Snapshot and commit read a tenant volume, and a PersistentVolumeClaim is
+// only mountable from a pod in its own namespace — there is no cross-namespace
+// volume reference in Kubernetes at all. Those modes therefore run beside the
+// volume they read, in the tenant's namespace. The isolation the build
+// namespace buys is worth having for BuildKit, which executes a user-supplied
+// Dockerfile; the helper does not run user code, and it reads a volume the
+// tenant's own devbox already has mounted.
+func BuildPodNamespace(build *imagev1alpha1.ImageBuild) string {
+	switch build.Spec.Mode {
+	case imagev1alpha1.BuildModeSnapshot, imagev1alpha1.BuildModeCommit:
+		return wellknown.WorkspaceNamespace(build.Spec.Workspace)
+	}
+	return BuildNamespace(build)
 }
 
 // BuildPod renders the pod that performs one ImageBuild.
@@ -197,7 +223,7 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 	if build.Spec.Mode != imagev1alpha1.BuildModeBuildKit {
 		image = HelperImage
 	}
-	ns := BuildNamespace(build)
+	ns := BuildPodNamespace(build)
 	opts := &kubeutil.PodOptions{
 		Name:          BuildPodName(build),
 		Namespace:     ns,
@@ -247,6 +273,12 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 			})
 			pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
 				corev1.VolumeMount{Name: "build-source", MountPath: "/source", SubPath: source.SubPath})
+			// Pinned rather than merely preferred: a ReadWriteOnce volume that is
+			// already attached elsewhere cannot be mounted a second time, so a pod
+			// scheduled to the wrong node never starts and never fails on its own.
+			// NodeName is set instead of a nodeSelector because the node running
+			// the devbox need not satisfy this build's own selector.
+			pod.Spec.NodeName = source.NodeName
 		}
 		pod.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{
 			Privileged: kubeutil.PtrTo(true),

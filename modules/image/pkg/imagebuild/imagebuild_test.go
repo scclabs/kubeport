@@ -101,7 +101,10 @@ func TestBuildPodPerMode(t *testing.T) {
 		if pod.Spec.Containers[0].Args[0] != tc.arg {
 			t.Fatalf("%s: args = %v", tc.mode, pod.Spec.Containers[0].Args)
 		}
-		if pod.Namespace != wellknown.BuildNamespace("acme") {
+		// A snapshot or commit mounts a tenant claim, and a claim can only be
+		// mounted from its own namespace, so those modes run in the tenant's
+		// namespace; BuildKit runs isolated in the build namespace.
+		if pod.Namespace != BuildPodNamespace(testBuild(tc.mode)) {
 			t.Fatalf("%s: namespace = %q", tc.mode, pod.Namespace)
 		}
 		if pod.Labels[wellknown.LabelWorkloadKind] != wellknown.WorkloadImageBuild {
@@ -145,6 +148,47 @@ func TestBuildPodMountsSnapshotSource(t *testing.T) {
 	// the devbox module created, not a name this module invents.
 	if got := wellknown.DevBoxSystemDiskClaim("box-1"); got != "box-1-system" {
 		t.Fatalf("claim naming drifted: %q", got)
+	}
+}
+
+// TestBuildPodPinsSnapshotSourceNode pins the placement half of the snapshot
+// contract: the source claim is ReadWriteOnce, so a helper pod that lands on
+// another node waits on a volume it can never attach — silently, for the whole
+// build timeout.
+func TestBuildPodPinsSnapshotSourceNode(t *testing.T) {
+	b := testBuild(imagev1alpha1.BuildModeSnapshot)
+	pod, err := BuildPod(b, BuildSource{Claim: "box-1-system", SubPath: "upper", NodeName: "worker-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pod.Spec.NodeName != "worker-1" {
+		t.Fatalf("snapshot pod nodeName = %q, want worker-1", pod.Spec.NodeName)
+	}
+	// Without a resolved node the pod must stay schedulable rather than pinned
+	// to the empty string, which no node matches.
+	pod, err = BuildPod(b, BuildSource{Claim: "box-1-system", SubPath: "upper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pod.Spec.NodeName != "" {
+		t.Fatalf("unpinned pod nodeName = %q, want empty", pod.Spec.NodeName)
+	}
+}
+
+// TestBuildPodNamespaceFollowsSource is the reason snapshots stopped hanging at
+// ContainerCreating: Kubernetes resolves a claim name only inside the pod's own
+// namespace, so a pod in {workspace}-build can never mount the devbox's disk.
+func TestBuildPodNamespaceFollowsSource(t *testing.T) {
+	cases := map[imagev1alpha1.ImageBuildMode]string{
+		imagev1alpha1.BuildModeSnapshot: wellknown.WorkspaceNamespace("acme"),
+		imagev1alpha1.BuildModeCommit:   wellknown.WorkspaceNamespace("acme"),
+		imagev1alpha1.BuildModeBuildKit: wellknown.BuildNamespace("acme"),
+		imagev1alpha1.BuildModeImport:   wellknown.BuildNamespace("acme"),
+	}
+	for mode, want := range cases {
+		if got := BuildPodNamespace(testBuild(mode)); got != want {
+			t.Fatalf("%s: namespace = %q, want %q", mode, got, want)
+		}
 	}
 }
 

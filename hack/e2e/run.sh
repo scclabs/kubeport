@@ -301,24 +301,59 @@ kubectl -n "$NAMESPACE" rollout status deployment/kp-registry --timeout=120s
 # than waiting, which is what makes a wrong order a fast failure.
 kubectl -n e2e wait --for=jsonpath='{.status.phase}'=Running devbox/e2e-box --timeout=180s
 
+# dump_export_failure prints the four things that explain a snapshot that never
+# finished: what the controller decided, what the pod is doing, why the apiserver
+# thought so, and what the helper itself said. Without it the only visible fact
+# is "did not finish", which is equally true of a missing volume, a wrong node
+# and a broken push.
+dump_export_failure() {
+  set +e
+  printf '\n--- imagebuild ---\n' >&2
+  kubectl get imagebuild e2e-snapshot -o yaml >&2
+  printf '\n--- build pod ---\n' >&2
+  # A snapshot pod runs in the tenant namespace: a claim is mountable only from
+  # its own namespace. Both are printed because the placement is the thing that
+  # used to be wrong.
+  kubectl -n e2e get pod kp-build-e2e-snapshot -o wide >&2
+  kubectl -n e2e describe pod kp-build-e2e-snapshot >&2
+  kubectl -n "${NAMESPACE}" get pod kp-build-e2e-snapshot -o wide >&2
+  printf '\n--- build pod logs ---\n' >&2
+  kubectl -n e2e logs kp-build-e2e-snapshot >&2
+  printf '\n--- events ---\n' >&2
+  kubectl -n e2e get events --sort-by=.lastTimestamp >&2
+  printf '\n--- system disk ---\n' >&2
+  kubectl -n e2e get pvc -o wide >&2
+  kubectl get pv -o wide >&2
+  set -e
+}
+
 phase "exporting the devbox into an image"
 kubectl apply -f test/e2e/manifests/imagebuild.yaml
 # The build either succeeds or has already failed with a reason; waiting on the
 # phase alone would turn a Failed build into a timeout. `kubectl wait` cannot
 # express "either terminal state", so poll both.
 exported=0
-for _ in $(seq 1 60); do
+# The budget outlives the fixture's own timeoutSeconds (300) on purpose: the
+# build controller is what turns an overrunning build into a Failed phase with a
+# reason, and a poll that gives up first reports "did not finish" — true, and
+# useless. Ten seconds of slack past the build's own deadline is enough for the
+# controller's 10s requeue to observe it.
+for _ in $(seq 1 900); do
   phase_now="$(kubectl get imagebuild e2e-snapshot -o jsonpath='{.status.phase}' 2>/dev/null || true)"
   case "$phase_now" in
     Succeeded) exported=1; break ;;
     Failed)
       kubectl get imagebuild e2e-snapshot -o jsonpath='{.status.conditions[?(@.type=="Build")].message}{"\n"}' >&2 || true
+      dump_export_failure
       die "image export failed"
       ;;
   esac
-  sleep 5
+  sleep 1
 done
-[ "$exported" = 1 ] || die "image export did not finish in 300s"
+if [ "$exported" != 1 ]; then
+  dump_export_failure
+  die "image export did not finish in 900s (200s past the build's own timeoutSeconds)"
+fi
 
 # The push landed somewhere real: read the registry back. The helper's status
 # only asserts what it intended to push; this asserts what the registry holds.

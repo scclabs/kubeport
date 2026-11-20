@@ -46,6 +46,20 @@ modules/rl/
 
 apis/rl, apis/sandbox (env role), apis/storage; verl / OpenRLHF
 
+## Contract
+
+- Owns `RLJob`.
+- Emits one `SandboxClaim` per environment role. `apis/sandbox` is a contract
+  here, not a module import: the claim is created through the API, and the
+  sandbox module escalates it to a pod.
+- Emits the rollout and trainer pods with their Services, and the role topology
+  from `spec.rollout` / `spec.environment` / `spec.trainer` that the console
+  renders. A role is a typed field, not a convention in a pod name.
+- Emits `status.phase` and the per-role readiness the trainer waits on, so a
+  restart of one role does not mark the job Running while another is still
+  starting.
+- Reads outside its own kinds: pods, Services, and the claims it owns.
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/rl/...`.
@@ -53,6 +67,10 @@ apis/rl, apis/sandbox (env role), apis/storage; verl / OpenRLHF
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

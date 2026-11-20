@@ -15,6 +15,24 @@ becomes an API call in a spoke, and the spoke's controllers decide what
 happens. The moment the hub imported `modules/train`, it would start growing a
 second opinion about what a TrainJob means.
 
+## Contract
+
+- Owns `ManagedCluster` — the aggregation plane's only CRD. Everything else the
+  hub knows about a cluster is derived: its tunnel session, its health probe, its
+  inventory. A second CRD here would mean the hub had started keeping state a
+  spoke should own.
+- Emits, per request, the identity the spoke authorizes: `Impersonate-User` and
+  `Impersonate-Group` derived from the caller's `*identity.Principal`. The hub
+  says who is calling and the spoke's RBAC decides what that may do — no verb is
+  checked here, or the platform would grow a second, divergent policy.
+- Emits enrollment material: a single-use token exchanged for a CSR and a
+  CA-signed agent certificate, so adding a cluster needs no shared secret.
+- Emits the kind table and the OpenAPI document generated from it. A kind missing
+  from the table is invisible to `kpctl schema`, the console and MCP even though
+  the spoke serves it, which is why adding a kind is a change here too.
+- Holds no per-cluster state past the route pool: drop the session and the next
+  request re-derives everything.
+
 ## Shape
 
 ```

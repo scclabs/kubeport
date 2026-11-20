@@ -56,6 +56,16 @@ apis/wellknown; core Pods and PersistentVolumeClaims by label. No metrics-server
 and no Kueue quota: usage is derived from what the objects themselves state, so
 the bill does not depend on a monitoring stack being up.
 
+## Contract
+
+- Owns `UsageRecord`, `BillingRule`.
+- Emits `UsageRecord` rows labelled with `WorkloadLabels` and the billing mode,
+  so a row attributes to a workspace, pool and workload kind with no join
+  against the module that created the workload.
+- Attribution is by label, not by import. What arrives from `apis/` here is the
+  label vocabulary and the claim status fields it reads — never another module's
+  controller or business logic.
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/metering/...`.
@@ -63,6 +73,10 @@ the bill does not depend on a monitoring stack being up.
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

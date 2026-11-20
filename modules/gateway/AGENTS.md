@@ -25,6 +25,17 @@ modules/gateway/
 
 apis/gateway, apis/devbox; the tunnel or ingress in front of it
 
+## Contract
+
+- Owns `SSHGateway`, `SSHRoute`.
+- Emits the SSH entry `Service` and its backing pod per gateway, and the
+  resolved host/port an `SSHRoute` reports. `kpctl devbox forward` and the
+  console's terminal both dial that status rather than a Service they compute.
+- Routing is data, not code: adding a route is a CR, so the gateway holds no
+  per-box configuration and a crash loses nothing.
+- Reads outside its own kinds: the pods a route points at, and the Service it
+  owns.
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/gateway/...`.
@@ -32,6 +43,10 @@ apis/gateway, apis/devbox; the tunnel or ingress in front of it
   `integration` build tag. Run `make manifests` first — envtest loads the CRDs
   the chart ships, so the chart and the tests can never drift.
 - Reconciler tests assert on status conditions, not on log output.
+- `pkg/` is the pure layer: no network calls, no cluster reads or writes.
+  Anything that talks to the API server belongs in `controller/`. A pure helper
+  there without a unit test is unfinished — being testable without a cluster is
+  the reason it lives apart from the reconciler at all.
 
 ## Change protocol
 

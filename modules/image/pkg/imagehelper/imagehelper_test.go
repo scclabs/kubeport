@@ -22,8 +22,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -239,5 +242,66 @@ func TestIsPlaintext(t *testing.T) {
 	got[0] = "tampered"
 	if PlaintextHosts()[0] != "kp-registry.kp-system.svc:5000" {
 		t.Fatal("PlaintextHosts hands out the live slice")
+	}
+	if s := Scheme("kp-registry.kp-system.svc:5000"); s != "http" {
+		t.Fatalf("Scheme = %q, want http", s)
+	}
+	if s := Scheme("harbor.example.com"); s != "https" {
+		t.Fatalf("Scheme = %q, want https", s)
+	}
+}
+
+// TestPushBlobAnonymously is the path the e2e registry takes: a plaintext
+// registry with no credential at all must still accept a push.
+//
+// The helper no longer refuses one up front — whether a registry wants a
+// credential is a question only the registry can answer — so this pins that the
+// attempt is made with no Authorization header and completes the upload.
+func TestPushBlobAnonymously(t *testing.T) {
+	t.Cleanup(func() { SetPlaintextRegistries(nil) })
+
+	var (
+		uploads int
+		auth    []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		switch {
+		case r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, "/v2/e2e/snapshot/blobs/"):
+			w.WriteHeader(http.StatusNotFound) // nothing there yet
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/e2e/snapshot/blobs/uploads/":
+			uploads++
+			w.Header().Set("Location", "/v2/e2e/snapshot/blobs/uploads/u1")
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && r.URL.Path == "/v2/e2e/snapshot/blobs/uploads/u1":
+			if r.URL.Query().Get("digest") == "" {
+				t.Error("upload committed without a digest")
+			}
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	SetPlaintextRegistries([]string{host})
+	ref := Ref{Registry: host, Repo: "e2e/snapshot", Tag: "1"}
+
+	d, err := NewClient(ref, Credential{}).PushBlob(context.Background(), MediaTypeLayerGzip, []byte("layer"))
+	if err != nil {
+		t.Fatalf("anonymous push: %v", err)
+	}
+	if uploads != 1 {
+		t.Fatalf("uploads = %d, want 1", uploads)
+	}
+	if want := Digest([]byte("layer")).Digest; d.Digest != want {
+		t.Fatalf("digest = %s, want %s", d.Digest, want)
+	}
+	for _, a := range auth {
+		if a != "" {
+			t.Fatalf("a credential-less push sent Authorization: %q", a)
+		}
 	}
 }

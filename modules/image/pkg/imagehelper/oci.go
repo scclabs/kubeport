@@ -243,8 +243,15 @@ func PlaintextHosts() []string {
 	return append([]string(nil), plaintextRegistries...)
 }
 
-func (c *Client) scheme() string {
-	if IsPlaintext(c.Ref.Registry) {
+func (c *Client) scheme() string { return Scheme(c.Ref.Registry) }
+
+// Scheme reports the scheme a client uses for host.
+//
+// Exported so a caller can say which one it took: a push that failed against a
+// registry speaking the other protocol reads as an auth or connectivity
+// problem, and the scheme it actually used is the first thing to rule out.
+func Scheme(host string) string {
+	if IsPlaintext(host) {
 		return "http"
 	}
 	return "https"

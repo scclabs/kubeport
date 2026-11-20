@@ -122,6 +122,7 @@ wait || die "a kind cluster failed to come up"
 
 for c in "$HUB_CLUSTER" $SPOKES; do
   kind get kubeconfig --name "$c" > "$WORKDIR/$c.kubeconfig" || die "no kubeconfig for $c"
+  chmod 600 "$WORKDIR/$c.kubeconfig"
 done
 HUB_KUBECONFIG="$WORKDIR/$HUB_CLUSTER.kubeconfig"
 
@@ -143,7 +144,7 @@ phase "installing kp-hub into $HUB_CLUSTER"
 # The hub watches ManagedCluster, which ships in the cluster chart; a hub
 # cluster runs no operator, so the CRD is applied on its own.
 hub apply -f charts/kp-cluster/crds/cluster.scclabs.dev_managedclusters.yaml >/dev/null
-helm upgrade --install kp-hub ./charts/kp-hub \
+helm upgrade --install hub ./charts/kp-hub \
   --kubeconfig "$HUB_KUBECONFIG" \
   --namespace "$HUB_NS" --create-namespace \
   --set image.registry="$IMAGE_REPO" \
@@ -248,8 +249,8 @@ spec:
 EOF
 done
 
-hub -n "$HUB_NS" rollout status deploy/kp-hub --timeout=180s >/dev/null
-kubectl --kubeconfig "$HUB_KUBECONFIG" -n "$HUB_NS" port-forward svc/kp-hub "$HUB_PORT":80 \
+hub -n "$HUB_NS" rollout status deploy/hub-kp-hub --timeout=180s >/dev/null
+kubectl --kubeconfig "$HUB_KUBECONFIG" -n "$HUB_NS" port-forward svc/hub-kp-hub "$HUB_PORT":80 \
   >"$WORKDIR/port-forward.log" 2>&1 &
 PF_PID=$!
 for _ in $(seq 1 30); do

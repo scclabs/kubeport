@@ -329,7 +329,7 @@ jobs:
             kubectl --kubeconfig "$kc" get events -A --sort-by=.lastTimestamp | tail -30 || true
           done
           echo '--- hub log ---'
-          kubectl --kubeconfig .e2e/fleet/kp-cc-hub.kubeconfig -n kubeport-system logs -l app.kubernetes.io/name=kp-hub --tail=300 || true
+          kubectl --kubeconfig .e2e/fleet/kp-cc-hub.kubeconfig -n kubeport-system logs -l app.kubernetes.io/name=kp-hub,app.kubernetes.io/instance=hub --tail=300 || true
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -46,6 +46,15 @@ spec:
   displayName: E2E Small
   cpu: 1
   memory: 1Gi
+  # cpu is a real reservation: kubeutil.Pod sets request and limit to the same
+  # value, so this pod needs a full core of its own. The kind control-plane node
+  # is already carrying the API server, kube-system, local-path and the
+  # operator — one core does not fit, and preemption cannot help because the
+  # rejected pod is the incoming one. hack/e2e/kind-config.yaml therefore adds a
+  # worker, and the flavor selects it. Pinning the flavor rather than the box
+  # exercises the nodeSelector path the catalog actually offers.
+  nodeSelector:
+    scclabs.dev/tenant-pool: "true"
 ---
 apiVersion: workspace.scclabs.dev/v1alpha1
 kind: ResourcePool

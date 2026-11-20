@@ -163,16 +163,28 @@ else
   if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
     log "reusing existing cluster"
   else
-    kind create cluster --name "$CLUSTER" --wait 120s >/dev/null
+    # The same two-node shape CI uses; see hack/e2e/kind-config.yaml.
+    kind create cluster --name "$CLUSTER" --config hack/e2e/kind-config.yaml --wait 120s >/dev/null
     CREATED=1
   fi
   kind get kubeconfig --name "$CLUSTER" > "$KUBECONFIG_FILE"
 fi
 
+# The workload image the DevBox fixture asks for. Pulled here rather than left
+# to the kubelet for two reasons: it must reach *every* node (the flavor pins
+# the box to the worker, and an image that only landed on the control plane
+# gives an ErrImageNeverPull pod with no event the Go test can read), and a
+# pull failure then names its image on this log instead of surfacing as a pod
+# stuck at ContainerCreating.
+FIXTURE_IMAGE="${FIXTURE_IMAGE:-busybox:1.36}"
+phase "pulling the fixture image ${FIXTURE_IMAGE}"
+docker pull -q "$FIXTURE_IMAGE" >/dev/null || die "pull ${FIXTURE_IMAGE}"
+
 if [ "$IMAGE_LOAD" = 1 ]; then
-  require_budget 120 "image load"
-  phase "loading the operator image (no registry needed)"
-  if ! kind load docker-image --name "$CLUSTER" "${IMAGE_REPO}:${IMAGE_TAG}"; then
+  require_budget 180 "image load"
+  phase "loading the operator and fixture images (no registry needed)"
+  # No --nodes: on a multi-node cluster this loads every node.
+  if ! kind load docker-image --name "$CLUSTER" "${IMAGE_REPO}:${IMAGE_TAG}" "$FIXTURE_IMAGE"; then
     die "kind load failed; on a vcluster set IMAGE_LOAD=0 (it shares the host runtime)"
   fi
 else

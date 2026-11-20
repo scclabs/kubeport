@@ -200,6 +200,13 @@ jobs:
         with:
           version: v0.27.0
           cluster_name: kubeport-e2e
+          # Two nodes: the control plane runs the platform, the worker exists to
+          # run tenant pods. A single-node cluster has no core left to hand out
+          # once the API server, kube-system, local-path and the operator are
+          # placed, so the fixture's 1-core flavor never schedules. The file
+          # carries the reasoning and the label the fixture's InstanceType
+          # selects on.
+          config: hack/e2e/kind-config.yaml
       - name: point the driver at it
         run: echo "KP_E2E_KUBECONFIG=$HOME/.kube/config" >> "$GITHUB_ENV"
       # hack/e2e/run.sh owns the budget and exits 0 with a SKIP line when the
@@ -240,7 +247,16 @@ jobs:
           echo '--- workspaces ---'
           kubectl get workspaces -o yaml || true
           echo '--- devboxes ---'
-          kubectl get devboxes -o wide || true
+          # -A matters: the box lives in the tenant namespace, and a bare
+          # `kubectl get devboxes` reports "No resources found in default
+          # namespace", which reads like the object was never created.
+          kubectl get devboxes -A -o wide || true
+          echo '--- workload pod ---'
+          kubectl -n e2e get pod,svc,pvc,devbox -o wide || true
+          kubectl -n e2e describe pod -l app.kubernetes.io/name=devbox || true
+          echo '--- node capacity ---'
+          kubectl get nodes -o wide || true
+          kubectl describe nodes | grep -A6 'Allocated resources' || true
           echo '--- events ---'
           kubectl -n kubeport-system get events --sort-by=.lastTimestamp | tail -40 || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true

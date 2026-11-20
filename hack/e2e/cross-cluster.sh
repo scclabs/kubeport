@@ -28,17 +28,18 @@
 #   - an impersonated identity with no RBAC on the spoke (authorization) —
 #     which it had, because `kp:workspace:<ws>` was minted and bound nowhere.
 #
-# The spokes deliberately run **no operator**. What is under test is the hub's
-# path to a *real* API server, so each spoke gets only the CRDs and the objects
-# this script creates with kubectl. A failure here is therefore a hub or RBAC
-# defect, never a reconciler's.
+# The spokes run the real operator, and the script creates only the Workspace.
+# Everything that makes the tenant reachable — the namespace, the per-role
+# ClusterRoles, and the RoleBinding for `kp:workspace:<ws>` — has to come from
+# the tenancy reconciler, because that reconciler is what a hand-written copy
+# would let drift. The third failure above was exactly such a drift.
 #
 # Topology (three single-node clusters, all on docker's shared `kind` bridge,
 # which is what makes spoke-to-spoke-by-IP reachable without extra plumbing):
 #
 #   kp-cc-hub   kp-hub + both spokes' kubeconfig Secrets + ManagedCluster objects
-#   kp-cc-az1   Workspace fleet-a, an SSHKey in it
-#   kp-cc-az2   Workspace fleet-b, and nothing else
+#   kp-cc-az1   operator + Workspace fleet-a, an SSHKey in it
+#   kp-cc-az2   operator + Workspace fleet-b, and nothing else
 #
 # Usage:  hack/e2e/cross-cluster.sh          # create, assert, delete
 #         KP_CC_KEEP=1 hack/e2e/cross-cluster.sh
@@ -156,20 +157,33 @@ helm upgrade --install hub ./charts/kp-hub \
 log "hub running in $HUB_NS"
 
 # --- 4. The spokes ----------------------------------------------------------
-# CRDs only: this tier is about the hub's path to a real API server, so the
-# objects below are created with kubectl and no reconciler is in the loop.
+# Each spoke runs the real operator, because the assertion below is about what
+# the product's own tenancy reconciler grants — not about what this script can
+# write by hand. A hand-written copy of that RBAC would pass while the code it
+# copies is wrong, and a copy that drifts from the code is how the original gap
+# stayed invisible: AGENTS.md promised the group binding and nothing emitted it.
 for s in $SPOKES; do
-  phase "seeding $s"
-  spoke "$s" apply -f charts/kp-cluster/crds/ >/dev/null
+  phase "installing the operator on $s"
+  helm upgrade --install kp ./charts/kp-cluster \
+    --kubeconfig "$WORKDIR/$s.kubeconfig" \
+    --namespace "$HUB_NS" --create-namespace \
+    --set deploymentMode=allInOne \
+    --set image.registry="$IMAGE_REPO" \
+    --set image.tag="$IMAGE_TAG" \
+    --set image.pullPolicy=Never \
+    --set agent.enabled=false \
+    --set fileagent.enabled=false \
+    --set operator.metricsAddr=:0 \
+    --set operator.healthAddr=:0 \
+    --wait --timeout 5m >/dev/null
 done
 
 ws_for() { case "$1" in *az1) echo fleet-a;; *) echo fleet-b;; esac; }
 for s in $SPOKES; do
   ws="$(ws_for "$s")"
-  spoke "$s" create namespace "$ws" >/dev/null
-  # A Workspace and, on az1 only, an object inside its tenant namespace. The
-  # only difference between the two clusters afterwards is this object, so an
-  # assertion that finds it on az1 and not on az2 cannot pass by coincidence.
+  # Only the Workspace is applied. The namespace, the per-role ClusterRoles and
+  # both RoleBindings — including the one for kp:workspace:<ws> — have to come
+  # from the reconciler, or the assertion proves nothing about the code.
   cat <<EOF | spoke "$s" apply -f - >/dev/null
 apiVersion: workspace.scclabs.dev/v1alpha1
 kind: Workspace
@@ -181,8 +195,29 @@ spec:
     - name: alice@$ws
       role: owner
 EOF
+
+  phase "waiting for $s to reconcile $ws"
+  ready=""
+  for _ in $(seq 1 60); do
+    if spoke "$s" get rolebinding kp-group -n "$ws" >/dev/null 2>&1; then ready=1; break; fi
+    sleep 2
+  done
+  [ -n "$ready" ] || {
+    spoke "$s" get workspaces -o wide || true
+    spoke "$s" -n "$HUB_NS" logs -l app.kubernetes.io/name=kubeport --tail=80 || true
+    die "$s never produced the kp-group RoleBinding in $ws"
+  }
+  # The subject must be the group the hub impersonates. A binding to Users only
+  # authorizes the per-member path and leaves every proxied call a 403.
+  spoke "$s" get rolebinding kp-group -n "$ws" -o jsonpath='{.subjects[*].name}' \
+    | grep -qx "kp:workspace:$ws" \
+    || die "$s bound kp-group to the wrong subject; want kp:workspace:$ws"
+  log "$s reconciled $ws, group binding present"
 done
 
+# On az1 only, an object inside the tenant namespace: the one thing that makes
+# the two clusters distinguishable, so "az2 does not answer with az1's object"
+# cannot pass by accident.
 spoke "${SPOKES%% *}" apply -f - >/dev/null <<'EOF'
 apiVersion: workspace.scclabs.dev/v1alpha1
 kind: SSHKey
@@ -193,37 +228,6 @@ spec:
   owner: alice@fleet-a
   publicKey: ssh-rsa AAAAone
 EOF
-
-# The RBAC the hub's impersonated identity is evaluated against. The workspace
-# controller emits exactly these objects; here they are written by hand because
-# no operator runs on a spoke.
-for s in $SPOKES; do
-  ws="$(ws_for "$s")"
-  spoke "$s" apply -f - >/dev/null <<EOF
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: kp-ws-$ws-group
-rules:
-  - apiGroups: ["*"]
-    resources: ["*"]
-    verbs: ["get", "list", "watch"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: kp-group
-  namespace: $ws
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: kp-ws-$ws-group
-subjects:
-  - apiGroup: rbac.authorization.k8s.io
-    kind: Group
-    name: kp:workspace:$ws
-EOF
-done
 
 # --- 5. Registration --------------------------------------------------------
 # Direct mode: the hub reads a kubeconfig out of a Secret in its own namespace

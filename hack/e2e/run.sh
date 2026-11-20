@@ -483,9 +483,25 @@ spec:
 EOF
 
 HUB_PORT="${HUB_PORT:-18080}"
+# The agent is a named member of the tenant, not an anonymous caller. A claim
+# and a job are creates, and the group binding only grants the viewer verbs: a
+# create is `create`, which belongs to the role the member list assigns. The
+# key's user plus its key id render to `e2e-user@e2e`, which is exactly the
+# member name the fixture's Workspace lists — that is the whole point of the
+# naming contract, and an anonymous principal would be 403 here.
+AGENT_KEY="kp-e2e-agent"
+AGENT_HASH="$(printf '%s' "$AGENT_KEY" | python3 -I -c \
+  'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+cat > .e2e/keys.yaml <<EOF
+keys:
+  - user: e2e-user
+    keyID: e2e
+    hash: ${AGENT_HASH}
+EOF
+
 KUBECONFIG="$KUBECONFIG_FILE" .e2e/bin/kp-hub \
   --listen-addr "127.0.0.1:${HUB_PORT}" \
-  --allow-anonymous \
+  --keys-file .e2e/keys.yaml \
   --tunnel-addr "" \
   --metrics-addr 127.0.0.1:18081 \
   --health-addr 127.0.0.1:18082 \
@@ -506,7 +522,8 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kp_sandbox_claim","arguments":{"pool":"kp-agent","ttlSeconds":300,"name":"agent-claim"}}}' \
   "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kp_rl_submit\",\"arguments\":{\"spec\":{\"framework\":\"verl\",\"algorithm\":\"grpo\",\"rollout\":{\"image\":\"${FIXTURE_IMAGE}\",\"resourcePool\":\"e2e\",\"instanceType\":\"e2e-small\",\"replicas\":1},\"trainer\":{\"image\":\"${FIXTURE_IMAGE}\",\"resourcePool\":\"e2e\",\"instanceType\":\"e2e-small\",\"nodes\":1}}}}}" \
-  | .e2e/bin/kpctl --hub "http://127.0.0.1:${HUB_PORT}" --cluster e2e --workspace e2e --no-color \
+  | .e2e/bin/kpctl --hub "http://127.0.0.1:${HUB_PORT}" --api-key "$AGENT_KEY" \
+      --cluster e2e --workspace e2e --no-color \
       mcp serve >.e2e/mcp.out 2>.e2e/mcp.err \
   || { cat .e2e/mcp.err; die "kpctl mcp serve exited non-zero"; }
 

@@ -293,7 +293,9 @@ jobs:
   fleet:
     name: fleet (kind x2 + hub)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Three clusters, not one, and the driver bounds each kpctl call so a
+    # stalled fan-out fails as a named timeout rather than running the clock.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

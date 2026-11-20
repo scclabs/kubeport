@@ -260,22 +260,42 @@ done
 curl -fsS "http://127.0.0.1:${HUB_PORT}/healthz" >/dev/null || die "kp-hub did not become reachable"
 
 KPCTL="$WORKDIR/bin/kpctl"
-kp() { "$KPCTL" --hub "http://127.0.0.1:${HUB_PORT}" --no-color "$@"; }
+# Every kpctl call is bounded. /api/v1/clusters fans out to each registered
+# cluster for health and inventory, and the hub's dynamic clients carry no
+# request timeout of their own — so one unresponsive spoke makes the call
+# block forever, and a caller that just waits hangs the whole job until CI
+# kills it 25 minutes later. A timeout names the failure instead.
+KP_CC_CALL_TIMEOUT="${KP_CC_CALL_TIMEOUT:-45}"
+kp() { timeout "$KP_CC_CALL_TIMEOUT" "$KPCTL" --hub "http://127.0.0.1:${HUB_PORT}" --no-color "$@"; }
+# kp_soft is the same call with the timeout made legible to the retry loops.
+kp_soft() {
+  local out
+  out="$(kp "$@" 2>&1)" && { printf '%s' "$out"; return 0; }
+  case $? in 124) printf '{"code":"TIMEOUT","message":"kpctl %s exceeded %ss"}' "$*" "$KP_CC_CALL_TIMEOUT" ;; *) printf '%s' "$out" ;; esac
+  return 1
+}
 
 # --- 6. Assertions ----------------------------------------------------------
 phase "asserting both clusters are registered and healthy"
 missing=""
-for _ in $(seq 1 60); do
-  listed="$(kp cluster list -o json 2>/dev/null || true)"
+for attempt in $(seq 1 15); do
+  listed="$(kp_soft cluster list -o json 2>/dev/null || true)"
   missing=""
   for s in $SPOKES; do
     printf '%s' "$listed" | grep -q "\"$s\"" || missing="$missing $s"
   done
   [ -z "$missing" ] && break
+  # A bounded call that times out is retried, but the log says so: otherwise a
+  # slow fan-out looks identical to a hang from the outside.
+  log "attempt $attempt: clusters not yet listed (${missing# })"
   sleep 2
 done
-[ -z "$missing" ] || die "cluster list never showed:$missing
+if [ -n "$missing" ]; then
+  hub -n "$HUB_NS" get managedclusters -o wide || true
+  hub -n "$HUB_NS" get pods -o wide || true
+  die "cluster list never showed:$missing
 $listed"
+fi
 log "kpctl cluster list sees $(echo $SPOKES)"
 
 phase "asserting a proxied read reaches the right cluster"
@@ -288,7 +308,7 @@ ws2="$(ws_for "$second")"
 
 got=""
 for _ in $(seq 1 30); do
-  got="$(kp --cluster "$first" --workspace "$ws1" get sshkeys -o json 2>&1 || true)"
+  got="$(kp_soft --cluster "$first" --workspace "$ws1" get sshkeys -o json || true)"
   printf '%s' "$got" | grep -q 'fleet-key' && break
   sleep 2
 done
@@ -297,7 +317,7 @@ printf '%s' "$got" | grep -q 'fleet-key' \
 $got"
 log "$first answered for $ws1"
 
-other="$(kp --cluster "$second" --workspace "$ws2" get sshkeys -o json 2>&1 || true)"
+other="$(kp_soft --cluster "$second" --workspace "$ws2" get sshkeys -o json || true)"
 if printf '%s' "$other" | grep -q 'fleet-key'; then
   die "$second returned $ws1's object — the two clusters are not distinct:
 $other"

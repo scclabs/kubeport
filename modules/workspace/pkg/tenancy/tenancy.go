@@ -134,6 +134,57 @@ func RoleBinding(ws *workspacev1alpha1.Workspace, role, namespace string) *rbacv
 	}
 }
 
+// GroupRoleName is the ClusterRole bound to the tenant's impersonation group.
+func GroupRoleName(workspace string) string {
+	return RoleName(workspace, "group")
+}
+
+// GroupClusterRole is the role the hub's impersonation group carries.
+//
+// It exists because the hub impersonates a group as well as a username, and a
+// group with no binding authorizes nothing: `kpctl --cluster` reaches the spoke
+// as "kubeport:relay" plus "kp:workspace:<ws>", and without this every proxied
+// request is 403 even though the per-member bindings next to it look right.
+//
+// The verbs are the viewer set, not the broadest role any member holds. The
+// group carries no role information — identity.Principal derives it from the
+// workspace alone — so binding it to a write role would hand a viewer the
+// member's verbs. What the group establishes is that a caller the hub already
+// authenticated belongs to this tenant and may read inside it; which role that
+// caller holds is still decided by the per-user binding, which is the only
+// place the member list is consulted.
+func GroupClusterRole(ws *workspacev1alpha1.Workspace) *rbacv1.ClusterRole {
+	return &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   GroupRoleName(ws.Name),
+			Labels: NamespaceLabels(ws),
+		},
+		Rules: []rbacv1.PolicyRule{{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: roleVerbs["viewer"]}},
+	}
+}
+
+// GroupRoleBinding binds the tenant's impersonation group into the namespace.
+//
+// It is always emitted, including for a workspace with no members: the group
+// is what the hub presents, and a tenant namespace that only becomes reachable
+// once somebody is listed in the spec would make "the hub can see this
+// workspace" depend on a second reconcile of a different object.
+func GroupRoleBinding(ws *workspacev1alpha1.Workspace, namespace string) *rbacv1.RoleBinding {
+	return &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      RoleBindingName("group"),
+			Namespace: namespace,
+			Labels:    NamespaceLabels(ws),
+		},
+		RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: GroupRoleName(ws.Name)},
+		Subjects: []rbacv1.Subject{{
+			Kind:     rbacv1.GroupKind,
+			APIGroup: rbacv1.GroupName,
+			Name:     wellknown.ImpersonationGroup(ws.Name),
+		}},
+	}
+}
+
 // AuthorizedKeys collects every member's SSH public keys.
 //
 // It is a pure function of the spec so the devbox module can mount the secret

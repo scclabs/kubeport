@@ -133,8 +133,15 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 // ensureRBAC creates one ClusterRole per membership role and binds the
 // members into the namespace.
 func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	// The impersonation group is the path every hub-proxied request takes, and
+	// it is not one of the membership roles, so it is emitted first and kept
+	// outside the loop below.
+	if err := r.ensureGroupRBAC(ctx, ws, ns); err != nil {
+		return err
+	}
+
 	roles := tenancy.Roles(ws)
-	keep := map[string]bool{}
+	keep := map[string]bool{tenancy.GroupRoleName(ws.Name): true}
 	for _, role := range roles {
 		keep[tenancy.RoleName(ws.Name, role)] = true
 
@@ -182,7 +189,8 @@ func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alp
 	}
 
 	// Bindings for roles that no longer have members must go, or a removed
-	// member keeps access after their entry disappears from the spec.
+	// member keeps access after their entry disappears from the spec. The
+	// group binding is in keep, so it survives this sweep.
 	var bindings rbacv1.RoleBindingList
 	if err := r.List(ctx, &bindings, client.InNamespace(ns), client.MatchingLabels(tenancy.NamespaceLabels(ws))); err != nil {
 		return fmt.Errorf("list rolebindings in %s: %w", ns, err)
@@ -198,6 +206,60 @@ func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alp
 		}
 		if err := r.Delete(ctx, rb); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete stale rolebinding %s/%s: %w", ns, rb.Name, err)
+		}
+	}
+	return nil
+}
+
+// ensureGroupRBAC emits the ClusterRole and binding for the tenant's
+// impersonation group.
+//
+// It is separate from ensureRBAC's role loop because it is not a membership
+// role: no member carries it, and the subject is a Group rather than a list of
+// User names. Without it `kpctl --cluster` gets a 403 from the hub on every
+// request — the impersonated identity has the group, nothing on this side
+// authorizes it, and the per-member bindings next to it match a different
+// subject.
+func (r *WorkspaceReconciler) ensureGroupRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	desiredRole := tenancy.GroupClusterRole(ws)
+	var cr rbacv1.ClusterRole
+	err := r.Get(ctx, client.ObjectKey{Name: desiredRole.Name}, &cr)
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := controllerutil.SetControllerReference(ws, desiredRole, r.Scheme()); err != nil {
+			return fmt.Errorf("own group clusterrole: %w", err)
+		}
+		if err := r.Create(ctx, desiredRole); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create group clusterrole %s: %w", desiredRole.Name, err)
+		}
+	case err != nil:
+		return fmt.Errorf("get group clusterrole %s: %w", desiredRole.Name, err)
+	default:
+		cr.Rules = desiredRole.Rules
+		cr.Labels = desiredRole.Labels
+		if err := r.Update(ctx, &cr); err != nil {
+			return fmt.Errorf("update group clusterrole %s: %w", cr.Name, err)
+		}
+	}
+
+	want := tenancy.GroupRoleBinding(ws, ns)
+	var rb rbacv1.RoleBinding
+	err = r.Get(ctx, client.ObjectKey{Namespace: ns, Name: want.Name}, &rb)
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := controllerutil.SetControllerReference(ws, want, r.Scheme()); err != nil {
+			return fmt.Errorf("own group rolebinding: %w", err)
+		}
+		if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create group rolebinding %s/%s: %w", ns, want.Name, err)
+		}
+	case err != nil:
+		return fmt.Errorf("get group rolebinding %s/%s: %w", ns, want.Name, err)
+	default:
+		rb.Subjects = want.Subjects
+		rb.RoleRef = want.RoleRef
+		if err := r.Update(ctx, &rb); err != nil {
+			return fmt.Errorf("update group rolebinding %s/%s: %w", ns, rb.Name, err)
 		}
 	}
 	return nil

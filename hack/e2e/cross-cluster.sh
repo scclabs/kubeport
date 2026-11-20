@@ -1,0 +1,302 @@
+#!/usr/bin/env bash
+# Copyright 2026 The scclabs Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The multi-cluster acceptance: two kind compute clusters registered behind one
+# kp-hub, driven through `kpctl --cluster`.
+#
+# This is the one property a single-cluster e2e cannot reach. `hack/e2e/run.sh`
+# proves the twelve modules compose inside one API server; that says nothing
+# about whether the hub can authenticate to a second cluster, resolve a tenant
+# namespace there, and get an answer back under impersonation. Those three
+# failures are all HTTP-shaped and all invisible to a unit test:
+#
+#   - a kubeconfig Secret the hub cannot read (registration),
+#   - an api-server URL that is 127.0.0.1 from the caller's machine but not from
+#     a pod (reachability),
+#   - an impersonated identity with no RBAC on the spoke (authorization) —
+#     which it had, because `kp:workspace:<ws>` was minted and bound nowhere.
+#
+# The spokes deliberately run **no operator**. What is under test is the hub's
+# path to a *real* API server, so each spoke gets only the CRDs and the objects
+# this script creates with kubectl. A failure here is therefore a hub or RBAC
+# defect, never a reconciler's.
+#
+# Topology (three single-node clusters, all on docker's shared `kind` bridge,
+# which is what makes spoke-to-spoke-by-IP reachable without extra plumbing):
+#
+#   kp-cc-hub   kp-hub + both spokes' kubeconfig Secrets + ManagedCluster objects
+#   kp-cc-az1   Workspace fleet-a, an SSHKey in it
+#   kp-cc-az2   Workspace fleet-b, and nothing else
+#
+# Usage:  hack/e2e/cross-cluster.sh          # create, assert, delete
+#         KP_CC_KEEP=1 hack/e2e/cross-cluster.sh
+set -euo pipefail
+
+HUB_CLUSTER="${KP_CC_HUB_CLUSTER:-kp-cc-hub}"
+SPOKES="${KP_CC_SPOKES:-kp-cc-az1 kp-cc-az2}"
+KEEP="${KP_CC_KEEP:-0}"
+IMAGE_REPO="${KP_CC_IMAGE_REPO:-kp-fleet}"
+IMAGE_TAG="${KP_CC_IMAGE_TAG:-cc}"
+HUB_IMAGE="${IMAGE_REPO}/kp-hub:${IMAGE_TAG}"
+HUB_NS="kubeport-system"
+HUB_PORT="${KP_CC_HUB_PORT:-18080}"
+WORKDIR=".e2e/fleet"
+
+log()  { printf '  %s\n' "$*"; }
+phase() { printf '\n==> %s\n' "$*"; }
+die()  { printf '\nFAILED: %s\n' "$*" >&2; exit 1; }
+
+created=()
+cleanup() {
+  local code=$?
+  if [ "${#created[@]}" -gt 0 ] && [ "$KEEP" != 1 ]; then
+    phase "deleting kind clusters: ${created[*]}"
+    for c in "${created[@]}"; do
+      kind delete cluster --name "$c" >/dev/null 2>&1 || true
+    done
+  elif [ "${#created[@]}" -gt 0 ]; then
+    printf '\nKP_CC_KEEP=1: left %s running\n' "${created[*]}"
+  fi
+  if [ "$KEEP" != 1 ]; then rm -rf "$WORKDIR"; fi
+  exit $code
+}
+trap cleanup EXIT
+
+need() { command -v "$1" >/dev/null || die "$1 is required"; }
+for bin in kind kubectl helm docker go; do need "$bin"; done
+
+mkdir -p "$WORKDIR/bin"
+
+# --- 1. Images --------------------------------------------------------------
+# Built from this tree, for the same reason run.sh does: installing a published
+# image would test the registry, not the commit.
+phase "building kp-hub and kp-all-in-one (linux/amd64)"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$WORKDIR/bin/kp-hub" ./cmd/kp-hub
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$WORKDIR/bin/kp-all-in-one" ./cmd/kp-all-in-one
+# kpctl runs on the runner, not in a cluster, so it is built for the host.
+CGO_ENABLED=0 go build -trimpath -o "$WORKDIR/bin/kpctl" ./cmd/kpctl
+
+for c in kp-hub kp-all-in-one; do
+  ctx="$WORKDIR/ctx-$c"; mkdir -p "$ctx"
+  cp "$WORKDIR/bin/$c" "$ctx/component"
+  cat > "$ctx/Dockerfile" <<'EOF'
+FROM gcr.io/distroless/static:nonroot
+COPY component /usr/local/bin/component
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/component"]
+EOF
+  docker build -q -t "${IMAGE_REPO}/${c}:${IMAGE_TAG}" "$ctx" >/dev/null
+done
+
+# --- 2. Clusters ------------------------------------------------------------
+phase "creating kind clusters ${HUB_CLUSTER} ${SPOKES}"
+for c in "$HUB_CLUSTER" $SPOKES; do
+  if kind get clusters 2>/dev/null | grep -qx "$c"; then
+    log "reusing existing cluster $c"
+  else
+    created+=("$c")
+    kind create cluster --name "$c" --wait 180s >/dev/null &
+  fi
+done
+wait || die "a kind cluster failed to come up"
+
+for c in "$HUB_CLUSTER" $SPOKES; do
+  kind get kubeconfig --name "$c" > "$WORKDIR/$c.kubeconfig" || die "no kubeconfig for $c"
+done
+HUB_KUBECONFIG="$WORKDIR/$HUB_CLUSTER.kubeconfig"
+
+phase "loading images"
+for s in $SPOKES; do
+  kind load docker-image "${IMAGE_REPO}/kp-all-in-one:${IMAGE_TAG}" --name "$s" >/dev/null &
+done
+kind load docker-image "$HUB_IMAGE" --name "$HUB_CLUSTER" >/dev/null &
+wait || die "loading an image into a kind cluster failed"
+
+hub() { kubectl --kubeconfig "$HUB_KUBECONFIG" "$@"; }
+spoke() {
+  local s=$1; shift
+  kubectl --kubeconfig "$WORKDIR/$s.kubeconfig" "$@"
+}
+
+# --- 3. The hub -------------------------------------------------------------
+phase "installing kp-hub into $HUB_CLUSTER"
+# The hub watches ManagedCluster, which ships in the cluster chart; a hub
+# cluster runs no operator, so the CRD is applied on its own.
+hub apply -f charts/kp-cluster/crds/cluster.scclabs.dev_managedclusters.yaml >/dev/null
+helm upgrade --install kp-hub ./charts/kp-hub \
+  --kubeconfig "$HUB_KUBECONFIG" \
+  --namespace "$HUB_NS" --create-namespace \
+  --set image.registry="$IMAGE_REPO" \
+  --set image.tag="$IMAGE_TAG" \
+  --set image.pullPolicy=Never \
+  --set api.allowAnonymous=true \
+  --set tunnel.enabled=false \
+  --wait --timeout 5m >/dev/null
+log "hub running in $HUB_NS"
+
+# --- 4. The spokes ----------------------------------------------------------
+# CRDs only: this tier is about the hub's path to a real API server, so the
+# objects below are created with kubectl and no reconciler is in the loop.
+for s in $SPOKES; do
+  phase "seeding $s"
+  spoke "$s" apply -f charts/kp-cluster/crds/ >/dev/null
+done
+
+ws_for() { case "$1" in *az1) echo fleet-a;; *) echo fleet-b;; esac; }
+for s in $SPOKES; do
+  ws="$(ws_for "$s")"
+  spoke "$s" create namespace "$ws" >/dev/null
+  # A Workspace and, on az1 only, an object inside its tenant namespace. The
+  # only difference between the two clusters afterwards is this object, so an
+  # assertion that finds it on az1 and not on az2 cannot pass by coincidence.
+  cat <<EOF | spoke "$s" apply -f - >/dev/null
+apiVersion: workspace.scclabs.dev/v1alpha1
+kind: Workspace
+metadata:
+  name: $ws
+spec:
+  displayName: $ws
+  members:
+    - name: alice@$ws
+      role: owner
+EOF
+done
+
+spoke "${SPOKES%% *}" apply -f - >/dev/null <<'EOF'
+apiVersion: workspace.scclabs.dev/v1alpha1
+kind: SSHKey
+metadata:
+  name: fleet-key
+  namespace: fleet-a
+spec:
+  owner: alice@fleet-a
+  publicKey: ssh-rsa AAAAone
+EOF
+
+# The RBAC the hub's impersonated identity is evaluated against. The workspace
+# controller emits exactly these objects; here they are written by hand because
+# no operator runs on a spoke.
+for s in $SPOKES; do
+  ws="$(ws_for "$s")"
+  spoke "$s" apply -f - >/dev/null <<EOF
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kp-ws-$ws-group
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kp-group
+  namespace: $ws
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kp-ws-$ws-group
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: kp:workspace:$ws
+EOF
+done
+
+# --- 5. Registration --------------------------------------------------------
+# Direct mode: the hub reads a kubeconfig out of a Secret in its own namespace
+# and dials the api-server itself. The address has to be one a *pod* can reach,
+# so the node's own admin.conf is used rather than the 127.0.0.1 kubeconfig
+# kind hands the caller.
+for s in $SPOKES; do
+  phase "registering $s"
+  docker exec "${s}-control-plane" cat /etc/kubernetes/admin.conf > "$WORKDIR/$s.admin.conf" \
+    || die "could not read admin.conf from ${s}-control-plane"
+  hub create secret generic "$s-kubeconfig" -n "$HUB_NS" \
+    --from-file=kubeconfig="$WORKDIR/$s.admin.conf" >/dev/null
+  cat <<EOF | hub apply -f - >/dev/null
+apiVersion: cluster.scclabs.dev/v1alpha1
+kind: ManagedCluster
+metadata:
+  name: $s
+spec:
+  displayName: $s
+  region: local
+  connectMode: Direct
+  kubeConfigSecretRef: $s-kubeconfig
+EOF
+done
+
+hub -n "$HUB_NS" rollout status deploy/kp-hub --timeout=180s >/dev/null
+kubectl --kubeconfig "$HUB_KUBECONFIG" -n "$HUB_NS" port-forward svc/kp-hub "$HUB_PORT":80 \
+  >"$WORKDIR/port-forward.log" 2>&1 &
+PF_PID=$!
+trap 'kill $PF_PID 2>/dev/null || true; cleanup' EXIT
+for _ in $(seq 1 30); do
+  curl -fsS "http://127.0.0.1:${HUB_PORT}/healthz" >/dev/null 2>&1 && break
+  sleep 1
+done
+curl -fsS "http://127.0.0.1:${HUB_PORT}/healthz" >/dev/null || die "kp-hub did not become reachable"
+
+KPCTL="$WORKDIR/bin/kpctl"
+kp() { "$KPCTL" --hub "http://127.0.0.1:${HUB_PORT}" --no-color "$@"; }
+
+# --- 6. Assertions ----------------------------------------------------------
+phase "asserting both clusters are registered and healthy"
+for _ in $(seq 1 60); do
+  listed="$(kp cluster list -o json 2>/dev/null || true)"
+  missing=""
+  for s in $SPOKES; do
+    printf '%s' "$listed" | grep -q "\"$s\"" || missing="$missing $s"
+  done
+  [ -z "$missing" ] && break
+  sleep 2
+done
+[ -z "${missing:-x}" ] || die "cluster list never showed:$missing
+$listed"
+log "kpctl cluster list sees $(echo $SPOKES)"
+
+phase "asserting a proxied read reaches the right cluster"
+# fleet-key exists on az1 alone. Asking the hub for it by workspace must find it
+# on az1 (impersonated, inside the tenant namespace) and find nothing on az2.
+first="$(echo $SPOKES | awk '{print $1}')"
+second="$(echo $SPOKES | awk '{print $2}')"
+ws1="$(ws_for "$first")"
+ws2="$(ws_for "$second")"
+
+got=""
+for _ in $(seq 1 30); do
+  got="$(kp --cluster "$first" -w "$ws1" get sshkeys -o json 2>&1 || true)"
+  printf '%s' "$got" | grep -q 'fleet-key' && break
+  sleep 2
+done
+printf '%s' "$got" | grep -q 'fleet-key' \
+  || die "kpctl --cluster $first -w $ws1 get sshkeys did not return fleet-key:
+$got"
+log "$first answered for $ws1"
+
+other="$(kp --cluster "$second" -w "$ws2" get sshkeys -o json 2>&1 || true)"
+if printf '%s' "$other" | grep -q 'fleet-key'; then
+  die "$second returned $ws1's object — the two clusters are not distinct:
+$other"
+fi
+log "$second did not answer with $first's object"
+
+phase "asserting per-cluster status"
+kp cluster status "$second" -o json >/dev/null || die "cluster status $second failed"
+log "cluster status works for $second"
+
+printf '\nPASS: two clusters behind one hub, driven by kpctl --cluster\n'

@@ -26,6 +26,14 @@ on:
 permissions:
   contents: read
 
+# Every module path here is github.com/scclabs/*, which the public proxy does
+# not serve. Without this, a step that resolves the module graph from scratch —
+# a fresh cache, a `go install`, the release build — reaches proxy.golang.org
+# and 404s. The repo is go-gettable only through its own module path, so this
+# is the same setting consumers are told to use.
+env:
+  GOPRIVATE: github.com/scclabs/*
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -270,6 +278,65 @@ jobs:
           path: |
             /tmp/e2e.log
             /tmp/diagnostics.log
+          retention-days: 7
+
+  # The design's multi-cluster acceptance: two compute clusters registered
+  # behind one hub and driven through `kpctl --cluster`. It cannot reuse the
+  # e2e cluster — the whole point is that there are two — so it creates three.
+  #
+  # What only this tier can catch is the hub's path to a *second* API server:
+  # a kubeconfig Secret it cannot read, an api-server address that is
+  # localhost from the runner but not from a pod, and an impersonated identity
+  # with no RBAC on the spoke. The last one is not hypothetical: the tenant
+  # group `kp:workspace:<ws>` was minted by the hub and bound nowhere, so every
+  # proxied request was a 403 that no single-cluster test could see.
+  fleet:
+    name: fleet (kind x2 + hub)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            apis/go.sum
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      # kind's binary only: the script creates its own three clusters, and a
+      # cluster created here would be a fourth.
+      - uses: helm/kind-action@v1
+        with:
+          version: v0.27.0
+          install_only: true
+      - name: cross-cluster
+        run: |
+          set -o pipefail
+          hack/e2e/cross-cluster.sh 2>&1 | tee /tmp/fleet.log
+      - name: collect diagnostics
+        if: failure()
+        run: |
+          exec > >(tee /tmp/fleet-diag.log) 2>&1
+          for kc in .e2e/fleet/*.kubeconfig; do
+            echo "--- $kc: managedclusters ---"
+            kubectl --kubeconfig "$kc" get managedclusters -o wide || true
+            echo "--- $kc: pods ---"
+            kubectl --kubeconfig "$kc" get pods -A -o wide || true
+            echo "--- $kc: events ---"
+            kubectl --kubeconfig "$kc" get events -A --sort-by=.lastTimestamp | tail -30 || true
+          done
+          echo '--- hub log ---'
+          kubectl --kubeconfig .e2e/fleet/kp-cc-hub.kubeconfig -n kubeport-system logs -l app.kubernetes.io/name=kp-hub --tail=300 || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fleet-logs
+          path: |
+            /tmp/fleet.log
+            /tmp/fleet-diag.log
           retention-days: 7
 
   web:

@@ -151,6 +151,46 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	_ = nsSel
 }
 
+// The hub impersonates a Group as well as a User, and a group nobody binds
+// authorizes nothing. This asserts the group half of the contract, which is
+// the half that fails as a 403 from the hub rather than as a failed apply.
+func TestGroupRoleBindingBindsTheImpersonationGroup(t *testing.T) {
+	ws := testWorkspace()
+	rb := GroupRoleBinding(ws, "acme")
+	if rb.Namespace != "acme" || rb.Name != RoleBindingName("group") {
+		t.Fatalf("unexpected binding identity %s/%s", rb.Namespace, rb.Name)
+	}
+	if len(rb.Subjects) != 1 {
+		t.Fatalf("subjects = %d, want 1", len(rb.Subjects))
+	}
+	sub := rb.Subjects[0]
+	if sub.Kind != "Group" || sub.Name != wellknown.ImpersonationGroup("acme") {
+		t.Fatalf("subject = %s %q, want Group %q", sub.Kind, sub.Name, wellknown.ImpersonationGroup("acme"))
+	}
+	if rb.RoleRef.Kind != "ClusterRole" || rb.RoleRef.Name != GroupRoleName("acme") {
+		t.Fatalf("roleRef = %s/%s", rb.RoleRef.Kind, rb.RoleRef.Name)
+	}
+}
+
+// The group carries no role information, so it must not carry a write verb:
+// binding the group to the member set would let a viewer write, because
+// identity.Principal derives the group from the workspace alone.
+func TestGroupClusterRoleIsReadOnly(t *testing.T) {
+	cr := GroupClusterRole(testWorkspace())
+	if len(cr.Rules) != 1 {
+		t.Fatalf("rules = %d", len(cr.Rules))
+	}
+	allowed := map[string]bool{}
+	for _, v := range roleVerbs["viewer"] {
+		allowed[v] = true
+	}
+	for _, v := range cr.Rules[0].Verbs {
+		if !allowed[v] {
+			t.Fatalf("group role grants %q, which the viewer set does not", v)
+		}
+	}
+}
+
 func TestPhaseReflectsSuspendAndReadiness(t *testing.T) {
 	ws := testWorkspace()
 	if got := Phase(ws, true); got != wellknown.PhaseRunning {

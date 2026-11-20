@@ -60,12 +60,14 @@ spec:
   replicas: 1
   port: 8080
   # The readiness probe is an HTTP GET of this path on this port, so the
-  # fixture must actually serve. InferService has args and no command field —
-  # args are what a real serving image's entrypoint is handed — so with an
-  # image that has no ENTRYPOINT (busybox: CMD ["sh"]) the first arg *is* the
-  # program to run. `sh -c httpd …` therefore has to be spelled as the program
-  # itself: passing ["-c", "httpd -f -p 8080"] made the kubelet try to exec
-  # "-c", which crash-looped the replica with an exec error and left
-  # readyReplicas at 0.
+  # fixture must actually serve it. InferService has args and no command field —
+  # args are what a real serving image's ENTRYPOINT is handed — so with an image
+  # that has no ENTRYPOINT (busybox: CMD ["sh"]) the first arg *is* the program
+  # to run.
+  #
+  # The shell is not decoration. busybox httpd has no directory listing: asked
+  # for "/" with no index.html it answers 404, which is what the probe saw and
+  # what the liveness probe then killed the container over. So the entrypoint
+  # writes the file the probe asks for and execs the server on top of it.
   servePath: /
-  args: ["httpd", "-f", "-p", "8080"]
+  args: ["sh", "-c", "echo kubeport > /index.html && exec httpd -f -p 8080"]

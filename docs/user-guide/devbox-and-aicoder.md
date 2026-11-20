@@ -1,83 +1,75 @@
-# 用户使用指南（三）：开发机（`DevBox`）与免费 `AICoder` 使用指南
+# 用户使用指南（三）：交互式开发机（`DevBox`）与轻量工作台（`AICoder`）
 
-本指南介绍如何高效使用交互式 GPU 开发机与免费 CPU 辅助实例 `AICoder`（产品体验对齐 [算力牛开发机管理](https://docs.neogpu.com/ai-studio/dev-instance/) 与 [AICoder 指南](https://docs.neogpu.com/ai-coder/storage.html)），实现低成本、环境不丢失的交互式模型研发。
+本指南介绍如何基于 KubePort 的**算存状态解耦机制**使用交互式开发机（`DevBox`）与纯 CPU 轻量工作台（`AICoder`），在完整保留软件环境的前提下最大化集群加速卡周转效率。
 
-## 1. 使用免费 `AICoder` 完成零显卡成本数据准备
+## 1. 使用纯 CPU 轻量工作台（`AICoder`）处理非 GPU 前置工作
 
-在启动按卡计费的 GPU 开发机前，推荐优先使用平台提供的免费 `2C4G` 纯 CPU 实例 **`AICoder`**：
-- **Web 控制台快捷打开**：点击控制台顶部导航栏的 **AICoder** 按钮即可呼出内嵌终端抽屉；
-- **省卡最佳实践**：
-  1. 在 `AICoder` 中挂载同可用区 `SharedVolume`（共享高性能存储）或 `ObjectMount`，下载数十 GB 开源权重与原始数据集；
-  2. 数据落盘至共享存储后再开机 GPU 开发机，开发机即可直接零等待读取数据，避免多卡 H800 空转等待公网下载。
-
-声明式创建 `AICoder` 示例：
+在进行 Git 仓库整理、小规模数据清洗脚本验证、外部权重同步或命令行编排时，无需申请宝贵的 GPU 节点槽位，可直接在集群纯 CPU 辅助资源池上启动轻量工作台 `AICoder`（其 CPU 与内存占用纳入租户常规物理配额与计量）：
 
 ```yaml
 apiVersion: devbox.scclabs.dev/v1alpha1
 kind: AICoder
 metadata:
-  name: alice-coder
+  name: alice-workbench
   namespace: team-nlp
 spec:
   workspace: team-nlp
-  resourcePool: free
-  instanceType: 2c4g
+  resourcePool: cpu-aux
+  instanceType: cpu-2c4g
   idleShutdownMinutes: 15
 ```
 
-## 2. 开发机全生命周期操作（创建、启停、无卡改配）
+若部署了 Web 控制台，可直接从顶栏呼出内嵌在线终端挂载同可用区 `SharedVolume` 准备数据；待数据与代码就绪后再拉起 GPU `DevBox` 执行加速调试，消除 GPU 空等外部网络 I/O 的浪费。
 
-### 2.1 创建与登录开发机
+## 2. 开发机全生命周期管理（创建、挂起唤醒、0-GPU 跨规格迁移）
+
+### 2.1 创建与远程接入开发机
 
 ```console
-# 创建开发机并等待就绪
+# 创建开发机并同步等待 Pod 与 SSH 路由就绪
 $ kpctl --workspace team-nlp devbox create llm-lab \
-    --pool h800-prod \
+    --pool h800-rdma \
     --instance-type gpu-h800-1x \
     --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
     --system-disk-gib 100 \
     --idle-shutdown 30 \
     --wait
 
-# 查看开发机状态、所在节点与 SSH 网关连接端口
+# 查看开发机运行阶段、调度节点与 SSH 网关入口坐标
 $ kpctl --workspace team-nlp devbox list
 
-# 一键通过集群 SSH 网关登录交互式终端（或直接附加单次远程命令）
+# 通过集群 SSH 网关一键进入终端或远程执行单条诊断命令
 $ kpctl --workspace team-nlp devbox ssh llm-lab
 $ kpctl --workspace team-nlp devbox ssh llm-lab -- nvidia-smi
 ```
 
-若使用 **VS Code Remote-SSH** 连接，只需将 `kpctl devbox list` 输出的 `SSHHost` 与 `SSHPort` 填入本地 SSH 配置，即可获得完整的远程断点调试体验。
+使用 **VS Code / Cursor Remote-SSH** 时，只需将 `kpctl devbox list` 返回的 `SSHHost` 与 `SSHPort` 配置进本地 SSH Host 条目即可直接远程挂载项目目录断点调试。
 
-### 2.2 持久化系统盘与存储分层规范
+### 2.2 三层存储职责分工规范
 
-每台开发机配备多层存储空间，请按数据体量合理存放：
+根据底层存储介质的随机 IOPS 与多机并发读写特征，请按数据属性分层存放：
 
-| 存储类别 | 底层机制与生命周期 | 推荐存放内容 | 注意事项 |
+| 存储层级 | 底层物理介质与生命周期 | 推荐存放内容 | 工程边界约束 |
 | :--- | :--- | :--- | :--- |
-| **持久化系统盘** | 独立块存储 PVC `{devbox}-system`（`upper/` 可写增量层，默认 `100GiB`），**关机、重启、改配均完整保留**，仅删除开发机时释放 | Conda / uv 虚拟环境、Pip 编译包、SSH/Git 配置、轻量源码 | **请勿在系统盘存放数十 GB 模型权重或大型数据集**，避免保存开发机为镜像时体积超限 |
-| **共享高性能存储 (`SharedVolume`)** | 租户级 Lustre / GPFS 并行文件系统，跨开发机、训练、推理全互通 | 大模型权重、训练数据集、Checkpoint 输出、团队共享脚本 | 关机前请确认没有正在向共享存储刷盘的后台写进程 |
-| **个人云盘 (`CloudDisk`)** | 个人专用块存储 PVC，同一时刻仅挂载单台开发机，删除开发机时默认保留 | 个人私有实验中间数据、Notebook 草稿 | 卸载或重挂至另一台开发机前请先停止读写进程 |
+| **持久化系统盘** | 独立块存储 PVC `{devbox}-system`（`upper/` 增量层，默认 `100GiB`），**挂起、唤醒、跨规格迁移均完整保留**，随 `DevBox` 删除而回收 | Conda / uv 虚拟环境、编译算子库、Shell/IDE 配置、轻量调试源码 | **切勿向系统盘写入数十 GB 权重或大型语料**，保持增量层精简以便秒级快照导出为训练镜像 |
+| **共享并行存储 (`SharedVolume`)** | Lustre / GPFS 全闪并行文件系统，同租户跨开发机、训练、推理多节点并发互通 | 基础与微调权重、训练语料、Checkpoint 归档、多机共享工程目录 | 手动挂起开发机前请确认无未刷盘的后台写操作 |
+| **个人独占块盘 (`CloudDisk`)** | 高 IOPS RWO 块存储 PVC，删除开发机时默认独立保留（`deleteWithOwner: false`） | 个人长期实验中间产物、海量零碎特征缓存文件 | 同一时刻仅绑定单台实例，重挂至其他实例前需先解绑 |
 
-### 2.3 关机释放算力与「0 卡无卡开机」改配省费技巧
+### 2.3 挂起释放算力与 `0-GPU` 纯 CPU 模式热切换
 
-- **手动关机与唤醒**：下班或暂停实验时执行 `kpctl --workspace team-nlp devbox stop llm-lab`，状态变为 `Paused` 后 GPU/CPU 立即释放回资源池停止算力计费；次日执行 `kpctl --workspace team-nlp devbox start llm-lab` 即可原样恢复环境。
-- **一键改配（含无卡开机）**：当您只需要编译扩展、编写数据处理脚本或整理实验结果时，可将开发机切换为 `0` 卡纯 CPU 规格（对齐[算力牛无卡开机说明](https://docs.neogpu.com/ai-studio/dev-instance/)），待准备执行 GPU 调试时再切回多卡规格：
+- **挂起（`stop`）与唤醒（`start`）**：暂停工作时运行 `kpctl --workspace team-nlp devbox stop llm-lab`，控制器立即销毁计算 Pod 将 100% 的 GPU/CPU/内存归还资源池，仅保留 `{devbox}-system` 系统盘；执行 `kpctl --workspace team-nlp devbox start llm-lab` 即可基于同一系统盘原样拉起。
+- **跨硬件规格无损热迁移（`resize`）**：在阅读代码、编译 C++/CUDA 扩展或分析实验日志阶段，可将实例直接切换至 `gpu: 0` 的纯 CPU 规格释放加速卡槽位，待需要上卡验证时再一键切回单卡或多卡规格：
   ```console
-  # 改配为 0 卡无卡规格省去 GPU 消耗
+  # 切换至 0-GPU 纯 CPU 规格释放显卡槽位，保留全部已安装环境
   $ kpctl --workspace team-nlp devbox resize llm-lab --instance-type cpu-0gpu-8c32g
 
-  # 需要跑 GPU 验证时一键切回 2 卡规格
+  # 进入模型显存验证阶段，无损切回双卡 GPU 规格
   $ kpctl --workspace team-nlp devbox resize llm-lab --instance-type gpu-h800-2x
   ```
-- **闲时自动关机**：`idleShutdownMinutes`（默认 `30` 分钟）会在实例连续无活跃交互超时后自动挂起为 `Paused`；若需运行长时间后台任务可设为 `0`。
+- **空闲自动挂起保护**：`idleShutdownMinutes`（默认 `30` 分钟）在检测到连续无活跃连接超时后自动将实例置为 `Paused`；如需执行无人值守长任务可显式设为 `0`。
 
-## 3. Web 应用预览、TensorBoard 与容器内性能优化
+## 3. Web 调试端口暴露、`CPUSet` 物理核亲和与仓库免密推送
 
-1. **预览 Web 应用与 TensorBoard**：
-   - 在 `DevBox.spec.extraPorts` 中声明待暴露端口（例如 `[6006, 7860]`）；
-   - **关键要求**：开发机内启动的 TensorBoard 或 Gradio/Streamlit 服务必须绑定监听 `0.0.0.0`，不能仅监听 `127.0.0.1`（对齐[算力牛 Web 应用预览规范](https://docs.neogpu.com/ai-studio/dev-instance/create-from-elastic-pool.html)）。
-2. **容器内可用物理 CPU 核心绑定（`CPUSET`）**：
-   - 开启 `spec.cpuSet: true` 进行延迟敏感调试时，请根据实例环境变量中透传的 `CPUSET` 可用核编号搭配 `taskset` 配置 `OMP_NUM_THREADS` 与 DataLoader 并发数，避免按整机核数创建过多工作线程引发上下文切换争抢。
-3. **免登录推送自定义镜像**：
-   - 开发机已默认注入本租户 Harbor 仓库推送凭证 Secret（`kubeport-docker-config`），容器内可直接使用 `crane` 或构建工具推送镜像至本租户仓库，无需手动执行登录。
+1. **Jupyter / TensorBoard / Gradio 调试端口路由**：在 `DevBox.spec.extraPorts` 中声明目标端口（如 `[6006, 7860, 8888]`），容器内服务需绑定监听 `0.0.0.0` 以便七层网关代理转发。
+2. **容器内有效物理核绑定（`KP_CPUSET`）**：开启 `spec.cpuSet: true` 后，请依据容器内注入的 `KP_CPUSET` 环境变量（解析自 cgroup v2 有效分配核集与 NUMA 亲和拓扑）设置 `OMP_NUM_THREADS` 与 DataLoader `num_workers`，避免误按宿主机总核数创建过多线程引发调度争用。
+3. **本租户镜像仓库免交互推送**：开发机默认注入当前租户的 `kubeport-docker-config` 凭据，在容器内可直接向本租户 Harbor 项目推送自定义镜像，无需手工执行登录命令。

@@ -1,42 +1,43 @@
 # 多集群聚合控制面与配套客户端架构设计（`hub/` & `cli/` & `web/`）
 
 - **API Group / Version**：`cluster.scclabs.dev/v1alpha1`（仅包含 `ManagedCluster` 单一集群注册契约）
-- **组件范围**：`cmd/kp-hub`（多集群聚合网关与内嵌控制台宿主）、`cmd/kp-cluster-agent`（算力集群反向隧道代理）、`web/`（React 运营控制台）、`cli/`（`cmd/kpctl` 命令行与内置 MCP Server）
-- **架构定位说明**：**KubePort 项目的核心交付物是算力集群侧的 Kubernetes Operator 套件（供其他团队直接集成使用）；本模块描述的 `kp-hub`、Web 控制台与 `kpctl` 客户端定位为开箱即用的独立全栈部署方案、多集群联邦参考实现及端到端功能演示（Demo）套件。**
+- **组件范围**：`cmd/kp-hub`（无状态多集群聚合网关与内嵌控制台宿主）、`cmd/kp-cluster-agent`（算力集群反向隧道代理）、`web/`（React 控制台）、`cli/`（`cmd/kpctl` 命令行与内置 MCP Server）
+- **架构定位边界**：**KubePort 项目的核心交付物是算力集群侧的 Kubernetes Operator 套件（供其他研发团队直接集成复用）；本模块描述的 `kp-hub`、Web 控制台与 `kpctl` 客户端定位为开箱即用的独立全栈部署方案、多集群联邦参考实现及功能演示（Demo）套件。**
 
-## 1. 严苛的解耦红线：为什么 `hub/` 不包含任何算力编排业务逻辑？
+## 1. 第一性原理设计：为什么 `hub/` 必须是零业务逻辑的无状态透传层？
 
-许多多集群平台将配额计算、Pod 组装甚至调度状态机写在中心 API Server 数据库中，导致一旦剥离中心管控层，底层 Kubernetes 控制器便沦为残缺半成品，外部研发团队根本无法单独复用其 Operator。
+传统多集群管理平台常犯的架构错误是在中心管控端引入独立的关系型数据库（MySQL/PostgreSQL），并在中心服务里编写配额扣减、Pod 组装与状态同步逻辑。这会立即引发两个严重后果：
+1. **双真相源分裂（Split-Brain）**：中心数据库记录的状态与底层 Kubernetes 集群真实状态不可避免地发生漂移；
+2. **核心 Operator 丧失独立可复用性**：一旦剥离中心管控服务，集群侧 Operator 便无法单独闭环工作，外部研发团队无法只集成 Operator。
 
-`kubeport` 通过 `golangci-lint` `depguard` 与 `test/boundary` 架构单测在编译期强制执行双向隔离墙：
-1. **`hub/` 严禁 import `modules/*`，`modules/*` 严禁 import `hub/`**：`kp-hub` 对什么是 `TrainJob` 的 Master Service、什么是 `DevBox` 的系统盘一无所知；它只读取 `pkg/kinds` 元数据注册表，将用户的语义化请求转换为发往目标算力集群（Spoke）的原生 Kubernetes CRD 操作。
-2. **无本地业务数据库（Stateless Relay）**：除内存会话与静态账号/API Key 配置外，`kp-hub` 唯一持久化的集群级对象仅有 `ManagedCluster` CR；断开或重建 `kp-hub` 对各算力集群正在运行的训练任务、推理服务与计量采集毫无影响。
-3. **纵深零信任鉴权（Kubernetes Impersonation）**：`kp-hub` 仅负责认证“调用者是谁（`Principal: user@tenant`）”，随后在转发给算力集群 APIServer 的每个请求上注入标准 [Kubernetes User Impersonation](https://kubernetes.io/docs/reference/access-authn-authz/authentication/) 请求头（`Impersonate-User` 与 `Impersonate-Group: kp:workspace:{ws}`），所有资源级授权完全由算力集群本地由 `WorkspaceReconciler` 维护的 RBAC 裁决，彻底消除双套权限策略不一致风险。
+从分布式系统单一真相源（Single Source of Truth）第一性原理出发，`kubeport` 通过 `golangci-lint` `depguard` 与 `test/boundary` 静态测试在编译器级别锁死两条铁律：
+- **`hub/` 严禁导入 `modules/*`，`modules/*` 严禁导入 `hub/`**：`kp-hub` 不包含任何算力编排业务逻辑，仅依据 `pkg/kinds` 元数据表将用户请求透明路由至目标算力集群的 Kubernetes APIServer；
+- **零外部业务数据库与端到端 Impersonation 鉴权**：`kp-hub` 仅负责认证调用者身份（`Principal`），随后通过 Kubernetes 原生 User Impersonation 请求头（`Impersonate-User` 与 `Impersonate-Group: kp:workspace:{ws}`）委托目标算力集群本地 RBAC 完成最终授权裁决。`kp-hub` 随时重启、横向扩容甚至彻底下线，均不影响各算力集群内正在运行的任务。
 
 ```mermaid
 graph TB
-    subgraph "客户端层 (独立部署用户 / 演示 / AI Agent)"
-        WebUI["Web 控制台 (React, 内嵌于 kp-hub)"]
+    subgraph "交互客户端层 (独立部署终端 / 演示 / AI Agent)"
+        WebUI["Web 控制台 (React, 编译期内嵌于 kp-hub)"]
         KPCTL["kpctl CLI (-o json / --wait / --help-json)"]
-        MCP["AI Agent (Claude Code / Cursor -> kpctl mcp serve)"]
-        Kubectl["kubectl / client-go (/k8s/clusters/{c}/...)"]
+        MCP["AI Agent (经 kpctl mcp serve JSON-RPC 接入)"]
+        Kubectl["原生 kubectl / client-go (/k8s/clusters/{c}/...)"]
     end
 
-    subgraph "中心聚合控制面 (kp-hub, 可选部署)"
-        Auth["认证层 (Fail-Closed)<br/>API Key (kp_sk_*) / 账密 bcrypt / OIDC PKCE"]
-        Cache["跨集群 Inventory Informer 缓存<br/>(InstanceType + ResourcePool 实时可启动数)"]
-        Router["统一双协议网关<br/>REST (/api/v1/*) + ConnectRPC (/api/v1/rpc/*)"]
-        TunnelSrv["mTLS 反向隧道服务端 (:9443)<br/>ALPN 协商 HTTP/2 或 yamux"]
+    subgraph "中心聚合网关 (kp-hub, 可选部署)"
+        Auth["认证层 (Fail-Closed)<br/>API Key (kp_sk_*) / bcrypt 账密 / OIDC PKCE"]
+        Cache["跨集群 Inventory Informer 内存投影<br/>(InstanceType + ResourcePool 实时可启动槽位数)"]
+        Router["同源双协议网关<br/>REST (/api/v1/*) + ConnectRPC (/api/v1/rpc/*)"]
+        TunnelSrv["mTLS 反向隧道监听端 (:9443)<br/>ALPN 自适应 HTTP/2 或 yamux"]
     end
 
     subgraph "算力集群 AZ-1 (内网专线 Direct 模式)"
-        API1["K8s APIServer (RBAC 校验 Impersonation)"]
+        API1["K8s APIServer (本地 RBAC 裁决)"]
         OP1["KubePort Operators (*.scclabs.dev)"]
     end
 
-    subgraph "算力集群 AZ-2 (机房防火墙后 Tunnel 模式)"
-        Agent2["kp-cluster-agent (主动外拨 mTLS + CSR 自动签发)"]
-        API2["K8s APIServer (RBAC 校验 Impersonation)"]
+    subgraph "算力集群 AZ-2 (NAT/防火墙后 Tunnel 模式)"
+        Agent2["kp-cluster-agent (外拨 mTLS + CSR 自动签发)"]
+        API2["K8s APIServer (本地 RBAC 裁决)"]
         OP2["KubePort Operators (*.scclabs.dev)"]
     end
 
@@ -44,33 +45,25 @@ graph TB
     Kubectl --> Auth
     Router --> Cache
     Router -->|Direct kubeconfig + Impersonate| API1 --> OP1
-    Agent2 ==mTLS 反向长连接隧道==> TunnelSrv
-    Router -->|经内存隧道转发 + Impersonate| TunnelSrv --> Agent2 --> API2 --> OP2
+    Agent2 ==mTLS 反向多路复用隧道==> TunnelSrv
+    Router -->|经隧道转发 + Impersonate| TunnelSrv --> Agent2 --> API2 --> OP2
 ```
 
-## 2. 多集群双模连接与零密钥分发注册（`ManagedCluster` & `pkg/tunnel`）
+## 2. 多集群双模拓扑接入（`ManagedCluster` & `pkg/tunnel`）
 
-1. **`Direct` 直连模式**：适用于管控集群与算力集群处于同一 VPC 或打通专线的环境。`ManagedCluster.spec.kubeConfigSecretRef` 引用最小权限（仅授予 Impersonation 权限）的 KubeConfig Secret；**故意禁止回退使用 `kp-hub` 自身 In-Cluster ServiceAccount**，防止中心管控集群自身权限意外泄露至业务负载。
-2. **`Tunnel` 反向隧道模式（零入站端口暴露）**：
-   - **一次性 Token + CSR 免手拷证书注册**：管理员执行 `kpctl cluster join --name az2 --values join-values.yaml` 生成单次有效（1 小时过期）的 Bootstrap Token；算力集群安装 `charts/kp-cluster` 时，`kp-cluster-agent` 在本地生成私钥并仅将 CSR 发送至 `kp-hub` 换取由集群 CA 签发、且 DNS SAN 严格绑定为集群名 `az2` 的客户端证书（私钥永不过网，且防止集群 A 冒充集群 B）。
-   - **单端口 ALPN 自适应多路复用**：`pkg/tunnel` 在 `:9443` mTLS 端口上通过 TLS ALPN 自动协商标准 `"h2"`（HTTP/2）或兼容旧版的 `yamux` 流多路复用；`kp-hub` 通过周期性主动轮询 `HeartbeatPath` 更新 `ManagedCluster.status.heartbeatCount` 与 `agentSilent` 标志，精准区分“TCP 连接存活且正常响应”与“连接假死卡顿”。
+1. **`Direct` 直连模式**：中心网关直接持有一份仅授予 Impersonation 最小权限的目标集群 `kubeconfig` Secret；代码强制禁止回退使用 `kp-hub` 自身 Pod 的 In-Cluster ServiceAccount，防止管控集群本地权限被误穿透。
+2. **`Tunnel` 反向隧道模式（穿透机房 NAT 防火墙，算力集群零入站端口）**：
+   - **私钥不出集群的 CSR 引导握手机制**：`kpctl cluster join` 签发 1 小时有效的一次性 Bootstrap Token；算力集群 `kp-cluster-agent` 在本地生成私钥，仅上传公钥证书签名请求（CSR）换取绑定集群唯一名称 SAN 的 mTLS 客户端证书；
+   - **单端口 ALPN 多路复用与假死探测**：在 `:9443` 端口经 TLS ALPN 协商标准 HTTP/2（`h2`）或 `yamux` 流复用，并通过主动轮询 `HeartbeatPath` 维护 `heartbeatCount` 与 `agentSilent` 状态，精确识别半开静默连接。
 
-## 3. 双协议同源投影与跨集群库存缓存
+## 3. 同源双协议投影与跨可用区容量缓存
 
-- **REST + ConnectRPC 单一查询实现（`hub/queries.go`）**：同时暴露面向浏览器与 CLI 的语义化 REST 接口（`/api/v1/...`，自动从 `pkg/kinds` + `pkg/schema` 实时生成 `/api/v1/openapi.json` OpenAPI 3.1 文档）以及面向高性能微服务的 ConnectRPC 接口（`/api/v1/rpc/...`），两者共享同一套认证中间件与投影查询函数，杜绝双协议返回结果分叉。
-- **跨集群可启动库存内存聚合（`hub/aggregator`）**：针对每个可达集群的 `InstanceType` 与 `ResourcePool` 建立按连接代数（Generation）生命周期管理的独立 `SharedInformer`（未完成首轮同步前显式标记 `synced: false`，防止将冷缓存 `0` 误判为集群满载无卡），支撑 `kpctl cluster capacity` 毫秒级回答“全网哪个可用区现在能立即启动 4 台 8×H800 实例”。
+- **REST 与 ConnectRPC 单一逻辑源（`hub/queries.go`）**：面向前端与 CLI 的 RESTful 接口（自动从 `pkg/kinds` + `pkg/schema` 导出 `/api/v1/openapi.json` OpenAPI 3.1 规范）与面向内部系统调用的 ConnectRPC 接口复用完全相同的认证与投影函数。
+- **跨集群离散可启动槽位聚合（`hub/aggregator`）**：按集群连接代数（Generation）管理独立生命周期的 `SharedInformer`，实时汇总全网各可用区每种 `InstanceType` 的真实可启动实例数（在首轮缓存同步完成前显式标注 `synced: false`，避免将未同步空缓存误判为集群满载）。
 
-## 4. Human + AI Agent 双原生客户端 `kpctl` 与 Web 控制台
+## 4. Human + AI Agent 双原生客户端 `kpctl` 与内嵌控制台
 
-### 4.1 `kpctl` 面向人类工程师与 AI Agent 的六项核心能力
-
-1. **自动非交互机器模式**：传入 `-o json|yaml|jsonl` 或设置环境变量 `KP_AGENT=1`（或非 TTY 管道）时，自动禁用彩色 ANSI 码、动态进度条与一切 `y/N` 阻塞确认。
-2. **结构化自愈错误协议**：所有错误在 `stderr` 输出标准 `{"code","message","hint","retryable"}`（对可重试错误返回进程退出码 `75 / EX_TEMPFAIL`），`hint` 直接给出下一步修正命令。
-3. **无状态进程级上下文覆盖**：支持通过 `--cluster`、`--workspace`、`--hub`、`--api-key` 或环境变量 `KP_CLUSTER`、`KP_WORKSPACE`、`KP_API_KEY` 覆盖本地 `~/.kubeport/config.yaml`，支撑多 Agent 并行操控不同租户而无文件锁竞争。
-4. **零幻觉机器自省**：`kpctl schema {kind}` 输出任意 CRD 的精确 JSON Schema，任意子命令支持 `--help-json`（无需提前配置登录态即可离线导出参数枚举与必填约束）。
-5. **终态同步等待与幂等创建**：原生支持 `--wait --timeout 15m`（轮询 `status.phase` 而非脆弱的日志正则抓取）与 `--idempotency-key {uuid}`。
-6. **内置零依赖 MCP Server**：执行 `kpctl mcp serve` 即在本地启动标准 JSON-RPC 2.0 stdio MCP 服务（暴露 `kp_cluster_list`、`kp_instancetype_list`、`kp_devbox_create`、`kp_image_build`、`kp_train_submit`、`kp_rl_submit`、`kp_sandbox_claim`、`kp_sandbox_exec`、`kp_logs`、`kp_schema` 十大强类型工具），使 Claude Code、Cursor、Codex 等智能体开箱具备全栈算力调度能力。
-
-### 4.2 内嵌式 Web 控制台（`web/`）
-
-前端采用 React + TypeScript + Vite 构建，遵循极简高对比度运维视觉规范（详见根目录 `DESIGN.md`：以 Geist Sans 承载界面文案、Geist Mono 承载所有可复制进终端的集群名/命名空间/摘要标识符，自适应亮暗色主题），编译产物在构建 `kp-hub` 时通过 `-tags console` 直接内嵌进单一二进制，独立部署或演示时零 Nginx 外部依赖。
+1. **确定性机器交互协议**：在非 TTY 管道、传入 `-o json|yaml|jsonl` 或设置 `KP_AGENT=1` 时自动关闭彩色转义符与交互提示；所有失败统一在标准错误流输出 `{"code","message","hint","retryable"}`（瞬态可重试错误返回退出码 `75`）。
+2. **离线自省与终态同步收敛**：支持 `kpctl schema {kind}` 与任意子命令 `--help-json` 零幻觉获取参数约束，支持 `--wait --timeout` 基于 `status.phase` 确定性阻塞等待。
+3. **内置标准 MCP Server**：执行 `kpctl mcp serve` 直接暴露标准 stdio MCP 协议服务（覆盖集群容量查询、开发机管理、镜像构建、训练提交、强化学习、安全沙箱执行与日志拉取十大强类型工具）。
+4. **单二进制内嵌 Web 控制台（`web/`）**：React + TypeScript 控制台遵循根目录 `DESIGN.md` 的高信噪比工程设计规范，编译期直接嵌入 `kp-hub` 二进制，独立部署与演示时无需额外部署前端静态服务器。

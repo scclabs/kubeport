@@ -1,66 +1,70 @@
-# 计量与计费规则模块重新设计文档（`modules/metering`）
+# 资源计量模块重新设计文档（`modules/metering`）
 
 - **API Group / Version**：`metering.scclabs.dev/v1alpha1`
-- **前身子项目来源与重构定位**：针对合仓前规划清单中明确标注**“计量系统（需要重新设计）：`https://github.com/wutz/kubemeter`”**完成彻底推倒重设计与工程实现
-- **产品参考模型**：[算力牛费用管理与资源统计](https://docs.neogpu.com/ai-studio/resource/statistics.html)、[算力资源模型计费维度](https://docs.neogpu.com/fundamentals/resource-pool/compute-resource-model.html)
-- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），在每个自治算力集群本地无状态、幂等、精确地产出多维度资源消耗流水与费用结算记录。
+- **前身子项目来源与重构定位**：针对合仓前规划清单中明确标注**“计量系统（需要重新设计）：`wutz/kubemeter`”**，基于分布式账本幂等性与物理资源时间积分第一性原理完成彻底推倒重设计
+- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），在每个自治算力集群本地无状态、零外部监控依赖地产出不可篡改的物理资源消耗流水（`UsageRecord`）及可选的内部成本折算。
 
-## 1. 为什么要彻底重新设计原 `kubemeter`？
+## 1. 第一性原理审视：为什么淘汰原 `kubemeter` 并严格剥离商业计费策略？
 
-回顾早期基于监控指标抓取的传统 K8s 计量方案（原 `kubemeter` 模式），在生产计费场景中暴露出三大致命缺陷：
+### 1.1 原监控抓取式计量（`kubemeter` 旧模式）的三大根源缺陷
 
-1. **强耦合外部监控栈导致“监控抖动即丢账”**：依赖 Prometheus 或 `metrics-server` 时序查询一旦发生 TSDB 重启、抓取丢点或高基数标签淘汰，就会在租户账单上留下永久性的计费空洞。但事实上，AI 平台按“分配规格 × 占用时长”计费所需的一切真相（Pod 创建/就绪/终止时间戳、PVC 绑定容量、沙箱租约起止时间）**原本就完整记录在 Kubernetes 资源对象自身元数据中**。
-2. **进程内存状态导致重启重计或漏计**：若采集器在内存中维护“上次采样时间”和累加计数器，控制器 Pod 重启或主备切换（Leader Election）极易造成同一时段重复出账或漏记。
-3. **IEEE-754 浮点数金额计算误差**：使用 `float64` 计算单价乘积在月度成千上万条流水汇总时必然出现 `0.1 + 0.2 = 0.30000000000000004` 的分厘舍入争议。
+1. **将易失遥测数据当作事实真相源**：依赖 Prometheus 或 `metrics-server` 轮询指标，一旦监控组件重启、抓取超时或高基数时间序列被清理，该时间段的资源消耗便永久丢失。事实上，**算力集群按分配量计量的权威真相（Pod 就绪/终止时间戳、PVC 绑定容量、沙箱租约起止时刻）本身就完整持久化在 Kubernetes 资源对象元数据中**。
+2. **有状态内存累加器不具备崩溃恢复幂等性**：在进程内存中维护采样游标与累加和，一旦发生控制器 OOM 重启或 Leader Election 切主，必然引发重复出账或窗口漏记。
+3. **IEEE-754 二进制浮点舍入误差**：使用 `float64` 进行时长与单价乘法，在大规模聚合时必然产生十进制精度漂移。
 
-## 2. 全新架构设计：无状态整点时间窗 + 幂等事实对象 + 有理数精确计价
+### 1.2 基础设施计量（Metering）与产品侧商业计费（Commercial Billing）的严格边界
 
-重新设计后的 `modules/metering` 严格分离**“用量事实采集（`Collector`）”**与**“规则匹配计价（`UsageRecordReconciler`）”**两条流水线，核心源码位于 `modules/metering/controller/collector.go` 与 `modules/metering/pkg/meteringpack/metering.go`：
+按照第一性原理，底层 Kubernetes Operator 的职责边界止步于**客观物理消耗事实的精确度量与可选的线性单位成本归集（Internal FinOps / Showback）**：
+- **属于 `modules/metering` 的底层机制**：精确积分每个工作负载在每个 UTC 整点窗口内实际占用的 `gpu-hour`、`cpu-hour`、`storage-gib-hour`、`registry-gib`、`object-gib`、`sandbox-second`，以及可选地用任意精度有理数（`math/big.Rat`）计算 `Quantity × UnitPrice` 基准成本；
+- **不属于底层 Operator、完全交由外部产品系统处理的商业策略**：免费体验功能、赠送额度/代金券抵扣、包年包月预付费摊销、阶梯累进折扣、账户余额扣减与欠费停机宽限期。即使外部平台不配置任何 `BillingRule`，`Collector` 依然完整产出全部纯物理 `UsageRecord` 事实供上游账务系统消费。
+
+## 2. 全新架构设计：无状态整点时间窗 + 幂等事实对象 + 有理数精确运算
+
+重构后的 `modules/metering` 将**“物理用量采集（`Collector`）”**与**“可选成本折算（`UsageRecordReconciler`）”**完全解耦（核心实现见 `modules/metering/controller/collector.go` 与 `modules/metering/pkg/meteringpack/metering.go`）：
 
 ```mermaid
 graph LR
-    subgraph "集群原生真相源 (零监控栈依赖)"
-        Pods["运行中/近期终止 Pods<br/>(workspace + workload-kind 标签)"]
+    subgraph "Kubernetes 原生权威真相源 (零监控栈依赖)"
+        Pods["活跃/近期终止 Pods<br/>(workspace + workload-kind 标签)"]
         PVCs["Bound 状态 PVCs<br/>(workspace 标签)"]
-        Claims["SandboxClaim CRs<br/>(spec.workspace)"]
+        Claims["SandboxClaim CRs<br/>(claimedAt .. released/expiresAt)"]
     end
 
-    Pods & PVCs & Claims -->|每 5m Tick 扫描时间戳交集| Collector["Leader-Elected Collector<br/>(唯一生产者, 零内存跨轮次状态)"]
-    Collector -->|UTC 整点时间窗幂等命名<br/>单调递增更新 Open 窗口 / 封存历史窗口| UR["UsageRecord CR<br/>(不可篡改计量事实)"]
-    BR["BillingRule CR<br/>(特异性评分匹配单价与免费额度)"] --> Pricer["UsageRecordReconciler<br/>(math/big.Rat 有理数精确计价)"]
+    Pods & PVCs & Claims -->|周期扫描生命周期区间交集| Collector["Leader-Elected Collector<br/>(零跨轮次内存状态, 自动回溯补齐)"]
+    Collector -->|UTC 1h 确定性命名<br/>Open 窗口单调递增 / 跨界永久封存| UR["UsageRecord CR<br/>(不可变物理用量事实)"]
+    BR["BillingRule CR (可选配置)<br/>特异性评分匹配基准单位成本"] -.可选启用.-> Pricer["UsageRecordReconciler<br/>(math/big.Rat 精确十进制乘法)"]
     UR --> Pricer
-    Collector -.回写 MeteringCollecting 健康状态.-> WS["Workspace.status.conditions"]
+    Collector -.刷新 MeteringCollecting 健康信标.-> WS["Workspace.status.conditions"]
 ```
 
-### 2.1 核心法则一：UTC 整点对齐时间窗与单调封存（Windowing Rule）
+### 2.1 法则一：物理资源—时间积分与确定性整点切窗（Windowing Rule）
 
-1. **确定性唯一记录命名**：时间轴按 UTC 自然整点切分为 `1 小时` 固定窗口 $[T_{\text{start}}, T_{\text{start}} + 1\text{h})$。每条 `UsageRecord` 的对象名称完全由五元组 `(cluster, workloadKind, subjectName, metric, windowStart)` 确定性哈希/拼接生成（`meteringpack.RecordNameForCluster`）。无论采集器重复运行多少次、甚至发生瞬时双实例竞态，同一计费主体在同一小时窗口永远只会映射到**同一个** Kubernetes 对象名称，从根源上消灭重复计费。
-2. **零进程内存状态（Crash-Safe & Backfill）**：采集器不在内存中保存任何跨轮次状态。每次采样（默认间隔 `5m`，可通过环境变量 `KP_METERING_INTERVAL` 调整）直接读取集群内活跃或仍可见对象的真实生命周期区间 $[t_{\text{begin}}, t_{\text{end}}]$，与从最早可见起点到当前时刻 `now` 的每一个整点窗口求时间交集：
-   - 即便控制器宕机中断了 2 小时，恢复启动后的首轮采样仍能根据仍在运行的 Pod `startTime` 自动回溯补齐过去 2 个整点窗口的全部用量，零数据丢失。
-3. **Open 窗口单调递增、跨界永久封存（Sealed）**：
-   - 当 `now < PeriodEnd` 时，窗口处于 **Open** 状态：每次采样重算累计用量，且**只增不减**（`meteringpack.AtLeast` 守卫；若用量与 `windowEnd` 未增长则跳过 API Patch 避免惊群唤醒计价器）；
-   - 一旦 `now >= PeriodEnd`，采集器将 `spec.windowEnd` 精确钉死在整点边界 `PeriodEnd` 完成**封存（Sealed）**；已封存记录后续轮次直接跳过，永不二次修改；
-   - 零用量过滤（`isZeroQuantity`）：对于未分配 GPU 的纯 CPU Pod，其 `gpu-hour` 计算值为 `0`，采集器自动跳过创建空记录，保持账单纯净。
+对任意分配量为 $C$、有效占用区间为 $[t_{\text{begin}}, t_{\text{end}}]$ 的物理资源，其在任一 UTC 自然整点窗口 $W_k = [T_k, T_k + 1\text{h})$ 内的物理消耗量为精确时间交集积分：
 
-### 2.2 核心法则二：完全基于标签解耦采集（零跨模块代码耦合）
+$$Q(W_k) = C \times \frac{\max\big(0,\ \min(t_{\text{end}}, T_k + 1\text{h}) - \max(t_{\text{begin}}, T_k)\big)}{1\text{h}}$$
 
-遵循单仓模块隔离铁律，`modules/metering` 不 import 任何工作负载模块，仅通过全局契约标签通用识别全平台计费资源：
+1. **五元组确定性幂等命名**：每条 `UsageRecord` 的 Kubernetes 对象名由 `(cluster, workloadKind, workloadName, metric, windowStart)` 唯一确定性拼接（`meteringpack.RecordNameForCluster`）。无论采集器重试多少次，同一主体在同一整点小时永远映射至同一个对象名，从数据结构层面杜绝重复生成记录。
+2. **零内存状态与宕机自动回溯（Crash-Safe Backfill）**：采集器不在内存中保存上次采样时刻。每次 Tick（默认 `5m`）直接扫描当前可见对象的真实 `[startTime, endTime/now]` 跨越的所有整点窗口。即便控制器中断数小时，恢复后的首轮扫描也会自动补齐中断期间的每一个历史整点窗口。
+3. **Open 窗口单调守卫与跨界封存（Sealed）**：
+   - 当 `now < T_k + 1h` 时窗口处于 **Open** 态：仅当新计算的用量严格大于已记录值时更新（`meteringpack.AtLeast` 单调非减守卫，无变化则跳过 API 写入避免无效触发下游 Watch）；
+   - 一旦 `now >= T_k + 1h`，将 `spec.windowEnd` 钉死在整点边界完成**永久封存（Sealed）**，后续采样直接跳过，确保历史流水不可篡改；
+   - 零值抑制：当某维度物理分配为 `0`（如 `0-GPU` 纯 CPU 实例的 `gpu-hour`）时，自动跳过创建零值记录。
 
-| 计量维度（`UsageMetric`） | 采集源对象与筛选契约 | 计量单位与换算公式 |
+### 2.2 法则二：基于契约标签的全模块无耦合采集
+
+`modules/metering` 不导入任何工作负载模块代码，仅通过 `apis/wellknown` 标准标签统一提取全平台六个物理计量维度：
+
+| 物理计量维度（`UsageMetric`） | 权威数据源与筛选契约 | 物理量纲与计算方式 |
 | :--- | :--- | :--- |
-| `gpu-hour` | 带 `workspace.scclabs.dev/name` 标签的 `Pod`（加速卡请求数 × 小时分数） | 卡·时（GPU Card-Hours） |
-| `cpu-hour` | 带 `workspace.scclabs.dev/name` 标签的 `Pod`（CPU 核数 × 小时分数） | 核·时（CPU Core-Hours） |
-| `storage-gib-hour` | 带 `workspace.scclabs.dev/name` 标签且处于 `Bound` 状态的 `PVC` | GiB·时（覆盖系统盘、个人云盘、共享存储声明） |
-| `sandbox-second` | `SandboxClaim` CR（`claimedAt` 至释放或 `expiresAt`） | 沙箱租用秒数（精确至秒级颗粒度） |
-| `registry-gib` / `object-gib` | 租户镜像仓库超额存储容量（超出 100G/200G 免费配额部分）与托管对象桶容量 | GiB 容量水位 |
+| `gpu-hour` | 带 `workspace.scclabs.dev/name` 标签的 `Pod` | 加速卡分配数 $\times$ 窗口有效占用小时有理数分数 |
+| `cpu-hour` | 带 `workspace.scclabs.dev/name` 标签的 `Pod` | CPU 核分配数 $\times$ 窗口有效占用小时有理数分数 |
+| `storage-gib-hour` | 带 `workspace.scclabs.dev/name` 标签且 `Phase == Bound` 的 `PVC` | 绑定容量（GiB） $\times$ 窗口有效绑定小时有理数分数 |
+| `sandbox-second` | `SandboxClaim` CR（`claimedAt` 至释放时刻或 `expiresAt`） | 沙箱实例实际持有秒数 |
+| `registry-gib` | `ImageRepository` 实际观测到的镜像存储占用 | 物理占用容量（GiB 水位） |
+| `object-gib` | 托管对象存储实际观测容量 | 物理占用容量（GiB 水位） |
 
-### 2.3 核心法则三：`BillingRule` 特异性匹配与 `math/big.Rat` 精确十进制计价
+### 2.3 法则三：可选基准成本折算与静默停采自检
 
-1. **最具体规则优先匹配（`meteringpack.SelectRule`）**：
-   - 平台管理员创建集群级 `BillingRule` CR，可按 `metric`、`resourcePool`、`instanceType`、`billingMode`（`subscription` / `elastic` / `spot` / `free`）及生效时间窗（`effectiveFrom` / `effectiveTo`）灵活定价；
-   - 纯函数对所有命中规则按非空限定字段数量计算特异性得分（Specificity Score `0..3`，同分按规则名称字典序兜底），确保“特定 H800 Spot 规格特惠价”自动优先于“资源池默认单价”，且两次调谐绝不抖动。
-2. **有理数精确算术（`meteringpack.Amount`）**：
-   - 所有数量（`quantity`）、单价（`unitPrice`）、月度免费额度（`freeTier`）与总价（`amount`）在 CRD 中均采用十进制字符串存储；
-   - 计价过程全程使用 Go 标准库任意精度有理数 `math/big.Rat` 执行精确运算 $\max(0, \text{Quantity} - \text{FreeTier}) \times \text{UnitPrice}$，仅在最终落盘时执行一次最多 4 位小数的确定性格式化输出。
-3. **静默停采自检告警（`MeteringCollecting` Condition）**：
-   - 采集器停止工作不会像负载崩溃那样立即被用户感知，但却会造成静默漏计费。因此 `Collector` 每轮采样完成后主动在涉及的 `Workspace.status.conditions` 上刷新 `MeteringCollecting` 状态与时间戳，方便运维监控第一时间捕获采集异常。
+1. **特异性优先规则匹配（`meteringpack.SelectRule`）**：若部署方希望在集群内直接生成内部成本核算金额，可按 `(metric, resourcePool, instanceType, billingMode)` 配置 `BillingRule`。纯函数按非空限定字段数计算特异性分值（`0..3`，同分按字典序稳定裁决），确保细粒度硬件规格单价稳定覆盖池级默认单价（注：CRD Schema 中虽保留可选字段 `freeTier` 以兼容通用抵扣表达式，但在纯基础设施部署中保持为空，所有商业抵扣策略统一交由外部账务系统执行）。
+2. **`math/big.Rat` 任意精度有理数运算（`meteringpack.Amount`）**：数量与单价全程以十进制字符串输入 Go 标准库 `math/big.Rat` 进行精确有理数乘法，仅在最终序列化写入时做一次最多 4 位小数的确定性格式化。
+3. **采集器存活自检信标（`MeteringCollecting` Condition）**：为防止采集协程异常卡死造成“业务正常但静默漏采”，`Collector` 在每轮扫描结束时主动更新对应 `Workspace.status.conditions` 中的 `MeteringCollecting` 心跳时间戳，使外部监控可对计量中断实现确定性告警。

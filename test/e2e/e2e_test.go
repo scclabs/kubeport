@@ -166,8 +166,11 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: tenantOwnerRoleName}, &binding); err != nil {
 		t.Fatalf("owner rolebinding: %v", err)
 	}
-	if len(binding.Subjects) != 1 || binding.Subjects[0].Name != "e2e-user" {
-		t.Fatalf("owner rolebinding subjects = %v, want exactly e2e-user", binding.Subjects)
+	// The subject is the member name verbatim, and a member is "{user}@{tenant}":
+	// that is the string the hub impersonates, so any other spelling binds a
+	// user no request ever carries.
+	if len(binding.Subjects) != 1 || binding.Subjects[0].Name != "e2e-user@e2e" {
+		t.Fatalf("owner rolebinding subjects = %v, want exactly e2e-user@e2e", binding.Subjects)
 	}
 
 	// 4. Workload: a DevBox reaches Running, which means the operator created

@@ -101,7 +101,7 @@ require_budget() {
   log "budget: ${left}s left; ${what} needs ~${need}s"
 }
 
-for tool in docker helm kubectl go python3; do
+for tool in docker helm kubectl go python3 curl; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
 done
 # Only the kinds path needs kind: a vcluster (IMAGE_LOAD=0) is addressed purely
@@ -115,6 +115,11 @@ export KUBECONFIG="$KUBECONFIG_FILE"
 CREATED=0
 
 cleanup() {
+  # The agent loop's hub, if the run got that far. Owned here rather than in a
+  # second EXIT trap: a second `trap ... EXIT` replaces the first, and cleanup's
+  # `$?` would then read the `kill`'s status instead of the assertion's, so a
+  # failing run would exit 0.
+  if [ -n "${HUB_PID:-}" ]; then kill "$HUB_PID" 2>/dev/null || true; fi
   if [ "$EXTERNAL_CLUSTER" = 1 ]; then
     rm -f "$KUBECONFIG_FILE" .e2e/kubeconfig
     log "external cluster left as it was (the vcluster is yours to delete)"
@@ -413,5 +418,148 @@ GO_BUDGET=$(( $(remaining) - 15 ))
 KP_E2E_KUBECONFIG="$KUBECONFIG_FILE" KP_E2E_BUDGET="${GO_BUDGET}s" \
   KP_E2E_REGISTRY_HOST="${REGISTRY_HOST}" \
   go test -tags=e2e -count=1 -v -timeout "$(( GO_BUDGET + 60 ))s" ./test/e2e
+
+# --- 5. The agent loop ------------------------------------------------------
+# The design's last acceptance step: an agent speaking nothing but MCP tool
+# names claims a sandbox and submits a GRPO job. Everything between those two
+# tool calls and a reconciled object is under test — the tool schemas, the
+# create body the hub's route insists on, the tenant the hub impersonates, and
+# the RBAC the workspace reconciler grants that tenant's group.
+#
+# The hub runs on this machine rather than in a pod. Its kubeconfig is the one
+# kubectl is already using, which is by definition reachable from here; the
+# in-cluster shape, where that address is unreachable and only the node's
+# admin.conf works, is `hack/e2e/cross-cluster.sh`'s problem and is covered
+# there.
+require_budget 180 "the agent loop"
+phase "the agent loop: kpctl mcp serve"
+mkdir -p .e2e/bin
+go build -trimpath -o .e2e/bin/kpctl ./cmd/kpctl
+go build -trimpath -o .e2e/bin/kp-hub ./cmd/kp-hub
+
+# kind has no gVisor, and a SandboxPool's default runtime class is gvisor. A
+# RuntimeClass whose handler is runc keeps the pool spec honest — it still names
+# the isolation it wants — while letting the pod schedule. What this phase
+# asserts is the agent's path, not the strength of the boundary.
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runc
+EOF
+
+# The pool is the platform's object, not the agent's: an agent claims a warm
+# slot, it does not decide what a sandbox is.
+kubectl -n e2e apply -f - >/dev/null <<EOF
+apiVersion: sandbox.scclabs.dev/v1alpha1
+kind: SandboxPool
+metadata:
+  name: kp-agent
+spec:
+  workspace: e2e
+  image: ${FIXTURE_IMAGE}
+  warmPoolSize: 1
+  maxPoolSize: 2
+  instanceType: e2e-small
+  networkMode: none
+EOF
+
+# Register the cluster with the hub. Direct mode reads the kubeconfig out of a
+# Secret in the hub's own namespace, so this exercises the same registration
+# path a real deployment uses.
+kubectl -n "$NAMESPACE" create secret generic e2e-hub-kubeconfig \
+  --from-file=kubeconfig="$KUBECONFIG_FILE" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: cluster.scclabs.dev/v1alpha1
+kind: ManagedCluster
+metadata:
+  name: e2e
+spec:
+  displayName: e2e
+  region: local
+  connectMode: Direct
+  kubeConfigSecretRef: e2e-hub-kubeconfig
+EOF
+
+HUB_PORT="${HUB_PORT:-18080}"
+# The agent is a named member of the tenant, not an anonymous caller. A claim
+# and a job are creates, and the group binding only grants the viewer verbs: a
+# create is `create`, which belongs to the role the member list assigns. The
+# key's user plus its key id render to `e2e-user@e2e`, which is exactly the
+# member name the fixture's Workspace lists — that is the whole point of the
+# naming contract, and an anonymous principal would be 403 here.
+AGENT_KEY="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
+AGENT_HASH="$(printf '%s' "$AGENT_KEY" | python3 -I -c \
+  'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+cat > .e2e/keys.yaml <<EOF
+keys:
+  - user: e2e-user
+    keyID: e2e
+    hash: ${AGENT_HASH}
+EOF
+
+KUBECONFIG="$KUBECONFIG_FILE" .e2e/bin/kp-hub \
+  --listen-addr "127.0.0.1:${HUB_PORT}" \
+  --keys-file .e2e/keys.yaml \
+  --tunnel-addr "" \
+  --metrics-addr 127.0.0.1:18081 \
+  --health-addr 127.0.0.1:18082 \
+  >.e2e/hub.log 2>&1 &
+HUB_PID=$!
+reachable=""
+for _ in $(seq 1 30); do
+  curl -fsS "http://127.0.0.1:${HUB_PORT}/healthz" >/dev/null 2>&1 && { reachable=1; break; }
+  sleep 1
+done
+[ -n "$reachable" ] || { cat .e2e/hub.log; die "kp-hub did not become reachable"; }
+
+# The transcript is exactly what an MCP host sends: handshake, then two tool
+# calls. Nothing here mentions a namespace, a spec envelope or an API path —
+# that is the point of the surface.
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kp_sandbox_claim","arguments":{"pool":"kp-agent","ttlSeconds":300,"name":"agent-claim"}}}' \
+  "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kp_rl_submit\",\"arguments\":{\"spec\":{\"framework\":\"verl\",\"algorithm\":\"grpo\",\"rollout\":{\"image\":\"${FIXTURE_IMAGE}\",\"resourcePool\":\"e2e\",\"instanceType\":\"e2e-small\",\"replicas\":1},\"trainer\":{\"image\":\"${FIXTURE_IMAGE}\",\"resourcePool\":\"e2e\",\"instanceType\":\"e2e-small\",\"nodes\":1}}}}}" \
+  | .e2e/bin/kpctl --hub "http://127.0.0.1:${HUB_PORT}" --api-key "$AGENT_KEY" \
+      --cluster e2e --workspace e2e --no-color \
+      mcp serve >.e2e/mcp.out 2>.e2e/mcp.err \
+  || { cat .e2e/mcp.err; die "kpctl mcp serve exited non-zero"; }
+
+grep -q 'agent-claim' .e2e/mcp.out \
+  || { cat .e2e/mcp.out; die "the claim reply does not carry the claim name"; }
+kubectl -n e2e get sandboxclaim agent-claim >/dev/null 2>&1 \
+  || { cat .e2e/mcp.out; die "no SandboxClaim reached the cluster"; }
+
+claim_phase=""
+for _ in $(seq 1 30); do
+  claim_phase="$(kubectl -n e2e get sandboxclaim agent-claim -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  [ "$claim_phase" = Bound ] && break
+  sleep 2
+done
+[ "$claim_phase" = Bound ] || {
+  kubectl -n e2e get sandboxclaims,sandboxes -o wide || true
+  die "the agent's claim never bound (phase ${claim_phase:-<empty>})"
+}
+log "agent claimed agent-claim, bound to sandbox $(kubectl -n e2e get sandboxclaim agent-claim -o jsonpath='{.status.sandboxName}')"
+
+# One RLJob, so the object the agent submitted is unambiguous.
+job="$(kubectl -n e2e get rljobs -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+[ -n "$job" ] || { kubectl -n e2e get pods -o wide || true; die "the agent's RLJob never reached the cluster"; }
+algorithm="$(kubectl -n e2e get rljob "$job" -o jsonpath='{.spec.algorithm}')"
+[ "$algorithm" = grpo ] || die "RLJob $job has algorithm ${algorithm:-<empty>}, want grpo"
+
+job_phase=""
+for _ in $(seq 1 45); do
+  job_phase="$(kubectl -n e2e get rljob "$job" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  case "$job_phase" in Starting|Running) break ;; Failed) break ;; esac
+  sleep 2
+done
+case "$job_phase" in
+  Starting|Running) log "agent submitted $job (grpo), phase $job_phase" ;;
+  *) kubectl -n e2e get rljob "$job" -o yaml | tail -30
+     die "RLJob $job did not start (phase ${job_phase:-<empty>})" ;;
+esac
 
 phase "e2e passed in $(elapsed)s"

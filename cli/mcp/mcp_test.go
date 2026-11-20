@@ -68,12 +68,15 @@ func TestSandboxClaimAndGRPOSubmitOverStdio(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_sandbox_exec",` +
 			`"arguments":{"claim":"claim-1","command":["python","-c","import grader; grader.run()"]}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_rl_submit",` +
-			`"arguments":{"spec":{"algorithm":"grpo","env":{"claim":"claim-1"},"rollout":{"replicas":2}}}}}`,
+			`"arguments":{"spec":{"framework":"torch","algorithm":"grpo",` +
+			`"rollout":{"image":"vllm","resourcePool":"h800","instanceType":"8x","replicas":2},` +
+			`"trainer":{"image":"trainer","resourcePool":"h800","instanceType":"8x","nodes":1},` +
+			`"environment":{"sandboxPool":"kp-eval","claim":"claim-1"}}}}}`,
 		`{"jsonrpc":"2.0","method":"notifications/cancelled"}`,
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
-	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test"}
+	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Workspace: "acme"}
 	// A real command carries the context the HTTP calls inherit; a bare
 	// &cobra.Command{} would hand a nil one to every tool call.
 	cmd := &cobra.Command{}
@@ -110,19 +113,38 @@ func TestSandboxClaimAndGRPOSubmitOverStdio(t *testing.T) {
 
 	// The claim carries the caller's pool and TTL, not a default: a claim with
 	// an empty pool is the failure a hub-side check would catch only later.
-	assertBody(t, seen[0].Body, map[string]any{"pool": "kp-eval", "ttlSeconds": float64(600)})
+	assertBody(t, seen[0].Body, map[string]any{
+		"pool": "kp-eval", "ttlSeconds": float64(600), "workspace": "acme",
+	})
 	// The exec call carries the command as argv, so no shell quoting is needed
 	// on the way to the sandbox.
 	assertBody(t, seen[1].Body, map[string]any{
 		"command": []any{"python", "-c", "import grader; grader.run()"},
 	})
 	// The RL submission is the spec itself, which is what the hub's kind route
-	// expects: a nested {"spec": {...}} would be applied as an unknown field.
+	// expects: a nested {{"spec": {{...}}}} would be applied as an unknown field.
 	assertBody(t, seen[2].Body, map[string]any{
 		"algorithm": "grpo",
-		"env":       map[string]any{"claim": "claim-1"},
-		"rollout":   map[string]any{"replicas": float64(2)},
+		"framework": "torch",
 	})
+	// Workspace and name are the two fields the hub's create route refuses a
+	// manifest without, and the two an agent should not have to supply. They
+	// are asserted on all three bodies because all three tools submit them.
+	// Index 1 is the exec call, which addresses a claim that already exists and
+	// so carries neither field.
+	for _, i := range []int{0, 2} {
+		r := seen[i]
+		var body map[string]any
+		if err := json.Unmarshal(r.Body, &body); err != nil {
+			t.Fatalf("body %d: %v", i, err)
+		}
+		if body["workspace"] != "acme" {
+			t.Fatalf("call %d does not carry the session workspace: %s", i, r.Body)
+		}
+		if n, _ := body["name"].(string); n == "" {
+			t.Fatalf("call %d has no name; the hub rejects a nameless manifest: %s", i, r.Body)
+		}
+	}
 
 	// The tool result is the hub's answer, so an agent learns the claim name
 	// and exec endpoint without a second call.
@@ -200,5 +222,43 @@ func assertBody(t *testing.T, body []byte, want map[string]any) {
 		if fmt.Sprint(got[k]) != fmt.Sprint(v) {
 			t.Fatalf("body %s: field %q = %v, want %v", body, k, got[k], v)
 		}
+	}
+}
+
+// A retried identical call must converge on the object the first one created.
+// An agent retries after a timeout by design, and a second training job is a
+// worse outcome than any name this could pick — so the derived name is a digest
+// of the arguments, and asking twice with the same arguments names the same
+// object. The hub answers a duplicate create with the existing object.
+func TestCreateBodyDerivesAStableName(t *testing.T) {
+	args := func() map[string]any {
+		return map[string]any{"algorithm": "grpo", "rollout": map[string]any{"replicas": float64(2)}}
+	}
+	first := createBody("rl", args(), "acme")
+	again := createBody("rl", args(), "acme")
+	if first["name"] != again["name"] {
+		t.Fatalf("the same call derived two names: %v then %v", first["name"], again["name"])
+	}
+	if name, _ := first["name"].(string); !strings.HasPrefix(name, "rl-") {
+		t.Fatalf("derived name %q does not carry the kind prefix", first["name"])
+	}
+	if first["workspace"] != "acme" {
+		t.Fatalf("workspace = %v, want the session's", first["workspace"])
+	}
+	// Different arguments are different work, and must not collide.
+	if other := createBody("rl", map[string]any{"algorithm": "ppo"}, "acme"); other["name"] == first["name"] {
+		t.Fatalf("two different jobs were given the same name %q", first["name"])
+	}
+}
+
+// A caller that named the object, or chose a tenant, is stating an intent the
+// server must not overwrite.
+func TestCreateBodyKeepsWhatTheCallerStated(t *testing.T) {
+	body := createBody("claim", map[string]any{"pool": "p", "name": "mine", "workspace": "other"}, "acme")
+	if body["name"] != "mine" {
+		t.Fatalf("name = %v, want the caller's", body["name"])
+	}
+	if body["workspace"] != "other" {
+		t.Fatalf("workspace = %v, want the caller's", body["workspace"])
 	}
 }

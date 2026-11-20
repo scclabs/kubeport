@@ -1,52 +1,53 @@
 # 用户使用指南（二）：租户工作空间、算力资源池与队列管理
 
-本指南面向**平台管理员与租户管理员**，介绍如何配置工作空间成员权限、理解两层算力资源模型（对齐[算力牛算力资源模型](https://docs.neogpu.com/fundamentals/resource-pool/compute-resource-model.html)）、管理调度队列配额以及登记全局 SSH 公钥。
+本指南面向**集群运维与租户管理员**，介绍如何管理租户隔离空间、理解“物理资源池 + 离散实例规格”二元算力模型、配置工作守恒弹性队列以及维护团队 SSH 公钥。
 
-## 1. 理解两层算力资源模型：资源池 vs. 实例规格
+## 1. 二元物理算力模型：资源池（`ResourcePool`）vs. 实例规格（`InstanceType`）
 
-在 KubePort 中，**“团队拥有多少资源池额度”**与**“单个任务申请什么硬件形状”**相互独立：
+KubePort 将物理基础设施的**“节点分区与隔离属性”**同工作负载申请的**“单实例硬件资源向量”**解耦为两个正交维度：
 
-1. **资源池（`ResourcePool` — 算力从哪里来、如何计费）**：
-   - **专属/保障资源池（`billingMode: subscription`）**：绑定特定团队（`reservedForWorkspaces`）与节点污点，支持运行开发机、训练任务与推理服务全部负载，算力独享不争抢。
-   - **共享开发机池**：专为高频轻量代码调试设计（参考[使用共享资源创建开发机](https://docs.neogpu.com/ai-studio/dev-instance/create-from-shared-pool.html)），多台开发机共享节点 GPU（可选配合 [HAMi](https://project-hami.io/docs/faq) 限制单实例显存上限），不可用于提交大规模训练或生产推理。
-   - **弹性资源池（`billingMode: elastic`）**：按实际开机/运行分钟数计费，开发机关机（`Paused`）或推理缩容至 `0` 后立即停止计算资源计费。
-   - **Spot 闲置资源池（`billingMode: spot`）**：以高折扣单价利用集群潮汐空闲算力运行可容忍抢占中断的开发机、Checkpoint 训练任务或无状态推理副本。
-2. **实例规格（`InstanceType` — 单实例拿多少硬件）**：
-   - 预定义加速卡型号（`gpuType`）、卡数（`0`、`1`、`2`、`4`、`8`）、匹配的 CPU 核数、内存与本地临时存储（`ephemeralStorage`）；
-   - 当规格声明 `rdma: true`（通常为 8 卡整机规格）且所在资源池支持高速计算网时，系统自动为负载注入 RDMA 网卡设备。
+1. **资源池（`ResourcePool` — 物理供给来自哪组节点、具备何种拓扑与隔离度）**：
+   - **独占保障池（Dedicated Pool）**：通过节点污点与 `reservedForWorkspaces` 绑定高保障物理机（如配备 RoCE/IB RDMA 网络的 8 卡训练节点），任务独占整卡或整机，无跨租户干扰；
+   - **共享切分池（Shared / Sliced Pool）**：面向 GPU 平均算力占空比低的轻量交互式 `DevBox`，支持多实例共享节点加速卡（可配合 [HAMi](https://project-hami.io/docs/faq) 实施单实例显存硬隔离），提升交互式开发密度；
+   - **可抢占潮汐池（Preemptible Pool）**：面向具备 Checkpoint 自愈能力的训练作业或无状态推理扩容副本，利用集群波谷空闲节点运行，当高优先级队列需要资源时优雅驱逐归还；
+   - **纯 CPU 辅助池（CPU-Only Pool）**：挂载通用 CPU 节点，专门承载 `AICoder`、数据集异步拉取（`Catalog`）与镜像构建（`BuildKit`），防止非加速任务挤占 GPU 服务器资源。
+2. **实例规格（`InstanceType` — 单个 Pod 申请的离散硬件向量）**：
+   - 精确声明加速卡型号（`gpuType`）、卡数（`0`、`1`、`2`、`4`、`8`）、CPU 核数、内存、本地 NVMe 临时盘（`ephemeralStorage`）、`cpuSetPinning` 独占绑核与 `rdma` 开关。
 
-### 为什么“总空闲卡数足够”不一定能启动 8 卡实例？
+### 离散节点边界与「实时可启动数」原理
 
-假设某资源池内有 2 台 8 卡 H800 物理机，每台机器各运行了 1 台 4 卡开发机，此时池内总空闲 GPU 虽为 `8` 张，但分散在两台节点上（`4 + 4`）。因此单实例要求落在同一物理节点的 `8×H800` 规格**实时可启动数量为 `0`**，而 `4×H800` 规格**实时可启动数量为 `2`**。提交任务前可通过以下命令查询真实可启动槽位数：
+单实例 GPU 与 CPU/内存必须落在同一台物理主板内。若某资源池中 2 台 8 卡服务器各剩余 4 张空闲卡，虽然池级汇总空闲卡数为 `8`，但 `8×GPU` 整机规格的**实时可启动数量为 `0`**，而 `4×GPU` 规格的**实时可启动数量为 `2`**。提交大规模任务前建议先查询真实可启动槽位：
 
 ```console
 $ kpctl cluster capacity
 $ kpctl --workspace team-nlp workspace pools
 ```
 
-## 2. 管理租户工作空间与成员角色（`Workspace`）
+## 2. 管理租户工作空间、角色权限与物理配额（`Workspace`）
 
-每个 `Workspace` 对应一个隔离的租户项目空间（主命名空间 `{name}` 与构建命名空间 `{name}-build`）。支持四种成员角色（对齐[算力牛权限配置模板](https://docs.neogpu.com/ai-studio/resource/permission-template.html)）：
+每个 `Workspace` 对应一套独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build`、默认零信任东西向网络策略与四级成员角色：
 
-| 角色名称 | 权限范围说明 | 典型适用人群 |
+| 角色枚举 | 集群本地 RBAC 权限边界 | 适用职责 |
 | :--- | :--- | :--- |
-| `owner` | 完全管理工作空间成员、角色绑定及空间内所有计算与存储资源 | 项目负责人 / 租户管理员 |
-| `admin` | 创建、修改、删除及批量清理空间内全部开发机、训练、推理、镜像与存储对象 | 算法组长 / 平台运维接口人 |
-| `member` | 日常提交和管理开发机、训练任务、推理服务与镜像构建 | 算法工程师 / 科研人员 |
-| `viewer` | 仅可查看工作空间资源状态、监控与列表，不可执行创建或修改 | 审计人员 / 跨部门观察员 |
+| `owner` | 管理工作空间成员角色及空间内全部计算、存储、镜像与目录资源 | 租户负责人 / 空间所有者 |
+| `admin` | 创建、更新、删除及批量清理空间内各类工作负载与数据资产 | 团队技术负责人 / 运维接口人 |
+| `member` | 日常创建与操作开发机、训练作业、推理服务及镜像构建 | 算法与系统研发工程师 |
+| `viewer` | 仅具备空间内资源状态、事件与计量记录的只读查看权限 | 只读观察员 / 审计角色 |
 
-通过 `kpctl` 查看租户概览、配额使用率与月度计量账单：
+`Workspace.spec.quota` 用于配置管理员显式授予该租户的**物理资源硬上限**（包含月度最大卡时 `maxGPUHoursPerMonth`、最大存储容量 `maxStorageGiB`、最大并发作业数 `maxConcurrentJobs` 与最大并发沙箱数 `maxSandboxConcurrency`；未配置或设为 `0` 表示不在该维度设硬顶，平台不内置任何隐式免费额度）。
+
+查询租户当前配额水位与客观物理消耗流水（`UsageRecord`）：
 
 ```console
 $ kpctl --workspace team-nlp workspace quota
 $ kpctl --workspace team-nlp get usagerecords
 ```
 
-若需临时冻结某租户下所有新工作负载（如项目结项归档前），可将 `Workspace.spec.suspend` 置为 `true`。
+若需临时冻结某租户下全部工作负载调度而不删除存量数据，可将 `Workspace.spec.suspend` 设为 `true`。
 
-## 3. 配置队列配额、弹性借用与优先级抢占（`Queue`）
+## 3. 配置工作守恒借用与优先级抢占队列（`Queue`）
 
-针对多团队共享大型训练池或同一团队内部区分“紧急线上迭代”与“后台预训练探索”的场景，可通过 `Queue` CR（底层对接 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)）配置保障配额与借用上限：
+多团队共享同一套大型算力池时，通过 `Queue` CR（底层动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `ClusterQueue` 与 `LocalQueue`）同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**：
 
 ```yaml
 apiVersion: workspace.scclabs.dev/v1alpha1
@@ -56,31 +57,29 @@ metadata:
   namespace: team-nlp
 spec:
   workspace: team-nlp
-  resourcePool: h800-prod
-  displayName: "NLP 高优训推队列"
-  nominalQuota: 32                  # 团队保底独占 32 张卡
-  borrowLimit: 64                   # 当资源池有其他团队空闲卡时，最多额外借用 64 张卡
+  resourcePool: h800-rdma
+  displayName: "NLP 核心训练高优队列"
+  nominalQuota: 32                  # 保障本队列随时可用 32 张加速卡
+  borrowLimit: 64                   # 当同池其他队列空闲时，最多额外借用 64 张加速卡
   priorityClass: high-priority
-  preemptionPolicy: LowerPriority   # 额度紧张时自动回收借用卡或抢占低优任务
+  preemptionPolicy: LowerPriority   # 资源紧张时自动驱逐超额借用或低优任务归还保底配额
 ```
 
-查看当前队列中的运行中任务数与排队等待情况：
+查看队列准入与排队状态：
 
 ```console
 $ kpctl --workspace team-nlp workspace queues
 ```
 
-## 4. 登记与轮换 SSH 公钥（`SSHKey`）
+## 4. 统一登记与吊销 SSH 公钥（`SSHKey`）
 
-成员只需登记一次个人 SSH 公钥（推荐使用 `ssh-ed25519` 或至少 `2048` 位的 `ssh-rsa`），`WorkspaceReconciler` 会自动校验指纹格式并将其合并注入该成员有权限的工作空间 `kubeport-ssh-authorized-keys` Secret，对所有开发机与 `AICoder` 生效：
+成员只需在工作空间登记一次个人公钥（支持 `ssh-ed25519`、`ecdsa-sha2-nistp256` 及 `2048` 位以上的 `ssh-rsa`），控制器校验指纹后自动将其汇总写入租户 `kubeport-ssh-authorized-keys` Secret，对空间内开发机与工作台统一生效：
 
 ```console
-# 添加本地公钥（自动绑定当前登录身份 whoami）
-$ kpctl --workspace team-nlp sshkey add ~/.ssh/id_ed25519.pub --name laptop-key
-
-# 查看已登记公钥及 SHA256 指纹
+# 登记公钥并校验指纹
+$ kpctl --workspace team-nlp sshkey add ./id_ed25519.pub --name workstation-key
 $ kpctl --workspace team-nlp sshkey list
 
-# 员工离职或更换设备时移除公钥（或直接从 Workspace.spec.members 移除该成员即刻全局吊销）
-$ kpctl --workspace team-nlp sshkey delete laptop-key
+# 轮换删除单个公钥（若直接从 Workspace.spec.members 移除成员，其名下所有公钥将自动即时失效）
+$ kpctl --workspace team-nlp sshkey delete workstation-key
 ```

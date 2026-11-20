@@ -54,23 +54,31 @@ rules:
   # Workspace sits in Pending forever — a failure the envtest suite cannot see,
   # because envtest's admin kubeconfig bypasses RBAC entirely.
   #
-  # Scoped to the objects the reconciler actually writes, with no escalate and
-  # no bind. The ClusterRole rules it writes are fixed templates from
-  # modules/workspace/pkg/tenancy, not user input.
+  # Scoped to the objects the reconciler actually writes. The ClusterRole rules
+  # it writes are fixed templates from modules/workspace/pkg/tenancy, not user
+  # input, which is the situation `escalate` exists for.
   #
-  # The wildcard read below is the operator's right to *grant*: Kubernetes refuses a
-  # ClusterRole create that confers anything the creator does not already hold
-  # ("is attempting to grant RBAC permissions not currently held"). tenancy.go
+  # `escalate` and `bind` are not optional here. Kubernetes refuses a ClusterRole
+  # create that confers anything the creator does not already hold ("is
+  # attempting to grant RBAC permissions not currently held"), and tenancy.go
   # writes each tenant role as `apiGroups: ["*"], resources: ["*"]` with the
-  # verbs of the membership role — the RoleBinding into the tenant namespace is
-  # what scopes it — so the operator has to hold that same breadth itself before
-  # it can hand it out.
+  # verbs of the membership role. Holding that breadth through a wildcard rule
+  # would hand the operator write access to every resource in the cluster,
+  # including nodes and CRDs, to let it author roles that are only ever bound
+  # inside one namespace. `escalate` grants exactly the ability to define a role
+  # without granting the operator the role's powers, and `bind` is what lets it
+  # then bind that role — both confined to rbac objects.
+  #
+  # Without them only the viewer role materializes: its verbs happen to be the
+  # three the wildcard read below already grants. Every member, admin and owner
+  # ClusterRole fails the grant check, the Workspace never leaves Pending, and
+  # envtest cannot see it because its kubeconfig is cluster-admin.
   - apiGroups: ["*"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles", "rolebindings"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "bind", "escalate"]
   - apiGroups: [""]
     resources: ["resourcequotas"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

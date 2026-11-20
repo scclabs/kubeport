@@ -1,116 +1,80 @@
 # KubePort 总体架构设计文档
 
-本文档从分布式系统与 AI 算力基础设施的**第一性原理**出发，阐述 **KubePort** 的核心架构定位、机制与策略边界、双层解耦体系、模块化单仓静态防火墙及跨模块协同契约。
+本文档从分布式系统与大规模 AI 算力基础设施的**第一性原理**出发，阐述 **KubePort** 的核心设计公理、**CQRS 读写分离双平面架构**、面向第三方团队的双轨集成策略、模块化单仓隔离边界及跨模块数据契约。
 
 ## 1. 四大第一性原理设计公理
 
-KubePort 不绑定任何单一商业云产品的售卖逻辑，所有模块边界与 CRD 原语均由底层物理硬件特征和 Kubernetes 控制论推导得出：
-
 1. **基础设施机制（Mechanism）与商业产品策略（Policy）严格正交**
-   - 底层 Operator 只解决确定性的物理系统问题：命名空间与网络隔离、异构算力拓扑调度、算存状态解耦、OCI 增量层组装、南北向流量收敛与客观资源—时间积分计量；
-   - **绝不在控制面硬编码产品侧商业规则**（不设默认免费功能、不内置赠送额度或套餐折扣、不耦合预付费/后付费账期或欠费停机逻辑），使同一套 Operator 内核既可嵌入企业内部科研平台，也可被商业算力云在上层自由包装定价策略。
-2. **计算槽位与持久化状态彻底解耦（Compute-State Orthogonality）**
-   - GPU/CPU 计算 Pod 是瞬态、可随时释放与重绑定的无状态载体；而开发环境增量层（`{devbox}-system` PVC `upper/`）、训练/评测语料与权重（`Catalog` 不可变快照 + `SharedVolume` 全闪并行存储）是持久化的状态锚点；
-   - 由此自然推导出：开发机挂起或切换至 `0-GPU` 纯 CPU 规格零环境丢失、开发机免运行时特权导出为训练镜像、训练落盘权重零拷贝直接挂载上线为推理服务。
-3. **物理硬件拓扑保真（Hardware Topology Fidelity）**
-   - 拒绝将 GPU 简化为扁平标量计数器：单实例放置受物理主板边界约束（按节点离散剩余槽位求解 `Startable` 可启动数），容器内线程受 cgroup `CPUSet` 与 PCIe/NUMA 亲和约束，多机同步训练受 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 原子成组调度与 RoCE/IB 交换机层级约束，跨机大模型推理受 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 组级原子生命周期约束。
-4. **单集群闭环自治与零横向代码耦合（Local Autonomy & Zero Horizontal Import）**
-   - 每个算力集群依靠本地 Kubernetes APIServer 即构成完整真理源，100% 断网自治；单仓内 11 个业务模块严禁相互 `import`，仅通过纯类型子模块 `apis/` 与 `apis/wellknown` 确定性命名/标签契约协同。
+   - 算力编排控制面与统一网关只解决确定性的物理系统问题：租户与网络隔离、拓扑感知调度、算存状态解耦、OCI 增量层组装、高并发遥测查询与客观物理资源—时间积分计量；
+   - **全栈绝不内置商业产品策略**（无默认免费功能、无赠送额度或套餐折扣、无余额扣减或欠费停机逻辑），第三方业务平台可直接消费干净的 API 与客观计量流水，在上层自由定义商业运营规则。
+2. **CQRS 命令与高频查询职责分离（保护 etcd 与 `kube-apiserver`）**
+   - **低频控制命令（Command）**走 Kubernetes CRD 与自治 Operator 调谐；
+   - **高频可观测性查询（Logs & Metrics）**旁路 `kube-apiserver`，由 `kp-hub` 经数据通道直连算力集群的 `kp-o11y-gateway`（底层对接 [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) 与 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)）；
+   - **海量长周期计量流水（Metering）**以集群 `UsageRecord` CR 作为短周期（72h）断网防丢 Outbox 缓冲，异步幂等归档至中心 PostgreSQL / ClickHouse 数据库并定期 GC etcd，支撑毫秒级跨月跨区多维聚合。
+3. **计算槽位与持久化状态彻底解耦（Compute-State Orthogonality）**
+   - 计算 Pod 是随时可释放与重绑定的瞬态载体；开发环境增量层（`{devbox}-system` PVC `upper/`）、版本化模型/语料（`Catalog`）与并行共享卷（`SharedVolume`）是持久化锚点，贯通开发机挂起/`0-GPU` 改配、快照转镜像、分布式训练与零拷贝上线推理服务全闭环。
+4. **物理硬件拓扑保真与单仓零横向耦合**
+   - 精确建模单节点离散可启动槽位（`Startable`）、cgroup `CPUSet` 核亲和、[Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 原子成组调度与 RoCE/IB 交换机亲和、[LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片；源码层通过 `depguard` 严禁模块间横向 `import`。
 
-## 2. 双层系统定位：核心 Kubernetes Operator 底座 vs. 独立部署与演示套件
+## 2. CQRS 双平面架构与第三方双轨集成策略
 
 ```mermaid
 graph TB
-    subgraph "外围可选层：独立全栈部署与功能演示套件 (Standalone & Demo Layer)"
+    subgraph "调用方：第三方业务平台与自有交互端"
         direction LR
-        Web["Web 控制台 (web/)<br/>编译期内嵌于 kp-hub 单二进制"]
-        CLI["kpctl 客户端 (cli/)<br/>人类终端 + JSON 自愈错误 + MCP Server"]
-        Hub["kp-hub + kp-cluster-agent (hub/)<br/>多集群 Direct/mTLS Tunnel 无状态网关<br/>零编排逻辑 · 纯 Impersonation 透传"]
-        Web & CLI --> Hub
+        ThirdParty["第三方业务平台 / 商业云后端<br/>(Tier 1 推荐主路径: 90% 团队)"]
+        WebCLI["内嵌 Web 控制台 + kpctl CLI / MCP<br/>(独立全栈部署与功能演示)"]
+        InfraTeam["自有监控与数仓的底层 K8s 团队<br/>(Tier 2 内核路径: 10% 团队)"]
     end
 
-    subgraph "外部研发团队集成入口 (Core Reuse Entrypoint)"
-        ExtPlatform["其他团队自研 AI 平台 / MLOps 流水线 / 内部调度系统"]
-        GoSDK["零控制器依赖契约子模块<br/>apis/ (仅依赖 k8s.io/apimachinery)"]
-        ExtPlatform --> GoSDK
+    subgraph "统一 API 与高速数据读平面：kp-hub (零编排状态机 · 零商业计费策略)"
+        direction LR
+        HubCtrl["编排控制网关<br/>REST / ConnectRPC -> K8s Impersonation"]
+        HubO11y["可观测流式读平面<br/>旁路 APIServer 高并发日志与 GPU/LLM 指标"]
+        HubMeter["计量归档与聚合平面<br/>Outbox 增量同步 + PostgreSQL / ClickHouse"]
     end
 
-    K8sAPI["标准 Kubernetes API (*.scclabs.dev/v1alpha1 CRDs)<br/>集群本地 RBAC 强隔离 · 100% 断网闭环自治"]
+    ThirdParty & WebCLI --> HubCtrl & HubO11y & HubMeter
 
-    Hub -->|"Kubernetes User Impersonation"| K8sAPI
-    ExtPlatform -->|"原生 client-go / kubectl / REST"| K8sAPI
-
-    subgraph "项目核心交付层：KubePort Kubernetes Operators (charts/kp-cluster)"
+    subgraph "单集群自治执行内核：charts/kp-cluster (100% 断网闭环自治)"
         direction TB
-        subgraph "基础控制面 (kp-operator-core)"
-            M_WS["workspace<br/>租户/物理池/规格/队列"]
-            M_ST["storage<br/>并行卷/块盘/对象缓存/公共底座"]
-            M_IM["image<br/>镜像目录/Harbor/四模构建"]
-            M_CA["catalog<br/>模型与数据集不可变物化"]
-            M_GW["gateway<br/>SSH/HTTP 路由与流式文件代理"]
-            M_ME["metering<br/>无状态整点窗口物理用量计量"]
+        K8sAPI["Kubernetes APIServer (*.scclabs.dev/v1alpha1 CRDs)<br/>集群本地 RBAC 裁决 · 72h 计量 Outbox 缓冲"]
+        O11yGW["kp-o11y-gateway + VictoriaMetrics + VictoriaLogs<br/>DCGM / vLLM 采集 · AST 级强制注入 namespace={ws}"]
+        subgraph "核心与实验 Operator 矩阵"
+            CoreOps["kp-operator-core<br/>workspace · storage · image · catalog · gateway · metering · observability"]
+            WorkOps["kp-operator-workload<br/>主力: devbox · train · infer | 实验可选: rl · sandbox"]
         end
-        subgraph "核心计算负载面 (kp-operator-workload — 当前主力交付)"
-            M_DB["devbox<br/>持久化开发机 & CPU 工作台"]
-            M_TR["train<br/>DDP/MPI/Ray 训练 & 阶梯压测"]
-            M_IN["infer<br/>单机与 LWS/llm-d 分布式推理"]
-        end
-        subgraph "实验性前瞻负载面 (Experimental — 提前架构设计, 可按需关闭)"
-            M_RL["rl (Experimental)<br/>GRPO/PPO 三角色异构强化学习"]
-            M_SB["sandbox (Experimental)<br/>gVisor/Kata 热池 CAS 安全沙箱"]
-        end
+        K8sAPI --> CoreOps & WorkOps
     end
 
-    K8sAPI --> M_WS & M_ST & M_IM & M_CA & M_GW & M_ME
-    K8sAPI --> M_DB & M_TR & M_IN
-    K8sAPI -.按需启用.-> M_RL & M_SB
+    HubCtrl -->|"低频声明式读写"| K8sAPI
+    HubO11y == "Direct / mTLS Tunnel 高速直查" ==> O11yGW
+    K8sAPI -. "增量归档 Sealed UsageRecord + GC" .-> HubMeter
+    InfraTeam -. "client-go + apis/ 直连 CRD" .-> K8sAPI
 ```
 
-### 2.1 第一层（项目核心）：面向其他团队复用的 Kubernetes Operator 套件
+### 2.1 为什么推荐第三方团队优先对接 `kp-hub` 接口而非裸调 K8s Operator？
 
-- **纯声明式 Kubernetes 原生契约**：所有资源管理均通过 `{module}.scclabs.dev/v1alpha1` 标准 CRD 驱动，经由 `status.phase` 与标准 `metav1.Condition` 暴露确定性终态，不依赖任何外部关系型数据库。
-- **纯净独立的 `apis` Go 子模块**：`apis/go.mod` 仅依赖 `k8s.io/apimachinery`，绝不传递引入 `controller-runtime` 或 `client-go`（由 CI 门禁强制保障），便于外部 Go 控制面零版本冲突接入。
-- **灵活的进程与模块裁剪**：
-  - **双进程职责分离（`deploymentMode=split`，生产默认）**：拆分为 `kp-operator-core`（6 个底座模块）与 `kp-operator-workload`（工作负载模块），各自独立选主与扩缩容；
-  - **单进程全合一（`deploymentMode=allInOne`）**：由 `kp-all-in-one` 承载全部启用模块，适合轻量集群、边缘节点池或自动化集成测试；
-  - **逐模块独立开关**：通过 Helm `modules.{name}=true|false` 自由组合所需能力（如默认关闭实验性的 `rl` 与 `sandbox`）。
+| 评估维度 | 推荐标准路径（Tier 1）：对接 `kp-hub` 统一 REST / ConnectRPC 接口 | 底层内核路径（Tier 2）：仅部署并对接 K8s Operator（CRD + `client-go`） |
+| :--- | :--- | :--- |
+| **适用第三方团队（占比）** | **90% 研发团队**：企业 AI 平台团队、商业算力云后端、业务应用团队、AI Agent 编排系统 | **10% 基础设施团队**：已自建多集群 K8s 管控面、全局监控联邦与独立计费数仓的底层团队 |
+| **高频可观测性查询** | **旁路加速、开箱即用**：经 `kp-hub` 直达集群 `kp-o11y-gateway` 获取多 Rank 实时/历史归档日志、标准化 GPU/LLM 指标与受限 PromQL，不冲击 `kube-apiserver` | 需自行建设并对接底层 Prometheus / 日志采集栈与多租户查询隔离网关 |
+| **海量计量账单查询** | **数据库索引亚秒级聚合**：直接调用 `/api/v1/metering/*` 查询 PostgreSQL / ClickHouse 归档库，支持跨月跨区多维 `GROUP BY` 与游标对账导出 | 需自行编写同步服务在 72h 窗口内消费集群 etcd 中的 `UsageRecord` CR 抽入自有数仓 |
+| **多集群穿透与库存感知** | 原生内置 mTLS 反向隧道（算力机房零入站端口）与跨可用区离散可启动槽位数（`Startable`）内存缓存 | 需自行管理多集群 KubeConfig 证书轮换、专线打通与节点资源缓存计算 |
+| **商业策略解耦度** | 100% 纯净基础设施语义（不带任何免费额度、余额或套餐耦合） | 100% 纯净 Kubernetes 原生 CRD 语义（零控制器依赖 Go 子模块 `apis/`） |
 
-### 2.2 第二层（独立部署与演示）：`kp-hub` 多集群聚合网关与客户端
+## 3. 伴随式全链路 AI 研发与观测数据流
 
-当用户需要一套开箱即用的完整多集群平台或进行方案演示时，额外部署 `charts/kp-hub` 与客户端套件：
-- **`kp-hub` + `kp-cluster-agent`**：支持内网 `Direct` 直连与穿透机房 NAT 防火墙的 `Tunnel`（mTLS HTTP/2 / `yamux` 反向隧道）双模接入；基于内存 Informer 聚合跨可用区实时可启动规格库存，同时暴露 `/api/v1/*`（REST + ConnectRPC）与 `/k8s/clusters/{cluster}/*` 原生代理。
-- **单二进制内嵌 Web 控制台（`web/`）**与 **Human + Agent 双原生 CLI（`kpctl`）**：同时满足终端研发交互与 AI Agent 自动化编排（`KP_AGENT=1` 结构化 JSON 错误、`kpctl schema` 自省、`kpctl mcp serve` 标准 MCP 服务）。
+1. **离卡数据就绪（`Catalog` / `kp-fileagent` / `AICoder`）**：通过纯 CPU 异步物化任务、流式文件通道或纯 CPU 工作台准备代码与数据集落盘至 `SharedVolume`，零 GPU 槽位占用。
+2. **交互式开发与增量固化（`DevBox` → `ImageBuild`）**：启动 `DevBox` 调试（支持挂起释放算力或切换 `0-GPU` 纯 CPU 规格），通过 `ImageBuild(mode=Snapshot)` 免运行时特权将系统盘 `upper/` 导出为训练镜像，全程实时观测容器 CPU/GPU/IOPS 水位。
+3. **多机同步训练与慢节点诊断（`TrainJob` + `Observability`）**：提交多机 RDMA 训练任务，通过统一观测接口按 `rank` 与容错重跑轮次（`attempt`）检索实时/历史日志、观测跨节点 Tensor Core 偏斜度（Straggler）及物理节点硬件故障脱敏归因。
+4. **在线推理与引擎级弹性伸缩（`InferService` + `Observability`）**：原地只读挂载产出权重上线单机或跨节点 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 服务，基于 [vLLM](https://docs.vllm.ai/en/latest/design/metrics/) / [llm-d](https://llm-d.ai/docs/operations/observability/model-server-metrics) 暴露的 `TTFT`、`ITL`、`KV-Cache` 与排队深度指标驱动自动扩缩容及金丝雀灰度验证。
 
-## 3. 零数据迁移的全链路 AI 研发物理数据流
+## 4. 模块化单仓工程边界与 API 组全景
 
-围绕同一份全闪并行存储（`SharedVolume`）与统一 OCI 镜像层，全链路消除冗余拷贝与环境漂移：
+源码树通过 `.golangci.yml` `depguard` 与 `test/boundary` 强制隔离各业务模块（严禁 `modules/*` 横向互引及与 `hub/` 互引）：
 
-1. **离卡数据就绪（`Catalog` / `kp-fileagent` / `AICoder`）**：通过纯 CPU 异步拉取任务（`ModelVersion` / `DatasetVersion`）、流式文件代理（`kpctl storage cp`）或纯 CPU 辅助工作台 `AICoder` 将代码与语料落盘至共享并行卷，全程零 GPU 槽位占用。
-2. **交互式探索与增量环境固化（`DevBox` $\rightarrow$ `ImageBuild`）**：启动 `DevBox` 挂载共享卷调试代码（非 GPU 编码时段可挂起或热切换至 `0-GPU` 纯 CPU 规格）；验证完毕后通过 `ImageBuild(mode=Snapshot)` 直接读取系统盘 PVC `upper/` 子目录追加生成标准 OCI 镜像。
-3. **多机同步训练（`TrainJob` / `TrainJobGroup` / `BenchmarkSuite`）**：直接引用上一步产出的镜像 Digest 与同一份 `SharedVolume` 数据目录启动多节点训练，Checkpoint 持续原子刷盘至共享卷。
-4. **零重打包在线服务化（`InferService`）**：推理引擎容器直接只读挂载共享卷中的 Checkpoint 或 `ModelVersion` 快照对外提供服务，支持按时间窗/负载弹性缩容至 `0` 副本及权重灰度升级。
-
-## 4. 模块化单仓工程边界与全平台 CRD 速查
-
-源码目录通过 `.golangci.yml` `depguard` 规则与 `test/boundary` 架构测试实施静态隔离：
-
-```text
-kubeport/
-├── apis/                  # [独立 Go 子模块] 唯一跨模块共享契约：纯 CRD Types + wellknown 确定性命名/标签函数
-├── pkg/                   # 无业务状态通用基础库：kubeutil, harbor, tunnel, schema, kinds, volumeio, testenv
-├── modules/{11 个模块}/    # 严禁跨模块横向 import！每个模块严格拆分为两层：
-│   ├── pkg/{name}pack/    #   1) 纯函数层：零集群 I/O，输入 Spec 确定性计算期望 K8s 对象与状态，毫秒级单测
-│   └── controller/        #   2) 调谐器层：薄层读写 APIServer，驱动实际状态向纯函数期望态收敛
-├── hub/                   # 多集群无状态聚合网关（严禁 import modules/*）
-├── cli/                   # kpctl 命令行与内置 MCP Server
-├── web/                   # React + TypeScript + Vite 控制台
-├── cmd/                   # 薄组装二进制入口
-└── charts/                # Helm Charts：kp-cluster (核心 Operator 套件) 与 kp-hub (聚合控制面)
-```
-
-### 4.1 12 个 API 组与 CRD 演进成熟度全景
-
-| 模块分层 | 模块路径 | API Group (`v1alpha1`) | 包含的 Kubernetes CRD Kinds | 定位与成熟度 |
+| 模块分层 | 模块路径 | API Group (`v1alpha1`) | 核心 CRD / 服务契约 | 定位与成熟度 |
 | :--- | :--- | :--- | :--- | :--- |
 | **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`、`AICoder` | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/train` | `train.scclabs.dev` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` | **Core（当前主力交付）** |
@@ -119,21 +83,16 @@ kubeport/
 | **配套底座服务** | `modules/storage` | `storage.scclabs.dev` | `SharedVolume`、`CloudDisk`、`ObjectMount`、`PublicData` | **Core（配套底座）** |
 | **配套底座服务** | `modules/image` | `image.scclabs.dev` | `ClusterImage`、`ImageRegistry`、`ImageRepository`、`ImageBuild` | **Core（配套底座）** |
 | **配套底座服务** | `modules/catalog` | `catalog.scclabs.dev` | `Model`、`ModelVersion`、`Dataset`、`DatasetVersion` | **Core（配套底座）** |
-| **配套底座服务** | `modules/gateway` | `gateway.scclabs.dev` | `SSHGateway`、`SSHRoute` | **Core（配套底座）** |
-| **配套底座服务** | `modules/metering` | `metering.scclabs.dev` | `UsageRecord`、`BillingRule` | **Core（配套底座）** |
+| **配套底座服务** | `modules/gateway` | `gateway.scclabs.dev` | `SSHGateway`、`SSHRoute` + `kp-fileagent` | **Core（配套底座）** |
+| **配套底座服务** | `modules/observability` | `o11y.scclabs.dev` | `ObservabilityConfig`、`AlertRule` + `kp-o11y-gateway` | **Core（规划设计就绪）** |
+| **配套底座服务** | `modules/metering` | `metering.scclabs.dev` | `UsageRecord`（72h Outbox）、`BillingRule` | **Core（集群侧已实现，DB 归档规划就绪）** |
 | **实验前瞻功能** | `modules/rl` | `rl.scclabs.dev` | `RLJob` | **Experimental（提前架构设计）** |
 | **实验前瞻功能** | `modules/sandbox` | `sandbox.scclabs.dev` | `SandboxPool`、`Sandbox`、`SandboxClaim` | **Experimental（提前架构设计）** |
-| **多集群聚合层** | `hub/` | `cluster.scclabs.dev` | `ManagedCluster` | **Standalone / Demo（独立部署与演示）** |
+| **统一 API 与读平面** | `hub/` | `cluster.scclabs.dev` | `ManagedCluster` + REST / ConnectRPC / O11y & Metering DB API | **Primary Integration / Standalone & Demo** |
 
-### 4.2 跨模块零导入协同契约（`apis/wellknown`）
-
-1. **确定性命名空间**：租户主空间固定为 `{workspace}`，受限构建空间固定为 `{workspace}-build`。
-2. **确定性凭据与存储卷寻址**：镜像拉取凭据 `kubeport-registry-pull`、仓库推送凭据 `kubeport-docker-config`、聚合公钥 `kubeport-ssh-authorized-keys`、开发机系统盘 `{devbox}-system`（增量层固定为 `upper/`）、存储与目录派生 PVC `kp-{kind}-{name}`。
-3. **统一生命周期状态机词表**：全平台工作负载 `status.phase` 收敛于 `Pending`、`Starting`、`Running`、`Paused`、`Stopping`、`Stopped`、`Succeeded`、`Failed`、`Deleting`。
-
-## 5. 各子模块详细架构设计索引
+## 5. 各子模块详细设计索引
 
 - [前身子项目导入映射与模块缺口补齐总表](../design/legacy-migration-and-gap-analysis.md)
 - **核心计算设计**：[开发机与轻量工作台 (`devbox`)](../design/devbox.md) · [分布式训练与压测 (`train`)](../design/train.md) · [推理服务 (`infer`)](../design/infer.md)
-- **配套底座设计**：[租户工作空间 (`workspace`)](../design/workspace.md) · [存储管理 (`storage`)](../design/storage.md) · [镜像船坞 (`image`)](../design/image.md) · [模型与数据集目录 (`catalog`)](../design/catalog.md) · [网络与对外服务网关 (`gateway`)](../design/gateway-and-network.md) · [资源计量重设计 (`metering`)](../design/metering.md)
-- **实验前瞻与聚合演示**：[实验性：强化学习 (`rl`)](../design/experimental-rl.md) · [实验性：安全沙箱 (`sandbox`)](../design/experimental-sandbox.md) · [多集群 Hub 与客户端 (`hub` & `kpctl`)](../design/hub-and-clients.md)
+- **配套底座设计**：[租户工作空间 (`workspace`)](../design/workspace.md) · [存储管理 (`storage`)](../design/storage.md) · [镜像船坞 (`image`)](../design/image.md) · [模型与数据集目录 (`catalog`)](../design/catalog.md) · [网络与对外服务网关 (`gateway`)](../design/gateway-and-network.md) · [可观测性子模块 (`observability`)](../design/observability.md) · [资源计量与归档库 (`metering`)](../design/metering.md)
+- **实验前瞻与统一网关**：[实验性：强化学习 (`rl`)](../design/experimental-rl.md) · [实验性：安全沙箱 (`sandbox`)](../design/experimental-sandbox.md) · [统一 API 网关与客户端 (`hub` & `kpctl`)](../design/hub-and-clients.md)

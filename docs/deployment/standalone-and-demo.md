@@ -1,66 +1,92 @@
-# 部署指南（二）：Hub 全栈独立部署与演示环境搭建
+# 部署指南（一）：`kp-hub` 统一平台部署、可观测性底座配置与第三方标准对接指南
 
-当您需要将 KubePort 作为**一套完整的企业级多集群 AI 算力平台独立部署交付**，或者在本地快速拉起包含 **Web 控制台、`kp-hub` 多集群网关、`kpctl` CLI 与核心 Operator** 的端到端演示（Demo）环境时，请参考本指南。
+本指南面向**将 KubePort 作为标准 AI 算力底座供第三方业务系统对接（推荐主路径，覆盖 90% 团队）**，以及**独立全栈部署交付或搭建端到端演示环境**的架构师与运维团队。
 
-> 若您的团队已有自研上层平台、仅需集成底层 Kubernetes Operator 编排引擎，请参阅 [部署指南（一）：核心 Kubernetes Operator 独立部署与外部团队集成](./operator-integration.md)。
+通过部署中心 `kp-hub`（挂载计量数据库）+ 算力集群 `charts/kp-cluster`（含可观测网关 `kp-o11y-gateway`），调用方只需对接一套 REST / ConnectRPC 接口即可同时获得多集群算力编排、高并发日志/监控查询与数据库级毫秒计量聚合。
 
-## 1. 全栈部署组件拓扑
+> 若您的团队属于已拥有自研多集群 K8s 管控面、全局监控中心与独立计费数仓的底层基础设施团队，仅需集成单集群 Operator 内核，请参阅 [部署指南（二）：底层 Kubernetes Operator 独立部署指南](./operator-integration.md)。
 
-完整独立部署由两个正交 Helm Chart 组成：
+## 1. 生产全栈部署拓扑（CQRS 控制与数据面分离）
 
-| Helm Chart | 部署目标集群 | 核心运行组件 | 职责边界 |
-| :--- | :--- | :--- | :--- |
-| `charts/kp-hub` | 中心管控集群 | `kp-hub`（编译期内嵌 React 控制台 `web/`） | 维护 `ManagedCluster` 注册表，提供账号/OIDC/API Key 身份认证、跨可用区可启动库存内存聚合、REST/ConnectRPC 双协议网关及 `:9443` mTLS 反向隧道服务端 |
-| `charts/kp-cluster` | 1 至 N 个算力集群 | `kp-operator-core` + `kp-operator-workload`（或 `kp-all-in-one`）、`kp-fileagent`、`kp-cluster-agent` | 执行全部算力 CRD 调谐与物理用量采集；`kp-cluster-agent` 主动外拨至 `kp-hub` 建立 mTLS 反向隧道，算力集群零公网入站端口暴露 |
+| 部署层级 | 核心组件 / Helm Chart | 承载职责与存储后端 |
+| :--- | :--- | :--- |
+| **中心控制与读聚合面** | `charts/kp-hub` + **PostgreSQL / ClickHouse** | • 提供统一认证（API Key / OIDC / 账密）、REST & ConnectRPC 接口与内嵌 Web 控制台<br>• 增量拉取各集群已封存 `UsageRecord` 归档入库，支撑跨区跨月亚秒级计量查询<br>• 经专线或 `:9443` mTLS 反向隧道转发低频 CRD 操作与高频可观测查询 |
+| **算力集群观测数据面** | [DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) + [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) + [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)（[vlagent](https://docs.victoriametrics.com/victorialogs/vlagent/)） | • 采集容器基础资源、GPU SM/Tensor/HBM/RDMA 计数器、[vLLM `/metrics`](https://docs.vllm.ai/en/latest/design/metrics/) 及全生命周期容器日志（含崩溃与销毁后归档） |
+| **算力集群 Operator 与安全网关** | `charts/kp-cluster`（`kp-operator-core` + `kp-operator-workload` + `kp-o11y-gateway` + `kp-cluster-agent`） | • 自治调谐全部 `*.scclabs.dev` CRD，维护本地 72h 计量 Outbox 缓冲与自动 GC<br>• `kp-o11y-gateway` 执行语法树级 `namespace="{ws}"` 强制注入，旁路 `kube-apiserver` 提供高吞吐遥测读取 |
 
-## 2. 本地一键搭建演示与端到端验证环境
+## 2. 算力集群可观测性底座部署配置
 
-在具备 Docker、Go 1.25+、`kubectl`、`helm` 与 `kind` 的开发主机上，可直接通过仓库内置脚本一键拉起真实环境：
+在接入算力集群前，确保算力集群已部署轻量高吞吐的时序与日志采集存储栈，并注入统一的 KubePort 契约标签：
 
-### 2.1 编译全套控制面与客户端二进制
-
-在仓库根目录运行 `make build`，构建流程自动打包 `web/` 前端静态产物内嵌至 `bin/kp-hub`，同时编译生成 `bin/kpctl` 与全部 Operator 镜像入口二进制。
-
-### 2.2 单集群全链路训推闭环演示（`hack/e2e/run.sh`）
-
-执行 `KEEP=1 ./hack/e2e/run.sh` 自动创建多节点 Kind 集群、安装 `charts/kp-cluster`（`allInOne` 模式），并完整跑通核心业务闭环：
-1. 初始化 `Workspace/e2e`、`InstanceType/e2e-small` 与 `ResourcePool/e2e`；
-2. 在租户命名空间拉起持久化开发机 `DevBox/e2e-box`；
-3. 提交 `ImageBuild/e2e-snapshot`（`mode: Snapshot`）将开发机系统盘 `upper/` 增量目录打包追加推送到集群内测试 Registry；
-4. 提交 `TrainJob/e2e-train` 运行训练作业直至 `Succeeded`，并部署 `InferService/e2e-serve` 直至健康探针通过；
-5. 指定 `KEEP=1` 后集群将保留在本地，便于直接用于交互演示。
-
-### 2.3 多可用区联邦聚合与控制台演示（`hack/e2e/cross-cluster.sh`）
-
-执行 `KP_CC_KEEP=1 ./hack/e2e/cross-cluster.sh` 将同时拉起 1 个中心集群（`kp-cc-hub`）与 2 个可用区算力集群（`kp-cc-az1`、`kp-cc-az2`），自动完成跨集群注册与本地端口映射，可直接通过浏览器访问 Web 控制台或通过 `kpctl --cluster` 验证跨区库存查询与租户权限隔离。
-
-## 3. 生产级独立全栈部署流程
-
-### 步骤一：准备中心 `kp-hub` 认证与隧道证书 Secret
-
-`kp-hub` 默认执行 **Fail-Closed（未配置有效认证源时拒绝启动）** 安全策略。在中心集群 `kubeport-system` 命名空间创建三类 Secret：
-
-1. **人类账号 Secret（`kp-hub-accounts`）**：通过 `kpctl account hash --password-stdin` 生成密码的 bcrypt 哈希，在 `accounts.yaml` 中声明用户身份及其关联的 `workspaces` 列表；若对接企业统一身份认证，可在 Chart 中配置 `api.oidc.issuer`、`api.oidc.clientId`、`api.oidc.clientSecretSecret` 与回调根地址 `api.externalURL`。
-2. **机器与智能体 API Key Secret（`kp-hub-keys`）**：生成 `kp_sk_` 前缀令牌，仅将其 SHA-256 摘要写入 `keys.yaml`。
-3. **mTLS 隧道证书与根私钥 Secret（`kp-hub-tunnel-tls` 与 `kp-hub-ca-key`）**：分别存放隧道服务端 TLS 证书链及用于自动签发集群客户端 CSR 的 CA 私钥。
-
-### 步骤二：部署中心网关 `charts/kp-hub`
-
-1. 在中心集群安装 `charts/kp-cluster/crds/cluster.scclabs.dev_managedclusters.yaml`；
-2. 编写 `values-hub.yaml`（开发集群默认约定在 `:7443` 暴露 HTTPS Ingress）：
+1. **GPU 与硬件指标采集（[NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) + [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/)）**：
+   - 开启 DCGM Exporter 的 Kubernetes Pod 映射（自动通过 Kubelet `pod-resources` 绑定 `pod` 与 `namespace`），并在采集 Relabeling 规则中保留 Pod 元数据标签 `workspace.scclabs.dev/name`、`kubeport.scclabs.dev/workload-kind` 与副本/节点序号。
+2. **全生命周期日志归档（[vlagent](https://docs.victoriametrics.com/victorialogs/vlagent/) + [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)）**：
+   - 在计算节点以 DaemonSet 运行 `vlagent` 实时流式采集容器日志写入集群内 VictoriaLogs（推荐配置 7～30 天保留期），确保 `DevBox` 挂起、`InferService` 缩容或 `TrainJob` 容错重启销毁旧 Pod 后历史报错日志依然随时可查。
+3. **在 `charts/kp-cluster` 中启用可观测性模块与 `kp-o11y-gateway`（规划配置范式）**：
 
 ```yaml
-replicaCount: 2
+# values-cluster-prod.yaml
+deploymentMode: split
 
-image:
-  registry: ghcr.io/scclabs/kubeport
-  pullPolicy: IfNotPresent
+modules:
+  workspace: true
+  storage: true
+  catalog: true
+  image: true
+  gateway: true
+  metering: true
+  observability: true
+  devbox: true
+  train: true
+  infer: true
+  rl: false
+  sandbox: false
+
+observability:
+  gateway:
+    enabled: true
+    replicas: 2
+  metricsBackend:
+    type: victoriametrics
+    url: http://vmsingle.monitoring.svc:8428
+  logsBackend:
+    type: victorialogs
+    url: http://vlogs.monitoring.svc:9428
+
+metering:
+  # 已归档至中心数据库后的本地 UsageRecord CR 保留时长，防止撑满 etcd
+  archivedRetentionHours: 72
+```
+
+随后提交集群级 `ObservabilityConfig` 对象即可激活推理引擎指标自动发现与租户 `AlertRule` 规则编译。
+
+## 3. 部署中心网关 `charts/kp-hub` 与计量归档库
+
+### 步骤一：准备认证密钥与计量数据库连接
+
+在中心管控集群 `kubeport-system` 命名空间创建三类前置 Secret：
+1. **服务与平台对接密钥（`kp-hub-keys`）**：生成 `kp_sk_` 前缀 API Key（仅将 SHA-256 摘要存入 `keys.yaml`），用于第三方业务后端或自动化流水线高并发调用；人类用户可配置 `kp-hub-accounts`（`kpctl account hash --password-stdin`）或对接企业 OIDC SSO。
+2. **mTLS 隧道证书（`kp-hub-tunnel-tls` 与 `kp-hub-ca-key`）**：用于签发并终止跨机房算力集群的反向隧道连接。
+3. **计量数据库凭据（`kp-hub-metering-db`）**：存放 PostgreSQL 或 ClickHouse 连接 DSN（用于持久化归档各集群已封存 `UsageRecord` 并建立 `(workspace, window_start, resource_pool, workload_kind)` 复合索引）。
+
+### 步骤二：安装 `charts/kp-hub`
+
+```yaml
+# values-hub-prod.yaml
+replicaCount: 2
 
 api:
   listenAddr: ":8080"
   accountsSecret: "kp-hub-accounts"
   keysSecret: "kp-hub-keys"
   allowAnonymous: false
+
+# 计量归档数据库配置（规划扩展项：替代纯内存 List 汇总）
+meteringStore:
+  enabled: true
+  driver: postgres
+  dsnSecretName: "kp-hub-metering-db"
+  syncInterval: "1m"
 
 tunnel:
   enabled: true
@@ -81,41 +107,45 @@ ingress:
     secretName: kp-hub-ingress-tls
 ```
 
-3. 安装 `kp-hub`：
-
 ```console
+$ kubectl apply -f ./charts/kp-cluster/crds/cluster.scclabs.dev_managedclusters.yaml
 $ helm upgrade --install kp-hub ./charts/kp-hub \
     --namespace kubeport-system --create-namespace \
-    -f values-hub.yaml --wait
+    -f values-hub-prod.yaml --wait
 ```
 
-### 步骤三：接入算力集群（`Tunnel` 或 `Direct` 模式）
+### 步骤三：注册算力集群（`Tunnel` 或 `Direct` 模式）
 
-- **模式 A：`Tunnel` 反向隧道接入（适用于机房防火墙后方算力集群）**
-  1. 执行 `kpctl cluster join --name cn-north-az1 --values join-az1.yaml` 生成含单次有效 Bootstrap Token 的 Helm 配置；
-  2. 在目标算力集群运行 `helm upgrade --install kp-cluster ./charts/kp-cluster -n kubeport-system --create-namespace -f join-az1.yaml --wait`，`kp-cluster-agent` 自动在集群本地生成私钥并通过 CSR 换取绑定 `cn-north-az1` SAN 的客户端证书建立长连接隧道。
-- **模式 B：`Direct` 专线直连接入（适用于同内网互通集群）**
-  在算力集群设置 `agent.enabled=false`，将最小权限 Impersonation `kubeconfig` 存入中心集群 Secret，并创建 `connectMode: Direct` 的 `ManagedCluster` 对象：
+- **跨机房/防火墙后方集群（推荐 `Tunnel` 模式）**：
+  ```console
+  $ kpctl cluster join --name cn-north-az1 --values join-az1.yaml
+  $ helm upgrade --install kp-cluster ./charts/kp-cluster \
+      --namespace kubeport-system --create-namespace \
+      -f values-cluster-prod.yaml -f join-az1.yaml --wait
+  ```
+- **内网互通集群（`Direct` 模式）**：在算力集群设置 `agent.enabled=false`，在中心集群提交 `connectMode: Direct` 的 `ManagedCluster` 对象关联最小权限 Impersonation `kubeconfig` 与 `kp-o11y-gateway` 内网端点。
 
-```yaml
-apiVersion: cluster.scclabs.dev/v1alpha1
-kind: ManagedCluster
-metadata:
-  name: cn-east-az2
-spec:
-  displayName: "华东二区算力集群"
-  region: cn-east
-  connectMode: Direct
-  kubeConfigSecretRef: cn-east-az2-kubeconfig
-  sshGatewayHostPort: ssh.east.kubeport.internal:22
-  enabledCapabilities: ["devbox", "train", "infer"]
-```
+## 4. 第三方业务团队如何对接 `kp-hub` 标准接口？
 
-### 步骤四：客户端验证跨区就绪态与可启动库存
+第三方平台只需维护 `kp-hub` 单一 HTTPS 地址与服务级/租户级 `Authorization: Bearer kp_sk_...` 凭证（可通过 `X-Kubeport-Cluster` 与 `X-Kubeport-Workspace` 请求头精确指定目标集群与租户空间，并可通过 `/api/v1/openapi.json` 或 `hub/api/proto` 自动生成客户端 SDK）：
+
+1. **算力编排与实时库存查询（REST / ConnectRPC）**：
+   - 查询全网真实离散可启动槽位数：`GET /api/v1/fleet/inventory` 或 `/api/v1/clusters/{c}/inventory`；
+   - 声明式管理租户与计算负载：标准 CRUD `/api/v1/workspaces`、`/api/v1/devboxes`、`/api/v1/trainjobs`、`/api/v1/inferservices`、`/api/v1/imagebuilds`。
+2. **高频可观测性集成（旁路 APIServer 高吞吐读取）**：
+   - 嵌入实时与历史多 Rank 日志面板：`GET /api/v1/o11y/v1/workspaces/{ws}/workloads/{kind}/{name}/logs?rank=0&attempt=latest&follow=true`；
+   - 拉取标准化 GPU/RDMA/LLM 曲线：`GET /api/v1/o11y/v1/workspaces/{ws}/workloads/{kind}/{name}/metrics?profile=llm&step=15s`；
+   - 直接挂载第三方自有 Grafana：将 Grafana 的 Prometheus 数据源 URL 指向 `https://hub.kubeport.internal:7443/api/v1/o11y/v1/workspaces/{ws}/prometheus`，即可在语法树级租户强隔离保护下自由渲染自定义 PromQL 大盘。
+3. **计量流水对账与商业计费集成（PostgreSQL / ClickHouse 驱动）**：
+   - 周期拉取租户账单聚合：`GET /api/v1/metering/summary?from=2026-11-01T00:00:00Z&to=2026-12-01T00:00:00Z&groupBy=workspace,resourcePool,metric`；
+   - 游标分页同步原子流水至第三方计费中心：`GET /api/v1/metering/records?pageSize=1000&pageToken=...`。
+
+## 5. 本地快速拉起全栈演示环境
+
+在本地开发主机上执行以下命令即可一键体验单集群或多可用区联邦闭环：
 
 ```console
-$ kpctl auth login --user alice@acme
-$ kpctl whoami
-$ kpctl cluster list
-$ kpctl cluster capacity
+$ make build
+$ KEEP=1 ./hack/e2e/run.sh                # 单集群训推闭环验证与演示
+$ KP_CC_KEEP=1 ./hack/e2e/cross-cluster.sh # 1 Hub + 2 可用区多集群联邦与控制台演示
 ```

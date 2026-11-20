@@ -1,51 +1,125 @@
-# 推理服务模块设计文档（`modules/infer`）
+# 推理服务模块详细架构设计（`modules/infer`）
 
 - **API Group / Version**：`infer.scclabs.dev/v1alpha1`
-- **前身子项目来源**：导入并重构简化自 `wutz/inferpilot`
-- **底层生态协同**：[LeaderWorkerSet (LWS)](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/)、[llm-d 分布式推理架构](https://llm-d.ai/docs/architecture)、[Gateway API (`HTTPRoute`)](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/)、[vLLM](https://docs.vllm.ai/en/latest/design/metrics/)
-- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），围绕大模型显存冷启动高昂代价、跨节点显存分片与流式长连接特征，提供极简低依赖的生产级在线推理编排。
+- **前身子项目与原始设计来源**：全量合入并极简重构自 `wutz/inferpilot` 原始架构规范与平台 PRD v3.0 推理服务全套能力矩阵（含“镜像 + 共享存储权重”一键上线、单机与跨节点分布式推理、三种内外网访问鉴权模式、自动滚动与手动分批控制升级、单实例/批量重建与指定实例缩容、手动/定时缩至 0/指标自动扩缩容、一键克隆，以及基于 [llm-d](https://llm-d.ai/docs/architecture) 的 KV-Cache 前缀路由与可选 Prefill/Decode 分离）
+- **底层生态协同**：[LeaderWorkerSet (`leaderworkerset.x-k8s.io/v1`)](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/)、[llm-d 分布式推理架构](https://llm-d.ai/docs/architecture)、[Gateway API (`HTTPRoute`)](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/)、[vLLM](https://docs.vllm.ai/) / SGLang / NVIDIA Triton
+- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），在砍掉 Knative / Istio 等沉重强绑定依赖的前提下，用一套确定性有序实例控制面覆盖从 0 卡轻量服务、单机多卡在线推理到跨机超大参数 MoE 分布式推理的生产全生命周期。
 
-## 1. 第一性原理架构：三层渐进部署模型
+## 1. 第一性原理推导与三层渐进式架构
 
-| 部署层级 | 外部 CRD 依赖 | 核心编排机制（严格互斥分支） | 适用物理负载边界 |
+在线大模型推理与普通无状态微服务存在四个本质物理差异：(1) **冷启动长达数分钟**（加载百 GB 权重 + CUDA Graph 编译）；(2) **超大模型显存跨物理机边界**（单副本需多台 8 卡节点原子协同）；(3) **SSE 流式输出长连接**（暴力杀 Pod 会截断正在生成的回答）；(4) **KV-Cache 状态亲和与 Prefill/Decode 计算访存异构**。
+
+`modules/infer` 采用**渐进式按需复杂度（Progressive Complexity）**设计——单机场景零第三方 CRD 依赖开箱即跑，跨机与前缀感知场景按需平滑激活：
+
+```mermaid
+graph TD
+    Caller["调用方:<br/>1. 集群内网直连<br/>2. 外网 OpenAI SDK (Bearer API Key)<br/>3. 浏览器公网 Web UI (账号会话保护)"] --> GW["七层 Gateway (HTTPRoute)<br/>API Key / forwardAuth 鉴权<br/>Stable/Canary 双后端权重切分"]
+
+    GW --> StableSvc["{svc}-stable Service"]
+    GW --> CanarySvc["{svc}-canary Service"]
+    GW -.L2 高阶激活.-> EPP["llm-d EndpointPicker<br/>(KV-Cache 前缀感知路由 / P-D 调度)"]
+
+    subgraph "严格互斥的三类底层计算编排路径 (InferServiceReconciler)"
+        ModeA["模式 A: 单机有序实例集 (默认零外部依赖)<br/>Pods: {svc}-0 .. {svc}-{N-1}<br/>支持手动分批升级、指定序号重建与指定序号缩容"]
+        ModeB["模式 B: 跨节点张量/流水线分片 (spec.distributed)<br/>LeaderWorkerSet (1 Leader + W Workers 原子副本组)<br/>任意节点故障整副本组原子重建"]
+        ModeC["模式 C: Prefill / Decode 分离池 (spec.disaggregated)<br/>独立 Prefill 算力密集池 + Decode 显存带宽池<br/>经高速 RDMA 传输 KV-Cache"]
+    end
+
+    StableSvc & CanarySvc --> ModeA & ModeB
+    EPP --> ModeA & ModeB & ModeC
+```
+
+## 2. 源码目录布局与纯函数分层契约
+
+```text
+apis/infer/v1alpha1/
+  types.go                        # InferService, RolloutSpec, AutoscalingSpec, DistributedSpec, DisaggregatedSpec
+modules/infer/
+  AGENTS.md
+  pkg/inferpack/
+    standalone.go                 # 纯函数: 单机有序副本 Pod 渲染 (30m StartupProbe + preStop 排空 + 50% RAM dshm)
+    lws.go                        # 纯函数: LeaderWorkerSet 完整双模板渲染 (含模型卷、RDMA 与 LWS 拓扑变量)
+    disaggregated.go              # 纯函数: llm-d Prefill / Decode 分离角色池与 KV-Cache 路由配置渲染
+    rollout.go                    # 纯函数: 自动滚动 vs 手动分批状态机、maxSurge/maxUnavailable 预算计算、指定序号缩容排序
+    autoscaler.go                 # 纯函数: 5 字段标准 Cron 时间窗求值器 (支持缩至 0) + 指标防抖冷却窗口计算
+    exposure.go                   # 纯函数: Stable/Canary/Headless Services 与三模访问鉴权 HTTPRoute 渲染
+  controller/
+    inferservice_controller.go    # 互斥编排单机/LWS/分离模式、分批灰度推进、实例级运维指令执行与状态回写
+```
+
+## 3. 完整 CRD Schema 字典契约（`infer.scclabs.dev/v1alpha1`）
+
+| 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
 | :--- | :--- | :--- | :--- |
-| **L0 单机有序副本模式（默认）** | **零第三方依赖**（仅原生 K8s `Pod` + `Service`） | 直接管理稳定序号副本 `{svc}-0 .. {svc}-{N-1}`，挂载大容量内存卷（`/dev/shm`）与只读模型卷 | 单卡至单机 8 卡内的 vLLM、SGLang、Triton 或 `gpu: 0` 纯 CPU 推理 |
-| **L1 跨节点显存分片模式** | [LeaderWorkerSet (`leaderworkerset.x-k8s.io/v1`)](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) | 当设置 `spec.distributed` 时，**互斥切换至 LWS 路径**，将每个逻辑副本编排为 `1 Leader + W Workers` 原子协同单元 | 超过单机 8 卡 HBM 上限的跨机 16 卡 / 32 卡超大规模模型（如 671B MoE） |
-| **L2 智能前缀路由增强** | [llm-d](https://llm-d.ai/docs/architecture) / [Gateway API](https://gateway-api.sigs.k8s.io/) | 对接 KV-Cache 前缀感知负载均衡器与 Prefill/Decode 分离路由 | 高并发长 System Prompt 多轮对话与 Agent 推理网关 |
+| `spec.workspace` / `resourcePool` | `string` | 必填 | 租户空间与在线推理资源池（支持专属池、Spot 池及 `gpu: 0` 纯 CPU 池） |
+| `spec.instanceType` | `string` | 必填 | 单副本（或 LWS 单节点）硬件规格 |
+| `spec.engine` | `string` | `vllm\|sglang\|triton\|custom` | 推理引擎预设（自动对齐健康检查端点 `/health`、Prometheus 指标路径 `/metrics` 与优雅退出信号） |
+| `spec.image` / `command[]` / `args[]` | `string` / `[]string` | 必填 | 推理镜像（校验 `Scopes` 含 `inference` 且 `Inspection.Compatible == true`）与模型启动参数 |
+| `spec.modelVersion` / `volumes[]` | `string` / 数组 | 7 类卷全对称支持 | 一键只读挂载 `SharedVolume` 中的训练产出目录、`ModelVersion` 或 `PublicData` 基座权重 |
+| `spec.replicas` | `int32` | `1`（`Min=0, Max=256`） | 期望服务实例数（**支持显式设为 `0` 彻底释放全部 GPU**） |
+| `spec.port` | `int32` | `8000` | 容器监听的 HTTP / OpenAI 兼容服务端口 |
+| `spec.accessModes` | `InferAccessSpec` | 默认仅 `internal: true` | **三种访问控制开关**（支持在线升级动态启停）：`internal`（集群内网直连）、`externalAPI`（API Key 保护的公网 OpenAI 兼容端点）、`externalWebUI`（平台账号登录态保护的公网 Web UI） |
+| `spec.distributed` | `*DistributedSpec` | 与 `disaggregated` 互斥 | 跨节点分布式单副本配置：`nodesPerReplica`（如 `2` 机 16 卡）、`rdma: true`，底层互斥编排 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) |
+| `spec.disaggregated` | `*DisaggregatedSpec` | 可选高阶模式 | 对接 [llm-d](https://llm-d.ai/docs/architecture) Prefill/Decode 分离：`prefill{replicas, instanceType}` + `decode{replicas, instanceType}` + `kvConnector`（RDMA / NIXL） |
+| `spec.prefixCacheRouting` | `bool` | `false` | 是否启用 `llm-d` KV-Cache 前缀与负载感知智能路由 |
+| `spec.rollout` | `RolloutSpec` | 默认自动滚动 | **精细化升级控制**：`strategy: RollingUpdate\|Canary`、`mode: Auto\|ManualBatch`（手动分批暂停门控）、`maxSurge`（默认 `1`）、`maxUnavailable`（默认 `0` 或 `1`）、`batchSize`、`paused: bool`、`canaryReplicas`、`canaryTrafficPercent` |
+| `spec.instanceOps` | `*InstanceOpsSpec` | 一次性运维指令槽 | **指定实例级精细化运维**：`scaleInInstances[]`（缩容时优先精确摘除指定的实例名/序号而非盲删末尾序号）、`recreateInstances[]`（单实例或跨页勾选批量原地重建） |
+| `spec.autoscaling` | `*AutoscalingSpec` | 可选 | **三模扩缩容**：`minReplicas`（支持 `0`）、`maxReplicas`、`targetRequestsWaiting` / `targetKVCacheUsagePercent` / `targetTTFTMs`、`scaleUpWindowSeconds: 30`、`scaleDownStabilizationSeconds: 600`，以及 `cronSchedules[]`（如夜间低谷定时将目标实例数缩至 `0`，早高峰提前唤醒） |
+| `status.phase` | `string` | `ScaledToZero\|Pending\|Initializing\|Running\|Updating\|PausedRollout\|Degraded\|Failed` | 八态服务生命周期状态 |
+| `status.currentRevision` / `targetRevision` | `string` | Pod 模板哈希摘要 | 精确标识当前稳定版本与正在推进的新版本 |
+| `status.instances[]` | `[]InferInstanceStatus` | 逐实例明细视图 | 每台实例的 `name`、`ordinal`、`revision`（直观标记**历史旧版本** vs **当前最新版本**）、`phase`、`ready`、`nodeName` |
+| `status.endpoints` | `InferEndpoints` | 内外网完整调用地址 | 分别输出 `internalURL`、`externalAPIURL` 与 `externalWebUIURL` |
 
-## 2. 不合理功能点审查与关键架构改进（Design Refinements）
+## 4. 核心控制面与数据面机制详解
 
-经深入审查现有代码（`inferpack/infer.go` 与 `inferservice_controller.go`），识别出四项在生产流量下会引发线上事故的严重设计缺陷，并给出完整改进规范：
+### 4.1 可控分批升级、版本标记与指定实例缩容算法（`pkg/inferpack/rollout.go`）
 
-### 2.1 【重大改进一】修复“滚动升级瞬间全量删 Pod 导致线上 100% 断流”缺陷
+彻底修复早期原型“升级瞬间全量删除旧副本引发 100% 断流”的问题，并完整落地 PRD v3.0 企业级精细化实例运维能力：
 
-- **原代码缺陷诊断**：早期 `InferServiceReconciler.scale` 在遍历 `0 .. desired-1` 时，只要发现现有 Pod 的 `revision` 标签落后于新版本，便在**单次 `for` 循环中将所有旧版本副本一次性全部删除**！由于大模型新副本冷启动加载权重需要 1～5 分钟，期间线上可用副本直接归零，造成严重的生产断流事故。
-- **改进后的 `maxSurge / maxUnavailable` 门控逐批滚动状态机**：
-  1. 统计当前已通过 `ReadinessProbe` 的健康实例数 `readyTotal = readyOld + readyNew`；
-  2. **先扩后缩（Surge-First）或受控滚动**：当集群剩余槽位允许时，优先拉起 1 个新版本实例等待其加载完模型权重进入 `Ready` 后，再摘除 1 个旧版本实例；当资源池满载采用原地替换时，严格遵守不变量：
-     $$\text{readyTotal} \ge \max\big(1,\ \text{desired} - \text{maxUnavailable}\big)$$
-     每次最多仅允许替换 `maxUnavailable`（默认 `1`）个序号实例，只有当上一台新版本实例完全 `Ready` 接管流量后，下一轮调谐才推进替换下一个序号！
+```mermaid
+stateDiagram-v2
+    Running --> Updating: 修改镜像 / 启动参数 / 规格 (targetRevision != currentRevision)
+    state Updating {
+        [*] --> SurgeOrReplace: 计算可用预算 (readyTotal >= max(1, desired - maxUnavailable))
+        SurgeOrReplace --> WaitNewReady: 按 maxSurge 先扩新实例 或 在预算内逐台替换旧序号实例
+        WaitNewReady --> CheckBatchGate: 新实例通过 30m StartupProbe + ReadinessProbe
+        CheckBatchGate --> PausedBatch: mode == ManualBatch 且已完成当前批次 batchSize 台
+        PausedBatch --> SurgeOrReplace: 用户点击「继续下一批」或「继续全量升级」
+        CheckBatchGate --> SurgeOrReplace: mode == Auto 且仍有历史版本实例待升级
+    }
+    Updating --> Running: 全部实例 revision == targetRevision 且 Ready，更新 currentRevision
+```
 
-### 2.2 【重大改进二】修复 `LWS` 与单机 Pod 双重创建抢卡 Bug 及 LWS 模板残缺问题
+1. **零断流不变量守卫**：
+   - 当集群有空闲槽位且 `maxSurge >= 1` 时，优先创建新版本实例等待其完整加载完百 GB 权重并通过 `ReadinessProbe` 后，才优雅摘除旧版本实例（**全程可用容量不降反升**）；
+   - 当专属池满载采用原地替换（`maxSurge == 0, maxUnavailable == 1`）时，控制器严格检查当前全局 `readyCount >= max(1, desired - maxUnavailable)`，**每次仅替换 1 台旧实例并阻塞等待其完全 `Ready` 后才推进下一台**。
+2. **手动分批升级与指定实例运维闭环**：
+   - 在 `status.instances[]` 中对比每台 Pod 的 `kubeport.scclabs.dev/revision` 标签与 `targetRevision`，清晰标记哪些实例仍处于历史旧版本；
+   - **单实例/批量勾选重建（`recreateInstances`）**：运维发现个别实例显存碎片或响应变慢时，填入目标实例名列表，控制器按并发可用性预算依次优雅排空重建目标实例并清空已消费指令；
+   - **指定实例缩容（`scaleInInstances`）**：当用户将 `replicas` 从 `4` 调小为 `2` 且同时指定 `scaleInInstances: ["qwen-svc-1", "qwen-svc-2"]` 时，控制器精确摘除被点名的 `#1` 与 `#2` 号实例（保留健康的 `#0` 与 `#3` 号活跃实例，不强制要求连续序号重排引发额外冷启动！）；未指定时默认优先摘除 `Unready` 实例与历史旧版本实例。
+3. **一键克隆服务配置**：`kp-hub` 与 `kpctl infer clone <src> <dst>` 提取源 `InferService.Spec`（剥离运行态 `instanceOps` 与状态哈希），支持修改镜像或量化参数后一键并行拉起新服务对比压测。
 
-- **原代码缺陷诊断**：
-  1. 早期 `Reconcile` 在配置了 `spec.distributed` 时，调用 `ensureLWS` 创建 `LeaderWorkerSet` 后**并未提前返回，而是继续执行 `r.scale()` 又创建了一套单机 Pod**，导致双倍扣占 GPU 卡数！且若集群未安装 LWS CRD 时静默回退去建单机 Pod，671B 模型塞进单机必然立即显存溢出（OOM）崩溃；
-  2. `inferpack.LeaderWorkerSet` 构造的模板遗漏了模型卷挂载（`ModelVersion`/`Volumes`）、GPU/RDMA 资源请求、`ImagePullSecrets` 与探针。
-- **改进后的严格互斥与 Fail-Fast 契约**：
-  - **严格二选一分支**：一旦 `spec.distributed != nil`，控制器**仅走 LWS 调谐与 LWS 状态聚合路径，绝不创建单机序号 Pod**；若此时 `RESTMapper` 探测到集群未安装 LWS CRD，立即将 `InferService` 置为 `Phase = Pending`（`Reason = LWSNotInstalled`）明确提示运维安装组件，绝不执行必定 OOM 的错误降级；
-  - **完整复刻容器契约**：`LeaderWorkerSet` 的 `leaderTemplate` 与 `workerTemplate` 完整继承 `InstanceType` 资源请求、RDMA 网卡、大容量共享内存卷、`ModelVersion` / `SharedVolume` 只读挂载及分布式启动环境变量（`LWS_LEADER_ADDRESS`、`LWS_GROUP_SIZE`、`LWS_WORKER_INDEX`），且 `Service` 选择器仅指向接收外部 HTTP 请求的 Leader Pod（`leaderworkerset.sigs.k8s.io/worker-index: "0"`）。
+### 4.2 三探针冷启动保护与 SSE 流式连接零截断优雅排空
 
-### 2.3 【重大改进三】引入 `StartupProbe` 防冷启动误杀 + SSE 流式优雅排空（Graceful Drain）
+1. **三探针协同（杜绝百 GB 权重加载期被 `LivenessProbe` 误杀重启）**：
+   - `StartupProbe`：`HTTPGet /health`，`periodSeconds: 10, failureThreshold: 180`（给予最长 **30 分钟**首次模型权重读取、Tensor Parallel 初始化与 CUDA Graph 捕获窗口；未完成前 Kubelet 冻结存活探针）；
+   - `ReadinessProbe`：`HTTPGet /health`，`periodSeconds: 5, failureThreshold: 2`（异常 10 秒内快速从 `Endpoints` 摘流）；
+   - `LivenessProbe`：`HTTPGet /health`，`periodSeconds: 15, failureThreshold: 4`（仅在引擎进程彻底死锁无响应满 60 秒后重启恢复）。
+2. **120 秒流式请求优雅排空（Graceful SSE Drain）**：
+   - Pod 固定设置 `terminationGracePeriodSeconds: 120`；
+   - 容器 `lifecycle.preStop` 执行两步摘流：先置本地摘流标记使 `ReadinessProbe` 立即返回 `503` 并等待 `10s`（确保全集群 `kube-proxy` / [Cilium](https://docs.cilium.io/en/stable/) eBPF Service 表与七层 Gateway 完成连接表摘除，不再派发新请求），随后由 Kubelet 向推理引擎主进程发送 `SIGTERM`，等待正在生成长文本回答的在途 Decoding 流自然输出 `[DONE]` 后零报错退出。
 
-- **原代码缺陷诊断**：早期 Pod 仅配置了 `LivenessProbe`（`PeriodSeconds: 30`，默认失败阈值 `3`，即 90 秒超时杀容器）。当从并行存储或对象缓存首次加载数百 GB 权重并编译 CUDA Graph 超过 90 秒时，Kubelet 会误判进程卡死反复强杀重启，形成永远无法就绪的死循环！同时缩容时默认立即终止容器，会直接掐断用户正在生成的长文本 SSE 流。
-- **改进后的三探针与优雅停机标准**：
-  1. **`StartupProbe` 保护冷启动窗口**：默认配置 `periodSeconds: 10, failureThreshold: 180`（最长容忍 **30 分钟**首次权重加载与图编译）；在 `StartupProbe` 成功通过前，Kubelet 不会启动 `LivenessProbe`。
-  2. **高频 `ReadinessProbe` + 保守 `LivenessProbe`**：启动完成后，`ReadinessProbe` 每 `5s` 检测健康态，而 `LivenessProbe` 仅在连续多次无响应时介入恢复。
-  3. **长连接流式优雅排空**：设置 `terminationGracePeriodSeconds: 120` 并注入 `preStop` 等待钩子（先使就绪探针失败并等待 `10s` 让 kube-proxy / Gateway 摘除 Endpoint，再向推理引擎发送 `SIGTERM` 等待在途 Decoding 请求自然输出完毕后退出）。
+### 4.3 跨节点 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 互斥编排与 [llm-d](https://llm-d.ai/docs/architecture) 智能路由
 
-### 2.4 【重大改进四】真实双子服务 Canary 金丝雀切流与防抖弹性扩缩容
+1. **单机与 LWS 严格互斥且 Fail-Fast**：
+   - 当 `spec.distributed != nil` 时，控制器**100% 走 `LeaderWorkerSet` 分支，绝不调用单机 Pod 创建逻辑**；若探测到集群未安装 LWS CRD，立即置 `Phase = Pending (Reason = LWSNotInstalled)` 明确告警，严禁静默降级为单机 Pod 引发必然的显存 OOM；
+   - 遵循 [LWS 故障整组重建语义](https://lws.sigs.k8s.io/docs/concepts/leaderworkerset/failure-handling/)：同一逻辑副本内的 `1 Leader + W Workers` 共享同一跨节点 Tensor/Pipeline Parallel 通信环，任一节点掉卡即整副本组原子重建，后端 `Service` 仅通过 `leaderworkerset.sigs.k8s.io/worker-index: "0"` 将 HTTP 流量导入各副本组的 Leader 入口。
+2. **三模弹性扩缩容（含定时缩容至 `0` 彻底省卡）**：
+   - **定时扩缩容（Cron Scaling）**：内置标准 5 字段 Cron 调度器（支持时区声明 `timeZone: "Asia/Shanghai"`），允许夜间无人时段自动执行 `targetReplicas: 0` 将 `Phase` 转入 `ScaledToZero` 100% 释放显卡，并在次日上班前 15 分钟提前唤醒完成权重预加载（配合 `ClusterImage` 镜像预热实现分钟级就绪）；
+   - **LLM 引擎指标防抖扩缩容**：通过 `kp-o11y-gateway` 查询归一化排队请求数 `kubeport_infer_requests_waiting`、KV-Cache 占用率 `kubeport_infer_kv_cache_usage_ratio` 与首字延迟 `TTFT` P95，采用**快扩（`30s` 触发）慢缩（`600s` 稳定冷却窗口）**非对称算法防止冷启动期间反复震荡。
 
-1. **真实物理流量灰度切分**：当 `spec.rollout.strategy == "Canary"` 时，主 `InferService` 除总入口外自动维护 `{svc}-stable`（匹配 `revision == currentRevision`）与 `{svc}-canary`（匹配 `revision == targetRevision`，独立拉起 `canaryReplicas` 个灰度实例）两个后端 `Service`，与 `modules/gateway` 派生的 [`HTTPRoute`](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/) 双 `backendRefs` 权重（`100 - canaryTrafficPercent` vs. `canaryTrafficPercent`）精确联动。
-2. **标准 Cron 定时缩容与指标防抖（Stabilization Window）**：
-   - 在控制器内集成无外部重依赖的标准 5 字段 Cron 时间窗求值器，原生闭环 `scaleUpCron` / `scaleDownCron`；
-   - 自动扩缩容消费 `kp-o11y-gateway` 归一化的引擎瓶颈指标（如 [vLLM](https://docs.vllm.ai/en/latest/design/metrics/) `requests_waiting` 与 `kv_cache_used_ratio`），实施**扩容快响应（`30s` 窗口）、缩容慢冷却（`10m` 冷却窗口防抖动）**策略，避免因大模型冷启动慢引发容量震荡。
+## 5. 分层验证矩阵
+
+- **L0 纯函数单测**：验证 `maxUnavailable` 门控下逐批替换预算不越界、验证 `scaleInInstances` 精确选中目标序号、验证 Cron 跨午夜时间窗缩容至 `0` 与唤醒计算、验证 LWS 模板完整包含模型卷与 `50%` RAM 共享内存。
+- **L1 EnvTest 集成测试**：断言开启 `spec.distributed` 时集群内零独立单机 Pod 创建、验证 `ManualBatch` 在达到 `batchSize` 后准确停留在 `PausedRollout` 等待人工放行、验证 Canary 模式下 `{svc}-stable` / `{svc}-canary` 与 `HTTPRoute` 权重同步。
+- **L2 Kind 流量无损压测**：在持续 HTTP 流式请求压测下触发镜像滚动升级与指定实例缩容，断言客户端全程 **`0` 个 HTTP 5xx / 连接重置错误**。

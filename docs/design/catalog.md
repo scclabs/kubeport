@@ -1,38 +1,110 @@
-# 模型与数据集目录模块设计文档（`modules/catalog`）
+# 模型与数据集目录模块详细架构设计（`modules/catalog`）
 
 - **API Group / Version**：`catalog.scclabs.dev/v1alpha1`
-- **前身子项目来源与补齐定位**：导入自 `wutz/modeldock`（模型权重目录），并专项补齐合仓前规划清单中**“数据集管理（待调研）”**的不可变版本溯源、离卡纯 CPU 物化与跨空间共享架构
-- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），统一治理平台公共与租户私有的模型权重（`Model` / `ModelVersion`）及多阶段训练数据集（`Dataset` / `DatasetVersion`）。
+- **前身子项目与原始设计来源**：全量合入 `wutz/modeldock`（模型家族与多源不可变权重版本管理），并专项补齐合仓前架构清单中**“数据集管理”**与强化学习轨迹语料（`rl-trajectory`）的统一溯源、离卡纯 CPU 原子物化与跨租户只读共享设计
+- **底层生态协同**：HuggingFace Hub / ModelScope、S3 / TOS 对象存储、OCI Artifact Registry（[Harbor](https://goharbor.io/)）、`modules/storage` 并行文件系统
+- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），将散落在外部模型社区、对象存储桶与共享卷目录中的大体积权重和训练数据集收敛为**具备精确版本指纹（Commit / Digest / SHA-256）且可被计算负载一键只读挂载的一等公民资源**。
 
-## 1. 核心架构：不可变快照与双路径物化
+## 1. 第一性原理建模：家族（Family）与不可变版本（Version）双层分离
 
-模型权重与训练语料共享同一套系统原语：**逻辑家族元数据（Family） + 锁定精确 Revision / SHA-256 的不可变版本（Version） + 离卡纯 CPU 异步物化路径（Materialized Path）**。
-- **原地零拷贝登记（`sourceType: SharedVolume`）**：针对已在共享并行卷中清洗完成的语料或训练产出的 Checkpoint，仅做路径与校验和登记，零数据搬运；
-- **外部源异步拉取（`HF` / `S3` / `OCI`）**：由纯 CPU 拉取任务分片下载校验落盘，就绪后以内核只读方式挂载至下游 `DevBox`、`TrainJob`、`InferService` 与 `RLJob`。
+大模型工程中最常见的两类线上事故是“同名目录权重被覆盖导致线上推理回滚无门”与“昂贵的 8 卡 GPU 训练容器卡在公网限速拉取权重空烧卡时”。`modules/catalog` 通过两层正交原语彻底解决：
 
-## 2. 不合理功能点审查与关键架构改进（Design Refinements）
+```mermaid
+graph LR
+    subgraph "元数据目录层 (Family)"
+        M["Model (如 qwen2.5-72b)<br/>visibility: public | workspace<br/>status: latestVersion, versionCount"]
+        D["Dataset (如 openr1-math)<br/>kind: pretrain | sft | rl-trajectory | eval | raw"]
+    end
 
-经逐行审查现有源码（`modules/catalog/pkg/catalogpack/catalog.go` 与控制器），识别并修正以下**四项会导致控制器崩溃、半拉取脏数据误判就绪、跨空间挂载失败及 GPU 节点碎片化的严重缺陷**：
+    subgraph "不可变快照与离卡物化层 (Version)"
+        MV["ModelVersion (v1 / fp8)<br/>sourceType: HF | S3 | OCI | SharedVolume"]
+        DV["DatasetVersion (2026q4)<br/>revision + sha256 manifest"]
+        Puller["纯 CPU 节点池 artifact-puller Job<br/>.staging-{uid} 分片并发拉取 -> SHA256 校验<br/>-> 原子 rename + .kp-materialized.json"]
+    end
 
-### 2.1 【重大改进一】消除 `resource.MustParse` 空值导致的 `kp-operator-core` 进程 Panic 崩溃缺陷
+    subgraph "只读零拷贝消费层"
+        Proj["公共资产只读静态 PV/PVC 投影<br/>或租户 SharedVolume 子路径"]
+        WL["DevBox / TrainJob / InferService / RLJob<br/>强制 readOnly: true 一键挂载"]
+    end
 
-- **原代码缺陷诊断**：`catalogpack.ClaimFor` 直接对用户输入的容量字符串调用了 `resource.MustParse(size)`！当用户未填可选容量字段（空字符串 `""`）或填写了非法格式时，`MustParse` 直接抛出未捕获 `panic`，导致整个 `kp-operator-core` 进程（含 `workspace`、`storage`、`image`、`metering` 共 6 个核心模块）瞬间连带崩溃重启！
-- **改进设计**：全仓严禁在调谐路径对外部输入调用 `MustParse`；统一改为返回显式 `error` 的 `resource.ParseQuantity`（空值安全回退至默认配额如 `100Gi`），非法格式直接将版本对象置为 `InvalidSpec` Condition 优雅报告。
+    M --> MV --> Puller
+    D --> DV --> Puller
+    Puller --> Proj --> WL
+```
 
-### 2.2 【重大改进二】修复仅凭 `PVC Bound` 误判物化完成导致的“半截损坏权重上线”缺陷
+## 2. 源码目录布局与纯函数契约
 
-- **原代码缺陷诊断**：`catalogpack.NeedMaterialization` 在 `pullPolicy: IfNotPresent` 下仅判断 `!pvcBound`。然而空白 PVC 在创建后数秒内即变为 `Bound`，若拉取容器在中途因上游网络闪断退出或控制器重启，由于 PVC 已处于 `Bound` 态，状态机误判无需继续下载，导致下游 `InferService` 挂载到空目录或只下了一半的损坏 `.safetensors` 文件崩溃！
-- **改进后的两阶段原子物化协议（Staging → Checksum Verify → Atomic Ready Marker）**：
-  1. `artifact-puller` 先将所有分片文件下载至同卷临时隐藏目录 `.staging-{uid}/`；
-  2. 全量下载完毕后校验文件列表与 `spec.checksum`（SHA-256 Manifest）一致，执行同文件系统原子目录重命名至目标版本目录，并写入不可变完成信标文件 `.kp-materialized.json`（含 `resolvedRevision`、`sizeBytes`、`completedAt`）；
-  3. 控制器仅在拉取 Pod 以退出码 `0` 正常结束且回读验证完成状态（写入 `status.materializedPath`）后才将 `ModelVersion` / `DatasetVersion` 置为 `Ready`；若中途失败则自动清理 `.staging-*` 残留目录支持幂等断点续传。
+```text
+apis/catalog/v1alpha1/
+  types.go                        # Model, ModelVersion, Dataset, DatasetVersion
+modules/catalog/
+  AGENTS.md
+  pkg/catalogpack/
+    validate.go                   # 纯函数: ParseQuantity 容量安全解析、源 URI 规范校验、子路径防穿越校验
+    materialize.go                # 纯函数: 渲染纯 CPU 反亲和 artifact-puller Job、两阶段原子提交脚本与完成信标解析
+    family.go                     # 纯函数: 按语义化版本/创建时间聚合计算 latestVersion 与 versionCount
+  controller/
+    model_controller.go           # 汇总子版本状态回写 ModelStatus
+    modelversion_controller.go    # 驱动权重版本校验、异步物化、信标确认与公共只读卷投影请求
+    dataset_controller.go         # 汇总数据集版本状态回写 DatasetStatus
+    datasetversion_controller.go  # 驱动数据集版本物化、样本数/字节数统计与只读挂载路径发布
+```
 
-### 2.3 【重大改进三】打通 `visibility: public` 公共模型/数据集的跨租户只读投影
+## 3. 完整 CRD Schema 契约（`catalog.scclabs.dev/v1alpha1`）
 
-- **原设计断链**：当平台管理员登记 `visibility: public` 的公共基座模型版本时，其底层 PVC 仅存在于公共管理命名空间，其他租户命名空间（如 `team-nlp`）的工作负载直接引用 `kp-modelversion-{name}` 会因跨命名空间无法挂载 PVC 而卡死。
-- **改进设计**：与 `modules/storage` 的 `PublicData` 投影机制对齐——所有 `visibility: public` 的资产统一落盘在并行存储只读公共区，由存储投影控制器自动向所有活跃租户命名空间物化一对一预绑定的 `ReadOnlyMany` 静态 PV 与同名 `kp-modelversion-{name}` / `kp-datasetversion-{name}` PVC。
+### 3.1 家族资源：`Model`（短名 `model`）与 `Dataset`（短名 `ds`）
 
-### 2.4 【重大改进四】强制将 `artifact-puller` 隔离调度至纯 CPU 节点池（防止 GPU 整机产生 CPU 碎片）
+| 字段路径 | 适用资源 | 类型 / 枚举约束 | 设计语义 |
+| :--- | :--- | :--- | :--- |
+| `spec.displayName` | 两者共有 | `string`（必填） | 控制台与 CLI 展示名称 |
+| `spec.visibility` | 两者共有 | `Enum=public;workspace`（默认 `workspace`） | `public` 为全局只读公共资产（仅平台管理员可写，自动向全租户投影）；`workspace` 为租户私有资产 |
+| `spec.workspace` | 两者共有 | `string` | `visibility == workspace` 时必填且必须等于所在 Namespace |
+| `spec.family` / `parameterCount` / `modalities[]` / `license` | `Model` | `string` / `[]string` | 模型架构族（如 `Qwen2.5`、`DeepSeek-V3`）、参数规模（`72B`）、模态（`text\|image\|audio\|video`）与开源协议 |
+| `spec.kind` / `task` | `Dataset` | `Enum=pretrain;sft;rl-trajectory;eval;raw` | 区分预训练语料、指令微调、强化学习采样轨迹、评测基准与原始文件集 |
+| `status.latestVersion` / `versionCount` | 两者共有 | `string` / `int32` | 最新就绪（`Phase == Ready`）的版本标识与总版本计数（裸引用家族名时默认解析至 `latestVersion`） |
 
-- **原代码隐患**：`MaterializePod` 请求 `2 CPU / 4Gi` 内存但未设置任何节点亲和或反亲和规则。若 Kubernetes Scheduler 将该下载 Pod 调度到一台空闲的 8 卡 H800 服务器上，这台物理机因被扣掉 2 核 CPU 而无法再容纳要求整机全部 CPU 核的 `8×H800` 训练规格（导致 `Startable(8xH800)` 从 `1` 跌为 `0`，一张 GPU 没用却废掉整台 8 卡节点）！
-- **改进设计**：所有平台级纯 CPU 辅助任务（`artifact-puller`、`PublicData` `kp-sync-*`、`kp-fileagent`、`BuildKit`）默认自动注入针对 `nvidia.com/gpu` 节点的硬性反亲和（或定向绑定纯 CPU 辅助池 `nodeSelector`），严禁挤占 GPU 计算节点的配套主机 CPU 与内存槽位。
+### 3.2 版本资源：`ModelVersion`（短名 `modelv`）与 `DatasetVersion`（短名 `dsv`）
+
+| 字段路径 | 类型 | 约束 / 默认值 | 设计语义与调谐契约 |
+| :--- | :--- | :--- | :--- |
+| `spec.model` / `spec.dataset` | `string` | 必填，不可变 | 归属的父级 `Model` 或 `Dataset` 对象名 |
+| `spec.version` | `string` | 必填，不可变 | 版本号标识（如 `v1.0`、`bf16`、`q4-k-m`），创建并 `Ready` 后锁死防覆盖 |
+| `spec.sourceType` | `ArtifactSourceType` | `Enum=HF;S3;SharedVolume;OCI` | 资产来源协议（兼容 HuggingFace/ModelScope 镜像源、S3/TOS URI、OCI 模型制品与共享卷已有目录） |
+| `spec.source` | `string` | 必填，不可变 | 上游引用地址（如 `Qwen/Qwen2.5-72B-Instruct`、`s3://weights/qwen72b/`、`subpath/in/sharedvol`） |
+| `spec.revision` | `string` | 可选 | 锁定的上游 Git Commit SHA、Tag 或 OCI Digest |
+| `spec.checksumManifest` | `string` | 可选 | 期望的 SHA-256 校验和或校验清单，防止坏块混入 |
+| `spec.authSecretName` | `string` | 可选 | 访问私有 HuggingFace Token（`HF_TOKEN`）、私有 S3 或私有 OCI 仓库的本空间 Secret 引用 |
+| `spec.sharedVolume` | `string` | 可选 | 指定物化落盘的目标共享并行卷（推荐生产配置，实现多节点训练/推理零拷贝并发读） |
+| `spec.mountPath` | `string` | 默认 `/mnt/models` 或 `/mnt/datasets` | 下游工作负载未显式指定 `mountPath` 时的默认容器内挂载路径 |
+| `spec.sizeGiB` | `string` / `int32` | 可选（默认 `100Gi`） | 独立卷模式下的预分配容量（内部严格使用 `resource.ParseQuantity` 安全解析，杜绝空值 `MustParse` Panic） |
+| `spec.format` | `string` | `safetensors\|gguf\|onnx\|parquet\|jsonl\|webdataset` | 权重或数据集存储格式元数据（供推理引擎模板与样本统计器识别） |
+| `spec.pullPolicy` | `string` | `Enum=Always;IfNotPresent`（默认 `IfNotPresent`） | 已存在有效 `.kp-materialized.json` 信标时是否跳过重复拉取 |
+| `status.phase` | `string` | `Pending\|Materializing\|Verifying\|Ready\|Failed` | 五态确定性物化状态机 |
+| `status.materializedPath` | `string` | 控制器回填 | 在目标共享卷或只读池中的精确不可变相对子路径（如 `.catalog/models/{model}/{version}-{rev8}`） |
+| `status.resolvedRevision` / `sizeBytes` / `samples` | `string` / `int64` | 控制器回填 | 实际拉取锁定的精确上游 Commit/Digest、落盘总字节数及数据集样本条数 |
+
+## 4. 关键数据面机制与工程加固
+
+### 4.1 两阶段原子物化协议（彻底消除“PVC Bound 即误判 Ready”半成品上线事故）
+
+1. **阶段一：离卡纯 CPU 隔离下载（`.staging-{uid}`）**：
+   - `artifact-puller` `batch/v1.Job` 强制注入 **GPU 节点硬性反亲和**（`nvidia.com/gpu.present DoesNotExist`），确保永远调度至通用纯 CPU 辅助节点池，绝不占用 8 卡训练节点的配套主机 CPU 造成算力碎片；
+   - 拉取器支持多线程分片断点续传（`hf_transfer` / S3 Multipart / OCI Blob 并发流），所有数据先写入同文件系统的隐藏临时目录 `.catalog/.staging-{uid}/`；若 Pod 中途被驱逐或网络中断，目标正式路径完全不存在，下游任务绝不会读到半截损坏的 `.safetensors` 文件。
+2. **阶段二：完整性校验与原子重命名发布（Atomic Rename + `.kp-materialized.json`）**：
+   - 下载完成后，拉取器逐文件核对字节数与 SHA-256 摘要（对 `.parquet`/`.jsonl` 数据集同步快速统计总行数 `samples`），随后执行 POSIX 同文件系统原子 `rename(".staging-{uid}", "{versionDir}")`；
+   - 最后写入不可变信标文件 `.kp-materialized.json` 并通过容器 `termination-log` 向控制器上报 `{"resolvedRevision","sizeBytes","samples","materializedPath"}`；控制器仅在确认退出码为 `0` 且回读到有效信标结构后，才将 `Phase` 推进至 `Ready` 并更新父级 `latestVersion`。
+
+### 4.2 原地零拷贝登记（`sourceType: SharedVolume`）与训练产出无缝上架
+
+当用户在 `DevBox` 或 `TrainJob` 中完成模型微调/GRPO 强化学习，权重已直接保存在租户共享并行卷 `/workspace/outputs/ckpt-step-1000` 时：
+- 创建 `sourceType: SharedVolume` 的 `ModelVersion`，轻量校验任务仅对目标子目录计算文件清单摘要并创建硬链接快照（硬链接在 Lustre/GPFS 内耗时毫秒级且零额外空间占用，同时防止后续实验覆写原输出目录破坏已发布版本！），秒级变为 `Ready` 直接供 `InferService` 滚动上线。
+
+### 4.3 `visibility: public` 公共模型/数据集跨空间只读投影
+
+平台管理员在 `kubeport-system` 登记 `visibility: public` 的主流开源大模型（如 DeepSeek、Qwen、Llama）或公开评测集后，底层数据落盘在共享并行存储只读公共区，协同 `modules/storage` 自动在所有活跃租户命名空间生成 `ReadOnlyMany` 静态 PV 与 `kp-modelversion-{name}` / `kp-datasetversion-{name}` PVC，租户零重复下载、零配额消耗即可直接以只读方式挂载。
+
+## 5. 分层验证矩阵
+
+- **L0 纯函数单测**：覆盖空容量/非法容量字符串 `ParseQuantity` 错误捕获（零 Panic）、`source` 路径穿越拦截、`latestVersion` 多版本排序归并。
+- **L1 EnvTest 集成测试**：模拟拉取 Job 中途 `Failed`（断言尽管 PVC 已 `Bound`，`ModelVersion` 严禁进入 `Ready`）、模拟成功写入 `termination-log` 后状态收敛及父级 `ModelStatus.versionCount` 自增。
+- **L2 Kind 闭环测试**：在本地对象存储/HTTP Mock 源拉取测试权重生成 `ModelVersion` → 挂载至 `InferService` 只读消费 → 验证容器内不可篡改权重文件。

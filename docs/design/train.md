@@ -1,68 +1,141 @@
-# 分布式训练与千卡压测模块设计文档（`modules/train`）
+# 分布式训练与千卡压测模块详细架构设计（`modules/train`）
 
 - **API Group / Version**：`train.scclabs.dev/v1alpha1`
-- **前身子项目来源**：导入自 `wutz/trainpilot`
-- **底层生态协同**：[Volcano Scheduler (`PodGroup`)](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/)、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)、RoCE v2 / InfiniBand RDMA
-- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），统一编排单机/多机同步分布式训练（DDP / Torchrun / MPI / Ray）、超参网格任务组与千卡级集群阶梯验收压测。
+- **前身子项目与原始设计来源**：全量合入 `wutz/trainpilot` 原始架构规范与平台 PRD v3.0 训练任务矩阵（含 PyTorch DDP/Torchrun/MPI/Ray 多协议编排、机架交换机拓扑感知、疑似故障节点自动上报隔离、原地登录 Worker 调试与分布式进程栈采集、分轮次容错历史日志，以及三大类千卡集群验收压测套件）
+- **底层生态协同**：[Volcano Scheduler (`PodGroup` + Network Topology)](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/)、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)、RoCE v2 / InfiniBand RDMA、[NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/dcgm/latest/reference/dcgm-exporter-metrics.html)
+- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），遵循**“数据与环境在开发机/共享存储就绪，Worker 纯粹确定性执行计算与容错续训”**第一性原理，以单一轻量无第三方训练框架锁定的控制器支撑单卡微调至千卡预训练与集群极限压测。
 
-## 1. 第一性原理推导：多节点同步训练的四大物理定律
+## 1. 第一性原理推导与系统全景架构
 
-1. **全有或全无的协同原子性（Gang Scheduling）**：同步训练要求全部 $N$ 个 Rank 同时通过集合通信屏障，必须确保 $N \times \text{InstanceType}$ 全量资源就绪后原子分配，防止部分节点占卡互锁。
-2. **确定性对等拓扑发现（Deterministic Rendezvous）**：DDP、Torchrun、MPI、Ray 所需的底层拓扑信息完全同构（稳定主节点 FQDN、端口、`WORLD_SIZE`、`RANK`、`LOCAL_RANK`），通过原生确定性 Worker Pod 阵列即可统一承载，无需叠加多套重型第三方训练 Operator。
-3. **存储与通信局部性（SHM / NVLink / RDMA / ToR Affinity）**：机内依赖大容量共享内存与 NVLink，跨机依赖 RoCE/IB RDMA 与接入交换机（ToR）紧凑亲和。
-4. **大规模下的整组原子容错（Gang Failover & Epoch Tracking）**：百机千卡规模下硬件闪断不可避免，单个 Worker 异常退出必须立即终止整组残余节点、隔离故障机器并递增重试轮次（`attempt`）从最新 Checkpoint 原子拉起新通信组。
+1. **全有或全无成组原子性（Gang Scheduling）**：同步集合通信中缺 1 个 Rank 即导致其余 $N-1$ 个节点死等，必须以 $N \times \text{InstanceType}$ 精确总资源作为原子准入门槛。
+2. **多框架通信原语同构收敛**：无论用户运行 `torchrun`、Megatron-LM、`mpirun` 还是 Ray 批任务，底层分布式原语完全收敛为**确定性有序主机名 DNS（`{job}-{rank}.{job}-master.{ns}.svc`）+ 拓扑环境变量注入 + 统一生命周期管理**，省去同时维护多套外部重型训练 Operator 的高昂复杂度。
+3. **机内—机架—集群三级通信局部性**：机内自动配齐 `50%` RAM 内存共享卷与 NVLink；8 卡整机规格自动直通 RoCE/IB RDMA 网卡并锁定内存页（`IPC_LOCK`）；多机调度联动 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 优先同接入交换机（Leaf/ToR Switch）紧凑装箱并向容器透传机架交换机拓扑变量。
+4. **千卡级硬件故障必然性与秒级闭环自愈**：百机规模下光模块闪断、GPU ECC 双比特错误（DBE）与 Xid 掉卡是常态。系统必须具备**“单点异常秒级全组止损 → 疑似坏机打标隔离 → 递增 `attempt` 异地重拉整组从最新 Checkpoint 续训 → 保留每一轮次容错历史日志”**的全自动闭环。
 
 ```mermaid
-graph LR
-    TJ["TrainJob<br/>(DDP / Torchrun / MPI / Ray)"] --> PG["Volcano PodGroup<br/>minMember = Workers<br/>minResources = Workers × Flavor"]
-    TJ --> Svc["Headless Service: {job}-master"]
-    TJ --> W0["Worker 0 (hostname={job}-0, subdomain={job}-master)<br/>FQDN: {job}-0.{job}-master.{ns}.svc"]
-    TJ --> WN["Worker 1..N-1<br/>挂载 50% RAM 共享内存 + RDMA"]
-    WN -.NCCL / RDMA Rendezvous.-> W0
+graph TD
+    subgraph "批量与压测编排上层"
+        TJG["TrainJobGroup (超参网格 / 批量任务组)<br/>maxParallelism 滑动窗口 + Continue/FailFast"]
+        BS["BenchmarkSuite (千卡集群验收向导)<br/>1. nccl-tests 通信矩阵 + 二分法慢卡定位<br/>2. 并行存储并发 Checkpoint 写吞吐<br/>3. 千卡 MFU 线性加速比与功耗稳定性"]
+    end
 
-    TJG["TrainJobGroup (Sweep)"] -->|并发度上限受控展开| TJ
-    BS["BenchmarkSuite (Ladder)"] -->|逐级执行并解析吞吐| TJ
+    subgraph "核心训练作业编排层 (TrainJobReconciler)"
+        TJ["TrainJob (attempt = 1..maxRetries+1)"]
+        Kueue["Kueue Workload 队列配额准入 (管理 spec.suspend)"]
+        PG["Volcano PodGroup<br/>minMember = Workers<br/>minResources = Workers × Flavor<br/>ToR 交换机拓扑亲和"]
+        HSvc["Headless Service: {job}-master<br/>(publishNotReadyAddresses: true)"]
+        Workers["Worker Pods: {job}-0 .. {job}-{N-1}<br/>FQDN: {job}-{r}.{job}-master.{ns}.svc<br/>50% RAM dshm + RDMA + 交换机拓扑 Env"]
+        Health["硬件故障归因与坏机隔离器<br/>(检测 Xid / ECC / NCCL 超时上报疑似坏机)"]
+    end
+
+    TJG & BS --> TJ
+    TJ --> Kueue --> PG
+    TJ --> HSvc & Workers
+    Workers --> Health
+    Health -.隔离异常节点并递增 attempt 重建整组.-> TJ
 ```
 
-## 2. CRD API 详细规范
+## 2. 源码目录布局与纯函数分层契约
 
-源码位于 `apis/train/v1alpha1/types.go`，包含 `TrainJob`、`TrainJobGroup` 与 `BenchmarkSuite` 三个命名空间级资源：
+```text
+apis/train/v1alpha1/
+  types.go                        # TrainJob, TrainJobGroup, BenchmarkSuite
+modules/train/
+  AGENTS.md
+  pkg/trainpack/
+    topology.go                   # 纯函数: MasterService、Worker FQDN、DDP/Torchrun/MPI/Ray 四协议启动命令与通信 Env 合成
+    podgroup.go                   # 纯函数: Volcano PodGroup (精确 Workers × InstanceType 资源乘积 + 交换机拓扑亲和注解)
+    fault.go                      # 纯函数: ClassifyWorkerFailure(pod, nodeEvents) 区分代码退出码错误与可自愈硬件/抢占异常
+    sweep.go                      # 纯函数: 笛卡尔积超参展开与滑动并发窗口计算
+    benchmark.go                  # 纯函数: 三类千卡压测阶梯模板渲染、结果日志结构化解析与二分法慢节点定位算法
+  controller/
+    trainjob_controller.go        # 整组成组创建、秒级止损清理、坏机上报隔离与 attempt 自愈状态机
+    trainjobgroup_controller.go   # 批量任务组滑动窗口调度与汇总统计
+    benchmarksuite_controller.go  # 阶梯压测顺序编排、二分法隔离子任务派发与验收报告回填
+```
 
-- **`TrainJobSpec` 核心字段**：`workspace`、`resourcePool`、`queue`、`instanceType`、`priority`、`framework`（`DDP` | `MPI` | `Ray` | `Torchrun`）、`workers`、`gpusPerNode`（自动从 `InstanceType.GPU` 推导注入 `NPROC_PER_NODE`）、`image`、`command`、`args`、`env`、`rdma`、`shmSize`、`volumes[]`（完整支持 `sharedVolume`、`cloudDisk`、`objectMount`、`publicData`、`datasetVersion`、`modelVersion`、`pvc` 七类统一挂载）、`checkpoint`、`maxRetries`（整组容错重启上限，默认 `0`）、`suspend`、`maxRuntimeSeconds`。
-- **`TrainJobStatus` 核心字段**：`phase`、`attempt`（当前运行轮次，从 `1` 递增）、`workers`、`activeWorkers`、`masterAddr`、`latestCheckpoint`、`startTime`、`completionTime`、`failureReason`。
+## 3. 完整 CRD Schema 字典契约（`train.scclabs.dev/v1alpha1`）
 
-## 3. 不合理功能点审查与关键架构改进（Design Refinements）
+### 3.1 `TrainJobSpec` 与 `TrainJobStatus`
 
-经对现有源码（`trainpack/train.go` 与 `trainjob_controller.go`）逐行审查，发现并修正以下六项会影响多机真实运行的严重设计缺陷：
+| 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
+| :--- | :--- | :--- | :--- |
+| `spec.workspace` / `resourcePool` / `queue` | `string` | 必填 | 租户空间、专属/Spot 训练资源池与关联 `Queue`（映射 Kueue `LocalQueue`） |
+| `spec.instanceType` | `string` | 必填 | 单 Worker 实例规格（`gpusPerNode` 自动对齐 `InstanceType.GPU`） |
+| `spec.taskKind` | `string` | `Training\|DataPrep`（默认 `Training`） | 区分 GPU 分布式训练任务与纯 CPU 大规模数据清洗预处理任务 |
+| `spec.framework` | `string` | `Enum=Torchrun;DDP;MPI;Ray` | 分布式启动协议（内置 Megatron / LLaMA-Factory / DeepSeek 快捷预设参数） |
+| `spec.workers` | `int32` | `1`（`Min=1, Max=1024`） | 协同节点总数 |
+| `spec.image` / `command[]` / `args[]` | `string` / `[]string` | 必填 | 训练镜像（准入强制校验 `Scopes` 含 `train` 且 `Inspection.Compatible == true`）与入口命令 |
+| `spec.rdma` | `*bool` | 自动推导（8 卡整机且池开启 RDMA 时默认 `true`） | 自动挂载 `rdma/hca` 设备、`IPC_LOCK` 能力、`ulimit -l unlimited` 与非虚拟网卡自适应配置 |
+| `spec.topologyAffinity` | `string` | `None\|PreferredToR\|RequiredToR`（默认 `PreferredToR`） | 联动 Volcano 网络拓扑调度优先将多 Worker 紧凑放置在同一接入交换机（Leaf Switch）下 |
+| `spec.shmSize` | `*Quantity` | 实例请求内存的 `50%` | 大容量 POSIX 共享内存卷，支撑机内 NCCL SHM 通道与多进程 DataLoader |
+| `spec.volumes[]` | `[]WorkloadVolume` | 7 类卷全对称支持 | 统一挂载 `sharedVolume`（代码与 Checkpoint 主盘）、`datasetVersion`、`modelVersion`、`publicData`、`objectMount` 等 |
+| `spec.checkpoint` | `*CheckpointSpec` | 可选 | 声明 `mountPath`、`saveIntervalSteps` 与自动恢复环境变量 `KP_RESUME_FROM_CHECKPOINT` |
+| `spec.maxRetries` | `int32` | `0`（生产推荐 `3`） | 硬件异常、节点掉线或 Spot 抢占时的整组自动容错重启最大次数 |
+| `spec.isolateSuspectedNodes` | `bool` | `true` | 检测到致命硬件故障导致 Worker 崩溃时，是否自动上报并排斥该疑似坏节点参与后续 `attempt` 重试 |
+| `spec.spotRequeuePolicy` | `*SpotRequeueSpec` | 可选 | Spot 模式下支持配置 `maxQueueSeconds`（单次最大排队时长）与 `maxRequeueCount` |
+| `spec.maxRuntimeSeconds` / `suspend` | `int64` / `bool` | 可选 / `false` | 最大运行时长熔断保护与队列准入挂起开关 |
+| `status.phase` | `string` | `Suspended\|Queued\|Pending\|Running\|Restarting\|Succeeded\|Failed` | 七态确定性训练状态机 |
+| `status.attempt` | `int32` | 从 `1` 递增 | 当前运行轮次（注入 Pod 标签 `kubeport.scclabs.dev/attempt` 供容错历史日志按轮次归档检索） |
+| `status.masterAddr` | `string` | `{job}-0.{job}-master.{ns}.svc:29500` | 对齐无头服务的标准可解析主节点通信端点 |
+| `status.activeWorkers` / `readyWorkers` | `int32` | 控制器实时汇总 | 当前存活与已就绪 Worker 计数 |
+| `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 历次容错中识别并自动避开的疑似硬件异常物理节点列表 |
+| `status.attemptHistory[]` | `[]AttemptRecord` | 最多保留最近 10 轮 | 每轮容错历史摘要（起止时间、`exitCode`、故障节点、触发原因与关联日志查询选择器） |
 
-### 3.1 【重大改进一】修复 Headless Service DNS 无法解析的致命缺陷
+## 4. 核心控制面与数据面机制详解
 
-- **原代码缺陷诊断**：`trainpack.MasterService` 创建了名为 `{job}-master` 的无头服务（`ClusterIP: None`），但未在 Worker Pod 上设置 `spec.hostname` 与 `spec.subdomain`，同时 `MasterAddr` 错误拼接为 `{job}-0.{ns}.svc:29500`。在标准 Kubernetes CoreDNS 规范中，Pod 不会生成 `{pod-name}.{ns}.svc` A 记录，多机 `torchrun` 连接 `MASTER_ADDR` 会 100% 失败报错 `Name or service not known`！
-- **改进后的标准 DNS 契约**：
-  1. 每个 Worker Pod 显式设置 `spec.hostname = "{job}-{rank}"` 且 `spec.subdomain = "{job}-master"`（与 Headless Service 同名），并添加 `publishNotReadyAddresses: true` 使所有 Rank 在初始化握手期即可相互正向/反向解析；
-  2. `MASTER_ADDR` 精确修正为 **`{job}-0.{job}-master.{ns}.svc`**，MPI Hostfile 列表同步使用 `{job}-{i}.{job}-master.{ns}.svc`。
+### 4.1 四协议通信拓扑注入与机架交换机拓扑透传（`pkg/trainpack`）
 
-### 3.2 【重大改进二】修复 Volcano `PodGroup` `minResources` 假值导致的伪成组调度死锁
+1. **标准无头服务 DNS 闭环（修复 `{job}-0.{ns}.svc` 无法解析缺陷）**：
+   - 创建 `ClusterIP: None`、`publishNotReadyAddresses: true` 的无头服务 `{job}-master`；
+   - 每个 Worker Pod `{job}-{r}`（$r \in [0, W-1]$）显式设置 `spec.hostname = "{job}-{r}"` 与 `spec.subdomain = "{job}-master"`，使全组节点在容器刚拉起阶段即可双向解析 `{job}-{r}.{job}-master.{ns}.svc`；
+   - 统一向每个 Worker 注入：`MASTER_ADDR`、`MASTER_PORT`（`HostNetwork` 下按作业 UID 哈希避让端口冲突）、`WORLD_SIZE = W * gpusPerNode`、`NODE_RANK = r`、`NPROC_PER_NODE = gpusPerNode`；`MPI` 模式自动在初始化脚本生成精确 `/etc/mpi/hostfile`（`{job}-{r}.{job}-master.{ns}.svc slots={gpusPerNode}`）；`Ray` 模式 `r == 0` 启动 `ray start --head --port=6379`，`r > 0` 自动连接 Head 并在 `r == 0` 提交 Driver 命令后随 Driver 退出全组收敛。
+2. **机架与交换机拓扑环境变量自动注入（对齐超算大规模训练规范）**：
+   - 将宿主机节点上的物理拓扑标签（如 `topology.kubernetes.io/zone`、`kubeport.scclabs.dev/rack`、`kubeport.scclabs.dev/tor-switch`、`kubeport.scclabs.dev/spine-switch`）通过 Downward API / 控制器投影注入容器环境变量 `KP_TOPOLOGY_RACK`、`KP_TOPOLOGY_SWITCH`、`KP_NODE_NAME`；
+   - 移除脆弱的硬编码 `NCCL_SOCKET_IFNAME=eth0`，改由 `ResourcePool` 声明带外引导网卡规则或默认注入 `NCCL_SOCKET_IFNAME=^lo,docker,cilium,veth,cali`，兼容裸金属服务器 `bond0` / `eno*` / `ens*` 命名。
+3. **Kueue 队列准入与 Volcano 节点级成组无缝交接**：
+   - 作业初始带 `kueue.x-k8s.io/queue-name` 提交并处于 `spec.suspend: true`（不创建任何 Pod/PodGroup）；
+   - 当 Kueue 确认租户队列配额（或跨池借用额度）充足并将 `spec.suspend` 置为 `false` 后，`TrainJobReconciler` 原子创建 `PodGroup`（`minMember = W`、**`minResources = W × ResourceList(InstanceType)` 精确乘积**）与全部 $W$ 个 Worker Pod，交由 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 完成交换机拓扑亲和绑定。
 
-- **原代码缺陷诊断**：`trainpack.PodGroup` 将 `spec.minResources` 硬编码写死为 `cpu: "1", memory: "1Gi"`，完全没有计入 GPU 卡数与总节点资源！这导致 Volcano 调度器误以为 32 机 256 卡作业仅需 1 核 CPU 即可满足成组条件并提前放行部分 Pod 绑定节点，在集群剩余卡不足 256 张时依然产生严重的半组占卡死锁。
-- **改进后的精确资源乘积公式**：
-  $$\text{PodGroup.spec.minResources} = \text{Workers} \times \text{ResourceList}(\text{InstanceType})$$
-  精确汇总总请求加速卡数（如 `nvidia.com/gpu: 256`）、总 CPU 核数、总内存与 `rdma/hca` 数量，并同步设置 `PodGroup` 注解关联至每个 Worker Pod（`scheduling.k8s.io/group-name: {job}`），同时避免在同一作业上混用相互冲突的 Kueue 与 Volcano 双重挂起门禁（启用 Kueue 时由 Kueue 管控 `TrainJob.spec.suspend` 准入，放行后由 Volcano 负责底层节点级原子成组与交换机拓扑亲和）。
+### 4.2 整组秒级止损、疑似坏机自动上报隔离与容错续训状态机
 
-### 3.3 【重大改进三】修复 `HostNetwork` 端口冲突、网卡名硬编码与共享内存缺失
+```mermaid
+stateDiagram-v2
+    [*] --> Suspended: 提交作业 (等待 Kueue 配额准入)
+    Suspended --> Queued: Kueue 放行，创建精确 minResources PodGroup 与 W 个 Worker
+    Queued --> Running: 全部 W 个 Worker 成组绑定节点并进入 Running
+    Running --> Succeeded: Worker 0 (或全部 DDP Worker) 以 ExitCode 0 正常退出，清理残余辅助进程
+    Running --> EvaluateFailure: 任一 Worker 异常退出 (ExitCode != 0) 或节点失联驱逐
+    state EvaluateFailure <<choice>>
+    EvaluateFailure --> Failed: 用户代码语法/配置错误 或 attempt > maxRetries (立即并发删除其余全部活跃 Worker 零秒止损!)
+    EvaluateFailure --> Restarting: 硬件 Xid/ECC 异常、节点失联或 Spot 抢占 且 attempt <= maxRetries
+    Restarting --> Queued: 1. 并发删除旧轮次全部残余 Worker Pod<br/>2. 若属节点硬件异常，标记 suspectedBadNodes 注入 NodeAntiAffinity 并上报节点污点事件<br/>3. 归档 attemptHistory，attempt++，拉起全新整组从 Checkpoint 续训
+```
 
-1. **大容量 `/dev/shm` 与 `IPC_LOCK` 自动注入**：多机 NCCL 机内共享内存通道、PyTorch 多进程 `DataLoader` 以及 RDMA GPUDirect 内存注册分别要求大容量内存卷与锁定内存上限（`ulimit -l unlimited` / `IPC_LOCK`）。控制器为所有训练 Worker 默认挂载 `50%` 请求内存大小的 `medium: Memory` 共享内存卷，并在开启 `rdma: true` 时按需配置 RDMA 设备插件所需的内存锁定能力。
-2. **消除 `HostNetwork` 端口碰撞与 `eth0` 假定**：
-   - `HostNetwork: true` 仅在整机独占规格（如 8 卡整机）下启用；若特殊场景在同一宿主机调度多个 `HostNetwork` Worker，`MASTER_PORT` 根据作业名确定性哈希映射至高端口段 `29500–31500`；
-   - 移除硬编码的 `NCCL_SOCKET_IFNAME=eth0`（物理裸金属服务器管理网常为 `bond0`、`eno1` 或 `ens*`，硬写 `eth0` 会导致 NCCL 初始化直接失败），改为由 `ResourcePool` 节点网络配置统一声明或采用排除虚拟网卡规则 `NCCL_SOCKET_IFNAME=^lo,docker,cilium,veth`。
+- **疑似故障节点上报与自动换机（Suspected Bad-Node Isolation）**：
+  当某 Worker 崩溃且关联节点在同一时间窗出现 GPU 致命事件（如 DCGM / Node Problem Detector 上报 `Xid 31/48/79/94/95`、不可纠正 ECC DBE、NVLink 掉线或 RDMA 链路 Down），`TrainJobReconciler` 执行两步自愈：
+  1. 将该节点名追加至 `TrainJob.status.suspectedBadNodes`，在新一轮 `attempt + 1` 的 Worker Pod 模板中自动注入针对 `suspectedBadNodes` 的硬性 `NodeAffinity (NotIn)`，确保重拉起的训练组**100% 换上健康机器**，绝不反复掉入同一台坏机死循环；
+  2. 向集群发出标准告警 Event `SuspectedUnhealthyNode` 并可选为节点打上 `kubeport.scclabs.dev/suspected-hardware-fault: PreferNoSchedule` 软隔离污点触发运维巡检诊断。
+- **容错历史日志独立留存**：由于每轮 Worker Pod 均携带精确的 `kubeport.scclabs.dev/attempt: "{attempt}"` 标签，VictoriaLogs 自动持久化归档已销毁旧轮次 Pod 的标准输出日志，用户在 `kp-hub` 或 `kpctl train logs <job> --attempt 1 --rank 3` 中可随时调阅任意历史崩溃轮次的遗言栈，互不覆盖。
 
-### 3.4 【重大改进四】补齐整组原子容错重启状态机（Gang Restart & Straggler Cleanup）
+### 4.3 原地登录 Worker 调试与一键分布式进程栈采集
 
-- **原代码缺陷诊断**：早期实现一旦单个 Worker 失败就将 `TrainJob` 永久钉死在 `Failed`，但此时其余 $N-1$ 个仍在运行的健康 Worker Pod **并未被立即清理**，会继续阻塞在集合通信直至 `NCCL_TIMEOUT`（默认长达 10～30 分钟），白白空烧数百张 GPU！
-- **改进后的快速止损与整组自愈机制**：
-  1. **任一节点失败立即全组止损（Fail-Fast Gang Teardown）**：只要检测到任一 Worker 进入 `PodFailed`，控制器在同一轮调谐中立即并发删除其余全部活跃 Worker Pod，零秒释放算力；
-  2. **可控自动续训（`maxRetries`）**：当失败原因为节点抢占驱逐、硬件 Xid 异常或瞬态网络错误且 `status.attempt <= spec.maxRetries` 时，控制器将旧轮次退出摘要归档、递增 `status.attempt`（标签 `kubeport.scclabs.dev/attempt` 同步更新供可观测模块按轮次隔离日志），在健康节点重新拉起完整 $N$ 节点通信组，从 `KP_CHECKPOINT_PATH` 自动续训。
+针对大模型多机训练最棘手的“进程未退出但卡死在集合通信（NCCL Hang）零日志输出”排障场景，协同 `kp-hub` 与 `kpctl` 提供两项免侵入原地诊断原语：
+1. **指定 Rank 原地交互调试（`kpctl train exec <job> --worker <rank> -- /bin/bash`）**：经 `kp-hub` `Impersonation` 鉴权校验操作者为该 `Workspace` `member+` 且目标 Pod 确属该 `TrainJob`（阻断进入非授权系统容器），直接打开目标 Worker 容器交互式排障 Shell。
+2. **一键全组进程调用栈快照采集（`POST /api/v1/workspaces/{ws}/trainjobs/{job}:dump-stacks` / `kpctl train stackdump <job>`）**：并发向所有活跃 Worker 的主训练进程树非破坏性执行 Python/C++ 调用栈采样（优先 `py-spy dump --pid <trainer_pid> --native`，回退读取内核 `/proc/<pid>/stack` 与线程状态），自动按完全相同的调用栈指纹聚类分组（例如直观呈现：`Rank 0..62 卡在 dist.all_reduce，唯独 Rank 63 卡在 dataloader S3 读取`），5 秒内锁定慢节点或死锁代码行！
 
-### 3.5 `TrainJobGroup` 并发度限流保护（`maxParallelism`）
+### 4.4 千卡集群专项验收压测套件（`BenchmarkSuite`）
 
-当用户配置多维 `sweep` 网格（例如 $5 \times 4 \times 3 = 60$ 组试验）且选择 `Parallel` 模式时，一次性向 APIServer 创建 60 个多机 `TrainJob` 会瞬间淹没队列。改进设计在 `TrainJobGroupSpec` 中引入 `maxParallelism`（默认 `4`）滑动窗口控制，始终维持不超过上限的活跃子作业数，并允许通过 `failurePolicy: Continue | FailFast` 控制子试验发散时的行为。
+补齐超算与智算集群交付阶段的自动化硬件验收刚需，内置三大类标准压测模型：
+
+| 压测类别 (`spec.suiteType`) | 底层执行负载与阶梯编排 | 自动化诊断与产出报告 (`status.results[]`) |
+| :--- | :--- | :--- |
+| **1. `NCCLMatrix`（集合通信矩阵与二分法慢卡定位）** | 按 `[1, 2, 4, 8, 16, 32, 64, 128]` 节点阶梯自动编排 `all_reduce_perf` / `alltoall_perf`（`1G–8G` 消息块） | 提取每级峰值总线带宽 `busbw (GB/s)` 与达标率；**当全量（如 128 机）带宽低于基线阈值 `minPassBusBwGBps` 时，自动触发二分法隔离压测（左半 64 机 vs 右半 64 机递归折半），自动定位拖慢全场的异常慢节点或劣化光模块写入 `status.culpritNodes[]`**！ |
+| **2. `ParallelStorageIO`（共享高性能存储极限 Checkpoint 压测）** | 多节点并发对 `SharedVolume` 执行模拟百 GB 分布式 Checkpoint 顺序写/随机读压测（`elbencho` / `fio` Direct I/O，绕过页缓存） | 输出聚合写吞吐（GB/s）、单节点最低吞吐、元数据创建 IOPS 与 P99 写延迟，验证千卡分钟级存盘能力 |
+| **3. `LLMConvergenceBurnIn`（千卡线性加速比 MFU 与满载烤机）** | 基于固定种子标准大模型配置按单机基准与目标满配规模运行固定 Step 烤机训练 | 计算端到端吞吐 `Tokens/s/GPU`、**多机线性扩展效率（Scaling Efficiency %）**、算力有效利用率 **MFU %**，并联动可观测网关校验全程零 GPU 降频与零 ECC/Xid 报错 |
+
+## 5. 分层验证矩阵
+
+- **L0 纯函数单测**：验证 `{job}-{r}.{job}-master.{ns}.svc` FQDN 与 MPI hostfile 生成、`PodGroup.minResources` 256 卡精确乘积计算、`ClassifyWorkerFailure` 对代码 `SyntaxError (Exit 1)` 与硬件 `Xid` 的准确分流、以及二分法慢节点定位状态机（128 节点中 1 台慢机仅需 $\lceil \log_2 128 \rceil = 7$ 轮折半精准锁定）。
+- **L1 EnvTest 集成测试**：验证单 Worker `Failed` 时其余 $W-1$ 个活跃 Worker 在同一调谐周期被立即删除、验证 `suspectedBadNodes` 自动注入下一轮 `attempt=2` 的 `NodeAntiAffinity`、以及 `TrainJobGroup` `maxParallelism` 滑动窗口限流。
+- **L2 Kind 多节点 E2E**：跑通 2 节点 CPU/模拟 GPU `Torchrun` 握手收敛闭环与阶梯 `BenchmarkSuite` 汇总写回。

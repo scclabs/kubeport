@@ -1,63 +1,127 @@
-# 网络与对外服务网关模块设计文档（`modules/gateway` & `cmd/kp-fileagent`）
+# 网络与对外服务网关模块详细架构设计（`modules/gateway` & `cmd/kp-fileagent`）
 
 - **API Group / Version**：`gateway.scclabs.dev/v1alpha1`
-- **前身子项目来源**：导入自 `wutz/sshgateway`（[api/v1alpha1](https://pkg.go.dev/github.com/wutz/sshgateway/api/v1alpha1)、[pkg/sshgateway](https://pkg.go.dev/github.com/wutz/sshgateway/pkg/sshgateway)）与 `wutz/fileserver`，并补齐七层 Ingress / [Gateway API](https://gateway-api.sigs.k8s.io/) 双栈南北向路由
-- **底层生态协同**：[Kubernetes Gateway API (`Gateway` / `HTTPRoute`)](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/)、[Cilium BGP Control Plane](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/)、`sshpiperd`
-- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），统一收敛算力集群南北向四层 SSH 接入、七层 HTTP/HTTPS 推理与预览暴露、以及流式文件传输。
+- **前身子项目与原始设计来源**：全量合入 [wutz/sshgateway/api/v1alpha1](https://pkg.go.dev/github.com/wutz/sshgateway/api/v1alpha1) 与 [wutz/sshgateway/pkg/sshgateway](https://pkg.go.dev/github.com/wutz/sshgateway/pkg/sshgateway)（`v0.4.0`）完整三层路由与双跳主机密钥钉死架构、合入 `wutz/fileserver` 在线文件流式传输引擎，并补齐七层 [Kubernetes Gateway API (`HTTPRoute`)](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/) 南北向统一暴露规范
+- **底层生态协同**：[Gateway API](https://gateway-api.sigs.k8s.io/)、[Cilium](https://docs.cilium.io/en/stable/) / [Cilium BGP Control Plane](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/)、`sshpiperd`（`ghcr.io/tg123/sshpiperd:full-v1.6.1`）
+- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），统一收敛算力集群南北向四层 SSH 接入、七层 HTTP/HTTPS 推理与交互调试预览暴露，以及持久化卷流式文件管理。
 
-## 1. 南北向三通道收敛架构
+## 1. 原始架构继承与南北向三通道拓扑
+
+在合仓初版原型中，`modules/gateway` 曾被简化为按端口偏移计数的占位控制器，遗失了原 [wutz/sshgateway](https://pkg.go.dev/github.com/wutz/sshgateway/api/v1alpha1) 对标 Kubernetes Gateway API 的核心安全与路由设计。本规范将原 `wutz/sshgateway` 与 `wutz/fileserver` 的完整设计全量恢复并升级：
 
 ```mermaid
 graph TD
-    subgraph "外部客户端与第三方系统"
-        IDE["终端 / VS Code / Cursor Remote-SSH"]
-        Browser["浏览器 (Jupyter / TensorBoard / 推理 UI)"]
-        APICaller["业务调用方 (OpenAI SDK + API Key)"]
-        FileCLI["kpctl storage / kp-hub 文件管理 API"]
+    subgraph "集群外客户端与第三方系统"
+        SSHCli["终端 / VS Code / Cursor Remote-SSH<br/>ssh {ws}.{box}@ssh.az1.kubeport.internal"]
+        WebUser["浏览器 (Jupyter / TensorBoard / Web UI)"]
+        SDK["业务调用方 (OpenAI SDK + API Key)"]
+        FileAPI["kpctl storage / kp-hub 文件传输客户端"]
     end
 
-    subgraph "集群南北向边缘层"
-        SSHGW["SSHGateway (kp-ssh-gateway)<br/>主推: 单端口 :22 sshpiperd 用户名路由<br/>备选: 中心化原子端口池"]
-        HTTPGW["Gateway API (HTTPRoute) / Ingress<br/>TLS 终止 + 子域名路由 + 鉴权 + 灰度权重"]
-        K8sProxy["kp-hub / APIServer Service Proxy<br/>(Impersonation 强鉴权)"]
+    subgraph "集群南北向边缘网关层 (kubeport-system)"
+        SSHGW["SSHGateway (由 SSHGatewayClass 驱动)<br/>主推: 单端口 :22/:2222 sshpiperd 用户名路由<br/>双跳公钥鉴权 + 后端 HostKey 钉死防 MITM"]
+        HTTPGW["Kubernetes Gateway API (Gateway)<br/>TLS 终止 + 子域名路由 + 灰度流量切分"]
+        HubRelay["kp-hub / APIServer Service Proxy<br/>(Impersonation + RBAC 二次校验)"]
     end
 
-    subgraph "租户隔离命名空间 {workspace}"
-        DB["DevBox / AICoder Service (:2222 + ExtraPorts)"]
-        IS["InferService Stable/Canary Services (:8000)"]
-        FA["kp-fileagent (:8080, 按需自动伸缩)"]
+    subgraph "租户隔离命名空间 ({workspace})"
+        SSHR["SSHRoute + {devbox}-hostkey Secret"]
+        DBSvc["DevBox / AICoder Service (:2222 + ExtraPorts)"]
+        HTTPR["HTTPRoute (推理 APIKey / 预览 forwardAuth)"]
+        ISSvc["InferService ({svc}-stable / {svc}-canary)"]
+        FA["kp-fileagent (:8080, 按需秒级唤醒 · 空闲 30m 缩 0)"]
     end
 
-    IDE --> SSHGW --> DB
-    Browser & APICaller --> HTTPGW
-    HTTPGW --> DB & IS
-    FileCLI --> K8sProxy --> FA
+    SSHCli --> SSHGW
+    SSHGW -.按 SSHRoute 匹配用户名与公钥.-> SSHR --> DBSvc
+    WebUser & SDK --> HTTPGW --> HTTPR
+    HTTPR --> DBSvc & ISSvc
+    FileAPI --> HubRelay --> FA
 ```
 
-## 2. 不合理功能点审查与关键架构改进（Design Refinements）
+### L3 BGP 直连与 Overlay 集群网络自适应设计
 
-经审查现有网关代码（`gateway_controller.go` 与 `cmd/kp-fileagent`），识别并修复以下四项并发竞态、配置断链与资源开销缺陷：
+针对物理机房 Kubespray + [Cilium](https://docs.cilium.io/en/stable/) 部署下的两类底层网络拓扑，`SSHGateway` 统一在集群边缘终结外部连接并转发至集群内 `Service`，彻底解耦客户端与底层 CNI 模式：
+1. **具备物理网三层可达性（[Cilium BGP Control Plane](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/)）**：`SSHGateway.spec.serviceType: LoadBalancer` 通过 BGP 向机房 ToR 交换机宣告高可用 ECMP VIP（对外暴露标准 `:22` 端口），流量一跳进入 `sshpiperd` Pod 后直达同集群 `DevBox` Pod IP。
+2. **纯 Overlay 隧道网络（无外部 Pod IP / LoadBalancer 路由）**：支持切换 `serviceType: NodePort`（固定单端口如 `:30022` 配合外部四层负载均衡）或经 `kp-cluster-agent` mTLS 反向隧道由 `kp-hub` 边缘代理解复用转发（`kpctl devbox forward`），**永远无需为每台开发机分配独立 NodePort**，彻底突破 NodePort 端口池数量上限。
 
-### 2.1 【重大改进一】消除 `SSHRoute` 并发端口分配竞态（TOCTOU 撞端口）与数据面未落盘缺陷
+## 2. 四层 SSH 网关完整设计（全量合入 `wutz/sshgateway` `v0.4.0`）
 
-- **原代码缺陷诊断**：
-  1. **并发写冲突（TOCTOU Race）**：早期 `SSHRouteReconciler` 在每个路由各自的 Reconcile 循环中先 `List` 全部路由构建 `taken` 集合，选出最小空闲端口后各自 Patch 自身的 `status.port`。当两台开发机在同一秒并发创建时，两个协程读到完全相同的快照并分配**同一个外部端口**（如 `30000`），没有任何互斥锁或唯一对象抢占校验！
-  2. **控制面只算计数未渲染数据面**：早期 `SSHGatewayReconciler` 只统计了 `AllocatedPorts` 数字写入 Status，尚未实际生成网关 Deployment 的动态路由配置与监听端口映射。
-- **改进后的双模无竞态路由架构**：
-  1. **生产首选：单端口用户名路由模式（Zero-Port-Allocation，源自 [wutz/sshgateway](https://pkg.go.dev/github.com/wutz/sshgateway/pkg/sshgateway)）**
-     - 集群对外仅暴露**唯一固定 VIP 与单一 `:22`（或 `:2222`）端口**（推荐经 [Cilium BGP](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/) 宣告高可用负载均衡地址），无需在防火墙或 Kubernetes `Service` 上开放上千个端口；
-     - `SSHGatewayReconciler` 汇总全集群就绪的 `SSHRoute` 与对应租户的 `kubeport-ssh-authorized-keys`（强制校验 RSA 公钥不低于 `2048` 位并剥离危险选项），原子渲染 `sshpiperd` 上游路由表 Secret：用户执行 `ssh {workspace}.{devbox}@{gateway-host}`（或由 `kpctl devbox ssh` 自动组装）即可按用户名零端口冲突直达目标命名空间的 `{devbox}:2222` Service！
-  2. **兼容备选：中心化原子端口池分配器（Port-Pool Mode）**
-     - 当内网环境需要按独立端口区分连接时，**取消在分散的 `SSHRouteReconciler` 中各自挑端口**，改由单一实例串行调谐的 `SSHGatewayReconciler` 统一在 `SSHGateway.status.portBindings` 映射表中执行原子分配（经 Kubernetes `resourceVersion` 乐观并发锁保证全局唯一），再单向同步回对应的 `SSHRoute.status.port`。
+### 2.1 三层 Gateway API 对齐 CRD 模型（`gateway.scclabs.dev/v1alpha1`）
 
-### 2.2 【重大改进二】打通七层 HTTP 路由自动派生契约（`HTTPRoute` / `Ingress`）
+严格遵循原 [wutz/sshgateway/api/v1alpha1](https://pkg.go.dev/github.com/wutz/sshgateway/api/v1alpha1) 的角色分离设计（平台运维管 `SSHGatewayClass` 与 `SSHGateway`，租户空间内 `DevBoxReconciler` 自动派生 `SSHRoute`）：
 
-- **推理服务南北向暴露与 Canary 联动**：当 `InferService` 开启外部暴露时，自动在租户命名空间派生指向 `{svc}.{ns}.svc` 的 [`HTTPRoute`](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/)（或兼容 `Ingress`）；处于 `Canary` 灰度阶段时，自动配置 `{svc}-stable` 与 `{svc}-canary` 双后端 `weight` 比例，并在网关过滤器层统一校验 API Key，避免推理引擎容器裸奔于公网。
-- **开发机 Web 调试子域名安全代理**：针对 `DevBox.spec.extraPorts`（Jupyter、TensorBoard、Gradio），自动派生带租户身份会话认证（`forwardAuth` 对接 `kp-hub` 会话校验端点）的子域名路由 `https://{port}-{devbox}-{ws}.{domain}` 回写至 `DevBox.status.accessURLs`，防止未设口令的临时调试端口泄露代码与训练数据。
+| Kind | 作用域 | 核心 Spec 字段与校验规则 | 核心 Status 与标准 Condition 契约 |
+| :--- | :--- | :--- | :--- |
+| `SSHGatewayClass` | Cluster | `controllerName`（固定 `"gateway.scclabs.dev/ssh-gateway"`）、`description` | `conditions`: `Accepted`（`Accepted` / `Invalid`） |
+| `SSHGateway` | Namespaced (`kubeport-system`) | `gatewayClassName`、`serviceType`（`LoadBalancer\|NodePort\|ClusterIP`，默认 `LoadBalancer`）、`routingMode`（`UsernameMux` 默认单端口用户名路由 \| `PortPool` 兼容独立端口池）、`listeners[]`（`name`、`port` 默认 `2222`、`protocol: SSH` 强制仅公钥认证、`allowedRoutes.namespaces{from: Same\|All\|Selector, selector}`） | `addresses[]`（可达 `host:port`）、`listeners[].attachedRoutes`、`portBindings`（仅 `PortPool` 模式原子锁映射表）、`conditions`: `Accepted`、`Programmed`、`Ready` |
+| `SSHRoute` | Namespaced (`{workspace}`) | `parentRefs[]`（`name`、`namespace`、`sectionName`）、`rules[]`（`matches[].username` 正则 `^[a-z_][a-z0-9_-]{0,31}$` 全局唯一，标准格式 `{ws}__{devbox}` 或 `{ws}.{devbox}`；`authorizedKeys[]` 1–64 条公钥；`backendRefs[]` 指向同空间 `<name>` `Service`、端口默认 `2222`、后端登录账号 `username` 如 `root`） | `parents[]`（每项含 `parentRef`、`controllerName`、`resolvedHost`、`resolvedPort`、`conditions`: `Accepted` 与 `ResolvedRefs`） |
 
-### 2.3 【重大改进三】`kp-fileagent` 按需懒加载与空闲缩容（避免千租户常驻内存浪费）
+#### 标准 Condition Reason 全集（100% 继承原 `wutz/sshgateway` 规范）
+- **路由准入与监听边界**：`Accepted`、`Invalid`、`GatewayClassNotFound`、`NotGatewayNamespace`、`NoMatchingParent`、`NotAllowedByListeners`（当 `AllowedRoutes` 限定带 `workspace.scclabs.dev/name` 标签的租户命名空间时自动拒绝越界命名空间挂载）。
+- **密钥、冲突与后端解析**：`InvalidAuthorizedKeys`、`UsernameConflict`、`BackendNotFound`、`HostKeyNotFound`、`Programmed`、`Pending`、`Ready`、`NotReady`。
 
-- **原设计隐患**：若在每个租户命名空间无条件常驻运行 1 个 `kp-fileagent` Deployment，当平台积累 500 个租户空间（其中大部分处于非活跃期）时，仅空闲文件代理就会白白消耗数百个 Pod 配额与数十 GiB 集群内存。
-- **改进设计**：
-  1. `kp-fileagent` 支持**按需激活与空闲自动休眠（Scale-to-Zero on Idle）**：平时副本数为 `0`；当 `kp-hub` 收到 `/api/v1/volumes/{v}/fs/*` 请求发现目标租户 `kp-fileagent` 未运行时，即时将其扩容至 `1` 等待秒级就绪（镜像为几 MB 的纯静态 Go 二进制，无 GPU 依赖，启动耗时低于 `1s`）后透明转发流；连续空闲 `30m` 无传输请求自动缩回 `0` 副本；
-  2. 同时在流式解包写入路径（`PUT /put`）强制校验路径边界、禁止写入绝对路径或指向挂载点外部的符号链接（`pkg/volumeio` Tar Slip 防护），并校验单租户存储配额上限。
+### 2.2 纯函数路由规划器与双跳密码学防中间人机制（`pkg/sshgateway`）
+
+完整保留原 [wutz/sshgateway/pkg/sshgateway](https://pkg.go.dev/github.com/wutz/sshgateway/pkg/sshgateway) 零集群依赖纯函数层（`config.go`、`keys.go`、`secret.go`）：
+
+```mermaid
+sequenceDiagram
+    participant C as 用户 SSH 客户端
+    participant P as sshpiperd 网关 Pod
+    participant B as DevBox 后端 sshd (:2222)
+
+    Note over P,B: 控制面预置双跳密钥契约:<br/>1. 平台生成全局网关身份密钥 Ed25519 (private_key -> P, authorized_key -> B)<br/>2. DevBox 生成专属 <devbox>-hostkey Secret (ssh_host_ed25519_key -> B, known_hosts_data -> P)
+    C->>P: 1. TCP 握手 + SSH 用户名 "{ws}.{box}" + 用户个人私钥签名
+    P->>P: 2. 按 sshpiperd.yaml 匹配 Pipe.From，用租户 authorized_keys_data 验签
+    P->>B: 3. 向 <service>.<ns>.svc:2222 发起下游连接 (登录账号 BackendUser)
+    B-->>P: 4. 出示后端 ssh_host_ed25519_key 主机公钥
+    P->>P: 5. 严格校对 known_hosts_data (钉死主机指纹，阻断 Pod IP 漂移复用的 MITM 欺骗!)
+    P->>B: 6. 使用平台身份私钥 private_key 完成下游免密认证，建立全双工加密字节管道
+```
+
+1. **严格的公钥清洗与降级攻击拦截（`NormalizeAuthorizedKey`）**：
+   - 逐行解析 `SSHRouteRule.AuthorizedKeys`，**显式拒绝携带任何 OpenSSH `authorized_keys` 选项（如 `command=`、`from=`、`permitopen=`、`environment=`）的行、拒绝 SSH 证书、拒绝已淘汰的 `ssh-dss`（DSA）密钥以及模长低于 `MinRSABits = 2048` 的弱 RSA 密钥**；
+   - 规范化输出不含尾随注释与换行的纯净公钥行并编码为 `authorized_keys_data`（Base64），彻底封堵通过公钥选项注入配置污染 `sshpiperd` 的攻击面。
+2. **后端主机密钥钉死（Host-Key Pinning）**：
+   - `DevBoxReconciler` 在创建开发机 Service `<name>` 时同步调用 `GenerateEd25519()` 生成持久化 `<name>-hostkey` Secret（含 `ssh_host_ed25519_key` 供开发机 `sshd` 加载，以及平台网关公钥）；
+   - `SSHGatewayReconciler` 读取 `<name>-hostkey` 调用 `KnownHostsData(backendAddr, hostPubKey)` 生成 Base64 `known_hosts_data` 写入 `ConfigTo`；若 `<name>-hostkey` 缺失，路由直接置 `ResolvedRefs=False (Reason=HostKeyNotFound)` 拒绝挂载，确保即便集群内 Pod IP 重分配也绝不可能发生跨容器中间人劫持。
+3. **确定性用户名抢占裁决与整路由原子拒绝（`Build(privateKey, routes) Plan`）**：
+   - 所有候选 `SSHRoute` 严格按 `(CreationTimestamp ASC, Namespace ASC, Name ASC)` 排序：**先创建的路由永久保有争议用户名**，后创建的冲突路由在 `Plan.Problems["ns/name"]` 中返回 `ReasonUsernameConflict`；
+   - **原子准入原则**：同一 `SSHRoute` 下只要任一 `Rule` 存在后端缺失、主机密钥缺失、弱公钥或用户名冲突，整条 `SSHRoute` 均不写入 `sshpiperd.yaml`，避免部分生效的半残路由产生不可预期行为。
+4. **零重启配置热生效与兼容端口池分配**：
+   - `sshpiperd` 的 YAML 插件在**每次新连接建立时动态读取挂载的 `sshpiperd.yaml`**；通过挂载 Secret/ConfigMap（不使用 `subPath` 以保留 Kubelet 原子符号链接刷新）在数秒内无损生效，存量活跃 SSH 长连接零闪断；
+   - 若特殊内网环境启用兼容 `PortPool` 模式，**严禁在分散的 `SSHRouteReconciler` 中并发 `List` 挑端口（会引发 TOCTOU 双发撞端口竞态）**，统一收口至单一 `SSHGatewayReconciler` 在 `SSHGateway.status.portBindings` 中经 `resourceVersion` 乐观并发锁原子分配后再回写 `SSHRoute`。
+
+## 3. 七层 HTTP/HTTPS 路由设计（[Gateway API](https://gateway-api.sigs.k8s.io/) / Ingress 双模适配）
+
+通过控制器启动参数 `--http-driver=gateway-api|ingress`（默认推荐标准 [`HTTPRoute`](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/)）为两类计算负载自动编排南北向七层入口：
+
+| 业务场景 | 路由匹配规则与主机名模板 | 鉴权与流量治理机制 |
+| :--- | :--- | :--- |
+| **推理服务 APIKey 外部访问** (`InferService`) | `https://{svc}-{ws}.{inferDomain}/v1/*` | 网关边缘校验 `Authorization: Bearer kp_sk_...`；处于 Canary 阶段时按 [`HTTPRoute` Traffic Splitting](https://gateway-api.sigs.k8s.io/guides/user-guides/traffic-splitting/) 自动配置 `{svc}-stable`（权重 `100 - w`）与 `{svc}-canary`（权重 `w`），并开启 SSE 流式长超时（`requestTimeout: 600s`、禁用响应缓冲） |
+| **推理服务账号保护 Web UI** (`InferService`) | `https://ui-{svc}-{ws}.{inferDomain}/*` | 自动附加 `extAuthz` / `forwardAuth` 指向 `kp-hub` 会话校验接口，仅登录且具备该 `Workspace` `viewer+` 角色成员可访问 |
+| **开发机交互式端口预览** (`DevBox.spec.extraPorts`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 强制要求租户浏览器 Cookie / OIDC 会话通过 `kp-hub` 同租户鉴权并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
+
+## 4. 在线文件传输引擎详细设计（合入 `wutz/fileserver` -> `cmd/kp-fileagent`）
+
+承接原 `wutz/fileserver` 并在多租户大规模场景下完成安全与成本重构：
+
+1. **架构拓扑与按需懒加载（Scale-to-Zero on Idle）**：
+   - 每个租户命名空间维护一个无特权 `kp-fileagent` `Deployment`（挂载该租户获准访问的 `kp-sharedvolume-*` 与独立处于未绑定态的 `kp-clouddisk-*`），绑定纯 CPU 节点池反亲和 GPU 节点；
+   - **平时默认 `replicas: 0`（消除千租户空闲 Pod 内存浪费）**：当用户调用 `kpctl storage ls/cp` 或 Web 文件管理器发起 `/api/v1/workspaces/{ws}/volumes/{vol}/fs/*` 请求时，`kp-hub` 检测到 `kp-fileagent` 副本为 `0` 则即时 Patch `replicas: 1` 并等待 `< 1s` 就绪（几 MB 静态 Go 二进制），随后通过带 `Impersonate-User` / `Impersonate-Group` 头的 APIServer Service Proxy 流式转发；`kp-fileagent` 内部记录最近活跃请求时间戳，连续空闲满 `30m` 由控制器自动缩回 `0` 副本。
+2. **协议端点与 `pkg/volumeio` 安全边界**：
+   - `GET /ls?path=...`：分页流式返回目录项元数据（文件名、大小、`mtime`、权限位、是否为符号链接）；
+   - `GET /get?path=...`：支持单文件 `Range` 断点续传下载与目录在线流式 `tar.gz` 打包下载（零本地临时文件落盘）；
+   - `PUT /put?path=...&extract=true|false`：流式接收上传字节流或在线解包 `tar.gz`；底层 `pkg/volumeio/tar.go` 强制执行四重安全防线：
+     1. `filepath.Clean` 与挂载根前缀校验，彻底拦截 `../` 路径穿越（Tar-Slip 防护）；
+     2. 严禁解包绝对路径、块/字符设备节点（`TypeBlock`/`TypeChar`）与 `setuid`/`setgid` 权限位；
+     3. 符号链接与硬链接目标必须在挂载根目录内部闭环，防止链接跳出容器读取宿主机或服务账户 Token；
+     4. 单次流式解压累计字节数限流保护，防止压缩炸弹（Zip/Tar Bomb）耗尽存储配额。
+3. **跨可用区高速数据中转**：结合 `AICoder` 或 `kpctl storage sync` 支持两个集群 `kp-fileagent` 流式管道直传，满足多可用区共享存储间代码与轻量权重的增量同步。
+
+## 5. 分层验证矩阵
+
+- **L0 纯函数单测**：验证 `NormalizeAuthorizedKey` 对 `command=` 选项、证书、DSA 与 `1024-bit` RSA 的 100% 拒绝；验证 `Build` 按 `CreationTimestamp` 裁决 `UsernameConflict` 及整路由原子剔除；验证 `pkg/volumeio` 对 `../../etc/passwd` 与逃逸软链接的拦截。
+- **L1 EnvTest 集成测试**：验证 `AllowedRoutes` 命名空间选择器隔离、缺失 `<svc>-hostkey` 时上报 `HostKeyNotFound`、以及 `PortPool` 并发创建 20 条 `SSHRoute` 零端口碰撞。
+- **L2/L3 端到端数据面探针**：使用集群外独立容器执行 [Bats-core](https://bats-core.readthedocs.io/) 真实 `ssh` 登录、`scp` 传输、本地端口转发与伪造后端 HostKey 篡改拦截测试。

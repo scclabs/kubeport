@@ -1,16 +1,16 @@
 # kubeport — agent guide
 
-kubeport is a modular monorepo for cloud-native AI compute: dev machines, training,
-inference, image dock, storage, catalog, metering, RL and high-density sandboxes —
-plus `kubeport-hub`, the multi-cluster aggregation plane, and `kpctl`. Module path
+kubeport is a modular monorepo for cloud-native AI compute: dev machines, training, inference,
+image dock, storage, catalog, metering, RL and high-density sandboxes — plus
+`kubeport-hub`, the multi-cluster aggregation plane, and `kpctl`. Module path
 `github.com/scclabs/kubeport` (Go 1.25); the API contract is a nested module, `apis`.
 
 ## The one rule that matters
 
-**Modules never import each other.** `modules/{A}` may import `apis/` and `pkg/` and
-nothing else — not `modules/{B}`, not `hub/`. `depguard` in `make lint` and
-`test/boundary` in `go test ./...` both enforce it, so a violation fails the build,
-not a review. The design's point is that `train` can change without re-validating `rl`.
+**Modules never import each other.** `modules/{A}` may import `apis/` and `pkg/` and nothing
+else — not `modules/{B}`, not `hub/`. `depguard` in `make lint` and `test/boundary` in
+`go test ./...` both enforce it, so a violation fails the build, not a review. The design's
+point is that `train` can change without re-validating `rl`.
 
 | Need | Home |
 | --- | --- |
@@ -96,26 +96,25 @@ Selected by build tags, not `t.Skip` — a skip still reports `ok` and runs nowh
 | integration | `integration` | `make test-integration` | envtest apiserver, chart CRDs, no kubelet |
 | e2e | `e2e` | `make e2e` | chart + image + **RBAC** + a real kubelet |
 
-A new envtest test starts with `//go:build integration` and calls
-`pkg/testenv.Start`. `make test-integration` derives its package list from
-`go list` and fails if the tag selects nothing, so a forgotten tag is a red build.
-The e2e tier covers what envtest structurally cannot: envtest's identity is
-cluster-admin, so a missing rule in `charts/kp-cluster/templates/rbac.yaml` looks
-green there and leaves every Workspace in Pending on a real cluster.
-`hack/e2e/run.sh` drives the whole loop — Workspace → DevBox → snapshot into an
-in-cluster registry → TrainJob → InferService — and `test/e2e/e2e_test.go`
-asserts on status fields only.
+A new envtest test starts with `//go:build integration` and calls `pkg/testenv.Start`.
+`make test-integration` derives its package list from `go list` and fails if the tag
+selects nothing, so a forgotten tag is a red build. The e2e tier covers what envtest
+structurally cannot: envtest's identity is cluster-admin, so a missing rule in
+`charts/kp-cluster/templates/rbac.yaml` looks green there and leaves every Workspace
+in Pending on a real cluster. `hack/e2e/run.sh` drives the whole loop — Workspace →
+DevBox → snapshot into an in-cluster registry → TrainJob → InferService — and
+`test/e2e/e2e_test.go` asserts on status fields only.
 
 ## Conventions
 
-- **The tunnel negotiates its own framing.** `pkg/tunnel` offers `h2` and a yamux
-  label over ALPN on one port; an agent sending no ALPN is served as yamux, so an
-  old fleet keeps connecting. One `RoundTrip` is one exchange. The hub is the only
-  HTTP/2 client and the agent the only server, which is why liveness is a
-  hub-issued poll of `HeartbeatPath`, not a push. The ALPN label must stay exactly
-  `"h2"` (`net/http` refuses anything else before it reads a byte), and the hub's
-  client must never be an `*http.Client` over the tunnel conn: the pool keys by
-  address, sees a duplicate, and closes the tunnel.
+- **The tunnel negotiates its own framing.** `pkg/tunnel` offers `h2` and a yamux label
+  over ALPN on one port; an agent sending no ALPN is served as yamux, so an old fleet
+  keeps connecting. One `RoundTrip` is one exchange. The hub is the only HTTP/2 client
+  and the agent the only server, which is why liveness is a hub-issued poll of
+  `HeartbeatPath`, not a push. The ALPN label must stay exactly `"h2"` (`net/http`
+  refuses anything else before it reads a byte), and the hub's client must never be an
+  `*http.Client` over the tunnel conn: the pool keys by address, sees a duplicate, and
+  closes the tunnel.
 - **API groups**: `{module}.scclabs.dev/v1alpha1`. One group per module, owned by
   that module. Never put another module's types in your group.
 - **Workspaces are namespaces.** `Workspace` is cluster-scoped; every namespaced object
@@ -144,9 +143,8 @@ cannot introspect a kind will invent its fields.
 
 ## Delivery and credentials
 
-Source is private; artifacts are public: `ghcr.io/scclabs/kubeport/{component}:{tag}`
-and Helm `oci://ghcr.io/scclabs/charts/{chart}`. Consumers set
-`GOPRIVATE=github.com/scclabs/*` and authenticate to GHCR. Client config is
-`~/.kubeport/config.yaml` (0600); `KP_API_KEY`, `KP_HUB_URL`, `KP_CLUSTER` and
-`KP_WORKSPACE` override it per process, which is how parallel agents target
-different tenants without racing on the file.
+Source is private; artifacts are public: `ghcr.io/scclabs/kubeport/{component}:{tag}` and Helm
+`oci://ghcr.io/scclabs/charts/{chart}`. Consumers set `GOPRIVATE=github.com/scclabs/*` and
+authenticate to GHCR. Client config is `~/.kubeport/config.yaml` (0600); `KP_API_KEY`,
+`KP_HUB_URL`, `KP_CLUSTER` and `KP_WORKSPACE` override it per process, which is how parallel
+agents target different tenants without racing on the file.

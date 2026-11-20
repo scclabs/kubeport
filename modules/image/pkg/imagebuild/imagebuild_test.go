@@ -292,3 +292,38 @@ func TestWarmDaemonSetSelectorTracksTheImage(t *testing.T) {
 		t.Fatalf("node selector = %v", ds.NodeSelector)
 	}
 }
+
+// TestBuildPodMountsRegistryCredential pins how a build authenticates a push:
+// the tenant's pull secret, mounted as a docker config the helper reads. The
+// mount is optional on purpose — a namespace whose secret has not been emitted
+// must still start, and a plaintext registry serves anonymously.
+func TestBuildPodMountsRegistryCredential(t *testing.T) {
+	pod, err := BuildPod(testBuild(imagev1alpha1.BuildModeSnapshot), BuildSource{Claim: "box-1-system", SubPath: "upper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secret *corev1.SecretVolumeSource
+	for i := range pod.Spec.Volumes {
+		if pod.Spec.Volumes[i].Name == "docker-config" {
+			secret = pod.Spec.Volumes[i].Secret
+		}
+	}
+	if secret == nil {
+		t.Fatal("build pod has no docker-config volume; a push to a real registry has no credential")
+	}
+	if secret.SecretName != wellknown.ImagePullSecretName || secret.Optional == nil || !*secret.Optional {
+		t.Fatalf("secret = %s optional = %v", secret.SecretName, secret.Optional)
+	}
+	if len(secret.Items) != 1 || secret.Items[0].Key != corev1.DockerConfigJsonKey || secret.Items[0].Path != "config.json" {
+		t.Fatalf("items = %+v, want .dockerconfigjson -> config.json", secret.Items)
+	}
+	var dockerConfig string
+	for _, env := range pod.Spec.Containers[0].Env {
+		if env.Name == "DOCKER_CONFIG" {
+			dockerConfig = env.Value
+		}
+	}
+	if dockerConfig != "/var/run/kubeport/dockerconfig" {
+		t.Fatalf("DOCKER_CONFIG = %q, want the mount path", dockerConfig)
+	}
+}

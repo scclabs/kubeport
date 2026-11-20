@@ -243,7 +243,14 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 	}
 	cred, err := imagehelper.CredentialFromEnv(ref.Registry)
 	if err != nil {
-		return err
+		// A registry the operator declared plaintext is a local or in-cluster
+		// one — the test registry, a kind-loaded one — and those serve
+		// anonymously. Refusing to push there without a credential would make
+		// the only registries a snapshot cannot reach the ones the operator
+		// just vouched for; a real registry still gets the credential error.
+		if !imagehelper.IsPlaintext(ref.Registry) {
+			return err
+		}
 	}
 	client := imagehelper.NewClient(ref, cred)
 

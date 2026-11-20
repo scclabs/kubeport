@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/scclabs/kubeport/modules/image/pkg/imagebuild"
@@ -56,7 +57,15 @@ func Register(mgr ctrl.Manager) error {
 	if err := (&ImageRepositoryReconciler{Client: mgr.GetClient(), Harbor: harborClient}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("imagerepository controller: %w", err)
 	}
-	if err := (&ImageBuildReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	// The build's failure reason IS its log tail, so the reconciler needs a
+	// reader. Left nil — which is how it shipped — every failed build reported
+	// `BuildFailed` with an empty message, and the only way to learn what the
+	// helper said was to catch the pod before the reconciler deleted it.
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return fmt.Errorf("build log reader: %w", err)
+	}
+	if err := (&ImageBuildReconciler{Client: mgr.GetClient(), Logs: podLogTail(clientset)}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("imagebuild controller: %w", err)
 	}
 	return nil

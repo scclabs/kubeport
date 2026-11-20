@@ -198,3 +198,25 @@ func TestBuildConfigRecordsPlatform(t *testing.T) {
 		t.Fatalf("rootfs = %+v", cfg.RootFS)
 	}
 }
+
+// TestIsPlaintext pins the rule the helper uses to decide whether a missing
+// credential is fatal: a registry the operator declared plaintext is local or
+// in-cluster and serves anonymously, everything else must have one.
+func TestIsPlaintext(t *testing.T) {
+	t.Cleanup(func() { SetPlaintextRegistries(nil) })
+	SetPlaintextRegistries([]string{"kp-registry.kp-system.svc:5000"})
+
+	cases := map[string]bool{
+		"localhost:5000":                      true,
+		"127.0.0.1:5000":                      true,
+		"kp-registry.kp-system.svc:5000":      true,
+		"harbor.example.com":                  false,
+		"ghcr.io":                             false,
+		"kp-registry.kp-system.svc:5000.evil": false,
+	}
+	for host, want := range cases {
+		if got := IsPlaintext(host); got != want {
+			t.Fatalf("IsPlaintext(%q) = %v, want %v", host, got, want)
+		}
+	}
+}

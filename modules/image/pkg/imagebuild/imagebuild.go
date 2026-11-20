@@ -238,6 +238,29 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ServiceAccountName = BuildServiceAccount
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(build.Spec.Workspace)
+
+	// The helper pushes, so it needs the registry credential the tenant already
+	// has for pulling: the same secret, mounted as a docker config. Optional
+	// because a namespace whose secret has not been emitted yet must still run
+	// a build — the helper then falls back to anonymous for a plaintext
+	// registry, and names the missing credential for a real one.
+	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+		Name: "docker-config",
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: wellknown.ImagePullSecretName,
+				Optional:   kubeutil.PtrTo(true),
+				Items: []corev1.KeyToPath{
+					{Key: corev1.DockerConfigJsonKey, Path: "config.json"},
+				},
+			},
+		},
+	})
+	pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
+		corev1.VolumeMount{Name: "docker-config", MountPath: "/var/run/kubeport/dockerconfig", ReadOnly: true})
+	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{
+		Name: "DOCKER_CONFIG", Value: "/var/run/kubeport/dockerconfig",
+	})
 	// A commit may take its source from the build context: the spec names the
 	// volume holding the workload's root filesystem, and that same volume is
 	// the /source mount below. Mounting it twice under two paths would make the

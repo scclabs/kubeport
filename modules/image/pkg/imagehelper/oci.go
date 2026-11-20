@@ -233,15 +233,27 @@ func SetPlaintextRegistries(hosts []string) {
 }
 
 func (c *Client) scheme() string {
-	if strings.HasPrefix(c.Ref.Registry, "localhost") || strings.Contains(c.Ref.Registry, "127.0.0.1") {
+	if IsPlaintext(c.Ref.Registry) {
 		return "http"
 	}
-	for _, host := range plaintextRegistries {
-		if host != "" && host == c.Ref.Registry {
-			return "http"
+	return "https"
+}
+
+// IsPlaintext reports whether host is spoken to over HTTP.
+//
+// It answers the same question scheme does, for callers that must decide
+// something else about the registry — a plaintext registry is almost always a
+// local or in-cluster one, which commonly serves anonymously.
+func IsPlaintext(host string) bool {
+	if strings.HasPrefix(host, "localhost") || strings.Contains(host, "127.0.0.1") {
+		return true
+	}
+	for _, h := range plaintextRegistries {
+		if h != "" && h == host {
+			return true
 		}
 	}
-	return "https"
+	return false
 }
 
 // authenticate performs the bearer-token handshake.

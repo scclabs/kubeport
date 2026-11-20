@@ -17,11 +17,13 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -231,6 +233,41 @@ func (r *ImageBuildReconciler) ensureBuildNamespace(ctx context.Context, build *
 		return fmt.Errorf("create build service account: %w", err)
 	}
 	return nil
+}
+
+// podLogTail builds the reader the reconciler injects.
+//
+// Bounded in both directions: the tail asks for the last 200 lines, and the
+// copy stops after 8KiB, because this text lands in the status subresource a
+// client has to parse. The helper prints one JSON line last, so a tail that
+// reaches back 200 lines always contains it or the error that replaced it.
+func podLogTail(cs kubernetes.Interface) PodLogReader {
+	return func(ctx context.Context, namespace, pod, container string) (string, error) {
+		tail := int64(200)
+		stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, &corev1.PodLogOptions{
+			Container: container,
+			TailLines: &tail,
+		}).Stream(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = stream.Close() }()
+
+		const maxLog = 8 << 10
+		out := make([]byte, 0, maxLog)
+		chunk := make([]byte, 4<<10)
+		for len(out) < maxLog {
+			n, readErr := stream.Read(chunk)
+			out = append(out, chunk[:n]...)
+			if readErr != nil {
+				break
+			}
+		}
+		if len(out) > maxLog {
+			out = out[:maxLog]
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
 }
 
 // logTail reads the last chunk of the build pod's output.

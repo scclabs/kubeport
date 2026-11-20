@@ -110,14 +110,35 @@ EOF
 done
 
 # --- 2. Clusters ------------------------------------------------------------
+# Every kind cluster defaults to pod 10.244.0.0/16 and service 10.96.0.0/16.
+# All of these share one docker bridge, so three of them put the same pod and
+# service addresses on the same L2 segment: ARP for 10.244.0.2 resolves to
+# whichever node answers first, and a pod reaches an api-server in a different
+# cluster — or none. The symptom is a controller that cannot acquire its lease
+# against 10.96.0.1 and retries until the job dies. Each cluster therefore gets
+# its own pair of ranges.
+kind_config() {
+  local idx=$1 out="$WORKDIR/$2.yaml"
+  cat > "$out" <<EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  podSubnet: 10.24${idx}.0.0/16
+  serviceSubnet: 10.9${idx}.0.0/16
+EOF
+  printf '%s' "$out"
+}
+
 phase "creating kind clusters ${HUB_CLUSTER} ${SPOKES}"
+idx=4
 for c in "$HUB_CLUSTER" $SPOKES; do
   if kind get clusters 2>/dev/null | grep -qx "$c"; then
     log "reusing existing cluster $c"
   else
     created+=("$c")
-    kind create cluster --name "$c" --wait 180s >/dev/null &
+    kind create cluster --name "$c" --config "$(kind_config "$idx" "$c")" --wait 180s >/dev/null &
   fi
+  idx=$((idx + 1))
 done
 wait || die "a kind cluster failed to come up"
 

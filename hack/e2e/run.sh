@@ -170,15 +170,28 @@ else
   kind get kubeconfig --name "$CLUSTER" > "$KUBECONFIG_FILE"
 fi
 
-# The workload image the DevBox fixture asks for. Pulled here rather than left
-# to the kubelet for two reasons: it must reach *every* node (the flavor pins
-# the box to the worker, and an image that only landed on the control plane
-# gives an ErrImageNeverPull pod with no event the Go test can read), and a
-# pull failure then names its image on this log instead of surfacing as a pod
-# stuck at ContainerCreating.
-FIXTURE_IMAGE="${FIXTURE_IMAGE:-busybox:1.36}"
-phase "pulling the fixture image ${FIXTURE_IMAGE}"
-docker pull -q "$FIXTURE_IMAGE" >/dev/null || die "pull ${FIXTURE_IMAGE}"
+# The workload image the DevBox fixture asks for, built here rather than
+# loaded as-is.
+#
+# `kind load` imports with `ctr images import --all-platforms --digests`. Point
+# that at a multi-arch reference such as busybox:1.36 and it asks the node's
+# containerd for every child manifest of the index — but docker only ever
+# pulled this machine's platform, so the import dies with
+# "content digest sha256:...: not found". Deriving an image from it produces a
+# single-platform manifest in the local store, which imports cleanly.
+#
+# It is loaded rather than left to the kubelet for two reasons: it must reach
+# *every* node (the flavor pins the box to the worker, and an image only on the
+# control plane is ErrImageNeverPull), and a failure here names its image on
+# this log instead of surfacing as a pod stuck at ContainerCreating.
+FIXTURE_BASE="${FIXTURE_BASE:-busybox:1.36}"
+FIXTURE_IMAGE="${FIXTURE_IMAGE:-kp-e2e/fixture:1}"
+phase "building the fixture image ${FIXTURE_IMAGE} from ${FIXTURE_BASE}"
+TMPFIX="$(mktemp -d)"
+printf 'FROM %s\n' "$FIXTURE_BASE" > "$TMPFIX/Dockerfile"
+docker build -q --platform linux/amd64 -t "$FIXTURE_IMAGE" "$TMPFIX" >/dev/null \
+  || die "build ${FIXTURE_IMAGE} from ${FIXTURE_BASE}"
+rm -rf "$TMPFIX"
 
 if [ "$IMAGE_LOAD" = 1 ]; then
   require_budget 180 "image load"

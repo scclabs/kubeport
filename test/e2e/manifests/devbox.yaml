@@ -25,6 +25,13 @@
 # `sshEnabled: false` keeps the fixture from depending on an sshd-bearing
 # image; the default entrypoint is `sleep infinity`, so any shell-bearing image
 # will do.
+#
+# The image is built from busybox by hack/e2e/run.sh and loaded into the
+# cluster, rather than pulled as `busybox:1.36`. It is not a matter of taste:
+# `kind load` imports with --all-platforms, and a multi-arch reference makes it
+# ask containerd for child manifests docker never pulled, failing the load with
+# "content digest ...: not found". Keep this name in step with FIXTURE_IMAGE in
+# the driver.
 apiVersion: devbox.scclabs.dev/v1alpha1
 kind: DevBox
 metadata:
@@ -33,5 +40,5 @@ spec:
   workspace: e2e
   resourcePool: e2e
   instanceType: e2e-small
-  image: busybox:1.36
+  image: kp-e2e/fixture:1
   sshEnabled: false

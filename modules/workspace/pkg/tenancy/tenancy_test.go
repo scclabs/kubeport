@@ -204,3 +204,47 @@ func TestPhaseReflectsSuspendAndReadiness(t *testing.T) {
 		t.Fatalf("suspended phase = %q", got)
 	}
 }
+
+// Every role the API documents must exist in the verb map. ClusterRole falls
+// back to the viewer set for an unknown role, so a missing entry is not a
+// failure — it is a silent downgrade, and the workspace owner who cannot create
+// anything is told their key lacks RBAC rather than that their role is unknown.
+func TestEveryDocumentedRoleHasVerbs(t *testing.T) {
+	for _, role := range []string{"viewer", "member", "admin", "owner"} {
+		if _, ok := roleVerbs[role]; !ok {
+			t.Fatalf("role %q has no verbs; ClusterRole would bind it as a viewer", role)
+		}
+	}
+	// An owner is an admin that can also delegate, so it must never hold less.
+	admin := map[string]bool{}
+	for _, v := range roleVerbs["admin"] {
+		admin[v] = true
+	}
+	for v := range admin {
+		found := false
+		for _, ov := range roleVerbs["owner"] {
+			if ov == v {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("owner lacks %q, which admin has", v)
+		}
+	}
+}
+
+// An owner's binding must actually let it create in its own namespace: that is
+// the first thing a tenant does, and the reason the role exists.
+func TestOwnerMayCreateInTheTenantNamespace(t *testing.T) {
+	cr := ClusterRole(testWorkspace(), "owner")
+	if len(cr.Rules) != 1 {
+		t.Fatalf("rules = %d", len(cr.Rules))
+	}
+	for _, v := range cr.Rules[0].Verbs {
+		if v == "create" {
+			return
+		}
+	}
+	t.Fatalf("owner verbs %v do not include create", cr.Rules[0].Verbs)
+}

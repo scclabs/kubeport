@@ -37,10 +37,21 @@ import (
 // workloads but not delete other people's, an admin may manage the namespace,
 // and only an owner may change RBAC. Everything above that (quota, pools,
 // images) stays with the platform operators.
+//
+// Every role the contract documents has to appear here. ClusterRole falls back
+// to the viewer set for a role it does not know, which is the right failure for
+// a typo and the wrong outcome for a role the API accepts: "owner" used to be
+// missing from this map, so every workspace owner was silently bound as a
+// viewer and got a 403 on their first create.
 var roleVerbs = map[string][]string{
 	"viewer": {"get", "list", "watch"},
 	"member": {"get", "list", "watch", "create", "update", "patch", "delete"},
 	"admin":  {"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
+	// An owner differs from an admin only in being able to delegate: bind and
+	// escalate are what allow a RoleBinding this owner writes to grant access
+	// the owner does not hold. Both are namespaced here, because the binding is
+	// namespace-scoped and cannot reference anything outside the tenant.
+	"owner": {"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection", "bind", "escalate"},
 }
 
 // RoleName is the per-workspace, per-role ClusterRole name.

@@ -489,7 +489,7 @@ HUB_PORT="${HUB_PORT:-18080}"
 # key's user plus its key id render to `e2e-user@e2e`, which is exactly the
 # member name the fixture's Workspace lists — that is the whole point of the
 # naming contract, and an anonymous principal would be 403 here.
-AGENT_KEY="kp-e2e-agent"
+AGENT_KEY="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
 AGENT_HASH="$(printf '%s' "$AGENT_KEY" | python3 -I -c \
   'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
 cat > .e2e/keys.yaml <<EOF

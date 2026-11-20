@@ -171,8 +171,14 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
+          # appVersion is what the chart uses as the default image tag, and
+          # docker/metadata-action pushes the semver form: tag v0.1.0 becomes
+          # image 0.1.0. Stamping appVersion with "$GITHUB_REF_NAME" therefore
+          # pointed every install at a tag that was never pushed, and a fresh
+          # cluster got ImagePullBackOff from the public chart. Both spellings
+          # now come from the same string.
           for chart in charts/*/; do
             name="$(basename "$chart")"
-            helm package "$chart" --version "$version" --app-version "$GITHUB_REF_NAME" --destination /tmp/charts
+            helm package "$chart" --version "$version" --app-version "$version" --destination /tmp/charts
             helm push "/tmp/charts/${name}-${version}.tgz" "oci://${REGISTRY}/scclabs/charts"
           done

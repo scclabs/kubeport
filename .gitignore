@@ -1,6 +1,10 @@
 # Binaries
 /bin/
 /dist/
+# `go build ./cmd/kp-hub` in the repo root drops the binary here.
+/kp-hub
+/kp-all-in-one
+/kpctl
 *.exe
 *.dll
 *.so

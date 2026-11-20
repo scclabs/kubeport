@@ -12,6 +12,9 @@
 #   e2e                      kind + Helm + the operator image built from this
 #                            commit + fixtures, asserted on status. This is the
 #                            only tier that sees the chart's ClusterRole.
+#   fleet                    two kind clusters behind one kp-hub, driven through
+#                            `kpctl --cluster`. The only tier where a request
+#                            crosses a cluster boundary under impersonation.
 #
 # The three test tiers are selected by build tags (see the Makefile), not by
 # t.Skip, so "unit" cannot silently start running a control plane and
@@ -293,7 +296,7 @@ jobs:
   fleet:
     name: fleet (kind x2 + hub)
     runs-on: ubuntu-latest
-    # Three clusters, not one, and the driver bounds each kpctl call so a
+    # Two clusters, not one, and the driver bounds each kpctl call so a
     # stalled fan-out fails as a named timeout rather than running the clock.
     timeout-minutes: 35
     steps:
@@ -308,13 +311,18 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
-      # kind's binary only: the script creates its own three clusters, and a
-      # cluster created here would be a fourth.
+      # kind's binary only: the script creates its own two clusters, and a
+      # cluster created here would be a third.
       - uses: helm/kind-action@v1
         with:
           version: v0.27.0
           install_only: true
       - name: cross-cluster
+        env:
+          # Keep the clusters and the driver's workdir alive after a failure so
+          # the diagnostics step below has kubeconfigs to read. The runner is
+          # discarded either way.
+          KP_CC_KEEP: "1"
         run: |
           set -o pipefail
           hack/e2e/cross-cluster.sh 2>&1 | tee /tmp/fleet.log
@@ -331,7 +339,7 @@ jobs:
             kubectl --kubeconfig "$kc" get events -A --sort-by=.lastTimestamp | tail -30 || true
           done
           echo '--- hub log ---'
-          kubectl --kubeconfig .e2e/fleet/kp-cc-hub.kubeconfig -n kubeport-system logs -l app.kubernetes.io/name=kp-hub,app.kubernetes.io/instance=hub --tail=300 || true
+          kubectl --kubeconfig .e2e/fleet/kp-cc-az1.kubeconfig -n kubeport-system logs -l app.kubernetes.io/name=kp-hub,app.kubernetes.io/instance=hub --tail=300 || true
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -1,0 +1,286 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package schema
+
+// The rest of the catalog: every kind the chart ships that is not among the
+// dozen an agent reaches for first. It was those dozen and nothing else, which
+// meant `kpctl schema storage` answered "unknown kind" for a CRD the operator
+// reconciles — and an agent that cannot introspect a kind invents its fields.
+//
+// The split from schema.go is only for reading: both maps are merged into the
+// same catalog, so every consumer (kpctl, the hub's OpenAPI document) sees one
+// flat set. SchemaCatalogCoversTheChart keeps the two halves honest against the
+// CRDs in charts/kp-cluster/crds.
+var moreCatalog = map[string]SchemaEntry{
+	"model": {
+		Kind: "Model", APIVersion: "catalog.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"displayName":    {Type: "string", Required: true},
+			"workspace":      {Type: "string", Note: "required when visibility is workspace"},
+			"visibility":     {Type: "string", Enum: []string{"public", "workspace"}, Note: "defaults to workspace"},
+			"family":         {Type: "string", Note: `groups related weights, e.g. "Qwen2.5"`},
+			"modalities":     {Type: "[]string", Enum: []string{"text", "image", "audio", "video"}},
+			"parameterCount": {Type: "string", Note: `advertised size, e.g. "72B"`},
+			"description":    {Type: "string", Note: "markdown summary"},
+			"license":        {Type: "string"},
+			"tags":           {Type: "[]string"},
+		},
+	},
+	"modelversion": {
+		Kind: "ModelVersion", APIVersion: "catalog.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"model":        {Type: "string", Required: true, Note: "owning Model name"},
+			"version":      {Type: "string", Required: true, Note: `human label, e.g. "v1" or "Q4_K_M"`},
+			"sourceType":   {Type: "string", Required: true},
+			"source":       {Type: "string", Required: true, Note: "repo id, s3 URI or OCI reference"},
+			"revision":     {Type: "string", Note: "upstream commit or tag to pin"},
+			"mountPath":    {Type: "string", Note: "defaults to /mnt/models"},
+			"sharedVolume": {Type: "string", Note: "place the content on this SharedVolume"},
+			"sizeGiB":      {Type: "integer"},
+			"format":       {Type: "string", Enum: []string{"safetensors", "gguf", "onnx", "huggingface"}},
+			"pullPolicy":   {Type: "string", Enum: []string{"Always", "IfNotPresent"}},
+		},
+	},
+	"dataset": {
+		Kind: "Dataset", APIVersion: "catalog.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"displayName": {Type: "string", Required: true},
+			"workspace":   {Type: "string", Note: "required when visibility is workspace"},
+			"visibility":  {Type: "string", Enum: []string{"public", "workspace"}, Note: "defaults to workspace"},
+			"kind":        {Type: "string", Enum: []string{"pretrain", "sft", "rl-trajectory", "eval", "raw"}, Note: "defaults to sft"},
+			"task":        {Type: "string", Note: `task family, e.g. "code" or "math"`},
+			"description": {Type: "string"},
+			"tags":        {Type: "[]string"},
+		},
+	},
+	"datasetversion": {
+		Kind: "DatasetVersion", APIVersion: "catalog.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"dataset":      {Type: "string", Required: true, Note: "owning Dataset name"},
+			"version":      {Type: "string", Required: true},
+			"sourceType":   {Type: "string", Required: true},
+			"source":       {Type: "string", Required: true},
+			"revision":     {Type: "string"},
+			"mountPath":    {Type: "string", Note: "defaults to /mnt/datasets"},
+			"sharedVolume": {Type: "string"},
+			"format":       {Type: "string", Enum: []string{"parquet", "jsonl", "webdataset", "arrow"}},
+			"sizeGiB":      {Type: "integer"},
+			"checksum":     {Type: "string", Note: "sha256 of the manifest, enabling dedup across regions"},
+		},
+	},
+	"aicoder": {
+		Kind: "AICoder", APIVersion: "devbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":           {Type: "string", Required: true},
+			"image":               {Type: "string", Note: "defaults to the platform AICoder image"},
+			"resourcePool":        {Type: "string", Note: "defaults to free"},
+			"instanceType":        {Type: "string", Note: `defaults to the 2C4G free flavor`},
+			"idleShutdownMinutes": {Type: "integer", Note: "defaults to 15"},
+			"repositories":        {Type: "[]string", Note: "git workspace mounted into the assistant"},
+		},
+	},
+	"sshroute": {
+		Kind: "SSHRoute", APIVersion: "gateway.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":       {Type: "string", Required: true},
+			"targetKind":      {Type: "string", Required: true, Enum: []string{"devbox", "aicoder", "infer", "train", "pod", "service"}},
+			"targetName":      {Type: "string", Required: true},
+			"targetNamespace": {Type: "string", Note: "defaults to the workspace"},
+			"targetPort":      {Type: "integer", Note: "defaults to 22"},
+			"protocol":        {Type: "string", Enum: []string{"tcp", "http", "https"}, Note: "defaults to tcp"},
+			"hostname":        {Type: "string", Note: "HTTP routes only"},
+			"publicPort":      {Type: "integer", Note: "allocated by the gateway"},
+			"authMode":        {Type: "string", Enum: []string{"public-key", "token", "none"}, Note: "defaults to public-key"},
+		},
+	},
+	"sshgateway": {
+		Kind: "SSHGateway", APIVersion: "gateway.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"host":                    {Type: "string", Required: true, Note: "externally advertised gateway host"},
+			"listenPort":              {Type: "integer", Note: "defaults to 22"},
+			"portRange":               {Type: "string", Note: `range allocated to routes, default "30000-40000"`},
+			"hostKeySecretRef":        {Type: "string"},
+			"authorizedKeysSecretRef": {Type: "string", Note: "workspace-key broker secret"},
+			"fileTransfer":            {Type: "object", Note: "web upload/download service"},
+		},
+	},
+	"imageregistry": {
+		Kind: "ImageRegistry", APIVersion: "image.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"host":           {Type: "string", Required: true, Note: "e.g. harbor.example.com"},
+			"insecure":       {Type: "boolean", Note: "skip TLS verification (on-prem Harbor without a CA)"},
+			"adminSecretRef": {Type: "string", Note: "service-account credential secret"},
+			"default":        {Type: "boolean", Note: "used when a workload names no registry"},
+			"replicas":       {Type: "[]object", Note: "peer registries this one syncs to"},
+		},
+	},
+	"imagerepository": {
+		Kind: "ImageRepository", APIVersion: "image.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":     {Type: "string", Required: true},
+			"registry":      {Type: "string", Required: true, Note: "ImageRegistry object name"},
+			"project":       {Type: "string", Required: true, Note: "Harbor project; defaults to the workspace name"},
+			"quotaGiB":      {Type: "integer", Note: "0 means the registry default"},
+			"retentionDays": {Type: "integer", Note: "0 keeps everything"},
+			"public":        {Type: "boolean", Note: "anonymously readable"},
+		},
+	},
+	"clouddisk": {
+		Kind: "CloudDisk", APIVersion: "storage.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":        {Type: "string", Required: true},
+			"owner":            {Type: "string"},
+			"size":             {Type: "string", Required: true, Note: `quantity such as "500Gi"`},
+			"storageClassName": {Type: "string"},
+			"type":             {Type: "string"},
+			"mountPath":        {Type: "string"},
+			"deleteWithOwner":  {Type: "boolean"},
+		},
+	},
+	"objectmount": {
+		Kind: "ObjectMount", APIVersion: "storage.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":           {Type: "string", Required: true},
+			"type":                {Type: "string", Required: true},
+			"endpoint":            {Type: "string", Required: true},
+			"bucket":              {Type: "string", Required: true},
+			"prefix":              {Type: "string"},
+			"credentialSecretRef": {Type: "string", Required: true},
+			"mountPath":           {Type: "string"},
+			"readOnly":            {Type: "boolean"},
+			"cacheSizeGiB":        {Type: "integer"},
+			"region":              {Type: "string"},
+		},
+	},
+	"publicdata": {
+		Kind: "PublicData", APIVersion: "storage.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"displayName":      {Type: "string", Required: true},
+			"kind":             {Type: "string", Required: true},
+			"source":           {Type: "string", Required: true},
+			"storageClassName": {Type: "string"},
+			"mountPath":        {Type: "string"},
+			"syncCron":         {Type: "string"},
+			"sharedVolume":     {Type: "string"},
+		},
+	},
+	"sharedvolume": {
+		Kind: "SharedVolume", APIVersion: "storage.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"displayName":       {Type: "string", Required: true},
+			"backend":           {Type: "string", Required: true},
+			"storageClassName":  {Type: "string", Required: true},
+			"mountPath":         {Type: "string"},
+			"capacity":          {Type: "string", Note: `quantity such as "10Ti"`},
+			"endpoints":         {Type: "[]string"},
+			"readOnly":          {Type: "boolean"},
+			"allowedWorkspaces": {Type: "[]string", Note: "empty allows every workspace"},
+			"subPathTemplate":   {Type: "string"},
+		},
+	},
+	"resourcepool": {
+		Kind: "ResourcePool", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"displayName":           {Type: "string", Required: true},
+			"nodeSelector":          {Type: "map[string]string"},
+			"taints":                {Type: "[]object"},
+			"billingMode":           {Type: "string"},
+			"instanceTypes":         {Type: "[]string"},
+			"reservedForWorkspaces": {Type: "[]string"},
+			"rdmaEnabled":           {Type: "boolean"},
+			"pricePerGPUHour":       {Type: "string"},
+		},
+	},
+	"queue": {
+		Kind: "Queue", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":        {Type: "string", Required: true},
+			"resourcePool":     {Type: "string", Required: true},
+			"displayName":      {Type: "string"},
+			"nominalQuota":     {Type: "integer", Required: true},
+			"borrowLimit":      {Type: "integer"},
+			"priorityClass":    {Type: "string"},
+			"preemptionPolicy": {Type: "string"},
+		},
+	},
+	"sandbox": {
+		Kind: "Sandbox", APIVersion: "sandbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"pool":      {Type: "string", Required: true, Note: "owning SandboxPool name"},
+			"workspace": {Type: "string"},
+		},
+	},
+	"usagerecord": {
+		Kind: "UsageRecord", APIVersion: "metering.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":    {Type: "string", Required: true},
+			"cluster":      {Type: "string", Required: true},
+			"workloadKind": {Type: "string"},
+			"workloadName": {Type: "string"},
+			"metric":       {Type: "string", Required: true},
+			"quantity":     {Type: "string", Required: true},
+			"unitPrice":    {Type: "string"},
+			"amount":       {Type: "string"},
+			"currency":     {Type: "string"},
+			"windowStart":  {Type: "string", Required: true, Note: "RFC 3339 timestamp"},
+			"windowEnd":    {Type: "string", Note: "RFC 3339 timestamp; open when absent"},
+			"billingMode":  {Type: "string"},
+			"instanceType": {Type: "string"},
+			"resourcePool": {Type: "string"},
+		},
+	},
+	"billingrule": {
+		Kind: "BillingRule", APIVersion: "metering.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"metric":       {Type: "string", Required: true},
+			"resourcePool": {Type: "string"},
+			"instanceType": {Type: "string"},
+			"billingMode":  {Type: "string"},
+			"unitPrice":    {Type: "string", Required: true},
+		},
+	},
+	"trainjobgroup": {
+		Kind: "TrainJobGroup", APIVersion: "train.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":   {Type: "string", Required: true},
+			"displayName": {Type: "string"},
+			"mode":        {Type: "string", Enum: []string{"Sequential", "Parallel"}, Note: "defaults to Sequential"},
+			"jobs":        {Type: "[]object", Required: true, Note: "each entry is {name, trainJob}; trainJob is a full TrainJobSpec"},
+			"sweep":       {Type: "object", Note: "{envKeys, values}: jobs become the Cartesian product over the grid"},
+		},
+	},
+	"benchmarksuite": {
+		Kind: "BenchmarkSuite", APIVersion: "train.scclabs.dev/v1alpha1", Scope: "Namespaced",
+		Spec: map[string]FieldDoc{
+			"workspace":       {Type: "string", Required: true},
+			"displayName":     {Type: "string"},
+			"pattern":         {Type: "string", Required: true, Enum: []string{"all-reduce", "nccl-test", "llama-pretrain", "resnet", "custom"}},
+			"image":           {Type: "string", Required: true},
+			"resourcePool":    {Type: "string", Required: true},
+			"instanceType":    {Type: "string", Required: true},
+			"ladder":          {Type: "[]integer", Note: "worker counts to sweep, default [8,64,256]"},
+			"rdma":            {Type: "boolean", Note: "defaults to true"},
+			"durationSeconds": {Type: "integer", Note: "defaults to 600, per ladder step"},
+			"reportVolume":    {Type: "string", Note: "receives the raw benchmark output"},
+		},
+	},
+}
+
+func init() {
+	// One flat catalog for every consumer; the second map is a reading aid only.
+	for k, v := range moreCatalog {
+		catalog[k] = v
+	}
+}

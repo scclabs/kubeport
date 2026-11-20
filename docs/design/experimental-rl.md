@@ -1,88 +1,40 @@
 # 实验性功能提前架构设计：后训练强化学习编排（`modules/rl`）
 
 > **状态声明：实验性功能（Experimental / Alpha）**
-> 本项目当前核心生产交付目标为开发机（`devbox`）、训练任务（`train`）、推理服务（`infer`）及配套底座服务。强化学习（`rl`）模块作为面向大模型后训练（Post-Training）演进的实验性功能完成提前架构设计与首版原型建模，在 `charts/kp-cluster` 中可通过 `--set modules.rl=false` 独立关闭。
+> 本项目当前核心生产交付目标为开发机（`devbox`）、训练任务（`train`）、推理服务（`infer`）及配套底座服务。强化学习（`rl`）模块作为面向大模型后训练（Post-Training）演进的实验性功能完成提前架构设计与原型建模，在 `charts/kp-cluster` 中可通过 `--set modules.rl=false` 独立关闭。
 
 - **API Group / Version**：`rl.scclabs.dev/v1alpha1`
-- **协同底座契约**：`apis/rl`、`apis/sandbox`（仅通过 `SandboxClaim` 标准 CRD 契约调用评测环境池）、`apis/storage`（共享并行存储）
+- **协同底座契约**：`apis/rl`、`apis/sandbox`（仅通过 `SandboxClaim` 标准契约申请评测沙箱）、`apis/storage`（共享并行存储）
 
-## 1. 第一性原理推导：为什么同构 `TrainJob` 无法高效承载现代大模型 RL？
+## 1. 第一性原理推导：三阶段异构角色解耦架构
 
-在大模型推理强化学习（如 **GRPO**、**PPO**、多轮工具交互 **Agentic RL** 与具身 **VLA RL**）中，单步优化迭代由计算特征完全正交的三个阶段闭环组成。若强行将其塞入同构 `TrainJob` 的对等 Worker 中，会产生严重的物理资源错配与安全风险：
+在大模型强化学习（**GRPO**、**PPO**、多轮工具调用 **Agentic RL** 与具身 **VLA RL**）中，单步迭代包含计算特征完全正交的三个阶段：
+1. **Rollout（采样生成池 — 显存带宽受限）**：运行高吞吐连续批处理推理引擎（vLLM / SGLang），支持独立扩缩容与单副本无状态恢复（`RestartPolicy: Always`）；
+2. **Environment（交互评测池 — 不可信 CPU 沙箱）**：并发运行模型合成的待验证代码或工具动作，通过 `SandboxClaim` 隔离在纯 CPU 安全沙箱池中；
+3. **Trainer（策略更新池 — 浮点算力与 RDMA 通信受限）**：独占 8 卡 NVLink + RoCE/IB RDMA 节点执行同步反向传播，并以零重启方式向 Rollout 池热同步最新策略权重。
 
-1. **三阶段硬件瓶颈截然不同（Compute vs. Memory-Bandwidth vs. Untrusted CPU）**：
-   - **Rollout（自回归轨迹采样池）**：受限于显存带宽（Memory-Bandwidth Bound），具有明显长尾效应（少数超长思维链拖慢整批完成时间），适合运行高吞吐连续批处理推理引擎（vLLM / SGLang），且支持独立水平扩缩容与单副本无状态重启（`RestartPolicy: Always`）；
-   - **Environment（交互执行与奖励验证池）**：在代码生成单元测试、数学形式化证明或终端工具执行场景下，模型输出的动作与代码属于**完全不可信输入**，需要大量高并发纯 CPU 强隔离沙箱并行执行打分，绝不能在挂载了核心权重的 GPU 训练节点内直接裸跑；
-   - **Trainer / Learner（策略梯度更新池）**：受限于浮点算力与跨节点集合通信带宽（Compute & RDMA Interconnect Bound），必须独占 8 卡 NVLink + RoCE/IB RDMA 整机运行 FSDP / Megatron 同步反向传播。
-2. **高频在线策略权重热同步（Zero-Restart Weight Synchronization）**：On-Policy / Near-On-Policy 算法要求 Trainer 每更新一次参数，必须立即将最新策略权重广播至所有 Rollout 实例，且**权重刷新必须在进程内热更新，绝不能引发 Rollout Pod 重建与 CUDA 上下文重新初始化**。
+## 2. 不合理功能点审查与关键架构改进（Design Refinements）
 
-## 2. 三角色池异构解耦架构设计（`RLJob`）
+经审查实验版原型代码（`modules/rl/pkg/rlpack/rl.go`），识别并修正以下四项跨模块契约不一致与分布式死锁隐患：
 
-`modules/rl` 将强化学习作业抽象为单一声明式 `RLJob` CR（短名称 `rlj`），由 `RLJobReconciler` 独立编排三个异构角色池，并通过纯函数层 `modules/rl/pkg/rlpack` 注入统一的拓扑发现与权重同步契约：
+### 2.1 【重大改进一】修复 `SharedVolumes` 卷命名契约不一致与 `Catalog` 挂载缺失
 
-```mermaid
-graph TB
-    RLJ["RLJob CR (verl / openrlhf / custom-ray)<br/>algorithm: grpo | ppo | dpo | agentic"]
+- **原原型缺陷诊断**：`rlpack.SharedVolumes` 直接将 `job.Spec.SharedVolumeName` 原样填入了 PVC `ClaimName`，而平台 `modules/storage` 约定的标准派生 PVC 名称为 `kp-sharedvolume-{sanitizedName}`，导致 `RLJob` 创建后因找不到 PVC 无法启动；同时 `RLJobSpec` 虽声明了 `datasetVersion` 与 `modelVersion`，却只注入了环境变量而未挂载对应的只读 PVC！
+- **改进设计**：统一调用公共卷推导规则挂载 `kp-sharedvolume-{name}`、`kp-modelversion-{name}`（只读）与 `kp-datasetversion-{name}`（只读），并为 Rollout 与 Trainer 容器默认注入 `50%` 请求内存大小的 `medium: Memory` 共享内存卷，支撑张量并行 IPC 与 NCCL 机内通信。
 
-    subgraph "Role 1: Rollout 采样生成池 (显存带宽优化池)"
-        RService["Service: {job}-rollout.{ns}.svc:8000"]
-        RPods["Rollout Pods: {job}-rollout-0..N-1<br/>(vLLM / SGLang, RestartPolicy=Always)"]
-        RService --> RPods
-    end
+### 2.2 【重大改进二】修复跨角色池分批准入引发的资源互锁（Cross-Pool Gang Deadlock）
 
-    subgraph "Role 2: Environment 交互评测池 (可选, 零跨模块代码耦合)"
-        Claim["SandboxClaim: {job}-env<br/>(委托 sandbox.scclabs.dev 热池毫秒级分配)"]
-        Reward["可选外部判分服务 Reward URL"]
-    end
+- **原设计隐患**：一个 `RLJob` 同时申请 Rollout 池（如 4 台 4 卡）与 Trainer 池（如 4 台 8 卡）。若未做联合准入控制，在集群紧张时可能发生“作业 A 拿到了全部 Rollout 卡等 Trainer 卡，作业 B 拿到了全部 Trainer 卡等 Rollout 卡”的跨角色死锁！
+- **改进后的联合原子准入契约**：
+  1. 当集群启用 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 时，控制器为整个 `RLJob` 生成包含 `rollout` 与 `trainer` 双 `PodSet` 的单一联合 `Workload` 准入请求，确保两个角色池的配额同时满足才一并放行创建 Pod；
+  2. 当集群启用 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 时，创建 `minMember = rollout.replicas + trainer.nodes` 且 `minResources` 精确汇总两类规格总和的联合 `PodGroup`。
 
-    subgraph "Role 3: Trainer 策略更新池 (8卡 RDMA 训练池)"
-        TPods["Trainer Pods: {job}-trainer-0..M-1<br/>(HostNetwork RDMA, RestartPolicy=Never)"]
-    end
+### 2.3 【重大改进三】补齐多节点 Trainer Headless DNS 与资源池调度约束合成
 
-    SV["SharedVolume (/kp-shared)<br/>checkpoints/ + checkpoints/latest 原子同步信标"]
+- **标准主节点域名解析**：与 `TrainJob` 对齐，为多节点 Trainer 创建无头服务 `{job}-trainer`，并为每个 Trainer Pod 配置 `hostname: {job}-trainer-{rank}` 与 `subdomain: {job}-trainer`，使 `KP_RL_TRAINER_MASTER`（`{job}-trainer-0.{job}-trainer.{ns}.svc`）在 CoreDNS 中 100% 可解析；
+- **独立资源池选择器合并**：`RolloutPod` 与 `TrainerPod` 分别合并各自指定的 `rollout.resourcePool` 与 `trainer.resourcePool` 节点选择器及污点容忍，确保采样池与训练池准确落入对应异构硬件分区。
 
-    RLJ --> RService
-    RLJ -->|仅创建标准 SandboxClaim 对象| Claim
-    RLJ --> TPods
+### 2.4 【重大改进四】权重热同步原子性与陈旧度保护（Staleness Guard）
 
-    TPods <-->|1. 请求批量轨迹采样| RService
-    TPods <-->|2. 提交生成代码/动作至隔离沙箱评测| Claim
-    TPods -.->|可选奖励模型打分| Reward
-    TPods -->|3a. shared-volume 模式: 落盘并原子更新 latest| SV
-    SV -->|监听 latest 热重载参数| RPods
-    TPods <==>|3b. nccl / http 模式: 跨池高速流式广播参数| RPods
-```
-
-## 3. CRD API 模型与核心契约定义
-
-源码见 `apis/rl/v1alpha1/types.go` 与 `modules/rl/pkg/rlpack/rl.go`：
-
-### 3.1 `RLJobSpec` 三角色规格定义
-
-- **全局作业属性**：
-  - `workspace`、`framework`（`verl` | `openrlhf` | `custom-ray`）、`algorithm`（`grpo` | `ppo` | `dpo` | `agentic`，默认 `grpo`）；
-  - `sharedVolumeName`、`datasetVersion`、`modelVersion`、`maxRuntimeSeconds`（到达时间上限时因有效策略快照已落盘而优雅收敛至 `Succeeded`）、`suspend`。
-- **`rollout`（`RLRolloutRoleSpec`）**：独立声明推理容器镜像、`resourcePool`、`instanceType`、`replicas` 与单实例张量并行卡数 `gpusPerReplica`。
-- **`environment`（`*RLEnvRoleSpec`，可选）**：声明目标 `sandboxPool`、并发评测槽位数 `concurrency`（默认 `32`）、单回合最大交互步数 `maxStepsPerEpisode`（默认 `16`）及可选 `rewardServiceURL`。
-- **`trainer`（`RLTrainerRoleSpec`）**：声明训练镜像、RDMA `resourcePool`、`instanceType`、`nodes` 节点数及权重同步协议 `weightSync`（`shared-volume` | `nccl` | `http`）。
-
-### 3.2 统一权重同步环境变量契约（`rlpack.WeightSyncEnv`）
-
-为防止配置非法同步协议导致 Rollout 静默使用过期策略采样（Off-Policy 退化），`rlpack.WeightSyncEnv` 在创建任何 Pod 前静态校验枚举合法性，并向各角色注入确定性契约变量：
-
-| 环境变量名 | 契约语义说明 | 跨角色协同作用 |
-| :--- | :--- | :--- |
-| `KP_RL_JOB` / `KP_RL_FRAMEWORK` / `KP_RL_ALGORITHM` | 作业标识、框架与算法类型 | 驱动入口自适应初始化 |
-| `KP_RL_WEIGHT_SYNC` | `shared-volume` \| `nccl` \| `http` | 选择文件信标同步或网络直传权重广播通道 |
-| `KP_RL_SHARED_DIR` / `KP_RL_CHECKPOINT` | 共享并行存储根目录与权重目录 | 统一策略快照与经验回放落盘位置 |
-| `KP_RL_SYNC_MARKER` | 最新已完成 Step 的原子标记文件路径 | Trainer 原子改名写入最新 Step，Rollout 监听文件变更执行显存内权重热替换 |
-| `KP_RL_ROLLOUT_HOST` / `KP_RL_ROLLOUT_PORT` | `{job}-rollout.{ns}.svc` 与 `8000` | Trainer 发现并调用采样生成池端点 |
-| `KP_RL_TRAINER_MASTER` / `KP_RL_TRAINER_RANK` | `{job}-trainer-0.{ns}.svc` 与节点 Rank | 多机 Trainer 组建 RDMA 集合通信环 |
-| `KP_RL_ENV_SANDBOX_POOL` / `KP_RL_ENV_CONCURRENCY` | 目标安全沙箱池与并发度上限 | Agentic RL 训练循环并发驱动评测环境 |
-
-## 4. 状态收敛与后续演进方向
-
-1. **三角色联合就绪门禁**：`RLJobStatus` 独立维护 `RolloutReady`、`TrainerReady`、`EnvReady` 状态位与 `Conditions`，仅当全部启用角色就绪后顶层 `phase` 才进入 `Running`；任一 Trainer 节点异常退出即刻置为 `Failed` 释放全组资源。
-2. **后续演进规划**：
-   - **采样阶段潮汐弹性伸缩**：在长思维链生成瓶颈期利用可抢占空闲池动态扩容 `rollout.replicas`，梯度归约期自动缩回；
-   - **跨池 RDMA 显存直传广播**：打通 Trainer HBM 经 RoCE 网络向 Rollout HBM 的零磁盘落地亚秒级参数广播。
+- **原子文件发布**：在 `shared-volume` 同步模式下，Trainer 必须先将新 Step 权重完整刷盘至临时目录 `step-{k}.tmp` 并执行 `fsync`，重命名为 `step-{k}` 后再以原子移动操作更新 `checkpoints/latest` 标记文件，防止 Rollout 读到写了一半的不完整权重崩溃；
+- **最大策略滞后步数约束（`maxPolicyStaleness`）**：支持配置异步 RL 允许的最大策略步数差（默认 `0` 表示严格同步 On-Policy，设为 `1..K` 支持流水线异步采样），防止某个慢 Rollout 副本持续生产过期轨迹污染梯度。

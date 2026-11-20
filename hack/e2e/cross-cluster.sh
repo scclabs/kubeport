@@ -186,7 +186,47 @@ log "hub running in $HUB_NS"
 # write by hand. A hand-written copy of that RBAC would pass while the code it
 # copies is wrong, and a copy that drifts from the code is how the original gap
 # stayed invisible: AGENTS.md promised the group binding and nothing emitted it.
+# The reconciler is under test on the FIRST spoke only. Running a full
+# control plane plus an operator on every spoke is what a compute cluster
+# looks like, but three of them on one runner is not: on a 4-core box the
+# third cluster's kube-proxy lands in CrashLoopBackOff and nothing in it can
+# reach a service IP, so the tier fails for a reason that has nothing to do
+# with the product. The second spoke is a routing target — it proves the hub
+# keeps two clusters apart, which needs an API server, not an operator.
+FIRST_SPOKE="${SPOKES%% *}"
+ws_for() { case "$1" in *az1) echo fleet-a;; *) echo fleet-b;; esac; }
 for s in $SPOKES; do
+  if [ "$s" != "$FIRST_SPOKE" ]; then
+    phase "seeding $s (routing target only)"
+    spoke "$s" apply -f charts/kp-cluster/crds/ >/dev/null
+    ws="$(ws_for "$s")"
+    spoke "$s" create namespace "$ws" >/dev/null
+    spoke "$s" apply -f - >/dev/null <<EOF
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kp-ws-$ws-group
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kp-group
+  namespace: $ws
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kp-ws-$ws-group
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: kp:workspace:$ws
+EOF
+    continue
+  fi
   phase "installing the operator on $s"
   helm upgrade --install kp ./charts/kp-cluster \
     --kubeconfig "$WORKDIR/$s.kubeconfig" \
@@ -202,8 +242,8 @@ for s in $SPOKES; do
     --wait --timeout 5m >/dev/null
 done
 
-ws_for() { case "$1" in *az1) echo fleet-a;; *) echo fleet-b;; esac; }
 for s in $SPOKES; do
+  [ "$s" = "$FIRST_SPOKE" ] || continue
   ws="$(ws_for "$s")"
   # Only the Workspace is applied. The namespace, the per-role ClusterRoles and
   # both RoleBindings — including the one for kp:workspace:<ws> — have to come

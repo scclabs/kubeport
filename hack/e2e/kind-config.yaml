@@ -12,20 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Two nodes, not one.
+# Four nodes, not one: a control plane and three tenant workers.
 #
 # A single kind node is the control plane and the only worker at once, so it
 # carries the API server, etcd, the scheduler, the controller manager,
-# kube-proxy, kindnet, coredns, local-path and the operator. A GitHub runner
-# has four vCPUs; after that the node has nothing left to reserve against.
+# kube-proxy, kindnet, coredns, local-path and the operator — most of a runner's
+# two cores before a tenant pod exists.
 #
 # The e2e fixture asks for a real flavor, and a flavor's cpu is a hard
 # reservation — kubeutil.Pod sets Requests and Limits to the same map, on
 # purpose, because a "1 CPU box" that is really a 100m box is not the thing
 # the catalog promises. So the fixture is not the part to shrink. Give the
-# cluster a worker that exists to run tenant pods, and pin the flavor there
+# cluster workers that exist to run tenant pods, and pin the flavor there
 # (test/e2e/manifests/fixtures.yaml sets nodeSelector). That is also how a
 # real install places workloads, so the test exercises the same path.
+#
+# Three of those workers, because the loop keeps three tenant pods alive at
+# once — the devbox, the training worker and a serving replica — and each asks
+# for a full core. With two cores per node a second full-core pod never fits
+# beside the first, so one node per resident pod is the shape that holds; a
+# single worker left the training pod Pending with "Insufficient cpu" for the
+# whole assertion window.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -35,4 +42,7 @@ nodes:
       # The label the fixture's InstanceType selects on. Naming it here rather
       # than matching on kind's default "worker" role keeps the fixture
       # readable on its own: the selector says tenant-pool, not "node 2".
+      scclabs.dev/tenant-pool: "true"
+  - role: worker
+    labels:
       scclabs.dev/tenant-pool: "true"

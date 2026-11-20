@@ -218,7 +218,7 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 	t.Logf("waiting for ImageBuild/%s to reach %s", fixtureImageBuild, wellknown.PhaseSucceeded)
 	waitFor(t, ctx, "ImageBuild phase", func(ctx context.Context) (bool, error) {
 		var ib imagev1alpha1.ImageBuild
-		if err := c.Get(ctx, client.ObjectKey{Name: fixtureImageBuild}, &ib); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: fixtureImageBuild}, &ib); err != nil {
 			return false, err
 		}
 		if ib.Status.Phase == wellknown.PhaseFailed {
@@ -233,7 +233,7 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 		return true, nil
 	})
 	var ib imagev1alpha1.ImageBuild
-	if err := c.Get(ctx, client.ObjectKey{Name: fixtureImageBuild}, &ib); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: fixtureImageBuild}, &ib); err != nil {
 		t.Fatalf("get imagebuild %s: %v", fixtureImageBuild, err)
 	}
 	if ib.Status.Image != fixtureSnapshotImage {
@@ -246,7 +246,7 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 	t.Logf("waiting for TrainJob/%s to reach %s", fixtureTrainJob, wellknown.PhaseSucceeded)
 	waitFor(t, ctx, "TrainJob phase", func(ctx context.Context) (bool, error) {
 		var tj trainv1alpha1.TrainJob
-		if err := c.Get(ctx, client.ObjectKey{Name: fixtureTrainJob}, &tj); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: fixtureTrainJob}, &tj); err != nil {
 			return false, err
 		}
 		switch tj.Status.Phase {
@@ -259,7 +259,7 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 			tj.Status.Phase, tj.Status.ActiveWorkers, describeConditions(tj.Status.Conditions))
 	})
 	var tj trainv1alpha1.TrainJob
-	if err := c.Get(ctx, client.ObjectKey{Name: fixtureTrainJob}, &tj); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: fixtureTrainJob}, &tj); err != nil {
 		t.Fatalf("get trainjob %s: %v", fixtureTrainJob, err)
 	}
 	if tj.Status.MasterAddr == "" {
@@ -271,7 +271,7 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 	t.Logf("waiting for InferService/%s to report a ready replica", fixtureInferService)
 	waitFor(t, ctx, "InferService ready replicas", func(ctx context.Context) (bool, error) {
 		var is inferv1alpha1.InferService
-		if err := c.Get(ctx, client.ObjectKey{Name: fixtureInferService}, &is); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: fixtureInferService}, &is); err != nil {
 			return false, err
 		}
 		if is.Status.Phase == wellknown.PhaseFailed {
@@ -284,7 +284,7 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 		return true, nil
 	})
 	var is inferv1alpha1.InferService
-	if err := c.Get(ctx, client.ObjectKey{Name: fixtureInferService}, &is); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: fixtureInferService}, &is); err != nil {
 		t.Fatalf("get inferservice %s: %v", fixtureInferService, err)
 	}
 	if is.Status.URL == "" {

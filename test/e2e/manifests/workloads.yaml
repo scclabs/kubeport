@@ -27,10 +27,14 @@
 apiVersion: train.scclabs.dev/v1alpha1
 kind: TrainJob
 metadata:
+  # In the tenant namespace, like everything else the workspace owns: the
+  # controller creates the workers beside the CR and owner references cannot
+  # cross namespaces, so a CR left in `default` fails every reconcile.
+  namespace: e2e
   name: e2e-train
 spec:
   workspace: e2e
-  framework: PyTorch
+  framework: Torchrun
   image: kp-e2e/fixture:1
   resourcePool: e2e
   instanceType: e2e-small
@@ -44,6 +48,9 @@ spec:
 apiVersion: infer.scclabs.dev/v1alpha1
 kind: InferService
 metadata:
+  # Same reason as the TrainJob above: the serving Service and the replica pods
+  # are created in the tenant namespace and owned by this object.
+  namespace: e2e
   name: e2e-serve
 spec:
   workspace: e2e

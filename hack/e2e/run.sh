@@ -219,6 +219,15 @@ rm -rf "$TMPHELP"
 # in the middle of the assertion phase.
 REGISTRY_IMAGE="${REGISTRY_IMAGE:-registry:2}"
 docker image inspect "$REGISTRY_IMAGE" >/dev/null 2>&1 || docker pull -q "$REGISTRY_IMAGE" >/dev/null
+# Derived for the same reason as the fixture above: registry:2 is a multi-arch
+# index, and `kind load`'s `ctr images import --all-platforms` asks containerd
+# for child manifests docker never pulled. Re-tagging through a one-line
+# Dockerfile flattens it to this machine's platform so the import succeeds.
+TMPREG="$(mktemp -d)"
+printf 'FROM %s\n' "$REGISTRY_IMAGE" > "$TMPREG/Dockerfile"
+docker build -q --platform linux/amd64 -t "$REGISTRY_IMAGE" "$TMPREG" >/dev/null \
+  || die "flatten ${REGISTRY_IMAGE} to one platform"
+rm -rf "$TMPREG"
 
 if [ "$IMAGE_LOAD" = 1 ]; then
   require_budget 180 "image load"

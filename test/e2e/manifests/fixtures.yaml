@@ -34,9 +34,14 @@ spec:
     - name: e2e-user
       role: owner
   # A non-zero cap makes the reconciler write a ResourceQuota; zero means "no
-  # quota object" and would silently skip that half of the tenancy.
+  # quota object" and would silently skip that half of the tenancy. The number
+  # is headroom rather than a tight fit: the driver keeps three tenant pods
+  # resident (devbox, training worker, serving replica) and the agent loop adds
+  # a sandbox claim plus two RL role pods afterwards. A cap that the loop cannot
+  # fit would fail that phase as "exceeded quota", which reads like an operator
+  # bug and is a fixture one.
   quota:
-    maxConcurrentJobs: 4
+    maxConcurrentJobs: 8
 ---
 apiVersion: workspace.scclabs.dev/v1alpha1
 kind: InstanceType

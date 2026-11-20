@@ -288,16 +288,16 @@ ws2="$(ws_for "$second")"
 
 got=""
 for _ in $(seq 1 30); do
-  got="$(kp --cluster "$first" -w "$ws1" get sshkeys -o json 2>&1 || true)"
+  got="$(kp --cluster "$first" --workspace "$ws1" get sshkeys -o json 2>&1 || true)"
   printf '%s' "$got" | grep -q 'fleet-key' && break
   sleep 2
 done
 printf '%s' "$got" | grep -q 'fleet-key' \
-  || die "kpctl --cluster $first -w $ws1 get sshkeys did not return fleet-key:
+  || die "kpctl --cluster $first --workspace $ws1 get sshkeys did not return fleet-key:
 $got"
 log "$first answered for $ws1"
 
-other="$(kp --cluster "$second" -w "$ws2" get sshkeys -o json 2>&1 || true)"
+other="$(kp --cluster "$second" --workspace "$ws2" get sshkeys -o json 2>&1 || true)"
 if printf '%s' "$other" | grep -q 'fleet-key'; then
   die "$second returned $ws1's object — the two clusters are not distinct:
 $other"

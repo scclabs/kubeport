@@ -114,8 +114,10 @@ func newFleetHub(t *testing.T, keys []identity.Key, clusters ...*clusterv1alpha1
 		t.Fatal(err)
 	}
 
-	scheme := runtime.NewScheme()
-	if err := clusterv1alpha1.AddToScheme(scheme); err != nil {
+	// The same scheme the binary gives its manager, so a test cannot pass on a
+	// scheme the real hub never has.
+	scheme, err := ManagerScheme()
+	if err != nil {
 		t.Fatal(err)
 	}
 	objs := make([]runtime.Object, 0, len(clusters))

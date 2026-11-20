@@ -28,7 +28,6 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	apis "github.com/scclabs/kubeport/apis/scheme"
 	"github.com/scclabs/kubeport/hub"
 	"github.com/scclabs/kubeport/hub/auth"
 	"github.com/scclabs/kubeport/pkg/tunnel"
@@ -104,8 +103,16 @@ func main() {
 		}
 	}
 
+	// The manager's scheme needs the built-in groups as well as kubeport's own;
+	// see hub.ManagerScheme for why the hub in particular cannot do without.
+	hubScheme, err := hub.ManagerScheme()
+	if err != nil {
+		log.Error("unable to build the scheme", "err", err)
+		os.Exit(1)
+	}
+
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:                 apis.Scheme(),
+		Scheme:                 hubScheme,
 		Metrics:                metricsserver.Options{BindAddress: *metricsAddr},
 		HealthProbeBindAddress: *healthAddr,
 		WebhookServer:          webhook.NewServer(webhook.Options{Port: 9444}),

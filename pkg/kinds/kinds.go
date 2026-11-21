@@ -60,58 +60,59 @@ var Kinds = []Kind{
 	// Workspace tenancy.
 	{Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspaces", ClusterScoped: true, Aliases: []string{"ws"}},
 	{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes", ClusterScoped: true, Aliases: []string{"flavor", "it"}},
-	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", ClusterScoped: true, Aliases: []string{"pool"}},
-	{Name: "sshkey", Kind: "SSHKey", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "sshkeys", Namespaced: true, Aliases: []string{"key"}},
+	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", ClusterScoped: true, Aliases: []string{"pool", "rp"}},
+	{Name: "sshkey", Kind: "SSHKey", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "sshkeys", Namespaced: true, Aliases: []string{"key", "sk"}},
 	{Name: "queue", Kind: "Queue", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "queues", Namespaced: true, Aliases: []string{"q"}},
 
 	// Dev machines.
 	{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true, Aliases: []string{"db"}},
-	{Name: "aicoder", Kind: "AICoder", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "aicoders", Namespaced: true},
+	{Name: "aicoder", Kind: "AICoder", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "aicoders", Namespaced: true, Aliases: []string{"aic"}},
 
 	// Images.
-	{Name: "image", Kind: "ClusterImage", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "clusterimages", ClusterScoped: true, Aliases: []string{"clusterimage", "climage"}},
+	{Name: "image", Kind: "ClusterImage", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "clusterimages", ClusterScoped: true, Aliases: []string{"clusterimage", "climage", "ci"}},
+	{Name: "imageregistry", Kind: "ImageRegistry", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imageregistries", ClusterScoped: true, Aliases: []string{"reg", "registry"}},
 	{Name: "imagerepository", Kind: "ImageRepository", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imagerepositories", Namespaced: true, Aliases: []string{"repo"}},
-	{Name: "imagebuild", Kind: "ImageBuild", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imagebuilds", Namespaced: true, Aliases: []string{"build"}},
+	{Name: "imagebuild", Kind: "ImageBuild", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "imagebuilds", Namespaced: true, Aliases: []string{"build", "ib"}},
 
 	// Storage.
 	{Name: "clouddisk", Kind: "CloudDisk", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "clouddisks", Namespaced: true, Aliases: []string{"disk"}},
-	{Name: "sharedvolume", Kind: "SharedVolume", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "sharedvolumes", ClusterScoped: true, Aliases: []string{"volume"}},
-	{Name: "publicdata", Kind: "PublicData", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "publicdatas", ClusterScoped: true},
-	{Name: "objectmount", Kind: "ObjectMount", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "objectmounts", Namespaced: true, Aliases: []string{"bucket"}},
+	{Name: "sharedvolume", Kind: "SharedVolume", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "sharedvolumes", ClusterScoped: true, Aliases: []string{"volume", "sv"}},
+	{Name: "publicdata", Kind: "PublicData", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "publicdata", ClusterScoped: true, Aliases: []string{"publicdatas", "pd"}},
+	{Name: "objectmount", Kind: "ObjectMount", Group: "storage.scclabs.dev", Version: "v1alpha1", Plural: "objectmounts", Namespaced: true, Aliases: []string{"bucket", "om"}},
 
 	// Catalog.
 	{Name: "model", Kind: "Model", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "models", Namespaced: true, Aliases: []string{"mdl"}},
-	{Name: "modelversion", Kind: "ModelVersion", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "modelversions", Namespaced: true, Aliases: []string{"mv"}},
+	{Name: "modelversion", Kind: "ModelVersion", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "modelversions", Namespaced: true, Aliases: []string{"mv", "modelv"}},
 	{Name: "dataset", Kind: "Dataset", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "datasets", Namespaced: true, Aliases: []string{"ds"}},
-	{Name: "datasetversion", Kind: "DatasetVersion", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "datasetversions", Namespaced: true, Aliases: []string{"dv"}},
+	{Name: "datasetversion", Kind: "DatasetVersion", Group: "catalog.scclabs.dev", Version: "v1alpha1", Plural: "datasetversions", Namespaced: true, Aliases: []string{"dv", "dsv"}},
 
 	// Training and inference.
-	{Name: "trainjob", Kind: "TrainJob", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobs", Namespaced: true, Aliases: []string{"job"}},
-	{Name: "trainjobgroup", Kind: "TrainJobGroup", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobgroups", Namespaced: true},
-	{Name: "benchmarksuite", Kind: "BenchmarkSuite", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "benchmarksuites", Namespaced: true, Aliases: []string{"benchmark"}},
+	{Name: "trainjob", Kind: "TrainJob", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobs", Namespaced: true, Aliases: []string{"job", "tj"}},
+	{Name: "trainjobgroup", Kind: "TrainJobGroup", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "trainjobgroups", Namespaced: true, Aliases: []string{"tjg"}},
+	{Name: "benchmarksuite", Kind: "BenchmarkSuite", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "benchmarksuites", Namespaced: true, Aliases: []string{"benchmark", "bs"}},
 	// There is no TrainSweep object: a sweep is a field of TrainJobGroup
 	// (spec.sweep), so listing it here would advertise a kind no cluster can
 	// serve and every request for it would 404 at the spoke.
-	{Name: "inferservice", Kind: "InferService", Group: "infer.scclabs.dev", Version: "v1alpha1", Plural: "inferservices", Namespaced: true, Aliases: []string{"infer", "serve"}},
+	{Name: "inferservice", Kind: "InferService", Group: "infer.scclabs.dev", Version: "v1alpha1", Plural: "inferservices", Namespaced: true, Aliases: []string{"infer", "serve", "isvc"}},
 
 	// Reinforcement learning.
-	{Name: "rljob", Kind: "RLJob", Group: "rl.scclabs.dev", Version: "v1alpha1", Plural: "rljobs", Namespaced: true},
+	{Name: "rljob", Kind: "RLJob", Group: "rl.scclabs.dev", Version: "v1alpha1", Plural: "rljobs", Namespaced: true, Aliases: []string{"rlj"}},
 
 	// Sandboxes.
-	{Name: "sandboxpool", Kind: "SandboxPool", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxpools", Namespaced: true},
-	{Name: "sandbox", Kind: "Sandbox", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxes", Namespaced: true},
-	{Name: "sandboxclaim", Kind: "SandboxClaim", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxclaims", Namespaced: true, Aliases: []string{"claim"}},
+	{Name: "sandboxpool", Kind: "SandboxPool", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxpools", Namespaced: true, Aliases: []string{"sp"}},
+	{Name: "sandbox", Kind: "Sandbox", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxes", Namespaced: true, Aliases: []string{"sbx"}},
+	{Name: "sandboxclaim", Kind: "SandboxClaim", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxclaims", Namespaced: true, Aliases: []string{"claim", "sc"}},
 
 	// Access.
-	{Name: "sshgateway", Kind: "SSHGateway", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshgateways", ClusterScoped: true},
-	{Name: "sshroute", Kind: "SSHRoute", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshroutes", Namespaced: true, Aliases: []string{"route"}},
+	{Name: "sshgateway", Kind: "SSHGateway", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshgateways", ClusterScoped: true, Aliases: []string{"sshgw"}},
+	{Name: "sshroute", Kind: "SSHRoute", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshroutes", Namespaced: true, Aliases: []string{"route", "sshrt"}},
 
 	// Metering.
-	{Name: "billingrule", Kind: "BillingRule", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "billingrules", ClusterScoped: true},
-	{Name: "usagerecord", Kind: "UsageRecord", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "usagerecords", Namespaced: true},
+	{Name: "billingrule", Kind: "BillingRule", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "billingrules", ClusterScoped: true, Aliases: []string{"br"}},
+	{Name: "usagerecord", Kind: "UsageRecord", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "usagerecords", Namespaced: true, Aliases: []string{"ur"}},
 
 	// Aggregation.
-	{Name: "managedcluster", Kind: "ManagedCluster", Group: "cluster.scclabs.dev", Version: "v1alpha1", Plural: "managedclusters", ClusterScoped: true, Aliases: []string{"cluster"}},
+	{Name: "managedcluster", Kind: "ManagedCluster", Group: "cluster.scclabs.dev", Version: "v1alpha1", Plural: "managedclusters", ClusterScoped: true, Aliases: []string{"cluster", "mc"}},
 }
 
 var kindIndex = func() map[string]Kind {

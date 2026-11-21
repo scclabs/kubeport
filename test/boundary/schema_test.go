@@ -26,12 +26,24 @@ import (
 // agent that cannot introspect a kind will hallucinate its fields.
 func TestSchemasCoverEveryGroup(t *testing.T) {
 	kinds := cli.KnownKinds()
-	if len(kinds) < 11 {
+	if len(kinds) < 32 {
 		t.Fatalf("schema catalog covers only %d kinds: %v", len(kinds), kinds)
 	}
 	for _, kind := range kinds {
-		if _, ok := cli.ExampleFor(kind); !ok {
+		ex, ok := cli.ExampleFor(kind)
+		if !ok || ex == nil {
 			t.Errorf("known kind %q has no example: `kpctl schema %s --example` would return null", kind, kind)
+			continue
+		}
+		m, ok := ex.(map[string]any)
+		if !ok {
+			t.Errorf("example for %q has type %T, want map[string]any", kind, ex)
+			continue
+		}
+		for _, field := range []string{"apiVersion", "kind", "metadata", "spec"} {
+			if _, exists := m[field]; !exists {
+				t.Errorf("example for %q missing %q field", kind, field)
+			}
 		}
 	}
 }

@@ -187,8 +187,12 @@ func (s *Server) router() http.Handler {
 		r.Get("/kinds", rt.ListKinds)
 		r.Method(http.MethodGet, "/openapi.json", rt.OpenAPI)
 		r.Get("/whoami", rt.Whoami)
+		if rt.JWKS != nil {
+			r.Get("/.well-known/jwks.json", rt.JWKS)
+		}
 		if rt.STSToken != nil {
 			r.Post("/sts/token", rt.STSToken)
+			r.Post("/iam:mintScopedToken", rt.STSToken)
 		}
 		r.Get("/auth/methods", rt.AuthMethods)
 		r.Post("/auth/login", rt.Login)

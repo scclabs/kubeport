@@ -43,7 +43,7 @@ var moreCatalog = map[string]SchemaEntry{
 		Spec: map[string]FieldDoc{
 			"model":        {Type: "string", Required: true, Note: "owning Model name"},
 			"version":      {Type: "string", Required: true, Note: `human label, e.g. "v1" or "Q4_K_M"`},
-			"sourceType":   {Type: "string", Required: true},
+			"sourceType":   {Type: "string", Required: true, Enum: []string{"HF", "S3", "SharedVolume", "OCI"}},
 			"source":       {Type: "string", Required: true, Note: "repo id, s3 URI or OCI reference"},
 			"revision":     {Type: "string", Note: "upstream commit or tag to pin"},
 			"mountPath":    {Type: "string", Note: "defaults to /mnt/models"},
@@ -70,7 +70,7 @@ var moreCatalog = map[string]SchemaEntry{
 		Spec: map[string]FieldDoc{
 			"dataset":      {Type: "string", Required: true, Note: "owning Dataset name"},
 			"version":      {Type: "string", Required: true},
-			"sourceType":   {Type: "string", Required: true},
+			"sourceType":   {Type: "string", Required: true, Enum: []string{"HF", "S3", "SharedVolume", "OCI"}},
 			"source":       {Type: "string", Required: true},
 			"revision":     {Type: "string"},
 			"mountPath":    {Type: "string", Note: "defaults to /mnt/datasets"},
@@ -144,7 +144,7 @@ var moreCatalog = map[string]SchemaEntry{
 			"owner":            {Type: "string"},
 			"size":             {Type: "string", Required: true, Note: `quantity such as "500Gi"`},
 			"storageClassName": {Type: "string"},
-			"type":             {Type: "string"},
+			"type":             {Type: "string", Enum: []string{"pvc", "hostpath"}},
 			"mountPath":        {Type: "string"},
 			"deleteWithOwner":  {Type: "boolean"},
 		},
@@ -153,7 +153,7 @@ var moreCatalog = map[string]SchemaEntry{
 		Kind: "ObjectMount", APIVersion: "storage.scclabs.dev/v1alpha1", Scope: "Namespaced",
 		Spec: map[string]FieldDoc{
 			"workspace":           {Type: "string", Required: true},
-			"type":                {Type: "string", Required: true},
+			"type":                {Type: "string", Required: true, Enum: []string{"S3", "TOS", "OSS", "MinIO"}},
 			"endpoint":            {Type: "string", Required: true},
 			"bucket":              {Type: "string", Required: true},
 			"prefix":              {Type: "string"},
@@ -168,7 +168,7 @@ var moreCatalog = map[string]SchemaEntry{
 		Kind: "PublicData", APIVersion: "storage.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
 			"displayName":      {Type: "string", Required: true},
-			"kind":             {Type: "string", Required: true},
+			"kind":             {Type: "string", Required: true, Enum: []string{"hf-model", "hf-dataset", "webdataset", "raw"}},
 			"source":           {Type: "string", Required: true},
 			"storageClassName": {Type: "string"},
 			"mountPath":        {Type: "string"},
@@ -180,7 +180,7 @@ var moreCatalog = map[string]SchemaEntry{
 		Kind: "SharedVolume", APIVersion: "storage.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
 			"displayName":       {Type: "string", Required: true},
-			"backend":           {Type: "string", Required: true},
+			"backend":           {Type: "string", Required: true, Enum: []string{"Lustre", "GPFS", "NFS", "Local"}},
 			"storageClassName":  {Type: "string", Required: true},
 			"mountPath":         {Type: "string"},
 			"capacity":          {Type: "string", Note: `quantity such as "10Ti"`},
@@ -194,9 +194,10 @@ var moreCatalog = map[string]SchemaEntry{
 		Kind: "ResourcePool", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
 			"displayName":           {Type: "string", Required: true},
+			"mode":                  {Type: "string", Enum: []string{"Dedicated", "SharedDevBox"}},
 			"nodeSelector":          {Type: "map[string]string"},
 			"taints":                {Type: "[]object"},
-			"billingMode":           {Type: "string"},
+			"billingMode":           {Type: "string", Enum: []string{"subscription", "elastic", "spot", "free"}},
 			"instanceTypes":         {Type: "[]string"},
 			"reservedForWorkspaces": {Type: "[]string"},
 			"rdmaEnabled":           {Type: "boolean"},
@@ -212,7 +213,7 @@ var moreCatalog = map[string]SchemaEntry{
 			"nominalQuota":     {Type: "integer", Required: true},
 			"borrowLimit":      {Type: "integer"},
 			"priorityClass":    {Type: "string"},
-			"preemptionPolicy": {Type: "string"},
+			"preemptionPolicy": {Type: "string", Enum: []string{"Never", "LowerPriority", "LowerOrEqualPriority"}},
 		},
 	},
 	"sandbox": {
@@ -229,7 +230,7 @@ var moreCatalog = map[string]SchemaEntry{
 			"cluster":      {Type: "string", Required: true},
 			"workloadKind": {Type: "string"},
 			"workloadName": {Type: "string"},
-			"metric":       {Type: "string", Required: true},
+			"metric":       {Type: "string", Required: true, Enum: []string{"gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second"}},
 			"quantity":     {Type: "string", Required: true},
 			"unitPrice":    {Type: "string"},
 			"amount":       {Type: "string"},
@@ -244,11 +245,15 @@ var moreCatalog = map[string]SchemaEntry{
 	"billingrule": {
 		Kind: "BillingRule", APIVersion: "metering.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
-			"metric":       {Type: "string", Required: true},
-			"resourcePool": {Type: "string"},
-			"instanceType": {Type: "string"},
-			"billingMode":  {Type: "string"},
-			"unitPrice":    {Type: "string", Required: true},
+			"metric":        {Type: "string", Required: true, Enum: []string{"gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second"}},
+			"resourcePool":  {Type: "string"},
+			"instanceType":  {Type: "string"},
+			"billingMode":   {Type: "string"},
+			"unitPrice":     {Type: "string", Required: true},
+			"currency":      {Type: "string", Note: "ISO code, defaults to CNY"},
+			"freeTier":      {Type: "string", Note: "monthly quantity charged at zero (decimal string)"},
+			"effectiveFrom": {Type: "string", Note: "RFC 3339 timestamp"},
+			"effectiveTo":   {Type: "string", Note: "RFC 3339 timestamp"},
 		},
 	},
 	"trainjobgroup": {
@@ -282,5 +287,11 @@ func init() {
 	// One flat catalog for every consumer; the second map is a reading aid only.
 	for k, v := range moreCatalog {
 		catalog[k] = v
+	}
+	for k, v := range catalog {
+		if v.Example == nil {
+			v.Example = buildMinimalExample(v)
+			catalog[k] = v
+		}
 	}
 }

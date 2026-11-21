@@ -89,6 +89,13 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.finalize(ctx, &job, ns)
 	}
 
+	if kubeutil.AddFinalizer(&job, wellknown.FinalizerRL) {
+		if err := r.Patch(ctx, &job, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add rljob finalizer: %w", err)
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	// Validate the weight-sync mode before creating anything: a job that
 	// would train against stale weights must not start at all.
 	env, err := rlpack.WeightSyncEnv(&job)
@@ -103,8 +110,8 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.suspend(ctx, &job, base, ns)
 	}
 
-	// Resolve the two flavors up front; a missing one is a user error worth
-	// reporting clearly rather than a pod stuck in ContainerCreating.
+	// Resolve flavors and resource pools up front; a missing or disallowed pool
+	// is a user error worth reporting clearly rather than leaving pods Pending.
 	rolloutFlavor, err := r.flavor(ctx, job.Spec.Rollout.InstanceType)
 	if err != nil {
 		return ctrl.Result{}, r.reportError(ctx, &job, base, condRollout, err)
@@ -113,11 +120,19 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err != nil {
 		return ctrl.Result{}, r.reportError(ctx, &job, base, condTrainer, err)
 	}
-
-	if err := r.ensureRollout(ctx, &job, rolloutFlavor); err != nil {
+	rolloutPool, err := r.pool(ctx, job.Spec.Rollout.ResourcePool, job.Spec.Workspace, job.Spec.Rollout.InstanceType)
+	if err != nil {
 		return ctrl.Result{}, r.reportError(ctx, &job, base, condRollout, err)
 	}
-	if err := r.ensureTrainers(ctx, &job, trainerFlavor); err != nil {
+	trainerPool, err := r.pool(ctx, job.Spec.Trainer.ResourcePool, job.Spec.Workspace, job.Spec.Trainer.InstanceType)
+	if err != nil {
+		return ctrl.Result{}, r.reportError(ctx, &job, base, condTrainer, err)
+	}
+
+	if err := r.ensureRollout(ctx, &job, rolloutPool, rolloutFlavor); err != nil {
+		return ctrl.Result{}, r.reportError(ctx, &job, base, condRollout, err)
+	}
+	if err := r.ensureTrainers(ctx, &job, trainerPool, trainerFlavor); err != nil {
 		return ctrl.Result{}, r.reportError(ctx, &job, base, condTrainer, err)
 	}
 	envReady, envReason := r.ensureEnvironment(ctx, &job, ns)
@@ -154,14 +169,39 @@ func (r *RLJobReconciler) flavor(ctx context.Context, name string) (*workspacev1
 	return &it.Spec, nil
 }
 
+// pool loads and validates a ResourcePool when specified by an RL role.
+func (r *RLJobReconciler) pool(ctx context.Context, name, workspace, _ string) (*workspacev1alpha1.ResourcePoolSpec, error) {
+	if name == "" {
+		return nil, nil
+	}
+	var rp workspacev1alpha1.ResourcePool
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, &rp); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("resource pool %s does not exist", name)
+		}
+		return nil, fmt.Errorf("get resourcepool %s: %w", name, err)
+	}
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: workspace}}
+	if workspace != "" {
+		var fetched workspacev1alpha1.Workspace
+		if err := r.Get(ctx, client.ObjectKey{Name: workspace}, &fetched); err == nil {
+			ws = &fetched
+		}
+	}
+	if err := kubeutil.ValidatePoolAccess(ws, &rp, wellknown.WorkloadRL); err != nil {
+		return nil, err
+	}
+	return &rp.Spec, nil
+}
+
 // ensureRollout creates the rollout service and every replica pod.
-func (r *RLJobReconciler) ensureRollout(ctx context.Context, job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec) error {
+func (r *RLJobReconciler) ensureRollout(ctx context.Context, job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) error {
 	svc := rlpack.RolloutService(job)
 	if err := r.ensureService(ctx, job, svc); err != nil {
 		return err
 	}
 	for i := int32(0); i < rlpack.Replicas(job); i++ {
-		pod, err := rlpack.RolloutPod(job, it, i)
+		pod, err := rlpack.RolloutPodWithPool(job, pool, it, i)
 		if err != nil {
 			return err
 		}
@@ -172,10 +212,14 @@ func (r *RLJobReconciler) ensureRollout(ctx context.Context, job *rlv1alpha1.RLJ
 	return nil
 }
 
-// ensureTrainers creates every trainer node pod.
-func (r *RLJobReconciler) ensureTrainers(ctx context.Context, job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec) error {
+// ensureTrainers creates the headless trainer service and every trainer node pod.
+func (r *RLJobReconciler) ensureTrainers(ctx context.Context, job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) error {
+	svc := rlpack.TrainerService(job)
+	if err := r.ensureService(ctx, job, svc); err != nil {
+		return err
+	}
 	for i := int32(0); i < rlpack.TrainerNodes(job); i++ {
-		pod, err := rlpack.TrainerPod(job, it, i)
+		pod, err := rlpack.TrainerPodWithPool(job, pool, it, i)
 		if err != nil {
 			return err
 		}
@@ -433,8 +477,9 @@ func (r *RLJobReconciler) finalize(ctx context.Context, job *rlv1alpha1.RLJob, n
 			return err
 		}
 	}
+	base := job.DeepCopy()
 	kubeutil.RemoveFinalizer(job, wellknown.FinalizerRL)
-	if err := r.Update(ctx, job); err != nil {
+	if err := r.Patch(ctx, job, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("remove rl job finalizer: %w", err)
 	}
 	return nil

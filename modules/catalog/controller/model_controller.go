@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	catalogv1alpha1 "github.com/scclabs/kubeport/apis/catalog/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/modules/catalog/pkg/catalogpack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -44,6 +45,16 @@ const phaseInvalid = "Invalid"
 
 // requeueCatalog is the materialization poll interval.
 const requeueCatalog = 15 * time.Second
+
+func resolveCatalogNamespace(objNS, workspace string) string {
+	if workspace != "" {
+		return wellknown.WorkspaceNamespace(workspace)
+	}
+	if objNS != "" {
+		return objNS
+	}
+	return wellknown.SystemNamespace
+}
 
 // ModelReconciler maintains a family's version index.
 //
@@ -104,12 +115,9 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 // versions lists every ModelVersion referring to the family.
 func (r *ModelReconciler) versions(ctx context.Context, model *catalogv1alpha1.Model) ([]catalogv1alpha1.ModelVersion, error) {
-	ns := model.Spec.Workspace
-	if ns == "" {
-		ns = wellknown.SystemNamespace
-	}
+	ns := resolveCatalogNamespace(model.Namespace, model.Spec.Workspace)
 	var list catalogv1alpha1.ModelVersionList
-	if err := r.List(ctx, &list, client.InNamespace(wellknown.WorkspaceNamespace(ns))); err != nil {
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil, fmt.Errorf("list model versions: %w", err)
 	}
 	out := make([]catalogv1alpha1.ModelVersion, 0, len(list.Items))
@@ -134,7 +142,7 @@ func (r *ModelReconciler) writeStatus(ctx context.Context, model, base *catalogv
 // Materialization is a claim plus a one-shot puller pod. Idempotency matters
 // here more than anywhere else in the platform: pulling 400GB twice costs a
 // queue slot and an hour, so the claim is created empty, the pod fills it, and
-// status records the path once the pod succeeds.
+// status records the path and materialized digest once the pod succeeds.
 type ModelVersionReconciler struct {
 	client.Client
 }
@@ -168,12 +176,24 @@ func (r *ModelVersionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, r.writeModelVersionStatus(ctx, &v, base)
 	}
 
-	ns, err := r.familyNamespace(ctx, v.Spec.Model)
+	ns, err := r.familyNamespace(ctx, v.Namespace, v.Spec.Model)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	if v.Spec.SourceType == catalogv1alpha1.SourceSharedVolume {
+		var sv storagev1alpha1.SharedVolume
+		if err := r.Get(ctx, client.ObjectKey{Name: v.Spec.SharedVolume}, &sv); err != nil {
+			if apierrors.IsNotFound(err) {
+				v.Status.Phase = wellknown.PhasePending
+				kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
+					Type: condMaterialized, Status: metav1.ConditionFalse, Reason: "SharedVolumeMissing",
+					Message: "shared volume " + v.Spec.SharedVolume + " does not exist", ObservedGeneration: v.Generation,
+				})
+				return ctrl.Result{RequeueAfter: requeueCatalog}, r.writeModelVersionStatus(ctx, &v, base)
+			}
+			return ctrl.Result{}, fmt.Errorf("get sharedvolume: %w", err)
+		}
 		v.Status.Phase = wellknown.PhaseRunning
 		v.Status.MaterializedPath = catalogpack.MaterializedPath(catalogpack.ModelMountPath(&v), v.Spec.Version)
 		kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
@@ -189,13 +209,14 @@ func (r *ModelVersionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 
-	bound := claim.Status.Phase == corev1.ClaimBound
-	if !catalogpack.NeedMaterialization(v.Spec.SourceType, v.Spec.PullPolicy, bound) {
+	digest := catalogpack.ExpectedDigest(v.Spec.SourceType, v.Spec.Source, v.Spec.Revision)
+	materialized := catalogpack.IsMaterialized(claim, digest)
+	if !catalogpack.NeedMaterialization(v.Spec.SourceType, v.Spec.PullPolicy, materialized) {
 		v.Status.Phase = wellknown.PhaseRunning
 		v.Status.MaterializedPath = catalogpack.MaterializedPath(catalogpack.ModelMountPath(&v), v.Spec.Version)
 		v.Status.ResolvedRevision = v.Spec.Revision
 		kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
-			Type: condMaterialized, Status: metav1.ConditionTrue, Reason: "ClaimBound",
+			Type: condMaterialized, Status: metav1.ConditionTrue, Reason: "ClaimMaterialized",
 			Message: "weights already present in " + claimName, ObservedGeneration: v.Generation,
 		})
 		return ctrl.Result{}, r.writeModelVersionStatus(ctx, &v, base)
@@ -224,6 +245,16 @@ func (r *ModelVersionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	switch cur.Status.Phase {
 	case corev1.PodSucceeded:
+		if claim.Annotations == nil || claim.Annotations[wellknown.AnnotationMaterializedDigest] != digest {
+			claimBase := claim.DeepCopy()
+			if claim.Annotations == nil {
+				claim.Annotations = map[string]string{}
+			}
+			claim.Annotations[wellknown.AnnotationMaterializedDigest] = digest
+			if err := r.Patch(ctx, claim, client.MergeFrom(claimBase)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("stamp materialized digest: %w", err)
+			}
+		}
 		v.Status.Phase = wellknown.PhaseRunning
 		v.Status.ResolvedRevision = v.Spec.Revision
 		v.Status.SizeBytes = int64(v.Spec.SizeGiB) << 30
@@ -262,20 +293,21 @@ func (r *ModelVersionReconciler) ensureClaim(ctx context.Context, v *catalogv1al
 	return &cur, nil
 }
 
-// familyNamespace resolves the namespace of the owning Model.
-func (r *ModelVersionReconciler) familyNamespace(ctx context.Context, family string) (string, error) {
+// familyNamespace resolves the namespace of the owning Model, looking in the
+// version's namespace first and falling back to SystemNamespace for public models.
+func (r *ModelVersionReconciler) familyNamespace(ctx context.Context, versionNS, family string) (string, error) {
 	var model catalogv1alpha1.Model
-	if err := r.Get(ctx, client.ObjectKey{Name: family}, &model); err != nil {
+	err := r.Get(ctx, client.ObjectKey{Namespace: versionNS, Name: family}, &model)
+	if apierrors.IsNotFound(err) && versionNS != wellknown.SystemNamespace {
+		err = r.Get(ctx, client.ObjectKey{Namespace: wellknown.SystemNamespace, Name: family}, &model)
+	}
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", fmt.Errorf("model %q does not exist", family)
 		}
 		return "", fmt.Errorf("get model: %w", err)
 	}
-	ws := model.Spec.Workspace
-	if ws == "" {
-		ws = wellknown.SystemNamespace
-	}
-	return wellknown.WorkspaceNamespace(ws), nil
+	return resolveCatalogNamespace(model.Namespace, model.Spec.Workspace), nil
 }
 
 func (r *ModelVersionReconciler) writeModelVersionStatus(ctx context.Context, v, base *catalogv1alpha1.ModelVersion) error {

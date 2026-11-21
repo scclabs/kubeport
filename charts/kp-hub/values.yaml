@@ -96,6 +96,18 @@ tunnel:
   # need a certificate provisioned out of band.
   caKeySecret: ""
 
+# Single PostgreSQL store for workload intent, terminal archival, idempotency,
+# and exact-decimal metering. When unset, kp-hub runs with an in-memory store.
+database:
+  urlSecret: ""
+  urlSecretKey: database-url
+
+# Ed25519 PKCS#8 private key PEM used to sign short-lived data-plane STS JWTs
+# (published via /.well-known/jwks.json). Empty generates an ephemeral key.
+sts:
+  signingKeySecret: ""
+  signingKeySecretKey: sts.key
+
 console:
   enabled: true
   resources:

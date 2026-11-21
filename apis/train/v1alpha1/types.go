@@ -76,6 +76,11 @@ type TrainJobSpec struct {
 	// MaxRuntimeSeconds hard-stops the job (0 = unlimited).
 	// +optional
 	MaxRuntimeSeconds int64 `json:"maxRuntimeSeconds,omitempty"`
+	// MaxRetries restarts the entire gang after a worker failure while
+	// anti-affining suspected bad nodes (0 = no automatic retry).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxRetries int32 `json:"maxRetries,omitempty"`
 	// Priority is the queue priority class name.
 	// +optional
 	Priority string `json:"priority,omitempty"`
@@ -126,6 +131,13 @@ type TrainJobStatus struct {
 	// ActiveWorkers is the number of workers currently running.
 	// +optional
 	ActiveWorkers int32 `json:"activeWorkers,omitempty"`
+	// Attempt counts how many retry attempts have been launched (0 = initial run).
+	// +optional
+	Attempt int32 `json:"attempt,omitempty"`
+	// SuspectedBadNodes lists nodes where a worker failed; subsequent retry
+	// attempts exclude these nodes via node anti-affinity.
+	// +optional
+	SuspectedBadNodes []string `json:"suspectedBadNodes,omitempty"`
 	// MasterAddr is the rendezvous address for the launcher.
 	// +optional
 	MasterAddr string `json:"masterAddr,omitempty"`

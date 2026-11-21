@@ -126,11 +126,19 @@ spec:
                   type: string
                 type: array
               startSuspended:
-                description: StartSuspended creates the box without starting it.
+                description: |-
+                  StartSuspended creates the box without starting it (legacy initial flag;
+                  overridden once spec.suspend is set).
                 type: boolean
               storageClassName:
                 description: StorageClassName backs the persistent system disk.
                 type: string
+              suspend:
+                description: |-
+                  Suspend controls the runtime state of the box. When set, it takes
+                  precedence over StartSuspended so :start (suspend=false) can wake a box
+                  created with startSuspended=true.
+                type: boolean
               systemDiskGiB:
                 description: SystemDiskGiB is the upper-dir quota. It may only grow.
                 format: int32
@@ -265,6 +273,10 @@ spec:
                 type: string
               podName:
                 description: PodName is the running pod.
+                type: string
+              podSpecHash:
+                description: PodSpecHash is the digest of the currently materialized
+                  pod specification.
                 type: string
               sshHost:
                 description: SSHHost / SSHPort are the gateway coordinates for `kpctl

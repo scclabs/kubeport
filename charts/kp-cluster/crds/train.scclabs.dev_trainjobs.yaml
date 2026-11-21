@@ -110,6 +110,13 @@ spec:
               instanceType:
                 description: InstanceType is the per-worker flavor.
                 type: string
+              maxRetries:
+                description: |-
+                  MaxRetries restarts the entire gang after a worker failure while
+                  anti-affining suspected bad nodes (0 = no automatic retry).
+                format: int32
+                minimum: 0
+                type: integer
               maxRuntimeSeconds:
                 description: MaxRuntimeSeconds hard-stops the job (0 = unlimited).
                 format: int64
@@ -190,6 +197,11 @@ spec:
                 description: ActiveWorkers is the number of workers currently running.
                 format: int32
                 type: integer
+              attempt:
+                description: Attempt counts how many retry attempts have been launched
+                  (0 = initial run).
+                format: int32
+                type: integer
               completionTime:
                 format: date-time
                 type: string
@@ -265,6 +277,13 @@ spec:
                 description: StartTime / CompletionTime bound the run.
                 format: date-time
                 type: string
+              suspectedBadNodes:
+                description: |-
+                  SuspectedBadNodes lists nodes where a worker failed; subsequent retry
+                  attempts exclude these nodes via node anti-affinity.
+                items:
+                  type: string
+                type: array
               workers:
                 description: Workers is the number of workers that reached Ready.
                 format: int32

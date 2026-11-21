@@ -122,13 +122,14 @@ func formatRat(r *big.Rat) string {
 // stores moves; four places is the resolution a GiB-hour needs, and two is
 // enough for a claim-second count.
 func formatRatAt(r *big.Rat, places int) string {
-	f, _ := r.Float64()
-	out := fmt.Sprintf("%.*f", places, f)
-	for len(out) > 1 && out[len(out)-1] == '0' {
-		out = out[:len(out)-1]
-	}
-	if out[len(out)-1] == '.' {
-		out = out[:len(out)-1]
+	out := r.FloatString(places)
+	if places > 0 {
+		for len(out) > 1 && out[len(out)-1] == '0' {
+			out = out[:len(out)-1]
+		}
+		if out[len(out)-1] == '.' {
+			out = out[:len(out)-1]
+		}
 	}
 	return out
 }

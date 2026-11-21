@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -75,6 +76,14 @@ type PodOptions struct {
 	RuntimeClassName *string
 	// PriorityClassName orders preemption among workloads.
 	PriorityClassName string
+	// Hostname / Subdomain set stable headless DNS identity (e.g. {job}-0.{job}-master.{ns}.svc).
+	Hostname  string
+	Subdomain string
+	// EnableShm mounts a memory-backed EmptyDir at /dev/shm so PyTorch
+	// DataLoader, NCCL intra-node SHM, and vLLM IPC never hit the 64MiB default ceiling.
+	EnableShm bool
+	// ShmSizeLimit bounds /dev/shm; when nil and EnableShm is true, defaults to 50% of memory request.
+	ShmSizeLimit *resource.Quantity
 	// HostNetwork / HostPID relax isolation for RDMA and legacy MPI runs.
 	HostNetwork bool
 	HostPID     bool
@@ -86,6 +95,21 @@ type PodOptions struct {
 	Owner metav1.Object
 	// RestartPolicy defaults to Never: a runner pod is a job, not a service.
 	RestartPolicy corev1.RestartPolicy
+}
+
+// ShmSizeForMemory returns 50% of the memory quantity for /dev/shm, with a
+// 64MiB floor when mem is positive, or nil if mem is zero.
+func ShmSizeForMemory(mem resource.Quantity) *resource.Quantity {
+	bytes := mem.Value()
+	if bytes <= 0 {
+		return nil
+	}
+	half := bytes / 2
+	const minShm int64 = 64 << 20
+	if half < minShm {
+		half = minShm
+	}
+	return resource.NewQuantity(half, resource.BinarySI)
 }
 
 // Pod builds a single-container pod from opts.
@@ -100,6 +124,30 @@ func Pod(opts *PodOptions) *corev1.Pod {
 	}
 	share := opts.ShareProcessNamespace
 
+	volumes := append([]corev1.Volume(nil), opts.Volumes...)
+	mounts := append([]corev1.VolumeMount(nil), opts.Mounts...)
+	if opts.EnableShm {
+		limit := opts.ShmSizeLimit
+		if limit == nil {
+			if mem, ok := opts.Resources[corev1.ResourceMemory]; ok {
+				limit = ShmSizeForMemory(mem)
+			}
+		}
+		volumes = append(volumes, corev1.Volume{
+			Name: "dshm",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					Medium:    corev1.StorageMediumMemory,
+					SizeLimit: limit,
+				},
+			},
+		})
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      "dshm",
+			MountPath: "/dev/shm",
+		})
+	}
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        opts.Name,
@@ -109,6 +157,8 @@ func Pod(opts *PodOptions) *corev1.Pod {
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy:                 restart,
+			Hostname:                      opts.Hostname,
+			Subdomain:                     opts.Subdomain,
 			ServiceAccountName:            opts.ServiceAccount,
 			NodeSelector:                  opts.NodeSelector,
 			Tolerations:                   opts.Tolerations,
@@ -119,7 +169,7 @@ func Pod(opts *PodOptions) *corev1.Pod {
 			HostPID:                       opts.HostPID,
 			ShareProcessNamespace:         &share,
 			TerminationGracePeriodSeconds: opts.TerminationGracePeriodSeconds,
-			Volumes:                       opts.Volumes,
+			Volumes:                       volumes,
 			InitContainers:                opts.InitContainers,
 			Containers: []corev1.Container{{
 				Name:            "main",
@@ -130,7 +180,7 @@ func Pod(opts *PodOptions) *corev1.Pod {
 				EnvFrom:         opts.EnvFrom,
 				Resources:       corev1.ResourceRequirements{Limits: opts.Resources, Requests: opts.Resources},
 				Ports:           opts.Ports,
-				VolumeMounts:    opts.Mounts,
+				VolumeMounts:    mounts,
 				ImagePullPolicy: corev1.PullIfNotPresent,
 			}},
 		},

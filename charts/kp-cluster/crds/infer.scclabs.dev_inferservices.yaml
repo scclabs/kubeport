@@ -146,6 +146,10 @@ spec:
               modelVersion:
                 description: ModelVersion pins a specific ModelVersion object.
                 type: string
+              paused:
+                description: Paused halts an in-flight rollout (e.g. ManualBatch gate
+                  or :pause action).
+                type: boolean
               port:
                 default: 8000
                 description: Port is the server port.
@@ -173,6 +177,12 @@ spec:
                       the canary step.
                     format: int32
                     type: integer
+                  drainSeconds:
+                    default: 10
+                    description: DrainSeconds is the preStop sleep duration allowing
+                      in-flight SSE/HTTP streams to finish.
+                    format: int32
+                    type: integer
                   maxUnavailable:
                     default: 1
                     description: MaxUnavailable bounds how many replicas may go down
@@ -181,10 +191,11 @@ spec:
                     type: integer
                   strategy:
                     default: Canary
-                    description: Strategy is RollingUpdate | Canary.
+                    description: Strategy is RollingUpdate | Canary | ManualBatch.
                     enum:
                     - RollingUpdate
                     - Canary
+                    - ManualBatch
                     type: string
                 type: object
               schedule:

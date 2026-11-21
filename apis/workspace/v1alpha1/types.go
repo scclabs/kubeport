@@ -133,10 +133,25 @@ type ResourcePool struct {
 	Status ResourcePoolStatus `json:"status,omitempty"`
 }
 
+// ResourcePoolMode controls workload admission on a ResourcePool.
+// +kubebuilder:validation:Enum=Dedicated;SharedDevBox
+type ResourcePoolMode string
+
+const (
+	// ResourcePoolModeDedicated schedules exclusive workloads (DevBox, TrainJob, InferService, RLJob).
+	ResourcePoolModeDedicated ResourcePoolMode = "Dedicated"
+	// ResourcePoolModeSharedDevBox packs interactive DevBoxes onto shared nodes and forbids training/inference.
+	ResourcePoolModeSharedDevBox ResourcePoolMode = "SharedDevBox"
+)
+
 // ResourcePoolSpec declares pool membership and cost policy.
 type ResourcePoolSpec struct {
 	// DisplayName is the console label, e.g. "H800 训练池".
 	DisplayName string `json:"displayName"`
+	// Mode selects Dedicated (all workloads) or SharedDevBox (interactive DevBox only).
+	// +kubebuilder:default=Dedicated
+	// +optional
+	Mode ResourcePoolMode `json:"mode,omitempty"`
 	// NodeSelector selects the nodes in this pool.
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`

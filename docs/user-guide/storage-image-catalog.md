@@ -2,6 +2,8 @@
 
 本指南介绍支撑核心计算负载的存储卷管理、四合一容器镜像生产、模型/数据集不可变版本目录，以及如何将 `kpctl` 作为标准 MCP Server 接入自动化编程智能体。
 
+> **接口边界提示**：KubePort **仅通过中心 `kp-hub`（REST API、`kpctl` CLI / MCP 与 Web 控制台）对外提供对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kpctl` 或 `kp-hub` `/v1` API 提交并由控制面同步至目标子集群（`GLOBAL_S3` 与 `CLUSTER_LOCAL` 存储亲和性规则详见 [第三方 API 对接参考规范](../deployment/api-integration-reference.md)）。
+
 ## 1. 存储原语使用与按需流式文件传输（`storage`）
 
 ### 1.1 声明独占块存储云盘（`CloudDisk`）与对象存储缓存挂载（`ObjectMount`）

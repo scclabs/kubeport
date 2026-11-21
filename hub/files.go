@@ -126,3 +126,15 @@ func (h *Hub) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 	}
 	proxy.ServeHTTP(w, r)
 }
+
+// stripAuth removes caller credentials and any client-supplied Kubernetes
+// impersonation headers before forwarding a request over the spoke transport.
+func stripAuth(req *http.Request) {
+	req.Header.Del("Authorization")
+	req.Header.Del("Cookie")
+	for k := range req.Header {
+		if strings.HasPrefix(strings.ToLower(k), "impersonate-") {
+			req.Header.Del(k)
+		}
+	}
+}

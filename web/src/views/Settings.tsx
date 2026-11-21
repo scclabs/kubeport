@@ -429,7 +429,7 @@ function CLICard() {
         {"kpctl auth login --hub " + window.location.origin + " --user name@tenant --password …"}
       </pre>
       <pre className="mono" style={{ margin: "8px 0 0", whiteSpace: "pre-wrap" }}>
-        {"kpctl auth kubeconfig --cluster <name> > ~/.kube/kubeport"}
+        {"kpctl auth sts --cluster <name> --workspace <ws>"}
       </pre>
     </div>
   );

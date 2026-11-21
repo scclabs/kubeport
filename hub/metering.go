@@ -16,12 +16,14 @@ package hub
 
 import (
 	"context"
+	"math/big"
 	"net/http"
 	"sort"
-	"strconv"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -32,8 +34,9 @@ import (
 //
 // UsageRecord lives in each spoke, so no single cluster can answer "how much
 // did this tenant consume everywhere". The hub fans out, sums the decimal
-// strings and reports per-cluster detail alongside the total so a billing
-// dispute can be traced back to the cluster that produced the record.
+// strings with exact rational arithmetic and reports per-cluster detail
+// alongside the total so a billing dispute can be traced back to the cluster
+// that produced the record.
 type usageTotals struct {
 	Workspace string          `json:"workspace,omitempty"`
 	From      string          `json:"from,omitempty"`
@@ -60,7 +63,7 @@ type clusterMeters struct {
 	RecordCount int           `json:"recordCount"`
 }
 
-// metering answers GET /api/v1/metering.
+// metering answers GET /api/v1/metering and GET /v1/workspaces/{ws}/metering.
 //
 // Query: workspace (or the X-Kubeport-Workspace header), from and to as
 // RFC3339 timestamps. Records are selected by window overlap, because a
@@ -87,7 +90,9 @@ func (h *Hub) metering(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// clusterMeters reads one cluster's usage records as the caller's identity.
+// clusterMeters reads one cluster's usage records as the caller's identity,
+// following Kubernetes list pagination cursors so no billing records are
+// silently truncated past a single page limit.
 func (h *Hub) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time) clusterMeters {
 	out := clusterMeters{Cluster: cluster}
 	sc, err := h.scope(ctx, p, cluster, ws)
@@ -100,15 +105,26 @@ func (h *Hub) clusterMeters(ctx context.Context, p *identity.Principal, cluster,
 		out.Error = err.Error()
 		return out
 	}
-	list, err := sc.dyn.Resource(kinds.GVR(&found)).Namespace("").List(ctx, metav1.ListOptions{Limit: 5000})
-	if err != nil {
-		out.Error = err.Error()
-		return out
+
+	res := sc.dyn.Resource(kinds.GVR(&found)).Namespace("")
+	var items []unstructured.Unstructured
+	cont := ""
+	for {
+		list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+		items = append(items, list.Items...)
+		cont = list.GetContinue()
+		if cont == "" {
+			break
+		}
 	}
 
 	byMetric := map[string]*metricTotal{}
-	for i := range list.Items {
-		spec, _ := list.Items[i].Object["spec"].(map[string]any)
+	for i := range items {
+		spec, _ := items[i].Object["spec"].(map[string]any)
 		if spec == nil {
 			continue
 		}
@@ -195,21 +211,38 @@ func formatTime(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// addDecimal sums two unsigned decimal strings.
-//
-// Usage quantities are decimal strings, not float64, because a billing total
-// that drifts in the last digit is a support ticket. The values the metering
-// controller emits are non-negative; a stray sign is dropped rather than
-// corrupting the sum.
+// addDecimal sums two decimal strings with exact rational arithmetic (math/big.Rat)
+// to eliminate IEEE-754 floating-point drift in billing rollups.
 func addDecimal(a, b string) string {
-	af, errA := strconv.ParseFloat(a, 64)
-	bf, errB := strconv.ParseFloat(b, 64)
-	if errA != nil {
-		af = 0
+	ra := parseRatOrZero(a)
+	rb := parseRatOrZero(b)
+	sum := new(big.Rat).Add(ra, rb)
+	if sum.Sign() < 0 {
+		sum.SetInt64(0)
 	}
-	if errB != nil {
-		bf = 0
+	return trimDecimal(sum.FloatString(6))
+}
+
+func parseRatOrZero(s string) *big.Rat {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return new(big.Rat)
 	}
-	sum := af + bf
-	return strconv.FormatFloat(sum, 'f', -1, 64)
+	r, ok := new(big.Rat).SetString(s)
+	if !ok || r.Sign() < 0 {
+		return new(big.Rat)
+	}
+	return r
+}
+
+func trimDecimal(s string) string {
+	if !strings.Contains(s, ".") {
+		return s
+	}
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	if s == "" {
+		return "0"
+	}
+	return s
 }

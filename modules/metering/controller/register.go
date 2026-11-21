@@ -34,8 +34,12 @@ func Register(mgr ctrl.Manager) error {
 	}
 	// The collector is the producer the rest of the module consumes: without
 	// it there is no UsageRecord to price, so it starts with the reconcilers.
-	if err := (&Collector{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	collector := &Collector{Client: mgr.GetClient()}
+	if err := collector.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("usage collector: %w", err)
+	}
+	if err := (&PodMeterReconciler{Client: mgr.GetClient(), Collector: collector}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("pod meter controller: %w", err)
 	}
 	return nil
 }

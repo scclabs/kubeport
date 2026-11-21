@@ -19,9 +19,14 @@
 package sandboxpack
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -189,25 +194,54 @@ func UploadEndpoint(claim *sandboxv1alpha1.SandboxClaim) string {
 	return path.Join("/api/v1/sandboxes", claim.Name, "files")
 }
 
-// Pod builds the sandbox pod.
+// TemplateHash returns a deterministic short hash of the SandboxPool fields
+// that shape a warm sandbox pod. PoolReconciler stamps it onto warm sandboxes
+// so spec updates refresh idle warm pods without disrupting claimed sessions.
+func TemplateHash(pool *sandboxv1alpha1.SandboxPool) string {
+	type snapshot struct {
+		Image            string                              `json:"image"`
+		RuntimeClassName sandboxv1alpha1.SandboxRuntimeClass `json:"runtimeClassName"`
+		InstanceType     string                              `json:"instanceType"`
+		ResourcePool     string                              `json:"resourcePool"`
+		NetworkMode      string                              `json:"networkMode"`
+		EgressAllowlist  []string                            `json:"egressAllowlist,omitempty"`
+		Env              map[string]string                   `json:"env,omitempty"`
+	}
+	allow := append([]string(nil), pool.Spec.EgressAllowlist...)
+	sort.Strings(allow)
+	raw, _ := json.Marshal(snapshot{
+		Image:            pool.Spec.Image,
+		RuntimeClassName: pool.Spec.RuntimeClassName,
+		InstanceType:     pool.Spec.InstanceType,
+		ResourcePool:     pool.Spec.ResourcePool,
+		NetworkMode:      NetworkModeOrDefault(pool.Spec.NetworkMode),
+		EgressAllowlist:  allow,
+		Env:              pool.Spec.Env,
+	})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
+// Pod builds the sandbox pod without ResourcePool placement overrides.
+func Pod(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, it *workspacev1alpha1.InstanceTypeSpec, spec *PodShape) *corev1.Pod {
+	return PodWithPool(sbx, pool, nil, it, spec)
+}
+
+// PodWithPool builds the sandbox pod with ResourcePool placement.
 //
 // The shape is deliberately minimal — one container, no service account
 // token, no writable image layer — because everything in it is untrusted code.
 // Two things are platform-owned and can never be overridden by the image: the
 // emptyDir at /workspace (bootstrap files land there) and the read-only agent
 // install directory, mounted first in PATH.
-func Pod(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, it *workspacev1alpha1.InstanceTypeSpec, spec *PodShape) *corev1.Pod {
+func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, rp *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, spec *PodShape) *corev1.Pod {
 	if spec == nil {
 		spec = &PodShape{}
 	}
 	ns := wellknown.WorkspaceNamespace(sbx.Spec.Workspace)
 
 	resources := kubeutil.ResourceList(it)
-	nodeSelector := kubeutil.CopyMap(it.NodeSelector)
-	var tolerations []corev1.Toleration
-	if t := kubeutil.Toleration(it.Toleration); t != nil {
-		tolerations = append(tolerations, *t)
-	}
+	nodeSelector, tolerations := kubeutil.PlacementFor(rp, it)
 
 	env := kubeutil.MergeMaps(pool.Spec.Env, spec.Env)
 	env["HOME"] = "/root"
@@ -266,8 +300,8 @@ func Pod(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, it *wo
 	pod.Spec.AutomountServiceAccountToken = &no
 	pod.Spec.EnableServiceLinks = &no
 
-	// Put the platform tools first in PATH without rewriting the image's own
-	// PATH, which may point at a virtualenv or a toolchain the user relies on.
+	// Put the platform tools first in PATH while preserving any explicit PATH
+	// provided by the pool or claim env.
 	addPath(pod, "/opt/kubeport/bin")
 	return pod
 }
@@ -282,12 +316,21 @@ type PodShape struct {
 	PriorityClassName string
 }
 
-// addPath prepends dir to the container's PATH.
+// addPath prepends dir to the container's PATH without clobbering a caller's
+// custom PATH (e.g. virtualenv or conda bin directories).
 func addPath(pod *corev1.Pod, dir string) {
 	if len(pod.Spec.Containers) == 0 {
 		return
 	}
 	c := &pod.Spec.Containers[0]
+	for i := range c.Env {
+		if c.Env[i].Name == "PATH" {
+			if !strings.HasPrefix(c.Env[i].Value, dir+":") && c.Env[i].Value != dir {
+				c.Env[i].Value = dir + ":" + c.Env[i].Value
+			}
+			return
+		}
+	}
 	c.Env = append([]corev1.EnvVar{{Name: "PATH", Value: dir + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}, c.Env...)
 }
 

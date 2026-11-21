@@ -53,6 +53,10 @@ func Build() map[string]any {
 	for i := range kinds.Kinds {
 		k := &kinds.Kinds[i]
 		name := "/api/v1/" + k.Plural
+		v1Base := "/v1/" + k.Plural
+		if k.Namespaced {
+			v1Base = "/v1/workspaces/{workspace}/" + k.Plural
+		}
 		ref := "#/components/schemas/" + k.Kind
 		namespaced := k.Namespaced
 
@@ -69,7 +73,7 @@ func Build() map[string]any {
 						"total": map[string]any{"type": "integer"},
 					},
 				})}),
-			"post": operation(k.Kind, "create "+k.Plural, "Create one "+k.Kind+". Honors scclabs.dev/idempotency-key.",
+			"post": operation(k.Kind, "create "+k.Plural, "Create one "+k.Kind+". Honors Idempotency-Key and scclabs.dev/idempotency-key.",
 				[]any{clusterParam(), workspaceParam(namespaced)},
 				map[string]any{
 					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
@@ -97,9 +101,79 @@ func Build() map[string]any {
 				map[string]any{"200": jsonResponse("The object after the action.", map[string]any{"$ref": ref}),
 					"404": errorResponse("No such object.")}, optionalBody()),
 		}
+		v1Params := []any{queryParam("cluster", "target cluster")}
+		if k.Namespaced {
+			v1Params = append([]any{workspacePathParam()}, v1Params...)
+		}
+		paths[v1Base] = map[string]any{
+			"get": operation(k.Kind, "v1 list "+k.Plural, "List "+k.Plural+" via the canonical /v1 REST API.",
+				v1Params, map[string]any{"200": jsonResponse("A page of objects.", map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"items": map[string]any{"type": "array", "items": refOrNil(ref)},
+						"total": map[string]any{"type": "integer"},
+					},
+				})}),
+			"post": operation(k.Kind, "v1 create "+k.Plural, "Create one "+k.Kind+" via the canonical /v1 REST API. Honors Idempotency-Key (24h replay/conflict).",
+				append(v1Params, idempotencyKeyParam()),
+				map[string]any{
+					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
+					"409": errorResponse("Conflict or Idempotency-Key payload mismatch."),
+				}, bodyRef(&k.Kind)),
+		}
 		tags = append(tags, map[string]string{"name": k.Kind, "description": k.Group + "/" + k.Version})
 	}
 
+	paths["/.well-known/jwks.json"] = map[string]any{
+		"get": operation("STS", "get jwks", "Public Ed25519 JWKS for offline STS JWT verification by spoke data-plane gateways.", nil,
+			map[string]any{"200": jsonResponse("RFC 8037 OKP JWKS.", map[string]any{"type": "object"})}),
+	}
+	paths["/v1/sts/token"] = map[string]any{
+		"post": operation("STS", "issue sts token", "Mint a short-lived Ed25519 JWT bounded to the caller's authorized cluster and workspace.", nil,
+			map[string]any{
+				"200": jsonResponse("Signed STS JWT and expiry.", map[string]any{"type": "object"}),
+				"403": errorResponse("Requested cluster or workspace exceeds caller scope."),
+			}, map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"audience":    map[string]any{"type": "string"},
+					"cluster":     map[string]any{"type": "string"},
+					"workspace":   map[string]any{"type": "string"},
+					"scope":       map[string]any{"type": "string"},
+					"resource":    map[string]any{"type": "string"},
+					"ttl_seconds": map[string]any{"type": "integer"},
+				},
+			}),
+	}
+	paths["/v1/workspaces/{workspace}/workloads"] = map[string]any{
+		"get": operation("Workloads", "list workspace workloads", "Cursor-paginated desired, observed, and archived workloads from the Hub store.",
+			[]any{
+				workspacePathParam(),
+				queryParam("cluster", "filter by cluster"),
+				queryParam("kind", "filter by workload kind"),
+				queryParam("phase", "filter by phase"),
+				queryParam("page_size", "maximum items per page"),
+				queryParam("page_token", "opaque cursor from previous response"),
+			},
+			map[string]any{"200": jsonResponse("A page of workload records.", map[string]any{"type": "object"})}),
+	}
+	paths["/v1/workspaces/{workspace}/metering"] = map[string]any{
+		"get": operation("Metering", "v1 workspace metering", "Exact-decimal usage totals for one workspace across clusters.",
+			[]any{workspacePathParam(), queryParam("from", "RFC3339 window start"), queryParam("to", "RFC3339 window end")},
+			map[string]any{"200": jsonResponse("Totals and per-cluster split.", map[string]any{"type": "object"})}),
+	}
+	paths["/v1/clusters"] = map[string]any{
+		"get": operation("Clusters", "v1 list clusters", "Every ManagedCluster the hub knows, with health.", nil,
+			map[string]any{"200": jsonResponse("The fleet.", map[string]any{"$ref": "#/components/schemas/ClusterList"})}),
+	}
+	paths["/v1/inventory"] = map[string]any{
+		"get": operation("Clusters", "v1 startable capacity", "Per-flavor startable counts, from the aggregator cache.", nil,
+			map[string]any{"200": jsonResponse("Capacity per cluster and flavor.", map[string]any{"type": "object"})}),
+	}
+	paths["/v1/whoami"] = map[string]any{
+		"get": operation("Identity", "v1 who am I", "The caller's server-side identity.", nil,
+			map[string]any{"200": jsonResponse("The principal.", map[string]any{"$ref": "#/components/schemas/Principal"})}),
+	}
 	paths["/api/v1/clusters"] = map[string]any{
 		"get": operation("Clusters", "list clusters", "Every ManagedCluster the hub knows, with health.", nil,
 			map[string]any{"200": jsonResponse("The fleet.", map[string]any{"$ref": "#/components/schemas/ClusterList"})}),
@@ -122,6 +196,8 @@ func Build() map[string]any {
 		map[string]string{"name": "Clusters", "description": "the aggregation plane"},
 		map[string]string{"name": "Metering", "description": "usage and billing"},
 		map[string]string{"name": "Identity", "description": "who the caller is"},
+		map[string]string{"name": "STS", "description": "short-lived Ed25519 data-plane tokens and public JWKS"},
+		map[string]string{"name": "Workloads", "description": "unified Hub workload ledger"},
 	)
 	sort.Slice(tags, func(i, j int) bool { return tags[i]["name"] < tags[j]["name"] })
 
@@ -130,7 +206,7 @@ func Build() map[string]any {
 		"info": map[string]any{
 			"title":       "kubeport hub",
 			"version":     version,
-			"description": "One semantic API over every compute cluster. Every call is relayed to a spoke as the caller's impersonated identity.",
+			"description": "Unified REST-only control plane API over every compute cluster. External callers integrate strictly through kp-hub REST endpoints; spoke Kubernetes API servers and operators are never exposed externally.",
 		},
 		"servers":  []any{map[string]any{"url": "/"}},
 		"security": []any{map[string][]string{"bearer": {}}},
@@ -295,5 +371,17 @@ func nameParam() map[string]any {
 func actionParam() map[string]any {
 	return map[string]any{"name": "action", "in": "path", "required": true,
 		"description": "one of the kind's actions, e.g. start, stop, scale, logs",
+		"schema":      map[string]any{"type": "string"}}
+}
+
+func workspacePathParam() map[string]any {
+	return map[string]any{"name": "workspace", "in": "path", "required": true,
+		"description": "global tenant workspace name",
+		"schema":      map[string]any{"type": "string"}}
+}
+
+func idempotencyKeyParam() map[string]any {
+	return map[string]any{"name": "Idempotency-Key", "in": "header", "required": false,
+		"description": "client-generated idempotency token (24h replay/conflict window)",
 		"schema":      map[string]any{"type": "string"}}
 }

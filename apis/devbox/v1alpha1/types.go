@@ -41,7 +41,13 @@ type DevBoxSpec struct {
 	// CPU-only box.
 	// +kubebuilder:validation:MinLength=1
 	InstanceType string `json:"instanceType"`
-	// StartSuspended creates the box without starting it.
+	// Suspend controls the runtime state of the box. When set, it takes
+	// precedence over StartSuspended so :start (suspend=false) can wake a box
+	// created with startSuspended=true.
+	// +optional
+	Suspend *bool `json:"suspend,omitempty"`
+	// StartSuspended creates the box without starting it (legacy initial flag;
+	// overridden once spec.suspend is set).
 	// +optional
 	StartSuspended bool `json:"startSuspended,omitempty"`
 	// IdleShutdownMinutes suspends the box after this much inactivity (0 = never).
@@ -107,6 +113,9 @@ type DevBoxStatus struct {
 	// PodName is the running pod.
 	// +optional
 	PodName string `json:"podName,omitempty"`
+	// PodSpecHash is the digest of the currently materialized pod specification.
+	// +optional
+	PodSpecHash string `json:"podSpecHash,omitempty"`
 	// NodeName is the scheduled node.
 	// +optional
 	NodeName string `json:"nodeName,omitempty"`

@@ -25,13 +25,15 @@ import (
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
+const testEd25519PubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
 func testWorkspace() *workspacev1alpha1.Workspace {
 	return &workspacev1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
 		Spec: workspacev1alpha1.WorkspaceSpec{
 			DisplayName: "ACME",
 			Members: []workspacev1alpha1.WorkspaceMember{
-				{Name: "zhangsan", Role: "owner", SSHPublicKeys: []string{"ssh-rsa AAAAone"}},
+				{Name: "zhangsan", Role: "owner", SSHPublicKeys: []string{testEd25519PubKey + " zhangsan@laptop"}},
 				{Name: "lisi", Role: "member"},
 				{Name: "wangwu", Role: "member"},
 			},
@@ -87,15 +89,33 @@ func TestClusterRoleVerbsNarrow(t *testing.T) {
 
 func TestAuthorizedKeysCollectsOnlyKeys(t *testing.T) {
 	keys := AuthorizedKeys(testWorkspace())
-	if len(keys) != 1 || keys[0] != "ssh-rsa AAAAone" {
+	if len(keys) != 1 || keys[0] != testEd25519PubKey {
 		t.Fatalf("AuthorizedKeys() = %v", keys)
 	}
 	sec := AuthorizedKeysSecret(testWorkspace(), "acme", nil)
 	if sec.Namespace != "acme" || sec.Name != wellknown.DevBoxAuthorizedKeysSecret {
 		t.Fatalf("secret identity %s/%s", sec.Namespace, sec.Name)
 	}
-	if got := sec.StringData["authorized_keys"]; got != "ssh-rsa AAAAone\n" {
+	if got := sec.StringData["authorized_keys"]; got != testEd25519PubKey+"\n" {
 		t.Fatalf("authorized_keys = %q", got)
+	}
+}
+
+func TestNormalizeAuthorizedKeyRejectsUnsafeInputs(t *testing.T) {
+	if _, err := NormalizeAuthorizedKey(`command="/bin/sh" ` + testEd25519PubKey); err == nil {
+		t.Fatal("must reject authorized_keys options")
+	}
+	if _, err := NormalizeAuthorizedKey("ssh-rsa AAAAone"); err == nil {
+		t.Fatal("must reject malformed/truncated RSA key")
+	}
+	if _, err := NormalizeAuthorizedKey(testEd25519PubKey + "\n" + testEd25519PubKey); err == nil {
+		t.Fatal("must reject multi-line keys")
+	}
+	ws := testWorkspace()
+	ws.Spec.Members[0].SSHPublicKeys = append(ws.Spec.Members[0].SSHPublicKeys, `command="/bin/id" `+testEd25519PubKey)
+	got := KeyLines(ws, nil)
+	if len(got) != 1 || got[0] != testEd25519PubKey {
+		t.Fatalf("KeyLines leaked unsafe key: %v", got)
 	}
 }
 

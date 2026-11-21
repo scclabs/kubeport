@@ -207,12 +207,12 @@ func AuthorizedKeys(ws *workspacev1alpha1.Workspace) []string {
 	var out []string
 	for _, m := range ws.Spec.Members {
 		for _, k := range m.SSHPublicKeys {
-			if k != "" {
-				out = append(out, k)
+			if norm, err := NormalizeAuthorizedKey(k); err == nil {
+				out = append(out, norm)
 			}
 		}
 	}
-	return out
+	return dedupe(out)
 }
 
 // AuthorizedKeysSecret builds the workspace key secret in the tenant namespace.

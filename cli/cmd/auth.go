@@ -29,7 +29,7 @@ func NewAuthCommand(a *ui.Attributes) *cobra.Command {
 		Use:   "auth",
 		Short: "Manage login state and API keys",
 	}
-	c.AddCommand(newAuthLogin(a), newAuthLogout(a), newAuthWhoami(a), newAuthToken(a), newAuthKubeconfig(a))
+	c.AddCommand(newAuthLogin(a), newAuthLogout(a), newAuthWhoami(a), newAuthToken(a), newAuthSTS(a))
 	return c
 }
 
@@ -199,62 +199,59 @@ func newAuthToken(a *ui.Attributes) *cobra.Command {
 	}
 }
 
-// newAuthKubeconfig builds `kpctl auth kubeconfig`.
+// newAuthSTS builds `kpctl auth sts`.
 //
-// The hub is not a token issuer: as the aggregation plane, it accepts the same
-// API key over the Kubernetes proxy that kpctl itself sends. So "logging
-// kubectl in" is emitting a kubeconfig whose server is /k8s/clusters/{cluster}
-// and whose token is the API key — no second credential to rotate, and the
-// spoke still applies the caller's impersonated RBAC.
-func newAuthKubeconfig(a *ui.Attributes) *cobra.Command {
-	var cluster string
+// External callers never talk directly to spoke Kubernetes API servers; for
+// data-plane access (SSH gateway, inference proxy, S3/object storage, file
+// agent) kp-hub mints a short-lived Ed25519 JWT bounded to the caller's
+// authorized cluster and workspace, verified offline by spoke gateways via
+// /.well-known/jwks.json.
+func newAuthSTS(a *ui.Attributes) *cobra.Command {
+	var audience, scope, resource string
+	var ttlSeconds int64
 	c := &cobra.Command{
-		Use:   "kubeconfig",
-		Short: "Print a kubeconfig that points kubectl at any cluster through kp-hub",
+		Use:   "sts",
+		Short: "Mint a short-lived Ed25519 STS JWT for spoke data-plane access",
 		Args:  noArgs,
-		RunE: newRunE(a, func(_ *cobra.Command) error {
-			if cluster == "" {
-				return &ui.Error{
-					Code:    "CLUSTER_REQUIRED",
-					Message: "--cluster is required",
-					Hint:    "run `kpctl cluster list` to see the registered clusters",
-				}
-			}
+		RunE: newRunE(a, func(c *cobra.Command) error {
 			cl, err := hubapi.NewClient(a)
 			if err != nil {
 				return err
 			}
-			if cl.APIKey == "" {
-				return &ui.Error{
-					Code:    "NO_API_KEY",
-					Message: "no API key configured",
-					Hint:    "run `kpctl auth login --hub <url> --api-key kp_sk_...`",
-				}
+			body := map[string]any{
+				"cluster":   cl.Cluster,
+				"workspace": cl.Workspace,
 			}
-			name := "kubeport-" + cluster
-			out := map[string]any{
-				"apiVersion": "v1",
-				"kind":       "Config",
-				"clusters": []any{map[string]any{
-					"name": name,
-					"cluster": map[string]any{
-						"server": cl.HubURL + "/k8s/clusters/" + cluster,
-					},
-				}},
-				"users": []any{map[string]any{
-					"name": name,
-					"user": map[string]any{"token": cl.APIKey},
-				}},
-				"contexts": []any{map[string]any{
-					"name":    name,
-					"context": map[string]any{"cluster": name, "user": name, "namespace": ""},
-				}},
-				"current-context": name,
+			if audience != "" {
+				body["audience"] = audience
 			}
-			return ui.Render(os.Stdout, "yaml", out)
+			if scope != "" {
+				body["scope"] = scope
+			}
+			if resource != "" {
+				body["resource"] = resource
+			}
+			if ttlSeconds > 0 {
+				body["ttl_seconds"] = ttlSeconds
+			}
+			var out map[string]any
+			if err := cl.Post(c.Context(), "/v1/sts/token", body, &out); err != nil {
+				return err
+			}
+			if a.Output != "table" {
+				return emit(a, out)
+			}
+			if tok, ok := out["access_token"].(string); ok && tok != "" {
+				_, _ = os.Stdout.WriteString(tok + "\n")
+				return nil
+			}
+			return emit(a, out)
 		}),
 	}
-	c.Flags().StringVar(&cluster, "cluster", "", "cluster the kubeconfig targets (required)")
+	c.Flags().StringVar(&audience, "audience", "", "target data-plane audience (e.g. ssh-gateway, inference, fileagent)")
+	c.Flags().StringVar(&scope, "scope", "", "data-plane capability scope (e.g. ssh:connect, files:rw)")
+	c.Flags().StringVar(&resource, "resource", "", "optional target resource name")
+	c.Flags().Int64Var(&ttlSeconds, "ttl", 0, "token lifetime in seconds (bounded by hub maximum)")
 	return c
 }
 

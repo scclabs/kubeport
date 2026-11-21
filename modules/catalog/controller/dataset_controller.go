@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	catalogv1alpha1 "github.com/scclabs/kubeport/apis/catalog/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/modules/catalog/pkg/catalogpack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -75,12 +76,9 @@ func (r *DatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 }
 
 func (r *DatasetReconciler) versions(ctx context.Context, ds *catalogv1alpha1.Dataset) ([]string, error) {
-	ns := ds.Spec.Workspace
-	if ns == "" {
-		ns = wellknown.SystemNamespace
-	}
+	ns := resolveCatalogNamespace(ds.Namespace, ds.Spec.Workspace)
 	var list catalogv1alpha1.DatasetVersionList
-	if err := r.List(ctx, &list, client.InNamespace(wellknown.WorkspaceNamespace(ns))); err != nil {
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil, fmt.Errorf("list dataset versions: %w", err)
 	}
 	out := make([]string, 0, len(list.Items))
@@ -134,12 +132,24 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.writeDSVersionStatus(ctx, &v, base)
 	}
 
-	ns, err := r.familyNamespace(ctx, v.Spec.Dataset)
+	ns, err := r.familyNamespace(ctx, v.Namespace, v.Spec.Dataset)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	if v.Spec.SourceType == catalogv1alpha1.SourceSharedVolume {
+		var sv storagev1alpha1.SharedVolume
+		if err := r.Get(ctx, client.ObjectKey{Name: v.Spec.SharedVolume}, &sv); err != nil {
+			if apierrors.IsNotFound(err) {
+				v.Status.Phase = wellknown.PhasePending
+				kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
+					Type: condMaterialized, Status: metav1.ConditionFalse, Reason: "SharedVolumeMissing",
+					Message: "shared volume " + v.Spec.SharedVolume + " does not exist", ObservedGeneration: v.Generation,
+				})
+				return ctrl.Result{RequeueAfter: requeueCatalog}, r.writeDSVersionStatus(ctx, &v, base)
+			}
+			return ctrl.Result{}, fmt.Errorf("get sharedvolume: %w", err)
+		}
 		v.Status.Phase = wellknown.PhaseRunning
 		v.Status.MaterializedPath = catalogpack.MaterializedPath(catalogpack.DatasetMountPath(&v), v.Spec.Version)
 		kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
@@ -160,6 +170,17 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		claim = *want
 	} else if err != nil {
 		return ctrl.Result{}, fmt.Errorf("get dataset claim: %w", err)
+	}
+
+	digest := catalogpack.ExpectedDigest(v.Spec.SourceType, v.Spec.Source, v.Spec.Revision)
+	if catalogpack.IsMaterialized(&claim, digest) {
+		v.Status.Phase = wellknown.PhaseRunning
+		v.Status.MaterializedPath = catalogpack.MaterializedPath(catalogpack.DatasetMountPath(&v), v.Spec.Version)
+		kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
+			Type: condMaterialized, Status: metav1.ConditionTrue, Reason: "ClaimMaterialized",
+			Message: "data already present in " + claimName, ObservedGeneration: v.Generation,
+		})
+		return ctrl.Result{}, r.writeDSVersionStatus(ctx, &v, base)
 	}
 
 	pod := catalogpack.MaterializePod(
@@ -193,6 +214,16 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	switch cur.Status.Phase {
 	case corev1.PodSucceeded:
+		if claim.Annotations == nil || claim.Annotations[wellknown.AnnotationMaterializedDigest] != digest {
+			claimBase := claim.DeepCopy()
+			if claim.Annotations == nil {
+				claim.Annotations = map[string]string{}
+			}
+			claim.Annotations[wellknown.AnnotationMaterializedDigest] = digest
+			if err := r.Patch(ctx, &claim, client.MergeFrom(claimBase)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("stamp materialized digest: %w", err)
+			}
+		}
 		v.Status.Phase = wellknown.PhaseRunning
 		v.Status.SizeBytes = int64(v.Spec.SizeGiB) << 30
 		v.Status.MaterializedPath = catalogpack.MaterializedPath(catalogpack.DatasetMountPath(&v), v.Spec.Version)
@@ -213,19 +244,19 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{RequeueAfter: requeueCatalog}, r.writeDSVersionStatus(ctx, &v, base)
 }
 
-func (r *DatasetVersionReconciler) familyNamespace(ctx context.Context, family string) (string, error) {
+func (r *DatasetVersionReconciler) familyNamespace(ctx context.Context, versionNS, family string) (string, error) {
 	var ds catalogv1alpha1.Dataset
-	if err := r.Get(ctx, client.ObjectKey{Name: family}, &ds); err != nil {
+	err := r.Get(ctx, client.ObjectKey{Namespace: versionNS, Name: family}, &ds)
+	if apierrors.IsNotFound(err) && versionNS != wellknown.SystemNamespace {
+		err = r.Get(ctx, client.ObjectKey{Namespace: wellknown.SystemNamespace, Name: family}, &ds)
+	}
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", fmt.Errorf("dataset %q does not exist", family)
 		}
 		return "", fmt.Errorf("get dataset: %w", err)
 	}
-	ws := ds.Spec.Workspace
-	if ws == "" {
-		ws = wellknown.SystemNamespace
-	}
-	return wellknown.WorkspaceNamespace(ws), nil
+	return resolveCatalogNamespace(ds.Namespace, ds.Spec.Workspace), nil
 }
 
 func (r *DatasetVersionReconciler) writeDSVersionStatus(ctx context.Context, v, base *catalogv1alpha1.DatasetVersion) error {

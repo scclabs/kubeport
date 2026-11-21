@@ -1,6 +1,8 @@
 # 用户使用指南（七）：计算负载日志检索、GPU/LLM 监控与故障归因诊断
 
-本指南介绍如何通过 `kp-hub` 统一可观测性接口、Web 控制台、`kpctl` CLI 以及第三方 Grafana 数据源，实时或回溯查看开发机（`DevBox`）、分布式训练（`TrainJob`）、推理服务（`InferService`）与强化学习（`RLJob`）的日志、硬件/引擎监控指标与故障归因报告（架构细节见 [可观测性子模块设计](../design/observability.md)）。
+本指南介绍如何通过 `kp-hub` 统一接口、Web 控制台、`kpctl` CLI 以及持 15 分钟 Ed25519 STS JWT 直连边缘可观测网关（含第三方 Grafana 数据源），实时或回溯查看开发机（`DevBox`）、分布式训练（`TrainingJob`）、推理服务（`InferenceService`）与强化学习（`RLJob`）的日志、硬件/引擎监控指标与故障归因报告（架构细节见 [可观测性子模块设计](../design/observability.md)）。
+
+> **接口边界提示**：KubePort **仅通过中心 `kp-hub` 对外提供控制面与 STS 签发接口**，底层子集群 K8s Operator 与 CRD 不对外开放。下文告警规则声明通过 `kpctl` 或 `kp-hub` `/v1` API 提交并由控制面同步至子集群。
 
 ## 1. 实时流与历史归档多维日志检索
 
@@ -22,11 +24,13 @@ $ kpctl --workspace team-nlp train logs llama3-70b-pretrain --rank all --grep "N
 $ kpctl --workspace team-nlp rl logs grpo-run1 --role rollout
 ```
 
-### 1.2 第三方平台直接调用 REST / SSE 日志接口
+### 1.2 第三方平台直连边缘日志接口（15 分钟 Ed25519 STS JWT）
+
+先向中心 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 获取单资源 15 分钟短效 STS JWT，随后直接访问工作负载响应返回的 `endpoints.logStreamUrl`（零 Hub 带宽瓶颈，边缘网关离线验签）：
 
 ```http
-GET /api/v1/o11y/v1/workspaces/team-nlp/workloads/TrainJob/llama3-70b-pretrain/logs?rank=all&attempt=latest&grep=Error
-Authorization: Bearer kp_sk_...
+GET https://logs.ulcb02.ai-platform.com/v1/streams/trj-ulcb02-9f8e7d6c5b?rank=all&attempt=latest&grep=Error
+Authorization: Bearer <ed25519_sts_jwt>
 Accept: application/x-ndjson
 ```
 
@@ -46,11 +50,11 @@ Accept: application/x-ndjson
 ### 2.2 终端即时快照与租户级 Grafana 数据源接入
 
 - **终端实时观测**：执行 `kpctl --workspace team-nlp top train llama3-70b-pretrain --by-rank` 可直接在命令行查看各节点的实时 Tensor Core 利用率、显存水位与跨节点偏斜度。
-- **挂载自有 Grafana**：在 Grafana 中新建标准 Prometheus Data Source，将 URL 配置为：
+- **挂载自有 Grafana**：在 Grafana 中新建标准 Prometheus Data Source，将 URL 指向目标集群边缘观测网关：
   ```text
-  https://hub.kubeport.internal:7443/api/v1/o11y/v1/workspaces/team-nlp/prometheus
+  https://metrics.ulcb02.ai-platform.com/v1/workspaces/team-nlp/prometheus
   ```
-  配置 HTTP Header `Authorization: Bearer kp_sk_...` 后即可使用原生 PromQL 自由绘制团队专属监控面板（`kp-o11y-gateway` 在语法树层自动锁死本租户命名空间边界）。
+  配置鉴权 Header `Authorization: Bearer <ed25519_sts_jwt>` 后即可使用原生 PromQL 自由绘制团队专属监控面板（`kp-o11y-gateway` 离线验签并在语法树层自动锁死 `namespace="ws-{id}"` 租户边界）。
 
 ## 3. 配置租户级告警规则（`AlertRule`）
 

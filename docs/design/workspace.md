@@ -34,6 +34,20 @@ graph TD
     WS --> Queue
 ```
 
+### 1.1 多集群控制面协同：两级 `Tenant`、全局 `Workspace` 与集群锚定 `Queue` 投影
+
+在多集群联邦模式（部署 `kp-hub`，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）下，业务侧面向**跨集群全局 `Workspace`** 操作，而物理集群归属则由下挂的 **`Queue` 锚定**：
+
+```text
+Tenant (DIRECT / WHOLESALE / SUB_TENANT: 计费、冻结与批发总配额边界)
+  └── 全局 Workspace (PG 唯一事实源，确定性命名空间 k8s_namespace = ws-{id}，透传 external_labels)
+        ├── Queue 1 [绑定 bj01 集群 - RTX5090 池]  ──► Sync Engine 推送至 bj01 集群 Namespace + Kueue LocalQueue
+        └── Queue 2 [绑定 ulcb02 集群 - H100 IB 池] ──► Sync Engine 推送至 ulcb02 集群 Namespace + Kueue LocalQueue
+```
+
+- **按需物化命名空间**：只有当全局 `Workspace` 下挂了绑定目标 `cluster_id` 的 `Queue`（`queues.desired_gen != synced_gen`）时，`kp-hub` Sync Engine 才通过 Server-Side Apply 在该子集群自动推送对应的 `Workspace`（`ws-{id}`）、镜像拉取 Secret 与 `Queue` CR；
+- **两级零死账弹性超卖**：中心 `kp-hub` 通过 PostgreSQL 事务咨询锁（`pg_advisory_xact_lock`）实时聚合 `is_active = TRUE` 卡数拦截 `burst_gpus` 与父租户 `wholesale_quotas` 上限；子集群 `QueueReconciler` 同步将其映射为 Kueue 的 **`Cohort`（对应父级 `Tenant` 批发总池）** 与 **`ClusterQueue`/`LocalQueue`（对应子级 `guaranteed_gpus` 保底与 `burst_gpus` 弹性借用）**，安全实现 B2B2B 渠道商多客户错峰超卖。
+
 ## 2. 源码包结构与原 `wutz/workspace` 纯函数契约
 
 ```text
@@ -91,8 +105,8 @@ modules/workspace/
 ### 3.2 `Workspace` 二维权限配置模板与配额模型
 
 对齐原 `wutz/workspace` 与 PRD v3.0 的**「权限策略（能执行哪些动作） × 授权范围（作用到哪些专属/共享资源池）」**两维模型：
-- **成员与用户组绑定（`spec.members[]`）**：除基础空间级角色（`owner` | `admin` | `member` | `viewer`）外，支持可选字段 `allowedResourcePools[]` 将特定成员或子团队限制在指定子资源池集合内（准入层结合 `Impersonate-User` 校验请求目标池是否在成员授权范围内）。
-- **零信任 RBAC 红线（`pkg/tenancy`）**：动态生成集群级 `ClusterRole` `kp-ws-{ws}-{role}` 并在 `{ws}` 内绑定 `RoleBinding`（同步绑定 `Impersonate-Group: kp:workspace:{ws}` 组及 [pkg/kf](https://pkg.go.dev/github.com/wutz/workspace/pkg/kf) 中 `trainer.kubeflow.org` 只读观测权限）；**严禁向任何租户普通角色开放直接 `create/update/patch` 原生 `Pod`、`PersistentVolume`、`ResourceQuota`、`NetworkPolicy` 或 `pods/exec` 全空间通配权限**，确保所有容器只能由受信任 Operator 按安全基线渲染。
+- **成员与用户组绑定（`spec.members[]`）**：除基础空间级角色（`owner` | `admin` | `member` | `viewer`）外，支持可选字段 `allowedResourcePools[]` 将特定成员或子团队限制在指定子资源池集合内（由中心 `kp-hub` IAM 网关结合 `iam_bindings` 与目标 `Queue` / `ResourcePool` 授权范围完成强校验，不向外部用户暴露子集群 `kube-apiserver`）。
+- **子集群内部零信任 RBAC 红线（`pkg/tenancy`）**：控制器在算力子集群内部纵深生成受限 `ClusterRole` `kp-ws-{ws}-{role}` 与 `{ws}` 命名空间内 `RoleBinding`（作为集群内部最小权限纵深隔离边界，不对外部终端用户开放直连）；**严禁向任何非控制面角色开放直接 `create/update/patch` 原生 `Pod`、`PersistentVolume`、`ResourceQuota`、`NetworkPolicy` 或 `pods/exec` 全空间通配权限**，确保所有容器只能由受信任 Operator 按安全基线渲染。
 - **全局 SSH 公钥一次登记处处生效**：成员级 `SSHPublicKeys` 与独立 `SSHKey` CR 由 `SSHKeyReconciler` 校验指纹后合并写入 `{workspace}/kubeport-ssh-authorized-keys` Secret；成员移出空间时，下一轮调谐原子撤回其 `RoleBinding` 并从聚合公钥 Secret 中剔除其全部公钥。
 
 ### 3.3 租户间东西向网络隔离（[Cilium](https://docs.cilium.io/en/stable/) / K8s `NetworkPolicy`）

@@ -52,7 +52,7 @@ func testFlavor() *workspacev1alpha1.InstanceTypeSpec {
 
 func TestMasterAddrIsRankZeroDNS(t *testing.T) {
 	job := testJob()
-	if got := MasterAddr(job); got != "llama-0.acme.svc:29500" {
+	if got := MasterAddr(job); got != "llama-0.llama-master.acme.svc:29500" {
 		t.Fatalf("MasterAddr = %q", got)
 	}
 }
@@ -63,7 +63,7 @@ func TestRendezvousEnvCarriesRankAndWorld(t *testing.T) {
 	if env["RANK"] != "2" || env["WORLD_SIZE"] != "4" {
 		t.Fatalf("env = %v", env)
 	}
-	if env["MASTER_ADDR"] != "llama-0.acme.svc" || env["MASTER_PORT"] != "29500" {
+	if env["MASTER_ADDR"] != "llama-0.llama-master.acme.svc" || env["MASTER_PORT"] != "29500" {
 		t.Fatalf("rendezvous = %v", env)
 	}
 	if env["WANDB"] != "1" {
@@ -79,9 +79,16 @@ func TestRendezvousEnvCarriesRankAndWorld(t *testing.T) {
 
 func TestWorkerLabelsAndRank(t *testing.T) {
 	job := testJob()
-	pod := Worker(job, testFlavor(), 3)
+	job.Status.SuspectedBadNodes = []string{"gpu-node-bad"}
+	pool := &workspacev1alpha1.ResourcePoolSpec{
+		NodeSelector: map[string]string{"pool": "h800"},
+	}
+	pod := WorkerWithPool(job, pool, testFlavor(), 3)
 	if pod.Name != "llama-3" {
 		t.Fatalf("pod name = %q", pod.Name)
+	}
+	if pod.Spec.Hostname != "llama-3" || pod.Spec.Subdomain != "llama-master" {
+		t.Fatalf("hostname/subdomain = %q/%q", pod.Spec.Hostname, pod.Spec.Subdomain)
 	}
 	if pod.Labels["kubeport.scclabs.dev/rank"] != "3" {
 		t.Fatalf("rank label = %q", pod.Labels["kubeport.scclabs.dev/rank"])
@@ -94,6 +101,21 @@ func TestWorkerLabelsAndRank(t *testing.T) {
 	}
 	if !pod.Spec.HostNetwork {
 		t.Fatal("multi-node RDMA needs host networking")
+	}
+	if pod.Spec.NodeSelector["pool"] != "h800" {
+		t.Fatalf("pool nodeSelector not merged: %v", pod.Spec.NodeSelector)
+	}
+	if pod.Spec.Affinity == nil || pod.Spec.Affinity.NodeAffinity == nil {
+		t.Fatal("suspected bad nodes must produce node anti-affinity")
+	}
+	var hasShm bool
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == "dshm" && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory {
+			hasShm = true
+		}
+	}
+	if !hasShm {
+		t.Fatal("training worker must mount memory-backed /dev/shm")
 	}
 	if got := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceName("rdma/hca")]; got.Value() != 1 {
 		t.Fatalf("rdma request = %v", got.String())
@@ -119,10 +141,14 @@ func TestMasterServiceIsHeadless(t *testing.T) {
 }
 
 func TestPodGroupNeedsEveryWorker(t *testing.T) {
-	pg := PodGroup(testJob())
+	pg := PodGroupWithFlavor(testJob(), testFlavor())
 	member, _, _ := unstructured.NestedInt64(pg.Object, "spec", "minMember")
 	if member != 4 {
 		t.Fatalf("minMember = %d", member)
+	}
+	gpus, _, _ := unstructured.NestedString(pg.Object, "spec", "minResources", "nvidia.com/gpu")
+	if gpus != "32" {
+		t.Fatalf("minResources nvidia.com/gpu = %q, want 32 (4 workers * 8 GPUs)", gpus)
 	}
 	if pg.GetNamespace() != "acme" || pg.GetName() != "llama" {
 		t.Fatalf("podgroup = %s/%s", pg.GetNamespace(), pg.GetName())

@@ -233,4 +233,29 @@ func TestRuntimeClassName(t *testing.T) {
 	}
 }
 
+func TestTemplateHashChangesOnSpecUpdate(t *testing.T) {
+	pool := testPool()
+	h1 := TemplateHash(pool)
+	pool.Spec.Image = "python:3.13-slim"
+	h2 := TemplateHash(pool)
+	if h1 == h2 || h1 == "" {
+		t.Fatalf("template hash did not change across image update: %q vs %q", h1, h2)
+	}
+}
+
+func TestAddPathPreservesCustomPath(t *testing.T) {
+	pod := Pod(testSandbox(), testPool(), testFlavor(), &PodShape{
+		Env: map[string]string{"PATH": "/opt/venv/bin:/usr/bin"},
+	})
+	var pathVal string
+	for _, e := range pod.Spec.Containers[0].Env {
+		if e.Name == "PATH" {
+			pathVal = e.Value
+		}
+	}
+	if pathVal != "/opt/kubeport/bin:/opt/venv/bin:/usr/bin" {
+		t.Fatalf("custom PATH was not preserved: %q", pathVal)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }

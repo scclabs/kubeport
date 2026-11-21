@@ -111,12 +111,16 @@ func numericSuffix(s string) (int64, bool) {
 	return n, true
 }
 
-// MaterializePod downloads one artifact version into its claim.
+// MaterializePod downloads one artifact version into a staging directory on
+// its claim, verifies checksums, and atomically promotes to the target path.
 func MaterializePod(name, namespace, claim, sourceType, source, revision, dest string) *corev1.Pod {
 	env := map[string]string{
-		"KP_SOURCE_TYPE": sourceType,
-		"KP_SOURCE":      source,
-		"KP_DEST":        dest,
+		"KP_SOURCE_TYPE":     sourceType,
+		"KP_SOURCE":          source,
+		"KP_DEST":            dest,
+		"KP_STAGING_DIR":     strings.TrimSuffix(dest, "/") + "/.staging",
+		"KP_VERIFY_CHECKSUM": "true",
+		"KP_ATOMIC_PROMOTE":  "true",
 	}
 	if revision != "" {
 		env["KP_REVISION"] = revision
@@ -159,10 +163,11 @@ func VersionPodName(kind, name, version string) string {
 	return "kp-pull-" + wellknown.SanitizeName(kind) + "-" + wellknown.SanitizeName(name) + "-" + wellknown.SanitizeName(version)
 }
 
-// ClaimFor builds the claim that backs a version.
+// ClaimFor builds the claim that backs a version. Invalid or empty sizes fall
+// back safely to 100Gi instead of panicking the controller.
 func ClaimFor(name, namespace, claimName, size, storageClass string) *corev1.PersistentVolumeClaim {
-	q := resource.MustParse(size)
-	if q.Sign() <= 0 {
+	q, err := resource.ParseQuantity(size)
+	if err != nil || q.Sign() <= 0 {
 		q = resource.MustParse("100Gi")
 	}
 	return &corev1.PersistentVolumeClaim{
@@ -184,19 +189,34 @@ func ClaimFor(name, namespace, claimName, size, storageClass string) *corev1.Per
 	}
 }
 
+// ExpectedDigest builds the deterministic marker stamped onto a claim once its
+// artifact has been verified and promoted.
+func ExpectedDigest(sourceType catalogv1alpha1.ArtifactSourceType, source, revision string) string {
+	return string(sourceType) + ":" + source + "@" + revision
+}
+
+// IsMaterialized reports whether claim is bound AND stamped with the expected
+// materialized digest, distinguishing an empty bound PVC from a populated one.
+func IsMaterialized(claim *corev1.PersistentVolumeClaim, expectedDigest string) bool {
+	if claim == nil || claim.Status.Phase != corev1.ClaimBound {
+		return false
+	}
+	return expectedDigest != "" && claim.Annotations[wellknown.AnnotationMaterializedDigest] == expectedDigest
+}
+
 // NeedMaterialization reports whether a version still needs its download.
 //
 // SharedVolume sources are already materialized by whoever owns the export, so
 // they are ready as soon as the SharedVolume exists; everything else needs the
-// puller unless pullPolicy is IfNotPresent and the claim is bound and non-empty.
-func NeedMaterialization(sourceType catalogv1alpha1.ArtifactSourceType, pullPolicy string, bound bool) bool {
+// puller unless pullPolicy is IfNotPresent and the claim is already materialized.
+func NeedMaterialization(sourceType catalogv1alpha1.ArtifactSourceType, pullPolicy string, materialized bool) bool {
 	if sourceType == catalogv1alpha1.SourceSharedVolume {
 		return false
 	}
 	if pullPolicy == "Always" {
 		return true
 	}
-	return !bound
+	return !materialized
 }
 
 // ValidateModel checks visibility against ownership.

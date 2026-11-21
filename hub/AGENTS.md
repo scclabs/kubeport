@@ -37,17 +37,18 @@ second opinion about what a TrainJob means.
 
 ```
 hub.go        Config, Hub, New, Start, dial/dialFor
-auth/         caller authentication: bearer token -> *identity.Principal (API key today, OIDC/account login plug in here)
+auth/         caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login)
 clustermgr/   the route pool: Direct kubeconfig or live tunnel per cluster, invalidation on session drop
 aggregator/   cross-cluster SharedInformer cache + per-flavor startable counts
-server/       the wire layer: the route table, middleware chain and console host.
-              Owns no state and no handler — hub hands it a Routes table built
-              in http_table.go. server never imports a handler implementation.
-api/          the HTTP contract: structured errors + codes, the response writers,
-              and the OpenAPI 3.1 document generated from the kind table
+store/        single-PostgreSQL persistence store (workspaces, workloads, metering_records, idempotency_keys) + in-memory dev store
+sts/          Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
+sync/         Level-Triggered Sync Engine: reconciles desired Hub store state to spokes and prunes terminal CRDs after archival
+server/       the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and console host.
+              Owns no state and no handler — hub hands it a Routes table built in http_table.go.
+api/          the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
+v1.go         canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token, and 24h Idempotency-Key middleware
 routes.go     cluster/workspace overviews, /whoami, the kind-path adapters
-http_table.go the endpoint table as data: one named function per URL, handed
-              to server.New. Read this to see the whole API surface at once.
+http_table.go the endpoint table as data: one named function per URL, handed to server.New
 kindapi.go    generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI
 apply.go      server-side apply + `clusters/join`, which mints the enrollment token
 bootstrap.go  enrollment: single-use token -> CSR -> CA-signed agent certificate
@@ -55,35 +56,32 @@ stream.go     pod log resolution and streaming
 exec.go       exec/attach attachment
 sandboxxfer.go tar-over-exec file transfer for sandbox claims (:upload, :download)
 files.go      the volume file relay to the per-tenant kp-fileagent (service proxy)
-proxy.go      /k8s/clusters/{cluster}/... with impersonation
 remote.go     per-caller scoped dynamic client
 cluster.go    kubeconfig secrets, health probes, status writes
-heartbeat.go  the hub's poll-driven liveness: answered beats -> ManagedCluster
-              status (every third beat), and AgentSilent judged from the
-              transport rather than from the timestamp it writes
+heartbeat.go  the hub's poll-driven liveness: answered beats -> ManagedCluster status
 tunnel.go     the tunnel listener wrapper + the cluster health loop
-metering.go   cross-cluster usage rollups
-queries.go    the read projections BOTH protocols call (one implementation)
-rpc.go        ConnectRPC at /api/v1/rpc, same auth and scope as REST
+metering.go   exact-decimal (math/big.Rat) cross-cluster usage rollups with paginated reads
+queries.go    shared read projections called by /v1 and /api/v1 REST handlers
 serve.go      the hub build string and the per-cluster RoundTripper
 inventory.go  the cache's lifecycle hooks and its two HTTP endpoints
 ```
 
-## Two protocols, one implementation
+## REST-only external gateway
 
-`kpctl` and the console speak REST; agents also get ConnectRPC at
-`/api/v1/rpc/...`, defined in `hub/api/proto/kubeport/v1` and generated into
-`hub/api/gen` (`buf generate`; the commands are in `hub/api/buf.gen.yaml`).
-Services: `ClusterService` (List, Get, Inventory), `WorkspaceService`
-(Overview, Quota), `KindService` (List, Get), `MeteringService` (Usage).
+External callers (`kpctl`, console, third-party SaaS platforms, CI) integrate
+exclusively with `kp-hub` over HTTP/JSON REST (`/v1/...` canonical Google AIP
+REST API and `/api/v1/...` console/CLI compatibility routes).
 
-This is not a second API. Every RPC method authenticates through `rpcAuth`,
-which calls the same `h.authenticate` every REST handler calls, then resolves
-its target through the same `resolveScope`, and finally calls the projection in
-`queries.go` that the REST handler also calls. **A new query goes in
-`queries.go`, never in an RPC method** — otherwise the two protocols begin
-answering the same question differently. An unauthenticated RPC call is
-rejected before the handler runs (`hub/rpc_test.go` pins this).
+- **No ConnectRPC / gRPC / Protobuf**: external RPC protocols are intentionally
+  absent so there is only one wire contract to maintain and document.
+- **No external Kubernetes API passthrough**: `/k8s/clusters/*` and
+  `kpctl auth kubeconfig` are intentionally absent; spoke Kubernetes API servers
+  and operators are internal execution planes only.
+- **Data-plane STS direct access**: `POST /v1/sts/token` mints short-lived
+  Ed25519 JWTs strictly bounded to the caller's authorized cluster/workspace;
+  spoke gateways verify them offline against `GET /.well-known/jwks.json`.
+- **Single read projection**: shared queries live in `queries.go` so `/v1` and
+  `/api/v1` never answer the same question differently.
 
 
 ## Authentication

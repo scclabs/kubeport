@@ -12,33 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package server is the hub's wire layer: one HTTP gateway that carries the
-// semantic REST API, the ConnectRPC surface, the Kubernetes API passthrough,
-// the log/exec/transfer stream proxies and the web console.
+// Package server is the hub's wire layer: one REST-only HTTP gateway carrying
+// the canonical /v1 Google AIP REST API, the /api/v1 console/CLI REST API,
+// the /.well-known/jwks.json endpoint, log/exec/transfer streams, and the web
+// console.
 //
-// It owns no state and decides nothing. Every handler mounted here is
-// implemented in package hub, which is where the caller is authenticated, the
-// scope resolved and the spoke's API called. What lives here is the question
-// only this layer can answer: which URL reaches which handler, and what every
-// request passes through on the way — an access log, a panic recoverer, a real
-// client address, and the console's single-page fallback.
-//
-// # Why a separate package
-//
-// The route table is the contract clients compile against: kpctl, the console
-// and any agent-generated script all speak these paths. It changes for reasons
-// that have nothing to do with a handler's logic — a new protocol version, a
-// prefix, a proxy path — so it is reviewed against the table alone. The
-// dependency runs one way: hub imports server to hand it its Routes, and
-// server never imports a handler's implementation.
-//
-// # Two protocols, one door
-//
-// REST and ConnectRPC are mounted under the same /api/v1 prefix on purpose, so
-// one ingress rule, one auth proxy and one audit log cover both. They are not
-// two APIs: an RPC method calls the same projection the REST handler does
-// (hub/queries.go), so a new query cannot be answered one way over HTTP and
-// another over Connect.
+// External integrations talk strictly to this REST gateway; ConnectRPC/gRPC
+// and raw Kubernetes API passthrough (/k8s/clusters/*) are intentionally not
+// exposed.
 package server
 
 import (
@@ -65,9 +46,13 @@ import (
 // built once at start-up, so a handler that is nil is caught by the first
 // request instead of by a route that silently reaches the wrong place.
 type Routes struct {
-	// Probes.
+	// Probes and public JWKS.
 	Health http.HandlerFunc
 	Ready  http.HandlerFunc
+	JWKS   http.HandlerFunc
+
+	// STS data-plane token issuance.
+	STSToken http.HandlerFunc
 
 	// The semantic API's own metadata and identity.
 	Version      http.HandlerFunc
@@ -95,13 +80,15 @@ type Routes struct {
 	ProxyVolumeFile   http.HandlerFunc
 	Metering          http.HandlerFunc
 
-	// The second wire format, and the two addressing schemes under /api/v1.
-	RPC              http.Handler
+	// Canonical Google AIP /v1 REST routes.
+	V1WorkspaceMetering   http.HandlerFunc
+	V1WorkspaceWorkloads  http.HandlerFunc
+	V1WorkspaceCollection http.HandlerFunc
+	V1Collection          http.HandlerFunc
+
+	// The two addressing schemes under /api/v1.
 	ClusterKind      http.HandlerFunc
 	ActiveClusterAPI http.HandlerFunc
-
-	// Native Kubernetes API passthrough.
-	ProxyKubernetes http.HandlerFunc
 
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
 	// embedded one, which is what a release image carries.
@@ -162,11 +149,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // mount installs the router onto the mux exactly once.
-//
-// It is idempotent because Handler and Serve both need the routes and a caller
-// may use either; registering a chi router twice on one ServeMux panics, and a
-// panic at start-up for a calling convention nobody documents is a bad trade
-// for two lines here.
 func (s *Server) mount() {
 	if s.mounted {
 		return
@@ -175,36 +157,13 @@ func (s *Server) mount() {
 	s.mux.Handle("/", s.router())
 }
 
-// router is the route table.
+// router is the REST-only route table:
 //
-//	/healthz, /readyz                    liveness and readiness
-//	/api/v1/version                      hub build
-//	/api/v1/kinds                        the addressable kind inventory
-//	/api/v1/openapi.json                 the semantic API as OpenAPI 3.1
-//	/api/v1/whoami                       the caller's server-side identity
-//	/api/v1/auth/methods                 which sign-in routes exist (public)
-//	/api/v1/auth/login, /auth/logout     password login -> session token
-//	/api/v1/auth/oidc/start, /callback   SSO: redirect out, session back
-//	/api/v1/rpc/...                      ConnectRPC over the same handlers (auth shared)
-//	/api/v1/clusters                     cluster inventory
-//	/api/v1/clusters/join                registration values for a new cluster
-//	/api/v1/clusters/enroll              one-time token exchange for an agent cert
-//	/api/v1/clusters/{cluster}           one cluster, with its overview
-//	/api/v1/clusters/{cluster}/inventory per-flavor startable capacity
-//	/api/v1/inventory                    the same, across every cluster
-//	/api/v1/workspaces/{ws}/overview     tenant ladder across clusters
-//	/api/v1/volumes/{v}/fs/{action}      list, stream or unpack volume files
-//	/api/v1/apply                        server-side apply of a manifest
-//	/api/v1/clusters/{c}/kinds/{k}[/{n}] per-cluster addressing without headers
-//	/api/v1/{kind}[/{name}[:action]]     semantic CRUD, kubectl-shaped
-//	/api/v1/{kind}/{name}/logs           log streaming
-//	/k8s/clusters/{cluster}/{api-path}   native Kubernetes API proxy
-//	/                                    embedded web console
-//
-// The semantic API deliberately mirrors kubectl's grammar — a noun, then a
-// name, then an optional action — because that is the shape an agent already
-// knows. The header-based routing (X-Kubeport-Cluster) exists so a script can
-// set the target once instead of threading it through every path.
+//	/healthz, /readyz                          liveness and readiness
+//	/.well-known/jwks.json                     Ed25519 OKP JWKS for STS verification
+//	/v1/...                                    canonical Google AIP REST API
+//	/api/v1/...                                CLI / web console REST API
+//	/                                          embedded web console
 func (s *Server) router() http.Handler {
 	rt := s.routes
 	r := chi.NewRouter()
@@ -212,12 +171,63 @@ func (s *Server) router() http.Handler {
 
 	r.Get("/healthz", rt.Health)
 	r.Get("/readyz", rt.Ready)
+	if rt.JWKS != nil {
+		r.Get("/.well-known/jwks.json", rt.JWKS)
+	}
 
+	// Canonical Google AIP REST API (/v1).
+	r.Route("/v1", func(r chi.Router) {
+		r.Get("/version", rt.Version)
+		r.Get("/kinds", rt.ListKinds)
+		r.Method(http.MethodGet, "/openapi.json", rt.OpenAPI)
+		r.Get("/whoami", rt.Whoami)
+		if rt.STSToken != nil {
+			r.Post("/sts/token", rt.STSToken)
+		}
+		r.Get("/auth/methods", rt.AuthMethods)
+		r.Post("/auth/login", rt.Login)
+		r.Post("/auth/logout", rt.Logout)
+		r.Get("/auth/oidc/start", rt.OIDCStart)
+		r.Get("/auth/oidc/callback", rt.OIDCCallback)
+		r.Post("/apply", rt.Apply)
+
+		r.Get("/clusters", rt.ListClusters)
+		r.Post("/clusters:join", rt.JoinCluster)
+		r.Post("/clusters:enroll", rt.EnrollAgent)
+		r.Get("/clusters/{cluster}", rt.GetCluster)
+		r.Get("/clusters/{cluster}/overview", rt.ClusterOverview)
+		r.Get("/clusters/{cluster}/inventory", rt.ClusterInventory)
+		r.Get("/inventory", rt.FleetInventory)
+		r.Get("/metering", rt.Metering)
+
+		// Workspace-scoped AIP collections and views.
+		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
+		if rt.V1WorkspaceMetering != nil {
+			r.Get("/workspaces/{workspace}/metering", rt.V1WorkspaceMetering)
+		}
+		if rt.V1WorkspaceWorkloads != nil {
+			r.Get("/workspaces/{workspace}/workloads", rt.V1WorkspaceWorkloads)
+		}
+		if rt.V1WorkspaceCollection != nil {
+			r.HandleFunc("/workspaces/{workspace}/{collection}", rt.V1WorkspaceCollection)
+			r.HandleFunc("/workspaces/{workspace}/{collection}/*", rt.V1WorkspaceCollection)
+		}
+
+		if rt.V1Collection != nil {
+			r.HandleFunc("/{collection}", rt.V1Collection)
+			r.HandleFunc("/{collection}/*", rt.V1Collection)
+		}
+	})
+
+	// Legacy/CLI/console REST API (/api/v1) — strictly REST, no ConnectRPC.
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/version", rt.Version)
 		r.Get("/kinds", rt.ListKinds)
 		r.Method(http.MethodGet, "/openapi.json", rt.OpenAPI)
 		r.Get("/whoami", rt.Whoami)
+		if rt.STSToken != nil {
+			r.Post("/sts/token", rt.STSToken)
+		}
 		r.Get("/auth/methods", rt.AuthMethods)
 		r.Post("/auth/login", rt.Login)
 		r.Post("/auth/logout", rt.Logout)
@@ -241,14 +251,6 @@ func (s *Server) router() http.Handler {
 		r.HandleFunc("/volumes/{volume}/fs/{action}", rt.ProxyVolumeFile)
 		r.Get("/metering", rt.Metering)
 
-		// The agent-facing ConnectRPC surface. Mounted before /{kind} so the
-		// static prefix wins over the kind wildcard; both the bare prefix and
-		// its subtree are registered so a discovery request to /api/v1/rpc
-		// does not fall through to the semantic API and 404 as an unknown kind.
-		// Patterns inside this Route group are relative to /api/v1.
-		r.Handle("/rpc", rt.RPC)
-		r.Handle("/rpc/*", rt.RPC)
-
 		// Per-cluster addressing for callers that cannot set a header (a
 		// browser form, a plain curl). It shares the header path's handler.
 		r.HandleFunc("/clusters/{cluster}/kinds/{kind}", rt.ClusterKind)
@@ -257,8 +259,6 @@ func (s *Server) router() http.Handler {
 		r.HandleFunc("/{kind}", rt.ActiveClusterAPI)
 		r.HandleFunc("/{kind}/*", rt.ActiveClusterAPI)
 	})
-
-	r.Handle("/k8s/clusters/*", rt.ProxyKubernetes)
 
 	s.serveConsole(r)
 
@@ -324,7 +324,7 @@ func (s *Server) serveConsole(r chi.Router) {
 
 	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
 		p := req.URL.Path
-		if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/k8s/") {
+		if strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/k8s/") {
 			api.WriteErr(w, api.NotFound("no such endpoint: "+p, ""), MapError)
 			return
 		}

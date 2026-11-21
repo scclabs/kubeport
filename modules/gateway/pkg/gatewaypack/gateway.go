@@ -157,3 +157,69 @@ const GatewayServiceName = "kp-ssh-gateway"
 
 // GatewayPodName is the fixed pod name of the gateway.
 const GatewayPodName = "kp-ssh-gateway"
+
+// HostKeySecretName returns the Secret storing an upstream workload's pinned
+// SSH host public key for sshpiperd verification (avoiding ignore_hostkey MITM).
+func HostKeySecretName(r *gatewayv1alpha1.SSHRoute) string {
+	return TargetService(r) + "-hostkey"
+}
+
+// SSHPiperUpstream describes one sshpiperd pipe entry with pinned known_hosts.
+type SSHPiperUpstream struct {
+	Username       string
+	Host           string
+	AuthorizedKeys []string
+	KnownHostsData string
+	IgnoreHostKey  bool
+}
+
+// BuildSSHPiperUpstream constructs a secure sshpiperd upstream config.
+// When hostPublicKey is provided, KnownHostsData is populated and IgnoreHostKey
+// is false, closing the internal MITM window.
+func BuildSSHPiperUpstream(r *gatewayv1alpha1.SSHRoute, username string, authorizedKeys []string, hostPublicKey string) SSHPiperUpstream {
+	host := fmt.Sprintf("%s.%s.svc:%d", TargetService(r), TargetNamespace(r), TargetPort(r))
+	up := SSHPiperUpstream{
+		Username:       username,
+		Host:           host,
+		AuthorizedKeys: authorizedKeys,
+	}
+	if trimmed := strings.TrimSpace(hostPublicKey); trimmed != "" {
+		up.KnownHostsData = fmt.Sprintf("%s %s\n", TargetService(r)+"."+TargetNamespace(r)+".svc", trimmed)
+		up.IgnoreHostKey = false
+	}
+	return up
+}
+
+// DetectUsernameConflicts returns the set of route keys ("ns/name") that lose
+// a username collision under deterministic earliest-CreationTimestamp ordering.
+func DetectUsernameConflicts(routes []gatewayv1alpha1.SSHRoute, usernameFn func(*gatewayv1alpha1.SSHRoute) string) map[string]string {
+	type winner struct {
+		key string
+		ts  int64
+	}
+	owners := make(map[string]winner, len(routes))
+	conflicts := map[string]string{}
+	for i := range routes {
+		r := &routes[i]
+		if r.DeletionTimestamp != nil {
+			continue
+		}
+		user := usernameFn(r)
+		if user == "" {
+			continue
+		}
+		key := r.Namespace + "/" + r.Name
+		ts := r.CreationTimestamp.UnixNano()
+		if cur, exists := owners[user]; exists {
+			if ts < cur.ts || (ts == cur.ts && key < cur.key) {
+				conflicts[cur.key] = fmt.Sprintf("username %q claimed by older route %s", user, key)
+				owners[user] = winner{key: key, ts: ts}
+			} else {
+				conflicts[key] = fmt.Sprintf("username %q already claimed by %s", user, cur.key)
+			}
+		} else {
+			owners[user] = winner{key: key, ts: ts}
+		}
+	}
+	return conflicts
+}

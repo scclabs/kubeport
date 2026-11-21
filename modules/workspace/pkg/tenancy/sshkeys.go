@@ -15,51 +15,106 @@
 package tenancy
 
 import (
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
+	"fmt"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
 
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
+const minRSABits = 2048
+
+// NormalizeAuthorizedKey validates and canonicalizes one OpenSSH public key line.
+//
+// It rejects:
+//   - embedded authorized_keys options (command=, from=, environment=, ...)
+//   - SSH certificates
+//   - DSA keys and weak RSA keys (< 2048 bits)
+//   - multi-line or malformed key payloads
+//
+// The returned line is strictly "<type> <base64>" with no options or comments.
+func NormalizeAuthorizedKey(line string) (string, error) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+		return "", errors.New("ssh key: empty or multi-line key")
+	}
+	pub, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(trimmed))
+	if err != nil {
+		return "", fmt.Errorf("ssh key: %w", err)
+	}
+	if len(options) > 0 {
+		return "", errors.New("ssh key: authorized_keys options are not allowed")
+	}
+	if strings.TrimSpace(string(rest)) != "" {
+		return "", errors.New("ssh key: trailing data after key")
+	}
+	if _, isCert := pub.(*ssh.Certificate); isCert {
+		return "", errors.New("ssh key: SSH certificates are not allowed")
+	}
+	keyType := pub.Type()
+	if !knownKeyType(keyType) {
+		return "", errors.New("ssh key: unsupported type " + keyType)
+	}
+	if keyType == ssh.KeyAlgoRSA {
+		cpk, ok := pub.(ssh.CryptoPublicKey)
+		if !ok {
+			return "", errors.New("ssh key: unable to inspect RSA modulus")
+		}
+		rsaPub, ok := cpk.CryptoPublicKey().(*rsa.PublicKey)
+		if !ok || rsaPub.N.BitLen() < minRSABits {
+			return "", fmt.Errorf("ssh key: RSA key must be at least %d bits", minRSABits)
+		}
+	}
+	return keyType + " " + base64.StdEncoding.EncodeToString(pub.Marshal()), nil
+}
+
 // ParseSSHKey validates one authorized_keys line.
 //
-// A malformed key is rejected at registration rather than written into
-// authorized_keys, where sshd would ignore it silently and the user would
-// discover the problem only when a login failed.
+// A malformed or unsafe key is rejected at registration rather than written into
+// authorized_keys, where sshd would ignore it silently or execute injected options.
 func ParseSSHKey(line string) (keyType string, blob []byte, comment string, err error) {
-	fields := strings.Fields(strings.TrimSpace(line))
-	if len(fields) < 2 {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
 		return "", nil, "", errors.New("ssh key: expected \"<type> <base64> [comment]\"")
 	}
-	keyType, encoded := fields[0], fields[1]
+	pub, parsedComment, options, rest, parseErr := ssh.ParseAuthorizedKey([]byte(trimmed))
+	if parseErr != nil {
+		return "", nil, "", fmt.Errorf("ssh key: %w", parseErr)
+	}
+	if len(options) > 0 {
+		return "", nil, "", errors.New("ssh key: authorized_keys options are not allowed")
+	}
+	if strings.TrimSpace(string(rest)) != "" {
+		return "", nil, "", errors.New("ssh key: trailing data after key")
+	}
+	if _, isCert := pub.(*ssh.Certificate); isCert {
+		return "", nil, "", errors.New("ssh key: SSH certificates are not allowed")
+	}
+	keyType = pub.Type()
 	if !knownKeyType(keyType) {
 		return "", nil, "", errors.New("ssh key: unsupported type " + keyType)
 	}
-	blob, err = base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", nil, "", errors.New("ssh key: body is not base64")
+	if keyType == ssh.KeyAlgoRSA {
+		cpk, ok := pub.(ssh.CryptoPublicKey)
+		if !ok {
+			return "", nil, "", errors.New("ssh key: unable to inspect RSA modulus")
+		}
+		rsaPub, ok := cpk.CryptoPublicKey().(*rsa.PublicKey)
+		if !ok || rsaPub.N.BitLen() < minRSABits {
+			return "", nil, "", fmt.Errorf("ssh key: RSA key must be at least %d bits", minRSABits)
+		}
 	}
-	// The wire format repeats the type as a length-prefixed string; a body
-	// that disagrees with the declared type was probably edited by hand.
-	if len(blob) < 4 {
-		return "", nil, "", errors.New("ssh key: body is truncated")
-	}
-	n := binary.BigEndian.Uint32(blob[:4])
-	if int(n) > len(blob)-4 || string(blob[4:4+n]) != keyType {
-		return "", nil, "", errors.New("ssh key: body does not declare type " + keyType)
-	}
-	if len(fields) > 2 {
-		comment = strings.Join(fields[2:], " ")
-	}
-	return keyType, blob, comment, nil
+	return keyType, pub.Marshal(), parsedComment, nil
 }
 
 func knownKeyType(t string) bool {
 	switch t {
-	case "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256":
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoRSA, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
 		return true
 	default:
 		return false
@@ -75,20 +130,19 @@ func Fingerprint(blob []byte) string {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
-// KeyLines returns the authorized_keys lines for a workspace: every member's
-// inline keys plus every registered SSHKey whose owner is a member.
+// KeyLines returns the validated, canonical authorized_keys lines for a workspace:
+// every member's inline keys plus every registered SSHKey whose owner is a member.
 //
-// A key whose owner is not (or no longer) a member is dropped, so removing
-// someone from the workspace revokes their SSH access at the next reconcile
-// without a second revocation step.
+// Invalid, weak, or option-bearing keys are dropped before reaching authorized_keys,
+// and removing a member revokes their SSH access at the next reconcile.
 func KeyLines(ws *workspacev1alpha1.Workspace, keys []workspacev1alpha1.SSHKey) []string {
 	members := map[string]bool{}
 	var out []string
 	for _, m := range ws.Spec.Members {
 		members[m.Name] = true
 		for _, k := range m.SSHPublicKeys {
-			if k = strings.TrimSpace(k); k != "" {
-				out = append(out, normalizeKeyLine(k))
+			if norm, err := NormalizeAuthorizedKey(k); err == nil {
+				out = append(out, norm)
 			}
 		}
 	}
@@ -97,21 +151,11 @@ func KeyLines(ws *workspacev1alpha1.Workspace, keys []workspacev1alpha1.SSHKey) 
 		if !members[k.Spec.Owner] {
 			continue
 		}
-		if line := strings.TrimSpace(k.Spec.PublicKey); line != "" {
-			out = append(out, normalizeKeyLine(line))
+		if norm, err := NormalizeAuthorizedKey(k.Spec.PublicKey); err == nil {
+			out = append(out, norm)
 		}
 	}
 	return dedupe(out)
-}
-
-// normalizeKeyLine collapses internal whitespace so two spellings of one key
-// do not both land in the file.
-func normalizeKeyLine(line string) string {
-	fields := strings.Fields(line)
-	if len(fields) < 2 {
-		return line
-	}
-	return strings.Join(fields, " ")
 }
 
 func dedupe(lines []string) []string {

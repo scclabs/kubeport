@@ -13,38 +13,38 @@
 2. **多节点与异构角色寻址缺失**：64 节点 `TrainJob`、跨节点分片 `InferService` 以及包含 `Rollout + Env + Trainer` 三角色池的 `RLJob`，无法按 `rank`、角色或故障恢复轮次（`attempt`）精准检索或跨节点 `grep` 聚合。
 3. **缺少加速卡硬件与推理引擎专项指标**：既无租户隔离的 GPU SM/Tensor Core/HBM/RDMA 时序曲线，也未打通大模型推理引擎核心队列与延迟指标，导致 `InferService.spec.autoscaling` 声明的 `gpu-cache`、`queue-depth` 缺乏底层指标源支撑。
 
-### 1.2 两条核心系统铁律
+### 1.2 三条核心系统铁律
 
-1. **高频遥测绝不触碰 Kubernetes etcd 与 `kube-apiserver`**：监控面板每次刷新并发触发十余条时间序列范围查询与流式日志连接。若通过 CRD 存储或经由 `kube-apiserver` Service Proxy 转发，高并发查询会挤占 APIServer 的优先级与公平性（APF）队列配额，干扰核心 Operator 选主与状态调谐。因此，**采集配置走低频 CRD，而查询数据流必须由 `kp-hub` 旁路 `kube-apiserver` 直连集群侧 `kp-o11y-gateway`**。
-2. **以工作负载为中心（Workload-Centric）的四维信号收敛**：算法工程师与第三方业务平台关心的不是底层节点 IP 或裸容器 ID，而是绑定在具体 `(workspace, workloadKind, workloadName)` 上的四类正交信号。
+1. **高频遥测绝不进中心 PostgreSQL，也绝不触碰子集群 `etcd` 与 `kube-apiserver`**：监控面板与日志检索属于高并发、大带宽数据面负载。采集配置走低频 CRD，原始日志与时序指标分别留驻子集群 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) 与 [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/)，中心 PG 仅存储结构化状态摘要与归一后的标准故障诊断码（`diagnosis_code`）。
+2. **大带宽遥测直连边缘数据面（15 分钟 Ed25519 STS 离线验签）**：客户端向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 换取绑定单工作空间、单资源 `uid` 与只读权限的 **15 分钟 Ed25519 STS JWT**，直接访问工作负载响应中返回的边缘 `endpoints.logStreamUrl` / `endpoints.metricsUrl`；子集群 `kp-o11y-gateway` 本地缓存 `GET /v1/.well-known/jwks.json` 公钥完成**零中心库依赖离线验签**（无公网边缘入口的私有 BYOC 集群透明回退经 `kp-hub` mTLS 反向隧道转发）。
+3. **与终态 `etcd` 卸载闭环协同（5 分钟尾部日志排空窗口）**：当批处理任务进入终态，Hub Sync Engine 将子集群 CRD 的 `GC_CLEANUP` 延迟 **5 分钟**（`next_sync_at = NOW() + INTERVAL '5 minutes'`），确保节点 `vlagent` 将最后一段崩溃堆栈日志完整刷入 VictoriaLogs 后再卸载 CRD，实现“子集群 `etcd` 轻量”与“历史日志永久可查”兼得。
 
 ```mermaid
 graph TB
-    subgraph "调用方 (推荐统一对接 kp-hub)"
-        ThirdParty["第三方业务平台 / 自研控制台"]
-        Grafana["租户 Grafana / 自定义大盘"]
-        CLI["kpctl top / logs / diagnose + MCP Agent"]
+    subgraph "调用方 (第三方 SaaS / Web 控制台 / Grafana / kpctl & MCP)"
+        Clients["第三方业务平台 · 租户 Grafana · kpctl / MCP Agent"]
     end
 
-    Hub["kp-hub 统一 API 与读聚合网关<br/>身份认证 · Workspace 授权校验 · 跨集群路由"]
-    ThirdParty & Grafana & CLI --> Hub
+    Hub["kp-hub 中心控制面<br/>• 签发 15min Ed25519 STS JWT (iam:mintScopedToken)<br/>• 暴露 /.well-known/jwks.json 公钥集<br/>• Watcher 归一故障码 (diagnosis_code) 入 PG"]
 
-    subgraph "算力集群可观测数据面 (旁路 kube-apiserver)"
-        O11yGW["kp-o11y-gateway (无状态查询网关)<br/>强制注入 namespace={ws} AST 约束 + 指标语义归一化"]
+    subgraph "算力集群可观测边缘数据面 (旁路 kube-apiserver · 零中心库依赖)"
+        O11yGW["kp-o11y-gateway (边缘查询网关)<br/>离线验证 Ed25519 STS JWT · AST 强制注入 namespace=ws-{id}"]
         VM["VictoriaMetrics / Prometheus<br/>硬件与引擎时序指标库"]
-        VL["VictoriaLogs / Loki<br/>全生命周期容器归档日志库"]
+        VL["VictoriaLogs / Loki<br/>全生命周期容器归档日志库 (终态 5m 排空留存)"]
         Kubelet["Kubelet 容器流 (0ms 实时 tail 可选直连)"]
         O11yGW --> VM & VL & Kubelet
     end
 
     subgraph "算力集群采集与控制面 (modules/observability)"
         Op["Observability Reconciler<br/>(o11y.scclabs.dev/v1alpha1)"]
-        Agents["DCGM Exporter + cAdvisor + vlagent + vLLM /metrics<br/>(自动注入 workspace / workload-kind / rank 标签)"]
+        Agents["DCGM Exporter + cAdvisor + vlagent + vLLM /metrics<br/>(自动注入 workspace / workload-uid / workload-kind / rank 标签)"]
         Op -.渲染 Scrape 与告警规则.-> Agents & VM
         Agents -->|高频批量写入| VM & VL
     end
 
-    Hub == "专线 Direct 或 mTLS Tunnel 数据流通道" ==> O11yGW
+    Clients -->|"1. 换取 15min STS 令牌"| Hub
+    Clients == "2. 持 STS JWT 直连边缘数据面 (零 Hub 带宽瓶颈)" ==> O11yGW
+    O11yGW -. "定时缓存 JWKS 公钥" .-> Hub
 ```
 
 ## 2. 面向计算负载的四维可观测信号设计
@@ -68,25 +68,25 @@ graph TB
 3. **工作负载内联可选字段（`spec.telemetry`）**：
    - 在 `InferService`、`TrainJob`、`RLJob` 上提供可选的 `metricsPort` / `metricsPath` 覆盖与 `tensorboardLogDir` 声明；同时由控制器配合 `NetworkPolicy` 限制引擎 `/metrics` 端口仅允许 `kubeport-system` 与监控命名空间抓取，防止未鉴权指标端点对横向网络暴露。
 
-### 3.2 第二层：`kp-hub` 与 `kp-o11y-gateway` 双模查询接口（面向第三方平台与控制台的主力契约）
+### 3.2 第二层：边缘 `kp-o11y-gateway` 双模查询接口（持 15 分钟 Ed25519 STS 直连）
 
-`kp-hub` 对第三方平台暴露统一前缀 `/api/v1/clusters/{cluster}/o11y/v1/...`（当请求头携带 `X-Kubeport-Cluster` 或单集群环境时简写为 `/api/v1/o11y/v1/...`），转发至目标集群 `kp-o11y-gateway` 执行双模式服务：
+工作负载响应中的 `endpoints.logStreamUrl` 与 `endpoints.metricsUrl` 直接指向目标集群的边缘 `kp-o11y-gateway`（来自 `clusters.edge_endpoints`；无公网出口的私有 BYOC 集群透明回退至 `kp-hub` 反向隧道）。客户端携带由 `POST /v1/iam:mintScopedToken` 签发的短效 STS JWT 直连边缘网关，网关离线验签后提供双模式查询：
 
 #### 模式 A：语义化工作负载观测接口（覆盖 90% 平台研发与 UI 集成，彻底屏蔽底层引擎指标名变动）
 
-| HTTP 端点 / ConnectRPC 方法 | 核心查询参数 | 返回格式与设计考量 |
+| 边缘数据面 HTTP 端点 | 核心查询参数 | 返回格式与设计考量 |
 | :--- | :--- | :--- |
-| `GET /o11y/v1/workspaces/{ws}/workloads/{kind}/{name}/logs` | `follow`、`rank`（`0` \| `all`）、`role`（`trainer` \| `rollout` \| `env`）、`attempt`（`latest` \| 历史轮次号）、`grep`、`since`、`until`、`limit` | • `Accept: text/plain`：纯文本流，向后兼容 CLI 管道<br>• `Accept: application/x-ndjson` 或 `text/event-stream`：输出 `{"ts","pod","rank","attempt","stream","msg"}` 结构化行，支持前端多节点着色与无限滚动加载 |
-| `GET /o11y/v1/workspaces/{ws}/workloads/{kind}/{name}/metrics` | `profile`（`overview` \| `gpu` \| `rdma` \| `llm` \| `storage`）、`start`、`end`、`step`、`groupBy`（`pod` \| `gpu` \| `rank`） | 返回统一标准化的指标键名序列（如 `gpu.sm_active_ratio`、`gpu.tensor_active_ratio`、`gpu.hbm_used_bytes`、`llm.ttft_p95_seconds`、`llm.itl_p95_seconds`、`llm.kv_cache_used_ratio`、`llm.requests_waiting`），业务方无需随 vLLM / SGLang 版本升级修改查询代码；同时直接驱动集群内 `InferService` 自动扩缩容 |
-| `GET /o11y/v1/workspaces/{ws}/workloads/{kind}/{name}/diagnostics` | `includeLogTail=true`、`window=30m` | 聚合返回：生命周期 `events[]`、容器退出状态与 `oomKilled` 标记、跨节点算力偏斜度 `stragglerRanks[]`、脱敏节点硬件故障 `hardwareAnomalies[]` 及最近异常日志摘要 |
+| `GET /v1/streams/{workload_uid}` | `follow`、`rank`（`0` \| `all`）、`role`（`trainer` \| `rollout` \| `env`）、`attempt`（`latest` \| 历史轮次号）、`grep`、`since`、`until`、`limit` | • `Accept: text/plain`：纯文本流，向后兼容 CLI 管道<br>• `Accept: application/x-ndjson` 或 `text/event-stream`：输出 `{"ts","pod","rank","attempt","stream","msg"}` 结构化行，支持前端多节点着色与无限滚动加载 |
+| `GET /v1/workloads/{workload_uid}/metrics` | `profile`（`overview` \| `gpu` \| `rdma` \| `llm` \| `storage`）、`start`、`end`、`step`、`groupBy`（`pod` \| `gpu` \| `rank`） | 返回统一标准化的指标键名序列（如 `gpu.sm_active_ratio`、`gpu.tensor_active_ratio`、`gpu.hbm_used_bytes`、`llm.ttft_p95_seconds`、`llm.itl_p95_seconds`、`llm.kv_cache_used_ratio`、`llm.requests_waiting`），业务方无需随 vLLM / SGLang 版本升级修改查询代码；同时直接驱动集群内 `InferService` 自动扩缩容 |
+| `GET /v1/workloads/{workload_uid}/diagnostics` | `includeLogTail=true`、`window=30m` | 聚合返回：生命周期 `events[]`、容器退出状态与标准化 `diagnosis_code`（`OOM_KILLED`/`NCCL_TIMEOUT`/`RDMA_DEVICE_ERROR`/`NODE_GPU_HARDWARE_FAULT`）、跨节点算力偏斜度 `stragglerRanks[]` 及最近异常日志摘要 |
 
 #### 模式 B：租户沙箱化原生查询透传接口（覆盖 10% 自定义 Grafana 大盘与深度根因分析）
 
 - **Prometheus HTTP API 兼容只读接口**：
-  - 路径：`GET|POST /o11y/v1/workspaces/{ws}/prometheus/api/v1/{query,query_range,series,labels}`
-  - 隔离机制：网关解析 PromQL 抽象语法树（参考 [prom-label-proxy](https://github.com/prometheus-community/prom-label-proxy) 机制），对所有选择器强制注入精确匹配 `namespace="{ws}"`，剥离宿主机敏感内部标签后返回标准 Prometheus JSON，可直接作为租户级 Grafana Prometheus Data Source 接入。
+  - 路径：`GET|POST /v1/workspaces/{ws}/prometheus/api/v1/{query,query_range,series,labels}`
+  - 隔离机制：网关离线验签 STS JWT 后解析 PromQL 抽象语法树（参考 [prom-label-proxy](https://github.com/prometheus-community/prom-label-proxy) 机制），对所有选择器强制注入精确匹配 `namespace="ws-{id}"`，剥离宿主机敏感内部标签后返回标准 Prometheus JSON，可直接作为租户级 Grafana Prometheus Data Source 接入。
 - **LogsQL / LogQL 受限查询接口**：
-  - 路径：`POST /o11y/v1/workspaces/{ws}/logs/query`
+  - 路径：`POST /v1/workspaces/{ws}/logs/query`
   - 隔离机制：服务端强制前置拼接命名空间流过滤器，确保任何管道统计与关键字检索严格限制在当前已授权工作空间内。
 
 ### 3.3 第三层：`kpctl` 终端与 AI Agent MCP 高信噪比诊断契约

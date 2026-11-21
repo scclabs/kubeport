@@ -1,6 +1,8 @@
 # 用户使用指南（四）：分布式训练任务、超参任务组与千卡压测
 
-本指南介绍如何在 KubePort 中提交单机与多机同步分布式训练作业（`TrainJob`）、声明式超参网格实验组（`TrainJobGroup`）以及集群规模交付验收压测套件（`BenchmarkSuite`）。
+本指南介绍如何在 KubePort 中提交单机与多机同步分布式训练作业（`TrainingJob` / 内部 `TrainJob`）、声明式超参网格实验组（`TrainJobGroup`）以及集群规模交付验收压测套件（`BenchmarkSuite`）。
+
+> **接口边界提示**：KubePort **仅通过中心 `kp-hub`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kpctl train submit -f` 或 `kp-hub` `/v1/workspaces/{ws}/trainingJobs` 接口提交，由控制面自动下发至队列锚定的算力子集群。
 
 ## 1. 大规模分布式训练的四项工程准则
 

@@ -129,6 +129,41 @@ func TestBillableStart(t *testing.T) {
 	if start, ok := BillableStart(pending, sampleTime); !ok || !start.Equal(sampleTime.Add(-20*time.Minute)) {
 		t.Fatalf("pending BillableStart = %s, %v", start, ok)
 	}
+
+	// PodScheduled takes precedence over PodReady so image pull time on a bound GPU is billed.
+	sched := runningPod(wellknown.WorkloadTrain, nil)
+	sched.Status.Conditions = append(sched.Status.Conditions, corev1.PodCondition{
+		Type:               corev1.PodScheduled,
+		Status:             corev1.ConditionTrue,
+		LastTransitionTime: metav1.NewTime(sampleTime.Add(-35 * time.Minute)),
+	})
+	if start, ok := BillableStart(sched, sampleTime); !ok || !start.Equal(sampleTime.Add(-35*time.Minute)) {
+		t.Fatalf("scheduled BillableStart = %s, %v", start, ok)
+	}
+}
+
+func TestBillableWindowSettlesTerminatedPod(t *testing.T) {
+	pod := runningPod(wellknown.WorkloadTrain, nil)
+	pod.Status.Phase = corev1.PodSucceeded
+	pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+		Type:               corev1.PodScheduled,
+		Status:             corev1.ConditionTrue,
+		LastTransitionTime: metav1.NewTime(sampleTime.Add(-10 * time.Minute)),
+	})
+	finished := sampleTime.Add(-2 * time.Minute)
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: "main",
+		State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(finished)},
+		},
+	}}
+	start, end, ok := BillableWindow(pod, sampleTime)
+	if !ok {
+		t.Fatal("finished pod must produce a billable settlement window")
+	}
+	if !start.Equal(sampleTime.Add(-10*time.Minute)) || !end.Equal(finished) {
+		t.Fatalf("window = [%s, %s), want [-10m, -2m)", start, end)
+	}
 }
 
 func TestPodObservationCarriesBothMetrics(t *testing.T) {

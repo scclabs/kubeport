@@ -115,6 +115,13 @@ spec:
                         instanceType:
                           description: InstanceType is the per-worker flavor.
                           type: string
+                        maxRetries:
+                          description: |-
+                            MaxRetries restarts the entire gang after a worker failure while
+                            anti-affining suspected bad nodes (0 = no automatic retry).
+                          format: int32
+                          minimum: 0
+                          type: integer
                         maxRuntimeSeconds:
                           description: MaxRuntimeSeconds hard-stops the job (0 = unlimited).
                           format: int64

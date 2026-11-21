@@ -19,6 +19,9 @@
 package devboxpack
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -62,13 +65,15 @@ fi
 mkdir -p /run/sshd
 exec /usr/sbin/sshd -D -e -p ` + strconv.Itoa(SSHPort)}
 
-// Pod builds the devbox pod.
-//
-// Layout: the image's root filesystem stays immutable, while the writable
-// upper layer is a subdirectory of a per-devbox PVC. That is what makes
-// "resize the instance" a no-op for installed packages — the disk is an
-// overlay, not a copy of the container.
+// Pod builds the devbox pod using only InstanceType placement.
 func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *corev1.Pod {
+	return PodWithPool(db, nil, it)
+}
+
+// PodWithPool builds the devbox pod with ResourcePool placement merged with
+// InstanceType scheduling constraints, /dev/shm, persistent user directories,
+// and a deterministic pod-spec-hash annotation.
+func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) *corev1.Pod {
 	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
 	labels := wellknown.WorkloadLabels(db.Spec.Workspace, db.Spec.ResourcePool, db.Spec.InstanceType, "devbox")
 	labels["app.kubernetes.io/name"] = "devbox"
@@ -79,18 +84,36 @@ func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *cor
 		mounts  []corev1.VolumeMount
 	)
 
-	// Persistent system disk + overlay upper layer.
+	// Persistent system disk + overlay upper layer + user directories so
+	// packages, shell config and workspace files survive restarts and resizes.
 	volumes = append(volumes, corev1.Volume{
 		Name: "system-disk",
 		VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SystemDiskClaimName(db)},
 		},
 	})
-	mounts = append(mounts, corev1.VolumeMount{
-		Name:      "system-disk",
-		MountPath: "/var/lib/kubeport/upper",
-		SubPath:   wellknown.DevBoxUpperDirSubPath,
-	})
+	mounts = append(mounts,
+		corev1.VolumeMount{
+			Name:      "system-disk",
+			MountPath: "/var/lib/kubeport/upper",
+			SubPath:   wellknown.DevBoxUpperDirSubPath,
+		},
+		corev1.VolumeMount{
+			Name:      "system-disk",
+			MountPath: "/root",
+			SubPath:   "root",
+		},
+		corev1.VolumeMount{
+			Name:      "system-disk",
+			MountPath: "/home",
+			SubPath:   "home",
+		},
+		corev1.VolumeMount{
+			Name:      "system-disk",
+			MountPath: "/workspace",
+			SubPath:   "workspace",
+		},
+	)
 
 	// SSH authorized keys collected by the workspace controller.
 	keyVol, keyMount := kubeutil.SSHKeyVolume(wellknown.DevBoxAuthorizedKeysSecret)
@@ -124,15 +147,10 @@ func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *cor
 		ports = append(ports, kubeutil.HTTPPort(fmt.Sprintf("p%d", p), p))
 	}
 
-	nodeSelector := map[string]string{}
-	var tolerations []corev1.Toleration
+	nodeSelector, tolerations := kubeutil.PlacementFor(pool, it)
 	var resources corev1.ResourceList
 	if it != nil {
 		resources = kubeutil.ResourceList(it)
-		nodeSelector = kubeutil.CopyMap(it.NodeSelector)
-		if t := kubeutil.Toleration(it.Toleration); t != nil {
-			tolerations = append(tolerations, *t)
-		}
 	}
 
 	command := db.Spec.Command
@@ -158,6 +176,7 @@ func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *cor
 		Mounts:                mounts,
 		NodeSelector:          nodeSelector,
 		Tolerations:           tolerations,
+		EnableShm:             true,
 		Owner:                 db,
 		RestartPolicy:         corev1.RestartPolicyAlways,
 		ShareProcessNamespace: true,
@@ -166,16 +185,23 @@ func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *cor
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(db.Spec.Workspace)
 	pod.Annotations = map[string]string{
 		wellknown.AnnotationLastActiveAt: time.Now().UTC().Format(time.RFC3339),
+		wellknown.AnnotationPodSpecHash:  PodSpecHash(pod),
 	}
 
 	if db.Spec.SystemDiskGiB > 0 {
 		// Nothing to set on the pod: the quota is enforced by the PVC size.
-		if pod.Annotations == nil {
-			pod.Annotations = map[string]string{}
-		}
 		pod.Annotations["kubeport.scclabs.dev/system-disk-gib"] = strconv.Itoa(int(db.Spec.SystemDiskGiB))
 	}
 	return pod
+}
+
+// PodSpecHash computes a deterministic 16-hex-character digest of the pod's
+// scheduling and container specification so resize, image, or mount changes
+// trigger a controlled pod replacement.
+func PodSpecHash(pod *corev1.Pod) string {
+	raw, _ := json.Marshal(pod.Spec)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
 }
 
 // Service builds the ClusterIP service the SSH gateway and port forwards use.
@@ -250,8 +276,15 @@ func IdleDeadline(db *devboxv1alpha1.DevBox, now time.Time) (bool, time.Time) {
 }
 
 // RequireSuspended reports whether the box should currently have no pod.
+//
+// When spec.suspend is set explicitly (:stop/:start), it overrides the initial
+// startSuspended flag so a box created suspended can be started cleanly.
 func RequireSuspended(db *devboxv1alpha1.DevBox, now time.Time) bool {
-	if db.Spec.StartSuspended {
+	if db.Spec.Suspend != nil {
+		if *db.Spec.Suspend {
+			return true
+		}
+	} else if db.Spec.StartSuspended {
 		return true
 	}
 	idle, _ := IdleDeadline(db, now)

@@ -1,8 +1,9 @@
 # Publish images and the Helm charts.
 #
-# Triggers on a semver tag. Every image is multi-arch because kubeport targets
-# whatever an operator already runs — amd64 clusters are the norm, and Apple
-# silicon developers run the same tag through a local registry.
+# Triggers on a semver tag and gates all publishing on CI. Every image is
+# multi-arch because kubeport targets whatever an operator already runs — amd64
+# clusters are the norm, and Apple silicon developers run the same tag through a
+# local registry.
 #
 # Consumers:
 #   images  ghcr.io/scclabs/kubeport/<component>:<tag>
@@ -23,7 +24,11 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   images:
+    needs: ci
     runs-on: bz1
     strategy:
       fail-fast: false
@@ -74,6 +79,7 @@ jobs:
   # here rather than in the matrix above so the matrix stays "distroless static
   # binaries" and this stays "has a shell".
   image-helper:
+    needs: ci
     runs-on: bz1
     steps:
       - uses: actions/checkout@v4
@@ -110,6 +116,7 @@ jobs:
   # agents that drive it all want a single static binary for their own
   # platform. Building all four here keeps them one tag and one checksum file.
   binaries:
+    needs: ci
     runs-on: bz1
     steps:
       - uses: actions/checkout@v4

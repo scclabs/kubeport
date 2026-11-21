@@ -335,6 +335,12 @@ func (t *Tunnel) Session() *yamux.Session {
 // behind an ordinary L7 ingress while the tunnel keeps its own mTLS listener;
 // the default is 9443.
 func TunnelAddress(hubURL string) (string, error) {
+	if !strings.Contains(hubURL, "://") {
+		if host, port, err := net.SplitHostPort(hubURL); err == nil && host != "" && port != "" {
+			return net.JoinHostPort(host, port), nil
+		}
+		hubURL = "https://" + hubURL
+	}
 	u, err := url.Parse(hubURL)
 	if err != nil {
 		return "", fmt.Errorf("tunnel: parse hub URL: %w", err)

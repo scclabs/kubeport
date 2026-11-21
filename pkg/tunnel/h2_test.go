@@ -403,3 +403,95 @@ func TestStreamingIsNotBuffered(t *testing.T) {
 		t.Fatalf("rest = %q", rest)
 	}
 }
+
+func TestH2SingleStreamCancelKeepsTunnelAlive(t *testing.T) {
+	server, agent, pool := mintPKI(t, []string{"bj"})
+	dials := make(chan Transport, 1)
+	srv := loopbackHub(t, Config{TLS: hubTLS(server, pool)}, dials)
+
+	serveCtx, stopServe := context.WithCancel(context.Background())
+	defer stopServe()
+	client, err := DialAndServe(serveCtx, "https://"+hubHost(srv), Config{
+		ClusterName:       "bj",
+		TLS:               agentDialTLS(agent, pool),
+		HeartbeatInterval: -1,
+	}, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/stream" {
+			pr, pw := io.Pipe()
+			go func() {
+				_, _ = pw.Write([]byte("chunk1\n"))
+				<-r.Context().Done()
+				_ = pw.Close()
+			}()
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"text/plain"}},
+				Body:          pr,
+				ContentLength: -1,
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/plain"}},
+			Body:       io.NopCloser(strings.NewReader("ok")),
+		}, nil
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	tr := <-dials
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, "https://"+SpokeHost+"/stream", http.NoBody)
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("stream round trip: %v", err)
+	}
+	buf := make([]byte, 7)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil {
+		t.Fatalf("read first chunk: %v", err)
+	}
+	// Cancel this single stream and read again to trigger the cancellation error.
+	cancelStream()
+	_, _ = resp.Body.Read(buf)
+	_ = resp.Body.Close()
+
+	// The shared H2 tunnel must remain alive for subsequent requests.
+	req2, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+SpokeHost+"/healthz", http.NoBody)
+	resp2, err := tr.RoundTrip(req2)
+	if err != nil {
+		t.Fatalf("subsequent request failed after single-stream cancel: %v", err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+	body, _ := io.ReadAll(resp2.Body)
+	if string(body) != "ok" {
+		t.Fatalf("subsequent body = %q, want ok", body)
+	}
+}
+
+func TestReadFrameRejectsOversized(t *testing.T) {
+	// 0x7FFFFFFF length prefix must be rejected before allocation.
+	hdr := []byte{0x7f, 0xff, 0xff, 0xff}
+	if _, err := ReadFrame(strings.NewReader(string(hdr))); err == nil {
+		t.Fatal("oversized frame header was accepted")
+	}
+}
+
+func TestTunnelAddress(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://hub.example.com", "hub.example.com:9443"},
+		{"https://hub.example.com:443", "hub.example.com:9443"},
+		{"https://127.0.0.1:54321", "127.0.0.1:54321"},
+		{"hub.example.com:9443", "hub.example.com:9443"},
+	}
+	for _, tc := range cases {
+		got, err := TunnelAddress(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("TunnelAddress(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+}

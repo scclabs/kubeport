@@ -55,13 +55,21 @@ func ReadHandshake(r *bufio.Reader) (string, error) {
 	return strings.TrimPrefix(line, HandshakeMagic), nil
 }
 
-const frameHeaderSize = 4
+const (
+	frameHeaderSize = 4
+	// MaxFrameSize bounds a single length-prefixed frame so a corrupt or
+	// malicious 4-byte length prefix cannot trigger a multi-gigabyte allocation.
+	MaxFrameSize = 16 << 20
+)
 
 // WriteFrame sends one length-prefixed frame.
 func WriteFrame(w io.Writer, p []byte) error {
 	var hdr [frameHeaderSize]byte
-	if len(p) > 1<<31-1 {
-		return errors.New("tunnel: frame too large")
+	if len(p) == 0 {
+		return errors.New("tunnel: empty frame")
+	}
+	if len(p) > MaxFrameSize {
+		return fmt.Errorf("tunnel: frame too large (%d > %d)", len(p), MaxFrameSize)
 	}
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(p)))
 	if _, err := w.Write(hdr[:]); err != nil {
@@ -80,6 +88,9 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 	n := binary.BigEndian.Uint32(hdr[:])
 	if n == 0 {
 		return nil, errors.New("tunnel: empty frame")
+	}
+	if n > MaxFrameSize {
+		return nil, fmt.Errorf("tunnel: frame too large (%d > %d)", n, MaxFrameSize)
 	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(r, buf); err != nil {

@@ -26,8 +26,9 @@ import (
 // TLSConfigFromFiles builds the agent-side mTLS configuration.
 //
 // The agent presents certFile/keyFile and validates kp-hub against caFile.
-// ServerName is pinned to the cluster name so a certificate issued for one
-// cluster cannot be replayed against another.
+// serverName is the hub's TLS server name (typically the hostname from
+// --hub-url) used to verify the hub's serving certificate; when empty, the
+// dialer derives it from the dialed host.
 func TLSConfigFromFiles(certFile, keyFile, caFile, serverName string) (*tls.Config, error) {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {

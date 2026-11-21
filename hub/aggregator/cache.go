@@ -85,6 +85,7 @@ type clusterCache struct {
 	generation uint64
 	stores     map[Kind]cache.Store
 	synced     map[Kind]chan struct{}
+	ctx        context.Context
 	cancel     context.CancelFunc
 	err        error // last list/watch error, cleared on a successful sync
 }
@@ -118,6 +119,7 @@ func (c *Cache) Subscribe(cluster string, gen uint64, client dynamic.Interface) 
 		generation: gen,
 		stores:     make(map[Kind]cache.Store, len(kindOrder)),
 		synced:     make(map[Kind]chan struct{}, len(kindOrder)),
+		ctx:        ctx,
 		cancel:     cancel,
 	}
 	factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(client, 0, metav1.NamespaceAll, nil)
@@ -200,6 +202,8 @@ func (c *Cache) WaitForSync(ctx context.Context, cluster string, timeout time.Du
 	for _, kind := range kindOrder {
 		select {
 		case <-cc.synced[kind]:
+		case <-cc.ctx.Done():
+			return false
 		case <-ctx.Done():
 			return false
 		case <-timer.C:
@@ -275,18 +279,24 @@ func (c *Cache) Availability(cluster string) []FlavorAvailability {
 		freeGPU64, _, _ := unstructured.NestedInt64(p.Object, "status", "freeGPU")
 		healthy64, _, _ := unstructured.NestedInt64(p.Object, "status", "healthyNodes")
 		freeGPU, healthy := int32(freeGPU64), int32(healthy64)
+		if freeGPU < 0 {
+			freeGPU = 0
+		}
 
 		list, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "instanceTypes")
 		for _, name := range list {
 			if name == "" {
 				continue
 			}
-			fi := info[name]
+			fi, known := info[name]
 			entry := FlavorAvailability{
 				Cluster: cluster, Pool: p.Name, Flavor: name,
 				GPUs: fi.gpus, GPUType: fi.gpuType, FreeGPU: freeGPU,
 			}
 			switch {
+			case !known:
+				// Leave Startable as 0 until the referenced InstanceType exists
+				// rather than inventing CPU-only capacity.
 			case fi.gpus > 0:
 				entry.Startable = freeGPU / fi.gpus
 			case healthy > 0:

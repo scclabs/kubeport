@@ -169,8 +169,11 @@ func (m *MemoryStore) ListWorkloads(_ context.Context, f *WorkloadFilter) (Workl
 	if end > total {
 		end = total
 	}
+	slice := matched[offset:end]
+	items := make([]WorkloadRecord, len(slice))
+	copy(items, slice)
 	page := WorkloadPage{
-		Items:     append([]WorkloadRecord(nil), matched[offset:end]...),
+		Items:     items,
 		TotalSize: total,
 	}
 	if end < total {
@@ -273,6 +276,12 @@ func (m *MemoryStore) GetIdempotency(_ context.Context, scope, key string, now t
 func (m *MemoryStore) SaveIdempotency(_ context.Context, rec *IdempotencyRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for k, existing := range m.idempotency {
+		if !existing.ExpiresAt.After(now) {
+			delete(m.idempotency, k)
+		}
+	}
 	cp := *rec
 	cp.ResponseBody = append([]byte(nil), rec.ResponseBody...)
 	m.idempotency[cp.Scope+"|"+cp.Key] = cp

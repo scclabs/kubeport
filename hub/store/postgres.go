@@ -116,7 +116,7 @@ func (p *PostgresStore) ListWorkspaces(ctx context.Context) ([]WorkspaceRecord, 
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var out []WorkspaceRecord
+	out := make([]WorkspaceRecord, 0)
 	for rows.Next() {
 		var rec WorkspaceRecord
 		var spec []byte
@@ -349,7 +349,7 @@ func (p *PostgresStore) QueryMetering(ctx context.Context, workspace string, fro
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var out []MeteringRecord
+	out := make([]MeteringRecord, 0)
 	for rows.Next() {
 		var rec MeteringRecord
 		if err := rows.Scan(&rec.ID, &rec.Workspace, &rec.Cluster, &rec.Metric, &rec.Quantity,
@@ -378,6 +378,7 @@ func (p *PostgresStore) GetIdempotency(ctx context.Context, scope, key string, n
 }
 
 func (p *PostgresStore) SaveIdempotency(ctx context.Context, rec *IdempotencyRecord) error {
+	_, _ = p.db.ExecContext(ctx, `DELETE FROM idempotency_keys WHERE expires_at <= NOW()`)
 	_, err := p.db.ExecContext(ctx, `
 		INSERT INTO idempotency_keys (scope, key, request_hash, status_code, response_body, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
@@ -393,7 +394,7 @@ func (p *PostgresStore) SaveIdempotency(ctx context.Context, rec *IdempotencyRec
 func (p *PostgresStore) Close() error { return p.db.Close() }
 
 func scanWorkloads(rows *sql.Rows) ([]WorkloadRecord, error) {
-	var out []WorkloadRecord
+	out := make([]WorkloadRecord, 0)
 	for rows.Next() {
 		var rec WorkloadRecord
 		var spec, status []byte

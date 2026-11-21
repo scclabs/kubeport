@@ -88,6 +88,7 @@ required markers as JSON.
 
 	pf := root.PersistentFlags()
 	pf.StringVarP(&attrs.Output, "output", "o", "", "output format: json|yaml|jsonl|table")
+	pf.StringVar(&attrs.Context, "context", "", "named config context to use (overrides currentContext)")
 	pf.StringVar(&attrs.Cluster, "cluster", "", "target compute cluster (overrides the active one)")
 	pf.StringVar(&attrs.Workspace, "workspace", "", "target tenant workspace")
 	pf.StringVar(&attrs.HubURL, "hub", "", "kp-hub base URL")
@@ -100,6 +101,7 @@ required markers as JSON.
 
 	root.AddCommand(
 		cmd.NewAuthCommand(attrs),
+		cmd.NewConfigCommand(attrs),
 		cmd.NewAccountCommand(attrs),
 		cmd.NewClusterCommand(attrs),
 		cmd.NewWorkspaceCommand(attrs),

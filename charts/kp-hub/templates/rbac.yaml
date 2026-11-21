@@ -16,6 +16,19 @@ metadata:
   labels:
     {{- include "kp-hub.labels" . | nindent 4 }}
 rules:
+{{- if eq (.Values.mode | default "fleet") "standalone" }}
+  # Standalone mode runs inside a single compute cluster: impersonate callers
+  # onto the spoke's Workspace RBAC, and read local inventory/pods.
+  - apiGroups: [""]
+    resources: ["users", "groups", "serviceaccounts"]
+    verbs: ["impersonate"]
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["instancetypes", "resourcepools"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+{{- else }}
   # The hub reads ManagedCluster and impersonates workspace users on spokes —
   # the impersonation happens on the spoke's API server, not here.
   - apiGroups: ["cluster.scclabs.dev"]
@@ -30,6 +43,7 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -91,6 +91,14 @@ func (h *Hub) clusterInventory(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCluster(w, p, name) {
 		return
 	}
+	if h.isStandalone() {
+		if _, err := h.localRemote(name); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, h.inventoryFor(r.Context(), name))
+		return
+	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
 		writeErr(w, FromAPI(err))
@@ -119,6 +127,9 @@ func (h *Hub) inventoryOf(name string) inventoryView {
 // until someone happened to run a command. It runs on the health loop, so
 // "registered" and "watched" converge within one interval.
 func (h *Hub) ensureInventorySubscribed() {
+	if h.isStandalone() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 

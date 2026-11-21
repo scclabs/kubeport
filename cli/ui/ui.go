@@ -42,6 +42,7 @@ const (
 	EnvHubURL    = "KP_HUB_URL"
 	EnvCluster   = "KP_CLUSTER"
 	EnvWorkspace = "KP_WORKSPACE"
+	EnvContext   = "KP_CONTEXT"
 	EnvAgent     = "KP_AGENT"
 	EnvConfig    = "KP_CONFIG"
 )
@@ -50,6 +51,8 @@ const (
 type Attributes struct {
 	// Output is json | yaml | jsonl | table.
 	Output string
+	// Context overrides currentContext in ~/.kubeport/config.yaml.
+	Context string
 	// Cluster overrides the active cluster.
 	Cluster string
 	// Workspace overrides the active tenant.

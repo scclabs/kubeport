@@ -50,6 +50,9 @@ func NewClient(a *ui.Attributes) (*Client, error) {
 	if err != nil {
 		cfg = &ui.Config{}
 	}
+	if _, _, err := a.ResolveContext(cfg); err != nil {
+		return nil, err
+	}
 	hubURL, apiKey, cluster, workspace := a.Effective(cfg)
 	if hubURL == "" {
 		return nil, &ui.Error{

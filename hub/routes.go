@@ -35,10 +35,15 @@ import (
 // server before anyone has logged in, and the build string reveals nothing
 // about the tenants the hub serves.
 func (h *Hub) version(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"version": Version,
+		"mode":    string(h.effectiveMode()),
 		"agents":  h.pool.TunnelCount(),
-	})
+	}
+	if h.isStandalone() {
+		out["cluster"] = h.cfg.ClusterName
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // listKinds publishes the kind table.
@@ -183,6 +188,14 @@ func (h *Hub) getCluster(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCluster(w, p, name) {
 		return
 	}
+	if h.isStandalone() {
+		if _, err := h.localRemote(name); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, h.localClusterItem(r.Context()))
+		return
+	}
 	var mc clusterv1alpha1.ManagedCluster
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
 		writeErr(w, FromAPI(err))
@@ -201,12 +214,22 @@ func (h *Hub) clusterOverview(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCluster(w, p, name) {
 		return
 	}
-	var mc clusterv1alpha1.ManagedCluster
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
-		writeErr(w, FromAPI(err))
-		return
+	var item ListItem
+	if h.isStandalone() {
+		if _, err := h.localRemote(name); err != nil {
+			writeErr(w, err)
+			return
+		}
+		item = h.localClusterItem(r.Context())
+	} else {
+		var mc clusterv1alpha1.ManagedCluster
+		if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
+			writeErr(w, FromAPI(err))
+			return
+		}
+		item = h.toListItem(&mc)
 	}
-	out := map[string]any{"cluster": h.toListItem(&mc)}
+	out := map[string]any{"cluster": item}
 	if rm, err := h.dial(r.Context(), name); err == nil {
 		if ns, err := listPodsFor(r.Context(), rm.config, metav1.NamespaceAll); err == nil {
 			running := 0

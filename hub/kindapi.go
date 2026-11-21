@@ -73,6 +73,21 @@ func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 // code, not two copies that can drift.
 func (h *Hub) resolveScope(ctx context.Context, p *identity.Principal, cluster, workspace string) (*call, error) {
 	workspace = resolveWorkspace(p, workspace)
+	if h.isStandalone() {
+		if cluster == "" {
+			cluster = h.cfg.ClusterName
+		}
+		if err := p.Authorize(cluster, workspace); err != nil {
+			return nil, api.Forbidden(err.Error(), "")
+		}
+		if cluster != h.cfg.ClusterName {
+			return nil, api.NotFound(
+				fmt.Sprintf("cluster %q not found", cluster),
+				fmt.Sprintf("this gateway is running in standalone mode for cluster %q", h.cfg.ClusterName),
+			)
+		}
+		return &call{principal: p, cluster: cluster, workspace: workspace}, nil
+	}
 	if cluster == "" {
 		var list clusterv1alpha1.ManagedClusterList
 		if err := h.client.List(ctx, &list); err != nil {

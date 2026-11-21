@@ -126,6 +126,62 @@ fileagent:
       cpu: "1"
       memory: 1Gi
 
+# Stateless single-cluster REST API gateway (and optional web console).
+# Reuses the kp-hub binary in --mode=standalone so a single compute cluster
+# can expose /v1 and /api/v1 REST endpoints, Ed25519 STS + JWKS, kpctl, and
+# the embedded web console with no ManagedCluster CRD, no reverse tunnel, and
+# no external database.
+#
+# Quick single-cluster install (no multi-cluster hub required):
+#   helm install kp charts/kp-cluster -n kubeport-system --create-namespace \
+#     --set api.enabled=true --set agent.enabled=false \
+#     --set api.clusterName=gpu-bj-1 --set api.keysSecret=kp-api-keys
+api:
+  enabled: false
+  replicas: 2
+  listenAddr: ":8080"
+  # Logical cluster name reported by /v1/version and /api/v1/clusters.
+  # Empty defaults to .Release.Name.
+  clusterName: ""
+  displayName: ""
+  region: ""
+  # Set false for a headless API-only deployment (disables the web console).
+  enableConsole: true
+  # Authentication (same Secret format as charts/kp-hub).
+  keysSecret: ""
+  keysSecretKey: keys.yaml
+  accountsSecret: ""
+  accountsSecretKey: accounts.yaml
+  allowAnonymous: false
+  externalURL: ""
+  oidc:
+    issuer: ""
+    clientId: ""
+    clientSecret: ""
+    clientSecretSecret: ""
+    clientSecretKey: clientSecret
+  # Optional Ed25519 PKCS#8 private key PEM for data-plane STS JWT issuance.
+  sts:
+    signingKeySecret: ""
+    signingKeySecretKey: sts.key
+  service:
+    type: ClusterIP
+    port: 80
+  ingress:
+    enabled: false
+    className: nginx
+    host: kubeport.example.com
+    tls:
+      enabled: true
+      secretName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
 serviceAccount:
   create: true
   name: ""

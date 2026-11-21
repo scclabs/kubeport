@@ -1,8 +1,17 @@
-# hub — multi-cluster aggregation plane
+# hub — REST API gateway (standalone & multi-cluster fleet)
 
-`kp-hub` is the global plane: it terminates the reverse tunnel from every
-compute cluster, aggregates `ManagedCluster` state, exposes one semantic HTTP
-API over all of them, and hosts the web console.
+`kp-hub` serves one REST-only HTTP API (`/v1` and `/api/v1`) and hosts the web
+console in two runtime modes:
+
+- **`--mode=standalone`** (stateless single-cluster API gateway): runs directly
+  inside a single compute cluster (`charts/kp-cluster` with `api.enabled=true`),
+  talks to the local Kubernetes API server under per-caller impersonation, and
+  needs no `ManagedCluster` CRD, no reverse-tunnel server, and no external
+  database. Set `--enable-console=false` for headless API-only deployments.
+- **`--mode=fleet`** (multi-cluster aggregation plane, default / experimental):
+  terminates reverse mTLS tunnels from remote compute clusters, aggregates
+  `ManagedCluster` state, runs the Level-Triggered Sync Engine, and exposes one
+  semantic HTTP API across all registered clusters.
 
 ## Boundary
 
@@ -17,16 +26,17 @@ second opinion about what a TrainJob means.
 
 ## Contract
 
-- Owns `ManagedCluster` — the aggregation plane's only CRD. Everything else the
-  hub knows about a cluster is derived: its tunnel session, its health probe, its
-  inventory. A second CRD here would mean the hub had started keeping state a
-  spoke should own.
+- In `fleet` mode, owns `ManagedCluster` — the aggregation plane's only CRD. In
+  `standalone` mode, zero hub CRDs are required: the local cluster is exposed
+  directly as a synthetic `Local` cluster and fleet-only routes (`join`,
+  `enroll`) return `501 STANDALONE_MODE`.
 - Emits, per request, the identity the spoke authorizes: `Impersonate-User` and
   `Impersonate-Group` derived from the caller's `*identity.Principal`. The hub
   says who is calling and the spoke's RBAC decides what that may do — no verb is
   checked here, or the platform would grow a second, divergent policy.
-- Emits enrollment material: a single-use token exchanged for a CSR and a
-  CA-signed agent certificate, so adding a cluster needs no shared secret.
+- Emits enrollment material (fleet mode): a single-use token exchanged for a
+  CSR and a CA-signed agent certificate, so adding a cluster needs no shared
+  secret.
 - Emits the kind table and the OpenAPI document generated from it. A kind missing
   from the table is invisible to `kpctl schema`, the console and MCP even though
   the spoke serves it, which is why adding a kind is a change here too.
@@ -37,13 +47,14 @@ second opinion about what a TrainJob means.
 
 ```
 hub.go        Config, Hub, New, Start, dial/dialFor
+standalone.go Mode (fleet|standalone), local cluster synthesis, version probe, 501 guards
 auth/         caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login)
 clustermgr/   the route pool: Direct kubeconfig or live tunnel per cluster, invalidation on session drop
 aggregator/   cross-cluster SharedInformer cache + per-flavor startable counts
 store/        single-PostgreSQL persistence store (workspaces, workloads, metering_records, idempotency_keys) + in-memory dev store
 sts/          Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
-sync/         Level-Triggered Sync Engine: reconciles desired Hub store state to spokes and prunes terminal CRDs after archival
-server/       the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and console host.
+sync/         Level-Triggered Sync Engine (fleet mode): reconciles desired Hub store state to spokes and prunes terminal CRDs after archival
+server/       the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and console host (optional via DisableConsole).
               Owns no state and no handler — hub hands it a Routes table built in http_table.go.
 api/          the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
 v1.go         canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token, and 24h Idempotency-Key middleware

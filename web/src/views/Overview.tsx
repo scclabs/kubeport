@@ -152,7 +152,7 @@ function ClusterCard({ cluster, load }: { cluster: Cluster; load?: ClusterLoad }
         <ClusterPill cluster={cluster} />
       </div>
       <div className="row" style={{ marginBottom: 4 }}>
-        <Pill label={cluster.connectMode === "Tunnel" ? "Tunnel" : "Direct"} />
+        <Pill label={cluster.connectMode === "Tunnel" ? "Tunnel" : cluster.connectMode === "Local" ? "Local" : "Direct"} />
         {caps.slice(0, 3).map((cap) => (
           <Pill key={cap} label={cap} />
         ))}

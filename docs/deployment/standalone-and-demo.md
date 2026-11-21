@@ -6,7 +6,39 @@ KubePort 严格执行**仅通过中心 `kp-hub` 对外提供对接、底层 K8s 
 
 > 若您正在准备新增算力子集群（标准 K8s / 单机 K3s / BYOC）的底层驱动、存储 CSI、Kueue/Volcano 调度组件或部署内部执行面 `charts/kp-cluster`，请参阅 [部署指南（二）：算力子集群（Spoke）Operator 环境准备与部署指南](./operator-integration.md)。
 
-## 1. 生产全栈部署拓扑（三层解耦：Hub 控制面 + Spoke 执行面 + 直连边缘数据面）
+## 0. 快速模式选择：单集群无状态 API（`standalone`） vs 多集群联邦聚合（`fleet`，实验性）
+
+`kp-hub`、嵌入式 Web 控制台与 `kpctl` 共用同一套二进制与 REST 契约，支持按业务阶段无痛切换两种部署模式：
+
+| 模式 | 适用场景 | 部署方式 | 状态依赖 | CLI / Web 体验 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`standalone`（推荐起步）** | 业务方自行聚合多集群/多租户，仅需每个算力集群暴露轻量无状态 REST API + STS/JWKS + 计量查询 | `charts/kp-cluster` 开启 `api.enabled=true`（复用 `kp-hub --mode=standalone`） | **零外部数据库、零 `ManagedCluster` CRD、零反向隧道** | `kpctl` 通过 `kpctl config set-context / use-context` 管理多集群；Web 控制台自动直达单集群视图（或 `--enable-console=false` 纯 API 模式） |
+| **`fleet`（多集群聚合，实验性）** | 需要由 KubePort 统一托管多集群联邦、反向隧道接入与跨集群全局视图 | `charts/kp-hub`（默认 `mode: fleet`）+ 子集群 `agent.enabled=true` | PostgreSQL + `ManagedCluster` CRD + mTLS `:9443` 隧道 | 统一入口聚合所有子集群 |
+
+### 单集群无状态 API 一键部署示例
+
+```bash
+helm upgrade --install kp charts/kp-cluster -n kubeport-system --create-namespace \
+  --set api.enabled=true \
+  --set agent.enabled=false \
+  --set api.clusterName=gpu-bj-1 \
+  --set api.displayName="Beijing GPU" \
+  --set api.keysSecret=kp-api-keys \
+  --set api.enableConsole=true   # 设为 false 可关闭 Web 控制台，仅提供无头 REST API
+```
+
+配置多个独立单集群上下文并切换：
+
+```bash
+kpctl config set-context bj --hub https://bj.api.example.com --api-key kp_sk_bj --workspace team-a --use
+kpctl config set-context sh --hub https://sh.api.example.com --api-key kp_sk_sh --workspace team-a
+kpctl devbox list                   # 默认操作 bj 集群（无需传 --cluster）
+kpctl --context sh devbox list      # 单次命令切换至 sh 集群
+```
+
+---
+
+## 1. 生产全栈部署拓扑（`fleet` 模式：Hub 控制面 + Spoke 执行面 + 直连边缘数据面）
 
 | 部署层级 | 核心组件 / Helm Chart | 承载职责与存储后端 |
 | :--- | :--- | :--- |

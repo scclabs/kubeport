@@ -131,11 +131,11 @@ func TestAvailabilityIgnoresUnknownFlavor(t *testing.T) {
 	defer c.Close()
 	// The pool references a flavor that does not exist yet. That is a real
 	// state during bootstrap; it must not panic or invent capacity.
-	subscribeAndWait(t, c, "east", pool("gpu-pool", 8, 2, "ghost"))
+	subscribeAndWait(t, c, "east", pool("gpu-pool", -4, 2, "ghost"))
 
 	got := c.Availability("east")
-	if len(got) != 1 || got[0].Flavor != "ghost" || got[0].Startable != 2 {
-		t.Fatalf("unknown flavor = %+v, want one row falling back to node count", got)
+	if len(got) != 1 || got[0].Flavor != "ghost" || got[0].Startable != 0 || got[0].FreeGPU != 0 {
+		t.Fatalf("unknown flavor = %+v, want Startable=0 and clamped FreeGPU=0", got)
 	}
 }
 

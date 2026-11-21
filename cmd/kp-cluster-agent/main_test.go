@@ -113,3 +113,12 @@ func TestForwardPassesThroughSpokeResponse(t *testing.T) {
 		t.Fatalf("got %d %s", resp.StatusCode, body)
 	}
 }
+
+func TestResolveServerName(t *testing.T) {
+	if got := resolveServerName("https://hub.example.com:8443", ""); got != "hub.example.com" {
+		t.Fatalf("resolveServerName default = %q, want hub.example.com", got)
+	}
+	if got := resolveServerName("https://hub.example.com:8443", "custom.internal"); got != "custom.internal" {
+		t.Fatalf("resolveServerName override = %q, want custom.internal", got)
+	}
+}

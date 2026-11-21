@@ -46,6 +46,8 @@ import (
 func main() {
 	var (
 		hubURL      = flag.String("hub-url", envOr("KP_HUB_URL", ""), "kp-hub base URL (https://hub.example.com)")
+		tunnelAddr  = flag.String("tunnel-addr", envOr("KP_TUNNEL_ADDR", ""), "optional explicit hub tunnel host:port (defaults to --hub-url host on port 9443)")
+		serverName  = flag.String("tls-server-name", envOr("KP_TLS_SERVER_NAME", ""), "TLS ServerName for verifying kp-hub's serving certificate (defaults to --hub-url hostname)")
 		clusterName = flag.String("cluster-name", envOr("KP_CLUSTER_NAME", ""), "ManagedCluster name this agent joins as")
 		certFile    = flag.String("tls-cert", envOr("KP_TLS_CERT_FILE", "/etc/kubeport/tls/tls.crt"), "client certificate")
 		keyFile     = flag.String("tls-key", envOr("KP_TLS_KEY_FILE", "/etc/kubeport/tls/tls.key"), "client key")
@@ -70,7 +72,13 @@ func main() {
 		os.Exit(2)
 	}
 
-	tlsCfg, err := agentTLS(*hubURL, *clusterName, *token, *certFile, *keyFile, *caFile)
+	dialTarget := *hubURL
+	if *tunnelAddr != "" {
+		dialTarget = *tunnelAddr
+	}
+	tlsServerName := resolveServerName(*hubURL, *serverName)
+
+	tlsCfg, err := agentTLS(*hubURL, *clusterName, tlsServerName, *token, *certFile, *keyFile, *caFile)
 	if err != nil {
 		log.Error("unable to obtain TLS material", "err", err)
 		os.Exit(1)
@@ -94,7 +102,7 @@ func main() {
 	// and an h2 agent cannot drift into two behaviours.
 	backoff := time.Second
 	for ctx.Err() == nil {
-		t, err := tunnel.DialAndServe(ctx, *hubURL, tunnel.Config{
+		t, err := tunnel.DialAndServe(ctx, dialTarget, tunnel.Config{
 			ClusterName: *clusterName,
 			TLS:         tlsCfg,
 			Transport:   *transport,
@@ -115,7 +123,7 @@ func main() {
 			continue
 		}
 		backoff = time.Second
-		log.Info("tunnel established", "hub", *hubURL, "cluster", *clusterName,
+		log.Info("tunnel established", "hub", dialTarget, "cluster", *clusterName,
 			"version", version.Version)
 
 		// Block until the connection ends: Done closes on a dropped tunnel,
@@ -129,6 +137,18 @@ func main() {
 	}
 }
 
+// resolveServerName returns the TLS ServerName used to verify kp-hub's serving
+// certificate: an explicit override if set, otherwise the hub URL's hostname.
+func resolveServerName(hubURL, override string) string {
+	if override != "" {
+		return override
+	}
+	if u, err := url.Parse(hubURL); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return ""
+}
+
 // agentTLS resolves the agent's mutual-TLS configuration.
 //
 // A bootstrap token is the normal path: the chart hands the agent a one-time
@@ -137,11 +157,11 @@ func main() {
 // themselves, and it is also the fallback when a token has already been used —
 // a restarted pod must not need a new token, so an enrollment failure with
 // files present is logged rather than fatal.
-func agentTLS(hubURL, cluster, token, certFile, keyFile, caFile string) (*tls.Config, error) {
+func agentTLS(hubURL, cluster, serverName, token, certFile, keyFile, caFile string) (*tls.Config, error) {
 	if token != "" {
 		cert, caPEM, err := tunnel.Enroll(hubURL, token, cluster)
 		if err == nil {
-			return tunnel.TLSConfigFromEnrollment(&cert, caPEM, cluster)
+			return tunnel.TLSConfigFromEnrollment(&cert, caPEM, serverName)
 		}
 		if _, statErr := os.Stat(certFile); statErr != nil {
 			return nil, err
@@ -149,7 +169,7 @@ func agentTLS(hubURL, cluster, token, certFile, keyFile, caFile string) (*tls.Co
 		slog.Warn("bootstrap token could not be redeemed; falling back to the installed certificate",
 			"err", err)
 	}
-	return tunnel.TLSConfigFromFiles(certFile, keyFile, caFile, cluster)
+	return tunnel.TLSConfigFromFiles(certFile, keyFile, caFile, serverName)
 }
 
 // spoke is the transport toward the local APIServer plus its resolved address.

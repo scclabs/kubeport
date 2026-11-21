@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS workloads (
 
 CREATE INDEX IF NOT EXISTS idx_workloads_pending_sync
     ON workloads (updated_at)
-    WHERE sync_state IN ('Pending', 'Error') OR deleting = TRUE;
+    WHERE sync_state IN ('Pending', 'Error') OR deleting = TRUE OR synced_generation < desired_generation;
 
 CREATE INDEX IF NOT EXISTS idx_workloads_terminal_gc
     ON workloads (terminal_at)

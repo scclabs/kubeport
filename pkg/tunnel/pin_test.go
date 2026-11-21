@@ -60,9 +60,13 @@ func mintCert(t *testing.T, dnsNames []string) tls.Certificate {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cn := "no-san-cert"
+	if len(dnsNames) > 0 {
+		cn = dnsNames[0]
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: dnsNames[0]},
+		Subject:      pkix.Name{CommonName: cn},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -119,14 +123,10 @@ func TestCertAllowsCluster(t *testing.T) {
 			t.Fatal("a certificate for sh was allowed to claim bj")
 		}
 	})
-	t.Run("certificate without SANs is not pinned", func(t *testing.T) {
-		// x509 requires at least one SAN to build a leaf; an empty list is
-		// represented by a CN-only cert, which mintCert cannot produce, so
-		// this case is covered by the hasDNS branch in certAllowsCluster and
-		// the two cases above.
-		conn := handshakePair(t, []string{"bj"}, "bj")
-		if !certAllowsCluster(conn, "bj") {
-			t.Fatal("certificate naming the cluster was rejected")
+	t.Run("certificate without SANs is rejected (fail closed)", func(t *testing.T) {
+		conn := handshakePair(t, nil, "bj")
+		if certAllowsCluster(conn, "bj") {
+			t.Fatal("a certificate without DNS SANs was allowed to claim bj")
 		}
 	})
 }

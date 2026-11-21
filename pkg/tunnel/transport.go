@@ -126,7 +126,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	case TransportH2:
 		s.serveH2(ctx, conn, br, cluster)
 	default:
-		s.serveYamux(conn, cluster)
+		s.serveYamux(&prefixedConn{Conn: conn, r: br}, cluster)
 	}
 }
 
@@ -197,12 +197,10 @@ func (s *Server) serveYamux(conn net.Conn, cluster string) {
 	<-sess.CloseChan()
 }
 
-// certAllowsCluster reports whether the peer certificate's SANs name cluster.
-//
-// The name is expected as a DNS SAN. A certificate with no DNS SANs at all is
-// accepted so that an operator-issued cert predating this rule keeps working;
-// the cluster name is still only a label for routing in that case, and the
-// CA remains the actual authority.
+// certAllowsCluster reports whether the peer certificate's DNS SANs explicitly
+// name cluster. Certificates with no DNS SANs are rejected (fail closed) so a
+// generic client cert issued by the same CA cannot impersonate an arbitrary
+// spoke cluster.
 func certAllowsCluster(conn net.Conn, cluster string) bool {
 	tc, ok := conn.(*tls.Conn)
 	if !ok {
@@ -213,14 +211,12 @@ func certAllowsCluster(conn net.Conn, cluster string) bool {
 	if len(certs) == 0 {
 		return false
 	}
-	hasDNS := false
 	for _, name := range certs[0].DNSNames {
-		hasDNS = true
 		if name == cluster {
 			return true
 		}
 	}
-	return !hasDNS
+	return false
 }
 
 // yamuxTransport adapts a hub-side yamux session into an http.RoundTripper.
@@ -267,16 +263,16 @@ func (t *yamuxTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("tunnel: open stream: %w", err)
 	}
 
-	ctx := req.Context()
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, t.timeout)
-		defer cancel()
+	reqCtx := req.Context()
+	headerCtx := reqCtx
+	headerCancel := func() {}
+	if _, hasDeadline := reqCtx.Deadline(); !hasDeadline {
+		headerCtx, headerCancel = context.WithTimeout(reqCtx, t.timeout)
 	}
 
 	writeErr := make(chan error, 1)
 	go func() {
-		if err := writeExchange(stream, req.WithContext(ctx)); err != nil {
+		if err := writeExchange(stream, req.WithContext(headerCtx)); err != nil {
 			writeErr <- err
 			_ = stream.Close()
 			return
@@ -287,18 +283,23 @@ func (t *yamuxTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		writeErr <- nil
 	}()
 
-	stop := streamContext(ctx, stream)
-	defer stop()
+	headerStop := streamContext(headerCtx, stream)
 
 	br := bufio.NewReader(stream)
 	resp, err := readResponse(br)
+	headerStop()
+	headerCancel()
 	if err != nil {
+		_ = stream.Close()
 		if cerr := <-writeErr; cerr != nil {
 			return nil, fmt.Errorf("tunnel: write request: %w", cerr)
 		}
 		return nil, fmt.Errorf("tunnel: read response: %w", err)
 	}
-	resp.Body = &streamBody{body: resp.Body, stream: stream}
+	// Tie caller context cancellation to the live stream for the remainder of
+	// the response body read (e.g. watches and log streams).
+	bodyStop := streamContext(reqCtx, stream)
+	resp.Body = &streamBody{body: resp.Body, stream: stream, stop: bodyStop}
 	return resp, nil
 }
 
@@ -309,6 +310,7 @@ func (t *yamuxTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 type streamBody struct {
 	body   io.ReadCloser
 	stream net.Conn
+	stop   func()
 }
 
 // Read implements io.Reader.
@@ -316,6 +318,9 @@ func (b *streamBody) Read(p []byte) (int, error) { return b.body.Read(p) }
 
 // Close closes the body and then the stream.
 func (b *streamBody) Close() error {
+	if b.stop != nil {
+		b.stop()
+	}
 	err := b.body.Close()
 	if cerr := b.stream.Close(); err == nil {
 		err = cerr

@@ -129,4 +129,26 @@ func TestMemoryStoreIdempotencyAndMetering(t *testing.T) {
 	if !strings.Contains(SchemaSQL, "NUMERIC(20, 6)") {
 		t.Fatal("SchemaSQL must declare NUMERIC(20, 6) for exact billing decimals")
 	}
+	if !strings.Contains(SchemaSQL, "synced_generation < desired_generation") {
+		t.Fatal("idx_workloads_pending_sync must include synced_generation < desired_generation")
+	}
+
+	// Empty ListWorkloads must return non-nil slice so JSON marshals as [] not null.
+	emptyPage, err := st.ListWorkloads(ctx, &WorkloadFilter{Workspace: "nobody"})
+	if err != nil || emptyPage.Items == nil || len(emptyPage.Items) != 0 {
+		t.Fatalf("empty ListWorkloads = %+v, err=%v", emptyPage, err)
+	}
+
+	// Expired idempotency entries are evicted when new entries are saved.
+	_ = st.SaveIdempotency(ctx, &IdempotencyRecord{
+		Scope: "s", Key: "old", RequestHash: "h", StatusCode: 200,
+		ExpiresAt: time.Now().Add(-time.Hour),
+	})
+	_ = st.SaveIdempotency(ctx, &IdempotencyRecord{
+		Scope: "s", Key: "fresh", RequestHash: "h", StatusCode: 200,
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if len(st.idempotency) != 1 {
+		t.Fatalf("expected expired idempotency key to be evicted, map len = %d", len(st.idempotency))
+	}
 }

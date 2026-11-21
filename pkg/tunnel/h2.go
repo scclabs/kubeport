@@ -302,11 +302,12 @@ func (t *h2Tunnel) Close() error {
 // serve runs the HTTP/2 server until the connection ends.
 func (t *h2Tunnel) serve(ctx context.Context) {
 	defer func() { _ = t.Close() }()
-	if err := t.readClientPreface(ctx); err != nil {
+	conn, err := t.readClientPreface(ctx)
+	if err != nil {
 		t.cfg.logf("tunnel: h2 handshake", "err", err)
 		return
 	}
-	t.srv.ServeConn(t.conn, &http2.ServeConnOpts{ //nolint:staticcheck // see newH2Tunnel
+	t.srv.ServeConn(conn, &http2.ServeConnOpts{ //nolint:staticcheck // see newH2Tunnel
 		Context: ctx,
 		// The preface was consumed above, so the server must be told: left to
 		// read it itself, it would see the client's SETTINGS and call it a
@@ -331,12 +332,12 @@ func (t *h2Tunnel) serve(ctx context.Context) {
 // preface here removes the race instead of widening it: the agent does not
 // SERVE until the peer has IDENTIFIED itself, and ServeConnOpts.SawClientPreface
 // then tells the server the greeting is already consumed.
-func (t *h2Tunnel) readClientPreface(ctx context.Context) error {
+func (t *h2Tunnel) readClientPreface(ctx context.Context) (net.Conn, error) {
 	if tc, ok := t.conn.(*tls.Conn); ok {
 		// The connection was dialed by this process, but the handshake is
 		// lazy: nothing is exchanged until it completes.
 		if err := tc.HandshakeContext(ctx); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if timeout := t.cfg.HandshakeTimeout; timeout > 0 {
@@ -347,13 +348,12 @@ func (t *h2Tunnel) readClientPreface(ctx context.Context) error {
 	br := bufio.NewReader(t.conn)
 	buf := make([]byte, len(http2.ClientPreface))
 	if _, err := io.ReadFull(br, buf); err != nil {
-		return fmt.Errorf("read client preface: %w", err)
+		return nil, fmt.Errorf("read client preface: %w", err)
 	}
-	t.conn = &prefixedConn{Conn: t.conn, r: br}
 	if !bytes.Equal(buf, []byte(http2.ClientPreface)) {
-		return fmt.Errorf("read client preface: got %q", buf)
+		return nil, fmt.Errorf("read client preface: got %q", buf)
 	}
-	return nil
+	return &prefixedConn{Conn: t.conn, r: br}, nil
 }
 
 // ServeHTTP answers one hub request.
@@ -644,26 +644,42 @@ func (t *H2Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, fmt.Errorf("tunnel: h2 exchange: %w", err)
 	}
-	resp.Body = &h2Body{body: resp.Body, tr: t}
+	resp.Body = &h2Body{body: resp.Body, tr: t, ctx: req.Context()}
 	return resp, nil
 }
 
-// h2Body marks the transport closed when a stream ends abnormally.
-//
-// Without it a connection that broke mid-watch would look alive until the next
-// request failed, and the hub's inventory cache would keep a dead reflector.
+// h2Body marks the transport closed when the underlying HTTP/2 connection
+// breaks mid-stream, while leaving the shared tunnel alive when a single
+// caller cancels its context or a single stream is reset.
 type h2Body struct {
 	body io.ReadCloser
 	tr   *H2Transport
+	ctx  context.Context
 }
 
 // Read implements io.Reader.
 func (b *h2Body) Read(p []byte) (int, error) {
 	n, err := b.body.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
-		b.tr.markClosed()
+		if isPerStreamError(b.ctx, err) {
+			return n, err
+		}
+		if !b.tr.cc.CanTakeNewRequest() {
+			b.tr.markClosed()
+		}
 	}
 	return n, err
+}
+
+func isPerStreamError(ctx context.Context, err error) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, http.ErrBodyReadAfterClose) {
+		return true
+	}
+	var se http2.StreamError
+	return errors.As(err, &se)
 }
 
 // Close closes the stream.

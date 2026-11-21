@@ -139,10 +139,14 @@ func (e *Engine) syncPending(ctx context.Context) {
 				rec.SyncState = store.SyncError
 				rec.LastError = err.Error()
 				rec.UpdatedAt = e.now().UTC()
-				_ = e.store.UpsertWorkload(ctx, &rec)
+				if uerr := e.store.UpsertWorkload(ctx, &rec); uerr != nil {
+					e.log.Error("sync: persist delete error state", "id", rec.ID, "err", uerr)
+				}
 				continue
 			}
-			_ = e.store.DeleteWorkload(ctx, rec.ID)
+			if derr := e.store.DeleteWorkload(ctx, rec.ID); derr != nil {
+				e.log.Error("sync: delete workload record", "id", rec.ID, "err", derr)
+			}
 			continue
 		}
 
@@ -151,7 +155,9 @@ func (e *Engine) syncPending(ctx context.Context) {
 			rec.SyncState = store.SyncError
 			rec.LastError = err.Error()
 			rec.UpdatedAt = e.now().UTC()
-			_ = e.store.UpsertWorkload(ctx, &rec)
+			if uerr := e.store.UpsertWorkload(ctx, &rec); uerr != nil {
+				e.log.Error("sync: persist apply error state", "id", rec.ID, "err", uerr)
+			}
 			continue
 		}
 
@@ -172,7 +178,9 @@ func (e *Engine) syncPending(ctx context.Context) {
 			t := now
 			rec.TerminalAt = &t
 		}
-		_ = e.store.UpsertWorkload(ctx, &rec)
+		if uerr := e.store.UpsertWorkload(ctx, &rec); uerr != nil {
+			e.log.Error("sync: persist synced workload", "id", rec.ID, "err", uerr)
+		}
 	}
 }
 
@@ -196,7 +204,9 @@ func (e *Engine) pruneTerminal(ctx context.Context) {
 		// so the Sync Engine never re-creates it on the spoke.
 		rec.SyncState = store.SyncArchived
 		rec.UpdatedAt = e.now().UTC()
-		_ = e.store.UpsertWorkload(ctx, &rec)
+		if uerr := e.store.UpsertWorkload(ctx, &rec); uerr != nil {
+			e.log.Error("sync: persist archived workload", "id", rec.ID, "err", uerr)
+		}
 	}
 }
 

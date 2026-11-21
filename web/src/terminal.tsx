@@ -259,7 +259,7 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
                   works today
                 </div>
                 <pre className="mono" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
-                  {`kpctl exec sandboxclaim ${connectTo}${workspace ? ` --workspace ${workspace}` : ""} -- /bin/bash`}
+                  {`kpctl sandbox exec ${connectTo}${workspace ? ` --workspace ${workspace}` : ""} -- /bin/bash`}
                 </pre>
               </div>
             </div>

@@ -129,13 +129,16 @@ function Workloads({
   // nobody is reading.
   const needsFull =
     tab.id === "imagebuilds" ||
-    tab.id === "clusterimages" ||
     tab.id === "rljobs" ||
     tab.id === "sandboxpools" ||
     tab.id === "benchmarksuites";
   const full = useAsync(
     () => (needsFull ? listFull(cluster, tab.kind, scope) : Promise.resolve([])),
     [cluster, tab.kind, scope, needsFull],
+  );
+  const registries = useAsync(
+    () => (tab.id === "imagebuilds" ? listFull(cluster, "imageregistries") : Promise.resolve([])),
+    [cluster, tab.id],
   );
 
   // Sandbox claims carry the pool and phase the debug drawer opens on.
@@ -150,12 +153,15 @@ function Workloads({
     if (needsFull) {
       full.reload();
     }
+    if (tab.id === "imagebuilds") {
+      registries.reload();
+    }
     if (tab.id === "sandboxclaims") {
       claims.reload();
     }
   };
 
-  const peers = tab.id === "imagebuilds" ? peersOf(full.data) : [];
+  const peers = tab.id === "imagebuilds" ? peersOf(registries.data) : [];
 
   return (
     <section>
@@ -193,7 +199,7 @@ function Workloads({
         </div>
       ) : tab.id === "imagebuilds" ? (
         <div className="stack" style={{ marginTop: 12 }}>
-          <Builds cluster={cluster} workspace={workspace} registries={full.data} list={list.data} onChanged={changed} />
+          <Builds cluster={cluster} workspace={workspace} registries={registries.data} list={list.data} onChanged={changed} />
           <div className="table-wrap">
             <KindTable
               cluster={cluster}
@@ -319,7 +325,11 @@ function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined 
 function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefined }) {
   const jobs = (full ?? []) as Array<{
     metadata?: { name?: string; namespace?: string };
-    spec?: { rollout?: { replicas?: number }; environment?: { replicas?: number } | null; trainer?: { replicas?: number } };
+    spec?: {
+      rollout?: { replicas?: number };
+      environment?: { concurrency?: number } | null;
+      trainer?: { nodes?: number };
+    };
     status?: {
       phase?: string;
       step?: number;
@@ -334,10 +344,10 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
   if (jobs.length === 0) {
     return null;
   }
-  const role = (label: string, ready: boolean | undefined, present: boolean, replicas?: number) =>
+  const role = (label: string, ready: boolean | undefined, present: boolean, count?: number) =>
     present ? (
       <Pill
-        label={`${label} ${replicas ? `${replicas}× ` : ""}${ready ? "ready" : "starting"}`}
+        label={`${label} ${count ? `${count}× ` : ""}${ready ? "ready" : "starting"}`}
         tone={ready ? "ready" : "degraded"}
       />
     ) : null;
@@ -363,8 +373,8 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
               </div>
               <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                 {role("rollout", st.rolloutReady, Boolean(j.spec?.rollout), j.spec?.rollout?.replicas)}
-                {role("env", st.envReady, Boolean(j.spec?.environment), j.spec?.environment?.replicas)}
-                {role("trainer", st.trainerReady, Boolean(j.spec?.trainer), j.spec?.trainer?.replicas)}
+                {role("env", st.envReady, Boolean(j.spec?.environment), j.spec?.environment?.concurrency)}
+                {role("trainer", st.trainerReady, Boolean(j.spec?.trainer), j.spec?.trainer?.nodes)}
               </div>
               {total > 0 ? <Meter label="optimization step" used={step} total={total} /> : null}
               <div className="mono faint">
@@ -595,7 +605,7 @@ function SandboxDrawer({
   onChanged: () => void;
 }) {
   const name = claim;
-  const [command, setCommand] = useState("sh -c 'echo hello from $(hostname)'");
+  const [command, setCommand] = useState("echo hello from $(hostname)");
   const [container, setContainer] = useState("");
   const [commands, setCommands] = useState<string[]>([]);
   const [formError, setFormError] = useState("");
@@ -607,12 +617,23 @@ function SandboxDrawer({
 
   const run = useMutation(
     async (): Promise<ExecResult> => {
-      // The hub takes an argv list. The console offers one text field because
-      // that is how people type commands, and splits it here: without a quote
-      // it is a plain argv, with one it goes through `sh -c` so pipes and
-      // quoting behave the way they do in a shell.
+      // The hub takes an argv list. Plain commands run directly; shell
+      // metacharacters or quotes run through `sh -c` without double-wrapping.
       const trimmed = command.trim();
-      const argv = /['"]/.test(trimmed) ? ["sh", "-c", trimmed] : trimmed.split(/\s+/);
+      const shellMatch = /^(?:\/bin\/)?sh\s+-c\s+(.+)$/.exec(trimmed);
+      let argv: string[];
+      if (shellMatch) {
+        const inner = (shellMatch[1] ?? "").trim();
+        const unwrapped =
+          (inner.startsWith("'") && inner.endsWith("'")) || (inner.startsWith('"') && inner.endsWith('"'))
+            ? inner.slice(1, -1)
+            : inner;
+        argv = ["sh", "-c", unwrapped];
+      } else if (/[|&;<>()$`'"\\]/.test(trimmed)) {
+        argv = ["sh", "-c", trimmed];
+      } else {
+        argv = trimmed.split(/\s+/);
+      }
       return execSandbox(cluster, name, argv, workspace || undefined, container.trim() || undefined);
     },
     (result) => {
@@ -725,8 +746,8 @@ function SandboxDrawer({
               </button>
             </div>
             <p className="mono muted" style={{ margin: "4px 0 0" }}>
-              One command per call; stdout, stderr and the exit code come back separately. For an interactive shell use
-              the SSH gateway (`kpctl exec`).
+              One command per call; stdout, stderr and the exit code come back separately. From the CLI run
+              `kpctl sandbox exec {name} -- /bin/bash`.
             </p>
           </div>
 
@@ -789,12 +810,22 @@ function formatExchange(command: string, result: ExecResult): string {
 
 function Facts({ cluster }: { cluster: Cluster }) {
   const caps = cluster.enabledCapabilities ?? [];
+  const agentStatus =
+    cluster.connectMode === "Tunnel"
+      ? cluster.agentConnected
+        ? cluster.agentSilent
+          ? "connected (heartbeat silent)"
+          : "connected"
+        : "disconnected"
+      : cluster.connectMode === "Local"
+        ? "n/a (local)"
+        : "n/a (direct)";
   const rows: Array<[string, string]> = [
     ["connect mode", cluster.connectMode],
     ["phase", cluster.phase || "Unknown"],
     ["kubernetes", cluster.kubernetesVersion || "—"],
     ["region", cluster.region || "—"],
-    ["agent", cluster.connectMode === "Tunnel" ? (cluster.agentConnected ? "connected" : "disconnected") : "n/a (direct)"],
+    ["agent", agentStatus],
   ];
   return (
     <div className="card">

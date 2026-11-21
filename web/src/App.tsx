@@ -14,10 +14,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  API_KEY_EVENT,
   hubVersion,
   listClusters,
   storedKey,
+  subscribeKey,
   type Cluster,
   type VersionInfo,
 } from "./api";
@@ -40,16 +40,20 @@ export function App({ route }: { route: Route }) {
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [version, setVersion] = useState<VersionInfo | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [hasKey, setHasKey] = useState<boolean>(() => Boolean(storedKey()));
   const [workspace, setWorkspaceState] = useState<string>(() => storedWorkspace());
   const [terminalOpen, setTerminalOpen] = useState(false);
 
   const load = useCallback(async () => {
-    try {
-      const [list, v] = await Promise.all([listClusters(), hubVersion()]);
-      setClusters(list.items);
-      setVersion(v);
+    const [clustersRes, versionRes] = await Promise.allSettled([listClusters(), hubVersion()]);
+    if (versionRes.status === "fulfilled") {
+      setVersion(versionRes.value);
+    }
+    if (clustersRes.status === "fulfilled") {
+      setClusters(clustersRes.value.items);
       setError(undefined);
-    } catch (err) {
+    } else {
+      const err = clustersRes.reason;
       setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
@@ -57,11 +61,13 @@ export function App({ route }: { route: Route }) {
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => void load(), REFRESH_MS);
-    const offKey = () => void load();
-    window.addEventListener(API_KEY_EVENT, offKey);
+    const unsubscribe = subscribeKey(() => {
+      setHasKey(Boolean(storedKey()));
+      void load();
+    });
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener(API_KEY_EVENT, offKey);
+      unsubscribe();
     };
   }, [load]);
 
@@ -92,7 +98,7 @@ export function App({ route }: { route: Route }) {
   // useful destination, so open on it rather than an empty dashboard. An
   // expired session is the same situation one level deeper — the key is still
   // in storage, the hub just rejects it — so the banner says which.
-  const noKey = !storedKey();
+  const noKey = !hasKey;
   const blocked = clusters.length === 0 && (Boolean(error) || noKey);
   const needsSignIn = noKey || (Boolean(error) && clusters.length === 0);
 
@@ -112,7 +118,7 @@ export function App({ route }: { route: Route }) {
                 : ""
             }
           />
-          <SettingsView route={route} fleet={fleet} workspace={workspace} setWorkspace={setWorkspace} />
+          <SettingsView embedded route={route} fleet={fleet} workspace={workspace} setWorkspace={setWorkspace} />
         </main>
       );
     }

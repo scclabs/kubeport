@@ -40,7 +40,7 @@ export function useRoute(): Route {
 export function pageTitle(route: Route): string {
   switch (route.view) {
     case "cluster":
-      return `${route.cluster} · kubeport`;
+      return `${route.cluster ?? "Cluster"} · kubeport`;
     case "workspace":
       return `${route.workspace ?? "Workspaces"} · kubeport`;
     case "settings":
@@ -48,7 +48,7 @@ export function pageTitle(route: Route): string {
     case "billing":
       return `${route.workspace ?? "Billing"} · kubeport`;
     default:
-      return "kubeport hub";
+      return "kubeport";
   }
 }
 

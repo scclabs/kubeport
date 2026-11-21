@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -245,5 +246,216 @@ func TestARestartDoesNotRewriteASettledWindow(t *testing.T) {
 			(r.Spec.WindowEnd != nil && !got.Spec.WindowEnd.Time.Equal(r.Spec.WindowEnd.Time)) {
 			t.Fatalf("%s window moved from %v to %v across a restart", key, r.Spec.WindowEnd, got.Spec.WindowEnd)
 		}
+	}
+}
+
+func TestSampleSumsMultiPodGangAndMultiPVC(t *testing.T) {
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+
+	pod0 := collectedPod(start)
+	pod0.UID = "uid-pod-0"
+	pod1 := collectedPod(start)
+	pod1.Name = "llama-1"
+	pod1.UID = "uid-pod-1"
+
+	pvc0 := collectedPVC(start)
+	pvc0.UID = "uid-pvc-0"
+	pvc1 := collectedPVC(start)
+	pvc1.Name = "disk-2"
+	pvc1.UID = "uid-pvc-1"
+
+	now := start.Add(30 * time.Minute)
+	c := newCollector(t, &now, pod0, pod1, pvc0, pvc1, ws)
+	if err := c.Sample(context.Background()); err != nil {
+		t.Fatalf("sample: %v", err)
+	}
+	recs := recordsByKey(t, c.Client)
+	if got := recs[recordKey(meteringv1alpha1.MetricGPUHour, start)].Spec.Quantity; got != "8" {
+		t.Fatalf("2x 8-GPU pods for 30m = %q, want 8", got)
+	}
+	if got := recs[recordKey(meteringv1alpha1.MetricCPUHour, start)].Spec.Quantity; got != "4" {
+		t.Fatalf("2x 4-CPU pods for 30m = %q, want 4", got)
+	}
+	if got := recs[recordKey(meteringv1alpha1.MetricStorageGiBHour, start)].Spec.Quantity; got != "100" {
+		t.Fatalf("2x 100Gi PVCs for 30m = %q, want 100", got)
+	}
+}
+
+func TestSampleIsolatesSameNamedWorkloadsAcrossWorkspaces(t *testing.T) {
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	wsA := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	wsB := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "globex"}}
+
+	podA := collectedPod(start)
+	podA.UID = "uid-a"
+	podB := collectedPod(start)
+	podB.Namespace = "globex"
+	podB.UID = "uid-b"
+	podB.Labels[wellknown.LabelWorkspace] = "globex"
+	podB.Spec.Containers[0].Resources.Requests[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse("2")
+
+	now := start.Add(30 * time.Minute)
+	c := newCollector(t, &now, podA, podB, wsA, wsB)
+	if err := c.Sample(context.Background()); err != nil {
+		t.Fatalf("sample: %v", err)
+	}
+
+	var list meteringv1alpha1.UsageRecordList
+	if err := c.Client.List(context.Background(), &list); err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	gpuByWS := map[string]string{}
+	for i := range list.Items {
+		r := &list.Items[i]
+		if r.Spec.Metric == meteringv1alpha1.MetricGPUHour {
+			gpuByWS[r.Namespace] = r.Spec.Quantity
+		}
+	}
+	if gpuByWS["acme"] != "4" || gpuByWS["globex"] != "1" {
+		t.Fatalf("cross-workspace gpu records = %+v, want acme=4, globex=1", gpuByWS)
+	}
+}
+
+func TestSettleNeverLowersPublishedQuantity(t *testing.T) {
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+
+	pod0 := collectedPod(start)
+	pod0.UID = "uid-pod-0"
+	pod1 := collectedPod(start)
+	pod1.Name = "llama-1"
+	pod1.UID = "uid-pod-1"
+
+	now := start.Add(30 * time.Minute)
+	c := newCollector(t, &now, pod0, pod1, ws)
+	if err := c.Sample(context.Background()); err != nil {
+		t.Fatalf("first sample: %v", err)
+	}
+	// Pod1 disappears before next tick; WindowEnd advances but Quantity must not drop below 8.
+	if err := c.Client.Delete(context.Background(), pod1); err != nil {
+		t.Fatalf("delete pod1: %v", err)
+	}
+	now = start.Add(35 * time.Minute)
+	if err := c.Sample(context.Background()); err != nil {
+		t.Fatalf("second sample: %v", err)
+	}
+	recs := recordsByKey(t, c.Client)
+	got := recs[recordKey(meteringv1alpha1.MetricGPUHour, start)]
+	if got.Spec.Quantity != "8" {
+		t.Fatalf("quantity dropped to %q, want monotonic 8", got.Spec.Quantity)
+	}
+	if got.Spec.WindowEnd == nil || !got.Spec.WindowEnd.Time.Equal(now) {
+		t.Fatalf("WindowEnd = %v, want %v", got.Spec.WindowEnd, now)
+	}
+}
+
+func TestUsageRecordReconcilerPricingAndBillingRuleWatch(t *testing.T) {
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	rule := &meteringv1alpha1.BillingRule{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-default"},
+		Spec: meteringv1alpha1.BillingRuleSpec{
+			Metric:    meteringv1alpha1.MetricGPUHour,
+			UnitPrice: "10",
+			FreeTier:  "100", // monthly allowance: must NOT be subtracted hourly
+			Currency:  "CNY",
+		},
+	}
+	rec := &meteringv1alpha1.UsageRecord{
+		ObjectMeta: metav1.ObjectMeta{Name: "rec-1", Namespace: "acme"},
+		Spec: meteringv1alpha1.UsageRecordSpec{
+			Workspace:   "acme",
+			Cluster:     "spoke-a",
+			Metric:      meteringv1alpha1.MetricGPUHour,
+			Quantity:    "4",
+			WindowStart: metav1.NewTime(start),
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(rule, rec).Build()
+	r := &UsageRecordReconciler{Client: cl}
+
+	// Watch mapper should enqueue the unpriced GPU record for this rule.
+	reqs := r.enqueueUnpricedForRule(context.Background(), rule)
+	if len(reqs) != 1 || reqs[0].Name != "rec-1" || reqs[0].Namespace != "acme" {
+		t.Fatalf("enqueueUnpricedForRule = %+v, want [acme/rec-1]", reqs)
+	}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rec)}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	var got meteringv1alpha1.UsageRecord
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(rec), &got); err != nil {
+		t.Fatalf("get priced record: %v", err)
+	}
+	if got.Spec.Amount != "40" || got.Spec.UnitPrice != "10" || got.Spec.Currency != "CNY" {
+		t.Fatalf("priced spec = %+v, want amount=40 unitPrice=10 currency=CNY", got.Spec)
+	}
+
+	// When the collector later extends Quantity and clears Amount (keeping UnitPrice),
+	// re-pricing must preserve the original UnitPrice even if the BillingRule changed.
+	rule.Spec.UnitPrice = "99"
+	if err := cl.Update(context.Background(), rule); err != nil {
+		t.Fatalf("update rule: %v", err)
+	}
+	got.Spec.Quantity = "8"
+	got.Spec.Amount = ""
+	if err := cl.Update(context.Background(), &got); err != nil {
+		t.Fatalf("extend record: %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rec)}); err != nil {
+		t.Fatalf("re-reconcile: %v", err)
+	}
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(rec), &got); err != nil {
+		t.Fatalf("get re-priced record: %v", err)
+	}
+	if got.Spec.Amount != "80" || got.Spec.UnitPrice != "10" {
+		t.Fatalf("re-priced spec = %+v, want amount=80 unitPrice=10", got.Spec)
+	}
+}
+
+func TestBillingRuleReconcilerDoesNotRequeueOnInvalidSpec(t *testing.T) {
+	bad := &meteringv1alpha1.BillingRule{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-rule"},
+		Spec: meteringv1alpha1.BillingRuleSpec{
+			Metric:    meteringv1alpha1.MetricGPUHour,
+			UnitPrice: "-5",
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(bad).Build()
+	r := &BillingRuleReconciler{Client: cl}
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(bad)})
+	if err != nil || res.RequeueAfter != 0 {
+		t.Fatalf("invalid static rule must not requeue in backoff loop: res=%+v err=%v", res, err)
+	}
+}
+
+func TestPodMeterReconcilerSettlesInWorkspaceNamespace(t *testing.T) {
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	now := start.Add(15 * time.Minute)
+	pod := collectedPod(start)
+	pod.Namespace = "build-ns" // differs from workspace namespace "acme"
+	pod.UID = "uid-build-pod"
+	pod.Finalizers = []string{wellknown.FinalizerMetering}
+	pod.Status.Phase = corev1.PodSucceeded
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: "main",
+		State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(now)},
+		},
+	}}
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(pod).Build()
+	r := &PodMeterReconciler{
+		Client:    cl,
+		Collector: &Collector{Client: cl, Cluster: "spoke-a", Now: func() time.Time { return now }},
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}); err != nil {
+		t.Fatalf("reconcile terminated pod: %v", err)
+	}
+	var recs meteringv1alpha1.UsageRecordList
+	if err := cl.List(context.Background(), &recs, client.InNamespace("acme")); err != nil {
+		t.Fatalf("list records in workspace ns: %v", err)
+	}
+	if len(recs.Items) != 2 {
+		t.Fatalf("settled records in workspace ns = %d, want 2", len(recs.Items))
 	}
 }

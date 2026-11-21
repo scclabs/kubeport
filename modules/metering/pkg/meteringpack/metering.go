@@ -33,7 +33,10 @@ import (
 // narrowing field means "any", which is less specific than a rule that names
 // it: a rule for one instance type must beat the pool-wide default.
 func SelectRule(rules []meteringv1alpha1.BillingRule, spec *meteringv1alpha1.UsageRecordSpec) *meteringv1alpha1.BillingRule {
-	now := time.Now()
+	evalAt := time.Now()
+	if !spec.WindowStart.IsZero() {
+		evalAt = spec.WindowStart.Time
+	}
 	var best *meteringv1alpha1.BillingRule
 	bestScore := -1
 	for i := range rules {
@@ -41,7 +44,7 @@ func SelectRule(rules []meteringv1alpha1.BillingRule, spec *meteringv1alpha1.Usa
 		if r.Spec.Metric != spec.Metric {
 			continue
 		}
-		if !within(r, now) {
+		if !within(r, evalAt) {
 			continue
 		}
 		if r.Spec.ResourcePool != "" && r.Spec.ResourcePool != spec.ResourcePool {

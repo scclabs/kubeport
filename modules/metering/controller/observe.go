@@ -125,10 +125,13 @@ func BillableStart(pod *corev1.Pod, now time.Time) (time.Time, bool) {
 		if t, ok := scheduledAt(pod); ok && !t.After(now) {
 			return t, true
 		}
-		if pod.Status.StartTime != nil {
+		if pod.Status.StartTime != nil && !pod.Status.StartTime.IsZero() {
 			return clampStart(pod.Status.StartTime.Time, now), true
 		}
-		return clampStart(pod.CreationTimestamp.Time, now), true
+		if pod.Spec.NodeName != "" {
+			return clampStart(pod.CreationTimestamp.Time, now), true
+		}
+		return time.Time{}, false
 	default:
 		return time.Time{}, false
 	}
@@ -219,6 +222,17 @@ func clampStart(t, now time.Time) time.Time {
 	return t
 }
 
+// resourceID returns a stable unique identifier for a Kubernetes object so
+// concurrent objects merged into one subject (e.g., pods in a TrainJob gang or
+// PVCs in a Workspace) are summed while duplicate scans of the same object are
+// deduplicated.
+func resourceID(uid, namespace, name string) string {
+	if uid != "" {
+		return uid
+	}
+	return namespace + "/" + name
+}
+
 // podObservation is one pod's contribution to one metric.
 //
 // The single interval runs from the pod's scheduled/start time to this sample
@@ -240,9 +254,10 @@ func podObservation(pod *corev1.Pod, metric meteringv1alpha1.UsageMetric, now ti
 		Metric:  metric,
 		Intervals: []meteringpack.Interval{
 			{
-				Start: start,
-				End:   end,
-				Units: meteringpack.ContainerUnits(pod.Spec.Containers, metric),
+				Start:      start,
+				End:        end,
+				Units:      meteringpack.PodUnits(&pod.Spec, metric),
+				ResourceID: resourceID(string(pod.UID), pod.Namespace, pod.Name),
 			},
 		},
 	}
@@ -284,7 +299,12 @@ func storageObservation(pvc *corev1.PersistentVolumeClaim, now time.Time) meteri
 		Subject: workspaceSubject{Workspace: workspace, Kind: "Workspace"},
 		Metric:  meteringv1alpha1.MetricStorageGiBHour,
 		Intervals: []meteringpack.Interval{
-			{Start: clampStart(pvc.CreationTimestamp.Time, now), End: now, Units: gib},
+			{
+				Start:      clampStart(pvc.CreationTimestamp.Time, now),
+				End:        now,
+				Units:      gib,
+				ResourceID: resourceID(string(pvc.UID), pvc.Namespace, pvc.Name),
+			},
 		},
 	}
 }
@@ -345,7 +365,12 @@ func claimObservation(claim *sandboxv1alpha1.SandboxClaim, now time.Time) meteri
 		},
 		Metric: meteringv1alpha1.MetricSandboxSecond,
 		Intervals: []meteringpack.Interval{
-			{Start: clampStart(claim.CreationTimestamp.Time, now), End: now, Units: 1},
+			{
+				Start:      clampStart(claim.CreationTimestamp.Time, now),
+				End:        now,
+				Units:      1,
+				ResourceID: resourceID(string(claim.UID), claim.Namespace, claim.Name),
+			},
 		},
 	}
 }

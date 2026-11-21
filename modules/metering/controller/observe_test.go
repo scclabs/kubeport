@@ -130,6 +130,16 @@ func TestBillableStart(t *testing.T) {
 		t.Fatalf("pending BillableStart = %s, %v", start, ok)
 	}
 
+	// An unscheduled Pending pod holds no node or GPU capacity and must not be billed.
+	unscheduled := runningPod(wellknown.WorkloadTrain, nil)
+	unscheduled.Status.Phase = corev1.PodPending
+	unscheduled.Status.Conditions = nil
+	unscheduled.Status.StartTime = nil
+	unscheduled.Spec.NodeName = ""
+	if start, ok := BillableStart(unscheduled, sampleTime); ok {
+		t.Fatalf("unscheduled pending pod must not be billed, got start=%s", start)
+	}
+
 	// PodScheduled takes precedence over PodReady so image pull time on a bound GPU is billed.
 	sched := runningPod(wellknown.WorkloadTrain, nil)
 	sched.Status.Conditions = append(sched.Status.Conditions, corev1.PodCondition{

@@ -95,7 +95,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	if !kubeutil.HasFinalizer(&db, wellknown.FinalizerDevbox) {
 		kubeutil.AddFinalizer(&db, wellknown.FinalizerDevbox)
-		if err := r.Update(ctx, &db); err != nil {
+		if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -372,8 +372,9 @@ func (r *DevBoxReconciler) finalize(ctx context.Context, db *devboxv1alpha1.DevB
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pvc); err != nil {
 		return err
 	}
+	base := db.DeepCopy()
 	kubeutil.RemoveFinalizer(db, wellknown.FinalizerDevbox)
-	if err := r.Update(ctx, db); err != nil {
+	if err := r.Patch(ctx, db, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("remove finalizer: %w", err)
 	}
 	return nil

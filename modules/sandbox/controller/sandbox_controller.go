@@ -78,7 +78,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	if kubeutil.AddFinalizer(&sbx, wellknown.FinalizerSandbox) {
-		if err := r.Update(ctx, &sbx); err != nil {
+		if err := r.Patch(ctx, &sbx, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add sandbox finalizer: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -331,8 +331,9 @@ func (r *SandboxReconciler) finalize(ctx context.Context, sbx *sandboxv1alpha1.S
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
 		return err
 	}
+	base := sbx.DeepCopy()
 	kubeutil.RemoveFinalizer(sbx, wellknown.FinalizerSandbox)
-	if err := r.Update(ctx, sbx); err != nil {
+	if err := r.Patch(ctx, sbx, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("remove sandbox finalizer: %w", err)
 	}
 	return nil

@@ -83,7 +83,7 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	if kubeutil.AddFinalizer(&pool, wellknown.FinalizerSandbox) {
-		if err := r.Update(ctx, &pool); err != nil {
+		if err := r.Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add sandboxpool finalizer: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -321,8 +321,9 @@ func (r *PoolReconciler) finalize(ctx context.Context, pool *sandboxv1alpha1.San
 	if !kubeutil.HasFinalizer(pool, wellknown.FinalizerSandbox) {
 		return nil
 	}
+	base := pool.DeepCopy()
 	kubeutil.RemoveFinalizer(pool, wellknown.FinalizerSandbox)
-	if err := r.Update(ctx, pool); err != nil {
+	if err := r.Patch(ctx, pool, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("remove sandbox pool finalizer: %w", err)
 	}
 	return nil

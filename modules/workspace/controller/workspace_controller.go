@@ -76,9 +76,10 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	base := ws.DeepCopy()
 	if ok := kubeutil.AddFinalizer(&ws, wellknown.FinalizerWorkspace); ok {
-		if err := r.Update(ctx, &ws); err != nil {
+		if err := r.Patch(ctx, &ws, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
+		base = ws.DeepCopy()
 	}
 
 	ns := wellknown.WorkspaceNamespace(ws.Name)
@@ -364,8 +365,9 @@ func (r *WorkspaceReconciler) finalize(ctx context.Context, ws *workspacev1alpha
 		}
 	}
 
+	base := ws.DeepCopy()
 	kubeutil.RemoveFinalizer(ws, wellknown.FinalizerWorkspace)
-	return r.Update(ctx, ws)
+	return r.Patch(ctx, ws, client.MergeFrom(base))
 }
 
 func (r *WorkspaceReconciler) setCondition(ws *workspacev1alpha1.Workspace, condType string, status metav1.ConditionStatus, reason, msg string) {

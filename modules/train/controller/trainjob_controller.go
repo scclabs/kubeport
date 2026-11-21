@@ -102,7 +102,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	if !kubeutil.HasFinalizer(&job, wellknown.FinalizerTrainJob) {
 		kubeutil.AddFinalizer(&job, wellknown.FinalizerTrainJob)
-		if err := r.Update(ctx, &job); err != nil {
+		if err := r.Patch(ctx, &job, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -396,8 +396,9 @@ func (r *TrainJobReconciler) finalize(ctx context.Context, job *trainv1alpha1.Tr
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pg); err != nil {
 		return err
 	}
+	base := job.DeepCopy()
 	kubeutil.RemoveFinalizer(job, wellknown.FinalizerTrainJob)
-	return r.Update(ctx, job)
+	return r.Patch(ctx, job, client.MergeFrom(base))
 }
 
 func (r *TrainJobReconciler) setState(job *trainv1alpha1.TrainJob, phase, condType string, status metav1.ConditionStatus, reason, msg string) {

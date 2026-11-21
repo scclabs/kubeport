@@ -85,14 +85,14 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !build.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalize(ctx, &build)
 	}
+	base := build.DeepCopy()
 	if !kubeutil.HasFinalizer(&build, wellknown.FinalizerImageBuild) {
 		kubeutil.AddFinalizer(&build, wellknown.FinalizerImageBuild)
-		if err := r.Update(ctx, &build); err != nil {
+		if err := r.Patch(ctx, &build, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
-	base := build.DeepCopy()
 
 	if isTerminal(&build) {
 		return ctrl.Result{}, nil
@@ -359,8 +359,9 @@ func (r *ImageBuildReconciler) finalize(ctx context.Context, build *imagev1alpha
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
 		return err
 	}
+	base := build.DeepCopy()
 	kubeutil.RemoveFinalizer(build, wellknown.FinalizerImageBuild)
-	return r.Update(ctx, build)
+	return r.Patch(ctx, build, client.MergeFrom(base))
 }
 
 func (r *ImageBuildReconciler) writeStatus(ctx context.Context, build, base *imagev1alpha1.ImageBuild) error {

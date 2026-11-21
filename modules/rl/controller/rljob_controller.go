@@ -90,7 +90,7 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	if kubeutil.AddFinalizer(&job, wellknown.FinalizerRL) {
-		if err := r.Update(ctx, &job); err != nil {
+		if err := r.Patch(ctx, &job, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add rljob finalizer: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -477,8 +477,9 @@ func (r *RLJobReconciler) finalize(ctx context.Context, job *rlv1alpha1.RLJob, n
 			return err
 		}
 	}
+	base := job.DeepCopy()
 	kubeutil.RemoveFinalizer(job, wellknown.FinalizerRL)
-	if err := r.Update(ctx, job); err != nil {
+	if err := r.Patch(ctx, job, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("remove rl job finalizer: %w", err)
 	}
 	return nil

@@ -131,8 +131,9 @@ func (r *ClusterImageReconciler) finalize(ctx context.Context, img *imagev1alpha
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, ds); err != nil {
 		return err
 	}
+	base := img.DeepCopy()
 	kubeutil.RemoveFinalizer(img, wellknown.FinalizerStorage)
-	return r.Update(ctx, img)
+	return r.Patch(ctx, img, client.MergeFrom(base))
 }
 
 // validateImage checks the entry an agent can most easily get wrong.

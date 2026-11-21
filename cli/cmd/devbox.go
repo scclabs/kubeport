@@ -15,7 +15,8 @@
 package cmd
 
 import (
-	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -96,7 +97,7 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	return c
 }
 
-// newDevboxLifecycle builds start / stop / delete which differ only in verb.
+// newDevboxLifecycle builds start / stop / delete.
 func newDevboxLifecycle(a *ui.Attributes, verb string) *cobra.Command {
 	short := map[string]string{
 		"start":  "Start a suspended devbox",
@@ -113,12 +114,14 @@ func newDevboxLifecycle(a *ui.Attributes, verb string) *cobra.Command {
 				return err
 			}
 			path := "/api/v1/devboxes/" + url.PathEscape(args[0])
-			var body any
-			if verb == "stop" {
-				body = map[string]any{"action": "suspend"}
-			}
 			var out any
-			if err := cl.Post(cmd.Context(), path+":"+verbAction(verb), body, &out); err != nil {
+			if verb == "delete" {
+				if err := cl.Delete(cmd.Context(), path, &out); err != nil {
+					return err
+				}
+				return emit(a, out)
+			}
+			if err := cl.Post(cmd.Context(), path+":"+verbAction(verb), nil, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -176,11 +179,23 @@ func newDevboxSSH(a *ui.Attributes) *cobra.Command {
 			var info struct {
 				SSHHost string `json:"sshHost"`
 				SSHPort int32  `json:"sshPort"`
+				Status  struct {
+					SSHHost string `json:"sshHost"`
+					SSHPort int32  `json:"sshPort"`
+				} `json:"status"`
 			}
 			if err := cl.Get(cmd.Context(), "/api/v1/devboxes/"+url.PathEscape(args[0]), &info); err != nil {
 				return err
 			}
-			if info.SSHHost == "" || info.SSHPort == 0 {
+			host := info.Status.SSHHost
+			if host == "" {
+				host = info.SSHHost
+			}
+			port := info.Status.SSHPort
+			if port == 0 {
+				port = info.SSHPort
+			}
+			if host == "" || port == 0 {
 				return &ui.Error{
 					Code:      "SSH_NOT_READY",
 					Message:   "devbox " + args[0] + " has no SSH endpoint yet",
@@ -196,9 +211,9 @@ func newDevboxSSH(a *ui.Attributes) *cobra.Command {
 			// a string it then threw away and reported `ssh -p <port>`, hiding
 			// that nothing was ever executed.
 			argv := []string{
-				"-p", strconv.Itoa(int(info.SSHPort)),
+				"-p", strconv.Itoa(int(port)),
 				"-o", "StrictHostKeyChecking=accept-new",
-				user + "@" + info.SSHHost,
+				user + "@" + host,
 			}
 			if len(args) > 1 {
 				argv = append(argv, args[1:]...)
@@ -223,24 +238,54 @@ func newDevboxSSH(a *ui.Attributes) *cobra.Command {
 }
 
 func newDevboxLogs(a *ui.Attributes) *cobra.Command {
-	var follow bool
+	return newLogsCommand(a, "devboxes", "Stream devbox logs")
+}
+
+// newLogsCommand streams plain-text logs from /api/v1/{plural}/{name}/logs.
+func newLogsCommand(a *ui.Attributes, plural, short string) *cobra.Command {
+	var (
+		follow    bool
+		tailLines int64
+	)
 	c := &cobra.Command{
 		Use:   "logs NAME",
-		Short: "Stream devbox logs",
+		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := hubapi.NewClient(a)
 			if err != nil {
 				return err
 			}
-			var out any
-			path := "/api/v1/devboxes/" + url.PathEscape(args[0]) + "/logs?follow=" + fmt.Sprint(follow)
-			if err := cl.Get(cmd.Context(), path, &out); err != nil {
+			q := url.Values{}
+			if follow {
+				q.Set("follow", "true")
+			}
+			if tailLines > 0 {
+				q.Set("tailLines", strconv.FormatInt(tailLines, 10))
+			}
+			path := "/api/v1/" + plural + "/" + url.PathEscape(args[0]) + "/logs"
+			if encoded := q.Encode(); encoded != "" {
+				path += "?" + encoded
+			}
+			resp, err := cl.Stream(cmd.Context(), http.MethodGet, path, nil, "")
+			if err != nil {
 				return err
 			}
-			return emit(a, out)
+			defer func() { _ = resp.Body.Close() }()
+			if !follow && (a.Agent || (a.Output != "" && a.Output != "table")) {
+				raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+				if readErr != nil {
+					return &ui.Error{Code: "READ_FAILED", Message: readErr.Error(), Retryable: true}
+				}
+				return emit(a, map[string]any{"name": args[0], "logs": string(raw)})
+			}
+			if _, err := io.Copy(cmd.OutOrStdout(), resp.Body); err != nil {
+				return &ui.Error{Code: "READ_FAILED", Message: err.Error(), Retryable: true}
+			}
+			return nil
 		}),
 	}
 	c.Flags().BoolVarP(&follow, "follow", "f", false, "follow the stream")
+	c.Flags().Int64Var(&tailLines, "tail", 200, "number of recent log lines to show")
 	return c
 }

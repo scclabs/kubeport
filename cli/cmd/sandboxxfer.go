@@ -35,7 +35,7 @@ import (
 // A directory is sent as a tar of itself, which is the only shape that keeps
 // "cp ./tree sandbox:/work" from silently uploading an empty file named after
 // the directory.
-func sandboxUpload(cmd *cobra.Command, cl *hubapi.Client, claim, local, remote string) error {
+func sandboxUpload(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, claim, local, remote string) error {
 	st, err := os.Stat(local)
 	if err != nil {
 		return &ui.Error{Code: "NO_LOCAL_FILE", Message: err.Error()}
@@ -89,6 +89,9 @@ func sandboxUpload(cmd *cobra.Command, cl *hubapi.Client, claim, local, remote s
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return &ui.Error{Code: "DECODE_FAILED", Message: err.Error()}
 	}
+	if a != nil && (a.Agent || (a.Output != "" && a.Output != "table")) {
+		return emit(a, map[string]any{"local": local, "remote": out.Remote, "bytes": out.Bytes, "files": out.Files})
+	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "uploaded %s to %s (%d bytes)\n", local, out.Remote, out.Bytes)
 	return nil
 }
@@ -98,7 +101,7 @@ func sandboxUpload(cmd *cobra.Command, cl *hubapi.Client, claim, local, remote s
 // The bytes land in a ".kp-part" sibling and are renamed when the trailer says
 // the remote tar finished: a download that dies halfway must not leave a file
 // that looks complete, and a caller who Ctrl-Cs must not lose the old copy.
-func sandboxDownload(cmd *cobra.Command, cl *hubapi.Client, claim, remote, local string) error {
+func sandboxDownload(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, claim, remote, local string) error {
 	remote = path.Clean(remote)
 	if !path.IsAbs(remote) {
 		return &ui.Error{
@@ -153,6 +156,9 @@ func sandboxDownload(cmd *cobra.Command, cl *hubapi.Client, claim, remote, local
 	if err := os.Rename(tmp, local); err != nil {
 		cleanup()
 		return &ui.Error{Code: "RENAME_FAILED", Message: err.Error()}
+	}
+	if a != nil && (a.Agent || (a.Output != "" && a.Output != "table")) {
+		return emit(a, map[string]any{"remote": remote, "local": local, "bytes": n})
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "downloaded %s to %s (%d bytes)\n", remote, local, n)
 	return nil

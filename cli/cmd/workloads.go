@@ -15,6 +15,8 @@
 package cmd
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net/url"
 
 	"github.com/spf13/cobra"
@@ -33,8 +35,7 @@ func NewTrainCommand(a *ui.Attributes) *cobra.Command {
 		newTrainSubmit(a),
 		simpleList(a, "trainjobs", "", "List training jobs with workers and phase"),
 		newWorkloadAction(a, "trainjobs", "get"),
-		newWorkloadAction(a, "trainjobs", "logs"),
-		newWorkloadAction(a, "trainjobs", "exec"),
+		newLogsCommand(a, "trainjobs", "Stream training job logs"),
 		newWorkloadAction(a, "trainjobs", "stop"),
 		newBenchmark(a),
 	)
@@ -71,8 +72,6 @@ func newTrainSubmit(a *ui.Attributes) *cobra.Command {
 func newWorkloadAction(a *ui.Attributes, plural, verb string) *cobra.Command {
 	short := map[string]string{
 		"get":    "Show one object in full",
-		"logs":   "Stream logs",
-		"exec":   "Execute a command in a running replica",
 		"stop":   "Stop the object",
 		"status": "Show role-by-role progress",
 	}[verb]
@@ -88,16 +87,13 @@ func newWorkloadAction(a *ui.Attributes, plural, verb string) *cobra.Command {
 			base := "/api/v1/" + plural + "/" + url.PathEscape(args[0])
 			var out any
 			switch verb {
-			case "stop", "exec":
-				// Both are actions, and both are writes: an exec that read
-				// would look like it succeeded while running nothing.
+			case "stop":
 				if err := cl.Post(cmd.Context(), base+":"+verb, nil, &out); err != nil {
 					return err
 				}
-			case "status":
+			case "get", "status":
 				// `status` is the rl-era spelling of the same document `get`
-				// returns; the hub has no action by that name, so it must not
-				// be posted as one.
+				// returns; both read the object directly at base.
 				if err := cl.Get(cmd.Context(), base, &out); err != nil {
 					return err
 				}
@@ -144,7 +140,7 @@ func NewInferCommand(a *ui.Attributes) *cobra.Command {
 		simpleList(a, "inferservices", "", "List inference services with replicas and URL"),
 		newInferScale(a),
 		newInferRollout(a),
-		newWorkloadAction(a, "inferservices", "logs"),
+		newLogsCommand(a, "inferservices", "Stream inference service logs"),
 	)
 	return c
 }
@@ -231,7 +227,7 @@ func NewRLCommand(a *ui.Attributes) *cobra.Command {
 		simpleList(a, "rljobs", "", "List RL jobs with step progress and role readiness"),
 		newWorkloadAction(a, "rljobs", "get"),
 		newWorkloadAction(a, "rljobs", "status"),
-		newWorkloadAction(a, "rljobs", "logs"),
+		newLogsCommand(a, "rljobs", "Stream RL job logs"),
 		newWorkloadAction(a, "rljobs", "stop"),
 	)
 	return c
@@ -256,6 +252,7 @@ func NewSandboxCommand(a *ui.Attributes) *cobra.Command {
 
 func newSandboxClaim(a *ui.Attributes) *cobra.Command {
 	var (
+		name string
 		pool string
 		ttl  int32
 	)
@@ -272,19 +269,30 @@ func newSandboxClaim(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{
 					Code:    "BAD_ARGS",
 					Message: "--pool is required",
-					Hint:    "list pools with `kpctl sandbox pool list`",
+					Hint:    "list pools with `kpctl sandbox list`",
 				}
 			}
-			body := map[string]any{"pool": pool, "ttlSeconds": ttl}
-			if a.Workspace != "" {
-				body["workspace"] = a.Workspace
+			claimName := name
+			if claimName == "" {
+				claimName = randomResourceName("claim")
+			}
+			body := map[string]any{"name": claimName, "pool": pool, "ttlSeconds": ttl}
+			if cl.Workspace != "" {
+				body["workspace"] = cl.Workspace
 			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/sandboxclaims", body, "sandbox claim")
 		}),
 	}
+	c.Flags().StringVar(&name, "name", "", "claim object name (auto-generated when omitted)")
 	c.Flags().StringVar(&pool, "pool", "", "SandboxPool name (required)")
 	c.Flags().Int32Var(&ttl, "ttl", 1800, "claim lifetime in seconds")
 	return c
+}
+
+func randomResourceName(prefix string) string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return prefix + "-" + hex.EncodeToString(b[:])
 }
 
 func newSandboxExec(a *ui.Attributes) *cobra.Command {
@@ -315,8 +323,10 @@ func newSandboxExec(a *ui.Attributes) *cobra.Command {
 // only ever sees names it has vetted.
 func newSandboxTransfer(a *ui.Attributes, verb string) *cobra.Command {
 	usage := verb + " CLAIM LOCAL REMOTE"
+	argCheck := cobra.ExactArgs(3)
 	if verb == "download" {
 		usage = "download CLAIM REMOTE [LOCAL]"
+		argCheck = cobra.RangeArgs(2, 3)
 	}
 	c := &cobra.Command{
 		Use:   usage,
@@ -326,7 +336,7 @@ func newSandboxTransfer(a *ui.Attributes, verb string) *cobra.Command {
 Remote paths are absolute and address the sandbox's own filesystem, so
 "REMOTE" is where the file ends up (upload) or where it is read from
 (download). Download without LOCAL writes to the local basename.`,
-		Args: cobra.RangeArgs(2, 3),
+		Args: argCheck,
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := hubapi.NewClient(a)
 			if err != nil {
@@ -335,13 +345,13 @@ Remote paths are absolute and address the sandbox's own filesystem, so
 			claim := url.PathEscape(args[0])
 			if verb == "upload" {
 				local, remote := args[1], args[2]
-				return sandboxUpload(cmd, cl, claim, local, remote)
+				return sandboxUpload(a, cmd, cl, claim, local, remote)
 			}
 			local := ""
 			if len(args) == 3 {
 				local = args[2]
 			}
-			return sandboxDownload(cmd, cl, claim, args[1], local)
+			return sandboxDownload(a, cmd, cl, claim, args[1], local)
 		}),
 	}
 	return c

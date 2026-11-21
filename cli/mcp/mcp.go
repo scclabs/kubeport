@@ -27,12 +27,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
 	kpcli "github.com/scclabs/kubeport/cli/cmd"
 	"github.com/scclabs/kubeport/cli/hubapi"
 	"github.com/scclabs/kubeport/cli/ui"
+	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/schema"
 )
 
@@ -121,7 +125,7 @@ func handleRPC(cmd *cobra.Command, a *ui.Attributes, req *rpcRequest) rpcRespons
 			"protocolVersion": "2025-06-18",
 			"serverInfo": map[string]string{
 				"name":    "kpctl",
-				"version": kpcli.Version,
+				"version": kpcli.BuildVersion(),
 			},
 			"capabilities": map[string]any{
 				"tools": map[string]any{"listChanged": false},
@@ -208,18 +212,21 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_image_build",
-			Description: "Build a container image from a Dockerfile or a source repository and push it to the workspace registry. Returns an ImageBuild whose status carries the image reference the devbox or job should then use.",
+			Description: "Build, snapshot, or import a container image into the workspace registry. Returns an ImageBuild whose status carries the image reference the devbox or job should then use.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"name":       map[string]any{"type": "string"},
-					"source":     map[string]any{"type": "string", "description": "git URL or image reference"},
-					"dockerfile": map[string]any{"type": "string", "description": "path to the Dockerfile inside the context"},
-					"context":    map[string]any{"type": "string", "description": "build context, defaults to the source root"},
-					"target":     map[string]any{"type": "string", "description": "multi-stage build target"},
-					"args":       map[string]any{"type": "object", "description": "build args, string to string"},
+					"name":         map[string]any{"type": "string"},
+					"mode":         map[string]any{"type": "string", "enum": []string{"BuildKit", "Snapshot", "Import"}, "default": "BuildKit"},
+					"targetImage":  map[string]any{"type": "string", "description": "destination image reference (registry/repo:tag)"},
+					"baseImage":    map[string]any{"type": "string", "description": "base or source image reference"},
+					"buildContext": map[string]any{"type": "object", "description": "ImageBuild buildContext ({type, gitURL, gitRef, dockerfile, inlineDockerfile})"},
+					"sourceRef":    map[string]any{"type": "string", "description": "source DevBox name for Snapshot mode"},
+					"registry":     map[string]any{"type": "string", "description": "destination ImageRegistry name"},
+					"workspace":    map[string]any{"type": "string"},
+					"cluster":      map[string]any{"type": "string"},
 				},
-				"required": []string{"name", "source"},
+				"required": []string{"targetImage"},
 			},
 		},
 		{
@@ -354,6 +361,18 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		return v
 	}
 
+	// Offline tool: schema lookup does not require hub connectivity or config.
+	if name == "kp_schema" {
+		kind := str("kind")
+		// Case-insensitive, like `kpctl schema`: a model that says "DevBox"
+		// should not be told the kind does not exist.
+		entry, ok := schema.Lookup(kind)
+		if !ok {
+			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: "no schema for " + kind, Hint: "known: " + fmt.Sprint(schema.Known())}
+		}
+		return entry, nil
+	}
+
 	// Tool calls inherit the session's transport by default; a per-call
 	// cluster lets one MCP server target several clusters.
 	callAttrs := *a
@@ -377,7 +396,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 	case "kp_cluster_list":
 		err = client.Get(ctx, "/api/v1/clusters", &out)
 	case "kp_instancetype_list":
-		err = client.Get(ctx, "/api/v1/instancetypes", &out)
+		err = client.Get(ctx, "/api/v1/inventory", &out)
 	case "kp_devbox_create":
 		// Only the documented fields enter the body. Posting the whole
 		// arguments object smuggled `cluster` and `workspace` in as spec
@@ -388,21 +407,41 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 				body[k] = v
 			}
 		}
-		err = client.Post(ctx, "/api/v1/devboxes", createBody("devbox", body, callAttrs.Workspace), &out)
+		err = client.Post(ctx, "/api/v1/devboxes", createBody("devbox", body, client.Workspace), &out)
 	case "kp_image_build":
 		body := map[string]any{}
-		for _, k := range []string{"name", "source", "dockerfile", "context", "target", "args"} {
+		for _, k := range []string{"name", "mode", "targetImage", "baseImage", "buildContext", "sourceRef", "registry"} {
 			if v := obj(k); v != nil {
 				body[k] = v
 			}
 		}
-		err = client.Post(ctx, "/api/v1/imagebuilds", createBody("build", body, callAttrs.Workspace), &out)
+		// Backward-compatible mapping for callers passing legacy source/dockerfile/target fields.
+		if _, hasMode := body["mode"]; !hasMode {
+			body["mode"] = "BuildKit"
+		}
+		if _, hasTarget := body["targetImage"]; !hasTarget {
+			if t := str("target"); t != "" {
+				body["targetImage"] = t
+			} else if n := str("name"); n != "" {
+				body["targetImage"] = n
+			}
+		}
+		if _, hasCtx := body["buildContext"]; !hasCtx {
+			if src := str("source"); src != "" {
+				bc := map[string]any{"type": "Git", "gitURL": src}
+				if df := str("dockerfile"); df != "" {
+					bc["dockerfile"] = df
+				}
+				body["buildContext"] = bc
+			}
+		}
+		err = client.Post(ctx, "/api/v1/imagebuilds", createBody("build", body, client.Workspace), &out)
 	case "kp_train_submit":
 		err = client.Post(ctx, "/api/v1/trainjobs",
-			createBody("train", specBody(obj("spec")), callAttrs.Workspace), &out)
+			createBody("train", specBody(obj("spec")), client.Workspace), &out)
 	case "kp_rl_submit":
 		err = client.Post(ctx, "/api/v1/rljobs",
-			createBody("rl", specBody(obj("spec")), callAttrs.Workspace), &out)
+			createBody("rl", specBody(obj("spec")), client.Workspace), &out)
 	case "kp_sandbox_claim":
 		body := map[string]any{"pool": str("pool")}
 		if ttl := obj("ttlSeconds"); ttl != nil {
@@ -413,22 +452,39 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		if n := str("name"); n != "" {
 			body["name"] = n
 		}
-		err = client.Post(ctx, "/api/v1/sandboxclaims", createBody("claim", body, callAttrs.Workspace), &out)
+		err = client.Post(ctx, "/api/v1/sandboxclaims", createBody("claim", body, client.Workspace), &out)
 	case "kp_sandbox_exec":
-		path := "/api/v1/sandboxclaims/" + str("claim") + ":exec"
+		path := "/api/v1/sandboxclaims/" + url.PathEscape(str("claim")) + ":exec"
 		err = client.Post(ctx, path, map[string]any{"command": obj("command")}, &out)
 	case "kp_logs":
-		path := fmt.Sprintf("/api/v1/%s/%s/logs", str("kind"), str("name"))
-		err = client.Get(ctx, path, &out)
-	case "kp_schema":
 		kind := str("kind")
-		// Case-insensitive, like `kpctl schema`: a model that says "DevBox"
-		// should not be told the kind does not exist.
-		entry, ok := schema.Lookup(kind)
-		if !ok {
-			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: "no schema for " + kind, Hint: "known: " + fmt.Sprint(schema.Known())}
+		resName := str("name")
+		plural := kind
+		if k, err := kinds.LookupKind(kind); err == nil {
+			plural = k.Plural
 		}
-		return entry, nil
+		q := url.Values{}
+		var tail int
+		if err := json.Unmarshal(args["tailLines"], &tail); err == nil && tail > 0 {
+			q.Set("tailLines", strconv.Itoa(tail))
+		} else {
+			q.Set("tailLines", "200")
+		}
+		path := fmt.Sprintf("/api/v1/%s/%s/logs?%s", url.PathEscape(plural), url.PathEscape(resName), q.Encode())
+		resp, streamErr := client.Stream(ctx, http.MethodGet, path, nil, "")
+		if streamErr != nil {
+			return nil, streamErr
+		}
+		defer func() { _ = resp.Body.Close() }()
+		rawLogs, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if readErr != nil {
+			return nil, &ui.Error{Code: "LOG_READ_FAILED", Message: readErr.Error()}
+		}
+		out = map[string]any{
+			"kind": kind,
+			"name": resName,
+			"logs": string(rawLogs),
+		}
 	default:
 		return nil, &ui.Error{Code: "UNKNOWN_TOOL", Message: "unknown tool " + name}
 	}

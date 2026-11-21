@@ -262,3 +262,86 @@ func TestCreateBodyKeepsWhatTheCallerStated(t *testing.T) {
 		t.Fatalf("workspace = %v, want the caller's", body["workspace"])
 	}
 }
+
+func TestMCPSchemaWorksOffline(t *testing.T) {
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	// No HubURL, no APIKey: kp_schema must still succeed offline.
+	a := &ui.Attributes{}
+	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_schema","arguments":{"kind":"DevBox"}}}` + "\n"
+	var out bytes.Buffer
+	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	var resp rpcResponse
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.Error != nil {
+		t.Fatalf("expected offline kp_schema to succeed, got error: %+v", resp.Error)
+	}
+	if !strings.Contains(out.String(), "DevBox") {
+		t.Fatalf("expected DevBox schema in output, got: %s", out.String())
+	}
+}
+
+func TestMCPLogsImageBuildInventoryAndEnvWorkspace(t *testing.T) {
+	var seen []recorded
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, recorded{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
+		if strings.Contains(r.URL.Path, "/logs") {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			fmt.Fprint(w, "line1\nline2\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	t.Setenv(ui.EnvWorkspace, "env-ws")
+
+	in := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_instancetype_list","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kp_image_build","arguments":{"name":"my-build","source":"https://git.example/repo.git","dockerfile":"Dockerfile.gpu","target":"reg/app:v1"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_logs","arguments":{"kind":"devbox","name":"box-1","tailLines":50}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	// Notice Workspace is empty on Attributes so it must come from client.Workspace (KP_WORKSPACE).
+	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test"}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+
+	if len(seen) != 3 {
+		t.Fatalf("expected 3 hub calls, got %d: %+v", len(seen), seen)
+	}
+	if seen[0].Path != "/api/v1/inventory" {
+		t.Fatalf("kp_instancetype_list hit %q, want /api/v1/inventory", seen[0].Path)
+	}
+	if seen[1].Path != "/api/v1/imagebuilds" {
+		t.Fatalf("kp_image_build hit %q, want /api/v1/imagebuilds", seen[1].Path)
+	}
+	var buildBody map[string]any
+	if err := json.Unmarshal(seen[1].Body, &buildBody); err != nil {
+		t.Fatalf("unmarshal build body: %v", err)
+	}
+	if buildBody["workspace"] != "env-ws" || buildBody["mode"] != "BuildKit" || buildBody["targetImage"] != "reg/app:v1" {
+		t.Fatalf("unexpected imagebuild payload: %s", seen[1].Body)
+	}
+	bc, _ := buildBody["buildContext"].(map[string]any)
+	if bc["gitURL"] != "https://git.example/repo.git" || bc["dockerfile"] != "Dockerfile.gpu" {
+		t.Fatalf("unexpected buildContext: %v", bc)
+	}
+	if seen[2].Path != "/api/v1/devboxes/box-1/logs?tailLines=50" {
+		t.Fatalf("kp_logs hit %q, want /api/v1/devboxes/box-1/logs?tailLines=50", seen[2].Path)
+	}
+	responses := decodeResponses(t, out.String())
+	if !strings.Contains(responses[2], `line1\\nline2\\n`) {
+		t.Fatalf("expected streamed log text in MCP response, got: %s", responses[2])
+	}
+}

@@ -50,6 +50,21 @@ The second is what a human uses; the first is what CI uses.`,
 		Args: noArgs,
 		RunE: newRunE(a, func(c *cobra.Command) error {
 			if hub == "" {
+				hub = a.HubURL
+			}
+			if hub == "" {
+				hub = os.Getenv(ui.EnvHubURL)
+			}
+			if password == "" {
+				password = os.Getenv("KP_PASSWORD")
+			}
+			if key == "" && user == "" && password == "" {
+				key = a.APIKey
+				if key == "" {
+					key = os.Getenv(ui.EnvAPIKey)
+				}
+			}
+			if hub == "" {
 				return &ui.Error{
 					Code:    "MISSING_HUB",
 					Message: "--hub is required",
@@ -227,7 +242,11 @@ func newAuthToken(a *ui.Attributes) *cobra.Command {
 		Short: "Print the effective API key, for use in Authorization headers",
 		Args:  noArgs,
 		RunE: newRunE(a, func(_ *cobra.Command) error {
-			_, apiKey, _, _ := a.Effective(mustConfig())
+			cfg := mustConfig()
+			if _, _, err := a.ResolveContext(cfg); err != nil {
+				return err
+			}
+			_, apiKey, _, _ := a.Effective(cfg)
 			if apiKey == "" {
 				return &ui.Error{
 					Code:    "NO_CREDENTIALS",
@@ -235,7 +254,7 @@ func newAuthToken(a *ui.Attributes) *cobra.Command {
 					Hint:    "run `kpctl auth login --hub URL --api-key kp_sk_...` or set KP_API_KEY",
 				}
 			}
-			if a.Output != "table" {
+			if a.Agent || (a.Output != "" && a.Output != "table") {
 				return emit(a, map[string]any{"token": apiKey})
 			}
 			_, _ = os.Stdout.WriteString(apiKey + "\n")

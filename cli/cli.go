@@ -46,7 +46,7 @@ func Execute() error {
 		return nil
 	}
 	var alreadyPrinted *ui.Error
-	if !errors.As(err, &alreadyPrinted) {
+	if !errors.As(err, &alreadyPrinted) || !alreadyPrinted.Printed() {
 		err = ui.Fail(attrs, err)
 	}
 	return err
@@ -116,9 +116,9 @@ required markers as JSON.
 		cmd.NewSandboxCommand(attrs),
 		cmd.NewApplyCommand(attrs),
 		cmd.NewGetCommand(attrs),
-		NewSchemaCommand(),
+		NewSchemaCommand(attrs),
 		NewMCPCommand(attrs),
-		cmd.NewVersionCommand(),
+		cmd.NewVersionCommand(attrs),
 	)
 
 	// After the tree is complete: every command, not just the root, gets the

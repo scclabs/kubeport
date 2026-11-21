@@ -18,10 +18,12 @@ import (
 	"archive/tar"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -51,7 +53,7 @@ func NewStorageCommand(a *ui.Attributes) *cobra.Command {
 		nouns("objectmount", "objectmounts", "object store mounts",
 			simpleList(a, "objectmounts", "", "List object store mounts and cache sizes")),
 		nouns("publicdata", "publicdatas", "read-only public data",
-			simpleList(a, "publicdatas", "", "List read-only public data pools")),
+			simpleList(a, "publicdata", "", "List read-only public data pools")),
 		fileTransfer(a),
 		volumeList(a),
 	)
@@ -295,16 +297,10 @@ func uploadFile(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, local s
 		return &ui.Error{Code: "LOCAL_READ_FAILED", Message: err.Error(),
 			Hint: "the local side of an upload must exist"}
 	}
-	if st.IsDir() {
-		return &ui.Error{
-			Code:    "DIRECTORY_UPLOAD",
-			Message: local + " is a directory",
-			Hint:    "tar it first: tar -cf " + path.Base(local) + ".tar -C " + path.Dir(local) + " " + path.Base(local),
-		}
-	}
+	cleanLocal := filepath.Clean(local)
 	// The archive is named after the local basename whatever the remote path
-	// says: cp means "put this file there", so the file keeps its name.
-	name := path.Base(local)
+	// says: cp means "put this file or directory there", so it keeps its name.
+	name := filepath.Base(cleanLocal)
 	dstPath, err := volumeio.JoinRemote(dst.path, name)
 	if err != nil {
 		return &ui.Error{Code: "BAD_ARGS", Message: err.Error()}
@@ -312,7 +308,7 @@ func uploadFile(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, local s
 
 	pr, pw := io.Pipe()
 	go func() {
-		pw.CloseWithError(writeLocalTar(pw, local, name))
+		pw.CloseWithError(writeLocalTar(pw, cleanLocal, name))
 	}()
 	q := url.Values{}
 	q.Set("path", destDir(dstPath))
@@ -327,37 +323,84 @@ func uploadFile(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, local s
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
+	bytesWritten := any(st.Size())
+	if b, ok := out["bytes"]; ok {
+		bytesWritten = b
+	}
 	return emit(a, map[string]any{
-		"source": local, "target": dst.volume + ":" + dstPath, "bytes": st.Size(), "format": "tar",
+		"source": local, "target": dst.volume + ":" + dstPath, "bytes": bytesWritten, "format": "tar",
 		"entries": out["entries"],
 	})
 }
 
-// writeLocalTar streams one local file as tar with the requested name.
+// writeLocalTar streams a local file or directory tree as tar rooted at name.
 func writeLocalTar(w io.Writer, local, name string) error {
 	tw := tar.NewWriter(w)
 	st, err := os.Stat(local)
 	if err != nil {
 		return err
 	}
-	h, err := tar.FileInfoHeader(st, "")
+	if !st.IsDir() {
+		if err := writeTarEntry(tw, local, name, st); err != nil {
+			return err
+		}
+		return tw.Close()
+	}
+	err = filepath.WalkDir(local, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(local, p)
+		if err != nil {
+			return err
+		}
+		arcPath := name
+		if rel != "." {
+			arcPath = path.Join(name, filepath.ToSlash(rel))
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return writeTarEntry(tw, p, arcPath, info)
+	})
 	if err != nil {
 		return err
 	}
-	h.Name = name
+	return tw.Close()
+}
+
+func writeTarEntry(tw *tar.Writer, srcPath, arcPath string, info os.FileInfo) error {
+	linkTarget := ""
+	if info.Mode()&os.ModeSymlink != 0 {
+		var err error
+		linkTarget, err = os.Readlink(srcPath)
+		if err != nil {
+			return err
+		}
+	}
+	h, err := tar.FileInfoHeader(info, linkTarget)
+	if err != nil {
+		return err
+	}
+	h.Name = arcPath
+	if info.IsDir() && !strings.HasSuffix(h.Name, "/") {
+		h.Name += "/"
+	}
 	h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "", ""
 	if err := tw.WriteHeader(h); err != nil {
 		return err
 	}
-	f, err := os.Open(local)
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	f, err := os.Open(srcPath) // #nosec G304 -- user-supplied local upload path
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	if _, err := io.Copy(tw, f); err != nil {
-		return err
-	}
-	return tw.Close()
+	_, err = io.Copy(tw, f)
+	return err
 }
 
 // destDir is the directory an upload extracts into.

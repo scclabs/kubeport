@@ -25,6 +25,7 @@ import (
 
 	"github.com/scclabs/kubeport/cli/hubapi"
 	"github.com/scclabs/kubeport/cli/ui"
+	"github.com/scclabs/kubeport/pkg/version"
 )
 
 // loadManifest reads a JSON or YAML object from a file ("-" means stdin).
@@ -63,17 +64,30 @@ func loadManifest(path string) (map[string]any, error) {
 	if err := json.Unmarshal(jsonRaw, &body); err != nil {
 		return nil, &ui.Error{Code: "INVALID_MANIFEST", Message: err.Error()}
 	}
+	// Extract metadata.name (or top-level name) BEFORE unwrapping spec so a
+	// full Kubernetes-style manifest never loses its name.
+	var metaName string
+	if meta, ok := body["metadata"].(map[string]any); ok {
+		if name, ok := meta["name"].(string); ok {
+			metaName = name
+		}
+	}
+	if metaName == "" {
+		if name, ok := body["name"].(string); ok {
+			metaName = name
+		}
+	}
 	// Accept both a bare spec and a full Kubernetes-style object.
 	if spec, ok := body["spec"].(map[string]any); ok {
 		body = spec
 	}
 	delete(body, "apiVersion")
 	delete(body, "kind")
-	if meta, ok := body["metadata"].(map[string]any); ok {
-		if name, ok := meta["name"].(string); ok {
-			body["name"] = name
+	delete(body, "metadata")
+	if metaName != "" {
+		if _, exists := body["name"]; !exists {
+			body["name"] = metaName
 		}
-		delete(body, "metadata")
 	}
 	return body, nil
 }
@@ -123,10 +137,8 @@ func NewApplyCommand(a *ui.Attributes) *cobra.Command {
 				return readErr
 			}
 			var out any
+			// Idempotency-Key is sent via X-Kubeport-Idempotency-Key by hubapi.Client.
 			body := map[string]any{"manifest": string(raw)}
-			if a.IdempotencyKey != "" {
-				body["idempotencyKey"] = a.IdempotencyKey
-			}
 			if err := cl.Post(cmd.Context(), "/api/v1/apply", body, &out); err != nil {
 				return err
 			}
@@ -177,17 +189,37 @@ func NewGetCommand(a *ui.Attributes) *cobra.Command {
 }
 
 // NewVersionCommand builds `kpctl version`.
-func NewVersionCommand() *cobra.Command {
+func NewVersionCommand(attrs ...*ui.Attributes) *cobra.Command {
+	var a *ui.Attributes
+	if len(attrs) > 0 {
+		a = attrs[0]
+	}
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print the kpctl build version",
 		Args:  noArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			_, _ = os.Stdout.WriteString(Version + "\n")
+			v := BuildVersion()
+			if a != nil && (a.Agent || (a.Output != "" && a.Output != "table")) {
+				return emit(a, map[string]any{
+					"version":   v,
+					"commit":    version.Commit,
+					"buildDate": version.BuildDate,
+				})
+			}
+			_, _ = os.Stdout.WriteString(v + "\n")
 			return nil
 		},
 	}
 }
 
-// Version is injected at build time with -ldflags.
-var Version = "dev"
+// BuildVersion returns the effective binary version, preferring pkg/version.Version.
+func BuildVersion() string {
+	if version.Version != "" && version.Version != "dev" {
+		return version.Version
+	}
+	return Version
+}
+
+// Version is injected at build time with -ldflags (prefer pkg/version.Version).
+var Version = version.Version

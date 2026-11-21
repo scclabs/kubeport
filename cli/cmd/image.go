@@ -52,7 +52,7 @@ func newImageList(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			path := "/api/v1/images"
+			path := "/api/v1/clusterimages"
 			if scope != "" {
 				path += "?scope=" + url.QueryEscape(scope)
 			}
@@ -68,6 +68,7 @@ func newImageList(a *ui.Attributes) *cobra.Command {
 
 func newImageBuild(a *ui.Attributes) *cobra.Command {
 	var (
+		name     string
 		file     string
 		buildCtx string
 		base     string
@@ -81,10 +82,24 @@ func newImageBuild(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"targetImage": args0(cmd), "mode": "BuildKit", "baseImage": base, "buildContext": map[string]string{"type": "Git", "gitURL": buildCtx, "dockerfile": file}}
+			buildName := name
+			if buildName == "" {
+				buildName = randomResourceName("build")
+			}
+			body := map[string]any{
+				"name":         buildName,
+				"targetImage":  args0(cmd),
+				"mode":         "BuildKit",
+				"baseImage":    base,
+				"buildContext": map[string]string{"type": "Git", "gitURL": buildCtx, "dockerfile": file},
+			}
+			if cl.Workspace != "" {
+				body["workspace"] = cl.Workspace
+			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/imagebuilds", body, "image build")
 		}),
 	}
+	c.Flags().StringVar(&name, "name", "", "ImageBuild object name (auto-generated when omitted)")
 	c.Flags().StringVarP(&file, "file", "f", "Dockerfile", "build file path in the context")
 	c.Flags().StringVar(&buildCtx, "context", "", "git URL of the build context")
 	c.Flags().StringVar(&base, "base", "", "base image")
@@ -92,7 +107,10 @@ func newImageBuild(a *ui.Attributes) *cobra.Command {
 }
 
 func newImageCommit(a *ui.Attributes) *cobra.Command {
-	var target string
+	var (
+		name   string
+		target string
+	)
 	c := &cobra.Command{
 		Use:   "commit DEVBOX",
 		Short: "Export a devbox system disk as an image",
@@ -102,16 +120,32 @@ func newImageCommit(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"targetImage": target, "mode": "Snapshot", "sourceRef": args0(cmd)}
+			commitName := name
+			if commitName == "" {
+				commitName = randomResourceName("commit")
+			}
+			body := map[string]any{
+				"name":        commitName,
+				"targetImage": target,
+				"mode":        "Snapshot",
+				"sourceRef":   args0(cmd),
+			}
+			if cl.Workspace != "" {
+				body["workspace"] = cl.Workspace
+			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/imagebuilds", body, "snapshot export")
 		}),
 	}
+	c.Flags().StringVar(&name, "name", "", "ImageBuild object name (auto-generated when omitted)")
 	c.Flags().StringVar(&target, "target", "", "destination image reference")
 	return c
 }
 
 func newImageImport(a *ui.Attributes) *cobra.Command {
-	var registry string
+	var (
+		name     string
+		registry string
+	)
 	c := &cobra.Command{
 		Use:   "import SOURCE_IMAGE",
 		Short: "Mirror an external image into the cluster registry",
@@ -121,10 +155,24 @@ func newImageImport(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"mode": "Import", "baseImage": args0(cmd), "targetImage": args0(cmd), "registry": registry}
+			importName := name
+			if importName == "" {
+				importName = randomResourceName("import")
+			}
+			body := map[string]any{
+				"name":        importName,
+				"mode":        "Import",
+				"baseImage":   args0(cmd),
+				"targetImage": args0(cmd),
+				"registry":    registry,
+			}
+			if cl.Workspace != "" {
+				body["workspace"] = cl.Workspace
+			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/imagebuilds", body, "image import")
 		}),
 	}
+	c.Flags().StringVar(&name, "name", "", "ImageBuild object name (auto-generated when omitted)")
 	c.Flags().StringVar(&registry, "registry", "", "destination ImageRegistry")
 	return c
 }
@@ -140,7 +188,7 @@ func newImageInspect(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/images/"+url.PathEscape(args0(cmd)), &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/api/v1/clusterimages/"+url.PathEscape(args0(cmd)), &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -157,31 +205,36 @@ func args0(cmd *cobra.Command) string {
 }
 
 // createAndMaybeWait posts a create request and, with --wait, polls the
-// returned object until its phase is terminal.
+// returned object until its phase is terminal (or ready for long-lived kinds).
 func createAndMaybeWait(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, path string, body map[string]any, what string) error {
 	var created map[string]any
-	if a.IdempotencyKey != "" {
-		body["idempotencyKey"] = a.IdempotencyKey
-	}
 	if err := cl.Post(cmd.Context(), path, body, &created); err != nil {
 		return err
 	}
 	if !a.Wait {
 		return emit(a, created)
 	}
-	name, _ := created["name"].(string)
+	name := objectName(created)
 	self, _ := created["selfURL"].(string)
+	if self == "" && name != "" {
+		self = path + "/" + url.PathEscape(name)
+	}
 	if self == "" {
 		return emit(a, created)
 	}
+	waitUntilTerminalOnly := path == "/api/v1/imagebuilds" || path == "/api/v1/benchmarksuites"
 	state, err := waitFor(cmd.Context(), a.Timeout.Duration, what+" "+name, func(ctx context.Context) (bool, any, error) {
 		var cur map[string]any
 		if err := cl.Get(ctx, self, &cur); err != nil {
 			return false, nil, err
 		}
-		switch cur["phase"] {
+		switch objectPhase(cur) {
 		case "Succeeded", "Failed", "Canceled":
 			return true, cur, nil
+		case "Running", "Ready", "Bound":
+			if !waitUntilTerminalOnly {
+				return true, cur, nil
+			}
 		}
 		return false, cur, nil
 	})
@@ -189,4 +242,24 @@ func createAndMaybeWait(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client,
 		return err
 	}
 	return emit(a, state)
+}
+
+func objectName(obj map[string]any) string {
+	if meta, ok := obj["metadata"].(map[string]any); ok {
+		if n, ok := meta["name"].(string); ok && n != "" {
+			return n
+		}
+	}
+	n, _ := obj["name"].(string)
+	return n
+}
+
+func objectPhase(obj map[string]any) string {
+	if status, ok := obj["status"].(map[string]any); ok {
+		if p, ok := status["phase"].(string); ok && p != "" {
+			return p
+		}
+	}
+	p, _ := obj["phase"].(string)
+	return p
 }

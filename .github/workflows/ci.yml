@@ -51,11 +51,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          # apis/ is its own module: its go.sum is a separate cache key input.
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
       - name: vet
         run: make vet
       - name: generate and verify
@@ -84,8 +80,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: apis/go.mod
-          cache: true
-          cache-dependency-path: apis/go.sum
+          cache: false
       - name: vet
         run: go vet ./...
       - name: build
@@ -107,9 +102,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
       # Puts golangci-lint on PATH without running it.
       #
       # v7 is required, not preferred: the action's v6 refuses a v2.x release
@@ -120,6 +113,7 @@ jobs:
         with:
           version: v2.13.1
           install-mode: binary
+          skip-cache: true
       # `make lint` is two passes: the root module, then apis/, because a
       # nested module is invisible to a `./...` sweep from above it. The
       # build-tags in .golangci.yml make it cover the integration and e2e
@@ -138,24 +132,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
-      # Only the downloaded kube-apiserver/etcd binaries are cached. The
-      # setup-envtest *tool* is deliberately not: the Makefile installs it only
-      # when bin/setup-envtest is absent, so a cached (possibly older) binary
-      # would pin the tool to whatever version first populated the cache,
-      # silently ignoring a future bump. Installing a small Go program takes
-      # seconds; re-downloading ~90MB of assets happens on a cache miss only.
-      - name: cache kube-apiserver binaries
-        uses: actions/cache@v4
-        with:
-          path: bin/k8s
-          # Keyed on the same version as ENVTEST_K8S in the Makefile. Bumping
-          # one without the other only costs a cache miss, never a wrong
-          # binary, because `setup-envtest use 1.34.1` fetches on a miss.
-          key: envtest-binaries-${{ runner.os }}-1.34.1
+          cache: false
       # CRDs come from charts/kp-cluster/crds, which `make test-integration`
       # regenerates first, so the suite always loads the manifests this commit
       # would ship rather than a stale copy.
@@ -196,10 +173,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
@@ -304,10 +278,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3

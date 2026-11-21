@@ -67,8 +67,7 @@ jobs:
             BUILD_DATE=${{ github.event.head_commit.timestamp }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,scope=${{ matrix.component }},mode=max
+          no-cache: true
 
   # image-helper ships from its own Dockerfile because it needs BuildKit's
   # tooling, which the distroless control-plane image deliberately lacks. It is
@@ -105,8 +104,7 @@ jobs:
             BUILD_DATE=${{ github.event.head_commit.timestamp }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=image-helper
-          cache-to: type=gha,scope=image-helper,mode=max
+          no-cache: true
 
   # kpctl is installed, not deployed: a dev machine, a jump host, and the
   # agents that drive it all want a single static binary for their own
@@ -118,10 +116,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
       - name: cross-compile
         run: |
           set -euo pipefail

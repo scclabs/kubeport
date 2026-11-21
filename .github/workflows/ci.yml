@@ -44,18 +44,18 @@ concurrency:
 jobs:
   go:
     name: build + unit
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          # apis/ is its own module: its go.sum is a separate cache key input.
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
+      # The bz1 runner image has no make; GitHub-hosted images do, so the
+      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
+      - name: install make
+        run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
       - name: vet
         run: make vet
       - name: generate and verify
@@ -74,7 +74,7 @@ jobs:
   # which stops at the nested go.mod. Its dependency graph is kept small on
   # purpose: an SDK should get CRD types, not controller-runtime.
   apis:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 10
     defaults:
       run:
@@ -84,8 +84,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: apis/go.mod
-          cache: true
-          cache-dependency-path: apis/go.sum
+          cache: false
       - name: vet
         run: go vet ./...
       - name: build
@@ -100,16 +99,18 @@ jobs:
           fi
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
+      # The bz1 runner image has no make; GitHub-hosted images do, so the
+      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
+      - name: install make
+        run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
       # Puts golangci-lint on PATH without running it.
       #
       # v7 is required, not preferred: the action's v6 refuses a v2.x release
@@ -120,6 +121,7 @@ jobs:
         with:
           version: v2.13.1
           install-mode: binary
+          skip-cache: true
       # `make lint` is two passes: the root module, then apis/, because a
       # nested module is invisible to a `./...` sweep from above it. The
       # build-tags in .golangci.yml make it cover the integration and e2e
@@ -131,31 +133,18 @@ jobs:
   # Catches everything except RBAC (envtest's identity is cluster-admin) and
   # anything that needs a scheduler — those are the e2e job's reason to exist.
   integration:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
-      # Only the downloaded kube-apiserver/etcd binaries are cached. The
-      # setup-envtest *tool* is deliberately not: the Makefile installs it only
-      # when bin/setup-envtest is absent, so a cached (possibly older) binary
-      # would pin the tool to whatever version first populated the cache,
-      # silently ignoring a future bump. Installing a small Go program takes
-      # seconds; re-downloading ~90MB of assets happens on a cache miss only.
-      - name: cache kube-apiserver binaries
-        uses: actions/cache@v4
-        with:
-          path: bin/k8s
-          # Keyed on the same version as ENVTEST_K8S in the Makefile. Bumping
-          # one without the other only costs a cache miss, never a wrong
-          # binary, because `setup-envtest use 1.34.1` fetches on a miss.
-          key: envtest-binaries-${{ runner.os }}-1.34.1
+          cache: false
+      # The bz1 runner image has no make; GitHub-hosted images do, so the
+      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
+      - name: install make
+        run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
       # CRDs come from charts/kp-cluster/crds, which `make test-integration`
       # regenerates first, so the suite always loads the manifests this commit
       # would ship rather than a stale copy.
@@ -186,7 +175,7 @@ jobs:
   # while envtest, whose identity is cluster-admin, reports green.
   e2e:
     name: e2e (kind)
-    runs-on: ubuntu-latest
+    runs-on: bz1
     # Deliberately tight. A chart change that breaks reconciliation fails in
     # minutes; a job that hangs waiting on a pod should fail at the timeout,
     # not hold a runner for the default six hours.
@@ -196,13 +185,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
+      # bz1 runners have no kubectl (ubuntu-latest does). The driver and the
+      # diagnostics below both call it, so install it explicitly.
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.34.1
       # The cluster is created here, not inside the driver, so "cluster did
       # not come up" is its own step with its own log. The driver then treats
       # it as an external cluster: it installs the chart and deletes nothing.
@@ -295,7 +286,7 @@ jobs:
   # proxied request was a 403 that no single-cluster test could see.
   fleet:
     name: fleet (kind x2 + hub)
-    runs-on: ubuntu-latest
+    runs-on: bz1
     # Two clusters, not one, and the driver bounds each kpctl call so a
     # stalled fan-out fails as a named timeout rather than running the clock.
     timeout-minutes: 35
@@ -304,13 +295,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            apis/go.sum
+          cache: false
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
+      # hack/e2e/cross-cluster.sh requires kubectl, which bz1 runners lack.
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.34.1
       # kind's binary only: the script creates its own two clusters, and a
       # cluster created here would be a third.
       - uses: helm/kind-action@v1
@@ -350,7 +342,7 @@ jobs:
           retention-days: 7
 
   web:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

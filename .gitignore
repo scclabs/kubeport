@@ -25,6 +25,7 @@ go.work.sum
 # Front-end
 web/node_modules/
 web/dist/
+web/console/dist/
 web/.vite/
 
 # Claude Code agent worktrees: full checkouts of this repo, never source

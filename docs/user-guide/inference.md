@@ -2,7 +2,7 @@
 
 本指南介绍如何通过 `InferenceService`（内部 `InferService`）将基座模型或训练产出的自定义 Checkpoint 部署为生产级在线推理服务，涵盖单机多副本、跨节点显存分片分布式推理、零副本算力释放与金丝雀流量灰度控制。
 
-> **接口边界提示**：KubePort **仅通过中心 `kp-hub`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kpctl infer deploy -f` 或 `kp-hub` `/v1/workspaces/{ws}/inferenceServices` 接口提交，在线推理大流量则直连子集群边缘网关。
+> **接口边界提示**：KubePort **仅通过中心 `kp-hub`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kpctl infer deploy -f` 或 `kp-hub` `/v1/workspaces/{ws}/inferservices` 接口提交，在线推理大流量则直连子集群边缘网关。
 
 ## 1. 部署单机 GPU 或纯 CPU 推理服务
 
@@ -64,7 +64,7 @@ spec:
     tensorParallelSize: 16
     rdma: true
   volumes:
-    - kind: publicData
+    - kind: modelVersion        # 支持 modelVersion | sharedVolume | cloudDisk | pvc | objectMount
       name: deepseek-r1-weights
       readOnly: true
 ```

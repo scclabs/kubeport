@@ -246,7 +246,7 @@ jobs:
           echo '--- operator deployment ---'
           kubectl -n kubeport-system describe deployment -l app.kubernetes.io/name=kubeport || true
           echo '--- tenant objects ---'
-          kubectl get namespaces -l scclabs.dev/workspace || true
+          kubectl get namespaces -l workspace.scclabs.dev/name || true
           kubectl get clusterroles,rolebindings -A | grep -E 'kp-|e2e' || true
           echo '--- workspaces ---'
           kubectl get workspaces -o yaml || true

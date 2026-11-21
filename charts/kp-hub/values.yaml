@@ -23,7 +23,11 @@ standalone:
   displayName: ""
   region: ""
 
-replicaCount: 2
+# Default to 1 replica so in-memory store, ephemeral STS keys, and per-pod
+# tunnel pools remain consistent out of the box. Scale > 1 only in standalone
+# mode with sts.signingKeySecret set, or in fleet mode with shared database +
+# STS signing key and sticky tunnel routing.
+replicaCount: 1
 
 image:
   registry: ghcr.io/scclabs/kubeport
@@ -34,6 +38,7 @@ image:
 # spoke CRDs. Point it at the management cluster's kubeconfig, or leave empty
 # to run with the in-cluster service account.
 kubeconfigSecret: ""
+kubeconfigSecretKey: kubeconfig
 
 api:
   listenAddr: ":8080"
@@ -83,13 +88,11 @@ api:
       cpu: "2"
       memory: 1Gi
 
-# Ingress for the API and console. The scclabs dev clusters expose ingress on
-# 7443, so that is the documented default here.
+# Ingress for the API and console.
 ingress:
   enabled: false
   className: nginx
   host: kubeport.example.com
-  port: 7443
   tls:
     enabled: true
     secretName: ""
@@ -119,15 +122,9 @@ sts:
   signingKeySecret: ""
   signingKeySecretKey: sts.key
 
+# Embedded web console (served by the kp-hub binary itself).
 console:
   enabled: true
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: 500m
-      memory: 256Mi
 
 serviceAccount:
   create: true

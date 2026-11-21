@@ -50,9 +50,6 @@ spec:
             - --tunnel-addr={{ .Values.tunnel.listenAddr }}
             {{- end }}
             - --enable-console={{ .Values.console.enabled }}
-            {{- if .Values.console.enabled }}
-            - --console-dir=/srv/console
-            {{- end }}
             {{- if .Values.api.keysSecret }}
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             {{- end }}
@@ -80,7 +77,12 @@ spec:
             - --metrics-addr=:8081
             - --health-addr=:8082
             {{- end }}
+          {{- if or .Values.api.externalURL $oidc.issuer $tunnelEnabled .Values.kubeconfigSecret (and .Values.database .Values.database.urlSecret) (and .Values.sts .Values.sts.signingKeySecret) }}
           env:
+            {{- if .Values.kubeconfigSecret }}
+            - name: KUBECONFIG
+              value: /etc/kubeport/kubeconfig/{{ .Values.kubeconfigSecretKey | default "kubeconfig" }}
+            {{- end }}
             {{- if .Values.api.externalURL }}
             - name: KP_HUB_EXTERNAL_URL
               value: {{ .Values.api.externalURL | quote }}
@@ -129,8 +131,14 @@ spec:
                   name: {{ .Values.sts.signingKeySecret }}
                   key: {{ .Values.sts.signingKeySecretKey | default "sts.key" }}
             {{- end }}
-          {{- if or $tunnelEnabled .Values.api.keysSecret .Values.api.accountsSecret }}
+          {{- end }}
+          {{- if or $tunnelEnabled .Values.kubeconfigSecret .Values.api.keysSecret .Values.api.accountsSecret }}
           volumeMounts:
+            {{- if .Values.kubeconfigSecret }}
+            - name: hub-kubeconfig
+              mountPath: /etc/kubeport/kubeconfig
+              readOnly: true
+            {{- end }}
             {{- if $tunnelEnabled }}
             - name: hub-tls
               mountPath: /etc/kubeport/tls
@@ -178,8 +186,14 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-      {{- if or $tunnelEnabled .Values.api.keysSecret .Values.api.accountsSecret }}
+      {{- if or $tunnelEnabled .Values.kubeconfigSecret .Values.api.keysSecret .Values.api.accountsSecret }}
       volumes:
+        {{- if .Values.kubeconfigSecret }}
+        - name: hub-kubeconfig
+          secret:
+            secretName: {{ .Values.kubeconfigSecret }}
+            optional: false
+        {{- end }}
         {{- if $tunnelEnabled }}
         - name: hub-tls
           secret:

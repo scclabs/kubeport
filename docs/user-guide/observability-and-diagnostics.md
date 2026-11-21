@@ -2,31 +2,30 @@
 
 本指南介绍如何通过 `kp-hub` 统一接口、Web 控制台、`kpctl` CLI 以及持 15 分钟 Ed25519 STS JWT 直连边缘可观测网关（含第三方 Grafana 数据源），实时或回溯查看开发机（`DevBox`）、分布式训练（`TrainingJob`）、推理服务（`InferenceService`）与强化学习（`RLJob`）的日志、硬件/引擎监控指标与故障归因报告（架构细节见 [可观测性子模块设计](../design/observability.md)）。
 
-> **接口边界提示**：KubePort **仅通过中心 `kp-hub` 对外提供控制面与 STS 签发接口**，底层子集群 K8s Operator 与 CRD 不对外开放。下文告警规则声明通过 `kpctl` 或 `kp-hub` `/v1` API 提交并由控制面同步至子集群。
+> **接口边界与实现状态提示**：
+> - KubePort **仅通过中心 `kp-hub` 对外提供控制面与 STS 签发接口**，底层子集群 K8s Operator 与 CRD 不对外开放。
+> - **当前已实现**：`kpctl devbox|train|infer|rl logs NAME [-f] [--tail N]`、`kpctl get` / `kpctl train get` / `kpctl rl status`、MCP 工具 `kp_logs`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）及 `GET /.well-known/jwks.json`。
+> - **规划中的可观测扩展**：下文的边缘 `kp-o11y-gateway` 多维过滤参数（`--rank` / `--attempt` / `--grep` / `--role`）、`kpctl top`、`kpctl diagnose`、`AlertRule`（`o11y.scclabs.dev`）属于可观测性架构设计规范（详见 [可观测性子模块设计](../design/observability.md)）。
 
-## 1. 实时流与历史归档多维日志检索
+## 1. 实时流与历史归档日志检索
 
-不同于原生 `kubectl logs` 在 Pod 销毁或开发机挂起后即丢失日志，KubePort 自动融合实时容器流与 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) 持久化归档库：
-
-### 1.1 命令行多 Rank、多角色与崩溃前轮次查询
+### 1.1 命令行实时日志与状态排查（当前可用）
 
 ```console
-# 1. 实时跟踪训练任务默认主节点 (Rank 0) 日志
+# 1. 实时跟踪训练任务、开发机、推理服务或 RL 作业日志
 $ kpctl --workspace team-nlp train logs llama3-70b-pretrain -f
+$ kpctl --workspace team-nlp train logs llama3-70b-pretrain --tail 500
+$ kpctl --workspace team-nlp infer logs qwen25-coder-32b --tail 200
+$ kpctl --workspace team-nlp rl logs grpo-run1 -f
 
-# 2. 精准拉取多机训练第 7 号节点在“上一次容错重启前”崩溃轮次的日志
-$ kpctl --workspace team-nlp train logs llama3-70b-pretrain --rank 7 --attempt prev --tail 500
-
-# 3. 跨全部 32 个训练节点在服务端流式过滤集合通信告警或 Python 异常栈
-$ kpctl --workspace team-nlp train logs llama3-70b-pretrain --rank all --grep "NCCL WARN|Traceback"
-
-# 4. 按异构角色查看强化学习作业的推理采样池或策略更新池日志
-$ kpctl --workspace team-nlp rl logs grpo-run1 --role rollout
+# 2. 查看工作负载状态与阶段诊断信息
+$ kpctl --workspace team-nlp train get llama3-70b-pretrain
+$ kpctl --workspace team-nlp rl status grpo-run1
 ```
 
-### 1.2 第三方平台直连边缘日志接口（15 分钟 Ed25519 STS JWT）
+### 1.2 边缘可观测网关直连规范（15 分钟 Ed25519 STS JWT，目标架构）
 
-先向中心 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 获取单资源 15 分钟短效 STS JWT，随后直接访问工作负载响应返回的 `endpoints.logStreamUrl`（零 Hub 带宽瓶颈，边缘网关离线验签）：
+接入独立部署的 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) / 边缘可观测网关时，先向中心 `kp-hub` 调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）获取单资源 15 分钟短效 STS JWT，随后携带令牌直连边缘网关（由边缘网关缓存 `GET /.well-known/jwks.json` 离线验签）：
 
 ```http
 GET https://logs.ulcb02.ai-platform.com/v1/streams/trj-ulcb02-9f8e7d6c5b?rank=all&attempt=latest&grep=Error
@@ -47,20 +46,21 @@ Accept: application/x-ndjson
 | **`llm`** | `llm.ttft_p95_seconds`<br>`llm.itl_p95_seconds`<br>`llm.requests_waiting`<br>`llm.kv_cache_used_ratio`<br>`llm.prefix_cache_hit_ratio` | [vLLM `/metrics`](https://docs.vllm.ai/en/latest/design/metrics/) / SGLang / [llm-d](https://llm-d.ai/docs/operations/observability/model-server-metrics) | • `requests_waiting > 0` 且 `TTFT` 升高：实例饱和，需触发扩容<br>• `requests_waiting == 0` 但 `TTFT` 高：长 Prompt Prefill 算力受限<br>• `kv_cache_used_ratio > 0.9`：显存块逼近上限，随时可能触发请求抢占重算 |
 | **`storage`** | `fs.read_bytes_per_sec`<br>`fs.write_bytes_per_sec`<br>`system_disk.used_ratio` | cAdvisor + Kubelet Volume Stats | 检查 DataLoader 是否受限于存储读取吞吐，或开发机系统盘 `upper/` 是否接近容量上限 |
 
-### 2.2 终端即时快照与租户级 Grafana 数据源接入
+### 2.2 租户级 Grafana 数据源接入（规划中的边缘网关能力）
 
-- **终端实时观测**：执行 `kpctl --workspace team-nlp top train llama3-70b-pretrain --by-rank` 可直接在命令行查看各节点的实时 Tensor Core 利用率、显存水位与跨节点偏斜度。
-- **挂载自有 Grafana**：在 Grafana 中新建标准 Prometheus Data Source，将 URL 指向目标集群边缘观测网关：
+- **挂载自有 Grafana**：在对接实现 `kp-o11y-gateway` 规范的边缘观测网关后，可在 Grafana 中新建标准 Prometheus Data Source 指向：
   ```text
   https://metrics.ulcb02.ai-platform.com/v1/workspaces/team-nlp/prometheus
   ```
-  配置鉴权 Header `Authorization: Bearer <ed25519_sts_jwt>` 后即可使用原生 PromQL 自由绘制团队专属监控面板（`kp-o11y-gateway` 离线验签并在语法树层自动锁死 `namespace="ws-{id}"` 租户边界）。
+  配置鉴权 Header `Authorization: Bearer <ed25519_sts_jwt>` 后即可使用原生 PromQL 绘制团队专属监控面板（边缘网关离线验签并在语法树层锁死 `namespace` 租户边界）。
+- **规划中的 CLI 扩展**：`kpctl top` 实时终端指标快照与 `kpctl diagnose` / `kp_workload_diagnose` 一键故障归因将在后续版本与 `kp-o11y-gateway` 一并交付。
 
-## 3. 配置租户级告警规则（`AlertRule`）
+## 3. 租户级告警规则设计参考（规划中）
 
-通过声明式 `AlertRule` 为关键训练作业或线上推理服务配置异常检测与 Webhook 通知（如接入飞书、钉钉、Slack 或自研告警中心）：
+> 说明：独立 `o11y.scclabs.dev` / `AlertRule` CRD 尚未内置于当前核心 Operator；当前生产环境建议直接基于集群已部署的 Prometheus / VictoriaMetrics `vmalert` 并按 `workspace.scclabs.dev/name` 标签配置告警规则与 Webhook 通知。以下为规划中的声明式配置规范参考：
 
 ```yaml
+# 目标设计示例（规划中）
 apiVersion: o11y.scclabs.dev/v1alpha1
 kind: AlertRule
 metadata:
@@ -86,12 +86,9 @@ spec:
       summary: "在线推理服务 P95 首字延迟超过 2 秒"
 ```
 
-## 4. 一键故障归因诊断（区分用户代码异常与节点硬件故障）
+## 4. 故障归因排障建议
 
-当多机训练意外中断或推理副本频繁重启时，运行 `kpctl diagnose`（或在 AI Agent 中调用 MCP 工具 `kp_workload_diagnose`）获取整合了生命周期事件、退出码、慢节点分析与底层节点硬件异常的定性报告：
-
-```console
-$ kpctl --workspace team-nlp diagnose trainjob/llama3-70b-pretrain -o json
-```
-
-系统会自动比对容器运行时间窗与所在物理节点的健康遥测：若期间宿主机上报了 GPU Xid 致命错误、双比特 ECC 显存故障或 RDMA 网卡断链，诊断结果会直接标记 `NODE_GPU_HARDWARE_FAULT`（已自动隔离故障节点并触发重调度），避免研发人员在业务代码上浪费排障时间。
+当多机训练意外中断或推理副本频繁重启时，可按以下顺序快速定位：
+1. 运行 `kpctl --workspace team-nlp train get <name>`（或 `kpctl get <kind> <name> -o json`）查看最新 `status.phase`、`status.conditions` 与重试状态；
+2. 运行 `kpctl --workspace team-nlp train logs <name> --tail 500`（或经由 AI Agent 调用 MCP 工具 `kp_logs`）检查业务异常栈与集合通信告警；
+3. 结合集群节点 DCGM / 硬件健康监控区分用户代码问题与宿主机 GPU/RDMA 故障。

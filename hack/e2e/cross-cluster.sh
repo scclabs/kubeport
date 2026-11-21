@@ -100,9 +100,10 @@ mkdir -p "$WORKDIR/bin"
 # --- 1. Images --------------------------------------------------------------
 # Built from this tree, for the same reason run.sh does: installing a published
 # image would test the registry, not the commit.
-phase "building kp-hub and kp-all-in-one (linux/amd64)"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$WORKDIR/bin/kp-hub" ./cmd/kp-hub
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$WORKDIR/bin/kp-all-in-one" ./cmd/kp-all-in-one
+TARGET_ARCH="${TARGET_ARCH:-$(go env GOARCH 2>/dev/null || echo amd64)}"
+phase "building kp-hub and kp-all-in-one (linux/${TARGET_ARCH})"
+CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" go build -trimpath -o "$WORKDIR/bin/kp-hub" ./cmd/kp-hub
+CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" go build -trimpath -o "$WORKDIR/bin/kp-all-in-one" ./cmd/kp-all-in-one
 # kpctl runs on the runner, not in a cluster, so it is built for the host.
 CGO_ENABLED=0 go build -trimpath -o "$WORKDIR/bin/kpctl" ./cmd/kpctl
 
@@ -115,7 +116,7 @@ COPY component /usr/local/bin/component
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/component"]
 EOF
-  docker build -q -t "${IMAGE_REPO}/${c}:${IMAGE_TAG}" "$ctx" >/dev/null
+  docker build -q --platform "linux/${TARGET_ARCH}" -t "${IMAGE_REPO}/${c}:${IMAGE_TAG}" "$ctx" >/dev/null
 done
 
 # --- 2. Clusters ------------------------------------------------------------

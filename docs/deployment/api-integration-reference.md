@@ -2,9 +2,10 @@
 
 本手册面向**将 KubePort 集成至自有 AI 平台、垂直 SaaS 应用、商业算力渠道分销后端、MLOps 流水线、Web 控制台或 AI Agent 编排系统的研发与集成团队**，完整定义 `kp-hub` 控制面聚合 REST API（`/v1/...`）的全部功能领域接口、通用协议与鉴权体系、核心 JSON 请求/响应报文以及直连边缘数据面规范。
 
-> **对外接口边界声明**：
+> **对外接口边界与实现状态说明**：
 > - 本规范定义的 **`kp-hub` `/v1` HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`）是 KubePort **唯一对外集成接口**，不提供 gRPC / ConnectRPC；
-> - 底层算力子集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎由 `kp-hub` Sync Engine 调谐驱动，**不对外提供对接**。
+> - 底层算力子集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎由 `kp-hub` 调谐驱动，**不对外提供对接**；
+> - **当前实现范围**：运行中实例已通过 `GET /v1/openapi.json` 完整暴露 `/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`、`/v1/inventory`、`/v1/metering`、`/v1/workspaces/{workspace}/metering`、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`rljobs`、`sandboxclaims`）及 `/v1/apply` 等核心接口；下文中的部分商业多租户/分销扩展路由（如 `/v1/tenants`、`/v1/principals`、`POST ...:instantiateTemplate`）属于目标架构规范，集成时请以实时 `GET /v1/openapi.json` 为准。
 
 ---
 
@@ -15,7 +16,7 @@
 | 约定项 | 规范说明 |
 | :--- | :--- |
 | **传输协议与契约** | 仅提供标准 HTTPS `application/json` REST 接口（不提供 gRPC / ConnectRPC），通过 `GET /v1/openapi.json` 暴露唯一机器可读的 **OpenAPI 3.1** 契约并自动生成多语言 SDK。 |
-| **资源命名与自定义动作** | 资源集合统一采用复数 `lowerCamelCase`（如 `/v1/workspaces/{ws}/trainingJobs`）；非标准 CRUD 状态跃迁统一采用冒号动作 `:verb`（如 `:start`、`:stop`、`:cancel`、`:commitImage`、`:scale`、`:prewarm`、`:suspend`、`:resume`、`:mintScopedToken`、`:instantiateTemplate`）。 |
+| **资源命名与自定义动作** | 已实现的 `/v1/workspaces/{ws}/{collection}` 路由采用与 CRD 复数一致的小写集合名（如 `devboxes`、`trainjobs`、`inferservices`）；非标准 CRUD 状态跃迁统一采用冒号动作 `:verb`（如 `:stop`、`:resume`、`:resize`、`:scale`、`:rollout`、`:exec`）。 |
 | **免集群路径硬编码** | 业务方始终面向全局逻辑 `Workspace` 操作并指定锚定物理集群的 `Queue`，控制面在 PostgreSQL 事务内确定性推导 `cluster_id`，同步完成 `CLUSTER_LOCAL` 存储亲和校验与队列/父租户咨询锁配额校验。 |
 | **跨空间通配检索（AIP-159）** | 全部空间级工作负载与资源列表接口均支持以 `-` 替代 `{ws}` 实现当前租户跨空间全局检索，例如：`GET /v1/workspaces/-/trainingJobs?filter=phase="RUNNING" AND externalLabels.orderId="ord_99201"`。 |
 | **分页、过滤与排序** | 列表接口统一支持 `pageSize`（默认 `50`，上限 `200`）、`pageToken`（不透明游标）、`filter`（AIP-160 过滤表达式，支持 `phase`、`cluster`、`queue`、`externalLabels.<key>`）与 `orderBy`（如 `createTime desc`）。 |
@@ -28,7 +29,7 @@
 | :--- | :--- | :--- |
 | **服务账号 AK/SK（`SERVICE_ACCOUNT`）** | 第三方 SaaS / 算力分销后端、CI/CD、AI Agent 自动化调用 | 经 `Authorization: Bearer <ak:sk>`（或 `X-KP-Access-Key` / HMAC 签名头）接入 `kp-hub`，服务端比对 Argon2id/Bcrypt 哈希并基于 `iam_bindings`（`PLATFORM` / `TENANT` / `WORKSPACE` 三级作用域）完成 RBAC 校验。 |
 | **用户 OIDC 令牌（`USER`）** | Web 控制台、人类工程师 `kpctl auth login` | 对接企业 OIDC SSO，自然人主体与租户解耦，通过 `iam_bindings` 支持多租户、多空间多对多授权及可选 `allowedResourcePools` 池级约束。 |
-| **15 分钟 Ed25519 STS JWT** | **直连算力子集群边缘数据面**（SSH 终端、推理网关、日志/监控流、文件传输、安全沙箱执行） | 调用 `POST /v1/iam:mintScopedToken` 签发限定单个 `workspace`、单资源 `uid` 与动作权限的短效 JWT；各子集群边缘网关定期缓存 `GET /v1/.well-known/jwks.json` 实现**零中心库依赖离线验签**。 |
+| **15 分钟 Ed25519 STS JWT** | **直连算力子集群边缘数据面**（SSH 终端、推理网关、日志/监控流、文件传输、安全沙箱执行） | 调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）签发限定单个 `workspace`、单资源与动作权限的短效 JWT；各子集群边缘网关定期缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）实现**零中心库依赖离线验签**。 |
 
 ### 1.3 统一结构化错误包络与标准故障诊断码
 
@@ -69,9 +70,9 @@
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
 | `GET /v1/openapi.json` | 公开 | 获取完整 OpenAPI 3.1 JSON 契约，用于生成各语言 HTTP SDK 与接口文档渲染。 |
-| `GET /v1/.well-known/jwks.json` | 公开 | 暴露 Ed25519 STS 公钥集（支持 `kid` 平滑轮换），供各子集群边缘网关本地缓存离线验签。 |
-| `POST /v1/iam:mintScopedToken` | 已认证主体 | 签发限定特定 `workspace`、单资源 `uid` 与动作列表（如 `["logs.read","metrics.read","ssh.connect","files.write","sandbox.exec"]`）的 **15 分钟 Ed25519 短效 STS JWT**。 |
-| `GET /v1/iam/me` | 已认证主体 | 查询当前调用主体的身份信息、归属租户及生效的角色绑定清单。 |
+| `GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`） | 公开 | 暴露 Ed25519 STS 公钥集（支持 `kid` 平滑轮换），供各子集群边缘网关本地缓存离线验签。 |
+| `POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`） | 已认证主体 | 签发限定特定 `workspace`、单资源与动作列表（如 `["logs.read","metrics.read","ssh.connect","files.write","sandbox.exec"]`）的 **15 分钟 Ed25519 短效 STS JWT**。 |
+| `GET /v1/whoami`（规划别名 `/v1/iam/me`） | 已认证主体 | 查询当前调用主体的身份信息、归属空间及生效权限清单。 |
 | `POST /v1/principals` | `TENANT_ADMIN` / `PLATFORM_ADMIN` | 创建服务账号（`SERVICE_ACCOUNT`，一次性返回明文 SK）或预登记自然人主体（`USER`，绑定 OIDC `externalSub`）。 |
 | `GET /v1/principals` | `TENANT_ADMIN` | 分页列出当前租户或平台下的主体列表（支持 `filter=kind="SERVICE_ACCOUNT"`）。 |
 | `GET /v1/principals/{principal}` | `TENANT_ADMIN` | 查询单个主体详情及凭据状态（不回显 SK 明文）。 |
@@ -633,13 +634,14 @@ Content-Type: application/json
 ### 3.7 示例七：签发 15 分钟边缘数据面降权 STS 令牌
 
 ```http
-POST /v1/iam:mintScopedToken
+POST /v1/sts/token
+# （兼容别名：POST /v1/iam:mintScopedToken）
 Authorization: Bearer <access_token>
 Content-Type: application/json
 
 {
-  "workspace": "workspaces/partnerA-cust88-ad",
-  "resource": "workspaces/partnerA-cust88-ad/trainingJobs/qwen3-pretrain-01",
+  "workspace": "partnerA-cust88-ad",
+  "resource": "trainjobs/qwen3-pretrain-01",
   "actions": ["logs.read", "metrics.read"],
   "ttlSeconds": 900
 }
@@ -647,9 +649,9 @@ Content-Type: application/json
 
 ```json
 {
-  "accessToken": "eyJhbGciOiJFZERTQSIsImtpZCI6Imt1YmVwb3J0LWVkMjU1MTktMDEifQ...",
+  "token": "eyJhbGciOiJFZERTQSIsImtpZCI6Imt1YmVwb3J0LWVkMjU1MTktMDEifQ...",
   "tokenType": "Bearer",
-  "expireTime": "2026-11-21T09:30:00Z"
+  "expiresAt": "2026-11-21T09:30:00Z"
 }
 ```
 
@@ -657,7 +659,7 @@ Content-Type: application/json
 
 ## 4. 直连边缘数据面规范（零 Hub 带宽瓶颈 · 零中心库依赖）
 
-遵循**“大带宽数据面不经过 Hub”**铁律，工作负载响应中的 `endpoints` 直接指向目标子集群边缘网关（来自 `clusters.edge_endpoints` 或渠道商白标 `tenants.custom_domain`）。各边缘网关本地缓存 `GET /v1/.well-known/jwks.json` 公钥集离线验证 15 分钟 Ed25519 STS JWT，即使中心控制面维护重启，边缘数据面依然零抖动运行（无公网出口的私有 BYOC `TUNNEL` 集群自动透明回退经 `kp-hub` mTLS 反向隧道转发）：
+遵循**“大带宽数据面不经过 Hub”**铁律，工作负载响应中的 `endpoints` 直接指向目标子集群边缘网关（来自 `clusters.edge_endpoints` 或渠道商白标 `tenants.custom_domain`）。各边缘网关本地缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）公钥集离线验证 15 分钟 Ed25519 STS JWT，即使中心控制面维护重启，边缘数据面依然零抖动运行（无公网出口的私有 BYOC `TUNNEL` 集群自动透明回退经 `kp-hub` mTLS 反向隧道转发）：
 
 ### 4.1 边缘可观测性网关（`kp-o11y-gateway`：VictoriaLogs + VictoriaMetrics）
 

@@ -1,9 +1,9 @@
 # KubePort 文档中心导航索引
 
-欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库（全套架构、部署、接口、运维、使用与子模块设计文档）。本项目基于计算机系统与大规模分布式调度的**第一性原理**构建，采用**“单 PostgreSQL 控制面 + 自研水平触发声明式调谐引擎（Sync Engine）+ 自治子集群（K8s/K3s/BYOC）+ 数据面 Ed25519 STS 直连”**三层解耦架构：
-- **唯一对外集成入口（`kp-hub` 统一 Google AIP `/v1` REST API + 边缘 STS 直连数据面）**：所有内部研发团队、垂直 SaaS 与算力渠道分销平台均**统一通过 `kp-hub`** 对接控制面（标准 RESTful JSON API），一站式获得两级商业多租户、全局 `Workspace` + 集群锚定 `Queue` 路由、单 PostgreSQL 终态归档与秒级计量切片，并持 **15 分钟 Ed25519 STS JWT** 直连子集群边缘数据面（SSH / 推理 / `kp-o11y-gateway`）；
-- **内部算力执行面（不对外提供对接）**：算力集群侧的 Kubernetes Operator 套件（`charts/kp-cluster`）与 `*.scclabs.dev/v1alpha1` CRD 仅作为平台内部执行引擎，专由 `kp-hub` Sync Engine 单向同步驱动，不向外部业务方暴露底层 K8s API 或 CRD 对接；
-- **只做计量，不做计价**：全栈不内置套餐捆绑、阶梯定价或商业扣款策略，仅输出客观秒级计量流水与外部可调用的 `:suspend`/`:resume` 风控执行原语。
+欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库（全套架构、部署、接口、运维、使用与子模块设计文档）。本项目基于计算机系统与大规模分布式调度的**第一性原理**构建，支持**单集群无状态 Standalone 模式（推荐，零 PG / 零隧道）**与**多集群联邦 Fleet 模式（实验性）**双形态：
+- **唯一对外集成入口（`kp-hub` 统一 `/v1` & `/api/v1` REST API + 边缘 STS 直连数据面）**：单集群场景可直接开启 `charts/kp-cluster` 的 `api.enabled=true`（或 `kp-hub --mode=standalone`），零外部数据库即可提供完整 REST API、Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、内嵌控制台与 `kpctl`/MCP；多集群联邦场景可部署 `kp-hub --mode=fleet`（可选 PostgreSQL 存储）；
+- **内部算力执行面**：算力集群侧的 Kubernetes Operator 套件（`charts/kp-cluster`）与 `*.scclabs.dev/v1alpha1` CRD 作为自治执行引擎，由控制面经集群内 RBAC 统一驱动；
+- **只做计量，不做计价**：全栈不内置套餐捆绑、阶梯定价或商业扣款策略，仅输出客观计量流水（`UsageRecord` / `BillingRule`）与生命周期风控原语。
 
 ## 1. 按读者角色推荐阅读路线
 

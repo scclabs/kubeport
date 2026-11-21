@@ -51,7 +51,7 @@ NAMESPACE=""
 KUBE=(kubectl)
 
 usage() {
-  sed -n '17,40p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '16,35p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-1}"
 }
 
@@ -68,10 +68,6 @@ done
 
 if [ -n "$CONTEXT" ]; then
   KUBE+=(--context "$CONTEXT")
-fi
-SCOPE=()
-if [ -n "$NAMESPACE" ]; then
-  SCOPE=(-n "$NAMESPACE")
 fi
 
 if ! command -v kubectl >/dev/null 2>&1; then
@@ -99,16 +95,24 @@ say() { printf '%s\n' "$*"; }
 # labels. Empty lines mean "no legacy value", so the caller skips them.
 migrate_object() {
   local kind="$1" name="$2" ns="$3"
-  local -a patch=()
+  local -a ns_args=() patch=()
+
+  if [ -n "$ns" ]; then
+    ns_args=(-n "$ns")
+  fi
 
   local ws pool inst
-  ws=$("${KUBE[@]}" get "$kind" -n "$ns" "$name" -o jsonpath="{.metadata.labels.workspace\.wutz\.io/name}" 2>/dev/null || true)
-  pool=$("${KUBE[@]}" get "$kind" -n "$ns" "$name" -o jsonpath="{.metadata.labels.workspace\.wutz\.io/resource-pool}" 2>/dev/null || true)
-  inst=$("${KUBE[@]}" get "$kind" -n "$ns" "$name" -o jsonpath="{.metadata.labels.workspace\.wutz\.io/instance-type}" 2>/dev/null || true)
+  ws=$("${KUBE[@]}" get "$kind" "${ns_args[@]}" "$name" -o jsonpath="{.metadata.labels.workspace\.wutz\.io/name}" 2>/dev/null || true)
+  pool=$("${KUBE[@]}" get "$kind" "${ns_args[@]}" "$name" -o jsonpath="{.metadata.labels.workspace\.wutz\.io/resource-pool}" 2>/dev/null || true)
+  inst=$("${KUBE[@]}" get "$kind" "${ns_args[@]}" "$name" -o jsonpath="{.metadata.labels.workspace\.wutz\.io/instance-type}" 2>/dev/null || true)
 
   [ -z "$ws" ] && return 0
 
-  say "  $kind/$name (namespace $ns): workspace=$ws pool=${pool:-—} instance=${inst:-—}"
+  if [ -n "$ns" ]; then
+    say "  $kind/$name (namespace $ns): workspace=$ws pool=${pool:-—} instance=${inst:-—}"
+  else
+    say "  $kind/$name (cluster-scoped): workspace=$ws pool=${pool:-—} instance=${inst:-—}"
+  fi
   [ "$APPLY" -eq 1 ] || return 0
 
   patch+=("\"$NEW_WORKSPACE\":\"$ws\"")
@@ -129,30 +133,38 @@ migrate_object() {
   # form, and one patch per object keeps the migration to one API call each.
   local body
   body="{\"metadata\":{\"labels\":{$(IFS=,; echo "${patch[*]}")}}}"
-  "${KUBE[@]}" patch "$kind" -n "$ns" "$name" --type=merge -p "$body" >/dev/null
+  "${KUBE[@]}" patch "$kind" "${ns_args[@]}" "$name" --type=merge -p "$body" >/dev/null
   say "    migrated"
 }
 
 say "scanning for $LEGACY_WORKSPACE ..."
 
-# One pass per kind. `-o name` keeps the output parseable no matter what the
-# server prints, and an absent kind is a skip, not a failure.
+# One pass per kind. `kubectl api-resources -o name` prints `<resource>.<group>`
+# for CRDs (e.g. `devboxes.devbox.scclabs.dev`), so match the resource prefix
+# and include both cluster-scoped (`workspaces`) and namespaced kinds.
+api_resources=$("${KUBE[@]}" api-resources --verbs=list -o name 2>/dev/null || true)
 for entry in "${KINDS[@]}"; do
   legacy="${entry%%=*}"
   kind="${entry##*=}"
-  if ! "${KUBE[@]}" api-resources --namespaced=true --verbs=list -o name 2>/dev/null | grep -qx "$kind"; then
+  if ! grep -Eq "^${kind}(\\.|$)" <<<"$api_resources"; then
     continue
   fi
-  # shellcheck disable=SC2086
-  names=$("${KUBE[@]}" get "$kind" "${SCOPE[@]}" -l "$legacy" -o name 2>/dev/null || true)
-  [ -z "$names" ] && continue
-  while IFS= read -r obj; do
-    [ -z "$obj" ] && continue
-    ns=$("${KUBE[@]}" get "$obj" "${SCOPE[@]}" -o jsonpath='{.metadata.namespace}' 2>/dev/null || true)
-    [ -z "$ns" ] && ns="$NAMESPACE"
-    migrate_object "$kind" "${obj#*/}" "$ns"
+  list_scope=()
+  if [ "$kind" != "workspaces" ]; then
+    if [ -n "$NAMESPACE" ]; then
+      list_scope=(-n "$NAMESPACE")
+    else
+      list_scope=(-A)
+    fi
+  fi
+  rows=$("${KUBE[@]}" get "$kind" "${list_scope[@]}" -l "$legacy" \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}{"\t"}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+  [ -z "$rows" ] && continue
+  while IFS=$'\t' read -r ns name; do
+    [ -z "$name" ] && continue
+    migrate_object "$kind" "$name" "$ns"
     report=$((report + 1))
-  done <<<"$names"
+  done <<<"$rows"
 done
 
 if [ "$report" -eq 0 ]; then

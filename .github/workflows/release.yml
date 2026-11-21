@@ -114,7 +114,7 @@ jobs:
 
   # kpctl is installed, not deployed: a dev machine, a jump host, and the
   # agents that drive it all want a single static binary for their own
-  # platform. Building all four here keeps them one tag and one checksum file.
+  # platform. Building all six here keeps them one tag and one checksum file.
   binaries:
     needs: ci
     runs-on: bz1
@@ -162,7 +162,7 @@ jobs:
 
   charts:
     runs-on: bz1
-    needs: images
+    needs: [images, image-helper]
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4

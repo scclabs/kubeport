@@ -39,17 +39,14 @@ image:
   registry: ghcr.io/scclabs/kubeport
   pullPolicy: IfNotPresent
 
-# 边缘数据面（SSH / 推理网关 / kp-o11y-gateway）离线验签 15min Ed25519 STS JWT
-edgeAuth:
-  jwksUrl: "https://hub.kubeport.internal:7443/v1/.well-known/jwks.json"
-  jwksRefreshInterval: "5m"
-
 # 私有内网 / 单机 K3s / BYOC 集群开启 mTLS 反向隧道（专线直连集群可设为 false 并在 Hub 登记最小权限 kubeconfig）
 agent:
   enabled: true
-  hubTunnelEndpoint: "hub.kubeport.internal:9443"
+  hubURL: "https://hub.kubeport.internal:9443"
   clusterName: "cn-north-az1"
-  bootstrapTokenSecret: "kp-cluster-bootstrap"
+  # 生产环境推荐使用离线签发或 cert-manager 管理的 mTLS 凭证 Secret（含 tls.crt/tls.key/ca.crt）；
+  # 首次一次性接入也可临时使用 kpctl cluster join 生成的 bootstrapToken
+  certSecret: "kp-agent-tls"
 
 modules:
   workspace: true
@@ -58,7 +55,6 @@ modules:
   image: true
   metering: true
   gateway: true
-  observability: true
   devbox: true
   train: true
   infer: true
@@ -76,17 +72,17 @@ $ helm upgrade --install kubeport ./charts/kp-cluster \
     -f values-spoke-cluster.yaml --wait
 ```
 
-完成安装后，通过中心 `kp-hub` 注册算力集群（`POST /v1/clusters`）并配置 `Queue` / `ResourcePool` 映射，即可对上层业务统一提供算力供给。
+完成安装后，通过中心 `kp-hub` 注册算力集群（`POST /v1/clusters:join` 或配置 `ManagedCluster`）并配置 `Queue` / `ResourcePool` 映射，即可对上层业务统一提供算力供给。
 
 ## 3. 子集群内部运行边界与运维铁律
 
 ### 3.1 禁止绕过 `kp-hub` 直写子集群 CRD（防 SSOT 脑裂铁律）
 
-- **唯一事实源（SSOT）**：全平台租户、配额、`Workspace`、`Queue`、工作负载意图与秒级计量账本统一以中心 PostgreSQL 为唯一事实源，`kp-hub` Sync Engine 负责以 Server-Side Apply（`fieldManager: kubeport-hub`）将意图同步至子集群。
-- **严禁外部直写**：任何外部业务系统、脚本或租户均不得直接连接子集群 `kube-apiserver` 或通过 `kubectl apply` 创建、修改、删除 `*.scclabs.dev` CRD——绕过 `kp-hub` 写入的资源不受中心队列配额事务锁约束，且无法被准确归档与秒级计量，会直接导致配额死账与算力漏计费。
+- **唯一事实源（SSOT）**：全平台租户、配额、`Workspace`、`Queue`、工作负载意图与秒级计量账本统一以中心控制面为准，`kp-hub` 负责以声明式方式将意图同步至子集群。
+- **严禁外部直写**：任何外部业务系统、脚本或租户均不得直接连接子集群 `kube-apiserver` 或通过 `kubectl apply` 创建、修改、删除 `*.scclabs.dev` CRD——绕过 `kp-hub` 写入的资源不受中心配额与鉴权约束，且可能导致配额状态不一致。
 - **最小权限控制面凭证**：`kp-hub` 仅持有针对该子集群专用 ServiceAccount 的最小权限凭证（或经由 `:9443` mTLS 反向隧道连接），严禁在任何场景下向外部调用方分发子集群 kubeconfig。
 
 ### 3.2 边缘数据面离线验签与内部物理计量 Outbox 保障
 
-1. **边缘数据面直连（零中心库依赖）**：子集群内 Edge SSH Gateway（`sshpiperd`）、Gateway API / Envoy 推理网关与 `kp-o11y-gateway` 均通过定期缓存 `kp-hub` 暴露的 `GET /v1/.well-known/jwks.json` 在本地完成 15 分钟 Ed25519 STS JWT 离线验签。高频日志、GPU 指标与推理/SSH 大带宽流量直连边缘网关，彻底隔离对 `kube-apiserver` 的查询压力。
-2. **内部物理计量 Outbox 与 `etcd` 低水位保护**：子集群 `modules/metering` 维护的 72h 不可变 `UsageRecord` CR 仅作为内部物理 Pod 级反熵核验与断网防丢缓冲（不对外提供消费接口），配合 `kp-hub` 5 分钟反熵巡检与终态批处理任务 5 分钟延迟 `GC_CLEANUP` 卸载机制，确保子集群 `etcd` 长期恒定维持低水位。
+1. **边缘数据面直连（零中心库依赖）**：子集群内 Edge SSH Gateway（`sshpiperd`）、Gateway API / Envoy 推理网关与独立可观测网关均可通过定期缓存 `kp-hub` 暴露的 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）在本地完成 15 分钟 Ed25519 STS JWT 离线验签。高频日志、GPU 指标与推理/SSH 大带宽流量直连边缘网关，彻底隔离对 `kube-apiserver` 的查询压力。
+2. **内部物理计量 Outbox 与 `etcd` 低水位保护**：子集群 `modules/metering` 维护的不可变 `UsageRecord` CR 作为内部物理 Pod 级反熵核验与断网防丢缓冲，配合 `kp-hub` 聚合查询与归档机制，确保子集群 `etcd` 长期维持低水位。

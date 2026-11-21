@@ -43,18 +43,18 @@ kpctl --context sh devbox list      # 单次命令切换至 sh 集群
 | 部署层级 | 核心组件 / Helm Chart | 承载职责与存储后端 |
 | :--- | :--- | :--- |
 | **中心聚合控制面** | `charts/kp-hub`（多副本无状态）+ **单套 PostgreSQL** | • 唯一持久化事实源（6 组核心表：集群/租户/IAM/全局空间/队列/存储/模板/工作负载/秒级计量）<br>• 提供统一 AK/SK & OIDC 认证、15 分钟 Ed25519 STS 签发（`/.well-known/jwks.json`）、Google AIP `/v1` 接口与内嵌 Web 控制台<br>• 内置水平触发 Sync Engine（`LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED` + Server-Side Apply），终态自动归档计量并延迟 5 分钟卸载子集群 CRD |
-| **算力集群边缘数据面** | Edge SSH Gateway（`sshpiperd`）+ Gateway API / Envoy + `kp-o11y-gateway`（[DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) + [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) + [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)） | • 本地缓存 `GET /v1/.well-known/jwks.json` 离线验签 15 分钟 STS JWT，**零中心库依赖**<br>• 承载开发机 SSH 终端、推理高并发流量（含白标域名 `custom_domain`）及全生命周期容器日志/GPU/RDMA/LLM 指标直连 |
+| **算力集群边缘数据面** | Edge SSH Gateway（`sshpiperd`）+ Gateway API / Envoy + 独立监控采集栈（[DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) + [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) + [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)） | • 本地缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）离线验签 15 分钟 STS JWT，**零中心库依赖**<br>• 承载开发机 SSH 终端、推理高并发流量及全生命周期容器日志/GPU/RDMA/LLM 指标直连 |
 | **算力集群自治执行面** | `charts/kp-cluster`（标准 K8s / 单机 K3s / BYOC：`kp-operator-core` + `kp-operator-workload` + Kueue + `kp-cluster-agent`） | • 自治调谐全部 `*.scclabs.dev` CRD 与 Kueue `Cohort`/`LocalQueue`<br>• 通过 `DIRECT` 专线或 `:9443` mTLS `TUNNEL` 反向隧道对接 `kp-hub`（机房零入站端口） |
 
-## 2. 算力集群边缘可观测性与数据面部署配置
+## 2. 算力集群边缘可观测性与执行面部署配置
 
-在接入算力集群前，确保算力集群已部署轻量高吞吐的时序与日志采集存储栈，并注入统一的 KubePort 契约标签：
+在接入算力集群前，确保算力集群已部署轻量高吞吐的时序与日志采集存储栈（独立于 `charts/kp-cluster` 安装与运维），并注入统一的 KubePort 契约标签：
 
 1. **GPU 与硬件指标采集（[NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) + [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/)）**：
    - 开启 DCGM Exporter 的 Kubernetes Pod 映射（自动通过 Kubelet `pod-resources` 绑定 `pod` 与 `namespace`），并在采集 Relabeling 规则中保留 Pod 元数据标签 `workspace.scclabs.dev/name`、`kubeport.scclabs.dev/workload-uid`、`kubeport.scclabs.dev/workload-kind` 与副本/节点序号。
 2. **全生命周期日志归档（[vlagent](https://docs.victoriametrics.com/victorialogs/vlagent/) + [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)）**：
-   - 在计算节点以 DaemonSet 运行 `vlagent` 实时流式采集容器日志写入集群内 VictoriaLogs（推荐配置 7～30 天保留期）。当终态任务在 5 分钟延迟窗口后被 Hub Sync Engine 自动卸载 CRD 时，全部尾部堆栈日志均已完整留存于 VictoriaLogs 随时可查。
-3. **在 `charts/kp-cluster` 中配置边缘数据面与 JWKS 离线验签地址**：
+   - 在计算节点以 DaemonSet 运行 `vlagent` 实时流式采集容器日志写入集群内 VictoriaLogs（推荐配置 7～30 天保留期）。
+3. **在 `charts/kp-cluster` 中配置算力子集群执行面（字段与 `charts/kp-cluster/values.yaml` 一致）**：
 
 ```yaml
 # values-cluster-prod.yaml
@@ -67,68 +67,57 @@ modules:
   image: true
   gateway: true
   metering: true
-  observability: true
   devbox: true
   train: true
   infer: true
   rl: false
   sandbox: false
 
-edgeAuth:
-  # 边缘 SSH / 推理 / 可观测网关定期拉取并本地缓存 Ed25519 公钥，离线验签零中心库依赖
-  jwksUrl: "https://hub.kubeport.internal:7443/v1/.well-known/jwks.json"
-  jwksRefreshInterval: "5m"
+operator:
+  replicas: 2
+  leaderElect: true
 
-observability:
-  gateway:
-    enabled: true
-    replicas: 2
-  metricsBackend:
-    type: victoriametrics
-    url: http://vmsingle.monitoring.svc:8428
-  logsBackend:
-    type: victorialogs
-    url: http://vlogs.monitoring.svc:9428
-
-metering:
-  # 子集群物理核验 Outbox CR 保留时长
-  archivedRetentionHours: 72
+agent:
+  enabled: true
+  hubURL: "https://hub.kubeport.internal:9443"
+  clusterName: "cn-ulcb-02"
+  # 生产环境推荐使用离线签发或 cert-manager 管理的 mTLS 凭证 Secret（含 tls.crt/tls.key/ca.crt）
+  certSecret: "kp-agent-tls"
 ```
+
+> 边缘数据面网关（如独立部署的监控/推理/SSH 网关）可从 `GET /.well-known/jwks.json`（兼容 `/v1/.well-known/jwks.json`）拉取并本地缓存 Ed25519 公钥以离线验签 STS JWT。
 
 ## 3. 部署中心控制面 `charts/kp-hub` 与单套 PostgreSQL
 
-### 步骤一：准备四类前置 Secret
+### 步骤一：准备前置 Secret
 
 在中心管控集群 `kubeport-system` 命名空间创建：
-1. **单套 PostgreSQL 数据库凭据（`kp-hub-postgres`）**：存放高可用 PostgreSQL 15+ 连接 DSN（承载全部 6 组控制面核心表、同步状态机与 `metering_records`；**无需部署 Redis 或 Kafka**）。
-2. **数据面 Ed25519 STS 签名密钥（`kp-hub-sts-ed25519`）**：用于签发 15 分钟短效 STS JWT 并通过 `GET /v1/.well-known/jwks.json` 暴露公钥集（支持多 `kid` 平滑轮换）。
-3. **凭证加密主密钥（`kp-hub-cipher-key`）**：AES-256-GCM 密钥，用于加密存储 `clusters.kubeconfig_cipher`。
-4. **mTLS 隧道证书（`kp-hub-tunnel-tls` 与 `kp-hub-ca-key`）**：用于签发并终止 BYOC 与跨机房算力集群（含单机 K3s）的反向隧道连接。
+1. **单套 PostgreSQL 数据库凭据（`kp-hub-postgres`，key：`database-url`）**：存放高可用 PostgreSQL 15+ 连接 DSN（承载工作负载意图、幂等记录与计量流水；不配置时默认使用内存存储，**无需部署 Redis 或 Kafka**）。
+2. **API 鉴权密钥（`kp-hub-api-keys`，key：`keys.yaml`）**：配置服务账号 AK/SK 哈希（另可按需配置 `accountsSecret` 或 `api.oidc`）。
+3. **数据面 Ed25519 STS 签名密钥（`kp-hub-sts-ed25519`，key：`sts.key`）**：用于签发 15 分钟短效 STS JWT 并通过 `GET /.well-known/jwks.json` 暴露公钥集（多副本部署时必填）。
+4. **mTLS 隧道证书（`kp-hub-tunnel-tls` 与可选 `kp-hub-ca-key`）**：用于签发并终止 BYOC 与跨机房算力集群（含单机 K3s）的反向隧道连接。
 
 ### 步骤二：安装 `charts/kp-hub`
 
 ```yaml
 # values-hub-prod.yaml
-replicaCount: 2
+mode: fleet
+replicaCount: 1   # 多副本请确保配置 database.urlSecret、sts.signingKeySecret 及隧道粘性路由
 
 database:
-  driver: postgres
-  dsnSecretName: "kp-hub-postgres"
-  autoMigrate: true
+  urlSecret: "kp-hub-postgres"
+  urlSecretKey: "database-url"
 
-syncEngine:
-  dispatcherWorkers: 8
-  batchLimit: 50
-  fallbackScanInterval: "2s"
-  terminalGcDelay: "5m"
-  antiEntropyInterval: "5m"
+sts:
+  signingKeySecret: "kp-hub-sts-ed25519"
+  signingKeySecretKey: "sts.key"
 
 api:
   listenAddr: ":8080"
-  stsSigningKeySecret: "kp-hub-sts-ed25519"
-  stsDefaultTtl: "15m"
-  cipherKeySecret: "kp-hub-cipher-key"
+  keysSecret: "kp-hub-api-keys"
+  keysSecretKey: "keys.yaml"
   allowAnonymous: false
+  externalURL: "https://hub.kubeport.internal"
 
 tunnel:
   enabled: true
@@ -143,7 +132,6 @@ ingress:
   enabled: true
   className: nginx
   host: hub.kubeport.internal
-  port: 7443
   tls:
     enabled: true
     secretName: kp-hub-ingress-tls
@@ -158,32 +146,26 @@ $ helm upgrade --install kp-hub ./charts/kp-hub \
 ### 步骤三：注册算力集群（标准 K8s / 单机 K3s / BYOC）
 
 - **跨机房 / 单机 K3s / 防火墙后方 BYOC 集群（推荐 `TUNNEL` 模式）**：
-  调用 `POST /v1/clusters`（或执行 `kpctl cluster join`）生成一次性 Bootstrap Token 与反向隧道一键接入脚本（BYOC 集群可指定 `ownershipTenantId` 锁定为租户独占）：
+  调用 `POST /v1/clusters:join`（或执行 `kpctl cluster join`）生成一次性 Bootstrap Token 与反向隧道接入参数：
   ```console
   $ kpctl cluster join --name cn-ulcb-02 --code ulcb02 --values join-ulcb02.yaml
   $ helm upgrade --install kp-cluster ./charts/kp-cluster \
       --namespace kubeport-system --create-namespace \
       -f values-cluster-prod.yaml -f join-ulcb02.yaml --wait
   ```
-- **内网互通集群（`DIRECT` 模式）**：在算力集群设置 `agent.enabled=false`，通过 `POST /v1/clusters` 提交 `connectMode: DIRECT` 与最小权限 KubeConfig（经 AES-GCM 加密写入 `clusters.kubeconfig_cipher`）及边缘端点 `edgeEndpoints`。
+- **内网互通集群（`DIRECT` 模式）**：在算力集群设置 `agent.enabled=false`，通过 `ManagedCluster` 配置 `connectionMode: Direct` 与最小权限 KubeConfig Secret。
 
 ## 4. 第三方业务团队如何对接 `kp-hub` 标准接口？
 
-第三方 SaaS 或算力渠道分销平台只需对接 `kp-hub` 单一 HTTPS REST 地址与服务账号 AK/SK 凭证（可通过 `GET /v1/openapi.json` 自动生成多语言 SDK，完整契约见 [全功能 REST API 参考规范](./api-integration-reference.md)）：
+第三方 SaaS 或算力平台只需对接 `kp-hub` 单一 HTTPS REST 地址与 API Key / OIDC 凭证（完整实时契约请以运行实例暴露的 `GET /v1/openapi.json` 为准，完整目标规范见 [全功能 REST API 参考规范](./api-integration-reference.md)）：
 
-1. **多租户开通与全局工作空间队列路由（免集群路径硬编码）**：
-   - 开通直客或渠道子租户：`POST /v1/tenants`；
-   - 创建全局工作空间并透传业务标签：`POST /v1/workspaces`（写入 `externalLabels`）；
-   - 按算力池挂载锚定物理集群的弹性队列：`POST /v1/workspaces/{ws}/queues`（定义 `guaranteedGpus` / `burstGpus`）。
-2. **算力编排与全局毫秒级分页检索**：
-   - 提交任务只需指定 `queue`（自动校验 `CLUSTER_LOCAL` 存储亲和与咨询锁配额）：`POST /v1/workspaces/{ws}/devBoxes`、`trainingJobs`、`inferenceServices`、`imageBuildJobs`，或通过场景模板一键原子编排 `POST /v1/workspaces/{ws}:instantiateTemplate`；
-   - AIP-159 跨空间全局检索（直查中心 PG，零子集群压力）：`GET /v1/workspaces/-/trainingJobs?filter=phase="RUNNING"`。
-3. **直连边缘数据面（15 分钟 Ed25519 STS 离线验签）**：
-   - 换取单资源降权令牌：`POST /v1/iam:mintScopedToken`；
-   - 持令牌直连工作负载返回的 `endpoints.logStreamUrl` / `endpoints.metricsUrl`、Edge SSH Gateway 或推理白标域名（私有 Grafana 数据源可配置边缘 `/v1/workspaces/{ws}/prometheus` 端点）。
-4. **秒级计量流水对账与欠费风控闭环**：
-   - 游标增量拉取带 `externalLabels` 的秒级切片：`GET /v1/tenants/{tenant}/meteringRecords?pageSize=1000&pageToken=...`；
-   - 第三方计费中心判定欠费或违约时触发一键冻结与存量停机：`POST /v1/tenants/{tenant}:suspend`（充值后调用 `:resume`）。
+1. **当前已实现的核心 `/v1` 接口**：
+   - 身份与元数据：`GET /v1/version`、`GET /v1/kinds`、`GET /v1/openapi.json`、`GET /v1/whoami`、`GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）；
+   - 集群与容量：`GET /v1/clusters`、`POST /v1/clusters:join`、`GET /v1/clusters/{cluster}`、`GET /v1/clusters/{cluster}/inventory`、`GET /v1/inventory`；
+   - 工作空间与全量资源编排：`GET|POST /v1/workspaces/{workspace}/{collection}`、`GET|PATCH|DELETE /v1/workspaces/{workspace}/{collection}/{name}`、`POST /v1/apply` 及状态动作（如 `:stop`、`:resume`、`:resize`、`:scale`、`:rollout`、`:exec`）；
+   - 计量流水查询：`GET /v1/metering`、`GET /v1/workspaces/{workspace}/metering`（支持按时间窗过滤与分页）。
+2. **规划中的商业多租户扩展接口**：
+   - 如需了解二级分销租户生命周期（`/v1/tenants`、`:suspend`/`:resume`）、跨空间通配检索与模板一键编排（`:instantiateTemplate`）等目标架构设计，请参阅 [全功能 REST API 参考规范](./api-integration-reference.md)。
 
 ## 5. 本地快速拉起全栈演示环境
 

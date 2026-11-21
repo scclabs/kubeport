@@ -41,10 +41,11 @@ import (
 
 // Media types of the OCI image index the helper writes.
 const (
-	MediaTypeManifest     = "application/vnd.oci.image.manifest.v1+json"
-	MediaTypeConfig       = "application/vnd.oci.image.config.v1+json"
-	MediaTypeLayerGzip    = "application/vnd.oci.image.layer.v1.tar+gzip"
-	MediaTypeDockerConfig = "application/vnd.docker.container.image.v1+json"
+	MediaTypeManifest       = "application/vnd.oci.image.manifest.v1+json"
+	MediaTypeDockerManifest = "application/vnd.docker.distribution.manifest.v2+json"
+	MediaTypeConfig         = "application/vnd.oci.image.config.v1+json"
+	MediaTypeLayerGzip      = "application/vnd.oci.image.layer.v1.tar+gzip"
+	MediaTypeDockerConfig   = "application/vnd.docker.container.image.v1+json"
 )
 
 // Ref is a parsed image reference: registry/repository:tag.
@@ -357,12 +358,19 @@ func parseChallenge(h string) (realm string, params map[string]string) {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, contentType string) (*http.Response, error) {
+	return c.doWithHeaders(ctx, method, path, body, contentType, "")
+}
+
+func (c *Client) doWithHeaders(ctx context.Context, method, path string, body []byte, contentType, accept string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.scheme()+"://"+c.Ref.Registry+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -420,6 +428,10 @@ func (c *Client) PushBlob(ctx context.Context, mediaType string, body []byte) (D
 
 // PushManifest stores a manifest and returns its descriptor.
 func (c *Client) PushManifest(ctx context.Context, m *Manifest) (Descriptor, error) {
+	mediaType := m.MediaType
+	if mediaType == "" {
+		mediaType = MediaTypeManifest
+	}
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return Descriptor{}, err
@@ -427,7 +439,7 @@ func (c *Client) PushManifest(ctx context.Context, m *Manifest) (Descriptor, err
 	if err := c.authenticate(ctx, "repository:"+c.Ref.Name()+":pull,push"); err != nil {
 		return Descriptor{}, err
 	}
-	resp, err := c.do(ctx, http.MethodPut, "/v2/"+c.Ref.Name()+"/manifests/"+c.Ref.Tag, raw, MediaTypeManifest)
+	resp, err := c.do(ctx, http.MethodPut, "/v2/"+c.Ref.Name()+"/manifests/"+c.Ref.Tag, raw, mediaType)
 	if err != nil {
 		return Descriptor{}, err
 	}
@@ -437,7 +449,7 @@ func (c *Client) PushManifest(ctx context.Context, m *Manifest) (Descriptor, err
 		return Descriptor{}, fmt.Errorf("push manifest: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
 	}
 	d := Digest(raw)
-	d.MediaType = MediaTypeManifest
+	d.MediaType = mediaType
 	if hdr := resp.Header.Get("Docker-Content-Digest"); hdr != "" {
 		d.Digest = hdr
 	}
@@ -451,8 +463,8 @@ func (c *Client) PullManifest(ctx context.Context, tag string) (Manifest, []byte
 	if err := c.authenticate(ctx, "repository:"+c.Ref.Name()+":pull"); err != nil {
 		return m, nil, err
 	}
-	resp, err := c.do(ctx, http.MethodGet, "/v2/"+c.Ref.Name()+"/manifests/"+tag, nil,
-		MediaTypeManifest+", "+MediaTypeDockerConfig)
+	resp, err := c.doWithHeaders(ctx, http.MethodGet, "/v2/"+c.Ref.Name()+"/manifests/"+tag, nil, "",
+		MediaTypeManifest+", "+MediaTypeDockerManifest)
 	if err != nil {
 		return m, nil, err
 	}
@@ -537,28 +549,43 @@ const metadataImageDigest = "containerimage.digest"
 // and from the helper's own runtime otherwise: a config that claims amd64 for
 // a layer built on arm64 pulls and then fails with an exec format error, which
 // is the most confusing possible symptom.
-func BuildConfig(_ []byte, diffIDs []string, comment string, ref Ref) ([]byte, error) {
-	arch, osName := "amd64", "linux"
-	if p := os.Getenv("KP_BUILD_PLATFORM"); p != "" {
-		// OCI spells a platform "os/architecture" — "linux/arm64" is arm64 on
-		// Linux, and reading the halves in the order they look natural puts
-		// "linux" in the architecture field.
-		if o, a, ok := strings.Cut(p, "/"); ok {
-			arch, osName = a, o
-		} else {
-			arch = p
-		}
-	}
+func BuildConfig(layer []byte, diffIDs []string, comment string, ref Ref) ([]byte, error) {
+	return BuildConfigFromBase(nil, layer, diffIDs, comment, ref)
+}
+
+// BuildConfigFromBase renders the image config while preserving runtime config
+// (Env, Entrypoint, Cmd, WorkingDir, User) and history from baseCfg when present.
+func BuildConfigFromBase(baseCfg, _ []byte, diffIDs []string, comment string, ref Ref) ([]byte, error) {
 	cfg := ConfigBlob{
-		Architecture: arch,
-		OS:           osName,
+		Architecture: "amd64",
+		OS:           "linux",
 		Config: ImageCfg{
 			Cmd:        []string{"/bin/sh"},
 			WorkingDir: "/",
 		},
-		RootFS:  RootFS{Type: "layers", DiffIDs: diffIDs},
-		History: []History{{CreatedBy: "kubeport image-helper", Comment: comment}},
 	}
+	if len(baseCfg) > 0 {
+		var parsed ConfigBlob
+		if err := json.Unmarshal(baseCfg, &parsed); err == nil {
+			if parsed.Architecture != "" {
+				cfg.Architecture = parsed.Architecture
+			}
+			if parsed.OS != "" {
+				cfg.OS = parsed.OS
+			}
+			cfg.Config = parsed.Config
+			cfg.History = append([]History(nil), parsed.History...)
+		}
+	}
+	if p := os.Getenv("KP_BUILD_PLATFORM"); p != "" {
+		if o, a, ok := strings.Cut(p, "/"); ok {
+			cfg.Architecture, cfg.OS = a, o
+		} else {
+			cfg.Architecture = p
+		}
+	}
+	cfg.RootFS = RootFS{Type: "layers", DiffIDs: diffIDs}
+	cfg.History = append(cfg.History, History{CreatedBy: "kubeport image-helper", Comment: comment})
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("encode config for %s: %w", ref, err)

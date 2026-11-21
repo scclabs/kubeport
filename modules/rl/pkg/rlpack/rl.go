@@ -126,10 +126,19 @@ func EnvClaimName(job *rlv1alpha1.RLJob) string {
 // Labels are the labels every pod of the job carries.
 func Labels(job *rlv1alpha1.RLJob, role string) map[string]string {
 	out := wellknown.WorkloadLabels(job.Spec.Workspace, "", "", wellknown.WorkloadRL)
+	delete(out, wellknown.LabelResourcePool)
+	delete(out, wellknown.LabelInstanceType)
 	out["app.kubernetes.io/name"] = "rljob"
 	out[LabelJob] = job.Name
 	out[LabelRole] = role
 	return out
+}
+
+// RoleSelector returns the stable Service selector for one RL role. It omits
+// per-role placement labels (resource-pool, instance-type) so the Service
+// always matches its role pods regardless of flavor or pool assignment.
+func RoleSelector(job *rlv1alpha1.RLJob, role string) map[string]string {
+	return Labels(job, role)
 }
 
 // CheckpointDir is the directory under the shared volume holding policy
@@ -271,6 +280,7 @@ func RolloutPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourceP
 		RestartPolicy: corev1.RestartPolicyAlways,
 		Owner:         job,
 	})
+	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
 	return pod, nil
 }
 
@@ -342,6 +352,7 @@ func TrainerPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourceP
 		RestartPolicy: corev1.RestartPolicyNever,
 		Owner:         job,
 	})
+	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
 	return pod, nil
 }
 
@@ -353,49 +364,65 @@ func TrainerPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourceP
 func rolloutResources(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec) corev1.ResourceList {
 	out := kubeutil.ResourceList(it)
 	if job.Spec.Rollout.GPUsPerReplica > 0 {
-		out[corev1.ResourceName(kubeutil.ResourceNVIDIA)] = kubeutil.MustQuantity(strconv.Itoa(int(job.Spec.Rollout.GPUsPerReplica)))
+		gpuKey := kubeutil.ResourceNVIDIA
+		if it != nil {
+			gpuKey = kubeutil.GPUResourceName(it.GPUType)
+		}
+		out[corev1.ResourceName(gpuKey)] = kubeutil.MustQuantity(strconv.Itoa(int(job.Spec.Rollout.GPUsPerReplica)))
 	}
 	return out
 }
 
-// RolloutService is the headless service that gives the pool stable DNS.
+// RolloutService is the ClusterIP service that gives the rollout pool stable DNS.
 func RolloutService(job *rlv1alpha1.RLJob) *corev1.Service {
-	return kubeutil.ServiceFor(
+	sel := RoleSelector(job, RoleRollout)
+	svc := kubeutil.ServiceFor(
 		RolloutServiceName(job),
 		wellknown.WorkspaceNamespace(job.Spec.Workspace),
-		Labels(job, RoleRollout),
+		sel,
 		[]corev1.ServicePort{kubeutil.ServicePort("http", RolloutPort)},
 		job,
 	)
+	svc.Spec.Selector = sel
+	return svc
 }
 
 // TrainerService is the headless service that gives each trainer rank pod
 // addressable DNS (<pod>.<job>-trainer.<ns>.svc) for distributed rendezvous.
 func TrainerService(job *rlv1alpha1.RLJob) *corev1.Service {
-	return kubeutil.ServiceFor(
+	sel := RoleSelector(job, RoleTrainer)
+	svc := kubeutil.ServiceFor(
 		TrainerServiceName(job),
 		wellknown.WorkspaceNamespace(job.Spec.Workspace),
-		Labels(job, RoleTrainer),
+		sel,
 		[]corev1.ServicePort{kubeutil.ServicePort("metrics", TrainerPort)},
 		job,
 	)
+	svc.Spec.Selector = sel
+	svc.Spec.ClusterIP = corev1.ClusterIPNone
+	svc.Spec.PublishNotReadyAddresses = true
+	return svc
 }
 
 // RolePhase aggregates one role's pods into a phase.
 //
 // A role is Ready only when every expected pod is ready; Failed wins over
 // Running because a job with one dead trainer node is not progressing even if
-// its rollout replicas look fine.
+// its rollout replicas look fine. When every expected pod completes with
+// PodSucceeded, RolePhase reports PhaseSucceeded.
 func RolePhase(pods []corev1.Pod, want int32) (ready int32, phase string) {
 	if want <= 0 {
 		return 0, ""
 	}
+	var succeeded int32
 	failed := false
 	for i := range pods {
 		p := &pods[i]
 		switch {
 		case kubeutil.PodReady(p):
 			ready++
+		case p.Status.Phase == corev1.PodSucceeded:
+			succeeded++
 		case p.Status.Phase == corev1.PodFailed:
 			failed = true
 		}
@@ -403,6 +430,8 @@ func RolePhase(pods []corev1.Pod, want int32) (ready int32, phase string) {
 	switch {
 	case failed:
 		return ready, wellknown.PhaseFailed
+	case succeeded >= want:
+		return ready, wellknown.PhaseSucceeded
 	case ready >= want:
 		return ready, wellknown.PhaseRunning
 	default:

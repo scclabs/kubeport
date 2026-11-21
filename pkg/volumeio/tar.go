@@ -53,9 +53,17 @@ func WriteTarAs(w io.Writer, root, src, as string) error {
 	if err != nil {
 		return err
 	}
-	info, err := os.Stat(full)
+	if err := CheckWithinRoot(root, filepath.Dir(full)); err != nil {
+		return err
+	}
+	info, err := os.Lstat(full)
 	if err != nil {
 		return err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		if err := CheckWithinRoot(root, full); err != nil {
+			return err
+		}
 	}
 	tw := tar.NewWriter(w)
 	prefix := path.Clean("/" + strings.ReplaceAll(src, "\\", "/"))
@@ -76,7 +84,14 @@ func WriteTarAs(w io.Writer, root, src, as string) error {
 		if name == "" {
 			name = "."
 		}
-		h, err := tar.FileInfoHeader(fi, "")
+		linkTarget := ""
+		if fi.Mode()&os.ModeSymlink != 0 {
+			linkTarget, err = os.Readlink(p)
+			if err != nil {
+				return err
+			}
+		}
+		h, err := tar.FileInfoHeader(fi, linkTarget)
 		if err != nil {
 			return err
 		}
@@ -125,40 +140,38 @@ func WriteTarAs(w io.Writer, root, src, as string) error {
 	return tw.Close()
 }
 
-// checkNoSymlinkEscape refuses a destination whose real parent is outside root,
-// the extraction directory the caller named.
-//
-// Resolve proves the *textual* path is inside the volume. It cannot prove the
-// path visits only real directories: an uploader may first write a symlink
-// (a legitimate tar entry) and then a file "through" it, and the join would
-// follow the link out to wherever it points. EvalSymlinks on the parent is the
-// only way to see that, so the extraction asks the filesystem rather than the
-// string.
+// checkNoSymlinkEscape refuses a destination whose deepest existing ancestor
+// resolves outside root.
 func checkNoSymlinkEscape(root, dest string) error {
+	return CheckWithinRoot(root, filepath.Dir(dest))
+}
+
+// checkSymlinkTarget ensures a symlink created at dest cannot point outside root.
+func checkSymlinkTarget(root, dest, linkname string) error {
+	if linkname == "" {
+		return errors.New("symlink has empty target")
+	}
+	if filepath.IsAbs(linkname) || strings.HasPrefix(linkname, "/") || strings.HasPrefix(linkname, `\`) {
+		return errors.New("absolute symlink target escapes the volume")
+	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
-	// Both sides must be canonical or the comparison is a string game: on
-	// macOS /var is a link to /private/var, so a resolved parent never shares
-	// the root's spelling and every entry looks like an escape.
 	if canon, err := filepath.EvalSymlinks(absRoot); err == nil {
 		absRoot = canon
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(dest))
-	if err != nil {
-		// The parent is created on demand; a missing one cannot be a link.
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+	parent := filepath.Dir(dest)
+	if canonParent, err := filepath.EvalSymlinks(parent); err == nil {
+		parent = canonParent
 	}
-	rel, err := filepath.Rel(absRoot, parent)
+	resolvedTarget := filepath.Clean(filepath.Join(parent, filepath.FromSlash(linkname)))
+	rel, err := filepath.Rel(absRoot, resolvedTarget)
 	if err != nil {
 		return err
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return errors.New("path follows a symlink out of the volume")
+		return errors.New("symlink target escapes the volume")
 	}
 	return nil
 }
@@ -175,7 +188,13 @@ func ExtractTar(r io.Reader, root, dir string, overwrite bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := CheckWithinRoot(root, target); err != nil {
+		return 0, err
+	}
 	if err := os.MkdirAll(target, 0o750); err != nil {
+		return 0, err
+	}
+	if err := CheckWithinRoot(root, target); err != nil {
 		return 0, err
 	}
 	tr := tar.NewReader(r)
@@ -201,6 +220,9 @@ func ExtractTar(r io.Reader, root, dir string, overwrite bool) (int, error) {
 		}
 		switch h.Typeflag {
 		case tar.TypeDir:
+			if fi, lerr := os.Lstat(dest); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+				return n, fmt.Errorf("archive entry %q: destination is a symlink", h.Name)
+			}
 			if err := os.MkdirAll(dest, 0o750); err != nil {
 				return n, err
 			}
@@ -208,13 +230,21 @@ func ExtractTar(r io.Reader, root, dir string, overwrite bool) (int, error) {
 			if h.Size > MaxEntryBytes {
 				return n, fmt.Errorf("archive entry %q is %d bytes, over the %d-byte limit", h.Name, h.Size, MaxEntryBytes)
 			}
-			if !overwrite {
-				if _, err := os.Stat(dest); err == nil {
+			if fi, lerr := os.Lstat(dest); lerr == nil {
+				if !overwrite {
 					return n, fmt.Errorf("%s already exists (pass --force to overwrite)", name)
+				}
+				if fi.Mode()&os.ModeSymlink != 0 {
+					if err := os.Remove(dest); err != nil {
+						return n, err
+					}
 				}
 			}
 			if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 				return n, err
+			}
+			if err := checkNoSymlinkEscape(target, dest); err != nil {
+				return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
 			}
 			mode := os.FileMode(0o640)
 			if h.Mode&0o111 != 0 {
@@ -234,6 +264,9 @@ func ExtractTar(r io.Reader, root, dir string, overwrite bool) (int, error) {
 				return n, err
 			}
 		case tar.TypeSymlink:
+			if err := checkSymlinkTarget(target, dest, h.Linkname); err != nil {
+				return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
+			}
 			if !overwrite {
 				if _, err := os.Lstat(dest); err == nil {
 					return n, fmt.Errorf("%s already exists (pass --force to overwrite)", name)

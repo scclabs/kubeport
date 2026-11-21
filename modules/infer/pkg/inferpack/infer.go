@@ -18,6 +18,9 @@
 package inferpack
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -25,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -37,6 +41,10 @@ import (
 // LeaderWorkerSetGVK is the upstream LWS object; it is built as unstructured
 // so the module still starts on a cluster that has not installed LWS.
 var LeaderWorkerSetGVK = schema.GroupVersionKind{Group: "leaderworkerset.x-k8s.io", Version: "v1", Kind: "LeaderWorkerSet"}
+
+// LabelLWSWorkerIndex is stamped by the upstream LeaderWorkerSet controller on
+// every pod in a group; index "0" identifies the serving leader pod.
+const LabelLWSWorkerIndex = "leaderworkerset.sigs.k8s.io/worker-index"
 
 // DefaultPort is the serving port when the spec names none.
 const DefaultPort int32 = 8000
@@ -79,7 +87,7 @@ func ServiceName(svc *inferv1alpha1.InferService) string {
 
 // Labels are the selector every replica pod carries.
 func Labels(svc *inferv1alpha1.InferService) map[string]string {
-	out := wellknown.WorkloadLabels(svc.Spec.Workspace, svc.Spec.ResourcePool, svc.Spec.InstanceType, "infer")
+	out := wellknown.WorkloadLabels(svc.Spec.Workspace, svc.Spec.ResourcePool, svc.Spec.InstanceType, wellknown.WorkloadInfer)
 	out["app.kubernetes.io/name"] = "inferservice"
 	out["kubeport.scclabs.dev/service"] = svc.Name
 	return out
@@ -235,10 +243,37 @@ func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Resour
 	return pod
 }
 
-// Service builds the serving ClusterIP service.
+// PodRevisionHash returns a deterministic short digest of the pod-affecting
+// fields of an InferService, its ResourcePool, and its InstanceType.
+//
+// Scaling replicas, toggling paused, or adjusting autoscaling / rollout
+// thresholds leaves this hash unchanged so healthy GPU pods are not needlessly
+// restarted.
+func PodRevisionHash(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) string {
+	pod := PodWithPool(svc, pool, it, 0, "")
+	raw, _ := json.Marshal(pod.Spec)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:6])
+}
+
+// Service builds the serving ClusterIP service for standalone replica pods.
 func Service(svc *inferv1alpha1.InferService) *corev1.Service {
+	return ServiceFor(svc, false)
+}
+
+// ServiceFor builds the serving ClusterIP service. When lwsManaged is true,
+// the selector restricts traffic to LWS leader pods (worker-index "0") so
+// requests are never routed to headless tensor/pipeline worker pods.
+func ServiceFor(svc *inferv1alpha1.InferService, lwsManaged bool) *corev1.Service {
+	labels := Labels(svc)
+	selector := kubeutil.CopyMap(labels)
+	if lwsManaged {
+		selector[LabelLWSWorkerIndex] = "0"
+	}
 	ports := []corev1.ServicePort{kubeutil.ServicePort("http", Port(svc))}
-	return kubeutil.ServiceFor(ServiceName(svc), wellknown.WorkspaceNamespace(svc.Spec.Workspace), Labels(svc), ports, svc)
+	out := kubeutil.ServiceFor(ServiceName(svc), wellknown.WorkspaceNamespace(svc.Spec.Workspace), labels, ports, svc)
+	out.Spec.Selector = selector
+	return out
 }
 
 // ServiceURL is the in-cluster endpoint reported in status.
@@ -246,40 +281,56 @@ func ServiceURL(svc *inferv1alpha1.InferService) string {
 	return "http://" + ServiceName(svc) + "." + wellknown.WorkspaceNamespace(svc.Spec.Workspace) + ".svc:" + strconv.Itoa(int(Port(svc)))
 }
 
-// LeaderWorkerSet projects multi-node serving onto LWS.
+// LeaderWorkerSet projects multi-node serving onto LWS with default placement.
+func LeaderWorkerSet(svc *inferv1alpha1.InferService) *unstructured.Unstructured {
+	return LeaderWorkerSetWithPool(svc, nil, nil, false, "")
+}
+
+// LeaderWorkerSetWithPool projects multi-node serving onto LWS using the full
+// serving PodSpec (GPU resources, RDMA, model/user PVC mounts, /dev/shm,
+// environment, probes, preStop drain, placement, and imagePullSecrets).
 //
 // One leader plus N workers per replica, with the tensor/pipeline parallel
 // degree as environment. LWS is the upstream answer to "one logical model
 // sharded across pods", so the platform does not reimplement it.
-func LeaderWorkerSet(svc *inferv1alpha1.InferService) *unstructured.Unstructured {
+func LeaderWorkerSetWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, scaledDown bool, revision string) *unstructured.Unstructured {
 	d := svc.Spec.Distributed
 	if d == nil {
 		return nil
 	}
+	pod := PodWithPool(svc, pool, it, 0, revision)
+	podSpec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&pod.Spec)
+	workerSpec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&pod.Spec)
+
+	tplLabels := Labels(svc)
+	if revision != "" {
+		tplLabels["kubeport.scclabs.dev/revision"] = revision
+	}
+
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(LeaderWorkerSetGVK)
 	obj.SetName(svc.Name)
 	obj.SetNamespace(wellknown.WorkspaceNamespace(svc.Spec.Workspace))
 	obj.SetLabels(Labels(svc))
+	if revision != "" {
+		obj.SetAnnotations(map[string]string{wellknown.AnnotationPodSpecHash: revision})
+	}
 
-	template := map[string]any{
-		"metadata": map[string]any{"labels": Labels(svc)},
-		"spec": map[string]any{
-			"containers": []any{map[string]any{
-				"name":  "server",
-				"image": svc.Spec.Image,
-				"args":  toAnySlice(svc.Spec.Args),
-				"ports": []any{map[string]any{"containerPort": int64(Port(svc)), "name": "http"}},
-			}},
-		},
+	leaderTemplate := map[string]any{
+		"metadata": map[string]any{"labels": toAnyMap(tplLabels)},
+		"spec":     podSpec,
+	}
+	workerTemplate := map[string]any{
+		"metadata": map[string]any{"labels": toAnyMap(tplLabels)},
+		"spec":     workerSpec,
 	}
 	obj.Object["spec"] = map[string]any{
-		"replicas": int64(Replicas(svc, false)),
+		"replicas": int64(Replicas(svc, scaledDown)),
 		"leaderWorkerTemplate": map[string]any{
 			"size":           int64(d.Workers + 1),
 			"restartPolicy":  "RecreateGroupOnPodRestart",
-			"leaderTemplate": template,
-			"workerTemplate": template,
+			"leaderTemplate": leaderTemplate,
+			"workerTemplate": workerTemplate,
 		},
 	}
 	return obj
@@ -314,14 +365,10 @@ func Phase(desired, ready, total int32) string {
 
 func intstrFromInt(v int32) intstr.IntOrString { return intstr.FromInt32(v) }
 
-// toAnySlice converts a string slice for an unstructured object.
-func toAnySlice(in []string) []any {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]any, 0, len(in))
-	for _, v := range in {
-		out = append(out, v)
+func toAnyMap(in map[string]string) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
 	}
 	return out
 }

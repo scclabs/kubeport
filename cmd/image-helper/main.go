@@ -25,13 +25,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/scclabs/kubeport/modules/image/pkg/imagehelper"
+	"github.com/scclabs/kubeport/pkg/version"
 )
 
 // Result is the one-line contract shared with modules/image.
@@ -47,11 +51,16 @@ type Result struct {
 }
 
 func main() {
+	os.Exit(runMain())
+}
+
+func runMain() int {
 	if len(os.Args) < 2 {
 		usage()
-		os.Exit(2)
+		return 2
 	}
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	// The build pod carries the deployment's HTTP-registry exception in its
 	// environment; nothing else in this binary needs configuring.
 	if hosts := os.Getenv("KP_PLAINTEXT_REGISTRIES"); hosts != "" {
@@ -68,17 +77,18 @@ func main() {
 	case "build":
 		err = runBuild(ctx, os.Args[2:])
 	case "version", "--version", "-v":
-		_, _ = fmt.Fprintln(os.Stdout, "image-helper")
+		_, _ = fmt.Fprintf(os.Stdout, "image-helper %s (%s %s)\n", version.Version, version.Commit, version.BuildDate)
 	default:
 		usage()
-		os.Exit(2)
+		return 2
 	}
 	if err != nil {
 		// stderr, and a non-zero exit: the pod fails and its log tail carries
 		// this line into status.
 		fmt.Fprintln(os.Stderr, "image-helper:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func usage() {
@@ -117,10 +127,8 @@ func runSnapshot(ctx context.Context, args []string) error {
 
 // runCommit is snapshot for a running workload.
 //
-// It mounts the pod's root filesystem at /source (the build pod is privileged
-// for exactly this reason) rather than reading through the kubelet, because
-// the only supported way to read another pod's rootfs without a runtime socket
-// is a hostPath mount plus an overlay view, which is what the caller sets up.
+// It mounts the pod's root filesystem at /source rather than reading through
+// the kubelet.
 func runCommit(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("commit", flag.ContinueOnError)
 	source := fs.String("source", "", "workload name (recorded in the image history)")
@@ -164,7 +172,7 @@ func runImport(ctx context.Context, args []string) error {
 	srcCred, _ := imagehelper.CredentialFromEnv(srcRef.Registry)
 	src := imagehelper.NewClient(srcRef, srcCred)
 
-	m, mraw, err := src.PullManifest(ctx, srcRef.Tag)
+	m, _, err := src.PullManifest(ctx, srcRef.Tag)
 	if err != nil {
 		return fmt.Errorf("import %s: %w", *source, err)
 	}
@@ -173,9 +181,13 @@ func runImport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	dstCred, err := imagehelper.CredentialFromEnv(dstRef.Registry)
-	if err != nil {
-		return err
+	dstCred, credErr := imagehelper.CredentialFromEnv(dstRef.Registry)
+	fail := func(err error) error {
+		if credErr == nil {
+			return err
+		}
+		return fmt.Errorf("%w (no registry credential for %q: %w; plaintext registries here: %q)",
+			err, dstRef.Registry, credErr, imagehelper.PlaintextHosts())
 	}
 	dst := imagehelper.NewClient(dstRef, dstCred)
 
@@ -183,13 +195,12 @@ func runImport(ctx context.Context, args []string) error {
 	// the manifest names: a manifest that references a missing config pulls as
 	// "manifest unknown" and looks like a typo in the image name.
 	var size int64
-	_ = mraw
 	cfg, err := src.GetBlob(ctx, m.Config.Digest)
 	if err != nil {
 		return fmt.Errorf("import %s: fetch config: %w", *source, err)
 	}
 	if _, err := dst.PushBlob(ctx, m.Config.MediaType, cfg); err != nil {
-		return err
+		return fail(err)
 	}
 	size += int64(len(cfg))
 	for _, l := range m.Layers {
@@ -198,13 +209,13 @@ func runImport(ctx context.Context, args []string) error {
 			return fmt.Errorf("import %s: fetch layer %s: %w", *source, l.Digest, err)
 		}
 		if _, err := dst.PushBlob(ctx, l.MediaType, blob); err != nil {
-			return err
+			return fail(err)
 		}
 		size += int64(len(blob))
 	}
 	d, err := dst.PushManifest(ctx, &m)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	return emit(Result{Image: dstRef.String(), Digest: d.Digest, SizeBytes: size})
 }
@@ -241,38 +252,24 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 	if err != nil {
 		return err
 	}
-	// The credential is optional, and the push is attempted either way. A
-	// registry the operator declared plaintext is a local or in-cluster one, and
-	// those commonly serve anonymously — but whether this one does is a question
-	// only the registry answers. Deciding it up front from the plaintext list
-	// makes the helper answer for a registry that never asked, and it is a second
-	// copy of a rule the scheme already applies; when the two disagree the push
-	// fails for a reason that names neither. A push that does need a credential
-	// fails with the registry's own 401, and the lookup error is attached to it.
 	cred, credErr := imagehelper.CredentialFromEnv(ref.Registry)
 	fail := func(err error) error {
 		if credErr == nil {
 			return err
 		}
-		// Both halves wrap: the push failure is the symptom and the lookup
-		// failure is the cause, and a caller asking either question should not
-		// have to parse the message to get an answer.
 		return fmt.Errorf("%w (no registry credential for %q: %w; plaintext registries here: %q)",
 			err, ref.Registry, credErr, imagehelper.PlaintextHosts())
 	}
-	// One line before the attempt, so the pod log carries the two things a
-	// failure is read against: the scheme in use and the configured hosts, quoted
-	// so a stray byte in either is visible rather than silently unequal.
 	fmt.Fprintf(os.Stderr, "image-helper: pushing %s over %s (plaintext registries: %q)\n",
 		ref.String(), imagehelper.Scheme(ref.Registry), imagehelper.PlaintextHosts())
 	client := imagehelper.NewClient(ref, cred)
 
-	// A base image contributes its own layers beneath the new one. Without it
-	// the snapshot would be an image of /usr/bin/sleep and nothing else.
+	// A base image contributes its own layers and runtime config beneath the new layer.
 	var inherited []imagehelper.Descriptor
 	var inheritedDiff []string
+	var baseCfg []byte
 	if base != "" {
-		inherited, inheritedDiff, err = inheritBase(ctx, base)
+		inherited, inheritedDiff, baseCfg, err = inheritBase(ctx, base)
 		if err != nil {
 			return err
 		}
@@ -282,7 +279,7 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 	if err != nil {
 		return fail(err)
 	}
-	cfg, err := imagehelper.BuildConfig(layer, append(inheritedDiff, diffIDs...), comment, ref)
+	cfg, err := imagehelper.BuildConfigFromBase(baseCfg, layer, append(inheritedDiff, diffIDs...), comment, ref)
 	if err != nil {
 		return err
 	}
@@ -303,30 +300,33 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 	return emit(Result{Image: ref.String(), Digest: d.Digest, SizeBytes: layerDesc.Size + cfgDesc.Size})
 }
 
-// inheritBase pulls the base image's manifest so its layers are listed in the
-// new manifest and their diff ids stay in the config.
-func inheritBase(ctx context.Context, base string) ([]imagehelper.Descriptor, []string, error) {
+// inheritBase pulls the base image's manifest and config blob so its layers,
+// diff ids, and runtime config (Env/Entrypoint/Cmd/WorkingDir/User) survive.
+func inheritBase(ctx context.Context, base string) (layers []imagehelper.Descriptor, diffIDs []string, configRaw []byte, err error) {
 	ref, err := imagehelper.ParseRef(base)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	cred, _ := imagehelper.CredentialFromEnv(ref.Registry)
 	c := imagehelper.NewClient(ref, cred)
-	m, raw, err := c.PullManifest(ctx, ref.Tag)
+	m, _, err := c.PullManifest(ctx, ref.Tag)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read base image %s: %w", base, err)
+		return nil, nil, nil, fmt.Errorf("read base image %s: %w", base, err)
 	}
 	cfgRaw, err := c.GetBlob(ctx, m.Config.Digest)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read base image %s config: %w", base, err)
+		return nil, nil, nil, fmt.Errorf("read base image %s config: %w", base, err)
 	}
-	_ = raw
-	return m.Layers, imagehelper.DiffIDsFromConfig(cfgRaw), nil
+	return m.Layers, imagehelper.DiffIDsFromConfig(cfgRaw), cfgRaw, nil
 }
 
 func emit(r Result) error {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return fmt.Errorf("marshal result: %w", err)
+	}
 	// One line, last. Anything the helper printed before is progress.
-	_, err := fmt.Fprintf(os.Stdout, "\n{\"image\":%q,\"digest\":%q,\"sizeBytes\":%d}\n", r.Image, r.Digest, r.SizeBytes)
+	_, err = fmt.Fprintf(os.Stdout, "\n%s\n", raw)
 	return err
 }
 

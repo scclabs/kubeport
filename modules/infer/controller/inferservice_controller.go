@@ -103,7 +103,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			if wsErr := r.Get(ctx, client.ObjectKey{Name: svc.Spec.Workspace}, &ws); wsErr == nil {
 				wsPtr = &ws
 			}
-			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, "infer"); vErr != nil {
+			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadInfer); vErr != nil {
 				svc.Status.Phase = wellknown.PhasePending
 				kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
 					Type: condReplicas, Status: metav1.ConditionFalse, Reason: "ResourcePoolDenied",
@@ -119,16 +119,16 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	scaledDown := inferpack.ShouldScaleDown(svc.Spec.Schedule, time.Now())
 	desired := inferpack.Replicas(&svc, scaledDown)
+	revision := inferpack.PodRevisionHash(&svc, poolSpec, &it.Spec)
 
-	if err := r.ensureEndpoint(ctx, &svc, ns); err != nil {
-		return ctrl.Result{}, err
-	}
-	lwsManaged, err := r.ensureLWS(ctx, &svc)
+	lwsManaged, err := r.ensureLWS(ctx, &svc, poolSpec, &it.Spec, scaledDown, revision)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.ensureEndpoint(ctx, &svc, ns, lwsManaged); err != nil {
+		return ctrl.Result{}, err
+	}
 
-	revision := strconv.FormatInt(svc.Generation, 10)
 	var rolling bool
 	if !lwsManaged {
 		rolling, err = r.scale(ctx, &svc, poolSpec, &it.Spec, ns, desired, revision)
@@ -137,7 +137,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	total, ready, updated, err := r.countReplicas(ctx, &svc, ns, revision)
+	total, ready, updated, err := r.countReplicas(ctx, &svc, ns, revision, lwsManaged)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -162,9 +162,16 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		Message: inferpack.ServiceURL(&svc), ObservedGeneration: svc.Generation,
 	})
 	if svc.Spec.Rollout != nil && svc.Spec.Rollout.Strategy == "Canary" {
+		canaryOK := desired > 0 && ready == desired && updated == desired
+		canaryReason := "CanaryPending"
+		canaryMsg := fmt.Sprintf("%d/%d replicas ready (%d updated)", ready, desired, updated)
+		if canaryOK {
+			canaryReason = "CanaryHealthy"
+			canaryMsg = fmt.Sprintf("%d/%d canary replicas healthy", ready, desired)
+		}
 		kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
-			Type: condCanary, Status: boolCond(ready == desired),
-			Reason: "Observed", Message: "canary replicas are healthy", ObservedGeneration: svc.Generation,
+			Type: condCanary, Status: boolCond(canaryOK),
+			Reason: canaryReason, Message: canaryMsg, ObservedGeneration: svc.Generation,
 		})
 	}
 
@@ -177,9 +184,9 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{RequeueAfter: requeueInfer}, nil
 }
 
-// ensureEndpoint creates the serving service.
-func (r *InferServiceReconciler) ensureEndpoint(ctx context.Context, svc *inferv1alpha1.InferService, ns string) error {
-	desired := inferpack.Service(svc)
+// ensureEndpoint creates or updates the serving service selector and ports.
+func (r *InferServiceReconciler) ensureEndpoint(ctx context.Context, svc *inferv1alpha1.InferService, ns string, lwsManaged bool) error {
+	desired := inferpack.ServiceFor(svc, lwsManaged)
 	var cur corev1.Service
 	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: desired.Name}, &cur)
 	if apierrors.IsNotFound(err) {
@@ -194,10 +201,11 @@ func (r *InferServiceReconciler) ensureEndpoint(ctx context.Context, svc *inferv
 	if err != nil {
 		return fmt.Errorf("get serving service: %w", err)
 	}
-	// The selector carries the ownership label set, which changes when the
-	// workspace or pool changes; keep it in step without touching the ports.
-	if !labelsEqual(cur.Spec.Selector, desired.Spec.Selector) {
+	// Keep both the selector (which tracks ownership labels and LWS leader
+	// targeting) and the serving port in sync with the InferService spec.
+	if !labelsEqual(cur.Spec.Selector, desired.Spec.Selector) || !servicePortsEqual(cur.Spec.Ports, desired.Spec.Ports) {
 		cur.Spec.Selector = desired.Spec.Selector
+		cur.Spec.Ports = desired.Spec.Ports
 		if err := r.Update(ctx, &cur); err != nil {
 			return fmt.Errorf("update serving service: %w", err)
 		}
@@ -206,10 +214,10 @@ func (r *InferServiceReconciler) ensureEndpoint(ctx context.Context, svc *inferv
 }
 
 // ensureLWS creates the LeaderWorkerSet for distributed serving when LWS is
-// installed, and keeps its replica count in step. Returns true when LWS owns
-// the serving pods so standalone scale() is skipped.
-func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alpha1.InferService) (bool, error) {
-	desired := inferpack.LeaderWorkerSet(svc)
+// installed, and keeps its replica count and pod template in step. Returns true
+// when LWS owns the serving pods so standalone scale() is skipped.
+func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, scaledDown bool, revision string) (bool, error) {
+	desired := inferpack.LeaderWorkerSetWithPool(svc, pool, it, scaledDown, revision)
 	if desired == nil {
 		return false, nil
 	}
@@ -222,6 +230,9 @@ func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alph
 	cur.SetGroupVersionKind(desired.GroupVersionKind())
 	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
 	if apierrors.IsNotFound(err) {
+		if err := controllerutil.SetControllerReference(svc, desired, r.Scheme()); err != nil {
+			return false, fmt.Errorf("own leaderworkerset: %w", err)
+		}
 		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
 			return false, fmt.Errorf("create leaderworkerset: %w", err)
 		}
@@ -230,9 +241,30 @@ func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alph
 	if err != nil {
 		return false, fmt.Errorf("get leaderworkerset: %w", err)
 	}
-	replicas, _, _ := unstructured.NestedInt64(desired.Object, "spec", "replicas")
-	if err := unstructured.SetNestedField(cur.Object, replicas, "spec", "replicas"); err != nil {
+	wantReplicas, _, _ := unstructured.NestedInt64(desired.Object, "spec", "replicas")
+	curReplicas, _, _ := unstructured.NestedInt64(cur.Object, "spec", "replicas")
+	curHash := ""
+	if anns := cur.GetAnnotations(); anns != nil {
+		curHash = anns[wellknown.AnnotationPodSpecHash]
+	}
+	if curReplicas == wantReplicas && curHash == revision {
+		return true, nil
+	}
+	if err := unstructured.SetNestedField(cur.Object, wantReplicas, "spec", "replicas"); err != nil {
 		return false, fmt.Errorf("set lws replicas: %w", err)
+	}
+	if curHash != revision {
+		if lwt, found, _ := unstructured.NestedMap(desired.Object, "spec", "leaderWorkerTemplate"); found {
+			if err := unstructured.SetNestedMap(cur.Object, lwt, "spec", "leaderWorkerTemplate"); err != nil {
+				return false, fmt.Errorf("set lws template: %w", err)
+			}
+		}
+		anns := cur.GetAnnotations()
+		if anns == nil {
+			anns = map[string]string{}
+		}
+		anns[wellknown.AnnotationPodSpecHash] = revision
+		cur.SetAnnotations(anns)
 	}
 	if err := r.Update(ctx, &cur); err != nil {
 		return false, fmt.Errorf("update leaderworkerset: %w", err)
@@ -243,6 +275,9 @@ func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alph
 // lwsInstalled reports whether the LeaderWorkerSet CRD is served. It is a
 // discovery question, so a missing API group is an ordinary "no", not an error.
 func (r *InferServiceReconciler) lwsInstalled() bool {
+	if r.RESTMapper() == nil {
+		return false
+	}
 	mappings, err := r.RESTMapper().RESTMapping(inferpack.LeaderWorkerSetGVK.GroupKind(), inferpack.LeaderWorkerSetGVK.Version)
 	return err == nil && mappings != nil
 }
@@ -330,7 +365,9 @@ func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.I
 }
 
 // countReplicas reports total, ready, and current-revision replica counts.
-func (r *InferServiceReconciler) countReplicas(ctx context.Context, svc *inferv1alpha1.InferService, ns, revision string) (total, ready, updated int32, err error) {
+// When lwsManaged is true, LeaderWorkerSet owns the pods rather than svc
+// directly, so each leader pod (worker-index "0") counts as one replica.
+func (r *InferServiceReconciler) countReplicas(ctx context.Context, svc *inferv1alpha1.InferService, ns, revision string, lwsManaged bool) (total, ready, updated int32, err error) {
 	pods, err := kubeutil.ListPods(ctx, r.Client, ns, map[string]string{
 		"kubeport.scclabs.dev/service": svc.Name,
 	})
@@ -338,7 +375,11 @@ func (r *InferServiceReconciler) countReplicas(ctx context.Context, svc *inferv1
 		return 0, 0, 0, err
 	}
 	for i := range pods {
-		if !metav1.IsControlledBy(&pods[i], svc) {
+		if lwsManaged {
+			if pods[i].Labels[inferpack.LabelLWSWorkerIndex] != "0" {
+				continue
+			}
+		} else if !metav1.IsControlledBy(&pods[i], svc) {
 			continue
 		}
 		total++
@@ -373,6 +414,18 @@ func labelsEqual(a, b map[string]string) bool {
 	}
 	for k, v := range a {
 		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func servicePortsEqual(a, b []corev1.ServicePort) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].Port != b[i].Port || a[i].TargetPort != b[i].TargetPort {
 			return false
 		}
 	}

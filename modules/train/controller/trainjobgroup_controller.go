@@ -16,8 +16,9 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"sort"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,27 +75,31 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// Sequential means: create the next member only after all previous ones
-	// succeeded. Parallel means: create every member now.
-	previousDone := true
+	// succeeded (stop immediately if any previous member failed). Parallel
+	// means: create every member now.
+	previousSucceeded := true
 	for i := range members {
 		m := members[i]
 		var existing trainv1alpha1.TrainJob
 		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: m.Name}, &existing)
 		switch {
 		case err == nil:
-			if existing.Status.Phase != wellknown.PhaseSucceeded && existing.Status.Phase != wellknown.PhaseFailed {
-				previousDone = false
+			if existing.Status.Phase != wellknown.PhaseSucceeded {
+				previousSucceeded = false
 			}
 		case apierrors.IsNotFound(err):
-			if g.Spec.Mode == "Sequential" && !previousDone {
+			if g.Spec.Mode == "Sequential" && !previousSucceeded {
 				break
 			}
 			if err := r.Create(ctx, m); err != nil && !apierrors.IsAlreadyExists(err) {
 				return ctrl.Result{}, fmt.Errorf("create member job %s: %w", m.Name, err)
 			}
-			previousDone = false
+			previousSucceeded = false
 		default:
 			return ctrl.Result{}, fmt.Errorf("get member job %s: %w", m.Name, err)
+		}
+		if g.Spec.Mode == "Sequential" && !previousSucceeded {
+			break
 		}
 	}
 
@@ -125,7 +130,21 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return ctrl.Result{RequeueAfter: requeueShort}, nil
 }
 
-// expand builds the member TrainJob objects, including sweep combinations.
+// memberJobName prefixes member with the group name so two TrainJobGroups in
+// the same namespace do not collide, and bounds the DNS label to 63 chars.
+func memberJobName(raw string) string {
+	sanitized := wellknown.SanitizeName(raw)
+	if len(sanitized) <= 63 {
+		return sanitized
+	}
+	sum := sha256.Sum256([]byte(raw))
+	suffix := "-" + hex.EncodeToString(sum[:4])
+	prefix := sanitized[:63-len(suffix)]
+	return wellknown.SanitizeName(prefix) + suffix
+}
+
+// expand builds the member TrainJob objects in declaration order, including
+// sweep combinations.
 func (r *TrainJobGroupReconciler) expand(g *trainv1alpha1.TrainJobGroup) ([]*trainv1alpha1.TrainJob, error) {
 	ns := r.jobNamespace(g)
 	combos := trainpack.ExpandSweep(g.Spec.Sweep)
@@ -137,11 +156,11 @@ func (r *TrainJobGroupReconciler) expand(g *trainv1alpha1.TrainJobGroup) ([]*tra
 			bases = combos
 		}
 		for _, combo := range bases {
-			name := member.Name
+			rawName := g.Name + "-" + member.Name
 			if len(combo) > 0 {
-				name = trainpack.SweepJobName(g.Name, member.Name, combo)
+				rawName = trainpack.SweepJobName(g.Name, member.Name, combo)
 			}
-			name = wellknown.SanitizeName(name)
+			name := memberJobName(rawName)
 			spec := *member.TrainJob.DeepCopy()
 			if spec.Workspace == "" {
 				spec.Workspace = g.Spec.Workspace
@@ -173,7 +192,6 @@ func (r *TrainJobGroupReconciler) expand(g *trainv1alpha1.TrainJobGroup) ([]*tra
 			out = append(out, job)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 

@@ -75,7 +75,7 @@ func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *cor
 // and a deterministic pod-spec-hash annotation.
 func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) *corev1.Pod {
 	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
-	labels := wellknown.WorkloadLabels(db.Spec.Workspace, db.Spec.ResourcePool, db.Spec.InstanceType, "devbox")
+	labels := wellknown.WorkloadLabels(db.Spec.Workspace, db.Spec.ResourcePool, db.Spec.InstanceType, wellknown.WorkloadDevBox)
 	labels["app.kubernetes.io/name"] = "devbox"
 	labels[wellknown.LabelWorkloadKind+"-claim"] = db.Name
 

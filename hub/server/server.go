@@ -31,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -96,15 +97,19 @@ type Routes struct {
 	// DisableConsole turns off the web console (including the embedded bundle)
 	// so kp-hub can run as a headless REST API gateway.
 	DisableConsole bool
+
+	// MapError converts handler errors to *api.Error. Falls back to MapError
+	// package default when nil.
+	MapError func(error) *api.Error
 }
 
 // Server mounts a Routes table onto a mux and serves it.
 type Server struct {
-	routes  Routes
-	log     *slog.Logger
-	mux     *http.ServeMux
-	http    *http.Server
-	mounted bool
+	routes    Routes
+	log       *slog.Logger
+	mux       *http.ServeMux
+	http      *http.Server
+	mountOnce sync.Once
 }
 
 // New builds the gateway. It does no I/O and starts nothing.
@@ -153,11 +158,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 // mount installs the router onto the mux exactly once.
 func (s *Server) mount() {
-	if s.mounted {
-		return
-	}
-	s.mounted = true
-	s.mux.Handle("/", s.router())
+	s.mountOnce.Do(func() {
+		s.mux.Handle("/", s.router())
+	})
 }
 
 // router is the REST-only route table:
@@ -310,6 +313,18 @@ func (w *statusWriter) Flush() {
 	}
 }
 
+// Unwrap exposes the underlying ResponseWriter for http.ResponseController.
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (s *Server) mapError(err error) *api.Error {
+	if s.routes.MapError != nil {
+		return s.routes.MapError(err)
+	}
+	return MapError(err)
+}
+
 // serveConsole hosts the built web/ bundle.
 //
 // Unknown paths fall back to index.html because the console is a single-page
@@ -331,7 +346,7 @@ func (s *Server) serveConsole(r chi.Router) {
 	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
 		p := req.URL.Path
 		if strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/k8s/") {
-			api.WriteErr(w, api.NotFound("no such endpoint: "+p, ""), MapError)
+			api.WriteErr(w, api.NotFound("no such endpoint: "+p, ""), s.mapError)
 			return
 		}
 		// An asset request that misses must 404 rather than fall through to
@@ -348,7 +363,7 @@ func (s *Server) serveConsole(r chi.Router) {
 		if !indexExists {
 			api.WriteErr(w, &api.Error{Status: http.StatusNotFound, Code: "NO_CONSOLE",
 				Message: "the console is not built into this hub image",
-				Hint:    "build web/ with `npm run build` and the binary with `-tags console`"}, MapError)
+				Hint:    "build web/ with `npm run build` and the binary with `-tags console`"}, s.mapError)
 			return
 		}
 		req.URL.Path = "/"

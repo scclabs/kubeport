@@ -46,6 +46,26 @@ func fileAgentPath(workspace, volume string) string {
 		url.PathEscape(volume)
 }
 
+func validVolumeName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	isAlnum := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+	}
+	if !isAlnum(name[0]) || !isAlnum(name[len(name)-1]) {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+		default:
+			return false
+		}
+	}
+	return !strings.Contains(name, "..")
+}
+
 // proxyVolumeFile serves /api/v1/volumes/{volume}/fs/{action}.
 //
 //	GET  /api/v1/volumes/{v}/fs/ls?path=/      list one directory
@@ -56,6 +76,10 @@ func fileAgentPath(workspace, volume string) string {
 // agent decides what an action means, so file transfer is implemented once.
 func (h *Hub) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 	volume := chi.URLParam(r, "volume")
+	if !validVolumeName(volume) {
+		writeErr(w, api.BadRequest("invalid volume name "+volume, "volume must be a Kubernetes resource name without path segments"))
+		return
+	}
 	action := chi.URLParam(r, "action")
 	switch action {
 	case "ls", "cat", "put":
@@ -108,7 +132,7 @@ func (h *Hub) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 			req.URL.Path = strings.TrimRight(target.Path, "/") + fileAgentPath(c.workspace, volume) + "/" + action
 			req.URL.RawPath = ""
 			stripAuth(req)
-			req.Header.Set(identity.ImpersonateUserHeader, wellKnownUID(c.principal, c.workspace))
+			req.Header.Set(identity.ImpersonateUserHeader, sanitizeIdentity(im.User))
 			for _, g := range im.Groups {
 				req.Header.Add(identity.ImpersonateGroupHeader, g)
 			}

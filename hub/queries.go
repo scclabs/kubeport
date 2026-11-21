@@ -176,6 +176,9 @@ func (h *Hub) workspaceSummaryOf(ctx context.Context, p *identity.Principal, ws 
 
 	views := make([]clusterView, 0, len(targets))
 	for _, target := range targets {
+		if p.Authorize(target.name, "") != nil {
+			continue
+		}
 		view := clusterView{Cluster: target.name, Ready: target.ready}
 		if !view.Ready {
 			views = append(views, view)
@@ -223,6 +226,9 @@ func resolveWorkspace(p *identity.Principal, named string) string {
 // written, so MeteringService.Usage and WorkspaceService.Quota are two views
 // on one calculation rather than two calculations.
 func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to string) (*usageTotals, error) {
+	if len(p.Workspaces) > 0 && ws == "" {
+		return nil, badRequest("workspace is required for a workspace-scoped credential", "pass ?workspace= or X-Kubeport-Workspace")
+	}
 	if err := p.Authorize("", ws); err != nil {
 		return nil, forbidden(err.Error())
 	}
@@ -231,9 +237,15 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 		return nil, badRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z")
 	}
 
-	targets, err := h.clusterTargets(ctx)
+	allTargets, err := h.clusterTargets(ctx)
 	if err != nil {
 		return nil, err
+	}
+	targets := make([]clusterTarget, 0, len(allTargets))
+	for _, t := range allTargets {
+		if p.Authorize(t.name, "") == nil {
+			targets = append(targets, t)
+		}
 	}
 
 	// One goroutine per reachable cluster: a fleet of twenty must not take

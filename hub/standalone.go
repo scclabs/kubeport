@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"time"
 
+	"k8s.io/client-go/rest"
+
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/hub/api"
 )
@@ -112,13 +114,13 @@ func (h *Hub) refreshLocalVersion(ctx context.Context) {
 	// DiscoveryClient.ServerVersion does not accept a context directly, so
 	// clone the config with a bounded timeout to avoid stalling requests when
 	// the API server is temporarily slow or unreachable.
-	cfg := *h.localCfg
+	cfg := rest.CopyConfig(h.localCfg)
 	if deadline, ok := probeCtx.Deadline(); ok {
 		if d := time.Until(deadline); d > 0 && (cfg.Timeout == 0 || d < cfg.Timeout) {
 			cfg.Timeout = d
 		}
 	}
-	cs, err := discoveryClientFor(&cfg)
+	cs, err := discoveryClientFor(cfg)
 	var version string
 	if err == nil {
 		if info, vErr := cs.ServerVersion(); vErr == nil && info != nil {

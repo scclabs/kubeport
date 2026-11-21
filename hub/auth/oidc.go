@@ -75,16 +75,19 @@ type discovery struct {
 }
 
 type oidcProvider struct {
-	opts  OIDCOptions
-	mu    sync.Mutex
-	doc   *discovery
-	keys  map[string]*rsa.PublicKey
-	until time.Time
+	opts   OIDCOptions
+	mu     sync.Mutex
+	doc    *discovery
+	keys   map[string]*rsa.PublicKey
+	jwksAt time.Time
+	until  time.Time
 	// pending holds the PKCE verifier for each in-flight login, keyed by the
 	// state parameter. Delete-on-read makes a replayed state useless.
 	pending map[string]pendingLogin
 	client  *http.Client
 }
+
+const jwksRefreshCooldown = 30 * time.Second
 
 type pendingLogin struct {
 	verifier string
@@ -226,7 +229,7 @@ func (o *oidcProvider) verify(token string, doc *discovery, now time.Time) (*Pri
 	if hdr.Alg != "RS256" {
 		return nil, fmt.Errorf("auth: id_token alg %q is not accepted (RS256 only)", hdr.Alg)
 	}
-	key, err := o.key(hdr.Kid, doc)
+	key, err := o.key(hdr.Kid, doc, now)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +269,10 @@ func (o *oidcProvider) verify(token string, doc *discovery, now time.Time) (*Pri
 	if !audienceMatches(claims.Audience, o.opts.ClientID) {
 		return nil, errors.New("auth: id_token was issued for another client")
 	}
-	if claims.Expiry != 0 && now.After(time.Unix(claims.Expiry, 0)) {
+	if claims.Expiry <= 0 {
+		return nil, errors.New("auth: id_token is missing a valid exp claim")
+	}
+	if now.After(time.Unix(claims.Expiry, 0)) {
 		return nil, errors.New("auth: id_token has expired")
 	}
 
@@ -324,17 +330,18 @@ func (o *oidcProvider) discover(now time.Time) (*discovery, error) {
 	return &doc, nil
 }
 
-// key resolves a signing key by kid, refreshing the JWKS once when an unknown
-// kid appears (which is what a provider's key rotation looks like).
-func (o *oidcProvider) key(kid string, doc *discovery) (*rsa.PublicKey, error) {
+// key resolves a signing key by kid, refreshing the JWKS when an unknown kid
+// appears (subject to a short cooldown so an attacker cannot force a JWKS
+// fetch storm with forged kids).
+func (o *oidcProvider) key(kid string, doc *discovery, now time.Time) (*rsa.PublicKey, error) {
 	o.mu.Lock()
 	if k, ok := o.keys[kid]; ok {
 		o.mu.Unlock()
 		return k, nil
 	}
-	known := len(o.keys) > 0
+	recentlyFetched := len(o.keys) > 0 && !o.jwksAt.IsZero() && now.Sub(o.jwksAt) < jwksRefreshCooldown
 	o.mu.Unlock()
-	if known {
+	if recentlyFetched {
 		return nil, fmt.Errorf("auth: the id_token names an unknown signing key %q", kid)
 	}
 
@@ -348,6 +355,9 @@ func (o *oidcProvider) key(kid string, doc *discovery) (*rsa.PublicKey, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("auth: OIDC JWKS endpoint answered %s", resp.Status)
+	}
 	var jwks struct {
 		Keys []struct {
 			Kid string `json:"kid"`
@@ -372,10 +382,19 @@ func (o *oidcProvider) key(kid string, doc *discovery) (*rsa.PublicKey, error) {
 		if err != nil {
 			continue
 		}
-		keys[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
+		expBig := new(big.Int).SetBytes(e)
+		if !expBig.IsInt64() {
+			continue
+		}
+		exp := expBig.Int64()
+		if exp < 3 || exp > 1<<31-1 {
+			continue
+		}
+		keys[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(exp)}
 	}
 	o.mu.Lock()
 	o.keys = keys
+	o.jwksAt = now
 	o.mu.Unlock()
 	if k, ok := keys[kid]; ok {
 		return k, nil

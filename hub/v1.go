@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"time"
@@ -90,10 +89,33 @@ func (h *Hub) stsToken(w http.ResponseWriter, r *http.Request) {
 	if body.Cluster == "" && h.isStandalone() {
 		body.Cluster = h.cfg.ClusterName
 	}
+	if body.Cluster == "" && len(p.Clusters) == 1 {
+		body.Cluster = p.Clusters[0]
+	}
 	if body.Workspace == "" {
 		body.Workspace = r.Header.Get(api.HeaderWorkspace)
 	}
 	body.Workspace = resolveWorkspace(p, body.Workspace)
+	// A scoped principal must never be minted an unscoped JWT by omitting
+	// cluster or workspace when it holds multiple allowed targets.
+	if len(p.Clusters) > 0 && body.Cluster == "" {
+		writeErr(w, &api.Error{
+			Status:  http.StatusBadRequest,
+			Code:    "CLUSTER_REQUIRED",
+			Message: "cluster is required for a cluster-scoped credential",
+			Hint:    "specify cluster in the request body or X-Kubeport-Cluster header",
+		})
+		return
+	}
+	if len(p.Workspaces) > 0 && body.Workspace == "" {
+		writeErr(w, &api.Error{
+			Status:  http.StatusBadRequest,
+			Code:    "WORKSPACE_REQUIRED",
+			Message: "workspace is required for a workspace-scoped credential",
+			Hint:    "specify workspace in the request body or X-Kubeport-Workspace header",
+		})
+		return
+	}
 	if err := p.Authorize(body.Cluster, body.Workspace); err != nil {
 		writeErr(w, api.Forbidden(err.Error(), "requested cluster or workspace exceeds caller scope"))
 		return
@@ -181,6 +203,10 @@ func (h *Hub) v1WorkspaceCollection(w http.ResponseWriter, r *http.Request) {
 	}
 	collection := chi.URLParam(r, "collection")
 	tail := chi.URLParam(r, "*")
+	if isStreamingAction(tail) {
+		h.serveKindByPath(w, r, collection, tail)
+		return
+	}
 	h.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
 		h.serveKindByPath(rw, req, collection, tail)
 	})
@@ -198,13 +224,55 @@ func (h *Hub) v1Collection(w http.ResponseWriter, r *http.Request) {
 	}
 	collection := chi.URLParam(r, "collection")
 	tail := chi.URLParam(r, "*")
+	if isStreamingAction(tail) {
+		h.serveKindByPath(w, r, collection, tail)
+		return
+	}
 	h.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
 		h.serveKindByPath(rw, req, collection, tail)
 	})
 }
 
+// isStreamingAction reports whether the path tail addresses an action whose
+// body or response must not be buffered through the JSON idempotency cache.
+func isStreamingAction(tail string) bool {
+	tail = strings.Trim(tail, "/")
+	return strings.HasSuffix(tail, ":upload") || strings.HasSuffix(tail, ":exec")
+}
+
+// responseCapture buffers a small JSON handler response without pulling
+// net/http/httptest into production binaries.
+type responseCapture struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func newResponseCapture() *responseCapture {
+	return &responseCapture{header: make(http.Header)}
+}
+
+func (c *responseCapture) Header() http.Header { return c.header }
+
+func (c *responseCapture) WriteHeader(code int) {
+	if c.code == 0 {
+		c.code = code
+	}
+}
+
+func (c *responseCapture) Write(p []byte) (int, error) {
+	if c.code == 0 {
+		c.code = http.StatusOK
+	}
+	return c.body.Write(p)
+}
+
 // withIdempotency enforces 24-hour Idempotency-Key replay and conflict
 // detection on mutating /v1 REST requests.
+//
+// Authentication runs BEFORE any cache lookup, and the cache scope includes the
+// caller principal, target cluster, and target workspace so one tenant (or an
+// unauthenticated caller) can never replay or probe another tenant's response.
 func (h *Hub) withIdempotency(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 	idemKey := strings.TrimSpace(r.Header.Get(headerStandardIdemKey))
 	if idemKey == "" {
@@ -214,20 +282,41 @@ func (h *Hub) withIdempotency(w http.ResponseWriter, r *http.Request, next http.
 		next(w, r)
 		return
 	}
+	p, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
 	// Propagate into X-Kubeport-Idempotency-Key so downstream handlers see it too.
 	if r.Header.Get(headerIdemKey) == "" {
 		r.Header.Set(headerIdemKey, idemKey)
 	}
 
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
 		writeErr(w, api.BadRequest("read body: "+err.Error(), ""))
+		return
+	}
+	if len(rawBody) > maxBody {
+		writeErr(w, &api.Error{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    "PAYLOAD_TOO_LARGE",
+			Message: fmt.Sprintf("request body exceeds %d bytes", maxBody),
+		})
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(rawBody))
 	sum := sha256.Sum256(rawBody)
 	reqHash := hex.EncodeToString(sum[:])
-	scope := r.Method + ":" + r.URL.Path
+
+	cluster := r.Header.Get(api.HeaderCluster)
+	if cluster == "" {
+		cluster = r.URL.Query().Get("cluster")
+	}
+	ws := resolveWorkspace(p, r.Header.Get(api.HeaderWorkspace))
+	if ws == "" {
+		ws = resolveWorkspace(p, r.URL.Query().Get("workspace"))
+	}
+	scope := p.QualifiedUser() + "|" + cluster + "|" + ws + "|" + r.Method + ":" + r.URL.Path
 
 	now := time.Now().UTC()
 	if existing, err := h.store.GetIdempotency(r.Context(), scope, idemKey, now); err == nil {
@@ -247,18 +336,18 @@ func (h *Hub) withIdempotency(w http.ResponseWriter, r *http.Request, next http.
 		return
 	}
 
-	rec := httptest.NewRecorder()
+	rec := newResponseCapture()
 	next(rec, r)
 	for k, vals := range rec.Header() {
 		for _, v := range vals {
 			w.Header().Add(k, v)
 		}
 	}
-	status := rec.Code
+	status := rec.code
 	if status == 0 {
 		status = http.StatusOK
 	}
-	respBytes := rec.Body.Bytes()
+	respBytes := rec.body.Bytes()
 	if status >= 200 && status < 300 {
 		_ = h.store.SaveIdempotency(r.Context(), &store.IdempotencyRecord{
 			Scope:        scope,

@@ -95,7 +95,7 @@ func (h *Hub) resolveScope(ctx context.Context, p *identity.Principal, cluster, 
 		}
 		ready := make([]string, 0, len(list.Items))
 		for i := range list.Items {
-			if list.Items[i].Status.Phase == clusterv1alpha1.ClusterReady {
+			if list.Items[i].Status.Phase == clusterv1alpha1.ClusterReady && p.Authorize(list.Items[i].Name, "") == nil {
 				ready = append(ready, list.Items[i].Name)
 			}
 		}
@@ -129,6 +129,15 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 		name, action = name[:i], name[i+1:]
 	}
 	ns := namespaceFor(kind, c, r)
+	if kind.Namespaced && ns == "" && len(c.principal.Workspaces) > 0 {
+		writeErr(w, &api.Error{
+			Status:  http.StatusBadRequest,
+			Code:    "WORKSPACE_REQUIRED",
+			Message: "workspace is required for a workspace-scoped credential",
+			Hint:    "pass --workspace, set KP_WORKSPACE, or set X-Kubeport-Workspace",
+		})
+		return
+	}
 
 	sc, err := h.scope(r.Context(), c.principal, c.cluster, c.workspace)
 	if err != nil {
@@ -422,9 +431,16 @@ func projectList(kind *kinds.Kind, u *unstructured.Unstructured) any {
 
 func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 	defer func() { _ = r.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
 		return nil, api.BadRequest("read body: "+err.Error(), "")
+	}
+	if len(raw) > maxBody {
+		return nil, &api.Error{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    "PAYLOAD_TOO_LARGE",
+			Message: fmt.Sprintf("request body exceeds %d bytes", maxBody),
+		}
 	}
 	if len(raw) == 0 {
 		return nil, api.BadRequest("empty body", "pipe a JSON or YAML manifest on stdin")

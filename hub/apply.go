@@ -17,6 +17,7 @@ package hub
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -55,9 +56,8 @@ type applyResult struct {
 // composes with other owners instead of overwriting them, and a retry is a
 // no-op by construction.
 func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
-	c, err := h.resolveCall(r)
-	if err != nil {
-		writeErr(w, err)
+	p, ok := h.caller(w, r)
+	if !ok {
 		return
 	}
 	raw, err := readBody(w, r)
@@ -66,16 +66,18 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req applyRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
-		// Accept a bare manifest too, so `curl --data-binary @x.yaml` works.
+	if err := json.Unmarshal(raw, &req); err != nil || strings.TrimSpace(req.Manifest) == "" {
+		// Accept a bare YAML or JSON manifest too, so `curl --data-binary @x.yaml` works.
 		req.Manifest = string(raw)
 	}
-	if req.Cluster != "" {
-		c.cluster = req.Cluster
-		if err := c.principal.Authorize(c.cluster, c.workspace); err != nil {
-			writeErr(w, api.Forbidden(err.Error(), ""))
-			return
-		}
+	cluster := req.Cluster
+	if cluster == "" {
+		cluster = r.Header.Get(api.HeaderCluster)
+	}
+	c, err := h.resolveScope(r.Context(), p, cluster, r.Header.Get(api.HeaderWorkspace))
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
 
 	jsonRaw, err := yaml.YAMLToJSON([]byte(req.Manifest))
@@ -99,20 +101,33 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sc, err := h.scope(r.Context(), c.principal, c.cluster, c.workspace)
+	ns := obj.GetNamespace()
+	targetWS := c.workspace
+	if kind.Namespaced {
+		if ns == "" {
+			if c.workspace == "" {
+				writeErr(w, api.BadRequest("manifest for "+kind.Kind+" has no namespace and no workspace was selected",
+					"set metadata.namespace, --workspace, or KP_WORKSPACE"))
+				return
+			}
+			ns = wellknown.WorkspaceNamespace(c.workspace)
+			obj.SetNamespace(ns)
+		} else {
+			// Authorize the manifest's actual target namespace against the
+			// caller's workspace allowlist and impersonate that workspace so
+			// a manifest cannot escape to another tenant's namespace.
+			if err := c.principal.Authorize(c.cluster, ns); err != nil {
+				writeErr(w, api.Forbidden(err.Error(), "manifest metadata.namespace exceeds caller workspace scope"))
+				return
+			}
+			targetWS = ns
+		}
+	}
+
+	sc, err := h.scope(r.Context(), c.principal, c.cluster, targetWS)
 	if err != nil {
 		writeErr(w, FromAPI(err))
 		return
-	}
-	ns := obj.GetNamespace()
-	if kind.Namespaced && ns == "" {
-		if c.workspace == "" {
-			writeErr(w, api.BadRequest("manifest for "+kind.Kind+" has no namespace and no workspace was selected",
-				"set metadata.namespace, --workspace, or KP_WORKSPACE"))
-			return
-		}
-		ns = wellknown.WorkspaceNamespace(c.workspace)
-		obj.SetNamespace(ns)
 	}
 
 	res := sc.dyn.Resource(kinds.GVR(kind))
@@ -126,20 +141,24 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 		action = "created"
 	}
 
+	idemKey := strings.TrimSpace(r.Header.Get(headerIdemKey))
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(r.Header.Get(headerStandardIdemKey))
+	}
+	if idemKey != "" {
+		ann := obj.GetAnnotations()
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		ann[wellknown.AnnotationIdempotencyKey] = idemKey
+		obj.SetAnnotations(ann)
+	}
 	payload, err := json.Marshal(obj.Object)
 	if err != nil {
 		writeErr(w, api.BadRequest("encode manifest: "+err.Error(), ""))
 		return
 	}
 	opts := metav1.PatchOptions{FieldManager: "kpctl", Force: ptr(true)}
-	if key := r.Header.Get(headerIdemKey); key != "" {
-		ann := obj.GetAnnotations()
-		if ann == nil {
-			ann = map[string]string{}
-		}
-		ann[wellknown.AnnotationIdempotencyKey] = key
-		obj.SetAnnotations(ann)
-	}
 	if _, err := target.Patch(r.Context(), obj.GetName(), types.ApplyPatchType, payload, opts); err != nil {
 		writeErr(w, FromAPI(err))
 		return
@@ -165,9 +184,9 @@ func (h *Hub) joinCluster(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, h.errStandaloneUnsupported("cluster join"))
 		return
 	}
-	if p.KeyID == "" && len(p.Workspaces) > 0 {
-		// A tenant key may not mint a cluster registration.
-		writeErr(w, api.Forbidden("this key is scoped to tenant workspaces and cannot register a cluster", "use an administrative key"))
+	if len(p.Workspaces) > 0 || len(p.Clusters) > 0 {
+		// Any tenant- or cluster-scoped credential may not mint a cluster registration.
+		writeErr(w, api.Forbidden("this credential is scoped and cannot register a cluster", "use an unrestricted administrative key"))
 		return
 	}
 	name := r.URL.Query().Get("name")

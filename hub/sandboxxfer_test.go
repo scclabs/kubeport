@@ -111,3 +111,43 @@ func TestTransferPath(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayTarSymlinkAndTypeValidation(t *testing.T) {
+	makeTar := func(hdr *tar.Header) []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	// Escaping symlinks and disallowed entry types must be rejected.
+	for _, tc := range []struct {
+		name string
+		hdr  *tar.Header
+	}{
+		{"abs-symlink", &tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}},
+		{"rel-escape-symlink", &tar.Header{Name: "sub/link", Typeflag: tar.TypeSymlink, Linkname: "../../etc/passwd"}},
+		{"hardlink", &tar.Header{Name: "hard", Typeflag: tar.TypeLink, Linkname: "/etc/passwd"}},
+		{"char-device", &tar.Header{Name: "dev", Typeflag: tar.TypeChar, Mode: 0o600}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := relayTar(bytes.NewReader(makeTar(tc.hdr)), io.Discard)
+			if res.err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	// Safe relative symlink inside root is allowed.
+	res := relayTar(bytes.NewReader(makeTar(&tar.Header{
+		Name: "sub/link", Typeflag: tar.TypeSymlink, Linkname: "../target.txt",
+	})), io.Discard)
+	if res.err != nil {
+		t.Fatalf("safe relative symlink rejected: %v", res.err)
+	}
+}

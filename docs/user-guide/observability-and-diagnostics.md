@@ -22,11 +22,13 @@ $ kpctl --workspace team-nlp train logs llama3-70b-pretrain --rank all --grep "N
 $ kpctl --workspace team-nlp rl logs grpo-run1 --role rollout
 ```
 
-### 1.2 第三方平台直接调用 REST / SSE 日志接口
+### 1.2 第三方平台直连边缘日志接口（15 分钟 Ed25519 STS JWT）
+
+先向中心 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 获取单资源 15 分钟短效 STS JWT，随后直接访问工作负载响应返回的 `endpoints.logStreamUrl`（零 Hub 带宽瓶颈，边缘网关离线验签）：
 
 ```http
-GET /api/v1/o11y/v1/workspaces/team-nlp/workloads/TrainJob/llama3-70b-pretrain/logs?rank=all&attempt=latest&grep=Error
-Authorization: Bearer kp_sk_...
+GET https://logs.ulcb02.ai-platform.com/v1/streams/trj-ulcb02-9f8e7d6c5b?rank=all&attempt=latest&grep=Error
+Authorization: Bearer <ed25519_sts_jwt>
 Accept: application/x-ndjson
 ```
 
@@ -46,11 +48,11 @@ Accept: application/x-ndjson
 ### 2.2 终端即时快照与租户级 Grafana 数据源接入
 
 - **终端实时观测**：执行 `kpctl --workspace team-nlp top train llama3-70b-pretrain --by-rank` 可直接在命令行查看各节点的实时 Tensor Core 利用率、显存水位与跨节点偏斜度。
-- **挂载自有 Grafana**：在 Grafana 中新建标准 Prometheus Data Source，将 URL 配置为：
+- **挂载自有 Grafana**：在 Grafana 中新建标准 Prometheus Data Source，将 URL 指向目标集群边缘观测网关：
   ```text
-  https://hub.kubeport.internal:7443/api/v1/o11y/v1/workspaces/team-nlp/prometheus
+  https://metrics.ulcb02.ai-platform.com/v1/workspaces/team-nlp/prometheus
   ```
-  配置 HTTP Header `Authorization: Bearer kp_sk_...` 后即可使用原生 PromQL 自由绘制团队专属监控面板（`kp-o11y-gateway` 在语法树层自动锁死本租户命名空间边界）。
+  配置鉴权 Header `Authorization: Bearer <ed25519_sts_jwt>` 后即可使用原生 PromQL 自由绘制团队专属监控面板（`kp-o11y-gateway` 离线验签并在语法树层自动锁死 `namespace="ws-{id}"` 租户边界）。
 
 ## 3. 配置租户级告警规则（`AlertRule`）
 

@@ -47,7 +47,9 @@ $ kpctl --workspace team-nlp get usagerecords
 
 ## 3. 配置工作守恒借用与优先级抢占队列（`Queue`）
 
-多团队共享同一套大型算力池时，通过 `Queue` CR（底层动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `ClusterQueue` 与 `LocalQueue`）同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**：
+> **多集群联邦模式（`kp-hub`）提示**：在接入中心 `kp-hub` 时，`Workspace` 是跨集群全局逻辑空间（统一成员 RBAC 与 `GLOBAL_S3` 数据集），而下挂的每个 `Queue` 锚定一个具体物理集群 `cluster` 与 `resourcePool` 并声明 `guaranteedGpus` / `burstGpus` 两级配额。提交任务时只需指定 `queue` 即可确定性路由至目标集群，无需在业务路径中硬编码集群名（详见 [统一聚合 API 参考规范](../deployment/api-integration-reference.md)）。
+
+多团队共享同一套大型算力池时，子集群侧的 `Queue` CR（底层动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort`、`ClusterQueue` 与 `LocalQueue`）同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**：
 
 ```yaml
 apiVersion: workspace.scclabs.dev/v1alpha1

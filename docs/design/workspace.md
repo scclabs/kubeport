@@ -34,6 +34,20 @@ graph TD
     WS --> Queue
 ```
 
+### 1.1 多集群控制面协同：两级 `Tenant`、全局 `Workspace` 与集群锚定 `Queue` 投影
+
+在多集群联邦模式（部署 `kp-hub`，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）下，业务侧面向**跨集群全局 `Workspace`** 操作，而物理集群归属则由下挂的 **`Queue` 锚定**：
+
+```text
+Tenant (DIRECT / WHOLESALE / SUB_TENANT: 计费、冻结与批发总配额边界)
+  └── 全局 Workspace (PG 唯一事实源，确定性命名空间 k8s_namespace = ws-{id}，透传 external_labels)
+        ├── Queue 1 [绑定 bj01 集群 - RTX5090 池]  ──► Sync Engine 推送至 bj01 集群 Namespace + Kueue LocalQueue
+        └── Queue 2 [绑定 ulcb02 集群 - H100 IB 池] ──► Sync Engine 推送至 ulcb02 集群 Namespace + Kueue LocalQueue
+```
+
+- **按需物化命名空间**：只有当全局 `Workspace` 下挂了绑定目标 `cluster_id` 的 `Queue`（`queues.desired_gen != synced_gen`）时，`kp-hub` Sync Engine 才通过 Server-Side Apply 在该子集群自动推送对应的 `Workspace`（`ws-{id}`）、镜像拉取 Secret 与 `Queue` CR；
+- **两级零死账弹性超卖**：中心 `kp-hub` 通过 PostgreSQL 事务咨询锁（`pg_advisory_xact_lock`）实时聚合 `is_active = TRUE` 卡数拦截 `burst_gpus` 与父租户 `wholesale_quotas` 上限；子集群 `QueueReconciler` 同步将其映射为 Kueue 的 **`Cohort`（对应父级 `Tenant` 批发总池）** 与 **`ClusterQueue`/`LocalQueue`（对应子级 `guaranteed_gpus` 保底与 `burst_gpus` 弹性借用）**，安全实现 B2B2B 渠道商多客户错峰超卖。
+
 ## 2. 源码包结构与原 `wutz/workspace` 纯函数契约
 
 ```text

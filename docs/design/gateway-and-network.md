@@ -99,9 +99,11 @@ sequenceDiagram
 
 | 业务场景 | 路由匹配规则与主机名模板 | 鉴权与流量治理机制 |
 | :--- | :--- | :--- |
-| **推理服务 APIKey 外部访问** (`InferService`) | `https://{svc}-{ws}.{inferDomain}/v1/*` | 网关边缘校验 `Authorization: Bearer kp_sk_...`；处于 Canary 阶段时按 [`HTTPRoute` Traffic Splitting](https://gateway-api.sigs.k8s.io/guides/user-guides/traffic-splitting/) 自动配置 `{svc}-stable`（权重 `100 - w`）与 `{svc}-canary`（权重 `w`），并开启 SSE 流式长超时（`requestTimeout: 600s`、禁用响应缓冲） |
-| **推理服务账号保护 Web UI** (`InferService`) | `https://ui-{svc}-{ws}.{inferDomain}/*` | 自动附加 `extAuthz` / `forwardAuth` 指向 `kp-hub` 会话校验接口，仅登录且具备该 `Workspace` `viewer+` 角色成员可访问 |
-| **开发机交互式端口预览** (`DevBox.spec.extraPorts`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 强制要求租户浏览器 Cookie / OIDC 会话通过 `kp-hub` 同租户鉴权并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
+| **推理服务外部高并发访问** (`InferService`) | `https://{svc}-{ws}.{inferDomain}/v1/*`<br>（渠道商白标域名优先取 `tenants.custom_domain`） | 边缘网关本地缓存 `GET /v1/.well-known/jwks.json`，**零中心库依赖离线验签** 15 分钟 Ed25519 STS JWT 或租户推理密钥；Canary 阶段按 [`HTTPRoute` Traffic Splitting](https://gateway-api.sigs.k8s.io/guides/user-guides/traffic-splitting/) 自动配置 `{svc}-stable`（权重 `100 - w`）与 `{svc}-canary`（权重 `w`），并开启 SSE 流式长超时（`requestTimeout: 600s`、禁用响应缓冲） |
+| **推理服务账号保护 Web UI** (`InferService`) | `https://ui-{svc}-{ws}.{inferDomain}/*` | 边缘校验短效 Ed25519 STS JWT（或 `extAuthz` / `forwardAuth` 会话校验），仅具备该 `Workspace` `viewer+` 角色成员可访问 |
+| **开发机交互式端口预览与 Web 终端** (`DevBox.spec.extraPorts`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 强制要求携带针对该 `DevBox` 签发的 15 分钟 Ed25519 STS JWT（离线验签）或同租户 OIDC 会话并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
+
+> **边缘数据面零中心库依赖原则**：子集群侧 Edge SSH Gateway、Envoy/Gateway API 推理网关与 `kp-o11y-gateway` 均通过定期同步缓存 `kp-hub` 的 `GET /v1/.well-known/jwks.json` 在边缘完成 Ed25519 验签，大带宽数据流量直达边缘不经过 Hub，中心维护重启不影响线上推理与开发机交互。
 
 ## 4. 在线文件传输引擎详细设计（合入 `wutz/fileserver` -> `cmd/kp-fileagent`）
 
@@ -109,7 +111,7 @@ sequenceDiagram
 
 1. **架构拓扑与按需懒加载（Scale-to-Zero on Idle）**：
    - 每个租户命名空间维护一个无特权 `kp-fileagent` `Deployment`（挂载该租户获准访问的 `kp-sharedvolume-*` 与独立处于未绑定态的 `kp-clouddisk-*`），绑定纯 CPU 节点池反亲和 GPU 节点；
-   - **平时默认 `replicas: 0`（消除千租户空闲 Pod 内存浪费）**：当用户调用 `kpctl storage ls/cp` 或 Web 文件管理器发起 `/api/v1/workspaces/{ws}/volumes/{vol}/fs/*` 请求时，`kp-hub` 检测到 `kp-fileagent` 副本为 `0` 则即时 Patch `replicas: 1` 并等待 `< 1s` 就绪（几 MB 静态 Go 二进制），随后通过带 `Impersonate-User` / `Impersonate-Group` 头的 APIServer Service Proxy 流式转发；`kp-fileagent` 内部记录最近活跃请求时间戳，连续空闲满 `30m` 由控制器自动缩回 `0` 副本。
+   - **平时默认 `replicas: 0`（消除千租户空闲 Pod 内存浪费）**：当用户调用 `kpctl storage ls/cp` 或 Web 文件管理器发起 `/v1/workspaces/{ws}/volumes/{vol}:{ls,download,upload}` 请求时，控制面检测到 `kp-fileagent` 副本为 `0` 则即时唤醒 `replicas: 1` 并等待 `< 1s` 就绪（几 MB 静态 Go 二进制），随后由边缘网关凭短效 STS JWT（或私有隧道集群经反向隧道）流式直连转发；`kp-fileagent` 内部记录最近活跃请求时间戳，连续空闲满 `30m` 由控制器自动缩回 `0` 副本。
 2. **协议端点与 `pkg/volumeio` 安全边界**：
    - `GET /ls?path=...`：分页流式返回目录项元数据（文件名、大小、`mtime`、权限位、是否为符号链接）；
    - `GET /get?path=...`：支持单文件 `Range` 断点续传下载与目录在线流式 `tar.gz` 打包下载（零本地临时文件落盘）；

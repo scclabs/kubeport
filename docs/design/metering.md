@@ -1,68 +1,111 @@
-# 资源计量模块与归档查询库架构设计（`modules/metering` & `kp-hub` 计量存储层）
+# 资源计量与秒级账单切片架构设计（`modules/metering` & `kp-hub` PostgreSQL 计量底座）
 
-- **API Group / Version**：`metering.scclabs.dev/v1alpha1`
-- **前身子项目来源与重构定位**：针对合仓前规划清单中**“计量系统（需要重新设计）：`wutz/kubemeter`”**，基于物理资源—时间积分原语与大规模数据库查询要求，构建**“算力集群无状态防丢 Outbox 采集 + 中心 PostgreSQL/ClickHouse 异步归档与毫秒级多维聚合”**架构
-- **职责边界**：全链路仅输出**不可篡改的客观物理消耗事实与可选线性基准成本**，绝不耦合免费额度、赠送券、套餐折扣或余额停机等商业产品侧逻辑。
+- **子集群 API Group / Version**：`metering.scclabs.dev/v1alpha1`
+- **中心控制面持久化表**：PostgreSQL `metering_records`（Append-Only 幂等切片表）
+- **职责边界（只做计量，不做计价）**：全链路仅按精确秒级时长输出**不可篡改的客观物理消耗事实（`GPU 型号 × 卡数 × 秒数` / 存储容量）**并原样透传第三方 `external_labels`；**绝不内置套餐捆绑、阶梯定价、算力券或余额扣款等商业计价逻辑**。各第三方 SaaS / 渠道分销平台拉取流水后按自身商业策略计价扣费，判定欠费或违规时可调用 `POST /v1/tenants/{tenant}:suspend` 触发底层基础设施一键冻结停机。
 
-## 1. 双层协同架构总览
+---
+
+## 1. 双层协同计量架构总览
+
+系统以**中心 PostgreSQL `metering_records` 事务结算**为主账本（支撑多租户直客与 B2B2B 渠道分销的毫秒级游标拉取），同时保留**子集群 `modules/metering` 物理 Pod 级 `UsageRecord` 72h Outbox** 作为物理核验事实源与 Tier-2 纯 Operator 独立部署的防丢缓冲：
 
 ```mermaid
 graph LR
-    subgraph "算力集群本地 (100% 断网防丢自治层)"
-        Truth["Pods (带计量 Finalizer) / Bound PVCs / SandboxClaims"]
-        Collector["Leader-Elected Collector + 删除前刷盘钩子<br/>(零内存状态 · UTC 1h 窗口精确有理数积分)"]
-        Outbox["UsageRecord CR (租户命名空间本地 Outbox)<br/>Open 单调递增 -> 跨整点永久封存 (Sealed)"]
-        GC["Outbox GC Reconciler<br/>(仅清理已确认归档入库且超过 72h 的 Sealed CR)"]
+    subgraph "算力集群本地 (Spoke 物理观测 & Tier-2 断网防丢层)"
+        Truth["Pods (带计量 Finalizer) / Bound PVCs / SandboxClaims<br/>精确物理锁定区间: PodScheduled -> FinishedAt"]
+        Collector["Leader-Elected Collector + 删除前刷盘钩子<br/>(零内存状态 · 有理数精确积分)"]
+        Outbox["UsageRecord CR (72h 本地 Outbox)<br/>Open 单调递增 -> 跨整点封存 (Sealed) -> 定时 GC"]
         Truth --> Collector --> Outbox
-        GC -.维持 etcd 恒定低水位.-> Outbox
     end
 
-    subgraph "中心 kp-hub 计量同步与高速读平面"
-        Ingestor["Metering Ingestor<br/>(增量拉取 Sealed 记录 · 唯一键幂等 Upsert)"]
-        DB[("PostgreSQL / ClickHouse<br/>NUMERIC(24,6) 精确分区表")]
-        QueryAPI["kp-hub 计量查询 API<br/>(/api/v1/metering/* 亚秒级聚合与游标对账)"]
-        Ingestor --> DB --> QueryAPI
+    subgraph "中心 kp-hub 唯一事实底座 (Single PostgreSQL)"
+        SyncEngine["Sync Engine 结算器<br/>1. 运行态整点增量切片 (Hourly Ticker)<br/>2. 终态/取消/关机同事务原子尾结 + 5m 延迟 GC_CLEANUP<br/>3. 5m 反熵巡检 (交叉核验 Spoke 状态与物理 Outbox)"]
+        PG[("PostgreSQL metering_records<br/>PK: {workload_uid}_{window_start_unix}<br/>NUMERIC 定点数 · external_labels 透传")]
+        QueryAPI["Google AIP 游标拉取接口<br/>GET /v1/tenants/{tenant}/meteringRecords"]
+        SyncEngine --> PG --> QueryAPI
     end
 
-    Outbox == "Direct / mTLS Tunnel 增量同步" ==> Ingestor
-    QueryAPI --> ThirdParty["第三方计费中心 / 运营控制台 / kpctl"]
+    Truth -. "Informer Status 跃迁 (started_at / finished_at)" .-> SyncEngine
+    Outbox -. "物理核验 / 断网恢复对账" .-> SyncEngine
+    QueryAPI --> ThirdParty["第三方 SaaS / 算力渠道商计费中心"]
+    ThirdParty -. "欠费/风控触发 :suspend / :resume" .-> SyncEngine
 ```
 
-## 2. 不合理功能点审查与关键架构改进（Design Refinements）
+---
 
-经深入审查现有计量代码（`modules/metering/controller/collector.go`、`meteringpack/metering.go` 与 `hub/metering.go`），识别并修复以下**四项会导致漏计、错计、命名碰撞或精度丢失的核心缺陷**：
+## 2. 中心 PostgreSQL 秒级计量模型与双触发结算闭环
 
-### 2.1 【重大改进一】消除“短生命周期 Pod 删除后 `< 5m` 采样盲区 100% 漏计”缺陷
+### 2.1 Append-Only 幂等计量表结构
 
-- **原代码缺陷诊断**：现有 `Collector` 默认每 `5m` 轮询一次集群活跃 Pod 列表。一旦用户启动一台 8 卡开发机或短压测任务运行了 4 分钟便执行 `stop` 或删除，工作负载控制器立即调用 `Delete(pod)` 将 Pod 从 APIServer 彻底移除——等到下一轮 `5m` Tick 到来时，该 Pod 早已不存在于集群中，造成这 4 分钟的 8 卡消耗**完全蒸发漏计**！
-- **改进后的「删除前强制结清钩子（Pre-Delete Flush Finalizer）」**：
-  1. `kubeutil.Pod` 为所有计费工作负载 Pod 自动附带轻量计量保护 Finalizer `metering.scclabs.dev/finalizer`（或由 `Collector` 同时注册针对计费 Pod `Delete` / `Update` 事件的即时 Event-Driven Reconcile）；
-  2. 当 Pod 进入 `Terminating`（`deletionTimestamp != nil`）或容器进入 `Terminated` 终态时，立即触发单对象增量结算：精确读取其真实物理释放时刻更新当前 UTC 整点窗口的 `UsageRecord`（通过 `AtLeast` 合并累加同窗口历史值），**确认 `UsageRecord` 写入 etcd 成功后立即移除 Finalizer 放行 Pod 删除**，实现任意秒级短任务 100% 零漏计！
+与控制面共享**同一套 PostgreSQL**（不引入独立数仓或 Kafka，详见 [`hub-and-clients.md` §4](./hub-and-clients.md)）：
 
-### 2.2 【重大改进二】修正物理算力计量的精确起止时间边界（拒绝为“排队与拉镜像前”买单）
+```sql
+CREATE TABLE metering_records (
+    record_id            VARCHAR(64) PRIMARY KEY,       -- 幂等键: {workload_uid}_{window_start_unix}
+    tenant_id            VARCHAR(36) NOT NULL,          -- 归属租户 (直客或渠道子租户)
+    parent_tenant_id     VARCHAR(36),                   -- 渠道商父租户 ID (B2B2B 分销汇总用)
+    workspace_id         VARCHAR(36) NOT NULL,
+    cluster_id           VARCHAR(36) NOT NULL,
+    workload_uid         VARCHAR(48) NOT NULL,
+    workload_kind        VARCHAR(24) NOT NULL,
+    resource_type        VARCHAR(32) NOT NULL,          -- 如 NVIDIA_H100_80GB / STORAGE_LUSTRE_GIB
+    quantity             NUMERIC(12, 2) NOT NULL,       -- 卡数或容量 (定点数，严禁 float64)
+    usage_seconds        BIGINT NOT NULL,               -- 窗口内精确运行秒数
+    window_start         TIMESTAMPTZ NOT NULL,
+    window_end           TIMESTAMPTZ NOT NULL,
+    external_labels      JSONB NOT NULL DEFAULT '{}',   -- 原样透传 subTenantId / orderId 等业务标签
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
-- **原设计模糊点**：若简单取 `pod.CreationTimestamp` 作为计量起点，会把任务在队列中 `Pending` 等卡的数小时也算进 GPU 卡时；若简单在容器运行中取 `pod.Status.StartTime`，对于已被终止但尚未销毁的失败容器又会把退出后的僵尸停留时间多算进去。
-- **改进后的物理槽位锁定区间定义 $[t_{\text{lock}}, t_{\text{release}}]$**：
-  - **起点 $t_{\text{lock}}$**：取 Pod `PodScheduled` Condition 变为 `True` 的精确时间戳（此时 Kubernetes Scheduler 已将该物理节点的 GPU/CPU/内存槽位硬锁定给该租户，其他任何人无法再使用这几张卡）；若尚未调度上节点（`Pending`），物理占用严格为 `0`！
-  - **终点 $t_{\text{release}}$**：若容器仍在运行，取当前采样时刻 `now`；一旦 Pod 进入终态（`PodSucceeded` / `PodFailed`）或全部主容器退出，终点严格封顶于 `max(containerStatuses[].state.terminated.finishedAt)`（物理进程退出归还资源的真实时刻）。
+CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_at ASC, record_id ASC);
+```
 
-### 2.3 【重大改进三】修复跨租户同名负载在同一整点窗口的 `UsageRecord` 命名与叠加语义
+### 2.2 双触发幂等切片与终态 `etcd` 卸载原子事务
 
-- **原代码隐患**：当同一租户在同一个小时内先后运行、停止再重新启动同一台 `DevBox`（同名 Pod 重建，`startTime` 重置为新 Pod 启动时刻）时，若仅用最新单个 Pod 的 `[newStartTime, now]` 覆盖计算当前小时窗口，会因 `AtLeast` 守卫吞掉重启后前几分钟的新增时长（例如前半小时跑了 20 分钟，停机后第 40 分钟重开跑了 10 分钟，单看新 Pod 只有 10 分钟 `< 20`，后 10 分钟被静默丢弃）！
-- **改进后的 UID 级原子记录或累积已结清偏移量（`closedSeconds`）机制**：
-  - 在 `UsageRecord` 的对象标识中纳入底层载体短哈希（或维护 `status.settledSlices: map[podUID]duration`），同一整点小时内同名 `DevBox` 多次启停或 `TrainJob` 容错重启多个 `attempt` 的多个 Pod 实例独立精确累加，既保证单 Pod 重试采样严格幂等，又保证多次启停一秒不少算！
+1. **运行中整点增量切片（Hourly Slicer）**：
+   - `kp-hub` 后台定时协程每小时扫描 `phase = 'RUNNING'` 的活跃工作负载，基于 `GREATEST(started_at, last_metered_at)` 生成上一整点窗口的 `metering_records`（主键 `{workload_uid}_{window_start_unix}` 配合 `ON CONFLICT DO NOTHING` 保证多副本天然幂等防重），并推进 `workloads.last_metered_at`，支撑第三方平台准实时扣费与欠费停机风控。
+2. **终态 / 取消 / 关机同事务原子尾结**：
+   - 当 Informer Watcher 监听到子集群 CRD 进入 `Succeeded` 或 `Failed` 时（或 Dispatcher 两阶段确认删除/停止用户取消或关机的负载时），在**同一个 PostgreSQL ACID 事务**内完成：
+     1. 冻结 `phase` 终态，置 `is_active = FALSE`（实时释放队列配额，零死账），写入 `finished_at`；
+     2. 依据 `GREATEST(started_at, last_metered_at)` 至 `finished_at` 的精确秒数写入最后一条尾部 `metering_records`；
+     3. 对批处理终态任务置 `desired_state = 'GC_CLEANUP'`、`desired_gen = desired_gen + 1`、`next_sync_at = NOW() + INTERVAL '5 minutes'`，在保留 5 分钟日志排空窗口后自动清理子集群 CRD 释放 `etcd`，而账单与任务历史永久留存于 PostgreSQL。
 
-### 2.4 【重大改进四】彻底清除汇总层的 `float64` 浮点加法与全表扫描截断
+---
 
-- **原代码缺陷诊断**：`hub/metering.go` 中的 `addDecimal` 使用了 `strconv.ParseFloat(a, 64)` 做浮点数求和，且 `List(Limit: 5000)` 在超过 5000 条记录时静默截断漏账。
-- **改进规范**：
-  1. 抽取统一的十进制高精度加法函数 `meteringpack.AddDecimal(a, b string)`（底层基于 `math/big.Rat`）供全仓共用，数据库侧统一使用 `NUMERIC(24, 6)` 定点数列执行 `SUM()`，全链路零 `float64` 转换；
-  2. 中心 `kp-hub` `Metering Ingestor` 基于 `Continue` 分页令牌与 `ResourceVersion` Watch 增量同步所有已封存（`Sealed`）记录至 PostgreSQL / ClickHouse（按 `(cluster, namespace, record_name)` 唯一键幂等 Upsert），同步确认后集群侧自动回收超过 `72 小时` 的历史 CR。
+## 3. 子集群物理采集与四项核心工程加固（`modules/metering`）
 
-## 3. 面向第三方平台的 `kp-hub` 计量查询契约
+经深入审查子集群计量代码（`modules/metering/controller/collector.go`、`meteringpack/metering.go`），在子集群侧与中心同步链路中强制执行以下**四项零漏计、零错计不变量**：
+
+### 3.1 【核心加固一】删除前强制结清钩子（Pre-Delete Flush Finalizer）
+
+- **问题根因**：纯周期轮询（如 `5m` Tick）会导致运行时间 `< 5m` 的短任务或快启快停开发机在删除后 100% 蒸发漏计。
+- **工程解**：
+  1. `kubeutil.Pod` 为计费工作负载 Pod 附带轻量计量保护 Finalizer `metering.scclabs.dev/finalizer`（并监听 Pod `Update`/`Delete` 事件即时触发）；
+  2. 当 Pod 进入 `Terminating` 或容器进入 `Terminated` 终态时，立即触发单对象增量结算，确认写入 `UsageRecord`（或回传终态时间戳供 Hub 尾结）后再移除 Finalizer 放行 Pod 删除，实现任意秒级短任务 **100% 零漏计**。
+
+### 3.2 【核心加固二】精确物理槽位锁定边界 $[t_{\text{lock}}, t_{\text{release}}]$（拒绝为排队买单）
+
+- **起点 $t_{\text{lock}}$**：取 Pod `PodScheduled` Condition 变为 `True` 的精确时间戳（映射回写至 `workloads.started_at`）——此时 Kubernetes Scheduler 已将物理节点的 GPU/CPU/内存槽位硬锁定给该租户；尚未调度上节点（`QUEUED` / `Pending`）期间物理占用严格为 `0`！
+- **终点 $t_{\text{release}}$**：运行中取采样整点边界；一旦 Pod 进入终态（`PodSucceeded` / `PodFailed`）或全部主容器退出，终点严格封顶于 `max(containerStatuses[].state.terminated.finishedAt)`（物理进程归还资源的真实时刻）。
+
+### 3.3 【核心加固三】同小时多次启停与容错多轮次独立累加
+
+- 同一 `DevBox` 在单小时内多次 `:stop` / `:start` 或 `TrainJob` 容错重启产生多个 `attempt` Pod 时，子集群 `UsageRecord` 按 Pod UID 维度独立累计已结清切片（`settledSlices`），中心 `kp-hub` 每次 `:stop` 立即触发尾结并推进 `last_metered_at`，既保证重试采样严格幂等，又保证多次启停一秒不少算。
+
+### 3.4 【核心加固四】全链路零 `float64` 精度损失与无截断游标分页
+
+- 全仓统一使用 `math/big.Rat` 精确十进制运算与 PostgreSQL `NUMERIC(12, 2)` / `BIGINT usage_seconds` 存储（严禁 `strconv.ParseFloat` 浮点求和）；
+- 彻底废弃内存 `List(Limit: 5000)` 截断模式，统一由 PostgreSQL 复合索引 `(tenant_id, created_at ASC, record_id ASC)` 支撑无上限游标分页导出。
+
+---
+
+## 4. 面向第三方平台的标准计量接口契约
 
 | 接口端点 | 核心参数 | 工程特性 |
 | :--- | :--- | :--- |
-| `GET /api/v1/metering/summary` | `workspace`、`cluster`、`from`、`to`、`groupBy`（`workspace,cluster,resourcePool,instanceType,workloadKind,metric,day,hour`） | 命中数据库复合索引，毫秒级返回任意时间跨度的精确十进制聚合结果 |
-| `GET /api/v1/metering/records` | `workspace`、`cluster`、`workloadKind`、`metric`、`from`、`to`、`pageSize`、`pageToken` | 游标分页导出已封存原子流水，供外部商业计费系统逐笔核对入账 |
-| `GET /api/v1/metering/realtime` | `workspace`、`cluster` | 合并数据库已封存历史总额 + 算力集群当前未封存小时窗口的实时增量 |
+| `GET /v1/tenants/{tenant}/meteringRecords` | `startTime`、`endTime`、`workspace`、`cluster`、`workloadKind`、`pageSize`、`pageToken` | 基于 `(tenant_id, created_at ASC, record_id ASC)` 复合索引游标增量拉取幂等秒级切片，原样透传 `externalLabels`，供第三方计费系统逐笔核对入账；渠道商（`WHOLESALE`）可按 `parent_tenant_id` 汇总全部下游 `SUB_TENANT` 消耗。 |
+| `POST /v1/tenants/{tenant}:suspend` | `reason` | 第三方计费系统判定欠费或风控违约后调用：实时阻断新任务提交，并由 Sync Engine 异步下发存量开发机与推理服务停机指令，止损算力消耗。 |
+| `POST /v1/tenants/{tenant}:resume` | — | 充值解冻后一键恢复租户提交与服务能力。 |
+
+> **Tier-2 纯 Operator 独立部署模式**：若基础设施团队未部署 `kp-hub`，可直接在算力集群消费 `UsageRecord` 72h Outbox CR（按 `(cluster, namespace, record_name)` 幂等抽取至自有数仓），集群侧 Outbox GC Reconciler 仅清理已超过 72h 保留期的 `Sealed` 记录以保持 `etcd` 恒定低水位。

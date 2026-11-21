@@ -177,6 +177,11 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
+      # bz1 runners have no kubectl (ubuntu-latest does). The driver and the
+      # diagnostics below both call it, so install it explicitly.
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.34.1
       # The cluster is created here, not inside the driver, so "cluster did
       # not come up" is its own step with its own log. The driver then treats
       # it as an external cluster: it installs the chart and deletes nothing.
@@ -282,6 +287,10 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
+      # hack/e2e/cross-cluster.sh requires kubectl, which bz1 runners lack.
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.34.1
       # kind's binary only: the script creates its own two clusters, and a
       # cluster created here would be a third.
       - uses: helm/kind-action@v1

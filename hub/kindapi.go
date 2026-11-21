@@ -63,7 +63,15 @@ func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 	if err != nil {
 		return nil, api.Unauthenticated(err.Error(), "run `kpctl auth login`")
 	}
-	return h.resolveScope(r.Context(), p, r.Header.Get(api.HeaderCluster), r.Header.Get(api.HeaderWorkspace))
+	cluster := r.Header.Get(api.HeaderCluster)
+	if cluster == "" {
+		cluster = r.URL.Query().Get("cluster")
+	}
+	workspace := r.Header.Get(api.HeaderWorkspace)
+	if workspace == "" {
+		workspace = r.URL.Query().Get("workspace")
+	}
+	return h.resolveScope(r.Context(), p, cluster, workspace)
 }
 
 // resolveScope picks the cluster and tenant an authenticated caller targets.
@@ -190,18 +198,22 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 
 func (h *Hub) listKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, res dynamic.ResourceInterface) {
 	opts := metav1.ListOptions{LabelSelector: r.URL.Query().Get("labelSelector")}
-	if r.URL.Query().Get("view") == "full" {
-		list, err := res.List(r.Context(), opts)
-		if err != nil {
-			writeErr(w, FromAPI(err))
-			return
-		}
-		writeJSON(w, http.StatusOK, list)
-		return
-	}
 	list, err := res.List(r.Context(), opts)
 	if err != nil {
 		writeErr(w, FromAPI(err))
+		return
+	}
+	if scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope")); scopeFilter != "" && kind.Kind == "ClusterImage" {
+		filtered := make([]unstructured.Unstructured, 0, len(list.Items))
+		for i := range list.Items {
+			if clusterImageMatchesScope(&list.Items[i], scopeFilter) {
+				filtered = append(filtered, list.Items[i])
+			}
+		}
+		list.Items = filtered
+	}
+	if r.URL.Query().Get("view") == "full" {
+		writeJSON(w, http.StatusOK, list)
 		return
 	}
 	items := make([]any, 0, len(list.Items))
@@ -209,6 +221,21 @@ func (h *Hub) listKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind,
 		items = append(items, projectList(kind, &list.Items[i]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"kind": kind.Kind, "items": items, "total": len(items)})
+}
+
+// clusterImageMatchesScope reports whether a ClusterImage is usable for scope.
+// An empty spec.scopes list means the image is allowed for every workload scope.
+func clusterImageMatchesScope(u *unstructured.Unstructured, scope string) bool {
+	scopes, found, err := unstructured.NestedStringSlice(u.Object, "spec", "scopes")
+	if err != nil || !found || len(scopes) == 0 {
+		return true
+	}
+	for _, s := range scopes {
+		if strings.EqualFold(s, scope) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, res dynamic.NamespaceableResourceInterface, ns string) {
@@ -303,6 +330,16 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 			return nil, api.BadRequest("rollout needs an image", `{"image": "registry/name:tag"}`)
 		}
 		spec["image"] = image
+		rollout := map[string]any{}
+		if strategy, ok := body["strategy"].(string); ok && strategy != "" {
+			rollout["strategy"] = strategy
+		}
+		if pct, ok := body["canaryTrafficPercent"]; ok && pct != nil {
+			rollout["canaryTrafficPercent"] = pct
+		}
+		if len(rollout) > 0 {
+			spec["rollout"] = rollout
+		}
 	case "resize":
 		// A devbox resize is a spec change like any other: the controller
 		// decides whether the running box can be resized in place or must be
@@ -350,6 +387,9 @@ func namespaceFor(kind *kinds.Kind, c *call, r *http.Request) string {
 		ws = c.workspace
 	}
 	if ws == "" {
+		ws = r.URL.Query().Get("workspace")
+	}
+	if ws == "" {
 		return ""
 	}
 	return wellknown.WorkspaceNamespace(ws)
@@ -394,6 +434,12 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 			}
 		}
 	}
+	if obj.GetName() == "" {
+		if n, ok := doc["name"].(string); ok && n != "" {
+			obj.SetName(n)
+		}
+	}
+	delete(obj.Object, "name")
 	if obj.GetName() == "" {
 		return nil, api.BadRequest("manifest has no name",
 			"add a name field or metadata.name, or pass the name in the request path")

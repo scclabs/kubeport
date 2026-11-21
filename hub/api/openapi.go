@@ -65,7 +65,8 @@ func Build() map[string]any {
 				[]any{
 					queryParam("cluster", "read from this cluster only"),
 					queryParam("workspace", "read from this tenant workspace only"),
-					queryParam("fieldSelector", "label selector, as in kubectl"),
+					queryParam("labelSelector", "label selector, as in kubectl"),
+					queryParam("view", `response view: "summary" (default) or "full"`),
 				}, map[string]any{"200": jsonResponse("A page of objects.", map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -85,13 +86,9 @@ func Build() map[string]any {
 				[]any{nameParam(), clusterParam(), workspaceParam(namespaced)},
 				map[string]any{"200": jsonResponse("The object.", map[string]any{"$ref": ref}),
 					"404": errorResponse("No such object.")}),
-			"patch": operation(k.Kind, "update "+k.Plural, "Merge-patch one "+k.Kind+".",
-				[]any{nameParam(), clusterParam(), workspaceParam(namespaced)},
-				map[string]any{"200": jsonResponse("The patched object.", map[string]any{"$ref": ref}),
-					"404": errorResponse("No such object.")}, bodyRef(&k.Kind)),
 			"delete": operation(k.Kind, "delete "+k.Plural, "Delete one "+k.Kind+".",
 				[]any{nameParam(), clusterParam(), workspaceParam(namespaced)},
-				map[string]any{"204": map[string]any{"description": "Deleted."},
+				map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
 					"404": errorResponse("No such object.")}),
 		}
 		paths[name+"/{name}:{action}"] = map[string]any{
@@ -124,26 +121,37 @@ func Build() map[string]any {
 		tags = append(tags, map[string]string{"name": k.Kind, "description": k.Group + "/" + k.Version})
 	}
 
-	paths["/.well-known/jwks.json"] = map[string]any{
-		"get": operation("STS", "get jwks", "Public Ed25519 JWKS for offline STS JWT verification by spoke data-plane gateways.", nil,
+	jwksOp := operation("STS", "get jwks", "Public Ed25519 JWKS for offline STS JWT verification by spoke data-plane gateways.", nil,
+		map[string]any{"200": jsonResponse("RFC 8037 OKP JWKS.", map[string]any{"type": "object"})})
+	paths["/.well-known/jwks.json"] = map[string]any{"get": jwksOp}
+	paths["/v1/.well-known/jwks.json"] = map[string]any{
+		"get": operation("STS", "v1 get jwks", "Public Ed25519 JWKS for offline STS JWT verification by spoke data-plane gateways.", nil,
 			map[string]any{"200": jsonResponse("RFC 8037 OKP JWKS.", map[string]any{"type": "object"})}),
+	}
+	stsTokenBody := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"audience":    map[string]any{"type": "string"},
+			"cluster":     map[string]any{"type": "string"},
+			"workspace":   map[string]any{"type": "string"},
+			"scope":       map[string]any{"type": "string"},
+			"resource":    map[string]any{"type": "string"},
+			"ttl_seconds": map[string]any{"type": "integer"},
+		},
 	}
 	paths["/v1/sts/token"] = map[string]any{
 		"post": operation("STS", "issue sts token", "Mint a short-lived Ed25519 JWT bounded to the caller's authorized cluster and workspace.", nil,
 			map[string]any{
 				"200": jsonResponse("Signed STS JWT and expiry.", map[string]any{"type": "object"}),
 				"403": errorResponse("Requested cluster or workspace exceeds caller scope."),
-			}, map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"audience":    map[string]any{"type": "string"},
-					"cluster":     map[string]any{"type": "string"},
-					"workspace":   map[string]any{"type": "string"},
-					"scope":       map[string]any{"type": "string"},
-					"resource":    map[string]any{"type": "string"},
-					"ttl_seconds": map[string]any{"type": "integer"},
-				},
-			}),
+			}, stsTokenBody),
+	}
+	paths["/v1/iam:mintScopedToken"] = map[string]any{
+		"post": operation("STS", "mint scoped token", "Mint a short-lived Ed25519 JWT bounded to the caller's authorized cluster and workspace (AIP alias for /v1/sts/token).", nil,
+			map[string]any{
+				"200": jsonResponse("Signed STS JWT and expiry.", map[string]any{"type": "object"}),
+				"403": errorResponse("Requested cluster or workspace exceeds caller scope."),
+			}, stsTokenBody),
 	}
 	paths["/v1/workspaces/{workspace}/workloads"] = map[string]any{
 		"get": operation("Workloads", "list workspace workloads", "Cursor-paginated desired, observed, and archived workloads from the Hub store.",
@@ -248,10 +256,29 @@ func componentSchemas() map[string]any {
 				"clusters":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			},
 		},
+		"ClusterListItem": map[string]any{
+			"type":     "object",
+			"required": []string{"name", "displayName", "region", "connectMode", "phase", "ready"},
+			"properties": map[string]any{
+				"name":                map[string]any{"type": "string"},
+				"displayName":         map[string]any{"type": "string"},
+				"region":              map[string]any{"type": "string"},
+				"connectMode":         map[string]any{"type": "string"},
+				"phase":               map[string]any{"type": "string"},
+				"kubernetesVersion":   map[string]any{"type": "string"},
+				"enabledCapabilities": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"ready":               map[string]any{"type": "boolean"},
+				"agentConnected":      map[string]any{"type": "boolean"},
+				"agentSilent":         map[string]any{"type": "boolean"},
+				"agentVersion":        map[string]any{"type": "string"},
+				"lastHeartbeatAt":     map[string]any{"type": "string", "format": "date-time"},
+				"heartbeatCount":      map[string]any{"type": "integer"},
+			},
+		},
 		"ClusterList": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ManagedCluster"}},
+				"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ClusterListItem"}},
 				"total": map[string]any{"type": "integer"},
 			},
 		},
@@ -267,12 +294,25 @@ func componentSchemas() map[string]any {
 			"status":     map[string]any{"type": "object"},
 		}
 		required := []string{"metadata"}
-		if entry, ok := schema.Lookup(k.Name); ok {
+		entry, ok := schema.Lookup(k.Kind)
+		if !ok {
+			entry, ok = schema.Lookup(k.Name)
+		}
+		if ok {
 			fields := map[string]any{}
+			specRequired := []string{}
 			for field, doc := range entry.Spec {
 				fields[field] = fieldSchema(doc)
+				if doc.Required {
+					specRequired = append(specRequired, field)
+				}
 			}
-			props["spec"] = map[string]any{"type": "object", "properties": fields}
+			specSchema := map[string]any{"type": "object", "properties": fields}
+			if len(specRequired) > 0 {
+				sort.Strings(specRequired)
+				specSchema["required"] = specRequired
+			}
+			props["spec"] = specSchema
 			required = append(required, "spec")
 		}
 		out[k.Kind] = map[string]any{"type": "object", "required": required, "properties": props}
@@ -291,15 +331,27 @@ func componentSchemas() map[string]any {
 	return out
 }
 
-// fieldSchema maps a catalog FieldDoc onto a JSON Schema property.
+// fieldSchema maps a catalog FieldDoc onto a valid JSON Schema 2020-12 property.
 func fieldSchema(d schema.FieldDoc) map[string]any {
-	typ := d.Type
-	if typ == "[]object" {
-		return map[string]any{"type": "array", "items": map[string]any{"type": "object"}}
-	}
-	s := map[string]any{"type": typ}
-	if len(d.Enum) > 0 {
-		s["enum"] = d.Enum
+	var s map[string]any
+	switch d.Type {
+	case "[]string":
+		items := map[string]any{"type": "string"}
+		if len(d.Enum) > 0 {
+			items["enum"] = d.Enum
+		}
+		s = map[string]any{"type": "array", "items": items}
+	case "[]integer":
+		s = map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}
+	case "[]object":
+		s = map[string]any{"type": "array", "items": map[string]any{"type": "object"}}
+	case "map[string]string":
+		s = map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}
+	default:
+		s = map[string]any{"type": d.Type}
+		if len(d.Enum) > 0 {
+			s["enum"] = d.Enum
+		}
 	}
 	if d.Note != "" {
 		s["description"] = d.Note

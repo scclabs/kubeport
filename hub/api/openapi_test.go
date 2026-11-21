@@ -62,3 +62,78 @@ func TestHandlerSerializes(t *testing.T) {
 		t.Fatalf("openapi version = %v", doc["openapi"])
 	}
 }
+
+func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
+	doc := Build()
+	paths := doc["paths"].(map[string]any)
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+
+	validTypes := map[string]bool{
+		"string": true, "integer": true, "number": true, "boolean": true, "object": true, "array": true,
+	}
+
+	// Every kind must have spec.properties (including ClusterImage and ImageRegistry)
+	// and every property type must be a valid JSON Schema 2020-12 type.
+	for i := range kinds.Kinds {
+		k := &kinds.Kinds[i]
+		ks := schemas[k.Kind].(map[string]any)
+		spec := ks["properties"].(map[string]any)["spec"].(map[string]any)
+		props, ok := spec["properties"].(map[string]any)
+		if !ok || len(props) == 0 {
+			t.Fatalf("%s spec has no properties in OpenAPI schema", k.Kind)
+		}
+		for fieldName, rawProp := range props {
+			prop := rawProp.(map[string]any)
+			typ, _ := prop["type"].(string)
+			if !validTypes[typ] {
+				t.Errorf("%s.spec.%s has invalid JSON Schema type %q", k.Kind, fieldName, typ)
+			}
+			if typ == "array" {
+				if _, hasItems := prop["items"]; !hasItems {
+					t.Errorf("%s.spec.%s is array without items schema", k.Kind, fieldName)
+				}
+			}
+		}
+
+		// Item path must NOT advertise unimplemented PATCH.
+		itemOps := paths["/api/v1/"+k.Plural+"/{name}"].(map[string]any)
+		if _, hasPatch := itemOps["patch"]; hasPatch {
+			t.Errorf("/api/v1/%s/{name} advertises unimplemented patch operation", k.Plural)
+		}
+
+		// List path must advertise labelSelector and view (not fieldSelector).
+		listGet := paths["/api/v1/"+k.Plural].(map[string]any)["get"].(map[string]any)
+		params := listGet["parameters"].([]any)
+		var sawLabel, sawView bool
+		for _, p := range params {
+			pm := p.(map[string]any)
+			switch pm["name"] {
+			case "fieldSelector":
+				t.Errorf("/api/v1/%s still advertises fieldSelector instead of labelSelector", k.Plural)
+			case "labelSelector":
+				sawLabel = true
+			case "view":
+				sawView = true
+			}
+		}
+		if !sawLabel || !sawView {
+			t.Errorf("/api/v1/%s missing labelSelector (%v) or view (%v) query param", k.Plural, sawLabel, sawView)
+		}
+	}
+
+	// ClusterList must reference ClusterListItem, not ManagedCluster.
+	clItems := schemas["ClusterList"].(map[string]any)["properties"].(map[string]any)["items"].(map[string]any)["items"].(map[string]any)
+	if clItems["$ref"] != "#/components/schemas/ClusterListItem" {
+		t.Errorf("ClusterList items ref = %v, want #/components/schemas/ClusterListItem", clItems["$ref"])
+	}
+	if _, ok := schemas["ClusterListItem"]; !ok {
+		t.Error("ClusterListItem schema missing from components.schemas")
+	}
+
+	// Verify /v1 JWKS and AIP STS aliases are documented.
+	for _, p := range []string{"/.well-known/jwks.json", "/v1/.well-known/jwks.json", "/v1/sts/token", "/v1/iam:mintScopedToken"} {
+		if _, ok := paths[p]; !ok {
+			t.Errorf("expected path %s missing from OpenAPI", p)
+		}
+	}
+}

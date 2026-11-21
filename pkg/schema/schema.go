@@ -79,7 +79,8 @@ var catalog = map[string]SchemaEntry{
 			"resourcePool": {Type: "string", Required: true},
 			"instanceType": {Type: "string", Required: true},
 			"replicas":     {Type: "integer", Note: "0 stops billing"},
-			"model":        {Type: "string", Note: "catalog model version name"},
+			"model":        {Type: "string", Note: "catalog Model name"},
+			"modelVersion": {Type: "string", Note: "catalog ModelVersion name"},
 		},
 	},
 	"rljob": {
@@ -90,7 +91,7 @@ var catalog = map[string]SchemaEntry{
 			"algorithm":   {Type: "string", Enum: []string{"grpo", "ppo", "dpo", "agentic"}},
 			"rollout":     {Type: "object", Required: true},
 			"trainer":     {Type: "object", Required: true},
-			"environment": {Type: "object", Note: "SandboxPool name enables tool-call evaluation"},
+			"environment": {Type: "object", Note: "{sandboxPool, concurrency, rewardServiceURL, maxStepsPerEpisode}"},
 		},
 	},
 	"sandboxpool": {
@@ -154,7 +155,7 @@ var catalog = map[string]SchemaEntry{
 		Kind: "ImageBuild", APIVersion: "image.scclabs.dev/v1alpha1", Scope: "Namespaced",
 		Spec: map[string]FieldDoc{
 			"workspace":   {Type: "string", Required: true},
-			"mode":        {Type: "string", Required: true, Enum: []string{"BuildKit", "Snapshot", "Import", "Commit"}},
+			"mode":        {Type: "string", Required: true, Enum: []string{"BuildKit", "Snapshot", "Import", "Commit", "BaseImageScript"}},
 			"targetImage": {Type: "string", Required: true},
 			"sourceRef":   {Type: "string", Note: "devbox name for Snapshot / Commit modes"},
 		},
@@ -170,6 +171,10 @@ var catalog = map[string]SchemaEntry{
 	},
 }
 
+var schemaAliases = map[string]string{
+	"image": "clusterimage",
+}
+
 // Known returns the sorted schema keys.
 func Known() []string {
 	out := make([]string, 0, len(catalog))
@@ -180,16 +185,102 @@ func Known() []string {
 	return out
 }
 
-// ExampleFor returns the minimal example of a kind, used by MCP tools.
+// ExampleFor returns the minimal example of a kind, used by MCP tools and `kpctl schema --example`.
 func ExampleFor(kind string) (any, bool) {
 	e, ok := Lookup(kind)
-	return e.Example, ok
+	if !ok || e.Example == nil {
+		return nil, false
+	}
+	return e.Example, true
 }
 
-// Lookup returns the entry for a kind by its lowercase name.
+// Lookup returns the entry for a kind by its lowercase name or alias.
 func Lookup(kind string) (SchemaEntry, bool) {
-	e, ok := catalog[strings.ToLower(kind)]
+	key := strings.ToLower(strings.TrimSpace(kind))
+	if canonical, ok := schemaAliases[key]; ok {
+		key = canonical
+	}
+	e, ok := catalog[key]
 	return e, ok
+}
+
+// buildMinimalExample constructs a minimal valid manifest from a SchemaEntry's
+// required fields when no explicit Example was hand-written.
+func buildMinimalExample(e SchemaEntry) map[string]any {
+	spec := map[string]any{}
+	keys := make([]string, 0, len(e.Spec))
+	for k := range e.Spec {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		doc := e.Spec[k]
+		if !doc.Required {
+			continue
+		}
+		spec[k] = exampleValue(k, doc)
+	}
+	meta := map[string]any{"name": "example-" + strings.ToLower(e.Kind)}
+	if e.Scope == "Namespaced" {
+		meta["namespace"] = "default"
+	}
+	return map[string]any{
+		"apiVersion": e.APIVersion,
+		"kind":       e.Kind,
+		"metadata":   meta,
+		"spec":       spec,
+	}
+}
+
+func exampleValue(field string, doc FieldDoc) any {
+	if len(doc.Enum) > 0 {
+		if strings.HasPrefix(doc.Type, "[]") {
+			return []string{doc.Enum[0]}
+		}
+		return doc.Enum[0]
+	}
+	switch doc.Type {
+	case "integer":
+		return 1
+	case "boolean":
+		return false
+	case "[]string":
+		if field == "command" {
+			return []string{"torchrun", "train.py"}
+		}
+		return []string{"example"}
+	case "[]integer":
+		return []int{1}
+	case "[]object":
+		return []map[string]any{{}}
+	case "object":
+		return map[string]any{}
+	case "map[string]string":
+		return map[string]string{"key": "value"}
+	default:
+		switch field {
+		case "workspace":
+			return "default"
+		case "memory":
+			return "64Gi"
+		case "size":
+			return "100Gi"
+		case "windowStart":
+			return "2026-01-01T00:00:00Z"
+		case "quantity", "unitPrice":
+			return "1.0"
+		case "publicKey":
+			return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@host"
+		case "image", "targetImage":
+			return "registry.example.com/kubeport/base:latest"
+		case "endpoint":
+			return "https://s3.example.com"
+		case "host":
+			return "gateway.example.com"
+		default:
+			return "example-" + field
+		}
+	}
 }
 
 // SpecTypes maps a schema key to its spec struct name, so the catalog and the

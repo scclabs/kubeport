@@ -22,6 +22,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/schema"
 )
 
@@ -35,22 +36,24 @@ type typeMeta struct {
 	Spec struct {
 		Group string `json:"group"`
 		Names struct {
-			Kind string `json:"kind"`
+			Kind       string   `json:"kind"`
+			Plural     string   `json:"plural"`
+			ShortNames []string `json:"shortNames"`
 		} `json:"names"`
 		Scope string `json:"scope"`
 	} `json:"spec"`
 }
 
 // TestSchemaCatalogCoversTheChart asserts that every kind the chart installs
-// has a schema entry.
+// has a schema entry and a matching pkg/kinds registration.
 //
 // The catalog started as the dozen kinds an agent reaches for first, and the
 // chart shipped thirty-two — so `kpctl schema clouddisk` answered "unknown kind"
 // for an object the operator reconciles, and an agent that cannot introspect a
 // kind invents its fields. The chart's CRDs are the definition of "a kind this
-// product has", which makes them the right thing to hold the catalog against:
-// adding a CRD without documenting it fails here rather than in a tenant's
-// manifest.
+// product has", which makes them the right thing to hold both pkg/schema and
+// pkg/kinds against: adding or renaming a CRD without updating them fails here
+// rather than in a tenant's manifest or a 404 from a spoke API server.
 func TestSchemaCatalogCoversTheChart(t *testing.T) {
 	root := repoRoot(t)
 	crds, err := filepath.Glob(filepath.Join(root, "charts", "kp-cluster", "crds", "*.yaml"))
@@ -96,6 +99,32 @@ func TestSchemaCatalogCoversTheChart(t *testing.T) {
 		if len(entry.Spec) == 0 {
 			t.Errorf("%s: schema entry %q documents no fields", filepath.Base(path), key)
 		}
+
+		// Verify pkg/kinds.Kinds parity with the chart CRD.
+		k, err := kinds.LookupKind(kind)
+		if err != nil {
+			t.Errorf("%s: kind %q missing from pkg/kinds.Kinds: %v", filepath.Base(path), kind, err)
+			continue
+		}
+		if k.Group != meta.Spec.Group {
+			t.Errorf("%s: pkg/kinds %q group = %q, chart says %q", filepath.Base(path), kind, k.Group, meta.Spec.Group)
+		}
+		if k.Plural != meta.Spec.Names.Plural {
+			t.Errorf("%s: pkg/kinds %q plural = %q, chart says %q", filepath.Base(path), kind, k.Plural, meta.Spec.Names.Plural)
+		}
+		wantNamespaced := meta.Spec.Scope == "Namespaced"
+		if k.Namespaced != wantNamespaced || k.ClusterScoped == wantNamespaced {
+			t.Errorf("%s: pkg/kinds %q scope (Namespaced=%v, ClusterScoped=%v) disagrees with chart scope %q",
+				filepath.Base(path), kind, k.Namespaced, k.ClusterScoped, meta.Spec.Scope)
+		}
+		for _, short := range meta.Spec.Names.ShortNames {
+			got, err := kinds.LookupKind(short)
+			if err != nil {
+				t.Errorf("%s: CRD shortName %q for %q is not resolvable via kinds.LookupKind: %v", filepath.Base(path), short, kind, err)
+			} else if got.Kind != kind {
+				t.Errorf("%s: CRD shortName %q resolved to %q, want %q", filepath.Base(path), short, got.Kind, kind)
+			}
+		}
 	}
 
 	// The other direction: a catalog entry with no CRD is a kind an agent can
@@ -105,6 +134,12 @@ func TestSchemaCatalogCoversTheChart(t *testing.T) {
 		if !seen[key] {
 			t.Errorf("schema entry %q has no CRD in charts/kp-cluster/crds — `kpctl schema %s` documents a kind that cannot be created",
 				key, key)
+		}
+	}
+	for i := range kinds.Kinds {
+		k := &kinds.Kinds[i]
+		if !seen[strings.ToLower(k.Kind)] {
+			t.Errorf("pkg/kinds entry %q (%s) has no CRD in charts/kp-cluster/crds", k.Name, k.Kind)
 		}
 	}
 

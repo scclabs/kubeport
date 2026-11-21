@@ -215,7 +215,7 @@ export function SharedVolumes({
     if (allowedList.length > 0) {
       spec.allowedWorkspaces = allowedList;
     }
-    create.run(`created ${name}`, { name, spec });
+    create.run(`created ${name}`, { metadata: { name }, spec });
   };
 
   const busy = create.pending;
@@ -247,7 +247,7 @@ export function SharedVolumes({
               type="text"
               value={displayName}
               disabled={busy}
-              placeholder="全闪并行存储 (Lustre)"
+              placeholder="All-flash parallel storage (Lustre)"
               onChange={(ev) => setDisplayName(ev.target.value)}
             />
           </div>
@@ -427,7 +427,7 @@ export function ObjectMounts({
     if (readOnly) {
       spec.readOnly = true;
     }
-    create.run(`mounted ${bucket}`, { name, spec });
+    create.run(`mounted ${bucket}`, { metadata: { name }, spec });
   };
 
   const busy = create.pending;

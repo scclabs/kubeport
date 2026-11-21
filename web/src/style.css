@@ -20,6 +20,7 @@
   --faint: #a1a1a1;
   --hairline: #ebebeb;
   --hairline-soft: #f2f2f2;
+  --hairline-hover: #d4d4d4;
   --canvas: #fafafa;
   --elevated: #ffffff;
   --link: #0070f3;
@@ -69,6 +70,7 @@
     --faint: #666666;
     --hairline: #2a2a2a;
     --hairline-soft: #1c1c1c;
+    --hairline-hover: #444444;
     --canvas: #0a0a0a;
     --elevated: #111111;
     --link: #3291ff;
@@ -418,7 +420,7 @@ h3 {
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 .card.interactive:hover {
-  border-color: #d4d4d4;
+  border-color: var(--hairline-hover);
   box-shadow: var(--shadow-pop);
   text-decoration: none;
 }
@@ -769,6 +771,7 @@ td.num {
 }
 input[type="text"],
 input[type="password"],
+input[type="date"],
 select {
   height: 34px;
   padding: 0 10px;

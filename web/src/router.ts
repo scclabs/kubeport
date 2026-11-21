@@ -20,30 +20,30 @@ export interface Route {
 }
 
 export function parseRoute(hash: string): Route {
-  const path = hash.replace(/^#/, "").replace(/^\/+/, "");
-  const [head, second, third] = path.split("/");
-  // `second` may still be `<name>?workspace=<ws>`; split it apart before
-  // decoding so a workspace name containing a slash survives.
-  const [secondPath, query = ""] = (second ?? "").split("?");
+  const cleaned = hash.replace(/^#/, "").replace(/^\/+/, "");
+  const qIdx = cleaned.indexOf("?");
+  const pathOnly = qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned;
+  const query = qIdx >= 0 ? cleaned.slice(qIdx + 1) : "";
+  const [head, second, third] = pathOnly.split("/");
   const params = new URLSearchParams(query);
   const scoped = params.get("workspace") || undefined;
-  const tab = third?.split("?")[0];
+  const tab = third ? decodeURIComponent(third) : undefined;
 
   switch (head) {
     case "clusters":
-      return secondPath
-        ? { view: "cluster", cluster: decodeURIComponent(secondPath), tab, workspace: scoped }
-        : { view: "overview" };
+      return second
+        ? { view: "cluster", cluster: decodeURIComponent(second), tab, workspace: scoped }
+        : { view: "overview", workspace: scoped };
     case "workspaces":
-      return secondPath
-        ? { view: "workspace", workspace: decodeURIComponent(secondPath) }
+      return second
+        ? { view: "workspace", workspace: decodeURIComponent(second) }
         : { view: "workspace" };
     case "billing":
       return { view: "billing" };
     case "settings":
       return { view: "settings" };
     default:
-      return { view: "overview" };
+      return { view: "overview", workspace: scoped };
   }
 }
 

@@ -24,6 +24,7 @@ import {
   ssoURL,
   storeKey,
   storedKey,
+  subscribeKey,
   type AuthMethods,
   type VersionInfo,
 } from "../api";
@@ -72,24 +73,30 @@ function isValidSSHKey(key: string): boolean {
   return /^[A-Za-z0-9@._-]+$/.test(algorithm) && /^AAAA[0-9A-Za-z+/]+=*$/.test(blob);
 }
 
-export function SettingsView({ fleet, workspace }: ViewProps) {
+export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embedded?: boolean }) {
+  const content = (
+    <div className="detail-grid">
+      <div className="stack">
+        <SignInCard />
+        <APIKeyCard />
+        <SSHKeyCard workspace={workspace} />
+        <CLICard />
+      </div>
+      <div className="stack">
+        <HubCard version={fleet.version} error={fleet.error} />
+      </div>
+    </div>
+  );
+  if (embedded) {
+    return content;
+  }
   return (
     <main className="main">
       <PageHead
         title="Settings"
         lede="This console is a thin client over the hub's semantic API. Everything it can do, `kpctl` can do with the same key."
       />
-      <div className="detail-grid">
-        <div className="stack">
-          <SignInCard />
-          <APIKeyCard />
-          <SSHKeyCard workspace={workspace} />
-          <CLICard />
-        </div>
-        <div className="stack">
-          <HubCard version={fleet.version} error={fleet.error} />
-        </div>
-      </div>
+      {content}
     </main>
   );
 }
@@ -106,6 +113,7 @@ function SignInCard() {
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [session, setSession] = useState<{ expiresAt: string; principal: string } | null>(null);
+  const [hasSession, setHasSession] = useState<boolean>(() => isSession());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [methods, setMethods] = useState<AuthMethods | null>(null);
@@ -125,12 +133,17 @@ function SignInCard() {
     };
   }, []);
 
-  useEffect(() => {
-    // A session stored by an earlier visit still carries its expiry.
-    if (!isSession()) {
-      setSession(null);
-    }
-  }, []);
+  useEffect(
+    () =>
+      subscribeKey(() => {
+        const active = isSession();
+        setHasSession(active);
+        if (!active) {
+          setSession(null);
+        }
+      }),
+    [],
+  );
 
   const submit = async () => {
     if (!user.trim() || !password) {
@@ -142,6 +155,7 @@ function SignInCard() {
     try {
       const sess = await login(user.trim(), password);
       setSession({ expiresAt: sess.expiresAt, principal: sess.principal });
+      setHasSession(true);
       setPassword("");
     } catch (err) {
       const d = describe(err);
@@ -154,6 +168,7 @@ function SignInCard() {
   const signOut = async () => {
     await logout();
     setSession(null);
+    setHasSession(false);
   };
 
   return (
@@ -237,8 +252,15 @@ function SignInCard() {
               </button>
             </div>
           </>
-        ) : isSession() ? (
-          <Pill label="session stored for this browser" tone="ready" />
+        ) : hasSession ? (
+          <>
+            <Pill label="session stored for this browser" tone="ready" />
+            <div style={{ marginTop: 10 }}>
+              <button className="btn" onClick={() => void signOut()}>
+                Sign out
+              </button>
+            </div>
+          </>
         ) : null}
       </div>
       <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "60ch" }}>
@@ -252,11 +274,25 @@ function APIKeyCard() {
   const [value, setValue] = useState(() => storedKey());
   const [saved, setSaved] = useState<"none" | "stored" | "cleared">("none");
 
+  useEffect(
+    () =>
+      subscribeKey(() => {
+        setValue(storedKey());
+      }),
+    [],
+  );
+
   const save = (next: string) => {
     const trimmed = next.trim();
     setValue(trimmed);
     storeKey(trimmed);
     setSaved(trimmed ? "stored" : "cleared");
+  };
+
+  const clear = async () => {
+    setValue("");
+    await logout();
+    setSaved("cleared");
   };
 
   return (
@@ -286,13 +322,7 @@ function APIKeyCard() {
           <button className="btn primary" onClick={() => save(value)}>
             Save
           </button>
-          <button
-            className="btn"
-            onClick={() => {
-              setValue("");
-              save("");
-            }}
-          >
+          <button className="btn" onClick={() => void clear()}>
             Clear
           </button>
         </div>

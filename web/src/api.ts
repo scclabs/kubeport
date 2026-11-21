@@ -46,6 +46,10 @@ export interface Cluster {
   enabledCapabilities?: string[];
   ready: boolean;
   agentConnected?: boolean;
+  agentSilent?: boolean;
+  agentVersion?: string;
+  lastHeartbeatAt?: string;
+  heartbeatCount?: number;
 }
 
 export interface ListResponse<T> {
@@ -155,12 +159,15 @@ export function subscribeKey(fn: () => void): () => void {
 async function requestJSON<T>(
   path: string,
   workspace?: string,
-  init: { method?: string; body?: unknown; idempotencyKey?: string } = {},
+  init: { method?: string; body?: unknown; idempotencyKey?: string; cluster?: string } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   const key = storedKey();
   if (key) {
     headers.Authorization = `Bearer ${key}`;
+  }
+  if (init.cluster) {
+    headers["X-Kubeport-Cluster"] = init.cluster;
   }
   if (workspace) {
     headers["X-Kubeport-Workspace"] = workspace;
@@ -274,6 +281,23 @@ export interface ApplyResult {
   cluster: string;
 }
 
+/** Strip server-managed fields that Kubernetes Server-Side Apply rejects. */
+function cleanForApply(manifest: Record<string, unknown>): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = { ...manifest };
+  delete cleaned.status;
+  if (cleaned.metadata && typeof cleaned.metadata === "object" && !Array.isArray(cleaned.metadata)) {
+    const meta = { ...(cleaned.metadata as Record<string, unknown>) };
+    delete meta.managedFields;
+    delete meta.resourceVersion;
+    delete meta.uid;
+    delete meta.generation;
+    delete meta.creationTimestamp;
+    delete meta.selfLink;
+    cleaned.metadata = meta;
+  }
+  return cleaned;
+}
+
 export function applyManifest(
   cluster: string,
   manifest: Record<string, unknown>,
@@ -281,7 +305,8 @@ export function applyManifest(
 ): Promise<ApplyResult> {
   return requestJSON<ApplyResult>("/api/v1/apply", workspace, {
     method: "POST",
-    body: { manifest: JSON.stringify(manifest), cluster },
+    cluster,
+    body: { manifest: JSON.stringify(cleanForApply(manifest)), cluster },
   });
 }
 

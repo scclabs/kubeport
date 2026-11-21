@@ -166,7 +166,7 @@ export function Builds({
       spec.replicateTo = replicate;
     }
     create.run(`submitted ${mode} build for ${target.trim()}`, {
-      name: buildName(target.trim()),
+      metadata: { name: buildName(target.trim()) },
       spec,
     });
   };
@@ -353,6 +353,7 @@ export function SyncAction({
   onChanged: () => void;
 }) {
   const [peer, setPeer] = useState(peers[0]?.target ?? "");
+  const effectivePeer = peer && peers.some((p) => p.target === peer) ? peer : (peers[0]?.target ?? "");
   const sync = useMutation(
     (dest: string) => {
       const path = targetImage.replace(/^[^/]*\//, "");
@@ -361,7 +362,7 @@ export function SyncAction({
         cluster,
         "imagebuilds",
         {
-          name,
+          metadata: { name },
           spec: {
             workspace,
             mode: "Import",
@@ -383,7 +384,7 @@ export function SyncAction({
     <span className="row" style={{ justifyContent: "flex-end" }}>
       <select
         aria-label={`Sync ${targetImage} to`}
-        value={peer}
+        value={effectivePeer}
         disabled={sync.pending}
         onChange={(ev) => setPeer(ev.target.value)}
       >
@@ -395,9 +396,9 @@ export function SyncAction({
       </select>
       <button
         className="btn"
-        disabled={sync.pending || !peer}
-        onClick={() => sync.run(`synced ${targetImage} to ${peer}`, peer)}
-        title={`Mirror ${targetImage} to ${peer}`}
+        disabled={sync.pending || !effectivePeer}
+        onClick={() => sync.run(`synced ${targetImage} to ${effectivePeer}`, effectivePeer)}
+        title={`Mirror ${targetImage} to ${effectivePeer}`}
       >
         {sync.pending ? "Syncing…" : "Sync"}
       </button>

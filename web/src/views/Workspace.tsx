@@ -28,6 +28,10 @@ export function WorkspaceView({ route, setWorkspace, workspace: scoped }: ViewPr
   // The URL names the workspace this page shows; fall back to the top-bar
   // selection so a link from the selector lands here rather than on the picker.
   const workspace = route.workspace ?? (scoped || undefined);
+  const overview = useAsync(
+    () => (workspace ? workspaceOverview(workspace) : Promise.resolve(undefined)),
+    [workspace],
+  );
 
   if (!workspace) {
     return (
@@ -46,17 +50,21 @@ export function WorkspaceView({ route, setWorkspace, workspace: scoped }: ViewPr
     );
   }
 
-  const overview = useAsync(() => workspaceOverview(workspace), [workspace]);
-
   return (
     <main className="main">
       <PageHead
         title={workspace}
         lede="Live object counts per cluster for this tenant. Counts come from the spoke API as your identity, so anything RBAC hides is absent here too."
         actions={
-          <a className="btn" href={href({ view: "workspace" })}>
+          <button
+            className="btn"
+            onClick={() => {
+              setWorkspace("");
+              navigate({ view: "workspace" });
+            }}
+          >
             Change workspace
-          </a>
+          </button>
         }
       />
       <Overview workspace={workspace} overview={overview} />
@@ -105,7 +113,7 @@ function Picker({ onOpen }: { onOpen: (workspace: string) => void }) {
   );
 }
 
-function Overview({ workspace, overview }: { workspace: string; overview: AsyncState<WorkspaceOverview> }) {
+function Overview({ workspace, overview }: { workspace: string; overview: AsyncState<WorkspaceOverview | undefined> }) {
   if (overview.pending && !overview.data) {
     return (
       <div className="grid clusters">

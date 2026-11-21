@@ -44,7 +44,7 @@ concurrency:
 jobs:
   go:
     name: build + unit
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -74,7 +74,7 @@ jobs:
   # which stops at the nested go.mod. Its dependency graph is kept small on
   # purpose: an SDK should get CRD types, not controller-runtime.
   apis:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 10
     defaults:
       run:
@@ -100,7 +100,7 @@ jobs:
           fi
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -131,7 +131,7 @@ jobs:
   # Catches everything except RBAC (envtest's identity is cluster-admin) and
   # anything that needs a scheduler — those are the e2e job's reason to exist.
   integration:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -186,7 +186,7 @@ jobs:
   # while envtest, whose identity is cluster-admin, reports green.
   e2e:
     name: e2e (kind)
-    runs-on: ubuntu-latest
+    runs-on: bz1
     # Deliberately tight. A chart change that breaks reconciliation fails in
     # minutes; a job that hangs waiting on a pod should fail at the timeout,
     # not hold a runner for the default six hours.
@@ -295,7 +295,7 @@ jobs:
   # proxied request was a 403 that no single-cluster test could see.
   fleet:
     name: fleet (kind x2 + hub)
-    runs-on: ubuntu-latest
+    runs-on: bz1
     # Two clusters, not one, and the driver bounds each kpctl call so a
     # stalled fan-out fails as a named timeout rather than running the clock.
     timeout-minutes: 35
@@ -350,7 +350,7 @@ jobs:
           retention-days: 7
 
   web:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

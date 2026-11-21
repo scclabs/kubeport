@@ -24,7 +24,7 @@ env:
 
 jobs:
   images:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     strategy:
       fail-fast: false
       matrix:
@@ -75,7 +75,7 @@ jobs:
   # here rather than in the matrix above so the matrix stays "distroless static
   # binaries" and this stays "has a shell".
   image-helper:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -112,7 +112,7 @@ jobs:
   # agents that drive it all want a single static binary for their own
   # platform. Building all four here keeps them one tag and one checksum file.
   binaries:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -159,7 +159,7 @@ jobs:
             dist/checksums.txt
 
   charts:
-    runs-on: ubuntu-latest
+    runs-on: bz1
     needs: images
     steps:
       - uses: actions/checkout@v4

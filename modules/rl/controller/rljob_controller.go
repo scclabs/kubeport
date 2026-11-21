@@ -96,6 +96,12 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
+	// Terminal jobs stay finished: pod deletion watches must not recreate pods
+	// after the job has succeeded or failed.
+	if job.Status.Phase == wellknown.PhaseSucceeded || job.Status.Phase == wellknown.PhaseFailed {
+		return ctrl.Result{}, nil
+	}
+
 	// Validate the weight-sync mode before creating anything: a job that
 	// would train against stale weights must not start at all.
 	env, err := rlpack.WeightSyncEnv(&job)
@@ -109,36 +115,54 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if job.Spec.Suspend {
 		return ctrl.Result{}, r.suspend(ctx, &job, base, ns)
 	}
+	kubeutil.RemoveCondition(&job.Status.Conditions, condSuspended)
 
 	// Resolve flavors and resource pools up front; a missing or disallowed pool
 	// is a user error worth reporting clearly rather than leaving pods Pending.
 	rolloutFlavor, err := r.flavor(ctx, job.Spec.Rollout.InstanceType)
 	if err != nil {
-		return ctrl.Result{}, r.reportError(ctx, &job, base, condRollout, err)
+		return r.reportError(ctx, &job, base, condRollout, err)
 	}
 	trainerFlavor, err := r.flavor(ctx, job.Spec.Trainer.InstanceType)
 	if err != nil {
-		return ctrl.Result{}, r.reportError(ctx, &job, base, condTrainer, err)
+		return r.reportError(ctx, &job, base, condTrainer, err)
 	}
 	rolloutPool, err := r.pool(ctx, job.Spec.Rollout.ResourcePool, job.Spec.Workspace, job.Spec.Rollout.InstanceType)
 	if err != nil {
-		return ctrl.Result{}, r.reportError(ctx, &job, base, condRollout, err)
+		return r.reportError(ctx, &job, base, condRollout, err)
 	}
 	trainerPool, err := r.pool(ctx, job.Spec.Trainer.ResourcePool, job.Spec.Workspace, job.Spec.Trainer.InstanceType)
 	if err != nil {
-		return ctrl.Result{}, r.reportError(ctx, &job, base, condTrainer, err)
+		return r.reportError(ctx, &job, base, condTrainer, err)
 	}
 
 	if err := r.ensureRollout(ctx, &job, rolloutPool, rolloutFlavor); err != nil {
-		return ctrl.Result{}, r.reportError(ctx, &job, base, condRollout, err)
+		return r.reportError(ctx, &job, base, condRollout, err)
 	}
 	if err := r.ensureTrainers(ctx, &job, trainerPool, trainerFlavor); err != nil {
-		return ctrl.Result{}, r.reportError(ctx, &job, base, condTrainer, err)
+		return r.reportError(ctx, &job, base, condTrainer, err)
 	}
 	envReady, envReason := r.ensureEnvironment(ctx, &job, ns)
 
 	if err := r.project(ctx, &job, ns, envReady, envReason); err != nil {
 		return ctrl.Result{}, err
+	}
+
+	// If all trainer pods succeeded, tear down rollout pods and release the
+	// environment sandbox claim so GPU and sandbox capacity return immediately.
+	if job.Status.Phase == wellknown.PhaseSucceeded {
+		if err := r.deleteRolePods(ctx, &job, ns, rlpack.RoleRollout); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.releaseEnvClaim(ctx, &job, ns); err != nil {
+			return ctrl.Result{}, err
+		}
+		job.Status.RolloutReady = false
+		job.Status.EnvReady = false
+		if err := r.writeStatus(ctx, &job, base); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
 	}
 
 	if err := r.writeStatus(ctx, &job, base); err != nil {
@@ -147,7 +171,7 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	// A job that ran out of time is stopped, not failed: the checkpoints it
 	// wrote are still valid, and the next job resumes from them.
-	if job.Spec.MaxRuntimeSeconds > 0 && job.Status.Phase == wellknown.PhaseRunning && job.CreationTimestamp.Add(time.Duration(job.Spec.MaxRuntimeSeconds)*time.Second).Before(r.Now()) {
+	if job.Spec.MaxRuntimeSeconds > 0 && job.Status.Phase == wellknown.PhaseRunning && job.CreationTimestamp.Add(time.Duration(job.Spec.MaxRuntimeSeconds)*time.Second).Before(r.now()) {
 		ctrl.LoggerFrom(ctx).Info("rl job exceeded maxRuntimeSeconds", "job", job.Name)
 		return ctrl.Result{}, r.stop(ctx, &job, ns)
 	}
@@ -366,10 +390,13 @@ func (r *RLJobReconciler) rolePods(ctx context.Context, job *rlv1alpha1.RLJob, n
 
 // aggregatePhase combines the three role phases into the job phase.
 func aggregatePhase(job *rlv1alpha1.RLJob, rollout, trainer string, envReady bool) string {
+	envSatisfied := job.Spec.Environment == nil || job.Spec.Environment.SandboxPool == "" || envReady
 	switch {
 	case rollout == wellknown.PhaseFailed || trainer == wellknown.PhaseFailed:
 		return wellknown.PhaseFailed
-	case rollout == wellknown.PhaseRunning && trainer == wellknown.PhaseRunning && (job.Spec.Environment == nil || envReady):
+	case trainer == wellknown.PhaseSucceeded:
+		return wellknown.PhaseSucceeded
+	case rollout == wellknown.PhaseRunning && trainer == wellknown.PhaseRunning && envSatisfied:
 		return wellknown.PhaseRunning
 	default:
 		return wellknown.PhaseStarting
@@ -414,8 +441,9 @@ func (r *RLJobReconciler) ensureService(ctx context.Context, job *rlv1alpha1.RLJ
 	return nil
 }
 
-// suspend stops every role pod but keeps the job and its checkpoints. The
-// trainer restarts from the latest checkpoint when the job resumes.
+// suspend stops every role pod and releases the environment SandboxClaim while
+// keeping the job and its checkpoints. The trainer restarts from the latest
+// checkpoint when the job resumes.
 func (r *RLJobReconciler) suspend(ctx context.Context, job, base *rlv1alpha1.RLJob, ns string) error {
 	if err := r.deleteRolePods(ctx, job, ns, rlpack.RoleRollout); err != nil {
 		return err
@@ -423,9 +451,13 @@ func (r *RLJobReconciler) suspend(ctx context.Context, job, base *rlv1alpha1.RLJ
 	if err := r.deleteRolePods(ctx, job, ns, rlpack.RoleTrainer); err != nil {
 		return err
 	}
+	if err := r.releaseEnvClaim(ctx, job, ns); err != nil {
+		return err
+	}
 	job.Status.Phase = wellknown.PhasePaused
 	job.Status.RolloutReady = false
 	job.Status.TrainerReady = false
+	job.Status.EnvReady = false
 	r.setCondition(job, condSuspended, metav1.ConditionTrue, "UserRequested", "spec.suspend is true")
 	return r.writeStatus(ctx, job, base)
 }
@@ -438,8 +470,14 @@ func (r *RLJobReconciler) stop(ctx context.Context, job *rlv1alpha1.RLJob, ns st
 	if err := r.deleteRolePods(ctx, job, ns, rlpack.RoleTrainer); err != nil {
 		return err
 	}
+	if err := r.releaseEnvClaim(ctx, job, ns); err != nil {
+		return err
+	}
 	base := job.DeepCopy()
 	job.Status.Phase = wellknown.PhaseSucceeded
+	job.Status.RolloutReady = false
+	job.Status.TrainerReady = false
+	job.Status.EnvReady = false
 	r.setCondition(job, condTrainer, metav1.ConditionFalse, "MaxRuntimeExceeded", "the job reached maxRuntimeSeconds and was stopped")
 	return r.writeStatus(ctx, job, base)
 }
@@ -457,14 +495,33 @@ func (r *RLJobReconciler) deleteRolePods(ctx context.Context, job *rlv1alpha1.RL
 	return nil
 }
 
-// reportError records a role-level failure and stops the reconcile.
-func (r *RLJobReconciler) reportError(ctx context.Context, job, base *rlv1alpha1.RLJob, condType string, cause error) error {
+// releaseEnvClaim deletes the job's SandboxClaim if one exists so the leased
+// sandbox returns to its pool instead of leaking until TTL expiry.
+func (r *RLJobReconciler) releaseEnvClaim(ctx context.Context, job *rlv1alpha1.RLJob, ns string) error {
+	if job.Spec.Environment == nil || job.Spec.Environment.SandboxPool == "" {
+		return nil
+	}
+	claim := &sandboxv1alpha1.SandboxClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      rlpack.EnvClaimName(job),
+			Namespace: ns,
+		},
+	}
+	if err := r.Delete(ctx, claim); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete sandbox claim %s/%s: %w", ns, claim.Name, err)
+	}
+	return nil
+}
+
+// reportError records a role-level failure and requeues so missing flavors or
+// pools are picked up automatically once created.
+func (r *RLJobReconciler) reportError(ctx context.Context, job, base *rlv1alpha1.RLJob, condType string, cause error) (ctrl.Result, error) {
 	job.Status.Phase = wellknown.PhasePending
 	r.setCondition(job, condType, metav1.ConditionFalse, "SetupFailed", cause.Error())
 	if err := r.writeStatus(ctx, job, base); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
-	return nil
+	return ctrl.Result{RequeueAfter: RequeueRL}, nil
 }
 
 // finalize deletes role pods and the env claim before the job disappears.
@@ -477,12 +534,22 @@ func (r *RLJobReconciler) finalize(ctx context.Context, job *rlv1alpha1.RLJob, n
 			return err
 		}
 	}
+	if err := r.releaseEnvClaim(ctx, job, ns); err != nil {
+		return err
+	}
 	base := job.DeepCopy()
 	kubeutil.RemoveFinalizer(job, wellknown.FinalizerRL)
 	if err := r.Patch(ctx, job, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("remove rl job finalizer: %w", err)
 	}
 	return nil
+}
+
+func (r *RLJobReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 func (r *RLJobReconciler) setCondition(job *rlv1alpha1.RLJob, condType string, status metav1.ConditionStatus, reason, msg string) {

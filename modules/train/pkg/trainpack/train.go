@@ -85,9 +85,13 @@ func RendezvousEnv(job *trainv1alpha1.TrainJob, rank int32) map[string]string {
 	env["LOCAL_RANK"] = "0"
 	env["KP_TRAIN_FRAMEWORK"] = string(job.Spec.Framework)
 	env["KP_TRAIN_JOB"] = job.Name
-	env["NCCL_SOCKET_IFNAME"] = "eth0"
+	if _, exists := env["NCCL_SOCKET_IFNAME"]; !exists {
+		env["NCCL_SOCKET_IFNAME"] = "eth0"
+	}
 	if job.Spec.RDMA {
-		env["NCCL_IB_HCA"] = "mlx5"
+		if _, exists := env["NCCL_IB_HCA"]; !exists {
+			env["NCCL_IB_HCA"] = "mlx5"
+		}
 	}
 	if cp := job.Spec.Checkpoint; cp != nil {
 		env["KP_CHECKPOINT_VOLUME"] = cp.Volume
@@ -178,6 +182,15 @@ func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Resourc
 	return pod
 }
 
+// AttachGang wires a worker pod into the job's Volcano PodGroup.
+func AttachGang(pod *corev1.Pod, job *trainv1alpha1.TrainJob) {
+	if pod.Annotations == nil {
+		pod.Annotations = map[string]string{}
+	}
+	pod.Annotations["scheduling.k8s.io/group-name"] = job.Name
+	pod.Spec.SchedulerName = "volcano"
+}
+
 // MasterService is the headless service that gives rank 0 stable DNS.
 func MasterService(job *trainv1alpha1.TrainJob) *corev1.Service {
 	svc := kubeutil.ServiceFor(
@@ -188,6 +201,7 @@ func MasterService(job *trainv1alpha1.TrainJob) *corev1.Service {
 		job,
 	)
 	svc.Spec.ClusterIP = corev1.ClusterIPNone
+	svc.Spec.PublishNotReadyAddresses = true
 	return svc
 }
 

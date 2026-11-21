@@ -22,6 +22,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -132,7 +133,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			if wsErr := r.Get(ctx, client.ObjectKey{Name: job.Spec.Workspace}, &ws); wsErr == nil {
 				wsPtr = &ws
 			}
-			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, "train"); vErr != nil {
+			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadTrain); vErr != nil {
 				r.setState(&job, wellknown.PhasePending, condWorkers, metav1.ConditionFalse, "ResourcePoolDenied", vErr.Error())
 				return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
 			}
@@ -146,10 +147,25 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.suspend(ctx, &job, base, ns)
 	}
 
-	if err := r.ensureGang(ctx, &job, &it.Spec); err != nil {
+	// Wait for terminating workers from a prior retry or suspend before spawning
+	// replacements or re-counting a failure attempt.
+	existingWorkers, err := r.listWorkers(ctx, &job, ns)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, ns); err != nil {
+	for i := range existingWorkers {
+		if !existingWorkers[i].DeletionTimestamp.IsZero() {
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
+	}
+
+	gangEnabled := job.Spec.Workers > 1 && r.gangInstalled()
+	if gangEnabled {
+		if err := r.ensureGang(ctx, &job, &it.Spec); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, ns, gangEnabled); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -249,7 +265,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 }
 
 // ensureTopology creates the master service and every worker pod.
-func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string) error {
+func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string, gangEnabled bool) error {
 	svc := trainpack.MasterService(job)
 	var live corev1.Service
 	if err := r.Get(ctx, client.ObjectKeyFromObject(svc), &live); apierrors.IsNotFound(err) {
@@ -265,6 +281,9 @@ func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alp
 
 	for rank := int32(0); rank < job.Spec.Workers; rank++ {
 		desired := trainpack.WorkerWithPool(job, pool, it, rank)
+		if gangEnabled {
+			trainpack.AttachGang(desired, job)
+		}
 		var cur corev1.Pod
 		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: desired.Name}, &cur)
 		if err == nil {
@@ -288,6 +307,9 @@ func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alp
 // A cluster without Volcano is a supported configuration, so absence must be a
 // quiet "no gang" rather than an error that blocks every multi-node job.
 func (r *TrainJobReconciler) gangInstalled() bool {
+	if r.RESTMapper() == nil {
+		return false
+	}
 	_, err := r.RESTMapper().RESTMapping(trainpack.GangGroupGVK.GroupKind(), trainpack.GangGroupGVK.Version)
 	return err == nil
 }
@@ -392,9 +414,11 @@ func (r *TrainJobReconciler) finalize(ctx context.Context, job *trainv1alpha1.Tr
 	if !kubeutil.HasFinalizer(job, wellknown.FinalizerTrainJob) {
 		return nil
 	}
-	pg := trainpack.PodGroup(job)
-	if err := kubeutil.DeleteIfExists(ctx, r.Client, pg); err != nil {
-		return err
+	if r.gangInstalled() {
+		pg := trainpack.PodGroup(job)
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, pg); err != nil && !meta.IsNoMatchError(err) {
+			return err
+		}
 	}
 	base := job.DeepCopy()
 	kubeutil.RemoveFinalizer(job, wellknown.FinalizerTrainJob)

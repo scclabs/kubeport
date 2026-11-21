@@ -77,7 +77,10 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	base := pool.DeepCopy()
 
-	ns := wellknown.WorkspaceNamespace(pool.Spec.Workspace)
+	ns := pool.Namespace
+	if pool.Spec.Workspace != "" {
+		ns = wellknown.WorkspaceNamespace(pool.Spec.Workspace)
+	}
 	if !pool.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalize(ctx, &pool)
 	}
@@ -107,6 +110,14 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, err
 	}
 
+	// Reap failed unclaimed sandboxes before sizing so crashed warm pods are
+	// replaced promptly rather than occupying warm capacity forever.
+	if reaped, err := r.reapFailedWarm(ctx, ns, list); err != nil {
+		return ctrl.Result{}, err
+	} else if reaped > 0 {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	templateHash := sandboxpack.TemplateHash(&pool)
 	// Refresh idle warm sandboxes whose template hash drifted after a pool spec
 	// update (e.g., new image, flavor, or runtime class). Claimed sandboxes are
@@ -117,7 +128,8 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
-	warm, claimed := classify(&pool, list)
+	active := activeSandboxes(list)
+	warm, claimed := classify(&pool, active)
 
 	// Target: warm pool full plus one slot per outstanding claim. Capping at
 	// maxPoolSize is what makes a request queue rather than overrun the host.
@@ -127,7 +139,7 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	created := 0
-	for len(list) < target {
+	for len(active) < target {
 		seq := nextSequence(&pool, list)
 		sbx := &sandboxv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{
 			Name:        sandboxpack.SandboxName(pool.Name, seq),
@@ -142,9 +154,10 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		if err := r.Create(ctx, sbx); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				// A previous reconcile created it and the cache has not caught
-				// up; record the name in list so the next iteration picks a new
-				// sequence instead of spinning on the same name.
+				// up; record the name in list/active so the next iteration picks
+				// a new sequence instead of spinning on the same name.
 				list = append(list, *sbx)
+				active = append(active, *sbx)
 				created++
 				continue
 			}
@@ -152,22 +165,25 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 			return ctrl.Result{}, r.writePoolStatus(ctx, &pool, base)
 		}
 		list = append(list, *sbx)
+		active = append(active, *sbx)
 		created++
 	}
 
 	// Shrink from the highest sequence down: warm sandboxes are
 	// indistinguishable, but keeping the oldest ones makes `kpctl` output and
 	// dashboards stable while a pool is resizing.
-	// The list is a cached read, so a sandbox may have been claimed between
-	// the list and the delete. prune re-reads before deleting; without that a
-	// resize race would destroy a warm sandbox an agent had just been handed.
-	if excess := len(list) - target; excess > 0 {
-		if err := r.prune(ctx, ns, list, excess); err != nil {
+	// Only active (non-terminating, non-releasing) sandboxes count toward excess
+	// so terminating sandboxes never cause live warm capacity to be over-pruned.
+	pruned := 0
+	if excess := len(active) - target; excess > 0 {
+		pruned, err = r.prune(ctx, ns, active, excess)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
-	pool.Status.Warm = int32(warm + created)
+	warmCount := max(warm+created-pruned, 0)
+	pool.Status.Warm = int32(warmCount)
 	pool.Status.Claimed = int32(claimed)
 	pool.Status.Total = pool.Status.Warm + pool.Status.Claimed
 	pool.Status.Phase = phaseFor(pool.Status.Warm, pool.Status.Claimed)
@@ -200,6 +216,20 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	return ctrl.Result{RequeueAfter: RequeuePool}, nil
 }
 
+// activeSandboxes returns the subset of list that is neither terminating nor
+// releasing.
+func activeSandboxes(list []sandboxv1alpha1.Sandbox) []sandboxv1alpha1.Sandbox {
+	out := make([]sandboxv1alpha1.Sandbox, 0, len(list))
+	for i := range list {
+		sbx := &list[i]
+		if !sbx.DeletionTimestamp.IsZero() || sbx.Status.Phase == sandboxpack.PhaseReleasing {
+			continue
+		}
+		out = append(out, *sbx)
+	}
+	return out
+}
+
 // classify splits the pool's sandboxes into warm and claimed.
 //
 // A sandbox whose claim vanished still counts as claimed until its own
@@ -226,6 +256,36 @@ func classify(pool *sandboxv1alpha1.SandboxPool, list []sandboxv1alpha1.Sandbox)
 	return warm, claimed
 }
 
+// reapFailedWarm deletes unclaimed sandboxes in PhaseFailed so the pool can
+// replace them with healthy warm slots.
+func (r *PoolReconciler) reapFailedWarm(ctx context.Context, ns string, list []sandboxv1alpha1.Sandbox) (int, error) {
+	reaped := 0
+	for i := range list {
+		sbx := &list[i]
+		if !sbx.DeletionTimestamp.IsZero() || sbx.Status.Phase != wellknown.PhaseFailed {
+			continue
+		}
+		if sbx.Status.ClaimRef != "" || sbx.Annotations[wellknown.AnnotationClaimRef] != "" {
+			continue
+		}
+		live := &sandboxv1alpha1.Sandbox{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: sbx.Name}, live); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return reaped, fmt.Errorf("re-read failed sandbox %s: %w", sbx.Name, err)
+		}
+		if live.Status.ClaimRef != "" || live.Annotations[wellknown.AnnotationClaimRef] != "" || live.Status.Phase != wellknown.PhaseFailed {
+			continue
+		}
+		if err := r.Delete(ctx, live); err != nil && !apierrors.IsNotFound(err) {
+			return reaped, fmt.Errorf("reap failed sandbox %s: %w", sbx.Name, err)
+		}
+		reaped++
+	}
+	return reaped, nil
+}
+
 // nextSequence returns the first unused suffix, so a pruned number is reused
 // instead of the counter drifting upward forever.
 func nextSequence(pool *sandboxv1alpha1.SandboxPool, list []sandboxv1alpha1.Sandbox) int32 {
@@ -247,8 +307,8 @@ func nextSequence(pool *sandboxv1alpha1.SandboxPool, list []sandboxv1alpha1.Sand
 }
 
 // prune deletes the n highest-numbered sandboxes, skipping any that a claim
-// picked up since the list was read.
-func (r *PoolReconciler) prune(ctx context.Context, ns string, list []sandboxv1alpha1.Sandbox, n int) error {
+// picked up since the list was read, and returns how many were pruned.
+func (r *PoolReconciler) prune(ctx context.Context, ns string, list []sandboxv1alpha1.Sandbox, n int) (int, error) {
 	sorted := make([]sandboxv1alpha1.Sandbox, len(list))
 	copy(sorted, list)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name > sorted[j].Name })
@@ -264,18 +324,18 @@ func (r *PoolReconciler) prune(ctx context.Context, ns string, list []sandboxv1a
 				deleted++
 				continue
 			}
-			return fmt.Errorf("re-read sandbox %s: %w", name, err)
+			return deleted, fmt.Errorf("re-read sandbox %s: %w", name, err)
 		}
 		if live.Status.ClaimRef != "" || live.Status.Phase == sandboxpack.PhaseClaimed ||
 			live.Annotations[wellknown.AnnotationClaimRef] != "" {
 			continue
 		}
 		if err := r.Delete(ctx, live); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("prune sandbox %s: %w", name, err)
+			return deleted, fmt.Errorf("prune sandbox %s: %w", name, err)
 		}
 		deleted++
 	}
-	return nil
+	return deleted, nil
 }
 
 // refreshStaleWarm deletes idle warm sandboxes whose template hash annotation

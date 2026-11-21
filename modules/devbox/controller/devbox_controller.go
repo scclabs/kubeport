@@ -77,7 +77,15 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	base := db.DeepCopy()
-	now := r.Now()
+	nowFn := r.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
+	if !db.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, &db, ns)
+	}
 	// A DevBox is commonly applied in the same manifest as the Workspace that
 	// owns its namespace, and the two controllers race. Nothing watches the
 	// namespace's birth on this object's behalf, so without this wait the first
@@ -89,16 +97,31 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 
-	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
-	if !db.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.finalize(ctx, &db, ns)
-	}
 	if !kubeutil.HasFinalizer(&db, wellknown.FinalizerDevbox) {
 		kubeutil.AddFinalizer(&db, wellknown.FinalizerDevbox)
 		if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
+	// Sync external activity heartbeat annotations into Status.LastActiveAt so
+	// idle-shutdown reflects real activity and allows resuming after auto-pause.
+	if raw := db.Annotations[wellknown.AnnotationLastActiveAt]; raw != "" {
+		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+			if db.Status.LastActiveAt == nil || parsed.After(db.Status.LastActiveAt.Time) {
+				t := metav1.NewTime(parsed)
+				db.Status.LastActiveAt = &t
+			}
+		}
+	}
+	// When a box was paused (including by idle-shutdown) and the user explicitly
+	// resumes it (generation bumped with suspend != true), refresh LastActiveAt
+	// so idle-shutdown does not immediately re-pause it before the pod starts.
+	explicitlySuspended := (db.Spec.Suspend != nil && *db.Spec.Suspend) || (db.Spec.Suspend == nil && db.Spec.StartSuspended)
+	if db.Status.Phase == wellknown.PhasePaused && !explicitlySuspended && db.Generation != db.Status.ObservedGeneration {
+		t := metav1.NewTime(now)
+		db.Status.LastActiveAt = &t
 	}
 
 	// The flavor is the single input that decides the resource request; an
@@ -134,6 +157,10 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if devboxpack.RequireSuspended(&db, now) {
 		return ctrl.Result{}, r.pause(ctx, &db, base, ns)
 	}
+	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
+		Type: condPaused, Status: metav1.ConditionFalse, Reason: "Active",
+		Message: "devbox is active", ObservedGeneration: db.Generation,
+	})
 
 	if err := r.ensureDisk(ctx, &db, ns); err != nil {
 		r.setState(&db, wellknown.PhaseFailed, condDisk, metav1.ConditionFalse, "DiskApplyFailed", err.Error())
@@ -192,7 +219,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if db.Spec.IdleShutdownMinutes > 0 {
 		idle, deadline := devboxpack.IdleDeadline(&db, now)
 		if !idle {
-			if d := time.Until(deadline); d < requeue && d > 0 {
+			if d := deadline.Sub(now); d < requeue && d > 0 {
 				requeue = d
 			}
 		}
@@ -211,6 +238,7 @@ func (r *DevBoxReconciler) pause(ctx context.Context, db, base *devboxv1alpha1.D
 	}
 	db.Status.Phase = wellknown.PhasePaused
 	db.Status.PodName = ""
+	db.Status.NodeName = ""
 	db.Status.SSHHost = ""
 	db.Status.SSHPort = 0
 	r.setState(db, wellknown.PhasePaused, condPod, metav1.ConditionFalse, "Paused", "devbox is suspended; the system disk is retained")

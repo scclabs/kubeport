@@ -87,6 +87,43 @@ func Resolve(root, name string) (string, error) {
 	return absFull, nil
 }
 
+// CheckWithinRoot proves that the deepest existing ancestor of p (and p itself
+// if it exists as a directory or non-symlink) resolves within the canonical root.
+func CheckWithinRoot(root, p string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	if canon, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = canon
+	}
+	cur, err := filepath.Abs(p)
+	if err != nil {
+		return err
+	}
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			rel, err := filepath.Rel(absRoot, resolved)
+			if err != nil {
+				return err
+			}
+			if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return errors.New("path follows a symlink out of the volume")
+			}
+			return nil
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return errors.New("path follows a symlink out of the volume")
+		}
+		cur = parent
+	}
+}
+
 // List answers one directory.
 //
 // A caller path that is a regular file lists that file alone, so `kpctl storage
@@ -97,14 +134,20 @@ func List(root, name string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := os.Stat(full)
+	if err := CheckWithinRoot(root, filepath.Dir(full)); err != nil {
+		return nil, err
+	}
+	st, err := os.Lstat(full)
 	if err != nil {
 		return nil, err
 	}
 	base := path.Clean("/" + strings.ReplaceAll(name, "\\", "/"))
 
-	if !st.IsDir() {
+	if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
 		return []Entry{entryFor(base, filepath.Base(full), full, st)}, nil
+	}
+	if err := CheckWithinRoot(root, full); err != nil {
+		return nil, err
 	}
 	ents, err := os.ReadDir(full)
 	if err != nil {

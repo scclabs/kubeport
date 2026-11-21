@@ -22,9 +22,12 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sandboxv1alpha1 "github.com/scclabs/kubeport/apis/sandbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -43,11 +46,12 @@ const RequeueClaim = 20 * time.Second
 
 // ClaimReconciler binds SandboxClaims to sandboxes.
 //
-// Binding is a compare-and-set on the Sandbox: the claim writes its name into
-// status.claimRef only if that field is empty, and reads it back to confirm it
-// won. Two agents claiming at once therefore cannot both believe they hold the
-// same sandbox — which matters more than speed, because the sandbox has no
-// per-tenant boundary inside it.
+// Binding is an optimistic-locked compare-and-set on the Sandbox: the claim
+// writes its name into status.claimRef with resourceVersion precondition only
+// if that field is empty, and reads it back to confirm it won. Two agents
+// claiming at once therefore cannot both believe they hold the same sandbox —
+// which matters more than speed, because the sandbox has no per-tenant
+// boundary inside it.
 type ClaimReconciler struct {
 	client.Client
 	Now func() time.Time
@@ -60,9 +64,26 @@ func (r *ClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&sandboxv1alpha1.SandboxClaim{}).
-		Owns(&sandboxv1alpha1.Sandbox{}).
+		Watches(&sandboxv1alpha1.Sandbox{}, handler.EnqueueRequestsFromMapFunc(sandboxToClaimRequests)).
 		Named("sandboxclaim").
 		Complete(r)
+}
+
+func sandboxToClaimRequests(_ context.Context, obj client.Object) []reconcile.Request {
+	sbx, ok := obj.(*sandboxv1alpha1.Sandbox)
+	if !ok {
+		return nil
+	}
+	claim := sbx.Status.ClaimRef
+	if claim == "" {
+		claim = sbx.Annotations[wellknown.AnnotationClaimRef]
+	}
+	if claim == "" {
+		return nil
+	}
+	return []reconcile.Request{{
+		NamespacedName: types.NamespacedName{Namespace: sbx.Namespace, Name: claim},
+	}}
 }
 
 // Reconcile binds, renews or releases one claim.
@@ -72,25 +93,45 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	base := sc.DeepCopy()
-	now := r.Now()
-	ns := wellknown.WorkspaceNamespace(sc.Spec.Workspace)
+	now := r.now()
+	ns := sc.Namespace
+	if sc.Spec.Workspace != "" {
+		ns = wellknown.WorkspaceNamespace(sc.Spec.Workspace)
+	}
 
 	if !sc.DeletionTimestamp.IsZero() {
-		// Deleting a claim returns its sandbox to the pool rather than
-		// destroying it: the pool then decides whether the capacity is still
-		// wanted, which is the same decision it makes for any warm slot.
+		// Deleting a claim releases its bound sandbox before the claim disappears
+		// so capacity is reclaimed immediately rather than waiting for TTL.
 		if sc.Status.SandboxName != "" {
 			if err := r.release(ctx, ns, sc.Status.SandboxName); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
+		if kubeutil.RemoveFinalizer(&sc, wellknown.FinalizerSandbox) {
+			if err := r.Patch(ctx, &sc, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("remove sandboxclaim finalizer: %w", err)
+			}
+		}
 		return ctrl.Result{}, nil
+	}
+
+	// Released claims are terminal audit records: never re-bind them even when
+	// released via TTL expiry (where spec.released remains false).
+	if sc.Status.Phase == sandboxpack.ClaimPhaseReleased {
+		return ctrl.Result{}, nil
+	}
+
+	if kubeutil.AddFinalizer(&sc, wellknown.FinalizerSandbox) {
+		if err := r.Patch(ctx, &sc, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add sandboxclaim finalizer: %w", err)
+		}
+		base = sc.DeepCopy()
 	}
 
 	// Explicit release comes before TTL: the caller asked, so the sandbox is
 	// recyclable immediately even if its deadline has not arrived.
 	if sc.Spec.Released {
-		if err := r.releaseSession(ctx, &sc, ns); err != nil {
+		if err := r.releaseSession(ctx, &sc, ns, now); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.writeClaimStatus(ctx, &sc, base)
@@ -108,7 +149,7 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// TTL is enforced here rather than on the sandbox so the claim is the
 	// single source of truth for "who may still use this".
 	if sandboxpack.Expired(sc.Status.ExpiresAt, now) {
-		if err := r.releaseSession(ctx, &sc, ns); err != nil {
+		if err := r.releaseSession(ctx, &sc, ns, now); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := r.writeClaimStatus(ctx, &sc, base); err != nil {
@@ -123,7 +164,12 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return ctrl.Result{}, err
 		}
 		if !bound {
-			if age := now.Sub(sc.CreationTimestamp.Time); age > ClaimQueueTimeout && sc.Spec.WaitPolicy != "WaitForWarm" {
+			if sc.Spec.WaitPolicy == "Immediate" {
+				r.setClaimState(&sc, wellknown.PhaseFailed, "PoolExhausted",
+					"no sandbox immediately available in pool "+sc.Spec.Pool)
+				return ctrl.Result{}, r.writeClaimStatus(ctx, &sc, base)
+			}
+			if !sc.CreationTimestamp.IsZero() && now.Sub(sc.CreationTimestamp.Time) > ClaimQueueTimeout {
 				r.setClaimState(&sc, wellknown.PhaseFailed, "PoolExhausted",
 					fmt.Sprintf("no sandbox became available within %s", ClaimQueueTimeout))
 				return ctrl.Result{}, r.writeClaimStatus(ctx, &sc, base)
@@ -154,12 +200,13 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if deadline, ok := sandboxpack.TTLLimit(&sc, &pool, now); ok {
 			t := metav1.NewTime(deadline)
 			sc.Status.ExpiresAt = &t
+			sbxBase := sbx.DeepCopy()
 			sbx.Status.ExpiresAt = &t
 			if sbx.Status.ClaimedAt == nil {
 				at := metav1.NewTime(now)
 				sbx.Status.ClaimedAt = &at
 			}
-			if err := r.Status().Patch(ctx, &sbx, client.MergeFrom(sbx.DeepCopy())); err != nil && !apierrors.IsNotFound(err) {
+			if err := r.Status().Patch(ctx, &sbx, client.MergeFrom(sbxBase)); err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("patch sandbox expiry: %w", err)
 			}
 		}
@@ -182,7 +229,7 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	requeue := RequeueClaim
 	if sc.Status.ExpiresAt != nil {
-		if d := time.Until(sc.Status.ExpiresAt.Time); d > 0 && d < requeue {
+		if d := sc.Status.ExpiresAt.Sub(now); d > 0 && d < requeue {
 			requeue = d
 		}
 	}
@@ -190,7 +237,7 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 // bind attaches the claim to a warm sandbox, creating one under maxPoolSize if
-// no warm sandbox exists and the policy allows waiting.
+// no warm sandbox exists.
 //
 // Returns false when nothing was available this pass.
 func (r *ClaimReconciler) bind(ctx context.Context, sc *sandboxv1alpha1.SandboxClaim, pool *sandboxv1alpha1.SandboxPool, ns string, now time.Time) (bool, error) {
@@ -201,26 +248,35 @@ func (r *ClaimReconciler) bind(ctx context.Context, sc *sandboxv1alpha1.SandboxC
 	// Oldest first: sequence order is creation order, and draining a warm pool
 	// least-recently-created first keeps the newest sandboxes warm.
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	wantHash := sandboxpack.TemplateHash(pool)
 
-	// Claim a warm sandbox with a compare-and-set on status.claimRef.
+	activeCount := 0
+	// Claim a warm sandbox with an optimistic-locked compare-and-set on status.claimRef.
 	for i := range list {
 		sbx := &list[i]
-		if !sbx.DeletionTimestamp.IsZero() || sbx.Status.Phase == wellknown.PhaseFailed {
+		if !sbx.DeletionTimestamp.IsZero() || sbx.Status.Phase == sandboxpack.PhaseReleasing {
+			continue
+		}
+		activeCount++
+		if sbx.Status.Phase == wellknown.PhaseFailed {
 			continue
 		}
 		// An annotation is enough to disqualify a candidate: a sandbox another
-		// claim spawned is unclaimed in status for one round trip, and its
-		// phase is still empty, which is exactly the shape of a warm slot.
+		// claim spawned is unclaimed in status for one round trip.
 		if sbx.Status.ClaimRef != "" || sbx.Status.Phase == sandboxpack.PhaseClaimed ||
-			sbx.Status.Phase == sandboxpack.PhaseReleasing ||
 			sbx.Annotations[wellknown.AnnotationClaimRef] != "" {
 			continue
 		}
-		if sbx.Status.Phase != sandboxpack.PhaseWarm && sbx.Status.Phase != "" {
-			// Still starting; not yet a usable warm slot.
+		// Skip stale warm sandboxes whose template hash no longer matches the
+		// pool spec; PoolReconciler will refresh them.
+		if gotHash := sbx.Annotations[wellknown.AnnotationTemplateHash]; gotHash != "" && gotHash != wantHash {
 			continue
 		}
-		won, err := r.tryClaim(ctx, sc, sbx, now)
+		if sbx.Status.Phase != sandboxpack.PhaseWarm {
+			// Still starting or uninitialized; not yet a usable warm slot.
+			continue
+		}
+		won, err := r.tryClaim(ctx, sc, pool, sbx, now)
 		if err != nil {
 			return false, err
 		}
@@ -230,33 +286,32 @@ func (r *ClaimReconciler) bind(ctx context.Context, sc *sandboxv1alpha1.SandboxC
 	}
 
 	// No warm slot. Under maxPoolSize the claim may create one; at the cap it
-	// queues, and the caller decides how long that is allowed to last.
-	if len(list) >= int(pool.Spec.MaxPoolSize) {
+	// queues (or fails immediately for WaitPolicy=Immediate).
+	if activeCount >= int(pool.Spec.MaxPoolSize) {
 		return false, nil
 	}
 	return r.spawn(ctx, sc, pool, ns, list, now)
 }
 
 // tryClaim is the compare-and-set. It returns true only if this claim won.
-func (r *ClaimReconciler) tryClaim(ctx context.Context, sc *sandboxv1alpha1.SandboxClaim, sbx *sandboxv1alpha1.Sandbox, now time.Time) (bool, error) {
+func (r *ClaimReconciler) tryClaim(ctx context.Context, sc *sandboxv1alpha1.SandboxClaim, pool *sandboxv1alpha1.SandboxPool, sbx *sandboxv1alpha1.Sandbox, now time.Time) (bool, error) {
 	base := sbx.DeepCopy()
 	sbx.Status.ClaimRef = sc.Name
 	sbx.Status.Phase = sandboxpack.PhaseClaimed
 	t := metav1.NewTime(now)
 	sbx.Status.ClaimedAt = &t
-	if deadline, ok := sandboxpack.TTLLimit(sc, &sandboxv1alpha1.SandboxPool{ObjectMeta: metav1.ObjectMeta{Name: sbx.Spec.Pool}}, now); ok && sc.Spec.TTLSeconds > 0 {
+	if deadline, ok := sandboxpack.TTLLimit(sc, pool, now); ok {
 		d := metav1.NewTime(deadline)
 		sbx.Status.ExpiresAt = &d
 	}
-	if err := r.Status().Patch(ctx, sbx, client.MergeFrom(base)); err != nil {
+	if err := r.Status().Patch(ctx, sbx, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		if apierrors.IsConflict(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("patch sandbox %s claimRef: %w", sbx.Name, err)
 	}
 
-	// Read back: a merge patch on status is not an atomic compare-and-set, so
-	// whoever wrote last wins. Only that writer may proceed.
+	// Read back to confirm ownership on clients that do not enforce RV locking.
 	var check sandboxv1alpha1.Sandbox
 	if err := r.Get(ctx, client.ObjectKeyFromObject(sbx), &check); err != nil {
 		return false, client.IgnoreNotFound(err)
@@ -288,7 +343,10 @@ func (r *ClaimReconciler) spawn(ctx context.Context, sc *sandboxv1alpha1.Sandbox
 		// The claim is announced in metadata at creation, not only in the
 		// status patch below: the pool reconciles on its own schedule and a
 		// sandbox it reads as unclaimed is capacity it will prune.
-		Annotations: map[string]string{wellknown.AnnotationClaimRef: sc.Name},
+		Annotations: map[string]string{
+			wellknown.AnnotationClaimRef:     sc.Name,
+			wellknown.AnnotationTemplateHash: sandboxpack.TemplateHash(pool),
+		},
 	}}
 	sbx.Spec = sandboxv1alpha1.SandboxSpec{Pool: pool.Name, Workspace: sc.Spec.Workspace}
 	// Owned by the pool, not the claim: the pool is what reaps sandboxes it
@@ -333,7 +391,7 @@ func (r *ClaimReconciler) spawn(ctx context.Context, sc *sandboxv1alpha1.Sandbox
 
 // releaseSession marks the bound sandbox releasing and empties the claim's
 // binding, so the next reconcile finds it Released.
-func (r *ClaimReconciler) releaseSession(ctx context.Context, sc *sandboxv1alpha1.SandboxClaim, ns string) error {
+func (r *ClaimReconciler) releaseSession(ctx context.Context, sc *sandboxv1alpha1.SandboxClaim, ns string, now time.Time) error {
 	if sc.Status.SandboxName != "" {
 		if err := r.release(ctx, ns, sc.Status.SandboxName); err != nil {
 			return err
@@ -341,7 +399,7 @@ func (r *ClaimReconciler) releaseSession(ctx context.Context, sc *sandboxv1alpha
 	}
 	reason := "Released"
 	msg := "released by request"
-	if sandboxpack.Expired(sc.Status.ExpiresAt, r.Now()) {
+	if sandboxpack.Expired(sc.Status.ExpiresAt, now) {
 		reason = "TTLExpired"
 		msg = "released because the claim TTL elapsed"
 	}
@@ -382,6 +440,13 @@ func (r *ClaimReconciler) release(ctx context.Context, ns, sandbox string) error
 		return fmt.Errorf("delete released sandbox %s: %w", sandbox, err)
 	}
 	return nil
+}
+
+func (r *ClaimReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 func (r *ClaimReconciler) setClaimState(sc *sandboxv1alpha1.SandboxClaim, phase, reason, msg string) {

@@ -21,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -70,8 +71,14 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	base := sbx.DeepCopy()
-	now := r.Now()
-	ns := wellknown.WorkspaceNamespace(sbx.Spec.Workspace)
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
+	}
+	ns := sbx.Namespace
+	if sbx.Spec.Workspace != "" {
+		ns = wellknown.WorkspaceNamespace(sbx.Spec.Workspace)
+	}
 
 	if !sbx.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalize(ctx, &sbx, ns)
@@ -98,6 +105,9 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	if sbx.Spec.Workspace == "" {
 		sbx.Spec.Workspace = pool.Spec.Workspace
+		if ns == "" && sbx.Spec.Workspace != "" {
+			ns = wellknown.WorkspaceNamespace(sbx.Spec.Workspace)
+		}
 	}
 
 	var it workspacev1alpha1.InstanceType
@@ -230,37 +240,13 @@ func (r *SandboxReconciler) ensureNetworkPolicy(ctx context.Context, sbx *sandbo
 	return nil
 }
 
-// equalEgress reports whether two policies express the same egress rules.
-//
-// A reflect.DeepEqual would work, but would also fire on the API server
-// reordering nothing, and a spurious Update on every reconcile is exactly the
-// loop this controller must not have.
+// equalEgress reports whether two policies express the same egress rules,
+// comparing pod selectors, policy types, peers (CIDRs, exceptions, namespace
+// and pod selectors), and destination ports.
 func equalEgress(a, b *networkingv1.NetworkPolicySpec) bool {
-	if len(a.Egress) != len(b.Egress) || len(a.PodSelector.MatchLabels) != len(b.PodSelector.MatchLabels) {
-		return false
-	}
-	for k, v := range a.PodSelector.MatchLabels {
-		if b.PodSelector.MatchLabels[k] != v {
-			return false
-		}
-	}
-	for i := range a.Egress {
-		if len(a.Egress[i].To) != len(b.Egress[i].To) || len(a.Egress[i].Ports) != len(b.Egress[i].Ports) {
-			return false
-		}
-		for j := range a.Egress[i].To {
-			ap, bp := a.Egress[i].To[j], b.Egress[i].To[j]
-			switch {
-			case (ap.IPBlock == nil) != (bp.IPBlock == nil):
-				return false
-			case ap.IPBlock != nil && ap.IPBlock.CIDR != bp.IPBlock.CIDR:
-				return false
-			case (ap.PodSelector == nil) != (bp.PodSelector == nil):
-				return false
-			}
-		}
-	}
-	return true
+	return apiequality.Semantic.DeepEqual(a.PodSelector, b.PodSelector) &&
+		apiequality.Semantic.DeepEqual(a.PolicyTypes, b.PolicyTypes) &&
+		apiequality.Semantic.DeepEqual(a.Egress, b.Egress)
 }
 
 // ensurePod creates the sandbox pod when missing.

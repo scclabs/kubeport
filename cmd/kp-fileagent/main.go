@@ -34,9 +34,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -67,9 +70,10 @@ func main() {
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
-	a := &agent{root: *root, log: log, volumes: map[string]string{}}
+	a := &agent{root: *root, log: log, staticVolumes: map[string]string{}, volumes: map[string]string{}}
 	for _, v := range strings.Split(*volumes, ",") {
 		if v = strings.TrimSpace(v); v != "" {
+			a.staticVolumes[v] = v
 			a.volumes[v] = v
 		}
 	}
@@ -125,8 +129,9 @@ type agent struct {
 	root string
 	log  *slog.Logger
 
-	mu      sync.RWMutex
-	volumes map[string]string // volume name -> mount path inside root
+	mu            sync.RWMutex
+	staticVolumes map[string]string // explicitly configured via --volumes
+	volumes       map[string]string // volume name -> relative mount path inside root
 }
 
 // sharedVolumeGVR is read with the pod's own service account, which the
@@ -161,19 +166,17 @@ func (a *agent) discoverLoop(ctx context.Context, every time.Duration) {
 			next := map[string]string{}
 			for _, item := range list.Items {
 				name := item.GetName()
-				mount := item.GetAnnotations()[wellknown.AnnotationFileMount]
+				mount := strings.TrimSpace(item.GetAnnotations()[wellknown.AnnotationFileMount])
 				if mount == "" {
 					mount = name
 				}
+				if !isSafeRelativeMount(mount) {
+					a.log.Warn("ignoring unsafe volume mount annotation", "volume", name, "mount", mount)
+					continue
+				}
 				next[name] = mount
 			}
-			a.mu.Lock()
-			for k, v := range next {
-				if _, ok := a.volumes[k]; !ok {
-					a.volumes[k] = v
-				}
-			}
-			a.mu.Unlock()
+			a.replaceDiscovered(next)
 		}
 		select {
 		case <-ctx.Done():
@@ -183,6 +186,33 @@ func (a *agent) discoverLoop(ctx context.Context, every time.Duration) {
 	}
 }
 
+func (a *agent) replaceDiscovered(discovered map[string]string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	merged := make(map[string]string, len(a.staticVolumes)+len(discovered))
+	for k, v := range discovered {
+		merged[k] = v
+	}
+	for k, v := range a.staticVolumes {
+		merged[k] = v
+	}
+	a.volumes = merged
+}
+
+// isSafeRelativeMount requires mounts to be relative paths under agent.root
+// with no traversal segments or leading slash.
+func isSafeRelativeMount(mount string) bool {
+	if mount == "" || strings.HasPrefix(mount, "/") || strings.HasPrefix(mount, `\`) || strings.ContainsRune(mount, 0) {
+		return false
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(mount, `\`, "/"), "/") {
+		if seg == ".." || seg == "." || seg == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *agent) names() []string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -190,6 +220,7 @@ func (a *agent) names() []string {
 	for k := range a.volumes {
 		out = append(out, k)
 	}
+	sort.Strings(out)
 	return out
 }
 
@@ -204,14 +235,17 @@ func (a *agent) mountOf(name string) (string, error) {
 		// this agent cannot see.
 		return "", fmt.Errorf("volume %q is not mounted on this cluster", name)
 	}
-	if strings.HasPrefix(mount, "/") {
-		return mount, nil
+	if !isSafeRelativeMount(mount) {
+		return "", fmt.Errorf("volume %q has unsafe mount path", name)
 	}
-	return rootJoin(a.root, mount), nil
-}
-
-func rootJoin(root, child string) string {
-	return strings.TrimRight(root, "/") + "/" + strings.TrimLeft(child, "/")
+	resolved, err := volumeio.Resolve(a.root, mount)
+	if err != nil {
+		return "", fmt.Errorf("volume %q: %w", name, err)
+	}
+	if err := volumeio.CheckWithinRoot(a.root, resolved); err != nil {
+		return "", fmt.Errorf("volume %q: %w", name, err)
+	}
+	return resolved, nil
 }
 
 func (a *agent) handleVolumes(w http.ResponseWriter, _ *http.Request) {
@@ -246,8 +280,34 @@ func (a *agent) handleCat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Query().Get("path")
+	full, err := volumeio.Resolve(mount, p)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "INVALID_PATH", err.Error())
+		return
+	}
+	if err := volumeio.CheckWithinRoot(mount, filepath.Dir(full)); err != nil {
+		writeErr(w, http.StatusForbidden, "PATH_ESCAPES_VOLUME", err.Error())
+		return
+	}
+	info, err := os.Lstat(full)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeErr(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "STAT_FAILED", err.Error())
+		return
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		if err := volumeio.CheckWithinRoot(mount, full); err != nil {
+			writeErr(w, http.StatusForbidden, "PATH_ESCAPES_VOLUME", err.Error())
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/x-tar")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+tarName(p)+`"`)
+	if cd := mime.FormatMediaType("attachment", map[string]string{"filename": tarName(p)}); cd != "" {
+		w.Header().Set("Content-Disposition", cd)
+	}
 	if err := volumeio.WriteTar(w, mount, p); err != nil {
 		// Headers are already out; the client detects the truncation from the
 		// short tar stream rather than from a status line.
@@ -277,7 +337,17 @@ func tarName(p string) string {
 	if p == "" {
 		return "volume.tar"
 	}
-	return p[strings.LastIndex(p, "/")+1:] + ".tar"
+	base := p[strings.LastIndex(p, "/")+1:]
+	base = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || r == ';' {
+			return '_'
+		}
+		return r
+	}, base)
+	if base == "" || base == "." || base == ".." {
+		return "volume.tar"
+	}
+	return base + ".tar"
 }
 
 func cleanPath(p string) string {

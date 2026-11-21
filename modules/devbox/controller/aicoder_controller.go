@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -52,11 +53,12 @@ func (r *AICoderReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&devboxv1alpha1.AICoder{}).
 		Owns(&corev1.Pod{}).
+		Owns(&corev1.Service{}).
 		Named("aicoder").
 		Complete(r)
 }
 
-// Reconcile creates the free instance's pod and publishes its URL.
+// Reconcile creates the free instance's PVC, pod, and service and publishes its URL.
 func (r *AICoderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var aic devboxv1alpha1.AICoder
 	if err := r.Get(ctx, req.NamespacedName, &aic); err != nil {
@@ -74,13 +76,37 @@ func (r *AICoderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			})
 			aic.Status.Phase = wellknown.PhasePending
 			aic.Status.ObservedGeneration = aic.Generation
-			return ctrl.Result{}, r.Status().Patch(ctx, &aic, client.MergeFrom(base))
+			return ctrl.Result{RequeueAfter: time.Minute}, r.Status().Patch(ctx, &aic, client.MergeFrom(base))
 		}
 		return ctrl.Result{}, fmt.Errorf("get instancetype: %w", err)
 	}
 
-	// Reuse the devbox pod builder by projecting the free instance onto a
-	// throwaway DevBox spec: one pod shape means one place to fix it.
+	var poolSpec *workspacev1alpha1.ResourcePoolSpec
+	if aic.Spec.ResourcePool != "" {
+		var pool workspacev1alpha1.ResourcePool
+		if err := r.Get(ctx, client.ObjectKey{Name: aic.Spec.ResourcePool}, &pool); err == nil {
+			poolSpec = &pool.Spec
+			var ws workspacev1alpha1.Workspace
+			var wsPtr *workspacev1alpha1.Workspace
+			if wsErr := r.Get(ctx, client.ObjectKey{Name: aic.Spec.Workspace}, &ws); wsErr == nil {
+				wsPtr = &ws
+			}
+			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadAICoder); vErr != nil {
+				kubeutil.SetCondition(&aic.Status.Conditions, &metav1.Condition{
+					Type: condPod, Status: metav1.ConditionFalse, Reason: "PoolAccessDenied",
+					Message: vErr.Error(), ObservedGeneration: aic.Generation,
+				})
+				aic.Status.Phase = wellknown.PhaseFailed
+				aic.Status.ObservedGeneration = aic.Generation
+				return ctrl.Result{RequeueAfter: time.Minute}, r.Status().Patch(ctx, &aic, client.MergeFrom(base))
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", aic.Spec.ResourcePool, err)
+		}
+	}
+
+	// Reuse the devbox builders by projecting the free instance onto a
+	// throwaway DevBox spec: one pod/disk shape means one place to fix it.
 	projected := &devboxv1alpha1.DevBox{ObjectMeta: metav1.ObjectMeta{Name: aic.Name, Namespace: aic.Namespace}}
 	projected.Spec = devboxv1alpha1.DevBoxSpec{
 		Workspace:    aic.Spec.Workspace,
@@ -90,17 +116,58 @@ func (r *AICoderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		SSHEnabled:   false,
 		Command:      []string{"/usr/local/bin/aicoder", "--listen", fmt.Sprintf("0.0.0.0:%d", AICoderPort)},
 	}
-	desired := devboxpack.Pod(projected, &it.Spec)
+
+	// Provision the system disk PVC referenced by the projected pod spec.
+	pvc := devboxpack.SystemDiskClaim(projected)
+	var existingPVC corev1.PersistentVolumeClaim
+	if err := r.Get(ctx, client.ObjectKeyFromObject(pvc), &existingPVC); apierrors.IsNotFound(err) {
+		if err := ctrl.SetControllerReference(&aic, pvc, r.Scheme()); err != nil {
+			return ctrl.Result{}, fmt.Errorf("own aicoder pvc: %w", err)
+		}
+		if err := r.Create(ctx, pvc); err != nil && !apierrors.IsAlreadyExists(err) {
+			return ctrl.Result{}, fmt.Errorf("create aicoder pvc: %w", err)
+		}
+	} else if err != nil {
+		return ctrl.Result{}, fmt.Errorf("get aicoder pvc: %w", err)
+	}
+
+	desired := devboxpack.PodWithPool(projected, poolSpec, &it.Spec)
 	desired.Name = wellknown.SanitizeName(aic.Name)
 	// The builder stamps the DevBox it was handed as the pod's owner, and that
 	// DevBox ([projected]) is a fiction invented to reuse the pod shape. Left
 	// in place, SetControllerReference sees a pod already owned by a DevBox
 	// controller and refuses, so the pod is never created at all.
 	desired.OwnerReferences = nil
-	desired.Labels[wellknown.LabelWorkloadKind] = "aicoder"
+	desired.Labels[wellknown.LabelWorkloadKind] = wellknown.WorkloadAICoder
 	desired.Spec.Containers[0].Ports = append(desired.Spec.Containers[0].Ports, kubeutil.HTTPPort("http", AICoderPort))
 	if err := ctrl.SetControllerReference(&aic, desired, r.Scheme()); err != nil {
 		return ctrl.Result{}, fmt.Errorf("own aicoder pod: %w", err)
+	}
+
+	// Provision the ClusterIP Service backing aic.Status.WebURL.
+	svcLabels := map[string]string{
+		wellknown.LabelWorkspace:               aic.Spec.Workspace,
+		wellknown.LabelWorkloadKind:            wellknown.WorkloadAICoder,
+		wellknown.LabelWorkloadKind + "-claim": aic.Name,
+	}
+	svc := kubeutil.ServiceFor(
+		desired.Name,
+		ns,
+		svcLabels,
+		[]corev1.ServicePort{kubeutil.ServicePort("http", AICoderPort)},
+		&aic,
+	)
+	svc.OwnerReferences = nil
+	if err := ctrl.SetControllerReference(&aic, svc, r.Scheme()); err != nil {
+		return ctrl.Result{}, fmt.Errorf("own aicoder service: %w", err)
+	}
+	var existingSvc corev1.Service
+	if err := r.Get(ctx, client.ObjectKeyFromObject(svc), &existingSvc); apierrors.IsNotFound(err) {
+		if err := r.Create(ctx, svc); err != nil && !apierrors.IsAlreadyExists(err) {
+			return ctrl.Result{}, fmt.Errorf("create aicoder service: %w", err)
+		}
+	} else if err != nil {
+		return ctrl.Result{}, fmt.Errorf("get aicoder service: %w", err)
 	}
 
 	var cur corev1.Pod
@@ -120,11 +187,24 @@ func (r *AICoderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	aic.Status.Phase = kubeutil.PodPhase(&cur)
-	aic.Status.WebURL = fmt.Sprintf("http://%s.%s:%d", wellknown.SanitizeName(aic.Name), ns, AICoderPort)
-	kubeutil.SetCondition(&aic.Status.Conditions, &metav1.Condition{
-		Type: condPod, Status: metav1.ConditionTrue, Reason: "Running",
-		Message: "free coding instance is running", ObservedGeneration: aic.Generation,
-	})
+	aic.Status.WebURL = fmt.Sprintf("http://%s.%s:%d", desired.Name, ns, AICoderPort)
+	switch {
+	case kubeutil.PodReady(&cur):
+		kubeutil.SetCondition(&aic.Status.Conditions, &metav1.Condition{
+			Type: condPod, Status: metav1.ConditionTrue, Reason: "Running",
+			Message: "free coding instance is ready", ObservedGeneration: aic.Generation,
+		})
+	case cur.Status.Phase == corev1.PodFailed:
+		kubeutil.SetCondition(&aic.Status.Conditions, &metav1.Condition{
+			Type: condPod, Status: metav1.ConditionFalse, Reason: "PodFailed",
+			Message: "free coding instance pod failed: " + cur.Status.Message, ObservedGeneration: aic.Generation,
+		})
+	default:
+		kubeutil.SetCondition(&aic.Status.Conditions, &metav1.Condition{
+			Type: condPod, Status: metav1.ConditionFalse, Reason: "ContainerCreating",
+			Message: "free coding instance pod is starting", ObservedGeneration: aic.Generation,
+		})
+	}
 	aic.Status.ObservedGeneration = aic.Generation
 	if err := r.Status().Patch(ctx, &aic, client.MergeFrom(base)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("patch aicoder status: %w", err)

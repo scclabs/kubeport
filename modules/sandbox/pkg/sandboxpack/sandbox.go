@@ -222,6 +222,11 @@ func TemplateHash(pool *sandboxv1alpha1.SandboxPool) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// DefaultWorkDirSizeLimit bounds /workspace when the InstanceType does not
+// declare an explicit ephemeralStorage limit, preventing a runaway sandbox from
+// filling the node's root disk.
+const DefaultWorkDirSizeLimit = "10Gi"
+
 // Pod builds the sandbox pod without ResourcePool placement overrides.
 func Pod(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, it *workspacev1alpha1.InstanceTypeSpec, spec *PodShape) *corev1.Pod {
 	return PodWithPool(sbx, pool, nil, it, spec)
@@ -230,21 +235,31 @@ func Pod(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, it *wo
 // PodWithPool builds the sandbox pod with ResourcePool placement.
 //
 // The shape is deliberately minimal — one container, no service account
-// token, no writable image layer — because everything in it is untrusted code.
-// Two things are platform-owned and can never be overridden by the image: the
-// emptyDir at /workspace (bootstrap files land there) and the read-only agent
-// install directory, mounted first in PATH.
+// token, dropped capabilities, no privilege escalation — because everything in
+// it is untrusted code. Two things are platform-owned and can never be
+// overridden by the image: the emptyDir at /workspace (bootstrap files land
+// there) and the read-only agent install directory, mounted first in PATH.
 func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, rp *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, spec *PodShape) *corev1.Pod {
 	if spec == nil {
 		spec = &PodShape{}
 	}
 	ns := wellknown.WorkspaceNamespace(sbx.Spec.Workspace)
+	if ns == "" {
+		ns = sbx.Namespace
+	}
 
 	resources := kubeutil.ResourceList(it)
 	nodeSelector, tolerations := kubeutil.PlacementFor(rp, it)
 
 	env := kubeutil.MergeMaps(pool.Spec.Env, spec.Env)
 	env["HOME"] = "/root"
+
+	containerSecCtx := &corev1.SecurityContext{
+		AllowPrivilegeEscalation: kubeutil.PtrTo(false),
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+		},
+	}
 
 	// The agent install runs before the user image starts. `cp` is the only
 	// assumption made about the runtime image; it is a distroless static
@@ -255,6 +270,7 @@ func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool
 		Command:         []string{"/bin/sh", "-c", "mkdir -p /opt/kubeport/bin && cp /kubeport/bin/* /opt/kubeport/bin/ && chmod 0755 /opt/kubeport/bin/*"},
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		VolumeMounts:    []corev1.VolumeMount{{Name: "agent-bin", MountPath: "/opt/kubeport/bin"}},
+		SecurityContext: containerSecCtx.DeepCopy(),
 	}
 
 	command := spec.Command
@@ -292,6 +308,13 @@ func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool
 		Owner:                         sbx,
 	}
 	pod := kubeutil.Pod(opts)
+	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(sbx.Spec.Workspace)
+	pod.Spec.SecurityContext = &corev1.PodSecurityContext{
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	if len(pod.Spec.Containers) > 0 {
+		pod.Spec.Containers[0].SecurityContext = containerSecCtx
+	}
 
 	// No API access from inside: an empty service account can still talk to a
 	// permissive anonymous API server on some clusters, and automounting the
@@ -334,18 +357,16 @@ func addPath(pod *corev1.Pod, dir string) {
 	c.Env = append([]corev1.EnvVar{{Name: "PATH", Value: dir + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}, c.Env...)
 }
 
-// sizeLimit parses a PodShape size limit, ignoring a malformed one: an
-// unbounded scratch disk still runs, while refusing to start a sandbox over a
-// typo is a worse failure mode.
+// sizeLimit parses a PodShape size limit, falling back to DefaultWorkDirSizeLimit
+// so a sandbox's scratch emptyDir is never left unbounded on the host disk.
 func sizeLimit(q string) *resource.Quantity {
-	if q == "" {
-		return nil
+	if q != "" {
+		if parsed, err := resource.ParseQuantity(q); err == nil {
+			return &parsed
+		}
 	}
-	parsed, err := resource.ParseQuantity(q)
-	if err != nil {
-		return nil
-	}
-	return &parsed
+	def := resource.MustParse(DefaultWorkDirSizeLimit)
+	return &def
 }
 
 // SizeLimitQuantity is a convenience for callers building a PodShape.

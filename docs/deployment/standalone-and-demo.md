@@ -1,10 +1,10 @@
 # 部署指南（一）：`kp-hub` 统一平台部署、边缘可观测底座配置与第三方标准对接指南
 
-本指南面向**将 KubePort 作为标准 AI 算力底座供内部团队、垂直 SaaS 或商业分销平台对接（推荐主路径，覆盖 90% 团队）**，以及**独立全栈部署交付或搭建端到端演示环境**的架构师与运维团队。
+本指南面向**部署 KubePort 全栈算力平台并将其统一控制面 API 对接至内部团队、垂直 SaaS 或商业分销平台**的架构师与运维团队。
 
-通过部署中心 `kp-hub`（仅依赖**单套 PostgreSQL**，不引入 Redis / Kafka / Temporal）+ 算力集群 `charts/kp-cluster`（自治 Operators + 边缘数据面网关），调用方只需对接一套 **Google AIP `/v1` REST / gRPC 聚合接口**即可获得多集群编排、两级商业多租户与秒级计量流水，并持 **15 分钟 Ed25519 STS JWT** 直连子集群边缘数据面。
+KubePort 严格执行**仅通过中心 `kp-hub` 对外提供对接、底层 K8s Operator 不对外暴露**的接口边界：通过部署中心 `kp-hub`（仅依赖**单套 PostgreSQL**，不引入 Redis / Kafka / Temporal）+ 算力子集群 `charts/kp-cluster`（内部自治 Operators + 边缘数据面网关），所有外部调用方只需对接一套 **Google AIP `/v1` RESTful JSON 聚合接口**即可获得多集群编排、两级商业多租户与秒级计量流水，并持 **15 分钟 Ed25519 STS JWT** 直连子集群边缘数据面。
 
-> 若您的团队属于已拥有自研多集群 K8s 管控面、全局监控中心与独立计费数仓的底层基础设施团队，仅需集成单集群 Operator 内核，请参阅 [部署指南（二）：底层 Kubernetes Operator 独立部署指南](./operator-integration.md)。
+> 若您正在准备新增算力子集群（标准 K8s / 单机 K3s / BYOC）的底层驱动、存储 CSI、Kueue/Volcano 调度组件或部署内部执行面 `charts/kp-cluster`，请参阅 [部署指南（二）：算力子集群（Spoke）Operator 环境准备与部署指南](./operator-integration.md)。
 
 ## 1. 生产全栈部署拓扑（三层解耦：Hub 控制面 + Spoke 执行面 + 直连边缘数据面）
 
@@ -137,7 +137,7 @@ $ helm upgrade --install kp-hub ./charts/kp-hub \
 
 ## 4. 第三方业务团队如何对接 `kp-hub` 标准接口？
 
-第三方 SaaS 或算力渠道分销平台只需对接 `kp-hub` 单一 HTTPS 地址与服务账号 AK/SK 凭证（可通过 `GET /v1/openapi.json` 或 `hub/api/proto` 自动生成多语言 SDK，完整契约见 [统一聚合 API 参考规范](./api-integration-reference.md)）：
+第三方 SaaS 或算力渠道分销平台只需对接 `kp-hub` 单一 HTTPS REST 地址与服务账号 AK/SK 凭证（可通过 `GET /v1/openapi.json` 自动生成多语言 SDK，完整契约见 [全功能 REST API 参考规范](./api-integration-reference.md)）：
 
 1. **多租户开通与全局工作空间队列路由（免集群路径硬编码）**：
    - 开通直客或渠道子租户：`POST /v1/tenants`；

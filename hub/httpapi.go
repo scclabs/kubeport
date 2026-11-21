@@ -112,8 +112,31 @@ func (h *Hub) ProxyVolumeFileHandler(w http.ResponseWriter, r *http.Request) {
 // MeteringHandler is the cross-cluster usage rollup.
 func (h *Hub) MeteringHandler(w http.ResponseWriter, r *http.Request) { h.metering(w, r) }
 
-// RPCHandler is the ConnectRPC surface, authenticated by the same path as REST.
-func (h *Hub) RPCHandler() http.Handler { return h.rpcHandler() }
+// JWKSHandler publishes the Hub's Ed25519 public keys at /.well-known/jwks.json.
+func (h *Hub) JWKSHandler(w http.ResponseWriter, r *http.Request) { h.jwks(w, r) }
+
+// STSTokenHandler mints short-lived Ed25519 data-plane JWTs at POST /v1/sts/token.
+func (h *Hub) STSTokenHandler(w http.ResponseWriter, r *http.Request) { h.stsToken(w, r) }
+
+// V1WorkspaceMeteringHandler serves GET /v1/workspaces/{workspace}/metering.
+func (h *Hub) V1WorkspaceMeteringHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1WorkspaceMetering(w, r)
+}
+
+// V1WorkspaceWorkloadsHandler serves GET /v1/workspaces/{workspace}/workloads.
+func (h *Hub) V1WorkspaceWorkloadsHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1WorkspaceWorkloads(w, r)
+}
+
+// V1WorkspaceCollectionHandler serves /v1/workspaces/{workspace}/{collection}[/{name}[:action]].
+func (h *Hub) V1WorkspaceCollectionHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1WorkspaceCollection(w, r)
+}
+
+// V1CollectionHandler serves /v1/{collection}[/{name}[:action]].
+func (h *Hub) V1CollectionHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1Collection(w, r)
+}
 
 // HandleClusterKindHandler routes /clusters/{cluster}/kinds/{kind}[/{name}]
 // by folding path segments into the headers the shared handler already reads.
@@ -124,9 +147,4 @@ func (h *Hub) HandleClusterKindHandler(w http.ResponseWriter, r *http.Request) {
 // ActiveClusterHandler routes /{kind}[/{name}] against the caller's cluster.
 func (h *Hub) ActiveClusterHandler(w http.ResponseWriter, r *http.Request) {
 	h.handleActiveClusterAPI(w, r)
-}
-
-// ProxyKubernetesHandler is the native Kubernetes API passthrough.
-func (h *Hub) ProxyKubernetesHandler(w http.ResponseWriter, r *http.Request) {
-	h.proxyKubernetes(w, r)
 }

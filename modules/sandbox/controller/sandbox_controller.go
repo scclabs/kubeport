@@ -77,6 +77,13 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, r.finalize(ctx, &sbx, ns)
 	}
 
+	if kubeutil.AddFinalizer(&sbx, wellknown.FinalizerSandbox) {
+		if err := r.Update(ctx, &sbx); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add sandbox finalizer: %w", err)
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	// The pool is read on every pass rather than copied into the sandbox:
 	// an operator retuning warm size, image or isolation expects live
 	// sandboxes to follow, not only newly created ones.
@@ -103,11 +110,36 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, fmt.Errorf("get instancetype %s: %w", pool.Spec.InstanceType, err)
 	}
 
+	var rpSpec *workspacev1alpha1.ResourcePoolSpec
+	if pool.Spec.ResourcePool != "" {
+		var rp workspacev1alpha1.ResourcePool
+		if err := r.Get(ctx, client.ObjectKey{Name: pool.Spec.ResourcePool}, &rp); err != nil {
+			if apierrors.IsNotFound(err) {
+				r.setState(&sbx, wellknown.PhaseFailed, metav1.ConditionFalse,
+					"ResourcePoolNotFound", "resource pool "+pool.Spec.ResourcePool+" does not exist")
+				return ctrl.Result{RequeueAfter: time.Minute}, r.writeStatus(ctx, &sbx, base)
+			}
+			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", pool.Spec.ResourcePool, err)
+		}
+		ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: sbx.Spec.Workspace}}
+		if sbx.Spec.Workspace != "" {
+			var fetched workspacev1alpha1.Workspace
+			if err := r.Get(ctx, client.ObjectKey{Name: sbx.Spec.Workspace}, &fetched); err == nil {
+				ws = &fetched
+			}
+		}
+		if err := kubeutil.ValidatePoolAccess(ws, &rp, wellknown.WorkloadSandbox); err != nil {
+			r.setState(&sbx, wellknown.PhaseFailed, metav1.ConditionFalse, "ResourcePoolDenied", err.Error())
+			return ctrl.Result{RequeueAfter: time.Minute}, r.writeStatus(ctx, &sbx, base)
+		}
+		rpSpec = &rp.Spec
+	}
+
 	if err := r.ensureNetworkPolicy(ctx, &sbx, &pool, ns); err != nil {
 		r.setState(&sbx, wellknown.PhaseFailed, metav1.ConditionFalse, "NetworkPolicyApplyFailed", err.Error())
 		return ctrl.Result{}, r.writeStatus(ctx, &sbx, base)
 	}
-	if err := r.ensurePod(ctx, &sbx, &pool, &it.Spec, ns); err != nil {
+	if err := r.ensurePod(ctx, &sbx, &pool, rpSpec, &it.Spec, ns); err != nil {
 		r.setState(&sbx, wellknown.PhaseFailed, metav1.ConditionFalse, "PodApplyFailed", err.Error())
 		return ctrl.Result{}, r.writeStatus(ctx, &sbx, base)
 	}
@@ -236,13 +268,17 @@ func equalEgress(a, b *networkingv1.NetworkPolicySpec) bool {
 // An existing pod is never recreated: a sandbox's whole promise is that
 // in-progress work survives. A spec change reaches it only by releasing the
 // claim (which deletes the sandbox) or by the pod failing.
-func (r *SandboxReconciler) ensurePod(ctx context.Context, sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, it *workspacev1alpha1.InstanceTypeSpec, ns string) error {
+func (r *SandboxReconciler) ensurePod(ctx context.Context, sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, rp *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string) error {
+	var sizeLimit string
+	if it != nil {
+		sizeLimit = it.EphemeralStorage
+	}
 	shape := &sandboxpack.PodShape{
 		Command:   claimedCommand(ctx, r.Client, ns, sbx.Status.ClaimRef),
 		Env:       claimedEnv(ctx, r.Client, ns, sbx.Status.ClaimRef),
-		SizeLimit: sandboxpack.SizeLimitQuantity(ephemeralGiB(it)),
+		SizeLimit: sizeLimit,
 	}
-	desired := sandboxpack.Pod(sbx, pool, it, shape)
+	desired := sandboxpack.PodWithPool(sbx, pool, rp, it, shape)
 
 	var cur corev1.Pod
 	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
@@ -283,19 +319,6 @@ func claimedEnv(ctx context.Context, c client.Client, ns, claim string) map[stri
 		return nil
 	}
 	return sc.Spec.Env
-}
-
-// ephemeralGiB sizes the sandbox's scratch emptyDir from the flavor's ephemeral
-// storage, so a runaway fill fails the sandbox instead of the node's disk.
-func ephemeralGiB(it *workspacev1alpha1.InstanceTypeSpec) int64 {
-	if it == nil || it.EphemeralStorage == "" {
-		return 0
-	}
-	q, err := kubeutil.Quantity(it.EphemeralStorage)
-	if err != nil {
-		return 0
-	}
-	return q.Value() / (1 << 30)
 }
 
 // finalize is a no-op beyond releasing the finalizer: the pod and policy are

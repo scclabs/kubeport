@@ -94,28 +94,56 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, fmt.Errorf("get instancetype: %w", err)
 	}
 
+	var poolSpec *workspacev1alpha1.ResourcePoolSpec
+	if svc.Spec.ResourcePool != "" {
+		var pool workspacev1alpha1.ResourcePool
+		if err := r.Get(ctx, client.ObjectKey{Name: svc.Spec.ResourcePool}, &pool); err == nil {
+			var ws workspacev1alpha1.Workspace
+			var wsPtr *workspacev1alpha1.Workspace
+			if wsErr := r.Get(ctx, client.ObjectKey{Name: svc.Spec.Workspace}, &ws); wsErr == nil {
+				wsPtr = &ws
+			}
+			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, "infer"); vErr != nil {
+				svc.Status.Phase = wellknown.PhasePending
+				kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
+					Type: condReplicas, Status: metav1.ConditionFalse, Reason: "ResourcePoolDenied",
+					Message: vErr.Error(), ObservedGeneration: svc.Generation,
+				})
+				return ctrl.Result{RequeueAfter: requeueInfer}, r.writeStatus(ctx, &svc, base)
+			}
+			poolSpec = &pool.Spec
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get resourcepool: %w", err)
+		}
+	}
+
 	scaledDown := inferpack.ShouldScaleDown(svc.Spec.Schedule, time.Now())
 	desired := inferpack.Replicas(&svc, scaledDown)
 
 	if err := r.ensureEndpoint(ctx, &svc, ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureLWS(ctx, &svc); err != nil {
+	lwsManaged, err := r.ensureLWS(ctx, &svc)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	revision := strconv.FormatInt(svc.Generation, 10)
-	if err := r.scale(ctx, &svc, &it.Spec, ns, desired, revision); err != nil {
-		return ctrl.Result{}, err
+	var rolling bool
+	if !lwsManaged {
+		rolling, err = r.scale(ctx, &svc, poolSpec, &it.Spec, ns, desired, revision)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
-	total, ready, err := r.countReplicas(ctx, &svc, ns)
+	total, ready, updated, err := r.countReplicas(ctx, &svc, ns, revision)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	svc.Status.TotalReplicas = total
 	svc.Status.ReadyReplicas = ready
-	svc.Status.UpdatedReplicas = total
+	svc.Status.UpdatedReplicas = updated
 	svc.Status.Phase = inferpack.Phase(desired, ready, total)
 	svc.Status.URL = inferpack.ServiceURL(&svc)
 	svc.Status.ScaledDown = scaledDown
@@ -143,8 +171,8 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.writeStatus(ctx, &svc, base); err != nil {
 		return ctrl.Result{}, err
 	}
-	if scaledDown || desired == 0 {
-		return ctrl.Result{RequeueAfter: requeueInfer}, nil
+	if rolling {
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 	return ctrl.Result{RequeueAfter: requeueInfer}, nil
 }
@@ -178,37 +206,38 @@ func (r *InferServiceReconciler) ensureEndpoint(ctx context.Context, svc *inferv
 }
 
 // ensureLWS creates the LeaderWorkerSet for distributed serving when LWS is
-// installed, and keeps its replica count in step.
-func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alpha1.InferService) error {
+// installed, and keeps its replica count in step. Returns true when LWS owns
+// the serving pods so standalone scale() is skipped.
+func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alpha1.InferService) (bool, error) {
 	desired := inferpack.LeaderWorkerSet(svc)
 	if desired == nil {
-		return nil
+		return false, nil
 	}
 	if !r.lwsInstalled() {
 		// LWS not installed: the standalone replica pods below still serve,
 		// they just cannot shard one model across nodes.
-		return nil
+		return false, nil
 	}
 	var cur unstructured.Unstructured
 	cur.SetGroupVersionKind(desired.GroupVersionKind())
 	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
 	if apierrors.IsNotFound(err) {
 		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create leaderworkerset: %w", err)
+			return false, fmt.Errorf("create leaderworkerset: %w", err)
 		}
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return fmt.Errorf("get leaderworkerset: %w", err)
+		return false, fmt.Errorf("get leaderworkerset: %w", err)
 	}
 	replicas, _, _ := unstructured.NestedInt64(desired.Object, "spec", "replicas")
 	if err := unstructured.SetNestedField(cur.Object, replicas, "spec", "replicas"); err != nil {
-		return fmt.Errorf("set lws replicas: %w", err)
+		return false, fmt.Errorf("set lws replicas: %w", err)
 	}
 	if err := r.Update(ctx, &cur); err != nil {
-		return fmt.Errorf("update leaderworkerset: %w", err)
+		return false, fmt.Errorf("update leaderworkerset: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 // lwsInstalled reports whether the LeaderWorkerSet CRD is served. It is a
@@ -218,41 +247,71 @@ func (r *InferServiceReconciler) lwsInstalled() bool {
 	return err == nil && mappings != nil
 }
 
-// scale creates missing replicas and deletes surplus ones.
-//
-// Deletion is highest-index first so the service keeps a stable, low-numbered
-// set of replicas across scale events.
-func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.InferService, it *workspacev1alpha1.InstanceTypeSpec, ns string, desired int32, revision string) error {
-	for i := int32(0); i < desired; i++ {
-		pod := inferpack.Pod(svc, it, i, revision)
-		var cur corev1.Pod
-		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: pod.Name}, &cur)
-		if err == nil {
-			if cur.Labels["kubeport.scclabs.dev/revision"] == revision {
-				continue
-			}
-			// A revision change replaces the pod: serving pods hold no state,
-			// so a recreate is the correct rollout primitive.
-			if err := kubeutil.DeleteIfExists(ctx, r.Client, &cur); err != nil {
-				return err
-			}
-		} else if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("get replica %s: %w", pod.Name, err)
-		}
-		if err := controllerutil.SetControllerReference(svc, pod, r.Scheme()); err != nil {
-			return fmt.Errorf("own replica: %w", err)
-		}
-		if err := r.Create(ctx, pod); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create replica %s: %w", pod.Name, err)
-		}
-	}
-
+// scale creates missing replicas, performs bounded rolling updates respecting
+// Paused and MaxUnavailable without delete/create name races, and deletes
+// surplus replicas.
+func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string, desired int32, revision string) (bool, error) {
 	pods, err := kubeutil.ListPods(ctx, r.Client, ns, map[string]string{
 		"kubeport.scclabs.dev/service": svc.Name,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
+
+	byName := make(map[string]*corev1.Pod, len(pods))
+	var unavailable int32
+	for i := range pods {
+		if !metav1.IsControlledBy(&pods[i], svc) {
+			continue
+		}
+		byName[pods[i].Name] = &pods[i]
+		if !pods[i].DeletionTimestamp.IsZero() || !kubeutil.PodReady(&pods[i]) {
+			unavailable++
+		}
+	}
+
+	maxUnavailable := int32(1)
+	if svc.Spec.Rollout != nil && svc.Spec.Rollout.MaxUnavailable > 0 {
+		maxUnavailable = svc.Spec.Rollout.MaxUnavailable
+	}
+	var rolling bool
+
+	for i := int32(0); i < desired; i++ {
+		pod := inferpack.PodWithPool(svc, pool, it, i, revision)
+		cur, exists := byName[pod.Name]
+		if exists {
+			if !cur.DeletionTimestamp.IsZero() {
+				// Pod is still terminating: wait for removal instead of racing Create.
+				rolling = true
+				continue
+			}
+			if cur.Labels["kubeport.scclabs.dev/revision"] == revision {
+				continue
+			}
+			if svc.Spec.Paused {
+				continue
+			}
+			if unavailable >= maxUnavailable {
+				rolling = true
+				continue
+			}
+			// Bounded rolling replacement: delete this pod and wait for graceful
+			// drain + deletion before recreating it on the next reconcile.
+			if err := kubeutil.DeleteIfExists(ctx, r.Client, cur); err != nil {
+				return false, err
+			}
+			unavailable++
+			rolling = true
+			continue
+		}
+		if err := controllerutil.SetControllerReference(svc, pod, r.Scheme()); err != nil {
+			return false, fmt.Errorf("own replica: %w", err)
+		}
+		if err := r.Create(ctx, pod); err != nil && !apierrors.IsAlreadyExists(err) {
+			return false, fmt.Errorf("create replica %s: %w", pod.Name, err)
+		}
+	}
+
 	for i := range pods {
 		if !metav1.IsControlledBy(&pods[i], svc) {
 			continue
@@ -263,20 +322,20 @@ func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.I
 		}
 		if int32(idx) >= desired {
 			if err := kubeutil.DeleteIfExists(ctx, r.Client, &pods[i]); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return nil
+	return rolling, nil
 }
 
-// countReplicas reports total and ready replica counts.
-func (r *InferServiceReconciler) countReplicas(ctx context.Context, svc *inferv1alpha1.InferService, ns string) (total, ready int32, err error) {
+// countReplicas reports total, ready, and current-revision replica counts.
+func (r *InferServiceReconciler) countReplicas(ctx context.Context, svc *inferv1alpha1.InferService, ns, revision string) (total, ready, updated int32, err error) {
 	pods, err := kubeutil.ListPods(ctx, r.Client, ns, map[string]string{
 		"kubeport.scclabs.dev/service": svc.Name,
 	})
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	for i := range pods {
 		if !metav1.IsControlledBy(&pods[i], svc) {
@@ -286,8 +345,11 @@ func (r *InferServiceReconciler) countReplicas(ctx context.Context, svc *inferv1
 		if kubeutil.PodReady(&pods[i]) {
 			ready++
 		}
+		if pods[i].Labels["kubeport.scclabs.dev/revision"] == revision {
+			updated++
+		}
 	}
-	return total, ready, nil
+	return total, ready, updated, nil
 }
 
 func (r *InferServiceReconciler) writeStatus(ctx context.Context, svc, base *inferv1alpha1.InferService) error {

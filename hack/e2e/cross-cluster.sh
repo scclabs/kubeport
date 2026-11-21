@@ -253,7 +253,7 @@ metadata:
   namespace: fleet-a
 spec:
   owner: alice@fleet-a
-  publicKey: ssh-rsa AAAAone
+  publicKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl fleet@test
 EOF
 
 # --- 4. The hub -------------------------------------------------------------

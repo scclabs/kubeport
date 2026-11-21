@@ -17,16 +17,20 @@ package controller
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -53,11 +57,21 @@ type PodLogReader func(ctx context.Context, namespace, pod, container string) (s
 // requeueBuild is the poll interval while a build pod runs.
 const requeueBuild = 10 * time.Second
 
-// SetupWithManager registers the build controller.
+// SetupWithManager registers the build controller, watching both same-namespace
+// owned pods and cross-namespace isolated build pods via LabelImageBuildName.
 func (r *ImageBuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&imagev1alpha1.ImageBuild{}).
 		Owns(&corev1.Pod{}).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+			labels := obj.GetLabels()
+			name := labels[wellknown.LabelImageBuildName]
+			ns := labels[wellknown.LabelImageBuildNamespace]
+			if name == "" || ns == "" {
+				return nil
+			}
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}}}
+		})).
 		Named("imagebuild").
 		Complete(r)
 }
@@ -71,20 +85,17 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !build.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalize(ctx, &build)
 	}
+	if !kubeutil.HasFinalizer(&build, wellknown.FinalizerImageBuild) {
+		kubeutil.AddFinalizer(&build, wellknown.FinalizerImageBuild)
+		if err := r.Update(ctx, &build); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
 	base := build.DeepCopy()
 
 	if isTerminal(&build) {
 		return ctrl.Result{}, nil
-	}
-	// The build pod is owned by this object, and an owner reference cannot
-	// cross namespaces: the garbage collector cannot resolve an owner in
-	// another namespace, treats it as gone, and deletes the pod. A build
-	// submitted in the wrong namespace would then run and vanish on every
-	// pass, for as long as its timeout allows. Naming the mistake is the only
-	// failure mode that tells the submitter what to change.
-	if want := imagebuild.BuildPodNamespace(&build); build.Namespace != want {
-		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "WrongNamespace",
-			fmt.Sprintf("an ImageBuild must live in %q, where its build pod runs, not %q: the pod is owned by it and an owner reference cannot cross namespaces", want, build.Namespace))
 	}
 	if build.Status.StartTime != nil && timedOut(&build) {
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "Timeout", "build exceeded spec.timeoutSeconds")
@@ -105,8 +116,13 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	var pod corev1.Pod
 	getErr := r.Get(ctx, client.ObjectKeyFromObject(want), &pod)
 	if apierrors.IsNotFound(getErr) {
-		if err := controllerutil.SetControllerReference(&build, want, r.Scheme()); err != nil {
-			return ctrl.Result{}, fmt.Errorf("own build pod: %w", err)
+		// Only attach ControllerReference when the pod runs in the same
+		// namespace as the ImageBuild; cross-namespace isolated pods in
+		// {workspace}-build are garbage-collected via FinalizerImageBuild.
+		if want.Namespace == build.Namespace {
+			if err := controllerutil.SetControllerReference(&build, want, r.Scheme()); err != nil {
+				return ctrl.Result{}, fmt.Errorf("own build pod: %w", err)
+			}
 		}
 		if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
 			return ctrl.Result{}, fmt.Errorf("create build pod: %w", err)
@@ -237,10 +253,9 @@ func (r *ImageBuildReconciler) ensureBuildNamespace(ctx context.Context, build *
 
 // podLogTail builds the reader the reconciler injects.
 //
-// Bounded in both directions: the tail asks for the last 200 lines, and the
-// copy stops after 8KiB, because this text lands in the status subresource a
-// client has to parse. The helper prints one JSON line last, so a tail that
-// reaches back 200 lines always contains it or the error that replaced it.
+// Bounded in both directions: the tail asks for the last 200 lines and retains
+// the trailing 8KiB (never truncating off the end where the JSON result line
+// lives).
 func podLogTail(cs kubernetes.Interface) PodLogReader {
 	return func(ctx context.Context, namespace, pod, container string) (string, error) {
 		tail := int64(200)
@@ -253,30 +268,34 @@ func podLogTail(cs kubernetes.Interface) PodLogReader {
 		}
 		defer func() { _ = stream.Close() }()
 
-		const maxLog = 8 << 10
-		out := make([]byte, 0, maxLog)
-		chunk := make([]byte, 4<<10)
-		for len(out) < maxLog {
-			n, readErr := stream.Read(chunk)
-			out = append(out, chunk[:n]...)
-			if readErr != nil {
-				break
-			}
+		const (
+			maxRead = 1 << 20 // cap stream read at 1MiB
+			maxLog  = 8 << 10 // retain trailing 8KiB
+		)
+		data, err := io.ReadAll(io.LimitReader(stream, maxRead))
+		if err != nil && len(data) == 0 {
+			return "", err
 		}
-		if len(out) > maxLog {
-			out = out[:maxLog]
+		if len(data) > maxLog {
+			data = data[len(data)-maxLog:]
 		}
-		return strings.TrimSpace(string(out)), nil
+		return strings.TrimSpace(string(data)), nil
 	}
 }
 
-// logTail reads the last chunk of the build pod's output.
+// logTail reads the container's Kubernetes termination-log message first (where
+// the helper writes its structured JSON result reliably even under verbose
+// build output), falling back to the trailing 8KiB of container logs.
 func (r *ImageBuildReconciler) logTail(ctx context.Context, pod *corev1.Pod) string {
-	if r.Logs == nil {
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		if cs.State.Terminated != nil && strings.TrimSpace(cs.State.Terminated.Message) != "" {
+			return strings.TrimSpace(cs.State.Terminated.Message)
+		}
+	}
+	if r.Logs == nil || len(pod.Spec.Containers) == 0 {
 		return ""
 	}
-	// The reader is bounded, so a runaway build log cannot bloat the status
-	// subresource a client has to parse.
 	out, err := r.Logs(ctx, pod.Namespace, pod.Name, pod.Spec.Containers[0].Name)
 	if err != nil {
 		return ""

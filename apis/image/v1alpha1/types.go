@@ -226,7 +226,7 @@ type ImageRepositoryList struct {
 	Items           []ImageRepository `json:"items"`
 }
 
-// +kubebuilder:validation:Enum=BuildKit;Snapshot;Import;Commit
+// +kubebuilder:validation:Enum=BuildKit;Snapshot;Import;Commit;BaseImageScript
 type ImageBuildMode string
 
 const (
@@ -238,9 +238,11 @@ const (
 	BuildModeImport ImageBuildMode = "Import"
 	// BuildModeCommit commits a running workload's rootfs via the commit helper.
 	BuildModeCommit ImageBuildMode = "Commit"
+	// BuildModeBaseImageScript synthesizes a Dockerfile from BaseImage + BuildScript.
+	BuildModeBaseImageScript ImageBuildMode = "BaseImageScript"
 )
 
-// ImageBuild executes one of the four image production modes.
+// ImageBuild executes one of the image production modes.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=ib,categories=kubeport
@@ -267,9 +269,12 @@ type ImageBuildSpec struct {
 	// Registry is the ImageRegistry used to push the result.
 	// +optional
 	Registry string `json:"registry,omitempty"`
-	// BaseImage is the starting image (BuildKit / Import modes).
+	// BaseImage is the starting image (BuildKit / Import / BaseImageScript modes).
 	// +optional
 	BaseImage string `json:"baseImage,omitempty"`
+	// BuildScript is the shell script executed on top of BaseImage in BaseImageScript mode.
+	// +optional
+	BuildScript string `json:"buildScript,omitempty"`
 	// BuildContext is the source of the build context (BuildKit mode).
 	// +optional
 	BuildContext *ImageBuildContext `json:"buildContext,omitempty"`

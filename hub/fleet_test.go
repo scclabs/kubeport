@@ -34,12 +34,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
+	"github.com/scclabs/kubeport/hub/server"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-// westSecret is the scoped key's token; testSecret (rpc_test.go) belongs to the
-// unscoped one.
-const westSecret = "secret-alice-west"
+const (
+	testSecret = "secret-alice-all"
+	westSecret = "secret-alice-west"
+)
+
+func newTestServer(t *testing.T, h *Hub) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(server.New(h.Routes(), h.log).Handler())
+	t.Cleanup(srv.Close)
+	return srv
+}
 
 // TestFleetAndClusterInventoryAreSeparate covers the multi-cluster contract:
 // two spokes answer one hub, the fleet answer lists each of them, and a
@@ -61,7 +70,7 @@ func TestFleetAndClusterInventoryAreSeparate(t *testing.T) {
 	)
 	subscribeCluster(t, h, "az1", "a100-8")
 	subscribeCluster(t, h, "az2", "h800-8")
-	srv := newRPCserver(t, h)
+	srv := newTestServer(t, h)
 
 	var fleet struct {
 		Items []ListItem `json:"items"`
@@ -107,6 +116,12 @@ func newFleetHub(t *testing.T, keys []identity.Key, clusters ...*clusterv1alpha1
 			doc += "    clusters:\n"
 			for _, c := range k.Clusters {
 				doc += "      - " + c + "\n"
+			}
+		}
+		if len(k.Workspaces) > 0 {
+			doc += "    workspaces:\n"
+			for _, ws := range k.Workspaces {
+				doc += "      - " + ws + "\n"
 			}
 		}
 	}

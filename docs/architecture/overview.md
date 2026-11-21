@@ -23,12 +23,11 @@
 graph TB
     subgraph "调用方：内部研发、第三方 SaaS 平台与渠道分销商"
         direction LR
-        ThirdParty["第三方 SaaS / 算力分销平台<br/>(Tier 1 推荐主路径: 90% 团队)"]
-        WebCLI["Web 控制台 + kpctl CLI / MCP<br/>(独立全栈部署与 AI Agent 接入)"]
-        InfraTeam["自有管控与数仓底座团队<br/>(Tier 2 内核路径: 10% 团队)"]
+        ThirdParty["第三方 SaaS / 算力分销平台<br/>(统一对接 kp-hub Google AIP /v1 API)"]
+        WebCLI["Web 控制台 + kpctl CLI / MCP<br/>(全栈交互端与 AI Agent 接入)"]
     end
 
-    subgraph "中心聚合控制面：kp-hub (多副本无状态 · Google AIP /v1 API)"
+    subgraph "中心聚合控制面：kp-hub (唯一对外控制面入口 · 多副本无状态)"
         direction LR
         HubAPI["API & IAM 网关层<br/>• AK/SK & OIDC 认证<br/>• 15min Ed25519 STS 签发 & JWKS<br/>• 咨询锁实时配额 & 存储亲和校验"]
         SyncEngine["多集群声明式调谐引擎 (Sync Engine)<br/>• Dispatcher (SKIP LOCKED + SSA 下发)<br/>• Informer Watcher (CAS 回写 + 故障归一)<br/>• 终态 5m 延迟 GC & 整点计量结算"]
@@ -36,9 +35,9 @@ graph TB
 
     PG[("PostgreSQL (唯一持久化事实源)<br/>tenants · principals · iam_bindings<br/>clusters · workspaces · queues<br/>workloads · volumes · templates · metering_records")]
 
-    subgraph "自治执行面 & 直连边缘数据面：charts/kp-cluster (标准 K8s / 单机 K3s / BYOC)"
+    subgraph "内部自治执行面 & 直连边缘数据面：charts/kp-cluster (不对外暴露 K8s API)"
         direction TB
-        K8sAPI["Kubernetes APIServer + Validating Webhook / CEL<br/>(*.scclabs.dev CRDs · Kueue Cohort/LocalQueue · 本地 72h Outbox)"]
+        K8sAPI["Kubernetes APIServer + Validating Webhook / CEL<br/>(内部执行面: *.scclabs.dev CRDs · Kueue Cohort/LocalQueue)"]
         subgraph "自治 Operator 矩阵"
             CoreOps["kp-operator-core<br/>workspace · storage · image · catalog · gateway · metering · observability"]
             WorkOps["kp-operator-workload<br/>主力: devbox · train · infer | 实验可选: rl · sandbox"]
@@ -47,13 +46,12 @@ graph TB
         K8sAPI --> CoreOps & WorkOps
     end
 
-    ThirdParty & WebCLI -->|"1. 控制面 REST / gRPC (/v1/*)"| HubAPI
+    ThirdParty & WebCLI -->|"1. 控制面 REST (/v1/*)"| HubAPI
     ThirdParty & WebCLI -. "3. 持 15min Ed25519 STS JWT 直连边缘数据面" .-> EdgeGW
     HubAPI -->|"ACID 事务 + NOTIFY"| PG
     PG -->|"desired_gen != synced_gen"| SyncEngine
     SyncEngine -->|"2. Direct / mTLS Tunnel: SSA Apply & Watch"| K8sAPI
     SyncEngine -. "CAS 状态投影 / 终态归档 & 计量切片" .-> PG
-    InfraTeam -. "client-go + apis/ 直连 CRD" .-> K8sAPI
 ```
 
 ### 2.1 单一事实来源（SSOT）切分铁律（详见 [`hub-and-clients.md`](../design/hub-and-clients.md)）
@@ -65,21 +63,22 @@ graph TB
 | **工作负载运行期实时状态** | **Spoke K8s (`CRD Status`)** | **Spoke K8s → PG**。非终态任务以子集群自治 Operator 调谐结果为准，由 Watcher 以单调状态机 CAS 单向回写 PG。 |
 | **终态历史归档与秒级计量流水** | **PostgreSQL** | 任务进入 `SUCCEEDED`/`FAILED`/`CANCELED` 后在 PG 同事务内冻结归档、生成尾部账单，并延迟 5 分钟触发 `GC_CLEANUP` 清理子集群 CRD 释放 `etcd`。 |
 
-### 2.2 双轨集成选型对比（详见 [第三方 API 对接参考](../deployment/api-integration-reference.md)）
+### 2.2 接口边界铁律：仅通过 `kp-hub` 对外提供对接，底层 K8s Operator 不对外暴露
 
-| 评估维度 | 推荐标准路径（Tier 1）：对接 `kp-hub` 统一 Google AIP `/v1` API | 底层内核路径（Tier 2）：仅部署并对接 K8s Operator（CRD + `client-go`） |
+> **对外契约唯一性声明**：`kp-hub` 暴露的 **Google AIP `/v1` RESTful JSON 聚合接口**（不提供 gRPC / ConnectRPC）与边缘 STS 数据面是平台**唯一对外对接面**（详见 [第三方 API 对接参考](../deployment/api-integration-reference.md)）。底层子集群 Kubernetes Operator（`charts/kp-cluster`）与 `*.scclabs.dev/v1alpha1` CRD 属于**平台内部执行实现细节**，不向业务方或第三方平台开放直连对接。
+
+| 架构边界维度 | `kp-hub` 对外聚合接口（唯一对外对接面） | 底层 K8s Operator / CRD（内部执行面，严禁外部直连） |
 | :--- | :--- | :--- |
-| **适用第三方团队（占比）** | **90% 研发与商业平台团队**：企业 AI 平台、垂直 SaaS、B2B2B 算力渠道分销商、AI Agent 编排系统 | **10% 基础设施团队**：已自建多集群 K8s 管控面、全局监控联邦与独立计费数仓的底层团队 |
-| **多集群路由与商业多租户** | **开箱即用**：两级 `Tenant`（`DIRECT`/`WHOLESALE`/`SUB_TENANT`）、全局 `Workspace` + 集群锚定 `Queue`、咨询锁零死账配额、一键 `:suspend`/`:resume` 与应用模板 `:instantiateTemplate` | 需自行建设租户/渠道分级模型、跨集群路由与全局配额一致性锁 |
-| **终态归档与 `etcd` 保护** | **单 PG 自动闭环**：历史任务永久归档并支持 AIP-159 跨空间毫秒级过滤分页（`/v1/workspaces/-/trainingJobs`），子集群终态 CRD 延迟 5m 自动回收 | 需自行编写历史任务归档与 etcd TTL 清理服务 |
-| **高频数据面与可观测性** | **STS 直连边缘零带宽瓶颈**：持 15 分钟 Ed25519 STS JWT 直连边缘 SSH / 推理网关 / `kp-o11y-gateway`（支持白标域名），私有 BYOC 集群透明回退 mTLS 隧道 | 需自行建设边缘鉴权、多租户查询隔离网关与日志监控底座 |
-| **秒级计量与对账导出** | **PG 幂等切片游标拉取**：调用 `GET /v1/tenants/{t}/meteringRecords` 增量同步携带 `external_labels` 的精确秒级流水（只计量不计价） | 需自行在 72h 窗口内消费集群本地 `UsageRecord` Outbox CR 抽入自有数仓 |
+| **状态一致性与 SSOT** | 统一在中心 PostgreSQL 事务内写入意图与 `desired_gen`，保障全局唯一事实源 | 外部直接写入子集群 CRD 会绕过中心 PG，导致期望态脑裂、漏计费与孤儿 GPU 算力 |
+| **多租户配额与欠费风控** | 强一致事务咨询锁实时校验队列 `burst_gpus` / 父租户批发配额与 `SUSPENDED` 冻结拦截 | 子集群无全局两级 `Tenant` 与跨集群批发总配额视图，无法阻止超配与欠费继续提交 |
+| **底层 `etcd` 与异构演进保护** | 屏蔽 K8s/K3s/BYOC 异构集群与 CRD 版本演进，中心 PG 永久归档终态并延迟 5m 自动回收子集群 CRD | 外部高频 `LIST` 与长期留存历史批处理对象极易打挂子集群 `kube-apiserver` 与 `etcd` |
+| **数据面性能与安全收敛** | 通过 `POST /v1/iam:mintScopedToken` 签发 15m Ed25519 STS JWT 直连边缘网关，零中心带宽瓶颈 | 业务方无需也不应持有任何子集群 KubeConfig 凭据，彻底消除凭证泄露与越权风险 |
 
 ## 3. 多租户零信任纵深安全防线（详见 [安全与准入控制设计](./security-and-admission.md)）
 
 系统在中心控制面与子集群侧协同构建四道刚性防线：
 1. **中心 IAM、前置校验与短效 STS 离线验签**：中心 `kp-hub` 维护与租户解耦的 `Principal`（OIDC / AK/SK）与 `iam_bindings`，在写入事务内强制拦截冻结租户（`SUSPENDED`）、跨集群 `CLUSTER_LOCAL` 卷错配与超额配额；数据面边缘网关仅通过本地缓存的 `/.well-known/jwks.json` 离线校验 15 分钟单资源作用域 Ed25519 STS JWT；
-2. **子集群准入控制（Validating Webhook & CEL）与禁裸 Pod 铁律**：子集群侧对所有 CRD 强制校验命名空间一致性、资源池白名单、受保护标签防篡改与 `HostNetwork` 整机独占限制，Tier-2 或原生透传路径严禁向租户授予裸 `Pod`/`PV` 写权限；
+2. **子集群纵深准入控制（Validating Webhook & CEL）与禁裸 Pod 铁律**：子集群 `kube-apiserver` 不对外暴露，仅接受 `kp-hub` Sync Engine 受控同步凭证写入白名单 CRD；同时在集群内保留 Validating Webhook / CEL 强制校验命名空间一致性、资源池白名单、受保护标签防篡改与 `HostNetwork` 整机独占限制，并严禁业务容器或非受控主体创建裸 `Pod`/`PV`；
 3. **存储与运行时内核隔离**：并行存储 `SharedVolume` 在集群静态 `PV` 层物理锚定租户根路径（杜绝 `SubPath` 绕过），构建容器运行于无特权 Rootless 环境，不可信 Agent 代码关入 [gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata](https://katacontainers.io/) 虚拟化沙箱；
 4. **东西向网络隔离与观测语法树沙箱**：默认下发拒绝跨租户互访的 `NetworkPolicy`（推荐 [Cilium](https://docs.cilium.io/en/stable/)），并在边缘 `kp-o11y-gateway` 执行 AST 级 `namespace="ws-{id}"` 强制锁死。
 

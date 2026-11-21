@@ -1,6 +1,8 @@
 # 用户使用指南（二）：租户工作空间、算力资源池与队列管理
 
-本指南面向**集群运维与租户管理员**，介绍如何管理租户隔离空间、理解“物理资源池 + 离散实例规格”二元算力模型、配置工作守恒弹性队列以及维护团队 SSH 公钥。
+本指南面向**平台与租户管理员**，介绍如何通过 `kp-hub` API 与 `kpctl` CLI 管理全局租户隔离空间、理解“物理资源池 + 离散实例规格”二元算力模型、配置工作守恒弹性队列以及维护团队 SSH 公钥。
+
+> **接口边界提示**：KubePort **仅通过中心 `kp-hub` 对外提供 API / CLI 对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kp-hub` `/v1` API 或 `kpctl` 提交，由控制面自动同步至目标子集群（完整接口契约见 [第三方 API 对接参考规范](../deployment/api-integration-reference.md)）。
 
 ## 1. 二元物理算力模型：资源池（`ResourcePool`）vs. 实例规格（`InstanceType`）
 
@@ -25,31 +27,31 @@ $ kpctl --workspace team-nlp workspace pools
 
 ## 2. 管理租户工作空间、角色权限与物理配额（`Workspace`）
 
-每个 `Workspace` 对应一套独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build`、默认零信任东西向网络策略与四级成员角色：
+每个全局 `Workspace` 在中心 `kp-hub` 统一管控成员角色与配额，并由控制面自动在所绑定的算力子集群内投影独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build` 与零信任东西向网络策略：
 
-| 角色枚举 | 集群本地 RBAC 权限边界 | 适用职责 |
+| 角色枚举 | `kp-hub` IAM 权限边界 | 适用职责 |
 | :--- | :--- | :--- |
 | `owner` | 管理工作空间成员角色及空间内全部计算、存储、镜像与目录资源 | 租户负责人 / 空间所有者 |
 | `admin` | 创建、更新、删除及批量清理空间内各类工作负载与数据资产 | 团队技术负责人 / 运维接口人 |
 | `member` | 日常创建与操作开发机、训练作业、推理服务及镜像构建 | 算法与系统研发工程师 |
-| `viewer` | 仅具备空间内资源状态、事件与计量记录的只读查看权限 | 只读观察员 / 审计角色 |
+| `viewer` | 仅具备空间内资源状态、事件与计量流水的只读查看权限 | 只读观察员 / 审计角色 |
 
-`Workspace.spec.quota` 用于配置管理员显式授予该租户的**物理资源硬上限**（包含月度最大卡时 `maxGPUHoursPerMonth`、最大存储容量 `maxStorageGiB`、最大并发作业数 `maxConcurrentJobs` 与最大并发沙箱数 `maxSandboxConcurrency`；未配置或设为 `0` 表示不在该维度设硬顶，平台不内置任何隐式免费额度）。
+`Workspace` 与下挂 `Queue` 支持配置显式授予该租户的**物理资源硬上限**（包含队列级保底/借用 GPU 卡数、最大存储容量与最大并发作业数；平台仅做精确计量，不内置隐式计价逻辑）。
 
-查询租户当前配额水位与客观物理消耗流水（`UsageRecord`）：
+查询租户当前配额水位与秒级客观物理消耗流水（对应 `GET /v1/tenants/{tenant}/meteringRecords`）：
 
 ```console
 $ kpctl --workspace team-nlp workspace quota
-$ kpctl --workspace team-nlp get usagerecords
+$ kpctl --workspace team-nlp metering list --start 2026-01-01T00:00:00Z
 ```
 
-若需临时冻结某租户下全部工作负载调度而不删除存量数据，可将 `Workspace.spec.suspend` 设为 `true`。
+若需临时冻结某租户下全部工作负载调度而不删除存量数据，可调用 `POST /v1/tenants/{tenant}:suspend` 一键触发冻结止损。
 
 ## 3. 配置工作守恒借用与优先级抢占队列（`Queue`）
 
-> **多集群联邦模式（`kp-hub`）提示**：在接入中心 `kp-hub` 时，`Workspace` 是跨集群全局逻辑空间（统一成员 RBAC 与 `GLOBAL_S3` 数据集），而下挂的每个 `Queue` 锚定一个具体物理集群 `cluster` 与 `resourcePool` 并声明 `guaranteedGpus` / `burstGpus` 两级配额。提交任务时只需指定 `queue` 即可确定性路由至目标集群，无需在业务路径中硬编码集群名（详见 [统一聚合 API 参考规范](../deployment/api-integration-reference.md)）。
+在 KubePort 中，`Workspace` 是跨集群全局逻辑空间（统一成员 IAM 与 `GLOBAL_S3` 数据集），而下挂的每个 `Queue` 锚定一个具体物理集群 `cluster` 与 `resourcePool` 并声明 `guaranteedGpus` / `burstGpus` 两级配额。提交任务时只需指定 `queue` 即可确定性路由至目标集群，无需在业务路径中硬编码集群名。
 
-多团队共享同一套大型算力池时，子集群侧的 `Queue` CR（底层动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort`、`ClusterQueue` 与 `LocalQueue`）同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**：
+多团队共享同一套大型算力池时，`kp-hub` 将该 `Queue` 声明同步至目标子集群并由内部 Operator 动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort`、`ClusterQueue` 与 `LocalQueue`，同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**（以下为通过 `kpctl` 声明或控制面同步生成的配置结构示例）：
 
 ```yaml
 apiVersion: workspace.scclabs.dev/v1alpha1

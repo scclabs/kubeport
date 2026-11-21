@@ -99,6 +99,20 @@ spec:
               value: /etc/kubeport/tls-ca/ca.key
             {{- end }}
             {{- end }}
+            {{- if and .Values.database .Values.database.urlSecret }}
+            - name: KP_HUB_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.urlSecret }}
+                  key: {{ .Values.database.urlSecretKey | default "database-url" }}
+            {{- end }}
+            {{- if and .Values.sts .Values.sts.signingKeySecret }}
+            - name: KP_HUB_STS_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.sts.signingKeySecret }}
+                  key: {{ .Values.sts.signingKeySecretKey | default "sts.key" }}
+            {{- end }}
           {{- if or .Values.tunnel.enabled .Values.api.keysSecret .Values.api.accountsSecret }}
           volumeMounts:
             {{- if .Values.tunnel.enabled }}

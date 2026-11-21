@@ -1,6 +1,8 @@
 # 用户使用指南（七）：计算负载日志检索、GPU/LLM 监控与故障归因诊断
 
-本指南介绍如何通过 `kp-hub` 统一可观测性接口、Web 控制台、`kpctl` CLI 以及第三方 Grafana 数据源，实时或回溯查看开发机（`DevBox`）、分布式训练（`TrainJob`）、推理服务（`InferService`）与强化学习（`RLJob`）的日志、硬件/引擎监控指标与故障归因报告（架构细节见 [可观测性子模块设计](../design/observability.md)）。
+本指南介绍如何通过 `kp-hub` 统一接口、Web 控制台、`kpctl` CLI 以及持 15 分钟 Ed25519 STS JWT 直连边缘可观测网关（含第三方 Grafana 数据源），实时或回溯查看开发机（`DevBox`）、分布式训练（`TrainingJob`）、推理服务（`InferenceService`）与强化学习（`RLJob`）的日志、硬件/引擎监控指标与故障归因报告（架构细节见 [可观测性子模块设计](../design/observability.md)）。
+
+> **接口边界提示**：KubePort **仅通过中心 `kp-hub` 对外提供控制面与 STS 签发接口**，底层子集群 K8s Operator 与 CRD 不对外开放。下文告警规则声明通过 `kpctl` 或 `kp-hub` `/v1` API 提交并由控制面同步至子集群。
 
 ## 1. 实时流与历史归档多维日志检索
 

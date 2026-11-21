@@ -28,13 +28,13 @@ import (
 //
 // Why data and not a method on *Hub with the router in it: package hub must
 // stay importable by cmd/kp-hub without pulling chi into every consumer, and
-// the table has to be inspectable and testable without a running hub (see
-// hub/rpc_test.go, which mounts the real table to prove an RPC call is
-// authenticated at the path it is actually served on).
+// the table has to be inspectable and testable without a running hub.
 func (h *Hub) Routes() server.Routes {
 	return server.Routes{
 		Health:       h.HealthHandler,
 		Ready:        h.ReadyHandler,
+		JWKS:         h.JWKSHandler,
+		STSToken:     h.STSTokenHandler,
 		Version:      h.VersionHandler,
 		ListKinds:    h.ListKindsHandler,
 		OpenAPI:      api.Handler(),
@@ -58,10 +58,13 @@ func (h *Hub) Routes() server.Routes {
 		ProxyVolumeFile:   h.ProxyVolumeFileHandler,
 		Metering:          h.MeteringHandler,
 
-		RPC:              h.RPCHandler(),
+		V1WorkspaceMetering:   h.V1WorkspaceMeteringHandler,
+		V1WorkspaceWorkloads:  h.V1WorkspaceWorkloadsHandler,
+		V1WorkspaceCollection: h.V1WorkspaceCollectionHandler,
+		V1Collection:          h.V1CollectionHandler,
+
 		ClusterKind:      h.HandleClusterKindHandler,
 		ActiveClusterAPI: h.ActiveClusterHandler,
-		ProxyKubernetes:  h.ProxyKubernetesHandler,
 
 		ConsoleDir: h.cfg.ConsoleDir,
 	}

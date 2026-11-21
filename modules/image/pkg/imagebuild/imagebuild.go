@@ -213,22 +213,60 @@ func BuildPodNamespace(build *imagev1alpha1.ImageBuild) string {
 	return BuildNamespace(build)
 }
 
+// CleanPath validates a relative build path (subPath or Dockerfile path) to
+// prevent directory traversal escapes outside the build context root.
+func CleanPath(p string) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(p, 0) {
+		return "", fmt.Errorf("path %q contains null byte", p)
+	}
+	if strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("path %q must be relative", p)
+	}
+	parts := strings.Split(p, "/")
+	clean := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", fmt.Errorf("path %q must not contain parent traversal '..'", p)
+		}
+		clean = append(clean, seg)
+	}
+	return strings.Join(clean, "/"), nil
+}
+
 // BuildPod renders the pod that performs one ImageBuild.
 //
-// Each mode maps onto a different helper invocation, but all four share a
+// Each mode maps onto a different helper invocation, but all modes share a
 // single pod shape and a single log-based status contract: the helper prints
-// its result as one JSON line on stdout, which the reconciler reads back into
-// status. That is cheaper to operate than four separate result paths.
+// its result as one JSON line on stdout (or termination-log), which the
+// reconciler reads back into status.
 func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod, error) {
+	if build.Spec.BuildContext != nil {
+		if _, err := CleanPath(build.Spec.BuildContext.SubPath); err != nil {
+			return nil, fmt.Errorf("spec.buildContext.subPath: %w", err)
+		}
+		if _, err := CleanPath(build.Spec.BuildContext.Dockerfile); err != nil {
+			return nil, fmt.Errorf("spec.buildContext.dockerfile: %w", err)
+		}
+	}
 	args, err := buildArgs(build)
 	if err != nil {
 		return nil, err
 	}
 	image := BuilderImage
-	if build.Spec.Mode != imagev1alpha1.BuildModeBuildKit {
+	if build.Spec.Mode != imagev1alpha1.BuildModeBuildKit && build.Spec.Mode != imagev1alpha1.BuildModeBaseImageScript {
 		image = HelperImage
 	}
 	ns := BuildPodNamespace(build)
+	var owner metav1.Object
+	if build.Namespace == ns {
+		owner = build
+	}
 	opts := &kubeutil.PodOptions{
 		Name:          BuildPodName(build),
 		Namespace:     ns,
@@ -238,7 +276,7 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 		Env:           buildEnv(build),
 		Resources:     buildResources(build),
 		RestartPolicy: corev1.RestartPolicyNever,
-		Owner:         build,
+		Owner:         owner,
 	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ServiceAccountName = BuildServiceAccount
@@ -281,8 +319,8 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 			},
 		})
 		mount := "/workspace"
-		if ctxSpec.SubPath != "" {
-			mount = "/workspace/" + ctxSpec.SubPath
+		if cleanSub, _ := CleanPath(ctxSpec.SubPath); cleanSub != "" {
+			mount = "/workspace/" + cleanSub
 		}
 		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
 			corev1.VolumeMount{Name: "build-context", MountPath: mount})
@@ -324,7 +362,7 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 // hosts a devbox — the pod sat Pending until the build timed out, which reads
 // exactly like a broken volume.
 func buildResources(build *imagev1alpha1.ImageBuild) corev1.ResourceList {
-	if build.Spec.Mode == imagev1alpha1.BuildModeBuildKit {
+	if build.Spec.Mode == imagev1alpha1.BuildModeBuildKit || build.Spec.Mode == imagev1alpha1.BuildModeBaseImageScript {
 		return corev1.ResourceList{
 			corev1.ResourceCPU:    kubeutil.MustQuantity("4"),
 			corev1.ResourceMemory: kubeutil.MustQuantity("8Gi"),
@@ -341,6 +379,18 @@ func buildArgs(build *imagev1alpha1.ImageBuild) ([]string, error) {
 	target := build.Spec.TargetImage
 	switch build.Spec.Mode {
 	case imagev1alpha1.BuildModeBuildKit:
+		args := []string{"build", "--frontend", "dockerfile.v0", "--output", "type=image,name=" + target + ",push=true"}
+		if build.Spec.Platform != "" {
+			args = append(args, "--opt", "platform="+build.Spec.Platform)
+		}
+		return args, nil
+	case imagev1alpha1.BuildModeBaseImageScript:
+		if build.Spec.BaseImage == "" {
+			return nil, fmt.Errorf("BaseImageScript build needs spec.baseImage")
+		}
+		if strings.TrimSpace(build.Spec.BuildScript) == "" {
+			return nil, fmt.Errorf("BaseImageScript build needs spec.buildScript")
+		}
 		args := []string{"build", "--frontend", "dockerfile.v0", "--output", "type=image,name=" + target + ",push=true"}
 		if build.Spec.Platform != "" {
 			args = append(args, "--opt", "platform="+build.Spec.Platform)
@@ -376,6 +426,9 @@ func buildEnv(build *imagev1alpha1.ImageBuild) map[string]string {
 	if build.Spec.BaseImage != "" {
 		env["KP_BUILD_BASE"] = build.Spec.BaseImage
 	}
+	if build.Spec.BuildScript != "" {
+		env["KP_BUILD_SCRIPT"] = build.Spec.BuildScript
+	}
 	if build.Spec.Platform != "" {
 		env["KP_BUILD_PLATFORM"] = build.Spec.Platform
 	}
@@ -405,10 +458,12 @@ func buildEnv(build *imagev1alpha1.ImageBuild) map[string]string {
 // workloadLabels are carried by every build pod and reported in status.
 func workloadLabels(build *imagev1alpha1.ImageBuild) map[string]string {
 	return map[string]string{
-		wellknown.LabelWorkspace:     build.Spec.Workspace,
-		wellknown.LabelWorkloadKind:  wellknown.WorkloadImageBuild,
-		"kubeport.scclabs.dev/build": build.Name,
-		"app.kubernetes.io/name":     "imagebuild",
+		wellknown.LabelWorkspace:           build.Spec.Workspace,
+		wellknown.LabelWorkloadKind:        wellknown.WorkloadImageBuild,
+		wellknown.LabelImageBuildName:      build.Name,
+		wellknown.LabelImageBuildNamespace: build.Namespace,
+		"kubeport.scclabs.dev/build":       build.Name,
+		"app.kubernetes.io/name":           "imagebuild",
 	}
 }
 

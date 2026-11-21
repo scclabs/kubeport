@@ -18,7 +18,9 @@
 package inferpack
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -41,6 +43,18 @@ const DefaultPort int32 = 8000
 
 // DefaultServePath is the readiness endpoint when the spec names none.
 const DefaultServePath = "/health"
+
+// DefaultDrainSeconds is the preStop sleep duration allowing load balancers
+// to remove the pod endpoint before the model server closes active streams.
+const DefaultDrainSeconds int32 = 10
+
+// DrainSeconds returns the effective graceful drain window.
+func DrainSeconds(svc *inferv1alpha1.InferService) int32 {
+	if svc.Spec.Rollout != nil && svc.Spec.Rollout.DrainSeconds > 0 {
+		return svc.Spec.Rollout.DrainSeconds
+	}
+	return DefaultDrainSeconds
+}
 
 // Port returns the effective serving port.
 func Port(svc *inferv1alpha1.InferService) int32 {
@@ -111,8 +125,14 @@ func ServerEnv(svc *inferv1alpha1.InferService) map[string]string {
 	return env
 }
 
-// Pod builds one serving replica pod.
+// Pod builds one serving replica pod without ResourcePool placement overrides.
 func Pod(svc *inferv1alpha1.InferService, it *workspacev1alpha1.InstanceTypeSpec, replica int32, revision string) *corev1.Pod {
+	return PodWithPool(svc, nil, it, replica, revision)
+}
+
+// PodWithPool builds one serving replica pod with ResourcePool placement,
+// /dev/shm backing, StartupProbe for large-model cold loads, and PreStop drain.
+func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, replica int32, revision string) *corev1.Pod {
 	ns := wellknown.WorkspaceNamespace(svc.Spec.Workspace)
 	labels := Labels(svc)
 	labels["kubeport.scclabs.dev/replica"] = strconv.Itoa(int(replica))
@@ -144,7 +164,7 @@ func Pod(svc *inferv1alpha1.InferService, it *workspacev1alpha1.InstanceTypeSpec
 		}
 		claim := v.Name
 		if v.Kind != "pvc" {
-			claim = "kp-" + v.Kind + "-" + wellknown.SanitizeName(v.Name)
+			claim = "kp-" + strings.ToLower(v.Kind) + "-" + wellknown.SanitizeName(v.Name)
 		}
 		volumes = append(volumes, corev1.Volume{
 			Name: name,
@@ -160,14 +180,7 @@ func Pod(svc *inferv1alpha1.InferService, it *workspacev1alpha1.InstanceTypeSpec
 		resources[corev1.ResourceName(kubeutil.ResourceRDMA)] = kubeutil.MustQuantity("1")
 	}
 
-	nodeSelector := map[string]string{}
-	var tolerations []corev1.Toleration
-	if it != nil {
-		nodeSelector = kubeutil.CopyMap(it.NodeSelector)
-		if t := kubeutil.Toleration(it.Toleration); t != nil {
-			tolerations = append(tolerations, *t)
-		}
-	}
+	nodeSelector, tolerations := kubeutil.PlacementFor(pool, it)
 
 	name := svc.Name + "-" + strconv.Itoa(int(replica))
 	opts := &kubeutil.PodOptions{
@@ -184,19 +197,41 @@ func Pod(svc *inferv1alpha1.InferService, it *workspacev1alpha1.InstanceTypeSpec
 		NodeSelector:  nodeSelector,
 		Tolerations:   tolerations,
 		Owner:         svc,
+		EnableShm:     true,
 		RestartPolicy: corev1.RestartPolicyAlways,
 	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(svc.Spec.Workspace)
+	probeHandler := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: ServePath(svc), Port: intstrFromInt(Port(svc))}}
+	pod.Spec.Containers[0].StartupProbe = &corev1.Probe{
+		ProbeHandler:        probeHandler,
+		InitialDelaySeconds: 1,
+		PeriodSeconds:       5,
+		FailureThreshold:    360, // 30m budget for large model weight loading
+	}
 	pod.Spec.Containers[0].ReadinessProbe = &corev1.Probe{
-		ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: ServePath(svc), Port: intstrFromInt(Port(svc))}},
+		ProbeHandler:     probeHandler,
 		PeriodSeconds:    10,
-		FailureThreshold: 30,
+		FailureThreshold: 3,
 	}
 	pod.Spec.Containers[0].LivenessProbe = &corev1.Probe{
-		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: ServePath(svc), Port: intstrFromInt(Port(svc))}},
-		PeriodSeconds: 30,
+		ProbeHandler:     probeHandler,
+		PeriodSeconds:    30,
+		FailureThreshold: 3,
 	}
+	drain := DrainSeconds(svc)
+	pod.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{
+		PreStop: &corev1.LifecycleHandler{
+			Exec: &corev1.ExecAction{
+				Command: []string{"/bin/sh", "-c", fmt.Sprintf("sleep %d", drain)},
+			},
+		},
+	}
+	grace := int64(drain) + 110
+	if grace < 120 {
+		grace = 120
+	}
+	pod.Spec.TerminationGracePeriodSeconds = &grace
 	return pod
 }
 

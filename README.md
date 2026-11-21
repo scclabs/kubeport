@@ -2,14 +2,13 @@
 
 **KubePort** 是一套从计算机系统与大规模分布式调度**第一性原理**构建的云原生 AI 算力基础设施单仓（Modular Monorepo）。项目严格剥离底层基础设施机制（Mechanism）与商业计价策略（Policy，**只做秒级计量，不做计价**），以**“单 PostgreSQL 持久化底座 + 自研水平触发声明式调谐引擎（Level-Triggered Sync Engine）+ 全局 Workspace 与集群级 Queue 锚定 + 自治子集群（K8s/K3s/BYOC）+ 数据面 15 分钟 Ed25519 STS 直连”**三层解耦架构，同时兼顾多租户商业分销、子集群 `etcd` 保护与边缘大带宽数据流零中心瓶颈。
 
-## 核心架构定位与双轨集成策略
+## 核心架构定位与唯一对外集成入口
 
-1. **推荐第三方标准集成路径：`kp-hub` 统一 Google AIP `/v1` 控制面与边缘 STS 直连数据面（覆盖 90% 业务、垂直 SaaS 与算力分销平台）**
-   - 中心 `kp-hub` 多副本无状态部署，仅依赖**单套 PostgreSQL**（不引入 Redis / Kafka / Temporal），统一承接两级商业多租户（`DIRECT`/`WHOLESALE`/`SUB_TENANT`）、全局 `Workspace` + 集群锚定 `Queue` 路由、单库咨询锁零死账配额、水平触发 SSA 同步、终态历史归档与延迟 5m 自动卸载子集群 CRD，以及透传 `external_labels` 的秒级计量流水（`metering_records`）；
-   - SSH 终端、在线推理流量与高频日志/GPU/LLM 监控一律由客户端持 **15 分钟 Ed25519 STS JWT** 直连子集群边缘网关（本地缓存 `/.well-known/jwks.json` 离线验签，零中心库依赖）；
-   - 第三方平台只需对接一套标准 REST / gRPC / ConnectRPC 接口（详见 [第三方 API 对接参考规范](./docs/deployment/api-integration-reference.md)）；同时内置 Web 控制台（`web/`）与 Human + Agent 双原生客户端（`kpctl` / MCP）用于独立全栈交付与演示。
-2. **底层内核集成路径：Kubernetes Operator 套件（面向 10% 自有监控与数仓底座团队）**
-   - 算力集群控制面（`charts/kp-cluster`）与零控制器依赖 Go 子模块（`apis/`）100% 基于标准 CRD（`{module}.scclabs.dev/v1alpha1`）闭环运行，脱离 `kp-hub` 仍可完全断网自治。
+1. **唯一对外集成接口：`kp-hub` 统一 Google AIP `/v1` 控制面与边缘 STS 直连数据面**
+   - 所有内部研发团队、第三方垂直 SaaS 平台及算力渠道分销商均**统一且仅通过 `kp-hub`** 对接控制面（Google AIP `/v1` RESTful JSON API，详见 [第三方 API 对接参考规范](./docs/deployment/api-integration-reference.md)），并持 **15 分钟 Ed25519 STS JWT** 直连子集群边缘数据面（SSH / 推理 / 高频日志与 GPU/LLM 监控，本地缓存 `/.well-known/jwks.json` 离线验签，零中心库依赖）；
+   - 中心 `kp-hub` 多副本无状态部署，仅依赖**单套 PostgreSQL**（不引入 Redis / Kafka / Temporal），统一承接两级商业多租户（`DIRECT`/`WHOLESALE`/`SUB_TENANT`）、全局 `Workspace` + 集群锚定 `Queue` 路由、单库咨询锁零死账配额、水平触发 SSA 同步、终态历史归档与延迟 5m 自动卸载子集群 CRD，以及透传 `external_labels` 的秒级计量流水（`metering_records`）；同时内置 Web 控制台（`web/`）与 Human + Agent 双原生客户端（`kpctl` / MCP）。
+2. **内部自治执行面：算力子集群 Kubernetes Operator 套件（不对外暴露对接接口）**
+   - 算力集群侧的 `charts/kp-cluster` 与 `*.scclabs.dev/v1alpha1` CRD 仅作为平台内部执行引擎，专由 `kp-hub` Sync Engine 经专线（`DIRECT`）或 mTLS 反向隧道（`TUNNEL`）单向驱动与状态 Watch；**不向外部业务方或第三方平台开放子集群 K8s API / CRD 直连**，从根源避免配额与冻结策略绕过、状态脑裂及高频查询冲击 `etcd`。
 
 ## 模块全景与演进成熟度
 
@@ -40,7 +39,7 @@ $ KP_CC_KEEP=1 ./hack/e2e/cross-cluster.sh
   - [多租户零信任安全模型与准入控制（中心 IAM / STS / Webhook & CEL）设计](./docs/architecture/security-and-admission.md)
   - [部署指南（一）：`kp-hub` 统一平台部署、边缘底座配置与第三方标准对接](./docs/deployment/standalone-and-demo.md)
   - [第三方平台对接 `kp-hub` 统一聚合 API 参考规范（Google AIP `/v1`）](./docs/deployment/api-integration-reference.md)
-  - [部署指南（二）：底层 Kubernetes Operator 独立部署指南](./docs/deployment/operator-integration.md)
+  - [部署指南（二）：算力子集群（Spoke）Operator 环境准备与部署指南（内部执行面）](./docs/deployment/operator-integration.md)
   - [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./docs/deployment/production-operations-and-ha.md)
 - **用户使用指南**
   - [（一）端到端 AI 工作流快速上手](./docs/user-guide/quickstart.md) · [（二）租户工作空间、算力池与队列](./docs/user-guide/workspace-and-resources.md) · [（三）开发机与轻量工作台](./docs/user-guide/devbox-and-aicoder.md) · [（四）分布式训练与千卡压测](./docs/user-guide/training.md) · [（五）推理服务部署与弹性伸缩](./docs/user-guide/inference.md) · [（六）存储、镜像、目录与 MCP 接入](./docs/user-guide/storage-image-catalog.md) · [（七）日志检索、GPU/LLM 监控与故障归因](./docs/user-guide/observability-and-diagnostics.md)

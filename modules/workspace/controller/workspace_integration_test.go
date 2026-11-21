@@ -97,12 +97,13 @@ func TestWorkspaceMaterializesTenant(t *testing.T) {
 	startManager(t, env)
 	ctx := context.Background()
 
+	const testPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 	ws := &workspacev1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
 		Spec: workspacev1alpha1.WorkspaceSpec{
 			DisplayName: "ACME",
 			Members: []workspacev1alpha1.WorkspaceMember{
-				{Name: "zhangsan", Role: "owner", SSHPublicKeys: []string{"ssh-rsa AAAAC3Nza owner-key"}},
+				{Name: "zhangsan", Role: "owner", SSHPublicKeys: []string{testPubKey + " owner-key"}},
 				{Name: "lisi", Role: "member"},
 			},
 			Quota: workspacev1alpha1.WorkspaceQuota{MaxConcurrentJobs: 4},
@@ -135,7 +136,7 @@ func TestWorkspaceMaterializesTenant(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if string(sec.Data["authorized_keys"]) != "ssh-rsa AAAAC3Nza owner-key\n" {
+		if string(sec.Data["authorized_keys"]) != testPubKey+"\n" {
 			return &keysError{got: string(sec.Data["authorized_keys"])}
 		}
 		return nil

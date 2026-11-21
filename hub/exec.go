@@ -51,8 +51,7 @@ type execResponse struct {
 // The pod is resolved from the claim's status, so the caller never has to know
 // which pool node the sandbox landed on. Everything runs as the caller's
 // impersonated identity against the spoke, exactly like every other request:
-// the hub cannot exec into anything the caller could not exec into with the
-// kubeconfig `kpctl auth kubeconfig` prints.
+// the hub cannot exec into anything the caller's workspace RBAC forbids.
 func (h *Hub) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, claim, ns string) {
 	raw, err := readBody(w, r)
 	if err != nil {

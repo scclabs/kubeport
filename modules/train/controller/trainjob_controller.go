@@ -100,6 +100,18 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if !job.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalize(ctx, &job)
 	}
+	if !kubeutil.HasFinalizer(&job, wellknown.FinalizerTrainJob) {
+		kubeutil.AddFinalizer(&job, wellknown.FinalizerTrainJob)
+		if err := r.Update(ctx, &job); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
+	// Never recreate workers for a job that has already reached terminal state.
+	if isTerminal(job.Status.Phase) {
+		return ctrl.Result{}, nil
+	}
 
 	var it workspacev1alpha1.InstanceType
 	if err := r.Get(ctx, client.ObjectKey{Name: job.Spec.InstanceType}, &it); err != nil {
@@ -111,14 +123,33 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, fmt.Errorf("get instancetype %s: %w", job.Spec.InstanceType, err)
 	}
 
+	var poolSpec *workspacev1alpha1.ResourcePoolSpec
+	if job.Spec.ResourcePool != "" {
+		var pool workspacev1alpha1.ResourcePool
+		if err := r.Get(ctx, client.ObjectKey{Name: job.Spec.ResourcePool}, &pool); err == nil {
+			var ws workspacev1alpha1.Workspace
+			var wsPtr *workspacev1alpha1.Workspace
+			if wsErr := r.Get(ctx, client.ObjectKey{Name: job.Spec.Workspace}, &ws); wsErr == nil {
+				wsPtr = &ws
+			}
+			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, "train"); vErr != nil {
+				r.setState(&job, wellknown.PhasePending, condWorkers, metav1.ConditionFalse, "ResourcePoolDenied", vErr.Error())
+				return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
+			}
+			poolSpec = &pool.Spec
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", job.Spec.ResourcePool, err)
+		}
+	}
+
 	if !trainpack.ShouldRun(&job) {
 		return ctrl.Result{}, r.suspend(ctx, &job, base, ns)
 	}
 
-	if err := r.ensureGang(ctx, &job); err != nil {
+	if err := r.ensureGang(ctx, &job, &it.Spec); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureTopology(ctx, &job, &it.Spec, ns); err != nil {
+	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, ns); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -127,7 +158,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
-	job.Status.Phase = trainpack.Phase(workers)
+	phase := trainpack.Phase(workers)
 	job.Status.Workers = job.Spec.Workers
 	job.Status.MasterAddr = trainpack.MasterAddr(&job)
 	var active int32
@@ -138,6 +169,35 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	job.Status.ActiveWorkers = active
 
+	if phase == wellknown.PhaseFailed {
+		// Record failed worker nodes for bad-node exclusion and tear down all
+		// surviving workers so partial gangs never leak GPUs.
+		for i := range workers {
+			if workers[i].Status.Phase == corev1.PodFailed && workers[i].Spec.NodeName != "" {
+				job.Status.SuspectedBadNodes = appendUnique(job.Status.SuspectedBadNodes, workers[i].Spec.NodeName)
+			}
+		}
+		if err := r.deleteWorkers(ctx, &job, ns); err != nil {
+			return ctrl.Result{}, err
+		}
+		if job.Status.Attempt < job.Spec.MaxRetries {
+			job.Status.Attempt++
+			job.Status.Phase = wellknown.PhasePending
+			job.Status.ActiveWorkers = 0
+			kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
+				Type: condWorkers, Status: metav1.ConditionFalse,
+				Reason:             "Retrying",
+				Message:            fmt.Sprintf("worker failed; retrying attempt %d/%d", job.Status.Attempt, job.Spec.MaxRetries),
+				ObservedGeneration: job.Generation,
+			})
+			if err := r.writeStatus(ctx, &job, base); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
+		}
+	}
+
+	job.Status.Phase = phase
 	switch job.Status.Phase {
 	case wellknown.PhaseRunning:
 		if job.Status.StartTime == nil {
@@ -189,7 +249,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 }
 
 // ensureTopology creates the master service and every worker pod.
-func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec, ns string) error {
+func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string) error {
 	svc := trainpack.MasterService(job)
 	var live corev1.Service
 	if err := r.Get(ctx, client.ObjectKeyFromObject(svc), &live); apierrors.IsNotFound(err) {
@@ -204,7 +264,7 @@ func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alp
 	}
 
 	for rank := int32(0); rank < job.Spec.Workers; rank++ {
-		desired := trainpack.Worker(job, it, rank)
+		desired := trainpack.WorkerWithPool(job, pool, it, rank)
 		var cur corev1.Pod
 		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: desired.Name}, &cur)
 		if err == nil {
@@ -236,11 +296,11 @@ func (r *TrainJobReconciler) gangInstalled() bool {
 //
 // Absence of Volcano is not an error: the job still runs, it simply loses
 // all-or-nothing admission.
-func (r *TrainJobReconciler) ensureGang(ctx context.Context, job *trainv1alpha1.TrainJob) error {
+func (r *TrainJobReconciler) ensureGang(ctx context.Context, job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec) error {
 	if job.Spec.Workers <= 1 || !r.gangInstalled() {
 		return nil
 	}
-	pg := trainpack.PodGroup(job)
+	pg := trainpack.PodGroupWithFlavor(job, it)
 	var cur unstructured.Unstructured
 	cur.SetGroupVersionKind(pg.GroupVersionKind())
 	err := r.Get(ctx, client.ObjectKeyFromObject(pg), &cur)
@@ -254,6 +314,15 @@ func (r *TrainJobReconciler) ensureGang(ctx context.Context, job *trainv1alpha1.
 		return fmt.Errorf("get podgroup: %w", err)
 	}
 	return nil
+}
+
+func appendUnique(items []string, val string) []string {
+	for _, s := range items {
+		if s == val {
+			return items
+		}
+	}
+	return append(items, val)
 }
 
 // suspend deletes the workers but keeps the job object and queue position.

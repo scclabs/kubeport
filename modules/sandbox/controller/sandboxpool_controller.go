@@ -82,6 +82,13 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, r.finalize(ctx, &pool)
 	}
 
+	if kubeutil.AddFinalizer(&pool, wellknown.FinalizerSandbox) {
+		if err := r.Update(ctx, &pool); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add sandboxpool finalizer: %w", err)
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	// An unknown flavor is a user error, not something to guess at: creating
 	// an unconstrained sandbox would silently escape the tenant's quota.
 	var it workspacev1alpha1.InstanceType
@@ -100,6 +107,16 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, err
 	}
 
+	templateHash := sandboxpack.TemplateHash(&pool)
+	// Refresh idle warm sandboxes whose template hash drifted after a pool spec
+	// update (e.g., new image, flavor, or runtime class). Claimed sandboxes are
+	// never touched so in-flight sessions are preserved.
+	if refreshed, err := r.refreshStaleWarm(ctx, ns, list, templateHash); err != nil {
+		return ctrl.Result{}, err
+	} else if refreshed > 0 {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	warm, claimed := classify(&pool, list)
 
 	// Target: warm pool full plus one slot per outstanding claim. Capping at
@@ -110,12 +127,13 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	created := 0
-	for len(list)+created < target {
+	for len(list) < target {
 		seq := nextSequence(&pool, list)
 		sbx := &sandboxv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{
-			Name:      sandboxpack.SandboxName(pool.Name, seq),
-			Namespace: ns,
-			Labels:    sandboxpack.PoolLabels(pool.Name),
+			Name:        sandboxpack.SandboxName(pool.Name, seq),
+			Namespace:   ns,
+			Labels:      sandboxpack.PoolLabels(pool.Name),
+			Annotations: map[string]string{wellknown.AnnotationTemplateHash: templateHash},
 		}}
 		sbx.Spec = sandboxv1alpha1.SandboxSpec{Pool: pool.Name, Workspace: pool.Spec.Workspace}
 		if err := controllerutil.SetControllerReference(&pool, sbx, r.Scheme()); err != nil {
@@ -124,13 +142,16 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		if err := r.Create(ctx, sbx); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				// A previous reconcile created it and the cache has not caught
-				// up; count it rather than retrying the same name forever.
+				// up; record the name in list so the next iteration picks a new
+				// sequence instead of spinning on the same name.
+				list = append(list, *sbx)
 				created++
 				continue
 			}
 			setPoolCondition(&pool, condPoolReady, metav1.ConditionFalse, "SandboxCreateFailed", err.Error())
 			return ctrl.Result{}, r.writePoolStatus(ctx, &pool, base)
 		}
+		list = append(list, *sbx)
 		created++
 	}
 
@@ -140,7 +161,7 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// The list is a cached read, so a sandbox may have been claimed between
 	// the list and the delete. prune re-reads before deleting; without that a
 	// resize race would destroy a warm sandbox an agent had just been handed.
-	if excess := len(list) + created - target; excess > 0 {
+	if excess := len(list) - target; excess > 0 {
 		if err := r.prune(ctx, ns, list, excess); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -255,6 +276,43 @@ func (r *PoolReconciler) prune(ctx context.Context, ns string, list []sandboxv1a
 		deleted++
 	}
 	return nil
+}
+
+// refreshStaleWarm deletes idle warm sandboxes whose template hash annotation
+// is non-empty and differs from wantHash, so pool spec updates roll through the
+// warm pool without disturbing claimed sandboxes.
+func (r *PoolReconciler) refreshStaleWarm(ctx context.Context, ns string, list []sandboxv1alpha1.Sandbox, wantHash string) (int, error) {
+	refreshed := 0
+	for i := range list {
+		sbx := &list[i]
+		if !sbx.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if sbx.Status.ClaimRef != "" || sbx.Status.Phase == sandboxpack.PhaseClaimed ||
+			sbx.Annotations[wellknown.AnnotationClaimRef] != "" {
+			continue
+		}
+		gotHash := sbx.Annotations[wellknown.AnnotationTemplateHash]
+		if gotHash == "" || gotHash == wantHash {
+			continue
+		}
+		live := &sandboxv1alpha1.Sandbox{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: sbx.Name}, live); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return refreshed, fmt.Errorf("re-read sandbox %s: %w", sbx.Name, err)
+		}
+		if live.Status.ClaimRef != "" || live.Status.Phase == sandboxpack.PhaseClaimed ||
+			live.Annotations[wellknown.AnnotationClaimRef] != "" {
+			continue
+		}
+		if err := r.Delete(ctx, live); err != nil && !apierrors.IsNotFound(err) {
+			return refreshed, fmt.Errorf("refresh stale warm sandbox %s: %w", sbx.Name, err)
+		}
+		refreshed++
+	}
+	return refreshed, nil
 }
 
 // finalize leaves the owned sandboxes to garbage collection: they all carry a

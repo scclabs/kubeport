@@ -73,6 +73,14 @@ spec:
                 items:
                   type: string
                 type: array
+              mode:
+                default: Dedicated
+                description: Mode selects Dedicated (all workloads) or SharedDevBox
+                  (interactive DevBox only).
+                enum:
+                - Dedicated
+                - SharedDevBox
+                type: string
               nodeSelector:
                 additionalProperties:
                   type: string

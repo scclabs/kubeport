@@ -26,14 +26,15 @@ import (
 )
 
 // wire builds a real ed25519 public key body: the length-prefixed type
-// followed by 32 bytes of key material.
+// followed by a length-prefixed 32-byte ed25519 public key.
 func wire(keyType string) string {
 	seed := strings.Repeat("\x01", 32)
-	body := make([]byte, 4+len(keyType)+32)
+	body := make([]byte, 4+len(keyType)+4+32)
 	binary.BigEndian.PutUint32(body[:4], uint32(len(keyType)))
 	copy(body[4:], keyType)
-	copy(body[4+len(keyType):], seed)
-	_ = base64.StdEncoding
+	off := 4 + len(keyType)
+	binary.BigEndian.PutUint32(body[off:off+4], 32)
+	copy(body[off+4:], seed)
 	return base64.StdEncoding.EncodeToString(body)
 }
 
@@ -74,7 +75,8 @@ func TestParseSSHKeyRejectsBadInput(t *testing.T) {
 
 func TestKeyLinesAddsRegisteredKeysOfMembersOnly(t *testing.T) {
 	ws := testWorkspace()
-	line := "ssh-ed25519 " + wire("ssh-ed25519") + " lisi@laptop"
+	canonical := "ssh-ed25519 " + wire("ssh-ed25519")
+	line := canonical + " lisi@laptop"
 	keys := []workspacev1alpha1.SSHKey{
 		{ObjectMeta: metav1.ObjectMeta{Name: "lisi"}, Spec: workspacev1alpha1.SSHKeySpec{Owner: "lisi", PublicKey: line}},
 		// A key whose owner left the workspace must not be injected: removing
@@ -87,8 +89,8 @@ func TestKeyLinesAddsRegisteredKeysOfMembersOnly(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("KeyLines() = %v, want the inline key plus one registered key", got)
 	}
-	if got[1] != line {
-		t.Fatalf("registered key = %q, want %q", got[1], line)
+	if got[1] != canonical {
+		t.Fatalf("registered key = %q, want %q", got[1], canonical)
 	}
 	for _, l := range got {
 		if strings.Contains(l, "ghost") {
@@ -98,12 +100,12 @@ func TestKeyLinesAddsRegisteredKeysOfMembersOnly(t *testing.T) {
 }
 
 func TestAuthorizedKeysSecretCarriesRegisteredKeys(t *testing.T) {
-	line := "ssh-ed25519 " + wire("ssh-ed25519") + " lisi@laptop"
+	canonical := "ssh-ed25519 " + wire("ssh-ed25519")
 	sec := AuthorizedKeysSecret(testWorkspace(), "acme", []workspacev1alpha1.SSHKey{
-		{Spec: workspacev1alpha1.SSHKeySpec{Owner: "lisi", PublicKey: line}},
+		{Spec: workspacev1alpha1.SSHKeySpec{Owner: "lisi", PublicKey: canonical + " lisi@laptop"}},
 	})
 	body := sec.StringData["authorized_keys"]
-	for _, want := range []string{"ssh-rsa AAAAone", line} {
+	for _, want := range []string{testEd25519PubKey, canonical} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("authorized_keys missing %q:\n%s", want, body)
 		}

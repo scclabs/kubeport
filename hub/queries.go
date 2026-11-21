@@ -14,17 +14,11 @@
 
 package hub
 
-// The hub exposes two protocols over one implementation.
+// Shared read projections for the Hub REST API (/v1 and /api/v1).
 //
-// REST (chi handlers in routes.go) and ConnectRPC (rpc.go) must never grow two
-// answers to the same question — an agent that reads a cluster's capacity over
-// RPC and a console that renders it over JSON would otherwise disagree the day
-// one of them was patched. Every read that both surfaces serve is computed
-// here, returns a plain Go value, and is called by both. A handler's only job
-// is to write that value to its wire format.
-//
-// The projections keep the JSON tags the REST surface has always emitted, so
-// the RPC layer can map them field for field from the same struct.
+// Both the canonical Google AIP /v1 routes and the /api/v1 console/CLI routes
+// compute cluster, workspace, and inventory views through these functions so
+// there is a single source of truth for every read projection.
 
 import (
 	"context"

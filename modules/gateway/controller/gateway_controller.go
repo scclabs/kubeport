@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -48,6 +49,7 @@ const phaseInvalid = "Invalid"
 // for "how do I reach this box".
 type SSHRouteReconciler struct {
 	client.Client
+	allocMu sync.Mutex
 }
 
 // SetupWithManager registers the route controller.
@@ -91,6 +93,11 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		route.Status.Phase = wellknown.PhasePending
 		return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 	}
+
+	// Serialize port allocation across concurrent reconciles to prevent TOCTOU
+	// double-allocation of the same public port.
+	r.allocMu.Lock()
+	defer r.allocMu.Unlock()
 
 	taken, err := r.takenPorts(ctx, &route)
 	if err != nil {

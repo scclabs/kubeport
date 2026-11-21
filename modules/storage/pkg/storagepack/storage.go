@@ -160,7 +160,39 @@ func ValidateSharedVolume(sv *storagev1alpha1.SharedVolume) error {
 	return nil
 }
 
-// PublicDataClaim builds the read-only mirror volume for a dataset.
+// SharedVolumeClaim builds the projected PVC inside an authorized tenant
+// namespace so workloads can mount kp-sharedvolume-<name> directly.
+func SharedVolumeClaim(sv *storagev1alpha1.SharedVolume, workspace string) *corev1.PersistentVolumeClaim {
+	capQty, err := resource.ParseQuantity(sv.Spec.Capacity)
+	if err != nil || capQty.Sign() <= 0 {
+		capQty = resource.MustParse("1Ti")
+	}
+	accessMode := corev1.ReadWriteMany
+	if sv.Spec.Backend == storagev1alpha1.BackendLocal {
+		accessMode = corev1.ReadWriteOnce
+	}
+	return &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ClaimName("sharedVolume", sv.Name),
+			Namespace: wellknown.WorkspaceNamespace(workspace),
+			Labels: map[string]string{
+				wellknown.LabelWorkspace:            workspace,
+				"app.kubernetes.io/managed-by":      "kubeport",
+				"kubeport.scclabs.dev/sharedvolume": sv.Name,
+			},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      []corev1.PersistentVolumeAccessMode{accessMode},
+			StorageClassName: strPtr(sv.Spec.StorageClassName),
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: capQty},
+			},
+		},
+	}
+}
+
+// PublicDataClaim builds the writable mirror volume for a dataset so SyncPod
+// can populate it while tenant workloads mount it read-only.
 func PublicDataClaim(pd *storagev1alpha1.PublicData) *corev1.PersistentVolumeClaim {
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
@@ -172,7 +204,7 @@ func PublicDataClaim(pd *storagev1alpha1.PublicData) *corev1.PersistentVolumeCla
 			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadOnlyMany},
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
 			StorageClassName: strPtr(pd.Spec.StorageClassName),
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{

@@ -48,7 +48,7 @@ graph LR
 
 1. **算力集群 `etcd` 激进卸载保护**：
    - 在 `kp-hub` 统一控制面模式下，批处理任务（`TrainingJob`、`ImageBuildJob` 等）进入终态（`SUCCEEDED`/`FAILED`/`CANCELED`）后立即在中心 PostgreSQL 永久冻结归档并结算尾账，同时调度 **5 分钟延迟 `GC_CLEANUP`**（预留给节点 `vlagent` 排空容器尾部日志入 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)），随后自动删除子集群 CRD，使子集群 `etcd` 仅承载活跃运行态对象；
-   - 子集群物理核验 `UsageRecord` Outbox CR 保持默认 `72h` TTL 回收机制；Tier-2 独立部署模式下历史终态 CRD 建议保留上限 `7～14 天`。
+   - 子集群内部物理核验 `UsageRecord` Outbox CR 保持默认 `72h` TTL 自动回收机制，确保子集群 `etcd` 恒定维持低水位。
 2. **中心唯一事实源 PostgreSQL 高可用、灾备与 5 分钟反熵自愈**：
    - 单套 PostgreSQL 承载全平台 6 组核心控制面表、IAM 绑定、终态归档与 `metering_records` 账本，生产环境必须采用主从流复制（同步备库 / 自动故障转移）+ 每日全量备份 + WAL 时间点恢复（PITR），并确保部分索引 `idx_workloads_pending_sync` 与 `idx_workloads_active_quota` 保持健康（开启合理 autovacuum）；
    - `kp-hub` 内置 **5 分钟反熵巡检（Anti-Entropy）**，定期比对数据库中 `is_active = TRUE` 的活跃负载与各在线集群内存 Informer 缓存（并结合子集群 `72h` 不可变 `Sealed` `UsageRecord` Outbox 核验），在极端网络闪断或数据库 PITR 恢复后自动修复遗漏状态并重放账单切片。

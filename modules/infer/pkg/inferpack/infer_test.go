@@ -61,7 +61,14 @@ func TestDefaultsComeFromSpec(t *testing.T) {
 }
 
 func TestReplicaPodMountsModelAndPublishesPorts(t *testing.T) {
-	pod := Pod(testService(), testFlavor(), 1, "3")
+	svc := testService()
+	svc.Spec.Volumes = []inferv1alpha1.InferVolume{
+		{Kind: "sharedVolume", Name: "weights", MountPath: "/mnt/weights"},
+	}
+	pool := &workspacev1alpha1.ResourcePoolSpec{
+		NodeSelector: map[string]string{"pool": "h800"},
+	}
+	pod := PodWithPool(svc, pool, testFlavor(), 1, "3")
 	if pod.Name != "qwen-1" || pod.Namespace != "acme" {
 		t.Fatalf("pod = %s/%s", pod.Namespace, pod.Name)
 	}
@@ -74,17 +81,38 @@ func TestReplicaPodMountsModelAndPublishesPorts(t *testing.T) {
 	if pod.Labels[wellknown.LabelWorkloadKind] != "infer" {
 		t.Fatalf("kind label = %q", pod.Labels[wellknown.LabelWorkloadKind])
 	}
-	var found bool
+	if pod.Spec.NodeSelector["pool"] != "h800" {
+		t.Fatalf("pool nodeSelector not merged: %v", pod.Spec.NodeSelector)
+	}
+	var foundModel, foundShared, foundShm bool
 	for _, v := range pod.Spec.Volumes {
 		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "kp-modelversion-qwen-72b-v1" {
-			found = true
+			foundModel = true
+		}
+		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "kp-sharedvolume-weights" {
+			foundShared = true
+		}
+		if v.Name == "dshm" && v.EmptyDir != nil {
+			foundShm = true
 		}
 	}
-	if !found {
+	if !foundModel {
 		t.Fatalf("model claim not mounted: %v", pod.Spec.Volumes)
+	}
+	if !foundShared {
+		t.Fatalf("sharedVolume claim must be lowercased: %v", pod.Spec.Volumes)
+	}
+	if !foundShm {
+		t.Fatal("infer pod must mount /dev/shm")
+	}
+	if pod.Spec.Containers[0].StartupProbe == nil {
+		t.Fatal("serving pods must declare a startup probe for cold model loads")
 	}
 	if pod.Spec.Containers[0].ReadinessProbe == nil {
 		t.Fatal("serving pods must gate readiness on the server")
+	}
+	if pod.Spec.Containers[0].Lifecycle == nil || pod.Spec.Containers[0].Lifecycle.PreStop == nil {
+		t.Fatal("serving pods must configure a preStop drain hook")
 	}
 	if pod.Spec.Containers[0].Env[0].Name == "" {
 		t.Fatal("env must be populated")

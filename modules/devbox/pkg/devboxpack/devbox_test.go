@@ -165,6 +165,46 @@ func TestRequireSuspendedHonoursStartSuspended(t *testing.T) {
 	if !RequireSuspended(db, time.Now()) {
 		t.Fatal("startSuspended must keep the box down")
 	}
+	// Explicit spec.suspend=false (:start) overrides startSuspended=true.
+	resume := false
+	db.Spec.Suspend = &resume
+	if RequireSuspended(db, time.Now()) {
+		t.Fatal("spec.suspend=false must wake a startSuspended box")
+	}
+	stop := true
+	db.Spec.Suspend = &stop
+	if !RequireSuspended(db, time.Now()) {
+		t.Fatal("spec.suspend=true must suspend the box")
+	}
+}
+
+func TestPodHashChangesOnResizeAndMountsShmAndHome(t *testing.T) {
+	db := testBox()
+	p1 := Pod(db, testFlavor())
+	if p1.Annotations[wellknown.AnnotationPodSpecHash] == "" {
+		t.Fatal("expected pod-spec-hash annotation")
+	}
+	var hasShm, hasRoot, hasHome, hasWorkspace bool
+	for _, m := range p1.Spec.Containers[0].VolumeMounts {
+		switch m.MountPath {
+		case "/dev/shm":
+			hasShm = true
+		case "/root":
+			hasRoot = true
+		case "/home":
+			hasHome = true
+		case "/workspace":
+			hasWorkspace = true
+		}
+	}
+	if !hasShm || !hasRoot || !hasHome || !hasWorkspace {
+		t.Fatalf("missing required mounts: shm=%v root=%v home=%v workspace=%v", hasShm, hasRoot, hasHome, hasWorkspace)
+	}
+	db.Spec.Image = "harbor.example.com/acme/pytorch:2.6"
+	p2 := Pod(db, testFlavor())
+	if p1.Annotations[wellknown.AnnotationPodSpecHash] == p2.Annotations[wellknown.AnnotationPodSpecHash] {
+		t.Fatal("pod-spec-hash must change when image changes")
+	}
 }
 
 func TestServicePortsMatchPod(t *testing.T) {

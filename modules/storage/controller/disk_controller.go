@@ -28,6 +28,7 @@ import (
 
 	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/storage/pkg/storagepack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -43,11 +44,9 @@ const (
 // requeueStorage re-checks claim binding.
 const requeueStorage = 2 * time.Minute
 
-// SharedVolumeReconciler verifies that a declared filesystem exists.
-//
-// The object is a registry entry plus an allow-list, not a resource: the CSI
-// driver owns the filesystem, and kubeport's job is to make sure a workload
-// cannot mount a class that does not exist or a tenant that was not allowed.
+// SharedVolumeReconciler verifies that a declared filesystem exists and
+// projects a kp-sharedvolume-<name> PVC into every authorized workspace
+// namespace so workloads can mount it seamlessly.
 type SharedVolumeReconciler struct {
 	client.Client
 }
@@ -60,7 +59,8 @@ func (r *SharedVolumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile validates the export and confirms its StorageClass.
+// Reconcile validates the export, confirms its StorageClass, and projects PVCs
+// into authorized workspace namespaces.
 func (r *SharedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var sv storagev1alpha1.SharedVolume
 	if err := r.Get(ctx, req.NamespacedName, &sv); err != nil {
@@ -92,6 +92,10 @@ func (r *SharedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, fmt.Errorf("get storage class: %w", err)
 	}
 
+	if err := r.projectWorkspaceClaims(ctx, &sv); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	sv.Status.Phase = wellknown.PhaseRunning
 	sv.Status.Capacity = sv.Spec.Capacity
 	kubeutil.SetCondition(&sv.Status.Conditions, &metav1.Condition{
@@ -99,6 +103,38 @@ func (r *SharedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		Message: "backed by " + sv.Spec.StorageClassName, ObservedGeneration: sv.Generation,
 	})
 	return ctrl.Result{RequeueAfter: requeueStorage}, r.writeStatus(ctx, &sv, base)
+}
+
+func (r *SharedVolumeReconciler) projectWorkspaceClaims(ctx context.Context, sv *storagev1alpha1.SharedVolume) error {
+	var workspaces workspacev1alpha1.WorkspaceList
+	if err := r.List(ctx, &workspaces); err != nil {
+		return fmt.Errorf("list workspaces: %w", err)
+	}
+	for i := range workspaces.Items {
+		ws := &workspaces.Items[i]
+		if !storagepack.AllowsWorkspace(sv, ws.Name) {
+			continue
+		}
+		nsName := wellknown.WorkspaceNamespace(ws.Name)
+		var ns corev1.Namespace
+		if err := r.Get(ctx, client.ObjectKey{Name: nsName}, &ns); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("get workspace namespace %s: %w", nsName, err)
+		}
+		want := storagepack.SharedVolumeClaim(sv, ws.Name)
+		var cur corev1.PersistentVolumeClaim
+		err := r.Get(ctx, client.ObjectKey{Namespace: want.Namespace, Name: want.Name}, &cur)
+		if apierrors.IsNotFound(err) {
+			if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("create shared volume claim %s/%s: %w", want.Namespace, want.Name, err)
+			}
+		} else if err != nil {
+			return fmt.Errorf("get shared volume claim %s/%s: %w", want.Namespace, want.Name, err)
+		}
+	}
+	return nil
 }
 
 func (r *SharedVolumeReconciler) writeStatus(ctx context.Context, sv, base *storagev1alpha1.SharedVolume) error {

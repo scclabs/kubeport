@@ -68,6 +68,9 @@ type InferServiceSpec struct {
 	// Rollout controls canary / batch upgrades.
 	// +optional
 	Rollout *InferRolloutSpec `json:"rollout,omitempty"`
+	// Paused halts an in-flight rollout (e.g. ManualBatch gate or :pause action).
+	// +optional
+	Paused bool `json:"paused,omitempty"`
 	// Volumes mounts model versions, shared volumes or object stores.
 	// +optional
 	Volumes []InferVolume `json:"volumes,omitempty"`
@@ -127,14 +130,18 @@ type InferScheduleSpec struct {
 
 // InferRolloutSpec controls staged upgrades.
 type InferRolloutSpec struct {
-	// Strategy is RollingUpdate | Canary.
-	// +kubebuilder:validation:Enum=RollingUpdate;Canary
+	// Strategy is RollingUpdate | Canary | ManualBatch.
+	// +kubebuilder:validation:Enum=RollingUpdate;Canary;ManualBatch
 	// +kubebuilder:default=Canary
 	Strategy string `json:"strategy,omitempty"`
 	// MaxUnavailable bounds how many replicas may go down at once.
 	// +kubebuilder:default=1
 	// +optional
 	MaxUnavailable int32 `json:"maxUnavailable,omitempty"`
+	// DrainSeconds is the preStop sleep duration allowing in-flight SSE/HTTP streams to finish.
+	// +kubebuilder:default=10
+	// +optional
+	DrainSeconds int32 `json:"drainSeconds,omitempty"`
 	// CanaryReplicas is the initial canary size.
 	// +kubebuilder:default=1
 	// +optional

@@ -107,15 +107,36 @@ func TestSharedVolumeMountedInBothRoles(t *testing.T) {
 	rollout, _ := RolloutPod(job, testFlavor(false), 0)
 	trainer, _ := TrainerPod(job, testFlavor(false), 0)
 	for name, pod := range map[string]*corev1.Pod{"rollout": rollout, "trainer": trainer} {
-		if len(pod.Spec.Volumes) != 1 || pod.Spec.Volumes[0].PersistentVolumeClaim == nil {
-			t.Fatalf("%s pod lacks the shared PVC: %+v", name, pod.Spec.Volumes)
+		var foundPVC, foundShm bool
+		for _, v := range pod.Spec.Volumes {
+			if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "kp-sharedvolume-rl-shared" {
+				foundPVC = true
+			}
+			if v.Name == "dshm" && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory {
+				foundShm = true
+			}
 		}
-		if pod.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != "rl-shared" {
-			t.Fatalf("%s pod mounted the wrong volume", name)
+		if !foundPVC {
+			t.Fatalf("%s pod lacks the projected shared PVC: %+v", name, pod.Spec.Volumes)
 		}
-		if pod.Spec.Containers[0].VolumeMounts[0].MountPath != SharedVolumeMount {
-			t.Fatalf("%s pod mount path = %q", name, pod.Spec.Containers[0].VolumeMounts[0].MountPath)
+		if !foundShm {
+			t.Fatalf("%s pod lacks /dev/shm volume: %+v", name, pod.Spec.Volumes)
 		}
+		var foundMount bool
+		for _, m := range pod.Spec.Containers[0].VolumeMounts {
+			if m.MountPath == SharedVolumeMount {
+				foundMount = true
+			}
+		}
+		if !foundMount {
+			t.Fatalf("%s pod missing mount path %q", name, SharedVolumeMount)
+		}
+	}
+	if trainer.Spec.Subdomain != TrainerServiceName(job) || trainer.Spec.Hostname != TrainerPodName(job, 0) {
+		t.Fatalf("trainer headless DNS fields = %s/%s", trainer.Spec.Hostname, trainer.Spec.Subdomain)
+	}
+	if got := envOf(trainer)["KP_RL_TRAINER_MASTER"]; got != "grpo-run-trainer-0.grpo-run-trainer.demo.svc" {
+		t.Fatalf("KP_RL_TRAINER_MASTER = %q", got)
 	}
 }
 

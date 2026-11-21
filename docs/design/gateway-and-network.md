@@ -21,7 +21,7 @@ graph TD
     subgraph "集群南北向边缘网关层 (kubeport-system)"
         SSHGW["SSHGateway (由 SSHGatewayClass 驱动)<br/>主推: 单端口 :22/:2222 sshpiperd 用户名路由<br/>双跳公钥鉴权 + 后端 HostKey 钉死防 MITM"]
         HTTPGW["Kubernetes Gateway API (Gateway)<br/>TLS 终止 + 子域名路由 + 灰度流量切分"]
-        HubRelay["kp-hub / APIServer Service Proxy<br/>(Impersonation + RBAC 二次校验)"]
+        HubRelay["边缘文件网关 / kp-hub 隧道代理<br/>(15min Ed25519 STS JWT 离线验签)"]
     end
 
     subgraph "租户隔离命名空间 ({workspace})"

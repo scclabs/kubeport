@@ -1,18 +1,18 @@
 # KubePort 文档中心导航索引
 
 欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库（全套架构、部署、接口、运维、使用与子模块设计文档）。本项目基于计算机系统与大规模分布式调度的**第一性原理**构建，采用**“单 PostgreSQL 控制面 + 自研水平触发声明式调谐引擎（Sync Engine）+ 自治子集群（K8s/K3s/BYOC）+ 数据面 Ed25519 STS 直连”**三层解耦架构：
-- **标准推荐集成路径（覆盖 90% 内部团队、垂直 SaaS 与算力渠道分销平台）**：直接对接 **`kp-hub` 统一 Google AIP `/v1`（REST / gRPC / ConnectRPC）聚合接口**，一站式获得两级商业多租户、全局 `Workspace` + 集群锚定 `Queue` 路由、单 PostgreSQL 终态归档与秒级计量切片，并持 **15 分钟 Ed25519 STS JWT** 直连子集群边缘数据面（SSH / 推理 / `kp-o11y-gateway`）；
-- **底层内核集成路径（面向 10% 自有监控与数仓底座的基础设施团队）**：算力集群侧的 Kubernetes Operator 套件（`charts/kp-cluster`）与零依赖 `apis/` 子模块保持 100% 断网闭环自治；
+- **唯一对外集成入口（`kp-hub` 统一 Google AIP `/v1` REST API + 边缘 STS 直连数据面）**：所有内部研发团队、垂直 SaaS 与算力渠道分销平台均**统一通过 `kp-hub`** 对接控制面（标准 RESTful JSON API），一站式获得两级商业多租户、全局 `Workspace` + 集群锚定 `Queue` 路由、单 PostgreSQL 终态归档与秒级计量切片，并持 **15 分钟 Ed25519 STS JWT** 直连子集群边缘数据面（SSH / 推理 / `kp-o11y-gateway`）；
+- **内部算力执行面（不对外提供对接）**：算力集群侧的 Kubernetes Operator 套件（`charts/kp-cluster`）与 `*.scclabs.dev/v1alpha1` CRD 仅作为平台内部执行引擎，专由 `kp-hub` Sync Engine 单向同步驱动，不向外部业务方暴露底层 K8s API 或 CRD 对接；
 - **只做计量，不做计价**：全栈不内置套餐捆绑、阶梯定价或商业扣款策略，仅输出客观秒级计量流水与外部可调用的 `:suspend`/`:resume` 风控执行原语。
 
 ## 1. 按读者角色推荐阅读路线
 
-- **第三方业务平台与渠道分销集成工程师（主推对接 `kp-hub`）**：
+- **第三方业务平台与渠道分销集成工程师（统一对接 `kp-hub`）**：
   1. [总体架构设计](./architecture/overview.md) $\rightarrow$ 2. [第三方平台对接 `kp-hub` Google AIP `/v1` 参考规范](./deployment/api-integration-reference.md) $\rightarrow$ 3. [中心聚合控制面与 Sync Engine 详细设计](./design/hub-and-clients.md) $\rightarrow$ 4. [`kp-hub` 统一平台部署与边缘数据面配置](./deployment/standalone-and-demo.md)
 - **智算集群 SRE 与平台安全架构师**：
   1. [多租户零信任安全模型与准入控制设计](./architecture/security-and-admission.md) $\rightarrow$ 2. [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./deployment/production-operations-and-ha.md) $\rightarrow$ 3. [子项目导入与 12 项深度工程改进总账本](./design/legacy-migration-and-gap-analysis.md)
-- **底层 K8s 基础设施团队（仅集成单集群 Operator 内核）**：
-  1. [底层 Kubernetes Operator 独立部署指南](./deployment/operator-integration.md) $\rightarrow$ 2. [各子模块详细设计与边界加固规范](#4-子模块详细架构设计含前身子项目导入缺失补齐与边界改进)
+- **算力子集群（Spoke）部署与运维工程师**：
+  1. [算力子集群（Spoke）Operator 环境准备与部署指南](./deployment/operator-integration.md) $\rightarrow$ 2. [各子模块内部架构设计与边界加固规范](#4-子模块详细架构设计含前身子项目导入缺失补齐与边界改进)
 - **算法工程师与 AI Agent 开发者**：
   1. [端到端 AI 工作流快速上手](./user-guide/quickstart.md) $\rightarrow$ 2. [开发机与轻量工作台](./user-guide/devbox-and-aicoder.md) $\rightarrow$ 3. [分布式训练与压测](./user-guide/training.md) $\rightarrow$ 4. [推理服务部署](./user-guide/inference.md) $\rightarrow$ 5. [日志检索、GPU/LLM 监控与故障诊断](./user-guide/observability-and-diagnostics.md)
 
@@ -20,11 +20,11 @@
 
 | 文档分类 | 文档名称 | 核心内容概要 |
 | :--- | :--- | :--- |
-| **总体架构** | [总体架构设计 (`architecture/overview.md`)](./architecture/overview.md) | 四大第一性原理公理、三层解耦架构（单 PG Hub 控制面 / 自治执行面 / STS 直连边缘数据面）、SSOT 切分铁律与双轨集成选型矩阵 |
-| **安全与准入** | [多租户零信任安全模型与准入控制 (`architecture/security-and-admission.md`)](./architecture/security-and-admission.md) | 中心 IAM（`Principal`/`iam_bindings`/两级 `Tenant`）、15m Ed25519 STS 离线验签、Hub 事务前置校验 + Spoke Webhook/CEL 六条铁律、静态 PV 根隔离与观测 AST 沙箱 |
-| **标准部署** | [部署指南（一）：`kp-hub` 统一平台部署与边缘底座配置 (`deployment/standalone-and-demo.md`)](./deployment/standalone-and-demo.md) | **主力推荐**：单套 PostgreSQL（无 Redis/Kafka）、Ed25519 STS/JWKS 配置、DCGM + VictoriaMetrics + VictoriaLogs 边缘栈、K8s/K3s/BYOC 接入与本地演示 |
-| **API 参考** | [第三方平台对接 `kp-hub` 统一聚合 API 参考规范 (`deployment/api-integration-reference.md`)](./deployment/api-integration-reference.md) | Google AIP `/v1` 协议规范、AIP-159 `-` 通配检索、`?requestId` 与 `etag` 并发控制、四大领域完整路由、JSON 报文示例及边缘 STS 数据面契约 |
-| **内核部署** | [部署指南（二）：底层 Kubernetes Operator 独立部署指南 (`deployment/operator-integration.md`)](./deployment/operator-integration.md) | 面向自有监控与数仓的底层团队：仅部署 `charts/kp-cluster`、`apis` Go 子模块对接与 72h Outbox 消费 |
+| **总体架构** | [总体架构设计 (`architecture/overview.md`)](./architecture/overview.md) | 四大第一性原理公理、三层解耦架构（单 PG Hub 控制面 / 内部自治执行面 / STS 直连边缘数据面）、SSOT 切分铁律与唯一对外接口边界 |
+| **安全与准入** | [多租户零信任安全模型与准入控制 (`architecture/security-and-admission.md`)](./architecture/security-and-admission.md) | 中心 IAM（`Principal`/`iam_bindings`/两级 `Tenant`）、15m Ed25519 STS 离线验签、Hub 事务前置校验 + Spoke 内部 Webhook/CEL 六条铁律、静态 PV 根隔离与观测 AST 沙箱 |
+| **中心部署** | [部署指南（一）：`kp-hub` 统一平台部署与边缘底座配置 (`deployment/standalone-and-demo.md`)](./deployment/standalone-and-demo.md) | 单套 PostgreSQL（无 Redis/Kafka）、Ed25519 STS/JWKS 配置、DCGM + VictoriaMetrics + VictoriaLogs 边缘栈、K8s/K3s/BYOC 接入与本地演示 |
+| **API 参考** | [`kp-hub` 全功能 REST API 参考规范 (`deployment/api-integration-reference.md`)](./deployment/api-integration-reference.md) | **唯一对外接口规范（纯 RESTful JSON + OpenAPI 3.1）**：覆盖 IAM/集群与离散容量/多租户与秒级计量/空间队列与 SSH 公钥/五类存储与流式传输/镜像船坞与四模构建/模型数据集目录与模板/开发机·训练·推理全生命周期/告警与实验模块（RL/沙箱）九大域完整路由、JSON 报文示例及边缘 STS 数据面契约 |
+| **子集群部署** | [部署指南（二）：算力子集群（Spoke）Operator 环境准备与部署指南 (`deployment/operator-integration.md`)](./deployment/operator-integration.md) | 面向平台运维部署算力节点：GPU/RDMA/CSI/Cilium/Kueue/Volcano 环境准备、`charts/kp-cluster` 安装及注册接入 `kp-hub`（内部执行面，不对外暴露接口） |
 | **Day-2 运维** | [生产高可用运维、GPU 故障自愈与升级灾备指南 (`deployment/production-operations-and-ha.md`)](./deployment/production-operations-and-ha.md) | 多副本无状态 `kp-hub`（`SKIP LOCKED` + SSA 幂等）、终态 CRD 5m 延迟卸载保护 `etcd`、单 PG 主从 PITR + 5m 反熵巡检与 GPU 硬件故障自愈闭环 |
 
 ## 3. 用户使用指南（User Guide）

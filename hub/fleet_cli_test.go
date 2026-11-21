@@ -48,7 +48,7 @@ func TestKPCTLReadsEachClusterFromOneHub(t *testing.T) {
 	)
 	subscribeCluster(t, h, "az1", "a100-8")
 	subscribeCluster(t, h, "az2", "h800-8")
-	srv := newRPCserver(t, h)
+	srv := newTestServer(t, h)
 
 	// A config file of its own: a developer's ~/.kubeport/config.yaml must not
 	// decide which hub this test talks to.

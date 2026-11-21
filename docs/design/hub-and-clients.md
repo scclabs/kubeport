@@ -3,8 +3,8 @@
 > **架构基线**：单 PostgreSQL 持久化底座 + 自研声明式调谐循环（Level-Triggered Sync Engine）+ 全局 Workspace 与集群级 Queue 锚定 + 自治子集群（K8s/K3s Operators）+ 数据面 Ed25519 STS 直连。
 
 - **核心组件**：`cmd/kp-hub`（多副本无状态中心聚合服务与内嵌控制台宿主）、`cmd/kp-cluster-agent`（BYOC / 防火墙后方 K8s/K3s 集群 mTLS 反向隧道代理）、`web/`（React 控制台）、`cli/`（`cmd/kpctl` 命令行与内置 MCP Server）
-- **核心架构定位（标准第三方推荐集成入口）**：
-  - **推荐 90% 的内部研发团队、垂直 AI SaaS 平台及算力渠道分销商直接对接 `kp-hub` 统一 Google AIP `/v1` 接口**，以单一认证体系、一套标准 Protobuf（REST / gRPC / ConnectRPC）契约获得多集群算力编排、多租户配额管控、终态历史归档与秒级计量流水对账，同时通过短效 Ed25519 STS 令牌直连子集群边缘数据面；
+- **核心架构定位（平台唯一对外集成入口）**：
+  - **所有内部研发团队、垂直 AI SaaS 平台及算力渠道分销商统一且仅通过 `kp-hub` 暴露的 Google AIP `/v1` RESTful JSON 接口对外对接**（不提供 gRPC / ConnectRPC，底层子集群 K8s Operator 与 CRD 不对外开放对接），以单一认证体系、一套标准 OpenAPI 3.1 REST 契约获得多集群算力编排、多租户配额管控、终态历史归档与秒级计量流水对账，同时持短效 Ed25519 STS 令牌直连子集群边缘数据面；
   - `kp-hub` 严守**“单 PostgreSQL 极简依赖、只做计量不做计价、大带宽数据流不经 Hub”**的工程边界。
 
 ---
@@ -22,7 +22,7 @@
 
 | 备选架构方向 | 核心痛点与局限性 | 最终方案优势（单 PG + 自研声明式调谐引擎） |
 | :--- | :--- | :--- |
-| **直接暴露多个 K8s API** | 业务方需维护多套凭证与 CRD 版本兼容；高频 `LIST` 易打挂 `etcd`；无法统一做租户欠费冻结拦截与跨集群聚合检索。 | 统一 REST/gRPC 领域模型屏蔽底层异构细节，基础设施升级扩缩容对业务方透明。 |
+| **直接暴露多个 K8s API** | 业务方需维护多套凭证与 CRD 版本兼容；高频 `LIST` 易打挂 `etcd`；无法统一做租户欠费冻结拦截与跨集群聚合检索。 | 统一 RESTful JSON 领域模型屏蔽底层异构细节，基础设施升级扩缩容对业务方透明。 |
 | **无数据库（Zero-DB）路由网关** | 训练/构建属短生命周期批处理，清理 CRD 则丢失历史记录与账单依据，保留则撑爆 `etcd`；跨集群分页过滤、多租户超卖与欠费冻结难以闭环。 | 单套 PostgreSQL 承接意图存储、终态永久归档、毫秒级全局分页检索与精确计量切片。 |
 | **引入 Temporal 工作流引擎** | 边沿触发（Edge-Triggered）与 K8s 声明式模型冲突；无法替代业务 PG，形成“PG + Temporal + K8s”三重状态源及确定性发版包袱。 | 约 300～500 行纯标准 Go 代码实现水平触发（Level-Triggered）版本号对账，自动折叠高频变更，仅需维护单套 PG。 |
 
@@ -54,7 +54,7 @@ graph TB
         EdgeDP["[直连数据面网关 (本地缓存 JWKS 离线验签，零中心库依赖)]<br/>• Edge SSH Gateway (sshpiperd 开发机终端直连)<br/>• Gateway API / Envoy (在线推理高并发流量与白标域名)<br/>• kp-o11y-gateway (VictoriaLogs / VictoriaMetrics)"]
     end
 
-    Clients -->|"1. 控制面 REST / gRPC (/v1/*)"| APIGW
+    Clients -->|"1. 控制面 REST (/v1/*)"| APIGW
     Clients -. "3. 持 15min Ed25519 STS JWT 直连边缘数据面" .-> EdgeDP
     APIGW -->|"ACID 事务 + NOTIFY"| PG
     PG -->|"待同步扫描 (desired_gen != synced_gen)"| SyncEngine
@@ -351,7 +351,7 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
    - 客户端在访问开发机终端、推理网关或日志/指标流前，先向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 换取 **15 分钟短效 Ed25519 STS JWT**（绑定单个 `workspace`、资源 `uid` 与动作权限）；
    - 各子集群 Edge SSH Gateway（`sshpiperd`）、Gateway API / Envoy 推理网关与 `kp-o11y-gateway` 通过定期缓存 `GET /v1/.well-known/jwks.json` 在边缘完成**零数据库依赖离线验签**，实现大带宽数据流直通边缘。
 
-> **底层内核直连通道与编译隔离保留**：`hub/` 仍通过编译期 `depguard` 严禁 `import modules/*`，仅引用共享类型 `apis/` 与无状态工具 `pkg/`；对于约 10% 自有管控面与数仓底座的底层团队，仍可独立部署 `charts/kp-cluster` 自治运行（详见 [底层 Operator 独立部署指南](../deployment/operator-integration.md)）。
+> **编译隔离与内部执行面定位**：`hub/` 通过编译期 `depguard` 严禁 `import modules/*`，仅引用共享类型 `apis/` 与无状态工具 `pkg/`；底层 `charts/kp-cluster` 与 `*.scclabs.dev` Operator / CRD 仅作为中心控制面托管的**内部算力执行引擎**，不对外提供直连对接（算力子集群环境准备与部署接入详见 [算力子集群 Operator 环境准备与部署指南](../deployment/operator-integration.md)）。
 
 ---
 
@@ -365,7 +365,7 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 
 ### 7.2 推荐三阶段工程落地里程碑
 
-依托现有模块化 Go Monorepo（`hub/` + 共享 Protobuf/API 契约 + `modules/*` 子集群 Operator），分三阶段迭代演进：
+依托现有模块化 Go Monorepo（`hub/` + OpenAPI 3.1 REST 契约 + `modules/*` 子集群 Operator），分三阶段迭代演进：
 
 | 阶段里程碑 | 核心交付范围 |
 | :--- | :--- |

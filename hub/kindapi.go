@@ -68,10 +68,9 @@ func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 
 // resolveScope picks the cluster and tenant an authenticated caller targets.
 //
-// REST reads its target from headers (resolveCall); ConnectRPC reads it from
-// the request message. Both funnel through here so the fallback-to-the-sole-
-// Ready-cluster rule and the scope check are literally the same code, not two
-// copies that can drift.
+// Every REST surface (/v1 and /api/v1) funnels through here so the fallback-
+// to-the-sole-Ready-cluster rule and the scope check are literally the same
+// code, not two copies that can drift.
 func (h *Hub) resolveScope(ctx context.Context, p *identity.Principal, cluster, workspace string) (*call, error) {
 	workspace = resolveWorkspace(p, workspace)
 	if cluster == "" {

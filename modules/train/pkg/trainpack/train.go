@@ -59,9 +59,10 @@ func Labels(job *trainv1alpha1.TrainJob) map[string]string {
 	return out
 }
 
-// MasterAddr is the rendezvous address rank 0 advertises.
+// MasterAddr is the rendezvous address rank 0 advertises via the headless
+// MasterService DNS (<pod-hostname>.<headless-svc>.<ns>.svc:<port>).
 func MasterAddr(job *trainv1alpha1.TrainJob) string {
-	return fmt.Sprintf("%s.%s.svc:%d", WorkerName(job, 0), wellknown.WorkspaceNamespace(job.Spec.Workspace), MasterPort)
+	return fmt.Sprintf("%s.%s.%s.svc:%d", WorkerName(job, 0), MasterServiceName(job), wellknown.WorkspaceNamespace(job.Spec.Workspace), MasterPort)
 }
 
 // RendezvousEnv is the framework-agnostic distributed environment.
@@ -105,8 +106,14 @@ func Ports() []corev1.ContainerPort {
 	return []corev1.ContainerPort{kubeutil.HTTPPort("master", MasterPort)}
 }
 
-// Worker builds one rank's pod.
+// Worker builds one rank's pod without ResourcePool placement overrides.
 func Worker(job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec, rank int32) *corev1.Pod {
+	return WorkerWithPool(job, nil, it, rank)
+}
+
+// WorkerWithPool builds one rank's pod with ResourcePool placement, headless
+// DNS hostname/subdomain, /dev/shm backing, and SuspectedBadNodes exclusion.
+func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, rank int32) *corev1.Pod {
 	ns := wellknown.WorkspaceNamespace(job.Spec.Workspace)
 	resources := kubeutil.ResourceList(it)
 	if job.Spec.RDMA && it != nil && !it.RDMA {
@@ -127,21 +134,18 @@ func Worker(job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec,
 		mounts = append(mounts, mount)
 	}
 
-	nodeSelector := map[string]string{}
-	var tolerations []corev1.Toleration
-	if it != nil {
-		nodeSelector = kubeutil.CopyMap(it.NodeSelector)
-		if t := kubeutil.Toleration(it.Toleration); t != nil {
-			tolerations = append(tolerations, *t)
-		}
-	}
+	nodeSelector, tolerations := kubeutil.PlacementFor(pool, it)
+	affinity := kubeutil.ExcludeNodesAffinity(nil, job.Status.SuspectedBadNodes)
 
 	labels := Labels(job)
 	labels["kubeport.scclabs.dev/rank"] = strconv.Itoa(int(rank))
 
+	workerName := WorkerName(job, rank)
 	opts := &kubeutil.PodOptions{
-		Name:         WorkerName(job, rank),
+		Name:         workerName,
 		Namespace:    ns,
+		Hostname:     workerName,
+		Subdomain:    MasterServiceName(job),
 		Labels:       labels,
 		Image:        job.Spec.Image,
 		Command:      job.Spec.Command,
@@ -153,10 +157,12 @@ func Worker(job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec,
 		Mounts:       mounts,
 		NodeSelector: nodeSelector,
 		Tolerations:  tolerations,
+		Affinity:     affinity,
 		Owner:        job,
 		// Multi-node collectives need the host network for RDMA and for NCCL
 		// to see the same interface names on every host.
 		HostNetwork:   job.Spec.RDMA && job.Spec.Workers > 1,
+		EnableShm:     true,
 		RestartPolicy: corev1.RestartPolicyNever,
 	}
 	pod := kubeutil.Pod(opts)
@@ -185,22 +191,49 @@ func MasterService(job *trainv1alpha1.TrainJob) *corev1.Service {
 	return svc
 }
 
-// PodGroup is the Volcano gang: all workers are admitted together or not at
-// all, which prevents a 64-node job from holding 63 idle nodes while it waits
-// for the last one.
+// PodGroup is the Volcano gang with fallback minimum resources.
 func PodGroup(job *trainv1alpha1.TrainJob) *unstructured.Unstructured {
+	return PodGroupWithFlavor(job, nil)
+}
+
+// PodGroupWithFlavor is the Volcano gang: all workers are admitted together or
+// not at all, sizing minResources to workers * flavor so Volcano reserves the
+// true gang footprint (CPU, memory, GPUs, RDMA) before admitting any worker.
+func PodGroupWithFlavor(job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(GangGroupGVK)
 	obj.SetName(job.Name)
 	obj.SetNamespace(wellknown.WorkspaceNamespace(job.Spec.Workspace))
 	obj.SetLabels(Labels(job))
 
+	workers := int64(job.Spec.Workers)
+	if workers < 1 {
+		workers = 1
+	}
+	minRes := map[string]any{
+		corev1.ResourceCPU.String():    "1",
+		corev1.ResourceMemory.String(): "1Gi",
+	}
+	if it != nil {
+		perWorker := kubeutil.ResourceList(it)
+		if job.Spec.RDMA && !it.RDMA {
+			perWorker[corev1.ResourceName(kubeutil.ResourceRDMA)] = kubeutil.MustQuantity("1")
+		}
+		if len(perWorker) > 0 {
+			minRes = make(map[string]any, len(perWorker))
+			for k, q := range perWorker {
+				scaled := q.DeepCopy()
+				for i := int64(1); i < workers; i++ {
+					scaled.Add(q)
+				}
+				minRes[k.String()] = scaled.String()
+			}
+		}
+	}
+
 	spec := map[string]any{
-		"minMember": int64(job.Spec.Workers),
-		"minResources": map[string]any{
-			corev1.ResourceCPU.String():    "1",
-			corev1.ResourceMemory.String(): "1Gi",
-		},
+		"minMember":    workers,
+		"minResources": minRes,
 	}
 	if job.Spec.Priority != "" {
 		spec["priorityClassName"] = job.Spec.Priority

@@ -34,7 +34,7 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ImageBuild executes one of the four image production modes.
+        description: ImageBuild executes one of the image production modes.
         properties:
           apiVersion:
             description: |-
@@ -58,7 +58,8 @@ spec:
               request.
             properties:
               baseImage:
-                description: BaseImage is the starting image (BuildKit / Import modes).
+                description: BaseImage is the starting image (BuildKit / Import /
+                  BaseImageScript modes).
                 type: string
               buildContext:
                 description: BuildContext is the source of the build context (BuildKit
@@ -94,6 +95,10 @@ spec:
                 required:
                 - type
                 type: object
+              buildScript:
+                description: BuildScript is the shell script executed on top of BaseImage
+                  in BaseImageScript mode.
+                type: string
               instanceType:
                 description: InstanceType is the build instance flavor.
                 type: string
@@ -104,6 +109,7 @@ spec:
                 - Snapshot
                 - Import
                 - Commit
+                - BaseImageScript
                 type: string
               platform:
                 description: Platform is the target platform, e.g. linux/amd64.

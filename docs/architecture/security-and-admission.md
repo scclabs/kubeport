@@ -24,9 +24,9 @@ graph TB
 2. **数据面 15 分钟 Ed25519 STS 降权令牌（零中心库依赖离线验签）**：
    - 客户端访问开发机终端（Edge SSH Gateway）、推理接口或边缘日志/指标（`kp-o11y-gateway`）前，向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 换取 **15 分钟短效 Ed25519 STS JWT**，权限严格收敛至单个 `workspace`、单资源 `uid` 与指定动作集合；
    - 各子集群边缘网关本地缓存 `GET /v1/.well-known/jwks.json` 公钥集完成离线验签，既防止中心长期凭证泄露至边缘数据面，又确保边缘热路径对中心数据库零依赖。
-3. **子集群最小权限 RBAC 与禁止裸 Pod 铁律（纵深防御 & Tier-2 内核路径）**：
-   - 在中心 Sync Engine 模式中，子集群仅开放受控的 `kp-hub` 同步凭证对白名单 CRD（`*.scclabs.dev`）执行 Server-Side Apply；在 Tier-2 纯 Operator 模式或原生透传路径中，经 Kubernetes `Impersonate-User` / `Impersonate-Group: kp:workspace:{ws}` 落入 `WorkspaceReconciler` 下发的四级角色（`viewer` / `member` / `admin` / `owner`）；
-   - **严禁授予租户成员直接 `create` / `patch` 原生裸 `Pod` / `PV` 的权限**：否则攻击者可手写一个 `privileged: true`、`hostNetwork: true`、挂载宿主机根目录且不带计量标签的裸 Pod，瞬间击穿全部隔离与计费体系！
+3. **子集群 `kube-apiserver` 不对外暴露与内部最小权限 RBAC（纵深防御）**：
+   - 子集群 Kubernetes API 与 `*.scclabs.dev` CRD **严禁向任何外部业务方或租户开放直接访问**；集群仅授予 `kp-hub` Sync Engine 专用最小权限同步凭证对白名单 CRD 执行 Server-Side Apply；
+   - 集群内部各工作负载 Pod 默认禁用或最小化 ServiceAccount Token，**严禁向任何租户命名空间或业务容器授予创建/修改原生裸 `Pod` / `PV` / `ResourceQuota` / `NetworkPolicy` 的权限**：即便单个业务容器或上游凭证遭遇异常，也绝不可能绕过受控 Operator 启动 `privileged: true`、`hostNetwork: true` 且脱离计量的裸 Pod！
 
 ## 3. 第二道防线：双层准入控制（Hub 事务前置校验 + Spoke Webhook / CEL）
 

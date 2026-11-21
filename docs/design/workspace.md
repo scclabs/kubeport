@@ -105,8 +105,8 @@ modules/workspace/
 ### 3.2 `Workspace` 二维权限配置模板与配额模型
 
 对齐原 `wutz/workspace` 与 PRD v3.0 的**「权限策略（能执行哪些动作） × 授权范围（作用到哪些专属/共享资源池）」**两维模型：
-- **成员与用户组绑定（`spec.members[]`）**：除基础空间级角色（`owner` | `admin` | `member` | `viewer`）外，支持可选字段 `allowedResourcePools[]` 将特定成员或子团队限制在指定子资源池集合内（准入层结合 `Impersonate-User` 校验请求目标池是否在成员授权范围内）。
-- **零信任 RBAC 红线（`pkg/tenancy`）**：动态生成集群级 `ClusterRole` `kp-ws-{ws}-{role}` 并在 `{ws}` 内绑定 `RoleBinding`（同步绑定 `Impersonate-Group: kp:workspace:{ws}` 组及 [pkg/kf](https://pkg.go.dev/github.com/wutz/workspace/pkg/kf) 中 `trainer.kubeflow.org` 只读观测权限）；**严禁向任何租户普通角色开放直接 `create/update/patch` 原生 `Pod`、`PersistentVolume`、`ResourceQuota`、`NetworkPolicy` 或 `pods/exec` 全空间通配权限**，确保所有容器只能由受信任 Operator 按安全基线渲染。
+- **成员与用户组绑定（`spec.members[]`）**：除基础空间级角色（`owner` | `admin` | `member` | `viewer`）外，支持可选字段 `allowedResourcePools[]` 将特定成员或子团队限制在指定子资源池集合内（由中心 `kp-hub` IAM 网关结合 `iam_bindings` 与目标 `Queue` / `ResourcePool` 授权范围完成强校验，不向外部用户暴露子集群 `kube-apiserver`）。
+- **子集群内部零信任 RBAC 红线（`pkg/tenancy`）**：控制器在算力子集群内部纵深生成受限 `ClusterRole` `kp-ws-{ws}-{role}` 与 `{ws}` 命名空间内 `RoleBinding`（作为集群内部最小权限纵深隔离边界，不对外部终端用户开放直连）；**严禁向任何非控制面角色开放直接 `create/update/patch` 原生 `Pod`、`PersistentVolume`、`ResourceQuota`、`NetworkPolicy` 或 `pods/exec` 全空间通配权限**，确保所有容器只能由受信任 Operator 按安全基线渲染。
 - **全局 SSH 公钥一次登记处处生效**：成员级 `SSHPublicKeys` 与独立 `SSHKey` CR 由 `SSHKeyReconciler` 校验指纹后合并写入 `{workspace}/kubeport-ssh-authorized-keys` Secret；成员移出空间时，下一轮调谐原子撤回其 `RoleBinding` 并从聚合公钥 Secret 中剔除其全部公钥。
 
 ### 3.3 租户间东西向网络隔离（[Cilium](https://docs.cilium.io/en/stable/) / K8s `NetworkPolicy`）

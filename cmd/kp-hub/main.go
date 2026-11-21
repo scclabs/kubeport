@@ -49,6 +49,8 @@ func main() {
 		tlsKey       = flag.String("tunnel-tls-key", envOr("KP_HUB_TLS_KEY_FILE", ""), "tunnel listener server key")
 		tlsCA        = flag.String("tunnel-tls-ca", envOr("KP_HUB_TLS_CA_FILE", ""), "CA bundle that signed the agent certificates")
 		enrollCAKey  = flag.String("enroll-ca-key", envOr("KP_HUB_ENROLL_CA_KEY", ""), "private key of the client CA, enabling one-time cluster enrollment")
+		databaseURL  = flag.String("database-url", envOr("KP_HUB_DATABASE_URL", ""), "PostgreSQL DSN for the hub store (empty uses in-memory store)")
+		stsKey       = flag.String("sts-signing-key", envOr("KP_HUB_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
 		metricsAddr  = flag.String("metrics-addr", ":8081", "metrics listen address")
 		healthAddr   = flag.String("health-addr", ":8082", "health probe listen address")
 		debug        = flag.Bool("debug", false, "enable debug logging")
@@ -103,6 +105,21 @@ func main() {
 		}
 	}
 
+	// STS signing key accepts either inline PEM (from an env Secret) or a file path.
+	var stsSigningKey []byte
+	if *stsKey != "" {
+		if strings.Contains(*stsKey, "BEGIN ") {
+			stsSigningKey = []byte(*stsKey)
+		} else {
+			raw, err := os.ReadFile(*stsKey) // #nosec G304 -- operator-supplied path
+			if err != nil {
+				log.Error("unable to read --sts-signing-key", "err", err)
+				os.Exit(1)
+			}
+			stsSigningKey = raw
+		}
+	}
+
 	// The manager's scheme needs the built-in groups as well as kubeport's own;
 	// see hub.ManagerScheme for why the hub in particular cannot do without.
 	hubScheme, err := hub.ManagerScheme()
@@ -151,6 +168,8 @@ func main() {
 		TunnelTLS:      tunnelTLS,
 		TunnelCAPEM:    tunnelCAPEM,
 		AgentCA:        agentCA,
+		DatabaseURL:    *databaseURL,
+		STSSigningKey:  stsSigningKey,
 	}, mgr.GetClient(), log)
 	if err != nil {
 		log.Error("unable to build hub", "err", err)

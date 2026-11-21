@@ -106,21 +106,25 @@ func podSubject(pod *corev1.Pod) meteringpack.Subject {
 // BillableStart is when a pod began holding capacity, or false if it is not
 // holding any right now.
 //
-// Only Running and Pending pods count: a Succeeded pod holds nothing, and
-// neither does one that is being deleted. A Pending pod is billed from its
-// scheduled time because a gang member waiting for its peers has already had
-// its GPUs reserved by the scheduler, and reserved capacity is not free.
+// Capacity is reserved as soon as the scheduler binds the pod (PodScheduled),
+// falling back to StartTime, PodReady, or CreationTimestamp.
 func BillableStart(pod *corev1.Pod, now time.Time) (time.Time, bool) {
 	if pod.DeletionTimestamp != nil {
 		return time.Time{}, false
 	}
 	switch pod.Status.Phase {
 	case corev1.PodRunning:
+		if t, ok := scheduledAt(pod); ok && !t.After(now) {
+			return t, true
+		}
 		if t, ok := readyAt(pod); ok && !t.After(now) {
 			return t, true
 		}
 		return clampStart(pod.CreationTimestamp.Time, now), true
 	case corev1.PodPending:
+		if t, ok := scheduledAt(pod); ok && !t.After(now) {
+			return t, true
+		}
 		if pod.Status.StartTime != nil {
 			return clampStart(pod.Status.StartTime.Time, now), true
 		}
@@ -128,6 +132,69 @@ func BillableStart(pod *corev1.Pod, now time.Time) (time.Time, bool) {
 	default:
 		return time.Time{}, false
 	}
+}
+
+// BillableWindow returns the exact [start, end) interval a pod held compute
+// capacity, including pods that just finished (Succeeded/Failed) or are being
+// deleted (holding FinalizerMetering) so short-lived workloads never escape
+// billing between periodic collector ticks.
+func BillableWindow(pod *corev1.Pod, now time.Time) (start, end time.Time, ok bool) {
+	if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		end = terminatedAt(pod, now)
+		if t, hasSched := scheduledAt(pod); hasSched && !t.After(end) {
+			start = t
+		} else if t, hasReady := readyAt(pod); hasReady && !t.After(end) {
+			start = t
+		} else if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			start = clampStart(pod.CreationTimestamp.Time, end)
+		} else {
+			// Deleted while Pending before ever being scheduled: held no capacity.
+			return time.Time{}, time.Time{}, false
+		}
+		if !end.After(start) {
+			return time.Time{}, time.Time{}, false
+		}
+		return start, end, true
+	}
+	s, billable := BillableStart(pod, now)
+	if !billable {
+		return time.Time{}, time.Time{}, false
+	}
+	return s, now, true
+}
+
+// scheduledAt returns the PodScheduled=True transition timestamp when present.
+func scheduledAt(pod *corev1.Pod) (time.Time, bool) {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionTrue && !c.LastTransitionTime.IsZero() {
+			return c.LastTransitionTime.Time, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// terminatedAt finds the latest container termination timestamp, falling back
+// to DeletionTimestamp or now.
+func terminatedAt(pod *corev1.Pod, now time.Time) time.Time {
+	var latest time.Time
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		if cs.State.Terminated != nil && !cs.State.Terminated.FinishedAt.IsZero() {
+			if cs.State.Terminated.FinishedAt.After(latest) {
+				latest = cs.State.Terminated.FinishedAt.Time
+			}
+		}
+	}
+	if !latest.IsZero() {
+		if latest.After(now) {
+			return now
+		}
+		return latest
+	}
+	if pod.DeletionTimestamp != nil && !pod.DeletionTimestamp.IsZero() && !pod.DeletionTimestamp.After(now) {
+		return pod.DeletionTimestamp.Time
+	}
+	return now
 }
 
 // readyAt is the transition into Ready, when the kubelet reported every
@@ -154,17 +221,17 @@ func clampStart(t, now time.Time) time.Time {
 
 // podObservation is one pod's contribution to one metric.
 //
-// The single interval runs from the pod's start to this sample. The collector
-// does not accumulate state between ticks: every tick recomputes the whole
-// interval from the pod's own timestamps, which is what makes a restart, a
-// duplicate sample, or two collectors pointed at one cluster idempotent — the
-// window holds the same amount no matter how many times it is derived.
+// The single interval runs from the pod's scheduled/start time to this sample
+// (or termination time for finished/deleting pods). The collector does not
+// accumulate state between ticks: every tick recomputes the whole interval
+// from the pod's own timestamps, which makes restarts and duplicate samples
+// idempotent.
 func podObservation(pod *corev1.Pod, metric meteringv1alpha1.UsageMetric, now time.Time) meteringpack.Observation {
 	subject := podSubject(pod)
 	if subject.Empty() {
 		return meteringpack.Observation{}
 	}
-	start, billable := BillableStart(pod, now)
+	start, end, billable := BillableWindow(pod, now)
 	if !billable {
 		return meteringpack.Observation{Subject: subject, Metric: metric}
 	}
@@ -174,7 +241,7 @@ func podObservation(pod *corev1.Pod, metric meteringv1alpha1.UsageMetric, now ti
 		Intervals: []meteringpack.Interval{
 			{
 				Start: start,
-				End:   now,
+				End:   end,
 				Units: meteringpack.ContainerUnits(pod.Spec.Containers, metric),
 			},
 		},

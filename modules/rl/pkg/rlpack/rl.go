@@ -29,6 +29,7 @@ import (
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	rlv1alpha1 "github.com/scclabs/kubeport/apis/rl/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -95,6 +96,11 @@ func TrainerNodes(job *rlv1alpha1.RLJob) int32 {
 // RolloutServiceName is the service naming the rollout pool.
 func RolloutServiceName(job *rlv1alpha1.RLJob) string {
 	return wellknown.SanitizeName(job.Name) + "-rollout"
+}
+
+// TrainerServiceName is the headless service naming trainer rank pods.
+func TrainerServiceName(job *rlv1alpha1.RLJob) string {
+	return wellknown.SanitizeName(job.Name) + "-trainer"
 }
 
 // RolloutHost is the in-cluster address of the rollout pool.
@@ -192,11 +198,17 @@ func RolloutEnv(job *rlv1alpha1.RLJob) (map[string]string, error) {
 	return env, nil
 }
 
+// SharedVolumeClaimName returns the workspace-projected PVC name provisioned
+// by the storage module for a SharedVolume.
+func SharedVolumeClaimName(name string) string {
+	return "kp-sharedvolume-" + wellknown.SanitizeName(name)
+}
+
 // SharedVolumes returns the volume + mount for the job's shared volume.
 //
-// The volume is assumed to be provisioned by the storage module; a job that
-// names one that does not exist fails to start, which is the honest outcome —
-// silently using an emptyDir would make checkpoints disappear at restart.
+// The volume is provisioned into the workspace namespace by the storage module
+// as kp-sharedvolume-<name>; a job that names one that does not exist fails to
+// start rather than silently falling back to an emptyDir.
 func SharedVolumes(job *rlv1alpha1.RLJob) ([]corev1.Volume, []corev1.VolumeMount) {
 	if job.Spec.SharedVolumeName == "" {
 		return nil, nil
@@ -204,15 +216,20 @@ func SharedVolumes(job *rlv1alpha1.RLJob) ([]corev1.Volume, []corev1.VolumeMount
 	vol := corev1.Volume{
 		Name: "shared",
 		VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: job.Spec.SharedVolumeName},
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SharedVolumeClaimName(job.Spec.SharedVolumeName)},
 		},
 	}
 	mount := corev1.VolumeMount{Name: "shared", MountPath: SharedVolumeMount}
 	return []corev1.Volume{vol}, []corev1.VolumeMount{mount}
 }
 
-// RolloutPod builds generation replica i.
+// RolloutPod builds generation replica i without ResourcePool overrides.
 func RolloutPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
+	return RolloutPodWithPool(job, nil, it, i)
+}
+
+// RolloutPodWithPool builds generation replica i with ResourcePool placement.
+func RolloutPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
 	env, err := RolloutEnv(job)
 	if err != nil {
 		return nil, err
@@ -220,6 +237,19 @@ func RolloutPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i
 	volumes, mounts := SharedVolumes(job)
 	labels := Labels(job, RoleRollout)
 	labels["statefulset.kubernetes.io/pod-name"] = RolloutPodName(job, i)
+	if job.Spec.Rollout.ResourcePool != "" {
+		labels[wellknown.LabelResourcePool] = job.Spec.Rollout.ResourcePool
+	}
+	if job.Spec.Rollout.InstanceType != "" {
+		labels[wellknown.LabelInstanceType] = job.Spec.Rollout.InstanceType
+	}
+	selector, tols := kubeutil.PlacementFor(pool, it)
+	var shmLimit *resource.Quantity
+	if it != nil && it.Memory != "" {
+		if q, err := kubeutil.Quantity(it.Memory); err == nil {
+			shmLimit = kubeutil.ShmSizeForMemory(q)
+		}
+	}
 
 	pod := kubeutil.Pod(&kubeutil.PodOptions{
 		Name:         RolloutPodName(job, i),
@@ -232,8 +262,10 @@ func RolloutPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i
 		Ports:        []corev1.ContainerPort{kubeutil.HTTPPort("http", RolloutPort)},
 		Volumes:      volumes,
 		Mounts:       mounts,
-		NodeSelector: kubeutil.CopyMap(it.NodeSelector),
-		Tolerations:  tolerations(it),
+		NodeSelector: selector,
+		Tolerations:  tols,
+		EnableShm:    true,
+		ShmSizeLimit: shmLimit,
 		// A rollout pod is a service, not a one-shot job: it must come back
 		// after a node drain without the trainer noticing.
 		RestartPolicy: corev1.RestartPolicyAlways,
@@ -242,15 +274,23 @@ func RolloutPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i
 	return pod, nil
 }
 
-// TrainerPod builds trainer node i.
+// TrainerPod builds trainer node i without ResourcePool overrides.
 func TrainerPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
+	return TrainerPodWithPool(job, nil, it, i)
+}
+
+// TrainerPodWithPool builds trainer node i with ResourcePool placement and
+// headless-service DNS for multi-node rendezvous.
+func TrainerPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
 	env, err := WeightSyncEnv(job)
 	if err != nil {
 		return nil, err
 	}
+	ns := wellknown.WorkspaceNamespace(job.Spec.Workspace)
+	trainerSvc := TrainerServiceName(job)
 	env["KP_RL_TRAINER_NODES"] = strconv.Itoa(int(TrainerNodes(job)))
 	env["KP_RL_TRAINER_RANK"] = strconv.Itoa(int(i))
-	env["KP_RL_TRAINER_MASTER"] = TrainerPodName(job, 0) + "." + wellknown.WorkspaceNamespace(job.Spec.Workspace) + ".svc"
+	env["KP_RL_TRAINER_MASTER"] = fmt.Sprintf("%s.%s.%s.svc", TrainerPodName(job, 0), trainerSvc, ns)
 	env["NCCL_SOCKET_IFNAME"] = "eth0"
 	if it != nil && it.RDMA {
 		env["NCCL_IB_HCA"] = "mlx5"
@@ -263,11 +303,25 @@ func TrainerPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i
 		// variables; an empty command means "use it", not "run nothing".
 		command = nil
 	}
+	labels := Labels(job, RoleTrainer)
+	if job.Spec.Trainer.ResourcePool != "" {
+		labels[wellknown.LabelResourcePool] = job.Spec.Trainer.ResourcePool
+	}
+	if job.Spec.Trainer.InstanceType != "" {
+		labels[wellknown.LabelInstanceType] = job.Spec.Trainer.InstanceType
+	}
+	selector, tols := kubeutil.PlacementFor(pool, it)
+	var shmLimit *resource.Quantity
+	if it != nil && it.Memory != "" {
+		if q, err := kubeutil.Quantity(it.Memory); err == nil {
+			shmLimit = kubeutil.ShmSizeForMemory(q)
+		}
+	}
 
 	pod := kubeutil.Pod(&kubeutil.PodOptions{
 		Name:         TrainerPodName(job, i),
-		Namespace:    wellknown.WorkspaceNamespace(job.Spec.Workspace),
-		Labels:       Labels(job, RoleTrainer),
+		Namespace:    ns,
+		Labels:       labels,
 		Image:        job.Spec.Trainer.Image,
 		Command:      command,
 		Args:         job.Spec.Trainer.Args,
@@ -276,8 +330,12 @@ func TrainerPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i
 		Ports:        []corev1.ContainerPort{kubeutil.HTTPPort("metrics", TrainerPort)},
 		Volumes:      volumes,
 		Mounts:       mounts,
-		NodeSelector: kubeutil.CopyMap(it.NodeSelector),
-		Tolerations:  tolerations(it),
+		NodeSelector: selector,
+		Tolerations:  tols,
+		Hostname:     TrainerPodName(job, i),
+		Subdomain:    trainerSvc,
+		EnableShm:    true,
+		ShmSizeLimit: shmLimit,
 		// Multi-node NCCL and RDMA need the host network, exactly as the
 		// train module's workers do.
 		HostNetwork:   job.Spec.Trainer.Nodes > 1,
@@ -300,14 +358,6 @@ func rolloutResources(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeS
 	return out
 }
 
-func tolerations(it *workspacev1alpha1.InstanceTypeSpec) []corev1.Toleration {
-	var out []corev1.Toleration
-	if t := kubeutil.Toleration(it.Toleration); t != nil {
-		out = append(out, *t)
-	}
-	return out
-}
-
 // RolloutService is the headless service that gives the pool stable DNS.
 func RolloutService(job *rlv1alpha1.RLJob) *corev1.Service {
 	return kubeutil.ServiceFor(
@@ -315,6 +365,18 @@ func RolloutService(job *rlv1alpha1.RLJob) *corev1.Service {
 		wellknown.WorkspaceNamespace(job.Spec.Workspace),
 		Labels(job, RoleRollout),
 		[]corev1.ServicePort{kubeutil.ServicePort("http", RolloutPort)},
+		job,
+	)
+}
+
+// TrainerService is the headless service that gives each trainer rank pod
+// addressable DNS (<pod>.<job>-trainer.<ns>.svc) for distributed rendezvous.
+func TrainerService(job *rlv1alpha1.RLJob) *corev1.Service {
+	return kubeutil.ServiceFor(
+		TrainerServiceName(job),
+		wellknown.WorkspaceNamespace(job.Spec.Workspace),
+		Labels(job, RoleTrainer),
+		[]corev1.ServicePort{kubeutil.ServicePort("metrics", TrainerPort)},
 		job,
 	)
 }

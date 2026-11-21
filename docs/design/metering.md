@@ -8,11 +8,11 @@
 
 ## 1. 双层协同计量架构总览
 
-系统以**中心 PostgreSQL `metering_records` 事务结算**为主账本（支撑多租户直客与 B2B2B 渠道分销的毫秒级游标拉取），同时保留**子集群 `modules/metering` 物理 Pod 级 `UsageRecord` 72h Outbox** 作为物理核验事实源与 Tier-2 纯 Operator 独立部署的防丢缓冲：
+系统以**中心 PostgreSQL `metering_records` 事务结算**作为唯一对外计量主账本（支撑多租户直客与 B2B2B 渠道分销的毫秒级游标拉取），同时在算力子集群内部保留 **`modules/metering` 物理 Pod 级 `UsageRecord` 72h Outbox** 作为内部物理核验事实源与断网防丢缓冲（不对外提供直接消费对接）：
 
 ```mermaid
 graph LR
-    subgraph "算力集群本地 (Spoke 物理观测 & Tier-2 断网防丢层)"
+    subgraph "算力集群本地 (Spoke 内部物理观测与断网防丢层)"
         Truth["Pods (带计量 Finalizer) / Bound PVCs / SandboxClaims<br/>精确物理锁定区间: PodScheduled -> FinishedAt"]
         Collector["Leader-Elected Collector + 删除前刷盘钩子<br/>(零内存状态 · 有理数精确积分)"]
         Outbox["UsageRecord CR (72h 本地 Outbox)<br/>Open 单调递增 -> 跨整点封存 (Sealed) -> 定时 GC"]
@@ -108,4 +108,4 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 | `POST /v1/tenants/{tenant}:suspend` | `reason` | 第三方计费系统判定欠费或风控违约后调用：实时阻断新任务提交，并由 Sync Engine 异步下发存量开发机与推理服务停机指令，止损算力消耗。 |
 | `POST /v1/tenants/{tenant}:resume` | — | 充值解冻后一键恢复租户提交与服务能力。 |
 
-> **Tier-2 纯 Operator 独立部署模式**：若基础设施团队未部署 `kp-hub`，可直接在算力集群消费 `UsageRecord` 72h Outbox CR（按 `(cluster, namespace, record_name)` 幂等抽取至自有数仓），集群侧 Outbox GC Reconciler 仅清理已超过 72h 保留期的 `Sealed` 记录以保持 `etcd` 恒定低水位。
+> **内部接口边界说明**：外部计费系统与第三方平台统一且仅通过上表 `kp-hub` `/v1/tenants/{tenant}/meteringRecords` 游标接口消费计量流水。算力子集群本地的 `UsageRecord` 72h Outbox CR 属于 KubePort 内部物理核验与反熵缓冲层，不对外提供直连消费接口；集群侧 Outbox GC Reconciler 自动清理超过 72h 保留期的 `Sealed` 记录，确保子集群 `etcd` 恒定维持低水位。

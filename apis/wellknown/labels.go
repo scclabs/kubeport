@@ -106,6 +106,19 @@ const (
 	// its own name, so an operator who mounts one conventionally needs no
 	// annotation at all.
 	AnnotationFileMount = "storage.scclabs.dev/file-mount"
+	// AnnotationPodSpecHash records the deterministic digest of a controller's
+	// desired PodSpec so running pods can be safely replaced on resize/spec change.
+	AnnotationPodSpecHash = "kubeport.scclabs.dev/pod-spec-hash"
+	// AnnotationTemplateHash records the digest of a SandboxPool template so idle
+	// warm sandboxes are rolled when the pool image or settings change.
+	AnnotationTemplateHash = "sandbox.scclabs.dev/template-hash"
+	// AnnotationMaterializedDigest records the verified content digest written by
+	// a catalog materializer so an empty Bound PVC is never mistaken for ready data.
+	AnnotationMaterializedDigest = "catalog.scclabs.dev/materialized-digest"
+	// LabelImageBuildName / LabelImageBuildNamespace link a BuildKit pod running in
+	// `{workspace}-build` back to the ImageBuild submitted in `{workspace}`.
+	LabelImageBuildName      = "image.scclabs.dev/build-name"
+	LabelImageBuildNamespace = "image.scclabs.dev/build-namespace"
 )
 
 const (

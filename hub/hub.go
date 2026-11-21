@@ -12,19 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package hub implements the global multi-cluster aggregation control plane:
+// Package hub implements the global multi-cluster control plane:
 // cluster registration and client pooling, the reverse-tunnel server, the
-// multi-cluster semantic API, the Kubernetes API proxy and the console host.
+// single-PostgreSQL persistence store, the Level-Triggered Sync Engine, the
+// Ed25519 STS token issuer, the unified REST API, and the web console host.
 //
 // Two rules shape the design:
 //
-//   - The hub is a relay, not a control plane of its own. Every write lands in
-//     the spoke cluster's own API server as the caller's impersonated
-//     identity, so a broken hub degrades to a routing failure rather than a
-//     second source of truth that disagrees with reality.
+//   - External callers talk exclusively to kp-hub over REST (never directly
+//     to spoke Kubernetes API servers or operators). Spoke writes execute
+//     with per-caller impersonated RBAC or via the Sync Engine.
 //   - The hub never holds a workload module's business logic. It translates
-//     HTTP into API calls; the reconcilers in the spoke decide what happens.
-//     That is why `hub/` imports `apis/`, `pkg/` and nothing else.
+//     REST requests into declarative intents; the reconcilers in the spoke
+//     decide what happens. That is why `hub/` imports `apis/`, `pkg/` and
+//     nothing else.
 package hub
 
 import (
@@ -45,6 +46,9 @@ import (
 	"github.com/scclabs/kubeport/hub/auth"
 	"github.com/scclabs/kubeport/hub/clustermgr"
 	"github.com/scclabs/kubeport/hub/server"
+	"github.com/scclabs/kubeport/hub/store"
+	"github.com/scclabs/kubeport/hub/sts"
+	hubsync "github.com/scclabs/kubeport/hub/sync"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/tunnel"
 )
@@ -85,6 +89,14 @@ type Config struct {
 	// ConsoleURL is where a finished SSO login lands, normally the hub's
 	// external URL.
 	ConsoleURL string
+	// DatabaseURL configures the single PostgreSQL store. Empty uses an
+	// in-memory Store suitable for local development and tests.
+	DatabaseURL string
+	// Store optionally injects a pre-built Store (overrides DatabaseURL).
+	Store store.Store
+	// STSSigningKey is a PKCS#8 Ed25519 private key PEM for data-plane STS
+	// JWT issuance. Empty generates an ephemeral key pair at start-up.
+	STSSigningKey []byte
 }
 
 // Hub is the running aggregation service.
@@ -93,6 +105,9 @@ type Hub struct {
 	log    *slog.Logger
 	client client.Client
 	keys   *auth.Store
+	store  store.Store
+	sts    *sts.Issuer
+	syncer *hubsync.Engine
 
 	// pool owns the route to every cluster; clustermgr decides which one is
 	// current and invalidates it when a session drops.
@@ -138,11 +153,30 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 		return nil, err
 	}
 
+	st := cfg.Store
+	if st == nil {
+		if cfg.DatabaseURL != "" {
+			st, err = store.OpenPostgres(context.Background(), cfg.DatabaseURL)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			st = store.NewMemory()
+		}
+	}
+
+	stsIssuer, err := sts.NewIssuer(cfg.ConsoleURL, cfg.STSSigningKey)
+	if err != nil {
+		return nil, err
+	}
+
 	h := &Hub{
 		cfg:      cfg,
 		log:      log,
 		client:   c,
 		keys:     keys,
+		store:    st,
+		sts:      stsIssuer,
 		inv:      aggregator.New(),
 		invGen:   map[string]uint64{},
 		tokens:   newBootstrapCache(),
@@ -152,6 +186,7 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 	// The pool's callback is the hub: a session attaching or dropping is what
 	// rebinds the inventory cache to the current route.
 	h.pool = clustermgr.New(cfg.DefaultTimeout, h.directConfig, sessionHooks{h: h})
+	h.syncer = hubsync.New(st, hubSpokeApplier{h: h}, hubsync.Options{Log: log})
 	return h, nil
 }
 
@@ -173,8 +208,8 @@ func (h *Hub) authenticate(r *http.Request) (*identity.Principal, error) {
 	return h.keys.Authenticate(r)
 }
 
-// Start launches the API server and the tunnel listener, blocking until ctx
-// is cancelled.
+// Start launches the API server, the Level-Triggered Sync Engine, and the
+// tunnel listener, blocking until ctx is cancelled.
 func (h *Hub) Start(ctx context.Context) error {
 	server.MapError = FromAPI
 	gateway := server.New(h.Routes(), h.log)
@@ -188,6 +223,9 @@ func (h *Hub) Start(ctx context.Context) error {
 		}
 	}
 	stopHealth := h.startClusterHealthLoop(ctx)
+	if h.syncer != nil {
+		go h.syncer.Run(ctx)
+	}
 
 	go func() {
 		<-ctx.Done()
@@ -229,7 +267,7 @@ func (h *Hub) startTunnelServer(ctx context.Context) error {
 	return nil
 }
 
-// Close stops every tunnel, the inventory cache and the HTTP server.
+// Close stops every tunnel, the inventory cache, the store, and the HTTP server.
 func (h *Hub) Close() error {
 	if h.sessions != nil {
 		_ = h.sessions.Close()
@@ -240,8 +278,17 @@ func (h *Hub) Close() error {
 	if h.inv != nil {
 		h.inv.Close()
 	}
+	if h.store != nil {
+		_ = h.store.Close()
+	}
 	return nil
 }
+
+// Store exposes the Hub persistence store.
+func (h *Hub) Store() store.Store { return h.store }
+
+// STS exposes the Hub Ed25519 STS token issuer.
+func (h *Hub) STS() *sts.Issuer { return h.sts }
 
 // Client exposes the management-cluster client for API handlers.
 func (h *Hub) Client() client.Client { return h.client }

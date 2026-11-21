@@ -128,7 +128,11 @@ func (a *Attributes) ResolveContext(cfg *Config) (string, *Context, error) {
 	return "", nil, nil
 }
 
-// Effective merges explicit flags > environment > active context > flat config.
+// Effective merges explicit flags > environment > active context (or legacy flat config when no context is active).
+//
+// When a named context is active, legacy flat fields (cfg.HubURL/APIKey/Cluster/Workspace)
+// are NOT used as fallbacks so credentials or cluster names from a legacy hub cannot
+// leak into a different named context.
 func (a *Attributes) Effective(cfg *Config) (hubURL, apiKey, cluster, workspace string) {
 	if cfg == nil {
 		cfg = &Config{}
@@ -145,16 +149,16 @@ func (a *Attributes) Effective(cfg *Config) (hubURL, apiKey, cluster, workspace 
 	if err != nil {
 		ctxEntry = nil
 	}
-	var ctxHub, ctxKey, ctxCluster, ctxWorkspace string
 	if ctxEntry != nil {
-		ctxHub = ctxEntry.HubURL
-		ctxKey = ctxEntry.APIKey
-		ctxCluster = ctxEntry.Cluster
-		ctxWorkspace = ctxEntry.Workspace
+		hubURL = pick(a.HubURL, os.Getenv(EnvHubURL), ctxEntry.HubURL)
+		apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), ctxEntry.APIKey)
+		cluster = pick(a.Cluster, os.Getenv(EnvCluster), ctxEntry.Cluster)
+		workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), ctxEntry.Workspace)
+		return hubURL, apiKey, cluster, workspace
 	}
-	hubURL = pick(a.HubURL, os.Getenv(EnvHubURL), ctxHub, cfg.HubURL)
-	apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), ctxKey, cfg.APIKey)
-	cluster = pick(a.Cluster, os.Getenv(EnvCluster), ctxCluster, cfg.Cluster)
-	workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), ctxWorkspace, cfg.Workspace)
+	hubURL = pick(a.HubURL, os.Getenv(EnvHubURL), cfg.HubURL)
+	apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), cfg.APIKey)
+	cluster = pick(a.Cluster, os.Getenv(EnvCluster), cfg.Cluster)
+	workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), cfg.Workspace)
 	return hubURL, apiKey, cluster, workspace
 }

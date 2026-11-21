@@ -47,10 +47,10 @@ func TestConfigMultiContextPrecedenceAndPersistence(t *testing.T) {
 		t.Fatalf("LoadConfig: %v", err)
 	}
 
-	// Default uses CurrentContext ("bj"); unset cluster falls back to flat field.
+	// Default uses CurrentContext ("bj"); unset cluster must NOT leak legacy flat cluster.
 	a := &Attributes{}
 	hub, key, cl, ws := a.Effective(loaded)
-	if hub != "https://bj.example" || key != "kp_sk_bj" || cl != "legacy-cl" || ws != "team-bj" {
+	if hub != "https://bj.example" || key != "kp_sk_bj" || cl != "" || ws != "team-bj" {
 		t.Fatalf("current context effective = (%q, %q, %q, %q)", hub, key, cl, ws)
 	}
 

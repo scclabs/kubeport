@@ -1,0 +1,316 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cmd
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/scclabs/kubeport/cli/ui"
+)
+
+func TestLoadManifestPreservesMetadataName(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "job.yaml")
+	raw := `apiVersion: train.scclabs.dev/v1alpha1
+kind: TrainJob
+metadata:
+  name: my-train-job
+spec:
+  workspace: acme
+  nodes: 2
+`
+	if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	got, err := loadManifest(p)
+	if err != nil {
+		t.Fatalf("loadManifest: %v", err)
+	}
+	if got["name"] != "my-train-job" {
+		t.Fatalf("name = %v, want my-train-job", got["name"])
+	}
+	if got["workspace"] != "acme" {
+		t.Fatalf("workspace = %v, want acme", got["workspace"])
+	}
+}
+
+func TestWriteLocalTarDirectory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "weights")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write a.txt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "b.txt"), []byte("world"), 0o600); err != nil {
+		t.Fatalf("write b.txt: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := writeLocalTar(&buf, root, "weights"); err != nil {
+		t.Fatalf("writeLocalTar: %v", err)
+	}
+
+	tr := tar.NewReader(&buf)
+	files := map[string]string{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("tar next: %v", err)
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			b, err := io.ReadAll(tr)
+			if err != nil {
+				t.Fatalf("read tar entry %s: %v", hdr.Name, err)
+			}
+			files[hdr.Name] = string(b)
+		}
+	}
+	if files["weights/a.txt"] != "hello" || files["weights/sub/b.txt"] != "world" {
+		t.Fatalf("unexpected tar contents: %+v", files)
+	}
+}
+
+func TestImageCommandsUseClusterImagesAndWaitReadsStatusPhase(t *testing.T) {
+	var paths []string
+	var postBody map[string]any
+	var polls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/imagebuilds":
+			_ = json.NewDecoder(r.Body).Decode(&postBody)
+			_, _ = io.WriteString(w, `{"metadata":{"name":"b1"},"status":{"phase":"Pending"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/imagebuilds/b1":
+			if polls.Add(1) >= 1 {
+				_, _ = io.WriteString(w, `{"metadata":{"name":"b1"},"status":{"phase":"Succeeded"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"metadata":{"name":"b1"},"status":{"phase":"Running"}}`)
+		default:
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		}
+	}))
+	defer srv.Close()
+
+	a := &ui.Attributes{
+		HubURL:         srv.URL,
+		APIKey:         "kp_test",
+		Workspace:      "acme",
+		Output:         "json",
+		IdempotencyKey: "idem-1",
+		Wait:           true,
+		Timeout:        ui.Duration{Duration: 5 * time.Second},
+	}
+
+	listCmd := NewImageCommand(a)
+	listCmd.SetArgs([]string{"list", "--scope", "devbox"})
+	if err := listCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("image list: %v", err)
+	}
+
+	inspectCmd := NewImageCommand(a)
+	inspectCmd.SetArgs([]string{"inspect", "pytorch-2.4"})
+	if err := inspectCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("image inspect: %v", err)
+	}
+
+	buildCmd := NewImageCommand(a)
+	buildCmd.SetArgs([]string{"build", "reg/img:v1", "--name", "b1", "--context", "https://git.example/r.git"})
+	if err := buildCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("image build --wait: %v", err)
+	}
+
+	if paths[0] != "GET /api/v1/clusterimages?scope=devbox" {
+		t.Fatalf("image list path = %q, want GET /api/v1/clusterimages?scope=devbox", paths[0])
+	}
+	if paths[1] != "GET /api/v1/clusterimages/pytorch-2.4" {
+		t.Fatalf("image inspect path = %q, want GET /api/v1/clusterimages/pytorch-2.4", paths[1])
+	}
+	if _, leaked := postBody["idempotencyKey"]; leaked {
+		t.Fatalf("idempotencyKey must not be injected into request body: %+v", postBody)
+	}
+	if postBody["name"] != "b1" || postBody["workspace"] != "acme" {
+		t.Fatalf("image build body missing name/workspace: %+v", postBody)
+	}
+}
+
+func TestWorkspaceQuotaQueuesAndUse(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"spec":{"quota":{"gpu":8}},"status":{"used":2}}`)
+	}))
+	defer srv.Close()
+
+	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Cluster: "az1", Output: "json"}
+
+	useCmd := NewWorkspaceCommand(a)
+	useCmd.SetArgs([]string{"use", "acme"})
+	if err := useCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("workspace use: %v", err)
+	}
+	cfg, err := ui.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Workspace != "acme" {
+		t.Fatalf("saved workspace = %q, want acme", cfg.Workspace)
+	}
+
+	quotaCmd := NewWorkspaceCommand(a)
+	quotaCmd.SetArgs([]string{"quota", "acme"})
+	if err := quotaCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("workspace quota: %v", err)
+	}
+
+	queuesCmd := NewWorkspaceCommand(a)
+	queuesCmd.SetArgs([]string{"queues"})
+	if err := queuesCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("workspace queues: %v", err)
+	}
+
+	if len(paths) != 2 || paths[0] != "GET /api/v1/workspaces/acme" || paths[1] != "GET /api/v1/queues" {
+		t.Fatalf("unexpected workspace paths: %+v", paths)
+	}
+}
+
+func TestDevBoxDeleteLogsAndTrainGet(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.RequestURI())
+		if strings.HasSuffix(r.URL.Path, "/logs") {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "ok log line\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"metadata":{"name":"box-1"}}`)
+	}))
+	defer srv.Close()
+
+	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Output: "json"}
+
+	delCmd := NewDevboxCommand(a)
+	delCmd.SetArgs([]string{"delete", "box-1"})
+	if err := delCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("devbox delete: %v", err)
+	}
+
+	logsCmd := NewDevboxCommand(a)
+	logsCmd.SetArgs([]string{"logs", "box-1", "--tail", "25"})
+	if err := logsCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("devbox logs: %v", err)
+	}
+
+	trainCmd := NewTrainCommand(a)
+	if sub, _, err := trainCmd.Find([]string{"exec"}); err == nil && sub != nil && sub.Name() == "exec" {
+		t.Fatalf("train exec should not be registered")
+	}
+	trainCmd.SetArgs([]string{"get", "job-1"})
+	if err := trainCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("train get: %v", err)
+	}
+
+	want := []string{
+		"DELETE /api/v1/devboxes/box-1",
+		"GET /api/v1/devboxes/box-1/logs?tailLines=25",
+		"GET /api/v1/trainjobs/job-1",
+	}
+	if len(paths) != len(want) {
+		t.Fatalf("paths = %+v, want %+v", paths, want)
+	}
+	for i := range want {
+		if paths[i] != want[i] {
+			t.Fatalf("path[%d] = %q, want %q", i, paths[i], want[i])
+		}
+	}
+}
+
+func TestSSHKeyAddAndClusterStatusSingleCluster(t *testing.T) {
+	var sshBody map[string]any
+	var clusterPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sshkeys":
+			_ = json.NewDecoder(r.Body).Decode(&sshBody)
+			_, _ = io.WriteString(w, `{"metadata":{"name":"alice-1234"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/clusters":
+			clusterPaths = append(clusterPaths, r.URL.Path)
+			_, _ = io.WriteString(w, `{"items":[{"name":"local"}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/clusters/local":
+			clusterPaths = append(clusterPaths, r.URL.Path)
+			_, _ = io.WriteString(w, `{"name":"local","ready":true}`)
+		default:
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	defer srv.Close()
+
+	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
+	sshCmd := NewSSHKeyCommand(a)
+	sshCmd.SetArgs([]string{"add", "--owner", "alice@acme", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest alice@host"})
+	if err := sshCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("sshkey add: %v", err)
+	}
+	if sshBody["workspace"] != "acme" || sshBody["owner"] != "alice@acme" {
+		t.Fatalf("unexpected sshkey body: %+v", sshBody)
+	}
+	if n, _ := sshBody["name"].(string); !strings.HasPrefix(n, "alice-acme-") {
+		t.Fatalf("unexpected derived sshkey name: %q", n)
+	}
+
+	clCmd := NewClusterCommand(a)
+	clCmd.SetArgs([]string{"status"})
+	if err := clCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("cluster status single-cluster fallback: %v", err)
+	}
+	if len(clusterPaths) != 2 || clusterPaths[0] != "/api/v1/clusters" || clusterPaths[1] != "/api/v1/clusters/local" {
+		t.Fatalf("unexpected cluster status paths: %+v", clusterPaths)
+	}
+}
+
+func TestAuthTokenValidatesUnknownContext(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a := &ui.Attributes{Context: "missing-ctx", Output: "json"}
+	cmd := NewAuthCommand(a)
+	cmd.SetArgs([]string{"token"})
+	err := cmd.ExecuteContext(t.Context())
+	if err == nil {
+		t.Fatalf("expected error for unknown context")
+	}
+	var uiErr *ui.Error
+	if !ui.AsError(err, &uiErr) || uiErr.Code != "UNKNOWN_CONTEXT" {
+		t.Fatalf("expected UNKNOWN_CONTEXT ui.Error, got %v", err)
+	}
+}

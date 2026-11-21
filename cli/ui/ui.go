@@ -107,7 +107,12 @@ type Error struct {
 	Message   string `json:"message" yaml:"message"`
 	Hint      string `json:"hint,omitempty" yaml:"hint,omitempty"`
 	Retryable bool   `json:"retryable" yaml:"retryable"`
+
+	printed bool
 }
+
+// Printed reports whether Fail has already emitted this error to stderr.
+func (e *Error) Printed() bool { return e != nil && e.printed }
 
 func (e *Error) Error() string {
 	if e.Hint != "" {
@@ -209,11 +214,26 @@ func Fail(a *Attributes, err error) error {
 	if !errors.As(err, &apiErr) {
 		apiErr = &Error{Code: "ERROR", Message: err.Error()}
 	}
-	if a != nil && a.Output != "table" {
-		_ = Render(os.Stderr, a.Output, apiErr)
+	if apiErr.printed {
+		return apiErr
+	}
+	outFmt := ""
+	if a != nil {
+		outFmt = a.Output
+	}
+	if outFmt == "" {
+		if (a != nil && a.Agent) || os.Getenv(EnvAgent) == "1" {
+			outFmt = "json"
+		} else {
+			outFmt = "table"
+		}
+	}
+	if outFmt != "table" {
+		_ = Render(os.Stderr, outFmt, apiErr)
 	} else {
 		_, _ = fmt.Fprintln(os.Stderr, "error:", apiErr.Error())
 	}
+	apiErr.printed = true
 	return apiErr
 }
 

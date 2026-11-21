@@ -16,7 +16,6 @@ package cmd
 
 import (
 	"net/url"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -33,6 +32,7 @@ func NewWorkspaceCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		newWorkspaceList(a),
+		newWorkspaceUse(a),
 		newWorkspaceOverview(a),
 		newWorkspaceQuota(a),
 		newPoolList(a, "pools"),
@@ -40,6 +40,37 @@ func NewWorkspaceCommand(a *ui.Attributes) *cobra.Command {
 		newInstanceTypeList(a),
 	)
 	return c
+}
+
+func newWorkspaceUse(a *ui.Attributes) *cobra.Command {
+	return &cobra.Command{
+		Use:   "use WORKSPACE",
+		Short: "Set the default target workspace",
+		Args:  cobra.ExactArgs(1),
+		RunE: newRunEArgs(a, func(_ *cobra.Command, args []string) error {
+			cfg, err := ui.LoadConfig()
+			if err != nil {
+				return err
+			}
+			ctxName, entry, err := a.ResolveContext(cfg)
+			if err != nil {
+				return err
+			}
+			if entry != nil {
+				entry.Workspace = args[0]
+			} else {
+				cfg.Workspace = args[0]
+			}
+			if err := ui.SaveConfig(cfg); err != nil {
+				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
+			}
+			out := map[string]any{"workspace": args[0]}
+			if ctxName != "" {
+				out["context"] = ctxName
+			}
+			return emit(a, out)
+		}),
+	}
 }
 
 func newWorkspaceList(a *ui.Attributes) *cobra.Command {
@@ -108,22 +139,11 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 					Hint:    "pass a workspace name or run `kpctl workspace use <name>`",
 				}
 			}
-			// The quota comes from the Workspace object on the compute cluster,
-			// not from the hub's own store. There is no bespoke quota route:
-			// reading one Workspace is a CRUD verb, so it goes through the same
-			// generic /{kind}/{name} path every other kind uses, with the hub
-			// impersonating this caller at the spoke. A tenant's object is named
-			// per cluster ("team-a-kp-az1"), because the same tenant can be
-			// materialized on several.
-			name := ws
-			if cl.Cluster != "" && !strings.HasSuffix(ws, "-"+cl.Cluster) {
-				name = ws + "-" + cl.Cluster
-			}
 			var obj map[string]any
-			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(name), &obj); err != nil {
+			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(ws), &obj); err != nil {
 				return err
 			}
-			out := map[string]any{"workspace": name, "cluster": cl.Cluster}
+			out := map[string]any{"workspace": ws, "cluster": cl.Cluster}
 			if spec, ok := obj["spec"].(map[string]any); ok {
 				out["quota"] = spec["quota"]
 			}
@@ -135,8 +155,6 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 	}
 }
 
-// newPoolList serves both `pools` and `queues`: they share one payload shape
-// (per-pool aggregates with nested queues), so agents get one schema.
 func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 	short := "List resource pools with live free GPU capacity"
 	if which == "queues" {
@@ -152,7 +170,7 @@ func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/"+map[string]string{"pools": "resourcepools", "queues": "resourcepools"}[which], &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/api/v1/"+map[string]string{"pools": "resourcepools", "queues": "queues"}[which], &out); err != nil {
 				return err
 			}
 			return emit(a, out)

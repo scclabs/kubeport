@@ -15,6 +15,8 @@
 package cmd
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
@@ -44,6 +46,7 @@ func NewSSHKeyCommand(a *ui.Attributes) *cobra.Command {
 
 func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 	var (
+		name    string
 		owner   string
 		keyFile string
 	)
@@ -81,13 +84,47 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{Code: "NO_OWNER", Message: "cannot tell who owns the key",
 					Hint: "pass --owner, or log in again so kpctl knows your member name"}
 			}
-			body := map[string]any{"owner": owner, "publicKey": line}
+			keyName := name
+			if keyName == "" {
+				keyName = defaultSSHKeyName(owner, line)
+			}
+			body := map[string]any{
+				"name":      keyName,
+				"workspace": cl.Workspace,
+				"owner":     owner,
+				"publicKey": line,
+			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/sshkeys", body, "ssh key")
 		}),
 	}
+	c.Flags().StringVar(&name, "name", "", "SSHKey resource name (default: derived from owner and key fingerprint)")
 	c.Flags().StringVar(&owner, "owner", "", "WorkspaceMember.Name the key belongs to (default: you)")
 	c.Flags().StringVarP(&keyFile, "file", "f", "", "read the public key from FILE (- for stdin)")
 	return c
+}
+
+func defaultSSHKeyName(owner, keyLine string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(owner) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case !prevDash && b.Len() > 0:
+			b.WriteByte('-')
+			prevDash = true
+		}
+		if b.Len() >= 40 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		slug = "key"
+	}
+	sum := sha256.Sum256([]byte(keyLine))
+	return slug + "-" + hex.EncodeToString(sum[:4])
 }
 
 // readKeyLine resolves the key from the argument, a file, or stdin.

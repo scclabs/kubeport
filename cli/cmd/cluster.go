@@ -104,6 +104,18 @@ func newClusterStatus(a *ui.Attributes) *cobra.Command {
 				name = args[0]
 			}
 			if name == "" {
+				var list struct {
+					Items []map[string]any `json:"items"`
+				}
+				if err := cl.Get(cmd.Context(), "/api/v1/clusters", &list); err == nil && len(list.Items) == 1 {
+					if n, ok := list.Items[0]["name"].(string); ok && n != "" {
+						name = n
+					} else {
+						return emit(a, list.Items[0])
+					}
+				}
+			}
+			if name == "" {
 				return &ui.Error{
 					Code:    "NO_CLUSTER",
 					Message: "no cluster selected",
@@ -253,7 +265,7 @@ func newClusterJoin(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			if valuesPath != "" {
-				return writeValues(valuesPath, out["values"])
+				return writeValues(a, valuesPath, clusterName, out["values"])
 			}
 			return emit(a, out)
 		}),
@@ -267,7 +279,7 @@ func newClusterJoin(a *ui.Attributes) *cobra.Command {
 //
 // The token is in there, so the file is written 0600: it is a credential for
 // the next hour, and it should not be readable by other users on a jump host.
-func writeValues(path string, values any) error {
+func writeValues(a *ui.Attributes, path, clusterName string, values any) error {
 	raw, err := json.Marshal(values)
 	if err != nil {
 		return &ui.Error{Code: "ENCODE_FAILED", Message: err.Error()}
@@ -278,6 +290,13 @@ func writeValues(path string, values any) error {
 	}
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		return &ui.Error{Code: "WRITE_FAILED", Message: err.Error()}
+	}
+	if a.Agent || (a.Output != "" && a.Output != "table") {
+		return emit(a, map[string]any{
+			"cluster":    clusterName,
+			"valuesFile": path,
+			"written":    true,
+		})
 	}
 	_, _ = fmt.Fprintln(os.Stdout, "wrote "+path)
 	return nil

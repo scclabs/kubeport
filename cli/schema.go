@@ -29,25 +29,33 @@ import (
 // It prints the Go-typed JSON Schema of a CRD spec plus a minimal valid
 // example, so an agent never has to read prose documentation to author a
 // manifest — the single most effective guard against hallucinated fields.
-func NewSchemaCommand() *cobra.Command {
+func NewSchemaCommand(attrs ...*ui.Attributes) *cobra.Command {
+	var a *ui.Attributes
+	if len(attrs) > 0 {
+		a = attrs[0]
+	}
 	var exampleOnly bool
 	c := &cobra.Command{
 		Use:   "schema KIND",
 		Short: "Print the JSON Schema and a minimal example for any kubeport kind",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(_ *cobra.Command, args []string) error {
 			entry, ok := schema.Lookup(args[0])
 			if !ok {
-				return &ui.Error{
+				return ui.Fail(a, &ui.Error{
 					Code:    "UNKNOWN_KIND",
 					Message: "no schema for kind " + args[0],
 					Hint:    "known kinds: " + strings.Join(schema.Known(), ", "),
-				}
+				})
+			}
+			format := "yaml"
+			if a != nil && a.Output != "" && a.Output != "table" {
+				format = a.Output
 			}
 			if exampleOnly {
-				return ui.Render(os.Stdout, "yaml", entry.Example)
+				return ui.Render(os.Stdout, format, entry.Example)
 			}
-			return ui.Render(os.Stdout, "yaml", entry)
+			return ui.Render(os.Stdout, format, entry)
 		},
 	}
 	c.Flags().BoolVar(&exampleOnly, "example", false, "print only the minimal example")

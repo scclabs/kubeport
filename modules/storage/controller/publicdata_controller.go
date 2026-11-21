@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -55,6 +56,16 @@ func (r *ObjectMountReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	base := om.DeepCopy()
+
+	if om.Spec.Workspace != "" && wellknown.WorkspaceNamespace(om.Spec.Workspace) != om.Namespace {
+		om.Status.Phase = phaseInvalid
+		kubeutil.SetCondition(&om.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", om.Spec.Workspace, om.Namespace),
+			ObservedGeneration: om.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &om, base)
+	}
 
 	if err := storagepack.ValidateObjectMount(&om); err != nil {
 		om.Status.Phase = phaseInvalid
@@ -147,6 +158,14 @@ func (r *PublicDataReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	var existing corev1.Pod
 	err = r.Get(ctx, client.ObjectKeyFromObject(pod), &existing)
 	if apierrors.IsNotFound(err) {
+		if pd.Status.LastSyncTime != nil && pd.Status.ObservedGeneration == pd.Generation {
+			if elapsed := time.Since(pd.Status.LastSyncTime.Time); elapsed < SyncInterval {
+				return ctrl.Result{RequeueAfter: SyncInterval - elapsed}, nil
+			}
+		}
+		if err := controllerutil.SetControllerReference(&pd, pod, r.Scheme()); err != nil {
+			return ctrl.Result{}, fmt.Errorf("own sync pod: %w", err)
+		}
 		if err := r.Create(ctx, pod); err != nil && !apierrors.IsAlreadyExists(err) {
 			return ctrl.Result{}, fmt.Errorf("create sync pod: %w", err)
 		}

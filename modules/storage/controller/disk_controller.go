@@ -23,8 +23,11 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -55,8 +58,21 @@ type SharedVolumeReconciler struct {
 func (r *SharedVolumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&storagev1alpha1.SharedVolume{}).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.volumesForWorkspace)).
 		Named("sharedvolume").
 		Complete(r)
+}
+
+func (r *SharedVolumeReconciler) volumesForWorkspace(ctx context.Context, _ client.Object) []reconcile.Request {
+	var list storagev1alpha1.SharedVolumeList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
 }
 
 // Reconcile validates the export, confirms its StorageClass, and projects PVCs
@@ -112,10 +128,16 @@ func (r *SharedVolumeReconciler) projectWorkspaceClaims(ctx context.Context, sv 
 	}
 	for i := range workspaces.Items {
 		ws := &workspaces.Items[i]
+		nsName := wellknown.WorkspaceNamespace(ws.Name)
+		want := storagepack.SharedVolumeClaim(sv, ws.Name)
 		if !storagepack.AllowsWorkspace(sv, ws.Name) {
+			if err := kubeutil.DeleteIfExists(ctx, r.Client, &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Namespace: want.Namespace, Name: want.Name},
+			}); err != nil {
+				return fmt.Errorf("revoke shared volume claim %s/%s: %w", want.Namespace, want.Name, err)
+			}
 			continue
 		}
-		nsName := wellknown.WorkspaceNamespace(ws.Name)
 		var ns corev1.Namespace
 		if err := r.Get(ctx, client.ObjectKey{Name: nsName}, &ns); err != nil {
 			if apierrors.IsNotFound(err) {
@@ -123,7 +145,6 @@ func (r *SharedVolumeReconciler) projectWorkspaceClaims(ctx context.Context, sv 
 			}
 			return fmt.Errorf("get workspace namespace %s: %w", nsName, err)
 		}
-		want := storagepack.SharedVolumeClaim(sv, ws.Name)
 		var cur corev1.PersistentVolumeClaim
 		err := r.Get(ctx, client.ObjectKey{Namespace: want.Namespace, Name: want.Name}, &cur)
 		if apierrors.IsNotFound(err) {
@@ -158,6 +179,13 @@ type CloudDiskReconciler struct {
 func (r *CloudDiskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&storagev1alpha1.CloudDisk{}).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+			name := obj.GetLabels()["kubeport.scclabs.dev/disk"]
+			if name == "" || obj.GetNamespace() == "" {
+				return nil
+			}
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}}}
+		})).
 		Named("clouddisk").
 		Complete(r)
 }
@@ -172,6 +200,31 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, r.finalize(ctx, &disk)
 	}
 	base := disk.DeepCopy()
+
+	if disk.Spec.Workspace != "" && wellknown.WorkspaceNamespace(disk.Spec.Workspace) != disk.Namespace {
+		disk.Status.Phase = phaseInvalid
+		kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", disk.Spec.Workspace, disk.Namespace),
+			ObservedGeneration: disk.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &disk, base)
+	}
+
+	if disk.Spec.DeleteWithOwner {
+		if kubeutil.AddFinalizer(&disk, wellknown.FinalizerStorage) {
+			if err := r.Patch(ctx, &disk, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("add storage finalizer: %w", err)
+			}
+			base = disk.DeepCopy()
+		}
+	} else if kubeutil.HasFinalizer(&disk, wellknown.FinalizerStorage) {
+		kubeutil.RemoveFinalizer(&disk, wellknown.FinalizerStorage)
+		if err := r.Patch(ctx, &disk, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("remove storage finalizer: %w", err)
+		}
+		base = disk.DeepCopy()
+	}
 
 	want, err := storagepack.DiskClaim(&disk)
 	if err != nil {
@@ -207,9 +260,13 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	disk.Status.PVCName = cur.Name
-	disk.Status.Phase = wellknown.PhaseRunning
-	if cur.Status.Phase == corev1.ClaimPending {
+	switch cur.Status.Phase {
+	case corev1.ClaimLost:
+		disk.Status.Phase = wellknown.PhaseFailed
+	case corev1.ClaimPending, "":
 		disk.Status.Phase = wellknown.PhasePending
+	default:
+		disk.Status.Phase = wellknown.PhaseRunning
 	}
 	kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
 		Type: condBound, Status: condStatus(cur.Status.Phase == corev1.ClaimBound),
@@ -224,15 +281,22 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 // finalize removes the claim when the user asked the disk to die with its owner.
 func (r *CloudDiskReconciler) finalize(ctx context.Context, disk *storagev1alpha1.CloudDisk) error {
-	if !disk.Spec.DeleteWithOwner {
-		// A personal disk is the user's data: deleting the CloudDisk object
-		// without deleteWithOwner detaches the claim rather than destroying it.
-		return nil
+	if disk.Spec.DeleteWithOwner {
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Name: storagepack.DiskClaimName(disk), Namespace: wellknown.WorkspaceNamespace(disk.Spec.Workspace),
+		}}
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, claim); err != nil {
+			return err
+		}
 	}
-	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
-		Name: storagepack.DiskClaimName(disk), Namespace: wellknown.WorkspaceNamespace(disk.Spec.Workspace),
-	}}
-	return kubeutil.DeleteIfExists(ctx, r.Client, claim)
+	if kubeutil.HasFinalizer(disk, wellknown.FinalizerStorage) {
+		base := disk.DeepCopy()
+		kubeutil.RemoveFinalizer(disk, wellknown.FinalizerStorage)
+		if err := r.Patch(ctx, disk, client.MergeFrom(base)); err != nil {
+			return fmt.Errorf("remove storage finalizer: %w", err)
+		}
+	}
+	return nil
 }
 
 func (r *CloudDiskReconciler) writeStatus(ctx context.Context, disk, base *storagev1alpha1.CloudDisk) error {

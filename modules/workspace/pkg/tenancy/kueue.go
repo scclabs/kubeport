@@ -20,6 +20,7 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
 // Kueue group/version and the two kinds the module projects into.
@@ -50,7 +51,7 @@ func ClusterQueue(q *workspacev1alpha1.Queue, queueName, flavor string) *unstruc
 		nominal = 1
 	}
 	quota := map[string]any{
-		"name":         "gpu",
+		"name":         kubeutil.ResourceNVIDIA,
 		"nominalQuota": int64(nominal),
 	}
 	if q.Spec.BorrowLimit > 0 {
@@ -73,7 +74,7 @@ func ClusterQueue(q *workspacev1alpha1.Queue, queueName, flavor string) *unstruc
 			"matchLabels": map[string]any{wellknown.LabelWorkspace: q.Spec.Workspace},
 		},
 		"resourceGroups": []any{map[string]any{
-			"coveredResources": []any{"gpu"},
+			"coveredResources": []any{kubeutil.ResourceNVIDIA},
 			"flavors":          []any{map[string]any{"name": flavor, "resources": []any{quota}}},
 		}},
 		"queueingStrategy": "BestEffortFIFO",

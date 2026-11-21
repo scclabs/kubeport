@@ -93,22 +93,136 @@ func Roles(ws *workspacev1alpha1.Workspace) []string {
 	return out
 }
 
+var (
+	// kubeportReadGroups are all tenant-readable kubeport API groups.
+	kubeportReadGroups = []string{
+		"devbox.scclabs.dev",
+		"train.scclabs.dev",
+		"infer.scclabs.dev",
+		"rl.scclabs.dev",
+		"sandbox.scclabs.dev",
+		"storage.scclabs.dev",
+		"image.scclabs.dev",
+		"catalog.scclabs.dev",
+		"gateway.scclabs.dev",
+		"metering.scclabs.dev",
+		"workspace.scclabs.dev",
+	}
+	// kubeportWriteGroups are the kubeport API groups members and admins may
+	// create, update and delete inside their tenant namespace.
+	kubeportWriteGroups = []string{
+		"devbox.scclabs.dev",
+		"train.scclabs.dev",
+		"infer.scclabs.dev",
+		"rl.scclabs.dev",
+		"sandbox.scclabs.dev",
+		"storage.scclabs.dev",
+		"image.scclabs.dev",
+		"catalog.scclabs.dev",
+		"gateway.scclabs.dev",
+	}
+	// safeCoreReadResources are core v1 resources readable by every tenant
+	// role. Secrets are deliberately omitted from viewer / group read access.
+	safeCoreReadResources = []string{
+		"pods",
+		"pods/log",
+		"services",
+		"configmaps",
+		"persistentvolumeclaims",
+		"events",
+		"resourcequotas",
+	}
+)
+
+func policyRulesForRole(role string) []rbacv1.PolicyRule {
+	viewerRules := []rbacv1.PolicyRule{
+		{
+			APIGroups: kubeportReadGroups,
+			Resources: []string{"*"},
+			Verbs:     roleVerbs["viewer"],
+		},
+		{
+			APIGroups: []string{""},
+			Resources: safeCoreReadResources,
+			Verbs:     roleVerbs["viewer"],
+		},
+	}
+
+	switch role {
+	case "member":
+		verbs := roleVerbs["member"]
+		return append(viewerRules,
+			rbacv1.PolicyRule{
+				APIGroups: kubeportWriteGroups,
+				Resources: []string{"*"},
+				Verbs:     verbs,
+			},
+			rbacv1.PolicyRule{
+				APIGroups: []string{"workspace.scclabs.dev"},
+				Resources: []string{"sshkeys"},
+				Verbs:     verbs,
+			},
+			rbacv1.PolicyRule{
+				APIGroups: []string{""},
+				Resources: []string{"pods/exec", "pods/portforward", "pods/attach"},
+				Verbs:     []string{"get", "create"},
+			},
+			rbacv1.PolicyRule{
+				APIGroups: []string{""},
+				Resources: []string{"configmaps"},
+				Verbs:     verbs,
+			},
+		)
+	case "admin", "owner":
+		verbs := roleVerbs[role]
+		// Admins and owners may manage tenant workloads, queues, SSH keys and
+		// workspace data objects, and delete stuck pods, but may NEVER create
+		// raw pods or mutate platform-enforced isolation objects (ResourceQuota,
+		// RoleBinding, NetworkPolicy).
+		return append(viewerRules,
+			rbacv1.PolicyRule{
+				APIGroups: kubeportWriteGroups,
+				Resources: []string{"*"},
+				Verbs:     verbs,
+			},
+			rbacv1.PolicyRule{
+				APIGroups: []string{"workspace.scclabs.dev"},
+				Resources: []string{"sshkeys", "queues"},
+				Verbs:     verbs,
+			},
+			rbacv1.PolicyRule{
+				APIGroups: []string{""},
+				Resources: []string{"pods/exec", "pods/portforward", "pods/attach"},
+				Verbs:     []string{"get", "create"},
+			},
+			rbacv1.PolicyRule{
+				APIGroups: []string{""},
+				Resources: []string{"pods"},
+				Verbs:     []string{"delete"},
+			},
+			rbacv1.PolicyRule{
+				APIGroups: []string{""},
+				Resources: []string{"configmaps", "secrets", "persistentvolumeclaims", "services"},
+				Verbs:     verbs,
+			},
+		)
+	default:
+		return viewerRules
+	}
+}
+
 // ClusterRole builds the shared role for one membership role.
 //
 // Roles are cluster-scoped and named after the workspace because a namespace
 // binding must reference a role; creating the role in the tenant namespace
 // would let a namespace admin edit their own permissions.
 func ClusterRole(ws *workspacev1alpha1.Workspace, role string) *rbacv1.ClusterRole {
-	verbs, ok := roleVerbs[role]
-	if !ok {
-		verbs = roleVerbs["viewer"]
-	}
 	return &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   RoleName(ws.Name, role),
 			Labels: NamespaceLabels(ws),
 		},
-		Rules: []rbacv1.PolicyRule{{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: verbs}},
+		Rules: policyRulesForRole(role),
 	}
 }
 
@@ -172,7 +286,7 @@ func GroupClusterRole(ws *workspacev1alpha1.Workspace) *rbacv1.ClusterRole {
 			Name:   GroupRoleName(ws.Name),
 			Labels: NamespaceLabels(ws),
 		},
-		Rules: []rbacv1.PolicyRule{{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: roleVerbs["viewer"]}},
+		Rules: policyRulesForRole("viewer"),
 	}
 }
 

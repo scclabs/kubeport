@@ -22,7 +22,9 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,7 +51,10 @@ var WarmCacheGVK = schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "
 
 // requeueWarm is how often warm coverage is recomputed; node changes also
 // trigger a reconcile, this is the backstop.
-const requeueWarm = 10 * time.Minute
+const (
+	requeueWarm           = 10 * time.Minute
+	finalizerClusterImage = "image.scclabs.dev/cleanup"
+)
 
 // SetupWithManager registers the catalogue controller.
 func (r *ClusterImageReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -86,6 +91,10 @@ func (r *ClusterImageReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		Message: "catalogue entry is valid", ObservedGeneration: img.Generation,
 	})
 
+	if err := r.reconcileWarmDaemonSet(ctx, &img, &base); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	warm, total, err := r.warmCoverage(ctx, &img)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -94,6 +103,89 @@ func (r *ClusterImageReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	img.Status.TotalNodes = total
 	img.Status.Phase = cataloguePhase(warm, total, img.Spec.Warmup.Enabled)
 	return ctrl.Result{RequeueAfter: requeueWarm}, r.writeStatus(ctx, &img, base)
+}
+
+func buildWarmDaemonSet(img *imagev1alpha1.ClusterImage) *appsv1.DaemonSet {
+	spec := imagebuild.WarmDaemonSet(img)
+	return &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      spec.Name,
+			Namespace: spec.Namespace,
+			Labels:    spec.Labels,
+		},
+		Spec: appsv1.DaemonSetSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: spec.Selector()},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: spec.Labels},
+				Spec: corev1.PodSpec{
+					NodeSelector: spec.NodeSelector,
+					Containers: []corev1.Container{{
+						Name:            "warm",
+						Image:           spec.Image,
+						ImagePullPolicy: corev1.PullIfNotPresent,
+						Command:         []string{"/bin/sh", "-c", "trap 'exit 0' TERM INT; while true; do sleep 3600; done"},
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{
+								corev1.ResourceCPU:    kubeutil.MustQuantity("10m"),
+								corev1.ResourceMemory: kubeutil.MustQuantity("16Mi"),
+							},
+							Limits: corev1.ResourceList{
+								corev1.ResourceCPU:    kubeutil.MustQuantity("50m"),
+								corev1.ResourceMemory: kubeutil.MustQuantity("32Mi"),
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+}
+
+func (r *ClusterImageReconciler) reconcileWarmDaemonSet(ctx context.Context, img *imagev1alpha1.ClusterImage, base **imagev1alpha1.ClusterImage) error {
+	want := buildWarmDaemonSet(img)
+	if !img.Spec.Warmup.Enabled {
+		ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{
+			Name:      want.Name,
+			Namespace: want.Namespace,
+		}}
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, ds); err != nil {
+			return fmt.Errorf("delete warm daemonset: %w", err)
+		}
+		if kubeutil.HasFinalizer(img, finalizerClusterImage) || kubeutil.HasFinalizer(img, wellknown.FinalizerStorage) {
+			kubeutil.RemoveFinalizer(img, finalizerClusterImage)
+			kubeutil.RemoveFinalizer(img, wellknown.FinalizerStorage)
+			if err := r.Patch(ctx, img, client.MergeFrom(*base)); err != nil {
+				return fmt.Errorf("remove clusterimage finalizer: %w", err)
+			}
+			*base = img.DeepCopy()
+		}
+		return nil
+	}
+
+	if kubeutil.AddFinalizer(img, finalizerClusterImage) {
+		if err := r.Patch(ctx, img, client.MergeFrom(*base)); err != nil {
+			return fmt.Errorf("add clusterimage finalizer: %w", err)
+		}
+		*base = img.DeepCopy()
+	}
+
+	var cur appsv1.DaemonSet
+	err := r.Get(ctx, client.ObjectKeyFromObject(want), &cur)
+	if apierrors.IsNotFound(err) {
+		if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create warm daemonset: %w", err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get warm daemonset: %w", err)
+	}
+	cur.Labels = want.Labels
+	cur.Spec.Template = want.Spec.Template
+	if err := r.Update(ctx, &cur); err != nil {
+		return fmt.Errorf("update warm daemonset: %w", err)
+	}
+	return nil
 }
 
 // warmCoverage reports how many nodes already hold the image.
@@ -106,13 +198,14 @@ func (r *ClusterImageReconciler) warmCoverage(ctx context.Context, img *imagev1a
 	if err := r.List(ctx, &nodes); err != nil {
 		return 0, 0, fmt.Errorf("list nodes: %w", err)
 	}
-	total = int32(len(nodes.Items))
-	if !img.Spec.Warmup.Enabled {
-		return 0, total, nil
-	}
+	sel := labels.SelectorFromSet(img.Spec.Warmup.NodeSelector)
 	key := "kubeport.scclabs.dev/warm-" + wellknown.SanitizeName(img.Name)
 	for i := range nodes.Items {
-		if nodes.Items[i].Labels[key] == "true" {
+		if !sel.Matches(labels.Set(nodes.Items[i].Labels)) {
+			continue
+		}
+		total++
+		if img.Spec.Warmup.Enabled && nodes.Items[i].Labels[key] == "true" {
 			warm++
 		}
 	}
@@ -121,7 +214,9 @@ func (r *ClusterImageReconciler) warmCoverage(ctx context.Context, img *imagev1a
 
 // finalize removes the warm daemonset.
 func (r *ClusterImageReconciler) finalize(ctx context.Context, img *imagev1alpha1.ClusterImage) error {
-	if !kubeutil.HasFinalizer(img, wellknown.FinalizerStorage) {
+	hasNew := kubeutil.HasFinalizer(img, finalizerClusterImage)
+	hasLegacy := kubeutil.HasFinalizer(img, wellknown.FinalizerStorage)
+	if !hasNew && !hasLegacy {
 		return nil
 	}
 	ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{
@@ -132,6 +227,7 @@ func (r *ClusterImageReconciler) finalize(ctx context.Context, img *imagev1alpha
 		return err
 	}
 	base := img.DeepCopy()
+	kubeutil.RemoveFinalizer(img, finalizerClusterImage)
 	kubeutil.RemoveFinalizer(img, wellknown.FinalizerStorage)
 	return r.Patch(ctx, img, client.MergeFrom(base))
 }

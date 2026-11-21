@@ -133,6 +133,15 @@ func ValidateRoute(r *gatewayv1alpha1.SSHRoute) error {
 	if r.Spec.Workspace == "" {
 		return fmt.Errorf("spec.workspace is required")
 	}
+	wsNS := wellknown.WorkspaceNamespace(r.Spec.Workspace)
+	if r.Namespace != "" && r.Namespace != wsNS {
+		return fmt.Errorf("spec.workspace %q does not match namespace %q", r.Spec.Workspace, r.Namespace)
+	}
+	if r.Spec.TargetNamespace != "" &&
+		r.Spec.TargetNamespace != wsNS &&
+		r.Spec.TargetNamespace != wellknown.BuildNamespace(r.Spec.Workspace) {
+		return fmt.Errorf("spec.targetNamespace %q is outside workspace %q", r.Spec.TargetNamespace, r.Spec.Workspace)
+	}
 	if r.Spec.TargetName == "" {
 		return fmt.Errorf("spec.targetName is required")
 	}
@@ -173,18 +182,48 @@ type SSHPiperUpstream struct {
 	IgnoreHostKey  bool
 }
 
+var allowedSSHKeyTypes = map[string]bool{
+	"ssh-ed25519":                        true,
+	"ssh-rsa":                            true,
+	"ecdsa-sha2-nistp256":                true,
+	"ecdsa-sha2-nistp384":                true,
+	"ecdsa-sha2-nistp521":                true,
+	"sk-ssh-ed25519@openssh.com":         true,
+	"sk-ecdsa-sha2-nistp256@openssh.com": true,
+}
+
+// sanitizeSSHKeyLine accepts a single-line OpenSSH public key without leading
+// authorized_keys options (e.g. command="...") or embedded newlines.
+func sanitizeSSHKeyLine(raw string) (string, bool) {
+	if strings.ContainsAny(raw, "\r\n\x00") {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(raw)
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 || !allowedSSHKeyTypes[fields[0]] {
+		return "", false
+	}
+	return fields[0] + " " + fields[1], true
+}
+
 // BuildSSHPiperUpstream constructs a secure sshpiperd upstream config.
 // When hostPublicKey is provided, KnownHostsData is populated and IgnoreHostKey
 // is false, closing the internal MITM window.
 func BuildSSHPiperUpstream(r *gatewayv1alpha1.SSHRoute, username string, authorizedKeys []string, hostPublicKey string) SSHPiperUpstream {
 	host := fmt.Sprintf("%s.%s.svc:%d", TargetService(r), TargetNamespace(r), TargetPort(r))
+	cleanKeys := make([]string, 0, len(authorizedKeys))
+	for _, k := range authorizedKeys {
+		if clean, ok := sanitizeSSHKeyLine(k); ok {
+			cleanKeys = append(cleanKeys, clean)
+		}
+	}
 	up := SSHPiperUpstream{
 		Username:       username,
 		Host:           host,
-		AuthorizedKeys: authorizedKeys,
+		AuthorizedKeys: cleanKeys,
 	}
-	if trimmed := strings.TrimSpace(hostPublicKey); trimmed != "" {
-		up.KnownHostsData = fmt.Sprintf("%s %s\n", TargetService(r)+"."+TargetNamespace(r)+".svc", trimmed)
+	if cleanHostKey, ok := sanitizeSSHKeyLine(hostPublicKey); ok {
+		up.KnownHostsData = fmt.Sprintf("%s %s\n", TargetService(r)+"."+TargetNamespace(r)+".svc", cleanHostKey)
 		up.IgnoreHostKey = false
 	}
 	return up

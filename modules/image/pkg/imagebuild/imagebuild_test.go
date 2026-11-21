@@ -142,8 +142,12 @@ func TestBuildPodMountsSnapshotSource(t *testing.T) {
 	if !found {
 		t.Fatalf("snapshot pod must mount the system claim at /source/upper; mounts = %v", pod.Spec.Containers[0].VolumeMounts)
 	}
-	if sc := pod.Spec.Containers[0].SecurityContext; sc == nil || sc.Privileged == nil || !*sc.Privileged {
-		t.Fatal("exporting a filesystem needs a privileged helper")
+	sc := pod.Spec.Containers[0].SecurityContext
+	if sc == nil || (sc.Privileged != nil && *sc.Privileged) {
+		t.Fatal("snapshot helper must not run privileged")
+	}
+	if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
+		t.Fatal("snapshot helper must disable privilege escalation")
 	}
 	// The claim is the only source of truth the helper has: it must be the one
 	// the devbox module created, not a name this module invents.

@@ -26,7 +26,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
@@ -57,8 +59,28 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
+		Watches(&workspacev1alpha1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForSSHKey)).
 		Named("workspace").
 		Complete(r)
+}
+
+// workspaceForSSHKey maps an SSHKey change to the owning Workspace so the
+// tenant authorized_keys secret is rebuilt immediately.
+func (r *WorkspaceReconciler) workspaceForSSHKey(ctx context.Context, obj client.Object) []reconcile.Request {
+	ns := obj.GetNamespace()
+	if ns == "" {
+		return nil
+	}
+	var list workspacev1alpha1.WorkspaceList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	for i := range list.Items {
+		if wellknown.WorkspaceNamespace(list.Items[i].Name) == ns {
+			return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: list.Items[i].Name}}}
+		}
+	}
+	return nil
 }
 
 // Reconcile drives one Workspace to its declared state.
@@ -86,7 +108,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	created, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, ws.Name, &ws)
 	if err != nil {
 		r.setCondition(&ws, condNamespace, metav1.ConditionFalse, "CreateFailed", err.Error())
-		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
 	}
 	if created {
 		log.Info("provisioned tenant namespace", "workspace", ws.Name, "namespace", ns)
@@ -99,24 +122,28 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	buildNS := wellknown.BuildNamespace(ws.Name)
 	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, buildNS, ws.Name, &ws); err != nil {
 		r.setCondition(&ws, condNamespace, metav1.ConditionFalse, "BuildNamespaceFailed", err.Error())
-		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
 	}
 
 	if err := r.ensureRBAC(ctx, &ws, ns); err != nil {
 		r.setCondition(&ws, condRBAC, metav1.ConditionFalse, "ApplyFailed", err.Error())
-		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
 	}
 	r.setCondition(&ws, condRBAC, metav1.ConditionTrue, "Applied", "role bindings match the member list")
 
 	if err := r.ensureAuthorizedKeys(ctx, &ws, ns); err != nil {
 		r.setCondition(&ws, condKeys, metav1.ConditionFalse, "ApplyFailed", err.Error())
-		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
 	}
 	r.setCondition(&ws, condKeys, metav1.ConditionTrue, "Applied", "authorized_keys secret is current")
 
 	if err := r.ensureQuota(ctx, &ws, ns); err != nil {
 		r.setCondition(&ws, condQuota, metav1.ConditionFalse, "ApplyFailed", err.Error())
-		return ctrl.Result{}, r.writeStatus(ctx, &ws, base)
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
 	}
 	r.setCondition(&ws, condQuota, metav1.ConditionTrue, "Applied", "resource quota is current")
 
@@ -174,10 +201,11 @@ func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alp
 		err = r.Get(ctx, rbKey, &rb)
 		switch {
 		case apierrors.IsNotFound(err):
-			if err := controllerutil.SetControllerReference(ws, wantBinding, r.Scheme()); err == nil {
-				if err := r.Create(ctx, wantBinding); err != nil && !apierrors.IsAlreadyExists(err) {
-					return fmt.Errorf("create rolebinding %s/%s: %w", ns, wantBinding.Name, err)
-				}
+			if err := controllerutil.SetControllerReference(ws, wantBinding, r.Scheme()); err != nil {
+				return fmt.Errorf("own rolebinding %s/%s: %w", ns, wantBinding.Name, err)
+			}
+			if err := r.Create(ctx, wantBinding); err != nil && !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("create rolebinding %s/%s: %w", ns, wantBinding.Name, err)
 			}
 		case err != nil:
 			return fmt.Errorf("get rolebinding %s/%s: %w", ns, rbKey.Name, err)

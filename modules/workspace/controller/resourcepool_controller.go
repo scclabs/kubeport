@@ -48,13 +48,36 @@ type ResourcePoolReconciler struct {
 // condCapacity is the condition describing node inventory health.
 const condCapacity = "CapacityObserved"
 
-// SetupWithManager registers the pool controller plus a node watch.
+// SetupWithManager registers the pool controller plus node and pod watches.
 func (r *ResourcePoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok || pod.Spec.NodeName == "" {
+			return nil
+		}
+		return []string{pod.Spec.NodeName}
+	}); err != nil {
+		return fmt.Errorf("index pods by spec.nodeName: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.ResourcePool{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.poolsForNode)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.poolsForPod)).
 		Named("resourcepool").
 		Complete(r)
+}
+
+// poolsForPod enqueues every pool whose selector matches the pod's node.
+func (r *ResourcePoolReconciler) poolsForPod(ctx context.Context, obj client.Object) []reconcile.Request {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || pod.Spec.NodeName == "" {
+		return nil
+	}
+	var node corev1.Node
+	if err := r.Get(ctx, client.ObjectKey{Name: pod.Spec.NodeName}, &node); err != nil {
+		return nil
+	}
+	return r.poolsForNode(ctx, &node)
 }
 
 // poolsForNode enqueues every pool whose selector matches the node.
@@ -92,7 +115,7 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	sel := labels.SelectorFromSet(pool.Spec.NodeSelector)
 
-	var total, healthy, totalGPU, allocated int32
+	var total, healthy, totalGPU, schedulableGPU, allocated int32
 	for i := range nodes.Items {
 		node := &nodes.Items[i]
 		if !sel.Matches(labels.Set(node.Labels)) {
@@ -109,17 +132,18 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if ready {
 			healthy++
 		}
-		gpuQ := node.Status.Capacity[corev1.ResourceName(kubeutil.ResourceNVIDIA)]
-		allocQ := node.Status.Allocatable[corev1.ResourceName(kubeutil.ResourceNVIDIA)]
-		gpu := int32(gpuQ.Value())
-		if gpu == 0 {
-			gpu = int32(allocQ.Value())
-		}
+		gpu := nodeGPUCount(node)
 		totalGPU += gpu
-		allocated += allocatedGPUOnNode(ctx, r.Client, node)
+		nodeAllocated := allocatedGPUOnNode(ctx, r.Client, node)
+		allocated += nodeAllocated
+		if ready && !node.Spec.Unschedulable {
+			if avail := gpu - nodeAllocated; avail > 0 {
+				schedulableGPU += avail
+			}
+		}
 	}
 
-	free := totalGPU - allocated
+	free := schedulableGPU
 	if free < 0 {
 		free = 0
 	}
@@ -150,22 +174,45 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{}, nil
 }
 
+// nodeGPUCount prefers Allocatable over Capacity so device-plugin reservations
+// and unhealthy GPUs are reflected accurately, falling back to Capacity only
+// when Allocatable has no GPU entry.
+func nodeGPUCount(node *corev1.Node) int32 {
+	key := corev1.ResourceName(kubeutil.ResourceNVIDIA)
+	if q, ok := node.Status.Allocatable[key]; ok {
+		return int32(q.Value())
+	}
+	if q, ok := node.Status.Capacity[key]; ok {
+		return int32(q.Value())
+	}
+	return 0
+}
+
 // allocatedGPUOnNode sums GPU requests of pods already assigned to node.
 func allocatedGPUOnNode(ctx context.Context, c client.Client, node *corev1.Node) int32 {
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods, client.MatchingFields{"spec.nodeName": node.Name}); err != nil {
 		return 0
 	}
+	key := corev1.ResourceName(kubeutil.ResourceNVIDIA)
 	var sum int32
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		var podReq int32
 		for j := range p.Spec.Containers {
-			q := p.Spec.Containers[j].Resources.Requests[corev1.ResourceName(kubeutil.ResourceNVIDIA)]
-			sum += int32(q.Value())
+			q := p.Spec.Containers[j].Resources.Requests[key]
+			podReq += int32(q.Value())
 		}
+		for j := range p.Spec.InitContainers {
+			q := p.Spec.InitContainers[j].Resources.Requests[key]
+			if v := int32(q.Value()); v > podReq {
+				podReq = v
+			}
+		}
+		sum += podReq
 	}
 	return sum
 }

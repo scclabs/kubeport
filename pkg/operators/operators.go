@@ -110,6 +110,11 @@ func Run(opts *Options, installers []Installer, schemeAddons ...func(*runtime.Sc
 	if opts.WatchNS != "" {
 		mgrOpts.Cache.DefaultNamespaces = map[string]cache.Config{opts.WatchNS: {}}
 	}
+	if opts.DryRun {
+		dryRun := true
+		mgrOpts.LeaderElection = false
+		mgrOpts.Client.DryRun = &dryRun
+	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOpts)
 	if err != nil {

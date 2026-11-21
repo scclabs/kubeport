@@ -185,6 +185,9 @@ func Pod(opts *PodOptions) *corev1.Pod {
 			}},
 		},
 	}
+	if opts.HostNetwork {
+		pod.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
+	}
 	if opts.Owner != nil {
 		pod.OwnerReferences = []metav1.OwnerReference{OwnerRef(opts.Owner)}
 	}

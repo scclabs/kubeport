@@ -97,6 +97,10 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if isTerminal(&build) {
 		return ctrl.Result{}, nil
 	}
+	if build.Spec.Workspace != "" && wellknown.WorkspaceNamespace(build.Spec.Workspace) != build.Namespace {
+		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "InvalidSpec",
+			fmt.Sprintf("spec.workspace %q does not match namespace %q", build.Spec.Workspace, build.Namespace))
+	}
 	if build.Status.StartTime != nil && timedOut(&build) {
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "Timeout", "build exceeded spec.timeoutSeconds")
 	}
@@ -342,7 +346,7 @@ func timedOut(build *imagev1alpha1.ImageBuild) bool {
 // isTerminal reports whether no further work is needed.
 func isTerminal(build *imagev1alpha1.ImageBuild) bool {
 	switch build.Status.Phase {
-	case wellknown.PhaseSucceeded, wellknown.PhaseFailed:
+	case wellknown.PhaseSucceeded, wellknown.PhaseFailed, "Canceled":
 		return true
 	}
 	return false

@@ -116,7 +116,11 @@ func Toleration(t *workspacev1alpha1.InstanceTypeToleration) *corev1.Toleration 
 	}
 	out := &corev1.Toleration{Key: t.Key, Operator: corev1.TolerationOperator(t.Operator), Value: t.Value, Effect: corev1.TaintEffect(t.Effect)}
 	if out.Operator == "" {
-		out.Operator = corev1.TolerationOpExists
+		if out.Value != "" {
+			out.Operator = corev1.TolerationOpEqual
+		} else {
+			out.Operator = corev1.TolerationOpExists
+		}
 	}
 	return out
 }

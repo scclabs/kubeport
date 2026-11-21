@@ -347,7 +347,7 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 			pod.Spec.NodeName = source.NodeName
 		}
 		pod.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{
-			Privileged: kubeutil.PtrTo(true),
+			AllowPrivilegeEscalation: kubeutil.PtrTo(false),
 		}
 	}
 	return pod, nil

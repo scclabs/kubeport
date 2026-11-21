@@ -22,9 +22,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	catalogv1alpha1 "github.com/scclabs/kubeport/apis/catalog/v1alpha1"
 	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
@@ -70,7 +73,17 @@ type ModelReconciler struct {
 func (r *ModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&catalogv1alpha1.Model{}).
-		Owns(&catalogv1alpha1.ModelVersion{}).
+		Watches(&catalogv1alpha1.ModelVersion{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+			v, ok := obj.(*catalogv1alpha1.ModelVersion)
+			if !ok || v.Spec.Model == "" {
+				return nil
+			}
+			reqs := []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: v.Namespace, Name: v.Spec.Model}}}
+			if v.Namespace != wellknown.SystemNamespace {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: wellknown.SystemNamespace, Name: v.Spec.Model}})
+			}
+			return reqs
+		})).
 		Named("model").
 		Complete(r)
 }
@@ -90,6 +103,16 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		})
 		return ctrl.Result{}, r.writeStatus(ctx, &model, base)
 	}
+	if model.Spec.Visibility == catalogv1alpha1.VisibilityWorkspace &&
+		model.Spec.Workspace != "" &&
+		wellknown.WorkspaceNamespace(model.Spec.Workspace) != model.Namespace {
+		kubeutil.SetCondition(&model.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", model.Spec.Workspace, model.Namespace),
+			ObservedGeneration: model.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &model, base)
+	}
 	kubeutil.SetCondition(&model.Status.Conditions, &metav1.Condition{
 		Type: condValid, Status: metav1.ConditionTrue, Reason: "Valid",
 		Message: "family entry is valid", ObservedGeneration: model.Generation,
@@ -99,15 +122,17 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	labels := make([]string, 0, len(versions))
+	readyLabels := make([]string, 0, len(versions))
 	for i := range versions {
-		labels = append(labels, versions[i].Spec.Version)
+		if versions[i].Status.Phase == wellknown.PhaseRunning {
+			readyLabels = append(readyLabels, versions[i].Spec.Version)
+		}
 	}
-	model.Status.VersionCount = int32(len(labels))
-	model.Status.LatestVersion = catalogpack.LatestVersion(labels)
+	model.Status.VersionCount = int32(len(versions))
+	model.Status.LatestVersion = catalogpack.LatestVersion(readyLabels)
 	kubeutil.SetCondition(&model.Status.Conditions, &metav1.Condition{
 		Type: condVersions, Status: metav1.ConditionTrue, Reason: "Indexed",
-		Message:            fmt.Sprintf("%d versions; latest %s", len(labels), model.Status.LatestVersion),
+		Message:            fmt.Sprintf("%d versions (%d ready); latest %s", len(versions), len(readyLabels), model.Status.LatestVersion),
 		ObservedGeneration: model.Generation,
 	})
 	return ctrl.Result{}, r.writeStatus(ctx, &model, base)
@@ -230,8 +255,10 @@ func (r *ModelVersionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	var cur corev1.Pod
 	err = r.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
 	if apierrors.IsNotFound(err) {
-		if err := controllerutil.SetControllerReference(&v, pod, r.Scheme()); err != nil {
-			return ctrl.Result{}, fmt.Errorf("own puller pod: %w", err)
+		if pod.Namespace == v.Namespace {
+			if err := controllerutil.SetControllerReference(&v, pod, r.Scheme()); err != nil {
+				return ctrl.Result{}, fmt.Errorf("own puller pod: %w", err)
+			}
 		}
 		if err := r.Create(ctx, pod); err != nil && !apierrors.IsAlreadyExists(err) {
 			return ctrl.Result{}, fmt.Errorf("create puller pod: %w", err)
@@ -270,7 +297,7 @@ func (r *ModelVersionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			Type: condMaterialized, Status: metav1.ConditionFalse, Reason: "PullFailed",
 			Message: "puller pod failed; check its logs", ObservedGeneration: v.Generation,
 		})
-		return ctrl.Result{RequeueAfter: requeueCatalog}, r.writeModelVersionStatus(ctx, &v, base)
+		return ctrl.Result{}, r.writeModelVersionStatus(ctx, &v, base)
 	}
 	v.Status.Phase = wellknown.PhaseStarting
 	return ctrl.Result{RequeueAfter: requeueCatalog}, r.writeModelVersionStatus(ctx, &v, base)
@@ -294,18 +321,29 @@ func (r *ModelVersionReconciler) ensureClaim(ctx context.Context, v *catalogv1al
 }
 
 // familyNamespace resolves the namespace of the owning Model, looking in the
-// version's namespace first and falling back to SystemNamespace for public models.
+// version's namespace first and falling back to SystemNamespace only for public
+// models.
 func (r *ModelVersionReconciler) familyNamespace(ctx context.Context, versionNS, family string) (string, error) {
 	var model catalogv1alpha1.Model
 	err := r.Get(ctx, client.ObjectKey{Namespace: versionNS, Name: family}, &model)
+	fromSystemFallback := false
 	if apierrors.IsNotFound(err) && versionNS != wellknown.SystemNamespace {
 		err = r.Get(ctx, client.ObjectKey{Namespace: wellknown.SystemNamespace, Name: family}, &model)
+		fromSystemFallback = true
 	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", fmt.Errorf("model %q does not exist", family)
 		}
 		return "", fmt.Errorf("get model: %w", err)
+	}
+	if fromSystemFallback && model.Spec.Visibility != catalogv1alpha1.VisibilityPublic {
+		return "", fmt.Errorf("model %q in %s is not public", family, wellknown.SystemNamespace)
+	}
+	if model.Spec.Visibility == catalogv1alpha1.VisibilityWorkspace &&
+		model.Spec.Workspace != "" &&
+		wellknown.WorkspaceNamespace(model.Spec.Workspace) != model.Namespace {
+		return "", fmt.Errorf("model %q workspace %q does not match namespace %q", family, model.Spec.Workspace, model.Namespace)
 	}
 	return resolveCatalogNamespace(model.Namespace, model.Spec.Workspace), nil
 }

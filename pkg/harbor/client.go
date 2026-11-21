@@ -58,12 +58,16 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Host == "" {
 		return nil, errors.New("harbor: Host is required")
 	}
-	u, err := url.Parse(strings.TrimRight(cfg.Host, "/"))
+	rawHost := strings.TrimRight(strings.TrimSpace(cfg.Host), "/")
+	if !strings.Contains(rawHost, "://") {
+		rawHost = "https://" + rawHost
+	}
+	u, err := url.Parse(rawHost)
 	if err != nil {
 		return nil, fmt.Errorf("harbor: parse host: %w", err)
 	}
-	if u.Scheme == "" {
-		u.Scheme = "https"
+	if u.Host == "" {
+		return nil, fmt.Errorf("harbor: invalid host %q", cfg.Host)
 	}
 	timeout := cfg.Timeout
 	if timeout == 0 {
@@ -106,6 +110,9 @@ func (c *Client) EnsureProject(ctx context.Context, project Project) (int, error
 		if err != nil {
 			return 0, err
 		}
+		if got == nil {
+			return 0, fmt.Errorf("harbor: project %q not found after creation", project.Name)
+		}
 		return got.ProjectID, nil
 	}
 	return created.ProjectID, nil
@@ -124,15 +131,42 @@ func (c *Client) Project(ctx context.Context, name string) (*Project, error) {
 	return &out, nil
 }
 
-// SetQuota applies a storage quota (bytes) and keeps the project private.
+type harborQuota struct {
+	ID int64 `json:"id"`
+}
+
+// SetQuota applies a storage quota (bytes) via Harbor v2's quotas API and keeps
+// the project private.
 func (c *Client) SetQuota(ctx context.Context, project string, limitBytes int64) error {
-	body := map[string]any{
-		"storage_limit": limitBytes,
+	metaBody := map[string]any{
 		"metadata": map[string]string{
 			"public": "false",
 		},
 	}
-	return c.do(ctx, http.MethodPut, "/api/v2.0/projects/"+url.PathEscape(project), body, nil)
+	if err := c.do(ctx, http.MethodPut, "/api/v2.0/projects/"+url.PathEscape(project), metaBody, nil); err != nil {
+		return err
+	}
+	proj, err := c.Project(ctx, project)
+	if err != nil {
+		return err
+	}
+	if proj == nil {
+		return fmt.Errorf("harbor: project %q not found for quota update", project)
+	}
+	var quotas []harborQuota
+	qPath := fmt.Sprintf("/api/v2.0/quotas?reference=project&reference_id=%d", proj.ProjectID)
+	if err := c.do(ctx, http.MethodGet, qPath, nil, &quotas); err != nil {
+		return err
+	}
+	if len(quotas) == 0 {
+		return nil
+	}
+	quotaBody := map[string]any{
+		"hard": map[string]int64{
+			"storage": limitBytes,
+		},
+	}
+	return c.do(ctx, http.MethodPut, fmt.Sprintf("/api/v2.0/quotas/%d", quotas[0].ID), quotaBody, nil)
 }
 
 // RobotAccount is the least-privilege credential bound to a tenant project.
@@ -140,14 +174,16 @@ type RobotAccount struct {
 	ID       int64  `json:"id,omitempty"`
 	Name     string `json:"name"`
 	Token    string `json:"token,omitempty"`
+	Secret   string `json:"secret,omitempty"`
 	Duration int    `json:"duration,omitempty"`
 	Level    string `json:"level,omitempty"`
 }
 
 // CreateRobotAccount mints a pull/push robot account for one project.
 func (c *Client) CreateRobotAccount(ctx context.Context, project, name string) (*RobotAccount, error) {
+	shortName := strings.TrimPrefix(name, "robot$")
 	body := map[string]any{
-		"name":     name,
+		"name":     shortName,
 		"duration": 365,
 		"level":    "project",
 		"permissions": []map[string]any{
@@ -165,6 +201,9 @@ func (c *Client) CreateRobotAccount(ctx context.Context, project, name string) (
 	if err := c.do(ctx, http.MethodPost, "/api/v2.0/robots", body, &out); err != nil {
 		return nil, err
 	}
+	if out.Token == "" {
+		out.Token = out.Secret
+	}
 	return &out, nil
 }
 
@@ -180,6 +219,7 @@ func RobotAccountName(project, name string) string {
 // FindRobot returns the robot account with the given short name, or nil.
 func (c *Client) FindRobot(ctx context.Context, project, name string) (*RobotAccount, error) {
 	want := RobotAccountName(project, name)
+	wantPrefixed := "robot$" + want
 	for page := 1; ; page++ {
 		var batch []RobotAccount
 		path := fmt.Sprintf("/api/v2.0/robots?page=%d&page_size=100", page)
@@ -187,7 +227,10 @@ func (c *Client) FindRobot(ctx context.Context, project, name string) (*RobotAcc
 			return nil, err
 		}
 		for i := range batch {
-			if batch[i].Name == want {
+			if batch[i].Name == want || batch[i].Name == wantPrefixed {
+				if batch[i].Token == "" {
+					batch[i].Token = batch[i].Secret
+				}
 				return &batch[i], nil
 			}
 		}

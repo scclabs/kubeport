@@ -77,12 +77,24 @@ func TestRoleBindingBindsEveryMemberOfTheRole(t *testing.T) {
 func TestClusterRoleVerbsNarrow(t *testing.T) {
 	ws := testWorkspace()
 	viewer := ClusterRole(ws, "viewer")
-	if len(viewer.Rules) != 1 {
-		t.Fatalf("rules = %d", len(viewer.Rules))
+	if len(viewer.Rules) == 0 {
+		t.Fatal("viewer must have at least one rule")
 	}
-	for _, v := range viewer.Rules[0].Verbs {
-		if v == "delete" {
-			t.Fatalf("viewer must not delete")
+	for _, rule := range viewer.Rules {
+		for _, g := range rule.APIGroups {
+			if g == "*" {
+				t.Fatalf("viewer must not grant wildcard APIGroup: %+v", rule)
+			}
+		}
+		for _, res := range rule.Resources {
+			if res == "secrets" {
+				t.Fatalf("viewer must not read secrets: %+v", rule)
+			}
+		}
+		for _, v := range rule.Verbs {
+			if v == "delete" || v == "create" || v == "update" || v == "patch" {
+				t.Fatalf("viewer must not hold write verb %q", v)
+			}
 		}
 	}
 }
@@ -157,10 +169,14 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 		t.Fatalf("name = %q", cq.GetName())
 	}
 	groups, _, _ := unstructured.NestedSlice(cq.Object, "spec", "resourceGroups")
+	covered, _, _ := unstructured.NestedStringSlice(groups[0].(map[string]any), "coveredResources")
+	if len(covered) != 1 || covered[0] != "nvidia.com/gpu" {
+		t.Fatalf("coveredResources = %v, want [nvidia.com/gpu]", covered)
+	}
 	flavors, _, _ := unstructured.NestedSlice(groups[0].(map[string]any), "flavors")
 	res, _, _ := unstructured.NestedSlice(flavors[0].(map[string]any), "resources")
 	quota := res[0].(map[string]any)
-	if quota["nominalQuota"] != int64(8) || quota["borrowingLimit"] != int64(4) {
+	if quota["name"] != "nvidia.com/gpu" || quota["nominalQuota"] != int64(8) || quota["borrowingLimit"] != int64(4) {
 		t.Fatalf("quota = %v", quota)
 	}
 	preemption, _, _ := unstructured.NestedString(cq.Object, "spec", "preemption", "withinClusterQueue")
@@ -197,16 +213,28 @@ func TestGroupRoleBindingBindsTheImpersonationGroup(t *testing.T) {
 // identity.Principal derives the group from the workspace alone.
 func TestGroupClusterRoleIsReadOnly(t *testing.T) {
 	cr := GroupClusterRole(testWorkspace())
-	if len(cr.Rules) != 1 {
-		t.Fatalf("rules = %d", len(cr.Rules))
+	if len(cr.Rules) == 0 {
+		t.Fatal("group role must have rules")
 	}
 	allowed := map[string]bool{}
 	for _, v := range roleVerbs["viewer"] {
 		allowed[v] = true
 	}
-	for _, v := range cr.Rules[0].Verbs {
-		if !allowed[v] {
-			t.Fatalf("group role grants %q, which the viewer set does not", v)
+	for _, rule := range cr.Rules {
+		for _, g := range rule.APIGroups {
+			if g == "*" {
+				t.Fatalf("group role must not grant wildcard APIGroup: %+v", rule)
+			}
+		}
+		for _, res := range rule.Resources {
+			if res == "secrets" {
+				t.Fatalf("group role must not grant secrets read access: %+v", rule)
+			}
+		}
+		for _, v := range rule.Verbs {
+			if !allowed[v] {
+				t.Fatalf("group role grants %q, which the viewer set does not", v)
+			}
 		}
 	}
 }
@@ -254,17 +282,49 @@ func TestEveryDocumentedRoleHasVerbs(t *testing.T) {
 	}
 }
 
-// An owner's binding must actually let it create in its own namespace: that is
-// the first thing a tenant does, and the reason the role exists.
+// An owner's binding must actually let it create kubeport workloads in its own
+// namespace, while still refusing to mutate platform isolation controls
+// (ResourceQuota, RoleBinding, NetworkPolicy) or create raw pods.
 func TestOwnerMayCreateInTheTenantNamespace(t *testing.T) {
 	cr := ClusterRole(testWorkspace(), "owner")
-	if len(cr.Rules) != 1 {
-		t.Fatalf("rules = %d", len(cr.Rules))
+	if len(cr.Rules) == 0 {
+		t.Fatal("owner must have rules")
 	}
-	for _, v := range cr.Rules[0].Verbs {
-		if v == "create" {
-			return
+	canCreateWorkloads := false
+	for _, rule := range cr.Rules {
+		for _, g := range rule.APIGroups {
+			if g == "*" {
+				t.Fatalf("owner must not hold wildcard APIGroup: %+v", rule)
+			}
+			if g == "rbac.authorization.k8s.io" || g == "networking.k8s.io" {
+				t.Fatalf("owner must not hold grants on platform isolation group %q: %+v", g, rule)
+			}
+			if g == "devbox.scclabs.dev" {
+				for _, v := range rule.Verbs {
+					if v == "create" {
+						canCreateWorkloads = true
+					}
+				}
+			}
+		}
+		for _, res := range rule.Resources {
+			if res == "resourcequotas" {
+				for _, v := range rule.Verbs {
+					if v == "delete" || v == "update" || v == "patch" || v == "create" {
+						t.Fatalf("owner must not mutate resourcequotas: %+v", rule)
+					}
+				}
+			}
+			if res == "pods" {
+				for _, v := range rule.Verbs {
+					if v == "create" || v == "update" || v == "patch" {
+						t.Fatalf("owner must not create or mutate raw pods: %+v", rule)
+					}
+				}
+			}
 		}
 	}
-	t.Fatalf("owner verbs %v do not include create", cr.Rules[0].Verbs)
+	if !canCreateWorkloads {
+		t.Fatalf("owner rules do not grant create on devbox.scclabs.dev: %+v", cr.Rules)
+	}
 }

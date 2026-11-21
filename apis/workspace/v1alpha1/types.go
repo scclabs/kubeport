@@ -400,6 +400,7 @@ func init() {
 // every key whose owner is a member into the tenant's authorized_keys secret,
 // which is the same artifact DevBox and AICoder already mount.
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=sk,categories=kubeport
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.owner`
 // +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`
@@ -419,7 +420,7 @@ type SSHKeySpec struct {
 	// Type is the key algorithm. It is derived when omitted and validated
 	// against the public key's own prefix, so a mismatch is rejected rather
 	// than silently stored.
-	// +kubebuilder:validation:Enum=ssh-ed25519;ssh-rsa;ecdsa-sha2-nistp256
+	// +kubebuilder:validation:Enum=ssh-ed25519;ssh-rsa;ecdsa-sha2-nistp256;ecdsa-sha2-nistp384;ecdsa-sha2-nistp521
 	// +optional
 	Type string `json:"type,omitempty"`
 	// PublicKey is one authorized_keys line, e.g. "ssh-ed25519 AAAA... user@host".

@@ -39,9 +39,9 @@ func PatchObject(ctx context.Context, c client.Client, obj client.Object, patch 
 	return nil
 }
 
-// MergeFrom patches the live object with the fields set on desired.
-func MergeFrom(ctx context.Context, c client.Client, desired client.Object) error {
-	return PatchObject(ctx, c, desired, client.MergeFrom(desired.DeepCopyObject().(client.Object)))
+// MergeFrom patches the live object with the delta between base and desired.
+func MergeFrom(ctx context.Context, c client.Client, base, desired client.Object) error {
+	return PatchObject(ctx, c, desired, client.MergeFrom(base))
 }
 
 // StatusPatch writes only the status subresource of obj.

@@ -22,8 +22,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -49,29 +52,62 @@ const phaseInvalid = "Invalid"
 // for "how do I reach this box".
 type SSHRouteReconciler struct {
 	client.Client
-	allocMu sync.Mutex
+	allocMu  sync.Mutex
+	reserved map[int32]types.NamespacedName
 }
 
 // SetupWithManager registers the route controller.
 func (r *SSHRouteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gatewayv1alpha1.SSHRoute{}).
+		Watches(&gatewayv1alpha1.SSHGateway{}, handler.EnqueueRequestsFromMapFunc(r.routesForGateway)).
 		Named("sshroute").
 		Complete(r)
+}
+
+func (r *SSHRouteReconciler) routesForGateway(ctx context.Context, _ client.Object) []reconcile.Request {
+	var list gatewayv1alpha1.SSHRouteList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+func (r *SSHRouteReconciler) releaseReservationLocked(key types.NamespacedName) {
+	for port, owner := range r.reserved {
+		if owner == key {
+			delete(r.reserved, port)
+		}
+	}
 }
 
 // Reconcile allocates a stable public port.
 func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var route gatewayv1alpha1.SSHRoute
 	if err := r.Get(ctx, req.NamespacedName, &route); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.allocMu.Lock()
+			r.releaseReservationLocked(req.NamespacedName)
+			r.allocMu.Unlock()
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !route.DeletionTimestamp.IsZero() {
+		r.allocMu.Lock()
+		r.releaseReservationLocked(req.NamespacedName)
+		r.allocMu.Unlock()
 		return ctrl.Result{}, nil
 	}
 	base := route.DeepCopy()
 
 	if err := gatewaypack.ValidateRoute(&route); err != nil {
+		r.allocMu.Lock()
+		r.releaseReservationLocked(req.NamespacedName)
+		r.allocMu.Unlock()
 		route.Status.Phase = phaseInvalid
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
@@ -94,12 +130,15 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 	}
 
-	// Serialize port allocation across concurrent reconciles to prevent TOCTOU
-	// double-allocation of the same public port.
+	// Serialize port allocation across concurrent reconciles and track in-memory
+	// reservations so informer cache lag cannot double-allocate the same port.
 	r.allocMu.Lock()
 	defer r.allocMu.Unlock()
+	if r.reserved == nil {
+		r.reserved = map[int32]types.NamespacedName{}
+	}
 
-	taken, err := r.takenPorts(ctx, &route)
+	taken, err := r.takenPortsLocked(ctx, &route, low, high)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -116,9 +155,13 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	urlHost := gw.Spec.Host
+	if (route.Spec.Protocol == "http" || route.Spec.Protocol == "https") && route.Spec.Hostname != "" {
+		urlHost = route.Spec.Hostname
+	}
 	route.Status.Port = port
 	route.Status.Host = gw.Spec.Host
-	route.Status.URL = gatewaypack.URL(gw.Spec.Host, port, route.Spec.Protocol)
+	route.Status.URL = gatewaypack.URL(urlHost, port, route.Spec.Protocol)
 	route.Status.Phase = wellknown.PhaseRunning
 	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 		Type: condPort, Status: metav1.ConditionTrue, Reason: "Allocated",
@@ -130,7 +173,12 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Type: condGateway, Status: condStatus(gw.Status.Phase == wellknown.PhaseRunning),
 		Reason: "Observed", Message: "gateway is " + gw.Status.Phase, ObservedGeneration: route.Generation,
 	})
-	return ctrl.Result{}, r.writeStatus(ctx, &route, base)
+	if err := r.writeStatus(ctx, &route, base); err != nil {
+		return ctrl.Result{}, err
+	}
+	r.releaseReservationLocked(req.NamespacedName)
+	r.reserved[port] = req.NamespacedName
+	return ctrl.Result{}, nil
 }
 
 // gateway resolves the cluster gateway, defaulting the host when none exists.
@@ -149,29 +197,45 @@ func (r *SSHRouteReconciler) gateway(ctx context.Context) (*gatewayv1alpha1.SSHG
 	return &gw, nil
 }
 
-// takenPorts collects every port held by another live route.
-func (r *SSHRouteReconciler) takenPorts(ctx context.Context, self *gatewayv1alpha1.SSHRoute) (map[int32]bool, error) {
+// takenPortsLocked collects every port held by another live route or reserved
+// in-memory by a recent allocation whose status patch may not yet be in the cache.
+func (r *SSHRouteReconciler) takenPortsLocked(ctx context.Context, self *gatewayv1alpha1.SSHRoute, low, high int32) (map[int32]bool, error) {
 	var list gatewayv1alpha1.SSHRouteList
 	if err := r.List(ctx, &list); err != nil {
 		return nil, fmt.Errorf("list ssh routes: %w", err)
 	}
-	taken := make(map[int32]bool, len(list.Items))
+	selfKey := client.ObjectKeyFromObject(self)
+	liveKeys := make(map[types.NamespacedName]bool, len(list.Items))
+	taken := make(map[int32]bool, len(list.Items)+len(r.reserved))
 	for i := range list.Items {
 		other := &list.Items[i]
-		if other.Name == self.Name && other.Namespace == self.Namespace {
+		otherKey := client.ObjectKeyFromObject(other)
+		if other.DeletionTimestamp == nil {
+			liveKeys[otherKey] = true
+		}
+		if otherKey == selfKey {
 			continue
 		}
-		if other.DeletionTimestamp != nil {
+		if other.DeletionTimestamp != nil || other.Status.Phase == phaseInvalid {
 			continue
 		}
 		if p := other.Status.Port; p > 0 {
 			taken[p] = true
-		} else if p := other.Spec.PublicPort; p > 0 {
-			// A requested-but-unallocated port is reserved: honouring the
-			// request is a user contract, and handing it to someone else would
-			// make the request flap.
+		} else if p := other.Spec.PublicPort; p >= low && p <= high {
+			// A valid requested-but-unallocated port is reserved so concurrent
+			// auto-allocations do not steal it before this route reconciles.
 			taken[p] = true
 		}
+	}
+	for port, owner := range r.reserved {
+		if owner == selfKey {
+			continue
+		}
+		if !liveKeys[owner] {
+			delete(r.reserved, port)
+			continue
+		}
+		taken[port] = true
 	}
 	return taken, nil
 }
@@ -202,8 +266,21 @@ func (r *SSHGatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&gatewayv1alpha1.SSHGateway{}).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.Service{}).
+		Watches(&gatewayv1alpha1.SSHRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
 		Named("sshgateway").
 		Complete(r)
+}
+
+func (r *SSHGatewayReconciler) gatewaysForRoute(ctx context.Context, _ client.Object) []reconcile.Request {
+	var list gatewayv1alpha1.SSHGatewayList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
 }
 
 // Reconcile ensures the gateway pod and its service exist.

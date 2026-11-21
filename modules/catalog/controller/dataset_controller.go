@@ -21,9 +21,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	catalogv1alpha1 "github.com/scclabs/kubeport/apis/catalog/v1alpha1"
 	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
@@ -41,7 +44,17 @@ type DatasetReconciler struct {
 func (r *DatasetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&catalogv1alpha1.Dataset{}).
-		Owns(&catalogv1alpha1.DatasetVersion{}).
+		Watches(&catalogv1alpha1.DatasetVersion{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+			v, ok := obj.(*catalogv1alpha1.DatasetVersion)
+			if !ok || v.Spec.Dataset == "" {
+				return nil
+			}
+			reqs := []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: v.Namespace, Name: v.Spec.Dataset}}}
+			if v.Namespace != wellknown.SystemNamespace {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: wellknown.SystemNamespace, Name: v.Spec.Dataset}})
+			}
+			return reqs
+		})).
 		Named("dataset").
 		Complete(r)
 }
@@ -61,30 +74,46 @@ func (r *DatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		})
 		return ctrl.Result{}, r.writeStatus(ctx, &ds, base)
 	}
+	if ds.Spec.Visibility == catalogv1alpha1.VisibilityWorkspace &&
+		ds.Spec.Workspace != "" &&
+		wellknown.WorkspaceNamespace(ds.Spec.Workspace) != ds.Namespace {
+		kubeutil.SetCondition(&ds.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", ds.Spec.Workspace, ds.Namespace),
+			ObservedGeneration: ds.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &ds, base)
+	}
 	kubeutil.SetCondition(&ds.Status.Conditions, &metav1.Condition{
 		Type: condValid, Status: metav1.ConditionTrue, Reason: "Valid",
 		Message: "family entry is valid", ObservedGeneration: ds.Generation,
 	})
 
-	labels, err := r.versions(ctx, &ds)
+	versions, err := r.versions(ctx, &ds)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	ds.Status.VersionCount = int32(len(labels))
-	ds.Status.LatestVersion = catalogpack.LatestVersion(labels)
+	readyLabels := make([]string, 0, len(versions))
+	for i := range versions {
+		if versions[i].Status.Phase == wellknown.PhaseRunning {
+			readyLabels = append(readyLabels, versions[i].Spec.Version)
+		}
+	}
+	ds.Status.VersionCount = int32(len(versions))
+	ds.Status.LatestVersion = catalogpack.LatestVersion(readyLabels)
 	return ctrl.Result{}, r.writeStatus(ctx, &ds, base)
 }
 
-func (r *DatasetReconciler) versions(ctx context.Context, ds *catalogv1alpha1.Dataset) ([]string, error) {
+func (r *DatasetReconciler) versions(ctx context.Context, ds *catalogv1alpha1.Dataset) ([]catalogv1alpha1.DatasetVersion, error) {
 	ns := resolveCatalogNamespace(ds.Namespace, ds.Spec.Workspace)
 	var list catalogv1alpha1.DatasetVersionList
 	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil, fmt.Errorf("list dataset versions: %w", err)
 	}
-	out := make([]string, 0, len(list.Items))
+	out := make([]catalogv1alpha1.DatasetVersion, 0, len(list.Items))
 	for i := range list.Items {
 		if list.Items[i].Spec.Dataset == ds.Name {
-			out = append(out, list.Items[i].Spec.Version)
+			out = append(out, list.Items[i])
 		}
 	}
 	return out, nil
@@ -191,16 +220,12 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	var cur corev1.Pod
 	err = r.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
 	if apierrors.IsNotFound(err) {
-		if claim.Status.Phase != corev1.ClaimBound {
-			v.Status.Phase = wellknown.PhasePending
-			kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
-				Type: condMaterialized, Status: metav1.ConditionFalse, Reason: "ClaimPending",
-				Message: "waiting for claim " + claimName, ObservedGeneration: v.Generation,
-			})
-			return ctrl.Result{RequeueAfter: requeueCatalog}, r.writeDSVersionStatus(ctx, &v, base)
-		}
-		if err := controllerutil.SetControllerReference(&v, pod, r.Scheme()); err != nil {
-			return ctrl.Result{}, fmt.Errorf("own puller pod: %w", err)
+		// Create the puller pod immediately even if the PVC is still Pending so
+		// WaitForFirstConsumer StorageClasses can bind the claim when the pod schedules.
+		if pod.Namespace == v.Namespace {
+			if err := controllerutil.SetControllerReference(&v, pod, r.Scheme()); err != nil {
+				return ctrl.Result{}, fmt.Errorf("own puller pod: %w", err)
+			}
 		}
 		if err := r.Create(ctx, pod); err != nil && !apierrors.IsAlreadyExists(err) {
 			return ctrl.Result{}, fmt.Errorf("create puller pod: %w", err)
@@ -238,7 +263,7 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			Type: condMaterialized, Status: metav1.ConditionFalse, Reason: "PullFailed",
 			Message: "puller pod failed; check its logs", ObservedGeneration: v.Generation,
 		})
-		return ctrl.Result{RequeueAfter: requeueCatalog}, r.writeDSVersionStatus(ctx, &v, base)
+		return ctrl.Result{}, r.writeDSVersionStatus(ctx, &v, base)
 	}
 	v.Status.Phase = wellknown.PhaseStarting
 	return ctrl.Result{RequeueAfter: requeueCatalog}, r.writeDSVersionStatus(ctx, &v, base)
@@ -247,14 +272,24 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 func (r *DatasetVersionReconciler) familyNamespace(ctx context.Context, versionNS, family string) (string, error) {
 	var ds catalogv1alpha1.Dataset
 	err := r.Get(ctx, client.ObjectKey{Namespace: versionNS, Name: family}, &ds)
+	fromSystemFallback := false
 	if apierrors.IsNotFound(err) && versionNS != wellknown.SystemNamespace {
 		err = r.Get(ctx, client.ObjectKey{Namespace: wellknown.SystemNamespace, Name: family}, &ds)
+		fromSystemFallback = true
 	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", fmt.Errorf("dataset %q does not exist", family)
 		}
 		return "", fmt.Errorf("get dataset: %w", err)
+	}
+	if fromSystemFallback && ds.Spec.Visibility != catalogv1alpha1.VisibilityPublic {
+		return "", fmt.Errorf("dataset %q in %s is not public", family, wellknown.SystemNamespace)
+	}
+	if ds.Spec.Visibility == catalogv1alpha1.VisibilityWorkspace &&
+		ds.Spec.Workspace != "" &&
+		wellknown.WorkspaceNamespace(ds.Spec.Workspace) != ds.Namespace {
+		return "", fmt.Errorf("dataset %q workspace %q does not match namespace %q", family, ds.Spec.Workspace, ds.Namespace)
 	}
 	return resolveCatalogNamespace(ds.Namespace, ds.Spec.Workspace), nil
 }

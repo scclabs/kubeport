@@ -181,6 +181,16 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 	base := repo.DeepCopy()
 
+	if repo.Spec.Workspace != "" && wellknown.WorkspaceNamespace(repo.Spec.Workspace) != repo.Namespace {
+		repo.Status.Phase = phaseInvalid
+		kubeutil.SetCondition(&repo.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", repo.Spec.Workspace, repo.Namespace),
+			ObservedGeneration: repo.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &repo, base)
+	}
+
 	var reg imagev1alpha1.ImageRegistry
 	regName := repo.Spec.Registry
 	if regName == "" {
@@ -236,12 +246,36 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 	repo.Status.RobotAccount = username
 	repo.Status.PullSecretName = wellknown.ImagePullSecretName
-	for _, sec := range []*corev1.Secret{
+	desiredSecrets := []*corev1.Secret{
 		imagebuild.PullSecret(&repo, ns, reg.Spec.Host, username, password),
 		imagebuild.PullSecretFromStatus(&repo, ns, reg.Spec.Host, username, password),
-	} {
-		if err := r.ensureSecret(ctx, sec); err != nil {
-			return r.fail(ctx, &repo, base, condCredential, err)
+	}
+	if password == "" {
+		// Harbor only returns the robot secret on initial creation; preserve
+		// existing pull secrets rather than clobbering them with an empty token.
+		for _, sec := range desiredSecrets {
+			var cur corev1.Secret
+			if err := r.Get(ctx, client.ObjectKey{Namespace: sec.Namespace, Name: sec.Name}, &cur); err != nil {
+				if apierrors.IsNotFound(err) {
+					repo.Status.Phase = wellknown.PhaseFailed
+					kubeutil.SetCondition(&repo.Status.Conditions, &metav1.Condition{
+						Type: condCredential, Status: metav1.ConditionFalse, Reason: "SecretMissingForExistingRobot",
+						Message:            fmt.Sprintf("pull secret %s/%s is missing while Harbor robot %q already exists; rotate or delete the robot in Harbor to re-mint credentials", sec.Namespace, sec.Name, username),
+						ObservedGeneration: repo.Generation,
+					})
+					if werr := r.writeStatus(ctx, &repo, base); werr != nil {
+						return ctrl.Result{}, werr
+					}
+					return ctrl.Result{RequeueAfter: requeueRegistry}, nil
+				}
+				return r.fail(ctx, &repo, base, condCredential, fmt.Errorf("get existing secret %s: %w", sec.Name, err))
+			}
+		}
+	} else {
+		for _, sec := range desiredSecrets {
+			if err := r.ensureSecret(ctx, sec); err != nil {
+				return r.fail(ctx, &repo, base, condCredential, err)
+			}
 		}
 	}
 	kubeutil.SetCondition(&repo.Status.Conditions, &metav1.Condition{

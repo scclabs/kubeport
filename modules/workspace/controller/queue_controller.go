@@ -26,6 +26,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -43,7 +44,10 @@ type QueueReconciler struct {
 }
 
 // condProjected reports whether the Kueue pair exists.
-const condProjected = "KueueProjected"
+const (
+	condProjected  = "KueueProjected"
+	finalizerQueue = "workspace.scclabs.dev/queue-cleanup"
+)
 
 // SetupWithManager registers the queue controller.
 func (r *QueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -68,6 +72,19 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.cleanup(ctx, &q)
 	}
 
+	if q.Spec.Workspace != "" && wellknown.WorkspaceNamespace(q.Spec.Workspace) != q.Namespace {
+		q.Status.State = "Invalid"
+		kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
+			Type:               condProjected,
+			Status:             metav1.ConditionFalse,
+			Reason:             "InvalidSpec",
+			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", q.Spec.Workspace, q.Namespace),
+			ObservedGeneration: q.Generation,
+		})
+		q.Status.ObservedGeneration = q.Generation
+		return ctrl.Result{}, r.writeStatus(ctx, &q, base)
+	}
+
 	if !r.kueueInstalled() {
 		// Kueue is optional: the platform chart may be installed with the
 		// built-in scheduler instead. Record it and stop retrying rather than
@@ -82,6 +99,13 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		})
 		q.Status.ObservedGeneration = q.Generation
 		return ctrl.Result{}, r.writeStatus(ctx, &q, base)
+	}
+
+	if kubeutil.AddFinalizer(&q, finalizerQueue) {
+		if err := r.Patch(ctx, &q, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add queue finalizer: %w", err)
+		}
+		base = q.DeepCopy()
 	}
 
 	flavor := "default"
@@ -143,22 +167,28 @@ func (r *QueueReconciler) applyUnstructured(ctx context.Context, obj *unstructur
 
 // cleanup deletes the derived Kueue objects when the Queue goes away.
 func (r *QueueReconciler) cleanup(ctx context.Context, q *workspacev1alpha1.Queue) error {
-	if !r.kueueInstalled() {
-		return nil
+	if r.kueueInstalled() {
+		for _, ref := range []struct {
+			gvk schema.GroupVersionKind
+			key client.ObjectKey
+		}{
+			{tenancy.LocalQueueGVK, client.ObjectKey{Namespace: q.Namespace, Name: q.Name}},
+			{tenancy.ClusterQueueGVK, client.ObjectKey{Name: tenancy.ClusterQueueName(q.Namespace, q.Name)}},
+		} {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(ref.gvk)
+			obj.SetNamespace(ref.key.Namespace)
+			obj.SetName(ref.key.Name)
+			if err := kubeutil.DeleteIfExists(ctx, r.Client, obj); err != nil {
+				return err
+			}
+		}
 	}
-	for _, ref := range []struct {
-		gvk schema.GroupVersionKind
-		key client.ObjectKey
-	}{
-		{tenancy.LocalQueueGVK, client.ObjectKey{Namespace: q.Namespace, Name: q.Name}},
-		{tenancy.ClusterQueueGVK, client.ObjectKey{Name: tenancy.ClusterQueueName(q.Namespace, q.Name)}},
-	} {
-		obj := &unstructured.Unstructured{}
-		obj.SetGroupVersionKind(ref.gvk)
-		obj.SetNamespace(ref.key.Namespace)
-		obj.SetName(ref.key.Name)
-		if err := kubeutil.DeleteIfExists(ctx, r.Client, obj); err != nil {
-			return err
+	if kubeutil.HasFinalizer(q, finalizerQueue) {
+		base := q.DeepCopy()
+		kubeutil.RemoveFinalizer(q, finalizerQueue)
+		if err := r.Patch(ctx, q, client.MergeFrom(base)); err != nil {
+			return fmt.Errorf("remove queue finalizer: %w", err)
 		}
 	}
 	return nil

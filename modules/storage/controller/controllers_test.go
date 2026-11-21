@@ -1,0 +1,164 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/storage/pkg/storagepack"
+)
+
+func storageTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	s := runtime.NewScheme()
+	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, storagev1.AddToScheme, storagev1alpha1.AddToScheme, workspacev1alpha1.AddToScheme} {
+		if err := fn(s); err != nil {
+			t.Fatalf("AddToScheme: %v", err)
+		}
+	}
+	return s
+}
+
+func TestSharedVolumeRevokesRemovedWorkspacePVC(t *testing.T) {
+	s := storageTestScheme(t)
+	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "nfs"}}
+	sv := &storagev1alpha1.SharedVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "datasets"},
+		Spec: storagev1alpha1.SharedVolumeSpec{
+			DisplayName:       "Datasets",
+			Backend:           storagev1alpha1.BackendNFS,
+			Capacity:          "1Ti",
+			StorageClassName:  "nfs",
+			AllowedWorkspaces: []string{"ws-a"},
+		},
+	}
+	revokedPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "kp-sharedvolume-datasets",
+			Namespace: "ws-b",
+		},
+	}
+	wsA := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-a"}}
+	wsB := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-b"}}
+	nsA := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ws-a"}}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(sv).WithObjects(sc, sv, wsA, wsB, nsA, revokedPVC).Build()
+	r := &SharedVolumeReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "datasets"}}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	var got corev1.PersistentVolumeClaim
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(revokedPVC), &got); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected revoked workspace PVC to be deleted, err=%v", err)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "ws-a", Name: "kp-sharedvolume-datasets"}, &got); err != nil {
+		t.Fatalf("expected allowed workspace PVC to exist: %v", err)
+	}
+}
+
+func TestCloudDiskDeleteWithOwnerAndLostClaim(t *testing.T) {
+	s := storageTestScheme(t)
+	disk := &storagev1alpha1.CloudDisk{
+		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "acme"},
+		Spec: storagev1alpha1.CloudDiskSpec{
+			Workspace:       "acme",
+			Size:            "50Gi",
+			DeleteWithOwner: true,
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(disk).WithObjects(disk).Build()
+	r := &CloudDiskReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(disk)}); err != nil {
+		t.Fatalf("Reconcile create: %v", err)
+	}
+
+	var pvc corev1.PersistentVolumeClaim
+	pvcKey := types.NamespacedName{Namespace: "acme", Name: storagepack.DiskClaimName(disk)}
+	if err := c.Get(context.Background(), pvcKey, &pvc); err != nil {
+		t.Fatalf("expected PVC created: %v", err)
+	}
+	pvc.Status.Phase = corev1.ClaimLost
+	if err := c.Status().Update(context.Background(), &pvc); err != nil {
+		t.Fatalf("update PVC status: %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(disk)}); err != nil {
+		t.Fatalf("Reconcile lost: %v", err)
+	}
+	var gotDisk storagev1alpha1.CloudDisk
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(disk), &gotDisk); err != nil {
+		t.Fatalf("Get disk: %v", err)
+	}
+	if gotDisk.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("ClaimLost Phase = %q, want Failed", gotDisk.Status.Phase)
+	}
+
+	if err := c.Delete(context.Background(), &gotDisk); err != nil {
+		t.Fatalf("Delete disk: %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(disk)}); err != nil {
+		t.Fatalf("Reconcile finalize: %v", err)
+	}
+	if err := c.Get(context.Background(), pvcKey, &pvc); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected PVC deleted on DeleteWithOwner, err=%v", err)
+	}
+}
+
+func TestPublicDataDoesNotImmediatelyResync(t *testing.T) {
+	s := storageTestScheme(t)
+	now := metav1.NewTime(time.Now().Add(-5 * time.Minute))
+	pd := &storagev1alpha1.PublicData{
+		ObjectMeta: metav1.ObjectMeta{Name: "imagenet", Namespace: wellknown.SystemNamespace, Generation: 2},
+		Spec: storagev1alpha1.PublicDataSpec{
+			Source: "s3://bucket/imagenet",
+		},
+		Status: storagev1alpha1.PublicDataStatus{
+			LastSyncTime:       &now,
+			ObservedGeneration: 2,
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pd).WithObjects(pd).Build()
+	r := &PublicDataReconciler{Client: c}
+
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pd)})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Fatalf("expected positive RequeueAfter until next SyncInterval, got %v", res.RequeueAfter)
+	}
+	var pods corev1.PodList
+	if err := c.List(context.Background(), &pods); err != nil {
+		t.Fatalf("List pods: %v", err)
+	}
+	if len(pods.Items) != 0 {
+		t.Fatalf("expected no immediate sync pod within SyncInterval, got %d", len(pods.Items))
+	}
+}

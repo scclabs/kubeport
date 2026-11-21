@@ -95,3 +95,60 @@ func TestTargetDefaults(t *testing.T) {
 		t.Fatalf("explicit namespace = %q", TargetNamespace(r))
 	}
 }
+
+func TestValidateRouteTenantIsolation(t *testing.T) {
+	crossWS := &gatewayv1alpha1.SSHRoute{
+		Spec: gatewayv1alpha1.SSHRouteSpec{
+			Workspace: "other-ws", TargetKind: "devbox", TargetName: "box-1",
+		},
+	}
+	crossWS.Namespace = "acme"
+	if err := ValidateRoute(crossWS); err == nil {
+		t.Fatal("cross-workspace route must be rejected")
+	}
+
+	crossTargetNS := &gatewayv1alpha1.SSHRoute{
+		Spec: gatewayv1alpha1.SSHRouteSpec{
+			Workspace: "acme", TargetNamespace: "kube-system", TargetKind: "devbox", TargetName: "box-1",
+		},
+	}
+	crossTargetNS.Namespace = "acme"
+	if err := ValidateRoute(crossTargetNS); err == nil {
+		t.Fatal("cross-namespace targetNamespace must be rejected")
+	}
+
+	buildNS := &gatewayv1alpha1.SSHRoute{
+		Spec: gatewayv1alpha1.SSHRouteSpec{
+			Workspace: "acme", TargetNamespace: "acme-build", TargetKind: "pod", TargetName: "builder",
+		},
+	}
+	buildNS.Namespace = "acme"
+	if err := ValidateRoute(buildNS); err != nil {
+		t.Fatalf("build namespace target should be allowed: %v", err)
+	}
+}
+
+func TestBuildSSHPiperUpstreamSanitizesKeys(t *testing.T) {
+	r := &gatewayv1alpha1.SSHRoute{
+		Spec: gatewayv1alpha1.SSHRouteSpec{
+			Workspace: "acme", TargetKind: "devbox", TargetName: "box-1",
+		},
+	}
+	keys := []string{
+		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@host",
+		`command="/bin/sh" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBad`,
+		"ssh-ed25519 AAAAC3Nza\nssh-ed25519 AAAAC3Inject",
+	}
+	up := BuildSSHPiperUpstream(r, "alice", keys, "ssh-ed25519 AAAAC3HostKey\ninjected")
+	if len(up.AuthorizedKeys) != 1 || up.AuthorizedKeys[0] != "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest" {
+		t.Fatalf("AuthorizedKeys = %v, want only sanitized valid key", up.AuthorizedKeys)
+	}
+	if up.KnownHostsData != "" {
+		t.Fatalf("injected host key must be rejected, got %q", up.KnownHostsData)
+	}
+
+	valid := BuildSSHPiperUpstream(r, "alice", keys[:1], "ssh-ed25519 AAAAC3HostKey comment")
+	if valid.KnownHostsData != "box-1.acme.svc ssh-ed25519 AAAAC3HostKey\n" || valid.IgnoreHostKey {
+		t.Fatalf("valid upstream = %+v", valid)
+	}
+}

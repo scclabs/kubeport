@@ -33,7 +33,11 @@ import "net/http"
 // It counts live tunnels so an operator can tell "the process is up" from
 // "the process is up and the fleet is attached" without a second call.
 func (h *Hub) HealthHandler(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "agents": h.pool.TunnelCount()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"mode":   string(h.effectiveMode()),
+		"agents": h.pool.TunnelCount(),
+	})
 }
 
 // Ready answers the readiness probe.

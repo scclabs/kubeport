@@ -63,16 +63,28 @@ func newClusterUse(a *ui.Attributes) *cobra.Command {
 		Use:   "use CLUSTER",
 		Short: "Set the default target cluster",
 		Args:  cobra.ExactArgs(1),
-		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+		RunE: newRunEArgs(a, func(_ *cobra.Command, args []string) error {
 			cfg, err := ui.LoadConfig()
 			if err != nil {
 				return err
 			}
-			cfg.Cluster = args[0]
+			ctxName, entry, err := a.ResolveContext(cfg)
+			if err != nil {
+				return err
+			}
+			if entry != nil {
+				entry.Cluster = args[0]
+			} else {
+				cfg.Cluster = args[0]
+			}
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
 			}
-			return emit(a, map[string]any{"cluster": args[0]})
+			out := map[string]any{"cluster": args[0]}
+			if ctxName != "" {
+				out["context"] = ctxName
+			}
+			return emit(a, out)
 		}),
 	}
 }

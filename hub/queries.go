@@ -76,6 +76,12 @@ func kindItems() []kindItem {
 // inventory is itself information about the platform, so listings filter
 // rather than refuse.
 func (h *Hub) authorizedClusters(ctx context.Context, p *identity.Principal) ([]ListItem, error) {
+	if h.isStandalone() {
+		if p.Authorize(h.cfg.ClusterName, "") == nil {
+			return []ListItem{h.localClusterItem(ctx)}, nil
+		}
+		return []ListItem{}, nil
+	}
 	var list clusterv1alpha1.ManagedClusterList
 	if err := h.client.List(ctx, &list); err != nil {
 		return nil, FromAPI(err)
@@ -114,6 +120,31 @@ func (h *Hub) fleetInventoryFor(p *identity.Principal) []inventoryView {
 	return views
 }
 
+// clusterTarget is the minimal cluster metadata shared by fan-out read queries.
+type clusterTarget struct {
+	name  string
+	ready bool
+}
+
+func (h *Hub) clusterTargets(ctx context.Context) ([]clusterTarget, error) {
+	if h.isStandalone() {
+		return []clusterTarget{{name: h.cfg.ClusterName, ready: true}}, nil
+	}
+	var list clusterv1alpha1.ManagedClusterList
+	if err := h.client.List(ctx, &list); err != nil {
+		return nil, FromAPI(err)
+	}
+	targets := make([]clusterTarget, 0, len(list.Items))
+	for i := range list.Items {
+		mc := &list.Items[i]
+		targets = append(targets, clusterTarget{
+			name:  mc.Name,
+			ready: h.pool.HasTunnel(mc.Name) || mc.Status.Phase == clusterv1alpha1.ClusterReady,
+		})
+	}
+	return targets, nil
+}
+
 // clusterView is one cluster's row in a workspace overview.
 type clusterView struct {
 	Cluster string         `json:"cluster"`
@@ -137,21 +168,20 @@ func (h *Hub) workspaceSummaryOf(ctx context.Context, p *identity.Principal, ws 
 		return nil, forbidden(err.Error())
 	}
 
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(ctx, &list); err != nil {
-		return nil, FromAPI(err)
+	targets, err := h.clusterTargets(ctx)
+	if err != nil {
+		return nil, err
 	}
 	ns := wellknown.WorkspaceNamespace(ws)
 
-	views := make([]clusterView, 0, len(list.Items))
-	for i := range list.Items {
-		mc := &list.Items[i]
-		view := clusterView{Cluster: mc.Name, Ready: h.pool.HasTunnel(mc.Name) || mc.Status.Phase == clusterv1alpha1.ClusterReady}
+	views := make([]clusterView, 0, len(targets))
+	for _, target := range targets {
+		view := clusterView{Cluster: target.name, Ready: target.ready}
 		if !view.Ready {
 			views = append(views, view)
 			continue
 		}
-		sc, err := h.scope(ctx, p, mc.Name, ws)
+		sc, err := h.scope(ctx, p, target.name, ws)
 		if err != nil {
 			view.Error = err.Error()
 			views = append(views, view)
@@ -201,26 +231,25 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 		return nil, badRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z")
 	}
 
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(ctx, &list); err != nil {
-		return nil, FromAPI(err)
+	targets, err := h.clusterTargets(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	// One goroutine per reachable cluster: a fleet of twenty must not take
 	// twenty round trips in sequence.
-	views := make([]clusterMeters, len(list.Items))
+	views := make([]clusterMeters, len(targets))
 	var wg sync.WaitGroup
-	for i := range list.Items {
-		mc := &list.Items[i]
-		if !h.pool.HasTunnel(mc.Name) && mc.Status.Phase != clusterv1alpha1.ClusterReady {
-			views[i] = clusterMeters{Cluster: mc.Name, Error: "cluster is not ready"}
+	for i, target := range targets {
+		if !target.ready {
+			views[i] = clusterMeters{Cluster: target.name, Error: "cluster is not ready"}
 			continue
 		}
 		wg.Add(1)
 		go func(i int, cluster string) {
 			defer wg.Done()
 			views[i] = h.clusterMeters(ctx, p, cluster, ws, start, end)
-		}(i, mc.Name)
+		}(i, target.name)
 	}
 	wg.Wait()
 

@@ -87,6 +87,9 @@ func (h *Hub) stsToken(w http.ResponseWriter, r *http.Request) {
 	if body.Cluster == "" {
 		body.Cluster = r.Header.Get(api.HeaderCluster)
 	}
+	if body.Cluster == "" && h.isStandalone() {
+		body.Cluster = h.cfg.ClusterName
+	}
 	if body.Workspace == "" {
 		body.Workspace = r.Header.Get(api.HeaderWorkspace)
 	}
@@ -94,6 +97,12 @@ func (h *Hub) stsToken(w http.ResponseWriter, r *http.Request) {
 	if err := p.Authorize(body.Cluster, body.Workspace); err != nil {
 		writeErr(w, api.Forbidden(err.Error(), "requested cluster or workspace exceeds caller scope"))
 		return
+	}
+	if h.isStandalone() {
+		if _, err := h.localRemote(body.Cluster); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 
 	var ttl time.Duration

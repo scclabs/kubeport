@@ -93,6 +93,9 @@ type Routes struct {
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
 	// embedded one, which is what a release image carries.
 	ConsoleDir string
+	// DisableConsole turns off the web console (including the embedded bundle)
+	// so kp-hub can run as a headless REST API gateway.
+	DisableConsole bool
 }
 
 // Server mounts a Routes table onto a mux and serves it.
@@ -314,6 +317,9 @@ func (w *statusWriter) Flush() {
 // rather than 404. Asset requests that miss do 404, so a missing file is
 // obvious in the browser instead of silently returning HTML.
 func (s *Server) serveConsole(r chi.Router) {
+	if s.routes.DisableConsole {
+		return
+	}
 	// An explicit --console-dir wins so a developer can iterate on the built
 	// bundle without re-linking the binary. Otherwise use the embedded copy,
 	// which is what a release image carries.

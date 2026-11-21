@@ -161,6 +161,10 @@ func (h *Hub) joinCluster(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
+	if h.isStandalone() {
+		writeErr(w, h.errStandaloneUnsupported("cluster join"))
+		return
+	}
 	if p.KeyID == "" && len(p.Workspaces) > 0 {
 		// A tenant key may not mint a cluster registration.
 		writeErr(w, api.Forbidden("this key is scoped to tenant workspaces and cannot register a cluster", "use an administrative key"))

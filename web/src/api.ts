@@ -40,7 +40,7 @@ export interface Cluster {
   name: string;
   displayName: string;
   region: string;
-  connectMode: "Tunnel" | "Direct" | string;
+  connectMode: "Tunnel" | "Direct" | "Local" | string;
   phase: string;
   kubernetesVersion?: string;
   enabledCapabilities?: string[];
@@ -81,6 +81,8 @@ export interface ClusterOverview {
 
 export interface VersionInfo {
   version: string;
+  mode?: "standalone" | "fleet" | string;
+  cluster?: string;
   agents: number;
 }
 

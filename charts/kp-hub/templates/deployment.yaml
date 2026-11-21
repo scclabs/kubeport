@@ -1,4 +1,7 @@
 {{- /* Copyright 2026 The scclabs Authors. Licensed under the Apache License, Version 2.0. */ -}}
+{{- $mode := .Values.mode | default "fleet" -}}
+{{- $isStandalone := eq $mode "standalone" -}}
+{{- $tunnelEnabled := and (not $isStandalone) .Values.tunnel.enabled -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,10 +35,21 @@ spec:
           image: {{ include "kp-hub.image" (dict "Values" .Values "Chart" .Chart "name" "kp-hub") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
+            - --mode={{ $mode }}
             - --listen-addr={{ .Values.api.listenAddr }}
-            {{- if .Values.tunnel.enabled }}
+            {{- if $isStandalone }}
+            - --cluster-name={{ (.Values.standalone).clusterName | default .Release.Name }}
+            {{- if (.Values.standalone).displayName }}
+            - --cluster-display-name={{ .Values.standalone.displayName }}
+            {{- end }}
+            {{- if (.Values.standalone).region }}
+            - --cluster-region={{ .Values.standalone.region }}
+            {{- end }}
+            {{- end }}
+            {{- if $tunnelEnabled }}
             - --tunnel-addr={{ .Values.tunnel.listenAddr }}
             {{- end }}
+            - --enable-console={{ .Values.console.enabled }}
             {{- if .Values.console.enabled }}
             - --console-dir=/srv/console
             {{- end }}
@@ -62,8 +76,10 @@ spec:
             - --oidc-issuer={{ $oidc.issuer }}
             - --oidc-client-id={{ $oidc.clientId }}
             {{- end }}
+            {{- if not $isStandalone }}
             - --metrics-addr=:8081
             - --health-addr=:8082
+            {{- end }}
           env:
             {{- if .Values.api.externalURL }}
             - name: KP_HUB_EXTERNAL_URL
@@ -82,7 +98,7 @@ spec:
               value: {{ $oidc.clientSecret | default "" | quote }}
               {{- end }}
             {{- end }}
-            {{- if .Values.tunnel.enabled }}
+            {{- if $tunnelEnabled }}
             # The tunnel listener refuses to start without this pair. The
             # variable names are the ones cmd/kp-hub actually reads.
             - name: KP_HUB_TLS_CERT_FILE
@@ -113,9 +129,9 @@ spec:
                   name: {{ .Values.sts.signingKeySecret }}
                   key: {{ .Values.sts.signingKeySecretKey | default "sts.key" }}
             {{- end }}
-          {{- if or .Values.tunnel.enabled .Values.api.keysSecret .Values.api.accountsSecret }}
+          {{- if or $tunnelEnabled .Values.api.keysSecret .Values.api.accountsSecret }}
           volumeMounts:
-            {{- if .Values.tunnel.enabled }}
+            {{- if $tunnelEnabled }}
             - name: hub-tls
               mountPath: /etc/kubeport/tls
               readOnly: true
@@ -139,19 +155,21 @@ spec:
           ports:
             - name: http
               containerPort: 8080
-            {{- if .Values.tunnel.enabled }}
+            {{- if $tunnelEnabled }}
             - name: tunnel
               containerPort: 9443
             {{- end }}
+            {{- if not $isStandalone }}
             - name: metrics
               containerPort: 8081
             - name: health
               containerPort: 8082
+            {{- end }}
           livenessProbe:
-            httpGet: { path: /healthz, port: health }
+            httpGet: { path: /healthz, port: {{ ternary "http" "health" $isStandalone }} }
             initialDelaySeconds: 10
           readinessProbe:
-            httpGet: { path: /readyz, port: health }
+            httpGet: { path: /readyz, port: {{ ternary "http" "health" $isStandalone }} }
             initialDelaySeconds: 3
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
@@ -160,9 +178,9 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-      {{- if or .Values.tunnel.enabled .Values.api.keysSecret .Values.api.accountsSecret }}
+      {{- if or $tunnelEnabled .Values.api.keysSecret .Values.api.accountsSecret }}
       volumes:
-        {{- if .Values.tunnel.enabled }}
+        {{- if $tunnelEnabled }}
         - name: hub-tls
           secret:
             secretName: {{ required "tunnel.secretName is required when the tunnel is enabled" .Values.tunnel.secretName }}
@@ -207,7 +225,7 @@ spec:
     - name: http
       port: 80
       targetPort: http
-    {{- if .Values.tunnel.enabled }}
+    {{- if $tunnelEnabled }}
     - name: tunnel
       port: 9443
       targetPort: tunnel

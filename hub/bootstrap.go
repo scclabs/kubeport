@@ -136,6 +136,10 @@ type enrollResponse struct {
 // cluster — only its CSR is sent — so a compromised hub cannot impersonate a
 // spoke even with the token.
 func (h *Hub) enrollAgent(w http.ResponseWriter, r *http.Request) {
+	if h.isStandalone() {
+		writeErr(w, h.errStandaloneUnsupported("agent enrollment"))
+		return
+	}
 	if h.agentCA == nil {
 		writeErr(w, &api.Error{Status: http.StatusServiceUnavailable, Code: "NO_AGENT_CA",
 			Message: errNoAgentCA.Error(),

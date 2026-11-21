@@ -85,6 +85,9 @@ export function App({ route }: { route: Route }) {
     [clusters, version, error, load],
   );
 
+  const standalone = version?.mode === "standalone";
+  const soleCluster = standalone ? clusters[0] : undefined;
+
   // Nothing to show and nothing to ask with: the settings page is the only
   // useful destination, so open on it rather than an empty dashboard. An
   // expired session is the same situation one level deeper — the key is still
@@ -101,8 +104,11 @@ export function App({ route }: { route: Route }) {
             title={needsSignIn ? "Sign in" : "Settings"}
             lede={
               needsSignIn
-                ? "This console reads the fleet through kp-hub and holds no session of its own. Sign in with your " +
-                  "account, or paste an API key if you were given one."
+                ? standalone
+                  ? "This console connects to this cluster's kubeport API gateway and holds no session of its own. " +
+                    "Sign in with your account, or paste an API key if you were given one."
+                  : "This console reads the fleet through kp-hub and holds no session of its own. Sign in with your " +
+                    "account, or paste an API key if you were given one."
                 : ""
             }
           />
@@ -121,6 +127,14 @@ export function App({ route }: { route: Route }) {
       case "settings":
         return <SettingsView {...props} />;
       default:
+        if (soleCluster) {
+          return (
+            <ClusterView
+              {...props}
+              route={{ view: "cluster", cluster: soleCluster.name, tab: route.tab, workspace: route.workspace }}
+            />
+          );
+        }
         return <OverviewView {...props} />;
     }
   };
@@ -166,6 +180,8 @@ function TopBar({
   setWorkspace: (workspace: string) => void;
   onTerminal: () => void;
 }) {
+  const standalone = fleet.version?.mode === "standalone";
+  const soleCluster = standalone ? fleet.clusters[0] : undefined;
   const ready = fleet.clusters.filter((c) => c.ready).length;
   const sorted = [...fleet.clusters].sort((a, b) => a.name.localeCompare(b.name));
   const [draft, setDraft] = useState(workspace);
@@ -184,28 +200,41 @@ function TopBar({
     <header className="topbar">
       {brand()}
       <div className="topbar-scopes">
-        <label className="switcher">
-          <span className="eyebrow">cluster</span>
-          <select
-            aria-label="Cluster"
-            value={route.view === "cluster" ? (route.cluster ?? "") : ""}
-            onChange={(ev) => {
-              const name = ev.target.value;
-              if (name) {
-                navigate({ view: "cluster", cluster: name, tab: "devboxes", workspace: workspace || undefined });
-              } else {
-                navigate({ view: "overview", workspace: workspace || undefined });
-              }
-            }}
+        {soleCluster ? (
+          <a
+            className="switcher"
+            href={href({ view: "cluster", cluster: soleCluster.name, workspace: workspace || undefined })}
+            style={{ textDecoration: "none", color: "inherit" }}
           >
-            <option value="">All clusters · {ready}/{fleet.clusters.length} ready</option>
-            {sorted.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.displayName ? `${c.displayName} (${c.name})` : c.name} · {c.ready ? "ready" : c.phase || "unknown"}
-              </option>
-            ))}
-          </select>
-        </label>
+            <span className="eyebrow">cluster</span>
+            <span className="mono">
+              {soleCluster.displayName ? `${soleCluster.displayName} (${soleCluster.name})` : soleCluster.name}
+            </span>
+          </a>
+        ) : (
+          <label className="switcher">
+            <span className="eyebrow">cluster</span>
+            <select
+              aria-label="Cluster"
+              value={route.view === "cluster" ? (route.cluster ?? "") : ""}
+              onChange={(ev) => {
+                const name = ev.target.value;
+                if (name) {
+                  navigate({ view: "cluster", cluster: name, tab: "devboxes", workspace: workspace || undefined });
+                } else {
+                  navigate({ view: "overview", workspace: workspace || undefined });
+                }
+              }}
+            >
+              <option value="">All clusters · {ready}/{fleet.clusters.length} ready</option>
+              {sorted.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.displayName ? `${c.displayName} (${c.name})` : c.name} · {c.ready ? "ready" : c.phase || "unknown"}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         <label className="switcher">
           <span className="eyebrow">workspace</span>
@@ -245,17 +274,32 @@ function TopBar({
 }
 
 function Sidebar({ route, fleet }: { route: Route; fleet: Fleet }) {
+  const standalone = fleet.version?.mode === "standalone";
+  const soleCluster = standalone ? fleet.clusters[0] : undefined;
   const ready = fleet.clusters.filter((c) => c.ready).length;
   const sorted = [...fleet.clusters].sort((a, b) => a.name.localeCompare(b.name));
 
   return (
     <aside className="sidebar">
       <nav className="nav">
-        <div className="nav-label eyebrow">Aggregation plane</div>
-        <a href={href({ view: "overview" })} className={route.view === "overview" ? "active" : ""}>
-          Overview
-          <span className="count">{fleet.clusters.length}</span>
-        </a>
+        <div className="nav-label eyebrow">{standalone ? "Single cluster" : "Aggregation plane"}</div>
+        {soleCluster ? (
+          <a
+            href={href({ view: "cluster", cluster: soleCluster.name })}
+            className={route.view === "overview" || route.view === "cluster" ? "active" : ""}
+          >
+            <span className="row">
+              <span className={`dot ${soleCluster.ready ? "on" : ""}`.trim()} />
+              <span>{soleCluster.displayName || soleCluster.name}</span>
+            </span>
+            <span className="count">local</span>
+          </a>
+        ) : (
+          <a href={href({ view: "overview" })} className={route.view === "overview" ? "active" : ""}>
+            Overview
+            <span className="count">{fleet.clusters.length}</span>
+          </a>
+        )}
         <a href={href({ view: "workspace" })} className={route.view === "workspace" ? "active" : ""}>
           Workspaces
         </a>
@@ -263,7 +307,7 @@ function Sidebar({ route, fleet }: { route: Route; fleet: Fleet }) {
           Billing
         </a>
 
-        {sorted.length > 0 ? (
+        {!standalone && sorted.length > 0 ? (
           <div className="nav">
             <div className="nav-label eyebrow">Compute clusters</div>
             {sorted.map((c) => (
@@ -291,9 +335,11 @@ function Sidebar({ route, fleet }: { route: Route; fleet: Fleet }) {
       </nav>
 
       <div className="sidebar-foot">
-        <div className="eyebrow">Hub</div>
+        <div className="eyebrow">{standalone ? "Cluster API" : "Hub"}</div>
         <div className="mono muted">
-          v{fleet.version?.version ?? "—"} · {ready}/{fleet.clusters.length} ready
+          {standalone
+            ? `v${fleet.version?.version ?? "—"} · ${fleet.version?.cluster ?? soleCluster?.name ?? "local"}`
+            : `v${fleet.version?.version ?? "—"} · ${ready}/${fleet.clusters.length} ready`}
         </div>
       </div>
     </aside>

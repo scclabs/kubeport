@@ -1,0 +1,250 @@
+{{- /*
+Copyright 2026 The scclabs Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+*/ -}}
+{{- if .Values.api.enabled }}
+{{- $apiName := printf "%s-kp-api" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $oidc := dict "issuer" "" "clientId" "" }}
+{{- if and (hasKey .Values.api "oidc") (kindIs "map" .Values.api.oidc) }}
+{{- $oidc = .Values.api.oidc }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $apiName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $apiName }}
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+rules:
+  # Every user request is impersonated onto the spoke's own Workspace RBAC;
+  # this ServiceAccount holds no workload write privileges of its own.
+  - apiGroups: [""]
+    resources: ["users", "groups", "serviceaccounts"]
+    verbs: ["impersonate"]
+  # Read-only capacity inventory for aggregator.Cache (/api/v1/inventory).
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["instancetypes", "resourcepools"]
+    verbs: ["get", "list", "watch"]
+  # Read-only pod summary for /api/v1/clusters/{name}/overview.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $apiName }}
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $apiName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $apiName }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $apiName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubeport
+      app.kubernetes.io/component: api
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubeport
+        app.kubernetes.io/component: api
+        app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $apiName }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: {{ include "kp-cluster.image" (dict "Values" .Values "Chart" .Chart "name" "kp-hub") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --mode=standalone
+            - --cluster-name={{ .Values.api.clusterName | default .Release.Name }}
+            {{- if .Values.api.displayName }}
+            - --cluster-display-name={{ .Values.api.displayName }}
+            {{- end }}
+            {{- if .Values.api.region }}
+            - --cluster-region={{ .Values.api.region }}
+            {{- end }}
+            - --listen-addr={{ .Values.api.listenAddr }}
+            - --enable-console={{ .Values.api.enableConsole }}
+            {{- if .Values.api.keysSecret }}
+            - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
+            {{- end }}
+            {{- if .Values.api.accountsSecret }}
+            - --accounts-file=/etc/kubeport/accounts/{{ .Values.api.accountsSecretKey }}
+            {{- end }}
+            {{- if and (not .Values.api.keysSecret) (not .Values.api.accountsSecret) (not (and $oidc.issuer $oidc.clientId)) }}
+            - --allow-anonymous={{ .Values.api.allowAnonymous }}
+            {{- end }}
+            {{- if $oidc.issuer }}
+            {{- if not $oidc.clientId }}
+            {{- fail "api.oidc.issuer needs api.oidc.clientId" }}
+            {{- end }}
+            {{- if not .Values.api.externalURL }}
+            {{- fail "api.oidc needs api.externalURL: the provider redirects the browser back to it" }}
+            {{- end }}
+            - --oidc-issuer={{ $oidc.issuer }}
+            - --oidc-client-id={{ $oidc.clientId }}
+            {{- end }}
+          {{- if or .Values.api.externalURL $oidc.issuer (and .Values.api.sts .Values.api.sts.signingKeySecret) }}
+          env:
+            {{- if .Values.api.externalURL }}
+            - name: KP_HUB_EXTERNAL_URL
+              value: {{ .Values.api.externalURL | quote }}
+            {{- end }}
+            {{- if $oidc.issuer }}
+            - name: KP_HUB_OIDC_CLIENT_SECRET
+              {{- if $oidc.clientSecretSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $oidc.clientSecretSecret }}
+                  key: {{ $oidc.clientSecretKey | default "clientSecret" }}
+              {{- else }}
+              value: {{ $oidc.clientSecret | default "" | quote }}
+              {{- end }}
+            {{- end }}
+            {{- if and .Values.api.sts .Values.api.sts.signingKeySecret }}
+            - name: KP_HUB_STS_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.sts.signingKeySecret }}
+                  key: {{ .Values.api.sts.signingKeySecretKey | default "sts.key" }}
+            {{- end }}
+          {{- end }}
+          {{- if or .Values.api.keysSecret .Values.api.accountsSecret }}
+          volumeMounts:
+            {{- if .Values.api.keysSecret }}
+            - name: api-keys
+              mountPath: /etc/kubeport/keys
+              readOnly: true
+            {{- end }}
+            {{- if .Values.api.accountsSecret }}
+            - name: api-accounts
+              mountPath: /etc/kubeport/accounts
+              readOnly: true
+            {{- end }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            initialDelaySeconds: 3
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      {{- if or .Values.api.keysSecret .Values.api.accountsSecret }}
+      volumes:
+        {{- if .Values.api.keysSecret }}
+        - name: api-keys
+          secret:
+            secretName: {{ .Values.api.keysSecret }}
+            optional: false
+        {{- end }}
+        {{- if .Values.api.accountsSecret }}
+        - name: api-accounts
+          secret:
+            secretName: {{ .Values.api.accountsSecret }}
+            optional: false
+        {{- end }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $apiName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  type: {{ .Values.api.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http
+  selector:
+    app.kubernetes.io/name: kubeport
+    app.kubernetes.io/component: api
+    app.kubernetes.io/instance: {{ .Release.Name }}
+{{- if .Values.api.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $apiName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  ingressClassName: {{ .Values.api.ingress.className }}
+  {{- if .Values.api.ingress.tls.enabled }}
+  tls:
+    - hosts: [{{ .Values.api.ingress.host | quote }}]
+      {{- with .Values.api.ingress.tls.secretName }}
+      secretName: {{ . }}
+      {{- end }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.api.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $apiName }}
+                port:
+                  number: {{ .Values.api.service.port }}
+{{- end }}
+{{- end }}

@@ -23,12 +23,27 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// Context stores the endpoint, credential, and default scope for one kp-hub
+// or standalone single-cluster API deployment.
+type Context struct {
+	HubURL    string `json:"hubURL,omitempty" yaml:"hubURL,omitempty"`
+	APIKey    string `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
+	Cluster   string `json:"cluster,omitempty" yaml:"cluster,omitempty"`
+	Workspace string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
+}
+
 // Config is the persisted ~/.kubeport/config.yaml.
+//
+// Legacy flat fields (HubURL, APIKey, Cluster, Workspace) are kept for
+// backward compatibility. When named contexts are configured, the selected
+// context supplies defaults ahead of the flat fields.
 type Config struct {
-	HubURL    string `json:"hubURL" yaml:"hubURL"`
-	APIKey    string `json:"apiKey" yaml:"apiKey"`
-	Cluster   string `json:"cluster" yaml:"cluster"`
-	Workspace string `json:"workspace" yaml:"workspace"`
+	HubURL         string              `json:"hubURL,omitempty" yaml:"hubURL,omitempty"`
+	APIKey         string              `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
+	Cluster        string              `json:"cluster,omitempty" yaml:"cluster,omitempty"`
+	Workspace      string              `json:"workspace,omitempty" yaml:"workspace,omitempty"`
+	CurrentContext string              `json:"currentContext,omitempty" yaml:"currentContext,omitempty"`
+	Contexts       map[string]*Context `json:"contexts,omitempty" yaml:"contexts,omitempty"`
 }
 
 // ConfigPath resolves the client config file.
@@ -79,8 +94,45 @@ func SaveConfig(cfg *Config) error {
 	return os.WriteFile(path, raw, 0o600)
 }
 
-// Effective merges explicit flags > environment > config file.
+// RequestedContext returns the explicitly requested context name from --context
+// or KP_CONTEXT, or "" if the caller did not override the current context.
+func (a *Attributes) RequestedContext() string {
+	if a != nil && a.Context != "" {
+		return a.Context
+	}
+	return os.Getenv(EnvContext)
+}
+
+// ResolveContext resolves the active context entry from --context / KP_CONTEXT
+// / cfg.CurrentContext. It returns an error when an explicitly requested
+// context does not exist so a typo cannot silently hit another cluster.
+func (a *Attributes) ResolveContext(cfg *Config) (string, *Context, error) {
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	explicit := a.RequestedContext()
+	if explicit != "" {
+		entry := cfg.Contexts[explicit]
+		if entry == nil {
+			return "", nil, &Error{
+				Code:    "UNKNOWN_CONTEXT",
+				Message: fmt.Sprintf("context %q does not exist", explicit),
+				Hint:    "run `kpctl config get-contexts` or create it with `kpctl config set-context " + explicit + " --hub URL`",
+			}
+		}
+		return explicit, entry, nil
+	}
+	if cfg.CurrentContext != "" {
+		return cfg.CurrentContext, cfg.Contexts[cfg.CurrentContext], nil
+	}
+	return "", nil, nil
+}
+
+// Effective merges explicit flags > environment > active context > flat config.
 func (a *Attributes) Effective(cfg *Config) (hubURL, apiKey, cluster, workspace string) {
+	if cfg == nil {
+		cfg = &Config{}
+	}
 	pick := func(values ...string) string {
 		for _, v := range values {
 			if v != "" {
@@ -89,9 +141,20 @@ func (a *Attributes) Effective(cfg *Config) (hubURL, apiKey, cluster, workspace 
 		}
 		return ""
 	}
-	hubURL = pick(a.HubURL, os.Getenv(EnvHubURL), cfg.HubURL)
-	apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), cfg.APIKey)
-	cluster = pick(a.Cluster, os.Getenv(EnvCluster), cfg.Cluster)
-	workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), cfg.Workspace)
+	_, ctxEntry, err := a.ResolveContext(cfg)
+	if err != nil {
+		ctxEntry = nil
+	}
+	var ctxHub, ctxKey, ctxCluster, ctxWorkspace string
+	if ctxEntry != nil {
+		ctxHub = ctxEntry.HubURL
+		ctxKey = ctxEntry.APIKey
+		ctxCluster = ctxEntry.Cluster
+		ctxWorkspace = ctxEntry.Workspace
+	}
+	hubURL = pick(a.HubURL, os.Getenv(EnvHubURL), ctxHub, cfg.HubURL)
+	apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), ctxKey, cfg.APIKey)
+	cluster = pick(a.Cluster, os.Getenv(EnvCluster), ctxCluster, cfg.Cluster)
+	workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), ctxWorkspace, cfg.Workspace)
 	return hubURL, apiKey, cluster, workspace
 }

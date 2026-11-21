@@ -83,11 +83,33 @@ The second is what a human uses; the first is what CI uses.`,
 			if err != nil {
 				return err
 			}
-			cfg.HubURL, cfg.APIKey = hub, token
+			targetCtx := a.RequestedContext()
+			if targetCtx == "" {
+				targetCtx = cfg.CurrentContext
+			}
+			if targetCtx != "" {
+				if cfg.Contexts == nil {
+					cfg.Contexts = map[string]*ui.Context{}
+				}
+				entry := cfg.Contexts[targetCtx]
+				if entry == nil {
+					entry = &ui.Context{}
+					cfg.Contexts[targetCtx] = entry
+				}
+				entry.HubURL, entry.APIKey = hub, token
+				if cfg.CurrentContext == "" || a.RequestedContext() != "" {
+					cfg.CurrentContext = targetCtx
+				}
+			} else {
+				cfg.HubURL, cfg.APIKey = hub, token
+			}
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
 			}
 			out := map[string]any{"hubURL": hub, "loggedIn": true}
+			if targetCtx != "" {
+				out["context"] = targetCtx
+			}
 			if expires != nil {
 				out["expiresAt"] = expires
 			}
@@ -114,17 +136,32 @@ func newAuthLogout(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			ctxName, entry, err := a.ResolveContext(cfg)
+			if err != nil {
+				return err
+			}
 			// End the hub-side session too, so a copied config is dead even
 			// before it is cleared locally. A key cannot be revoked this way;
 			// an operator rotates it in the key file.
-			if cfg.HubURL != "" && cfg.APIKey != "" {
-				_ = hubapi.Logout(c.Context(), cfg.HubURL, cfg.APIKey)
+			if entry != nil {
+				if entry.HubURL != "" && entry.APIKey != "" {
+					_ = hubapi.Logout(c.Context(), entry.HubURL, entry.APIKey)
+				}
+				entry.APIKey = ""
+			} else {
+				if cfg.HubURL != "" && cfg.APIKey != "" {
+					_ = hubapi.Logout(c.Context(), cfg.HubURL, cfg.APIKey)
+				}
+				cfg.APIKey = ""
 			}
-			cfg.APIKey = ""
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
 			}
-			return emit(a, map[string]any{"loggedIn": false})
+			out := map[string]any{"loggedIn": false}
+			if ctxName != "" {
+				out["context"] = ctxName
+			}
+			return emit(a, out)
 		}),
 	}
 }
@@ -135,7 +172,12 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 		Short: "Show the effective principal, cluster and workspace",
 		Args:  noArgs,
 		RunE: newRunE(a, func(c *cobra.Command) error {
-			hubURL, apiKey, cluster, workspace := a.Effective(mustConfig())
+			cfg := mustConfig()
+			ctxName, _, err := a.ResolveContext(cfg)
+			if err != nil {
+				return err
+			}
+			hubURL, apiKey, cluster, workspace := a.Effective(cfg)
 			masked := ""
 			if len(apiKey) > 8 {
 				masked = apiKey[:8] + "..." + apiKey[len(apiKey)-4:]
@@ -146,6 +188,9 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 				"workspace": workspace,
 				"apiKey":    masked,
 				"linked":    hubURL != "" && apiKey != "",
+			}
+			if ctxName != "" {
+				out["context"] = ctxName
 			}
 			// The server-side view is the one that matters: it is what every
 			// authorization decision uses, and it is what attributes a key or

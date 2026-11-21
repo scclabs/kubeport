@@ -12,6 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Deployment mode:
+#   fleet       multi-cluster aggregation plane (experimental; watches ManagedCluster CRDs)
+#   standalone  stateless single-cluster REST API gateway (no ManagedCluster CRD, no tunnel)
+mode: fleet
+
+# Settings used only when mode=standalone.
+standalone:
+  clusterName: ""        # defaults to .Release.Name
+  displayName: ""
+  region: ""
+
 replicaCount: 2
 
 image:
@@ -19,9 +30,9 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
-# The hub watches ManagedCluster objects; it does not need the spoke CRDs.
-# Point it at the management cluster's kubeconfig, or leave empty to run with
-# the in-cluster service account.
+# The hub watches ManagedCluster objects in fleet mode; it does not need the
+# spoke CRDs. Point it at the management cluster's kubeconfig, or leave empty
+# to run with the in-cluster service account.
 kubeconfigSecret: ""
 
 api:

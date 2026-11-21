@@ -97,6 +97,24 @@ type Config struct {
 	// STSSigningKey is a PKCS#8 Ed25519 private key PEM for data-plane STS
 	// JWT issuance. Empty generates an ephemeral key pair at start-up.
 	STSSigningKey []byte
+	// Mode selects between multi-cluster aggregation (ModeFleet, the default)
+	// and stateless single-cluster API gateway (ModeStandalone).
+	Mode Mode
+	// ClusterName is the logical cluster identifier advertised in standalone
+	// mode. Empty defaults to "local".
+	ClusterName string
+	// ClusterDisplayName is the human-readable cluster name shown by the
+	// console in standalone mode. Empty falls back to ClusterName.
+	ClusterDisplayName string
+	// ClusterRegion is an optional region label reported in standalone mode.
+	ClusterRegion string
+	// LocalConfig is the Kubernetes REST config of the single cluster served
+	// in standalone mode. Required when Mode == ModeStandalone; ignored in
+	// fleet mode so hub credentials can never leak to remote spokes.
+	LocalConfig *rest.Config
+	// DisableConsole disables serving the web console (including the embedded
+	// bundle), exposing only the REST API.
+	DisableConsole bool
 }
 
 // Hub is the running aggregation service.
@@ -108,6 +126,13 @@ type Hub struct {
 	store  store.Store
 	sts    *sts.Issuer
 	syncer *hubsync.Engine
+
+	// localCfg is the cloned base REST config used in standalone mode; every
+	// user request still layers Impersonate-User/Group on top of a copy.
+	localCfg       *rest.Config
+	localVerMu     sync.RWMutex
+	localVer       string
+	localVerProbed bool
 
 	// pool owns the route to every cluster; clustermgr decides which one is
 	// current and invalidates it when a session drops.
@@ -129,16 +154,45 @@ type Hub struct {
 }
 
 // New wires the hub against the management cluster's controller-runtime client.
+// In standalone mode, c may be nil and cfg.LocalConfig is used directly.
 //
 // Config is passed by value so callers build it in one literal and cannot
 // mutate a running hub's configuration afterwards; the size is irrelevant at
 // process start.
 func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint:gocritic // see above
+	if cfg.Mode == "" {
+		cfg.Mode = ModeFleet
+	}
+	if cfg.Mode != ModeFleet && cfg.Mode != ModeStandalone {
+		return nil, fmt.Errorf("hub: unsupported mode %q (want %q or %q)", cfg.Mode, ModeFleet, ModeStandalone)
+	}
 	if cfg.DefaultTimeout == 0 {
 		cfg.DefaultTimeout = 60 * time.Second
 	}
 	if log == nil {
 		log = slog.Default()
+	}
+
+	var localCfg *rest.Config
+	if cfg.Mode == ModeStandalone {
+		if cfg.LocalConfig == nil {
+			return nil, errors.New("hub: standalone mode requires LocalConfig")
+		}
+		if cfg.ClusterName == "" {
+			cfg.ClusterName = defaultStandaloneClusterName
+		}
+		// Standalone mode never opens a reverse-tunnel listener.
+		cfg.TunnelAddr = ""
+		localCfg = rest.CopyConfig(cfg.LocalConfig)
+		if localCfg.Timeout == 0 {
+			localCfg.Timeout = cfg.DefaultTimeout
+		}
+		if localCfg.QPS == 0 {
+			localCfg.QPS = 50
+		}
+		if localCfg.Burst == 0 {
+			localCfg.Burst = 100
+		}
 	}
 
 	// Fail closed: hub/auth refuses to build without a key store unless the
@@ -177,6 +231,7 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 		keys:     keys,
 		store:    st,
 		sts:      stsIssuer,
+		localCfg: localCfg,
 		inv:      aggregator.New(),
 		invGen:   map[string]uint64{},
 		tokens:   newBootstrapCache(),
@@ -186,7 +241,12 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 	// The pool's callback is the hub: a session attaching or dropping is what
 	// rebinds the inventory cache to the current route.
 	h.pool = clustermgr.New(cfg.DefaultTimeout, h.directConfig, sessionHooks{h: h})
-	h.syncer = hubsync.New(st, hubSpokeApplier{h: h}, hubsync.Options{Log: log})
+	// Standalone mode is a stateless pass-through API gateway: writes go
+	// directly to the local Kubernetes API server under caller impersonation,
+	// so no background desired-state sync loop is needed.
+	if cfg.Mode == ModeFleet {
+		h.syncer = hubsync.New(st, hubSpokeApplier{h: h}, hubsync.Options{Log: log})
+	}
 	return h, nil
 }
 
@@ -208,23 +268,29 @@ func (h *Hub) authenticate(r *http.Request) (*identity.Principal, error) {
 	return h.keys.Authenticate(r)
 }
 
-// Start launches the API server, the Level-Triggered Sync Engine, and the
-// tunnel listener, blocking until ctx is cancelled.
+// Start launches the API server and, in fleet mode, the Level-Triggered Sync
+// Engine and tunnel listener, blocking until ctx is cancelled.
 func (h *Hub) Start(ctx context.Context) error {
 	server.MapError = FromAPI
 	gateway := server.New(h.Routes(), h.log)
 
-	if h.cfg.TunnelAddr != "" {
-		if h.cfg.TunnelTLS == nil {
-			return errors.New("hub: TunnelAddr requires TunnelTLS")
+	stopHealth := func() {}
+	if h.isStandalone() {
+		h.watchCluster(h.cfg.ClusterName, h.localCfg)
+		go h.refreshLocalVersion(ctx)
+	} else {
+		if h.cfg.TunnelAddr != "" {
+			if h.cfg.TunnelTLS == nil {
+				return errors.New("hub: TunnelAddr requires TunnelTLS")
+			}
+			if err := h.startTunnelServer(ctx); err != nil {
+				return err
+			}
 		}
-		if err := h.startTunnelServer(ctx); err != nil {
-			return err
+		stopHealth = h.startClusterHealthLoop(ctx)
+		if h.syncer != nil {
+			go h.syncer.Run(ctx)
 		}
-	}
-	stopHealth := h.startClusterHealthLoop(ctx)
-	if h.syncer != nil {
-		go h.syncer.Run(ctx)
 	}
 
 	go func() {
@@ -237,7 +303,11 @@ func (h *Hub) Start(ctx context.Context) error {
 		}
 	}()
 
-	h.log.Info("hub: listening", "addr", h.cfg.ListenAddr, "tunnel", h.cfg.TunnelAddr)
+	if h.isStandalone() {
+		h.log.Info("hub: listening", "mode", h.effectiveMode(), "cluster", h.cfg.ClusterName, "addr", h.cfg.ListenAddr, "console", !h.cfg.DisableConsole)
+	} else {
+		h.log.Info("hub: listening", "mode", h.effectiveMode(), "addr", h.cfg.ListenAddr, "tunnel", h.cfg.TunnelAddr, "console", !h.cfg.DisableConsole)
+	}
 	if err := gateway.Serve(h.cfg.ListenAddr); err != nil {
 		return err
 	}
@@ -307,6 +377,9 @@ type remote struct {
 // Clustermgr owns the route table; the hub only adapts the answer to the shape
 // its handlers already use.
 func (h *Hub) dial(ctx context.Context, cluster string) (*remote, error) {
+	if h.isStandalone() {
+		return h.localRemote(cluster)
+	}
 	rt, err := h.pool.Resolve(ctx, cluster, func(ctx context.Context, name string) (*clusterv1alpha1.ManagedCluster, error) {
 		var mc clusterv1alpha1.ManagedCluster
 		if err := h.client.Get(ctx, client.ObjectKey{Name: name}, &mc); err != nil {
@@ -322,6 +395,9 @@ func (h *Hub) dial(ctx context.Context, cluster string) (*remote, error) {
 
 // dialFor resolves one ManagedCluster the caller already holds.
 func (h *Hub) dialFor(mc *clusterv1alpha1.ManagedCluster) (*remote, error) {
+	if h.isStandalone() {
+		return h.localRemote(mc.Name)
+	}
 	rt, err := h.pool.ResolveCluster(context.Background(), mc)
 	if err != nil {
 		return nil, err

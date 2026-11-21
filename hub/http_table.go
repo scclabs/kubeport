@@ -66,6 +66,7 @@ func (h *Hub) Routes() server.Routes {
 		ClusterKind:      h.HandleClusterKindHandler,
 		ActiveClusterAPI: h.ActiveClusterHandler,
 
-		ConsoleDir: h.cfg.ConsoleDir,
+		ConsoleDir:     h.cfg.ConsoleDir,
+		DisableConsole: h.cfg.DisableConsole,
 	}
 }

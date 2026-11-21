@@ -105,8 +105,8 @@ func ResourceUnits(res corev1.ResourceList, metric meteringv1alpha1.UsageMetric)
 			if !isGPUResource(key) {
 				continue
 			}
-			if v := q.Value(); v > total {
-				total = v
+			if v := q.Value(); v > 0 {
+				total += v
 			}
 		}
 		return total
@@ -120,24 +120,44 @@ const CPUScale = 1000
 
 // ContainerUnits is the unit count of one pod's containers for a metric.
 //
-// Containers of one pod share a GPU device set, so the pod holds the largest
-// single request rather than the sum; CPU cores are additive, because two
-// containers each requesting a core do consume two.
+// In Kubernetes, both CPU requests and extended resources such as GPUs are
+// allocated exclusively per container and summed across all regular containers
+// in a pod.
 func ContainerUnits(containers []corev1.Container, metric meteringv1alpha1.UsageMetric) int64 {
-	if metric == meteringv1alpha1.MetricCPUHour {
-		var total int64
-		for i := range containers {
-			total += ResourceUnits(containers[i].Resources.Requests, metric)
+	var total int64
+	for i := range containers {
+		total += ResourceUnits(containers[i].Resources.Requests, metric)
+	}
+	return total
+}
+
+// PodUnits returns the effective pod-level resource reservation for a metric,
+// following Kubernetes scheduling semantics:
+//
+//	effective = max(sum(regular containers) + sum(sidecar init containers),
+//	                max over non-sidecar init container i of (sidecars_before_i + init_i))
+func PodUnits(spec *corev1.PodSpec, metric meteringv1alpha1.UsageMetric) int64 {
+	if spec == nil {
+		return 0
+	}
+	regular := ContainerUnits(spec.Containers, metric)
+	var sidecars, maxInit int64
+	for i := range spec.InitContainers {
+		ic := &spec.InitContainers[i]
+		u := ResourceUnits(ic.Resources.Requests, metric)
+		if ic.RestartPolicy != nil && *ic.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			sidecars += u
+			if sidecars > maxInit {
+				maxInit = sidecars
+			}
+		} else if peak := sidecars + u; peak > maxInit {
+			maxInit = peak
 		}
+	}
+	if total := regular + sidecars; total > maxInit {
 		return total
 	}
-	var maxUnits int64
-	for i := range containers {
-		if v := ResourceUnits(containers[i].Resources.Requests, metric); v > maxUnits {
-			maxUnits = v
-		}
-	}
-	return maxUnits
+	return maxInit
 }
 
 // isGPUResource reports whether a resource name is an accelerator request.

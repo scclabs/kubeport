@@ -21,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -108,18 +109,23 @@ func (r *PodMeterReconciler) settlePod(ctx context.Context, pod *corev1.Pod) err
 	}
 	now := c.now()
 	cluster := c.cluster()
+	subject := podSubject(pod)
+	if subject.Empty() {
+		return nil
+	}
+	recordNS := wellknown.WorkspaceNamespace(subject.Workspace)
 
 	var existing meteringv1alpha1.UsageRecordList
-	if err := r.List(ctx, &existing, client.InNamespace(pod.Namespace)); err != nil {
+	if err := r.List(ctx, &existing, client.InNamespace(recordNS)); err != nil {
 		return fmt.Errorf("list usage records: %w", err)
 	}
-	owned := make(map[string]*meteringv1alpha1.UsageRecord, len(existing.Items))
+	owned := make(map[types.NamespacedName]*meteringv1alpha1.UsageRecord, len(existing.Items))
 	for i := range existing.Items {
 		rec := &existing.Items[i]
 		if rec.Spec.Cluster != cluster || rec.Labels[managedByKey] != managedByValue {
 			continue
 		}
-		owned[rec.Name] = rec
+		owned[types.NamespacedName{Namespace: rec.Namespace, Name: rec.Name}] = rec
 	}
 
 	for _, metric := range []meteringv1alpha1.UsageMetric{

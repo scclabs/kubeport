@@ -261,12 +261,82 @@ func TestContainerUnits(t *testing.T) {
 			corev1.ResourceCPU: "500m", "nvidia.com/gpu": "4",
 		})}},
 	}
-	// CPU is additive across containers; GPUs are shared by the pod.
+	// Both CPU and GPU extended resources are allocated exclusively per container.
 	if got := ContainerUnits(containers, meteringv1alpha1.MetricCPUHour); got != 2500 {
-		t.Fatalf("pod cpu units = %d", got)
+		t.Fatalf("pod cpu units = %d, want 2500", got)
 	}
-	if got := ContainerUnits(containers, meteringv1alpha1.MetricGPUHour); got != 4 {
-		t.Fatalf("pod gpu units = %d", got)
+	if got := ContainerUnits(containers, meteringv1alpha1.MetricGPUHour); got != 8 {
+		t.Fatalf("pod gpu units = %d, want 8", got)
+	}
+}
+
+func TestPodUnitsAccountsForInitAndSidecarContainers(t *testing.T) {
+	always := corev1.ContainerRestartPolicyAlways
+	spec := &corev1.PodSpec{
+		InitContainers: []corev1.Container{
+			{
+				RestartPolicy: &always,
+				Resources: corev1.ResourceRequirements{Requests: res(map[corev1.ResourceName]string{
+					corev1.ResourceCPU: "500m",
+				})},
+			},
+			{
+				Resources: corev1.ResourceRequirements{Requests: res(map[corev1.ResourceName]string{
+					corev1.ResourceCPU: "4", "nvidia.com/gpu": "8",
+				})},
+			},
+		},
+		Containers: []corev1.Container{
+			{Resources: corev1.ResourceRequirements{Requests: res(map[corev1.ResourceName]string{
+				corev1.ResourceCPU: "2", "nvidia.com/gpu": "2",
+			})}},
+			{Resources: corev1.ResourceRequirements{Requests: res(map[corev1.ResourceName]string{
+				corev1.ResourceCPU: "1", "nvidia.com/gpu": "2",
+			})}},
+		},
+	}
+	// Init peak CPU = 500m (sidecar) + 4000m (init) = 4500m > regular+sidecar (3500m).
+	if got := PodUnits(spec, meteringv1alpha1.MetricCPUHour); got != 4500 {
+		t.Fatalf("PodUnits CPU = %d, want 4500", got)
+	}
+	// Init GPU = 8 > regular GPU sum (4).
+	if got := PodUnits(spec, meteringv1alpha1.MetricGPUHour); got != 8 {
+		t.Fatalf("PodUnits GPU = %d, want 8", got)
+	}
+}
+
+func TestQuantityInWindowSumsDistinctResourcesAndDeduplicatesSameResource(t *testing.T) {
+	// Two distinct pods in the same TrainJob running concurrently for 30m each
+	// with 8 GPUs must sum to 8 GPU-hours, while a duplicate observation of
+	// pod-0 must still be deduplicated.
+	obs := []Observation{
+		{Metric: meteringv1alpha1.MetricGPUHour, Intervals: []Interval{
+			{Start: t0, End: t0.Add(30 * time.Minute), Units: 8, ResourceID: "uid-pod-0"},
+		}},
+		{Metric: meteringv1alpha1.MetricGPUHour, Intervals: []Interval{
+			{Start: t0, End: t0.Add(30 * time.Minute), Units: 8, ResourceID: "uid-pod-0"},
+		}},
+		{Metric: meteringv1alpha1.MetricGPUHour, Intervals: []Interval{
+			{Start: t0, End: t0.Add(30 * time.Minute), Units: 8, ResourceID: "uid-pod-1"},
+		}},
+	}
+	got, err := QuantityInWindow(meteringv1alpha1.MetricGPUHour, obs, t0, t0.Add(time.Hour))
+	if err != nil || got != "8" {
+		t.Fatalf("multi-pod quantity = %q, %v; want 8", got, err)
+	}
+}
+
+func TestGaugeInWindowDeduplicatesSameResourceAndIsOrderIndependent(t *testing.T) {
+	// Reversed adjacent intervals must not transiently sum at the boundary, and
+	// duplicate observations of the same resource must not double the peak.
+	obs := []Observation{{Metric: meteringv1alpha1.MetricRegistryGiB, Intervals: []Interval{
+		{Start: t0.Add(30 * time.Minute), End: t0.Add(time.Hour), Units: 30, ResourceID: "reg-a"},
+		{Start: t0, End: t0.Add(30 * time.Minute), Units: 10, ResourceID: "reg-a"},
+		{Start: t0.Add(30 * time.Minute), End: t0.Add(time.Hour), Units: 30, ResourceID: "reg-a"},
+		{Start: t0.Add(30 * time.Minute), End: t0.Add(time.Hour), Units: 5, ResourceID: "reg-b"},
+	}}}
+	if got := GaugeInWindow(obs, t0, t0.Add(time.Hour)); got != 35 {
+		t.Fatalf("GaugeInWindow = %d, want 35", got)
 	}
 }
 

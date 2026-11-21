@@ -35,6 +35,12 @@ type Interval struct {
 	Start time.Time
 	End   time.Time
 	Units int64
+	// ResourceID identifies the concrete object (pod UID, PVC UID, claim UID)
+	// that produced this span. Spans sharing a ResourceID (including empty) are
+	// deduplicated via Union; spans with distinct non-empty ResourceIDs belong
+	// to distinct concurrently held resources (for example multiple pods in a
+	// TrainJob gang or multiple PVCs in a Workspace) and are summed.
+	ResourceID string
 }
 
 // Duration is the interval's length, or zero for an empty one.
@@ -135,6 +141,27 @@ func Union(in []Interval) []Interval {
 	return out
 }
 
+// groupByResource partitions intervals by ResourceID so Union deduplicates
+// repeated observations of the same concrete resource without collapsing
+// distinct concurrent resources (e.g. multiple pods in a TrainJob or multiple
+// PVCs in a Workspace) into one.
+func groupByResource(obs []Observation) [][]Interval {
+	index := map[string]int{}
+	var groups [][]Interval
+	for i := range obs {
+		for _, iv := range obs[i].Intervals {
+			idx, ok := index[iv.ResourceID]
+			if !ok {
+				idx = len(groups)
+				index[iv.ResourceID] = idx
+				groups = append(groups, nil)
+			}
+			groups[idx] = append(groups[idx], iv)
+		}
+	}
+	return groups
+}
+
 // QuantityInWindow is the metric's amount for one window.
 //
 // Rate metrics (card-hours, core-hours, GiB-hours, claim-seconds) integrate
@@ -157,22 +184,20 @@ func QuantityInWindow(metric meteringv1alpha1.UsageMetric, obs []Observation, wi
 		return "", unknownMetric(metric)
 	}
 
-	// Every observation's intervals are unioned together before any of them is
-	// integrated, so two sources describing the same span count once rather
-	// than twice.
-	var spans []Interval
-	for i := range obs {
-		spans = append(spans, obs[i].Intervals...)
-	}
+	// Intervals are unioned per ResourceID before integration: duplicate
+	// observations of the same pod/PVC count once, while distinct concurrent
+	// pods or PVCs under one subject sum together.
 	total := new(big.Rat)
-	u := Union(spans)
-	for i := range u {
-		overlap := overlapOf(u[i], windowStart, windowEnd)
-		if overlap <= 0 {
-			continue
+	for _, spans := range groupByResource(obs) {
+		u := Union(spans)
+		for i := range u {
+			overlap := overlapOf(u[i], windowStart, windowEnd)
+			if overlap <= 0 {
+				continue
+			}
+			part := new(big.Rat).Mul(rateUnits(metric, u[i].Units), inTimeUnit(metric, overlap))
+			total.Add(total, part)
 		}
-		part := new(big.Rat).Mul(rateUnits(metric, u[i].Units), inTimeUnit(metric, overlap))
-		total.Add(total, part)
 	}
 	for i := range obs {
 		if obs[i].Leftover > 0 {
@@ -237,8 +262,8 @@ func GaugeInWindow(obs []Observation, windowStart, windowEnd time.Time) int64 {
 		delta int64
 	}
 	var edges []edge
-	for i := range obs {
-		spans := obs[i].Intervals
+	for _, group := range groupByResource(obs) {
+		spans := Union(group)
 		for j := range spans {
 			if overlapOf(spans[j], windowStart, windowEnd) <= 0 {
 				continue
@@ -247,7 +272,12 @@ func GaugeInWindow(obs []Observation, windowStart, windowEnd time.Time) int64 {
 				edge{at: spans[j].End, delta: -spans[j].Units})
 		}
 	}
-	sort.SliceStable(edges, func(a, b int) bool { return edges[a].at.Before(edges[b].at) })
+	sort.SliceStable(edges, func(a, b int) bool {
+		if edges[a].at.Equal(edges[b].at) {
+			return edges[a].delta < edges[b].delta
+		}
+		return edges[a].at.Before(edges[b].at)
+	})
 
 	var (
 		live, peak int64

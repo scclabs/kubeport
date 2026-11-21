@@ -26,6 +26,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -200,13 +201,13 @@ func (c *Collector) Sample(ctx context.Context) error {
 	if err := c.Client.List(ctx, &existing); err != nil {
 		return c.report(ctx, touched, fmt.Errorf("list usage records: %w", err))
 	}
-	owned := make(map[string]*meteringv1alpha1.UsageRecord, len(existing.Items))
+	owned := make(map[types.NamespacedName]*meteringv1alpha1.UsageRecord, len(existing.Items))
 	for i := range existing.Items {
 		rec := &existing.Items[i]
 		if rec.Spec.Cluster != cluster || rec.Labels[managedByKey] != managedByValue {
 			continue
 		}
-		owned[rec.Name] = rec
+		owned[types.NamespacedName{Namespace: rec.Namespace, Name: rec.Name}] = rec
 	}
 
 	var failures []error
@@ -241,7 +242,7 @@ func (c *Collector) settle(
 	cluster string,
 	obs *meteringpack.Observation,
 	period, now time.Time,
-	owned map[string]*meteringv1alpha1.UsageRecord,
+	owned map[types.NamespacedName]*meteringv1alpha1.UsageRecord,
 ) error {
 	end := now
 	if periodEnd := meteringpack.PeriodEnd(period); !now.Before(periodEnd) {
@@ -281,9 +282,13 @@ func (c *Collector) settle(
 	}
 
 	name := meteringpack.RecordNameForCluster(&spec, cluster)
-	live, ok := owned[name]
+	key := types.NamespacedName{
+		Namespace: wellknown.WorkspaceNamespace(spec.Workspace),
+		Name:      name,
+	}
+	live, ok := owned[key]
 	if !ok {
-		return c.create(ctx, name, &spec, owned)
+		return c.create(ctx, key, &spec, owned)
 	}
 
 	sealed := live.Spec.WindowEnd != nil && !live.Spec.WindowEnd.Time.Before(meteringpack.PeriodEnd(period))
@@ -292,22 +297,30 @@ func (c *Collector) settle(
 		// number a bill has already quoted.
 		return nil
 	}
-	if live.Spec.WindowEnd != nil && !end.After(live.Spec.WindowEnd.Time) && meteringpack.AtLeast(live.Spec.Quantity, quantity) {
+	quantityIncreased := !meteringpack.AtLeast(live.Spec.Quantity, quantity)
+	windowAdvanced := live.Spec.WindowEnd == nil || end.After(live.Spec.WindowEnd.Time)
+	if !windowAdvanced && !quantityIncreased {
 		// No new time and no new usage: the common case, and it must not
 		// touch the API, because every write wakes the pricing reconciler.
 		return nil
 	}
 
 	// Extending an open record is the only change this collector ever makes
-	// to an existing object. Amount is cleared so the record is priced again
-	// against the larger quantity; UnitPrice is kept, so the tariff that was
-	// in force when the window opened stays the one the extended window uses.
+	// to an existing object. Quantity is strictly monotonic so a transient
+	// disappearance of one pod or a single-pod finalizer settlement can never
+	// lower a number already published. Amount is cleared only when Quantity
+	// actually grows; UnitPrice is kept so the tariff that was in force when
+	// the window opened stays the one the extended window uses.
 	patch := live.DeepCopy()
-	patch.Spec.Quantity = quantity
-	patch.Spec.WindowEnd = ptrTime(end)
-	patch.Spec.Amount = ""
+	if quantityIncreased {
+		patch.Spec.Quantity = quantity
+		patch.Spec.Amount = ""
+	}
+	if windowAdvanced {
+		patch.Spec.WindowEnd = ptrTime(end)
+	}
 	if err := c.Client.Patch(ctx, patch, client.MergeFrom(live)); err != nil {
-		return fmt.Errorf("extend usage record %s: %w", name, err)
+		return fmt.Errorf("extend usage record %s: %w", key, err)
 	}
 	live.Spec.Quantity = patch.Spec.Quantity
 	live.Spec.WindowEnd = patch.Spec.WindowEnd
@@ -327,11 +340,11 @@ func isZeroQuantity(q string) bool {
 }
 
 // create writes a new record, tolerating a race with another collector.
-func (c *Collector) create(ctx context.Context, name string, spec *meteringv1alpha1.UsageRecordSpec, owned map[string]*meteringv1alpha1.UsageRecord) error {
+func (c *Collector) create(ctx context.Context, key types.NamespacedName, spec *meteringv1alpha1.UsageRecordSpec, owned map[types.NamespacedName]*meteringv1alpha1.UsageRecord) error {
 	rec := &meteringv1alpha1.UsageRecord{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: wellknown.WorkspaceNamespace(spec.Workspace),
+			Name:      key.Name,
+			Namespace: key.Namespace,
 			Labels: map[string]string{
 				managedByKey:                managedByValue,
 				wellknown.LabelWorkspace:    spec.Workspace,
@@ -349,9 +362,9 @@ func (c *Collector) create(ctx context.Context, name string, spec *meteringv1alp
 			// raises whichever is lower.
 			return nil
 		}
-		return fmt.Errorf("create usage record %s: %w", name, err)
+		return fmt.Errorf("create usage record %s: %w", key, err)
 	}
-	owned[name] = rec
+	owned[key] = rec
 	return nil
 }
 

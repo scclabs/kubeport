@@ -72,6 +72,40 @@ func TestSelectRulePrefersSpecificity(t *testing.T) {
 	}
 }
 
+func TestSelectRuleUsesWindowStart(t *testing.T) {
+	jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	feb1 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	mar1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	rules := []meteringv1alpha1.BillingRule{
+		{ObjectMeta: metav1.ObjectMeta{Name: "jan-rate"}, Spec: meteringv1alpha1.BillingRuleSpec{
+			Metric: meteringv1alpha1.MetricGPUHour, UnitPrice: "10",
+			EffectiveFrom: &metav1.Time{Time: jan1},
+			EffectiveTo:   &metav1.Time{Time: feb1.Add(-time.Second)},
+		}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "feb-rate"}, Spec: meteringv1alpha1.BillingRuleSpec{
+			Metric: meteringv1alpha1.MetricGPUHour, UnitPrice: "15",
+			EffectiveFrom: &metav1.Time{Time: feb1},
+			EffectiveTo:   &metav1.Time{Time: mar1},
+		}},
+	}
+	janRecord := &meteringv1alpha1.UsageRecordSpec{
+		Metric:      meteringv1alpha1.MetricGPUHour,
+		WindowStart: metav1.NewTime(jan1.Add(48 * time.Hour)),
+	}
+	got := SelectRule(rules, janRecord)
+	if got == nil || got.Name != "jan-rate" {
+		t.Fatalf("historical Jan record matched %v, want jan-rate", got)
+	}
+	febRecord := &meteringv1alpha1.UsageRecordSpec{
+		Metric:      meteringv1alpha1.MetricGPUHour,
+		WindowStart: metav1.NewTime(feb1.Add(48 * time.Hour)),
+	}
+	got = SelectRule(rules, febRecord)
+	if got == nil || got.Name != "feb-rate" {
+		t.Fatalf("Feb record matched %v, want feb-rate", got)
+	}
+}
+
 func TestRecordNameIsStable(t *testing.T) {
 	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	spec := meteringv1alpha1.UsageRecordSpec{

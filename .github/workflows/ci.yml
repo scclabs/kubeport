@@ -52,6 +52,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # The bz1 runner image has no make; GitHub-hosted images do, so the
+      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
+      - name: install make
+        run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
       - name: vet
         run: make vet
       - name: generate and verify
@@ -103,6 +107,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # The bz1 runner image has no make; GitHub-hosted images do, so the
+      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
+      - name: install make
+        run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
       # Puts golangci-lint on PATH without running it.
       #
       # v7 is required, not preferred: the action's v6 refuses a v2.x release
@@ -133,6 +141,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # The bz1 runner image has no make; GitHub-hosted images do, so the
+      # guard makes this a no-op there. sudo -E keeps the proxy variables for apt.
+      - name: install make
+        run: command -v make >/dev/null || { sudo -E apt-get update -qq && sudo -E apt-get install -y -qq make; }
       # CRDs come from charts/kp-cluster/crds, which `make test-integration`
       # regenerates first, so the suite always loads the manifests this commit
       # would ship rather than a stale copy.

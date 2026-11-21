@@ -271,7 +271,6 @@ func (h *Hub) authenticate(r *http.Request) (*identity.Principal, error) {
 // Start launches the API server and, in fleet mode, the Level-Triggered Sync
 // Engine and tunnel listener, blocking until ctx is cancelled.
 func (h *Hub) Start(ctx context.Context) error {
-	server.MapError = FromAPI
 	gateway := server.New(h.Routes(), h.log)
 
 	stopHealth := func() {}

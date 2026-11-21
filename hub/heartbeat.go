@@ -57,7 +57,7 @@ const (
 // that timestamp anyway — judgeSilence reads the transport, which sees every
 // beat — so the cadence costs no accuracy.
 func (h *Hub) recordHeartbeat(cluster string, hb *tunnel.Heartbeat) {
-	if hb.Sequence%heartbeatWriteEvery != 0 {
+	if hb.Sequence != 1 && hb.Sequence%heartbeatWriteEvery != 0 {
 		return
 	}
 	h.writeHeartbeat(cluster, hb)

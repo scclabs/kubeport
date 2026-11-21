@@ -68,5 +68,6 @@ func (h *Hub) Routes() server.Routes {
 
 		ConsoleDir:     h.cfg.ConsoleDir,
 		DisableConsole: h.cfg.DisableConsole,
+		MapError:       FromAPI,
 	}
 }

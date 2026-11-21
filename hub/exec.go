@@ -34,6 +34,10 @@ type execRequest struct {
 	Container string   `json:"container,omitempty"`
 }
 
+// maxExecOutput caps buffered stdout/stderr per exec call so a chatty sandbox
+// command cannot OOM-kill kp-hub.
+const maxExecOutput = 4 << 20
+
 // execResponse is what an agent gets back: the two streams and the exit code.
 //
 // It is JSON rather than a raw byte stream because the caller is usually an
@@ -41,9 +45,10 @@ type execRequest struct {
 // separately, and a raw stream would leave it parsing markers out of one
 // buffer. Interactive TTY sessions are the SSH gateway's job.
 type execResponse struct {
-	Stdout   string `json:"stdout"`
-	Stderr   string `json:"stderr"`
-	ExitCode int    `json:"exitCode"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	ExitCode  int    `json:"exitCode"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // execSandbox runs a command inside a claimed sandbox and returns its output.
@@ -82,11 +87,15 @@ func (h *Hub) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, ki
 		container = pod.Spec.Containers[0].Name
 	}
 
-	stdout := &syncBuffer{}
-	stderr := &syncBuffer{}
+	stdout := newBoundedBuffer(maxExecOutput)
+	stderr := newBoundedBuffer(maxExecOutput)
 	runErr := h.streamExec(r.Context(), sc, pod, container, req.Command,
 		remotecommand.StreamOptions{Stdout: stdout, Stderr: stderr})
-	resp := execResponse{Stdout: stdout.String(), Stderr: stderr.String()}
+	resp := execResponse{
+		Stdout:    stdout.String(),
+		Stderr:    stderr.String(),
+		Truncated: stdout.Truncated() || stderr.Truncated(),
+	}
 	if runErr != nil {
 		// A non-zero exit is the command's result, not a hub failure: report
 		// it with the output so an agent can act on it.
@@ -107,7 +116,10 @@ func (h *Hub) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, ki
 // to the sandbox's own name covers the window between binding and the first
 // status write, when the pod already exists but nothing has recorded its name.
 func (h *Hub) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim, ns string) (*corev1.Pod, error) {
-	cs := clientsetFor(sc.cfg)
+	cs, err := clientsetFor(sc.cfg)
+	if err != nil {
+		return nil, FromAPI(err)
+	}
 	res := sc.dyn.Resource(kinds.GVR(kind)).Namespace(ns)
 	obj, err := res.Get(r.Context(), claim, metav1.GetOptions{})
 	if err != nil {
@@ -158,17 +170,38 @@ func (h *Hub) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim, n
 	return &pods.Items[0], nil
 }
 
-// syncBuffer is a bytes.Buffer the SPDY executor can write from its own
-// goroutine while the handler reads it after Stream returns.
+// syncBuffer is a bounded bytes.Buffer the SPDY executor can write from its own
+// goroutine while the handler reads it after Stream returns. Excess bytes are
+// drained without error so the remote process never blocks on a broken pipe.
 type syncBuffer struct {
-	mu  sync.Mutex
-	buf []byte
+	mu        sync.Mutex
+	buf       []byte
+	limit     int
+	truncated bool
+}
+
+func newBoundedBuffer(limit int) *syncBuffer {
+	return &syncBuffer{limit: limit}
 }
 
 func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
-	b.buf = append(b.buf, p...)
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+	if b.limit <= 0 {
+		b.buf = append(b.buf, p...)
+		return len(p), nil
+	}
+	rem := b.limit - len(b.buf)
+	if rem > 0 {
+		if len(p) <= rem {
+			b.buf = append(b.buf, p...)
+		} else {
+			b.buf = append(b.buf, p[:rem]...)
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
 	return len(p), nil
 }
 
@@ -176,4 +209,10 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return string(b.buf)
+}
+
+func (b *syncBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
 }

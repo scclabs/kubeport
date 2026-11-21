@@ -68,8 +68,8 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]string{
 			"kid": f.kid,
 			"kty": "RSA",
-			"n":   base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
-			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+			"n":   base64.RawURLEncoding.EncodeToString(f.key.N.Bytes()),
+			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(f.key.E)).Bytes()),
 		}}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
@@ -262,5 +262,49 @@ func TestAudienceMatchesBothSpellings(t *testing.T) {
 	}
 	if audienceMatches(json.RawMessage(`{}`), "a") {
 		t.Fatal("a malformed audience matched")
+	}
+}
+
+func TestOIDCRejectsMissingExpiry(t *testing.T) {
+	f := newFakeProvider(t)
+	f.claims = map[string]any{"preferred_username": "dana", "tenant": "acme", "exp": 0}
+	st := f.store(t)
+	loc, _ := st.OIDCStart()
+	if _, _, _, err := st.OIDCFinish(stateFrom(t, loc), "code-1"); err == nil {
+		t.Fatal("id_token with missing/zero exp was accepted")
+	}
+}
+
+func TestOIDCJWKSRotationRefreshesOnUnknownKid(t *testing.T) {
+	f := newFakeProvider(t)
+	f.claims = map[string]any{"preferred_username": "dana", "tenant": "acme"}
+	st := f.store(t)
+
+	// First login populates JWKS cache with key-1.
+	loc1, err := st.OIDCStart()
+	if err != nil {
+		t.Fatalf("start 1: %v", err)
+	}
+	if _, _, _, err := st.OIDCFinish(stateFrom(t, loc1), "code-1"); err != nil {
+		t.Fatalf("finish 1: %v", err)
+	}
+
+	// Rotate key and kid at the provider; bypass cooldown in test by backdating jwksAt.
+	newKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rotated key: %v", err)
+	}
+	f.key = newKey
+	f.kid = "rotated-key-2"
+	st.oidc.mu.Lock()
+	st.oidc.jwksAt = time.Now().Add(-time.Minute)
+	st.oidc.mu.Unlock()
+
+	loc2, err := st.OIDCStart()
+	if err != nil {
+		t.Fatalf("start 2: %v", err)
+	}
+	if _, _, _, err := st.OIDCFinish(stateFrom(t, loc2), "code-2"); err != nil {
+		t.Fatalf("finish after JWKS rotation failed: %v", err)
 	}
 }

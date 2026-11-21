@@ -99,7 +99,11 @@ func main() {
 			log.Error("--oidc-issuer needs --oidc-client-id")
 			os.Exit(1)
 		}
-		base := strings.TrimRight(*externalURL, "/")
+		base := strings.TrimRight(strings.TrimSpace(*externalURL), "/")
+		if base == "" {
+			log.Error("--oidc-issuer needs --external-url so the OIDC callback URL is absolute")
+			os.Exit(1)
+		}
 		oidc = &auth.OIDCOptions{
 			Issuer:       *oidcIssuer,
 			ClientID:     *oidcClientID,

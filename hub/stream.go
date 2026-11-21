@@ -71,6 +71,15 @@ func (h *Hub) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, kin
 		return
 	}
 	if container == "" {
+		if len(pod.Spec.Containers) == 0 {
+			writeErr(w, &api.Error{
+				Status:  http.StatusConflict,
+				Code:    "NO_CONTAINER",
+				Message: "pod " + pod.Name + " has no containers",
+				Hint:    "the pod may still be initializing",
+			})
+			return
+		}
 		container = pod.Spec.Containers[0].Name
 	}
 
@@ -78,7 +87,12 @@ func (h *Hub) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, kin
 	if q.Get("previous") == "true" {
 		opts.Previous = true
 	}
-	stream, err := clientsetFor(sc.cfg).CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, opts).Stream(r.Context())
+	cs, err := clientsetFor(sc.cfg)
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	stream, err := cs.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, opts).Stream(r.Context())
 	if err != nil {
 		writeErr(w, FromAPI(err))
 		return
@@ -119,7 +133,10 @@ func (h *Hub) resolvePod(r *http.Request, sc *scoped, kind *kinds.Kind, name, ns
 	if ns == "" {
 		return nil, api.BadRequest("logs need a workspace", "pass --workspace so the hub knows which namespace to read")
 	}
-	cs := clientsetFor(sc.cfg)
+	cs, err := clientsetFor(sc.cfg)
+	if err != nil {
+		return nil, FromAPI(err)
+	}
 
 	// The workload's own pods carry the object name as a label; a running pod
 	// is preferred over a pending one.
@@ -151,7 +168,11 @@ func (h *Hub) resolvePod(r *http.Request, sc *scoped, kind *kinds.Kind, name, ns
 
 // listPodsFor is used by the overview endpoint to count live pods.
 func listPodsFor(ctx context.Context, cfg *rest.Config, ns string) ([]corev1.Pod, error) {
-	pods, err := clientsetFor(cfg).CoreV1().Pods(ns).List(ctx, metav1.ListOptions{Limit: 200})
+	cs, err := clientsetFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pods, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{Limit: 200})
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +199,8 @@ func workloadKindLabel(kind *kinds.Kind) string {
 	}
 }
 
-// clientsetFor builds a typed client set for a cluster.
-func clientsetFor(cfg *rest.Config) kubernetes.Interface {
-	return kubernetes.NewForConfigOrDie(cfg)
+// clientsetFor builds a typed client set for a cluster without panicking on
+// invalid rest configs.
+func clientsetFor(cfg *rest.Config) (kubernetes.Interface, error) {
+	return kubernetes.NewForConfig(cfg)
 }

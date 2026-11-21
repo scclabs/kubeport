@@ -230,15 +230,22 @@ func (h *Hub) clusterOverview(w http.ResponseWriter, r *http.Request) {
 		item = h.toListItem(&mc)
 	}
 	out := map[string]any{"cluster": item}
-	if rm, err := h.dial(r.Context(), name); err == nil {
-		if ns, err := listPodsFor(r.Context(), rm.config, metav1.NamespaceAll); err == nil {
-			running := 0
-			for i := range ns {
-				if ns[i].DeletionTimestamp == nil && ns[i].Status.Phase == "Running" {
-					running++
+	ws := resolveWorkspace(p, r.Header.Get(api.HeaderWorkspace))
+	podNS := metav1.NamespaceAll
+	if ws != "" {
+		podNS = ws
+	}
+	if len(p.Workspaces) == 0 || ws != "" {
+		if sc, err := h.scope(r.Context(), p, name, ws); err == nil {
+			if ns, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
+				running := 0
+				for i := range ns {
+					if ns[i].DeletionTimestamp == nil && ns[i].Status.Phase == "Running" {
+						running++
+					}
 				}
+				out["pods"] = map[string]any{"running": running, "total": len(ns)}
 			}
-			out["pods"] = map[string]any{"running": running, "total": len(ns)}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

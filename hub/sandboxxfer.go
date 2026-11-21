@@ -77,7 +77,7 @@ func (h *Hub) uploadSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, 
 		done <- res
 	}()
 
-	stderr := &syncBuffer{}
+	stderr := newBoundedBuffer(maxExecOutput)
 	runErr := h.streamExec(r.Context(), sc, pod, container,
 		// $1 rather than string interpolation: a path with a space or a quote
 		// would otherwise become shell syntax.
@@ -119,7 +119,8 @@ func (h *Hub) downloadSandbox(w http.ResponseWriter, r *http.Request, sc *scoped
 		return
 	}
 	if remote == "/" {
-		return // refusing the whole filesystem, before any bytes are promised
+		writeErr(w, api.BadRequest("refusing to download /", "pass a narrower path"))
+		return
 	}
 	pod, container, err := h.sandboxTarget(r, sc, kind, claim, ns)
 	if err != nil {
@@ -132,7 +133,7 @@ func (h *Hub) downloadSandbox(w http.ResponseWriter, r *http.Request, sc *scoped
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
 
-	stderr := &syncBuffer{}
+	stderr := newBoundedBuffer(maxExecOutput)
 	runErr := h.streamExec(r.Context(), sc, pod, container,
 		[]string{"sh", "-c", `exec tar -cf - -C "$1" -- "$2"`, "kp-download", path.Dir(remote), path.Base(remote)},
 		remotecommand.StreamOptions{Stdout: flushWriter{w: w, f: flusher}, Stderr: stderr})
@@ -192,6 +193,10 @@ func (h *Hub) sandboxTarget(r *http.Request, sc *scoped, kind *kinds.Kind, claim
 // in the hub's heap.
 func (h *Hub) streamExec(ctx context.Context, sc *scoped, pod *corev1.Pod, container string,
 	command []string, streams remotecommand.StreamOptions) error {
+	cs, err := clientsetFor(sc.cfg)
+	if err != nil {
+		return FromAPI(err)
+	}
 	opts := &corev1.PodExecOptions{
 		Container: container,
 		Command:   command,
@@ -199,7 +204,7 @@ func (h *Hub) streamExec(ctx context.Context, sc *scoped, pod *corev1.Pod, conta
 		Stdout:    streams.Stdout != nil,
 		Stderr:    streams.Stderr != nil,
 	}
-	request := clientsetFor(sc.cfg).CoreV1().RESTClient().Post().
+	request := cs.CoreV1().RESTClient().Post().
 		Resource("pods").
 		Namespace(pod.Namespace).
 		Name(pod.Name).
@@ -239,24 +244,35 @@ func relayTar(src io.Reader, dst io.Writer) relayResult {
 		if err != nil {
 			return fail(err)
 		}
+		switch h.Typeflag {
+		case tar.TypeReg, tar.TypeDir, tar.TypeLink, tar.TypeSymlink:
+		default:
+			return fail(fmt.Errorf("entry %q has unsupported tar type %q", h.Name, h.Typeflag))
+		}
 		name, ok := safeEntryName(h.Name)
 		if !ok {
 			return fail(fmt.Errorf("entry %q escapes the destination directory", h.Name))
 		}
 		h.Name = name
-		if h.Typeflag == tar.TypeLink || h.Typeflag == tar.TypeSymlink {
-			// A link target is read relative to the entry, so it gets the same
-			// treatment; a symlink whose target leaves the tree is the classic
-			// way to make the *next* entry write outside it.
-			if h.Typeflag == tar.TypeLink {
-				if target, ok := safeEntryName(h.Linkname); ok {
-					h.Linkname = target
-				} else {
-					return fail(fmt.Errorf("hard link %q points at %q, outside the destination", h.Name, h.Linkname))
-				}
+		switch h.Typeflag {
+		case tar.TypeLink:
+			target, ok := safeEntryName(h.Linkname)
+			if !ok {
+				return fail(fmt.Errorf("hard link %q points at %q, outside the destination", h.Name, h.Linkname))
+			}
+			h.Linkname = target
+		case tar.TypeSymlink:
+			// A symlink whose target leaves the tree lets subsequent entries
+			// follow it and write outside the destination directory.
+			if h.Linkname == "" || path.IsAbs(h.Linkname) {
+				return fail(fmt.Errorf("symlink %q points at %q, outside the destination", h.Name, h.Linkname))
+			}
+			resolved := path.Clean(path.Join(path.Dir(h.Name), h.Linkname))
+			if resolved == ".." || strings.HasPrefix(resolved, "../") || path.IsAbs(resolved) {
+				return fail(fmt.Errorf("symlink %q points at %q, outside the destination", h.Name, h.Linkname))
 			}
 		}
-		if h.Size > maxSandboxEntry {
+		if h.Size < 0 || h.Size > maxSandboxEntry {
 			return fail(fmt.Errorf("entry %q is %d bytes, over the %d limit", h.Name, h.Size, maxSandboxEntry))
 		}
 		if err := tw.WriteHeader(h); err != nil {

@@ -2,7 +2,7 @@
 
 本指南介绍如何在 KubePort 中提交单机与多机同步分布式训练作业（`TrainingJob` / 内部 `TrainJob`）、声明式超参网格实验组（`TrainJobGroup`）以及集群规模交付验收压测套件（`BenchmarkSuite`）。
 
-> **接口边界提示**：KubePort **仅通过中心 `kp-hub`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kpctl train submit -f` 或 `kp-hub` `/v1/workspaces/{ws}/trainingJobs` 接口提交，由控制面自动下发至队列锚定的算力子集群。
+> **接口边界提示**：KubePort **仅通过中心 `kp-hub`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kpctl train submit -f` 或 `kp-hub` `/v1/workspaces/{ws}/trainjobs` 接口提交，由控制面自动下发至算力子集群。
 
 ## 1. 大规模分布式训练的四项工程准则
 
@@ -65,25 +65,25 @@ spec:
 - **`Ray` 模式**：Rank `0` 作为 Ray Head 启动并运行入口脚本，其余节点连接 `${MASTER_ADDR}:6379` 组建专属集群；
 - **`MPI` 模式**：各节点依托无头服务 FQDN `{job}-{0..N-1}.{job}-master.{workspace}.svc` 生成节点列表，由 Rank `0` 发起并行计算。
 
-## 3. 作业运行观测、历史轮次日志与原地诊断
+## 3. 作业运行观测与日志查看
 
 ```console
-# 提交训练作业并查看状态与重试轮次 (attempt)
+# 提交训练作业并查看状态与详情
 $ kpctl --workspace team-nlp train submit -f trainjob.yaml
 $ kpctl --workspace team-nlp train list
+$ kpctl --workspace team-nlp train get llama3-70b-pretrain
 
-# 流式查看主节点实时日志，或回溯上一次容错重启前指定 Rank 的崩溃日志
+# 流式查看主节点实时日志或拉取最近 N 行日志
 $ kpctl --workspace team-nlp train logs llama3-70b-pretrain -f
-$ kpctl --workspace team-nlp train logs llama3-70b-pretrain --rank 2 --attempt prev
+$ kpctl --workspace team-nlp train logs llama3-70b-pretrain --tail 500
 
-# 出现集合通信挂起或慢节点拖尾时，进入运行态 Worker 现场诊断或执行一键归因
-$ kpctl --workspace team-nlp train exec llama3-70b-pretrain
-$ kpctl --workspace team-nlp diagnose trainjob/llama3-70b-pretrain
+# 主动中止训练作业
+$ kpctl --workspace team-nlp train stop llama3-70b-pretrain
 ```
 
-## 4. 受控并发超参网格搜索（`TrainJobGroup`）
+## 4. 超参网格搜索实验组（`TrainJobGroup`）
 
-对比多维超参数组合时，提交带 `sweep` 网格与 `maxParallelism` 并发窗口控制的 `TrainJobGroup`：
+对比多维超参数组合时，提交带 `sweep` 网格配置的 `TrainJobGroup`（支持 `Sequential` 顺序执行与 `Parallel` 并行执行两种 `mode`）：
 
 ```yaml
 apiVersion: train.scclabs.dev/v1alpha1
@@ -95,7 +95,6 @@ spec:
   workspace: team-nlp
   displayName: "Qwen 微调超参网格实验 (3×2=6组)"
   mode: Parallel
-  maxParallelism: 3
   sweep:
     envKeys: ["LR", "BATCH_SIZE"]
     values:

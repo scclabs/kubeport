@@ -73,6 +73,10 @@ IMAGE_LOAD="${IMAGE_LOAD:-1}"
 EXTERNAL_CLUSTER=0
 [ -n "${KP_E2E_KUBECONFIG:-}" ] && EXTERNAL_CLUSTER=1
 
+phase() { printf '\n==> %s\n' "$*"; }
+log()   { printf '    %s\n' "$*"; }
+die()   { printf 'e2e: %s\n' "$*" >&2; exit 1; }
+
 # The time box. Two layers on purpose: the Go test's own budget makes a hung
 # poll name its assertion, and this outer cap keeps kind create, image build
 # and helm install inside the job's budget too.
@@ -82,9 +86,6 @@ BUDGET_SECONDS="$(python3 -I -c \
   "$BUDGET")" || die "E2E_BUDGET must look like 45s, 10m or 2h"
 START=$(date +%s)
 
-phase() { printf '\n==> %s\n' "$*"; }
-log()   { printf '    %s\n' "$*"; }
-die()   { printf 'e2e: %s\n' "$*" >&2; exit 1; }
 elapsed() { echo $(( $(date +%s) - START )); }
 remaining() { echo $(( BUDGET_SECONDS - $(elapsed) )); }
 
@@ -104,6 +105,7 @@ require_budget() {
 for tool in docker helm kubectl go python3 curl; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
 done
+TARGET_ARCH="${TARGET_ARCH:-$(go env GOARCH 2>/dev/null || echo amd64)}"
 # Only the kinds path needs kind: a vcluster (IMAGE_LOAD=0) is addressed purely
 # through the kubeconfig handed in.
 if [ "$IMAGE_LOAD" = 1 ] || [ "$EXTERNAL_CLUSTER" = 0 ]; then
@@ -142,9 +144,9 @@ trap cleanup EXIT
 # makes this test *this commit*: installing the last published image would
 # prove nothing about the tree being merged.
 require_budget 120 "operator build"
-phase "building kp-all-in-one (linux/amd64) from this tree"
+phase "building kp-all-in-one (linux/${TARGET_ARCH}) from this tree"
 mkdir -p .e2e/bin
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" go build -trimpath \
   -o .e2e/bin/kp-all-in-one ./cmd/kp-all-in-one
 
 # Hand-rolled image instead of the repo Dockerfile: that one also runs a bun
@@ -160,7 +162,7 @@ COPY kp-all-in-one /usr/local/bin/component
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/component"]
 EOF
-docker build -q -t "${IMAGE_REPO}:${IMAGE_TAG}" "$TMPCTX" >/dev/null
+docker build -q --platform "linux/${TARGET_ARCH}" -t "${IMAGE_REPO}:${IMAGE_TAG}" "$TMPCTX" >/dev/null
 rm -rf "$TMPCTX"
 
 # --- 1. The cluster ---------------------------------------------------------
@@ -201,7 +203,7 @@ FIXTURE_IMAGE="${FIXTURE_IMAGE:-kp-e2e/fixture:1}"
 phase "building the fixture image ${FIXTURE_IMAGE} from ${FIXTURE_BASE}"
 TMPFIX="$(mktemp -d)"
 printf 'FROM %s\n' "$FIXTURE_BASE" > "$TMPFIX/Dockerfile"
-docker build -q --platform linux/amd64 -t "$FIXTURE_IMAGE" "$TMPFIX" >/dev/null \
+docker build -q --platform "linux/${TARGET_ARCH}" -t "$FIXTURE_IMAGE" "$TMPFIX" >/dev/null \
   || die "build ${FIXTURE_IMAGE} from ${FIXTURE_BASE}"
 rm -rf "$TMPFIX"
 
@@ -212,7 +214,7 @@ rm -rf "$TMPFIX"
 HELPER_IMAGE="${HELPER_IMAGE:-${IMAGE_REPO%/*}/image-helper:${IMAGE_TAG}}"
 require_budget 90 "image helper build"
 phase "building ${HELPER_IMAGE} from this tree"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" go build -trimpath \
   -o .e2e/bin/image-helper ./cmd/image-helper
 TMPHELP="$(mktemp -d)"
 cp .e2e/bin/image-helper "$TMPHELP/image-helper"
@@ -223,7 +225,7 @@ COPY image-helper /usr/local/bin/component
 # are owned by whatever uid the devbox's image ran as.
 ENTRYPOINT ["/usr/local/bin/component"]
 EOF
-docker build -q -t "$HELPER_IMAGE" "$TMPHELP" >/dev/null
+docker build -q --platform "linux/${TARGET_ARCH}" -t "$HELPER_IMAGE" "$TMPHELP" >/dev/null
 rm -rf "$TMPHELP"
 
 # The in-cluster registry the snapshot pushes into. Pulled here so a registry
@@ -237,7 +239,7 @@ docker image inspect "$REGISTRY_IMAGE" >/dev/null 2>&1 || docker pull -q "$REGIS
 # Dockerfile flattens it to this machine's platform so the import succeeds.
 TMPREG="$(mktemp -d)"
 printf 'FROM %s\n' "$REGISTRY_IMAGE" > "$TMPREG/Dockerfile"
-docker build -q --platform linux/amd64 -t "$REGISTRY_IMAGE" "$TMPREG" >/dev/null \
+docker build -q --platform "linux/${TARGET_ARCH}" -t "$REGISTRY_IMAGE" "$TMPREG" >/dev/null \
   || die "flatten ${REGISTRY_IMAGE} to one platform"
 rm -rf "$TMPREG"
 
@@ -258,10 +260,8 @@ phase "installing charts/kp-cluster"
 # allInOne is what this exercises: one process, every module, so the Workspace
 # and DevBox reconcilers come from the same build under test. The agent is off
 # (no hub to register with) and the fileagent too (no tenant has a volume).
-# Metrics move to :0 because nothing scrapes them. Health stays on its port:
-# `--health-addr=:0` opens no listener, and the chart would then be probing a
-# closed port — the kubelet kills the container every 15 seconds and the Helm
-# install times out with a crash loop that looks like a reconciler bug.
+# Metrics move to :0 because nothing scrapes them. Health stays on its port so
+# the Deployment exercises real /healthz and /readyz kubelet probes.
 helm upgrade --install "$RELEASE" charts/kp-cluster \
   --namespace "$NAMESPACE" --create-namespace \
   --set deploymentMode=allInOne \
@@ -272,7 +272,7 @@ helm upgrade --install "$RELEASE" charts/kp-cluster \
   --set agent.enabled=false \
   --set fileagent.enabled=false \
   --set operator.metricsAddr=":0" \
-  --set operator.healthAddr=":0" \
+  --set operator.healthAddr=":8082" \
   --wait --timeout 3m
 
 phase "waiting for the operator deployment to be Available"
@@ -352,8 +352,7 @@ exported=0
 # The budget outlives the fixture's own timeoutSeconds (300) on purpose: the
 # build controller is what turns an overrunning build into a Failed phase with a
 # reason, and a poll that gives up first reports "did not finish" — true, and
-# useless. Ten seconds of slack past the build's own deadline is enough for the
-# controller's 10s requeue to observe it.
+# useless.
 for _ in $(seq 1 900); do
   phase_now="$(kubectl -n e2e get imagebuild e2e-snapshot -o jsonpath='{.status.phase}' 2>/dev/null || true)"
   case "$phase_now" in
@@ -368,7 +367,7 @@ for _ in $(seq 1 900); do
 done
 if [ "$exported" != 1 ]; then
   dump_export_failure
-  die "image export did not finish in 900s (200s past the build's own timeoutSeconds)"
+  die "image export did not finish in 900s (600s past the build's own 300s timeoutSeconds)"
 fi
 
 # The push landed somewhere real: read the registry back. The helper's status

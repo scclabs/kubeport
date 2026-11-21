@@ -47,7 +47,7 @@ spec:
 $ kpctl --workspace team-nlp storage volume list
 $ kpctl --workspace team-nlp storage ls shared-lustre:/checkpoints
 $ kpctl --workspace team-nlp storage cp ./src shared-lustre:/code/src
-$ kpctl --workspace team-nlp storage cp shared-lustre:/checkpoints/lora-v1 ./local-lora-v1
+$ kpctl --workspace team-nlp storage cp shared-lustre:/checkpoints/lora-v1 ./local-lora-v1.tar
 ```
 
 ## 2. 四合一声明式镜像生产（`image`）
@@ -65,9 +65,9 @@ $ kpctl --workspace team-nlp storage cp shared-lustre:/checkpoints/lora-v1 ./loc
 
 ```console
 $ kpctl --workspace team-nlp image list
-$ kpctl --workspace team-nlp image build vllm-custom \
-    --source git://git.kubeport.internal/team-nlp/custom-vllm.git \
-    --dockerfile docker/Dockerfile \
+$ kpctl --workspace team-nlp image build harbor.kubeport.internal/team-nlp/vllm-custom:v1 \
+    --context https://git.kubeport.internal/team-nlp/custom-vllm.git \
+    -f docker/Dockerfile \
     --wait
 ```
 
@@ -121,4 +121,4 @@ spec:
 }
 ```
 
-智能体可组合调用 `kp_instancetype_list`、`kp_devbox_create`、`kp_image_build`、`kp_train_submit`、`kp_workload_metrics_summary` 与 `kp_workload_diagnose` 自主完成从编码构建到故障归因的全闭环操作。
+智能体可组合调用内置 MCP 工具：`kp_cluster_list`、`kp_instancetype_list`、`kp_devbox_create`、`kp_image_build`、`kp_train_submit`、`kp_rl_submit`、`kp_sandbox_claim`、`kp_sandbox_exec`、`kp_logs` 与 `kp_schema`，自主完成从容量探测、镜像构建、作业提交到日志排查的全闭环操作。

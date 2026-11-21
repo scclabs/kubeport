@@ -2,8 +2,9 @@
 
 kubeport is a modular monorepo for cloud-native AI compute: dev machines, training, inference,
 image dock, storage, catalog, metering, RL and high-density sandboxes — plus
-`kubeport-hub`, the multi-cluster aggregation plane, and `kpctl`. Module path
-`github.com/scclabs/kubeport` (Go 1.25); the API contract is a nested module, `apis`.
+`kp-hub`, the API gateway and multi-cluster aggregation plane (supporting both
+`--mode=standalone` and `--mode=fleet`), and `kpctl`. Module path
+`github.com/scclabs/kubeport` (Go 1.26; nested `apis` module targets Go 1.25).
 
 ## The one rule that matters
 
@@ -26,14 +27,14 @@ apis/                    its own Go module: github.com/scclabs/kubeport/apis
   {group}/v1alpha1/      CRD types — the only cross-module contract
   wellknown/             labels, annotations, finalizers, fixed names
   scheme/, internal/scheme/   one registration point; typed SchemeBuilder
-pkg/                     stateless libraries (kubeutil, tunnel, harbor, testenv, operators)
+pkg/                     stateless libraries (kubeutil, tunnel, harbor, testenv, operators, kinds, schema)
 modules/{name}/          one module: controller/ + pkg/ + AGENTS.md
 hub/                     kp-hub: semantic API, console host, tunnel server
   server/                HTTP mechanics only: router, middleware, MapError, console
   http_table.go          the one place a Routes table is built from Hub methods
 cli/                     kpctl (ui = shared types, hubapi = API client, cmd = commands)
 cmd/                     thin entrypoints; they compose modules, nothing else
-charts/                  kubeport-hub, kubeport-cluster (CRDs live here, and envtest loads them)
+charts/                  kp-hub, kp-cluster (CRDs live here, and envtest loads them)
 web/                     React console
 test/boundary/           architecture tests
 ```
@@ -84,7 +85,7 @@ make test-integration     # envtest: real apiserver + the chart's CRDs
 make e2e                  # kind + Helm + this tree's operator, end to end
 ```
 
-`make verify` fails if generated code is stale; commit generated files.
+`make verify` fails if generated code or CRDs are stale; commit generated files.
 
 ### The three test tiers
 
@@ -123,7 +124,7 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 - **Status, not logs.** Reconcilers report through `status.phase`/`status.conditions`;
   `pkg/kubeutil.SetCondition` is canonical. Nothing waits by scraping logs — `kpctl
   --wait` polls status.
-- **Idempotency.** Create paths honour the `scclabs.dev/idempotency-key`
+- **Idempotency.** Create paths honour the `kubeport.scclabs.dev/idempotency-key`
   annotation, so an agent may retry a `kpctl` call after a timeout.
 - **Fixed secret names** (`ImagePullSecretName`, `DevBoxDockerConfigSecret`, …) live
   in `apis/wellknown`. Read the constant; never retype the string.
@@ -138,8 +139,9 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 4. Wire it into the right `cmd/*` entrypoint, then `make generate manifests && make test lint`.
 
 Adding a kind: edit the group's `types.go`, `make generate manifests`, add the
-reconciler, and update `cli/schema.go` so `kpctl schema` knows it — an agent that
-cannot introspect a kind will invent its fields.
+reconciler, and update `pkg/kinds/kinds.go` and `pkg/schema/schema.go` so `kpctl schema`,
+MCP tools, and `/v1/openapi.json` know it — an agent that cannot introspect a kind will
+invent its fields.
 
 ## Delivery and credentials
 

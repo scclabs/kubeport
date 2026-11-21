@@ -27,6 +27,10 @@ spec:
         app.kubernetes.io/name: kubeport
         app.kubernetes.io/component: agent
         app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "kp-cluster.serviceAccountName" . }}
       securityContext:
@@ -52,15 +56,16 @@ spec:
             # The agent holds no long-lived credential: it presents the
             # per-cluster client certificate issued for this cluster only.
             - name: KP_CLUSTER_NAME
-              value: {{ .Values.agent.clusterName | default .Release.Name }}
+              value: {{ .Values.agent.clusterName | default .Release.Name | quote }}
+          {{- if .Values.agent.certSecret }}
           volumeMounts:
-            {{- if .Values.agent.certSecret }}
-            # Only needed when the certificate is provisioned out of band: with
-            # a bootstrap token the agent enrolls and needs no files.
+            # Mounted when the certificate is provisioned out of band (preferred
+            # for production because in-memory bootstrap enrollment does not
+            # survive pod restarts).
             - name: agent-tls
               mountPath: /etc/kubeport/tls
               readOnly: true
-            {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.agent.resources | nindent 12 }}
           securityContext:
@@ -68,11 +73,19 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+      {{- if .Values.agent.certSecret }}
       volumes:
-        {{- if .Values.agent.certSecret }}
         - name: agent-tls
           secret:
             secretName: {{ .Values.agent.certSecret }}
             optional: false
-        {{- end }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 {{- end }}

@@ -44,7 +44,7 @@ rules:
       - nodes
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["apps"]
-    resources: ["statefulsets", "deployments", "replicasets", "controllerrevisions"]
+    resources: ["statefulsets", "deployments", "daemonsets", "replicasets", "controllerrevisions"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Tenancy materialization is the one reconciler that writes RBAC and quota
   # objects rather than kubeport kinds: the Workspace controller creates a
@@ -101,7 +101,7 @@ rules:
     resources: ["leaderworkersets"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["storage.k8s.io"]
-    resources: ["storageclasses", "csidrivers"]
+    resources: ["storageclasses", "csidrivers", "volumeattachments"]
     verbs: ["get", "list", "watch"]
   # Impersonation is how kp-hub authorizes: it resolves the caller, then
   # forwards the request carrying Impersonate-User/Impersonate-Group, and this

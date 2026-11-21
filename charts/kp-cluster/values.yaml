@@ -60,7 +60,6 @@ operator:
       memory: 1Gi
   metricsAddr: ":8081"
   healthAddr: ":8082"
-  logLevel: info
 
 # Cluster registration. Without agent.enabled the cluster still runs
 # standalone; the hub simply cannot see it.
@@ -71,12 +70,12 @@ agent:
   hubURL: ""
   clusterName: ""
   # One-time token minted by `kpctl cluster join`. The agent exchanges it for
-  # this cluster's client certificate on first start, so no certificate has to
-  # be moved by hand. A restarted pod does not need a new token: it re-reads
-  # its existing certificate.
+  # this cluster's client certificate in memory on startup. Because bootstrap
+  # tokens are single-use and enrolled certificates are not persisted across
+  # pod restarts, use certSecret for long-lived production deployments.
   bootstrapToken: ""
-  # Alternative to bootstrapToken: a Secret holding tls.crt/tls.key/ca.crt that
-  # was provisioned out of band (an on-prem CA, a sealed secret).
+  # Preferred for production: a Secret holding tls.crt/tls.key/ca.crt that
+  # was provisioned out of band (an on-prem CA, cert-manager, or a sealed secret).
   certSecret: ""
   replicas: 1
   resources:
@@ -86,13 +85,6 @@ agent:
     limits:
       cpu: 500m
       memory: 512Mi
-
-# Runtime classes the sandbox module expects. Empty means "install the CRDs but
-# leave pool admission to the cluster admin".
-sandbox:
-  runtimeClasses: []
-  #  - gvisor
-  #  - kata
 
 # Volume file transfer: `kpctl storage ls` and `kpctl storage cp`.
 #
@@ -138,7 +130,10 @@ fileagent:
 #     --set api.clusterName=gpu-bj-1 --set api.keysSecret=kp-api-keys
 api:
   enabled: false
-  replicas: 2
+  # Default to 1 replica so ephemeral STS keys remain consistent when
+  # api.sts.signingKeySecret is unset. Set api.sts.signingKeySecret before
+  # scaling api.replicas > 1.
+  replicas: 1
   listenAddr: ":8080"
   # Logical cluster name reported by /v1/version and /api/v1/clusters.
   # Empty defaults to .Release.Name.

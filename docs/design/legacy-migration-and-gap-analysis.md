@@ -13,9 +13,9 @@
 3. **[wutz/workspace/pkg/instancetype](https://pkg.go.dev/github.com/wutz/workspace/pkg/instancetype) & [pkg/kf](https://pkg.go.dev/github.com/wutz/workspace/pkg/kf) (`v0.5.2`)**：已 100% 合入 [租户工作空间详细设计](./workspace.md)（完整保留 GPU `Class` 自动推导、调度器等价 `PodRequests` 公式、离散可启动数计算与 Kueue `v1beta2` 非结构化投影）。
 4. **《云原生一站式 AI 训推平台 PRD v3.0》与《kubeport 模块化单仓搬迁架构设计》**：已将其中关于 `devpilot`、`trainpilot`、`inferpilot`、`storage`、`fileserver`、`modeldock` 的全部技术架构点（剥离免费商业包装后）100% 合入各对应模块详细设计文档。
 
-### 1.2 待接入本地仓库目录进行源码级二次逐文件核对的子仓库清单
+### 1.2 未公开私有子仓库核对范围说明
 
-> **本地文件夹授权提示**：当前工作区仅连接了 `/Users/wutz/dev/kubeport`，而 `wutz/devpilot`、`wutz/trainpilot`、`wutz/inferpilot`、`wutz/fileserver`、`wutz/modeldock`、`wutz/kubemeter`（以及 `wutz/workspace`、`wutz/sshgateway` 仓内未发布至 `pkg.go.dev` 的内部 Markdown 设计文档）属于未公开索引的私有仓库或位于当前授权目录之外。若你本机存有这些原仓库副本（例如 `/Users/wutz/dev/devpilot` 等或上级目录），将其加入 **Connected Folders（已连接文件夹）** 后即可继续对原仓内每一份 `.md` 与源码做 1:1 逐文件比对补遗。
+> **说明**：`wutz/devpilot`、`wutz/trainpilot`、`wutz/inferpilot`、`wutz/fileserver`、`wutz/modeldock`、`wutz/kubemeter` 以及 `wutz/workspace`、`wutz/sshgateway` 仓内未发布至 `pkg.go.dev` 的私有文档未包含在本仓库内；当前合仓设计以上述已公开 API 契约与 PRD v3.0 为基线，后续如引入原私有仓文档可继续逐文件核对补遗。
 
 ## 2. 本轮核查追回并全量补入文档的 18 项原设计遗漏清单
 

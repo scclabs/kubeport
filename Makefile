@@ -40,7 +40,15 @@ RBDIR     := charts/kp-cluster/rbac
 APIS_DIR  := $(CURDIR)/apis
 BOILERPLATE := $(CURDIR)/hack/boilerplate.go.txt
 
-BINARIES := kpctl kp-hub kp-cluster-agent kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload
+COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS  := -s -w \
+	-X $(MODULE)/pkg/version.Version=$(TAG) \
+	-X $(MODULE)/pkg/version.Commit=$(COMMIT) \
+	-X $(MODULE)/pkg/version.BuildDate=$(BUILD_DATE) \
+	-X $(MODULE)/hub.Version=$(TAG)
+
+BINARIES := kpctl kp-hub kp-cluster-agent kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload image-helper
 
 .PHONY: all
 all: fmt vet generate manifests build
@@ -62,17 +70,24 @@ build: web ## Build every binary into bin/.
 	@mkdir -p bin
 	@for b in $(BINARIES); do \
 		echo "building bin/$$b"; \
-		tags=""; if [ "$$b" = "kp-hub" ]; then tags="-tags console"; fi; \
-		CGO_ENABLED=0 $(GO) build $(GOFLAGS) $$tags -trimpath -o bin/$$b ./cmd/$$b || exit 1; \
+		tags=""; \
+		if [ "$$b" = "kp-hub" ] && [ -f web/console/dist/index.html ]; then tags="-tags console"; fi; \
+		CGO_ENABLED=0 $(GO) build $(GOFLAGS) $$tags -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b || exit 1; \
 	done
 
 # The web/ lockfile is bun.lock, so bun is preferred; npm works too and is what
 # a contributor without bun will have.
 .PHONY: web
-web: ## Build the console bundle into web/dist (embedded into kp-hub).
-	@cd web && { command -v bun >/dev/null 2>&1 && bun install --frozen-lockfile && bun run build; } \
-		|| { command -v npm >/dev/null 2>&1 && npm install --no-package-lock && npm run build; } \
-		|| { echo "neither bun nor npm found; skipping console build"; exit 0; }
+web: ## Build the console bundle into web/dist and sync to web/console/dist (embedded into kp-hub).
+	@if command -v bun >/dev/null 2>&1; then \
+		(cd web && bun install --frozen-lockfile && bun run build); \
+	elif command -v npm >/dev/null 2>&1; then \
+		(cd web && npm install --no-package-lock && npm run build); \
+	else \
+		echo "neither bun nor npm found; skipping console build"; \
+		exit 0; \
+	fi
+	@rm -rf web/console/dist && cp -R web/dist web/console/dist
 
 .PHONY: web-dev
 web-dev: ## Run the console dev server against a local hub.
@@ -120,11 +135,10 @@ manifests: $(CONTROLLER_GEN) ## Render CRDs into the cluster chart (also the env
 # set — which is exactly what used to happen here.
 
 .PHONY: test
-test: manifests $(SETUP_ENVTEST) ## Unit tests only (fast, no cluster). Scope with MOD=devbox.
+test: ## Unit tests only (fast, no cluster). Scope with MOD=devbox.
 	@# No -tags=integration: anything behind that tag is invisible to this
 	@# target by construction, so the timeout budget belongs to the slow tiers.
-	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) --bin-dir $(LOCALBIN) -p path)" \
-		$(GO) test $(if $(MOD),./modules/$(MOD)/...,./...)
+	$(GO) test $(if $(MOD),./modules/$(MOD)/...,./...)
 ifeq ($(MOD),)
 	@cd $(APIS_DIR) && $(GO) test ./...
 endif
@@ -173,8 +187,13 @@ verify: generate manifests ## Fail if generated files are stale.
 	@# Only the files controller-gen owns. Comparing every '*.go' made this gate
 	@# equivalent to "refuse to run on a dirty tree" — a working change always
 	@# failed it, so the one thing it exists to catch went unnoticed.
-	@git diff --exit-code --stat -- '*zz_generated*.go' 'charts/kp-cluster/rbac' || \
+	@git diff --exit-code --stat -- '*zz_generated*.go' '$(CRD_DIR)' '$(RBDIR)' || \
 		{ echo "generated files are stale: run 'make generate manifests' and commit"; exit 1; }
+	@untracked="$$(git ls-files --others --exclude-standard -- '$(CRD_DIR)' 'apis/**/*zz_generated*.go')"; \
+	if [ -n "$$untracked" ]; then \
+		echo "untracked generated files found:"; echo "$$untracked"; \
+		echo "commit them after running 'make generate manifests'"; exit 1; \
+	fi
 
 $(LOCALBIN):
 	@mkdir -p $(LOCALBIN)
@@ -196,15 +215,18 @@ $(SETUP_ENVTEST): | $(LOCALBIN)
 .PHONY: images
 images: ## Build multi-arch-free local images for every component.
 	@for b in kp-hub kp-cluster-agent kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload; do \
-		docker build --build-arg BIN=$$b -t $(REGISTRY)/$$b:$(TAG) . || exit 1; \
+		docker build --build-arg BIN=$$b --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/$$b:$(TAG) . || exit 1; \
 	done
+	docker build -f Dockerfile.image-helper --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/image-helper:$(TAG) .
 
 .PHONY: chart-hub
 chart-hub: ## Package the hub chart.
+	@mkdir -p dist
 	helm package charts/kp-hub --destination dist
 
 .PHONY: chart-cluster
 chart-cluster: ## Package the cluster chart.
+	@mkdir -p dist
 	helm package charts/kp-cluster --destination dist
 
 .PHONY: help

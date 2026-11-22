@@ -127,6 +127,38 @@ func (h *Hub) V1WorkspaceMeteringHandler(w http.ResponseWriter, r *http.Request)
 	h.v1WorkspaceMetering(w, r)
 }
 
+// V1MeteringRecordsHandler serves GET /v1/metering/records and
+// GET /v1/workspaces/{workspace}/meteringRecords.
+func (h *Hub) V1MeteringRecordsHandler(w http.ResponseWriter, r *http.Request) {
+	h.meteringRecords(w, r)
+}
+
+// V1TenantsHandler serves GET/POST /v1/tenants (fleet mode).
+func (h *Hub) V1TenantsHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1Tenants(w, r)
+}
+
+// V1TenantHandler serves GET/DELETE /v1/tenants/{tenant} and
+// POST /v1/tenants/{tenant}:suspend|:resume (fleet mode).
+func (h *Hub) V1TenantHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1Tenant(w, r)
+}
+
+// V1TenantMeteringRecordsHandler serves GET /v1/tenants/{tenant}/meteringRecords (fleet mode).
+func (h *Hub) V1TenantMeteringRecordsHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1TenantMeteringRecords(w, r)
+}
+
+// V1WorkspaceRoutingQueuesHandler serves GET/POST /v1/workspaces/{workspace}/routingQueues (fleet mode).
+func (h *Hub) V1WorkspaceRoutingQueuesHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1WorkspaceRoutingQueues(w, r)
+}
+
+// V1WorkspaceRoutingQueueHandler serves GET/DELETE /v1/workspaces/{workspace}/routingQueues/{queue} (fleet mode).
+func (h *Hub) V1WorkspaceRoutingQueueHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1WorkspaceRoutingQueue(w, r)
+}
+
 // V1WorkspaceWorkloadsHandler serves GET /v1/workspaces/{workspace}/workloads.
 func (h *Hub) V1WorkspaceWorkloadsHandler(w http.ResponseWriter, r *http.Request) {
 	h.v1WorkspaceWorkloads(w, r)

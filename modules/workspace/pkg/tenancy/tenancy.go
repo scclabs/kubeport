@@ -356,10 +356,14 @@ const QuotaName = "kp-tenant-quota"
 // ResourceQuota derives the namespace hard limits from the workspace quota.
 //
 // Only limits that are actually set are emitted: a zero field means "no cap",
-// and emitting zero would block the namespace entirely.
+// and emitting zero would block the namespace entirely — except when
+// ws.Spec.Suspend is true, where pods is hard-capped at 0 as the cluster-level
+// freeze enforcement primitive (blocking new compute while keeping storage).
 func ResourceQuota(ws *workspacev1alpha1.Workspace, namespace string) *corev1.ResourceQuota {
 	hard := corev1.ResourceList{}
-	if n := ws.Spec.Quota.MaxConcurrentJobs; n > 0 {
+	if ws.Spec.Suspend {
+		hard["pods"] = *resource.NewQuantity(0, resource.DecimalSI)
+	} else if n := ws.Spec.Quota.MaxConcurrentJobs; n > 0 {
 		hard["pods"] = *resource.NewQuantity(int64(n), resource.DecimalSI)
 	}
 	if g := ws.Spec.Quota.MaxStorageGiB; g > 0 {

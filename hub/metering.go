@@ -16,16 +16,21 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
 	"math/big"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/hub/api"
+	"github.com/scclabs/kubeport/hub/store"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
@@ -245,4 +250,233 @@ func trimDecimal(s string) string {
 		return "0"
 	}
 	return s
+}
+
+// meteringRecords answers GET /v1/metering/records and
+// GET /v1/workspaces/{workspace}/meteringRecords.
+//
+// Unlike the legacy summary rollup, this endpoint emits raw physical usage
+// slices with opaque externalLabels and cursor pagination — strictly without
+// pricing, currency, or account balances — so upper-layer billing systems
+// (Layer 3) can pull metering reliably as an idempotent outbox.
+func (h *Hub) meteringRecords(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	ws := chi.URLParam(r, "workspace")
+	if ws == "" {
+		ws = q.Get("workspace")
+	}
+	if ws == "" {
+		ws = r.Header.Get(api.HeaderWorkspace)
+	}
+	ws = resolveWorkspace(p, ws)
+
+	cluster := q.Get("cluster")
+	if cluster == "" {
+		cluster = r.Header.Get(api.HeaderCluster)
+	}
+	if err := p.Authorize(cluster, ws); err != nil {
+		writeErr(w, api.Forbidden(err.Error(), ""))
+		return
+	}
+
+	from, to, err := parseWindow(q.Get("from"), q.Get("to"))
+	if err != nil {
+		writeErr(w, api.BadRequest("invalid time window: "+err.Error(), "pass RFC3339 timestamps for from and to"))
+		return
+	}
+	pageSize := parsePageSize(q.Get("page_size"), 100, 1000)
+	pageToken := q.Get("page_token")
+	metric := strings.TrimSpace(q.Get("metric"))
+
+	if h.isStandalone() {
+		if cluster != "" && cluster != h.cfg.ClusterName {
+			writeErr(w, api.NotFound("cluster "+cluster+" not found", "this gateway is running in standalone mode for cluster "+h.cfg.ClusterName))
+			return
+		}
+		page, err := h.standaloneMeteringRecords(r.Context(), p, ws, metric, from, to, pageSize, pageToken)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, page)
+		return
+	}
+
+	page, err := h.store.ListMeteringRecords(r.Context(), &store.MeteringFilter{
+		TenantID:          q.Get("tenant_id"),
+		IncludeSubTenants: q.Get("include_sub_tenants") == "true",
+		Workspace:         ws,
+		Cluster:           cluster,
+		Metric:            metric,
+		From:              from,
+		To:                to,
+		PageSize:          pageSize,
+		PageToken:         pageToken,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (h *Hub) standaloneMeteringRecords(
+	ctx context.Context,
+	p *identity.Principal,
+	ws, metric string,
+	from, to *time.Time,
+	pageSize int,
+	pageToken string,
+) (store.MeteringPage, error) {
+	sc, err := h.scope(ctx, p, h.cfg.ClusterName, ws)
+	if err != nil {
+		return store.MeteringPage{}, FromAPI(err)
+	}
+	found, err := kinds.LookupKind("usagerecord")
+	if err != nil {
+		return store.MeteringPage{}, err
+	}
+	ns := ""
+	if ws != "" {
+		ns = wellknown.WorkspaceNamespace(ws)
+	}
+	res := sc.dyn.Resource(kinds.GVR(&found)).Namespace(ns)
+	var items []unstructured.Unstructured
+	cont := ""
+	for {
+		list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
+		if err != nil {
+			return store.MeteringPage{}, FromAPI(err)
+		}
+		items = append(items, list.Items...)
+		cont = list.GetContinue()
+		if cont == "" {
+			break
+		}
+	}
+
+	matched := make([]store.MeteringRecord, 0, len(items))
+	for i := range items {
+		u := &items[i]
+		spec, _ := u.Object["spec"].(map[string]any)
+		if spec == nil {
+			continue
+		}
+		recWS := asString(spec["workspace"])
+		if ws != "" && recWS != ws {
+			continue
+		}
+		recMetric := asString(spec["metric"])
+		if metric != "" && recMetric != metric {
+			continue
+		}
+		start, _ := asTime(spec["windowStart"])
+		end, _ := asTime(spec["windowEnd"])
+		if !overlaps(start, end, from, to) {
+			continue
+		}
+		rec := store.MeteringRecord{
+			ID:             u.GetNamespace() + "/" + u.GetName(),
+			Workspace:      recWS,
+			Cluster:        h.cfg.ClusterName,
+			WorkloadKind:   asString(spec["workloadType"]),
+			ResourceType:   asString(spec["resourcePool"]),
+			Metric:         recMetric,
+			Quantity:       asString(spec["quantity"]),
+			ExternalLabels: extractSpecExternalLabels(spec, u.GetAnnotations()),
+			CreatedAt:      u.GetCreationTimestamp().UTC(),
+		}
+		if start != nil {
+			rec.WindowStart = start.UTC()
+		}
+		if end != nil {
+			rec.WindowEnd = end.UTC()
+			if start != nil && end.After(*start) {
+				rec.UsageSeconds = int64(end.Sub(*start).Seconds())
+			}
+		}
+		matched = append(matched, rec)
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if !matched[i].CreatedAt.Equal(matched[j].CreatedAt) {
+			return matched[i].CreatedAt.Before(matched[j].CreatedAt)
+		}
+		return matched[i].ID < matched[j].ID
+	})
+
+	total := len(matched)
+	offset := decodeCursorOffset(pageToken)
+	if offset > total {
+		offset = total
+	}
+	endIdx := offset + pageSize
+	if endIdx > total {
+		endIdx = total
+	}
+	pageItems := make([]store.MeteringRecord, endIdx-offset)
+	copy(pageItems, matched[offset:endIdx])
+	page := store.MeteringPage{
+		Items:     pageItems,
+		TotalSize: total,
+	}
+	if endIdx < total {
+		page.NextPageToken = encodeCursorOffset(endIdx)
+	}
+	return page, nil
+}
+
+func extractSpecExternalLabels(spec map[string]any, annotations map[string]string) map[string]string {
+	out := wellknown.ExtractExternalLabels(annotations)
+	if raw, ok := spec["externalLabels"].(map[string]any); ok {
+		for k, v := range raw {
+			if s, ok := v.(string); ok {
+				if out == nil {
+					out = map[string]string{}
+				}
+				out[k] = s
+			}
+		}
+	}
+	return out
+}
+
+func parsePageSize(raw string, def, maxSize int) int {
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return def
+	}
+	if n > maxSize {
+		return maxSize
+	}
+	return n
+}
+
+func encodeCursorOffset(offset int) string {
+	return base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset)))
+}
+
+func decodeCursorOffset(token string) int {
+	if token == "" {
+		return 0
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return 0
+	}
+	s := string(raw)
+	if len(s) < 3 || s[:2] != "o:" {
+		return 0
+	}
+	n, err := strconv.Atoi(s[2:])
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }

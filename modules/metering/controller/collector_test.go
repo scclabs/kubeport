@@ -459,3 +459,25 @@ func TestPodMeterReconcilerSettlesInWorkspaceNamespace(t *testing.T) {
 		t.Fatalf("settled records in workspace ns = %d, want 2", len(recs.Items))
 	}
 }
+
+func TestSamplePropagatesExternalLabelsToUsageRecord(t *testing.T) {
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+
+	pod := collectedPod(start)
+	pod.Annotations = map[string]string{
+		wellknown.ExternalLabelAnnotationPrefix + "order_id":    "ord-2026-001",
+		wellknown.ExternalLabelAnnotationPrefix + "cost_center": "ai-lab",
+	}
+
+	now := start.Add(30 * time.Minute)
+	c := newCollector(t, &now, pod, ws)
+	if err := c.Sample(context.Background()); err != nil {
+		t.Fatalf("sample: %v", err)
+	}
+	recs := recordsByKey(t, c.Client)
+	gpu := recs[recordKey(meteringv1alpha1.MetricGPUHour, start)]
+	if gpu.Spec.ExternalLabels["order_id"] != "ord-2026-001" || gpu.Spec.ExternalLabels["cost_center"] != "ai-lab" {
+		t.Fatalf("UsageRecord externalLabels = %+v, want order_id=ord-2026-001 cost_center=ai-lab", gpu.Spec.ExternalLabels)
+	}
+}

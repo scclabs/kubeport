@@ -99,8 +99,25 @@ func Merge(obs []Observation) []Observation {
 		i, ok := index[key]
 		if !ok {
 			index[key] = len(out)
-			out = append(out, Observation{Subject: o.Subject, Metric: o.Metric})
+			subj := o.Subject
+			if len(subj.ExternalLabels) > 0 {
+				cp := make(map[string]string, len(subj.ExternalLabels))
+				for k, v := range subj.ExternalLabels {
+					cp[k] = v
+				}
+				subj.ExternalLabels = cp
+			}
+			out = append(out, Observation{Subject: subj, Metric: o.Metric})
 			i = len(out) - 1
+		} else if len(o.Subject.ExternalLabels) > 0 {
+			if out[i].Subject.ExternalLabels == nil {
+				out[i].Subject.ExternalLabels = make(map[string]string, len(o.Subject.ExternalLabels))
+			}
+			for k, v := range o.Subject.ExternalLabels {
+				if _, exists := out[i].Subject.ExternalLabels[k]; !exists {
+					out[i].Subject.ExternalLabels[k] = v
+				}
+			}
 		}
 		out[i].Intervals = append(out[i].Intervals, o.Intervals...)
 		out[i].Leftover += o.Leftover
@@ -341,6 +358,9 @@ type Subject struct {
 	InstanceType string
 	ResourcePool string
 	BillingMode  string
+	// ExternalLabels carries opaque upstream product metadata passed through
+	// from workload/storage annotations into UsageRecord.Spec.ExternalLabels.
+	ExternalLabels map[string]string
 }
 
 // Key is a stable join key for observations of one subject.

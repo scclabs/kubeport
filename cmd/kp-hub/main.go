@@ -58,6 +58,8 @@ func main() {
 		stsKey             = flag.String("sts-signing-key", envOr("KP_HUB_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
 		metricsAddr        = flag.String("metrics-addr", ":8081", "metrics listen address (fleet mode)")
 		healthAddr         = flag.String("health-addr", ":8082", "health probe listen address (fleet mode)")
+		brandName          = flag.String("brand-name", envOr("KP_HUB_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
+		cliBinary          = flag.String("cli-binary", envOr("KP_HUB_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
 		debug              = flag.Bool("debug", false, "enable debug logging")
 	)
 	flag.Parse()
@@ -133,6 +135,8 @@ func main() {
 			AllowAnonymous:     *anon,
 			DatabaseURL:        *databaseURL,
 			STSSigningKey:      stsSigningKey,
+			BrandName:          *brandName,
+			CLIBinary:          *cliBinary,
 		}, nil, log)
 		if err != nil {
 			log.Error("unable to build standalone hub", "err", err)
@@ -222,6 +226,8 @@ func main() {
 		AgentCA:        agentCA,
 		DatabaseURL:    *databaseURL,
 		STSSigningKey:  stsSigningKey,
+		BrandName:      *brandName,
+		CLIBinary:      *cliBinary,
 	}, mgr.GetClient(), log)
 	if err != nil {
 		log.Error("unable to build hub", "err", err)

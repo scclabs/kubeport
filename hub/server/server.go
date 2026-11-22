@@ -82,10 +82,16 @@ type Routes struct {
 	Metering          http.HandlerFunc
 
 	// Canonical Google AIP /v1 REST routes.
-	V1WorkspaceMetering   http.HandlerFunc
-	V1WorkspaceWorkloads  http.HandlerFunc
-	V1WorkspaceCollection http.HandlerFunc
-	V1Collection          http.HandlerFunc
+	V1MeteringRecords        http.HandlerFunc
+	V1Tenants                http.HandlerFunc
+	V1Tenant                 http.HandlerFunc
+	V1TenantMeteringRecords  http.HandlerFunc
+	V1WorkspaceMetering      http.HandlerFunc
+	V1WorkspaceRoutingQueues http.HandlerFunc
+	V1WorkspaceRoutingQueue  http.HandlerFunc
+	V1WorkspaceWorkloads     http.HandlerFunc
+	V1WorkspaceCollection    http.HandlerFunc
+	V1Collection             http.HandlerFunc
 
 	// The two addressing schemes under /api/v1.
 	ClusterKind      http.HandlerFunc
@@ -209,11 +215,34 @@ func (s *Server) router() http.Handler {
 		r.Get("/clusters/{cluster}/inventory", rt.ClusterInventory)
 		r.Get("/inventory", rt.FleetInventory)
 		r.Get("/metering", rt.Metering)
+		if rt.V1MeteringRecords != nil {
+			r.Get("/metering/records", rt.V1MeteringRecords)
+		}
+
+		// Layer 2 Fleet multi-tenant federation endpoints (501 in standalone mode).
+		if rt.V1Tenants != nil {
+			r.HandleFunc("/tenants", rt.V1Tenants)
+		}
+		if rt.V1TenantMeteringRecords != nil {
+			r.Get("/tenants/{tenant}/meteringRecords", rt.V1TenantMeteringRecords)
+		}
+		if rt.V1Tenant != nil {
+			r.HandleFunc("/tenants/{tenant}", rt.V1Tenant)
+		}
 
 		// Workspace-scoped AIP collections and views.
 		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
 		if rt.V1WorkspaceMetering != nil {
 			r.Get("/workspaces/{workspace}/metering", rt.V1WorkspaceMetering)
+		}
+		if rt.V1MeteringRecords != nil {
+			r.Get("/workspaces/{workspace}/meteringRecords", rt.V1MeteringRecords)
+		}
+		if rt.V1WorkspaceRoutingQueues != nil {
+			r.HandleFunc("/workspaces/{workspace}/routingQueues", rt.V1WorkspaceRoutingQueues)
+		}
+		if rt.V1WorkspaceRoutingQueue != nil {
+			r.HandleFunc("/workspaces/{workspace}/routingQueues/{queue}", rt.V1WorkspaceRoutingQueue)
 		}
 		if rt.V1WorkspaceWorkloads != nil {
 			r.Get("/workspaces/{workspace}/workloads", rt.V1WorkspaceWorkloads)

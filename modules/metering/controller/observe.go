@@ -93,12 +93,13 @@ func podSubject(pod *corev1.Pod) meteringpack.Subject {
 	}
 
 	return meteringpack.Subject{
-		Workspace:    workspace,
-		Kind:         kind,
-		Name:         name,
-		InstanceType: pod.Labels[wellknown.LabelInstanceType],
-		ResourcePool: pod.Labels[wellknown.LabelResourcePool],
-		BillingMode:  pod.Labels[wellknown.LabelBillingMode],
+		Workspace:      workspace,
+		Kind:           kind,
+		Name:           name,
+		InstanceType:   pod.Labels[wellknown.LabelInstanceType],
+		ResourcePool:   pod.Labels[wellknown.LabelResourcePool],
+		BillingMode:    pod.Labels[wellknown.LabelBillingMode],
+		ExternalLabels: wellknown.ExtractExternalLabels(pod.Annotations),
 	}
 }
 
@@ -295,8 +296,12 @@ func storageObservation(pvc *corev1.PersistentVolumeClaim, now time.Time) meteri
 		now = pvc.DeletionTimestamp.Time
 	}
 	return meteringpack.Observation{
-		Subject: workspaceSubject{Workspace: workspace, Kind: "Workspace"},
-		Metric:  meteringv1alpha1.MetricStorageGiBHour,
+		Subject: workspaceSubject{
+			Workspace:      workspace,
+			Kind:           "Workspace",
+			ExternalLabels: wellknown.ExtractExternalLabels(pvc.Annotations),
+		},
+		Metric: meteringv1alpha1.MetricStorageGiBHour,
 		Intervals: []meteringpack.Interval{
 			{
 				Start:      clampStart(pvc.CreationTimestamp.Time, now),
@@ -357,10 +362,11 @@ func claimObservation(claim *sandboxv1alpha1.SandboxClaim, now time.Time) meteri
 	}
 	return meteringpack.Observation{
 		Subject: meteringpack.Subject{
-			Workspace:    workspace,
-			Kind:         "SandboxClaim",
-			Name:         claim.Name,
-			ResourcePool: claim.Spec.Pool,
+			Workspace:      workspace,
+			Kind:           "SandboxClaim",
+			Name:           claim.Name,
+			ResourcePool:   claim.Spec.Pool,
+			ExternalLabels: wellknown.ExtractExternalLabels(claim.Annotations),
 		},
 		Metric: meteringv1alpha1.MetricSandboxSecond,
 		Intervals: []meteringpack.Interval{

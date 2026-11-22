@@ -119,6 +119,34 @@ const (
 	// `{workspace}-build` back to the ImageBuild submitted in `{workspace}`.
 	LabelImageBuildName      = "image.scclabs.dev/build-name"
 	LabelImageBuildNamespace = "image.scclabs.dev/build-namespace"
+
+	// ExternalLabelAnnotationPrefix is the annotation key prefix used to pass
+	// opaque upstream product metadata (such as product_id, order_id,
+	// end_user_id, cost_center) through the product-agnostic single-cluster
+	// engine and into UsageRecord metering outputs without interpretation.
+	ExternalLabelAnnotationPrefix = "external.kubeport.scclabs.dev/"
+	// AnnotationExternalLabels optionally holds a JSON object of opaque
+	// upstream product labels when callers prefer a single annotation key.
+	AnnotationExternalLabels = "kubeport.scclabs.dev/external-labels"
+	// AnnotationDiagnosisCode carries the normalized platform diagnosis code
+	// (e.g. OOM_KILLED, NODE_GPU_HARDWARE_FAULT) so upstream products never
+	// have to parse raw Kubernetes Events.
+	AnnotationDiagnosisCode = "kubeport.scclabs.dev/diagnosis-code"
+)
+
+// Standard workload diagnosis codes surfaced across single-cluster and fleet APIs.
+const (
+	DiagOK                         = "OK"
+	DiagOOMKilled                  = "OOM_KILLED"
+	DiagImageAuthFailed            = "IMAGE_AUTH_FAILED"
+	DiagImagePullBackOff           = "IMAGE_PULL_BACKOFF"
+	DiagNCCLTimeout                = "NCCL_TIMEOUT"
+	DiagRDMADeviceError            = "RDMA_DEVICE_ERROR"
+	DiagQuotaPreempted             = "QUOTA_PREEMPTED"
+	DiagNodeGPUFault               = "NODE_GPU_HARDWARE_FAULT"
+	DiagWorkspaceSuspended         = "WORKSPACE_SUSPENDED"
+	DiagLiveCommitRequiresSnapshot = "LIVE_COMMIT_REQUIRES_SNAPSHOT"
+	DiagDiffSizeExceeded           = "DIFF_SIZE_EXCEEDED"
 )
 
 const (

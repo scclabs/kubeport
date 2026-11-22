@@ -61,7 +61,7 @@ type call struct {
 func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		return nil, api.Unauthenticated(err.Error(), "run `kpctl auth login`")
+		return nil, api.Unauthenticated(err.Error(), "run `"+h.cliBinary()+" auth login`")
 	}
 	cluster := r.Header.Get(api.HeaderCluster)
 	if cluster == "" {
@@ -113,11 +113,11 @@ func (h *Hub) resolveScope(ctx context.Context, p *identity.Principal, cluster, 
 		case 0:
 			return nil, &api.Error{Status: http.StatusServiceUnavailable, Code: "NO_CLUSTER",
 				Message: "no cluster is ready",
-				Hint:    "check `kpctl cluster list`; a Tunnel cluster is Ready only while its agent is connected"}
+				Hint:    "check `" + h.cliBinary() + " cluster list`; a Tunnel cluster is Ready only while its agent is connected"}
 		default:
 			return nil, &api.Error{Status: http.StatusBadRequest, Code: "CLUSTER_REQUIRED",
 				Message: "several clusters are available",
-				Hint:    "pass --cluster, set KP_CLUSTER, or run `kpctl cluster use <name>`"}
+				Hint:    "pass --cluster, set KP_CLUSTER, or run `" + h.cliBinary() + " cluster use <name>`"}
 		}
 	}
 	if err := p.Authorize(cluster, workspace); err != nil {
@@ -253,7 +253,7 @@ func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kin
 	if kind.Namespaced {
 		if ns == "" {
 			writeErr(w, api.BadRequest("namespaced kind "+kind.Kind+" needs a workspace",
-				"set --workspace, KP_WORKSPACE, or run `kpctl workspace use <name>`"))
+				"set --workspace, KP_WORKSPACE, or run `"+h.cliBinary()+" workspace use <name>`"))
 			return
 		}
 		obj.SetNamespace(ns)
@@ -286,7 +286,7 @@ func (h *Hub) actKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, 
 	obj, err := res.Patch(r.Context(), name, types.MergePatchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			writeErr(w, api.NotFound(fmt.Sprintf("%s %q does not exist", kind.Kind, name), "run `kpctl "+kind.Name+" list` to see what exists"))
+			writeErr(w, api.NotFound(fmt.Sprintf("%s %q does not exist", kind.Kind, name), "run `"+h.cliBinary()+" "+kind.Name+" list` to see what exists"))
 			return
 		}
 		writeErr(w, FromAPI(err))
@@ -298,9 +298,9 @@ func (h *Hub) actKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, 
 // actionPatch maps a verb onto a merge patch.
 //
 // Every action is a spec or status change so the spoke's reconciler remains
-// the only party that mutates real resources: `stop` sets spec.suspend, not
-// "delete the pod", and a developer reading the CRD sees exactly what they
-// asked for.
+// the only party that mutates real resources: `stop`/`freeze`/`suspend` sets
+// spec.suspend, not "delete the pod", and a developer reading the CRD sees
+// exactly what they asked for.
 func actionPatch(r *http.Request, action string) ([]byte, error) {
 	body := map[string]any{}
 	if raw, _ := io.ReadAll(io.LimitReader(r.Body, maxBody)); len(raw) > 0 {
@@ -309,11 +309,22 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 		}
 	}
 	spec := map[string]any{}
+	var annotations map[string]any
 	switch action {
-	case "stop":
+	case "stop", "suspend", "freeze":
 		spec["suspend"] = true
-	case "start", "resume":
+		if reason, ok := body["reason"].(string); ok && strings.TrimSpace(reason) != "" {
+			annotations = map[string]any{
+				wellknown.AnnotationSuspendReason: strings.TrimSpace(reason),
+			}
+		}
+	case "start", "resume", "unsuspend", "unfreeze":
 		spec["suspend"] = false
+		if action == "unsuspend" || action == "unfreeze" || action == "resume" {
+			annotations = map[string]any{
+				wellknown.AnnotationSuspendReason: nil,
+			}
+		}
 	case "pause":
 		spec["paused"] = true
 	case "unpause":
@@ -370,12 +381,16 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 		// Any other kind reaching here is a misuse of the patch surface.
 		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
 			Message: ":" + action + " is only available on a sandbox claim",
-			Hint:    "use `kpctl sandbox " + action + "`"}
+			Hint:    "use the sandbox transfer endpoint on a SandboxClaim"}
 	default:
 		return nil, api.BadRequest("unknown action :"+action,
-			"supported: stop, start, resume, pause, unpause, scale, rollout, resize, release")
+			"supported: stop, suspend, freeze, start, resume, unsuspend, unfreeze, pause, unpause, scale, rollout, resize, release")
 	}
-	return json.Marshal(map[string]any{"spec": spec})
+	patch := map[string]any{"spec": spec}
+	if len(annotations) > 0 {
+		patch["metadata"] = map[string]any{"annotations": annotations}
+	}
+	return json.Marshal(patch)
 }
 
 // namespaceFor resolves the tenant namespace a call should act in.
@@ -415,6 +430,8 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 		return nil, api.BadRequest("decode manifest: "+err.Error(), "")
 	}
 
+	extLabels := extractExternalLabelsField(doc["externalLabels"])
+
 	obj := &unstructured.Unstructured{Object: doc}
 	// A bare spec is accepted and wrapped so an agent can submit the fields
 	// it cares about instead of retyping the envelope. The name is lifted
@@ -422,7 +439,7 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 	if _, hasSpec := doc["spec"]; !hasSpec {
 		spec := map[string]any{}
 		for k, v := range doc {
-			if k == "name" || k == "metadata" || k == "apiVersion" || k == "kind" || k == "status" {
+			if k == "name" || k == "metadata" || k == "apiVersion" || k == "kind" || k == "status" || k == "externalLabels" {
 				continue
 			}
 			spec[k] = v
@@ -445,6 +462,7 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 		}
 	}
 	delete(obj.Object, "name")
+	delete(obj.Object, "externalLabels")
 	if obj.GetName() == "" {
 		return nil, api.BadRequest("manifest has no name",
 			"add a name field or metadata.name, or pass the name in the request path")
@@ -454,6 +472,9 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 	}
 	if obj.GetKind() == "" {
 		obj.SetKind(kind.Kind)
+	}
+	if len(extLabels) > 0 {
+		obj.SetAnnotations(wellknown.ApplyExternalLabels(obj.GetAnnotations(), extLabels))
 	}
 	if idemKey != "" {
 		ann := obj.GetAnnotations()
@@ -466,10 +487,27 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 	return obj, nil
 }
 
+func extractExternalLabelsField(v any) map[string]string {
+	raw, ok := v.(map[string]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, val := range raw {
+		if s, ok := val.(string); ok {
+			out[k] = s
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // projectList trims an object to the fields a list view needs.
 func projectList(kind *kinds.Kind, u *unstructured.Unstructured) any {
 	status, _, _ := unstructured.NestedMap(u.Object, "status")
-	return map[string]any{
+	out := map[string]any{
 		"kind":      kind.Kind,
 		"name":      u.GetName(),
 		"namespace": u.GetNamespace(),
@@ -478,6 +516,25 @@ func projectList(kind *kinds.Kind, u *unstructured.Unstructured) any {
 		"phase":     status["phase"],
 		"status":    status,
 	}
+	if ext := wellknown.ExtractExternalLabels(u.GetAnnotations()); len(ext) > 0 {
+		out["externalLabels"] = ext
+	}
+	if diag := extractDiagnosisCode(u, status); diag != "" {
+		out["diagnosisCode"] = diag
+	}
+	return out
+}
+
+func extractDiagnosisCode(u *unstructured.Unstructured, status map[string]any) string {
+	if ann := u.GetAnnotations(); ann != nil {
+		if code := strings.TrimSpace(ann[wellknown.AnnotationDiagnosisCode]); code != "" {
+			return code
+		}
+	}
+	if code, ok := status["diagnosisCode"].(string); ok && strings.TrimSpace(code) != "" {
+		return strings.TrimSpace(code)
+	}
+	return ""
 }
 
 func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {

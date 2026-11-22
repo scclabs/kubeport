@@ -37,6 +37,7 @@ import (
 func (h *Hub) version(w http.ResponseWriter, _ *http.Request) {
 	out := map[string]any{
 		"version": Version,
+		"brand":   h.brandName(),
 		"mode":    string(h.effectiveMode()),
 		"agents":  h.pool.TunnelCount(),
 	}
@@ -71,7 +72,7 @@ func (h *Hub) listKinds(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) caller(w http.ResponseWriter, r *http.Request) (*identity.Principal, bool) {
 	p, err := h.authenticate(r)
 	if err != nil {
-		writeErr(w, api.Unauthenticated(err.Error(), "run `kpctl auth login`"))
+		writeErr(w, api.Unauthenticated(err.Error(), "run `"+h.cliBinary()+" auth login`"))
 		return nil, false
 	}
 	return p, true

@@ -69,6 +69,13 @@ spec:
                 default: CNY
                 description: Currency is the ISO code of Amount.
                 type: string
+              externalLabels:
+                additionalProperties:
+                  type: string
+                description: |-
+                  ExternalLabels carries opaque upstream product metadata (such as order_id,
+                  end_user_id, cost_center) verbatim without interpretation by the cluster.
+                type: object
               instanceType:
                 description: InstanceType and ResourcePool enable cost breakdowns.
                 type: string

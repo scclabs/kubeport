@@ -5,8 +5,8 @@
 > **单集群优先与接口边界说明**：
 > - **同一契约同时服务单集群与多集群扩展**：无论是**单集群无状态默认部署**（`charts/kp-cluster` `api.enabled=true` / `kp-hub --mode=standalone`，零外部数据库、零反向隧道）还是**多集群联邦扩展**（`charts/kp-hub --mode=fleet`），对外暴露的均为同一套 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
 > - 底层算力集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或租户开放直连对接**；
-> - **单集群即开即用范围**：运行中实例已通过 `GET /v1/openapi.json` 完整暴露 `/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`（单集群自动返回本地逻辑集群视图）、`/v1/inventory`、`/v1/metering`、`/v1/workspaces/{workspace}/metering`、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`rljobs`、`sandboxclaims`）及 `/v1/apply` 等核心接口；
-> - **多集群联邦与商业多租户扩展范围**：集群纳管（`POST /v1/clusters:join`）仅在 `--mode=fleet` 扩展模式下启用（单集群模式返回 `501 STANDALONE_MODE`）；下文中的二级商业分销/中心持久化扩展路由（如 `/v1/tenants`、`/v1/principals`、`POST ...:instantiateTemplate`）属于多集群联邦扩展目标规范，集成时请以运行实例实时暴露的 `GET /v1/openapi.json` 为准。
+> - **单集群即开即用范围（已实现）**：运行中实例已通过 `GET /v1/openapi.json` 完整暴露 `GET /v1/version`（含可配置 `brand` 标识，`--brand-name`/`--cli-binary`）、`/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`（单集群自动返回本地逻辑集群视图）、`/v1/inventory`、`/v1/metering`、`/v1/metering/records`、`/v1/workspaces/{workspace}/metering`、`/v1/workspaces/{workspace}/meteringRecords`、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`queues`、`rljobs`、`sandboxclaims`，均支持 `externalLabels` 透传与 `diagnosisCode` 投影）及 `/v1/apply` 等核心接口；
+> - **多集群联邦扩展范围（已实现，单集群确定性返回 `501 STANDALONE_MODE`）**：`POST /v1/clusters:join`、两级租户与风控（`GET/POST /v1/tenants`、`GET/DELETE /v1/tenants/{tenant}`、`POST /v1/tenants/{tenant}:suspend` / `:resume`、`GET /v1/tenants/{tenant}/meteringRecords`）以及跨集群锚定路由队列注册表（`GET/POST /v1/workspaces/{workspace}/routingQueues`、`GET/DELETE /v1/workspaces/{workspace}/routingQueues/{queue}`，与命名空间级 CRD `/v1/workspaces/{workspace}/queues` 互不冲突）均已接入运行实例与 `GET /v1/openapi.json`；其余高阶规划路由（如 `/v1/principals`、`POST ...:instantiateTemplate`）请以运行实例实时暴露的 `GET /v1/openapi.json` 为准。
 
 ---
 
@@ -108,36 +108,43 @@
 
 ### 2.3 域三：工作空间、队列、SSH 公钥与多租户/计量
 
-> **单集群说明**：单集群部署直接通过 `Workspace`、`Queue`、`SSHKey` 与 `GET /v1/metering`、`GET /v1/workspaces/{workspace}/metering` 完成多租户隔离与精确物理计量；下方（1）中的 `/v1/tenants` 两级渠道分销路由属于多集群持久化扩展规范。
+> **单集群与联邦路由说明**：
+> - **单集群即开即用**：`Workspace`、命名空间级 CRD `Queue`（`/v1/workspaces/{ws}/queues`）、`SSHKey`、`POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`），以及纯物理计量接口 `GET /v1/metering`、`GET /v1/metering/records`、`GET /v1/workspaces/{ws}/metering`、`GET /v1/workspaces/{ws}/meteringRecords`；
+> - **多集群联邦扩展（已实现，单集群返回 `501 STANDALONE_MODE`）**：`/v1/tenants*` 两级租户与风控接口，以及跨集群锚定路由队列注册表 `/v1/workspaces/{ws}/routingQueues*`（与命名空间级 CRD `queues` 路径严格隔离，确保单集群零冲突）。
 
-#### （1）两级商业化多租户与秒级客观计量（多集群商业扩展 · 只做计量，不做计价）
+#### （1）两级商业化多租户与秒级客观计量（只做计量，不做计价）
 
-| 方法与路由 | 权限级别 | 功能说明 |
+| 方法与路由 | 适用模式与权限 | 功能说明 |
 | :--- | :--- | :--- |
-| `POST /v1/tenants` | `PLATFORM_ADMIN` / `WHOLESALE` 渠道商 | 创建直客租户（`DIRECT`）、渠道分销商（`WHOLESALE`）或由渠道商自助开通下游子租户（`SUB_TENANT`，支持配置白标边缘域名 `customDomain` 与批发总配额上限 `maxTotalGpus`）。 |
-| `GET /v1/tenants` | `PLATFORM_ADMIN` / `WHOLESALE` 渠道商 | 分页查询租户列表（渠道商仅可见其名下全部 `SUB_TENANT`）。 |
-| `GET /v1/tenants/{tenant}` | `TENANT_VIEWER+` | 查询租户详情、配额总览、`customDomain` 与当前风控状态（`ACTIVE` / `SUSPENDED`）。 |
-| `PATCH /v1/tenants/{tenant}` | `PLATFORM_ADMIN` / `WHOLESALE` 渠道商 | 调整租户批发总配额上限、白标域名或扩展元数据。 |
-| `DELETE /v1/tenants/{tenant}` | `PLATFORM_ADMIN` / `WHOLESALE` 渠道商 | 软删除已清空全部空间与活跃负载的租户。 |
-| `POST /v1/tenants/{tenant}:suspend` | `PLATFORM_ADMIN` / `WHOLESALE` 渠道商 | **欠费/风控一键冻结止损**：外部计费系统触发；立即阻断该租户及下属空间所有新建与开机请求，并由 Sync Engine 异步下发存量开发机与推理服务停机指令。 |
-| `POST /v1/tenants/{tenant}:resume` | `PLATFORM_ADMIN` / `WHOLESALE` 渠道商 | 充值解冻后一键恢复租户提交与服务能力。 |
-| `GET /v1/tenants/{tenant}/meteringRecords` | `TENANT_VIEWER+` | **游标增量拉取秒级客观物理消耗切片**（查询参数：`startTime`、`endTime`、`workspace`、`cluster`、`workloadKind`、`includeSubTenants=true\|false`、`pageSize`、`pageToken`）；主键 `{workload_uid}_{window_start_unix}` 天然幂等，原样透传 `externalLabels`（支持按 `subTenantId`/`orderId` 过滤）。 |
+| `GET /v1/metering/records` | **单集群 / 联邦通用**（已认证主体） | 游标分页拉取物理计量流水（`MeteringPage`，不含 `amount`/`currency`）；单集群模式直接导出集群本地 `UsageRecord` Outbox，联邦模式查中心 `store`。 |
+| `GET /v1/workspaces/{ws}/meteringRecords` | **单集群 / 联邦通用**（`WORKSPACE_VIEWER+`） | 按工作空间游标分页拉取物理计量流水，原样透传 `externalLabels`。 |
+| `POST /v1/tenants` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | 创建直客租户（`DIRECT`）、渠道分销商（`WHOLESALE`）或下游子租户（`SUB_TENANT`，最大层级深度强制 `<= 1`，支持配置 `customDomain` 与 `wholesaleQuotas`）。 |
+| `GET /v1/tenants` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | 查询租户列表（支持过滤 `parentTenant`）。 |
+| `GET /v1/tenants/{tenant}` | **联邦扩展**（`TENANT_VIEWER+`） | 查询租户详情、配额总览、`customDomain` 与当前风控状态（`ACTIVE` / `SUSPENDED`）。 |
+| `PATCH /v1/tenants/{tenant}` | **联邦扩展规划**（`PLATFORM_ADMIN` / `WHOLESALE`） | 调整租户批发总配额上限、白标域名或扩展元数据。 |
+| `DELETE /v1/tenants/{tenant}` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | 删除已清空活跃负载的租户。 |
+| `POST /v1/tenants/{tenant}:suspend` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | **欠费/风控一键冻结止损**：外部计费系统触发；立即阻断该租户及下属空间所有新建与开机请求。 |
+| `POST /v1/tenants/{tenant}:resume` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | 充值解冻后一键恢复租户提交与服务能力。 |
+| `GET /v1/tenants/{tenant}/meteringRecords` | **联邦扩展**（`TENANT_VIEWER+`） | **游标增量拉取秒级客观物理消耗切片**（查询参数：`startTime`、`endTime`、`workspace`、`cluster`、`workloadKind`、`includeSubTenants=true\|false`、`pageSize`、`pageToken`）；主键 `{workload_uid}_{window_start_unix}` 天然幂等，原样透传 `externalLabels`。 |
 
 #### （2）全局工作空间、集群锚定队列与 SSH 公钥
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
-| `POST /v1/workspaces` | `TENANT_ADMIN` | 创建跨集群全局逻辑工作空间（不绑定单一物理集群，支持写入第三方业务透传 `externalLabels`）。 |
-| `GET /v1/workspaces` | 已认证主体 | 分页列出当前主体有权限访问的全局工作空间列表（支持按 `tenant`、`externalLabels` 过滤）。 |
+| `POST /v1/workspaces` | `TENANT_ADMIN` | 创建工作空间（支持写入第三方业务透传 `externalLabels`）。 |
+| `GET /v1/workspaces` | 已认证主体 | 分页列出当前主体有权限访问的工作空间列表（支持按 `tenant`、`externalLabels` 过滤）。 |
 | `GET /v1/workspaces/{ws}` | `WORKSPACE_VIEWER+` | 查询工作空间详情、已关联队列摘要与状态。 |
 | `PATCH /v1/workspaces/{ws}` | `WORKSPACE_ADMIN+` | 更新展示名、默认闲置策略或 `externalLabels`。 |
-| `DELETE /v1/workspaces/{ws}` | `WORKSPACE_OWNER` / `TENANT_ADMIN` | 软删除工作空间（要求先清理活跃计算负载，异步回收各子集群命名空间与网络隔离策略）。 |
+| `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`） | `WORKSPACE_ADMIN+` / `TENANT_ADMIN` | **欠费/风控保盘冻结**：可选传入 `{"reason":"..."}` 写入 `kubeport.scclabs.dev/suspend-reason` 注解；集群内 `pkg/tenancy` 自动将 `hard["pods"]` 置为 `0` 阻断计算 Pod 创建，**同时保留全部持久化存储容量上限与数据**。 |
+| `POST /v1/workspaces/{ws}:unsuspend`（别名 `:unfreeze`） | `WORKSPACE_ADMIN+` / `TENANT_ADMIN` | 解除工作空间冻结并清除暂停原因注解，恢复计算配额。 |
+| `DELETE /v1/workspaces/{ws}` | `WORKSPACE_OWNER` / `TENANT_ADMIN` | 删除工作空间（要求先清理活跃计算负载，异步回收各子集群命名空间与网络隔离策略）。 |
 | `GET /v1/workspaces/{ws}/quota` | `WORKSPACE_VIEWER+` | 实时聚合该工作空间下全部队列的 `guaranteedGpus`/`burstGpus` 占用、活跃并发作业数与存储物理用量。 |
-| `POST /v1/workspaces/{ws}/queues` | `TENANT_ADMIN` | 在工作空间下挂载锚定特定物理 `cluster` + `resourcePool` 的算力队列，配置 `guaranteedGpus`（保底）、`burstGpus`（含空闲借用上限）、`priorityClass` 与 `preemptionPolicy`（自动在子集群投影 Kueue `ClusterQueue`/`LocalQueue`）。 |
-| `GET /v1/workspaces/{ws}/queues` | `WORKSPACE_VIEWER+` | 查询空间内各集群队列的配额上限、实时活跃卡数（`is_active = TRUE` 聚合）与排队深度。 |
-| `GET /v1/workspaces/{ws}/queues/{queue}` | `WORKSPACE_VIEWER+` | 查询单个队列详情及实时使用率。 |
-| `PATCH /v1/workspaces/{ws}/queues/{queue}` | `TENANT_ADMIN` | 动态调整队列保底/借用卡数上限或优先级策略（立即同步至中心配额校验与子集群 Kueue）。 |
-| `DELETE /v1/workspaces/{ws}/queues/{queue}` | `TENANT_ADMIN` | 解绑无活跃负载的队列。 |
+| `POST /v1/workspaces/{ws}/routingQueues` | **联邦扩展**（`TENANT_ADMIN`） | 在工作空间下登记锚定特定物理 `clusterId` + `resourcePool` 的跨集群路由队列，配置 `guaranteedGpus`（保底）、`burstGpus`（弹性借用上限）与 `priorityClass`（单集群模式返回 `501 STANDALONE_MODE`；单集群本地 Kueue CRD 队列使用 `/v1/workspaces/{ws}/queues`）。 |
+| `GET /v1/workspaces/{ws}/routingQueues` | **联邦扩展**（`WORKSPACE_VIEWER+`） | 查询空间内跨集群锚定路由队列列表与配额定义。 |
+| `GET\|DELETE /v1/workspaces/{ws}/routingQueues/{queue}` | **联邦扩展**（`WORKSPACE_VIEWER+` / `TENANT_ADMIN`） | 查询或解绑单个跨集群路由队列。 |
+| `POST /v1/workspaces/{ws}/queues` | `TENANT_ADMIN` | 操作工作空间命名空间级 `Queue` CRD（在子集群映射 Kueue `LocalQueue`）。 |
+| `GET /v1/workspaces/{ws}/queues` | `WORKSPACE_VIEWER+` | 查询空间内命名空间级 `Queue` CRD 列表。 |
+| `GET\|PATCH\|DELETE /v1/workspaces/{ws}/queues/{queue}` | `WORKSPACE_VIEWER+` / `TENANT_ADMIN` | 查看、更新或删除命名空间级 `Queue` CRD。 |
 | `POST /v1/workspaces/{ws}/sshKeys` | `WORKSPACE_MEMBER+` | 登记成员个人 SSH 公钥（校验 Ed25519 / ECDSA / RSA>=2048，拒绝 `command=` 等危险选项），秒级热同步至该空间关联集群的所有开发机。 |
 | `GET /v1/workspaces/{ws}/sshKeys` | `WORKSPACE_VIEWER+` | 列出当前空间已登记的 SSH 公钥指纹与归属成员。 |
 | `DELETE /v1/workspaces/{ws}/sshKeys/{key}` | 本人或 `WORKSPACE_ADMIN+` | 吊销指定 SSH 公钥并自动从全空间开发机移除。 |

@@ -30,13 +30,16 @@ func TestMemoryStoreWorkloadsPaginationAndTerminalGC(t *testing.T) {
 
 	for i, name := range []string{"job-a", "job-b", "job-c"} {
 		rec := &WorkloadRecord{
+			TenantID:          "t-acme",
 			Workspace:         "acme",
 			Cluster:           "beijing",
+			QueueID:           QueueID("acme", "h800-default"),
 			Kind:              "TrainJob",
 			Name:              name,
 			DesiredGeneration: 1,
 			SyncState:         SyncPending,
 			ObservedPhase:     "Pending",
+			ExternalLabels:    map[string]string{"order_id": "ord-1"},
 			CreatedAt:         t0.Add(time.Duration(i) * time.Minute),
 			UpdatedAt:         t0.Add(time.Duration(i) * time.Minute),
 		}
@@ -51,6 +54,9 @@ func TestMemoryStoreWorkloadsPaginationAndTerminalGC(t *testing.T) {
 	}
 	if page1.TotalSize != 3 || len(page1.Items) != 2 || page1.NextPageToken == "" {
 		t.Fatalf("unexpected page1: %+v", page1)
+	}
+	if page1.Items[0].ExternalLabels["order_id"] != "ord-1" {
+		t.Fatalf("expected externalLabels to round-trip, got %+v", page1.Items[0].ExternalLabels)
 	}
 	page2, err := st.ListWorkloads(ctx, &WorkloadFilter{Workspace: "acme", Kind: "TrainJob", PageSize: 2, PageToken: page1.NextPageToken})
 	if err != nil {
@@ -73,19 +79,85 @@ func TestMemoryStoreWorkloadsPaginationAndTerminalGC(t *testing.T) {
 	}
 	wl.SyncState = SyncSynced
 	wl.SyncedGeneration = 1
-	wl.ObservedPhase = "Succeeded"
+	wl.ObservedPhase = "Failed"
+	wl.DiagnosisCode = "NCCL_TIMEOUT"
 	wl.TerminalAt = &doneAt
 	if err := st.UpsertWorkload(ctx, wl); err != nil {
 		t.Fatal(err)
 	}
 
 	expired, err := st.ListTerminalBefore(ctx, t0.Add(5*time.Minute), 10)
-	if err != nil || len(expired) != 1 || expired[0].Name != "job-a" {
+	if err != nil || len(expired) != 1 || expired[0].Name != "job-a" || expired[0].DiagnosisCode != "NCCL_TIMEOUT" {
 		t.Fatalf("ListTerminalBefore = %+v, err=%v", expired, err)
 	}
 }
 
-func TestMemoryStoreIdempotencyAndMetering(t *testing.T) {
+func TestMemoryStoreTenantsHierarchyAndQueues(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemory()
+
+	if err := st.UpsertTenant(ctx, &TenantRecord{
+		ID:          "t-wholesale",
+		Slug:        "partner-a",
+		DisplayName: "Partner A",
+		TenantType:  TenantTypeWholesale,
+	}); err != nil {
+		t.Fatalf("upsert wholesale tenant: %v", err)
+	}
+	if err := st.UpsertTenant(ctx, &TenantRecord{
+		ID:             "t-sub-1",
+		Slug:           "partner-a-sub1",
+		DisplayName:    "Sub 1",
+		TenantType:     TenantTypeSubTenant,
+		ParentTenantID: "t-wholesale",
+		ExternalLabels: map[string]string{"crm_id": "cust-88"},
+	}); err != nil {
+		t.Fatalf("upsert sub-tenant: %v", err)
+	}
+	// Attempting to nest a 3rd level under SUB_TENANT must fail.
+	err := st.UpsertTenant(ctx, &TenantRecord{
+		ID:             "t-grandchild",
+		Slug:           "too-deep",
+		TenantType:     TenantTypeSubTenant,
+		ParentTenantID: "t-sub-1",
+	})
+	if !errors.Is(err, ErrInvalidHierarchy) {
+		t.Fatalf("nested sub-tenant err = %v, want ErrInvalidHierarchy", err)
+	}
+
+	bySlug, err := st.GetTenant(ctx, "partner-a-sub1")
+	if err != nil || bySlug.ID != "t-sub-1" || bySlug.ExternalLabels["crm_id"] != "cust-88" {
+		t.Fatalf("GetTenant by slug = %+v, err=%v", bySlug, err)
+	}
+	subs, err := st.ListTenants(ctx, &TenantFilter{ParentTenantID: "t-wholesale"})
+	if err != nil || len(subs) != 1 || subs[0].ID != "t-sub-1" {
+		t.Fatalf("ListTenants by parent = %+v, err=%v", subs, err)
+	}
+
+	// Queues under a workspace bind to specific clusters.
+	if err := st.UpsertQueue(ctx, &QueueRecord{
+		Workspace:      "acme",
+		Name:           "bj-h800",
+		Cluster:        "beijing",
+		ResourcePool:   "h800",
+		GuaranteedGPUs: 16,
+		BurstGPUs:      32,
+	}); err != nil {
+		t.Fatalf("UpsertQueue: %v", err)
+	}
+	queues, err := st.ListQueues(ctx, "acme")
+	if err != nil || len(queues) != 1 || queues[0].Cluster != "beijing" || queues[0].GuaranteedGPUs != 16 {
+		t.Fatalf("ListQueues = %+v, err=%v", queues, err)
+	}
+	if err := st.DeleteQueue(ctx, "acme", "bj-h800"); err != nil {
+		t.Fatalf("DeleteQueue: %v", err)
+	}
+	if _, err := st.GetQueue(ctx, "acme", "bj-h800"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetQueue after delete err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestMemoryStoreIdempotencyAndPureMetering(t *testing.T) {
 	ctx := context.Background()
 	st := NewMemory()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -109,25 +181,71 @@ func TestMemoryStoreIdempotencyAndMetering(t *testing.T) {
 	}
 
 	if err := st.UpsertMeteringRecord(ctx, &MeteringRecord{
-		ID:          "m-1",
-		Workspace:   "acme",
-		Cluster:     "beijing",
-		Metric:      "gpu_hours",
-		Quantity:    "1.500000",
-		Amount:      "3.750000",
-		Currency:    "USD",
-		WindowStart: now.Add(-time.Hour),
-		WindowEnd:   now,
+		ID:             "m-1",
+		TenantID:       "t-wholesale",
+		Workspace:      "acme",
+		Cluster:        "beijing",
+		WorkloadUID:    "uid-1",
+		WorkloadKind:   "TrainJob",
+		ResourceType:   "gpu.h800",
+		Metric:         "gpu-hour",
+		Quantity:       "1.500000",
+		UsageSeconds:   5400,
+		ExternalLabels: map[string]string{"order_id": "ord-100"},
+		WindowStart:    now.Add(-time.Hour),
+		WindowEnd:      now,
+		CreatedAt:      now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertMeteringRecord(ctx, &MeteringRecord{
+		ID:             "m-2",
+		TenantID:       "t-sub-1",
+		ParentTenantID: "t-wholesale",
+		Workspace:      "sub-ws",
+		Cluster:        "ningxia",
+		WorkloadUID:    "uid-2",
+		WorkloadKind:   "DevBox",
+		ResourceType:   "gpu.4090",
+		Metric:         "gpu-hour",
+		Quantity:       "2.000000",
+		UsageSeconds:   7200,
+		WindowStart:    now.Add(-time.Hour),
+		WindowEnd:      now,
+		CreatedAt:      now.Add(time.Second),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	from := now.Add(-30 * time.Minute)
 	recs, err := st.QueryMetering(ctx, "acme", &from, nil)
-	if err != nil || len(recs) != 1 || recs[0].Quantity != "1.500000" {
+	if err != nil || len(recs) != 1 || recs[0].Quantity != "1.500000" || recs[0].ExternalLabels["order_id"] != "ord-100" {
 		t.Fatalf("QueryMetering = %+v, err=%v", recs, err)
 	}
+
+	// Cursor-paginated tenant pull with IncludeSubTenants aggregates parent + child records.
+	page1, err := st.ListMeteringRecords(ctx, &MeteringFilter{
+		TenantID:          "t-wholesale",
+		IncludeSubTenants: true,
+		PageSize:          1,
+	})
+	if err != nil || page1.TotalSize != 2 || len(page1.Items) != 1 || page1.Items[0].ID != "m-1" || page1.NextPageToken == "" {
+		t.Fatalf("ListMeteringRecords page1 = %+v, err=%v", page1, err)
+	}
+	page2, err := st.ListMeteringRecords(ctx, &MeteringFilter{
+		TenantID:          "t-wholesale",
+		IncludeSubTenants: true,
+		PageSize:          1,
+		PageToken:         page1.NextPageToken,
+	})
+	if err != nil || len(page2.Items) != 1 || page2.Items[0].ID != "m-2" || page2.NextPageToken != "" {
+		t.Fatalf("ListMeteringRecords page2 = %+v, err=%v", page2, err)
+	}
+
 	if !strings.Contains(SchemaSQL, "NUMERIC(20, 6)") {
-		t.Fatal("SchemaSQL must declare NUMERIC(20, 6) for exact billing decimals")
+		t.Fatal("SchemaSQL must declare NUMERIC(20, 6) for exact metering decimals")
+	}
+	if strings.Contains(SchemaSQL, "currency") || strings.Contains(SchemaSQL, "amount") {
+		t.Fatal("SchemaSQL must remain pure metering without pricing/currency columns")
 	}
 	if !strings.Contains(SchemaSQL, "synced_generation < desired_generation") {
 		t.Fatal("idx_workloads_pending_sync must include synced_generation < desired_generation")

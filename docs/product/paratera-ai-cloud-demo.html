@@ -1,0 +1,1308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>并行智算云 ai.paratera.com — 云原生 AI 研发平台产品演示（C端 & 企业版）</title>
+<style>
+  :root {
+    --bg: #f4f7fb;
+    --surface: #ffffff;
+    --surface-2: #f8fafd;
+    --border: #e2e8f0;
+    --text: #0f172a;
+    --text-2: #475569;
+    --text-3: #64748b;
+    --brand: #1356d8;
+    --brand-dark: #0c3fa6;
+    --brand-soft: #eaf1ff;
+    --accent: #0ea5e9;
+    --ok: #10b981;
+    --ok-soft: #ecfdf5;
+    --warn: #f59e0b;
+    --warn-soft: #fffbeb;
+    --danger: #ef4444;
+    --danger-soft: #fef2f2;
+    --purple: #7c3aed;
+    --purple-soft: #f5f3ff;
+    --radius: 10px;
+    --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Topbar */
+  .topbar {
+    height: 54px;
+    background: #0b1b3a;
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 18px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    position: sticky;
+    top: 0;
+    z-index: 40;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-logo {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #2563eb, #38bdf8);
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 15px;
+    letter-spacing: -0.5px;
+  }
+  .brand-title { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; }
+  .brand-sub { font-size: 11px; color: #93c5fd; margin-left: 6px; padding: 2px 7px; background: rgba(56,189,248,0.14); border-radius: 999px; border: 1px solid rgba(56,189,248,0.28); }
+  .scope-pill {
+    font-size: 11px;
+    color: #cbd5e1;
+    background: rgba(255,255,255,0.08);
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.12);
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .persona-switch {
+    display: inline-flex;
+    background: rgba(255,255,255,0.1);
+    border-radius: 8px;
+    padding: 3px;
+    gap: 3px;
+  }
+  .persona-btn {
+    border: none;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .persona-btn.active {
+    background: #2563eb;
+    color: #fff;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.25);
+  }
+  .api-toggle {
+    border: 1px solid rgba(56,189,248,0.45);
+    background: rgba(14,165,233,0.15);
+    color: #e0f2fe;
+    padding: 6px 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .api-toggle:hover { background: rgba(14,165,233,0.28); }
+  .pulse {
+    width: 7px; height: 7px; border-radius: 50%; background: #34d399;
+    box-shadow: 0 0 0 3px rgba(52,211,153,0.25);
+  }
+
+  /* Layout */
+  .app-shell {
+    display: flex;
+    flex: 1;
+  }
+  .sidebar {
+    width: 224px;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+  .ws-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+  }
+  .ws-label { font-size: 11px; color: var(--text-3); margin-bottom: 4px; display: flex; justify-content: space-between; }
+  .ws-select {
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .nav-group-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-3);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    padding: 0 8px 4px;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-radius: 7px;
+    color: var(--text-2);
+    cursor: pointer;
+    font-weight: 500;
+    transition: background 0.12s, color 0.12s;
+    border: none;
+    background: transparent;
+    width: 100%;
+    text-align: left;
+    font-size: 13px;
+  }
+  .nav-item:hover { background: var(--surface-2); color: var(--text); }
+  .nav-item.active { background: var(--brand-soft); color: var(--brand); font-weight: 700; }
+  .nav-badge {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    color: #334155;
+    font-weight: 700;
+  }
+  .nav-item.active .nav-badge { background: var(--brand); color: #fff; }
+  .sidebar-footer {
+    margin-top: auto;
+    padding: 10px;
+    border-radius: 8px;
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    font-size: 11px;
+    color: var(--text-2);
+  }
+
+  /* Main content */
+  .main {
+    flex: 1;
+    padding: 18px 22px 28px;
+    overflow-y: auto;
+    min-width: 0;
+  }
+  .frozen-banner {
+    display: none;
+    background: var(--danger-soft);
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    padding: 11px 14px;
+    border-radius: var(--radius);
+    margin-bottom: 14px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .frozen-banner.show { display: flex; }
+
+  .page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    margin-bottom: 16px;
+    gap: 12px;
+  }
+  .page-title { font-size: 18px; font-weight: 700; color: var(--text); }
+  .page-desc { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+
+  /* Cards & grids */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    box-shadow: var(--shadow);
+  }
+  .kpi-label { font-size: 12px; color: var(--text-3); display: flex; justify-content: space-between; }
+  .kpi-val { font-size: 22px; font-weight: 800; margin-top: 6px; color: var(--text); letter-spacing: -0.4px; }
+  .kpi-sub { font-size: 11px; color: var(--text-3); margin-top: 4px; }
+
+  .grid-2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; margin-bottom: 16px; }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .card-title { font-size: 14px; font-weight: 700; }
+
+  /* Buttons & badges */
+  .btn {
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--text);
+    padding: 6px 12px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: all 0.12s;
+  }
+  .btn:hover:not(:disabled) { border-color: #94a3b8; background: #f8fafc; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .btn-primary:hover:not(:disabled) { background: var(--brand-dark); border-color: var(--brand-dark); }
+  .btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+  .btn-danger:hover:not(:disabled) { background: #dc2626; }
+  .btn-ok { background: var(--ok); color: #fff; border-color: var(--ok); }
+  .btn-ok:hover:not(:disabled) { background: #059669; }
+  .btn-sm { padding: 4px 8px; font-size: 11px; }
+
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .tag-ok { background: var(--ok-soft); color: #047857; }
+  .tag-warn { background: var(--warn-soft); color: #b45309; }
+  .tag-danger { background: var(--danger-soft); color: #b91c1c; }
+  .tag-brand { background: var(--brand-soft); color: var(--brand); }
+  .tag-purple { background: var(--purple-soft); color: var(--purple); }
+  .tag-muted { background: #f1f5f9; color: #475569; }
+
+  /* Tables */
+  table { width: 100%; border-collapse: collapse; }
+  th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-3);
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  td {
+    padding: 10px;
+    border-bottom: 1px solid #f1f5f9;
+    vertical-align: middle;
+  }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+
+  /* Startable inventory bar */
+  .inv-bar { height: 7px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 5px; }
+  .inv-fill { height: 100%; border-radius: 999px; }
+
+  /* API Inspector drawer */
+  .inspector {
+    width: 370px;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-left: 1px solid #1e293b;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  .inspector.collapsed { display: none; }
+  .inspector-head {
+    padding: 12px 14px;
+    border-bottom: 1px solid #1e293b;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .inspector-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .api-entry {
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 9px 10px;
+    font-size: 11.5px;
+  }
+  .api-entry-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 5px;
+  }
+  .method { font-weight: 800; padding: 1px 6px; border-radius: 4px; font-size: 10px; }
+  .m-POST { background: #1d4ed8; color: #dbeafe; }
+  .m-GET { background: #047857; color: #d1fae5; }
+  .layer-flow { font-size: 10.5px; color: #38bdf8; margin-bottom: 5px; }
+  .api-code {
+    background: #020617;
+    padding: 7px 8px;
+    border-radius: 6px;
+    overflow-x: auto;
+    color: #cbd5e1;
+    font-size: 10.5px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  /* Modal */
+  .modal-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(15,23,42,0.45);
+    z-index: 60;
+    align-items: center;
+    justify-content: center;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: #fff;
+    width: 520px;
+    max-width: 94vw;
+    border-radius: 12px;
+    padding: 18px 20px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.22);
+  }
+  .form-row { margin-bottom: 12px; }
+  .form-row label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; color: var(--text-2); }
+  .form-row input, .form-row select {
+    width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; font-size: 13px;
+  }
+
+  /* Tabs / sections */
+  .view { display: none; }
+  .view.active { display: block; }
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #0f172a;
+    color: #fff;
+    padding: 9px 16px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+    z-index: 80;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+  }
+  .toast.show { opacity: 1; }
+
+  .slider-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .slider-row input[type=range] { flex: 1; }
+
+  @media (max-width: 1120px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-2 { grid-template-columns: 1fr; }
+    .inspector { width: 300px; }
+  }
+  @media (max-width: 860px) {
+    .topbar { height: auto; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+    .scope-pill { display: none; }
+    .app-shell { flex-direction: column; }
+    .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); padding: 10px 12px; gap: 8px; }
+    .sidebar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .sidebar > div.sidebar-footer { display: none; }
+    .nav-group-title { width: 100%; padding: 0 2px; }
+    .nav-item { width: auto; padding: 5px 9px; font-size: 12px; }
+    .main { padding: 12px; }
+    .btn { white-space: nowrap; }
+    .inspector { width: 100%; border-left: none; border-top: 1px solid #1e293b; max-height: 320px; }
+    .inspector:not(.open) { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-logo">P</div>
+    <div>
+      <span class="brand-title">并行智算云 · ai.paratera.com</span>
+      <span class="brand-sub">云原生 AI 研发平台</span>
+    </div>
+    <span class="scope-pill">自有产品版 · 面向 C 端个人/高校 &amp; B 端企业（不含第三方分销/OEM）</span>
+  </div>
+  <div class="topbar-right">
+    <div class="persona-switch" title="切换 C 端个人与 B 端企业体验">
+      <button class="persona-btn active" id="btn-c" onclick="switchPersona('c')">C 端个人 / 高校科研</button>
+      <button class="persona-btn" id="btn-b" onclick="switchPersona('b')">B 端企业团队</button>
+    </div>
+    <button class="api-toggle" onclick="toggleInspector()">
+      <span class="pulse"></span>
+      <span>L3→L2→L1 API 跟踪</span>
+    </button>
+  </div>
+</header>
+
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="ws-box">
+      <div class="ws-label">
+        <span id="org-label">个人工作空间</span>
+        <span class="tag tag-brand" id="tenant-type-badge" style="padding:0 6px;font-size:10px;">DIRECT</span>
+      </div>
+      <select class="ws-select" id="ws-select" onchange="onWorkspaceChange()"></select>
+    </div>
+
+    <div>
+      <div class="nav-group-title">AI 研发工作台（新增）</div>
+      <button class="nav-item active" data-view="overview" onclick="showView('overview', this)"><span>工作台总览与库存</span><span class="nav-badge">4区</span></button>
+      <button class="nav-item" data-view="devbox" onclick="showView('devbox', this)"><span>交互式开发机 DevBox</span><span class="nav-badge" id="badge-devbox">3</span></button>
+      <button class="nav-item" data-view="train" onclick="showView('train', this)"><span>分布式训练 TrainJob</span><span class="nav-badge" id="badge-train">2</span></button>
+      <button class="nav-item" data-view="infer" onclick="showView('infer', this)"><span>在线推理 InferService</span><span class="nav-badge" id="badge-infer">2</span></button>
+    </div>
+
+    <div>
+      <div class="nav-group-title">商业化与组织（Layer 3）</div>
+      <button class="nav-item" data-view="billing" onclick="showView('billing', this)"><span>费用中心与复式账本</span><span class="nav-badge" id="badge-balance">¥1,280</span></button>
+      <button class="nav-item" data-view="promo" onclick="showView('promo', this)"><span>活动中心与价格试算</span><span class="nav-badge">优惠</span></button>
+      <button class="nav-item" id="nav-team" data-view="team" onclick="showView('team', this)" style="display:none;"><span>企业成员与队列配额</span><span class="nav-badge">B端</span></button>
+    </div>
+
+    <div class="sidebar-footer">
+      <strong>架构契约对齐</strong><br/>
+      • 复用 <span class="mono">ai.paratera.com</span> 账号、ParaFS/ParaOSS 与 MaaS<br/>
+      • 底层仅做纯物理计量，商业计价/券/开票全在 Layer 3
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="frozen-banner" id="frozen-banner">
+      <div>
+        <strong>账户已欠费冻结（Tenant Status: SUSPENDED）：</strong>
+        已触发 Layer 2 <span class="mono">POST /v1/tenants/{tenant}:suspend</span>，底层集群设置 <span class="mono">pods=0</span> 停止全部算力消耗，<strong>系统盘、云盘与 ParaFS 存储数据 100% 完整保留</strong>。
+      </div>
+      <button class="btn btn-ok btn-sm" onclick="simulateRecharge()">立即充值 ¥500 并一键解冻 (:resume)</button>
+    </div>
+
+    <!-- VIEW 1: OVERVIEW -->
+    <section class="view active" id="view-overview">
+      <div class="page-header">
+        <div>
+          <div class="page-title" id="welcome-title">工作台总览 · 跨集群离散可启动库存（Startable）</div>
+          <div class="page-desc">实时聚合宁夏 / 内蒙 / 北京 / 昇腾 4 大算力区真实离散节点槽位，拒绝碎片卡虚标</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn" onclick="refreshInventory()">刷新实时库存</button>
+          <button class="btn btn-primary" id="btn-quick-devbox" onclick="openCreateModal()">+ 新建开发机 DevBox</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label"><span>账户可用资金</span><span class="tag tag-ok" id="kpi-acct-tag">正常</span></div>
+          <div class="kpi-val" id="kpi-cash">¥1,280.00</div>
+          <div class="kpi-sub" id="kpi-voucher-sub">含算力代金券 ¥200.00 · 实时秒级扣费</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>当前占用 GPU 卡数</span><span class="tag tag-brand">按秒计量</span></div>
+          <div class="kpi-val" id="kpi-gpus">9 卡</div>
+          <div class="kpi-sub">DevBox 1 卡 · TrainJob 8 卡（排队期 0 计费）</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>数据存储与资产</span><span class="tag tag-muted">ParaFS + ParaOSS</span></div>
+          <div class="kpi-val">620 GiB</div>
+          <div class="kpi-sub">公共模型免下载挂载（DeepSeek-R1 / Qwen2.5）</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>本月硬件故障自动赔付</span><span class="tag tag-purple">SLA 保障</span></div>
+          <div class="kpi-val" id="kpi-refund">¥0.00</div>
+          <div class="kpi-sub">检测 NODE_GPU_HARDWARE_FAULT 自动免单</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">跨算力区真实可启动槽位（GET /v1/inventory）</div>
+            <span class="tag tag-brand">按整机物理槽位精确计算</span>
+          </div>
+          <table>
+            <thead>
+              <tr><th>算力区 / 集群</th><th>规格（InstanceType）</th><th>可立即启动数</th><th>刊例单价</th><th>操作</th></tr>
+            </thead>
+            <tbody id="inventory-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">与 ai.paratera.com 存量产品能力融合</div>
+            <span class="tag tag-ok">平滑升级</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;font-size:12.5px;">
+            <div style="padding:10px;background:var(--surface-2);border-radius:8px;border:1px solid var(--border);">
+              <strong>1. 账号与高校认证无缝复用</strong><br/>
+              <span style="color:var(--text-2);">沿用手机号 / 高校 CARSI 认证与个人/企业实名，底层映射为单一 <span class="mono">DIRECT</span> 租户，严禁未实名开机与挖矿。</span>
+            </div>
+            <div style="padding:10px;background:var(--surface-2);border-radius:8px;border:1px solid var(--border);">
+              <strong>2. ParaFS 并行存储 &amp; ParaOSS 统一纳管</strong><br/>
+              <span style="color:var(--text-2);">ParaFS 映射集群本地 <span class="mono">SharedVolume</span>（提交前亲和校验）；ParaOSS 映射全局 <span class="mono">ObjectMount</span>（全区跨机房挂载）。</span>
+            </div>
+            <div style="padding:10px;background:var(--surface-2);border-radius:8px;border:1px solid var(--border);">
+              <strong>3. 推理服务直通 MaaS 生态</strong><br/>
+              <span style="color:var(--text-2);">私有微调模型通过 <span class="mono">InferService</span> 一键发布 OpenAI 兼容端点，与 <span class="mono">openapi.paratera.com/v1</span> 共用密钥体系。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: DEVBOX -->
+    <section class="view" id="view-devbox">
+      <div class="page-header">
+        <div>
+          <div class="page-title">交互式开发机（DevBox）</div>
+          <div class="page-desc">纯 CPU 离卡装环境 → 无损跨池升配 GPU → 关机 100% 停算力费保留系统盘 → CSI 快照一键转镜像</div>
+        </div>
+        <button class="btn btn-primary" id="btn-create-devbox" onclick="openCreateModal()">+ 创建开发机</button>
+      </div>
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>开发机名称 / 外部标签</th>
+              <th>算力区与规格</th>
+              <th>存储挂载</th>
+              <th>状态与实时费率</th>
+              <th>快捷操作</th>
+            </tr>
+          </thead>
+          <tbody id="devbox-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VIEW 3: TRAINJOB -->
+    <section class="view" id="view-train">
+      <div class="page-header">
+        <div>
+          <div class="page-title">分布式训练（TrainJob）与标准化故障诊断赔付</div>
+          <div class="page-desc">排队期间 0 计费（PodScheduled 精准起算）；硬件坏卡自动拉黑续训并触发 Layer 3 计费引擎自动免单</div>
+        </div>
+        <button class="btn btn-danger" onclick="simulateHardwareFault()">模拟硬件故障 (NODE_GPU_HARDWARE_FAULT) 并自动赔付</button>
+      </div>
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>任务名 / 框架</th>
+              <th>集群队列 / 资源</th>
+              <th>状态与轮次</th>
+              <th>标准诊断码（diagnosisCode）</th>
+              <th>计费/赔付状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="train-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VIEW 4: INFER -->
+    <section class="view" id="view-infer">
+      <div class="page-header">
+        <div>
+          <div class="page-title">在线推理服务（InferService）</div>
+          <div class="page-desc">支持单机多卡 / 跨机 LWS 大模型推理、双 Service 金丝雀流量切分与空闲自动缩容至 0</div>
+        </div>
+      </div>
+      <div class="card" id="infer-list" style="display:flex;flex-direction:column;gap:14px;"></div>
+    </section>
+
+    <!-- VIEW 5: BILLING -->
+    <section class="view" id="view-billing">
+      <div class="page-header">
+        <div>
+          <div class="page-title">费用中心、复式账本与欠费止损闭环（Layer 3 商业内核）</div>
+          <div class="page-desc">底层只吐出不可变物理计量切片（Quantity × Seconds），上层计费中心按 SKU/折扣/算力券精准扣费并控制冻结止损</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-danger" onclick="simulateArrearage()">模拟欠费宽限期满 → 触发冻结 (:suspend)</button>
+          <button class="btn btn-ok" onclick="simulateRecharge()">模拟充值 ¥500 → 一键解冻 (:resume)</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label"><span>现金账户（可开增值税专票）</span></div>
+          <div class="kpi-val" id="bill-cash">¥1,080.00</div>
+          <div class="kpi-sub">支持微信/支付宝/对公打款</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>算力代金券（优先抵扣）</span></div>
+          <div class="kpi-val" id="bill-voucher">¥200.00</div>
+          <div class="kpi-sub">赠金不可开票 · 到期自动提醒</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span id="bill-credit-label">企业授信额度</span></div>
+          <div class="kpi-val" id="bill-credit">¥0.00</div>
+          <div class="kpi-sub" id="bill-credit-sub">仅企业实名签约客户可开通</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>硬件故障免单赔付累计</span></div>
+          <div class="kpi-val" id="bill-refund" style="color:var(--ok);">¥0.00</div>
+          <div class="kpi-sub">实时冲正至原扣款账户</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">物理计量切片 → 商业计价账单明细（GET /v1/tenants/{tenant}/meteringRecords）</div>
+          <button class="btn btn-sm" onclick="pullMeteringOutbox()">手动拉取最新计量 Outbox</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>计量切片 ID（幂等主键）</th>
+              <th>集群 / 资源类型</th>
+              <th>物理用量（Layer 2 纯事实）</th>
+              <th>项目分摊标签（externalLabels）</th>
+              <th>计价规则（Layer 3）</th>
+              <th>实付金额</th>
+            </tr>
+          </thead>
+          <tbody id="billing-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VIEW 6: PROMO -->
+    <section class="view" id="view-promo">
+      <div class="page-header">
+        <div>
+          <div class="page-title">运营活动、高校权益与交互式价格试算器</div>
+          <div class="page-desc">面向并行自有 C 端高校科研与企业客户，不含第三方渠道返佣</div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><div class="card-title">可领取专属活动与算力券</div></div>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);">
+              <div>
+                <div style="font-weight:700;">高校师生 / CCF 会员科研补贴券 <span class="tag tag-purple">学术 8.5 折</span></div>
+                <div style="font-size:12px;color:var(--text-3);">通过高校统一认证（CARSI/edu.cn）即赠 ¥200 算力券，有效期 90 天</div>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btn-claim-edu" onclick="claimVoucher('edu', 200, '高校科研算力券')">立即领取 ¥200</button>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);">
+              <div>
+                <div style="font-weight:700;">夜间闲时训练特惠包（00:00–08:00） <span class="tag tag-ok">6 折起</span></div>
+                <div style="font-size:12px;color:var(--text-3);">自动识别闲时计量切片，无需手工抢卡，赠送 ¥100 体验抵扣券</div>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btn-claim-night" onclick="claimVoucher('night', 100, '闲时训练体验券')">立即领取 ¥100</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">实时算力价格试算器</div></div>
+          <div class="form-row">
+            <label>选择算力规格</label>
+            <select id="calc-sku" onchange="recalcPrice()">
+              <option value="0.35">纯 CPU 8核32G（离卡准备环境 · ¥0.35/时）</option>
+              <option value="2.40" selected>RTX 4090 24G（北京区 · ¥2.40/卡·时）</option>
+              <option value="9.80">A100 80G NVLink（内蒙区 · ¥9.80/卡·时）</option>
+              <option value="16.50">H800 80G IB/RDMA（宁夏区 · ¥16.50/卡·时）</option>
+              <option value="7.20">昇腾 Ascend 910B（国产区 · ¥7.20/卡·时）</option>
+            </select>
+          </div>
+          <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div>
+              <label>卡数（或实例数）</label>
+              <input type="number" id="calc-cards" value="4" min="1" max="64" oninput="recalcPrice()" />
+            </div>
+            <div>
+              <label>预计运行时长（小时）</label>
+              <input type="number" id="calc-hours" value="12" min="1" max="720" oninput="recalcPrice()" />
+            </div>
+          </div>
+          <div class="form-row" style="display:flex;gap:14px;align-items:center;">
+            <label style="display:flex;align-items:center;gap:5px;margin:0;cursor:pointer;"><input type="checkbox" id="calc-edu" checked onchange="recalcPrice()" style="width:auto;" /> 高校学术 8.5 折</label>
+            <label style="display:flex;align-items:center;gap:5px;margin:0;cursor:pointer;"><input type="checkbox" id="calc-night" onchange="recalcPrice()" style="width:auto;" /> 闲时 6 折</label>
+          </div>
+          <div style="padding:12px;background:var(--brand-soft);border-radius:8px;display:flex;justify-content:space-between;align-items:center;">
+            <div>
+              <div style="font-size:11px;color:var(--brand);font-weight:700;">预计折后实付（精确按秒结算）</div>
+              <div style="font-size:11px;color:var(--text-2);" id="calc-detail">刊例原价 ¥115.20 · 已叠加优惠</div>
+            </div>
+            <div style="font-size:24px;font-weight:800;color:var(--brand);" id="calc-total">¥97.92</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 7: TEAM (B-end only) -->
+    <section class="view" id="view-team">
+      <div class="page-header">
+        <div>
+          <div class="page-title">企业成员、四级 RBAC 与跨集群路由队列（RoutingQueue）</div>
+          <div class="page-desc">B 端企业管理员在全局 Workspace 下绑定多机房保障/借用卡数上限，成员离职 30 秒内自动回收 SSH 公钥</div>
+        </div>
+        <button class="btn btn-primary" onclick="addEnterpriseQueue()">+ 绑定新集群队列 (POST /routingQueues)</button>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><div class="card-title">集群锚定队列配额（Layer 2 RoutingQueues）</div></div>
+          <table>
+            <thead><tr><th>队列名</th><th>锚定集群 / 资源池</th><th>保障卡数</th><th>弹性借用</th></tr></thead>
+            <tbody id="queue-tbody"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-header"><div class="card-title">团队成员与四级 RBAC</div></div>
+          <table>
+            <thead><tr><th>成员</th><th>空间角色</th><th>SSH 公钥</th><th>操作</th></tr></thead>
+            <tbody id="member-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <aside class="inspector" id="inspector">
+    <div class="inspector-head">
+      <div>
+        <div style="font-weight:700;font-size:13px;">三层架构 API 实时跟踪</div>
+        <div style="font-size:11px;color:#94a3b8;">Layer 3 门户 → Layer 2 Hub → Layer 1 集群</div>
+      </div>
+      <button class="btn btn-sm" style="background:#1e293b;color:#cbd5e1;border-color:#334155;" onclick="clearLogs()">清空</button>
+    </div>
+    <div class="inspector-body" id="api-log"></div>
+  </aside>
+</div>
+
+<!-- Create DevBox Modal -->
+<div class="modal-backdrop" id="create-modal">
+  <div class="modal">
+    <div class="card-header">
+      <div class="card-title">创建交互式开发机（DevBox）</div>
+      <button class="btn btn-sm" onclick="closeCreateModal()">关闭</button>
+    </div>
+    <div class="form-row">
+      <label>实例名称</label>
+      <input id="m-name" value="qwen-lora-dev" />
+    </div>
+    <div class="form-row">
+      <label>选择算力区与硬件规格（支持纯 CPU 离卡起步）</label>
+      <select id="m-spec">
+        <option value="北京区|cpu-8c32g|0|0.35">北京区 · 纯 CPU 8C32G（离卡配环境 · ¥0.35/时）</option>
+        <option value="北京区|1x-rtx4090|1|2.40" selected>北京区 · 1×RTX 4090 24G（¥2.40/时）</option>
+        <option value="内蒙区|2x-a100-80g|2|19.60">内蒙区 · 2×A100 80G NVLink（¥19.60/时）</option>
+        <option value="宁夏区|8x-h800-ib|8|132.00">宁夏区 · 8×H800 80G IB/RDMA（¥132.00/时）</option>
+      </select>
+    </div>
+    <div class="form-row">
+      <label>挂载数据与公共模型（免下载零拷贝）</label>
+      <select id="m-mount">
+        <option value="ParaOSS(全局) + 公共模型 Qwen2.5-72B">ParaOSS (GLOBAL_S3) + 公共模型 Qwen2.5-72B (只读零拷贝)</option>
+        <option value="ParaFS(宁夏并行卷) + 私有数据集">ParaFS 并行存储 (CLUSTER_LOCAL) + 私有数据集</option>
+      </select>
+    </div>
+    <div class="form-row">
+      <label>成本分摊项目标签（自动作为 externalLabels 透传至计量切片）</label>
+      <input id="m-project" value="llm-sft-2026" />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+      <button class="btn" onclick="closeCreateModal()">取消</button>
+      <button class="btn btn-primary" onclick="submitCreateDevBox()">确认创建（携带 Idempotency-Key）</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const state = {
+  persona: 'c',
+  frozen: false,
+  cash: { c: 1080.00, b: 48600.00 },
+  voucher: { c: 200.00, b: 3000.00 },
+  credit: { c: 0.00, b: 100000.00 },
+  refund: 0.00,
+  claimed: { edu: false, night: false },
+  workspaces: {
+    c: [{ id: 'personal-u10293', label: '个人科研空间 (personal-u10293)' }],
+    b: [
+      { id: 'zhiyuan-llm-pretrain', label: '大模型预训练空间 (zhiyuan-llm-pretrain)' },
+      { id: 'zhiyuan-cv-infer', label: '视觉推理服务空间 (zhiyuan-cv-infer)' }
+    ]
+  },
+  currentWs: 'personal-u10293',
+  inventory: [
+    { cluster: '宁夏智算中心 (nx-h800)', flavor: '8×H800 80G IB/RDMA', startable: 6, total: 16, price: '¥132.00/时' },
+    { cluster: '内蒙算力池 (nm-a100)', flavor: '4×A100 80G NVLink', startable: 11, total: 20, price: '¥39.20/时' },
+    { cluster: '北京科研区 (bj-4090)', flavor: '1×RTX 4090 24G', startable: 28, total: 40, price: '¥2.40/时' },
+    { cluster: '北京科研区 (bj-cpu)', flavor: '纯 CPU 8C32G（离卡准备）', startable: 64, total: 80, price: '¥0.35/时' },
+    { cluster: '国产昇腾池 (ascend-910b)', flavor: '8×Ascend 910B 64G', startable: 3, total: 12, price: '¥57.60/时' }
+  ],
+  devboxes: [
+    { name: 'dev-qwen-debug', cluster: '北京区', spec: '1x-rtx4090', gpus: 1, price: 2.40, mount: 'ParaOSS + Qwen2.5-72B', project: 'paper-acl26', status: 'Running' },
+    { name: 'dev-data-prep', cluster: '北京区', spec: 'cpu-8c32g', gpus: 0, price: 0.35, mount: 'ParaOSS + 公共数据集', project: 'data-clean', status: 'Running' },
+    { name: 'dev-vllm-bench', cluster: '内蒙区', spec: '2x-a100-80g', gpus: 2, price: 19.60, mount: 'ParaFS-内蒙 + 私有权重', project: 'infer-opt', status: 'Stopped' }
+  ],
+  trains: [
+    { name: 'llama3-70b-sft-r4', framework: 'PyTorch Torchrun', queue: 'nx-h800-ib (8×H800)', status: 'Running', attempt: 1, diag: 'OK', bill: '按秒计量中（排队期 0 计费）' },
+    { name: 'qwen-dpo-exp12', framework: 'PyTorch DDP', queue: 'nm-a100-nv (4×A100)', status: 'Failed', attempt: 2, diag: 'OOM_KILLED', bill: '已尾结 ¥42.80（建议减小 batch_size）' }
+  ],
+  infers: [
+    { name: 'qwen25-72b-chat', cluster: '宁夏智算中心', engine: 'vLLM · 4×H800 (LWS)', canary: 20, replicas: 2, url: 'https://infer.ai.paratera.com/v1/qwen25-72b-chat' },
+    { name: 'bge-m3-embedding', cluster: '北京科研区', engine: 'TEI · 1×RTX 4090', canary: 0, replicas: 1, url: 'https://infer.ai.paratera.com/v1/bge-m3-embedding' }
+  ],
+  metering: [
+    { id: 'uid81a_1782032400', cluster: 'nx-h800 / gpu.h800', qty: '8.000000 gpu-hour (3600s)', labels: 'project=llm-sft, uid=u10293', rule: '刊例 ¥16.50 × 0.85(高校)', amount: '¥112.20' },
+    { id: 'uid42b_1782032400', cluster: 'bj-4090 / gpu.4090', qty: '1.000000 gpu-hour (3600s)', labels: 'project=paper-acl26, uid=u10293', rule: '刊例 ¥2.40 × 代金券全额抵扣', amount: '¥0.00 (券-¥2.40)' },
+    { id: 'uid99c_1782032400', cluster: 'bj-cpu / storage.ssd', qty: '50.000000 gib-hour (关机保盘)', labels: 'project=infer-opt, uid=u10293', rule: '关机 0 算力费 · 仅收系统盘存储', amount: '¥0.08' }
+  ],
+  queues: [
+    { name: 'nx-h800-ib', cluster: 'nx-h800 / h800-ib', guaranteed: 16, burst: 32 },
+    { name: 'nm-a100-nv', cluster: 'nm-a100 / a100-nv', guaranteed: 8, burst: 16 },
+    { name: 'bj-4090-dev', cluster: 'bj-4090 / 4090-shared', guaranteed: 8, burst: 16 }
+  ],
+  members: [
+    { name: '张明 (算法负责人)', role: 'Owner', ssh: 'ed25519 · SHA256:9fA2...' },
+    { name: '李悦 (预训练工程师)', role: 'Member', ssh: 'ed25519 · SHA256:4kD8...' },
+    { name: '王涛 (推理架构师)', role: 'Admin', ssh: 'ed25519 · SHA256:7mP1...' }
+  ]
+};
+
+function tenantSlug() { return state.persona === 'c' ? 'paratera-u10293' : 'paratera-ent-zhiyuan'; }
+
+function logAPI(method, path, flow, payload) {
+  const el = document.getElementById('api-log');
+  const time = new Date().toTimeString().slice(0, 8);
+  const entry = document.createElement('div');
+  entry.className = 'api-entry';
+  entry.innerHTML = `
+    <div class="api-entry-top">
+      <div><span class="method m-${method}">${method}</span> <span class="mono" style="color:#f8fafc;">${path}</span></div>
+      <span style="color:#64748b;font-size:10px;">${time}</span>
+    </div>
+    <div class="layer-flow">${flow}</div>
+    <div class="api-code mono">${JSON.stringify(payload, null, 2)}</div>
+  `;
+  el.prepend(entry);
+}
+
+function clearLogs() { document.getElementById('api-log').innerHTML = ''; }
+function toggleInspector() { document.getElementById('inspector').classList.toggle('collapsed'); }
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2800);
+}
+
+function showView(id, btn) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.getElementById('view-' + id).classList.add('active');
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+}
+
+function switchPersona(p, silent) {
+  state.persona = p;
+  document.getElementById('btn-c').classList.toggle('active', p === 'c');
+  document.getElementById('btn-b').classList.toggle('active', p === 'b');
+  document.getElementById('nav-team').style.display = p === 'b' ? 'flex' : 'none';
+  document.getElementById('org-label').textContent = p === 'c' ? '个人工作空间（C端）' : '企业工作空间（智元研究院）';
+  const sel = document.getElementById('ws-select');
+  sel.innerHTML = state.workspaces[p].map(w => `<option value="${w.id}">${w.label}</option>`).join('');
+  state.currentWs = state.workspaces[p][0].id;
+  if (p === 'c' && document.getElementById('view-team').classList.contains('active')) {
+    showView('overview', document.querySelector('[data-view="overview"]'));
+  }
+  logAPI('GET', `/v1/tenants/${tenantSlug()}`, 'Layer 3 门户 → Layer 2 Hub (身份切换)', {
+    tenantId: tenantSlug(),
+    tenantType: 'DIRECT',
+    mode: p === 'c' ? '个人/高校科研视角' : '企业多空间团队视角',
+    workspace: state.currentWs
+  });
+  renderAll();
+  if (!silent) {
+    toast(p === 'c' ? '已切换至 C 端个人/高校科研视角' : '已切换至 B 端企业团队视角（解锁多空间/队列配额/授信）');
+  }
+}
+
+function onWorkspaceChange() {
+  state.currentWs = document.getElementById('ws-select').value;
+  logAPI('GET', `/v1/workspaces/${state.currentWs}/overview`, 'Layer 3 → Layer 2 Hub (切换全局 Workspace)', { workspace: state.currentWs });
+  toast('已切换工作空间：' + state.currentWs);
+}
+
+function renderAll() {
+  const cash = state.cash[state.persona];
+  const voucher = state.voucher[state.persona];
+  const credit = state.credit[state.persona];
+  const totalAvail = state.frozen ? 0 : (cash + voucher + credit);
+
+  document.getElementById('frozen-banner').classList.toggle('show', state.frozen);
+  document.getElementById('kpi-cash').textContent = state.frozen ? '¥-12.40 (已欠费)' : `¥${totalAvail.toLocaleString('zh-CN', {minimumFractionDigits:2})}`;
+  document.getElementById('kpi-acct-tag').textContent = state.frozen ? '已冻结' : '正常';
+  document.getElementById('kpi-acct-tag').className = 'tag ' + (state.frozen ? 'tag-danger' : 'tag-ok');
+  document.getElementById('kpi-voucher-sub').textContent = state.persona === 'b'
+    ? `现金 ¥${cash.toFixed(0)} + 券 ¥${voucher.toFixed(0)} + 授信 ¥${credit.toFixed(0)}`
+    : `现金 ¥${cash.toFixed(2)} + 算力代金券 ¥${voucher.toFixed(2)} · 秒级扣费`;
+  document.getElementById('badge-balance').textContent = state.frozen ? '已欠费' : `¥${Math.round(cash + voucher)}`;
+  document.getElementById('kpi-refund').textContent = `¥${state.refund.toFixed(2)}`;
+  document.getElementById('bill-cash').textContent = state.frozen ? '¥-12.40' : `¥${cash.toLocaleString('zh-CN', {minimumFractionDigits:2})}`;
+  document.getElementById('bill-voucher').textContent = `¥${voucher.toLocaleString('zh-CN', {minimumFractionDigits:2})}`;
+  document.getElementById('bill-credit').textContent = `¥${credit.toLocaleString('zh-CN', {minimumFractionDigits:2})}`;
+  document.getElementById('bill-credit-sub').textContent = state.persona === 'b' ? '对公月结合同已生效（支持增值税专票）' : '个人账号暂不支持授信，可升级企业认证';
+  document.getElementById('bill-refund').textContent = `¥${state.refund.toFixed(2)}`;
+
+  const runningDevGpus = state.devboxes.filter(d => d.status === 'Running').reduce((s, d) => s + d.gpus, 0);
+  const runningTrainGpus = state.trains.filter(t => t.status === 'Running').length * 8;
+  document.getElementById('kpi-gpus').textContent = `${runningDevGpus + runningTrainGpus} 卡`;
+  document.getElementById('badge-devbox').textContent = state.devboxes.length;
+  document.getElementById('btn-quick-devbox').disabled = state.frozen;
+  document.getElementById('btn-create-devbox').disabled = state.frozen;
+
+  // Inventory table
+  document.getElementById('inventory-tbody').innerHTML = state.inventory.map(item => {
+    const pct = Math.round((item.startable / item.total) * 100);
+    const color = item.startable <= 3 ? 'var(--warn)' : 'var(--ok)';
+    return `<tr>
+      <td><strong>${item.cluster}</strong></td>
+      <td class="mono">${item.flavor}</td>
+      <td>
+        <span style="font-weight:700;color:${color};">${item.startable} 组可立启</span> <span style="color:var(--text-3);font-size:11px;">/ ${item.total}</span>
+        <div class="inv-bar"><div class="inv-fill" style="width:${pct}%;background:${color};"></div></div>
+      </td>
+      <td><strong>${item.price}</strong></td>
+      <td><button class="btn btn-sm btn-primary" ${state.frozen ? 'disabled' : ''} onclick="openCreateModal()">立即启动</button></td>
+    </tr>`;
+  }).join('');
+
+  // DevBox table
+  document.getElementById('devbox-tbody').innerHTML = state.devboxes.map((d, idx) => {
+    const badge = d.status === 'Running' ? '<span class="tag tag-ok">Running · 计费中</span>'
+      : d.status === 'Frozen' ? '<span class="tag tag-danger">Frozen · 欠费冻结(盘保留)</span>'
+      : '<span class="tag tag-muted">Stopped · 0 算力费</span>';
+    const rate = d.status === 'Running' ? `¥${d.price.toFixed(2)}/时` : '¥0.00/时（仅系统盘 ¥0.08/时）';
+    return `<tr>
+      <td><strong>${d.name}</strong><div class="mono" style="color:var(--text-3);">externalLabels: project=${d.project}</div></td>
+      <td>${d.cluster} · <span class="mono">${d.spec}</span></td>
+      <td style="font-size:12px;color:var(--text-2);">${d.mount}</td>
+      <td>${badge}<div style="font-size:11px;color:var(--text-3);margin-top:2px;">${rate}</div></td>
+      <td style="display:flex;gap:5px;flex-wrap:wrap;">
+        ${d.status === 'Running'
+          ? `<button class="btn btn-sm" onclick="toggleDevBox(${idx}, 'stop')">关机停费</button>
+             <button class="btn btn-sm" onclick="mintSSH(${idx})">SSH 直连 (STS)</button>`
+          : `<button class="btn btn-sm btn-primary" ${state.frozen ? 'disabled' : ''} onclick="toggleDevBox(${idx}, 'start')">开机</button>`}
+        <button class="btn btn-sm" ${state.frozen ? 'disabled' : ''} onclick="resizeDevBox(${idx})">${d.gpus === 0 ? '升配 GPU' : '切纯 CPU'}</button>
+        <button class="btn btn-sm" ${state.frozen ? 'disabled' : ''} onclick="commitDevBox(${idx})">快照转镜像</button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  // Train table
+  document.getElementById('train-tbody').innerHTML = state.trains.map((t, idx) => {
+    const stTag = t.status === 'Running' ? '<span class="tag tag-ok">Running</span>'
+      : t.status === 'Recovering' ? '<span class="tag tag-warn">自动换机续训中</span>'
+      : '<span class="tag tag-danger">Failed</span>';
+    const diagTag = t.diag === 'OK' ? '<span class="tag tag-ok mono">OK</span>'
+      : `<span class="tag tag-danger mono">${t.diag}</span>`;
+    return `<tr>
+      <td><strong>${t.name}</strong><div style="font-size:11px;color:var(--text-3);">${t.framework}</div></td>
+      <td class="mono">${t.queue}</td>
+      <td>${stTag} <span style="font-size:11px;color:var(--text-3);">第 ${t.attempt} 轮</span></td>
+      <td>${diagTag}</td>
+      <td style="font-size:12px;">${t.bill}</td>
+      <td><button class="btn btn-sm" onclick="dumpStacks(${idx})">一键诊断栈</button></td>
+    </tr>`;
+  }).join('');
+
+  // Infer list
+  document.getElementById('infer-list').innerHTML = state.infers.map((inf, idx) => `
+    <div style="padding:14px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <div>
+          <strong style="font-size:14px;">${inf.name}</strong>
+          <span class="tag tag-brand" style="margin-left:6px;">${inf.cluster}</span>
+          <span class="tag tag-muted" style="margin-left:4px;">${inf.engine}</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <span class="tag ${inf.replicas === 0 ? 'tag-muted' : 'tag-ok'}">副本数: ${inf.replicas}</span>
+          <button class="btn btn-sm" ${state.frozen ? 'disabled' : ''} onclick="scaleInfer(${idx}, ${inf.replicas === 0 ? 1 : 0})">${inf.replicas === 0 ? '唤醒扩容' : '缩容至 0 省钱'}</button>
+        </div>
+      </div>
+      <div class="mono" style="color:var(--text-2);margin-bottom:8px;">OpenAI 兼容端点：${inf.url}</div>
+      <div class="slider-row">
+        <span style="font-size:12px;font-weight:600;">金丝雀灰度流量切分（v1: ${100 - inf.canary}% / v2: ${inf.canary}%）</span>
+        <input type="range" min="0" max="100" step="10" value="${inf.canary}" ${state.frozen ? 'disabled' : ''} onchange="updateCanary(${idx}, this.value)" />
+      </div>
+    </div>
+  `).join('');
+
+  // Billing table
+  document.getElementById('billing-tbody').innerHTML = state.metering.map(m => `
+    <tr>
+      <td class="mono">${m.id}</td>
+      <td class="mono">${m.cluster}</td>
+      <td><strong>${m.qty}</strong></td>
+      <td class="mono" style="color:var(--text-2);">${m.labels}</td>
+      <td style="font-size:12px;">${m.rule}</td>
+      <td><strong style="color:${m.amount.includes('免单') ? 'var(--ok)' : 'var(--text)'};">${m.amount}</strong></td>
+    </tr>
+  `).join('');
+
+  // Enterprise Team tables
+  document.getElementById('queue-tbody').innerHTML = state.queues.map(q => `
+    <tr><td class="mono"><strong>${q.name}</strong></td><td class="mono">${q.cluster}</td><td>${q.guaranteed} 卡</td><td>${q.burst} 卡</td></tr>
+  `).join('');
+  document.getElementById('member-tbody').innerHTML = state.members.map((m, idx) => `
+    <tr>
+      <td><strong>${m.name}</strong></td>
+      <td><span class="tag tag-brand">${m.role}</span></td>
+      <td class="mono">${m.ssh}</td>
+      <td><button class="btn btn-sm" onclick="revokeMember(${idx})">移出并回收 SSH</button></td>
+    </tr>
+  `).join('');
+}
+
+function refreshInventory() {
+  logAPI('GET', '/v1/inventory', 'Layer 3 → Layer 2 Aggregator Cache → Layer 1 离散槽位统计', {
+    clusters: 4, startableFlavors: state.inventory.length, cacheLatencyMs: 8
+  });
+  toast('已刷新 4 大算力区实时离散可启动槽位');
+}
+
+function openCreateModal() { document.getElementById('create-modal').classList.add('open'); }
+function closeCreateModal() { document.getElementById('create-modal').classList.remove('open'); }
+
+function submitCreateDevBox() {
+  const name = document.getElementById('m-name').value.trim() || ('dev-' + Math.floor(Math.random()*900+100));
+  const [cluster, spec, gpus, price] = document.getElementById('m-spec').value.split('|');
+  const mount = document.getElementById('m-mount').value;
+  const project = document.getElementById('m-project').value.trim() || 'default';
+  state.devboxes.unshift({ name, cluster, spec, gpus: Number(gpus), price: Number(price), mount, project, status: 'Running' });
+  closeCreateModal();
+  logAPI('POST', `/v1/workspaces/${state.currentWs}/devboxes`, 'Layer 3 (验实名/余额) → Layer 2 Hub (Idempotency-Key) → Layer 1 DevBox CR', {
+    name, instanceType: spec, mount,
+    externalLabels: { paratera_tenant: tenantSlug(), project, order_id: 'ord-' + Date.now().toString().slice(-6) }
+  });
+  renderAll();
+  showView('devbox', document.querySelector('[data-view="devbox"]'));
+  toast(`开发机 ${name} 已创建并透传 externalLabels`);
+}
+
+function toggleDevBox(idx, act) {
+  const d = state.devboxes[idx];
+  d.status = act === 'stop' ? 'Stopped' : 'Running';
+  logAPI('POST', `/v1/workspaces/${state.currentWs}/devboxes/${d.name}:${act}`, 'Layer 3 → Layer 2 → Layer 1 (spec.suspend=' + (act==='stop') + ')', {
+    action: act, computeBilling: act === 'stop' ? 'STOPPED (0 元/时，系统盘保留)' : 'RESUMED'
+  });
+  renderAll();
+  toast(act === 'stop' ? `${d.name} 已关机：GPU 立即释放停止计费，系统盘完好` : `${d.name} 已开机恢复运行`);
+}
+
+function resizeDevBox(idx) {
+  const d = state.devboxes[idx];
+  if (d.gpus === 0) {
+    d.spec = '1x-rtx4090'; d.gpus = 1; d.price = 2.40;
+  } else {
+    d.spec = 'cpu-8c32g'; d.gpus = 0; d.price = 0.35;
+  }
+  logAPI('POST', `/v1/workspaces/${state.currentWs}/devboxes/${d.name}:resize`, 'Layer 3 → Layer 2 → Layer 1 (无损跨池改配 · RWO 防死锁)', {
+    instanceType: d.spec, preserveSystemDisk: true
+  });
+  renderAll();
+  toast(`${d.name} 已无损改配为 ${d.spec}，系统盘环境 100% 保留`);
+}
+
+function commitDevBox(idx) {
+  const d = state.devboxes[idx];
+  logAPI('POST', `/v1/workspaces/${state.currentWs}/imageBuildJobs`, 'Layer 3 → Layer 2 → Layer 1 (CSI VolumeSnapshot 无特权固化)', {
+    mode: 'DEVBOX_COMMIT', sourceDevBox: d.name, targetRepo: `registry.paratera.com/${state.currentWs}/${d.name}:v1`
+  });
+  toast(`已触发 ${d.name} CSI 快照导出至私有镜像仓库`);
+}
+
+function mintSSH(idx) {
+  const d = state.devboxes[idx];
+  logAPI('POST', '/v1/sts/token', 'Layer 3 → Layer 2 签发 15m Ed25519 STS → 直连边缘 SSH Gateway', {
+    workspace: state.currentWs, resource: `devbox/${d.name}`, ttl_seconds: 900,
+    sshCmd: `ssh ${d.name}.${state.currentWs}@ssh.bj01.ai.paratera.com`
+  });
+  toast(`已签发 15m Ed25519 STS 直连凭证：ssh ${d.name}.${state.currentWs}@ssh.bj01.ai.paratera.com`);
+}
+
+function simulateHardwareFault() {
+  const job = state.trains[0];
+  job.status = 'Recovering';
+  job.attempt += 1;
+  job.diag = 'NODE_GPU_HARDWARE_FAULT';
+  job.bill = '已自动免单赔付 ¥66.00 并换机续训';
+  state.refund += 66.00;
+  state.cash[state.persona] += 66.00;
+  state.metering.unshift({
+    id: 'refund_' + Date.now().toString().slice(-6),
+    cluster: 'nx-h800 / gpu.h800',
+    qty: '4.000000 gpu-hour (故障窗口)',
+    labels: 'diagnosis=NODE_GPU_HARDWARE_FAULT',
+    rule: 'Layer 3 平台硬件故障自动免单赔付',
+    amount: '免单退回 +¥66.00'
+  });
+  logAPI('GET', `/v1/tenants/${tenantSlug()}/meteringRecords`, 'Layer 1 拉黑坏节点续训 → Layer 2 上报诊断码 → Layer 3 自动赔付冲正', {
+    workload: job.name, diagnosisCode: 'NODE_GPU_HARDWARE_FAULT', action: 'ISOLATE_NODE_AND_RETRY', refundCNY: '66.00'
+  });
+  renderAll();
+  toast('已检测到 GPU 硬件故障：底层自动换机续训，计费中心自动免单赔付 ¥66.00！');
+}
+
+function dumpStacks(idx) {
+  const job = state.trains[idx];
+  logAPI('POST', `/v1/workspaces/${state.currentWs}/trainjobs/${job.name}:dumpStacks`, 'Layer 3 → Layer 2 → Layer 1 并发采样多机 Python/C++ 堆栈', {
+    workersSampled: 8, clusters: [{ count: 7, topFrame: 'ncclAllReduce (waiting rank 3)' }, { count: 1, topFrame: 'dataloader.py:142 (disk IO stall)' }]
+  });
+  toast(`已采集 ${job.name} 全部 Worker 堆栈：定位 Rank 3 数据加载慢节点`);
+}
+
+function updateCanary(idx, val) {
+  const inf = state.infers[idx];
+  inf.canary = Number(val);
+  logAPI('POST', `/v1/workspaces/${state.currentWs}/inferservices/${inf.name}:rollout`, 'Layer 3 → Layer 2 → Layer 1 Gateway API 双 Service 切流', {
+    strategy: 'Canary', canaryTrafficPercent: inf.canary
+  });
+  renderAll();
+  toast(`${inf.name} 金丝雀灰度流量已调整为 v2=${inf.canary}%`);
+}
+
+function scaleInfer(idx, replicas) {
+  const inf = state.infers[idx];
+  inf.replicas = replicas;
+  logAPI('POST', `/v1/workspaces/${state.currentWs}/inferservices/${inf.name}:scale`, 'Layer 3 → Layer 2 → Layer 1 弹性伸缩', { replicas });
+  renderAll();
+  toast(`${inf.name} 已调整副本数为 ${replicas}`);
+}
+
+function simulateArrearage() {
+  state.frozen = true;
+  state.devboxes.forEach(d => { if (d.status === 'Running') d.status = 'Frozen'; });
+  logAPI('POST', `/v1/tenants/${tenantSlug()}:suspend`, 'Layer 3 风控 (宽限期满) → Layer 2 Tenant Suspend → Layer 1 Workspace Quota pods=0', {
+    reason: 'arrearage_grace_period_expired',
+    affectedWorkspaces: [state.currentWs],
+    enforcement: 'ResourceQuota hard.pods=0 (storage volumes preserved 100%)'
+  });
+  renderAll();
+  toast('已触发欠费冻结：全部计算已停机止损，存储与数据 100% 保留');
+}
+
+function simulateRecharge() {
+  state.frozen = false;
+  state.cash[state.persona] += 500.00;
+  state.devboxes.forEach(d => { if (d.status === 'Frozen') d.status = 'Stopped'; });
+  logAPI('POST', `/v1/tenants/${tenantSlug()}:resume`, 'Layer 3 复式账本入账 ¥500 → Layer 2 Tenant Resume → Layer 1 解冻配额', {
+    rechargeCNY: '500.00', status: 'ACTIVE', suspendReason: null
+  });
+  renderAll();
+  toast('充值 ¥500.00 成功！账户已秒级解冻，可重新开机或新建任务');
+}
+
+function pullMeteringOutbox() {
+  logAPI('GET', `/v1/tenants/${tenantSlug()}/meteringRecords?page_size=100`, 'Layer 3 计费引擎游标拉取 → Layer 2 PostgreSQL 纯物理计量表', {
+    total_size: state.metering.length,
+    pricingFieldsInHub: 'NONE (strictly pure physical metering)',
+    sampleRecord: state.metering[0]
+  });
+  toast('已从 Layer 2 游标拉取最新纯物理计量 Outbox 并完成入账核对');
+}
+
+function claimVoucher(key, amount, label) {
+  if (state.claimed[key]) { toast('该活动算力券已领取过（实名限领一次）'); return; }
+  state.claimed[key] = true;
+  state.voucher[state.persona] += amount;
+  document.getElementById('btn-claim-' + key).textContent = '已领取';
+  document.getElementById('btn-claim-' + key).disabled = true;
+  logAPI('POST', '/l3/promotions:claim', '纯 Layer 3 营销引擎发券（零侵入底层 KubePort 基础设施）', {
+    voucher: label, amountCNY: amount, tenantId: tenantSlug(), riskCheck: 'REALNAME_UNIQUE_PASS'
+  });
+  renderAll();
+  toast(`领取成功！${label} ¥${amount} 已充入代金券子账本`);
+}
+
+function recalcPrice() {
+  const sku = Number(document.getElementById('calc-sku').value);
+  const cards = Math.max(1, Number(document.getElementById('calc-cards').value || 1));
+  const hours = Math.max(1, Number(document.getElementById('calc-hours').value || 1));
+  const edu = document.getElementById('calc-edu').checked;
+  const night = document.getElementById('calc-night').checked;
+  const base = sku * cards * hours;
+  let factor = 1.0;
+  const tags = [];
+  if (edu) { factor *= 0.85; tags.push('高校8.5折'); }
+  if (night) { factor *= 0.60; tags.push('闲时6折'); }
+  const finalPrice = base * factor;
+  document.getElementById('calc-detail').textContent = `刊例原价 ¥${base.toFixed(2)}` + (tags.length ? ` · 叠加 ${tags.join(' + ')}` : ' · 无活动折扣');
+  document.getElementById('calc-total').textContent = `¥${finalPrice.toFixed(2)}`;
+}
+
+function addEnterpriseQueue() {
+  const q = { name: 'ascend-910b-eval', cluster: 'ascend-910b / 910b-pool', guaranteed: 8, burst: 16 };
+  if (!state.queues.find(x => x.name === q.name)) state.queues.push(q);
+  logAPI('POST', `/v1/workspaces/${state.currentWs}/routingQueues`, 'Layer 3 企业管理台 → Layer 2 Hub 绑定跨集群路由队列', q);
+  renderAll();
+  toast('已为当前企业空间绑定昇腾 910B 集群队列');
+}
+
+function revokeMember(idx) {
+  const m = state.members.splice(idx, 1)[0];
+  logAPI('DELETE', `/v1/workspaces/${state.currentWs}/sshKeys/${m.name}`, 'Layer 3 移出成员 → Layer 2 吊销绑定 → Layer 1 同步清理开发机 SSH 公钥', {
+    member: m.name, revokedWithinSeconds: 30
+  });
+  renderAll();
+  toast(`已移出 ${m.name} 并回收其全部开发机 SSH 公钥`);
+}
+
+// Init
+switchPersona('c', true);
+recalcPrice();
+</script>
+</body>
+</html>

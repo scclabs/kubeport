@@ -170,6 +170,127 @@ func Build() map[string]any {
 			[]any{workspacePathParam(), queryParam("from", "RFC3339 window start"), queryParam("to", "RFC3339 window end")},
 			map[string]any{"200": jsonResponse("Totals and per-cluster split.", map[string]any{"type": "object"})}),
 	}
+	meteringRecordParams := []any{
+		queryParam("workspace", "filter by workspace"),
+		queryParam("cluster", "filter by cluster"),
+		queryParam("metric", "filter by usage metric (e.g. gpu-hour, cpu-hour, storage-gib-hour)"),
+		queryParam("from", "RFC3339 window start"),
+		queryParam("to", "RFC3339 window end"),
+		queryParam("page_size", "maximum records per page (default 100, max 1000)"),
+		queryParam("page_token", "opaque cursor from previous response"),
+	}
+	paths["/v1/metering/records"] = map[string]any{
+		"get": operation("Metering", "v1 list metering records", "Cursor-paginated raw physical metering records with externalLabels (zero pricing fields).",
+			meteringRecordParams,
+			map[string]any{"200": jsonResponse("A page of pure physical metering records.", map[string]any{"$ref": "#/components/schemas/MeteringPage"})}),
+	}
+	paths["/v1/workspaces/{workspace}/meteringRecords"] = map[string]any{
+		"get": operation("Metering", "v1 list workspace metering records", "Cursor-paginated raw physical metering records for one workspace.",
+			append([]any{workspacePathParam()}, meteringRecordParams[1:]...),
+			map[string]any{"200": jsonResponse("A page of pure physical metering records.", map[string]any{"$ref": "#/components/schemas/MeteringPage"})}),
+	}
+	paths["/v1/tenants"] = map[string]any{
+		"get": operation("Tenants", "v1 list tenants", "List federated tenants (fleet mode only; returns 501 in standalone mode).",
+			[]any{
+				queryParam("parent_tenant_id", "filter sub-tenants by parent tenant ID"),
+				queryParam("tenant_type", "filter by DIRECT, WHOLESALE, or SUB_TENANT"),
+				queryParam("status", "filter by ACTIVE or SUSPENDED"),
+			},
+			map[string]any{
+				"200": jsonResponse("Federated tenants.", map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Tenant"}},
+						"total": map[string]any{"type": "integer"},
+					},
+				}),
+				"501": errorResponse("Not available in standalone mode."),
+			}),
+		"post": operation("Tenants", "v1 create tenant", "Create or update a federated tenant (supports DIRECT, WHOLESALE, and 1-level SUB_TENANT).",
+			[]any{idempotencyKeyParam()},
+			map[string]any{
+				"201": jsonResponse("The created tenant.", map[string]any{"$ref": "#/components/schemas/Tenant"}),
+				"400": errorResponse("Invalid tenant payload or hierarchy depth > 1."),
+				"501": errorResponse("Not available in standalone mode."),
+			}, map[string]any{"$ref": "#/components/schemas/Tenant"}),
+	}
+	paths["/v1/tenants/{tenant}"] = map[string]any{
+		"get": operation("Tenants", "v1 get tenant", "Read one federated tenant by ID or slug.",
+			[]any{tenantPathParam()},
+			map[string]any{
+				"200": jsonResponse("The tenant.", map[string]any{"$ref": "#/components/schemas/Tenant"}),
+				"404": errorResponse("No such tenant."),
+				"501": errorResponse("Not available in standalone mode."),
+			}),
+		"delete": operation("Tenants", "v1 delete tenant", "Delete one federated tenant record.",
+			[]any{tenantPathParam()},
+			map[string]any{
+				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
+				"501": errorResponse("Not available in standalone mode."),
+			}),
+	}
+	paths["/v1/tenants/{tenant}:suspend"] = map[string]any{
+		"post": operation("Tenants", "v1 suspend tenant", "Suspend a federated tenant (e.g. for arrearage or risk control) and report affected workspaces.",
+			[]any{tenantPathParam(), idempotencyKeyParam()},
+			map[string]any{
+				"200": jsonResponse("Updated tenant and affected workspaces.", map[string]any{"type": "object"}),
+				"404": errorResponse("No such tenant."),
+				"501": errorResponse("Not available in standalone mode."),
+			}, optionalBody()),
+	}
+	paths["/v1/tenants/{tenant}:resume"] = map[string]any{
+		"post": operation("Tenants", "v1 resume tenant", "Resume a previously suspended federated tenant.",
+			[]any{tenantPathParam(), idempotencyKeyParam()},
+			map[string]any{
+				"200": jsonResponse("Updated tenant and affected workspaces.", map[string]any{"type": "object"}),
+				"404": errorResponse("No such tenant."),
+				"501": errorResponse("Not available in standalone mode."),
+			}, optionalBody()),
+	}
+	paths["/v1/tenants/{tenant}/meteringRecords"] = map[string]any{
+		"get": operation("Tenants", "v1 list tenant metering records", "Cursor-paginated pure physical metering records for a tenant (optionally including sub-tenants).",
+			append([]any{tenantPathParam(), queryParam("include_sub_tenants", "set true to include child SUB_TENANT records")}, meteringRecordParams...),
+			map[string]any{
+				"200": jsonResponse("A page of pure physical metering records.", map[string]any{"$ref": "#/components/schemas/MeteringPage"}),
+				"404": errorResponse("No such tenant."),
+				"501": errorResponse("Not available in standalone mode."),
+			}),
+	}
+	paths["/v1/workspaces/{workspace}/routingQueues"] = map[string]any{
+		"get": operation("Queues", "v1 list workspace routing queues", "List cluster-anchored routing queues for a global workspace (fleet mode only).",
+			[]any{workspacePathParam()},
+			map[string]any{
+				"200": jsonResponse("Routing queues.", map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/RoutingQueue"}},
+						"total": map[string]any{"type": "integer"},
+					},
+				}),
+				"501": errorResponse("Not available in standalone mode."),
+			}),
+		"post": operation("Queues", "v1 create workspace routing queue", "Bind a logical queue under a global workspace to a physical spoke cluster and resource pool.",
+			[]any{workspacePathParam(), idempotencyKeyParam()},
+			map[string]any{
+				"201": jsonResponse("The created routing queue.", map[string]any{"$ref": "#/components/schemas/RoutingQueue"}),
+				"501": errorResponse("Not available in standalone mode."),
+			}, map[string]any{"$ref": "#/components/schemas/RoutingQueue"}),
+	}
+	paths["/v1/workspaces/{workspace}/routingQueues/{queue}"] = map[string]any{
+		"get": operation("Queues", "v1 get workspace routing queue", "Read one cluster-anchored routing queue.",
+			[]any{workspacePathParam(), queuePathParam()},
+			map[string]any{
+				"200": jsonResponse("The routing queue.", map[string]any{"$ref": "#/components/schemas/RoutingQueue"}),
+				"404": errorResponse("No such routing queue."),
+				"501": errorResponse("Not available in standalone mode."),
+			}),
+		"delete": operation("Queues", "v1 delete workspace routing queue", "Delete one cluster-anchored routing queue.",
+			[]any{workspacePathParam(), queuePathParam()},
+			map[string]any{
+				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
+				"501": errorResponse("Not available in standalone mode."),
+			}),
+	}
 	paths["/v1/clusters"] = map[string]any{
 		"get": operation("Clusters", "v1 list clusters", "Every ManagedCluster the hub knows, with health.", nil,
 			map[string]any{"200": jsonResponse("The fleet.", map[string]any{"$ref": "#/components/schemas/ClusterList"})}),
@@ -202,9 +323,11 @@ func Build() map[string]any {
 
 	tags = append(tags,
 		map[string]string{"name": "Clusters", "description": "the aggregation plane"},
-		map[string]string{"name": "Metering", "description": "usage and billing"},
+		map[string]string{"name": "Metering", "description": "pure physical usage metering"},
 		map[string]string{"name": "Identity", "description": "who the caller is"},
+		map[string]string{"name": "Queues", "description": "cluster-anchored fleet routing queues"},
 		map[string]string{"name": "STS", "description": "short-lived Ed25519 data-plane tokens and public JWKS"},
+		map[string]string{"name": "Tenants", "description": "multi-cluster tenant federation (DIRECT, WHOLESALE, SUB_TENANT)"},
 		map[string]string{"name": "Workloads", "description": "unified Hub workload ledger"},
 	)
 	sort.Slice(tags, func(i, j int) bool { return tags[i]["name"] < tags[j]["name"] })
@@ -280,6 +403,69 @@ func componentSchemas() map[string]any {
 			"properties": map[string]any{
 				"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ClusterListItem"}},
 				"total": map[string]any{"type": "integer"},
+			},
+		},
+		"Tenant": map[string]any{
+			"type":     "object",
+			"required": []string{"slug"},
+			"properties": map[string]any{
+				"id":              map[string]any{"type": "string"},
+				"slug":            map[string]any{"type": "string"},
+				"displayName":     map[string]any{"type": "string"},
+				"tenantType":      map[string]any{"type": "string", "enum": []string{"DIRECT", "WHOLESALE", "SUB_TENANT"}},
+				"parentTenantId":  map[string]any{"type": "string"},
+				"customDomain":    map[string]any{"type": "string"},
+				"wholesaleQuotas": map[string]any{"type": "object"},
+				"status":          map[string]any{"type": "string", "enum": []string{"ACTIVE", "SUSPENDED"}},
+				"suspendReason":   map[string]any{"type": "string"},
+				"externalLabels":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+				"createdAt":       map[string]any{"type": "string", "format": "date-time"},
+				"updatedAt":       map[string]any{"type": "string", "format": "date-time"},
+			},
+		},
+		"RoutingQueue": map[string]any{
+			"type":     "object",
+			"required": []string{"name", "cluster"},
+			"properties": map[string]any{
+				"id":             map[string]any{"type": "string"},
+				"workspace":      map[string]any{"type": "string"},
+				"name":           map[string]any{"type": "string"},
+				"cluster":        map[string]any{"type": "string"},
+				"resourcePool":   map[string]any{"type": "string"},
+				"guaranteedGpus": map[string]any{"type": "integer"},
+				"burstGpus":      map[string]any{"type": "integer"},
+				"priorityClass":  map[string]any{"type": "string"},
+				"createdAt":      map[string]any{"type": "string", "format": "date-time"},
+				"updatedAt":      map[string]any{"type": "string", "format": "date-time"},
+			},
+		},
+		"MeteringRecord": map[string]any{
+			"type":     "object",
+			"required": []string{"id", "workspace", "cluster", "metric", "quantity"},
+			"properties": map[string]any{
+				"id":             map[string]any{"type": "string"},
+				"tenantId":       map[string]any{"type": "string"},
+				"parentTenantId": map[string]any{"type": "string"},
+				"workspace":      map[string]any{"type": "string"},
+				"cluster":        map[string]any{"type": "string"},
+				"workloadUid":    map[string]any{"type": "string"},
+				"workloadKind":   map[string]any{"type": "string"},
+				"resourceType":   map[string]any{"type": "string"},
+				"metric":         map[string]any{"type": "string"},
+				"quantity":       map[string]any{"type": "string", "description": "exact decimal physical usage quantity (no currency or pricing)"},
+				"usageSeconds":   map[string]any{"type": "integer"},
+				"externalLabels": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+				"windowStart":    map[string]any{"type": "string", "format": "date-time"},
+				"windowEnd":      map[string]any{"type": "string", "format": "date-time"},
+				"createdAt":      map[string]any{"type": "string", "format": "date-time"},
+			},
+		},
+		"MeteringPage": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"items":           map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/MeteringRecord"}},
+				"next_page_token": map[string]any{"type": "string"},
+				"total_size":      map[string]any{"type": "integer"},
 			},
 		},
 	}
@@ -435,5 +621,17 @@ func workspacePathParam() map[string]any {
 func idempotencyKeyParam() map[string]any {
 	return map[string]any{"name": "Idempotency-Key", "in": "header", "required": false,
 		"description": "client-generated idempotency token (24h replay/conflict window)",
+		"schema":      map[string]any{"type": "string"}}
+}
+
+func tenantPathParam() map[string]any {
+	return map[string]any{"name": "tenant", "in": "path", "required": true,
+		"description": "federated tenant ID or slug",
+		"schema":      map[string]any{"type": "string"}}
+}
+
+func queuePathParam() map[string]any {
+	return map[string]any{"name": "queue", "in": "path", "required": true,
+		"description": "routing queue name under the workspace",
 		"schema":      map[string]any{"type": "string"}}
 }

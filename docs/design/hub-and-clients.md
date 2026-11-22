@@ -67,10 +67,15 @@ graph TB
 
 ### 2.2 单集群无状态运行机制
 
-1. **合成单集群视角（`hub/standalone.go`）**：当 `kp-hub` 以 `--mode=standalone` 运行时，直接读取集群内 `InClusterConfig`（或本地 kubeconfig），自动将当前集群注册为合成的本地只读目标集群（名称默认为 `local`，可通过 `--cluster-name` / `api.clusterName` 定制为如 `prod-h100`），**不依赖 `ManagedCluster` CRD，不监听 `:9443` 反向隧道端口，无需任何外部数据库**。集群管理类联邦写接口（如 `join` / `enroll`）确定性返回 `501 STANDALONE_MODE`。
-2. **零信任身份透传（Per-Caller K8s RBAC Impersonation）**：所有 `/v1/*` 与 `/api/v1/*` 写/读请求先由网关完成 API Key 或 OIDC 验签（未配置认证且未显式开启开发模式时拒绝启动），随后携带调用方身份通过 Kubernetes Impersonation 请求本集群 `kube-apiserver`，与集群内 `pkg/tenancy` 渲染的命名空间级最小权限 RBAC 形成双重纵深约束。
-3. **边缘数据面 Ed25519 STS 直连（零 Hub 带宽瓶颈）**：客户端访问开发机 SSH、推理高并发接口、文件传输或日志/指标流前，向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 获取 **15 分钟短效 Ed25519 STS JWT**；集群内 Edge SSH Gateway、Gateway API / Envoy 与 `kp-o11y-gateway` 定期缓存 `GET /v1/.well-known/jwks.json` 在边缘离线验签。当 `kp-hub` 水平扩容至多副本（`api.replicas >= 2`）时，仅需通过 `api.sts.signingKeySecret` 共享同一 Ed25519 私钥 Secret 即可实现无状态高可用。
-4. **轻量多环境切换**：若研发团队仅维护少量相互独立的单集群（如 `dev`、`staging`、`prod`），无需急于部署中心联邦，直接在本地执行 `kpctl config set-context` / `kpctl config use-context` 即可在多个单集群网关之间无缝切换。
+1. **合成单集群视角（`hub/standalone.go`）**：当 `kp-hub` 以 `--mode=standalone` 运行时，直接读取集群内 `InClusterConfig`（或本地 kubeconfig），自动将当前集群注册为合成的本地只读目标集群（名称默认为 `local`，可通过 `--cluster-name` / `api.clusterName` 定制为如 `prod-h100`），**不依赖 `ManagedCluster` CRD，不监听 `:9443` 反向隧道端口，无需任何外部数据库**。多集群联邦专用接口（`POST /v1/clusters:join`、`/v1/tenants*`、`/v1/workspaces/{ws}/routingQueues*`）确定性返回 `501 STANDALONE_MODE`。
+2. **产品无关技术原语（Layer 1 底座能力）**：
+   - **可配置品牌与 CLI 提示**：支持通过 `--brand-name` / `KP_HUB_BRAND_NAME` 与 `--cli-binary` / `KP_HUB_CLI_BINARY` 定制平台标识（通过 `GET /v1/version` 的 `brand` 字段对外暴露，并自动替换鉴权与错误提示中的 CLI 命令名），避免单集群底座硬编码特定产品品牌；
+   - **不透明业务标签透传（`externalLabels`）**：工作负载创建/更新时可传入任意 `externalLabels`（由网关映射至 `ext.kubeport.scclabs.dev/` 与 `kubeport.scclabs.dev/external-labels` 注解并在列表/详情与计量记录中原样回传），解耦上层业务订单与子客户标识；
+   - **欠费保盘冻结与标准化故障码**：`POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`，可附带 `{"reason":"..."}` 写入 `kubeport.scclabs.dev/suspend-reason`）与 `:unsuspend`（别名 `:unfreeze`）在 `pkg/tenancy` 强制收紧 `hard["pods"]=0` 同时保留存储配额；列表与详情响应自动投影归一化 `diagnosisCode`（`kubeport.scclabs.dev/diagnosis-code`）；
+   - **纯物理计量 Outbox 导出**：`GET /v1/metering/records` 与 `GET /v1/workspaces/{ws}/meteringRecords` 在单集群模式下直接从集群本地 `UsageRecord` CR 聚合返回标准游标分页 `MeteringPage`（不含 `amount`/`currency`）。
+3. **零信任身份透传（Per-Caller K8s RBAC Impersonation）**：所有 `/v1/*` 与 `/api/v1/*` 写/读请求先由网关完成 API Key 或 OIDC 验签（未配置认证且未显式开启开发模式时拒绝启动），随后携带调用方身份通过 Kubernetes Impersonation 请求本集群 `kube-apiserver`，与集群内 `pkg/tenancy` 渲染的命名空间级最小权限 RBAC 形成双重纵深约束。
+4. **边缘数据面 Ed25519 STS 直连（零 Hub 带宽瓶颈）**：客户端访问开发机 SSH、推理高并发接口、文件传输或日志/指标流前，向 `kp-hub` 调用 `POST /v1/sts/token`（别名 `POST /v1/iam:mintScopedToken`）获取 **15 分钟短效 Ed25519 STS JWT**；集群内 Edge SSH Gateway、Gateway API / Envoy 与 `kp-o11y-gateway` 定期缓存 `GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）在边缘离线验签。当 `kp-hub` 水平扩容至多副本（`api.replicas >= 2`）时，仅需通过 `api.sts.signingKeySecret` 共享同一 Ed25519 私钥 Secret 即可实现无状态高可用。
+5. **轻量多环境切换**：若研发团队仅维护少量相互独立的单集群（如 `dev`、`staging`、`prod`），无需急于部署中心联邦，直接在本地执行 `kpctl config set-context` / `kpctl config use-context` 即可在多个单集群网关之间无缝切换。
 
 ### 2.3 架构极简边界（三不原则）
 

@@ -1,38 +1,92 @@
-# 中心控制面聚合网关、声明式调谐引擎与客户端架构设计（`hub/` & `cli/` & `web/`）
+# API 网关控制面、客户端与多集群联邦扩展设计（`hub/` & `cli/` & `web/`）
 
-> **架构基线**：单 PostgreSQL 持久化底座 + 自研声明式调谐循环（Level-Triggered Sync Engine）+ 全局 Workspace 与集群级 Queue 锚定 + 自治子集群（K8s/K3s Operators）+ 数据面 Ed25519 STS 直连。
+> **默认架构基线（单集群优先 / `--mode=standalone`）**：随算力集群同部署的无状态 `kp-hub` API 网关 + 集群内全套自治 Operators（`charts/kp-cluster`）+ 按调用方身份 Kubernetes RBAC Impersonation + 数据面 15 分钟 Ed25519 STS 直连——**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**。
+>
+> **可选多集群扩展（联邦模式 / `--mode=fleet`）**：当业务演进至跨机房 / 跨可用区异构算力调度、BYOC / 边缘单机 K3s 纳管或 B2B2B 渠道分销时，无缝切换为独立中心 `kp-hub` + `kp-cluster-agent` mTLS `:9443` 反向隧道 + 可选单 PostgreSQL 持久化底座（6 组核心表 + 自研水平触发声明式调谐引擎），对外 REST API、STS 令牌与 `kpctl` / MCP 体验 **100% 保持不变**。
 
-- **核心组件**：`cmd/kp-hub`（多副本无状态中心聚合服务与内嵌控制台宿主）、`cmd/kp-cluster-agent`（BYOC / 防火墙后方 K8s/K3s 集群 mTLS 反向隧道代理）、`web/`（React 控制台）、`cli/`（`cmd/kpctl` 命令行与内置 MCP Server）
+- **核心组件**：
+  - `cmd/kp-hub`：多副本无状态 REST API 网关与内嵌控制台宿主（支持 `--mode=standalone` 单集群模式与 `--mode=fleet` 多集群联邦模式；注：出于历史兼容，`cmd/kp-hub` 与 `charts/kp-hub` 代码默认参数仍为 `fleet`，单集群随 `charts/kp-cluster` 部署时通过 `--set api.enabled=true --set agent.enabled=false` 显式启用 `standalone`）；
+  - `cli/`（`cmd/kpctl` 命令行与内置 MCP Server）与 `web/`（编译期内嵌至 `kp-hub` 的 React 控制台）；
+  - `cmd/kp-cluster-agent`（**多集群扩展组件**）：用于将防火墙后方的私有 K8s / BYOC / 单机 K3s 集群经 mTLS `:9443` 反向隧道接入中心 `kp-hub`。
 - **核心架构定位（平台唯一对外集成入口）**：
-  - **所有内部研发团队、垂直 AI SaaS 平台及算力渠道分销商统一且仅通过 `kp-hub` 暴露的 Google AIP `/v1` RESTful JSON 接口对外对接**（不提供 gRPC / ConnectRPC，底层子集群 K8s Operator 与 CRD 不对外开放对接），以单一认证体系、一套标准 OpenAPI 3.1 REST 契约获得多集群算力编排、多租户配额管控、终态历史归档与秒级计量流水对账，同时持短效 Ed25519 STS 令牌直连子集群边缘数据面；
-  - `kp-hub` 严守**“单 PostgreSQL 极简依赖、只做计量不做计价、大带宽数据流不经 Hub”**的工程边界。
+  - 无论单集群还是多集群扩展，**所有内部研发团队、垂直 AI SaaS 平台及算力渠道分销商统一且仅通过 `kp-hub` 暴露的 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + OpenAPI 3.1 接口对外对接**（不提供 gRPC / ConnectRPC，底层 K8s Operator 与 CRD 不对外开放直连），同时持短效 Ed25519 STS 令牌直连边缘数据面；
+  - `kp-hub` 严守**“单集群零外部依赖起步、按需单 PostgreSQL 扩展、只做计量不做计价、大带宽数据流不经 Hub”**的工程边界。
 
 ---
 
-## 1. 设计背景与核心架构选型
+## 1. 设计背景、单集群优先原则与多集群扩展选型
 
 ### 1.1 四大核心目标
 
-1. **统一多集群纳管**：同时兼容大规模高性能 GPU 集群（InfiniBand / RoCE）、边缘零散单机 K3s 节点以及客户自带算力集群（BYOC，支持独占归属标记）。
-2. **多租户与第三方商业分销**：对外提供单一标准网关入口，支持内部团队、外部垂直 SaaS 平台及 B2B2B 算力渠道分销商自助接入，实现两级租户隔离、错峰超卖复用、白标边缘域名与秒级计量对账。
-3. **底层 K8s 控制面保护**：彻底隔离外部高频查询对子集群 `kube-apiserver` 与 `etcd` 的冲击，在中心 PostgreSQL 永久归档终态历史并及时卸载子集群终态批处理 CRD。
-4. **极简依赖与强一致性**：最小化基础设施运维负担，通过单库事务咨询锁与水平触发版本号对账，根除传统双写架构下的“孤儿 GPU 算力（漏计费）”与“配额死账”问题。
+1. **单集群开箱即用与极简运维（首要目标）**：一套单集群智算平台只需安装 `charts/kp-cluster`（开启 `api.enabled=true, agent.enabled=false`），即可立即获得完整的租户工作空间、开发机、分布式训练、在线推理、容器镜像、存储、计量与可观测性 REST API 与内嵌控制台，**零外部数据库、零反向隧道、零额外中控集群**。
+2. **统一对外契约与屏蔽异构底层**：对外提供单一标准 RESTful JSON 领域模型，彻底隔离底层 Kubernetes CRD 演进、Kueue/Volcano 调度器与异构 GPU/RDMA 驱动细节；若团队仅有 2～3 个独立集群（如 dev / staging / prod）且无需跨集群聚合，只需使用 `kpctl config use-context` 切换独立单集群网关即可。
+3. **按需平滑升级多集群联邦（扩展目标）**：当需要统一纳管跨区域大型 GPU 集群（InfiniBand / RoCE）、防火墙后方单机 K3s 边缘节点或客户自带算力集群（BYOC）时，可平滑升级至 `kp-hub --mode=fleet` 并按需挂载单套 PostgreSQL 承载跨集群聚合、终态历史归档与两级商业租户（直客 / B2B2B 渠道分销），无需修改业务侧 API 集成代码。
+4. **控制面保护与强一致性**：默认单集群模式下通过网关缓存与边缘 STS 离线验签避免大带宽数据流与高频观测冲击 `kube-apiserver`；在多集群扩展持久化模式下，进一步通过单库事务咨询锁与水平触发版本号对账，彻底卸载子集群终态批处理 CRD 并根除“孤儿 GPU 算力（漏计费）”与“配额死账”。
 
 ### 1.2 核心架构选型依据
 
-| 备选架构方向 | 核心痛点与局限性 | 最终方案优势（单 PG + 自研声明式调谐引擎） |
-| :--- | :--- | :--- |
-| **直接暴露多个 K8s API** | 业务方需维护多套凭证与 CRD 版本兼容；高频 `LIST` 易打挂 `etcd`；无法统一做租户欠费冻结拦截与跨集群聚合检索。 | 统一 RESTful JSON 领域模型屏蔽底层异构细节，基础设施升级扩缩容对业务方透明。 |
-| **无数据库（Zero-DB）路由网关** | 训练/构建属短生命周期批处理，清理 CRD 则丢失历史记录与账单依据，保留则撑爆 `etcd`；跨集群分页过滤、多租户超卖与欠费冻结难以闭环。 | 单套 PostgreSQL 承接意图存储、终态永久归档、毫秒级全局分页检索与精确计量切片。 |
-| **引入 Temporal 工作流引擎** | 边沿触发（Edge-Triggered）与 K8s 声明式模型冲突；无法替代业务 PG，形成“PG + Temporal + K8s”三重状态源及确定性发版包袱。 | 约 300～500 行纯标准 Go 代码实现水平触发（Level-Triggered）版本号对账，自动折叠高频变更，仅需维护单套 PG。 |
+| 架构形态 | 定位与适用场景 | 外部基础设施依赖 | 核心工程取舍与优势 |
+| :--- | :--- | :--- | :--- |
+| **直接暴露原始 K8s API** | ❌ 不采纳 | 无 | 业务方需直接适配复杂 CRD 与多套 kubeconfig；高并发 `LIST` 易打挂 `etcd`；无法统一做边缘 STS 令牌签发、租户隔离封装与平台级 API 演进。 |
+| **单集群无状态网关（`--mode=standalone`）** | ✅ **默认推荐基线**<br/>单套生产/研发智算集群，或靠 `kpctl` 多上下文切换的少量独立集群 | **零外部依赖**<br/>（仅依赖当前集群 K8s APIServer；多副本 HA 仅需共享 `api.sts.signingKeySecret`） | 极简部署与故障面收敛；直接调用集群内 `charts/kp-cluster` Operators，通过 per-caller K8s RBAC Impersonation 实施零信任鉴权；完整保留 `/v1` REST API、内嵌控制台与边缘 STS 直连。 |
+| **多集群联邦网关 + 可选单 PG 调谐引擎（`--mode=fleet`）** | 🔌 **可选扩展形态**<br/>跨地域多集群统一调度、BYOC / K3s 反向隧道纳管、海量批处理终态长期归档、B2B2B 多租户商业分销 | 独立 `kp-hub` + 可选**单套 PostgreSQL**<br/>（无 Redis / 无 Kafka / 无 Temporal） | 支持先以无库内存态接入多集群，再按需启用单套 PG 承载 6 组核心表与 300～500 行纯 Go 水平触发（Level-Triggered）版本号对账引擎，避开 Temporal 边沿触发与三重状态源负担。 |
 
 ---
 
-## 2. 总体三层解耦拓扑、SSOT 切分铁律与“三不原则”
+## 2. 默认架构：单集群无状态控制面（`--mode=standalone`）与边缘数据面直连
 
-系统严格划分为**中心控制面（Hub Control Plane）**、**自治执行面（Spoke Execution Plane）**与**直连数据面（Direct Data Plane）**三层，控制流与大带宽数据流彻底解耦。
+在默认的单集群部署中，控制流与大带宽数据流即已实现彻底解耦：
 
-### 2.1 三层架构拓扑
+### 2.1 单集群三层解耦拓扑
+
+```mermaid
+graph TB
+    subgraph "调用方 (Web 控制台 / kpctl CLI & MCP / 第三方平台)"
+        Clients["Web 控制台 · kpctl / AI Agent · 第三方业务平台"]
+    end
+
+    subgraph "单集群内全栈部署：charts/kp-cluster (api.enabled=true, agent.enabled=false)"
+        subgraph "控制面 API 网关：kp-hub --mode=standalone (多副本无状态)"
+            APIGW["API & Auth 网关层<br/>• API Key / OIDC 认证 (Fail-Closed)<br/>• 按调用方身份 K8s RBAC Impersonation<br/>• 15min Ed25519 STS 签发 & JWKS<br/>• 合成 Local 集群视角 (零 DB / 零隧道)"]
+        end
+
+        subgraph "集群内自治执行面 (K8s APIServer + Operators)"
+            Operators["Kueue (Cohort / LocalQueue) + Volcano<br/>DevBox / Train / Infer / Image / Storage / Catalog / Metering Operators<br/>Webhook & CEL 准入守卫"]
+        end
+
+        subgraph "直连数据面网关 (本地缓存 JWKS 离线验签，零网关带宽瓶颈)"
+            EdgeDP["• Edge SSH Gateway (sshpiperd 开发机终端直连)<br/>• Gateway API / Envoy (在线推理高并发流量)<br/>• kp-o11y-gateway (VictoriaLogs / VictoriaMetrics)"]
+        end
+    end
+
+    Clients -->|"1. 控制面 REST (/v1/*)"| APIGW
+    APIGW -->|"2. In-Cluster Client + RBAC Impersonation"| Operators
+    Clients -. "3. 持 15min Ed25519 STS JWT 直连边缘数据面" .-> EdgeDP
+    EdgeDP -. "定时缓存 JWKS 公钥" .-> APIGW
+```
+
+### 2.2 单集群无状态运行机制
+
+1. **合成单集群视角（`hub/standalone.go`）**：当 `kp-hub` 以 `--mode=standalone` 运行时，直接读取集群内 `InClusterConfig`（或本地 kubeconfig），自动将当前集群注册为合成的本地只读目标集群（名称默认为 `local`，可通过 `--cluster-name` / `api.clusterName` 定制为如 `prod-h100`），**不依赖 `ManagedCluster` CRD，不监听 `:9443` 反向隧道端口，无需任何外部数据库**。集群管理类联邦写接口（如 `join` / `enroll`）确定性返回 `501 STANDALONE_MODE`。
+2. **零信任身份透传（Per-Caller K8s RBAC Impersonation）**：所有 `/v1/*` 与 `/api/v1/*` 写/读请求先由网关完成 API Key 或 OIDC 验签（未配置认证且未显式开启开发模式时拒绝启动），随后携带调用方身份通过 Kubernetes Impersonation 请求本集群 `kube-apiserver`，与集群内 `pkg/tenancy` 渲染的命名空间级最小权限 RBAC 形成双重纵深约束。
+3. **边缘数据面 Ed25519 STS 直连（零 Hub 带宽瓶颈）**：客户端访问开发机 SSH、推理高并发接口、文件传输或日志/指标流前，向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 获取 **15 分钟短效 Ed25519 STS JWT**；集群内 Edge SSH Gateway、Gateway API / Envoy 与 `kp-o11y-gateway` 定期缓存 `GET /v1/.well-known/jwks.json` 在边缘离线验签。当 `kp-hub` 水平扩容至多副本（`api.replicas >= 2`）时，仅需通过 `api.sts.signingKeySecret` 共享同一 Ed25519 私钥 Secret 即可实现无状态高可用。
+4. **轻量多环境切换**：若研发团队仅维护少量相互独立的单集群（如 `dev`、`staging`、`prod`），无需急于部署中心联邦，直接在本地执行 `kpctl config set-context` / `kpctl config use-context` 即可在多个单集群网关之间无缝切换。
+
+### 2.3 架构极简边界（三不原则）
+
+1. **默认零外部存储；扩展亦绝不引入 Redis / Kafka / Temporal**：单集群模式无任何外部数据库依赖；即便扩展至多集群持久化联邦模式，也仅依赖**单套 PostgreSQL**，直接利用 PG `LISTEN/NOTIFY`、部分索引与 `FOR UPDATE SKIP LOCKED` 完成任务分发，旁路异步通知（如 Webhook）可内嵌基于同一套 PG 的纯 Go 事务队列库（如 `riverqueue/river`）。
+2. **日志与监控流绝不进入控制面数据库或 `etcd`**：容器标准输出日志归集至集群日志组件（[VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) / Loki），算力监控指标归集至时序库（[VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) / Prometheus），控制面仅保留结构化状态摘要与标准故障诊断码（`diagnosis_code`）。
+3. **大带宽数据面流量绝不经过 Hub**：SSH 交互流、推理请求流、权重文件上传下载及实时日志流一律通过短效 Ed25519 STS 令牌直连边缘网关（仅在多集群扩展纳管防火墙后方无公网边缘入口的私有 `TUNNEL` 集群时，保留 mTLS 反向隧道兜底通路）。
+
+---
+
+## 3. 多集群扩展：联邦拓扑、两级商业租户与全局 `Workspace` / 集群锚定 `Queue` 模型
+
+> **扩展激活条件**：以下 §3～§6 仅在需要**跨机房/跨区域多集群统一控制面**、**BYOC / 单机 K3s 反向隧道纳管**、**海量终态批处理历史永久归档**或**两级商业多租户（B2B2B 分销）**时按需启用（部署 `charts/kp-hub` `--mode=fleet` + 各算力集群启用 `agent.enabled=true`）。其中，中心 PostgreSQL 亦可按需渐进接入（初期轻量化联邦可不配 `--database-url` 以内存态启动，商业化与大规模归档阶段接入单套 PostgreSQL）。
+
+### 3.1 多集群联邦三层拓扑与 SSOT 切分铁律
+
+启用 `fleet` + 单 PostgreSQL 持久化后，系统扩展为**中心聚合控制面（Hub Control Plane）**、**自治执行面（Spoke Execution Plane）**与**直连数据面（Direct Data Plane）**三层：
 
 ```mermaid
 graph TB
@@ -40,17 +94,17 @@ graph TB
         Clients["Web 控制台 · kpctl / AI Agent · 第三方 SaaS / 算力分销平台"]
     end
 
-    subgraph "中心聚合控制面：kp-hub (多副本无状态)"
+    subgraph "中心聚合控制面：kp-hub --mode=fleet (多副本无状态)"
         direction LR
         APIGW["API & IAM 网关层<br/>• AK/SK & OIDC 认证<br/>• 15min Ed25519 STS 签发 & JWKS<br/>• 咨询锁实时配额校验 & 亲和校验"]
         SyncEngine["多集群声明式调谐引擎 (Sync Engine)<br/>• Dispatcher (SKIP LOCKED + SSA 下发)<br/>• Informer Watcher (CAS 回写 + 故障归一)<br/>• 终态 5m 延迟 GC & 整点计量结算"]
     end
 
-    PG[("PostgreSQL (唯一持久化事实源)<br/>• tenants / principals / iam_bindings<br/>• clusters / workspaces / queues<br/>• workloads / volumes / templates<br/>• metering_records")]
+    PG[("PostgreSQL (扩展持久化唯一事实源)<br/>• tenants / principals / iam_bindings<br/>• clusters / workspaces / queues<br/>• workloads / volumes / templates<br/>• metering_records")]
 
     subgraph "自治算力集群 (Spoke: 标准 K8s / 单机 K3s / BYOC)"
         direction TB
-        SpokeCtrl["[控制层] charts/kp-cluster<br/>Kueue (Cohort 借用 / 成组准入) + Volcano<br/>DevBox / Train / Infer / Image / Storage / Catalog Operators"]
+        SpokeCtrl["[控制层] charts/kp-cluster (agent.enabled=true)<br/>Kueue (Cohort 借用 / 成组准入) + Volcano<br/>DevBox / Train / Infer / Image / Storage / Catalog Operators"]
         EdgeDP["[直连数据面网关 (本地缓存 JWKS 离线验签，零中心库依赖)]<br/>• Edge SSH Gateway (sshpiperd 开发机终端直连)<br/>• Gateway API / Envoy (在线推理高并发流量与白标域名)<br/>• kp-o11y-gateway (VictoriaLogs / VictoriaMetrics)"]
     end
 
@@ -62,8 +116,6 @@ graph TB
     SyncEngine -. "CAS 状态回写 / 终态归档 & 计量切片" .-> PG
 ```
 
-### 2.2 单一事实来源（SSOT）切分铁律
-
 为防止中心数据库与子集群 K8s 状态脑裂，严格规定每类数据的唯一权威源与单向同步方向：
 
 | 数据维度 | 唯一事实来源（SSOT） | 同步方向与闭环规则 |
@@ -73,24 +125,12 @@ graph TB
 | **工作负载运行期实时状态** | **Spoke K8s (`CRD Status`)** | **Spoke K8s → PG**。任务处于非终态时，以子集群自治 Operator 的调谐结果为准，单向回写至 PG。 |
 | **终态历史归档与秒级计量流水** | **PostgreSQL** | 任务进入终态（`SUCCEEDED`/`FAILED`/`CANCELED`）后在 PG 事务内冻结归档并生成账单，随后**主动清理子集群 CRD** 释放 `etcd`。 |
 
-### 2.3 架构极简边界（三不原则）
-
-1. **不引入外部缓存与消息队列**：不部署 Redis 或 Kafka，直接利用 PostgreSQL `LISTEN/NOTIFY`、部分索引与 `FOR UPDATE SKIP LOCKED` 完成毫秒级任务分发；旁路异步通知（如 Webhook）可内嵌基于同一套 PG 的纯 Go 事务队列库（如 `riverqueue/river`）闭环。
-2. **日志与监控流不进 PostgreSQL**：容器标准输出日志归集至子集群日志组件（[VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) / Loki），算力监控指标归集至时序库（[VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) / Prometheus），PG 仅存结构化状态摘要与标准故障诊断码（`diagnosis_code`）。
-3. **数据面大流量不经过 Hub**：SSH 交互流、推理请求流、权重文件上传下载及实时日志流一律通过短效 Ed25519 STS 令牌直连子集群边缘网关（针对防火墙后方无公网边缘入口的私有 `TUNNEL` 集群，仍保留 mTLS 反向隧道兜底通路）。
-
----
-
-## 3. 多租户、全局 Workspace 与集群级 Queue 锚定模型
-
-### 3.1 身份域与资源域正交设计
+### 3.2 多租户身份域、全局 `Workspace` 与集群级 `Queue` 锚定模型
 
 - **身份主体（`Principal`）全局解耦**：自然人（`USER`，对接 OIDC / 本地账号）与机器凭证（`SERVICE_ACCOUNT`，对接 AK/SK）独立于单个租户存储，通过 `iam_bindings` 以 $M:N$ 关系绑定至 `PLATFORM`、`TENANT` 或 `WORKSPACE` 作用域。
 - **两级商业租户（`Tenant`）兼容直客与渠道分销**：
   - **模式 A（SaaS 托管模式）**：1 个第三方垂直平台映射为 1 个 `DIRECT` 租户，其下游每个终端客户映射为 1 个独立的全局 `Workspace`，并通过 `external_labels` 透传业务侧订单与子客户标识。
   - **模式 B（B2B2B 渠道分销模式）**：渠道商映射为批发型租户（`WHOLESALE`），可通过 API 自助开通归属于自己的下游企业子租户（`SUB_TENANT`，通过 `parent_tenant_id` 关联，数据库约束强制最大层级深度为 `1`），并支持配置白标自定义边缘域名模板（`custom_domain`）。
-
-### 3.2 全局 Workspace 与集群级 Queue 锚定
 
 ```text
 Tenant (计费边界、合规冻结与批发总配额池)
@@ -108,9 +148,9 @@ Tenant (计费边界、合规冻结与批发总配额池)
 
 ---
 
-## 4. PostgreSQL 核心存储模型设计（DDL）
+## 4. 多集群扩展：可选单 PostgreSQL 核心存储模型设计（DDL）
 
-采用**“核心检索列关系化 + 异构业务载荷 `JSONB` 化”**的单表多态设计，仅需 **6 组核心表**即可覆盖全平台控制面状态：
+仅在启用多集群持久化扩展（`--mode=fleet` + `--database-url`）时需要部署单套 PostgreSQL。采用**“核心检索列关系化 + 异构业务载荷 `JSONB` 化”**的单表多态设计，仅需 **6 组核心表**即可覆盖全平台多集群控制面状态：
 
 ```sql
 -- 1. 算力集群注册表 (兼容标准 K8s、单机 K3s 与反向隧道 BYOC)
@@ -283,9 +323,9 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 
 ---
 
-## 5. 自研声明式调谐引擎（Level-Triggered Sync Engine）与一致性设计
+## 5. 多集群扩展：自研声明式调谐引擎（Level-Triggered Sync Engine）与一致性设计
 
-核心控制闭环不依赖任何分布式事务（2PC），依靠以下四个正交机制实现 **100% 最终一致性、零配额死账与零僵尸算力**：
+在启用多集群持久化扩展（`--mode=fleet` + PostgreSQL）时，中心控制面与各子集群的闭环不依赖任何分布式事务（2PC），依靠以下四个正交机制实现 **100% 最终一致性、零配额死账与零僵尸算力**：
 
 ### 5.1 写入链路：单库事务配额锁 + 意图落盘即返回
 
@@ -340,35 +380,37 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 
 ---
 
-## 6. 多集群双模连接拓扑（`DIRECT` 与 `TUNNEL`）与边缘数据面直连
+## 6. 多集群扩展：双模连接拓扑（`DIRECT` 与 `TUNNEL`）与边缘数据面协同
+
+在单集群模式下，`kp-hub --mode=standalone` 直接复用本地 `InClusterConfig` 零隧道通信。当扩展至多集群联邦模式（`--mode=fleet`）时，支持两种底层集群接入方式并与边缘 STS 数据面协同：
 
 1. **`DIRECT` 专线直连模式**：适用于中心控制面与算力集群（标准 K8s 或高性能 GPU 集群）内网路由可达场景，使用 AES-GCM 加密存储于 `clusters.kubeconfig_cipher` 的最小权限凭证建立同步与 Watch 连接（严禁回退使用 `kp-hub` 自身 Pod ServiceAccount）。
 2. **`TUNNEL` mTLS 反向隧道模式（零入站端口，支持单机 K3s 与 BYOC）**：
-   - 调用 `POST /v1/clusters` 可注册标准 K8s 集群或一键生成单机 K3s 边缘节点 / BYOC 反向隧道接入脚本；
+   - 调用 `POST /v1/clusters` 或 `kpctl cluster join` 可注册标准 K8s 集群或一键生成单机 K3s 边缘节点 / BYOC 反向隧道接入脚本；
    - 算力集群内 `kp-cluster-agent` 凭一次性 Bootstrap Token 在本地生成私钥，仅发送 CSR 换取绑定集群名 SAN 的客户端证书，在 `:9443` 端口经 ALPN 建立 HTTP/2（`h2`）或 `yamux` 多路复用长连接；
    - 控制面 SSA 下发与 Informer Watch 均透明复用于该安全隧道，算力机房防火墙无需开放任何入站端口。
-3. **边缘数据面 Ed25519 STS 直连（零中心库依赖）**：
+3. **边缘数据面 Ed25519 STS 直连（单集群与多集群一致，零中心库依赖）**：
    - 客户端在访问开发机终端、推理网关或日志/指标流前，先向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 换取 **15 分钟短效 Ed25519 STS JWT**（绑定单个 `workspace`、资源 `uid` 与动作权限）；
-   - 各子集群 Edge SSH Gateway（`sshpiperd`）、Gateway API / Envoy 推理网关与 `kp-o11y-gateway` 通过定期缓存 `GET /v1/.well-known/jwks.json` 在边缘完成**零数据库依赖离线验签**，实现大带宽数据流直通边缘。
+   - 集群内 Edge SSH Gateway（`sshpiperd`）、Gateway API / Envoy 推理网关与 `kp-o11y-gateway` 通过定期缓存 `GET /v1/.well-known/jwks.json` 在边缘完成**零数据库依赖离线验签**，实现大带宽数据流直通边缘。
 
-> **编译隔离与内部执行面定位**：`hub/` 通过编译期 `depguard` 严禁 `import modules/*`，仅引用共享类型 `apis/` 与无状态工具 `pkg/`；底层 `charts/kp-cluster` 与 `*.scclabs.dev` Operator / CRD 仅作为中心控制面托管的**内部算力执行引擎**，不对外提供直连对接（算力子集群环境准备与部署接入详见 [算力子集群 Operator 环境准备与部署指南](../deployment/operator-integration.md)）。
+> **编译隔离与内部执行面定位**：`hub/` 通过编译期 `depguard` 严禁 `import modules/*`，仅引用共享类型 `apis/` 与无状态工具 `pkg/`；底层 `charts/kp-cluster` 与 `*.scclabs.dev` Operator / CRD 作为 `kp-hub`（无论 `standalone` 还是 `fleet` 模式）托管的**内部算力执行引擎**，不对外提供直连对接（单集群算力底座环境准备与安装详见 [单集群基础设施环境准备与算力底座部署指南](../deployment/operator-integration.md)）。
 
 ---
 
-## 7. `kpctl` 客户端、内嵌控制台与工程交付里程碑
+## 7. `kpctl` 客户端、内嵌控制台与演进里程碑
 
-### 7.1 客户端与控制台
+### 7.1 客户端与控制台（单集群开箱即用，多集群无缝兼容）
 
-1. **机器友好的确定性 CLI（`kpctl`）**：在管道或 `KP_AGENT=1` 下自动关闭交互与 ANSI 色彩，统一返回 `{"code","message","hint","retryable"}` 自愈错误（可重试错误退出码 `75`），支持 `kpctl schema {kind}`、`--help-json`、`--wait` 与 `--request-id` 幂等重试。
+1. **机器友好的确定性 CLI（`kpctl`）**：在管道或 `KP_AGENT=1` 下自动关闭交互与 ANSI 色彩，统一返回 `{"code","message","hint","retryable"}` 自愈错误（可重试错误退出码 `75`），支持 `kpctl schema {kind}`、`--help-json`、`--wait` 与 `--request-id` 幂等重试；支持 `kpctl config set-context` / `use-context` 在多个独立单集群之间轻量切换，也支持在启用多集群扩展时通过 `--cluster` 或队列指定目标集群。
 2. **内置标准 MCP Server（`kpctl mcp serve`）**：一键向 Claude Code、Cursor、Codex 暴露容量探测、开发机/训练/推理编排、日志检索与高信噪比指标/故障诊断快照工具。
-3. **内嵌式 Web 控制台（`web/`）**：编译期内嵌至 `kp-hub` 单一二进制，开箱展示跨可用区资源拓扑、工作负载实时日志与 GPU/LLM 监控面板。
+3. **内嵌式 Web 控制台（`web/`）**：编译期内嵌至 `kp-hub` 单一二进制（`--enable-console=true`），单集群模式下零额外组件即可展示集群资源拓扑、工作负载实时日志与 GPU/LLM 监控面板；扩展至 `fleet` 模式后自动聚合展示跨可用区视图。
 
-### 7.2 推荐三阶段工程落地里程碑
+### 7.2 渐进式工程演进里程碑（单集群闭环优先，多集群按需扩展）
 
-依托现有模块化 Go Monorepo（`hub/` + OpenAPI 3.1 REST 契约 + `modules/*` 子集群 Operator），分三阶段迭代演进：
+依托现有模块化 Go Monorepo（`hub/` + OpenAPI 3.1 REST 契约 + `modules/*` 集群内 Operator），按“单集群闭环 → 镜像与推理全栈 → 多集群与商业化扩展”三阶段演进：
 
 | 阶段里程碑 | 核心交付范围 |
 | :--- | :--- |
-| **阶段一（M1：控制面骨架与核心训练/开发闭环）** | • 完成 PostgreSQL 6 组核心表迁移、IAM AK/SK & OIDC 认证、15 分钟 Ed25519 STS 签发（`/.well-known/jwks.json`）及多集群双向 Sync Engine（Dispatcher + Informer Watcher）。<br>• 打通子集群 Namespace / Kueue 队列自动同步，落地 `Volume`、`DevBox`（对接边缘 SSH Gateway）与 `TrainingJob` 全生命周期及终态 5 分钟延迟 CRD 自动回收。 |
-| **阶段二（M2：容器镜像闭环与在线推理服务）** | • 对接子集群 `modules/image` 镜像构建算子，支持 `DevBox` 在线环境一键固化提交镜像（`:commitImage`）与跨节点预热（`:prewarm`）。<br>• 接入 `InferenceService` 与子集群边缘推理网关，支持多副本弹性扩缩容、Scale-to-Zero、金丝雀灰度与白标自定义域名映射（`custom_domain`）。 |
-| **阶段三（M3：商业化多租户分销与边缘算力纳管）** | • 上线整点与终态 `metering_records` 秒级计量结算接口（`GET /v1/tenants/{tenant}/meteringRecords`）及租户一键冻结/恢复风控（`:suspend`/`:resume`）。<br>• 提供 `/v1/templates` 一键场景模板原子编排（`:instantiateTemplate`），并支持单机 K3s 算力节点与 BYOC 集群通过反向隧道脚本即插即用接入。 |
+| **阶段一（M1：单集群控制面与核心开发/训练闭环）** | • 单集群随 `charts/kp-cluster`（`api.enabled=true, agent.enabled=false`）开箱落地无状态 `kp-hub --mode=standalone`、Fail-Closed 认证、RBAC Impersonation、15 分钟 Ed25519 STS（`/.well-known/jwks.json`）及内嵌 Web 控制台 / `kpctl` / MCP。<br>• 打通 `Workspace` / Kueue 队列、存储卷、`DevBox`（边缘 SSH Gateway）与 `TrainingJob` 全生命周期及集群本地 `modules/metering` 计量与可观测性闭环。 |
+| **阶段二（M2：容器镜像闭环与在线推理服务）** | • 对接 `modules/image` 镜像构建算子，支持 `DevBox` 在线环境一键固化提交镜像（`:commitImage`）与跨节点预热（`:prewarm`）。<br>• 接入 `InferenceService` 与集群边缘推理网关，支持多副本弹性扩缩容、Scale-to-Zero、金丝雀灰度与自定义域名映射。 |
+| **阶段三（M3：可选多集群联邦与商业化分销扩展）** | • 启用独立 `kp-hub --mode=fleet`、单套 PostgreSQL 6 组核心表与水平触发 Sync Engine（含终态 5 分钟延迟 CRD 自动卸载），提供跨集群聚合、`/v1/templates` 一键模板编排、两级商业租户（`WHOLESALE`/`SUB_TENANT`）与白标域名。<br>• 上线中心 `metering_records` 秒级计量结算接口（`GET /v1/tenants/{tenant}/meteringRecords`）及租户一键冻结/恢复风控（`:suspend`/`:resume`），并支持单机 K3s 算力节点与 BYOC 集群通过 `kp-cluster-agent` 反向隧道即插即用接入。 |

@@ -1,6 +1,6 @@
 # 前身子项目原始架构核查、全量合并矩阵与工程改进总账本
 
-本文档用于对合仓前各独立子项目（见原始架构规划清单）向 `kubeport` 模块化单仓的**原始设计合并完整性**进行逐项核查登记，同时汇总三层解耦集成定位（单 PostgreSQL 控制面 + 自治子集群 + 直连边缘数据面）与针对初版代码审查发现的深层缺陷改进账本。
+本文档用于对合仓前各独立子项目（见原始架构规划清单）向 `kubeport` 模块化单仓的**原始设计合并完整性**进行逐项核查登记，同时汇总“单集群优先、多集群可扩展”的三层解耦集成定位（单集群无状态 API 网关 + 集群内自治算子 + 直连边缘数据面，按需扩展多集群联邦与单套 PostgreSQL）与针对初版代码审查发现的深层缺陷改进账本。
 
 ## 1. 原始子项目架构设计核查范围与状态说明
 
@@ -54,7 +54,7 @@
 | **P0** | **`train`** | Worker 未设 `hostname`/`subdomain` 且 `MASTER_ADDR` 误拼为不可解析的 `{job}-0.{ns}.svc`；`PodGroup.minResources` 硬编码 `1C1G` 造成伪成组死锁；单节点失败后未清理其余活跃节点空烧卡时 | 显式注入 `hostname` + `subdomain: {job}-master` 对齐 `{job}-0.{job}-master.{ns}.svc`；`minResources` 等于精确 `Workers × InstanceType`；单点失败立即全组止损并按 `maxRetries` 换机续训 |
 | **P0** | **`infer`** | 升级时单次循环全删旧副本导致 100% 断流；开启 `distributed` 创建完 LWS 未返回又重复创建单机 Pod 双倍占卡；缺 `StartupProbe` 致百 GB 模型加载超 90s 被误杀重启 | 实施 `maxSurge/maxUnavailable` 门控滚动/手动分批升级；严格互斥执行单机/LWS/分离分支；配齐 `30m` `StartupProbe` 与 `120s` `preStop` SSE 流式排空 |
 | **P0** | **`devbox`** | `hub` `:stop` 写 `spec.suspend` 而 CRD 仅定义 `startSuspended` 致启停错位；运行态 `ensurePod` 忽略改配；仅挂空目录未覆盖主目录与包路径；未注册 Finalizer | 统一 `spec.suspend` 字段契约；基于 `pod-spec-hash` 执行“优雅删旧 Pod → 确认 RWO `VolumeAttachment` 解绑 → 拉起新规格 Pod”；落盘用户空间目录树持久化并补齐 Finalizer |
-| **P1** | **`metering` + `hub`** | `5m` 采样盲区导致 `< 5m` 短任务删除后 100% 漏计；同一小时内同实例多次启停被吞增量；`hub` 使用 `float64` 求和且 `Limit: 5000` 截断 | 中心 `kp-hub` 单套 PostgreSQL 承载 Append-Only 幂等 `metering_records`（整点切片 + 终态同事务原子尾结 + 5m 延迟清理子集群 CRD 释放 `etcd`）；子集群增加 Pod 删除前强制结清钩子、精确界定 `PodScheduled → FinishedAt` 并全链路采用 `big.Rat` / `NUMERIC` 定点数 |
+| **P1** | **`metering` + `hub`** | `5m` 采样盲区导致 `< 5m` 短任务删除后 100% 漏计；同一小时内同实例多次启停被吞增量；`hub` 使用 `float64` 求和且 `Limit: 5000` 截断 | 单集群默认 `modules/metering` 增加 Pod 删除前强制结清钩子、精确界定 `PodScheduled → FinishedAt`、全链路 `big.Rat` 精确求和并由 `kp-hub --mode=standalone` 暴露 `/v1/metering`；多集群商业扩展按需启用单套 PostgreSQL 承载 Append-Only 幂等 `metering_records`（整点切片 + 终态同事务原子尾结 + 5m 延迟清理子集群 CRD 释放 `etcd`） |
 | **P1** | **`image`** | 强迫调用方按构建模式区分提交至 `{workspace}` 或 `{workspace}-build` 双空间；`podLogTail` 从头读 8KiB 截断末尾产物 JSON | 所有 `ImageBuild` 100% 统一提交至主空间 `{workspace}`（跨空间 BuildKit 改用标签 Watch + Finalizer）；改用容器 `termination-log` 原子回传构建结果 JSON |
 | **P1** | **`gateway`** | 分散在 `SSHRouteReconciler` 并发挑端口存在 TOCTOU 撞端口竞态；千租户常驻 `kp-fileagent` 浪费内存 | 恢复原 `wutz/sshgateway` 单端口 `sshpiperd` 用户名路由为主推模式（端口池模式收口至单一 `SSHGatewayReconciler` 原子锁分配）；边缘网关本地缓存 JWKS 离线验签 15m Ed25519 STS JWT；`kp-fileagent` 按需秒级唤醒、空闲 `30m` 缩至 `0` |
 | **P1** | **`observability`** | 原系统仅能查活跃单 Pod 实时流，崩溃/挂起后日志灭失且无 GPU/RDMA/LLM 指标与节点硬件归因 | 新增 `modules/observability` 与边缘 `kp-o11y-gateway`（离线验签 STS JWT + 语法树强注入租户命名空间），终态 CRD 延迟 5m 清理确保尾部日志排空入 VictoriaLogs，原始遥测绝不进 PG 与 `etcd` |

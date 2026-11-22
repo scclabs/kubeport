@@ -1,8 +1,8 @@
 # 用户使用指南（二）：租户工作空间、算力资源池与队列管理
 
-本指南面向**平台与租户管理员**，介绍如何通过 `kp-hub` API 与 `kpctl` CLI 管理全局租户隔离空间、理解“物理资源池 + 离散实例规格”二元算力模型、配置工作守恒弹性队列以及维护团队 SSH 公钥。
+本指南面向**平台与租户管理员**，介绍如何通过 `kp-hub` API 与 `kpctl` CLI 管理租户隔离空间、理解“物理资源池 + 离散实例规格”二元算力模型、配置工作守恒弹性队列以及维护团队 SSH 公钥。
 
-> **接口边界提示**：KubePort **仅通过中心 `kp-hub` 对外提供 API / CLI 对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kp-hub` `/v1` API 或 `kpctl` 提交，由控制面自动同步至目标子集群（完整接口契约见 [第三方 API 对接参考规范](../deployment/api-integration-reference.md)）。
+> **接口边界提示**：无论默认单集群模式（`kp-hub --mode=standalone`）还是多集群联邦扩展（`--mode=fleet`），KubePort **统一通过 `kp-hub` 对外提供 API / CLI 对接**，底层 Kubernetes Operator 与 CRD 不对外裸露。下文声明式配置示例均通过 `kp-hub` `/v1` API 或 `kpctl` 提交并由控制面自动编排（完整接口契约见 [第三方 API 对接参考规范](../deployment/api-integration-reference.md)）。
 
 ## 1. 二元物理算力模型：资源池（`ResourcePool`）vs. 实例规格（`InstanceType`）
 
@@ -27,9 +27,9 @@ $ kpctl --workspace team-nlp workspace pools
 
 ## 2. 管理租户工作空间、角色权限与物理配额（`Workspace`）
 
-每个全局 `Workspace` 在中心 `kp-hub` 统一管控成员角色与配额，并由控制面自动在所绑定的算力子集群内投影独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build` 与零信任东西向网络策略：
+每个 `Workspace` 由 `kp-hub` 与集群内 `modules/workspace` 协同管控成员角色与配额，并在集群内自动物化独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build` 与零信任东西向网络策略（扩展至多集群联邦模式时，同一全局 `Workspace` 可按需向关联子集群投影）：
 
-| 角色枚举 | `kp-hub` IAM 权限边界 | 适用职责 |
+| 角色枚举 | `kp-hub` 权限边界 | 适用职责 |
 | :--- | :--- | :--- |
 | `owner` | 管理工作空间成员角色及空间内全部计算、存储、镜像与目录资源 | 租户负责人 / 空间所有者 |
 | `admin` | 创建、更新、删除及批量清理空间内各类工作负载与数据资产 | 团队技术负责人 / 运维接口人 |
@@ -49,9 +49,9 @@ $ kpctl --workspace team-nlp get usagerecords
 
 ## 3. 配置工作守恒借用与优先级抢占队列（`Queue`）
 
-在 KubePort 中，`Workspace` 是跨集群全局逻辑空间（统一成员 IAM 与共享资产），而下挂的每个 `Queue` 锚定具体资源池并声明 `nominalQuota` / `borrowLimit` 两级配额。
+在单集群默认模式下，`Workspace` 对应本集群的租户隔离空间，下挂的每个 `Queue` 锚定本集群具体 `ResourcePool` 并声明 `nominalQuota` / `borrowLimit` 两级配额（扩展至多集群联邦后，`Workspace` 升级为跨集群全局空间，下挂 `Queue` 进一步锚定具体目标集群与资源池）。
 
-多团队共享同一套大型算力池时，`kp-hub` 将该 `Queue` 声明同步至目标子集群并由内部 Operator 动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort`、`ClusterQueue` 与 `LocalQueue`，同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**（以下为通过 `kpctl apply -f` 或 REST API 提交的配置结构示例）：
+多团队共享同一套大型算力池时，集群内 Operator 将该 `Queue` 声明动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort`、`ClusterQueue` 与 `LocalQueue`，同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**（以下为通过 `kpctl apply -f` 或 REST API 提交的配置结构示例）：
 
 ```yaml
 apiVersion: workspace.scclabs.dev/v1alpha1

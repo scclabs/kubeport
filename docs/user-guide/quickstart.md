@@ -2,13 +2,13 @@
 
 本指南基于 KubePort **“算存正交解耦、全链路共享存储零迁移”**的核心设计，带您走通从**开通隔离工作空间、启动持久化开发机、增量快照固化镜像、提交多机分布式训练，到零重打包上线推理服务**的完整闭环。
 
-> **统一接入入口说明**：KubePort **仅通过中心 `kp-hub` 对外提供接口**（Google AIP `/v1` REST API、`kpctl` CLI / MCP 与内嵌 Web 控制台）；底层算力子集群的 Kubernetes Operator 与 CRD 均由 `kp-hub` 声明式调谐引擎在内部自动编排，不对外提供直连对接。下文同步提供 **`kpctl` CLI** 与 **`kp-hub` REST API** 两种标准外部调用方式（完整 API 契约详见 [第三方接口对接总览](../deployment/api-integration-reference.md)）。
+> **统一接入入口说明**：KubePort 默认随单集群部署无状态 `kp-hub` API 网关（`--mode=standalone`），并在扩展至多集群联邦（`--mode=fleet`）时保持 100% 一致的对外接口——**统一通过 `kp-hub` 提供 Google AIP `/v1` REST API、`kpctl` CLI / MCP 与内嵌 Web 控制台**，底层 Kubernetes Operator 与 CRD 由控制面内部编排，不对外裸露直连。下文同步提供 **`kpctl` CLI** 与 **`kp-hub` REST API** 两种标准外部调用方式（完整 API 契约详见 [第三方接口对接总览](../deployment/api-integration-reference.md)）。
 
 ## 1. 零数据迁移闭环流概览
 
 ```mermaid
 graph LR
-    Step1["1. 初始化全局工作空间 & 登记公钥<br/>(Workspace + Queue + SSHKey)"] --> Step2["2. 交互调试与持久化环境<br/>(DevBox + SharedVolume)"]
+    Step1["1. 初始化工作空间 & 登记公钥<br/>(Workspace + Queue + SSHKey)"] --> Step2["2. 交互调试与持久化环境<br/>(DevBox + SharedVolume)"]
     Step2 --> Step3["3. 系统盘 upper/ 增量转镜像<br/>(DevBox :commitImage)"]
     Step3 --> Step4["4. 多机 RDMA 训练刷盘权重<br/>(TrainingJob -> SharedVolume)"]
     Step4 --> Step5["5. 原地只读挂载权重提供服务<br/>(InferenceService)"]
@@ -16,12 +16,13 @@ graph LR
 
 ## 2. 第一步：确认离散可启动槽位并初始化工作空间
 
-登录 `kp-hub` 网关并查询目标队列 / 可用区各硬件规格的**真实离散可启动实例数**（按每台物理节点剩余槽位精确计算，避免碎片化导致 Pending）：
+登录 `kp-hub` API 网关并查询集群各硬件规格的**真实离散可启动实例数**（按每台物理节点剩余槽位精确计算，避免碎片化导致 Pending）：
 
 - **使用 `kpctl` CLI**：
   ```console
   $ kpctl auth login --hub https://hub.kubeport.internal --user alice@acme
-  $ kpctl cluster capacity --cluster cn-north-az1
+  # 单集群模式下无需指定 --cluster（多集群联邦扩展时可按需追加 --cluster <name>，或用 kpctl config use-context 切换独立单集群）
+  $ kpctl cluster capacity
   $ kpctl apply -f workspace.yaml
   $ kpctl --workspace team-nlp sshkey add -f ./id_ed25519.pub --name workstation-key
   ```
@@ -35,7 +36,7 @@ graph LR
       "displayName": "大模型研发空间"
     }'
   ```
-  控制面创建全局 `Workspace` 后，自动在目标子集群内完成命名空间、RBAC、网络隔离与 `kubeport-ssh-authorized-keys` 同步。
+  控制面创建 `Workspace` 后，自动在集群内完成命名空间、RBAC、网络隔离与 `kubeport-ssh-authorized-keys` 同步。
 
 ## 3. 第二步：上传代码并拉起持久化开发机（`DevBox`）
 
@@ -109,7 +110,7 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
 
 ## 5. 第四步：提交多机 RDMA 分布式训练作业（`TrainJob`）
 
-直接复用上一步固化的镜像与同一份 `shared-lustre` 并行卷，通过 `kp-hub` 提交双机 16 卡 `Torchrun` 作业（子集群内部自动配置 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 成组调度与 RDMA 直通）：
+直接复用上一步固化的镜像与同一份 `shared-lustre` 并行卷，通过 `kp-hub` 提交双机 16 卡 `Torchrun` 作业（集群内部自动配置 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 成组调度与 RDMA 直通）：
 
 - **使用 `kp-hub` REST API（`POST /v1/workspaces/team-nlp/trainjobs`）**：
   ```bash
@@ -169,4 +170,4 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
     }'
   ```
 
-当 `phase == "Running"` 时，读取返回的 `endpoint` 即可直连子集群边缘推理网关调用 OpenAI 兼容推理接口（流量直达边缘不经 `kp-hub` 中转）。
+当 `phase == "Running"` 时，读取返回的 `endpoint` 即可直连集群边缘推理网关调用 OpenAI 兼容推理接口（流量直达边缘不经 `kp-hub` 中转）。

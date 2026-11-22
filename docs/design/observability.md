@@ -15,27 +15,27 @@
 
 ### 1.2 三条核心系统铁律
 
-1. **高频遥测绝不进中心 PostgreSQL，也绝不触碰子集群 `etcd` 与 `kube-apiserver`**：监控面板与日志检索属于高并发、大带宽数据面负载。采集配置走低频 CRD，原始日志与时序指标分别留驻子集群 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) 与 [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/)，中心 PG 仅存储结构化状态摘要与归一后的标准故障诊断码（`diagnosis_code`）。
-2. **大带宽遥测直连边缘数据面（15 分钟 Ed25519 STS 离线验签）**：客户端向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 换取绑定单工作空间、单资源 `uid` 与只读权限的 **15 分钟 Ed25519 STS JWT**，直接访问工作负载响应中返回的边缘 `endpoints.logStreamUrl` / `endpoints.metricsUrl`；子集群 `kp-o11y-gateway` 本地缓存 `GET /v1/.well-known/jwks.json` 公钥完成**零中心库依赖离线验签**（无公网边缘入口的私有 BYOC 集群透明回退经 `kp-hub` mTLS 反向隧道转发）。
-3. **与终态 `etcd` 卸载闭环协同（5 分钟尾部日志排空窗口）**：当批处理任务进入终态，Hub Sync Engine 将子集群 CRD 的 `GC_CLEANUP` 延迟 **5 分钟**（`next_sync_at = NOW() + INTERVAL '5 minutes'`），确保节点 `vlagent` 将最后一段崩溃堆栈日志完整刷入 VictoriaLogs 后再卸载 CRD，实现“子集群 `etcd` 轻量”与“历史日志永久可查”兼得。
+1. **高频遥测绝不触碰集群 `etcd` 与 `kube-apiserver`（多集群扩展亦绝不进 PostgreSQL）**：监控面板与日志检索属于高并发、大带宽数据面负载。采集配置走低频 CRD，原始日志与时序指标分别留驻集群本地 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) 与 [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/)；控制面仅汇总结构化状态摘要与归一后的标准故障诊断码（`diagnosis_code`）。
+2. **大带宽遥测直连边缘数据面（15 分钟 Ed25519 STS 离线验签）**：无论单集群（`kp-hub --mode=standalone`）还是多集群联邦（`--mode=fleet`），客户端均向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 换取绑定单工作空间、单资源 `uid` 与只读权限的 **15 分钟 Ed25519 STS JWT**，直接访问工作负载响应中返回的 `endpoints.logStreamUrl` / `endpoints.metricsUrl`；集群内 `kp-o11y-gateway` 本地缓存 `GET /v1/.well-known/jwks.json` 公钥完成**离线验签**（多集群扩展纳管无公网边缘入口的私有 BYOC 集群时，可透明回退经 `kp-hub` mTLS 反向隧道转发）。
+3. **尾部日志排空留存保障**：节点 `vlagent` 持续将容器 stdout/stderr 刷入 VictoriaLogs，确保 Pod 销毁或重建后仍可按 `attempt` 回溯历史崩溃堆栈；在多集群扩展启用中心 PG 归档时，Hub Sync Engine 将终态批处理 CRD 的 `GC_CLEANUP` 延迟 **5 分钟**（`next_sync_at = NOW() + INTERVAL '5 minutes'`），实现“集群 `etcd` 轻量”与“历史日志长期可查”兼得。
 
 ```mermaid
 graph TB
-    subgraph "调用方 (第三方 SaaS / Web 控制台 / Grafana / kpctl & MCP)"
+    subgraph "调用方 (第三方业务平台 / Web 控制台 / Grafana / kpctl & MCP)"
         Clients["第三方业务平台 · 租户 Grafana · kpctl / MCP Agent"]
     end
 
-    Hub["kp-hub 中心控制面<br/>• 签发 15min Ed25519 STS JWT (iam:mintScopedToken)<br/>• 暴露 /.well-known/jwks.json 公钥集<br/>• Watcher 归一故障码 (diagnosis_code) 入 PG"]
+    Hub["kp-hub API 网关 (默认单集群 standalone / 可选多集群 fleet)<br/>• 签发 15min Ed25519 STS JWT (iam:mintScopedToken)<br/>• 暴露 /.well-known/jwks.json 公钥集<br/>• 归一标准故障码 (diagnosis_code)"]
 
-    subgraph "算力集群可观测边缘数据面 (旁路 kube-apiserver · 零中心库依赖)"
-        O11yGW["kp-o11y-gateway (边缘查询网关)<br/>离线验证 Ed25519 STS JWT · AST 强制注入 namespace=ws-{id}"]
+    subgraph "集群可观测数据面 (旁路 kube-apiserver · 离线验签)"
+        O11yGW["kp-o11y-gateway (边缘查询网关)<br/>离线验证 Ed25519 STS JWT · AST 强制注入 namespace"]
         VM["VictoriaMetrics / Prometheus<br/>硬件与引擎时序指标库"]
-        VL["VictoriaLogs / Loki<br/>全生命周期容器归档日志库 (终态 5m 排空留存)"]
+        VL["VictoriaLogs / Loki<br/>全生命周期容器归档日志库 (终态排空留存)"]
         Kubelet["Kubelet 容器流 (0ms 实时 tail 可选直连)"]
         O11yGW --> VM & VL & Kubelet
     end
 
-    subgraph "算力集群采集与控制面 (modules/observability)"
+    subgraph "集群采集与控制面 (modules/observability)"
         Op["Observability Reconciler<br/>(o11y.scclabs.dev/v1alpha1)"]
         Agents["DCGM Exporter + cAdvisor + vlagent + vLLM /metrics<br/>(自动注入 workspace / workload-uid / workload-kind / rank 标签)"]
         Op -.渲染 Scrape 与告警规则.-> Agents & VM
@@ -43,7 +43,7 @@ graph TB
     end
 
     Clients -->|"1. 换取 15min STS 令牌"| Hub
-    Clients == "2. 持 STS JWT 直连边缘数据面 (零 Hub 带宽瓶颈)" ==> O11yGW
+    Clients == "2. 持 STS JWT 直连可观测网关 (零 Hub 带宽瓶颈)" ==> O11yGW
     O11yGW -. "定时缓存 JWKS 公钥" .-> Hub
 ```
 
@@ -70,7 +70,7 @@ graph TB
 
 ### 3.2 第二层：边缘 `kp-o11y-gateway` 双模查询接口（持 15 分钟 Ed25519 STS 直连）
 
-工作负载响应中的 `endpoints.logStreamUrl` 与 `endpoints.metricsUrl` 直接指向目标集群的边缘 `kp-o11y-gateway`（来自 `clusters.edge_endpoints`；无公网出口的私有 BYOC 集群透明回退至 `kp-hub` 反向隧道）。客户端携带由 `POST /v1/iam:mintScopedToken` 签发的短效 STS JWT 直连边缘网关，网关离线验签后提供双模式查询：
+工作负载响应中的 `endpoints.logStreamUrl` 与 `endpoints.metricsUrl` 直接指向集群内边缘 `kp-o11y-gateway`（多集群扩展中来自 `clusters.edge_endpoints`；无公网出口的私有 BYOC 集群透明回退至 `kp-hub` 反向隧道）。客户端携带由 `POST /v1/iam:mintScopedToken` 签发的短效 STS JWT 直连边缘网关，网关离线验签后提供双模式查询：
 
 #### 模式 A：语义化工作负载观测接口（覆盖 90% 平台研发与 UI 集成，彻底屏蔽底层引擎指标名变动）
 

@@ -1,14 +1,18 @@
-# hub — REST API gateway (standalone & multi-cluster fleet)
+# hub — REST API gateway (single-cluster standalone first; multi-cluster fleet extension)
 
 `kp-hub` serves one REST-only HTTP API (`/v1` and `/api/v1`) and hosts the web
-console in two runtime modes:
+console across two runtime modes (note: the CLI `--mode` flag and `charts/kp-hub`
+still default to `fleet` for backward compatibility, while single-cluster
+deployments enable `standalone` via `charts/kp-cluster` `api.enabled=true` or
+`--mode=standalone`):
 
-- **`--mode=standalone`** (stateless single-cluster API gateway): runs directly
-  inside a single compute cluster (`charts/kp-cluster` with `api.enabled=true`),
-  talks to the local Kubernetes API server under per-caller impersonation, and
-  needs no `ManagedCluster` CRD, no reverse-tunnel server, and no external
-  database. Set `--enable-console=false` for headless API-only deployments.
-- **`--mode=fleet`** (multi-cluster aggregation plane, default / experimental):
+- **`--mode=standalone`** (recommended single-cluster stateless API gateway): runs
+  directly inside a single compute cluster (`charts/kp-cluster` with
+  `api.enabled=true`), talks to the local Kubernetes API server under per-caller
+  impersonation, and needs no `ManagedCluster` CRD, no reverse-tunnel server,
+  and no external database. Set `--enable-console=false` for headless API-only
+  deployments.
+- **`--mode=fleet`** (optional multi-cluster aggregation extension, experimental):
   terminates reverse mTLS tunnels from remote compute clusters, aggregates
   `ManagedCluster` state, runs the Level-Triggered Sync Engine, and exposes one
   semantic HTTP API across all registered clusters.

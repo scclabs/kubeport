@@ -3,7 +3,7 @@
 本指南介绍如何通过 `kp-hub` 统一接口、Web 控制台、`kpctl` CLI 以及持 15 分钟 Ed25519 STS JWT 直连边缘可观测网关（含第三方 Grafana 数据源），实时或回溯查看开发机（`DevBox`）、分布式训练（`TrainingJob`）、推理服务（`InferenceService`）与强化学习（`RLJob`）的日志、硬件/引擎监控指标与故障归因报告（架构细节见 [可观测性子模块设计](../design/observability.md)）。
 
 > **接口边界与实现状态提示**：
-> - KubePort **仅通过中心 `kp-hub` 对外提供控制面与 STS 签发接口**，底层子集群 K8s Operator 与 CRD 不对外开放。
+> - 无论默认单集群（`kp-hub --mode=standalone`）还是多集群联邦扩展（`--mode=fleet`），KubePort **统一通过 `kp-hub` 对外提供控制面与 STS 签发接口**，底层 Kubernetes Operator 与 CRD 不对外裸露。
 > - **当前已实现**：`kpctl devbox|train|infer|rl logs NAME [-f] [--tail N]`、`kpctl get` / `kpctl train get` / `kpctl rl status`、MCP 工具 `kp_logs`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）及 `GET /.well-known/jwks.json`。
 > - **规划中的可观测扩展**：下文的边缘 `kp-o11y-gateway` 多维过滤参数（`--rank` / `--attempt` / `--grep` / `--role`）、`kpctl top`、`kpctl diagnose`、`AlertRule`（`o11y.scclabs.dev`）属于可观测性架构设计规范（详见 [可观测性子模块设计](../design/observability.md)）。
 
@@ -25,7 +25,7 @@ $ kpctl --workspace team-nlp rl status grpo-run1
 
 ### 1.2 边缘可观测网关直连规范（15 分钟 Ed25519 STS JWT，目标架构）
 
-接入独立部署的 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) / 边缘可观测网关时，先向中心 `kp-hub` 调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）获取单资源 15 分钟短效 STS JWT，随后携带令牌直连边缘网关（由边缘网关缓存 `GET /.well-known/jwks.json` 离线验签）：
+接入集群部署的 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) / 边缘可观测网关时，先向 `kp-hub` 调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）获取单资源 15 分钟短效 STS JWT，随后携带令牌直连边缘网关（由边缘网关缓存 `GET /.well-known/jwks.json` 离线验签）：
 
 ```http
 GET https://logs.ulcb02.ai-platform.com/v1/streams/trj-ulcb02-9f8e7d6c5b?rank=all&attempt=latest&grep=Error

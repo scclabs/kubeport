@@ -121,7 +121,7 @@ stateDiagram-v2
 ### 4.3 原地登录 Worker 调试与一键分布式进程栈采集
 
 针对大模型多机训练最棘手的“进程未退出但卡死在集合通信（NCCL Hang）零日志输出”排障场景，协同 `kp-hub` 与 `kpctl` 提供两项免侵入原地诊断原语：
-1. **指定 Rank 原地交互调试（`kpctl train exec <job> --worker <rank> -- /bin/bash`）**：经 `kp-hub` IAM 鉴权校验操作者具备该 `Workspace` `member+` 权限并签发 15 分钟短效 Ed25519 STS 令牌（且校验目标 Pod 确属该 `TrainingJob`，阻断进入非授权系统容器），经受控边缘通道打开目标 Worker 容器交互式排障 Shell，全程不对外暴露子集群 `kube-apiserver`。
+1. **指定 Rank 原地交互调试（`kpctl train exec <job> --worker <rank> -- /bin/bash`）**：经 `kp-hub` 鉴权校验操作者具备该 `Workspace` `member+` 权限并签发 15 分钟短效 Ed25519 STS 令牌（且校验目标 Pod 确属该 `TrainingJob`，阻断进入非授权系统容器），经受控边缘通道打开目标 Worker 容器交互式排障 Shell，全程不对外暴露底层 `kube-apiserver`。
 2. **一键全组进程调用栈快照采集（`POST /v1/workspaces/{ws}/trainingJobs/{job}:dumpStacks` / `kpctl train stackdump <job>`）**：并发向所有活跃 Worker 的主训练进程树非破坏性执行 Python/C++ 调用栈采样（优先 `py-spy dump --pid <trainer_pid> --native`，回退读取内核 `/proc/<pid>/stack` 与线程状态），自动按完全相同的调用栈指纹聚类分组（例如直观呈现：`Rank 0..62 卡在 dist.all_reduce，唯独 Rank 63 卡在 dataloader S3 读取`），5 秒内锁定慢节点或死锁代码行！
 
 ### 4.4 千卡集群专项验收压测套件（`BenchmarkSuite`）

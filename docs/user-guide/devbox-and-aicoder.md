@@ -2,7 +2,7 @@
 
 本指南介绍如何基于 KubePort 的**算存状态解耦机制**使用交互式开发机（`DevBox`）与纯 CPU 轻量工作台（`AICoder`），在完整保留软件环境的前提下最大化集群加速卡周转效率。
 
-> **接口边界提示**：KubePort **仅通过中心 `kp-hub`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接**，底层子集群 K8s Operator 与 CRD 不对外开放。下文声明式配置示例均通过 `kpctl` 或 `kp-hub` `/v1` API 提交，由控制面自动同步至目标子集群。
+> **接口边界提示**：无论默认单集群（`kp-hub --mode=standalone`）还是多集群联邦扩展（`--mode=fleet`），KubePort **统一通过 `kp-hub`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接**，底层 Kubernetes Operator 与 CRD 不对外裸露。下文声明式配置示例均通过 `kpctl` 或 `kp-hub` `/v1` API 提交并由控制面自动编排。
 
 ## 1. 使用纯 CPU 轻量工作台（`AICoder`）处理非 GPU 前置工作
 

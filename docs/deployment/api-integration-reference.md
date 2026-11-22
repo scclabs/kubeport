@@ -1,11 +1,12 @@
-# `kp-hub` 全功能 REST API 参考规范（Google AIP `/v1`）
+# KubePort 全功能 REST API 参考规范（Google AIP `/v1`）
 
-本手册面向**将 KubePort 集成至自有 AI 平台、垂直 SaaS 应用、商业算力渠道分销后端、MLOps 流水线、Web 控制台或 AI Agent 编排系统的研发与集成团队**，完整定义 `kp-hub` 控制面聚合 REST API（`/v1/...`）的全部功能领域接口、通用协议与鉴权体系、核心 JSON 请求/响应报文以及直连边缘数据面规范。
+本手册面向**将 KubePort 集成至自有 AI 平台、垂直 SaaS 应用、MLOps 流水线、Web 控制台、AI Agent 编排系统或商业算力分销后端的研发与集成团队**，完整定义 KubePort REST API（`/v1/...`）的全部功能领域接口、通用协议与鉴权体系、核心 JSON 请求/响应报文以及直连边缘数据面规范。
 
-> **对外接口边界与实现状态说明**：
-> - 本规范定义的 **`kp-hub` `/v1` HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`）是 KubePort **唯一对外集成接口**，不提供 gRPC / ConnectRPC；
-> - 底层算力子集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎由 `kp-hub` 调谐驱动，**不对外提供对接**；
-> - **当前实现范围**：运行中实例已通过 `GET /v1/openapi.json` 完整暴露 `/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`、`/v1/inventory`、`/v1/metering`、`/v1/workspaces/{workspace}/metering`、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`rljobs`、`sandboxclaims`）及 `/v1/apply` 等核心接口；下文中的部分商业多租户/分销扩展路由（如 `/v1/tenants`、`/v1/principals`、`POST ...:instantiateTemplate`）属于目标架构规范，集成时请以实时 `GET /v1/openapi.json` 为准。
+> **单集群优先与接口边界说明**：
+> - **同一契约同时服务单集群与多集群扩展**：无论是**单集群无状态默认部署**（`charts/kp-cluster` `api.enabled=true` / `kp-hub --mode=standalone`，零外部数据库、零反向隧道）还是**多集群联邦扩展**（`charts/kp-hub --mode=fleet`），对外暴露的均为同一套 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
+> - 底层算力集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或租户开放直连对接**；
+> - **单集群即开即用范围**：运行中实例已通过 `GET /v1/openapi.json` 完整暴露 `/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`（单集群自动返回本地逻辑集群视图）、`/v1/inventory`、`/v1/metering`、`/v1/workspaces/{workspace}/metering`、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`rljobs`、`sandboxclaims`）及 `/v1/apply` 等核心接口；
+> - **多集群联邦与商业多租户扩展范围**：集群纳管（`POST /v1/clusters:join`）仅在 `--mode=fleet` 扩展模式下启用（单集群模式返回 `501 STANDALONE_MODE`）；下文中的二级商业分销/中心持久化扩展路由（如 `/v1/tenants`、`/v1/principals`、`POST ...:instantiateTemplate`）属于多集群联邦扩展目标规范，集成时请以运行实例实时暴露的 `GET /v1/openapi.json` 为准。
 
 ---
 
@@ -17,19 +18,19 @@
 | :--- | :--- |
 | **传输协议与契约** | 仅提供标准 HTTPS `application/json` REST 接口（不提供 gRPC / ConnectRPC），通过 `GET /v1/openapi.json` 暴露唯一机器可读的 **OpenAPI 3.1** 契约并自动生成多语言 SDK。 |
 | **资源命名与自定义动作** | 已实现的 `/v1/workspaces/{ws}/{collection}` 路由采用与 CRD 复数一致的小写集合名（如 `devboxes`、`trainjobs`、`inferservices`）；非标准 CRUD 状态跃迁统一采用冒号动作 `:verb`（如 `:stop`、`:resume`、`:resize`、`:scale`、`:rollout`、`:exec`）。 |
-| **免集群路径硬编码** | 业务方始终面向全局逻辑 `Workspace` 操作并指定锚定物理集群的 `Queue`，控制面在 PostgreSQL 事务内确定性推导 `cluster_id`，同步完成 `CLUSTER_LOCAL` 存储亲和校验与队列/父租户咨询锁配额校验。 |
-| **跨空间通配检索（AIP-159）** | 全部空间级工作负载与资源列表接口均支持以 `-` 替代 `{ws}` 实现当前租户跨空间全局检索，例如：`GET /v1/workspaces/-/trainingJobs?filter=phase="RUNNING" AND externalLabels.orderId="ord_99201"`。 |
+| **免集群路径硬编码** | **单集群默认模式**：API 网关直接面向当前集群，无需传入 `cluster` 参数；**多集群联邦扩展**：面向全局逻辑 `Workspace` 操作并指定锚定物理集群的 `Queue`，由联邦控制面自动推导 `cluster_id` 并执行跨集群亲和与配额校验。 |
+| **跨空间通配检索（AIP-159，扩展）** | 在多集群持久化扩展规范中，空间级列表接口支持以 `-` 替代 `{ws}` 实现当前租户跨空间全局检索，例如：`GET /v1/workspaces/-/trainingJobs?filter=phase="RUNNING" AND externalLabels.orderId="ord_99201"`。 |
 | **分页、过滤与排序** | 列表接口统一支持 `pageSize`（默认 `50`，上限 `200`）、`pageToken`（不透明游标）、`filter`（AIP-160 过滤表达式，支持 `phase`、`cluster`、`queue`、`externalLabels.<key>`）与 `orderBy`（如 `createTime desc`）。 |
 | **幂等创建（Idempotency）** | 所有 `POST` 创建与副作用动作接口支持查询参数 `?requestId={uuid}`（兼容请求头 `Idempotency-Key`），24 小时内重复请求原样返回首次结果，杜绝网络超时重试产生双份算力任务。 |
-| **乐观并发与局部更新** | 所有 `PATCH` 更新接口支持 `updateMask`（逗号分隔字段路径）与 `etag`（映射中心 PG `desired_gen`，如 `"gen-3"`，支持请求头 `If-Match` 或请求体 `etag`），并发写冲突返回 `409 FAILED_PRECONDITION`。 |
+| **乐观并发与局部更新** | 所有 `PATCH` 更新接口支持 `updateMask`（逗号分隔字段路径）与 `etag`（支持请求头 `If-Match` 或请求体 `etag`），并发写冲突返回 `409 FAILED_PRECONDITION`。 |
 
 ### 1.2 认证凭证与边缘数据面 15 分钟 Ed25519 STS 令牌
 
 | 凭证形态 | 适用场景 | 鉴权与验签机制 |
 | :--- | :--- | :--- |
-| **服务账号 AK/SK（`SERVICE_ACCOUNT`）** | 第三方 SaaS / 算力分销后端、CI/CD、AI Agent 自动化调用 | 经 `Authorization: Bearer <ak:sk>`（或 `X-KP-Access-Key` / HMAC 签名头）接入 `kp-hub`，服务端比对 Argon2id/Bcrypt 哈希并基于 `iam_bindings`（`PLATFORM` / `TENANT` / `WORKSPACE` 三级作用域）完成 RBAC 校验。 |
-| **用户 OIDC 令牌（`USER`）** | Web 控制台、人类工程师 `kpctl auth login` | 对接企业 OIDC SSO，自然人主体与租户解耦，通过 `iam_bindings` 支持多租户、多空间多对多授权及可选 `allowedResourcePools` 池级约束。 |
-| **15 分钟 Ed25519 STS JWT** | **直连算力子集群边缘数据面**（SSH 终端、推理网关、日志/监控流、文件传输、安全沙箱执行） | 调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）签发限定单个 `workspace`、单资源与动作权限的短效 JWT；各子集群边缘网关定期缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）实现**零中心库依赖离线验签**。 |
+| **API Key（`kp_sk_...`）** | 第三方 SaaS 后端、CI/CD、AI Agent 自动化调用 | 经 `Authorization: Bearer kp_sk_...` 接入单集群无状态网关（或联邦 Hub），经 SHA-256 恒定时间哈希比对后，以 `Impersonate-User`/`Impersonate-Group` 交由集群 RBAC 授权（多集群持久化扩展可结合中心 `iam_bindings`）。 |
+| **用户口令 / OIDC 令牌** | Web 控制台、人类工程师 `kpctl auth login` | 支持本地 bcrypt 账号密码登录与企业 OIDC PKCE 单点登录，返回 12 小时内存会话令牌（`kp_sess_...`），同样经 per-caller RBAC 模拟落权。 |
+| **15 分钟 Ed25519 STS JWT** | **直连集群边缘数据面**（SSH 终端、推理网关、日志/监控流、文件传输、安全沙箱执行） | 调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）签发限定单个 `workspace`、单资源与动作权限的短效 JWT；各边缘网关定期缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）实现**零外置库依赖离线验签**。 |
 
 ### 1.3 统一结构化错误包络与标准故障诊断码
 
@@ -86,26 +87,30 @@
 
 ### 2.2 域二：算力集群、资源池、规格与离散容量
 
+> **单集群说明**：在单集群 `standalone` 模式下，`GET /v1/clusters`、`GET /v1/clusters/{cluster}`、`GET /v1/inventory` 与 `GET /v1/clusters/{cluster}/inventory` 开箱即用（自动返回本地集群视图）；集群注册与隧道纳管接口（如 `POST /v1/clusters:join`）属于多集群 `fleet` 扩展，在单集群模式下返回 `501 STANDALONE_MODE`。
+
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
-| `POST /v1/clusters` | `PLATFORM_ADMIN` / BYOC 租户管理员 | 注册标准 K8s 算力集群（`DIRECT` 模式传入加密存储的最小权限 kubeconfig）或创建单机 K3s / BYOC 反向隧道集群（`TUNNEL` 模式，支持设置 `dedicatedTenant` 独占归属与 `edgeEndpoints`）。 |
-| `GET /v1/clusters` | 已认证主体 | 查询当前租户可见的算力集群列表（含自营公共池与本租户 BYOC 集群）、区域、连接模式、硬件能力标签与在线心跳状态。 |
+| `POST /v1/clusters` | `PLATFORM_ADMIN` / BYOC 租户管理员 | [多集群扩展] 注册标准 K8s 算力集群（`DIRECT` 模式传入加密存储的最小权限 kubeconfig）或创建单机 K3s / BYOC 反向隧道集群（`TUNNEL` 模式，支持设置 `dedicatedTenant` 独占归属与 `edgeEndpoints`）。 |
+| `GET /v1/clusters` | 已认证主体 | 查询可见的算力集群列表（单集群模式返回本集群逻辑视图；多集群扩展含自营池与本租户 BYOC 集群）、区域、连接模式与健康状态。 |
 | `GET /v1/clusters/{cluster}` | 已认证主体 | 查询单个算力集群详情、版本、边缘网关地址与健康状态。 |
-| `PATCH /v1/clusters/{cluster}` | `PLATFORM_ADMIN` | 更新集群展示名、能力标签、`edgeEndpoints` 或维护状态。 |
-| `DELETE /v1/clusters/{cluster}` | `PLATFORM_ADMIN` | 下线并解绑算力集群（要求该集群下无活跃运行态工作负载，或显式传 `force=true`）。 |
-| `POST /v1/clusters/{cluster}:generateBootstrapScript` | `PLATFORM_ADMIN` / BYOC 租户管理员 | 为 `TUNNEL` 模式集群签发一次性 Bootstrap Token 并生成单机 K3s / BYOC 一键 mTLS 反向隧道安装接入脚本。 |
-| `POST /v1/clusters/{cluster}:cordon` | `PLATFORM_ADMIN` | 封锁集群停止接受新任务入队（不影响存量运行中任务）。 |
-| `POST /v1/clusters/{cluster}:uncordon` | `PLATFORM_ADMIN` | 解除封锁恢复集群调度接单。 |
+| `PATCH /v1/clusters/{cluster}` | `PLATFORM_ADMIN` | [多集群扩展] 更新集群展示名、能力标签、`edgeEndpoints` 或维护状态。 |
+| `DELETE /v1/clusters/{cluster}` | `PLATFORM_ADMIN` | [多集群扩展] 下线并解绑算力集群（要求该集群下无活跃运行态工作负载，或显式传 `force=true`）。 |
+| `POST /v1/clusters/{cluster}:generateBootstrapScript` | `PLATFORM_ADMIN` / BYOC 租户管理员 | [多集群扩展] 为 `TUNNEL` 模式集群签发一次性 Bootstrap Token 并生成单机 K3s / BYOC 一键 mTLS 反向隧道安装接入脚本。 |
+| `POST /v1/clusters/{cluster}:cordon` | `PLATFORM_ADMIN` | [多集群扩展] 封锁集群停止接受新任务入队（不影响存量运行中任务）。 |
+| `POST /v1/clusters/{cluster}:uncordon` | `PLATFORM_ADMIN` | [多集群扩展] 解除封锁恢复集群调度接单。 |
 | `GET /v1/clusters/{cluster}/resourcePools` | 已认证主体 | 查询该集群下的物理资源池列表（`Dedicated` / `SharedDevBox` / `Elastic` / `Spot` / `CPU`、加速卡资源名、RDMA 能力、闲时策略与 Spot 策略）。 |
 | `GET /v1/clusters/{cluster}/resourcePools/{pool}` | 已认证主体 | 查询单个物理资源池详情、健康节点数与白名单规格列表。 |
 | `GET /v1/clusters/{cluster}/instanceTypes` | 已认证主体 | 查询该集群可用硬件规格（`gpuType`、`gpuCount` 含 `0-GPU`、`cpuCores`、`memoryGiB`、`ephemeralStorageGiB`、`cpuSetPinning`、`rdma`）。 |
-| `GET /v1/clusters/{cluster}/inventory` | 已认证主体 | **实时离散容量探测**：按每台物理节点剩余空闲槽位精确计算各 `resourcePool × instanceType` 的真实可启动实例数（`startable`），彻底规避碎片卡误导；全网跨集群聚合查询支持 **`GET /v1/clusters/-/inventory`**（支持 `?gpuType=NVIDIA_H100_80GB&minStartable=1`）。 |
+| `GET /v1/clusters/{cluster}/inventory` | 已认证主体 | **实时离散容量探测**：按每台物理节点剩余空闲槽位精确计算各 `resourcePool × instanceType` 的真实可启动实例数（`startable`），彻底规避碎片卡误导；单集群可直接调 `GET /v1/inventory`，多集群联邦扩展支持跨集群聚合。 |
 
 ---
 
-### 2.3 域三：商业化多租户、秒级计量、工作空间、队列与 SSH 公钥
+### 2.3 域三：工作空间、队列、SSH 公钥与多租户/计量
 
-#### （1）两级商业化多租户与秒级客观计量（只做计量，不做计价）
+> **单集群说明**：单集群部署直接通过 `Workspace`、`Queue`、`SSHKey` 与 `GET /v1/metering`、`GET /v1/workspaces/{workspace}/metering` 完成多租户隔离与精确物理计量；下方（1）中的 `/v1/tenants` 两级渠道分销路由属于多集群持久化扩展规范。
+
+#### （1）两级商业化多租户与秒级客观计量（多集群商业扩展 · 只做计量，不做计价）
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
@@ -657,9 +662,9 @@ Content-Type: application/json
 
 ---
 
-## 4. 直连边缘数据面规范（零 Hub 带宽瓶颈 · 零中心库依赖）
+## 4. 直连边缘数据面规范（旁路 API 网关 · 零外置库依赖）
 
-遵循**“大带宽数据面不经过 Hub”**铁律，工作负载响应中的 `endpoints` 直接指向目标子集群边缘网关（来自 `clusters.edge_endpoints` 或渠道商白标 `tenants.custom_domain`）。各边缘网关本地缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）公钥集离线验证 15 分钟 Ed25519 STS JWT，即使中心控制面维护重启，边缘数据面依然零抖动运行（无公网出口的私有 BYOC `TUNNEL` 集群自动透明回退经 `kp-hub` mTLS 反向隧道转发）：
+遵循**“大带宽数据面不经过控制面 API 网关”**铁律，工作负载响应中的 `endpoints` 直接指向集群边缘数据面网关（多集群扩展时可按集群或白标域名路由）。各边缘网关本地缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）公钥集离线验证 15 分钟 Ed25519 STS JWT，即使 API 网关维护重启，边缘数据面依然零抖动运行（多集群扩展中无公网出口的私有 BYOC `TUNNEL` 集群自动透明回退经 `kp-hub` mTLS 反向隧道转发）：
 
 ### 4.1 边缘可观测性网关（`kp-o11y-gateway`：VictoriaLogs + VictoriaMetrics）
 

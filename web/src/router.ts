@@ -13,8 +13,9 @@
  */
 
 export interface Route {
-  view: "overview" | "cluster" | "workspace" | "metering" | "settings";
+  view: "overview" | "cluster" | "tenants" | "workspace" | "metering" | "settings";
   cluster?: string;
+  tenant?: string;
   workspace?: string;
   tab?: string;
 }
@@ -27,24 +28,29 @@ export function parseRoute(hash: string): Route {
   const [head, second, third] = pathOnly.split("/");
   const params = new URLSearchParams(query);
   const scoped = params.get("workspace") || undefined;
+  const scopedTenant = params.get("tenant") || undefined;
   const tab = third ? decodeURIComponent(third) : undefined;
 
   switch (head) {
     case "clusters":
       return second
-        ? { view: "cluster", cluster: decodeURIComponent(second), tab, workspace: scoped }
-        : { view: "overview", workspace: scoped };
+        ? { view: "cluster", cluster: decodeURIComponent(second), tab, workspace: scoped, tenant: scopedTenant }
+        : { view: "overview", workspace: scoped, tenant: scopedTenant };
+    case "tenants":
+      return second
+        ? { view: "tenants", tenant: decodeURIComponent(second) }
+        : { view: "tenants", tenant: scopedTenant };
     case "workspaces":
       return second
-        ? { view: "workspace", workspace: decodeURIComponent(second) }
-        : { view: "workspace" };
+        ? { view: "workspace", workspace: decodeURIComponent(second), tenant: scopedTenant }
+        : { view: "workspace", tenant: scopedTenant };
     case "metering":
     case "billing":
-      return { view: "metering", workspace: scoped };
+      return { view: "metering", workspace: scoped, tenant: scopedTenant };
     case "settings":
       return { view: "settings" };
     default:
-      return { view: "overview", workspace: scoped };
+      return { view: "overview", workspace: scoped, tenant: scopedTenant };
   }
 }
 
@@ -56,6 +62,8 @@ export function href(route: Route): string {
       // The query has to follow the last path segment, so the tab goes first.
       return `#/clusters/${encodeURIComponent(route.cluster ?? "")}${tab}${scope}`;
     }
+    case "tenants":
+      return route.tenant ? `#/tenants/${encodeURIComponent(route.tenant)}` : "#/tenants";
     case "workspace":
       return route.workspace ? `#/workspaces/${encodeURIComponent(route.workspace)}` : "#/workspaces";
     case "metering":

@@ -42,6 +42,8 @@ import { InspectDrawer } from "../resources/InspectDrawer";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
 import { CopyIcon, InfoIcon, PlusIcon, RefreshIcon, RowGlyph } from "../icons";
 import { copyText } from "../toast";
+import { canMutateResource, defaultClusterTab } from "../rbac";
+import { useI18n } from "../i18n";
 
 type PhaseFilter = "all" | "active" | "pending" | "failed";
 type SortDir = "asc" | "desc";
@@ -96,7 +98,7 @@ export function ClusterView({ route, fleet, workspace }: ViewProps) {
     );
   }
 
-  const def = findResource(route.tab ?? "resourcepools");
+  const def = findResource(route.tab ?? defaultClusterTab(fleet.capabilities));
 
   return (
     <ResourceManager
@@ -120,8 +122,14 @@ function ResourceManager({
   workspace: string;
   fleet: Fleet;
 }) {
+  const { t, tRes } = useI18n();
+  const canMutate = canMutateResource(def, fleet.capabilities);
+  const needsWorkspace = def.namespaced && !workspace && !fleet.capabilities.canViewAllScopes;
   const scope = def.namespaced ? workspace || undefined : undefined;
-  const full = useAsync(() => listFull(cluster.name, def.id, scope), [cluster.name, def.id, scope]);
+  const full = useAsync(
+    () => (needsWorkspace ? Promise.resolve([]) : listFull(cluster.name, def.id, scope)),
+    [cluster.name, def.id, scope, needsWorkspace],
+  );
   const registries = useAsync(
     () => (def.id === "imagebuilds" ? listFull(cluster.name, "imageregistries") : Promise.resolve([])),
     [cluster.name, def.id],
@@ -285,12 +293,13 @@ function ResourceManager({
     (def.id === "benchmarksuites" && (full.data?.length ?? 0) > 0) ||
     def.id === "imagebuilds";
 
-  const subtitle = `${allItems.length} ${allItems.length === 1 ? "object" : "objects"} · ${scopeLabel} · ${def.description}`;
+  const resTitle = tRes(def.id, def.label);
+  const subtitle = `${allItems.length} · ${scopeLabel} · ${def.description}`;
 
   return (
     <>
       <ViewToolbar
-        title={def.label}
+        title={resTitle}
         subtitle={subtitle}
         fleet={fleet}
         controls={
@@ -298,26 +307,26 @@ function ResourceManager({
             <SearchPill
               value={filter}
               onChange={setFilter}
-              placeholder={`Search ${def.label.toLowerCase()}…`}
-              ariaLabel={`Search ${def.label}`}
+              placeholder={t("cluster.searchPlaceholder", { label: resTitle })}
+              ariaLabel={t("cluster.searchPlaceholder", { label: resTitle })}
             />
             <SegmentedControl<PhaseFilter>
               value={phaseFilter}
               onChange={setPhaseFilter}
-              ariaLabel="Filter by status"
+              ariaLabel={t("common.status")}
               options={[
-                { id: "all", label: "All" },
-                { id: "active", label: "Active", count: phaseCounts.active },
-                { id: "pending", label: "Pending", count: phaseCounts.pending },
-                { id: "failed", label: "Failed", count: phaseCounts.failed },
+                { id: "all", label: t("common.all") },
+                { id: "active", label: t("common.active"), count: phaseCounts.active },
+                { id: "pending", label: t("common.pending"), count: phaseCounts.pending },
+                { id: "failed", label: t("common.failed"), count: phaseCounts.failed },
               ]}
             />
             <button
               type="button"
               className={`icon-btn ${factsOpen ? "active" : ""}`.trim()}
               onClick={() => setFactsOpen((v) => !v)}
-              title="Cluster connection & capacity info"
-              aria-label="Cluster info"
+              title={t("cluster.infoTip")}
+              aria-label={t("cluster.infoTip")}
             >
               <InfoIcon />
             </button>
@@ -326,19 +335,24 @@ function ResourceManager({
               className="icon-btn"
               disabled={full.pending}
               onClick={() => full.reload()}
-              title="Refresh list"
-              aria-label="Refresh list"
+              title={t("common.refresh")}
+              aria-label={t("common.refresh")}
             >
               <RefreshIcon spin={full.pending} />
             </button>
-            <button
-              type="button"
-              className="btn primary pill-btn"
-              onClick={() => setCreating(true)}
-            >
-              <PlusIcon />
-              <span>New {def.kind}</span>
-            </button>
+            {canMutate ? (
+              <button
+                type="button"
+                className="btn primary pill-btn"
+                disabled={needsWorkspace}
+                onClick={() => setCreating(true)}
+              >
+                <PlusIcon />
+                <span>{t("cluster.newResource", { kind: def.kind })}</span>
+              </button>
+            ) : (
+              <Pill label={t("common.readOnly")} />
+            )}
           </>
         }
       />
@@ -346,65 +360,74 @@ function ResourceManager({
       {factsOpen ? <ClusterInfoPopover cluster={cluster} onClose={() => setFactsOpen(false)} /> : null}
 
       <div className="pane-scroll">
-        {hasInsetPanel ? (
-          <div className="pane-inset-strip">
-            {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
-            {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
-            {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
-            {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
-            {def.id === "imagebuilds" ? (
-              <Builds
-                cluster={cluster.name}
-                workspace={workspace}
-                registries={registries.data}
-                list={
-                  full.data
-                    ? {
-                        total: full.data.length,
-                        items: full.data.map((o) => ({
-                          kind: "ImageBuild",
-                          name: metaOf(o).name,
-                          namespace: metaOf(o).namespace,
-                          phase: phaseOf(o),
-                          createdAt: metaOf(o).creationTimestamp,
-                        })),
-                      }
-                    : undefined
-                }
-                onChanged={changed}
-              />
-            ) : null}
+        {needsWorkspace ? (
+          <div className="pane-pad">
+            <Empty title={t("cluster.wsRequiredTitle")} body={t("cluster.wsRequiredBody")} />
           </div>
-        ) : null}
+        ) : (
+          <>
+            {hasInsetPanel ? (
+              <div className="pane-inset-strip">
+                {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
+                {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
+                {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
+                {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
+                {def.id === "imagebuilds" ? (
+                  <Builds
+                    cluster={cluster.name}
+                    workspace={workspace}
+                    registries={registries.data}
+                    list={
+                      full.data
+                        ? {
+                            total: full.data.length,
+                            items: full.data.map((o) => ({
+                              kind: "ImageBuild",
+                              name: metaOf(o).name,
+                              namespace: metaOf(o).namespace,
+                              phase: phaseOf(o),
+                              createdAt: metaOf(o).creationTimestamp,
+                            })),
+                          }
+                        : undefined
+                    }
+                    onChanged={changed}
+                  />
+                ) : null}
+              </div>
+            ) : null}
 
-        <div className="mac-table-wrap">
-          <ResourceTable
-            cluster={cluster.name}
-            def={def}
-            workspace={workspace}
-            pending={full.pending && !full.data}
-            error={full.error}
-            items={items}
-            totalCount={allItems.length}
-            peers={peers}
-            selectedKey={selectedKey}
-            sortCol={sortCol}
-            sortDir={sortDir}
-            onSort={toggleSort}
-            onSelect={setSelectedKey}
-            onInspect={(object, tab) => setInspecting({ object, tab })}
-            onDebug={(name, ns) => setDebugging({ name, ns })}
-            onChanged={changed}
-            onCreate={() => setCreating(true)}
-            onClearFilters={() => {
-              setFilter("");
-              setPhaseFilter("all");
-            }}
-          />
-        </div>
+            <div className="mac-table-wrap">
+              <ResourceTable
+                cluster={cluster.name}
+                def={def}
+                workspace={workspace}
+                canMutate={canMutate}
+                pending={full.pending && !full.data}
+                error={full.error}
+                items={items}
+                totalCount={allItems.length}
+                peers={peers}
+                selectedKey={selectedKey}
+                sortCol={sortCol}
+                sortDir={sortDir}
+                onSort={toggleSort}
+                onSelect={setSelectedKey}
+                onInspect={(object, tab) => setInspecting({ object, tab })}
+                onDebug={(name, ns) => setDebugging({ name, ns })}
+                onChanged={changed}
+                onCreate={() => setCreating(true)}
+                onClearFilters={() => {
+                  setFilter("");
+                  setPhaseFilter("all");
+                }}
+              />
+            </div>
+          </>
+        )}
       </div>
 
-      {creating ? (
+      {creating && canMutate ? (
         <CreateDrawer
           cluster={cluster.name}
           def={def}
@@ -422,6 +445,7 @@ function ResourceManager({
           object={inspecting.object}
           initialTab={inspecting.tab}
           workspace={workspace}
+          readOnly={!canMutate}
           onClose={() => setInspecting(null)}
           onChanged={changed}
           onOpenSandboxDebug={(name, ns) => setDebugging({ name, ns })}
@@ -473,6 +497,7 @@ function ResourceTable({
   cluster,
   def,
   workspace,
+  canMutate,
   pending,
   error,
   items,
@@ -492,6 +517,7 @@ function ResourceTable({
   cluster: string;
   def: ResourceDef;
   workspace: string;
+  canMutate: boolean;
   pending: boolean;
   error: { code: string; message: string; hint?: string } | undefined;
   items: Array<Record<string, unknown>>;
@@ -508,6 +534,8 @@ function ResourceTable({
   onCreate: () => void;
   onClearFilters: () => void;
 }) {
+  const { t, tRes } = useI18n();
+  const resTitle = tRes(def.id, def.label);
   if (pending) {
     return (
       <div className="pane-pad">
@@ -526,8 +554,8 @@ function ResourceTable({
           kind="error"
           message={
             error.code === "FORBIDDEN"
-              ? `Your identity may not list ${def.label.toLowerCase()} here.`
-              : `Could not list ${def.label.toLowerCase()}.`
+              ? `Your identity may not list ${resTitle} here.`
+              : `Could not list ${resTitle}.`
           }
           hint={error.hint ?? error.message}
         />
@@ -538,26 +566,28 @@ function ResourceTable({
     return (
       <div className="pane-pad">
         <Empty
-          title={totalCount > 0 ? `No matching ${def.label.toLowerCase()}` : `No ${def.label.toLowerCase()} found`}
+          title={totalCount > 0 ? `No matching ${resTitle}` : `No ${resTitle}`}
           body={
             totalCount > 0
-              ? "Try clearing your search query or switching the status filter."
+              ? t("tenants.emptyMatchBody")
               : def.namespaced && workspace
-                ? `Nothing exists in workspace "${workspace}" yet. Create one or switch workspace scope.`
-                : `Click "+ New ${def.kind}" to create the first ${def.kind} in this cluster.`
+                ? `${t("shell.workspaceFull")}: "${workspace}"`
+                : canMutate
+                  ? t("cluster.newResource", { kind: def.kind })
+                  : undefined
           }
         />
         <div style={{ textAlign: "center", marginTop: 14 }}>
           {totalCount > 0 ? (
             <button className="btn" onClick={onClearFilters}>
-              Clear filters
+              {t("common.clear")}
             </button>
-          ) : (
+          ) : canMutate ? (
             <button className="btn primary pill-btn" onClick={onCreate}>
               <PlusIcon />
-              <span>New {def.kind}</span>
+              <span>{t("cluster.newResource", { kind: def.kind })}</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
     );

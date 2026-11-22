@@ -160,6 +160,8 @@ export function timeAgo(iso?: string): string {
  * left shows compact bold title + live subtitle, right hosts search pill,
  * segmented filters, primary action, and the auto-refresh pause/resume button.
  */
+import { useI18n } from "./i18n";
+
 export function ViewToolbar({
   title,
   subtitle,
@@ -171,6 +173,7 @@ export function ViewToolbar({
   fleet?: Fleet;
   controls?: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <header className="view-toolbar">
       <div className="toolbar-left">
@@ -179,8 +182,8 @@ export function ViewToolbar({
             type="button"
             className="icon-btn"
             onClick={fleet.shell.toggleSidebar}
-            title="Show sidebar"
-            aria-label="Show sidebar"
+            title={t("shell.showSidebar")}
+            aria-label={t("shell.showSidebar")}
           >
             <SidebarToggleIcon />
           </button>
@@ -198,8 +201,8 @@ export function ViewToolbar({
             type="button"
             className={`icon-btn ${fleet.telemetry.paused ? "is-paused" : ""}`.trim()}
             onClick={fleet.telemetry.togglePause}
-            title={fleet.telemetry.paused ? "Resume live auto-refresh" : "Pause live auto-refresh"}
-            aria-label={fleet.telemetry.paused ? "Resume live auto-refresh" : "Pause live auto-refresh"}
+            title={fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
+            aria-label={fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
           >
             {fleet.telemetry.paused ? <PlayIcon /> : <PauseIcon />}
           </button>

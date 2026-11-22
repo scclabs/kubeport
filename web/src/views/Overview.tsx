@@ -17,6 +17,7 @@ import {
   ViewToolbar,
 } from "../ui";
 import { RefreshIcon } from "../icons";
+import { useI18n } from "../i18n";
 
 const MAX_OVERVIEWS = 8;
 
@@ -30,6 +31,7 @@ interface ClusterLoad {
 type ClusterFilter = "all" | "ready" | "tunnel" | "direct";
 
 export function OverviewView({ fleet }: ViewProps) {
+  const { t } = useI18n();
   const { clusters, error } = fleet;
   const ready = clusters.filter((c) => c.ready);
   const tunneled = clusters.filter((c) => c.connectMode === "Tunnel" && c.agentConnected);
@@ -90,31 +92,31 @@ export function OverviewView({ fleet }: ViewProps) {
 
   useEffect(() => {
     fleet.shell.setStatusText(
-      `Showing ${filteredClusters.length} of ${clusters.length} clusters · ${ready.length} ready · ${tunneled.length} agents live`,
+      `${t("nav.overview")} · ${filteredClusters.length}/${clusters.length} · ${ready.length} ${t("common.ready")}`,
     );
-  }, [filteredClusters.length, clusters.length, ready.length, tunneled.length, fleet.shell]);
+  }, [filteredClusters.length, clusters.length, ready.length, fleet.shell, t]);
 
   return (
     <>
       <ViewToolbar
-        title="Fleet Overview"
-        subtitle={`${clusters.length} registered clusters · ${ready.length} ready · ${tunneled.length} live agents`}
+        title={t("nav.overview")}
+        subtitle={`${clusters.length} ${t("shell.clusters")} · ${ready.length} ${t("common.ready")} · ${tunneled.length} agents`}
         fleet={fleet}
         controls={
           <>
             <SearchPill
               value={search}
               onChange={setSearch}
-              placeholder="Search clusters…"
-              ariaLabel="Search clusters"
+              placeholder={t("common.search")}
+              ariaLabel={t("common.search")}
             />
             <SegmentedControl<ClusterFilter>
               value={modeFilter}
               onChange={setModeFilter}
-              ariaLabel="Filter clusters"
+              ariaLabel={t("shell.clusters")}
               options={[
-                { id: "all", label: "All" },
-                { id: "ready", label: "Ready", count: ready.length },
+                { id: "all", label: t("common.all") },
+                { id: "ready", label: t("common.ready"), count: ready.length },
                 { id: "tunnel", label: "Tunnel" },
                 { id: "direct", label: "Direct" },
               ]}
@@ -123,13 +125,13 @@ export function OverviewView({ fleet }: ViewProps) {
               type="button"
               className="icon-btn"
               onClick={fleet.reload}
-              title="Refresh fleet"
-              aria-label="Refresh fleet"
+              title={t("common.refresh")}
+              aria-label={t("common.refresh")}
             >
               <RefreshIcon />
             </button>
             <a href={href({ view: "workspace" })} className="btn pill-btn">
-              Workspaces
+              {t("nav.workspaces")}
             </a>
           </>
         }
@@ -146,14 +148,14 @@ export function OverviewView({ fleet }: ViewProps) {
           ) : null}
 
           <div className="grid metrics">
-            <Metric label="Registered clusters" value={String(clusters.length)} />
+            <Metric label={t("shell.clusters")} value={String(clusters.length)} />
             <Metric
-              label="Ready"
+              label={t("common.ready")}
               value={String(ready.length)}
               foot={ready.length === clusters.length ? "all reachable" : `${clusters.length - ready.length} not answering`}
             />
             <Metric label="Live agents" value={String(tunneled.length)} foot="outbound mTLS tunnels" />
-            <Metric label="Workspaces" value={String(fleet.workspaces.length)} foot="isolated namespaces" />
+            <Metric label={t("nav.workspaces")} value={String(fleet.workspaces.length)} foot="isolated namespaces" />
           </div>
 
           <section>

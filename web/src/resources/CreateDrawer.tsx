@@ -31,6 +31,8 @@ export function CreateDrawer({
   def,
   workspace,
   workspaces,
+  defaultValues,
+  lockedFields,
   onClose,
   onCreated,
 }: {
@@ -38,18 +40,22 @@ export function CreateDrawer({
   def: ResourceDef;
   workspace: string;
   workspaces: string[];
+  defaultValues?: Record<string, string | boolean>;
+  lockedFields?: string[];
   onClose: () => void;
   onCreated: () => void;
 }) {
   const [mode, setMode] = useState<"form" | "json">("form");
   const [name, setName] = useState("");
   const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
-  const [values, setValues] = useState<Record<string, string | boolean>>(() =>
-    initialFormValues(def, cluster),
-  );
+  const [values, setValues] = useState<Record<string, string | boolean>>(() => ({
+    ...initialFormValues(def, cluster),
+    ...(defaultValues ?? {}),
+  }));
   const [jsonText, setJsonText] = useState("");
   const [formError, setFormError] = useState("");
   const [lookups, setLookups] = useState<Partial<Record<LookupSource, LookupOption[]>>>({});
+  const defaultsKey = JSON.stringify(defaultValues ?? {});
 
   // Escape closes the slide-over drawer cleanly.
   useEffect(() => {
@@ -66,10 +72,14 @@ export function CreateDrawer({
   useEffect(() => {
     setName("");
     setTargetWs(workspace || workspaces[0] || "");
-    setValues(initialFormValues(def, cluster));
+    setValues({
+      ...initialFormValues(def, cluster),
+      ...(defaultValues ?? {}),
+    });
     setFormError("");
     setMode("form");
-  }, [def.id, cluster, workspace, workspaces]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [def.id, cluster, workspace, workspaces, defaultsKey]);
 
   // Fetch only the lookup kinds referenced by this resource's fields.
   const neededLookups = useMemo(() => {
@@ -289,16 +299,19 @@ export function CreateDrawer({
               </div>
 
               <div className="form-grid">
-                {def.fields.map((f) => (
-                  <FieldControl
-                    key={f.path}
-                    field={f}
-                    value={values[f.path]}
-                    disabled={busy}
-                    lookupOptions={f.lookup ? lookups[f.lookup] : undefined}
-                    onChange={(v) => setValues((prev) => ({ ...prev, [f.path]: v }))}
-                  />
-                ))}
+                {def.fields.map((f) => {
+                  const locked = Boolean(lockedFields?.includes(f.path));
+                  return (
+                    <FieldControl
+                      key={f.path}
+                      field={f}
+                      value={values[f.path]}
+                      disabled={busy || locked}
+                      lookupOptions={f.lookup ? lookups[f.lookup] : undefined}
+                      onChange={(v) => setValues((prev) => ({ ...prev, [f.path]: v }))}
+                    />
+                  );
+                })}
               </div>
               {def.extraSpecDefaults ? (
                 <p className="mono muted" style={{ margin: 0 }}>

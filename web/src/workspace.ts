@@ -66,3 +66,47 @@ export function normalizeWorkspace(raw: string): string {
   }
   return value;
 }
+
+/* ---- Tenant scope persistence ------------------------------------------- */
+
+export const TENANT_STORAGE = "kp.tenant";
+export const TENANT_EVENT = "kp:tenant-changed";
+
+export function storedTenant(): string {
+  try {
+    return localStorage.getItem(TENANT_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function storeTenant(tenant: string): void {
+  try {
+    if (tenant) {
+      localStorage.setItem(TENANT_STORAGE, tenant);
+    } else {
+      localStorage.removeItem(TENANT_STORAGE);
+    }
+  } catch {
+    /* storage unavailable */
+  }
+  window.dispatchEvent(new CustomEvent(TENANT_EVENT, { detail: tenant }));
+}
+
+export function subscribeTenant(fn: (tenant: string) => void): () => void {
+  const local = (ev: Event) => {
+    fn(typeof (ev as CustomEvent<string>).detail === "string" ? (ev as CustomEvent<string>).detail : storedTenant());
+  };
+  const other = (ev: StorageEvent) => {
+    if (ev.key === TENANT_STORAGE) {
+      fn(ev.newValue ?? "");
+    }
+  };
+  window.addEventListener(TENANT_EVENT, local);
+  window.addEventListener("storage", other);
+  return () => {
+    window.removeEventListener(TENANT_EVENT, local);
+    window.removeEventListener("storage", other);
+  };
+}
+

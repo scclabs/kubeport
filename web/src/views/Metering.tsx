@@ -13,6 +13,7 @@ import { useAsync } from "../useAsync";
 import type { ViewProps } from "../viewprops";
 import { Empty, Notice, Pill, SegmentedControl, ViewToolbar } from "../ui";
 import { RefreshIcon } from "../icons";
+import { useI18n } from "../i18n";
 
 type RangePreset = "today" | "7d" | "30d" | "mtd" | "custom";
 
@@ -40,6 +41,7 @@ function endOfDay(day: string): string | undefined {
 }
 
 export function MeteringView({ fleet, workspace }: ViewProps) {
+  const { t } = useI18n();
   const [preset, setPreset] = useState<RangePreset>("mtd");
   const [from, setFrom] = useState(startOfMonth);
   const [to, setTo] = useState(() => isoDate(new Date()));
@@ -74,9 +76,9 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
   useEffect(() => {
     const metricsCount = window.data?.totals.length ?? 0;
     fleet.shell.setStatusText(
-      `Metering ${from} → ${to} · ${metricsCount} metered metrics · ${workspace ? `workspace: ${workspace}` : "all workspaces"}`,
+      `${t("metering.title")} ${from} → ${to} · ${metricsCount} · ${workspace || t("cluster.allWsTag")}`,
     );
-  }, [from, to, workspace, window.data?.totals.length, fleet.shell]);
+  }, [from, to, workspace, window.data?.totals.length, fleet.shell, t]);
 
   const maxRecords = Math.max(
     1,
@@ -86,24 +88,20 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
   return (
     <>
       <ViewToolbar
-        title="Metering"
-        subtitle={
-          workspace
-            ? `Metered physical consumption for workspace ${workspace} (${from} to ${to})`
-            : `Aggregated physical resource usage across workloads (${from} to ${to})`
-        }
+        title={t("metering.title")}
+        subtitle={`${from} → ${to} · ${workspace ? `${t("shell.workspaceFull")}: ${workspace}` : t("cluster.allWsTag")}`}
         fleet={fleet}
         controls={
           <>
             <SegmentedControl<Exclude<RangePreset, "custom">>
               value={preset === "custom" ? "mtd" : preset}
               onChange={(p) => applyPreset(p)}
-              ariaLabel="Quick date range"
+              ariaLabel={t("metering.title")}
               options={[
-                { id: "today", label: "Today" },
-                { id: "7d", label: "7D" },
-                { id: "30d", label: "30D" },
-                { id: "mtd", label: "MTD" },
+                { id: "today", label: t("metering.today") },
+                { id: "7d", label: t("metering.7d") },
+                { id: "30d", label: t("metering.30d") },
+                { id: "mtd", label: t("metering.mtd") },
               ]}
             />
             <input
@@ -136,8 +134,8 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
               className="icon-btn"
               disabled={window.pending}
               onClick={window.reload}
-              title="Refresh metering"
-              aria-label="Refresh metering"
+              title={t("common.refresh")}
+              aria-label={t("common.refresh")}
             >
               <RefreshIcon spin={window.pending} />
             </button>
@@ -151,7 +149,7 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
                   workspace: workspace || undefined,
                 })}
               >
-                Usage Records
+                {t("metering.records")}
               </a>
             ) : null}
           </>
@@ -176,19 +174,19 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
 
               {window.data.totals.length === 0 ? (
                 <Empty
-                  title="No usage records in this window"
-                  body="No metered workload consumption was recorded during this period."
+                  title={t("metering.noRecordsTitle")}
+                  body={t("metering.noRecordsBody")}
                 />
               ) : (
                 <div className="grid clusters">
-                  {window.data.totals.map((t) => (
-                    <div key={t.metric} className="card">
+                  {window.data.totals.map((m) => (
+                    <div key={m.metric} className="card">
                       <div className="card-head">
-                        <span className="card-title mono">{t.metric}</span>
-                        <Pill label={`${t.records} records`} />
+                        <span className="card-title mono">{m.metric}</span>
+                        <Pill label={`${m.records}`} />
                       </div>
                       <div className="metric-value mono" style={{ marginTop: 4 }}>
-                        {t.quantity}
+                        {m.quantity}
                       </div>
                     </div>
                   ))}
@@ -199,9 +197,9 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
                 <table className="mac-table">
                   <thead>
                     <tr>
-                      <th>Cluster</th>
-                      <th style={{ width: 140 }}>Records</th>
-                      <th>Metered Usage</th>
+                      <th>{t("metering.colCluster")}</th>
+                      <th style={{ width: 140 }}>{t("metering.colRecords")}</th>
+                      <th>{t("metering.colUsage")}</th>
                     </tr>
                   </thead>
                   <tbody>

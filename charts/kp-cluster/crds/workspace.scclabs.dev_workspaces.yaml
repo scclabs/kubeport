@@ -19,6 +19,9 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .spec.tenant
+      name: Tenant
+      type: string
     - jsonPath: .spec.displayName
       name: Display
       type: string
@@ -132,6 +135,11 @@ spec:
                 description: Suspend freezes every workload in the tenant without
                   deleting it.
                 type: boolean
+              tenant:
+                description: |-
+                  Tenant names the owning Tenant CRD on this cluster. Empty keeps
+                  single-tenant backward compatibility for standalone clusters.
+                type: string
             required:
             - displayName
             type: object

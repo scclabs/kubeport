@@ -210,10 +210,11 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 	// Fail closed: hub/auth refuses to build without a key store unless the
 	// operator said --allow-anonymous out loud.
 	keys, err := auth.New(auth.Options{
-		KeysFile:       cfg.KeysFile,
-		AccountsFile:   cfg.AccountsFile,
-		AllowAnonymous: cfg.AllowAnonymous,
-		OIDC:           cfg.OIDC,
+		KeysFile:          cfg.KeysFile,
+		AccountsFile:      cfg.AccountsFile,
+		SessionSigningKey: string(cfg.STSSigningKey),
+		AllowAnonymous:    cfg.AllowAnonymous,
+		OIDC:              cfg.OIDC,
 	})
 	if err != nil {
 		return nil, err

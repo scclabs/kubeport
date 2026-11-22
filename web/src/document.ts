@@ -4,6 +4,7 @@
 
 import { useEffect, useState } from "react";
 import { takeSSOToken } from "./api";
+import { RESOURCE_BY_ID } from "./resources/definitions";
 import { parseRoute, type Route } from "./router";
 
 // An SSO callback lands on `#/settings?token=…`. Taking it here — before the
@@ -39,14 +40,16 @@ export function useRoute(): Route {
 
 export function pageTitle(route: Route): string {
   switch (route.view) {
-    case "cluster":
-      return `${route.cluster ?? "Cluster"} · kubeport`;
+    case "cluster": {
+      const res = route.tab ? RESOURCE_BY_ID[route.tab]?.label : undefined;
+      return res ? `${res} · ${route.cluster ?? "Cluster"} · kubeport` : `${route.cluster ?? "Cluster"} · kubeport`;
+    }
     case "workspace":
       return `${route.workspace ?? "Workspaces"} · kubeport`;
     case "settings":
       return "Settings · kubeport";
-    case "billing":
-      return `${route.workspace ?? "Billing"} · kubeport`;
+    case "metering":
+      return `${route.workspace ? `${route.workspace} · ` : ""}Metering · kubeport`;
     default:
       return "kubeport";
   }

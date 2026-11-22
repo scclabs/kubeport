@@ -25,6 +25,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
@@ -56,8 +58,22 @@ func (r *QueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Queue{}).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.queuesForWorkspace)).
 		Named("queue").
 		Complete(r)
+}
+
+func (r *QueueReconciler) queuesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	ns := wellknown.WorkspaceNamespace(obj.GetName())
+	var list workspacev1alpha1.QueueList
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
 }
 
 // Reconcile keeps the ClusterQueue / LocalQueue pair in step with the Queue.
@@ -108,11 +124,32 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		base = q.DeepCopy()
 	}
 
+	var tenantName, cohort string
+	var suspended bool
+	wsName := q.Spec.Workspace
+	if wsName == "" {
+		wsName = q.Namespace
+	}
+	if wsName != "" {
+		var ws workspacev1alpha1.Workspace
+		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &ws); err == nil {
+			tenantName = ws.Spec.Tenant
+			suspended = ws.Spec.Suspend
+			if tenantName != "" {
+				cohort = wellknown.TenantCohortName(tenantName)
+				var t workspacev1alpha1.Tenant
+				if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err == nil && t.Spec.Suspend {
+					suspended = true
+				}
+			}
+		}
+	}
+
 	flavor := "default"
 	if q.Spec.ResourcePool != "" {
 		flavor = q.Spec.ResourcePool
 	}
-	cq := tenancy.ClusterQueue(&q, q.Name, flavor)
+	cq := tenancy.ClusterQueueWithCohort(&q, q.Name, flavor, cohort, tenantName)
 	if err := r.applyUnstructured(ctx, cq); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -122,7 +159,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 
-	q.Status.State = tenancy.QueueState(false, q.Status.AdmittedGPU, q.Status.PendingJobs)
+	q.Status.State = tenancy.QueueState(suspended, q.Status.AdmittedGPU, q.Status.PendingJobs)
 	q.Status.ObservedGeneration = q.Generation
 	kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
 		Type:               condProjected,

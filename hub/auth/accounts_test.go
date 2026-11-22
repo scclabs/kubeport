@@ -16,6 +16,10 @@ package auth
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -183,5 +187,123 @@ func TestNewRequiresSomethingToAuthenticateWith(t *testing.T) {
 func TestHashPasswordEnforcesALength(t *testing.T) {
 	if _, err := HashPassword("short"); err == nil {
 		t.Fatal("a 5-character password was accepted")
+	}
+}
+
+func testEd25519KeyPEM(t *testing.T) []byte {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("marshal pkcs8: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+func TestSignedSessionVerifiesAcrossReplicas(t *testing.T) {
+	keyPEM := testEd25519KeyPEM(t)
+	otherKeyPEM := testEd25519KeyPEM(t)
+
+	hash, err := HashPassword(testPassword)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "accounts.yaml")
+	doc := "accounts:\n" +
+		"  - name: admin@paratera\n" +
+		"    passwordHash: \"" + hash + "\"\n" +
+		"    groups: [kp:platform-admin]\n" +
+		"    workspaces: [demo]\n" +
+		"    clusters: [bz1-dev1]\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatalf("write accounts: %v", err)
+	}
+
+	replica1, err := New(Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(keyPEM)})
+	if err != nil {
+		t.Fatalf("build replica1: %v", err)
+	}
+	replica2, err := New(Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(keyPEM)})
+	if err != nil {
+		t.Fatalf("build replica2: %v", err)
+	}
+	otherCluster, err := New(Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(otherKeyPEM)})
+	if err != nil {
+		t.Fatalf("build otherCluster: %v", err)
+	}
+
+	token, p, _, err := replica1.Login("admin@paratera", testPassword)
+	if err != nil {
+		t.Fatalf("login on replica1: %v", err)
+	}
+	if !strings.HasPrefix(token, SessionPrefix) {
+		t.Fatalf("token %q missing prefix", token)
+	}
+	if p.QualifiedUser() != "admin@paratera" {
+		t.Fatalf("principal = %q", p.QualifiedUser())
+	}
+
+	// Replica 2 has zero shared memory with Replica 1, yet authenticates the token.
+	got, err := replica2.Authenticate(requestWithToken(token))
+	if err != nil {
+		t.Fatalf("authenticate on replica2: %v", err)
+	}
+	if got.QualifiedUser() != "admin@paratera" {
+		t.Fatalf("replica2 principal = %q", got.QualifiedUser())
+	}
+	if len(got.Groups) != 1 || got.Groups[0] != "kp:platform-admin" {
+		t.Fatalf("replica2 groups = %v", got.Groups)
+	}
+	if err := got.Authorize("bz1-dev1", "demo"); err != nil {
+		t.Fatalf("replica2 authorize: %v", err)
+	}
+
+	// Wrong signing key must reject.
+	if _, err := otherCluster.Authenticate(requestWithToken(token)); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("wrong key auth = %v, want ErrUnauthenticated", err)
+	}
+
+	// Tampered token must reject.
+	if _, err := replica2.Authenticate(requestWithToken(token + "x")); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("tampered token auth = %v, want ErrUnauthenticated", err)
+	}
+
+	// Logout revokes locally and is idempotent.
+	if !replica2.Logout(token) {
+		t.Fatal("first logout returned false")
+	}
+	if _, err := replica2.Authenticate(requestWithToken(token)); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("auth after logout = %v, want ErrUnauthenticated", err)
+	}
+	if replica2.Logout(token) {
+		t.Fatal("second logout returned true")
+	}
+}
+
+func TestSignedSessionExpires(t *testing.T) {
+	keyPEM := testEd25519KeyPEM(t)
+	hash, err := HashPassword(testPassword)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "accounts.yaml")
+	doc := "accounts:\n  - name: alice@acme\n    passwordHash: \"" + hash + "\"\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatalf("write accounts: %v", err)
+	}
+	st, err := New(Options{AccountsFile: path, SessionTTL: time.Millisecond, SessionSigningKey: string(keyPEM)})
+	if err != nil {
+		t.Fatalf("build store: %v", err)
+	}
+	token, _, _, err := st.Login("alice@acme", testPassword)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, err := st.Authenticate(requestWithToken(token)); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("expired signed session = %v, want ErrUnauthenticated", err)
 	}
 }

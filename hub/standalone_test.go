@@ -36,8 +36,18 @@ func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "keys.yaml")
 	doc := "keys:\n"
-	for _, k := range keys {
+	for i := range keys {
+		k := &keys[i]
 		doc += "  - user: " + k.User + "\n    keyID: " + k.KeyID + "\n    hash: " + k.Hash + "\n"
+		if k.Tenant != "" {
+			doc += "    tenant: " + k.Tenant + "\n"
+		}
+		if len(k.Groups) > 0 {
+			doc += "    groups:\n"
+			for _, g := range k.Groups {
+				doc += "      - " + g + "\n"
+			}
+		}
 		if len(k.Clusters) > 0 {
 			doc += "    clusters:\n"
 			for _, c := range k.Clusters {

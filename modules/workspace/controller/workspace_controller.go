@@ -52,6 +52,7 @@ const (
 	condRBAC      = "RBACReady"
 	condKeys      = "AuthorizedKeysReady"
 	condQuota     = "QuotaReady"
+	condTenant    = "TenantReady"
 )
 
 // SetupWithManager registers the workspace controller.
@@ -60,8 +61,29 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&workspacev1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
 		Watches(&workspacev1alpha1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForSSHKey)).
+		Watches(&workspacev1alpha1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForTenant)).
 		Named("workspace").
 		Complete(r)
+}
+
+// workspacesForTenant enqueues every Workspace belonging to a modified Tenant
+// so cascade suspend, admin delegation, and allowed-pool updates converge immediately.
+func (r *WorkspaceReconciler) workspacesForTenant(ctx context.Context, obj client.Object) []reconcile.Request {
+	tenantName := obj.GetName()
+	if tenantName == "" {
+		return nil
+	}
+	var list workspacev1alpha1.WorkspaceList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.Tenant == tenantName {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKey{Name: list.Items[i].Name}})
+		}
+	}
+	return reqs
 }
 
 // workspaceForSSHKey maps an SSHKey change to the owning Workspace so the
@@ -104,6 +126,30 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		base = ws.DeepCopy()
 	}
 
+	var tenant *workspacev1alpha1.Tenant
+	if ws.Spec.Tenant != "" {
+		var t workspacev1alpha1.Tenant
+		if err := r.Get(ctx, client.ObjectKey{Name: ws.Spec.Tenant}, &t); err != nil {
+			if apierrors.IsNotFound(err) {
+				r.setCondition(&ws, condTenant, metav1.ConditionFalse, "TenantNotFound",
+					fmt.Sprintf("referenced tenant %q does not exist", ws.Spec.Tenant))
+			} else {
+				return ctrl.Result{}, fmt.Errorf("get tenant %s: %w", ws.Spec.Tenant, err)
+			}
+		} else {
+			tenant = &t
+			if err := tenancy.ValidateWorkspaceAgainstTenant(&ws, tenant); err != nil {
+				r.setCondition(&ws, condTenant, metav1.ConditionFalse, "TenantPolicyViolated", err.Error())
+			} else if tenant.Spec.Suspend {
+				r.setCondition(&ws, condTenant, metav1.ConditionTrue, "TenantSuspended",
+					fmt.Sprintf("workspace is cascade-suspended by tenant %q", tenant.Name))
+			} else {
+				r.setCondition(&ws, condTenant, metav1.ConditionTrue, "Attached",
+					fmt.Sprintf("attached to tenant %q", tenant.Name))
+			}
+		}
+	}
+
 	ns := wellknown.WorkspaceNamespace(ws.Name)
 	created, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, ws.Name, &ws)
 	if err != nil {
@@ -113,6 +159,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	if created {
 		log.Info("provisioned tenant namespace", "workspace", ws.Name, "namespace", ns)
+	}
+	if err := r.syncNamespaceTenantLabel(ctx, ns, ws.Spec.Tenant); err != nil {
+		return ctrl.Result{}, err
 	}
 	r.setCondition(&ws, condNamespace, metav1.ConditionTrue, "Provisioned", "namespace "+ns+" is ready")
 	ws.Status.Namespace = ns
@@ -125,8 +174,11 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
+	if err := r.syncNamespaceTenantLabel(ctx, buildNS, ws.Spec.Tenant); err != nil {
+		return ctrl.Result{}, err
+	}
 
-	if err := r.ensureRBAC(ctx, &ws, ns); err != nil {
+	if err := r.ensureRBAC(ctx, &ws, tenant, ns); err != nil {
 		r.setCondition(&ws, condRBAC, metav1.ConditionFalse, "ApplyFailed", err.Error())
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
@@ -140,7 +192,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	r.setCondition(&ws, condKeys, metav1.ConditionTrue, "Applied", "authorized_keys secret is current")
 
-	if err := r.ensureQuota(ctx, &ws, ns); err != nil {
+	effectiveSuspended := tenancy.EffectiveSuspend(&ws, tenant)
+	if err := r.ensureQuota(ctx, &ws, ns, effectiveSuspended); err != nil {
 		r.setCondition(&ws, condQuota, metav1.ConditionFalse, "ApplyFailed", err.Error())
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
@@ -149,7 +202,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace) &&
 		kubeutil.IsConditionTrue(ws.Status.Conditions, condRBAC)
-	ws.Status.Phase = tenancy.Phase(&ws, ready)
+	ws.Status.Phase = tenancy.PhaseFor(&ws, ready, effectiveSuspended)
 	ws.Status.ObservedGeneration = ws.Generation
 
 	if err := r.writeStatus(ctx, &ws, base); err != nil {
@@ -158,9 +211,32 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, nil
 }
 
+// syncNamespaceTenantLabel keeps workspace.scclabs.dev/tenant aligned on the
+// workspace's managed namespaces without overwriting other labels.
+func (r *WorkspaceReconciler) syncNamespaceTenantLabel(ctx context.Context, nsName, tenantName string) error {
+	var ns corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: nsName}, &ns); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	cur := ns.Labels[wellknown.LabelTenant]
+	if cur == tenantName {
+		return nil
+	}
+	base := ns.DeepCopy()
+	if ns.Labels == nil {
+		ns.Labels = map[string]string{}
+	}
+	if tenantName == "" {
+		delete(ns.Labels, wellknown.LabelTenant)
+	} else {
+		ns.Labels[wellknown.LabelTenant] = tenantName
+	}
+	return r.Patch(ctx, &ns, client.MergeFrom(base))
+}
+
 // ensureRBAC creates one ClusterRole per membership role and binds the
 // members into the namespace.
-func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, tenant *workspacev1alpha1.Tenant, ns string) error {
 	// The impersonation group is the path every hub-proxied request takes, and
 	// it is not one of the membership roles, so it is emitted first and kept
 	// outside the loop below.
@@ -170,58 +246,30 @@ func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alp
 
 	roles := tenancy.Roles(ws)
 	keep := map[string]bool{tenancy.GroupRoleName(ws.Name): true}
+	if ws.Spec.Tenant != "" {
+		if err := r.ensureClusterRole(ctx, ws, "admin"); err != nil {
+			return err
+		}
+		keep[tenancy.RoleName(ws.Name, "tenant-admin")] = true
+		if err := r.ensureRoleBinding(ctx, ws, tenancy.TenantAdminWorkspaceRoleBinding(ws, tenant, ns)); err != nil {
+			return err
+		}
+	}
 	for _, role := range roles {
 		keep[tenancy.RoleName(ws.Name, role)] = true
-
-		var cr rbacv1.ClusterRole
-		key := client.ObjectKey{Name: tenancy.RoleName(ws.Name, role)}
-		err := r.Get(ctx, key, &cr)
-		desired := tenancy.ClusterRole(ws, role)
-		switch {
-		case apierrors.IsNotFound(err):
-			if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
-				return fmt.Errorf("own clusterrole: %w", err)
-			}
-			if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
-				return fmt.Errorf("create clusterrole %s: %w", desired.Name, err)
-			}
-		case err != nil:
-			return fmt.Errorf("get clusterrole %s: %w", desired.Name, err)
-		default:
-			cr.Rules = desired.Rules
-			cr.Labels = desired.Labels
-			if err := r.Update(ctx, &cr); err != nil {
-				return fmt.Errorf("update clusterrole %s: %w", cr.Name, err)
-			}
+		if err := r.ensureClusterRole(ctx, ws, role); err != nil {
+			return err
 		}
-
-		var rb rbacv1.RoleBinding
-		rbKey := client.ObjectKey{Namespace: ns, Name: tenancy.RoleBindingName(role)}
-		wantBinding := tenancy.RoleBinding(ws, role, ns)
-		err = r.Get(ctx, rbKey, &rb)
-		switch {
-		case apierrors.IsNotFound(err):
-			if err := controllerutil.SetControllerReference(ws, wantBinding, r.Scheme()); err != nil {
-				return fmt.Errorf("own rolebinding %s/%s: %w", ns, wantBinding.Name, err)
-			}
-			if err := r.Create(ctx, wantBinding); err != nil && !apierrors.IsAlreadyExists(err) {
-				return fmt.Errorf("create rolebinding %s/%s: %w", ns, wantBinding.Name, err)
-			}
-		case err != nil:
-			return fmt.Errorf("get rolebinding %s/%s: %w", ns, rbKey.Name, err)
-		default:
-			rb.Subjects = wantBinding.Subjects
-			if err := r.Update(ctx, &rb); err != nil {
-				return fmt.Errorf("update rolebinding %s/%s: %w", ns, rb.Name, err)
-			}
+		if err := r.ensureRoleBinding(ctx, ws, tenancy.RoleBinding(ws, role, ns)); err != nil {
+			return err
 		}
 	}
 
 	// Bindings for roles that no longer have members must go, or a removed
 	// member keeps access after their entry disappears from the spec. The
-	// group binding is in keep, so it survives this sweep.
+	// group and tenant-admin bindings are in keep, so they survive this sweep.
 	var bindings rbacv1.RoleBindingList
-	if err := r.List(ctx, &bindings, client.InNamespace(ns), client.MatchingLabels(tenancy.NamespaceLabels(ws))); err != nil {
+	if err := r.List(ctx, &bindings, client.InNamespace(ns), client.MatchingLabels{wellknown.LabelWorkspace: ws.Name}); err != nil {
 		return fmt.Errorf("list rolebindings in %s: %w", ns, err)
 	}
 	for i := range bindings.Items {
@@ -235,6 +283,55 @@ func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alp
 		}
 		if err := r.Delete(ctx, rb); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete stale rolebinding %s/%s: %w", ns, rb.Name, err)
+		}
+	}
+	return nil
+}
+
+func (r *WorkspaceReconciler) ensureClusterRole(ctx context.Context, ws *workspacev1alpha1.Workspace, role string) error {
+	var cr rbacv1.ClusterRole
+	desired := tenancy.ClusterRole(ws, role)
+	err := r.Get(ctx, client.ObjectKey{Name: desired.Name}, &cr)
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
+			return fmt.Errorf("own clusterrole: %w", err)
+		}
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create clusterrole %s: %w", desired.Name, err)
+		}
+	case err != nil:
+		return fmt.Errorf("get clusterrole %s: %w", desired.Name, err)
+	default:
+		cr.Rules = desired.Rules
+		cr.Labels = desired.Labels
+		if err := r.Update(ctx, &cr); err != nil {
+			return fmt.Errorf("update clusterrole %s: %w", cr.Name, err)
+		}
+	}
+	return nil
+}
+
+func (r *WorkspaceReconciler) ensureRoleBinding(ctx context.Context, ws *workspacev1alpha1.Workspace, wantBinding *rbacv1.RoleBinding) error {
+	var rb rbacv1.RoleBinding
+	rbKey := client.ObjectKey{Namespace: wantBinding.Namespace, Name: wantBinding.Name}
+	err := r.Get(ctx, rbKey, &rb)
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := controllerutil.SetControllerReference(ws, wantBinding, r.Scheme()); err != nil {
+			return fmt.Errorf("own rolebinding %s/%s: %w", wantBinding.Namespace, wantBinding.Name, err)
+		}
+		if err := r.Create(ctx, wantBinding); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create rolebinding %s/%s: %w", wantBinding.Namespace, wantBinding.Name, err)
+		}
+	case err != nil:
+		return fmt.Errorf("get rolebinding %s/%s: %w", wantBinding.Namespace, rbKey.Name, err)
+	default:
+		rb.Subjects = wantBinding.Subjects
+		rb.RoleRef = wantBinding.RoleRef
+		rb.Labels = wantBinding.Labels
+		if err := r.Update(ctx, &rb); err != nil {
+			return fmt.Errorf("update rolebinding %s/%s: %w", wantBinding.Namespace, rb.Name, err)
 		}
 	}
 	return nil
@@ -330,8 +427,8 @@ func (r *WorkspaceReconciler) ensureAuthorizedKeys(ctx context.Context, ws *work
 
 // ensureQuota creates the namespace quota when the spec declares caps, and
 // removes it when the last cap is dropped.
-func (r *WorkspaceReconciler) ensureQuota(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
-	desired := tenancy.ResourceQuota(ws, ns)
+func (r *WorkspaceReconciler) ensureQuota(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string, suspended bool) error {
+	desired := tenancy.ResourceQuotaFor(ws, ns, suspended)
 	var cur corev1.ResourceQuota
 	key := client.ObjectKey{Namespace: ns, Name: tenancy.QuotaName}
 	err := r.Get(ctx, key, &cur)

@@ -104,12 +104,15 @@ func (h *Hub) whoami(w http.ResponseWriter, r *http.Request) {
 	// `.length` and a script that iterates both expect a list, and "no scope
 	// restriction" (empty) reads as "nothing" when it serializes to null.
 	out := map[string]any{
-		"user":       p.User,
-		"keyID":      p.KeyID,
-		"principal":  p.QualifiedUser(),
-		"groups":     orEmpty(p.Groups),
-		"workspaces": orEmpty(p.Workspaces),
-		"clusters":   orEmpty(p.Clusters),
+		"user":          p.User,
+		"keyID":         p.KeyID,
+		"principal":     p.QualifiedUser(),
+		"tenant":        p.Tenant,
+		"adminTenants":  orEmpty(p.AdminTenants()),
+		"platformAdmin": p.IsPlatformAdmin(),
+		"groups":        orEmpty(p.Groups),
+		"workspaces":    orEmpty(p.Workspaces),
+		"clusters":      orEmpty(p.Clusters),
 	}
 	writeJSON(w, http.StatusOK, out)
 }

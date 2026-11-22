@@ -58,6 +58,7 @@ func (k *Kind) GVKString() string { return k.Group + "/" + k.Version + "/" + k.K
 // through the hub; a kind absent from this table is invisible to kpctl.
 var Kinds = []Kind{
 	// Workspace tenancy.
+	{Name: "tenant", Kind: "Tenant", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "tenants", ClusterScoped: true, Aliases: []string{"tn"}},
 	{Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspaces", ClusterScoped: true, Aliases: []string{"ws"}},
 	{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes", ClusterScoped: true, Aliases: []string{"flavor", "it"}},
 	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", ClusterScoped: true, Aliases: []string{"pool", "rp"}},

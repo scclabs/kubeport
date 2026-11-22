@@ -6,13 +6,17 @@
  * not.
  */
 
-import type { Cluster, VersionInfo } from "./api";
+import type { Cluster, VersionInfo, Whoami } from "./api";
 import type { Route } from "./router";
 
 export interface Fleet {
   clusters: Cluster[];
   version?: VersionInfo;
+  whoami?: Whoami;
+  workspaces: string[];
   error?: string;
+  /** True when a stored credential was sent and rejected with HTTP 401. */
+  authRejected?: boolean;
   reload: () => void;
 }
 

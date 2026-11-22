@@ -110,7 +110,8 @@ func newFleetHub(t *testing.T, keys []identity.Key, clusters ...*clusterv1alpha1
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "keys.yaml")
 	doc := "keys:\n"
-	for _, k := range keys {
+	for i := range keys {
+		k := &keys[i]
 		doc += fmt.Sprintf("  - user: %s\n    keyID: %s\n    hash: %s\n", k.User, k.KeyID, k.Hash)
 		if len(k.Clusters) > 0 {
 			doc += "    clusters:\n"

@@ -1,8 +1,9 @@
 /**
- * Metering: resource consumption totals metered across clusters in a time window.
+ * Metering: physical resource consumption totals metered across clusters.
  *
  * The gateway aggregates UsageRecord objects and sums decimal quantities by
- * metric. Only pure usage metering is shown (no pricing, currency, or invoicing).
+ * metric. Only pure physical usage metering is shown (no pricing, currency,
+ * or invoicing).
  */
 
 import { useEffect, useState } from "react";
@@ -10,11 +11,19 @@ import { usageTotals } from "../api";
 import { href } from "../router";
 import { useAsync } from "../useAsync";
 import type { ViewProps } from "../viewprops";
-import { Empty, Notice, Pill, ViewToolbar } from "../ui";
+import { Empty, Notice, Pill, SegmentedControl, ViewToolbar } from "../ui";
 import { RefreshIcon } from "../icons";
+
+type RangePreset = "today" | "7d" | "30d" | "mtd" | "custom";
 
 function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
+}
+
+function daysAgo(n: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - n);
+  return isoDate(d);
 }
 
 function startOfMonth(): string {
@@ -31,12 +40,31 @@ function endOfDay(day: string): string | undefined {
 }
 
 export function MeteringView({ fleet, workspace }: ViewProps) {
+  const [preset, setPreset] = useState<RangePreset>("mtd");
   const [from, setFrom] = useState(startOfMonth);
   const [to, setTo] = useState(() => isoDate(new Date()));
   const activeCluster =
     fleet.version?.mode === "standalone"
       ? (fleet.clusters[0]?.name ?? fleet.version.cluster)
       : (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name;
+
+  const applyPreset = (next: RangePreset) => {
+    setPreset(next);
+    const today = isoDate(new Date());
+    if (next === "today") {
+      setFrom(today);
+      setTo(today);
+    } else if (next === "7d") {
+      setFrom(daysAgo(6));
+      setTo(today);
+    } else if (next === "30d") {
+      setFrom(daysAgo(29));
+      setTo(today);
+    } else if (next === "mtd") {
+      setFrom(startOfMonth());
+      setTo(today);
+    }
+  };
 
   const window = useAsync(
     () => usageTotals(workspace, `${from}T00:00:00Z`, endOfDay(to)),
@@ -50,36 +78,58 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
     );
   }, [from, to, workspace, window.data?.totals.length, fleet.shell]);
 
+  const maxRecords = Math.max(
+    1,
+    ...(window.data?.clusters ?? []).map((c) => c.recordCount),
+  );
+
   return (
     <>
       <ViewToolbar
         title="Metering"
         subtitle={
           workspace
-            ? `Metered resource consumption for workspace ${workspace} (${from} to ${to})`
+            ? `Metered physical consumption for workspace ${workspace} (${from} to ${to})`
             : `Aggregated physical resource usage across workloads (${from} to ${to})`
         }
         fleet={fleet}
         controls={
           <>
+            <SegmentedControl<Exclude<RangePreset, "custom">>
+              value={preset === "custom" ? "mtd" : preset}
+              onChange={(p) => applyPreset(p)}
+              ariaLabel="Quick date range"
+              options={[
+                { id: "today", label: "Today" },
+                { id: "7d", label: "7D" },
+                { id: "30d", label: "30D" },
+                { id: "mtd", label: "MTD" },
+              ]}
+            />
             <input
               id="metering-from"
               aria-label="From date"
               type="date"
               value={from}
-              style={{ height: 28, width: 136, fontSize: 12 }}
-              onChange={(ev) => setFrom(ev.target.value)}
+              style={{ height: 28, width: 132, fontSize: 12 }}
+              onChange={(ev) => {
+                setPreset("custom");
+                setFrom(ev.target.value);
+              }}
             />
             <span className="muted" style={{ fontSize: 11.5 }}>
-              to
+              →
             </span>
             <input
               id="metering-to"
               aria-label="Through date"
               type="date"
               value={to}
-              style={{ height: 28, width: 136, fontSize: 12 }}
-              onChange={(ev) => setTo(ev.target.value)}
+              style={{ height: 28, width: 132, fontSize: 12 }}
+              onChange={(ev) => {
+                setPreset("custom");
+                setTo(ev.target.value);
+              }}
             />
             <button
               type="button"
@@ -150,30 +200,40 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
                   <thead>
                     <tr>
                       <th>Cluster</th>
-                      <th>Records</th>
+                      <th style={{ width: 140 }}>Records</th>
                       <th>Metered Usage</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {window.data.clusters.map((c) => (
-                      <tr key={c.cluster}>
-                        <td className="mono">{c.cluster}</td>
-                        <td className={`mono ${c.recordCount === 0 ? "cell-zero" : ""}`.trim()}>
-                          {c.recordCount}
-                        </td>
-                        <td>
-                          {c.error ? (
-                            <span className="mono" style={{ color: "var(--warning-deep)" }}>
-                              {c.error}
-                            </span>
-                          ) : (
-                            <span className="mono muted">
-                              {(c.totals ?? []).map((t) => `${t.metric} ${t.quantity}`).join(" · ") || "—"}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {window.data.clusters.map((c) => {
+                      const pct = c.recordCount > 0 ? Math.max(6, Math.round((c.recordCount / maxRecords) * 100)) : 0;
+                      return (
+                        <tr key={c.cluster}>
+                          <td className="mono">{c.cluster}</td>
+                          <td>
+                            <div className="usage-bar-cell">
+                              <span className={`mono ${c.recordCount === 0 ? "cell-zero" : ""}`.trim()}>
+                                {c.recordCount}
+                              </span>
+                              <span className="usage-bar-track">
+                                <span className="usage-bar-fill" style={{ width: `${pct}%` }} />
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            {c.error ? (
+                              <span className="mono" style={{ color: "var(--warning-deep)" }}>
+                                {c.error}
+                              </span>
+                            ) : (
+                              <span className="mono muted">
+                                {(c.totals ?? []).map((t) => `${t.metric} ${t.quantity}`).join(" · ") || "—"}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

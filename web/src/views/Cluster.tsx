@@ -40,7 +40,8 @@ import {
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
-import { InfoIcon, PlusIcon, RefreshIcon, RowGlyph } from "../icons";
+import { CopyIcon, InfoIcon, PlusIcon, RefreshIcon, RowGlyph } from "../icons";
+import { copyText } from "../toast";
 
 type PhaseFilter = "all" | "active" | "pending" | "failed";
 type SortDir = "asc" | "desc";
@@ -225,6 +226,48 @@ function ResourceManager({
       `Showing ${items.length} of ${allItems.length} ${def.label} · ${scopeLabel} · ${cluster.name}`,
     );
   }, [items.length, allItems.length, def.label, scopeLabel, cluster.name, fleet.shell]);
+
+  // Keyboard table navigation (`↑`/`↓` select row, `Enter` inspect, `Esc` close info popover).
+  useEffect(() => {
+    if (creating || inspecting || debugging) return;
+    const onKey = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (ev.key === "Escape" && factsOpen) {
+        setFactsOpen(false);
+        return;
+      }
+      if (items.length === 0) return;
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        const keys = items.map((o) => {
+          const m = metaOf(o);
+          return `${m.namespace ?? ""}/${m.name}`;
+        });
+        const curIdx = keys.indexOf(selectedKey);
+        const nextIdx =
+          ev.key === "ArrowDown"
+            ? curIdx < 0
+              ? 0
+              : Math.min(keys.length - 1, curIdx + 1)
+            : curIdx <= 0
+              ? 0
+              : curIdx - 1;
+        setSelectedKey(keys[nextIdx] ?? "");
+      } else if (ev.key === "Enter" && selectedKey) {
+        const picked = items.find((o) => {
+          const m = metaOf(o);
+          return `${m.namespace ?? ""}/${m.name}` === selectedKey;
+        });
+        if (picked) {
+          ev.preventDefault();
+          setInspecting({ object: picked, tab: "overview" });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [creating, inspecting, debugging, factsOpen, items, selectedKey]);
 
   const toggleSort = (colId: string) => {
     if (sortCol === colId) {
@@ -575,6 +618,18 @@ function ResourceTable({
                     title={`Inspect & manage ${m.name}`}
                   >
                     {m.name}
+                  </button>
+                  <button
+                    type="button"
+                    className="row-copy-btn"
+                    title={`Copy name "${m.name}"`}
+                    aria-label={`Copy ${m.name}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      void copyText(m.name, `Copied "${m.name}"`);
+                    }}
+                  >
+                    <CopyIcon />
                   </button>
                 </div>
               </td>

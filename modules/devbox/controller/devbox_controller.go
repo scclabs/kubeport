@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -72,6 +73,7 @@ func (r *DevBoxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&devboxv1alpha1.DevBox{}).
 		Owns(&corev1.Pod{}).
+		Owns(&corev1.ConfigMap{}).
 		Watches(&storagev1alpha1.ObjectMount{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForObjectMount)).
 		Named("devbox").
 		Complete(r)
@@ -202,6 +204,11 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, r.writeStatus(ctx, &db, base)
 	}
 	r.setState(&db, wellknown.PhaseStarting, condDisk, metav1.ConditionTrue, "Ready", "system disk is bound")
+
+	if err := r.ensureContainerBuildConfig(ctx, &db, ns); err != nil {
+		r.setState(&db, wellknown.PhaseFailed, condPod, metav1.ConditionFalse, "ContainerBuildConfigFailed", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &db, base)
+	}
 
 	recreating, hash, err := r.ensurePod(ctx, &db, poolSpec, &it.Spec, objectMounts, ns)
 	if err != nil {
@@ -438,6 +445,37 @@ func secretHasKey(sec *corev1.Secret, key string) bool {
 	return sec.StringData[key] != ""
 }
 
+// ensureContainerBuildConfig reconciles the rootless BuildKit / nerdctl
+// ConfigMap when spec.enableContainerBuild is enabled, and removes it when
+// disabled.
+func (r *DevBoxReconciler) ensureContainerBuildConfig(ctx context.Context, db *devboxv1alpha1.DevBox, ns string) error {
+	desired := devboxpack.ContainerBuildConfigMap(db)
+	if !db.Spec.EnableContainerBuild {
+		return kubeutil.DeleteIfExists(ctx, r.Client, desired)
+	}
+	var cur corev1.ConfigMap
+	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: desired.Name}, &cur)
+	if apierrors.IsNotFound(err) {
+		if err := controllerutil.SetControllerReference(db, desired, r.Scheme()); err != nil {
+			return fmt.Errorf("own container build configmap: %w", err)
+		}
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create container build configmap %s/%s: %w", ns, desired.Name, err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get container build configmap %s/%s: %w", ns, desired.Name, err)
+	}
+	if !maps.Equal(cur.Data, desired.Data) {
+		cur.Data = desired.Data
+		if err := r.Update(ctx, &cur); err != nil {
+			return fmt.Errorf("update container build configmap %s/%s: %w", ns, cur.Name, err)
+		}
+	}
+	return nil
+}
+
 // ensurePod creates the pod when missing and performs safe hash-driven
 // replacement when the spec (flavor, image, volumes) changes, waiting for RWO
 // VolumeAttachment detachment before launching the replacement pod.
@@ -525,14 +563,18 @@ func (r *DevBoxReconciler) isSystemDiskAttached(ctx context.Context, db *devboxv
 	return false, nil
 }
 
-// finalize deletes the pod and, unless the disk was explicitly retained, the
-// PVC.
+// finalize deletes the pod, optional container-build ConfigMap and, unless the
+// disk was explicitly retained, the PVC.
 func (r *DevBoxReconciler) finalize(ctx context.Context, db *devboxv1alpha1.DevBox, ns string) error {
 	if !kubeutil.HasFinalizer(db, wellknown.FinalizerDevbox) {
 		return nil
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: devboxpack.PodName(db)}}
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: devboxpack.ContainerBuildConfigMapName(db)}}
+	if err := kubeutil.DeleteIfExists(ctx, r.Client, cm); err != nil {
 		return err
 	}
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: devboxpack.SystemDiskClaimName(db)}}

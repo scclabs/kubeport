@@ -79,6 +79,14 @@ spec:
               displayName:
                 description: DisplayName is the console label.
                 type: string
+              enableContainerBuild:
+                description: |-
+                  EnableContainerBuild enables safe in-devbox container image builds by
+                  mounting the tenant registry push secret (kubeport-docker-config) and
+                  injecting rootless BuildKit / nerdctl configuration. Not required for
+                  `devbox commit` (ImageBuild Snapshot mode), which exports the system disk
+                  from a separate unprivileged helper pod.
+                type: boolean
               env:
                 additionalProperties:
                   type: string

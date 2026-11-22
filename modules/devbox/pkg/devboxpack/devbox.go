@@ -49,6 +49,63 @@ func PodName(db *devboxv1alpha1.DevBox) string {
 // SSHPort is the in-container sshd port. The gateway forwards to it.
 const SSHPort = 2222
 
+const (
+	// DockerConfigDir is where the tenant registry push secret (config.json) is
+	// mounted when spec.enableContainerBuild is true.
+	DockerConfigDir = "/root/.docker"
+	// ContainerBuildDir holds ephemeral rootless BuildKit state, layer cache,
+	// and unix socket outside the persistent system-disk PVC so in-devbox builds
+	// never bloat `devbox commit` snapshots.
+	ContainerBuildDir = "/var/lib/kubeport/buildkit"
+	// ContainerBuildConfigDir holds read-only rootless buildkitd.toml and
+	// nerdctl.toml rendered by the devbox controller.
+	ContainerBuildConfigDir = "/etc/kubeport/container-build"
+	// ContainerBuildHost is the default rootless buildkitd unix socket URI.
+	ContainerBuildHost = "unix://" + ContainerBuildDir + "/buildkitd.sock"
+)
+
+const (
+	buildkitConfigTOML = `# Managed by kubeport devbox controller (spec.enableContainerBuild=true).
+root = "/var/lib/kubeport/buildkit/state"
+
+[worker.oci]
+  enabled = true
+  rootless = true
+  noProcessSandbox = true
+`
+	nerdctlConfigTOML = `# Managed by kubeport devbox controller (spec.enableContainerBuild=true).
+namespace = "kubeport"
+snapshotter = "native"
+cgroup_manager = "none"
+`
+)
+
+// ContainerBuildConfigMapName is the ConfigMap holding rootless BuildKit and
+// nerdctl configuration when spec.enableContainerBuild is true.
+func ContainerBuildConfigMapName(db *devboxv1alpha1.DevBox) string {
+	return wellknown.SanitizeName(db.Name) + "-container-build"
+}
+
+// ContainerBuildConfigMap builds the read-only ConfigMap containing rootless
+// buildkitd.toml and nerdctl.toml for a devbox with container builds enabled.
+func ContainerBuildConfigMap(db *devboxv1alpha1.DevBox) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ContainerBuildConfigMapName(db),
+			Namespace: wellknown.WorkspaceNamespace(db.Spec.Workspace),
+			Labels: map[string]string{
+				wellknown.LabelWorkspace:               db.Spec.Workspace,
+				"app.kubernetes.io/name":               "devbox",
+				wellknown.LabelWorkloadKind + "-claim": db.Name,
+			},
+		},
+		Data: map[string]string{
+			"buildkitd.toml": buildkitConfigTOML,
+			"nerdctl.toml":   nerdctlConfigTOML,
+		},
+	}
+}
+
 // DefaultShell is the entrypoint that keeps a devbox alive.
 var DefaultShell = []string{"/bin/sh", "-c", "sleep infinity"}
 
@@ -73,7 +130,8 @@ func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *cor
 
 // PodWithPool builds the devbox pod with ResourcePool placement merged with
 // InstanceType scheduling constraints, /dev/shm, persistent user directories,
-// and a deterministic pod-spec-hash annotation.
+// optional rootless container build wiring, and a deterministic pod-spec-hash
+// annotation.
 func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) *corev1.Pod {
 	return PodWithObjectMounts(db, pool, it, nil)
 }
@@ -135,17 +193,45 @@ func PodWithObjectMounts(
 	volumes = append(volumes, keyVol)
 	mounts = append(mounts, keyMount)
 
-	// Registry credential for private images.
-	volumes = append(volumes, corev1.Volume{
-		Name: "docker-config",
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName: wellknown.DevBoxDockerConfigSecret,
-				Optional:   kubeutil.PtrTo(true),
+	// Opt-in safe in-devbox container build (rootless BuildKit / nerdctl +
+	// tenant registry push credentials). DevBox commit / snapshot does not
+	// depend on this: it runs in a separate unprivileged image-helper pod.
+	if db.Spec.EnableContainerBuild {
+		volumes = append(volumes,
+			corev1.Volume{
+				Name: "docker-config",
+				VolumeSource: corev1.VolumeSource{
+					Secret: &corev1.SecretVolumeSource{
+						SecretName: wellknown.DevBoxDockerConfigSecret,
+						Optional:   kubeutil.PtrTo(true),
+						Items: []corev1.KeyToPath{
+							{Key: corev1.DockerConfigJsonKey, Path: "config.json"},
+						},
+					},
+				},
 			},
-		},
-	})
-	mounts = append(mounts, corev1.VolumeMount{Name: "docker-config", MountPath: "/root/.docker", ReadOnly: true})
+			corev1.Volume{
+				Name: "container-build-config",
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: ContainerBuildConfigMapName(db)},
+						Optional:             kubeutil.PtrTo(true),
+					},
+				},
+			},
+			corev1.Volume{
+				Name: "container-build",
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{},
+				},
+			},
+		)
+		mounts = append(mounts,
+			corev1.VolumeMount{Name: "docker-config", MountPath: DockerConfigDir, ReadOnly: true},
+			corev1.VolumeMount{Name: "container-build-config", MountPath: ContainerBuildConfigDir, ReadOnly: true},
+			corev1.VolumeMount{Name: "container-build", MountPath: ContainerBuildDir},
+		)
+	}
 
 	for i := range db.Spec.Volumes {
 		name := fmt.Sprintf("user-%d", i)
@@ -206,14 +292,16 @@ func PodWithObjectMounts(
 
 	env := kubeutil.CopyMap(db.Spec.Env)
 	if kubeutil.GPUs(it) == 0 {
-		if env == nil {
-			env = map[string]string{}
-		}
 		// Prevent CPU-only boxes (including 0-GPU boxes scheduled onto shared
 		// GPU hosts with the nvidia runtime) from seeing host GPU devices.
-		if _, set := env["NVIDIA_VISIBLE_DEVICES"]; !set {
-			env["NVIDIA_VISIBLE_DEVICES"] = "void"
-		}
+		env = setDefaultEnv(env, "NVIDIA_VISIBLE_DEVICES", "void")
+	}
+	if db.Spec.EnableContainerBuild {
+		env = setDefaultEnv(env, "KP_CONTAINER_BUILD", "1")
+		env = setDefaultEnv(env, "DOCKER_CONFIG", DockerConfigDir)
+		env = setDefaultEnv(env, "BUILDKIT_HOST", ContainerBuildHost)
+		env = setDefaultEnv(env, "BUILDKITD_CONFIG", ContainerBuildConfigDir+"/buildkitd.toml")
+		env = setDefaultEnv(env, "NERDCTL_TOML", ContainerBuildConfigDir+"/nerdctl.toml")
 	}
 
 	opts := &kubeutil.PodOptions{
@@ -238,6 +326,18 @@ func PodWithObjectMounts(
 	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(db.Spec.Workspace)
+	if db.Spec.EnableContainerBuild {
+		// Rootless BuildKit (rootlesskit + newuidmap) requires user-namespace
+		// syscalls and setuid helpers without privileged host access or host
+		// container runtime sockets.
+		pod.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{
+			Privileged:               kubeutil.PtrTo(false),
+			AllowPrivilegeEscalation: kubeutil.PtrTo(true),
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeUnconfined,
+			},
+		}
+	}
 	pod.Annotations = map[string]string{
 		wellknown.AnnotationLastActiveAt: time.Now().UTC().Format(time.RFC3339),
 		wellknown.AnnotationPodSpecHash:  PodSpecHash(pod),
@@ -248,6 +348,16 @@ func PodWithObjectMounts(
 		pod.Annotations["kubeport.scclabs.dev/system-disk-gib"] = strconv.Itoa(int(db.Spec.SystemDiskGiB))
 	}
 	return pod
+}
+
+func setDefaultEnv(env map[string]string, key, value string) map[string]string {
+	if env == nil {
+		env = map[string]string{}
+	}
+	if _, set := env[key]; !set {
+		env[key] = value
+	}
+	return env
 }
 
 // PodSpecHash computes a deterministic 16-hex-character digest of the pod's

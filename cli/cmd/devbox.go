@@ -52,14 +52,15 @@ func NewDevboxCommand(a *ui.Attributes) *cobra.Command {
 
 func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	var (
-		image        string
-		instanceType string
-		pool         string
-		workspace    string
-		systemDisk   int32
-		idleMinutes  int32
-		suspend      bool
-		objectMounts []string
+		image                string
+		instanceType         string
+		pool                 string
+		workspace            string
+		systemDisk           int32
+		idleMinutes          int32
+		suspend              bool
+		objectMounts         []string
+		enableContainerBuild bool
 	)
 	c := &cobra.Command{
 		Use:   "create NAME",
@@ -94,6 +95,9 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 			if len(volumes) > 0 {
 				body["volumes"] = volumes
 			}
+			if enableContainerBuild {
+				body["enableContainerBuild"] = true
+			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/devboxes", body, "devbox")
 		}),
 	}
@@ -105,6 +109,7 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().Int32Var(&idleMinutes, "idle-shutdown", 30, "auto-suspend after this many idle minutes (0 = never)")
 	c.Flags().BoolVar(&suspend, "suspended", false, "create without starting")
 	c.Flags().StringArrayVar(&objectMounts, "object-mount", nil, "mount a workspace ObjectMount via GeeseFS: NAME[:MOUNT_PATH[:ro]] (repeatable)")
+	c.Flags().BoolVar(&enableContainerBuild, "enable-container-build", false, "enable rootless BuildKit/nerdctl builds and mount tenant registry push credentials inside the devbox")
 	return c
 }
 

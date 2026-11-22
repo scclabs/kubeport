@@ -50,13 +50,14 @@ var catalog = map[string]SchemaEntry{
 	"devbox": {
 		Kind: "DevBox", APIVersion: "devbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
 		Spec: map[string]FieldDoc{
-			"workspace":           {Type: "string", Required: true},
-			"image":               {Type: "string", Required: true},
-			"resourcePool":        {Type: "string", Required: true},
-			"instanceType":        {Type: "string", Required: true, Note: "use `kpctl workspace instancetypes` to list flavors"},
-			"idleShutdownMinutes": {Type: "integer", Note: "0 disables idle shutdown"},
-			"systemDiskGiB":       {Type: "integer"},
-			"volumes":             {Type: "[]object", Note: "kinds: sharedVolume | objectMount (GeeseFS direct S3 mount) | publicData | pvc; cloudDisk is not supported"},
+			"workspace":            {Type: "string", Required: true},
+			"image":                {Type: "string", Required: true},
+			"resourcePool":         {Type: "string", Required: true},
+			"instanceType":         {Type: "string", Required: true, Note: "use `kpctl workspace instancetypes` to list flavors"},
+			"idleShutdownMinutes":  {Type: "integer", Note: "0 disables idle shutdown"},
+			"systemDiskGiB":        {Type: "integer"},
+			"volumes":              {Type: "[]object", Note: "kinds: sharedVolume | objectMount (GeeseFS direct S3 mount) | publicData | pvc; cloudDisk is not supported"},
+			"enableContainerBuild": {Type: "boolean", Note: "enables rootless BuildKit/nerdctl and mounts tenant registry push credentials inside the devbox; not required for `kpctl image commit`"},
 		},
 	},
 	"trainjob": {

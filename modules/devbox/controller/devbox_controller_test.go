@@ -20,6 +20,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -33,6 +34,7 @@ import (
 	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/devbox/pkg/devboxpack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
@@ -449,4 +451,91 @@ func hasCondition(conds []metav1.Condition, condType string, status metav1.Condi
 		}
 	}
 	return false
+}
+
+func TestDevBoxContainerBuildLifecycle(t *testing.T) {
+	scheme := testScheme(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-4c8g"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 4, Memory: "8Gi"},
+	}
+	db := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "builder-box",
+			Namespace:  "acme",
+			Finalizers: []string{wellknown.FinalizerDevbox},
+		},
+		Spec: devboxv1alpha1.DevBoxSpec{
+			Workspace:            "acme",
+			Image:                "ubuntu:24.04",
+			ResourcePool:         "cpu-aux",
+			InstanceType:         "cpu-4c8g",
+			EnableContainerBuild: true,
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, it, db).WithStatusSubresource(db).Build()
+	r := &DevBoxReconciler{Client: c}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}
+
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("Reconcile enableContainerBuild=true: %v", err)
+	}
+
+	var cm corev1.ConfigMap
+	cmKey := types.NamespacedName{Namespace: "acme", Name: devboxpack.ContainerBuildConfigMapName(db)}
+	if err := c.Get(context.Background(), cmKey, &cm); err != nil {
+		t.Fatalf("expected container-build ConfigMap: %v", err)
+	}
+	if cm.Data["buildkitd.toml"] == "" || cm.Data["nerdctl.toml"] == "" {
+		t.Fatalf("unexpected ConfigMap data: %+v", cm.Data)
+	}
+
+	var pod corev1.Pod
+	podKey := types.NamespacedName{Namespace: "acme", Name: devboxpack.PodName(db)}
+	if err := c.Get(context.Background(), podKey, &pod); err != nil {
+		t.Fatalf("expected devbox pod: %v", err)
+	}
+	hasDocker := false
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == "docker-config" {
+			hasDocker = true
+		}
+	}
+	if !hasDocker {
+		t.Fatal("expected docker-config volume when enableContainerBuild=true")
+	}
+
+	// Toggle enableContainerBuild -> false: ConfigMap must be deleted and pod recreated.
+	var live devboxv1alpha1.DevBox
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(db), &live); err != nil {
+		t.Fatal(err)
+	}
+	live.Spec.EnableContainerBuild = false
+	if err := c.Update(context.Background(), &live); err != nil {
+		t.Fatal(err)
+	}
+
+	// First reconcile deletes ConfigMap and outdated Pod.
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("Reconcile disable container build (step 1): %v", err)
+	}
+	if err := c.Get(context.Background(), cmKey, &cm); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected container-build ConfigMap deleted, got err=%v", err)
+	}
+
+	// Second reconcile recreates the Pod without container build mounts.
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("Reconcile disable container build (step 2): %v", err)
+	}
+	var updated corev1.Pod
+	if err := c.Get(context.Background(), podKey, &updated); err != nil {
+		t.Fatalf("expected recreated pod: %v", err)
+	}
+	for _, v := range updated.Spec.Volumes {
+		if v.Name == "docker-config" || v.Name == "container-build" || v.Name == "container-build-config" {
+			t.Fatalf("stale container build volume %q survived disable", v.Name)
+		}
+	}
 }

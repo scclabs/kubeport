@@ -191,12 +191,13 @@ func MCPTools() []Tool {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"workspace":    map[string]any{"type": "string"},
-					"name":         map[string]any{"type": "string"},
-					"image":        map[string]any{"type": "string"},
-					"instanceType": map[string]any{"type": "string"},
-					"resourcePool": map[string]any{"type": "string"},
-					"cluster":      map[string]any{"type": "string"},
+					"workspace":            map[string]any{"type": "string"},
+					"name":                 map[string]any{"type": "string"},
+					"image":                map[string]any{"type": "string"},
+					"instanceType":         map[string]any{"type": "string"},
+					"resourcePool":         map[string]any{"type": "string"},
+					"enableContainerBuild": map[string]any{"type": "boolean", "description": "enable safe in-devbox rootless BuildKit/nerdctl builds with tenant registry push credentials"},
+					"cluster":              map[string]any{"type": "string"},
 				},
 				"required": []string{"name", "image", "instanceType", "resourcePool"},
 			},
@@ -293,7 +294,7 @@ func MCPTools() []Tool {
 // devboxCreateFields is the devbox create payload the hub accepts, mirroring
 // the kp_devbox_create schema. Listing it once keeps the schema and the body
 // from drifting apart.
-var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool"}
+var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool", "enableContainerBuild"}
 
 // createBody completes a create payload with the two fields the hub's route
 // requires and an agent should not have to supply.

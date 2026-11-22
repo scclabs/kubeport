@@ -9,6 +9,25 @@
 import type { Cluster, VersionInfo, Whoami } from "./api";
 import type { Route } from "./router";
 
+export interface Telemetry {
+  cluster?: string;
+  podsRunning?: number;
+  podsTotal?: number;
+  gpusUsed?: number;
+  gpusTotal?: number;
+  nodes?: number;
+  poolCount?: number;
+  paused: boolean;
+  togglePause: () => void;
+}
+
+export interface ShellControls {
+  sidebarOpen: boolean;
+  toggleSidebar: () => void;
+  openTerminal: () => void;
+  setStatusText: (text: string) => void;
+}
+
 export interface Fleet {
   clusters: Cluster[];
   version?: VersionInfo;
@@ -17,13 +36,15 @@ export interface Fleet {
   error?: string;
   /** True when a stored credential was sent and rejected with HTTP 401. */
   authRejected?: boolean;
+  telemetry: Telemetry;
+  shell: ShellControls;
   reload: () => void;
 }
 
 export interface ViewProps {
   route: Route;
   fleet: Fleet;
-  /** The tenant selector in the top bar, mirrored into `?workspace=`. */
+  /** The tenant selector in the shell, mirrored into `?workspace=`. */
   workspace: string;
   setWorkspace: (workspace: string) => void;
 }

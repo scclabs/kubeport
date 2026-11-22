@@ -1,22 +1,19 @@
 /**
- * The console shell: a persistent top bar, a fleet sidebar, the page.
- *
- * The design asks for a two-layer navigation — a global bar (cluster switcher,
- * workspace scope, the web terminal, credentials) that never moves, and
- * the page below it. The sidebar keeps the fleet one click away and is what
- * makes a large fleet navigable; the bar is what makes a *scoped* fleet
- * navigable, because cluster and workspace apply to every page under it.
- *
- * There is no store and no cache: every page fetches from the hub, so a
- * re-render only ever shows what the cluster said. The 30 s refresh exists
- * because a console that shows a stale fleet is worse than one that shows none.
+ * The macOS-inspired KubePort hub console shell:
+ *   - Left frosted sidebar with colorful squircle icons, compact cluster &
+ *     workspace scope pickers, categorized platform navigation, and a pinned
+ *     footer showing cluster/user info + settings/terminal actions.
+ *   - Right workspace pane hosting each view's unified toolbar, full-width
+ *     scrollable surface, and a fixed bottom telemetry status bar.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   APIError,
+  clusterOverview,
   hubVersion,
   listClusters,
+  listFull,
   listKind,
   storedKey,
   subscribeKey,
@@ -28,14 +25,21 @@ import {
 import { href, navigate, type Route } from "./router";
 import { storedWorkspace, storeWorkspace, subscribeWorkspace } from "./workspace";
 import { TerminalDrawer } from "./terminal";
-import { Notice, PageHead } from "./ui";
-import type { Fleet } from "./viewprops";
+import { Notice, PageHead, ViewToolbar } from "./ui";
+import type { Fleet, Telemetry } from "./viewprops";
 import { OverviewView } from "./views/Overview";
 import { ClusterView } from "./views/Cluster";
 import { WorkspaceView } from "./views/Workspace";
 import { SettingsView } from "./views/Settings";
 import { MeteringView } from "./views/Metering";
-import { CATEGORIES, RESOURCES, type ResourceCategory } from "./resources/definitions";
+import { CATEGORIES, RESOURCES, getPath, type ResourceCategory } from "./resources/definitions";
+import {
+  GearGlyph,
+  NavBadge,
+  SidebarToggleIcon,
+  TerminalIcon,
+  resourceVisual,
+} from "./icons";
 
 export type { Fleet, ViewProps } from "./viewprops";
 
@@ -52,6 +56,63 @@ export function App({ route }: { route: Route }) {
   const [hasKey, setHasKey] = useState<boolean>(() => Boolean(storedKey()));
   const [workspace, setWorkspaceState] = useState<string>(() => storedWorkspace());
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [paused, setPaused] = useState(false);
+  const [statusText, setStatusText] = useState("");
+  const [telemetryData, setTelemetryData] = useState<
+    Omit<Telemetry, "paused" | "togglePause">
+  >({});
+
+  const standalone = version?.mode === "standalone";
+  const soleCluster = standalone ? clusters[0] : undefined;
+  const standaloneName = standalone ? (soleCluster?.name ?? version?.cluster) : undefined;
+
+  const activeCluster =
+    route.view === "cluster" && route.cluster
+      ? route.cluster
+      : standaloneName ?? (clusters.find((c) => c.ready) ?? clusters[0])?.name;
+
+  const loadTelemetry = useCallback(async (targetCluster: string | undefined) => {
+    if (!targetCluster) {
+      setTelemetryData({});
+      return;
+    }
+    const [ovRes, poolsRes] = await Promise.allSettled([
+      clusterOverview(targetCluster),
+      listFull(targetCluster, "resourcepools"),
+    ]);
+    let podsRunning: number | undefined;
+    let podsTotal: number | undefined;
+    if (ovRes.status === "fulfilled" && ovRes.value.pods) {
+      podsRunning = ovRes.value.pods.running;
+      podsTotal = ovRes.value.pods.total;
+    }
+    let gpusUsed = 0;
+    let gpusTotal = 0;
+    let nodes = 0;
+    let poolCount: number | undefined;
+    if (poolsRes.status === "fulfilled") {
+      const pools = poolsRes.value ?? [];
+      poolCount = pools.length;
+      for (const p of pools) {
+        const total = Number(getPath(p, "status.totalGPUs") ?? 0);
+        const free = Number(getPath(p, "status.availableGPUs") ?? 0);
+        const n = Number(getPath(p, "status.nodeCount") ?? 0);
+        gpusTotal += total;
+        gpusUsed += Math.max(0, total - free);
+        nodes += n;
+      }
+    }
+    setTelemetryData({
+      cluster: targetCluster,
+      podsRunning,
+      podsTotal,
+      gpusUsed: poolCount !== undefined ? gpusUsed : undefined,
+      gpusTotal: poolCount !== undefined ? gpusTotal : undefined,
+      nodes: poolCount !== undefined ? nodes : undefined,
+      poolCount,
+    });
+  }, []);
 
   const load = useCallback(async () => {
     const hadKey = Boolean(storedKey());
@@ -74,8 +135,6 @@ export function App({ route }: { route: Route }) {
         setClusters(list);
         setError(undefined);
         setAuthRejected(false);
-        // Discover workspaces from the primary cluster so every switcher and
-        // create form offers real tenant names instead of a blank text box.
         const primary = list.find((c) => c.ready) ?? list[0];
         if (primary) {
           try {
@@ -86,7 +145,6 @@ export function App({ route }: { route: Route }) {
               .sort((a, b) => a.localeCompare(b));
             setWorkspaces(names);
           } catch {
-            // Non-admin callers may be scoped to specific workspaces in whoami.
             const scoped = whoRes.status === "fulfilled" ? (whoRes.value.workspaces ?? []) : [];
             setWorkspaces([...scoped].sort((a, b) => a.localeCompare(b)));
           }
@@ -109,25 +167,37 @@ export function App({ route }: { route: Route }) {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), REFRESH_MS);
     const unsubscribe = subscribeKey(() => {
       setHasKey(Boolean(storedKey()));
       void load();
     });
     return () => {
-      window.clearInterval(timer);
       unsubscribe();
     };
   }, [load]);
 
-  // A workspace chosen in another tab — or by the picker on the workspaces page
-  // — applies here too, because the kind queries below read this value.
+  useEffect(() => {
+    if (paused) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void load();
+      void loadTelemetry(activeCluster);
+    }, REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [paused, load, loadTelemetry, activeCluster]);
+
+  useEffect(() => {
+    if (clusters.length > 0 && activeCluster) {
+      void loadTelemetry(activeCluster);
+    }
+  }, [clusters.length, activeCluster, loadTelemetry]);
+
   useEffect(() => subscribeWorkspace(setWorkspaceState), []);
 
   const setWorkspace = useCallback(
     (next: string) => {
       storeWorkspace(next);
-      // Keep the URL honest: a link copied from the bar reopens the same scope.
       if (route.view === "cluster" || route.view === "overview" || route.view === "metering") {
         navigate({ ...route, workspace: next || undefined });
       }
@@ -135,65 +205,124 @@ export function App({ route }: { route: Route }) {
     [route],
   );
 
+  const togglePause = useCallback(() => setPaused((p) => !p), []);
+  const toggleSidebar = useCallback(() => setSidebarOpen((o) => !o), []);
+  const openTerminal = useCallback(() => setTerminalOpen(true), []);
+
   const fleet: Fleet = useMemo(
-    () => ({ clusters, version, whoami: identity, workspaces, error, authRejected, reload: () => void load() }),
-    [clusters, version, identity, workspaces, error, authRejected, load],
+    () => ({
+      clusters,
+      version,
+      whoami: identity,
+      workspaces,
+      error,
+      authRejected,
+      telemetry: {
+        ...telemetryData,
+        paused,
+        togglePause,
+      },
+      shell: {
+        sidebarOpen,
+        toggleSidebar,
+        openTerminal,
+        setStatusText,
+      },
+      reload: () => {
+        void load();
+        void loadTelemetry(activeCluster);
+      },
+    }),
+    [
+      clusters,
+      version,
+      identity,
+      workspaces,
+      error,
+      authRejected,
+      telemetryData,
+      paused,
+      togglePause,
+      sidebarOpen,
+      toggleSidebar,
+      openTerminal,
+      load,
+      loadTelemetry,
+      activeCluster,
+    ],
   );
 
-  const standalone = version?.mode === "standalone";
-  const soleCluster = standalone ? clusters[0] : undefined;
-  const standaloneName = standalone ? (soleCluster?.name ?? version?.cluster) : undefined;
-
-  // Nothing to show and nothing to ask with: the settings page is the only
-  // useful destination, so open on it rather than an empty dashboard. An
-  // expired session is the same situation one level deeper — the key is still
-  // in storage, the hub just rejects it — so the banner says which.
   const noKey = !hasKey;
   const blocked = clusters.length === 0 && (Boolean(error) || noKey);
   const needsSignIn = noKey || (Boolean(error) && clusters.length === 0);
 
-  const body = () => {
+  const renderBody = () => {
     if (!initialized && hasKey && clusters.length === 0) {
       return (
-        <main className="main">
-          <PageHead
+        <>
+          <ViewToolbar
             title={standaloneName ? `Connecting to ${standaloneName}…` : "Connecting…"}
-            lede="Verifying credentials and loading cluster inventory."
+            subtitle="Verifying credentials and loading cluster inventory"
+            fleet={fleet}
           />
-          <div className="card">
-            <div className="skeleton" style={{ width: "45%", marginBottom: 10 }} />
-            <div className="skeleton" style={{ width: "70%" }} />
+          <div className="pane-scroll">
+            <div className="pane-pad">
+              <div className="card">
+                <div className="skeleton" style={{ width: "45%", marginBottom: 10 }} />
+                <div className="skeleton" style={{ width: "70%" }} />
+              </div>
+            </div>
           </div>
-        </main>
+        </>
       );
     }
+
     if (blocked) {
       return (
-        <main className="main">
-          <PageHead
+        <>
+          <ViewToolbar
             title={needsSignIn ? "Sign in" : "Settings"}
-            lede={
-              needsSignIn
-                ? standalone
-                  ? `Sign in to manage cluster ${standaloneName ?? "local"} through this kubeport API gateway, or paste an API key if you were given one.`
-                  : "This console reads the fleet through kp-hub and holds no session of its own. Sign in with your " +
-                    "account, or paste an API key if you were given one."
-                : ""
+            subtitle={
+              standaloneName
+                ? `Cluster ${standaloneName} · authentication required`
+                : "Authenticate with your account or API key"
             }
+            fleet={fleet}
           />
-          {authRejected ? (
-            <div style={{ marginBottom: 16 }}>
-              <Notice
-                kind="error"
-                message="Your saved session or API key was rejected (HTTP 401)."
-                hint="The previous session may have expired or been invalidated after a gateway restart. Sign in again below."
+          <div className="pane-scroll">
+            <div className="pane-pad">
+              <PageHead
+                title={needsSignIn ? "Sign in to KubePort" : "Settings"}
+                lede={
+                  needsSignIn
+                    ? standalone
+                      ? `Sign in to manage cluster ${standaloneName ?? "local"} through this kubeport API gateway, or paste an API key if you were given one.`
+                      : "This console reads the fleet through kp-hub and holds no session of its own. Sign in with your account, or paste an API key."
+                    : ""
+                }
+              />
+              {authRejected ? (
+                <div style={{ marginBottom: 16 }}>
+                  <Notice
+                    kind="error"
+                    message="Your saved session or API key was rejected (HTTP 401)."
+                    hint="The previous session may have expired or been invalidated after a gateway restart. Sign in again below."
+                  />
+                </div>
+              ) : null}
+              <SettingsView
+                embedded
+                route={route}
+                fleet={fleet}
+                workspace={workspace}
+                setWorkspace={setWorkspace}
               />
             </div>
-          ) : null}
-          <SettingsView embedded route={route} fleet={fleet} workspace={workspace} setWorkspace={setWorkspace} />
-        </main>
+          </div>
+        </>
       );
     }
+
     const props = { route, fleet, workspace, setWorkspace };
     switch (route.view) {
       case "cluster":
@@ -209,7 +338,12 @@ export function App({ route }: { route: Route }) {
           return (
             <ClusterView
               {...props}
-              route={{ view: "cluster", cluster: soleCluster.name, tab: route.tab, workspace: route.workspace }}
+              route={{
+                view: "cluster",
+                cluster: soleCluster.name,
+                tab: route.tab,
+                workspace: route.workspace,
+              }}
             />
           );
         }
@@ -218,59 +352,62 @@ export function App({ route }: { route: Route }) {
   };
 
   return (
-    <div className="shell">
-      <TopBar
+    <div className={`shell ${sidebarOpen ? "" : "sidebar-collapsed"}`.trim()}>
+      <Sidebar
         route={route}
         fleet={fleet}
         workspace={workspace}
         setWorkspace={setWorkspace}
-        onTerminal={() => setTerminalOpen(true)}
+        activeCluster={activeCluster}
       />
-      <Sidebar route={route} fleet={fleet} workspace={workspace} />
-      {body()}
-      <TerminalDrawer open={terminalOpen} onClose={() => setTerminalOpen(false)} workspace={workspace} />
+      <div className="workspace-pane">
+        {renderBody()}
+        <StatusBar
+          fleet={fleet}
+          workspace={workspace}
+          activeCluster={activeCluster}
+          statusText={statusText}
+        />
+      </div>
+      <TerminalDrawer
+        open={terminalOpen}
+        onClose={() => setTerminalOpen(false)}
+        workspace={workspace}
+      />
     </div>
   );
 }
 
-function brand() {
-  return (
-    <a className="brand" href={href({ view: "overview" })}>
-      <span className="brand-mark" aria-hidden="true" />
-      <span>
-        <span className="brand-name">kubeport</span>
-        <span className="brand-sub">harbor</span>
-      </span>
-    </a>
-  );
-}
-
-function TopBar({
+function Sidebar({
   route,
   fleet,
   workspace,
   setWorkspace,
-  onTerminal,
+  activeCluster,
 }: {
   route: Route;
   fleet: Fleet;
   workspace: string;
   setWorkspace: (workspace: string) => void;
-  onTerminal: () => void;
+  activeCluster: string | undefined;
 }) {
   const standalone = fleet.version?.mode === "standalone";
   const soleCluster = standalone ? fleet.clusters[0] : undefined;
   const standaloneName = standalone ? (soleCluster?.name ?? fleet.version?.cluster) : undefined;
-  const standaloneLabel = soleCluster
-    ? soleCluster.displayName
-      ? `${soleCluster.displayName} (${soleCluster.name})`
-      : soleCluster.name
-    : standaloneName;
-  const ready = fleet.clusters.filter((c) => c.ready).length;
   const sorted = [...fleet.clusters].sort((a, b) => a.name.localeCompare(b.name));
-  const [draft, setDraft] = useState(workspace);
+  const currentClusterObj = fleet.clusters.find((c) => c.name === activeCluster) ?? soleCluster;
 
-  useEffect(() => setDraft(workspace), [workspace]);
+  const isClusterSurface = route.view === "cluster" || (route.view === "overview" && standalone);
+  const activeTab = isClusterSurface ? (route.tab ?? "resourcepools") : undefined;
+  const scopedWs = workspace || undefined;
+
+  const [collapsed, setCollapsed] = useState<Partial<Record<ResourceCategory, boolean>>>({});
+  const [wsDraft, setWsDraft] = useState(workspace);
+  useEffect(() => setWsDraft(workspace), [workspace]);
+
+  const toggleGroup = (id: ResourceCategory) => {
+    setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const applyWorkspace = (value: string) => {
     const trimmed = value.trim();
@@ -282,51 +419,90 @@ function TopBar({
     }
   };
 
-  const identityLabel = fleet.whoami?.user || fleet.whoami?.principal || "Sign in";
+  // Right-aligned live metric badges on key sidebar items (like 24% / 79% / 830 in screenshot)
+  const gpuPct =
+    fleet.telemetry.gpusTotal && fleet.telemetry.gpusTotal > 0
+      ? `${Math.round(((fleet.telemetry.gpusUsed ?? 0) / fleet.telemetry.gpusTotal) * 100)}%`
+      : fleet.telemetry.poolCount !== undefined
+        ? String(fleet.telemetry.poolCount)
+        : undefined;
+
+  const badgeForResource = (id: string): string | undefined => {
+    if (id === "resourcepools") {
+      return gpuPct;
+    }
+    return undefined;
+  };
+
+  const footTitle =
+    currentClusterObj?.displayName ||
+    currentClusterObj?.name ||
+    standaloneName ||
+    "KubePort Hub";
+  const footSubParts = [
+    fleet.whoami?.user || fleet.whoami?.principal || "Not signed in",
+    fleet.version?.version ? `v${fleet.version.version}` : undefined,
+  ].filter(Boolean);
 
   return (
-    <header className="topbar">
-      {brand()}
-      <div className="topbar-scopes">
-        {standaloneName ? (
-          <a
-            className="switcher"
-            href={href({ view: "cluster", cluster: standaloneName, workspace: workspace || undefined })}
-            style={{ textDecoration: "none", color: "inherit" }}
-          >
-            <span className="eyebrow">cluster</span>
-            <span className="mono">{standaloneLabel}</span>
-          </a>
-        ) : (
-          <label className="switcher">
-            <span className="eyebrow">cluster</span>
+    <aside className="sidebar" aria-label="Sidebar">
+      {/* Top sidebar chrome: brand + collapse toggle matching screenshot */}
+      <div className="sidebar-head">
+        <a className="brand" href={href({ view: "overview", workspace: scopedWs })}>
+          <span className="brand-mark" aria-hidden="true">
+            K
+          </span>
+          <span className="brand-name">KubePort</span>
+          <span className="brand-tag">{standalone ? "local" : "hub"}</span>
+        </a>
+        <button
+          type="button"
+          className="icon-btn ghost"
+          onClick={fleet.shell.toggleSidebar}
+          title="Hide sidebar"
+          aria-label="Hide sidebar"
+        >
+          <SidebarToggleIcon />
+        </button>
+      </div>
+
+      {/* Compact Cluster & Workspace Scope Selectors */}
+      <div className="sidebar-scopes">
+        {!standalone && fleet.clusters.length > 0 ? (
+          <label className="scope-control">
+            <span className="scope-label">Cluster</span>
             <select
               aria-label="Cluster"
               value={route.view === "cluster" ? (route.cluster ?? "") : ""}
               onChange={(ev) => {
                 const name = ev.target.value;
                 if (name) {
-                  navigate({ view: "cluster", cluster: name, tab: "devboxes", workspace: workspace || undefined });
+                  navigate({
+                    view: "cluster",
+                    cluster: name,
+                    tab: activeTab ?? "resourcepools",
+                    workspace: scopedWs,
+                  });
                 } else {
-                  navigate({ view: "overview", workspace: workspace || undefined });
+                  navigate({ view: "overview", workspace: scopedWs });
                 }
               }}
             >
-              <option value="">All clusters · {ready}/{fleet.clusters.length} ready</option>
+              <option value="">All ({fleet.clusters.length})</option>
               {sorted.map((c) => (
                 <option key={c.name} value={c.name}>
-                  {c.displayName ? `${c.displayName} (${c.name})` : c.name} · {c.ready ? "ready" : c.phase || "unknown"}
+                  {c.displayName || c.name}
                 </option>
               ))}
             </select>
           </label>
-        )}
+        ) : null}
 
-        <label className="switcher">
-          <span className="eyebrow">workspace</span>
+        <label className="scope-control">
+          <span className="scope-label">NS</span>
           {fleet.workspaces.length > 0 ? (
             <select
-              aria-label="Workspace"
+              aria-label="Workspace scope"
               value={workspace}
               onChange={(ev) => applyWorkspace(ev.target.value)}
             >
@@ -343,129 +519,111 @@ function TopBar({
           ) : (
             <input
               type="text"
-              aria-label="Workspace"
-              placeholder="all workspaces"
-              value={draft}
+              aria-label="Workspace scope"
+              placeholder="All workspaces"
+              value={wsDraft}
               spellCheck={false}
               autoComplete="off"
-              onChange={(ev) => setDraft(ev.target.value)}
+              onChange={(ev) => setWsDraft(ev.target.value)}
               onKeyDown={(ev) => {
                 if (ev.key === "Enter") {
-                  applyWorkspace(draft);
+                  applyWorkspace(wsDraft);
                 }
               }}
               onBlur={() => {
-                if (draft.trim() !== workspace) {
-                  applyWorkspace(draft);
+                if (wsDraft.trim() !== workspace) {
+                  applyWorkspace(wsDraft);
                 }
               }}
             />
           )}
         </label>
       </div>
-      <div className="topbar-actions">
-        <button className="btn terminal-trigger" onClick={onTerminal} title="Open the web terminal">
-          <TerminalIcon />
-          <span>Terminal</span>
-        </button>
-        <a
-          className={`btn ${route.view === "settings" ? "active" : ""}`.trim()}
-          href={href({ view: "settings" })}
-          title="Credentials, sign-in & API keys"
-        >
-          <KeyIcon />
-          <span>{identityLabel}</span>
-        </a>
-      </div>
-    </header>
-  );
-}
 
-function Sidebar({ route, fleet, workspace }: { route: Route; fleet: Fleet; workspace: string }) {
-  const standalone = fleet.version?.mode === "standalone";
-  const soleCluster = standalone ? fleet.clusters[0] : undefined;
-  const standaloneName = standalone ? (soleCluster?.name ?? fleet.version?.cluster) : undefined;
-  const ready = fleet.clusters.filter((c) => c.ready).length;
-  const sorted = [...fleet.clusters].sort((a, b) => a.name.localeCompare(b.name));
-
-  // Target cluster for platform resource links in the sidebar.
-  const activeCluster =
-    route.view === "cluster" && route.cluster
-      ? route.cluster
-      : standaloneName ?? (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name;
-
-  const isClusterSurface = route.view === "cluster" || (route.view === "overview" && standalone);
-  const activeTab = isClusterSurface ? (route.tab ?? "resourcepools") : undefined;
-  const scopedWs = workspace || undefined;
-
-  const [collapsed, setCollapsed] = useState<Partial<Record<ResourceCategory, boolean>>>({});
-  const toggleGroup = (id: ResourceCategory) => {
-    setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  return (
-    <aside className="sidebar">
+      {/* Categorized macOS Sidebar Navigation */}
       <nav className="nav" aria-label="Platform navigation">
-        {standaloneName ? (
-          <>
-            <div className="nav-label eyebrow">Single cluster</div>
-            <a
-              href={href({ view: "cluster", cluster: standaloneName, tab: "resourcepools", workspace: scopedWs })}
-              title={soleCluster?.displayName || standaloneName}
-            >
-              <span className="row" style={{ minWidth: 0 }}>
-                <span className={`dot ${soleCluster?.ready ? "on" : ""}`.trim()} />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {soleCluster?.displayName || standaloneName}
-                </span>
-              </span>
-              <span className="count">local</span>
-            </a>
-          </>
-        ) : (
-          <>
-            <div className="nav-label eyebrow">Aggregation plane</div>
-            <a href={href({ view: "overview", workspace: scopedWs })} className={route.view === "overview" ? "active" : ""}>
-              Overview
-              <span className="count">{fleet.clusters.length}</span>
-            </a>
-            {sorted.length > 0 ? (
-              <div className="nav">
-                <div className="nav-label eyebrow">Compute clusters</div>
-                {sorted.map((c) => (
+        {/* Top-level pinned items (matching 概览 / 进程 / 连接 in screenshot) */}
+        {!standalone ? (
+          <SidebarLink
+            id="overview"
+            label="Fleet Overview"
+            hrefUrl={href({ view: "overview", workspace: scopedWs })}
+            active={route.view === "overview"}
+            badge={fleet.clusters.length > 0 ? String(fleet.clusters.length) : undefined}
+          />
+        ) : null}
+
+        {activeCluster ? (
+          <SidebarLink
+            id="resourcepools"
+            label="Resource Pools"
+            hrefUrl={href({
+              view: "cluster",
+              cluster: activeCluster,
+              tab: "resourcepools",
+              workspace: scopedWs,
+            })}
+            active={activeTab === "resourcepools"}
+            badge={gpuPct}
+          />
+        ) : null}
+
+        <SidebarLink
+          id="workspaces"
+          label="Workspaces"
+          hrefUrl={href({ view: "workspace" })}
+          active={route.view === "workspace" || activeTab === "workspaces"}
+          badge={fleet.workspaces.length > 0 ? String(fleet.workspaces.length) : undefined}
+        />
+
+        {/* Multi-cluster quick jump list */}
+        {!standalone && sorted.length > 0 ? (
+          <div className="nav-group">
+            <div className="nav-group-head" style={{ cursor: "default" }}>
+              <span>Clusters</span>
+              <span className="nav-badge">{sorted.length}</span>
+            </div>
+            <div className="nav-group-items">
+              {sorted.map((c) => {
+                const isActive = route.view === "cluster" && route.cluster === c.name;
+                return (
                   <a
                     key={c.name}
-                    href={href({ view: "cluster", cluster: c.name, tab: activeTab ?? "resourcepools", workspace: scopedWs })}
-                    className={route.view === "cluster" && route.cluster === c.name ? "active" : ""}
+                    className={`nav-item ${isActive ? "active" : ""}`.trim()}
+                    href={href({
+                      view: "cluster",
+                      cluster: c.name,
+                      tab: activeTab ?? "resourcepools",
+                      workspace: scopedWs,
+                    })}
                   >
-                    <span className="row" style={{ minWidth: 0 }}>
-                      <span className={`dot ${c.ready ? "on" : ""}`.trim()} />
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {c.displayName || c.name}
-                      </span>
+                    <span className="nav-item-left">
+                      <span className={`cluster-dot ${c.ready ? "on" : ""}`.trim()} />
+                      <span className="nav-item-label">{c.displayName || c.name}</span>
                     </span>
-                    <span className="count">{c.connectMode === "Tunnel" ? "tunnel" : "direct"}</span>
+                    <span className="nav-badge">
+                      {c.connectMode === "Tunnel" ? "tunnel" : "direct"}
+                    </span>
                   </a>
-                ))}
-              </div>
-            ) : null}
-          </>
-        )}
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
+        {/* Categorized Platform Sections */}
         {CATEGORIES.map((cat) => {
           const catResources = RESOURCES.filter((r) => {
             if (r.category !== cat.id) {
               return false;
             }
-            // Workspaces has a dedicated rich management page (`#/workspaces`),
-            // rendered as the first item under Cluster & Tenancy below.
-            if (cat.id === "tenancy" && r.id === "workspaces") {
+            // Workspaces & ResourcePools are promoted to the top quick section.
+            if (r.id === "workspaces" || r.id === "resourcepools") {
               return false;
             }
             return true;
           });
           const hasActiveItem =
-            (cat.id === "tenancy" && (route.view === "workspace" || activeTab === "workspaces")) ||
             (cat.id === "ops" && route.view === "metering") ||
             catResources.some((r) => activeTab === r.id);
           const isCollapsed = Boolean(collapsed[cat.id]) && !hasActiveItem;
@@ -474,48 +632,43 @@ function Sidebar({ route, fleet, workspace }: { route: Route; fleet: Fleet; work
             <div key={cat.id} className="nav-group">
               <button
                 type="button"
-                className="nav-group-head eyebrow"
+                className="nav-group-head"
                 aria-expanded={!isCollapsed}
                 onClick={() => toggleGroup(cat.id)}
               >
                 <span>{cat.label}</span>
-                <span className={`chev ${isCollapsed ? "collapsed" : ""}`.trim()} aria-hidden="true">
+                <span
+                  className={`chev ${isCollapsed ? "collapsed" : ""}`.trim()}
+                  aria-hidden="true"
+                >
                   ▾
                 </span>
               </button>
               {!isCollapsed ? (
                 <div className="nav-group-items">
-                  {cat.id === "tenancy" ? (
-                    <a
-                      href={href({ view: "workspace" })}
-                      className={route.view === "workspace" || activeTab === "workspaces" ? "active" : ""}
-                    >
-                      <span>Workspaces</span>
-                      {fleet.workspaces.length > 0 ? <span className="count">{fleet.workspaces.length}</span> : null}
-                    </a>
-                  ) : null}
                   {cat.id === "ops" ? (
-                    <a
-                      href={href({ view: "metering", workspace: scopedWs })}
-                      className={route.view === "metering" ? "active" : ""}
-                    >
-                      <span>Metering</span>
-                    </a>
+                    <SidebarLink
+                      id="metering"
+                      label="Metering"
+                      hrefUrl={href({ view: "metering", workspace: scopedWs })}
+                      active={route.view === "metering"}
+                    />
                   ) : null}
                   {activeCluster
                     ? catResources.map((r) => (
-                        <a
+                        <SidebarLink
                           key={r.id}
-                          href={href({
+                          id={r.id}
+                          label={r.label}
+                          hrefUrl={href({
                             view: "cluster",
                             cluster: activeCluster,
                             tab: r.id,
                             workspace: scopedWs,
                           })}
-                          className={activeTab === r.id ? "active" : ""}
-                        >
-                          <span>{r.label}</span>
-                        </a>
+                          active={activeTab === r.id}
+                          badge={badgeForResource(r.id)}
+                        />
                       ))
                     : null}
                 </div>
@@ -523,56 +676,129 @@ function Sidebar({ route, fleet, workspace }: { route: Route; fleet: Fleet; work
             </div>
           );
         })}
-
-        <div className="nav-group">
-          <div className="nav-label eyebrow">System</div>
-          <a href={href({ view: "settings" })} className={route.view === "settings" ? "active" : ""}>
-            Credentials & keys
-          </a>
-        </div>
       </nav>
 
+      {/* Pinned macOS Footer (matches "MacBook Pro / Apple M1 Pro + ⚙") */}
       <div className="sidebar-foot">
-        {fleet.whoami?.user ? (
-          <div>
-            <div className="eyebrow">Signed in</div>
-            <div className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-              {fleet.whoami.user}
-            </div>
-            {fleet.whoami.tenant || (fleet.whoami.adminTenants && fleet.whoami.adminTenants.length > 0) ? (
-              <div className="mono muted" style={{ fontSize: 11, overflow: "hidden", textOverflow: "ellipsis" }}>
-                tenant: {fleet.whoami.tenant || fleet.whoami.adminTenants?.join(", ")}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-        <div>
-          <div className="eyebrow">{standalone ? "Cluster API" : "Hub"}</div>
-          <div className="mono muted">
-            {standalone
-              ? `v${fleet.version?.version ?? "—"} · ${fleet.version?.cluster ?? soleCluster?.name ?? "local"}`
-              : `v${fleet.version?.version ?? "—"} · ${ready}/${fleet.clusters.length} ready`}
-          </div>
+        <div className="sidebar-foot-meta" title={`${footTitle} — ${footSubParts.join(" · ")}`}>
+          <div className="sidebar-foot-title">{footTitle}</div>
+          <div className="sidebar-foot-sub">{footSubParts.join(" · ")}</div>
+        </div>
+        <div className="sidebar-foot-actions">
+          <button
+            type="button"
+            className="icon-btn ghost"
+            onClick={fleet.shell.openTerminal}
+            title="Open Web Terminal"
+            aria-label="Open Web Terminal"
+          >
+            <TerminalIcon />
+          </button>
+          <a
+            className={`icon-btn ghost ${route.view === "settings" ? "active" : ""}`.trim()}
+            href={href({ view: "settings" })}
+            title="Credentials, Sign-in & Settings"
+            aria-label="Settings"
+          >
+            <GearGlyph size={14} />
+          </a>
         </div>
       </div>
     </aside>
   );
 }
 
-function TerminalIcon() {
+function SidebarLink({
+  id,
+  label,
+  hrefUrl,
+  active,
+  badge,
+}: {
+  id: string;
+  label: string;
+  hrefUrl: string;
+  active: boolean;
+  badge?: string;
+}) {
+  const { color, glyph } = resourceVisual(id);
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.2" />
-      <path d="M4.5 6.5 6.8 8.5 4.5 10.5M8.5 10.5h3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <a className={`nav-item ${active ? "active" : ""}`.trim()} href={hrefUrl}>
+      <span className="nav-item-left">
+        <NavBadge color={color} active={active}>
+          {glyph}
+        </NavBadge>
+        <span className="nav-item-label">{label}</span>
+      </span>
+      {badge ? <span className="nav-badge">{badge}</span> : null}
+    </a>
   );
 }
 
-function KeyIcon() {
+function StatusBar({
+  fleet,
+  workspace,
+  activeCluster,
+  statusText,
+}: {
+  fleet: Fleet;
+  workspace: string;
+  activeCluster: string | undefined;
+  statusText: string;
+}) {
+  const { telemetry } = fleet;
+  const readyCount = fleet.clusters.filter((c) => c.ready).length;
+  const defaultLeft = [
+    activeCluster ? `Cluster: ${activeCluster}` : `${readyCount}/${fleet.clusters.length} clusters ready`,
+    workspace ? `Workspace: ${workspace}` : "All workspaces",
+  ].join(" · ");
+
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="5.5" cy="8" r="2.5" stroke="currentColor" strokeWidth="1.2" />
-      <path d="M8 8h6.5M12 8v2.5M14 8v2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-    </svg>
+    <footer className="statusbar" aria-label="Cluster telemetry status">
+      <div className="statusbar-left">{statusText || defaultLeft}</div>
+      <div className="statusbar-right">
+        {telemetry.gpusTotal !== undefined && telemetry.gpusTotal > 0 ? (
+          <span className="status-metric" title="Allocated / Total GPUs across ResourcePools">
+            <span className="status-dot blue" />
+            <span>GPU</span>
+            <strong>
+              {telemetry.gpusUsed ?? 0}/{telemetry.gpusTotal}
+            </strong>
+          </span>
+        ) : telemetry.nodes !== undefined && telemetry.nodes > 0 ? (
+          <span className="status-metric" title="Total nodes across ResourcePools">
+            <span className="status-dot blue" />
+            <span>Nodes</span>
+            <strong>{telemetry.nodes}</strong>
+          </span>
+        ) : null}
+
+        {telemetry.podsTotal !== undefined ? (
+          <span className="status-metric" title="Running / Total pods in cluster">
+            <span className="status-dot green" />
+            <span>Pods</span>
+            <strong>
+              {telemetry.podsRunning ?? 0}/{telemetry.podsTotal}
+            </strong>
+          </span>
+        ) : null}
+
+        <span className="status-metric" title="Active workspaces in cluster">
+          <span className="status-dot orange" />
+          <span>Workspaces</span>
+          <strong>{fleet.workspaces.length}</strong>
+        </span>
+
+        <button
+          type="button"
+          className="status-metric status-metric-btn"
+          onClick={telemetry.togglePause}
+          title={telemetry.paused ? "Auto-refresh paused (click to resume)" : "Auto-refresh active (click to pause)"}
+        >
+          <span className={`status-dot ${telemetry.paused ? "gray" : "teal"}`.trim()} />
+          <span>{telemetry.paused ? "Paused" : "Live"}</span>
+        </button>
+      </div>
+    </footer>
   );
 }

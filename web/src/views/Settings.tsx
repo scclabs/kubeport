@@ -31,7 +31,7 @@ import {
 import { navigate } from "../router";
 import { ssoFailure } from "../document";
 import type { ViewProps } from "../viewprops";
-import { Notice, PageHead, Pill } from "../ui";
+import { Notice, Pill, ViewToolbar } from "../ui";
 
 const SSH_STORAGE = "kp.sshPublicKeys";
 
@@ -82,6 +82,14 @@ function landingRoute(version?: VersionInfo) {
 }
 
 export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embedded?: boolean }) {
+  useEffect(() => {
+    if (!embedded) {
+      fleet.shell.setStatusText(
+        `Settings · ${fleet.whoami?.user || fleet.whoami?.principal || "unauthenticated"}`,
+      );
+    }
+  }, [embedded, fleet.whoami?.user, fleet.whoami?.principal, fleet.shell]);
+
   const content = (
     <div className="detail-grid">
       <div className="stack">
@@ -99,13 +107,16 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
     return content;
   }
   return (
-    <main className="main">
-      <PageHead
+    <>
+      <ViewToolbar
         title="Settings"
-        lede="This console is a thin client over the gateway's semantic API. Everything it can do, `kpctl` can do with the same credential."
+        subtitle="Credentials, sign-in sessions, API keys, and SSH public keys"
+        fleet={fleet}
       />
-      {content}
-    </main>
+      <div className="pane-scroll">
+        <div className="pane-pad">{content}</div>
+      </div>
+    </>
   );
 }
 

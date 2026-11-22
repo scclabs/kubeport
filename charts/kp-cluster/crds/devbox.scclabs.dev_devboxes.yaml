@@ -150,12 +150,11 @@ spec:
                   description: DevBoxVolume mounts one storage object into a devbox.
                   properties:
                     kind:
-                      description: Kind is sharedVolume | objectMount | objectStorage
-                        | publicData | pvc.
+                      description: Kind is sharedVolume | objectMount | publicData
+                        | pvc.
                       enum:
                       - sharedVolume
                       - objectMount
-                      - objectStorage
                       - publicData
                       - pvc
                       type: string
@@ -164,76 +163,15 @@ spec:
                         path.
                       type: string
                     name:
-                      description: Name is the referenced object name (or logical
-                        mount identifier for kind=objectStorage).
+                      description: Name is the referenced object name.
                       type: string
-                    objectStorage:
-                      description: |-
-                        ObjectStorage configures an inline S3-compatible bucket mounted directly
-                        into the devbox via a GeeseFS FUSE sidecar when kind=objectStorage.
-                      properties:
-                        bucket:
-                          description: Bucket is the bucket name to mount.
-                          minLength: 1
-                          type: string
-                        cacheSizeGiB:
-                          description: CacheSizeGiB sizes the local disk cache backed
-                            by EmptyDir (0 uses memory cache only).
-                          format: int32
-                          minimum: 0
-                          type: integer
-                        credentialSecretRef:
-                          description: |-
-                            CredentialSecretRef names a Secret in the workspace namespace containing
-                            access-key and secret-key (omit for anonymous public buckets).
-                          type: string
-                        endpoint:
-                          description: |-
-                            Endpoint is the S3-compatible service endpoint (e.g. https://s3.amazonaws.com
-                            or http://minio.kubeport-system.svc:9000).
-                          minLength: 1
-                          type: string
-                        extraArgs:
-                          description: ExtraArgs appends additional GeeseFS CLI flags
-                            (e.g. --no-checksum, --subdomain, --no-verify-ssl).
-                          items:
-                            type: string
-                          type: array
-                        memoryLimitMB:
-                          description: MemoryLimitMB bounds GeeseFS's in-memory data
-                            cache (--memory-limit, default 1000).
-                          format: int32
-                          minimum: 0
-                          type: integer
-                        prefix:
-                          description: Prefix narrows the mount to a key prefix inside
-                            the bucket.
-                          type: string
-                        region:
-                          description: Region is the object store region (optional
-                            when auto-detected or for MinIO).
-                          type: string
-                        type:
-                          default: S3
-                          description: Type is the object store flavor (S3, TOS, OSS,
-                            MinIO). Defaults to S3.
-                          enum:
-                          - S3
-                          - TOS
-                          - OSS
-                          - MinIO
-                          type: string
-                      required:
-                      - bucket
-                      - endpoint
-                      type: object
                     readOnly:
                       description: ReadOnly mounts the volume read-only.
                       type: boolean
                     subPath:
                       description: |-
-                        SubPath mounts a sub directory of the volume. For kind=objectMount and
-                        kind=objectStorage, subPath is appended to the bucket key prefix.
+                        SubPath mounts a sub directory of the volume. For kind=objectMount,
+                        subPath is appended to the ObjectMount's bucket key prefix.
                       type: string
                   required:
                   - kind

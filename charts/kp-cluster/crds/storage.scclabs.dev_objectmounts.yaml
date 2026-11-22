@@ -52,22 +52,38 @@ spec:
           metadata:
             type: object
           spec:
-            description: ObjectMountSpec declares a bucket mount with local caching.
+            description: ObjectMountSpec declares a bucket mount with optional local
+              caching and GeeseFS tuning.
             properties:
               bucket:
                 description: Bucket is the bucket name.
                 type: string
               cacheSizeGiB:
-                description: CacheSizeGiB sizes the local read cache (0 disables caching).
+                description: CacheSizeGiB sizes the local disk read cache (0 disables
+                  disk caching).
                 format: int32
+                minimum: 0
                 type: integer
               credentialSecretRef:
-                description: CredentialSecretRef names the secret with access-key
-                  / secret-key.
+                description: |-
+                  CredentialSecretRef names the secret with access-key / secret-key
+                  (omit for anonymous public buckets).
                 type: string
               endpoint:
                 description: Endpoint is the service endpoint, e.g. s3.cn-north-1.amazonaws.com.cn.
                 type: string
+              extraArgs:
+                description: ExtraArgs appends additional GeeseFS CLI flags (e.g.
+                  --no-checksum, --subdomain, --no-verify-ssl).
+                items:
+                  type: string
+                type: array
+              memoryLimitMB:
+                description: MemoryLimitMB bounds GeeseFS's in-memory data cache (--memory-limit,
+                  default 1000).
+                format: int32
+                minimum: 0
+                type: integer
               mountPath:
                 default: /mnt/object
                 description: MountPath is the in-pod mount path.
@@ -94,7 +110,6 @@ spec:
                 type: string
             required:
             - bucket
-            - credentialSecretRef
             - endpoint
             - type
             - workspace

@@ -27,7 +27,7 @@ apis/devbox, apis/storage, apis/workspace; StatefulSet/Pod; overlayfs
 
 ## Contract
 
-- Owns `DevBox`, `DevBoxVolume`, `DevBoxObjectStorage`.
+- Owns `DevBox`, `DevBoxVolume`.
 - Emits the box's pod and, when `sshEnabled` is set, its Service.
 - Emits the system-disk claim mounted at `DevBoxUpperDirSubPath` (`upper/`).
   That subpath is the contract: it is what makes pause and resume keep the
@@ -35,10 +35,9 @@ apis/devbox, apis/storage, apis/workspace; StatefulSet/Pod; overlayfs
   state on the next restart.
 - Supports direct object storage mounting via GeeseFS native sidecars (`initContainers`
   with `restartPolicy: Always`, `Bidirectional` → `HostToContainer` mount propagation)
-  for both `kind: objectMount` (referencing a workspace `storage.scclabs.dev/v1alpha1`
-  `ObjectMount`) and `kind: objectStorage` (inline S3-compatible bucket config).
-  `cloudDisk` is not supported in `DevBox` and is rejected by both CRD validation
-  and `devboxpack.ValidateVolumes`.
+  for `kind: objectMount` referencing a workspace `storage.scclabs.dev/v1alpha1`
+  `ObjectMount` CR. `cloudDisk` is not supported in `DevBox` and is rejected by
+  both CRD validation and `devboxpack.ValidateVolumes`.
 - Emits the authorized-keys Secret, merged from every `SSHKey` in the workspace,
   so a key added to the tenant reaches running boxes without a rebuild.
 - Consumes `ImagePullSecretName` and `DevBoxDockerConfigSecret` by constant; it

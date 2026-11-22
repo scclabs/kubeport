@@ -89,63 +89,21 @@ type DevBoxSpec struct {
 
 // DevBoxVolume mounts one storage object into a devbox.
 type DevBoxVolume struct {
-	// Kind is sharedVolume | objectMount | objectStorage | publicData | pvc.
-	// +kubebuilder:validation:Enum=sharedVolume;objectMount;objectStorage;publicData;pvc
+	// Kind is sharedVolume | objectMount | publicData | pvc.
+	// +kubebuilder:validation:Enum=sharedVolume;objectMount;publicData;pvc
 	Kind string `json:"kind"`
-	// Name is the referenced object name (or logical mount identifier for kind=objectStorage).
+	// Name is the referenced object name.
 	Name string `json:"name"`
 	// MountPath overrides the object's conventional mount path.
 	// +optional
 	MountPath string `json:"mountPath,omitempty"`
-	// SubPath mounts a sub directory of the volume. For kind=objectMount and
-	// kind=objectStorage, subPath is appended to the bucket key prefix.
+	// SubPath mounts a sub directory of the volume. For kind=objectMount,
+	// subPath is appended to the ObjectMount's bucket key prefix.
 	// +optional
 	SubPath string `json:"subPath,omitempty"`
 	// ReadOnly mounts the volume read-only.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
-	// ObjectStorage configures an inline S3-compatible bucket mounted directly
-	// into the devbox via a GeeseFS FUSE sidecar when kind=objectStorage.
-	// +optional
-	ObjectStorage *DevBoxObjectStorage `json:"objectStorage,omitempty"`
-}
-
-// DevBoxObjectStorage declares an inline S3-compatible bucket mounted directly
-// into a DevBox pod via GeeseFS (https://github.com/yandex-cloud/geesefs).
-type DevBoxObjectStorage struct {
-	// Type is the object store flavor (S3, TOS, OSS, MinIO). Defaults to S3.
-	// +kubebuilder:validation:Enum=S3;TOS;OSS;MinIO
-	// +kubebuilder:default=S3
-	// +optional
-	Type string `json:"type,omitempty"`
-	// Endpoint is the S3-compatible service endpoint (e.g. https://s3.amazonaws.com
-	// or http://minio.kubeport-system.svc:9000).
-	// +kubebuilder:validation:MinLength=1
-	Endpoint string `json:"endpoint"`
-	// Bucket is the bucket name to mount.
-	// +kubebuilder:validation:MinLength=1
-	Bucket string `json:"bucket"`
-	// Prefix narrows the mount to a key prefix inside the bucket.
-	// +optional
-	Prefix string `json:"prefix,omitempty"`
-	// Region is the object store region (optional when auto-detected or for MinIO).
-	// +optional
-	Region string `json:"region,omitempty"`
-	// CredentialSecretRef names a Secret in the workspace namespace containing
-	// access-key and secret-key (omit for anonymous public buckets).
-	// +optional
-	CredentialSecretRef string `json:"credentialSecretRef,omitempty"`
-	// CacheSizeGiB sizes the local disk cache backed by EmptyDir (0 uses memory cache only).
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	CacheSizeGiB int32 `json:"cacheSizeGiB,omitempty"`
-	// MemoryLimitMB bounds GeeseFS's in-memory data cache (--memory-limit, default 1000).
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	MemoryLimitMB int32 `json:"memoryLimitMB,omitempty"`
-	// ExtraArgs appends additional GeeseFS CLI flags (e.g. --no-checksum, --subdomain, --no-verify-ssl).
-	// +optional
-	ExtraArgs []string `json:"extraArgs,omitempty"`
 }
 
 // DevBoxStatus is the observed devbox lifecycle.

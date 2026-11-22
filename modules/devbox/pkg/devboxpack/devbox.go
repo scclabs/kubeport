@@ -73,16 +73,15 @@ func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *cor
 
 // PodWithPool builds the devbox pod with ResourcePool placement merged with
 // InstanceType scheduling constraints, /dev/shm, persistent user directories,
-// inline GeeseFS object storage mounts, and a deterministic pod-spec-hash annotation.
+// and a deterministic pod-spec-hash annotation.
 func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) *corev1.Pod {
 	return PodWithObjectMounts(db, pool, it, nil)
 }
 
 // PodWithObjectMounts builds the devbox pod with ResourcePool placement merged
 // with InstanceType scheduling constraints, /dev/shm, persistent user
-// directories, direct GeeseFS object storage sidecars (for both kind=objectMount
-// references and inline kind=objectStorage mounts), and a deterministic
-// pod-spec-hash annotation.
+// directories, direct GeeseFS object storage sidecars (for kind=objectMount
+// references), and a deterministic pod-spec-hash annotation.
 func PodWithObjectMounts(
 	db *devboxv1alpha1.DevBox,
 	pool *workspacev1alpha1.ResourcePoolSpec,
@@ -158,10 +157,9 @@ func PodWithObjectMounts(
 		mounts = append(mounts, mount)
 	}
 
-	// Direct object storage mounts (kind=objectMount and kind=objectStorage)
-	// are realized as privileged GeeseFS native sidecars sharing a single
-	// EmptyDir whose mounts propagate HostToContainer into the unprivileged
-	// main container.
+	// Direct object storage mounts (kind=objectMount) are realized as
+	// privileged GeeseFS native sidecars sharing a single EmptyDir whose
+	// mounts propagate HostToContainer into the unprivileged main container.
 	resolvedObjMounts := resolveObjectMountsBestEffort(db, objectMounts)
 	if len(resolvedObjMounts) > 0 {
 		hostToContainer := corev1.MountPropagationHostToContainer
@@ -359,8 +357,8 @@ func RequireSuspended(db *devboxv1alpha1.DevBox, now time.Time) bool {
 
 // userVolume converts one PVC-backed DevBoxVolume into a pod volume and mount.
 //
-// Direct object storage mounts (kind=objectMount and kind=objectStorage) are
-// handled separately by GeeseFS native sidecars; cloudDisk is not supported.
+// Direct object storage mounts (kind=objectMount) are handled separately by
+// GeeseFS native sidecars; cloudDisk is not supported.
 func userVolume(name string, v *devboxv1alpha1.DevBoxVolume) (*corev1.Volume, corev1.VolumeMount) {
 	mountPath := v.MountPath
 	switch v.Kind {

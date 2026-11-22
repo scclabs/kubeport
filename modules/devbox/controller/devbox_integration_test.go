@@ -129,11 +129,12 @@ func TestDevBoxPreservesSSHEnabledFalse(t *testing.T) {
 
 // TestDevBoxRejectsCloudDiskAndMountsGeeseFSObjectStorage verifies against a
 // real kube-apiserver (envtest) that:
-//  1. The DevBox CRD schema rejects volumes with kind=cloudDisk.
-//  2. A DevBox with both kind=objectMount (referencing a workspace ObjectMount)
-//     and inline kind=objectStorage produces a valid Kubernetes Pod accepted by
-//     the API server with privileged GeeseFS native sidecars and
-//     Bidirectional/HostToContainer mount propagation.
+//  1. The DevBox CRD schema rejects volumes with kind=cloudDisk or kind=objectStorage.
+//  2. The ObjectMount CRD accepts both credentialed and anonymous (empty
+//     credentialSecretRef) specs with memoryLimitMB and extraArgs.
+//  3. A DevBox mounting multiple kind=objectMount CRs produces a valid
+//     Kubernetes Pod accepted by the API server with privileged GeeseFS native
+//     sidecars and Bidirectional/HostToContainer mount propagation.
 func TestDevBoxRejectsCloudDiskAndMountsGeeseFSObjectStorage(t *testing.T) {
 	env := testenv.Start(t)
 	testenv.Manager(t, env, controller.Register)
@@ -150,40 +151,42 @@ func TestDevBoxRejectsCloudDiskAndMountsGeeseFSObjectStorage(t *testing.T) {
 		t.Fatalf("create instancetype: %v", err)
 	}
 
-	// 1. CRD OpenAPI enum validation must reject kind: cloudDisk.
-	badRaw := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": devboxv1alpha1.GroupVersion.String(),
-			"kind":       "DevBox",
-			"metadata": map[string]any{
-				"name":      "bad-clouddisk-box",
-				"namespace": ns,
-			},
-			"spec": map[string]any{
-				"workspace":    "devbox-s3",
-				"resourcePool": "default",
-				"instanceType": "cpu-small",
-				"image":        "busybox:1.36",
-				"volumes": []any{
-					map[string]any{
-						"kind":      "cloudDisk",
-						"name":      "personal-disk",
-						"mountPath": "/mnt/disk",
+	// 1. CRD OpenAPI enum validation must reject both kind: cloudDisk and removed kind: objectStorage.
+	for _, badKind := range []string{"cloudDisk", "objectStorage"} {
+		badRaw := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": devboxv1alpha1.GroupVersion.String(),
+				"kind":       "DevBox",
+				"metadata": map[string]any{
+					"name":      "bad-" + badKind + "-box",
+					"namespace": ns,
+				},
+				"spec": map[string]any{
+					"workspace":    "devbox-s3",
+					"resourcePool": "default",
+					"instanceType": "cpu-small",
+					"image":        "busybox:1.36",
+					"volumes": []any{
+						map[string]any{
+							"kind":      badKind,
+							"name":      "vol-a",
+							"mountPath": "/mnt/vol",
+						},
 					},
 				},
 			},
-		},
-	}
-	badRaw.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   devboxv1alpha1.GroupVersion.Group,
-		Version: devboxv1alpha1.GroupVersion.Version,
-		Kind:    "DevBox",
-	})
-	if err := env.Client.Create(ctx, badRaw); err == nil {
-		t.Fatalf("expected kube-apiserver CRD validation to reject cloudDisk volume on DevBox")
+		}
+		badRaw.SetGroupVersionKind(schema.GroupVersionKind{
+			Group:   devboxv1alpha1.GroupVersion.Group,
+			Version: devboxv1alpha1.GroupVersion.Version,
+			Kind:    "DevBox",
+		})
+		if err := env.Client.Create(ctx, badRaw); err == nil {
+			t.Fatalf("expected kube-apiserver CRD validation to reject %q volume on DevBox", badKind)
+		}
 	}
 
-	// 2. Create credential Secret + workspace ObjectMount CR.
+	// 2. Create credential Secret + credentialed ObjectMount + anonymous ObjectMount CRs.
 	if err := env.Client.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "s3-creds", Namespace: ns},
 		StringData: map[string]string{
@@ -206,13 +209,29 @@ func TestDevBoxRejectsCloudDiskAndMountsGeeseFSObjectStorage(t *testing.T) {
 			MountPath:           "/mnt/datasets",
 			ReadOnly:            true,
 			CacheSizeGiB:        10,
+			MemoryLimitMB:       1024,
+			ExtraArgs:           []string{"--stat-cache-ttl=30s"},
 		},
 	}
 	if err := env.Client.Create(ctx, om); err != nil {
-		t.Fatalf("create objectmount: %v", err)
+		t.Fatalf("create credentialed objectmount: %v", err)
+	}
+	publicOM := &storagev1alpha1.ObjectMount{
+		ObjectMeta: metav1.ObjectMeta{Name: "open-bucket", Namespace: ns},
+		Spec: storagev1alpha1.ObjectMountSpec{
+			Workspace: "devbox-s3",
+			Type:      "S3",
+			Endpoint:  "https://s3.amazonaws.com",
+			Bucket:    "open-datasets",
+			MountPath: "/mnt/open",
+			ReadOnly:  true,
+		},
+	}
+	if err := env.Client.Create(ctx, publicOM); err != nil {
+		t.Fatalf("create anonymous objectmount: %v", err)
 	}
 
-	// 3. Create DevBox mounting both kind=objectMount and inline kind=objectStorage.
+	// 3. Create DevBox mounting both credentialed and anonymous ObjectMount CRs.
 	db := &devboxv1alpha1.DevBox{
 		ObjectMeta: metav1.ObjectMeta{Name: "s3-workbench", Namespace: ns},
 		Spec: devboxv1alpha1.DevBoxSpec{
@@ -221,27 +240,13 @@ func TestDevBoxRejectsCloudDiskAndMountsGeeseFSObjectStorage(t *testing.T) {
 			InstanceType: "cpu-small",
 			Image:        "busybox:1.36",
 			Volumes: []devboxv1alpha1.DevBoxVolume{
-				{
-					Kind: "objectMount",
-					Name: "team-bucket",
-				},
-				{
-					Kind:      "objectStorage",
-					Name:      "inline-minio",
-					MountPath: "/mnt/minio",
-					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-						Type:                "MinIO",
-						Endpoint:            "http://minio.devbox-s3.svc:9000",
-						Bucket:              "checkpoints",
-						CredentialSecretRef: "s3-creds",
-						MemoryLimitMB:       1024,
-					},
-				},
+				{Kind: "objectMount", Name: "team-bucket"},
+				{Kind: "objectMount", Name: "open-bucket"},
 			},
 		},
 	}
 	if err := env.Client.Create(ctx, db); err != nil {
-		t.Fatalf("create devbox with object storage volumes: %v", err)
+		t.Fatalf("create devbox with objectMount volumes: %v", err)
 	}
 
 	podKey := types.NamespacedName{Namespace: ns, Name: devboxpack.PodName(db)}
@@ -263,6 +268,12 @@ func TestDevBoxRejectsCloudDiskAndMountsGeeseFSObjectStorage(t *testing.T) {
 		if sc.SecurityContext == nil || sc.SecurityContext.Privileged == nil || !*sc.SecurityContext.Privileged {
 			t.Fatalf("initContainer[%d] (%s) must be privileged for Bidirectional propagation", i, sc.Name)
 		}
+	}
+	if len(pod.Spec.InitContainers[0].Env) != 2 {
+		t.Fatalf("credentialed sidecar env = %+v, want 2 keys", pod.Spec.InitContainers[0].Env)
+	}
+	if len(pod.Spec.InitContainers[1].Env) != 0 {
+		t.Fatalf("anonymous sidecar env = %+v, want empty", pod.Spec.InitContainers[1].Env)
 	}
 	if len(pod.Spec.Containers) == 0 {
 		t.Fatalf("expected main container")

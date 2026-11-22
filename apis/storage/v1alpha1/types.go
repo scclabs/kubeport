@@ -180,7 +180,7 @@ type ObjectMount struct {
 	Status ObjectMountStatus `json:"status,omitempty"`
 }
 
-// ObjectMountSpec declares a bucket mount with local caching.
+// ObjectMountSpec declares a bucket mount with optional local caching and GeeseFS tuning.
 type ObjectMountSpec struct {
 	// Workspace is the owning tenant.
 	Workspace string `json:"workspace"`
@@ -193,17 +193,28 @@ type ObjectMountSpec struct {
 	// Prefix narrows the mount to a key prefix.
 	// +optional
 	Prefix string `json:"prefix,omitempty"`
-	// CredentialSecretRef names the secret with access-key / secret-key.
-	CredentialSecretRef string `json:"credentialSecretRef"`
+	// CredentialSecretRef names the secret with access-key / secret-key
+	// (omit for anonymous public buckets).
+	// +optional
+	CredentialSecretRef string `json:"credentialSecretRef,omitempty"`
 	// MountPath is the in-pod mount path.
 	// +kubebuilder:default=/mnt/object
+	// +optional
 	MountPath string `json:"mountPath,omitempty"`
 	// ReadOnly mounts the bucket read-only.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
-	// CacheSizeGiB sizes the local read cache (0 disables caching).
+	// CacheSizeGiB sizes the local disk read cache (0 disables disk caching).
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	CacheSizeGiB int32 `json:"cacheSizeGiB,omitempty"`
+	// MemoryLimitMB bounds GeeseFS's in-memory data cache (--memory-limit, default 1000).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MemoryLimitMB int32 `json:"memoryLimitMB,omitempty"`
+	// ExtraArgs appends additional GeeseFS CLI flags (e.g. --no-checksum, --subdomain, --no-verify-ssl).
+	// +optional
+	ExtraArgs []string `json:"extraArgs,omitempty"`
 	// Region is the object store region.
 	// +optional
 	Region string `json:"region,omitempty"`

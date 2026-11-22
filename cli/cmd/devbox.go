@@ -142,10 +142,10 @@ func verbAction(verb string) string {
 }
 
 func newDevboxResize(a *ui.Attributes) *cobra.Command {
-	var instanceType string
+	var instanceType, pool string
 	c := &cobra.Command{
 		Use:   "resize NAME",
-		Short: "Change the instance type, including to and from GPU-less",
+		Short: "Change the instance type (and optionally resource pool), including between CPU and GPU pools",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := hubapi.NewClient(a)
@@ -154,6 +154,9 @@ func newDevboxResize(a *ui.Attributes) *cobra.Command {
 			}
 			var out any
 			body := map[string]any{"instanceType": instanceType}
+			if pool != "" {
+				body["resourcePool"] = pool
+			}
 			path := "/api/v1/devboxes/" + url.PathEscape(args[0]) + ":resize"
 			if err := cl.Post(cmd.Context(), path, body, &out); err != nil {
 				return err
@@ -162,6 +165,7 @@ func newDevboxResize(a *ui.Attributes) *cobra.Command {
 		}),
 	}
 	c.Flags().StringVar(&instanceType, "instance-type", "", "new compute flavor (required)")
+	c.Flags().StringVar(&pool, "pool", "", "optional target resource pool (e.g. switch between CPU and GPU pools)")
 	return c
 }
 

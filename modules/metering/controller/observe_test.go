@@ -82,8 +82,8 @@ func TestPodSubjectFallsBackToThePodName(t *testing.T) {
 	}
 }
 
-func TestPodSubjectMapsAICoderToDevBox(t *testing.T) {
-	pod := runningPod(wellknown.WorkloadAICoder, map[string]string{wellknown.LabelWorkloadKind + "-claim": "box"})
+func TestPodSubjectMapsDevBoxClaim(t *testing.T) {
+	pod := runningPod(wellknown.WorkloadDevBox, map[string]string{wellknown.LabelWorkloadKind + "-claim": "box"})
 	if got := podSubject(pod); got.Kind != "DevBox" || got.Name != "box" {
 		t.Fatalf("subject = %+v", got)
 	}

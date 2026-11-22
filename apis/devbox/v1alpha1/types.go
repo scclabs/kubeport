@@ -37,8 +37,8 @@ type DevBoxSpec struct {
 	// ResourcePool is the scheduling pool.
 	// +kubebuilder:validation:MinLength=1
 	ResourcePool string `json:"resourcePool"`
-	// InstanceType is the compute flavor. A zero-GPU flavor creates a free
-	// CPU-only box.
+	// InstanceType is the compute flavor. A CPU-only flavor (gpu omitted or 0)
+	// creates a CPU-only box; resize may switch both resourcePool and instanceType.
 	// +kubebuilder:validation:MinLength=1
 	InstanceType string `json:"instanceType"`
 	// Suspend controls the runtime state of the box. When set, it takes
@@ -169,70 +169,8 @@ type DevBoxList struct {
 	Items           []DevBox `json:"items"`
 }
 
-// AICoderSpec declares the free coding-assistant instance.
-type AICoderSpec struct {
-	// Workspace is the owning tenant.
-	Workspace string `json:"workspace"`
-	// Image defaults to the platform AICoder image (CPU-only).
-	// +optional
-	Image string `json:"image,omitempty"`
-	// ResourcePool is the pool serving free instances.
-	// +kubebuilder:default=free
-	// +optional
-	ResourcePool string `json:"resourcePool,omitempty"`
-	// InstanceType defaults to the 2C4G free flavor.
-	// +kubebuilder:default="2c4g"
-	// +optional
-	InstanceType string `json:"instanceType,omitempty"`
-	// IdleShutdownMinutes suspends the instance after inactivity.
-	// +kubebuilder:default=15
-	// +optional
-	IdleShutdownMinutes int32 `json:"idleShutdownMinutes,omitempty"`
-	// Repositories is the git workspace mounted into the assistant.
-	// +optional
-	Repositories []string `json:"repositories,omitempty"`
-}
-
-// AICoderStatus is the observed AICoder state.
-type AICoderStatus struct {
-	// +optional
-	Phase string `json:"phase,omitempty"`
-	// WebURL is the browser IDE / terminal URL embedded in the console drawer.
-	// +optional
-	WebURL string `json:"webURL,omitempty"`
-	// +optional
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
-	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=aic,categories=kubeport
-// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-// +kubebuilder:printcolumn:name="URL",type=string,JSONPath=`.status.webURL`
-
-// AICoder is the free 2C4G assisted-coding instance.
-type AICoder struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	Spec   AICoderSpec   `json:"spec,omitempty"`
-	Status AICoderStatus `json:"status,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-
-// AICoderList contains a list of AICoder.
-type AICoderList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []AICoder `json:"items"`
-}
-
 func init() {
 	SchemeBuilder.Register(
 		&DevBox{}, &DevBoxList{},
-		&AICoder{}, &AICoderList{},
 	)
 }

@@ -1,18 +1,18 @@
-# 交互式开发机与轻量工作台模块详细架构设计（`modules/devbox`）
+# 交互式开发机模块详细架构设计（`modules/devbox`）
 
 - **API Group / Version**：`devbox.scclabs.dev/v1alpha1`
-- **前身子项目与原始设计来源**：导入并深度扩充自 `wutz/devpilot` 原始架构规范、平台 PRD v3.0 开发机与 `AICoder` 设计矩阵，以及面向 Agent 的五层数据面验证体系
+- **前身子项目与原始设计来源**：导入并深度扩充自 `wutz/devpilot` 原始架构规范、平台 PRD v3.0 开发机设计矩阵，以及面向 Agent 的五层数据面验证体系
 - **底层生态协同**：网络全闪块存储 CSI（RWO + `VolumeSnapshot`）、Linux 用户空间目录持久化 / Containerd Overlay Snapshotter、POSIX 内存共享卷（`dshm`）、Kubelet `static` CPU Manager、[HAMi](https://project-hami.io/zh/docs)（共享开发机池显存隔离）、`modules/gateway`（`SSHRoute` / `HTTPRoute`）
-- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），围绕**计算槽位瞬态化与开发环境持久化正交分离**，提供交互式 GPU / 0 卡无卡开发机（`DevBox`）与纯 CPU 辅助工作台（`AICoder`）。
+- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），围绕**计算槽位瞬态化与开发环境持久化正交分离**，通过单一 `DevBox` CRD 统一提供 GPU 交互式开发机与纯 CPU 轻量工作台（不再单独拆分 `AICoder` CRD，直接通过纯 CPU `ResourcePool` + CPU `InstanceType` 实现，并支持 CPU 池 ↔ GPU 池无损跨池 `resize`）。
 
 ## 1. 第一性原理推导与系统全景拓扑
 
 交互式算法研发的本质矛盾是**“软件环境状态需连续保留数周，而昂贵 GPU 算力的有效活跃占比往往不足 20%”**。`modules/devbox` 从物理原语上拆解为四个独立子平面：
 
-1. **算力生命周期平面**：开机拉起瞬态 Pod 占用节点槽位，关机（`suspend: true`）立即彻底删除 Pod 100% 释放 GPU/CPU/内存槽位，支持在 `gpu: 0`（无卡纯 CPU 装环境/改代码）与 `gpu: 1/2/4/8`（上卡调试）之间跨节点无损热切换。
+1. **算力生命周期平面**：开机拉起瞬态 Pod 占用节点槽位，关机（`suspend: true`）立即彻底删除 Pod 100% 释放 GPU/CPU/内存槽位，支持在**纯 CPU 资源池 + CPU 规格**（装环境/改代码/数据同步）与 **GPU 资源池 + 1/2/4/8 卡规格**（上卡调试）之间跨池、跨节点无损热切换。
 2. **多层次持久化存储平面**：系统盘 `{devbox}-system` RWO 网络块盘持久化保存用户主目录、Conda/uv/pip 包与 IDE 插件；个人云盘 `CloudDisk`（最多 5 块）保存个人实验资产；共享并行存储 `SharedVolume` 与只读 `PublicData`/`Catalog` 实现与下游分布式训练、推理服务的零拷贝数据贯通。
 3. **多协议接入与容器构建平面**：内置 `sshd (:2222)` 联动 `SSHGateway` 单端口用户名路由（兼容 [Cilium BGP](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/) 三层直连与 Overlay 反向隧道），内置 Web Terminal / VS Code Remote-SSH / TensorBoard / Web 端口安全预览（`extraPorts`），并支持按需开启安全容器内构建能力（Rootless BuildKit / `nerdctl` + 免密仓库凭据自动注入）。
-4. **纯 CPU 辅助分流平面（`AICoder`）**：复用同一套纯函数模板引擎，在纯 CPU 辅助池提供轻量常驻工作台（承载代码同步、公网模型拉取、跨可用区 `rsync` 传输与 `crane` 镜像检查），避免用 GPU 开发机跑纯 I/O 等待任务。
+4. **纯 CPU 辅助池分流与零 GPU 隔离平面**：统一复用 `DevBox`（不再维护独立 `AICoder` CRD/控制器），在纯 CPU 辅助资源池（如 `cpu-aux` / `billingMode: free`）配合 CPU `InstanceType`（`gpu` 为 `0` 或省略）与轻量工具箱镜像承接代码同步、公网模型拉取、跨可用区 `rsync` 传输与 `crane` 镜像检查；同时对所有 `gpu == 0` 的 Pod 自动注入 `NVIDIA_VISIBLE_DEVICES=void` 防御性隔离，防止在共享 GPU 节点上误暴露宿主机显卡。
 
 ```mermaid
 graph TD
@@ -20,7 +20,7 @@ graph TD
     User -->|Web Terminal / Jupyter / TensorBoard| HTTPGW["七层 Gateway + kp-hub 鉴权"]
 
     subgraph "租户主命名空间 ({workspace})"
-        CR["DevBox / AICoder CR"] --> Ctrl["DevBoxReconciler / AICoderReconciler<br/>(纯函数包 devboxpack)"]
+        CR["DevBox CR<br/>(GPU 规格 或 纯 CPU 规格)"] --> Ctrl["DevBoxReconciler<br/>(纯函数包 devboxpack)"]
         Ctrl --> Pod["开发机瞬态 Pod<br/>Init: 环境目录种子初始化<br/>Main: sshd (:2222, oom_score_adj=-500)"]
         Ctrl --> Svc["ClusterIP Service + {box}-hostkey Secret"]
         Ctrl --> SSHR["SSHRoute + 预览 HTTPRoute"]
@@ -39,19 +39,13 @@ graph TD
 
 ```text
 apis/devbox/v1alpha1/
-  types.go                        # DevBox, DevBoxVolume, ExtraPort, AICoder
+  types.go                        # DevBox, DevBoxVolume
 modules/devbox/
   AGENTS.md
   pkg/devboxpack/
-    pod.go                        # 纯函数: Pod(box, pool, it, opts) 渲染 InitContainer、主容器、探针与安全上下文
-    spec_hash.go                  # 纯函数: ComputePodSpecHash(box, pool, it) 确定性拓扑摘要计算
-    storage.go                    # 纯函数: SystemDiskPVC、最多 5 块 CloudDisk 校验、dshm 计算与 7 类卷挂载组装
-    env.go                        # 纯函数: CPUSet/NUMA 发现脚本、SSH MOTD 横幅渲染、持久化包管理器环境变量注入
-    network.go                    # 纯函数: Service、{box}-hostkey Ed25519 密钥对、SSHRoute 与预览 HTTPRoute 渲染
-    idle.go                       # 纯函数: EvaluateIdleState(now, box) 计算倒计时告警窗口、单次豁免与到期关机判定
+    devbox.go                     # 纯函数: PodWithPool(box, pool, it)、PodSpecHash(含 pool/flavor)、SystemDiskClaim、Service、IdleDeadline 与 CPU-only NVIDIA_VISIBLE_DEVICES=void 保护
   controller/
-    devbox_controller.go          # 六态生命周期调谐、命名空间等待、RWO 安全解绑改配、Finalizer 级联清理与子进度汇总
-    aicoder_controller.go         # 内存投影复用 devboxpack.Pod 编排轻量纯 CPU 工作台及一键重启/重置动作
+    devbox_controller.go          # 生命周期调谐、命名空间等待、RWO 安全解绑跨池/跨规格改配、Finalizer 级联清理与闲置自动关机
 ```
 
 ## 3. 完整 CRD Schema 字典契约（`devbox.scclabs.dev/v1alpha1`）
@@ -63,15 +57,15 @@ modules/devbox/
 | 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
 | :--- | :--- | :--- | :--- |
 | `spec.workspace` | `string` | 必填，不可变 | 所属租户标识，准入强制校验等于 `metadata.namespace` |
-| `spec.resourcePool` | `string` | 必填 | 目标专属池、共享开发机池（`SharedDevBox`）或弹性/Spot 池 |
-| `spec.instanceType` | `string` | 必填 | 算力规格名；支持在线热改配（含切换至 `gpu: 0` 无卡开机模式） |
+| `spec.resourcePool` | `string` | 必填 | 目标专属池、共享开发机池（`SharedDevBox`）、纯 CPU 辅助池（`cpu-aux`/`free`）或弹性/Spot 池；支持随 `resize` 跨池切换 |
+| `spec.instanceType` | `string` | 必填 | 算力规格名；支持与 `resourcePool` 协同在线热改配（含 CPU 规格 ↔ GPU 规格无损迁移） |
 | `spec.image` | `string` | 必填 | 容器镜像（需通过 `Scopes` 含 `devbox` 校验）；支持在线更换基础镜像 |
 | `spec.suspend` | `bool` | `false` | **`true` 立即优雅终止计算 Pod 释放全部算力槽位，仅保留系统盘 PVC；`false` 唤醒拉起** |
 | `spec.systemDiskGiB` | `int32` | `100`（`Min=20, Max=4096`） | 持久化系统盘容量，仅支持单向在线调大（调小在准入层显式拦截） |
 | `spec.shmSize` | `*Quantity` | 实例请求内存的 `50%` | 容器共享内存大小（挂载 `medium: Memory` 卷，消除多进程 DataLoader / NCCL `Bus error`） |
 | `spec.volumes[]` | `[]DevBoxVolume` | `cloudDisk` 条目 `<= 5` | 统一挂载 `sharedVolume`、`cloudDisk`（上限 5 块）、`objectMount`、`publicData`、`modelVersion`、`datasetVersion`、`pvc` |
 | `spec.sshEnabled` | `bool` | `true` | 是否启动内置 `sshd (:2222)` 并自动创建外部 `SSHRoute` 与 `<name>-hostkey` |
-| `spec.extraPorts[]` | `[]ExtraPort` | 可选（最多 8 个） | 声明需生成受鉴权 Web 预览链接的容器端口（如 `8888` Jupyter、`6006` TensorBoard、`7860` Gradio） |
+| `spec.extraPorts[]` | `[]ExtraPort` | 可选（最多 8 个） | 声明需生成受鉴权 Web 预览链接的容器端口（如 `8888` Jupyter、`6006` TensorBoard、`7860` Gradio、`8080` Web IDE） |
 | `spec.cpuSet` | `bool` | `true` | 是否注入容器实际分配物理核与 NUMA 拓扑环境变量（`KP_CPUSET*`） |
 | `spec.enableContainerBuild` | `bool` | `false` | 是否启用开发机内安全容器构建能力（注入 Rootless BuildKit / `nerdctl` 配置与 `kubeport-docker-config` 免密推送凭据） |
 | `spec.idleShutdownMinutes` | `int32` | `30`（受池策略上限约束） | 无活跃连接且无有效加速卡负载时的自动关机阈值（`0` 仅在池策略允许时关闭） |
@@ -87,7 +81,7 @@ modules/devbox/
 | `status.phase` | `string` | `Pending`（创建/排队中）\| `Deploying`（部署子阶段推进中）\| `Running`（运行中）\| `Stopping`（关机/改配解绑中）\| `Paused`（已关机零算力占用）\| `Failed`（镜像/启动致命错误） |
 | `status.deployStage` | `string` | 部署期细粒度子进度枚举：`WaitingWorkspace` → `Queuing` → `SchedulingNode` → `MountingVolumes` → `PullingImage` → `InitializingEnv` → `Ready` |
 | `status.queuedSince` / `runningSince` | `*metav1.Time` | 精确计算界面展示的“已排队时长”与“本次连续运行时长” |
-| `status.appliedSpecHash` | `string` | 当前运行 Pod 对应的 `ComputePodSpecHash` 摘要（驱动无死锁在线 `resize`） |
+| `status.appliedSpecHash` | `string` | 当前运行 Pod 对应的 `PodSpecHash` 摘要（纳入 `resourcePool` / `instanceType` 与 `PodSpec`，驱动无死锁在线跨池/跨规格 `resize`） |
 | `status.podName` / `nodeName` | `string` | 当前绑定计算 Pod 名与宿主机节点名（`Paused` 态清空） |
 | `status.systemDiskPVCName` / `baseImage` | `string` | 供 `ImageBuild.spec.source.devBoxCommit` 一键固化镜像直接读取的状态契约 |
 | `status.systemDiskCapacityGiB` / `systemDiskUsedGiB` | `int32` / `string` | 区分系统盘分配配额与 Kubelet Volume Stats 真实已用空间 |
@@ -95,10 +89,14 @@ modules/devbox/
 | `status.accessURLs` | `map[string]string` | 包含 `webTerminal`、`vscodeRemote`（`vscode://vscode-remote/ssh-remote+...`）、`tensorboard` 及各 `extraPorts` 的完整受保护 URL |
 | `status.lastActiveAt` / `idleShutdownAt` | `*metav1.Time` | 最近活跃时刻与预计触发闲时自动关机的精确倒计时截止时刻（提前 10 分钟激活前端倒计时横幅与飞书/Webhook 提醒） |
 
-### 3.3 `AICoder`（轻量纯 CPU 在线终端与数据中转工作台）
+### 3.3 为什么不单独设计 `AICoder` CRD：CPU 规格 vs. `gpu: 0` 与跨池 `resize` 规范
 
-- **Spec**：`workspace`、`resourcePool`（限定纯 CPU 辅助池）、`instanceType`（默认 `cpu-2c4g`）、`image`（预装 `openssh`、Web Terminal、`rsync`、`huggingface-cli`、`modelscope`、`crane`、`kpctl`）、`systemDiskGiB`（默认 `20`）、`volumes[]`（互通挂载同区 `SharedVolume` 与 `ObjectMount`）、`restartNonce`（更新即触发**一键重启**激活新登记 SSH 公钥）、`resetNonce`（更新即触发**一键重置**重建空白系统盘）。
-- **控制器实现**：`AICoderReconciler` 在内存中构造等价 `DevBox` 结构复用 `devboxpack.Pod` 全套卷挂载、SSH 公钥热同步与网关路由逻辑，覆盖 `kubeport.scclabs.dev/workload-kind=aicoder` 标签并正确注入指向 `AICoder` 自身的 `OwnerReference`；控制台抽屉左侧基于同空间 `DevBoxList`（`status.phase == Running`）渲染运行中开发机快捷跳转列表。
+1. **规格模型完全等价**：在 `InstanceTypeSpec` 与 `kubeutil.ResourceList` 中，`gpu` 省略与 `gpu: 0` 语义完全一致（均不申请 `nvidia.com/gpu`），因此统一归口为 **CPU `InstanceType`**（如 `cpu-2c4g`、`cpu-8c32g`），不再将 `AICoder` 拆分为独立 CRD，消除控制面双轨维护与功能漂移。
+2. **调度落点由 `ResourcePool` 决定（推荐纯 CPU 池 + 跨池 `resize`）**：
+   - 将非 GPU 阶段留在 GPU 池内开 `0` 卡容器会占用 GPU 宿主机 CPU/内存，易造成多卡训练作业的资源碎片；
+   - 因此推荐为纯 CPU 规格配置独立纯 CPU 辅助资源池（如 `cpu-aux` / `free`），并在 `POST /api/v1/devboxes/{name}:resize`（`kpctl devbox resize --pool <pool> --instance-type <flavor>`）中支持**同步变更 `spec.resourcePool` 与 `spec.instanceType`**。只要系统盘网络块存储在同可用区跨 CPU/GPU 节点互通，即可实现 CPU 轻量工作台 ↔ GPU 开发机的一键无损迁移。
+3. **零 GPU 显式隔离兜底**：当 `kubeutil.GPUs(it) == 0` 时，`devboxpack.PodWithPool` 自动注入 `NVIDIA_VISIBLE_DEVICES=void`（除非用户在 `spec.env` 中显式覆盖），确保即便在共享 GPU 节点池允许运行 0 卡实例时也绝不误暴露宿主机 GPU。
+4. **轻量工具箱与快捷入口上移至预设层**：原 `AICoder` 所需的工具箱镜像（预装 `rsync`/`huggingface-cli`/`modelscope`/`crane`/`kpctl`）作为标准 `ClusterImage`（`scopes: [devbox]`）提供；Web IDE/终端端口经 `extraPorts` 暴露；控制台顶栏快捷终端与免费池单人数量限制作为 Hub/Console 预设与池级配额策略实现，无需独立 CRD。
 
 ## 4. 全状态生命周期迁移表与在线改配（`resize`）时序
 
@@ -110,7 +108,7 @@ modules/devbox/
 | `Pending` / `Deploying` | Pod 已绑定节点，Init/容器拉取中 | 解析 `PodStatus` 精确映射 `MountingVolumes` / `PullingImage` / `InitializingEnv`；若命中 `ErrImagePull`/`ImagePullBackOff` 超阈值或启动脚本退出非 0 则转 `Failed` | `Deploying` 或 `Failed` |
 | `Deploying` | Pod `Ready == True` 且 `SSHRoute` `Accepted == True` | 回填 `runningSince`、`sshHost/Port/Username`、`accessURLs` 与初始 `lastActiveAt` | `Running` |
 | `Running` | 用户设置 `spec.suspend = true` **或** 闲置满 `idleShutdownMinutes`（且未处于 `skipIdleShutdownUntil` 豁免期） | 优雅删除计算 Pod（保留 `{box}-system` PVC 与 `CloudDisk`），等待 Pod 消失与 RWO `VolumeAttachment` 解绑 | `Stopping` → `Paused` |
-| `Running` | 用户在线修改 `instanceType`（如 `0卡 ↔ 4卡`）、`image` 或 `volumes` 导致 `pod-spec-hash` 变化 | **严禁忽略或并发双建 Pod**：先进入 `Stopping` 删除旧 Pod → 轮询确认旧 Pod 彻底移除且旧节点 RWO `VolumeAttachment` 已清理（彻底规避跨节点 `Multi-Attach error`）→ 创建新规格 Pod | `Stopping` → `Deploying` → `Running` |
+| `Running` | 用户在线修改 `resourcePool`/`instanceType`（如 `cpu-aux/cpu-2c4g ↔ h800-rdma/gpu-h800-4x`）、`image` 或 `volumes` 导致 `pod-spec-hash` 变化 | **严禁忽略或并发双建 Pod**：先进入 `Stopping` 删除旧 Pod → 轮询确认旧 Pod 彻底移除且旧节点 RWO `VolumeAttachment` 已清理（彻底规避跨节点 `Multi-Attach error`）→ 创建新规格 Pod | `Stopping` → `Deploying` → `Running` |
 | `Paused` | 用户设置 `spec.suspend = false` | 按最新 `Spec` 渲染拉起新 Pod，挂载原 `{box}-system` PVC 完整恢复软件环境 | `Deploying` → `Running` |
 | `任意状态` | `deletionTimestamp != nil`（触发 `devbox.scclabs.dev/finalizer`） | 删除关联 Pod、`SSHRoute`、预览 `HTTPRoute`、`Service`、`<box>-hostkey` 与 `{box}-system` 系统盘 PVC（**绝不删除独立的 `CloudDisk` 与 `SharedVolume`**），确认无残留后移除 Finalizer | `(已销毁)` |
 

@@ -398,7 +398,7 @@ func init() {
 // model: the key belongs to a Workspace and its owner names the member
 // (a WorkspaceMember.Name, e.g. "alice@acme"). The workspace module merges
 // every key whose owner is a member into the tenant's authorized_keys secret,
-// which is the same artifact DevBox and AICoder already mount.
+// which is the same artifact DevBox already mounts.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=sk,categories=kubeport

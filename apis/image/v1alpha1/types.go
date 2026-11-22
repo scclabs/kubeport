@@ -40,7 +40,7 @@ type ClusterImageSpec struct {
 	DisplayName string `json:"displayName"`
 	// Image is the fully qualified reference, digest-pinned when possible.
 	Image string `json:"image"`
-	// Scopes lists the workloads allowed to use it: devbox | aicoder | train |
+	// Scopes lists the workloads allowed to use it: devbox | train |
 	// infer | rl | sandbox. An empty list means every scope.
 	// +optional
 	Scopes []string `json:"scopes,omitempty"`

@@ -66,7 +66,6 @@ var Kinds = []Kind{
 
 	// Dev machines.
 	{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Namespaced: true, Aliases: []string{"db"}},
-	{Name: "aicoder", Kind: "AICoder", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "aicoders", Namespaced: true, Aliases: []string{"aic"}},
 
 	// Images.
 	{Name: "image", Kind: "ClusterImage", Group: "image.scclabs.dev", Version: "v1alpha1", Plural: "clusterimages", ClusterScoped: true, Aliases: []string{"clusterimage", "climage", "ci"}},

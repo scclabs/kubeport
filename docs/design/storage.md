@@ -3,7 +3,7 @@
 - **API Group / Version**：`storage.scclabs.dev/v1alpha1`
 - **前身规划与原始设计来源**：全量承接合仓前架构规划中**“全闪存储管理（复用 PVC，补齐多租户隔离与配额能力）”**、**“对象存储挂载管理（POSIX FUSE + 节点 NVMe 缓存）”**以及平台 PRD v3.0 五类存储协同矩阵（持久化系统盘、个人云盘、共享高性能并行存储、公共数据只读池、S3/TOS 对象存储直挂）
 - **底层生态协同**：Lustre / IBM Storage Scale (GPFS) / CephFS 并行存储 CSI、全闪块存储 CSI（Ceph RBD All-Flash / NVMe-oF）、[JuiceFS CSI Driver](https://juicefs.com/docs/csi/guide/configurations/)
-- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），提供**统一存储零数据搬运贯通工作流**——代码、数据集与训练产出的模型权重在同一份共享高性能存储上无缝流转于 `AICoder`、`DevBox`、`TrainJob`、`InferService` 与 `RLJob`。
+- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），提供**统一存储零数据搬运贯通工作流**——代码、数据集与训练产出的模型权重在同一份共享高性能存储上无缝流转于 `DevBox`、`TrainJob`、`InferService` 与 `RLJob`。
 
 ## 1. 为什么不能直接向租户裸露原生 PVC：六大缺口与五维存储矩阵
 
@@ -83,7 +83,7 @@ sequenceDiagram
 
 ### 3.4 全仓对称的七类卷挂载契约（`kubeutil.WorkloadVolumeMount`）
 
-统一收口 `DevBox`、`AICoder`、`TrainJob`、`InferService`、`RLJob` 的卷解析纯函数，确保五类计算负载对以下 7 种卷源行为 100% 一致：
+统一收口 `DevBox`、`TrainJob`、`InferService`、`RLJob` 的卷解析纯函数，确保四类计算负载对以下 7 种卷源行为 100% 一致：
 - `sharedVolume: {name}` → 挂载同空间 `kp-sharedvolume-{name}` PVC（默认挂载点 `/workspace/{name}` 或显式 `mountPath`）；
 - `cloudDisk: {name}` → 挂载同空间 `kp-clouddisk-{name}` PVC（仅限单副本交互负载如 `DevBox`）；
 - `objectMount: {name}` → 挂载同空间 `kp-objectmount-{name}` PVC；

@@ -162,6 +162,18 @@ func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePool
 		command = DefaultShell
 	}
 
+	env := kubeutil.CopyMap(db.Spec.Env)
+	if kubeutil.GPUs(it) == 0 {
+		if env == nil {
+			env = map[string]string{}
+		}
+		// Prevent CPU-only boxes (including 0-GPU boxes scheduled onto shared
+		// GPU hosts with the nvidia runtime) from seeing host GPU devices.
+		if _, set := env["NVIDIA_VISIBLE_DEVICES"]; !set {
+			env["NVIDIA_VISIBLE_DEVICES"] = "void"
+		}
+	}
+
 	opts := &kubeutil.PodOptions{
 		Name:                  PodName(db),
 		Namespace:             ns,
@@ -169,7 +181,7 @@ func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePool
 		Image:                 db.Spec.Image,
 		Command:               command,
 		Args:                  args,
-		Env:                   db.Spec.Env,
+		Env:                   env,
 		Resources:             resources,
 		Ports:                 ports,
 		Volumes:               volumes,
@@ -196,10 +208,19 @@ func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePool
 }
 
 // PodSpecHash computes a deterministic 16-hex-character digest of the pod's
-// scheduling and container specification so resize, image, or mount changes
-// trigger a controlled pod replacement.
+// pool/flavor labels and scheduling/container specification so cross-pool
+// resize, flavor, image, or mount changes trigger a controlled pod replacement.
 func PodSpecHash(pod *corev1.Pod) string {
-	raw, _ := json.Marshal(pod.Spec)
+	payload := struct {
+		Pool         string         `json:"pool,omitempty"`
+		InstanceType string         `json:"instanceType,omitempty"`
+		Spec         corev1.PodSpec `json:"spec"`
+	}{
+		Pool:         pod.Labels[wellknown.LabelResourcePool],
+		InstanceType: pod.Labels[wellknown.LabelInstanceType],
+		Spec:         pod.Spec,
+	}
+	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:8])
 }

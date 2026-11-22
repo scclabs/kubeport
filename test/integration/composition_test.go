@@ -126,11 +126,14 @@ func TestEveryModuleReconciles(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "ssh"},
 			Spec:       gatewayv1alpha1.SSHGatewaySpec{Host: "ssh.kubeport.dev"},
 		},
-		&devboxv1alpha1.AICoder{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "coder"},
+		&devboxv1alpha1.DevBox{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "box"},
 			// The flavor is what the reconciler resolves before it can price or
 			// place the pod; without it the object never acquires a status.
-			Spec: devboxv1alpha1.AICoderSpec{Workspace: "tenant-comp", InstanceType: "2c4g"},
+			Spec: devboxv1alpha1.DevBoxSpec{
+				Workspace: "tenant-comp", Image: "pytorch/pytorch:2.4",
+				ResourcePool: "default", InstanceType: "2c4g",
+			},
 		},
 		&trainv1alpha1.TrainJob{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "train"},

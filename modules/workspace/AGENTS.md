@@ -36,7 +36,7 @@ which hits the hub) and injected everywhere that person works. The flow is:
 A key whose `spec.owner` is not (or no longer) a `WorkspaceMember.Name` is
 dropped, so removing a member revokes their SSH access at the next reconcile
 with no second step. The output is the same secret (`DevBoxAuthorizedKeysSecret`)
-DevBox and AICoder already mount, which is why neither module needs to know this
+DevBox already mounts, which is why the module does not need to know this
 kind exists.
 
 ## Dependencies

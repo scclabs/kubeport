@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Package v1alpha1 contains the devbox.scclabs.dev/v1alpha1 API: interactive
-// GPU / GPU-less development machines and the free AICoder instances.
+// GPU and CPU-only development machines.
 // +kubebuilder:object:generate=true
 // +groupName=devbox.scclabs.dev
 package v1alpha1

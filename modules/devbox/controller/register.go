@@ -22,15 +22,12 @@ import (
 )
 
 // Kinds reconciled by this module, in registration order.
-var Kinds = []string{"DevBox", "AICoder"}
+var Kinds = []string{"DevBox"}
 
-// Register installs the devbox controllers on mgr.
+// Register installs the devbox controller on mgr.
 func Register(mgr ctrl.Manager) error {
 	if err := (&DevBoxReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("devbox controller: %w", err)
-	}
-	if err := (&AICoderReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("aicoder controller: %w", err)
 	}
 	return nil
 }

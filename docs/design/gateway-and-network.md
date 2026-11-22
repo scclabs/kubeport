@@ -26,7 +26,7 @@ graph TD
 
     subgraph "租户隔离命名空间 ({workspace})"
         SSHR["SSHRoute + {devbox}-hostkey Secret"]
-        DBSvc["DevBox / AICoder Service (:2222 + ExtraPorts)"]
+        DBSvc["DevBox Service (:2222 + ExtraPorts)"]
         HTTPR["HTTPRoute (推理 APIKey / 预览 forwardAuth)"]
         ISSvc["InferService ({svc}-stable / {svc}-canary)"]
         FA["kp-fileagent (:8080, 按需秒级唤醒 · 空闲 30m 缩 0)"]
@@ -120,7 +120,7 @@ sequenceDiagram
      2. 严禁解包绝对路径、块/字符设备节点（`TypeBlock`/`TypeChar`）与 `setuid`/`setgid` 权限位；
      3. 符号链接与硬链接目标必须在挂载根目录内部闭环，防止链接跳出容器读取宿主机或服务账户 Token；
      4. 单次流式解压累计字节数限流保护，防止压缩炸弹（Zip/Tar Bomb）耗尽存储配额。
-3. **跨可用区高速数据中转**：结合 `AICoder` 或 `kpctl storage sync` 支持两个集群 `kp-fileagent` 流式管道直传，满足多可用区共享存储间代码与轻量权重的增量同步。
+3. **跨可用区高速数据中转**：结合纯 CPU 规格 `DevBox` 或 `kpctl storage sync` 支持两个集群 `kp-fileagent` 流式管道直传，满足多可用区共享存储间代码与轻量权重的增量同步。
 
 ## 5. 分层验证矩阵
 

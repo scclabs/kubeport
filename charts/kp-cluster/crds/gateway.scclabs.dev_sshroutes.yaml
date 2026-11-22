@@ -82,11 +82,9 @@ spec:
                 format: int32
                 type: integer
               targetKind:
-                description: TargetKind is devbox | aicoder | infer | train | pod
-                  | service.
+                description: TargetKind is devbox | infer | train | pod | service.
                 enum:
                 - devbox
-                - aicoder
                 - infer
                 - train
                 - pod

@@ -32,7 +32,7 @@ import (
 // NewSSHKeyCommand builds `kpctl sshkey`.
 //
 // The key is registered once against the hub and the workspace module injects
-// it into every DevBox and AICoder in that tenant, on every cluster, so a user
+// it into every DevBox in that tenant, on every cluster, so a user
 // never re-uploads the same key per cluster.
 func NewSSHKeyCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{

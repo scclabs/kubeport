@@ -361,7 +361,7 @@ var (
 // pass is worse than reporting none. A help text yields an enum only if it
 //
 //  1. names the values after a colon — "output format: json|yaml|jsonl|table",
-//     "filter by workload scope: devbox|aicoder|train|infer|rl|sandbox";
+//     "filter by workload scope: devbox|train|infer|rl|sandbox";
 //  2. names them in parentheses — "strategy (Canary|RollingUpdate)"; or
 //  3. is the list and nothing else — "Canary | RollingUpdate".
 //

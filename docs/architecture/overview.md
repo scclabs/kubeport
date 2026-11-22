@@ -126,7 +126,7 @@ graph TB
 | 模块分层 | 模块路径 | API Group (`v1alpha1`) | 核心 CRD / 控制面契约 | 定位与成熟度 |
 | :--- | :--- | :--- | :--- | :--- |
 | **API 网关与多集群扩展** | `hub/` | Google AIP `/v1` & `/api/v1` + `cluster.scclabs.dev` | **单集群默认**：无状态 `standalone` REST 网关 + RBAC 模拟 + Ed25519 STS + 内嵌控制台<br>**多集群扩展**：`ManagedCluster` + mTLS 隧道 + 可选单 PG & Sync Engine | **Standalone 推荐交付 / Fleet 可选扩展（实验性）** |
-| **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`、`AICoder` | **Core（当前主力交付）** |
+| **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`（统一覆盖 GPU 与纯 CPU 规格） | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/train` | `train.scclabs.dev` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/infer` | `infer.scclabs.dev` | `InferService` | **Core（当前主力交付）** |
 | **配套底座服务** | `modules/workspace` | `workspace.scclabs.dev` | `Workspace`、`ResourcePool`、`InstanceType`、`Queue`、`SSHKey` | **Core（配套底座）** |

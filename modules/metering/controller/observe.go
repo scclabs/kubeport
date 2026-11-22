@@ -37,7 +37,7 @@ var ownerLabels = []string{
 	"kubeport.scclabs.dev/service", // InferService
 	"kubeport.scclabs.dev/build",   // ImageBuild
 	"kubeport.scclabs.dev/disk",    // CloudDisk
-	// DevBox and AICoder stamp LabelWorkloadKind + "-claim" with the box's name.
+	// DevBox stamps LabelWorkloadKind + "-claim" with the box's name.
 	wellknown.LabelWorkloadKind + "-claim",
 }
 
@@ -45,13 +45,12 @@ var ownerLabels = []string{
 //
 // The label is what the workload modules already stamp on every pod; the kind
 // is what the record reports, so `kpctl get ur` says "TrainJob llama" rather
-// than "train llama". aicoder resolves to DevBox because it is the same object
-// under a different name and the same price. An unrecognized kind is not
-// billed at all: a label the collector cannot attribute is more likely a
-// system pod carrying a reused key than a tenant workload.
+// than "train llama". An unrecognized kind is not billed at all: a label the
+// collector cannot attribute is more likely a system pod carrying a reused key
+// than a tenant workload.
 func canonicalKind(workloadKind string) (string, bool) {
 	switch workloadKind {
-	case wellknown.WorkloadDevBox, wellknown.WorkloadAICoder:
+	case wellknown.WorkloadDevBox:
 		return "DevBox", true
 	case wellknown.WorkloadTrain:
 		return "TrainJob", true

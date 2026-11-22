@@ -206,7 +206,7 @@ func TestHelpJSONEnumHeuristic(t *testing.T) {
 	}{
 		{"Canary | RollingUpdate", "Canary,RollingUpdate"},
 		{"output format: json|yaml|jsonl|table", "json,yaml,jsonl,table"},
-		{"filter by workload scope: devbox|aicoder|train|infer|rl|sandbox", "devbox,aicoder,train,infer,rl,sandbox"},
+		{"filter by workload scope: devbox|train|infer|rl|sandbox", "devbox,train,infer,rl,sandbox"},
 		{"strategy (Canary|RollingUpdate)", "Canary,RollingUpdate"},
 		{"target as kind/name:path", ""},
 		{"manifest path (- for stdin)", ""},

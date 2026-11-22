@@ -103,8 +103,8 @@ spec:
                 type: string
               instanceType:
                 description: |-
-                  InstanceType is the compute flavor. A zero-GPU flavor creates a free
-                  CPU-only box.
+                  InstanceType is the compute flavor. A CPU-only flavor (gpu omitted or 0)
+                  creates a CPU-only box; resize may switch both resourcePool and instanceType.
                 minLength: 1
                 type: string
               owner:

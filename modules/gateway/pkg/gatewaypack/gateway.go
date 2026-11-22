@@ -146,7 +146,7 @@ func ValidateRoute(r *gatewayv1alpha1.SSHRoute) error {
 		return fmt.Errorf("spec.targetName is required")
 	}
 	switch r.Spec.TargetKind {
-	case "devbox", "aicoder", "infer", "train", "pod", "service":
+	case "devbox", "infer", "train", "pod", "service":
 	default:
 		return fmt.Errorf("spec.targetKind %q is not routable", r.Spec.TargetKind)
 	}

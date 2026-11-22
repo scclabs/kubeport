@@ -147,7 +147,7 @@ var catalog = map[string]SchemaEntry{
 		Spec: map[string]FieldDoc{
 			"displayName": {Type: "string", Required: true},
 			"image":       {Type: "string", Required: true},
-			"scopes":      {Type: "[]string", Enum: []string{"devbox", "aicoder", "train", "infer", "rl", "sandbox"}},
+			"scopes":      {Type: "[]string", Enum: []string{"devbox", "train", "infer", "rl", "sandbox"}},
 			"warmup":      {Type: "object", Note: "enabled pre-pulls the image on matching nodes"},
 		},
 	},
@@ -300,7 +300,6 @@ var SpecTypes = map[string]string{
 	"imagebuild":     "ImageBuildSpec",
 	"managedcluster": "ManagedClusterSpec",
 
-	"aicoder":         "AICoderSpec",
 	"benchmarksuite":  "BenchmarkSuiteSpec",
 	"billingrule":     "BillingRuleSpec",
 	"clouddisk":       "CloudDiskSpec",

@@ -343,12 +343,17 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 	case "resize":
 		// A devbox resize is a spec change like any other: the controller
 		// decides whether the running box can be resized in place or must be
-		// recreated, and reports that through status.
+		// recreated, and reports that through status. An optional resourcePool
+		// lets a box migrate between CPU-only and GPU pools while keeping its
+		// persistent system disk.
 		instanceType, ok := body["instanceType"].(string)
 		if !ok || instanceType == "" {
 			return nil, api.BadRequest("resize needs an instanceType", `{"instanceType": "a100-1"}`)
 		}
 		spec["instanceType"] = instanceType
+		if pool, ok := body["resourcePool"].(string); ok && pool != "" {
+			spec["resourcePool"] = pool
+		}
 	case "release":
 		// Releasing a sandbox claim returns the box to its pool; the claim
 		// object stays for audit, so this is a status-field patch, not a

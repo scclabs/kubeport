@@ -80,22 +80,11 @@ var moreCatalog = map[string]SchemaEntry{
 			"checksum":     {Type: "string", Note: "sha256 of the manifest, enabling dedup across regions"},
 		},
 	},
-	"aicoder": {
-		Kind: "AICoder", APIVersion: "devbox.scclabs.dev/v1alpha1", Scope: "Namespaced",
-		Spec: map[string]FieldDoc{
-			"workspace":           {Type: "string", Required: true},
-			"image":               {Type: "string", Note: "defaults to the platform AICoder image"},
-			"resourcePool":        {Type: "string", Note: "defaults to free"},
-			"instanceType":        {Type: "string", Note: `defaults to the 2C4G free flavor`},
-			"idleShutdownMinutes": {Type: "integer", Note: "defaults to 15"},
-			"repositories":        {Type: "[]string", Note: "git workspace mounted into the assistant"},
-		},
-	},
 	"sshroute": {
 		Kind: "SSHRoute", APIVersion: "gateway.scclabs.dev/v1alpha1", Scope: "Namespaced",
 		Spec: map[string]FieldDoc{
 			"workspace":       {Type: "string", Required: true},
-			"targetKind":      {Type: "string", Required: true, Enum: []string{"devbox", "aicoder", "infer", "train", "pod", "service"}},
+			"targetKind":      {Type: "string", Required: true, Enum: []string{"devbox", "infer", "train", "pod", "service"}},
 			"targetName":      {Type: "string", Required: true},
 			"targetNamespace": {Type: "string", Note: "defaults to the workspace"},
 			"targetPort":      {Type: "integer", Note: "defaults to 22"},

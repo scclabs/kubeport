@@ -62,7 +62,7 @@ func newImageList(a *ui.Attributes) *cobra.Command {
 			return emit(a, out)
 		}),
 	}
-	c.Flags().StringVar(&scope, "scope", "", "filter by workload scope: devbox|aicoder|train|infer|rl|sandbox")
+	c.Flags().StringVar(&scope, "scope", "", "filter by workload scope: devbox|train|infer|rl|sandbox")
 	return c
 }
 

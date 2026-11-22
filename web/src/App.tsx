@@ -2,7 +2,7 @@
  * The console shell: a persistent top bar, a fleet sidebar, the page.
  *
  * The design asks for a two-layer navigation — a global bar (cluster switcher,
- * workspace scope, the AICoder terminal, credentials) that never moves, and
+ * workspace scope, the web terminal, credentials) that never moves, and
  * the page below it. The sidebar keeps the fleet one click away and is what
  * makes a large fleet navigable; the bar is what makes a *scoped* fleet
  * navigable, because cluster and workspace apply to every page under it.
@@ -266,9 +266,9 @@ function TopBar({
         </label>
       </div>
       <div className="topbar-actions">
-        <button className="btn terminal-trigger" onClick={onTerminal} title="Open the AICoder web terminal">
+        <button className="btn terminal-trigger" onClick={onTerminal} title="Open the web terminal">
           <TerminalIcon />
-          <span>AICoder</span>
+          <span>Terminal</span>
         </button>
         <a className={`btn ${route.view === "settings" ? "active" : ""}`.trim()} href={href({ view: "settings" })}>
           <KeyIcon />

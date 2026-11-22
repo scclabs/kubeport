@@ -15,7 +15,7 @@
 - **智算集群 SRE 与平台安全架构师**：
   1. [多租户零信任安全模型与准入控制设计](./architecture/security-and-admission.md) $\rightarrow$ 2. [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./deployment/production-operations-and-ha.md) $\rightarrow$ 3. [子项目导入与 12 项深度工程改进总账本](./design/legacy-migration-and-gap-analysis.md)
 - **算法工程师与 AI Agent 开发者**：
-  1. [端到端 AI 工作流快速上手](./user-guide/quickstart.md) $\rightarrow$ 2. [开发机与轻量工作台](./user-guide/devbox-and-aicoder.md) $\rightarrow$ 3. [分布式训练与压测](./user-guide/training.md) $\rightarrow$ 4. [推理服务部署](./user-guide/inference.md) $\rightarrow$ 5. [日志检索、GPU/LLM 监控与故障诊断](./user-guide/observability-and-diagnostics.md)
+  1. [端到端 AI 工作流快速上手](./user-guide/quickstart.md) $\rightarrow$ 2. [交互式开发机 (`DevBox`)](./user-guide/devbox.md) $\rightarrow$ 3. [分布式训练与压测](./user-guide/training.md) $\rightarrow$ 4. [推理服务部署](./user-guide/inference.md) $\rightarrow$ 5. [日志检索、GPU/LLM 监控与故障诊断](./user-guide/observability-and-diagnostics.md)
 
 ## 2. 总体架构、安全与部署运维指南
 
@@ -34,7 +34,7 @@
 | :--- | :--- |
 | [（一）端到端 AI 工作流快速上手](./user-guide/quickstart.md) | `kpctl` CLI 与 REST API 双视角：在单集群（或联邦集群）走通开发调试 → 快照转镜像 → 多机训练 → 在线推理零数据迁移闭环 |
 | [（二）租户工作空间、算力资源池与队列管理](./user-guide/workspace-and-resources.md) | 四类物理资源池、离散节点槽位实时可启动数、四级 RBAC、显式物理配额与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 工作守恒队列 |
-| [（三）交互式开发机 (`DevBox`) 与轻量工作台 (`AICoder`)](./user-guide/devbox-and-aicoder.md) | 纯 CPU 池工作台离卡准备数据、无特权持久化用户环境目录、挂起释放算力、网络块盘安全跨节点 `0-GPU` 改配与 `KP_CPUSET` |
+| [（三）交互式开发机 (`DevBox`)](./user-guide/devbox.md) | 统一承载 CPU 与 GPU 规格，纯 CPU 池离卡准备数据、无特权持久化用户环境目录、挂起释放算力、网络块盘安全跨节点/跨池改配与 `KP_CPUSET` |
 | [（四）分布式训练、任务组与千卡压测](./user-guide/training.md) | 标准无头服务 FQDN 协商、[Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 精确资源乘积成组调度、`maxRetries` 整组续训、`maxParallelism` 网格实验与阶梯压测 |
 | [（五）推理服务部署、灰度升级与弹性扩缩容](./user-guide/inference.md) | 单机与跨节点 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 显存分片推理、30m `StartupProbe` 冷启动保护、双 Service 金丝雀切流与零副本伸缩 |
 | [（六）存储、镜像中心、资产目录与 MCP 接入](./user-guide/storage-image-catalog.md) | 四类存储卷挂载、按需唤醒流式传文件、主空间统一提交的四模 `ImageBuild`、两阶段原子校验 `Catalog` 与 `kpctl mcp serve` |
@@ -45,7 +45,7 @@
 | 演进分层 | 设计文档路径 | 前身子项目导入与关键边界改进要点 |
 | :--- | :--- | :--- |
 | **总览与改进账本** | [前身子项目导入、缺口补齐与 12 项工程改进总表](./design/legacy-migration-and-gap-analysis.md) | 子项目映射表、历史标签迁移脚本 `hack/migrate-from-legacy.sh` 及 **P0–P2 全模块设计缺陷改进总账本** |
-| **核心计算** | [交互式开发机与轻量工作台设计 (`modules/devbox`)](./design/devbox.md) | 导入 `wutz/devpilot`：修正伪 Overlay 挂载、修复运行态 `resize` 静默失效与 RWO `Multi-Attach` 死锁、注入 `50%` 共享内存与真实活跃度探测 |
+| **核心计算** | [交互式开发机设计 (`modules/devbox`)](./design/devbox.md) | 导入 `wutz/devpilot`：统一承载 CPU/GPU 规格与跨池改配、修正伪 Overlay 挂载、修复运行态 `resize` 静默失效与 RWO `Multi-Attach` 死锁、注入 `50%` 共享内存与真实活跃度探测 |
 | **核心计算** | [分布式训练与压测设计 (`modules/train`)](./design/train.md) | 导入 `wutz/trainpilot`：修复无头服务 DNS 解析、修复 Volcano `minResources` 假值死锁、实现单点失败全组秒级止损与 `maxRetries` 整组续训 |
 | **核心计算** | [推理服务设计 (`modules/infer`)](./design/infer.md) | 重构简化 `wutz/inferpilot`：修复升级全量删 Pod 断流与 LWS 双重建卡缺陷，补齐 `StartupProbe`、`preStop` 排空与双子服务 Canary 切流 |
 | **配套底座** | [租户工作空间与算力池化设计 (`modules/workspace`)](./design/workspace.md) | 导入 `wutz/workspace`：补齐池选择器防绕过、零信任东西向网络隔离、本地 `Startable` 投影与 Kueue `v1beta2` 队列；可选扩展多集群两级 `Tenant`/全局 `Workspace` 协同 |

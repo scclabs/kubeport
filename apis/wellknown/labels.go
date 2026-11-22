@@ -53,7 +53,7 @@ const (
 	LabelQueue = "workspace.scclabs.dev/queue"
 	// LabelInstanceType records the selected compute instance type.
 	LabelInstanceType = "workspace.scclabs.dev/instance-type"
-	// LabelWorkloadKind classifies the workload: devbox | aicoder | train |
+	// LabelWorkloadKind classifies the workload: devbox | train |
 	// infer | rl | sandbox | imagebuild.
 	LabelWorkloadKind = "kubeport.scclabs.dev/workload-kind"
 	// LabelBillingMode records how the workload is billed: subscription |
@@ -165,7 +165,7 @@ const (
 	// holds the writable overlay upper directory.
 	DevBoxUpperDirSubPath = "upper"
 	// DevBoxAuthorizedKeysSecret is the workspace secret holding the merged
-	// SSH authorized_keys injected into every devbox / aicoder instance.
+	// SSH authorized_keys injected into every devbox instance.
 	DevBoxAuthorizedKeysSecret = "kubeport-ssh-authorized-keys"
 	// ClusterAgentTLSSecretName holds the client certificate a tunnel-mode
 	// kp-cluster-agent presents to kp-hub.
@@ -175,7 +175,6 @@ const (
 // Workload kinds carried by LabelWorkloadKind.
 const (
 	WorkloadDevBox     = "devbox"
-	WorkloadAICoder    = "aicoder"
 	WorkloadTrain      = "train"
 	WorkloadInfer      = "infer"
 	WorkloadRL         = "rl"

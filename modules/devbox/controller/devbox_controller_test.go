@@ -135,61 +135,108 @@ func TestDevBoxResumeFromPausedRefreshesLastActiveAtAndClearsPausedCondition(t *
 	}
 }
 
-func TestAICoderCreatesPVCServiceAndHonorsResourcePool(t *testing.T) {
+func TestDevBoxCPUOnlyAndCrossPoolResize(t *testing.T) {
 	scheme := testScheme(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
 	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
-	it := &workspacev1alpha1.InstanceType{
-		ObjectMeta: metav1.ObjectMeta{Name: "2c4g"},
+	cpuIT := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-2c4g"},
 		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"},
 	}
-	rp := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "free"},
+	gpuCount := int32(1)
+	gpuIT := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-h800-1x"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 16, Memory: "128Gi", GPU: &gpuCount, GPUType: "H800"},
+	}
+	cpuPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-aux"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			NodeSelector: map[string]string{"pool": "free"},
+			BillingMode:  wellknown.BillingFree,
+			NodeSelector: map[string]string{"pool": "cpu-aux"},
 		},
 	}
-	ac := &devboxv1alpha1.AICoder{
-		ObjectMeta: metav1.ObjectMeta{Name: "coder1", Namespace: "acme"},
-		Spec: devboxv1alpha1.AICoderSpec{
+	gpuPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "h800-rdma"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			NodeSelector: map[string]string{"pool": "h800-rdma"},
+		},
+	}
+	db := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "workbench",
+			Namespace:  "acme",
+			Finalizers: []string{wellknown.FinalizerDevbox},
+		},
+		Spec: devboxv1alpha1.DevBoxSpec{
 			Workspace:    "acme",
-			ResourcePool: "free",
-			InstanceType: "2c4g",
+			Image:        "ghcr.io/scclabs/kubeport/devbox-cpu:latest",
+			ResourcePool: "cpu-aux",
+			InstanceType: "cpu-2c4g",
+			SSHEnabled:   true,
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, it, rp, ac).WithStatusSubresource(ac).Build()
-	r := &AICoderReconciler{Client: c}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, ws, cpuIT, gpuIT, cpuPool, gpuPool, db).WithStatusSubresource(db).Build()
+	r := &DevBoxReconciler{Client: c}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}
 
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ac)}); err != nil {
-		t.Fatalf("Reconcile AICoder: %v", err)
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("Reconcile CPU DevBox: %v", err)
 	}
 
 	var pvc corev1.PersistentVolumeClaim
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: wellknown.DevBoxSystemDiskClaim("coder1")}, &pvc); err != nil {
-		t.Fatalf("AICoder did not create system disk PVC: %v", err)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: wellknown.DevBoxSystemDiskClaim("workbench")}, &pvc); err != nil {
+		t.Fatalf("CPU DevBox did not create system disk PVC: %v", err)
 	}
 	var svc corev1.Service
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: "coder1"}, &svc); err != nil {
-		t.Fatalf("AICoder did not create ClusterIP Service: %v", err)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: "workbench"}, &svc); err != nil {
+		t.Fatalf("CPU DevBox did not create ClusterIP Service: %v", err)
 	}
 	var pod corev1.Pod
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: "coder1"}, &pod); err != nil {
-		t.Fatalf("AICoder did not create Pod: %v", err)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: "workbench"}, &pod); err != nil {
+		t.Fatalf("CPU DevBox did not create Pod: %v", err)
 	}
-	if pod.Spec.NodeSelector["pool"] != "free" {
-		t.Fatalf("AICoder pod missing ResourcePool nodeSelector: %v", pod.Spec.NodeSelector)
+	if pod.Spec.NodeSelector["pool"] != "cpu-aux" {
+		t.Fatalf("CPU DevBox pod missing ResourcePool nodeSelector: %v", pod.Spec.NodeSelector)
 	}
-	if pod.Labels[wellknown.LabelWorkloadKind] != wellknown.WorkloadAICoder {
-		t.Fatalf("AICoder pod workload-kind = %q, want %q", pod.Labels[wellknown.LabelWorkloadKind], wellknown.WorkloadAICoder)
+	if pod.Labels[wellknown.LabelWorkloadKind] != wellknown.WorkloadDevBox {
+		t.Fatalf("CPU DevBox pod workload-kind = %q, want %q", pod.Labels[wellknown.LabelWorkloadKind], wellknown.WorkloadDevBox)
+	}
+	if _, hasGPU := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceName(kubeutil.ResourceNVIDIA)]; hasGPU {
+		t.Fatalf("CPU DevBox pod must not request GPU resources")
 	}
 
-	var got devboxv1alpha1.AICoder
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(ac), &got); err != nil {
+	// Cross-pool resize from cpu-aux/cpu-2c4g to h800-rdma/gpu-h800-1x.
+	var live devboxv1alpha1.DevBox
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(db), &live); err != nil {
 		t.Fatal(err)
 	}
-	for _, cond := range got.Status.Conditions {
-		if cond.Type == condPod && cond.Status == metav1.ConditionTrue {
-			t.Fatalf("condPod must not be True before pod is ready: %+v", cond)
-		}
+	live.Spec.ResourcePool = "h800-rdma"
+	live.Spec.InstanceType = "gpu-h800-1x"
+	if err := c.Update(context.Background(), &live); err != nil {
+		t.Fatal(err)
+	}
+
+	// First reconcile deletes the outdated CPU pod and reports Recreating.
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("Reconcile cross-pool resize (delete old pod): %v", err)
+	}
+	// Second reconcile creates the GPU pod in h800-rdma while keeping the PVC.
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("Reconcile cross-pool resize (create new pod): %v", err)
+	}
+
+	var resized corev1.Pod
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: "workbench"}, &resized); err != nil {
+		t.Fatalf("resized DevBox pod not created: %v", err)
+	}
+	if resized.Spec.NodeSelector["pool"] != "h800-rdma" {
+		t.Fatalf("resized pod nodeSelector = %v, want pool=h800-rdma", resized.Spec.NodeSelector)
+	}
+	if q := resized.Spec.Containers[0].Resources.Requests[corev1.ResourceName(kubeutil.ResourceNVIDIA)]; q.Value() != 1 {
+		t.Fatalf("resized pod GPU request = %v, want 1", q.String())
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: wellknown.DevBoxSystemDiskClaim("workbench")}, &pvc); err != nil {
+		t.Fatalf("system disk PVC must survive cross-pool resize: %v", err)
 	}
 }

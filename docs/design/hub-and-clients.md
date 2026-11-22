@@ -255,7 +255,7 @@ CREATE TABLE templates (
 -- 6. 核心统一工作负载表与秒级计量流水表
 CREATE TABLE workloads (
     uid                  VARCHAR(48) PRIMARY KEY,               -- 如 trj-bj01-9f8e7d6c (直接作为 K8s CRD metadata.name)
-    kind                 VARCHAR(24) NOT NULL,                  -- DEV_BOX | TRAINING_JOB | INFERENCE_SERVICE | IMAGE_BUILD_JOB (可扩展 AI_CODER | TRAIN_JOB_GROUP | BENCHMARK_SUITE | RL_JOB | SANDBOX_CLAIM)
+    kind                 VARCHAR(24) NOT NULL,                  -- DEV_BOX | TRAINING_JOB | INFERENCE_SERVICE | IMAGE_BUILD_JOB (可扩展 TRAIN_JOB_GROUP | BENCHMARK_SUITE | RL_JOB | SANDBOX_CLAIM)
     tenant_id            VARCHAR(36) NOT NULL REFERENCES tenants(id),
     workspace_id         VARCHAR(36) NOT NULL REFERENCES workspaces(id),
     queue_id             VARCHAR(36) NOT NULL REFERENCES queues(id),

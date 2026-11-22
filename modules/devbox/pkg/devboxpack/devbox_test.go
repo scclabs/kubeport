@@ -232,3 +232,73 @@ func TestSystemDiskClaimDefaultsAndGrowsOnly(t *testing.T) {
 		t.Fatalf("default storage = %s", got.String())
 	}
 }
+
+func envValue(envs []corev1.EnvVar, name string) (string, bool) {
+	for _, e := range envs {
+		if e.Name == name {
+			return e.Value, true
+		}
+	}
+	return "", false
+}
+
+func TestCPUOnlyPodHidesHostGPUsAndDoesNotMutateInput(t *testing.T) {
+	zero := int32(0)
+	cases := []struct {
+		name string
+		gpu  *int32
+	}{
+		{name: "gpu-omitted", gpu: nil},
+		{name: "gpu-zero", gpu: &zero},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testBox()
+			db.Spec.ResourcePool = "cpu-aux"
+			db.Spec.InstanceType = "cpu-2c4g"
+			it := &workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi", GPU: tc.gpu}
+			pod := PodWithPool(db, &workspacev1alpha1.ResourcePoolSpec{
+				NodeSelector: map[string]string{"pool": "cpu-aux"},
+			}, it)
+
+			if _, hasGPU := pod.Spec.Containers[0].Resources.Requests[corev1.ResourceName("nvidia.com/gpu")]; hasGPU {
+				t.Fatalf("CPU-only pod must not request nvidia.com/gpu")
+			}
+			got, ok := envValue(pod.Spec.Containers[0].Env, "NVIDIA_VISIBLE_DEVICES")
+			if !ok || got != "void" {
+				t.Fatalf("NVIDIA_VISIBLE_DEVICES = %q (present=%v), want void", got, ok)
+			}
+			if _, mutated := db.Spec.Env["NVIDIA_VISIBLE_DEVICES"]; mutated {
+				t.Fatalf("PodWithPool must not mutate db.Spec.Env")
+			}
+		})
+	}
+
+	// GPU flavor must not receive NVIDIA_VISIBLE_DEVICES=void.
+	gpuPod := Pod(testBox(), testFlavor())
+	if got, ok := envValue(gpuPod.Spec.Containers[0].Env, "NVIDIA_VISIBLE_DEVICES"); ok {
+		t.Fatalf("GPU pod should not auto-inject NVIDIA_VISIBLE_DEVICES, got %q", got)
+	}
+
+	// Explicit user override is preserved even on CPU-only flavors.
+	overrideDB := testBox()
+	overrideDB.Spec.Env = map[string]string{"NVIDIA_VISIBLE_DEVICES": "none"}
+	overridePod := Pod(overrideDB, &workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"})
+	if got, _ := envValue(overridePod.Spec.Containers[0].Env, "NVIDIA_VISIBLE_DEVICES"); got != "none" {
+		t.Fatalf("explicit NVIDIA_VISIBLE_DEVICES override = %q, want none", got)
+	}
+}
+
+func TestPodHashChangesOnCrossPoolResize(t *testing.T) {
+	db := testBox()
+	db.Spec.ResourcePool = "cpu-aux"
+	db.Spec.InstanceType = "cpu-2c4g"
+	it := &workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"}
+	p1 := PodWithPool(db, &workspacev1alpha1.ResourcePoolSpec{NodeSelector: map[string]string{"pool": "cpu-aux"}}, it)
+
+	db.Spec.ResourcePool = "cpu-elastic"
+	p2 := PodWithPool(db, &workspacev1alpha1.ResourcePoolSpec{NodeSelector: map[string]string{"pool": "cpu-aux"}}, it)
+	if p1.Annotations[wellknown.AnnotationPodSpecHash] == p2.Annotations[wellknown.AnnotationPodSpecHash] {
+		t.Fatal("pod-spec-hash must change when resourcePool changes")
+	}
+}

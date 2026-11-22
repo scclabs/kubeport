@@ -242,7 +242,7 @@ func validateImage(img *imagev1alpha1.ClusterImage) error {
 	}
 	for _, s := range img.Spec.Scopes {
 		switch s {
-		case "devbox", "aicoder", "train", "infer", "rl", "sandbox":
+		case "devbox", "train", "infer", "rl", "sandbox":
 		default:
 			return fmt.Errorf("spec.scopes: %q is not a workload kind", s)
 		}

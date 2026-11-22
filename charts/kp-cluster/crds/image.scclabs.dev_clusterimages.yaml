@@ -95,7 +95,7 @@ spec:
                 type: array
               scopes:
                 description: |-
-                  Scopes lists the workloads allowed to use it: devbox | aicoder | train |
+                  Scopes lists the workloads allowed to use it: devbox | train |
                   infer | rl | sandbox. An empty list means every scope.
                 items:
                   type: string

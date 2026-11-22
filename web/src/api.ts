@@ -597,7 +597,7 @@ export function usageTotals(workspace: string, from?: string, to?: string): Prom
 }
 
 /**
- * sandboxExecURL is the WebSocket URL the AICoder drawer dials.
+ * sandboxExecURL is the WebSocket URL the web terminal drawer dials.
  *
  * The hub does not serve this route yet — the semantic API refuses `exec`
  * with an explicit "use kpctl exec" hint — so the caller treats a failed

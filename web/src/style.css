@@ -862,7 +862,7 @@ select:focus-visible,
   gap: var(--space-3);
 }
 
-/* ---- AICoder terminal drawer -------------------------------------------- */
+/* ---- Web terminal drawer ------------------------------------------------ */
 .drawer-scrim {
   position: fixed;
   inset: 0;

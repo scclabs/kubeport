@@ -71,7 +71,7 @@ func PlacementFor(pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha
 }
 
 // ValidatePoolAccess enforces workspace-to-pool allowlists and pool mode
-// constraints (e.g. SharedDevBox pools only admit DevBox / AICoder workloads).
+// constraints (e.g. SharedDevBox pools only admit DevBox workloads).
 func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1.ResourcePool, workloadKind string) error {
 	if pool == nil {
 		return nil
@@ -90,7 +90,7 @@ func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1
 	}
 	if pool.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox {
 		switch workloadKind {
-		case wellknown.WorkloadDevBox, wellknown.WorkloadAICoder:
+		case wellknown.WorkloadDevBox:
 		default:
 			return fmt.Errorf("resource pool %q is in SharedDevBox mode and rejects %s workloads", pool.Name, workloadKind)
 		}

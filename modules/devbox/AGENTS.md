@@ -9,7 +9,7 @@
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
-- Owns the API group `devbox.scclabs.dev/v1alpha1`, kinds: DevBox, AICoder.
+- Owns the API group `devbox.scclabs.dev/v1alpha1`, kind: DevBox.
 - Deepcopy code is generated: never hand-edit `zz_generated.deepcopy.go`.
 
 ## Layout
@@ -27,7 +27,7 @@ apis/devbox, apis/storage, apis/workspace; StatefulSet/Pod; overlayfs
 
 ## Contract
 
-- Owns `DevBox`, `DevBoxVolume`, `AICoder`.
+- Owns `DevBox`, `DevBoxVolume`.
 - Emits the box's pod and, when `sshEnabled` is set, its Service.
 - Emits the system-disk claim mounted at `DevBoxUpperDirSubPath` (`upper/`).
   That subpath is the contract: it is what makes pause and resume keep the

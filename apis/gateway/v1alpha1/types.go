@@ -22,8 +22,8 @@ import (
 type SSHRouteSpec struct {
 	// Workspace is the owning tenant.
 	Workspace string `json:"workspace"`
-	// TargetKind is devbox | aicoder | infer | train | pod | service.
-	// +kubebuilder:validation:Enum=devbox;aicoder;infer;train;pod;service
+	// TargetKind is devbox | infer | train | pod | service.
+	// +kubebuilder:validation:Enum=devbox;infer;train;pod;service
 	TargetKind string `json:"targetKind"`
 	// TargetName is the workload object name.
 	TargetName string `json:"targetName"`

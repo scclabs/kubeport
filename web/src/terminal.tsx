@@ -1,5 +1,5 @@
 /**
- * The AICoder terminal drawer.
+ * The web terminal drawer.
  *
  * The design puts an "always one keystroke away" web terminal in the top bar.
  * The hub does not serve `GET /api/v1/sandboxclaims/{name}:exec` yet — the
@@ -192,12 +192,12 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
         className="drawer"
         role="dialog"
         aria-modal="true"
-        aria-label="AICoder terminal"
+        aria-label="Web terminal"
         onClick={(ev) => ev.stopPropagation()}
       >
         <header className="drawer-head">
           <div>
-            <div className="eyebrow">aicoder · web terminal</div>
+            <div className="eyebrow">web terminal</div>
             <h2>Sandbox claim</h2>
           </div>
           <div className="row">

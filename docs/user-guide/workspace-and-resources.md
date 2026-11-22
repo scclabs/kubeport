@@ -12,7 +12,7 @@ KubePort 将物理基础设施的**“节点分区与隔离属性”**同工作�
    - **独占保障池（Dedicated Pool）**：通过节点污点与 `reservedForWorkspaces` 绑定高保障物理机（如配备 RoCE/IB RDMA 网络的 8 卡训练节点），任务独占整卡或整机，无跨租户干扰；
    - **共享切分池（Shared / Sliced Pool）**：面向 GPU 平均算力占空比低的轻量交互式 `DevBox`，支持多实例共享节点加速卡（可配合 [HAMi](https://project-hami.io/docs/faq) 实施单实例显存硬隔离），提升交互式开发密度；
    - **可抢占潮汐池（Preemptible Pool）**：面向具备 Checkpoint 自愈能力的训练作业或无状态推理扩容副本，利用集群波谷空闲节点运行，当高优先级队列需要资源时优雅驱逐归还；
-   - **纯 CPU 辅助池（CPU-Only Pool）**：挂载通用 CPU 节点，专门承载 `AICoder`、数据集异步拉取（`Catalog`）与镜像构建（`BuildKit`），防止非加速任务挤占 GPU 服务器资源。
+   - **纯 CPU 辅助池（CPU-Only Pool）**：挂载通用 CPU 节点，专门承载纯 CPU 规格 `DevBox`、数据集异步拉取（`Catalog`）与镜像构建（`BuildKit`），防止非加速任务挤占 GPU 服务器资源。
 2. **实例规格（`InstanceType` — 单个 Pod 申请的离散硬件向量）**：
    - 精确声明加速卡型号（`gpuType`）、卡数（`0`、`1`、`2`、`4`、`8`）、CPU 核数、内存、本地 NVMe 临时盘（`ephemeralStorage`）、`cpuSetPinning` 独占绑核与 `rdma` 开关。
 

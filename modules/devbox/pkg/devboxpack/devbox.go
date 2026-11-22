@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -72,16 +73,31 @@ func Pod(db *devboxv1alpha1.DevBox, it *workspacev1alpha1.InstanceTypeSpec) *cor
 
 // PodWithPool builds the devbox pod with ResourcePool placement merged with
 // InstanceType scheduling constraints, /dev/shm, persistent user directories,
-// and a deterministic pod-spec-hash annotation.
+// inline GeeseFS object storage mounts, and a deterministic pod-spec-hash annotation.
 func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) *corev1.Pod {
+	return PodWithObjectMounts(db, pool, it, nil)
+}
+
+// PodWithObjectMounts builds the devbox pod with ResourcePool placement merged
+// with InstanceType scheduling constraints, /dev/shm, persistent user
+// directories, direct GeeseFS object storage sidecars (for both kind=objectMount
+// references and inline kind=objectStorage mounts), and a deterministic
+// pod-spec-hash annotation.
+func PodWithObjectMounts(
+	db *devboxv1alpha1.DevBox,
+	pool *workspacev1alpha1.ResourcePoolSpec,
+	it *workspacev1alpha1.InstanceTypeSpec,
+	objectMounts map[string]*storagev1alpha1.ObjectMount,
+) *corev1.Pod {
 	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
 	labels := wellknown.WorkloadLabels(db.Spec.Workspace, db.Spec.ResourcePool, db.Spec.InstanceType, wellknown.WorkloadDevBox)
 	labels["app.kubernetes.io/name"] = "devbox"
 	labels[wellknown.LabelWorkloadKind+"-claim"] = db.Name
 
 	var (
-		volumes []corev1.Volume
-		mounts  []corev1.VolumeMount
+		volumes        []corev1.Volume
+		mounts         []corev1.VolumeMount
+		initContainers []corev1.Container
 	)
 
 	// Persistent system disk + overlay upper layer + user directories so
@@ -132,14 +148,41 @@ func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePool
 	})
 	mounts = append(mounts, corev1.VolumeMount{Name: "docker-config", MountPath: "/root/.docker", ReadOnly: true})
 
-	for i, v := range db.Spec.Volumes {
+	for i := range db.Spec.Volumes {
 		name := fmt.Sprintf("user-%d", i)
-		vol, mount := userVolume(name, v)
+		vol, mount := userVolume(name, &db.Spec.Volumes[i])
 		if vol == nil {
 			continue
 		}
 		volumes = append(volumes, *vol)
 		mounts = append(mounts, mount)
+	}
+
+	// Direct object storage mounts (kind=objectMount and kind=objectStorage)
+	// are realized as privileged GeeseFS native sidecars sharing a single
+	// EmptyDir whose mounts propagate HostToContainer into the unprivileged
+	// main container.
+	resolvedObjMounts := resolveObjectMountsBestEffort(db, objectMounts)
+	if len(resolvedObjMounts) > 0 {
+		hostToContainer := corev1.MountPropagationHostToContainer
+		volumes = append(volumes, corev1.Volume{
+			Name: ObjectMountsVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		})
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:             ObjectMountsVolumeName,
+			MountPath:        ObjectMountsBaseDir,
+			MountPropagation: &hostToContainer,
+		})
+		for i := range resolvedObjMounts {
+			sidecar, cacheVol := GeeseFSSidecar(&resolvedObjMounts[i])
+			initContainers = append(initContainers, sidecar)
+			if cacheVol != nil {
+				volumes = append(volumes, *cacheVol)
+			}
+		}
 	}
 
 	ports := []corev1.ContainerPort{kubeutil.HTTPPort("ssh", SSHPort)}
@@ -161,6 +204,7 @@ func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePool
 	if len(command) == 0 {
 		command = DefaultShell
 	}
+	command, args = wrapCommandWithObjectMountLinks(command, args, resolvedObjMounts)
 
 	env := kubeutil.CopyMap(db.Spec.Env)
 	if kubeutil.GPUs(it) == 0 {
@@ -186,6 +230,7 @@ func PodWithPool(db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePool
 		Ports:                 ports,
 		Volumes:               volumes,
 		Mounts:                mounts,
+		InitContainers:        initContainers,
 		NodeSelector:          nodeSelector,
 		Tolerations:           tolerations,
 		EnableShm:             true,
@@ -312,12 +357,11 @@ func RequireSuspended(db *devboxv1alpha1.DevBox, now time.Time) bool {
 	return idle
 }
 
-// userVolume converts one DevBoxVolume into a pod volume and mount.
+// userVolume converts one PVC-backed DevBoxVolume into a pod volume and mount.
 //
-// Only the kinds whose backing object has no cluster-scoped controller of its
-// own are mapped directly; anything else (object stores, shared volumes) is
-// expected to have produced a PVC in the tenant namespace with the same name.
-func userVolume(name string, v devboxv1alpha1.DevBoxVolume) (*corev1.Volume, corev1.VolumeMount) {
+// Direct object storage mounts (kind=objectMount and kind=objectStorage) are
+// handled separately by GeeseFS native sidecars; cloudDisk is not supported.
+func userVolume(name string, v *devboxv1alpha1.DevBoxVolume) (*corev1.Volume, corev1.VolumeMount) {
 	mountPath := v.MountPath
 	switch v.Kind {
 	case "pvc":
@@ -331,7 +375,7 @@ func userVolume(name string, v devboxv1alpha1.DevBoxVolume) (*corev1.Volume, cor
 			},
 		}
 		return vol, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: v.SubPath, ReadOnly: v.ReadOnly}
-	case "sharedVolume", "cloudDisk", "objectMount", "publicData":
+	case "sharedVolume", "publicData":
 		if mountPath == "" {
 			mountPath = "/mnt/" + v.Name
 		}

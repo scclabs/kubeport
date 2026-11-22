@@ -218,6 +218,7 @@ images: ## Build multi-arch-free local images for every component.
 		docker build --build-arg BIN=$$b --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/$$b:$(TAG) . || exit 1; \
 	done
 	docker build -f Dockerfile.image-helper --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/image-helper:$(TAG) .
+	docker build -f Dockerfile.geesefs -t $(REGISTRY)/geesefs:$(TAG) .
 
 .PHONY: chart-hub
 chart-hub: ## Package the hub chart.

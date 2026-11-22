@@ -56,6 +56,7 @@ var catalog = map[string]SchemaEntry{
 			"instanceType":        {Type: "string", Required: true, Note: "use `kpctl workspace instancetypes` to list flavors"},
 			"idleShutdownMinutes": {Type: "integer", Note: "0 disables idle shutdown"},
 			"systemDiskGiB":       {Type: "integer"},
+			"volumes":             {Type: "[]object", Note: "kinds: sharedVolume | objectMount | objectStorage (GeeseFS direct S3 mount) | publicData | pvc; cloudDisk is not supported"},
 		},
 	},
 	"trainjob": {

@@ -15,12 +15,14 @@
 package cmd
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -50,13 +52,15 @@ func NewDevboxCommand(a *ui.Attributes) *cobra.Command {
 
 func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	var (
-		image        string
-		instanceType string
-		pool         string
-		workspace    string
-		systemDisk   int32
-		idleMinutes  int32
-		suspend      bool
+		image          string
+		instanceType   string
+		pool           string
+		workspace      string
+		systemDisk     int32
+		idleMinutes    int32
+		suspend        bool
+		objectMounts   []string
+		objectStorages []string
 	)
 	c := &cobra.Command{
 		Use:   "create NAME",
@@ -74,6 +78,10 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 			if ws == "" {
 				return &ui.Error{Code: "NO_WORKSPACE", Message: "no workspace selected", Hint: "pass --workspace or set KP_WORKSPACE"}
 			}
+			volumes, err := parseDevboxObjectVolumes(objectMounts, objectStorages)
+			if err != nil {
+				return &ui.Error{Code: "BAD_ARGS", Message: err.Error()}
+			}
 			body := map[string]any{
 				"name":                args[0],
 				"workspace":           ws,
@@ -83,6 +91,9 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 				"systemDiskGiB":       systemDisk,
 				"idleShutdownMinutes": idleMinutes,
 				"startSuspended":      suspend,
+			}
+			if len(volumes) > 0 {
+				body["volumes"] = volumes
 			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/devboxes", body, "devbox")
 		}),
@@ -94,7 +105,140 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().Int32Var(&systemDisk, "system-disk-gib", 100, "persistent system disk size")
 	c.Flags().Int32Var(&idleMinutes, "idle-shutdown", 30, "auto-suspend after this many idle minutes (0 = never)")
 	c.Flags().BoolVar(&suspend, "suspended", false, "create without starting")
+	c.Flags().StringArrayVar(&objectMounts, "object-mount", nil, "mount a workspace ObjectMount via GeeseFS: NAME[:MOUNT_PATH[:ro]] (repeatable)")
+	c.Flags().StringArrayVar(&objectStorages, "object-storage", nil, "direct GeeseFS object storage mount: endpoint=URL,bucket=NAME[,name=ID,mountPath=/mnt/...,prefix=...,region=...,secret=SECRET,type=S3|TOS|OSS|MinIO,ro=true,cacheGiB=10,memoryLimitMB=1000] (repeatable)")
 	return c
+}
+
+func parseDevboxObjectVolumes(objectMounts, objectStorages []string) ([]map[string]any, error) {
+	volumes := make([]map[string]any, 0, len(objectMounts)+len(objectStorages))
+	for _, spec := range objectMounts {
+		v, err := parseObjectMountFlag(spec)
+		if err != nil {
+			return nil, err
+		}
+		volumes = append(volumes, v)
+	}
+	for _, spec := range objectStorages {
+		v, err := parseObjectStorageFlag(spec)
+		if err != nil {
+			return nil, err
+		}
+		volumes = append(volumes, v)
+	}
+	return volumes, nil
+}
+
+func parseObjectMountFlag(raw string) (map[string]any, error) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
+		return nil, fmt.Errorf("--object-mount requires NAME[:MOUNT_PATH[:ro]]")
+	}
+	if len(parts) > 3 {
+		return nil, fmt.Errorf("invalid --object-mount %q: expected NAME[:MOUNT_PATH[:ro]]", raw)
+	}
+	vol := map[string]any{
+		"kind": "objectMount",
+		"name": strings.TrimSpace(parts[0]),
+	}
+	if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
+		vol["mountPath"] = strings.TrimSpace(parts[1])
+	}
+	if len(parts) == 3 {
+		switch strings.ToLower(strings.TrimSpace(parts[2])) {
+		case "ro", "readonly", "true":
+			vol["readOnly"] = true
+		case "rw", "false", "":
+		default:
+			return nil, fmt.Errorf("invalid --object-mount mode %q: expected ro or rw", parts[2])
+		}
+	}
+	return vol, nil
+}
+
+func parseObjectStorageFlag(raw string) (map[string]any, error) {
+	var (
+		name      string
+		mountPath string
+		subPath   string
+		readOnly  bool
+		cfg       = map[string]any{}
+	)
+	for _, token := range strings.Split(raw, ",") {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(token, "=")
+		if !ok {
+			return nil, fmt.Errorf("invalid --object-storage entry %q: expected key=value", token)
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "name":
+			name = v
+		case "mountPath", "mount":
+			mountPath = v
+		case "subPath":
+			subPath = v
+		case "endpoint":
+			cfg["endpoint"] = v
+		case "bucket":
+			cfg["bucket"] = v
+		case "prefix":
+			cfg["prefix"] = v
+		case "region":
+			cfg["region"] = v
+		case "type":
+			cfg["type"] = v
+		case "secret", "credentialSecretRef":
+			cfg["credentialSecretRef"] = v
+		case "ro", "readOnly":
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid --object-storage %s=%q: %w", k, v, err)
+			}
+			readOnly = b
+		case "cacheGiB", "cacheSizeGiB":
+			n, err := strconv.ParseInt(v, 10, 32)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("invalid --object-storage %s=%q: must be a non-negative integer", k, v)
+			}
+			cfg["cacheSizeGiB"] = int32(n)
+		case "memoryLimitMB":
+			n, err := strconv.ParseInt(v, 10, 32)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("invalid --object-storage %s=%q: must be a non-negative integer", k, v)
+			}
+			cfg["memoryLimitMB"] = int32(n)
+		default:
+			return nil, fmt.Errorf("unknown --object-storage key %q", k)
+		}
+	}
+	endpoint, _ := cfg["endpoint"].(string)
+	bucket, _ := cfg["bucket"].(string)
+	if endpoint == "" || bucket == "" {
+		return nil, fmt.Errorf("--object-storage requires endpoint and bucket")
+	}
+	if name == "" {
+		name = bucket
+	}
+	vol := map[string]any{
+		"kind":          "objectStorage",
+		"name":          name,
+		"objectStorage": cfg,
+	}
+	if mountPath != "" {
+		vol["mountPath"] = mountPath
+	}
+	if subPath != "" {
+		vol["subPath"] = subPath
+	}
+	if readOnly {
+		vol["readOnly"] = true
+	}
+	return vol, nil
 }
 
 // newDevboxLifecycle builds start / stop / delete.

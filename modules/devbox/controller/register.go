@@ -17,8 +17,11 @@ package controller
 
 import (
 	"fmt"
+	"os"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/scclabs/kubeport/modules/devbox/pkg/devboxpack"
 )
 
 // Kinds reconciled by this module, in registration order.
@@ -26,6 +29,7 @@ var Kinds = []string{"DevBox"}
 
 // Register installs the devbox controller on mgr.
 func Register(mgr ctrl.Manager) error {
+	devboxpack.SetGeeseFSImage(os.Getenv("KP_GEESEFS_IMAGE"))
 	if err := (&DevBoxReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("devbox controller: %w", err)
 	}

@@ -10,10 +10,10 @@
 | 存储维度 | KubePort 承载资源 | 作用域 | 访问模式与介质 | 相比原生 K8s PVC 补齐的核心机制 |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. 开发机系统盘** | `{devbox}-system` PVC（由 `devbox` 管理） | Namespaced | `ReadWriteOnce` 全闪网络块盘 | 独立于计算 Pod 保留软件环境，仅允许单向扩容，支持 CSI `VolumeSnapshot` 在线导出为镜像层 |
-| **2. 个人专属云盘** | `CloudDisk` (`cdisk`) | Namespaced | `ReadWriteOnce` 全闪网络块盘 | 独立于单个开发机生命周期，支持卸载重挂其他开发机、追踪当前独占绑定实例 `status.boundTo`，准入限制单台开发机最多挂载 **5 块**云盘 |
+| **2. 个人专属云盘** | `CloudDisk` (`cdisk`) | Namespaced | `ReadWriteOnce` 全闪网络块盘 | 独立于单个工作负载生命周期，追踪当前独占绑定实例 `status.boundTo`（注：`DevBox` 已移除 `cloudDisk` 挂载支持，统一使用系统盘、共享存储与 GeeseFS 对象存储直挂） |
 | **3. 租户共享高性能存储** | `SharedVolume` (`svol`) | Cluster（向获准租户空间自动投影） | `ReadWriteMany` Lustre / GPFS 全闪并行存储 | 跨命名空间静态 PV/PVC 自动投影、**CSI PV 属性层物理锚定租户子目录根路径**（杜绝 Pod `SubPath` 绕过越权）、目录级 Project Quota 硬限额 |
 | **4. 平台公共数据只读池** | `PublicData` (`pdata`) | Cluster（向全租户空间投影） | `ReadOnlyMany` 并行存储公共区 | 集群全局仅存单份物理副本（开源基座权重与公开数据集），以内核级 `readOnly: true` 投影至各租户命名空间，零配额占用且防训练脚本误删 |
-| **5. 对象存储缓存直挂** | `ObjectMount` (`omount`) | Namespaced | `ReadWriteMany` / `ReadOnlyMany`（[JuiceFS CSI](https://juicefs.com/docs/csi/guide/configurations/) / S3 FUSE Mount Pod） | 租户 AK/SK 留在本空间 Secret 不外泄、业务容器零 `SYS_ADMIN` FUSE 特权、节点本地 NVMe 块级读缓存加速 PB 级冷热训练样本读取 |
+| **5. 对象存储直挂** | `ObjectMount` (`omount`) / `DevBox` 内联 `objectStorage` | Namespaced | `ReadWriteMany` / `ReadOnlyMany`（[GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar / [JuiceFS CSI](https://juicefs.com/docs/csi/guide/configurations/)） | 租户 AK/SK 留在本空间 Secret 不外泄、业务主容器零 `SYS_ADMIN` FUSE 特权、支持可选本地磁盘缓存（`cacheSizeGiB`） |
 
 ### 1.1 可选多集群扩展：存储亲和分类与前置校验（Fail-Fast）
 
@@ -67,26 +67,25 @@ sequenceDiagram
 - **核心安全不变量 1（CSI 根路径物理下沉）**：租户目录隔离绝不依赖业务 Pod `VolumeMount.SubPath`，而是直接下沉固定在集群级静态 `PersistentVolume` 的 CSI 挂载源路径（如 Lustre `subdir`、GPFS Independent Fileset、CephFS `rootPath`）！租户容器挂载该 PVC 看到的 `/` 物理上就是 `/tenants/{workspace}`，内核层面不存在向上翻越 `..` 读取其他租户目录的可能。
 - **核心安全不变量 2（`claimRef` 双向锁定 + `Retain` 保护）**：静态 PV 创建时即填入精确指向目标租户 PVC 的 `claimRef`（且 PVC 指定 `volumeName`），杜绝被其他命名空间同名 PVC 抢绑；`persistentVolumeReclaimPolicy` 强制固定为 `Retain`，确保销毁单个租户或误删 PVC 时绝不触发底层并行文件系统全盘格式化或目录级联误删。
 
-### 3.2 `ObjectMount` 无特权缓存挂载（基于 [JuiceFS CSI](https://juicefs.com/docs/csi/guide/configurations/) Mount Pod 模式）
+### 3.2 `ObjectMount` 挂载模式（CSI 缓存挂载与 `DevBox` GeeseFS 直挂）
 
-- **拒绝业务 Pod 特权 Sidecar**：不在用户的开发机或训练 Pod 内注入需要 `SYS_ADMIN` 与 `/dev/fuse` 设备的 Sidecar，改由 `ObjectMountReconciler` 在租户命名空间内生成 [JuiceFS CSI](https://juicefs.com/docs/csi/guide/configurations/) 静态 PV/PVC `kp-objectmount-{name}`；
-- **节点级本地 NVMe 读缓存与隔离**：CSI 驱动在宿主机独立受控命名空间按需拉起 Mount Pod（配置 `cache-dir` 指向节点本地 NVMe 缓存盘、`cache-size` 上限及只读元数据预热），多个同租户训练 Worker 在同一节点共享本地缓存块，将跨机房 S3/TOS 随机读转换为本地 NVMe 微秒级吞吐，且纯 CPU 同步/管理辅助容器默认设置 GPU 节点反亲和。
+- **通用批量负载（CSI Mount Pod 模式）**：训练/推理等大规模多节点共享读场景可由 `ObjectMountReconciler` 结合 [JuiceFS CSI](https://juicefs.com/docs/csi/guide/configurations/) 节点本地 NVMe 读缓存实现跨机房 S3/TOS 加速；
+- **开发机直挂模式（[GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar）**：`DevBox` 通过特权 Native Sidecar（`initContainers` + `restartPolicy: Always`）运行 `geesefs`，经由共享 `EmptyDir` 的 `Bidirectional` → `HostToContainer` 挂载传播将 `kind: objectMount`（引用租户 `ObjectMount`）及 `kind: objectStorage`（内联 S3/TOS/OSS/MinIO 配置）直接暴露至无特权业务主容器，主容器不持有 `CAP_SYS_ADMIN` 且不暴露 AK/SK 环境变量。
 
-### 3.3 `CloudDisk` 生命周期、五盘上限与容量真实可观测性
+### 3.3 `CloudDisk` 生命周期与容量真实可观测性
 
-1. **单实例独占与最多 5 块挂载准入**：
-   - `DevBox` 准入校验统计 `spec.volumes` 中 `cloudDisk` 条目数，超出 `5` 块直接拒绝提交（对齐 PRD v3.0 个人云盘上限规范）；
-   - `CloudDiskReconciler` 实时通过字段索引监听本空间挂载 `kp-clouddisk-{name}` 的活跃 Pod，精确回填 `status.boundTo`（如 `devbox/my-box`）；当 `boundTo` 非空时拒绝被第二台运行态开发机并发引用，并在存在 `Finalizer` 保护下防止误删在用块盘。
+1. **单实例独占与防误删保护**：
+   - `DevBox` 已移除 `cloudDisk` 卷挂载支持（改由持久系统盘、共享存储与 GeeseFS 对象存储直挂承接）；`CloudDisk` 仍保留用于需要 RWO 块盘的其他存储/作业场景；
+   - `CloudDiskReconciler` 实时监听本空间挂载 `kp-clouddisk-{name}` 的活跃 Pod 并回填 `status.boundTo`，在存在 `Finalizer` 保护下防止误删在用块盘。
 2. **区分分配配额与真实物理使用量**：
    - `status.capacityBytes` 映射自 `PVC.Status.Capacity[storage]`（仅允许单向调大 `spec.sizeGiB` 在线扩容 CSI 卷，缩容请求返回明确校验错误）；
    - `status.usedBytes` 与 `inodesUsed` 由可观测链路从 Kubelet Volume Stats 真实采集回写，彻底修正早期把分配总容量误填为已用字节数的失真缺陷。
 
-### 3.4 全仓对称的七类卷挂载契约（`kubeutil.WorkloadVolumeMount`）
+### 3.4 卷挂载契约
 
-统一收口 `DevBox`、`TrainJob`、`InferService`、`RLJob` 的卷解析纯函数，确保四类计算负载对以下 7 种卷源行为 100% 一致：
-- `sharedVolume: {name}` → 挂载同空间 `kp-sharedvolume-{name}` PVC（默认挂载点 `/workspace/{name}` 或显式 `mountPath`）；
-- `cloudDisk: {name}` → 挂载同空间 `kp-clouddisk-{name}` PVC（仅限单副本交互负载如 `DevBox`）；
-- `objectMount: {name}` → 挂载同空间 `kp-objectmount-{name}` PVC；
+- `sharedVolume: {name}` → 挂载同空间 `kp-sharedvolume-{name}` PVC（默认挂载点 `/mnt/{name}` 或显式 `mountPath`）；
+- `cloudDisk: {name}` → 挂载同空间 `kp-clouddisk-{name}` PVC（`DevBox` 不支持）；
+- `objectMount: {name}` / `objectStorage` → `DevBox` 通过 GeeseFS Native Sidecar 直接挂载对象存储桶（支持只读/读写与可选本地磁盘缓存）；
 - `publicData: {name}` → 强制以 `readOnly: true` 挂载同空间 `kp-publicdata-{name}` PVC；
 - `modelVersion` / `datasetVersion` → 解析对应版本 CR 的底层承载卷与 `status.materializedPath` 子路径，强制 `readOnly: true` 挂载；
 - `pvc` → 兼容挂载同空间用户已有标准 PVC（准入层禁止直接指向平台内部保留前缀 Secret/系统卷）。

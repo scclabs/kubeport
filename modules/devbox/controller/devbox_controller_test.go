@@ -30,6 +30,7 @@ import (
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	apischeme "github.com/scclabs/kubeport/apis/scheme"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -239,4 +240,214 @@ func TestDevBoxCPUOnlyAndCrossPoolResize(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: wellknown.DevBoxSystemDiskClaim("workbench")}, &pvc); err != nil {
 		t.Fatalf("system disk PVC must survive cross-pool resize: %v", err)
 	}
+}
+
+func TestDevBoxRejectsCloudDiskVolume(t *testing.T) {
+	scheme := testScheme(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-2c4g"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"},
+	}
+	db := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "legacy-box",
+			Namespace:  "acme",
+			Finalizers: []string{wellknown.FinalizerDevbox},
+		},
+		Spec: devboxv1alpha1.DevBoxSpec{
+			Workspace:    "acme",
+			Image:        "ubuntu:24.04",
+			InstanceType: "cpu-2c4g",
+			Volumes: []devboxv1alpha1.DevBoxVolume{
+				{Kind: "cloudDisk", Name: "disk-a", MountPath: "/mnt/disk"},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, it, db).WithStatusSubresource(db).Build()
+	r := &DevBoxReconciler{Client: c}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}); err != nil {
+		t.Fatalf("Reconcile returned unexpected error: %v", err)
+	}
+
+	var got devboxv1alpha1.DevBox
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(db), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("Phase = %q, want %q", got.Status.Phase, wellknown.PhaseFailed)
+	}
+	var found bool
+	for _, cond := range got.Status.Conditions {
+		if cond.Type == condVolumes && cond.Status == metav1.ConditionFalse && cond.Reason == "UnsupportedVolumeKind" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected VolumesReady=False (UnsupportedVolumeKind), got %+v", got.Status.Conditions)
+	}
+	var pod corev1.Pod
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: "legacy-box"}, &pod); err == nil {
+		t.Fatalf("pod must not be created when cloudDisk is requested")
+	}
+}
+
+func TestDevBoxObjectMountAndInlineObjectStorageReconcile(t *testing.T) {
+	scheme := testScheme(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-2c4g"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"},
+	}
+	db := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "s3-box",
+			Namespace:  "acme",
+			Finalizers: []string{wellknown.FinalizerDevbox},
+		},
+		Spec: devboxv1alpha1.DevBoxSpec{
+			Workspace:    "acme",
+			Image:        "ubuntu:24.04",
+			InstanceType: "cpu-2c4g",
+			Volumes: []devboxv1alpha1.DevBoxVolume{
+				{Kind: "objectMount", Name: "s3-data", MountPath: "/mnt/s3"},
+				{
+					Kind:      "objectStorage",
+					Name:      "inline-minio",
+					MountPath: "/mnt/minio",
+					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
+						Type:                "MinIO",
+						Endpoint:            "http://minio.acme.svc:9000",
+						Bucket:              "artifacts",
+						CredentialSecretRef: "minio-creds",
+					},
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, it, db).WithStatusSubresource(db).Build()
+	r := &DevBoxReconciler{Client: c}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}
+
+	// 1. Missing ObjectMount -> Pending (ObjectMountNotFound).
+	res, err := r.Reconcile(context.Background(), req)
+	if err != nil {
+		t.Fatalf("reconcile missing ObjectMount: %v", err)
+	}
+	if res.RequeueAfter == 0 {
+		t.Fatalf("expected requeue while waiting for ObjectMount")
+	}
+	var got devboxv1alpha1.DevBox
+	if err := c.Get(context.Background(), req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhasePending || !hasCondition(got.Status.Conditions, condVolumes, metav1.ConditionFalse, "ObjectMountNotFound") {
+		t.Fatalf("unexpected status before ObjectMount exists: phase=%q conds=%+v", got.Status.Phase, got.Status.Conditions)
+	}
+
+	// 2. Create ObjectMount, still missing Secret -> Pending (CredentialSecretNotFound).
+	om := &storagev1alpha1.ObjectMount{
+		ObjectMeta: metav1.ObjectMeta{Name: "s3-data", Namespace: "acme"},
+		Spec: storagev1alpha1.ObjectMountSpec{
+			Workspace:           "acme",
+			Type:                "S3",
+			Endpoint:            "https://s3.amazonaws.com",
+			Bucket:              "team-data",
+			CredentialSecretRef: "s3-creds",
+		},
+	}
+	if err := c.Create(context.Background(), om); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("reconcile missing Secret: %v", err)
+	}
+	if err := c.Get(context.Background(), req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhasePending || !hasCondition(got.Status.Conditions, condVolumes, metav1.ConditionFalse, "CredentialSecretNotFound") {
+		t.Fatalf("unexpected status before Secret exists: phase=%q conds=%+v", got.Status.Phase, got.Status.Conditions)
+	}
+
+	// 3. Create Secret missing secret-key -> Failed (InvalidCredentialSecret).
+	badSec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "s3-creds", Namespace: "acme"},
+		Data:       map[string][]byte{"access-key": []byte("AKIA")},
+	}
+	if err := c.Create(context.Background(), badSec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("reconcile invalid Secret: %v", err)
+	}
+	if err := c.Get(context.Background(), req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseFailed || !hasCondition(got.Status.Conditions, condVolumes, metav1.ConditionFalse, "InvalidCredentialSecret") {
+		t.Fatalf("unexpected status with invalid Secret: phase=%q conds=%+v", got.Status.Phase, got.Status.Conditions)
+	}
+
+	// 4. Fix Secrets -> Pod created with two GeeseFS native sidecars.
+	badSec.Data["secret-key"] = []byte("SECRET")
+	if err := c.Update(context.Background(), badSec); err != nil {
+		t.Fatal(err)
+	}
+	minioSec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "minio-creds", Namespace: "acme"},
+		Data: map[string][]byte{
+			"access-key": []byte("minio"),
+			"secret-key": []byte("minio123"),
+		},
+	}
+	if err := c.Create(context.Background(), minioSec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("reconcile valid object mounts: %v", err)
+	}
+
+	var pod corev1.Pod
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: "s3-box"}, &pod); err != nil {
+		t.Fatalf("expected Pod to be created: %v", err)
+	}
+	if len(pod.Spec.InitContainers) != 2 {
+		t.Fatalf("expected 2 GeeseFS sidecars, got %d", len(pod.Spec.InitContainers))
+	}
+	firstHash := pod.Annotations[wellknown.AnnotationPodSpecHash]
+
+	// 5. Watch mapping maps ObjectMount changes back to referencing DevBox.
+	reqs := r.devBoxesForObjectMount(context.Background(), om)
+	if len(reqs) != 1 || reqs[0].NamespacedName != req.NamespacedName {
+		t.Fatalf("devBoxesForObjectMount = %+v, want [%v]", reqs, req.NamespacedName)
+	}
+
+	// 6. Updating ObjectMount bucket triggers hash-driven Pod replacement.
+	om.Spec.Bucket = "team-data-v2"
+	if err := c.Update(context.Background(), om); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("reconcile ObjectMount update (delete old pod): %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("reconcile ObjectMount update (create new pod): %v", err)
+	}
+	var updatedPod corev1.Pod
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: "s3-box"}, &updatedPod); err != nil {
+		t.Fatalf("expected replacement Pod: %v", err)
+	}
+	if updatedPod.Annotations[wellknown.AnnotationPodSpecHash] == firstHash {
+		t.Fatalf("replacement Pod hash must differ after ObjectMount update")
+	}
+}
+
+func hasCondition(conds []metav1.Condition, condType string, status metav1.ConditionStatus, reason string) bool {
+	for _, c := range conds {
+		if c.Type == condType && c.Status == status && c.Reason == reason {
+			return true
+		}
+	}
+	return false
 }

@@ -46,7 +46,45 @@ func testObjectMountCR() *storagev1alpha1.ObjectMount {
 	}
 }
 
+func testMinioObjectMountCR() *storagev1alpha1.ObjectMount {
+	return &storagev1alpha1.ObjectMount{
+		ObjectMeta: metav1.ObjectMeta{Name: "checkpoints", Namespace: "acme"},
+		Spec: storagev1alpha1.ObjectMountSpec{
+			Workspace:           "acme",
+			Type:                "MinIO",
+			Endpoint:            "http://minio.acme.svc:9000",
+			Bucket:              "llm-ckpts",
+			Prefix:              "run-1",
+			CredentialSecretRef: "minio-creds",
+			MountPath:           "/mnt/ckpts",
+			MemoryLimitMB:       2048,
+		},
+	}
+}
+
+func testPublicObjectMountCR() *storagev1alpha1.ObjectMount {
+	return &storagev1alpha1.ObjectMount{
+		ObjectMeta: metav1.ObjectMeta{Name: "public-open-data", Namespace: "acme"},
+		Spec: storagev1alpha1.ObjectMountSpec{
+			Workspace: "acme",
+			Type:      "S3",
+			Endpoint:  "https://s3.amazonaws.com",
+			Bucket:    "open-datasets",
+			MountPath: "/mnt/public-s3",
+			ReadOnly:  true,
+		},
+	}
+}
+
 func TestValidateVolumesRejectsCloudDiskAndInvalidConfigs(t *testing.T) {
+	baseOM := testObjectMountCR()
+	badExtraArgsOM := testObjectMountCR()
+	badExtraArgsOM.Spec.ExtraArgs = []string{"positional-injection"}
+	negMemOM := testObjectMountCR()
+	negMemOM.Spec.MemoryLimitMB = -128
+	negCacheOM := testObjectMountCR()
+	negCacheOM.Spec.CacheSizeGiB = -5
+
 	cases := []struct {
 		name         string
 		volumes      []devboxv1alpha1.DevBoxVolume
@@ -61,6 +99,14 @@ func TestValidateVolumesRejectsCloudDiskAndInvalidConfigs(t *testing.T) {
 			},
 			wantErrIs:  ErrUnsupportedVolumeKind,
 			wantSubstr: "cloudDisk",
+		},
+		{
+			name: "removed objectStorage kind rejected",
+			volumes: []devboxv1alpha1.DevBoxVolume{
+				{Kind: "objectStorage", Name: "legacy-inline", MountPath: "/mnt/legacy"},
+			},
+			wantErrIs:  ErrUnsupportedVolumeKind,
+			wantSubstr: "unknown volume kind",
 		},
 		{
 			name: "unknown kind rejected",
@@ -78,101 +124,77 @@ func TestValidateVolumesRejectsCloudDiskAndInvalidConfigs(t *testing.T) {
 			wantErrIs: ErrObjectMountNotFound,
 		},
 		{
-			name: "objectStorage missing inline config",
-			volumes: []devboxv1alpha1.DevBoxVolume{
-				{Kind: "objectStorage", Name: "inline-empty"},
-			},
-			wantSubstr: "objectStorage configuration is required",
-		},
-		{
-			name: "objectStorage config on non-objectStorage kind",
-			volumes: []devboxv1alpha1.DevBoxVolume{
-				{
-					Kind: "pvc",
-					Name: "data",
-					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-						Endpoint: "https://s3.amazonaws.com",
-						Bucket:   "b",
-					},
-				},
-			},
-			wantSubstr: "only valid when kind is objectStorage",
-		},
-		{
 			name: "subPath traversal rejected",
 			volumes: []devboxv1alpha1.DevBoxVolume{
 				{
-					Kind:    "objectStorage",
-					Name:    "s3",
+					Kind:    "objectMount",
+					Name:    baseOM.Name,
 					SubPath: "../secrets",
-					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-						Endpoint: "https://s3.amazonaws.com",
-						Bucket:   "b",
-					},
 				},
 			},
-			wantSubstr: "path traversal",
+			objectMounts: map[string]*storagev1alpha1.ObjectMount{baseOM.Name: baseOM},
+			wantSubstr:   "path traversal",
 		},
 		{
 			name: "reserved mountPath rejected",
 			volumes: []devboxv1alpha1.DevBoxVolume{
 				{
-					Kind:      "objectStorage",
-					Name:      "s3",
+					Kind:      "objectMount",
+					Name:      baseOM.Name,
 					MountPath: "/workspace",
-					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-						Endpoint: "https://s3.amazonaws.com",
-						Bucket:   "b",
-					},
 				},
 			},
-			wantSubstr: "reserved devbox mount path",
+			objectMounts: map[string]*storagev1alpha1.ObjectMount{baseOM.Name: baseOM},
+			wantSubstr:   "reserved devbox mount path",
 		},
 		{
 			name: "staging subdir mountPath rejected",
 			volumes: []devboxv1alpha1.DevBoxVolume{
 				{
-					Kind:      "objectStorage",
-					Name:      "s3",
+					Kind:      "objectMount",
+					Name:      baseOM.Name,
 					MountPath: ObjectMountsBaseDir + "/custom",
-					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-						Endpoint: "https://s3.amazonaws.com",
-						Bucket:   "b",
-					},
 				},
 			},
-			wantSubstr: "reserved object-mounts staging directory",
+			objectMounts: map[string]*storagev1alpha1.ObjectMount{baseOM.Name: baseOM},
+			wantSubstr:   "reserved object-mounts staging directory",
 		},
 		{
 			name: "duplicate mountPath rejected",
 			volumes: []devboxv1alpha1.DevBoxVolume{
 				{Kind: "sharedVolume", Name: "shared", MountPath: "/mnt/data"},
 				{
-					Kind:      "objectStorage",
-					Name:      "s3",
+					Kind:      "objectMount",
+					Name:      baseOM.Name,
 					MountPath: "/mnt/data/",
-					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-						Endpoint: "https://s3.amazonaws.com",
-						Bucket:   "b",
-					},
 				},
 			},
-			wantSubstr: "duplicate mountPath",
+			objectMounts: map[string]*storagev1alpha1.ObjectMount{baseOM.Name: baseOM},
+			wantSubstr:   "duplicate mountPath",
 		},
 		{
 			name: "extraArgs non-flag rejected",
 			volumes: []devboxv1alpha1.DevBoxVolume{
-				{
-					Kind: "objectStorage",
-					Name: "s3",
-					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-						Endpoint:  "https://s3.amazonaws.com",
-						Bucket:    "b",
-						ExtraArgs: []string{"positional-injection"},
-					},
-				},
+				{Kind: "objectMount", Name: badExtraArgsOM.Name},
 			},
-			wantSubstr: "must be a flag",
+			objectMounts: map[string]*storagev1alpha1.ObjectMount{badExtraArgsOM.Name: badExtraArgsOM},
+			wantSubstr:   "must be a flag",
+		},
+		{
+			name: "negative memoryLimitMB rejected",
+			volumes: []devboxv1alpha1.DevBoxVolume{
+				{Kind: "objectMount", Name: negMemOM.Name},
+			},
+			objectMounts: map[string]*storagev1alpha1.ObjectMount{negMemOM.Name: negMemOM},
+			wantSubstr:   "memoryLimitMB must be non-negative",
+		},
+		{
+			name: "negative cacheSizeGiB rejected",
+			volumes: []devboxv1alpha1.DevBoxVolume{
+				{Kind: "objectMount", Name: negCacheOM.Name},
+			},
+			objectMounts: map[string]*storagev1alpha1.ObjectMount{negCacheOM.Name: negCacheOM},
+			wantSubstr:   "cacheSizeGiB must be non-negative",
 		},
 	}
 
@@ -258,27 +280,12 @@ func TestPodWithObjectMountsBuildsGeeseFSSidecarsAndKeepsMainUnprivileged(t *tes
 			SubPath: "train",
 		},
 		{
-			Kind:      "objectStorage",
-			Name:      "checkpoints",
-			MountPath: "/mnt/ckpts",
-			ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-				Type:                "MinIO",
-				Endpoint:            "http://minio.acme.svc:9000",
-				Bucket:              "llm-ckpts",
-				Prefix:              "run-1",
-				CredentialSecretRef: "minio-creds",
-				MemoryLimitMB:       2048,
-			},
+			Kind: "objectMount",
+			Name: "checkpoints",
 		},
 		{
-			Kind:      "objectStorage",
-			Name:      "public-open-data",
-			MountPath: "/mnt/public-s3",
-			ReadOnly:  true,
-			ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-				Endpoint: "https://s3.amazonaws.com",
-				Bucket:   "open-datasets",
-			},
+			Kind: "objectMount",
+			Name: "public-open-data",
 		},
 		{
 			Kind:      "sharedVolume",
@@ -288,9 +295,14 @@ func TestPodWithObjectMountsBuildsGeeseFSSidecarsAndKeepsMainUnprivileged(t *tes
 	}
 
 	om := testObjectMountCR()
-	pod := PodWithObjectMounts(db, nil, testFlavor(), map[string]*storagev1alpha1.ObjectMount{
-		om.Name: om,
-	})
+	minioOM := testMinioObjectMountCR()
+	publicOM := testPublicObjectMountCR()
+	mounts := map[string]*storagev1alpha1.ObjectMount{
+		om.Name:       om,
+		minioOM.Name:  minioOM,
+		publicOM.Name: publicOM,
+	}
+	pod := PodWithObjectMounts(db, nil, testFlavor(), mounts)
 
 	// Three GeeseFS native sidecars in InitContainers.
 	if len(pod.Spec.InitContainers) != 3 {
@@ -337,7 +349,7 @@ func TestPodWithObjectMountsBuildsGeeseFSSidecarsAndKeepsMainUnprivileged(t *tes
 	// Verify third sidecar (anonymous public bucket) has no AWS credential env vars.
 	sc2 := pod.Spec.InitContainers[2]
 	if len(sc2.Env) != 0 {
-		t.Fatalf("anonymous objectStorage sidecar should have no credential env, got %+v", sc2.Env)
+		t.Fatalf("anonymous objectMount sidecar should have no credential env, got %+v", sc2.Env)
 	}
 
 	// Verify main container stays unprivileged, receives HostToContainer propagation,
@@ -389,7 +401,9 @@ func TestPodWithObjectMountsBuildsGeeseFSSidecarsAndKeepsMainUnprivileged(t *tes
 	om2 := om.DeepCopy()
 	om2.Spec.Bucket = "acme-datasets-v2"
 	pod2 := PodWithObjectMounts(db, nil, testFlavor(), map[string]*storagev1alpha1.ObjectMount{
-		om2.Name: om2,
+		om2.Name:      om2,
+		minioOM.Name:  minioOM,
+		publicOM.Name: publicOM,
 	})
 	if hash1 == pod2.Annotations[wellknown.AnnotationPodSpecHash] {
 		t.Fatalf("PodSpecHash must change when referenced ObjectMount changes")
@@ -423,16 +437,21 @@ func TestCustomCommandWrappedWithObjectMountLinks(t *testing.T) {
 	db.Spec.Args = []string{"8000"}
 	db.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{
 		{
-			Kind:      "objectStorage",
+			Kind:      "objectMount",
 			Name:      "data",
 			MountPath: "/mnt/data",
-			ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-				Endpoint: "https://s3.amazonaws.com",
-				Bucket:   "my-bucket",
-			},
 		},
 	}
-	pod := Pod(db, testFlavor())
+	om := &storagev1alpha1.ObjectMount{
+		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "acme"},
+		Spec: storagev1alpha1.ObjectMountSpec{
+			Workspace: "acme",
+			Type:      "S3",
+			Endpoint:  "https://s3.amazonaws.com",
+			Bucket:    "my-bucket",
+		},
+	}
+	pod := PodWithObjectMounts(db, nil, testFlavor(), map[string]*storagev1alpha1.ObjectMount{om.Name: om})
 	main := pod.Spec.Containers[0]
 	if len(main.Command) != 4 || main.Command[0] != "/bin/sh" || main.Command[1] != "-c" || main.Command[3] != "--" {
 		t.Fatalf("unexpected wrapped command: %#v", main.Command)

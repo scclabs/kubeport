@@ -284,16 +284,33 @@ func ObjectMountEnv(om *storagev1alpha1.ObjectMount) map[string]string {
 	if om.Spec.CacheSizeGiB > 0 {
 		env["KP_OBJECT_CACHE_GIB"] = fmt.Sprint(om.Spec.CacheSizeGiB)
 	}
+	if om.Spec.MemoryLimitMB > 0 {
+		env["KP_OBJECT_MEMORY_LIMIT_MB"] = fmt.Sprint(om.Spec.MemoryLimitMB)
+	}
 	return env
 }
 
 // ValidateObjectMount checks the bucket contract.
 func ValidateObjectMount(om *storagev1alpha1.ObjectMount) error {
-	if om.Spec.Endpoint == "" || om.Spec.Bucket == "" {
+	if strings.TrimSpace(om.Spec.Endpoint) == "" || strings.TrimSpace(om.Spec.Bucket) == "" {
 		return fmt.Errorf("spec.endpoint and spec.bucket are required")
 	}
-	if om.Spec.CredentialSecretRef == "" {
-		return fmt.Errorf("spec.credentialSecretRef is required")
+	if om.Spec.CacheSizeGiB < 0 {
+		return fmt.Errorf("spec.cacheSizeGiB must be non-negative")
+	}
+	if om.Spec.MemoryLimitMB < 0 {
+		return fmt.Errorf("spec.memoryLimitMB must be non-negative")
+	}
+	for i, arg := range om.Spec.ExtraArgs {
+		if arg == "" {
+			return fmt.Errorf("spec.extraArgs[%d] must not be empty", i)
+		}
+		if strings.ContainsAny(arg, "\x00\r\n") {
+			return fmt.Errorf("spec.extraArgs[%d] contains control characters", i)
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return fmt.Errorf("spec.extraArgs[%d] (%q) must be a flag starting with '-'", i, arg)
+		}
 	}
 	return nil
 }

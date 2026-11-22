@@ -106,13 +106,52 @@ func TestValidateSharedVolume(t *testing.T) {
 func TestObjectMountEnv(t *testing.T) {
 	env := ObjectMountEnv(&storagev1alpha1.ObjectMount{Spec: storagev1alpha1.ObjectMountSpec{
 		Type: storagev1alpha1.ObjectStoreType("S3"), Endpoint: "s3.example.com",
-		Bucket: "data", Prefix: "raw/", Region: "cn-north-1", CacheSizeGiB: 200,
+		Bucket: "data", Prefix: "raw/", Region: "cn-north-1", CacheSizeGiB: 200, MemoryLimitMB: 2048,
 	}})
 	if env["KP_OBJECT_BUCKET"] != "data" || env["KP_OBJECT_PREFIX"] != "raw/" {
 		t.Fatalf("env = %v", env)
 	}
 	if env["KP_OBJECT_CACHE_GIB"] != "200" {
 		t.Fatalf("cache = %q", env["KP_OBJECT_CACHE_GIB"])
+	}
+	if env["KP_OBJECT_MEMORY_LIMIT_MB"] != "2048" {
+		t.Fatalf("memory limit = %q", env["KP_OBJECT_MEMORY_LIMIT_MB"])
+	}
+}
+
+func TestValidateObjectMount(t *testing.T) {
+	// Anonymous public bucket (no credentialSecretRef) + memoryLimitMB + valid extraArgs is valid.
+	valid := &storagev1alpha1.ObjectMount{
+		Spec: storagev1alpha1.ObjectMountSpec{
+			Endpoint:      "https://s3.amazonaws.com",
+			Bucket:        "open-datasets",
+			MemoryLimitMB: 1024,
+			ExtraArgs:     []string{"--stat-cache-ttl=30s"},
+		},
+	}
+	if err := ValidateObjectMount(valid); err != nil {
+		t.Fatalf("ValidateObjectMount valid anonymous spec: %v", err)
+	}
+
+	// Negative memoryLimitMB rejected.
+	negMem := valid.DeepCopy()
+	negMem.Spec.MemoryLimitMB = -1
+	if err := ValidateObjectMount(negMem); err == nil {
+		t.Fatalf("expected error for negative memoryLimitMB")
+	}
+
+	// Negative cacheSizeGiB rejected.
+	negCache := valid.DeepCopy()
+	negCache.Spec.CacheSizeGiB = -1
+	if err := ValidateObjectMount(negCache); err == nil {
+		t.Fatalf("expected error for negative cacheSizeGiB")
+	}
+
+	// Non-flag extraArg rejected.
+	badArgs := valid.DeepCopy()
+	badArgs.Spec.ExtraArgs = []string{"positional-arg"}
+	if err := ValidateObjectMount(badArgs); err == nil {
+		t.Fatalf("expected error for non-flag extraArg")
 	}
 }
 

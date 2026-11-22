@@ -10,7 +10,7 @@
 交互式算法研发的本质矛盾是**“软件环境状态需连续保留数周，而昂贵 GPU 算力的有效活跃占比往往不足 20%”**。`modules/devbox` 从物理原语上拆解为四个独立子平面：
 
 1. **算力生命周期平面**：开机拉起瞬态 Pod 占用节点槽位，关机（`suspend: true`）立即彻底删除 Pod 100% 释放 GPU/CPU/内存槽位，支持在**纯 CPU 资源池 + CPU 规格**（装环境/改代码/数据同步）与 **GPU 资源池 + 1/2/4/8 卡规格**（上卡调试）之间跨池、跨节点无损热切换。
-2. **多层次持久化存储平面**：系统盘 `{devbox}-system` RWO 网络块盘持久化保存用户主目录、Conda/uv/pip 包与 IDE 插件；**对象存储直挂（基于 [GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar）**支持通过 `kind: objectMount` 引用租户 `ObjectMount` 或通过 `kind: objectStorage` 内联声明 S3/TOS/OSS/MinIO Bucket 直挂，业务主容器保持无特权且不暴露 AK/SK；共享并行存储 `SharedVolume` 与只读 `PublicData`/`Catalog` 实现与下游分布式训练、推理服务的零拷贝数据贯通（`DevBox` 不再支持挂载个人云盘 `CloudDisk`）。
+2. **多层次持久化存储平面**：系统盘 `{devbox}-system` RWO 网络块盘持久化保存用户主目录、Conda/uv/pip 包与 IDE 插件；**对象存储直挂（基于 [GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar）**统一通过 `kind: objectMount` 引用租户 `ObjectMount` CR（支持 S3/TOS/OSS/MinIO、可选本地磁盘缓存、内存缓存上限、自定义 GeeseFS 参数与匿名公开桶），业务主容器保持无特权且不暴露 AK/SK；共享并行存储 `SharedVolume` 与只读 `PublicData`/`Catalog` 实现与下游分布式训练、推理服务的零拷贝数据贯通（`DevBox` 不再支持挂载个人云盘 `CloudDisk`）。
 3. **多协议接入与容器构建平面**：内置 `sshd (:2222)` 联动 `SSHGateway` 单端口用户名路由（兼容 [Cilium BGP](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/) 三层直连与 Overlay 反向隧道），内置 Web Terminal / VS Code Remote-SSH / TensorBoard / Web 端口安全预览（`extraPorts`），并支持按需开启安全容器内构建能力（Rootless BuildKit / `nerdctl` + 免密仓库凭据自动注入）。
 4. **纯 CPU 辅助池分流与零 GPU 隔离平面**：统一复用 `DevBox`（不再维护独立 `AICoder` CRD/控制器），在纯 CPU 辅助资源池（如 `cpu-aux` / `billingMode: free`）配合 CPU `InstanceType`（`gpu` 为 `0` 或省略）与轻量工具箱镜像承接代码同步、公网模型拉取、跨可用区 `rsync` 传输与 `crane` 镜像检查；同时对所有 `gpu == 0` 的 Pod 自动注入 `NVIDIA_VISIBLE_DEVICES=void` 防御性隔离，防止在共享 GPU 节点上误暴露宿主机显卡。
 
@@ -27,7 +27,7 @@ graph TD
         Ctrl --> SysPVC["系统盘 RWO PVC: {box}-system<br/>(upper/{root,home,opt-conda,usr-local})"]
         Pod --> SysPVC
         Pod --> Shm["内存共享卷 dshm (50% RAM)"]
-        Pod --> DataVols["SharedVolume / ObjectMount & ObjectStorage (GeeseFS) / PublicData / PVC"]
+        Pod --> DataVols["SharedVolume / ObjectMount (GeeseFS) / PublicData / PVC"]
     end
 
     SSHGW --> Svc --> Pod
@@ -39,7 +39,7 @@ graph TD
 
 ```text
 apis/devbox/v1alpha1/
-  types.go                        # DevBox, DevBoxVolume, DevBoxObjectStorage
+  types.go                        # DevBox, DevBoxVolume
 modules/devbox/
   AGENTS.md
   pkg/devboxpack/
@@ -64,7 +64,7 @@ modules/devbox/
 | `spec.suspend` | `bool` | `false` | **`true` 立即优雅终止计算 Pod 释放全部算力槽位，仅保留系统盘 PVC；`false` 唤醒拉起** |
 | `spec.systemDiskGiB` | `int32` | `100`（`Min=20, Max=4096`） | 持久化系统盘容量，仅支持单向在线调大（调小在准入层显式拦截） |
 | `spec.shmSize` | `*Quantity` | 实例请求内存的 `50%` | 容器共享内存大小（挂载 `medium: Memory` 卷，消除多进程 DataLoader / NCCL `Bus error`） |
-| `spec.volumes[]` | `[]DevBoxVolume` | `kind` 枚举为 `sharedVolume \| objectMount \| objectStorage \| publicData \| pvc`（不支持 `cloudDisk`） | 统一挂载并行存储 `sharedVolume`、只读 `publicData`、普通 `pvc`，以及基于 [GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar 的直接对象存储挂载（`objectMount` 引用租户 `ObjectMount` CR，`objectStorage` 内联声明 S3/TOS/OSS/MinIO 连接参数与可选本地磁盘缓存） |
+| `spec.volumes[]` | `[]DevBoxVolume` | `kind` 枚举为 `sharedVolume \| objectMount \| publicData \| pvc`（不支持 `cloudDisk`） | 统一挂载并行存储 `sharedVolume`、只读 `publicData`、普通 `pvc`，以及通过 `objectMount` 引用租户 `ObjectMount` CR 的 [GeeseFS](https://github.com/yandex-cloud/geesefs) 对象存储直挂 |
 | `spec.sshEnabled` | `bool` | `true` | 是否启动内置 `sshd (:2222)` 并自动创建外部 `SSHRoute` 与 `<name>-hostkey` |
 | `spec.extraPorts[]` | `[]ExtraPort` | 可选（最多 8 个） | 声明需生成受鉴权 Web 预览链接的容器端口（如 `8888` Jupyter、`6006` TensorBoard、`7860` Gradio、`8080` Web IDE） |
 | `spec.cpuSet` | `bool` | `true` | 是否注入容器实际分配物理核与 NUMA 拓扑环境变量（`KP_CPUSET*`） |

@@ -18,15 +18,10 @@ import (
 	"testing"
 )
 
-func TestParseDevboxObjectVolumes(t *testing.T) {
-	vols, err := parseDevboxObjectVolumes(
-		[]string{"team-bucket:/mnt/s3:ro", "scratch"},
-		[]string{
-			"endpoint=https://s3.amazonaws.com,bucket=my-data,prefix=v1,region=us-east-1,secret=s3-creds,mountPath=/mnt/data,type=S3,ro=true,cacheGiB=15,memoryLimitMB=2048",
-		},
-	)
+func TestParseDevboxObjectMounts(t *testing.T) {
+	vols, err := parseDevboxObjectMounts([]string{"team-bucket:/mnt/s3:ro", "scratch", "datasets:/mnt/data:rw"})
 	if err != nil {
-		t.Fatalf("parseDevboxObjectVolumes: %v", err)
+		t.Fatalf("parseDevboxObjectMounts: %v", err)
 	}
 	if len(vols) != 3 {
 		t.Fatalf("got %d volumes, want 3", len(vols))
@@ -41,41 +36,19 @@ func TestParseDevboxObjectVolumes(t *testing.T) {
 	if _, hasMount := vols[1]["mountPath"]; hasMount {
 		t.Fatalf("vols[1] should omit mountPath when not given, got %#v", vols[1])
 	}
-
-	if vols[2]["kind"] != "objectStorage" || vols[2]["name"] != "my-data" || vols[2]["mountPath"] != "/mnt/data" || vols[2]["readOnly"] != true {
+	if vols[2]["kind"] != "objectMount" || vols[2]["name"] != "datasets" || vols[2]["mountPath"] != "/mnt/data" {
 		t.Fatalf("vols[2] = %#v", vols[2])
 	}
-	cfg, ok := vols[2]["objectStorage"].(map[string]any)
-	if !ok {
-		t.Fatalf("vols[2].objectStorage missing or wrong type: %#v", vols[2]["objectStorage"])
-	}
-	if cfg["endpoint"] != "https://s3.amazonaws.com" || cfg["bucket"] != "my-data" ||
-		cfg["prefix"] != "v1" || cfg["region"] != "us-east-1" ||
-		cfg["credentialSecretRef"] != "s3-creds" || cfg["type"] != "S3" ||
-		cfg["cacheSizeGiB"] != int32(15) || cfg["memoryLimitMB"] != int32(2048) {
-		t.Fatalf("vols[2].objectStorage = %#v", cfg)
+	if _, hasRO := vols[2]["readOnly"]; hasRO {
+		t.Fatalf("vols[2] should omit readOnly when rw, got %#v", vols[2])
 	}
 }
 
-func TestParseDevboxObjectVolumesErrors(t *testing.T) {
+func TestParseDevboxObjectMountsErrors(t *testing.T) {
 	badMounts := []string{"", "a:b:invalid", "a:b:c:d"}
 	for _, s := range badMounts {
 		if _, err := parseObjectMountFlag(s); err == nil {
 			t.Fatalf("parseObjectMountFlag(%q) expected error", s)
-		}
-	}
-
-	badStorages := []string{
-		"endpoint=https://s3.amazonaws.com",
-		"bucket=only-bucket",
-		"endpoint=https://s3.amazonaws.com,bucket=b,unknown=1",
-		"endpoint=https://s3.amazonaws.com,bucket=b,cacheGiB=-1",
-		"endpoint=https://s3.amazonaws.com,bucket=b,ro=maybe",
-		"not-a-kv",
-	}
-	for _, s := range badStorages {
-		if _, err := parseObjectStorageFlag(s); err == nil {
-			t.Fatalf("parseObjectStorageFlag(%q) expected error", s)
 		}
 	}
 }

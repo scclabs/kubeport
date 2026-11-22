@@ -162,3 +162,39 @@ func TestPublicDataDoesNotImmediatelyResync(t *testing.T) {
 		t.Fatalf("expected no immediate sync pod within SyncInterval, got %d", len(pods.Items))
 	}
 }
+
+func TestObjectMountAnonymousReady(t *testing.T) {
+	s := storageTestScheme(t)
+	om := &storagev1alpha1.ObjectMount{
+		ObjectMeta: metav1.ObjectMeta{Name: "open-bucket", Namespace: "acme", Generation: 1},
+		Spec: storagev1alpha1.ObjectMountSpec{
+			Workspace: "acme",
+			Type:      "S3",
+			Endpoint:  "https://s3.amazonaws.com",
+			Bucket:    "open-datasets",
+			ReadOnly:  true,
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(om).WithObjects(om).Build()
+	r := &ObjectMountReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(om)}); err != nil {
+		t.Fatalf("Reconcile anonymous ObjectMount: %v", err)
+	}
+	var got storagev1alpha1.ObjectMount
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(om), &got); err != nil {
+		t.Fatalf("Get ObjectMount: %v", err)
+	}
+	if got.Status.Phase != wellknown.PhaseRunning {
+		t.Fatalf("Phase = %q, want %q", got.Status.Phase, wellknown.PhaseRunning)
+	}
+	var ready bool
+	for _, cond := range got.Status.Conditions {
+		if cond.Type == "Ready" && cond.Status == metav1.ConditionTrue && cond.Reason == "AnonymousReady" {
+			ready = true
+		}
+	}
+	if !ready {
+		t.Fatalf("expected Ready=True (AnonymousReady), got %+v", got.Status.Conditions)
+	}
+}

@@ -293,12 +293,25 @@ func TestDevBoxRejectsCloudDiskVolume(t *testing.T) {
 	}
 }
 
-func TestDevBoxObjectMountAndInlineObjectStorageReconcile(t *testing.T) {
+func TestDevBoxObjectMountsReconcile(t *testing.T) {
 	scheme := testScheme(t)
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
 	it := &workspacev1alpha1.InstanceType{
 		ObjectMeta: metav1.ObjectMeta{Name: "cpu-2c4g"},
 		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"},
+	}
+	// Anonymous public bucket ObjectMount exists upfront (no credentialSecretRef required).
+	publicOM := &storagev1alpha1.ObjectMount{
+		ObjectMeta: metav1.ObjectMeta{Name: "public-s3", Namespace: "acme"},
+		Spec: storagev1alpha1.ObjectMountSpec{
+			Workspace:     "acme",
+			Type:          "S3",
+			Endpoint:      "https://s3.amazonaws.com",
+			Bucket:        "open-datasets",
+			ReadOnly:      true,
+			MemoryLimitMB: 1024,
+			ExtraArgs:     []string{"--stat-cache-ttl=30s"},
+		},
 	}
 	db := &devboxv1alpha1.DevBox{
 		ObjectMeta: metav1.ObjectMeta{
@@ -312,22 +325,12 @@ func TestDevBoxObjectMountAndInlineObjectStorageReconcile(t *testing.T) {
 			InstanceType: "cpu-2c4g",
 			Volumes: []devboxv1alpha1.DevBoxVolume{
 				{Kind: "objectMount", Name: "s3-data", MountPath: "/mnt/s3"},
-				{
-					Kind:      "objectStorage",
-					Name:      "inline-minio",
-					MountPath: "/mnt/minio",
-					ObjectStorage: &devboxv1alpha1.DevBoxObjectStorage{
-						Type:                "MinIO",
-						Endpoint:            "http://minio.acme.svc:9000",
-						Bucket:              "artifacts",
-						CredentialSecretRef: "minio-creds",
-					},
-				},
+				{Kind: "objectMount", Name: "public-s3", MountPath: "/mnt/public"},
 			},
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, it, db).WithStatusSubresource(db).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, it, publicOM, db).WithStatusSubresource(db).Build()
 	r := &DevBoxReconciler{Client: c}
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}
 
@@ -347,7 +350,7 @@ func TestDevBoxObjectMountAndInlineObjectStorageReconcile(t *testing.T) {
 		t.Fatalf("unexpected status before ObjectMount exists: phase=%q conds=%+v", got.Status.Phase, got.Status.Conditions)
 	}
 
-	// 2. Create ObjectMount, still missing Secret -> Pending (CredentialSecretNotFound).
+	// 2. Create credentialed ObjectMount, still missing Secret -> Pending (CredentialSecretNotFound).
 	om := &storagev1alpha1.ObjectMount{
 		ObjectMeta: metav1.ObjectMeta{Name: "s3-data", Namespace: "acme"},
 		Spec: storagev1alpha1.ObjectMountSpec{
@@ -389,19 +392,9 @@ func TestDevBoxObjectMountAndInlineObjectStorageReconcile(t *testing.T) {
 		t.Fatalf("unexpected status with invalid Secret: phase=%q conds=%+v", got.Status.Phase, got.Status.Conditions)
 	}
 
-	// 4. Fix Secrets -> Pod created with two GeeseFS native sidecars.
+	// 4. Fix Secret -> Pod created with two GeeseFS native sidecars (credentialed + anonymous).
 	badSec.Data["secret-key"] = []byte("SECRET")
 	if err := c.Update(context.Background(), badSec); err != nil {
-		t.Fatal(err)
-	}
-	minioSec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "minio-creds", Namespace: "acme"},
-		Data: map[string][]byte{
-			"access-key": []byte("minio"),
-			"secret-key": []byte("minio123"),
-		},
-	}
-	if err := c.Create(context.Background(), minioSec); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
@@ -414,6 +407,12 @@ func TestDevBoxObjectMountAndInlineObjectStorageReconcile(t *testing.T) {
 	}
 	if len(pod.Spec.InitContainers) != 2 {
 		t.Fatalf("expected 2 GeeseFS sidecars, got %d", len(pod.Spec.InitContainers))
+	}
+	if len(pod.Spec.InitContainers[0].Env) != 2 {
+		t.Fatalf("credentialed sidecar env = %+v, want 2 keys", pod.Spec.InitContainers[0].Env)
+	}
+	if len(pod.Spec.InitContainers[1].Env) != 0 {
+		t.Fatalf("anonymous sidecar env = %+v, want empty", pod.Spec.InitContainers[1].Env)
 	}
 	firstHash := pod.Annotations[wellknown.AnnotationPodSpecHash]
 

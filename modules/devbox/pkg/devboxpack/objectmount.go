@@ -71,8 +71,7 @@ var ErrUnsupportedVolumeKind = errors.New("unsupported devbox volume kind")
 var ErrObjectMountNotFound = errors.New("objectMount not found")
 
 // ResolvedObjectMount is the normalized S3-compatible bucket mount produced
-// from either a workspace ObjectMount CR (kind=objectMount) or an inline
-// DevBoxObjectStorage declaration (kind=objectStorage).
+// from a workspace ObjectMount CR (kind=objectMount).
 type ResolvedObjectMount struct {
 	Index               int
 	Name                string
@@ -104,7 +103,7 @@ var reservedMountPaths = map[string]struct{}{
 }
 
 // ValidateVolumes validates every DevBoxVolume on db and resolves all direct
-// GeeseFS object storage mounts (both kind=objectMount and kind=objectStorage).
+// GeeseFS object mounts (kind=objectMount referencing workspace ObjectMount CRs).
 func ValidateVolumes(db *devboxv1alpha1.DevBox, objectMounts map[string]*storagev1alpha1.ObjectMount) ([]ResolvedObjectMount, error) {
 	if db == nil || len(db.Spec.Volumes) == 0 {
 		return nil, nil
@@ -120,14 +119,11 @@ func ValidateVolumes(db *devboxv1alpha1.DevBox, objectMounts map[string]*storage
 		if err := validateSubPath(v.SubPath); err != nil {
 			return nil, fmt.Errorf("volumes[%d] (%s): subPath: %w", i, v.Name, err)
 		}
-		if v.Kind != "objectStorage" && v.ObjectStorage != nil {
-			return nil, fmt.Errorf("volumes[%d] (%s): objectStorage config is only valid when kind is objectStorage", i, v.Name)
-		}
 
 		var mountPath string
 		switch v.Kind {
 		case "cloudDisk":
-			return nil, fmt.Errorf("%w: volumes[%d] (%s): cloudDisk is no longer supported in DevBox; use objectMount or objectStorage for direct object storage mounting", ErrUnsupportedVolumeKind, i, v.Name)
+			return nil, fmt.Errorf("%w: volumes[%d] (%s): cloudDisk is no longer supported in DevBox; use objectMount for direct object storage mounting", ErrUnsupportedVolumeKind, i, v.Name)
 		case "pvc", "sharedVolume", "publicData":
 			mountPath = v.MountPath
 			if mountPath == "" {
@@ -144,11 +140,14 @@ func ValidateVolumes(db *devboxv1alpha1.DevBox, objectMounts map[string]*storage
 			if strings.TrimSpace(om.Spec.Endpoint) == "" || strings.TrimSpace(om.Spec.Bucket) == "" {
 				return nil, fmt.Errorf("volumes[%d] (%s): objectMount %q must specify spec.endpoint and spec.bucket", i, v.Name, om.Name)
 			}
-			if strings.TrimSpace(om.Spec.CredentialSecretRef) == "" {
-				return nil, fmt.Errorf("volumes[%d] (%s): objectMount %q must specify spec.credentialSecretRef", i, v.Name, om.Name)
-			}
 			if om.Spec.CacheSizeGiB < 0 {
 				return nil, fmt.Errorf("volumes[%d] (%s): objectMount %q cacheSizeGiB must be non-negative", i, v.Name, om.Name)
+			}
+			if om.Spec.MemoryLimitMB < 0 {
+				return nil, fmt.Errorf("volumes[%d] (%s): objectMount %q memoryLimitMB must be non-negative", i, v.Name, om.Name)
+			}
+			if err := validateGeeseFSExtraArgs(om.Spec.ExtraArgs); err != nil {
+				return nil, fmt.Errorf("volumes[%d] (%s): objectMount %q extraArgs: %w", i, v.Name, om.Name, err)
 			}
 			prefix, err := joinObjectPrefix(om.Spec.Prefix, v.SubPath)
 			if err != nil {
@@ -181,61 +180,8 @@ func ValidateVolumes(db *devboxv1alpha1.DevBox, objectMounts map[string]*storage
 				StagingPath:         stagingMountPath(idx, v.Name),
 				ReadOnly:            om.Spec.ReadOnly || v.ReadOnly,
 				CacheSizeGiB:        om.Spec.CacheSizeGiB,
-			})
-		case "objectStorage":
-			cfg := v.ObjectStorage
-			if cfg == nil {
-				return nil, fmt.Errorf("volumes[%d] (%s): objectStorage configuration is required when kind is objectStorage", i, v.Name)
-			}
-			if strings.TrimSpace(cfg.Endpoint) == "" || strings.TrimSpace(cfg.Bucket) == "" {
-				return nil, fmt.Errorf("volumes[%d] (%s): objectStorage endpoint and bucket are required", i, v.Name)
-			}
-			if cfg.Type != "" && cfg.Type != "S3" && cfg.Type != "TOS" && cfg.Type != "OSS" && cfg.Type != "MinIO" {
-				return nil, fmt.Errorf("volumes[%d] (%s): unsupported objectStorage type %q", i, v.Name, cfg.Type)
-			}
-			if cfg.CacheSizeGiB < 0 {
-				return nil, fmt.Errorf("volumes[%d] (%s): cacheSizeGiB must be non-negative", i, v.Name)
-			}
-			if cfg.MemoryLimitMB < 0 {
-				return nil, fmt.Errorf("volumes[%d] (%s): memoryLimitMB must be non-negative", i, v.Name)
-			}
-			if err := validateGeeseFSExtraArgs(cfg.ExtraArgs); err != nil {
-				return nil, fmt.Errorf("volumes[%d] (%s): extraArgs: %w", i, v.Name, err)
-			}
-			prefix, err := joinObjectPrefix(cfg.Prefix, v.SubPath)
-			if err != nil {
-				return nil, fmt.Errorf("volumes[%d] (%s): prefix: %w", i, v.Name, err)
-			}
-			mountPath = v.MountPath
-			if mountPath == "" {
-				mountPath = "/mnt/" + v.Name
-			}
-			cleanMount, err := validateMountPath(mountPath)
-			if err != nil {
-				return nil, fmt.Errorf("volumes[%d] (%s): mountPath: %w", i, v.Name, err)
-			}
-			mountPath = cleanMount
-
-			storeType := cfg.Type
-			if storeType == "" {
-				storeType = "S3"
-			}
-			idx := len(resolved)
-			resolved = append(resolved, ResolvedObjectMount{
-				Index:               idx,
-				Name:                v.Name,
-				Type:                storeType,
-				Endpoint:            strings.TrimSpace(cfg.Endpoint),
-				Bucket:              strings.TrimSpace(cfg.Bucket),
-				Prefix:              prefix,
-				Region:              strings.TrimSpace(cfg.Region),
-				CredentialSecretRef: strings.TrimSpace(cfg.CredentialSecretRef),
-				MountPath:           mountPath,
-				StagingPath:         stagingMountPath(idx, v.Name),
-				ReadOnly:            v.ReadOnly,
-				CacheSizeGiB:        cfg.CacheSizeGiB,
-				MemoryLimitMB:       cfg.MemoryLimitMB,
-				ExtraArgs:           append([]string(nil), cfg.ExtraArgs...),
+				MemoryLimitMB:       om.Spec.MemoryLimitMB,
+				ExtraArgs:           append([]string(nil), om.Spec.ExtraArgs...),
 			})
 		default:
 			return nil, fmt.Errorf("%w: volumes[%d] (%s): unknown volume kind %q", ErrUnsupportedVolumeKind, i, v.Name, v.Kind)
@@ -256,94 +202,55 @@ func ValidateVolumes(db *devboxv1alpha1.DevBox, objectMounts map[string]*storage
 
 // resolveObjectMountsBestEffort resolves object mounts for pure pod rendering
 // callers that do not perform validation upfront. Entries whose ObjectMount CR
-// is absent from objectMounts or whose inline spec is incomplete are skipped.
+// is absent from objectMounts or incomplete are skipped.
 func resolveObjectMountsBestEffort(db *devboxv1alpha1.DevBox, objectMounts map[string]*storagev1alpha1.ObjectMount) []ResolvedObjectMount {
-	if db == nil || len(db.Spec.Volumes) == 0 {
+	if db == nil || len(db.Spec.Volumes) == 0 || objectMounts == nil {
 		return nil
 	}
 	var resolved []ResolvedObjectMount
 	for _, v := range db.Spec.Volumes {
-		switch v.Kind {
-		case "objectMount":
-			if objectMounts == nil {
-				continue
-			}
-			om := objectMounts[v.Name]
-			if om == nil || strings.TrimSpace(om.Spec.Endpoint) == "" || strings.TrimSpace(om.Spec.Bucket) == "" {
-				continue
-			}
-			prefix, err := joinObjectPrefix(om.Spec.Prefix, v.SubPath)
-			if err != nil {
-				continue
-			}
-			mountPath := v.MountPath
-			if mountPath == "" {
-				mountPath = om.Spec.MountPath
-			}
-			if mountPath == "" {
-				mountPath = "/mnt/" + v.Name
-			}
-			cleanMount, err := validateMountPath(mountPath)
-			if err != nil {
-				continue
-			}
-			idx := len(resolved)
-			resolved = append(resolved, ResolvedObjectMount{
-				Index:               idx,
-				Name:                v.Name,
-				Type:                string(om.Spec.Type),
-				Endpoint:            strings.TrimSpace(om.Spec.Endpoint),
-				Bucket:              strings.TrimSpace(om.Spec.Bucket),
-				Prefix:              prefix,
-				Region:              strings.TrimSpace(om.Spec.Region),
-				CredentialSecretRef: strings.TrimSpace(om.Spec.CredentialSecretRef),
-				MountPath:           cleanMount,
-				StagingPath:         stagingMountPath(idx, v.Name),
-				ReadOnly:            om.Spec.ReadOnly || v.ReadOnly,
-				CacheSizeGiB:        om.Spec.CacheSizeGiB,
-			})
-		case "objectStorage":
-			cfg := v.ObjectStorage
-			if cfg == nil || strings.TrimSpace(cfg.Endpoint) == "" || strings.TrimSpace(cfg.Bucket) == "" {
-				continue
-			}
-			if err := validateGeeseFSExtraArgs(cfg.ExtraArgs); err != nil {
-				continue
-			}
-			prefix, err := joinObjectPrefix(cfg.Prefix, v.SubPath)
-			if err != nil {
-				continue
-			}
-			mountPath := v.MountPath
-			if mountPath == "" {
-				mountPath = "/mnt/" + v.Name
-			}
-			cleanMount, err := validateMountPath(mountPath)
-			if err != nil {
-				continue
-			}
-			storeType := cfg.Type
-			if storeType == "" {
-				storeType = "S3"
-			}
-			idx := len(resolved)
-			resolved = append(resolved, ResolvedObjectMount{
-				Index:               idx,
-				Name:                v.Name,
-				Type:                storeType,
-				Endpoint:            strings.TrimSpace(cfg.Endpoint),
-				Bucket:              strings.TrimSpace(cfg.Bucket),
-				Prefix:              prefix,
-				Region:              strings.TrimSpace(cfg.Region),
-				CredentialSecretRef: strings.TrimSpace(cfg.CredentialSecretRef),
-				MountPath:           cleanMount,
-				StagingPath:         stagingMountPath(idx, v.Name),
-				ReadOnly:            v.ReadOnly,
-				CacheSizeGiB:        cfg.CacheSizeGiB,
-				MemoryLimitMB:       cfg.MemoryLimitMB,
-				ExtraArgs:           append([]string(nil), cfg.ExtraArgs...),
-			})
+		if v.Kind != "objectMount" {
+			continue
 		}
+		om := objectMounts[v.Name]
+		if om == nil || strings.TrimSpace(om.Spec.Endpoint) == "" || strings.TrimSpace(om.Spec.Bucket) == "" {
+			continue
+		}
+		if err := validateGeeseFSExtraArgs(om.Spec.ExtraArgs); err != nil {
+			continue
+		}
+		prefix, err := joinObjectPrefix(om.Spec.Prefix, v.SubPath)
+		if err != nil {
+			continue
+		}
+		mountPath := v.MountPath
+		if mountPath == "" {
+			mountPath = om.Spec.MountPath
+		}
+		if mountPath == "" {
+			mountPath = "/mnt/" + v.Name
+		}
+		cleanMount, err := validateMountPath(mountPath)
+		if err != nil {
+			continue
+		}
+		idx := len(resolved)
+		resolved = append(resolved, ResolvedObjectMount{
+			Index:               idx,
+			Name:                v.Name,
+			Type:                string(om.Spec.Type),
+			Endpoint:            strings.TrimSpace(om.Spec.Endpoint),
+			Bucket:              strings.TrimSpace(om.Spec.Bucket),
+			Prefix:              prefix,
+			Region:              strings.TrimSpace(om.Spec.Region),
+			CredentialSecretRef: strings.TrimSpace(om.Spec.CredentialSecretRef),
+			MountPath:           cleanMount,
+			StagingPath:         stagingMountPath(idx, v.Name),
+			ReadOnly:            om.Spec.ReadOnly || v.ReadOnly,
+			CacheSizeGiB:        om.Spec.CacheSizeGiB,
+			MemoryLimitMB:       om.Spec.MemoryLimitMB,
+			ExtraArgs:           append([]string(nil), om.Spec.ExtraArgs...),
+		})
 	}
 	return resolved
 }

@@ -76,6 +76,15 @@ func (r *ObjectMountReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, r.writeStatus(ctx, &om, base)
 	}
 
+	if om.Spec.CredentialSecretRef == "" {
+		om.Status.Phase = wellknown.PhaseRunning
+		kubeutil.SetCondition(&om.Status.Conditions, &metav1.Condition{
+			Type: condReady, Status: metav1.ConditionTrue, Reason: "AnonymousReady",
+			Message: "anonymous bucket " + om.Spec.Bucket + " at " + om.Spec.Endpoint, ObservedGeneration: om.Generation,
+		})
+		return ctrl.Result{RequeueAfter: requeueStorage}, r.writeStatus(ctx, &om, base)
+	}
+
 	var sec corev1.Secret
 	err := r.Get(ctx, client.ObjectKey{
 		Namespace: wellknown.WorkspaceNamespace(om.Spec.Workspace),

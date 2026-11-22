@@ -1037,6 +1037,9 @@ h3 {
 .status-dot.gray {
   background: var(--faint);
 }
+.status-dot.purple {
+  background: var(--mac-purple);
+}
 
 /* ---- Shared Cards, Tables (non-edge), Controls, Drawers ----------------- */
 
@@ -2125,6 +2128,104 @@ textarea:focus-visible,
   margin: 3px 0 0;
   color: var(--mute);
   font-size: 12.5px;
+}
+
+/* RBAC Role Pill, Read-only Scope, and Language Switcher */
+.sidebar-foot-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.role-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.role-pill.role-platform_admin {
+  background: rgba(88, 86, 214, 0.14);
+  color: #5856d6;
+}
+.role-pill.role-tenant_admin {
+  background: rgba(34, 169, 192, 0.15);
+  color: #0e7c90;
+}
+.role-pill.role-user {
+  background: var(--control-bg);
+  color: var(--mute);
+}
+:root[data-theme="dark"] .role-pill.role-platform_admin {
+  background: rgba(125, 122, 255, 0.22);
+  color: #a9a7ff;
+}
+:root[data-theme="dark"] .role-pill.role-tenant_admin {
+  background: rgba(64, 203, 224, 0.2);
+  color: #64d9ec;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .role-pill.role-platform_admin {
+    background: rgba(125, 122, 255, 0.22);
+    color: #a9a7ff;
+  }
+  :root:not([data-theme="light"]) .role-pill.role-tenant_admin {
+    background: rgba(64, 203, 224, 0.2);
+    color: #64d9ec;
+  }
+}
+
+.scope-static {
+  cursor: default;
+}
+.scope-static:hover {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(0, 0, 0, 0.07);
+}
+:root[data-theme="dark"] .scope-static:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .scope-static:hover {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+}
+.scope-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lang-btn {
+  position: relative;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  min-width: 26px;
+}
+.lang-btn.is-auto::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--mac-blue);
 }
 
 @media (prefers-reduced-motion: reduce) {

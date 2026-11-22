@@ -37,12 +37,16 @@ import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
 import { PlusIcon, RefreshIcon, RowGlyph } from "../icons";
 
+import { useI18n } from "../i18n";
+
 /** The roles the CRD's enum allows, in descending authority. */
 const ROLES = ["owner", "admin", "member", "viewer"] as const;
 type Role = (typeof ROLES)[number];
 type WsFilter = "all" | "active" | "suspended";
 
-export function WorkspaceView({ route, fleet, setWorkspace, workspace: scoped }: ViewProps) {
+export function WorkspaceView({ route, fleet, tenant, setTenant, setWorkspace, workspace: scoped }: ViewProps) {
+  const { t } = useI18n();
+  const caps = fleet.capabilities;
   const workspace = route.workspace ?? (scoped || undefined);
   const primaryCluster = (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name ?? "";
 
@@ -53,15 +57,19 @@ export function WorkspaceView({ route, fleet, setWorkspace, workspace: scoped }:
 
   useEffect(() => {
     if (workspace) {
-      fleet.shell.setStatusText(`Workspace: ${workspace} · tenant policy & namespace summary`);
+      fleet.shell.setStatusText(
+        `${t("shell.workspaceFull")}: ${workspace}${tenant ? ` · ${t("shell.tenant")}: ${tenant}` : ""}`,
+      );
     }
-  }, [workspace, fleet.shell]);
+  }, [workspace, tenant, fleet.shell, t]);
 
   if (!workspace) {
     return (
       <WorkspaceIndex
         cluster={primaryCluster}
         fleet={fleet}
+        tenant={tenant}
+        setTenant={setTenant}
         onOpen={(value) => {
           setWorkspace(value);
           navigate({ view: "workspace", workspace: value });
@@ -74,33 +82,39 @@ export function WorkspaceView({ route, fleet, setWorkspace, workspace: scoped }:
     <>
       <ViewToolbar
         title={workspace}
-        subtitle="Live object counts and tenant policy (members, quotas, pools, registry)"
+        subtitle={caps.canManageWorkspaces ? t("ws.detailSub") : t("ws.detailSubReadonly")}
         fleet={fleet}
         controls={
-          <button
-            className="btn pill-btn"
-            onClick={() => {
-              setWorkspace("");
-              navigate({ view: "workspace" });
-            }}
-          >
-            All Workspaces
-          </button>
+          caps.canManageWorkspaces || fleet.workspaces.length > 1 ? (
+            <button
+              className="btn pill-btn"
+              onClick={() => {
+                if (caps.canViewAllScopes) {
+                  setWorkspace("");
+                }
+                navigate({ view: "workspace" });
+              }}
+            >
+              {t("ws.allBtn")}
+            </button>
+          ) : null
         }
       />
       <div className="pane-scroll">
         <div className="pane-pad stack">
           <Overview workspace={workspace} overview={overview} />
-          <Policy
-            workspace={workspace}
-            candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)}
-            onDeleted={() => {
-              setWorkspace("");
-              fleet.reload();
-              navigate({ view: "workspace" });
-            }}
-            onUpdated={fleet.reload}
-          />
+          {caps.canManageWorkspaces ? (
+            <Policy
+              workspace={workspace}
+              candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)}
+              onDeleted={() => {
+                setWorkspace("");
+                fleet.reload();
+                navigate({ view: "workspace" });
+              }}
+              onUpdated={fleet.reload}
+            />
+          ) : null}
         </div>
       </div>
     </>
@@ -110,16 +124,22 @@ export function WorkspaceView({ route, fleet, setWorkspace, workspace: scoped }:
 function WorkspaceIndex({
   cluster,
   fleet,
+  tenant,
+  setTenant,
   onOpen,
 }: {
   cluster: string;
   fleet: Fleet;
+  tenant: string;
+  setTenant: (tenant: string) => void;
   onOpen: (workspace: string) => void;
 }) {
+  const { t } = useI18n();
+  const caps = fleet.capabilities;
   const wsDef = RESOURCE_BY_ID["workspaces"]!;
   const list = useAsync(
-    () => (cluster ? listFull(cluster, "workspaces") : Promise.resolve([])),
-    [cluster],
+    () => (cluster && caps.canManageWorkspaces ? listFull(cluster, "workspaces") : Promise.resolve([])),
+    [cluster, caps.canManageWorkspaces],
   );
   const [creating, setCreating] = useState(false);
   const [inspecting, setInspecting] = useState<Record<string, unknown> | null>(null);
@@ -140,7 +160,23 @@ function WorkspaceIndex({
     }
   };
 
-  const allItems = list.data ?? [];
+  // For regular users without cluster-wide Workspace list permission, surface
+  // their permitted workspaces from whoami/fleet cleanly as selectable rows.
+  const allItems = useMemo(() => {
+    const fetched = list.data ?? [];
+    if (!caps.canManageWorkspaces && fetched.length === 0 && fleet.workspaces.length > 0) {
+      return fleet.workspaces.map((wsName) => ({
+        metadata: { name: wsName },
+        spec: { tenant: caps.homeTenant || undefined },
+        status: { phase: "Active" },
+      })) as Array<Record<string, unknown>>;
+    }
+    if (!tenant) {
+      return fetched;
+    }
+    return fetched.filter((w) => String(getPath(w, "spec.tenant") ?? "") === tenant);
+  }, [list.data, caps.canManageWorkspaces, caps.homeTenant, fleet.workspaces, tenant]);
+
   const counts = useMemo(() => {
     let active = 0;
     let suspended = 0;
@@ -160,54 +196,61 @@ function WorkspaceIndex({
       if (!q) return true;
       const m = metaOf(w);
       const disp = String(getPath(w, "spec.displayName") ?? "");
-      const tenant = String(getPath(w, "spec.tenant") ?? "");
+      const tName = String(getPath(w, "spec.tenant") ?? "");
       return (
         m.name.toLowerCase().includes(q) ||
         disp.toLowerCase().includes(q) ||
-        tenant.toLowerCase().includes(q)
+        tName.toLowerCase().includes(q)
       );
     });
   }, [allItems, search, wsFilter]);
 
   useEffect(() => {
     fleet.shell.setStatusText(
-      `Showing ${items.length} of ${allItems.length} Workspaces · cluster: ${cluster || "—"}`,
+      `${t("ws.title")} · ${items.length}/${allItems.length}${tenant ? ` · ${t("shell.tenant")}: ${tenant}` : ""} · ${cluster || "—"}`,
     );
-  }, [items.length, allItems.length, cluster, fleet.shell]);
+  }, [items.length, allItems.length, tenant, cluster, fleet.shell, t]);
+
+  const createDefaults = tenant ? { tenant } : caps.isTenantAdmin && caps.adminTenants[0] ? { tenant: caps.adminTenants[0] } : undefined;
+  const lockedCreateFields = caps.isTenantAdmin && caps.adminTenants.length === 1 ? ["tenant"] : undefined;
 
   return (
     <>
       <ViewToolbar
-        title="Workspaces"
-        subtitle={`${allItems.length} workspaces · isolate namespaces, members, quotas, and resource pools`}
+        title={t("ws.title")}
+        subtitle={
+          tenant
+            ? t("ws.subtitleTenant", { tenant, n: allItems.length })
+            : t("ws.subtitle", { n: allItems.length })
+        }
         fleet={fleet}
         controls={
           <>
             <SearchPill
               value={search}
               onChange={setSearch}
-              placeholder="Search workspaces…"
-              ariaLabel="Search workspaces"
+              placeholder={t("ws.search")}
+              ariaLabel={t("ws.search")}
             />
             <SegmentedControl<WsFilter>
               value={wsFilter}
               onChange={setWsFilter}
-              ariaLabel="Filter workspaces"
+              ariaLabel={t("ws.title")}
               options={[
-                { id: "all", label: "All" },
-                { id: "active", label: "Active", count: counts.active },
-                { id: "suspended", label: "Suspended", count: counts.suspended },
+                { id: "all", label: t("common.all") },
+                { id: "active", label: t("common.active"), count: counts.active },
+                { id: "suspended", label: t("common.suspended"), count: counts.suspended },
               ]}
             />
-            {cluster ? (
+            {cluster && caps.canManageWorkspaces ? (
               <>
                 <button
                   type="button"
                   className="icon-btn"
                   disabled={list.pending}
                   onClick={() => list.reload()}
-                  title="Refresh workspaces"
-                  aria-label="Refresh workspaces"
+                  title={t("common.refresh")}
+                  aria-label={t("common.refresh")}
                 >
                   <RefreshIcon spin={list.pending} />
                 </button>
@@ -217,7 +260,7 @@ function WorkspaceIndex({
                   onClick={() => setCreating(true)}
                 >
                   <PlusIcon />
-                  <span>New Workspace</span>
+                  <span>{t("ws.newBtn")}</span>
                 </button>
               </>
             ) : null}
@@ -226,6 +269,17 @@ function WorkspaceIndex({
       />
 
       <div className="pane-scroll">
+        {tenant && caps.canViewAllScopes ? (
+          <div className="pane-pad" style={{ paddingBottom: 0 }}>
+            <div className="row" style={{ gap: 8 }}>
+              <Pill label={t("ws.filteredByTenant", { tenant })} tone="live" />
+              <button type="button" className="btn btn-sm" onClick={() => setTenant("")}>
+                {t("ws.clearTenantFilter")}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {list.error ? (
           <div className="pane-pad stack">
             <Notice
@@ -235,7 +289,7 @@ function WorkspaceIndex({
             />
             <div className="card" style={{ maxWidth: 480 }}>
               <div className="eyebrow" style={{ marginBottom: 8 }}>
-                Open workspace by name
+                {t("common.open")}
               </div>
               <div className="row">
                 <input
@@ -254,7 +308,7 @@ function WorkspaceIndex({
                   }}
                 />
                 <button className="btn primary" onClick={openManual}>
-                  Open
+                  {t("common.open")}
                 </button>
               </div>
             </div>
@@ -269,11 +323,13 @@ function WorkspaceIndex({
             ) : items.length === 0 ? (
               <div className="pane-pad">
                 <Empty
-                  title={allItems.length > 0 ? "No matching workspaces" : "No workspaces yet"}
+                  title={allItems.length > 0 ? t("ws.emptyMatch") : t("ws.emptyTitle")}
                   body={
                     allItems.length > 0
-                      ? "Try clearing your search or status filter."
-                      : "Create a workspace to isolate namespaces, quotas, and workloads."
+                      ? t("tenants.emptyMatchBody")
+                      : caps.canManageWorkspaces
+                        ? t("ws.emptyBodyAdmin")
+                        : t("ws.emptyBodyUser")
                   }
                 />
               </div>
@@ -281,14 +337,14 @@ function WorkspaceIndex({
               <table className="mac-table">
                 <thead>
                   <tr>
-                    <th>Name</th>
-                    <th>Display name</th>
-                    <th>Tenant</th>
-                    <th>Pools</th>
-                    <th>Members</th>
-                    <th>Status</th>
-                    <th>Age</th>
-                    <th style={{ textAlign: "right" }}>Actions</th>
+                    <th>{t("common.name")}</th>
+                    <th>{t("common.displayName")}</th>
+                    <th>{t("ws.colTenant")}</th>
+                    <th>{t("ws.colPools")}</th>
+                    <th>{t("ws.colMembers")}</th>
+                    <th>{t("common.status")}</th>
+                    <th>{t("common.age")}</th>
+                    <th style={{ textAlign: "right" }}>{t("common.actions")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -335,7 +391,7 @@ function WorkspaceIndex({
                         </td>
                         <td>
                           {suspended ? (
-                            <Pill label="Suspended" tone="degraded" />
+                            <Pill label={t("common.suspended")} tone="degraded" />
                           ) : phase ? (
                             <Pill label={phase} tone={phaseToneForObject(phase)} />
                           ) : (
@@ -346,11 +402,13 @@ function WorkspaceIndex({
                         <td style={{ textAlign: "right" }} onClick={(ev) => ev.stopPropagation()}>
                           <div className="row" style={{ justifyContent: "flex-end", gap: 5, flexWrap: "nowrap" }}>
                             <button className="btn btn-sm" onClick={() => onOpen(m.name)}>
-                              Open
+                              {t("common.open")}
                             </button>
-                            <button className="btn btn-sm" onClick={() => setInspecting(w)}>
-                              Manage
-                            </button>
+                            {caps.canManageWorkspaces ? (
+                              <button className="btn btn-sm" onClick={() => setInspecting(w)}>
+                                {t("common.manage")}
+                              </button>
+                            ) : null}
                           </div>
                         </td>
                       </tr>
@@ -363,18 +421,20 @@ function WorkspaceIndex({
         )}
       </div>
 
-      {creating && cluster ? (
+      {creating && caps.canManageWorkspaces && cluster ? (
         <CreateDrawer
           cluster={cluster}
           def={wsDef}
           workspace=""
           workspaces={fleet.workspaces}
+          defaultValues={createDefaults}
+          lockedFields={lockedCreateFields}
           onClose={() => setCreating(false)}
           onCreated={changed}
         />
       ) : null}
 
-      {inspecting && cluster ? (
+      {inspecting && caps.canManageWorkspaces && cluster ? (
         <InspectDrawer
           cluster={cluster}
           def={wsDef}

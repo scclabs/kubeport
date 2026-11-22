@@ -15,7 +15,6 @@ import {
   hubVersion,
   listClusters,
   listFull,
-  listKind,
   storedKey,
   subscribeKey,
   whoami as fetchWhoami,
@@ -24,15 +23,25 @@ import {
   type Whoami,
 } from "./api";
 import { href, navigate, type Route } from "./router";
-import { storedWorkspace, storeWorkspace, subscribeWorkspace } from "./workspace";
+import {
+  storedTenant,
+  storeTenant,
+  subscribeTenant,
+  storedWorkspace,
+  storeWorkspace,
+  subscribeWorkspace,
+} from "./workspace";
 import { TerminalDrawer } from "./terminal";
 import { CommandPalette } from "./CommandPalette";
 import { ToastHost, notify } from "./toast";
-import { nextThemeMode, useTheme } from "./theme";
+import { nextThemeMode, useTheme, type ThemeMode } from "./theme";
+import { nextLangMode, useI18n, type LangMode } from "./i18n";
+import { defaultClusterTab, getRoleCapabilities, isSidebarResourceVisible } from "./rbac";
 import { Notice, ViewToolbar } from "./ui";
-import type { Fleet, Telemetry } from "./viewprops";
+import type { Fleet, Telemetry, TenantSummary, WorkspaceSummary } from "./viewprops";
 import { OverviewView } from "./views/Overview";
 import { ClusterView } from "./views/Cluster";
+import { TenantsView } from "./views/Tenants";
 import { WorkspaceView } from "./views/Workspace";
 import { SettingsView } from "./views/Settings";
 import { MeteringView } from "./views/Metering";
@@ -54,14 +63,17 @@ export type { Fleet, ViewProps } from "./viewprops";
 const REFRESH_MS = 30_000;
 
 export function App({ route }: { route: Route }) {
+  const { t, tRole, langMode, locale, setLangMode } = useI18n();
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [version, setVersion] = useState<VersionInfo | undefined>(undefined);
   const [identity, setIdentity] = useState<Whoami | undefined>(undefined);
-  const [workspaces, setWorkspaces] = useState<string[]>([]);
+  const [tenants, setTenants] = useState<TenantSummary[]>([]);
+  const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [error, setError] = useState<string | undefined>(undefined);
   const [authRejected, setAuthRejected] = useState<boolean>(false);
   const [initialized, setInitialized] = useState<boolean>(false);
   const [hasKey, setHasKey] = useState<boolean>(() => Boolean(storedKey()));
+  const [tenant, setTenantState] = useState<string>(() => storedTenant());
   const [workspace, setWorkspaceState] = useState<string>(() => storedWorkspace());
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -72,6 +84,8 @@ export function App({ route }: { route: Route }) {
   const [telemetryData, setTelemetryData] = useState<
     Omit<Telemetry, "paused" | "togglePause">
   >({});
+
+  const capabilities = useMemo(() => getRoleCapabilities(identity), [identity]);
 
   const standalone = version?.mode === "standalone";
   const soleCluster = standalone ? clusters[0] : undefined;
@@ -147,11 +161,10 @@ export function App({ route }: { route: Route }) {
       if (versionRes.status === "fulfilled") {
         setVersion(versionRes.value);
       }
-      if (whoRes.status === "fulfilled") {
-        setIdentity(whoRes.value);
-      } else {
-        setIdentity(undefined);
-      }
+      const who = whoRes.status === "fulfilled" ? whoRes.value : undefined;
+      setIdentity(who);
+      const caps = getRoleCapabilities(who);
+
       if (clustersRes.status === "fulfilled") {
         const list = clustersRes.value.items;
         setClusters(list);
@@ -159,17 +172,71 @@ export function App({ route }: { route: Route }) {
         setAuthRejected(false);
         const primary = list.find((c) => c.ready) ?? list[0];
         if (primary) {
-          try {
-            const wsRes = await listKind(primary.name, "workspaces");
-            const names = (wsRes.items ?? [])
-              .map((w) => w.name)
+          const [wsRes, tenantRes] = await Promise.allSettled([
+            listFull(primary.name, "workspaces"),
+            caps.canViewTenants ? listFull(primary.name, "tenants") : Promise.resolve([]),
+          ]);
+
+          // Build WorkspaceSummary[] preserving spec.tenant
+          let wsList: WorkspaceSummary[] = [];
+          if (wsRes.status === "fulfilled") {
+            wsList = (wsRes.value ?? [])
+              .map((obj) => {
+                const name = String(getPath(obj, "metadata.name") ?? "");
+                if (!name) return null;
+                const displayName = getPath(obj, "spec.displayName");
+                const specTenant = getPath(obj, "spec.tenant");
+                const suspended = Boolean(getPath(obj, "spec.suspend"));
+                return {
+                  name,
+                  displayName: typeof displayName === "string" ? displayName : undefined,
+                  tenant: typeof specTenant === "string" ? specTenant : undefined,
+                  suspended,
+                } as WorkspaceSummary;
+              })
+              .filter((w): w is WorkspaceSummary => w !== null)
+              .sort((a, b) => a.name.localeCompare(b.name));
+          } else {
+            const scoped = who?.workspaces ?? [];
+            wsList = [...scoped]
               .filter(Boolean)
-              .sort((a, b) => a.localeCompare(b));
-            setWorkspaces(names);
-          } catch {
-            const scoped = whoRes.status === "fulfilled" ? (whoRes.value.workspaces ?? []) : [];
-            setWorkspaces([...scoped].sort((a, b) => a.localeCompare(b)));
+              .sort((a, b) => a.localeCompare(b))
+              .map((name) => ({
+                name,
+                tenant: caps.homeTenant || undefined,
+              }));
           }
+          setAllWorkspaces(wsList);
+
+          // Build TenantSummary[] according to role
+          const tenantMap = new Map<string, TenantSummary>();
+          if (caps.canViewTenants && tenantRes.status === "fulfilled") {
+            for (const obj of tenantRes.value ?? []) {
+              const name = String(getPath(obj, "metadata.name") ?? "");
+              if (!name) continue;
+              const displayName = getPath(obj, "spec.displayName");
+              const suspended = Boolean(getPath(obj, "spec.suspend"));
+              const wsCount = getPath(obj, "status.workspaceCount");
+              tenantMap.set(name, {
+                name,
+                displayName: typeof displayName === "string" ? displayName : undefined,
+                suspended,
+                workspaceCount: typeof wsCount === "number" ? wsCount : undefined,
+              });
+            }
+          }
+          if (caps.isTenantAdmin) {
+            for (const tn of caps.adminTenants) {
+              if (!tenantMap.has(tn)) {
+                tenantMap.set(tn, { name: tn });
+              }
+            }
+          } else if (caps.isRegularUser && caps.homeTenant) {
+            tenantMap.set(caps.homeTenant, { name: caps.homeTenant });
+          }
+          setTenants(
+            Array.from(tenantMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+          );
         }
       } else {
         const err = clustersRes.reason;
@@ -180,7 +247,8 @@ export function App({ route }: { route: Route }) {
           setAuthRejected(false);
         }
         setError(err instanceof Error ? err.message : String(err));
-        setWorkspaces([]);
+        setAllWorkspaces([]);
+        setTenants([]);
       }
     } finally {
       setInitialized(true);
@@ -216,6 +284,55 @@ export function App({ route }: { route: Route }) {
   }, [clusters.length, activeCluster, loadTelemetry]);
 
   useEffect(() => subscribeWorkspace(setWorkspaceState), []);
+  useEffect(() => subscribeTenant(setTenantState), []);
+
+  // Reconcile stored tenant scope with the signed-in user's role.
+  useEffect(() => {
+    if (!initialized || !identity) return;
+    if (capabilities.isTenantAdmin) {
+      const allowed = tenants.map((x) => x.name);
+      if (allowed.length > 0 && (!tenant || !allowed.includes(tenant))) {
+        storeTenant(allowed[0]);
+      }
+    } else if (capabilities.isRegularUser) {
+      if (tenant !== capabilities.homeTenant) {
+        storeTenant(capabilities.homeTenant);
+      }
+    } else if (capabilities.isPlatformAdmin && tenant && tenants.length > 0) {
+      if (!tenants.some((x) => x.name === tenant)) {
+        storeTenant("");
+      }
+    }
+  }, [initialized, identity, capabilities, tenants, tenant]);
+
+  // Filter visible workspaces by the active tenant scope.
+  const workspaces = useMemo(() => {
+    if (capabilities.isRegularUser) {
+      return allWorkspaces.map((w) => w.name);
+    }
+    if (!tenant) {
+      return allWorkspaces.map((w) => w.name);
+    }
+    const filtered = allWorkspaces.filter(
+      (w) => w.tenant === tenant || (!w.tenant && capabilities.isTenantAdmin && tenants.length <= 1),
+    );
+    return filtered.map((w) => w.name);
+  }, [allWorkspaces, tenant, capabilities, tenants.length]);
+
+  // Ensure non-platform-admins always hold a valid workspace scope to avoid
+  // preventable HTTP 400 WORKSPACE_REQUIRED responses on namespaced kinds.
+  useEffect(() => {
+    if (!initialized || !identity) return;
+    if (!capabilities.canViewAllScopes) {
+      if (workspaces.length > 0 && (!workspace || !workspaces.includes(workspace))) {
+        storeWorkspace(workspaces[0]);
+      } else if (workspaces.length === 0 && workspace) {
+        storeWorkspace("");
+      }
+    } else if (tenant && workspace && !workspaces.includes(workspace)) {
+      storeWorkspace("");
+    }
+  }, [initialized, identity, capabilities.canViewAllScopes, tenant, workspaces, workspace]);
 
   const setWorkspace = useCallback(
     (next: string) => {
@@ -225,6 +342,29 @@ export function App({ route }: { route: Route }) {
       }
     },
     [route],
+  );
+
+  const setTenant = useCallback(
+    (next: string) => {
+      storeTenant(next);
+      // Adjust workspace selection to remain consistent with the newly chosen tenant.
+      const nextWsList = next
+        ? allWorkspaces
+            .filter(
+              (w) => w.tenant === next || (!w.tenant && capabilities.isTenantAdmin && tenants.length <= 1),
+            )
+            .map((w) => w.name)
+        : allWorkspaces.map((w) => w.name);
+      if (!capabilities.canViewAllScopes) {
+        const picked = nextWsList.includes(workspace) ? workspace : (nextWsList[0] ?? "");
+        if (picked !== workspace) {
+          storeWorkspace(picked);
+        }
+      } else if (workspace && !nextWsList.includes(workspace)) {
+        storeWorkspace("");
+      }
+    },
+    [allWorkspaces, capabilities, tenants.length, workspace],
   );
 
   const togglePause = useCallback(() => setPaused((p) => !p), []);
@@ -237,6 +377,9 @@ export function App({ route }: { route: Route }) {
       clusters,
       version,
       whoami: identity,
+      capabilities,
+      tenants,
+      allWorkspaces,
       workspaces,
       error,
       authRejected,
@@ -261,6 +404,9 @@ export function App({ route }: { route: Route }) {
       clusters,
       version,
       identity,
+      capabilities,
+      tenants,
+      allWorkspaces,
       workspaces,
       error,
       authRejected,
@@ -284,7 +430,17 @@ export function App({ route }: { route: Route }) {
   const cycleTheme = () => {
     const next = nextThemeMode(theme);
     setTheme(next);
-    notify(`Appearance: ${next === "system" ? "Match System" : next === "dark" ? "Dark Mode" : "Light Mode"}`, "info");
+    const label =
+      next === "system" ? t("theme.system") : next === "dark" ? t("theme.dark") : t("theme.light");
+    notify(t("theme.toast", { mode: label }), "info");
+  };
+
+  const cycleLang = () => {
+    const next = nextLangMode(langMode);
+    setLangMode(next);
+    const label =
+      next === "auto" ? t("lang.autoLong") : next === "zh" ? t("lang.zh") : t("lang.en");
+    notify(t("lang.toast", { mode: label }), "info");
   };
 
   const renderBody = () => {
@@ -292,8 +448,12 @@ export function App({ route }: { route: Route }) {
       return (
         <>
           <ViewToolbar
-            title={standaloneName ? `Connecting to ${standaloneName}…` : "Connecting…"}
-            subtitle="Verifying credentials and loading cluster inventory"
+            title={
+              standaloneName
+                ? t("shell.connectingTo", { name: standaloneName })
+                : t("shell.connecting")
+            }
+            subtitle={t("shell.connectingSub")}
             fleet={fleet}
           />
           <div className="pane-scroll">
@@ -312,13 +472,19 @@ export function App({ route }: { route: Route }) {
       return (
         <>
           <ViewToolbar
-            title={needsSignIn ? "Sign in" : "Settings"}
+            title={needsSignIn ? t("auth.signIn") : t("settings.title")}
             subtitle={
               standaloneName
-                ? `Cluster ${standaloneName} · authentication required`
-                : "Authenticate with your account or API key"
+                ? t("auth.subStandalone", { cluster: standaloneName })
+                : t("auth.subFleet")
             }
             fleet={fleet}
+            controls={
+              <div className="row" style={{ gap: 6 }}>
+                <LangToggleButton langMode={langMode} locale={locale} onClick={cycleLang} />
+                <ThemeToggleButton theme={theme} onClick={cycleTheme} />
+              </div>
+            }
           />
           <div className="pane-scroll">
             <div className="pane-pad auth-stage">
@@ -328,12 +494,12 @@ export function App({ route }: { route: Route }) {
                 </span>
                 <div>
                   <h1 className="auth-title">
-                    {needsSignIn ? "Sign in to KubePort" : "Cluster Settings"}
+                    {needsSignIn ? t("auth.title") : t("auth.settingsTitle")}
                   </h1>
                   <p className="auth-lede">
                     {standalone
-                      ? `Manage compute cluster ${standaloneName ?? "local"} through the KubePort semantic API gateway.`
-                      : "Unified AI infrastructure control plane across your registered GPU compute clusters."}
+                      ? t("auth.ledeStandalone", { cluster: standaloneName ?? "local" })
+                      : t("auth.ledeFleet")}
                   </p>
                 </div>
               </div>
@@ -341,8 +507,8 @@ export function App({ route }: { route: Route }) {
                 <div style={{ marginBottom: 16 }}>
                   <Notice
                     kind="error"
-                    message="Your saved session or API key was rejected (HTTP 401)."
-                    hint="The previous session may have expired or been invalidated after a gateway restart. Sign in again below."
+                    message={t("auth.rejectedMsg")}
+                    hint={t("auth.rejectedHint")}
                   />
                 </div>
               ) : null}
@@ -350,6 +516,8 @@ export function App({ route }: { route: Route }) {
                 embedded
                 route={route}
                 fleet={fleet}
+                tenant={tenant}
+                setTenant={setTenant}
                 workspace={workspace}
                 setWorkspace={setWorkspace}
               />
@@ -359,10 +527,12 @@ export function App({ route }: { route: Route }) {
       );
     }
 
-    const props = { route, fleet, workspace, setWorkspace };
+    const props = { route, fleet, tenant, setTenant, workspace, setWorkspace };
     switch (route.view) {
       case "cluster":
         return <ClusterView {...props} />;
+      case "tenants":
+        return <TenantsView {...props} />;
       case "workspace":
         return <WorkspaceView {...props} />;
       case "metering":
@@ -377,7 +547,7 @@ export function App({ route }: { route: Route }) {
               route={{
                 view: "cluster",
                 cluster: soleCluster.name,
-                tab: route.tab,
+                tab: route.tab ?? defaultClusterTab(capabilities),
                 workspace: route.workspace,
               }}
             />
@@ -392,16 +562,23 @@ export function App({ route }: { route: Route }) {
       <Sidebar
         route={route}
         fleet={fleet}
+        tenant={tenant}
+        setTenant={setTenant}
         workspace={workspace}
         setWorkspace={setWorkspace}
         activeCluster={activeCluster}
         theme={theme}
         onCycleTheme={cycleTheme}
+        langMode={langMode}
+        locale={locale}
+        onCycleLang={cycleLang}
+        roleLabel={identity ? tRole(capabilities.role) : undefined}
       />
       <div className="workspace-pane">
         {renderBody()}
         <StatusBar
           fleet={fleet}
+          tenant={tenant}
           workspace={workspace}
           activeCluster={activeCluster}
           statusText={statusText}
@@ -412,6 +589,8 @@ export function App({ route }: { route: Route }) {
         onClose={() => setPaletteOpen(false)}
         fleet={fleet}
         activeCluster={activeCluster}
+        tenant={tenant}
+        setTenant={setTenant}
         workspace={workspace}
         setWorkspace={setWorkspace}
       />
@@ -425,23 +604,94 @@ export function App({ route }: { route: Route }) {
   );
 }
 
+function ThemeToggleButton({
+  theme,
+  onClick,
+}: {
+  theme: ThemeMode;
+  onClick: () => void;
+}) {
+  const { t } = useI18n();
+  const title =
+    theme === "dark"
+      ? t("theme.tip.dark")
+      : theme === "light"
+        ? t("theme.tip.light")
+        : t("theme.tip.system");
+  return (
+    <button
+      type="button"
+      className="icon-btn ghost"
+      onClick={onClick}
+      title={title}
+      aria-label={title}
+    >
+      {theme === "dark" ? <MoonIcon /> : theme === "light" ? <SunIcon /> : <MonitorIcon />}
+    </button>
+  );
+}
+
+function LangToggleButton({
+  langMode,
+  locale,
+  onClick,
+}: {
+  langMode: LangMode;
+  locale: "zh" | "en";
+  onClick: () => void;
+}) {
+  const { t } = useI18n();
+  const title =
+    langMode === "auto"
+      ? t("lang.tip.auto")
+      : langMode === "zh"
+        ? t("lang.tip.zh")
+        : t("lang.tip.en");
+  const shortLabel = locale === "zh" ? "中" : "EN";
+  return (
+    <button
+      type="button"
+      className={`icon-btn ghost lang-btn ${langMode === "auto" ? "is-auto" : ""}`.trim()}
+      onClick={onClick}
+      title={title}
+      aria-label={title}
+    >
+      <span>{shortLabel}</span>
+    </button>
+  );
+}
+
 function Sidebar({
   route,
   fleet,
+  tenant,
+  setTenant,
   workspace,
   setWorkspace,
   activeCluster,
   theme,
   onCycleTheme,
+  langMode,
+  locale,
+  onCycleLang,
+  roleLabel,
 }: {
   route: Route;
   fleet: Fleet;
+  tenant: string;
+  setTenant: (tenant: string) => void;
   workspace: string;
   setWorkspace: (workspace: string) => void;
   activeCluster: string | undefined;
-  theme: "system" | "light" | "dark";
+  theme: ThemeMode;
   onCycleTheme: () => void;
+  langMode: LangMode;
+  locale: "zh" | "en";
+  onCycleLang: () => void;
+  roleLabel?: string;
 }) {
+  const { t, tCat, tRes } = useI18n();
+  const caps = fleet.capabilities;
   const standalone = fleet.version?.mode === "standalone";
   const soleCluster = standalone ? fleet.clusters[0] : undefined;
   const standaloneName = standalone ? (soleCluster?.name ?? fleet.version?.cluster) : undefined;
@@ -449,7 +699,7 @@ function Sidebar({
   const currentClusterObj = fleet.clusters.find((c) => c.name === activeCluster) ?? soleCluster;
 
   const isClusterSurface = route.view === "cluster" || (route.view === "overview" && standalone);
-  const activeTab = isClusterSurface ? (route.tab ?? "resourcepools") : undefined;
+  const activeTab = isClusterSurface ? (route.tab ?? defaultClusterTab(caps)) : undefined;
   const scopedWs = workspace || undefined;
 
   const [collapsed, setCollapsed] = useState<Partial<Record<ResourceCategory, boolean>>>({});
@@ -483,16 +733,16 @@ function Sidebar({
     standaloneName ||
     "KubePort Hub";
   const footSubParts = [
-    fleet.whoami?.user || fleet.whoami?.principal || "Not signed in",
+    fleet.whoami?.user || fleet.whoami?.principal || t("shell.notSignedIn"),
     fleet.version?.version ? `v${fleet.version.version}` : undefined,
   ].filter(Boolean);
 
-  const themeTitle =
-    theme === "dark"
-      ? "Theme: Dark (click for System)"
-      : theme === "light"
-        ? "Theme: Light (click for Dark)"
-        : "Theme: System (click for Light)";
+  const showTenantSelector =
+    caps.isPlatformAdmin ||
+    (caps.isTenantAdmin && fleet.tenants.length > 0) ||
+    (caps.isRegularUser && Boolean(caps.homeTenant));
+  const canSwitchTenant =
+    caps.isPlatformAdmin || (caps.isTenantAdmin && fleet.tenants.length > 1);
 
   return (
     <aside className="sidebar" aria-label="Sidebar">
@@ -509,33 +759,33 @@ function Sidebar({
           type="button"
           className="icon-btn ghost"
           onClick={fleet.shell.toggleSidebar}
-          title="Hide sidebar"
-          aria-label="Hide sidebar"
+          title={t("shell.hideSidebar")}
+          aria-label={t("shell.hideSidebar")}
         >
           <SidebarToggleIcon />
         </button>
       </div>
 
-      {/* Quick Jump Command Palette Trigger (`⌘K`) + Scope Selectors */}
+      {/* Quick Jump Command Palette Trigger (`⌘K`) + Role-Aware Scope Selectors */}
       <div className="sidebar-scopes">
         <button
           type="button"
           className="sidebar-search-btn"
           onClick={fleet.shell.openCommandPalette}
-          title="Quick jump & commands (⌘K)"
+          title={t("shell.quickJumpTitle")}
         >
           <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
             <SearchIcon />
-            <span>Quick jump…</span>
+            <span>{t("shell.quickJump")}</span>
           </span>
           <kbd className="kbd">⌘K</kbd>
         </button>
 
         {!standalone && fleet.clusters.length > 0 ? (
           <label className="scope-control">
-            <span className="scope-label">Cluster</span>
+            <span className="scope-label">{t("shell.cluster")}</span>
             <select
-              aria-label="Cluster"
+              aria-label={t("shell.cluster")}
               value={route.view === "cluster" ? (route.cluster ?? "") : ""}
               onChange={(ev) => {
                 const name = ev.target.value;
@@ -543,7 +793,7 @@ function Sidebar({
                   navigate({
                     view: "cluster",
                     cluster: name,
-                    tab: activeTab ?? "resourcepools",
+                    tab: activeTab ?? defaultClusterTab(caps),
                     workspace: scopedWs,
                   });
                 } else {
@@ -551,7 +801,7 @@ function Sidebar({
                 }
               }}
             >
-              <option value="">All ({fleet.clusters.length})</option>
+              <option value="">{t("shell.allClusters", { n: fleet.clusters.length })}</option>
               {sorted.map((c) => (
                 <option key={c.name} value={c.name}>
                   {c.displayName || c.name}
@@ -561,15 +811,56 @@ function Sidebar({
           </label>
         ) : null}
 
+        {showTenantSelector ? (
+          canSwitchTenant ? (
+            <label className="scope-control">
+              <span className="scope-label">{t("shell.tenant")}</span>
+              <select
+                aria-label={t("shell.tenant")}
+                value={tenant}
+                onChange={(ev) => {
+                  const next = ev.target.value;
+                  setTenant(next);
+                  notify(
+                    next
+                      ? t("tenants.switchedToast", { name: next })
+                      : t("tenants.allSwitchedToast"),
+                    "info",
+                  );
+                }}
+              >
+                {caps.canViewAllScopes ? (
+                  <option value="">{t("shell.allTenants", { n: fleet.tenants.length })}</option>
+                ) : null}
+                {fleet.tenants.map((ten) => (
+                  <option key={ten.name} value={ten.name}>
+                    {ten.displayName ? `${ten.displayName} (${ten.name})` : ten.name}
+                  </option>
+                ))}
+                {tenant && !fleet.tenants.some((x) => x.name === tenant) ? (
+                  <option value={tenant}>{tenant}</option>
+                ) : null}
+              </select>
+            </label>
+          ) : (
+            <div className="scope-control scope-static" title={`${t("shell.tenant")}: ${tenant || caps.homeTenant}`}>
+              <span className="scope-label">{t("shell.tenant")}</span>
+              <span className="scope-value mono">{tenant || caps.homeTenant}</span>
+            </div>
+          )
+        ) : null}
+
         <label className="scope-control">
-          <span className="scope-label">NS</span>
+          <span className="scope-label">{t("shell.workspace")}</span>
           {fleet.workspaces.length > 0 ? (
             <select
-              aria-label="Workspace scope"
+              aria-label={t("shell.workspaceFull")}
               value={workspace}
               onChange={(ev) => applyWorkspace(ev.target.value)}
             >
-              <option value="">All workspaces ({fleet.workspaces.length})</option>
+              {caps.canViewAllScopes ? (
+                <option value="">{t("shell.allWorkspaces", { n: fleet.workspaces.length })}</option>
+              ) : null}
               {fleet.workspaces.map((ws) => (
                 <option key={ws} value={ws}>
                   {ws}
@@ -579,11 +870,11 @@ function Sidebar({
                 <option value={workspace}>{workspace}</option>
               ) : null}
             </select>
-          ) : (
+          ) : caps.canViewAllScopes ? (
             <input
               type="text"
-              aria-label="Workspace scope"
-              placeholder="All workspaces"
+              aria-label={t("shell.workspaceFull")}
+              placeholder={t("shell.allWorkspacesPlaceholder")}
               value={wsDraft}
               spellCheck={false}
               autoComplete="off"
@@ -599,26 +890,46 @@ function Sidebar({
                 }
               }}
             />
+          ) : (
+            <span className="scope-value muted">{t("shell.noWorkspacesAvailable")}</span>
           )}
         </label>
       </div>
 
-      {/* Categorized macOS Sidebar Navigation */}
+      {/* Categorized Role-Aware macOS Sidebar Navigation */}
       <nav className="nav" aria-label="Platform navigation">
         {!standalone ? (
           <SidebarLink
             id="overview"
-            label="Fleet Overview"
+            label={t("nav.overview")}
             hrefUrl={href({ view: "overview", workspace: scopedWs })}
             active={route.view === "overview"}
             badge={fleet.clusters.length > 0 ? String(fleet.clusters.length) : undefined}
           />
         ) : null}
 
-        {activeCluster ? (
+        {caps.canViewTenants ? (
+          <SidebarLink
+            id="tenants"
+            label={caps.canManageTenants ? t("nav.tenants") : t("nav.myTenant")}
+            hrefUrl={href({ view: "tenants" })}
+            active={route.view === "tenants" || activeTab === "tenants"}
+            badge={fleet.tenants.length > 0 ? String(fleet.tenants.length) : undefined}
+          />
+        ) : null}
+
+        <SidebarLink
+          id="workspaces"
+          label={t("nav.workspaces")}
+          hrefUrl={href({ view: "workspace" })}
+          active={route.view === "workspace" || activeTab === "workspaces"}
+          badge={fleet.workspaces.length > 0 ? String(fleet.workspaces.length) : undefined}
+        />
+
+        {activeCluster && !caps.isRegularUser ? (
           <SidebarLink
             id="resourcepools"
-            label="Resource Pools"
+            label={t("nav.resourcepools")}
             hrefUrl={href({
               view: "cluster",
               cluster: activeCluster,
@@ -630,18 +941,10 @@ function Sidebar({
           />
         ) : null}
 
-        <SidebarLink
-          id="workspaces"
-          label="Workspaces"
-          hrefUrl={href({ view: "workspace" })}
-          active={route.view === "workspace" || activeTab === "workspaces"}
-          badge={fleet.workspaces.length > 0 ? String(fleet.workspaces.length) : undefined}
-        />
-
         {!standalone && sorted.length > 0 ? (
           <div className="nav-group">
             <div className="nav-group-head" style={{ cursor: "default" }}>
-              <span>Clusters</span>
+              <span>{t("shell.clusters")}</span>
               <span className="nav-badge">{sorted.length}</span>
             </div>
             <div className="nav-group-items">
@@ -654,7 +957,7 @@ function Sidebar({
                     href={href({
                       view: "cluster",
                       cluster: c.name,
-                      tab: activeTab ?? "resourcepools",
+                      tab: activeTab ?? defaultClusterTab(caps),
                       workspace: scopedWs,
                     })}
                   >
@@ -673,15 +976,12 @@ function Sidebar({
         ) : null}
 
         {CATEGORIES.map((cat) => {
-          const catResources = RESOURCES.filter((r) => {
-            if (r.category !== cat.id) {
-              return false;
-            }
-            if (r.id === "workspaces" || r.id === "resourcepools") {
-              return false;
-            }
-            return true;
-          });
+          const catResources = RESOURCES.filter(
+            (r) => r.category === cat.id && isSidebarResourceVisible(r, caps),
+          );
+          if (cat.id !== "ops" && catResources.length === 0) {
+            return null;
+          }
           const hasActiveItem =
             (cat.id === "ops" && route.view === "metering") ||
             catResources.some((r) => activeTab === r.id);
@@ -695,7 +995,7 @@ function Sidebar({
                 aria-expanded={!isCollapsed}
                 onClick={() => toggleGroup(cat.id)}
               >
-                <span>{cat.label}</span>
+                <span>{tCat(cat.id, cat.label)}</span>
                 <span
                   className={`chev ${isCollapsed ? "collapsed" : ""}`.trim()}
                   aria-hidden="true"
@@ -708,7 +1008,7 @@ function Sidebar({
                   {cat.id === "ops" ? (
                     <SidebarLink
                       id="metering"
-                      label="Metering"
+                      label={t("nav.metering")}
                       hrefUrl={href({ view: "metering", workspace: scopedWs })}
                       active={route.view === "metering"}
                     />
@@ -718,7 +1018,7 @@ function Sidebar({
                         <SidebarLink
                           key={r.id}
                           id={r.id}
-                          label={r.label}
+                          label={tRes(r.id, r.label)}
                           hrefUrl={href({
                             view: "cluster",
                             cluster: activeCluster,
@@ -736,36 +1036,34 @@ function Sidebar({
         })}
       </nav>
 
-      {/* Pinned macOS Footer: Cluster identity + Theme / Terminal / Settings */}
+      {/* Pinned macOS Footer: Role + Identity + Language / Theme / Terminal / Settings */}
       <div className="sidebar-foot">
         <div className="sidebar-foot-meta" title={`${footTitle} — ${footSubParts.join(" · ")}`}>
-          <div className="sidebar-foot-title">{footTitle}</div>
+          <div className="sidebar-foot-title-row">
+            <span className="sidebar-foot-title">{footTitle}</span>
+            {roleLabel ? (
+              <span className={`role-pill role-${caps.role}`}>{roleLabel}</span>
+            ) : null}
+          </div>
           <div className="sidebar-foot-sub">{footSubParts.join(" · ")}</div>
         </div>
         <div className="sidebar-foot-actions">
-          <button
-            type="button"
-            className="icon-btn ghost"
-            onClick={onCycleTheme}
-            title={themeTitle}
-            aria-label={themeTitle}
-          >
-            {theme === "dark" ? <MoonIcon /> : theme === "light" ? <SunIcon /> : <MonitorIcon />}
-          </button>
+          <LangToggleButton langMode={langMode} locale={locale} onClick={onCycleLang} />
+          <ThemeToggleButton theme={theme} onClick={onCycleTheme} />
           <button
             type="button"
             className="icon-btn ghost"
             onClick={fleet.shell.openTerminal}
-            title="Open Web Terminal"
-            aria-label="Open Web Terminal"
+            title={t("shell.openTerminal")}
+            aria-label={t("shell.openTerminal")}
           >
             <TerminalIcon />
           </button>
           <a
             className={`icon-btn ghost ${route.view === "settings" ? "active" : ""}`.trim()}
             href={href({ view: "settings" })}
-            title="Credentials, Sign-in & Settings"
-            aria-label="Settings"
+            title={t("shell.settingsTip")}
+            aria-label={t("shell.settings")}
           >
             <GearGlyph size={14} />
           </a>
@@ -804,21 +1102,33 @@ function SidebarLink({
 
 function StatusBar({
   fleet,
+  tenant,
   workspace,
   activeCluster,
   statusText,
 }: {
   fleet: Fleet;
+  tenant: string;
   workspace: string;
   activeCluster: string | undefined;
   statusText: string;
 }) {
+  const { t, tRole, locale } = useI18n();
   const { telemetry } = fleet;
   const readyCount = fleet.clusters.filter((c) => c.ready).length;
-  const defaultLeft = [
-    activeCluster ? `Cluster: ${activeCluster}` : `${readyCount}/${fleet.clusters.length} clusters ready`,
-    workspace ? `Workspace: ${workspace}` : "All workspaces",
-  ].join(" · ");
+  const defaultParts = [
+    fleet.whoami ? tRole(fleet.capabilities.role) : undefined,
+    activeCluster
+      ? `${t("shell.cluster")}: ${activeCluster}`
+      : `${readyCount}/${fleet.clusters.length} ${t("common.ready")}`,
+    tenant ? `${t("shell.tenant")}: ${tenant}` : undefined,
+    workspace
+      ? `${t("shell.workspaceFull")}: ${workspace}`
+      : fleet.capabilities.canViewAllScopes
+        ? t("shell.allWorkspacesPlaceholder")
+        : undefined,
+  ].filter(Boolean);
+  const defaultLeft = defaultParts.join(" · ");
 
   return (
     <footer className="statusbar" aria-label="Cluster telemetry status">
@@ -835,7 +1145,7 @@ function StatusBar({
         ) : telemetry.nodes !== undefined && telemetry.nodes > 0 ? (
           <span className="status-metric" title="Total nodes across ResourcePools">
             <span className="status-dot blue" />
-            <span>Nodes</span>
+            <span>{locale === "zh" ? "节点" : "Nodes"}</span>
             <strong>{telemetry.nodes}</strong>
           </span>
         ) : null}
@@ -850,9 +1160,17 @@ function StatusBar({
           </span>
         ) : null}
 
-        <span className="status-metric" title="Active workspaces in cluster">
+        {fleet.capabilities.canViewTenants && fleet.tenants.length > 0 ? (
+          <span className="status-metric">
+            <span className="status-dot purple" />
+            <span>{t("shell.tenant")}</span>
+            <strong>{fleet.tenants.length}</strong>
+          </span>
+        ) : null}
+
+        <span className="status-metric">
           <span className="status-dot orange" />
-          <span>Workspaces</span>
+          <span>{t("nav.workspaces")}</span>
           <strong>{fleet.workspaces.length}</strong>
         </span>
 
@@ -860,10 +1178,10 @@ function StatusBar({
           type="button"
           className="status-metric status-metric-btn"
           onClick={telemetry.togglePause}
-          title={telemetry.paused ? "Auto-refresh paused (click to resume)" : "Auto-refresh active (click to pause)"}
+          title={telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
         >
           <span className={`status-dot ${telemetry.paused ? "gray" : "teal"}`.trim()} />
-          <span>{telemetry.paused ? "Paused" : "Live"}</span>
+          <span>{telemetry.paused ? t("shell.paused") : locale === "zh" ? "实时" : "Live"}</span>
         </button>
       </div>
     </footer>

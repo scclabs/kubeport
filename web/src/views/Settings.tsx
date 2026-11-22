@@ -31,7 +31,10 @@ import {
 import { navigate } from "../router";
 import { ssoFailure } from "../document";
 import type { ViewProps } from "../viewprops";
-import { Notice, Pill, ViewToolbar } from "../ui";
+import { Notice, Pill, SegmentedControl, ViewToolbar } from "../ui";
+import { detectSystemTheme, useTheme, type ThemeMode } from "../theme";
+import { useI18n, type LangMode } from "../i18n";
+import { notify } from "../toast";
 
 const SSH_STORAGE = "kp.sshPublicKeys";
 
@@ -62,10 +65,6 @@ function storeSSHKeys(keys: string[]): void {
 
 /** isValidSSHKey checks the shape of an OpenSSH public key, not its algorithm. */
 function isValidSSHKey(key: string): boolean {
-  // Every accepted form is "<algorithm> <base64-blob>[ comment]" where the
-  // algorithm is whatever ssh-keygen prints on its own line. Matching that
-  // against a fixed list would go stale as OpenSSH adds key types; matching
-  // its shape does not, and the cluster rejects an invalid blob anyway.
   const parts = key.trim().split(/\s+/);
   if (parts.length < 2) {
     return false;
@@ -82,13 +81,14 @@ function landingRoute(version?: VersionInfo) {
 }
 
 export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embedded?: boolean }) {
+  const { t } = useI18n();
   useEffect(() => {
     if (!embedded) {
       fleet.shell.setStatusText(
-        `Settings · ${fleet.whoami?.user || fleet.whoami?.principal || "unauthenticated"}`,
+        `${t("settings.title")} · ${fleet.whoami?.user || fleet.whoami?.principal || t("shell.notSignedIn")}`,
       );
     }
-  }, [embedded, fleet.whoami?.user, fleet.whoami?.principal, fleet.shell]);
+  }, [embedded, fleet.whoami?.user, fleet.whoami?.principal, fleet.shell, t]);
 
   const content = (
     <div className="detail-grid">
@@ -99,6 +99,8 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
         <CLICard />
       </div>
       <div className="stack">
+        <PreferencesCard />
+        {fleet.whoami ? <RoleCard fleet={fleet} /> : null}
         <HubCard fleet={fleet} />
       </div>
     </div>
@@ -109,14 +111,118 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
   return (
     <>
       <ViewToolbar
-        title="Settings"
-        subtitle="Credentials, sign-in sessions, API keys, and SSH public keys"
+        title={t("settings.title")}
+        subtitle={t("settings.subtitle")}
         fleet={fleet}
       />
       <div className="pane-scroll">
         <div className="pane-pad">{content}</div>
       </div>
     </>
+  );
+}
+
+function PreferencesCard() {
+  const [theme, setTheme] = useTheme();
+  const { langMode, systemLocale, setLangMode, t } = useI18n();
+  const osTheme = detectSystemTheme();
+
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 12 }}>
+        {t("settings.prefsCard")}
+      </div>
+      <div className="stack" style={{ gap: 14 }}>
+        <div className="field">
+          <label>{t("theme.label")}</label>
+          <div>
+            <SegmentedControl<ThemeMode>
+              value={theme}
+              onChange={(next) => {
+                setTheme(next);
+                const label =
+                  next === "system" ? t("theme.system") : next === "dark" ? t("theme.dark") : t("theme.light");
+                notify(t("theme.toast", { mode: label }), "info");
+              }}
+              ariaLabel={t("theme.label")}
+              options={[
+                { id: "system", label: t("theme.system") },
+                { id: "light", label: t("theme.light") },
+                { id: "dark", label: t("theme.dark") },
+              ]}
+            />
+          </div>
+          <p className="mono muted" style={{ margin: "6px 0 0", fontSize: 11.5 }}>
+            {t("settings.themeHelp")} ({osTheme === "dark" ? t("theme.dark") : t("theme.light")})
+          </p>
+        </div>
+
+        <div className="field">
+          <label>{t("lang.label")}</label>
+          <div>
+            <SegmentedControl<LangMode>
+              value={langMode}
+              onChange={(next) => {
+                setLangMode(next);
+                const label =
+                  next === "auto" ? t("lang.autoLong") : next === "zh" ? t("lang.zh") : t("lang.en");
+                notify(t("lang.toast", { mode: label }), "info");
+              }}
+              ariaLabel={t("lang.label")}
+              options={[
+                { id: "auto", label: t("lang.autoLong") },
+                { id: "zh", label: t("lang.zh") },
+                { id: "en", label: t("lang.en") },
+              ]}
+            />
+          </div>
+          <p className="mono muted" style={{ margin: "6px 0 0", fontSize: 11.5 }}>
+            {t("settings.langHelp", { detected: systemLocale === "zh" ? "中文" : "English" })}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RoleCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+  const { t, tRole } = useI18n();
+  const caps = fleet.capabilities;
+  const roleTone = caps.isPlatformAdmin ? "live" : caps.isTenantAdmin ? "ready" : "";
+  const tenantList = caps.isPlatformAdmin
+    ? t("settings.allScope")
+    : caps.adminTenants.length > 0
+      ? caps.adminTenants.join(", ")
+      : caps.homeTenant || "—";
+  const wsList = caps.isPlatformAdmin
+    ? t("settings.allScope")
+    : (fleet.whoami?.workspaces?.length ?? 0) > 0
+      ? fleet.whoami!.workspaces!.join(", ")
+      : fleet.workspaces.length > 0
+        ? fleet.workspaces.join(", ")
+        : "—";
+
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 10 }}>
+        {t("settings.roleCard")}
+      </div>
+      <div className="spread" style={{ padding: "6px 0" }}>
+        <span className="muted">{t("settings.roleLabel")}</span>
+        <Pill label={tRole(caps.role)} tone={roleTone} />
+      </div>
+      <p className="mono muted" style={{ margin: "4px 0 10px", fontSize: 11.5 }}>
+        {t(`role.${caps.role}.desc`)}
+      </p>
+      <div className="spread" style={{ padding: "6px 0", borderTop: "1px solid var(--hairline-soft)" }}>
+        <span className="muted">{t("settings.tenantScope")}</span>
+        <span className="mono">{tenantList}</span>
+      </div>
+      <div className="spread" style={{ padding: "6px 0", borderTop: "1px solid var(--hairline-soft)" }}>
+        <span className="muted">{t("settings.wsScope")}</span>
+        <span className="mono">{wsList}</span>
+      </div>
+    </div>
   );
 }
 
@@ -129,6 +235,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
  * expiring is the one thing a user cannot discover from a 401 alone.
  */
 function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+  const { t } = useI18n();
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [session, setSession] = useState<{ expiresAt: string; principal: string } | null>(null);
@@ -136,8 +243,6 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [methods, setMethods] = useState<AuthMethods | null>(null);
-  // Read once on mount: the hub redirects back here with `?error=` when the
-  // provider refuses, and the fragment is already stripped by the router.
   const [ssoErr] = useState(() => ssoFailure() ?? "");
 
   useEffect(() => {
@@ -166,7 +271,7 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
 
   const submit = async () => {
     if (!user.trim() || !password) {
-      setError("enter the account login (name@tenant) and its password");
+      setError(t("auth.enterAccountErr"));
       return;
     }
     setBusy(true);
@@ -196,7 +301,7 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   return (
     <div className="card">
       <div className="eyebrow" style={{ marginBottom: 12 }}>
-        sign in
+        {t("settings.signInCard")}
       </div>
       {ssoErr ? <Notice kind="error" message={"single sign-on failed: " + ssoErr} /> : null}
       {methods?.oidc ? (
@@ -204,12 +309,10 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
           <button
             className="btn primary"
             onClick={() => {
-              // A full navigation: the hub answers with a redirect to the
-              // provider, which needs the browser rather than a fetch.
               window.location.href = ssoURL;
             }}
           >
-            Sign in with SSO
+            {t("auth.ssoBtn")}
           </button>
           <p className="mono muted" style={{ margin: "8px 0 0", maxWidth: "60ch" }}>
             Your identity provider signs you in and returns here. The tenant comes from the provider: a
@@ -219,13 +322,13 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
       ) : null}
       {methods?.oidc && methods.password ? (
         <div className="eyebrow muted" style={{ margin: "16px 0 12px" }}>
-          or with an account
+          {t("auth.orAccount")}
         </div>
       ) : null}
       {methods && !methods.password ? null : (
         <>
           <div className="field">
-            <label htmlFor="login-user">Account</label>
+            <label htmlFor="login-user">{t("auth.account")}</label>
             <input
               id="login-user"
               type="text"
@@ -238,7 +341,7 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
             />
           </div>
           <div className="field">
-            <label htmlFor="login-password">Password</label>
+            <label htmlFor="login-password">{t("auth.password")}</label>
             <div className="row">
               <input
                 id="login-password"
@@ -254,7 +357,7 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
                 }}
               />
               <button className="btn primary" disabled={busy} onClick={() => void submit()}>
-                {busy ? "Signing in…" : "Sign in"}
+                {busy ? t("auth.signingIn") : t("auth.signIn")}
               </button>
             </div>
           </div>
@@ -264,16 +367,16 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
       <div style={{ marginTop: 12 }}>
         {hasSession && fleet.authRejected ? (
           <>
-            <Pill label="saved session expired or invalid — sign in again" tone="degraded" />
+            <Pill label={t("auth.expiredBadge")} tone="degraded" />
             <div style={{ marginTop: 10 }}>
               <button className="btn" onClick={() => void signOut()}>
-                Clear expired session
+                {t("auth.clearExpired")}
               </button>
             </div>
           </>
         ) : verifiedPrincipal && hasSession ? (
           <>
-            <Pill label={`signed in as ${verifiedPrincipal}`} tone="ready" />
+            <Pill label={t("auth.signedInAs", { principal: verifiedPrincipal })} tone="ready" />
             {session?.expiresAt ? (
               <p className="mono muted" style={{ margin: "10px 0 0" }}>
                 session expires {session.expiresAt}
@@ -281,10 +384,10 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
             ) : null}
             <div className="row" style={{ marginTop: 10 }}>
               <button className="btn primary" onClick={() => navigate(landingRoute(fleet.version))}>
-                Open cluster console
+                {t("auth.openConsole")}
               </button>
               <button className="btn" onClick={() => void signOut()}>
-                Sign out
+                {t("auth.signOut")}
               </button>
             </div>
           </>
@@ -298,6 +401,7 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
 }
 
 function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+  const { t } = useI18n();
   const [value, setValue] = useState(() => storedKey());
   const [saved, setSaved] = useState<"none" | "stored" | "cleared">("none");
 
@@ -328,7 +432,7 @@ function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   return (
     <div className="card">
       <div className="eyebrow" style={{ marginBottom: 12 }}>
-        credentials
+        {t("settings.apiKeyCard")}
       </div>
       <div className="field">
         <label htmlFor="api-key">API key</label>
@@ -350,10 +454,10 @@ function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
             }}
           />
           <button className="btn primary" onClick={() => save(value)}>
-            Save
+            {t("common.save")}
           </button>
           <button className="btn" onClick={() => void clear()}>
-            Clear
+            {t("common.clear")}
           </button>
         </div>
       </div>

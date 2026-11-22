@@ -50,6 +50,14 @@ export function nextThemeMode(cur: ThemeMode): ThemeMode {
   return "system";
 }
 
+export function detectSystemTheme(): "light" | "dark" {
+  try {
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
 export function useTheme(): [ThemeMode, (mode: ThemeMode) => void] {
   const [mode, setMode] = useState<ThemeMode>(() => {
     const initial = storedTheme();
@@ -63,9 +71,21 @@ export function useTheme(): [ThemeMode, (mode: ThemeMode) => void] {
       const next = (ev as CustomEvent<ThemeMode>).detail ?? storedTheme();
       setMode(next);
     };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === STORAGE_KEY) {
+        const next = storedTheme();
+        applyTheme(next);
+        setMode(next);
+      }
+    };
     window.addEventListener(EVENT_NAME, onChange);
-    return () => window.removeEventListener(EVENT_NAME, onChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(EVENT_NAME, onChange);
+      window.removeEventListener("storage", onStorage);
+    };
   }, [mode]);
 
   return [mode, setThemeMode];
 }
+

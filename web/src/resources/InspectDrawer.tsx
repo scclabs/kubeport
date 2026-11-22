@@ -55,6 +55,7 @@ export function InspectDrawer({
   object: initialObject,
   initialTab = "overview",
   workspace,
+  readOnly = false,
   onClose,
   onChanged,
   onOpenSandboxDebug,
@@ -64,6 +65,7 @@ export function InspectDrawer({
   object: Record<string, unknown>;
   initialTab?: TabId;
   workspace: string;
+  readOnly?: boolean;
   onClose: () => void;
   onChanged: () => void;
   onOpenSandboxDebug?: (name: string, ns: string) => void;
@@ -72,7 +74,7 @@ export function InspectDrawer({
   const name = initMeta.name;
   const ns = def.namespaced ? initMeta.namespace || workspace || "" : "";
 
-  const [tab, setTab] = useState<TabId>(initialTab);
+  const [tab, setTab] = useState<TabId>(readOnly && initialTab === "edit" ? "overview" : initialTab);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [activeModal, setActiveModal] = useState<ActionModalKind | null>(null);
   const [jsonText, setJsonText] = useState("");
@@ -220,11 +222,13 @@ export function InspectDrawer({
         <div className="drawer-subhead spread">
           <div className="tabs" role="tablist" aria-label="Resource inspector sections">
             <button role="tab" aria-selected={tab === "overview"} onClick={() => setTab("overview")}>
-              Overview & Actions
+              {readOnly ? "Overview" : "Overview & Actions"}
             </button>
-            <button role="tab" aria-selected={tab === "edit"} onClick={() => setTab("edit")}>
-              Edit JSON
-            </button>
+            {!readOnly ? (
+              <button role="tab" aria-selected={tab === "edit"} onClick={() => setTab("edit")}>
+                Edit JSON
+              </button>
+            ) : null}
             {def.hasLogs ? (
               <button role="tab" aria-selected={tab === "logs"} onClick={() => setTab("logs")}>
                 Logs
@@ -266,86 +270,88 @@ export function InspectDrawer({
                   </div>
                 ))}
               </div>
-              <div className="card">
-                <div className="eyebrow" style={{ marginBottom: 10 }}>
-                  actions
-                </div>
-                <div className="row">
-                  {visibleActions.map((a) => (
-                    <button
-                      key={a.id}
-                      className={`btn ${a.tone === "danger" ? "danger" : a.tone === "primary" ? "primary" : ""}`.trim()}
-                      disabled={runAction.pending}
-                      onClick={() => {
-                        if (a.modal) {
-                          setActiveModal(activeModal === a.modal ? null : a.modal);
-                        } else {
-                          runAction.run(`${a.label.toLowerCase()} ${name}`, { verb: a.verb });
-                        }
-                      }}
-                    >
-                      {a.label}
-                    </button>
-                  ))}
-                  {def.hasSandboxDebug && onOpenSandboxDebug ? (
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        onClose();
-                        onOpenSandboxDebug(name, ns);
-                      }}
-                    >
-                      Exec / Debug
-                    </button>
-                  ) : null}
-                  <button className="btn" onClick={() => setTab("edit")}>
-                    Edit spec
-                  </button>
-                  {!confirmDelete ? (
-                    <button className="btn danger" onClick={() => setConfirmDelete(true)}>
-                      Delete
-                    </button>
-                  ) : (
-                    <>
+              {!readOnly ? (
+                <div className="card">
+                  <div className="eyebrow" style={{ marginBottom: 10 }}>
+                    actions
+                  </div>
+                  <div className="row">
+                    {visibleActions.map((a) => (
                       <button
-                        className="btn danger"
-                        disabled={remove.pending}
-                        onClick={() => remove.run(`deleted ${name}`, undefined)}
+                        key={a.id}
+                        className={`btn ${a.tone === "danger" ? "danger" : a.tone === "primary" ? "primary" : ""}`.trim()}
+                        disabled={runAction.pending}
+                        onClick={() => {
+                          if (a.modal) {
+                            setActiveModal(activeModal === a.modal ? null : a.modal);
+                          } else {
+                            runAction.run(`${a.label.toLowerCase()} ${name}`, { verb: a.verb });
+                          }
+                        }}
                       >
-                        {remove.pending ? "Deleting…" : `Confirm delete ${name}`}
+                        {a.label}
                       </button>
-                      <button className="btn" disabled={remove.pending} onClick={() => setConfirmDelete(false)}>
-                        Cancel
+                    ))}
+                    {def.hasSandboxDebug && onOpenSandboxDebug ? (
+                      <button
+                        className="btn"
+                        onClick={() => {
+                          onClose();
+                          onOpenSandboxDebug(name, ns);
+                        }}
+                      >
+                        Exec / Debug
                       </button>
-                    </>
-                  )}
+                    ) : null}
+                    <button className="btn" onClick={() => setTab("edit")}>
+                      Edit spec
+                    </button>
+                    {!confirmDelete ? (
+                      <button className="btn danger" onClick={() => setConfirmDelete(true)}>
+                        Delete
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          className="btn danger"
+                          disabled={remove.pending}
+                          onClick={() => remove.run(`deleted ${name}`, undefined)}
+                        >
+                          {remove.pending ? "Deleting…" : `Confirm delete ${name}`}
+                        </button>
+                        <button className="btn" disabled={remove.pending} onClick={() => setConfirmDelete(false)}>
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {activeModal ? (
+                    <ActionForm
+                      cluster={cluster}
+                      modal={activeModal}
+                      obj={obj}
+                      busy={runAction.pending}
+                      onCancel={() => setActiveModal(null)}
+                      onSubmit={(verb, body, label) => runAction.run(label, { verb, body })}
+                    />
+                  ) : null}
+
+                  {runAction.error ? (
+                    <div style={{ marginTop: 10 }}>
+                      <Notice kind="error" message="Action failed." hint={errorLine(runAction.error)} />
+                    </div>
+                  ) : null}
+                  {runAction.success ? (
+                    <div className="mutation-ok mono">confirmed by {cluster}: {runAction.success}</div>
+                  ) : null}
+                  {remove.error ? (
+                    <div style={{ marginTop: 10 }}>
+                      <Notice kind="error" message="Delete failed." hint={errorLine(remove.error)} />
+                    </div>
+                  ) : null}
                 </div>
-
-                {activeModal ? (
-                  <ActionForm
-                    cluster={cluster}
-                    modal={activeModal}
-                    obj={obj}
-                    busy={runAction.pending}
-                    onCancel={() => setActiveModal(null)}
-                    onSubmit={(verb, body, label) => runAction.run(label, { verb, body })}
-                  />
-                ) : null}
-
-                {runAction.error ? (
-                  <div style={{ marginTop: 10 }}>
-                    <Notice kind="error" message="Action failed." hint={errorLine(runAction.error)} />
-                  </div>
-                ) : null}
-                {runAction.success ? (
-                  <div className="mutation-ok mono">confirmed by {cluster}: {runAction.success}</div>
-                ) : null}
-                {remove.error ? (
-                  <div style={{ marginTop: 10 }}>
-                    <Notice kind="error" message="Delete failed." hint={errorLine(remove.error)} />
-                  </div>
-                ) : null}
-              </div>
+              ) : null}
 
               {conditions.length > 0 ? (
                 <div className="card">

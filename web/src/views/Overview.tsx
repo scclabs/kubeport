@@ -1,22 +1,22 @@
 /**
- * Fleet overview: the page an operator opens first.
- *
- * It answers three questions in order — is the fleet reachable, where is the
- * capacity, and what is running — because a broken hub makes the other two
- * meaningless. Capacity comes from each Ready cluster's overview endpoint; the
- * console asks at most a handful of clusters so a large fleet does not turn one
- * page load into a hundred requests.
- *
- * The cards render before the pod counts resolve: the container is a grid of
- * skeletons, each replaced by its own meter as that one cluster answers. A slow
- * cluster holds up only its own card.
+ * Fleet overview: macOS-styled summary of all registered compute clusters.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { clusterOverview, type Cluster } from "../api";
 import { href } from "../router";
 import type { ViewProps } from "../viewprops";
-import { ClusterPill, Empty, Metric, Notice, Pill } from "../ui";
+import {
+  ClusterPill,
+  Empty,
+  Metric,
+  Notice,
+  Pill,
+  SearchPill,
+  SegmentedControl,
+  ViewToolbar,
+} from "../ui";
+import { RefreshIcon } from "../icons";
 
 const MAX_OVERVIEWS = 8;
 
@@ -27,14 +27,16 @@ interface ClusterLoad {
   error?: string;
 }
 
+type ClusterFilter = "all" | "ready" | "tunnel" | "direct";
+
 export function OverviewView({ fleet }: ViewProps) {
   const { clusters, error } = fleet;
   const ready = clusters.filter((c) => c.ready);
   const tunneled = clusters.filter((c) => c.connectMode === "Tunnel" && c.agentConnected);
   const [loads, setLoads] = useState<Record<string, ClusterLoad>>({});
+  const [search, setSearch] = useState("");
+  const [modeFilter, setModeFilter] = useState<ClusterFilter>("all");
 
-  // Re-ask whenever the fleet itself changes: a cluster that just went Ready
-  // should get its capacity meter on the same tick.
   const fingerprint = clusters.map((c) => `${c.name}:${c.ready}`).join(",");
   useEffect(() => {
     let alive = true;
@@ -69,90 +71,142 @@ export function OverviewView({ fleet }: ViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fingerprint]);
 
+  const filteredClusters = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return [...clusters]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .filter((c) => {
+        if (modeFilter === "ready" && !c.ready) return false;
+        if (modeFilter === "tunnel" && c.connectMode !== "Tunnel") return false;
+        if (modeFilter === "direct" && c.connectMode === "Tunnel") return false;
+        if (!q) return true;
+        return (
+          c.name.toLowerCase().includes(q) ||
+          (c.displayName ?? "").toLowerCase().includes(q) ||
+          (c.region ?? "").toLowerCase().includes(q)
+        );
+      });
+  }, [clusters, search, modeFilter]);
+
+  useEffect(() => {
+    fleet.shell.setStatusText(
+      `Showing ${filteredClusters.length} of ${clusters.length} clusters · ${ready.length} ready · ${tunneled.length} agents live`,
+    );
+  }, [filteredClusters.length, clusters.length, ready.length, tunneled.length, fleet.shell]);
+
   return (
-    <main className="main">
-      <section className="hero">
-        <div className="eyebrow">global aggregation plane</div>
-        <h1>Every cluster, one surface.</h1>
-        <p className="lede">
-          kp-hub relays your identity to every registered compute cluster. Writes land in the cluster's own API server as
-          you, so what you see here is what the reconcilers see.
-        </p>
-        <div className="row" style={{ marginTop: 20 }}>
-          <Pillar label="Ready clusters" value={`${ready.length}/${clusters.length}`} />
-          <Pillar label="Agents live" value={String(tunneled.length)} />
-          <Pillar label="Tunnel mode" value={String(clusters.filter((c) => c.connectMode === "Tunnel").length)} />
-        </div>
-      </section>
+    <>
+      <ViewToolbar
+        title="Fleet Overview"
+        subtitle={`${clusters.length} registered clusters · ${ready.length} ready · ${tunneled.length} live agents`}
+        fleet={fleet}
+        controls={
+          <>
+            <SearchPill
+              value={search}
+              onChange={setSearch}
+              placeholder="Search clusters…"
+              ariaLabel="Search clusters"
+            />
+            <SegmentedControl<ClusterFilter>
+              value={modeFilter}
+              onChange={setModeFilter}
+              ariaLabel="Filter clusters"
+              options={[
+                { id: "all", label: "All" },
+                { id: "ready", label: "Ready", count: ready.length },
+                { id: "tunnel", label: "Tunnel" },
+                { id: "direct", label: "Direct" },
+              ]}
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={fleet.reload}
+              title="Refresh fleet"
+              aria-label="Refresh fleet"
+            >
+              <RefreshIcon />
+            </button>
+            <a href={href({ view: "workspace" })} className="btn pill-btn">
+              Workspaces
+            </a>
+          </>
+        }
+      />
 
-      {error ? (
-        <div style={{ marginBottom: 24 }}>
-          <Notice
-            kind="error"
-            message={`Fleet unavailable: ${error}`}
-            hint="The hub may be starting, or your API key may have been rotated."
-          />
-        </div>
-      ) : null}
+      <div className="pane-scroll">
+        <div className="pane-pad stack">
+          {error ? (
+            <Notice
+              kind="error"
+              message={`Fleet unavailable: ${error}`}
+              hint="The hub may be starting, or your API key may have been rotated."
+            />
+          ) : null}
 
-      <div className="grid metrics" style={{ marginBottom: 24 }}>
-        <Metric label="Registered clusters" value={String(clusters.length)} />
-        <Metric
-          label="Ready"
-          value={String(ready.length)}
-          foot={ready.length === clusters.length ? "all reachable" : `${clusters.length - ready.length} not answering`}
-        />
-        <Metric label="Live agents" value={String(tunneled.length)} foot="outbound mTLS tunnels" />
-      </div>
-
-      <section>
-        <div className="spread" style={{ marginBottom: 12 }}>
-          <h2>Clusters</h2>
-          <a href={href({ view: "workspace" })} className="btn">
-            Browse workspaces
-          </a>
-        </div>
-        {clusters.length === 0 ? (
-          <Empty
-            title="No clusters registered"
-            body="Register one with `kpctl cluster join --name <cluster>` and commit the printed Helm values."
-          />
-        ) : (
-          <div className="grid clusters">
-            {[...clusters]
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map((c) => (
-                <ClusterCard key={c.name} cluster={c} load={loads[c.name]} />
-              ))}
+          <div className="grid metrics">
+            <Metric label="Registered clusters" value={String(clusters.length)} />
+            <Metric
+              label="Ready"
+              value={String(ready.length)}
+              foot={ready.length === clusters.length ? "all reachable" : `${clusters.length - ready.length} not answering`}
+            />
+            <Metric label="Live agents" value={String(tunneled.length)} foot="outbound mTLS tunnels" />
+            <Metric label="Workspaces" value={String(fleet.workspaces.length)} foot="isolated namespaces" />
           </div>
-        )}
-      </section>
-    </main>
-  );
-}
 
-function Pillar({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="card" style={{ padding: "12px 16px", boxShadow: "none", background: "transparent" }}>
-      <div style={{ fontSize: 22, fontWeight: 600, letterSpacing: "-0.03em", fontVariantNumeric: "tabular-nums" }}>{value}</div>
-      <div className="eyebrow">{label}</div>
-    </div>
+          <section>
+            {filteredClusters.length === 0 ? (
+              <Empty
+                title={clusters.length > 0 ? "No matching clusters" : "No clusters registered"}
+                body={
+                  clusters.length > 0
+                    ? "Adjust your search or filter to see other clusters."
+                    : "Register one with `kpctl cluster join --name <cluster>` and commit the printed Helm values."
+                }
+              />
+            ) : (
+              <div className="grid clusters">
+                {filteredClusters.map((c) => (
+                  <ClusterCard key={c.name} cluster={c} load={loads[c.name]} />
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </>
   );
 }
 
 function ClusterCard({ cluster, load }: { cluster: Cluster; load?: ClusterLoad }) {
   const caps = cluster.enabledCapabilities ?? [];
   return (
-    <a className="card interactive" href={href({ view: "cluster", cluster: cluster.name })} style={{ display: "block", color: "inherit" }}>
+    <a
+      className="card interactive"
+      href={href({ view: "cluster", cluster: cluster.name })}
+      style={{ display: "block", color: "inherit" }}
+    >
       <div className="card-head">
         <div>
           <span className="card-title">{cluster.displayName || cluster.name}</span>
-          <div className="card-meta">{[cluster.name, cluster.region, cluster.kubernetesVersion].filter(Boolean).join(" · ")}</div>
+          <div className="card-meta">
+            {[cluster.name, cluster.region, cluster.kubernetesVersion].filter(Boolean).join(" · ")}
+          </div>
         </div>
         <ClusterPill cluster={cluster} />
       </div>
-      <div className="row" style={{ marginBottom: 4 }}>
-        <Pill label={cluster.connectMode === "Tunnel" ? "Tunnel" : cluster.connectMode === "Local" ? "Local" : "Direct"} />
+      <div className="row" style={{ marginBottom: 4, gap: 5 }}>
+        <Pill
+          label={
+            cluster.connectMode === "Tunnel"
+              ? "Tunnel"
+              : cluster.connectMode === "Local"
+                ? "Local"
+                : "Direct"
+          }
+        />
         {caps.slice(0, 3).map((cap) => (
           <Pill key={cap} label={cap} />
         ))}
@@ -162,7 +216,7 @@ function ClusterCard({ cluster, load }: { cluster: Cluster; load?: ClusterLoad }
         <Capacity load={load} />
       ) : (
         <div className="capacity">
-          <div className="skeleton" style={{ marginTop: 14, width: "70%" }} />
+          <div className="skeleton" style={{ marginTop: 12, width: "70%" }} />
         </div>
       )}
     </a>
@@ -172,7 +226,7 @@ function ClusterCard({ cluster, load }: { cluster: Cluster; load?: ClusterLoad }
 function Capacity({ load }: { load: ClusterLoad }) {
   if (load.error) {
     return (
-      <div className="capacity mono" style={{ marginTop: 14, color: "var(--warning-deep)" }}>
+      <div className="capacity mono" style={{ marginTop: 12, color: "var(--warning-deep)" }}>
         pods unavailable
       </div>
     );
@@ -181,7 +235,7 @@ function Capacity({ load }: { load: ClusterLoad }) {
   return (
     <div className="capacity">
       <div className="meter-row">
-        <span className="label">running pods</span>
+        <span className="label">Running pods</span>
         <span className="value">
           {load.podsRunning}/{load.podsTotal}
         </span>

@@ -1,13 +1,12 @@
 /**
- * Shared view pieces: status pills, notices and small formatting helpers.
- *
- * They live here rather than inline so every page spells a phase the same way.
- * A cluster that says "Ready" on one page and "ready" on another is a bug an
- * operator notices before they notice anything else.
+ * Shared view pieces: macOS unified toolbar, segmented controls, pill search,
+ * status pills, notices and small formatting helpers.
  */
 
 import type { ReactNode } from "react";
 import type { Cluster } from "./api";
+import type { Fleet } from "./viewprops";
+import { PauseIcon, PlayIcon, SearchIcon, SidebarToggleIcon } from "./icons";
 
 export type Tone = "ready" | "degraded" | "failed" | "live" | "";
 
@@ -34,13 +33,20 @@ export function phaseToneForObject(phase: string): Tone {
     case "ready":
     case "succeeded":
     case "bound":
+    case "active":
+    case "healthy":
       return "ready";
     case "pending":
     case "queued":
     case "starting":
+    case "suspended":
+    case "building":
+    case "provisioning":
       return "degraded";
     case "failed":
     case "error":
+    case "unhealthy":
+    case "terminated":
       return "failed";
     default:
       return "";
@@ -138,18 +144,146 @@ export function timeAgo(iso?: string): string {
   }
   const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
   if (seconds < 60) {
-    return `${seconds}s ago`;
+    return `${seconds}s`;
   }
   if (seconds < 3600) {
-    return `${Math.round(seconds / 60)}m ago`;
+    return `${Math.round(seconds / 60)}m`;
   }
   if (seconds < 86400) {
-    return `${Math.round(seconds / 3600)}h ago`;
+    return `${Math.round(seconds / 3600)}h`;
   }
-  return `${Math.round(seconds / 86400)}d ago`;
+  return `${Math.round(seconds / 86400)}d`;
 }
 
-/** PageHead is the standard title block so every page starts identically. */
+/**
+ * ViewToolbar is the unified macOS-style top chrome for every main view:
+ * left shows compact bold title + live subtitle, right hosts search pill,
+ * segmented filters, primary action, and the auto-refresh pause/resume button.
+ */
+export function ViewToolbar({
+  title,
+  subtitle,
+  fleet,
+  controls,
+}: {
+  title: string;
+  subtitle?: string;
+  fleet?: Fleet;
+  controls?: ReactNode;
+}) {
+  return (
+    <header className="view-toolbar">
+      <div className="toolbar-left">
+        {fleet && !fleet.shell.sidebarOpen ? (
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={fleet.shell.toggleSidebar}
+            title="Show sidebar"
+            aria-label="Show sidebar"
+          >
+            <SidebarToggleIcon />
+          </button>
+        ) : null}
+        <div className="toolbar-title-group">
+          <h1 className="toolbar-title">{title}</h1>
+          {subtitle ? <div className="toolbar-sub">{subtitle}</div> : null}
+        </div>
+      </div>
+
+      <div className="toolbar-right">
+        {controls}
+        {fleet ? (
+          <button
+            type="button"
+            className={`icon-btn ${fleet.telemetry.paused ? "is-paused" : ""}`.trim()}
+            onClick={fleet.telemetry.togglePause}
+            title={fleet.telemetry.paused ? "Resume live auto-refresh" : "Pause live auto-refresh"}
+            aria-label={fleet.telemetry.paused ? "Resume live auto-refresh" : "Pause live auto-refresh"}
+          >
+            {fleet.telemetry.paused ? <PlayIcon /> : <PauseIcon />}
+          </button>
+        ) : null}
+      </div>
+    </header>
+  );
+}
+
+/** SearchPill is the rounded macOS toolbar search box (`🔍 Search…`). */
+export function SearchPill({
+  value,
+  onChange,
+  placeholder = "Search…",
+  ariaLabel = "Search",
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+}) {
+  return (
+    <div className="search-pill">
+      <span className="search-pill-icon">
+        <SearchIcon />
+      </span>
+      <input
+        type="text"
+        value={value}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        spellCheck={false}
+        autoComplete="off"
+        onChange={(ev) => onChange(ev.target.value)}
+      />
+      {value ? (
+        <button
+          type="button"
+          className="search-pill-clear"
+          onClick={() => onChange("")}
+          aria-label="Clear search"
+        >
+          ×
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** SegmentedControl renders a macOS pill segmented filter group. */
+export function SegmentedControl<T extends string>({
+  value,
+  options,
+  onChange,
+  ariaLabel = "Filter",
+}: {
+  value: T;
+  options: Array<{ id: T; label: string; count?: number }>;
+  onChange: (next: T) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <div className="segmented" role="tablist" aria-label={ariaLabel}>
+      {options.map((opt) => {
+        const active = opt.id === value;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            className={active ? "active" : undefined}
+            onClick={() => onChange(opt.id)}
+          >
+            <span>{opt.label}</span>
+            {opt.count !== undefined && opt.count > 0 ? <span className="seg-count">{opt.count}</span> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** PageHead remains exported for embedded / sign-in screens. */
 export function PageHead({
   title,
   lede,

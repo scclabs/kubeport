@@ -7,7 +7,7 @@
  * pools, image registry, suspend/resume, and deletion.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   actKind,
   applyManifest,
@@ -20,15 +20,27 @@ import {
 import { href, navigate } from "../router";
 import { useAsync, type AsyncState } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
-import type { ViewProps } from "../viewprops";
-import { Empty, Notice, PageHead, Pill, phaseToneForObject, timeAgo } from "../ui";
+import type { Fleet, ViewProps } from "../viewprops";
+import {
+  Empty,
+  Notice,
+  PageHead,
+  Pill,
+  SearchPill,
+  SegmentedControl,
+  ViewToolbar,
+  phaseToneForObject,
+  timeAgo,
+} from "../ui";
 import { RESOURCE_BY_ID, getPath, metaOf, phaseOf } from "../resources/definitions";
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
+import { PlusIcon, RefreshIcon, RowGlyph } from "../icons";
 
 /** The roles the CRD's enum allows, in descending authority. */
 const ROLES = ["owner", "admin", "member", "viewer"] as const;
 type Role = (typeof ROLES)[number];
+type WsFilter = "all" | "active" | "suspended";
 
 export function WorkspaceView({ route, fleet, setWorkspace, workspace: scoped }: ViewProps) {
   const workspace = route.workspace ?? (scoped || undefined);
@@ -39,62 +51,70 @@ export function WorkspaceView({ route, fleet, setWorkspace, workspace: scoped }:
     [workspace],
   );
 
+  useEffect(() => {
+    if (workspace) {
+      fleet.shell.setStatusText(`Workspace: ${workspace} · tenant policy & namespace summary`);
+    }
+  }, [workspace, fleet.shell]);
+
   if (!workspace) {
     return (
       <WorkspaceIndex
         cluster={primaryCluster}
-        workspaces={fleet.workspaces}
+        fleet={fleet}
         onOpen={(value) => {
           setWorkspace(value);
           navigate({ view: "workspace", workspace: value });
         }}
-        onFleetReload={fleet.reload}
       />
     );
   }
 
   return (
-    <main className="main">
-      <PageHead
+    <>
+      <ViewToolbar
         title={workspace}
-        lede="Live object counts and tenant policy (members, quotas, pools) for this workspace."
-        actions={
+        subtitle="Live object counts and tenant policy (members, quotas, pools, registry)"
+        fleet={fleet}
+        controls={
           <button
-            className="btn"
+            className="btn pill-btn"
             onClick={() => {
               setWorkspace("");
               navigate({ view: "workspace" });
             }}
           >
-            All workspaces
+            All Workspaces
           </button>
         }
       />
-      <Overview workspace={workspace} overview={overview} />
-      <Policy
-        workspace={workspace}
-        candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)}
-        onDeleted={() => {
-          setWorkspace("");
-          fleet.reload();
-          navigate({ view: "workspace" });
-        }}
-        onUpdated={fleet.reload}
-      />
-    </main>
+      <div className="pane-scroll">
+        <div className="pane-pad stack">
+          <Overview workspace={workspace} overview={overview} />
+          <Policy
+            workspace={workspace}
+            candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)}
+            onDeleted={() => {
+              setWorkspace("");
+              fleet.reload();
+              navigate({ view: "workspace" });
+            }}
+            onUpdated={fleet.reload}
+          />
+        </div>
+      </div>
+    </>
   );
 }
 
 function WorkspaceIndex({
   cluster,
-  workspaces,
+  fleet,
   onOpen,
-  onFleetReload,
 }: {
   cluster: string;
-  workspaces: string[];
+  fleet: Fleet;
   onOpen: (workspace: string) => void;
-  onFleetReload: () => void;
 }) {
   const wsDef = RESOURCE_BY_ID["workspaces"]!;
   const list = useAsync(
@@ -103,11 +123,14 @@ function WorkspaceIndex({
   );
   const [creating, setCreating] = useState(false);
   const [inspecting, setInspecting] = useState<Record<string, unknown> | null>(null);
+  const [search, setSearch] = useState("");
+  const [wsFilter, setWsFilter] = useState<WsFilter>("all");
+  const [selectedName, setSelectedName] = useState("");
   const [manual, setManual] = useState("");
 
   const changed = () => {
     list.reload();
-    onFleetReload();
+    fleet.reload();
   };
 
   const openManual = () => {
@@ -117,44 +140,145 @@ function WorkspaceIndex({
     }
   };
 
-  const items = list.data ?? [];
+  const allItems = list.data ?? [];
+  const counts = useMemo(() => {
+    let active = 0;
+    let suspended = 0;
+    for (const w of allItems) {
+      if (getPath(w, "spec.suspend") === true) suspended++;
+      else active++;
+    }
+    return { active, suspended };
+  }, [allItems]);
+
+  const items = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allItems.filter((w) => {
+      const susp = getPath(w, "spec.suspend") === true;
+      if (wsFilter === "active" && susp) return false;
+      if (wsFilter === "suspended" && !susp) return false;
+      if (!q) return true;
+      const m = metaOf(w);
+      const disp = String(getPath(w, "spec.displayName") ?? "");
+      const tenant = String(getPath(w, "spec.tenant") ?? "");
+      return (
+        m.name.toLowerCase().includes(q) ||
+        disp.toLowerCase().includes(q) ||
+        tenant.toLowerCase().includes(q)
+      );
+    });
+  }, [allItems, search, wsFilter]);
+
+  useEffect(() => {
+    fleet.shell.setStatusText(
+      `Showing ${items.length} of ${allItems.length} Workspaces · cluster: ${cluster || "—"}`,
+    );
+  }, [items.length, allItems.length, cluster, fleet.shell]);
 
   return (
-    <main className="main">
-      <PageHead
+    <>
+      <ViewToolbar
         title="Workspaces"
-        lede="Workspaces isolate namespaces, members, quotas, and resource pools. Select one to manage policy or create a new tenant."
-        actions={
-          cluster ? (
-            <>
-              <button className="btn" disabled={list.pending} onClick={() => list.reload()}>
-                {list.pending ? "Refreshing…" : "Refresh"}
-              </button>
-              <button className="btn primary" onClick={() => setCreating(true)}>
-                + New Workspace
-              </button>
-            </>
-          ) : null
+        subtitle={`${allItems.length} workspaces · isolate namespaces, members, quotas, and resource pools`}
+        fleet={fleet}
+        controls={
+          <>
+            <SearchPill
+              value={search}
+              onChange={setSearch}
+              placeholder="Search workspaces…"
+              ariaLabel="Search workspaces"
+            />
+            <SegmentedControl<WsFilter>
+              value={wsFilter}
+              onChange={setWsFilter}
+              ariaLabel="Filter workspaces"
+              options={[
+                { id: "all", label: "All" },
+                { id: "active", label: "Active", count: counts.active },
+                { id: "suspended", label: "Suspended", count: counts.suspended },
+              ]}
+            />
+            {cluster ? (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={list.pending}
+                  onClick={() => list.reload()}
+                  title="Refresh workspaces"
+                  aria-label="Refresh workspaces"
+                >
+                  <RefreshIcon spin={list.pending} />
+                </button>
+                <button
+                  type="button"
+                  className="btn primary pill-btn"
+                  onClick={() => setCreating(true)}
+                >
+                  <PlusIcon />
+                  <span>New Workspace</span>
+                </button>
+              </>
+            ) : null}
+          </>
         }
       />
 
-      <div className="stack">
+      <div className="pane-scroll">
         {list.error ? (
-          <Notice
-            kind="warning"
-            message="Could not list all workspaces (your key may be scoped to specific tenants)."
-            hint={list.error.hint ?? list.error.message}
-          />
+          <div className="pane-pad stack">
+            <Notice
+              kind="warning"
+              message="Could not list all workspaces (your key may be scoped to specific tenants)."
+              hint={list.error.hint ?? list.error.message}
+            />
+            <div className="card" style={{ maxWidth: 480 }}>
+              <div className="eyebrow" style={{ marginBottom: 8 }}>
+                Open workspace by name
+              </div>
+              <div className="row">
+                <input
+                  type="text"
+                  placeholder="workspace name"
+                  aria-label="Workspace name"
+                  value={manual}
+                  spellCheck={false}
+                  autoComplete="off"
+                  style={{ width: 240 }}
+                  onChange={(ev) => setManual(ev.target.value)}
+                  onKeyDown={(ev) => {
+                    if (ev.key === "Enter") {
+                      openManual();
+                    }
+                  }}
+                />
+                <button className="btn primary" onClick={openManual}>
+                  Open
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
-          <div className="table-wrap">
+          <div className="mac-table-wrap">
             {list.pending && !list.data ? (
-              <div className="skeleton" style={{ margin: 20 }} />
+              <div className="pane-pad stack">
+                <div className="skeleton" style={{ width: "35%" }} />
+                <div className="skeleton" style={{ width: "60%" }} />
+              </div>
             ) : items.length === 0 ? (
-              <div style={{ padding: 16 }}>
-                <Empty title="No workspaces yet" body="Create a workspace to isolate namespaces, quotas, and workloads." />
+              <div className="pane-pad">
+                <Empty
+                  title={allItems.length > 0 ? "No matching workspaces" : "No workspaces yet"}
+                  body={
+                    allItems.length > 0
+                      ? "Try clearing your search or status filter."
+                      : "Create a workspace to isolate namespaces, quotas, and workloads."
+                  }
+                />
               </div>
             ) : (
-              <table>
+              <table className="mac-table">
                 <thead>
                   <tr>
                     <th>Name</th>
@@ -162,7 +286,7 @@ function WorkspaceIndex({
                     <th>Tenant</th>
                     <th>Pools</th>
                     <th>Members</th>
-                    <th>Phase</th>
+                    <th>Status</th>
                     <th>Age</th>
                     <th style={{ textAlign: "right" }}>Actions</th>
                   </tr>
@@ -175,30 +299,52 @@ function WorkspaceIndex({
                     const tenantName = String(getPath(w, "spec.tenant") ?? "");
                     const pools = getPath(w, "spec.resourcePools");
                     const members = getPath(w, "spec.members");
+                    const memberCount = Array.isArray(members) ? members.length : 0;
                     const suspended = getPath(w, "spec.suspend") === true;
                     return (
-                      <tr key={m.name}>
+                      <tr
+                        key={m.name}
+                        className={selectedName === m.name ? "is-selected" : undefined}
+                        onClick={() => setSelectedName(m.name)}
+                        onDoubleClick={() => onOpen(m.name)}
+                      >
                         <td>
-                          <button type="button" className="link-btn name" onClick={() => onOpen(m.name)}>
-                            {m.name}
-                          </button>
+                          <div className="name-cell">
+                            <RowGlyph id="workspaces" />
+                            <button
+                              type="button"
+                              className="link-btn name"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                onOpen(m.name);
+                              }}
+                            >
+                              {m.name}
+                            </button>
+                          </div>
                         </td>
-                        <td>{displayName}</td>
-                        <td className="mono">{tenantName || "—"}</td>
-                        <td className="mono">{Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "—"}</td>
-                        <td className="mono">{Array.isArray(members) ? members.length : 0}</td>
+                        <td className={displayName === "—" ? "cell-zero" : undefined}>{displayName}</td>
+                        <td className={`mono ${tenantName ? "" : "cell-zero"}`.trim()}>
+                          {tenantName || "—"}
+                        </td>
+                        <td className={`mono ${Array.isArray(pools) && pools.length > 0 ? "" : "cell-zero"}`.trim()}>
+                          {Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "—"}
+                        </td>
+                        <td className={`mono ${memberCount === 0 ? "cell-zero" : ""}`.trim()}>
+                          {memberCount}
+                        </td>
                         <td>
                           {suspended ? (
                             <Pill label="Suspended" tone="degraded" />
                           ) : phase ? (
                             <Pill label={phase} tone={phaseToneForObject(phase)} />
                           ) : (
-                            <span className="faint">—</span>
+                            <span className="cell-zero">—</span>
                           )}
                         </td>
-                        <td className="mono faint">{timeAgo(m.creationTimestamp)}</td>
-                        <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                          <div className="row" style={{ justifyContent: "flex-end", gap: 6, flexWrap: "nowrap" }}>
+                        <td className="mono muted">{timeAgo(m.creationTimestamp)}</td>
+                        <td style={{ textAlign: "right" }} onClick={(ev) => ev.stopPropagation()}>
+                          <div className="row" style={{ justifyContent: "flex-end", gap: 5, flexWrap: "nowrap" }}>
                             <button className="btn btn-sm" onClick={() => onOpen(m.name)}>
                               Open
                             </button>
@@ -215,32 +361,6 @@ function WorkspaceIndex({
             )}
           </div>
         )}
-
-        <div className="card" style={{ maxWidth: 520 }}>
-          <div className="eyebrow" style={{ marginBottom: 10 }}>
-            open by name
-          </div>
-          <div className="row">
-            <input
-              type="text"
-              placeholder="workspace name"
-              aria-label="Workspace name"
-              value={manual}
-              spellCheck={false}
-              autoComplete="off"
-              style={{ width: 260 }}
-              onChange={(ev) => setManual(ev.target.value)}
-              onKeyDown={(ev) => {
-                if (ev.key === "Enter") {
-                  openManual();
-                }
-              }}
-            />
-            <button className="btn primary" onClick={openManual}>
-              Open
-            </button>
-          </div>
-        </div>
       </div>
 
       {creating && cluster ? (
@@ -248,7 +368,7 @@ function WorkspaceIndex({
           cluster={cluster}
           def={wsDef}
           workspace=""
-          workspaces={workspaces}
+          workspaces={fleet.workspaces}
           onClose={() => setCreating(false)}
           onCreated={changed}
         />
@@ -264,7 +384,7 @@ function WorkspaceIndex({
           onChanged={changed}
         />
       ) : null}
-    </main>
+    </>
   );
 }
 

@@ -1,14 +1,10 @@
 /**
- * Cluster detail: live state and full resource management for every Layer 1
- * KubePort CRD (all 30 kinds across tenancy, compute, sandbox, images,
- * storage/catalog, and gateway/metering).
- *
- * Every kind supports listing with rich spec/status columns, guided + JSON
- * creation, inspection, Server-Side Apply editing, lifecycle actions, log
- * streaming (where applicable), sandbox exec/release, and two-step deletion.
+ * Cluster resource monitor: full-width macOS-style resource management for
+ * every Layer 1 KubePort CRD (all 31 kinds across compute, sandbox, catalog,
+ * images, storage, tenancy, and gateway/metering).
  */
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   clusterOverview,
   execSandbox,
@@ -21,10 +17,20 @@ import {
 import { href } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
-import type { ViewProps } from "../viewprops";
-import { ClusterPill, Empty, Meter, Notice, PageHead, Pill, phaseToneForObject, timeAgo } from "../ui";
+import type { Fleet, ViewProps } from "../viewprops";
 import {
-  CATEGORIES,
+  ClusterPill,
+  Empty,
+  Meter,
+  Notice,
+  Pill,
+  SearchPill,
+  SegmentedControl,
+  ViewToolbar,
+  phaseToneForObject,
+  timeAgo,
+} from "../ui";
+import {
   findResource,
   getPath,
   metaOf,
@@ -34,6 +40,29 @@ import {
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
+import { InfoIcon, PlusIcon, RefreshIcon, RowGlyph } from "../icons";
+
+type PhaseFilter = "all" | "active" | "pending" | "failed";
+type SortDir = "asc" | "desc";
+
+function classifyPhase(phase: string): Exclude<PhaseFilter, "all"> | "other" {
+  const tone = phaseToneForObject(phase);
+  if (tone === "ready") {
+    return "active";
+  }
+  if (tone === "degraded") {
+    return "pending";
+  }
+  if (tone === "failed") {
+    return "failed";
+  }
+  return "other";
+}
+
+function isZeroish(val: string): boolean {
+  const s = val.trim();
+  return s === "" || s === "—" || s === "-" || s === "0" || s === "0/0" || s === "0.0";
+}
 
 export function ClusterView({ route, fleet, workspace }: ViewProps) {
   const cluster =
@@ -42,49 +71,40 @@ export function ClusterView({ route, fleet, workspace }: ViewProps) {
 
   if (!cluster) {
     return (
-      <main className="main">
-        <PageHead title="Unknown cluster" lede="This cluster is not registered with the hub." />
-        <Notice
-          kind="error"
-          message={`No ManagedCluster named ${route.cluster ?? "—"}.`}
-          hint="Run `kpctl cluster list` to see what is registered."
+      <>
+        <ViewToolbar
+          title="Unknown cluster"
+          subtitle="This cluster is not registered with the hub"
+          fleet={fleet}
         />
-        <div style={{ marginTop: 16 }}>
-          <a className="btn" href={href({ view: "overview" })}>
-            Back to fleet
-          </a>
+        <div className="pane-scroll">
+          <div className="pane-pad">
+            <Notice
+              kind="error"
+              message={`No ManagedCluster named ${route.cluster ?? "—"}.`}
+              hint="Run `kpctl cluster list` to see what is registered."
+            />
+            <div style={{ marginTop: 16 }}>
+              <a className="btn" href={href({ view: "overview" })}>
+                Back to fleet
+              </a>
+            </div>
+          </div>
         </div>
-      </main>
+      </>
     );
   }
 
   const def = findResource(route.tab ?? "resourcepools");
-  const category = CATEGORIES.find((c) => c.id === def.category);
 
   return (
-    <main className="main">
-      <PageHead
-        title={def.label}
-        lede={`${category ? category.label + " · " : ""}${def.description}`}
-        actions={<ClusterPill cluster={cluster} />}
-      />
-      <div className="detail-grid">
-        <div className="stack">
-          <ResourceManager
-            key={def.id}
-            cluster={cluster.name}
-            def={def}
-            workspace={workspace}
-            workspaces={fleet.workspaces}
-            onFleetReload={fleet.reload}
-          />
-        </div>
-        <div className="stack">
-          <Facts cluster={cluster} />
-          <Pods cluster={cluster.name} />
-        </div>
-      </div>
-    </main>
+    <ResourceManager
+      key={`${cluster.name}:${def.id}`}
+      cluster={cluster}
+      def={def}
+      workspace={workspace}
+      fleet={fleet}
+    />
   );
 }
 
@@ -92,20 +112,18 @@ function ResourceManager({
   cluster,
   def,
   workspace,
-  workspaces,
-  onFleetReload,
+  fleet,
 }: {
-  cluster: string;
+  cluster: Cluster;
   def: ResourceDef;
   workspace: string;
-  workspaces: string[];
-  onFleetReload: () => void;
+  fleet: Fleet;
 }) {
   const scope = def.namespaced ? workspace || undefined : undefined;
-  const full = useAsync(() => listFull(cluster, def.id, scope), [cluster, def.id, scope]);
+  const full = useAsync(() => listFull(cluster.name, def.id, scope), [cluster.name, def.id, scope]);
   const registries = useAsync(
-    () => (def.id === "imagebuilds" ? listFull(cluster, "imageregistries") : Promise.resolve([])),
-    [cluster, def.id],
+    () => (def.id === "imagebuilds" ? listFull(cluster.name, "imageregistries") : Promise.resolve([])),
+    [cluster.name, def.id],
   );
 
   const [creating, setCreating] = useState(false);
@@ -115,129 +133,248 @@ function ResourceManager({
   } | null>(null);
   const [debugging, setDebugging] = useState<{ name: string; ns: string } | null>(null);
   const [filter, setFilter] = useState("");
+  const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>("all");
+  const [selectedKey, setSelectedKey] = useState<string>("");
+  const [sortCol, setSortCol] = useState<string>("name");
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
+  const [factsOpen, setFactsOpen] = useState(false);
 
   const changed = () => {
     full.reload();
     if (def.id === "imagebuilds") {
       registries.reload();
     }
-    if (def.id === "workspaces") {
-      onFleetReload();
+    if (def.id === "workspaces" || def.id === "resourcepools") {
+      fleet.reload();
     }
   };
 
   const peers = def.id === "imagebuilds" ? peersOf(registries.data) : [];
-
   const allItems = full.data ?? [];
-  const trimmedFilter = filter.trim().toLowerCase();
-  const items = trimmedFilter
-    ? allItems.filter((item) => {
-        const m = metaOf(item);
-        const p = phaseOf(item);
-        return (
-          m.name.toLowerCase().includes(trimmedFilter) ||
-          (m.namespace ?? "").toLowerCase().includes(trimmedFilter) ||
-          p.toLowerCase().includes(trimmedFilter)
-        );
-      })
-    : allItems;
+
+  // Phase bucket counts for segmented control
+  const phaseCounts = useMemo(() => {
+    let active = 0;
+    let pending = 0;
+    let failed = 0;
+    for (const item of allItems) {
+      const bucket = classifyPhase(phaseOf(item));
+      if (bucket === "active") active++;
+      else if (bucket === "pending") pending++;
+      else if (bucket === "failed") failed++;
+    }
+    return { active, pending, failed };
+  }, [allItems]);
+
+  const items = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const filtered = allItems.filter((item) => {
+      if (phaseFilter !== "all" && classifyPhase(phaseOf(item)) !== phaseFilter) {
+        return false;
+      }
+      if (!q) {
+        return true;
+      }
+      const m = metaOf(item);
+      const p = phaseOf(item);
+      if (
+        m.name.toLowerCase().includes(q) ||
+        (m.namespace ?? "").toLowerCase().includes(q) ||
+        p.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      return def.columns.some((col) => col.value(item).toLowerCase().includes(q));
+    });
+
+    const dir = sortDir === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      const ma = metaOf(a);
+      const mb = metaOf(b);
+      if (sortCol === "name") {
+        return ma.name.localeCompare(mb.name) * dir;
+      }
+      if (sortCol === "namespace") {
+        return (ma.namespace ?? "").localeCompare(mb.namespace ?? "") * dir;
+      }
+      if (sortCol === "phase") {
+        return phaseOf(a).localeCompare(phaseOf(b)) * dir;
+      }
+      if (sortCol === "age") {
+        const ta = ma.creationTimestamp ? new Date(ma.creationTimestamp).getTime() : 0;
+        const tb = mb.creationTimestamp ? new Date(mb.creationTimestamp).getTime() : 0;
+        return (ta - tb) * dir;
+      }
+      const col = def.columns.find((c) => c.label === sortCol);
+      if (col) {
+        return col.value(a).localeCompare(col.value(b), undefined, { numeric: true }) * dir;
+      }
+      return 0;
+    });
+  }, [allItems, filter, phaseFilter, sortCol, sortDir, def.columns]);
+
+  const scopeLabel = def.namespaced
+    ? workspace
+      ? `workspace: ${workspace}`
+      : "all namespaces"
+    : "cluster-scoped";
+
+  // Keep bottom status bar synced with current view's exact object count.
+  useEffect(() => {
+    fleet.shell.setStatusText(
+      `Showing ${items.length} of ${allItems.length} ${def.label} · ${scopeLabel} · ${cluster.name}`,
+    );
+  }, [items.length, allItems.length, def.label, scopeLabel, cluster.name, fleet.shell]);
+
+  const toggleSort = (colId: string) => {
+    if (sortCol === colId) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortCol(colId);
+      setSortDir("asc");
+    }
+  };
+
+  const hasInsetPanel =
+    (def.id === "resourcepools" && (full.data?.length ?? 0) > 0) ||
+    (def.id === "sandboxpools" && (full.data?.length ?? 0) > 0) ||
+    (def.id === "rljobs" && (full.data?.length ?? 0) > 0) ||
+    (def.id === "benchmarksuites" && (full.data?.length ?? 0) > 0) ||
+    def.id === "imagebuilds";
+
+  const subtitle = `${allItems.length} ${allItems.length === 1 ? "object" : "objects"} · ${scopeLabel} · ${def.description}`;
 
   return (
-    <section className="stack">
-      {/* Resource toolbar */}
-      <div className="spread" style={{ flexWrap: "wrap" }}>
-        <div className="row" style={{ gap: 8 }}>
-          <span className="pill">
-            <span className="dot" />
-            {def.namespaced ? (workspace ? `ns: ${workspace}` : "all namespaces") : "cluster-scoped"}
-          </span>
-          <span className="mono faint">
-            {allItems.length} {allItems.length === 1 ? "object" : "objects"}
-          </span>
-        </div>
-
-        <div className="row">
-          {allItems.length > 0 ? (
-            <input
-              type="text"
-              aria-label={`Filter ${def.label}`}
-              placeholder="filter by name…"
+    <>
+      <ViewToolbar
+        title={def.label}
+        subtitle={subtitle}
+        fleet={fleet}
+        controls={
+          <>
+            <SearchPill
               value={filter}
-              spellCheck={false}
-              style={{ height: 32, width: 170 }}
-              onChange={(ev) => setFilter(ev.target.value)}
+              onChange={setFilter}
+              placeholder={`Search ${def.label.toLowerCase()}…`}
+              ariaLabel={`Search ${def.label}`}
             />
-          ) : null}
-          <button className="btn" disabled={full.pending} onClick={() => full.reload()}>
-            {full.pending ? "Refreshing…" : "Refresh"}
-          </button>
-          <button className="btn primary" onClick={() => setCreating(true)}>
-            + New {def.kind}
-          </button>
+            <SegmentedControl<PhaseFilter>
+              value={phaseFilter}
+              onChange={setPhaseFilter}
+              ariaLabel="Filter by status"
+              options={[
+                { id: "all", label: "All" },
+                { id: "active", label: "Active", count: phaseCounts.active },
+                { id: "pending", label: "Pending", count: phaseCounts.pending },
+                { id: "failed", label: "Failed", count: phaseCounts.failed },
+              ]}
+            />
+            <button
+              type="button"
+              className={`icon-btn ${factsOpen ? "active" : ""}`.trim()}
+              onClick={() => setFactsOpen((v) => !v)}
+              title="Cluster connection & capacity info"
+              aria-label="Cluster info"
+            >
+              <InfoIcon />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={full.pending}
+              onClick={() => full.reload()}
+              title="Refresh list"
+              aria-label="Refresh list"
+            >
+              <RefreshIcon spin={full.pending} />
+            </button>
+            <button
+              type="button"
+              className="btn primary pill-btn"
+              onClick={() => setCreating(true)}
+            >
+              <PlusIcon />
+              <span>New {def.kind}</span>
+            </button>
+          </>
+        }
+      />
+
+      {factsOpen ? <ClusterInfoPopover cluster={cluster} onClose={() => setFactsOpen(false)} /> : null}
+
+      <div className="pane-scroll">
+        {hasInsetPanel ? (
+          <div className="pane-inset-strip">
+            {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
+            {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
+            {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
+            {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
+            {def.id === "imagebuilds" ? (
+              <Builds
+                cluster={cluster.name}
+                workspace={workspace}
+                registries={registries.data}
+                list={
+                  full.data
+                    ? {
+                        total: full.data.length,
+                        items: full.data.map((o) => ({
+                          kind: "ImageBuild",
+                          name: metaOf(o).name,
+                          namespace: metaOf(o).namespace,
+                          phase: phaseOf(o),
+                          createdAt: metaOf(o).creationTimestamp,
+                        })),
+                      }
+                    : undefined
+                }
+                onChanged={changed}
+              />
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="mac-table-wrap">
+          <ResourceTable
+            cluster={cluster.name}
+            def={def}
+            workspace={workspace}
+            pending={full.pending && !full.data}
+            error={full.error}
+            items={items}
+            totalCount={allItems.length}
+            peers={peers}
+            selectedKey={selectedKey}
+            sortCol={sortCol}
+            sortDir={sortDir}
+            onSort={toggleSort}
+            onSelect={setSelectedKey}
+            onInspect={(object, tab) => setInspecting({ object, tab })}
+            onDebug={(name, ns) => setDebugging({ name, ns })}
+            onChanged={changed}
+            onCreate={() => setCreating(true)}
+            onClearFilters={() => {
+              setFilter("");
+              setPhaseFilter("all");
+            }}
+          />
         </div>
       </div>
 
-      {/* Specialized status / write panels */}
-      {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
-      {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
-      {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
-      {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
-      {def.id === "imagebuilds" ? (
-        <Builds
-          cluster={cluster}
-          workspace={workspace}
-          registries={registries.data}
-          list={
-            full.data
-              ? {
-                  total: full.data.length,
-                  items: full.data.map((o) => ({
-                    kind: "ImageBuild",
-                    name: metaOf(o).name,
-                    namespace: metaOf(o).namespace,
-                    phase: phaseOf(o),
-                    createdAt: metaOf(o).creationTimestamp,
-                  })),
-                }
-              : undefined
-          }
-          onChanged={changed}
-        />
-      ) : null}
-
-      {/* Main resource table */}
-      <div className="table-wrap">
-        <ResourceTable
-          cluster={cluster}
-          def={def}
-          workspace={workspace}
-          pending={full.pending && !full.data}
-          error={full.error}
-          items={items}
-          peers={peers}
-          onInspect={(object, tab) => setInspecting({ object, tab })}
-          onDebug={(name, ns) => setDebugging({ name, ns })}
-          onChanged={changed}
-          onCreate={() => setCreating(true)}
-        />
-      </div>
-
-      {/* Create Drawer */}
       {creating ? (
         <CreateDrawer
-          cluster={cluster}
+          cluster={cluster.name}
           def={def}
           workspace={workspace}
-          workspaces={workspaces}
+          workspaces={fleet.workspaces}
           onClose={() => setCreating(false)}
           onCreated={changed}
         />
       ) : null}
 
-      {/* Inspect / Edit / Actions / Logs / Delete Drawer */}
       {inspecting ? (
         <InspectDrawer
-          cluster={cluster}
+          cluster={cluster.name}
           def={def}
           object={inspecting.object}
           initialTab={inspecting.tab}
@@ -248,55 +385,44 @@ function ResourceManager({
         />
       ) : null}
 
-      {/* SandboxClaim Exec & Release Drawer */}
       {debugging ? (
         <SandboxDrawer
-          cluster={cluster}
+          cluster={cluster.name}
           workspace={debugging.ns || workspace}
           claim={debugging.name}
           onClose={() => setDebugging(null)}
           onChanged={changed}
         />
       ) : null}
-    </section>
+    </>
   );
 }
 
-/** GPU & node capacity overview above the ResourcePools table. */
-function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
-  const pools = full ?? [];
-  if (pools.length === 0) {
-    return null;
-  }
+function SortHeader({
+  id,
+  label,
+  sortCol,
+  sortDir,
+  onSort,
+}: {
+  id: string;
+  label: string;
+  sortCol: string;
+  sortDir: SortDir;
+  onSort: (id: string) => void;
+}) {
+  const active = sortCol === id;
   return (
-    <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 10 }}>
-        pool capacity · live GPU and node allocation
-      </div>
-      <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
-        {pools.map((p) => {
-          const m = metaOf(p);
-          const total = Number(getPath(p, "status.totalGPUs") ?? 0);
-          const free = Number(getPath(p, "status.availableGPUs") ?? 0);
-          const used = Math.max(0, total - free);
-          const nodes = Number(getPath(p, "status.nodeCount") ?? 0);
-          const disp = String(getPath(p, "spec.displayName") ?? m.name);
-          return (
-            <div key={m.name} className="stack" style={{ gap: 6 }}>
-              <div className="spread">
-                <span className="name">{m.name}</span>
-                <span className="mono faint">{nodes > 0 ? `${nodes} nodes` : disp}</span>
-              </div>
-              {total > 0 ? (
-                <Meter label={`GPUs used (${free} free)`} used={used} total={total} />
-              ) : (
-                <div className="mono faint">CPU-only pool · {disp}</div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
+    <th>
+      <button
+        type="button"
+        className={`th-sort ${active ? "sorted" : ""}`.trim()}
+        onClick={() => onSort(id)}
+      >
+        <span>{label}</span>
+        {active ? <span className="th-chevron">{sortDir === "asc" ? "⌃" : "⌄"}</span> : null}
+      </button>
+    </th>
   );
 }
 
@@ -307,11 +433,18 @@ function ResourceTable({
   pending,
   error,
   items,
+  totalCount,
   peers,
+  selectedKey,
+  sortCol,
+  sortDir,
+  onSort,
+  onSelect,
   onInspect,
   onDebug,
   onChanged,
   onCreate,
+  onClearFilters,
 }: {
   cluster: string;
   def: ResourceDef;
@@ -319,18 +452,33 @@ function ResourceTable({
   pending: boolean;
   error: { code: string; message: string; hint?: string } | undefined;
   items: Array<Record<string, unknown>>;
+  totalCount: number;
   peers: RegistryPeer[];
+  selectedKey: string;
+  sortCol: string;
+  sortDir: SortDir;
+  onSort: (col: string) => void;
+  onSelect: (key: string) => void;
   onInspect: (obj: Record<string, unknown>, tab: "overview" | "edit" | "logs") => void;
   onDebug: (name: string, ns: string) => void;
   onChanged: () => void;
   onCreate: () => void;
+  onClearFilters: () => void;
 }) {
   if (pending) {
-    return <div className="skeleton" style={{ margin: 20 }} />;
+    return (
+      <div className="pane-pad">
+        <div className="stack">
+          <div className="skeleton" style={{ width: "35%" }} />
+          <div className="skeleton" style={{ width: "60%" }} />
+          <div className="skeleton" style={{ width: "50%" }} />
+        </div>
+      </div>
+    );
   }
   if (error) {
     return (
-      <div style={{ padding: 12 }}>
+      <div className="pane-pad">
         <Notice
           kind="error"
           message={
@@ -345,77 +493,120 @@ function ResourceTable({
   }
   if (items.length === 0) {
     return (
-      <div style={{ padding: 16 }}>
+      <div className="pane-pad">
         <Empty
-          title={`No ${def.label.toLowerCase()} found`}
+          title={totalCount > 0 ? `No matching ${def.label.toLowerCase()}` : `No ${def.label.toLowerCase()} found`}
           body={
-            def.namespaced && workspace
-              ? `Nothing exists in workspace "${workspace}" yet. Create one or switch workspace scope.`
-              : `Click "+ New ${def.kind}" to create the first ${def.kind} in this cluster.`
+            totalCount > 0
+              ? "Try clearing your search query or switching the status filter."
+              : def.namespaced && workspace
+                ? `Nothing exists in workspace "${workspace}" yet. Create one or switch workspace scope.`
+                : `Click "+ New ${def.kind}" to create the first ${def.kind} in this cluster.`
           }
         />
-        <div style={{ textAlign: "center", marginTop: 12 }}>
-          <button className="btn primary" onClick={onCreate}>
-            + New {def.kind}
-          </button>
+        <div style={{ textAlign: "center", marginTop: 14 }}>
+          {totalCount > 0 ? (
+            <button className="btn" onClick={onClearFilters}>
+              Clear filters
+            </button>
+          ) : (
+            <button className="btn primary pill-btn" onClick={onCreate}>
+              <PlusIcon />
+              <span>New {def.kind}</span>
+            </button>
+          )}
         </div>
       </div>
     );
   }
 
   return (
-    <table>
+    <table className="mac-table">
       <thead>
         <tr>
-          <th>Name</th>
-          {def.namespaced ? <th>Namespace</th> : null}
+          <SortHeader id="name" label="Name" sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
+          {def.namespaced ? (
+            <SortHeader id="namespace" label="Namespace" sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
+          ) : null}
           {def.columns.map((col) => (
-            <th key={col.label}>{col.label}</th>
+            <SortHeader
+              key={col.label}
+              id={col.label}
+              label={col.label}
+              sortCol={sortCol}
+              sortDir={sortDir}
+              onSort={onSort}
+            />
           ))}
-          <th>Phase</th>
-          <th>Age</th>
+          <SortHeader id="phase" label="Status" sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
+          <SortHeader id="age" label="Age" sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
           <th style={{ textAlign: "right" }}>Actions</th>
         </tr>
       </thead>
       <tbody>
         {items.map((o) => {
           const m = metaOf(o);
+          const rowKey = `${m.namespace ?? ""}/${m.name}`;
           const phase = phaseOf(o);
           const objNs = def.namespaced ? m.namespace || workspace || "" : "";
           const targetImg =
             def.id === "imagebuilds"
               ? buildTarget({ ...o, kind: "ImageBuild", name: m.name } as ProjectedObject)
               : "";
+          const isSelected = selectedKey === rowKey;
           return (
-            <tr key={`${m.namespace ?? ""}/${m.name}`}>
+            <tr
+              key={rowKey}
+              className={isSelected ? "is-selected" : undefined}
+              onClick={() => onSelect(rowKey)}
+              onDoubleClick={() => onInspect(o, "overview")}
+            >
               <td>
-                <button
-                  type="button"
-                  className="link-btn name"
-                  onClick={() => onInspect(o, "overview")}
-                  title={`Manage ${m.name}`}
-                >
-                  {m.name}
-                </button>
+                <div className="name-cell">
+                  <RowGlyph id={def.id} />
+                  <button
+                    type="button"
+                    className="link-btn name"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onSelect(rowKey);
+                      onInspect(o, "overview");
+                    }}
+                    title={`Inspect & manage ${m.name}`}
+                  >
+                    {m.name}
+                  </button>
+                </div>
               </td>
-              {def.namespaced ? <td className="mono faint">{m.namespace || "—"}</td> : null}
-              {def.columns.map((col) => (
-                <td key={col.label} className={col.mono ? "mono" : ""}>
-                  <span className="cell-clip" title={col.value(o)}>
-                    {col.value(o)}
-                  </span>
+              {def.namespaced ? (
+                <td className={`mono ${m.namespace ? "muted" : "cell-zero"}`.trim()}>
+                  {m.namespace || "—"}
                 </td>
-              ))}
+              ) : null}
+              {def.columns.map((col) => {
+                const raw = col.value(o);
+                const zero = isZeroish(raw);
+                return (
+                  <td
+                    key={col.label}
+                    className={`${col.mono ? "mono" : ""} ${zero ? "cell-zero" : ""}`.trim()}
+                  >
+                    <span className="cell-clip" title={raw}>
+                      {raw}
+                    </span>
+                  </td>
+                );
+              })}
               <td>
                 {phase ? (
                   <Pill label={phase} tone={phaseToneForObject(phase)} />
                 ) : (
-                  <span className="faint">—</span>
+                  <span className="cell-zero">—</span>
                 )}
               </td>
-              <td className="mono faint">{timeAgo(m.creationTimestamp)}</td>
-              <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                <div className="row" style={{ justifyContent: "flex-end", gap: 6, flexWrap: "nowrap" }}>
+              <td className="mono muted">{timeAgo(m.creationTimestamp)}</td>
+              <td style={{ textAlign: "right" }} onClick={(ev) => ev.stopPropagation()}>
+                <div className="row" style={{ justifyContent: "flex-end", gap: 5, flexWrap: "nowrap" }}>
                   {def.hasSandboxDebug ? (
                     <button
                       className="btn btn-sm"
@@ -460,6 +651,119 @@ function ResourceTable({
   );
 }
 
+/** ClusterInfoPopover displays connection & pod facts without stealing table width. */
+function ClusterInfoPopover({ cluster, onClose }: { cluster: Cluster; onClose: () => void }) {
+  const overview = useAsync(() => clusterOverview(cluster.name), [cluster.name]);
+  const caps = cluster.enabledCapabilities ?? [];
+  const agentStatus =
+    cluster.connectMode === "Tunnel"
+      ? cluster.agentConnected
+        ? cluster.agentSilent
+          ? "connected (silent)"
+          : "connected"
+        : "disconnected"
+      : cluster.connectMode === "Local"
+        ? "local"
+        : "direct";
+  const rows: Array<[string, string]> = [
+    ["Cluster", cluster.name],
+    ["Mode", cluster.connectMode],
+    ["Phase", cluster.phase || "Unknown"],
+    ["Kubernetes", cluster.kubernetesVersion || "—"],
+    ["Region", cluster.region || "—"],
+    ["Agent", agentStatus],
+  ];
+
+  return (
+    <div className="popover-card" role="dialog" aria-label="Cluster connection info">
+      <div className="spread" style={{ marginBottom: 10 }}>
+        <div>
+          <div style={{ fontWeight: 600, fontSize: 13.5 }}>{cluster.displayName || cluster.name}</div>
+          <div className="muted" style={{ fontSize: 11 }}>
+            Cluster connection & capacity
+          </div>
+        </div>
+        <div className="row" style={{ gap: 6 }}>
+          <ClusterPill cluster={cluster} />
+          <button type="button" className="btn btn-sm" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </div>
+
+      {rows.map(([k, v]) => (
+        <div
+          key={k}
+          className="spread"
+          style={{ padding: "5px 0", borderBottom: "1px solid var(--hairline-soft)", fontSize: 12 }}
+        >
+          <span className="muted">{k}</span>
+          <span className="mono">{v}</span>
+        </div>
+      ))}
+
+      <div style={{ marginTop: 10 }}>
+        {overview.pending && !overview.data ? (
+          <div className="skeleton" style={{ width: "60%" }} />
+        ) : overview.data?.pods ? (
+          <Meter
+            label="Running pods"
+            used={overview.data.pods.running}
+            total={overview.data.pods.total}
+          />
+        ) : null}
+      </div>
+
+      {caps.length > 0 ? (
+        <div className="row" style={{ marginTop: 10, gap: 5 }}>
+          {caps.map((cap) => (
+            <Pill key={cap} label={cap} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** GPU & node capacity strip above the ResourcePools table. */
+function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const pools = full ?? [];
+  if (pools.length === 0) {
+    return null;
+  }
+  return (
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
+      {pools.map((p) => {
+        const m = metaOf(p);
+        const total = Number(getPath(p, "status.totalGPUs") ?? 0);
+        const free = Number(getPath(p, "status.availableGPUs") ?? 0);
+        const used = Math.max(0, total - free);
+        const nodes = Number(getPath(p, "status.nodeCount") ?? 0);
+        const disp = String(getPath(p, "spec.displayName") ?? m.name);
+        return (
+          <div key={m.name} className="card" style={{ padding: "10px 13px" }}>
+            <div className="spread">
+              <span className="name" style={{ fontWeight: 600 }}>
+                {m.name}
+              </span>
+              <span className="mono muted" style={{ fontSize: 11 }}>
+                {nodes > 0 ? `${nodes} nodes` : disp}
+              </span>
+            </div>
+            {total > 0 ? (
+              <Meter label={`GPUs used (${free} free)`} used={used} total={total} />
+            ) : (
+              <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
+                CPU-only pool · {disp}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** PoolPanel is the sandbox hot-pool readout. */
 function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
   const pools = (full ?? []) as Array<{
@@ -470,34 +774,30 @@ function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined 
     return null;
   }
   return (
-    <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 10 }}>
-        hot pools · warm capacity is what makes a claim instant
-      </div>
-      <div className="stack">
-        {pools.map((p) => {
-          const name = p.metadata?.name ?? "—";
-          const st = p.status ?? {};
-          const warm = st.warm ?? 0;
-          const total = st.total ?? 0;
-          return (
-            <div key={`${p.metadata?.namespace ?? ""}/${name}`} className="stack" style={{ gap: 6 }}>
-              <div className="spread">
-                <span className="name">{name}</span>
-                <span className="mono faint">
-                  {st.phase ?? "—"}
-                  {st.claimsPerSecond ? ` · ${st.claimsPerSecond} claims/s` : ""}
-                  {p.metadata?.namespace ? ` · ${p.metadata.namespace}` : ""}
-                </span>
-              </div>
-              <Meter label="warm / total" used={warm} total={total} />
-              <div className="mono faint">
-                warm {warm} · claimed {st.claimed ?? 0} · total {total}
-              </div>
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+      {pools.map((p) => {
+        const name = p.metadata?.name ?? "—";
+        const st = p.status ?? {};
+        const warm = st.warm ?? 0;
+        const total = st.total ?? 0;
+        return (
+          <div key={`${p.metadata?.namespace ?? ""}/${name}`} className="card" style={{ padding: "10px 13px" }}>
+            <div className="spread">
+              <span className="name" style={{ fontWeight: 600 }}>
+                {name}
+              </span>
+              <span className="mono muted" style={{ fontSize: 11 }}>
+                {st.phase ?? "—"}
+                {st.claimsPerSecond ? ` · ${st.claimsPerSecond}/s` : ""}
+              </span>
             </div>
-          );
-        })}
-      </div>
+            <Meter label="warm / total" used={warm} total={total} />
+            <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
+              warm {warm} · claimed {st.claimed ?? 0} · total {total}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -533,39 +833,35 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
       />
     ) : null;
   return (
-    <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 10 }}>
-        role topology · rollout regenerates, environment evaluates, trainer updates
-      </div>
-      <div className="stack">
-        {jobs.map((j) => {
-          const name = j.metadata?.name ?? "—";
-          const st = j.status ?? {};
-          const step = st.step ?? 0;
-          const total = st.totalSteps ?? 0;
-          return (
-            <div key={`${j.metadata?.namespace ?? ""}/${name}`} className="stack" style={{ gap: 6 }}>
-              <div className="spread">
-                <span className="name">{name}</span>
-                <span className="mono faint">
-                  {st.phase ?? "—"}
-                  {j.metadata?.namespace ? ` · ${j.metadata.namespace}` : ""}
-                </span>
-              </div>
-              <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                {role("rollout", st.rolloutReady, Boolean(j.spec?.rollout), j.spec?.rollout?.replicas)}
-                {role("env", st.envReady, Boolean(j.spec?.environment), j.spec?.environment?.concurrency)}
-                {role("trainer", st.trainerReady, Boolean(j.spec?.trainer), j.spec?.trainer?.nodes)}
-              </div>
-              {total > 0 ? <Meter label="optimization step" used={step} total={total} /> : null}
-              <div className="mono faint">
-                weights synced {timeAgo(st.lastWeightSyncTime)}
-                {st.latestCheckpoint ? ` · checkpoint ${st.latestCheckpoint}` : ""}
-              </div>
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 12 }}>
+      {jobs.map((j) => {
+        const name = j.metadata?.name ?? "—";
+        const st = j.status ?? {};
+        const step = st.step ?? 0;
+        const total = st.totalSteps ?? 0;
+        return (
+          <div key={`${j.metadata?.namespace ?? ""}/${name}`} className="card" style={{ padding: "10px 13px" }}>
+            <div className="spread" style={{ marginBottom: 8 }}>
+              <span className="name" style={{ fontWeight: 600 }}>
+                {name}
+              </span>
+              <span className="mono muted" style={{ fontSize: 11 }}>
+                {st.phase ?? "—"}
+              </span>
             </div>
-          );
-        })}
-      </div>
+            <div className="row" style={{ gap: 5 }}>
+              {role("rollout", st.rolloutReady, Boolean(j.spec?.rollout), j.spec?.rollout?.replicas)}
+              {role("env", st.envReady, Boolean(j.spec?.environment), j.spec?.environment?.concurrency)}
+              {role("trainer", st.trainerReady, Boolean(j.spec?.trainer), j.spec?.trainer?.nodes)}
+            </div>
+            {total > 0 ? <Meter label="optimization step" used={step} total={total} /> : null}
+            <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
+              weights synced {timeAgo(st.lastWeightSyncTime)}
+              {st.latestCheckpoint ? ` · ${st.latestCheckpoint}` : ""}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -581,36 +877,30 @@ function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefine
     return null;
   }
   return (
-    <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 10 }}>
-        scale ladder · one throughput per worker count
-      </div>
-      <div className="stack">
-        {suites.map((s) => {
-          const name = s.metadata?.name ?? "—";
-          const st = s.status ?? {};
-          const ladder = s.spec?.ladder ?? [];
-          const at = st.currentStep ?? 0;
-          return (
-            <div key={`${s.metadata?.namespace ?? ""}/${name}`} className="stack" style={{ gap: 6 }}>
-              <div className="spread">
-                <span className="name">{name}</span>
-                <span className="mono faint">
-                  {s.spec?.pattern ?? "—"} · {st.phase ?? "—"}
-                  {s.spec?.rdma ? " · rdma" : ""}
-                  {s.metadata?.namespace ? ` · ${s.metadata.namespace}` : ""}
-                </span>
-              </div>
-              {ladder.length > 0 ? <Meter label="ladder step" used={at} total={ladder.length} /> : null}
-              <div className="mono faint">
-                {ladder.length > 0 ? `at ${ladder[Math.min(at, ladder.length - 1)] ?? "—"} workers` : "no ladder"}
-                {st.bestThroughput ? ` · best ${st.bestThroughput}` : ""}
-                {st.results ? ` · ${st.results.length} results` : ""}
-              </div>
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
+      {suites.map((s) => {
+        const name = s.metadata?.name ?? "—";
+        const st = s.status ?? {};
+        const ladder = s.spec?.ladder ?? [];
+        const at = st.currentStep ?? 0;
+        return (
+          <div key={`${s.metadata?.namespace ?? ""}/${name}`} className="card" style={{ padding: "10px 13px" }}>
+            <div className="spread">
+              <span className="name" style={{ fontWeight: 600 }}>
+                {name}
+              </span>
+              <span className="mono muted" style={{ fontSize: 11 }}>
+                {s.spec?.pattern ?? "—"} · {st.phase ?? "—"}
+              </span>
             </div>
-          );
-        })}
-      </div>
+            {ladder.length > 0 ? <Meter label="ladder step" used={at} total={ladder.length} /> : null}
+            <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
+              {ladder.length > 0 ? `at ${ladder[Math.min(at, ladder.length - 1)] ?? "—"} workers` : "no ladder"}
+              {st.bestThroughput ? ` · best ${st.bestThroughput}` : ""}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -693,7 +983,7 @@ function SandboxDrawer({
 
   const submit = () => {
     if (!workspace) {
-      setFormError("select a workspace in the top bar: the hub resolves the sandbox in that tenant's namespace");
+      setFormError("select a workspace in the sidebar: the hub resolves the sandbox in that namespace");
       return;
     }
     if (!command.trim()) {
@@ -842,65 +1132,4 @@ function formatExchange(command: string, result: ExecResult): string {
     parts.push(`[exit ${result.exitCode}]`);
   }
   return parts.join("\n");
-}
-
-function Facts({ cluster }: { cluster: Cluster }) {
-  const caps = cluster.enabledCapabilities ?? [];
-  const agentStatus =
-    cluster.connectMode === "Tunnel"
-      ? cluster.agentConnected
-        ? cluster.agentSilent
-          ? "connected (heartbeat silent)"
-          : "connected"
-        : "disconnected"
-      : cluster.connectMode === "Local"
-        ? "n/a (local)"
-        : "n/a (direct)";
-  const rows: Array<[string, string]> = [
-    ["connect mode", cluster.connectMode],
-    ["phase", cluster.phase || "Unknown"],
-    ["kubernetes", cluster.kubernetesVersion || "—"],
-    ["region", cluster.region || "—"],
-    ["agent", agentStatus],
-  ];
-  return (
-    <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 10 }}>
-        connection
-      </div>
-      {rows.map(([k, v]) => (
-        <div key={k} className="spread" style={{ padding: "6px 0", borderBottom: "1px solid var(--hairline-soft)" }}>
-          <span className="muted">{k}</span>
-          <span className="mono">{v}</span>
-        </div>
-      ))}
-      {caps.length > 0 ? (
-        <div className="row" style={{ marginTop: 12 }}>
-          {caps.map((cap) => (
-            <Pill key={cap} label={cap} />
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function Pods({ cluster }: { cluster: string }) {
-  const overview = useAsync(() => clusterOverview(cluster), [cluster]);
-  return (
-    <div className="card">
-      <div className="eyebrow">pods</div>
-      <div style={{ marginTop: 10 }}>
-        {overview.pending && !overview.data ? (
-          <div className="skeleton" style={{ width: "60%" }} />
-        ) : overview.error ? (
-          <div className="mono muted">{overview.error.message}</div>
-        ) : overview.data?.pods ? (
-          <Meter label="running / total" used={overview.data.pods.running} total={overview.data.pods.total} />
-        ) : (
-          <div className="mono muted">unavailable</div>
-        )}
-      </div>
-    </div>
-  );
 }

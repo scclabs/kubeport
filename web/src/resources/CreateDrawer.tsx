@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from "react";
 import { applyManifest, createKind, listFull } from "../api";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice } from "../ui";
+import { notify } from "../toast";
 import {
   buildManifest,
   getPath,
@@ -49,6 +50,17 @@ export function CreateDrawer({
   const [jsonText, setJsonText] = useState("");
   const [formError, setFormError] = useState("");
   const [lookups, setLookups] = useState<Partial<Record<LookupSource, LookupOption[]>>>({});
+
+  // Escape closes the slide-over drawer cleanly.
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   // Reset form cleanly whenever the selected kind changes.
   useEffect(() => {
@@ -116,6 +128,7 @@ export function CreateDrawer({
     async (payload: { manifest: Record<string, unknown>; ws?: string }) =>
       createKind(cluster, def.id, payload.manifest, payload.ws),
     () => {
+      notify(`Created ${def.kind} ${name.trim()}`, "success");
       onCreated();
       onClose();
     },
@@ -125,6 +138,7 @@ export function CreateDrawer({
     async (payload: { manifest: Record<string, unknown>; ws?: string }) =>
       applyManifest(cluster, payload.manifest, payload.ws),
     () => {
+      notify(`Applied ${def.kind} manifest`, "success");
       onCreated();
       onClose();
     },

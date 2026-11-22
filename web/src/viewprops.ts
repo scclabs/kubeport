@@ -25,6 +25,7 @@ export interface ShellControls {
   sidebarOpen: boolean;
   toggleSidebar: () => void;
   openTerminal: () => void;
+  openCommandPalette: () => void;
   setStatusText: (text: string) => void;
 }
 

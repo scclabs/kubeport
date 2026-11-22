@@ -21,6 +21,8 @@ import {
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice, Pill, phaseToneForObject, timeAgo } from "../ui";
+import { copyText, notify } from "../toast";
+import { CopyIcon, RefreshIcon } from "../icons";
 import {
   getPath,
   metaOf,
@@ -77,7 +79,16 @@ export function InspectDrawer({
   const [jsonDirty, setJsonDirty] = useState(false);
   const [jsonError, setJsonError] = useState("");
 
-  // Fetch the latest full object directly from the hub.
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   const live = useAsync(
     () => getKind(cluster, def.id, name, ns || undefined),
     [cluster, def.id, name, ns],
@@ -86,7 +97,6 @@ export function InspectDrawer({
   const phase = phaseOf(obj);
   const meta = metaOf(obj);
 
-  // Sync the JSON editor whenever the object refreshes (unless user is mid-edit).
   useEffect(() => {
     if (!jsonDirty) {
       setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
@@ -97,6 +107,7 @@ export function InspectDrawer({
     async (req: { verb: string; body?: Record<string, unknown> }) =>
       actKind(cluster, def.id, name, req.verb, req.body ?? {}, ns || undefined),
     () => {
+      notify(`Action applied to ${def.kind} ${name}`, "success");
       setActiveModal(null);
       live.reload();
       onChanged();
@@ -106,6 +117,7 @@ export function InspectDrawer({
   const saveEdit = useMutation(
     async (doc: Record<string, unknown>) => applyManifest(cluster, doc, ns || undefined),
     () => {
+      notify(`Saved ${def.kind} ${name}`, "success");
       setJsonDirty(false);
       live.reload();
       onChanged();
@@ -115,6 +127,7 @@ export function InspectDrawer({
   const remove = useMutation(
     () => deleteKind(cluster, def.id, name, ns || undefined),
     () => {
+      notify(`Deleted ${def.kind} ${name}`, "info");
       onChanged();
       onClose();
     },
@@ -154,6 +167,8 @@ export function InspectDrawer({
       }>)
     : [];
 
+  const cliCommand = `kpctl get ${def.singular} ${name}${ns ? ` -w ${ns}` : ""} -c ${cluster}`;
+
   return (
     <div className="drawer-scrim" role="presentation" onClick={onClose}>
       <aside
@@ -164,28 +179,45 @@ export function InspectDrawer({
         onClick={(ev) => ev.stopPropagation()}
       >
         <header className="drawer-head">
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div className="eyebrow">
               {def.kind}
               {ns ? ` · ${ns}` : " · cluster-scoped"}
             </div>
-            <h2 className="mono">{name}</h2>
+            <h2 className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+              {name}
+            </h2>
             <div className="card-meta">
-              {def.apiVersion} · created {timeAgo(meta.creationTimestamp)}
+              {def.apiVersion} · age {timeAgo(meta.creationTimestamp)}
             </div>
           </div>
-          <div className="row">
+          <div className="row" style={{ flexWrap: "nowrap" }}>
             {phase ? <Pill label={phase} tone={phaseToneForObject(phase)} /> : null}
-            <button className="btn" onClick={() => live.reload()} title="Refresh object">
-              Refresh
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void copyText(cliCommand, "Copied kpctl command")}
+              title={cliCommand}
+            >
+              <CopyIcon />
+              <span>CLI</span>
             </button>
-            <button className="btn" onClick={onClose} aria-label="Close drawer">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => live.reload()}
+              title="Refresh object"
+              aria-label="Refresh object"
+            >
+              <RefreshIcon spin={live.pending} />
+            </button>
+            <button className="btn btn-sm" onClick={onClose} aria-label="Close drawer">
               Close
             </button>
           </div>
         </header>
 
-        <div className="drawer-subhead">
+        <div className="drawer-subhead spread">
           <div className="tabs" role="tablist" aria-label="Resource inspector sections">
             <button role="tab" aria-selected={tab === "overview"} onClick={() => setTab("overview")}>
               Overview & Actions
@@ -199,11 +231,41 @@ export function InspectDrawer({
               </button>
             ) : null}
           </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void copyText(JSON.stringify(obj, null, 2), "Copied full JSON")}
+          >
+            <CopyIcon />
+            <span>Copy JSON</span>
+          </button>
         </div>
 
         <div className="drawer-body">
           {tab === "overview" ? (
             <div className="stack">
+              <div className="kv-grid">
+                <div className="kv-item">
+                  <span className="kv-label">Status</span>
+                  <span className="kv-value">{phase || "—"}</span>
+                </div>
+                <div className="kv-item">
+                  <span className="kv-label">Scope</span>
+                  <span className="kv-value mono">{ns || "cluster-scoped"}</span>
+                </div>
+                <div className="kv-item">
+                  <span className="kv-label">Age</span>
+                  <span className="kv-value mono">{timeAgo(meta.creationTimestamp)}</span>
+                </div>
+                {def.columns.map((col) => (
+                  <div key={col.label} className="kv-item">
+                    <span className="kv-label">{col.label}</span>
+                    <span className={`kv-value ${col.mono ? "mono" : ""}`.trim()} title={col.value(obj)}>
+                      {col.value(obj)}
+                    </span>
+                  </div>
+                ))}
+              </div>
               <div className="card">
                 <div className="eyebrow" style={{ marginBottom: 10 }}>
                   actions
@@ -648,7 +710,7 @@ function ActionForm({
   );
 }
 
-/** Pod logs panel inside InspectDrawer. */
+/** Modernized Pod logs viewer with filter, auto-refresh, wrap toggle, and copy. */
 function LogsPanel({
   cluster,
   kind,
@@ -663,6 +725,9 @@ function LogsPanel({
   const [tailLines, setTailLines] = useState(200);
   const [container, setContainer] = useState("");
   const [previous, setPrevious] = useState(false);
+  const [search, setSearch] = useState("");
+  const [wrap, setWrap] = useState(true);
+  const [autoFollow, setAutoFollow] = useState(false);
 
   const load = useCallback(
     (): Promise<LogsResult> =>
@@ -675,6 +740,21 @@ function LogsPanel({
   );
 
   const state = useAsync(load, [load]);
+
+  useEffect(() => {
+    if (!autoFollow) return;
+    const timer = window.setInterval(() => state.reload(), 5000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFollow, load]);
+
+  const rawText = state.data?.text ?? "";
+  const displayedText = search.trim()
+    ? rawText
+        .split("\n")
+        .filter((line) => line.toLowerCase().includes(search.trim().toLowerCase()))
+        .join("\n")
+    : rawText;
 
   return (
     <div className="stack">
@@ -699,34 +779,70 @@ function LogsPanel({
             onChange={(ev) => setContainer(ev.target.value)}
           />
         </div>
-        <label className="field check">
-          <input type="checkbox" checked={previous} onChange={(ev) => setPrevious(ev.target.checked)} />
-          <span className="mono">previous container</span>
-        </label>
-        <div className="form-action">
-          <button className="btn" disabled={state.pending} onClick={() => state.reload()}>
-            {state.pending ? "Loading…" : "Refresh logs"}
-          </button>
+        <div className="field">
+          <label htmlFor="log-filter">Filter lines</label>
+          <input
+            id="log-filter"
+            type="text"
+            value={search}
+            placeholder="grep substring…"
+            spellCheck={false}
+            onChange={(ev) => setSearch(ev.target.value)}
+          />
         </div>
       </div>
 
-      {state.data?.pod ? (
-        <div className="mono faint">
-          pod {state.data.pod}
-          {state.data.container ? ` · container ${state.data.container}` : ""}
+      <div className="spread" style={{ flexWrap: "wrap" }}>
+        <div className="row" style={{ gap: 10 }}>
+          <label className="row" style={{ gap: 5, cursor: "pointer", fontSize: 12 }}>
+            <input type="checkbox" checked={previous} onChange={(ev) => setPrevious(ev.target.checked)} />
+            <span>Previous</span>
+          </label>
+          <label className="row" style={{ gap: 5, cursor: "pointer", fontSize: 12 }}>
+            <input type="checkbox" checked={wrap} onChange={(ev) => setWrap(ev.target.checked)} />
+            <span>Wrap</span>
+          </label>
+          <label className="row" style={{ gap: 5, cursor: "pointer", fontSize: 12 }}>
+            <input type="checkbox" checked={autoFollow} onChange={(ev) => setAutoFollow(ev.target.checked)} />
+            <span>Live (5s)</span>
+          </label>
+          {state.data?.pod ? (
+            <span className="mono faint">
+              {state.data.pod}
+              {state.data.container ? `/${state.data.container}` : ""}
+            </span>
+          ) : null}
         </div>
-      ) : null}
+        <div className="row" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!displayedText}
+            onClick={() => void copyText(displayedText, "Copied logs to clipboard")}
+          >
+            <CopyIcon />
+            <span>Copy</span>
+          </button>
+          <button type="button" className="btn btn-sm" disabled={state.pending} onClick={() => state.reload()}>
+            <RefreshIcon spin={state.pending} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
 
       {state.error ? (
         <Notice kind="error" message="Could not load logs." hint={errorLine(state.error)} />
       ) : (
         <pre
-          className="terminal-screen mono"
-          style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", overflow: "auto", maxHeight: 460 }}
+          className="log-screen mono"
+          style={{
+            whiteSpace: wrap ? "pre-wrap" : "pre",
+            wordBreak: wrap ? "break-word" : "normal",
+          }}
         >
           {state.pending && !state.data
             ? "Loading logs…"
-            : state.data?.text || <span className="muted">(no log output yet)</span>}
+            : displayedText || <span className="muted">{search ? "(no matching log lines)" : "(no log output yet)"}</span>}
         </pre>
       )}
     </div>

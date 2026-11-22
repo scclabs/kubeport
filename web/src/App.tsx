@@ -1,10 +1,11 @@
 /**
- * The macOS-inspired KubePort hub console shell:
- *   - Left frosted sidebar with colorful squircle icons, compact cluster &
- *     workspace scope pickers, categorized platform navigation, and a pinned
- *     footer showing cluster/user info + settings/terminal actions.
+ * The modern macOS-inspired KubePort hub console shell:
+ *   - Left frosted sidebar with quick-jump ⌘K trigger, compact cluster &
+ *     workspace scope selectors, colorful squircle icons, categorized platform
+ *     navigation, and a pinned footer with theme switcher, terminal, & settings.
  *   - Right workspace pane hosting each view's unified toolbar, full-width
  *     scrollable surface, and a fixed bottom telemetry status bar.
+ *   - Global Spotlight-style ⌘K Command Palette and glassmorphic ToastHost.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -25,7 +26,10 @@ import {
 import { href, navigate, type Route } from "./router";
 import { storedWorkspace, storeWorkspace, subscribeWorkspace } from "./workspace";
 import { TerminalDrawer } from "./terminal";
-import { Notice, PageHead, ViewToolbar } from "./ui";
+import { CommandPalette } from "./CommandPalette";
+import { ToastHost, notify } from "./toast";
+import { nextThemeMode, useTheme } from "./theme";
+import { Notice, ViewToolbar } from "./ui";
 import type { Fleet, Telemetry } from "./viewprops";
 import { OverviewView } from "./views/Overview";
 import { ClusterView } from "./views/Cluster";
@@ -35,8 +39,12 @@ import { MeteringView } from "./views/Metering";
 import { CATEGORIES, RESOURCES, getPath, type ResourceCategory } from "./resources/definitions";
 import {
   GearGlyph,
+  MonitorIcon,
+  MoonIcon,
   NavBadge,
+  SearchIcon,
   SidebarToggleIcon,
+  SunIcon,
   TerminalIcon,
   resourceVisual,
 } from "./icons";
@@ -56,9 +64,11 @@ export function App({ route }: { route: Route }) {
   const [hasKey, setHasKey] = useState<boolean>(() => Boolean(storedKey()));
   const [workspace, setWorkspaceState] = useState<string>(() => storedWorkspace());
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [paused, setPaused] = useState(false);
   const [statusText, setStatusText] = useState("");
+  const [theme, setTheme] = useTheme();
   const [telemetryData, setTelemetryData] = useState<
     Omit<Telemetry, "paused" | "togglePause">
   >({});
@@ -71,6 +81,18 @@ export function App({ route }: { route: Route }) {
     route.view === "cluster" && route.cluster
       ? route.cluster
       : standaloneName ?? (clusters.find((c) => c.ready) ?? clusters[0])?.name;
+
+  // Global ⌘K / Ctrl+K shortcut for Spotlight Command Palette
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const loadTelemetry = useCallback(async (targetCluster: string | undefined) => {
     if (!targetCluster) {
@@ -208,6 +230,7 @@ export function App({ route }: { route: Route }) {
   const togglePause = useCallback(() => setPaused((p) => !p), []);
   const toggleSidebar = useCallback(() => setSidebarOpen((o) => !o), []);
   const openTerminal = useCallback(() => setTerminalOpen(true), []);
+  const openCommandPalette = useCallback(() => setPaletteOpen(true), []);
 
   const fleet: Fleet = useMemo(
     () => ({
@@ -226,6 +249,7 @@ export function App({ route }: { route: Route }) {
         sidebarOpen,
         toggleSidebar,
         openTerminal,
+        openCommandPalette,
         setStatusText,
       },
       reload: () => {
@@ -246,6 +270,7 @@ export function App({ route }: { route: Route }) {
       sidebarOpen,
       toggleSidebar,
       openTerminal,
+      openCommandPalette,
       load,
       loadTelemetry,
       activeCluster,
@@ -255,6 +280,12 @@ export function App({ route }: { route: Route }) {
   const noKey = !hasKey;
   const blocked = clusters.length === 0 && (Boolean(error) || noKey);
   const needsSignIn = noKey || (Boolean(error) && clusters.length === 0);
+
+  const cycleTheme = () => {
+    const next = nextThemeMode(theme);
+    setTheme(next);
+    notify(`Appearance: ${next === "system" ? "Match System" : next === "dark" ? "Dark Mode" : "Light Mode"}`, "info");
+  };
 
   const renderBody = () => {
     if (!initialized && hasKey && clusters.length === 0) {
@@ -290,17 +321,22 @@ export function App({ route }: { route: Route }) {
             fleet={fleet}
           />
           <div className="pane-scroll">
-            <div className="pane-pad">
-              <PageHead
-                title={needsSignIn ? "Sign in to KubePort" : "Settings"}
-                lede={
-                  needsSignIn
-                    ? standalone
-                      ? `Sign in to manage cluster ${standaloneName ?? "local"} through this kubeport API gateway, or paste an API key if you were given one.`
-                      : "This console reads the fleet through kp-hub and holds no session of its own. Sign in with your account, or paste an API key."
-                    : ""
-                }
-              />
+            <div className="pane-pad auth-stage">
+              <div className="auth-hero">
+                <span className="brand-mark auth-mark" aria-hidden="true">
+                  K
+                </span>
+                <div>
+                  <h1 className="auth-title">
+                    {needsSignIn ? "Sign in to KubePort" : "Cluster Settings"}
+                  </h1>
+                  <p className="auth-lede">
+                    {standalone
+                      ? `Manage compute cluster ${standaloneName ?? "local"} through the KubePort semantic API gateway.`
+                      : "Unified AI infrastructure control plane across your registered GPU compute clusters."}
+                  </p>
+                </div>
+              </div>
               {authRejected ? (
                 <div style={{ marginBottom: 16 }}>
                   <Notice
@@ -359,6 +395,8 @@ export function App({ route }: { route: Route }) {
         workspace={workspace}
         setWorkspace={setWorkspace}
         activeCluster={activeCluster}
+        theme={theme}
+        onCycleTheme={cycleTheme}
       />
       <div className="workspace-pane">
         {renderBody()}
@@ -369,11 +407,20 @@ export function App({ route }: { route: Route }) {
           statusText={statusText}
         />
       </div>
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        fleet={fleet}
+        activeCluster={activeCluster}
+        workspace={workspace}
+        setWorkspace={setWorkspace}
+      />
       <TerminalDrawer
         open={terminalOpen}
         onClose={() => setTerminalOpen(false)}
         workspace={workspace}
       />
+      <ToastHost />
     </div>
   );
 }
@@ -384,12 +431,16 @@ function Sidebar({
   workspace,
   setWorkspace,
   activeCluster,
+  theme,
+  onCycleTheme,
 }: {
   route: Route;
   fleet: Fleet;
   workspace: string;
   setWorkspace: (workspace: string) => void;
   activeCluster: string | undefined;
+  theme: "system" | "light" | "dark";
+  onCycleTheme: () => void;
 }) {
   const standalone = fleet.version?.mode === "standalone";
   const soleCluster = standalone ? fleet.clusters[0] : undefined;
@@ -419,20 +470,12 @@ function Sidebar({
     }
   };
 
-  // Right-aligned live metric badges on key sidebar items (like 24% / 79% / 830 in screenshot)
   const gpuPct =
     fleet.telemetry.gpusTotal && fleet.telemetry.gpusTotal > 0
       ? `${Math.round(((fleet.telemetry.gpusUsed ?? 0) / fleet.telemetry.gpusTotal) * 100)}%`
       : fleet.telemetry.poolCount !== undefined
         ? String(fleet.telemetry.poolCount)
         : undefined;
-
-  const badgeForResource = (id: string): string | undefined => {
-    if (id === "resourcepools") {
-      return gpuPct;
-    }
-    return undefined;
-  };
 
   const footTitle =
     currentClusterObj?.displayName ||
@@ -444,9 +487,16 @@ function Sidebar({
     fleet.version?.version ? `v${fleet.version.version}` : undefined,
   ].filter(Boolean);
 
+  const themeTitle =
+    theme === "dark"
+      ? "Theme: Dark (click for System)"
+      : theme === "light"
+        ? "Theme: Light (click for Dark)"
+        : "Theme: System (click for Light)";
+
   return (
     <aside className="sidebar" aria-label="Sidebar">
-      {/* Top sidebar chrome: brand + collapse toggle matching screenshot */}
+      {/* Top sidebar chrome: brand + collapse toggle */}
       <div className="sidebar-head">
         <a className="brand" href={href({ view: "overview", workspace: scopedWs })}>
           <span className="brand-mark" aria-hidden="true">
@@ -466,8 +516,21 @@ function Sidebar({
         </button>
       </div>
 
-      {/* Compact Cluster & Workspace Scope Selectors */}
+      {/* Quick Jump Command Palette Trigger (`⌘K`) + Scope Selectors */}
       <div className="sidebar-scopes">
+        <button
+          type="button"
+          className="sidebar-search-btn"
+          onClick={fleet.shell.openCommandPalette}
+          title="Quick jump & commands (⌘K)"
+        >
+          <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+            <SearchIcon />
+            <span>Quick jump…</span>
+          </span>
+          <kbd className="kbd">⌘K</kbd>
+        </button>
+
         {!standalone && fleet.clusters.length > 0 ? (
           <label className="scope-control">
             <span className="scope-label">Cluster</span>
@@ -542,7 +605,6 @@ function Sidebar({
 
       {/* Categorized macOS Sidebar Navigation */}
       <nav className="nav" aria-label="Platform navigation">
-        {/* Top-level pinned items (matching 概览 / 进程 / 连接 in screenshot) */}
         {!standalone ? (
           <SidebarLink
             id="overview"
@@ -576,7 +638,6 @@ function Sidebar({
           badge={fleet.workspaces.length > 0 ? String(fleet.workspaces.length) : undefined}
         />
 
-        {/* Multi-cluster quick jump list */}
         {!standalone && sorted.length > 0 ? (
           <div className="nav-group">
             <div className="nav-group-head" style={{ cursor: "default" }}>
@@ -611,13 +672,11 @@ function Sidebar({
           </div>
         ) : null}
 
-        {/* Categorized Platform Sections */}
         {CATEGORIES.map((cat) => {
           const catResources = RESOURCES.filter((r) => {
             if (r.category !== cat.id) {
               return false;
             }
-            // Workspaces & ResourcePools are promoted to the top quick section.
             if (r.id === "workspaces" || r.id === "resourcepools") {
               return false;
             }
@@ -667,7 +726,6 @@ function Sidebar({
                             workspace: scopedWs,
                           })}
                           active={activeTab === r.id}
-                          badge={badgeForResource(r.id)}
                         />
                       ))
                     : null}
@@ -678,13 +736,22 @@ function Sidebar({
         })}
       </nav>
 
-      {/* Pinned macOS Footer (matches "MacBook Pro / Apple M1 Pro + ⚙") */}
+      {/* Pinned macOS Footer: Cluster identity + Theme / Terminal / Settings */}
       <div className="sidebar-foot">
         <div className="sidebar-foot-meta" title={`${footTitle} — ${footSubParts.join(" · ")}`}>
           <div className="sidebar-foot-title">{footTitle}</div>
           <div className="sidebar-foot-sub">{footSubParts.join(" · ")}</div>
         </div>
         <div className="sidebar-foot-actions">
+          <button
+            type="button"
+            className="icon-btn ghost"
+            onClick={onCycleTheme}
+            title={themeTitle}
+            aria-label={themeTitle}
+          >
+            {theme === "dark" ? <MoonIcon /> : theme === "light" ? <SunIcon /> : <MonitorIcon />}
+          </button>
           <button
             type="button"
             className="icon-btn ghost"

@@ -87,6 +87,10 @@ type UsageRecordSpec struct {
 	InstanceType string `json:"instanceType,omitempty"`
 	// +optional
 	ResourcePool string `json:"resourcePool,omitempty"`
+	// ExternalLabels carries opaque upstream product metadata (such as order_id,
+	// end_user_id, cost_center) verbatim without interpretation by the cluster.
+	// +optional
+	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
 }
 
 // +kubebuilder:object:root=true

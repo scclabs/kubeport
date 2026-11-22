@@ -115,6 +115,12 @@ type Config struct {
 	// DisableConsole disables serving the web console (including the embedded
 	// bundle), exposing only the REST API.
 	DisableConsole bool
+	// BrandName overrides the platform brand name reported by /v1/version.
+	// Empty defaults to "kubeport".
+	BrandName string
+	// CLIBinary overrides the CLI command name referenced in API error hints.
+	// Empty defaults to "kpctl".
+	CLIBinary string
 }
 
 // Hub is the running aggregation service.
@@ -168,6 +174,12 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 	}
 	if cfg.DefaultTimeout == 0 {
 		cfg.DefaultTimeout = 60 * time.Second
+	}
+	if cfg.BrandName == "" {
+		cfg.BrandName = "kubeport"
+	}
+	if cfg.CLIBinary == "" {
+		cfg.CLIBinary = "kpctl"
 	}
 	if log == nil {
 		log = slog.Default()
@@ -364,6 +376,20 @@ func (h *Hub) Client() client.Client { return h.client }
 
 // Log exposes the structured logger.
 func (h *Hub) Log() *slog.Logger { return h.log }
+
+func (h *Hub) brandName() string {
+	if h.cfg.BrandName != "" {
+		return h.cfg.BrandName
+	}
+	return "kubeport"
+}
+
+func (h *Hub) cliBinary() string {
+	if h.cfg.CLIBinary != "" {
+		return h.cfg.CLIBinary
+	}
+	return "kpctl"
+}
 
 // remote is the decided route to one cluster.
 type remote struct {

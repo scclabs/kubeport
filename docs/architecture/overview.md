@@ -18,6 +18,16 @@
    - 源码层通过 `depguard` 与 `test/boundary` 严禁 `modules/*` 间横向 `import`，每个领域仅通过 `apis/` CRD 契约解耦；
    - **多集群作为无侵入扩展**：单集群无状态网关（`--mode=standalone`）与多集群联邦控制面（`--mode=fleet`）复用**完全相同的 `kp-hub` 二进制、`/v1` & `/api/v1` REST 契约、OpenAPI 3.1、Ed25519 STS/JWKS 与 `kpctl`/MCP 客户端**。业务可从单集群（或多套独立单集群配合 `kpctl config use-context`）起步，按需平滑扩展至多集群联邦而无需重构上层调用或迁移集群内负载。
 
+### 1.1 单集群 / 多集群 / 商业产品三层职责定位
+
+为确保单集群技术底座保持**产品无关、轻量高可用**，同时支持多集群聚合与上层差异化产品/商业化演进，系统严格划分为三层边界：
+
+| 架构层次 | 承载形态 | 核心职责（应该做） | 明确边界（严禁下沉） | 典型使用方 |
+| :--- | :--- | :--- | :--- | :--- |
+| **层 1 · 单集群技术底座** | `charts/kp-cluster` + `kp-hub --mode=standalone` | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；不透明 `externalLabels` 透传；Workspace 欠费保盘冻结（`:suspend`/`:freeze` 设 `pods=0` 保留存储）；归一化 `diagnosisCode`；可配置 `--brand-name`/`--cli-binary`；纯物理 `UsageRecord` 72h Outbox 导出（`/v1/metering/records`） | 严禁内置账号注册、定价、余额、优惠券、渠道抽佣或产品 UI 耦合；集群联邦路由返回 `501 STANDALONE_MODE` | 公司内部业务团队、垂直 AI 平台、独立算力集群交付 |
+| **层 2 · 多集群联邦内核** | `charts/kp-hub --mode=fleet` + 单 PostgreSQL | 跨地域/BYOC/K3s 集群纳管与 mTLS `:9443` 反向隧道；全网离散 `Startable` 库存聚合；全局两级租户（`/v1/tenants*`，`DIRECT`/`WHOLESALE`/`SUB_TENANT` 强制深度 ≤ 1）与 `:suspend`/`:resume` 风控止损；集群锚定路由队列（`/v1/workspaces/{ws}/routingQueues*`）；纯物理秒级计量切片聚合（`/v1/tenants/{tenant}/meteringRecords`） | **只做计量，不做计价**（`metering_records` 严格不含 `amount`/`currency`）；不承载支付网关、发票、营销活动、客服工单等强业务状态 | 多地域算力聚合管控、企业多租户平台与渠道底座 |
+| **层 3 · 商业产品层** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com`） | 账号体系/实名认证、双录钱包与充值发票、定价目录与阶梯/包月/促销活动、硬件故障自动免单与欠费催缴、C 端/企业端统一体验；仅通过标准 `/v1` REST API 对接层 1 或层 2 | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 产品经理与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
+
 ## 2. 默认推荐架构：单集群极简三层拓扑（`charts/kp-cluster` + `api.enabled=true`）
 
 绝大多数智算团队、内部平台与自建多集群上层管控的业务方，推荐直接采用**单集群无状态一体化形态**：整套算力底座运行在单个 K8s / K3s 集群内，无需任何外置数据库或反向隧道。

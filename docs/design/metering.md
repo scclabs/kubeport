@@ -106,12 +106,18 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 
 ---
 
-## 4. 对外标准计量接口契约
+## 4. 对外标准计量接口契约（已实现 · 纯物理计量无金额字段）
+
+> **实现要点**：
+> - `UsageRecordSpec.ExternalLabels`（`apis/metering/v1alpha1`）由 `modules/metering` 在采集阶段从工作负载/Pod 注解自动透传写入集群本地 `UsageRecord` CR；
+> - `hub/store` 中的 `metering_records` 表与 `MeteringRecord` 模型已严格剥离任何 `amount`/`currency` 计价字段，仅保留客观物理消耗指标（`resourceType`/`quantity`/`usageSeconds`/`windowStart`/`windowEnd`）及 `externalLabels`。
 
 | 接口端点 | 适用模式 | 核心参数 | 工程特性 |
 | :--- | :--- | :--- | :--- |
-| `GET /v1/metering`（或 `GET /api/v1/metering`） | **单集群默认** / 联邦兼容 | `workspace`、`from`、`to`、`kind` | 单集群开箱即用：由 `kp-hub --mode=standalone` 直接聚合本集群 `modules/metering` 的 `UsageRecord`（`big.Rat` 精确求和）对外导出，零外部数据库依赖。 |
-| `GET /v1/tenants/{tenant}/meteringRecords` | **多集群 / 商业扩展**（`fleet` + PG） | `startTime`、`endTime`、`workspace`、`cluster`、`workloadKind`、`pageSize`、`pageToken` | 基于 `(tenant_id, created_at ASC, record_id ASC)` 复合索引游标增量拉取幂等秒级切片，原样透传 `externalLabels`，供第三方计费系统逐笔核对入账；渠道商（`WHOLESALE`）可按 `parent_tenant_id` 汇总全部下游 `SUB_TENANT` 消耗。 |
-| `POST /v1/tenants/{tenant}:suspend` / `:resume` | **多集群 / 商业扩展**（`fleet` + PG） | `reason` | 第三方计费系统判定欠费或风控违约后调用：实时阻断新任务提交，并由 Sync Engine 异步下发存量开发机与推理服务停机指令，止损算力消耗；充值解冻后一键恢复。 |
+| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering`（兼容 `/api/v1/...`） | **单集群默认** / 联邦兼容 | `workspace`、`from`、`to`、`kind` | 汇总视图：由 `kp-hub --mode=standalone` 直接聚合本集群 `modules/metering` 的 `UsageRecord`（`big.Rat` 精确求和）对外导出，零外部数据库依赖。 |
+| `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | **单集群默认** / 联邦兼容 | `startTime`、`endTime`、`cluster`、`workloadKind`、`pageSize`、`pageToken` | **统一游标分页物理流水导出（`MeteringPage`）**：单集群模式直接从本地 `UsageRecord` Outbox 投影输出（自动附带 `externalLabels`）；联邦模式无缝切至中心 `store` 持久层，上层计费对接代码零改造。 |
+| `GET /v1/tenants/{tenant}/meteringRecords` | **多集群 / 联邦扩展**（`fleet`；单集群返回 `501 STANDALONE_MODE`） | `startTime`、`endTime`、`workspace`、`cluster`、`workloadKind`、`includeSubTenants=true\|false`、`pageSize`、`pageToken` | 基于 `(tenant_id, created_at ASC, record_id ASC)` 复合索引游标增量拉取幂等秒级切片，原样透传 `externalLabels`，供上层计费系统逐笔核对入账；`WHOLESALE` 租户可通过 `includeSubTenants=true` 汇总名下全部 `SUB_TENANT` 消耗。 |
+| `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`） | **单集群默认** / 联邦兼容 | `reason`（可选） | 单集群欠费/风控保盘冻结原语：写入 `kubeport.scclabs.dev/suspend-reason` 并在 `pkg/tenancy` 强制将 `hard["pods"]` 收紧为 `0`，**同时完整保留所有持久化存储配额与用户数据**。 |
+| `POST /v1/tenants/{tenant}:suspend` / `:resume` | **多集群 / 联邦扩展**（`fleet`；单集群返回 `501 STANDALONE_MODE`） | `reason` | 多集群租户级欠费/风控一键冻结止损：阻断该租户及下属空间新建任务，充值解冻后一键恢复。 |
 
 > **内部接口边界说明**：无论单集群还是多集群模式，外部计费系统与第三方平台统一且仅通过 `kp-hub` 暴露的 REST 计量接口消费流水。集群本地的 `UsageRecord` CR 属于 KubePort 内部物理账本与反熵 Outbox，不对外提供原始 `kube-apiserver` 直连消费；集群侧 Outbox GC Reconciler 自动清理超过 72h 保留期的 `Sealed` 记录，确保集群 `etcd` 恒定维持低水位。

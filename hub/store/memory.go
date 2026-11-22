@@ -25,7 +25,9 @@ import (
 // is unset (local development, single-cluster smoke runs, and unit tests).
 type MemoryStore struct {
 	mu          sync.RWMutex
+	tenants     map[string]TenantRecord
 	workspaces  map[string]WorkspaceRecord
+	queues      map[string]QueueRecord
 	workloads   map[string]WorkloadRecord
 	metering    map[string]MeteringRecord
 	idempotency map[string]IdempotencyRecord
@@ -34,11 +36,112 @@ type MemoryStore struct {
 // NewMemory creates an empty in-memory Store.
 func NewMemory() *MemoryStore {
 	return &MemoryStore{
+		tenants:     map[string]TenantRecord{},
 		workspaces:  map[string]WorkspaceRecord{},
+		queues:      map[string]QueueRecord{},
 		workloads:   map[string]WorkloadRecord{},
 		metering:    map[string]MeteringRecord{},
 		idempotency: map[string]IdempotencyRecord{},
 	}
+}
+
+func (m *MemoryStore) UpsertTenant(_ context.Context, tenant *TenantRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	rec := *tenant
+	if rec.ID == "" {
+		rec.ID = rec.Slug
+	}
+	if rec.Slug == "" {
+		rec.Slug = rec.ID
+	}
+	if rec.ParentTenantID != "" {
+		parent, ok := m.tenants[rec.ParentTenantID]
+		if !ok {
+			return ErrNotFound
+		}
+		if parent.ParentTenantID != "" || parent.TenantType == TenantTypeSubTenant {
+			return ErrInvalidHierarchy
+		}
+		if rec.TenantType == "" {
+			rec.TenantType = TenantTypeSubTenant
+		}
+	}
+	if rec.TenantType == "" {
+		rec.TenantType = TenantTypeDirect
+	}
+	if rec.Status == "" {
+		rec.Status = TenantStatusActive
+	}
+	if existing, ok := m.tenants[rec.ID]; ok && !existing.CreatedAt.IsZero() {
+		rec.CreatedAt = existing.CreatedAt
+	} else if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	if rec.UpdatedAt.IsZero() {
+		rec.UpdatedAt = now
+	}
+	rec.ExternalLabels = cloneLabels(rec.ExternalLabels)
+	m.tenants[rec.ID] = rec
+	return nil
+}
+
+func (m *MemoryStore) GetTenant(_ context.Context, idOrSlug string) (*TenantRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if rec, ok := m.tenants[idOrSlug]; ok {
+		cp := rec
+		cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
+		return &cp, nil
+	}
+	for id := range m.tenants {
+		rec := m.tenants[id]
+		if rec.Slug == idOrSlug {
+			cp := rec
+			cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemoryStore) ListTenants(_ context.Context, f *TenantFilter) ([]TenantRecord, error) {
+	if f == nil {
+		f = &TenantFilter{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]TenantRecord, 0, len(m.tenants))
+	for id := range m.tenants {
+		rec := m.tenants[id]
+		if f.ParentTenantID != "" && rec.ParentTenantID != f.ParentTenantID {
+			continue
+		}
+		if f.TenantType != "" && rec.TenantType != f.TenantType {
+			continue
+		}
+		if f.Status != "" && rec.Status != f.Status {
+			continue
+		}
+		cp := rec
+		cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteTenant(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.tenants, id)
+	return nil
 }
 
 func (m *MemoryStore) UpsertWorkspace(_ context.Context, ws *WorkspaceRecord) error {
@@ -54,6 +157,7 @@ func (m *MemoryStore) UpsertWorkspace(_ context.Context, ws *WorkspaceRecord) er
 	if rec.UpdatedAt.IsZero() {
 		rec.UpdatedAt = now
 	}
+	rec.ExternalLabels = cloneLabels(rec.ExternalLabels)
 	m.workspaces[rec.Name] = rec
 	return nil
 }
@@ -66,6 +170,7 @@ func (m *MemoryStore) GetWorkspace(_ context.Context, name string) (*WorkspaceRe
 		return nil, ErrNotFound
 	}
 	cp := rec
+	cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
 	return &cp, nil
 }
 
@@ -73,7 +178,9 @@ func (m *MemoryStore) ListWorkspaces(_ context.Context) ([]WorkspaceRecord, erro
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]WorkspaceRecord, 0, len(m.workspaces))
-	for _, rec := range m.workspaces {
+	for name := range m.workspaces {
+		rec := m.workspaces[name]
+		rec.ExternalLabels = cloneLabels(rec.ExternalLabels)
 		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -84,6 +191,64 @@ func (m *MemoryStore) DeleteWorkspace(_ context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.workspaces, name)
+	return nil
+}
+
+func (m *MemoryStore) UpsertQueue(_ context.Context, q *QueueRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	rec := *q
+	if rec.ID == "" {
+		rec.ID = QueueID(rec.Workspace, rec.Name)
+	}
+	if existing, ok := m.queues[rec.ID]; ok && !existing.CreatedAt.IsZero() {
+		rec.CreatedAt = existing.CreatedAt
+	} else if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	if rec.UpdatedAt.IsZero() {
+		rec.UpdatedAt = now
+	}
+	m.queues[rec.ID] = rec
+	return nil
+}
+
+func (m *MemoryStore) GetQueue(_ context.Context, workspace, name string) (*QueueRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.queues[QueueID(workspace, name)]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := rec
+	return &cp, nil
+}
+
+func (m *MemoryStore) ListQueues(_ context.Context, workspace string) ([]QueueRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]QueueRecord, 0)
+	for id := range m.queues {
+		rec := m.queues[id]
+		if workspace != "" && rec.Workspace != workspace {
+			continue
+		}
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Workspace != out[j].Workspace {
+			return out[i].Workspace < out[j].Workspace
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteQueue(_ context.Context, workspace, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.queues, QueueID(workspace, name))
 	return nil
 }
 
@@ -109,6 +274,7 @@ func (m *MemoryStore) UpsertWorkload(_ context.Context, wl *WorkloadRecord) erro
 	if rec.DesiredGeneration == 0 {
 		rec.DesiredGeneration = 1
 	}
+	rec.ExternalLabels = cloneLabels(rec.ExternalLabels)
 	m.workloads[rec.ID] = rec
 	return nil
 }
@@ -121,6 +287,7 @@ func (m *MemoryStore) GetWorkload(_ context.Context, id string) (*WorkloadRecord
 		return nil, ErrNotFound
 	}
 	cp := rec
+	cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
 	return &cp, nil
 }
 
@@ -133,6 +300,9 @@ func (m *MemoryStore) ListWorkloads(_ context.Context, f *WorkloadFilter) (Workl
 	matched := make([]WorkloadRecord, 0, len(m.workloads))
 	for id := range m.workloads {
 		rec := m.workloads[id]
+		if f.TenantID != "" && rec.TenantID != f.TenantID {
+			continue
+		}
 		if f.Workspace != "" && rec.Workspace != f.Workspace {
 			continue
 		}
@@ -145,6 +315,7 @@ func (m *MemoryStore) ListWorkloads(_ context.Context, f *WorkloadFilter) (Workl
 		if f.Phase != "" && rec.ObservedPhase != f.Phase {
 			continue
 		}
+		rec.ExternalLabels = cloneLabels(rec.ExternalLabels)
 		matched = append(matched, rec)
 	}
 	sort.Slice(matched, func(i, j int) bool {
@@ -236,6 +407,7 @@ func (m *MemoryStore) UpsertMeteringRecord(_ context.Context, rec *MeteringRecor
 	if cp.CreatedAt.IsZero() {
 		cp.CreatedAt = time.Now().UTC()
 	}
+	cp.ExternalLabels = cloneLabels(cp.ExternalLabels)
 	m.metering[cp.ID] = cp
 	return nil
 }
@@ -255,10 +427,79 @@ func (m *MemoryStore) QueryMetering(_ context.Context, workspace string, from, t
 		if from != nil && rec.WindowEnd.Before(*from) {
 			continue
 		}
+		rec.ExternalLabels = cloneLabels(rec.ExternalLabels)
 		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].WindowStart.Before(out[j].WindowStart) })
 	return out, nil
+}
+
+func (m *MemoryStore) ListMeteringRecords(_ context.Context, f *MeteringFilter) (MeteringPage, error) {
+	if f == nil {
+		f = &MeteringFilter{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	matched := make([]MeteringRecord, 0, len(m.metering))
+	for id := range m.metering {
+		rec := m.metering[id]
+		if f.TenantID != "" {
+			matchSelf := rec.TenantID == f.TenantID
+			matchChild := f.IncludeSubTenants && rec.ParentTenantID == f.TenantID
+			if !matchSelf && !matchChild {
+				continue
+			}
+		}
+		if f.Workspace != "" && rec.Workspace != f.Workspace {
+			continue
+		}
+		if f.Cluster != "" && rec.Cluster != f.Cluster {
+			continue
+		}
+		if f.Metric != "" && rec.Metric != f.Metric {
+			continue
+		}
+		if f.To != nil && rec.WindowStart.After(*f.To) {
+			continue
+		}
+		if f.From != nil && rec.WindowEnd.Before(*f.From) {
+			continue
+		}
+		rec.ExternalLabels = cloneLabels(rec.ExternalLabels)
+		matched = append(matched, rec)
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if !matched[i].CreatedAt.Equal(matched[j].CreatedAt) {
+			return matched[i].CreatedAt.Before(matched[j].CreatedAt)
+		}
+		return matched[i].ID < matched[j].ID
+	})
+	total := len(matched)
+	offset := decodeOffset(f.PageToken)
+	if offset > total {
+		offset = total
+	}
+	pageSize := f.PageSize
+	if pageSize <= 0 {
+		pageSize = 100
+	}
+	if pageSize > 1000 {
+		pageSize = 1000
+	}
+	end := offset + pageSize
+	if end > total {
+		end = total
+	}
+	items := make([]MeteringRecord, end-offset)
+	copy(items, matched[offset:end])
+	page := MeteringPage{
+		Items:     items,
+		TotalSize: total,
+	}
+	if end < total {
+		page.NextPageToken = encodeOffset(end)
+	}
+	return page, nil
 }
 
 func (m *MemoryStore) GetIdempotency(_ context.Context, scope, key string, now time.Time) (*IdempotencyRecord, error) {

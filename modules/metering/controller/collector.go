@@ -255,16 +255,17 @@ func (c *Collector) settle(
 	}
 
 	spec := meteringv1alpha1.UsageRecordSpec{
-		Workspace:    obs.Subject.Workspace,
-		Cluster:      cluster,
-		WorkloadKind: obs.Subject.Kind,
-		WorkloadName: obs.Subject.Name,
-		Metric:       obs.Metric,
-		InstanceType: obs.Subject.InstanceType,
-		ResourcePool: obs.Subject.ResourcePool,
-		BillingMode:  obs.Subject.BillingMode,
-		WindowStart:  metav1.NewTime(period),
-		WindowEnd:    ptrTime(end),
+		Workspace:      obs.Subject.Workspace,
+		Cluster:        cluster,
+		WorkloadKind:   obs.Subject.Kind,
+		WorkloadName:   obs.Subject.Name,
+		Metric:         obs.Metric,
+		InstanceType:   obs.Subject.InstanceType,
+		ResourcePool:   obs.Subject.ResourcePool,
+		BillingMode:    obs.Subject.BillingMode,
+		ExternalLabels: wellknown.CloneStringMap(obs.Subject.ExternalLabels),
+		WindowStart:    metav1.NewTime(period),
+		WindowEnd:      ptrTime(end),
 	}
 	quantity, err := meteringpack.QuantityInWindow(obs.Metric, []meteringpack.Observation{*obs}, period, end)
 	if err != nil {

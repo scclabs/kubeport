@@ -151,6 +151,32 @@ func TestResourceQuotaOnlyEmitsConfiguredCaps(t *testing.T) {
 	if ResourceQuota(empty, "acme") != nil {
 		t.Fatal("an empty quota spec must not produce a quota object")
 	}
+
+	// Suspending a workspace acts as a cluster-level freeze primitive: pods are
+	// hard-capped at 0 even when MaxConcurrentJobs is unset, while storage caps
+	// remain preserved so persistent volumes stay intact.
+	frozen := testWorkspace()
+	frozen.Spec.Suspend = true
+	frozenQuota := ResourceQuota(frozen, "acme")
+	if frozenQuota == nil {
+		t.Fatal("suspended workspace must emit a ResourceQuota")
+	}
+	if got := frozenQuota.Spec.Hard["pods"]; got.Value() != 0 {
+		t.Fatalf("suspended pods cap = %s, want 0", got.String())
+	}
+	if got := frozenQuota.Spec.Hard[corev1.ResourceRequestsStorage]; got.String() != "2Gi" {
+		t.Fatalf("suspended storage cap = %s, want 2Gi", got.String())
+	}
+	frozenNoQuota := testWorkspace()
+	frozenNoQuota.Spec.Quota = workspacev1alpha1.WorkspaceQuota{}
+	frozenNoQuota.Spec.Suspend = true
+	fq := ResourceQuota(frozenNoQuota, "acme")
+	if fq == nil {
+		t.Fatal("suspended workspace without quota must still emit a ResourceQuota")
+	}
+	if pods := fq.Spec.Hard["pods"]; pods.Value() != 0 {
+		t.Fatalf("suspended workspace without quota must cap pods at 0, got %s", pods.String())
+	}
 }
 
 func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {

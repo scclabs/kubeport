@@ -345,3 +345,33 @@ func TestMCPLogsImageBuildInventoryAndEnvWorkspace(t *testing.T) {
 		t.Fatalf("expected streamed log text in MCP response, got: %s", responses[2])
 	}
 }
+
+func TestMCPDevBoxCreateEnableContainerBuild(t *testing.T) {
+	var seen []recorded
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, recorded{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"builder","image":"ubuntu:24.04","instanceType":"cpu-2c4g","resourcePool":"cpu-aux","enableContainerBuild":true}}}` + "\n"
+	var out bytes.Buffer
+	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test"}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if len(seen) != 1 || seen[0].Path != "/api/v1/devboxes" {
+		t.Fatalf("unexpected calls: %+v", seen)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(seen[0].Body, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if payload["enableContainerBuild"] != true {
+		t.Fatalf("expected enableContainerBuild=true in MCP devbox create payload, got %s", seen[0].Body)
+	}
+}

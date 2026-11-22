@@ -113,4 +113,5 @@ $ kpctl --workspace team-nlp devbox create llm-lab \
 
 1. **Jupyter / TensorBoard / Gradio 调试端口路由**：在 `DevBox.spec.extraPorts` 中声明目标端口（如 `[6006, 7860, 8888]`），容器内服务需绑定监听 `0.0.0.0` 以便七层网关代理转发。
 2. **容器内有效物理核绑定（`KP_CPUSET`）**：开启 `spec.cpuSet: true` 后，请依据容器内注入的 `KP_CPUSET` 环境变量（解析自 cgroup v2 有效分配核集与 NUMA 亲和拓扑）设置 `OMP_NUM_THREADS` 与 DataLoader `num_workers`，避免误按宿主机总核数创建过多线程引发调度争用。
-3. **本租户镜像仓库免交互推送**：开发机默认注入当前租户的 `kubeport-docker-config` 凭据，在容器内可直接向本租户 Harbor 项目推送自定义镜像，无需手工执行登录命令。
+3. **按需开启容器内安全构建（`--enable-container-build`）**：当需要在开发机终端内手工运行 Rootless BuildKit / `nerdctl` / `crane` 构建并免登录推送镜像至本租户 Harbor 仓库时，创建开发机时传入 `--enable-container-build`（对应 `spec.enableContainerBuild: true`，默认 `false`）。控制面会自动注入 `kubeport-docker-config` 推送凭据（挂载至 `/root/.docker/config.json`）、只读 Rootless BuildKit/`nerdctl` 配置及独立临时构建缓存卷（避免污染持久化系统盘）。
+4. **开发机一键固化镜像（`kpctl image commit` / `:commitImage`）**：将开发机系统盘 `upper/` 增量层直接导出为新镜像由独立无特权 `image-helper` Pod 完成，**与 `enableContainerBuild` 正交且互不依赖**——即使未开启 `--enable-container-build` 或开发机已挂起（`Paused`），仍可直接执行 `kpctl image commit <devbox> --target <image>` 或调用 `POST /v1/workspaces/{ws}/devboxes/{box}:commitImage`。

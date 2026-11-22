@@ -314,3 +314,39 @@ func TestAuthTokenValidatesUnknownContext(t *testing.T) {
 		t.Fatalf("expected UNKNOWN_CONTEXT ui.Error, got %v", err)
 	}
 }
+
+func TestDevBoxCreateEnableContainerBuildFlag(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"metadata":{"name":"box-1"}}`)
+	}))
+	defer srv.Close()
+
+	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
+
+	c1 := NewDevboxCommand(a)
+	c1.SetArgs([]string{"create", "box-default", "--pool", "cpu-aux", "--instance-type", "cpu-2c4g", "--image", "ubuntu:24.04"})
+	if err := c1.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("devbox create default: %v", err)
+	}
+
+	c2 := NewDevboxCommand(a)
+	c2.SetArgs([]string{"create", "box-builder", "--pool", "cpu-aux", "--instance-type", "cpu-2c4g", "--image", "ubuntu:24.04", "--enable-container-build"})
+	if err := c2.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("devbox create --enable-container-build: %v", err)
+	}
+
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(bodies))
+	}
+	if _, set := bodies[0]["enableContainerBuild"]; set {
+		t.Fatalf("default create should omit enableContainerBuild, got %+v", bodies[0])
+	}
+	if bodies[1]["enableContainerBuild"] != true {
+		t.Fatalf("expected enableContainerBuild=true, got %+v", bodies[1])
+	}
+}

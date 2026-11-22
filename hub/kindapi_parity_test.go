@@ -193,3 +193,88 @@ func TestV1JWKSAndMintScopedTokenAliases(t *testing.T) {
 		t.Errorf("expected non-empty access_token in response: %+v", tok)
 	}
 }
+
+func TestResolveCommitTargetAndActionGuard(t *testing.T) {
+	cases := []struct {
+		name string
+		req  commitImageRequest
+		want string
+	}{
+		{name: "explicit targetImage", req: commitImageRequest{TargetImage: "cr.internal/team/app:v2"}, want: "cr.internal/team/app:v2"},
+		{name: "repository and tags", req: commitImageRequest{Repository: "qwen3-train", Tags: []string{"v1.0"}}, want: "qwen3-train:v1.0"},
+		{name: "repository and tag", req: commitImageRequest{Repository: "cr.internal:5000/team/app", Tag: "v3"}, want: "cr.internal:5000/team/app:v3"},
+		{name: "repository with embedded tag", req: commitImageRequest{Repository: "cr.internal:5000/team/app:v4"}, want: "cr.internal:5000/team/app:v4"},
+		{name: "repository default tag", req: commitImageRequest{Repository: "team/app"}, want: "team/app:latest"},
+		{name: "empty", req: commitImageRequest{}, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveCommitTarget(&tc.req); got != tc.want {
+				t.Fatalf("resolveCommitTarget = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/trainjobs/job:commitImage", strings.NewReader(`{}`))
+	if _, err := actionPatch(req, "commitImage"); err == nil {
+		t.Fatal("expected NOT_A_PATCH error when :commitImage reaches actionPatch for non-DevBox")
+	}
+}
+
+func TestDevBoxCommitImageCreatesSnapshotBuild(t *testing.T) {
+	var createdBuild map[string]any
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box-1":
+			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"},"spec":{"workspace":"team-a","image":"harbor.internal/public/pytorch:2.5"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/missing":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/image.scclabs.dev/v1alpha1/namespaces/team-a/imagebuilds":
+			if err := json.NewDecoder(r.Body).Decode(&createdBuild); err != nil {
+				t.Errorf("decode imagebuild: %v", err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(createdBuild)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+		}
+	}))
+	defer kube.Close()
+
+	h := newStandaloneTestHub(t, kube.URL)
+	handler := server.New(h.Routes(), h.log).Handler()
+
+	// Commit succeeds via /v1/workspaces/{ws}/devboxes/{box}:commitImage.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/devboxes/box-1:commitImage",
+		strings.NewReader(`{"repository":"harbor.internal/team-a/qwen3-train","tags":["v1.0"]}`))
+	req.Header.Set("Authorization", "Bearer "+testSecret)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST :commitImage = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	spec, _ := createdBuild["spec"].(map[string]any)
+	if spec["mode"] != "Snapshot" || spec["sourceRef"] != "box-1" || spec["workspace"] != "team-a" {
+		t.Fatalf("unexpected ImageBuild spec: %+v", spec)
+	}
+	if spec["targetImage"] != "harbor.internal/team-a/qwen3-train:v1.0" {
+		t.Fatalf("targetImage = %v", spec["targetImage"])
+	}
+	if spec["baseImage"] != "harbor.internal/public/pytorch:2.5" {
+		t.Fatalf("baseImage should default from DevBox spec.image, got %v", spec["baseImage"])
+	}
+
+	// Missing DevBox returns 404.
+	req404 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/devboxes/missing:commitImage",
+		strings.NewReader(`{"targetImage":"harbor.internal/team-a/app:v1"}`))
+	req404.Header.Set("Authorization", "Bearer "+testSecret)
+	rec404 := httptest.NewRecorder()
+	handler.ServeHTTP(rec404, req404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("missing devbox :commitImage = %d, want 404, body=%s", rec404.Code, rec404.Body.String())
+	}
+}

@@ -176,6 +176,8 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 		h.uploadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodGet && action == "download" && kind.Kind == "SandboxClaim":
 		h.downloadSandbox(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodPost && (action == "commitImage" || action == "commit") && kind.Kind == "DevBox":
+		h.commitDevBoxImage(w, r, sc, target, name, ns)
 	case r.Method == http.MethodPost && action != "":
 		h.actKind(w, r, kind, target, name, action)
 	case r.Method == http.MethodPost:
@@ -382,9 +384,14 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
 			Message: ":" + action + " is only available on a sandbox claim",
 			Hint:    "use the sandbox transfer endpoint on a SandboxClaim"}
+	case "commitImage", "commit":
+		// Handled before this switch for a DevBox (hub/devbox_commit.go).
+		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
+			Message: ":" + action + " is only available on a devbox",
+			Hint:    "use `kpctl image commit <devbox> --target <image>` or POST /v1/workspaces/{ws}/devboxes/{box}:commitImage"}
 	default:
 		return nil, api.BadRequest("unknown action :"+action,
-			"supported: stop, suspend, freeze, start, resume, unsuspend, unfreeze, pause, unpause, scale, rollout, resize, release")
+			"supported: stop, suspend, freeze, start, resume, unsuspend, unfreeze, pause, unpause, scale, rollout, resize, release, commitImage")
 	}
 	patch := map[string]any{"spec": spec}
 	if len(annotations) > 0 {

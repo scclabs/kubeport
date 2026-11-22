@@ -293,3 +293,92 @@ func TestDevBoxRejectsCloudDiskAndMountsGeeseFSObjectStorage(t *testing.T) {
 		t.Fatalf("main container missing HostToContainer mount propagation for %s", devboxpack.ObjectMountsVolumeName)
 	}
 }
+
+// TestDevBoxEnableContainerBuildIntegration exercises spec.enableContainerBuild
+// against a real envtest apiserver with the chart's CRD, verifying that the
+// rootless BuildKit / nerdctl ConfigMap and docker-config secret mount are
+// created and cleanly finalized.
+func TestDevBoxEnableContainerBuildIntegration(t *testing.T) {
+	env := testenv.Start(t)
+	testenv.Manager(t, env, controller.Register)
+	ctx := context.Background()
+
+	ns := wellknown.WorkspaceNamespace("devbox-build-test")
+	if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	if err := env.Client.Create(ctx, &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "small"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 1, Memory: "1Gi"},
+	}); err != nil {
+		t.Fatalf("create instancetype: %v", err)
+	}
+
+	db := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "build-box",
+			Namespace: ns,
+		},
+		Spec: devboxv1alpha1.DevBoxSpec{
+			Workspace:            "devbox-build-test",
+			ResourcePool:         "default",
+			InstanceType:         "small",
+			Image:                "busybox:1.36",
+			EnableContainerBuild: true,
+		},
+	}
+	if err := env.Client.Create(ctx, db); err != nil {
+		t.Fatalf("create devbox with enableContainerBuild: %v", err)
+	}
+
+	key := types.NamespacedName{Namespace: ns, Name: "build-box"}
+	cmKey := types.NamespacedName{Namespace: ns, Name: devboxpack.ContainerBuildConfigMapName(db)}
+	podKey := types.NamespacedName{Namespace: ns, Name: devboxpack.PodName(db)}
+
+	var cm corev1.ConfigMap
+	var pod corev1.Pod
+	testenv.WaitFor(ctx, t, 15*time.Second, func(ctx context.Context) (bool, error) {
+		if err := env.Client.Get(ctx, cmKey, &cm); err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		if err := env.Client.Get(ctx, podKey, &pod); err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	})
+
+	if cm.Data["buildkitd.toml"] == "" || cm.Data["nerdctl.toml"] == "" {
+		t.Fatalf("missing buildkit/nerdctl config in ConfigMap: %+v", cm.Data)
+	}
+	var hasDocker, hasConfig, hasCache bool
+	for _, v := range pod.Spec.Volumes {
+		switch v.Name {
+		case "docker-config":
+			hasDocker = v.Secret != nil && v.Secret.SecretName == wellknown.DevBoxDockerConfigSecret
+		case "container-build-config":
+			hasConfig = v.ConfigMap != nil && v.ConfigMap.Name == cmKey.Name
+		case "container-build":
+			hasCache = v.EmptyDir != nil
+		}
+	}
+	if !hasDocker || !hasConfig || !hasCache {
+		t.Fatalf("pod volumes missing container build wiring: docker=%v config=%v cache=%v", hasDocker, hasConfig, hasCache)
+	}
+
+	if err := env.Client.Delete(ctx, db); err != nil {
+		t.Fatalf("delete devbox: %v", err)
+	}
+	testenv.WaitFor(ctx, t, 15*time.Second, func(ctx context.Context) (bool, error) {
+		err := env.Client.Get(ctx, key, &devboxv1alpha1.DevBox{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	})
+}

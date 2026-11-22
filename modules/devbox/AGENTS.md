@@ -40,8 +40,11 @@ apis/devbox, apis/storage, apis/workspace; StatefulSet/Pod; overlayfs
   both CRD validation and `devboxpack.ValidateVolumes`.
 - Emits the authorized-keys Secret, merged from every `SSHKey` in the workspace,
   so a key added to the tenant reaches running boxes without a rebuild.
-- Consumes `ImagePullSecretName` and `DevBoxDockerConfigSecret` by constant; it
-  never creates registry credentials.
+- Consumes `ImagePullSecretName` by constant, and mounts
+  `DevBoxDockerConfigSecret` plus an owned rootless BuildKit / `nerdctl`
+  ConfigMap (`<devbox>-container-build`) and ephemeral build cache volume only
+  when `spec.enableContainerBuild` is true; it never creates registry
+  credentials.
 - Reads outside its own kinds: pods, the system-disk claim, Services, workspace
   `ObjectMount` CRs and their credential Secrets (`access-key` / `secret-key`),
   and the tenant namespace — which it waits for rather than latching Failed,

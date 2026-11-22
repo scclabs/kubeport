@@ -302,3 +302,126 @@ func TestPodHashChangesOnCrossPoolResize(t *testing.T) {
 		t.Fatal("pod-spec-hash must change when resourcePool changes")
 	}
 }
+
+func TestContainerBuildDisabledByDefault(t *testing.T) {
+	pod := Pod(testBox(), testFlavor())
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == "docker-config" || v.Name == "container-build" || v.Name == "container-build-config" {
+			t.Fatalf("unexpected container build volume %q when enableContainerBuild is false", v.Name)
+		}
+	}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.MountPath == DockerConfigDir || m.MountPath == ContainerBuildDir || m.MountPath == ContainerBuildConfigDir {
+			t.Fatalf("unexpected container build mount %q when enableContainerBuild is false", m.MountPath)
+		}
+	}
+	for _, key := range []string{"KP_CONTAINER_BUILD", "DOCKER_CONFIG", "BUILDKIT_HOST", "BUILDKITD_CONFIG", "NERDCTL_TOML"} {
+		if got, ok := envValue(pod.Spec.Containers[0].Env, key); ok {
+			t.Fatalf("unexpected env %s=%q when enableContainerBuild is false", key, got)
+		}
+	}
+	if pod.Spec.Containers[0].SecurityContext != nil {
+		t.Fatalf("expected nil SecurityContext when enableContainerBuild is false, got %+v", pod.Spec.Containers[0].SecurityContext)
+	}
+}
+
+func TestEnableContainerBuildWiringConfigAndHash(t *testing.T) {
+	baseDB := testBox()
+	disabledPod := Pod(baseDB, testFlavor())
+
+	db := testBox()
+	db.Spec.EnableContainerBuild = true
+	pod := Pod(db, testFlavor())
+
+	if disabledPod.Annotations[wellknown.AnnotationPodSpecHash] == pod.Annotations[wellknown.AnnotationPodSpecHash] {
+		t.Fatal("pod-spec-hash must change when enableContainerBuild toggles")
+	}
+
+	var dockerVol *corev1.SecretVolumeSource
+	var cfgVol *corev1.ConfigMapVolumeSource
+	var cacheVol *corev1.EmptyDirVolumeSource
+	for i := range pod.Spec.Volumes {
+		switch pod.Spec.Volumes[i].Name {
+		case "docker-config":
+			dockerVol = pod.Spec.Volumes[i].Secret
+		case "container-build-config":
+			cfgVol = pod.Spec.Volumes[i].ConfigMap
+		case "container-build":
+			cacheVol = pod.Spec.Volumes[i].EmptyDir
+		}
+	}
+	if dockerVol == nil || dockerVol.SecretName != wellknown.DevBoxDockerConfigSecret {
+		t.Fatalf("docker-config secret volume = %+v, want %q", dockerVol, wellknown.DevBoxDockerConfigSecret)
+	}
+	if len(dockerVol.Items) != 1 || dockerVol.Items[0].Key != corev1.DockerConfigJsonKey || dockerVol.Items[0].Path != "config.json" {
+		t.Fatalf("docker-config items = %+v, want .dockerconfigjson -> config.json", dockerVol.Items)
+	}
+	if cfgVol == nil || cfgVol.Name != ContainerBuildConfigMapName(db) {
+		t.Fatalf("container-build-config volume = %+v, want %q", cfgVol, ContainerBuildConfigMapName(db))
+	}
+	if cacheVol == nil {
+		t.Fatal("expected ephemeral container-build EmptyDir volume")
+	}
+
+	mounts := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		mounts[m.Name] = m
+	}
+	if m, ok := mounts["docker-config"]; !ok || m.MountPath != DockerConfigDir || !m.ReadOnly {
+		t.Fatalf("docker-config mount = %+v", m)
+	}
+	if m, ok := mounts["container-build-config"]; !ok || m.MountPath != ContainerBuildConfigDir || !m.ReadOnly {
+		t.Fatalf("container-build-config mount = %+v", m)
+	}
+	if m, ok := mounts["container-build"]; !ok || m.MountPath != ContainerBuildDir || m.ReadOnly {
+		t.Fatalf("container-build mount = %+v", m)
+	}
+
+	wantEnv := map[string]string{
+		"KP_CONTAINER_BUILD": "1",
+		"DOCKER_CONFIG":      DockerConfigDir,
+		"BUILDKIT_HOST":      ContainerBuildHost,
+		"BUILDKITD_CONFIG":   ContainerBuildConfigDir + "/buildkitd.toml",
+		"NERDCTL_TOML":       ContainerBuildConfigDir + "/nerdctl.toml",
+	}
+	for k, want := range wantEnv {
+		got, ok := envValue(pod.Spec.Containers[0].Env, k)
+		if !ok || got != want {
+			t.Fatalf("env %s = %q (present=%v), want %q", k, got, ok, want)
+		}
+		if _, mutated := db.Spec.Env[k]; mutated {
+			t.Fatalf("Pod must not mutate db.Spec.Env with %s", k)
+		}
+	}
+
+	sc := pod.Spec.Containers[0].SecurityContext
+	if sc == nil {
+		t.Fatal("expected SecurityContext for rootless container build")
+	}
+	if sc.Privileged == nil || *sc.Privileged {
+		t.Fatalf("Privileged = %v, must be explicitly false", sc.Privileged)
+	}
+	if sc.AllowPrivilegeEscalation == nil || !*sc.AllowPrivilegeEscalation {
+		t.Fatalf("AllowPrivilegeEscalation = %v, want true for rootless newuidmap", sc.AllowPrivilegeEscalation)
+	}
+	if sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeUnconfined {
+		t.Fatalf("SeccompProfile = %+v, want Unconfined", sc.SeccompProfile)
+	}
+
+	cm := ContainerBuildConfigMap(db)
+	if cm.Name != "mybox-container-build" || cm.Namespace != "acme" {
+		t.Fatalf("configmap = %s/%s", cm.Namespace, cm.Name)
+	}
+	if cm.Data["buildkitd.toml"] == "" || cm.Data["nerdctl.toml"] == "" {
+		t.Fatalf("expected buildkitd.toml and nerdctl.toml in ConfigMap, got %+v", cm.Data)
+	}
+
+	// Explicit user env overrides are preserved.
+	overrideDB := testBox()
+	overrideDB.Spec.EnableContainerBuild = true
+	overrideDB.Spec.Env = map[string]string{"BUILDKIT_HOST": "tcp://buildkit.internal:1234"}
+	overridePod := Pod(overrideDB, testFlavor())
+	if got, _ := envValue(overridePod.Spec.Containers[0].Env, "BUILDKIT_HOST"); got != "tcp://buildkit.internal:1234" {
+		t.Fatalf("explicit BUILDKIT_HOST override = %q", got)
+	}
+}

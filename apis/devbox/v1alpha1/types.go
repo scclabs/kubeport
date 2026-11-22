@@ -72,6 +72,13 @@ type DevBoxSpec struct {
 	// CPUSet requests exclusive (static) CPU pinning for latency-sensitive work.
 	// +optional
 	CPUSet bool `json:"cpuSet,omitempty"`
+	// EnableContainerBuild enables safe in-devbox container image builds by
+	// mounting the tenant registry push secret (kubeport-docker-config) and
+	// injecting rootless BuildKit / nerdctl configuration. Not required for
+	// `devbox commit` (ImageBuild Snapshot mode), which exports the system disk
+	// from a separate unprivileged helper pod.
+	// +optional
+	EnableContainerBuild bool `json:"enableContainerBuild,omitempty"`
 	// SSHEnabled exposes the box through the cluster SSH gateway.
 	// +kubebuilder:default=true
 	// +optional

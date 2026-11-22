@@ -154,6 +154,16 @@
     white-space: nowrap;
   }
   .header-action-item:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+  .header-action-item.active { color: #fff; font-weight: 500; }
+  .header-action-item.active::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    bottom: 0;
+    height: 4px;
+    background: var(--para-nav-indicator);
+  }
   .bell-wrap { position: relative; display: inline-flex; align-items: center; }
   .badge-count {
     position: absolute;
@@ -193,7 +203,7 @@
     font-weight: 700;
     flex-shrink: 0;
   }
-  .user-name { font-size: 13.5px; color: #fff; max-width: 138px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .user-name { font-size: 13.5px; color: #fff; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .role-pill {
     font-size: 11px;
     padding: 1px 6px;
@@ -202,22 +212,7 @@
     color: #e6f4ff;
     white-space: nowrap;
   }
-  .api-btn {
-    height: 28px;
-    padding: 0 10px;
-    border-radius: 4px;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    background: rgba(255, 255, 255, 0.12);
-    color: #fff;
-    font-size: 12px;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-left: 4px;
-  }
-  .api-btn:hover { background: rgba(255, 255, 255, 0.22); }
-  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: #13ce66; box-shadow: 0 0 0 2px rgba(19, 206, 102, 0.3); }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: #13ce66; box-shadow: 0 0 0 2px rgba(19, 206, 102, 0.3); flex-shrink: 0; }
 
   /* Header Dropdowns */
   .hdr-dropdown {
@@ -733,24 +728,66 @@
   .form-hint { font-size: 12px; color: var(--text-3); margin-top: 4px; }
   .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
-  /* API Inspector Drawer */
+  /* Floating Bottom-Right API Inspector Button & Panel */
+  .api-fab {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 75;
+    height: 38px;
+    padding: 0 14px;
+    border-radius: 20px;
+    border: 1px solid #243041;
+    background: #141c27;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+    transition: transform 0.15s, background 0.15s;
+  }
+  .api-fab:hover { background: #1d2838; transform: translateY(-1px); }
+  .api-fab.active { background: var(--para-primary); border-color: var(--para-primary-hover); }
+  .api-fab-count {
+    font-size: 11px;
+    min-width: 18px;
+    height: 18px;
+    line-height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.16);
+    color: #e2e8f0;
+    text-align: center;
+  }
   .inspector {
-    width: 300px;
+    position: fixed;
+    right: 20px;
+    bottom: 66px;
+    width: 400px;
+    max-width: calc(100vw - 40px);
+    max-height: 520px;
     background: #141c27;
     color: #e2e8f0;
-    border-left: 1px solid #243041;
+    border: 1px solid #243041;
+    border-radius: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
     display: flex;
     flex-direction: column;
-    flex-shrink: 0;
+    z-index: 76;
+    overflow: hidden;
   }
   .inspector.collapsed { display: none; }
-  .inspector-head { padding: 12px 14px; border-bottom: 1px solid #243041; display: flex; justify-content: space-between; align-items: center; }
-  .inspector-body { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; max-height: 760px; }
+  .inspector-head { padding: 11px 14px; border-bottom: 1px solid #243041; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .inspector-body { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; max-height: 440px; }
   .api-entry { background: #1c2636; border: 1px solid #2d3b4e; border-radius: 5px; padding: 9px 10px; font-size: 11.5px; }
   .api-entry-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
   .method { font-weight: 700; padding: 1px 5px; border-radius: 3px; font-size: 10px; }
   .m-POST { background: #004ea2; color: #e6f4ff; }
   .m-GET { background: #22863a; color: #f6ffed; }
+  .m-PATCH { background: #b45309; color: #fef3c7; }
   .m-DELETE { background: #cf1322; color: #fff2f0; }
   .layer-flow { font-size: 11px; color: #80a7d1; margin-bottom: 5px; }
   .api-code { background: #0d131b; padding: 7px 8px; border-radius: 4px; color: #cbd5e1; font-size: 10.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; }
@@ -794,7 +831,8 @@
     .top-nav { display: none; }
     .app-shell { flex-direction: column; }
     .ant-sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
-    .inspector { width: 100%; border-left: none; border-top: 1px solid #243041; }
+    .inspector { right: 12px; bottom: 62px; width: calc(100vw - 24px); }
+    .api-fab { right: 12px; bottom: 14px; }
   }
 </style>
 </head>
@@ -820,9 +858,6 @@
       <button class="top-nav-item" onclick="toast('存量产品：容器云（ai.paratera.com）')">
         <svg class="para-icon"><use href="#icon-yunrongqi"/></svg><span>容器云</span>
       </button>
-      <button class="top-nav-item" onclick="toast('存量产品：昇腾服务器（ai.paratera.com）')">
-        <svg class="para-icon"><use href="#icon-GPU"/></svg><span>昇腾服务器</span>
-      </button>
       <button class="top-nav-item" onclick="toast('存量产品：大模型服务（ai.paratera.com）')">
         <svg class="para-icon"><use href="#icon-AIdamoxing"/></svg><span>大模型</span>
       </button>
@@ -832,21 +867,38 @@
     </nav>
   </div>
 
-  <!-- Exact ai.paratera.com Header Right: 文档 | 费用▾ | 通知 | 账号▾ | API跟踪 -->
+  <!-- Exact ai.paratera.com Header Right: 文档 | 费用▾ | 通知 | 账号▾ -->
   <div class="header-right">
     <button class="header-action-item" onclick="toast('帮助文档：AI 训推平台用户手册')">文档</button>
 
     <div class="hdr-dropdown" id="dd-cost">
-      <button class="header-action-item" onclick="toggleDropdown('dd-cost')">
+      <button class="header-action-item" id="btn-hdr-cost" onclick="toggleDropdown('dd-cost')">
         <span>费用</span>
         <span style="font-size:10px;opacity:0.85;">▾</span>
       </button>
-      <div class="dropdown-menu">
-        <div class="dd-head">主账号可用余额：<strong style="color:var(--para-primary);" id="dd-balance-txt">¥18,600.00</strong></div>
-        <button class="dd-item" onclick="goCost('billing')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-consumption-overview"/></svg>费用总览与账单</span></button>
-        <button class="dd-item" onclick="goCost('billing')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-bill"/></svg>按秒计量与子账号配额</span></button>
+      <div class="dropdown-menu" style="min-width:255px;">
+        <div class="dd-head">
+          <div>主账号可用余额：<strong style="color:var(--para-primary);" id="dd-balance-txt">¥18,600.00</strong></div>
+          <div style="margin-top:4px;display:flex;gap:6px;align-items:center;">
+            <span>当前账号类型：</span>
+            <span class="tag tag-blue" id="dd-cost-role-tag">主账号</span>
+          </div>
+        </div>
+        <button class="dd-item" onclick="goCost('billing')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-consumption-overview"/></svg>费用中心（按秒计量与账单）</span></button>
         <button class="dd-item" onclick="goCost('billing'); simulateRecharge()"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-chongzhi"/></svg>快速充值 (+¥500)</span></button>
         <button class="dd-item" onclick="toast('发票管理：支持对公增值税专票/普票开具')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-fapiaoguanli"/></svg>发票管理</span></button>
+        <div class="dd-divider"></div>
+        <button class="dd-item" onclick="goCost('account', 'subs')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-user"/></svg>账号类型与子账号权限</span></button>
+        <button class="dd-item" onclick="goCost('account', 'ak')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-key"/></svg>AccessKey 与 SSH 密钥</span></button>
+        <div class="dd-divider"></div>
+        <button class="dd-item" onclick="switchRole('master'); closeDropdowns()">
+          <span class="dd-item-left"><svg class="para-icon"><use href="#icon-shimingrenzheng"/></svg>视角：主账号 (zhangming)</span>
+          <span class="tag tag-blue" id="chk-cost-master">当前</span>
+        </button>
+        <button class="dd-item" onclick="switchRole('sub'); closeDropdowns()">
+          <span class="dd-item-left"><svg class="para-icon"><use href="#icon-shimingrenzheng"/></svg>视角：子账号 (liyue)</span>
+          <span class="tag tag-default" id="chk-cost-sub" style="display:none;">当前</span>
+        </button>
       </div>
     </div>
 
@@ -865,7 +917,7 @@
         </div>
         <div style="padding:9px 14px;font-size:12.5px;">
           <div style="font-weight:600;color:var(--text);">[账单提醒] 支持按子账号导出明细 CSV</div>
-          <div style="color:var(--text-3);margin-top:2px;">可在「费用中心」查看各子账号本月消费与配额水位</div>
+          <div style="color:var(--text-3);margin-top:2px;">可在右上角「费用 → 费用中心」查看各子账号本月消费与配额水位</div>
         </div>
       </div>
     </div>
@@ -894,15 +946,10 @@
           <span class="tag tag-default" id="chk-sub" style="display:none;">当前</span>
         </button>
         <div class="dd-divider"></div>
-        <button class="dd-item" onclick="goUserSection('account')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-shimingrenzheng"/></svg>子账号与用户组授权</span></button>
-        <button class="dd-item" onclick="goUserSection('ak')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-key"/></svg>AccessKey 与 SSH 密钥</span></button>
+        <button class="dd-item" onclick="goCost('account', 'subs')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-shimingrenzheng"/></svg>进入费用 → 账号与权限</span></button>
+        <button class="dd-item" onclick="goCost('billing')"><span class="dd-item-left"><svg class="para-icon"><use href="#icon-bill"/></svg>进入费用 → 费用中心</span></button>
       </div>
     </div>
-
-    <button class="api-btn" onclick="toggleInspector()">
-      <span class="live-dot"></span>
-      <span>API 跟踪</span>
-    </button>
   </div>
 </header>
 
@@ -937,21 +984,27 @@
         <span class="menu-item-left"><svg class="para-icon"><use href="#icon-cunchu-cunchuziyuan"/></svg><span>文件存储与模型</span></span>
         <span class="menu-count">5</span>
       </button>
+    </div>
 
-      <div class="menu-group-label">费用与账号</div>
-      <button class="menu-item" data-view="billing" onclick="showView('billing', this)">
+    <div id="sider-cost" style="display:none;">
+      <div class="menu-group-label">费用（平台原有入口）</div>
+      <button class="menu-item active" data-view="billing" onclick="showView('billing', this)">
         <span class="menu-item-left"><svg class="para-icon"><use href="#icon-bill"/></svg><span>费用中心</span></span>
         <span class="menu-count" id="cnt-balance">¥18,600</span>
       </button>
       <button class="menu-item" data-view="account" onclick="showView('account', this)">
-        <span class="menu-item-left"><svg class="para-icon"><use href="#icon-user"/></svg><span>子账号与权限</span></span>
+        <span class="menu-item-left"><svg class="para-icon"><use href="#icon-user"/></svg><span>账号类型与子账号</span></span>
         <span class="menu-count" id="cnt-members">3</span>
+      </button>
+      <div class="menu-group-label">工作台</div>
+      <button class="menu-item" onclick="switchTopNav('aistudio')">
+        <span class="menu-item-left"><svg class="para-icon"><use href="#icon-tuilinengli"/></svg><span>返回 AI 训推平台</span></span>
       </button>
     </div>
 
     <div id="sider-ecs" style="display:none;">
       <div class="menu-group-label">云服务器 (对齐参考)</div>
-      <button class="menu-item active" onclick="showView('ecs')">
+      <button class="menu-item active" data-view="ecs" onclick="showView('ecs', this)">
         <span class="menu-item-left"><svg class="para-icon"><use href="#icon-yunzhuji"/></svg><span>云服务器</span></span>
         <span class="menu-count">2</span>
       </button>
@@ -1060,8 +1113,8 @@
                 <div class="feature-item" onclick="jumpAiView('infer'); openInferCreate()"><svg class="para-icon"><use href="#icon-tuilinengli"/></svg>部署推理服务</div>
                 <div class="feature-item" onclick="jumpAiView('image')"><svg class="para-icon"><use href="#icon-rongqijingxiangfuwu"/></svg>镜像管理</div>
                 <div class="feature-item" onclick="jumpAiView('storage')"><svg class="para-icon"><use href="#icon-cunchu-cunchuziyuan"/></svg>文件存储权限</div>
-                <div class="feature-item" onclick="jumpAiView('account')"><svg class="para-icon"><use href="#icon-user"/></svg>子账号与用户组</div>
-                <div class="feature-item" onclick="jumpAiView('billing')"><svg class="para-icon"><use href="#icon-bill"/></svg>费用账单导出</div>
+                <div class="feature-item" onclick="goCost('account')"><svg class="para-icon"><use href="#icon-user"/></svg>账号类型与子账号</div>
+                <div class="feature-item" onclick="goCost('billing')"><svg class="para-icon"><use href="#icon-bill"/></svg>费用中心与账单</div>
               </div>
             </div>
 
@@ -1883,19 +1936,31 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 8: 子账号与权限 ==================== -->
+      <!-- ==================== VIEW 8: 账号类型与子账号权限 (归属「费用」入口) ==================== -->
       <section class="view" id="view-account">
         <div class="common-container">
           <div class="common-container-title">
             <div class="common-title-main">
               <svg class="para-icon"><use href="#icon-user"/></svg>
-              <span>子账号、用户组与密钥管理</span>
+              <span>账号类型、子账号与权限管理</span>
             </div>
             <div class="common-title-action">
               <button class="btn btn-sm" onclick="openModal('modal-group')">新建用户组并批量授权</button>
               <button class="btn btn-primary btn-sm" onclick="openModal('modal-sub')">+ 添加子账号</button>
             </div>
           </div>
+
+          <div style="background:#f8fafc;border:1px solid var(--border);border-radius:6px;padding:12px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+            <div>
+              <div style="font-weight:600;color:var(--text);">当前账号类型与体系（主账号 + 子账号 · 不区分个人/企业与多工作空间）</div>
+              <div class="cell-sub">主账号统一充值兜底与分配资源池/目录权限；子账号默认仅见本人资源与已授权资源池，可实时切换体验视角。</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button class="pill-btn active" id="acct-type-master" onclick="switchRole('master')">主账号 (zhangming)</button>
+              <button class="pill-btn" id="acct-type-sub" onclick="switchRole('sub')">子账号 (liyue)</button>
+            </div>
+          </div>
+
           <div class="title-tabs">
             <button class="title-tab active" id="tab-acct-subs" onclick="switchAcctTab('subs')">子账号与消费配额</button>
             <button class="title-tab" id="tab-acct-groups" onclick="switchAcctTab('groups')">用户组与批量授权</button>
@@ -1949,19 +2014,28 @@
       </section>
     </main>
   </div>
-
-  <!-- Right L3 -> L2 -> L1 API Inspector -->
-  <aside class="inspector" id="inspector">
-    <div class="inspector-head">
-      <div>
-        <div style="font-size:13px;font-weight:700;color:#fff;">L3 → L2 → L1 API 调用跟踪</div>
-        <div style="font-size:11px;color:#80a7d1;">ai.paratera.com → KubePort Hub → 算力集群</div>
-      </div>
-      <button class="btn btn-sm" style="background:#1e293b;border-color:#334155;color:#cbd5e1;" onclick="clearLogs()">清空</button>
-    </div>
-    <div class="inspector-body" id="api-log"></div>
-  </aside>
 </div>
+
+<!-- Floating Bottom-Right L3 -> L2 -> L1 API Inspector Drawer & Trigger Button -->
+<aside class="inspector collapsed" id="inspector">
+  <div class="inspector-head">
+    <div>
+      <div style="font-size:13px;font-weight:700;color:#fff;">L3 → L2 → L1 API 调用跟踪</div>
+      <div style="font-size:11px;color:#80a7d1;">ai.paratera.com → KubePort Hub → 算力集群</div>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <button class="btn btn-sm" style="background:#1e293b;border-color:#334155;color:#cbd5e1;" onclick="clearLogs()">清空</button>
+      <button class="btn btn-sm" style="background:#1e293b;border-color:#334155;color:#cbd5e1;" onclick="toggleInspector()" title="收起">✕</button>
+    </div>
+  </div>
+  <div class="inspector-body" id="api-log"></div>
+</aside>
+
+<button class="api-fab" id="api-fab" onclick="toggleInspector()" title="打开/收起 L3 → L2 → L1 API 调用跟踪">
+  <span class="live-dot"></span>
+  <span>API 跟踪</span>
+  <span class="api-fab-count" id="api-fab-count">0</span>
+</button>
 
 <!-- Modals -->
 <div class="modal-backdrop" id="modal-image">
@@ -2099,6 +2173,11 @@ const state = {
   quotaTargetIdx: 1
 };
 
+function syncApiCount() {
+  const el = document.getElementById('api-log');
+  const cnt = document.getElementById('api-fab-count');
+  if (el && cnt) cnt.textContent = el.children.length;
+}
 function logApi(method, path, flow, payload) {
   const el = document.getElementById('api-log');
   const t = new Date().toTimeString().slice(0, 8);
@@ -2106,9 +2185,18 @@ function logApi(method, path, flow, payload) {
   d.className = 'api-entry';
   d.innerHTML = `<div class="api-entry-top"><div><span class="method m-${method}">${method}</span> <span class="mono" style="color:#f8fafc;">${path}</span></div><span style="color:#64748b;font-size:10px;">${t}</span></div><div class="layer-flow">${flow}</div><div class="api-code mono">${JSON.stringify(payload, null, 2)}</div>`;
   el.prepend(d);
+  syncApiCount();
 }
-function clearLogs() { document.getElementById('api-log').innerHTML = ''; }
-function toggleInspector() { document.getElementById('inspector').classList.toggle('collapsed'); }
+function clearLogs() {
+  document.getElementById('api-log').innerHTML = '';
+  syncApiCount();
+}
+function toggleInspector() {
+  const ins = document.getElementById('inspector');
+  const fab = document.getElementById('api-fab');
+  const collapsed = ins.classList.toggle('collapsed');
+  if (fab) fab.classList.toggle('active', !collapsed);
+}
 
 let toastTimer;
 function toast(msg) {
@@ -2128,14 +2216,20 @@ function toggleDropdown(id) {
 function closeDropdowns() { document.querySelectorAll('.hdr-dropdown').forEach(d => d.classList.remove('open')); }
 document.addEventListener('click', e => { if (!e.target.closest('.hdr-dropdown')) closeDropdowns(); });
 
-function switchTopNav(section) {
+function switchTopNav(section, targetView) {
   state.topSection = section;
   document.querySelectorAll('.top-nav-item').forEach(b => b.classList.remove('active'));
   const navBtn = document.getElementById('nav-' + section);
   if (navBtn) navBtn.classList.add('active');
+  const costBtn = document.getElementById('btn-hdr-cost');
+  if (costBtn) costBtn.classList.toggle('active', section === 'cost');
 
   const sider = document.getElementById('main-sider');
   const mainC = document.getElementById('main-content');
+  const sAi = document.getElementById('sider-aistudio');
+  const sCost = document.getElementById('sider-cost');
+  const sEcs = document.getElementById('sider-ecs');
+
   if (section === 'overview') {
     sider.classList.add('hidden');
     mainC.classList.add('is-overview');
@@ -2143,31 +2237,37 @@ function switchTopNav(section) {
   } else if (section === 'ecs') {
     sider.classList.remove('hidden');
     mainC.classList.remove('is-overview');
-    document.getElementById('sider-aistudio').style.display = 'none';
-    document.getElementById('sider-ecs').style.display = 'block';
-    showView('ecs');
+    sAi.style.display = 'none';
+    sCost.style.display = 'none';
+    sEcs.style.display = 'block';
+    showView(targetView || 'ecs');
+  } else if (section === 'cost') {
+    sider.classList.remove('hidden');
+    mainC.classList.remove('is-overview');
+    sAi.style.display = 'none';
+    sEcs.style.display = 'none';
+    sCost.style.display = 'block';
+    showView(targetView || 'billing');
   } else {
     sider.classList.remove('hidden');
     mainC.classList.remove('is-overview');
-    document.getElementById('sider-aistudio').style.display = 'block';
-    document.getElementById('sider-ecs').style.display = 'none';
-    showView('pools', document.querySelector('[data-view=pools]'));
+    sAi.style.display = 'block';
+    sCost.style.display = 'none';
+    sEcs.style.display = 'none';
+    showView(targetView || 'pools');
   }
 }
 
 function jumpAiView(id) {
-  switchTopNav('aistudio');
-  showView(id, document.querySelector(`[data-view="${id}"]`));
+  switchTopNav('aistudio', id);
 }
-function goCost(id) {
+function goCost(view, tab) {
   closeDropdowns();
-  jumpAiView(id);
+  switchTopNav('cost', view || 'billing');
+  if (view === 'account' && tab) switchAcctTab(tab);
 }
 function goUserSection(tab) {
-  closeDropdowns();
-  jumpAiView('account');
-  if (tab === 'ak') switchAcctTab('ak');
-  else switchAcctTab('subs');
+  goCost('account', tab === 'ak' ? 'ak' : 'subs');
 }
 
 function showView(id, btn) {
@@ -2220,8 +2320,13 @@ function switchRole(role) {
   document.getElementById('hdr-role-pill').textContent = isM ? '主账号' : '子账号';
   document.getElementById('dd-acct-email').textContent = isM ? 'zhangming@paratera.com' : 'liyue@paratera.com';
   document.getElementById('dd-acct-role').textContent = isM ? '主账号 · 全部可见' : '子账号 · 大模型研发组';
+  document.getElementById('dd-cost-role-tag').textContent = isM ? '主账号 · 全部可见' : '子账号 · 大模型研发组';
   document.getElementById('chk-master').style.display = isM ? 'inline-flex' : 'none';
   document.getElementById('chk-sub').style.display = isM ? 'none' : 'inline-flex';
+  document.getElementById('chk-cost-master').style.display = isM ? 'inline-flex' : 'none';
+  document.getElementById('chk-cost-sub').style.display = isM ? 'none' : 'inline-flex';
+  document.getElementById('acct-type-master').classList.toggle('active', isM);
+  document.getElementById('acct-type-sub').classList.toggle('active', !isM);
   document.getElementById('sub-banner').style.display = isM ? 'none' : 'flex';
 
   document.getElementById('ov-username').textContent = isM ? 'zhangming@paratera.com' : 'liyue@paratera.com';

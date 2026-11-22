@@ -10,7 +10,7 @@
 交互式算法研发的本质矛盾是**“软件环境状态需连续保留数周，而昂贵 GPU 算力的有效活跃占比往往不足 20%”**。`modules/devbox` 从物理原语上拆解为四个独立子平面：
 
 1. **算力生命周期平面**：开机拉起瞬态 Pod 占用节点槽位，关机（`suspend: true`）立即彻底删除 Pod 100% 释放 GPU/CPU/内存槽位，支持在**纯 CPU 资源池 + CPU 规格**（装环境/改代码/数据同步）与 **GPU 资源池 + 1/2/4/8 卡规格**（上卡调试）之间跨池、跨节点无损热切换。
-2. **多层次持久化存储平面**：系统盘 `{devbox}-system` RWO 网络块盘持久化保存用户主目录、Conda/uv/pip 包与 IDE 插件；个人云盘 `CloudDisk`（最多 5 块）保存个人实验资产；共享并行存储 `SharedVolume` 与只读 `PublicData`/`Catalog` 实现与下游分布式训练、推理服务的零拷贝数据贯通。
+2. **多层次持久化存储平面**：系统盘 `{devbox}-system` RWO 网络块盘持久化保存用户主目录、Conda/uv/pip 包与 IDE 插件；**对象存储直挂（基于 [GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar）**支持通过 `kind: objectMount` 引用租户 `ObjectMount` 或通过 `kind: objectStorage` 内联声明 S3/TOS/OSS/MinIO Bucket 直挂，业务主容器保持无特权且不暴露 AK/SK；共享并行存储 `SharedVolume` 与只读 `PublicData`/`Catalog` 实现与下游分布式训练、推理服务的零拷贝数据贯通（`DevBox` 不再支持挂载个人云盘 `CloudDisk`）。
 3. **多协议接入与容器构建平面**：内置 `sshd (:2222)` 联动 `SSHGateway` 单端口用户名路由（兼容 [Cilium BGP](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/) 三层直连与 Overlay 反向隧道），内置 Web Terminal / VS Code Remote-SSH / TensorBoard / Web 端口安全预览（`extraPorts`），并支持按需开启安全容器内构建能力（Rootless BuildKit / `nerdctl` + 免密仓库凭据自动注入）。
 4. **纯 CPU 辅助池分流与零 GPU 隔离平面**：统一复用 `DevBox`（不再维护独立 `AICoder` CRD/控制器），在纯 CPU 辅助资源池（如 `cpu-aux` / `billingMode: free`）配合 CPU `InstanceType`（`gpu` 为 `0` 或省略）与轻量工具箱镜像承接代码同步、公网模型拉取、跨可用区 `rsync` 传输与 `crane` 镜像检查；同时对所有 `gpu == 0` 的 Pod 自动注入 `NVIDIA_VISIBLE_DEVICES=void` 防御性隔离，防止在共享 GPU 节点上误暴露宿主机显卡。
 
@@ -21,13 +21,13 @@ graph TD
 
     subgraph "租户主命名空间 ({workspace})"
         CR["DevBox CR<br/>(GPU 规格 或 纯 CPU 规格)"] --> Ctrl["DevBoxReconciler<br/>(纯函数包 devboxpack)"]
-        Ctrl --> Pod["开发机瞬态 Pod<br/>Init: 环境目录种子初始化<br/>Main: sshd (:2222, oom_score_adj=-500)"]
+        Ctrl --> Pod["开发机瞬态 Pod<br/>Native Sidecar: GeeseFS FUSE (Bidirectional)<br/>Main: sshd (:2222, 无特权, HostToContainer)"]
         Ctrl --> Svc["ClusterIP Service + {box}-hostkey Secret"]
         Ctrl --> SSHR["SSHRoute + 预览 HTTPRoute"]
         Ctrl --> SysPVC["系统盘 RWO PVC: {box}-system<br/>(upper/{root,home,opt-conda,usr-local})"]
         Pod --> SysPVC
         Pod --> Shm["内存共享卷 dshm (50% RAM)"]
-        Pod --> DataVols["SharedVolume / CloudDisk(<=5) / ObjectMount / PublicData"]
+        Pod --> DataVols["SharedVolume / ObjectMount & ObjectStorage (GeeseFS) / PublicData / PVC"]
     end
 
     SSHGW --> Svc --> Pod
@@ -39,13 +39,14 @@ graph TD
 
 ```text
 apis/devbox/v1alpha1/
-  types.go                        # DevBox, DevBoxVolume
+  types.go                        # DevBox, DevBoxVolume, DevBoxObjectStorage
 modules/devbox/
   AGENTS.md
   pkg/devboxpack/
-    devbox.go                     # 纯函数: PodWithPool(box, pool, it)、PodSpecHash(含 pool/flavor)、SystemDiskClaim、Service、IdleDeadline 与 CPU-only NVIDIA_VISIBLE_DEVICES=void 保护
+    devbox.go                     # 纯函数: PodWithObjectMounts/PodWithPool、PodSpecHash(含 pool/flavor/mounts)、SystemDiskClaim、Service、IdleDeadline 与 CPU-only NVIDIA_VISIBLE_DEVICES=void 保护
+    objectmount.go                # 纯函数: GeeseFS 参数生成、Native Sidecar 渲染、MountPropagation 传播目录符号链接与卷校验（拦截 cloudDisk）
   controller/
-    devbox_controller.go          # 生命周期调谐、命名空间等待、RWO 安全解绑跨池/跨规格改配、Finalizer 级联清理与闲置自动关机
+    devbox_controller.go          # 生命周期调谐、命名空间等待、ObjectMount/Secret 解析与 Watch、RWO 安全解绑跨池/跨规格改配、Finalizer 级联清理与闲置自动关机
 ```
 
 ## 3. 完整 CRD Schema 字典契约（`devbox.scclabs.dev/v1alpha1`）
@@ -63,7 +64,7 @@ modules/devbox/
 | `spec.suspend` | `bool` | `false` | **`true` 立即优雅终止计算 Pod 释放全部算力槽位，仅保留系统盘 PVC；`false` 唤醒拉起** |
 | `spec.systemDiskGiB` | `int32` | `100`（`Min=20, Max=4096`） | 持久化系统盘容量，仅支持单向在线调大（调小在准入层显式拦截） |
 | `spec.shmSize` | `*Quantity` | 实例请求内存的 `50%` | 容器共享内存大小（挂载 `medium: Memory` 卷，消除多进程 DataLoader / NCCL `Bus error`） |
-| `spec.volumes[]` | `[]DevBoxVolume` | `cloudDisk` 条目 `<= 5` | 统一挂载 `sharedVolume`、`cloudDisk`（上限 5 块）、`objectMount`、`publicData`、`modelVersion`、`datasetVersion`、`pvc` |
+| `spec.volumes[]` | `[]DevBoxVolume` | `kind` 枚举为 `sharedVolume \| objectMount \| objectStorage \| publicData \| pvc`（不支持 `cloudDisk`） | 统一挂载并行存储 `sharedVolume`、只读 `publicData`、普通 `pvc`，以及基于 [GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar 的直接对象存储挂载（`objectMount` 引用租户 `ObjectMount` CR，`objectStorage` 内联声明 S3/TOS/OSS/MinIO 连接参数与可选本地磁盘缓存） |
 | `spec.sshEnabled` | `bool` | `true` | 是否启动内置 `sshd (:2222)` 并自动创建外部 `SSHRoute` 与 `<name>-hostkey` |
 | `spec.extraPorts[]` | `[]ExtraPort` | 可选（最多 8 个） | 声明需生成受鉴权 Web 预览链接的容器端口（如 `8888` Jupyter、`6006` TensorBoard、`7860` Gradio、`8080` Web IDE） |
 | `spec.cpuSet` | `bool` | `true` | 是否注入容器实际分配物理核与 NUMA 拓扑环境变量（`KP_CPUSET*`） |
@@ -107,10 +108,10 @@ modules/devbox/
 | `Pending` | `spec.suspend == false`，Pod 处于 `PodScheduled=False` | 同步 `{box}-system` PVC、`Service`、`<box>-hostkey` 与 `SSHRoute`；记录 `queuedSince`，透传调度器不可调度原因 | `Pending` (`Queuing`) |
 | `Pending` / `Deploying` | Pod 已绑定节点，Init/容器拉取中 | 解析 `PodStatus` 精确映射 `MountingVolumes` / `PullingImage` / `InitializingEnv`；若命中 `ErrImagePull`/`ImagePullBackOff` 超阈值或启动脚本退出非 0 则转 `Failed` | `Deploying` 或 `Failed` |
 | `Deploying` | Pod `Ready == True` 且 `SSHRoute` `Accepted == True` | 回填 `runningSince`、`sshHost/Port/Username`、`accessURLs` 与初始 `lastActiveAt` | `Running` |
-| `Running` | 用户设置 `spec.suspend = true` **或** 闲置满 `idleShutdownMinutes`（且未处于 `skipIdleShutdownUntil` 豁免期） | 优雅删除计算 Pod（保留 `{box}-system` PVC 与 `CloudDisk`），等待 Pod 消失与 RWO `VolumeAttachment` 解绑 | `Stopping` → `Paused` |
-| `Running` | 用户在线修改 `resourcePool`/`instanceType`（如 `cpu-aux/cpu-2c4g ↔ h800-rdma/gpu-h800-4x`）、`image` 或 `volumes` 导致 `pod-spec-hash` 变化 | **严禁忽略或并发双建 Pod**：先进入 `Stopping` 删除旧 Pod → 轮询确认旧 Pod 彻底移除且旧节点 RWO `VolumeAttachment` 已清理（彻底规避跨节点 `Multi-Attach error`）→ 创建新规格 Pod | `Stopping` → `Deploying` → `Running` |
+| `Running` | 用户设置 `spec.suspend = true` **或** 闲置满 `idleShutdownMinutes`（且未处于 `skipIdleShutdownUntil` 豁免期） | 优雅删除计算 Pod（保留 `{box}-system` PVC 与远端对象存储数据），等待 Pod 消失与 RWO `VolumeAttachment` 解绑 | `Stopping` → `Paused` |
+| `Running` | 用户在线修改 `resourcePool`/`instanceType`（如 `cpu-aux/cpu-2c4g ↔ h800-rdma/gpu-h800-4x`）、`image`、`volumes` 或引用的 `ObjectMount` 导致 `pod-spec-hash` 变化 | **严禁忽略或并发双建 Pod**：先进入 `Stopping` 删除旧 Pod → 轮询确认旧 Pod 彻底移除且旧节点 RWO `VolumeAttachment` 已清理（彻底规避跨节点 `Multi-Attach error`）→ 创建新规格 Pod | `Stopping` → `Deploying` → `Running` |
 | `Paused` | 用户设置 `spec.suspend = false` | 按最新 `Spec` 渲染拉起新 Pod，挂载原 `{box}-system` PVC 完整恢复软件环境 | `Deploying` → `Running` |
-| `任意状态` | `deletionTimestamp != nil`（触发 `devbox.scclabs.dev/finalizer`） | 删除关联 Pod、`SSHRoute`、预览 `HTTPRoute`、`Service`、`<box>-hostkey` 与 `{box}-system` 系统盘 PVC（**绝不删除独立的 `CloudDisk` 与 `SharedVolume`**），确认无残留后移除 Finalizer | `(已销毁)` |
+| `任意状态` | `deletionTimestamp != nil`（触发 `devbox.scclabs.dev/finalizer`） | 删除关联 Pod、`SSHRoute`、预览 `HTTPRoute`、`Service`、`<box>-hostkey` 与 `{box}-system` 系统盘 PVC（**绝不删除独立的 `SharedVolume`、`ObjectMount` 及对象存储桶内数据**），确认无残留后移除 Finalizer | `(已销毁)` |
 
 ## 5. 数据面深水区工程机制（完整还原 `devpilot` 设计细节）
 

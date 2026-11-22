@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -23,11 +24,15 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/devboxpack"
@@ -52,6 +57,7 @@ const (
 	condDisk      = "DiskReady"
 	condSSHConfig = "SSHKeysReady"
 	condPaused    = "Paused"
+	condVolumes   = "VolumesReady"
 )
 
 // RequeueWhileRunning re-checks a running box often enough for idle shutdown
@@ -66,8 +72,29 @@ func (r *DevBoxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&devboxv1alpha1.DevBox{}).
 		Owns(&corev1.Pod{}).
+		Watches(&storagev1alpha1.ObjectMount{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForObjectMount)).
 		Named("devbox").
 		Complete(r)
+}
+
+func (r *DevBoxReconciler) devBoxesForObjectMount(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list devboxv1alpha1.DevBoxList
+	if err := r.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		db := &list.Items[i]
+		for _, v := range db.Spec.Volumes {
+			if v.Kind == "objectMount" && v.Name == obj.GetName() {
+				reqs = append(reqs, reconcile.Request{
+					NamespacedName: types.NamespacedName{Namespace: db.Namespace, Name: db.Name},
+				})
+				break
+			}
+		}
+	}
+	return reqs
 }
 
 // Reconcile drives one DevBox.
@@ -162,13 +189,21 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		Message: "devbox is active", ObservedGeneration: db.Generation,
 	})
 
+	objectMounts, volRes, stop, err := r.resolveVolumes(ctx, &db, base, ns)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if stop {
+		return volRes, nil
+	}
+
 	if err := r.ensureDisk(ctx, &db, ns); err != nil {
 		r.setState(&db, wellknown.PhaseFailed, condDisk, metav1.ConditionFalse, "DiskApplyFailed", err.Error())
 		return ctrl.Result{}, r.writeStatus(ctx, &db, base)
 	}
 	r.setState(&db, wellknown.PhaseStarting, condDisk, metav1.ConditionTrue, "Ready", "system disk is bound")
 
-	recreating, hash, err := r.ensurePod(ctx, &db, poolSpec, &it.Spec, ns)
+	recreating, hash, err := r.ensurePod(ctx, &db, poolSpec, &it.Spec, objectMounts, ns)
 	if err != nil {
 		r.setState(&db, wellknown.PhaseFailed, condPod, metav1.ConditionFalse, "PodApplyFailed", err.Error())
 		return ctrl.Result{}, r.writeStatus(ctx, &db, base)
@@ -306,11 +341,115 @@ func (r *DevBoxReconciler) ensureDisk(ctx context.Context, db *devboxv1alpha1.De
 	return nil
 }
 
+// resolveVolumes validates DevBox volume declarations, fetches any referenced
+// ObjectMount CRs from the workspace namespace, and checks that referenced
+// object-storage credential Secrets exist and carry access-key / secret-key.
+func (r *DevBoxReconciler) resolveVolumes(
+	ctx context.Context,
+	db, base *devboxv1alpha1.DevBox,
+	ns string,
+) (objectMounts map[string]*storagev1alpha1.ObjectMount, res ctrl.Result, stop bool, err error) {
+	if len(db.Spec.Volumes) == 0 {
+		return nil, ctrl.Result{}, false, nil
+	}
+
+	objectMounts = make(map[string]*storagev1alpha1.ObjectMount)
+	for i := range db.Spec.Volumes {
+		v := &db.Spec.Volumes[i]
+		if v.Kind != "objectMount" {
+			continue
+		}
+		if _, loaded := objectMounts[v.Name]; loaded {
+			continue
+		}
+		var om storagev1alpha1.ObjectMount
+		if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: v.Name}, &om); getErr != nil {
+			if apierrors.IsNotFound(getErr) {
+				r.setState(db, wellknown.PhasePending, condVolumes, metav1.ConditionFalse, "ObjectMountNotFound",
+					fmt.Sprintf("objectMount %q does not exist in namespace %s", v.Name, ns))
+				if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
+					return nil, ctrl.Result{}, true, writeErr
+				}
+				return nil, ctrl.Result{RequeueAfter: 15 * time.Second}, true, nil
+			}
+			return nil, ctrl.Result{}, true, fmt.Errorf("get objectmount %s/%s: %w", ns, v.Name, getErr)
+		}
+		omCopy := om
+		objectMounts[v.Name] = &omCopy
+	}
+
+	resolved, valErr := devboxpack.ValidateVolumes(db, objectMounts)
+	if valErr != nil {
+		reason := "InvalidVolume"
+		if errors.Is(valErr, devboxpack.ErrUnsupportedVolumeKind) {
+			reason = "UnsupportedVolumeKind"
+		}
+		r.setState(db, wellknown.PhaseFailed, condVolumes, metav1.ConditionFalse, reason, valErr.Error())
+		if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
+			return nil, ctrl.Result{}, true, writeErr
+		}
+		return nil, ctrl.Result{}, true, nil
+	}
+
+	checkedSecrets := make(map[string]struct{}, len(resolved))
+	for i := range resolved {
+		m := &resolved[i]
+		if m.CredentialSecretRef == "" {
+			continue
+		}
+		if _, seen := checkedSecrets[m.CredentialSecretRef]; seen {
+			continue
+		}
+		var sec corev1.Secret
+		if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: m.CredentialSecretRef}, &sec); getErr != nil {
+			if apierrors.IsNotFound(getErr) {
+				r.setState(db, wellknown.PhasePending, condVolumes, metav1.ConditionFalse, "CredentialSecretNotFound",
+					fmt.Sprintf("credential secret %q for object mount %q does not exist in namespace %s", m.CredentialSecretRef, m.Name, ns))
+				if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
+					return nil, ctrl.Result{}, true, writeErr
+				}
+				return nil, ctrl.Result{RequeueAfter: 15 * time.Second}, true, nil
+			}
+			return nil, ctrl.Result{}, true, fmt.Errorf("get credential secret %s/%s: %w", ns, m.CredentialSecretRef, getErr)
+		}
+		if !secretHasKey(&sec, devboxpack.SecretKeyAccessKey) || !secretHasKey(&sec, devboxpack.SecretKeySecretKey) {
+			r.setState(db, wellknown.PhaseFailed, condVolumes, metav1.ConditionFalse, "InvalidCredentialSecret",
+				fmt.Sprintf("credential secret %q must contain %q and %q keys", m.CredentialSecretRef, devboxpack.SecretKeyAccessKey, devboxpack.SecretKeySecretKey))
+			if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
+				return nil, ctrl.Result{}, true, writeErr
+			}
+			return nil, ctrl.Result{}, true, nil
+		}
+		checkedSecrets[m.CredentialSecretRef] = struct{}{}
+	}
+
+	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
+		Type: condVolumes, Status: metav1.ConditionTrue, Reason: "Ready",
+		Message:            fmt.Sprintf("validated %d volume(s) (%d geesefs object mount(s))", len(db.Spec.Volumes), len(resolved)),
+		ObservedGeneration: db.Generation,
+	})
+	return objectMounts, ctrl.Result{}, false, nil
+}
+
+func secretHasKey(sec *corev1.Secret, key string) bool {
+	if len(sec.Data[key]) > 0 {
+		return true
+	}
+	return sec.StringData[key] != ""
+}
+
 // ensurePod creates the pod when missing and performs safe hash-driven
 // replacement when the spec (flavor, image, volumes) changes, waiting for RWO
 // VolumeAttachment detachment before launching the replacement pod.
-func (r *DevBoxReconciler) ensurePod(ctx context.Context, db *devboxv1alpha1.DevBox, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string) (recreating bool, hash string, err error) {
-	desired := devboxpack.PodWithPool(db, pool, it)
+func (r *DevBoxReconciler) ensurePod(
+	ctx context.Context,
+	db *devboxv1alpha1.DevBox,
+	pool *workspacev1alpha1.ResourcePoolSpec,
+	it *workspacev1alpha1.InstanceTypeSpec,
+	objectMounts map[string]*storagev1alpha1.ObjectMount,
+	ns string,
+) (recreating bool, hash string, err error) {
+	desired := devboxpack.PodWithObjectMounts(db, pool, it, objectMounts)
 	hash = desired.Annotations[wellknown.AnnotationPodSpecHash]
 
 	var cur corev1.Pod

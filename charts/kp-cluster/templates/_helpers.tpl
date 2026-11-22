@@ -19,6 +19,15 @@ exactly that failure.
 {{- printf "%s/image-helper:%s" .Values.image.registry $tag -}}
 {{- end -}}
 
+{{- define "kp-cluster.geesefsImage" -}}
+{{- if .Values.image.geesefsImage -}}
+{{- .Values.image.geesefsImage -}}
+{{- else -}}
+{{- $tag := .Values.image.tag | default .Chart.AppVersion -}}
+{{- printf "%s/geesefs:%s" .Values.image.registry $tag -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "kp-cluster.labels" -}}
 app.kubernetes.io/name: kubeport
 app.kubernetes.io/instance: {{ .Release.Name }}

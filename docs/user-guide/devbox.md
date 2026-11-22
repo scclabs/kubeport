@@ -55,7 +55,29 @@ $ kpctl --workspace team-nlp devbox ssh llm-lab -- nvidia-smi
 | :--- | :--- | :--- | :--- |
 | **持久化系统盘** | 独立块存储 PVC `{devbox}-system`（`upper/` 增量层，默认 `100GiB`），**挂起、唤醒、跨池/跨规格迁移均完整保留**，随 `DevBox` 删除而回收 | Conda / uv 虚拟环境、编译算子库、Shell/IDE 配置、轻量调试源码 | **切勿向系统盘写入数十 GB 权重或大型语料**，保持增量层精简以便秒级快照导出为训练镜像 |
 | **共享并行存储 (`SharedVolume`)** | Lustre / GPFS 全闪并行文件系统，同租户跨开发机、训练、推理多节点并发互通 | 基础与微调权重、训练语料、Checkpoint 归档、多机共享工程目录 | 手动挂起开发机前请确认无未刷盘的后台写操作 |
-| **个人独占块盘 (`CloudDisk`)** | 高 IOPS RWO 块存储 PVC，删除开发机时默认独立保留（`deleteWithOwner: false`） | 个人长期实验中间产物、海量零碎特征缓存文件 | 同一时刻仅绑定单台实例，重挂至其他实例前需先解绑 |
+| **对象存储直挂 (`ObjectMount` / `objectStorage`, GeeseFS)** | 基于 [GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar 直挂 S3/TOS/OSS/MinIO Bucket；远端对象存储数据独立持久化，支持可选本地磁盘缓存（`cacheSizeGiB`），主容器保持无特权且不暴露 AK/SK | 海量原始数据集、远程模型权重、跨集群/跨可用区共享归档文件 | 适合高吞吐顺序读与中大文件读写；高随机小文件写入场景建议使用系统盘或共享并行存储 |
+
+> **说明**：`DevBox` 不再支持挂载个人云盘 `CloudDisk`；如需长期保存或跨实例共享实验数据，请直接使用对象存储直挂（`objectMount` / `objectStorage`）或 `SharedVolume`。
+
+#### 通过 CLI 或 YAML 直接挂载对象存储
+
+```console
+# 方式一：引用租户空间内已创建的 ObjectMount CR
+$ kpctl --workspace team-nlp devbox create llm-lab \
+    --pool h800-rdma \
+    --instance-type gpu-h800-1x \
+    --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
+    --object-mount training-bucket:/mnt/s3-data:ro
+
+# 方式二：内联声明 S3 兼容对象存储（无需预先创建 ObjectMount CR）
+$ kpctl --workspace team-nlp devbox create llm-lab \
+    --pool h800-rdma \
+    --instance-type gpu-h800-1x \
+    --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
+    --object-storage endpoint=https://s3.amazonaws.com,bucket=my-datasets,prefix=nlp/v1,region=us-east-1,secret=s3-creds,mountPath=/mnt/datasets,cacheGiB=20,ro=true
+```
+
+凭据 Secret（如 `s3-creds`）需位于同租户命名空间且包含 `access-key` 与 `secret-key` 两个键；公开匿名只读桶可省略 `secret` 参数。
 
 ### 2.3 挂起释放算力与 CPU ↔ GPU 跨池无损热切换
 

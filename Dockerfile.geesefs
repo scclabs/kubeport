@@ -1,0 +1,33 @@
+# The GeeseFS FUSE sidecar image for direct object storage mounts in DevBox pods.
+#
+# Built separately from the root distroless Dockerfile because GeeseFS requires
+# fusermount (/etc/fuse.conf with user_allow_other) and a minimal POSIX shell
+# for staging mountpoint creation, startup /proc/mounts probing, and preStop
+# unmount cleanup.
+ARG ALPINE_VERSION=3.21
+ARG GEESEFS_VERSION=v0.43.9
+
+FROM alpine:${ALPINE_VERSION}
+ARG TARGETARCH
+ARG GEESEFS_VERSION=v0.43.9
+
+LABEL org.opencontainers.image.title="kubeport geesefs" \
+      org.opencontainers.image.source="https://github.com/scclabs/kubeport" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+RUN apk add --no-cache ca-certificates fuse mailcap && \
+    sed -i 's/^#user_allow_other/user_allow_other/' /etc/fuse.conf && \
+    grep -q '^user_allow_other' /etc/fuse.conf || echo 'user_allow_other' >> /etc/fuse.conf
+
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) sha256="8253f0bad8070f504b3ca94a76919d9617252e7ffae04efca9ca54d5cfbaaca8" ;; \
+      arm64) sha256="d2a47ea0833c2369e1f7ba92cada1c8caadd0e91144f4219fd0ce6a483e52461" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    wget -qO /usr/local/bin/geesefs \
+      "https://github.com/yandex-cloud/geesefs/releases/download/${GEESEFS_VERSION}/geesefs-linux-${TARGETARCH}"; \
+    echo "${sha256}  /usr/local/bin/geesefs" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/geesefs
+
+ENTRYPOINT ["/usr/local/bin/geesefs"]

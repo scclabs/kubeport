@@ -3,14 +3,14 @@
 欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库（全套架构、部署、接口、运维、使用与子模块设计文档）。本项目基于计算机系统与大规模分布式调度的**第一性原理**构建，贯彻**“单集群优先、多集群作为可选扩展”**的架构原则：
 - **层 1 · 单集群产品无关技术底座（默认首选：`charts/kp-cluster` + `api.enabled=true`）**：在单个 Kubernetes / K3s 算力集群内直接部署 11 个自治 Operator 与无状态 API 网关（`kp-hub --mode=standalone`），**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**即可对外提供 `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、不透明业务标签透传（`externalLabels`）、Workspace 欠费冻结（`:suspend`/`:freeze` 仅清零计算 Pod 保留存储）、标准化故障码（`diagnosisCode`）、可配置品牌/CLI 标识（`--brand-name`/`--cli-binary`）与纯物理计量 Outbox 导出（`/v1/metering/records`）；
 - **层 2 · 多集群联邦内核（可选扩展：`charts/kp-hub --mode=fleet`）**：复用完全一致的 REST / STS / CLI 契约，按需接入多套集群（`DIRECT` / mTLS `:9443` 反向隧道）与单套 PostgreSQL 持久化调谐引擎，提供全局两级租户（`/v1/tenants*`、`DIRECT`/`WHOLESALE`/`SUB_TENANT` 最大深度 1、`:suspend`/`:resume`）、集群锚定路由队列（`/v1/workspaces/{ws}/routingQueues*`）与游标增量纯物理计量聚合（`/v1/tenants/{tenant}/meteringRecords`）；
-- **层 3 · 商业产品层（独立于核心底座之外，只通过 `/v1` REST 对接）**：负责账号/实名、双录钱包、定价与促销活动、工单发票与面向终端客户的控制台体验；本仓库另附公司基于 `https://ai.paratera.com` 建设自有云原生 AI 研发平台（面向 C 端个人/科研与 B 端企业用户，一期不含第三方分销/OEM）的完整 **PRD 与可交互原型演示** 供产品经理评审参考；
+- **层 3 · 商业产品层（独立于核心底座之外，只通过 `/v1` REST 对接）**：负责平台自身主/子账号、用户组与资源池/存储目录授权、计费账单/子账号消费配额与欠费止损，以及面向终端用户的 AI 训推控制台体验；本仓库另附公司基于 `https://ai.paratera.com` 建设自有 **AI 训推平台**（复用既有 `#004ea2` 视觉规范与「主账号 + 子账号」协同模型，聚焦训推功能点与精确计费）的完整 **PRD 与可交互原型演示** 供产品经理评审参考；
 - **内部算力执行面**：算力集群内的 Kubernetes Operator 套件与 `*.scclabs.dev/v1alpha1` CRD 作为自治执行引擎，由 API 网关经集群内 per-caller RBAC 模拟统一驱动，**不向租户或第三方平台直接暴露底层 `kube-apiserver`**；
 - **只做计量，不做计价**：层 1 与层 2 全栈不内置套餐捆绑、阶梯定价、货币金额或钱包扣款策略，仅输出不可篡改的客观物理计量流水（集群本地 `UsageRecord` / 联邦 `metering_records`）与生命周期风控原语。
 
 ## 1. 按读者角色推荐阅读路线
 
-- **产品经理与商业化方案评审（层 3 · `ai.paratera.com` 自有产品）**：
-  1. [并行智算云（`ai.paratera.com`）云原生 AI 研发平台 PRD](./product/paratera-ai-cloud-prd.md) $\rightarrow$ 2. [并行智算云可交互产品原型演示 (`paratera-ai-cloud-demo.html`)](./product/paratera-ai-cloud-demo.html) $\rightarrow$ 3. [总体架构设计（三层边界定位）](./architecture/overview.md)
+- **产品经理与产品方案评审（层 3 · `ai.paratera.com` AI 训推平台）**：
+  1. [并行智算云（`ai.paratera.com`）AI 训推平台 PRD](./product/paratera-ai-cloud-prd.md) $\rightarrow$ 2. [并行智算云 AI 训推平台可交互演示 (`paratera-ai-cloud-demo.html`)](./product/paratera-ai-cloud-demo.html) $\rightarrow$ 3. [总体架构设计（三层边界定位）](./architecture/overview.md)
 - **单集群平台部署与基础设施运维工程师（首选起步）**：
   1. [总体架构设计](./architecture/overview.md) $\rightarrow$ 2. [单集群基础设施环境准备与 `charts/kp-cluster` 部署指南](./deployment/operator-integration.md) $\rightarrow$ 3. [单集群一体化部署与第三方 API 对接指南](./deployment/standalone-and-demo.md) $\rightarrow$ 4. [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./deployment/production-operations-and-ha.md)
 - **第三方业务平台与 API 集成工程师（单集群 & 多集群统一契约）**：
@@ -20,12 +20,12 @@
 - **算法工程师与 AI Agent 开发者**：
   1. [端到端 AI 工作流快速上手](./user-guide/quickstart.md) $\rightarrow$ 2. [交互式开发机 (`DevBox`)](./user-guide/devbox.md) $\rightarrow$ 3. [分布式训练与压测](./user-guide/training.md) $\rightarrow$ 4. [推理服务部署](./user-guide/inference.md) $\rightarrow$ 5. [日志检索、GPU/LLM 监控与故障诊断](./user-guide/observability-and-diagnostics.md)
 
-## 1.5 产品与商业化参考（Layer 3 示例：`https://ai.paratera.com`）
+## 1.5 产品设计参考（Layer 3 示例：`https://ai.paratera.com`）
 
 | 文档类型 | 文件路径 | 核心内容概要 |
 | :--- | :--- | :--- |
-| **产品需求文档（PRD）** | [并行智算云云原生 AI 研发平台 PRD (`product/paratera-ai-cloud-prd.md`)](./product/paratera-ai-cloud-prd.md) | 基于公司已有 `https://ai.paratera.com` 增设云原生 AI 研发平台的完整 PRD，聚焦**自有产品服务 C 端个人/科研与 B 端企业用户**（一期明确不含第三方分销/二道贩卖与 OEM），覆盖信息架构、P0/P1 功能验收标准、双录钱包、硬件故障自动免单与欠费保盘冻结闭环、KPI 与演进路线图 |
-| **交互原型演示（Demo）** | [并行智算云产品经理交互演示 (`product/paratera-ai-cloud-demo.html`)](./product/paratera-ai-cloud-demo.html) | 零外部 CDN 单文件可交互 HTML 原型：内置 C 端/企业视角切换、4 区域离散可启动库存、DevBox 启停/跨池改配/固化镜像/STS-SSH、训练硬件故障自动免单模拟、推理金丝雀切流滑块、双录账本与欠费一键 `:suspend`/`:resume` 演示、促销活动与实时 L3→L2→L1 API 透视器 |
+| **产品需求文档（PRD）** | [并行智算云 AI 训推平台 PRD (`product/paratera-ai-cloud-prd.md`)](./product/paratera-ai-cloud-prd.md) | 严格对齐 `https://ai.paratera.com` 既有 `.para` 视觉风格与「主账号 + 子账号」体系，聚焦**训推平台核心产品功能点**（算力池与离散可启动库存、DevBox、TrainJob/超参组、InferService、四模镜像与同区团队共享、ParaFS 目录级 RO/RW 存储与模型目录）、**5 项团队协同增强**（用户组批量授权、成员用卡统计、离职移交与 30s 密钥回收等）与**主/子账号精确计费、子账号消费配额、故障自动免单与欠费保盘冻结闭环**（不含第三方账号分销与营销活动） |
+| **交互原型演示（Demo）** | [并行智算云 AI 训推平台交互演示 (`product/paratera-ai-cloud-demo.html`)](./product/paratera-ai-cloud-demo.html) | 复刻 `ai.paratera.com` 顶栏 `#004ea2` + 浅色左侧菜单与 Ant Design 表格卡片风格的离线单文件可交互原型：支持**主账号 / 子账号视角切换**，覆盖算力资源池与成员用卡统计、开发机、训练与超参组、推理服务灰度切流、四模镜像与团队共享、目录级存储权限与免开机文件浏览、主/子账号精确计费/消费配额/欠费冻结、用户组批量授权/离职移交及实时 L3→L2→L1 API 跟踪 |
 
 ## 2. 总体架构、安全与部署运维指南
 

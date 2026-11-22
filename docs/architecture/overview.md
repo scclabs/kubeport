@@ -26,7 +26,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **层 1 · 单集群技术底座** | `charts/kp-cluster` + `kp-hub --mode=standalone` | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；**单集群原生 `Tenant` CRD 与 `Tenant Admin` 委派权限**（免外放集群超管，支持同租户 Kueue `Cohort` 借用与租户级保盘级联冻结）；不透明 `externalLabels` 透传；归一化 `diagnosisCode`；可配置 `--brand-name`/`--cli-binary`；纯物理 `UsageRecord` 72h Outbox 导出（`/v1/metering/records`、`/v1/tenants/{tenant}/meteringRecords`） | 严禁内置账号注册、定价、余额、优惠券、渠道抽佣或产品 UI 耦合；多集群联邦专用路由（`:join`、`routingQueues`）返回 `501 STANDALONE_MODE` | 公司内部多部门共享集群、垂直 AI 平台、独立算力集群对外租户交付 |
 | **层 2 · 多集群联邦内核** | `charts/kp-hub --mode=fleet` + 单 PostgreSQL | 跨地域/BYOC/K3s 集群纳管与 mTLS `:9443` 反向隧道；全网离散 `Startable` 库存聚合；跨集群两级商业租户（`DIRECT`/`WHOLESALE`/`SUB_TENANT` 强制深度 ≤ 1）与 `:suspend`/`:resume` 风控止损；集群锚定路由队列（`/v1/workspaces/{ws}/routingQueues*`）；纯物理秒级计量切片聚合（`/v1/tenants/{tenant}/meteringRecords`） | **只做计量，不做计价**（`metering_records` 严格不含 `amount`/`currency`）；不承载支付网关、发票、营销活动、客服工单等强业务状态 | 多地域算力聚合管控、企业多租户平台与渠道底座 |
-| **层 3 · 商业产品层** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com`） | 账号体系/实名认证、双录钱包与充值发票、定价目录与阶梯/包月/促销活动、硬件故障自动免单与欠费催缴、C 端/企业端统一体验；仅通过标准 `/v1` REST API 对接层 1 或层 2 | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 产品经理与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
+| **层 3 · 商业产品层** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com` AI 训推平台） | 自身平台主/子账号与用户组管理、资源池/存储目录级授权、复式账本与按秒精确计费/子账号消费配额、硬件故障自动免单与欠费保盘冻结、训推一体化控制台体验；仅通过标准 `/v1` REST API 对接层 1 或层 2 | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 产品经理与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
 
 ## 2. 默认推荐架构：单集群极简三层拓扑（`charts/kp-cluster` + `api.enabled=true`）
 

@@ -46,6 +46,8 @@ type Account struct {
 	// PasswordHash is a bcrypt hash. Plaintext is rejected at load time so an
 	// operator who pastes a password learns it immediately.
 	PasswordHash string `json:"passwordHash" yaml:"passwordHash"`
+	// Tenant optionally scopes this account to one organizational Tenant.
+	Tenant string `json:"tenant,omitempty" yaml:"tenant,omitempty"`
 	// Groups and the scope lists mean exactly what they do on a key: the same
 	// Principal is what the session carries and what the spoke impersonates.
 	Groups     []string `json:"groups,omitempty" yaml:"groups,omitempty"`
@@ -105,10 +107,11 @@ func (a *Account) validate() error {
 
 // principal builds the identity a login confers.
 func (a *Account) principal() *identity.Principal {
-	user, tenant, _ := strings.Cut(a.Name, "@")
+	user, keyID, _ := strings.Cut(a.Name, "@")
 	return &identity.Principal{
 		User:       user,
-		KeyID:      tenant,
+		KeyID:      keyID,
+		Tenant:     a.Tenant,
 		Groups:     a.Groups,
 		Workspaces: a.Workspaces,
 		Clusters:   a.Clusters,
@@ -150,6 +153,7 @@ type session struct {
 type signedSessionClaims struct {
 	User       string   `json:"u"`
 	KeyID      string   `json:"k,omitempty"`
+	Tenant     string   `json:"t,omitempty"`
 	Groups     []string `json:"g,omitempty"`
 	Workspaces []string `json:"w,omitempty"`
 	Clusters   []string `json:"c,omitempty"`
@@ -210,6 +214,7 @@ func (s *sessions) issuePrincipal(p *identity.Principal, now time.Time) (string,
 		claims := signedSessionClaims{
 			User:       p.User,
 			KeyID:      p.KeyID,
+			Tenant:     p.Tenant,
 			Groups:     p.Groups,
 			Workspaces: p.Workspaces,
 			Clusters:   p.Clusters,
@@ -278,6 +283,7 @@ func (s *sessions) verifySigned(token string, now time.Time) (*identity.Principa
 	return &identity.Principal{
 		User:       claims.User,
 		KeyID:      claims.KeyID,
+		Tenant:     claims.Tenant,
 		Groups:     claims.Groups,
 		Workspaces: claims.Workspaces,
 		Clusters:   claims.Clusters,

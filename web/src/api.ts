@@ -94,6 +94,9 @@ export interface Whoami {
   user?: string;
   keyID?: string;
   principal?: string;
+  tenant?: string;
+  adminTenants?: string[];
+  platformAdmin?: boolean;
   groups?: string[];
   workspaces?: string[];
   clusters?: string[];

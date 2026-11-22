@@ -116,10 +116,23 @@ var catalog = map[string]SchemaEntry{
 			"waitPolicy": {Type: "string", Enum: []string{"Immediate", "WaitForWarm"}},
 		},
 	},
+	"tenant": {
+		Kind: "Tenant", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"displayName":          {Type: "string", Required: true},
+			"admins":               {Type: "[]string", Note: "global login identities delegated tenant-admin privileges (e.g. alice@acme)"},
+			"allowedResourcePools": {Type: "[]string", Note: "resource pools this tenant's workspaces may reference (empty = all shared pools)"},
+			"allowedStoragePools":  {Type: "[]string", Note: "storage pools this tenant's workspaces may reference"},
+			"quota":                {Type: "object", Note: "{maxWorkspaces, maxGPU, maxGPUHoursPerMonth, maxStorageGiB, maxConcurrentJobs}"},
+			"suspend":              {Type: "boolean", Note: "cascade-suspends all workspaces owned by this tenant (pods=0) while preserving storage"},
+			"externalLabels":       {Type: "map[string]string", Note: "opaque upstream org / CRM metadata echoed verbatim"},
+		},
+	},
 	"workspace": {
 		Kind: "Workspace", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
 			"displayName":   {Type: "string", Required: true},
+			"tenant":        {Type: "string", Note: "owning Tenant CRD name on this cluster (optional for single-tenant clusters)"},
 			"members":       {Type: "[]object"},
 			"resourcePools": {Type: "[]string"},
 			"quota":         {Type: "object"},
@@ -295,6 +308,7 @@ var SpecTypes = map[string]string{
 	"rljob":          "RLJobSpec",
 	"sandboxpool":    "SandboxPoolSpec",
 	"sandboxclaim":   "SandboxClaimSpec",
+	"tenant":         "TenantSpec",
 	"workspace":      "WorkspaceSpec",
 	"instancetype":   "InstanceTypeSpec",
 	"sshkey":         "SSHKeySpec",

@@ -81,6 +81,9 @@ type Principal struct {
 	// KeyID is the control-plane grouping a user belongs to, e.g. "acme".
 	// It is what makes the impersonated username unique across tenants.
 	KeyID string `json:"keyID,omitempty" yaml:"keyID,omitempty"`
+	// Tenant optionally binds this credential to one organizational Tenant
+	// (single-cluster Tenant CRD or fleet TenantRecord).
+	Tenant string `json:"tenant,omitempty" yaml:"tenant,omitempty"`
 	// Groups are extra groups the caller belongs to, in addition to the
 	// tenant group the hub derives from the workspace it targets.
 	Groups []string `json:"groups,omitempty" yaml:"groups,omitempty"`
@@ -90,6 +93,73 @@ type Principal struct {
 	// Clusters restricts which ManagedClusters the key may reach. Empty
 	// means every registered cluster.
 	Clusters []string `json:"clusters,omitempty" yaml:"clusters,omitempty"`
+}
+
+const (
+	// GroupPlatformAdmin marks a cluster-wide platform administrator.
+	GroupPlatformAdmin = "kp:platform-admin"
+	// GroupTenantAdminPrefix prefixes per-tenant delegated admin groups.
+	GroupTenantAdminPrefix = "kp:tenant-admin:"
+	// GroupTenantAdmin is the shorthand group combined with Principal.Tenant.
+	GroupTenantAdmin = "kp:tenant-admin"
+)
+
+// AdminTenants returns the deduplicated list of Tenant names this principal is
+// delegated to administer via `kp:tenant-admin:<tenant>` (or `kp:tenant-admin`
+// paired with Principal.Tenant).
+func (p *Principal) AdminTenants() []string {
+	if p == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			return
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	for _, g := range p.Groups {
+		if strings.HasPrefix(g, GroupTenantAdminPrefix) {
+			add(strings.TrimPrefix(g, GroupTenantAdminPrefix))
+		} else if g == GroupTenantAdmin && p.Tenant != "" {
+			add(p.Tenant)
+		}
+	}
+	return out
+}
+
+// IsTenantAdmin reports whether the principal is delegated admin rights for tenant.
+func (p *Principal) IsTenantAdmin(tenant string) bool {
+	if p == nil || tenant == "" {
+		return false
+	}
+	for _, t := range p.AdminTenants() {
+		if t == tenant {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPlatformAdmin reports whether the principal holds unrestricted platform-level
+// administrative authority (explicitly via kp:platform-admin, or an unscoped
+// administrative key with no tenant/workspace/cluster restriction).
+func (p *Principal) IsPlatformAdmin() bool {
+	if p == nil {
+		return false
+	}
+	for _, g := range p.Groups {
+		if g == GroupPlatformAdmin {
+			return true
+		}
+	}
+	if p.Tenant != "" || len(p.AdminTenants()) > 0 {
+		return false
+	}
+	return len(p.Workspaces) == 0 && len(p.Clusters) == 0
 }
 
 // Key is one stored API key. Only a hashed form is ever compared; the plain
@@ -255,6 +325,19 @@ func (p *Principal) For(cluster, workspace string) (Impersonation, error) {
 	user := p.QualifiedUser()
 	groups := []string{GroupRelay}
 	groups = append(groups, relayableGroups(p.Groups)...)
+	for _, t := range p.AdminTenants() {
+		g := GroupTenantAdminPrefix + t
+		present := false
+		for _, existing := range groups {
+			if existing == g {
+				present = true
+				break
+			}
+		}
+		if !present {
+			groups = append(groups, g)
+		}
+	}
 	if workspace != "" {
 		groups = append(groups, "kp:workspace:"+workspace)
 	}

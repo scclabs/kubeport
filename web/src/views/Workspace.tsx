@@ -159,6 +159,7 @@ function WorkspaceIndex({
                   <tr>
                     <th>Name</th>
                     <th>Display name</th>
+                    <th>Tenant</th>
                     <th>Pools</th>
                     <th>Members</th>
                     <th>Phase</th>
@@ -171,6 +172,7 @@ function WorkspaceIndex({
                     const m = metaOf(w);
                     const phase = phaseOf(w);
                     const displayName = String(getPath(w, "spec.displayName") ?? "—");
+                    const tenantName = String(getPath(w, "spec.tenant") ?? "");
                     const pools = getPath(w, "spec.resourcePools");
                     const members = getPath(w, "spec.members");
                     const suspended = getPath(w, "spec.suspend") === true;
@@ -182,6 +184,7 @@ function WorkspaceIndex({
                           </button>
                         </td>
                         <td>{displayName}</td>
+                        <td className="mono">{tenantName || "—"}</td>
                         <td className="mono">{Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "—"}</td>
                         <td className="mono">{Array.isArray(members) ? members.length : 0}</td>
                         <td>

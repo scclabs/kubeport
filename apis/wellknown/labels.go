@@ -43,6 +43,8 @@ const (
 )
 
 const (
+	// LabelTenant marks the owning Tenant organizational boundary.
+	LabelTenant = "workspace.scclabs.dev/tenant"
 	// LabelWorkspace marks the owning tenant project (the primary Namespace name).
 	LabelWorkspace = "workspace.scclabs.dev/name"
 	// LabelCluster marks the compute cluster / availability zone the object lives in.
@@ -158,6 +160,8 @@ const (
 )
 
 const (
+	// FinalizerTenant guards cleanup of Tenant-scoped RBAC objects on deletion.
+	FinalizerTenant = "workspace.scclabs.dev/tenant-finalizer"
 	// FinalizerWorkspace guards deletion ordering of a tenant namespace.
 	FinalizerWorkspace = "workspace.scclabs.dev/finalizer"
 	// FinalizerImageBuild guards remote build execution until the image is committed.

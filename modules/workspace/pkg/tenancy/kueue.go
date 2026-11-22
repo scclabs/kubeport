@@ -46,6 +46,13 @@ func ClusterQueueName(namespace, name string) string {
 // GPU-shaped; CPU and memory follow from the flavor table, and Kueue only
 // needs the scarce resource to make fair-sharing decisions correct.
 func ClusterQueue(q *workspacev1alpha1.Queue, queueName, flavor string) *unstructured.Unstructured {
+	return ClusterQueueWithCohort(q, queueName, flavor, "", "")
+}
+
+// ClusterQueueWithCohort projects a Queue onto a Kueue ClusterQueue optionally
+// attached to a Tenant borrowing Cohort so peer Workspaces in the same Tenant
+// can share idle GPUs without leaking across Tenants.
+func ClusterQueueWithCohort(q *workspacev1alpha1.Queue, queueName, flavor, cohort, tenant string) *unstructured.Unstructured {
 	nominal := q.Spec.NominalQuota
 	if nominal <= 0 {
 		nominal = 1
@@ -58,18 +65,23 @@ func ClusterQueue(q *workspacev1alpha1.Queue, queueName, flavor string) *unstruc
 		quota["borrowingLimit"] = int64(q.Spec.BorrowLimit)
 	}
 
-	obj := &unstructured.Unstructured{Object: map[string]any{}}
-	obj.SetGroupVersionKind(ClusterQueueGVK)
-	obj.SetName(ClusterQueueName(q.Namespace, q.Name))
-	obj.SetLabels(map[string]string{
+	labels := map[string]string{
 		wellknown.LabelWorkspace:       q.Spec.Workspace,
 		wellknown.LabelResourcePool:    q.Spec.ResourcePool,
 		"app.kubernetes.io/managed-by": "kubeport",
-	})
+	}
+	if tenant != "" {
+		labels[wellknown.LabelTenant] = tenant
+	}
+
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetGroupVersionKind(ClusterQueueGVK)
+	obj.SetName(ClusterQueueName(q.Namespace, q.Name))
+	obj.SetLabels(labels)
 	if queueName != "" {
 		obj.SetAnnotations(map[string]string{"kubeport.scclabs.dev/queue": queueName})
 	}
-	obj.Object["spec"] = map[string]any{
+	spec := map[string]any{
 		"namespaceSelector": map[string]any{
 			"matchLabels": map[string]any{wellknown.LabelWorkspace: q.Spec.Workspace},
 		},
@@ -82,6 +94,10 @@ func ClusterQueue(q *workspacev1alpha1.Queue, queueName, flavor string) *unstruc
 			"withinClusterQueue": kueuePreemption(q.Spec.PreemptionPolicy),
 		},
 	}
+	if cohort != "" {
+		spec["cohort"] = cohort
+	}
+	obj.Object["spec"] = spec
 	return obj
 }
 

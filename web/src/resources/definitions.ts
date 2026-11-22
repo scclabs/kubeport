@@ -15,11 +15,12 @@ export const CATEGORIES: Array<{ id: ResourceCategory; label: string; subtitle: 
   { id: "catalog", label: "Models & Datasets", subtitle: "models, versions, datasets, public data" },
   { id: "images", label: "Images & Registry", subtitle: "cluster images, registries, repos, builds" },
   { id: "storage", label: "Storage", subtitle: "shared volumes, cloud disks, object mounts" },
-  { id: "tenancy", label: "Cluster & Tenancy", subtitle: "workspaces, pools, flavors, queues, ssh keys" },
+  { id: "tenancy", label: "Cluster & Tenancy", subtitle: "tenants, workspaces, pools, flavors, queues, ssh keys" },
   { id: "ops", label: "Gateway & Metering", subtitle: "metering, usage records, ssh gateways, routes" },
 ];
 
 export type LookupSource =
+  | "tenants"
   | "workspaces"
   | "resourcepools"
   | "instancetypes"
@@ -169,10 +170,79 @@ export function phaseOf(obj: Record<string, unknown>): string {
   return "";
 }
 
-// ---- all 30 Layer 1 KubePort resources -------------------------------------
+// ---- all 31 Layer 1 KubePort resources -------------------------------------
 
 export const RESOURCES: ResourceDef[] = [
   // ==================== 1. Tenancy & Capacity ====================
+  {
+    id: "tenants",
+    kind: "Tenant",
+    singular: "tenant",
+    apiVersion: "workspace.scclabs.dev/v1alpha1",
+    label: "Tenants",
+    category: "tenancy",
+    namespaced: false,
+    description:
+      "Single-cluster organizational isolation boundary: delegated Tenant Admins, pool allowlists, Kueue Cohort, and aggregate quotas.",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      { label: "Cohort", mono: true, value: (o) => str(o, "status.cohort") },
+      {
+        label: "Workspaces",
+        mono: true,
+        value: (o) => {
+          const count = numVal(o, "status.workspaceCount");
+          const max = numVal(o, "spec.quota.maxWorkspaces");
+          return max > 0 ? `${count}/${max}` : String(count);
+        },
+      },
+      {
+        label: "GPUs",
+        mono: true,
+        value: (o) => {
+          const alloc = numVal(o, "status.allocatedGPU");
+          const max = numVal(o, "spec.quota.maxGPU");
+          return max > 0 ? `${alloc}/${max}` : String(alloc);
+        },
+      },
+      {
+        label: "Suspended",
+        mono: true,
+        value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no"),
+      },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "Acme AI Corp" },
+      {
+        path: "admins",
+        label: "Tenant admins (CSV)",
+        type: "csv",
+        placeholder: "alice@acme.com, bob@acme.com",
+        help: "Users delegated Tenant Admin RBAC (may create/manage workspaces under this tenant without platform-admin access)",
+      },
+      {
+        path: "allowedResourcePools",
+        label: "Allowed resource pools (CSV)",
+        type: "csv",
+        placeholder: "h100-pool, cpu-shared (empty = all pools)",
+      },
+      {
+        path: "allowedStoragePools",
+        label: "Allowed storage pools (CSV)",
+        type: "csv",
+        placeholder: "lustre-fast (empty = all pools)",
+      },
+      { path: "quota.maxWorkspaces", label: "Max workspaces", type: "number", placeholder: "10" },
+      { path: "quota.maxGPU", label: "Max GPUs", type: "number", placeholder: "64" },
+      { path: "quota.maxGPUHoursPerMonth", label: "Max GPU hours / mo", type: "number", placeholder: "20000" },
+      { path: "quota.maxStorageGiB", label: "Max storage GiB", type: "number", placeholder: "50000" },
+      { path: "quota.maxConcurrentJobs", label: "Max concurrent jobs", type: "number", placeholder: "64" },
+    ],
+    actions: [
+      { id: "suspend", label: "Suspend", verb: "suspend", show: (o) => !boolVal(o, "spec.suspend") },
+      { id: "resume", label: "Resume", verb: "resume", show: (o) => boolVal(o, "spec.suspend") },
+    ],
+  },
   {
     id: "workspaces",
     kind: "Workspace",
@@ -181,9 +251,10 @@ export const RESOURCES: ResourceDef[] = [
     label: "Workspaces",
     category: "tenancy",
     namespaced: false,
-    description: "Tenant isolation boundary: namespace, RBAC members, resource pools, and quota ceilings.",
+    description: "Project isolation boundary: namespace, RBAC members, resource pools, and quota ceilings.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
+      { label: "Tenant", mono: true, value: (o) => str(o, "spec.tenant") },
       {
         label: "Pools",
         mono: true,
@@ -205,6 +276,14 @@ export const RESOURCES: ResourceDef[] = [
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "AI Research Team" },
+      {
+        path: "tenant",
+        label: "Tenant",
+        type: "lookup",
+        lookup: "tenants",
+        placeholder: "optional owning tenant",
+        help: "Bind this workspace to a single-cluster Tenant for delegated admin isolation and Kueue Cohort sharing",
+      },
       { path: "resourcePools", label: "Resource pools (CSV)", type: "csv", placeholder: "rtx5090-gpu, cpu-shared" },
       { path: "storagePools", label: "Storage pools (CSV)", type: "csv", placeholder: "lustre-fast" },
       { path: "imageRegistry", label: "Image registry", type: "lookup", lookup: "imageregistries", placeholder: "default" },

@@ -539,6 +539,11 @@ function Sidebar({ route, fleet, workspace }: { route: Route; fleet: Fleet; work
             <div className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
               {fleet.whoami.user}
             </div>
+            {fleet.whoami.tenant || (fleet.whoami.adminTenants && fleet.whoami.adminTenants.length > 0) ? (
+              <div className="mono muted" style={{ fontSize: 11, overflow: "hidden", textOverflow: "ellipsis" }}>
+                tenant: {fleet.whoami.tenant || fleet.whoami.adminTenants?.join(", ")}
+              </div>
+            ) : null}
           </div>
         ) : null}
         <div>

@@ -190,70 +190,64 @@ func Build() map[string]any {
 			map[string]any{"200": jsonResponse("A page of pure physical metering records.", map[string]any{"$ref": "#/components/schemas/MeteringPage"})}),
 	}
 	paths["/v1/tenants"] = map[string]any{
-		"get": operation("Tenants", "v1 list tenants", "List federated tenants (fleet mode only; returns 501 in standalone mode).",
+		"get": operation("Tenants", "v1 list tenants", "List tenants (backed by local Tenant CRDs in standalone mode or fleet tenant store in fleet mode).",
 			[]any{
-				queryParam("parent_tenant_id", "filter sub-tenants by parent tenant ID"),
+				queryParam("parent_tenant_id", "filter sub-tenants by parent tenant ID (fleet mode)"),
 				queryParam("tenant_type", "filter by DIRECT, WHOLESALE, or SUB_TENANT"),
 				queryParam("status", "filter by ACTIVE or SUSPENDED"),
 			},
 			map[string]any{
-				"200": jsonResponse("Federated tenants.", map[string]any{
+				"200": jsonResponse("Tenants visible to the caller.", map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Tenant"}},
 						"total": map[string]any{"type": "integer"},
 					},
 				}),
-				"501": errorResponse("Not available in standalone mode."),
 			}),
-		"post": operation("Tenants", "v1 create tenant", "Create or update a federated tenant (supports DIRECT, WHOLESALE, and 1-level SUB_TENANT).",
+		"post": operation("Tenants", "v1 create tenant", "Create or update a tenant (local Tenant CRD in standalone mode; DIRECT, WHOLESALE, and 1-level SUB_TENANT in fleet mode).",
 			[]any{idempotencyKeyParam()},
 			map[string]any{
 				"201": jsonResponse("The created tenant.", map[string]any{"$ref": "#/components/schemas/Tenant"}),
 				"400": errorResponse("Invalid tenant payload or hierarchy depth > 1."),
-				"501": errorResponse("Not available in standalone mode."),
+				"501": errorResponse("WHOLESALE/SUB_TENANT hierarchy requires fleet mode."),
 			}, map[string]any{"$ref": "#/components/schemas/Tenant"}),
 	}
 	paths["/v1/tenants/{tenant}"] = map[string]any{
-		"get": operation("Tenants", "v1 get tenant", "Read one federated tenant by ID or slug.",
+		"get": operation("Tenants", "v1 get tenant", "Read one tenant by ID or slug.",
 			[]any{tenantPathParam()},
 			map[string]any{
 				"200": jsonResponse("The tenant.", map[string]any{"$ref": "#/components/schemas/Tenant"}),
 				"404": errorResponse("No such tenant."),
-				"501": errorResponse("Not available in standalone mode."),
 			}),
-		"delete": operation("Tenants", "v1 delete tenant", "Delete one federated tenant record.",
+		"delete": operation("Tenants", "v1 delete tenant", "Delete one tenant (Platform Admin only).",
 			[]any{tenantPathParam()},
 			map[string]any{
 				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
-				"501": errorResponse("Not available in standalone mode."),
 			}),
 	}
 	paths["/v1/tenants/{tenant}:suspend"] = map[string]any{
-		"post": operation("Tenants", "v1 suspend tenant", "Suspend a federated tenant (e.g. for arrearage or risk control) and report affected workspaces.",
+		"post": operation("Tenants", "v1 suspend tenant", "Suspend a tenant (cascade-suspends owned workspaces in standalone mode) and report affected workspaces.",
 			[]any{tenantPathParam(), idempotencyKeyParam()},
 			map[string]any{
 				"200": jsonResponse("Updated tenant and affected workspaces.", map[string]any{"type": "object"}),
 				"404": errorResponse("No such tenant."),
-				"501": errorResponse("Not available in standalone mode."),
 			}, optionalBody()),
 	}
 	paths["/v1/tenants/{tenant}:resume"] = map[string]any{
-		"post": operation("Tenants", "v1 resume tenant", "Resume a previously suspended federated tenant.",
+		"post": operation("Tenants", "v1 resume tenant", "Resume a previously suspended tenant.",
 			[]any{tenantPathParam(), idempotencyKeyParam()},
 			map[string]any{
 				"200": jsonResponse("Updated tenant and affected workspaces.", map[string]any{"type": "object"}),
 				"404": errorResponse("No such tenant."),
-				"501": errorResponse("Not available in standalone mode."),
 			}, optionalBody()),
 	}
 	paths["/v1/tenants/{tenant}/meteringRecords"] = map[string]any{
-		"get": operation("Tenants", "v1 list tenant metering records", "Cursor-paginated pure physical metering records for a tenant (optionally including sub-tenants).",
-			append([]any{tenantPathParam(), queryParam("include_sub_tenants", "set true to include child SUB_TENANT records")}, meteringRecordParams...),
+		"get": operation("Tenants", "v1 list tenant metering records", "Cursor-paginated pure physical metering records for a tenant (accessible by Platform Admin or that tenant's Tenant Admin).",
+			append([]any{tenantPathParam(), queryParam("include_sub_tenants", "set true to include child SUB_TENANT records (fleet mode)")}, meteringRecordParams...),
 			map[string]any{
 				"200": jsonResponse("A page of pure physical metering records.", map[string]any{"$ref": "#/components/schemas/MeteringPage"}),
 				"404": errorResponse("No such tenant."),
-				"501": errorResponse("Not available in standalone mode."),
 			}),
 	}
 	paths["/v1/workspaces/{workspace}/routingQueues"] = map[string]any{
@@ -371,12 +365,15 @@ func componentSchemas() map[string]any {
 		"Principal": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"principal":  map[string]any{"type": "string", "description": "user@tenant, the impersonated identity"},
-				"user":       map[string]any{"type": "string"},
-				"keyID":      map[string]any{"type": "string"},
-				"groups":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"workspaces": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"clusters":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"principal":     map[string]any{"type": "string", "description": "user@tenant, the impersonated identity"},
+				"user":          map[string]any{"type": "string"},
+				"keyID":         map[string]any{"type": "string"},
+				"tenant":        map[string]any{"type": "string"},
+				"adminTenants":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"platformAdmin": map[string]any{"type": "boolean"},
+				"groups":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"workspaces":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"clusters":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			},
 		},
 		"ClusterListItem": map[string]any{

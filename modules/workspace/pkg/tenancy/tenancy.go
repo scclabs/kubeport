@@ -69,11 +69,15 @@ func RoleBindingName(role string) string {
 
 // NamespaceLabels are the labels every tenant namespace carries.
 func NamespaceLabels(ws *workspacev1alpha1.Workspace) map[string]string {
-	return map[string]string{
+	labels := map[string]string{
 		wellknown.LabelWorkspace:       ws.Name,
 		"app.kubernetes.io/part-of":    "kubeport",
 		"app.kubernetes.io/managed-by": "kubeport",
 	}
+	if ws.Spec.Tenant != "" {
+		labels[wellknown.LabelTenant] = ws.Spec.Tenant
+	}
+	return labels
 }
 
 // Roles returns the sorted set of roles referenced by members.
@@ -360,8 +364,15 @@ const QuotaName = "kp-tenant-quota"
 // ws.Spec.Suspend is true, where pods is hard-capped at 0 as the cluster-level
 // freeze enforcement primitive (blocking new compute while keeping storage).
 func ResourceQuota(ws *workspacev1alpha1.Workspace, namespace string) *corev1.ResourceQuota {
+	return ResourceQuotaFor(ws, namespace, ws.Spec.Suspend)
+}
+
+// ResourceQuotaFor derives namespace hard limits using an explicit effective
+// suspended flag so Tenant-level cascade suspend can freeze pods=0 without
+// mutating ws.Spec.Suspend.
+func ResourceQuotaFor(ws *workspacev1alpha1.Workspace, namespace string, suspended bool) *corev1.ResourceQuota {
 	hard := corev1.ResourceList{}
-	if ws.Spec.Suspend {
+	if suspended {
 		hard["pods"] = *resource.NewQuantity(0, resource.DecimalSI)
 	} else if n := ws.Spec.Quota.MaxConcurrentJobs; n > 0 {
 		hard["pods"] = *resource.NewQuantity(int64(n), resource.DecimalSI)
@@ -386,7 +397,13 @@ func ResourceQuota(ws *workspacev1alpha1.Workspace, namespace string) *corev1.Re
 
 // Phase projects the workspace spec plus readiness into a status phase.
 func Phase(ws *workspacev1alpha1.Workspace, ready bool) string {
-	if ws.Spec.Suspend {
+	return PhaseFor(ws, ready, ws.Spec.Suspend)
+}
+
+// PhaseFor projects readiness and effective suspension (direct or inherited
+// from owning Tenant) into a workspace status phase.
+func PhaseFor(_ *workspacev1alpha1.Workspace, ready, suspended bool) string {
+	if suspended {
 		return "Suspended"
 	}
 	if !ready {

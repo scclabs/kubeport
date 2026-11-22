@@ -34,14 +34,28 @@ graph TD
     WS --> Queue
 ```
 
-### 1.1 可选多集群扩展：两级 `Tenant`、全局 `Workspace` 与集群锚定 `Queue` 投影
+### 1.1 单集群原生 `Tenant`（Layer 1）与可选多集群扩展（Layer 2）
 
-在默认的单集群部署（`charts/kp-cluster` + `kp-hub --mode=standalone`）下，`Workspace`、`ResourcePool` 与 `Queue` 直接在当前集群内自治闭环，**无需外部 PostgreSQL 或多集群投影**。
-
-当按需启用多集群联邦扩展（独立部署 `kp-hub --mode=fleet` + 可选单 PG，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）时，业务侧可面向**跨集群全局 `Workspace`** 操作，而物理集群归属则由下挂的 **`Queue` 锚定**：
+在默认的单集群部署（`charts/kp-cluster` + `kp-hub --mode=standalone`）下，**单集群即原生支持集群作用域 `Tenant` CRD（`workspace.scclabs.dev/v1alpha1`）与租户管理员（`Tenant Admin`）委派模型**，无需外部 PostgreSQL 或多集群中控即可在一套物理集群上安全承接多个独立租户（企业/部门/课题组），避免将集群超管权限（`kp:platform-admin`）外放：
 
 ```text
-Tenant (DIRECT / WHOLESALE / SUB_TENANT: 计费、冻结与批发总配额边界)
+Platform Admin (集群超管：管理 Node / ResourcePool / InstanceType / Tenant 及总配额)
+  └── Tenant CRD (Cluster-Scoped: 租户总配额、允许资源池白名单、Kueue Cohort、级联冻结与租户管理员)
+        ├── Tenant Admin (kp:tenant-admin:{tenant}: 仅可管理本租户下的 Workspace / Queue / 成员，不可修改自身配额或跨租户越权)
+        └── Workspace (spec.tenant = {tenant}，向后兼容省略为默认单租户)
+              ├── Namespace {ws} + {ws}-build (携带 workspace.scclabs.dev/tenant 标签)
+              └── Queue ──► Kueue ClusterQueue (spec.cohort = kp-tenant-{tenant}，实现同租户跨空间空闲借用)
+```
+
+核心治理能力：
+- **三层权责分离**：`Platform Admin` 管控物理资源池与 `Tenant` 边界；`Tenant Admin`（通过 `Tenant.spec.admins[]` 或 `kp:tenant-admin:{tenant}` 组委派）只能只读查看自身 `Tenant`，并在 `allowedResourcePools` 与 `quota.maxWorkspaces` 边界内自助管理本租户 `Workspace` 与 `Queue`；`Workspace` 成员仅在各自命名空间内按 `owner / admin / member / viewer` 运作；
+- **同租户 Kueue `Cohort` 错峰借用**：`QueueReconciler` 读取所属 `Workspace.spec.tenant`，自动将投影出的 Kueue `ClusterQueue` 加入 `kp-tenant-{tenant}` `cohort`，实现同一租户下多个项目空间之间的空闲 GPU 安全借用而不跨租户泄漏；
+- **租户级保盘级联冻结**：当 `Tenant.spec.suspend: true`（例如经 `POST /v1/tenants/{tenant}:suspend` 触发）时，所有归属该租户的 `Workspace` 自动以有效冻结态生效（`ResourceQuota` 强制 `pods=0`、`Phase=Suspended`，保留全部存储 PVC 与子空间原始 `spec.suspend` 字段），解冻后无损恢复。
+
+当按需启用多集群联邦扩展（独立部署 `kp-hub --mode=fleet` + 可选单 PG，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）时，`Tenant` 概念无缝上升为跨集群两级商业租户（`DIRECT` / `WHOLESALE` / `SUB_TENANT`），业务侧面向**跨集群全局 `Workspace`** 操作，而物理集群归属由下挂的 **`Queue`（`routingQueues`）锚定**：
+
+```text
+Tenant (DIRECT / WHOLESALE / SUB_TENANT: 跨集群计量、冻结与批发总配额边界)
   └── 全局 Workspace (PG 唯一事实源，确定性命名空间 k8s_namespace = ws-{id}，透传 external_labels)
         ├── Queue 1 [绑定 bj01 集群 - RTX5090 池]  ──► Sync Engine 推送至 bj01 集群 Namespace + Kueue LocalQueue
         └── Queue 2 [绑定 ulcb02 集群 - H100 IB 池] ──► Sync Engine 推送至 ulcb02 集群 Namespace + Kueue LocalQueue
@@ -54,18 +68,19 @@ Tenant (DIRECT / WHOLESALE / SUB_TENANT: 计费、冻结与批发总配额边界
 
 ```text
 apis/workspace/v1alpha1/
-  types.go                        # Workspace, ResourcePool, InstanceType, Queue, SSHKey
+  types.go                        # Tenant, Workspace, ResourcePool, InstanceType, Queue, SSHKey
 modules/workspace/
   AGENTS.md
   pkg/
     instancetype/                 # 继承自 wutz/workspace/pkg/instancetype: Class 自动推导、PodRequests 与 Startable 计算
-    tenancy/                      # 纯函数渲染: Namespace、二维 RBAC、ResourceQuota、NetworkPolicy、SSHKey Secret 聚合
+    tenancy/                      # 纯函数渲染: Tenant Admin RBAC、Namespace、二维 RBAC、ResourceQuota、Kueue Cohort、SSHKey Secret
     kf/                           # 继承自 wutz/workspace/pkg/kf: Kueue v1beta2 非结构化投影与 Kubeflow Trainer v2 只读 RBAC
   controller/
-    workspace_controller.go       # 调谐主空间 {ws}、构建空间 {ws}-build、ImageRegistry/default、RBAC、配额与网络隔离
+    tenant_controller.go          # 调谐 Tenant 状态聚合（下属 Workspace、AllocatedGPU、Cohort）与受限 TenantAdmin RBAC
+    workspace_controller.go       # 调谐主空间 {ws}、构建空间 {ws}-build、Tenant 级联冻结/池白名单校验、RBAC、配额与网络隔离
     resourcepool_controller.go    # 节点污点同步、池健康水位聚合与各规格实时可启动数 status.startableByInstanceType 回写
     instancetype_controller.go    # 静态规格合法性校验与可选基于集群 GPU Class 的动态规格派生
-    queue_controller.go           # Kueue ResourceFlavor / ClusterQueue / LocalQueue 双向状态映射
+    queue_controller.go           # Kueue ResourceFlavor / ClusterQueue (含 Tenant Cohort) / LocalQueue 双向状态映射
     sshkey_controller.go          # OpenSSH 公钥指纹计算 (SHA256) 与租户级 kubeport-ssh-authorized-keys 实时热聚合
 ```
 

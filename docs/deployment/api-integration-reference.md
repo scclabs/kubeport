@@ -5,8 +5,8 @@
 > **单集群优先与接口边界说明**：
 > - **同一契约同时服务单集群与多集群扩展**：无论是**单集群无状态默认部署**（`charts/kp-cluster` `api.enabled=true` / `kp-hub --mode=standalone`，零外部数据库、零反向隧道）还是**多集群联邦扩展**（`charts/kp-hub --mode=fleet`），对外暴露的均为同一套 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
 > - 底层算力集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或租户开放直连对接**；
-> - **单集群即开即用范围（已实现）**：运行中实例已通过 `GET /v1/openapi.json` 完整暴露 `GET /v1/version`（含可配置 `brand` 标识，`--brand-name`/`--cli-binary`）、`/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`（单集群自动返回本地逻辑集群视图）、`/v1/inventory`、`/v1/metering`、`/v1/metering/records`、`/v1/workspaces/{workspace}/metering`、`/v1/workspaces/{workspace}/meteringRecords`、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`queues`、`rljobs`、`sandboxclaims`，均支持 `externalLabels` 透传与 `diagnosisCode` 投影）及 `/v1/apply` 等核心接口；
-> - **多集群联邦扩展范围（已实现，单集群确定性返回 `501 STANDALONE_MODE`）**：`POST /v1/clusters:join`、两级租户与风控（`GET/POST /v1/tenants`、`GET/DELETE /v1/tenants/{tenant}`、`POST /v1/tenants/{tenant}:suspend` / `:resume`、`GET /v1/tenants/{tenant}/meteringRecords`）以及跨集群锚定路由队列注册表（`GET/POST /v1/workspaces/{workspace}/routingQueues`、`GET/DELETE /v1/workspaces/{workspace}/routingQueues/{queue}`，与命名空间级 CRD `/v1/workspaces/{workspace}/queues` 互不冲突）均已接入运行实例与 `GET /v1/openapi.json`；其余高阶规划路由（如 `/v1/principals`、`POST ...:instantiateTemplate`）请以运行实例实时暴露的 `GET /v1/openapi.json` 为准。
+> - **单集群即开即用范围（已实现）**：运行中实例已通过 `GET /v1/openapi.json` 完整暴露 `GET /v1/version`（含可配置 `brand` 标识，`--brand-name`/`--cli-binary`）、`/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`（单集群自动返回本地逻辑集群视图）、`/v1/inventory`、`/v1/tenants` / `/v1/tenants/{tenant}` / `POST /v1/tenants/{tenant}:suspend|:resume` / `GET /v1/tenants/{tenant}/meteringRecords`（单集群原生 `Tenant` CRD 与 `Tenant Admin` 范围隔离）、`/v1/metering`、`/v1/metering/records`、`/v1/workspaces/{workspace}/metering`、`/v1/workspaces/{workspace}/meteringRecords`、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`queues`、`rljobs`、`sandboxclaims`，均支持 `externalLabels` 透传与 `diagnosisCode` 投影）及 `/v1/apply` 等核心接口；
+> - **多集群联邦扩展范围（已实现，单集群确定性返回 `501 STANDALONE_MODE`）**：`POST /v1/clusters:join`、两级渠道层级（`WHOLESALE` / `SUB_TENANT`）以及跨集群锚定路由队列注册表（`GET/POST /v1/workspaces/{workspace}/routingQueues`、`GET/DELETE /v1/workspaces/{workspace}/routingQueues/{queue}`，与命名空间级 CRD `/v1/workspaces/{workspace}/queues` 互不冲突）均已接入运行实例与 `GET /v1/openapi.json`；其余高阶规划路由（如 `/v1/principals`、`POST ...:instantiateTemplate`）请以运行实例实时暴露的 `GET /v1/openapi.json` 为准。
 
 ---
 
@@ -109,23 +109,22 @@
 ### 2.3 域三：工作空间、队列、SSH 公钥与多租户/计量
 
 > **单集群与联邦路由说明**：
-> - **单集群即开即用**：`Workspace`、命名空间级 CRD `Queue`（`/v1/workspaces/{ws}/queues`）、`SSHKey`、`POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`），以及纯物理计量接口 `GET /v1/metering`、`GET /v1/metering/records`、`GET /v1/workspaces/{ws}/metering`、`GET /v1/workspaces/{ws}/meteringRecords`；
-> - **多集群联邦扩展（已实现，单集群返回 `501 STANDALONE_MODE`）**：`/v1/tenants*` 两级租户与风控接口，以及跨集群锚定路由队列注册表 `/v1/workspaces/{ws}/routingQueues*`（与命名空间级 CRD `queues` 路径严格隔离，确保单集群零冲突）。
+> - **单集群即开即用**：原生 `Tenant` CRD 与 `/v1/tenants*`（含 `:suspend` / `:resume` 与 `/v1/tenants/{tenant}/meteringRecords`，零数据库直接由本地 `Tenant`/`Workspace`/`UsageRecord` CRD 驱动）、`Workspace`（含可选 `spec.tenant` 与 `Tenant Admin` 范围隔离）、命名空间级 CRD `Queue`（`/v1/workspaces/{ws}/queues`）、`SSHKey`、`POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`），以及纯物理计量接口 `GET /v1/metering`、`GET /v1/metering/records`、`GET /v1/workspaces/{ws}/metering`、`GET /v1/workspaces/{ws}/meteringRecords`；
+> - **多集群联邦扩展（单集群返回 `501 STANDALONE_MODE`）**：`POST /v1/clusters:join`、两级渠道层级（`WHOLESALE` / `SUB_TENANT`）以及跨集群锚定路由队列注册表 `/v1/workspaces/{ws}/routingQueues*`（与命名空间级 CRD `queues` 路径严格隔离，确保单集群零冲突）。
 
-#### （1）两级商业化多租户与秒级客观计量（只做计量，不做计价）
+#### （1）多租户与秒级客观计量（只做计量，不做计价）
 
 | 方法与路由 | 适用模式与权限 | 功能说明 |
 | :--- | :--- | :--- |
 | `GET /v1/metering/records` | **单集群 / 联邦通用**（已认证主体） | 游标分页拉取物理计量流水（`MeteringPage`，不含 `amount`/`currency`）；单集群模式直接导出集群本地 `UsageRecord` Outbox，联邦模式查中心 `store`。 |
 | `GET /v1/workspaces/{ws}/meteringRecords` | **单集群 / 联邦通用**（`WORKSPACE_VIEWER+`） | 按工作空间游标分页拉取物理计量流水，原样透传 `externalLabels`。 |
-| `POST /v1/tenants` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | 创建直客租户（`DIRECT`）、渠道分销商（`WHOLESALE`）或下游子租户（`SUB_TENANT`，最大层级深度强制 `<= 1`，支持配置 `customDomain` 与 `wholesaleQuotas`）。 |
-| `GET /v1/tenants` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | 查询租户列表（支持过滤 `parentTenant`）。 |
-| `GET /v1/tenants/{tenant}` | **联邦扩展**（`TENANT_VIEWER+`） | 查询租户详情、配额总览、`customDomain` 与当前风控状态（`ACTIVE` / `SUSPENDED`）。 |
-| `PATCH /v1/tenants/{tenant}` | **联邦扩展规划**（`PLATFORM_ADMIN` / `WHOLESALE`） | 调整租户批发总配额上限、白标域名或扩展元数据。 |
-| `DELETE /v1/tenants/{tenant}` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | 删除已清空活跃负载的租户。 |
-| `POST /v1/tenants/{tenant}:suspend` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | **欠费/风控一键冻结止损**：外部计费系统触发；立即阻断该租户及下属空间所有新建与开机请求。 |
-| `POST /v1/tenants/{tenant}:resume` | **联邦扩展**（`PLATFORM_ADMIN` / `WHOLESALE`） | 充值解冻后一键恢复租户提交与服务能力。 |
-| `GET /v1/tenants/{tenant}/meteringRecords` | **联邦扩展**（`TENANT_VIEWER+`） | **游标增量拉取秒级客观物理消耗切片**（查询参数：`startTime`、`endTime`、`workspace`、`cluster`、`workloadKind`、`includeSubTenants=true\|false`、`pageSize`、`pageToken`）；主键 `{workload_uid}_{window_start_unix}` 天然幂等，原样透传 `externalLabels`。 |
+| `POST /v1/tenants` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`；联邦支持 `WHOLESALE`） | 单集群模式创建集群级 `Tenant` CRD（配置 `admins`、`allowedResourcePools`、`quota`、`externalLabels`）；联邦模式支持创建 `DIRECT` / `WHOLESALE` / 1 级 `SUB_TENANT`。 |
+| `GET /v1/tenants` | **单集群 / 联邦通用**（`PLATFORM_ADMIN` / `TENANT_ADMIN`） | 查询租户列表；`TENANT_ADMIN` 仅可见自身被委派管理的租户。 |
+| `GET /v1/tenants/{tenant}` | **单集群 / 联邦通用**（`PLATFORM_ADMIN` / 本租户 `TENANT_ADMIN`） | 查询租户详情、配额总览、归属 `Workspace` 列表与冻结状态。 |
+| `DELETE /v1/tenants/{tenant}` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`） | 删除已清空活跃负载的租户（`TENANT_ADMIN` 不可删除自身租户）。 |
+| `POST /v1/tenants/{tenant}:suspend` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`） | **欠费/风控一键保盘级联冻结**：单集群模式置 `Tenant.spec.suspend=true`，由控制器级联收紧该租户下所有 `Workspace` 的 `pods=0` 并保留存储。 |
+| `POST /v1/tenants/{tenant}:resume` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`） | 解冻并恢复该租户下全部工作空间的计算配额与调度能力。 |
+| `GET /v1/tenants/{tenant}/meteringRecords` | **单集群 / 联邦通用**（`PLATFORM_ADMIN` / 本租户 `TENANT_ADMIN`） | **游标增量拉取秒级客观物理消耗切片**；单集群模式按该租户归属的所有 `Workspace` 聚合本地 `UsageRecord`（零价格字段），联邦模式支持 `include_sub_tenants=true`。 |
 
 #### （2）全局工作空间、集群锚定队列与 SSH 公钥
 

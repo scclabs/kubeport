@@ -133,6 +133,8 @@ fileagent:
 #     --set api.clusterName=gpu-bj-1 --set api.keysSecret=kp-api-keys
 api:
   enabled: false
+  # Optional image tag override for kp-hub (defaults to image.tag).
+  imageTag: ""
   # Default to 1 replica so ephemeral STS keys remain consistent when
   # api.sts.signingKeySecret is unset. Set api.sts.signingKeySecret before
   # scaling api.replicas > 1.

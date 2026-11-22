@@ -28,6 +28,7 @@ import {
   type AuthMethods,
   type VersionInfo,
 } from "../api";
+import { navigate } from "../router";
 import { ssoFailure } from "../document";
 import type { ViewProps } from "../viewprops";
 import { Notice, PageHead, Pill } from "../ui";
@@ -73,17 +74,24 @@ function isValidSSHKey(key: string): boolean {
   return /^[A-Za-z0-9@._-]+$/.test(algorithm) && /^AAAA[0-9A-Za-z+/]+=*$/.test(blob);
 }
 
+function landingRoute(version?: VersionInfo) {
+  if (version?.mode === "standalone" && version.cluster) {
+    return { view: "cluster" as const, cluster: version.cluster };
+  }
+  return { view: "overview" as const };
+}
+
 export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embedded?: boolean }) {
   const content = (
     <div className="detail-grid">
       <div className="stack">
-        <SignInCard />
-        <APIKeyCard />
+        <SignInCard fleet={fleet} />
+        <APIKeyCard fleet={fleet} />
         <SSHKeyCard workspace={workspace} />
         <CLICard />
       </div>
       <div className="stack">
-        <HubCard version={fleet.version} error={fleet.error} />
+        <HubCard fleet={fleet} />
       </div>
     </div>
   );
@@ -94,7 +102,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
     <main className="main">
       <PageHead
         title="Settings"
-        lede="This console is a thin client over the hub's semantic API. Everything it can do, `kpctl` can do with the same key."
+        lede="This console is a thin client over the gateway's semantic API. Everything it can do, `kpctl` can do with the same credential."
       />
       {content}
     </main>
@@ -109,7 +117,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
  * the console changes. It is shown last, after the form, because a session
  * expiring is the one thing a user cannot discover from a 401 alone.
  */
-function SignInCard() {
+function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [session, setSession] = useState<{ expiresAt: string; principal: string } | null>(null);
@@ -157,6 +165,7 @@ function SignInCard() {
       setSession({ expiresAt: sess.expiresAt, principal: sess.principal });
       setHasSession(true);
       setPassword("");
+      navigate(landingRoute(fleet.version));
     } catch (err) {
       const d = describe(err);
       setError(d.hint ? `${d.message} — ${d.hint}` : d.message);
@@ -170,6 +179,8 @@ function SignInCard() {
     setSession(null);
     setHasSession(false);
   };
+
+  const verifiedPrincipal = session?.principal ?? fleet.whoami?.principal ?? fleet.whoami?.user;
 
   return (
     <div className="card">
@@ -240,22 +251,27 @@ function SignInCard() {
       )}
       {error ? <Notice kind="error" message={"sign-in failed: " + error} /> : null}
       <div style={{ marginTop: 12 }}>
-        {session ? (
+        {hasSession && fleet.authRejected ? (
           <>
-            <Pill label={`signed in as ${session.principal}`} tone="ready" />
-            <p className="mono muted" style={{ margin: "10px 0 0" }}>
-              session expires {session.expiresAt}
-            </p>
+            <Pill label="saved session expired or invalid — sign in again" tone="degraded" />
             <div style={{ marginTop: 10 }}>
               <button className="btn" onClick={() => void signOut()}>
-                Sign out
+                Clear expired session
               </button>
             </div>
           </>
-        ) : hasSession ? (
+        ) : verifiedPrincipal && hasSession ? (
           <>
-            <Pill label="session stored for this browser" tone="ready" />
-            <div style={{ marginTop: 10 }}>
+            <Pill label={`signed in as ${verifiedPrincipal}`} tone="ready" />
+            {session?.expiresAt ? (
+              <p className="mono muted" style={{ margin: "10px 0 0" }}>
+                session expires {session.expiresAt}
+              </p>
+            ) : null}
+            <div className="row" style={{ marginTop: 10 }}>
+              <button className="btn primary" onClick={() => navigate(landingRoute(fleet.version))}>
+                Open cluster console
+              </button>
               <button className="btn" onClick={() => void signOut()}>
                 Sign out
               </button>
@@ -270,7 +286,7 @@ function SignInCard() {
   );
 }
 
-function APIKeyCard() {
+function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   const [value, setValue] = useState(() => storedKey());
   const [saved, setSaved] = useState<"none" | "stored" | "cleared">("none");
 
@@ -287,6 +303,9 @@ function APIKeyCard() {
     setValue(trimmed);
     storeKey(trimmed);
     setSaved(trimmed ? "stored" : "cleared");
+    if (trimmed) {
+      navigate(landingRoute(fleet.version));
+    }
   };
 
   const clear = async () => {
@@ -465,23 +484,58 @@ function CLICard() {
   );
 }
 
-function HubCard({ version, error }: { version?: VersionInfo; error?: string }) {
+function HubCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+  const { version, error, whoami, authRejected, clusters } = fleet;
+  const standalone = version?.mode === "standalone";
+  const localCluster = clusters[0];
+  const clusterLabel = localCluster
+    ? localCluster.displayName
+      ? `${localCluster.displayName} (${localCluster.name})`
+      : localCluster.name
+    : version?.cluster ?? "local";
+
   return (
     <div className="card">
-      <div className="eyebrow">hub</div>
+      <div className="eyebrow">{standalone ? "cluster gateway" : "hub"}</div>
       <div style={{ marginTop: 10 }}>
         {error && !version ? (
           <HubError message={error} />
         ) : version ? (
           <>
             <div className="spread" style={{ padding: "6px 0" }}>
+              <span className="muted">mode</span>
+              <span className="mono">{version.mode ?? "fleet"}</span>
+            </div>
+            {standalone ? (
+              <div className="spread" style={{ padding: "6px 0" }}>
+                <span className="muted">cluster</span>
+                <span className="mono">{clusterLabel}</span>
+              </div>
+            ) : (
+              <div className="spread" style={{ padding: "6px 0" }}>
+                <span className="muted">live agents</span>
+                <span className="mono">{version.agents ?? 0}</span>
+              </div>
+            )}
+            <div className="spread" style={{ padding: "6px 0" }}>
               <span className="muted">version</span>
               <span className="mono">{version.version ?? "—"}</span>
             </div>
             <div className="spread" style={{ padding: "6px 0" }}>
-              <span className="muted">live agents</span>
-              <span className="mono">{version.agents ?? 0}</span>
+              <span className="muted">session</span>
+              {whoami ? (
+                <Pill label={whoami.principal || whoami.user || "authenticated"} tone="ready" />
+              ) : authRejected ? (
+                <Pill label="expired / rejected" tone="degraded" />
+              ) : (
+                <Pill label="sign in required" tone="degraded" />
+              )}
             </div>
+            {error && authRejected ? (
+              <div style={{ marginTop: 10 }}>
+                <HubError message={error} />
+              </div>
+            ) : null}
           </>
         ) : (
           // Not an error state: the page must be usable before the key is set,
@@ -489,10 +543,10 @@ function HubCard({ version, error }: { version?: VersionInfo; error?: string }) 
           // resolved yet.
           <>
             <div className="row">
-              <Pill label="no hub reached yet" tone="degraded" />
+              <Pill label="no gateway reached yet" tone="degraded" />
             </div>
             <p className="mono muted" style={{ margin: "10px 0 0" }}>
-              Save a key to contact the hub.
+              Sign in or save an API key to contact the gateway.
             </p>
           </>
         )}

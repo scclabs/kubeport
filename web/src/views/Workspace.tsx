@@ -1,33 +1,39 @@
 /**
- * Workspace view: what one tenant owns across the whole fleet.
+ * Workspace view: list, create, inspect, and edit tenant workspaces across the cluster.
  *
- * This is the question no single cluster can answer — "where did I put my
- * run?" — so the page is a per-cluster column of object counts, with a jump
- * into the cluster page for the details. Opening a workspace here also sets the
- * top-bar selector, so the cluster pages that follow are scoped to it.
- *
- * It is also where membership is managed. Members live on the Workspace CRD and
- * nowhere else, so a change here is a change to that document: the console
- * reads it, edits the `members` list, and server-side applies it back through
- * the same endpoint `kpctl apply` uses. There is no second copy of the policy.
+ * When no workspace is selected, lists all Workspaces on the primary cluster
+ * with create/manage actions. When a workspace is open, displays per-cluster
+ * object counts alongside full editors for members, quotas, resource/storage
+ * pools, image registry, suspend/resume, and deletion.
  */
 
-import { useState } from "react";
-import { applyManifest, fetchFull, workspaceOverview, type WorkspaceOverview } from "../api";
+import { useEffect, useState } from "react";
+import {
+  actKind,
+  applyManifest,
+  deleteKind,
+  fetchFull,
+  listFull,
+  workspaceOverview,
+  type WorkspaceOverview,
+} from "../api";
 import { href, navigate } from "../router";
 import { useAsync, type AsyncState } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { ViewProps } from "../viewprops";
-import { Empty, Notice, PageHead, Pill } from "../ui";
+import { Empty, Notice, PageHead, Pill, phaseToneForObject, timeAgo } from "../ui";
+import { RESOURCE_BY_ID, getPath, metaOf, phaseOf } from "../resources/definitions";
+import { CreateDrawer } from "../resources/CreateDrawer";
+import { InspectDrawer } from "../resources/InspectDrawer";
 
 /** The roles the CRD's enum allows, in descending authority. */
 const ROLES = ["owner", "admin", "member", "viewer"] as const;
 type Role = (typeof ROLES)[number];
 
-export function WorkspaceView({ route, setWorkspace, workspace: scoped }: ViewProps) {
-  // The URL names the workspace this page shows; fall back to the top-bar
-  // selection so a link from the selector lands here rather than on the picker.
+export function WorkspaceView({ route, fleet, setWorkspace, workspace: scoped }: ViewProps) {
   const workspace = route.workspace ?? (scoped || undefined);
+  const primaryCluster = (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name ?? "";
+
   const overview = useAsync(
     () => (workspace ? workspaceOverview(workspace) : Promise.resolve(undefined)),
     [workspace],
@@ -35,18 +41,15 @@ export function WorkspaceView({ route, setWorkspace, workspace: scoped }: ViewPr
 
   if (!workspace) {
     return (
-      <main className="main">
-        <PageHead
-          title="Workspaces"
-          lede="Workspaces are namespaces. Pick one to see its objects in every cluster the hub can reach."
-        />
-        <Picker
-          onOpen={(value) => {
-            setWorkspace(value);
-            navigate({ view: "workspace", workspace: value });
-          }}
-        />
-      </main>
+      <WorkspaceIndex
+        cluster={primaryCluster}
+        workspaces={fleet.workspaces}
+        onOpen={(value) => {
+          setWorkspace(value);
+          navigate({ view: "workspace", workspace: value });
+        }}
+        onFleetReload={fleet.reload}
+      />
     );
   }
 
@@ -54,7 +57,7 @@ export function WorkspaceView({ route, setWorkspace, workspace: scoped }: ViewPr
     <main className="main">
       <PageHead
         title={workspace}
-        lede="Live object counts per cluster for this tenant. Counts come from the spoke API as your identity, so anything RBAC hides is absent here too."
+        lede="Live object counts and tenant policy (members, quotas, pools) for this workspace."
         actions={
           <button
             className="btn"
@@ -63,53 +66,202 @@ export function WorkspaceView({ route, setWorkspace, workspace: scoped }: ViewPr
               navigate({ view: "workspace" });
             }}
           >
-            Change workspace
+            All workspaces
           </button>
         }
       />
       <Overview workspace={workspace} overview={overview} />
-      <Policy workspace={workspace} candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)} />
+      <Policy
+        workspace={workspace}
+        candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)}
+        onDeleted={() => {
+          setWorkspace("");
+          fleet.reload();
+          navigate({ view: "workspace" });
+        }}
+        onUpdated={fleet.reload}
+      />
     </main>
   );
 }
 
-function Picker({ onOpen }: { onOpen: (workspace: string) => void }) {
-  const [value, setValue] = useState("");
-  const go = () => {
-    const name = value.trim();
-    if (name) {
-      onOpen(name);
+function WorkspaceIndex({
+  cluster,
+  workspaces,
+  onOpen,
+  onFleetReload,
+}: {
+  cluster: string;
+  workspaces: string[];
+  onOpen: (workspace: string) => void;
+  onFleetReload: () => void;
+}) {
+  const wsDef = RESOURCE_BY_ID["workspaces"]!;
+  const list = useAsync(
+    () => (cluster ? listFull(cluster, "workspaces") : Promise.resolve([])),
+    [cluster],
+  );
+  const [creating, setCreating] = useState(false);
+  const [inspecting, setInspecting] = useState<Record<string, unknown> | null>(null);
+  const [manual, setManual] = useState("");
+
+  const changed = () => {
+    list.reload();
+    onFleetReload();
+  };
+
+  const openManual = () => {
+    const trimmed = manual.trim();
+    if (trimmed) {
+      onOpen(trimmed);
     }
   };
+
+  const items = list.data ?? [];
+
   return (
-    <div className="card" style={{ maxWidth: 520 }}>
-      <div className="eyebrow" style={{ marginBottom: 10 }}>
-        open a workspace
+    <main className="main">
+      <PageHead
+        title="Workspaces"
+        lede="Workspaces isolate namespaces, members, quotas, and resource pools. Select one to manage policy or create a new tenant."
+        actions={
+          cluster ? (
+            <>
+              <button className="btn" disabled={list.pending} onClick={() => list.reload()}>
+                {list.pending ? "Refreshing…" : "Refresh"}
+              </button>
+              <button className="btn primary" onClick={() => setCreating(true)}>
+                + New Workspace
+              </button>
+            </>
+          ) : null
+        }
+      />
+
+      <div className="stack">
+        {list.error ? (
+          <Notice
+            kind="warning"
+            message="Could not list all workspaces (your key may be scoped to specific tenants)."
+            hint={list.error.hint ?? list.error.message}
+          />
+        ) : (
+          <div className="table-wrap">
+            {list.pending && !list.data ? (
+              <div className="skeleton" style={{ margin: 20 }} />
+            ) : items.length === 0 ? (
+              <div style={{ padding: 16 }}>
+                <Empty title="No workspaces yet" body="Create a workspace to isolate namespaces, quotas, and workloads." />
+              </div>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Display name</th>
+                    <th>Pools</th>
+                    <th>Members</th>
+                    <th>Phase</th>
+                    <th>Age</th>
+                    <th style={{ textAlign: "right" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((w) => {
+                    const m = metaOf(w);
+                    const phase = phaseOf(w);
+                    const displayName = String(getPath(w, "spec.displayName") ?? "—");
+                    const pools = getPath(w, "spec.resourcePools");
+                    const members = getPath(w, "spec.members");
+                    const suspended = getPath(w, "spec.suspend") === true;
+                    return (
+                      <tr key={m.name}>
+                        <td>
+                          <button type="button" className="link-btn name" onClick={() => onOpen(m.name)}>
+                            {m.name}
+                          </button>
+                        </td>
+                        <td>{displayName}</td>
+                        <td className="mono">{Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "—"}</td>
+                        <td className="mono">{Array.isArray(members) ? members.length : 0}</td>
+                        <td>
+                          {suspended ? (
+                            <Pill label="Suspended" tone="degraded" />
+                          ) : phase ? (
+                            <Pill label={phase} tone={phaseToneForObject(phase)} />
+                          ) : (
+                            <span className="faint">—</span>
+                          )}
+                        </td>
+                        <td className="mono faint">{timeAgo(m.creationTimestamp)}</td>
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          <div className="row" style={{ justifyContent: "flex-end", gap: 6, flexWrap: "nowrap" }}>
+                            <button className="btn btn-sm" onClick={() => onOpen(m.name)}>
+                              Open
+                            </button>
+                            <button className="btn btn-sm" onClick={() => setInspecting(w)}>
+                              Manage
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        <div className="card" style={{ maxWidth: 520 }}>
+          <div className="eyebrow" style={{ marginBottom: 10 }}>
+            open by name
+          </div>
+          <div className="row">
+            <input
+              type="text"
+              placeholder="workspace name"
+              aria-label="Workspace name"
+              value={manual}
+              spellCheck={false}
+              autoComplete="off"
+              style={{ width: 260 }}
+              onChange={(ev) => setManual(ev.target.value)}
+              onKeyDown={(ev) => {
+                if (ev.key === "Enter") {
+                  openManual();
+                }
+              }}
+            />
+            <button className="btn primary" onClick={openManual}>
+              Open
+            </button>
+          </div>
+        </div>
       </div>
-      <div className="row">
-        <input
-          type="text"
-          placeholder="workspace name"
-          aria-label="Workspace name"
-          value={value}
-          spellCheck={false}
-          autoComplete="off"
-          style={{ width: 260 }}
-          onChange={(ev) => setValue(ev.target.value)}
-          onKeyDown={(ev) => {
-            if (ev.key === "Enter") {
-              go();
-            }
-          }}
+
+      {creating && cluster ? (
+        <CreateDrawer
+          cluster={cluster}
+          def={wsDef}
+          workspace=""
+          workspaces={workspaces}
+          onClose={() => setCreating(false)}
+          onCreated={changed}
         />
-        <button className="btn primary" onClick={go}>
-          Open
-        </button>
-      </div>
-      <p className="mono muted" style={{ margin: "12px 0 0" }}>
-        Namespaces follow the workspace: `kpctl workspace use &lt;name&gt;` sets the same value for the CLI.
-      </p>
-    </div>
+      ) : null}
+
+      {inspecting && cluster ? (
+        <InspectDrawer
+          cluster={cluster}
+          def={wsDef}
+          object={inspecting}
+          workspace=""
+          onClose={() => setInspecting(null)}
+          onChanged={changed}
+        />
+      ) : null}
+    </main>
   );
 }
 
@@ -174,7 +326,6 @@ function Overview({ workspace, overview }: { workspace: string; overview: AsyncS
   );
 }
 
-/** The subset of WorkspaceSpec the console renders and edits. */
 interface WorkspaceMember {
   name: string;
   role: string;
@@ -187,6 +338,7 @@ interface WorkspaceSpec {
   resourcePools?: string[];
   storagePools?: string[];
   imageRegistry?: string;
+  suspend?: boolean;
   quota?: {
     maxGPUHoursPerMonth?: number;
     maxStorageGiB?: number;
@@ -195,42 +347,28 @@ interface WorkspaceSpec {
   };
 }
 
-/** WorkspaceDoc is one cluster's copy, plus what an apply needs to write it. */
 interface WorkspaceDoc {
   cluster: string;
-  /**
-   * The full manifest, kept intact: an apply replaces every field it is given,
-   * so stripping spec to the fields this page renders would drop policy the
-   * console does not know about.
-   */
   manifest: Record<string, unknown>;
   spec: WorkspaceSpec;
 }
 
-/**
- * Policy is the tenant's membership and limits, and the write path for both.
- *
- * The CRD is the one copy of this answer — the console shows it rather than
- * owning a second one. It is cluster-scoped and lives on the cluster that
- * administers the tenant, so the page probes the clusters that report the
- * workspace and uses the first one that answers; a workspace that exists on
- * several clusters shows the first one's document, because they are expected
- * to agree.
- *
- * Every edit is "read, change one list, apply the whole manifest". That is one
- * round trip more than a PATCH would be, but the kind API has no PATCH and the
- * apply is what keeps a concurrent edit from silently reverting fields this
- * page never showed.
- */
-function Policy({ workspace, candidates }: { workspace: string; candidates: string[] }) {
+function Policy({
+  workspace,
+  candidates,
+  onDeleted,
+  onUpdated,
+}: {
+  workspace: string;
+  candidates: string[];
+  onDeleted: () => void;
+  onUpdated: () => void;
+}) {
   const [version, setVersion] = useState(0);
   const doc = useAsync(async (): Promise<WorkspaceDoc | undefined> => {
     void version;
     for (const cluster of candidates) {
       try {
-        // The workspace is cluster-scoped and lives on the cluster that
-        // administers the tenant, so the first candidate that returns it wins.
-        // The full manifest is what an apply needs; the list view is not.
         const manifest = await fetchFull(cluster, "workspaces", workspace, workspace);
         return { cluster, manifest, spec: (manifest.spec ?? {}) as WorkspaceSpec };
       } catch {
@@ -243,6 +381,32 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("member");
   const [formError, setFormError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Editable quota & pool fields
+  const [displayName, setDisplayName] = useState("");
+  const [resourcePools, setResourcePools] = useState("");
+  const [storagePools, setStoragePools] = useState("");
+  const [imageRegistry, setImageRegistry] = useState("");
+  const [maxGPUHours, setMaxGPUHours] = useState("");
+  const [maxStorage, setMaxStorage] = useState("");
+  const [maxJobs, setMaxJobs] = useState("");
+  const [maxSandboxes, setMaxSandboxes] = useState("");
+
+  useEffect(() => {
+    const s = doc.data?.spec;
+    if (!s) {
+      return;
+    }
+    setDisplayName(s.displayName ?? "");
+    setResourcePools((s.resourcePools ?? []).join(", "));
+    setStoragePools((s.storagePools ?? []).join(", "));
+    setImageRegistry(s.imageRegistry ?? "");
+    setMaxGPUHours(s.quota?.maxGPUHoursPerMonth ? String(s.quota.maxGPUHoursPerMonth) : "");
+    setMaxStorage(s.quota?.maxStorageGiB ? String(s.quota.maxStorageGiB) : "");
+    setMaxJobs(s.quota?.maxConcurrentJobs ? String(s.quota.maxConcurrentJobs) : "");
+    setMaxSandboxes(s.quota?.maxSandboxConcurrency ? String(s.quota.maxSandboxConcurrency) : "");
+  }, [doc.data]);
 
   const members = doc.data?.spec.members ?? [];
   const owners = members.filter((m) => m.role === "owner").length;
@@ -252,21 +416,34 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
       applyManifest(doc.data?.cluster ?? "", manifest, workspace),
     () => {
       setVersion((v) => v + 1);
+      onUpdated();
     },
   );
 
-  /** applyMembers rewrites just the members list and sends the document back. */
-  const applyMembers = (next: WorkspaceMember[], label: string) => {
+  const toggleSuspend = useMutation(
+    async (suspend: boolean) =>
+      actKind(doc.data?.cluster ?? "", "workspaces", workspace, suspend ? "suspend" : "resume", {}),
+    () => {
+      setVersion((v) => v + 1);
+      onUpdated();
+    },
+  );
+
+  const delWs = useMutation(
+    async () => deleteKind(doc.data?.cluster ?? "", "workspaces", workspace),
+    () => {
+      onDeleted();
+    },
+  );
+
+  const applySpecPatch = (patch: Record<string, unknown>, label: string) => {
     const base = doc.data;
     if (!base) {
       return;
     }
-    // The whole manifest goes back, with only `spec.members` changed: an apply
-    // replaces every field it is given, so this page must not send a document
-    // it trimmed to the fields it happened to render.
     const updated: Record<string, unknown> = {
       ...base.manifest,
-      spec: { ...(base.manifest.spec as Record<string, unknown> | undefined), members: next },
+      spec: { ...(base.manifest.spec as Record<string, unknown> | undefined), ...patch },
     };
     save.run(label, updated);
   };
@@ -286,22 +463,14 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
         <Notice
           kind="error"
           message={doc.error?.message ?? `No cluster returned a Workspace named ${workspace}.`}
-          hint={doc.error?.hint ?? "the Workspace CRD lives on the cluster that administers this tenant; switch workspace or check `kpctl workspace list`"}
+          hint={doc.error?.hint ?? "the Workspace CRD lives on the cluster that administers this tenant"}
         />
       </div>
     );
   }
 
   const { cluster, spec } = doc.data;
-  const quota = spec.quota ?? {};
-  const limits: Array<[string, string]> = [
-    ["GPU hours / month", quota.maxGPUHoursPerMonth ? String(quota.maxGPUHoursPerMonth) : "unlimited"],
-    ["Storage GiB", quota.maxStorageGiB ? String(quota.maxStorageGiB) : "unlimited"],
-    ["Concurrent jobs", quota.maxConcurrentJobs ? String(quota.maxConcurrentJobs) : "unlimited"],
-    ["Sandboxes", quota.maxSandboxConcurrency ? String(quota.maxSandboxConcurrency) : "unlimited"],
-  ];
-
-  const busy = save.pending;
+  const busy = save.pending || toggleSuspend.pending || delWs.pending;
 
   const invite = () => {
     const who = name.trim();
@@ -318,10 +487,8 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
       return;
     }
     setFormError("");
-    // New members start with no SSH keys: the member adds their own, and a
-    // pre-existing key list would be this console vouching for a key it has
-    // not seen.
-    applyMembers([...members, { name: who, role }], `added ${who} as ${role}`);
+    setName("");
+    applySpecPatch({ members: [...members, { name: who, role }] }, `added ${who} as ${role}`);
   };
 
   const changeRole = (member: WorkspaceMember, next: Role) => {
@@ -329,8 +496,8 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
       return;
     }
     setFormError("");
-    applyMembers(
-      members.map((m) => (m.name === member.name ? { ...m, role: next } : m)),
+    applySpecPatch(
+      { members: members.map((m) => (m.name === member.name ? { ...m, role: next } : m)) },
       `set ${member.name} to ${next}`,
     );
   };
@@ -341,9 +508,45 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
       return;
     }
     setFormError("");
-    applyMembers(
-      members.filter((m) => m.name !== member.name),
+    applySpecPatch(
+      { members: members.filter((m) => m.name !== member.name) },
       `removed ${member.name}`,
+    );
+  };
+
+  const saveLimits = () => {
+    const parseCSV = (raw: string) =>
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const parseOptNum = (raw: string): number | undefined => {
+      const t = raw.trim();
+      if (!t) {
+        return undefined;
+      }
+      const n = Number(t);
+      return Number.isNaN(n) ? undefined : n;
+    };
+    const quota: Record<string, number> = {};
+    const gpuH = parseOptNum(maxGPUHours);
+    if (gpuH !== undefined) quota.maxGPUHoursPerMonth = gpuH;
+    const stor = parseOptNum(maxStorage);
+    if (stor !== undefined) quota.maxStorageGiB = stor;
+    const jobs = parseOptNum(maxJobs);
+    if (jobs !== undefined) quota.maxConcurrentJobs = jobs;
+    const sbx = parseOptNum(maxSandboxes);
+    if (sbx !== undefined) quota.maxSandboxConcurrency = sbx;
+
+    applySpecPatch(
+      {
+        displayName: displayName.trim() || workspace,
+        resourcePools: parseCSV(resourcePools),
+        storagePools: parseCSV(storagePools),
+        imageRegistry: imageRegistry.trim() || undefined,
+        quota,
+      },
+      `updated policy for ${workspace}`,
     );
   };
 
@@ -352,17 +555,50 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
       <div>
         <PageHead
           title="Members & policy"
-          lede={`The Workspace CRD as ${cluster} holds it. Changes here are server-side applies of that document, as your identity, so the cluster's RBAC decides whether they land.`}
+          lede={`The Workspace CRD on ${cluster}. Changes are saved via Server-Side Apply as your authenticated identity.`}
+          actions={
+            <>
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => toggleSuspend.run(spec.suspend ? `resumed ${workspace}` : `suspended ${workspace}`, !spec.suspend)}
+              >
+                {spec.suspend ? "Resume workspace" : "Suspend workspace"}
+              </button>
+              {!confirmDelete ? (
+                <button className="btn danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
+                  Delete workspace
+                </button>
+              ) : (
+                <>
+                  <button
+                    className="btn danger"
+                    disabled={busy}
+                    onClick={() => delWs.run(`deleted ${workspace}`, undefined)}
+                  >
+                    {delWs.pending ? "Deleting…" : `Confirm delete ${workspace}`}
+                  </button>
+                  <button className="btn" disabled={busy} onClick={() => setConfirmDelete(false)}>
+                    Cancel
+                  </button>
+                </>
+              )}
+            </>
+          }
         />
       </div>
-      <div className="grid" style={{ gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 16 }}>
+
+      {toggleSuspend.error ? <Notice kind="error" message="Suspend/resume failed." hint={errorLine(toggleSuspend.error)} /> : null}
+      {delWs.error ? <Notice kind="error" message="Delete failed." hint={errorLine(delWs.error)} /> : null}
+
+      <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 }}>
         <div className="card">
           <div className="spread" style={{ marginBottom: 10 }}>
             <div className="eyebrow">members</div>
             {busy ? <Pill label="applying…" tone="degraded" /> : null}
           </div>
           {members.length === 0 ? (
-            <p className="mono muted">No members declared: only the platform operators can act here.</p>
+            <p className="mono muted">No members declared: only platform operators can act here.</p>
           ) : (
             <div className="table-wrap">
               <table>
@@ -400,7 +636,7 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
                         <td className="mono muted">{(m.sshPublicKeys ?? []).length || "—"}</td>
                         <td style={{ textAlign: "right" }}>
                           <button
-                            className="btn"
+                            className="btn btn-sm"
                             disabled={busy || ownerLocked}
                             title={ownerLocked ? "the last owner cannot be removed" : `Remove ${m.name}`}
                             onClick={() => remove(m)}
@@ -468,34 +704,110 @@ function Policy({ workspace, candidates }: { workspace: string; candidates: stri
             </div>
           ) : null}
           {save.success ? <div className="mutation-ok mono">confirmed by {cluster}: {save.success}</div> : null}
-
-          <p className="mono muted" style={{ margin: "12px 0 0" }}>
-            Roles are owner, admin, member, viewer. The identity must match the login the member signs in with
-            (`name@tenant`); the cluster binds it as that user.
-          </p>
         </div>
 
         <div className="card">
-          <div className="eyebrow" style={{ marginBottom: 10 }}>
-            limits
+          <div className="spread" style={{ marginBottom: 10 }}>
+            <div className="eyebrow">quotas & pools</div>
+            {spec.suspend ? <Pill label="suspended" tone="degraded" /> : <Pill label="active" tone="ready" />}
           </div>
-          {limits.map(([label, value]) => (
-            <div key={label} className="spread" style={{ padding: "6px 0", borderBottom: "1px solid var(--hairline-soft)" }}>
-              <span className="mono muted">{label}</span>
-              <span className="mono">{value}</span>
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="ws-disp">Display name</label>
+              <input
+                id="ws-disp"
+                type="text"
+                value={displayName}
+                disabled={busy}
+                onChange={(ev) => setDisplayName(ev.target.value)}
+              />
             </div>
-          ))}
-          <div className="mono muted" style={{ marginTop: 12 }}>
-            pools: {(spec.resourcePools ?? []).join(", ") || "none declared"}
+            <div className="field">
+              <label htmlFor="ws-reg">Image registry</label>
+              <input
+                id="ws-reg"
+                type="text"
+                value={imageRegistry}
+                disabled={busy}
+                spellCheck={false}
+                placeholder="default"
+                onChange={(ev) => setImageRegistry(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ws-pools">Resource pools (CSV)</label>
+              <input
+                id="ws-pools"
+                type="text"
+                value={resourcePools}
+                disabled={busy}
+                spellCheck={false}
+                placeholder="rtx5090-gpu, cpu-shared"
+                onChange={(ev) => setResourcePools(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ws-spools">Storage pools (CSV)</label>
+              <input
+                id="ws-spools"
+                type="text"
+                value={storagePools}
+                disabled={busy}
+                spellCheck={false}
+                placeholder="lustre-fast"
+                onChange={(ev) => setStoragePools(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ws-gpu-h">Max GPU hrs / mo</label>
+              <input
+                id="ws-gpu-h"
+                type="number"
+                value={maxGPUHours}
+                disabled={busy}
+                placeholder="unlimited"
+                onChange={(ev) => setMaxGPUHours(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ws-storage">Max storage GiB</label>
+              <input
+                id="ws-storage"
+                type="number"
+                value={maxStorage}
+                disabled={busy}
+                placeholder="unlimited"
+                onChange={(ev) => setMaxStorage(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ws-jobs">Max concurrent jobs</label>
+              <input
+                id="ws-jobs"
+                type="number"
+                value={maxJobs}
+                disabled={busy}
+                placeholder="unlimited"
+                onChange={(ev) => setMaxJobs(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ws-sbx">Max sandboxes</label>
+              <input
+                id="ws-sbx"
+                type="number"
+                value={maxSandboxes}
+                disabled={busy}
+                placeholder="unlimited"
+                onChange={(ev) => setMaxSandboxes(ev.target.value)}
+              />
+            </div>
           </div>
-          <div className="mono muted">
-            storage: {(spec.storagePools ?? []).join(", ") || "none declared"}
+          <div style={{ marginTop: 14 }}>
+            <button className="btn primary" disabled={busy} onClick={saveLimits}>
+              {busy ? "Applying…" : "Save quotas & pools"}
+            </button>
           </div>
-          {spec.imageRegistry ? <div className="mono muted">registry: {spec.imageRegistry}</div> : null}
-          <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "52ch" }}>
-            Quotas and pools are set on the same document with `kpctl apply`; this page edits membership only, so an
-            apply never rewrites limits it did not show you.
-          </p>
         </div>
       </div>
     </div>

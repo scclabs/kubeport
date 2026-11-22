@@ -281,13 +281,13 @@ h3 {
   grid-area: side;
   border-right: 1px solid var(--hairline);
   background: var(--elevated);
-  padding: var(--space-5) var(--space-3);
+  padding: var(--space-4) var(--space-3);
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-4);
   position: sticky;
   top: 49px;
-  max-height: calc(100vh - 49px);
+  height: calc(100vh - 49px);
   overflow-y: auto;
 }
 
@@ -299,14 +299,52 @@ h3 {
 .nav-label {
   padding: var(--space-2) var(--space-2) var(--space-1);
 }
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 8px;
+}
+.nav-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 6px var(--space-2) 4px;
+  cursor: pointer;
+  color: var(--mute);
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+.nav-group-head:hover {
+  color: var(--ink);
+  background: var(--hairline-soft);
+}
+.nav-group-head .chev {
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.7;
+  transition: transform 120ms ease;
+}
+.nav-group-head .chev.collapsed {
+  transform: rotate(-90deg);
+}
+.nav-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
 .nav a {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 7px var(--space-2);
+  padding: 5px var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--body);
+  font-size: 13px;
   font-weight: 500;
 }
 .nav a:hover {
@@ -317,6 +355,7 @@ h3 {
 .nav a.active {
   background: var(--hairline-soft);
   color: var(--ink);
+  font-weight: 600;
 }
 .nav a .count {
   font-family: var(--font-mono);
@@ -329,6 +368,7 @@ h3 {
   border-radius: 50%;
   background: var(--faint);
   display: inline-block;
+  flex: 0 0 auto;
 }
 .nav .dot.on {
   background: var(--link);
@@ -554,7 +594,7 @@ h3 {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--elevated);
-  overflow: hidden;
+  overflow-x: auto;
 }
 /* On a phone the four columns are wider than the screen; scrolling the table
  * keeps the age readable instead of clipping it off the card. */
@@ -770,10 +810,11 @@ td.num {
   color: var(--mute);
 }
 input[type="text"],
+input[type="number"],
 input[type="password"],
 input[type="date"],
-select {
-  height: 34px;
+select,
+textarea {
   padding: 0 10px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
@@ -782,12 +823,57 @@ select {
   font: inherit;
   font-size: 13px;
 }
+input[type="text"],
+input[type="number"],
+input[type="password"],
+input[type="date"],
+select {
+  height: 34px;
+}
+textarea {
+  padding: 8px 10px;
+  resize: vertical;
+  width: 100%;
+}
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 .btn:focus-visible,
+.link-btn:focus-visible,
 .tabs button:focus-visible {
   outline: 2px solid var(--link);
   outline-offset: 1px;
+}
+
+.btn-sm {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.link-btn:hover {
+  color: var(--link);
+  text-decoration: underline;
+}
+
+.cell-clip {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 
 /* ---- states ------------------------------------------------------------- */
@@ -881,6 +967,9 @@ select:focus-visible,
   flex-direction: column;
   animation: drawer-in 160ms ease-out;
 }
+.drawer.drawer-wide {
+  width: min(740px, 100vw);
+}
 @keyframes drawer-in {
   from {
     transform: translateX(12px);
@@ -903,12 +992,41 @@ select:focus-visible,
 .drawer-head h2 {
   margin-top: 2px;
 }
+.drawer-subhead {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--canvas);
+}
 .drawer-body {
   padding: var(--space-4);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
   overflow-y: auto;
+  flex: 1 1 auto;
+}
+.code-area {
+  background: var(--canvas);
+  line-height: 1.55;
+  tab-size: 2;
+}
+.json-preview {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+  overflow: auto;
+  max-height: 300px;
+  line-height: 1.55;
+  white-space: pre;
+}
+.action-panel {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--canvas);
 }
 .terminal-screen {
   min-height: 220px;
@@ -961,6 +1079,7 @@ select:focus-visible,
   }
   .sidebar {
     position: static;
+    height: auto;
     max-height: none;
     border-right: 0;
     border-bottom: 1px solid var(--hairline);
@@ -970,19 +1089,27 @@ select:focus-visible,
   .sidebar-foot {
     display: none;
   }
-  /* One scrolling row of destinations; nested cluster lists fold into it. */
   .sidebar > .nav {
     flex-direction: row;
+    align-items: center;
     overflow-x: auto;
     scrollbar-width: none;
     padding-bottom: 2px;
+    gap: 4px;
   }
   .sidebar > .nav::-webkit-scrollbar {
     display: none;
   }
-  .sidebar > .nav > .nav {
+  .sidebar > .nav > .nav,
+  .nav-group,
+  .nav-group-items {
     flex-direction: row;
+    align-items: center;
+    margin-top: 0;
     gap: 2px;
+  }
+  .nav-group-head {
+    display: none;
   }
   .sidebar .nav a {
     flex: 0 0 auto;

@@ -1,19 +1,13 @@
 /**
- * Billing: what every cluster says this tenant consumed in a window.
+ * Metering: resource consumption totals metered across clusters in a time window.
  *
- * The hub fans out to each spoke's UsageRecord list and sums the decimal
- * quantities. The console adds no arithmetic of its own — a total the page
- * computed would disagree with the invoice the moment either changed.
- *
- * Two things are shown that a plain total hides, on purpose: the per-cluster
- * split (so a dispute can be traced to the cluster that produced a record) and
- * the clusters that could not be read. A total that quietly omitted an
- * unreachable cluster under-bills, and an operator would find out at
- * reconciliation.
+ * The gateway aggregates UsageRecord objects and sums decimal quantities by
+ * metric. Only pure usage metering is shown (no pricing, currency, or invoicing).
  */
 
 import { useState } from "react";
 import { usageTotals } from "../api";
+import { href } from "../router";
 import { useAsync } from "../useAsync";
 import type { ViewProps } from "../viewprops";
 import { Empty, Notice, PageHead, Pill } from "../ui";
@@ -37,31 +31,50 @@ function endOfDay(day: string): string | undefined {
   return new Date(t + 24 * 3600 * 1000).toISOString();
 }
 
-export function BillingView({ workspace }: ViewProps) {
+export function MeteringView({ fleet, workspace }: ViewProps) {
   const [from, setFrom] = useState(startOfMonth);
   const [to, setTo] = useState(() => isoDate(new Date()));
+  const activeCluster =
+    fleet.version?.mode === "standalone"
+      ? (fleet.clusters[0]?.name ?? fleet.version.cluster)
+      : (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name;
 
-  // Dates become the RFC3339 window the hub expects; the end is exclusive, so
-  // "through today" means midnight tomorrow.
+  // Dates become the RFC3339 window the gateway expects; the end is exclusive,
+  // so "through today" means midnight tomorrow.
   const window = useAsync(() => usageTotals(workspace, `${from}T00:00:00Z`, endOfDay(to)), [workspace, from, to]);
 
   return (
     <main className="main">
       <PageHead
-        title="Billing"
+        title="Metering"
         lede={
           workspace
-            ? `What ${workspace} consumed across every cluster the hub can reach.`
-            : "Pick a workspace in the top bar: usage is billed per tenant, not per fleet."
+            ? `Metered resource consumption for workspace ${workspace} in the selected window.`
+            : "Aggregated resource usage metrics across workloads. Select a workspace in the top bar to filter by tenant."
+        }
+        actions={
+          activeCluster ? (
+            <a
+              className="btn"
+              href={href({
+                view: "cluster",
+                cluster: activeCluster,
+                tab: "usagerecords",
+                workspace: workspace || undefined,
+              })}
+            >
+              View Usage Records
+            </a>
+          ) : undefined
         }
       />
 
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
           <div className="field" style={{ margin: 0 }}>
-            <label htmlFor="billing-from">From</label>
+            <label htmlFor="metering-from">From</label>
             <input
-              id="billing-from"
+              id="metering-from"
               type="date"
               value={from}
               style={{ width: 160 }}
@@ -69,9 +82,9 @@ export function BillingView({ workspace }: ViewProps) {
             />
           </div>
           <div className="field" style={{ margin: 0 }}>
-            <label htmlFor="billing-to">Through</label>
+            <label htmlFor="metering-to">Through</label>
             <input
-              id="billing-to"
+              id="metering-to"
               type="date"
               value={to}
               style={{ width: 160 }}
@@ -101,7 +114,7 @@ export function BillingView({ workspace }: ViewProps) {
           {window.data.totals.length === 0 ? (
             <Empty
               title="No usage records in this window"
-              body="Either nothing ran, or the metering module is not installed on these clusters."
+              body="No metered workload consumption was recorded during this period."
             />
           ) : (
             <div className="grid clusters" style={{ marginBottom: 16 }}>
@@ -114,11 +127,6 @@ export function BillingView({ workspace }: ViewProps) {
                   <div className="mono" style={{ fontSize: 22, marginTop: 8 }}>
                     {t.quantity}
                   </div>
-                  {t.amount ? (
-                    <div className="mono muted" style={{ marginTop: 4 }}>
-                      {t.amount} {t.currency ?? ""}
-                    </div>
-                  ) : null}
                 </div>
               ))}
             </div>
@@ -134,7 +142,7 @@ export function BillingView({ workspace }: ViewProps) {
                   <tr>
                     <th>Cluster</th>
                     <th>Records</th>
-                    <th>Metrics</th>
+                    <th>Metered Usage</th>
                   </tr>
                 </thead>
                 <tbody>

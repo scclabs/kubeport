@@ -1,18 +1,11 @@
 /**
- * Cluster detail: live state, workloads per kind, and the connection facts an
- * operator needs when a cluster misbehaves.
+ * Cluster detail: live state and full resource management for every Layer 1
+ * KubePort CRD (all 30 kinds across tenancy, compute, sandbox, images,
+ * storage/catalog, and gateway/metering).
  *
- * The workload tabs are driven by the hub's own kind table shape — `devboxes`,
- * `trainjobs`, and so on — so this page lists a kind the hub knows about
- * without knowing the CRD itself. Namespaced kinds are scoped by the workspace
- * selector in the top bar, which reaches the hub both as a query parameter and
- * as the `X-Kubeport-Workspace` header.
- *
- * Two tabs carry writes, and only where the kind's own model says a write is a
- * spec change: storage (create/delete a mount) and images (submit a build,
- * mirror it to a peer). Sandboxes get a control surface of their own —
- * exec into a claim and release it — because a claimed sandbox is the one
- * object whose usefulness is measured in what you can run inside it.
+ * Every kind supports listing with rich spec/status columns, guided + JSON
+ * creation, inspection, Server-Side Apply editing, lifecycle actions, log
+ * streaming (where applicable), sandbox exec/release, and two-step deletion.
  */
 
 import { useState } from "react";
@@ -20,56 +13,32 @@ import {
   clusterOverview,
   execSandbox,
   listFull,
-  listKind,
   releaseSandboxClaim,
   type Cluster,
   type ExecResult,
-  type ListResponse,
   type ProjectedObject,
 } from "../api";
-import { href, navigate } from "../router";
+import { href } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { ViewProps } from "../viewprops";
 import { ClusterPill, Empty, Meter, Notice, PageHead, Pill, phaseToneForObject, timeAgo } from "../ui";
+import {
+  CATEGORIES,
+  findResource,
+  getPath,
+  metaOf,
+  phaseOf,
+  type ResourceDef,
+} from "../resources/definitions";
+import { CreateDrawer } from "../resources/CreateDrawer";
+import { InspectDrawer } from "../resources/InspectDrawer";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
-import { ObjectMounts, SharedVolumes } from "./Storage";
-
-/**
- * The tabs follow the console's two-layer information architecture:
- *
- *   platform  the shared底座 — pools and queues, storage, the image dock,
- *             metering. Everything a tenant consumes without knowing which
- *             workload kind it is for.
- *   workspace the 智算 surface — dev boxes, training, inference, RL, sandboxes.
- *
- * Grouping is not cosmetic: it mirrors the chart's two operator deployments
- * (core and workload), so an operator looking at a cluster sees the same split
- * they configured. Each tab names a kind from the hub's table; a kind absent
- * from a cluster's modules simply lists empty rather than disappearing, which
- * keeps the layout stable across clusters with different module sets.
- */
-const TABS: Array<{ id: string; kind: string; label: string; namespaced: boolean; group: "platform" | "workspace" }> = [
-  { id: "resourcepools", kind: "resourcepools", label: "Pools & queues", namespaced: false, group: "platform" },
-  { id: "instancetypes", kind: "instancetypes", label: "Instance types", namespaced: false, group: "platform" },
-  { id: "sharedvolumes", kind: "sharedvolumes", label: "Shared storage", namespaced: false, group: "platform" },
-  { id: "objectmounts", kind: "objectmounts", label: "Object mounts", namespaced: true, group: "platform" },
-  { id: "clusterimages", kind: "clusterimages", label: "Images", namespaced: false, group: "platform" },
-  { id: "imagebuilds", kind: "imagebuilds", label: "Image builds", namespaced: true, group: "platform" },
-  { id: "devboxes", kind: "devboxes", label: "DevBoxes", namespaced: true, group: "workspace" },
-  { id: "trainjobs", kind: "trainjobs", label: "Train jobs", namespaced: true, group: "workspace" },
-  { id: "inferservices", kind: "inferservices", label: "Inference", namespaced: true, group: "workspace" },
-  { id: "rljobs", kind: "rljobs", label: "RL jobs", namespaced: true, group: "workspace" },
-  { id: "benchmarksuites", kind: "benchmarksuites", label: "Benchmarks", namespaced: true, group: "workspace" },
-  { id: "sandboxpools", kind: "sandboxpools", label: "Sandbox pools", namespaced: true, group: "platform" },
-  // The hot pool is the number that matters for claims: a pool at warm 0 is
-  // technically healthy and hands out nothing, so it gets a panel above its
-  // rows rather than a list row whose phase reads Running.
-  { id: "sandboxclaims", kind: "sandboxclaims", label: "Sandboxes", namespaced: true, group: "workspace" },
-];
 
 export function ClusterView({ route, fleet, workspace }: ViewProps) {
-  const cluster = fleet.clusters.find((c) => c.name === route.cluster);
+  const cluster =
+    fleet.clusters.find((c) => c.name === route.cluster) ??
+    (fleet.version?.mode === "standalone" ? fleet.clusters[0] : undefined);
 
   if (!cluster) {
     return (
@@ -89,18 +58,26 @@ export function ClusterView({ route, fleet, workspace }: ViewProps) {
     );
   }
 
-  const tab = TABS.find((t) => t.id === route.tab) ?? TABS[0];
+  const def = findResource(route.tab ?? "resourcepools");
+  const category = CATEGORIES.find((c) => c.id === def.category);
 
   return (
     <main className="main">
       <PageHead
-        title={`${cluster.displayName || cluster.name} · ${cluster.name}`}
-        lede={`${cluster.connectMode} mode${cluster.region ? " · " + cluster.region : ""}. Reads and writes are relayed as your API key's identity.`}
+        title={def.label}
+        lede={`${category ? category.label + " · " : ""}${def.description}`}
         actions={<ClusterPill cluster={cluster} />}
       />
       <div className="detail-grid">
         <div className="stack">
-          <Workloads cluster={cluster.name} tab={tab} workspace={workspace} />
+          <ResourceManager
+            key={def.id}
+            cluster={cluster.name}
+            def={def}
+            workspace={workspace}
+            workspaces={fleet.workspaces}
+            onFleetReload={fleet.reload}
+          />
         </div>
         <div className="stack">
           <Facts cluster={cluster} />
@@ -111,167 +88,379 @@ export function ClusterView({ route, fleet, workspace }: ViewProps) {
   );
 }
 
-function Workloads({
+function ResourceManager({
   cluster,
-  tab,
+  def,
   workspace,
+  workspaces,
+  onFleetReload,
 }: {
   cluster: string;
-  tab: (typeof TABS)[number];
+  def: ResourceDef;
   workspace: string;
+  workspaces: string[];
+  onFleetReload: () => void;
 }) {
-  const scope = tab.namespaced ? workspace || undefined : undefined;
-  const list = useAsync(() => listKind(cluster, tab.kind, scope), [cluster, tab.kind, scope]);
-
-  // Full objects are only needed by the tabs that render more than the
-  // projected columns: the write panels, and the three status panels below.
-  // Asking for them everywhere would double every page load for a column
-  // nobody is reading.
-  const needsFull =
-    tab.id === "imagebuilds" ||
-    tab.id === "rljobs" ||
-    tab.id === "sandboxpools" ||
-    tab.id === "benchmarksuites";
-  const full = useAsync(
-    () => (needsFull ? listFull(cluster, tab.kind, scope) : Promise.resolve([])),
-    [cluster, tab.kind, scope, needsFull],
-  );
+  const scope = def.namespaced ? workspace || undefined : undefined;
+  const full = useAsync(() => listFull(cluster, def.id, scope), [cluster, def.id, scope]);
   const registries = useAsync(
-    () => (tab.id === "imagebuilds" ? listFull(cluster, "imageregistries") : Promise.resolve([])),
-    [cluster, tab.id],
+    () => (def.id === "imagebuilds" ? listFull(cluster, "imageregistries") : Promise.resolve([])),
+    [cluster, def.id],
   );
 
-  // Sandbox claims carry the pool and phase the debug drawer opens on.
-  const claims = useAsync(
-    () => (tab.id === "sandboxclaims" ? listFull(cluster, "sandboxclaims", scope) : Promise.resolve([])),
-    [cluster, tab.id, scope],
-  );
-  const [debugging, setDebugging] = useState<string | undefined>(undefined);
+  const [creating, setCreating] = useState(false);
+  const [inspecting, setInspecting] = useState<{
+    object: Record<string, unknown>;
+    tab: "overview" | "edit" | "logs";
+  } | null>(null);
+  const [debugging, setDebugging] = useState<{ name: string; ns: string } | null>(null);
+  const [filter, setFilter] = useState("");
 
   const changed = () => {
-    list.reload();
-    if (needsFull) {
-      full.reload();
-    }
-    if (tab.id === "imagebuilds") {
+    full.reload();
+    if (def.id === "imagebuilds") {
       registries.reload();
     }
-    if (tab.id === "sandboxclaims") {
-      claims.reload();
+    if (def.id === "workspaces") {
+      onFleetReload();
     }
   };
 
-  const peers = tab.id === "imagebuilds" ? peersOf(registries.data) : [];
+  const peers = def.id === "imagebuilds" ? peersOf(registries.data) : [];
+
+  const allItems = full.data ?? [];
+  const trimmedFilter = filter.trim().toLowerCase();
+  const items = trimmedFilter
+    ? allItems.filter((item) => {
+        const m = metaOf(item);
+        const p = phaseOf(item);
+        return (
+          m.name.toLowerCase().includes(trimmedFilter) ||
+          (m.namespace ?? "").toLowerCase().includes(trimmedFilter) ||
+          p.toLowerCase().includes(trimmedFilter)
+        );
+      })
+    : allItems;
 
   return (
-    <section>
-      <div className="spread" style={{ alignItems: "flex-start", gap: 16 }}>
-        <div className="stack">
-          {(["platform", "workspace"] as const).map((group) => (
-            <div key={group}>
-              <div className="eyebrow" style={{ marginBottom: 6 }}>
-                {group === "platform" ? "base · pools, storage, images" : "compute · dev, train, serve, sandbox"}
-              </div>
-              <div className="tabs" role="tablist" aria-label={group}>
-                {TABS.filter((t) => t.group === group).map((t) => (
-                  <button
-                    key={t.id}
-                    role="tab"
-                    aria-selected={t.id === tab.id}
-                    onClick={() => navigate({ view: "cluster", cluster, tab: t.id, workspace: workspace || undefined })}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
+    <section className="stack">
+      {/* Resource toolbar */}
+      <div className="spread" style={{ flexWrap: "wrap" }}>
+        <div className="row" style={{ gap: 8 }}>
+          <span className="pill">
+            <span className="dot" />
+            {def.namespaced ? (workspace ? `ns: ${workspace}` : "all namespaces") : "cluster-scoped"}
+          </span>
+          <span className="mono faint">
+            {allItems.length} {allItems.length === 1 ? "object" : "objects"}
+          </span>
+        </div>
+
+        <div className="row">
+          {allItems.length > 0 ? (
+            <input
+              type="text"
+              aria-label={`Filter ${def.label}`}
+              placeholder="filter by name…"
+              value={filter}
+              spellCheck={false}
+              style={{ height: 32, width: 170 }}
+              onChange={(ev) => setFilter(ev.target.value)}
+            />
+          ) : null}
+          <button className="btn" disabled={full.pending} onClick={() => full.reload()}>
+            {full.pending ? "Refreshing…" : "Refresh"}
+          </button>
+          <button className="btn primary" onClick={() => setCreating(true)}>
+            + New {def.kind}
+          </button>
         </div>
       </div>
 
-      {tab.id === "sharedvolumes" ? (
-        <div style={{ marginTop: 12 }}>
-          <SharedVolumes cluster={cluster} list={list.data} onChanged={changed} />
-        </div>
-      ) : tab.id === "objectmounts" ? (
-        <div style={{ marginTop: 12 }}>
-          <ObjectMounts cluster={cluster} workspace={workspace} list={list.data} onChanged={changed} />
-        </div>
-      ) : tab.id === "imagebuilds" ? (
-        <div className="stack" style={{ marginTop: 12 }}>
-          <Builds cluster={cluster} workspace={workspace} registries={registries.data} list={list.data} onChanged={changed} />
-          <div className="table-wrap">
-            <KindTable
-              cluster={cluster}
-              tab={tab}
-              workspace={workspace}
-              state={list}
-              full={full.data}
-              peers={peers}
-              onChanged={changed}
-            />
-          </div>
-        </div>
-      ) : tab.id === "sandboxclaims" ? (
-        <div className="stack" style={{ marginTop: 12 }}>
-          <div className="table-wrap">
-            <KindTable
-              cluster={cluster}
-              tab={tab}
-              workspace={workspace}
-              state={list}
-              full={claims.data}
-              onDebug={(name) => setDebugging(name)}
-              onChanged={changed}
-            />
-          </div>
-          {debugging ? (
-            <SandboxDrawer
-              cluster={cluster}
-              workspace={workspace}
-              claim={debugging}
-              onClose={() => setDebugging(undefined)}
-              onChanged={changed}
-            />
-          ) : null}
-        </div>
-      ) : tab.id === "sandboxpools" ? (
-        <div className="stack" style={{ marginTop: 12 }}>
-          <PoolPanel full={full.data} />
-          <div className="table-wrap">
-            <KindTable cluster={cluster} tab={tab} workspace={workspace} state={list} />
-          </div>
-        </div>
-      ) : tab.id === "rljobs" ? (
-        <div className="stack" style={{ marginTop: 12 }}>
-          <RoleTopology full={full.data} />
-          <div className="table-wrap">
-            <KindTable cluster={cluster} tab={tab} workspace={workspace} state={list} />
-          </div>
-        </div>
-      ) : tab.id === "benchmarksuites" ? (
-        <div className="stack" style={{ marginTop: 12 }}>
-          <LadderPanel full={full.data} />
-          <div className="table-wrap">
-            <KindTable cluster={cluster} tab={tab} workspace={workspace} state={list} />
-          </div>
-        </div>
-      ) : (
-        <div className="table-wrap" style={{ marginTop: 12 }}>
-          <KindTable cluster={cluster} tab={tab} workspace={workspace} state={list} />
-        </div>
-      )}
+      {/* Specialized status / write panels */}
+      {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
+      {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
+      {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
+      {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
+      {def.id === "imagebuilds" ? (
+        <Builds
+          cluster={cluster}
+          workspace={workspace}
+          registries={registries.data}
+          list={
+            full.data
+              ? {
+                  total: full.data.length,
+                  items: full.data.map((o) => ({
+                    kind: "ImageBuild",
+                    name: metaOf(o).name,
+                    namespace: metaOf(o).namespace,
+                    phase: phaseOf(o),
+                    createdAt: metaOf(o).creationTimestamp,
+                  })),
+                }
+              : undefined
+          }
+          onChanged={changed}
+        />
+      ) : null}
+
+      {/* Main resource table */}
+      <div className="table-wrap">
+        <ResourceTable
+          cluster={cluster}
+          def={def}
+          workspace={workspace}
+          pending={full.pending && !full.data}
+          error={full.error}
+          items={items}
+          peers={peers}
+          onInspect={(object, tab) => setInspecting({ object, tab })}
+          onDebug={(name, ns) => setDebugging({ name, ns })}
+          onChanged={changed}
+          onCreate={() => setCreating(true)}
+        />
+      </div>
+
+      {/* Create Drawer */}
+      {creating ? (
+        <CreateDrawer
+          cluster={cluster}
+          def={def}
+          workspace={workspace}
+          workspaces={workspaces}
+          onClose={() => setCreating(false)}
+          onCreated={changed}
+        />
+      ) : null}
+
+      {/* Inspect / Edit / Actions / Logs / Delete Drawer */}
+      {inspecting ? (
+        <InspectDrawer
+          cluster={cluster}
+          def={def}
+          object={inspecting.object}
+          initialTab={inspecting.tab}
+          workspace={workspace}
+          onClose={() => setInspecting(null)}
+          onChanged={changed}
+          onOpenSandboxDebug={(name, ns) => setDebugging({ name, ns })}
+        />
+      ) : null}
+
+      {/* SandboxClaim Exec & Release Drawer */}
+      {debugging ? (
+        <SandboxDrawer
+          cluster={cluster}
+          workspace={debugging.ns || workspace}
+          claim={debugging.name}
+          onClose={() => setDebugging(null)}
+          onChanged={changed}
+        />
+      ) : null}
     </section>
   );
 }
 
-/**
- * PoolPanel is the sandbox hot-pool readout.
- *
- * A pool's phase says it reconciled; its warm count says whether a claim will
- * be instant. Those are different facts, and only the second is why anyone runs
- * a pool, so it is drawn as a meter rather than left in a YAML field.
- */
+/** GPU & node capacity overview above the ResourcePools table. */
+function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const pools = full ?? [];
+  if (pools.length === 0) {
+    return null;
+  }
+  return (
+    <div className="card">
+      <div className="eyebrow" style={{ marginBottom: 10 }}>
+        pool capacity · live GPU and node allocation
+      </div>
+      <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+        {pools.map((p) => {
+          const m = metaOf(p);
+          const total = Number(getPath(p, "status.totalGPUs") ?? 0);
+          const free = Number(getPath(p, "status.availableGPUs") ?? 0);
+          const used = Math.max(0, total - free);
+          const nodes = Number(getPath(p, "status.nodeCount") ?? 0);
+          const disp = String(getPath(p, "spec.displayName") ?? m.name);
+          return (
+            <div key={m.name} className="stack" style={{ gap: 6 }}>
+              <div className="spread">
+                <span className="name">{m.name}</span>
+                <span className="mono faint">{nodes > 0 ? `${nodes} nodes` : disp}</span>
+              </div>
+              {total > 0 ? (
+                <Meter label={`GPUs used (${free} free)`} used={used} total={total} />
+              ) : (
+                <div className="mono faint">CPU-only pool · {disp}</div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ResourceTable({
+  cluster,
+  def,
+  workspace,
+  pending,
+  error,
+  items,
+  peers,
+  onInspect,
+  onDebug,
+  onChanged,
+  onCreate,
+}: {
+  cluster: string;
+  def: ResourceDef;
+  workspace: string;
+  pending: boolean;
+  error: { code: string; message: string; hint?: string } | undefined;
+  items: Array<Record<string, unknown>>;
+  peers: RegistryPeer[];
+  onInspect: (obj: Record<string, unknown>, tab: "overview" | "edit" | "logs") => void;
+  onDebug: (name: string, ns: string) => void;
+  onChanged: () => void;
+  onCreate: () => void;
+}) {
+  if (pending) {
+    return <div className="skeleton" style={{ margin: 20 }} />;
+  }
+  if (error) {
+    return (
+      <div style={{ padding: 12 }}>
+        <Notice
+          kind="error"
+          message={
+            error.code === "FORBIDDEN"
+              ? `Your identity may not list ${def.label.toLowerCase()} here.`
+              : `Could not list ${def.label.toLowerCase()}.`
+          }
+          hint={error.hint ?? error.message}
+        />
+      </div>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <div style={{ padding: 16 }}>
+        <Empty
+          title={`No ${def.label.toLowerCase()} found`}
+          body={
+            def.namespaced && workspace
+              ? `Nothing exists in workspace "${workspace}" yet. Create one or switch workspace scope.`
+              : `Click "+ New ${def.kind}" to create the first ${def.kind} in this cluster.`
+          }
+        />
+        <div style={{ textAlign: "center", marginTop: 12 }}>
+          <button className="btn primary" onClick={onCreate}>
+            + New {def.kind}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          {def.namespaced ? <th>Namespace</th> : null}
+          {def.columns.map((col) => (
+            <th key={col.label}>{col.label}</th>
+          ))}
+          <th>Phase</th>
+          <th>Age</th>
+          <th style={{ textAlign: "right" }}>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {items.map((o) => {
+          const m = metaOf(o);
+          const phase = phaseOf(o);
+          const objNs = def.namespaced ? m.namespace || workspace || "" : "";
+          const targetImg =
+            def.id === "imagebuilds"
+              ? buildTarget({ ...o, kind: "ImageBuild", name: m.name } as ProjectedObject)
+              : "";
+          return (
+            <tr key={`${m.namespace ?? ""}/${m.name}`}>
+              <td>
+                <button
+                  type="button"
+                  className="link-btn name"
+                  onClick={() => onInspect(o, "overview")}
+                  title={`Manage ${m.name}`}
+                >
+                  {m.name}
+                </button>
+              </td>
+              {def.namespaced ? <td className="mono faint">{m.namespace || "—"}</td> : null}
+              {def.columns.map((col) => (
+                <td key={col.label} className={col.mono ? "mono" : ""}>
+                  <span className="cell-clip" title={col.value(o)}>
+                    {col.value(o)}
+                  </span>
+                </td>
+              ))}
+              <td>
+                {phase ? (
+                  <Pill label={phase} tone={phaseToneForObject(phase)} />
+                ) : (
+                  <span className="faint">—</span>
+                )}
+              </td>
+              <td className="mono faint">{timeAgo(m.creationTimestamp)}</td>
+              <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                <div className="row" style={{ justifyContent: "flex-end", gap: 6, flexWrap: "nowrap" }}>
+                  {def.hasSandboxDebug ? (
+                    <button
+                      className="btn btn-sm"
+                      title={`Run commands in ${m.name}`}
+                      onClick={() => onDebug(m.name, objNs)}
+                    >
+                      Debug
+                    </button>
+                  ) : null}
+                  {def.hasLogs ? (
+                    <button
+                      className="btn btn-sm"
+                      title={`View pod logs for ${m.name}`}
+                      onClick={() => onInspect(o, "logs")}
+                    >
+                      Logs
+                    </button>
+                  ) : null}
+                  {def.id === "imagebuilds" && targetImg && peers.length > 0 ? (
+                    <SyncAction
+                      cluster={cluster}
+                      workspace={objNs}
+                      targetImage={targetImg}
+                      peers={peers}
+                      onChanged={onChanged}
+                    />
+                  ) : null}
+                  <button
+                    className="btn btn-sm"
+                    title={`Inspect, edit, run actions, or delete ${m.name}`}
+                    onClick={() => onInspect(o, "overview")}
+                  >
+                    Manage
+                  </button>
+                </div>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+/** PoolPanel is the sandbox hot-pool readout. */
 function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
   const pools = (full ?? []) as Array<{
     metadata?: { name?: string; namespace?: string };
@@ -313,15 +502,7 @@ function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined 
   );
 }
 
-/**
- * RoleTopology draws an RLJob as the three roles it is: rollout, environment
- * and trainer.
- *
- * The design calls this "角色拓扑监控", and it is a panel rather than a phase
- * pill because the failure mode it exists for is one role ready while another
- * is not — a job that reads Running while its trainer is still fetching
- * weights. Per-role readiness is what makes that visible.
- */
+/** RoleTopology draws an RLJob as the three roles it is: rollout, environment and trainer. */
 function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefined }) {
   const jobs = (full ?? []) as Array<{
     metadata?: { name?: string; namespace?: string };
@@ -389,13 +570,7 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
   );
 }
 
-/**
- * LadderPanel draws a BenchmarkSuite as the sweep it is.
- *
- * The ladder is the point of the thousand-card run — 8, 64, 256, 1024 workers,
- * one throughput per step — so progress is the ladder position, not a bar over
- * an unknown total.
- */
+/** LadderPanel draws a BenchmarkSuite as the sweep it is. */
 function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
   const suites = (full ?? []) as Array<{
     metadata?: { name?: string; namespace?: string };
@@ -440,125 +615,6 @@ function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefine
   );
 }
 
-/**
- * KindTable renders one kind's list, with the errors the list endpoint can
- * return and an optional actions column.
- *
- * It stays generic: a tab that has a write control passes the callbacks, and
- * one that does not renders exactly what it did before.
- */
-function KindTable({
-  cluster,
-  tab,
-  workspace,
-  state,
-  full,
-  peers,
-  onDebug,
-  onChanged,
-}: {
-  cluster: string;
-  tab: (typeof TABS)[number];
-  workspace: string;
-  state: ReturnType<typeof useAsync<ListResponse<ProjectedObject>>>;
-  full?: Array<Record<string, unknown>>;
-  peers?: RegistryPeer[];
-  onDebug?: (name: string) => void;
-  onChanged?: () => void;
-}) {
-  const list = state;
-  if (list.pending && !list.data) {
-    return <div className="skeleton" style={{ margin: 20 }} />;
-  }
-  if (list.error) {
-    return (
-      <div style={{ padding: 12 }}>
-        <Notice
-          kind="error"
-          message={
-            list.error.code === "FORBIDDEN"
-              ? "Your key may not read this kind here."
-              : `Could not list ${tab.label.toLowerCase()}.`
-          }
-          hint={list.error.hint ?? list.error.message}
-        />
-      </div>
-    );
-  }
-  const items = list.data?.items ?? [];
-
-  // The projected list has the columns; the full objects have the spec. Join
-  // them by name so an action column can name the image a build produces.
-  const targetOf = (name: string): string => {
-    const found = (full ?? []).find((obj) => (obj.metadata as { name?: string } | undefined)?.name === name);
-    return found ? buildTarget({ ...found, kind: "ImageBuild", name } as ProjectedObject) : "";
-  };
-
-  const hasActions = Boolean(onDebug) || (tab.id === "imagebuilds" && peers && onChanged);
-
-  if (items.length === 0) {
-    return (
-      <div style={{ padding: 12 }}>
-        <Empty title="Nothing here yet" body="Objects appear as soon as the modules in this cluster create them." />
-      </div>
-    );
-  }
-
-  return (
-    <table>
-      <thead>
-        <tr>
-          <th>Name</th>
-          {tab.namespaced ? <th>Namespace</th> : null}
-          <th>Phase</th>
-          <th>Age</th>
-          {hasActions ? (
-            <th>
-              <span className="a11y-only">Actions</span>
-            </th>
-          ) : null}
-        </tr>
-      </thead>
-      <tbody>
-        {items.map((o) => (
-          <tr key={`${o.namespace ?? ""}/${o.name}`}>
-            <td>
-              <span className="name">{o.name}</span>
-              {tab.id === "imagebuilds" && targetOf(o.name) ? (
-                <div className="mono faint">{targetOf(o.name)}</div>
-              ) : null}
-            </td>
-            {tab.namespaced ? <td className="mono faint">{o.namespace || "—"}</td> : null}
-            <td>{o.phase ? <Pill label={String(o.phase)} tone={phaseToneForObject(String(o.phase))} /> : <span className="faint">—</span>}</td>
-            <td className="mono faint">{timeAgo(o.createdAt)}</td>
-            {hasActions ? (
-              <td style={{ textAlign: "right" }}>
-                {onDebug ? (
-                  <button className="btn" title={`Open a shell control for ${o.name}`} onClick={() => onDebug(o.name)}>
-                    Debug
-                  </button>
-                ) : null}
-                {tab.id === "imagebuilds" && peers && onChanged ? (
-                  targetOf(o.name) ? (
-                    <SyncAction
-                      cluster={cluster}
-                      workspace={workspace}
-                      targetImage={targetOf(o.name)}
-                      peers={peers}
-                      onChanged={onChanged}
-                    />
-                  ) : null
-                ) : null}
-              </td>
-            ) : null}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-/** The subset of SandboxClaim the drawer shows. */
 interface ClaimDetail {
   pool?: string;
   phase?: string;
@@ -577,20 +633,7 @@ function detailOf(full: Array<Record<string, unknown>> | undefined, name: string
   return { pool: spec.pool, ...status };
 }
 
-/**
- * SandboxDrawer is the sandbox debug control.
- *
- * It runs one command per submit through `POST …/{claim}:exec` and renders the
- * two streams and the exit code separately. Nothing here is a terminal: the hub
- * returns a finished result rather than a byte stream, so a command that needs
- * a TTY belongs in the SSH gateway. The drawer says that in place of pretending
- * otherwise.
- *
- * Release is the `release` action — a spec change the controller acts on — and
- * it is offered only while the claim can still be released, because the hub
- * reports a successful patch either way and the second one would confuse the
- * audit trail.
- */
+/** SandboxDrawer is the sandbox debug control (`POST …/{claim}:exec` + `:release`). */
 function SandboxDrawer({
   cluster,
   workspace,
@@ -617,8 +660,6 @@ function SandboxDrawer({
 
   const run = useMutation(
     async (): Promise<ExecResult> => {
-      // The hub takes an argv list. Plain commands run directly; shell
-      // metacharacters or quotes run through `sh -c` without double-wrapping.
       const trimmed = command.trim();
       const shellMatch = /^(?:\/bin\/)?sh\s+-c\s+(.+)$/.exec(trimmed);
       let argv: string[];
@@ -637,10 +678,7 @@ function SandboxDrawer({
       return execSandbox(cluster, name, argv, workspace || undefined, container.trim() || undefined);
     },
     (result) => {
-      setCommands((prev) => [
-        ...prev,
-        formatExchange(command.trim(), result),
-      ]);
+      setCommands((prev) => [...prev, formatExchange(command.trim(), result)]);
       detail.reload();
     },
   );
@@ -680,7 +718,7 @@ function SandboxDrawer({
       >
         <header className="drawer-head">
           <div>
-            <div className="eyebrow">sandbox · debug</div>
+            <div className="eyebrow">sandbox · debug · {workspace || "—"}</div>
             <h2 className="mono">{name}</h2>
             <div className="card-meta">
               pool {info.pool || "—"} · sandbox {info.sandboxName || "—"}
@@ -746,8 +784,7 @@ function SandboxDrawer({
               </button>
             </div>
             <p className="mono muted" style={{ margin: "4px 0 0" }}>
-              One command per call; stdout, stderr and the exit code come back separately. From the CLI run
-              `kpctl sandbox exec {name} -- /bin/bash`.
+              One command per call; stdout, stderr and the exit code come back separately.
             </p>
           </div>
 
@@ -793,7 +830,6 @@ function SandboxDrawer({
   );
 }
 
-/** formatExchange renders one result as the transcript block a person reads. */
 function formatExchange(command: string, result: ExecResult): string {
   const parts = [`$ ${command}`];
   if (result.stdout) {

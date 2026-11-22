@@ -1,0 +1,1368 @@
+/**
+ * Declarative schema definitions for every Layer 1 KubePort CRD.
+ *
+ * Keeping all 30 resource schemas in one typed table guarantees that every
+ * kind registered in `pkg/kinds/kinds.go` has consistent listing columns,
+ * guided create forms, full JSON manifest templates, lifecycle actions, and
+ * log support without duplicating boilerplate across views.
+ */
+
+export type ResourceCategory = "compute" | "sandbox" | "catalog" | "images" | "storage" | "tenancy" | "ops";
+
+export const CATEGORIES: Array<{ id: ResourceCategory; label: string; subtitle: string }> = [
+  { id: "compute", label: "Training & Inference", subtitle: "devboxes, training, inference, rl, benchmarks" },
+  { id: "sandbox", label: "Sandboxes", subtitle: "warm pools, claims, instances" },
+  { id: "catalog", label: "Models & Datasets", subtitle: "models, versions, datasets, public data" },
+  { id: "images", label: "Images & Registry", subtitle: "cluster images, registries, repos, builds" },
+  { id: "storage", label: "Storage", subtitle: "shared volumes, cloud disks, object mounts" },
+  { id: "tenancy", label: "Cluster & Tenancy", subtitle: "workspaces, pools, flavors, queues, ssh keys" },
+  { id: "ops", label: "Gateway & Metering", subtitle: "metering, usage records, ssh gateways, routes" },
+];
+
+export type LookupSource =
+  | "workspaces"
+  | "resourcepools"
+  | "instancetypes"
+  | "clusterimages"
+  | "sandboxpools"
+  | "imageregistries"
+  | "models"
+  | "datasets"
+  | "sharedvolumes"
+  | "queues";
+
+export type FieldType =
+  | "text"
+  | "number"
+  | "boolean"
+  | "select"
+  | "csv"
+  | "intcsv"
+  | "argv"
+  | "textarea"
+  | "lookup";
+
+export interface FieldDef {
+  /** Dot-separated path under `spec`, e.g. `resourcePool` or `rollout.image`. */
+  path: string;
+  label: string;
+  type: FieldType;
+  required?: boolean;
+  placeholder?: string;
+  defaultValue?: string | number | boolean;
+  options?: string[];
+  lookup?: LookupSource;
+  /** When lookup is `clusterimages`, extract `spec.image` instead of `metadata.name`. */
+  lookupValueField?: "name" | "image";
+  help?: string;
+}
+
+export type ActionModalKind = "scale" | "rollout" | "resize" | "commitImage";
+
+export interface ActionDef {
+  id: string;
+  label: string;
+  verb: string;
+  modal?: ActionModalKind;
+  tone?: "primary" | "danger";
+  /** Optional predicate to hide/disable an action based on current object state. */
+  show?: (obj: Record<string, unknown>) => boolean;
+}
+
+export interface ColumnDef {
+  label: string;
+  mono?: boolean;
+  value: (obj: Record<string, unknown>) => string;
+}
+
+export interface ResourceDef {
+  id: string;
+  kind: string;
+  singular: string;
+  apiVersion: string;
+  label: string;
+  category: ResourceCategory;
+  namespaced: boolean;
+  /** Whether `spec.workspace` should be auto-filled from the selected workspace. */
+  specWorkspace?: boolean;
+  /** Whether `GET …/{name}:logs` is supported by the hub. */
+  hasLogs?: boolean;
+  /** Whether SandboxClaim debug exec drawer is available. */
+  hasSandboxDebug?: boolean;
+  /** Description shown in header/empty state. */
+  description: string;
+  columns: ColumnDef[];
+  fields: FieldDef[];
+  actions?: ActionDef[];
+  /** Optional extra defaults merged into `spec` when building from form/template. */
+  extraSpecDefaults?: (workspace: string) => Record<string, unknown>;
+}
+
+// ---- helpers for reading nested fields safely ------------------------------
+
+export function getPath(obj: unknown, path: string): unknown {
+  let cur: unknown = obj;
+  for (const part of path.split(".")) {
+    if (cur == null || typeof cur !== "object") {
+      return undefined;
+    }
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+export function setPath(target: Record<string, unknown>, path: string, value: unknown): void {
+  const parts = path.split(".");
+  let cur: Record<string, unknown> = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i] as string;
+    const next = cur[key];
+    if (!next || typeof next !== "object" || Array.isArray(next)) {
+      cur[key] = {};
+    }
+    cur = cur[key] as Record<string, unknown>;
+  }
+  cur[parts[parts.length - 1] as string] = value;
+}
+
+function str(obj: unknown, path: string): string {
+  const v = getPath(obj, path);
+  if (v === undefined || v === null || v === "") {
+    return "—";
+  }
+  if (Array.isArray(v)) {
+    return v.length > 0 ? v.join(", ") : "—";
+  }
+  return String(v);
+}
+
+function boolVal(obj: unknown, path: string): boolean {
+  return getPath(obj, path) === true;
+}
+
+function numVal(obj: unknown, path: string): number {
+  const v = getPath(obj, path);
+  return typeof v === "number" ? v : 0;
+}
+
+export function metaOf(obj: Record<string, unknown>): {
+  name: string;
+  namespace?: string;
+  creationTimestamp?: string;
+} {
+  const m = (obj.metadata ?? {}) as { name?: string; namespace?: string; creationTimestamp?: string };
+  return {
+    name: m.name ?? "",
+    namespace: m.namespace,
+    creationTimestamp: m.creationTimestamp,
+  };
+}
+
+export function phaseOf(obj: Record<string, unknown>): string {
+  const st = (obj.status ?? {}) as { phase?: string; ready?: boolean };
+  if (st.phase) {
+    return String(st.phase);
+  }
+  if (typeof st.ready === "boolean") {
+    return st.ready ? "Ready" : "Pending";
+  }
+  return "";
+}
+
+// ---- all 30 Layer 1 KubePort resources -------------------------------------
+
+export const RESOURCES: ResourceDef[] = [
+  // ==================== 1. Tenancy & Capacity ====================
+  {
+    id: "workspaces",
+    kind: "Workspace",
+    singular: "workspace",
+    apiVersion: "workspace.scclabs.dev/v1alpha1",
+    label: "Workspaces",
+    category: "tenancy",
+    namespaced: false,
+    description: "Tenant isolation boundary: namespace, RBAC members, resource pools, and quota ceilings.",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      {
+        label: "Pools",
+        mono: true,
+        value: (o) => str(o, "spec.resourcePools"),
+      },
+      {
+        label: "Members",
+        mono: true,
+        value: (o) => {
+          const members = getPath(o, "spec.members");
+          return Array.isArray(members) ? String(members.length) : "0";
+        },
+      },
+      {
+        label: "Suspended",
+        mono: true,
+        value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no"),
+      },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "AI Research Team" },
+      { path: "resourcePools", label: "Resource pools (CSV)", type: "csv", placeholder: "rtx5090-gpu, cpu-shared" },
+      { path: "storagePools", label: "Storage pools (CSV)", type: "csv", placeholder: "lustre-fast" },
+      { path: "imageRegistry", label: "Image registry", type: "lookup", lookup: "imageregistries", placeholder: "default" },
+      { path: "quota.maxGPUHoursPerMonth", label: "Max GPU hours / mo", type: "number", placeholder: "1000" },
+      { path: "quota.maxStorageGiB", label: "Max storage GiB", type: "number", placeholder: "5000" },
+      { path: "quota.maxConcurrentJobs", label: "Max concurrent jobs", type: "number", placeholder: "16" },
+      { path: "quota.maxSandboxConcurrency", label: "Max sandboxes", type: "number", placeholder: "32" },
+    ],
+    actions: [
+      { id: "suspend", label: "Suspend", verb: "suspend", show: (o) => !boolVal(o, "spec.suspend") },
+      { id: "resume", label: "Resume", verb: "resume", show: (o) => boolVal(o, "spec.suspend") },
+    ],
+  },
+  {
+    id: "resourcepools",
+    kind: "ResourcePool",
+    singular: "resourcepool",
+    apiVersion: "workspace.scclabs.dev/v1alpha1",
+    label: "Resource pools",
+    category: "tenancy",
+    namespaced: false,
+    description: "Node pools grouping CPU or GPU capacity with scheduling mode, instance types, and RDMA flags.",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      { label: "Mode", mono: true, value: (o) => str(o, "spec.mode") },
+      {
+        label: "GPUs (free/total)",
+        mono: true,
+        value: (o) => `${numVal(o, "status.availableGPUs")}/${numVal(o, "status.totalGPUs")}`,
+      },
+      { label: "RDMA", mono: true, value: (o) => (boolVal(o, "spec.rdmaEnabled") ? "enabled" : "off") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "RTX 5090 Pool" },
+      { path: "mode", label: "Mode", type: "select", defaultValue: "Dedicated", options: ["Dedicated", "SharedDevBox"] },
+      { path: "instanceTypes", label: "Instance types (CSV)", type: "csv", placeholder: "rtx5090-1x, rtx5090-4x" },
+      {
+        path: "reservedForWorkspaces",
+        label: "Reserved workspaces (CSV)",
+        type: "csv",
+        placeholder: "empty = shared across all tenants",
+      },
+      { path: "rdmaEnabled", label: "RDMA fabric enabled", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "instancetypes",
+    kind: "InstanceType",
+    singular: "instancetype",
+    apiVersion: "workspace.scclabs.dev/v1alpha1",
+    label: "Instance types",
+    category: "tenancy",
+    namespaced: false,
+    description: "Compute flavors defining CPU, memory, GPU count/type, disk size, and RDMA requirements.",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      {
+        label: "CPU / Memory",
+        mono: true,
+        value: (o) => `${str(o, "spec.cpu")}c · ${str(o, "spec.memory")}`,
+      },
+      {
+        label: "GPU",
+        mono: true,
+        value: (o) => {
+          const g = numVal(o, "spec.gpu");
+          const t = getPath(o, "spec.gpuType");
+          return g > 0 ? `${g}× ${t ? String(t) : "GPU"}` : "CPU only";
+        },
+      },
+      { label: "RDMA", mono: true, value: (o) => (boolVal(o, "spec.rdma") ? "yes" : "no") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "1× RTX 5090 · 16c 64Gi" },
+      { path: "cpu", label: "CPU cores", type: "number", required: true, defaultValue: 4, placeholder: "4" },
+      { path: "memory", label: "Memory", type: "text", required: true, defaultValue: "8Gi", placeholder: "64Gi" },
+      { path: "gpu", label: "GPU count", type: "number", placeholder: "0" },
+      { path: "gpuType", label: "GPU type", type: "text", placeholder: "RTX5090 / H800 / A100" },
+      { path: "gpuMemoryGiB", label: "GPU memory GiB", type: "number", placeholder: "32" },
+      { path: "ephemeralStorage", label: "Ephemeral storage", type: "text", placeholder: "100Gi" },
+      { path: "systemDiskGiB", label: "System disk GiB", type: "number", placeholder: "50" },
+      { path: "rdma", label: "Require RDMA", type: "boolean", defaultValue: false },
+      { path: "cpuSetPinning", label: "CPU set pinning", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "queues",
+    kind: "Queue",
+    singular: "queue",
+    apiVersion: "workspace.scclabs.dev/v1alpha1",
+    label: "Queues",
+    category: "tenancy",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Per-workspace scheduling queues backed by a ResourcePool with guaranteed and burst GPU quota.",
+    columns: [
+      { label: "Pool", mono: true, value: (o) => str(o, "spec.resourcePool") },
+      {
+        label: "Nominal / Borrow",
+        mono: true,
+        value: (o) => `${numVal(o, "spec.nominalQuota")} / +${numVal(o, "spec.borrowLimit")}`,
+      },
+      { label: "Preemption", mono: true, value: (o) => str(o, "spec.preemptionPolicy") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "Default GPU queue" },
+      { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "nominalQuota", label: "Nominal GPU quota", type: "number", required: true, defaultValue: 8 },
+      { path: "borrowLimit", label: "Borrow limit", type: "number", defaultValue: 0 },
+      { path: "priorityClass", label: "Priority class", type: "text", placeholder: "normal" },
+      {
+        path: "preemptionPolicy",
+        label: "Preemption policy",
+        type: "select",
+        defaultValue: "LowerPriority",
+        options: ["Never", "LowerPriority", "LowerOrEqualPriority"],
+      },
+    ],
+  },
+  {
+    id: "sshkeys",
+    kind: "SSHKey",
+    singular: "sshkey",
+    apiVersion: "workspace.scclabs.dev/v1alpha1",
+    label: "SSH keys",
+    category: "tenancy",
+    namespaced: true,
+    description: "Member SSH public keys synchronized into workspace DevBoxes and gateway authorized_keys.",
+    columns: [
+      { label: "Owner", mono: true, value: (o) => str(o, "spec.owner") },
+      { label: "Type", mono: true, value: (o) => str(o, "spec.type") },
+      { label: "Comment", value: (o) => str(o, "spec.comment") },
+    ],
+    fields: [
+      { path: "owner", label: "Owner identity", type: "text", required: true, placeholder: "admin@paratera" },
+      {
+        path: "type",
+        label: "Algorithm (optional)",
+        type: "select",
+        options: ["", "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"],
+      },
+      {
+        path: "publicKey",
+        label: "Public key",
+        type: "textarea",
+        required: true,
+        placeholder: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... user@host",
+      },
+      { path: "comment", label: "Comment", type: "text", placeholder: "macbook-pro" },
+    ],
+  },
+
+  // ==================== 2. Compute Workloads ====================
+  {
+    id: "devboxes",
+    kind: "DevBox",
+    singular: "devbox",
+    apiVersion: "devbox.scclabs.dev/v1alpha1",
+    label: "DevBoxes",
+    category: "compute",
+    namespaced: true,
+    specWorkspace: true,
+    hasLogs: true,
+    description: "Interactive GPU/CPU development containers with persistent system disk, SSH access, and image commit.",
+    columns: [
+      { label: "Pool / Flavor", mono: true, value: (o) => `${str(o, "spec.resourcePool")} · ${str(o, "spec.instanceType")}` },
+      { label: "Image", mono: true, value: (o) => str(o, "spec.image") },
+      {
+        label: "State",
+        mono: true,
+        value: (o) => (boolVal(o, "spec.suspend") ? "suspended" : str(o, "status.sshEndpoint")),
+      },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "PyTorch Dev" },
+      { path: "owner", label: "Owner", type: "text", placeholder: "admin@paratera" },
+      {
+        path: "image",
+        label: "Container image",
+        type: "lookup",
+        lookup: "clusterimages",
+        lookupValueField: "image",
+        required: true,
+        placeholder: "nvcr.io/nvidia/pytorch:24.10-py3",
+      },
+      { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
+      { path: "systemDiskGiB", label: "System disk GiB", type: "number", defaultValue: 50 },
+      { path: "idleShutdownMinutes", label: "Idle shutdown (min)", type: "number", defaultValue: 30 },
+      { path: "storageClassName", label: "Storage class (optional)", type: "text", placeholder: "default" },
+      { path: "sshEnabled", label: "Enable SSH", type: "boolean", defaultValue: true },
+      { path: "startSuspended", label: "Start suspended", type: "boolean", defaultValue: false },
+      { path: "enableContainerBuild", label: "Enable container build", type: "boolean", defaultValue: false },
+    ],
+    actions: [
+      { id: "stop", label: "Stop", verb: "stop", show: (o) => !boolVal(o, "spec.suspend") },
+      { id: "start", label: "Start", verb: "start", show: (o) => boolVal(o, "spec.suspend") },
+      { id: "resize", label: "Resize", verb: "resize", modal: "resize" },
+      { id: "commitImage", label: "Commit image", verb: "commitImage", modal: "commitImage" },
+    ],
+  },
+  {
+    id: "trainjobs",
+    kind: "TrainJob",
+    singular: "trainjob",
+    apiVersion: "train.scclabs.dev/v1alpha1",
+    label: "Train jobs",
+    category: "compute",
+    namespaced: true,
+    specWorkspace: true,
+    hasLogs: true,
+    description: "Distributed training jobs (DDP, Torchrun, MPI, Ray) with checkpointing, RDMA, and Kueue scheduling.",
+    columns: [
+      { label: "Framework", mono: true, value: (o) => `${str(o, "spec.framework")} ×${numVal(o, "spec.workers") || 1}` },
+      { label: "Pool / Flavor", mono: true, value: (o) => `${str(o, "spec.resourcePool")} · ${str(o, "spec.instanceType")}` },
+      { label: "Image", mono: true, value: (o) => str(o, "spec.image") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "Llama3 SFT Run" },
+      {
+        path: "framework",
+        label: "Framework",
+        type: "select",
+        required: true,
+        defaultValue: "Torchrun",
+        options: ["Torchrun", "DDP", "MPI", "Ray"],
+      },
+      {
+        path: "image",
+        label: "Image",
+        type: "lookup",
+        lookup: "clusterimages",
+        lookupValueField: "image",
+        required: true,
+        placeholder: "nvcr.io/nvidia/pytorch:24.10-py3",
+      },
+      { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
+      { path: "queue", label: "Queue (optional)", type: "lookup", lookup: "queues" },
+      { path: "workers", label: "Workers", type: "number", required: true, defaultValue: 1 },
+      {
+        path: "command",
+        label: "Command (argv)",
+        type: "argv",
+        required: true,
+        defaultValue: "python3 train.py",
+        placeholder: "python3 train.py",
+      },
+      { path: "args", label: "Args (argv, optional)", type: "argv", placeholder: "--epochs 3" },
+      { path: "maxRetries", label: "Max retries", type: "number", defaultValue: 0 },
+      { path: "rdma", label: "Enable RDMA", type: "boolean", defaultValue: false },
+    ],
+    actions: [
+      { id: "stop", label: "Stop", verb: "stop", show: (o) => !boolVal(o, "spec.suspend") },
+      { id: "start", label: "Resume", verb: "start", show: (o) => boolVal(o, "spec.suspend") },
+    ],
+  },
+  {
+    id: "trainjobgroups",
+    kind: "TrainJobGroup",
+    singular: "trainjobgroup",
+    apiVersion: "train.scclabs.dev/v1alpha1",
+    label: "Train job groups",
+    category: "compute",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Sequential or parallel pipelines and hyperparameter sweeps orchestrating multiple TrainJobs.",
+    columns: [
+      { label: "Mode", mono: true, value: (o) => str(o, "spec.mode") },
+      {
+        label: "Jobs",
+        mono: true,
+        value: (o) => {
+          const jobs = getPath(o, "spec.jobs");
+          return Array.isArray(jobs) ? `${jobs.length} members` : "0";
+        },
+      },
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "LR Sweep Pipeline" },
+      {
+        path: "mode",
+        label: "Execution mode",
+        type: "select",
+        required: true,
+        defaultValue: "Sequential",
+        options: ["Sequential", "Parallel"],
+      },
+    ],
+    extraSpecDefaults: (workspace) => ({
+      jobs: [
+        {
+          name: "stage-1",
+          spec: {
+            workspace: workspace || "demo",
+            framework: "Torchrun",
+            image: "python:3.11-slim",
+            resourcePool: "cpu-shared",
+            instanceType: "cpu-4c8g",
+            workers: 1,
+            command: ["python3", "-c", "print('stage-1')"],
+          },
+        },
+      ],
+    }),
+  },
+  {
+    id: "inferservices",
+    kind: "InferService",
+    singular: "inferservice",
+    apiVersion: "infer.scclabs.dev/v1alpha1",
+    label: "Inference",
+    category: "compute",
+    namespaced: true,
+    specWorkspace: true,
+    hasLogs: true,
+    description: "Online model serving with replica scaling, canary rollouts, autoscaling, and pause/unpause.",
+    columns: [
+      { label: "Pool / Flavor", mono: true, value: (o) => `${str(o, "spec.resourcePool")} · ${str(o, "spec.instanceType")}` },
+      {
+        label: "Replicas",
+        mono: true,
+        value: (o) => `${numVal(o, "status.readyReplicas")}/${numVal(o, "spec.replicas")}`,
+      },
+      {
+        label: "Image / State",
+        mono: true,
+        value: (o) => (boolVal(o, "spec.paused") ? `paused · ${str(o, "spec.image")}` : str(o, "spec.image")),
+      },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "Qwen2.5 7B vLLM" },
+      {
+        path: "image",
+        label: "Serving image",
+        type: "lookup",
+        lookup: "clusterimages",
+        lookupValueField: "image",
+        required: true,
+        placeholder: "vllm/vllm-openai:latest",
+      },
+      { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
+      { path: "replicas", label: "Replicas", type: "number", required: true, defaultValue: 1 },
+      { path: "port", label: "HTTP port", type: "number", defaultValue: 8000 },
+      { path: "servePath", label: "Health path", type: "text", defaultValue: "/health" },
+      { path: "model", label: "Model (optional)", type: "lookup", lookup: "models" },
+      { path: "modelVersion", label: "Model version (optional)", type: "text", placeholder: "v1" },
+      { path: "args", label: "Args (argv, optional)", type: "argv", placeholder: "--max-model-len 8192" },
+    ],
+    actions: [
+      { id: "scale", label: "Scale", verb: "scale", modal: "scale" },
+      { id: "rollout", label: "Rollout", verb: "rollout", modal: "rollout" },
+      { id: "pause", label: "Pause", verb: "pause", show: (o) => !boolVal(o, "spec.paused") },
+      { id: "unpause", label: "Unpause", verb: "unpause", show: (o) => boolVal(o, "spec.paused") },
+    ],
+  },
+  {
+    id: "rljobs",
+    kind: "RLJob",
+    singular: "rljob",
+    apiVersion: "rl.scclabs.dev/v1alpha1",
+    label: "RL jobs",
+    category: "compute",
+    namespaced: true,
+    specWorkspace: true,
+    hasLogs: true,
+    description: "Three-role reinforcement learning jobs (Rollout, Environment, Trainer) with GRPO/PPO/DPO/Agentic.",
+    columns: [
+      { label: "Framework / Algo", mono: true, value: (o) => `${str(o, "spec.framework")} · ${str(o, "spec.algorithm")}` },
+      {
+        label: "Rollout / Trainer",
+        mono: true,
+        value: (o) => `${numVal(o, "spec.rollout.replicas") || 1}× / ${numVal(o, "spec.trainer.nodes") || 1}×`,
+      },
+      { label: "Step", mono: true, value: (o) => `${numVal(o, "status.step")}/${numVal(o, "status.totalSteps") || "—"}` },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "GRPO Math RL" },
+      {
+        path: "framework",
+        label: "Framework",
+        type: "select",
+        required: true,
+        defaultValue: "verl",
+        options: ["verl", "openrlhf", "custom-ray"],
+      },
+      {
+        path: "algorithm",
+        label: "Algorithm",
+        type: "select",
+        defaultValue: "grpo",
+        options: ["grpo", "ppo", "dpo", "agentic"],
+      },
+      {
+        path: "rollout.image",
+        label: "Rollout image",
+        type: "lookup",
+        lookup: "clusterimages",
+        lookupValueField: "image",
+        required: true,
+      },
+      { path: "rollout.resourcePool", label: "Rollout pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "rollout.instanceType", label: "Rollout flavor", type: "lookup", lookup: "instancetypes", required: true },
+      { path: "rollout.replicas", label: "Rollout replicas", type: "number", required: true, defaultValue: 1 },
+      {
+        path: "trainer.image",
+        label: "Trainer image",
+        type: "lookup",
+        lookup: "clusterimages",
+        lookupValueField: "image",
+        required: true,
+      },
+      { path: "trainer.resourcePool", label: "Trainer pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "trainer.instanceType", label: "Trainer flavor", type: "lookup", lookup: "instancetypes", required: true },
+      { path: "trainer.nodes", label: "Trainer nodes", type: "number", required: true, defaultValue: 1 },
+      {
+        path: "trainer.weightSync",
+        label: "Weight sync",
+        type: "select",
+        defaultValue: "shared-volume",
+        options: ["shared-volume", "nccl", "http"],
+      },
+      { path: "sharedVolumeName", label: "Shared volume (optional)", type: "lookup", lookup: "sharedvolumes" },
+    ],
+    actions: [
+      { id: "stop", label: "Stop", verb: "stop", show: (o) => !boolVal(o, "spec.suspend") },
+      { id: "start", label: "Resume", verb: "start", show: (o) => boolVal(o, "spec.suspend") },
+    ],
+  },
+  {
+    id: "benchmarksuites",
+    kind: "BenchmarkSuite",
+    singular: "benchmarksuite",
+    apiVersion: "train.scclabs.dev/v1alpha1",
+    label: "Benchmarks",
+    category: "compute",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Scale-ladder cluster benchmarks (NCCL, all-reduce, Llama pretrain, ResNet) across worker counts.",
+    columns: [
+      { label: "Pattern", mono: true, value: (o) => str(o, "spec.pattern") },
+      { label: "Pool / Flavor", mono: true, value: (o) => `${str(o, "spec.resourcePool")} · ${str(o, "spec.instanceType")}` },
+      { label: "Ladder", mono: true, value: (o) => str(o, "spec.ladder") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "NCCL AllReduce Ladder" },
+      {
+        path: "pattern",
+        label: "Pattern",
+        type: "select",
+        required: true,
+        defaultValue: "nccl-test",
+        options: ["all-reduce", "nccl-test", "llama-pretrain", "resnet", "custom"],
+      },
+      {
+        path: "image",
+        label: "Image",
+        type: "lookup",
+        lookup: "clusterimages",
+        lookupValueField: "image",
+        required: true,
+      },
+      { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
+      { path: "ladder", label: "Worker ladder (CSV ints)", type: "intcsv", required: true, defaultValue: "1, 2, 4" },
+      { path: "durationSeconds", label: "Duration / step (s)", type: "number", defaultValue: 600 },
+      { path: "rdma", label: "RDMA enabled", type: "boolean", defaultValue: true },
+    ],
+  },
+
+  // ==================== 3. Sandboxes ====================
+  {
+    id: "sandboxpools",
+    kind: "SandboxPool",
+    singular: "sandboxpool",
+    apiVersion: "sandbox.scclabs.dev/v1alpha1",
+    label: "Sandbox pools",
+    category: "sandbox",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Pre-warmed isolated sandbox pools (gVisor, Kata, rootless runc) for instant agent execution.",
+    columns: [
+      { label: "Runtime", mono: true, value: (o) => str(o, "spec.runtimeClassName") },
+      {
+        label: "Warm / Max",
+        mono: true,
+        value: (o) => `${numVal(o, "status.warm")}/${numVal(o, "spec.warmPoolSize")} (max ${numVal(o, "spec.maxPoolSize")})`,
+      },
+      { label: "Flavor", mono: true, value: (o) => str(o, "spec.instanceType") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "Python Code Sandbox" },
+      {
+        path: "image",
+        label: "Sandbox image",
+        type: "lookup",
+        lookup: "clusterimages",
+        lookupValueField: "image",
+        required: true,
+        placeholder: "python:3.11-slim",
+      },
+      {
+        path: "runtimeClassName",
+        label: "Runtime class",
+        type: "select",
+        defaultValue: "gvisor",
+        options: ["gvisor", "kata", "runc-rootless"],
+      },
+      { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
+      { path: "resourcePool", label: "Resource pool (optional)", type: "lookup", lookup: "resourcepools" },
+      { path: "warmPoolSize", label: "Warm pool size", type: "number", required: true, defaultValue: 2 },
+      { path: "maxPoolSize", label: "Max pool size", type: "number", required: true, defaultValue: 10 },
+      { path: "defaultTTLSeconds", label: "Default TTL (s)", type: "number", defaultValue: 1800 },
+      {
+        path: "networkMode",
+        label: "Network mode",
+        type: "select",
+        defaultValue: "egress-allowlist",
+        options: ["none", "egress-allowlist", "egress-open"],
+      },
+      { path: "egressAllowlist", label: "Egress allowlist (CSV)", type: "csv", placeholder: "pypi.org, github.com" },
+      { path: "idleSnapshot", label: "Idle snapshot", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "sandboxclaims",
+    kind: "SandboxClaim",
+    singular: "sandboxclaim",
+    apiVersion: "sandbox.scclabs.dev/v1alpha1",
+    label: "Sandbox claims",
+    category: "sandbox",
+    namespaced: true,
+    specWorkspace: true,
+    hasSandboxDebug: true,
+    description: "Leased sandbox instances bound from a SandboxPool with command exec and release controls.",
+    columns: [
+      { label: "Pool", mono: true, value: (o) => str(o, "spec.pool") },
+      { label: "Sandbox", mono: true, value: (o) => str(o, "status.sandboxName") },
+      { label: "Wait policy", mono: true, value: (o) => str(o, "spec.waitPolicy") },
+    ],
+    fields: [
+      { path: "pool", label: "Sandbox pool", type: "lookup", lookup: "sandboxpools", required: true },
+      { path: "ttlSeconds", label: "TTL (seconds)", type: "number", defaultValue: 1800 },
+      {
+        path: "waitPolicy",
+        label: "Wait policy",
+        type: "select",
+        defaultValue: "WaitForWarm",
+        options: ["WaitForWarm", "Immediate"],
+      },
+      { path: "command", label: "Bootstrap command (argv)", type: "argv", placeholder: "optional" },
+    ],
+    actions: [
+      {
+        id: "release",
+        label: "Release",
+        verb: "release",
+        show: (o) => !boolVal(o, "spec.released") && phaseOf(o).toLowerCase() !== "released",
+      },
+    ],
+  },
+  {
+    id: "sandboxes",
+    kind: "Sandbox",
+    singular: "sandbox",
+    apiVersion: "sandbox.scclabs.dev/v1alpha1",
+    label: "Sandboxes",
+    category: "sandbox",
+    namespaced: true,
+    specWorkspace: true,
+    hasLogs: true,
+    description: "Individual sandbox pod instances managed by a SandboxPool.",
+    columns: [
+      { label: "Pool", mono: true, value: (o) => str(o, "spec.pool") },
+      { label: "Pod", mono: true, value: (o) => str(o, "status.podName") },
+      { label: "Claim", mono: true, value: (o) => str(o, "status.claimName") },
+    ],
+    fields: [{ path: "pool", label: "Sandbox pool", type: "lookup", lookup: "sandboxpools", required: true }],
+  },
+
+  // ==================== 4. Images & Registry ====================
+  {
+    id: "clusterimages",
+    kind: "ClusterImage",
+    singular: "image",
+    apiVersion: "image.scclabs.dev/v1alpha1",
+    label: "Cluster images",
+    category: "images",
+    namespaced: false,
+    description: "Platform-curated container images advertised in DevBox, TrainJob, and InferService pickers.",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      { label: "Image ref", mono: true, value: (o) => str(o, "spec.image") },
+      { label: "Scopes", mono: true, value: (o) => str(o, "spec.scopes") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "PyTorch 2.5 CUDA 12.4" },
+      { path: "image", label: "Image reference", type: "text", required: true, placeholder: "nvcr.io/nvidia/pytorch:24.10-py3" },
+      { path: "scopes", label: "Scopes (CSV)", type: "csv", placeholder: "devbox, train, infer, rl, sandbox" },
+      { path: "category", label: "Category", type: "text", placeholder: "pytorch" },
+      { path: "description", label: "Description", type: "text", placeholder: "Preinstalled flash-attn & vllm" },
+      { path: "recommendedInstanceTypes", label: "Recommended flavors (CSV)", type: "csv", placeholder: "rtx5090-1x" },
+      { path: "warmup.enabled", label: "Pre-pull warmup", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "imageregistries",
+    kind: "ImageRegistry",
+    singular: "imageregistry",
+    apiVersion: "image.scclabs.dev/v1alpha1",
+    label: "Registries",
+    category: "images",
+    namespaced: false,
+    description: "Container registries (Harbor / OCI) and cross-cluster replication peers.",
+    columns: [
+      { label: "Host", mono: true, value: (o) => str(o, "spec.host") },
+      { label: "Default", mono: true, value: (o) => (boolVal(o, "spec.default") ? "yes" : "no") },
+      { label: "Insecure", mono: true, value: (o) => (boolVal(o, "spec.insecure") ? "yes" : "no") },
+    ],
+    fields: [
+      { path: "host", label: "Registry host", type: "text", required: true, placeholder: "cr.dev1.bz1.paratera.com:7443" },
+      { path: "adminSecretRef", label: "Admin secret ref", type: "text", placeholder: "harbor-admin" },
+      { path: "default", label: "Cluster default registry", type: "boolean", defaultValue: false },
+      { path: "insecure", label: "Allow insecure HTTP/TLS", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "imagerepositories",
+    kind: "ImageRepository",
+    singular: "imagerepository",
+    apiVersion: "image.scclabs.dev/v1alpha1",
+    label: "Repositories",
+    category: "images",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Tenant image repository projects with storage quota and tag retention policies.",
+    columns: [
+      { label: "Registry", mono: true, value: (o) => str(o, "spec.registry") },
+      { label: "Project", mono: true, value: (o) => str(o, "spec.project") },
+      { label: "Quota GiB", mono: true, value: (o) => str(o, "spec.quotaGiB") },
+    ],
+    fields: [
+      { path: "registry", label: "Image registry", type: "lookup", lookup: "imageregistries", required: true },
+      { path: "project", label: "Project path", type: "text", required: true, placeholder: "demo-models" },
+      { path: "quotaGiB", label: "Quota GiB", type: "number", defaultValue: 100 },
+      { path: "retentionDays", label: "Retention days", type: "number", defaultValue: 90 },
+      { path: "public", label: "Public pull access", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "imagebuilds",
+    kind: "ImageBuild",
+    singular: "imagebuild",
+    apiVersion: "image.scclabs.dev/v1alpha1",
+    label: "Image builds",
+    category: "images",
+    namespaced: true,
+    specWorkspace: true,
+    hasLogs: true,
+    description: "BuildKit, DevBox Snapshot/Commit, Import, and BaseImageScript container builds.",
+    columns: [
+      { label: "Mode", mono: true, value: (o) => str(o, "spec.mode") },
+      { label: "Target image", mono: true, value: (o) => str(o, "spec.targetImage") },
+      { label: "Source / Base", mono: true, value: (o) => str(o, "spec.sourceRef") !== "—" ? str(o, "spec.sourceRef") : str(o, "spec.baseImage") },
+    ],
+    fields: [
+      {
+        path: "mode",
+        label: "Build mode",
+        type: "select",
+        required: true,
+        defaultValue: "BuildKit",
+        options: ["BuildKit", "Snapshot", "Import", "Commit", "BaseImageScript"],
+      },
+      { path: "targetImage", label: "Target image", type: "text", required: true, placeholder: "harbor.local/team/app:v1" },
+      { path: "registry", label: "Registry (optional)", type: "lookup", lookup: "imageregistries" },
+      { path: "baseImage", label: "Base image", type: "text", placeholder: "python:3.11-slim" },
+      { path: "sourceRef", label: "Source ref (DevBox or upstream ref)", type: "text", placeholder: "my-devbox" },
+      { path: "buildScript", label: "Build script (BaseImageScript)", type: "textarea", placeholder: "pip install vllm" },
+      { path: "platform", label: "Platform", type: "text", placeholder: "linux/amd64" },
+      { path: "timeoutSeconds", label: "Timeout (s)", type: "number", defaultValue: 3600 },
+    ],
+  },
+
+  // ==================== 5. Storage & Catalog ====================
+  {
+    id: "sharedvolumes",
+    kind: "SharedVolume",
+    singular: "sharedvolume",
+    apiVersion: "storage.scclabs.dev/v1alpha1",
+    label: "Shared volumes",
+    category: "storage",
+    namespaced: false,
+    description: "Cluster-scoped parallel filesystems (Lustre, GPFS, NFS, Local) advertised to workspaces.",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      { label: "Backend / SC", mono: true, value: (o) => `${str(o, "spec.backend")} · ${str(o, "spec.storageClassName")}` },
+      { label: "Mount / Cap", mono: true, value: (o) => `${str(o, "spec.mountPath")} · ${str(o, "spec.capacity")}` },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "All-Flash Lustre" },
+      {
+        path: "backend",
+        label: "Backend",
+        type: "select",
+        required: true,
+        defaultValue: "Lustre",
+        options: ["Lustre", "GPFS", "NFS", "Local"],
+      },
+      { path: "storageClassName", label: "StorageClass name", type: "text", required: true, placeholder: "lustre-sc" },
+      { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/shared" },
+      { path: "capacity", label: "Capacity", type: "text", placeholder: "100Ti" },
+      { path: "allowedWorkspaces", label: "Allowed workspaces (CSV)", type: "csv", placeholder: "empty = all workspaces" },
+      { path: "readOnly", label: "Read-only", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "clouddisks",
+    kind: "CloudDisk",
+    singular: "clouddisk",
+    apiVersion: "storage.scclabs.dev/v1alpha1",
+    label: "Cloud disks",
+    category: "storage",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Per-workspace persistent block/PVC disks attachable to DevBoxes, training, and serving.",
+    columns: [
+      { label: "Size / Type", mono: true, value: (o) => `${str(o, "spec.size")} · ${str(o, "spec.type")}` },
+      { label: "StorageClass", mono: true, value: (o) => str(o, "spec.storageClassName") },
+      { label: "Mount path", mono: true, value: (o) => str(o, "spec.mountPath") },
+    ],
+    fields: [
+      { path: "size", label: "Disk size", type: "text", required: true, defaultValue: "100Gi", placeholder: "100Gi" },
+      { path: "type", label: "Disk type", type: "select", defaultValue: "pvc", options: ["pvc", "hostpath"] },
+      { path: "storageClassName", label: "StorageClass (optional)", type: "text", placeholder: "local-path" },
+      { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/disk" },
+      { path: "owner", label: "Owner (optional)", type: "text", placeholder: "admin@paratera" },
+      { path: "deleteWithOwner", label: "Delete with owner", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "objectmounts",
+    kind: "ObjectMount",
+    singular: "objectmount",
+    apiVersion: "storage.scclabs.dev/v1alpha1",
+    label: "Object mounts",
+    category: "storage",
+    namespaced: true,
+    specWorkspace: true,
+    description: "FUSE-mounted S3 / TOS / OSS / MinIO buckets with local cache for tenant workloads.",
+    columns: [
+      { label: "Store", mono: true, value: (o) => `${str(o, "spec.type")} · ${str(o, "spec.bucket")}` },
+      { label: "Endpoint", mono: true, value: (o) => str(o, "spec.endpoint") },
+      { label: "Mount path", mono: true, value: (o) => str(o, "spec.mountPath") },
+    ],
+    fields: [
+      { path: "type", label: "Store type", type: "select", required: true, defaultValue: "S3", options: ["S3", "TOS", "OSS", "MinIO"] },
+      { path: "endpoint", label: "Endpoint", type: "text", required: true, placeholder: "https://s3.amazonaws.com" },
+      { path: "bucket", label: "Bucket", type: "text", required: true, placeholder: "my-datasets" },
+      { path: "prefix", label: "Prefix (optional)", type: "text", placeholder: "v1/" },
+      { path: "credentialSecretRef", label: "Credential secret (optional)", type: "text", placeholder: "s3-creds" },
+      { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/object" },
+      { path: "region", label: "Region (optional)", type: "text", placeholder: "us-east-1" },
+      { path: "readOnly", label: "Read-only", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "publicdata",
+    kind: "PublicData",
+    singular: "publicdata",
+    apiVersion: "storage.scclabs.dev/v1alpha1",
+    label: "Public data",
+    category: "catalog",
+    namespaced: false,
+    description: "Cluster-wide mirrored public models and datasets (HuggingFace, WebDataset, raw).",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      { label: "Kind", mono: true, value: (o) => str(o, "spec.kind") },
+      { label: "Source", mono: true, value: (o) => str(o, "spec.source") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "Qwen2.5-7B-Instruct" },
+      {
+        path: "kind",
+        label: "Data kind",
+        type: "select",
+        required: true,
+        defaultValue: "hf-model",
+        options: ["hf-model", "hf-dataset", "webdataset", "raw"],
+      },
+      { path: "source", label: "Source URI / Repo", type: "text", required: true, placeholder: "Qwen/Qwen2.5-7B-Instruct" },
+      { path: "sharedVolume", label: "Shared volume (optional)", type: "lookup", lookup: "sharedvolumes" },
+      { path: "storageClassName", label: "StorageClass (optional)", type: "text" },
+      { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/public" },
+      { path: "syncCron", label: "Sync cron (optional)", type: "text", placeholder: "0 3 * * *" },
+    ],
+  },
+  {
+    id: "models",
+    kind: "Model",
+    singular: "model",
+    apiVersion: "catalog.scclabs.dev/v1alpha1",
+    label: "Models",
+    category: "catalog",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Model catalog entries tracking architecture family, parameters, visibility, and versions.",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      { label: "Family / Params", mono: true, value: (o) => `${str(o, "spec.family")} · ${str(o, "spec.parameterCount")}` },
+      { label: "Visibility", mono: true, value: (o) => str(o, "spec.visibility") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "Qwen2.5 7B" },
+      { path: "visibility", label: "Visibility", type: "select", defaultValue: "workspace", options: ["workspace", "public"] },
+      { path: "family", label: "Model family", type: "text", placeholder: "qwen2.5" },
+      { path: "parameterCount", label: "Parameters", type: "text", placeholder: "7B" },
+      { path: "modalities", label: "Modalities (CSV)", type: "csv", placeholder: "text, code" },
+      { path: "license", label: "License", type: "text", placeholder: "Apache-2.0" },
+      { path: "description", label: "Description", type: "text" },
+      { path: "tags", label: "Tags (CSV)", type: "csv", placeholder: "llm, instruct" },
+    ],
+  },
+  {
+    id: "modelversions",
+    kind: "ModelVersion",
+    singular: "modelversion",
+    apiVersion: "catalog.scclabs.dev/v1alpha1",
+    label: "Model versions",
+    category: "catalog",
+    namespaced: true,
+    description: "Immutable versioned model artifacts pulled from HF, S3, SharedVolume, or OCI.",
+    columns: [
+      { label: "Model / Ver", mono: true, value: (o) => `${str(o, "spec.model")} @ ${str(o, "spec.version")}` },
+      { label: "Source", mono: true, value: (o) => `${str(o, "spec.sourceType")}: ${str(o, "spec.source")}` },
+      { label: "Mount", mono: true, value: (o) => str(o, "spec.mountPath") },
+    ],
+    fields: [
+      { path: "model", label: "Model", type: "lookup", lookup: "models", required: true },
+      { path: "version", label: "Version", type: "text", required: true, placeholder: "v1.0.0" },
+      {
+        path: "sourceType",
+        label: "Source type",
+        type: "select",
+        required: true,
+        defaultValue: "HF",
+        options: ["HF", "S3", "SharedVolume", "OCI"],
+      },
+      { path: "source", label: "Source", type: "text", required: true, placeholder: "Qwen/Qwen2.5-7B-Instruct" },
+      { path: "revision", label: "Revision", type: "text", placeholder: "main" },
+      { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/models" },
+      { path: "sharedVolume", label: "Shared volume (optional)", type: "lookup", lookup: "sharedvolumes" },
+      { path: "format", label: "Format", type: "text", placeholder: "safetensors" },
+      { path: "pullPolicy", label: "Pull policy", type: "select", defaultValue: "IfNotPresent", options: ["IfNotPresent", "Always"] },
+    ],
+  },
+  {
+    id: "datasets",
+    kind: "Dataset",
+    singular: "dataset",
+    apiVersion: "catalog.scclabs.dev/v1alpha1",
+    label: "Datasets",
+    category: "catalog",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Dataset catalog entries for pretraining, SFT, RL trajectories, and evaluation.",
+    columns: [
+      { label: "Display", value: (o) => str(o, "spec.displayName") },
+      { label: "Kind / Task", mono: true, value: (o) => `${str(o, "spec.kind")} · ${str(o, "spec.task")}` },
+      { label: "Visibility", mono: true, value: (o) => str(o, "spec.visibility") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "Math SFT Corpus" },
+      {
+        path: "kind",
+        label: "Dataset kind",
+        type: "select",
+        defaultValue: "sft",
+        options: ["pretrain", "sft", "rl-trajectory", "eval", "raw"],
+      },
+      { path: "visibility", label: "Visibility", type: "select", defaultValue: "workspace", options: ["workspace", "public"] },
+      { path: "task", label: "Task", type: "text", placeholder: "math-reasoning" },
+      { path: "description", label: "Description", type: "text" },
+      { path: "tags", label: "Tags (CSV)", type: "csv", placeholder: "sft, chinese" },
+    ],
+  },
+  {
+    id: "datasetversions",
+    kind: "DatasetVersion",
+    singular: "datasetversion",
+    apiVersion: "catalog.scclabs.dev/v1alpha1",
+    label: "Dataset versions",
+    category: "catalog",
+    namespaced: true,
+    description: "Immutable versioned dataset snapshots synced from HF, S3, SharedVolume, or OCI.",
+    columns: [
+      { label: "Dataset / Ver", mono: true, value: (o) => `${str(o, "spec.dataset")} @ ${str(o, "spec.version")}` },
+      { label: "Source", mono: true, value: (o) => `${str(o, "spec.sourceType")}: ${str(o, "spec.source")}` },
+      { label: "Mount", mono: true, value: (o) => str(o, "spec.mountPath") },
+    ],
+    fields: [
+      { path: "dataset", label: "Dataset", type: "lookup", lookup: "datasets", required: true },
+      { path: "version", label: "Version", type: "text", required: true, placeholder: "v1.0.0" },
+      {
+        path: "sourceType",
+        label: "Source type",
+        type: "select",
+        required: true,
+        defaultValue: "HF",
+        options: ["HF", "S3", "SharedVolume", "OCI"],
+      },
+      { path: "source", label: "Source", type: "text", required: true, placeholder: "openai/gsm8k" },
+      { path: "revision", label: "Revision", type: "text", placeholder: "main" },
+      { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/datasets" },
+      { path: "sharedVolume", label: "Shared volume (optional)", type: "lookup", lookup: "sharedvolumes" },
+      { path: "format", label: "Format", type: "text", placeholder: "parquet" },
+    ],
+  },
+
+  // ==================== 6. Gateway & Metering ====================
+  {
+    id: "sshgateways",
+    kind: "SSHGateway",
+    singular: "sshgateway",
+    apiVersion: "gateway.scclabs.dev/v1alpha1",
+    label: "SSH gateways",
+    category: "ops",
+    namespaced: false,
+    description: "Cluster ingress bastion exposing SSH and file transfer to DevBoxes and workloads.",
+    columns: [
+      { label: "Host / Port", mono: true, value: (o) => `${str(o, "spec.host")}:${str(o, "spec.listenPort")}` },
+      { label: "Port range", mono: true, value: (o) => str(o, "spec.portRange") },
+    ],
+    fields: [
+      { path: "host", label: "External host", type: "text", required: true, placeholder: "ssh.dev1.bz1.paratera.com" },
+      { path: "listenPort", label: "Listen port", type: "number", defaultValue: 22 },
+      { path: "portRange", label: "Public port range", type: "text", defaultValue: "30000-40000" },
+      { path: "hostKeySecretRef", label: "Host key secret ref", type: "text" },
+      { path: "authorizedKeysSecretRef", label: "Authorized keys secret ref", type: "text" },
+    ],
+  },
+  {
+    id: "sshroutes",
+    kind: "SSHRoute",
+    singular: "sshroute",
+    apiVersion: "gateway.scclabs.dev/v1alpha1",
+    label: "SSH routes",
+    category: "ops",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Per-workload SSH / TCP / HTTP ingress routes bound through an SSHGateway.",
+    columns: [
+      { label: "Target", mono: true, value: (o) => `${str(o, "spec.targetKind")}/${str(o, "spec.targetName")}:${str(o, "spec.targetPort")}` },
+      { label: "Protocol / Auth", mono: true, value: (o) => `${str(o, "spec.protocol")} · ${str(o, "spec.authMode")}` },
+      { label: "Public", mono: true, value: (o) => str(o, "spec.hostname") !== "—" ? str(o, "spec.hostname") : str(o, "spec.publicPort") },
+    ],
+    fields: [
+      {
+        path: "targetKind",
+        label: "Target kind",
+        type: "select",
+        required: true,
+        defaultValue: "devbox",
+        options: ["devbox", "infer", "train", "pod", "service"],
+      },
+      { path: "targetName", label: "Target name", type: "text", required: true, placeholder: "my-devbox" },
+      { path: "targetPort", label: "Target port", type: "number", defaultValue: 22 },
+      { path: "protocol", label: "Protocol", type: "select", defaultValue: "tcp", options: ["tcp", "http", "https"] },
+      {
+        path: "authMode",
+        label: "Auth mode",
+        type: "select",
+        defaultValue: "public-key",
+        options: ["public-key", "token", "none"],
+      },
+      { path: "hostname", label: "Hostname (optional)", type: "text", placeholder: "app.dev1.example.com" },
+      { path: "publicPort", label: "Public port (optional)", type: "number" },
+    ],
+  },
+  {
+    id: "usagerecords",
+    kind: "UsageRecord",
+    singular: "usagerecord",
+    apiVersion: "metering.scclabs.dev/v1alpha1",
+    label: "Usage records",
+    category: "ops",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Metered resource consumption windows recorded per workload for usage tracking and audit.",
+    columns: [
+      { label: "Metric", mono: true, value: (o) => str(o, "spec.metric") },
+      { label: "Workload", mono: true, value: (o) => `${str(o, "spec.workloadKind")}/${str(o, "spec.workloadName")}` },
+      { label: "Quantity", mono: true, value: (o) => str(o, "spec.quantity") },
+      { label: "Window start", mono: true, value: (o) => str(o, "spec.windowStart") },
+    ],
+    fields: [
+      { path: "cluster", label: "Cluster", type: "text", required: true, placeholder: "local" },
+      {
+        path: "metric",
+        label: "Metric",
+        type: "select",
+        required: true,
+        defaultValue: "gpu-hour",
+        options: ["gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second"],
+      },
+      { path: "quantity", label: "Quantity", type: "text", required: true, defaultValue: "1.0" },
+      { path: "workloadKind", label: "Workload kind", type: "text", placeholder: "DevBox" },
+      { path: "workloadName", label: "Workload name", type: "text", placeholder: "dev-1" },
+      { path: "windowStart", label: "Window start (RFC3339)", type: "text", required: true, defaultValue: "2026-01-01T00:00:00Z" },
+    ],
+  },
+];
+
+export const RESOURCE_BY_ID: Record<string, ResourceDef> = Object.fromEntries(RESOURCES.map((r) => [r.id, r]));
+
+export function findResource(id?: string): ResourceDef {
+  if (id && RESOURCE_BY_ID[id]) {
+    return RESOURCE_BY_ID[id];
+  }
+  return RESOURCES[0] as ResourceDef;
+}
+
+/** Parse a command string into argv tokens respecting basic quotes. */
+export function parseArgv(raw: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i] as string;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) {
+        out.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) {
+    out.push(cur);
+  }
+  return out;
+}
+
+/** Build initial form values from field defaults. */
+export function initialFormValues(def: ResourceDef, clusterName: string): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {};
+  for (const f of def.fields) {
+    if (f.type === "boolean") {
+      out[f.path] = Boolean(f.defaultValue);
+    } else if (f.path === "cluster" && !f.defaultValue) {
+      out[f.path] = clusterName;
+    } else if (f.path === "windowStart") {
+      out[f.path] = new Date().toISOString();
+    } else if (f.defaultValue !== undefined) {
+      out[f.path] = String(f.defaultValue);
+    } else {
+      out[f.path] = "";
+    }
+  }
+  return out;
+}
+
+/** Build a clean K8s manifest from guided form state. */
+export function buildManifest(
+  def: ResourceDef,
+  name: string,
+  workspace: string,
+  values: Record<string, string | boolean>,
+): { manifest?: Record<string, unknown>; error?: string } {
+  const trimmedName = name.trim();
+  if (!trimmedName) {
+    return { error: "Name is required." };
+  }
+  if (!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(trimmedName)) {
+    return { error: "Name must use lowercase letters, digits, and '-', starting and ending with a letter or digit." };
+  }
+  if (def.namespaced && !workspace.trim()) {
+    return { error: `Select a workspace: ${def.kind} is namespaced.` };
+  }
+
+  const spec: Record<string, unknown> = def.extraSpecDefaults ? { ...def.extraSpecDefaults(workspace.trim()) } : {};
+  if (def.specWorkspace && workspace.trim()) {
+    spec.workspace = workspace.trim();
+  }
+
+  for (const f of def.fields) {
+    const raw = values[f.path];
+    if (f.type === "boolean") {
+      if (raw === true || f.defaultValue === true) {
+        setPath(spec, f.path, Boolean(raw));
+      }
+      continue;
+    }
+    const text = typeof raw === "string" ? raw.trim() : "";
+    if (!text) {
+      if (f.required) {
+        return { error: `${f.label} is required.` };
+      }
+      continue;
+    }
+    if (f.type === "number") {
+      const n = Number(text);
+      if (Number.isNaN(n)) {
+        return { error: `${f.label} must be a valid number.` };
+      }
+      setPath(spec, f.path, n);
+    } else if (f.type === "csv") {
+      const list = text
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (list.length > 0) {
+        setPath(spec, f.path, list);
+      }
+    } else if (f.type === "intcsv") {
+      const nums = text
+        .split(",")
+        .map((s) => Number(s.trim()))
+        .filter((n) => !Number.isNaN(n));
+      if (nums.length === 0) {
+        return { error: `${f.label} must be a comma-separated list of integers.` };
+      }
+      setPath(spec, f.path, nums);
+    } else if (f.type === "argv") {
+      const argv = parseArgv(text);
+      if (argv.length === 0 && f.required) {
+        return { error: `${f.label} is required.` };
+      }
+      if (argv.length > 0) {
+        setPath(spec, f.path, argv);
+      }
+    } else {
+      setPath(spec, f.path, text);
+    }
+  }
+
+  const metadata: Record<string, unknown> = { name: trimmedName };
+  if (def.namespaced && workspace.trim()) {
+    metadata.namespace = workspace.trim();
+  }
+
+  return {
+    manifest: {
+      apiVersion: def.apiVersion,
+      kind: def.kind,
+      metadata,
+      spec,
+    },
+  };
+}

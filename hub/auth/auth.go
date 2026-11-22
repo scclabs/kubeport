@@ -53,6 +53,10 @@ type Options struct {
 	AccountsFile string
 	// SessionTTL bounds how long a login lasts. Zero means DefaultSessionTTL.
 	SessionTTL time.Duration
+	// SessionSigningKey is an optional Ed25519 PKCS#8 private key PEM shared
+	// across hub replicas so password/OIDC session tokens verify statelessly
+	// on every replica without a database. Empty uses in-memory sessions.
+	SessionSigningKey string
 	// OIDC configures single sign-on. A nil OIDC leaves password login and API
 	// keys working and answers the SSO endpoints with a hint.
 	OIDC *OIDCOptions
@@ -90,7 +94,11 @@ func New(opts Options) (*Store, error) {
 		accts = loaded
 	}
 
-	st := &Store{accounts: accts, sessions: newSessions(opts.SessionTTL)}
+	sess, err := newSessions(opts.SessionTTL, []byte(opts.SessionSigningKey))
+	if err != nil {
+		return nil, err
+	}
+	st := &Store{accounts: accts, sessions: sess}
 	if opts.OIDC != nil {
 		st.oidc = newOIDC(opts.OIDC)
 	}

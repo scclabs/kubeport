@@ -15,9 +15,14 @@
 package auth
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -115,16 +120,23 @@ func HashPassword(password string) (string, error) { return identity.HashPasswor
 
 // sessions holds issued bearer tokens.
 //
-// In memory on purpose: a stolen hub disk must not contain live credentials,
-// and a restart logging everyone out is the correct trade for a control plane.
-// A multi-replica hub would need a shared store — that is the point at which
-// this becomes a session table in the management cluster.
+// When an Ed25519 signing key is configured (e.g. shared across stateless
+// replicas via KP_HUB_STS_SIGNING_KEY), issued tokens are self-contained and
+// Ed25519-signed so any replica verifies them without a database. Without a
+// signing key, sessions fall back to an in-memory map suitable for single-
+// replica local runs and unit tests.
 type sessions struct {
 	mu  sync.Mutex
 	ttl time.Duration
-	// byToken maps the token's hash to the account and its session so a
-	// logout or a lookup never sees a half-updated entry.
+
+	// priv/pub enable stateless multi-replica session verification.
+	priv ed25519.PrivateKey
+	pub  ed25519.PublicKey
+
+	// byToken maps the token's hash to the session in in-memory mode.
 	byToken map[string]session
+	// revoked records logged-out signed tokens (token hash -> expiry) until they expire.
+	revoked map[string]time.Time
 }
 
 type session struct {
@@ -133,19 +145,93 @@ type session struct {
 	expires   time.Time
 }
 
-func newSessions(ttl time.Duration) *sessions {
-	return &sessions{ttl: ttl, byToken: map[string]session{}}
+// signedSessionClaims is the compact signed payload embedded in a stateless
+// kp_sess_ token.
+type signedSessionClaims struct {
+	User       string   `json:"u"`
+	KeyID      string   `json:"k,omitempty"`
+	Groups     []string `json:"g,omitempty"`
+	Workspaces []string `json:"w,omitempty"`
+	Clusters   []string `json:"c,omitempty"`
+	Nonce      string   `json:"n"`
+	ExpiresNS  int64    `json:"exp"`
 }
 
-// issue mints a token for an account. The plaintext token exists only in the
-// response; the store keeps its hash, exactly as the key store does.
+func newSessions(ttl time.Duration, signingKeyPEM []byte) (*sessions, error) {
+	s := &sessions{
+		ttl:     ttl,
+		byToken: map[string]session{},
+		revoked: map[string]time.Time{},
+	}
+	if strings.TrimSpace(string(signingKeyPEM)) != "" {
+		priv, pub, err := parseEd25519PrivateKey(signingKeyPEM)
+		if err != nil {
+			return nil, err
+		}
+		s.priv = priv
+		s.pub = pub
+	}
+	return s, nil
+}
+
+func parseEd25519PrivateKey(pemBytes []byte) (ed25519.PrivateKey, ed25519.PublicKey, error) {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return nil, nil, errors.New("auth: invalid PEM in session signing key")
+	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("auth: parse PKCS#8 session signing key: %w", err)
+	}
+	priv, ok := key.(ed25519.PrivateKey)
+	if !ok {
+		return nil, nil, fmt.Errorf("auth: session signing key must be Ed25519, got %T", key)
+	}
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, nil, errors.New("auth: derive Ed25519 public key for sessions")
+	}
+	return priv, pub, nil
+}
+
+// issue mints a token for an account.
 func (s *sessions) issue(a *Account, now time.Time) (string, time.Time, error) {
+	return s.issuePrincipal(a.principal(), now)
+}
+
+// issuePrincipal mints a token carrying p.
+func (s *sessions) issuePrincipal(p *identity.Principal, now time.Time) (string, time.Time, error) {
+	expires := now.Add(s.ttl)
+	if s.priv != nil {
+		nonce := make([]byte, 12)
+		if _, err := rand.Read(nonce); err != nil {
+			return "", time.Time{}, err
+		}
+		claims := signedSessionClaims{
+			User:       p.User,
+			KeyID:      p.KeyID,
+			Groups:     p.Groups,
+			Workspaces: p.Workspaces,
+			Clusters:   p.Clusters,
+			Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
+			ExpiresNS:  expires.UTC().UnixNano(),
+		}
+		payload, err := json.Marshal(claims)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		sig := ed25519.Sign(s.priv, payload)
+		token := SessionPrefix +
+			base64.RawURLEncoding.EncodeToString(payload) + "." +
+			base64.RawURLEncoding.EncodeToString(sig)
+		return token, expires, nil
+	}
+
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", time.Time{}, err
 	}
-	token := "kp_sess_" + base64.RawURLEncoding.EncodeToString(raw)
-	expires := now.Add(s.ttl)
+	token := SessionPrefix + base64.RawURLEncoding.EncodeToString(raw)
 
 	s.mu.Lock()
 	// Sweep on issue rather than on a timer: sessions only accumulate when
@@ -155,9 +241,47 @@ func (s *sessions) issue(a *Account, now time.Time) (string, time.Time, error) {
 			delete(s.byToken, tok)
 		}
 	}
-	s.byToken[identity.HashToken(token)] = session{name: a.Name, principal: a.principal(), expires: expires}
+	s.byToken[identity.HashToken(token)] = session{name: p.QualifiedUser(), principal: p, expires: expires}
 	s.mu.Unlock()
 	return token, expires, nil
+}
+
+// verifySigned parses and verifies a stateless Ed25519-signed session token.
+func (s *sessions) verifySigned(token string, now time.Time) (*identity.Principal, time.Time, bool) {
+	if s.pub == nil || !strings.HasPrefix(token, SessionPrefix) {
+		return nil, time.Time{}, false
+	}
+	body := strings.TrimPrefix(token, SessionPrefix)
+	payloadB64, sigB64, ok := strings.Cut(body, ".")
+	if !ok || payloadB64 == "" || sigB64 == "" {
+		return nil, time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return nil, time.Time{}, false
+	}
+	if !ed25519.Verify(s.pub, payload, sig) {
+		return nil, time.Time{}, false
+	}
+	var claims signedSessionClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return nil, time.Time{}, false
+	}
+	expires := time.Unix(0, claims.ExpiresNS).UTC()
+	if now.After(expires) {
+		return nil, time.Time{}, false
+	}
+	return &identity.Principal{
+		User:       claims.User,
+		KeyID:      claims.KeyID,
+		Groups:     claims.Groups,
+		Workspaces: claims.Workspaces,
+		Clusters:   claims.Clusters,
+	}, expires, true
 }
 
 // lookup resolves a session token.
@@ -166,6 +290,23 @@ func (s *sessions) lookup(token string, now time.Time) (*identity.Principal, boo
 		return nil, false
 	}
 	key := identity.HashToken(token)
+	if s.pub != nil {
+		p, _, ok := s.verifySigned(token, now)
+		if !ok {
+			return nil, false
+		}
+		s.mu.Lock()
+		if exp, revoked := s.revoked[key]; revoked {
+			if now.After(exp) {
+				delete(s.revoked, key)
+			} else {
+				s.mu.Unlock()
+				return nil, false
+			}
+		}
+		s.mu.Unlock()
+		return p, true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.byToken[key]
@@ -179,21 +320,31 @@ func (s *sessions) lookup(token string, now time.Time) (*identity.Principal, boo
 	return sess.principal, true
 }
 
-// setPrincipal replaces the principal a session resolves to.
-//
-// Login issues from an Account, whose name yields the principal; an SSO login
-// has scopes that no Account name carries, so the caller stores the real one
-// under the same token.
-func (s *sessions) setPrincipal(token string, p *identity.Principal, expires time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := identity.HashToken(token)
-	s.byToken[key] = session{name: p.QualifiedUser(), principal: p, expires: expires}
-}
-
 // revoke ends one session.
 func (s *sessions) revoke(token string) bool {
+	if token == "" {
+		return false
+	}
 	key := identity.HashToken(token)
+	if s.pub != nil {
+		now := time.Now()
+		_, exp, ok := s.verifySigned(token, now)
+		if !ok {
+			return false
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for k, e := range s.revoked {
+			if now.After(e) {
+				delete(s.revoked, k)
+			}
+		}
+		if _, already := s.revoked[key]; already {
+			return false
+		}
+		s.revoked[key] = exp
+		return true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, ok := s.byToken[key]

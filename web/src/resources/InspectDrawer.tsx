@@ -1,0 +1,734 @@
+/**
+ * Slide-over inspect & manage drawer for any Layer 1 KubePort resource.
+ *
+ * Provides three surfaces per object:
+ *   - Overview: phase, conditions, spec/status summary, lifecycle actions
+ *     (stop/start/pause/scale/rollout/resize/commitImage/release), and delete.
+ *   - Edit JSON: full Server-Side Apply editor for modifying any CRD field.
+ *   - Logs: live pod log viewer for workload kinds that support `:logs`.
+ */
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  actKind,
+  applyManifest,
+  deleteKind,
+  fetchLogs,
+  getKind,
+  listFull,
+  type LogsResult,
+} from "../api";
+import { useAsync } from "../useAsync";
+import { errorLine, useMutation } from "../useMutation";
+import { Notice, Pill, phaseToneForObject, timeAgo } from "../ui";
+import {
+  getPath,
+  metaOf,
+  phaseOf,
+  type ActionModalKind,
+  type ResourceDef,
+} from "./definitions";
+
+type TabId = "overview" | "edit" | "logs";
+
+function stripServerFields(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...obj };
+  delete out.status;
+  if (out.metadata && typeof out.metadata === "object" && !Array.isArray(out.metadata)) {
+    const m = { ...(out.metadata as Record<string, unknown>) };
+    delete m.managedFields;
+    delete m.resourceVersion;
+    delete m.uid;
+    delete m.generation;
+    delete m.creationTimestamp;
+    delete m.selfLink;
+    out.metadata = m;
+  }
+  return out;
+}
+
+export function InspectDrawer({
+  cluster,
+  def,
+  object: initialObject,
+  initialTab = "overview",
+  workspace,
+  onClose,
+  onChanged,
+  onOpenSandboxDebug,
+}: {
+  cluster: string;
+  def: ResourceDef;
+  object: Record<string, unknown>;
+  initialTab?: TabId;
+  workspace: string;
+  onClose: () => void;
+  onChanged: () => void;
+  onOpenSandboxDebug?: (name: string, ns: string) => void;
+}) {
+  const initMeta = metaOf(initialObject);
+  const name = initMeta.name;
+  const ns = def.namespaced ? initMeta.namespace || workspace || "" : "";
+
+  const [tab, setTab] = useState<TabId>(initialTab);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [activeModal, setActiveModal] = useState<ActionModalKind | null>(null);
+  const [jsonText, setJsonText] = useState("");
+  const [jsonDirty, setJsonDirty] = useState(false);
+  const [jsonError, setJsonError] = useState("");
+
+  // Fetch the latest full object directly from the hub.
+  const live = useAsync(
+    () => getKind(cluster, def.id, name, ns || undefined),
+    [cluster, def.id, name, ns],
+  );
+  const obj = live.data ?? initialObject;
+  const phase = phaseOf(obj);
+  const meta = metaOf(obj);
+
+  // Sync the JSON editor whenever the object refreshes (unless user is mid-edit).
+  useEffect(() => {
+    if (!jsonDirty) {
+      setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
+    }
+  }, [obj, jsonDirty]);
+
+  const runAction = useMutation(
+    async (req: { verb: string; body?: Record<string, unknown> }) =>
+      actKind(cluster, def.id, name, req.verb, req.body ?? {}, ns || undefined),
+    () => {
+      setActiveModal(null);
+      live.reload();
+      onChanged();
+    },
+  );
+
+  const saveEdit = useMutation(
+    async (doc: Record<string, unknown>) => applyManifest(cluster, doc, ns || undefined),
+    () => {
+      setJsonDirty(false);
+      live.reload();
+      onChanged();
+    },
+  );
+
+  const remove = useMutation(
+    () => deleteKind(cluster, def.id, name, ns || undefined),
+    () => {
+      onChanged();
+      onClose();
+    },
+  );
+
+  const handleApply = () => {
+    setJsonError("");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (err) {
+      setJsonError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      setJsonError("Manifest must be a JSON object.");
+      return;
+    }
+    const doc = parsed as Record<string, unknown>;
+    if (!doc.apiVersion) {
+      doc.apiVersion = def.apiVersion;
+    }
+    if (!doc.kind) {
+      doc.kind = def.kind;
+    }
+    saveEdit.run(`updated ${name}`, doc);
+  };
+
+  const visibleActions = (def.actions ?? []).filter((a) => !a.show || a.show(obj));
+  const conditions = Array.isArray(getPath(obj, "status.conditions"))
+    ? (getPath(obj, "status.conditions") as Array<{
+        type?: string;
+        status?: string;
+        reason?: string;
+        message?: string;
+        lastTransitionTime?: string;
+      }>)
+    : [];
+
+  return (
+    <div className="drawer-scrim" role="presentation" onClick={onClose}>
+      <aside
+        className="drawer drawer-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${def.kind} ${name}`}
+        onClick={(ev) => ev.stopPropagation()}
+      >
+        <header className="drawer-head">
+          <div>
+            <div className="eyebrow">
+              {def.kind}
+              {ns ? ` · ${ns}` : " · cluster-scoped"}
+            </div>
+            <h2 className="mono">{name}</h2>
+            <div className="card-meta">
+              {def.apiVersion} · created {timeAgo(meta.creationTimestamp)}
+            </div>
+          </div>
+          <div className="row">
+            {phase ? <Pill label={phase} tone={phaseToneForObject(phase)} /> : null}
+            <button className="btn" onClick={() => live.reload()} title="Refresh object">
+              Refresh
+            </button>
+            <button className="btn" onClick={onClose} aria-label="Close drawer">
+              Close
+            </button>
+          </div>
+        </header>
+
+        <div className="drawer-subhead">
+          <div className="tabs" role="tablist" aria-label="Resource inspector sections">
+            <button role="tab" aria-selected={tab === "overview"} onClick={() => setTab("overview")}>
+              Overview & Actions
+            </button>
+            <button role="tab" aria-selected={tab === "edit"} onClick={() => setTab("edit")}>
+              Edit JSON
+            </button>
+            {def.hasLogs ? (
+              <button role="tab" aria-selected={tab === "logs"} onClick={() => setTab("logs")}>
+                Logs
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="drawer-body">
+          {tab === "overview" ? (
+            <div className="stack">
+              <div className="card">
+                <div className="eyebrow" style={{ marginBottom: 10 }}>
+                  actions
+                </div>
+                <div className="row">
+                  {visibleActions.map((a) => (
+                    <button
+                      key={a.id}
+                      className={`btn ${a.tone === "danger" ? "danger" : a.tone === "primary" ? "primary" : ""}`.trim()}
+                      disabled={runAction.pending}
+                      onClick={() => {
+                        if (a.modal) {
+                          setActiveModal(activeModal === a.modal ? null : a.modal);
+                        } else {
+                          runAction.run(`${a.label.toLowerCase()} ${name}`, { verb: a.verb });
+                        }
+                      }}
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                  {def.hasSandboxDebug && onOpenSandboxDebug ? (
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        onClose();
+                        onOpenSandboxDebug(name, ns);
+                      }}
+                    >
+                      Exec / Debug
+                    </button>
+                  ) : null}
+                  <button className="btn" onClick={() => setTab("edit")}>
+                    Edit spec
+                  </button>
+                  {!confirmDelete ? (
+                    <button className="btn danger" onClick={() => setConfirmDelete(true)}>
+                      Delete
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="btn danger"
+                        disabled={remove.pending}
+                        onClick={() => remove.run(`deleted ${name}`, undefined)}
+                      >
+                        {remove.pending ? "Deleting…" : `Confirm delete ${name}`}
+                      </button>
+                      <button className="btn" disabled={remove.pending} onClick={() => setConfirmDelete(false)}>
+                        Cancel
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {activeModal ? (
+                  <ActionForm
+                    cluster={cluster}
+                    modal={activeModal}
+                    obj={obj}
+                    busy={runAction.pending}
+                    onCancel={() => setActiveModal(null)}
+                    onSubmit={(verb, body, label) => runAction.run(label, { verb, body })}
+                  />
+                ) : null}
+
+                {runAction.error ? (
+                  <div style={{ marginTop: 10 }}>
+                    <Notice kind="error" message="Action failed." hint={errorLine(runAction.error)} />
+                  </div>
+                ) : null}
+                {runAction.success ? (
+                  <div className="mutation-ok mono">confirmed by {cluster}: {runAction.success}</div>
+                ) : null}
+                {remove.error ? (
+                  <div style={{ marginTop: 10 }}>
+                    <Notice kind="error" message="Delete failed." hint={errorLine(remove.error)} />
+                  </div>
+                ) : null}
+              </div>
+
+              {conditions.length > 0 ? (
+                <div className="card">
+                  <div className="eyebrow" style={{ marginBottom: 8 }}>
+                    conditions
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Type</th>
+                          <th>Status</th>
+                          <th>Reason / Message</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {conditions.map((c, idx) => (
+                          <tr key={`${c.type ?? idx}`}>
+                            <td className="mono">{c.type ?? "—"}</td>
+                            <td>
+                              <Pill
+                                label={c.status ?? "Unknown"}
+                                tone={c.status === "True" ? "ready" : c.status === "False" ? "degraded" : ""}
+                              />
+                            </td>
+                            <td className="mono muted">
+                              {c.reason ? <strong>{c.reason}</strong> : null}
+                              {c.message ? ` ${c.message}` : ""}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="card">
+                <div className="eyebrow" style={{ marginBottom: 8 }}>
+                  spec
+                </div>
+                <pre className="json-preview mono">{JSON.stringify(obj.spec ?? {}, null, 2)}</pre>
+              </div>
+
+              {obj.status ? (
+                <div className="card">
+                  <div className="eyebrow" style={{ marginBottom: 8 }}>
+                    status
+                  </div>
+                  <pre className="json-preview mono">{JSON.stringify(obj.status, null, 2)}</pre>
+                </div>
+              ) : null}
+            </div>
+          ) : tab === "edit" ? (
+            <div className="stack">
+              <div className="field">
+                <label htmlFor="inspect-json">Manifest JSON (saved via Server-Side Apply)</label>
+                <textarea
+                  id="inspect-json"
+                  className="code-area mono"
+                  rows={24}
+                  spellCheck={false}
+                  value={jsonText}
+                  disabled={saveEdit.pending}
+                  onChange={(ev) => {
+                    setJsonText(ev.target.value);
+                    setJsonDirty(true);
+                  }}
+                />
+              </div>
+              {jsonError ? (
+                <div className="mono" style={{ color: "var(--warning-deep)" }}>
+                  {jsonError}
+                </div>
+              ) : null}
+              {saveEdit.error ? (
+                <Notice kind="error" message="Apply failed." hint={errorLine(saveEdit.error)} />
+              ) : null}
+              {saveEdit.success ? (
+                <div className="mutation-ok mono">confirmed by {cluster}: {saveEdit.success}</div>
+              ) : null}
+              <div className="spread">
+                <button
+                  className="btn"
+                  disabled={saveEdit.pending}
+                  onClick={() => {
+                    setJsonDirty(false);
+                    setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
+                    setJsonError("");
+                  }}
+                >
+                  Reset
+                </button>
+                <button className="btn primary" disabled={saveEdit.pending} onClick={handleApply}>
+                  {saveEdit.pending ? "Applying…" : "Save changes (Apply)"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <LogsPanel cluster={cluster} kind={def.id} name={name} workspace={ns} />
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+/** Parameterized action form for scale / rollout / resize / commitImage. */
+function ActionForm({
+  cluster,
+  modal,
+  obj,
+  busy,
+  onCancel,
+  onSubmit,
+}: {
+  cluster: string;
+  modal: ActionModalKind;
+  obj: Record<string, unknown>;
+  busy: boolean;
+  onCancel: () => void;
+  onSubmit: (verb: string, body: Record<string, unknown>, label: string) => void;
+}) {
+  const [replicas, setReplicas] = useState(() => String(getPath(obj, "spec.replicas") ?? 1));
+  const [image, setImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));
+  const [strategy, setStrategy] = useState("RollingUpdate");
+  const [canaryPct, setCanaryPct] = useState("20");
+  const [instanceType, setInstanceType] = useState(() => String(getPath(obj, "spec.instanceType") ?? ""));
+  const [resourcePool, setResourcePool] = useState(() => String(getPath(obj, "spec.resourcePool") ?? ""));
+  const [targetImage, setTargetImage] = useState("");
+  const [registry, setRegistry] = useState("");
+  const [baseImage, setBaseImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));
+  const [err, setErr] = useState("");
+
+  const flavors = useAsync(
+    () => (modal === "resize" ? listFull(cluster, "instancetypes") : Promise.resolve([])),
+    [cluster, modal],
+  );
+  const pools = useAsync(
+    () => (modal === "resize" ? listFull(cluster, "resourcepools") : Promise.resolve([])),
+    [cluster, modal],
+  );
+
+  const submit = () => {
+    setErr("");
+    if (modal === "scale") {
+      const n = Number(replicas);
+      if (Number.isNaN(n) || n < 0) {
+        setErr("Replicas must be a non-negative integer.");
+        return;
+      }
+      onSubmit("scale", { replicas: n }, `scaled to ${n} replicas`);
+      return;
+    }
+    if (modal === "rollout") {
+      if (!image.trim()) {
+        setErr("Target image is required.");
+        return;
+      }
+      const body: Record<string, unknown> = { image: image.trim(), strategy };
+      if (strategy === "Canary" && canaryPct.trim()) {
+        body.canaryTrafficPercent = Number(canaryPct);
+      }
+      onSubmit("rollout", body, `started ${strategy} rollout to ${image.trim()}`);
+      return;
+    }
+    if (modal === "resize") {
+      if (!instanceType.trim()) {
+        setErr("Instance type is required.");
+        return;
+      }
+      const body: Record<string, unknown> = { instanceType: instanceType.trim() };
+      if (resourcePool.trim()) {
+        body.resourcePool = resourcePool.trim();
+      }
+      onSubmit("resize", body, `resized to ${instanceType.trim()}`);
+      return;
+    }
+    if (modal === "commitImage") {
+      if (!targetImage.trim()) {
+        setErr("Target image reference is required (e.g. registry/project/name:tag).");
+        return;
+      }
+      const body: Record<string, unknown> = { targetImage: targetImage.trim() };
+      if (registry.trim()) {
+        body.registry = registry.trim();
+      }
+      if (baseImage.trim()) {
+        body.baseImage = baseImage.trim();
+      }
+      onSubmit("commitImage", body, `committed snapshot to ${targetImage.trim()}`);
+    }
+  };
+
+  return (
+    <div className="action-panel">
+      {modal === "scale" ? (
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor="act-replicas">Replicas</label>
+            <input
+              id="act-replicas"
+              type="number"
+              min={0}
+              value={replicas}
+              disabled={busy}
+              onChange={(ev) => setReplicas(ev.target.value)}
+            />
+          </div>
+        </div>
+      ) : modal === "rollout" ? (
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor="act-img">New image *</label>
+            <input
+              id="act-img"
+              type="text"
+              value={image}
+              disabled={busy}
+              spellCheck={false}
+              onChange={(ev) => setImage(ev.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="act-strat">Strategy</label>
+            <select id="act-strat" value={strategy} disabled={busy} onChange={(ev) => setStrategy(ev.target.value)}>
+              <option value="RollingUpdate">RollingUpdate</option>
+              <option value="Canary">Canary</option>
+              <option value="ManualBatch">ManualBatch</option>
+            </select>
+          </div>
+          {strategy === "Canary" ? (
+            <div className="field">
+              <label htmlFor="act-canary">Canary traffic %</label>
+              <input
+                id="act-canary"
+                type="number"
+                min={0}
+                max={100}
+                value={canaryPct}
+                disabled={busy}
+                onChange={(ev) => setCanaryPct(ev.target.value)}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : modal === "resize" ? (
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor="act-it">Instance type *</label>
+            {flavors.data && flavors.data.length > 0 ? (
+              <select
+                id="act-it"
+                value={instanceType}
+                disabled={busy}
+                onChange={(ev) => setInstanceType(ev.target.value)}
+              >
+                <option value="">— select flavor —</option>
+                {flavors.data.map((f) => {
+                  const n = metaOf(f).name;
+                  return (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <input
+                id="act-it"
+                type="text"
+                value={instanceType}
+                disabled={busy}
+                spellCheck={false}
+                onChange={(ev) => setInstanceType(ev.target.value)}
+              />
+            )}
+          </div>
+          <div className="field">
+            <label htmlFor="act-pool">Resource pool (optional)</label>
+            {pools.data && pools.data.length > 0 ? (
+              <select
+                id="act-pool"
+                value={resourcePool}
+                disabled={busy}
+                onChange={(ev) => setResourcePool(ev.target.value)}
+              >
+                <option value="">— keep current —</option>
+                {pools.data.map((p) => {
+                  const n = metaOf(p).name;
+                  return (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <input
+                id="act-pool"
+                type="text"
+                value={resourcePool}
+                disabled={busy}
+                spellCheck={false}
+                onChange={(ev) => setResourcePool(ev.target.value)}
+              />
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor="act-target-img">Target image *</label>
+            <input
+              id="act-target-img"
+              type="text"
+              value={targetImage}
+              disabled={busy}
+              spellCheck={false}
+              placeholder="cr.dev1.bz1.paratera.com:7443/library/my-dev:v1"
+              onChange={(ev) => setTargetImage(ev.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="act-reg">Registry (optional)</label>
+            <input
+              id="act-reg"
+              type="text"
+              value={registry}
+              disabled={busy}
+              spellCheck={false}
+              onChange={(ev) => setRegistry(ev.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="act-base">Base image (optional)</label>
+            <input
+              id="act-base"
+              type="text"
+              value={baseImage}
+              disabled={busy}
+              spellCheck={false}
+              onChange={(ev) => setBaseImage(ev.target.value)}
+            />
+          </div>
+        </div>
+      )}
+      {err ? (
+        <div className="mono" style={{ color: "var(--warning-deep)", marginTop: 8 }}>
+          {err}
+        </div>
+      ) : null}
+      <div className="row" style={{ marginTop: 10 }}>
+        <button className="btn primary" disabled={busy} onClick={submit}>
+          {busy ? "Applying…" : "Confirm"}
+        </button>
+        <button className="btn" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Pod logs panel inside InspectDrawer. */
+function LogsPanel({
+  cluster,
+  kind,
+  name,
+  workspace,
+}: {
+  cluster: string;
+  kind: string;
+  name: string;
+  workspace: string;
+}) {
+  const [tailLines, setTailLines] = useState(200);
+  const [container, setContainer] = useState("");
+  const [previous, setPrevious] = useState(false);
+
+  const load = useCallback(
+    (): Promise<LogsResult> =>
+      fetchLogs(cluster, kind, name, workspace, {
+        tailLines,
+        container: container.trim() || undefined,
+        previous,
+      }),
+    [cluster, kind, name, workspace, tailLines, container, previous],
+  );
+
+  const state = useAsync(load, [load]);
+
+  return (
+    <div className="stack">
+      <div className="form-grid">
+        <div className="field">
+          <label htmlFor="log-tail">Tail lines</label>
+          <select id="log-tail" value={tailLines} onChange={(ev) => setTailLines(Number(ev.target.value))}>
+            <option value={100}>100</option>
+            <option value={200}>200</option>
+            <option value={500}>500</option>
+            <option value={1000}>1000</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="log-container">Container (optional)</label>
+          <input
+            id="log-container"
+            type="text"
+            value={container}
+            placeholder="default first container"
+            spellCheck={false}
+            onChange={(ev) => setContainer(ev.target.value)}
+          />
+        </div>
+        <label className="field check">
+          <input type="checkbox" checked={previous} onChange={(ev) => setPrevious(ev.target.checked)} />
+          <span className="mono">previous container</span>
+        </label>
+        <div className="form-action">
+          <button className="btn" disabled={state.pending} onClick={() => state.reload()}>
+            {state.pending ? "Loading…" : "Refresh logs"}
+          </button>
+        </div>
+      </div>
+
+      {state.data?.pod ? (
+        <div className="mono faint">
+          pod {state.data.pod}
+          {state.data.container ? ` · container ${state.data.container}` : ""}
+        </div>
+      ) : null}
+
+      {state.error ? (
+        <Notice kind="error" message="Could not load logs." hint={errorLine(state.error)} />
+      ) : (
+        <pre
+          className="terminal-screen mono"
+          style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", overflow: "auto", maxHeight: 460 }}
+        >
+          {state.pending && !state.data
+            ? "Loading logs…"
+            : state.data?.text || <span className="muted">(no log output yet)</span>}
+        </pre>
+      )}
+    </div>
+  );
+}

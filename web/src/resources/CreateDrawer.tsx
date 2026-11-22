@@ -1,0 +1,466 @@
+/**
+ * Slide-over resource creation drawer supporting all 30 Layer 1 KubePort CRDs.
+ *
+ * Offers both a guided Form mode (with live cluster pickers for pools,
+ * instance types, images, registries, etc.) and a full JSON Manifest mode
+ * so operators can configure every advanced field without leaving the console.
+ */
+
+import { useEffect, useMemo, useState } from "react";
+import { applyManifest, createKind, listFull } from "../api";
+import { errorLine, useMutation } from "../useMutation";
+import { Notice } from "../ui";
+import {
+  buildManifest,
+  getPath,
+  initialFormValues,
+  metaOf,
+  type FieldDef,
+  type LookupSource,
+  type ResourceDef,
+} from "./definitions";
+
+interface LookupOption {
+  value: string;
+  label: string;
+}
+
+export function CreateDrawer({
+  cluster,
+  def,
+  workspace,
+  workspaces,
+  onClose,
+  onCreated,
+}: {
+  cluster: string;
+  def: ResourceDef;
+  workspace: string;
+  workspaces: string[];
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const [mode, setMode] = useState<"form" | "json">("form");
+  const [name, setName] = useState("");
+  const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
+  const [values, setValues] = useState<Record<string, string | boolean>>(() =>
+    initialFormValues(def, cluster),
+  );
+  const [jsonText, setJsonText] = useState("");
+  const [formError, setFormError] = useState("");
+  const [lookups, setLookups] = useState<Partial<Record<LookupSource, LookupOption[]>>>({});
+
+  // Reset form cleanly whenever the selected kind changes.
+  useEffect(() => {
+    setName("");
+    setTargetWs(workspace || workspaces[0] || "");
+    setValues(initialFormValues(def, cluster));
+    setFormError("");
+    setMode("form");
+  }, [def.id, cluster, workspace, workspaces]);
+
+  // Fetch only the lookup kinds referenced by this resource's fields.
+  const neededLookups = useMemo(() => {
+    const set = new Set<LookupSource>();
+    for (const f of def.fields) {
+      if (f.lookup) {
+        set.add(f.lookup);
+      }
+    }
+    return [...set];
+  }, [def]);
+
+  useEffect(() => {
+    let live = true;
+    const scope = targetWs || workspace || undefined;
+    Promise.all(
+      neededLookups.map(async (src): Promise<[LookupSource, LookupOption[]]> => {
+        try {
+          const namespacedLookup =
+            src === "sandboxpools" || src === "models" || src === "datasets" || src === "queues";
+          const items = await listFull(cluster, src, namespacedLookup ? scope : undefined);
+          const opts: LookupOption[] = items.map((item) => {
+            const m = metaOf(item);
+            if (src === "clusterimages") {
+              const img = String(getPath(item, "spec.image") ?? "");
+              const disp = String(getPath(item, "spec.displayName") ?? m.name);
+              return { value: img || m.name, label: img ? `${disp} (${img})` : disp };
+            }
+            const disp = getPath(item, "spec.displayName");
+            return {
+              value: m.name,
+              label: disp ? `${m.name} · ${String(disp)}` : m.name,
+            };
+          });
+          return [src, opts];
+        } catch {
+          return [src, []];
+        }
+      }),
+    ).then((entries) => {
+      if (!live) {
+        return;
+      }
+      const next: Partial<Record<LookupSource, LookupOption[]>> = {};
+      for (const [k, v] of entries) {
+        next[k] = v;
+      }
+      setLookups(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [cluster, neededLookups, targetWs, workspace]);
+
+  const submitForm = useMutation(
+    async (payload: { manifest: Record<string, unknown>; ws?: string }) =>
+      createKind(cluster, def.id, payload.manifest, payload.ws),
+    () => {
+      onCreated();
+      onClose();
+    },
+  );
+
+  const submitJSON = useMutation(
+    async (payload: { manifest: Record<string, unknown>; ws?: string }) =>
+      applyManifest(cluster, payload.manifest, payload.ws),
+    () => {
+      onCreated();
+      onClose();
+    },
+  );
+
+  const switchToJSON = () => {
+    const built = buildManifest(def, name || `my-${def.singular}`, targetWs || workspace || "demo", values);
+    const sample =
+      built.manifest ?? {
+        apiVersion: def.apiVersion,
+        kind: def.kind,
+        metadata: {
+          name: name.trim() || `my-${def.singular}`,
+          ...(def.namespaced ? { namespace: targetWs || workspace || "demo" } : {}),
+        },
+        spec: {
+          ...(def.specWorkspace ? { workspace: targetWs || workspace || "demo" } : {}),
+          ...(def.extraSpecDefaults ? def.extraSpecDefaults(targetWs || workspace || "demo") : {}),
+        },
+      };
+    setJsonText(JSON.stringify(sample, null, 2));
+    setFormError("");
+    setMode("json");
+  };
+
+  const handleSubmit = () => {
+    setFormError("");
+    if (mode === "form") {
+      const ws = def.namespaced ? targetWs.trim() : undefined;
+      const { manifest, error } = buildManifest(def, name, ws ?? "", values);
+      if (error || !manifest) {
+        setFormError(error ?? "invalid form");
+        return;
+      }
+      submitForm.run(`created ${name.trim()}`, { manifest, ws });
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (err) {
+      setFormError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      setFormError("Manifest must be a JSON object.");
+      return;
+    }
+    const doc = parsed as Record<string, unknown>;
+    const meta = (doc.metadata ?? {}) as { name?: string; namespace?: string };
+    const ws = def.namespaced ? meta.namespace || targetWs.trim() || undefined : undefined;
+    if (def.namespaced && !ws) {
+      setFormError(`Namespaced ${def.kind} requires metadata.namespace or a selected workspace.`);
+      return;
+    }
+    if (def.namespaced && ws && !meta.namespace) {
+      doc.metadata = { ...meta, namespace: ws };
+    }
+    submitJSON.run(`applied ${meta.name ?? def.kind}`, { manifest: doc, ws });
+  };
+
+  const busy = submitForm.pending || submitJSON.pending;
+  const apiErr = submitForm.error ?? submitJSON.error;
+
+  return (
+    <div className="drawer-scrim" role="presentation" onClick={onClose}>
+      <aside
+        className="drawer drawer-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Create ${def.kind}`}
+        onClick={(ev) => ev.stopPropagation()}
+      >
+        <header className="drawer-head">
+          <div>
+            <div className="eyebrow">
+              create · {def.apiVersion} · {def.namespaced ? "namespaced" : "cluster-scoped"}
+            </div>
+            <h2>New {def.kind}</h2>
+            <div className="card-meta">{def.description}</div>
+          </div>
+          <div className="row">
+            <div className="tabs" role="tablist" aria-label="Creation mode">
+              <button role="tab" aria-selected={mode === "form"} onClick={() => setMode("form")}>
+                Form
+              </button>
+              <button role="tab" aria-selected={mode === "json"} onClick={switchToJSON}>
+                JSON Manifest
+              </button>
+            </div>
+            <button className="btn" onClick={onClose} aria-label="Close create drawer">
+              Close
+            </button>
+          </div>
+        </header>
+
+        <div className="drawer-body">
+          {mode === "form" ? (
+            <div className="stack">
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor="create-name">Name *</label>
+                  <input
+                    id="create-name"
+                    type="text"
+                    value={name}
+                    disabled={busy}
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder={`my-${def.singular}`}
+                    onChange={(ev) => setName(ev.target.value)}
+                  />
+                </div>
+                {def.namespaced ? (
+                  <div className="field">
+                    <label htmlFor="create-ws">Workspace (namespace) *</label>
+                    {workspaces.length > 0 ? (
+                      <select
+                        id="create-ws"
+                        value={targetWs}
+                        disabled={busy}
+                        onChange={(ev) => setTargetWs(ev.target.value)}
+                      >
+                        <option value="">— select workspace —</option>
+                        {workspaces.map((w) => (
+                          <option key={w} value={w}>
+                            {w}
+                          </option>
+                        ))}
+                        {targetWs && !workspaces.includes(targetWs) ? (
+                          <option value={targetWs}>{targetWs}</option>
+                        ) : null}
+                      </select>
+                    ) : (
+                      <input
+                        id="create-ws"
+                        type="text"
+                        value={targetWs}
+                        disabled={busy}
+                        spellCheck={false}
+                        placeholder="demo"
+                        onChange={(ev) => setTargetWs(ev.target.value)}
+                      />
+                    )}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="form-grid">
+                {def.fields.map((f) => (
+                  <FieldControl
+                    key={f.path}
+                    field={f}
+                    value={values[f.path]}
+                    disabled={busy}
+                    lookupOptions={f.lookup ? lookups[f.lookup] : undefined}
+                    onChange={(v) => setValues((prev) => ({ ...prev, [f.path]: v }))}
+                  />
+                ))}
+              </div>
+              {def.extraSpecDefaults ? (
+                <p className="mono muted" style={{ margin: 0 }}>
+                  Tip: switch to <strong>JSON Manifest</strong> to customize nested member jobs, sweeps, env, or volumes.
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <div className="field">
+              <label htmlFor="create-json">Kubernetes JSON Manifest (Server-Side Apply)</label>
+              <textarea
+                id="create-json"
+                className="code-area mono"
+                rows={20}
+                spellCheck={false}
+                value={jsonText}
+                disabled={busy}
+                onChange={(ev) => setJsonText(ev.target.value)}
+              />
+            </div>
+          )}
+
+          {formError ? (
+            <div className="mono" style={{ color: "var(--warning-deep)" }}>
+              {formError}
+            </div>
+          ) : null}
+          {apiErr ? (
+            <Notice kind="error" message={`Could not create ${def.kind}.`} hint={errorLine(apiErr)} />
+          ) : null}
+
+          <div className="spread" style={{ borderTop: "1px solid var(--hairline)", paddingTop: 12 }}>
+            <span className="mono faint">
+              target cluster: {cluster}
+              {def.namespaced && targetWs ? ` · namespace ${targetWs}` : ""}
+            </span>
+            <div className="row">
+              <button className="btn" disabled={busy} onClick={onClose}>
+                Cancel
+              </button>
+              <button className="btn primary" disabled={busy} onClick={handleSubmit}>
+                {busy ? "Submitting…" : mode === "form" ? `Create ${def.kind}` : "Apply Manifest"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function FieldControl({
+  field,
+  value,
+  disabled,
+  lookupOptions,
+  onChange,
+}: {
+  field: FieldDef;
+  value: string | boolean | undefined;
+  disabled: boolean;
+  lookupOptions?: LookupOption[];
+  onChange: (next: string | boolean) => void;
+}) {
+  const id = `f-${field.path.replace(/[^a-z0-9]/gi, "-")}`;
+  const labelText = field.required ? `${field.label} *` : field.label;
+
+  if (field.type === "boolean") {
+    return (
+      <label className="field check">
+        <input
+          type="checkbox"
+          checked={Boolean(value)}
+          disabled={disabled}
+          onChange={(ev) => onChange(ev.target.checked)}
+        />
+        <span className="mono">{field.label}</span>
+      </label>
+    );
+  }
+
+  const strVal = typeof value === "string" ? value : "";
+
+  if (field.type === "select") {
+    return (
+      <div className="field">
+        <label htmlFor={id}>{labelText}</label>
+        <select id={id} value={strVal} disabled={disabled} onChange={(ev) => onChange(ev.target.value)}>
+          {(field.options ?? []).map((opt) => (
+            <option key={opt} value={opt}>
+              {opt || "— none —"}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  if (field.type === "textarea") {
+    return (
+      <div className="field" style={{ gridColumn: "1 / -1" }}>
+        <label htmlFor={id}>{labelText}</label>
+        <textarea
+          id={id}
+          className="code-area mono"
+          rows={3}
+          value={strVal}
+          disabled={disabled}
+          spellCheck={false}
+          placeholder={field.placeholder}
+          onChange={(ev) => onChange(ev.target.value)}
+        />
+      </div>
+    );
+  }
+
+  if (field.type === "lookup") {
+    const listId = `${id}-list`;
+    const opts = lookupOptions ?? [];
+    // If the field picks a cluster image, allow free-text + datalist suggestions.
+    // For strict cluster CR references (pools, flavors, registries, etc.) render a
+    // datalist-backed input so users can pick from live objects OR type a value.
+    return (
+      <div className="field">
+        <label htmlFor={id}>{labelText}</label>
+        {opts.length > 0 && field.lookupValueField !== "image" ? (
+          <select id={id} value={strVal} disabled={disabled} onChange={(ev) => onChange(ev.target.value)}>
+            <option value="">{field.required ? "— select —" : "— none —"}</option>
+            {opts.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+            {strVal && !opts.some((o) => o.value === strVal) ? <option value={strVal}>{strVal}</option> : null}
+          </select>
+        ) : (
+          <>
+            <input
+              id={id}
+              type="text"
+              list={opts.length > 0 ? listId : undefined}
+              value={strVal}
+              disabled={disabled}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder={field.placeholder ?? (opts[0]?.value || "")}
+              onChange={(ev) => onChange(ev.target.value)}
+            />
+            {opts.length > 0 ? (
+              <datalist id={listId}>
+                {opts.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </datalist>
+            ) : null}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="field">
+      <label htmlFor={id}>{labelText}</label>
+      <input
+        id={id}
+        type={field.type === "number" ? "number" : "text"}
+        value={strVal}
+        disabled={disabled}
+        spellCheck={false}
+        autoComplete="off"
+        placeholder={field.placeholder}
+        onChange={(ev) => onChange(ev.target.value)}
+      />
+    </div>
+  );
+}

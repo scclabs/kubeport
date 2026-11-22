@@ -416,13 +416,10 @@ func (st *Store) issueFor(p *identity.Principal) (string, *identity.Principal, t
 	if st.sessions == nil {
 		return "", nil, time.Time{}, ErrNoStore
 	}
-	token, expires, err := st.sessions.issue(&Account{Name: p.QualifiedUser()}, time.Now())
+	token, expires, err := st.sessions.issuePrincipal(p, time.Now())
 	if err != nil {
 		return "", nil, time.Time{}, err
 	}
-	// issue builds the principal from the Account name; the caller's scopes are
-	// the real ones, so store them under the same token.
-	st.sessions.setPrincipal(token, p, expires)
 	return token, p, expires, nil
 }
 

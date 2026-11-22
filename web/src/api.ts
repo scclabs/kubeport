@@ -90,13 +90,20 @@ export interface VersionInfo {
   agents: number;
 }
 
-/** MetricTotal is one billed metric, summed across the fleet. */
+export interface Whoami {
+  user?: string;
+  keyID?: string;
+  principal?: string;
+  groups?: string[];
+  workspaces?: string[];
+  clusters?: string[];
+}
+
+/** MetricTotal is one metered usage metric, summed across the cluster or fleet. */
 export interface MetricTotal {
   metric: string;
-  /** Decimal strings, not numbers: a billing total that drifts is a ticket. */
+  /** Decimal strings, not numbers, to avoid floating-point drift in metered totals. */
   quantity: string;
-  amount?: string;
-  currency?: string;
   records: number;
 }
 
@@ -112,7 +119,7 @@ export interface ClusterMeters {
  * UsageTotals is the cross-cluster answer to "what did this tenant consume".
  *
  * `errors` matters as much as `totals`: a total that silently omitted an
- * unreachable cluster would under-bill, so the page has to show them.
+ * unreachable cluster would under-report usage, so the page has to show them.
  */
 export interface UsageTotals {
   workspace?: string;
@@ -261,7 +268,12 @@ export function deleteKind(
   name: string,
   workspace?: string,
 ): Promise<DeleteResult> {
-  return requestJSON<DeleteResult>(kindPath(cluster, kind, name), workspace, { method: "DELETE" });
+  const path = kindPath(cluster, kind, name);
+  return requestJSON<DeleteResult>(
+    workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
+    workspace,
+    { method: "DELETE" },
+  );
 }
 
 /**
@@ -370,10 +382,95 @@ export function listFull(
   kind: string,
   workspace?: string,
 ): Promise<Array<Record<string, unknown>>> {
+  const q = new URLSearchParams({ view: "full" });
+  if (workspace) {
+    q.set("workspace", workspace);
+  }
   return requestJSON<{ items: Array<Record<string, unknown>> }>(
-    `${kindPath(cluster, kind)}?view=full`,
+    `${kindPath(cluster, kind)}?${q.toString()}`,
     workspace,
   ).then((list) => list.items ?? []);
+}
+
+/**
+ * actKind invokes one hub lifecycle action (`POST …/{name}:{action}`).
+ *
+ * Examples: `stop`, `start`, `pause`, `unpause`, `scale`, `rollout`, `resize`,
+ * `release`, `commitImage`, `freeze`, `unfreeze`.
+ */
+export function actKind(
+  cluster: string,
+  kind: string,
+  name: string,
+  action: string,
+  body: Record<string, unknown> = {},
+  workspace?: string,
+): Promise<Record<string, unknown>> {
+  const path = `${kindPath(cluster, kind, name)}:${encodeURIComponent(action)}`;
+  return requestJSON<Record<string, unknown>>(
+    workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
+    workspace,
+    { method: "POST", body },
+  );
+}
+
+/** LogsResult carries the fetched log text plus which pod/container served it. */
+export interface LogsResult {
+  text: string;
+  pod?: string;
+  container?: string;
+}
+
+/**
+ * fetchLogs reads recent pod logs (`GET …/{name}:logs`).
+ *
+ * Supported for DevBox, TrainJob, InferService, RLJob, Sandbox and ImageBuild.
+ */
+export async function fetchLogs(
+  cluster: string,
+  kind: string,
+  name: string,
+  workspace: string,
+  opts: { container?: string; tailLines?: number; previous?: boolean } = {},
+): Promise<LogsResult> {
+  const q = new URLSearchParams();
+  if (workspace) {
+    q.set("workspace", workspace);
+  }
+  if (opts.tailLines && opts.tailLines > 0) {
+    q.set("tailLines", String(opts.tailLines));
+  }
+  if (opts.container) {
+    q.set("container", opts.container);
+  }
+  if (opts.previous) {
+    q.set("previous", "true");
+  }
+  const headers: Record<string, string> = { Accept: "text/plain, application/json" };
+  const key = storedKey();
+  if (key) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  if (workspace) {
+    headers["X-Kubeport-Workspace"] = workspace;
+  }
+  const path = `${kindPath(cluster, kind, name)}:logs${q.toString() ? `?${q.toString()}` : ""}`;
+  const res = await fetch(path, { method: "GET", headers });
+  const text = await res.text();
+  if (!res.ok) {
+    let body: APIErrorBody | null = null;
+    try {
+      body = JSON.parse(text) as APIErrorBody;
+    } catch {
+      body = null;
+    }
+    throw new APIError(res.status, body);
+  }
+  return {
+    text,
+    pod: res.headers.get("X-Kubeport-Pod") ?? undefined,
+    container: res.headers.get("X-Kubeport-Container") ?? undefined,
+  };
 }
 
 /**
@@ -518,7 +615,9 @@ export function takeSSOToken(): { token?: string; error?: string } {
   params.delete("token");
   params.delete("error");
   const rest = params.toString();
-  const clean = hash.slice(0, q) + (rest ? `?${rest}` : "");
+  const baseHash = hash.slice(0, q);
+  const target = token && baseHash === "#/settings" ? "#/" : baseHash;
+  const clean = target + (rest ? `?${rest}` : "");
   window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${clean || "#/"}`);
   if (token) {
     storeKey(token);
@@ -529,6 +628,11 @@ export function takeSSOToken(): { token?: string; error?: string } {
 /** hubVersion reports the hub build and how many agents are dialled in. */
 export function hubVersion(): Promise<VersionInfo> {
   return request<VersionInfo>("/api/v1/version");
+}
+
+/** whoami reports the authenticated identity (user, principal, groups, scopes). */
+export function whoami(): Promise<Whoami> {
+  return request<Whoami>("/api/v1/whoami");
 }
 
 /** listClusters returns every registered cluster. */
@@ -563,15 +667,18 @@ export function workspaceOverview(workspace: string): Promise<WorkspaceOverview>
 }
 
 /**
- * getKind reads one cluster-scoped object by name.
- *
- * The Workspace CRD is the tenant's policy document — members, pools, quota,
- * storage classes — and it lives in exactly one cluster (the one that owns the
- * tenant), so the caller reads it from whichever spoke has it.
+ * getKind reads one object by name (cluster-scoped or namespaced).
  */
-export function getKind(cluster: string, kind: string, name: string): Promise<Record<string, unknown>> {
+export function getKind(
+  cluster: string,
+  kind: string,
+  name: string,
+  workspace?: string,
+): Promise<Record<string, unknown>> {
+  const path = kindPath(cluster, kind, name);
   return request<Record<string, unknown>>(
-    `/api/v1/clusters/${encodeURIComponent(cluster)}/kinds/${encodeURIComponent(kind)}/${encodeURIComponent(name)}`,
+    workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
+    workspace,
   );
 }
 

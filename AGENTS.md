@@ -1,10 +1,10 @@
 # kubeport — agent guide
 
-kubeport is a modular monorepo for cloud-native AI compute: dev machines, training, inference,
-image dock, storage, catalog, metering, RL and high-density sandboxes — plus
-`kp-hub`, the API gateway and multi-cluster aggregation plane (supporting both
-`--mode=standalone` and `--mode=fleet`), and `kpctl`. Module path
-`github.com/scclabs/kubeport` (Go 1.26; nested `apis` module targets Go 1.25).
+kubeport is a single-cluster-first modular monorepo for cloud-native AI compute: dev machines,
+training, inference, image dock, storage, catalog, metering, RL and high-density sandboxes — plus
+`kp-hub`, the REST API gateway & embedded console (`--mode=standalone` for zero-DB single-cluster
+deployments, with `--mode=fleet` as an optional multi-cluster aggregation extension), and `kpctl`.
+Module path `github.com/scclabs/kubeport` (Go 1.26; nested `apis` module targets Go 1.25).
 
 ## The one rule that matters
 

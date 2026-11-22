@@ -34,9 +34,11 @@ graph TD
     WS --> Queue
 ```
 
-### 1.1 多集群控制面协同：两级 `Tenant`、全局 `Workspace` 与集群锚定 `Queue` 投影
+### 1.1 可选多集群扩展：两级 `Tenant`、全局 `Workspace` 与集群锚定 `Queue` 投影
 
-在多集群联邦模式（部署 `kp-hub`，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）下，业务侧面向**跨集群全局 `Workspace`** 操作，而物理集群归属则由下挂的 **`Queue` 锚定**：
+在默认的单集群部署（`charts/kp-cluster` + `kp-hub --mode=standalone`）下，`Workspace`、`ResourcePool` 与 `Queue` 直接在当前集群内自治闭环，**无需外部 PostgreSQL 或多集群投影**。
+
+当按需启用多集群联邦扩展（独立部署 `kp-hub --mode=fleet` + 可选单 PG，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）时，业务侧可面向**跨集群全局 `Workspace`** 操作，而物理集群归属则由下挂的 **`Queue` 锚定**：
 
 ```text
 Tenant (DIRECT / WHOLESALE / SUB_TENANT: 计费、冻结与批发总配额边界)
@@ -105,8 +107,8 @@ modules/workspace/
 ### 3.2 `Workspace` 二维权限配置模板与配额模型
 
 对齐原 `wutz/workspace` 与 PRD v3.0 的**「权限策略（能执行哪些动作） × 授权范围（作用到哪些专属/共享资源池）」**两维模型：
-- **成员与用户组绑定（`spec.members[]`）**：除基础空间级角色（`owner` | `admin` | `member` | `viewer`）外，支持可选字段 `allowedResourcePools[]` 将特定成员或子团队限制在指定子资源池集合内（由中心 `kp-hub` IAM 网关结合 `iam_bindings` 与目标 `Queue` / `ResourcePool` 授权范围完成强校验，不向外部用户暴露子集群 `kube-apiserver`）。
-- **子集群内部零信任 RBAC 红线（`pkg/tenancy`）**：控制器在算力子集群内部纵深生成受限 `ClusterRole` `kp-ws-{ws}-{role}` 与 `{ws}` 命名空间内 `RoleBinding`（作为集群内部最小权限纵深隔离边界，不对外部终端用户开放直连）；**严禁向任何非控制面角色开放直接 `create/update/patch` 原生 `Pod`、`PersistentVolume`、`ResourceQuota`、`NetworkPolicy` 或 `pods/exec` 全空间通配权限**，确保所有容器只能由受信任 Operator 按安全基线渲染。
+- **成员与用户组绑定（`spec.members[]`）**：除基础空间级角色（`owner` | `admin` | `member` | `viewer`）外，支持可选字段 `allowedResourcePools[]` 将特定成员或子团队限制在指定子资源池集合内（单集群下由 `kp-hub --mode=standalone` 按调用方身份做 K8s RBAC Impersonation 校验，多集群扩展下结合 `iam_bindings` 与目标 `Queue` / `ResourcePool` 授权范围完成强校验，全程不向外部用户裸露底层 `kube-apiserver`）。
+- **集群内部零信任 RBAC 红线（`pkg/tenancy`）**：控制器在集群内部纵深生成受限 `ClusterRole` `kp-ws-{ws}-{role}` 与 `{ws}` 命名空间内 `RoleBinding`（作为集群内部最小权限纵深隔离边界，不对外部终端用户开放直连）；**严禁向任何非控制面角色开放直接 `create/update/patch` 原生 `Pod`、`PersistentVolume`、`ResourceQuota`、`NetworkPolicy` 或 `pods/exec` 全空间通配权限**，确保所有容器只能由受信任 Operator 按安全基线渲染。
 - **全局 SSH 公钥一次登记处处生效**：成员级 `SSHPublicKeys` 与独立 `SSHKey` CR 由 `SSHKeyReconciler` 校验指纹后合并写入 `{workspace}/kubeport-ssh-authorized-keys` Secret；成员移出空间时，下一轮调谐原子撤回其 `RoleBinding` 并从聚合公钥 Secret 中剔除其全部公钥。
 
 ### 3.3 租户间东西向网络隔离（[Cilium](https://docs.cilium.io/en/stable/) / K8s `NetworkPolicy`）

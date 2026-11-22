@@ -103,7 +103,7 @@ sequenceDiagram
 | **推理服务账号保护 Web UI** (`InferService`) | `https://ui-{svc}-{ws}.{inferDomain}/*` | 边缘校验短效 Ed25519 STS JWT（或 `extAuthz` / `forwardAuth` 会话校验），仅具备该 `Workspace` `viewer+` 角色成员可访问 |
 | **开发机交互式端口预览与 Web 终端** (`DevBox.spec.extraPorts`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 强制要求携带针对该 `DevBox` 签发的 15 分钟 Ed25519 STS JWT（离线验签）或同租户 OIDC 会话并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
 
-> **边缘数据面零中心库依赖原则**：子集群侧 Edge SSH Gateway、Envoy/Gateway API 推理网关与 `kp-o11y-gateway` 均通过定期同步缓存 `kp-hub` 的 `GET /v1/.well-known/jwks.json` 在边缘完成 Ed25519 验签，大带宽数据流量直达边缘不经过 Hub，中心维护重启不影响线上推理与开发机交互。
+> **边缘数据面离线验签与解耦原则**：集群内 Edge SSH Gateway、Envoy/Gateway API 推理网关与 `kp-o11y-gateway` 均通过定期同步缓存 `kp-hub` 的 `GET /v1/.well-known/jwks.json` 在边缘完成 Ed25519 离线验签，大带宽数据流量直达边缘不经过控制面网关；无论是单集群模式还是多集群扩展模式，控制面维护重启均不影响线上推理与开发机交互。
 
 ## 4. 在线文件传输引擎详细设计（合入 `wutz/fileserver` -> `cmd/kp-fileagent`）
 

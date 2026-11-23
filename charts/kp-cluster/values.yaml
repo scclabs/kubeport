@@ -64,48 +64,23 @@ operator:
   metricsAddr: ":8081"
   healthAddr: ":8082"
 
-# Cluster registration. Without agent.enabled the cluster still runs
-# standalone; the hub simply cannot see it.
-agent:
-  enabled: true
-  # The agent always dials out (Tunnel mode): nothing is exposed inbound.
-  # Direct mode is a ManagedCluster-side choice and needs no agent at all.
-  hubURL: ""
-  clusterName: ""
-  # One-time token minted by `kpctl cluster join`. The agent exchanges it for
-  # this cluster's client certificate in memory on startup. Because bootstrap
-  # tokens are single-use and enrolled certificates are not persisted across
-  # pod restarts, use certSecret for long-lived production deployments.
-  bootstrapToken: ""
-  # Preferred for production: a Secret holding tls.crt/tls.key/ca.crt that
-  # was provisioned out of band (an on-prem CA, cert-manager, or a sealed secret).
-  certSecret: ""
-  replicas: 1
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
-
 # Volume file transfer: `kpctl storage ls` and `kpctl storage cp`.
 #
-# One agent per tenant namespace, holding that tenant's storage claims. The hub
-# reaches it through the spoke's service proxy, so it exposes no ingress and
-# authenticates nobody itself — the caller arrives impersonated and the spoke's
-# RBAC decides whether it may reach the service.
+# One agent per workspace namespace, holding that workspace's storage claims.
+# The API gateway reaches it through the cluster's service proxy, so it exposes
+# no ingress and authenticates nobody itself — the caller arrives impersonated
+# and the cluster's RBAC decides whether it may reach the service.
 #
 # A namespace with no volumes still gets the Service: `storage ls` then answers
 # "volume not mounted here", which is a better error than a 404 from a service
 # that was never created.
 fileagent:
   enabled: true
-  # Fixed: the hub builds this address, and apis/wellknown pins the same string.
+  # Fixed: the API gateway builds this address, and apis/wellknown pins the same string.
   serviceName: kp-fileagent
   port: 8080
-  # Each entry is one tenant namespace and the claims to mount under /volumes.
-  #   - name: team-a-kp-az1
+  # Each entry is one workspace namespace and the claims to mount under /volumes.
+  #   - name: team-a
   #     volumes:
   #       - name: lustre
   #         claim: team-a-lustre
@@ -121,15 +96,14 @@ fileagent:
       cpu: "1"
       memory: 1Gi
 
-# Stateless single-cluster REST API gateway (and optional web console).
-# Reuses the kp-hub binary in --mode=standalone so a single compute cluster
-# can expose /v1 and /api/v1 REST endpoints, Ed25519 STS + JWKS, kpctl, and
-# the embedded web console with no ManagedCluster CRD, no reverse tunnel, and
-# no external database.
+# Stateless single-cluster REST API gateway and embedded web console (kp-hub).
+# Exposes /v1 and /api/v1 REST endpoints, Ed25519 STS + JWKS, kpctl, and the
+# embedded web console directly against the local Kubernetes API server with
+# zero external database.
 #
-# Quick single-cluster install (no multi-cluster hub required):
+# Quick single-cluster install:
 #   helm install kp charts/kp-cluster -n kubeport-system --create-namespace \
-#     --set api.enabled=true --set agent.enabled=false \
+#     --set api.enabled=true \
 #     --set api.clusterName=gpu-bj-1 --set api.keysSecret=kp-api-keys
 api:
   enabled: false
@@ -147,7 +121,7 @@ api:
   region: ""
   # Set false for a headless API-only deployment (disables the web console).
   enableConsole: true
-  # Authentication (same Secret format as charts/kp-hub).
+  # Authentication Secret references.
   keysSecret: ""
   keysSecretKey: keys.yaml
   accountsSecret: ""

@@ -16,30 +16,19 @@ package hub
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/dynamic"
 
-	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/hub/api"
-	"github.com/scclabs/kubeport/hub/store"
 	"github.com/scclabs/kubeport/hub/sts"
-	hubsync "github.com/scclabs/kubeport/hub/sync"
-	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
 const (
@@ -49,7 +38,7 @@ const (
 )
 
 // jwks answers GET /.well-known/jwks.json with the Hub's public Ed25519 key set.
-// Public by design so spoke data-plane gateways verify STS JWTs offline.
+// Public by design so edge data-plane gateways verify STS JWTs offline.
 func (h *Hub) jwks(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	writeJSON(w, http.StatusOK, h.sts.JWKS())
@@ -86,27 +75,13 @@ func (h *Hub) stsToken(w http.ResponseWriter, r *http.Request) {
 	if body.Cluster == "" {
 		body.Cluster = r.Header.Get(api.HeaderCluster)
 	}
-	if body.Cluster == "" && h.isStandalone() {
+	if body.Cluster == "" {
 		body.Cluster = h.cfg.ClusterName
-	}
-	if body.Cluster == "" && len(p.Clusters) == 1 {
-		body.Cluster = p.Clusters[0]
 	}
 	if body.Workspace == "" {
 		body.Workspace = r.Header.Get(api.HeaderWorkspace)
 	}
 	body.Workspace = resolveWorkspace(p, body.Workspace)
-	// A scoped principal must never be minted an unscoped JWT by omitting
-	// cluster or workspace when it holds multiple allowed targets.
-	if len(p.Clusters) > 0 && body.Cluster == "" {
-		writeErr(w, &api.Error{
-			Status:  http.StatusBadRequest,
-			Code:    "CLUSTER_REQUIRED",
-			Message: "cluster is required for a cluster-scoped credential",
-			Hint:    "specify cluster in the request body or X-Kubeport-Cluster header",
-		})
-		return
-	}
 	if len(p.Workspaces) > 0 && body.Workspace == "" {
 		writeErr(w, &api.Error{
 			Status:  http.StatusBadRequest,
@@ -120,11 +95,9 @@ func (h *Hub) stsToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.Forbidden(err.Error(), "requested cluster or workspace exceeds caller scope"))
 		return
 	}
-	if h.isStandalone() {
-		if _, err := h.localRemote(body.Cluster); err != nil {
-			writeErr(w, err)
-			return
-		}
+	if _, err := h.localRemote(body.Cluster); err != nil {
+		writeErr(w, err)
+		return
 	}
 
 	var ttl time.Duration
@@ -154,40 +127,6 @@ func (h *Hub) v1WorkspaceMetering(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(api.HeaderWorkspace, ws)
 	}
 	h.metering(w, r)
-}
-
-// v1WorkspaceWorkloads answers GET /v1/workspaces/{workspace}/workloads with
-// cursor-paginated desired/observed/archived workloads from the Hub Store.
-func (h *Hub) v1WorkspaceWorkloads(w http.ResponseWriter, r *http.Request) {
-	p, ok := h.caller(w, r)
-	if !ok {
-		return
-	}
-	ws := chi.URLParam(r, "workspace")
-	if err := p.Authorize(r.URL.Query().Get("cluster"), ws); err != nil {
-		writeErr(w, api.Forbidden(err.Error(), ""))
-		return
-	}
-	q := r.URL.Query()
-	pageSize := 50
-	if raw := q.Get("page_size"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			pageSize = n
-		}
-	}
-	page, err := h.store.ListWorkloads(r.Context(), &store.WorkloadFilter{
-		Workspace: ws,
-		Cluster:   q.Get("cluster"),
-		Kind:      q.Get("kind"),
-		Phase:     q.Get("phase"),
-		PageSize:  pageSize,
-		PageToken: q.Get("page_token"),
-	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, page)
 }
 
 // v1WorkspaceCollection serves canonical Google AIP workspace-scoped REST paths:
@@ -269,10 +208,6 @@ func (c *responseCapture) Write(p []byte) (int, error) {
 
 // withIdempotency enforces 24-hour Idempotency-Key replay and conflict
 // detection on mutating /v1 REST requests.
-//
-// Authentication runs BEFORE any cache lookup, and the cache scope includes the
-// caller principal, target cluster, and target workspace so one tenant (or an
-// unauthenticated caller) can never replay or probe another tenant's response.
 func (h *Hub) withIdempotency(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 	idemKey := strings.TrimSpace(r.Header.Get(headerStandardIdemKey))
 	if idemKey == "" {
@@ -286,7 +221,6 @@ func (h *Hub) withIdempotency(w http.ResponseWriter, r *http.Request, next http.
 	if !ok {
 		return
 	}
-	// Propagate into X-Kubeport-Idempotency-Key so downstream handlers see it too.
 	if r.Header.Get(headerIdemKey) == "" {
 		r.Header.Set(headerIdemKey, idemKey)
 	}
@@ -319,8 +253,8 @@ func (h *Hub) withIdempotency(w http.ResponseWriter, r *http.Request, next http.
 	scope := p.QualifiedUser() + "|" + cluster + "|" + ws + "|" + r.Method + ":" + r.URL.Path
 
 	now := time.Now().UTC()
-	if existing, err := h.store.GetIdempotency(r.Context(), scope, idemKey, now); err == nil {
-		if existing.RequestHash != reqHash {
+	if existing, ok := h.idem.get(scope, idemKey, now); ok {
+		if existing.requestHash != reqHash {
 			writeErr(w, &api.Error{
 				Status:  http.StatusConflict,
 				Code:    "IDEMPOTENCY_CONFLICT",
@@ -331,8 +265,8 @@ func (h *Hub) withIdempotency(w http.ResponseWriter, r *http.Request, next http.
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Idempotency-Replayed", "true")
-		w.WriteHeader(existing.StatusCode)
-		_, _ = w.Write(existing.ResponseBody)
+		w.WriteHeader(existing.statusCode)
+		_, _ = w.Write(existing.responseBody)
 		return
 	}
 
@@ -349,103 +283,13 @@ func (h *Hub) withIdempotency(w http.ResponseWriter, r *http.Request, next http.
 	}
 	respBytes := rec.body.Bytes()
 	if status >= 200 && status < 300 {
-		_ = h.store.SaveIdempotency(r.Context(), &store.IdempotencyRecord{
-			Scope:        scope,
-			Key:          idemKey,
-			RequestHash:  reqHash,
-			StatusCode:   status,
-			ResponseBody: respBytes,
-			ExpiresAt:    now.Add(idempotencyTTL),
-		})
+		h.idem.save(scope, idemKey, idempotencyRecord{
+			requestHash:  reqHash,
+			statusCode:   status,
+			responseBody: respBytes,
+			expiresAt:    now.Add(idempotencyTTL),
+		}, now)
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(respBytes)
-}
-
-// hubSpokeApplier adapts Hub's spoke cluster pool to hub/sync.SpokeApplier.
-type hubSpokeApplier struct {
-	h *Hub
-}
-
-func (a hubSpokeApplier) ApplyWorkload(ctx context.Context, rec *store.WorkloadRecord) (*hubsync.ObservedState, error) {
-	found, err := kinds.LookupKind(rec.Kind)
-	if err != nil {
-		return nil, fmt.Errorf("lookup kind %s: %w", rec.Kind, err)
-	}
-	rm, err := a.h.dial(ctx, rec.Cluster)
-	if err != nil {
-		return nil, err
-	}
-	dyn, err := dynamic.NewForConfig(rm.config)
-	if err != nil {
-		return nil, err
-	}
-	res := dyn.Resource(kinds.GVR(&found))
-	var target dynamic.ResourceInterface = res
-	ns := ""
-	if found.Namespaced {
-		ns = wellknown.WorkspaceNamespace(rec.Workspace)
-		target = res.Namespace(ns)
-	}
-
-	obj := &unstructured.Unstructured{Object: map[string]any{}}
-	if len(rec.SpecJSON) > 0 {
-		var spec map[string]any
-		if err := json.Unmarshal(rec.SpecJSON, &spec); err != nil {
-			return nil, fmt.Errorf("decode spec: %w", err)
-		}
-		obj.Object["spec"] = spec
-	}
-	obj.SetAPIVersion(found.Group + "/" + found.Version)
-	obj.SetKind(found.Kind)
-	obj.SetName(rec.Name)
-	if ns != "" {
-		obj.SetNamespace(ns)
-	}
-
-	var live *unstructured.Unstructured
-	cur, err := target.Get(ctx, rec.Name, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-		live, err = target.Create(ctx, obj, metav1.CreateOptions{})
-	case err == nil:
-		if spec, ok := obj.Object["spec"]; ok {
-			cur.Object["spec"] = spec
-		}
-		live, err = target.Update(ctx, cur, metav1.UpdateOptions{})
-	}
-	if err != nil {
-		return nil, err
-	}
-	phase, _, _ := unstructured.NestedString(live.Object, "status", "phase")
-	var statusRaw json.RawMessage
-	if st, ok := live.Object["status"]; ok {
-		statusRaw, _ = json.Marshal(st)
-	}
-	return &hubsync.ObservedState{Phase: phase, StatusJSON: statusRaw}, nil
-}
-
-func (a hubSpokeApplier) DeleteWorkload(ctx context.Context, rec *store.WorkloadRecord) error {
-	found, err := kinds.LookupKind(rec.Kind)
-	if err != nil {
-		return err
-	}
-	rm, err := a.h.dial(ctx, rec.Cluster)
-	if err != nil {
-		return err
-	}
-	dyn, err := dynamic.NewForConfig(rm.config)
-	if err != nil {
-		return err
-	}
-	res := dyn.Resource(kinds.GVR(&found))
-	var target dynamic.ResourceInterface = res
-	if found.Namespaced {
-		target = res.Namespace(wellknown.WorkspaceNamespace(rec.Workspace))
-	}
-	err = target.Delete(ctx, rec.Name, metav1.DeleteOptions{})
-	if errors.Is(err, nil) || apierrors.IsNotFound(err) {
-		return nil
-	}
-	return err
 }

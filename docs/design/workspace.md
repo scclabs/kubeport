@@ -34,58 +34,39 @@ graph TD
     WS --> Queue
 ```
 
-### 1.1 单集群原生 `Tenant`（Layer 1）与可选多集群扩展（Layer 2）
+### 1.1 单一 `Workspace` 隔离与可选 Kueue `Cohort` 模型
 
-在默认的单集群部署（`charts/kp-cluster` + `kp-hub --mode=standalone`）下，**单集群即原生支持集群作用域 `Tenant` CRD（`workspace.scclabs.dev/v1alpha1`）与租户管理员（`Tenant Admin`）委派模型**，无需外部 PostgreSQL 或多集群中控即可在一套物理集群上安全承接多个独立租户（企业/部门/课题组），避免将集群超管权限（`kp:platform-admin`）外放：
+KubePort 将传统平台中重叠的 `Tenant` 与 `Workspace` 合并为**单一集群级原语 `Workspace`（`workspace.scclabs.dev/v1alpha1`）**，以最小心智模型覆盖隔离、权限、配额与错峰借用：
 
 ```text
-Platform Admin (集群超管：管理 Node / ResourcePool / InstanceType / Tenant 及总配额)
-  └── Tenant CRD (Cluster-Scoped: 租户总配额、允许资源池白名单、Kueue Cohort、级联冻结与租户管理员)
-        ├── Tenant Admin (kp:tenant-admin:{tenant}: 仅可管理本租户下的 Workspace / Queue / 成员，不可修改自身配额或跨租户越权)
-        └── Workspace (spec.tenant = {tenant}，向后兼容省略为默认单租户)
-              ├── Namespace {ws} + {ws}-build (携带 workspace.scclabs.dev/tenant 标签)
-              └── Queue ──► Kueue ClusterQueue (spec.cohort = kp-tenant-{tenant}，实现同租户跨空间空闲借用)
+Platform Admin (集群管理员：管理 Node / ResourcePool / InstanceType / Workspace 及总配额)
+  └── Workspace (Cluster-Scoped: 命名空间、RBAC 成员、资源池/存储池白名单、物理配额、冻结、externalLabels)
+        ├── Namespace {ws} + {ws}-build (携带 workspace.scclabs.dev/name 与可选 workspace.scclabs.dev/cohort 标签)
+        └── Queue ──► Kueue ClusterQueue (当 spec.cohort 非空时加入 kp-cohort-{cohort}，实现跨空间空闲借用)
 ```
 
 核心治理能力：
-- **三层权责分离**：
-  - **超级管理员（`platform_admin`）**：管控物理资源池、实例规格、全局规格定价以及所有**租户（`Tenant`）、工作空间（`Workspace`）与用户（`User`）**；
-  - **租户管理员（`tenant_admin`）**：通过 `Tenant.spec.admins[]`、`kp:tenant-admin:{tenant}` 组或 Hub 用户角色委派，仅可只读查看自身 `Tenant`，并在 `allowedResourcePools` 与 `quota.maxWorkspaces` 边界内自助管理**本租户下的用户（`/v1/users`）与工作空间（`Workspace` / `Queue`）**，严禁创建/修改 `platform_admin` 或跨租户越权；
-  - **普通用户（`user`）**：仅在授权工作空间内按 `owner / admin / member / viewer` 管理开发机、训练、推理、沙箱与存储负载；
-- **同租户 Kueue `Cohort` 错峰借用**：`QueueReconciler` 读取所属 `Workspace.spec.tenant`，自动将投影出的 Kueue `ClusterQueue` 加入 `kp-tenant-{tenant}` `cohort`，实现同一租户下多个项目空间之间的空闲 GPU 安全借用而不跨租户泄漏；
-- **租户级保盘级联冻结**：当 `Tenant.spec.suspend: true`（例如经 `POST /v1/tenants/{tenant}:suspend` 触发）时，所有归属该租户的 `Workspace` 自动以有效冻结态生效（`ResourceQuota` 强制 `pods=0`、`Phase=Suspended`，保留全部存储 PVC 与子空间原始 `spec.suspend` 字段），解冻后无损恢复。
-
-当按需启用多集群联邦扩展（独立部署 `kp-hub --mode=fleet` + 可选单 PG，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）时，**保持完全一致的扁平 `Tenant` → 全局 `Workspace` → 集群锚定 `Queue`（`routingQueues`）模型**：
-
-```text
-Tenant (扁平组织边界：admins、allowedResourcePools、quota、跨集群计量与级联冻结)
-  ├── Users (租户管理员 & 普通用户，经 /v1/users 分级管理)
-  └── 全局 Workspace (PG 唯一事实源，确定性命名空间 k8s_namespace = ws-{id}，透传 external_labels)
-        ├── Queue 1 [绑定 bj01 集群 - RTX5090 池]  ──► Sync Engine 推送至 bj01 集群 Namespace + Kueue LocalQueue
-        └── Queue 2 [绑定 ulcb02 集群 - H100 IB 池] ──► Sync Engine 推送至 ulcb02 集群 Namespace + Kueue LocalQueue
-```
-
-- **按需物化命名空间**：只有当全局 `Workspace` 下挂了绑定目标 `cluster_id` 的 `Queue`（`queues.desired_gen != synced_gen`）时，`kp-hub` Sync Engine 才通过 Server-Side Apply 在该子集群自动推送对应的 `Workspace`（`ws-{id}`）、镜像拉取 Secret 与 `Queue` CR；
-- **零死账弹性借用**：中心 `kp-hub` 通过 PostgreSQL 事务咨询锁（`pg_advisory_xact_lock`）实时校验活跃卡数上限；子集群 `QueueReconciler` 同步将其映射为 Kueue `Cohort`（按 `Tenant` 维度共享空闲算力）与 `ClusterQueue`/`LocalQueue`（`guaranteed_gpus` 保底与 `burst_gpus` 弹性借用）。
+- **两级平台权限 + 四级空间角色**：`Platform Admin`（`platform_admin`）管控物理资源池、实例规格、受管用户（`/v1/users`）、规格参考定价（`/v1/pricing`）与 `Workspace` 生命周期；普通用户（`user`）在授权空间内通过 `Workspace.spec.members[]` 授予 `owner / admin / member / viewer` 四级最小权限 RBAC；
+- **可选 Kueue `Cohort` 错峰借用（`spec.cohort`）**：多个同组织或同部门的 `Workspace` 只需配置相同的 `spec.cohort`（如 `"acme-org"`），`QueueReconciler` 便自动将各自投影出的 Kueue `ClusterQueue` 加入 `kp-cohort-{cohort}`，实现跨工作空间空闲 GPU 借用而无需引入额外的父级 CRD；
+- **上层元数据透传（`spec.externalLabels`）与保盘冻结（`spec.suspend`）**：支持通过 `spec.externalLabels` 挂载上层业务系统的客户/部门/订单标识（由计量和列表接口原样透传）；调用 `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）置 `spec.suspend: true` 时，`ResourceQuota` 自动强制 `pods=0`、`Phase=Suspended` 同时保留全部存储 PVC 数据，解冻后无损恢复。
 
 ## 2. 源码包结构与原 `wutz/workspace` 纯函数契约
 
 ```text
 apis/workspace/v1alpha1/
-  types.go                        # Tenant, Workspace, ResourcePool, InstanceType, Queue, SSHKey
+  types.go                        # Workspace, ResourcePool, InstanceType, Queue, SSHKey
 modules/workspace/
   AGENTS.md
   pkg/
     instancetype/                 # 继承自 wutz/workspace/pkg/instancetype: Class 自动推导、PodRequests 与 Startable 计算
-    tenancy/                      # 纯函数渲染: Tenant Admin RBAC、Namespace、二维 RBAC、ResourceQuota、Kueue Cohort、SSHKey Secret
+    tenancy/                      # 纯函数渲染: Namespace、二维 RBAC、ResourceQuota、Kueue Cohort、SSHKey Secret
     kf/                           # 继承自 wutz/workspace/pkg/kf: Kueue v1beta2 非结构化投影与 Kubeflow Trainer v2 只读 RBAC
   controller/
-    tenant_controller.go          # 调谐 Tenant 状态聚合（下属 Workspace、AllocatedGPU、Cohort）与受限 TenantAdmin RBAC
-    workspace_controller.go       # 调谐主空间 {ws}、构建空间 {ws}-build、Tenant 级联冻结/池白名单校验、RBAC、配额与网络隔离
+    workspace_controller.go       # 调谐主空间 {ws}、构建空间 {ws}-build、cohort 标签、RBAC、配额与网络隔离
     resourcepool_controller.go    # 节点污点同步、池健康水位聚合与各规格实时可启动数 status.startableByInstanceType 回写
     instancetype_controller.go    # 静态规格合法性校验与可选基于集群 GPU Class 的动态规格派生
-    queue_controller.go           # Kueue ResourceFlavor / ClusterQueue (含 Tenant Cohort) / LocalQueue 双向状态映射
-    sshkey_controller.go          # OpenSSH 公钥指纹计算 (SHA256) 与租户级 kubeport-ssh-authorized-keys 实时热聚合
+    queue_controller.go           # Kueue ResourceFlavor / ClusterQueue (含 Workspace spec.cohort) / LocalQueue 双向状态映射
+    sshkey_controller.go          # OpenSSH 公钥指纹计算 (SHA256) 与空间级 kubeport-ssh-authorized-keys 实时热聚合
 ```
 
 ### 原 `wutz/workspace/pkg/instancetype` 核心算法完整保留
@@ -126,7 +107,7 @@ modules/workspace/
 ### 3.2 `Workspace` 二维权限配置模板与配额模型
 
 对齐原 `wutz/workspace` 与 PRD v3.0 的**「权限策略（能执行哪些动作） × 授权范围（作用到哪些专属/共享资源池）」**两维模型：
-- **成员与用户组绑定（`spec.members[]`）**：除基础空间级角色（`owner` | `admin` | `member` | `viewer`）外，支持可选字段 `allowedResourcePools[]` 将特定成员或子团队限制在指定子资源池集合内（单集群下由 `kp-hub --mode=standalone` 按调用方身份做 K8s RBAC Impersonation 校验，多集群扩展下结合 `iam_bindings` 与目标 `Queue` / `ResourcePool` 授权范围完成强校验，全程不向外部用户裸露底层 `kube-apiserver`）。
+- **成员与用户组绑定（`spec.members[]`）**：除基础空间级角色（`owner` | `admin` | `member` | `viewer`）外，支持可选字段 `allowedResourcePools[]` 将特定成员或子团队限制在指定子资源池集合内（由 `kp-hub` 按调用方身份做 K8s RBAC Impersonation 校验，全程不向外部用户裸露底层 `kube-apiserver`）。
 - **集群内部零信任 RBAC 红线（`pkg/tenancy`）**：控制器在集群内部纵深生成受限 `ClusterRole` `kp-ws-{ws}-{role}` 与 `{ws}` 命名空间内 `RoleBinding`（作为集群内部最小权限纵深隔离边界，不对外部终端用户开放直连）；**严禁向任何非控制面角色开放直接 `create/update/patch` 原生 `Pod`、`PersistentVolume`、`ResourceQuota`、`NetworkPolicy` 或 `pods/exec` 全空间通配权限**，确保所有容器只能由受信任 Operator 按安全基线渲染。
 - **全局 SSH 公钥一次登记处处生效**：成员级 `SSHPublicKeys` 与独立 `SSHKey` CR 由 `SSHKeyReconciler` 校验指纹后合并写入 `{workspace}/kubeport-ssh-authorized-keys` Secret；成员移出空间时，下一轮调谐原子撤回其 `RoleBinding` 并从聚合公钥 Secret 中剔除其全部公钥。
 

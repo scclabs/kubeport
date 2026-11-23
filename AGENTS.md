@@ -1,9 +1,9 @@
 # kubeport — agent guide
 
-kubeport is a single-cluster-first modular monorepo for cloud-native AI compute: dev machines,
+kubeport is a stateless, single-cluster modular monorepo for cloud-native AI compute: dev machines,
 training, inference, image dock, storage, catalog, metering, RL and high-density sandboxes — plus
-`kp-hub`, the REST API gateway & embedded console (`--mode=standalone` for zero-DB single-cluster
-deployments, with `--mode=fleet` as an optional multi-cluster aggregation extension), and `kpctl`.
+`kp-hub`, the stateless single-cluster REST API gateway & embedded console (zero external database),
+and `kpctl`.
 Module path `github.com/scclabs/kubeport` (Go 1.26; nested `apis` module targets Go 1.25).
 
 ## The one rule that matters
@@ -27,14 +27,14 @@ apis/                    its own Go module: github.com/scclabs/kubeport/apis
   {group}/v1alpha1/      CRD types — the only cross-module contract
   wellknown/             labels, annotations, finalizers, fixed names
   scheme/, internal/scheme/   one registration point; typed SchemeBuilder
-pkg/                     stateless libraries (kubeutil, tunnel, harbor, testenv, operators, kinds, schema)
+pkg/                     stateless libraries (kubeutil, harbor, testenv, operators, kinds, schema, identity, volumeio)
 modules/{name}/          one module: controller/ + pkg/ + AGENTS.md
-hub/                     kp-hub: semantic API, console host, tunnel server
+hub/                     kp-hub: stateless single-cluster semantic REST API & console host
   server/                HTTP mechanics only: router, middleware, MapError, console
   http_table.go          the one place a Routes table is built from Hub methods
 cli/                     kpctl (ui = shared types, hubapi = API client, cmd = commands)
 cmd/                     thin entrypoints; they compose modules, nothing else
-charts/                  kp-hub, kp-cluster (CRDs live here, and envtest loads them)
+charts/kp-cluster/       single Helm chart (operators + optional kp-hub API gateway; CRDs live here and envtest loads them)
 web/                     React console
 test/boundary/           architecture tests
 ```
@@ -57,7 +57,7 @@ but that are easy to trip over:
 
 Read a module's own `AGENTS.md` before changing it: that is its local contract.
 
-- [workspace](modules/workspace/AGENTS.md) — tenants, pools, queues, instance types, SSH keys
+- [workspace](modules/workspace/AGENTS.md) — unified workspaces, pools, queues, instance types, SSH keys
 - [image](modules/image/AGENTS.md) — the image dock: build, commit, import, inspect, warm
 - [storage](modules/storage/AGENTS.md) — cloud disks, parallel volumes, object mounts, public data
 - [catalog](modules/catalog/AGENTS.md) — model and dataset versions
@@ -69,8 +69,8 @@ Read a module's own `AGENTS.md` before changing it: that is its local contract.
 - [rl](modules/rl/AGENTS.md) — RLJob: rollout + sandbox env + trainer roles
 - [sandbox](modules/sandbox/AGENTS.md) — warm SandboxPools and claims
 
-`hub/` is the aggregation plane (auth, tunnel, inventory), not a module. `cmd/` is
-where composition happens: `kp-operator-core` wires six control-plane modules,
+`hub/` is the stateless API gateway (auth, RBAC impersonation, inventory cache, STS, console), not a
+module. `cmd/` is where composition happens: `kp-operator-core` wires six control-plane modules,
 `kp-operator-workload` five workload modules, `kp-all-in-one` eleven. A module's
 `controller.Register` is its only entry point.
 
@@ -108,24 +108,20 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 
 ## Conventions
 
-- **The tunnel negotiates its own framing.** `pkg/tunnel` offers `h2` and a yamux label
-  over ALPN on one port; an agent sending no ALPN is served as yamux, so an old fleet
-  keeps connecting. One `RoundTrip` is one exchange. The hub is the only HTTP/2 client
-  and the agent the only server, which is why liveness is a hub-issued poll of
-  `HeartbeatPath`, not a push. The ALPN label must stay exactly `"h2"` (`net/http`
-  refuses anything else before it reads a byte), and the hub's client must never be an
-  `*http.Client` over the tunnel conn: the pool keys by address, sees a duplicate, and
-  closes the tunnel.
+- **Single `Workspace` isolation unit.** `Workspace` is cluster-scoped and is the sole
+  tenancy/project boundary: it owns a namespace, RBAC members, resource/storage pool
+  allowlists, quota ceilings, optional Kueue borrowing cohort (`spec.cohort`), and
+  optional upstream metadata (`spec.externalLabels`). Every namespaced object lives in
+  its namespace. Use `apis/wellknown` helpers (`WorkspaceNamespace`, `WorkloadLabels`)
+  rather than formatting names by hand.
 - **API groups**: `{module}.scclabs.dev/v1alpha1`. One group per module, owned by
   that module. Never put another module's types in your group.
-- **Workspaces are namespaces.** `Workspace` is cluster-scoped; every namespaced object
-  lives in its namespace. Use `apis/wellknown` helpers (`WorkspaceNamespace`,
-  `WorkloadLabels`) rather than formatting names by hand.
 - **Status, not logs.** Reconcilers report through `status.phase`/`status.conditions`;
   `pkg/kubeutil.SetCondition` is canonical. Nothing waits by scraping logs — `kpctl
   --wait` polls status.
 - **Idempotency.** Create paths honour the `kubeport.scclabs.dev/idempotency-key`
-  annotation, so an agent may retry a `kpctl` call after a timeout.
+  annotation and `Idempotency-Key` HTTP header (24h in-memory cache in `kp-hub`),
+  so an agent may retry a `kpctl` call after a timeout.
 - **Fixed secret names** (`ImagePullSecretName`, `DevBoxDockerConfigSecret`, …) live
   in `apis/wellknown`. Read the constant; never retype the string.
 - **Never prompt in agent mode.** `KP_AGENT=1` means no y/N, no colour, JSON output,
@@ -146,7 +142,7 @@ invent its fields.
 ## Delivery and credentials
 
 Source is private; artifacts are public: `ghcr.io/scclabs/kubeport/{component}:{tag}` and Helm
-`oci://ghcr.io/scclabs/charts/{chart}`. Consumers set `GOPRIVATE=github.com/scclabs/*` and
+`oci://ghcr.io/scclabs/charts/kp-cluster`. Consumers set `GOPRIVATE=github.com/scclabs/*` and
 authenticate to GHCR. Client config is `~/.kubeport/config.yaml` (0600); `KP_API_KEY`,
 `KP_HUB_URL`, `KP_CLUSTER` and `KP_WORKSPACE` override it per process, which is how parallel
-agents target different tenants without racing on the file.
+agents target different workspaces or clusters without racing on the file.

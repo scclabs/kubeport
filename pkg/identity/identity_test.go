@@ -162,58 +162,22 @@ func TestHeadersUseTheAPIServerEscaping(t *testing.T) {
 	}
 }
 
-func TestTenantAdminAndPlatformAdminHelpers(t *testing.T) {
+func TestPlatformAdminHelpers(t *testing.T) {
 	// Legacy unrestricted key remains Platform Admin.
 	legacyAdmin := Principal{User: "root", KeyID: "k-root"}
 	if !legacyAdmin.IsPlatformAdmin() {
 		t.Fatal("legacy unrestricted key must be PlatformAdmin")
 	}
 
-	// Explicit kp:platform-admin group is Platform Admin even if Tenant is set.
-	explicitAdmin := Principal{User: "ops", Tenant: "acme", Groups: []string{GroupPlatformAdmin}}
+	// Explicit kp:platform-admin group is Platform Admin even if Workspaces is set.
+	explicitAdmin := Principal{User: "ops", Workspaces: []string{"acme-ml"}, Groups: []string{GroupPlatformAdmin}}
 	if !explicitAdmin.IsPlatformAdmin() {
 		t.Fatal("explicit kp:platform-admin must be PlatformAdmin")
 	}
 
-	// Tenant Admin via kp:tenant-admin:<tenant> is NOT Platform Admin.
-	ta := Principal{
-		User:   "alice",
-		Tenant: "acme",
-		Groups: []string{GroupTenantAdminPrefix + "acme", GroupTenantAdmin},
-	}
-	if ta.IsPlatformAdmin() {
-		t.Fatal("tenant admin must not be PlatformAdmin")
-	}
-	if !ta.IsTenantAdmin("acme") || ta.IsTenantAdmin("beta") {
-		t.Fatalf("IsTenantAdmin mismatch: acme=%v beta=%v", ta.IsTenantAdmin("acme"), ta.IsTenantAdmin("beta"))
-	}
-	if got := ta.AdminTenants(); len(got) != 1 || got[0] != "acme" {
-		t.Fatalf("AdminTenants() = %v, want [acme]", got)
-	}
-
-	// Shorthand kp:tenant-admin + Tenant expands to kp:tenant-admin:<tenant> in For().
-	shorthand := Principal{
-		User:   "bob",
-		Tenant: "beta",
-		Groups: []string{GroupTenantAdmin},
-	}
-	im, err := shorthand.For("local", "beta-ml")
-	if err != nil {
-		t.Fatalf("For: %v", err)
-	}
-	var sawTenantGroup bool
-	for _, g := range im.Groups {
-		if g == GroupTenantAdminPrefix+"beta" {
-			sawTenantGroup = true
-		}
-	}
-	if !sawTenantGroup {
-		t.Fatalf("impersonated groups %v missing expanded %s", im.Groups, GroupTenantAdminPrefix+"beta")
-	}
-
-	// Workspace-scoped user is neither Platform Admin nor Tenant Admin.
+	// Workspace-scoped user is not Platform Admin.
 	wsUser := Principal{User: "dev", Workspaces: []string{"acme-ml"}}
-	if wsUser.IsPlatformAdmin() || len(wsUser.AdminTenants()) != 0 {
-		t.Fatalf("workspace-scoped user must not be admin: platform=%v tenants=%v", wsUser.IsPlatformAdmin(), wsUser.AdminTenants())
+	if wsUser.IsPlatformAdmin() {
+		t.Fatalf("workspace-scoped user must not be PlatformAdmin")
 	}
 }

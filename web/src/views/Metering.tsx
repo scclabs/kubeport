@@ -74,10 +74,7 @@ export function MeteringView({ route, fleet, workspace }: ViewProps) {
   const { t } = useI18n();
   const caps = fleet.capabilities;
   const subTab: MeteringSubTab = route.tab === "pricing" ? "pricing" : "usage";
-  const activeCluster =
-    fleet.version?.mode === "standalone"
-      ? (fleet.clusters[0]?.name ?? fleet.version.cluster)
-      : (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name;
+  const activeCluster = fleet.clusters[0]?.name ?? fleet.version?.cluster;
 
   const switchSubTab = (next: MeteringSubTab) => {
     navigate({

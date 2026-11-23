@@ -211,6 +211,14 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	}
 	nsSel, _, _ := unstructured.NestedStringSlice(cq.Object, "spec", "namespaceSelector", "matchLabels", wellknown.LabelWorkspace)
 	_ = nsSel
+
+	cohortCQ := ClusterQueueWithCohort(q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
+	if got, _, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohort"); got != "kp-cohort-org-a" {
+		t.Fatalf("cohort = %q, want kp-cohort-org-a", got)
+	}
+	if got := cohortCQ.GetLabels()[wellknown.LabelCohort]; got != "org-a" {
+		t.Fatalf("cohort label = %q, want org-a", got)
+	}
 }
 
 // The hub impersonates a Group as well as a User, and a group nobody binds

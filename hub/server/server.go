@@ -66,36 +66,28 @@ type Routes struct {
 	OIDCStart    http.HandlerFunc
 	OIDCCallback http.HandlerFunc
 
-	// Manifest apply and cluster enrollment.
+	// Manifest apply and cluster views.
 	Apply            http.HandlerFunc
 	ListClusters     http.HandlerFunc
-	JoinCluster      http.HandlerFunc
-	EnrollAgent      http.HandlerFunc
 	GetCluster       http.HandlerFunc
 	ClusterOverview  http.HandlerFunc
 	ClusterInventory http.HandlerFunc
 	FleetInventory   http.HandlerFunc
 
-	// Tenant and volume views.
+	// Workspace and volume views.
 	WorkspaceOverview http.HandlerFunc
 	ProxyVolumeFile   http.HandlerFunc
 	Metering          http.HandlerFunc
 
 	// Canonical Google AIP /v1 REST routes.
-	V1MeteringRecords        http.HandlerFunc
-	V1Tenants                http.HandlerFunc
-	V1Tenant                 http.HandlerFunc
-	V1TenantMeteringRecords  http.HandlerFunc
-	V1Users                  http.HandlerFunc
-	V1User                   http.HandlerFunc
-	V1Pricing                http.HandlerFunc
-	V1PricingItem            http.HandlerFunc
-	V1WorkspaceMetering      http.HandlerFunc
-	V1WorkspaceRoutingQueues http.HandlerFunc
-	V1WorkspaceRoutingQueue  http.HandlerFunc
-	V1WorkspaceWorkloads     http.HandlerFunc
-	V1WorkspaceCollection    http.HandlerFunc
-	V1Collection             http.HandlerFunc
+	V1MeteringRecords     http.HandlerFunc
+	V1Users               http.HandlerFunc
+	V1User                http.HandlerFunc
+	V1Pricing             http.HandlerFunc
+	V1PricingItem         http.HandlerFunc
+	V1WorkspaceMetering   http.HandlerFunc
+	V1WorkspaceCollection http.HandlerFunc
+	V1Collection          http.HandlerFunc
 
 	// The two addressing schemes under /api/v1.
 	ClusterKind      http.HandlerFunc
@@ -212,8 +204,6 @@ func (s *Server) router() http.Handler {
 		r.Post("/apply", rt.Apply)
 
 		r.Get("/clusters", rt.ListClusters)
-		r.Post("/clusters:join", rt.JoinCluster)
-		r.Post("/clusters:enroll", rt.EnrollAgent)
 		r.Get("/clusters/{cluster}", rt.GetCluster)
 		r.Get("/clusters/{cluster}/overview", rt.ClusterOverview)
 		r.Get("/clusters/{cluster}/inventory", rt.ClusterInventory)
@@ -223,16 +213,7 @@ func (s *Server) router() http.Handler {
 			r.Get("/metering/records", rt.V1MeteringRecords)
 		}
 
-		// Tenant, user, and spec pricing management (both standalone and fleet).
-		if rt.V1Tenants != nil {
-			r.HandleFunc("/tenants", rt.V1Tenants)
-		}
-		if rt.V1TenantMeteringRecords != nil {
-			r.Get("/tenants/{tenant}/meteringRecords", rt.V1TenantMeteringRecords)
-		}
-		if rt.V1Tenant != nil {
-			r.HandleFunc("/tenants/{tenant}", rt.V1Tenant)
-		}
+		// User and spec pricing management.
 		if rt.V1Users != nil {
 			r.HandleFunc("/users", rt.V1Users)
 		}
@@ -253,15 +234,6 @@ func (s *Server) router() http.Handler {
 		}
 		if rt.V1MeteringRecords != nil {
 			r.Get("/workspaces/{workspace}/meteringRecords", rt.V1MeteringRecords)
-		}
-		if rt.V1WorkspaceRoutingQueues != nil {
-			r.HandleFunc("/workspaces/{workspace}/routingQueues", rt.V1WorkspaceRoutingQueues)
-		}
-		if rt.V1WorkspaceRoutingQueue != nil {
-			r.HandleFunc("/workspaces/{workspace}/routingQueues/{queue}", rt.V1WorkspaceRoutingQueue)
-		}
-		if rt.V1WorkspaceWorkloads != nil {
-			r.Get("/workspaces/{workspace}/workloads", rt.V1WorkspaceWorkloads)
 		}
 		if rt.V1WorkspaceCollection != nil {
 			r.HandleFunc("/workspaces/{workspace}/{collection}", rt.V1WorkspaceCollection)
@@ -291,8 +263,6 @@ func (s *Server) router() http.Handler {
 		r.Post("/apply", rt.Apply)
 
 		r.Get("/clusters", rt.ListClusters)
-		r.Post("/clusters/join", rt.JoinCluster)
-		r.Post("/clusters/enroll", rt.EnrollAgent)
 		r.Get("/clusters/{cluster}", rt.GetCluster)
 		r.Get("/clusters/{cluster}/overview", rt.ClusterOverview)
 		r.Get("/clusters/{cluster}/inventory", rt.ClusterInventory)

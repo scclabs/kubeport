@@ -16,7 +16,7 @@
 ### 1.2 三条核心系统铁律
 
 1. **高频遥测绝不触碰集群 `etcd` 与 `kube-apiserver`（多集群扩展亦绝不进 PostgreSQL）**：监控面板与日志检索属于高并发、大带宽数据面负载。采集配置走低频 CRD，原始日志与时序指标分别留驻集群本地 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) 与 [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/)；控制面仅汇总结构化状态摘要与归一后的标准故障诊断码（`diagnosis_code`）。
-2. **大带宽遥测直连边缘数据面（15 分钟 Ed25519 STS 离线验签）**：无论单集群（`kp-hub --mode=standalone`）还是多集群联邦（`--mode=fleet`），客户端均向 `kp-hub` 调用 `POST /v1/iam:mintScopedToken` 换取绑定单工作空间、单资源 `uid` 与只读权限的 **15 分钟 Ed25519 STS JWT**，直接访问工作负载响应中返回的 `endpoints.logStreamUrl` / `endpoints.metricsUrl`；集群内 `kp-o11y-gateway` 本地缓存 `GET /v1/.well-known/jwks.json` 公钥完成**离线验签**（多集群扩展纳管无公网边缘入口的私有 BYOC 集群时，可透明回退经 `kp-hub` mTLS 反向隧道转发）。
+2. **大带宽遥测直连边缘数据面（15 分钟 Ed25519 STS 离线验签）**：客户端向集群内置的无状态 `kp-hub` 调用 `POST /v1/sts/token`（别名 `POST /v1/iam:mintScopedToken`）换取绑定单工作空间、单资源 `uid` 与只读权限的 **15 分钟 Ed25519 STS JWT**，直接访问工作负载响应中返回的 `endpoints.logStreamUrl` / `endpoints.metricsUrl`；集群内 `kp-o11y-gateway` 本地缓存 `GET /.well-known/jwks.json` 公钥完成**离线验签**。
 3. **尾部日志排空留存保障**：节点 `vlagent` 持续将容器 stdout/stderr 刷入 VictoriaLogs，确保 Pod 销毁或重建后仍可按 `attempt` 回溯历史崩溃堆栈；在多集群扩展启用中心 PG 归档时，Hub Sync Engine 将终态批处理 CRD 的 `GC_CLEANUP` 延迟 **5 分钟**（`next_sync_at = NOW() + INTERVAL '5 minutes'`），实现“集群 `etcd` 轻量”与“历史日志长期可查”兼得。
 
 ```mermaid

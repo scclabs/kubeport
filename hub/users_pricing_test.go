@@ -26,22 +26,26 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/scclabs/kubeport/hub/server"
-	"github.com/scclabs/kubeport/hub/store"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
 func TestUserManagementRBACAndLiveLogin(t *testing.T) {
+	k8s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+	}))
+	defer k8s.Close()
+
 	adminTok := "kp_sk_user_test_admin_000000000"
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "root-ops", KeyID: "k-root", Groups: []string{identity.GroupPlatformAdmin}}, Hash: identity.HashToken(adminTok)},
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	st := store.NewMemory()
 	h, err := New(Config{
-		Mode:     ModeFleet,
-		KeysFile: keysPath,
-		Store:    st,
-	}, nil, discard)
+		ClusterName: "gpu-single",
+		LocalConfig: &rest.Config{Host: k8s.URL},
+		KeysFile:    keysPath,
+	}, discard)
 	if err != nil {
 		t.Fatalf("New hub: %v", err)
 	}
@@ -69,14 +73,14 @@ func TestUserManagementRBACAndLiveLogin(t *testing.T) {
 		t.Fatalf("initial /v1/auth/methods = %d %s", m0.Code, m0.Body.String())
 	}
 
-	// Super Admin creates a tenant admin for acme and a tenant admin for beta.
-	c1 := do(http.MethodPost, "/v1/users", adminTok, `{"username":"alice","displayName":"Alice Admin","role":"tenant_admin","tenantId":"acme","password":"alice-password-1"}`)
+	// Platform Admin creates another platform admin and a workspace-scoped user.
+	c1 := do(http.MethodPost, "/v1/users", adminTok, `{"username":"alice","displayName":"Alice Ops","role":"platform_admin","password":"alice-password-1"}`)
 	if c1.Code != http.StatusCreated || strings.Contains(c1.Body.String(), "passwordHash") || strings.Contains(c1.Body.String(), "alice-password-1") {
 		t.Fatalf("create alice = %d %s", c1.Code, c1.Body.String())
 	}
-	c2 := do(http.MethodPost, "/v1/users", adminTok, `{"username":"bob","displayName":"Bob Beta","role":"tenant_admin","tenantId":"beta","password":"bob-password-1"}`)
-	if c2.Code != http.StatusCreated {
-		t.Fatalf("create bob = %d %s", c2.Code, c2.Body.String())
+	c2 := do(http.MethodPost, "/v1/users", adminTok, `{"username":"carol","displayName":"Carol Dev","role":"user","workspaces":["acme-ml"],"password":"carol-password-1"}`)
+	if c2.Code != http.StatusCreated || !strings.Contains(c2.Body.String(), `"acme-ml"`) {
+		t.Fatalf("create carol = %d %s", c2.Code, c2.Body.String())
 	}
 
 	// Now password login is advertised.
@@ -98,37 +102,19 @@ func TestUserManagementRBACAndLiveLogin(t *testing.T) {
 	}
 	aliceTok := loginOut.Token
 
-	// Alice's whoami reflects tenant_admin role for acme.
+	// Alice's whoami reflects platform_admin role.
 	who := do(http.MethodGet, "/v1/whoami", aliceTok, "")
-	if who.Code != http.StatusOK || !strings.Contains(who.Body.String(), `"tenant":"acme"`) || !strings.Contains(who.Body.String(), `"platformAdmin":false`) {
+	if who.Code != http.StatusOK || !strings.Contains(who.Body.String(), `"platformAdmin":true`) {
 		t.Fatalf("alice whoami = %d %s", who.Code, who.Body.String())
 	}
 
-	// Tenant Admin Alice creates a regular user under acme (auto-defaults tenantId to acme).
-	cDev := do(http.MethodPost, "/v1/users", aliceTok, `{"username":"carol","displayName":"Carol Dev","role":"user","workspaces":["acme-ml"],"password":"carol-password-1"}`)
-	if cDev.Code != http.StatusCreated || !strings.Contains(cDev.Body.String(), `"tenantId":"acme"`) {
-		t.Fatalf("alice create carol = %d %s", cDev.Code, cDev.Body.String())
+	// Filtering by workspace returns Carol but not Alice.
+	listWS := do(http.MethodGet, "/v1/users?workspace=acme-ml", aliceTok, "")
+	if listWS.Code != http.StatusOK || !strings.Contains(listWS.Body.String(), `"carol"`) || strings.Contains(listWS.Body.String(), `"alice"`) {
+		t.Fatalf("GET /v1/users?workspace=acme-ml = %d %s", listWS.Code, listWS.Body.String())
 	}
 
-	// Tenant Admin Alice cannot create platform_admin or cross-tenant users, nor view/delete Bob.
-	if r := do(http.MethodPost, "/v1/users", aliceTok, `{"username":"evil-super","role":"platform_admin","password":"secret-password"}`); r.Code != http.StatusForbidden {
-		t.Fatalf("tenant admin create platform_admin = %d %s, want 403", r.Code, r.Body.String())
-	}
-	if r := do(http.MethodPost, "/v1/users", aliceTok, `{"username":"evil-beta","role":"user","tenantId":"beta","password":"secret-password"}`); r.Code != http.StatusForbidden {
-		t.Fatalf("tenant admin create beta user = %d %s, want 403", r.Code, r.Body.String())
-	}
-	if r := do(http.MethodGet, "/v1/users/bob", aliceTok, ""); r.Code != http.StatusForbidden {
-		t.Fatalf("tenant admin GET bob = %d, want 403", r.Code)
-	}
-	if r := do(http.MethodDelete, "/v1/users/bob", aliceTok, ""); r.Code != http.StatusForbidden {
-		t.Fatalf("tenant admin DELETE bob = %d, want 403", r.Code)
-	}
-	listAlice := do(http.MethodGet, "/v1/users", aliceTok, "")
-	if listAlice.Code != http.StatusOK || !strings.Contains(listAlice.Body.String(), `"carol"`) || strings.Contains(listAlice.Body.String(), `"bob"`) {
-		t.Fatalf("alice GET /v1/users = %d %s", listAlice.Code, listAlice.Body.String())
-	}
-
-	// Carol logs in as a regular user and gets 403 on /v1/users.
+	// Carol logs in as a regular workspace-scoped user and gets 403 on /v1/users and Workspace apply.
 	carolLogin := do(http.MethodPost, "/v1/auth/login", "", `{"user":"carol","password":"carol-password-1"}`)
 	if carolLogin.Code != http.StatusOK {
 		t.Fatalf("carol login = %d %s", carolLogin.Code, carolLogin.Body.String())
@@ -140,8 +126,11 @@ func TestUserManagementRBACAndLiveLogin(t *testing.T) {
 	if r := do(http.MethodGet, "/v1/users", carolOut.Token, ""); r.Code != http.StatusForbidden {
 		t.Fatalf("regular user GET /v1/users = %d, want 403", r.Code)
 	}
+	if r := do(http.MethodPost, "/api/v1/apply", carolOut.Token, `{"manifest":"apiVersion: workspace.scclabs.dev/v1alpha1\nkind: Workspace\nmetadata:\n  name: rogue-ws\nspec: {}\n"}`); r.Code != http.StatusForbidden {
+		t.Fatalf("regular user apply Workspace = %d %s, want 403", r.Code, r.Body.String())
+	}
 
-	// Tenant Admin disables Carol -> Carol cannot log in; resets password & re-enables -> login with new password works.
+	// Platform Admin disables Carol -> Carol cannot log in; resets password & re-enables -> login with new password works.
 	if r := do(http.MethodPost, "/v1/users/carol:disable", aliceTok, `{}`); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"disabled":true`) {
 		t.Fatalf("disable carol = %d %s", r.Code, r.Body.String())
 	}
@@ -215,13 +204,12 @@ func TestSpecPricingManagementAndUsageCostStatistics(t *testing.T) {
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h, err := New(Config{
-		Mode:        ModeStandalone,
 		ClusterName: "gpu-single",
 		LocalConfig: &rest.Config{Host: k8s.URL},
 		KeysFile:    keysPath,
-	}, nil, discard)
+	}, discard)
 	if err != nil {
-		t.Fatalf("New standalone hub: %v", err)
+		t.Fatalf("New hub: %v", err)
 	}
 	defer func() { _ = h.Close() }()
 
@@ -244,7 +232,7 @@ func TestSpecPricingManagementAndUsageCostStatistics(t *testing.T) {
 		t.Fatalf("non-admin POST /v1/pricing = %d, want 403", r.Code)
 	}
 
-	// Super Admin creates a default wildcard price, an exact spec price, and an exact spec+pool override.
+	// Platform Admin creates a default wildcard price, an exact spec price, and an exact spec+pool override.
 	for _, body := range []string{
 		`{"instanceType":"*","metric":"gpu-hour","unitPrice":"5.00","currency":"CNY","description":"default fallback"}`,
 		`{"instanceType":"gpu.h800.8x","metric":"gpu-hour","unitPrice":"18.00","currency":"CNY","description":"h800 base"}`,
@@ -326,7 +314,7 @@ func TestSpecPricingManagementAndUsageCostStatistics(t *testing.T) {
 	}
 
 	// Delete a spec price and verify it is removed.
-	delID := store.SpecPriceID("gpu.h800.8x", "h800-bj", "gpu-hour")
+	delID := SpecPriceID("gpu.h800.8x", "h800-bj", "gpu-hour")
 	if r := do(http.MethodDelete, "/v1/pricing/"+delID, adminTok, ""); r.Code != http.StatusOK {
 		t.Fatalf("DELETE /v1/pricing/%s = %d %s", delID, r.Code, r.Body.String())
 	}

@@ -272,79 +272,10 @@ export function poolMetrics(obj: unknown): {
   return { totalGPU, freeGPU, allocatedGPU, totalNodes };
 }
 
-// ---- all 31 Layer 1 KubePort resources -------------------------------------
+// ---- all 30 KubePort resources ---------------------------------------------
 
 export const RESOURCES: ResourceDef[] = [
   // ==================== 1. Tenancy & Capacity ====================
-  {
-    id: "tenants",
-    kind: "Tenant",
-    singular: "tenant",
-    apiVersion: "workspace.scclabs.dev/v1alpha1",
-    label: "Tenants",
-    category: "resources",
-    namespaced: false,
-    description:
-      "Single-cluster organizational isolation boundary: delegated Tenant Admins, pool allowlists, Kueue Cohort, and aggregate quotas.",
-    columns: [
-      { label: "Display", value: (o) => str(o, "spec.displayName") },
-      { label: "Cohort", mono: true, value: (o) => str(o, "status.cohort") },
-      {
-        label: "Workspaces",
-        mono: true,
-        value: (o) => {
-          const count = numVal(o, "status.workspaceCount");
-          const max = numVal(o, "spec.quota.maxWorkspaces");
-          return max > 0 ? `${count}/${max}` : String(count);
-        },
-      },
-      {
-        label: "GPUs",
-        mono: true,
-        value: (o) => {
-          const alloc = numVal(o, "status.allocatedGPU");
-          const max = numVal(o, "spec.quota.maxGPU");
-          return max > 0 ? `${alloc}/${max}` : String(alloc);
-        },
-      },
-      {
-        label: "Suspended",
-        mono: true,
-        value: (o) => (boolVal(o, "spec.suspend") ? "yes" : "no"),
-      },
-    ],
-    fields: [
-      { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "Acme AI Corp" },
-      {
-        path: "admins",
-        label: "Tenant admins (CSV)",
-        type: "csv",
-        placeholder: "alice@acme.com, bob@acme.com",
-        help: "Users delegated Tenant Admin RBAC (may create/manage workspaces under this tenant without platform-admin access)",
-      },
-      {
-        path: "allowedResourcePools",
-        label: "Allowed resource pools (CSV)",
-        type: "csv",
-        placeholder: "h100-pool, cpu-shared (empty = all pools)",
-      },
-      {
-        path: "allowedStoragePools",
-        label: "Allowed storage pools (CSV)",
-        type: "csv",
-        placeholder: "lustre-fast (empty = all pools)",
-      },
-      { path: "quota.maxWorkspaces", label: "Max workspaces", type: "number", placeholder: "10" },
-      { path: "quota.maxGPU", label: "Max GPUs", type: "number", placeholder: "64" },
-      { path: "quota.maxGPUHoursPerMonth", label: "Max GPU hours / mo", type: "number", placeholder: "20000" },
-      { path: "quota.maxStorageGiB", label: "Max storage GiB", type: "number", placeholder: "50000" },
-      { path: "quota.maxConcurrentJobs", label: "Max concurrent jobs", type: "number", placeholder: "64" },
-    ],
-    actions: [
-      { id: "suspend", label: "Suspend", verb: "suspend", show: (o) => !boolVal(o, "spec.suspend") },
-      { id: "resume", label: "Resume", verb: "resume", show: (o) => boolVal(o, "spec.suspend") },
-    ],
-  },
   {
     id: "workspaces",
     kind: "Workspace",
@@ -353,10 +284,10 @@ export const RESOURCES: ResourceDef[] = [
     label: "Workspaces",
     category: "resources",
     namespaced: false,
-    description: "Project isolation boundary: namespace, RBAC members, resource pools, and quota ceilings.",
+    description: "Tenant & project isolation boundary: namespace, RBAC members, resource pools, Kueue cohort, and quota ceilings.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
-      { label: "Tenant", mono: true, value: (o) => str(o, "spec.tenant") },
+      { label: "Cohort", mono: true, value: (o) => str(o, "spec.cohort") },
       {
         label: "Pools",
         mono: true,
@@ -379,12 +310,11 @@ export const RESOURCES: ResourceDef[] = [
     fields: [
       { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "AI Research Team" },
       {
-        path: "tenant",
-        label: "Tenant",
-        type: "lookup",
-        lookup: "tenants",
-        placeholder: "optional owning tenant",
-        help: "Bind this workspace to a single-cluster Tenant for delegated admin isolation and Kueue Cohort sharing",
+        path: "cohort",
+        label: "Cohort (optional)",
+        type: "text",
+        placeholder: "acme-org",
+        help: "Optional Kueue borrowing cohort name; workspaces in the same cohort share idle GPU capacity",
       },
       { path: "resourcePools", label: "Resource pools (CSV)", type: "csv", placeholder: "rtx5090-gpu, cpu-shared" },
       { path: "storagePools", label: "Storage pools (CSV)", type: "csv", placeholder: "lustre-fast" },

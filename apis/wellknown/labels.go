@@ -28,7 +28,6 @@ const (
 	BuildNamespacePrefix = "-build"
 
 	// Core group names, exposed for RBAC and API discovery clients.
-	GroupCluster   = "cluster." + Domain
 	GroupWorkspace = "workspace." + Domain
 	GroupImage     = "image." + Domain
 	GroupStorage   = "storage." + Domain
@@ -43,11 +42,11 @@ const (
 )
 
 const (
-	// LabelTenant marks the owning Tenant organizational boundary.
-	LabelTenant = "workspace.scclabs.dev/tenant"
-	// LabelWorkspace marks the owning tenant project (the primary Namespace name).
+	// LabelWorkspace marks the owning workspace (the primary Namespace name).
 	LabelWorkspace = "workspace.scclabs.dev/name"
-	// LabelCluster marks the compute cluster / availability zone the object lives in.
+	// LabelCohort marks the optional Kueue borrowing cohort for peer workspaces.
+	LabelCohort = "workspace.scclabs.dev/cohort"
+	// LabelCluster marks the logical compute cluster name attached to metering records.
 	LabelCluster = "cluster.scclabs.dev/name"
 	// LabelResourcePool selects the target resource pool.
 	LabelResourcePool = "workspace.scclabs.dev/resource-pool"
@@ -130,7 +129,7 @@ const (
 	AnnotationDiagnosisCode = "kubeport.scclabs.dev/diagnosis-code"
 )
 
-// Standard workload diagnosis codes surfaced across single-cluster and fleet APIs.
+// Standard workload diagnosis codes surfaced across the KubePort APIs.
 const (
 	DiagOK                         = "OK"
 	DiagOOMKilled                  = "OOM_KILLED"
@@ -154,9 +153,7 @@ const (
 )
 
 const (
-	// FinalizerTenant guards cleanup of Tenant-scoped RBAC objects on deletion.
-	FinalizerTenant = "workspace.scclabs.dev/tenant-finalizer"
-	// FinalizerWorkspace guards deletion ordering of a tenant namespace.
+	// FinalizerWorkspace guards deletion ordering of a workspace namespace.
 	FinalizerWorkspace = "workspace.scclabs.dev/finalizer"
 	// FinalizerImageBuild guards remote build execution until the image is committed.
 	FinalizerImageBuild = "image.scclabs.dev/finalizer"
@@ -193,9 +190,6 @@ const (
 	// DevBoxAuthorizedKeysSecret is the workspace secret holding the merged
 	// SSH authorized_keys injected into every devbox instance.
 	DevBoxAuthorizedKeysSecret = "kubeport-ssh-authorized-keys"
-	// ClusterAgentTLSSecretName holds the client certificate a tunnel-mode
-	// kp-cluster-agent presents to kp-hub.
-	ClusterAgentTLSSecretName = "kubeport-cluster-agent-tls"
 )
 
 // Workload kinds carried by LabelWorkloadKind.

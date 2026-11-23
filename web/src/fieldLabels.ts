@@ -33,6 +33,7 @@ const BASE_ZH: Record<string, string> = {
   "Cluster default registry": "集群默认镜像仓库",
   "Cluster images": "集群镜像",
   "Cluster": "集群",
+  "Cohort": "配额共享组",
   "Command (argv)": "启动命令",
   "Comment": "备注",
   "Container image": "容器镜像",
@@ -214,8 +215,7 @@ export function translateFieldLabel(locale: "zh" | "en", label: string): string 
 }
 
 const DESC_ZH: Record<string, string> = {
-  tenants: "单集群内的组织隔离边界：委派租户管理员、资源组白名单、Kueue Cohort 与聚合配额。",
-  workspaces: "项目隔离边界：命名空间、RBAC 成员、资源组与配额上限。",
+  workspaces: "统一租户与项目隔离边界：命名空间、RBAC 成员、资源组、Kueue Cohort 与配额上限。",
   resourcepools: "按调度模式、实例规格和 RDMA 标记对 CPU / GPU 容量分组的节点池。",
   instancetypes: "定义 CPU、内存、GPU 数量与型号、磁盘大小及 RDMA 要求的计算规格。",
   queues: "工作空间级调度队列，由资源组提供保证配额与可借用的 GPU 配额。",

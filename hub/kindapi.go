@@ -30,7 +30,6 @@ import (
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/yaml"
 
-	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -74,54 +73,20 @@ func (h *Hub) resolveCall(r *http.Request) (*call, error) {
 	return h.resolveScope(r.Context(), p, cluster, workspace)
 }
 
-// resolveScope picks the cluster and tenant an authenticated caller targets.
-//
-// Every REST surface (/v1 and /api/v1) funnels through here so the fallback-
-// to-the-sole-Ready-cluster rule and the scope check are literally the same
-// code, not two copies that can drift.
-func (h *Hub) resolveScope(ctx context.Context, p *identity.Principal, cluster, workspace string) (*call, error) {
+// resolveScope checks the cluster name and workspace scope for an authenticated caller.
+func (h *Hub) resolveScope(_ context.Context, p *identity.Principal, cluster, workspace string) (*call, error) {
 	workspace = resolveWorkspace(p, workspace)
-	if h.isStandalone() {
-		if cluster == "" {
-			cluster = h.cfg.ClusterName
-		}
-		if err := p.Authorize(cluster, workspace); err != nil {
-			return nil, api.Forbidden(err.Error(), "")
-		}
-		if cluster != h.cfg.ClusterName {
-			return nil, api.NotFound(
-				fmt.Sprintf("cluster %q not found", cluster),
-				fmt.Sprintf("this gateway is running in standalone mode for cluster %q", h.cfg.ClusterName),
-			)
-		}
-		return &call{principal: p, cluster: cluster, workspace: workspace}, nil
-	}
 	if cluster == "" {
-		var list clusterv1alpha1.ManagedClusterList
-		if err := h.client.List(ctx, &list); err != nil {
-			return nil, FromAPI(err)
-		}
-		ready := make([]string, 0, len(list.Items))
-		for i := range list.Items {
-			if list.Items[i].Status.Phase == clusterv1alpha1.ClusterReady && p.Authorize(list.Items[i].Name, "") == nil {
-				ready = append(ready, list.Items[i].Name)
-			}
-		}
-		switch len(ready) {
-		case 1:
-			cluster = ready[0]
-		case 0:
-			return nil, &api.Error{Status: http.StatusServiceUnavailable, Code: "NO_CLUSTER",
-				Message: "no cluster is ready",
-				Hint:    "check `" + h.cliBinary() + " cluster list`; a Tunnel cluster is Ready only while its agent is connected"}
-		default:
-			return nil, &api.Error{Status: http.StatusBadRequest, Code: "CLUSTER_REQUIRED",
-				Message: "several clusters are available",
-				Hint:    "pass --cluster, set KP_CLUSTER, or run `" + h.cliBinary() + " cluster use <name>`"}
-		}
+		cluster = h.cfg.ClusterName
 	}
 	if err := p.Authorize(cluster, workspace); err != nil {
 		return nil, api.Forbidden(err.Error(), "")
+	}
+	if cluster != h.cfg.ClusterName {
+		return nil, api.NotFound(
+			fmt.Sprintf("cluster %q not found", cluster),
+			fmt.Sprintf("this gateway serves cluster %q", h.cfg.ClusterName),
+		)
 	}
 	return &call{principal: p, cluster: cluster, workspace: workspace}, nil
 }
@@ -129,7 +94,7 @@ func (h *Hub) resolveScope(ctx context.Context, p *identity.Principal, cluster, 
 // serveKind is the single read/write path every kind shares.
 //
 // Actions arrive as POST .../{name}:verb and become a merge patch. The hub
-// only knows how to patch; the spoke's reconcilers decide what a patch means,
+// only knows how to patch; the cluster's reconcilers decide what a patch means,
 // which is why adding a verb never changes the hub's schema.
 func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, name string) {
 	action := ""
@@ -137,7 +102,7 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 		name, action = name[:i], name[i+1:]
 	}
 	ns := namespaceFor(kind, c, r)
-	if kind.Namespaced && ns == "" && (len(c.principal.Workspaces) > 0 || (!c.principal.IsPlatformAdmin() && len(c.principal.AdminTenants()) > 0)) {
+	if kind.Namespaced && ns == "" && len(c.principal.Workspaces) > 0 {
 		writeErr(w, &api.Error{
 			Status:  http.StatusBadRequest,
 			Code:    "WORKSPACE_REQUIRED",
@@ -158,26 +123,15 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 		target = res.Namespace(ns)
 	}
 
-	if kind.Kind == "Tenant" && !c.principal.IsPlatformAdmin() {
-		h.serveTenantScopedKind(w, r, c.principal, kind, target, name, action)
-		return
-	}
-
-	isTenantAdminScoped := kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin() && len(c.principal.AdminTenants()) > 0
-
 	switch {
 	case r.Method == http.MethodGet && name == "":
-		h.listKind(w, r, c.principal, kind, target)
+		h.listKind(w, r, kind, target)
 	case r.Method == http.MethodGet && action == "logs":
 		h.streamLogs(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodGet:
 		obj, err := target.Get(r.Context(), name, metav1.GetOptions{})
 		if err != nil {
 			writeErr(w, FromAPI(err))
-			return
-		}
-		if isTenantAdminScoped && !c.principal.IsTenantAdmin(workspaceTenant(obj)) {
-			writeErr(w, api.Forbidden("workspace "+name+" belongs to another tenant", ""))
 			return
 		}
 		writeJSON(w, http.StatusOK, obj)
@@ -190,36 +144,10 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 	case r.Method == http.MethodPost && (action == "commitImage" || action == "commit") && kind.Kind == "DevBox":
 		h.commitDevBoxImage(w, r, sc, target, name, ns)
 	case r.Method == http.MethodPost && action != "":
-		if isTenantAdminScoped {
-			obj, err := target.Get(r.Context(), name, metav1.GetOptions{})
-			if err != nil {
-				writeErr(w, FromAPI(err))
-				return
-			}
-			if !c.principal.IsTenantAdmin(workspaceTenant(obj)) {
-				writeErr(w, api.Forbidden("workspace "+name+" belongs to another tenant", ""))
-				return
-			}
-		}
 		h.actKind(w, r, kind, target, name, action)
 	case r.Method == http.MethodPost:
-		h.createKind(w, r, c.principal, sc, kind, res, ns)
+		h.createKind(w, r, kind, res, ns)
 	case r.Method == http.MethodDelete:
-		if isTenantAdminScoped {
-			obj, err := target.Get(r.Context(), name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
-				writeJSON(w, http.StatusOK, map[string]any{"deleted": false, "name": name, "reason": "NotFound"})
-				return
-			}
-			if err != nil {
-				writeErr(w, FromAPI(err))
-				return
-			}
-			if !c.principal.IsTenantAdmin(workspaceTenant(obj)) {
-				writeErr(w, api.Forbidden("workspace "+name+" belongs to another tenant", ""))
-				return
-			}
-		}
 		err := target.Delete(r.Context(), name, metav1.DeleteOptions{})
 		if apierrors.IsNotFound(err) {
 			writeJSON(w, http.StatusOK, map[string]any{"deleted": false, "name": name, "reason": "NotFound"})
@@ -235,71 +163,12 @@ func (h *Hub) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind *k
 	}
 }
 
-// serveTenantScopedKind restricts non-platform-admin callers on Tenant CRDs:
-// Tenant Admins may inspect only their own Tenant(s) read-only; all writes
-// (create, suspend/resume, delete) require Platform Admin privileges.
-func (h *Hub) serveTenantScopedKind(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, target dynamic.ResourceInterface, name, action string) {
-	adminTenants := p.AdminTenants()
-	if len(adminTenants) == 0 {
-		writeErr(w, api.Forbidden("only platform or tenant administrators can access Tenant resources", ""))
-		return
-	}
-	if r.Method != http.MethodGet || action != "" {
-		writeErr(w, api.Forbidden("only platform administrators can create, modify, or delete Tenant resources", ""))
-		return
-	}
-	if name != "" {
-		if !p.IsTenantAdmin(name) {
-			writeErr(w, api.Forbidden("tenant admin can only inspect their own tenant", ""))
-			return
-		}
-		obj, err := target.Get(r.Context(), name, metav1.GetOptions{})
-		if err != nil {
-			writeErr(w, FromAPI(err))
-			return
-		}
-		writeJSON(w, http.StatusOK, obj)
-		return
-	}
-
-	items := make([]unstructured.Unstructured, 0, len(adminTenants))
-	for _, tn := range adminTenants {
-		obj, err := target.Get(r.Context(), tn, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			writeErr(w, FromAPI(err))
-			return
-		}
-		items = append(items, *obj)
-	}
-	if r.URL.Query().Get("view") == "full" {
-		writeJSON(w, http.StatusOK, &unstructured.UnstructuredList{Items: items})
-		return
-	}
-	projected := make([]any, 0, len(items))
-	for i := range items {
-		projected = append(projected, projectList(kind, &items[i]))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"kind": kind.Kind, "items": projected, "total": len(projected)})
-}
-
-func (h *Hub) listKind(w http.ResponseWriter, r *http.Request, p *identity.Principal, kind *kinds.Kind, res dynamic.ResourceInterface) {
+func (h *Hub) listKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, res dynamic.ResourceInterface) {
 	opts := metav1.ListOptions{LabelSelector: r.URL.Query().Get("labelSelector")}
 	list, err := res.List(r.Context(), opts)
 	if err != nil {
 		writeErr(w, FromAPI(err))
 		return
-	}
-	if kind.Kind == "Workspace" && !p.IsPlatformAdmin() && len(p.AdminTenants()) > 0 {
-		filtered := make([]unstructured.Unstructured, 0, len(list.Items))
-		for i := range list.Items {
-			if p.IsTenantAdmin(workspaceTenant(&list.Items[i])) {
-				filtered = append(filtered, list.Items[i])
-			}
-		}
-		list.Items = filtered
 	}
 	if scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope")); scopeFilter != "" && kind.Kind == "ClusterImage" {
 		filtered := make([]unstructured.Unstructured, 0, len(list.Items))
@@ -336,7 +205,7 @@ func clusterImageMatchesScope(u *unstructured.Unstructured, scope string) bool {
 	return false
 }
 
-func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, p *identity.Principal, sc *scoped, kind *kinds.Kind, res dynamic.NamespaceableResourceInterface, ns string) {
+func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, res dynamic.NamespaceableResourceInterface, ns string) {
 	body, err := readBody(w, r)
 	if err != nil {
 		writeErr(w, err)
@@ -346,12 +215,6 @@ func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, p *identity.Pri
 	if err != nil {
 		writeErr(w, err)
 		return
-	}
-	if kind.Kind == "Workspace" {
-		if err := h.prepareAndValidateWorkspaceCreate(r.Context(), p, sc, obj); err != nil {
-			writeErr(w, err)
-			return
-		}
 	}
 	var target dynamic.ResourceInterface = res
 	if kind.Namespaced {
@@ -366,8 +229,6 @@ func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, p *identity.Pri
 	created, err := target.Create(r.Context(), obj, metav1.CreateOptions{})
 	if err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			// A retried create must converge on the existing object rather
-			// than fail: agents retry after a timeout by design.
 			existing, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
 			if getErr == nil {
 				writeJSON(w, http.StatusOK, existing)
@@ -378,125 +239,6 @@ func (h *Hub) createKind(w http.ResponseWriter, r *http.Request, p *identity.Pri
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
-}
-
-// prepareAndValidateWorkspaceCreate enforces Tenant Admin scoping and Tenant
-// boundaries (suspension, pool allowlists, and maxWorkspaces quota) before a
-// Workspace CRD is created on the cluster.
-func (h *Hub) prepareAndValidateWorkspaceCreate(ctx context.Context, p *identity.Principal, sc *scoped, obj *unstructured.Unstructured) error {
-	wsTenant := workspaceTenant(obj)
-	if !p.IsPlatformAdmin() {
-		adminTenants := p.AdminTenants()
-		if len(adminTenants) == 0 {
-			return api.Forbidden("only platform or tenant administrators can create workspaces", "")
-		}
-		if wsTenant == "" {
-			if len(adminTenants) == 1 {
-				wsTenant = adminTenants[0]
-			} else {
-				return api.BadRequest("spec.tenant is required when administering multiple tenants",
-					"set spec.tenant to one of your administered tenants")
-			}
-		} else if !p.IsTenantAdmin(wsTenant) {
-			return api.Forbidden("cannot create workspace under tenant "+wsTenant,
-				"tenant admins can only create workspaces under their own tenant")
-		}
-	}
-	if wsTenant == "" {
-		return nil
-	}
-
-	if err := unstructured.SetNestedField(obj.Object, wsTenant, "spec", "tenant"); err != nil {
-		return err
-	}
-	labels := obj.GetLabels()
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	labels[wellknown.LabelTenant] = wsTenant
-	obj.SetLabels(labels)
-
-	tk, err := kinds.LookupKind("tenant")
-	if err != nil {
-		return err
-	}
-	tenantObj, err := sc.dyn.Resource(kinds.GVR(&tk)).Get(ctx, wsTenant, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return api.BadRequest("tenant "+wsTenant+" does not exist", "create the Tenant first")
-	}
-	if err != nil {
-		return FromAPI(err)
-	}
-	if suspended, _, _ := unstructured.NestedBool(tenantObj.Object, "spec", "suspend"); suspended {
-		return api.Forbidden("tenant "+wsTenant+" is suspended", "cannot create workspaces while the tenant is suspended")
-	}
-
-	if allowed, ok, _ := unstructured.NestedStringSlice(tenantObj.Object, "spec", "allowedResourcePools"); ok && len(allowed) > 0 {
-		requested, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "resourcePools")
-		if bad := firstDisallowedPool(requested, allowed); bad != "" {
-			return api.Forbidden(
-				fmt.Sprintf("resourcePool %q is not allowed for tenant %q", bad, wsTenant),
-				fmt.Sprintf("allowed resource pools: %s", strings.Join(allowed, ", ")),
-			)
-		}
-	}
-	if allowed, ok, _ := unstructured.NestedStringSlice(tenantObj.Object, "spec", "allowedStoragePools"); ok && len(allowed) > 0 {
-		requested, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "storagePools")
-		if bad := firstDisallowedPool(requested, allowed); bad != "" {
-			return api.Forbidden(
-				fmt.Sprintf("storagePool %q is not allowed for tenant %q", bad, wsTenant),
-				fmt.Sprintf("allowed storage pools: %s", strings.Join(allowed, ", ")),
-			)
-		}
-	}
-	if maxWS := nestedInt64Value(tenantObj.Object, "spec", "quota", "maxWorkspaces"); maxWS > 0 {
-		existing := h.listTenantWorkspaces(ctx, sc, wsTenant)
-		count := int64(0)
-		for _, name := range existing {
-			if name != obj.GetName() {
-				count++
-			}
-		}
-		if count >= maxWS {
-			return api.Forbidden(
-				fmt.Sprintf("tenant %q reached maxWorkspaces quota (%d/%d)", wsTenant, count, maxWS),
-				"delete an unused workspace or ask a platform administrator to raise the tenant quota",
-			)
-		}
-	}
-	return nil
-}
-
-func firstDisallowedPool(requested, allowed []string) string {
-	set := make(map[string]bool, len(allowed))
-	for _, p := range allowed {
-		set[p] = true
-	}
-	for _, r := range requested {
-		if !set[r] {
-			return r
-		}
-	}
-	return ""
-}
-
-func nestedInt64Value(obj map[string]any, fields ...string) int64 {
-	v, found, err := unstructured.NestedFieldNoCopy(obj, fields...)
-	if err != nil || !found || v == nil {
-		return 0
-	}
-	switch n := v.(type) {
-	case int64:
-		return n
-	case int32:
-		return int64(n)
-	case int:
-		return int64(n)
-	case float64:
-		return int64(n)
-	default:
-		return 0
-	}
 }
 
 // actKind applies a verb to one object.

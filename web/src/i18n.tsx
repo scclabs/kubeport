@@ -618,8 +618,8 @@ const MESSAGES = {
     en: "{n} workspaces in tenant {tenant} · manage members, quotas, and resource groups",
   },
   "ws.detailSub": {
-    zh: "实时对象统计与工作空间策略（成员权限、资源池白名单、算力配额与路由队列）",
-    en: "Live object counts and workspace policy (members, quotas, resource groups, routing queues, registry)",
+    zh: "实时对象统计与工作空间策略（成员权限、资源池白名单与算力配额）",
+    en: "Live object counts and workspace policy (members, quotas, resource groups, registry)",
   },
   "ws.detailSubReadonly": {
     zh: "当前工作空间实时对象统计与只读配置摘要",
@@ -628,7 +628,7 @@ const MESSAGES = {
   "ws.allBtn": { zh: "工作空间列表", en: "Workspaces" },
   "ws.newBtn": { zh: "创建工作空间", en: "Create Workspace" },
   "ws.search": { zh: "输入工作空间名称以搜索", en: "Enter workspace name to search" },
-  "ws.colTenant": { zh: "所属租户", en: "Tenant" },
+  "ws.colTenant": { zh: "配额共享组", en: "Cohort" },
   "ws.colPools": { zh: "授权资源组", en: "Resource Groups" },
   "ws.colMembers": { zh: "成员数", en: "Members" },
   "ws.emptyTitle": { zh: "暂无数据", en: "No data" },
@@ -638,8 +638,8 @@ const MESSAGES = {
     en: "Create a workspace to isolate namespaces, quotas, and workloads.",
   },
   "ws.emptyBodyUser": {
-    zh: "当前账号尚未分配工作空间，请联系租户管理员将您加入工作空间。",
-    en: "No workspaces are assigned to your account yet. Contact your Tenant Admin.",
+    zh: "当前账号尚未分配工作空间，请联系平台管理员将您加入工作空间。",
+    en: "No workspaces are assigned to your account yet. Contact your Platform Admin.",
   },
   "ws.switchedToast": { zh: "已切换工作空间：{name}", en: "Workspace scope: {name}" },
   "ws.allSwitchedToast": { zh: "已切换至全部工作空间", en: "Switched scope to all workspaces" },
@@ -815,7 +815,7 @@ const MESSAGES = {
   "settings.capL2Only": { zh: "多集群模式", en: "Fleet Mode" },
   "settings.capEdge": { zh: "边缘 STS 直连", en: "Edge STS Direct" },
   "settings.capL3": { zh: "Layer 3 公有云对接", en: "Layer 3 API" },
-  "settings.capRow1": { zh: "私有化开箱控制台：租户、工作空间与用户分级管理（超管 / 租户管理员 / 成员）", en: "Private Deployment Console: Tenants, Workspaces & Users (Super / Tenant Admin / User)" },
+  "settings.capRow1": { zh: "单集群自治 CRD、单一 Workspace 多租户隔离与用户管理（平台管理员 / 用户）", en: "Single-Cluster CRDs, Unified Workspace Isolation & User Management (Platform Admin / User)" },
   "settings.capRow2": { zh: "按规格定价管理（/v1/pricing）与精确使用情况统计（/v1/metering）", en: "Per-Spec Pricing Management (/v1/pricing) & Usage Cost Statistics (/v1/metering)" },
   "settings.capRow3": { zh: "跨集群联邦路由队列与 mTLS 反向隧道纳管", en: "Fleet Routing Queues & mTLS Tunnel Join" },
   "settings.capRow4": { zh: "实时容器日志 (:logs) 与离散可启动库存 (/v1/inventory)", en: "Live Pod Logs (:logs) & Startable Inventory" },
@@ -864,8 +864,8 @@ const MESSAGES = {
 
   // Command Palette
   "palette.placeholder": {
-    zh: "搜索并跳转到任意资源、租户、工作空间或执行快捷命令…",
-    en: "Jump to any resource, tenant, workspace, or run a command…",
+    zh: "搜索并跳转到任意资源、工作空间或执行快捷命令…",
+    en: "Jump to any resource, workspace, or run a command…",
   },
   "palette.empty": { zh: "未找到匹配「{q}」的资源或命令", en: 'No matching commands for "{q}"' },
   "palette.secNavigate": { zh: "控制台导航", en: "Navigate" },

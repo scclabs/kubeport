@@ -14,7 +14,6 @@ rules:
   # module would triplicate the manifests for no security gain, because all
   # modules share one pod service account.
   - apiGroups:
-      - cluster.scclabs.dev
       - workspace.scclabs.dev
       - image.scclabs.dev
       - storage.scclabs.dev

@@ -38,7 +38,6 @@ import {
 import { RESOURCE_BY_ID, getPath, metaOf, phaseOf } from "../resources/definitions";
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
-import { RoutingQueuesPanel } from "./RoutingQueuesPanel";
 import { PlusIcon } from "../icons";
 import { useI18n } from "../i18n";
 
@@ -49,15 +48,13 @@ type WsFilter = "all" | "active" | "suspended";
 export function WorkspaceView({
   route,
   fleet,
-  tenant,
-  setTenant,
   setWorkspace,
   workspace: scoped,
 }: ViewProps) {
   const { t } = useI18n();
   const caps = fleet.capabilities;
   const workspace = route.workspace ?? (scoped || undefined);
-  const primaryCluster = (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name ?? "";
+  const primaryCluster = fleet.clusters[0]?.name ?? "";
 
   const overview = useAsync(
     () => (workspace ? workspaceOverview(workspace) : Promise.resolve(undefined)),
@@ -66,19 +63,15 @@ export function WorkspaceView({
 
   useEffect(() => {
     if (workspace) {
-      fleet.shell.setStatusText(
-        `${t("shell.workspaceFull")}: ${workspace}${tenant ? ` · ${t("shell.tenant")}: ${tenant}` : ""}`,
-      );
+      fleet.shell.setStatusText(`${t("shell.workspaceFull")}: ${workspace}`);
     }
-  }, [workspace, tenant, fleet.shell, t]);
+  }, [workspace, fleet.shell, t]);
 
   if (!workspace) {
     return (
       <WorkspaceIndex
         cluster={primaryCluster}
         fleet={fleet}
-        tenant={tenant}
-        setTenant={setTenant}
         onOpen={(value) => {
           setWorkspace(value);
           navigate({ view: "workspace", workspace: value });
@@ -107,13 +100,6 @@ export function WorkspaceView({
       />
       <div className="ve-page-body stack">
         <Overview workspace={workspace} overview={overview} />
-        {fleet.version?.mode === "fleet" ? (
-          <RoutingQueuesPanel
-            fleet={fleet}
-            workspace={workspace}
-            defaultCluster={primaryCluster}
-          />
-        ) : null}
         {caps.canManageWorkspaces ? (
           <Policy
             workspace={workspace}
@@ -134,14 +120,10 @@ export function WorkspaceView({
 function WorkspaceIndex({
   cluster,
   fleet,
-  tenant,
-  setTenant,
   onOpen,
 }: {
   cluster: string;
   fleet: Fleet;
-  tenant: string;
-  setTenant: (tenant: string) => void;
   onOpen: (workspace: string) => void;
 }) {
   const { t } = useI18n();
@@ -177,15 +159,12 @@ function WorkspaceIndex({
     if (!caps.canManageWorkspaces && fetched.length === 0 && fleet.workspaces.length > 0) {
       return fleet.workspaces.map((wsName) => ({
         metadata: { name: wsName },
-        spec: { tenant: caps.homeTenant || undefined },
+        spec: {},
         status: { phase: "Active" },
       })) as Array<Record<string, unknown>>;
     }
-    if (!tenant) {
-      return fetched;
-    }
-    return fetched.filter((w) => String(getPath(w, "spec.tenant") ?? "") === tenant);
-  }, [list.data, caps.canManageWorkspaces, caps.homeTenant, fleet.workspaces, tenant]);
+    return fetched;
+  }, [list.data, caps.canManageWorkspaces, fleet.workspaces]);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -206,18 +185,18 @@ function WorkspaceIndex({
       if (!q) return true;
       const m = metaOf(w);
       const disp = String(getPath(w, "spec.displayName") ?? "");
-      const tName = String(getPath(w, "spec.tenant") ?? "");
+      const cohort = String(getPath(w, "spec.cohort") ?? "");
       return (
         m.name.toLowerCase().includes(q) ||
         disp.toLowerCase().includes(q) ||
-        tName.toLowerCase().includes(q)
+        cohort.toLowerCase().includes(q)
       );
     });
   }, [allItems, search, wsFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [search, wsFilter, tenant]);
+  }, [search, wsFilter]);
 
   const pagedItems = useMemo(() => {
     const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -227,32 +206,13 @@ function WorkspaceIndex({
 
   useEffect(() => {
     fleet.shell.setStatusText(
-      `${t("ws.title")} · ${items.length}/${allItems.length}${tenant ? ` · ${t("shell.tenant")}: ${tenant}` : ""} · ${cluster || "—"}`,
+      `${t("ws.title")} · ${items.length}/${allItems.length} · ${cluster || "—"}`,
     );
-  }, [items.length, allItems.length, tenant, cluster, fleet.shell, t]);
-
-  const createDefaults = tenant
-    ? { tenant }
-    : caps.isTenantAdmin && caps.adminTenants[0]
-      ? { tenant: caps.adminTenants[0] }
-      : undefined;
-  const lockedCreateFields = caps.isTenantAdmin && caps.adminTenants.length === 1 ? ["tenant"] : undefined;
+  }, [items.length, allItems.length, cluster, fleet.shell, t]);
 
   return (
     <div className="pane-scroll">
-      <PageHeader
-        title={t("ws.title")}
-        badges={
-          tenant && caps.canViewAllScopes ? (
-            <span className="row" style={{ gap: 6 }}>
-              <Pill label={t("ws.filteredByTenant", { tenant })} tone="live" />
-              <button type="button" className="ve-link-action" onClick={() => setTenant("")}>
-                {t("ws.clearTenantFilter")}
-              </button>
-            </span>
-          ) : undefined
-        }
-      />
+      <PageHeader title={t("ws.title")} />
 
       <div className="ve-page-body">
         <ActionFilterBar
@@ -388,7 +348,7 @@ function WorkspaceIndex({
                       const phase = phaseOf(w) || "Active";
                       const dispRaw = String(getPath(w, "spec.displayName") ?? "");
                       const disp = dispRaw && dispRaw !== m.name ? dispRaw : "";
-                      const tenantName = String(getPath(w, "spec.tenant") ?? "");
+                      const cohortName = String(getPath(w, "spec.cohort") ?? "");
                       const pools = getPath(w, "spec.resourcePools");
                       const members = getPath(w, "spec.members");
                       const memberCount = Array.isArray(members) ? members.length : 0;
@@ -418,8 +378,8 @@ function WorkspaceIndex({
                           <td>
                             <StatusBadge phase={suspended ? "Suspended" : phase} />
                           </td>
-                          <td className={`mono ${tenantName ? "" : "cell-zero"}`.trim()}>
-                            {tenantName || "-"}
+                          <td className={`mono ${cohortName ? "" : "cell-zero"}`.trim()}>
+                            {cohortName || "-"}
                           </td>
                           <td className={`mono ${Array.isArray(pools) && pools.length > 0 ? "" : "cell-zero"}`.trim()}>
                             {Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "-"}
@@ -473,8 +433,6 @@ function WorkspaceIndex({
           def={wsDef}
           workspace=""
           workspaces={fleet.workspaces}
-          defaultValues={createDefaults}
-          lockedFields={lockedCreateFields}
           onClose={() => setCreating(false)}
           onCreated={changed}
         />

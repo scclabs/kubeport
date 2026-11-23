@@ -40,16 +40,11 @@ export interface Cluster {
   name: string;
   displayName: string;
   region: string;
-  connectMode: "Tunnel" | "Direct" | "Local" | string;
+  connectMode: "Local" | string;
   phase: string;
   kubernetesVersion?: string;
   enabledCapabilities?: string[];
   ready: boolean;
-  agentConnected?: boolean;
-  agentSilent?: boolean;
-  agentVersion?: string;
-  lastHeartbeatAt?: string;
-  heartbeatCount?: number;
 }
 
 export interface ListResponse<T> {
@@ -86,9 +81,7 @@ export interface ClusterOverview {
 export interface VersionInfo {
   version: string;
   brand?: string;
-  mode?: "standalone" | "fleet" | string;
   cluster?: string;
-  agents: number;
 }
 
 export interface FlavorAvailability {
@@ -112,50 +105,15 @@ export interface FleetInventoryResponse {
   clusters: ClusterInventoryView[];
 }
 
-/**
- * FederatedTenant matches `GET/POST /v1/tenants` (Hub Store `TenantRecord`,
- * and the normalized view returned in standalone mode).
- */
-export interface FederatedTenant {
-  id: string;
-  slug: string;
-  displayName?: string;
-  admins?: string[];
-  allowedResourcePools?: string[];
-  allowedStoragePools?: string[];
-  quota?: unknown;
-  status: "ACTIVE" | "SUSPENDED" | string;
-  suspendReason?: string;
-  externalLabels?: Record<string, string>;
-  createdAt?: string;
-  updatedAt?: string;
-}
+export type ManagedUserRole = "platform_admin" | "user";
 
-export interface FederatedTenantInput {
-  id?: string;
-  slug: string;
-  displayName?: string;
-  admins?: string[];
-  allowedResourcePools?: string[];
-  allowedStoragePools?: string[];
-  externalLabels?: Record<string, string>;
-}
-
-export interface TenantActionResult {
-  tenant: FederatedTenant;
-  affectedWorkspaces: string[];
-}
-
-export type ManagedUserRole = "platform_admin" | "tenant_admin" | "user";
-
-/** ManagedUser matches `/api/v1/users` (`store.UserRecord`). */
+/** ManagedUser matches `/api/v1/users`. */
 export interface ManagedUser {
   id: string;
   username: string;
   displayName?: string;
   email?: string;
   role: ManagedUserRole | string;
-  tenantId?: string;
   workspaces?: string[];
   clusters?: string[];
   groups?: string[];
@@ -169,14 +127,13 @@ export interface ManagedUserInput {
   displayName?: string;
   email?: string;
   role?: ManagedUserRole;
-  tenantId?: string;
   workspaces?: string[];
   clusters?: string[];
   password?: string;
   disabled?: boolean;
 }
 
-/** SpecPrice matches `/api/v1/pricing` (`store.SpecPriceRecord`). */
+/** SpecPrice matches `/api/v1/pricing`. */
 export interface SpecPrice {
   id: string;
   instanceType: string;
@@ -199,38 +156,10 @@ export interface SpecPriceInput {
   description?: string;
 }
 
-/**
- * RoutingQueue matches `/v1/workspaces/{workspace}/routingQueues` (Layer 2 Fleet).
- * Anchors a logical workspace queue name to a physical cluster and resource pool.
- */
-export interface RoutingQueue {
-  id: string;
-  workspace: string;
-  name: string;
-  cluster: string;
-  resourcePool?: string;
-  guaranteedGpus?: number;
-  burstGpus?: number;
-  priorityClass?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface RoutingQueueInput {
-  name: string;
-  cluster: string;
-  resourcePool?: string;
-  guaranteedGpus?: number;
-  burstGpus?: number;
-  priorityClass?: string;
-}
-
 export interface Whoami {
   user?: string;
   keyID?: string;
   principal?: string;
-  tenant?: string;
-  adminTenants?: string[];
   platformAdmin?: boolean;
   groups?: string[];
   workspaces?: string[];
@@ -871,93 +800,20 @@ export function sandboxExecURL(claim: string, workspace?: string): string {
   return `${scheme}//${window.location.host}${path}${query}`;
 }
 
-/** clusterInventory reads per-flavor startable capacity for one cluster. */
+/** clusterInventory reads per-flavor startable capacity for this cluster. */
 export function clusterInventory(cluster: string): Promise<ClusterInventoryView> {
   return request<ClusterInventoryView>(`/api/v1/clusters/${encodeURIComponent(cluster)}/inventory`);
 }
 
-/** fleetInventory reads per-flavor startable capacity across every visible cluster. */
+/** fleetInventory reads per-flavor startable capacity for the cluster. */
 export function fleetInventory(): Promise<FleetInventoryResponse> {
   return request<FleetInventoryResponse>("/api/v1/inventory");
 }
 
-/** listV1Tenants reads tenants from `/v1/tenants` (Layer 2 federated store or normalized Layer 1). */
-export function listV1Tenants(): Promise<ListResponse<FederatedTenant>> {
-  return request<ListResponse<FederatedTenant>>("/v1/tenants");
-}
-
-/** upsertV1Tenant creates or updates a tenant via `POST /v1/tenants`. */
-export function upsertV1Tenant(input: FederatedTenantInput): Promise<FederatedTenant> {
-  return requestJSON<FederatedTenant>("/v1/tenants", undefined, {
-    method: "POST",
-    body: input,
-    idempotencyKey: newIdempotencyKey(),
-  });
-}
-
-/** deleteV1Tenant removes a tenant via `DELETE /v1/tenants/{id}`. */
-export function deleteV1Tenant(id: string): Promise<{ deleted: boolean; tenant: string }> {
-  return requestJSON<{ deleted: boolean; tenant: string }>(
-    `/v1/tenants/${encodeURIComponent(id)}`,
-    undefined,
-    { method: "DELETE" },
-  );
-}
-
-/** actV1Tenant suspends or resumes a tenant and returns affected workspaces. */
-export function actV1Tenant(
-  id: string,
-  action: "suspend" | "resume",
-  reason?: string,
-): Promise<TenantActionResult> {
-  return requestJSON<TenantActionResult>(
-    `/v1/tenants/${encodeURIComponent(id)}:${action}`,
-    undefined,
-    {
-      method: "POST",
-      body: reason ? { reason } : {},
-      idempotencyKey: newIdempotencyKey(),
-    },
-  );
-}
-
-/** listRoutingQueues lists Layer 2 fleet routing queues for a workspace (501 in standalone mode). */
-export function listRoutingQueues(workspace: string): Promise<ListResponse<RoutingQueue>> {
-  return request<ListResponse<RoutingQueue>>(
-    `/v1/workspaces/${encodeURIComponent(workspace)}/routingQueues`,
-    workspace,
-  );
-}
-
-/** upsertRoutingQueue creates or updates a Layer 2 routing queue binding a logical queue to cluster + pool. */
-export function upsertRoutingQueue(workspace: string, input: RoutingQueueInput): Promise<RoutingQueue> {
-  return requestJSON<RoutingQueue>(
-    `/v1/workspaces/${encodeURIComponent(workspace)}/routingQueues`,
-    workspace,
-    {
-      method: "POST",
-      body: input,
-      idempotencyKey: newIdempotencyKey(),
-    },
-  );
-}
-
-/** deleteRoutingQueue removes a Layer 2 routing queue binding. */
-export function deleteRoutingQueue(
-  workspace: string,
-  name: string,
-): Promise<{ deleted: boolean; workspace: string; queue: string }> {
-  return requestJSON<{ deleted: boolean; workspace: string; queue: string }>(
-    `/v1/workspaces/${encodeURIComponent(workspace)}/routingQueues/${encodeURIComponent(name)}`,
-    workspace,
-    { method: "DELETE" },
-  );
-}
-
-/** listUsers lists managed users visible to the current Super Admin or Tenant Admin. */
-export function listUsers(params: { tenant?: string; role?: string } = {}): Promise<ListResponse<ManagedUser>> {
+/** listUsers lists managed users visible to the current Platform Admin. */
+export function listUsers(params: { workspace?: string; role?: string } = {}): Promise<ListResponse<ManagedUser>> {
   const q = new URLSearchParams();
-  if (params.tenant) q.set("tenant_id", params.tenant);
+  if (params.workspace) q.set("workspace", params.workspace);
   if (params.role) q.set("role", params.role);
   const query = q.toString();
   return request<ListResponse<ManagedUser>>(`/api/v1/users${query ? `?${query}` : ""}`);
@@ -1012,7 +868,7 @@ export function listSpecPrices(): Promise<ListResponse<SpecPrice>> {
   return request<ListResponse<SpecPrice>>("/api/v1/pricing");
 }
 
-/** upsertSpecPrice creates or updates a spec price entry (Super Admin only). */
+/** upsertSpecPrice creates or updates a spec price entry (Platform Admin only). */
 export function upsertSpecPrice(input: SpecPriceInput): Promise<SpecPrice> {
   return requestJSON<SpecPrice>("/api/v1/pricing", undefined, {
     method: "POST",
@@ -1021,7 +877,7 @@ export function upsertSpecPrice(input: SpecPriceInput): Promise<SpecPrice> {
   });
 }
 
-/** deleteSpecPrice deletes a spec price entry by id (Super Admin only). */
+/** deleteSpecPrice deletes a spec price entry by id (Platform Admin only). */
 export function deleteSpecPrice(id: string): Promise<{ deleted: boolean; id: string }> {
   return requestJSON<{ deleted: boolean; id: string }>(
     `/api/v1/pricing/${encodeURIComponent(id)}`,

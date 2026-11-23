@@ -21,23 +21,17 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/apis/scheme"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
-// TestSchemeEncodesListOptions is the regression test for a hub that could
-// never list a ManagedCluster.
-//
-// A typed client encodes *metav1.ListOptions into the body of a list request
-// and the receiving group-version converts it back. A scheme that registers
-// the CRD kinds but not the group's meta types fails every list with
-// "v1.ListOptions is not suitable for converting to <group>", which surfaces
-// only as an informer that never syncs and an endpoint that hangs.
+// TestSchemeEncodesListOptions ensures every group registers Kubernetes meta
+// types so typed informers and clients can convert ListOptions cleanly.
 func TestSchemeEncodesListOptions(t *testing.T) {
 	s := scheme.Scheme()
 
-	gv := clusterv1alpha1.GroupVersion
+	gv := workspacev1alpha1.GroupVersion
 	obj, err := s.New(gv.WithKind("ListOptions"))
 	if err != nil {
 		t.Fatalf("ListOptions is not registered for %s: %v", gv, err)
@@ -61,12 +55,12 @@ func TestSchemeEncodesListOptions(t *testing.T) {
 // above must not have replaced them.
 func TestSchemeEncodesKinds(t *testing.T) {
 	s := scheme.Scheme()
-	obj, err := s.New(clusterv1alpha1.GroupVersion.WithKind("ManagedCluster"))
+	obj, err := s.New(workspacev1alpha1.GroupVersion.WithKind("Workspace"))
 	if err != nil {
-		t.Fatalf("ManagedCluster is not registered: %v", err)
+		t.Fatalf("Workspace is not registered: %v", err)
 	}
-	if _, ok := obj.(*clusterv1alpha1.ManagedCluster); !ok {
-		t.Fatalf("got %T, want *clusterv1alpha1.ManagedCluster", obj)
+	if _, ok := obj.(*workspacev1alpha1.Workspace); !ok {
+		t.Fatalf("got %T, want *workspacev1alpha1.Workspace", obj)
 	}
 }
 
@@ -81,8 +75,8 @@ func TestAddCoreToSchemeTakesMeta(t *testing.T) {
 		t.Fatalf("AddCoreToScheme: %v", err)
 	}
 	for _, gv := range []schema.GroupVersion{
-		clusterv1alpha1.GroupVersion,
 		workspacev1alpha1.GroupVersion,
+		storagev1alpha1.GroupVersion,
 	} {
 		obj, err := s.New(gv.WithKind("ListOptions"))
 		if err != nil {

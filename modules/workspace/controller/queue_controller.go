@@ -124,7 +124,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		base = q.DeepCopy()
 	}
 
-	var tenantName, cohort string
+	var cohortLabel, cohort string
 	var suspended bool
 	wsName := q.Spec.Workspace
 	if wsName == "" {
@@ -133,14 +133,10 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if wsName != "" {
 		var ws workspacev1alpha1.Workspace
 		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &ws); err == nil {
-			tenantName = ws.Spec.Tenant
 			suspended = ws.Spec.Suspend
-			if tenantName != "" {
-				cohort = wellknown.TenantCohortName(tenantName)
-				var t workspacev1alpha1.Tenant
-				if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &t); err == nil && t.Spec.Suspend {
-					suspended = true
-				}
+			if ws.Spec.Cohort != "" {
+				cohortLabel = ws.Spec.Cohort
+				cohort = wellknown.CohortName(ws.Spec.Cohort)
 			}
 		}
 	}
@@ -149,7 +145,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if q.Spec.ResourcePool != "" {
 		flavor = q.Spec.ResourcePool
 	}
-	cq := tenancy.ClusterQueueWithCohort(&q, q.Name, flavor, cohort, tenantName)
+	cq := tenancy.ClusterQueueWithCohort(&q, q.Name, flavor, cohort, cohortLabel)
 	if err := r.applyUnstructured(ctx, cq); err != nil {
 		return ctrl.Result{}, err
 	}

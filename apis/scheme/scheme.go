@@ -25,7 +25,6 @@ import (
 	runtime "k8s.io/apimachinery/pkg/runtime"
 
 	catalogv1alpha1 "github.com/scclabs/kubeport/apis/catalog/v1alpha1"
-	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
@@ -40,7 +39,6 @@ import (
 
 // GroupVersions is every CRD group-version the platform serves.
 var GroupVersions = []func(*runtime.Scheme) error{
-	clusterv1alpha1.AddToScheme,
 	workspacev1alpha1.AddToScheme,
 	imagev1alpha1.AddToScheme,
 	storagev1alpha1.AddToScheme,
@@ -57,7 +55,6 @@ var GroupVersions = []func(*runtime.Scheme) error{
 // CoreGroupVersions are the control-plane modules the production
 // kp-operator-core binary reconciles.
 var CoreGroupVersions = []func(*runtime.Scheme) error{
-	clusterv1alpha1.AddToScheme,
 	workspacev1alpha1.AddToScheme,
 	imagev1alpha1.AddToScheme,
 	storagev1alpha1.AddToScheme,

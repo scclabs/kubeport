@@ -2,11 +2,10 @@
 
 本手册面向**将 KubePort 集成至自有 AI 平台、垂直 SaaS 应用、MLOps 流水线、Web 控制台、AI Agent 编排系统或商业算力分销后端的研发与集成团队**，完整定义 KubePort REST API（`/v1/...`）的全部功能领域接口、通用协议与鉴权体系、核心 JSON 请求/响应报文以及直连边缘数据面规范。
 
-> **单集群优先与接口边界说明**：
-> - **同一契约同时服务单集群与多集群扩展**：无论是**单集群无状态默认部署**（`charts/kp-cluster` `api.enabled=true` / `kp-hub --mode=standalone`，零外部数据库、零反向隧道）还是**多集群联邦扩展**（`charts/kp-hub --mode=fleet`），对外暴露的均为同一套 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
-> - 底层算力集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或租户开放直连对接**；
-> - **单集群即开即用范围（已实现）**：运行中实例已通过 `GET /v1/openapi.json` 完整暴露 `GET /v1/version`、`/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`、`/v1/inventory`、**扁平租户管理** `/v1/tenants*`（含 `:suspend`/`:resume` 与 `/v1/tenants/{tenant}/meteringRecords`）、**三级权限用户管理** `/v1/users*`（含 `:enable`/`:disable`/`:resetPassword`）、**规格参考定价管理** `/v1/pricing*`、**使用情况与成本统计** `/v1/metering` & `/v1/workspaces/{workspace}/metering`（含 `byInstanceType`）、**面向 Layer 3 公有云的零定价原始物理计量 Outbox** `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、`/v1/workspaces/{workspace}/{collection}` 及 `/v1/apply` 等核心接口；
-> - **多集群联邦扩展范围（已实现，单集群确定性返回 `501 STANDALONE_MODE`）**：`POST /v1/clusters:join` 以及跨集群锚定路由队列注册表（`GET/POST /v1/workspaces/{workspace}/routingQueues`、`GET/DELETE /v1/workspaces/{workspace}/routingQueues/{queue}`，与命名空间级 CRD `/v1/workspaces/{workspace}/queues` 互不冲突）均已接入运行实例与 `GET /v1/openapi.json`。
+> **接口边界与单集群契约说明**：
+> - **唯一对外对接面**：`kp-hub`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
+> - 底层算力集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
+> - **开箱即用核心路由（已实现，以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`（含可配置 `brand` 标识，`--brand-name`/`--cli-binary`）、`/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`（返回本地逻辑集群视图）、`/v1/inventory`、**受管用户管理** `/v1/users*`（含 `:enable`/`:disable`/`:resetPassword`）、**规格参考定价管理** `/v1/pricing*`、`/v1/workspaces`（单一工作空间原语，含可选 `cohort` 与 `externalLabels`）、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、**使用情况与成本统计** `/v1/metering` & `/v1/workspaces/{workspace}/metering`（含 `byInstanceType`）、**面向 Layer 3 公有云的零定价原始物理计量 Outbox** `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`queues`、`rljobs`、`sandboxclaims`，均支持 `externalLabels` 透传与 `diagnosisCode` 投影）及 `/v1/apply`。
 
 ---
 
@@ -73,80 +72,58 @@
 | `GET /v1/openapi.json` | 公开 | 获取完整 OpenAPI 3.1 JSON 契约，用于生成各语言 HTTP SDK 与接口文档渲染。 |
 | `GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`） | 公开 | 暴露 Ed25519 STS 公钥集（支持 `kid` 平滑轮换），供各子集群边缘网关本地缓存离线验签。 |
 | `POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`） | 已认证主体 | 签发限定特定 `workspace`、单资源与动作列表（如 `["logs.read","metrics.read","ssh.connect","files.write","sandbox.exec"]`）的 **15 分钟 Ed25519 短效 STS JWT**。 |
-| `GET /v1/whoami` | 已认证主体 | 查询当前调用主体的身份信息（`user`/`tenant`/`adminTenants`/`platformAdmin`/`workspaces`/`groups`）。 |
-| `GET /v1/users`（兼容 `/api/v1/users`） | `PLATFORM_ADMIN` / `TENANT_ADMIN` | 查询受管用户列表（支持 `?tenant_id=&role=`）；租户管理员仅可见所属租户内的用户。 |
-| `POST /v1/users` | `PLATFORM_ADMIN` / `TENANT_ADMIN` | 创建用户（bcrypt 哈希密码即时可用于 `/v1/auth/login`）；租户管理员不可创建 `platform_admin` 或跨租户用户。 |
-| `GET\|PATCH\|DELETE /v1/users/{user}` | `PLATFORM_ADMIN` / 本租户 `TENANT_ADMIN` | 查看、更新或删除用户（绝不返回密码或哈希）。 |
-| `POST /v1/users/{user}:enable\|:disable\|:resetPassword` | `PLATFORM_ADMIN` / 本租户 `TENANT_ADMIN` | 启用、禁用用户账号（禁用后登录返回 `403`）或重置登录密码。 |
+| `GET /v1/whoami` | 已认证主体 | 查询当前调用主体的身份信息（`principal`/`user`/`keyID`/`platformAdmin`/`workspaces`/`groups`）。 |
+| `GET /v1/users`（兼容 `/api/v1/users`） | `PLATFORM_ADMIN` | 查询受管用户列表（支持 `?workspace=&role=`）。 |
+| `POST /v1/users` | `PLATFORM_ADMIN` | 创建用户（bcrypt 哈希密码即时可用于 `/v1/auth/login`，支持 `platform_admin` / `user` 角色与 `workspaces` 授权）。 |
+| `GET\|PATCH\|DELETE /v1/users/{user}` | `PLATFORM_ADMIN` | 查看、更新或删除用户（绝不返回密码或哈希）。 |
+| `POST /v1/users/{user}:enable\|:disable\|:resetPassword` | `PLATFORM_ADMIN` | 启用、禁用用户账号（禁用后登录返回 `403`）或重置登录密码。 |
 
 ---
 
-### 2.2 域二：算力集群、资源池、规格与离散容量
-
-> **单集群说明**：在单集群 `standalone` 模式下，`GET /v1/clusters`、`GET /v1/clusters/{cluster}`、`GET /v1/inventory` 与 `GET /v1/clusters/{cluster}/inventory` 开箱即用（自动返回本地集群视图）；集群注册与隧道纳管接口（如 `POST /v1/clusters:join`）属于多集群 `fleet` 扩展，在单集群模式下返回 `501 STANDALONE_MODE`。
+### 2.2 域二：集群信息、资源池、规格与离散容量
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
-| `POST /v1/clusters` | `PLATFORM_ADMIN` / BYOC 租户管理员 | [多集群扩展] 注册标准 K8s 算力集群（`DIRECT` 模式传入加密存储的最小权限 kubeconfig）或创建单机 K3s / BYOC 反向隧道集群（`TUNNEL` 模式，支持设置 `dedicatedTenant` 独占归属与 `edgeEndpoints`）。 |
-| `GET /v1/clusters` | 已认证主体 | 查询可见的算力集群列表（单集群模式返回本集群逻辑视图；多集群扩展含自营池与本租户 BYOC 集群）、区域、连接模式与健康状态。 |
-| `GET /v1/clusters/{cluster}` | 已认证主体 | 查询单个算力集群详情、版本、边缘网关地址与健康状态。 |
-| `PATCH /v1/clusters/{cluster}` | `PLATFORM_ADMIN` | [多集群扩展] 更新集群展示名、能力标签、`edgeEndpoints` 或维护状态。 |
-| `DELETE /v1/clusters/{cluster}` | `PLATFORM_ADMIN` | [多集群扩展] 下线并解绑算力集群（要求该集群下无活跃运行态工作负载，或显式传 `force=true`）。 |
-| `POST /v1/clusters/{cluster}:generateBootstrapScript` | `PLATFORM_ADMIN` / BYOC 租户管理员 | [多集群扩展] 为 `TUNNEL` 模式集群签发一次性 Bootstrap Token 并生成单机 K3s / BYOC 一键 mTLS 反向隧道安装接入脚本。 |
-| `POST /v1/clusters/{cluster}:cordon` | `PLATFORM_ADMIN` | [多集群扩展] 封锁集群停止接受新任务入队（不影响存量运行中任务）。 |
-| `POST /v1/clusters/{cluster}:uncordon` | `PLATFORM_ADMIN` | [多集群扩展] 解除封锁恢复集群调度接单。 |
-| `GET /v1/clusters/{cluster}/resourcePools` | 已认证主体 | 查询该集群下的物理资源池列表（`Dedicated` / `SharedDevBox` / `Elastic` / `Spot` / `CPU`、加速卡资源名、RDMA 能力、闲时策略与 Spot 策略）。 |
-| `GET /v1/clusters/{cluster}/resourcePools/{pool}` | 已认证主体 | 查询单个物理资源池详情、健康节点数与白名单规格列表。 |
-| `GET /v1/clusters/{cluster}/instanceTypes` | 已认证主体 | 查询该集群可用硬件规格（`gpuType`、`gpuCount` 含 `0-GPU`、`cpuCores`、`memoryGiB`、`ephemeralStorageGiB`、`cpuSetPinning`、`rdma`）。 |
-| `GET /v1/clusters/{cluster}/inventory` | 已认证主体 | **实时离散容量探测**：按每台物理节点剩余空闲槽位精确计算各 `resourcePool × instanceType` 的真实可启动实例数（`startable`），彻底规避碎片卡误导；单集群可直接调 `GET /v1/inventory`，多集群联邦扩展支持跨集群聚合。 |
+| `GET /v1/clusters` | 已认证主体 | 查询当前算力集群逻辑视图（名称、展示名、区域、Kubernetes 版本与就绪状态）。 |
+| `GET /v1/clusters/{cluster}` | 已认证主体 | 查询当前算力集群详情与运行状态。 |
+| `GET /v1/clusters/{cluster}/inventory` | 已认证主体 | **实时离散容量探测**：按每台物理节点剩余空闲槽位精确计算各 `resourcePool × instanceType` 的真实可启动实例数（`startable`）；也可直接调用 `GET /v1/inventory`。 |
+| `GET /v1/resourcepools` | 已认证主体 | 查询集群物理资源池列表（`Dedicated` / `SharedDevBox` / `Elastic` / `Spot` / `CPU`、加速卡资源名、RDMA 能力等）。 |
+| `GET /v1/instancetypes` | 已认证主体 | 查询集群可用硬件规格（`gpuType`、`gpuCount` 含 `0-GPU`、`cpuCores`、`memoryGiB`、`ephemeralStorageGiB`、`cpuSetPinning`、`rdma`）。 |
 
 ---
 
-### 2.3 域三：工作空间、队列、SSH 公钥与多租户/计量
+### 2.3 域三：单一工作空间（`Workspace`）、队列、SSH 公钥与计量
 
-> **单集群与联邦路由说明**：
-> - **单集群即开即用**：扁平 `Tenant` 与 `/v1/tenants*`、三级用户管理 `/v1/users*`、规格定价 `/v1/pricing*`、`Workspace`（含 `Tenant Admin` 范围隔离）、命名空间级 CRD `Queue`（`/v1/workspaces/{ws}/queues`）、`SSHKey`、`POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`），以及使用情况统计 `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` 和面向 Layer 3 公有云的零定价原始流水 `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords`；
-> - **多集群联邦扩展（单集群返回 `501 STANDALONE_MODE`）**：`POST /v1/clusters:join` 以及跨集群锚定路由队列注册表 `/v1/workspaces/{ws}/routingQueues*`（与命名空间级 CRD `queues` 路径严格隔离，确保单集群零冲突）。
+KubePort 合并原 `Tenant` 与 `Workspace` 为**单一集群级原语 `Workspace`**（通过 `spec.cohort` 支持同组织 Kueue 跨空间借用，通过 `spec.externalLabels` 透传上层业务组织/客户标识），并提供规格参考定价管理（`/v1/pricing`）用于使用情况成本统计（`/v1/metering`），同时保持原始物理计量 Outbox（`/v1/metering/records`）严格零定价。
 
-#### （1）扁平多租户、规格定价管理与计量统计
-
-| 方法与路由 | 适用模式与权限 | 功能说明 |
-| :--- | :--- | :--- |
-| `GET /v1/pricing`（兼容 `/api/v1/pricing`） | **单集群 / 联邦通用**（已认证主体） | 查询按实例规格配置的参考单价（支持 `?instanceType=&resourcePool=&metric=` 过滤）。 |
-| `POST /v1/pricing` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`） | 新增或更新规格参考单价（支持 `*` 默认兜底与可选 `resourcePool` 覆盖），专用于使用情况统计。 |
-| `GET\|DELETE /v1/pricing/{id}` | **单集群 / 联邦通用**（已认证读 / `PLATFORM_ADMIN` 删） | 查询或删除单条规格定价规则。 |
-| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | **单集群 / 联邦通用**（已认证主体） | **使用情况统计与成本估算**：按时间窗以 `big.Rat` 汇总用量并套用 `/v1/pricing` 规则，返回 `totals[]`、`byInstanceType[]` 与 `clusters[]`。 |
-| `GET /v1/metering/records` | **单集群 / 联邦通用**（已认证主体） | **纯物理计量流水 Outbox**（`MeteringPage`，**严格不含 `unitPrice`/`amount`/`currency`**），专供 Layer 3 公有云商业计费系统消费。 |
-| `GET /v1/workspaces/{ws}/meteringRecords` | **单集群 / 联邦通用**（`WORKSPACE_VIEWER+`） | 按工作空间游标分页拉取零定价物理计量流水，原样透传 `instanceType` 与 `externalLabels`。 |
-| `POST /v1/tenants` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`） | 创建或更新扁平租户（配置 `slug`、`displayName`、`admins`、`allowedResourcePools`、`quota`、`externalLabels`）。 |
-| `GET /v1/tenants` | **单集群 / 联邦通用**（`PLATFORM_ADMIN` / `TENANT_ADMIN`） | 查询租户列表；`TENANT_ADMIN` 仅可见自身被委派管理的租户。 |
-| `GET /v1/tenants/{tenant}` | **单集群 / 联邦通用**（`PLATFORM_ADMIN` / 本租户 `TENANT_ADMIN`） | 查询租户详情、配额总览、归属 `Workspace` 列表与冻结状态。 |
-| `DELETE /v1/tenants/{tenant}` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`） | 删除已清空活跃负载的租户（`TENANT_ADMIN` 不可删除自身租户）。 |
-| `POST /v1/tenants/{tenant}:suspend` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`） | **欠费/风控一键保盘级联冻结**：级联收紧该租户下所有 `Workspace` 的 `pods=0` 并保留存储。 |
-| `POST /v1/tenants/{tenant}:resume` | **单集群 / 联邦通用**（`PLATFORM_ADMIN`） | 解冻并恢复该租户下全部工作空间的计算配额与调度能力。 |
-| `GET /v1/tenants/{tenant}/meteringRecords` | **单集群 / 联邦通用**（`PLATFORM_ADMIN` / 本租户 `TENANT_ADMIN`） | **游标增量拉取零定价秒级物理消耗切片**（严格不含 `amount`/`currency`）。 |
-
-#### （2）全局工作空间、集群锚定队列与 SSH 公钥
+#### （1）规格参考定价管理与双轨计量统计
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
-| `POST /v1/workspaces` | `TENANT_ADMIN` | 创建工作空间（支持写入第三方业务透传 `externalLabels`）。 |
-| `GET /v1/workspaces` | 已认证主体 | 分页列出当前主体有权限访问的工作空间列表（支持按 `tenant`、`externalLabels` 过滤）。 |
-| `GET /v1/workspaces/{ws}` | `WORKSPACE_VIEWER+` | 查询工作空间详情、已关联队列摘要与状态。 |
-| `PATCH /v1/workspaces/{ws}` | `WORKSPACE_ADMIN+` | 更新展示名、默认闲置策略或 `externalLabels`。 |
-| `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`） | `WORKSPACE_ADMIN+` / `TENANT_ADMIN` | **欠费/风控保盘冻结**：可选传入 `{"reason":"..."}` 写入 `kubeport.scclabs.dev/suspend-reason` 注解；集群内 `pkg/tenancy` 自动将 `hard["pods"]` 置为 `0` 阻断计算 Pod 创建，**同时保留全部持久化存储容量上限与数据**。 |
-| `POST /v1/workspaces/{ws}:unsuspend`（别名 `:unfreeze`） | `WORKSPACE_ADMIN+` / `TENANT_ADMIN` | 解除工作空间冻结并清除暂停原因注解，恢复计算配额。 |
-| `DELETE /v1/workspaces/{ws}` | `WORKSPACE_OWNER` / `TENANT_ADMIN` | 删除工作空间（要求先清理活跃计算负载，异步回收各子集群命名空间与网络隔离策略）。 |
-| `GET /v1/workspaces/{ws}/quota` | `WORKSPACE_VIEWER+` | 实时聚合该工作空间下全部队列的 `guaranteedGpus`/`burstGpus` 占用、活跃并发作业数与存储物理用量。 |
-| `POST /v1/workspaces/{ws}/routingQueues` | **联邦扩展**（`TENANT_ADMIN`） | 在工作空间下登记锚定特定物理 `clusterId` + `resourcePool` 的跨集群路由队列，配置 `guaranteedGpus`（保底）、`burstGpus`（弹性借用上限）与 `priorityClass`（单集群模式返回 `501 STANDALONE_MODE`；单集群本地 Kueue CRD 队列使用 `/v1/workspaces/{ws}/queues`）。 |
-| `GET /v1/workspaces/{ws}/routingQueues` | **联邦扩展**（`WORKSPACE_VIEWER+`） | 查询空间内跨集群锚定路由队列列表与配额定义。 |
-| `GET\|DELETE /v1/workspaces/{ws}/routingQueues/{queue}` | **联邦扩展**（`WORKSPACE_VIEWER+` / `TENANT_ADMIN`） | 查询或解绑单个跨集群路由队列。 |
-| `POST /v1/workspaces/{ws}/queues` | `TENANT_ADMIN` | 操作工作空间命名空间级 `Queue` CRD（在子集群映射 Kueue `LocalQueue`）。 |
+| `GET /v1/pricing`（兼容 `/api/v1/pricing`） | 已认证主体 | 查询按实例规格配置的参考单价（支持 `?instance_type=&resource_pool=&metric=` 过滤）。 |
+| `POST /v1/pricing` | `PLATFORM_ADMIN` | 新增或更新规格参考单价（支持 `*` 默认兜底与可选 `resourcePool` 覆盖），专用于使用情况统计。 |
+| `GET\|DELETE /v1/pricing/{id}` | 已认证读 / `PLATFORM_ADMIN` 删 | 查询或删除单条规格定价规则。 |
+| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | 已认证主体 / `WORKSPACE_VIEWER+` | **使用情况统计与成本估算**：按时间窗以 `big.Rat` 汇总用量并套用 `/v1/pricing` 规则，返回 `totals[]`、`byInstanceType[]` 与 `clusters[]`。 |
+| `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | 已认证主体 / `WORKSPACE_VIEWER+` | **纯物理计量流水 Outbox**（`MeteringPage`，**严格不含 `unitPrice`/`amount`/`currency`**），原样透传 `instanceType` 与 `externalLabels`，专供 Layer 3 公有云商业计费系统消费。 |
+
+#### （2）单一工作空间、队列与 SSH 公钥
+
+| 方法与路由 | 权限级别 | 功能说明 |
+| :--- | :--- | :--- |
+| `POST /v1/workspaces` | `PLATFORM_ADMIN` | 创建工作空间（支持配置 `cohort`、`resourcePools`、`storagePools`、`members`、`quota` 与 `externalLabels`）。 |
+| `GET /v1/workspaces` | 已认证主体 | 列出当前主体有权限访问的工作空间列表。 |
+| `GET /v1/workspaces/{ws}` | `WORKSPACE_VIEWER+` | 查询工作空间详情、配额、成员与就绪状态。 |
+| `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`） | `PLATFORM_ADMIN` | **欠费/风控保盘冻结**：可选传入 `{"reason":"..."}` 写入 `kubeport.scclabs.dev/suspend-reason` 注解；集群内 `pkg/tenancy` 自动将 `hard["pods"]` 置为 `0` 阻断计算 Pod 创建，**同时保留全部持久化存储容量上限与数据**。 |
+| `POST /v1/workspaces/{ws}:unsuspend`（别名 `:unfreeze`） | `PLATFORM_ADMIN` | 解除工作空间冻结并清除暂停原因注解，恢复计算配额。 |
+| `DELETE /v1/workspaces/{ws}` | `PLATFORM_ADMIN` | 删除工作空间并由 Finalizer 自动回收对应命名空间、RBAC 与网络隔离策略。 |
+| `GET /v1/metering` / `GET /v1/metering/records` | 已认证主体 | 汇总或游标分页拉取物理计量流水（`MeteringPage`，不含 `amount`/`currency`），原样透传 `externalLabels`。 |
+| `GET /v1/workspaces/{ws}/metering` / `GET /v1/workspaces/{ws}/meteringRecords` | `WORKSPACE_VIEWER+` | 按工作空间汇总或游标分页拉取物理计量流水。 |
+| `POST /v1/workspaces/{ws}/queues` | `WORKSPACE_ADMIN+` / `PLATFORM_ADMIN` | 创建工作空间命名空间级 `Queue` CRD（在集群映射 Kueue `ClusterQueue`/`LocalQueue`，并自动继承 `Workspace.spec.cohort`）。 |
 | `GET /v1/workspaces/{ws}/queues` | `WORKSPACE_VIEWER+` | 查询空间内命名空间级 `Queue` CRD 列表。 |
-| `GET\|PATCH\|DELETE /v1/workspaces/{ws}/queues/{queue}` | `WORKSPACE_VIEWER+` / `TENANT_ADMIN` | 查看、更新或删除命名空间级 `Queue` CRD。 |
-| `POST /v1/workspaces/{ws}/sshKeys` | `WORKSPACE_MEMBER+` | 登记成员个人 SSH 公钥（校验 Ed25519 / ECDSA / RSA>=2048，拒绝 `command=` 等危险选项），秒级热同步至该空间关联集群的所有开发机。 |
-| `GET /v1/workspaces/{ws}/sshKeys` | `WORKSPACE_VIEWER+` | 列出当前空间已登记的 SSH 公钥指纹与归属成员。 |
-| `DELETE /v1/workspaces/{ws}/sshKeys/{key}` | 本人或 `WORKSPACE_ADMIN+` | 吊销指定 SSH 公钥并自动从全空间开发机移除。 |
+| `GET\|DELETE /v1/workspaces/{ws}/queues/{queue}` | `WORKSPACE_VIEWER+` / `WORKSPACE_ADMIN+` | 查看或删除命名空间级 `Queue` CRD。 |
+| `POST /v1/workspaces/{ws}/sshkeys` | `WORKSPACE_MEMBER+` | 登记成员个人 SSH 公钥（校验 Ed25519 / ECDSA / RSA>=2048），秒级热同步至该空间所有开发机。 |
+| `GET /v1/workspaces/{ws}/sshkeys` | `WORKSPACE_VIEWER+` | 列出当前空间已登记的 SSH 公钥指纹与归属成员。 |
+| `DELETE /v1/workspaces/{ws}/sshkeys/{key}` | 本人或 `WORKSPACE_ADMIN+` | 吊销指定 SSH 公钥并自动从全空间开发机移除。 |
 
 ---
 
@@ -311,18 +288,18 @@
 
 ## 3. 核心接口 JSON 报文示例
 
-### 3.1 示例一：超级管理员创建租户与租户管理员、配置规格定价并开通工作空间
+### 3.1 示例一：平台管理员创建工作空间（含 `cohort`）、受管用户、规格定价与队列
 
 ```http
-POST /v1/tenants
+POST /v1/workspaces
 Authorization: Bearer <platform_admin_token>
 Content-Type: application/json
 
 {
-  "slug": "acme-ai",
-  "displayName": "Acme AI Labs",
-  "admins": ["alice@acme-ai"],
-  "allowedResourcePools": ["h100-80g-ib"],
+  "name": "partnerA-cust88-ad",
+  "displayName": "Autonomous Driving Model Team",
+  "cohort": "partner-a",
+  "resourcePools": ["h100-80g-ib"],
   "externalLabels": {
     "customerId": "cust_88"
   }
@@ -337,8 +314,8 @@ Content-Type: application/json
 {
   "username": "alice@acme-ai",
   "displayName": "Alice Zhang",
-  "role": "tenant_admin",
-  "tenantId": "acme-ai",
+  "role": "user",
+  "workspaces": ["partnerA-cust88-ad"],
   "password": "change-me-strong-pass"
 }
 ```
@@ -359,17 +336,18 @@ Content-Type: application/json
 ```
 
 ```http
-POST /v1/workspaces
-Authorization: Bearer <tenant_admin_token>
+POST /v1/workspaces/partnerA-cust88-ad/queues
+Authorization: Bearer <access_token>
 Content-Type: application/json
 
 {
-  "name": "acme-ad",
-  "displayName": "Autonomous Driving Model Team",
-  "tenant": "acme-ai",
-  "externalLabels": {
-    "projectCode": "ad-v4"
-  }
+  "name": "h100-train",
+  "workspace": "partnerA-cust88-ad",
+  "resourcePool": "h100-80g-ib",
+  "nominalQuota": 8,
+  "borrowLimit": 32,
+  "priorityClass": "high-priority",
+  "preemptionPolicy": "LowerPriority"
 }
 ```
 
@@ -612,23 +590,21 @@ Content-Type: application/json
 ### 3.6 示例六：游标增量拉取秒级计量账单切片与一键冻结
 
 ```http
-GET /v1/tenants/partner-a/meteringRecords?includeSubTenants=true&pageSize=2&pageToken=eyJ...
-Authorization: Bearer <partner_a_token>
+GET /v1/workspaces/partnerA-cust88-ad/meteringRecords?pageSize=2&pageToken=eyJ...
+Authorization: Bearer <access_token>
 ```
 
 ```json
 {
-  "meteringRecords": [
+  "items": [
     {
-      "recordId": "trj-ulcb02-9f8e7d6c5b_1795251600",
-      "tenant": "tenants/partnerA-cust88",
-      "parentTenant": "tenants/partner-a",
-      "workspace": "workspaces/partnerA-cust88-ad",
-      "cluster": "clusters/cn-ulcb-02",
-      "workloadUid": "trj-ulcb02-9f8e7d6c5b",
-      "workloadKind": "TRAINING_JOB",
-      "resourceType": "NVIDIA_H100_80GB",
-      "quantity": 32,
+      "recordId": "trj-9f8e7d6c5b_1795251600",
+      "workspace": "partnerA-cust88-ad",
+      "cluster": "cn-ulcb-02",
+      "workloadUid": "trj-9f8e7d6c5b",
+      "workloadKind": "TrainJob",
+      "resourceType": "gpu.h100",
+      "quantity": "32",
       "usageSeconds": 3600,
       "windowStart": "2026-11-21T09:00:00Z",
       "windowEnd": "2026-11-21T10:00:00Z",
@@ -643,9 +619,9 @@ Authorization: Bearer <partner_a_token>
 ```
 
 ```http
-// 外部计费系统判定子租户欠费后触发一键停机止损
-POST /v1/tenants/partnerA-cust88:suspend
-Authorization: Bearer <partner_a_token>
+// 外部计费系统判定工作空间欠费后触发一键保盘冻结
+POST /v1/workspaces/partnerA-cust88-ad:suspend
+Authorization: Bearer <platform_admin_token>
 Content-Type: application/json
 
 {

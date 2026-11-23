@@ -65,24 +65,16 @@ func ImpersonationUser(user string) string {
 const (
 	// PlatformAdminGroup is the RBAC group for cluster-wide platform administrators.
 	PlatformAdminGroup = "kp:platform-admin"
-	// TenantAdminGroupPrefix prefixes per-tenant delegated admin groups ("kp:tenant-admin:{tenant}").
-	TenantAdminGroupPrefix = "kp:tenant-admin:"
 )
 
-// ImpersonationGroup is the RBAC group every tenant member belongs to.
-func ImpersonationGroup(tenant string) string {
-	return "kp:workspace:" + tenant
+// ImpersonationGroup is the RBAC group every workspace member belongs to.
+func ImpersonationGroup(workspace string) string {
+	return "kp:workspace:" + workspace
 }
 
-// TenantAdminGroup returns the RBAC group for delegated administrators of a Tenant.
-func TenantAdminGroup(tenant string) string {
-	return TenantAdminGroupPrefix + tenant
-}
-
-// TenantCohortName returns the Kueue Cohort name shared across all Queues
-// belonging to Workspaces of the given Tenant.
-func TenantCohortName(tenant string) string {
-	return "kp-tenant-" + SanitizeName(tenant)
+// CohortName returns the Kueue Cohort name derived from a workspace's cohort label.
+func CohortName(cohort string) string {
+	return "kp-cohort-" + SanitizeName(cohort)
 }
 
 // RegistryHost returns the in-cluster image reference prefix of a registry.

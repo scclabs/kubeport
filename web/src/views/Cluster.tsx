@@ -53,7 +53,6 @@ import {
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
-import { RoutingQueuesPanel } from "./RoutingQueuesPanel";
 import { CloseIcon, CopyIcon, DocBookIcon, InfoIcon, PlusIcon, SortArrowsIcon } from "../icons";
 import { copyText } from "../toast";
 import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
@@ -82,22 +81,20 @@ function isZeroish(val: string): boolean {
 }
 
 export function ClusterView({ route, fleet, workspace }: ViewProps) {
-  const cluster =
-    fleet.clusters.find((c) => c.name === route.cluster) ??
-    (fleet.version?.mode === "standalone" ? fleet.clusters[0] : undefined);
+  const cluster = fleet.clusters.find((c) => c.name === route.cluster) ?? fleet.clusters[0];
 
   if (!cluster) {
     return (
       <div className="pane-scroll">
         <PageHeader
           title="Unknown cluster"
-          subtitle="This cluster is not registered with the hub"
+          subtitle="Cluster information is not yet available"
         />
         <div className="pane-pad">
           <Notice
             kind="error"
-            message={`No ManagedCluster named ${route.cluster ?? "—"}.`}
-            hint="Run `kpctl cluster list` to see what is registered."
+            message={`No cluster named ${route.cluster ?? "—"}.`}
+            hint="Check your gateway connection or return to overview."
           />
           <div style={{ marginTop: 16 }}>
             <a className="btn" href={href({ view: "overview" })}>
@@ -323,7 +320,6 @@ function ResourceManager({
     (def.id === "sandboxpools" && (full.data?.length ?? 0) > 0) ||
     (def.id === "rljobs" && (full.data?.length ?? 0) > 0) ||
     (def.id === "benchmarksuites" && (full.data?.length ?? 0) > 0) ||
-    def.id === "queues" ||
     def.id === "imagebuilds";
 
   const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""} -c ${cluster.name}`;
@@ -386,13 +382,6 @@ function ResourceManager({
             {hasInsetPanel ? (
               <div className="ve-inset-block">
                 {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
-                {def.id === "queues" ? (
-                  <RoutingQueuesPanel
-                    fleet={fleet}
-                    workspace={workspace}
-                    defaultCluster={cluster.name}
-                  />
-                ) : null}
                 {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
                 {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
                 {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
@@ -881,23 +870,12 @@ function ResourceTable({
 function ClusterInfoPopover({ cluster, onClose }: { cluster: Cluster; onClose: () => void }) {
   const overview = useAsync(() => clusterOverview(cluster.name), [cluster.name]);
   const caps = cluster.enabledCapabilities ?? [];
-  const agentStatus =
-    cluster.connectMode === "Tunnel"
-      ? cluster.agentConnected
-        ? cluster.agentSilent
-          ? "connected (silent)"
-          : "connected"
-        : "disconnected"
-      : cluster.connectMode === "Local"
-        ? "local"
-        : "direct";
   const rows: Array<[string, string]> = [
     ["Cluster", cluster.name],
     ["Mode", cluster.connectMode],
     ["Phase", cluster.phase || "Unknown"],
     ["Kubernetes", cluster.kubernetesVersion || "—"],
     ["Region", cluster.region || "—"],
-    ["Agent", agentStatus],
   ];
 
   return (

@@ -52,7 +52,6 @@ const (
 	condRBAC      = "RBACReady"
 	condKeys      = "AuthorizedKeysReady"
 	condQuota     = "QuotaReady"
-	condTenant    = "TenantReady"
 )
 
 // SetupWithManager registers the workspace controller.
@@ -61,29 +60,8 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&workspacev1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
 		Watches(&workspacev1alpha1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForSSHKey)).
-		Watches(&workspacev1alpha1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForTenant)).
 		Named("workspace").
 		Complete(r)
-}
-
-// workspacesForTenant enqueues every Workspace belonging to a modified Tenant
-// so cascade suspend, admin delegation, and allowed-pool updates converge immediately.
-func (r *WorkspaceReconciler) workspacesForTenant(ctx context.Context, obj client.Object) []reconcile.Request {
-	tenantName := obj.GetName()
-	if tenantName == "" {
-		return nil
-	}
-	var list workspacev1alpha1.WorkspaceList
-	if err := r.List(ctx, &list); err != nil {
-		return nil
-	}
-	var reqs []reconcile.Request
-	for i := range list.Items {
-		if list.Items[i].Spec.Tenant == tenantName {
-			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKey{Name: list.Items[i].Name}})
-		}
-	}
-	return reqs
 }
 
 // workspaceForSSHKey maps an SSHKey change to the owning Workspace so the
@@ -126,30 +104,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		base = ws.DeepCopy()
 	}
 
-	var tenant *workspacev1alpha1.Tenant
-	if ws.Spec.Tenant != "" {
-		var t workspacev1alpha1.Tenant
-		if err := r.Get(ctx, client.ObjectKey{Name: ws.Spec.Tenant}, &t); err != nil {
-			if apierrors.IsNotFound(err) {
-				r.setCondition(&ws, condTenant, metav1.ConditionFalse, "TenantNotFound",
-					fmt.Sprintf("referenced tenant %q does not exist", ws.Spec.Tenant))
-			} else {
-				return ctrl.Result{}, fmt.Errorf("get tenant %s: %w", ws.Spec.Tenant, err)
-			}
-		} else {
-			tenant = &t
-			if err := tenancy.ValidateWorkspaceAgainstTenant(&ws, tenant); err != nil {
-				r.setCondition(&ws, condTenant, metav1.ConditionFalse, "TenantPolicyViolated", err.Error())
-			} else if tenant.Spec.Suspend {
-				r.setCondition(&ws, condTenant, metav1.ConditionTrue, "TenantSuspended",
-					fmt.Sprintf("workspace is cascade-suspended by tenant %q", tenant.Name))
-			} else {
-				r.setCondition(&ws, condTenant, metav1.ConditionTrue, "Attached",
-					fmt.Sprintf("attached to tenant %q", tenant.Name))
-			}
-		}
-	}
-
 	ns := wellknown.WorkspaceNamespace(ws.Name)
 	created, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, ws.Name, &ws)
 	if err != nil {
@@ -158,27 +112,27 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	if created {
-		log.Info("provisioned tenant namespace", "workspace", ws.Name, "namespace", ns)
+		log.Info("provisioned workspace namespace", "workspace", ws.Name, "namespace", ns)
 	}
-	if err := r.syncNamespaceTenantLabel(ctx, ns, ws.Spec.Tenant); err != nil {
+	if err := r.syncNamespaceCohortLabel(ctx, ns, ws.Spec.Cohort); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.setCondition(&ws, condNamespace, metav1.ConditionTrue, "Provisioned", "namespace "+ns+" is ready")
 	ws.Status.Namespace = ns
 
 	// The build namespace is separate so rootless BuildKit privileges never
-	// co-mingle with a tenant's runtime pods.
+	// co-mingle with a workspace's runtime pods.
 	buildNS := wellknown.BuildNamespace(ws.Name)
 	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, buildNS, ws.Name, &ws); err != nil {
 		r.setCondition(&ws, condNamespace, metav1.ConditionFalse, "BuildNamespaceFailed", err.Error())
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
-	if err := r.syncNamespaceTenantLabel(ctx, buildNS, ws.Spec.Tenant); err != nil {
+	if err := r.syncNamespaceCohortLabel(ctx, buildNS, ws.Spec.Cohort); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if err := r.ensureRBAC(ctx, &ws, tenant, ns); err != nil {
+	if err := r.ensureRBAC(ctx, &ws, ns); err != nil {
 		r.setCondition(&ws, condRBAC, metav1.ConditionFalse, "ApplyFailed", err.Error())
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
@@ -192,8 +146,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	r.setCondition(&ws, condKeys, metav1.ConditionTrue, "Applied", "authorized_keys secret is current")
 
-	effectiveSuspended := tenancy.EffectiveSuspend(&ws, tenant)
-	if err := r.ensureQuota(ctx, &ws, ns, effectiveSuspended); err != nil {
+	if err := r.ensureQuota(ctx, &ws, ns); err != nil {
 		r.setCondition(&ws, condQuota, metav1.ConditionFalse, "ApplyFailed", err.Error())
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
@@ -202,7 +155,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace) &&
 		kubeutil.IsConditionTrue(ws.Status.Conditions, condRBAC)
-	ws.Status.Phase = tenancy.PhaseFor(&ws, ready, effectiveSuspended)
+	ws.Status.Phase = tenancy.Phase(&ws, ready)
 	ws.Status.ObservedGeneration = ws.Generation
 
 	if err := r.writeStatus(ctx, &ws, base); err != nil {
@@ -211,32 +164,32 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, nil
 }
 
-// syncNamespaceTenantLabel keeps workspace.scclabs.dev/tenant aligned on the
+// syncNamespaceCohortLabel keeps workspace.scclabs.dev/cohort aligned on the
 // workspace's managed namespaces without overwriting other labels.
-func (r *WorkspaceReconciler) syncNamespaceTenantLabel(ctx context.Context, nsName, tenantName string) error {
+func (r *WorkspaceReconciler) syncNamespaceCohortLabel(ctx context.Context, nsName, cohort string) error {
 	var ns corev1.Namespace
 	if err := r.Get(ctx, client.ObjectKey{Name: nsName}, &ns); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	cur := ns.Labels[wellknown.LabelTenant]
-	if cur == tenantName {
+	cur := ns.Labels[wellknown.LabelCohort]
+	if cur == cohort {
 		return nil
 	}
 	base := ns.DeepCopy()
 	if ns.Labels == nil {
 		ns.Labels = map[string]string{}
 	}
-	if tenantName == "" {
-		delete(ns.Labels, wellknown.LabelTenant)
+	if cohort == "" {
+		delete(ns.Labels, wellknown.LabelCohort)
 	} else {
-		ns.Labels[wellknown.LabelTenant] = tenantName
+		ns.Labels[wellknown.LabelCohort] = cohort
 	}
 	return r.Patch(ctx, &ns, client.MergeFrom(base))
 }
 
 // ensureRBAC creates one ClusterRole per membership role and binds the
 // members into the namespace.
-func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, tenant *workspacev1alpha1.Tenant, ns string) error {
+func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
 	// The impersonation group is the path every hub-proxied request takes, and
 	// it is not one of the membership roles, so it is emitted first and kept
 	// outside the loop below.
@@ -246,15 +199,6 @@ func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alp
 
 	roles := tenancy.Roles(ws)
 	keep := map[string]bool{tenancy.GroupRoleName(ws.Name): true}
-	if ws.Spec.Tenant != "" {
-		if err := r.ensureClusterRole(ctx, ws, "admin"); err != nil {
-			return err
-		}
-		keep[tenancy.RoleName(ws.Name, "tenant-admin")] = true
-		if err := r.ensureRoleBinding(ctx, ws, tenancy.TenantAdminWorkspaceRoleBinding(ws, tenant, ns)); err != nil {
-			return err
-		}
-	}
 	for _, role := range roles {
 		keep[tenancy.RoleName(ws.Name, role)] = true
 		if err := r.ensureClusterRole(ctx, ws, role); err != nil {
@@ -267,7 +211,7 @@ func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alp
 
 	// Bindings for roles that no longer have members must go, or a removed
 	// member keeps access after their entry disappears from the spec. The
-	// group and tenant-admin bindings are in keep, so they survive this sweep.
+	// group binding is in keep, so it survives this sweep.
 	var bindings rbacv1.RoleBindingList
 	if err := r.List(ctx, &bindings, client.InNamespace(ns), client.MatchingLabels{wellknown.LabelWorkspace: ws.Name}); err != nil {
 		return fmt.Errorf("list rolebindings in %s: %w", ns, err)
@@ -427,8 +371,8 @@ func (r *WorkspaceReconciler) ensureAuthorizedKeys(ctx context.Context, ws *work
 
 // ensureQuota creates the namespace quota when the spec declares caps, and
 // removes it when the last cap is dropped.
-func (r *WorkspaceReconciler) ensureQuota(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string, suspended bool) error {
-	desired := tenancy.ResourceQuotaFor(ws, ns, suspended)
+func (r *WorkspaceReconciler) ensureQuota(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	desired := tenancy.ResourceQuota(ws, ns)
 	var cur corev1.ResourceQuota
 	key := client.ObjectKey{Namespace: ns, Name: tenancy.QuotaName}
 	err := r.Get(ctx, key, &cur)

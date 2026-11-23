@@ -93,7 +93,7 @@
 
 ### 2.3 域三：单一工作空间（`Workspace`）、队列、SSH 公钥与计量
 
-KubePort 合并原 `Tenant` 与 `Workspace` 为**单一集群级原语 `Workspace`**（通过 `spec.cohort` 支持同组织 Kueue 跨空间借用，通过 `spec.externalLabels` 透传上层业务组织/客户标识），并提供规格参考定价管理（`/v1/pricing`）用于使用情况成本统计（`/v1/metering`），同时保持原始物理计量 Outbox（`/v1/metering/records`）严格零定价。
+KubePort 合并原 `Tenant` 与 `Workspace` 为**单一集群级原语 `Workspace`**（通过 `spec.cohort` 支持同组织 Kueue 跨空间借用，通过 `spec.externalLabels` 透传上层业务组织/客户标识）；同时将硬件规格、整机资源规格标记（`spec.isResourceSpec`）与参考单价（`spec.referencePrice`）统一收敛于 `InstanceType` CRD（支持 Operator 硬件自动探测与 `/v1/pricing?action=sync` 一键生成火山参考价，由平台管理员在控制台「管理 → 用量与定价 → 实例规格与定价」统一维护）用于使用情况成本统计（`/v1/metering`），同时保持原始物理计量 Outbox（`/v1/metering/records`）严格零定价。
 
 #### （1）规格参考定价管理与双轨计量统计
 

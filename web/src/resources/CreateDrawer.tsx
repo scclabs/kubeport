@@ -1,9 +1,9 @@
 /**
- * Slide-over resource creation drawer supporting all 30 Layer 1 KubePort CRDs.
- *
- * Offers both a guided Form mode (with live cluster pickers for pools,
- * instance types, images, registries, etc.) and a full JSON Manifest mode
- * so operators can configure every advanced field without leaving the console.
+ * Volcengine Arco Slide-over Resource Creation Drawer supporting all 31
+ * Layer 1 KubePort CRDs:
+ *   - Guided Form mode with live cluster lookup dropdowns
+ *   - Full JSON Manifest mode via Server-Side Apply
+ *   - Sticky bottom footer bar (`取消` + `#1664ff` `立即创建`).
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -11,6 +11,8 @@ import { applyManifest, createKind, listFull } from "../api";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice } from "../ui";
 import { notify } from "../toast";
+import { CloseIcon } from "../icons";
+import { useI18n } from "../i18n";
 import {
   buildManifest,
   getPath,
@@ -45,6 +47,8 @@ export function CreateDrawer({
   onClose: () => void;
   onCreated: () => void;
 }) {
+  const { t, tRes } = useI18n();
+  const resTitle = tRes(def.id, def.kind);
   const [mode, setMode] = useState<"form" | "json">("form");
   const [name, setName] = useState("");
   const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
@@ -57,7 +61,6 @@ export function CreateDrawer({
   const [lookups, setLookups] = useState<Partial<Record<LookupSource, LookupOption[]>>>({});
   const defaultsKey = JSON.stringify(defaultValues ?? {});
 
-  // Escape closes the slide-over drawer cleanly.
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
@@ -68,7 +71,6 @@ export function CreateDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // Reset form cleanly whenever the selected kind changes.
   useEffect(() => {
     setName("");
     setTargetWs(workspace || workspaces[0] || "");
@@ -81,7 +83,6 @@ export function CreateDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [def.id, cluster, workspace, workspaces, defaultsKey]);
 
-  // Fetch only the lookup kinds referenced by this resource's fields.
   const neededLookups = useMemo(() => {
     const set = new Set<LookupSource>();
     for (const f of def.fields) {
@@ -220,38 +221,54 @@ export function CreateDrawer({
         className="drawer drawer-wide"
         role="dialog"
         aria-modal="true"
-        aria-label={`Create ${def.kind}`}
+        aria-label={`${t("common.create")} ${def.kind}`}
         onClick={(ev) => ev.stopPropagation()}
       >
         <header className="drawer-head">
           <div>
             <div className="eyebrow">
-              create · {def.apiVersion} · {def.namespaced ? "namespaced" : "cluster-scoped"}
+              {def.apiVersion} · {def.namespaced ? t("common.namespace") : t("cluster.scopeCluster")}
             </div>
-            <h2>New {def.kind}</h2>
+            <h2>{t("cluster.newResource", { label: resTitle, kind: def.kind })}</h2>
             <div className="card-meta">{def.description}</div>
           </div>
-          <div className="row">
-            <div className="tabs" role="tablist" aria-label="Creation mode">
-              <button role="tab" aria-selected={mode === "form"} onClick={() => setMode("form")}>
-                Form
-              </button>
-              <button role="tab" aria-selected={mode === "json"} onClick={switchToJSON}>
-                JSON Manifest
-              </button>
-            </div>
-            <button className="btn" onClick={onClose} aria-label="Close create drawer">
-              Close
-            </button>
-          </div>
+          <button
+            type="button"
+            className="icon-btn ghost"
+            onClick={onClose}
+            aria-label={t("common.close")}
+          >
+            <CloseIcon />
+          </button>
         </header>
+
+        <div className="drawer-tabs" role="tablist" aria-label="Creation mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "form"}
+            className={`drawer-tab ${mode === "form" ? "active" : ""}`.trim()}
+            onClick={() => setMode("form")}
+          >
+            {t("drawer.modeForm")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "json"}
+            className={`drawer-tab ${mode === "json" ? "active" : ""}`.trim()}
+            onClick={switchToJSON}
+          >
+            {t("drawer.modeJson")}
+          </button>
+        </div>
 
         <div className="drawer-body">
           {mode === "form" ? (
             <div className="stack">
               <div className="form-grid">
                 <div className="field">
-                  <label htmlFor="create-name">Name *</label>
+                  <label htmlFor="create-name">{t("common.name")} *</label>
                   <input
                     id="create-name"
                     type="text"
@@ -265,7 +282,7 @@ export function CreateDrawer({
                 </div>
                 {def.namespaced ? (
                   <div className="field">
-                    <label htmlFor="create-ws">Workspace (namespace) *</label>
+                    <label htmlFor="create-ws">{t("shell.workspaceFull")} *</label>
                     {workspaces.length > 0 ? (
                       <select
                         id="create-ws"
@@ -273,7 +290,7 @@ export function CreateDrawer({
                         disabled={busy}
                         onChange={(ev) => setTargetWs(ev.target.value)}
                       >
-                        <option value="">— select workspace —</option>
+                        <option value="">—</option>
                         {workspaces.map((w) => (
                           <option key={w} value={w}>
                             {w}
@@ -315,7 +332,7 @@ export function CreateDrawer({
               </div>
               {def.extraSpecDefaults ? (
                 <p className="mono muted" style={{ margin: 0 }}>
-                  Tip: switch to <strong>JSON Manifest</strong> to customize nested member jobs, sweeps, env, or volumes.
+                  Tip: switch to <strong>{t("drawer.modeJson")}</strong> to customize nested member jobs, sweeps, env, or volumes.
                 </p>
               ) : null}
             </div>
@@ -342,22 +359,26 @@ export function CreateDrawer({
           {apiErr ? (
             <Notice kind="error" message={`Could not create ${def.kind}.`} hint={errorLine(apiErr)} />
           ) : null}
-
-          <div className="spread" style={{ borderTop: "1px solid var(--hairline)", paddingTop: 12 }}>
-            <span className="mono faint">
-              target cluster: {cluster}
-              {def.namespaced && targetWs ? ` · namespace ${targetWs}` : ""}
-            </span>
-            <div className="row">
-              <button className="btn" disabled={busy} onClick={onClose}>
-                Cancel
-              </button>
-              <button className="btn primary" disabled={busy} onClick={handleSubmit}>
-                {busy ? "Submitting…" : mode === "form" ? `Create ${def.kind}` : "Apply Manifest"}
-              </button>
-            </div>
-          </div>
         </div>
+
+        <footer className="drawer-foot spread">
+          <span className="mono faint">
+            {t("shell.cluster")}: {cluster}
+            {def.namespaced && targetWs ? ` · ${targetWs}` : ""}
+          </span>
+          <div className="row">
+            <button className="btn" disabled={busy} onClick={onClose}>
+              {t("common.cancel")}
+            </button>
+            <button className="btn primary" disabled={busy} onClick={handleSubmit}>
+              {busy
+                ? t("drawer.submitting")
+                : mode === "form"
+                  ? t("drawer.submitCreate")
+                  : t("drawer.submitApply")}
+            </button>
+          </div>
+        </footer>
       </aside>
     </div>
   );
@@ -431,9 +452,6 @@ function FieldControl({
   if (field.type === "lookup") {
     const listId = `${id}-list`;
     const opts = lookupOptions ?? [];
-    // If the field picks a cluster image, allow free-text + datalist suggestions.
-    // For strict cluster CR references (pools, flavors, registries, etc.) render a
-    // datalist-backed input so users can pick from live objects OR type a value.
     return (
       <div className="field">
         <label htmlFor={id}>{labelText}</label>

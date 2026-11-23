@@ -22,6 +22,7 @@ import { useState } from "react";
 import { createKind, type ListResponse, type ProjectedObject } from "../api";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice, Pill } from "../ui";
+import { useI18n } from "../i18n";
 
 const MODES = ["BuildKit", "Commit", "Import", "Snapshot"] as const;
 type Mode = (typeof MODES)[number];
@@ -100,6 +101,8 @@ export function Builds({
   list: ListResponse<ProjectedObject> | undefined;
   onChanged: () => void;
 }) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
   const [mode, setMode] = useState<Mode>("BuildKit");
   const [target, setTarget] = useState("");
   const [contextURL, setContextURL] = useState("");
@@ -121,23 +124,43 @@ export function Builds({
 
   const submit = () => {
     if (!workspace) {
-      setFormError("select a workspace in the top bar: image builds run inside the tenant's build namespace");
+      setFormError(
+        zh
+          ? "请先在顶部切换栏选择一个工作空间：镜像构建需在租户命名空间内执行"
+          : "Select a workspace in the top bar: image builds run inside the tenant's build namespace",
+      );
       return;
     }
     if (!target.trim() || !validImage(target.trim())) {
-      setFormError("target image must be a registry reference, e.g. harbor.example.com/acme/train:v3");
+      setFormError(
+        zh
+          ? "目标镜像需为合法仓库引用，例如 harbor.example.com/acme/train:v3"
+          : "Target image must be a registry reference, e.g. harbor.example.com/acme/train:v3",
+      );
       return;
     }
     if (mode === "BuildKit" && !contextURL.trim()) {
-      setFormError("a BuildKit build needs a context: the git URL of the source tree");
+      setFormError(
+        zh
+          ? "BuildKit 构建需要填写源码 Git 仓库地址"
+          : "A BuildKit build needs a context: the git URL of the source tree",
+      );
       return;
     }
     if ((mode === "Commit" || mode === "Snapshot") && !sourceRef.trim()) {
-      setFormError(`a ${mode} build needs the devbox it snapshots`);
+      setFormError(
+        zh
+          ? `${mode} 构建需指定要快照的开发机名称`
+          : `A ${mode} build needs the devbox it snapshots`,
+      );
       return;
     }
     if (mode === "Import" && !base.trim()) {
-      setFormError("an import needs the external image to mirror");
+      setFormError(
+        zh
+          ? "Import 导入模式需填写外部源镜像地址"
+          : "An import needs the external image to mirror",
+      );
       return;
     }
     setFormError("");
@@ -176,7 +199,7 @@ export function Builds({
   return (
     <div className="card">
       <div className="spread" style={{ marginBottom: 10 }}>
-        <div className="eyebrow">submit an image build</div>
+        <div className="eyebrow">{zh ? "提交镜像构建任务 (ImageBuild)" : "Submit an image build"}</div>
         <div className="tabs" role="tablist" aria-label="Build mode">
           {MODES.map((m) => (
             <button key={m} role="tab" aria-selected={m === mode} disabled={busy} onClick={() => setMode(m)}>
@@ -187,7 +210,7 @@ export function Builds({
       </div>
       <div className="form-grid">
         <div className="field">
-          <label htmlFor="ib-target">Target image</label>
+          <label htmlFor="ib-target">{zh ? "目标镜像地址" : "Target image"}</label>
           <input
             id="ib-target"
             type="text"
@@ -202,7 +225,7 @@ export function Builds({
         {mode === "BuildKit" ? (
           <>
             <div className="field">
-              <label htmlFor="ib-context">Context (git URL)</label>
+              <label htmlFor="ib-context">{zh ? "构建上下文 (Git URL)" : "Context (git URL)"}</label>
               <input
                 id="ib-context"
                 type="text"
@@ -225,7 +248,7 @@ export function Builds({
               />
             </div>
             <div className="field">
-              <label htmlFor="ib-base">Base image</label>
+              <label htmlFor="ib-base">{zh ? "基础镜像 (可选)" : "Base image"}</label>
               <input
                 id="ib-base"
                 type="text"
@@ -240,7 +263,7 @@ export function Builds({
         ) : null}
         {mode === "Import" ? (
           <div className="field">
-            <label htmlFor="ib-source-image">Source image</label>
+            <label htmlFor="ib-source-image">{zh ? "外部源镜像" : "Source image"}</label>
             <input
               id="ib-source-image"
               type="text"
@@ -254,20 +277,20 @@ export function Builds({
         ) : null}
         {mode === "Commit" || mode === "Snapshot" ? (
           <div className="field">
-            <label htmlFor="ib-source-ref">Source devbox</label>
+            <label htmlFor="ib-source-ref">{zh ? "源开发机名称" : "Source devbox"}</label>
             <input
               id="ib-source-ref"
               type="text"
               value={sourceRef}
               disabled={busy}
               spellCheck={false}
-              placeholder="devbox name"
+              placeholder={zh ? "输入运行中的开发机名称" : "devbox name"}
               onChange={(ev) => setSourceRef(ev.target.value)}
             />
           </div>
         ) : null}
         <div className="field">
-          <label htmlFor="ib-platform">Platform</label>
+          <label htmlFor="ib-platform">{zh ? "目标架构" : "Platform"}</label>
           <input
             id="ib-platform"
             type="text"
@@ -279,10 +302,12 @@ export function Builds({
           />
         </div>
         <div className="field">
-          <label htmlFor="ib-replicate">Also mirror to</label>
+          <label htmlFor="ib-replicate">{zh ? "同步复制到对端仓库" : "Also mirror to"}</label>
           {peers.length === 0 ? (
-            <p className="mono muted" style={{ margin: 0 }}>
-              no peer registries configured on {cluster}; a sync can still be run from the table below
+            <p className="mono muted" style={{ margin: 0, fontSize: 12 }}>
+              {zh
+                ? `当前集群 ${cluster} 暂无对端仓库配置；配置后也可在下方列表中发起同步`
+                : `No peer registries configured on ${cluster}; a sync can still be run from the table below`}
             </p>
           ) : (
             <select
@@ -306,7 +331,7 @@ export function Builds({
         </div>
         <div className="form-action">
           <button className="btn primary" disabled={busy} onClick={submit}>
-            {busy ? "Submitting…" : "Submit build"}
+            {busy ? (zh ? "提交中…" : "Submitting…") : zh ? "提交构建" : "Submit build"}
           </button>
         </div>
       </div>
@@ -317,14 +342,19 @@ export function Builds({
       ) : null}
       {create.error ? (
         <div style={{ marginTop: 12 }}>
-          <Notice kind="error" message="The build was not submitted." hint={errorLine(create.error)} />
+          <Notice
+            kind="error"
+            message={zh ? "镜像构建提交失败" : "The build was not submitted."}
+            hint={errorLine(create.error)}
+          />
         </div>
       ) : null}
       {create.success ? <div className="mutation-ok mono">confirmed by {cluster}: {create.success}</div> : null}
       {list ? (
-        <p className="mono muted" style={{ margin: "12px 0 0" }}>
-          {list.total} build{list.total === 1 ? "" : "s"} in this tenant on {cluster}. A submitted build is Pending
-          until the controller schedules it; the phase below comes from the cluster, not from this page.
+        <p className="muted" style={{ margin: "10px 0 0", fontSize: 12 }}>
+          {zh
+            ? `当前工作空间共 ${list.total} 条构建记录（集群 ${cluster}）。提交后由集群内 image 控制器实时调度更新状态。`
+            : `${list.total} build${list.total === 1 ? "" : "s"} in this tenant on ${cluster}. Phase comes live from the cluster controller.`}
         </p>
       ) : null}
     </div>
@@ -352,6 +382,8 @@ export function SyncAction({
   peers: RegistryPeer[];
   onChanged: () => void;
 }) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
   const [peer, setPeer] = useState(peers[0]?.target ?? "");
   const effectivePeer = peer && peers.some((p) => p.target === peer) ? peer : (peers[0]?.target ?? "");
   const sync = useMutation(
@@ -378,14 +410,15 @@ export function SyncAction({
   );
 
   if (peers.length === 0) {
-    return <span className="mono faint">no peers</span>;
+    return null;
   }
   return (
-    <span className="row" style={{ justifyContent: "flex-end" }}>
+    <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
       <select
         aria-label={`Sync ${targetImage} to`}
         value={effectivePeer}
         disabled={sync.pending}
+        style={{ height: 24, fontSize: 12, padding: "0 20px 0 6px" }}
         onChange={(ev) => setPeer(ev.target.value)}
       >
         {peers.map((p) => (
@@ -395,15 +428,16 @@ export function SyncAction({
         ))}
       </select>
       <button
-        className="btn"
+        type="button"
+        className="ve-link-action"
         disabled={sync.pending || !effectivePeer}
         onClick={() => sync.run(`synced ${targetImage} to ${effectivePeer}`, effectivePeer)}
         title={`Mirror ${targetImage} to ${effectivePeer}`}
       >
-        {sync.pending ? "Syncing…" : "Sync"}
+        {sync.pending ? (zh ? "同步中…" : "Syncing…") : zh ? "同步" : "Sync"}
       </button>
       {sync.error ? <Pill label={sync.error.code} tone="failed" /> : null}
-      {sync.success ? <Pill label="sync submitted" tone="ready" /> : null}
+      {sync.success ? <Pill label={zh ? "已提交" : "submitted"} tone="ready" /> : null}
     </span>
   );
 }

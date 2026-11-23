@@ -20,6 +20,8 @@
 import { useEffect, useRef, useState } from "react";
 import { sandboxExecURL } from "./api";
 import { Notice, Pill } from "./ui";
+import { CloseIcon } from "./icons";
+import { useI18n } from "./i18n";
 
 /** How long a handshake may take before we call the route absent. */
 const HANDSHAKE_TIMEOUT_MS = 6_000;
@@ -120,6 +122,8 @@ export interface TerminalDrawerProps {
 }
 
 export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps) {
+  const { locale, t } = useI18n();
+  const zh = locale === "zh";
   const [claim, setClaim] = useState("");
   const [connectTo, setConnectTo] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -177,13 +181,13 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
 
   const status =
     phase === "open" ? (
-      <Pill label="attached" tone="live" />
+      <Pill label={zh ? "已连接" : "attached"} tone="live" />
     ) : phase === "connecting" ? (
-      <Pill label="dialling" tone="degraded" />
+      <Pill label={zh ? "连接中" : "dialling"} tone="degraded" />
     ) : phase === "unavailable" ? (
-      <Pill label="endpoint unavailable" tone="failed" />
+      <Pill label={zh ? "端点未开放" : "endpoint unavailable"} tone="failed" />
     ) : (
-      <Pill label="idle" />
+      <Pill label={zh ? "待连接" : "idle"} />
     );
 
   return (
@@ -192,31 +196,31 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
         className="drawer"
         role="dialog"
         aria-modal="true"
-        aria-label="Web terminal"
+        aria-label={t("shell.openTerminal")}
         onClick={(ev) => ev.stopPropagation()}
       >
         <header className="drawer-head">
           <div>
-            <div className="eyebrow">web terminal</div>
-            <h2>Sandbox claim</h2>
+            <div className="eyebrow">{zh ? "Web 终端 (Sandbox Exec)" : "Web terminal"}</div>
+            <h2>{zh ? "连接沙箱实例" : "Sandbox claim"}</h2>
           </div>
-          <div className="row">
+          <div className="row" style={{ gap: 8 }}>
             {status}
-            <button className="btn" onClick={onClose} aria-label="Close terminal">
-              Close
+            <button type="button" className="drawer-close-btn" onClick={onClose} aria-label={t("common.close")}>
+              <CloseIcon />
             </button>
           </div>
         </header>
 
         <div className="drawer-body">
           <div className="field">
-            <label htmlFor="terminal-claim">sandbox claim</label>
+            <label htmlFor="terminal-claim">{zh ? "沙箱申请名称 (SandboxClaim)" : "Sandbox claim"}</label>
             <div className="row">
               <input
                 id="terminal-claim"
                 ref={claimInput}
                 type="text"
-                placeholder="claim name"
+                placeholder={zh ? "输入 SandboxClaim 名称" : "claim name"}
                 value={claim}
                 spellCheck={false}
                 autoComplete="off"
@@ -229,11 +233,13 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
                 }}
               />
               <button className="btn primary" onClick={dial} disabled={phase === "connecting"}>
-                {phase === "open" ? "Reattach" : "Connect"}
+                {phase === "open" ? (zh ? "重新连接" : "Reattach") : zh ? "连接" : "Connect"}
               </button>
             </div>
-            <p className="mono muted" style={{ margin: "4px 0 0" }}>
-              workspace {workspace || "— (cluster default)"} · the claim must exist on the cluster you are viewing
+            <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+              {zh
+                ? `工作空间：${workspace || "—（集群默认）"} · 实例须存在于当前所选集群`
+                : `workspace ${workspace || "— (cluster default)"} · the claim must exist on the cluster you are viewing`}
             </p>
           </div>
 
@@ -241,7 +247,7 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
             <div className="stack">
               <Notice
                 kind="error"
-                message="Terminal endpoint not available on this hub."
+                message={zh ? "当前 Hub 暂未开放 WebSocket 终端直连端点。" : "Terminal endpoint not available on this hub."}
                 hint={
                   detail
                     ? `${detail} — GET /api/v1/sandboxclaims/{name}:exec is not served yet`
@@ -250,13 +256,13 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
               />
               <div className="card" style={{ padding: 12 }}>
                 <div className="eyebrow" style={{ marginBottom: 6 }}>
-                  attempted endpoint
+                  {zh ? "尝试握手的端点" : "attempted endpoint"}
                 </div>
                 <code className="mono" style={{ wordBreak: "break-all" }}>
                   {url}
                 </code>
                 <div className="eyebrow" style={{ margin: "14px 0 6px" }}>
-                  works today
+                  {zh ? "当前可用 CLI 命令" : "works today"}
                 </div>
                 <pre className="mono" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
                   {`kpctl sandbox exec ${connectTo}${workspace ? ` --workspace ${workspace}` : ""} -- /bin/bash`}
@@ -266,14 +272,15 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
           ) : phase === "open" ? (
             <div className="card" style={{ padding: 12 }}>
               <div className="eyebrow" style={{ marginBottom: 6 }}>
-                attached
+                {zh ? "已建立连接" : "attached"}
               </div>
               <code className="mono" style={{ wordBreak: "break-all" }}>
                 {url}
               </code>
-              <p className="mono muted" style={{ margin: "10px 0 0" }}>
-                The stream is byte-oriented; once the hub serves this route, keystrokes and output flow over this socket
-                with no further console change.
+              <p className="muted" style={{ margin: "10px 0 0", fontSize: 12 }}>
+                {zh
+                  ? "WebSocket 字节流已就绪；当 Hub 启用该路由后，终端按键与标准输出将直接通过此连接双向传输。"
+                  : "The stream is byte-oriented; once the hub serves this route, keystrokes and output flow over this socket with no further console change."}
               </p>
             </div>
           ) : (
@@ -282,10 +289,20 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
                 <span className="muted">dialling {url} …</span>
               ) : (
                 <span className="muted">
-                  Enter a sandbox claim name from the Sandboxes tab and press Connect.
-                  <br />
-                  The drawer attaches over WebSocket; if this hub does not serve the route it says so instead of
-                  waiting.
+                  {zh ? (
+                    <>
+                      请在上方输入「AI 沙箱 → 沙箱申请」中的实例名称并点击「连接」。
+                      <br />
+                      抽屉将发起 WebSocket 握手；若当前 Hub 未暴露该路由，将在数秒内明确提示并给出等效 `kpctl` 命令。
+                    </>
+                  ) : (
+                    <>
+                      Enter a sandbox claim name from the Sandboxes tab and press Connect.
+                      <br />
+                      The drawer attaches over WebSocket; if this hub does not serve the route it says so instead of
+                      waiting.
+                    </>
+                  )}
                 </span>
               )}
             </div>

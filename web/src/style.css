@@ -1,23 +1,39 @@
-/* KubePort Hub Console — Volcengine Machine Learning Platform (Arco Design) Aesthetic
+/* KubePort Hub Console — Volcengine Machine Learning Platform (Arco Design) UI
  *
- * Design tokens aligned directly with Volcengine MLP Console:
+ * Aligned pixel-for-pixel with the logged-in Volcengine Machine Learning Platform
+ * (`https://console.volcengine.com/ml-platform`) across Layer 1 (`standalone`)
+ * and Layer 2 (`fleet`):
  *   - Primary Brand Blue: #1664ff (hover #387bff, active #0e4fd8, soft rgba(22,100,255,0.08))
- *   - Global 48px Top Console Bar (#ffffff, border-bottom #eaedf1) hosting brand,
- *     overview pill, inline Tenant / Workspace / Cluster context selectors, global
- *     ⌘K quick jump, language & theme controls, Web Terminal, Global Config, and user avatar.
- *   - 216px Left Product Sidebar (#f6f8fa) with monochrome vector icons and soft-blue
- *     selected states (rgba(22,100,255,0.08) + #1664ff text).
- *   - Crisp 4px-radius buttons/inputs, #f6f8fa 40px data table headers with vertical
- *     dividers, clickable #1664ff resource names, soft-blue info banners, and
- *     3-column gradient quick-start cards on the Overview page.
- *   - Full light & dark mode parity via CSS custom properties.
+ *   - 48px Global Top Console Bar (#ffffff, subtle hairline #eaedf1) with far-left
+ *     hamburger toggle, brand prism, soft-blue `🏠 总览` pill, Volcengine `◇` scope
+ *     and `📍` cluster/region selectors, full-pill global search (`⌘K`), live status,
+ *     Web Terminal, Global Config, theme & language controls, and circular avatar.
+ *   - 200px Left Product Sidebar (#f6f8fa, collapsible to 52px icon rail) with
+ *     24px circular AI brain emblem (`机器学习平台`), 36px indented menu items,
+ *     12px muted non-cluttered group labels, soft-blue `Beta` pill, and 40px
+ *     bottom collapse bar (`volc-menu-collapse-btn`).
+ *   - Inner List Pages: clean 18px PageHeader -> Arco Card Sub-Tabs (`border-top: 2px solid #1664ff`)
+ *     -> ActionFilterBar (`+ 创建...` left + inline divider filter tabs, right
+ *     `[名称 ▾ | 输入…以搜索 🔍]` composite search + 32x32 `#f6f8fa` refresh button)
+ *     -> Volcengine Arco Data Table (`#f6f8fa` 40px header with vertical hairlines,
+ *     persistent `<thead>`, two-line `#1664ff` name/ID cells, `StatusBadge`, sticky
+ *     right `#1664ff` text action links, `EMPTY` illustration + lightbulb guide box,
+ *     and right-aligned Arco pagination).
+ *   - Overview Dashboard (`概览页`): top full-bleed soft-blue capability strip,
+ *     periwinkle-to-white hero wash, interactive `快速入门 | 深度使用` tabs with
+ *     hover-accordion 3-column diagonal gradient cards (`256deg`), KPI cards, and
+ *     soft-grey `#f6f8fa` dual-column panels.
+ *   - Global Config (`全局配置`): stacked Volcengine service cards + right-hand
+ *     sticky Anchor TOC rail.
+ *   - Full Light & Dark mode parity.
  */
 
 :root {
   /* Core Volcengine / Arco Neutrals */
   --ink: #0c0d0e;
+  --ink-menu: #020814;
   --body: #42464e;
-  --mute: #737a87;
+  --mute: #80838a;
   --faint: #a0a6b3;
 
   /* Volcengine Brand & Semantic Palette */
@@ -25,40 +41,26 @@
   --ve-blue-hover: #387bff;
   --ve-blue-active: #0e4fd8;
   --ve-blue-soft: rgba(22, 100, 255, 0.08);
-  --ve-blue-surface: #f3f7ff;
+  --ve-blue-surface: #f2f6ff;
   --ve-blue-border: #bed5ff;
 
   --ve-green: #00b42a;
-  --ve-green-soft: rgba(0, 180, 42, 0.11);
+  --ve-green-soft: #e8ffea;
   --ve-green-deep: #009a29;
 
   --ve-orange: #ff7d00;
-  --ve-orange-soft: rgba(255, 125, 0, 0.12);
+  --ve-orange-soft: #fff7e8;
   --ve-orange-deep: #d25f00;
 
   --ve-red: #f53f3f;
-  --ve-red-soft: rgba(245, 63, 63, 0.11);
+  --ve-red-soft: #ffece8;
   --ve-red-deep: #cb2634;
 
   --ve-teal: #0fc6c2;
   --ve-purple: #722ed1;
-  --ve-indigo: #4f5ef7;
+  --ve-indigo: #5375ff;
 
-  /* Semantic aliases preserved for existing views & drawers */
-  --mac-blue: var(--ve-blue);
-  --mac-blue-hover: var(--ve-blue-hover);
-  --mac-blue-soft: var(--ve-blue-soft);
-  --mac-green: var(--ve-green);
-  --mac-green-soft: var(--ve-green-soft);
-  --mac-green-deep: var(--ve-green-deep);
-  --mac-orange: var(--ve-orange);
-  --mac-orange-soft: var(--ve-orange-soft);
-  --mac-orange-deep: var(--ve-orange-deep);
-  --mac-red: var(--ve-red);
-  --mac-red-soft: var(--ve-red-soft);
-  --mac-teal: var(--ve-teal);
-  --mac-purple: var(--ve-purple);
-
+  /* Semantic aliases */
   --link: var(--ve-blue);
   --link-deep: var(--ve-blue-active);
   --link-soft: var(--ve-blue-soft);
@@ -69,24 +71,24 @@
   --warning-deep: var(--ve-orange-deep);
   --error: var(--ve-red);
   --error-soft: var(--ve-red-soft);
-  --harbor: var(--ve-orange);
-  --harbor-soft: var(--ve-orange-soft);
   --violet: var(--ve-purple);
 
   /* Surfaces */
   --topbar-bg: #ffffff;
   --sidebar-bg: #f6f8fa;
   --sidebar-hover: rgba(12, 13, 14, 0.045);
-  --canvas: #f7f8fa;
+  --canvas: #f6f8fa;
   --surface: #ffffff;
   --elevated: #ffffff;
   --table-head-bg: #f6f8fa;
-  --zebra: #ffffff;
   --row-hover: #f7f9fc;
   --row-selected: #edf4ff;
-  --statusbar-bg: #f6f8fa;
   --control-bg: #f2f3f5;
   --control-hover: #e5e6eb;
+
+  /* Hero Atmospheric Wash */
+  --hero-strip-bg: linear-gradient(92deg, #e9f2ff 0%, #f3f7ff 58%, #eaf2ff 100%);
+  --hero-wash-bg: linear-gradient(180deg, #f1f6ff 0%, #f8faff 210px, #ffffff 340px);
 
   /* Borders */
   --hairline: #eaedf1;
@@ -94,7 +96,7 @@
   --hairline-strong: #dde2e9;
   --hairline-hover: #c5ccd6;
 
-  /* Arco / Volcengine Geometry */
+  /* Volcengine / Arco Geometry */
   --radius-xs: 2px;
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -109,12 +111,13 @@
   --space-6: 24px;
   --space-7: 32px;
 
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-sans: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans GB", "Microsoft YaHei", "Inter", Helvetica, Arial, sans-serif;
   --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --shadow-seg: 0 1px 2px rgba(12, 13, 14, 0.08);
   --shadow-card: 0 1px 2px rgba(12, 13, 14, 0.03);
   --shadow-pop: 0 8px 28px rgba(12, 13, 14, 0.12), 0 2px 6px rgba(12, 13, 14, 0.05);
+  --shadow-sticky-left: -6px 0 10px -6px rgba(12, 13, 14, 0.08);
 
   color-scheme: light;
   font-family: var(--font-sans);
@@ -125,6 +128,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --ink: #f2f3f5;
+    --ink-menu: #f2f3f5;
     --body: #c9cdd4;
     --mute: #86909c;
     --faint: #5c6370;
@@ -133,7 +137,7 @@
     --ve-blue-hover: #5e96ff;
     --ve-blue-active: #6aa1ff;
     --ve-blue-soft: rgba(60, 126, 255, 0.16);
-    --ve-blue-surface: rgba(60, 126, 255, 0.11);
+    --ve-blue-surface: rgba(60, 126, 255, 0.12);
     --ve-blue-border: rgba(60, 126, 255, 0.34);
 
     --ve-green: #23c343;
@@ -149,23 +153,20 @@
     --ve-purple: #9b6cf6;
     --ve-indigo: #7c87ff;
 
-    --link: var(--ve-blue);
-    --link-deep: var(--ve-blue-active);
-    --link-soft: var(--ve-blue-soft);
-
     --topbar-bg: #17181c;
     --sidebar-bg: #1b1d22;
     --sidebar-hover: rgba(255, 255, 255, 0.06);
-    --canvas: #141519;
+    --canvas: #1d1f26;
     --surface: #141519;
     --elevated: #1c1e24;
-    --table-head-bg: #20222a;
-    --zebra: #141519;
+    --table-head-bg: #1f2229;
     --row-hover: #21242c;
     --row-selected: rgba(60, 126, 255, 0.16);
-    --statusbar-bg: #181a1f;
     --control-bg: #252831;
     --control-hover: #303440;
+
+    --hero-strip-bg: linear-gradient(92deg, rgba(60, 126, 255, 0.16) 0%, rgba(60, 126, 255, 0.07) 100%);
+    --hero-wash-bg: linear-gradient(180deg, rgba(60, 126, 255, 0.09) 0%, #141519 280px);
 
     --hairline: #2b2e38;
     --hairline-soft: #22252e;
@@ -175,6 +176,7 @@
     --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.4);
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-pop: 0 12px 36px rgba(0, 0, 0, 0.6);
+    --shadow-sticky-left: -6px 0 12px -6px rgba(0, 0, 0, 0.5);
 
     color-scheme: dark;
   }
@@ -182,6 +184,7 @@
 
 :root[data-theme="dark"] {
   --ink: #f2f3f5;
+  --ink-menu: #f2f3f5;
   --body: #c9cdd4;
   --mute: #86909c;
   --faint: #5c6370;
@@ -190,7 +193,7 @@
   --ve-blue-hover: #5e96ff;
   --ve-blue-active: #6aa1ff;
   --ve-blue-soft: rgba(60, 126, 255, 0.16);
-  --ve-blue-surface: rgba(60, 126, 255, 0.11);
+  --ve-blue-surface: rgba(60, 126, 255, 0.12);
   --ve-blue-border: rgba(60, 126, 255, 0.34);
 
   --ve-green: #23c343;
@@ -206,23 +209,20 @@
   --ve-purple: #9b6cf6;
   --ve-indigo: #7c87ff;
 
-  --link: var(--ve-blue);
-  --link-deep: var(--ve-blue-active);
-  --link-soft: var(--ve-blue-soft);
-
   --topbar-bg: #17181c;
   --sidebar-bg: #1b1d22;
   --sidebar-hover: rgba(255, 255, 255, 0.06);
-  --canvas: #141519;
+  --canvas: #1d1f26;
   --surface: #141519;
   --elevated: #1c1e24;
-  --table-head-bg: #20222a;
-  --zebra: #141519;
+  --table-head-bg: #1f2229;
   --row-hover: #21242c;
   --row-selected: rgba(60, 126, 255, 0.16);
-  --statusbar-bg: #181a1f;
   --control-bg: #252831;
   --control-hover: #303440;
+
+  --hero-strip-bg: linear-gradient(92deg, rgba(60, 126, 255, 0.16) 0%, rgba(60, 126, 255, 0.07) 100%);
+  --hero-wash-bg: linear-gradient(180deg, rgba(60, 126, 255, 0.09) 0%, #141519 280px);
 
   --hairline: #2b2e38;
   --hairline-soft: #22252e;
@@ -232,6 +232,7 @@
   --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.4);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-pop: 0 12px 36px rgba(0, 0, 0, 0.6);
+  --shadow-sticky-left: -6px 0 12px -6px rgba(0, 0, 0, 0.5);
 
   color-scheme: dark;
 }
@@ -262,24 +263,24 @@ a {
 }
 a:hover {
   color: var(--ve-blue-hover);
-  text-decoration: underline;
+  text-decoration: none;
 }
 
 h1,
 h2,
 h3 {
   margin: 0;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-weight: 500;
+  letter-spacing: -0.01em;
   color: var(--ink);
 }
 h1 {
-  font-size: 20px;
-  line-height: 28px;
+  font-size: 18px;
+  line-height: 26px;
 }
 h2 {
   font-size: 16px;
-  line-height: 22px;
+  line-height: 24px;
 }
 h3 {
   font-size: 14px;
@@ -320,9 +321,10 @@ h3 {
 .topbar {
   flex: 0 0 48px;
   height: 48px;
-  padding: 0 14px;
+  padding: 0 14px 0 10px;
   background: var(--topbar-bg);
   border-bottom: 1px solid var(--hairline);
+  box-shadow: 0 1px 2px rgba(12, 13, 14, 0.02);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -339,6 +341,12 @@ h3 {
   flex: 1 1 auto;
 }
 
+.topbar-menu-btn {
+  width: 32px;
+  height: 32px;
+  color: var(--ink);
+}
+
 .topbar-brand {
   display: inline-flex;
   align-items: center;
@@ -348,56 +356,48 @@ h3 {
   padding-right: 4px;
 }
 .topbar-brand:hover {
-  text-decoration: none;
   color: var(--ink);
 }
 .topbar-brand-name {
-  font-size: 14.5px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--ink);
   white-space: nowrap;
 }
 
+/* Volcengine Soft-Blue `🏠 总览` Pill (`#edf3ff` + `#1664ff`) */
 .topbar-home-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 26px;
   padding: 0 10px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
   font-weight: 500;
-  color: var(--body);
-  background: transparent;
+  color: var(--ve-blue);
+  background: var(--ve-blue-soft);
   white-space: nowrap;
   flex: 0 0 auto;
   transition: background 110ms ease, color 110ms ease;
 }
 .topbar-home-pill:hover {
-  background: var(--control-bg);
-  color: var(--ink);
-  text-decoration: none;
+  background: rgba(22, 100, 255, 0.14);
+  color: var(--ve-blue);
 }
 .topbar-home-pill.active {
-  background: var(--ve-blue-soft);
+  background: rgba(22, 100, 255, 0.13);
   color: var(--ve-blue);
-  font-weight: 550;
-}
-
-.topbar-divider {
-  width: 1px;
-  height: 16px;
-  background: var(--hairline-strong);
-  flex: 0 0 1px;
-  margin: 0 2px;
+  font-weight: 600;
 }
 
 .topbar-scopes {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
+  margin-left: 4px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -409,36 +409,33 @@ h3 {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 30px;
   padding: 0 8px;
   border-radius: var(--radius-sm);
-  border: 1px solid transparent;
   background: transparent;
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
   flex: 0 1 auto;
   min-width: 0;
-  transition: border-color 110ms ease, background 110ms ease;
+  cursor: pointer;
+  transition: background 110ms ease;
 }
 .topbar-scope:hover:not(.is-static),
 .topbar-scope:focus-within:not(.is-static) {
-  border-color: var(--hairline);
   background: var(--control-bg);
 }
 .topbar-scope.is-static {
   cursor: default;
-  background: var(--sidebar-bg);
-  border-color: var(--hairline-soft);
 }
-.topbar-scope-k {
-  font-size: 11px;
-  color: var(--mute);
+.topbar-scope-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--body);
   flex: 0 0 auto;
-  white-space: nowrap;
 }
 .topbar-scope-v {
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 13px;
+  font-weight: 400;
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -448,16 +445,16 @@ h3 {
 .topbar-scope select,
 .topbar-scope input[type="text"],
 .topbar-scope input {
-  height: 24px;
+  height: 26px;
   border: 0;
   background: transparent;
   padding: 0 2px 0 0;
-  font-size: 12.5px;
-  font-weight: 550;
+  font-size: 13px;
+  font-weight: 400;
   color: var(--ink);
   outline: none;
   cursor: pointer;
-  max-width: 175px;
+  max-width: 185px;
   box-shadow: none;
 }
 .topbar-scope select:hover,
@@ -465,7 +462,7 @@ h3 {
   border-color: transparent;
 }
 .topbar-scope input {
-  width: 110px;
+  width: 120px;
   cursor: text;
 }
 .topbar-scope select:focus-visible,
@@ -473,27 +470,26 @@ h3 {
   outline: none;
 }
 
-/* Centered Global Search Trigger */
+/* Volcengine Rounded Pill Global Search Box (`border-radius: 999px`) */
 .topbar-search {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  width: 240px;
-  flex: 0 1 240px;
+  width: 248px;
+  flex: 0 1 248px;
   height: 30px;
-  padding: 0 8px 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--hairline);
-  background: var(--sidebar-bg);
+  padding: 0 10px 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
   color: var(--mute);
   font: inherit;
   font-size: 12.5px;
   cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  transition: border-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
 }
 .topbar-search:hover {
-  border-color: var(--ve-blue-border);
-  background: var(--surface);
+  border-color: var(--ve-blue);
   color: var(--ink);
 }
 .topbar-search-placeholder {
@@ -507,23 +503,52 @@ h3 {
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex: 0 0 auto;
+}
+
+.topbar-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline);
+  background: var(--sidebar-bg);
+  color: var(--body);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 100ms ease, background 100ms ease;
+}
+.topbar-live-pill:hover {
+  border-color: var(--hairline-hover);
+  background: var(--control-bg);
+}
+.topbar-live-pill.is-paused {
+  background: var(--ve-orange-soft);
+  border-color: rgba(255, 125, 0, 0.25);
+  color: var(--ve-orange-deep);
 }
 
 .topbar-text-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   height: 28px;
   padding: 0 9px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--body);
+  color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
   text-decoration: none;
@@ -531,12 +556,43 @@ h3 {
 }
 .topbar-text-btn:hover {
   background: var(--control-bg);
-  color: var(--ink);
-  text-decoration: none;
+  color: var(--ve-blue);
 }
 .topbar-text-btn.active {
-  background: var(--ve-blue-soft);
   color: var(--ve-blue);
+  font-weight: 500;
+}
+
+/* Volcengine topbar blue `中文` / `EN` button */
+.topbar-lang-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ve-blue);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.topbar-lang-btn:hover {
+  background: var(--ve-blue-soft);
+}
+.topbar-lang-btn.is-auto::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ve-blue);
 }
 
 .topbar-avatar {
@@ -544,7 +600,7 @@ h3 {
   align-items: center;
   gap: 6px;
   height: 30px;
-  padding: 2px 6px 2px 3px;
+  padding: 2px 4px;
   border-radius: var(--radius-pill);
   color: var(--ink);
   text-decoration: none;
@@ -552,29 +608,28 @@ h3 {
 }
 .topbar-avatar:hover {
   background: var(--control-bg);
-  text-decoration: none;
 }
 .avatar-circle {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--ve-blue), #4e89ff);
-  color: #ffffff;
-  font-size: 11.5px;
-  font-weight: 650;
+  background: #cbd8ff;
+  color: #1648c7;
+  font-size: 12px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 24px;
 }
 
-/* ---- Two-Pane Body Shell Below Topbar ----------------------------------- */
+/* ---- Two-Pane Body Shell Below Topbar (200px Volcengine Sider) ---------- */
 
 .shell {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-columns: 200px minmax(0, 1fr);
   width: 100%;
   overflow: hidden;
   background: var(--surface);
@@ -582,10 +637,10 @@ h3 {
 }
 
 .shell.sidebar-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr);
+  grid-template-columns: 52px minmax(0, 1fr);
 }
 
-/* ---- Volcengine Left Product Sidebar (#f6f8fa) -------------------------- */
+/* ---- Volcengine Left Product Sidebar (#f6f8fa, 200px) ------------------- */
 
 .sidebar {
   background: var(--sidebar-bg);
@@ -599,184 +654,136 @@ h3 {
   user-select: none;
 }
 
-.shell.sidebar-collapsed .sidebar {
-  border-right-width: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
 .sidebar-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 48px;
-  flex: 0 0 48px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--hairline-soft);
+  height: 58px;
+  flex: 0 0 58px;
+  padding: 0 16px;
+}
+.sidebar.is-rail .sidebar-head {
+  justify-content: center;
+  padding: 0;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  color: var(--ink);
+  gap: 10px;
+  color: var(--ink-menu);
   min-width: 0;
 }
 .brand:hover {
-  text-decoration: none;
-  color: var(--ink);
+  color: var(--ink-menu);
 }
-
-.brand-mark {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  flex: 0 0 24px;
-  background: linear-gradient(135deg, #1664ff 0%, #4080ff 60%, #14c9c9 100%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 700;
-}
-
 .brand-name {
-  font-weight: 600;
-  font-size: 14px;
-  letter-spacing: -0.01em;
-  line-height: 1.2;
-  color: var(--ink);
+  font-weight: 500;
+  font-size: 15.5px;
+  line-height: 24px;
+  color: var(--ink-menu);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.brand-tag {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--control-bg);
-  color: var(--mute);
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-.brand-tag.is-l1 {
-  background: var(--ve-green-soft);
-  color: var(--ve-green-deep);
-}
-.brand-tag.is-l2 {
-  background: var(--ve-blue-soft);
-  color: var(--ve-blue);
 }
 
 /* Scrollable Sidebar Menu */
 .nav {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 10px 8px 14px;
+  padding: 2px 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
+}
+.sidebar.is-rail .nav {
+  padding: 4px 8px 14px;
+  align-items: center;
 }
 
 .nav::-webkit-scrollbar {
-  width: 5px;
+  width: 4px;
 }
 .nav::-webkit-scrollbar-thumb {
-  background: rgba(134, 144, 156, 0.25);
+  background: rgba(134, 144, 156, 0.24);
   border-radius: 99px;
 }
 
 .nav-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-top: 10px;
+  gap: 4px;
+  margin-top: 6px;
+  width: 100%;
 }
 
-.nav-group-head {
+/* Volcengine `arco-menu-group-title` (28px, 12px, #80838a, non-cluttered) */
+.nav-group-label {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  width: 100%;
-  border: 0;
-  background: transparent;
-  padding: 6px 10px 4px;
-  cursor: pointer;
-  color: var(--mute);
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  text-align: left;
-  border-radius: var(--radius-sm);
-  transition: color 100ms ease;
-}
-.nav-group-head:hover {
-  color: var(--ink);
-}
-.nav-group-title {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
-  min-width: 0;
+  height: 28px;
+  padding: 0 12px;
+  color: var(--mute);
+  font-size: 12px;
+  font-weight: 400;
 }
+
+.nav-rail-divider {
+  width: 24px;
+  height: 1px;
+  margin: 4px auto;
+  background: var(--hairline);
+}
+
 .nav-beta-tag {
   display: inline-flex;
   align-items: center;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(135deg, rgba(79, 94, 247, 0.14), rgba(114, 46, 209, 0.14));
-  border: 1px solid rgba(79, 94, 247, 0.22);
-  color: var(--ve-indigo);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--ve-blue-soft);
+  color: var(--ve-blue);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1;
-  flex: 0 0 auto;
-}
-.nav-group-head .chev {
-  font-size: 10px;
-  opacity: 0.7;
-  transition: transform 140ms ease;
-}
-.nav-group-head .chev.collapsed {
-  transform: rotate(-90deg);
+  margin-right: auto;
 }
 
 .nav-group-items {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
-/* Volcengine Sidebar Item: 34px height, 4px radius, soft-blue active state */
+/* Volcengine `arco-menu-item` (36px height, 4px radius, rgba(22,100,255,0.08) selected) */
 .nav-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 34px;
-  padding: 0 10px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: var(--radius-sm);
-  color: var(--ink);
+  color: var(--ink-menu);
   font-size: 13px;
-  font-weight: 450;
+  font-weight: 400;
   text-decoration: none;
   transition: background 90ms ease, color 90ms ease;
 }
+.nav-item.is-rail {
+  width: 36px;
+  padding: 0;
+  justify-content: center;
+}
 .nav-item:hover {
   background: var(--sidebar-hover);
-  text-decoration: none;
-  color: var(--ink);
+  color: var(--ink-menu);
 }
 .nav-item.active {
   background: var(--ve-blue-soft);
   color: var(--ve-blue);
-  font-weight: 550;
+  font-weight: 500;
 }
 .nav-item.active:hover {
   background: var(--ve-blue-soft);
@@ -786,17 +793,33 @@ h3 {
 .nav-item-left {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
   flex: 1 1 auto;
 }
+.nav-item.is-rail .nav-item-left {
+  flex: 0 0 auto;
+  justify-content: center;
+}
 .nav-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Monochrome Volcengine Sidebar Icon */
+/* Small `#1664ff` dot beside `开发机 •` / `自定义任务 •` in Volcengine MLP */
+.nav-feature-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ve-blue);
+  flex: 0 0 5px;
+}
+
 .nav-icon {
   width: 16px;
   height: 16px;
@@ -807,10 +830,6 @@ h3 {
   color: var(--body);
   transition: color 90ms ease;
 }
-.nav-icon svg {
-  width: 14px;
-  height: 14px;
-}
 .nav-item:hover .nav-icon {
   color: var(--ink);
 }
@@ -819,7 +838,7 @@ h3 {
   color: var(--ve-blue);
 }
 
-/* Soft-tinted Icon Tile for Secondary Quick-Action Cards */
+/* Soft-tinted Icon Tile */
 .nav-tile {
   width: 34px;
   height: 34px;
@@ -842,7 +861,7 @@ h3 {
   color: var(--ve-green-deep);
 }
 .nav-tile-indigo {
-  background: rgba(79, 94, 247, 0.11);
+  background: rgba(83, 117, 255, 0.12);
   color: var(--ve-indigo);
 }
 .nav-tile-teal {
@@ -881,63 +900,61 @@ h3 {
 }
 
 .cluster-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--faint);
-  flex: 0 0 7px;
+  flex: 0 0 6px;
 }
 .cluster-dot.on {
   background: var(--ve-green);
 }
 
-/* Compact Sidebar Footer */
+/* Volcengine 40px Bottom Collapse Bar (`volc-menu-collapse-btn`) */
 .sidebar-foot {
-  flex: 0 0 auto;
-  padding: 10px 12px;
+  flex: 0 0 40px;
+  height: 40px;
+  padding: 0 12px;
   border-top: 1px solid var(--hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
+.sidebar.is-rail .sidebar-foot {
+  justify-content: center;
+  padding: 0;
+}
 
-.sidebar-foot-meta {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.sidebar-foot-title-row {
-  display: flex;
+.sidebar-collapse-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--body);
+  cursor: pointer;
+  padding: 0;
+  transition: background 100ms ease, color 100ms ease;
 }
-.sidebar-foot-title {
-  font-size: 12px;
-  font-weight: 600;
+.sidebar-collapse-btn:hover {
+  background: var(--sidebar-hover);
   color: var(--ink);
-  line-height: 1.3;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sidebar-foot-sub {
-  font-size: 11px;
-  color: var(--mute);
-  line-height: 1.3;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.sidebar-foot-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
 }
 
-/* ---- Right Workspace Pane (View Toolbar + Scrollable Canvas + Status) --- */
+.sidebar-foot-ver {
+  font-size: 11px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Right Content Workspace Pane --------------------------------------- */
 
 .workspace-pane {
   display: flex;
@@ -949,11 +966,331 @@ h3 {
   overflow: hidden;
 }
 
-/* View Page Header Bar (aligned with Volcengine page title + controls bar) */
+.pane-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+
+.pane-pad {
+  padding: 20px 28px 36px;
+}
+
+/* ---- Volcengine Inner Page Anatomy (`PageHeader`, `CardSubTabs`, `ActionFilterBar`) */
+
+.ve-page-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 28px 14px;
+  background: var(--surface);
+}
+.ve-page-header-left {
+  min-width: 0;
+}
+.ve-page-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ve-page-title {
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 26px;
+  color: var(--ink);
+}
+.ve-page-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--mute);
+}
+.ve-page-header-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 0 0 auto;
+}
+
+.ve-breadcrumb-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 15px;
+  color: var(--mute);
+  cursor: pointer;
+}
+.ve-breadcrumb-link:hover {
+  color: var(--ve-blue);
+}
+.ve-breadcrumb-sep {
+  color: var(--faint);
+  font-size: 15px;
+}
+
+.ve-header-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+}
+.ve-doc-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ve-blue);
+  cursor: pointer;
+  text-decoration: none;
+}
+.ve-doc-link:hover {
+  color: var(--ve-blue-hover);
+}
+
+/* Volcengine Arco Card Sub-Tabs (`镜像列表`: `预置镜像` | `自定义镜像`) */
+.ve-card-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ve-card-tabs::-webkit-scrollbar {
+  display: none;
+}
+.ve-card-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 18px;
+  margin-bottom: -1px;
+  border: 1px solid var(--hairline);
+  border-radius: 4px 4px 0 0;
+  background: var(--sidebar-bg);
+  color: var(--body);
+  font-size: 13px;
+  font-weight: 400;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: color 100ms ease, background 100ms ease;
+}
+.ve-card-tab:hover {
+  color: var(--ve-blue);
+}
+.ve-card-tab.active {
+  background: var(--surface);
+  border-top: 2px solid var(--ve-blue);
+  border-bottom-color: var(--surface);
+  color: var(--ve-blue);
+  font-weight: 500;
+}
+
+.ve-page-body {
+  padding: 16px 28px 36px;
+  flex: 1 1 auto;
+}
+
+.ve-inset-block {
+  margin-bottom: 16px;
+}
+
+/* Volcengine List Action & Filter Row (Primary CTA + Inline Filter Tabs on left, Search + Refresh on right) */
+.ve-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.ve-action-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.ve-action-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+/* Volcengine Inline Divider Filter Tabs (`全部  |  运行中  |  等待中`) */
+.ve-inline-filters {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.ve-inline-filter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--body);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 100ms ease;
+}
+.ve-inline-filter:first-child {
+  padding-left: 2px;
+}
+.ve-inline-filter:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--hairline-strong);
+}
+.ve-inline-filter:hover {
+  color: var(--ve-blue);
+}
+.ve-inline-filter.active {
+  color: var(--ve-blue);
+  font-weight: 500;
+}
+.ve-inline-filter-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Volcengine 32px Composite Search Input (`[ 名称 ▾ | 输入…以搜索 🔍 ]`) */
+.ve-composite-search {
+  display: inline-flex;
+  align-items: stretch;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  transition: border-color 110ms ease, box-shadow 110ms ease;
+}
+.ve-composite-search:hover {
+  border-color: var(--hairline-hover);
+}
+.ve-composite-search:focus-within {
+  border-color: var(--ve-blue);
+  box-shadow: 0 0 0 2px var(--ve-blue-soft);
+}
+.ve-search-prefix {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 11px;
+  border-right: 1px solid var(--hairline);
+  color: var(--ink);
+  font-size: 13px;
+  white-space: nowrap;
+  user-select: none;
+}
+.ve-search-caret {
+  font-size: 10px;
+  color: var(--mute);
+}
+.ve-search-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 224px;
+  padding: 0 10px 0 12px;
+}
+.ve-search-input-wrap input[type="text"],
+.ve-search-input-wrap input {
+  width: 100%;
+  height: 28px;
+  border: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  font-size: 13px;
+  color: var(--ink);
+  outline: none !important;
+  box-shadow: none !important;
+}
+.ve-search-input-wrap input::placeholder {
+  color: var(--faint);
+}
+.ve-search-suffix {
+  display: inline-flex;
+  color: var(--mute);
+  flex: 0 0 auto;
+}
+
+.search-pill-clear {
+  border: 0;
+  background: var(--control-hover);
+  color: var(--body);
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: 0 0 15px;
+  padding: 0;
+}
+
+/* Volcengine 32x32 Secondary Square Refresh Button (`#f6f8fa`, border `#dde2e9`) */
+.ve-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline-strong);
+  background: var(--sidebar-bg);
+  color: var(--body);
+  cursor: pointer;
+  padding: 0;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+.ve-refresh-btn:hover:not(:disabled) {
+  background: var(--control-bg);
+  border-color: var(--hairline-hover);
+  color: var(--ink);
+}
+.ve-refresh-btn.is-paused {
+  background: var(--ve-orange-soft);
+  border-color: rgba(255, 125, 0, 0.3);
+  color: var(--ve-orange-deep);
+}
+.ve-refresh-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---- Legacy ViewToolbar & Segmented Controls ---------------------------- */
+
 .view-toolbar {
   flex: 0 0 auto;
   min-height: 54px;
-  padding: 10px 24px;
+  padding: 12px 28px;
   border-bottom: 1px solid var(--hairline);
   background: var(--surface);
   display: flex;
@@ -962,7 +1299,6 @@ h3 {
   gap: 14px;
   flex-wrap: wrap;
 }
-
 .toolbar-left {
   display: flex;
   align-items: center;
@@ -973,26 +1309,16 @@ h3 {
   min-width: 0;
 }
 .toolbar-title {
-  font-size: 17px;
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.015em;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 26px;
   color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .toolbar-sub {
   font-size: 12px;
   color: var(--mute);
-  line-height: 1.35;
   margin-top: 2px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-
 .toolbar-right {
   display: flex;
   align-items: center;
@@ -1000,129 +1326,6 @@ h3 {
   flex-wrap: wrap;
 }
 
-/* Volcengine Arco In-Page Underline Sub-Tabs (40px, directly below ViewToolbar) */
-.subtabs {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: stretch;
-  gap: 4px;
-  height: 40px;
-  padding: 0 24px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--hairline);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.subtabs::-webkit-scrollbar {
-  display: none;
-}
-.subtab-item {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  height: 100%;
-  padding: 0 12px;
-  font-size: 13px;
-  font-weight: 450;
-  color: var(--body);
-  text-decoration: none;
-  white-space: nowrap;
-  flex: 0 0 auto;
-  transition: color 110ms ease;
-}
-.subtab-item:first-child {
-  padding-left: 2px;
-}
-.subtab-item:hover {
-  color: var(--ve-blue);
-  text-decoration: none;
-}
-.subtab-item.active {
-  color: var(--ve-blue);
-  font-weight: 600;
-}
-.subtab-item.active::after {
-  content: "";
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--ve-blue);
-}
-.subtab-item:first-child.active::after {
-  left: 2px;
-}
-
-/* Volcengine Arco Bordered Search Box (32px, 4px radius) */
-.search-pill {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  width: 224px;
-  padding: 0 8px 0 30px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  border: 1px solid var(--hairline-strong);
-  transition: border-color 120ms ease, box-shadow 120ms ease;
-}
-.search-pill:hover {
-  border-color: var(--hairline-hover);
-}
-.search-pill:focus-within {
-  border-color: var(--ve-blue);
-  box-shadow: 0 0 0 2px var(--ve-blue-soft);
-}
-.search-pill-icon {
-  position: absolute;
-  left: 9px;
-  display: inline-flex;
-  color: var(--mute);
-  pointer-events: none;
-}
-.search-pill input[type="text"],
-.search-pill input {
-  width: 100%;
-  height: 28px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  padding: 0;
-  font-size: 13px;
-  color: var(--ink);
-  outline: none;
-  box-shadow: none;
-}
-.search-pill input[type="text"]:hover,
-.search-pill input[type="text"]:focus-visible,
-.search-pill input:focus-visible {
-  border: 0;
-  outline: none;
-  box-shadow: none;
-}
-.search-pill input::placeholder {
-  color: var(--faint);
-}
-.search-pill-clear {
-  border: 0;
-  background: var(--control-hover);
-  color: var(--body);
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  font-size: 11px;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: 0 0 16px;
-  padding: 0;
-}
-
-/* Volcengine Segmented / Radio Filter Group (32px, 4px radius) */
 .segmented {
   display: inline-flex;
   align-items: center;
@@ -1134,7 +1337,7 @@ h3 {
 }
 .segmented button {
   height: 28px;
-  padding: 0 11px;
+  padding: 0 12px;
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -1155,19 +1358,17 @@ h3 {
 .segmented button.active {
   background: var(--surface);
   color: var(--ve-blue);
-  font-weight: 550;
+  font-weight: 500;
   box-shadow: var(--shadow-seg);
 }
 .segmented .seg-count {
   font-size: 11px;
   color: var(--mute);
-  font-variant-numeric: tabular-nums;
 }
 .segmented button.active .seg-count {
   color: var(--ve-blue);
 }
 
-/* Compact Square Icon Buttons (32px / 28px, 4px radius) */
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -1219,71 +1420,86 @@ h3 {
   }
 }
 
-/* Main Scrollable Canvas */
-.pane-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-}
-.pane-scroll.mlp-canvas {
-  background: var(--canvas);
-}
+/* ---- Volcengine MLP Dashboard (`概览页`) --------------------------------- */
 
-.pane-pad {
-  padding: 20px 24px 32px;
-}
-
-.pane-inset-strip {
-  padding: 12px 24px;
-  border-bottom: 1px solid var(--hairline-soft);
+.mlp-dashboard-scroll {
   background: var(--surface);
 }
 
-/* ---- Volcengine MLP Overview Page Components ---------------------------- */
-
-.mlp-overview {
-  max-width: 1380px;
-  width: 100%;
-  gap: 20px;
-}
-
-/* Top Soft-Blue Capability Notice Bar */
-.mlp-top-banner {
+/* Top Full-Bleed Soft-Blue Global Config Guide Strip (`globalconfig-dashboard-nterlink`) */
+.mlp-config-strip {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  padding: 12px 16px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--ve-blue-border);
-  background: linear-gradient(95deg, var(--ve-blue-surface) 0%, var(--elevated) 100%);
-  box-shadow: var(--shadow-card);
+  padding: 16px 32px;
+  background: var(--hero-strip-bg);
+  border-bottom: 1px solid var(--hairline);
 }
-.mlp-top-banner-body {
+.mlp-config-strip-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
   min-width: 0;
-  flex: 1 1 320px;
+  flex: 1 1 520px;
 }
-.mlp-top-banner-title {
-  font-size: 13.5px;
+.mlp-config-strip-title {
+  font-size: 14px;
   font-weight: 600;
   color: var(--ink);
 }
-.mlp-top-banner-sub {
-  font-size: 12.5px;
+.mlp-config-highlight {
+  color: var(--ve-blue);
+  margin: 0 2px;
+}
+.mlp-config-highlight:hover {
+  text-decoration: underline;
+}
+.mlp-config-caps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--mute);
+}
+.mlp-config-lead {
   color: var(--body);
 }
+.mlp-config-cap-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.mlp-config-cap-item strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.mlp-config-cap-div {
+  width: 1px;
+  height: 11px;
+  background: var(--hairline-strong);
+  margin-right: 7px;
+}
 
-/* Welcome Greeting Header + Inline Live Cluster Controls */
+/* Soft Periwinkle-to-White Atmospheric Wash Behind Greeting & Hero Cards */
+.mlp-hero-wash {
+  background: var(--hero-wash-bg);
+  padding: 28px 0 20px;
+}
+
+.mlp-container {
+  max-width: 1360px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 32px;
+}
+
 .mlp-welcome-row {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
@@ -1291,91 +1507,105 @@ h3 {
 .mlp-welcome {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
-.mlp-welcome-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 0 auto;
-}
 .mlp-welcome-title {
-  font-size: 23px;
-  font-weight: 650;
-  line-height: 1.28;
-  letter-spacing: -0.022em;
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 32px;
   color: var(--ink);
 }
 .mlp-welcome-desc {
   margin: 0;
   font-size: 13px;
-  color: var(--mute);
-  max-width: 78ch;
+  line-height: 20px;
+  color: var(--body);
+  max-width: 86ch;
+}
+.mlp-welcome-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 
-/* Section Title Bar (`快速开始 | 零门槛体验完整模型生命周期`) */
-.mlp-section-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
+/* Interactive `快速入门  |  深度使用` Tab Bar */
+.mlp-hero-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
 }
-.mlp-section-title {
+.mlp-hero-tab {
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  font: inherit;
   font-size: 16px;
-  font-weight: 600;
-  color: var(--ink);
-  letter-spacing: -0.015em;
-}
-.mlp-section-sep {
-  color: var(--hairline-strong);
-  font-size: 13px;
-}
-.mlp-section-sub {
-  font-size: 12.5px;
+  font-weight: 400;
   color: var(--mute);
+  cursor: pointer;
+  transition: color 120ms ease, font-size 120ms ease;
+}
+.mlp-hero-tab:hover {
+  color: var(--ink);
+}
+.mlp-hero-tab.active {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.mlp-hero-tab-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--hairline-strong);
 }
 
-/* Signature Volcengine Asymmetric 3-Column Bento Quick-Start Cards */
+/* Signature Volcengine Accordion 3-Column Gradient Hero Cards (`height: 224px`, `border-radius: 8px`) */
 .mlp-hero-grid {
   display: grid;
-  grid-template-columns: 1.35fr 1fr 1fr;
+  grid-template-columns: 2.04fr 1fr 1fr;
   gap: 16px;
+  transition: grid-template-columns 240ms cubic-bezier(0.2, 0, 0, 1);
+}
+.mlp-hero-grid.active-0 {
+  grid-template-columns: 2.04fr 1fr 1fr;
+}
+.mlp-hero-grid.active-1 {
+  grid-template-columns: 1fr 2.04fr 1fr;
+}
+.mlp-hero-grid.active-2 {
+  grid-template-columns: 1fr 1fr 2.04fr;
 }
 
 .mlp-hero-card {
   position: relative;
   overflow: hidden;
-  border-radius: 12px;
-  padding: 20px 22px;
+  border-radius: 8px;
+  padding: 26px 30px;
   color: #ffffff;
   display: flex;
   flex-direction: column;
-  min-height: 184px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 6px 20px rgba(22, 100, 255, 0.14);
-  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1), box-shadow 160ms ease;
-}
-.mlp-hero-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 12px 28px rgba(22, 100, 255, 0.22);
+  min-height: 224px;
+  cursor: default;
+  transition: box-shadow 180ms ease, transform 180ms ease;
 }
 .mlp-hero-card::before {
   content: "";
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 86% 14%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 56%);
+  background: radial-gradient(circle at 88% 18%, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0) 58%);
   pointer-events: none;
 }
 .mlp-hero-card::after {
   content: "";
   position: absolute;
-  right: -42px;
+  right: -38px;
   bottom: -48px;
-  width: 190px;
-  height: 190px;
+  width: 196px;
+  height: 196px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0) 70%);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 70%);
   pointer-events: none;
 }
 .mlp-hero-card > * {
@@ -1383,22 +1613,18 @@ h3 {
   z-index: 1;
 }
 
+/* Exact Volcengine MLP `quick-start-card` 256.09deg gradients */
 .mlp-hero-card.tone-dev {
-  background: linear-gradient(132deg, #1664ff 0%, #2b79ff 52%, #4a96ff 100%);
+  background: linear-gradient(256.09deg, rgb(82, 163, 255) 1.46%, rgb(38, 107, 255) 98.2%);
+  box-shadow: 0 6px 20px rgba(38, 107, 255, 0.16);
 }
 .mlp-hero-card.tone-train {
-  background: linear-gradient(132deg, #4f5ef7 0%, #686bf9 55%, #8a78fc 100%);
-  box-shadow: 0 6px 20px rgba(79, 94, 247, 0.17);
-}
-.mlp-hero-card.tone-train:hover {
-  box-shadow: 0 12px 28px rgba(79, 94, 247, 0.25);
+  background: linear-gradient(256.09deg, rgb(146, 146, 255) 1.46%, rgb(83, 117, 255) 98.2%);
+  box-shadow: 0 6px 20px rgba(83, 117, 255, 0.16);
 }
 .mlp-hero-card.tone-infer {
-  background: linear-gradient(132deg, #0b84f3 0%, #1ba1fb 55%, #2bc2ff 100%);
-  box-shadow: 0 6px 20px rgba(11, 132, 243, 0.16);
-}
-.mlp-hero-card.tone-infer:hover {
-  box-shadow: 0 12px 28px rgba(11, 132, 243, 0.24);
+  background: linear-gradient(256.09deg, rgb(79, 199, 255) 1.46%, rgb(34, 146, 244) 98.2%);
+  box-shadow: 0 6px 20px rgba(34, 146, 244, 0.16);
 }
 
 .mlp-hero-top {
@@ -1406,57 +1632,62 @@ h3 {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 14px;
 }
-.mlp-speed-chip {
+.mlp-speed-label {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  backdrop-filter: blur(6px);
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 550;
-  letter-spacing: 0.01em;
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.96);
+}
+.mlp-bolt {
+  font-size: 12px;
 }
 .mlp-count-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 24px;
-  height: 22px;
+  height: 20px;
   padding: 0 7px;
   border-radius: var(--radius-pill);
-  background: rgba(12, 13, 14, 0.2);
+  background: rgba(12, 13, 14, 0.18);
   color: #ffffff;
   font-size: 11.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.mlp-hero-kicker {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.82);
-  margin-bottom: 6px;
-}
+
 .mlp-hero-title {
-  font-size: 17.5px;
-  font-weight: 650;
-  line-height: 1.3;
-  letter-spacing: -0.015em;
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 30px;
   color: #ffffff;
   margin-bottom: 8px;
 }
 .mlp-hero-desc {
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: rgba(255, 255, 255, 0.9);
+  font-size: 13px;
+  line-height: 21px;
+  color: rgba(255, 255, 255, 0.88);
+  max-width: 48ch;
   flex: 1 1 auto;
-  margin-bottom: 16px;
+  margin-bottom: 18px;
+}
+
+.mlp-hero-short-title {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 32px;
+  color: #ffffff;
+  margin-bottom: 6px;
+}
+.mlp-hero-short-sub {
+  font-size: 13px;
+  line-height: 20px;
+  color: rgba(255, 255, 255, 0.86);
+  flex: 1 1 auto;
 }
 
 .mlp-hero-actions {
@@ -1464,70 +1695,176 @@ h3 {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  margin-top: auto;
+}
+.mlp-hero-actions.is-compact-cta {
+  padding-top: 12px;
 }
 .mlp-hero-btn-solid {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 31px;
-  padding: 0 15px;
+  height: 32px;
+  padding: 0 18px;
   border-radius: var(--radius-sm);
   background: #ffffff;
-  color: #1664ff;
-  font-size: 12.5px;
-  font-weight: 600;
+  color: #0c0d0e;
+  font-size: 13px;
+  font-weight: 500;
   text-decoration: none;
-  box-shadow: 0 2px 6px rgba(12, 13, 14, 0.08);
-  transition: background 110ms ease, transform 110ms ease;
-}
-.mlp-hero-card.tone-train .mlp-hero-btn-solid {
-  color: #4f5ef7;
-}
-.mlp-hero-card.tone-infer .mlp-hero-btn-solid {
-  color: #0b84f3;
+  transition: background 110ms ease, color 110ms ease;
 }
 .mlp-hero-btn-solid:hover {
-  background: rgba(255, 255, 255, 0.94);
-  transform: translateY(-1px);
-  text-decoration: none;
+  background: rgba(255, 255, 255, 0.93);
+  color: var(--ve-blue);
 }
 .mlp-hero-btn-ghost {
   display: inline-flex;
   align-items: center;
-  height: 31px;
-  padding: 0 9px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 14px;
   border-radius: var(--radius-sm);
-  color: rgba(255, 255, 255, 0.94);
-  font-size: 12.5px;
-  font-weight: 500;
+  border: 1px solid rgba(255, 255, 255, 0.56);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 450;
   text-decoration: none;
-  transition: background 110ms ease;
+  transition: background 110ms ease, border-color 110ms ease;
 }
 .mlp-hero-btn-ghost:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.18);
+  border-color: #ffffff;
   color: #ffffff;
-  text-decoration: none;
 }
 
-/* Bottom Volcengine-style Quick Guides Strip */
+/* Dual-Column Soft-Grey Panels (`最佳实践` + `产品动态` aesthetic) */
+.mlp-bento-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.mlp-panel-heading {
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 26px;
+  color: var(--ink);
+}
+
+.mlp-soft-panel {
+  border-radius: var(--radius-lg);
+  background: var(--canvas);
+  padding: 18px 20px;
+}
+.mlp-soft-empty {
+  font-size: 13px;
+  color: var(--mute);
+  padding: 8px 0;
+}
+
+.mlp-pool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mlp-pool-item {
+  border-radius: var(--radius-md);
+  background: var(--elevated);
+  border: 1px solid var(--hairline);
+  padding: 14px 16px;
+}
+.mlp-pool-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  display: block;
+}
+.mlp-pool-meta {
+  font-size: 11.5px;
+  color: var(--mute);
+}
+
+/* Volcengine `产品动态` Release/Architecture Timeline */
+.mlp-timeline {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-left: 16px;
+}
+.mlp-timeline::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--hairline-strong);
+}
+.mlp-timeline-item {
+  position: relative;
+}
+.mlp-timeline-item::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  top: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hairline-hover);
+  border: 1.5px solid var(--canvas);
+}
+.mlp-timeline-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.mlp-timeline-date {
+  font-size: 12px;
+  color: var(--mute);
+}
+.mlp-timeline-tag {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ve-blue);
+}
+.mlp-timeline-tag.is-muted {
+  color: var(--mute);
+}
+.mlp-timeline-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.mlp-timeline-sub {
+  font-size: 12px;
+  color: var(--mute);
+  margin-top: 1px;
+}
+
 .mlp-guide-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
 }
 .mlp-guide-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 16px;
+  padding: 11px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
-  background: var(--elevated);
+  background: var(--canvas);
   color: var(--ink);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 450;
   text-decoration: none;
   cursor: pointer;
   transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
@@ -1535,8 +1872,7 @@ h3 {
 .mlp-guide-item:hover {
   border-color: var(--ve-blue);
   color: var(--ve-blue);
-  background: var(--ve-blue-surface);
-  text-decoration: none;
+  background: var(--elevated);
 }
 .mlp-guide-arrow {
   color: var(--mute);
@@ -1546,33 +1882,42 @@ h3 {
   color: var(--ve-blue);
 }
 
-/* ---- Volcengine Arco Data Table ----------------------------------------- */
+/* ---- Volcengine Arco Data Table & Pagination ---------------------------- */
 
+.ve-table-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ve-table-box,
+.table-wrap,
 .mac-table-wrap {
-  flex: 1 1 auto;
   width: 100%;
   overflow-x: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xs);
   background: var(--surface);
 }
 
-.mac-table {
+.mac-table,
+table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
-.mac-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 5;
+.mac-table thead th,
+th {
+  position: relative;
   height: 40px;
   padding: 0 16px;
   text-align: left;
   font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--body);
+  color: var(--ink);
   background: var(--table-head-bg);
   border-bottom: 1px solid var(--hairline);
   white-space: nowrap;
@@ -1583,25 +1928,16 @@ h3 {
   content: "";
   position: absolute;
   right: 0;
-  top: 12px;
-  bottom: 12px;
+  top: 11px;
+  bottom: 11px;
   width: 1px;
   background: var(--hairline);
-}
-
-.mac-table thead th:first-child,
-.mac-table tbody td:first-child {
-  padding-left: 20px;
-}
-.mac-table thead th:last-child,
-.mac-table tbody td:last-child {
-  padding-right: 20px;
 }
 
 .th-sort {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   border: 0;
   background: transparent;
   padding: 0;
@@ -1610,161 +1946,385 @@ h3 {
   cursor: pointer;
 }
 .th-sort:hover {
-  color: var(--ink);
+  color: var(--ve-blue);
 }
 .th-sort.sorted {
   color: var(--ve-blue);
-  font-weight: 600;
-}
-.th-chevron {
-  font-size: 10px;
-  opacity: 0.75;
 }
 
 .mac-table tbody tr {
-  height: 44px;
+  min-height: 48px;
   background: var(--surface);
   border-bottom: 1px solid var(--hairline-soft);
   transition: background 80ms ease;
 }
-.mac-table tbody tr:hover {
+.mac-table tbody tr:last-child {
+  border-bottom: 0;
+}
+.mac-table tbody tr:hover:not(.ve-empty-row) {
   background: var(--row-hover);
 }
 .mac-table tbody tr.is-selected {
   background: var(--row-selected);
 }
 
-.mac-table tbody td {
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--hairline-soft);
-  color: var(--body);
+.mac-table tbody td,
+td {
+  padding: 11px 16px;
+  color: var(--ink);
   vertical-align: middle;
   white-space: nowrap;
 }
 
-.name-cell {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+/* Sticky Right `操作` Column (`steps/70/media_0.png`) */
+.mac-table th.ve-col-actions,
+.mac-table td.ve-col-actions {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background: var(--surface);
+  box-shadow: var(--shadow-sticky-left);
+}
+.mac-table thead th.ve-col-actions {
+  background: var(--table-head-bg);
+  z-index: 4;
+}
+.mac-table tbody tr:hover:not(.ve-empty-row) td.ve-col-actions {
+  background: var(--row-hover);
+}
+.mac-table tbody tr.is-selected td.ve-col-actions {
+  background: var(--row-selected);
 }
 
-.row-glyph {
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-sm);
-  background: var(--sidebar-bg);
-  color: var(--mute);
+/* Two-line Volcengine Name/ID Cell (`共享` / `r-2026...`) */
+.ve-name-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ve-name-line {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  flex: 0 0 20px;
+  gap: 6px;
+  min-width: 0;
+}
+.ve-table-link,
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--ve-blue);
+  cursor: pointer;
+  text-align: left;
+  text-decoration: none;
+}
+.ve-table-link:hover,
+.link-btn:hover {
+  color: var(--ve-blue-hover);
+  text-decoration: underline;
+}
+.ve-cell-sub {
+  font-size: 12px;
+  color: var(--mute);
+  line-height: 1.35;
+}
+
+/* Volcengine `#1664ff` Inline Action Links (`arco-link operate-item`) */
+.ve-op-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: nowrap;
+}
+.ve-link-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ve-blue);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ve-link-action:hover:not(:disabled) {
+  color: var(--ve-blue-hover);
+  text-decoration: underline;
+}
+.ve-link-action.danger {
+  color: var(--ve-red);
+}
+.ve-link-action.danger:hover:not(:disabled) {
+  color: var(--ve-red-deep);
+}
+.ve-link-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Volcengine Table Status Cell (`🔵 运行中`, `🟢 已完成`, `🟠 排队中`, `🔴 异常`) */
+.ve-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.ve-status.running {
+  color: var(--ve-blue);
+}
+.ve-status-svg.running {
+  color: var(--ve-blue);
+}
+.ve-status-svg.ready {
+  color: var(--ve-green);
+}
+.ve-status-svg.degraded {
+  color: var(--ve-orange);
+}
+.ve-status-svg.failed {
+  color: var(--ve-red);
+}
+.ve-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
 }
 
 .cell-zero {
-  color: var(--faint);
+  color: var(--mute);
 }
 
-/* ---- Compact Bottom Telemetry Status Bar -------------------------------- */
+.ve-empty-cell {
+  padding: 0 !important;
+  white-space: normal !important;
+}
 
-.statusbar {
-  flex: 0 0 30px;
-  height: 30px;
-  padding: 0 20px;
-  border-top: 1px solid var(--hairline);
-  background: var(--statusbar-bg);
+/* Volcengine Right-Aligned Arco Pagination Bar */
+.ve-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--body);
+  user-select: none;
+}
+.ve-page-total {
+  margin-right: 6px;
+  color: var(--mute);
+  font-size: 12.5px;
+}
+.ve-page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: var(--sidebar-bg);
+  color: var(--body);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
+}
+.ve-page-btn:hover:not(:disabled):not(.active) {
+  background: var(--control-bg);
+  color: var(--ink);
+}
+.ve-page-btn.active {
+  background: var(--ve-blue-surface);
+  border-color: var(--ve-blue);
+  color: var(--ve-blue);
+  font-weight: 500;
+}
+.ve-page-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.ve-page-size {
+  height: 28px !important;
+  padding: 0 8px !important;
+  font-size: 12.5px !important;
+  border-color: var(--hairline-strong) !important;
+  background: var(--sidebar-bg) !important;
+}
+
+/* ---- Volcengine Empty State + Lightbulb Guide Box ----------------------- */
+
+.empty {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  padding: 44px 24px;
+  text-align: center;
+  color: var(--mute);
+  background: var(--elevated);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.empty.is-flat {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 48px 24px;
+}
+.empty-icon {
+  margin-bottom: 2px;
+}
+.empty-title {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--mute);
+}
+.empty-tip {
+  max-width: 480px;
+  font-size: 12.5px;
+  color: var(--mute);
+  line-height: 1.55;
+}
+.empty-action {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ve-empty-guide {
+  margin-top: 10px;
+  padding: 14px 20px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--elevated);
+  text-align: left;
+  min-width: 300px;
+  max-width: 480px;
+}
+.ve-empty-guide-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--body);
+  margin-bottom: 8px;
+}
+.ve-empty-guide-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--body);
+}
+
+/* ---- Volcengine Global Config (`Settings.tsx`) -------------------------- */
+
+.ve-global-config-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 196px;
+  gap: 24px;
+  align-items: start;
+}
+
+.ve-config-card {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--elevated);
+  overflow: hidden;
+}
+.ve-config-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  font-size: 11.5px;
-  color: var(--mute);
-  user-select: none;
-  font-variant-numeric: tabular-nums;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--hairline-soft);
 }
-
-.statusbar-left {
+.ve-config-card-title-group {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ve-config-card-title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.ve-config-card-body {
+  padding: 18px 20px;
+}
+
+.ve-anchor-rail {
+  position: sticky;
+  top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: 1px solid var(--hairline);
+  padding-left: 8px;
+}
+.ve-anchor-item {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--body);
+  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: background 100ms ease, color 100ms ease;
 }
-
-.statusbar-right {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex: 0 0 auto;
+.ve-anchor-item:hover {
+  color: var(--ve-blue);
 }
-
-.status-metric {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-  color: var(--mute);
+.ve-anchor-item.active {
+  background: var(--ve-blue-soft);
+  color: var(--ve-blue);
+  font-weight: 500;
 }
-.status-metric strong {
-  font-weight: 600;
-  color: var(--ink);
-}
-.status-metric-btn {
-  border: 0;
-  background: transparent;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  font: inherit;
-  cursor: pointer;
-}
-.status-metric-btn:hover {
-  background: var(--control-bg);
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
-  flex: 0 0 6px;
-}
-.status-dot.blue {
+.ve-anchor-item.active::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
   background: var(--ve-blue);
 }
-.status-dot.green {
-  background: var(--ve-green);
-}
-.status-dot.orange {
-  background: var(--ve-orange);
-}
-.status-dot.teal {
-  background: var(--ve-teal);
-}
-.status-dot.red {
-  background: var(--ve-red);
-}
-.status-dot.gray {
-  background: var(--faint);
-}
-.status-dot.purple {
-  background: var(--ve-purple);
-}
 
-/* ---- Shared Cards, Tables, Controls, Settings & Drawers ----------------- */
-
-.main {
-  min-width: 0;
-  padding: 20px 24px 36px;
-}
+/* ---- Shared Cards, Buttons, Pills, Forms & Drawers ---------------------- */
 
 .page-head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--space-4);
-  margin-bottom: var(--space-5);
+  flex-wrap: wrap;
 }
 .page-head .lede {
   margin: 4px 0 0;
@@ -1789,40 +2349,27 @@ h3 {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   padding: 16px 18px;
-  box-shadow: var(--shadow-card);
 }
 .card.interactive {
-  transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 .card.interactive:hover {
   border-color: var(--ve-blue);
-  box-shadow: 0 4px 16px rgba(22, 100, 255, 0.08);
-  text-decoration: none;
+  box-shadow: 0 4px 14px rgba(22, 100, 255, 0.08);
 }
 
 .card-section-title {
   font-size: 14.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
   margin-bottom: 12px;
-  line-height: 1.35;
 }
 
 .settings-help {
-  margin: 10px 0 0;
-  font-size: 12.5px;
+  margin: 8px 0 0;
+  font-size: 12px;
   line-height: 1.55;
   max-width: 68ch;
-}
-
-.kv-row {
-  padding: 8px 0;
-  border-top: 1px solid var(--hairline-soft);
-  font-size: 13px;
-}
-.kv-row:first-child {
-  border-top: 0;
-  padding-top: 2px;
 }
 
 .code-block {
@@ -1830,7 +2377,7 @@ h3 {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--hairline);
-  background: var(--canvas);
+  background: var(--sidebar-bg);
   color: var(--ink);
   overflow-x: auto;
   font-size: 12px;
@@ -1845,7 +2392,7 @@ h3 {
   margin-bottom: 10px;
 }
 .card-title {
-  font-weight: 600;
+  font-weight: 500;
   font-size: 14px;
   color: var(--ink);
   display: block;
@@ -1858,49 +2405,23 @@ h3 {
 }
 
 .metric-card {
-  position: relative;
-  overflow: hidden;
-  padding: 15px 18px 14px;
+  padding: 14px 18px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  transition: border-color 120ms ease, box-shadow 120ms ease;
-}
-.metric-card:hover {
-  border-color: var(--hairline-hover);
-}
-.metric-card::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2.5px;
-  background: transparent;
-}
-.metric-card.accent-blue::before {
-  background: linear-gradient(90deg, var(--ve-blue), #4e9aff);
-}
-.metric-card.accent-indigo::before {
-  background: linear-gradient(90deg, var(--ve-indigo), var(--ve-purple));
-}
-.metric-card.accent-green::before {
-  background: linear-gradient(90deg, var(--ve-green), #23d977);
-}
-.metric-card.accent-teal::before {
-  background: linear-gradient(90deg, #0ea5e9, var(--ve-teal));
+  gap: 4px;
+  background: var(--canvas);
+  border-color: transparent;
 }
 .metric-label {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--mute);
-  line-height: 1.3;
 }
 .metric-value {
-  font-size: 26px;
-  font-weight: 650;
-  letter-spacing: -0.025em;
-  line-height: 1.18;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
@@ -1913,59 +2434,59 @@ h3 {
   white-space: nowrap;
 }
 
-/* Status Tags / Pills */
+/* Flat Volcengine Arco Tags (`border-radius: 2px`) */
 .pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 22px;
   padding: 0 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--hairline);
-  background: var(--sidebar-bg);
+  border-radius: var(--radius-xs);
+  background: var(--control-bg);
   font-family: var(--font-sans);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 400;
   color: var(--body);
   white-space: nowrap;
 }
 .pill .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--faint);
+  display: none;
 }
 .pill.ready {
   background: var(--ve-green-soft);
-  border-color: transparent;
   color: var(--ve-green-deep);
-}
-.pill.ready .dot {
-  background: var(--ve-green);
 }
 .pill.degraded {
   background: var(--ve-orange-soft);
-  border-color: transparent;
   color: var(--ve-orange-deep);
-}
-.pill.degraded .dot {
-  background: var(--ve-orange);
 }
 .pill.failed {
   background: var(--ve-red-soft);
-  border-color: transparent;
   color: var(--ve-red-deep);
-}
-.pill.failed .dot {
-  background: var(--ve-red);
 }
 .pill.live {
   background: var(--ve-blue-soft);
-  border-color: transparent;
   color: var(--ve-blue);
 }
-.pill.live .dot {
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: 0 0 6px;
+}
+.status-dot.blue {
   background: var(--ve-blue);
+}
+.status-dot.green {
+  background: var(--ve-green);
+}
+.status-dot.orange {
+  background: var(--ve-orange);
+}
+.status-dot.red {
+  background: var(--ve-red);
 }
 
 /* Capacity Meter */
@@ -1979,7 +2500,7 @@ h3 {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--ve-blue), #4e9aff);
+  background: var(--ve-blue);
 }
 .meter-row {
   display: grid;
@@ -1998,78 +2519,39 @@ h3 {
   font-size: 12px;
   color: var(--ink);
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
 }
 
-/* Card-scoped Table Wrapper */
-.table-wrap {
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: var(--elevated);
-  overflow-x: auto;
-}
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-th {
-  text-align: left;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--body);
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--hairline);
-  background: var(--table-head-bg);
-}
-td {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--hairline-soft);
-  color: var(--body);
-  vertical-align: middle;
-}
-tr:last-child td {
-  border-bottom: 0;
-}
-td .name {
-  color: var(--ve-blue);
-  font-weight: 500;
-}
-td.num {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-/* Volcengine Buttons (32px height, crisp 4px radius) */
+/* Volcengine Buttons (`32px`, `4px` radius, `#1664ff` primary) */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   height: 32px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--hairline-strong);
   background: var(--surface);
-  color: var(--body);
+  color: var(--ink);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 450;
   cursor: pointer;
   white-space: nowrap;
+  text-decoration: none;
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 .btn:hover:not(:disabled) {
   background: var(--sidebar-bg);
   border-color: var(--hairline-hover);
-  text-decoration: none;
   color: var(--ink);
 }
 .btn.primary {
   background: var(--ve-blue);
-  border-color: var(--ve-blue);
+  border-color: #1759dd;
   color: #ffffff;
+  font-weight: 500;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.12);
 }
 .btn.primary:hover:not(:disabled) {
   background: var(--ve-blue-hover);
@@ -2078,18 +2560,16 @@ td.num {
 }
 .btn.outline-primary {
   background: var(--surface);
-  border-color: var(--ve-blue-border);
+  border-color: var(--ve-blue);
   color: var(--ve-blue);
 }
 .btn.outline-primary:hover:not(:disabled) {
   background: var(--ve-blue-soft);
-  border-color: var(--ve-blue);
   color: var(--ve-blue);
 }
-/* Align pill-btn calls across views to crisp Volcengine 4px geometry */
 .btn.pill-btn {
   border-radius: var(--radius-sm);
-  padding: 0 14px;
+  padding: 0 16px;
 }
 .btn:disabled {
   opacity: 0.45;
@@ -2103,26 +2583,9 @@ td.num {
   background: var(--ve-red-soft);
 }
 .btn-sm {
-  height: 26px;
-  padding: 0 10px;
-  font-size: 12px;
-  border-radius: var(--radius-sm);
-}
-
-.link-btn {
-  background: none;
-  border: 0;
-  padding: 0;
-  margin: 0;
-  font: inherit;
-  color: var(--ve-blue);
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
-}
-.link-btn:hover {
-  color: var(--ve-blue-hover);
-  text-decoration: underline;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12.5px;
 }
 
 .cell-clip {
@@ -2161,11 +2624,6 @@ td.num {
   height: auto;
   padding: var(--space-1) 0;
 }
-.form-grid input:disabled,
-.form-grid select:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
 
 .mutation-ok {
   margin-top: 12px;
@@ -2198,27 +2656,21 @@ td.num {
   overflow-x: auto;
   scrollbar-width: none;
 }
-.tabs::-webkit-scrollbar {
-  display: none;
-}
 .tabs button {
   height: 28px;
   padding: 0 12px;
-  white-space: nowrap;
-  flex: 0 0 auto;
   border: 0;
   border-radius: 3px;
   background: transparent;
   color: var(--body);
   font: inherit;
   font-size: 12.5px;
-  font-weight: 450;
   cursor: pointer;
 }
 .tabs button[aria-selected="true"] {
   background: var(--surface);
   color: var(--ve-blue);
-  font-weight: 550;
+  font-weight: 500;
   box-shadow: var(--shadow-seg);
 }
 
@@ -2228,8 +2680,8 @@ td.num {
   gap: 6px;
 }
 .field label {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 450;
   color: var(--body);
 }
 input[type="text"],
@@ -2238,7 +2690,7 @@ input[type="password"],
 input[type="date"],
 select,
 textarea {
-  padding: 0 10px;
+  padding: 0 11px;
   border: 1px solid var(--hairline-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -2263,44 +2715,44 @@ select {
   height: 32px;
 }
 textarea {
-  padding: 8px 10px;
+  padding: 8px 11px;
   resize: vertical;
   width: 100%;
 }
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--ve-blue);
+  box-shadow: 0 0 0 2px var(--ve-blue-soft);
+}
 .btn:focus-visible,
 .icon-btn:focus-visible,
-.link-btn:focus-visible,
-.tabs button:focus-visible {
+.ve-link-action:focus-visible {
   outline: 2px solid var(--ve-blue);
   outline-offset: 1px;
 }
 
-/* Volcengine Info / Warning / Error Notices */
+/* Volcengine Info / Warning / Error Notices (`steps/84/media_0.png`) */
 .notice {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   background: var(--elevated);
-  padding: 10px 14px;
-  color: var(--body);
+  padding: 9px 14px;
+  color: var(--ink);
   font-size: 13px;
 }
 .notice.info {
   background: var(--ve-blue-surface);
-  border-color: var(--ve-blue-border);
-  color: var(--ink);
+  border-color: transparent;
 }
 .notice.warning {
   background: var(--ve-orange-soft);
-  border-color: rgba(255, 125, 0, 0.3);
-  color: var(--ink);
+  border-color: transparent;
 }
 .notice.error {
   background: var(--ve-red-soft);
-  border-color: rgba(245, 63, 63, 0.32);
-  color: var(--ink);
+  border-color: transparent;
 }
 .notice-row {
   display: flex;
@@ -2308,15 +2760,15 @@ textarea:focus-visible,
   gap: 10px;
 }
 .notice-dot {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   margin-top: 2px;
   border-radius: 50%;
-  flex: 0 0 16px;
+  flex: 0 0 15px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   color: #ffffff;
   background: var(--ve-orange);
@@ -2335,54 +2787,20 @@ textarea:focus-visible,
   line-height: 1.5;
 }
 .notice-hint {
-  margin-top: 4px;
+  margin-top: 3px;
   font-size: 12px;
 }
-.notice code {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--ink);
-}
-
-/* Volcengine Clean Empty State */
-.empty {
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-lg);
-  padding: 44px 24px;
-  text-align: center;
+.notice-close {
+  border: 0;
+  background: transparent;
   color: var(--mute);
-  background: var(--elevated);
-  box-shadow: var(--shadow-card);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
 }
-.empty-icon {
-  color: var(--faint);
-  margin-bottom: 2px;
-}
-.empty-title {
-  font-size: 14.5px;
-  font-weight: 600;
+.notice-close:hover {
   color: var(--ink);
-}
-.empty-tip {
-  max-width: 540px;
-  padding: 10px 14px;
-  margin-top: 2px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--hairline-soft);
-  background: var(--sidebar-bg);
-  font-size: 12.5px;
-  color: var(--mute);
-  line-height: 1.55;
-}
-.empty-action {
-  margin-top: 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .skeleton {
@@ -2403,7 +2821,7 @@ textarea:focus-visible,
 
 .detail-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -2425,11 +2843,10 @@ textarea:focus-visible,
   gap: 12px;
 }
 
-/* Popover Card */
 .popover-card {
   position: fixed;
-  top: 58px;
-  right: 20px;
+  top: 56px;
+  right: 24px;
   width: 320px;
   max-width: calc(100vw - 32px);
   z-index: 45;
@@ -2440,12 +2857,12 @@ textarea:focus-visible,
   padding: 16px;
 }
 
-/* Slide-over Drawers */
+/* Volcengine Arco Slide-over Drawers */
 .drawer-scrim {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(12, 13, 14, 0.32);
+  background: rgba(12, 13, 14, 0.35);
   display: flex;
   justify-content: flex-end;
 }
@@ -2484,6 +2901,52 @@ textarea:focus-visible,
   border-bottom: 1px solid var(--hairline);
   background: var(--sidebar-bg);
 }
+
+/* Arco Underline Tabs inside Drawers */
+.drawer-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--elevated);
+}
+.drawer-tab {
+  position: relative;
+  height: 40px;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  color: var(--body);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  cursor: pointer;
+  transition: color 100ms ease;
+}
+.drawer-tab:first-child {
+  padding-left: 2px;
+}
+.drawer-tab:hover {
+  color: var(--ve-blue);
+}
+.drawer-tab.active {
+  color: var(--ve-blue);
+  font-weight: 500;
+}
+.drawer-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 2px;
+  background: var(--ve-blue);
+}
+.drawer-tab:first-child.active::after {
+  left: 2px;
+}
+
 .drawer-body {
   padding: 18px 20px;
   display: flex;
@@ -2492,8 +2955,19 @@ textarea:focus-visible,
   overflow-y: auto;
   flex: 1 1 auto;
 }
+.drawer-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hairline);
+  background: var(--elevated);
+}
+
 .code-area {
-  background: var(--canvas);
+  background: var(--sidebar-bg);
   line-height: 1.55;
   tab-size: 2;
 }
@@ -2502,7 +2976,7 @@ textarea:focus-visible,
   padding: 12px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
-  background: var(--canvas);
+  background: var(--sidebar-bg);
   overflow: auto;
   max-height: 300px;
   line-height: 1.55;
@@ -2513,24 +2987,19 @@ textarea:focus-visible,
   padding: 14px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
-  background: var(--canvas);
+  background: var(--sidebar-bg);
 }
 .terminal-screen {
   min-height: 220px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
-  background: var(--canvas);
+  background: var(--sidebar-bg);
   padding: 12px;
   font-size: 12px;
   line-height: 1.65;
 }
 
 /* ---- Command Palette, Toasts, KV Grid, Dark Logs, RBAC ------------------ */
-
-.btn:active:not(:disabled),
-.icon-btn:active:not(:disabled) {
-  transform: scale(0.98);
-}
 
 .kbd {
   display: inline-flex;
@@ -2540,8 +3009,8 @@ textarea:focus-visible,
   height: 18px;
   padding: 0 5px;
   border-radius: 3px;
-  border: 1px solid var(--hairline-strong);
-  background: var(--surface);
+  border: 1px solid var(--hairline);
+  background: var(--sidebar-bg);
   color: var(--mute);
   font-family: var(--font-sans);
   font-size: 10.5px;
@@ -2554,13 +3023,12 @@ textarea:focus-visible,
   inset: 0;
   z-index: 80;
   background: rgba(12, 13, 14, 0.34);
-  backdrop-filter: blur(3px);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: flex-start;
   justify-content: center;
   padding: min(13vh, 100px) 16px 24px;
 }
-
 .cmd-dialog {
   width: min(580px, 100%);
   max-height: 70vh;
@@ -2579,7 +3047,6 @@ textarea:focus-visible,
     transform: translateY(-6px) scale(0.985);
   }
 }
-
 .cmd-search-row {
   display: flex;
   align-items: center;
@@ -2601,11 +3068,8 @@ textarea:focus-visible,
   font-size: 14px !important;
   color: var(--ink);
   outline: none !important;
+  box-shadow: none !important;
 }
-.cmd-input::placeholder {
-  color: var(--mute);
-}
-
 .cmd-list {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -2620,7 +3084,6 @@ textarea:focus-visible,
   color: var(--mute);
   font-size: 13px;
 }
-
 .cmd-item {
   display: flex;
   align-items: center;
@@ -2647,7 +3110,7 @@ textarea:focus-visible,
 }
 .cmd-item-title {
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2659,19 +3122,15 @@ textarea:focus-visible,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cmd-item.active .cmd-item-sub {
+.cmd-item.active .cmd-item-sub,
+.cmd-item.active .cmd-item-section {
   color: var(--ve-blue);
-  opacity: 0.85;
 }
 .cmd-item-section {
   font-size: 11px;
   color: var(--mute);
   flex: 0 0 auto;
 }
-.cmd-item.active .cmd-item-section {
-  color: var(--ve-blue);
-}
-
 .cmd-foot {
   display: flex;
   align-items: center;
@@ -2683,11 +3142,10 @@ textarea:focus-visible,
   color: var(--mute);
 }
 
-/* Global Toast Notifications */
 .toast-host {
   position: fixed;
-  right: 16px;
-  bottom: 40px;
+  right: 20px;
+  bottom: 24px;
   z-index: 90;
   display: flex;
   flex-direction: column;
@@ -2701,19 +3159,12 @@ textarea:focus-visible,
   gap: 8px;
   max-width: 360px;
   padding: 10px 14px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--hairline);
   background: var(--elevated);
   box-shadow: var(--shadow-pop);
   font-size: 13px;
   color: var(--ink);
-  animation: toast-in 150ms cubic-bezier(0.2, 0, 0, 1);
-}
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.97);
-  }
 }
 .toast-dot {
   width: 7px;
@@ -2732,7 +3183,6 @@ textarea:focus-visible,
 }
 .toast-msg {
   flex: 1 1 auto;
-  line-height: 1.4;
 }
 .toast-close {
   border: 0;
@@ -2740,20 +3190,15 @@ textarea:focus-visible,
   color: var(--mute);
   cursor: pointer;
   font-size: 15px;
-  line-height: 1;
   padding: 0 2px;
 }
-.toast-close:hover {
-  color: var(--ink);
-}
 
-/* Hover-reveal copy button inside data table rows */
 .row-copy-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -2761,7 +3206,7 @@ textarea:focus-visible,
   cursor: pointer;
   opacity: 0;
   padding: 0;
-  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+  transition: opacity 100ms ease, color 100ms ease;
 }
 .mac-table tbody tr:hover .row-copy-btn,
 .mac-table tbody tr.is-selected .row-copy-btn,
@@ -2769,11 +3214,9 @@ textarea:focus-visible,
   opacity: 1;
 }
 .row-copy-btn:hover {
-  background: var(--control-bg);
   color: var(--ve-blue);
 }
 
-/* Structured Key-Value Grid inside InspectDrawer */
 .kv-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
@@ -2790,8 +3233,7 @@ textarea:focus-visible,
   min-width: 0;
 }
 .kv-label {
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 11.5px;
   color: var(--mute);
 }
 .kv-value {
@@ -2803,7 +3245,6 @@ textarea:focus-visible,
   white-space: nowrap;
 }
 
-/* Dark Terminal Log Screen */
 .log-screen {
   margin: 0;
   min-height: 280px;
@@ -2818,7 +3259,6 @@ textarea:focus-visible,
   line-height: 1.62;
 }
 
-/* Proportional Usage Bars in Metering */
 .usage-bar-cell {
   display: flex;
   align-items: center;
@@ -2836,10 +3276,9 @@ textarea:focus-visible,
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--ve-blue), #4e9aff);
+  background: var(--ve-blue);
 }
 
-/* Sign-in Stage */
 .auth-stage {
   max-width: 980px;
   margin: 0 auto;
@@ -2853,14 +3292,6 @@ textarea:focus-visible,
   border-radius: var(--radius-lg);
   border: 1px solid var(--hairline);
   background: var(--elevated);
-  box-shadow: var(--shadow-card);
-}
-.auth-mark {
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
-  flex: 0 0 38px;
-  font-size: 18px;
 }
 .auth-title {
   font-size: 18px;
@@ -2872,15 +3303,14 @@ textarea:focus-visible,
   font-size: 13px;
 }
 
-/* RBAC Role Pill & Language Switcher */
 .role-pill {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  padding: 1px 7px;
-  border-radius: var(--radius-sm);
-  font-size: 10.5px;
-  font-weight: 550;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1.5;
   white-space: nowrap;
 }
@@ -2897,26 +3327,9 @@ textarea:focus-visible,
   color: var(--mute);
 }
 
-.lang-btn {
-  position: relative;
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 550;
-}
-.lang-btn.is-auto::after {
-  content: "";
-  position: absolute;
-  top: 5px;
-  right: 4px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--ve-blue);
-}
-
 .link-inline {
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 450;
   color: var(--ve-blue);
   text-decoration: none;
 }
@@ -2924,59 +3337,6 @@ textarea:focus-visible,
   text-decoration: underline;
 }
 
-/* Secondary Workbench Quick Action Cards */
-.qa-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 12px;
-}
-.qa-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 13px 15px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hairline);
-  background: var(--elevated);
-  color: inherit;
-  text-decoration: none;
-  box-shadow: var(--shadow-card);
-  transition: transform 120ms ease, border-color 120ms ease, background 120ms ease;
-}
-.qa-card:hover {
-  transform: translateY(-1px);
-  border-color: var(--ve-blue);
-  background: var(--ve-blue-surface);
-  text-decoration: none;
-}
-.qa-body {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.qa-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.qa-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.qa-sub {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--mute);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Startable Flavor Chips */
 .flavor-chips {
   display: flex;
   flex-wrap: wrap;
@@ -2993,25 +3353,22 @@ textarea:focus-visible,
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--hairline);
-  background: var(--sidebar-bg);
+  border-radius: var(--radius-xs);
+  background: var(--control-bg);
   font-size: 11.5px;
   color: var(--ink);
 }
 
-/* Transparent Boundary Footer */
 .boundary-banner {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   padding: 10px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hairline);
-  background: var(--sidebar-bg);
+  border-radius: var(--radius-sm);
+  background: var(--ve-blue-surface);
   font-size: 12.5px;
-  color: var(--mute);
+  color: var(--body);
 }
 
 .rq-form {
@@ -3022,7 +3379,7 @@ textarea:focus-visible,
   padding: 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
-  background: var(--canvas);
+  background: var(--sidebar-bg);
 }
 
 .cap-matrix {
@@ -3034,9 +3391,9 @@ textarea:focus-visible,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 0;
+  padding: 9px 0;
   border-top: 1px solid var(--hairline-soft);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .cap-row:first-child {
   border-top: 0;
@@ -3049,13 +3406,23 @@ textarea:focus-visible,
 
 /* ---- Responsive Breakpoints --------------------------------------------- */
 
-@media (max-width: 1080px) {
+@media (max-width: 1100px) {
   .topbar-search {
-    width: 170px;
-    flex-basis: 170px;
+    width: 180px;
+    flex-basis: 180px;
   }
-  .mlp-hero-grid {
+  .mlp-hero-grid,
+  .mlp-hero-grid.active-0,
+  .mlp-hero-grid.active-1,
+  .mlp-hero-grid.active-2 {
     grid-template-columns: 1fr;
+  }
+  .mlp-bento-columns,
+  .ve-global-config-layout {
+    grid-template-columns: 1fr;
+  }
+  .ve-anchor-rail {
+    display: none;
   }
 }
 
@@ -3065,16 +3432,13 @@ textarea:focus-visible,
     gap: 8px;
   }
   .topbar-search,
-  .topbar-home-pill,
-  .topbar-divider {
+  .topbar-home-pill {
     display: none;
   }
-  .shell {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
-  }
+  .shell,
   .shell.sidebar-collapsed {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .sidebar {
     height: auto;
@@ -3082,7 +3446,7 @@ textarea:focus-visible,
     border-bottom: 1px solid var(--hairline);
   }
   .sidebar-head,
-  .sidebar .nav-group-head,
+  .nav-group-label,
   .sidebar-foot {
     display: none;
   }
@@ -3098,27 +3462,23 @@ textarea:focus-visible,
     flex-direction: row;
     align-items: center;
     margin-top: 0;
+    width: auto;
     gap: 2px;
   }
   .nav-item {
     flex: 0 0 auto;
     white-space: nowrap;
   }
-  .view-toolbar {
-    padding: 10px 14px;
+  .ve-page-header,
+  .ve-card-tabs,
+  .ve-page-body,
+  .mlp-container,
+  .mlp-config-strip {
+    padding-left: 16px;
+    padding-right: 16px;
   }
-  .subtabs {
-    padding: 0 14px;
-  }
-  .pane-pad {
-    padding: 16px 14px 24px;
-  }
-  .search-pill {
+  .ve-search-input-wrap {
     width: 160px;
-  }
-  .statusbar {
-    padding: 0 12px;
-    overflow-x: auto;
   }
   .detail-grid {
     grid-template-columns: 1fr;
@@ -3129,9 +3489,9 @@ textarea:focus-visible,
   .shell,
   .drawer,
   .cmd-dialog,
-  .toast,
   .skeleton,
   .icon-spin,
+  .mlp-hero-grid,
   .mlp-hero-card {
     animation: none;
     transition: none;

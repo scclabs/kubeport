@@ -249,7 +249,7 @@ export function RoutingQueuesPanel({
                 <th>{t("rq.guaranteed")}</th>
                 <th>{t("rq.burst")}</th>
                 <th>{t("rq.priority")}</th>
-                {canEdit ? <th style={{ textAlign: "right" }}>{t("common.actions")}</th> : null}
+                {canEdit ? <th className="ve-sticky-op">{t("common.actions")}</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -268,15 +268,17 @@ export function RoutingQueuesPanel({
                     {q.priorityClass || "—"}
                   </td>
                   {canEdit ? (
-                    <td style={{ textAlign: "right" }}>
-                      <button
-                        type="button"
-                        className="btn btn-sm danger"
-                        disabled={delMut.pending}
-                        onClick={() => delMut.run(q.name, q.name)}
-                      >
-                        {t("common.delete")}
-                      </button>
+                    <td className="ve-sticky-op">
+                      <div className="ve-op-links">
+                        <button
+                          type="button"
+                          className="ve-link-action danger"
+                          disabled={delMut.pending}
+                          onClick={() => delMut.run(q.name, q.name)}
+                        >
+                          {t("common.delete")}
+                        </button>
+                      </div>
                     </td>
                   ) : null}
                 </tr>

@@ -1,7 +1,13 @@
 /**
- * Cluster resource monitor: full-width macOS-style resource management for
- * every Layer 1 KubePort CRD (all 31 kinds across compute, sandbox, catalog,
- * images, storage, tenancy, and gateway/metering).
+ * Volcengine Machine Learning Platform (MLP) Resource List & Management View
+ * for all 31 Layer 1 & Layer 2 KubePort resources:
+ *   - Clean Volcengine PageHeader (`18px` title + scope pill + right-side Cluster/CLI links)
+ *   - Arco Card Sub-Tabs (`border-top: 2px solid #1664ff` on active tab) for grouped domains
+ *   - ActionFilterBar: left `+ 创建...` primary button + inline divider status tabs,
+ *     right `[名称 ▾ | 输入…以搜索 🔍]` composite search + square `#f6f8fa` refresh button
+ *   - Volcengine Arco Data Table with persistent `<thead>`, two-line clickable blue name/ID
+ *     cells, `StatusBadge`, sticky-right `#1664ff` text action links, `EMPTY` guide box,
+ *     and client-side pagination (`10 / 20 / 50 条/页`).
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -19,14 +25,18 @@ import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { Fleet, ViewProps } from "../viewprops";
 import {
+  ActionFilterBar,
+  CardSubTabs,
   ClusterPill,
+  CompositeSearch,
   Empty,
+  InlineFilterTabs,
   Meter,
   Notice,
+  PageHeader,
   Pill,
-  SearchPill,
-  SegmentedControl,
-  ViewToolbar,
+  StatusBadge,
+  TablePagination,
   phaseToneForObject,
   timeAgo,
 } from "../ui";
@@ -43,7 +53,7 @@ import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
 import { RoutingQueuesPanel } from "./RoutingQueuesPanel";
-import { CopyIcon, InfoIcon, PlusIcon, RefreshIcon, RowGlyph } from "../icons";
+import { CloseIcon, CopyIcon, DocBookIcon, InfoIcon, PlusIcon, SortArrowsIcon } from "../icons";
 import { copyText } from "../toast";
 import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
 import { useI18n, type MessageKey } from "../i18n";
@@ -77,27 +87,24 @@ export function ClusterView({ route, fleet, workspace }: ViewProps) {
 
   if (!cluster) {
     return (
-      <>
-        <ViewToolbar
+      <div className="pane-scroll">
+        <PageHeader
           title="Unknown cluster"
           subtitle="This cluster is not registered with the hub"
-          fleet={fleet}
         />
-        <div className="pane-scroll">
-          <div className="pane-pad">
-            <Notice
-              kind="error"
-              message={`No ManagedCluster named ${route.cluster ?? "—"}.`}
-              hint="Run `kpctl cluster list` to see what is registered."
-            />
-            <div style={{ marginTop: 16 }}>
-              <a className="btn" href={href({ view: "overview" })}>
-                Back to fleet
-              </a>
-            </div>
+        <div className="pane-pad">
+          <Notice
+            kind="error"
+            message={`No ManagedCluster named ${route.cluster ?? "—"}.`}
+            hint="Run `kpctl cluster list` to see what is registered."
+          />
+          <div style={{ marginTop: 16 }}>
+            <a className="btn" href={href({ view: "overview" })}>
+              Back to overview
+            </a>
           </div>
         </div>
-      </>
+      </div>
     );
   }
 
@@ -125,7 +132,7 @@ function ResourceManager({
   workspace: string;
   fleet: Fleet;
 }) {
-  const { t, tRes } = useI18n();
+  const { t, tRes, locale } = useI18n();
   const canMutate = canMutateResource(def, fleet.capabilities);
   const needsWorkspace = def.namespaced && !workspace && !fleet.capabilities.canViewAllScopes;
   const scope = def.namespaced ? workspace || undefined : undefined;
@@ -150,6 +157,8 @@ function ResourceManager({
   const [sortCol, setSortCol] = useState<string>("name");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [factsOpen, setFactsOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const changed = () => {
     full.reload();
@@ -164,7 +173,6 @@ function ResourceManager({
   const peers = def.id === "imagebuilds" ? peersOf(registries.data) : [];
   const allItems = full.data ?? [];
 
-  // Phase bucket counts for segmented control
   const phaseCounts = useMemo(() => {
     let active = 0;
     let pending = 0;
@@ -225,6 +233,17 @@ function ResourceManager({
     });
   }, [allItems, filter, phaseFilter, sortCol, sortDir, def.columns]);
 
+  // Reset to page 1 when search or status filter changes
+  useEffect(() => {
+    setPage(1);
+  }, [filter, phaseFilter]);
+
+  const pagedItems = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+    const safe = Math.min(Math.max(1, page), totalPages);
+    return items.slice((safe - 1) * pageSize, safe * pageSize);
+  }, [items, page, pageSize]);
+
   const scopeLabel = def.namespaced
     ? workspace
       ? t("cluster.scopeWs", { ws: workspace })
@@ -241,7 +260,6 @@ function ResourceManager({
   const pageTitle =
     showSubTabs && tabGroup ? t(`nav.group.${tabGroup.id}` as MessageKey) : resTitle;
 
-  // Keep bottom status bar synced with current view's exact object count.
   useEffect(() => {
     fleet.shell.setStatusText(
       `${t("cluster.statusShowing", { shown: items.length, total: allItems.length, label: resTitle })} · ${scopeLabel} · ${cluster.name}`,
@@ -258,10 +276,10 @@ function ResourceManager({
         setFactsOpen(false);
         return;
       }
-      if (items.length === 0) return;
+      if (pagedItems.length === 0) return;
       if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
         ev.preventDefault();
-        const keys = items.map((o) => {
+        const keys = pagedItems.map((o) => {
           const m = metaOf(o);
           return `${m.namespace ?? ""}/${m.name}`;
         });
@@ -276,7 +294,7 @@ function ResourceManager({
               : curIdx - 1;
         setSelectedKey(keys[nextIdx] ?? "");
       } else if (ev.key === "Enter" && selectedKey) {
-        const picked = items.find((o) => {
+        const picked = pagedItems.find((o) => {
           const m = metaOf(o);
           return `${m.namespace ?? ""}/${m.name}` === selectedKey;
         });
@@ -288,7 +306,7 @@ function ResourceManager({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [creating, inspecting, debugging, factsOpen, items, selectedKey]);
+  }, [creating, inspecting, debugging, factsOpen, pagedItems, selectedKey]);
 
   const toggleSort = (colId: string) => {
     if (sortCol === colId) {
@@ -307,106 +325,65 @@ function ResourceManager({
     def.id === "queues" ||
     def.id === "imagebuilds";
 
-  const subtitle = showSubTabs
-    ? `${resTitle} · ${allItems.length} · ${scopeLabel}`
-    : `${allItems.length} · ${scopeLabel}`;
+  const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""} -c ${cluster.name}`;
 
   return (
-    <>
-      <ViewToolbar
+    <div className="pane-scroll">
+      <PageHeader
         title={pageTitle}
-        subtitle={subtitle}
-        fleet={fleet}
-        controls={
-          <>
-            <SearchPill
-              value={filter}
-              onChange={setFilter}
-              placeholder={t("cluster.searchPlaceholder", { label: resTitle })}
-              ariaLabel={t("cluster.searchPlaceholder", { label: resTitle })}
-            />
-            <SegmentedControl<PhaseFilter>
-              value={phaseFilter}
-              onChange={setPhaseFilter}
-              ariaLabel={t("common.status")}
-              options={[
-                { id: "all", label: t("common.all") },
-                { id: "active", label: t("common.active"), count: phaseCounts.active },
-                { id: "pending", label: t("common.pending"), count: phaseCounts.pending },
-                { id: "failed", label: t("common.failed"), count: phaseCounts.failed },
-              ]}
-            />
+        badges={<Pill label={scopeLabel} />}
+        extra={
+          <div className="ve-header-links">
             <button
               type="button"
-              className={`icon-btn ${factsOpen ? "active" : ""}`.trim()}
+              className="ve-doc-link"
+              onClick={() => void copyText(cliListCmd, `${t("common.copy")}: ${cliListCmd}`)}
+              title={cliListCmd}
+            >
+              <DocBookIcon />
+              <span>{t("shell.helpDocs")}</span>
+            </button>
+            <button
+              type="button"
+              className={`ve-doc-link ${factsOpen ? "active" : ""}`.trim()}
               onClick={() => setFactsOpen((v) => !v)}
-              title={t("cluster.infoTip")}
-              aria-label={t("cluster.infoTip")}
             >
               <InfoIcon />
+              <span>{t("cluster.infoTip")}</span>
             </button>
-            <button
-              type="button"
-              className="icon-btn"
-              disabled={full.pending}
-              onClick={() => full.reload()}
-              title={t("common.refresh")}
-              aria-label={t("common.refresh")}
-            >
-              <RefreshIcon spin={full.pending} />
-            </button>
-            {canMutate ? (
-              <button
-                type="button"
-                className="btn primary pill-btn"
-                disabled={needsWorkspace}
-                onClick={() => setCreating(true)}
-              >
-                <PlusIcon />
-                <span>{t("cluster.newResource", { kind: def.kind })}</span>
-              </button>
-            ) : (
-              <Pill label={t("common.readOnly")} />
-            )}
-          </>
+          </div>
         }
       />
 
       {showSubTabs ? (
-        <nav className="subtabs" role="tablist" aria-label={pageTitle}>
-          {visibleGroupTabs.map((tabId) => {
-            const active = tabId === def.id;
-            return (
-              <a
-                key={tabId}
-                role="tab"
-                aria-selected={active}
-                className={`subtab-item ${active ? "active" : ""}`.trim()}
-                href={href({
-                  view: "cluster",
-                  cluster: cluster.name,
-                  tab: tabId,
-                  workspace: workspace || undefined,
-                })}
-              >
-                {tRes(tabId, tabId)}
-              </a>
-            );
-          })}
-        </nav>
+        <CardSubTabs
+          ariaLabel={pageTitle}
+          items={visibleGroupTabs.map((tabId) => ({
+            id: tabId,
+            label: tRes(tabId, tabId),
+            active: tabId === def.id,
+            hrefUrl: href({
+              view: "cluster",
+              cluster: cluster.name,
+              tab: tabId,
+              workspace: workspace || undefined,
+            }),
+          }))}
+        />
       ) : null}
 
       {factsOpen ? <ClusterInfoPopover cluster={cluster} onClose={() => setFactsOpen(false)} /> : null}
 
-      <div className="pane-scroll">
+      <div className="ve-page-body">
         {needsWorkspace ? (
-          <div className="pane-pad">
-            <Empty title={t("cluster.wsRequiredTitle")} body={t("cluster.wsRequiredBody")} />
-          </div>
+          <Empty
+            title={t("cluster.wsRequiredTitle")}
+            tips={[t("cluster.wsRequiredBody")]}
+          />
         ) : (
           <>
             {hasInsetPanel ? (
-              <div className="pane-inset-strip">
+              <div className="ve-inset-block">
                 {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
                 {def.id === "queues" ? (
                   <RoutingQueuesPanel
@@ -443,32 +420,79 @@ function ResourceManager({
               </div>
             ) : null}
 
-            <div className="mac-table-wrap">
-              <ResourceTable
-                cluster={cluster.name}
-                def={def}
-                workspace={workspace}
-                canMutate={canMutate}
-                pending={full.pending && !full.data}
-                error={full.error}
-                items={items}
-                totalCount={allItems.length}
-                peers={peers}
-                selectedKey={selectedKey}
-                sortCol={sortCol}
-                sortDir={sortDir}
-                onSort={toggleSort}
-                onSelect={setSelectedKey}
-                onInspect={(object, tab) => setInspecting({ object, tab })}
-                onDebug={(name, ns) => setDebugging({ name, ns })}
-                onChanged={changed}
-                onCreate={() => setCreating(true)}
-                onClearFilters={() => {
-                  setFilter("");
-                  setPhaseFilter("all");
-                }}
-              />
-            </div>
+            <ActionFilterBar
+              left={
+                <>
+                  {canMutate ? (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => setCreating(true)}
+                    >
+                      <PlusIcon />
+                      <span>
+                        {locale === "zh"
+                          ? t("cluster.newResource", { label: resTitle, kind: def.kind })
+                          : t("cluster.newResource", { label: resTitle, kind: def.kind })}
+                      </span>
+                    </button>
+                  ) : (
+                    <Pill label={t("common.readOnly")} />
+                  )}
+                  <InlineFilterTabs<PhaseFilter>
+                    value={phaseFilter}
+                    onChange={setPhaseFilter}
+                    ariaLabel={t("common.status")}
+                    options={[
+                      { id: "all", label: t("common.all") },
+                      { id: "active", label: t("common.active"), count: phaseCounts.active },
+                      { id: "pending", label: t("common.pending"), count: phaseCounts.pending },
+                      { id: "failed", label: t("common.failed"), count: phaseCounts.failed },
+                    ]}
+                  />
+                </>
+              }
+              right={
+                <CompositeSearch
+                  value={filter}
+                  onChange={setFilter}
+                  placeholder={t("cluster.searchPlaceholder", { label: resTitle })}
+                  ariaLabel={t("cluster.searchPlaceholder", { label: resTitle })}
+                />
+              }
+              onRefresh={() => full.reload()}
+              refreshing={full.pending}
+            />
+
+            <ResourceTable
+              cluster={cluster.name}
+              def={def}
+              workspace={workspace}
+              canMutate={canMutate}
+              pending={full.pending && !full.data}
+              error={full.error}
+              items={pagedItems}
+              filteredTotal={items.length}
+              totalCount={allItems.length}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              peers={peers}
+              selectedKey={selectedKey}
+              sortCol={sortCol}
+              sortDir={sortDir}
+              onSort={toggleSort}
+              onSelect={setSelectedKey}
+              onInspect={(object, tab) => setInspecting({ object, tab })}
+              onDebug={(name, ns) => setDebugging({ name, ns })}
+              onChanged={changed}
+              onCreate={() => setCreating(true)}
+              onClearFilters={() => {
+                setFilter("");
+                setPhaseFilter("all");
+              }}
+            />
           </>
         )}
       </div>
@@ -507,7 +531,7 @@ function ResourceManager({
           onChanged={changed}
         />
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -533,7 +557,7 @@ function SortHeader({
         onClick={() => onSort(id)}
       >
         <span>{label}</span>
-        {active ? <span className="th-chevron">{sortDir === "asc" ? "⌃" : "⌄"}</span> : null}
+        <SortArrowsIcon dir={active ? sortDir : undefined} />
       </button>
     </th>
   );
@@ -547,7 +571,12 @@ function ResourceTable({
   pending,
   error,
   items,
+  filteredTotal,
   totalCount,
+  page,
+  pageSize,
+  onPageChange,
+  onPageSizeChange,
   peers,
   selectedKey,
   sortCol,
@@ -567,7 +596,12 @@ function ResourceTable({
   pending: boolean;
   error: { code: string; message: string; hint?: string } | undefined;
   items: Array<Record<string, unknown>>;
+  filteredTotal: number;
   totalCount: number;
+  page: number;
+  pageSize: number;
+  onPageChange: (next: number) => void;
+  onPageSizeChange: (next: number) => void;
   peers: RegistryPeer[];
   selectedKey: string;
   sortCol: string;
@@ -582,213 +616,248 @@ function ResourceTable({
 }) {
   const { t, tRes } = useI18n();
   const resTitle = tRes(def.id, def.label);
-  if (pending) {
-    return (
-      <div className="pane-pad">
-        <div className="stack">
-          <div className="skeleton" style={{ width: "35%" }} />
-          <div className="skeleton" style={{ width: "60%" }} />
-          <div className="skeleton" style={{ width: "50%" }} />
-        </div>
-      </div>
-    );
-  }
+  const colSpan = 3 + (def.namespaced ? 1 : 0) + def.columns.length;
+
   if (error) {
     return (
-      <div className="pane-pad">
-        <Notice
-          kind="error"
-          message={
-            error.code === "FORBIDDEN"
-              ? `Your identity may not list ${resTitle} here.`
-              : `Could not list ${resTitle}.`
-          }
-          hint={error.hint ?? error.message}
-        />
-      </div>
-    );
-  }
-  if (items.length === 0) {
-    return (
-      <div className="pane-pad">
-        <Empty
-          title={
-            totalCount > 0
-              ? t("cluster.emptyMatch", { label: resTitle })
-              : t("cluster.emptyTitle", { label: resTitle })
-          }
-          body={
-            totalCount > 0
-              ? t("tenants.emptyMatchBody")
-              : def.namespaced && workspace
-                ? t("cluster.emptyScopeHint", { ws: workspace })
-                : canMutate
-                  ? t("cluster.emptyClusterHint")
-                  : undefined
-          }
-          action={
-            totalCount > 0 ? (
-              <button className="btn" onClick={onClearFilters}>
-                {t("common.clear")}
-              </button>
-            ) : canMutate ? (
-              <button className="btn primary pill-btn" onClick={onCreate}>
-                <PlusIcon />
-                <span>{t("cluster.newResource", { kind: def.kind })}</span>
-              </button>
-            ) : undefined
-          }
-        />
-      </div>
+      <Notice
+        kind="error"
+        message={
+          error.code === "FORBIDDEN"
+            ? `Your identity may not list ${resTitle} here.`
+            : `Could not list ${resTitle}.`
+        }
+        hint={error.hint ?? error.message}
+      />
     );
   }
 
   return (
-    <table className="mac-table">
-      <thead>
-        <tr>
-          <SortHeader id="name" label={t("common.name")} sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
-          {def.namespaced ? (
-            <SortHeader
-              id="namespace"
-              label={t("common.namespace")}
-              sortCol={sortCol}
-              sortDir={sortDir}
-              onSort={onSort}
-            />
-          ) : null}
-          {def.columns.map((col) => (
-            <SortHeader
-              key={col.label}
-              id={col.label}
-              label={col.label}
-              sortCol={sortCol}
-              sortDir={sortDir}
-              onSort={onSort}
-            />
-          ))}
-          <SortHeader id="phase" label={t("common.status")} sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
-          <SortHeader id="age" label={t("common.age")} sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
-          <th style={{ textAlign: "right" }}>{t("common.actions")}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {items.map((o) => {
-          const m = metaOf(o);
-          const rowKey = `${m.namespace ?? ""}/${m.name}`;
-          const phase = phaseOf(o);
-          const objNs = def.namespaced ? m.namespace || workspace || "" : "";
-          const targetImg =
-            def.id === "imagebuilds"
-              ? buildTarget({ ...o, kind: "ImageBuild", name: m.name } as ProjectedObject)
-              : "";
-          const isSelected = selectedKey === rowKey;
-          return (
-            <tr
-              key={rowKey}
-              className={isSelected ? "is-selected" : undefined}
-              onClick={() => onSelect(rowKey)}
-              onDoubleClick={() => onInspect(o, "overview")}
-            >
-              <td>
-                <div className="name-cell">
-                  <RowGlyph id={def.id} />
-                  <button
-                    type="button"
-                    className="link-btn name"
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      onSelect(rowKey);
-                      onInspect(o, "overview");
-                    }}
-                    title={`${t("common.manage")} ${m.name}`}
-                  >
-                    {m.name}
-                  </button>
-                  <button
-                    type="button"
-                    className="row-copy-btn"
-                    title={`${t("common.copy")} "${m.name}"`}
-                    aria-label={`${t("common.copy")} ${m.name}`}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      void copyText(m.name, `${t("common.copy")}: "${m.name}"`);
-                    }}
-                  >
-                    <CopyIcon />
-                  </button>
-                </div>
-              </td>
+    <div className="ve-table-section">
+      <div className="ve-table-box">
+        <table className="mac-table">
+          <thead>
+            <tr>
+              <SortHeader
+                id="name"
+                label={t("common.name")}
+                sortCol={sortCol}
+                sortDir={sortDir}
+                onSort={onSort}
+              />
+              <SortHeader
+                id="phase"
+                label={t("common.status")}
+                sortCol={sortCol}
+                sortDir={sortDir}
+                onSort={onSort}
+              />
               {def.namespaced ? (
-                <td className={`mono ${m.namespace ? "muted" : "cell-zero"}`.trim()}>
-                  {m.namespace || "—"}
-                </td>
+                <SortHeader
+                  id="namespace"
+                  label={t("common.namespace")}
+                  sortCol={sortCol}
+                  sortDir={sortDir}
+                  onSort={onSort}
+                />
               ) : null}
-              {def.columns.map((col) => {
-                const raw = col.value(o);
-                const zero = isZeroish(raw);
-                return (
-                  <td
-                    key={col.label}
-                    className={`${col.mono ? "mono" : ""} ${zero ? "cell-zero" : ""}`.trim()}
-                  >
-                    <span className="cell-clip" title={raw}>
-                      {raw}
-                    </span>
-                  </td>
-                );
-              })}
-              <td>
-                {phase ? (
-                  <Pill label={phase} tone={phaseToneForObject(phase)} />
-                ) : (
-                  <span className="cell-zero">—</span>
-                )}
-              </td>
-              <td className="mono muted">{timeAgo(m.creationTimestamp)}</td>
-              <td style={{ textAlign: "right" }} onClick={(ev) => ev.stopPropagation()}>
-                <div className="row" style={{ justifyContent: "flex-end", gap: 5, flexWrap: "nowrap" }}>
-                  {def.hasSandboxDebug ? (
-                    <button
-                      className="btn btn-sm"
-                      title={`Run commands in ${m.name}`}
-                      onClick={() => onDebug(m.name, objNs)}
-                    >
-                      {t("common.debug")}
-                    </button>
-                  ) : null}
-                  {def.hasLogs ? (
-                    <button
-                      className="btn btn-sm"
-                      title={`View pod logs for ${m.name}`}
-                      onClick={() => onInspect(o, "logs")}
-                    >
-                      {t("common.logs")}
-                    </button>
-                  ) : null}
-                  {def.id === "imagebuilds" && targetImg && peers.length > 0 ? (
-                    <SyncAction
-                      cluster={cluster}
-                      workspace={objNs}
-                      targetImage={targetImg}
-                      peers={peers}
-                      onChanged={onChanged}
-                    />
-                  ) : null}
-                  <button
-                    className="btn btn-sm"
-                    title={`${t("common.manage")} ${m.name}`}
-                    onClick={() => onInspect(o, "overview")}
-                  >
-                    {t("common.manage")}
-                  </button>
-                </div>
-              </td>
+              {def.columns.map((col) => (
+                <SortHeader
+                  key={col.label}
+                  id={col.label}
+                  label={col.label}
+                  sortCol={sortCol}
+                  sortDir={sortDir}
+                  onSort={onSort}
+                />
+              ))}
+              <SortHeader
+                id="age"
+                label={t("common.age")}
+                sortCol={sortCol}
+                sortDir={sortDir}
+                onSort={onSort}
+              />
+              <th className="ve-col-actions">{t("common.actions")}</th>
             </tr>
-          );
-        })}
-      </tbody>
-    </table>
+          </thead>
+          <tbody>
+            {pending ? (
+              <tr>
+                <td colSpan={colSpan} style={{ padding: "28px 24px" }}>
+                  <div className="stack">
+                    <div className="skeleton" style={{ width: "35%" }} />
+                    <div className="skeleton" style={{ width: "60%" }} />
+                  </div>
+                </td>
+              </tr>
+            ) : items.length === 0 ? (
+              <tr className="ve-empty-row">
+                <td colSpan={colSpan} className="ve-empty-cell">
+                  <Empty
+                    flat
+                    title={t("empty.noData")}
+                    tips={
+                      totalCount > 0
+                        ? [
+                            <span key="all">
+                              {t("empty.tipSwitchAll")}{" "}
+                              <button type="button" className="ve-link-action" onClick={onClearFilters}>
+                                {t("common.clear")}
+                              </button>
+                            </span>,
+                            t("empty.tipCheckScope"),
+                          ]
+                        : [
+                            t("empty.tipCheckScope"),
+                            canMutate ? (
+                              <span key="new">
+                                {t("empty.tipCreateFirst", { label: resTitle })}{" "}
+                                <button type="button" className="ve-link-action" onClick={onCreate}>
+                                  +{resTitle}
+                                </button>
+                              </span>
+                            ) : null,
+                          ].filter(Boolean)
+                    }
+                  />
+                </td>
+              </tr>
+            ) : (
+              items.map((o) => {
+                const m = metaOf(o);
+                const rowKey = `${m.namespace ?? ""}/${m.name}`;
+                const phase = phaseOf(o);
+                const dispRaw = getPath(o, "spec.displayName");
+                const disp =
+                  typeof dispRaw === "string" && dispRaw.trim() && dispRaw.trim() !== m.name
+                    ? dispRaw.trim()
+                    : "";
+                const objNs = def.namespaced ? m.namespace || workspace || "" : "";
+                const targetImg =
+                  def.id === "imagebuilds"
+                    ? buildTarget({ ...o, kind: "ImageBuild", name: m.name } as ProjectedObject)
+                    : "";
+                const isSelected = selectedKey === rowKey;
+                return (
+                  <tr
+                    key={rowKey}
+                    className={isSelected ? "is-selected" : undefined}
+                    onClick={() => onSelect(rowKey)}
+                    onDoubleClick={() => onInspect(o, "overview")}
+                  >
+                    <td>
+                      <div className="ve-name-stack">
+                        <div className="ve-name-line">
+                          <button
+                            type="button"
+                            className="ve-table-link"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              onSelect(rowKey);
+                              onInspect(o, "overview");
+                            }}
+                            title={`${t("common.manage")} ${m.name}`}
+                          >
+                            {disp || m.name}
+                          </button>
+                          <button
+                            type="button"
+                            className="row-copy-btn"
+                            title={`${t("common.copy")} "${m.name}"`}
+                            aria-label={`${t("common.copy")} ${m.name}`}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              void copyText(m.name, `${t("common.copy")}: "${m.name}"`);
+                            }}
+                          >
+                            <CopyIcon />
+                          </button>
+                        </div>
+                        {disp ? <div className="ve-cell-sub mono">{m.name}</div> : null}
+                      </div>
+                    </td>
+                    <td>
+                      {phase ? (
+                        <StatusBadge phase={phase} />
+                      ) : (
+                        <span className="cell-zero">-</span>
+                      )}
+                    </td>
+                    {def.namespaced ? (
+                      <td className={`mono ${m.namespace ? "muted" : "cell-zero"}`.trim()}>
+                        {m.namespace || "-"}
+                      </td>
+                    ) : null}
+                    {def.columns.map((col) => {
+                      const raw = col.value(o);
+                      const zero = isZeroish(raw);
+                      return (
+                        <td
+                          key={col.label}
+                          className={`${col.mono ? "mono" : ""} ${zero ? "cell-zero" : ""}`.trim()}
+                        >
+                          <span className="cell-clip" title={raw}>
+                            {raw === "—" ? "-" : raw}
+                          </span>
+                        </td>
+                      );
+                    })}
+                    <td className="mono muted">{timeAgo(m.creationTimestamp)}</td>
+                    <td className="ve-col-actions" onClick={(ev) => ev.stopPropagation()}>
+                      <div className="ve-op-links">
+                        {def.hasSandboxDebug ? (
+                          <button
+                            type="button"
+                            className="ve-link-action"
+                            onClick={() => onDebug(m.name, objNs)}
+                          >
+                            {t("common.debug")}
+                          </button>
+                        ) : null}
+                        {def.hasLogs ? (
+                          <button
+                            type="button"
+                            className="ve-link-action"
+                            onClick={() => onInspect(o, "logs")}
+                          >
+                            {t("common.logs")}
+                          </button>
+                        ) : null}
+                        {def.id === "imagebuilds" && targetImg && peers.length > 0 ? (
+                          <SyncAction
+                            cluster={cluster}
+                            workspace={objNs}
+                            targetImage={targetImg}
+                            peers={peers}
+                            onChanged={onChanged}
+                          />
+                        ) : null}
+                        <button
+                          type="button"
+                          className="ve-link-action"
+                          onClick={() => onInspect(o, "overview")}
+                        >
+                          {t("common.manage")}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <TablePagination
+        total={filteredTotal}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={onPageChange}
+        onPageSizeChange={onPageSizeChange}
+      />
+    </div>
   );
 }
 
@@ -826,8 +895,8 @@ function ClusterInfoPopover({ cluster, onClose }: { cluster: Cluster; onClose: (
         </div>
         <div className="row" style={{ gap: 6 }}>
           <ClusterPill cluster={cluster} />
-          <button type="button" className="btn btn-sm" onClick={onClose}>
-            Done
+          <button type="button" className="icon-btn ghost" onClick={onClose} aria-label="Close">
+            <CloseIcon />
           </button>
         </div>
       </div>
@@ -895,16 +964,14 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
         return (
           <div key={m.name} className="card" style={{ padding: "12px 14px" }}>
             <div className="spread" style={{ marginBottom: 4 }}>
-              <span className="name" style={{ fontWeight: 600 }}>
-                {m.name}
-              </span>
+              <span style={{ fontWeight: 600, color: "var(--ink)" }}>{disp}</span>
               <div className="row" style={{ gap: 4 }}>
                 {mode ? <Pill label={mode} /> : null}
                 {rdma ? <Pill label="RDMA" tone="ready" /> : null}
                 <span className="mono muted" style={{ fontSize: 11 }}>
                   {pm.totalNodes > 0
                     ? `${pm.totalNodes} ${locale === "zh" ? "节点" : "nodes"}`
-                    : disp}
+                    : m.name}
                 </span>
               </div>
             </div>
@@ -912,7 +979,7 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
               <Meter
                 label={
                   locale === "zh"
-                    ? `GPU 已分配（空闲 ${pm.freeGPU}）`
+                    ? `GPU 已分配（空闲 ${pm.freeGPU} 卡）`
                     : `GPUs used (${pm.freeGPU} free)`
                 }
                 used={pm.allocatedGPU}
@@ -920,7 +987,7 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
               />
             ) : (
               <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
-                CPU-only · {disp}
+                CPU-only · {m.name}
               </div>
             )}
             {slots.length > 0 ? (
@@ -958,9 +1025,7 @@ function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined 
         return (
           <div key={`${p.metadata?.namespace ?? ""}/${name}`} className="card" style={{ padding: "10px 13px" }}>
             <div className="spread">
-              <span className="name" style={{ fontWeight: 600 }}>
-                {name}
-              </span>
+              <span style={{ fontWeight: 600 }}>{name}</span>
               <span className="mono muted" style={{ fontSize: 11 }}>
                 {st.phase ?? "—"}
                 {st.claimsPerSecond ? ` · ${st.claimsPerSecond}/s` : ""}
@@ -1017,9 +1082,7 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
         return (
           <div key={`${j.metadata?.namespace ?? ""}/${name}`} className="card" style={{ padding: "10px 13px" }}>
             <div className="spread" style={{ marginBottom: 8 }}>
-              <span className="name" style={{ fontWeight: 600 }}>
-                {name}
-              </span>
+              <span style={{ fontWeight: 600 }}>{name}</span>
               <span className="mono muted" style={{ fontSize: 11 }}>
                 {st.phase ?? "—"}
               </span>
@@ -1061,9 +1124,7 @@ function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefine
         return (
           <div key={`${s.metadata?.namespace ?? ""}/${name}`} className="card" style={{ padding: "10px 13px" }}>
             <div className="spread">
-              <span className="name" style={{ fontWeight: 600 }}>
-                {name}
-              </span>
+              <span style={{ fontWeight: 600 }}>{name}</span>
               <span className="mono muted" style={{ fontSize: 11 }}>
                 {s.spec?.pattern ?? "—"} · {st.phase ?? "—"}
               </span>
@@ -1112,6 +1173,7 @@ function SandboxDrawer({
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const { t } = useI18n();
   const name = claim;
   const [command, setCommand] = useState("echo hello from $(hostname)");
   const [container, setContainer] = useState("");
@@ -1131,7 +1193,7 @@ function SandboxDrawer({
       if (shellMatch) {
         const inner = (shellMatch[1] ?? "").trim();
         const unwrapped =
-          (inner.startsWith("'") && inner.endsWith("'")) || (inner.startsWith('"') && inner.endsWith('"'))
+          (inner.startsWith("'") && inner.startsWith("'")) || (inner.startsWith('"') && inner.endsWith('"'))
             ? inner.slice(1, -1)
             : inner;
         argv = ["sh", "-c", unwrapped];
@@ -1158,7 +1220,7 @@ function SandboxDrawer({
 
   const submit = () => {
     if (!workspace) {
-      setFormError("select a workspace in the sidebar: the hub resolves the sandbox in that namespace");
+      setFormError("select a workspace in the top bar: the hub resolves the sandbox in that namespace");
       return;
     }
     if (!command.trim()) {
@@ -1183,7 +1245,7 @@ function SandboxDrawer({
       >
         <header className="drawer-head">
           <div>
-            <div className="eyebrow">sandbox · debug · {workspace || "—"}</div>
+            <div className="eyebrow">SandboxClaim · {workspace || "—"}</div>
             <h2 className="mono">{name}</h2>
             <div className="card-meta">
               pool {info.pool || "—"} · sandbox {info.sandboxName || "—"}
@@ -1191,16 +1253,16 @@ function SandboxDrawer({
             </div>
           </div>
           <div className="row">
-            {info.phase ? <Pill label={info.phase} tone={phaseToneForObject(info.phase)} /> : null}
-            <button className="btn" onClick={onClose} aria-label="Close sandbox debug">
-              Close
+            {info.phase ? <StatusBadge phase={info.phase} /> : null}
+            <button className="icon-btn ghost" onClick={onClose} aria-label={t("common.close")}>
+              <CloseIcon />
             </button>
           </div>
         </header>
 
         <div className="drawer-body">
           <div className="field">
-            <label htmlFor="sandbox-command">Run a command</label>
+            <label htmlFor="sandbox-command">Command</label>
             <div className="row">
               <input
                 id="sandbox-command"
@@ -1233,7 +1295,7 @@ function SandboxDrawer({
                 onChange={(ev) => setContainer(ev.target.value)}
               />
               <button
-                className="btn"
+                className="btn danger"
                 disabled={run.pending || released}
                 onClick={() => {
                   if (!workspace) {
@@ -1248,9 +1310,6 @@ function SandboxDrawer({
                 {release.pending ? "Releasing…" : "Release"}
               </button>
             </div>
-            <p className="mono muted" style={{ margin: "4px 0 0" }}>
-              One command per call; stdout, stderr and the exit code come back separately.
-            </p>
           </div>
 
           {formError ? (
@@ -1273,19 +1332,18 @@ function SandboxDrawer({
               output
             </div>
             <pre
-              className="terminal-screen mono"
+              className="log-screen mono"
               style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", overflow: "auto", maxHeight: 360 }}
             >
               {output || (
                 <span className="muted">
-                  Nothing run yet. `echo hello` is the safe first command: it proves exec reaches the pod without
-                  assuming anything about the image.
+                  Nothing run yet. `echo hello` proves exec reaches the pod.
                 </span>
               )}
             </pre>
             {commands.length > 0 ? (
               <button className="btn" style={{ marginTop: 8 }} onClick={() => setCommands([])}>
-                Clear
+                {t("common.clear")}
               </button>
             ) : null}
           </div>

@@ -1,5 +1,5 @@
 /**
- * macOS-style vector icons and rounded-square ("squircle") sidebar badges.
+ * Volcengine Machine Learning Platform (Arco Design) vector icons & emblems.
  *
  * Every icon is a lightweight inline SVG on a 16x16 grid with crisp 1.4px
  * strokes so the console ships zero icon font dependencies and stays sharp
@@ -63,21 +63,22 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "overview":
       return { color: "blue", glyph: <GridGlyph /> };
     case "resourcepools":
-      return { color: "green", glyph: <ChipGlyph /> };
+      return { color: "green", glyph: <CloudNodeGlyph /> };
     case "devboxes":
       return { color: "blue", glyph: <CodeBoxGlyph /> };
     case "trainjobs":
     case "trainingjobs":
+      return { color: "indigo", glyph: <TargetRingGlyph /> };
     case "traingroups":
     case "trainjobgroups":
-      return { color: "indigo", glyph: <BoltGlyph /> };
+      return { color: "indigo", glyph: <ElasticHexGlyph /> };
     case "inferservices":
     case "inferenceservices":
-      return { color: "teal", glyph: <SparkGlyph /> };
+      return { color: "teal", glyph: <CloudServeGlyph /> };
     case "experiments":
       return { color: "purple", glyph: <FlaskGlyph /> };
     case "rljobs":
-      return { color: "purple", glyph: <NodesGlyph /> };
+      return { color: "purple", glyph: <FlaskGlyph /> };
     case "evaljobs":
     case "benchmarksuites":
       return { color: "amber", glyph: <GaugeGlyph /> };
@@ -90,7 +91,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "models":
     case "modelversions":
     case "models_data":
-      return { color: "purple", glyph: <BrainGlyph /> };
+      return { color: "purple", glyph: <ModelHubGlyph /> };
     case "datasets":
     case "datasetversions":
     case "publicdatasets":
@@ -101,7 +102,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "imagerepositories":
     case "imagebuilds":
     case "images":
-      return { color: "orange", glyph: <BoxImageGlyph /> };
+      return { color: "orange", glyph: <ContainerShipGlyph /> };
     case "sharedvolumes":
     case "clouddisks":
     case "objectmounts":
@@ -112,36 +113,104 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "workspaces":
       return { color: "blue", glyph: <FolderGlyph /> };
     case "resourcegroups":
-      return { color: "green", glyph: <ChipGlyph /> };
+      return { color: "green", glyph: <CloudNodeGlyph /> };
     case "instancetypes":
       return { color: "green", glyph: <SlidersGlyph /> };
     case "queues":
-      return { color: "blue", glyph: <ListGlyph /> };
+      return { color: "blue", glyph: <QueueColumnsGlyph /> };
     case "sshkeys":
     case "gateway":
       return { color: "gray", glyph: <KeyGlyph /> };
     case "metering":
     case "usagerecords":
-      return { color: "amber", glyph: <MeterGlyph /> };
+      return { color: "amber", glyph: <MonitorWaveGlyph /> };
     case "sshgateways":
     case "sshroutes":
     case "gatewayroutes":
     case "routes":
       return { color: "teal", glyph: <GlobeGlyph /> };
     case "settings":
-      return { color: "gray", glyph: <GearGlyph /> };
+      return { color: "gray", glyph: <HexGearGlyph /> };
     default:
       return { color: "blue", glyph: <CubeGlyph /> };
   }
 }
 
+/* ---- Volcengine MLP Sidebar Menu Glyphs (14x14 crisp strokes) ----------- */
+
+function GridGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="2" y="2" width="5.2" height="5.2" rx="1" stroke="currentColor" strokeWidth="1.5" />
+      <rect x="8.8" y="2" width="5.2" height="2.4" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
+      <rect x="8.8" y="6" width="5.2" height="8" rx="1" stroke="currentColor" strokeWidth="1.5" />
+      <rect x="2" y="8.8" width="5.2" height="5.2" rx="1" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function CodeBoxGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="1.8" y="2.5" width="12.4" height="9.4" rx="1.6" stroke="currentColor" strokeWidth="1.45" />
+      <path d="M5.2 13.8h5.6" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <path d="M4.8 5.8 6.8 7.3 4.8 8.8M8.2 8.8h2.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function TargetRingGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <circle cx="8" cy="8" r="5.6" stroke="currentColor" strokeWidth="1.45" strokeDasharray="3.2 1.8" />
+      <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.45" />
+    </svg>
+  );
+}
+
+function ElasticHexGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <path d="M8 1.8 13.4 5v6L8 14.2 2.6 11V5L8 1.8Z" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round" />
+      <path d="M5.4 8h5.2M8 5.4v5.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CloudServeGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <path
+        d="M4.6 12.4h7a2.6 2.6 0 0 0 .4-5.17A3.8 3.8 0 0 0 4.6 6a2.9 2.9 0 0 0 0 6.4Z"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function CloudNodeGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <path
+        d="M4.5 11.8h7.1a2.5 2.5 0 0 0 .35-4.97A3.7 3.7 0 0 0 4.6 5.6a2.8 2.8 0 0 0-.1 6.2Z"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="9.2" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
 function FlaskGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <path
         d="M6 2.2h4M6.8 2.2v3.6L3.2 12.2A1.4 1.4 0 0 0 4.4 14h7.2a1.4 1.4 0 0 0 1.2-1.8L9.2 5.8V2.2"
         stroke="currentColor"
-        strokeWidth="1.4"
+        strokeWidth="1.45"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -150,69 +219,61 @@ function FlaskGlyph() {
   );
 }
 
-/* ---- small glyphs (12x12 inside 20x20 squircle) ------------------------- */
-
-function GridGlyph() {
+function ContainerShipGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.6" />
-      <rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.6" />
-      <rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.6" />
-      <rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.6" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="3" y="4.2" width="2.8" height="2.8" rx="0.5" stroke="currentColor" strokeWidth="1.35" />
+      <rect x="6.5" y="4.2" width="2.8" height="2.8" rx="0.5" stroke="currentColor" strokeWidth="1.35" />
+      <rect x="6.5" y="1.6" width="2.8" height="2.6" rx="0.5" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M1.8 8.6h12.2l-1.3 4a1.5 1.5 0 0 1-1.4 1H4.2a1.5 1.5 0 0 1-1.4-1L1.8 8.6Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
     </svg>
   );
 }
 
-function ChipGlyph() {
+function ModelHubGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <rect x="4" y="4" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <circle cx="8" cy="3.6" r="2" stroke="currentColor" strokeWidth="1.45" />
+      <circle cx="4" cy="11.6" r="2" stroke="currentColor" strokeWidth="1.45" />
+      <circle cx="12" cy="11.6" r="2" stroke="currentColor" strokeWidth="1.45" />
+      <path d="M6.9 5.3 5 9.8M9.1 5.3 11 9.8M6 11.6h4" stroke="currentColor" strokeWidth="1.35" />
     </svg>
   );
 }
 
-function CodeBoxGlyph() {
+function QueueColumnsGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M5 6.5 7 8.2 5 9.9M8.5 10h2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="2.2" y="2.5" width="3" height="11" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
+      <rect x="6.5" y="2.5" width="3" height="11" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
+      <rect x="10.8" y="2.5" width="3" height="11" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
     </svg>
   );
 }
 
-function BoltGlyph() {
+function HexGearGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <path d="M9 1.5 3.2 9h4.6L7 14.5 12.8 7H8.2L9 1.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <path d="M8 1.9 13.2 4.9v6.2L8 14.1 2.8 11.1V4.9L8 1.9Z" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round" />
+      <circle cx="8" cy="8" r="2" stroke="currentColor" strokeWidth="1.4" />
     </svg>
   );
 }
 
-function SparkGlyph() {
+function MonitorWaveGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <path d="M8 1.8 9.6 6.4 14.2 8 9.6 9.6 8 14.2 6.4 9.6 1.8 8 6.4 6.4 8 1.8Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function NodesGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <circle cx="8" cy="3.2" r="1.8" stroke="currentColor" strokeWidth="1.4" />
-      <circle cx="3.2" cy="12" r="1.8" stroke="currentColor" strokeWidth="1.4" />
-      <circle cx="12.8" cy="12" r="1.8" stroke="currentColor" strokeWidth="1.4" />
-      <path d="M7 4.8 4.2 10.2M9 4.8l2.8 5.4M5.2 12h5.6" stroke="currentColor" strokeWidth="1.3" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" strokeWidth="1.45" />
+      <path d="M4.2 8.5h1.8l1.2-2.6 1.6 4.4 1.2-1.8h1.8" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
 
 function GaugeGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <path d="M2.5 11.5a6 6 0 1 1 11 0" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <path d="M8 10 11 6.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <path d="M2.5 11.5a6 6 0 1 1 11 0" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <path d="M8 10 11 6.2" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
       <circle cx="8" cy="10.2" r="1.1" fill="currentColor" />
     </svg>
   );
@@ -220,7 +281,7 @@ function GaugeGlyph() {
 
 function LayersGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <path d="M8 2.2 14 5.5 8 8.8 2 5.5 8 2.2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
       <path d="M2.5 8.5 8 11.5l5.5-3M2.5 11.3 8 14.2l5.5-2.9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
@@ -229,8 +290,8 @@ function LayersGlyph() {
 
 function TicketGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <rect x="2" y="3.5" width="12" height="9" rx="1.8" stroke="currentColor" strokeWidth="1.5" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="2" y="3.5" width="12" height="9" rx="1.8" stroke="currentColor" strokeWidth="1.45" />
       <path d="M6 3.5v9M9 6.8h2.5M9 9.3h2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   );
@@ -238,44 +299,26 @@ function TicketGlyph() {
 
 function CubeGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <path d="M8 2 13.5 5v6L8 14 2.5 11V5L8 2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
       <path d="M8 8v6M8 8 2.5 5M8 8l5.5-3" stroke="currentColor" strokeWidth="1.3" />
     </svg>
   );
 }
 
-function BrainGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M5.5 8h5M8 5.5v5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 function DatabaseGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <ellipse cx="8" cy="4" rx="5" ry="2" stroke="currentColor" strokeWidth="1.4" />
       <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" stroke="currentColor" strokeWidth="1.4" />
     </svg>
   );
 }
 
-function BoxImageGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M2.5 6h11M6.5 6v7.5" stroke="currentColor" strokeWidth="1.4" />
-    </svg>
-  );
-}
-
 function DriveGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <rect x="2" y="3.5" width="12" height="9" rx="2" stroke="currentColor" strokeWidth="1.5" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="2" y="3.5" width="12" height="9" rx="2" stroke="currentColor" strokeWidth="1.45" />
       <path d="M2.2 9.5h11.6" stroke="currentColor" strokeWidth="1.4" />
       <circle cx="11.2" cy="11.1" r="0.8" fill="currentColor" />
     </svg>
@@ -284,7 +327,7 @@ function DriveGlyph() {
 
 function OrgGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <rect x="2.5" y="2.5" width="7" height="11" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
       <path d="M9.5 6.5h4v7h-4M5 5.5h2M5 8h2M5 10.5h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
@@ -293,7 +336,7 @@ function OrgGlyph() {
 
 function FolderGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.5h4.6A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
     </svg>
   );
@@ -301,7 +344,7 @@ function FolderGlyph() {
 
 function SlidersGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
       <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" />
       <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
@@ -310,37 +353,18 @@ function SlidersGlyph() {
   );
 }
 
-function ListGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <path d="M5.5 4h8M5.5 8h8M5.5 12h8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <circle cx="3" cy="4" r="1" fill="currentColor" />
-      <circle cx="3" cy="8" r="1" fill="currentColor" />
-      <circle cx="3" cy="12" r="1" fill="currentColor" />
-    </svg>
-  );
-}
-
 function KeyGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <circle cx="5.5" cy="8" r="2.6" stroke="currentColor" strokeWidth="1.4" />
       <path d="M8.1 8H14M11.6 8v2.4M13.6 8v1.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   );
 }
 
-function MeterGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-      <path d="M3 13V8.5M6.3 13V5.5M9.7 13V7M13 13V3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 function GlobeGlyph() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.4" />
       <path d="M2.5 8h11M8 2.5c1.8 1.7 1.8 9.3 0 11M8 2.5c-1.8 1.7-1.8 9.3 0 11" stroke="currentColor" strokeWidth="1.2" />
     </svg>
@@ -361,14 +385,59 @@ export function GearGlyph({ size = 14 }: { size?: number }) {
   );
 }
 
-/* ---- toolbar & chrome icons (14x14) ------------------------------------- */
+/* ---- Volcengine Console Topbar & Chrome Icons --------------------------- */
+
+/** Volcengine topbar far-left 3-bar hamburger icon (`☰`). */
+export function HamburgerIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.2 3.8h11.6M2.2 8h11.6M2.2 12.2h11.6" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** Volcengine sidebar bottom-left collapse/expand icon (`volc-menu-collapse-btn`). */
+export function SidebarCollapseIcon({ collapsed }: { collapsed?: boolean }) {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      style={collapsed ? { transform: "scaleX(-1)" } : undefined}
+    >
+      <path d="M2.2 3.4h11.6M6.8 8h7M2.2 12.6h11.6" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      <path d="M4.6 6.2 2.4 8l2.2 1.8" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 
 export function SidebarToggleIcon() {
+  return <SidebarCollapseIcon />;
+}
+
+/** Volcengine topbar project / resource-scope layered diamond icon (`账号全部资源`). */
+export function ScopeDiamondIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M5.8 2.8v10.4" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M3.4 5.5h1M3.4 7.7h1M3.4 9.9h1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 2.2 13.8 5.4 8 8.6 2.2 5.4 8 2.2Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+      <path d="M2.2 8.3 8 11.4l5.8-3.1M2.2 11 8 14l5.8-3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** Volcengine topbar region / cluster location pin icon (`华北2 (北京)`). */
+export function RegionPinIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M8 14s4.5-3.8 4.5-7.3a4.5 4.5 0 1 0-9 0C3.5 10.2 8 14 8 14Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="6.6" r="1.5" stroke="currentColor" strokeWidth="1.3" />
     </svg>
   );
 }
@@ -376,8 +445,8 @@ export function SidebarToggleIcon() {
 export function SearchIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M10.8 10.8 14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" strokeWidth="1.45" />
+      <path d="M10.8 10.8 14 14" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
     </svg>
   );
 }
@@ -418,8 +487,8 @@ export function PlayIcon() {
 export function TerminalIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M4.6 6.4 6.9 8.3 4.6 10.2M8.4 10.2h2.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M4.6 6.4 6.9 8.3 4.6 10.2M8.4 10.2h2.8" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -427,7 +496,15 @@ export function TerminalIcon() {
 export function PlusIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function CloseIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }
@@ -438,6 +515,15 @@ export function InfoIcon() {
       <circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.3" />
       <path d="M8 7.2v3.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
       <circle cx="8" cy="5.1" r="0.8" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function DocBookIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3 2.6h7.8a1.6 1.6 0 0 1 1.6 1.6v9.2H4.4A1.4 1.4 0 0 1 3 12V2.6Z" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M5.4 5.6h4.6M5.4 8.2h3.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     </svg>
   );
 }
@@ -517,54 +603,171 @@ export function CommandIcon() {
   );
 }
 
+/** Volcengine solid/duotone house icon for the `总览` topbar pill. */
 export function HomeIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
-        d="M2.5 7.2 8 2.6l5.5 4.6v5.7a.8.8 0 0 1-.8.8H9.8V9.8H6.2v3.9H3.3a.8.8 0 0 1-.8-.8V7.2Z"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinejoin="round"
+        d="M2.2 7.1 8 2.4l5.8 4.7v5.8a.9.9 0 0 1-.9.9H9.7V9.8H6.3v4H3.1a.9.9 0 0 1-.9-.9V7.1Z"
+        fill="currentColor"
       />
     </svg>
   );
 }
 
+/** Volcengine Arco table sort dual-triangle indicator (`▴`/`▾`). */
+export function SortArrowsIcon({ dir }: { dir?: "asc" | "desc" }) {
+  return (
+    <svg width="10" height="12" viewBox="0 0 10 12" fill="none" aria-hidden="true">
+      <path
+        d="M5 1.5 8.2 5H1.8L5 1.5Z"
+        fill="currentColor"
+        opacity={dir === "asc" ? 1 : 0.35}
+      />
+      <path
+        d="M5 10.5 1.8 7h6.4L5 10.5Z"
+        fill="currentColor"
+        opacity={dir === "desc" ? 1 : 0.35}
+      />
+    </svg>
+  );
+}
+
+/** Volcengine table status circular badge (`运行中` / `就绪` / `等待中` / `异常`). */
+export function StatusGlyph({ tone }: { tone: "running" | "ready" | "live" | "degraded" | "failed" | "" }) {
+  if (tone === "running") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="ve-status-svg running">
+        <circle cx="8" cy="8" r="6.5" fill="currentColor" />
+        <path d="M8 4.6v3.6l2.4 1.4" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (tone === "ready" || tone === "live") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="ve-status-svg ready">
+        <circle cx="8" cy="8" r="6.5" fill="currentColor" />
+        <path d="M5.1 8.1 7.1 10.1 11 6.1" stroke="#fff" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (tone === "degraded") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="ve-status-svg degraded">
+        <circle cx="8" cy="8" r="6.5" fill="currentColor" />
+        <path d="M8 4.8v3.3l2 1.2" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (tone === "failed") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="ve-status-svg failed">
+        <circle cx="8" cy="8" r="6.5" fill="currentColor" />
+        <path d="M8 4.8v3.8" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
+        <circle cx="8" cy="11" r="0.9" fill="#fff" />
+      </svg>
+    );
+  }
+  return <span className="ve-status-dot" aria-hidden="true" />;
+}
+
+/** Volcengine MLP `EMPTY` folded page illustration (`暂无数据`). */
 export function EmptyDocIcon() {
   return (
-    <svg width="46" height="52" viewBox="0 0 46 52" fill="none" aria-hidden="true">
+    <svg width="54" height="58" viewBox="0 0 54 58" fill="none" aria-hidden="true">
       <path
-        d="M8 6a4 4 0 0 1 4-4h18l10 10v34a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V6Z"
-        fill="var(--control-bg)"
-        stroke="var(--hairline-input)"
-        strokeWidth="1.4"
+        d="M9 7a4 4 0 0 1 4-4h20l12 12v36a4 4 0 0 1-4 4H13a4 4 0 0 1-4-4V7Z"
+        fill="var(--sidebar-bg)"
+        stroke="var(--hairline-strong)"
+        strokeWidth="1.3"
       />
-      <path d="M30 2v8a2 2 0 0 0 2 2h8" stroke="var(--hairline-input)" strokeWidth="1.4" />
-      <rect x="14" y="21" width="18" height="3" rx="1.5" fill="var(--hairline-hover)" opacity="0.65" />
-      <rect x="14" y="28" width="13" height="3" rx="1.5" fill="var(--hairline-hover)" opacity="0.45" />
-      <rect x="14" y="35" width="16" height="3" rx="1.5" fill="var(--hairline-hover)" opacity="0.35" />
+      <path
+        d="M33 3v9a3 3 0 0 0 3 3h9"
+        fill="var(--surface)"
+        stroke="var(--hairline-strong)"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <text
+        x="14"
+        y="22"
+        fill="var(--faint)"
+        fontSize="7.2"
+        fontWeight="700"
+        fontFamily="var(--font-sans)"
+        letterSpacing="0.04em"
+      >
+        EMPTY
+      </text>
+      <rect x="14" y="28" width="24" height="3.2" rx="1.6" fill="var(--hairline-strong)" opacity="0.85" />
+      <rect x="14" y="35" width="17" height="3.2" rx="1.6" fill="var(--hairline-strong)" opacity="0.6" />
+      <rect x="14" y="42" width="21" height="3.2" rx="1.6" fill="var(--hairline-strong)" opacity="0.4" />
     </svg>
   );
 }
 
-export function ProductEmblem({ size = 24 }: { size?: number }) {
+/** Warm lightbulb icon (`💡`) for Volcengine empty-state helper box. */
+export function LightbulbIcon() {
   return (
-    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true">
-      <rect width="28" height="28" rx="7" fill="url(#kp-volc-grad)" />
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
-        d="M8.5 14a5.5 5.5 0 0 1 10.2-2.85M19.5 14a5.5 5.5 0 0 1-10.2 2.85"
-        stroke="#fff"
-        strokeWidth="2"
+        d="M6.2 12h3.6M6.7 13.8h2.6M8 2a4.4 4.4 0 0 0-2.5 8c.4.3.7.8.7 1.3v.7h3.6v-.7c0-.5.3-1 .7-1.3A4.4 4.4 0 0 0 8 2Z"
+        stroke="#ff9a2e"
+        strokeWidth="1.35"
         strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="rgba(255, 154, 46, 0.16)"
       />
-      <circle cx="14" cy="14" r="2.2" fill="#fff" />
+    </svg>
+  );
+}
+
+/** Volcengine topbar geometric prism brand mark. */
+export function BrandFlameEmblem({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M11.6 2.2 3.2 19.6h7.4L15 10.2l-3.4-8Z" fill="url(#ve-prism-a)" />
+      <path d="M15.2 7.8 9.8 19.6h11L15.2 7.8Z" fill="url(#ve-prism-b)" />
       <defs>
-        <linearGradient id="kp-volc-grad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+        <linearGradient id="ve-prism-a" x1="3" y1="2" x2="14" y2="20" gradientUnits="userSpaceOnUse">
           <stop stopColor="#1664ff" />
-          <stop offset="1" stopColor="#4c84ff" />
+          <stop offset="1" stopColor="#009dff" />
+        </linearGradient>
+        <linearGradient id="ve-prism-b" x1="10" y1="8" x2="21" y2="20" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#3c89ff" />
+          <stop offset="1" stopColor="#00d0ff" />
         </linearGradient>
       </defs>
     </svg>
   );
 }
 
+/** Circular blue AI brain/circuit emblem matching Volcengine MLP sidebar header (`机器学习平台`). */
+export function ProductEmblem({ size = 24 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true">
+      <circle cx="14" cy="14" r="13" fill="url(#kp-volc-mlp-grad)" />
+      <path
+        d="M13 7.5a4.5 4.5 0 0 0-4.3 5.8A3.6 3.6 0 0 0 11 20h2V7.5Z"
+        stroke="#fff"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15.5 9.5h3M15.5 14h4M15.5 18.5h3"
+        stroke="#fff"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <circle cx="19.6" cy="9.5" r="1.25" fill="#fff" />
+      <circle cx="20.6" cy="14" r="1.25" fill="#fff" />
+      <circle cx="19.6" cy="18.5" r="1.25" fill="#fff" />
+      <defs>
+        <linearGradient id="kp-volc-mlp-grad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#2e7dff" />
+          <stop offset="1" stopColor="#1664ff" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}

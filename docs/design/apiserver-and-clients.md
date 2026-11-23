@@ -82,16 +82,20 @@ graph TB
 
 ### 3.2 内嵌 Web 控制台（`web/`）
 
-编译期内嵌至 `kp-apiserver` 单一二进制（`--enable-console=true`），提供 5 大工作台导航域，覆盖全部 30 个 KubePort CRD 及内置用户与规格定价管理：
+编译期内嵌至 `kp-apiserver` 单一二进制（`--enable-console=true`），采用**去顶部栏的左侧边栏优先（Sidebar-First）布局**，配套全新 KubePort 几何品牌标识与独立登录页：
+
+- **独立登录页**：未登录或会话过期时仅呈现居中登录卡片（支持账号密码 / OIDC SSO 与 API Key 标签切换），不渲染侧边栏、命令面板或终端抽屉。
+- **统一左侧可折叠边栏**：集成品牌标识、**工作空间选择器**、快捷搜索（`⌘K` 命令面板）、主导航域以及底部工具区（实时刷新控制、Web 终端、深浅主题、中英文切换与账号入口）。
+- **语义化 `/v1` 负载创建**：开发机、自定义任务与在线服务均提供全页向导式创建（通过 `kp-apiserver` 标准 `/v1/workspaces/{ws}/{collection}` REST 接口提交）。
 
 | 导航域 | 侧边栏入口与子标签 | 对应后端 CRD 与能力 |
 | :--- | :--- | :--- |
 | **概览** | 集群欢迎栏、快速入门/深度使用三列卡片、GPU/节点/负载 KPI 与资源组可启动槽位 | `ResourcePool` 容量、`/v1/inventory` 离散可启动槽位、`DevBox`/`TrainJob`/`InferService` 快照 |
-| **训练 & 推理** | `开发机`、`自定义任务`、`任务组`、`推理服务` | `DevBox`、`TrainJob`、`TrainJobGroup`、`InferService` 全生命周期、`:logs`、`:commitImage`/`:resize`、`:scale`/`:rollout` |
-| **实验 `Beta`** | `强化学习`、`AI 沙箱`（`沙箱申请`/`沙箱池`/`沙箱实例`）、`评测任务` | `RLJob`、`SandboxClaim`（`:exec`/`:release`）、`SandboxPool`、`Sandbox`、`BenchmarkSuite` |
-| **资产** | `镜像中心`、`模型与数据集`、`存储挂载` | `ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`Model`/`Dataset`/`PublicData`、`SharedVolume`/`CloudDisk`/`ObjectMount` |
+| **负载** | `开发机`、`自定义任务`、`在线服务` | `DevBox`、`TrainJob`、`InferService` 全生命周期、`/v1` 语义化创建、`:logs`、`:commitImage`/`:resize`、`:scale`/`:rollout` |
+| **实验性**（默认隐藏） | `强化学习`、`AI 沙箱`（`沙箱申请`/`沙箱池`/`沙箱实例`） | 标记为**实验性**，默认关闭；需用户在「全局配置 → 实验性功能」中显式开启后方在侧边栏、命令面板与概览中显示（`RLJob`、`SandboxClaim`、`:exec`/`:release`、`SandboxPool`、`Sandbox`） |
+| **资产** | `镜像中心`、`模型仓库`、`存储挂载` | `ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`Model`/`Dataset`/`PublicData`、`SharedVolume`/`CloudDisk`/`ObjectMount` |
 | **资源** | `队列管理`、`资源组`（`资源组`/`实例规格`）、`工作空间`、`用户管理`（仅平台管理员可见） | Kueue `Queue`、`ResourcePool`、`InstanceType`、单一 `Workspace`（含 `spec.cohort` 与成员/配额管理）、`/api/v1/users` 受管用户管理 |
-| **管理** | `用量与定价`（`使用情况统计` / `规格定价管理`）、`接入网关`、`全局配置` | 按规格用量统计与估算费用（`byInstanceType`）、`/api/v1/pricing` 规格参考定价管理、`SSHKey`/`SSHRoute`/`SSHGateway`/`UsageRecord`、账号/SSO/API Key、中英文与深浅主题 |
+| **管理** | `全局配置`、`用量与定价`（`使用情况统计` / `规格定价管理`）、`接入网关` | 账号/SSO/API Key、实验性功能开关、中英文与深浅主题、按规格用量统计与估算费用（`byInstanceType`）、`/v1/pricing` 规格参考定价管理、`SSHKey`/`SSHRoute`/`SSHGateway`/`UsageRecord` |
 
 - **两级角色视角**：**平台管理员（`platform_admin`）**可管理集群基础设施（`ResourcePool`、`InstanceType`、`ImageRegistry`、`SSHGateway`）、受管用户（`/v1/users`）、规格参考定价（`/v1/pricing`）及所有 `Workspace` 并可选择“全部工作空间”；**普通用户（`user`）**自动收敛至获授权的 `Workspace` 作用域，专注开发机、训练、推理、存储、镜像与用量统计使用。
 - **能力边界透明**：参考规格定价（`/v1/pricing`）仅用于内部使用情况统计与成本估算（`/v1/metering`）；面向 Layer 3 公有云的原始物理计量 Outbox（`/v1/metering/records`）严格保持零定价、不含价格/金额字段。

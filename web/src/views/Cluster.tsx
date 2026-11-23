@@ -50,6 +50,7 @@ import {
 } from "../resources/definitions";
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
+import { ResourcePoolCreatePage } from "../resources/ResourcePoolCreatePage";
 import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
 import { CloseIcon, CopyIcon, DocBookIcon, PlusIcon, SortArrowsIcon } from "../icons";
@@ -336,6 +337,17 @@ function ResourceManager({
         });
     }
   };
+
+  if (creating && canMutate && def.id === "resourcepools") {
+    return (
+      <ResourcePoolCreatePage
+        cluster={cluster.name}
+        fleet={fleet}
+        onCancel={() => setCreating(false)}
+        onCreated={handleCreated}
+      />
+    );
+  }
 
   if (creating && canMutate && isFullPageWorkload(def.id)) {
     return (

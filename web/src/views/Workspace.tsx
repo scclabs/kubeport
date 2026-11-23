@@ -35,6 +35,7 @@ import {
 import { RESOURCE_BY_ID, getPath, metaOf, phaseOf } from "../resources/definitions";
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
+import { RoutingQueuesPanel } from "./RoutingQueuesPanel";
 import { PlusIcon, RefreshIcon, RowGlyph } from "../icons";
 
 import { useI18n } from "../i18n";
@@ -103,6 +104,13 @@ export function WorkspaceView({ route, fleet, tenant, setTenant, setWorkspace, w
       <div className="pane-scroll">
         <div className="pane-pad stack">
           <Overview workspace={workspace} overview={overview} />
+          {fleet.version?.mode === "fleet" ? (
+            <RoutingQueuesPanel
+              fleet={fleet}
+              workspace={workspace}
+              defaultCluster={primaryCluster}
+            />
+          ) : null}
           {caps.canManageWorkspaces ? (
             <Policy
               workspace={workspace}

@@ -73,10 +73,7 @@ function isValidSSHKey(key: string): boolean {
   return /^[A-Za-z0-9@._-]+$/.test(algorithm) && /^AAAA[0-9A-Za-z+/]+=*$/.test(blob);
 }
 
-function landingRoute(version?: VersionInfo) {
-  if (version?.mode === "standalone" && version.cluster) {
-    return { view: "cluster" as const, cluster: version.cluster };
-  }
+function landingRoute(_version?: VersionInfo) {
   return { view: "overview" as const };
 }
 
@@ -102,6 +99,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
         <PreferencesCard />
         {fleet.whoami ? <RoleCard fleet={fleet} /> : null}
         <HubCard fleet={fleet} />
+        {!embedded ? <PlatformCapabilitiesCard fleet={fleet} /> : null}
       </div>
     </div>
   );
@@ -665,6 +663,66 @@ function HubCard({ fleet }: { fleet: ViewProps["fleet"] }) {
             </p>
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+function PlatformCapabilitiesCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+  const { t } = useI18n();
+  const isFleet = fleet.version?.mode === "fleet";
+  const rows: Array<{
+    label: string;
+    badge: string;
+    tone?: "ready" | "live" | "degraded";
+  }> = [
+    {
+      label: t("settings.capRow1"),
+      badge: t("settings.capActive"),
+      tone: "ready",
+    },
+    {
+      label: t("settings.capRow2"),
+      badge: isFleet ? t("layer.l2Short") : t("layer.l1Short"),
+      tone: isFleet ? "live" : "ready",
+    },
+    {
+      label: t("settings.capRow3"),
+      badge: isFleet ? t("settings.capActive") : t("settings.capL2Only"),
+      tone: isFleet ? "ready" : undefined,
+    },
+    {
+      label: t("settings.capRow4"),
+      badge: t("settings.capActive"),
+      tone: "ready",
+    },
+    {
+      label: t("settings.capRow5"),
+      badge: t("settings.capEdge"),
+      tone: "live",
+    },
+    {
+      label: t("settings.capRow6"),
+      badge: t("settings.capL3"),
+      tone: undefined,
+    },
+  ];
+
+  return (
+    <div className="card">
+      <div className="spread" style={{ marginBottom: 10 }}>
+        <div className="eyebrow" style={{ margin: 0 }}>
+          {t("settings.capCard")}
+        </div>
+        <Pill label={isFleet ? t("layer.l2Short") : t("layer.l1Short")} tone="live" />
+      </div>
+      <div className="cap-matrix">
+        {rows.map((r) => (
+          <div key={r.label} className="cap-row">
+            <span className="cap-label">{r.label}</span>
+            <Pill label={r.badge} tone={r.tone} />
+          </div>
+        ))}
       </div>
     </div>
   );

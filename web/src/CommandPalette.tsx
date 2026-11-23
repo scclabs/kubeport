@@ -66,21 +66,22 @@ export function CommandPalette({
     const scopedWs = workspace || undefined;
     const standalone = fleet.version?.mode === "standalone";
 
-    // Top navigation
-    if (!standalone) {
-      out.push({
-        id: "nav:overview",
-        section: t("palette.secNavigate"),
-        title: t("nav.overview"),
-        subtitle:
-          locale === "zh"
-            ? `${fleet.clusters.length} 个已注册集群`
-            : `${fleet.clusters.length} registered clusters`,
-        keywords: "home dashboard clusters fleet overview 概览 集群",
-        visualId: "overview",
-        run: () => navigate({ view: "overview", workspace: scopedWs }),
-      });
-    }
+    // Top navigation (unified Layer 1 Console Overview & Layer 2 Fleet Overview)
+    out.push({
+      id: "nav:overview",
+      section: t("palette.secNavigate"),
+      title: standalone ? t("nav.overviewL1") : t("nav.overview"),
+      subtitle: standalone
+        ? locale === "zh"
+          ? `单集群概览 · 资源组容量与工作负载快照`
+          : `Single-cluster resource groups & workload snapshot`
+        : locale === "zh"
+          ? `${fleet.clusters.length} 个已注册集群 · 全网可启动库存`
+          : `${fleet.clusters.length} registered clusters · fleet startable inventory`,
+      keywords: "home dashboard clusters fleet overview 概览 控制台 集群 首页",
+      visualId: "overview",
+      run: () => navigate({ view: "overview", workspace: scopedWs }),
+    });
     if (caps.canViewTenants) {
       out.push({
         id: "nav:tenants",

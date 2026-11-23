@@ -491,7 +491,7 @@ export function InspectDrawer({
 }
 
 /** Parameterized action form for scale / rollout / resize / commitImage. */
-function ActionForm({
+export function ActionForm({
   cluster,
   modal,
   obj,
@@ -749,7 +749,7 @@ function ActionForm({
 }
 
 /** Pod logs viewer with filter, auto-refresh, wrap toggle, and copy. */
-function LogsPanel({
+export function LogsPanel({
   cluster,
   kind,
   name,

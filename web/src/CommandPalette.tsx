@@ -1,7 +1,7 @@
 /**
  * Spotlight / Raycast-style Global Command Palette (`⌘K` / `Ctrl+K`).
  *
- * Lets operators jump instantly to any of the 31 Layer 1 KubePort resource
+ * Lets operators jump instantly to any of the 30 KubePort resource
  * kinds, switch cluster or workspace scopes, change appearance theme, open
  * the Web Terminal, or toggle live polling without touching the mouse.
  */
@@ -139,18 +139,20 @@ export function CommandPalette({
       visualId: "metering",
       run: () => navigate({ view: "metering", workspace: scopedWs }),
     });
-    out.push({
-      id: "nav:pricing",
-      section: t("palette.secNavigate"),
-      title: t("metering.tabPricing"),
-      subtitle:
-        locale === "zh"
-          ? "配置各实例规格参考单价（用于使用情况统计）"
-          : "Configure per-spec reference unit prices for usage statistics",
-      keywords: "pricing spec unit price rate cost 规格 定价 单价",
-      visualId: "pricing",
-      run: () => navigate({ view: "metering", tab: "pricing", workspace: scopedWs }),
-    });
+    if (caps.canManagePricing) {
+      out.push({
+        id: "nav:pricing",
+        section: t("palette.secNavigate"),
+        title: t("metering.tabPricing"),
+        subtitle:
+          locale === "zh"
+            ? "统一管理集群 InstanceType 实例规格、资源规格标记与参考单价"
+            : "Manage cluster InstanceType specs, ResourceSpec flags, and reference pricing",
+        keywords: "pricing spec instancetype unit price rate cost 实例规格 定价 单价 资源规格",
+        visualId: "pricing",
+        run: () => navigate({ view: "metering", tab: "pricing", workspace: scopedWs }),
+      });
+    }
     out.push({
       id: "nav:settings",
       section: t("palette.secNavigate"),

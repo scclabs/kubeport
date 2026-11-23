@@ -16,6 +16,7 @@ import { Meter, Notice, Pill, StatusBadge, timeAgo } from "../ui";
 import { copyText, notify } from "../toast";
 import { CopyIcon, RefreshIcon } from "../icons";
 import { useI18n } from "../i18n";
+import { translateActionLabel, translateColumnLabel } from "../fieldLabels";
 import {
   getPath,
   metaOf,
@@ -237,7 +238,7 @@ export function ResourceDetailPage({
                     }
                   }}
                 >
-                  {a.label}
+                  {translateActionLabel(locale, a.label)}
                 </button>
               ))
             : null}
@@ -384,7 +385,7 @@ export function ResourceDetailPage({
                   </div>
                   {def.columns.map((col) => (
                     <div key={col.label} className="ve-detail-kv-item">
-                      <span className="ve-detail-kv-label">{col.label}</span>
+                      <span className="ve-detail-kv-label">{translateColumnLabel(locale, col.label)}</span>
                       <span
                         className={`ve-detail-kv-value ${col.mono ? "mono" : ""}`.trim()}
                         title={col.value(obj)}

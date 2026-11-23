@@ -26,7 +26,7 @@ import { useI18n } from "./i18n";
 
 export type Tone = "ready" | "degraded" | "failed" | "live" | "";
 
-/** phaseTone maps a ManagedCluster phase onto a visual tone. */
+/** phaseTone maps a cluster phase onto a visual tone. */
 export function phaseTone(phase: string): Tone {
   switch (phase) {
     case "Ready":

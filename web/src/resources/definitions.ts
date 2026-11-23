@@ -23,7 +23,7 @@ export const CATEGORIES: Array<{
   { id: "compute", label: "Workloads", subtitle: "devboxes, custom jobs, online serving" },
   { id: "experiments", label: "Experimental", subtitle: "reinforcement learning, ai sandboxes", beta: true },
   { id: "assets", label: "Assets", subtitle: "image registry, models, datasets, storage" },
-  { id: "resources", label: "Resources", subtitle: "queues, resource groups, instance types, workspaces, tenants" },
+  { id: "resources", label: "Resources", subtitle: "queues, resource groups, workspaces" },
   { id: "management", label: "Management", subtitle: "global config, metering, ssh keys & gateways" },
 ];
 
@@ -92,7 +92,6 @@ export function findTabGroupForResource(resourceId: string): ResourceTabGroup | 
 }
 
 export type LookupSource =
-  | "tenants"
   | "workspaces"
   | "resourcepools"
   | "instancetypes"
@@ -372,7 +371,7 @@ export const RESOURCES: ResourceDef[] = [
         path: "reservedForWorkspaces",
         label: "Reserved workspaces (CSV)",
         type: "csv",
-        placeholder: "empty = shared across all tenants",
+        placeholder: "empty = shared across all workspaces",
       },
       { path: "rdmaEnabled", label: "RDMA fabric enabled", type: "boolean", defaultValue: false },
     ],

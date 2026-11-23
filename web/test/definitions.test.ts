@@ -17,7 +17,12 @@ import {
   type ResourceDef,
 } from "../src/resources/definitions";
 import { v1CollectionPath } from "../src/api";
-import { translateDescription, translateFieldLabel } from "../src/fieldLabels";
+import {
+  translateActionLabel,
+  translateColumnLabel,
+  translateDescription,
+  translateFieldLabel,
+} from "../src/fieldLabels";
 
 const WORKSPACE = "team-a";
 
@@ -245,6 +250,27 @@ describe("create form field labels", () => {
   it("composes optional and CSV suffixes", () => {
     expect(translateFieldLabel("zh", "Queue (optional)")).toBe("队列（可选）");
     expect(translateFieldLabel("zh", "Scopes (CSV)")).toBe("作用范围（逗号分隔）");
+  });
+
+  it("has a Chinese label for every table column and lifecycle action", () => {
+    const missingCols: string[] = [];
+    const missingActs: string[] = [];
+    for (const def of RESOURCES) {
+      for (const col of def.columns) {
+        if (translateColumnLabel("zh", col.label) === col.label) {
+          missingCols.push(`${def.id}.${col.label}`);
+        }
+      }
+      for (const act of def.actions ?? []) {
+        if (translateActionLabel("zh", act.label) === act.label) {
+          missingActs.push(`${def.id}.${act.id}: ${act.label}`);
+        }
+      }
+    }
+    expect(missingCols).toEqual([]);
+    expect(missingActs).toEqual([]);
+    expect(translateColumnLabel("en", "Pool / Flavor")).toBe("Pool / Flavor");
+    expect(translateActionLabel("en", "Scale")).toBe("Scale");
   });
 });
 

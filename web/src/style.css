@@ -2604,6 +2604,27 @@ td {
   gap: var(--space-3) var(--space-4);
   align-items: end;
 }
+.form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.form-section-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+}
+.field-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.field-hint.error {
+  color: var(--warning-deep);
+}
 .form-action {
   display: flex;
   align-items: flex-end;

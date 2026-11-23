@@ -354,6 +354,9 @@ jobs:
       - name: typecheck
         working-directory: web
         run: bun run --bun tsc --noEmit
+      - name: test
+        working-directory: web
+        run: bun test
       - name: build
         working-directory: web
         run: bun run build

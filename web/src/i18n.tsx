@@ -643,6 +643,18 @@ const MESSAGES = {
   // Drawers (Create & Inspect)
   "drawer.modeForm": { zh: "表单配置", en: "Form" },
   "drawer.modeJson": { zh: "JSON 清单", en: "JSON Manifest" },
+  "drawer.basicInfo": { zh: "基本信息", en: "Basic information" },
+  "drawer.configInfo": { zh: "参数配置", en: "Configuration" },
+  "drawer.nameInvalid": {
+    zh: "名称需为 1–63 位小写字母、数字或短横线，且以字母或数字开头和结尾。",
+    en: "Use 1–63 lowercase letters, digits or '-', starting and ending with a letter or digit.",
+  },
+  "drawer.lookupEmpty": {
+    zh: "当前工作空间暂无可选项，可直接输入名称。",
+    en: "Nothing to choose from yet — type a name directly.",
+  },
+  "drawer.createdToast": { zh: "已创建 {kind} {name}", en: "Created {kind} {name}" },
+  "drawer.appliedToast": { zh: "已应用 {kind} 清单", en: "Applied {kind} manifest" },
   "drawer.tabOverview": { zh: "概览与操作", en: "Overview & Actions" },
   "drawer.tabOverviewReadonly": { zh: "资源概览", en: "Overview" },
   "drawer.tabEdit": { zh: "编辑 JSON", en: "Edit JSON" },

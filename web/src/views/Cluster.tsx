@@ -14,6 +14,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   clusterOverview,
   execSandbox,
+  fetchFull,
   listFull,
   releaseSandboxClaim,
   type Cluster,
@@ -504,7 +505,22 @@ function ResourceManager({
           workspace={workspace}
           workspaces={fleet.workspaces}
           onClose={() => setCreating(false)}
-          onCreated={changed}
+          onCreated={(created) => {
+            changed();
+            // Select the object the server named and open its detail view, the
+            // way the MLP console does after a create. The create answer is a
+            // projection, so read the full manifest before painting the drawer.
+            const name = created?.name;
+            if (name) {
+              setSelectedKey(name);
+              void fetchFull(cluster.name, def.id, name, def.namespaced ? workspace : undefined)
+                .then((object) => setInspecting({ object, tab: "overview" }))
+                .catch(() => {
+                  // The list refresh above already shows the new row; a failed
+                  // read must not block the successful create.
+                });
+            }
+          }}
         />
       ) : null}
 

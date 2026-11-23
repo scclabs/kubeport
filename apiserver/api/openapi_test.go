@@ -152,4 +152,19 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 			t.Errorf("expected schema %s missing from components.schemas", s)
 		}
 	}
+
+	// Verify InstanceType advertises unified ResourceSpec + referencePrice fields,
+	// and Principal/User omit stale multi-cluster properties.
+	itProps := schemas["InstanceType"].(map[string]any)["properties"].(map[string]any)["spec"].(map[string]any)["properties"].(map[string]any)
+	for _, field := range []string{"isResourceSpec", "referencePrice", "displayName", "rdma", "gpuMemoryGiB"} {
+		if _, ok := itProps[field]; !ok {
+			t.Errorf("InstanceType.spec missing %q in OpenAPI schema", field)
+		}
+	}
+	for _, schemaName := range []string{"Principal", "User"} {
+		props := schemas[schemaName].(map[string]any)["properties"].(map[string]any)
+		if _, hasClusters := props["clusters"]; hasClusters {
+			t.Errorf("%s schema must not advertise stale multi-cluster field %q", schemaName, "clusters")
+		}
+	}
 }

@@ -868,7 +868,7 @@ export type MessageKey = keyof typeof MESSAGES;
 const CATEGORY_LABELS: Record<ResourceCategory, { zh: string; en: string }> = {
   compute: { zh: "负载", en: "Workloads" },
   experiments: { zh: "实验性", en: "Experimental" },
-  assets: { zh: "资产", en: "Assets" },
+  assets: { zh: "存储", en: "Storage" },
   resources: { zh: "资源", en: "Resources" },
   management: { zh: "管理", en: "Management" },
 };

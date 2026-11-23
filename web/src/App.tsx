@@ -72,7 +72,6 @@ import {
   SearchIcon,
   SidebarCollapseIcon,
   SunIcon,
-  TerminalIcon,
   resourceVisual,
 } from "./icons";
 
@@ -700,12 +699,6 @@ function Sidebar({
     );
   };
 
-  const { telemetry } = fleet;
-  const gpuPct =
-    telemetry.gpusTotal && telemetry.gpusTotal > 0
-      ? `${telemetry.gpusUsed ?? 0}/${telemetry.gpusTotal}`
-      : undefined;
-
   const renderGroupTitle = (catId: ResourceCategory, experimentalTag?: boolean) => {
     if (collapsed) {
       return <div className="nav-rail-divider" aria-hidden="true" />;
@@ -953,29 +946,6 @@ function Sidebar({
       {/* Bottom Utilities & Account */}
       <div className="sidebar-footer">
         <div className="sidebar-tools">
-          <button
-            type="button"
-            className={`sidebar-tool-btn ${telemetry.paused ? "is-paused" : ""}`.trim()}
-            onClick={telemetry.togglePause}
-            title={
-              (telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")) +
-              (gpuPct ? ` · GPU ${gpuPct}` : "")
-            }
-            aria-label={telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
-          >
-            <span className={`status-dot ${telemetry.paused ? "orange" : "green"}`.trim()} />
-          </button>
-
-          <button
-            type="button"
-            className="sidebar-tool-btn"
-            onClick={fleet.shell.openTerminal}
-            title={t("shell.openTerminal")}
-            aria-label={t("shell.openTerminal")}
-          >
-            <TerminalIcon />
-          </button>
-
           <ThemeToggleButton theme={theme} onClick={onCycleTheme} />
           <LangToggleButton langMode={langMode} locale={locale} onClick={onCycleLang} />
 

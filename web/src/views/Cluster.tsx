@@ -12,7 +12,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  clusterOverview,
   execSandbox,
   fetchFull,
   listFull,
@@ -28,7 +27,6 @@ import type { Fleet, ViewProps } from "../viewprops";
 import {
   ActionFilterBar,
   CardSubTabs,
-  ClusterPill,
   CompositeSearch,
   Empty,
   InlineFilterTabs,
@@ -54,7 +52,7 @@ import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
 import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
-import { CloseIcon, CopyIcon, DocBookIcon, InfoIcon, PlusIcon, SortArrowsIcon } from "../icons";
+import { CloseIcon, CopyIcon, DocBookIcon, PlusIcon, SortArrowsIcon } from "../icons";
 import { copyText } from "../toast";
 import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
 import { useI18n, type MessageKey } from "../i18n";
@@ -155,7 +153,6 @@ function ResourceManager({
   const [selectedKey, setSelectedKey] = useState<string>("");
   const [sortCol, setSortCol] = useState<string>("name");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
-  const [factsOpen, setFactsOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
@@ -265,16 +262,12 @@ function ResourceManager({
     );
   }, [items.length, allItems.length, resTitle, scopeLabel, cluster.name, fleet.shell, t]);
 
-  // Keyboard table navigation (`↑`/`↓` select row, `Enter` inspect, `Esc` close info popover).
+  // Keyboard table navigation (`↑`/`↓` select row, `Enter` inspect).
   useEffect(() => {
     if (creating || inspecting || debugging) return;
     const onKey = (ev: KeyboardEvent) => {
       const tag = (ev.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (ev.key === "Escape" && factsOpen) {
-        setFactsOpen(false);
-        return;
-      }
       if (pagedItems.length === 0) return;
       if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
         ev.preventDefault();
@@ -305,7 +298,7 @@ function ResourceManager({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [creating, inspecting, debugging, factsOpen, pagedItems, selectedKey]);
+  }, [creating, inspecting, debugging, pagedItems, selectedKey]);
 
   const toggleSort = (colId: string) => {
     if (sortCol === colId) {
@@ -373,14 +366,6 @@ function ResourceManager({
               <DocBookIcon />
               <span>{t("shell.helpDocs")}</span>
             </button>
-            <button
-              type="button"
-              className={`ve-doc-link ${factsOpen ? "active" : ""}`.trim()}
-              onClick={() => setFactsOpen((v) => !v)}
-            >
-              <InfoIcon />
-              <span>{t("cluster.infoTip")}</span>
-            </button>
           </div>
         }
       />
@@ -401,8 +386,6 @@ function ResourceManager({
           }))}
         />
       ) : null}
-
-      {factsOpen ? <ClusterInfoPopover cluster={cluster} onClose={() => setFactsOpen(false)} /> : null}
 
       <div className="ve-page-body">
         {needsWorkspace ? (
@@ -880,69 +863,6 @@ function ResourceTable({
         onPageChange={onPageChange}
         onPageSizeChange={onPageSizeChange}
       />
-    </div>
-  );
-}
-
-/** ClusterInfoPopover displays connection & pod facts without stealing table width. */
-function ClusterInfoPopover({ cluster, onClose }: { cluster: Cluster; onClose: () => void }) {
-  const overview = useAsync(() => clusterOverview(cluster.name), [cluster.name]);
-  const caps = cluster.enabledCapabilities ?? [];
-  const rows: Array<[string, string]> = [
-    ["Cluster", cluster.name],
-    ["Mode", cluster.connectMode],
-    ["Phase", cluster.phase || "Unknown"],
-    ["Kubernetes", cluster.kubernetesVersion || "—"],
-    ["Region", cluster.region || "—"],
-  ];
-
-  return (
-    <div className="popover-card" role="dialog" aria-label="Cluster connection info">
-      <div className="spread" style={{ marginBottom: 10 }}>
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 13.5 }}>{cluster.displayName || cluster.name}</div>
-          <div className="muted" style={{ fontSize: 11 }}>
-            Cluster connection & capacity
-          </div>
-        </div>
-        <div className="row" style={{ gap: 6 }}>
-          <ClusterPill cluster={cluster} />
-          <button type="button" className="icon-btn ghost" onClick={onClose} aria-label="Close">
-            <CloseIcon />
-          </button>
-        </div>
-      </div>
-
-      {rows.map(([k, v]) => (
-        <div
-          key={k}
-          className="spread"
-          style={{ padding: "5px 0", borderBottom: "1px solid var(--hairline-soft)", fontSize: 12 }}
-        >
-          <span className="muted">{k}</span>
-          <span className="mono">{v}</span>
-        </div>
-      ))}
-
-      <div style={{ marginTop: 10 }}>
-        {overview.pending && !overview.data ? (
-          <div className="skeleton" style={{ width: "60%" }} />
-        ) : overview.data?.pods ? (
-          <Meter
-            label="Running pods"
-            used={overview.data.pods.running}
-            total={overview.data.pods.total}
-          />
-        ) : null}
-      </div>
-
-      {caps.length > 0 ? (
-        <div className="row" style={{ marginTop: 10, gap: 5 }}>
-          {caps.map((cap) => (
-            <Pill key={cap} label={cap} />
-          ))}
-        </div>
-      ) : null}
     </div>
   );
 }

@@ -239,8 +239,12 @@ func sanitizeWorkspaceUpdateForAdmin(existing, incoming *unstructured.Unstructur
 		}
 	}
 	incoming.Object["spec"] = merged
-	// Preserve cluster metadata fields that must not be forged.
+	// Preserve cluster metadata fields that must not be forged or stripped by
+	// workspace admins (name, labels, finalizers, ownerReferences).
 	incoming.SetName(existing.GetName())
+	incoming.SetLabels(existing.GetLabels())
+	incoming.SetFinalizers(existing.GetFinalizers())
+	incoming.SetOwnerReferences(existing.GetOwnerReferences())
 	return nil
 }
 

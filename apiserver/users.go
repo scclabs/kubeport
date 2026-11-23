@@ -441,13 +441,15 @@ func deriveUserGroups(role string, existing []string) []string {
 		out = append(out, g)
 	}
 	for _, g := range existing {
-		if g == identity.GroupPlatformAdmin {
+		if g == identity.GroupPlatformAdmin || g == identity.GroupUser {
 			continue
 		}
 		add(g)
 	}
 	if role == UserRolePlatformAdmin {
 		add(identity.GroupPlatformAdmin)
+	} else {
+		add(identity.GroupUser)
 	}
 	return out
 }

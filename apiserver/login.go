@@ -18,12 +18,87 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"sync"
+	"time"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
 )
+
+const (
+	defaultLoginRateLimit  = 20
+	defaultLoginRateWindow = time.Minute
+	maxLoginLimiterBuckets = 4096
+)
+
+// loginRateLimiter is a bounded per-client-IP sliding-window rate limiter for
+// password login endpoints to mitigate credential brute-force and bcrypt CPU DoS.
+type loginRateLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	buckets map[string][]time.Time
+}
+
+func newLoginRateLimiter(limit int, window time.Duration) *loginRateLimiter {
+	return &loginRateLimiter{
+		limit:   limit,
+		window:  window,
+		buckets: map[string][]time.Time{},
+	}
+}
+
+func (l *loginRateLimiter) allow(key string, now time.Time) bool {
+	if l == nil || l.limit <= 0 {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	cutoff := now.Add(-l.window)
+	if len(l.buckets) >= maxLoginLimiterBuckets {
+		for k, stamps := range l.buckets {
+			if len(stamps) == 0 || !stamps[len(stamps)-1].After(cutoff) {
+				delete(l.buckets, k)
+			}
+		}
+		// If still full under a distributed flood, drop one bucket to keep memory bounded.
+		if len(l.buckets) >= maxLoginLimiterBuckets {
+			for k := range l.buckets {
+				delete(l.buckets, k)
+				break
+			}
+		}
+	}
+
+	stamps := l.buckets[key]
+	kept := stamps[:0]
+	for _, ts := range stamps {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= l.limit {
+		l.buckets[key] = kept
+		return false
+	}
+	l.buckets[key] = append(kept, now)
+	return true
+}
+
+func clientIPKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	if r.RemoteAddr != "" {
+		return r.RemoteAddr
+	}
+	return "unknown"
+}
 
 // loginRequest is the body of POST /api/v1/auth/login.
 type loginRequest struct {
@@ -47,6 +122,16 @@ type loginResponse struct {
 
 // login exchanges "user@tenant" plus a password for a session token.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if s.loginLim != nil && !s.loginLim.allow(clientIPKey(r), time.Now()) {
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, &api.Error{
+			Status:    http.StatusTooManyRequests,
+			Code:      "RATE_LIMITED",
+			Message:   "too many login attempts; please try again later",
+			Retryable: true,
+		})
+		return
+	}
 	if s.keys == nil {
 		writeErr(w, &api.Error{Status: http.StatusServiceUnavailable, Code: "NO_ACCOUNTS",
 			Message: "this API server has no accounts configured",

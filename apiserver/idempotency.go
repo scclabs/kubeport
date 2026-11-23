@@ -56,14 +56,36 @@ func (c *idempotencyCache) get(scope, key string, now time.Time) (idempotencyRec
 	return cp, true
 }
 
+const (
+	maxIdempotencyEntries   = 4096
+	maxIdempotencyBodyBytes = 1 << 20 // 1 MiB cap per cached JSON response
+)
+
 func (c *idempotencyCache) save(scope, key string, rec idempotencyRecord, now time.Time) {
+	if len(rec.responseBody) > maxIdempotencyBodyBytes {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Opportunistically evict expired entries when the cache grows.
-	if len(c.entries) >= 1024 {
+	// Sweep expired entries when the cache grows, and enforce a hard upper
+	// bound so distinct Idempotency-Key headers cannot exhaust server memory.
+	if len(c.entries) >= maxIdempotencyEntries {
 		for k, v := range c.entries {
 			if !v.expiresAt.IsZero() && now.After(v.expiresAt) {
 				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxIdempotencyEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, v := range c.entries {
+				if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v.expiresAt
+				}
+			}
+			if oldestKey != "" {
+				delete(c.entries, oldestKey)
 			}
 		}
 	}

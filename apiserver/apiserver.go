@@ -106,13 +106,14 @@ type Config struct {
 
 // Server is the running single-cluster REST API gateway and web-console host.
 type Server struct {
-	cfg    Config
-	log    *slog.Logger
-	keys   *auth.Store
-	sts    *sts.Issuer
-	idem   *idempotencyCache
-	users  *userStore
-	prices *specPriceStore
+	cfg      Config
+	log      *slog.Logger
+	keys     *auth.Store
+	sts      *sts.Issuer
+	idem     *idempotencyCache
+	loginLim *loginRateLimiter
+	users    *userStore
+	prices   *specPriceStore
 
 	// localCfg is the cloned base REST config; every user request layers
 	// Impersonate-User/Group on top of a copy.
@@ -197,6 +198,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 		keys:     keys,
 		sts:      stsIssuer,
 		idem:     newIdempotencyCache(),
+		loginLim: newLoginRateLimiter(defaultLoginRateLimit, defaultLoginRateWindow),
 		users:    users,
 		prices:   prices,
 		localCfg: localCfg,
@@ -205,11 +207,28 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 	}, nil
 }
 
-// authenticate resolves the caller's principal from the Authorization header.
+// authenticate resolves the caller's principal from the Authorization header,
+// enforcing live managed-user disabled/role state and workspace membership.
 func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 	p, err := s.keys.Authenticate(r)
 	if err != nil {
 		return nil, err
+	}
+	if s.users != nil && p != nil {
+		var rec *UserRecord
+		if u, ok := s.users.get(p.QualifiedUser()); ok && u != nil {
+			rec = u
+		} else if u, ok := s.users.get(p.User); ok && u != nil {
+			rec = u
+		}
+		if rec != nil {
+			if rec.Disabled {
+				return nil, auth.ErrAccountDisabled
+			}
+			cp := *p
+			cp.Groups = deriveUserGroups(rec.Role, rec.Groups)
+			p = &cp
+		}
 	}
 	return s.enrichPrincipalWorkspaces(r.Context(), p), nil
 }

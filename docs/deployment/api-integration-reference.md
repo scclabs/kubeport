@@ -17,9 +17,8 @@
 | :--- | :--- |
 | **传输协议与契约** | 仅提供标准 HTTPS `application/json` REST 接口（不提供 gRPC / ConnectRPC），通过 `GET /v1/openapi.json` 暴露唯一机器可读的 **OpenAPI 3.1** 契约并自动生成多语言 SDK。 |
 | **资源命名与自定义动作** | 已实现的 `/v1/workspaces/{ws}/{collection}` 路由采用与 CRD 复数一致的小写集合名（如 `devboxes`、`trainjobs`、`inferservices`）；非标准 CRUD 状态跃迁统一采用冒号动作 `:verb`（如 `:stop`、`:resume`、`:resize`、`:scale`、`:rollout`、`:exec`）。 |
-| **免集群路径硬编码** | **单集群默认模式**：API 网关直接面向当前集群，无需传入 `cluster` 参数；**多集群联邦扩展**：面向全局逻辑 `Workspace` 操作并指定锚定物理集群的 `Queue`，由联邦控制面自动推导 `cluster_id` 并执行跨集群亲和与配额校验。 |
-| **跨空间通配检索（AIP-159，扩展）** | 在多集群持久化扩展规范中，空间级列表接口支持以 `-` 替代 `{ws}` 实现当前租户跨空间全局检索，例如：`GET /v1/workspaces/-/trainingJobs?filter=phase="RUNNING" AND externalLabels.orderId="ord_99201"`。 |
-| **分页、过滤与排序** | 列表接口统一支持 `pageSize`（默认 `50`，上限 `200`）、`pageToken`（不透明游标）、`filter`（AIP-160 过滤表达式，支持 `phase`、`cluster`、`queue`、`externalLabels.<key>`）与 `orderBy`（如 `createTime desc`）。 |
+| **免集群路径硬编码** | API 网关直接面向当前单集群，所有 `/v1/workspaces/{ws}/{collection}` 接口均无需传入 `cluster` 参数。 |
+| **分页、过滤与排序** | 列表接口统一支持 `pageSize`（默认 `50`，上限 `200`）、`pageToken`（不透明游标）、`filter`（AIP-160 过滤表达式，支持 `phase`、`queue`、`externalLabels.<key>`）与 `orderBy`（如 `createTime desc`）。 |
 | **幂等创建（Idempotency）** | 所有 `POST` 创建与副作用动作接口支持查询参数 `?requestId={uuid}`（兼容请求头 `Idempotency-Key`），24 小时内重复请求原样返回首次结果，杜绝网络超时重试产生双份算力任务。 |
 | **乐观并发与局部更新** | 所有 `PATCH` 更新接口支持 `updateMask`（逗号分隔字段路径）与 `etag`（支持请求头 `If-Match` 或请求体 `etag`），并发写冲突返回 `409 FAILED_PRECONDITION`。 |
 

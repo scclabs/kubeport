@@ -27,8 +27,8 @@ import (
 func NewWorkspaceCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:     "workspace",
-		Aliases: []string{"ws", "tenant"},
-		Short:   "Tenant projects, resource pools, queues and instance types",
+		Aliases: []string{"ws"},
+		Short:   "Workspaces, resource pools, queues and instance types",
 	}
 	c.AddCommand(
 		newWorkspaceList(a),

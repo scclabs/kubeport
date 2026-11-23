@@ -16,16 +16,123 @@ package hub
 
 import (
 	"encoding/json"
-	"errors"
 	"math/big"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/scclabs/kubeport/hub/api"
-	"github.com/scclabs/kubeport/hub/store"
 )
+
+// SpecPriceRecord defines a reference unit price for an InstanceType (and
+// optional ResourcePool) and usage metric used for private-deployment usage
+// statistics.
+type SpecPriceRecord struct {
+	ID           string    `json:"id"`
+	InstanceType string    `json:"instanceType"`
+	ResourcePool string    `json:"resourcePool,omitempty"`
+	Metric       string    `json:"metric"`
+	UnitPrice    string    `json:"unitPrice"`
+	Currency     string    `json:"currency"`
+	Description  string    `json:"description,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// SpecPriceFilter filters spec price listings.
+type SpecPriceFilter struct {
+	InstanceType string
+	ResourcePool string
+	Metric       string
+}
+
+// SpecPriceID derives the canonical rule ID for a (instanceType, resourcePool,
+// metric) tuple.
+func SpecPriceID(instanceType, resourcePool, metric string) string {
+	inst := strings.TrimSpace(instanceType)
+	if inst == "" {
+		inst = "*"
+	}
+	pool := strings.TrimSpace(resourcePool)
+	if pool == "" {
+		pool = "*"
+	}
+	return inst + ":" + pool + ":" + strings.TrimSpace(metric)
+}
+
+type specPriceStore struct {
+	mu    sync.RWMutex
+	items map[string]*SpecPriceRecord
+}
+
+func newSpecPriceStore() *specPriceStore {
+	return &specPriceStore{items: map[string]*SpecPriceRecord{}}
+}
+
+func (s *specPriceStore) list(filter *SpecPriceFilter) []SpecPriceRecord {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]SpecPriceRecord, 0, len(s.items))
+	for _, rec := range s.items {
+		if filter != nil {
+			if filter.InstanceType != "" && rec.InstanceType != filter.InstanceType {
+				continue
+			}
+			if filter.ResourcePool != "" && rec.ResourcePool != filter.ResourcePool {
+				continue
+			}
+			if filter.Metric != "" && rec.Metric != filter.Metric {
+				continue
+			}
+		}
+		out = append(out, *rec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (s *specPriceStore) get(id string) (*SpecPriceRecord, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.items[id]
+	if !ok {
+		return nil, false
+	}
+	cp := *rec
+	return &cp, true
+}
+
+func (s *specPriceStore) upsert(rec *SpecPriceRecord) SpecPriceRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	cp := *rec
+	if existing, ok := s.items[cp.ID]; ok {
+		cp.CreatedAt = existing.CreatedAt
+	} else if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = now
+	}
+	cp.UpdatedAt = now
+	stored := cp
+	s.items[cp.ID] = &stored
+	return cp
+}
+
+func (s *specPriceStore) delete(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.items, id)
+}
 
 var validPricingMetrics = map[string]bool{
 	"gpu-hour":         true,
@@ -42,7 +149,7 @@ var validPricingMetrics = map[string]bool{
 // InstanceType (optionally narrowed by ResourcePool) and usage metric so that
 // usage statistics (/v1/metering) can report per-spec cost estimates alongside
 // physical consumption. Raw physical metering outbox endpoints
-// (/v1/metering/records, /v1/tenants/{t}/meteringRecords) remain pricing-free
+// (/v1/metering/records, /v1/workspaces/{ws}/meteringRecords) remain pricing-free
 // for Layer 3 public-cloud billing integration.
 func (h *Hub) v1Pricing(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.caller(w, r)
@@ -53,15 +160,11 @@ func (h *Hub) v1Pricing(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		q := r.URL.Query()
-		items, err := h.store.ListSpecPrices(r.Context(), &store.SpecPriceFilter{
+		items := h.prices.list(&SpecPriceFilter{
 			InstanceType: strings.TrimSpace(q.Get("instance_type")),
 			ResourcePool: strings.TrimSpace(q.Get("resource_pool")),
 			Metric:       strings.TrimSpace(q.Get("metric")),
 		})
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 
 	case http.MethodPost:
@@ -91,13 +194,9 @@ func (h *Hub) v1PricingItem(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		rec, err := h.store.GetSpecPrice(r.Context(), id)
-		if errors.Is(err, store.ErrNotFound) {
+		rec, ok := h.prices.get(id)
+		if !ok {
 			writeErr(w, api.NotFound("spec price "+id+" not found", ""))
-			return
-		}
-		if err != nil {
-			writeErr(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, rec)
@@ -108,10 +207,7 @@ func (h *Hub) v1PricingItem(w http.ResponseWriter, r *http.Request) {
 				"use a platform-admin credential"))
 			return
 		}
-		if err := h.store.DeleteSpecPrice(r.Context(), id); err != nil {
-			writeErr(w, err)
-			return
-		}
+		h.prices.delete(id)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 
 	default:
@@ -170,9 +266,9 @@ func (h *Hub) upsertSpecPrice(w http.ResponseWriter, r *http.Request) {
 
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
-		id = store.SpecPriceID(req.InstanceType, req.ResourcePool, req.Metric)
+		id = SpecPriceID(req.InstanceType, req.ResourcePool, req.Metric)
 	}
-	rec := &store.SpecPriceRecord{
+	stored := h.prices.upsert(&SpecPriceRecord{
 		ID:           id,
 		InstanceType: req.InstanceType,
 		ResourcePool: req.ResourcePool,
@@ -180,16 +276,7 @@ func (h *Hub) upsertSpecPrice(w http.ResponseWriter, r *http.Request) {
 		UnitPrice:    trimDecimal(priceRat.FloatString(6)),
 		Currency:     req.Currency,
 		Description:  strings.TrimSpace(req.Description),
-	}
-	if err := h.store.UpsertSpecPrice(r.Context(), rec); err != nil {
-		writeErr(w, err)
-		return
-	}
-	stored, err := h.store.GetSpecPrice(r.Context(), rec.ID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
+	})
 	writeJSON(w, http.StatusCreated, stored)
 }
 
@@ -199,8 +286,8 @@ func (h *Hub) upsertSpecPrice(w http.ResponseWriter, r *http.Request) {
 //   - exact instanceType + any resourcePool   (score 2)
 //   - wildcard "*"       + exact resourcePool (score 1)
 //   - wildcard "*"       + any resourcePool   (score 0)
-func matchSpecPrice(prices []store.SpecPriceRecord, instanceType, resourcePool, metric string) *store.SpecPriceRecord {
-	var best *store.SpecPriceRecord
+func matchSpecPrice(prices []SpecPriceRecord, instanceType, resourcePool, metric string) *SpecPriceRecord {
+	var best *SpecPriceRecord
 	bestScore := -1
 	for i := range prices {
 		pr := &prices[i]

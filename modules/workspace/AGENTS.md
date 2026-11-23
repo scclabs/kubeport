@@ -41,23 +41,27 @@ kind exists.
 
 ## Dependencies
 
-apis/workspace, apis/cluster; Kueue ClusterQueue/LocalQueue; the namespace it creates
+apis/workspace; Kueue ClusterQueue/LocalQueue; the namespace it creates
 
 ## Contract
 
 - Owns `Workspace`, `ResourcePool`, `Queue`, `InstanceType` (and its taint and
   toleration types), `SSHKey`, `WorkspaceMember`, `WorkspaceQuota`.
-- Emits the tenant namespace, `WorkspaceNamespace(workspace)`. Every namespaced
+- `Workspace` is the single isolation unit (merging former Tenant and Workspace):
+  it carries optional `spec.cohort` (materialized into Kueue `ClusterQueue.spec.cohort`
+  as `kp-cohort-<cohort>` for cross-workspace idle GPU borrowing) and optional
+  `spec.externalLabels` for upstream platform metadata.
+- Emits the workspace namespace, `WorkspaceNamespace(workspace)`. Every namespaced
   object in the platform lives there, and the rest of the tree addresses it
   through that function rather than formatting a name.
-- Emits the rules for `ImpersonationGroup(tenant)` (`kp:workspace:<tenant>`): a
-  ClusterRole and its binding. The hub impersonates this group, so these rules
+- Emits the rules for `ImpersonationGroup(workspace)` (`kp:workspace:<workspace>`): a
+  ClusterRole and its binding. The API gateway impersonates this group, so these rules
   are what make an impersonated request authorized inside the cluster — a
-  missing verb here shows up as a 403 from the hub, not as a failed apply here.
-- Emits a per-tenant `ResourceQuota` and the `scclabs.dev/workspace` and
-  `scclabs.dev/resource-pool` labels that metering and the console select on.
+  missing verb here shows up as a 403 from the gateway, not as a failed apply here.
+- Emits a per-workspace `ResourceQuota` and the `workspace.scclabs.dev/name` and
+  `workspace.scclabs.dev/cohort` labels that metering and the console select on.
 - Reads outside its own kinds: Nodes (a pool *is* a node set, so a label change
-  re-reconciles that pool) and pods in tenant namespaces (pool utilisation).
+  re-reconciles that pool) and pods in workspace namespaces (pool utilisation).
 
 ## Tests
 

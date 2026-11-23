@@ -38,7 +38,6 @@ jobs:
         # something to pull into a cluster.
         component:
           - kp-hub
-          - kp-cluster-agent
           - kp-fileagent
           - kp-all-in-one
           - kp-operator-core

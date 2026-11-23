@@ -258,10 +258,10 @@ fi
 require_budget 240 "helm install"
 phase "installing charts/kp-cluster"
 # allInOne is what this exercises: one process, every module, so the Workspace
-# and DevBox reconcilers come from the same build under test. The agent is off
-# (no hub to register with) and the fileagent too (no tenant has a volume).
-# Metrics move to :0 because nothing scrapes them. Health stays on its port so
-# the Deployment exercises real /healthz and /readyz kubelet probes.
+# and DevBox reconcilers come from the same build under test. Fileagent is off
+# (no workspace has a volume). Metrics move to :0 because nothing scrapes them.
+# Health stays on its port so the Deployment exercises real /healthz and /readyz
+# kubelet probes.
 helm upgrade --install "$RELEASE" charts/kp-cluster \
   --namespace "$NAMESPACE" --create-namespace \
   --set deploymentMode=allInOne \
@@ -269,7 +269,6 @@ helm upgrade --install "$RELEASE" charts/kp-cluster \
   --set image.tag="${IMAGE_TAG}" \
   --set image.pullPolicy=Never \
   --set "image.plaintextRegistries={${REGISTRY_HOST}}" \
-  --set agent.enabled=false \
   --set fileagent.enabled=false \
   --set operator.metricsAddr=":0" \
   --set operator.healthAddr=":8082" \
@@ -464,25 +463,8 @@ spec:
   networkMode: none
 EOF
 
-# Register the cluster with the hub. Direct mode reads the kubeconfig out of a
-# Secret in the hub's own namespace, so this exercises the same registration
-# path a real deployment uses.
-kubectl -n "$NAMESPACE" create secret generic e2e-hub-kubeconfig \
-  --from-file=kubeconfig="$KUBECONFIG_FILE" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-kubectl apply -f - >/dev/null <<'EOF'
-apiVersion: cluster.scclabs.dev/v1alpha1
-kind: ManagedCluster
-metadata:
-  name: e2e
-spec:
-  displayName: e2e
-  region: local
-  connectMode: Direct
-  kubeConfigSecretRef: e2e-hub-kubeconfig
-EOF
-
 HUB_PORT="${HUB_PORT:-18080}"
-# The agent is a named member of the tenant, not an anonymous caller. A claim
+# The agent is a named member of the workspace, not an anonymous caller. A claim
 # and a job are creates, and the group binding only grants the viewer verbs: a
 # create is `create`, which belongs to the role the member list assigns. The
 # key's user plus its key id render to `e2e-user@e2e`, which is exactly the
@@ -499,11 +481,12 @@ keys:
 EOF
 
 KUBECONFIG="$KUBECONFIG_FILE" .e2e/bin/kp-hub \
+  --cluster-name e2e \
+  --cluster-display-name e2e \
+  --cluster-region local \
   --listen-addr "127.0.0.1:${HUB_PORT}" \
   --keys-file .e2e/keys.yaml \
-  --tunnel-addr "" \
-  --metrics-addr 127.0.0.1:18081 \
-  --health-addr 127.0.0.1:18082 \
+  --enable-console=false \
   >.e2e/hub.log 2>&1 &
 HUB_PID=$!
 reachable=""

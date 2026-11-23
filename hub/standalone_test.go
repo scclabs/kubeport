@@ -26,11 +26,101 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 
+	"github.com/scclabs/kubeport/hub/server"
 	"github.com/scclabs/kubeport/hub/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
+
+const (
+	testSecret = "kp_sk_test_admin_secret"
+	westSecret = "kp_sk_test_scoped_secret"
+)
+
+func newTestServer(t *testing.T, h *Hub) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(server.New(h.Routes(), h.log).Handler())
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func getStatus(t *testing.T, srv *httptest.Server, path, secret string) (status int, body []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err = io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("GET %s read: %v", path, err)
+	}
+	return resp.StatusCode, body
+}
+
+func getJSON(t *testing.T, srv *httptest.Server, path, secret string, out any) {
+	t.Helper()
+	status, body := getStatus(t, srv, path, secret)
+	if status != http.StatusOK {
+		t.Fatalf("GET %s: status = %d, want 200 (body=%s)", path, status, body)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		t.Fatalf("GET %s decode: %v (body=%s)", path, err, body)
+	}
+}
+
+func subscribeCluster(t *testing.T, h *Hub, cluster, flavor string) {
+	t.Helper()
+	s := runtime.NewScheme()
+	listKinds := map[schema.GroupVersionResource]string{
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}: "ResourcePoolList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}: "InstanceTypeList",
+	}
+	pool := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "ResourcePool",
+			"metadata":   map[string]any{"name": "h100"},
+			"spec":       map[string]any{"displayName": "H100", "instanceTypes": []any{flavor}},
+			"status":     map[string]any{"totalGPU": int64(8), "allocatedGPU": int64(0), "freeGPU": int64(8), "healthyNodes": int64(1), "totalNodes": int64(1)},
+		},
+	}
+	it := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": flavor},
+			"spec":       map[string]any{"cpu": int64(64), "memory": "512Gi", "gpu": int64(8), "gpuType": "H100"},
+			"status":     map[string]any{"phase": "Ready"},
+		},
+	}
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(s, listKinds, pool, it)
+	h.inv.Subscribe(cluster, 1, dyn)
+	if !h.inv.WaitForSync(t.Context(), cluster, 5*time.Second) {
+		t.Fatalf("inventory cache did not sync for %s", cluster)
+	}
+}
+
+func onlyFlavor(t *testing.T, view inventoryView) string {
+	t.Helper()
+	if len(view.Availability) != 1 {
+		t.Fatalf("availability = %+v, want 1 flavor", view.Availability)
+	}
+	return view.Availability[0].Flavor
+}
 
 func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 	t.Helper()
@@ -39,9 +129,6 @@ func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 	for i := range keys {
 		k := &keys[i]
 		doc += "  - user: " + k.User + "\n    keyID: " + k.KeyID + "\n    hash: " + k.Hash + "\n"
-		if k.Tenant != "" {
-			doc += "    tenant: " + k.Tenant + "\n"
-		}
 		if len(k.Groups) > 0 {
 			doc += "    groups:\n"
 			for _, g := range k.Groups {
@@ -67,38 +154,27 @@ func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 	return path
 }
 
-func TestStandaloneValidation(t *testing.T) {
+func TestHubConfigValidation(t *testing.T) {
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	if _, err := New(Config{Mode: "invalid", KeysFile: keysPath}, nil, discard); err == nil {
-		t.Fatal("expected error for invalid mode")
-	}
-	if _, err := New(Config{Mode: ModeStandalone, KeysFile: keysPath}, nil, discard); err == nil {
-		t.Fatal("expected error when standalone mode lacks LocalConfig")
+	if _, err := New(Config{KeysFile: keysPath}, discard); err == nil {
+		t.Fatal("expected error when LocalConfig is nil")
 	}
 
 	h, err := New(Config{
-		Mode:        ModeStandalone,
 		LocalConfig: &rest.Config{Host: "http://127.0.0.1:1"},
-		TunnelAddr:  ":9443", // must be cleared in standalone mode
 		KeysFile:    keysPath,
-	}, nil, discard)
+	}, discard)
 	if err != nil {
-		t.Fatalf("New standalone: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	defer func() { _ = h.Close() }()
 
-	if h.cfg.ClusterName != defaultStandaloneClusterName {
-		t.Fatalf("ClusterName = %q, want %q", h.cfg.ClusterName, defaultStandaloneClusterName)
-	}
-	if h.cfg.TunnelAddr != "" {
-		t.Fatalf("TunnelAddr = %q, want empty in standalone mode", h.cfg.TunnelAddr)
-	}
-	if h.syncer != nil {
-		t.Fatal("expected syncer to be nil in stateless standalone mode")
+	if h.cfg.ClusterName != defaultClusterName {
+		t.Fatalf("ClusterName = %q, want %q", h.cfg.ClusterName, defaultClusterName)
 	}
 }
 
@@ -115,8 +191,8 @@ func newFakeLocalAPIServer(t *testing.T) (*httptest.Server, *impersonationSpy) {
 			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"p1"},"status":{"phase":"Running"}},{"metadata":{"name":"p2"},"status":{"phase":"Pending"}}]}`))
 		case "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
 			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList","items":[{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"},"status":{"phase":"Running"}}]}`))
-		case "/apis/metering.scclabs.dev/v1alpha1/usagerecords":
-			_, _ = w.Write([]byte(`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecordList","items":[{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u1"},"spec":{"workspace":"team-a","metric":"gpu_hours","quantity":"2.5","amount":"10.00","currency":"USD"}}]}`))
+		case "/apis/metering.scclabs.dev/v1alpha1/usagerecords", "/apis/metering.scclabs.dev/v1alpha1/namespaces/team-a/usagerecords":
+			_, _ = w.Write([]byte(`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecordList","items":[{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u1","namespace":"team-a","creationTimestamp":"2026-11-01T01:00:00Z"},"spec":{"workspace":"team-a","metric":"gpu_hours","quantity":"2.5","amount":"10.00","currency":"USD","windowStart":"2026-11-01T00:00:00Z","windowEnd":"2026-11-01T01:00:00Z"}}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -156,7 +232,6 @@ func newStandaloneTestHub(t *testing.T, localURL string, opts ...func(*Config)) 
 		{Principal: identity.Principal{User: "bob", KeyID: "other", Clusters: []string{"other-cluster"}, Workspaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
 	})
 	cfg := Config{
-		Mode:               ModeStandalone,
 		ClusterName:        "gpu-bj-1",
 		ClusterDisplayName: "Beijing GPU",
 		ClusterRegion:      "cn-north",
@@ -167,31 +242,29 @@ func newStandaloneTestHub(t *testing.T, localURL string, opts ...func(*Config)) 
 	for _, fn := range opts {
 		fn(&cfg)
 	}
-	// Pass nil controller-runtime client to guarantee standalone mode never
-	// touches ManagedCluster CRDs or a management cluster.
-	h, err := New(cfg, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
-		t.Fatalf("New standalone hub: %v", err)
+		t.Fatalf("New hub: %v", err)
 	}
 	t.Cleanup(func() { _ = h.Close() })
 	return h
 }
 
-func TestStandaloneEndpointsAndImpersonation(t *testing.T) {
+func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 	k8sSrv, spy := newFakeLocalAPIServer(t)
 	h := newStandaloneTestHub(t, k8sSrv.URL)
 	subscribeCluster(t, h, "gpu-bj-1", "h100-8")
 	srv := newTestServer(t, h)
 
-	// 1. /healthz and /v1/version advertise standalone mode and local cluster name.
+	// 1. /healthz and /v1/version advertise local cluster name.
 	var health map[string]any
 	getJSON(t, srv, "/healthz", "", &health)
-	if health["mode"] != "standalone" || health["status"] != "ok" {
+	if health["status"] != "ok" || health["cluster"] != "gpu-bj-1" {
 		t.Fatalf("health = %+v", health)
 	}
 	var ver map[string]any
 	getJSON(t, srv, "/v1/version", "", &ver)
-	if ver["mode"] != "standalone" || ver["cluster"] != "gpu-bj-1" {
+	if ver["cluster"] != "gpu-bj-1" {
 		t.Fatalf("version = %+v", ver)
 	}
 
@@ -256,7 +329,7 @@ func TestStandaloneEndpointsAndImpersonation(t *testing.T) {
 		t.Fatalf("wrong cluster kind query status = %d, want 404", st)
 	}
 
-	// 5. Inventory and metering work without ManagedCluster CRDs.
+	// 5. Inventory and metering work directly against local cluster CRDs.
 	var inv inventoryView
 	getJSON(t, srv, "/api/v1/clusters/gpu-bj-1/inventory", testSecret, &inv)
 	if !inv.Synced || onlyFlavor(t, inv) != "h100-8" {
@@ -270,8 +343,13 @@ func TestStandaloneEndpointsAndImpersonation(t *testing.T) {
 	if len(meter.Totals) != 1 || meter.Totals[0].Quantity != "2.5" || meter.Totals[0].Amount != "10" {
 		t.Fatalf("metering = %+v", meter)
 	}
+	var records MeteringPage
+	getJSON(t, srv, "/v1/workspaces/team-a/meteringRecords", testSecret, &records)
+	if records.TotalSize != 1 || len(records.Items) != 1 || records.Items[0].Metric != "gpu_hours" {
+		t.Fatalf("meteringRecords = %+v", records)
+	}
 
-	// 6. STS token defaults cluster to local cluster in standalone mode.
+	// 6. STS token defaults cluster to local cluster.
 	st, body := postJSONStatus(t, srv, "/v1/sts/token", testSecret, map[string]any{
 		"workspace": "team-a",
 		"audience":  "ssh-gateway",
@@ -296,36 +374,6 @@ func TestStandaloneEndpointsAndImpersonation(t *testing.T) {
 		"workspace": "team-a",
 	}); st != http.StatusNotFound {
 		t.Fatalf("STS wrong cluster status = %d, want 404", st)
-	}
-}
-
-func TestStandaloneRejectsFleetEndpoints(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
-	h := newStandaloneTestHub(t, k8sSrv.URL)
-	srv := newTestServer(t, h)
-
-	for _, tc := range []struct {
-		path   string
-		secret string
-	}{
-		{"/api/v1/clusters/join?name=az2", testSecret},
-		{"/v1/clusters:join?name=az2", testSecret},
-		{"/api/v1/clusters/enroll", ""},
-		{"/v1/clusters:enroll", ""},
-	} {
-		st, body := postJSONStatus(t, srv, tc.path, tc.secret, map[string]any{})
-		if st != http.StatusNotImplemented {
-			t.Fatalf("POST %s: status = %d, want 501 (body=%s)", tc.path, st, body)
-		}
-		var errBody struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal(body, &errBody); err != nil {
-			t.Fatalf("POST %s: decode error body: %v", tc.path, err)
-		}
-		if errBody.Code != "STANDALONE_MODE" {
-			t.Fatalf("POST %s: code = %q, want STANDALONE_MODE", tc.path, errBody.Code)
-		}
 	}
 }
 
@@ -357,3 +405,5 @@ func TestDisableConsole(t *testing.T) {
 		t.Fatalf("console disabled: GET /v1/version status = %d, want 200", st)
 	}
 }
+
+var _ = metav1.Time{}

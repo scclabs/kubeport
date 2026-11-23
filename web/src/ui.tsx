@@ -104,15 +104,8 @@ export function Pill({ label, tone = "" }: { label: string; tone?: Tone }) {
   );
 }
 
-/** ClusterPill prefers live agent state over the last probed phase. */
+/** ClusterPill renders the local cluster's phase badge. */
 export function ClusterPill({ cluster }: { cluster: Cluster }) {
-  const { locale } = useI18n();
-  if (cluster.connectMode === "Tunnel" && !cluster.agentConnected) {
-    return <Pill label={locale === "zh" ? "隧道离线" : "agent offline"} tone="degraded" />;
-  }
-  if (cluster.connectMode === "Tunnel" && cluster.agentConnected) {
-    return <Pill label={locale === "zh" ? "隧道在线" : "agent live"} tone="live" />;
-  }
   return <Pill label={cluster.phase || "Unknown"} tone={phaseTone(cluster.phase)} />;
 }
 

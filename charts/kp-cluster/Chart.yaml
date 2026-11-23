@@ -15,8 +15,8 @@
 apiVersion: v2
 name: kp-cluster
 description: |
-  kubeport compute-cluster control plane: CRDs, the module operators and the
-  cluster agent that registers this cluster with kp-hub.
+  kubeport single-cluster AI compute control plane: CRDs, modular operators,
+  file agent, and optional stateless REST API gateway & web console (kp-hub).
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

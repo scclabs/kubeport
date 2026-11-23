@@ -19,11 +19,11 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.tenant
-      name: Tenant
-      type: string
     - jsonPath: .spec.displayName
       name: Display
+      type: string
+    - jsonPath: .spec.cohort
+      name: Cohort
       type: string
     - jsonPath: .status.phase
       name: Phase
@@ -34,8 +34,9 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: 'Workspace is a tenant project: the unit of quota, RBAC, storage
-          and billing.'
+        description: |-
+          Workspace is the cluster's single tenancy and isolation unit: quota, RBAC,
+          storage, network, and metering boundary.
         properties:
           apiVersion:
             description: |-
@@ -55,20 +56,35 @@ spec:
           metadata:
             type: object
           spec:
-            description: WorkspaceSpec declares one tenant project space.
+            description: |-
+              WorkspaceSpec declares one isolated workspace: the single organizational,
+              RBAC, quota, storage, network, and metering boundary in a cluster.
             properties:
+              cohort:
+                description: |-
+                  Cohort optionally groups multiple Workspaces into one Kueue Cohort so
+                  peer queues can borrow idle GPUs within the same organization or group
+                  without leaking across unrelated Workspaces.
+                type: string
               displayName:
-                description: DisplayName is the human readable project name shown
+                description: DisplayName is the human readable workspace name shown
                   in the console.
                 type: string
+              externalLabels:
+                additionalProperties:
+                  type: string
+                description: |-
+                  ExternalLabels carries opaque upstream CRM / billing / org metadata
+                  echoed verbatim in API and metering responses.
+                type: object
               imageRegistry:
-                description: ImageRegistry selects the tenant Harbor project used
+                description: ImageRegistry selects the workspace Harbor project used
                   for private images.
                 type: string
               members:
                 description: |-
-                  Members are the human accounts ("user" or "user@parenttenant") allowed
-                  to act inside the workspace.
+                  Members are the human accounts ("user" or "user@org") allowed to act
+                  inside the workspace.
                 items:
                   description: WorkspaceMember is one person's membership and role
                     in a workspace.
@@ -96,8 +112,8 @@ spec:
                   type: object
                 type: array
               quota:
-                description: Quota is the tenant-level hard ceiling enforced on top
-                  of every queue.
+                description: Quota is the workspace-level hard ceiling enforced on
+                  top of every queue.
                 properties:
                   maxConcurrentJobs:
                     description: MaxConcurrentJobs caps simultaneously running workloads.
@@ -120,26 +136,22 @@ spec:
                     type: integer
                 type: object
               resourcePools:
-                description: ResourcePools lists the resource pools this tenant may
-                  draw from.
+                description: ResourcePools lists the resource pools this workspace
+                  may draw from.
                 items:
                   type: string
                 type: array
               storagePools:
                 description: StoragePools declares which shared storage classes the
-                  tenant may mount.
+                  workspace may mount.
                 items:
                   type: string
                 type: array
               suspend:
-                description: Suspend freezes every workload in the tenant without
-                  deleting it.
-                type: boolean
-              tenant:
                 description: |-
-                  Tenant names the owning Tenant CRD on this cluster. Empty keeps
-                  single-tenant backward compatibility for standalone clusters.
-                type: string
+                  Suspend freezes every workload in the workspace (pods=0) without deleting
+                  persistent storage or metadata.
+                type: boolean
             required:
             - displayName
             type: object

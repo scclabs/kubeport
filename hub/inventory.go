@@ -15,31 +15,16 @@
 package hub
 
 import (
-	"context"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/hub/aggregator"
 )
 
-// watchCluster starts (or restarts) the inventory cache for one cluster.
-//
-// It is called whenever the hub's route to a cluster changes — a tunnel
-// attached, a direct config was rebuilt — and never per request: subscribing
-// creates informers, so doing it on a hot path would leak one reflector per
-// call. The generation is the hub's own counter, bumped on every
-// invalidation, which is what tells the cache to replace rather than reuse an
-// informer bound to a dead transport.
-//
-// The config is the base (non-impersonated) one on purpose: inventory is
-// public-to-the-fleet data, and an informer built on an impersonated identity
-// would die the moment that caller's key rotated.
+// watchCluster starts the in-memory inventory cache for the local cluster.
 func (h *Hub) watchCluster(cluster string, cfg *rest.Config) {
 	if cfg == nil {
 		return
@@ -57,12 +42,7 @@ func (h *Hub) watchCluster(cluster string, cfg *rest.Config) {
 	h.inv.Subscribe(cluster, gen, dyn)
 }
 
-// unwatchCluster drops a cluster's cache after its route went away.
-func (h *Hub) unwatchCluster(cluster string) {
-	h.inv.Unsubscribe(cluster)
-}
-
-// inventoryView is one cluster's entry in the fleet-wide answer.
+// inventoryView reports per-flavor startable capacity for this cluster.
 type inventoryView struct {
 	Cluster      string                          `json:"cluster"`
 	Synced       bool                            `json:"synced"`
@@ -70,9 +50,7 @@ type inventoryView struct {
 	Availability []aggregator.FlavorAvailability `json:"availability"`
 }
 
-// fleetInventory answers "where can I start this" across every cluster from
-// the in-memory cache, which is the whole point of aggregator: the console's
-// capacity board polls this and must not touch N API servers each time.
+// fleetInventory returns the cached startable capacity of this cluster.
 func (h *Hub) fleetInventory(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.caller(w, r)
 	if !ok {
@@ -81,7 +59,7 @@ func (h *Hub) fleetInventory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"clusters": h.fleetInventoryFor(p)})
 }
 
-// clusterInventory is the same answer for one cluster.
+// clusterInventory returns startable capacity for the named local cluster.
 func (h *Hub) clusterInventory(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.caller(w, r)
 	if !ok {
@@ -91,17 +69,8 @@ func (h *Hub) clusterInventory(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCluster(w, p, name) {
 		return
 	}
-	if h.isStandalone() {
-		if _, err := h.localRemote(name); err != nil {
-			writeErr(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, h.inventoryFor(r.Context(), name))
-		return
-	}
-	var mc clusterv1alpha1.ManagedCluster
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name}, &mc); err != nil {
-		writeErr(w, FromAPI(err))
+	if _, err := h.localRemote(name); err != nil {
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, h.inventoryFor(r.Context(), name))
@@ -117,42 +86,4 @@ func (h *Hub) inventoryOf(name string) inventoryView {
 		view.Error = err.Error()
 	}
 	return view
-}
-
-// ensureInventorySubscribed lazily starts the cache for every Ready cluster
-// the hub has not managed to watch yet.
-//
-// Without this a cluster registered before a hub restart would only be watched
-// once something dialed it — the console's capacity board would show nothing
-// until someone happened to run a command. It runs on the health loop, so
-// "registered" and "watched" converge within one interval.
-func (h *Hub) ensureInventorySubscribed() {
-	if h.isStandalone() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(ctx, &list); err != nil {
-		return
-	}
-	watched := make(map[string]struct{})
-	for _, name := range h.inv.Clusters() {
-		watched[name] = struct{}{}
-	}
-	for i := range list.Items {
-		mc := &list.Items[i]
-		if _, ok := watched[mc.Name]; ok {
-			continue
-		}
-		if mc.Status.Phase != clusterv1alpha1.ClusterReady {
-			continue
-		}
-		rm, err := h.dialFor(mc)
-		if err != nil {
-			continue
-		}
-		h.watchCluster(mc.Name, rm.config)
-	}
 }

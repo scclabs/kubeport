@@ -51,7 +51,7 @@ spec:
             {{- end }}
           env:
             - name: KP_CLUSTER_NAME
-              value: {{ .Values.agent.clusterName | default .Values.api.clusterName | default .Release.Name | quote }}
+              value: {{ .Values.api.clusterName | default .Release.Name | quote }}
             - name: KP_MODULES
               value: {{ include "kp-cluster.enabledModules" . | quote }}
             - name: KP_IMAGE_HELPER
@@ -137,7 +137,7 @@ spec:
             - --lease-id={{ $.Release.Name }}-kp-{{ $name }}
           env:
             - name: KP_CLUSTER_NAME
-              value: {{ $.Values.agent.clusterName | default $.Values.api.clusterName | default $.Release.Name | quote }}
+              value: {{ $.Values.api.clusterName | default $.Release.Name | quote }}
             - name: KP_MODULES
               value: {{ include "kp-cluster.enabledModules" $ | quote }}
             - name: KP_IMAGE_HELPER
@@ -220,7 +220,7 @@ spec:
             - --lease-id={{ $.Release.Name }}-kp-workload
           env:
             - name: KP_CLUSTER_NAME
-              value: {{ $.Values.agent.clusterName | default $.Values.api.clusterName | default $.Release.Name | quote }}
+              value: {{ $.Values.api.clusterName | default $.Release.Name | quote }}
             - name: KP_MODULES
               value: {{ include "kp-cluster.enabledModules" $ | quote }}
             - name: KP_IMAGE_HELPER

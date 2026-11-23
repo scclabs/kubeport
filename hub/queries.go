@@ -15,19 +15,13 @@
 package hub
 
 // Shared read projections for the Hub REST API (/v1 and /api/v1).
-//
-// Both the canonical Google AIP /v1 routes and the /api/v1 console/CLI routes
-// compute cluster, workspace, and inventory views through these functions so
-// there is a single source of truth for every read projection.
 
 import (
 	"context"
 	"sort"
-	"sync"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	clusterv1alpha1 "github.com/scclabs/kubeport/apis/cluster/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/hub/aggregator"
 	"github.com/scclabs/kubeport/hub/api"
@@ -48,9 +42,6 @@ type kindItem struct {
 	Aliases       []string `json:"aliases"`
 }
 
-// kindItems projects pkg/kinds into the shape GET /api/v1/kinds has always
-// answered. The RPC KindService.List maps these rows, so the two protocols
-// advertise exactly the same catalog.
 func kindItems() []kindItem {
 	items := make([]kindItem, 0, len(kinds.Kinds))
 	for i := range kinds.Kinds {
@@ -70,45 +61,24 @@ func kindItems() []kindItem {
 	return items
 }
 
-// authorizedClusters lists every ManagedCluster the principal may see.
-//
-// A key scoped to some clusters must not discover the others: the fleet
-// inventory is itself information about the platform, so listings filter
-// rather than refuse.
-func (h *Hub) authorizedClusters(ctx context.Context, p *identity.Principal) ([]ListItem, error) {
-	if h.isStandalone() {
-		if p.Authorize(h.cfg.ClusterName, "") == nil {
-			return []ListItem{h.localClusterItem(ctx)}, nil
-		}
-		return []ListItem{}, nil
+// authorizedClusters returns the local cluster if the principal may access it.
+func (h *Hub) authorizedClusters(ctx context.Context, p *identity.Principal) []ListItem {
+	if p.Authorize(h.cfg.ClusterName, "") == nil {
+		return []ListItem{h.localClusterItem(ctx)}
 	}
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(ctx, &list); err != nil {
-		return nil, FromAPI(err)
-	}
-	items := make([]ListItem, 0, len(list.Items))
-	for i := range list.Items {
-		if p.Authorize(list.Items[i].Name, "") != nil {
-			continue
-		}
-		items = append(items, h.toListItem(&list.Items[i]))
-	}
-	return items, nil
+	return []ListItem{}
 }
 
-// inventoryFor answers one cluster's startable capacity, waiting for the first
-// cache list when the hub is cold.
+// inventoryFor answers this cluster's startable capacity, waiting for the first
+// cache list when cold.
 func (h *Hub) inventoryFor(ctx context.Context, name string) inventoryView {
 	if !h.inv.Synced(name) {
-		// The caller may be the first request after a hub restart. Wait for
-		// the first list instead of reporting a cold zero, but only as long as
-		// the cache's own bound allows.
 		h.inv.WaitForSync(ctx, name, aggregator.WaitTimeout)
 	}
 	return h.inventoryOf(name)
 }
 
-// fleetInventoryFor answers every visible cluster from the cache.
+// fleetInventoryFor answers every visible cluster from the cache (the local cluster).
 func (h *Hub) fleetInventoryFor(p *identity.Principal) []inventoryView {
 	views := make([]inventoryView, 0, len(h.inv.Clusters()))
 	for _, name := range h.inv.Clusters() {
@@ -120,31 +90,6 @@ func (h *Hub) fleetInventoryFor(p *identity.Principal) []inventoryView {
 	return views
 }
 
-// clusterTarget is the minimal cluster metadata shared by fan-out read queries.
-type clusterTarget struct {
-	name  string
-	ready bool
-}
-
-func (h *Hub) clusterTargets(ctx context.Context) ([]clusterTarget, error) {
-	if h.isStandalone() {
-		return []clusterTarget{{name: h.cfg.ClusterName, ready: true}}, nil
-	}
-	var list clusterv1alpha1.ManagedClusterList
-	if err := h.client.List(ctx, &list); err != nil {
-		return nil, FromAPI(err)
-	}
-	targets := make([]clusterTarget, 0, len(list.Items))
-	for i := range list.Items {
-		mc := &list.Items[i]
-		targets = append(targets, clusterTarget{
-			name:  mc.Name,
-			ready: h.pool.HasTunnel(mc.Name) || mc.Status.Phase == clusterv1alpha1.ClusterReady,
-		})
-	}
-	return targets, nil
-}
-
 // clusterView is one cluster's row in a workspace overview.
 type clusterView struct {
 	Cluster string         `json:"cluster"`
@@ -153,66 +98,45 @@ type clusterView struct {
 	Error   string         `json:"error,omitempty"`
 }
 
-// workspaceSummary is "what does this tenant have, everywhere".
+// workspaceSummary summarizes a workspace's objects on this cluster.
 type workspaceSummary struct {
 	Workspace string        `json:"workspace"`
 	Namespace string        `json:"namespace"`
 	Clusters  []clusterView `json:"clusters"`
 }
 
-// workspaceSummaryOf fans out over every cluster and counts the tenant's
-// namespaced objects. The caller must already be authenticated; the workspace
-// scope check lives here because both protocols need it in the same place.
 func (h *Hub) workspaceSummaryOf(ctx context.Context, p *identity.Principal, ws string) (*workspaceSummary, error) {
 	if err := p.Authorize("", ws); err != nil {
 		return nil, forbidden(err.Error())
 	}
 
-	targets, err := h.clusterTargets(ctx)
-	if err != nil {
-		return nil, err
-	}
 	ns := wellknown.WorkspaceNamespace(ws)
-
-	views := make([]clusterView, 0, len(targets))
-	for _, target := range targets {
-		if p.Authorize(target.name, "") != nil {
-			continue
-		}
-		view := clusterView{Cluster: target.name, Ready: target.ready}
-		if !view.Ready {
-			views = append(views, view)
-			continue
-		}
-		sc, err := h.scope(ctx, p, target.name, ws)
+	views := make([]clusterView, 0, 1)
+	if p.Authorize(h.cfg.ClusterName, "") == nil {
+		view := clusterView{Cluster: h.cfg.ClusterName, Ready: true}
+		sc, err := h.scope(ctx, p, h.cfg.ClusterName, ws)
 		if err != nil {
 			view.Error = err.Error()
-			views = append(views, view)
-			continue
-		}
-		counts := map[string]any{}
-		for j := range kinds.Kinds {
-			k := &kinds.Kinds[j]
-			if !k.Namespaced {
-				continue
+		} else {
+			counts := map[string]any{}
+			for j := range kinds.Kinds {
+				k := &kinds.Kinds[j]
+				if !k.Namespaced {
+					continue
+				}
+				res := sc.dyn.Resource(kinds.GVR(k)).Namespace(ns)
+				if list, err := res.List(ctx, metav1.ListOptions{Limit: 500}); err == nil {
+					counts[k.Plural] = len(list.Items)
+				}
 			}
-			res := sc.dyn.Resource(kinds.GVR(k)).Namespace(ns)
-			if list, err := res.List(ctx, metav1.ListOptions{Limit: 500}); err == nil {
-				counts[k.Plural] = len(list.Items)
-			}
+			view.Objects = counts
 		}
-		view.Objects = counts
 		views = append(views, view)
 	}
 	return &workspaceSummary{Workspace: ws, Namespace: ns, Clusters: views}, nil
 }
 
-// resolveWorkspace applies the "a key pinned to one tenant is pinned to it"
-// rule that /metering and the RPC services share.
-//
-// Without it, omitting the workspace reached the cluster-wide path and escaped
-// the scope check entirely, because Authorize only validates a workspace that
-// was named.
+// resolveWorkspace pins a key scoped to a single workspace when omitted.
 func resolveWorkspace(p *identity.Principal, named string) string {
 	if named == "" && len(p.Workspaces) == 1 {
 		return p.Workspaces[0]
@@ -220,11 +144,7 @@ func resolveWorkspace(p *identity.Principal, named string) string {
 	return named
 }
 
-// usage sums UsageRecords for one tenant across every cluster.
-//
-// It returns the same usageTotals the REST /metering endpoint has always
-// written, so MeteringService.Usage and WorkspaceService.Quota are two views
-// on one calculation rather than two calculations.
+// usage sums UsageRecords for one workspace on this cluster.
 func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to string) (*usageTotals, error) {
 	if len(p.Workspaces) > 0 && ws == "" {
 		return nil, badRequest("workspace is required for a workspace-scoped credential", "pass ?workspace= or X-Kubeport-Workspace")
@@ -237,37 +157,13 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 		return nil, badRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z")
 	}
 
-	allTargets, err := h.clusterTargets(ctx)
-	if err != nil {
-		return nil, err
-	}
-	targets := make([]clusterTarget, 0, len(allTargets))
-	for _, t := range allTargets {
-		if p.Authorize(t.name, "") == nil {
-			targets = append(targets, t)
-		}
-	}
+	// Load Hub spec pricing once per query so per-spec cost statistics stay consistent.
+	prices := h.prices.list(nil)
 
-	// Load Hub spec pricing once per query so every cluster fan-out computes
-	// consistent per-spec cost statistics without redundant store reads.
-	prices, _ := h.store.ListSpecPrices(ctx, nil)
-
-	// One goroutine per reachable cluster: a fleet of twenty must not take
-	// twenty round trips in sequence.
-	views := make([]clusterMeters, len(targets))
-	var wg sync.WaitGroup
-	for i, target := range targets {
-		if !target.ready {
-			views[i] = clusterMeters{Cluster: target.name, Error: "cluster is not ready"}
-			continue
-		}
-		wg.Add(1)
-		go func(i int, cluster string) {
-			defer wg.Done()
-			views[i] = h.clusterMeters(ctx, p, cluster, ws, start, end, prices)
-		}(i, target.name)
+	views := make([]clusterMeters, 0, 1)
+	if p.Authorize(h.cfg.ClusterName, "") == nil {
+		views = append(views, h.clusterMeters(ctx, p, h.cfg.ClusterName, ws, start, end, prices))
 	}
-	wg.Wait()
 
 	out := &usageTotals{
 		Workspace: ws,
@@ -342,8 +238,6 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 	return out, nil
 }
 
-// forbidden and badRequest are small constructors so queries.go can return the
-// hub's stable vocabulary without importing hub/api for one literal each.
 func forbidden(message string) *api.Error { return api.Forbidden(message, "") }
 
 func badRequest(message, hint string) *api.Error { return api.BadRequest(message, hint) }

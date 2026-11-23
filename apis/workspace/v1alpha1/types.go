@@ -18,141 +18,40 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// TenantSpec declares a cluster-level organizational isolation and delegation
-// boundary (company, department, or research group) that owns zero or more
-// Workspaces on a single cluster.
-type TenantSpec struct {
-	// DisplayName is the human readable tenant name shown in the console.
+// WorkspaceSpec declares one isolated workspace: the single organizational,
+// RBAC, quota, storage, network, and metering boundary in a cluster.
+type WorkspaceSpec struct {
+	// DisplayName is the human readable workspace name shown in the console.
 	DisplayName string `json:"displayName"`
-	// Admins lists the global login identities (e.g. "alice@acme") delegated
-	// tenant-admin privileges to manage Workspaces and Queues inside this
-	// Tenant without holding cluster-wide platform-admin credentials.
+	// Cohort optionally groups multiple Workspaces into one Kueue Cohort so
+	// peer queues can borrow idle GPUs within the same organization or group
+	// without leaking across unrelated Workspaces.
 	// +optional
-	Admins []string `json:"admins,omitempty"`
-	// AllowedResourcePools restricts which cluster ResourcePools this tenant's
-	// Workspaces may reference. Empty means any non-reserved pool is allowed.
+	Cohort string `json:"cohort,omitempty"`
+	// Members are the human accounts ("user" or "user@org") allowed to act
+	// inside the workspace.
 	// +optional
-	AllowedResourcePools []string `json:"allowedResourcePools,omitempty"`
-	// AllowedStoragePools restricts which shared storage classes/volumes this
-	// tenant's Workspaces may reference. Empty means any shared pool is allowed.
+	Members []WorkspaceMember `json:"members,omitempty"`
+	// ResourcePools lists the resource pools this workspace may draw from.
 	// +optional
-	AllowedStoragePools []string `json:"allowedStoragePools,omitempty"`
-	// Quota sets tenant-wide aggregate ceilings enforced across all Workspaces
-	// belonging to this Tenant.
+	ResourcePools []string `json:"resourcePools,omitempty"`
+	// Quota is the workspace-level hard ceiling enforced on top of every queue.
 	// +optional
-	Quota TenantQuota `json:"quota,omitempty"`
-	// Suspend freezes every Workspace owned by this Tenant (pods=0) while
-	// preserving storage and each Workspace's own spec.suspend flag.
+	Quota WorkspaceQuota `json:"quota,omitempty"`
+	// StoragePools declares which shared storage classes the workspace may mount.
+	// +optional
+	StoragePools []string `json:"storagePools,omitempty"`
+	// ImageRegistry selects the workspace Harbor project used for private images.
+	// +optional
+	ImageRegistry string `json:"imageRegistry,omitempty"`
+	// Suspend freezes every workload in the workspace (pods=0) without deleting
+	// persistent storage or metadata.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
 	// ExternalLabels carries opaque upstream CRM / billing / org metadata
 	// echoed verbatim in API and metering responses.
 	// +optional
 	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
-}
-
-// TenantQuota caps aggregate consumption across all Workspaces of a Tenant.
-type TenantQuota struct {
-	// MaxWorkspaces caps how many Workspaces may belong to this Tenant (0 = unlimited).
-	// +optional
-	MaxWorkspaces int32 `json:"maxWorkspaces,omitempty"`
-	// MaxGPU caps total nominal GPU cards allocated across all Queues in this Tenant (0 = unlimited).
-	// +optional
-	MaxGPU int32 `json:"maxGPU,omitempty"`
-	// MaxGPUHoursPerMonth is the aggregate monthly GPU-hour ceiling (0 = unlimited).
-	// +optional
-	MaxGPUHoursPerMonth int32 `json:"maxGPUHoursPerMonth,omitempty"`
-	// MaxStorageGiB caps total persistent and shared storage across the Tenant (0 = unlimited).
-	// +optional
-	MaxStorageGiB int32 `json:"maxStorageGiB,omitempty"`
-	// MaxConcurrentJobs caps simultaneously running jobs across the Tenant (0 = unlimited).
-	// +optional
-	MaxConcurrentJobs int32 `json:"maxConcurrentJobs,omitempty"`
-}
-
-// TenantStatus reports observed aggregation and readiness for a Tenant.
-type TenantStatus struct {
-	// Phase is Pending | Active | Suspended | Failed.
-	// +optional
-	Phase string `json:"phase,omitempty"`
-	// Cohort is the Kueue Cohort name shared by Queues belonging to this Tenant.
-	// +optional
-	Cohort string `json:"cohort,omitempty"`
-	// WorkspaceCount is the number of Workspaces currently attached to this Tenant.
-	// +optional
-	WorkspaceCount int32 `json:"workspaceCount,omitempty"`
-	// Workspaces lists the sorted names of Workspaces belonging to this Tenant.
-	// +optional
-	Workspaces []string `json:"workspaces,omitempty"`
-	// AllocatedGPU sums spec.nominalQuota across all Queues owned by this Tenant's Workspaces.
-	// +optional
-	AllocatedGPU int32 `json:"allocatedGPU,omitempty"`
-	// Conditions describe RBAC, quota, and cascade-suspend state.
-	// +listType=map
-	// +listMapKey=type
-	// +optional
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
-	// ObservedGeneration is the last reconciled generation.
-	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,shortName=tn,categories=kubeport
-// +kubebuilder:printcolumn:name="Display",type=string,JSONPath=`.spec.displayName`
-// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-// +kubebuilder:printcolumn:name="Workspaces",type=integer,JSONPath=`.status.workspaceCount`
-// +kubebuilder:printcolumn:name="Suspended",type=boolean,JSONPath=`.spec.suspend`
-// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-
-// Tenant is the cluster-scoped organizational boundary above Workspace: it
-// delegates Workspace management to Tenant Admins, caps aggregate quotas,
-// groups Kueue Queues into one borrowing Cohort, and enables tenant-wide freeze.
-type Tenant struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	Spec   TenantSpec   `json:"spec,omitempty"`
-	Status TenantStatus `json:"status,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-
-// TenantList contains a list of Tenant.
-type TenantList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []Tenant `json:"items"`
-}
-
-// WorkspaceSpec declares one tenant project space.
-type WorkspaceSpec struct {
-	// DisplayName is the human readable project name shown in the console.
-	DisplayName string `json:"displayName"`
-	// Tenant names the owning Tenant CRD on this cluster. Empty keeps
-	// single-tenant backward compatibility for standalone clusters.
-	// +optional
-	Tenant string `json:"tenant,omitempty"`
-	// Members are the human accounts ("user" or "user@parenttenant") allowed
-	// to act inside the workspace.
-	// +optional
-	Members []WorkspaceMember `json:"members,omitempty"`
-	// ResourcePools lists the resource pools this tenant may draw from.
-	// +optional
-	ResourcePools []string `json:"resourcePools,omitempty"`
-	// Quota is the tenant-level hard ceiling enforced on top of every queue.
-	// +optional
-	Quota WorkspaceQuota `json:"quota,omitempty"`
-	// StoragePools declares which shared storage classes the tenant may mount.
-	// +optional
-	StoragePools []string `json:"storagePools,omitempty"`
-	// ImageRegistry selects the tenant Harbor project used for private images.
-	// +optional
-	ImageRegistry string `json:"imageRegistry,omitempty"`
-	// Suspend freezes every workload in the tenant without deleting it.
-	// +optional
-	Suspend bool `json:"suspend,omitempty"`
 }
 
 // WorkspaceMember is one person's membership and role in a workspace.
@@ -207,12 +106,13 @@ type WorkspaceStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=ws,categories=kubeport
-// +kubebuilder:printcolumn:name="Tenant",type=string,JSONPath=`.spec.tenant`
 // +kubebuilder:printcolumn:name="Display",type=string,JSONPath=`.spec.displayName`
+// +kubebuilder:printcolumn:name="Cohort",type=string,JSONPath=`.spec.cohort`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// Workspace is a tenant project: the unit of quota, RBAC, storage and billing.
+// Workspace is the cluster's single tenancy and isolation unit: quota, RBAC,
+// storage, network, and metering boundary.
 type Workspace struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -496,7 +396,6 @@ type InstanceTypeList struct {
 
 func init() {
 	SchemeBuilder.Register(
-		&Tenant{}, &TenantList{},
 		&Workspace{}, &WorkspaceList{},
 		&ResourcePool{}, &ResourcePoolList{},
 		&Queue{}, &QueueList{},

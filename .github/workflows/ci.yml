@@ -1,7 +1,7 @@
 # Continuous integration: prove the tree is buildable, testable, lint-clean and
 # within its own architecture rules before anything is published.
 #
-# Four go-side tiers, each in its own job so they fail independently and the
+# Three go-side tiers, each in its own job so they fail independently and the
 # fast ones finish first:
 #
 #   go / apis / lint / web   compile, unit tests, generated-file drift, arch
@@ -12,9 +12,6 @@
 #   e2e                      kind + Helm + the operator image built from this
 #                            commit + fixtures, asserted on status. This is the
 #                            only tier that sees the chart's ClusterRole.
-#   fleet                    two kind clusters behind one kp-hub, driven through
-#                            `kpctl --cluster`. The only tier where a request
-#                            crosses a cluster boundary under impersonation.
 #
 # The three test tiers are selected by build tags (see the Makefile), not by
 # t.Skip, so "unit" cannot silently start running a control plane and
@@ -271,73 +268,6 @@ jobs:
           path: |
             /tmp/e2e.log
             /tmp/diagnostics.log
-          retention-days: 7
-
-  # The design's multi-cluster acceptance: two compute clusters registered
-  # behind one hub and driven through `kpctl --cluster`. It cannot reuse the
-  # e2e cluster — the whole point is that there are two — so it creates three.
-  #
-  # What only this tier can catch is the hub's path to a *second* API server:
-  # a kubeconfig Secret it cannot read, an api-server address that is
-  # localhost from the runner but not from a pod, and an impersonated identity
-  # with no RBAC on the spoke. The last one is not hypothetical: the tenant
-  # group `kp:workspace:<ws>` was minted by the hub and bound nowhere, so every
-  # proxied request was a 403 that no single-cluster test could see.
-  fleet:
-    name: fleet (kind x2 + hub)
-    runs-on: bz1
-    # Two clusters, not one, and the driver bounds each kpctl call so a
-    # stalled fan-out fails as a named timeout rather than running the clock.
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: azure/setup-helm@v4
-        with:
-          version: v3.16.3
-      # hack/e2e/cross-cluster.sh requires kubectl, which bz1 runners lack.
-      - uses: azure/setup-kubectl@v4
-        with:
-          version: v1.34.1
-      # kind's binary only: the script creates its own two clusters, and a
-      # cluster created here would be a third.
-      - uses: helm/kind-action@v1
-        with:
-          version: v0.27.0
-          install_only: true
-      - name: cross-cluster
-        env:
-          # Keep the clusters and the driver's workdir alive after a failure so
-          # the diagnostics step below has kubeconfigs to read. The runner is
-          # discarded either way.
-          KP_CC_KEEP: "1"
-        run: |
-          set -o pipefail
-          hack/e2e/cross-cluster.sh 2>&1 | tee /tmp/fleet.log
-      - name: collect diagnostics
-        if: failure()
-        run: |
-          exec > >(tee /tmp/fleet-diag.log) 2>&1
-          for kc in .e2e/fleet/*.kubeconfig; do
-            echo "--- $kc: managedclusters ---"
-            kubectl --kubeconfig "$kc" get managedclusters -o wide || true
-            echo "--- $kc: pods ---"
-            kubectl --kubeconfig "$kc" get pods -A -o wide || true
-            echo "--- $kc: events ---"
-            kubectl --kubeconfig "$kc" get events -A --sort-by=.lastTimestamp | tail -30 || true
-          done
-          echo '--- hub log ---'
-          kubectl --kubeconfig .e2e/fleet/kp-cc-az1.kubeconfig -n kubeport-system logs -l app.kubernetes.io/name=kp-hub,app.kubernetes.io/instance=hub --tail=300 || true
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: fleet-logs
-          path: |
-            /tmp/fleet.log
-            /tmp/fleet-diag.log
           retention-days: 7
 
   web:

@@ -15,14 +15,10 @@
 package cmd
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/url"
-	"os"
 	"sort"
 
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 
 	"github.com/scclabs/kubeport/cli/hubapi"
 	"github.com/scclabs/kubeport/cli/ui"
@@ -33,9 +29,9 @@ func NewClusterCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:     "cluster",
 		Aliases: []string{"clusters", "cl"},
-		Short:   "Inspect compute clusters and availability zones",
+		Short:   "Inspect the compute cluster and startable capacity",
 	}
-	c.AddCommand(newClusterList(a), newClusterUse(a), newClusterStatus(a), newClusterCapacity(a), newClusterJoin(a))
+	c.AddCommand(newClusterList(a), newClusterUse(a), newClusterStatus(a), newClusterCapacity(a))
 	return c
 }
 
@@ -235,69 +231,4 @@ type capacityRow struct {
 	// instead of "none": scheduling on a cold cache is how a job lands on a
 	// cluster that had no room all along.
 	Synced bool `json:"synced"`
-}
-
-func newClusterJoin(a *ui.Attributes) *cobra.Command {
-	var (
-		clusterName string
-		valuesPath  string
-	)
-	c := &cobra.Command{
-		Use:   "join",
-		Short: "Mint a one-time enrollment token and print the values that register a cluster",
-		Long: "Mint a one-time bootstrap token for a compute cluster.\n\n" +
-			"The token is single-use and expires in an hour: the agent exchanges it for\n" +
-			"this cluster's client certificate on first start, generating its own key.\n" +
-			"With --values the Helm values are written to a file ready for `helm install -f`.",
-		Args: noArgs,
-		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
-			if err != nil {
-				return err
-			}
-			if clusterName == "" {
-				return &ui.Error{Code: "BAD_ARGS", Message: "--name is required",
-					Hint: "the name becomes the ManagedCluster name, e.g. `kpctl cluster join --name bj-gpu`"}
-			}
-			var out map[string]any
-			path := "/api/v1/clusters/join?name=" + url.PathEscape(clusterName)
-			if err := cl.Post(cmd.Context(), path, nil, &out); err != nil {
-				return err
-			}
-			if valuesPath != "" {
-				return writeValues(a, valuesPath, clusterName, out["values"])
-			}
-			return emit(a, out)
-		}),
-	}
-	c.Flags().StringVar(&clusterName, "name", "", "cluster name to register")
-	c.Flags().StringVar(&valuesPath, "values", "", "write the Helm values to FILE instead of printing them")
-	return c
-}
-
-// writeValues saves the join response's values as YAML.
-//
-// The token is in there, so the file is written 0600: it is a credential for
-// the next hour, and it should not be readable by other users on a jump host.
-func writeValues(a *ui.Attributes, path, clusterName string, values any) error {
-	raw, err := json.Marshal(values)
-	if err != nil {
-		return &ui.Error{Code: "ENCODE_FAILED", Message: err.Error()}
-	}
-	body, err := yaml.JSONToYAML(raw)
-	if err != nil {
-		return &ui.Error{Code: "ENCODE_FAILED", Message: err.Error()}
-	}
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return &ui.Error{Code: "WRITE_FAILED", Message: err.Error()}
-	}
-	if a.Agent || (a.Output != "" && a.Output != "table") {
-		return emit(a, map[string]any{
-			"cluster":    clusterName,
-			"valuesFile": path,
-			"written":    true,
-		})
-	}
-	_, _ = fmt.Fprintln(os.Stdout, "wrote "+path)
-	return nil
 }

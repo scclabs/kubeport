@@ -30,12 +30,37 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/hub/api"
-	"github.com/scclabs/kubeport/hub/store"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// usageTotals is the cross-cluster usage and cost-statistics answer.
+// MeteringRecord is one pure physical usage slice projected from a UsageRecord
+// CRD (strictly without pricing, currency, or account balances).
+type MeteringRecord struct {
+	ID             string            `json:"id"`
+	Workspace      string            `json:"workspace"`
+	Cluster        string            `json:"cluster"`
+	WorkloadUID    string            `json:"workloadUid,omitempty"`
+	WorkloadKind   string            `json:"workloadKind,omitempty"`
+	InstanceType   string            `json:"instanceType,omitempty"`
+	ResourceType   string            `json:"resourceType,omitempty"`
+	Metric         string            `json:"metric"`
+	Quantity       string            `json:"quantity"`
+	UsageSeconds   int64             `json:"usageSeconds,omitempty"`
+	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
+	WindowStart    time.Time         `json:"windowStart"`
+	WindowEnd      time.Time         `json:"windowEnd"`
+	CreatedAt      time.Time         `json:"createdAt"`
+}
+
+// MeteringPage is a cursor-paginated list of physical metering records.
+type MeteringPage struct {
+	Items         []MeteringRecord `json:"items"`
+	NextPageToken string           `json:"next_page_token,omitempty"`
+	TotalSize     int              `json:"total_size"`
+}
+
+// usageTotals is the usage and cost-statistics answer.
 //
 // UsageRecord lives in each spoke, so no single cluster can answer "how much
 // did this tenant consume everywhere". The hub fans out, sums the decimal
@@ -114,7 +139,7 @@ func (h *Hub) metering(w http.ResponseWriter, r *http.Request) {
 // following Kubernetes list pagination cursors so no billing records are
 // silently truncated past a single page limit. Hub spec prices are applied
 // when configured to produce per-spec cost statistics.
-func (h *Hub) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time, prices []store.SpecPriceRecord) clusterMeters {
+func (h *Hub) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time, prices []SpecPriceRecord) clusterMeters {
 	out := clusterMeters{Cluster: cluster}
 	sc, err := h.scope(ctx, p, cluster, ws)
 	if err != nil {
@@ -367,30 +392,11 @@ func (h *Hub) meteringRecords(w http.ResponseWriter, r *http.Request) {
 	pageToken := q.Get("page_token")
 	metric := strings.TrimSpace(q.Get("metric"))
 
-	if h.isStandalone() {
-		if cluster != "" && cluster != h.cfg.ClusterName {
-			writeErr(w, api.NotFound("cluster "+cluster+" not found", "this gateway is running in standalone mode for cluster "+h.cfg.ClusterName))
-			return
-		}
-		page, err := h.standaloneMeteringRecords(r.Context(), p, ws, metric, from, to, pageSize, pageToken)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, page)
+	if cluster != "" && cluster != h.cfg.ClusterName {
+		writeErr(w, api.NotFound("cluster "+cluster+" not found", "this gateway serves cluster "+h.cfg.ClusterName))
 		return
 	}
-
-	page, err := h.store.ListMeteringRecords(r.Context(), &store.MeteringFilter{
-		TenantID:  q.Get("tenant_id"),
-		Workspace: ws,
-		Cluster:   cluster,
-		Metric:    metric,
-		From:      from,
-		To:        to,
-		PageSize:  pageSize,
-		PageToken: pageToken,
-	})
+	page, err := h.localMeteringRecords(r.Context(), p, ws, metric, from, to, pageSize, pageToken)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -398,21 +404,21 @@ func (h *Hub) meteringRecords(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
-func (h *Hub) standaloneMeteringRecords(
+func (h *Hub) localMeteringRecords(
 	ctx context.Context,
 	p *identity.Principal,
 	ws, metric string,
 	from, to *time.Time,
 	pageSize int,
 	pageToken string,
-) (store.MeteringPage, error) {
+) (MeteringPage, error) {
 	sc, err := h.scope(ctx, p, h.cfg.ClusterName, ws)
 	if err != nil {
-		return store.MeteringPage{}, FromAPI(err)
+		return MeteringPage{}, FromAPI(err)
 	}
 	found, err := kinds.LookupKind("usagerecord")
 	if err != nil {
-		return store.MeteringPage{}, err
+		return MeteringPage{}, err
 	}
 	ns := ""
 	if ws != "" {
@@ -424,7 +430,7 @@ func (h *Hub) standaloneMeteringRecords(
 	for {
 		list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
 		if err != nil {
-			return store.MeteringPage{}, FromAPI(err)
+			return MeteringPage{}, FromAPI(err)
 		}
 		items = append(items, list.Items...)
 		cont = list.GetContinue()
@@ -433,7 +439,7 @@ func (h *Hub) standaloneMeteringRecords(
 		}
 	}
 
-	matched := make([]store.MeteringRecord, 0, len(items))
+	matched := make([]MeteringRecord, 0, len(items))
 	for i := range items {
 		u := &items[i]
 		spec, _ := u.Object["spec"].(map[string]any)
@@ -457,7 +463,7 @@ func (h *Hub) standaloneMeteringRecords(
 		if wlKind == "" {
 			wlKind = asString(spec["workloadType"])
 		}
-		rec := store.MeteringRecord{
+		rec := MeteringRecord{
 			ID:             u.GetNamespace() + "/" + u.GetName(),
 			Workspace:      recWS,
 			Cluster:        h.cfg.ClusterName,
@@ -496,9 +502,9 @@ func (h *Hub) standaloneMeteringRecords(
 	if endIdx > total {
 		endIdx = total
 	}
-	pageItems := make([]store.MeteringRecord, endIdx-offset)
+	pageItems := make([]MeteringRecord, endIdx-offset)
 	copy(pageItems, matched[offset:endIdx])
-	page := store.MeteringPage{
+	page := MeteringPage{
 		Items:     pageItems,
 		TotalSize: total,
 	}

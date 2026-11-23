@@ -123,8 +123,8 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-20** | 资源组管理 | 资源组隔离、实时离散可启动库存（`Startable`） | ✅ **L1 原生直供** | `ResourcePool`（`Dedicated`/`SharedDevBox`、`rdmaEnabled`、`reservedForWorkspaces`）+ `InstanceType` + `GET /v1/inventory` 聚合缓存实时返回离散库存 |
 | **A-21** | 资源队列 | 资源队列配额、同 Cohort 弹性借用与抢占归还 | ✅ **L1 原生直供** | `Queue` CRD 原生映射 Kueue `ClusterQueue`/`LocalQueue`（`nominalQuota`、`borrowLimit`、`preemptionPolicy`）；注：`spec.priorityClass` 当前未写入 Kueue 投影（🟡 Schema 预留） |
 | **A-22** | 资源组管理 | 疑似故障节点手动上报与整机隔离（NodeDoctor） | 🔴 **L1 暂未提供** | 除 `TrainJob` 任务级 `suspectedBadNodes` 规避外，Layer 1 尚未提供面向用户的集群级坏节点上报、健康检查巡检与一键 Cordon API |
-| **A-23** | 系统治理 | 租户/工作空间管理、4 级 RBAC、SSHKey 托管与保盘冻结 | ✅ **L1 原生直供** | `Tenant`（级联 `:suspend`/`:resume`、Kueue Cohort）、`Workspace`（4 级 RBAC、`pods=0` 保盘冻结）、命名空间级 `SSHKey`（`/v1/workspaces/{ws}/sshkeys` 自动合并至 Secret）全实现 |
-| **A-24** | 系统治理 | 精确按秒计费账本、子账号消费配额与 7 天回收站 | 🔷 **L3 组合编排** | L1 提供不可篡改物理计量 Outbox（`GET /v1/tenants/{t}/meteringRecords`）与 `:suspend`/`:resume`；计价/配额/欠费风控由 L3 计费引擎完成；L1 `DELETE` 为立即销毁，7 天回收站由 L3 缓存 Manifest + 调 L1 `:stop`/`:scale(0)` 编排 |
+| **A-23** | 系统治理 | 工作空间管理、4 级 RBAC、SSHKey 托管、Kueue Cohort 与保盘冻结 | ✅ **L1 原生直供** | 单一 `Workspace`（4 级 RBAC、可选 `spec.cohort`、`spec.externalLabels`、`pods=0` 保盘冻结）、命名空间级 `SSHKey`（`/v1/workspaces/{ws}/sshkeys` 自动合并至 Secret）全实现 |
+| **A-24** | 系统治理 | 精确按秒计费账本、子账号消费配额与 7 天回收站 | 🔷 **L3 组合编排** | L1 提供不可篡改物理计量 Outbox（`GET /v1/workspaces/{ws}/meteringRecords` / `/v1/metering/records`）与 `:suspend`/`:unsuspend`；计价/配额/欠费风控由 L3 计费引擎完成；L1 `DELETE` 为立即销毁，7 天回收站由 L3 缓存 Manifest + 调 L1 `:stop`/`:scale(0)` 编排 |
 
 ---
 
@@ -169,9 +169,9 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 - **资源队列（`Queue`）**：映射 Kueue `ClusterQueue`/`LocalQueue`，支持新建、通过 `POST /v1/apply` 修改 `nominalQuota`、`borrowLimit`、`preemptionPolicy` 与删除空载队列；同时提供 L3 编排的「队列默认开发机闲置关机策略」配置。
 
 ### 4.7 全局配置（Workspace / SSHKey / 计费账本 / L3 回收站）
-- **工作空间与保盘冻结**：支持工作空间级 `:suspend`/`:unsuspend`（`pods=0` 保留全部存储）与租户级级联 `:suspend`/`:resume`；
+- **工作空间与保盘冻结**：支持工作空间级 `:suspend`/`:unsuspend`（`pods=0` 保留全部存储）；
 - **SSH 公钥管理**：严格调用命名空间级路由 `POST/DELETE /v1/workspaces/{ws}/sshkeys`（非集群级 `/v1/sshKeys`），由 L1 自动汇总至 `kubeport-ssh-authorized-keys` Secret；
-- **计费与风控（🔷 L3 编排）**：演示通过 `GET /v1/tenants/{tenant}/meteringRecords` 游标拉取 L1 纯物理用量切片并在 L3 完成按秒计价、子账号配额核销、欠费触发 `POST /v1/tenants/{tenant}:suspend` 止损及充值触发 `:resume` 解冻闭环；
+- **计费与风控（🔷 L3 编排）**：演示通过 `GET /v1/workspaces/{ws}/meteringRecords`（或 `GET /v1/metering/records`）游标拉取 L1 纯物理用量切片并在 L3 完成按秒计价、子账号配额核销、欠费触发 `POST /v1/workspaces/{ws}:suspend` 止损及充值触发 `:unsuspend` 解冻闭环；
 - **回收站（🔷 L3 编排）**：因为 L1 `DELETE` 为不可逆立即销毁，L3 回收站对 DevBox/InferService 软删除时底层分别调用 `:stop` / `:scale(0)` 立即停费，同时在 L3 缓存 Manifest 7 天，支持原位恢复（`:start` / `:scale(1)`）或彻底销毁（`DELETE`）。
 
 ---
@@ -191,7 +191,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
    - 实时离散库存：`GET /v1/inventory`、`GET /v1/clusters/{cluster}/inventory`；
    - 免开机卷文件代理（注意前缀为 `/api/v1` 而非 `/v1`）：`GET /api/v1/volumes/{volume}/fs/ls`、`GET /api/v1/volumes/{volume}/fs/cat`、`PUT /api/v1/volumes/{volume}/fs/put`；
    - 命名空间级 SSH 公钥：`GET/POST/DELETE /v1/workspaces/{ws}/sshkeys`；
-   - 物理计量切片拉取：`GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords`、`GET /v1/tenants/{tenant}/meteringRecords`。
+   - 物理计量切片拉取：`GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords`。
 
 ```mermaid
 sequenceDiagram
@@ -216,13 +216,13 @@ sequenceDiagram
     Hub->>L1: Service Proxy 转发至工作空间内 kp-fileagent:8080
 
     loop 每 5 分钟增量计费与欠费风控
-        L3->>Hub: GET /v1/tenants/{tenant}/meteringRecords?page_size=50
+        L3->>Hub: GET /v1/workspaces/{ws}/meteringRecords?page_size=50
         Hub-->>L3: 不可篡改物理计量切片 (UsageRecord)
         L3->>L3: 计价扣款与子账号配额核销
     end
     opt 欠费超宽限期
-        L3->>Hub: POST /v1/tenants/{tenant}:suspend
-        Hub->>L1: 级联冻结全部 Workspace (ResourceQuota pods=0，保留存储)
+        L3->>Hub: POST /v1/workspaces/{ws}:suspend
+        Hub->>L1: 冻结 Workspace (ResourceQuota pods=0，保留存储)
     end
 ```
 

@@ -15,46 +15,178 @@
 package hub
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/scclabs/kubeport/hub/api"
 	"github.com/scclabs/kubeport/hub/auth"
-	"github.com/scclabs/kubeport/hub/store"
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
+const (
+	// UserRolePlatformAdmin grants cluster-wide administrative authority.
+	UserRolePlatformAdmin = "platform_admin"
+	// UserRoleUser is a workspace-scoped platform user.
+	UserRoleUser = "user"
+)
+
+// UserRecord is one Hub-managed user account. PasswordHash is strictly omitted
+// from JSON responses.
+type UserRecord struct {
+	ID           string    `json:"id"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"displayName,omitempty"`
+	Email        string    `json:"email,omitempty"`
+	Role         string    `json:"role"`
+	Workspaces   []string  `json:"workspaces,omitempty"`
+	Clusters     []string  `json:"clusters,omitempty"`
+	Groups       []string  `json:"groups,omitempty"`
+	Disabled     bool      `json:"disabled,omitempty"`
+	PasswordHash string    `json:"-"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// UserFilter narrows managed user listings.
+type UserFilter struct {
+	Workspace string
+	Role      string
+}
+
+type userStore struct {
+	mu    sync.RWMutex
+	items map[string]*UserRecord
+}
+
+func newUserStore() *userStore {
+	return &userStore{items: map[string]*UserRecord{}}
+}
+
+func cloneUser(u *UserRecord) UserRecord {
+	cp := *u
+	cp.Workspaces = append([]string(nil), u.Workspaces...)
+	cp.Clusters = append([]string(nil), u.Clusters...)
+	cp.Groups = append([]string(nil), u.Groups...)
+	return cp
+}
+
+func (s *userStore) list(filter *UserFilter) []UserRecord {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]UserRecord, 0, len(s.items))
+	for _, rec := range s.items {
+		if filter != nil {
+			if filter.Role != "" && rec.Role != filter.Role {
+				continue
+			}
+			if filter.Workspace != "" && !slices.Contains(rec.Workspaces, filter.Workspace) {
+				continue
+			}
+		}
+		out = append(out, cloneUser(rec))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out
+}
+
+func (s *userStore) get(id string) (*UserRecord, bool) {
+	if s == nil {
+		return nil, false
+	}
+	key := strings.ToLower(strings.TrimSpace(id))
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.items[key]
+	if !ok {
+		return nil, false
+	}
+	cp := cloneUser(rec)
+	return &cp, true
+}
+
+func (s *userStore) upsert(rec *UserRecord) UserRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	cp := cloneUser(rec)
+	cp.ID = strings.ToLower(strings.TrimSpace(cp.ID))
+	cp.Username = strings.ToLower(strings.TrimSpace(cp.Username))
+	if existing, ok := s.items[cp.ID]; ok {
+		cp.CreatedAt = existing.CreatedAt
+	} else if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = now
+	}
+	cp.UpdatedAt = now
+	stored := cp
+	s.items[cp.ID] = &stored
+	return cloneUser(&cp)
+}
+
+func (s *userStore) delete(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.items, strings.ToLower(strings.TrimSpace(id)))
+}
+
+// lookupAccount adapts the in-memory user store to hub/auth's AccountLookup
+// hook so users created via /v1/users can authenticate immediately via login.
+func (s *userStore) lookupAccount(name string) (*auth.Account, bool) {
+	u, ok := s.get(name)
+	if !ok || u == nil || u.PasswordHash == "" {
+		return nil, false
+	}
+	return &auth.Account{
+		Name:         u.Username,
+		PasswordHash: u.PasswordHash,
+		Groups:       deriveUserGroups(u.Role, u.Groups),
+		Workspaces:   u.Workspaces,
+		Clusters:     u.Clusters,
+		Disabled:     u.Disabled,
+	}, true
+}
+
+func (s *userStore) hasAny() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.items) > 0
+}
+
 // v1Users serves GET and POST on /v1/users and /api/v1/users.
 //
-// Authorization matrix:
-//   - Platform Admin (Super Admin): manages users across all tenants and roles
-//     (platform_admin, tenant_admin, user).
-//   - Tenant Admin: lists, creates, updates, and deletes users strictly within
-//     their administered tenant(s); cannot create or promote platform_admin
-//     accounts or touch users in other tenants.
+// Authorization matrix (two-tier unified Workspace model):
+//   - Platform Admin: manages users across all workspaces and roles
+//     (platform_admin, user).
 //   - Regular User: forbidden (403).
 func (h *Hub) v1Users(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.caller(w, r)
 	if !ok {
 		return
 	}
-	if !p.IsPlatformAdmin() && len(p.AdminTenants()) == 0 {
-		writeErr(w, api.Forbidden("only platform or tenant administrators can manage users",
-			"use a platform-admin or tenant-admin credential"))
+	if !p.IsPlatformAdmin() {
+		writeErr(w, api.Forbidden("only platform administrators can manage users",
+			"use a platform-admin credential"))
 		return
 	}
 
 	switch r.Method {
 	case http.MethodGet:
-		h.listUsers(w, r, p)
+		h.listUsers(w, r)
 	case http.MethodPost:
 		h.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
-			h.upsertUser(rw, req, p, "")
+			h.upsertUser(rw, req, "")
 		})
 	default:
 		writeErr(w, api.MethodNotAllowed(r.Method))
@@ -68,9 +200,9 @@ func (h *Hub) v1User(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !p.IsPlatformAdmin() && len(p.AdminTenants()) == 0 {
-		writeErr(w, api.Forbidden("only platform or tenant administrators can manage users",
-			"use a platform-admin or tenant-admin credential"))
+	if !p.IsPlatformAdmin() {
+		writeErr(w, api.Forbidden("only platform administrators can manage users",
+			"use a platform-admin credential"))
 		return
 	}
 
@@ -87,49 +219,30 @@ func (h *Hub) v1User(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.Method == http.MethodGet && action == "":
-		rec, err := h.store.GetUser(r.Context(), userID)
-		if errors.Is(err, store.ErrNotFound) {
+		rec, ok := h.users.get(userID)
+		if !ok {
 			writeErr(w, api.NotFound("user "+userID+" not found", ""))
-			return
-		}
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		if !canAdministerUser(p, rec) {
-			writeErr(w, api.Forbidden("tenant admin can only inspect users belonging to their own tenant", ""))
 			return
 		}
 		writeJSON(w, http.StatusOK, rec)
 
 	case (r.Method == http.MethodPatch || r.Method == http.MethodPut) && action == "":
 		h.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
-			h.upsertUser(rw, req, p, userID)
+			h.upsertUser(rw, req, userID)
 		})
 
 	case r.Method == http.MethodDelete && action == "":
-		rec, err := h.store.GetUser(r.Context(), userID)
-		if errors.Is(err, store.ErrNotFound) {
+		rec, ok := h.users.get(userID)
+		if !ok {
 			writeJSON(w, http.StatusOK, map[string]any{"deleted": false, "user": userID, "reason": "NotFound"})
 			return
 		}
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		if !canAdministerUser(p, rec) {
-			writeErr(w, api.Forbidden("tenant admin cannot delete users outside their own tenant or platform admins", ""))
-			return
-		}
-		if err := h.store.DeleteUser(r.Context(), rec.ID); err != nil {
-			writeErr(w, err)
-			return
-		}
+		h.users.delete(rec.ID)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "user": rec.Username})
 
 	case r.Method == http.MethodPost && (action == "enable" || action == "disable" || action == "resetPassword"):
 		h.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
-			h.actUser(rw, req, p, userID, action)
+			h.actUser(rw, req, userID, action)
 		})
 
 	default:
@@ -137,37 +250,16 @@ func (h *Hub) v1User(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Hub) listUsers(w http.ResponseWriter, r *http.Request, p *identity.Principal) {
+func (h *Hub) listUsers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	tenantFilter := strings.TrimSpace(q.Get("tenant_id"))
-	if tenantFilter == "" {
-		tenantFilter = strings.TrimSpace(q.Get("tenant"))
-	}
-	if !p.IsPlatformAdmin() && tenantFilter != "" && !p.IsTenantAdmin(tenantFilter) {
-		writeErr(w, api.Forbidden("tenant admin can only list users in their own tenant", ""))
-		return
-	}
-	items, err := h.store.ListUsers(r.Context(), &store.UserFilter{
-		TenantID: tenantFilter,
-		Role:     strings.TrimSpace(q.Get("role")),
+	items := h.users.list(&UserFilter{
+		Workspace: strings.TrimSpace(q.Get("workspace")),
+		Role:      strings.TrimSpace(q.Get("role")),
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if !p.IsPlatformAdmin() {
-		filtered := make([]store.UserRecord, 0, len(items))
-		for i := range items {
-			if canAdministerUser(p, &items[i]) {
-				filtered = append(filtered, items[i])
-			}
-		}
-		items = filtered
-	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
-func (h *Hub) upsertUser(w http.ResponseWriter, r *http.Request, p *identity.Principal, pathUser string) {
+func (h *Hub) upsertUser(w http.ResponseWriter, r *http.Request, pathUser string) {
 	raw, err := readBody(w, r)
 	if err != nil {
 		writeErr(w, err)
@@ -178,8 +270,6 @@ func (h *Hub) upsertUser(w http.ResponseWriter, r *http.Request, p *identity.Pri
 		DisplayName *string   `json:"displayName"`
 		Email       *string   `json:"email"`
 		Role        string    `json:"role"`
-		TenantID    *string   `json:"tenantId"`
-		Tenant      *string   `json:"tenant"`
 		Workspaces  *[]string `json:"workspaces"`
 		Clusters    *[]string `json:"clusters"`
 		Groups      *[]string `json:"groups"`
@@ -196,29 +286,21 @@ func (h *Hub) upsertUser(w http.ResponseWriter, r *http.Request, p *identity.Pri
 		username = strings.ToLower(strings.TrimSpace(req.Username))
 	}
 	if username == "" {
-		writeErr(w, api.BadRequest("username is required", `{"username":"alice@acme","role":"user","tenantId":"acme","password":"..."}`))
+		writeErr(w, api.BadRequest("username is required", `{"username":"alice@acme","role":"user","workspaces":["acme-ml"],"password":"..."}`))
 		return
 	}
 
-	existing, getErr := h.store.GetUser(r.Context(), username)
-	isCreate := errors.Is(getErr, store.ErrNotFound)
-	if getErr != nil && !isCreate {
-		writeErr(w, getErr)
-		return
-	}
-	if !isCreate && !canAdministerUser(p, existing) {
-		writeErr(w, api.Forbidden("tenant admin cannot modify users outside their own tenant or platform admins", ""))
-		return
-	}
+	existing, found := h.users.get(username)
+	isCreate := !found
 
-	var rec store.UserRecord
-	if !isCreate {
+	var rec UserRecord
+	if found {
 		rec = *existing
 	} else {
-		rec = store.UserRecord{
+		rec = UserRecord{
 			ID:       username,
 			Username: username,
-			Role:     store.UserRoleUser,
+			Role:     UserRoleUser,
 		}
 	}
 
@@ -230,24 +312,11 @@ func (h *Hub) upsertUser(w http.ResponseWriter, r *http.Request, p *identity.Pri
 	}
 	if req.Role != "" {
 		role := strings.ToLower(strings.TrimSpace(req.Role))
-		if role != store.UserRolePlatformAdmin && role != store.UserRoleTenantAdmin && role != store.UserRoleUser {
-			writeErr(w, api.BadRequest("unsupported role "+req.Role, "supported roles: platform_admin, tenant_admin, user"))
+		if role != UserRolePlatformAdmin && role != UserRoleUser {
+			writeErr(w, api.BadRequest("unsupported role "+req.Role, "supported roles: platform_admin, user"))
 			return
 		}
 		rec.Role = role
-	}
-
-	reqTenant := ""
-	hasTenantField := false
-	if req.TenantID != nil {
-		reqTenant = strings.TrimSpace(*req.TenantID)
-		hasTenantField = true
-	} else if req.Tenant != nil {
-		reqTenant = strings.TrimSpace(*req.Tenant)
-		hasTenantField = true
-	}
-	if hasTenantField {
-		rec.TenantID = reqTenant
 	}
 
 	if req.Workspaces != nil {
@@ -263,38 +332,6 @@ func (h *Hub) upsertUser(w http.ResponseWriter, r *http.Request, p *identity.Pri
 		rec.Disabled = *req.Disabled
 	}
 
-	// Enforce RBAC boundaries for Tenant Admin callers.
-	if !p.IsPlatformAdmin() {
-		if rec.Role == store.UserRolePlatformAdmin {
-			writeErr(w, api.Forbidden("tenant admins cannot create or assign platform_admin users",
-				"contact a platform administrator to manage super admins"))
-			return
-		}
-		adminTenants := p.AdminTenants()
-		if rec.TenantID == "" {
-			if len(adminTenants) == 1 {
-				rec.TenantID = adminTenants[0]
-			} else {
-				writeErr(w, api.BadRequest("tenantId is required when administering multiple tenants",
-					"set tenantId to one of your administered tenants"))
-				return
-			}
-		} else if !p.IsTenantAdmin(rec.TenantID) {
-			writeErr(w, api.Forbidden("cannot assign user to tenant "+rec.TenantID,
-				"tenant admins can only manage users within their own tenant"))
-			return
-		}
-	}
-
-	// Tenant Admins must be attached to a tenant so kp:tenant-admin:<tenant> resolves cleanly.
-	if rec.Role == store.UserRoleTenantAdmin && rec.TenantID == "" {
-		writeErr(w, api.BadRequest("tenant_admin role requires tenantId",
-			`{"username":"lead@acme","role":"tenant_admin","tenantId":"acme"}`))
-		return
-	}
-
-	// Normalize login format: if caller omitted "@<tenant>" and tenantId is set, keep username as given
-	// (identity.Principal splits on "@" if present and stores Tenant separately).
 	if req.Password != "" {
 		hash, err := identity.HashPassword(req.Password)
 		if err != nil {
@@ -309,17 +346,9 @@ func (h *Hub) upsertUser(w http.ResponseWriter, r *http.Request, p *identity.Pri
 	}
 
 	// Recompute role-derived groups cleanly so role changes take effect without stale admin groups.
-	rec.Groups = deriveUserGroups(rec.Role, rec.TenantID, rec.Groups)
+	rec.Groups = deriveUserGroups(rec.Role, rec.Groups)
 
-	if err := h.store.UpsertUser(r.Context(), &rec); err != nil {
-		writeErr(w, err)
-		return
-	}
-	stored, err := h.store.GetUser(r.Context(), rec.ID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
+	stored := h.users.upsert(&rec)
 	status := http.StatusOK
 	if isCreate {
 		status = http.StatusCreated
@@ -327,18 +356,10 @@ func (h *Hub) upsertUser(w http.ResponseWriter, r *http.Request, p *identity.Pri
 	writeJSON(w, status, stored)
 }
 
-func (h *Hub) actUser(w http.ResponseWriter, r *http.Request, p *identity.Principal, userID, action string) {
-	rec, err := h.store.GetUser(r.Context(), userID)
-	if errors.Is(err, store.ErrNotFound) {
+func (h *Hub) actUser(w http.ResponseWriter, r *http.Request, userID, action string) {
+	rec, ok := h.users.get(userID)
+	if !ok {
 		writeErr(w, api.NotFound("user "+userID+" not found", ""))
-		return
-	}
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if !canAdministerUser(p, rec) {
-		writeErr(w, api.Forbidden("tenant admin cannot modify users outside their own tenant or platform admins", ""))
 		return
 	}
 
@@ -368,35 +389,13 @@ func (h *Hub) actUser(w http.ResponseWriter, r *http.Request, p *identity.Princi
 		rec.PasswordHash = hash
 	}
 
-	if err := h.store.UpsertUser(r.Context(), rec); err != nil {
-		writeErr(w, err)
-		return
-	}
-	updated, err := h.store.GetUser(r.Context(), rec.ID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
+	updated := h.users.upsert(rec)
 	writeJSON(w, http.StatusOK, updated)
 }
 
-// canAdministerUser reports whether caller p is authorized to view or mutate u.
-func canAdministerUser(p *identity.Principal, u *store.UserRecord) bool {
-	if p == nil || u == nil {
-		return false
-	}
-	if p.IsPlatformAdmin() {
-		return true
-	}
-	if u.Role == store.UserRolePlatformAdmin {
-		return false
-	}
-	return u.TenantID != "" && p.IsTenantAdmin(u.TenantID)
-}
-
-// deriveUserGroups builds the canonical authorization group list from role and
-// tenant while preserving any non-role custom groups.
-func deriveUserGroups(role, tenantID string, existing []string) []string {
+// deriveUserGroups builds the canonical authorization group list from role
+// while preserving any non-role custom groups.
+func deriveUserGroups(role string, existing []string) []string {
 	out := make([]string, 0, len(existing)+1)
 	seen := map[string]bool{}
 	add := func(g string) {
@@ -408,18 +407,13 @@ func deriveUserGroups(role, tenantID string, existing []string) []string {
 		out = append(out, g)
 	}
 	for _, g := range existing {
-		if g == identity.GroupPlatformAdmin || g == identity.GroupTenantAdmin || strings.HasPrefix(g, identity.GroupTenantAdminPrefix) {
+		if g == identity.GroupPlatformAdmin {
 			continue
 		}
 		add(g)
 	}
-	switch role {
-	case store.UserRolePlatformAdmin:
+	if role == UserRolePlatformAdmin {
 		add(identity.GroupPlatformAdmin)
-	case store.UserRoleTenantAdmin:
-		if tenantID != "" {
-			add(identity.GroupTenantAdminPrefix + tenantID)
-		}
 	}
 	return out
 }
@@ -436,37 +430,4 @@ func normalizeStringList(in []string) []string {
 		out = append(out, v)
 	}
 	return out
-}
-
-// lookupManagedAccount adapts the Hub user store to hub/auth's AccountLookup
-// hook so users created via /v1/users can authenticate immediately via login.
-func lookupManagedAccount(st store.Store) func(name string) (*auth.Account, bool) {
-	return func(name string) (*auth.Account, bool) {
-		if st == nil {
-			return nil, false
-		}
-		u, err := st.GetUser(context.Background(), name)
-		if err != nil || u == nil || u.PasswordHash == "" {
-			return nil, false
-		}
-		return &auth.Account{
-			Name:         u.Username,
-			PasswordHash: u.PasswordHash,
-			Tenant:       u.TenantID,
-			Groups:       deriveUserGroups(u.Role, u.TenantID, u.Groups),
-			Workspaces:   u.Workspaces,
-			Clusters:     u.Clusters,
-			Disabled:     u.Disabled,
-		}, true
-	}
-}
-
-func hasManagedAccounts(st store.Store) func() bool {
-	return func() bool {
-		if st == nil {
-			return false
-		}
-		users, err := st.ListUsers(context.Background(), nil)
-		return err == nil && len(users) > 0
-	}
 }

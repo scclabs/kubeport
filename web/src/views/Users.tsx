@@ -1,9 +1,7 @@
 /**
  * Volcengine Machine Learning Platform (MLP) Users Management View (`用户管理`):
- *   - Super Admin (`platform_admin`): manages users across all tenants and roles
- *     (`platform_admin`, `tenant_admin`, `user`).
- *   - Tenant Admin (`tenant_admin`): manages users (`tenant_admin`, `user`)
- *     strictly within their administered tenant(s).
+ *   - Platform Admin (`platform_admin`): manages users across all workspaces and roles
+ *     (`platform_admin`, `user`).
  *   - Regular User: redirected notice (403 enforced server-side on `/api/v1/users`).
  */
 
@@ -38,9 +36,9 @@ import {
 import { CloseIcon, PlusIcon } from "../icons";
 import { notify } from "../toast";
 
-type UserFilter = "all" | "active" | "disabled" | "tenant_admin" | "platform_admin";
+type UserFilter = "all" | "active" | "disabled" | "platform_admin" | "user";
 
-export function UsersView({ fleet, tenant }: ViewProps) {
+export function UsersView({ fleet, workspace }: ViewProps) {
   const { t, tRole } = useI18n();
   const caps = fleet.capabilities;
   const primaryCluster = (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name ?? "";
@@ -75,25 +73,21 @@ export function UsersView({ fleet, tenant }: ViewProps) {
     );
   }
 
-  return <ManagedUsersPanel fleet={fleet} tenant={tenant} />;
+  return <ManagedUsersPanel fleet={fleet} workspace={workspace} />;
 }
 
 function ManagedUsersPanel({
   fleet,
-  tenant,
+  workspace,
 }: {
   fleet: ViewProps["fleet"];
-  tenant: string;
+  workspace: string;
 }) {
   const { t, tRole } = useI18n();
-  const caps = fleet.capabilities;
-  const scopedTenant = caps.isPlatformAdmin
-    ? tenant
-    : tenant || caps.adminTenants[0] || "";
 
   const list = useAsync(
-    () => listUsers({ tenant: scopedTenant || undefined }),
-    [scopedTenant],
+    () => listUsers({ workspace: workspace || undefined }),
+    [workspace],
   );
 
   const [creating, setCreating] = useState(false);
@@ -134,15 +128,15 @@ function ManagedUsersPanel({
   const stats = useMemo(() => {
     let active = 0;
     let disabled = 0;
-    let tenantAdmins = 0;
     let platformAdmins = 0;
+    let regularUsers = 0;
     for (const u of allItems) {
       if (u.disabled) disabled++;
       else active++;
-      if (u.role === "tenant_admin") tenantAdmins++;
-      else if (u.role === "platform_admin") platformAdmins++;
+      if (u.role === "platform_admin") platformAdmins++;
+      else regularUsers++;
     }
-    return { active, disabled, tenantAdmins, platformAdmins };
+    return { active, disabled, platformAdmins, regularUsers };
   }, [allItems]);
 
   const items = useMemo(() => {
@@ -150,14 +144,13 @@ function ManagedUsersPanel({
     return allItems.filter((u) => {
       if (filter === "active" && u.disabled) return false;
       if (filter === "disabled" && !u.disabled) return false;
-      if (filter === "tenant_admin" && u.role !== "tenant_admin") return false;
       if (filter === "platform_admin" && u.role !== "platform_admin") return false;
+      if (filter === "user" && u.role === "platform_admin") return false;
       if (!q) return true;
       return (
         u.username.toLowerCase().includes(q) ||
         (u.displayName ?? "").toLowerCase().includes(q) ||
         (u.email ?? "").toLowerCase().includes(q) ||
-        (u.tenantId ?? "").toLowerCase().includes(q) ||
         (u.workspaces ?? []).join(" ").toLowerCase().includes(q)
       );
     });
@@ -165,7 +158,7 @@ function ManagedUsersPanel({
 
   useEffect(() => {
     setPage(1);
-  }, [search, filter, scopedTenant]);
+  }, [search, filter, workspace]);
 
   const pagedItems = useMemo(() => {
     const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -175,52 +168,39 @@ function ManagedUsersPanel({
 
   useEffect(() => {
     fleet.shell.setStatusText(
-      `${t("users.title")} · ${items.length}/${allItems.length}${scopedTenant ? ` · ${scopedTenant}` : ""}`,
+      `${t("users.title")} · ${items.length}/${allItems.length}${workspace ? ` · ${workspace}` : ""}`,
     );
-  }, [items.length, allItems.length, scopedTenant, fleet.shell, t]);
+  }, [items.length, allItems.length, workspace, fleet.shell, t]);
 
   const filterOptions: Array<{ id: UserFilter; label: string; count?: number }> = [
     { id: "all", label: t("common.all") },
     { id: "active", label: t("users.statusActive"), count: stats.active },
     { id: "disabled", label: t("users.statusDisabled"), count: stats.disabled },
-    { id: "tenant_admin", label: tRole("tenant_admin"), count: stats.tenantAdmins },
+    { id: "platform_admin", label: tRole("platform_admin"), count: stats.platformAdmins },
+    { id: "user", label: tRole("user"), count: stats.regularUsers },
   ];
-  if (caps.isPlatformAdmin) {
-    filterOptions.push({
-      id: "platform_admin",
-      label: tRole("platform_admin"),
-      count: stats.platformAdmins,
-    });
-  }
 
   return (
     <div className="pane-scroll">
       <PageHeader
         title={t("users.title")}
         badges={
-          scopedTenant ? (
-            <Pill label={`${t("shell.tenant")}: ${scopedTenant}`} tone="live" />
+          workspace ? (
+            <Pill label={`${t("shell.workspaceFull")}: ${workspace}`} tone="live" />
           ) : (
-            <Pill label={t("shell.allTenants", { n: fleet.tenants.length })} />
+            <Pill label={t("shell.allWorkspaces", { n: fleet.workspaces.length })} />
           )
         }
       />
 
       <div className="ve-page-body stack">
-        <Notice
-          kind="info"
-          message={caps.isPlatformAdmin ? t("users.superAdminHint") : t("users.tenantAdminHint")}
-        />
+        <Notice kind="info" message={t("users.superAdminHint")} />
 
         <div className="grid metrics">
           <Metric accent="blue" label={t("users.metricTotal")} value={String(allItems.length)} />
           <Metric accent="green" label={t("users.metricActive")} value={String(stats.active)} />
           <Metric accent="indigo" label={t("users.metricDisabled")} value={String(stats.disabled)} />
-          <Metric
-            accent="teal"
-            label={t("users.metricAdmins")}
-            value={String(stats.tenantAdmins + stats.platformAdmins)}
-          />
+          <Metric accent="teal" label={t("users.metricAdmins")} value={String(stats.platformAdmins)} />
         </div>
 
         {toggleStatus.error ? <Notice kind="error" message={errorLine(toggleStatus.error)} /> : null}
@@ -275,7 +255,6 @@ function ManagedUsersPanel({
                   <tr>
                     <th>{t("users.colUser")}</th>
                     <th>{t("users.colRole")}</th>
-                    <th>{t("ws.colTenant")}</th>
                     <th>{t("users.colWorkspaces")}</th>
                     <th>{t("common.status")}</th>
                     <th>{t("common.age")}</th>
@@ -285,7 +264,7 @@ function ManagedUsersPanel({
                 <tbody>
                   {list.pending && !list.data ? (
                     <tr>
-                      <td colSpan={7} style={{ padding: "28px 24px" }}>
+                      <td colSpan={6} style={{ padding: "28px 24px" }}>
                         <div className="stack">
                           <div className="skeleton" style={{ width: "40%" }} />
                           <div className="skeleton" style={{ width: "65%" }} />
@@ -294,7 +273,7 @@ function ManagedUsersPanel({
                     </tr>
                   ) : pagedItems.length === 0 ? (
                     <tr className="ve-empty-row">
-                      <td colSpan={7} className="ve-empty-cell">
+                      <td colSpan={6} className="ve-empty-cell">
                         <Empty
                           flat
                           title={t("empty.noData")}
@@ -307,13 +286,8 @@ function ManagedUsersPanel({
                   ) : (
                     pagedItems.map((u) => {
                       const roleKey: ManagedUserRole =
-                        u.role === "platform_admin" || u.role === "tenant_admin" ? u.role : "user";
-                      const roleTone =
-                        roleKey === "platform_admin"
-                          ? "live"
-                          : roleKey === "tenant_admin"
-                            ? "ready"
-                            : undefined;
+                        u.role === "platform_admin" ? "platform_admin" : "user";
+                      const roleTone = roleKey === "platform_admin" ? "live" : undefined;
                       return (
                         <tr key={u.id}>
                           <td>
@@ -329,9 +303,6 @@ function ManagedUsersPanel({
                           </td>
                           <td>
                             <Pill label={tRole(roleKey)} tone={roleTone} />
-                          </td>
-                          <td className={`mono ${!u.tenantId ? "cell-zero" : ""}`.trim()}>
-                            {u.tenantId || "-"}
                           </td>
                           <td className={`mono ${!(u.workspaces?.length) ? "cell-zero" : ""}`.trim()}>
                             {u.workspaces && u.workspaces.length > 0
@@ -416,7 +387,7 @@ function ManagedUsersPanel({
         <UserDrawer
           initial={editing}
           fleet={fleet}
-          defaultTenant={scopedTenant}
+          defaultWorkspace={workspace}
           onClose={() => {
             setCreating(false);
             setEditing(null);
@@ -438,43 +409,32 @@ function ManagedUsersPanel({
 function UserDrawer({
   initial,
   fleet,
-  defaultTenant,
+  defaultWorkspace,
   onClose,
   onSaved,
 }: {
   initial: ManagedUser | null;
   fleet: ViewProps["fleet"];
-  defaultTenant: string;
+  defaultWorkspace: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const { t, tRole } = useI18n();
-  const caps = fleet.capabilities;
   const [username, setUsername] = useState(initial?.username ?? "");
   const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
   const [email, setEmail] = useState(initial?.email ?? "");
   const [role, setRole] = useState<ManagedUserRole>(
-    (initial?.role as ManagedUserRole) || "user",
+    initial?.role === "platform_admin" ? "platform_admin" : "user",
   );
-  const [tenantId, setTenantId] = useState(
-    initial?.tenantId ?? (defaultTenant || caps.adminTenants[0] || ""),
+  const [workspacesRaw, setWorkspacesRaw] = useState(
+    (initial?.workspaces ?? (defaultWorkspace ? [defaultWorkspace] : [])).join(", "),
   );
-  const [workspacesRaw, setWorkspacesRaw] = useState((initial?.workspaces ?? []).join(", "));
   const [password, setPassword] = useState("");
 
-  const availableTenants = useMemo(() => {
-    if (caps.isPlatformAdmin) {
-      return fleet.tenants.map((x) => x.name);
-    }
-    return caps.adminTenants;
-  }, [caps.isPlatformAdmin, caps.adminTenants, fleet.tenants]);
-
-  const tenantWorkspaces = useMemo(() => {
-    if (!tenantId) return fleet.allWorkspaces.map((w) => w.name);
-    return fleet.allWorkspaces
-      .filter((w) => !w.tenant || w.tenant === tenantId)
-      .map((w) => w.name);
-  }, [fleet.allWorkspaces, tenantId]);
+  const availableWorkspaces = useMemo(
+    () => fleet.allWorkspaces.map((w) => w.name),
+    [fleet.allWorkspaces],
+  );
 
   const saveMut = useMutation(
     async () => {
@@ -485,17 +445,19 @@ function UserDrawer({
       if (!initial && password.length < 8) {
         throw new Error(t("users.errPasswordMin"));
       }
-      const workspaces = workspacesRaw
-        .split(/[,\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const workspaces =
+        role === "platform_admin"
+          ? []
+          : workspacesRaw
+              .split(/[,\s]+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
 
       if (initial) {
         return updateUser(initial.username, {
           displayName: displayName.trim(),
           email: email.trim(),
           role,
-          tenantId: role === "platform_admin" ? "" : tenantId.trim(),
           workspaces,
           password: password || undefined,
         });
@@ -505,7 +467,6 @@ function UserDrawer({
         displayName: displayName.trim() || undefined,
         email: email.trim() || undefined,
         role,
-        tenantId: role === "platform_admin" ? undefined : tenantId.trim() || undefined,
         workspaces,
         password,
       });
@@ -571,56 +532,23 @@ function UserDrawer({
               value={role}
               onChange={(ev) => setRole(ev.target.value as ManagedUserRole)}
             >
-              {caps.isPlatformAdmin ? (
-                <option value="platform_admin">{tRole("platform_admin")} (platform_admin)</option>
-              ) : null}
-              <option value="tenant_admin">{tRole("tenant_admin")} (tenant_admin)</option>
+              <option value="platform_admin">{tRole("platform_admin")} (platform_admin)</option>
               <option value="user">{tRole("user")} (user)</option>
             </select>
           </div>
-
-          {role !== "platform_admin" ? (
-            <div className="field">
-              <label>{t("ws.colTenant")}</label>
-              {availableTenants.length > 0 ? (
-                <select
-                  value={tenantId}
-                  disabled={!caps.isPlatformAdmin && availableTenants.length === 1}
-                  onChange={(ev) => setTenantId(ev.target.value)}
-                >
-                  {caps.isPlatformAdmin ? <option value="">—</option> : null}
-                  {availableTenants.map((tn) => (
-                    <option key={tn} value={tn}>
-                      {tn}
-                    </option>
-                  ))}
-                  {tenantId && !availableTenants.includes(tenantId) ? (
-                    <option value={tenantId}>{tenantId}</option>
-                  ) : null}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  placeholder="acme"
-                  value={tenantId}
-                  onChange={(ev) => setTenantId(ev.target.value)}
-                />
-              )}
-            </div>
-          ) : null}
 
           {role === "user" ? (
             <div className="field">
               <label>{t("users.workspacesLabel")}</label>
               <input
                 type="text"
-                placeholder={tenantWorkspaces.slice(0, 3).join(", ") || "acme-ml, acme-dev"}
+                placeholder={availableWorkspaces.slice(0, 3).join(", ") || "acme-ml, acme-dev"}
                 value={workspacesRaw}
                 onChange={(ev) => setWorkspacesRaw(ev.target.value)}
               />
-              {tenantWorkspaces.length > 0 ? (
+              {availableWorkspaces.length > 0 ? (
                 <p className="muted settings-help" style={{ marginTop: 4 }}>
-                  {t("users.workspacesHint", { list: tenantWorkspaces.join(", ") })}
+                  {t("users.workspacesHint", { list: availableWorkspaces.join(", ") })}
                 </p>
               ) : null}
             </div>

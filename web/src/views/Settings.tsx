@@ -104,7 +104,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
     { id: "cfg-apikey", label: t("settings.apiKeyCard") },
     { id: "cfg-ssh", label: t("settings.sshCard") },
     { id: "cfg-prefs", label: t("settings.prefsCard") },
-    { id: "cfg-gateway", label: fleet.version?.mode === "standalone" ? t("settings.gatewayCard") : t("settings.hubCard") },
+    { id: "cfg-gateway", label: t("settings.gatewayCard") },
     { id: "cfg-caps", label: t("settings.capCard") },
     { id: "cfg-cli", label: t("settings.cliCard") },
   ];
@@ -122,7 +122,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
         extra={
           <span className="ve-doc-link" style={{ cursor: "default" }}>
             <DocBookIcon />
-            <span>{fleet.version?.mode === "standalone" ? t("layer.l1Short") : t("layer.l2Short")}</span>
+            <span>{t("layer.l1Short")}</span>
           </span>
         }
       />
@@ -642,7 +642,6 @@ function SSHKeyCard({ id, workspace }: { id: string; workspace: string }) {
 function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   const { t, tRole } = useI18n();
   const { version, error, whoami, authRejected, clusters, capabilities } = fleet;
-  const standalone = version?.mode === "standalone";
   const localCluster = clusters[0];
   const clusterLabel = localCluster
     ? localCluster.displayName
@@ -650,12 +649,7 @@ function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
       : localCluster.name
     : version?.cluster ?? "local";
 
-  const roleTone = capabilities.isPlatformAdmin ? "live" : capabilities.isTenantAdmin ? "ready" : "";
-  const tenantList = capabilities.isPlatformAdmin
-    ? t("settings.allScope")
-    : capabilities.adminTenants.length > 0
-      ? capabilities.adminTenants.join(", ")
-      : capabilities.homeTenant || "—";
+  const roleTone = capabilities.isPlatformAdmin ? "live" : "";
   const wsList = capabilities.isPlatformAdmin
     ? t("settings.allScope")
     : (whoami?.workspaces?.length ?? 0) > 0
@@ -668,15 +662,9 @@ function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
     <section id={id} className="ve-config-card">
       <ConfigCardHeader
         visualId="resourcepools"
-        title={standalone ? t("settings.gatewayCard") : t("settings.hubCard")}
+        title={t("settings.gatewayCard")}
         configured={Boolean(version && !authRejected)}
-        statusLabel={
-          version
-            ? standalone
-              ? t("layer.l1Short")
-              : t("layer.l2Short")
-            : t("settings.gwNotReached")
-        }
+        statusLabel={version ? t("layer.l1Short") : t("settings.gwNotReached")}
       />
       <div className="ve-config-card-body">
         {error && !version ? (
@@ -684,20 +672,9 @@ function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
         ) : version ? (
           <div className="kv-grid">
             <div className="kv-item">
-              <span className="kv-label">{t("settings.gwMode")}</span>
-              <span className="kv-value mono">{version.mode ?? "fleet"}</span>
+              <span className="kv-label">{t("settings.gwCluster")}</span>
+              <span className="kv-value mono">{clusterLabel}</span>
             </div>
-            {standalone ? (
-              <div className="kv-item">
-                <span className="kv-label">{t("settings.gwCluster")}</span>
-                <span className="kv-value mono">{clusterLabel}</span>
-              </div>
-            ) : (
-              <div className="kv-item">
-                <span className="kv-label">{t("settings.gwAgents")}</span>
-                <span className="kv-value mono">{version.agents ?? 0}</span>
-              </div>
-            )}
             <div className="kv-item">
               <span className="kv-label">{t("settings.gwVersion")}</span>
               <span className="kv-value mono">{version.version ?? "—"}</span>
@@ -714,12 +691,6 @@ function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
                   <span className="kv-label">{t("settings.roleLabel")}</span>
                   <span className="kv-value">
                     <Pill label={tRole(capabilities.role)} tone={roleTone} />
-                  </span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-label">{t("settings.tenantScope")}</span>
-                  <span className="kv-value mono" title={tenantList}>
-                    {tenantList}
                   </span>
                 </div>
                 <div className="kv-item">
@@ -741,9 +712,8 @@ function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   );
 }
 
-function PlatformCapabilitiesCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
+function PlatformCapabilitiesCard({ id }: { id: string; fleet?: ViewProps["fleet"] }) {
   const { t } = useI18n();
-  const isFleet = fleet.version?.mode === "fleet";
   const rows: Array<{
     label: string;
     badge: string;
@@ -758,11 +728,6 @@ function PlatformCapabilitiesCard({ id, fleet }: { id: string; fleet: ViewProps[
       label: t("settings.capRow2"),
       badge: t("settings.capActive"),
       tone: "ready",
-    },
-    {
-      label: t("settings.capRow3"),
-      badge: isFleet ? t("settings.capActive") : t("settings.capL2Only"),
-      tone: isFleet ? "ready" : undefined,
     },
     {
       label: t("settings.capRow4"),
@@ -787,7 +752,7 @@ function PlatformCapabilitiesCard({ id, fleet }: { id: string; fleet: ViewProps[
         visualId="overview"
         title={t("settings.capCard")}
         configured
-        statusLabel={isFleet ? t("layer.l2Short") : t("layer.l1Short")}
+        statusLabel={t("layer.l1Short")}
       />
       <div className="ve-config-card-body">
         <div className="cap-matrix">

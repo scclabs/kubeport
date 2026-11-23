@@ -22,7 +22,7 @@ import (
 )
 
 // Kinds reconciled by this module, in registration order.
-var Kinds = []string{"Tenant", "Workspace", "ResourcePool", "Queue", "InstanceType", "SSHKey"}
+var Kinds = []string{"Workspace", "ResourcePool", "Queue", "InstanceType", "SSHKey"}
 
 // Register installs the workspace controllers on mgr.
 //
@@ -30,9 +30,6 @@ var Kinds = []string{"Tenant", "Workspace", "ResourcePool", "Queue", "InstanceTy
 // it, and nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
-	if err := (&TenantReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("tenant controller: %w", err)
-	}
 	if err := (&WorkspaceReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("workspace controller: %w", err)
 	}

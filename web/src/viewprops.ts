@@ -10,17 +10,10 @@ import type { Cluster, VersionInfo, Whoami } from "./api";
 import type { Route } from "./router";
 import type { RoleCapabilities } from "./rbac";
 
-export interface TenantSummary {
-  name: string;
-  displayName?: string;
-  suspended?: boolean;
-  workspaceCount?: number;
-}
-
 export interface WorkspaceSummary {
   name: string;
   displayName?: string;
-  tenant?: string;
+  cohort?: string;
   suspended?: boolean;
 }
 
@@ -49,11 +42,9 @@ export interface Fleet {
   version?: VersionInfo;
   whoami?: Whoami;
   capabilities: RoleCapabilities;
-  /** Tenants visible/switchable for the current role. */
-  tenants: TenantSummary[];
-  /** All workspaces accessible to the current user (before active-tenant filtering). */
+  /** All workspaces accessible to the current user. */
   allWorkspaces: WorkspaceSummary[];
-  /** Workspace names currently in scope (filtered by active tenant when set). */
+  /** Workspace names currently in scope. */
   workspaces: string[];
   error?: string;
   /** True when a stored credential was sent and rejected with HTTP 401. */
@@ -66,11 +57,7 @@ export interface Fleet {
 export interface ViewProps {
   route: Route;
   fleet: Fleet;
-  /** Active tenant filter (Super Admin: "" = all; Tenant Admin: active administered tenant). */
-  tenant: string;
-  setTenant: (tenant: string) => void;
   /** Active workspace scope, mirrored into `?workspace=`. */
   workspace: string;
   setWorkspace: (workspace: string) => void;
 }
-

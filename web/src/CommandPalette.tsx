@@ -12,7 +12,7 @@ import type { Fleet } from "./viewprops";
 import { CATEGORIES, RESOURCES } from "./resources/definitions";
 import { NavBadge, SearchIcon, resourceVisual } from "./icons";
 import { setThemeMode, type ThemeMode } from "./theme";
-import { defaultClusterTab, isSidebarResourceVisible } from "./rbac";
+import { isSidebarResourceVisible } from "./rbac";
 import { setLangMode, useI18n, type LangMode } from "./i18n";
 import { notify } from "./toast";
 
@@ -32,8 +32,6 @@ export function CommandPalette({
   onClose,
   fleet,
   activeCluster,
-  tenant,
-  setTenant,
   workspace,
   setWorkspace,
 }: {
@@ -41,8 +39,6 @@ export function CommandPalette({
   onClose: () => void;
   fleet: Fleet;
   activeCluster: string | undefined;
-  tenant: string;
-  setTenant: (t: string) => void;
   workspace: string;
   setWorkspace: (ws: string) => void;
 }) {
@@ -64,38 +60,19 @@ export function CommandPalette({
     const out: CommandItem[] = [];
     const caps = fleet.capabilities;
     const scopedWs = workspace || undefined;
-    const standalone = fleet.version?.mode === "standalone";
 
-    // Top navigation (unified Layer 1 Console Overview & Layer 2 Fleet Overview)
     out.push({
       id: "nav:overview",
       section: t("palette.secNavigate"),
-      title: standalone ? t("nav.overviewL1") : t("nav.overview"),
-      subtitle: standalone
-        ? locale === "zh"
-          ? `单集群概览 · 资源组容量与工作负载快照`
-          : `Single-cluster resource groups & workload snapshot`
-        : locale === "zh"
-          ? `${fleet.clusters.length} 个已注册集群 · 全网可启动库存`
-          : `${fleet.clusters.length} registered clusters · fleet startable inventory`,
-      keywords: "home dashboard clusters fleet overview 概览 控制台 集群 首页",
+      title: t("nav.overviewL1"),
+      subtitle:
+        locale === "zh"
+          ? `集群概览 · 资源组容量与工作负载快照`
+          : `Cluster resource groups & workload snapshot`,
+      keywords: "home dashboard cluster overview 概览 控制台 集群 首页",
       visualId: "overview",
       run: () => navigate({ view: "overview", workspace: scopedWs }),
     });
-    if (caps.canViewTenants) {
-      out.push({
-        id: "nav:tenants",
-        section: t("palette.secNavigate"),
-        title: caps.canManageTenants ? t("nav.tenants") : t("nav.myTenant"),
-        subtitle:
-          locale === "zh"
-            ? `${fleet.tenants.length} 个租户 · 隔离边界与配额管理`
-            : `${fleet.tenants.length} tenants · organizational isolation & quotas`,
-        keywords: "tenants organization admin quota 租户 超级管理员",
-        visualId: "tenants",
-        run: () => navigate({ view: "tenants" }),
-      });
-    }
     if (caps.canManageUsers) {
       out.push({
         id: "nav:users",
@@ -103,7 +80,7 @@ export function CommandPalette({
         title: t("nav.users"),
         subtitle:
           locale === "zh"
-            ? "管理平台与租户内用户账号、角色与工作空间归属"
+            ? "管理平台用户账号、角色与工作空间归属"
             : "Manage user accounts, roles, and workspace assignments",
         keywords: "users accounts rbac roles password 用户 账号 角色 权限",
         visualId: "users",
@@ -176,7 +153,7 @@ export function CommandPalette({
       run: () => navigate({ view: "settings" }),
     });
 
-    // Role-scoped Layer 1 KubePort CRDs
+    // Role-scoped KubePort CRDs
     if (activeCluster) {
       for (const r of RESOURCES) {
         if (!isSidebarResourceVisible(r, caps)) continue;
@@ -201,45 +178,6 @@ export function CommandPalette({
       }
     }
 
-    // Tenant quick scope switchers (Super Admin or multi-tenant Tenant Admin)
-    if (caps.canViewTenants && (caps.canViewAllScopes || fleet.tenants.length > 1)) {
-      if (caps.canViewAllScopes && tenant) {
-        out.push({
-          id: "tenant:all",
-          section: t("palette.secTenant"),
-          title: t("shell.allTenants", { n: fleet.tenants.length }),
-          subtitle:
-            locale === "zh"
-              ? "查看跨所有租户的工作空间与资源"
-              : "View workspaces and resources across all tenants",
-          keywords: "clear tenant filter all tenants 全部租户",
-          visualId: "tenants",
-          run: () => {
-            setTenant("");
-            notify(t("tenants.allSwitchedToast"), "info");
-          },
-        });
-      }
-      for (const ten of fleet.tenants) {
-        if (ten.name === tenant) continue;
-        out.push({
-          id: `tenant:${ten.name}`,
-          section: t("palette.secTenant"),
-          title:
-            locale === "zh"
-              ? `切换租户：${ten.displayName || ten.name}`
-              : `Switch tenant: ${ten.displayName || ten.name}`,
-          subtitle: ten.displayName ? ten.name : undefined,
-          keywords: `tenant ${ten.name} ${ten.displayName ?? ""} 租户`,
-          visualId: "tenants",
-          run: () => {
-            setTenant(ten.name);
-            notify(t("tenants.switchedToast", { name: ten.name }), "info");
-          },
-        });
-      }
-    }
-
     // Workspace quick scope switchers
     if (fleet.workspaces.length > 0) {
       if (caps.canViewAllScopes && workspace) {
@@ -249,7 +187,7 @@ export function CommandPalette({
           title: t("shell.allWorkspaces", { n: fleet.workspaces.length }),
           subtitle:
             locale === "zh"
-              ? "显示当前作用域下全部工作空间的资源"
+              ? "显示全部工作空间的资源"
               : "Show namespaced resources across all workspaces",
           keywords: "clear workspace filter all namespaces 全部工作空间",
           visualId: "workspaces",
@@ -282,27 +220,6 @@ export function CommandPalette({
       }
     }
 
-    // Cluster quick switchers (fleet mode)
-    if (!standalone && fleet.clusters.length > 1) {
-      for (const c of fleet.clusters) {
-        out.push({
-          id: `cluster:${c.name}`,
-          section: t("palette.secClusters"),
-          title: c.displayName ? `${c.displayName} (${c.name})` : c.name,
-          subtitle: `${c.connectMode} · ${c.phase || "Unknown"}`,
-          keywords: `cluster ${c.name} ${c.region ?? ""} 集群`,
-          visualId: "resourcepools",
-          run: () =>
-            navigate({
-              view: "cluster",
-              cluster: c.name,
-              tab: defaultClusterTab(caps),
-              workspace: scopedWs,
-            }),
-        });
-      }
-    }
-
     // Quick actions
     out.push({
       id: "act:terminal",
@@ -322,8 +239,8 @@ export function CommandPalette({
       title: t("palette.refreshNow"),
       subtitle:
         locale === "zh"
-          ? "重新拉取集群、租户、工作空间与实时遥测"
-          : "Reload clusters, tenants, workspaces, and live telemetry",
+          ? "重新拉取集群、工作空间与实时遥测"
+          : "Reload cluster, workspaces, and live telemetry",
       keywords: "reload sync poll refresh 刷新",
       visualId: "resourcepools",
       run: () => {
@@ -416,7 +333,7 @@ export function CommandPalette({
     }
 
     return out;
-  }, [fleet, activeCluster, tenant, setTenant, workspace, setWorkspace, locale]);
+  }, [fleet, activeCluster, workspace, setWorkspace, locale]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

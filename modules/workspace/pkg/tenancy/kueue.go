@@ -50,9 +50,9 @@ func ClusterQueue(q *workspacev1alpha1.Queue, queueName, flavor string) *unstruc
 }
 
 // ClusterQueueWithCohort projects a Queue onto a Kueue ClusterQueue optionally
-// attached to a Tenant borrowing Cohort so peer Workspaces in the same Tenant
-// can share idle GPUs without leaking across Tenants.
-func ClusterQueueWithCohort(q *workspacev1alpha1.Queue, queueName, flavor, cohort, tenant string) *unstructured.Unstructured {
+// attached to a borrowing Cohort so peer Workspaces sharing a cohort can borrow
+// idle GPUs without leaking across unrelated Workspaces.
+func ClusterQueueWithCohort(q *workspacev1alpha1.Queue, queueName, flavor, cohort, cohortLabel string) *unstructured.Unstructured {
 	nominal := q.Spec.NominalQuota
 	if nominal <= 0 {
 		nominal = 1
@@ -70,8 +70,8 @@ func ClusterQueueWithCohort(q *workspacev1alpha1.Queue, queueName, flavor, cohor
 		wellknown.LabelResourcePool:    q.Spec.ResourcePool,
 		"app.kubernetes.io/managed-by": "kubeport",
 	}
-	if tenant != "" {
-		labels[wellknown.LabelTenant] = tenant
+	if cohortLabel != "" {
+		labels[wellknown.LabelCohort] = cohortLabel
 	}
 
 	obj := &unstructured.Unstructured{Object: map[string]any{}}

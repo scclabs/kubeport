@@ -29,14 +29,10 @@ package hub
 import "net/http"
 
 // Health answers the liveness probe.
-//
-// It counts live tunnels so an operator can tell "the process is up" from
-// "the process is up and the fleet is attached" without a second call.
 func (h *Hub) HealthHandler(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok",
-		"mode":   string(h.effectiveMode()),
-		"agents": h.pool.TunnelCount(),
+		"status":  "ok",
+		"cluster": h.cfg.ClusterName,
 	})
 }
 
@@ -77,16 +73,10 @@ func (h *Hub) OIDCCallbackHandler(w http.ResponseWriter, r *http.Request) { h.oi
 // ApplyHandler runs a server-side apply of one manifest.
 func (h *Hub) ApplyHandler(w http.ResponseWriter, r *http.Request) { h.apply(w, r) }
 
-// ListClustersHandler is the cross-cluster inventory.
+// ListClustersHandler returns the local cluster entry.
 func (h *Hub) ListClustersHandler(w http.ResponseWriter, r *http.Request) { h.listClusters(w, r) }
 
-// JoinClusterHandler mints a single-use enrollment token.
-func (h *Hub) JoinClusterHandler(w http.ResponseWriter, r *http.Request) { h.joinCluster(w, r) }
-
-// EnrollAgentHandler exchanges a token for a CA-signed agent certificate.
-func (h *Hub) EnrollAgentHandler(w http.ResponseWriter, r *http.Request) { h.enrollAgent(w, r) }
-
-// GetClusterHandler returns one cluster.
+// GetClusterHandler returns the local cluster.
 func (h *Hub) GetClusterHandler(w http.ResponseWriter, r *http.Request) { h.getCluster(w, r) }
 
 // ClusterOverviewHandler summarizes one cluster for the console's landing card.
@@ -133,22 +123,6 @@ func (h *Hub) V1MeteringRecordsHandler(w http.ResponseWriter, r *http.Request) {
 	h.meteringRecords(w, r)
 }
 
-// V1TenantsHandler serves GET/POST /v1/tenants.
-func (h *Hub) V1TenantsHandler(w http.ResponseWriter, r *http.Request) {
-	h.v1Tenants(w, r)
-}
-
-// V1TenantHandler serves GET/DELETE /v1/tenants/{tenant} and
-// POST /v1/tenants/{tenant}:suspend|:resume.
-func (h *Hub) V1TenantHandler(w http.ResponseWriter, r *http.Request) {
-	h.v1Tenant(w, r)
-}
-
-// V1TenantMeteringRecordsHandler serves GET /v1/tenants/{tenant}/meteringRecords.
-func (h *Hub) V1TenantMeteringRecordsHandler(w http.ResponseWriter, r *http.Request) {
-	h.v1TenantMeteringRecords(w, r)
-}
-
 // V1UsersHandler serves GET/POST /v1/users and /api/v1/users.
 func (h *Hub) V1UsersHandler(w http.ResponseWriter, r *http.Request) {
 	h.v1Users(w, r)
@@ -168,21 +142,6 @@ func (h *Hub) V1PricingHandler(w http.ResponseWriter, r *http.Request) {
 // V1PricingItemHandler serves GET/DELETE /v1/pricing/{id} and /api/v1/pricing/{id}.
 func (h *Hub) V1PricingItemHandler(w http.ResponseWriter, r *http.Request) {
 	h.v1PricingItem(w, r)
-}
-
-// V1WorkspaceRoutingQueuesHandler serves GET/POST /v1/workspaces/{workspace}/routingQueues (fleet mode).
-func (h *Hub) V1WorkspaceRoutingQueuesHandler(w http.ResponseWriter, r *http.Request) {
-	h.v1WorkspaceRoutingQueues(w, r)
-}
-
-// V1WorkspaceRoutingQueueHandler serves GET/DELETE /v1/workspaces/{workspace}/routingQueues/{queue} (fleet mode).
-func (h *Hub) V1WorkspaceRoutingQueueHandler(w http.ResponseWriter, r *http.Request) {
-	h.v1WorkspaceRoutingQueue(w, r)
-}
-
-// V1WorkspaceWorkloadsHandler serves GET /v1/workspaces/{workspace}/workloads.
-func (h *Hub) V1WorkspaceWorkloadsHandler(w http.ResponseWriter, r *http.Request) {
-	h.v1WorkspaceWorkloads(w, r)
 }
 
 // V1WorkspaceCollectionHandler serves /v1/workspaces/{workspace}/{collection}[/{name}[:action]].

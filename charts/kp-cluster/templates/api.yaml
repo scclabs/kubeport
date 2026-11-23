@@ -30,10 +30,10 @@ rules:
   - apiGroups: [""]
     resources: ["users", "groups", "serviceaccounts"]
     verbs: ["impersonate"]
-  # Read-only capacity inventory and tenant/workspace metadata for standalone
-  # aggregator.Cache (/api/v1/inventory) and TenantAdmin scope enforcement.
+  # Read-only capacity inventory and workspace metadata for
+  # aggregator.Cache (/api/v1/inventory) and workspace lookup.
   - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["instancetypes", "resourcepools", "tenants", "workspaces"]
+    resources: ["instancetypes", "resourcepools", "workspaces"]
     verbs: ["get", "list", "watch"]
   # Read-only pod summary for /api/v1/clusters/{name}/overview.
   - apiGroups: [""]
@@ -92,7 +92,6 @@ spec:
           image: {{ include "kp-cluster.image" (dict "Values" .Values "Chart" .Chart "name" "kp-hub" "tag" .Values.api.imageTag) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - --mode=standalone
             - --cluster-name={{ .Values.api.clusterName | default .Release.Name }}
             {{- if .Values.api.displayName }}
             - --cluster-display-name={{ .Values.api.displayName }}

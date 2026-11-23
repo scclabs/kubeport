@@ -43,7 +43,7 @@ graph TD
 
 针对物理机房 Kubespray + [Cilium](https://docs.cilium.io/en/stable/) 部署下的两类底层网络拓扑，`SSHGateway` 统一在集群边缘终结外部连接并转发至集群内 `Service`，彻底解耦客户端与底层 CNI 模式：
 1. **具备物理网三层可达性（[Cilium BGP Control Plane](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/)）**：`SSHGateway.spec.serviceType: LoadBalancer` 通过 BGP 向机房 ToR 交换机宣告高可用 ECMP VIP（对外暴露标准 `:22` 端口），流量一跳进入 `sshpiperd` Pod 后直达同集群 `DevBox` Pod IP。
-2. **纯 Overlay 隧道网络（无外部 Pod IP / LoadBalancer 路由）**：支持切换 `serviceType: NodePort`（固定单端口如 `:30022` 配合外部四层负载均衡）或经 `kp-cluster-agent` mTLS 反向隧道由 `kp-hub` 边缘代理解复用转发（`kpctl devbox forward`），**永远无需为每台开发机分配独立 NodePort**，彻底突破 NodePort 端口池数量上限。
+2. **纯 Overlay 隧道网络（无外部 Pod IP / LoadBalancer 路由）**：支持切换 `serviceType: NodePort`（固定单端口如 `:30022` 配合外部四层负载均衡），**永远无需为每台开发机分配独立 NodePort**，彻底突破 NodePort 端口池数量上限。
 
 ## 2. 四层 SSH 网关完整设计（全量合入 `wutz/sshgateway` `v0.4.0`）
 

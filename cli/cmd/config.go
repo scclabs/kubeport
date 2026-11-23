@@ -27,7 +27,7 @@ import (
 func NewConfigCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "config",
-		Short: "Manage named endpoint contexts (standalone clusters or fleet hubs)",
+		Short: "Manage named cluster endpoint contexts",
 	}
 	c.AddCommand(
 		newConfigGetContexts(a),
@@ -149,8 +149,8 @@ func newConfigSetContext(a *ui.Attributes) *cobra.Command {
 		Short: "Create or update a named context",
 		Long: `Create or update a named context in ~/.kubeport/config.yaml.
 
-This is useful when switching between multiple standalone single-cluster API
-gateways (for example, bj-gpu and sh-gpu) or between standalone and fleet hubs.`,
+This is useful when switching between multiple cluster API gateways
+(for example, bj-gpu and sh-gpu).`,
 		Args: cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cfg, err := ui.LoadConfig()

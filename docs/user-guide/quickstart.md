@@ -2,7 +2,7 @@
 
 本指南基于 KubePort **“算存正交解耦、全链路共享存储零迁移”**的核心设计，带您走通从**开通隔离工作空间、启动持久化开发机、增量快照固化镜像、提交多机分布式训练，到零重打包上线推理服务**的完整闭环。
 
-> **统一接入入口说明**：KubePort 默认随单集群部署无状态 `kp-hub` API 网关（`--mode=standalone`），并在扩展至多集群联邦（`--mode=fleet`）时保持 100% 一致的对外接口——**统一通过 `kp-hub` 提供 Google AIP `/v1` REST API、`kpctl` CLI / MCP 与内嵌 Web 控制台**，底层 Kubernetes Operator 与 CRD 由控制面内部编排，不对外裸露直连。下文同步提供 **`kpctl` CLI** 与 **`kp-hub` REST API** 两种标准外部调用方式（完整 API 契约详见 [第三方接口对接总览](../deployment/api-integration-reference.md)）。
+> **统一接入入口说明**：KubePort 随集群部署无状态 `kp-hub` API 网关，统一提供 Google AIP `/v1` REST API、`kpctl` CLI / MCP 与内嵌 Web 控制台，底层 Kubernetes Operator 与 CRD 由控制面内部编排，不对外裸露直连。下文同步提供 **`kpctl` CLI** 与 **`kp-hub` REST API** 两种标准外部调用方式（完整 API 契约详见 [第三方接口对接总览](../deployment/api-integration-reference.md)）。
 
 ## 1. 零数据迁移闭环流概览
 
@@ -21,7 +21,7 @@ graph LR
 - **使用 `kpctl` CLI**：
   ```console
   $ kpctl auth login --hub https://hub.kubeport.internal --user alice@acme
-  # 单集群模式下无需指定 --cluster（多集群联邦扩展时可按需追加 --cluster <name>，或用 kpctl config use-context 切换独立单集群）
+  # 如管理多个独立集群，可通过 kpctl config use-context 切换目标集群
   $ kpctl cluster capacity
   $ kpctl apply -f workspace.yaml
   $ kpctl --workspace team-nlp sshkey add -f ./id_ed25519.pub --name workstation-key

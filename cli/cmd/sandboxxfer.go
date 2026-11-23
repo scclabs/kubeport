@@ -26,7 +26,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
@@ -35,7 +35,7 @@ import (
 // A directory is sent as a tar of itself, which is the only shape that keeps
 // "cp ./tree sandbox:/work" from silently uploading an empty file named after
 // the directory.
-func sandboxUpload(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, claim, local, remote string) error {
+func sandboxUpload(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, claim, local, remote string) error {
 	st, err := os.Stat(local)
 	if err != nil {
 		return &ui.Error{Code: "NO_LOCAL_FILE", Message: err.Error()}
@@ -63,9 +63,9 @@ func sandboxUpload(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, clai
 
 	resp, err := cl.Stream(cmd.Context(), http.MethodPost,
 		"/api/v1/sandboxclaims/"+claim+":upload?path="+url.QueryEscape(remote), pr, "application/x-tar")
-	// The writer finishes or fails before the response arrives — the hub has
+	// The writer finishes or fails before the response arrives — kp-apiserver has
 	// read the whole tar by the time it can answer — so this wait is not racy.
-	// A local read failure is handed to the pipe as well, so the hub stops
+	// A local read failure is handed to the pipe as well, so kp-apiserver stops
 	// relaying instead of waiting for a body that will never end.
 	werrLocal := <-werr
 	if werrLocal != nil {
@@ -101,7 +101,7 @@ func sandboxUpload(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, clai
 // The bytes land in a ".kp-part" sibling and are renamed when the trailer says
 // the remote tar finished: a download that dies halfway must not leave a file
 // that looks complete, and a caller who Ctrl-Cs must not lose the old copy.
-func sandboxDownload(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, claim, remote, local string) error {
+func sandboxDownload(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, claim, remote, local string) error {
 	remote = path.Clean(remote)
 	if !path.IsAbs(remote) {
 		return &ui.Error{
@@ -146,7 +146,7 @@ func sandboxDownload(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, cl
 			Retryable: true,
 		}
 	}
-	// The hub reports a failed remote tar in a trailer, after the bytes it did
+	// kp-apiserver reports a failed remote tar in a trailer, after the bytes it did
 	// manage to send. Without this check a missing file downloads as a valid,
 	// empty-looking tarball.
 	if msg := resp.Trailer.Get("X-Kubeport-Transfer-Error"); msg != "" {

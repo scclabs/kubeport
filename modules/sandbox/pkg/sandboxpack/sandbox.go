@@ -64,7 +64,7 @@ const (
 )
 
 // ExecPort is the port the in-sandbox platform agent listens on for exec,
-// upload and download. The hub proxies to it; nothing else reaches it.
+// upload and download. kp-apiserver proxies to it; nothing else reaches it.
 const ExecPort int32 = 8080
 
 // WorkDir is the sandbox working directory: the platform-managed scratch
@@ -180,11 +180,11 @@ func Expired(deadline *metav1.Time, now time.Time) bool {
 	return deadline != nil && !deadline.IsZero() && !now.Before(deadline.Time)
 }
 
-// ExecEndpoint / UploadEndpoint are the hub-relative paths an agent uses.
+// ExecEndpoint / UploadEndpoint are the API-relative paths an agent uses.
 //
-// They are paths, not absolute URLs: the module must not assume which hub
-// host fronted the claim, and the hub prefixes its own origin when it hands
-// the claim to kpctl.
+// They are paths, not absolute URLs: the module must not assume which
+// kp-apiserver origin fronted the claim, and kp-apiserver prefixes its own
+// origin when it hands the claim to kpctl.
 func ExecEndpoint(claim *sandboxv1alpha1.SandboxClaim) string {
 	return path.Join("/api/v1/sandboxes", claim.Name, "exec")
 }

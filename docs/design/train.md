@@ -115,12 +115,12 @@ stateDiagram-v2
   当某 Worker 崩溃且关联节点在同一时间窗出现 GPU 致命事件（如 DCGM / Node Problem Detector 上报 `Xid 31/48/79/94/95`、不可纠正 ECC DBE、NVLink 掉线或 RDMA 链路 Down），`TrainJobReconciler` 执行两步自愈：
   1. 将该节点名追加至 `TrainJob.status.suspectedBadNodes`，在新一轮 `attempt + 1` 的 Worker Pod 模板中自动注入针对 `suspectedBadNodes` 的硬性 `NodeAffinity (NotIn)`，确保重拉起的训练组**100% 换上健康机器**，绝不反复掉入同一台坏机死循环；
   2. 向集群发出标准告警 Event `SuspectedUnhealthyNode` 并可选为节点打上 `kubeport.scclabs.dev/suspected-hardware-fault: PreferNoSchedule` 软隔离污点触发运维巡检诊断。
-- **容错历史日志独立留存**：由于每轮 Worker Pod 均携带精确的 `kubeport.scclabs.dev/attempt: "{attempt}"` 标签，VictoriaLogs 自动持久化归档已销毁旧轮次 Pod 的标准输出日志，用户在 `kp-hub` 或 `kpctl train logs <job> --attempt 1 --rank 3` 中可随时调阅任意历史崩溃轮次的遗言栈，互不覆盖。
+- **容错历史日志独立留存**：由于每轮 Worker Pod 均携带精确的 `kubeport.scclabs.dev/attempt: "{attempt}"` 标签，VictoriaLogs 自动持久化归档已销毁旧轮次 Pod 的标准输出日志，用户在 `kp-apiserver` 或 `kpctl train logs <job> --attempt 1 --rank 3` 中可随时调阅任意历史崩溃轮次的遗言栈，互不覆盖。
 
 ### 4.3 原地登录 Worker 调试与一键分布式进程栈采集
 
-针对大模型多机训练最棘手的“进程未退出但卡死在集合通信（NCCL Hang）零日志输出”排障场景，协同 `kp-hub` 与 `kpctl` 提供两项免侵入原地诊断原语：
-1. **指定 Rank 原地交互调试（`kpctl train exec <job> --worker <rank> -- /bin/bash`）**：经 `kp-hub` 鉴权校验操作者具备该 `Workspace` `member+` 权限并签发 15 分钟短效 Ed25519 STS 令牌（且校验目标 Pod 确属该 `TrainingJob`，阻断进入非授权系统容器），经受控边缘通道打开目标 Worker 容器交互式排障 Shell，全程不对外暴露底层 `kube-apiserver`。
+针对大模型多机训练最棘手的“进程未退出但卡死在集合通信（NCCL Hang）零日志输出”排障场景，协同 `kp-apiserver` 与 `kpctl` 提供两项免侵入原地诊断原语：
+1. **指定 Rank 原地交互调试（`kpctl train exec <job> --worker <rank> -- /bin/bash`）**：经 `kp-apiserver` 鉴权校验操作者具备该 `Workspace` `member+` 权限并签发 15 分钟短效 Ed25519 STS 令牌（且校验目标 Pod 确属该 `TrainingJob`，阻断进入非授权系统容器），经受控边缘通道打开目标 Worker 容器交互式排障 Shell，全程不对外暴露底层 `kube-apiserver`。
 2. **一键全组进程调用栈快照采集（`POST /v1/workspaces/{ws}/trainingJobs/{job}:dumpStacks` / `kpctl train stackdump <job>`）**：并发向所有活跃 Worker 的主训练进程树非破坏性执行 Python/C++ 调用栈采样（优先 `py-spy dump --pid <trainer_pid> --native`，回退读取内核 `/proc/<pid>/stack` 与线程状态），自动按完全相同的调用栈指纹聚类分组（例如直观呈现：`Rank 0..62 卡在 dist.all_reduce，唯独 Rank 63 卡在 dataloader S3 读取`），5 秒内锁定慢节点或死锁代码行！
 
 ### 4.4 千卡集群专项验收压测套件（`BenchmarkSuite`）

@@ -16,7 +16,7 @@ apiVersion: v2
 name: kp-cluster
 description: |
   kubeport single-cluster AI compute control plane: CRDs, modular operators,
-  file agent, and optional stateless REST API gateway & web console (kp-hub).
+  file agent, and optional stateless REST API server & web console (kp-apiserver).
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

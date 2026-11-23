@@ -66,6 +66,8 @@ func runCLIJSON(t *testing.T, args ...string) (map[string]any, error) {
 func TestConfigContextCommands(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv(ui.EnvConfig, cfgPath)
+	t.Setenv(ui.EnvServer, "")
+	t.Setenv("KP_API_URL", "")
 	t.Setenv(ui.EnvHubURL, "")
 	t.Setenv(ui.EnvAPIKey, "")
 	t.Setenv(ui.EnvCluster, "")
@@ -73,20 +75,20 @@ func TestConfigContextCommands(t *testing.T) {
 	t.Setenv(ui.EnvContext, "")
 
 	// First set-context becomes currentContext automatically.
-	out, err := runCLIJSON(t, "config", "set-context", "bj-gpu", "--hub", "https://bj.example", "--api-key", "kp_sk_bj", "--workspace", "team-a")
+	out, err := runCLIJSON(t, "config", "set-context", "bj-gpu", "--server", "https://bj.example", "--api-key", "kp_sk_bj", "--workspace", "team-a")
 	if err != nil {
 		t.Fatalf("set-context bj-gpu: %v", err)
 	}
-	if out["name"] != "bj-gpu" || out["current"] != true || out["hasAPIKey"] != true {
+	if out["name"] != "bj-gpu" || out["current"] != true || out["hasAPIKey"] != true || out["serverURL"] != "https://bj.example" {
 		t.Fatalf("set-context bj-gpu out = %+v", out)
 	}
 
-	// Second set-context with --use switches currentContext.
+	// Second set-context with legacy hidden --hub alias and --use still works and saves serverURL.
 	out, err = runCLIJSON(t, "config", "set-context", "sh-gpu", "--hub", "https://sh.example", "--api-key", "kp_sk_sh", "--use")
 	if err != nil {
 		t.Fatalf("set-context sh-gpu: %v", err)
 	}
-	if out["current"] != true {
+	if out["current"] != true || out["serverURL"] != "https://sh.example" {
 		t.Fatalf("expected sh-gpu to be current: %+v", out)
 	}
 
@@ -160,16 +162,18 @@ func TestMultiContextRouting(t *testing.T) {
 
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv(ui.EnvConfig, cfgPath)
+	t.Setenv(ui.EnvServer, "")
+	t.Setenv("KP_API_URL", "")
 	t.Setenv(ui.EnvHubURL, "")
 	t.Setenv(ui.EnvAPIKey, "")
 	t.Setenv(ui.EnvCluster, "")
 	t.Setenv(ui.EnvWorkspace, "")
 	t.Setenv(ui.EnvContext, "")
 
-	if _, err := runCLIJSON(t, "config", "set-context", "bj", "--hub", bjSrv.URL, "--api-key", "kp_sk_bj"); err != nil {
+	if _, err := runCLIJSON(t, "config", "set-context", "bj", "--server", bjSrv.URL, "--api-key", "kp_sk_bj"); err != nil {
 		t.Fatalf("set-context bj: %v", err)
 	}
-	if _, err := runCLIJSON(t, "config", "set-context", "sh", "--hub", shSrv.URL, "--api-key", "kp_sk_sh"); err != nil {
+	if _, err := runCLIJSON(t, "config", "set-context", "sh", "--server", shSrv.URL, "--api-key", "kp_sk_sh"); err != nil {
 		t.Fatalf("set-context sh: %v", err)
 	}
 

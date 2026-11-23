@@ -2,11 +2,11 @@
 
 - **规划 API Group / Version**：`o11y.scclabs.dev/v1alpha1`
 - **协同数据面组件**：[NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html)、[VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/)（兼容 Prometheus）、[VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) + [vlagent](https://docs.victoriametrics.com/victorialogs/vlagent/)（兼容 Loki）、`kp-o11y-gateway`（基于 [prom-label-proxy `injectproxy`](https://pkg.go.dev/github.com/prometheus-community/prom-label-proxy/injectproxy) 思想的租户语法树重写网关）
-- **参考与设计原则**：提炼 [算力牛 AIStudio](https://docs.neogpu.com/ai-studio/) 在[开发机](https://docs.neogpu.com/ai-studio/dev-instance/)、训练任务与[推理服务](https://docs.neogpu.com/ai-studio/inference/)中的伴随式观测体验，严格遵循第一性原理：**高频遥测绝不进 etcd、查询流量旁路 `kube-apiserver`、统一经由 `kp-hub` 对第三方平台与终端提供租户级强隔离接口**。
+- **参考与设计原则**：提炼 [算力牛 AIStudio](https://docs.neogpu.com/ai-studio/) 在[开发机](https://docs.neogpu.com/ai-studio/dev-instance/)、训练任务与[推理服务](https://docs.neogpu.com/ai-studio/inference/)中的伴随式观测体验，严格遵循第一性原理：**高频遥测绝不进 etcd、查询流量旁路 `kube-apiserver`、统一经由 `kp-apiserver` 对第三方平台与终端提供租户级强隔离接口**。
 
 ## 1. 背景痛点与第一性原理边界
 
-### 1.1 现有实现（`hub/stream.go`）的三大能力盲区
+### 1.1 现有实现（`apiserver/stream.go`）的三大能力盲区
 
 当前代码库仅通过 Kubernetes Kubelet `Pods().GetLogs` 流式拉取单个活跃 Pod 的标准输出，在大规模训推生产场景中存在三项结构性缺失：
 1. **实例销毁即失明（无历史归档与重试代数）**：一旦 `DevBox` 挂起释放算力、`InferService` 缩容/崩溃重启，或 `TrainJob` 运行结束回收 Pod，Kubelet 本地容器日志立即消失，无法回溯崩溃前的 `OOM` 或 `NCCL` 报错栈。
@@ -16,8 +16,8 @@
 ### 1.2 三条核心系统铁律
 
 1. **高频遥测绝不触碰集群 `etcd` 与 `kube-apiserver`（多集群扩展亦绝不进 PostgreSQL）**：监控面板与日志检索属于高并发、大带宽数据面负载。采集配置走低频 CRD，原始日志与时序指标分别留驻集群本地 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) 与 [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/)；控制面仅汇总结构化状态摘要与归一后的标准故障诊断码（`diagnosis_code`）。
-2. **大带宽遥测直连边缘数据面（15 分钟 Ed25519 STS 离线验签）**：客户端向集群内置的无状态 `kp-hub` 调用 `POST /v1/sts/token`（别名 `POST /v1/iam:mintScopedToken`）换取绑定单工作空间、单资源 `uid` 与只读权限的 **15 分钟 Ed25519 STS JWT**，直接访问工作负载响应中返回的 `endpoints.logStreamUrl` / `endpoints.metricsUrl`；集群内 `kp-o11y-gateway` 本地缓存 `GET /.well-known/jwks.json` 公钥完成**离线验签**。
-3. **尾部日志排空留存保障**：节点 `vlagent` 持续将容器 stdout/stderr 刷入 VictoriaLogs，确保 Pod 销毁或重建后仍可按 `attempt` 回溯历史崩溃堆栈；在多集群扩展启用中心 PG 归档时，Hub Sync Engine 将终态批处理 CRD 的 `GC_CLEANUP` 延迟 **5 分钟**（`next_sync_at = NOW() + INTERVAL '5 minutes'`），实现“集群 `etcd` 轻量”与“历史日志长期可查”兼得。
+2. **大带宽遥测直连边缘数据面（15 分钟 Ed25519 STS 离线验签）**：客户端向集群内置的无状态 `kp-apiserver` 调用 `POST /v1/sts/token`（别名 `POST /v1/iam:mintScopedToken`）换取绑定单工作空间、单资源 `uid` 与只读权限的 **15 分钟 Ed25519 STS JWT**，直接访问工作负载响应中返回的 `endpoints.logStreamUrl` / `endpoints.metricsUrl`；集群内 `kp-o11y-gateway` 本地缓存 `GET /.well-known/jwks.json` 公钥完成**离线验签**。
+3. **尾部日志排空留存保障**：节点 `vlagent` 持续将容器 stdout/stderr 刷入 VictoriaLogs，确保 Pod 销毁或重建后仍可按 `attempt` 回溯历史崩溃堆栈；由上层采集/归档协调延迟清理终态批处理 CRD，实现“集群 `etcd` 轻量”与“历史日志长期可查”兼得。
 
 ```mermaid
 graph TB
@@ -25,7 +25,7 @@ graph TB
         Clients["第三方业务平台 · 租户 Grafana · kpctl / MCP Agent"]
     end
 
-    Hub["kp-hub API 网关 (默认单集群 standalone / 可选多集群 fleet)<br/>• 签发 15min Ed25519 STS JWT (iam:mintScopedToken)<br/>• 暴露 /.well-known/jwks.json 公钥集<br/>• 归一标准故障码 (diagnosis_code)"]
+    APIServer["kp-apiserver (无状态单集群 REST API)<br/>• 签发 15min Ed25519 STS JWT (iam:mintScopedToken)<br/>• 暴露 /.well-known/jwks.json 公钥集<br/>• 归一标准故障码 (diagnosis_code)"]
 
     subgraph "集群可观测数据面 (旁路 kube-apiserver · 离线验签)"
         O11yGW["kp-o11y-gateway (边缘查询网关)<br/>离线验证 Ed25519 STS JWT · AST 强制注入 namespace"]
@@ -42,9 +42,9 @@ graph TB
         Agents -->|高频批量写入| VM & VL
     end
 
-    Clients -->|"1. 换取 15min STS 令牌"| Hub
-    Clients == "2. 持 STS JWT 直连可观测网关 (零 Hub 带宽瓶颈)" ==> O11yGW
-    O11yGW -. "定时缓存 JWKS 公钥" .-> Hub
+    Clients -->|"1. 换取 15min STS 令牌"| APIServer
+    Clients == "2. 持 STS JWT 直连可观测网关 (零 API Server 带宽瓶颈)" ==> O11yGW
+    O11yGW -. "定时缓存 JWKS 公钥" .-> APIServer
 ```
 
 ## 2. 面向计算负载的四维可观测信号设计
@@ -70,7 +70,7 @@ graph TB
 
 ### 3.2 第二层：边缘 `kp-o11y-gateway` 双模查询接口（持 15 分钟 Ed25519 STS 直连）
 
-工作负载响应中的 `endpoints.logStreamUrl` 与 `endpoints.metricsUrl` 直接指向集群内边缘 `kp-o11y-gateway`（多集群扩展中来自 `clusters.edge_endpoints`；无公网出口的私有 BYOC 集群透明回退至 `kp-hub` 反向隧道）。客户端携带由 `POST /v1/iam:mintScopedToken` 签发的短效 STS JWT 直连边缘网关，网关离线验签后提供双模式查询：
+工作负载响应中的 `endpoints.logStreamUrl` 与 `endpoints.metricsUrl` 直接指向集群内边缘 `kp-o11y-gateway`（必要时可由 `kp-apiserver` 提供兼容转发）。客户端携带由 `POST /v1/iam:mintScopedToken` 签发的短效 STS JWT 直连边缘网关，网关离线验签后提供双模式查询：
 
 #### 模式 A：语义化工作负载观测接口（覆盖 90% 平台研发与 UI 集成，彻底屏蔽底层引擎指标名变动）
 

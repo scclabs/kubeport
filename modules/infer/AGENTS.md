@@ -5,7 +5,7 @@
 ## Boundary rules
 
 - This module may import `apis/`, `pkg/` and the standard library. It may **not**
-  import another `modules/*` package or `hub/`; `make lint` enforces this with
+  import another `modules/*` package or `apiserver/`; `make lint` enforces this with
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.

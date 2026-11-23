@@ -5,7 +5,7 @@
  *
  *   - the button is disabled while the request is in flight, so a double click
  *     cannot submit twice;
- *   - the error is the hub's structured one (`code`, `message`, `hint`) with
+ *   - the error is kp-apiserver's structured one (`code`, `message`, `hint`) with
  *     both parts kept, because the hint is what tells an operator what to do
  *     next;
  *   - `success` is set only from the server's answer — never before it — and

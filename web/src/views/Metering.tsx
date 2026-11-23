@@ -1,12 +1,10 @@
 /**
  * Volcengine Machine Learning Platform (MLP) Metering & Spec Pricing View (`用量统计与规格定价`):
- *   - Sub-tab 1 (`usage`): Cross-cluster usage statistics & estimated cost
- *     broken down by InstanceType / ResourcePool / Metric (`byInstanceType`)
- *     plus per-cluster summaries.
- *   - Sub-tab 2 (`pricing`): Hub per-spec pricing table (`/api/v1/pricing`)
+ *   - Sub-tab 1 (`usage`): Cluster usage statistics & estimated cost
+ *     broken down by InstanceType / ResourcePool / Metric (`byInstanceType`).
+ *   - Sub-tab 2 (`pricing`): API server per-spec pricing table (`/api/v1/pricing`)
  *     managed by Super Admins for usage statistics; raw physical metering
- *     outbox (`/v1/metering/records`) remains pricing-free for Layer 3 public-cloud
- *     billing integration.
+ *     outbox (`/v1/metering/records`) remains pricing-free for external billing integration.
  */
 
 import { useEffect, useMemo, useState } from "react";

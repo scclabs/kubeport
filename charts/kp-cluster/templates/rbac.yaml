@@ -99,23 +99,20 @@ rules:
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses", "csidrivers", "volumeattachments"]
     verbs: ["get", "list", "watch"]
-  # Impersonation is how kp-hub authorizes: it resolves the caller, then
+  # Impersonation is how kp-apiserver authorizes: it resolves the caller, then
   # forwards the request carrying Impersonate-User/Impersonate-Group, and this
-  # cluster's own RBAC decides what that identity may do. The agent is the
-  # process that presents those headers, so its service account needs the verb.
-  # Without it every tunnelled request fails with "cannot impersonate resource
-  # users" — which the caller sees as a 502 that names no cause.
+  # cluster's own RBAC decides what that identity may do.
   #
   # The impersonation rule itself does not widen what a tenant can reach: what
   # the impersonated user may touch is decided by that user's own bindings. Two
   # caveats an operator should know, though. First, `impersonate` on groups
   # would allow Impersonate-Group: system:masters, which is cluster-admin
-  # through a binding nobody here wrote — the hub refuses to relay any group
-  # under system: for that reason (pkg/identity.relayableGroups), but the verb
-  # itself is broad. Second, this same service account holds the rules above,
+  # through a binding nobody here wrote — kp-apiserver refuses to relay any
+  # group under system: for that reason (pkg/identity.relayableGroups), but the
+  # verb itself is broad. Second, this same service account holds the rules above,
   # which include secrets, pods/exec and wildcard verbs on every kubeport
-  # group; a compromised agent pod is already cluster-admin. Treat the agent's
-  # token as a root credential and render it only into that pod.
+  # group; a compromised operator pod is already cluster-admin. Treat its token
+  # as a root credential and render it only into that pod.
   - apiGroups: [""]
     resources: ["users", "groups", "serviceaccounts"]
     verbs: ["impersonate"]

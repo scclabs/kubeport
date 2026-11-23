@@ -67,13 +67,13 @@ func TestClusterFlagReachesEveryRequest(t *testing.T) {
 	}
 }
 
-// runKPCTL executes one kpctl invocation against hub and returns what it
+// runKPCTL executes one kpctl invocation against the API server and returns what it
 // printed on stdout.
-func runKPCTL(t *testing.T, hubURL string, args ...string) string {
+func runKPCTL(t *testing.T, serverURL string, args ...string) string {
 	t.Helper()
 	attrs := &ui.Attributes{}
 	root := NewRoot(attrs)
-	root.SetArgs(append(args, "--hub", hubURL, "--api-key", "kp_test"))
+	root.SetArgs(append(args, "--server", serverURL, "--api-key", "kp_test"))
 
 	r, w, err := os.Pipe()
 	if err != nil {

@@ -4,8 +4,8 @@
  *     status tabs on left, composite search + refresh on right), persistent `<thead>`
  *     table with clickable blue names, `StatusBadge`, sticky-right `#1664ff` action
  *     links, and pagination.
- *   - Detail view: Breadcrumb back to `工作空间列表`, per-cluster live object counts,
- *     Layer 2 `RoutingQueuesPanel`, and bilingual Members & Quota Policy editors.
+ *   - Detail view: Breadcrumb back to `工作空间列表`, cluster live object counts,
+ *     and bilingual Members & Quota Policy editors.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -482,7 +482,7 @@ function Overview({
     return (
       <Empty
         title="No clusters registered"
-        body="A workspace can only be read once the hub knows at least one cluster."
+        body="A workspace can only be read once kp-apiserver has synced the cluster."
       />
     );
   }

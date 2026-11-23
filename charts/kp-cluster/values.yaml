@@ -96,7 +96,7 @@ fileagent:
       cpu: "1"
       memory: 1Gi
 
-# Stateless single-cluster REST API gateway and embedded web console (kp-hub).
+# Stateless single-cluster REST API server and embedded web console (kp-apiserver).
 # Exposes /v1 and /api/v1 REST endpoints, Ed25519 STS + JWKS, kpctl, and the
 # embedded web console directly against the local Kubernetes API server with
 # zero external database.
@@ -107,7 +107,7 @@ fileagent:
 #     --set api.clusterName=gpu-bj-1 --set api.keysSecret=kp-api-keys
 api:
   enabled: false
-  # Optional image tag override for kp-hub (defaults to image.tag).
+  # Optional image tag override for kp-apiserver (defaults to image.tag).
   imageTag: ""
   # Default to 1 replica so ephemeral STS keys remain consistent when
   # api.sts.signingKeySecret is unset. Set api.sts.signingKeySecret before

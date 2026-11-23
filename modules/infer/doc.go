@@ -17,7 +17,7 @@
 // Inference. LeaderWorkerSet + llm-d serving with autoscaling, schedule-driven scale-to-zero and canary rollout.
 //
 // The module owns the infer.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package infer
 
 // ModuleName is the module's directory name; it identifies installers,

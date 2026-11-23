@@ -23,21 +23,34 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Context stores the endpoint, credential, and default scope for one kp-hub
-// or standalone single-cluster API deployment.
+// Context stores the endpoint, credential, and default scope for one
+// kp-apiserver deployment.
 type Context struct {
+	ServerURL string `json:"serverURL,omitempty" yaml:"serverURL,omitempty"`
 	HubURL    string `json:"hubURL,omitempty" yaml:"hubURL,omitempty"`
 	APIKey    string `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
 	Cluster   string `json:"cluster,omitempty" yaml:"cluster,omitempty"`
 	Workspace string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 }
 
+// Endpoint returns the context's server URL, falling back to legacy hubURL.
+func (c *Context) Endpoint() string {
+	if c == nil {
+		return ""
+	}
+	if c.ServerURL != "" {
+		return c.ServerURL
+	}
+	return c.HubURL
+}
+
 // Config is the persisted ~/.kubeport/config.yaml.
 //
-// Legacy flat fields (HubURL, APIKey, Cluster, Workspace) are kept for
-// backward compatibility. When named contexts are configured, the selected
+// Legacy flat fields (ServerURL, HubURL, APIKey, Cluster, Workspace) are kept
+// for backward compatibility. When named contexts are configured, the selected
 // context supplies defaults ahead of the flat fields.
 type Config struct {
+	ServerURL      string              `json:"serverURL,omitempty" yaml:"serverURL,omitempty"`
 	HubURL         string              `json:"hubURL,omitempty" yaml:"hubURL,omitempty"`
 	APIKey         string              `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
 	Cluster        string              `json:"cluster,omitempty" yaml:"cluster,omitempty"`
@@ -117,7 +130,7 @@ func (a *Attributes) ResolveContext(cfg *Config) (string, *Context, error) {
 			return "", nil, &Error{
 				Code:    "UNKNOWN_CONTEXT",
 				Message: fmt.Sprintf("context %q does not exist", explicit),
-				Hint:    "run `kpctl config get-contexts` or create it with `kpctl config set-context " + explicit + " --hub URL`",
+				Hint:    "run `kpctl config get-contexts` or create it with `kpctl config set-context " + explicit + " --server URL`",
 			}
 		}
 		return explicit, entry, nil
@@ -130,10 +143,10 @@ func (a *Attributes) ResolveContext(cfg *Config) (string, *Context, error) {
 
 // Effective merges explicit flags > environment > active context (or legacy flat config when no context is active).
 //
-// When a named context is active, legacy flat fields (cfg.HubURL/APIKey/Cluster/Workspace)
-// are NOT used as fallbacks so credentials or cluster names from a legacy hub cannot
-// leak into a different named context.
-func (a *Attributes) Effective(cfg *Config) (hubURL, apiKey, cluster, workspace string) {
+// When a named context is active, legacy flat fields (cfg.ServerURL/HubURL/APIKey/Cluster/Workspace)
+// are NOT used as fallbacks so credentials or cluster names from another deployment
+// cannot leak into a different named context.
+func (a *Attributes) Effective(cfg *Config) (serverURL, apiKey, cluster, workspace string) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
@@ -150,15 +163,15 @@ func (a *Attributes) Effective(cfg *Config) (hubURL, apiKey, cluster, workspace 
 		ctxEntry = nil
 	}
 	if ctxEntry != nil {
-		hubURL = pick(a.HubURL, os.Getenv(EnvHubURL), ctxEntry.HubURL)
+		serverURL = pick(a.ServerURL, a.LegacyHubURL, os.Getenv(EnvServer), os.Getenv("KP_API_URL"), os.Getenv(EnvHubURL), ctxEntry.ServerURL, ctxEntry.HubURL)
 		apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), ctxEntry.APIKey)
 		cluster = pick(a.Cluster, os.Getenv(EnvCluster), ctxEntry.Cluster)
 		workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), ctxEntry.Workspace)
-		return hubURL, apiKey, cluster, workspace
+		return serverURL, apiKey, cluster, workspace
 	}
-	hubURL = pick(a.HubURL, os.Getenv(EnvHubURL), cfg.HubURL)
+	serverURL = pick(a.ServerURL, a.LegacyHubURL, os.Getenv(EnvServer), os.Getenv("KP_API_URL"), os.Getenv(EnvHubURL), cfg.ServerURL, cfg.HubURL)
 	apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), cfg.APIKey)
 	cluster = pick(a.Cluster, os.Getenv(EnvCluster), cfg.Cluster)
 	workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), cfg.Workspace)
-	return hubURL, apiKey, cluster, workspace
+	return serverURL, apiKey, cluster, workspace
 }

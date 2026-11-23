@@ -17,7 +17,7 @@
 // SSH gateway. Terminates `ssh <devbox>` and routes it to the right devbox pod with the tenant's identity.
 //
 // The module owns the gateway.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package gateway
 
 // ModuleName is the module's directory name; it identifies installers,

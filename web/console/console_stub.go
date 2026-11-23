@@ -18,8 +18,8 @@ package console
 
 import "io/fs"
 
-// FS is nil in a binary built without `-tags console`; the hub then serves the
-// API only. Release images always build with the tag.
+// FS is nil in a binary built without `-tags console`; kp-apiserver then serves
+// the API only. Release images always build with the tag.
 func FS() fs.FS { return nil }
 
 // Available reports whether this binary carries the console.

@@ -34,10 +34,10 @@ import (
 // host model talks JSON-RPC over stdio, claims a sandbox, runs the evaluation
 // and submits a GRPO job — with nothing on the wire but the MCP tool names.
 //
-// The hub here is a recorder rather than a hub: what is under test is the
-// translation an agent depends on, tool name and typed arguments to the hub API
+// The endpoint here is a recorder rather than kp-apiserver: what is under test is the
+// translation an agent depends on, tool name and typed arguments to the API
 // call. A recorder is what lets that be asserted exactly, including the field
-// names, which are the part a typo changes silently — the hub would happily
+// names, which are the part a typo changes silently — the API server would happily
 // create a claim with an empty pool and only the pod would notice.
 func TestSandboxClaimAndGRPOSubmitOverStdio(t *testing.T) {
 	var seen []recorded
@@ -53,7 +53,7 @@ func TestSandboxClaimAndGRPOSubmitOverStdio(t *testing.T) {
 			fmt.Fprint(w, `{"name":"grpo-1","phase":"Pending"}`)
 			return
 		}
-		fmt.Fprint(w, `{"name":"claim-1","endpoint":"https://hub/api/v1/sandboxclaims/claim-1:exec"}`)
+		fmt.Fprint(w, `{"name":"claim-1","endpoint":"https://api.example/api/v1/sandboxclaims/claim-1:exec"}`)
 	}))
 	defer srv.Close()
 
@@ -76,7 +76,7 @@ func TestSandboxClaimAndGRPOSubmitOverStdio(t *testing.T) {
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
-	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Workspace: "acme"}
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme"}
 	// A real command carries the context the HTTP calls inherit; a bare
 	// &cobra.Command{} would hand a nil one to every tool call.
 	cmd := &cobra.Command{}
@@ -266,7 +266,7 @@ func TestCreateBodyKeepsWhatTheCallerStated(t *testing.T) {
 func TestMCPSchemaWorksOffline(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
-	// No HubURL, no APIKey: kp_schema must still succeed offline.
+	// No ServerURL, no APIKey: kp_schema must still succeed offline.
 	a := &ui.Attributes{}
 	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_schema","arguments":{"kind":"DevBox"}}}` + "\n"
 	var out bytes.Buffer
@@ -310,7 +310,7 @@ func TestMCPLogsImageBuildInventoryAndEnvWorkspace(t *testing.T) {
 
 	var out bytes.Buffer
 	// Notice Workspace is empty on Attributes so it must come from client.Workspace (KP_WORKSPACE).
-	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test"}
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test"}
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
@@ -318,7 +318,7 @@ func TestMCPLogsImageBuildInventoryAndEnvWorkspace(t *testing.T) {
 	}
 
 	if len(seen) != 3 {
-		t.Fatalf("expected 3 hub calls, got %d: %+v", len(seen), seen)
+		t.Fatalf("expected 3 API calls, got %d: %+v", len(seen), seen)
 	}
 	if seen[0].Path != "/api/v1/inventory" {
 		t.Fatalf("kp_instancetype_list hit %q, want /api/v1/inventory", seen[0].Path)
@@ -358,7 +358,7 @@ func TestMCPDevBoxCreateEnableContainerBuild(t *testing.T) {
 
 	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"builder","image":"ubuntu:24.04","instanceType":"cpu-2c4g","resourcePool":"cpu-aux","enableContainerBuild":true}}}` + "\n"
 	var out bytes.Buffer
-	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test"}
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test"}
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {

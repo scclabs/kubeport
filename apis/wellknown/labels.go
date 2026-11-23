@@ -19,11 +19,12 @@ const (
 	// Every CRD group is "{module}.scclabs.dev".
 	Domain = "scclabs.dev"
 
-	// SystemNamespace hosts every kubeport control-plane component on a
-	// spoke (compute) cluster.
+	// SystemNamespace hosts kubeport control-plane components in a cluster.
 	SystemNamespace = "kubeport-system"
-	// HubNamespace hosts the global aggregation control plane (kp-hub).
-	HubNamespace = "kubeport-system"
+	// HubNamespace is kept for backward compatibility.
+	//
+	// Deprecated: use SystemNamespace.
+	HubNamespace = SystemNamespace
 	// BuildNamespacePrefix is the suffix used by BuildNamespace.
 	BuildNamespacePrefix = "-build"
 
@@ -155,8 +156,8 @@ const (
 )
 
 const (
-	// FileAgentServiceName is the in-cluster service the hub proxies volume
-	// reads and writes through. It is fixed so the hub never has to discover it.
+	// FileAgentServiceName is the in-cluster service kp-apiserver proxies volume
+	// reads and writes through. It is fixed so kp-apiserver never has to discover it.
 	FileAgentServiceName = "kp-fileagent"
 	// FileAgentPort is the file agent's listen port.
 	FileAgentPort = 8080

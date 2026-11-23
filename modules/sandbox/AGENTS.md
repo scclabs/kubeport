@@ -5,7 +5,7 @@
 ## Boundary rules
 
 - This module may import `apis/`, `pkg/` and the standard library. It may **not**
-  import another `modules/*` package or `hub/`; `make lint` enforces this with
+  import another `modules/*` package or `apiserver/`; `make lint` enforces this with
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
@@ -44,7 +44,7 @@ modules/sandbox/
   mounts a service account token and always has `/opt/kubeport/bin` first in
   `PATH` (agent installed by an init container from `sandbox-runtime`).
 - **Exec / upload:** `status.execEndpoint` and `status.uploadEndpoint` are
-  hub-relative paths, not absolute URLs. The hub prefixes its own origin.
+  API-relative paths, not absolute URLs. `kp-apiserver` prefixes its own origin.
 
 ## Dependencies
 

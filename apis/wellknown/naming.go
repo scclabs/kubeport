@@ -50,8 +50,8 @@ func DevBoxSystemDiskClaim(devbox string) string {
 	return SanitizeName(devbox) + "-system"
 }
 
-// SSHPrincipal is the Kubernetes identity the hub impersonates when acting on
-// behalf of a human or agent: "{user}@{tenant}".
+// SSHPrincipal is the Kubernetes identity kp-apiserver impersonates when acting
+// on behalf of a human or agent: "{user}@{tenant}".
 func SSHPrincipal(user, tenant string) string {
 	return user + "@" + tenant
 }

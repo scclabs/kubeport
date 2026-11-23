@@ -20,7 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
@@ -47,7 +47,7 @@ func newImageList(a *ui.Attributes) *cobra.Command {
 		Short: "List catalogue images usable in a scope",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -78,7 +78,7 @@ func newImageBuild(a *ui.Attributes) *cobra.Command {
 		Short: "Run a BuildKit build inside the tenant build namespace",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -116,7 +116,7 @@ func newImageCommit(a *ui.Attributes) *cobra.Command {
 		Short: "Export a devbox system disk as an image",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -151,7 +151,7 @@ func newImageImport(a *ui.Attributes) *cobra.Command {
 		Short: "Mirror an external image into the cluster registry",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -183,7 +183,7 @@ func newImageInspect(a *ui.Attributes) *cobra.Command {
 		Short: "Static inspection: digest, size, scopes and warm coverage",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -206,7 +206,7 @@ func args0(cmd *cobra.Command) string {
 
 // createAndMaybeWait posts a create request and, with --wait, polls the
 // returned object until its phase is terminal (or ready for long-lived kinds).
-func createAndMaybeWait(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, path string, body map[string]any, what string) error {
+func createAndMaybeWait(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, path string, body map[string]any, what string) error {
 	var created map[string]any
 	if err := cl.Post(cmd.Context(), path, body, &created); err != nil {
 		return err

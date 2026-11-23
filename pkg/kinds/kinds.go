@@ -22,12 +22,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// Kind is one addressable kubeport resource across every spoke.
+// Kind is one addressable kubeport resource in the cluster.
 //
-// The hub keeps its own table rather than rediscovering each spoke: the table
-// is what lets `kpctl get devbox` answer identically on a cluster whose CRDs
-// are one minor version behind, and it is what `kpctl schema` is checked
-// against.
+// kp-apiserver keeps this table so `kpctl get devbox` answers consistently
+// without rediscovering CRDs on every call, and `kpctl schema` is checked
+// against it.
 type Kind struct {
 	// Name is the lowercase singular used on the command line, e.g. "devbox".
 	Name string
@@ -41,8 +40,8 @@ type Kind struct {
 	Plural string
 	// Namespaced reports whether the object lives in a tenant namespace.
 	Namespaced bool
-	// ClusterScopedKinds live in the system namespace even though their CRD
-	// is cluster-scoped on the spoke.
+	// ClusterScoped kinds live at cluster scope rather than inside a tenant
+	// workspace namespace.
 	ClusterScoped bool
 	// Aliases are alternate spellings accepted by the API.
 	Aliases []string
@@ -51,11 +50,11 @@ type Kind struct {
 // APIResource returns the dynamic-client address.
 func (k *Kind) APIResource() string { return k.Plural + "." + k.Group }
 
-// GVKString is "group/version/Kind", matching the spokes' KindList entries.
+// GVKString is "group/version/Kind".
 func (k *Kind) GVKString() string { return k.Group + "/" + k.Version + "/" + k.Kind }
 
 // Kinds is the complete table. Adding a CRD here is what makes it addressable
-// through the hub; a kind absent from this table is invisible to kpctl.
+// through kp-apiserver; a kind absent from this table is invisible to kpctl.
 var Kinds = []Kind{
 	// Workspace tenancy.
 	{Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspaces", ClusterScoped: true, Aliases: []string{"ws"}},
@@ -91,7 +90,7 @@ var Kinds = []Kind{
 	{Name: "benchmarksuite", Kind: "BenchmarkSuite", Group: "train.scclabs.dev", Version: "v1alpha1", Plural: "benchmarksuites", Namespaced: true, Aliases: []string{"benchmark", "bs"}},
 	// There is no TrainSweep object: a sweep is a field of TrainJobGroup
 	// (spec.sweep), so listing it here would advertise a kind no cluster can
-	// serve and every request for it would 404 at the spoke.
+	// serve and every request for it would 404.
 	{Name: "inferservice", Kind: "InferService", Group: "infer.scclabs.dev", Version: "v1alpha1", Plural: "inferservices", Namespaced: true, Aliases: []string{"infer", "serve", "isvc"}},
 
 	// Reinforcement learning.

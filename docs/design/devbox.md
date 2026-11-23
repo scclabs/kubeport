@@ -17,7 +17,7 @@
 ```mermaid
 graph TD
     User["开发者 / VS Code / kpctl"] -->|SSH 单端口路由| SSHGW["SSHGateway (:22/:2222)<br/>双跳认证 + HostKey 钉死"]
-    User -->|Web Terminal / Jupyter / TensorBoard| HTTPGW["七层 Gateway + kp-hub 鉴权"]
+    User -->|Web Terminal / Jupyter / TensorBoard| HTTPGW["七层 Gateway + kp-apiserver 鉴权"]
 
     subgraph "租户主命名空间 ({workspace})"
         CR["DevBox CR<br/>(GPU 规格 或 纯 CPU 规格)"] --> Ctrl["DevBoxReconciler<br/>(纯函数包 devboxpack)"]
@@ -53,7 +53,7 @@ modules/devbox/
 
 ### 3.1 `DevBoxSpec`（统一启停契约与全功能参数）
 
-> **契约统一修正**：早期代码中 `cli`/`hub` 的 `:stop`/`:start` 动作写入 `spec.suspend`，而 `DevBoxSpec` 仅定义了 `startSuspended`。现正式以 **`spec.suspend`** 作为运行期与创建期统一的挂起开关（与 `WorkspaceSpec.Suspend`、`TrainJobSpec.Suspend` 100% 对齐），保留 `startSuspended` 作为创建期向后兼容别名（准入或默认化阶段自动归一至 `spec.suspend`）。
+> **契约统一修正**：早期代码中 `cli`/`apiserver` 的 `:stop`/`:start` 动作写入 `spec.suspend`，而 `DevBoxSpec` 仅定义了 `startSuspended`。现正式以 **`spec.suspend`** 作为运行期与创建期统一的挂起开关（与 `WorkspaceSpec.Suspend`、`TrainJobSpec.Suspend` 100% 对齐），保留 `startSuspended` 作为创建期向后兼容别名（准入或默认化阶段自动归一至 `spec.suspend`）。
 
 | 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
 | :--- | :--- | :--- | :--- |
@@ -97,7 +97,7 @@ modules/devbox/
    - 将非 GPU 阶段留在 GPU 池内开 `0` 卡容器会占用 GPU 宿主机 CPU/内存，易造成多卡训练作业的资源碎片；
    - 因此推荐为纯 CPU 规格配置独立纯 CPU 辅助资源池（如 `cpu-aux` / `free`），并在 `POST /api/v1/devboxes/{name}:resize`（`kpctl devbox resize --pool <pool> --instance-type <flavor>`）中支持**同步变更 `spec.resourcePool` 与 `spec.instanceType`**。只要系统盘网络块存储在同可用区跨 CPU/GPU 节点互通，即可实现 CPU 轻量工作台 ↔ GPU 开发机的一键无损迁移。
 3. **零 GPU 显式隔离兜底**：当 `kubeutil.GPUs(it) == 0` 时，`devboxpack.PodWithPool` 自动注入 `NVIDIA_VISIBLE_DEVICES=void`（除非用户在 `spec.env` 中显式覆盖），确保即便在共享 GPU 节点池允许运行 0 卡实例时也绝不误暴露宿主机 GPU。
-4. **轻量工具箱与快捷入口上移至预设层**：原 `AICoder` 所需的工具箱镜像（预装 `rsync`/`huggingface-cli`/`modelscope`/`crane`/`kpctl`）作为标准 `ClusterImage`（`scopes: [devbox]`）提供；Web IDE/终端端口经 `extraPorts` 暴露；控制台顶栏快捷终端与免费池单人数量限制作为 Hub/Console 预设与池级配额策略实现，无需独立 CRD。
+4. **轻量工具箱与快捷入口上移至预设层**：原 `AICoder` 所需的工具箱镜像（预装 `rsync`/`huggingface-cli`/`modelscope`/`crane`/`kpctl`）作为标准 `ClusterImage`（`scopes: [devbox]`）提供；Web IDE/终端端口经 `extraPorts` 暴露；控制台顶栏快捷终端与免费池单人数量限制作为 Console 预设与池级配额策略实现，无需独立 CRD。
 
 ## 4. 全状态生命周期迁移表与在线改配（`resize`）时序
 

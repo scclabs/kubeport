@@ -16,7 +16,7 @@
 //
 // Modules never register each other's groups themselves: each cmd/ entrypoint
 // installs only the groups it reconciles, while shared tooling (testenv,
-// hub aggregator, kpctl) uses AddToScheme to see the whole platform.
+// apiserver, kpctl) uses AddToScheme to see the whole platform.
 package scheme
 
 import (

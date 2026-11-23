@@ -1,5 +1,5 @@
 /**
- * Volcengine Machine Learning Platform (MLP) Console Shell for Layer 1 & Layer 2:
+ * Volcengine Machine Learning Platform (MLP) Console Shell:
  *   - 48px Global Top Console Bar (`#ffffff`) with far-left hamburger menu (`☰`),
  *     brand wordmark, soft-blue `🏠 总览` pill, Volcengine project/tenant/workspace
  *     (`<ScopeDiamondIcon />`) and cluster/region (`<RegionPinIcon />`) switchers,
@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   APIError,
   clusterOverview,
-  hubVersion,
+  serverVersion,
   listClusters,
   listFull,
   storedKey,
@@ -158,7 +158,7 @@ export function App({ route }: { route: Route }) {
     try {
       const [clustersRes, versionRes, whoRes] = await Promise.allSettled([
         listClusters(),
-        hubVersion(),
+        serverVersion(),
         fetchWhoami(),
       ]);
       const resolvedVersion = versionRes.status === "fulfilled" ? versionRes.value : undefined;

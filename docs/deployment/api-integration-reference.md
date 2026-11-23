@@ -3,7 +3,7 @@
 本手册面向**将 KubePort 集成至自有 AI 平台、垂直 SaaS 应用、MLOps 流水线、Web 控制台、AI Agent 编排系统或商业算力分销后端的研发与集成团队**，完整定义 KubePort REST API（`/v1/...`）的全部功能领域接口、通用协议与鉴权体系、核心 JSON 请求/响应报文以及直连边缘数据面规范。
 
 > **接口边界与单集群契约说明**：
-> - **唯一对外对接面**：`kp-hub`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
+> - **唯一对外对接面**：`kp-apiserver`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
 > - 底层算力集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
 > - **开箱即用核心路由（已实现，以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`（含可配置 `brand` 标识，`--brand-name`/`--cli-binary`）、`/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`（返回本地逻辑集群视图）、`/v1/inventory`、**受管用户管理** `/v1/users*`（含 `:enable`/`:disable`/`:resetPassword`）、**规格参考定价管理** `/v1/pricing*`、`/v1/workspaces`（单一工作空间原语，含可选 `cohort` 与 `externalLabels`）、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、**使用情况与成本统计** `/v1/metering` & `/v1/workspaces/{workspace}/metering`（含 `byInstanceType`）、**面向 Layer 3 公有云的零定价原始物理计量 Outbox** `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`queues`、`rljobs`、`sandboxclaims`，均支持 `externalLabels` 透传与 `diagnosisCode` 投影）及 `/v1/apply`。
 
@@ -27,7 +27,7 @@
 
 | 凭证形态 | 适用场景 | 鉴权与验签机制 |
 | :--- | :--- | :--- |
-| **API Key（`kp_sk_...`）** | 第三方 SaaS 后端、CI/CD、AI Agent 自动化调用 | 经 `Authorization: Bearer kp_sk_...` 接入单集群无状态网关（或联邦 Hub），经 SHA-256 恒定时间哈希比对后，以 `Impersonate-User`/`Impersonate-Group` 交由集群 RBAC 授权（多集群持久化扩展可结合中心 `iam_bindings`）。 |
+| **API Key（`kp_sk_...`）** | 第三方 SaaS 后端、CI/CD、AI Agent 自动化调用 | 经 `Authorization: Bearer kp_sk_...` 接入单集群无状态 API Server（`kp-apiserver`），经 SHA-256 恒定时间哈希比对后，以 `Impersonate-User`/`Impersonate-Group` 交由集群 RBAC 授权。 |
 | **用户口令 / OIDC 令牌** | Web 控制台、人类工程师 `kpctl auth login` | 支持本地 bcrypt 账号密码登录与企业 OIDC PKCE 单点登录，返回 12 小时内存会话令牌（`kp_sess_...`），同样经 per-caller RBAC 模拟落权。 |
 | **15 分钟 Ed25519 STS JWT** | **直连集群边缘数据面**（SSH 终端、推理网关、日志/监控流、文件传输、安全沙箱执行） | 调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）签发限定单个 `workspace`、单资源与动作权限的短效 JWT；各边缘网关定期缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）实现**零外置库依赖离线验签**。 |
 
@@ -257,7 +257,7 @@ KubePort 合并原 `Tenant` 与 `Workspace` 为**单一集群级原语 `Workspac
 
 ### 2.8 域八：可观测性告警规则（控制面）
 
-（高频日志检索、硬件与 LLM 指标查询及沙箱化 PromQL/LogsQL 由直连边缘数据面承载，详见 [§4 直连边缘数据面规范](#4-直连边缘数据面规范零-hub-带宽瓶颈--零中心库依赖)）
+（高频日志检索、硬件与 LLM 指标查询及沙箱化 PromQL/LogsQL 由直连边缘数据面承载，详见 [§4 直连边缘数据面规范](#4-直连边缘数据面规范旁路-api-server--零外置库依赖)）
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
@@ -655,9 +655,9 @@ Content-Type: application/json
 
 ---
 
-## 4. 直连边缘数据面规范（旁路 API 网关 · 零外置库依赖）
+## 4. 直连边缘数据面规范（旁路 API Server · 零外置库依赖）
 
-遵循**“大带宽数据面不经过控制面 API 网关”**铁律，工作负载响应中的 `endpoints` 直接指向集群边缘数据面网关。各边缘网关本地缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）公钥集离线验证 15 分钟 Ed25519 STS JWT，即使 API 网关维护重启，边缘数据面依然零抖动运行（多集群扩展中无公网出口的私有 BYOC `TUNNEL` 集群自动透明回退经 `kp-hub` mTLS 反向隧道转发）：
+遵循**“大带宽数据面不经过控制面 API Server”**铁律，工作负载响应中的 `endpoints` 直接指向集群边缘数据面网关。各边缘网关本地缓存 `GET /.well-known/jwks.json`（兼容别名 `/v1/.well-known/jwks.json`）公钥集离线验证 15 分钟 Ed25519 STS JWT，即使 API Server 维护重启，边缘数据面依然零抖动运行：
 
 ### 4.1 边缘可观测性网关（`kp-o11y-gateway`：VictoriaLogs + VictoriaMetrics）
 
@@ -674,5 +674,5 @@ Content-Type: application/json
 | :--- | :--- | :--- |
 | **Edge SSH Gateway（`sshpiperd`）** | `devBox.endpoints.sshHost:sshPort` | 单端口用户名路由（`{ws}.{box}`），双跳公钥鉴权 + 后端 HostKey 钉死防 MITM；Web Terminal 与 `extraPorts` 预览链接凭 15 分钟 Ed25519 STS JWT 离线验签直连。 |
 | **Edge Inference Gateway（Envoy / Gateway API）** | `inferenceService.endpoints.externalApiUrl` | 绑定集群推理网关域名，边缘校验推理 API Key 或 STS JWT，支持 Stable/Canary 流量权重切分与 600s SSE 流式零缓冲。 |
-| **Edge File Transfer（`kp-fileagent`）** | `kp-hub` 边缘代理或隧道端点 | 按需 `<1s` 唤醒、空闲 30m 缩至 0，提供 `Range` 断点续传与 Tar-Slip 安全防护流式读写。 |
+| **Edge File Transfer（`kp-fileagent`）** | `kp-apiserver` 代理或边缘端点 | 按需 `<1s` 唤醒、空闲 30m 缩至 0，提供 `Range` 断点续传与 Tar-Slip 安全防护流式读写。 |
 | **Edge Sandbox Exec（`sandbox-agent`）** | `sandboxClaim.endpoints.execUrl` | 持 15 分钟 STS JWT 直连 `POST {execUrl}/exec`（支持超时进程组 `-pgid` 熔断）与 `PUT\|GET {execUrl}/files`，用完即毁零残留。 |

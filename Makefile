@@ -46,9 +46,9 @@ LDFLAGS  := -s -w \
 	-X $(MODULE)/pkg/version.Version=$(TAG) \
 	-X $(MODULE)/pkg/version.Commit=$(COMMIT) \
 	-X $(MODULE)/pkg/version.BuildDate=$(BUILD_DATE) \
-	-X $(MODULE)/hub.Version=$(TAG)
+	-X $(MODULE)/apiserver.Version=$(TAG)
 
-BINARIES := kpctl kp-hub kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload image-helper
+BINARIES := kpctl kp-apiserver kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload image-helper
 
 .PHONY: all
 all: fmt vet generate manifests build
@@ -71,14 +71,14 @@ build: web ## Build every binary into bin/.
 	@for b in $(BINARIES); do \
 		echo "building bin/$$b"; \
 		tags=""; \
-		if [ "$$b" = "kp-hub" ] && [ -f web/console/dist/index.html ]; then tags="-tags console"; fi; \
+		if [ "$$b" = "kp-apiserver" ] && [ -f web/console/dist/index.html ]; then tags="-tags console"; fi; \
 		CGO_ENABLED=0 $(GO) build $(GOFLAGS) $$tags -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b || exit 1; \
 	done
 
 # The web/ lockfile is bun.lock, so bun is preferred; npm works too and is what
 # a contributor without bun will have.
 .PHONY: web
-web: ## Build the console bundle into web/dist and sync to web/console/dist (embedded into kp-hub).
+web: ## Build the console bundle into web/dist and sync to web/console/dist (embedded into kp-apiserver).
 	@if command -v bun >/dev/null 2>&1; then \
 		(cd web && bun install --frozen-lockfile && bun run build); \
 	elif command -v npm >/dev/null 2>&1; then \
@@ -90,7 +90,7 @@ web: ## Build the console bundle into web/dist and sync to web/console/dist (emb
 	@rm -rf web/console/dist && cp -R web/dist web/console/dist
 
 .PHONY: web-dev
-web-dev: ## Run the console dev server against a local hub.
+web-dev: ## Run the console dev server against a local kp-apiserver.
 	@cd web && { command -v bun >/dev/null 2>&1 && bun install && bun run dev; } || npm install --no-package-lock && npm run dev
 
 .PHONY: test-web
@@ -102,9 +102,9 @@ test-web: ## Console unit tests (manifest building, name rules); needs bun.
 		exit 0; \
 	fi
 
-.PHONY: run-hub
-run-hub: ## Run kp-hub locally.
-	$(GO) run ./cmd/kp-hub
+.PHONY: run-apiserver
+run-apiserver: ## Run kp-apiserver locally.
+	$(GO) run ./cmd/kp-apiserver
 
 .PHONY: run-kpctl
 run-kpctl: ## Run kpctl locally.
@@ -127,7 +127,7 @@ manifests: $(CONTROLLER_GEN) ## Render CRDs into the cluster chart (also the env
 	@cd $(APIS_DIR) && $(CONTROLLER_GEN) crd paths=./... \
 		output:crd:artifacts:config=$(CURDIR)/$(CRD_DIR)
 	$(CONTROLLER_GEN) rbac:roleName=kubeport-controller \
-		paths=./modules/... paths=./hub/... \
+		paths=./modules/... paths=./apiserver/... \
 		output:rbac:artifacts:config=$(RBDIR)
 
 ##@ Testing
@@ -161,7 +161,7 @@ endif
 # ./test/... is in scope because the composition test that boots every module in
 # one manager lives outside modules/ — the boundary rule forbids a module
 # importing its siblings, so the place all eleven are composed has to be here.
-INTEGRATION_SCOPE := ./modules/... ./hub/... ./test/...
+INTEGRATION_SCOPE := ./modules/... ./apiserver/... ./test/...
 PACKAGES_WITH_TESTS = $(GO) list $(if $(1),-tags=$(1)) -f \
 	'{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $(INTEGRATION_SCOPE)
 INTEGRATION_PKGS = $(shell comm -13 \
@@ -223,7 +223,7 @@ $(SETUP_ENVTEST): | $(LOCALBIN)
 
 .PHONY: images
 images: ## Build multi-arch-free local images for every component.
-	@for b in kp-hub kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload; do \
+	@for b in kp-apiserver kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload; do \
 		docker build --build-arg BIN=$$b --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/$$b:$(TAG) . || exit 1; \
 	done
 	docker build -f Dockerfile.image-helper --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/image-helper:$(TAG) .

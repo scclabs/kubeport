@@ -26,7 +26,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
@@ -67,7 +67,7 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 		Short: "Create a devbox",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -164,7 +164,7 @@ func newDevboxLifecycle(a *ui.Attributes, verb string) *cobra.Command {
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -184,7 +184,7 @@ func newDevboxLifecycle(a *ui.Attributes, verb string) *cobra.Command {
 	}
 }
 
-// verbAction maps a CLI verb onto the hub's action vocabulary. They happen to
+// verbAction maps a CLI verb onto kp-apiserver's action vocabulary. They happen to
 // share names; keeping the function means a future verb that does not (such as
 // a `hibernate` alias) has one place to land.
 func verbAction(verb string) string {
@@ -203,7 +203,7 @@ func newDevboxResize(a *ui.Attributes) *cobra.Command {
 		Short: "Change the instance type (and optionally resource pool), including between CPU and GPU pools",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -231,7 +231,7 @@ func newDevboxSSH(a *ui.Attributes) *cobra.Command {
 		Short: "Open an SSH session (or run a command) through the cluster gateway",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -311,7 +311,7 @@ func newLogsCommand(a *ui.Attributes, plural, short string) *cobra.Command {
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}

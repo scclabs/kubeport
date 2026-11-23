@@ -17,7 +17,7 @@
 // Storage. Binds parallel filesystems (Lustre/GPFS/NFS), cloud disks, object buckets and read-only public datasets into workloads.
 //
 // The module owns the storage.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package storage
 
 // ModuleName is the module's directory name; it identifies installers,

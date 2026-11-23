@@ -181,7 +181,7 @@ func TestRecordNameIsStablePerPeriod(t *testing.T) {
 		t.Fatalf("RecordNameFor = %q, want %q", got, want)
 	}
 	// Records live in the tenant's own namespace, so the name does not repeat
-	// the workspace; the cluster prefix is what keeps two spokes apart.
+	// the workspace; the cluster prefix keeps distinct clusters apart.
 	spec := meteringv1alpha1.UsageRecordSpec{
 		Workspace: "acme", WorkloadKind: "DevBox", WorkloadName: "box",
 		Metric: meteringv1alpha1.MetricCPUHour, WindowStart: metav1.NewTime(t0),
@@ -189,7 +189,7 @@ func TestRecordNameIsStablePerPeriod(t *testing.T) {
 	if a, b := RecordName(&spec), RecordNameForCluster(&spec, ""); a != b {
 		t.Fatalf("an empty cluster must not change the name: %q vs %q", a, b)
 	}
-	if c := RecordNameForCluster(&spec, "spoke-a"); !strings.HasPrefix(c, "spoke-a-devbox-box-cpu-hour-") {
+	if c := RecordNameForCluster(&spec, "cluster-a"); !strings.HasPrefix(c, "cluster-a-devbox-box-cpu-hour-") {
 		t.Fatalf("cluster-qualified name = %q", c)
 	}
 

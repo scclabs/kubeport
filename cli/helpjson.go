@@ -325,7 +325,7 @@ func sliceDefault(raw string) []string {
 // MarkFlagRequired (recorded as the bash-completion annotation), the
 // RequiredAnnotation for conditionally required flags, and a "(required)"
 // marker in the help text — which several kpctl commands use because a
-// missing value is diagnosed by kp-hub, with a better hint than cobra's.
+// missing value is diagnosed by kp-apiserver, with a better hint than cobra's.
 func flagRequired(f *pflag.Flag) bool {
 	if _, ok := f.Annotations[cobra.BashCompOneRequiredFlag]; ok {
 		return true

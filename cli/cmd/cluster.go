@@ -20,7 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
@@ -41,7 +41,7 @@ func newClusterList(a *ui.Attributes) *cobra.Command {
 		Short: "List every registered cluster with health and inventory",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -91,7 +91,7 @@ func newClusterStatus(a *ui.Attributes) *cobra.Command {
 		Short: "Show one cluster's connection health, inventory and free capacity",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -130,21 +130,19 @@ func newClusterStatus(a *ui.Attributes) *cobra.Command {
 // newClusterCapacity reports the per-flavor startable count the scheduler and
 // the console use to answer "where can this job start right now".
 //
-// It reads the hub's inventory cache (a cross-cluster SharedInformer), not the
-// clusters themselves: the answer is meant to be cheap enough to poll, and a
-// fleet-wide fan-out per poll would not be.
+// It reads kp-apiserver's inventory cache (SharedInformers), rather than
+// re-listing all cluster objects on every poll.
 func newClusterCapacity(a *ui.Attributes) *cobra.Command {
 	var gpuType string
 	var minStartable int32
 	c := &cobra.Command{
 		Use:   "capacity [CLUSTER]",
-		Short: "Show per-flavor startable capacity, across clusters or for one",
-		Long: "Show how many more instances of each flavor can start right now.\n\n" +
-			"With no argument the answer spans every cluster (sorted so the\n" +
-			"largest cluster first); with a CLUSTER argument it covers only that one.",
+		Short: "Show per-flavor startable capacity for the cluster",
+		Long: "Show how many more instances of each flavor can start right now\n" +
+			"in the target cluster.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -203,7 +201,7 @@ func newClusterCapacity(a *ui.Attributes) *cobra.Command {
 	return c
 }
 
-// capacityCluster mirrors the hub's per-cluster inventory response.
+// capacityCluster mirrors kp-apiserver's per-cluster inventory response.
 type capacityCluster struct {
 	Cluster      string `json:"cluster"`
 	Synced       bool   `json:"synced"`

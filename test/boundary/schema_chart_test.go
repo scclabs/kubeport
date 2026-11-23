@@ -53,7 +53,7 @@ type typeMeta struct {
 // kind invents its fields. The chart's CRDs are the definition of "a kind this
 // product has", which makes them the right thing to hold both pkg/schema and
 // pkg/kinds against: adding or renaming a CRD without updating them fails here
-// rather than in a tenant's manifest or a 404 from a spoke API server.
+// rather than in a tenant's manifest or a 404 from the API server.
 func TestSchemaCatalogCoversTheChart(t *testing.T) {
 	root := repoRoot(t)
 	crds, err := filepath.Glob(filepath.Join(root, "charts", "kp-cluster", "crds", "*.yaml"))

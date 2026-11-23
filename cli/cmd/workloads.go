@@ -21,7 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
@@ -49,7 +49,7 @@ func newTrainSubmit(a *ui.Attributes) *cobra.Command {
 		Short: "Submit a training job from a manifest or a JSON/YAML body",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -80,7 +80,7 @@ func newWorkloadAction(a *ui.Attributes, plural, verb string) *cobra.Command {
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -114,7 +114,7 @@ func newBenchmark(a *ui.Attributes) *cobra.Command {
 		Short: "Run a multi-step scale benchmark (e.g. 8 → 64 → 256 → 1024 cards)",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -152,7 +152,7 @@ func newInferDeploy(a *ui.Attributes) *cobra.Command {
 		Short: "Deploy a model serving endpoint",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -174,7 +174,7 @@ func newInferScale(a *ui.Attributes) *cobra.Command {
 		Short: "Set the replica count, including 0 to stop billing",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -198,7 +198,7 @@ func newInferRollout(a *ui.Attributes) *cobra.Command {
 		Short: "Start a controlled canary or rolling upgrade",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -261,7 +261,7 @@ func newSandboxClaim(a *ui.Attributes) *cobra.Command {
 		Short: "Claim a sandbox from a warm pool",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -301,7 +301,7 @@ func newSandboxExec(a *ui.Attributes) *cobra.Command {
 		Short: "Execute a command inside a claimed sandbox",
 		Args:  cobra.MinimumNArgs(2),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -319,7 +319,7 @@ func newSandboxExec(a *ui.Attributes) *cobra.Command {
 //
 // The payload crosses the wire as a tar stream, because that is the one file
 // tool every sandbox image has: no sftp, no shared mount, and `cp` cannot
-// carry a directory. The hub re-emits the tar entry by entry so the sandbox
+// carry a directory. kp-apiserver re-emits the tar entry by entry so the sandbox
 // only ever sees names it has vetted.
 func newSandboxTransfer(a *ui.Attributes, verb string) *cobra.Command {
 	usage := verb + " CLAIM LOCAL REMOTE"
@@ -338,7 +338,7 @@ Remote paths are absolute and address the sandbox's own filesystem, so
 (download). Download without LOCAL writes to the local basename.`,
 		Args: argCheck,
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -363,7 +363,7 @@ func newSandboxRelease(a *ui.Attributes) *cobra.Command {
 		Short: "Release a claim back to the pool",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}

@@ -16,7 +16,7 @@
 //
 // It lives in pkg/ rather than cli/ because three consumers need the same
 // answer: `kpctl schema` for an agent authoring a manifest, the MCP server for
-// its tool descriptions, and `kp-hub`'s OpenAPI document for anything speaking
+// its tool descriptions, and `kp-apiserver`'s OpenAPI document for anything speaking
 // HTTP. A second copy would drift, and the drift would reach the caller who is
 // least able to notice it.
 package schema

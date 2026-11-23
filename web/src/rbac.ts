@@ -9,7 +9,7 @@
  *     Models/Datasets, Images, SSH Keys/Routes, Metering) and switches across
  *     permitted Workspaces.
  *
- * All enforcement still lives server-side in `kp-hub` and Kubernetes RBAC; this
+ * All enforcement still lives server-side in `kp-apiserver` and Kubernetes RBAC; this
  * module shapes navigation, scope switchers, and mutation controls so each
  * persona gets a tailored console without hitting preventable 403/400 errors.
  */

@@ -1,0 +1,208 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package inventory
+
+import (
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+)
+
+var listKinds = map[schema.GroupVersionResource]string{
+	gvrByKind[KindInstanceType]: "InstanceTypeList",
+	gvrByKind[KindResourcePool]: "ResourcePoolList",
+}
+
+func flavor(name string, gpus int64, gpuType string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"cpu": int64(8), "memory": "64Gi"},
+	}}
+	u.SetAPIVersion("workspace.scclabs.dev/v1alpha1")
+	u.SetKind("InstanceType")
+	u.SetName(name)
+	if gpus > 0 {
+		_ = unstructured.SetNestedField(u.Object, gpus, "spec", "gpu")
+	}
+	if gpuType != "" {
+		_ = unstructured.SetNestedField(u.Object, gpuType, "spec", "gpuType")
+	}
+	return u
+}
+
+func pool(name string, freeGPU, healthy int64, flavors ...string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{}}
+	u.SetAPIVersion("workspace.scclabs.dev/v1alpha1")
+	u.SetKind("ResourcePool")
+	u.SetName(name)
+	_ = unstructured.SetNestedStringSlice(u.Object, flavors, "spec", "instanceTypes")
+	_ = unstructured.SetNestedField(u.Object, freeGPU, "status", "freeGPU")
+	_ = unstructured.SetNestedField(u.Object, healthy, "status", "healthyNodes")
+	return u
+}
+
+func fakeClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objs...)
+}
+
+// subscribeAndWait is the common setup; it fails the test rather than returning
+// an error because every caller needs a synced cache to assert anything.
+func subscribeAndWait(t *testing.T, c *Cache, cluster string, objs ...runtime.Object) {
+	t.Helper()
+	c.Subscribe(cluster, 1, fakeClient(objs...))
+	if !c.WaitForSync(t.Context(), cluster, 5*time.Second) {
+		t.Fatalf("cache for %s did not sync", cluster)
+	}
+}
+
+// TestListIsPerKind is the regression test for a cache that reported
+// InstanceTypes for every kind: each kind needs its own informer store.
+func TestListIsPerKind(t *testing.T) {
+	c := New()
+	defer c.Close()
+	subscribeAndWait(t, c, "east",
+		flavor("a100", 8, "nvidia"),
+		flavor("2c4g", 0, ""),
+		pool("gpu-pool", 16, 4, "a100"),
+	)
+
+	if got := len(c.List("east", KindInstanceType)); got != 2 {
+		t.Fatalf("InstanceType entries = %d, want 2", got)
+	}
+	if got := len(c.List("east", KindResourcePool)); got != 1 {
+		t.Fatalf("ResourcePool entries = %d, want 1", got)
+	}
+	for _, e := range c.List("east", KindResourcePool) {
+		if e.Object["kind"] != "ResourcePool" {
+			t.Fatalf("ResourcePool list returned a %v", e.Object["kind"])
+		}
+	}
+}
+
+func TestAvailabilityDividesFreeGPUByFlavorShape(t *testing.T) {
+	c := New()
+	defer c.Close()
+	subscribeAndWait(t, c, "east",
+		flavor("a100", 8, "nvidia"),
+		flavor("2c4g", 0, ""),
+		pool("gpu-pool", 16, 4, "a100", "2c4g"),
+	)
+
+	byFlavor := map[string]FlavorAvailability{}
+	for _, a := range c.Availability("east") {
+		byFlavor[a.Flavor] = a
+	}
+
+	// 16 free cards / 8 per instance: two more 8-GPU jobs fit.
+	if got := byFlavor["a100"].Startable; got != 2 {
+		t.Fatalf("a100 startable = %d, want 2", got)
+	}
+	if got := byFlavor["a100"].GPUs; got != 8 {
+		t.Fatalf("a100 gpus = %d", got)
+	}
+	// A CPU-only flavor is limited by nodes, not cards.
+	if got := byFlavor["2c4g"].Startable; got != 4 {
+		t.Fatalf("2c4g startable = %d, want 4", got)
+	}
+	// The free-GPU count is per pool, so it is reported once per flavor row
+	// rather than silently divided among them.
+	if got := byFlavor["2c4g"].FreeGPU; got != 16 {
+		t.Fatalf("2c4g freeGPU = %d, want 16", got)
+	}
+}
+
+func TestAvailabilityIgnoresUnknownFlavor(t *testing.T) {
+	c := New()
+	defer c.Close()
+	// The pool references a flavor that does not exist yet. That is a real
+	// state during bootstrap; it must not panic or invent capacity.
+	subscribeAndWait(t, c, "east", pool("gpu-pool", -4, 2, "ghost"))
+
+	got := c.Availability("east")
+	if len(got) != 1 || got[0].Flavor != "ghost" || got[0].Startable != 0 || got[0].FreeGPU != 0 {
+		t.Fatalf("unknown flavor = %+v, want Startable=0 and clamped FreeGPU=0", got)
+	}
+}
+
+func TestResubscribeReplacesAndSameGenerationIsNoop(t *testing.T) {
+	c := New()
+	defer c.Close()
+	subscribeAndWait(t, c, "east", flavor("old", 8, "nvidia"))
+
+	// Same generation: the existing informer is kept, so the new content must
+	// not appear. This is what makes subscribing on every dial cheap.
+	c.Subscribe("east", 1, fakeClient(flavor("ignored", 8, "nvidia")))
+	time.Sleep(50 * time.Millisecond)
+	if names := namesOf(c.List("east", KindInstanceType)); len(names) != 1 || names[0] != "old" {
+		t.Fatalf("same-generation subscribe changed the cache: %v", names)
+	}
+
+	// A newer generation replaces the informers, e.g. after a client reload.
+	c.Subscribe("east", 2, fakeClient(flavor("new", 8, "nvidia")))
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if names := namesOf(c.List("east", KindInstanceType)); len(names) == 1 && names[0] == "new" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("generation 2 never replaced generation 1: %v", namesOf(c.List("east", KindInstanceType)))
+}
+
+func TestUnsubscribeAndStatus(t *testing.T) {
+	c := New()
+	defer c.Close()
+	if synced, err := c.Status("nowhere"); synced || err == nil {
+		t.Fatal("an unwatched cluster must report not-synced with a reason")
+	}
+
+	subscribeAndWait(t, c, "east", flavor("a100", 8, "nvidia"))
+	if !c.Synced("east") {
+		t.Fatal("cluster should be synced")
+	}
+
+	c.Unsubscribe("east")
+	if c.Synced("east") {
+		t.Fatal("an unsubscribed cluster must not report synced")
+	}
+	if got := c.List("east", KindInstanceType); got != nil {
+		t.Fatalf("unsubscribed cluster still has entries: %v", got)
+	}
+	if got := c.Clusters(); len(got) != 0 {
+		t.Fatalf("clusters after unsubscribe = %v", got)
+	}
+}
+
+func TestClustersSorted(t *testing.T) {
+	c := New()
+	defer c.Close()
+	subscribeAndWait(t, c, "west")
+	subscribeAndWait(t, c, "east")
+	got := c.Clusters()
+	if len(got) != 2 || got[0] != "east" || got[1] != "west" {
+		t.Fatalf("clusters = %v, want sorted [east west]", got)
+	}
+}
+
+func namesOf(entries []Entry) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Name)
+	}
+	return out
+}

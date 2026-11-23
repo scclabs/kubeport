@@ -157,8 +157,8 @@ func RecordName(spec *meteringv1alpha1.UsageRecordSpec) string {
 // whose workspaces carry the same billable name — every workspace has a
 // "devbox" — and whose windows start in the same hour would otherwise collide,
 // and the second Create would be silently dropped as AlreadyExists. The
-// cluster part makes the name unique where it has to be; the hub still keys
-// its fan-out on spec.workspace, not on the name.
+// cluster part makes the name unique where it has to be; kp-apiserver still
+// keys its queries on spec.workspace, not on the name.
 func RecordNameForCluster(spec *meteringv1alpha1.UsageRecordSpec, cluster string) string {
 	return RecordNameFor(cluster, spec.WorkloadKind, spec.WorkloadName, spec.Metric, spec.WindowStart.Time)
 }

@@ -19,7 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
@@ -34,26 +34,38 @@ func NewAuthCommand(a *ui.Attributes) *cobra.Command {
 }
 
 func newAuthLogin(a *ui.Attributes) *cobra.Command {
-	var hub, key, user, password string
+	var server, legacyHub, key, user, password string
 	c := &cobra.Command{
 		Use:   "login",
-		Short: "Store the hub endpoint and a credential",
-		Long: `Store the hub endpoint and a credential.
+		Short: "Store the API server endpoint and a credential",
+		Long: `Store the API server endpoint and a credential.
 
 Two credentials work:
 
   --api-key kp_sk_...        a long-lived machine key, written to the config file
-  --user NAME --password ... a person's login ("name@tenant"); the hub returns a
-                             short-lived session token, still stored in the config
+  --user NAME --password ... a person's login ("name@tenant"); kp-apiserver returns
+                             a short-lived session token, still stored in the config
 
 The second is what a human uses; the first is what CI uses.`,
 		Args: noArgs,
 		RunE: newRunE(a, func(c *cobra.Command) error {
-			if hub == "" {
-				hub = a.HubURL
+			if server == "" {
+				server = legacyHub
 			}
-			if hub == "" {
-				hub = os.Getenv(ui.EnvHubURL)
+			if server == "" {
+				server = a.ServerURL
+			}
+			if server == "" {
+				server = a.LegacyHubURL
+			}
+			if server == "" {
+				server = os.Getenv(ui.EnvServer)
+			}
+			if server == "" {
+				server = os.Getenv("KP_API_URL")
+			}
+			if server == "" {
+				server = os.Getenv(ui.EnvHubURL)
 			}
 			if password == "" {
 				password = os.Getenv("KP_PASSWORD")
@@ -64,11 +76,11 @@ The second is what a human uses; the first is what CI uses.`,
 					key = os.Getenv(ui.EnvAPIKey)
 				}
 			}
-			if hub == "" {
+			if server == "" {
 				return &ui.Error{
-					Code:    "MISSING_HUB",
-					Message: "--hub is required",
-					Hint:    "run `kpctl auth login --hub https://hub.example --api-key kp_sk_...`",
+					Code:    "MISSING_SERVER",
+					Message: "--server is required",
+					Hint:    "run `kpctl auth login --server https://api.example --api-key kp_sk_...`",
 				}
 			}
 			token := key
@@ -87,7 +99,7 @@ The second is what a human uses; the first is what CI uses.`,
 					Hint:    "the login form is name@tenant; an API key starts with kp_sk_",
 				}
 			case key == "":
-				sess, err := hubapi.Login(c.Context(), hub, user, password)
+				sess, err := apiclient.Login(c.Context(), server, user, password)
 				if err != nil {
 					return err
 				}
@@ -111,17 +123,19 @@ The second is what a human uses; the first is what CI uses.`,
 					entry = &ui.Context{}
 					cfg.Contexts[targetCtx] = entry
 				}
-				entry.HubURL, entry.APIKey = hub, token
+				entry.ServerURL, entry.APIKey = server, token
+				entry.HubURL = ""
 				if cfg.CurrentContext == "" || a.RequestedContext() != "" {
 					cfg.CurrentContext = targetCtx
 				}
 			} else {
-				cfg.HubURL, cfg.APIKey = hub, token
+				cfg.ServerURL, cfg.APIKey = server, token
+				cfg.HubURL = ""
 			}
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
 			}
-			out := map[string]any{"hubURL": hub, "loggedIn": true}
+			out := map[string]any{"serverURL": server, "loggedIn": true}
 			if targetCtx != "" {
 				out["context"] = targetCtx
 			}
@@ -134,7 +148,9 @@ The second is what a human uses; the first is what CI uses.`,
 			return emit(a, out)
 		}),
 	}
-	c.Flags().StringVar(&hub, "hub", "", "kp-hub base URL")
+	c.Flags().StringVar(&server, "server", "", "kp-apiserver base URL")
+	c.Flags().StringVar(&legacyHub, "hub", "", "deprecated alias for --server")
+	_ = c.Flags().MarkHidden("hub")
 	c.Flags().StringVar(&key, "api-key", "", "API key (kp_sk_...)")
 	c.Flags().StringVar(&user, "user", "", "account login, name@tenant")
 	c.Flags().StringVar(&password, "password", "", "account password (prefer KP_PASSWORD in a shell history)")
@@ -155,17 +171,21 @@ func newAuthLogout(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// End the hub-side session too, so a copied config is dead even
+			// End the server-side session too, so a copied config is dead even
 			// before it is cleared locally. A key cannot be revoked this way;
 			// an operator rotates it in the key file.
 			if entry != nil {
-				if entry.HubURL != "" && entry.APIKey != "" {
-					_ = hubapi.Logout(c.Context(), entry.HubURL, entry.APIKey)
+				if ep := entry.Endpoint(); ep != "" && entry.APIKey != "" {
+					_ = apiclient.Logout(c.Context(), ep, entry.APIKey)
 				}
 				entry.APIKey = ""
 			} else {
-				if cfg.HubURL != "" && cfg.APIKey != "" {
-					_ = hubapi.Logout(c.Context(), cfg.HubURL, cfg.APIKey)
+				ep := cfg.ServerURL
+				if ep == "" {
+					ep = cfg.HubURL
+				}
+				if ep != "" && cfg.APIKey != "" {
+					_ = apiclient.Logout(c.Context(), ep, cfg.APIKey)
 				}
 				cfg.APIKey = ""
 			}
@@ -192,17 +212,17 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			hubURL, apiKey, cluster, workspace := a.Effective(cfg)
+			serverURL, apiKey, cluster, workspace := a.Effective(cfg)
 			masked := ""
 			if len(apiKey) > 8 {
 				masked = apiKey[:8] + "..." + apiKey[len(apiKey)-4:]
 			}
 			out := map[string]any{
-				"hubURL":    hubURL,
+				"serverURL": serverURL,
 				"cluster":   cluster,
 				"workspace": workspace,
 				"apiKey":    masked,
-				"linked":    hubURL != "" && apiKey != "",
+				"linked":    serverURL != "" && apiKey != "",
 			}
 			if ctxName != "" {
 				out["context"] = ctxName
@@ -211,7 +231,7 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 			// authorization decision uses, and it is what attributes a key or
 			// an audit record to a person.
 			if out["linked"] == true {
-				cl, err := hubapi.NewClient(a)
+				cl, err := apiclient.NewClient(a)
 				if err == nil {
 					var me struct {
 						User       string   `json:"user"`
@@ -251,7 +271,7 @@ func newAuthToken(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{
 					Code:    "NO_CREDENTIALS",
 					Message: "no API key configured",
-					Hint:    "run `kpctl auth login --hub URL --api-key kp_sk_...` or set KP_API_KEY",
+					Hint:    "run `kpctl auth login --server URL --api-key kp_sk_...` or set KP_API_KEY",
 				}
 			}
 			if a.Agent || (a.Output != "" && a.Output != "table") {
@@ -265,20 +285,19 @@ func newAuthToken(a *ui.Attributes) *cobra.Command {
 
 // newAuthSTS builds `kpctl auth sts`.
 //
-// External callers never talk directly to spoke Kubernetes API servers; for
-// data-plane access (SSH gateway, inference proxy, S3/object storage, file
-// agent) kp-hub mints a short-lived Ed25519 JWT bounded to the caller's
-// authorized cluster and workspace, verified offline by spoke gateways via
+// For data-plane access (SSH gateway, inference proxy, S3/object storage, file
+// agent), kp-apiserver mints a short-lived Ed25519 JWT bounded to the caller's
+// authorized cluster and workspace, verified offline by data-plane gateways via
 // /.well-known/jwks.json.
 func newAuthSTS(a *ui.Attributes) *cobra.Command {
 	var audience, scope, resource string
 	var ttlSeconds int64
 	c := &cobra.Command{
 		Use:   "sts",
-		Short: "Mint a short-lived Ed25519 STS JWT for spoke data-plane access",
+		Short: "Mint a short-lived Ed25519 STS JWT for data-plane gateway access",
 		Args:  noArgs,
 		RunE: newRunE(a, func(c *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -315,7 +334,7 @@ func newAuthSTS(a *ui.Attributes) *cobra.Command {
 	c.Flags().StringVar(&audience, "audience", "", "target data-plane audience (e.g. ssh-gateway, inference, fileagent)")
 	c.Flags().StringVar(&scope, "scope", "", "data-plane capability scope (e.g. ssh:connect, files:rw)")
 	c.Flags().StringVar(&resource, "resource", "", "optional target resource name")
-	c.Flags().Int64Var(&ttlSeconds, "ttl", 0, "token lifetime in seconds (bounded by hub maximum)")
+	c.Flags().Int64Var(&ttlSeconds, "ttl", 0, "token lifetime in seconds (bounded by server maximum)")
 	return c
 }
 

@@ -2,7 +2,7 @@
 
 本指南基于 KubePort **“算存正交解耦、全链路共享存储零迁移”**的核心设计，带您走通从**开通隔离工作空间、启动持久化开发机、增量快照固化镜像、提交多机分布式训练，到零重打包上线推理服务**的完整闭环。
 
-> **统一接入入口说明**：KubePort 随集群部署无状态 `kp-hub` API 网关，统一提供 Google AIP `/v1` REST API、`kpctl` CLI / MCP 与内嵌 Web 控制台，底层 Kubernetes Operator 与 CRD 由控制面内部编排，不对外裸露直连。下文同步提供 **`kpctl` CLI** 与 **`kp-hub` REST API** 两种标准外部调用方式（完整 API 契约详见 [第三方接口对接总览](../deployment/api-integration-reference.md)）。
+> **统一接入入口说明**：KubePort 随集群部署无状态 `kp-apiserver` REST API Server，统一提供 Google AIP `/v1` REST API、`kpctl` CLI / MCP 与内嵌 Web 控制台，底层 Kubernetes Operator 与 CRD 由控制面内部编排，不对外裸露直连。下文同步提供 **`kpctl` CLI** 与 **`kp-apiserver` REST API** 两种标准外部调用方式（完整 API 契约详见 [第三方接口对接总览](../deployment/api-integration-reference.md)）。
 
 ## 1. 零数据迁移闭环流概览
 
@@ -16,19 +16,19 @@ graph LR
 
 ## 2. 第一步：确认离散可启动槽位并初始化工作空间
 
-登录 `kp-hub` API 网关并查询集群各硬件规格的**真实离散可启动实例数**（按每台物理节点剩余槽位精确计算，避免碎片化导致 Pending）：
+登录 `kp-apiserver` 并查询集群各硬件规格的**真实离散可启动实例数**（按每台物理节点剩余槽位精确计算，避免碎片化导致 Pending）：
 
 - **使用 `kpctl` CLI**：
   ```console
-  $ kpctl auth login --hub https://hub.kubeport.internal --user alice@acme
+  $ kpctl auth login --server https://api.kubeport.internal --user alice@acme
   # 如管理多个独立集群，可通过 kpctl config use-context 切换目标集群
   $ kpctl cluster capacity
   $ kpctl apply -f workspace.yaml
   $ kpctl --workspace team-nlp sshkey add -f ./id_ed25519.pub --name workstation-key
   ```
-- **等价 `kp-hub` REST API（`POST /v1/workspaces`）**：
+- **等价 `kp-apiserver` REST API（`POST /v1/workspaces`）**：
   ```bash
-  curl -X POST https://hub.kubeport.internal/v1/workspaces \
+  curl -X POST https://api.kubeport.internal/v1/workspaces \
     -H "Authorization: Bearer ${KP_TOKEN}" \
     -H "Content-Type: application/json" \
     -d '{
@@ -60,9 +60,9 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
       --wait
   $ kpctl --workspace team-nlp devbox ssh qwen-dev
   ```
-- **等价 `kp-hub` REST API（`POST /v1/workspaces/team-nlp/devboxes`）**：
+- **等价 `kp-apiserver` REST API（`POST /v1/workspaces/team-nlp/devboxes`）**：
   ```bash
-  curl -X POST "https://hub.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
+  curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
     -H "Authorization: Bearer ${KP_TOKEN}" \
     -H "Idempotency-Key: devbox-qwen-dev-001" \
     -H "Content-Type: application/json" \
@@ -92,9 +92,9 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
       --target harbor.kubeport.internal/team-nlp/qwen-train:v1 \
       --wait
   ```
-- **等价 `kp-hub` REST API（`POST /v1/workspaces/team-nlp/imagebuilds`）**：
+- **等价 `kp-apiserver` REST API（`POST /v1/workspaces/team-nlp/imagebuilds`）**：
   ```bash
-  curl -X POST https://hub.kubeport.internal/v1/workspaces/team-nlp/imagebuilds \
+  curl -X POST https://api.kubeport.internal/v1/workspaces/team-nlp/imagebuilds \
     -H "Authorization: Bearer ${KP_TOKEN}" \
     -H "Content-Type: application/json" \
     -d '{
@@ -110,11 +110,11 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
 
 ## 5. 第四步：提交多机 RDMA 分布式训练作业（`TrainJob`）
 
-直接复用上一步固化的镜像与同一份 `shared-lustre` 并行卷，通过 `kp-hub` 提交双机 16 卡 `Torchrun` 作业（集群内部自动通过 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `PodGroup` 成组准入、默认 `kube-scheduler` 统一调度与 RDMA 直通）：
+直接复用上一步固化的镜像与同一份 `shared-lustre` 并行卷，通过 `kp-apiserver` 提交双机 16 卡 `Torchrun` 作业（集群内部自动通过 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `PodGroup` 成组准入、默认 `kube-scheduler` 统一调度与 RDMA 直通）：
 
-- **使用 `kp-hub` REST API（`POST /v1/workspaces/team-nlp/trainjobs`）**：
+- **使用 `kp-apiserver` REST API（`POST /v1/workspaces/team-nlp/trainjobs`）**：
   ```bash
-  curl -X POST "https://hub.kubeport.internal/v1/workspaces/team-nlp/trainjobs" \
+  curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/trainjobs" \
     -H "Authorization: Bearer ${KP_TOKEN}" \
     -H "Idempotency-Key: train-qwen-sft-run1" \
     -H "Content-Type: application/json" \
@@ -146,9 +146,9 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
 
 训练产出的模型权重已落在 `shared-lustre` 中，无需导出重打包，直接指定推理引擎镜像并只读挂载共享卷上线服务：
 
-- **使用 `kp-hub` REST API（`POST /v1/workspaces/team-nlp/inferservices`）**：
+- **使用 `kp-apiserver` REST API（`POST /v1/workspaces/team-nlp/inferservices`）**：
   ```bash
-  curl -X POST "https://hub.kubeport.internal/v1/workspaces/team-nlp/inferservices" \
+  curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/inferservices" \
     -H "Authorization: Bearer ${KP_TOKEN}" \
     -H "Idempotency-Key: infer-qwen-chat-api" \
     -H "Content-Type: application/json" \
@@ -170,4 +170,4 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
     }'
   ```
 
-当 `phase == "Running"` 时，读取返回的 `endpoint` 即可直连集群边缘推理网关调用 OpenAI 兼容推理接口（流量直达边缘不经 `kp-hub` 中转）。
+当 `phase == "Running"` 时，读取返回的 `endpoint` 即可直连集群边缘推理网关调用 OpenAI 兼容推理接口（流量直达边缘不经 `kp-apiserver` 中转）。

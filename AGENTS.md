@@ -2,14 +2,14 @@
 
 kubeport is a stateless, single-cluster modular monorepo for cloud-native AI compute: dev machines,
 training, inference, image dock, storage, catalog, metering, RL and high-density sandboxes — plus
-`kp-hub`, the stateless single-cluster REST API gateway & embedded console (zero external database),
+`kp-apiserver`, the stateless single-cluster REST API server & embedded console (zero external database),
 and `kpctl`.
 Module path `github.com/scclabs/kubeport` (Go 1.26; nested `apis` module targets Go 1.25).
 
 ## The one rule that matters
 
 **Modules never import each other.** `modules/{A}` may import `apis/` and `pkg/` and nothing
-else — not `modules/{B}`, not `hub/`. `depguard` in `make lint` and `test/boundary` in
+else — not `modules/{B}`, not `apiserver/`. `depguard` in `make lint` and `test/boundary` in
 `go test ./...` both enforce it, so a violation fails the build, not a review. The design's
 point is that `train` can change without re-validating `rl`.
 
@@ -29,12 +29,12 @@ apis/                    its own Go module: github.com/scclabs/kubeport/apis
   scheme/, internal/scheme/   one registration point; typed SchemeBuilder
 pkg/                     stateless libraries (kubeutil, harbor, testenv, operators, kinds, schema, identity, volumeio)
 modules/{name}/          one module: controller/ + pkg/ + AGENTS.md
-hub/                     kp-hub: stateless single-cluster semantic REST API & console host
+apiserver/               kp-apiserver: stateless single-cluster semantic REST API & console host
   server/                HTTP mechanics only: router, middleware, MapError, console
-  http_table.go          the one place a Routes table is built from Hub methods
-cli/                     kpctl (ui = shared types, hubapi = API client, cmd = commands)
+  http_table.go          the one place a Routes table is built from Server methods
+cli/                     kpctl (ui = shared types, apiclient = API client, cmd = commands)
 cmd/                     thin entrypoints; they compose modules, nothing else
-charts/kp-cluster/       single Helm chart (operators + optional kp-hub API gateway; CRDs live here and envtest loads them)
+charts/kp-cluster/       single Helm chart (operators + optional kp-apiserver API server; CRDs live here and envtest loads them)
 web/                     React console
 test/boundary/           architecture tests
 ```
@@ -69,7 +69,7 @@ Read a module's own `AGENTS.md` before changing it: that is its local contract.
 - [rl](modules/rl/AGENTS.md) — RLJob: rollout + sandbox env + trainer roles
 - [sandbox](modules/sandbox/AGENTS.md) — warm SandboxPools and claims
 
-`hub/` is the stateless API gateway (auth, RBAC impersonation, inventory cache, STS, console), not a
+`apiserver/` is the stateless REST API server (auth, RBAC impersonation, inventory cache, STS, console), not a
 module. `cmd/` is where composition happens: `kp-operator-core` wires six control-plane modules,
 `kp-operator-workload` five workload modules, `kp-all-in-one` eleven. A module's
 `controller.Register` is its only entry point.
@@ -80,7 +80,7 @@ module. `cmd/` is where composition happens: `kp-operator-core` wires six contro
 make generate manifests   # after touching apis/ (runs controller-gen inside apis/)
 make test                 # unit only: no cluster, no API server (MOD=devbox scopes)
 make lint                 # depguard firewall + static checks, both modules
-make build                # bin/kpctl, bin/kp-hub, ...
+make build                # bin/kpctl, bin/kp-apiserver, ...
 make test-integration     # envtest: real apiserver + the chart's CRDs
 make e2e                  # kind + Helm + this tree's operator, end to end
 ```
@@ -120,7 +120,7 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
   `pkg/kubeutil.SetCondition` is canonical. Nothing waits by scraping logs — `kpctl
   --wait` polls status.
 - **Idempotency.** Create paths honour the `kubeport.scclabs.dev/idempotency-key`
-  annotation and `Idempotency-Key` HTTP header (24h in-memory cache in `kp-hub`),
+  annotation and `Idempotency-Key` HTTP header (24h in-memory cache in `kp-apiserver`),
   so an agent may retry a `kpctl` call after a timeout.
 - **Fixed secret names** (`ImagePullSecretName`, `DevBoxDockerConfigSecret`, …) live
   in `apis/wellknown`. Read the constant; never retype the string.
@@ -144,5 +144,5 @@ invent its fields.
 Source is private; artifacts are public: `ghcr.io/scclabs/kubeport/{component}:{tag}` and Helm
 `oci://ghcr.io/scclabs/charts/kp-cluster`. Consumers set `GOPRIVATE=github.com/scclabs/*` and
 authenticate to GHCR. Client config is `~/.kubeport/config.yaml` (0600); `KP_API_KEY`,
-`KP_HUB_URL`, `KP_CLUSTER` and `KP_WORKSPACE` override it per process, which is how parallel
+`KP_SERVER` (or legacy `KP_HUB_URL`), `KP_CLUSTER` and `KP_WORKSPACE` override it per process, which is how parallel
 agents target different workspaces or clusters without racing on the file.

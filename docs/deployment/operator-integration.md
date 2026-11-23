@@ -3,7 +3,7 @@
 本指南面向负责建设与运维 AI 算力集群（标准 K8s GPU 集群或边缘单机 K3s）的平台基础设施与运维团队，用于准备底层驱动、存储 CSI、调度组件，并部署完整的 **`charts/kp-cluster` 单集群算力底座**。
 
 > **对外接口边界铁律（必读）**：
-> - KubePort **统一通过 `charts/kp-cluster` 内置的无状态 REST API 网关（`kp-hub`，`api.enabled=true`）对外提供对接**（Google AIP `/v1` & `/api/v1` REST API、`kpctl` CLI / MCP 与内嵌 Web 控制台）；
+> - KubePort **统一通过 `charts/kp-cluster` 内置的无状态 REST API Server（`kp-apiserver`，`api.enabled=true`）对外提供对接**（Google AIP `/v1` & `/api/v1` REST API、`kpctl` CLI / MCP 与内嵌 Web 控制台）；
 > - 集群内的 Kubernetes Operator 及 `*.scclabs.dev` CRD 属于**内部算力执行引擎**，**不向外部业务系统或用户暴露底层 `kube-apiserver` 或分发 kubeconfig**；
 > - 完整的 API 网关生产配置与第三方对接指南，请参阅 [部署指南（一）：单集群一体化部署与第三方标准对接指南](./standalone-and-demo.md) 与 [全功能 REST API 参考规范](./api-integration-reference.md)。
 
@@ -45,7 +45,7 @@ image:
   registry: ghcr.io/scclabs/kubeport
   pullPolicy: IfNotPresent
 
-# 开启集群内置无状态 REST API 网关与 Web 控制台（kp-hub）
+# 开启集群内置无状态 REST API Server 与 Web 控制台（kp-apiserver）
 api:
   enabled: true
   replicas: 2
@@ -90,5 +90,5 @@ $ helm upgrade --install kubeport ./charts/kp-cluster \
 
 ## 3. 集群运行边界与运维铁律
 
-- **统一鉴权与 RBAC 模拟**：外部业务系统、脚本与研发成员统一通过 `kp-hub` REST API 提交资源，由网关完成认证与 per-caller RBAC 模拟（`Impersonate-User`/`Impersonate-Group`），集群 `ValidatingAdmissionWebhook` 与 CEL 兜底校验命名空间、资源池与配额红线；
+- **统一鉴权与 RBAC 模拟**：外部业务系统、脚本与研发成员统一通过 `kp-apiserver` REST API 提交资源，由 API Server 完成认证与 per-caller RBAC 模拟（`Impersonate-User`/`Impersonate-Group`），集群 `ValidatingAdmissionWebhook` 与 CEL 兜底校验命名空间、资源池与配额红线；
 - **严禁分发集群 kubeconfig**：任何场景下都不应向外部业务方或研发用户分发算力集群 kubeconfig。

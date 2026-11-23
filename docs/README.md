@@ -2,19 +2,19 @@
 
 欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库（全套架构、部署、接口、运维、使用与子模块设计文档）。本项目基于计算机系统与大规模分布式调度的**第一性原理**构建，贯彻**“极简无状态单集群 + 单一 `Workspace` 隔离边界；同时服务私有化部署与上层公有云 API 对接”**的架构原则：
 
-- **层 1 · 单集群底座与私有化交付（`charts/kp-cluster` + `api.enabled=true`）**：在单个 Kubernetes / K3s 算力集群内直接部署 11 个自治 Operator（共 30 个 CRD）与无状态 REST API 网关（`kp-hub`），**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**即可开箱提供 `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、单一 `Workspace` 隔离与可选 Kueue `cohort` 资源借用、**用户管理（`/v1/users*`）**、**按实例规格参考定价管理（`/v1/pricing*`）与使用情况成本统计（`/v1/metering`）**、不透明业务标签透传（`externalLabels`）、Workspace 欠费冻结（`:suspend`/`:freeze` 仅清零计算 Pod 保留存储）、标准化故障码（`diagnosisCode`）以及面向公有云的纯物理计量 Outbox 导出（`/v1/metering/records`）；
+- **层 1 · 单集群底座与私有化交付（`charts/kp-cluster` + `api.enabled=true`）**：在单个 Kubernetes / K3s 算力集群内直接部署 11 个自治 Operator（共 30 个 CRD）与无状态 REST API Server（`kp-apiserver`），**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**即可开箱提供 `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、单一 `Workspace` 隔离与可选 Kueue `cohort` 资源借用、**用户管理（`/v1/users*`）**、**按实例规格参考定价管理（`/v1/pricing*`）与使用情况成本统计（`/v1/metering`）**、不透明业务标签透传（`externalLabels`）、Workspace 欠费冻结（`:suspend`/`:freeze` 仅清零计算 Pod 保留存储）、标准化故障码（`diagnosisCode`）以及面向公有云的纯物理计量 Outbox 导出（`/v1/metering/records`）；
 - **层 2 · 商业产品与多集群聚合层（独立于核心底座之外，只通过 `/v1` REST 对接）**：多集群统一调度/联邦、公有云主/子账号与分销组织树、商业钱包计费账单与欠费止损、以及面向公有云终端用户的 AI 训推门户体验，均作为独立上层业务系统按标准 `/v1` REST 契约对接一个或多个 KubePort 单集群实例；本仓库另附公司基于 `https://ai.paratera.com` 建设自有 **AI 训推平台**的完整 **PRD 与可交互原型演示**供参考；
-- **内部算力执行面**：算力集群内的 Kubernetes Operator 套件与 `*.scclabs.dev/v1alpha1` CRD 作为自治执行引擎，由 `kp-hub` 经集群内 per-caller RBAC 模拟统一驱动，**不向用户或上层平台直接暴露底层 `kube-apiserver`**；
-- **计量与统计定价职责清晰**：`kp-hub` 提供**规格参考定价管理（`/v1/pricing`）**专门服务私有化场景下的**使用情况统计与成本估算（`/v1/metering`）**；而面向公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）严格保持零定价、纯物理客观消耗事实，不侵入商业钱包/套餐/发票策略。
+- **内部算力执行面**：算力集群内的 Kubernetes Operator 套件与 `*.scclabs.dev/v1alpha1` CRD 作为自治执行引擎，由 `kp-apiserver` 经集群内 per-caller RBAC 模拟统一驱动，**不向用户或上层平台直接暴露底层 `kube-apiserver`**；
+- **计量与统计定价职责清晰**：`kp-apiserver` 提供**规格参考定价管理（`/v1/pricing`）**专门服务私有化场景下的**使用情况统计与成本估算（`/v1/metering`）**；而面向公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）严格保持零定价、纯物理客观消耗事实，不侵入商业钱包/套餐/发票策略。
 
 ## 1. 按读者角色推荐阅读路线
 
 - **单集群平台部署与基础设施运维工程师（首选起步）**：
   1. [总体架构设计](./architecture/overview.md) $\rightarrow$ 2. [单集群基础设施环境准备与 `charts/kp-cluster` 部署指南](./deployment/operator-integration.md) $\rightarrow$ 3. [单集群一体化部署与第三方 API 对接指南](./deployment/standalone-and-demo.md) $\rightarrow$ 4. [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./deployment/production-operations-and-ha.md)
 - **第三方业务平台与 API 集成工程师**：
-  1. [总体架构设计](./architecture/overview.md) $\rightarrow$ 2. [KubePort 全功能 REST API 参考规范（Google AIP `/v1`）](./deployment/api-integration-reference.md) $\rightarrow$ 3. [API 网关与客户端设计 (`hub` & `kpctl`)](./design/hub-and-clients.md)
+  1. [总体架构设计](./architecture/overview.md) $\rightarrow$ 2. [KubePort 全功能 REST API 参考规范（Google AIP `/v1`）](./deployment/api-integration-reference.md) $\rightarrow$ 3. [API Server 与客户端设计 (`apiserver` & `kpctl`)](./design/apiserver-and-clients.md)
 - **智算集群 SRE 与平台安全架构师**：
-  1. [多租户零信任安全模型与准入控制设计](./architecture/security-and-admission.md) $\rightarrow$ 2. [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./deployment/production-operations-and-ha.md) $\rightarrow$ 3. [API 网关、客户端与多集群联邦扩展设计](./design/hub-and-clients.md)
+  1. [多租户零信任安全模型与准入控制设计](./architecture/security-and-admission.md) $\rightarrow$ 2. [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./deployment/production-operations-and-ha.md) $\rightarrow$ 3. [API Server 与客户端设计 (`apiserver` & `kpctl`)](./design/apiserver-and-clients.md)
 - **算法工程师与 AI Agent 开发者**：
   1. [端到端 AI 工作流快速上手](./user-guide/quickstart.md) $\rightarrow$ 2. [工作空间、算力池与队列](./user-guide/workspace-and-resources.md) $\rightarrow$ 3. [交互式开发机 (`DevBox`)](./user-guide/devbox.md) $\rightarrow$ 4. [分布式训练与压测](./user-guide/training.md) $\rightarrow$ 5. [推理服务部署与弹性伸缩](./user-guide/inference.md) $\rightarrow$ 6. [日志检索、GPU/LLM 监控与故障诊断](./user-guide/observability-and-diagnostics.md)
 - **产品经理与上层商业产品方案参考（`ai.paratera.com` AI 训推平台）**：
@@ -56,7 +56,7 @@
 | **配套底座** | [模型与数据集目录设计 (`modules/catalog`)](./design/catalog.md) | `.staging` + SHA-256 两阶段原子物化、公共资产跨空间只读投影与 GPU 节点反亲和防碎片 |
 | **配套底座** | [网络与对外服务网关设计 (`modules/gateway`)](./design/gateway-and-network.md) | 单端口 `sshpiperd` 路由、七层 [Gateway API](https://gateway-api.sigs.k8s.io/) 路由、边缘 JWKS 离线验签与 `kp-fileagent` 空闲缩至 0 |
 | **配套底座** | [可观测性子模块与边缘查询网关设计 (`modules/observability`)](./design/observability.md) | 四维伴随式观测信号、持 15m Ed25519 STS 直连边缘 `kp-o11y-gateway`（离线验签 + AST 强注入命名空间） |
-| **配套底座** | [资源计量与按规格定价统计设计 (`modules/metering`)](./design/metering.md) | 单集群本地 `UsageRecord` 72h 账本（删除前结清钩子、`PodScheduled → FinishedAt` 物理核验与零 `float64`）、Hub 按规格参考定价（`/v1/pricing`）与成本统计（`/v1/metering`），同时保持 Layer 3 原始物理流水零定价 |
-| **API 网关与客户端** | [API 网关与客户端设计 (`hub/` & `cli/`)](./design/hub-and-clients.md) | **私有化开箱控制台 + 对外 Layer 3 API**：无状态单集群 REST API 网关（零 DB / 零隧道）、用户管理与规格定价统计、RBAC 模拟、Ed25519 STS、24h 内存幂等缓存、`kpctl`/MCP（多上下文切换） |
+| **配套底座** | [资源计量与按规格定价统计设计 (`modules/metering`)](./design/metering.md) | 单集群本地 `UsageRecord` 72h 账本（删除前结清钩子、`PodScheduled → FinishedAt` 物理核验与零 `float64`）、`kp-apiserver` 按规格参考定价（`/v1/pricing`）与成本统计（`/v1/metering`），同时保持公有云原始物理流水零定价 |
+| **API Server 与客户端** | [API Server 与客户端设计 (`apiserver/` & `cli/`)](./design/apiserver-and-clients.md) | **私有化开箱控制台 + 对外 REST API**：无状态单集群 REST API Server（零 DB / 零隧道）、用户管理与规格定价统计、RBAC 模拟、Ed25519 STS、24h 内存幂等缓存、`kpctl`/MCP（多上下文切换） |
 | **实验前瞻** | [实验性：后训练强化学习架构设计 (`modules/rl`)](./design/experimental-rl.md) | Rollout + Sandbox Env + Trainer 三角色协同、Kueue 多角色联合原子准入防死锁与策略权重原子重命名发布 |
 | **实验前瞻** | [实验性：高密度安全沙箱架构设计 (`modules/sandbox`)](./design/experimental-sandbox.md) | `sandbox-agent` PID 1 守护与僵尸收割、gVisor/Kata 常驻温池与 `template-hash` 滚动刷新 |

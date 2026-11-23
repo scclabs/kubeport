@@ -14,7 +14,7 @@
 
 // Package cmd wires the kpctl command tree.
 //
-// Every subcommand follows one shape: build a request through hubapi.Client,
+// Every subcommand follows one shape: build a request through apiclient.Client,
 // render the structured result through ui.Render, and return a *ui.Error
 // on failure. Commands never prompt when ui.AgentMode is on.
 package cmd

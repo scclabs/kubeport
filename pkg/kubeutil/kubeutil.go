@@ -85,7 +85,7 @@ func KeyOf(obj client.Object) types.NamespacedName {
 	return types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}
 }
 
-// ObjectRef is a lightweight, JSON-friendly reference used by hub payloads
+// ObjectRef is a lightweight, JSON-friendly reference used by API payloads
 // where a typed k8s object would be too heavy.
 type ObjectRef struct {
 	APIVersion string `json:"apiVersion"`

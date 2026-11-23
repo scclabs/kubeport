@@ -17,7 +17,7 @@
 // Image dock. Curates the cluster image catalog, provisions Harbor projects/robots/quota, and runs build, snapshot, import and commit pipelines.
 //
 // The module owns the image.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package image
 
 // ModuleName is the module's directory name; it identifies installers,

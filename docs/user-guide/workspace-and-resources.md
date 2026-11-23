@@ -1,8 +1,8 @@
 # 用户使用指南（二）：租户工作空间、算力资源池与队列管理
 
-本指南面向**平台与租户管理员**，介绍如何通过 `kp-hub` API 与 `kpctl` CLI 管理租户隔离空间、理解“物理资源池 + 离散实例规格”二元算力模型、配置工作守恒弹性队列以及维护团队 SSH 公钥。
+本指南面向**平台与租户管理员**，介绍如何通过 `kp-apiserver` API 与 `kpctl` CLI 管理租户隔离空间、理解“物理资源池 + 离散实例规格”二元算力模型、配置工作守恒弹性队列以及维护团队 SSH 公钥。
 
-> **接口边界提示**：KubePort 统一通过集群内置的无状态 `kp-hub` 对外提供 API / CLI 对接，底层 Kubernetes Operator 与 CRD 不对外裸露。下文声明式配置示例均通过 `kp-hub` `/v1` API 或 `kpctl` 提交并由控制面自动编排（完整接口契约见 [第三方 API 对接参考规范](../deployment/api-integration-reference.md)）。
+> **接口边界提示**：KubePort 统一通过集群内置的无状态 `kp-apiserver` 对外提供 API / CLI 对接，底层 Kubernetes Operator 与 CRD 不对外裸露。下文声明式配置示例均通过 `kp-apiserver` `/v1` API 或 `kpctl` 提交并由控制面自动编排（完整接口契约见 [第三方 API 对接参考规范](../deployment/api-integration-reference.md)）。
 
 ## 1. 二元物理算力模型：资源池（`ResourcePool`）vs. 实例规格（`InstanceType`）
 
@@ -29,7 +29,7 @@ $ kpctl --workspace team-nlp workspace pools
 
 每个 `Workspace` 是 KubePort 唯一的租户与项目隔离边界，自动在集群内物化独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build`、RBAC 成员权限、硬配额与零信任东西向网络策略；并可通过可选字段 `spec.cohort` 将同一组织下的多个工作空间编入同一个 Kueue 借用组（`kp-cohort-<cohort>`），以及通过 `spec.externalLabels` 透传上层业务元数据：
 
-| 角色枚举 | `kp-hub` 权限边界 | 适用职责 |
+| 角色枚举 | `kp-apiserver` 权限边界 | 适用职责 |
 | :--- | :--- | :--- |
 | `owner` | 管理工作空间成员角色及空间内全部计算、存储、镜像与目录资源 | 租户负责人 / 空间所有者 |
 | `admin` | 创建、更新、删除及批量清理空间内各类工作负载与数据资产 | 团队技术负责人 / 运维接口人 |

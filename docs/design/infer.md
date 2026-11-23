@@ -97,7 +97,7 @@ stateDiagram-v2
    - 在 `status.instances[]` 中对比每台 Pod 的 `kubeport.scclabs.dev/revision` 标签与 `targetRevision`，清晰标记哪些实例仍处于历史旧版本；
    - **单实例/批量勾选重建（`recreateInstances`）**：运维发现个别实例显存碎片或响应变慢时，填入目标实例名列表，控制器按并发可用性预算依次优雅排空重建目标实例并清空已消费指令；
    - **指定实例缩容（`scaleInInstances`）**：当用户将 `replicas` 从 `4` 调小为 `2` 且同时指定 `scaleInInstances: ["qwen-svc-1", "qwen-svc-2"]` 时，控制器精确摘除被点名的 `#1` 与 `#2` 号实例（保留健康的 `#0` 与 `#3` 号活跃实例，不强制要求连续序号重排引发额外冷启动！）；未指定时默认优先摘除 `Unready` 实例与历史旧版本实例。
-3. **一键克隆服务配置**：`kp-hub` 与 `kpctl infer clone <src> <dst>` 提取源 `InferService.Spec`（剥离运行态 `instanceOps` 与状态哈希），支持修改镜像或量化参数后一键并行拉起新服务对比压测。
+3. **一键克隆服务配置**：`kp-apiserver` 与 `kpctl infer clone <src> <dst>` 提取源 `InferService.Spec`（剥离运行态 `instanceOps` 与状态哈希），支持修改镜像或量化参数后一键并行拉起新服务对比压测。
 
 ### 4.2 三探针冷启动保护与 SSE 流式连接零截断优雅排空
 

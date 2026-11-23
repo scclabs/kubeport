@@ -36,8 +36,8 @@ import { TerminalDrawer } from "./terminal";
 import { CommandPalette } from "./CommandPalette";
 import { ToastHost, notify } from "./toast";
 import { nextThemeMode, useTheme, type ThemeMode } from "./theme";
-import { nextLangMode, useI18n, type LangMode } from "./i18n";
-import { defaultClusterTab, getRoleCapabilities, isSidebarResourceVisible } from "./rbac";
+import { nextLangMode, useI18n, type LangMode, type MessageKey } from "./i18n";
+import { defaultClusterTab, getRoleCapabilities, isResourceTabVisible } from "./rbac";
 import { Notice, ViewToolbar } from "./ui";
 import type { Fleet, Telemetry, TenantSummary, WorkspaceSummary } from "./viewprops";
 import { OverviewView } from "./views/Overview";
@@ -46,7 +46,12 @@ import { TenantsView } from "./views/Tenants";
 import { WorkspaceView } from "./views/Workspace";
 import { SettingsView } from "./views/Settings";
 import { MeteringView } from "./views/Metering";
-import { CATEGORIES, RESOURCES, getPath, type ResourceCategory } from "./resources/definitions";
+import {
+  RESOURCE_TAB_GROUPS,
+  getPath,
+  poolMetrics,
+  type ResourceCategory,
+} from "./resources/definitions";
 import {
   GearGlyph,
   HomeIcon,
@@ -134,12 +139,10 @@ export function App({ route }: { route: Route }) {
       const pools = poolsRes.value ?? [];
       poolCount = pools.length;
       for (const p of pools) {
-        const total = Number(getPath(p, "status.totalGPUs") ?? 0);
-        const free = Number(getPath(p, "status.availableGPUs") ?? 0);
-        const n = Number(getPath(p, "status.nodeCount") ?? 0);
-        gpusTotal += total;
-        gpusUsed += Math.max(0, total - free);
-        nodes += n;
+        const pm = poolMetrics(p);
+        gpusTotal += pm.totalGPU;
+        gpusUsed += pm.allocatedGPU;
+        nodes += pm.totalNodes;
       }
     }
     setTelemetryData({
@@ -499,12 +502,6 @@ export function App({ route }: { route: Route }) {
                 : t("auth.subFleet")
             }
             fleet={fleet}
-            controls={
-              <div className="row" style={{ gap: 6 }}>
-                <LangToggleButton langMode={langMode} locale={locale} onClick={cycleLang} />
-                <ThemeToggleButton theme={theme} onClick={cycleTheme} />
-              </div>
-            }
           />
           <div className="pane-scroll">
             <div className="pane-pad auth-stage">
@@ -950,7 +947,6 @@ function Sidebar({
   fleet,
   workspace,
   activeCluster,
-  roleLabel,
 }: {
   route: Route;
   fleet: Fleet;
@@ -976,9 +972,41 @@ function Sidebar({
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const tabUrl = (tab: string) =>
+    href({
+      view: "cluster",
+      cluster: activeCluster ?? "",
+      tab,
+      workspace: scopedWs,
+    });
+
+  const groupLink = (groupId: string, badge?: string) => {
+    const group = RESOURCE_TAB_GROUPS.find((g) => g.id === groupId);
+    if (!group || !activeCluster) return null;
+    const visibleTabs = group.tabs.filter((id) => isResourceTabVisible(id, caps));
+    if (visibleTabs.length === 0) return null;
+    const firstTab = visibleTabs.includes(group.defaultTab) ? group.defaultTab : visibleTabs[0];
+    const isSingleFallback = visibleTabs.length === 1;
+    const label = isSingleFallback
+      ? tRes(firstTab, firstTab)
+      : t(`nav.group.${group.id}` as MessageKey);
+    const visualId = isSingleFallback ? firstTab : group.visualId;
+    const isActive = Boolean(activeTab && visibleTabs.includes(activeTab));
+    return (
+      <SidebarLink
+        key={group.id}
+        id={visualId}
+        label={label}
+        hrefUrl={tabUrl(firstTab)}
+        active={isActive}
+        badge={badge}
+      />
+    );
+  };
+
   const gpuPct =
     fleet.telemetry.gpusTotal && fleet.telemetry.gpusTotal > 0
-      ? `${Math.round(((fleet.telemetry.gpusUsed ?? 0) / fleet.telemetry.gpusTotal) * 100)}%`
+      ? `${fleet.telemetry.gpusUsed ?? 0}/${fleet.telemetry.gpusTotal}`
       : fleet.telemetry.poolCount !== undefined
         ? String(fleet.telemetry.poolCount)
         : undefined;
@@ -993,17 +1021,64 @@ function Sidebar({
     formatVersionLabel(fleet.version?.version),
   ].filter(Boolean);
 
+  const renderNavSection = (
+    catId: ResourceCategory,
+    hasActive: boolean,
+    items: React.ReactNode,
+    beta?: boolean,
+  ) => {
+    const isCollapsed = Boolean(collapsed[catId]) && !hasActive;
+    return (
+      <div key={catId} className="nav-group">
+        <button
+          type="button"
+          className="nav-group-head"
+          aria-expanded={!isCollapsed}
+          onClick={() => toggleGroup(catId)}
+        >
+          <span className="nav-group-title">
+            <span>{tCat(catId)}</span>
+            {beta ? <span className="nav-beta-tag">{t("nav.beta")}</span> : null}
+          </span>
+          <span className={`chev ${isCollapsed ? "collapsed" : ""}`.trim()} aria-hidden="true">
+            ▾
+          </span>
+        </button>
+        {!isCollapsed ? <div className="nav-group-items">{items}</div> : null}
+      </div>
+    );
+  };
+
+  const computeTabs = ["devboxes", "trainjobs", "trainjobgroups", "inferservices"];
+  const experimentTabs = ["rljobs", "sandboxclaims", "sandboxpools", "sandboxes", "benchmarksuites"];
+  const assetTabs = [
+    "clusterimages",
+    "imagerepositories",
+    "imagebuilds",
+    "imageregistries",
+    "models",
+    "modelversions",
+    "datasets",
+    "datasetversions",
+    "publicdata",
+    "sharedvolumes",
+    "clouddisks",
+    "objectmounts",
+  ];
+  const resourceTabs = ["queues", "resourcepools", "instancetypes"];
+  const managementTabs = ["sshkeys", "sshroutes", "sshgateways", "usagerecords"];
+
   return (
     <aside className="sidebar" aria-label="Sidebar">
       {/* Product Header matching Volcengine MLP sidebar ("机器学习平台") */}
       <div className="sidebar-head">
         <a className="brand" href={href({ view: "overview", workspace: scopedWs })}>
-          <ProductEmblem size={24} />
+          <ProductEmblem size={22} />
           <span className="brand-name">{t("nav.productTitle")}</span>
         </a>
       </div>
 
-      {/* Categorized Role-Aware Volcengine MLP Sidebar Navigation */}
+      {/* Compact Role-Aware Volcengine MLP 5-Domain Sidebar Navigation */}
       <nav className="nav" aria-label="Platform navigation">
         <SidebarLink
           id="overview"
@@ -1012,39 +1087,6 @@ function Sidebar({
           active={route.view === "overview"}
           badge={!standalone && fleet.clusters.length > 0 ? String(fleet.clusters.length) : undefined}
         />
-
-        {caps.canViewTenants ? (
-          <SidebarLink
-            id="tenants"
-            label={caps.canManageTenants ? t("nav.tenants") : t("nav.myTenant")}
-            hrefUrl={href({ view: "tenants" })}
-            active={route.view === "tenants" || activeTab === "tenants"}
-            badge={fleet.tenants.length > 0 ? String(fleet.tenants.length) : undefined}
-          />
-        ) : null}
-
-        <SidebarLink
-          id="workspaces"
-          label={t("nav.workspaces")}
-          hrefUrl={href({ view: "workspace" })}
-          active={route.view === "workspace" || activeTab === "workspaces"}
-          badge={fleet.workspaces.length > 0 ? String(fleet.workspaces.length) : undefined}
-        />
-
-        {activeCluster && !caps.isRegularUser ? (
-          <SidebarLink
-            id="resourcepools"
-            label={t("nav.resourcepools")}
-            hrefUrl={href({
-              view: "cluster",
-              cluster: activeCluster,
-              tab: "resourcepools",
-              workspace: scopedWs,
-            })}
-            active={activeTab === "resourcepools"}
-            badge={gpuPct}
-          />
-        ) : null}
 
         {!standalone && sorted.length > 0 ? (
           <div className="nav-group">
@@ -1080,82 +1122,127 @@ function Sidebar({
           </div>
         ) : null}
 
-        {CATEGORIES.map((cat) => {
-          const catResources = RESOURCES.filter(
-            (r) => r.category === cat.id && isSidebarResourceVisible(r, caps),
-          );
-          if (cat.id !== "ops" && catResources.length === 0) {
-            return null;
-          }
-          const hasActiveItem =
-            (cat.id === "ops" && (route.view === "metering" || route.view === "settings")) ||
-            catResources.some((r) => activeTab === r.id);
-          const isCollapsed = Boolean(collapsed[cat.id]) && !hasActiveItem;
+        {/* 1. Training & Inference */}
+        {activeCluster
+          ? renderNavSection(
+              "compute",
+              Boolean(activeTab && computeTabs.includes(activeTab)),
+              <>
+                {computeTabs.map((id) => (
+                  <SidebarLink
+                    key={id}
+                    id={id}
+                    label={tRes(id, id)}
+                    hrefUrl={tabUrl(id)}
+                    active={activeTab === id}
+                  />
+                ))}
+              </>,
+            )
+          : null}
 
-          return (
-            <div key={cat.id} className="nav-group">
-              <button
-                type="button"
-                className="nav-group-head"
-                aria-expanded={!isCollapsed}
-                onClick={() => toggleGroup(cat.id)}
-              >
-                <span>{tCat(cat.id, cat.label)}</span>
-                <span
-                  className={`chev ${isCollapsed ? "collapsed" : ""}`.trim()}
-                  aria-hidden="true"
-                >
-                  ▾
-                </span>
-              </button>
-              {!isCollapsed ? (
-                <div className="nav-group-items">
-                  {cat.id === "ops" ? (
-                    <>
-                      <SidebarLink
-                        id="metering"
-                        label={t("nav.metering")}
-                        hrefUrl={href({ view: "metering", workspace: scopedWs })}
-                        active={route.view === "metering"}
-                      />
-                      <SidebarLink
-                        id="settings"
-                        label={t("nav.globalConfig")}
-                        hrefUrl={href({ view: "settings" })}
-                        active={route.view === "settings"}
-                      />
-                    </>
-                  ) : null}
-                  {activeCluster
-                    ? catResources.map((r) => (
-                        <SidebarLink
-                          key={r.id}
-                          id={r.id}
-                          label={tRes(r.id, r.label)}
-                          hrefUrl={href({
-                            view: "cluster",
-                            cluster: activeCluster,
-                            tab: r.id,
-                            workspace: scopedWs,
-                          })}
-                          active={activeTab === r.id}
-                        />
-                      ))
-                    : null}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+        {/* 2. Experiments (Beta): RL Jobs + AI Sandboxes + Benchmarks */}
+        {activeCluster
+          ? renderNavSection(
+              "experiments",
+              Boolean(activeTab && experimentTabs.includes(activeTab)),
+              <>
+                <SidebarLink
+                  id="rljobs"
+                  label={tRes("rljobs", "RL jobs")}
+                  hrefUrl={tabUrl("rljobs")}
+                  active={activeTab === "rljobs"}
+                />
+                {groupLink("sandboxes")}
+                <SidebarLink
+                  id="benchmarksuites"
+                  label={tRes("benchmarksuites", "Benchmarks")}
+                  hrefUrl={tabUrl("benchmarksuites")}
+                  active={activeTab === "benchmarksuites"}
+                />
+              </>,
+              true,
+            )
+          : null}
+
+        {/* 3. Assets: Image Registry + Models & Data + Storage & Mounts */}
+        {activeCluster
+          ? renderNavSection(
+              "assets",
+              Boolean(activeTab && assetTabs.includes(activeTab)),
+              <>
+                {groupLink("images")}
+                {groupLink("models_data")}
+                {groupLink("storage")}
+              </>,
+            )
+          : null}
+
+        {/* 4. Resources: Queues + Resource Groups / Flavors + Workspaces + Tenants */}
+        {renderNavSection(
+          "resources",
+          route.view === "workspace" ||
+            route.view === "tenants" ||
+            activeTab === "workspaces" ||
+            activeTab === "tenants" ||
+            Boolean(activeTab && resourceTabs.includes(activeTab)),
+          <>
+            {activeCluster ? (
+              <SidebarLink
+                id="queues"
+                label={tRes("queues", "Queues")}
+                hrefUrl={tabUrl("queues")}
+                active={activeTab === "queues"}
+              />
+            ) : null}
+            {groupLink("resourcegroups", !caps.isRegularUser ? gpuPct : undefined)}
+            <SidebarLink
+              id="workspaces"
+              label={t("nav.workspaces")}
+              hrefUrl={href({ view: "workspace" })}
+              active={route.view === "workspace" || activeTab === "workspaces"}
+              badge={fleet.workspaces.length > 0 ? String(fleet.workspaces.length) : undefined}
+            />
+            {caps.canViewTenants ? (
+              <SidebarLink
+                id="tenants"
+                label={caps.canManageTenants ? t("nav.tenants") : t("nav.myTenant")}
+                hrefUrl={href({ view: "tenants" })}
+                active={route.view === "tenants" || activeTab === "tenants"}
+                badge={fleet.tenants.length > 0 ? String(fleet.tenants.length) : undefined}
+              />
+            ) : null}
+          </>,
+        )}
+
+        {/* 5. Management: Global Config + Metering + Gateway & Keys */}
+        {renderNavSection(
+          "management",
+          route.view === "settings" ||
+            route.view === "metering" ||
+            Boolean(activeTab && managementTabs.includes(activeTab)),
+          <>
+            <SidebarLink
+              id="settings"
+              label={t("nav.globalConfig")}
+              hrefUrl={href({ view: "settings" })}
+              active={route.view === "settings"}
+            />
+            <SidebarLink
+              id="metering"
+              label={t("nav.metering")}
+              hrefUrl={href({ view: "metering", workspace: scopedWs })}
+              active={route.view === "metering" || activeTab === "usagerecords"}
+            />
+            {groupLink("gateway")}
+          </>,
+        )}
       </nav>
 
-      {/* Compact Volcengine-style Sidebar Footer with cluster/version info & collapse toggle */}
+      {/* Clean Compact Sidebar Footer */}
       <div className="sidebar-foot">
         <div className="sidebar-foot-meta" title={`${footTitle} — ${footSubParts.join(" · ")}`}>
-          <div className="sidebar-foot-title-row">
-            <span className="sidebar-foot-title">{footTitle}</span>
-            {roleLabel ? <span className={`role-pill role-${caps.role}`}>{roleLabel}</span> : null}
-          </div>
+          <div className="sidebar-foot-title">{footTitle}</div>
           <div className="sidebar-foot-sub">{footSubParts.join(" · ")}</div>
         </div>
         <div className="sidebar-foot-actions">

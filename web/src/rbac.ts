@@ -99,15 +99,24 @@ export function isSidebarResourceVisible(def: ResourceDef, caps: RoleCapabilitie
   if (TOP_LEVEL_MANAGED.has(def.id)) {
     return false;
   }
+  return isResourceTabVisible(def.id, caps);
+}
+
+/**
+ * Reports whether a resource tab ID is accessible for the given role inside
+ * grouped in-page sub-tabs and navigation drawers.
+ */
+export function isResourceTabVisible(resourceId: string, caps: RoleCapabilities): boolean {
   if (caps.isPlatformAdmin) {
     return true;
   }
   if (caps.isTenantAdmin) {
-    return def.id !== "tenants" && def.id !== "sshgateways";
+    return resourceId !== "tenants" && resourceId !== "sshgateways";
   }
-  // Regular user: keep all namespaced workloads/resources plus useful read-only
-  // catalog/compute references (instancetypes, clusterimages, sharedvolumes, publicdata).
-  return !PLATFORM_ADMIN_ONLY_NAV.has(def.id);
+  // Regular user: keep all namespaced workloads/resources plus read-only
+  // catalog/compute references (instancetypes, clusterimages, sharedvolumes, publicdata),
+  // hiding cluster-admin infrastructure (tenants, resourcepools, imageregistries, sshgateways).
+  return !PLATFORM_ADMIN_ONLY_NAV.has(resourceId) && resourceId !== "resourcepools";
 }
 
 /** Default cluster tab when entering a cluster surface without an explicit tab. */

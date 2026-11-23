@@ -97,7 +97,15 @@ export function Notice({
   );
 }
 
-export function Empty({ title, body }: { title: string; body?: string }) {
+export function Empty({
+  title,
+  body,
+  action,
+}: {
+  title: string;
+  body?: string;
+  action?: ReactNode;
+}) {
   return (
     <div className="empty">
       <div className="empty-icon">
@@ -105,20 +113,27 @@ export function Empty({ title, body }: { title: string; body?: string }) {
       </div>
       <div className="empty-title">{title}</div>
       {body ? <div className="empty-tip">{body}</div> : null}
+      {action ? <div className="empty-action">{action}</div> : null}
     </div>
   );
 }
 
-export function Metric({ label, value, foot }: { label: string; value: string; foot?: string }) {
+export function Metric({
+  label,
+  value,
+  foot,
+  accent,
+}: {
+  label: string;
+  value: string;
+  foot?: string;
+  accent?: "blue" | "indigo" | "green" | "teal";
+}) {
   return (
-    <div className="card">
-      <div className="metric-value">{value}</div>
+    <div className={`card metric-card ${accent ? `accent-${accent}` : ""}`.trim()}>
       <div className="metric-label eyebrow">{label}</div>
-      {foot ? (
-        <div className="mono faint" style={{ marginTop: 8 }}>
-          {foot}
-        </div>
-      ) : null}
+      <div className="metric-value">{value}</div>
+      {foot ? <div className="mono faint metric-foot">{foot}</div> : null}
     </div>
   );
 }

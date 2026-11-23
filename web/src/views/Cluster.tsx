@@ -32,9 +32,11 @@ import {
 } from "../ui";
 import {
   findResource,
+  findTabGroupForResource,
   getPath,
   metaOf,
   phaseOf,
+  poolMetrics,
   type ResourceDef,
 } from "../resources/definitions";
 import { CreateDrawer } from "../resources/CreateDrawer";
@@ -43,8 +45,8 @@ import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./I
 import { RoutingQueuesPanel } from "./RoutingQueuesPanel";
 import { CopyIcon, InfoIcon, PlusIcon, RefreshIcon, RowGlyph } from "../icons";
 import { copyText } from "../toast";
-import { canMutateResource, defaultClusterTab } from "../rbac";
-import { useI18n } from "../i18n";
+import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
+import { useI18n, type MessageKey } from "../i18n";
 
 type PhaseFilter = "all" | "active" | "pending" | "failed";
 type SortDir = "asc" | "desc";
@@ -225,16 +227,26 @@ function ResourceManager({
 
   const scopeLabel = def.namespaced
     ? workspace
-      ? `workspace: ${workspace}`
-      : "all namespaces"
-    : "cluster-scoped";
+      ? t("cluster.scopeWs", { ws: workspace })
+      : t("cluster.scopeAll")
+    : t("cluster.scopeCluster");
+
+  const resTitle = tRes(def.id, def.label);
+  const tabGroup = findTabGroupForResource(def.id);
+  const visibleGroupTabs = useMemo(
+    () => (tabGroup ? tabGroup.tabs.filter((id) => isResourceTabVisible(id, fleet.capabilities)) : []),
+    [tabGroup, fleet.capabilities],
+  );
+  const showSubTabs = visibleGroupTabs.length > 1;
+  const pageTitle =
+    showSubTabs && tabGroup ? t(`nav.group.${tabGroup.id}` as MessageKey) : resTitle;
 
   // Keep bottom status bar synced with current view's exact object count.
   useEffect(() => {
     fleet.shell.setStatusText(
-      `Showing ${items.length} of ${allItems.length} ${def.label} · ${scopeLabel} · ${cluster.name}`,
+      `${t("cluster.statusShowing", { shown: items.length, total: allItems.length, label: resTitle })} · ${scopeLabel} · ${cluster.name}`,
     );
-  }, [items.length, allItems.length, def.label, scopeLabel, cluster.name, fleet.shell]);
+  }, [items.length, allItems.length, resTitle, scopeLabel, cluster.name, fleet.shell, t]);
 
   // Keyboard table navigation (`↑`/`↓` select row, `Enter` inspect, `Esc` close info popover).
   useEffect(() => {
@@ -295,13 +307,14 @@ function ResourceManager({
     def.id === "queues" ||
     def.id === "imagebuilds";
 
-  const resTitle = tRes(def.id, def.label);
-  const subtitle = `${allItems.length} · ${scopeLabel} · ${def.description}`;
+  const subtitle = showSubTabs
+    ? `${resTitle} · ${allItems.length} · ${scopeLabel}`
+    : `${allItems.length} · ${scopeLabel}`;
 
   return (
     <>
       <ViewToolbar
-        title={resTitle}
+        title={pageTitle}
         subtitle={subtitle}
         fleet={fleet}
         controls={
@@ -358,6 +371,30 @@ function ResourceManager({
           </>
         }
       />
+
+      {showSubTabs ? (
+        <nav className="subtabs" role="tablist" aria-label={pageTitle}>
+          {visibleGroupTabs.map((tabId) => {
+            const active = tabId === def.id;
+            return (
+              <a
+                key={tabId}
+                role="tab"
+                aria-selected={active}
+                className={`subtab-item ${active ? "active" : ""}`.trim()}
+                href={href({
+                  view: "cluster",
+                  cluster: cluster.name,
+                  tab: tabId,
+                  workspace: workspace || undefined,
+                })}
+              >
+                {tRes(tabId, tabId)}
+              </a>
+            );
+          })}
+        </nav>
+      ) : null}
 
       {factsOpen ? <ClusterInfoPopover cluster={cluster} onClose={() => setFactsOpen(false)} /> : null}
 
@@ -575,29 +612,33 @@ function ResourceTable({
     return (
       <div className="pane-pad">
         <Empty
-          title={totalCount > 0 ? `No matching ${resTitle}` : `No ${resTitle}`}
+          title={
+            totalCount > 0
+              ? t("cluster.emptyMatch", { label: resTitle })
+              : t("cluster.emptyTitle", { label: resTitle })
+          }
           body={
             totalCount > 0
               ? t("tenants.emptyMatchBody")
               : def.namespaced && workspace
-                ? `${t("shell.workspaceFull")}: "${workspace}"`
+                ? t("cluster.emptyScopeHint", { ws: workspace })
                 : canMutate
-                  ? t("cluster.newResource", { kind: def.kind })
+                  ? t("cluster.emptyClusterHint")
                   : undefined
           }
+          action={
+            totalCount > 0 ? (
+              <button className="btn" onClick={onClearFilters}>
+                {t("common.clear")}
+              </button>
+            ) : canMutate ? (
+              <button className="btn primary pill-btn" onClick={onCreate}>
+                <PlusIcon />
+                <span>{t("cluster.newResource", { kind: def.kind })}</span>
+              </button>
+            ) : undefined
+          }
         />
-        <div style={{ textAlign: "center", marginTop: 14 }}>
-          {totalCount > 0 ? (
-            <button className="btn" onClick={onClearFilters}>
-              {t("common.clear")}
-            </button>
-          ) : canMutate ? (
-            <button className="btn primary pill-btn" onClick={onCreate}>
-              <PlusIcon />
-              <span>{t("cluster.newResource", { kind: def.kind })}</span>
-            </button>
-          ) : null}
-        </div>
       </div>
     );
   }
@@ -606,9 +647,15 @@ function ResourceTable({
     <table className="mac-table">
       <thead>
         <tr>
-          <SortHeader id="name" label="Name" sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
+          <SortHeader id="name" label={t("common.name")} sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
           {def.namespaced ? (
-            <SortHeader id="namespace" label="Namespace" sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
+            <SortHeader
+              id="namespace"
+              label={t("common.namespace")}
+              sortCol={sortCol}
+              sortDir={sortDir}
+              onSort={onSort}
+            />
           ) : null}
           {def.columns.map((col) => (
             <SortHeader
@@ -620,9 +667,9 @@ function ResourceTable({
               onSort={onSort}
             />
           ))}
-          <SortHeader id="phase" label="Status" sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
-          <SortHeader id="age" label="Age" sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
-          <th style={{ textAlign: "right" }}>Actions</th>
+          <SortHeader id="phase" label={t("common.status")} sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
+          <SortHeader id="age" label={t("common.age")} sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
+          <th style={{ textAlign: "right" }}>{t("common.actions")}</th>
         </tr>
       </thead>
       <tbody>
@@ -654,18 +701,18 @@ function ResourceTable({
                       onSelect(rowKey);
                       onInspect(o, "overview");
                     }}
-                    title={`Inspect & manage ${m.name}`}
+                    title={`${t("common.manage")} ${m.name}`}
                   >
                     {m.name}
                   </button>
                   <button
                     type="button"
                     className="row-copy-btn"
-                    title={`Copy name "${m.name}"`}
-                    aria-label={`Copy ${m.name}`}
+                    title={`${t("common.copy")} "${m.name}"`}
+                    aria-label={`${t("common.copy")} ${m.name}`}
                     onClick={(ev) => {
                       ev.stopPropagation();
-                      void copyText(m.name, `Copied "${m.name}"`);
+                      void copyText(m.name, `${t("common.copy")}: "${m.name}"`);
                     }}
                   >
                     <CopyIcon />
@@ -707,7 +754,7 @@ function ResourceTable({
                       title={`Run commands in ${m.name}`}
                       onClick={() => onDebug(m.name, objNs)}
                     >
-                      Debug
+                      {t("common.debug")}
                     </button>
                   ) : null}
                   {def.hasLogs ? (
@@ -716,7 +763,7 @@ function ResourceTable({
                       title={`View pod logs for ${m.name}`}
                       onClick={() => onInspect(o, "logs")}
                     >
-                      Logs
+                      {t("common.logs")}
                     </button>
                   ) : null}
                   {def.id === "imagebuilds" && targetImg && peers.length > 0 ? (
@@ -730,10 +777,10 @@ function ResourceTable({
                   ) : null}
                   <button
                     className="btn btn-sm"
-                    title={`Inspect, edit, run actions, or delete ${m.name}`}
+                    title={`${t("common.manage")} ${m.name}`}
                     onClick={() => onInspect(o, "overview")}
                   >
-                    Manage
+                    {t("common.manage")}
                   </button>
                 </div>
               </td>
@@ -821,6 +868,7 @@ function ClusterInfoPopover({ cluster, onClose }: { cluster: Cluster; onClose: (
 
 /** GPU, node capacity, and discrete startable flavor strip above the ResourcePools table. */
 function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const { locale } = useI18n();
   const pools = full ?? [];
   if (pools.length === 0) {
     return null;
@@ -829,13 +877,14 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
     <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
       {pools.map((p) => {
         const m = metaOf(p);
-        const total = Number(getPath(p, "status.totalGPUs") ?? 0);
-        const free = Number(getPath(p, "status.availableGPUs") ?? 0);
-        const used = Math.max(0, total - free);
-        const nodes = Number(getPath(p, "status.nodeCount") ?? 0);
+        const pm = poolMetrics(p);
         const disp = String(getPath(p, "spec.displayName") ?? m.name);
         const mode = String(getPath(p, "spec.mode") ?? "");
-        const rdma = Boolean(getPath(p, "spec.rdma.enabled") ?? getPath(p, "spec.rdma"));
+        const rdma = Boolean(
+          getPath(p, "spec.rdmaEnabled") ??
+            getPath(p, "spec.rdma.enabled") ??
+            getPath(p, "spec.rdma"),
+        );
         const rawSlots = getPath(p, "status.startableCounts");
         const slots: Array<[string, number]> =
           rawSlots && typeof rawSlots === "object" && !Array.isArray(rawSlots)
@@ -844,7 +893,7 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
                 .filter(([, n]) => n > 0)
             : [];
         return (
-          <div key={m.name} className="card" style={{ padding: "10px 13px" }}>
+          <div key={m.name} className="card" style={{ padding: "12px 14px" }}>
             <div className="spread" style={{ marginBottom: 4 }}>
               <span className="name" style={{ fontWeight: 600 }}>
                 {m.name}
@@ -853,15 +902,25 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
                 {mode ? <Pill label={mode} /> : null}
                 {rdma ? <Pill label="RDMA" tone="ready" /> : null}
                 <span className="mono muted" style={{ fontSize: 11 }}>
-                  {nodes > 0 ? `${nodes} nodes` : disp}
+                  {pm.totalNodes > 0
+                    ? `${pm.totalNodes} ${locale === "zh" ? "节点" : "nodes"}`
+                    : disp}
                 </span>
               </div>
             </div>
-            {total > 0 ? (
-              <Meter label={`GPUs used (${free} free)`} used={used} total={total} />
+            {pm.totalGPU > 0 ? (
+              <Meter
+                label={
+                  locale === "zh"
+                    ? `GPU 已分配（空闲 ${pm.freeGPU}）`
+                    : `GPUs used (${pm.freeGPU} free)`
+                }
+                used={pm.allocatedGPU}
+                total={pm.totalGPU}
+              />
             ) : (
               <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
-                CPU-only pool · {disp}
+                CPU-only · {disp}
               </div>
             )}
             {slots.length > 0 ? (

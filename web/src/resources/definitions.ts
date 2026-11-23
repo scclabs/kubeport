@@ -9,24 +9,80 @@
 
 export type ResourceCategory =
   | "compute"
-  | "serving"
-  | "sandbox"
-  | "catalog"
-  | "images"
-  | "storage"
-  | "tenancy"
-  | "ops";
+  | "experiments"
+  | "assets"
+  | "resources"
+  | "management";
 
-export const CATEGORIES: Array<{ id: ResourceCategory; label: string; subtitle: string }> = [
-  { id: "compute", label: "Dev & Training", subtitle: "devboxes, custom jobs, job groups, rl, benchmarks" },
-  { id: "serving", label: "Online Serving", subtitle: "inference services, canary rollouts, autoscaling" },
-  { id: "sandbox", label: "AI Sandboxes", subtitle: "warm pools, claims, instances" },
-  { id: "catalog", label: "Models & Datasets", subtitle: "models, versions, datasets, public data" },
-  { id: "images", label: "Image Registry", subtitle: "preset images, repositories, builds, registries" },
-  { id: "storage", label: "Storage & Mounts", subtitle: "shared volumes, cloud disks, object mounts" },
-  { id: "tenancy", label: "Resource Groups", subtitle: "resource groups, instance types, queues, ssh keys" },
-  { id: "ops", label: "Gateway & Metering", subtitle: "metering, usage records, ssh gateways, routes" },
+export const CATEGORIES: Array<{
+  id: ResourceCategory;
+  label: string;
+  subtitle: string;
+  beta?: boolean;
+}> = [
+  { id: "compute", label: "Training & Inference", subtitle: "devboxes, custom jobs, job groups, online serving" },
+  { id: "experiments", label: "Experiments", subtitle: "reinforcement learning, ai sandboxes, benchmarks", beta: true },
+  { id: "assets", label: "Assets", subtitle: "image registry, models, datasets, storage" },
+  { id: "resources", label: "Resources", subtitle: "queues, resource groups, instance types, workspaces, tenants" },
+  { id: "management", label: "Management", subtitle: "global config, metering, ssh keys & gateways" },
 ];
+
+export interface ResourceTabGroup {
+  id: string;
+  category: ResourceCategory;
+  visualId: string;
+  defaultTab: string;
+  tabs: string[];
+}
+
+export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
+  {
+    id: "sandboxes",
+    category: "experiments",
+    visualId: "sandboxclaims",
+    defaultTab: "sandboxclaims",
+    tabs: ["sandboxclaims", "sandboxpools", "sandboxes"],
+  },
+  {
+    id: "images",
+    category: "assets",
+    visualId: "clusterimages",
+    defaultTab: "clusterimages",
+    tabs: ["clusterimages", "imagerepositories", "imagebuilds", "imageregistries"],
+  },
+  {
+    id: "models_data",
+    category: "assets",
+    visualId: "models",
+    defaultTab: "models",
+    tabs: ["models", "modelversions", "datasets", "datasetversions", "publicdata"],
+  },
+  {
+    id: "storage",
+    category: "assets",
+    visualId: "sharedvolumes",
+    defaultTab: "sharedvolumes",
+    tabs: ["sharedvolumes", "clouddisks", "objectmounts"],
+  },
+  {
+    id: "resourcegroups",
+    category: "resources",
+    visualId: "resourcepools",
+    defaultTab: "resourcepools",
+    tabs: ["resourcepools", "instancetypes"],
+  },
+  {
+    id: "gateway",
+    category: "management",
+    visualId: "sshkeys",
+    defaultTab: "sshkeys",
+    tabs: ["sshkeys", "sshroutes", "sshgateways"],
+  },
+];
+
+export function findTabGroupForResource(resourceId: string): ResourceTabGroup | undefined {
+  return RESOURCE_TAB_GROUPS.find((g) => g.tabs.includes(resourceId));
+}
 
 export type LookupSource =
   | "tenants"
@@ -179,6 +235,43 @@ export function phaseOf(obj: Record<string, unknown>): string {
   return "";
 }
 
+/**
+ * Extracts normalized GPU & node capacity metrics from a ResourcePool CRD.
+ * Supports live KubePort status fields (`totalGPU`, `freeGPU`, `allocatedGPU`,
+ * `totalNodes`, `healthyNodes`) with fallback to legacy aliases (`totalGPUs`,
+ * `availableGPUs`, `nodeCount`).
+ */
+export function poolMetrics(obj: unknown): {
+  totalGPU: number;
+  freeGPU: number;
+  allocatedGPU: number;
+  totalNodes: number;
+} {
+  const rawTotal = getPath(obj, "status.totalGPU") ?? getPath(obj, "status.totalGPUs");
+  const rawFree = getPath(obj, "status.freeGPU") ?? getPath(obj, "status.availableGPUs");
+  const rawAlloc = getPath(obj, "status.allocatedGPU");
+  const rawNodes =
+    getPath(obj, "status.totalNodes") ??
+    getPath(obj, "status.healthyNodes") ??
+    getPath(obj, "status.nodeCount");
+  const toNum = (v: unknown): number => {
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+    if (typeof v === "string" && v.trim() !== "") {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    }
+    return 0;
+  };
+  const totalGPU = toNum(rawTotal);
+  const freeGPU = toNum(rawFree);
+  const allocatedGPU =
+    rawAlloc !== undefined && rawAlloc !== null && rawAlloc !== ""
+      ? toNum(rawAlloc)
+      : Math.max(0, totalGPU - freeGPU);
+  const totalNodes = toNum(rawNodes);
+  return { totalGPU, freeGPU, allocatedGPU, totalNodes };
+}
+
 // ---- all 31 Layer 1 KubePort resources -------------------------------------
 
 export const RESOURCES: ResourceDef[] = [
@@ -189,7 +282,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "tenant",
     apiVersion: "workspace.scclabs.dev/v1alpha1",
     label: "Tenants",
-    category: "tenancy",
+    category: "resources",
     namespaced: false,
     description:
       "Single-cluster organizational isolation boundary: delegated Tenant Admins, pool allowlists, Kueue Cohort, and aggregate quotas.",
@@ -258,7 +351,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "workspace",
     apiVersion: "workspace.scclabs.dev/v1alpha1",
     label: "Workspaces",
-    category: "tenancy",
+    category: "resources",
     namespaced: false,
     description: "Project isolation boundary: namespace, RBAC members, resource pools, and quota ceilings.",
     columns: [
@@ -312,7 +405,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "resourcepool",
     apiVersion: "workspace.scclabs.dev/v1alpha1",
     label: "Resource pools",
-    category: "tenancy",
+    category: "resources",
     namespaced: false,
     description: "Node pools grouping CPU or GPU capacity with scheduling mode, instance types, and RDMA flags.",
     columns: [
@@ -321,7 +414,10 @@ export const RESOURCES: ResourceDef[] = [
       {
         label: "GPUs (free/total)",
         mono: true,
-        value: (o) => `${numVal(o, "status.availableGPUs")}/${numVal(o, "status.totalGPUs")}`,
+        value: (o) => {
+          const m = poolMetrics(o);
+          return `${m.freeGPU}/${m.totalGPU}`;
+        },
       },
       { label: "RDMA", mono: true, value: (o) => (boolVal(o, "spec.rdmaEnabled") ? "enabled" : "off") },
     ],
@@ -344,7 +440,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "instancetype",
     apiVersion: "workspace.scclabs.dev/v1alpha1",
     label: "Instance types",
-    category: "tenancy",
+    category: "resources",
     namespaced: false,
     description: "Compute flavors defining CPU, memory, GPU count/type, disk size, and RDMA requirements.",
     columns: [
@@ -384,7 +480,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "queue",
     apiVersion: "workspace.scclabs.dev/v1alpha1",
     label: "Queues",
-    category: "tenancy",
+    category: "resources",
     namespaced: true,
     specWorkspace: true,
     description: "Per-workspace scheduling queues backed by a ResourcePool with guaranteed and burst GPU quota.",
@@ -418,7 +514,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sshkey",
     apiVersion: "workspace.scclabs.dev/v1alpha1",
     label: "SSH keys",
-    category: "tenancy",
+    category: "management",
     namespaced: true,
     description: "Member SSH public keys synchronized into workspace DevBoxes and gateway authorized_keys.",
     columns: [
@@ -606,7 +702,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "inferservice",
     apiVersion: "infer.scclabs.dev/v1alpha1",
     label: "Online Services",
-    category: "serving",
+    category: "compute",
     namespaced: true,
     specWorkspace: true,
     hasLogs: true,
@@ -657,7 +753,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "rljob",
     apiVersion: "rl.scclabs.dev/v1alpha1",
     label: "RL jobs",
-    category: "compute",
+    category: "experiments",
     namespaced: true,
     specWorkspace: true,
     hasLogs: true,
@@ -730,7 +826,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "benchmarksuite",
     apiVersion: "train.scclabs.dev/v1alpha1",
     label: "Benchmarks",
-    category: "compute",
+    category: "experiments",
     namespaced: true,
     specWorkspace: true,
     description: "Scale-ladder cluster benchmarks (NCCL, all-reduce, Llama pretrain, ResNet) across worker counts.",
@@ -772,7 +868,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sandboxpool",
     apiVersion: "sandbox.scclabs.dev/v1alpha1",
     label: "Sandbox pools",
-    category: "sandbox",
+    category: "experiments",
     namespaced: true,
     specWorkspace: true,
     description: "Pre-warmed isolated sandbox pools (gVisor, Kata, rootless runc) for instant agent execution.",
@@ -825,7 +921,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sandboxclaim",
     apiVersion: "sandbox.scclabs.dev/v1alpha1",
     label: "Sandbox claims",
-    category: "sandbox",
+    category: "experiments",
     namespaced: true,
     specWorkspace: true,
     hasSandboxDebug: true,
@@ -862,7 +958,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sandbox",
     apiVersion: "sandbox.scclabs.dev/v1alpha1",
     label: "Sandboxes",
-    category: "sandbox",
+    category: "experiments",
     namespaced: true,
     specWorkspace: true,
     hasLogs: true,
@@ -882,7 +978,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "image",
     apiVersion: "image.scclabs.dev/v1alpha1",
     label: "Cluster images",
-    category: "images",
+    category: "assets",
     namespaced: false,
     description: "Platform-curated container images advertised in DevBox, TrainJob, and InferService pickers.",
     columns: [
@@ -906,7 +1002,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "imageregistry",
     apiVersion: "image.scclabs.dev/v1alpha1",
     label: "Registries",
-    category: "images",
+    category: "assets",
     namespaced: false,
     description: "Container registries (Harbor / OCI) and cross-cluster replication peers.",
     columns: [
@@ -927,7 +1023,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "imagerepository",
     apiVersion: "image.scclabs.dev/v1alpha1",
     label: "Repositories",
-    category: "images",
+    category: "assets",
     namespaced: true,
     specWorkspace: true,
     description: "Tenant image repository projects with storage quota and tag retention policies.",
@@ -950,7 +1046,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "imagebuild",
     apiVersion: "image.scclabs.dev/v1alpha1",
     label: "Image builds",
-    category: "images",
+    category: "assets",
     namespaced: true,
     specWorkspace: true,
     hasLogs: true,
@@ -986,7 +1082,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sharedvolume",
     apiVersion: "storage.scclabs.dev/v1alpha1",
     label: "Shared volumes",
-    category: "storage",
+    category: "assets",
     namespaced: false,
     description: "Cluster-scoped parallel filesystems (Lustre, GPFS, NFS, Local) advertised to workspaces.",
     columns: [
@@ -1017,7 +1113,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "clouddisk",
     apiVersion: "storage.scclabs.dev/v1alpha1",
     label: "Cloud disks",
-    category: "storage",
+    category: "assets",
     namespaced: true,
     specWorkspace: true,
     description: "Per-workspace persistent block/PVC disks attachable to DevBoxes, training, and serving.",
@@ -1041,7 +1137,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "objectmount",
     apiVersion: "storage.scclabs.dev/v1alpha1",
     label: "Object mounts",
-    category: "storage",
+    category: "assets",
     namespaced: true,
     specWorkspace: true,
     description: "FUSE-mounted S3 / TOS / OSS / MinIO buckets with local cache for tenant workloads.",
@@ -1067,7 +1163,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "publicdata",
     apiVersion: "storage.scclabs.dev/v1alpha1",
     label: "Public data",
-    category: "catalog",
+    category: "assets",
     namespaced: false,
     description: "Cluster-wide mirrored public models and datasets (HuggingFace, WebDataset, raw).",
     columns: [
@@ -1098,7 +1194,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "model",
     apiVersion: "catalog.scclabs.dev/v1alpha1",
     label: "Models",
-    category: "catalog",
+    category: "assets",
     namespaced: true,
     specWorkspace: true,
     description: "Model catalog entries tracking architecture family, parameters, visibility, and versions.",
@@ -1124,7 +1220,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "modelversion",
     apiVersion: "catalog.scclabs.dev/v1alpha1",
     label: "Model versions",
-    category: "catalog",
+    category: "assets",
     namespaced: true,
     description: "Immutable versioned model artifacts pulled from HF, S3, SharedVolume, or OCI.",
     columns: [
@@ -1157,7 +1253,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "dataset",
     apiVersion: "catalog.scclabs.dev/v1alpha1",
     label: "Datasets",
-    category: "catalog",
+    category: "assets",
     namespaced: true,
     specWorkspace: true,
     description: "Dataset catalog entries for pretraining, SFT, RL trajectories, and evaluation.",
@@ -1187,7 +1283,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "datasetversion",
     apiVersion: "catalog.scclabs.dev/v1alpha1",
     label: "Dataset versions",
-    category: "catalog",
+    category: "assets",
     namespaced: true,
     description: "Immutable versioned dataset snapshots synced from HF, S3, SharedVolume, or OCI.",
     columns: [
@@ -1221,7 +1317,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sshgateway",
     apiVersion: "gateway.scclabs.dev/v1alpha1",
     label: "SSH gateways",
-    category: "ops",
+    category: "management",
     namespaced: false,
     description: "Cluster ingress bastion exposing SSH and file transfer to DevBoxes and workloads.",
     columns: [
@@ -1242,7 +1338,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sshroute",
     apiVersion: "gateway.scclabs.dev/v1alpha1",
     label: "SSH routes",
-    category: "ops",
+    category: "management",
     namespaced: true,
     specWorkspace: true,
     description: "Per-workload SSH / TCP / HTTP ingress routes bound through an SSHGateway.",
@@ -1280,7 +1376,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "usagerecord",
     apiVersion: "metering.scclabs.dev/v1alpha1",
     label: "Usage records",
-    category: "ops",
+    category: "management",
     namespaced: true,
     specWorkspace: true,
     description: "Metered resource consumption windows recorded per workload for usage tracking and audit.",

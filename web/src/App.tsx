@@ -69,7 +69,6 @@ import {
   NavBadge,
   PlusIcon,
   ScopeDiamondIcon,
-  SearchIcon,
   SidebarCollapseIcon,
   SunIcon,
   resourceVisual,
@@ -806,22 +805,6 @@ function Sidebar({
             )}
           </label>
         )}
-
-        <button
-          type="button"
-          className={collapsed ? "sidebar-rail-btn" : "sidebar-search"}
-          onClick={fleet.shell.openCommandPalette}
-          title={t("shell.quickJumpTitle")}
-          aria-label={t("shell.quickJumpTitle")}
-        >
-          <SearchIcon />
-          {!collapsed ? (
-            <>
-              <span className="sidebar-search-placeholder">{t("shell.quickJumpShort")}</span>
-              <kbd className="kbd">⌘K</kbd>
-            </>
-          ) : null}
-        </button>
       </div>
 
       {/* Navigation Domains */}

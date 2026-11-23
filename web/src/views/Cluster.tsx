@@ -1214,7 +1214,7 @@ function SandboxDrawer({
 
   const submit = () => {
     if (!workspace) {
-      setFormError("select a workspace in the top bar: kp-apiserver resolves the sandbox in that namespace");
+      setFormError("select a workspace in the sidebar: kp-apiserver resolves the sandbox in that namespace");
       return;
     }
     if (!command.trim()) {

@@ -13,6 +13,7 @@ import { CATEGORIES, RESOURCES } from "./resources/definitions";
 import { NavBadge, SearchIcon, resourceVisual } from "./icons";
 import { setThemeMode, type ThemeMode } from "./theme";
 import { isSidebarResourceVisible } from "./rbac";
+import { isExperimentalResourceEnabled, useExperimentalFeatures } from "./features";
 import { setLangMode, useI18n, type LangMode } from "./i18n";
 import { notify } from "./toast";
 
@@ -43,6 +44,7 @@ export function CommandPalette({
   setWorkspace: (ws: string) => void;
 }) {
   const { t, tCat, tRes, locale } = useI18n();
+  const [experimental] = useExperimentalFeatures();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -153,10 +155,12 @@ export function CommandPalette({
       run: () => navigate({ view: "settings" }),
     });
 
-    // Role-scoped KubePort CRDs
+    // Role-scoped KubePort CRDs (respecting experimental feature flags and sidebar visibility)
     if (activeCluster) {
       for (const r of RESOURCES) {
         if (!isSidebarResourceVisible(r, caps)) continue;
+        if (r.id === "trainjobgroups" || r.id === "benchmarksuites") continue;
+        if (!isExperimentalResourceEnabled(r.id, experimental)) continue;
         const cat = CATEGORIES.find((c) => c.id === r.category);
         const catTitle = cat ? tCat(cat.id, cat.label) : "Resources";
         const resTitle = tRes(r.id, r.label);
@@ -333,7 +337,7 @@ export function CommandPalette({
     }
 
     return out;
-  }, [fleet, activeCluster, workspace, setWorkspace, locale]);
+  }, [fleet, activeCluster, workspace, setWorkspace, locale, experimental]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

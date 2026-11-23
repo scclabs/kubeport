@@ -79,6 +79,7 @@ export function nextLangMode(cur: LangMode): LangMode {
 const MESSAGES = {
   // Brand & Shell
   "shell.quickJump": { zh: "搜索资源、工作空间或命令…", en: "Search resources, workspaces, commands…" },
+  "shell.quickJumpShort": { zh: "快捷搜索…", en: "Quick search…" },
   "shell.quickJumpTitle": { zh: "全局搜索与命令面板 (⌘K)", en: "Global search & command palette (⌘K)" },
   "shell.hideSidebar": { zh: "收起侧边导航", en: "Collapse sidebar" },
   "shell.showSidebar": { zh: "展开侧边导航", en: "Expand sidebar" },
@@ -139,8 +140,9 @@ const MESSAGES = {
   "nav.metering": { zh: "用量与定价", en: "Usage & Pricing" },
   "nav.globalConfig": { zh: "全局配置", en: "Global Config" },
   "nav.adminSection": { zh: "管理", en: "Management" },
-  "nav.workloads": { zh: "训练 & 推理", en: "Training & Inference" },
+  "nav.workloads": { zh: "负载", en: "Workloads" },
   "nav.beta": { zh: "Beta", en: "Beta" },
+  "nav.experimental": { zh: "实验性", en: "Experimental" },
   "nav.group.sandboxes": { zh: "AI 沙箱", en: "AI Sandboxes" },
   "nav.group.images": { zh: "镜像中心", en: "Image Center" },
   "nav.group.models_data": { zh: "模型仓库", en: "Model Repository" },
@@ -259,14 +261,34 @@ const MESSAGES = {
   "overview.deepSbxCta": { zh: "申请沙箱", en: "Claim Sandbox" },
 
   "overview.deepAssetSpeed": { zh: "全链路闭环", en: "Full Lifecycle" },
-  "overview.deepAssetShortTitle": { zh: "镜像构建与评测", en: "Builds & Benchmarks" },
-  "overview.deepAssetShortSub": { zh: "BuildKit 在线构建与多机通信性能摸底", en: "BuildKit pipelines & multi-node scale ladders" },
-  "overview.deepAssetTitle": { zh: "在线镜像构建 ｜ 集群通信与算力评测", en: "Container Image Builds ｜ Scale Benchmarks" },
+  "overview.deepAssetShortTitle": { zh: "镜像中心与构建", en: "Image Center & Builds" },
+  "overview.deepAssetShortSub": { zh: "预置镜像、私有仓库与 BuildKit 在线构建", en: "Preset images, private repos & BuildKit pipelines" },
+  "overview.deepAssetTitle": { zh: "在线镜像构建 ｜ 私有仓库与快照归档", en: "Container Image Builds ｜ Snapshots & Registries" },
   "overview.deepAssetDesc": {
-    zh: "支持 Git Dockerfile 构建、开发机快照导出、跨集群仓库同步，以及 NCCL / 大模型预训练扩展性阶梯评测（BenchmarkSuite）。",
-    en: "Build images via BuildKit, snapshot DevBoxes, mirror across registries, and run NCCL/pretrain scale-ladder benchmarks.",
+    zh: "支持 Git Dockerfile 在线构建、开发机环境一键快照导出与私有镜像仓库统一管理，快速沉淀可复用的训练与推理环境。",
+    en: "Build images via BuildKit, snapshot DevBoxes into reusable containers, and manage private registries in one place.",
   },
   "overview.deepAssetCta": { zh: "进入镜像中心", en: "Open Images" },
+
+  "overview.deepQueueSpeed": { zh: "配额治理", en: "Fair Scheduling" },
+  "overview.deepQueueShortTitle": { zh: "队列与配额调度", en: "Queues & Quotas" },
+  "overview.deepQueueShortSub": { zh: "Kueue 队列保障卡数与弹性借用", en: "Kueue guaranteed GPUs & cohort borrowing" },
+  "overview.deepQueueTitle": { zh: "Kueue 调度队列 ｜ 保障卡数与弹性借用", en: "Kueue Scheduling Queues ｜ Guaranteed & Burst" },
+  "overview.deepQueueDesc": {
+    zh: "通过工作空间队列管理 GPU 保障配额、弹性借用上限与优先级抢占策略，提升集群整体算力利用率。",
+    en: "Manage workspace GPU quotas, burst borrowing cohorts, and priority scheduling to maximize cluster utilization.",
+  },
+  "overview.deepQueueCta": { zh: "管理队列", en: "Manage Queues" },
+
+  "overview.deepDataSpeed": { zh: "高速挂载", en: "Shared Assets" },
+  "overview.deepDataShortTitle": { zh: "模型与共享存储", en: "Models & Storage" },
+  "overview.deepDataShortSub": { zh: "模型版本管理、并行文件存储与对象挂载", en: "Model versions, shared volumes & S3 mounts" },
+  "overview.deepDataTitle": { zh: "模型仓库与存储 ｜ 多任务高效共享数据", en: "Model Registry & Storage ｜ High-Throughput Mounts" },
+  "overview.deepDataDesc": {
+    zh: "统一管理模型版本、数据集、共享文件存储与对象存储挂载，支持跨开发机、训练任务和推理服务零拷贝复用。",
+    en: "Organize model versions, datasets, parallel volumes, and object storage mounts shared across DevBoxes, training, and serving.",
+  },
+  "overview.deepDataCta": { zh: "浏览模型仓库", en: "Open Models" },
 
   "overview.deepFleetSpeed": { zh: "跨可用区调度", en: "Multi-Cluster" },
   "overview.deepFleetShortTitle": { zh: "联邦路由队列", en: "Routing Queues" },
@@ -326,8 +348,8 @@ const MESSAGES = {
     en: "Use the Quick Start cards above to launch a DevBox, Custom Job, or Online Service.",
   },
   "overview.selectWsHint": {
-    zh: "请在顶部导航栏选择一个工作空间以查看该空间的开发机、训练与推理负载。",
-    en: "Select a workspace in the top bar to inspect its DevBoxes, Training Jobs, and Online Services.",
+    zh: "请在左侧边栏选择一个工作空间以查看该空间的开发机、训练与推理负载。",
+    en: "Select a workspace in the sidebar to inspect its DevBoxes, Training Jobs, and Online Services.",
   },
   "overview.startableSlots": { zh: "可启动规格", en: "Startable" },
   "overview.boundaryNote": {
@@ -341,8 +363,8 @@ const MESSAGES = {
   "empty.tryFollowing": { zh: "您可尝试以下操作：", en: "You can try the following:" },
   "empty.tipSwitchAll": { zh: "切换筛选条件至「全部」或清空搜索关键词查看所有数据", en: "Switch filter to All or clear search keywords to view all records" },
   "empty.tipCheckScope": {
-    zh: "检查顶部导航栏选择的工作空间、租户与集群范围是否符合预期",
-    en: "Verify that the selected Workspace, Tenant, and Cluster in the top bar match your expected scope",
+    zh: "检查左侧边栏选择的工作空间范围是否符合预期",
+    en: "Verify that the selected Workspace in the sidebar matches your expected scope",
   },
   "empty.tipCreateFirst": { zh: "点击左上角「创建{label}」按钮新建首条资源记录", en: 'Click "Create {label}" at top-left to create your first resource' },
   "page.total": { zh: "共 {n} 条", en: "Total {n}" },
@@ -590,8 +612,8 @@ const MESSAGES = {
     en: "Layer 1 standalone mode schedules directly via local Kueue Queue CRDs below. Cross-cluster Routing Queues (/v1/workspaces/{ws}/routingQueues) activate in Layer 2 Fleet mode.",
   },
   "rq.selectWs": {
-    zh: "请先在顶部导航栏选择一个工作空间以管理该空间的联邦路由队列。",
-    en: "Select a workspace in the top bar to manage its Fleet Routing Queues.",
+    zh: "请先在左侧边栏选择一个工作空间以管理该空间的联邦路由队列。",
+    en: "Select a workspace in the sidebar to manage its Fleet Routing Queues.",
   },
   "rq.addBtn": { zh: "绑定路由队列", en: "Bind Routing Queue" },
   "rq.name": { zh: "逻辑队列名", en: "Queue Name" },
@@ -667,8 +689,8 @@ const MESSAGES = {
   "cluster.allWsTag": { zh: "全部工作空间", en: "all workspaces" },
   "cluster.wsRequiredTitle": { zh: "请先选择工作空间", en: "Select a workspace" },
   "cluster.wsRequiredBody": {
-    zh: "请在顶部导航栏选择一个工作空间以查看和管理该空间下的命名空间级资源。",
-    en: "Choose a workspace in the top bar to view and manage namespaced resources.",
+    zh: "请在左侧边栏选择一个工作空间以查看和管理该空间下的命名空间级资源。",
+    en: "Choose a workspace in the sidebar to view and manage namespaced resources.",
   },
   "cluster.emptyTitle": { zh: "暂无数据", en: "No data" },
   "cluster.emptyMatch": { zh: "暂无数据", en: "No matching {label}" },
@@ -797,6 +819,25 @@ const MESSAGES = {
   "settings.configured": { zh: "已配置", en: "Configured" },
   "settings.notConfigured": { zh: "未配置", en: "Not configured" },
   "settings.prefsCard": { zh: "控制台外观与语言", en: "Appearance & Language" },
+  "settings.expCard": { zh: "实验性功能", en: "Experimental Features" },
+  "settings.expDesc": {
+    zh: "实验性功能默认关闭，开启后将在左侧边栏与快捷搜索中显示对应入口。配置保存在当前浏览器中并即时生效。",
+    en: "Experimental features are hidden by default. Enable a feature below to show it in the sidebar and command palette immediately.",
+  },
+  "settings.expEnabledCount": { zh: "已开启 {n}/2", en: "{n}/2 enabled" },
+  "settings.expNoneEnabled": { zh: "默认关闭", en: "All off" },
+  "settings.expRlTitle": { zh: "强化学习 (RLJob)", en: "Reinforcement Learning (RLJob)" },
+  "settings.expRlDesc": {
+    zh: "开启后在侧边栏显示「强化学习」入口，支持 Rollout / Environment / Trainer 三角色协同训练任务。",
+    en: "Show Reinforcement Learning in the sidebar for coordinated Rollout, Environment, and Trainer RL jobs.",
+  },
+  "settings.expSandboxTitle": { zh: "AI 沙箱", en: "AI Sandboxes" },
+  "settings.expSandboxDesc": {
+    zh: "开启后在侧边栏显示「AI 沙箱」入口，支持预热沙箱池（SandboxPool）、沙箱申请（SandboxClaim）与在线命令调试。",
+    en: "Show AI Sandboxes in the sidebar for warm SandboxPools, SandboxClaims, and isolated exec debugging.",
+  },
+  "settings.expEnabledToast": { zh: "已开启实验性功能：{name}", en: "Enabled experimental feature: {name}" },
+  "settings.expDisabledToast": { zh: "已关闭实验性功能：{name}", en: "Disabled experimental feature: {name}" },
   "settings.themeHelp": {
     zh: "跟随系统会自动响应操作系统的浅色 / 深色模式切换。",
     en: "System mode automatically tracks your OS light/dark appearance.",
@@ -883,8 +924,8 @@ const MESSAGES = {
 export type MessageKey = keyof typeof MESSAGES;
 
 const CATEGORY_LABELS: Record<ResourceCategory, { zh: string; en: string }> = {
-  compute: { zh: "训练 & 推理", en: "Training & Inference" },
-  experiments: { zh: "实验管理", en: "Experiments" },
+  compute: { zh: "负载", en: "Workloads" },
+  experiments: { zh: "实验性", en: "Experimental" },
   assets: { zh: "资产", en: "Assets" },
   resources: { zh: "资源", en: "Resources" },
   management: { zh: "管理", en: "Management" },

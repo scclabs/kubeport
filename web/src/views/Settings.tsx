@@ -28,6 +28,7 @@ import type { ViewProps } from "../viewprops";
 import { Empty, Notice, PageHeader, Pill, SegmentedControl } from "../ui";
 import { detectSystemTheme, useTheme, type ThemeMode } from "../theme";
 import { useI18n, type LangMode } from "../i18n";
+import { useExperimentalFeatures, type ExperimentalFeatureKey } from "../features";
 import { copyText, notify } from "../toast";
 import { CopyIcon, DocBookIcon, GearGlyph, NavBadge, TerminalIcon, resourceVisual } from "../icons";
 
@@ -104,6 +105,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
     { id: "cfg-apikey", label: t("settings.apiKeyCard") },
     { id: "cfg-ssh", label: t("settings.sshCard") },
     { id: "cfg-prefs", label: t("settings.prefsCard") },
+    { id: "cfg-experimental", label: t("settings.expCard") },
     { id: "cfg-gateway", label: t("settings.gatewayCard") },
     { id: "cfg-caps", label: t("settings.capCard") },
     { id: "cfg-cli", label: t("settings.cliCard") },
@@ -142,6 +144,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
             <APIKeyCard id="cfg-apikey" fleet={fleet} />
             <SSHKeyCard id="cfg-ssh" workspace={workspace} />
             <PreferencesCard id="cfg-prefs" />
+            <ExperimentalFeaturesCard id="cfg-experimental" />
             <APIServerCard id="cfg-gateway" fleet={fleet} />
             <PlatformCapabilitiesCard id="cfg-caps" fleet={fleet} />
             <CLICard id="cfg-cli" />
@@ -262,6 +265,86 @@ function PreferencesCard({ id }: { id: string }) {
               {t("settings.langHelp", { detected: systemLocale === "zh" ? "中文" : "English" })}
             </p>
           </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ExperimentalFeaturesCard({ id }: { id: string }) {
+  const { t } = useI18n();
+  const [features, setFeature] = useExperimentalFeatures();
+  const enabledCount = (features.rljobs ? 1 : 0) + (features.sandboxes ? 1 : 0);
+
+  const items: Array<{
+    key: ExperimentalFeatureKey;
+    title: string;
+    desc: string;
+  }> = [
+    {
+      key: "rljobs",
+      title: t("settings.expRlTitle"),
+      desc: t("settings.expRlDesc"),
+    },
+    {
+      key: "sandboxes",
+      title: t("settings.expSandboxTitle"),
+      desc: t("settings.expSandboxDesc"),
+    },
+  ];
+
+  const toggle = (item: { key: ExperimentalFeatureKey; title: string }) => {
+    const next = !features[item.key];
+    setFeature(item.key, next);
+    notify(
+      next
+        ? t("settings.expEnabledToast", { name: item.title })
+        : t("settings.expDisabledToast", { name: item.title }),
+      "info",
+    );
+  };
+
+  return (
+    <section id={id} className="ve-config-card">
+      <ConfigCardHeader
+        visualId="experiments"
+        title={t("settings.expCard")}
+        configured={enabledCount > 0}
+        statusLabel={
+          enabledCount > 0
+            ? t("settings.expEnabledCount", { n: enabledCount })
+            : t("settings.expNoneEnabled")
+        }
+      />
+      <div className="ve-config-card-body stack" style={{ gap: 12 }}>
+        <p className="muted settings-help" style={{ marginTop: 0 }}>
+          {t("settings.expDesc")}
+        </p>
+        <div className="ve-exp-list">
+          {items.map((item) => {
+            const on = features[item.key];
+            return (
+              <div key={item.key} className="ve-exp-row">
+                <div className="ve-exp-copy">
+                  <div className="ve-exp-title-line">
+                    <span className="ve-exp-title">{item.title}</span>
+                    <span className="nav-experimental-tag">{t("nav.experimental")}</span>
+                  </div>
+                  <p className="muted ve-exp-desc">{item.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={on}
+                  aria-label={item.title}
+                  className={`ve-toggle-switch ${on ? "is-on" : ""}`.trim()}
+                  onClick={() => toggle(item)}
+                >
+                  <span className="ve-toggle-thumb" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       </div>
     </section>

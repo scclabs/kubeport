@@ -6,7 +6,7 @@
  * on Retina/HiDPI displays.
  */
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 export type BadgeColor =
   | "blue"
@@ -751,52 +751,63 @@ export function LightbulbIcon() {
   );
 }
 
-/** Volcengine topbar geometric prism brand mark. */
-export function BrandFlameEmblem({ size = 22 }: { size?: number }) {
+/**
+ * KubePort geometric hexagonal portal + "K" compute-dock brand mark.
+ * Matches `web/public/favicon.svg` and scales cleanly from 16px to 48px+.
+ */
+export function KubePortLogo({ size = 26 }: { size?: number }) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `kp-logo-bg-${uid}`;
+  const facetId = `kp-logo-facet-${uid}`;
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M11.6 2.2 3.2 19.6h7.4L15 10.2l-3.4-8Z" fill="url(#ve-prism-a)" />
-      <path d="M15.2 7.8 9.8 19.6h11L15.2 7.8Z" fill="url(#ve-prism-b)" />
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
       <defs>
-        <linearGradient id="ve-prism-a" x1="3" y1="2" x2="14" y2="20" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#1664ff" />
-          <stop offset="1" stopColor="#009dff" />
+        <linearGradient id={bgId} x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#1d4ed8" />
+          <stop offset="0.52" stopColor="#1664ff" />
+          <stop offset="1" stopColor="#06b6d4" />
         </linearGradient>
-        <linearGradient id="ve-prism-b" x1="10" y1="8" x2="21" y2="20" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#3c89ff" />
-          <stop offset="1" stopColor="#00d0ff" />
+        <linearGradient id={facetId} x1="16" y1="6" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#ffffff" stopOpacity="0.98" />
+          <stop offset="1" stopColor="#bae6fd" stopOpacity="0.9" />
         </linearGradient>
       </defs>
+      <rect width="32" height="32" rx="8" fill={`url(#${bgId})`} />
+      <rect
+        x="0.75"
+        y="0.75"
+        width="30.5"
+        height="30.5"
+        rx="7.25"
+        stroke="#ffffff"
+        strokeOpacity="0.18"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M16 5.6 25 10.8v10.4L16 26.4 7 21.2V10.8L16 5.6Z"
+        stroke="#ffffff"
+        strokeOpacity="0.32"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      <path d="M11.6 10.6v10.8" stroke="#ffffff" strokeWidth="2.5" strokeLinecap="round" />
+      <path
+        d="M20.4 10.8 14.3 16l6.1 5.2"
+        stroke={`url(#${facetId})`}
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="20.8" cy="16" r="1.5" fill="#7dd3fc" />
     </svg>
   );
 }
 
-/** Circular blue AI brain/circuit emblem matching Volcengine MLP sidebar header (`机器学习平台`). */
+/** Backwards-compatible aliases pointing to the unified KubePort brand mark. */
+export function BrandFlameEmblem({ size = 22 }: { size?: number }) {
+  return <KubePortLogo size={size} />;
+}
+
 export function ProductEmblem({ size = 24 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true">
-      <circle cx="14" cy="14" r="13" fill="url(#kp-volc-mlp-grad)" />
-      <path
-        d="M13 7.5a4.5 4.5 0 0 0-4.3 5.8A3.6 3.6 0 0 0 11 20h2V7.5Z"
-        stroke="#fff"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M15.5 9.5h3M15.5 14h4M15.5 18.5h3"
-        stroke="#fff"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <circle cx="19.6" cy="9.5" r="1.25" fill="#fff" />
-      <circle cx="20.6" cy="14" r="1.25" fill="#fff" />
-      <circle cx="19.6" cy="18.5" r="1.25" fill="#fff" />
-      <defs>
-        <linearGradient id="kp-volc-mlp-grad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#2e7dff" />
-          <stop offset="1" stopColor="#1664ff" />
-        </linearGradient>
-      </defs>
-    </svg>
-  );
+  return <KubePortLogo size={size} />;
 }

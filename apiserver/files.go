@@ -103,6 +103,10 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 			"pass --workspace, set KP_WORKSPACE, or use a key scoped to one workspace"))
 		return
 	}
+	if !validVolumeName(c.workspace) {
+		writeErr(w, api.BadRequest("invalid workspace name "+c.workspace, "workspace must be a Kubernetes resource name without path segments"))
+		return
+	}
 	im, err := c.principal.For(c.workspace)
 	if err != nil {
 		writeErr(w, api.Forbidden(err.Error(), ""))

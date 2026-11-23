@@ -175,7 +175,7 @@ func (s *Server) mount() {
 func (s *Server) router() http.Handler {
 	rt := s.routes
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.Recoverer, middleware.RealIP, s.accessLog)
+	r.Use(middleware.RequestID, middleware.Recoverer, middleware.RealIP, s.securityHeaders, s.accessLog)
 
 	r.Get("/healthz", rt.Health)
 	r.Get("/readyz", rt.Ready)
@@ -300,6 +300,21 @@ func (s *Server) router() http.Handler {
 	s.serveConsole(r)
 
 	return r
+}
+
+// securityHeaders applies baseline HTTP defense-in-depth headers to API and
+// embedded console responses.
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // accessLog records one line per request at debug level.

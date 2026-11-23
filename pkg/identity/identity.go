@@ -92,19 +92,29 @@ type Principal struct {
 const (
 	// GroupPlatformAdmin marks a cluster-wide platform administrator.
 	GroupPlatformAdmin = "kp:platform-admin"
+	// GroupUser marks an explicit non-admin user so a regular user with zero
+	// assigned workspaces is never misclassified as an unrestricted platform admin.
+	GroupUser = "kp:user"
 )
 
 // IsPlatformAdmin reports whether the principal holds unrestricted platform-level
 // administrative authority (explicitly via kp:platform-admin, or an unscoped
-// administrative key with no workspace restriction).
+// administrative key with no workspace restriction and no kp:user marker).
 func (p *Principal) IsPlatformAdmin() bool {
 	if p == nil {
 		return false
 	}
+	isExplicitUser := false
 	for _, g := range p.Groups {
 		if g == GroupPlatformAdmin {
 			return true
 		}
+		if g == GroupUser {
+			isExplicitUser = true
+		}
+	}
+	if isExplicitUser {
+		return false
 	}
 	return len(p.Workspaces) == 0
 }
@@ -188,7 +198,10 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 // Authorize checks that the principal may act for the given workspace.
 // Empty workspace means the request does not name one.
 func (p *Principal) Authorize(workspace string) error {
-	if workspace != "" && !allows(p.Workspaces, workspace) {
+	if workspace == "" || p.IsPlatformAdmin() {
+		return nil
+	}
+	if len(p.Workspaces) == 0 || !allows(p.Workspaces, workspace) {
 		return ErrForbidden
 	}
 	return nil

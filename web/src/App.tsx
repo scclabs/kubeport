@@ -35,13 +35,13 @@ import { ToastHost, notify } from "./toast";
 import { nextThemeMode, useTheme, type ThemeMode } from "./theme";
 import { nextLangMode, useI18n, type LangMode, type MessageKey } from "./i18n";
 import { defaultClusterTab, getRoleCapabilities, isResourceTabVisible } from "./rbac";
-import { Notice, PageHeader } from "./ui";
+import { Notice } from "./ui";
 import type { Fleet, Telemetry, WorkspaceSummary } from "./viewprops";
 import { OverviewView } from "./views/Overview";
 import { ClusterView } from "./views/Cluster";
 import { UsersView } from "./views/Users";
 import { WorkspaceView } from "./views/Workspace";
-import { SettingsView } from "./views/Settings";
+import { LoginPanel, SettingsView } from "./views/Settings";
 import { MeteringView } from "./views/Metering";
 import {
   RESOURCE_TAB_GROUPS,
@@ -96,8 +96,13 @@ export function App({ route }: { route: Route }) {
   const activeCluster =
     route.view === "cluster" && route.cluster ? route.cluster : clusterName;
 
-  // Global ⌘K / Ctrl+K shortcut for Command Palette
+  const noKey = !hasKey;
+  const blocked = clusters.length === 0 && (Boolean(error) || noKey);
+  const brandName = version?.brand?.trim() || "KubePort";
+
+  // Global ⌘K / Ctrl+K shortcut for Command Palette (only when signed in)
   useEffect(() => {
+    if (blocked) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
         ev.preventDefault();
@@ -106,7 +111,7 @@ export function App({ route }: { route: Route }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [blocked]);
 
   const loadTelemetry = useCallback(async (targetCluster: string | undefined) => {
     if (!targetCluster) {
@@ -324,10 +329,6 @@ export function App({ route }: { route: Route }) {
     ],
   );
 
-  const noKey = !hasKey;
-  const blocked = clusters.length === 0 && (Boolean(error) || noKey);
-  const needsSignIn = noKey || (Boolean(error) && clusters.length === 0);
-
   const cycleTheme = () => {
     const next = nextThemeMode(theme);
     setTheme(next);
@@ -344,68 +345,59 @@ export function App({ route }: { route: Route }) {
     notify(t("lang.toast", { mode: label }), "info");
   };
 
-  const renderBody = () => {
-    if (!initialized && hasKey && clusters.length === 0) {
-      return (
-        <div className="pane-scroll">
-          <PageHeader
-            title={
-              clusterName
-                ? t("shell.connectingTo", { name: clusterName })
-                : t("shell.connecting")
-            }
-            subtitle={t("shell.connectingSub")}
-          />
-          <div className="pane-pad">
-            <div className="card">
-              <div className="skeleton" style={{ width: "45%", marginBottom: 10 }} />
-              <div className="skeleton" style={{ width: "70%" }} />
+  if (!initialized && hasKey && clusters.length === 0) {
+    return (
+      <div className="console-app">
+        <div className="login-page">
+          <div className="login-shell">
+            <div className="login-brand">
+              <KubePortLogo size={44} />
+              <h1>{clusterName ? t("shell.connectingTo", { name: clusterName }) : t("shell.connecting")}</h1>
+              <p className="muted">{t("shell.connectingSub")}</p>
+            </div>
+            <div className="login-card" style={{ padding: 20 }}>
+              <div className="skeleton" style={{ width: "50%", marginBottom: 10 }} />
+              <div className="skeleton" style={{ width: "80%" }} />
             </div>
           </div>
         </div>
-      );
-    }
+        <ToastHost />
+      </div>
+    );
+  }
 
-    if (blocked) {
-      return (
-        <div className="pane-scroll">
-          <PageHeader
-            title={needsSignIn ? t("auth.signIn") : t("settings.title")}
-            subtitle={t("auth.subStandalone", { cluster: clusterName ?? "local" })}
-          />
-          <div className="pane-pad auth-stage">
-            <div className="auth-hero">
-              <KubePortLogo size={40} />
-              <div>
-                <h2 className="auth-title">
-                  {needsSignIn ? t("auth.title") : t("auth.settingsTitle")}
-                </h2>
-                <p className="auth-lede">
-                  {t("auth.ledeStandalone", { cluster: clusterName ?? "local" })}
-                </p>
-              </div>
+  if (blocked) {
+    return (
+      <div className="console-app">
+        <div className="login-page">
+          <div className="login-top-tools">
+            <ThemeToggleButton theme={theme} onClick={cycleTheme} />
+            <LangToggleButton langMode={langMode} locale={locale} onClick={cycleLang} />
+          </div>
+          <div className="login-shell">
+            <div className="login-brand">
+              <KubePortLogo size={44} />
+              <h1>{brandName}</h1>
+              <p className="muted">
+                {t("auth.ledeStandalone", { cluster: clusterName ?? "local" })}
+              </p>
             </div>
             {authRejected ? (
-              <div style={{ marginBottom: 16 }}>
-                <Notice
-                  kind="error"
-                  message={t("auth.rejectedMsg")}
-                  hint={t("auth.rejectedHint")}
-                />
-              </div>
+              <Notice
+                kind="error"
+                message={t("auth.rejectedMsg")}
+                hint={t("auth.rejectedHint")}
+              />
             ) : null}
-            <SettingsView
-              embedded
-              route={route}
-              fleet={fleet}
-              workspace={workspace}
-              setWorkspace={setWorkspace}
-            />
+            <LoginPanel fleet={fleet} />
           </div>
         </div>
-      );
-    }
+        <ToastHost />
+      </div>
+    );
+  }
 
+  const renderBody = () => {
     const props = { route, fleet, workspace, setWorkspace };
     switch (route.view) {
       case "cluster":

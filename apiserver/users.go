@@ -16,6 +16,7 @@ package apiserver
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/auth"
@@ -61,8 +63,12 @@ type UserFilter struct {
 }
 
 type userStore struct {
-	mu    sync.RWMutex
-	items map[string]*UserRecord
+	mu        sync.RWMutex
+	items     map[string]*UserRecord
+	k8s       kubernetes.Interface
+	namespace string
+	log       *slog.Logger
+	lastSync  time.Time
 }
 
 func newUserStore() *userStore {
@@ -81,6 +87,7 @@ func (s *userStore) list(filter *UserFilter) []UserRecord {
 	if s == nil {
 		return nil
 	}
+	s.syncFromSecretIfStale(false)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]UserRecord, 0, len(s.items))
@@ -105,8 +112,14 @@ func (s *userStore) get(id string) (*UserRecord, bool) {
 	}
 	key := strings.ToLower(strings.TrimSpace(id))
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	rec, ok := s.items[key]
+	s.mu.RUnlock()
+	if !ok && s.k8s != nil {
+		s.syncFromSecretIfStale(true)
+		s.mu.RLock()
+		rec, ok = s.items[key]
+		s.mu.RUnlock()
+	}
 	if !ok {
 		return nil, false
 	}
@@ -114,9 +127,17 @@ func (s *userStore) get(id string) (*UserRecord, bool) {
 	return &cp, true
 }
 
+func (s *userStore) snapshotLocked() map[string]*UserRecord {
+	snap := make(map[string]*UserRecord, len(s.items))
+	for k, v := range s.items {
+		cp := cloneUser(v)
+		snap[k] = &cp
+	}
+	return snap
+}
+
 func (s *userStore) upsert(rec *UserRecord) UserRecord {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	cp := cloneUser(rec)
 	cp.ID = strings.ToLower(strings.TrimSpace(cp.ID))
@@ -129,13 +150,22 @@ func (s *userStore) upsert(rec *UserRecord) UserRecord {
 	cp.UpdatedAt = now
 	stored := cp
 	s.items[cp.ID] = &stored
+	s.lastSync = now
+	snap := s.snapshotLocked()
+	s.mu.Unlock()
+
+	s.persistSnapshot(snap)
 	return cloneUser(&cp)
 }
 
 func (s *userStore) delete(id string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.items, strings.ToLower(strings.TrimSpace(id)))
+	s.lastSync = time.Now().UTC()
+	snap := s.snapshotLocked()
+	s.mu.Unlock()
+
+	s.persistSnapshot(snap)
 }
 
 // lookupAccount adapts the in-memory user store to apiserver/auth's AccountLookup

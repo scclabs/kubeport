@@ -136,6 +136,7 @@ const MESSAGES = {
   "nav.group.sandboxes": { zh: "AI 沙箱", en: "AI Sandboxes" },
   "nav.group.images": { zh: "镜像中心", en: "Image Center" },
   "nav.group.models_data": { zh: "模型仓库", en: "Model Repository" },
+  "nav.group.datasets": { zh: "数据集", en: "Datasets" },
   "nav.group.storage": { zh: "存储挂载", en: "Storage Mounts" },
   "nav.group.resourcegroups": { zh: "资源组", en: "Resource Groups" },
   "nav.group.gateway": { zh: "接入网关", en: "SSH & Gateway" },

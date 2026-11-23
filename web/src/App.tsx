@@ -865,6 +865,7 @@ function Sidebar({
             <div className="nav-group-items">
               {groupLink("images")}
               {groupLink("models_data")}
+              {groupLink("datasets")}
               {groupLink("storage")}
             </div>
           </div>

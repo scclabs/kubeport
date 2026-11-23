@@ -55,7 +55,14 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     category: "assets",
     visualId: "models",
     defaultTab: "models",
-    tabs: ["models", "modelversions", "datasets", "datasetversions", "publicdata"],
+    tabs: ["models", "modelversions"],
+  },
+  {
+    id: "datasets",
+    category: "assets",
+    visualId: "datasets",
+    defaultTab: "datasets",
+    tabs: ["datasets", "datasetversions", "publicdata"],
   },
   {
     id: "storage",

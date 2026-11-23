@@ -425,6 +425,8 @@ const MESSAGES = {
   },
   "auth.account": { zh: "账号", en: "Account" },
   "auth.password": { zh: "密码", en: "Password" },
+  "auth.tabAccount": { zh: "账号登录", en: "Account" },
+  "auth.tabApiKey": { zh: "API Key", en: "API Key" },
   "auth.ssoBtn": { zh: "使用单点登录 (SSO)", en: "Sign in with SSO" },
   "auth.orAccount": { zh: "或使用账号密码登录", en: "or with an account" },
   "auth.signedInAs": { zh: "已登录：{principal}", en: "signed in as {principal}" },

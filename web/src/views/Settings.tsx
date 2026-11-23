@@ -72,6 +72,192 @@ function landingRoute(_version?: VersionInfo) {
   return { view: "overview" as const };
 }
 
+/** Focused standalone login form used when the console has no active session. */
+export function LoginPanel({ fleet }: { fleet: ViewProps["fleet"] }) {
+  const { t } = useI18n();
+  const [mode, setMode] = useState<"account" | "apikey">("account");
+  const [user, setUser] = useState("");
+  const [password, setPassword] = useState("");
+  const [apiKey, setApiKey] = useState(() => storedKey());
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [methods, setMethods] = useState<AuthMethods | null>(null);
+  const [ssoErr] = useState(() => ssoFailure() ?? "");
+
+  useEffect(() => {
+    let live = true;
+    void authMethods().then((m) => {
+      if (live) {
+        setMethods(m);
+        if (m && !m.password && !m.oidc) {
+          setMode("apikey");
+        }
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const submitAccount = async () => {
+    if (!user.trim() || !password) {
+      setError(t("auth.enterAccountErr"));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await login(user.trim(), password);
+      setPassword("");
+      navigate(landingRoute(fleet.version));
+    } catch (err) {
+      const d = describe(err);
+      setError(d.hint ? `${d.message} — ${d.hint}` : d.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitApiKey = () => {
+    const trimmed = apiKey.trim();
+    if (!trimmed) {
+      return;
+    }
+    setError("");
+    storeKey(trimmed);
+    navigate(landingRoute(fleet.version));
+  };
+
+  return (
+    <div className="login-card">
+      <div className="login-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "account"}
+          className={`login-tab ${mode === "account" ? "active" : ""}`.trim()}
+          onClick={() => {
+            setMode("account");
+            setError("");
+          }}
+        >
+          {t("auth.tabAccount")}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "apikey"}
+          className={`login-tab ${mode === "apikey" ? "active" : ""}`.trim()}
+          onClick={() => {
+            setMode("apikey");
+            setError("");
+          }}
+        >
+          {t("auth.tabApiKey")}
+        </button>
+      </div>
+
+      <div className="login-card-body stack" style={{ gap: 14 }}>
+        {ssoErr ? <Notice kind="error" message={"single sign-on failed: " + ssoErr} /> : null}
+        {error ? <Notice kind="error" message={error} /> : null}
+
+        {mode === "account" ? (
+          <>
+            {methods && !methods.password ? null : (
+              <div className="stack" style={{ gap: 12 }}>
+                <div className="field">
+                  <label htmlFor="login-page-user">{t("auth.account")}</label>
+                  <input
+                    id="login-page-user"
+                    type="text"
+                    placeholder="name@tenant"
+                    autoComplete="username"
+                    spellCheck={false}
+                    autoFocus
+                    value={user}
+                    onChange={(ev) => setUser(ev.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="login-page-password">{t("auth.password")}</label>
+                  <input
+                    id="login-page-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(ev) => setPassword(ev.target.value)}
+                    onKeyDown={(ev) => {
+                      if (ev.key === "Enter") {
+                        void submitAccount();
+                      }
+                    }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn primary login-submit"
+                  disabled={busy}
+                  onClick={() => void submitAccount()}
+                >
+                  {busy ? t("auth.signingIn") : t("auth.signIn")}
+                </button>
+              </div>
+            )}
+
+            {methods?.oidc ? (
+              <button
+                type="button"
+                className="btn login-submit"
+                onClick={() => {
+                  window.location.href = ssoURL;
+                }}
+              >
+                {t("auth.ssoBtn")}
+              </button>
+            ) : null}
+
+            <p className="muted settings-help" style={{ margin: 0 }}>
+              {t("settings.signInHelp")}
+            </p>
+          </>
+        ) : (
+          <div className="stack" style={{ gap: 12 }}>
+            <div className="field">
+              <label htmlFor="login-page-apikey">{t("settings.apiKeyLabel")}</label>
+              <input
+                id="login-page-apikey"
+                type="password"
+                placeholder="kp_sk_…"
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus
+                value={apiKey}
+                onChange={(ev) => setApiKey(ev.target.value)}
+                onKeyDown={(ev) => {
+                  if (ev.key === "Enter") {
+                    submitApiKey();
+                  }
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn primary login-submit"
+              disabled={!apiKey.trim()}
+              onClick={submitApiKey}
+            >
+              {t("auth.signIn")}
+            </button>
+            <p className="muted settings-help" style={{ margin: 0 }}>
+              {t("settings.apiKeyHelp")}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embedded?: boolean }) {
   const { t } = useI18n();
   const [bannerOpen, setBannerOpen] = useState(true);

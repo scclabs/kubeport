@@ -689,6 +689,12 @@ const MESSAGES = {
     en: "Spec prices power internal usage statistics and cost estimation. Raw physical metering APIs (/v1/metering/records) remain strictly pricing-free for external billing.",
   },
   "pricing.newBtn": { zh: "新增规格定价", en: "Add Spec Price" },
+  "pricing.syncBtn": { zh: "探测硬件并生成火山参考价", en: "Probe Hardware & Seed Volcengine Rates" },
+  "pricing.syncing": { zh: "正在探测集群硬件…", en: "Probing cluster hardware…" },
+  "pricing.syncedToast": {
+    zh: "已探测集群硬件：新增 {created} 条火山参考价（保留 {skipped} 条已有配置），可随时手动调整",
+    en: "Probed cluster hardware: added {created} Volcengine reference rates ({skipped} existing kept)",
+  },
   "pricing.createTitle": { zh: "新增规格定价", en: "Add Spec Price" },
   "pricing.editTitle": { zh: "编辑规格定价", en: "Edit Spec Price" },
   "pricing.createSub": {
@@ -710,8 +716,8 @@ const MESSAGES = {
   "pricing.deletedToast": { zh: "已删除规格定价 {id}", en: "Deleted spec price {id}" },
   "pricing.confirmDelete": { zh: "确认删除规格定价「{id}」？", en: 'Delete spec price "{id}"?' },
   "pricing.emptyBody": {
-    zh: "尚未配置规格定价。超级管理员可点击左上角「新增规格定价」为各实例规格配置统计单价。",
-    en: "No spec prices configured yet. A Super Admin can add reference unit prices above.",
+    zh: "尚未配置规格定价。超级管理员可点击「探测硬件并生成火山参考价」自动识别当前集群规格，或点击「新增规格定价」手动添加。",
+    en: "No spec prices configured yet. Click Probe Hardware to auto-generate Volcengine reference rates or add manually.",
   },
 
   // Settings & Platform Capability Matrix (aligned 1:1 with Volcengine MLP Global Config)

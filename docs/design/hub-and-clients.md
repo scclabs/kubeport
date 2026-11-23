@@ -445,6 +445,12 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 3. **无内置 WebIDE / RDP 反向代理与深度诊断套件**：`DevBox` 提供 SSH 端点（`status.sshEndpoint`）与镜像固化（`:commitImage`），`SandboxClaim` 提供命令执行（`:exec`）；MLP 中的 WebIDE 代理、Hang 检测、Py-spy 采样、故障节点提报与在线压测引擎暂不在 `kp-hub` 实现范围，控制台以标准化 `diagnosisCode`、容器日志与生命周期动作覆盖核心运维闭环。
 4. **Layer 1 与 Layer 2 接口分界**：单集群 `standalone` 模式下，`/v1/clusters:join`、`/v1/workspaces/{ws}/routingQueues` 及两级 `WHOLESALE`/`SUB_TENANT` 租户后端返回 `501 STANDALONE_MODE`；控制台基于 `/api/v1/version` 的 `mode` 字段自动切换双模视图并在单集群下以温和提示说明边界。
 
+#### 4. 视觉设计系统与控制台框架（与火山引擎 MLP / Arco Design 对齐）
+
+- **全局顶部栏（`48px`、`#ffffff` 底色 + `#eaedf1` 边线）**：承载品牌标识、`总览` 入口、内联租户 / 工作空间 / 集群作用域切换、居中 `⌘K` 全局命令面板入口，以及 Layer 模式标识、中英文切换（自动跟随浏览器语言）、明暗主题切换（自动跟随系统主题）、Web Terminal、`全局配置` 与用户头像角色胶囊。
+- **左侧产品导航（`216px`、`#f6f8fa` 底色）**：以「机器学习平台」为产品标题，采用单色线框图标与清晰分组结构（`训练 & 开发`、`在线服务`、`AI 安全沙箱`、`资产与数据`、`资源与队列`、`运维与配置`）；选中态采用火山引擎特征浅蓝底色（`rgba(22, 100, 255, 0.08)`）+ 主品牌蓝文字（`#1664ff`）。
+- **页面组件与概览体验**：`概览页` 顶部呈现浅蓝能力提示横幅（`#f3f7ff` + 蓝边 `前往配置` 按钮）、欢迎标题与标志性三列渐变「快速开始」卡片（开发机 `#1664ff`、自定义任务 `#5464f6`、在线服务 `#0b88f5`）；数据列表采用 `4px` 圆角主按钮/搜索框、`#f6f8fa` 表头（带列分隔线）、`#1664ff` 可点击名称链接及标准文档插画空状态，并保证浅色与深色模式完整对齐。
+
 ### 7.3 渐进式工程演进里程碑（单集群闭环优先，多集群按需扩展）
 
 依托现有模块化 Go Monorepo（`hub/` + OpenAPI 3.1 REST 契约 + `modules/*` 集群内 Operator），按“单集群闭环 → 镜像与推理全栈 → 多集群与商业化扩展”三阶段演进：

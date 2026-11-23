@@ -126,14 +126,17 @@ const MESSAGES = {
 
   // Top-level Navigation (aligned with Volcengine MLP domains)
   "nav.overview": { zh: "联邦概览", en: "Fleet Overview" },
-  "nav.overviewL1": { zh: "控制台概览", en: "Overview" },
+  "nav.overviewL1": { zh: "概览页", en: "Overview" },
+  "nav.overviewShort": { zh: "总览", en: "Overview" },
+  "nav.productTitle": { zh: "机器学习平台", en: "ML Platform" },
   "nav.tenants": { zh: "租户管理", en: "Tenants" },
   "nav.myTenant": { zh: "所属租户", en: "My Tenant" },
   "nav.workspaces": { zh: "工作空间", en: "Workspaces" },
   "nav.resourcepools": { zh: "资源组", en: "Resource Groups" },
   "nav.metering": { zh: "用量计量", en: "Metering" },
-  "nav.adminSection": { zh: "管理中心", en: "Administration" },
-  "nav.workloads": { zh: "开发与训练", en: "Dev & Training" },
+  "nav.globalConfig": { zh: "全局配置", en: "Global Config" },
+  "nav.adminSection": { zh: "管理", en: "Management" },
+  "nav.workloads": { zh: "训练 & 推理", en: "Training & Inference" },
 
   // Architecture Layer Badges
   "layer.l1Short": { zh: "L1 单集群", en: "L1 Local" },
@@ -141,7 +144,55 @@ const MESSAGES = {
   "layer.l1Full": { zh: "Layer 1 · 单集群模式 (Standalone)", en: "Layer 1 · Standalone Mode" },
   "layer.l2Full": { zh: "Layer 2 · 多集群联邦模式 (Fleet)", en: "Layer 2 · Multi-Cluster Fleet" },
 
-  // Overview (Layer 1 Console Overview & Layer 2 Fleet Overview)
+  // Overview (Layer 1 Console Overview & Layer 2 Fleet Overview — Volcengine MLP layout)
+  "overview.welcomeL1": { zh: "欢迎来到机器学习平台", en: "Welcome to ML Platform" },
+  "overview.welcomeL2": { zh: "欢迎来到多集群联邦机器学习平台", en: "Welcome to Federated ML Platform" },
+  "overview.welcomeDescL1": {
+    zh: "面向算法工程师与平台团队的一站式云原生 AI 算力控制台，覆盖开发机、分布式训练、在线服务与多租户资源组调度（当前集群：{cluster}）。",
+    en: "Cloud-native AI compute console for interactive DevBoxes, distributed training, online serving, and multi-tenant resource groups (cluster: {cluster}).",
+  },
+  "overview.welcomeDescL2": {
+    zh: "跨多算力集群统一调度与联邦治理控制面，支持 mTLS 反向隧道接入、联邦租户、路由队列与全网可启动算力库存查询。",
+    en: "Multi-cluster AI control plane with mTLS tunnel federation, federated tenancy, routing queues, and real-time startable inventory.",
+  },
+  "overview.bannerTitleL1": {
+    zh: "当前运行在单集群模式（Layer 1），如需查看能力边界与网关凭证可前往全局配置",
+    en: "Running in Layer 1 standalone mode — review platform capability boundaries and credentials in Global Config",
+  },
+  "overview.bannerTitleL2": {
+    zh: "当前运行在多集群联邦模式（Layer 2），已接入 {total} 个集群（{ready} 个就绪）",
+    en: "Running in Layer 2 fleet mode across {total} clusters ({ready} ready)",
+  },
+  "overview.bannerItems": {
+    zh: "已启用：CRD 生命周期 · Kueue 资源组与队列 · 实时容器日志 (:logs) · 离散库存 (/v1/inventory) · 边缘监控直连 (STS)",
+    en: "Active: CRD lifecycle · Kueue resource groups & queues · Live pod logs (:logs) · Startable inventory · Edge STS observability",
+  },
+  "overview.goGlobalConfig": { zh: "前往配置", en: "Configure" },
+  "overview.quickStartTitle": { zh: "快速入门", en: "Quick Start" },
+  "overview.quickStartSub": { zh: "核心场景一键直达", en: "Launch core AI workflows" },
+  "overview.cardDevKicker": { zh: "交互式容器开发", en: "Interactive Dev" },
+  "overview.cardDevTitle": { zh: "快速拉起开发环境 ｜ 支持 SSH 调试", en: "Spin up GPU DevBoxes with SSH" },
+  "overview.cardDevDesc": {
+    zh: "预置多种 AI 镜像与共享存储挂载，秒级启动开发机实例并支持一键提交镜像快照。",
+    en: "Launch containerized GPU workstations with preset images, shared storage mounts, and image commit.",
+  },
+  "overview.cardDevCta": { zh: "进入开发机", en: "Open DevBoxes" },
+  "overview.cardTrainKicker": { zh: "分布式 GPU 训练", en: "Distributed Training" },
+  "overview.cardTrainTitle": { zh: "自定义任务", en: "Custom Training Jobs" },
+  "overview.cardTrainDesc": {
+    zh: "支持 PyTorch / Ray / MPI 多机多卡训练与 Kueue 队列排队，实时查看日志与状态。",
+    en: "Run PyTorch, Ray, or MPI jobs on Kueue queues with RDMA resource groups and live log streaming.",
+  },
+  "overview.cardTrainCta": { zh: "进入任务列表", en: "Open Jobs" },
+  "overview.cardInferKicker": { zh: "模型推理部署", en: "Model Serving" },
+  "overview.cardInferTitle": { zh: "在线服务", en: "Online Serving" },
+  "overview.cardInferDesc": {
+    zh: "一键发布多副本在线推理服务，支持弹性扩缩容与滚动 / 金丝雀版本发布。",
+    en: "Deploy multi-replica inference services with replica scaling and progressive canary rollouts.",
+  },
+  "overview.cardInferCta": { zh: "进入服务列表", en: "Open Services" },
+  "overview.viewDetail": { zh: "查看列表", en: "View list" },
+  "overview.quickGuide": { zh: "快速指引", en: "Quick Guides" },
   "overview.l1Subtitle": {
     zh: "单集群 {cluster} · 资源组容量、可启动规格槽位与实时工作负载",
     en: "Cluster {cluster} · resource group capacity, startable flavor slots, and live workloads",
@@ -150,18 +201,18 @@ const MESSAGES = {
     zh: "{total} 个集群 · {ready} 个就绪 · {agents} 条安全隧道 · {tenants} 个联邦租户",
     en: "{total} clusters · {ready} ready · {agents} live tunnels · {tenants} federated tenants",
   },
-  "overview.quickActions": { zh: "快捷入口", en: "Quick Actions" },
-  "overview.qaDevBox": { zh: "开发机 DevBox", en: "DevBox" },
+  "overview.quickActions": { zh: "更多工作台入口", en: "More Workbench Modules" },
+  "overview.qaDevBox": { zh: "开发机", en: "DevBox" },
   "overview.qaDevBoxSub": { zh: "交互式容器开发与 SSH 接入", en: "Interactive GPU container & SSH" },
   "overview.qaTrain": { zh: "自定义任务", en: "Training Job" },
   "overview.qaTrainSub": { zh: "分布式 PyTorch / Ray / MPI 训练", en: "Distributed PyTorch / Ray / MPI" },
   "overview.qaInfer": { zh: "在线服务", en: "Online Service" },
   "overview.qaInferSub": { zh: "多副本推理、扩缩容与金丝雀发布", en: "Replica scaling & canary rollouts" },
-  "overview.qaImage": { zh: "镜像构建", en: "Image Build" },
+  "overview.qaImage": { zh: "镜像构建与快照", en: "Image Builds" },
   "overview.qaImageSub": { zh: "BuildKit 构建、固化与跨集群同步", en: "BuildKit, commit & replication" },
   "overview.qaSandbox": { zh: "AI 安全沙箱", en: "AI Sandboxes" },
   "overview.qaSandboxSub": { zh: "毫秒级温池申请与隔离执行", en: "Warm pool claims & isolated exec" },
-  "overview.qaQueues": { zh: "调度队列", en: "Queues" },
+  "overview.qaQueues": { zh: "队列管理", en: "Queues" },
   "overview.qaQueuesSub": { zh: "Kueue 配额与 L2 路由队列绑定", en: "Kueue quotas & L2 routing queues" },
   "overview.kpiGpu": { zh: "资源组 GPU 容量", en: "GPU Capacity" },
   "overview.kpiNodes": { zh: "资源组节点", en: "Resource Group Nodes" },
@@ -180,12 +231,12 @@ const MESSAGES = {
   },
   "overview.noWorkloads": { zh: "当前作用域下暂无活跃工作负载", en: "No active workloads in current scope" },
   "overview.noWorkloadsBody": {
-    zh: "可通过上方快捷入口创建开发机、自定义训练任务或在线推理服务。",
-    en: "Use Quick Actions above to launch a DevBox, Training Job, or Online Service.",
+    zh: "可通过上方快速入门卡片创建开发机、自定义训练任务或在线推理服务。",
+    en: "Use the Quick Start cards above to launch a DevBox, Training Job, or Online Service.",
   },
   "overview.selectWsHint": {
-    zh: "请在左侧边栏选择一个工作空间以加载该空间的开发机、训练与推理负载快照。",
-    en: "Select a workspace in the left sidebar to inspect its DevBoxes, Training Jobs, and Online Services.",
+    zh: "请在顶部栏选择一个工作空间以加载该空间的开发机、训练与推理负载快照。",
+    en: "Select a workspace in the top bar to inspect its DevBoxes, Training Jobs, and Online Services.",
   },
   "overview.startableSlots": { zh: "可启动槽位", en: "Startable" },
   "overview.boundaryNote": {
@@ -468,11 +519,15 @@ const MESSAGES = {
   "metering.colRecords": { zh: "记录数", en: "Records" },
   "metering.colUsage": { zh: "物理计量汇总", en: "Metered Usage" },
 
-  // Settings & Platform Capability Matrix
-  "settings.title": { zh: "设置", en: "Settings" },
+  // Settings & Platform Capability Matrix (aligned with Volcengine MLP Global Config)
+  "settings.title": { zh: "全局配置", en: "Global Config" },
   "settings.subtitle": {
     zh: "身份凭证、外观主题、语言偏好、SSH 公钥与平台能力边界",
     en: "Credentials, appearance, language, SSH public keys, and platform capability matrix",
+  },
+  "settings.globalBanner": {
+    zh: "完整体验机器学习平台依赖网关身份凭证与集群配置，请按需完成登录、SSH 公钥与外观偏好设置。",
+    en: "Full console workflows rely on gateway credentials and cluster configuration. Manage sign-in, SSH keys, and preferences below.",
   },
   "settings.prefsCard": { zh: "外观与语言", en: "Appearance & Language" },
   "settings.themeHelp": {
@@ -500,11 +555,45 @@ const MESSAGES = {
   "settings.capRow5": { zh: "单卡监控大盘与高带宽 SSH/推理数据流", en: "Per-GPU Prometheus Dashboards & High-BW Data Plane" },
   "settings.capRow6": { zh: "定价计费、钱包充值、WebIDE/压测引擎", en: "Pricing/Billing, Wallet, WebIDE & Stress Testing" },
   "settings.signInCard": { zh: "账号登录", en: "Sign in" },
-  "settings.apiKeyCard": { zh: "API 密钥", en: "Credentials" },
-  "settings.sshCard": { zh: "SSH 公钥", en: "SSH public keys" },
+  "settings.signInHelp": {
+    zh: "账号登录需 kp-hub 启用 --accounts-file（或 --oidc-issuer 单点登录）。会话令牌会定期过期，API Key 不会自动过期。",
+    en: "Sign-in requires kp-hub started with --accounts-file (or --oidc-issuer for SSO). Sessions expire; API keys do not.",
+  },
+  "settings.apiKeyCard": { zh: "API 密钥", en: "API Key" },
+  "settings.apiKeyLabel": { zh: "API Key 令牌", en: "API key" },
+  "settings.apiKeyHelp": {
+    zh: "仅保存在当前浏览器 localStorage 并以 Authorization: Bearer 发送至本域名；关闭标签页不会退出，需点击「清除」。",
+    en: "Stored in localStorage and sent only to this origin as Authorization: Bearer. Closing the tab does not sign out — use Clear.",
+  },
+  "settings.apiKeyStored": { zh: "密钥已保存至当前浏览器", en: "Key stored for this browser" },
+  "settings.apiKeyCleared": { zh: "密钥已清除", en: "Key cleared" },
+  "settings.sshCard": { zh: "SSH 公钥", en: "SSH Public Keys" },
+  "settings.sshAddLabel": { zh: "添加公钥", en: "Add a key" },
+  "settings.sshAddBtn": { zh: "添加", en: "Add" },
+  "settings.sshRemoveBtn": { zh: "移除", en: "Remove" },
+  "settings.sshEmpty": {
+    zh: "暂未配置 SSH 公钥。公钥注入工作空间 authorized_keys 后，可通过 ssh root@<devbox> 免密连接开发机或沙箱。",
+    en: "No keys yet. Keys injected into workspace authorized_keys let DevBoxes and sandboxes accept passwordless SSH.",
+  },
+  "settings.sshFootnote": {
+    zh: "当前工作空间：{ws}。公钥仅保存在浏览器本地，如需生效请复制下方片段通过 kpctl apply 更新 Workspace 对象。",
+    en: "Workspace: {ws}. Keys are recorded locally in this browser; apply the stanza below to your Workspace with kpctl apply.",
+  },
   "settings.cliCard": { zh: "等效 CLI 命令", en: "Equivalent CLI" },
-  "settings.gatewayCard": { zh: "集群网关", en: "Cluster gateway" },
-  "settings.hubCard": { zh: "Hub 状态", en: "Hub" },
+  "settings.gatewayCard": { zh: "集群网关状态", en: "Cluster Gateway" },
+  "settings.hubCard": { zh: "联邦 Hub 状态", en: "Hub Status" },
+  "settings.gwMode": { zh: "运行模式", en: "Mode" },
+  "settings.gwCluster": { zh: "集群标识", en: "Cluster" },
+  "settings.gwAgents": { zh: "在线 Agent", en: "Live agents" },
+  "settings.gwVersion": { zh: "网关版本", en: "Version" },
+  "settings.gwSession": { zh: "认证状态", en: "Session" },
+  "settings.gwExpired": { zh: "已过期 / 被拒绝", en: "Expired / rejected" },
+  "settings.gwSignInReq": { zh: "需要登录", en: "Sign in required" },
+  "settings.gwNotReached": { zh: "尚未连接网关", en: "No gateway reached yet" },
+  "settings.gwNotReachedHelp": {
+    zh: "请登录账号或保存有效的 API Key 以连接集群网关。",
+    en: "Sign in or save an API key to contact the gateway.",
+  },
 
   // Command Palette
   "palette.placeholder": {
@@ -528,13 +617,13 @@ const MESSAGES = {
 export type MessageKey = keyof typeof MESSAGES;
 
 const CATEGORY_LABELS: Record<ResourceCategory, { zh: string; en: string }> = {
-  compute: { zh: "开发与训练", en: "Dev & Training" },
+  compute: { zh: "训练 & 开发", en: "Dev & Training" },
   serving: { zh: "在线服务", en: "Online Serving" },
   sandbox: { zh: "AI 安全沙箱", en: "AI Sandboxes" },
   catalog: { zh: "模型与数据集", en: "Models & Datasets" },
-  images: { zh: "镜像仓库", en: "Image Registry" },
-  storage: { zh: "数据存储与挂载", en: "Storage & Mounts" },
-  tenancy: { zh: "资源组管理", en: "Resource Groups" },
+  images: { zh: "镜像中心", en: "Image Registry" },
+  storage: { zh: "存储与挂载", en: "Storage & Mounts" },
+  tenancy: { zh: "资源与队列", en: "Resources & Queues" },
   ops: { zh: "网关与计量", en: "Gateway & Metering" },
 };
 
@@ -543,12 +632,12 @@ const RESOURCE_LABELS: Record<string, { zh: string; en: string }> = {
   workspaces: { zh: "工作空间", en: "Workspaces" },
   resourcepools: { zh: "资源组", en: "Resource groups" },
   instancetypes: { zh: "实例规格", en: "Instance types" },
-  queues: { zh: "调度队列", en: "Queues" },
+  queues: { zh: "队列管理", en: "Queues" },
   sshkeys: { zh: "SSH 密钥", en: "SSH keys" },
-  devboxes: { zh: "开发机 DevBox", en: "DevBoxes" },
+  devboxes: { zh: "开发机", en: "DevBoxes" },
   trainjobs: { zh: "自定义任务", en: "Training jobs" },
   trainjobgroups: { zh: "训练任务组", en: "Job groups" },
-  inferservices: { zh: "在线推理服务", en: "Online services" },
+  inferservices: { zh: "在线服务", en: "Online services" },
   rljobs: { zh: "强化学习任务", en: "RL jobs" },
   benchmarksuites: { zh: "模型评测", en: "Benchmarks" },
   sandboxpools: { zh: "沙箱池", en: "Sandbox pools" },

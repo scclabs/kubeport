@@ -662,16 +662,16 @@ export function WorkloadCreatePage({
         : "Create DevBox"
       : kindId === "trainjobs"
         ? zh
-          ? "创建自定义任务"
+          ? "创建训练任务"
           : "Create Training Job"
         : zh
-          ? "创建在线服务"
-          : "Create Online Service";
+          ? "创建推理服务"
+          : "Create Inference Service";
 
   const submitLabel =
     kindId === "inferservices"
       ? zh
-        ? "确认部署在线服务"
+        ? "确认部署推理服务"
         : "Deploy Service"
       : zh
         ? "立即创建"

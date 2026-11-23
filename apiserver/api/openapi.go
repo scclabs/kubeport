@@ -235,8 +235,11 @@ func Build() map[string]any {
 					},
 				}),
 			}),
-		"post": operation("Pricing", "v1 upsert spec price", "Create or update a per-spec unit price for usage statistics (Platform Admin only).",
-			[]any{idempotencyKeyParam()},
+		"post": operation("Pricing", "v1 upsert or sync spec prices", "Create/update a per-spec unit price, or pass ?action=sync to probe cluster hardware and seed Volcengine reference prices (Platform Admin only).",
+			[]any{
+				idempotencyKeyParam(),
+				queryParam("action", `pass "sync" to probe cluster hardware and seed Volcengine reference prices`),
+			},
 			map[string]any{
 				"201": jsonResponse("The saved spec price.", map[string]any{"$ref": "#/components/schemas/SpecPrice"}),
 				"400": errorResponse("Invalid spec price payload."),
@@ -341,7 +344,6 @@ func componentSchemas() map[string]any {
 				"platformAdmin": map[string]any{"type": "boolean"},
 				"groups":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"workspaces":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"clusters":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			},
 		},
 		"ClusterListItem": map[string]any{
@@ -374,7 +376,6 @@ func componentSchemas() map[string]any {
 				"email":       map[string]any{"type": "string"},
 				"role":        map[string]any{"type": "string", "enum": []string{"platform_admin", "user"}},
 				"workspaces":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"clusters":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"groups":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"disabled":    map[string]any{"type": "boolean"},
 				"createdAt":   map[string]any{"type": "string", "format": "date-time"},

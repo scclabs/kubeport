@@ -217,7 +217,7 @@ func MCPTools() []Tool {
 				"type": "object",
 				"properties": map[string]any{
 					"name":         map[string]any{"type": "string"},
-					"mode":         map[string]any{"type": "string", "enum": []string{"BuildKit", "Snapshot", "Import"}, "default": "BuildKit"},
+					"mode":         map[string]any{"type": "string", "enum": []string{"BuildKit", "Snapshot", "Import", "Commit", "BaseImageScript"}, "default": "BuildKit"},
 					"targetImage":  map[string]any{"type": "string", "description": "destination image reference (registry/repo:tag)"},
 					"baseImage":    map[string]any{"type": "string", "description": "base or source image reference"},
 					"buildContext": map[string]any{"type": "object", "description": "ImageBuild buildContext ({type, gitURL, gitRef, dockerfile, inlineDockerfile})"},

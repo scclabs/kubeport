@@ -138,11 +138,18 @@ var catalog = map[string]SchemaEntry{
 	"instancetype": {
 		Kind: "InstanceType", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
-			"cpu":           {Type: "integer", Required: true},
-			"memory":        {Type: "string", Required: true, Note: `quantity such as "64Gi"`},
-			"gpu":           {Type: "integer", Note: "omit for CPU-only flavors"},
-			"gpuType":       {Type: "string"},
-			"cpuSetPinning": {Type: "boolean"},
+			"displayName":      {Type: "string"},
+			"cpu":              {Type: "integer", Required: true},
+			"memory":           {Type: "string", Required: true, Note: `quantity such as "64Gi"`},
+			"gpu":              {Type: "integer", Note: "omit for CPU-only flavors"},
+			"gpuType":          {Type: "string"},
+			"gpuMemoryGiB":     {Type: "integer"},
+			"ephemeralStorage": {Type: "string", Note: `quantity such as "100Gi"`},
+			"systemDiskGiB":    {Type: "integer"},
+			"rdma":             {Type: "boolean"},
+			"cpuSetPinning":    {Type: "boolean"},
+			"isResourceSpec":   {Type: "boolean", Note: "true marks whole-node max slices used by ResourcePools"},
+			"referencePrice":   {Type: "object", Note: "{metric, unitPrice, currency, source, description, poolOverrides} for usage cost estimation"},
 		},
 	},
 	"sshkey": {

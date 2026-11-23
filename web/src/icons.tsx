@@ -69,10 +69,13 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "trainjobs":
     case "trainingjobs":
     case "traingroups":
+    case "trainjobgroups":
       return { color: "indigo", glyph: <BoltGlyph /> };
     case "inferservices":
     case "inferenceservices":
       return { color: "teal", glyph: <SparkGlyph /> };
+    case "experiments":
+      return { color: "purple", glyph: <FlaskGlyph /> };
     case "rljobs":
       return { color: "purple", glyph: <NodesGlyph /> };
     case "evaljobs":
@@ -86,34 +89,42 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "indigo", glyph: <CubeGlyph /> };
     case "models":
     case "modelversions":
+    case "models_data":
       return { color: "purple", glyph: <BrainGlyph /> };
     case "datasets":
     case "datasetversions":
     case "publicdatasets":
+    case "publicdata":
       return { color: "teal", glyph: <DatabaseGlyph /> };
     case "clusterimages":
     case "imageregistries":
     case "imagerepositories":
     case "imagebuilds":
+    case "images":
       return { color: "orange", glyph: <BoxImageGlyph /> };
     case "sharedvolumes":
     case "clouddisks":
     case "objectmounts":
+    case "storage":
       return { color: "amber", glyph: <DriveGlyph /> };
     case "tenants":
       return { color: "indigo", glyph: <OrgGlyph /> };
     case "workspaces":
       return { color: "blue", glyph: <FolderGlyph /> };
+    case "resourcegroups":
+      return { color: "green", glyph: <ChipGlyph /> };
     case "instancetypes":
       return { color: "green", glyph: <SlidersGlyph /> };
     case "queues":
       return { color: "blue", glyph: <ListGlyph /> };
     case "sshkeys":
+    case "gateway":
       return { color: "gray", glyph: <KeyGlyph /> };
     case "metering":
     case "usagerecords":
       return { color: "amber", glyph: <MeterGlyph /> };
     case "sshgateways":
+    case "sshroutes":
     case "gatewayroutes":
     case "routes":
       return { color: "teal", glyph: <GlobeGlyph /> };
@@ -122,6 +133,21 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     default:
       return { color: "blue", glyph: <CubeGlyph /> };
   }
+}
+
+function FlaskGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+      <path
+        d="M6 2.2h4M6.8 2.2v3.6L3.2 12.2A1.4 1.4 0 0 0 4.4 14h7.2a1.4 1.4 0 0 0 1.2-1.8L9.2 5.8V2.2"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path d="M4.8 10.2h6.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 /* ---- small glyphs (12x12 inside 20x20 squircle) ------------------------- */

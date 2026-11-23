@@ -39,9 +39,9 @@ import {
   phaseToneForObject,
   timeAgo,
 } from "../ui";
-import { NavBadge, RefreshIcon, RowGlyph, resourceVisual } from "../icons";
+import { NavBadge, PauseIcon, PlayIcon, RefreshIcon, RowGlyph, resourceVisual } from "../icons";
 import { useI18n } from "../i18n";
-import { getPath, metaOf, phaseOf } from "../resources/definitions";
+import { getPath, metaOf, phaseOf, poolMetrics } from "../resources/definitions";
 import { defaultClusterTab } from "../rbac";
 
 const MAX_OVERVIEWS = 8;
@@ -112,15 +112,16 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
   const poolStats = useMemo(() => {
     let gpusTotal = 0;
     let gpusUsed = 0;
+    let gpusFree = 0;
     let nodes = 0;
     for (const p of poolList) {
-      const total = Number(getPath(p, "status.totalGPUs") ?? 0);
-      const free = Number(getPath(p, "status.availableGPUs") ?? 0);
-      gpusTotal += total;
-      gpusUsed += Math.max(0, total - free);
-      nodes += Number(getPath(p, "status.nodeCount") ?? 0);
+      const pm = poolMetrics(p);
+      gpusTotal += pm.totalGPU;
+      gpusUsed += pm.allocatedGPU;
+      gpusFree += pm.freeGPU;
+      nodes += pm.totalNodes;
     }
-    return { gpusTotal, gpusUsed, nodes };
+    return { gpusTotal, gpusUsed, gpusFree, nodes };
   }, [poolList]);
 
   const flavorByPool = useMemo(() => {
@@ -206,16 +207,24 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
 
   const secondaryActions = [
     {
-      id: "imagebuilds",
-      title: t("overview.qaImage"),
-      sub: t("overview.qaImageSub"),
-      hrefUrl: href({ view: "cluster", cluster: clusterName, tab: "imagebuilds", workspace: scopedWs }),
+      id: "rljobs",
+      title: t("overview.qaRl"),
+      sub: t("overview.qaRlSub"),
+      badge: "Beta",
+      hrefUrl: href({ view: "cluster", cluster: clusterName, tab: "rljobs", workspace: scopedWs }),
     },
     {
       id: "sandboxclaims",
       title: t("overview.qaSandbox"),
       sub: t("overview.qaSandboxSub"),
+      badge: "Beta",
       hrefUrl: href({ view: "cluster", cluster: clusterName, tab: "sandboxclaims", workspace: scopedWs }),
+    },
+    {
+      id: "clusterimages",
+      title: t("overview.qaImage"),
+      sub: t("overview.qaImageSub"),
+      hrefUrl: href({ view: "cluster", cluster: clusterName, tab: "clusterimages", workspace: scopedWs }),
     },
     {
       id: "queues",
@@ -229,14 +238,30 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
   const clusterDisplay = cluster?.displayName || clusterName || "local";
 
   return (
-    <>
-      <ViewToolbar
-        title={t("nav.overviewL1")}
-        subtitle={t("overview.l1Subtitle", { cluster: clusterDisplay })}
-        fleet={fleet}
-        controls={
-          <>
-            <Pill label={t("layer.l1Short")} tone="live" />
+    <div className="pane-scroll mlp-canvas">
+      <div className="pane-pad mlp-overview stack">
+        {fleet.error ? <Notice kind="error" message={fleet.error} /> : null}
+
+        {/* Top Soft-Blue Capability Notice Banner (directly mirrors logged-in Volcengine MLP) */}
+        <div className="mlp-top-banner">
+          <div className="mlp-top-banner-body">
+            <div className="mlp-top-banner-title">{t("overview.bannerTitleL1")}</div>
+            <div className="mlp-top-banner-sub">{t("overview.bannerItems")}</div>
+          </div>
+          <a href={href({ view: "settings" })} className="btn outline-primary">
+            {t("overview.goGlobalConfig")}
+          </a>
+        </div>
+
+        {/* Welcome Hero Header with Clean Inline Cluster Controls */}
+        <section className="mlp-welcome-row">
+          <div className="mlp-welcome">
+            <h1 className="mlp-welcome-title">{t("overview.welcomeL1")}</h1>
+            <p className="mlp-welcome-desc">
+              {t("overview.welcomeDescL1", { cluster: clusterDisplay })}
+            </p>
+          </div>
+          <div className="mlp-welcome-controls">
             {cluster ? <ClusterPill cluster={cluster} /> : null}
             <button
               type="button"
@@ -248,270 +273,281 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
             >
               <RefreshIcon spin={pools.pending || workloads.pending} />
             </button>
-          </>
-        }
-      />
-
-      <div className="pane-scroll">
-        <div className="pane-pad mlp-overview stack">
-          {fleet.error ? <Notice kind="error" message={fleet.error} /> : null}
-
-          {/* Top Soft-Blue Capability Notice Banner (mirrors Volcengine MLP top banner) */}
-          <div className="mlp-top-banner">
-            <div className="mlp-top-banner-body">
-              <div className="mlp-top-banner-title">{t("overview.bannerTitleL1")}</div>
-              <div className="mlp-top-banner-sub">{t("overview.bannerItems")}</div>
-            </div>
-            <a href={href({ view: "settings" })} className="btn outline-primary">
-              {t("overview.goGlobalConfig")}
-            </a>
+            <button
+              type="button"
+              className={`icon-btn ${fleet.telemetry.paused ? "is-paused" : ""}`.trim()}
+              onClick={fleet.telemetry.togglePause}
+              title={fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
+              aria-label={fleet.telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
+            >
+              {fleet.telemetry.paused ? <PlayIcon /> : <PauseIcon />}
+            </button>
           </div>
+        </section>
 
-          {/* Welcome Hero Header */}
-          <section className="mlp-welcome">
-            <h1 className="mlp-welcome-title">{t("overview.welcomeL1")}</h1>
-            <p className="mlp-welcome-desc">
-              {t("overview.welcomeDescL1", { cluster: clusterDisplay })}
-            </p>
-          </section>
-
-          {/* Volcengine MLP Signature 3-Column Gradient Quick-Start Cards */}
-          <section className="stack" style={{ gap: 12 }}>
-            <div className="mlp-section-head">
-              <span className="mlp-section-title">{t("overview.quickStartTitle")}</span>
-              <span className="mlp-section-sep">|</span>
-              <span className="mlp-section-sub">{t("overview.quickStartSub")}</span>
-            </div>
-            <div className="mlp-hero-grid">
-              <div className="mlp-hero-card tone-dev">
-                <div className="mlp-hero-kicker">{t("overview.cardDevKicker")}</div>
-                <div className="mlp-hero-title">{t("overview.cardDevTitle")}</div>
-                <div className="mlp-hero-desc">{t("overview.cardDevDesc")}</div>
-                <div className="mlp-hero-actions">
-                  <a
-                    href={href({ view: "cluster", cluster: clusterName, tab: "devboxes", workspace: scopedWs })}
-                    className="mlp-hero-btn-solid"
-                  >
-                    {t("overview.cardDevCta")}
-                  </a>
-                  <a
-                    href={href({ view: "cluster", cluster: clusterName, tab: "devboxes", workspace: scopedWs })}
-                    className="mlp-hero-btn-ghost"
-                  >
-                    {t("overview.viewDetail")} ↗
-                  </a>
-                </div>
-              </div>
-
-              <div className="mlp-hero-card tone-train">
-                <div className="mlp-hero-kicker">{t("overview.cardTrainKicker")}</div>
-                <div className="mlp-hero-title">{t("overview.cardTrainTitle")}</div>
-                <div className="mlp-hero-desc">{t("overview.cardTrainDesc")}</div>
-                <div className="mlp-hero-actions">
-                  <a
-                    href={href({ view: "cluster", cluster: clusterName, tab: "trainjobs", workspace: scopedWs })}
-                    className="mlp-hero-btn-solid"
-                  >
-                    {t("overview.cardTrainCta")}
-                  </a>
-                  <a
-                    href={href({ view: "cluster", cluster: clusterName, tab: "trainjobs", workspace: scopedWs })}
-                    className="mlp-hero-btn-ghost"
-                  >
-                    {t("overview.viewDetail")} ↗
-                  </a>
-                </div>
-              </div>
-
-              <div className="mlp-hero-card tone-infer">
-                <div className="mlp-hero-kicker">{t("overview.cardInferKicker")}</div>
-                <div className="mlp-hero-title">{t("overview.cardInferTitle")}</div>
-                <div className="mlp-hero-desc">{t("overview.cardInferDesc")}</div>
-                <div className="mlp-hero-actions">
-                  <a
-                    href={href({ view: "cluster", cluster: clusterName, tab: "inferservices", workspace: scopedWs })}
-                    className="mlp-hero-btn-solid"
-                  >
-                    {t("overview.cardInferCta")}
-                  </a>
-                  <a
-                    href={href({ view: "cluster", cluster: clusterName, tab: "inferservices", workspace: scopedWs })}
-                    className="mlp-hero-btn-ghost"
-                  >
-                    {t("overview.viewDetail")} ↗
-                  </a>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Operational KPI Strip */}
-          <div className="grid metrics">
-            {poolStats.gpusTotal > 0 ? (
-              <Metric
-                label={t("overview.kpiGpu")}
-                value={`${poolStats.gpusUsed}/${poolStats.gpusTotal}`}
-                foot={`${poolList.length} ${t("nav.resourcepools")} · ${poolStats.nodes} ${locale === "zh" ? "节点" : "nodes"}`}
-              />
-            ) : (
-              <Metric
-                label={t("overview.kpiNodes")}
-                value={String(poolStats.nodes)}
-                foot={`${poolList.length} ${t("nav.resourcepools")}`}
-              />
-            )}
-            <Metric
-              label={t("overview.kpiWorkloads")}
-              value={needsWorkspace ? "—" : String(totalWorkloads)}
-              foot={
-                needsWorkspace
-                  ? t("cluster.wsRequiredTitle")
-                  : `DevBox ${devCount} · Train ${trainCount} · Infer ${inferCount}`
-              }
-            />
-            <Metric
-              label={t("overview.kpiPods")}
-              value={
-                telemetry.podsTotal !== undefined
-                  ? `${telemetry.podsRunning ?? 0}/${telemetry.podsTotal}`
-                  : "—"
-              }
-              foot={cluster?.kubernetesVersion || cluster?.phase || "—"}
-            />
-            <Metric
-              label={t("nav.workspaces")}
-              value={String(fleet.workspaces.length)}
-              foot={
-                fleet.capabilities.canViewTenants
-                  ? `${fleet.tenants.length} ${t("shell.tenant")}`
-                  : workspace || t("shell.allWorkspacesPlaceholder")
-              }
-            />
+        {/* Volcengine MLP Asymmetric 3-Column Gradient Quick-Start Bento Grid */}
+        <section className="stack" style={{ gap: 12 }}>
+          <div className="mlp-section-head">
+            <span className="mlp-section-title">{t("overview.quickStartTitle")}</span>
+            <span className="mlp-section-sep">|</span>
+            <span className="mlp-section-sub">{t("overview.quickStartSub")}</span>
           </div>
-
-          {/* Secondary Workbench Modules */}
-          <section className="stack" style={{ gap: 10 }}>
-            <div className="spread">
-              <span className="mlp-section-title" style={{ fontSize: 15 }}>
-                {t("overview.quickActions")}
-              </span>
-              {fleet.capabilities.canManageTenants ? (
-                <a href={href({ view: "tenants" })} className="link-inline">
-                  {t("nav.tenants")} →
+          <div className="mlp-hero-grid">
+            <div className="mlp-hero-card tone-dev">
+              <div className="mlp-hero-top">
+                <span className="mlp-speed-chip">⚡ {t("overview.cardDevSpeed")}</span>
+                {devCount > 0 ? <span className="mlp-count-chip">{devCount}</span> : null}
+              </div>
+              <div className="mlp-hero-title">{t("overview.cardDevTitle")}</div>
+              <div className="mlp-hero-desc">{t("overview.cardDevDesc")}</div>
+              <div className="mlp-hero-actions">
+                <a
+                  href={href({ view: "cluster", cluster: clusterName, tab: "devboxes", workspace: scopedWs })}
+                  className="mlp-hero-btn-solid"
+                >
+                  {t("overview.cardDevCta")}
                 </a>
-              ) : null}
+                <a
+                  href={href({ view: "cluster", cluster: clusterName, tab: "devboxes", workspace: scopedWs })}
+                  className="mlp-hero-btn-ghost"
+                >
+                  {t("overview.viewDetail")} ↗
+                </a>
+              </div>
             </div>
-            <div className="qa-grid">
-              {secondaryActions.map((qa) => {
-                const vis = resourceVisual(qa.id);
-                return (
-                  <a key={qa.id} href={qa.hrefUrl} className="qa-card">
-                    <NavBadge color={vis.color} variant="tile">
-                      {vis.glyph}
-                    </NavBadge>
-                    <div className="qa-body">
-                      <div className="qa-title">{qa.title}</div>
-                      <div className="qa-sub">{qa.sub}</div>
+
+            <div className="mlp-hero-card tone-train">
+              <div className="mlp-hero-top">
+                <span className="mlp-speed-chip">⚡ {t("overview.cardTrainSpeed")}</span>
+                {trainCount > 0 ? <span className="mlp-count-chip">{trainCount}</span> : null}
+              </div>
+              <div className="mlp-hero-title">{t("overview.cardTrainTitle")}</div>
+              <div className="mlp-hero-desc">{t("overview.cardTrainDesc")}</div>
+              <div className="mlp-hero-actions">
+                <a
+                  href={href({ view: "cluster", cluster: clusterName, tab: "trainjobs", workspace: scopedWs })}
+                  className="mlp-hero-btn-solid"
+                >
+                  {t("overview.cardTrainCta")}
+                </a>
+                <a
+                  href={href({ view: "cluster", cluster: clusterName, tab: "trainjobs", workspace: scopedWs })}
+                  className="mlp-hero-btn-ghost"
+                >
+                  {t("overview.viewDetail")} ↗
+                </a>
+              </div>
+            </div>
+
+            <div className="mlp-hero-card tone-infer">
+              <div className="mlp-hero-top">
+                <span className="mlp-speed-chip">⚡ {t("overview.cardInferSpeed")}</span>
+                {inferCount > 0 ? <span className="mlp-count-chip">{inferCount}</span> : null}
+              </div>
+              <div className="mlp-hero-title">{t("overview.cardInferTitle")}</div>
+              <div className="mlp-hero-desc">{t("overview.cardInferDesc")}</div>
+              <div className="mlp-hero-actions">
+                <a
+                  href={href({ view: "cluster", cluster: clusterName, tab: "inferservices", workspace: scopedWs })}
+                  className="mlp-hero-btn-solid"
+                >
+                  {t("overview.cardInferCta")}
+                </a>
+                <a
+                  href={href({ view: "cluster", cluster: clusterName, tab: "inferservices", workspace: scopedWs })}
+                  className="mlp-hero-btn-ghost"
+                >
+                  {t("overview.viewDetail")} ↗
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Operational KPI Strip */}
+        <div className="grid metrics">
+          {poolStats.gpusTotal > 0 ? (
+            <Metric
+              accent="blue"
+              label={t("overview.kpiGpu")}
+              value={`${poolStats.gpusUsed}/${poolStats.gpusTotal}`}
+              foot={
+                locale === "zh"
+                  ? `空闲 ${poolStats.gpusFree} GPU · ${poolList.length} 资源组 · ${poolStats.nodes} 节点`
+                  : `${poolStats.gpusFree} free · ${poolList.length} pools · ${poolStats.nodes} nodes`
+              }
+            />
+          ) : (
+            <Metric
+              accent="blue"
+              label={t("overview.kpiNodes")}
+              value={String(poolStats.nodes)}
+              foot={`${poolList.length} ${t("nav.resourcepools")}`}
+            />
+          )}
+          <Metric
+            accent="indigo"
+            label={t("overview.kpiWorkloads")}
+            value={needsWorkspace ? "—" : String(totalWorkloads)}
+            foot={
+              needsWorkspace
+                ? t("cluster.wsRequiredTitle")
+                : `DevBox ${devCount} · Train ${trainCount} · Infer ${inferCount}`
+            }
+          />
+          <Metric
+            accent="green"
+            label={t("overview.kpiPods")}
+            value={
+              telemetry.podsTotal !== undefined
+                ? `${telemetry.podsRunning ?? 0}/${telemetry.podsTotal}`
+                : "—"
+            }
+            foot={cluster?.kubernetesVersion || cluster?.phase || "—"}
+          />
+          <Metric
+            accent="teal"
+            label={t("nav.workspaces")}
+            value={String(fleet.workspaces.length)}
+            foot={
+              fleet.capabilities.canViewTenants
+                ? `${fleet.tenants.length} ${t("shell.tenant")}`
+                : workspace || t("shell.allWorkspacesPlaceholder")
+            }
+          />
+        </div>
+
+        {/* Experiments & High-Frequency Workbench Modules */}
+        <section className="stack" style={{ gap: 10 }}>
+          <div className="spread">
+            <span className="mlp-section-title" style={{ fontSize: 15 }}>
+              {t("overview.quickActions")}
+            </span>
+            {fleet.capabilities.canManageTenants ? (
+              <a href={href({ view: "tenants" })} className="link-inline">
+                {t("nav.tenants")} →
+              </a>
+            ) : null}
+          </div>
+          <div className="qa-grid">
+            {secondaryActions.map((qa) => {
+              const vis = resourceVisual(qa.id);
+              return (
+                <a key={qa.id} href={qa.hrefUrl} className="qa-card">
+                  <NavBadge color={vis.color} variant="tile">
+                    {vis.glyph}
+                  </NavBadge>
+                  <div className="qa-body">
+                    <div className="qa-title-row">
+                      <span className="qa-title">{qa.title}</span>
+                      {qa.badge ? <span className="nav-beta-tag">{qa.badge}</span> : null}
                     </div>
-                  </a>
+                    <div className="qa-sub">{qa.sub}</div>
+                  </div>
+                </a>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Resource Groups & Discrete Startable Flavor Inventory */}
+        <section className="stack" style={{ gap: 10 }}>
+          <div className="spread">
+            <span className="mlp-section-title" style={{ fontSize: 15 }}>
+              {t("overview.sectionPools")}
+            </span>
+            {clusterName && !fleet.capabilities.isRegularUser ? (
+              <a
+                href={href({
+                  view: "cluster",
+                  cluster: clusterName,
+                  tab: "resourcepools",
+                  workspace: scopedWs,
+                })}
+                className="link-inline"
+              >
+                {t("overview.viewAll")} →
+              </a>
+            ) : null}
+          </div>
+
+          {pools.pending && !pools.data ? (
+            <div className="card">
+              <div className="skeleton" style={{ width: "45%", marginBottom: 8 }} />
+              <div className="skeleton" style={{ width: "70%" }} />
+            </div>
+          ) : poolList.length === 0 ? (
+            <Empty title={t("overview.noPools")} body={t("overview.noPoolsBody")} />
+          ) : (
+            <div className="grid clusters">
+              {poolList.map((p) => {
+                const m = metaOf(p);
+                const pm = poolMetrics(p);
+                const disp = String(getPath(p, "spec.displayName") ?? m.name);
+                const mode = String(getPath(p, "spec.mode") ?? "");
+                const rdma = Boolean(
+                  getPath(p, "spec.rdmaEnabled") ??
+                    getPath(p, "spec.rdma.enabled") ??
+                    getPath(p, "spec.rdma"),
+                );
+                const startableRaw = getPath(p, "status.startableCounts");
+                const crdSlots: Array<[string, number]> =
+                  startableRaw && typeof startableRaw === "object" && !Array.isArray(startableRaw)
+                    ? Object.entries(startableRaw as Record<string, unknown>)
+                        .map(([k, v]) => [k, Number(v ?? 0)] as [string, number])
+                        .filter(([, n]) => n > 0)
+                    : [];
+                const invSlots = (flavorByPool.get(m.name) ?? []).filter((f) => f.startable > 0);
+                const slotChips =
+                  crdSlots.length > 0
+                    ? crdSlots.map(([flavor, count]) => ({ flavor, count }))
+                    : invSlots.map((f) => ({ flavor: f.flavor, count: f.startable }));
+
+                return (
+                  <div key={m.name} className="card">
+                    <div className="card-head">
+                      <div>
+                        <div className="card-title">{disp}</div>
+                        <div className="card-meta mono">
+                          {m.name} · {pm.totalNodes} {locale === "zh" ? "节点" : "nodes"}
+                        </div>
+                      </div>
+                      <div className="row" style={{ gap: 4 }}>
+                        {mode ? <Pill label={mode} /> : null}
+                        {rdma ? <Pill label="RDMA" tone="ready" /> : null}
+                      </div>
+                    </div>
+                    {pm.totalGPU > 0 ? (
+                      <Meter
+                        label={
+                          locale === "zh"
+                            ? `GPU 已分配（空闲 ${pm.freeGPU}）`
+                            : `GPUs allocated (${pm.freeGPU} free)`
+                        }
+                        used={pm.allocatedGPU}
+                        total={pm.totalGPU}
+                      />
+                    ) : (
+                      <div className="mono muted" style={{ fontSize: 12 }}>
+                        CPU-only · {pm.totalNodes} {locale === "zh" ? "节点" : "nodes"}
+                      </div>
+                    )}
+                    {slotChips.length > 0 ? (
+                      <div className="flavor-chips">
+                        <span className="flavor-chip-label">{t("overview.startableSlots")}:</span>
+                        {slotChips.slice(0, 6).map((s) => (
+                          <span key={s.flavor} className="flavor-chip mono">
+                            {s.flavor} × {s.count}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
                 );
               })}
             </div>
-          </section>
-
-          {/* Resource Groups & Discrete Startable Flavor Inventory */}
-          <section className="stack" style={{ gap: 10 }}>
-            <div className="spread">
-              <span className="mlp-section-title" style={{ fontSize: 15 }}>
-                {t("overview.sectionPools")}
-              </span>
-              {clusterName && !fleet.capabilities.isRegularUser ? (
-                <a
-                  href={href({
-                    view: "cluster",
-                    cluster: clusterName,
-                    tab: "resourcepools",
-                    workspace: scopedWs,
-                  })}
-                  className="link-inline"
-                >
-                  {t("overview.viewAll")} →
-                </a>
-              ) : null}
-            </div>
-
-            {pools.pending && !pools.data ? (
-              <div className="card">
-                <div className="skeleton" style={{ width: "45%", marginBottom: 8 }} />
-                <div className="skeleton" style={{ width: "70%" }} />
-              </div>
-            ) : poolList.length === 0 ? (
-              <Empty title={t("overview.noPools")} body={t("overview.noPoolsBody")} />
-            ) : (
-              <div className="grid clusters">
-                {poolList.map((p) => {
-                  const m = metaOf(p);
-                  const total = Number(getPath(p, "status.totalGPUs") ?? 0);
-                  const free = Number(getPath(p, "status.availableGPUs") ?? 0);
-                  const used = Math.max(0, total - free);
-                  const nodes = Number(getPath(p, "status.nodeCount") ?? 0);
-                  const disp = String(getPath(p, "spec.displayName") ?? m.name);
-                  const mode = String(getPath(p, "spec.mode") ?? "");
-                  const rdma = Boolean(getPath(p, "spec.rdma.enabled") ?? getPath(p, "spec.rdma"));
-                  const startableRaw = getPath(p, "status.startableCounts");
-                  const crdSlots: Array<[string, number]> =
-                    startableRaw && typeof startableRaw === "object" && !Array.isArray(startableRaw)
-                      ? Object.entries(startableRaw as Record<string, unknown>)
-                          .map(([k, v]) => [k, Number(v ?? 0)] as [string, number])
-                          .filter(([, n]) => n > 0)
-                      : [];
-                  const invSlots = (flavorByPool.get(m.name) ?? []).filter((f) => f.startable > 0);
-                  const slotChips =
-                    crdSlots.length > 0
-                      ? crdSlots.map(([flavor, count]) => ({ flavor, count }))
-                      : invSlots.map((f) => ({ flavor: f.flavor, count: f.startable }));
-
-                  return (
-                    <div key={m.name} className="card">
-                      <div className="card-head">
-                        <div>
-                          <div className="card-title">{disp}</div>
-                          <div className="card-meta mono">
-                            {m.name} · {nodes} {locale === "zh" ? "节点" : "nodes"}
-                          </div>
-                        </div>
-                        <div className="row" style={{ gap: 4 }}>
-                          {mode ? <Pill label={mode} /> : null}
-                          {rdma ? <Pill label="RDMA" tone="ready" /> : null}
-                        </div>
-                      </div>
-                      {total > 0 ? (
-                        <Meter
-                          label={locale === "zh" ? `GPU 已分配（空闲 ${free}）` : `GPUs allocated (${free} free)`}
-                          used={used}
-                          total={total}
-                        />
-                      ) : (
-                        <div className="mono muted" style={{ fontSize: 12 }}>
-                          CPU-only · {nodes} {locale === "zh" ? "节点" : "nodes"}
-                        </div>
-                      )}
-                      {slotChips.length > 0 ? (
-                        <div className="flavor-chips">
-                          <span className="flavor-chip-label">{t("overview.startableSlots")}:</span>
-                          {slotChips.slice(0, 6).map((s) => (
-                            <span key={s.flavor} className="flavor-chip mono">
-                              {s.flavor} × {s.count}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+          )}
+        </section>
 
           {/* Active Workloads Snapshot */}
           <section className="stack" style={{ gap: 10 }}>
@@ -619,7 +655,6 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
           </div>
         </div>
       </div>
-    </>
   );
 }
 
@@ -758,7 +793,7 @@ function FleetOverview({ fleet, workspace }: ViewProps) {
         }
       />
 
-      <div className="pane-scroll">
+      <div className="pane-scroll mlp-canvas">
         <div className="pane-pad mlp-overview stack">
           {error ? (
             <Notice
@@ -788,6 +823,7 @@ function FleetOverview({ fleet, workspace }: ViewProps) {
 
           <div className="grid metrics">
             <Metric
+              accent="blue"
               label={t("shell.clusters")}
               value={`${ready.length}/${clusters.length}`}
               foot={
@@ -799,6 +835,7 @@ function FleetOverview({ fleet, workspace }: ViewProps) {
               }
             />
             <Metric
+              accent="indigo"
               label={t("overview.kpiStartable")}
               value={String(fleetSlots.totalStartable)}
               foot={
@@ -811,11 +848,13 @@ function FleetOverview({ fleet, workspace }: ViewProps) {
               }
             />
             <Metric
+              accent="green"
               label={locale === "zh" ? "反向隧道 Agent" : "Live agents"}
               value={String(tunneled.length)}
               foot="outbound mTLS tunnels"
             />
             <Metric
+              accent="teal"
               label={t("nav.workspaces")}
               value={String(fleet.workspaces.length)}
               foot={

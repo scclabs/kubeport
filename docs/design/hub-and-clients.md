@@ -420,21 +420,20 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 
 #### 1. 火山引擎 MLP ↔ KubePort Layer 1 / Layer 2 导航与概念对齐
 
-| 火山引擎 MLP 控制台域 | KubePort 控制台导航域 | Layer 1（单集群 CRD 实现） | Layer 2（多集群联邦扩展） |
-| :--- | :--- | :--- | :--- |
-| **概览** | **控制台概览 / 联邦概览** | 单集群资源组 GPU 容量、`/v1/inventory` 离散可启动槽位、活跃负载快照与快捷入口 | 跨集群聚合概览、全网可启动库存、Tunnel/Direct 节点健康与联邦租户入口 |
-| **开发与训练**（开发机、自定义任务、任务流、模型评测） | **开发与训练** | `DevBox`、`TrainJob`、`TrainJobGroup`、`RLJob`、`BenchmarkSuite` 全生命周期、Pod `:logs`、`:commitImage`/`:resize` | 同语义接口，跨集群提交并由 Sync Engine 调谐（终态保留历史记录） |
-| **在线服务**（推理服务、灰度发布、扩缩容） | **在线服务** | `InferService`（`:scale`、`:rollout` 金丝雀、`:pause`/`:unpause`、`:logs`） | 多集群部署与统一入口查询 |
-| *（KubePort 扩展）* | **AI 安全沙箱** | `SandboxPool`（热池水位）、`SandboxClaim`（`:exec` / `:release`）、`Sandbox` | 同语义接口按集群管理 |
-| **资产中心**（镜像仓库、模型、数据集、存储挂载） | **模型与数据集** / **镜像仓库** / **数据存储与挂载** | `Model`/`ModelVersion`、`Dataset`/`DatasetVersion`/`PublicData`、`ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`SharedVolume`（类 vePFS）/`CloudDisk`/`ObjectMount`（类 TOS） | 支持 `ImageBuild` 跨集群仓库 `replicateTo` 复制与多集群镜像同步 |
-| **资源组管理**（资源组、队列、规格、项目/租户） | **资源组管理**（资源组、实例规格、调度队列、租户、工作空间） | `ResourcePool`（含 `startableCounts`）、`InstanceType`、Kueue `Queue`、单集群 `Tenant` CRD（`DIRECT`）、`Workspace` | `/v1/tenants` 两级联邦租户（`DIRECT`/`WHOLESALE`/`SUB_TENANT` + 自定义域名 + 挂起影响面审计）、`/v1/workspaces/{ws}/routingQueues` 跨集群路由队列 |
-| **全局配置与计量** | **网关与计量** + **设置** | `Metering` 物理用量汇总、`UsageRecord`、`SSHKey`/`SSHRoute`/`SSHGateway`、账号/SSO/API Key、中英文/黑白主题、能力边界矩阵 | 跨集群 `Metering` 聚合与 `/v1/tenants/{tenant}/meteringRecords` 导出 |
+| 火山引擎 MLP 控制台域 | KubePort 控制台导航域 | 侧边栏入口与页内子标签（Arco Underline Sub-Tabs） | Layer 1（单集群 CRD 实现） | Layer 2（多集群联邦扩展） |
+| :--- | :--- | :--- | :--- | :--- |
+| **概览** | **概览** | 顶部浅蓝横幅、欢迎栏 + 实时集群控制、非对称三列渐变「快速开始」卡片（含耗时标签与实时计数）、KPI 卡片与资源池可启动槽位 | 单集群资源组 GPU 容量（`status.totalGPU` / `allocatedGPU` / `freeGPU`）、`/v1/inventory` 离散可启动槽位、活跃负载快照 | 跨集群聚合概览、全网可启动库存、Tunnel/Direct 节点健康与联邦租户入口 |
+| **训练 & 推理**（开发机、自定义任务、推理服务） | **训练 & 推理** | `开发机`、`自定义任务`、`任务组`、`推理服务` | `DevBox`、`TrainJob`、`TrainJobGroup`、`InferService` 全生命周期、Pod `:logs`、`:commitImage`/`:resize`、`:scale`/`:rollout` | 同语义接口，跨集群提交并由 Sync Engine 调谐（终态保留历史记录） |
+| **实验 `Beta`** | **实验 `Beta`** | `强化学习`、`AI 沙箱`（子标签：`沙箱申请` / `沙箱池` / `沙箱实例`）、`评测任务` | `RLJob`、`SandboxClaim`（`:exec`/`:release`）、`SandboxPool`（热池水位）、`Sandbox`、`BenchmarkSuite` | 同语义接口按集群管理 |
+| **资产**（镜像、模型、数据集、存储） | **资产** | `镜像中心`（`集群镜像` / `镜像仓库` / `镜像构建` / `仓库凭证`）、`模型与数据集`（`模型` / `模型版本` / `数据集` / `数据集版本`）、`公开数据`、`存储挂载`（`共享存储` / `云盘` / `对象挂载`） | `ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`Model`/`Dataset`/`PublicData`、`SharedVolume`（类 vePFS）/`CloudDisk`/`ObjectMount`（类 TOS） | 支持 `ImageBuild` 跨集群仓库 `replicateTo` 复制与多集群镜像同步 |
+| **资源**（资源组、队列、工作空间、租户） | **资源** | `队列管理`、`资源组`（`资源组` / `实例规格`）、`工作空间`、`租户管理`（仅超级管理员/租户管理员可见） | Kueue `Queue`、`ResourcePool`（含 `startableCounts`）、`InstanceType`、`Workspace`、单集群 `Tenant` CRD（`DIRECT`） | `/v1/tenants` 两级联邦租户（`DIRECT`/`WHOLESALE`/`SUB_TENANT` + 自定义域名 + 挂起影响面审计）、`/v1/workspaces/{ws}/routingQueues` 跨集群路由队列 |
+| **管理**（计量、网关、全局配置） | **管理** | `资源用量`、`SSH 密钥`、`接入网关`（`SSH 路由` / `SSH 网关` / `用量记录`）、`全局配置` | `Metering` 物理用量汇总、`SSHKey`/`SSHRoute`/`SSHGateway`/`UsageRecord`、账号/SSO/API Key、中英文/黑白主题、能力边界矩阵 | 跨集群 `Metering` 聚合与 `/v1/tenants/{tenant}/meteringRecords` 导出 |
 
 #### 2. 三层权限角色与作用域切换（RBAC）
 
 - **超级管理员（`platform_admin`）**：可切换全局/指定租户与工作空间；独享租户全生命周期管理（L1 `Tenant` CRD / L2 联邦 `DIRECT`·`WHOLESALE`·`SUB_TENANT`）、集群级基础设施变更（`ResourcePool`、`InstanceType`、`ImageRegistry`、`SSHGateway`）及跨集群联邦管理。
 - **租户管理员（`tenant_admin`）**：只读查看所属租户配置，可管理所管租户下的 `Workspace`（配额/成员/资源池/路由队列），支持在授权租户与工作空间之间切换。
-- **普通用户（`user`）**：聚焦常规资源与负载管理（开发机、训练、在线服务、沙箱、模型、数据集、镜像、存储、SSH 密钥与用量计量），可在授权工作空间间切换，隐藏全局基础设施写入口以避免无谓 403/400。
+- **普通用户（`user`）**：聚焦常规资源与负载管理（开发机、训练、推理服务、强化学习、AI 沙箱、资产与存储、SSH 密钥与资源用量），可在授权工作空间间切换，隐藏全局基础设施写入口与不可见的页内子标签以避免无谓 403/400。
 
 #### 3. 当前实现限制与分层能力边界（控制台显式透明呈现）
 
@@ -445,11 +444,11 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 3. **无内置 WebIDE / RDP 反向代理与深度诊断套件**：`DevBox` 提供 SSH 端点（`status.sshEndpoint`）与镜像固化（`:commitImage`），`SandboxClaim` 提供命令执行（`:exec`）；MLP 中的 WebIDE 代理、Hang 检测、Py-spy 采样、故障节点提报与在线压测引擎暂不在 `kp-hub` 实现范围，控制台以标准化 `diagnosisCode`、容器日志与生命周期动作覆盖核心运维闭环。
 4. **Layer 1 与 Layer 2 接口分界**：单集群 `standalone` 模式下，`/v1/clusters:join`、`/v1/workspaces/{ws}/routingQueues` 及两级 `WHOLESALE`/`SUB_TENANT` 租户后端返回 `501 STANDALONE_MODE`；控制台基于 `/api/v1/version` 的 `mode` 字段自动切换双模视图并在单集群下以温和提示说明边界。
 
-#### 4. 视觉设计系统与控制台框架（与火山引擎 MLP / Arco Design 对齐）
+#### 4. 视觉设计系统与控制台框架（与登录后火山引擎 MLP / Arco Design 对齐并现代化升级）
 
-- **全局顶部栏（`48px`、`#ffffff` 底色 + `#eaedf1` 边线）**：承载品牌标识、`总览` 入口、内联租户 / 工作空间 / 集群作用域切换、居中 `⌘K` 全局命令面板入口，以及 Layer 模式标识、中英文切换（自动跟随浏览器语言）、明暗主题切换（自动跟随系统主题）、Web Terminal、`全局配置` 与用户头像角色胶囊。
-- **左侧产品导航（`216px`、`#f6f8fa` 底色）**：以「机器学习平台」为产品标题，采用单色线框图标与清晰分组结构（`训练 & 开发`、`在线服务`、`AI 安全沙箱`、`资产与数据`、`资源与队列`、`运维与配置`）；选中态采用火山引擎特征浅蓝底色（`rgba(22, 100, 255, 0.08)`）+ 主品牌蓝文字（`#1664ff`）。
-- **页面组件与概览体验**：`概览页` 顶部呈现浅蓝能力提示横幅（`#f3f7ff` + 蓝边 `前往配置` 按钮）、欢迎标题与标志性三列渐变「快速开始」卡片（开发机 `#1664ff`、自定义任务 `#5464f6`、在线服务 `#0b88f5`）；数据列表采用 `4px` 圆角主按钮/搜索框、`#f6f8fa` 表头（带列分隔线）、`#1664ff` 可点击名称链接及标准文档插画空状态，并保证浅色与深色模式完整对齐。
+- **全局顶部栏（`48px`、`#ffffff` 底色 + `#eaedf1` 边线）**：承载品牌标识、`总览` 入口、无边框幽灵态（Hover 轻底色）租户 / 工作空间 / 集群作用域切换、居中 `⌘K` 全局命令面板入口，以及 Layer 模式标识、中英文切换（自动跟随浏览器语言）、明暗主题切换（自动跟随系统主题）、Web Terminal、`全局配置` 与用户头像角色胶囊。
+- **紧凑左侧产品导航（`216px`、`#f6f8fa` 底色）**：以「机器学习平台」为产品标题，收敛为 5 个高频业务域（`训练 & 推理`、`实验 Beta`、`资产`、`资源`、`管理`），单色线框图标 + 浅蓝选中态（`rgba(22, 100, 255, 0.08)` + `#1664ff`）；所有 30 个 CRD 通过分组页内 Arco 下划线子标签（`.subtabs`）与 `⌘K` 全量直达。
+- **现代化页面层次与概览体验**：`概览页` 置于柔和灰白画布（`--canvas: #f7f8fa` / 深色 `#141519`）之上以托举卡片层次，免除冗余二级标题栏，顶部呈现渐变浅蓝横幅、欢迎标题 + 实时集群控制、非对称三列 Bento「快速开始」渐变卡片（开发机 `1.35fr`、自定义任务 `1fr`、推理服务 `1fr`，附 `⚡` 速度标签与实时运行数）、带顶部色条的 KPI 指标卡，以及「实验与高频工作台」入口（强化学习 `Beta`、AI 沙箱 `Beta`、镜像中心、队列管理）；列表页采用单边框搜索框、Arco 下划线子标签、`#f6f8fa` 表头与带单个明确主操作按钮的清爽空状态，并保持明暗双主题完整对齐。
 
 ### 7.3 渐进式工程演进里程碑（单集群闭环优先，多集群按需扩展）
 

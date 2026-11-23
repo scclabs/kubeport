@@ -1,10 +1,11 @@
 /**
- * Workspace view: list, create, inspect, and edit tenant workspaces across the cluster.
- *
- * When no workspace is selected, lists all Workspaces on the primary cluster
- * with create/manage actions. When a workspace is open, displays per-cluster
- * object counts alongside full editors for members, quotas, resource/storage
- * pools, image registry, suspend/resume, and deletion.
+ * Volcengine Machine Learning Platform (MLP) Workspaces View (`工作空间列表` & Detail):
+ *   - Index view: Volcengine PageHeader, ActionFilterBar (`+ 创建工作空间` + inline
+ *     status tabs on left, composite search + refresh on right), persistent `<thead>`
+ *     table with clickable blue names, `StatusBadge`, sticky-right `#1664ff` action
+ *     links, and pagination.
+ *   - Detail view: Breadcrumb back to `工作空间列表`, per-cluster live object counts,
+ *     Layer 2 `RoutingQueuesPanel`, and bilingual Members & Quota Policy editors.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -22,30 +23,37 @@ import { useAsync, type AsyncState } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { Fleet, ViewProps } from "../viewprops";
 import {
+  ActionFilterBar,
+  CompositeSearch,
   Empty,
+  InlineFilterTabs,
   Notice,
   PageHead,
+  PageHeader,
   Pill,
-  SearchPill,
-  SegmentedControl,
-  ViewToolbar,
-  phaseToneForObject,
+  StatusBadge,
+  TablePagination,
   timeAgo,
 } from "../ui";
 import { RESOURCE_BY_ID, getPath, metaOf, phaseOf } from "../resources/definitions";
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
 import { RoutingQueuesPanel } from "./RoutingQueuesPanel";
-import { PlusIcon, RefreshIcon, RowGlyph } from "../icons";
-
+import { PlusIcon } from "../icons";
 import { useI18n } from "../i18n";
 
-/** The roles the CRD's enum allows, in descending authority. */
 const ROLES = ["owner", "admin", "member", "viewer"] as const;
 type Role = (typeof ROLES)[number];
 type WsFilter = "all" | "active" | "suspended";
 
-export function WorkspaceView({ route, fleet, tenant, setTenant, setWorkspace, workspace: scoped }: ViewProps) {
+export function WorkspaceView({
+  route,
+  fleet,
+  tenant,
+  setTenant,
+  setWorkspace,
+  workspace: scoped,
+}: ViewProps) {
   const { t } = useI18n();
   const caps = fleet.capabilities;
   const workspace = route.workspace ?? (scoped || undefined);
@@ -79,53 +87,47 @@ export function WorkspaceView({ route, fleet, tenant, setTenant, setWorkspace, w
     );
   }
 
+  const goBackList = () => {
+    if (caps.canViewAllScopes) {
+      setWorkspace("");
+    }
+    navigate({ view: "workspace" });
+  };
+
   return (
-    <>
-      <ViewToolbar
+    <div className="pane-scroll">
+      <PageHeader
         title={workspace}
-        subtitle={caps.canManageWorkspaces ? t("ws.detailSub") : t("ws.detailSubReadonly")}
-        fleet={fleet}
-        controls={
-          caps.canManageWorkspaces || fleet.workspaces.length > 1 ? (
-            <button
-              className="btn pill-btn"
-              onClick={() => {
-                if (caps.canViewAllScopes) {
-                  setWorkspace("");
-                }
-                navigate({ view: "workspace" });
-              }}
-            >
-              {t("ws.allBtn")}
-            </button>
-          ) : null
+        breadcrumb={
+          caps.canManageWorkspaces || fleet.workspaces.length > 1
+            ? { label: t("ws.allBtn"), onClick: goBackList }
+            : undefined
         }
+        subtitle={caps.canManageWorkspaces ? t("ws.detailSub") : t("ws.detailSubReadonly")}
       />
-      <div className="pane-scroll">
-        <div className="pane-pad stack">
-          <Overview workspace={workspace} overview={overview} />
-          {fleet.version?.mode === "fleet" ? (
-            <RoutingQueuesPanel
-              fleet={fleet}
-              workspace={workspace}
-              defaultCluster={primaryCluster}
-            />
-          ) : null}
-          {caps.canManageWorkspaces ? (
-            <Policy
-              workspace={workspace}
-              candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)}
-              onDeleted={() => {
-                setWorkspace("");
-                fleet.reload();
-                navigate({ view: "workspace" });
-              }}
-              onUpdated={fleet.reload}
-            />
-          ) : null}
-        </div>
+      <div className="ve-page-body stack">
+        <Overview workspace={workspace} overview={overview} />
+        {fleet.version?.mode === "fleet" ? (
+          <RoutingQueuesPanel
+            fleet={fleet}
+            workspace={workspace}
+            defaultCluster={primaryCluster}
+          />
+        ) : null}
+        {caps.canManageWorkspaces ? (
+          <Policy
+            workspace={workspace}
+            candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)}
+            onDeleted={() => {
+              setWorkspace("");
+              fleet.reload();
+              navigate({ view: "workspace" });
+            }}
+            onUpdated={fleet.reload}
+          />
+        ) : null}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -155,6 +157,8 @@ function WorkspaceIndex({
   const [wsFilter, setWsFilter] = useState<WsFilter>("all");
   const [selectedName, setSelectedName] = useState("");
   const [manual, setManual] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const changed = () => {
     list.reload();
@@ -168,8 +172,6 @@ function WorkspaceIndex({
     }
   };
 
-  // For regular users without cluster-wide Workspace list permission, surface
-  // their permitted workspaces from whoami/fleet cleanly as selectable rows.
   const allItems = useMemo(() => {
     const fetched = list.data ?? [];
     if (!caps.canManageWorkspaces && fetched.length === 0 && fleet.workspaces.length > 0) {
@@ -214,82 +216,84 @@ function WorkspaceIndex({
   }, [allItems, search, wsFilter]);
 
   useEffect(() => {
+    setPage(1);
+  }, [search, wsFilter, tenant]);
+
+  const pagedItems = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+    const safe = Math.min(Math.max(1, page), totalPages);
+    return items.slice((safe - 1) * pageSize, safe * pageSize);
+  }, [items, page, pageSize]);
+
+  useEffect(() => {
     fleet.shell.setStatusText(
       `${t("ws.title")} · ${items.length}/${allItems.length}${tenant ? ` · ${t("shell.tenant")}: ${tenant}` : ""} · ${cluster || "—"}`,
     );
   }, [items.length, allItems.length, tenant, cluster, fleet.shell, t]);
 
-  const createDefaults = tenant ? { tenant } : caps.isTenantAdmin && caps.adminTenants[0] ? { tenant: caps.adminTenants[0] } : undefined;
+  const createDefaults = tenant
+    ? { tenant }
+    : caps.isTenantAdmin && caps.adminTenants[0]
+      ? { tenant: caps.adminTenants[0] }
+      : undefined;
   const lockedCreateFields = caps.isTenantAdmin && caps.adminTenants.length === 1 ? ["tenant"] : undefined;
 
   return (
-    <>
-      <ViewToolbar
+    <div className="pane-scroll">
+      <PageHeader
         title={t("ws.title")}
-        subtitle={
-          tenant
-            ? t("ws.subtitleTenant", { tenant, n: allItems.length })
-            : t("ws.subtitle", { n: allItems.length })
+        badges={
+          tenant && caps.canViewAllScopes ? (
+            <span className="row" style={{ gap: 6 }}>
+              <Pill label={t("ws.filteredByTenant", { tenant })} tone="live" />
+              <button type="button" className="ve-link-action" onClick={() => setTenant("")}>
+                {t("ws.clearTenantFilter")}
+              </button>
+            </span>
+          ) : undefined
         }
-        fleet={fleet}
-        controls={
-          <>
-            <SearchPill
-              value={search}
-              onChange={setSearch}
-              placeholder={t("ws.search")}
-              ariaLabel={t("ws.search")}
-            />
-            <SegmentedControl<WsFilter>
-              value={wsFilter}
-              onChange={setWsFilter}
-              ariaLabel={t("ws.title")}
-              options={[
-                { id: "all", label: t("common.all") },
-                { id: "active", label: t("common.active"), count: counts.active },
-                { id: "suspended", label: t("common.suspended"), count: counts.suspended },
-              ]}
-            />
-            {cluster && caps.canManageWorkspaces ? (
-              <>
+      />
+
+      <div className="ve-page-body">
+        <ActionFilterBar
+          left={
+            <>
+              {cluster && caps.canManageWorkspaces ? (
                 <button
                   type="button"
-                  className="icon-btn"
-                  disabled={list.pending}
-                  onClick={() => list.reload()}
-                  title={t("common.refresh")}
-                  aria-label={t("common.refresh")}
-                >
-                  <RefreshIcon spin={list.pending} />
-                </button>
-                <button
-                  type="button"
-                  className="btn primary pill-btn"
+                  className="btn primary"
                   onClick={() => setCreating(true)}
                 >
                   <PlusIcon />
                   <span>{t("ws.newBtn")}</span>
                 </button>
-              </>
-            ) : null}
-          </>
-        }
-      />
-
-      <div className="pane-scroll">
-        {tenant && caps.canViewAllScopes ? (
-          <div className="pane-pad" style={{ paddingBottom: 0 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <Pill label={t("ws.filteredByTenant", { tenant })} tone="live" />
-              <button type="button" className="btn btn-sm" onClick={() => setTenant("")}>
-                {t("ws.clearTenantFilter")}
-              </button>
-            </div>
-          </div>
-        ) : null}
+              ) : null}
+              <InlineFilterTabs<WsFilter>
+                value={wsFilter}
+                onChange={setWsFilter}
+                ariaLabel={t("ws.title")}
+                options={[
+                  { id: "all", label: t("common.all") },
+                  { id: "active", label: t("common.active"), count: counts.active },
+                  { id: "suspended", label: t("common.suspended"), count: counts.suspended },
+                ]}
+              />
+            </>
+          }
+          right={
+            <CompositeSearch
+              value={search}
+              onChange={setSearch}
+              placeholder={t("ws.search")}
+              ariaLabel={t("ws.search")}
+            />
+          }
+          onRefresh={cluster && caps.canManageWorkspaces ? () => list.reload() : undefined}
+          refreshing={list.pending}
+        />
 
         {list.error ? (
-          <div className="pane-pad stack">
+          <div className="stack">
             <Notice
               kind="warning"
               message="Could not list all workspaces (your key may be scoped to specific tenants)."
@@ -322,109 +326,143 @@ function WorkspaceIndex({
             </div>
           </div>
         ) : (
-          <div className="mac-table-wrap">
-            {list.pending && !list.data ? (
-              <div className="pane-pad stack">
-                <div className="skeleton" style={{ width: "35%" }} />
-                <div className="skeleton" style={{ width: "60%" }} />
-              </div>
-            ) : items.length === 0 ? (
-              <div className="pane-pad">
-                <Empty
-                  title={allItems.length > 0 ? t("ws.emptyMatch") : t("ws.emptyTitle")}
-                  body={
-                    allItems.length > 0
-                      ? t("tenants.emptyMatchBody")
-                      : caps.canManageWorkspaces
-                        ? t("ws.emptyBodyAdmin")
-                        : t("ws.emptyBodyUser")
-                  }
-                />
-              </div>
-            ) : (
+          <div className="ve-table-section">
+            <div className="ve-table-box">
               <table className="mac-table">
                 <thead>
                   <tr>
                     <th>{t("common.name")}</th>
-                    <th>{t("common.displayName")}</th>
+                    <th>{t("common.status")}</th>
                     <th>{t("ws.colTenant")}</th>
                     <th>{t("ws.colPools")}</th>
                     <th>{t("ws.colMembers")}</th>
-                    <th>{t("common.status")}</th>
                     <th>{t("common.age")}</th>
-                    <th style={{ textAlign: "right" }}>{t("common.actions")}</th>
+                    <th className="ve-col-actions">{t("common.actions")}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((w) => {
-                    const m = metaOf(w);
-                    const phase = phaseOf(w);
-                    const displayName = String(getPath(w, "spec.displayName") ?? "—");
-                    const tenantName = String(getPath(w, "spec.tenant") ?? "");
-                    const pools = getPath(w, "spec.resourcePools");
-                    const members = getPath(w, "spec.members");
-                    const memberCount = Array.isArray(members) ? members.length : 0;
-                    const suspended = getPath(w, "spec.suspend") === true;
-                    return (
-                      <tr
-                        key={m.name}
-                        className={selectedName === m.name ? "is-selected" : undefined}
-                        onClick={() => setSelectedName(m.name)}
-                        onDoubleClick={() => onOpen(m.name)}
-                      >
-                        <td>
-                          <div className="name-cell">
-                            <RowGlyph id="workspaces" />
-                            <button
-                              type="button"
-                              className="link-btn name"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                onOpen(m.name);
-                              }}
-                            >
-                              {m.name}
-                            </button>
-                          </div>
-                        </td>
-                        <td className={displayName === "—" ? "cell-zero" : undefined}>{displayName}</td>
-                        <td className={`mono ${tenantName ? "" : "cell-zero"}`.trim()}>
-                          {tenantName || "—"}
-                        </td>
-                        <td className={`mono ${Array.isArray(pools) && pools.length > 0 ? "" : "cell-zero"}`.trim()}>
-                          {Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "—"}
-                        </td>
-                        <td className={`mono ${memberCount === 0 ? "cell-zero" : ""}`.trim()}>
-                          {memberCount}
-                        </td>
-                        <td>
-                          {suspended ? (
-                            <Pill label={t("common.suspended")} tone="degraded" />
-                          ) : phase ? (
-                            <Pill label={phase} tone={phaseToneForObject(phase)} />
-                          ) : (
-                            <span className="cell-zero">—</span>
-                          )}
-                        </td>
-                        <td className="mono muted">{timeAgo(m.creationTimestamp)}</td>
-                        <td style={{ textAlign: "right" }} onClick={(ev) => ev.stopPropagation()}>
-                          <div className="row" style={{ justifyContent: "flex-end", gap: 5, flexWrap: "nowrap" }}>
-                            <button className="btn btn-sm" onClick={() => onOpen(m.name)}>
-                              {t("common.open")}
-                            </button>
-                            {caps.canManageWorkspaces ? (
-                              <button className="btn btn-sm" onClick={() => setInspecting(w)}>
-                                {t("common.manage")}
+                  {list.pending && !list.data ? (
+                    <tr>
+                      <td colSpan={7} style={{ padding: "28px 24px" }}>
+                        <div className="stack">
+                          <div className="skeleton" style={{ width: "35%" }} />
+                          <div className="skeleton" style={{ width: "60%" }} />
+                        </div>
+                      </td>
+                    </tr>
+                  ) : pagedItems.length === 0 ? (
+                    <tr className="ve-empty-row">
+                      <td colSpan={7} className="ve-empty-cell">
+                        <Empty
+                          flat
+                          title={t("empty.noData")}
+                          tips={
+                            allItems.length > 0
+                              ? [
+                                  <span key="clear">
+                                    {t("empty.tipSwitchAll")}{" "}
+                                    <button
+                                      type="button"
+                                      className="ve-link-action"
+                                      onClick={() => {
+                                        setSearch("");
+                                        setWsFilter("all");
+                                      }}
+                                    >
+                                      {t("common.clear")}
+                                    </button>
+                                  </span>,
+                                ]
+                              : [
+                                  caps.canManageWorkspaces
+                                    ? t("ws.emptyBodyAdmin")
+                                    : t("ws.emptyBodyUser"),
+                                ]
+                          }
+                        />
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedItems.map((w) => {
+                      const m = metaOf(w);
+                      const phase = phaseOf(w) || "Active";
+                      const dispRaw = String(getPath(w, "spec.displayName") ?? "");
+                      const disp = dispRaw && dispRaw !== m.name ? dispRaw : "";
+                      const tenantName = String(getPath(w, "spec.tenant") ?? "");
+                      const pools = getPath(w, "spec.resourcePools");
+                      const members = getPath(w, "spec.members");
+                      const memberCount = Array.isArray(members) ? members.length : 0;
+                      const suspended = getPath(w, "spec.suspend") === true;
+                      return (
+                        <tr
+                          key={m.name}
+                          className={selectedName === m.name ? "is-selected" : undefined}
+                          onClick={() => setSelectedName(m.name)}
+                          onDoubleClick={() => onOpen(m.name)}
+                        >
+                          <td>
+                            <div className="ve-name-stack">
+                              <button
+                                type="button"
+                                className="ve-table-link"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  onOpen(m.name);
+                                }}
+                              >
+                                {disp || m.name}
                               </button>
-                            ) : null}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                              {disp ? <div className="ve-cell-sub mono">{m.name}</div> : null}
+                            </div>
+                          </td>
+                          <td>
+                            <StatusBadge phase={suspended ? "Suspended" : phase} />
+                          </td>
+                          <td className={`mono ${tenantName ? "" : "cell-zero"}`.trim()}>
+                            {tenantName || "-"}
+                          </td>
+                          <td className={`mono ${Array.isArray(pools) && pools.length > 0 ? "" : "cell-zero"}`.trim()}>
+                            {Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "-"}
+                          </td>
+                          <td className={`mono ${memberCount === 0 ? "cell-zero" : ""}`.trim()}>
+                            {memberCount}
+                          </td>
+                          <td className="mono muted">{timeAgo(m.creationTimestamp)}</td>
+                          <td className="ve-col-actions" onClick={(ev) => ev.stopPropagation()}>
+                            <div className="ve-op-links">
+                              <button
+                                type="button"
+                                className="ve-link-action"
+                                onClick={() => onOpen(m.name)}
+                              >
+                                {t("common.open")}
+                              </button>
+                              {caps.canManageWorkspaces ? (
+                                <button
+                                  type="button"
+                                  className="ve-link-action"
+                                  onClick={() => setInspecting(w)}
+                                >
+                                  {t("common.manage")}
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
-            )}
+            </div>
+
+            <TablePagination
+              total={items.length}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+            />
           </div>
         )}
       </div>
@@ -452,11 +490,17 @@ function WorkspaceIndex({
           onChanged={changed}
         />
       ) : null}
-    </>
+    </div>
   );
 }
 
-function Overview({ workspace, overview }: { workspace: string; overview: AsyncState<WorkspaceOverview | undefined> }) {
+function Overview({
+  workspace,
+  overview,
+}: {
+  workspace: string;
+  overview: AsyncState<WorkspaceOverview | undefined>;
+}) {
   if (overview.pending && !overview.data) {
     return (
       <div className="grid clusters">
@@ -467,11 +511,22 @@ function Overview({ workspace, overview }: { workspace: string; overview: AsyncS
     );
   }
   if (overview.error) {
-    return <Notice kind="error" message={overview.error.message} hint={overview.error.hint ?? overview.error.code} />;
+    return (
+      <Notice
+        kind="error"
+        message={overview.error.message}
+        hint={overview.error.hint ?? overview.error.code}
+      />
+    );
   }
   const o = overview.data;
   if (!o || o.clusters.length === 0) {
-    return <Empty title="No clusters registered" body="A workspace can only be read once the hub knows at least one cluster." />;
+    return (
+      <Empty
+        title="No clusters registered"
+        body="A workspace can only be read once the hub knows at least one cluster."
+      />
+    );
   }
   return (
     <div className="grid clusters">
@@ -487,10 +542,16 @@ function Overview({ workspace, overview }: { workspace: string; overview: AsyncS
           >
             <div className="card-head">
               <div>
-                <span className="card-title">{c.cluster}</span>
+                <span className="card-title" style={{ color: "var(--ve-blue)" }}>
+                  {c.cluster}
+                </span>
                 <div className="card-meta">namespace {o.namespace}</div>
               </div>
-              {c.ready ? <Pill label={`${total} objects`} tone="ready" /> : <Pill label="not ready" tone="degraded" />}
+              {c.ready ? (
+                <Pill label={`${total} objects`} tone="ready" />
+              ) : (
+                <Pill label="not ready" tone="degraded" />
+              )}
             </div>
             {c.error ? (
               <div className="mono" style={{ color: "var(--warning-deep)", marginTop: 8 }}>
@@ -498,12 +559,16 @@ function Overview({ workspace, overview }: { workspace: string; overview: AsyncS
               </div>
             ) : entries.length === 0 ? (
               <div className="mono muted" style={{ marginTop: 8 }}>
-                nothing in this workspace here
+                0 objects in this namespace
               </div>
             ) : (
               <div className="grid" style={{ gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 8 }}>
                 {entries.map(([kind, n]) => (
-                  <div key={kind} className="spread" style={{ padding: "6px 0", borderBottom: "1px solid var(--hairline-soft)" }}>
+                  <div
+                    key={kind}
+                    className="spread"
+                    style={{ padding: "6px 0", borderBottom: "1px solid var(--hairline-soft)" }}
+                  >
                     <span className="mono muted">{kind}</span>
                     <span className="mono">{n}</span>
                   </div>
@@ -555,6 +620,7 @@ function Policy({
   onDeleted: () => void;
   onUpdated: () => void;
 }) {
+  const { t } = useI18n();
   const [version, setVersion] = useState(0);
   const doc = useAsync(async (): Promise<WorkspaceDoc | undefined> => {
     void version;
@@ -574,7 +640,6 @@ function Policy({
   const [formError, setFormError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // Editable quota & pool fields
   const [displayName, setDisplayName] = useState("");
   const [resourcePools, setResourcePools] = useState("");
   const [storagePools, setStoragePools] = useState("");
@@ -641,7 +706,7 @@ function Policy({
 
   if (doc.pending && !doc.data) {
     return (
-      <div className="stack" style={{ marginTop: 24 }}>
+      <div className="stack" style={{ marginTop: 12 }}>
         <div className="card">
           <div className="skeleton" style={{ width: "50%" }} />
         </div>
@@ -650,7 +715,7 @@ function Policy({
   }
   if (!doc.data) {
     return (
-      <div className="stack" style={{ marginTop: 24 }}>
+      <div className="stack" style={{ marginTop: 12 }}>
         <Notice
           kind="error"
           message={doc.error?.message ?? `No cluster returned a Workspace named ${workspace}.`}
@@ -712,11 +777,11 @@ function Policy({
         .map((s) => s.trim())
         .filter(Boolean);
     const parseOptNum = (raw: string): number | undefined => {
-      const t = raw.trim();
-      if (!t) {
+      const trimmed = raw.trim();
+      if (!trimmed) {
         return undefined;
       }
-      const n = Number(t);
+      const n = Number(trimmed);
       return Number.isNaN(n) ? undefined : n;
     };
     const quota: Record<string, number> = {};
@@ -742,65 +807,74 @@ function Policy({
   };
 
   return (
-    <div className="stack" style={{ marginTop: 24 }}>
-      <div>
-        <PageHead
-          title="Members & policy"
-          lede={`The Workspace CRD on ${cluster}. Changes are saved via Server-Side Apply as your authenticated identity.`}
-          actions={
-            <>
-              <button
-                className="btn"
-                disabled={busy}
-                onClick={() => toggleSuspend.run(spec.suspend ? `resumed ${workspace}` : `suspended ${workspace}`, !spec.suspend)}
-              >
-                {spec.suspend ? "Resume workspace" : "Suspend workspace"}
+    <div className="stack" style={{ marginTop: 12 }}>
+      <PageHead
+        title={t("ws.policyTitle")}
+        lede={t("ws.policyLede", { cluster })}
+        actions={
+          <>
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() =>
+                toggleSuspend.run(
+                  spec.suspend ? `resumed ${workspace}` : `suspended ${workspace}`,
+                  !spec.suspend,
+                )
+              }
+            >
+              {spec.suspend ? t("ws.resumeBtn") : t("ws.suspendBtn")}
+            </button>
+            {!confirmDelete ? (
+              <button className="btn danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
+                {t("ws.deleteBtn")}
               </button>
-              {!confirmDelete ? (
-                <button className="btn danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
-                  Delete workspace
+            ) : (
+              <>
+                <button
+                  className="btn danger"
+                  disabled={busy}
+                  onClick={() => delWs.run(`deleted ${workspace}`, undefined)}
+                >
+                  {delWs.pending ? "Deleting…" : `${t("common.confirm")} (${workspace})`}
                 </button>
-              ) : (
-                <>
-                  <button
-                    className="btn danger"
-                    disabled={busy}
-                    onClick={() => delWs.run(`deleted ${workspace}`, undefined)}
-                  >
-                    {delWs.pending ? "Deleting…" : `Confirm delete ${workspace}`}
-                  </button>
-                  <button className="btn" disabled={busy} onClick={() => setConfirmDelete(false)}>
-                    Cancel
-                  </button>
-                </>
-              )}
-            </>
-          }
-        />
-      </div>
+                <button className="btn" disabled={busy} onClick={() => setConfirmDelete(false)}>
+                  {t("common.cancel")}
+                </button>
+              </>
+            )}
+          </>
+        }
+      />
 
-      {toggleSuspend.error ? <Notice kind="error" message="Suspend/resume failed." hint={errorLine(toggleSuspend.error)} /> : null}
-      {delWs.error ? <Notice kind="error" message="Delete failed." hint={errorLine(delWs.error)} /> : null}
+      {toggleSuspend.error ? (
+        <Notice kind="error" message="Suspend/resume failed." hint={errorLine(toggleSuspend.error)} />
+      ) : null}
+      {delWs.error ? (
+        <Notice kind="error" message="Delete failed." hint={errorLine(delWs.error)} />
+      ) : null}
 
       <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 }}>
         <div className="card">
-          <div className="spread" style={{ marginBottom: 10 }}>
-            <div className="eyebrow">members</div>
-            {busy ? <Pill label="applying…" tone="degraded" /> : null}
+          <div className="spread" style={{ marginBottom: 12 }}>
+            <div className="card-section-title" style={{ marginBottom: 0 }}>
+              {t("ws.membersCard")}
+            </div>
+            {busy ? <Pill label={t("drawer.submitting")} tone="degraded" /> : null}
           </div>
           {members.length === 0 ? (
-            <p className="mono muted">No members declared: only platform operators can act here.</p>
+            <p className="muted" style={{ margin: "0 0 12px" }}>
+              {t("empty.noData")}
+            </p>
           ) : (
-            <div className="table-wrap">
-              <table>
+            <div className="ve-table-box">
+              <table className="mac-table">
                 <thead>
                   <tr>
-                    <th>Identity</th>
-                    <th>Role</th>
-                    <th>SSH keys</th>
-                    <th>
-                      <span className="a11y-only">Actions</span>
-                    </th>
+                    <th>{t("auth.account")}</th>
+                    <th>{t("ws.memberRole")}</th>
+                    <th>SSH</th>
+                    <th className="ve-col-actions">{t("common.actions")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -814,7 +888,6 @@ function Policy({
                             aria-label={`Role for ${m.name}`}
                             value={m.role}
                             disabled={busy || ownerLocked}
-                            title={ownerLocked ? "the last owner cannot be demoted" : undefined}
                             onChange={(ev) => changeRole(m, ev.target.value as Role)}
                           >
                             {ROLES.map((r) => (
@@ -824,15 +897,15 @@ function Policy({
                             ))}
                           </select>
                         </td>
-                        <td className="mono muted">{(m.sshPublicKeys ?? []).length || "—"}</td>
-                        <td style={{ textAlign: "right" }}>
+                        <td className="mono muted">{(m.sshPublicKeys ?? []).length || "-"}</td>
+                        <td className="ve-col-actions">
                           <button
-                            className="btn btn-sm"
+                            type="button"
+                            className="ve-link-action danger"
                             disabled={busy || ownerLocked}
-                            title={ownerLocked ? "the last owner cannot be removed" : `Remove ${m.name}`}
                             onClick={() => remove(m)}
                           >
-                            Remove
+                            {t("common.remove")}
                           </button>
                         </td>
                       </tr>
@@ -845,7 +918,7 @@ function Policy({
 
           <div className="form-grid" style={{ marginTop: 14 }}>
             <div className="field">
-              <label htmlFor="member-name">Add a member</label>
+              <label htmlFor="member-name">{t("ws.addMember")}</label>
               <input
                 id="member-name"
                 type="text"
@@ -863,7 +936,7 @@ function Policy({
               />
             </div>
             <div className="field">
-              <label htmlFor="member-role">Role</label>
+              <label htmlFor="member-role">{t("ws.memberRole")}</label>
               <select
                 id="member-role"
                 value={role}
@@ -879,7 +952,7 @@ function Policy({
             </div>
             <div className="form-action">
               <button className="btn primary" disabled={busy} onClick={invite}>
-                {busy ? "Applying…" : "Invite"}
+                {busy ? t("drawer.submitting") : t("ws.inviteBtn")}
               </button>
             </div>
           </div>
@@ -894,17 +967,23 @@ function Policy({
               <Notice kind="error" message="The change was not applied." hint={errorLine(save.error)} />
             </div>
           ) : null}
-          {save.success ? <div className="mutation-ok mono">confirmed by {cluster}: {save.success}</div> : null}
+          {save.success ? (
+            <div className="mutation-ok mono">
+              confirmed by {cluster}: {save.success}
+            </div>
+          ) : null}
         </div>
 
         <div className="card">
-          <div className="spread" style={{ marginBottom: 10 }}>
-            <div className="eyebrow">quotas & pools</div>
-            {spec.suspend ? <Pill label="suspended" tone="degraded" /> : <Pill label="active" tone="ready" />}
+          <div className="spread" style={{ marginBottom: 12 }}>
+            <div className="card-section-title" style={{ marginBottom: 0 }}>
+              {t("ws.quotasCard")}
+            </div>
+            <StatusBadge phase={spec.suspend ? "Suspended" : "Active"} />
           </div>
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="ws-disp">Display name</label>
+              <label htmlFor="ws-disp">{t("common.displayName")}</label>
               <input
                 id="ws-disp"
                 type="text"
@@ -996,7 +1075,7 @@ function Policy({
           </div>
           <div style={{ marginTop: 14 }}>
             <button className="btn primary" disabled={busy} onClick={saveLimits}>
-              {busy ? "Applying…" : "Save quotas & pools"}
+              {busy ? t("drawer.submitting") : t("ws.saveQuotasBtn")}
             </button>
           </div>
         </div>

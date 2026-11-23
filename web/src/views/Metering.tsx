@@ -1,9 +1,7 @@
 /**
- * Metering: physical resource consumption totals metered across clusters.
- *
- * The gateway aggregates UsageRecord objects and sums decimal quantities by
- * metric. Only pure physical usage metering is shown (no pricing, currency,
- * or invoicing).
+ * Volcengine Machine Learning Platform (MLP) Metering View (`运维与用量计量`):
+ *   - Pure physical resource consumption totals metered across clusters
+ *     (no commercial pricing, currency, or invoicing).
  */
 
 import { useEffect, useState } from "react";
@@ -11,8 +9,15 @@ import { usageTotals } from "../api";
 import { href } from "../router";
 import { useAsync } from "../useAsync";
 import type { ViewProps } from "../viewprops";
-import { Empty, Notice, Pill, SegmentedControl, ViewToolbar } from "../ui";
-import { RefreshIcon } from "../icons";
+import {
+  ActionFilterBar,
+  Empty,
+  InlineFilterTabs,
+  Metric,
+  Notice,
+  PageHeader,
+  Pill,
+} from "../ui";
 import { useI18n } from "../i18n";
 
 type RangePreset = "today" | "7d" | "30d" | "mtd" | "custom";
@@ -86,125 +91,127 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
   );
 
   return (
-    <>
-      <ViewToolbar
+    <div className="pane-scroll">
+      <PageHeader
         title={t("metering.title")}
-        subtitle={`${from} → ${to} · ${workspace ? `${t("shell.workspaceFull")}: ${workspace}` : t("cluster.allWsTag")}`}
-        fleet={fleet}
-        controls={
-          <>
-            <SegmentedControl<Exclude<RangePreset, "custom">>
+        badges={<Pill label={workspace ? `${t("shell.workspaceFull")}: ${workspace}` : t("cluster.allWsTag")} />}
+        extra={
+          activeCluster ? (
+            <a
+              className="ve-doc-link"
+              href={href({
+                view: "cluster",
+                cluster: activeCluster,
+                tab: "usagerecords",
+                workspace: workspace || undefined,
+              })}
+            >
+              <span>{t("metering.records")} ↗</span>
+            </a>
+          ) : null
+        }
+      />
+
+      <div className="ve-page-body stack">
+        <ActionFilterBar
+          left={
+            <InlineFilterTabs<Exclude<RangePreset, "custom">>
               value={preset === "custom" ? "mtd" : preset}
               onChange={(p) => applyPreset(p)}
               ariaLabel={t("metering.title")}
               options={[
+                { id: "mtd", label: t("metering.mtd") },
                 { id: "today", label: t("metering.today") },
                 { id: "7d", label: t("metering.7d") },
                 { id: "30d", label: t("metering.30d") },
-                { id: "mtd", label: t("metering.mtd") },
               ]}
             />
-            <input
-              id="metering-from"
-              aria-label="From date"
-              type="date"
-              value={from}
-              style={{ height: 28, width: 132, fontSize: 12 }}
-              onChange={(ev) => {
-                setPreset("custom");
-                setFrom(ev.target.value);
-              }}
-            />
-            <span className="muted" style={{ fontSize: 11.5 }}>
-              →
-            </span>
-            <input
-              id="metering-to"
-              aria-label="Through date"
-              type="date"
-              value={to}
-              style={{ height: 28, width: 132, fontSize: 12 }}
-              onChange={(ev) => {
-                setPreset("custom");
-                setTo(ev.target.value);
-              }}
-            />
-            <button
-              type="button"
-              className="icon-btn"
-              disabled={window.pending}
-              onClick={window.reload}
-              title={t("common.refresh")}
-              aria-label={t("common.refresh")}
-            >
-              <RefreshIcon spin={window.pending} />
-            </button>
-            {activeCluster ? (
-              <a
-                className="btn pill-btn"
-                href={href({
-                  view: "cluster",
-                  cluster: activeCluster,
-                  tab: "usagerecords",
-                  workspace: workspace || undefined,
-                })}
-              >
-                {t("metering.records")}
-              </a>
+          }
+          right={
+            <div className="row" style={{ gap: 6 }}>
+              <input
+                id="metering-from"
+                aria-label="From date"
+                type="date"
+                value={from}
+                style={{ width: 138 }}
+                onChange={(ev) => {
+                  setPreset("custom");
+                  setFrom(ev.target.value);
+                }}
+              />
+              <span className="muted" style={{ fontSize: 12 }}>
+                ~
+              </span>
+              <input
+                id="metering-to"
+                aria-label="Through date"
+                type="date"
+                value={to}
+                style={{ width: 138 }}
+                onChange={(ev) => {
+                  setPreset("custom");
+                  setTo(ev.target.value);
+                }}
+              />
+            </div>
+          }
+          onRefresh={window.reload}
+          refreshing={window.pending}
+        />
+
+        {window.pending && !window.data ? (
+          <div className="skeleton" style={{ height: 80 }} />
+        ) : window.error ? (
+          <Notice kind="error" message={window.error.message} hint={window.error.hint ?? window.error.code} />
+        ) : !window.data ? null : (
+          <>
+            {window.data.errors?.length ? (
+              <Notice
+                kind="error"
+                message="Some clusters could not be read, so these totals are incomplete."
+                hint={window.data.errors.join(" · ")}
+              />
             ) : null}
-          </>
-        }
-      />
 
-      <div className="pane-scroll">
-        <div className="pane-pad stack">
-          {window.pending && !window.data ? (
-            <div className="skeleton" style={{ height: 80 }} />
-          ) : window.error ? (
-            <Notice kind="error" message={window.error.message} hint={window.error.hint ?? window.error.code} />
-          ) : !window.data ? null : (
-            <>
-              {window.data.errors?.length ? (
-                <Notice
-                  kind="error"
-                  message="Some clusters could not be read, so these totals are incomplete."
-                  hint={window.data.errors.join(" · ")}
-                />
-              ) : null}
+            {window.data.totals.length > 0 ? (
+              <div className="grid metrics">
+                {window.data.totals.map((m) => (
+                  <Metric
+                    key={m.metric}
+                    accent="blue"
+                    label={m.metric}
+                    value={m.quantity}
+                    foot={`${m.records} ${t("metering.colRecords")}`}
+                  />
+                ))}
+              </div>
+            ) : null}
 
-              {window.data.totals.length === 0 ? (
-                <Empty
-                  title={t("metering.noRecordsTitle")}
-                  body={t("metering.noRecordsBody")}
-                />
-              ) : (
-                <div className="grid clusters">
-                  {window.data.totals.map((m) => (
-                    <div key={m.metric} className="card">
-                      <div className="card-head">
-                        <span className="card-title mono">{m.metric}</span>
-                        <Pill label={`${m.records}`} />
-                      </div>
-                      <div className="metric-value mono" style={{ marginTop: 4 }}>
-                        {m.quantity}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="table-wrap">
-                <table className="mac-table">
-                  <thead>
-                    <tr>
-                      <th>{t("metering.colCluster")}</th>
-                      <th style={{ width: 140 }}>{t("metering.colRecords")}</th>
-                      <th>{t("metering.colUsage")}</th>
+            <div className="ve-table-box">
+              <table className="mac-table">
+                <thead>
+                  <tr>
+                    <th>{t("metering.colCluster")}</th>
+                    <th style={{ width: 180 }}>{t("metering.colRecords")}</th>
+                    <th>{t("metering.colUsage")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {window.data.clusters.length === 0 || window.data.totals.length === 0 ? (
+                    <tr className="ve-empty-row">
+                      <td colSpan={3} className="ve-empty-cell">
+                        <Empty
+                          flat
+                          title={t("metering.noRecordsTitle")}
+                          tips={[t("metering.noRecordsBody")]}
+                        />
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {window.data.clusters.map((c) => {
-                      const pct = c.recordCount > 0 ? Math.max(6, Math.round((c.recordCount / maxRecords) * 100)) : 0;
+                  ) : (
+                    window.data.clusters.map((c) => {
+                      const pct =
+                        c.recordCount > 0 ? Math.max(6, Math.round((c.recordCount / maxRecords) * 100)) : 0;
                       return (
                         <tr key={c.cluster}>
                           <td className="mono">{c.cluster}</td>
@@ -225,20 +232,20 @@ export function MeteringView({ fleet, workspace }: ViewProps) {
                               </span>
                             ) : (
                               <span className="mono muted">
-                                {(c.totals ?? []).map((t) => `${t.metric} ${t.quantity}`).join(" · ") || "—"}
+                                {(c.totals ?? []).map((tot) => `${tot.metric} ${tot.quantity}`).join(" · ") || "-"}
                               </span>
                             )}
                           </td>
                         </tr>
                       );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
-    </>
+    </div>
   );
 }

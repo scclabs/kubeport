@@ -1,11 +1,8 @@
 /**
- * Slide-over inspect & manage drawer for any Layer 1 KubePort resource.
- *
- * Provides three surfaces per object:
- *   - Overview: phase, conditions, spec/status summary, lifecycle actions
- *     (stop/start/pause/scale/rollout/resize/commitImage/release), and delete.
- *   - Edit JSON: full Server-Side Apply editor for modifying any CRD field.
- *   - Logs: live pod log viewer for workload kinds that support `:logs`.
+ * Volcengine Arco Slide-over Inspect & Manage Drawer for any Layer 1/2 resource:
+ *   - Overview & Actions: status badge, KV summary, lifecycle verbs, conditions, spec/status
+ *   - Edit JSON: full Server-Side Apply manifest editor with sticky save footer
+ *   - Logs: live pod log viewer (`:logs`) with grep filter & 5s auto-follow.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -20,9 +17,10 @@ import {
 } from "../api";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
-import { Notice, Pill, phaseToneForObject, timeAgo } from "../ui";
+import { Notice, Pill, StatusBadge, timeAgo } from "../ui";
 import { copyText, notify } from "../toast";
-import { CopyIcon, RefreshIcon } from "../icons";
+import { CloseIcon, CopyIcon, RefreshIcon } from "../icons";
+import { useI18n } from "../i18n";
 import {
   getPath,
   metaOf,
@@ -70,6 +68,7 @@ export function InspectDrawer({
   onChanged: () => void;
   onOpenSandboxDebug?: (name: string, ns: string) => void;
 }) {
+  const { t } = useI18n();
   const initMeta = metaOf(initialObject);
   const name = initMeta.name;
   const ns = def.namespaced ? initMeta.namespace || workspace || "" : "";
@@ -184,17 +183,17 @@ export function InspectDrawer({
           <div style={{ minWidth: 0 }}>
             <div className="eyebrow">
               {def.kind}
-              {ns ? ` · ${ns}` : " · cluster-scoped"}
+              {ns ? ` · ${ns}` : ` · ${t("cluster.scopeCluster")}`}
             </div>
             <h2 className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
               {name}
             </h2>
             <div className="card-meta">
-              {def.apiVersion} · age {timeAgo(meta.creationTimestamp)}
+              {def.apiVersion} · {timeAgo(meta.creationTimestamp)}
             </div>
           </div>
           <div className="row" style={{ flexWrap: "nowrap" }}>
-            {phase ? <Pill label={phase} tone={phaseToneForObject(phase)} /> : null}
+            {phase ? <StatusBadge phase={phase} /> : null}
             <button
               type="button"
               className="btn btn-sm"
@@ -206,42 +205,65 @@ export function InspectDrawer({
             </button>
             <button
               type="button"
-              className="icon-btn"
+              className="ve-refresh-btn"
               onClick={() => live.reload()}
-              title="Refresh object"
-              aria-label="Refresh object"
+              title={t("common.refresh")}
+              aria-label={t("common.refresh")}
             >
               <RefreshIcon spin={live.pending} />
             </button>
-            <button className="btn btn-sm" onClick={onClose} aria-label="Close drawer">
-              Close
+            <button
+              type="button"
+              className="icon-btn ghost"
+              onClick={onClose}
+              aria-label={t("common.close")}
+            >
+              <CloseIcon />
             </button>
           </div>
         </header>
 
-        <div className="drawer-subhead spread">
-          <div className="tabs" role="tablist" aria-label="Resource inspector sections">
-            <button role="tab" aria-selected={tab === "overview"} onClick={() => setTab("overview")}>
-              {readOnly ? "Overview" : "Overview & Actions"}
+        <div className="drawer-tabs spread" style={{ paddingRight: 20 }}>
+          <div className="row" style={{ gap: 0 }} role="tablist" aria-label="Resource inspector sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "overview"}
+              className={`drawer-tab ${tab === "overview" ? "active" : ""}`.trim()}
+              onClick={() => setTab("overview")}
+            >
+              {readOnly ? t("drawer.tabOverviewReadonly") : t("drawer.tabOverview")}
             </button>
             {!readOnly ? (
-              <button role="tab" aria-selected={tab === "edit"} onClick={() => setTab("edit")}>
-                Edit JSON
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "edit"}
+                className={`drawer-tab ${tab === "edit" ? "active" : ""}`.trim()}
+                onClick={() => setTab("edit")}
+              >
+                {t("drawer.tabEdit")}
               </button>
             ) : null}
             {def.hasLogs ? (
-              <button role="tab" aria-selected={tab === "logs"} onClick={() => setTab("logs")}>
-                Logs
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "logs"}
+                className={`drawer-tab ${tab === "logs" ? "active" : ""}`.trim()}
+                onClick={() => setTab("logs")}
+              >
+                {t("drawer.tabLogs")}
               </button>
             ) : null}
           </div>
           <button
             type="button"
-            className="btn btn-sm"
+            className="ve-link-action"
             onClick={() => void copyText(JSON.stringify(obj, null, 2), "Copied full JSON")}
           >
             <CopyIcon />
-            <span>Copy JSON</span>
+            <span>{t("drawer.copyJson")}</span>
           </button>
         </div>
 
@@ -250,15 +272,15 @@ export function InspectDrawer({
             <div className="stack">
               <div className="kv-grid">
                 <div className="kv-item">
-                  <span className="kv-label">Status</span>
-                  <span className="kv-value">{phase || "—"}</span>
+                  <span className="kv-label">{t("common.status")}</span>
+                  <span className="kv-value">{phase ? <StatusBadge phase={phase} /> : "—"}</span>
                 </div>
                 <div className="kv-item">
-                  <span className="kv-label">Scope</span>
-                  <span className="kv-value mono">{ns || "cluster-scoped"}</span>
+                  <span className="kv-label">{t("common.namespace")}</span>
+                  <span className="kv-value mono">{ns || t("cluster.scopeCluster")}</span>
                 </div>
                 <div className="kv-item">
-                  <span className="kv-label">Age</span>
+                  <span className="kv-label">{t("common.age")}</span>
                   <span className="kv-value mono">{timeAgo(meta.creationTimestamp)}</span>
                 </div>
                 {def.columns.map((col) => (
@@ -270,11 +292,10 @@ export function InspectDrawer({
                   </div>
                 ))}
               </div>
+
               {!readOnly ? (
                 <div className="card">
-                  <div className="eyebrow" style={{ marginBottom: 10 }}>
-                    actions
-                  </div>
+                  <div className="card-section-title">{t("drawer.actionsTitle")}</div>
                   <div className="row">
                     {visibleActions.map((a) => (
                       <button
@@ -300,15 +321,15 @@ export function InspectDrawer({
                           onOpenSandboxDebug(name, ns);
                         }}
                       >
-                        Exec / Debug
+                        {t("common.debug")}
                       </button>
                     ) : null}
                     <button className="btn" onClick={() => setTab("edit")}>
-                      Edit spec
+                      {t("drawer.tabEdit")}
                     </button>
                     {!confirmDelete ? (
                       <button className="btn danger" onClick={() => setConfirmDelete(true)}>
-                        Delete
+                        {t("common.delete")}
                       </button>
                     ) : (
                       <>
@@ -317,10 +338,10 @@ export function InspectDrawer({
                           disabled={remove.pending}
                           onClick={() => remove.run(`deleted ${name}`, undefined)}
                         >
-                          {remove.pending ? "Deleting…" : `Confirm delete ${name}`}
+                          {remove.pending ? t("drawer.submitting") : `${t("common.confirm")} (${name})`}
                         </button>
                         <button className="btn" disabled={remove.pending} onClick={() => setConfirmDelete(false)}>
-                          Cancel
+                          {t("common.cancel")}
                         </button>
                       </>
                     )}
@@ -343,7 +364,9 @@ export function InspectDrawer({
                     </div>
                   ) : null}
                   {runAction.success ? (
-                    <div className="mutation-ok mono">confirmed by {cluster}: {runAction.success}</div>
+                    <div className="mutation-ok mono">
+                      confirmed by {cluster}: {runAction.success}
+                    </div>
                   ) : null}
                   {remove.error ? (
                     <div style={{ marginTop: 10 }}>
@@ -355,11 +378,9 @@ export function InspectDrawer({
 
               {conditions.length > 0 ? (
                 <div className="card">
-                  <div className="eyebrow" style={{ marginBottom: 8 }}>
-                    conditions
-                  </div>
-                  <div className="table-wrap">
-                    <table>
+                  <div className="card-section-title">{t("drawer.conditionsTitle")}</div>
+                  <div className="ve-table-box">
+                    <table className="mac-table">
                       <thead>
                         <tr>
                           <th>Type</th>
@@ -377,7 +398,7 @@ export function InspectDrawer({
                                 tone={c.status === "True" ? "ready" : c.status === "False" ? "degraded" : ""}
                               />
                             </td>
-                            <td className="mono muted">
+                            <td className="mono muted" style={{ whiteSpace: "normal" }}>
                               {c.reason ? <strong>{c.reason}</strong> : null}
                               {c.message ? ` ${c.message}` : ""}
                             </td>
@@ -408,11 +429,11 @@ export function InspectDrawer({
           ) : tab === "edit" ? (
             <div className="stack">
               <div className="field">
-                <label htmlFor="inspect-json">Manifest JSON (saved via Server-Side Apply)</label>
+                <label htmlFor="inspect-json">Manifest JSON (Server-Side Apply)</label>
                 <textarea
                   id="inspect-json"
                   className="code-area mono"
-                  rows={24}
+                  rows={22}
                   spellCheck={false}
                   value={jsonText}
                   disabled={saveEdit.pending}
@@ -431,29 +452,39 @@ export function InspectDrawer({
                 <Notice kind="error" message="Apply failed." hint={errorLine(saveEdit.error)} />
               ) : null}
               {saveEdit.success ? (
-                <div className="mutation-ok mono">confirmed by {cluster}: {saveEdit.success}</div>
+                <div className="mutation-ok mono">
+                  confirmed by {cluster}: {saveEdit.success}
+                </div>
               ) : null}
-              <div className="spread">
-                <button
-                  className="btn"
-                  disabled={saveEdit.pending}
-                  onClick={() => {
-                    setJsonDirty(false);
-                    setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
-                    setJsonError("");
-                  }}
-                >
-                  Reset
-                </button>
-                <button className="btn primary" disabled={saveEdit.pending} onClick={handleApply}>
-                  {saveEdit.pending ? "Applying…" : "Save changes (Apply)"}
-                </button>
-              </div>
             </div>
           ) : (
             <LogsPanel cluster={cluster} kind={def.id} name={name} workspace={ns} />
           )}
         </div>
+
+        {tab === "edit" && !readOnly ? (
+          <footer className="drawer-foot spread">
+            <button
+              className="btn"
+              disabled={saveEdit.pending}
+              onClick={() => {
+                setJsonDirty(false);
+                setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
+                setJsonError("");
+              }}
+            >
+              {t("drawer.reset")}
+            </button>
+            <div className="row">
+              <button className="btn" disabled={saveEdit.pending} onClick={onClose}>
+                {t("common.cancel")}
+              </button>
+              <button className="btn primary" disabled={saveEdit.pending} onClick={handleApply}>
+                {saveEdit.pending ? t("drawer.submitting") : t("drawer.saveChanges")}
+              </button>
+            </div>
+          </footer>
+        ) : null}
       </aside>
     </div>
   );
@@ -475,6 +506,7 @@ function ActionForm({
   onCancel: () => void;
   onSubmit: (verb: string, body: Record<string, unknown>, label: string) => void;
 }) {
+  const { t } = useI18n();
   const [replicas, setReplicas] = useState(() => String(getPath(obj, "spec.replicas") ?? 1));
   const [image, setImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));
   const [strategy, setStrategy] = useState("RollingUpdate");
@@ -671,7 +703,7 @@ function ActionForm({
               value={targetImage}
               disabled={busy}
               spellCheck={false}
-              placeholder="cr.dev1.bz1.paratera.com:7443/library/my-dev:v1"
+              placeholder="cr.example.com/library/my-dev:v1"
               onChange={(ev) => setTargetImage(ev.target.value)}
             />
           </div>
@@ -706,17 +738,17 @@ function ActionForm({
       ) : null}
       <div className="row" style={{ marginTop: 10 }}>
         <button className="btn primary" disabled={busy} onClick={submit}>
-          {busy ? "Applying…" : "Confirm"}
+          {busy ? t("drawer.submitting") : t("common.confirm")}
         </button>
         <button className="btn" disabled={busy} onClick={onCancel}>
-          Cancel
+          {t("common.cancel")}
         </button>
       </div>
     </div>
   );
 }
 
-/** Modernized Pod logs viewer with filter, auto-refresh, wrap toggle, and copy. */
+/** Pod logs viewer with filter, auto-refresh, wrap toggle, and copy. */
 function LogsPanel({
   cluster,
   kind,
@@ -728,6 +760,7 @@ function LogsPanel({
   name: string;
   workspace: string;
 }) {
+  const { t } = useI18n();
   const [tailLines, setTailLines] = useState(200);
   const [container, setContainer] = useState("");
   const [previous, setPrevious] = useState(false);
@@ -827,11 +860,11 @@ function LogsPanel({
             onClick={() => void copyText(displayedText, "Copied logs to clipboard")}
           >
             <CopyIcon />
-            <span>Copy</span>
+            <span>{t("common.copy")}</span>
           </button>
           <button type="button" className="btn btn-sm" disabled={state.pending} onClick={() => state.reload()}>
             <RefreshIcon spin={state.pending} />
-            <span>Refresh</span>
+            <span>{t("common.refresh")}</span>
           </button>
         </div>
       </div>
@@ -846,9 +879,15 @@ function LogsPanel({
             wordBreak: wrap ? "break-word" : "normal",
           }}
         >
-          {state.pending && !state.data
-            ? "Loading logs…"
-            : displayedText || <span className="muted">{search ? "(no matching log lines)" : "(no log output yet)"}</span>}
+          {state.pending && !state.data ? (
+            "Loading logs…"
+          ) : (
+            displayedText || (
+              <span className="muted">
+                {search ? "(no matching log lines)" : "(no log output yet)"}
+              </span>
+            )
+          )}
         </pre>
       )}
     </div>

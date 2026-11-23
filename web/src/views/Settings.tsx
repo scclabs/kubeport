@@ -1,17 +1,11 @@
 /**
- * Settings: credentials for this browser.
- *
- * Two kinds of credential, both held client-side because the console has no
- * server session:
- *
- *   - The API key, in localStorage and sent as a bearer header. "Log out" here
- *     is a local wipe, and the page says so — an operator who assumes a cookie
- *     was cleared would be wrong.
- *   - SSH public keys, which the workspace CRD injects into the tenant's
- *     `authorized_keys` secret (wellknown.DevBoxAuthorizedKeysSecret) for every
- *     DevBox and sandbox this browser's operator opens. The console records
- *     them and prints the exact `sshPublicKeys` stanza to put on the
- *     Workspace; it does not apply the CRD.
+ * Volcengine Machine Learning Platform (MLP) Global Config View (`全局配置`):
+ *   - Dismissible soft-blue `ⓘ` capability notice banner
+ *   - Stacked Volcengine Service Configuration Cards (`.ve-config-card`) with
+ *     monochrome icon, bold service title, `已配置`/`未配置` status pill, header
+ *     action buttons, and clean body / `EMPTY` state
+ *   - Right-hand sticky Anchor TOC rail (`.ve-anchor-rail`) matching logged-in
+ *     Volcengine MLP `/globalConfig`.
  */
 
 import { useEffect, useState } from "react";
@@ -31,10 +25,11 @@ import {
 import { navigate } from "../router";
 import { ssoFailure } from "../document";
 import type { ViewProps } from "../viewprops";
-import { Notice, Pill, SegmentedControl, ViewToolbar } from "../ui";
+import { Empty, Notice, PageHeader, Pill, SegmentedControl } from "../ui";
 import { detectSystemTheme, useTheme, type ThemeMode } from "../theme";
 import { useI18n, type LangMode } from "../i18n";
-import { notify } from "../toast";
+import { copyText, notify } from "../toast";
+import { CopyIcon, DocBookIcon, GearGlyph, NavBadge, TerminalIcon, resourceVisual } from "../icons";
 
 const SSH_STORAGE = "kp.sshPublicKeys";
 
@@ -59,11 +54,10 @@ function storeSSHKeys(keys: string[]): void {
       localStorage.removeItem(SSH_STORAGE);
     }
   } catch {
-    /* storage unavailable; the list just does not survive a reload */
+    /* storage unavailable */
   }
 }
 
-/** isValidSSHKey checks the shape of an OpenSSH public key, not its algorithm. */
 function isValidSSHKey(key: string): boolean {
   const parts = key.trim().split(/\s+/);
   if (parts.length < 2) {
@@ -79,6 +73,9 @@ function landingRoute(_version?: VersionInfo) {
 
 export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embedded?: boolean }) {
   const { t } = useI18n();
+  const [bannerOpen, setBannerOpen] = useState(true);
+  const [activeAnchor, setActiveAnchor] = useState("cfg-signin");
+
   useEffect(() => {
     if (!embedded) {
       fleet.shell.setStatusText(
@@ -87,151 +84,191 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
     }
   }, [embedded, fleet.whoami?.user, fleet.whoami?.principal, fleet.shell, t]);
 
-  const content = (
-    <div className="stack" style={{ gap: 16 }}>
-      {!embedded ? <Notice kind="info" message={t("settings.globalBanner")} /> : null}
+  if (embedded) {
+    return (
       <div className="detail-grid">
         <div className="stack">
-          <SignInCard fleet={fleet} />
-          <APIKeyCard fleet={fleet} />
-          <SSHKeyCard workspace={workspace} />
-          <CLICard />
+          <SignInCard id="cfg-signin" fleet={fleet} />
+          <APIKeyCard id="cfg-apikey" fleet={fleet} />
         </div>
         <div className="stack">
-          <PreferencesCard />
-          {fleet.whoami ? <RoleCard fleet={fleet} /> : null}
-          <HubCard fleet={fleet} />
-          {!embedded ? <PlatformCapabilitiesCard fleet={fleet} /> : null}
+          <PreferencesCard id="cfg-prefs" />
+          <HubCard id="cfg-gateway" fleet={fleet} />
+        </div>
+      </div>
+    );
+  }
+
+  const anchors = [
+    { id: "cfg-signin", label: t("settings.signInCard") },
+    { id: "cfg-apikey", label: t("settings.apiKeyCard") },
+    { id: "cfg-ssh", label: t("settings.sshCard") },
+    { id: "cfg-prefs", label: t("settings.prefsCard") },
+    { id: "cfg-gateway", label: fleet.version?.mode === "standalone" ? t("settings.gatewayCard") : t("settings.hubCard") },
+    { id: "cfg-caps", label: t("settings.capCard") },
+    { id: "cfg-cli", label: t("settings.cliCard") },
+  ];
+
+  const jumpTo = (id: string) => {
+    setActiveAnchor(id);
+    const el = document.getElementById(id);
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  return (
+    <div className="pane-scroll">
+      <PageHeader
+        title={t("settings.title")}
+        extra={
+          <span className="ve-doc-link" style={{ cursor: "default" }}>
+            <DocBookIcon />
+            <span>{fleet.version?.mode === "standalone" ? t("layer.l1Short") : t("layer.l2Short")}</span>
+          </span>
+        }
+      />
+
+      <div className="ve-page-body stack" style={{ gap: 16 }}>
+        {bannerOpen ? (
+          <Notice
+            kind="info"
+            message={t("settings.globalBanner")}
+            onDismiss={() => setBannerOpen(false)}
+          />
+        ) : null}
+
+        <div className="ve-global-config-layout">
+          <div className="stack" style={{ gap: 16 }}>
+            <SignInCard id="cfg-signin" fleet={fleet} />
+            <APIKeyCard id="cfg-apikey" fleet={fleet} />
+            <SSHKeyCard id="cfg-ssh" workspace={workspace} />
+            <PreferencesCard id="cfg-prefs" />
+            <HubCard id="cfg-gateway" fleet={fleet} />
+            <PlatformCapabilitiesCard id="cfg-caps" fleet={fleet} />
+            <CLICard id="cfg-cli" />
+          </div>
+
+          <nav className="ve-anchor-rail" aria-label={t("settings.title")}>
+            {anchors.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className={`ve-anchor-item ${activeAnchor === a.id ? "active" : ""}`.trim()}
+                onClick={() => jumpTo(a.id)}
+              >
+                {a.label}
+              </button>
+            ))}
+          </nav>
         </div>
       </div>
     </div>
   );
-  if (embedded) {
-    return content;
-  }
+}
+
+function ConfigCardHeader({
+  visualId,
+  title,
+  configured,
+  statusLabel,
+  actions,
+}: {
+  visualId: string;
+  title: string;
+  configured?: boolean;
+  statusLabel?: string;
+  actions?: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const { color, glyph } = resourceVisual(visualId);
+  const badgeText =
+    statusLabel ??
+    (configured === undefined
+      ? undefined
+      : configured
+        ? t("settings.configured")
+        : t("settings.notConfigured"));
   return (
-    <>
-      <ViewToolbar
-        title={t("settings.title")}
-        subtitle={t("settings.subtitle")}
-        fleet={fleet}
-      />
-      <div className="pane-scroll">
-        <div className="pane-pad">{content}</div>
+    <div className="ve-config-card-head">
+      <div className="ve-config-card-title-group">
+        <NavBadge color={color}>{glyph}</NavBadge>
+        <span className="ve-config-card-title">{title}</span>
+        {badgeText ? (
+          <Pill label={badgeText} tone={configured ? "ready" : ""} />
+        ) : null}
       </div>
-    </>
+      {actions ? <div className="row" style={{ gap: 8 }}>{actions}</div> : null}
+    </div>
   );
 }
 
-function PreferencesCard() {
+function PreferencesCard({ id }: { id: string }) {
   const [theme, setTheme] = useTheme();
   const { langMode, systemLocale, setLangMode, t } = useI18n();
   const osTheme = detectSystemTheme();
 
   return (
-    <div className="card">
-      <div className="card-section-title">{t("settings.prefsCard")}</div>
-      <div className="stack" style={{ gap: 14 }}>
-        <div className="field">
-          <label>{t("theme.label")}</label>
-          <div>
-            <SegmentedControl<ThemeMode>
-              value={theme}
-              onChange={(next) => {
-                setTheme(next);
-                const label =
-                  next === "system" ? t("theme.system") : next === "dark" ? t("theme.dark") : t("theme.light");
-                notify(t("theme.toast", { mode: label }), "info");
-              }}
-              ariaLabel={t("theme.label")}
-              options={[
-                { id: "system", label: t("theme.system") },
-                { id: "light", label: t("theme.light") },
-                { id: "dark", label: t("theme.dark") },
-              ]}
-            />
+    <section id={id} className="ve-config-card">
+      <ConfigCardHeader
+        visualId="settings"
+        title={t("settings.prefsCard")}
+        configured
+      />
+      <div className="ve-config-card-body">
+        <div className="form-grid" style={{ alignItems: "start" }}>
+          <div className="field">
+            <label>{t("theme.label")}</label>
+            <div>
+              <SegmentedControl<ThemeMode>
+                value={theme}
+                onChange={(next) => {
+                  setTheme(next);
+                  const label =
+                    next === "system" ? t("theme.system") : next === "dark" ? t("theme.dark") : t("theme.light");
+                  notify(t("theme.toast", { mode: label }), "info");
+                }}
+                ariaLabel={t("theme.label")}
+                options={[
+                  { id: "system", label: t("theme.system") },
+                  { id: "light", label: t("theme.light") },
+                  { id: "dark", label: t("theme.dark") },
+                ]}
+              />
+            </div>
+            <p className="muted settings-help">
+              {t("settings.themeHelp")} ({osTheme === "dark" ? t("theme.dark") : t("theme.light")})
+            </p>
           </div>
-          <p className="muted settings-help">
-            {t("settings.themeHelp")} ({osTheme === "dark" ? t("theme.dark") : t("theme.light")})
-          </p>
-        </div>
 
-        <div className="field">
-          <label>{t("lang.label")}</label>
-          <div>
-            <SegmentedControl<LangMode>
-              value={langMode}
-              onChange={(next) => {
-                setLangMode(next);
-                const label =
-                  next === "auto" ? t("lang.autoLong") : next === "zh" ? t("lang.zh") : t("lang.en");
-                notify(t("lang.toast", { mode: label }), "info");
-              }}
-              ariaLabel={t("lang.label")}
-              options={[
-                { id: "auto", label: t("lang.autoLong") },
-                { id: "zh", label: t("lang.zh") },
-                { id: "en", label: t("lang.en") },
-              ]}
-            />
+          <div className="field">
+            <label>{t("lang.label")}</label>
+            <div>
+              <SegmentedControl<LangMode>
+                value={langMode}
+                onChange={(next) => {
+                  setLangMode(next);
+                  const label =
+                    next === "auto" ? t("lang.autoLong") : next === "zh" ? t("lang.zh") : t("lang.en");
+                  notify(t("lang.toast", { mode: label }), "info");
+                }}
+                ariaLabel={t("lang.label")}
+                options={[
+                  { id: "auto", label: t("lang.autoLong") },
+                  { id: "zh", label: t("lang.zh") },
+                  { id: "en", label: t("lang.en") },
+                ]}
+              />
+            </div>
+            <p className="muted settings-help">
+              {t("settings.langHelp", { detected: systemLocale === "zh" ? "中文" : "English" })}
+            </p>
           </div>
-          <p className="muted settings-help">
-            {t("settings.langHelp", { detected: systemLocale === "zh" ? "中文" : "English" })}
-          </p>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
-function RoleCard({ fleet }: { fleet: ViewProps["fleet"] }) {
-  const { t, tRole } = useI18n();
-  const caps = fleet.capabilities;
-  const roleTone = caps.isPlatformAdmin ? "live" : caps.isTenantAdmin ? "ready" : "";
-  const tenantList = caps.isPlatformAdmin
-    ? t("settings.allScope")
-    : caps.adminTenants.length > 0
-      ? caps.adminTenants.join(", ")
-      : caps.homeTenant || "—";
-  const wsList = caps.isPlatformAdmin
-    ? t("settings.allScope")
-    : (fleet.whoami?.workspaces?.length ?? 0) > 0
-      ? fleet.whoami!.workspaces!.join(", ")
-      : fleet.workspaces.length > 0
-        ? fleet.workspaces.join(", ")
-        : "—";
-
-  return (
-    <div className="card">
-      <div className="card-section-title">{t("settings.roleCard")}</div>
-      <div className="spread" style={{ padding: "6px 0" }}>
-        <span className="muted">{t("settings.roleLabel")}</span>
-        <Pill label={tRole(caps.role)} tone={roleTone} />
-      </div>
-      <p className="mono muted" style={{ margin: "4px 0 10px", fontSize: 11.5 }}>
-        {t(`role.${caps.role}.desc`)}
-      </p>
-      <div className="spread" style={{ padding: "6px 0", borderTop: "1px solid var(--hairline-soft)" }}>
-        <span className="muted">{t("settings.tenantScope")}</span>
-        <span className="mono">{tenantList}</span>
-      </div>
-      <div className="spread" style={{ padding: "6px 0", borderTop: "1px solid var(--hairline-soft)" }}>
-        <span className="muted">{t("settings.wsScope")}</span>
-        <span className="mono">{wsList}</span>
-      </div>
-    </div>
-  );
-}
-
-/**
- * SignInCard is the human path: a "name@tenant" password exchanged for a
- * short-lived session token.
- *
- * The token it receives is stored exactly like an API key, so nothing else in
- * the console changes. It is shown last, after the form, because a session
- * expiring is the one thing a user cannot discover from a 401 alone.
- */
-function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+function SignInCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   const { t } = useI18n();
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
@@ -294,56 +331,60 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   };
 
   const verifiedPrincipal = session?.principal ?? fleet.whoami?.principal ?? fleet.whoami?.user;
+  const signedIn = Boolean(verifiedPrincipal);
 
   return (
-    <div className="card">
-      <div className="card-section-title">{t("settings.signInCard")}</div>
-      {ssoErr ? <Notice kind="error" message={"single sign-on failed: " + ssoErr} /> : null}
-      {methods?.oidc ? (
-        <div className="field">
-          <button
-            className="btn primary"
-            onClick={() => {
-              window.location.href = ssoURL;
-            }}
-          >
-            {t("auth.ssoBtn")}
-          </button>
-          <p className="mono muted" style={{ margin: "8px 0 0", maxWidth: "60ch" }}>
-            Your identity provider signs you in and returns here. The tenant comes from the provider: a
-            `tenant` claim, or the domain of your email.
-          </p>
-        </div>
-      ) : null}
-      {methods?.oidc && methods.password ? (
-        <div className="eyebrow muted" style={{ margin: "16px 0 12px" }}>
-          {t("auth.orAccount")}
-        </div>
-      ) : null}
-      {methods && !methods.password ? null : (
-        <>
-          <div className="field">
-            <label htmlFor="login-user">{t("auth.account")}</label>
-            <input
-              id="login-user"
-              type="text"
-              placeholder="name@tenant"
-              autoComplete="username"
-              spellCheck={false}
-              value={user}
-              style={{ width: 340 }}
-              onChange={(ev) => setUser(ev.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="login-password">{t("auth.password")}</label>
-            <div className="row">
+    <section id={id} className="ve-config-card">
+      <ConfigCardHeader
+        visualId="tenants"
+        title={t("settings.signInCard")}
+        configured={signedIn}
+        actions={
+          signedIn && hasSession ? (
+            <>
+              <button className="btn btn-sm" onClick={() => void signOut()}>
+                {t("auth.signOut")}
+              </button>
+              <button className="btn primary btn-sm" onClick={() => navigate(landingRoute(fleet.version))}>
+                {t("auth.openConsole")}
+              </button>
+            </>
+          ) : methods?.oidc ? (
+            <button
+              className="btn primary btn-sm"
+              onClick={() => {
+                window.location.href = ssoURL;
+              }}
+            >
+              {t("auth.ssoBtn")}
+            </button>
+          ) : null
+        }
+      />
+      <div className="ve-config-card-body stack" style={{ gap: 12 }}>
+        {ssoErr ? <Notice kind="error" message={"single sign-on failed: " + ssoErr} /> : null}
+
+        {methods && !methods.password ? null : (
+          <div className="form-grid" style={{ maxWidth: 680 }}>
+            <div className="field">
+              <label htmlFor="login-user">{t("auth.account")}</label>
+              <input
+                id="login-user"
+                type="text"
+                placeholder="name@tenant"
+                autoComplete="username"
+                spellCheck={false}
+                value={user}
+                onChange={(ev) => setUser(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="login-password">{t("auth.password")}</label>
               <input
                 id="login-password"
                 type="password"
                 autoComplete="current-password"
                 value={password}
-                style={{ width: 340 }}
                 onChange={(ev) => setPassword(ev.target.value)}
                 onKeyDown={(ev) => {
                   if (ev.key === "Enter") {
@@ -351,49 +392,44 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
                   }
                 }}
               />
+            </div>
+            <div className="form-action">
               <button className="btn primary" disabled={busy} onClick={() => void submit()}>
                 {busy ? t("auth.signingIn") : t("auth.signIn")}
               </button>
             </div>
           </div>
-        </>
-      )}
-      {error ? <Notice kind="error" message={"sign-in failed: " + error} /> : null}
-      <div style={{ marginTop: 12 }}>
+        )}
+
+        {error ? <Notice kind="error" message={"sign-in failed: " + error} /> : null}
+
         {hasSession && fleet.authRejected ? (
-          <>
+          <div className="row">
             <Pill label={t("auth.expiredBadge")} tone="degraded" />
-            <div style={{ marginTop: 10 }}>
-              <button className="btn" onClick={() => void signOut()}>
-                {t("auth.clearExpired")}
-              </button>
-            </div>
-          </>
-        ) : verifiedPrincipal && hasSession ? (
-          <>
+            <button className="btn btn-sm" onClick={() => void signOut()}>
+              {t("auth.clearExpired")}
+            </button>
+          </div>
+        ) : verifiedPrincipal ? (
+          <div className="row">
             <Pill label={t("auth.signedInAs", { principal: verifiedPrincipal })} tone="ready" />
             {session?.expiresAt ? (
-              <p className="mono muted" style={{ margin: "10px 0 0" }}>
-                session expires {session.expiresAt}
-              </p>
+              <span className="mono muted" style={{ fontSize: 12 }}>
+                expires {session.expiresAt}
+              </span>
             ) : null}
-            <div className="row" style={{ marginTop: 10 }}>
-              <button className="btn primary" onClick={() => navigate(landingRoute(fleet.version))}>
-                {t("auth.openConsole")}
-              </button>
-              <button className="btn" onClick={() => void signOut()}>
-                {t("auth.signOut")}
-              </button>
-            </div>
-          </>
+          </div>
         ) : null}
+
+        <p className="muted settings-help" style={{ marginTop: 0 }}>
+          {t("settings.signInHelp")}
+        </p>
       </div>
-      <p className="muted settings-help">{t("settings.signInHelp")}</p>
-    </div>
+    </section>
   );
 }
 
-function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   const { t } = useI18n();
   const [value, setValue] = useState(() => storedKey());
   const [saved, setSaved] = useState<"none" | "stored" | "cleared">("none");
@@ -423,11 +459,27 @@ function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   };
 
   return (
-    <div className="card">
-      <div className="card-section-title">{t("settings.apiKeyCard")}</div>
-      <div className="field">
-        <label htmlFor="api-key">{t("settings.apiKeyLabel")}</label>
-        <div className="row">
+    <section id={id} className="ve-config-card">
+      <ConfigCardHeader
+        visualId="sshkeys"
+        title={t("settings.apiKeyCard")}
+        configured={Boolean(value)}
+        actions={
+          <>
+            {value ? (
+              <button className="btn btn-sm" onClick={() => void clear()}>
+                {t("common.clear")}
+              </button>
+            ) : null}
+            <button className="btn primary btn-sm" onClick={() => save(value)}>
+              {t("common.save")}
+            </button>
+          </>
+        }
+      />
+      <div className="ve-config-card-body stack" style={{ gap: 10 }}>
+        <div className="field" style={{ maxWidth: 520 }}>
+          <label htmlFor="api-key">{t("settings.apiKeyLabel")}</label>
           <input
             id="api-key"
             type="password"
@@ -436,7 +488,6 @@ function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
             value={value}
             autoComplete="off"
             spellCheck={false}
-            style={{ width: 340 }}
             onChange={(ev) => setValue(ev.target.value)}
             onKeyDown={(ev) => {
               if (ev.key === "Enter") {
@@ -444,24 +495,25 @@ function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
               }
             }}
           />
-          <button className="btn primary" onClick={() => save(value)}>
-            {t("common.save")}
-          </button>
-          <button className="btn" onClick={() => void clear()}>
-            {t("common.clear")}
-          </button>
         </div>
+        {saved === "stored" ? (
+          <div>
+            <Pill label={t("settings.apiKeyStored")} tone="ready" />
+          </div>
+        ) : saved === "cleared" ? (
+          <div>
+            <Pill label={t("settings.apiKeyCleared")} tone="degraded" />
+          </div>
+        ) : null}
+        <p className="muted settings-help" style={{ marginTop: 0 }}>
+          {t("settings.apiKeyHelp")}
+        </p>
       </div>
-      <p className="muted settings-help">{t("settings.apiKeyHelp")}</p>
-      <div style={{ marginTop: 10 }}>
-        {saved === "stored" ? <Pill label={t("settings.apiKeyStored")} tone="ready" /> : null}
-        {saved === "cleared" ? <Pill label={t("settings.apiKeyCleared")} tone="degraded" /> : null}
-      </div>
-    </div>
+    </section>
   );
 }
 
-function SSHKeyCard({ workspace }: { workspace: string }) {
+function SSHKeyCard({ id, workspace }: { id: string; workspace: string }) {
   const { t } = useI18n();
   const [keys, setKeys] = useState<string[]>(() => storedSSHKeys());
   const [draft, setDraft] = useState("");
@@ -480,7 +532,9 @@ function SSHKeyCard({ workspace }: { workspace: string }) {
   const add = () => {
     const key = draft.trim();
     if (!isValidSSHKey(key)) {
-      setError("an OpenSSH public key looks like `<type> AAAA… you@host` — paste the whole line from `cat ~/.ssh/id_<algo>.pub`");
+      setError(
+        "an OpenSSH public key looks like `<type> AAAA… you@host` — paste the whole line from `cat ~/.ssh/id_<algo>.pub`",
+      );
       return;
     }
     setError("");
@@ -495,23 +549,35 @@ function SSHKeyCard({ workspace }: { workspace: string }) {
     storeSSHKeys(next);
   };
 
-  const stanza = JSON.stringify({ spec: { members: [{ name: "<you@tenant>", role: "member", sshPublicKeys: keys }] } }, null, 2);
+  const stanza = JSON.stringify(
+    { spec: { members: [{ name: "<you@tenant>", role: "member", sshPublicKeys: keys }] } },
+    null,
+    2,
+  );
 
   return (
-    <div className="card">
-      <div className="card-section-title">{t("settings.sshCard")}</div>
-      <div className="field">
-        <label htmlFor="ssh-key">{t("settings.sshAddLabel")}</label>
-        <div className="row">
+    <section id={id} className="ve-config-card">
+      <ConfigCardHeader
+        visualId="gateway"
+        title={t("settings.sshCard")}
+        configured={keys.length > 0}
+        actions={
+          <button className="btn primary btn-sm" onClick={add}>
+            {t("settings.sshAddBtn")}
+          </button>
+        }
+      />
+      <div className="ve-config-card-body stack" style={{ gap: 12 }}>
+        <div className="field">
+          <label htmlFor="ssh-key">{t("settings.sshAddLabel")}</label>
           <input
             id="ssh-key"
             type="text"
-            placeholder="<type> AAAA… you@laptop"
+            placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA… you@laptop"
             aria-label={t("settings.sshCard")}
             value={draft}
             autoComplete="off"
             spellCheck={false}
-            style={{ flex: "1 1 340px" }}
             onChange={(ev) => setDraft(ev.target.value)}
             onKeyDown={(ev) => {
               if (ev.key === "Enter") {
@@ -519,63 +585,63 @@ function SSHKeyCard({ workspace }: { workspace: string }) {
               }
             }}
           />
-          <button className="btn" onClick={add}>
-            {t("settings.sshAddBtn")}
-          </button>
+          {error ? (
+            <div className="mono" style={{ color: "var(--warning-deep)" }}>
+              {error}
+            </div>
+          ) : null}
         </div>
-        {error ? (
-          <div className="mono" style={{ color: "var(--warning-deep)" }}>
-            {error}
-          </div>
-        ) : null}
+
+        {keys.length > 0 ? (
+          <>
+            <div className="ve-table-box">
+              <table className="mac-table">
+                <thead>
+                  <tr>
+                    <th>SSH Key</th>
+                    <th className="ve-col-actions">{t("common.actions")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {keys.map((key) => {
+                    const parts = key.split(/\s+/);
+                    return (
+                      <tr key={key}>
+                        <td className="mono">
+                          {parts[0]} …{key.slice(-28)}
+                          {parts[2] ? <span className="muted"> ({parts[2]})</span> : null}
+                        </td>
+                        <td className="ve-col-actions">
+                          <button
+                            type="button"
+                            className="ve-link-action danger"
+                            onClick={() => remove(key)}
+                          >
+                            {t("settings.sshRemoveBtn")}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="muted settings-help" style={{ marginTop: 0 }}>
+              {t("settings.sshFootnote", { ws: workspace || "—" })}
+            </p>
+            <pre className="mono code-block">{stanza}</pre>
+          </>
+        ) : (
+          <Empty flat title={t("empty.noData")} body={t("settings.sshEmpty")} />
+        )}
       </div>
-
-      {keys.length > 0 ? (
-        <div style={{ marginTop: 14 }}>
-          {keys.map((key) => {
-            const parts = key.split(/\s+/);
-            return (
-              <div key={key} className="spread" style={{ padding: "8px 0", borderBottom: "1px solid var(--hairline-soft)" }}>
-                <span className="mono" style={{ wordBreak: "break-all" }}>
-                  {parts[0]} …{key.slice(-24)}
-                  {parts[2] ? <span className="muted"> {parts[2]}</span> : null}
-                </span>
-                <button className="btn" onClick={() => remove(key)} aria-label={`Remove ${parts[0]} key`}>
-                  {t("settings.sshRemoveBtn")}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <p className="muted settings-help">{t("settings.sshEmpty")}</p>
-      )}
-
-      <p className="muted settings-help">
-        {t("settings.sshFootnote", { ws: workspace || "—" })}
-      </p>
-      {keys.length > 0 ? (
-        <pre className="mono code-block">{stanza}</pre>
-      ) : null}
-    </div>
+    </section>
   );
 }
 
-function CLICard() {
-  const { t } = useI18n();
-  return (
-    <div className="card">
-      <div className="card-section-title">{t("settings.cliCard")}</div>
-      <pre className="mono code-block">
-        {"kpctl auth login --hub " + window.location.origin + " --user name@tenant --password …\nkpctl auth sts --cluster <name> --workspace <ws>"}
-      </pre>
-    </div>
-  );
-}
-
-function HubCard({ fleet }: { fleet: ViewProps["fleet"] }) {
-  const { t } = useI18n();
-  const { version, error, whoami, authRejected, clusters } = fleet;
+function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
+  const { t, tRole } = useI18n();
+  const { version, error, whoami, authRejected, clusters, capabilities } = fleet;
   const standalone = version?.mode === "standalone";
   const localCluster = clusters[0];
   const clusterLabel = localCluster
@@ -584,65 +650,98 @@ function HubCard({ fleet }: { fleet: ViewProps["fleet"] }) {
       : localCluster.name
     : version?.cluster ?? "local";
 
+  const roleTone = capabilities.isPlatformAdmin ? "live" : capabilities.isTenantAdmin ? "ready" : "";
+  const tenantList = capabilities.isPlatformAdmin
+    ? t("settings.allScope")
+    : capabilities.adminTenants.length > 0
+      ? capabilities.adminTenants.join(", ")
+      : capabilities.homeTenant || "—";
+  const wsList = capabilities.isPlatformAdmin
+    ? t("settings.allScope")
+    : (whoami?.workspaces?.length ?? 0) > 0
+      ? whoami!.workspaces!.join(", ")
+      : fleet.workspaces.length > 0
+        ? fleet.workspaces.join(", ")
+        : "—";
+
   return (
-    <div className="card">
-      <div className="card-section-title">
-        {standalone ? t("settings.gatewayCard") : t("settings.hubCard")}
-      </div>
-      <div>
+    <section id={id} className="ve-config-card">
+      <ConfigCardHeader
+        visualId="resourcepools"
+        title={standalone ? t("settings.gatewayCard") : t("settings.hubCard")}
+        configured={Boolean(version && !authRejected)}
+        statusLabel={
+          version
+            ? standalone
+              ? t("layer.l1Short")
+              : t("layer.l2Short")
+            : t("settings.gwNotReached")
+        }
+      />
+      <div className="ve-config-card-body">
         {error && !version ? (
           <HubError message={error} />
         ) : version ? (
-          <>
-            <div className="spread kv-row">
-              <span className="muted">{t("settings.gwMode")}</span>
-              <span className="mono">{version.mode ?? "fleet"}</span>
+          <div className="kv-grid">
+            <div className="kv-item">
+              <span className="kv-label">{t("settings.gwMode")}</span>
+              <span className="kv-value mono">{version.mode ?? "fleet"}</span>
             </div>
             {standalone ? (
-              <div className="spread kv-row">
-                <span className="muted">{t("settings.gwCluster")}</span>
-                <span className="mono">{clusterLabel}</span>
+              <div className="kv-item">
+                <span className="kv-label">{t("settings.gwCluster")}</span>
+                <span className="kv-value mono">{clusterLabel}</span>
               </div>
             ) : (
-              <div className="spread kv-row">
-                <span className="muted">{t("settings.gwAgents")}</span>
-                <span className="mono">{version.agents ?? 0}</span>
+              <div className="kv-item">
+                <span className="kv-label">{t("settings.gwAgents")}</span>
+                <span className="kv-value mono">{version.agents ?? 0}</span>
               </div>
             )}
-            <div className="spread kv-row">
-              <span className="muted">{t("settings.gwVersion")}</span>
-              <span className="mono">{version.version ?? "—"}</span>
+            <div className="kv-item">
+              <span className="kv-label">{t("settings.gwVersion")}</span>
+              <span className="kv-value mono">{version.version ?? "—"}</span>
             </div>
-            <div className="spread kv-row">
-              <span className="muted">{t("settings.gwSession")}</span>
-              {whoami ? (
-                <Pill label={whoami.principal || whoami.user || "authenticated"} tone="ready" />
-              ) : authRejected ? (
-                <Pill label={t("settings.gwExpired")} tone="degraded" />
-              ) : (
-                <Pill label={t("settings.gwSignInReq")} tone="degraded" />
-              )}
+            <div className="kv-item">
+              <span className="kv-label">{t("settings.gwSession")}</span>
+              <span className="kv-value mono">
+                {whoami ? whoami.principal || whoami.user || "authenticated" : t("settings.gwSignInReq")}
+              </span>
             </div>
-            {error && authRejected ? (
-              <div style={{ marginTop: 10 }}>
-                <HubError message={error} />
-              </div>
+            {whoami ? (
+              <>
+                <div className="kv-item">
+                  <span className="kv-label">{t("settings.roleLabel")}</span>
+                  <span className="kv-value">
+                    <Pill label={tRole(capabilities.role)} tone={roleTone} />
+                  </span>
+                </div>
+                <div className="kv-item">
+                  <span className="kv-label">{t("settings.tenantScope")}</span>
+                  <span className="kv-value mono" title={tenantList}>
+                    {tenantList}
+                  </span>
+                </div>
+                <div className="kv-item">
+                  <span className="kv-label">{t("settings.wsScope")}</span>
+                  <span className="kv-value mono" title={wsList}>
+                    {wsList}
+                  </span>
+                </div>
+              </>
             ) : null}
-          </>
+          </div>
         ) : (
-          <>
-            <div className="row">
-              <Pill label={t("settings.gwNotReached")} tone="degraded" />
-            </div>
-            <p className="muted settings-help">{t("settings.gwNotReachedHelp")}</p>
-          </>
+          <p className="muted settings-help" style={{ marginTop: 0 }}>
+            {t("settings.gwNotReachedHelp")}
+          </p>
         )}
       </div>
-    </div>
+    </section>
   );
 }
 
-function PlatformCapabilitiesCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+function PlatformCapabilitiesCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   const { t } = useI18n();
   const isFleet = fleet.version?.mode === "fleet";
   const rows: Array<{
@@ -683,22 +782,58 @@ function PlatformCapabilitiesCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   ];
 
   return (
-    <div className="card">
-      <div className="spread" style={{ marginBottom: 10 }}>
-        <div className="card-section-title" style={{ marginBottom: 0 }}>
-          {t("settings.capCard")}
+    <section id={id} className="ve-config-card">
+      <ConfigCardHeader
+        visualId="overview"
+        title={t("settings.capCard")}
+        configured
+        statusLabel={isFleet ? t("layer.l2Short") : t("layer.l1Short")}
+      />
+      <div className="ve-config-card-body">
+        <div className="cap-matrix">
+          {rows.map((r) => (
+            <div key={r.label} className="cap-row">
+              <span className="cap-label">{r.label}</span>
+              <Pill label={r.badge} tone={r.tone} />
+            </div>
+          ))}
         </div>
-        <Pill label={isFleet ? t("layer.l2Short") : t("layer.l1Short")} tone="live" />
       </div>
-      <div className="cap-matrix">
-        {rows.map((r) => (
-          <div key={r.label} className="cap-row">
-            <span className="cap-label">{r.label}</span>
-            <Pill label={r.badge} tone={r.tone} />
-          </div>
-        ))}
+    </section>
+  );
+}
+
+function CLICard({ id }: { id: string }) {
+  const { t } = useI18n();
+  const snippet =
+    "kpctl auth login --hub " +
+    window.location.origin +
+    " --user name@tenant --password …\nkpctl auth sts --cluster <name> --workspace <ws>";
+  return (
+    <section id={id} className="ve-config-card">
+      <div className="ve-config-card-head">
+        <div className="ve-config-card-title-group">
+          <span className="nav-icon">
+            <TerminalIcon />
+          </span>
+          <span className="ve-config-card-title">{t("settings.cliCard")}</span>
+          <GearGlyph size={13} />
+        </div>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => void copyText(snippet, "Copied kpctl snippet")}
+        >
+          <CopyIcon />
+          <span>{t("common.copy")}</span>
+        </button>
       </div>
-    </div>
+      <div className="ve-config-card-body">
+        <pre className="mono code-block" style={{ marginTop: 0 }}>
+          {snippet}
+        </pre>
+      </div>
+    </section>
   );
 }
 

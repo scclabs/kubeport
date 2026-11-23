@@ -38,8 +38,8 @@ import {
   timeAgo,
 } from "../ui";
 import { RESOURCE_BY_ID, getPath, metaOf, phaseOf } from "../resources/definitions";
-import { CreateDrawer } from "../resources/CreateDrawer";
-import { InspectDrawer } from "../resources/InspectDrawer";
+import { ResourceCreatePage } from "../resources/ResourceCreatePage";
+import { ResourceDetailPage } from "../resources/ResourceDetailPage";
 import { PlusIcon } from "../icons";
 import { useI18n } from "../i18n";
 
@@ -113,7 +113,7 @@ function WorkspaceIndex({
   fleet: Fleet;
   onOpen: (workspace: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const caps = fleet.capabilities;
   const wsDef = RESOURCE_BY_ID["workspaces"]!;
   const list = useAsync(
@@ -197,6 +197,33 @@ function WorkspaceIndex({
     );
   }, [items.length, allItems.length, cluster, fleet.shell, t]);
 
+  if (creating && caps.canManageWorkspaces && cluster) {
+    return (
+      <ResourceCreatePage
+        cluster={cluster}
+        def={wsDef}
+        workspace=""
+        workspaces={fleet.workspaces}
+        onCancel={() => setCreating(false)}
+        onCreated={changed}
+      />
+    );
+  }
+
+  if (inspecting && caps.canManageWorkspaces && cluster) {
+    return (
+      <ResourceDetailPage
+        cluster={cluster}
+        def={wsDef}
+        object={inspecting}
+        workspace=""
+        readOnly={!caps.canManageWorkspaces}
+        onBack={() => setInspecting(null)}
+        onChanged={changed}
+      />
+    );
+  }
+
   return (
     <div className="pane-scroll">
       <PageHeader title={t("ws.title")} />
@@ -243,7 +270,11 @@ function WorkspaceIndex({
           <div className="stack">
             <Notice
               kind="warning"
-              message="Could not list all workspaces (your key may be scoped to specific tenants)."
+              message={
+                locale === "zh"
+                  ? "无法列出全部工作空间（当前凭证仅授权访问指定工作空间）。"
+                  : "Could not list all workspaces (your credential may be scoped to specific workspaces)."
+              }
               hint={list.error.hint ?? list.error.message}
             />
             <div className="card" style={{ maxWidth: 480 }}>
@@ -413,28 +444,6 @@ function WorkspaceIndex({
           </div>
         )}
       </div>
-
-      {creating && caps.canManageWorkspaces && cluster ? (
-        <CreateDrawer
-          cluster={cluster}
-          def={wsDef}
-          workspace=""
-          workspaces={fleet.workspaces}
-          onClose={() => setCreating(false)}
-          onCreated={changed}
-        />
-      ) : null}
-
-      {inspecting && caps.canManageWorkspaces && cluster ? (
-        <InspectDrawer
-          cluster={cluster}
-          def={wsDef}
-          object={inspecting}
-          workspace=""
-          onClose={() => setInspecting(null)}
-          onChanged={changed}
-        />
-      ) : null}
     </div>
   );
 }

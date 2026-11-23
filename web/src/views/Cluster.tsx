@@ -57,6 +57,7 @@ import { CloseIcon, CopyIcon, DocBookIcon, PlusIcon, SortArrowsIcon } from "../i
 import { copyText } from "../toast";
 import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
 import { useI18n, type MessageKey } from "../i18n";
+import { translateColumnLabel } from "../fieldLabels";
 
 type PhaseFilter = "all" | "active" | "pending" | "failed";
 type SortDir = "asc" | "desc";
@@ -647,7 +648,7 @@ function ResourceTable({
   onCreate: () => void;
   onClearFilters: () => void;
 }) {
-  const { t, tRes } = useI18n();
+  const { t, tRes, locale } = useI18n();
   const resTitle = tRes(def.id, def.label);
   const colSpan = 3 + (def.namespaced ? 1 : 0) + def.columns.length;
 
@@ -698,7 +699,7 @@ function ResourceTable({
                 <SortHeader
                   key={col.label}
                   id={col.label}
-                  label={col.label}
+                  label={translateColumnLabel(locale, col.label)}
                   sortCol={sortCol}
                   sortDir={sortDir}
                   onSort={onSort}

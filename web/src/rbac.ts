@@ -36,10 +36,10 @@ export interface RoleCapabilities {
 }
 
 /** Platform-admin-only cluster infrastructure kinds hidden from regular user sidebars. */
-const PLATFORM_ADMIN_ONLY_NAV = new Set(["imageregistries", "sshgateways"]);
+const PLATFORM_ADMIN_ONLY_NAV = new Set(["imageregistries", "sshgateways", "instancetypes"]);
 
 /** Kinds whose sidebar visibility is elevated to dedicated top-level management views. */
-const TOP_LEVEL_MANAGED = new Set(["workspaces", "resourcepools"]);
+const TOP_LEVEL_MANAGED = new Set(["workspaces", "resourcepools", "instancetypes"]);
 
 export function getRoleCapabilities(whoami?: Whoami): RoleCapabilities {
   const isPlatformAdmin = whoami?.platformAdmin === true;

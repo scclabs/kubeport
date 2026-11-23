@@ -65,7 +65,7 @@ export function UsersView({ fleet, workspace }: ViewProps) {
                 )
               }
             >
-              {t("tenants.backToWorkloads")}
+              {t("users.backToWorkloads")}
             </button>
           </div>
         </div>

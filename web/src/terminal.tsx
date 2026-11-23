@@ -1,7 +1,7 @@
 /**
  * The web terminal drawer.
  *
- * The design puts an "always one keystroke away" web terminal in the top bar.
+ * The design puts an "always one keystroke away" web terminal in the sidebar.
  * The API server does not serve `GET /api/v1/sandboxclaims/{name}:exec` yet — the
  * semantic API answers `exec` with a coded hint pointing at `kpctl exec` — so
  * the drawer's job for now is to be honest about that:

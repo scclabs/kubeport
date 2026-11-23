@@ -15,6 +15,7 @@ import {
   type FieldDef,
   type ResourceDef,
 } from "../src/resources/definitions";
+import { translateDescription, translateFieldLabel } from "../src/fieldLabels";
 
 const WORKSPACE = "team-a";
 
@@ -211,5 +212,36 @@ describe("buildManifest", () => {
         expect(node).toBeDefined();
       }
     }
+  });
+});
+
+describe("create form field labels", () => {
+  it("has a Chinese description for every resource", () => {
+    const missing = RESOURCES.filter(
+      (def) => translateDescription("zh", def.id, def.description) === def.description,
+    ).map((def) => def.id);
+    expect(missing).toEqual([]);
+    expect(translateDescription("en", "devboxes", "x")).toBe("x");
+  });
+
+  it("has a Chinese label for every guided-form field", () => {
+    const missing: string[] = [];
+    for (const def of RESOURCES) {
+      for (const f of def.fields) {
+        if (translateFieldLabel("zh", f.label) === f.label) {
+          missing.push(`${def.id}.${f.path}: ${f.label}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("keeps the English label in the en locale", () => {
+    expect(translateFieldLabel("en", "Resource pool (optional)")).toBe("Resource pool (optional)");
+  });
+
+  it("composes optional and CSV suffixes", () => {
+    expect(translateFieldLabel("zh", "Queue (optional)")).toBe("队列（可选）");
+    expect(translateFieldLabel("zh", "Scopes (CSV)")).toBe("作用范围（逗号分隔）");
   });
 });

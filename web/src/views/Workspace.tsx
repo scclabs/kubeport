@@ -51,11 +51,9 @@ export function WorkspaceView({
   route,
   fleet,
   setWorkspace,
-  workspace: scoped,
 }: ViewProps) {
   const { t } = useI18n();
-  const caps = fleet.capabilities;
-  const workspace = route.workspace ?? (scoped || undefined);
+  const workspace = route.workspace;
   const primaryCluster = fleet.clusters[0]?.name ?? "";
 
   const overview = useAsync(
@@ -83,9 +81,6 @@ export function WorkspaceView({
   }
 
   const goBackList = () => {
-    if (caps.canViewAllScopes) {
-      setWorkspace("");
-    }
     navigate({ view: "workspace" });
   };
 
@@ -95,7 +90,7 @@ export function WorkspaceView({
       primaryCluster={primaryCluster}
       fleet={fleet}
       overview={overview}
-      onBack={caps.canManageWorkspaces || fleet.workspaces.length > 1 ? goBackList : undefined}
+      onBack={goBackList}
       onDeleted={() => {
         setWorkspace("");
         fleet.reload();

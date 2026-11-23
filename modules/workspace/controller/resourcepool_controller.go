@@ -116,11 +116,13 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	sel := labels.SelectorFromSet(pool.Spec.NodeSelector)
 
 	var total, healthy, totalGPU, schedulableGPU, allocated int32
+	matchedNodes := make([]*corev1.Node, 0, len(nodes.Items))
 	for i := range nodes.Items {
 		node := &nodes.Items[i]
 		if !sel.Matches(labels.Set(node.Labels)) {
 			continue
 		}
+		matchedNodes = append(matchedNodes, node)
 		total++
 		ready := false
 		for _, c := range node.Status.Conditions {
@@ -171,6 +173,7 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
 	}
+	r.ensureHardwareInstanceTypes(ctx, matchedNodes)
 	return ctrl.Result{}, nil
 }
 

@@ -375,6 +375,36 @@ type InstanceTypeSpec struct {
 	// BillingFloorSeconds is the minimum billable duration of a workload.
 	// +optional
 	BillingFloorSeconds int32 `json:"billingFloorSeconds,omitempty"`
+	// IsResourceSpec marks the maximum whole-node hardware flavor used by a
+	// ResourcePool as its upper-bound resource specification.
+	// +optional
+	IsResourceSpec bool `json:"isResourceSpec,omitempty"`
+	// ReferencePrice configures an optional reference unit price for internal
+	// usage statistics (/v1/metering). Raw physical metering outbox endpoints
+	// (/v1/metering/records) remain strictly pricing-free.
+	// +optional
+	ReferencePrice *InstanceTypeReferencePrice `json:"referencePrice,omitempty"`
+}
+
+// InstanceTypeReferencePrice stores optional per-spec reference pricing for
+// private-deployment usage statistics and cost estimation.
+type InstanceTypeReferencePrice struct {
+	// Metric is the metered unit (e.g. "gpu-hour", "cpu-hour").
+	Metric string `json:"metric"`
+	// UnitPrice is a non-negative decimal string per unit (e.g. "32.00").
+	UnitPrice string `json:"unitPrice"`
+	// Currency is the ISO currency code (defaults to "CNY").
+	// +optional
+	Currency string `json:"currency,omitempty"`
+	// Source identifies the pricing origin (e.g. "volcengine-reference", "manual").
+	// +optional
+	Source string `json:"source,omitempty"`
+	// Description is an optional human-readable note.
+	// +optional
+	Description string `json:"description,omitempty"`
+	// PoolOverrides optionally overrides UnitPrice for specific ResourcePools.
+	// +optional
+	PoolOverrides map[string]string `json:"poolOverrides,omitempty"`
 }
 
 // InstanceTypeToleration mirrors a corev1.Toleration for the flavor.

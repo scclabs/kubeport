@@ -908,13 +908,12 @@ function Sidebar({
                 collapsed={collapsed}
               />
             ) : null}
-            {groupLink("resourcegroups", !caps.isRegularUser ? gpuPct : undefined)}
+            {groupLink("resourcegroups")}
             <SidebarLink
               id="workspaces"
               label={t("nav.workspaces")}
               hrefUrl={href({ view: "workspace" })}
               active={route.view === "workspace" || activeTab === "workspaces"}
-              badge={fleet.workspaces.length > 0 ? String(fleet.workspaces.length) : undefined}
               collapsed={collapsed}
             />
             {caps.canManageUsers ? (

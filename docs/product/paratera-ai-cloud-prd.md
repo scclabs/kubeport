@@ -44,8 +44,8 @@ graph TB
         APISrv["标准 REST /v1/*（仅支持 GET / POST / DELETE + POST /v1/apply SSA）<br/>精确 :action 动词 · GET /v1/inventory · /api/v1/volumes/{vol}/fs/{ls|cat|put}"]
     end
 
-    subgraph L1["Layer 1：单集群自治算力底座（charts/kp-cluster · 32 种已注册 CRD）"]
-        Ops["Tenant · Workspace · ResourcePool · InstanceType · Queue(Kueue)<br/>DevBox(Kueue) · TrainJob(Kueue PodGroup) · TrainJobGroup · BenchmarkSuite · InferService(LWS/Kueue)<br/>Model/Dataset · ClusterImage/ImageRepository/ImageBuild · SharedVolume/ObjectMount/CloudDisk/PublicData · SSHKey · Metering Outbox"]
+    subgraph L1["Layer 1：单集群自治算力底座（charts/kp-cluster · 30 种已注册 CRD）"]
+        Ops["Workspace · ResourcePool · InstanceType(isResourceSpec/referencePrice) · Queue(Kueue)<br/>DevBox(Kueue) · TrainJob(Kueue PodGroup) · TrainJobGroup · BenchmarkSuite · InferService(LWS/Kueue)<br/>Model/Dataset · ClusterImage/ImageRepository/ImageBuild · SharedVolume/ObjectMount/CloudDisk/PublicData · SSHKey · Metering Outbox"]
     end
 
     Console --> L3Orch
@@ -104,7 +104,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-01** | 开发机 | 交互式开发机生命周期（创建/关机停费保盘/开机） | ✅ **L1 原生直供** | `DevBox` CRD + `POST .../devboxes/{id}:stop\|:start`（底层 MergePatch `spec.suspend`），Overlay PVC 系统盘保留且支持单向扩容 |
 | **A-02** | 开发机 | 跨规格/跨资源池无损改配（`CPU ↔ GPU` / 升降卡） | ✅ **L1 原生直供** | `POST .../devboxes/{id}:resize`；控制器自动等待旧节点 RWO `VolumeAttachment` 彻底卸载后再拉起新 Pod，系统盘零丢失 |
 | **A-03** | 开发机 | 开发机镜像归档 / 容器内无特权构建 | ✅ **L1 原生直供** | `POST .../devboxes/{id}:commitImage` 生成 `Snapshot` 模式 `ImageBuild`；`spec.enableContainerBuild` 注入 Rootless BuildKit/nerdctl |
-| **A-04** | 开发机 | 闲置自动关机 & 队列级默认关机规则 | 🔷 **L3 组合编排** | L1 `DevBox` 已支持 `spec.idleShutdownMinutes`，但 **DevBox 仅绑定 `resourcePool` 而无 `queue` 字段**；队列级默认规则由 L3 在创建时注入 `idleShutdownMinutes` |
+| **A-04** | 开发机 | 闲置自动关机 & 队列级默认关机规则 | 🔷 **L3 组合编排** | L1 `DevBox` 已支持 `spec.idleShutdownMinutes` 与可选 `spec.queue`（Kueue `LocalQueue` 配额记账），但按队列统一注入默认闲置关机策略仍由 L3 在创建时自动写入 `spec.idleShutdownMinutes` |
 | **A-05** | 开发机 | SSH / WebIDE / 自定义端口公网接入 | 🟡 **L1 Schema 预留** | L1 `DevBox` 的 `extraPorts` 仅暴露 Pod/ClusterIP 端口，`spec.sshPublicKeys` 与 `status.accessURLs` 未自动生成公网 Ingress/SSHRoute；需依赖外部网关或 L1 补齐接入层 |
 | **A-06** | 开发机 | 开发机直挂云盘（CloudDisk） | 🔴 **L1 暂未提供** | `modules/devbox` (`devboxpack`) **源码显式禁止 `cloudDisk` 挂载**（仅允许 `SharedVolume` / `ObjectMount` / `PublicData` / `PVC`），Demo 与向导中已诚实置灰并提示 |
 | **A-07** | 自定义任务 | 单机/多机分布式训练（DDP / Torchrun / MPI / Ray） | ✅ **L1 原生直供** | `TrainJob` CRD 原生支持 4 种框架、Kueue `PodGroup` 成组准入（统一 `kube-scheduler` 单调度器混部）、IB/RoCE `rdma` 与 `checkpoint` 配置 |
@@ -133,7 +133,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 ### 4.1 概览（工作台）
 - 展示当前 Workspace 下活跃开发机、运行/排队中自定义任务、在线推理服务与可用离散 GPU 库存（数据源：`GET /v1/inventory`）；
 - 提供火山 MLP 标准的四步快捷工作流入口：**① 创建开发机调试 → ② 提交自定义训练 → ③ 注册模型资产 → ④ 部署在线服务**；
-- 顶部提供 `Workspace` 工作空间与 `租户管理员 / 普通成员` 视角切换，严格校验 RBAC（普通成员仅查看及操作当前授权范围，无权修改集群级资源组、队列配额或触发租户级冻结）。
+- 顶部提供 `Workspace` 工作空间与 `平台管理员 / 普通成员` 视角切换，严格校验 RBAC（普通成员仅查看及操作当前授权范围，无权修改集群级资源组、队列配额或触发工作空间级保盘冻结）。
 
 ### 4.2 开发机（DevBox）
 - **列表与右侧详情抽屉**：按稳定实例 ID 索引操作（杜绝筛选态数组下标错位），点击实例名展开详情抽屉，查看连接命令、挂载卷清单、实时日志（`GET /v1/workspaces/{ws}/devboxes/{id}:logs`）与真实 CRD YAML；
@@ -142,7 +142,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
   - 无损跨池改配：`POST /v1/workspaces/{ws}/devboxes/{id}:resize`；
   - 快照固化镜像：`POST /v1/workspaces/{ws}/devboxes/{id}:commitImage`（自动生成 `Snapshot` 模式 `ImageBuild`）；
 - **显式标注的 Layer 1 约束**：
-  - 创建向导中 `DevBox` 绑定 `resourcePool`（不绑定 `queue`），若勾选「继承队列默认闲置关机策略」，由 L3 自动换算写入 `spec.idleShutdownMinutes`；
+  - 创建向导中 `DevBox` 绑定 `resourcePool`（并可选绑定 `queue`），若勾选「继承队列默认闲置关机策略」，由 L3 自动换算写入 `spec.idleShutdownMinutes`；
   - 挂载面板明确禁止选择 `CloudDisk`（与 `devboxpack` 控制器约束保持一致）；
   - 自定义端口（`extraPorts`）明确标注当前仅开放集群内端口，公网 HTTPS/SSH 路由需接入网关支持（🟡 Schema 预留）。
 

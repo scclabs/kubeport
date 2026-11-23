@@ -8,7 +8,7 @@
 ## 核心架构定位与唯一对外集成入口
 
 1. **双场景无状态单集群 API Server + 内嵌控制台（`kp-apiserver`，通过 `charts/kp-cluster` `api.enabled=true` 部署）**
-   - **私有化部署（内置 Web 控制台）**：支持两级平台权限——**平台管理员（`platform_admin`）**统一管理 `Workspace`、用户账号（`/v1/users`）、按规格参考定价（`/v1/pricing`）与集群基础设施；**普通用户（`user`）**在授权 `Workspace` 内依 `owner`/`admin`/`member`/`viewer` RBAC 使用开发机、训练、推理、沙箱与存储服务，并通过 `/v1/metering` 查看按实例规格汇总的消耗与估算费用（`byInstanceType`）；
+   - **私有化部署（内置 Web 控制台）**：支持两级平台权限——**平台管理员（`platform_admin`）**统一管理 `Workspace`、用户账号（`/v1/users`）、集群基础设施，并在「管理 → 用量与定价 → 实例规格与定价」统一维护 `InstanceType`（Operator 自动探测节点硬件切分、`isResourceSpec` 整机资源规格标记及 `spec.referencePrice` 火山引擎参考单价一键同步 `/v1/pricing?action=sync`）；**普通用户（`user`）**在授权 `Workspace` 内依 `owner`/`admin`/`member`/`viewer` RBAC 使用开发机、训练、推理、沙箱与存储服务，并通过 `/v1/metering` 查看按实例规格汇总的消耗与估算费用（`byInstanceType`）；
    - **对外提供无头 REST API（供上层公有云产品对接）**：可通过 `--enable-console=false` 关闭控制台，对外暴露 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + OpenAPI 3.1（`GET /v1/openapi.json`）、15 分钟 Ed25519 STS 签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）、不透明业务标签透传（`externalLabels`）以及**不含定价字段的纯物理计量 Outbox（`/v1/metering/records`）**；
    - **极简零外置依赖**：无需 PostgreSQL、Redis、Kafka、`ManagedCluster` CRD 或反向隧道；专注单集群开箱即用与标准 REST `/v1` 契约。
 2. **自治执行面与直连数据面（`charts/kp-cluster` 11 个模块 Operator）**

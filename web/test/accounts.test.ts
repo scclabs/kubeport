@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import {
   ACCOUNTS_STORAGE,
   isAccountExpired,
+  markAccountInvalid,
   removeAccount,
   storedAccounts,
   upsertAccount,
@@ -142,5 +143,34 @@ describe("saved accounts store", () => {
 
     localStorage.setItem(ACCOUNTS_STORAGE, "not-json");
     expect(storedAccounts()).toEqual([]);
+  });
+
+  it("marks rejected sessions invalid and clears invalid flag on fresh login", () => {
+    upsertAccount({
+      principal: "admin@local",
+      loginName: "admin@local",
+      token: "kp_sess_old",
+      kind: "session",
+      role: "platform_admin",
+    });
+
+    markAccountInvalid("kp_sess_old");
+    const afterReject = storedAccounts();
+    expect(afterReject).toHaveLength(1);
+    expect(afterReject[0].invalid).toBe(true);
+    expect(afterReject[0].loginName).toBe("admin@local");
+
+    upsertAccount({
+      principal: "admin@local",
+      loginName: "admin@local",
+      token: "kp_sess_new",
+      kind: "session",
+      invalid: false,
+    });
+    const afterRelogin = storedAccounts();
+    expect(afterRelogin).toHaveLength(1);
+    expect(afterRelogin[0].token).toBe("kp_sess_new");
+    expect(afterRelogin[0].invalid).toBeUndefined();
+    expect(afterRelogin[0].role).toBe("platform_admin");
   });
 });

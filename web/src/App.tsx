@@ -20,6 +20,7 @@ import {
   storeKey,
   storedKey,
   subscribeKey,
+  verifyToken,
   whoami as fetchWhoami,
   type Cluster,
   type VersionInfo,
@@ -27,6 +28,7 @@ import {
 } from "./api";
 import {
   isAccountExpired,
+  markAccountInvalid,
   removeAccount,
   upsertAccount,
   useSavedAccounts,
@@ -92,6 +94,7 @@ export function App({ route }: { route: Route }) {
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [reloginPrompt, setReloginPrompt] = useState<{ user?: string; notice?: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [paused, setPaused] = useState(false);
   const [, setStatusText] = useState("");
@@ -182,7 +185,7 @@ export function App({ route }: { route: Route }) {
       setIdentity(who);
       const activeToken = storedKey();
       if (who && activeToken) {
-        const whoPrincipal = who.user || who.principal;
+        const whoPrincipal = who.principal || who.user;
         if (whoPrincipal) {
           upsertAccount({
             principal: whoPrincipal,
@@ -190,6 +193,7 @@ export function App({ route }: { route: Route }) {
             kind: isSession() ? "session" : "apikey",
             role: who.platformAdmin ? "platform_admin" : "user",
             workspaces: who.workspaces,
+            invalid: false,
           });
         }
       }
@@ -237,6 +241,9 @@ export function App({ route }: { route: Route }) {
         if (err instanceof APIError && err.status === 401) {
           setClusters([]);
           setAuthRejected(hadKey);
+          if (hadKey && activeToken) {
+            markAccountInvalid(activeToken);
+          }
         } else {
           setAuthRejected(false);
         }
@@ -305,16 +312,49 @@ export function App({ route }: { route: Route }) {
   const toggleSidebar = useCallback(() => setSidebarOpen((o) => !o), []);
   const openTerminal = useCallback(() => setTerminalOpen(true), []);
   const openCommandPalette = useCallback(() => setPaletteOpen(true), []);
-  const openAddAccount = useCallback(() => setAddAccountOpen(true), []);
+  const openAddAccount = useCallback(() => {
+    setReloginPrompt(null);
+    setAddAccountOpen(true);
+  }, []);
 
   const switchAccount = useCallback(
     (account: SavedAccount) => {
-      upsertAccount(account);
-      storeKey(account.token);
-      notify(t("auth.switchedToast", { principal: account.principal }), "info");
-      if (route.view === "users" && account.role !== "platform_admin") {
-        navigate({ view: "overview" });
+      const promptForRelogin = () => {
+        markAccountInvalid(account.id);
+        setReloginPrompt({
+          user: account.loginName || account.principal,
+          notice:
+            account.kind === "apikey"
+              ? t("auth.apiKeyInvalidPrompt", { principal: account.principal })
+              : t("auth.sessionInvalidPrompt", { principal: account.principal }),
+        });
+        setAddAccountOpen(true);
+      };
+
+      if (account.invalid || isAccountExpired(account)) {
+        promptForRelogin();
+        return;
       }
+
+      void verifyToken(account.token).then((verified) => {
+        if (!verified) {
+          promptForRelogin();
+          return;
+        }
+        const resolvedRole = verified.platformAdmin ? "platform_admin" : "user";
+        upsertAccount({
+          ...account,
+          principal: verified.principal || verified.user || account.principal,
+          role: resolvedRole,
+          workspaces: verified.workspaces,
+          invalid: false,
+        });
+        storeKey(account.token);
+        notify(t("auth.switchedToast", { principal: account.principal }), "info");
+        if (route.view === "users" && resolvedRole !== "platform_admin") {
+          navigate({ view: "overview" });
+        }
+      });
     },
     [route.view, t],
   );
@@ -488,8 +528,13 @@ export function App({ route }: { route: Route }) {
       />
       <AddAccountModal
         open={addAccountOpen}
-        onClose={() => setAddAccountOpen(false)}
+        onClose={() => {
+          setAddAccountOpen(false);
+          setReloginPrompt(null);
+        }}
         fleet={fleet}
+        initialUser={reloginPrompt?.user}
+        noticeMessage={reloginPrompt?.notice}
       />
       <TerminalDrawer
         open={terminalOpen}
@@ -1046,7 +1091,7 @@ function AccountSwitcherMenu({
               <div className="account-popover-kicker">{t("auth.switchAccount")}</div>
               <div className="account-popover-list">
                 {otherAccounts.map((acc) => {
-                  const expired = isAccountExpired(acc);
+                  const needsRelogin = acc.invalid || isAccountExpired(acc);
                   return (
                     <div key={acc.id} className="account-item-row">
                       <button
@@ -1067,7 +1112,7 @@ function AccountSwitcherMenu({
                             {acc.role ? (
                               <span className={`role-pill role-${acc.role}`}>{tRole(acc.role)}</span>
                             ) : null}
-                            {expired ? (
+                            {needsRelogin ? (
                               <span className="account-expired-tag">{t("auth.expiredShort")}</span>
                             ) : null}
                           </span>
@@ -1170,10 +1215,14 @@ function AddAccountModal({
   open,
   onClose,
   fleet,
+  initialUser,
+  noticeMessage,
 }: {
   open: boolean;
   onClose: () => void;
   fleet: Fleet;
+  initialUser?: string;
+  noticeMessage?: string;
 }) {
   const { t } = useI18n();
 
@@ -1217,6 +1266,8 @@ function AddAccountModal({
           fleet={fleet}
           showSavedAccounts={false}
           initialApiKey=""
+          initialUser={initialUser}
+          noticeMessage={noticeMessage}
           onAuthenticated={onClose}
         />
       </div>

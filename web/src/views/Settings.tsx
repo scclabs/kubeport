@@ -8,7 +8,7 @@
  *     Volcengine MLP `/globalConfig`.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   authMethods,
   describe,
@@ -19,6 +19,7 @@ import {
   storeKey,
   storedKey,
   subscribeKey,
+  verifyToken,
   type AuthMethods,
   type VersionInfo,
 } from "../api";
@@ -31,6 +32,7 @@ import { useI18n, type LangMode } from "../i18n";
 import { useExperimentalFeatures, type ExperimentalFeatureKey } from "../features";
 import {
   isAccountExpired,
+  markAccountInvalid,
   removeAccount,
   upsertAccount,
   useSavedAccounts,
@@ -85,22 +87,44 @@ export function LoginPanel({
   onAuthenticated,
   showSavedAccounts = true,
   initialApiKey,
+  initialUser,
+  noticeMessage,
 }: {
   fleet: ViewProps["fleet"];
   onAuthenticated?: () => void;
   showSavedAccounts?: boolean;
   initialApiKey?: string;
+  initialUser?: string;
+  noticeMessage?: string;
 }) {
   const { t, tRole } = useI18n();
   const savedAccounts = useSavedAccounts();
   const [mode, setMode] = useState<"account" | "apikey">("account");
-  const [user, setUser] = useState("");
+  const [user, setUser] = useState(initialUser ?? "");
   const [password, setPassword] = useState("");
   const [apiKey, setApiKey] = useState(() => (initialApiKey !== undefined ? initialApiKey : storedKey()));
   const [error, setError] = useState("");
+  const [infoNote, setInfoNote] = useState(noticeMessage ?? "");
   const [busy, setBusy] = useState(false);
+  const [checkingId, setCheckingId] = useState<string | null>(null);
   const [methods, setMethods] = useState<AuthMethods | null>(null);
   const [ssoErr] = useState(() => ssoFailure() ?? "");
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (initialUser) {
+      setUser(initialUser);
+      setMode("account");
+      window.setTimeout(() => passwordInputRef.current?.focus(), 0);
+    }
+  }, [initialUser]);
+
+  useEffect(() => {
+    if (noticeMessage) {
+      setInfoNote(noticeMessage);
+    }
+  }, [noticeMessage]);
 
   useEffect(() => {
     let live = true;
@@ -124,6 +148,7 @@ export function LoginPanel({
     }
     setBusy(true);
     setError("");
+    setInfoNote("");
     try {
       await login(user.trim(), password);
       setPassword("");
@@ -146,6 +171,7 @@ export function LoginPanel({
       return;
     }
     setError("");
+    setInfoNote("");
     storeKey(trimmed);
     if (onAuthenticated) {
       onAuthenticated();
@@ -154,14 +180,54 @@ export function LoginPanel({
     }
   };
 
-  const pickSaved = (account: SavedAccount) => {
-    upsertAccount(account);
-    storeKey(account.token);
-    notify(t("auth.switchedToast", { principal: account.principal }), "info");
-    if (onAuthenticated) {
-      onAuthenticated();
-    } else {
-      navigate(landingRoute(fleet.version));
+  const promptRelogin = (account: SavedAccount) => {
+    markAccountInvalid(account.id);
+    setError("");
+    if (account.kind === "apikey") {
+      setMode("apikey");
+      setApiKey("");
+      setInfoNote(t("auth.apiKeyInvalidPrompt", { principal: account.principal }));
+      window.setTimeout(() => apiKeyInputRef.current?.focus(), 0);
+      return;
+    }
+    setMode("account");
+    setUser(account.loginName || account.principal);
+    setPassword("");
+    setInfoNote(t("auth.sessionInvalidPrompt", { principal: account.principal }));
+    window.setTimeout(() => passwordInputRef.current?.focus(), 0);
+  };
+
+  const pickSaved = async (account: SavedAccount) => {
+    if (checkingId) return;
+    if (account.invalid || isAccountExpired(account)) {
+      promptRelogin(account);
+      return;
+    }
+    setCheckingId(account.id);
+    setError("");
+    setInfoNote("");
+    try {
+      const verified = await verifyToken(account.token);
+      if (!verified) {
+        promptRelogin(account);
+        return;
+      }
+      upsertAccount({
+        ...account,
+        principal: verified.principal || verified.user || account.principal,
+        role: verified.platformAdmin ? "platform_admin" : "user",
+        workspaces: verified.workspaces,
+        invalid: false,
+      });
+      storeKey(account.token);
+      notify(t("auth.switchedToast", { principal: account.principal }), "info");
+      if (onAuthenticated) {
+        onAuthenticated();
+      } else {
+        navigate(landingRoute(fleet.version));
+      }
+    } finally {
+      setCheckingId(null);
     }
   };
 
@@ -196,6 +262,7 @@ export function LoginPanel({
 
       <div className="login-card-body stack" style={{ gap: 14 }}>
         {ssoErr ? <Notice kind="error" message={"single sign-on failed: " + ssoErr} /> : null}
+        {infoNote ? <Notice kind="warning" message={infoNote} /> : null}
         {error ? <Notice kind="error" message={error} /> : null}
 
         {mode === "account" ? (
@@ -218,6 +285,7 @@ export function LoginPanel({
                 <div className="field">
                   <label htmlFor="login-page-password">{t("auth.password")}</label>
                   <input
+                    ref={passwordInputRef}
                     id="login-page-password"
                     type="password"
                     autoComplete="current-password"
@@ -262,6 +330,7 @@ export function LoginPanel({
             <div className="field">
               <label htmlFor="login-page-apikey">{t("settings.apiKeyLabel")}</label>
               <input
+                ref={apiKeyInputRef}
                 id="login-page-apikey"
                 type="password"
                 placeholder="kp_sk_…"
@@ -296,24 +365,29 @@ export function LoginPanel({
             <div className="login-saved-title">{t("auth.savedAccounts")}</div>
             <div className="login-saved-list">
               {savedAccounts.map((acc) => {
-                const expired = isAccountExpired(acc);
+                const needsRelogin = acc.invalid || isAccountExpired(acc);
+                const checking = checkingId === acc.id;
                 return (
                   <div key={acc.id} className="account-item-row">
                     <button
                       type="button"
                       className="account-item-btn"
-                      onClick={() => pickSaved(acc)}
+                      disabled={Boolean(checkingId)}
+                      onClick={() => void pickSaved(acc)}
                     >
                       <span className="avatar-circle" aria-hidden="true">
                         {(acc.principal.charAt(0) || "K").toUpperCase()}
                       </span>
                       <span className="account-item-copy">
-                        <span className="account-item-name">{acc.principal}</span>
+                        <span className="account-item-name">
+                          {acc.principal}
+                          {checking ? " …" : ""}
+                        </span>
                         <span className="account-item-meta">
                           {acc.role ? (
                             <span className={`role-pill role-${acc.role}`}>{tRole(acc.role)}</span>
                           ) : null}
-                          {expired ? (
+                          {needsRelogin ? (
                             <span className="account-expired-tag">{t("auth.expiredShort")}</span>
                           ) : null}
                         </span>

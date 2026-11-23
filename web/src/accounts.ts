@@ -13,11 +13,15 @@ import type { UserRole } from "./rbac";
 export interface SavedAccount {
   id: string;
   principal: string;
+  /** Exact username used to log in (e.g. "admin@local" or "alice"). */
+  loginName?: string;
   token: string;
   kind: "session" | "apikey";
   role?: UserRole;
   workspaces?: string[];
   expiresAt?: string;
+  /** True when the server rejected this token with HTTP 401 (e.g. after restart). */
+  invalid?: boolean;
   lastUsedAt: string;
 }
 
@@ -52,10 +56,12 @@ function parseAccounts(raw: string | null): SavedAccount[] {
       const workspaces = Array.isArray(item.workspaces)
         ? item.workspaces.filter((w): w is string => typeof w === "string" && w.length > 0)
         : undefined;
+      const loginName = typeof item.loginName === "string" ? item.loginName.trim() || undefined : undefined;
       const expiresAt = typeof item.expiresAt === "string" ? item.expiresAt : undefined;
+      const invalid = item.invalid === true ? true : undefined;
       const lastUsedAt =
         typeof item.lastUsedAt === "string" ? item.lastUsedAt : new Date(0).toISOString();
-      out.push({ id, principal, token, kind, role, workspaces, expiresAt, lastUsedAt });
+      out.push({ id, principal, loginName, token, kind, role, workspaces, expiresAt, invalid, lastUsedAt });
     }
     return sortByRecency(out);
   } catch {
@@ -115,15 +121,34 @@ export function upsertAccount(
   const merged: SavedAccount = {
     id,
     principal,
+    loginName: entry.loginName ?? prev?.loginName,
     token,
     kind: entry.kind,
     role: entry.role ?? prev?.role,
     workspaces: entry.workspaces ?? prev?.workspaces,
     expiresAt: entry.expiresAt ?? (prev && prev.token === token ? prev.expiresAt : undefined),
+    invalid: entry.invalid ?? (prev && prev.token === token ? prev.invalid : undefined),
     lastUsedAt: now,
   };
   const rest = existing.filter((a) => a.id !== id && a.token !== token);
   return writeAccounts([merged, ...rest]);
+}
+
+/** Marks a saved account's stored token as rejected (HTTP 401) so clicking it prompts re-login. */
+export function markAccountInvalid(idOrToken: string): SavedAccount[] {
+  const key = idOrToken.trim();
+  if (!key) {
+    return storedAccounts();
+  }
+  let changed = false;
+  const next = storedAccounts().map((a) => {
+    if (a.id === key || a.token === key) {
+      changed = true;
+      return { ...a, invalid: true };
+    }
+    return a;
+  });
+  return changed ? writeAccounts(next) : next;
 }
 
 export function removeAccount(idOrToken: string): SavedAccount[] {

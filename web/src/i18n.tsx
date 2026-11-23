@@ -432,7 +432,15 @@ const MESSAGES = {
   "auth.switchedToast": { zh: "已切换账号：{principal}", en: "Switched account: {principal}" },
   "auth.removedToast": { zh: "已移除保存的账号：{principal}", en: "Removed saved account: {principal}" },
   "auth.removeSaved": { zh: "移除保存的账号", en: "Remove saved account" },
-  "auth.expiredShort": { zh: "已过期", en: "Expired" },
+  "auth.expiredShort": { zh: "需重新登录", en: "Re-sign in" },
+  "auth.sessionInvalidPrompt": {
+    zh: "账号 {principal} 的会话已失效，请输入密码重新登录。",
+    en: "Session for {principal} expired — enter your password to sign in again.",
+  },
+  "auth.apiKeyInvalidPrompt": {
+    zh: "账号 {principal} 保存的 API Key 已被拒绝，请重新输入有效 API Key。",
+    en: "Saved API key for {principal} was rejected — enter a valid API key.",
+  },
   "auth.signOutCurrent": { zh: "退出当前账号", en: "Sign out" },
 
   // Common actions & filters

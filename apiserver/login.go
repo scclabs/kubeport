@@ -72,7 +72,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, auth.ErrBadCredentials):
 		// Same answer for an unknown user and a wrong password: a login form
 		// that distinguishes them enumerates accounts for free.
-		writeErr(w, api.Unauthenticated("invalid user or password", "the login is {\"user\":\"<name>@<tenant>\"}"))
+		writeErr(w, api.Unauthenticated("invalid user or password", "check your username and password"))
 		return
 	case err != nil:
 		writeErr(w, err)

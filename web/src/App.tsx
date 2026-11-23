@@ -46,6 +46,7 @@ import type { Fleet, Telemetry, TenantSummary, WorkspaceSummary } from "./viewpr
 import { OverviewView } from "./views/Overview";
 import { ClusterView } from "./views/Cluster";
 import { TenantsView } from "./views/Tenants";
+import { UsersView } from "./views/Users";
 import { WorkspaceView } from "./views/Workspace";
 import { SettingsView } from "./views/Settings";
 import { MeteringView } from "./views/Metering";
@@ -541,6 +542,8 @@ export function App({ route }: { route: Route }) {
         return <ClusterView {...props} />;
       case "tenants":
         return <TenantsView {...props} />;
+      case "users":
+        return <UsersView {...props} />;
       case "workspace":
         return <WorkspaceView {...props} />;
       case "metering":
@@ -1177,6 +1180,15 @@ function Sidebar({
                 hrefUrl={href({ view: "tenants" })}
                 active={route.view === "tenants" || activeTab === "tenants"}
                 badge={fleet.tenants.length > 0 ? String(fleet.tenants.length) : undefined}
+                collapsed={collapsed}
+              />
+            ) : null}
+            {caps.canManageUsers ? (
+              <SidebarLink
+                id="users"
+                label={t("nav.users")}
+                hrefUrl={href({ view: "users" })}
+                active={route.view === "users"}
                 collapsed={collapsed}
               />
             ) : null}

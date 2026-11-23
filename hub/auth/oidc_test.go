@@ -102,7 +102,7 @@ func (f *fakeProvider) sign(t *testing.T) string {
 // store wires a Store to the fake provider.
 func (f *fakeProvider) store(t *testing.T) *Store {
 	t.Helper()
-	st, err := New(Options{OIDC: &OIDCOptions{
+	st, err := New(&Options{OIDC: &OIDCOptions{
 		Issuer:      f.srv.URL,
 		ClientID:    testClientID,
 		RedirectURL: "http://hub.test/api/v1/auth/oidc/callback",
@@ -238,7 +238,7 @@ func TestOIDCRejectsAnExpiredToken(t *testing.T) {
 }
 
 func TestOIDCStartWithoutAProviderSaysSo(t *testing.T) {
-	st, err := New(Options{AllowAnonymous: true})
+	st, err := New(&Options{AllowAnonymous: true})
 	if err != nil {
 		t.Fatalf("build store: %v", err)
 	}

@@ -1,18 +1,30 @@
-# hub — REST API gateway (single-cluster standalone first; multi-cluster fleet extension)
+# hub — REST API gateway & private-deployment console
 
-`kp-hub` serves one REST-only HTTP API (`/v1` and `/api/v1`) and hosts the web
-console across two runtime modes (note: the CLI `--mode` flag and `charts/kp-hub`
-still default to `fleet` for backward compatibility, while single-cluster
-deployments enable `standalone` via `charts/kp-cluster` `api.enabled=true` or
-`--mode=standalone`):
+`kp-hub` serves two complementary scenarios from one binary and one REST-only HTTP
+API (`/v1` and `/api/v1`):
+
+1. **Private / on-premises deployments**: hosts the embedded Web console plus
+   built-in flat multi-tenancy (`tenants`), three-tier RBAC user management
+   (`/v1/users` — Super Admin manages tenants, workspaces, users, and spec
+   pricing; Tenant Admin manages users and workspaces in their own tenant), and
+   per-spec reference pricing (`/v1/pricing`) for usage statistics (`/v1/metering`).
+2. **Headless external API for Layer 3 public-cloud integration** (`--enable-console=false`
+   optional): exposes the canonical Google AIP `/v1` OpenAPI 3.1 contract,
+   short-lived Ed25519 STS tokens, opaque `externalLabels` pass-through, and
+   strictly pricing-free raw physical metering outbox endpoints
+   (`/v1/metering/records`, `/v1/workspaces/{ws}/meteringRecords`,
+   `/v1/tenants/{tenant}/meteringRecords`).
+
+Both scenarios run in either runtime mode (the CLI `--mode` flag and `charts/kp-hub`
+default to `fleet` for backward compatibility, while single-cluster deployments
+enable `standalone` via `charts/kp-cluster` `api.enabled=true` or `--mode=standalone`):
 
 - **`--mode=standalone`** (recommended single-cluster stateless API gateway): runs
   directly inside a single compute cluster (`charts/kp-cluster` with
   `api.enabled=true`), talks to the local Kubernetes API server under per-caller
   impersonation, and needs no `ManagedCluster` CRD, no reverse-tunnel server,
-  and no external database. Set `--enable-console=false` for headless API-only
-  deployments.
-- **`--mode=fleet`** (optional multi-cluster aggregation extension, experimental):
+  and no external database (uses in-memory store unless `--database-url` is provided).
+- **`--mode=fleet`** (optional multi-cluster aggregation extension):
   terminates reverse mTLS tunnels from remote compute clusters, aggregates
   `ManagedCluster` state, runs the Level-Triggered Sync Engine, and exposes one
   semantic HTTP API across all registered clusters.
@@ -55,17 +67,20 @@ standalone.go Mode (fleet|standalone), local cluster synthesis, version probe, 5
 auth/         caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login)
 clustermgr/   the route pool: Direct kubeconfig or live tunnel per cluster, invalidation on session drop
 aggregator/   cross-cluster SharedInformer cache + per-flavor startable counts
-store/        single-PostgreSQL persistence store (workspaces, workloads, metering_records, idempotency_keys) + in-memory dev store
+store/        single-PostgreSQL persistence store (tenants, users, spec_prices, workspaces, queues, workloads, metering_records, idempotency_keys) + in-memory dev store
 sts/          Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
 sync/         Level-Triggered Sync Engine (fleet mode): reconciles desired Hub store state to spokes and prunes terminal CRDs after archival
 server/       the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and console host (optional via DisableConsole).
               Owns no state and no handler — hub hands it a Routes table built in http_table.go.
 api/          the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
 v1.go         canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token, and 24h Idempotency-Key middleware
+tenants.go    flat tenant CRUD + :suspend/:resume + tenant-scoped meteringRecords (standalone CRD & fleet store)
+users.go      Super Admin & Tenant Admin user CRUD + :enable/:disable/:resetPassword + live auth.Store AccountLookup bridge
+pricing.go    Super Admin per-spec reference pricing CRUD (/v1/pricing) + specificity matcher & big.Rat decimal multiplication
 routes.go     cluster/workspace overviews, /whoami, the kind-path adapters
 http_table.go the endpoint table as data: one named function per URL, handed to server.New
 kindapi.go    generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI
-apply.go      server-side apply + `clusters/join`, which mints the enrollment token
+apply.go      server-side apply (with Tenant Admin scoping) + `clusters/join` (platform admin only)
 bootstrap.go  enrollment: single-use token -> CSR -> CA-signed agent certificate
 stream.go     pod log resolution and streaming
 exec.go       exec/attach attachment
@@ -75,7 +90,7 @@ remote.go     per-caller scoped dynamic client
 cluster.go    kubeconfig secrets, health probes, status writes
 heartbeat.go  the hub's poll-driven liveness: answered beats -> ManagedCluster status
 tunnel.go     the tunnel listener wrapper + the cluster health loop
-metering.go   exact-decimal (math/big.Rat) cross-cluster usage rollups with paginated reads
+metering.go   exact-decimal (math/big.Rat) cross-cluster usage & per-spec cost statistics + pricing-free raw meteringRecords outbox
 queries.go    shared read projections called by /v1 and /api/v1 REST handlers
 serve.go      the hub build string and the per-cluster RoundTripper
 inventory.go  the cache's lifecycle hooks and its two HTTP endpoints

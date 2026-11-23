@@ -112,20 +112,18 @@ export interface FleetInventoryResponse {
   clusters: ClusterInventoryView[];
 }
 
-export type FederatedTenantType = "DIRECT" | "WHOLESALE" | "SUB_TENANT";
-
 /**
- * FederatedTenant matches `GET/POST /v1/tenants` (Layer 2 Hub Store `TenantRecord`,
- * and the normalized view returned in Layer 1 standalone mode).
+ * FederatedTenant matches `GET/POST /v1/tenants` (Hub Store `TenantRecord`,
+ * and the normalized view returned in standalone mode).
  */
 export interface FederatedTenant {
   id: string;
   slug: string;
   displayName?: string;
-  tenantType: FederatedTenantType | string;
-  parentTenantId?: string;
-  customDomain?: string;
-  wholesaleQuotas?: unknown;
+  admins?: string[];
+  allowedResourcePools?: string[];
+  allowedStoragePools?: string[];
+  quota?: unknown;
   status: "ACTIVE" | "SUSPENDED" | string;
   suspendReason?: string;
   externalLabels?: Record<string, string>;
@@ -137,15 +135,68 @@ export interface FederatedTenantInput {
   id?: string;
   slug: string;
   displayName?: string;
-  tenantType: FederatedTenantType;
-  parentTenantId?: string;
-  customDomain?: string;
+  admins?: string[];
+  allowedResourcePools?: string[];
+  allowedStoragePools?: string[];
   externalLabels?: Record<string, string>;
 }
 
 export interface TenantActionResult {
   tenant: FederatedTenant;
   affectedWorkspaces: string[];
+}
+
+export type ManagedUserRole = "platform_admin" | "tenant_admin" | "user";
+
+/** ManagedUser matches `/api/v1/users` (`store.UserRecord`). */
+export interface ManagedUser {
+  id: string;
+  username: string;
+  displayName?: string;
+  email?: string;
+  role: ManagedUserRole | string;
+  tenantId?: string;
+  workspaces?: string[];
+  clusters?: string[];
+  groups?: string[];
+  disabled?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ManagedUserInput {
+  username?: string;
+  displayName?: string;
+  email?: string;
+  role?: ManagedUserRole;
+  tenantId?: string;
+  workspaces?: string[];
+  clusters?: string[];
+  password?: string;
+  disabled?: boolean;
+}
+
+/** SpecPrice matches `/api/v1/pricing` (`store.SpecPriceRecord`). */
+export interface SpecPrice {
+  id: string;
+  instanceType: string;
+  resourcePool?: string;
+  metric: string;
+  unitPrice: string;
+  currency: string;
+  description?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SpecPriceInput {
+  id?: string;
+  instanceType: string;
+  resourcePool?: string;
+  metric: string;
+  unitPrice: string;
+  currency?: string;
+  description?: string;
 }
 
 /**
@@ -191,6 +242,20 @@ export interface MetricTotal {
   metric: string;
   /** Decimal strings, not numbers, to avoid floating-point drift in metered totals. */
   quantity: string;
+  amount?: string;
+  currency?: string;
+  records: number;
+}
+
+/** SpecUsageTotal aggregates usage and estimated cost by (instanceType, resourcePool, metric). */
+export interface SpecUsageTotal {
+  instanceType: string;
+  resourcePool?: string;
+  metric: string;
+  quantity: string;
+  unitPrice?: string;
+  amount?: string;
+  currency?: string;
   records: number;
 }
 
@@ -199,6 +264,7 @@ export interface ClusterMeters {
   cluster: string;
   error?: string;
   totals?: MetricTotal[];
+  byInstanceType?: SpecUsageTotal[];
   recordCount: number;
 }
 
@@ -213,6 +279,7 @@ export interface UsageTotals {
   from?: string;
   to?: string;
   totals: MetricTotal[];
+  byInstanceType?: SpecUsageTotal[];
   clusters: ClusterMeters[];
   errors?: string[];
 }
@@ -883,6 +950,82 @@ export function deleteRoutingQueue(
   return requestJSON<{ deleted: boolean; workspace: string; queue: string }>(
     `/v1/workspaces/${encodeURIComponent(workspace)}/routingQueues/${encodeURIComponent(name)}`,
     workspace,
+    { method: "DELETE" },
+  );
+}
+
+/** listUsers lists managed users visible to the current Super Admin or Tenant Admin. */
+export function listUsers(params: { tenant?: string; role?: string } = {}): Promise<ListResponse<ManagedUser>> {
+  const q = new URLSearchParams();
+  if (params.tenant) q.set("tenant_id", params.tenant);
+  if (params.role) q.set("role", params.role);
+  const query = q.toString();
+  return request<ListResponse<ManagedUser>>(`/api/v1/users${query ? `?${query}` : ""}`);
+}
+
+/** upsertUser creates or replaces a managed user via `POST /api/v1/users`. */
+export function upsertUser(input: ManagedUserInput): Promise<ManagedUser> {
+  return requestJSON<ManagedUser>("/api/v1/users", undefined, {
+    method: "POST",
+    body: input,
+    idempotencyKey: newIdempotencyKey(),
+  });
+}
+
+/** updateUser updates an existing user via `PATCH /api/v1/users/{username}`. */
+export function updateUser(username: string, input: ManagedUserInput): Promise<ManagedUser> {
+  return requestJSON<ManagedUser>(`/api/v1/users/${encodeURIComponent(username)}`, undefined, {
+    method: "PATCH",
+    body: input,
+    idempotencyKey: newIdempotencyKey(),
+  });
+}
+
+/** deleteUser deletes a managed user via `DELETE /api/v1/users/{username}`. */
+export function deleteUser(username: string): Promise<{ deleted: boolean; user: string }> {
+  return requestJSON<{ deleted: boolean; user: string }>(
+    `/api/v1/users/${encodeURIComponent(username)}`,
+    undefined,
+    { method: "DELETE" },
+  );
+}
+
+/** actUser invokes `:enable`, `:disable`, or `:resetPassword` on a managed user. */
+export function actUser(
+  username: string,
+  action: "enable" | "disable" | "resetPassword",
+  body: Record<string, unknown> = {},
+): Promise<ManagedUser> {
+  return requestJSON<ManagedUser>(
+    `/api/v1/users/${encodeURIComponent(username)}:${action}`,
+    undefined,
+    {
+      method: "POST",
+      body,
+      idempotencyKey: newIdempotencyKey(),
+    },
+  );
+}
+
+/** listSpecPrices lists configured per-spec reference prices used for usage cost statistics. */
+export function listSpecPrices(): Promise<ListResponse<SpecPrice>> {
+  return request<ListResponse<SpecPrice>>("/api/v1/pricing");
+}
+
+/** upsertSpecPrice creates or updates a spec price entry (Super Admin only). */
+export function upsertSpecPrice(input: SpecPriceInput): Promise<SpecPrice> {
+  return requestJSON<SpecPrice>("/api/v1/pricing", undefined, {
+    method: "POST",
+    body: input,
+    idempotencyKey: newIdempotencyKey(),
+  });
+}
+
+/** deleteSpecPrice deletes a spec price entry by id (Super Admin only). */
+export function deleteSpecPrice(id: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJSON<{ deleted: boolean; id: string }>(
+    `/api/v1/pricing/${encodeURIComponent(id)}`,
+    undefined,
     { method: "DELETE" },
   );
 }

@@ -74,6 +74,8 @@ func (p *PostgresStore) Migrate(ctx context.Context) error {
 	return nil
 }
 
+// ---- Tenants ----------------------------------------------------------------
+
 func (p *PostgresStore) UpsertTenant(ctx context.Context, tenant *TenantRecord) error {
 	id := tenant.ID
 	slug := tenant.Slug
@@ -83,67 +85,57 @@ func (p *PostgresStore) UpsertTenant(ctx context.Context, tenant *TenantRecord) 
 	if slug == "" {
 		slug = id
 	}
-	tenantType := tenant.TenantType
-	if tenant.ParentTenantID != "" {
-		parent, err := p.GetTenant(ctx, tenant.ParentTenantID)
-		if err != nil {
-			return err
-		}
-		if parent.ParentTenantID != "" || parent.TenantType == TenantTypeSubTenant {
-			return ErrInvalidHierarchy
-		}
-		if tenantType == "" {
-			tenantType = TenantTypeSubTenant
-		}
-	}
-	if tenantType == "" {
-		tenantType = TenantTypeDirect
-	}
 	status := tenant.Status
 	if status == "" {
 		status = TenantStatusActive
 	}
-	quotas := tenant.WholesaleQuotas
-	if len(quotas) == 0 {
-		quotas = []byte("{}")
+	quota := tenant.Quota
+	if len(quota) == 0 {
+		quota = []byte("{}")
 	}
 	_, err := p.db.ExecContext(ctx, `
 		INSERT INTO tenants (
-			id, slug, display_name, tenant_type, parent_tenant_id, custom_domain,
-			wholesale_quotas, status, suspend_reason, external_labels, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10::jsonb,NOW())
+			id, slug, display_name, admins, allowed_resource_pools, allowed_storage_pools,
+			quota, status, suspend_reason, external_labels, updated_at
+		) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,NOW())
 		ON CONFLICT (id) DO UPDATE SET
 			slug = EXCLUDED.slug,
 			display_name = EXCLUDED.display_name,
-			tenant_type = EXCLUDED.tenant_type,
-			parent_tenant_id = EXCLUDED.parent_tenant_id,
-			custom_domain = EXCLUDED.custom_domain,
-			wholesale_quotas = EXCLUDED.wholesale_quotas,
+			admins = EXCLUDED.admins,
+			allowed_resource_pools = EXCLUDED.allowed_resource_pools,
+			allowed_storage_pools = EXCLUDED.allowed_storage_pools,
+			quota = EXCLUDED.quota,
 			status = EXCLUDED.status,
 			suspend_reason = EXCLUDED.suspend_reason,
 			external_labels = EXCLUDED.external_labels,
 			updated_at = NOW()`,
-		id, slug, tenant.DisplayName, tenantType, tenant.ParentTenantID, tenant.CustomDomain,
-		string(quotas), status, tenant.SuspendReason, marshalLabelsJSON(tenant.ExternalLabels))
+		id, slug, tenant.DisplayName,
+		marshalStringsJSON(tenant.Admins),
+		marshalStringsJSON(tenant.AllowedResourcePools),
+		marshalStringsJSON(tenant.AllowedStoragePools),
+		string(quota), status, tenant.SuspendReason, marshalLabelsJSON(tenant.ExternalLabels))
 	return err
 }
 
 func (p *PostgresStore) GetTenant(ctx context.Context, idOrSlug string) (*TenantRecord, error) {
 	var rec TenantRecord
-	var quotas, labels []byte
+	var admins, rpools, spools, quota, labels []byte
 	err := p.db.QueryRowContext(ctx, `
-		SELECT id, slug, display_name, tenant_type, parent_tenant_id, custom_domain,
-			wholesale_quotas, status, suspend_reason, external_labels, created_at, updated_at
+		SELECT id, slug, display_name, admins, allowed_resource_pools, allowed_storage_pools,
+			quota, status, suspend_reason, external_labels, created_at, updated_at
 		FROM tenants WHERE id = $1 OR slug = $1 LIMIT 1`, idOrSlug).
-		Scan(&rec.ID, &rec.Slug, &rec.DisplayName, &rec.TenantType, &rec.ParentTenantID, &rec.CustomDomain,
-			&quotas, &rec.Status, &rec.SuspendReason, &labels, &rec.CreatedAt, &rec.UpdatedAt)
+		Scan(&rec.ID, &rec.Slug, &rec.DisplayName, &admins, &rpools, &spools,
+			&quota, &rec.Status, &rec.SuspendReason, &labels, &rec.CreatedAt, &rec.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	rec.WholesaleQuotas = quotas
+	rec.Admins = unmarshalStringsJSON(admins)
+	rec.AllowedResourcePools = unmarshalStringsJSON(rpools)
+	rec.AllowedStoragePools = unmarshalStringsJSON(spools)
+	rec.Quota = quota
 	rec.ExternalLabels = unmarshalLabelsJSON(labels)
 	return &rec, nil
 }
@@ -154,22 +146,17 @@ func (p *PostgresStore) ListTenants(ctx context.Context, f *TenantFilter) ([]Ten
 	}
 	var where []string
 	var args []any
-	add := func(col, val string) {
-		if val != "" {
-			args = append(args, val)
-			where = append(where, fmt.Sprintf("%s = $%d", col, len(args)))
-		}
+	if f.Status != "" {
+		args = append(args, f.Status)
+		where = append(where, fmt.Sprintf("status = $%d", len(args)))
 	}
-	add("parent_tenant_id", f.ParentTenantID)
-	add("tenant_type", f.TenantType)
-	add("status", f.Status)
 	clause := ""
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT id, slug, display_name, tenant_type, parent_tenant_id, custom_domain,
-			wholesale_quotas, status, suspend_reason, external_labels, created_at, updated_at
+		SELECT id, slug, display_name, admins, allowed_resource_pools, allowed_storage_pools,
+			quota, status, suspend_reason, external_labels, created_at, updated_at
 		FROM tenants`+clause+` ORDER BY created_at ASC, id ASC`, args...)
 	if err != nil {
 		return nil, err
@@ -178,12 +165,15 @@ func (p *PostgresStore) ListTenants(ctx context.Context, f *TenantFilter) ([]Ten
 	out := make([]TenantRecord, 0)
 	for rows.Next() {
 		var rec TenantRecord
-		var quotas, labels []byte
-		if err := rows.Scan(&rec.ID, &rec.Slug, &rec.DisplayName, &rec.TenantType, &rec.ParentTenantID, &rec.CustomDomain,
-			&quotas, &rec.Status, &rec.SuspendReason, &labels, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+		var admins, rpools, spools, quota, labels []byte
+		if err := rows.Scan(&rec.ID, &rec.Slug, &rec.DisplayName, &admins, &rpools, &spools,
+			&quota, &rec.Status, &rec.SuspendReason, &labels, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
 			return nil, err
 		}
-		rec.WholesaleQuotas = quotas
+		rec.Admins = unmarshalStringsJSON(admins)
+		rec.AllowedResourcePools = unmarshalStringsJSON(rpools)
+		rec.AllowedStoragePools = unmarshalStringsJSON(spools)
+		rec.Quota = quota
 		rec.ExternalLabels = unmarshalLabelsJSON(labels)
 		out = append(out, rec)
 	}
@@ -194,6 +184,215 @@ func (p *PostgresStore) DeleteTenant(ctx context.Context, id string) error {
 	_, err := p.db.ExecContext(ctx, `DELETE FROM tenants WHERE id = $1 OR slug = $1`, id)
 	return err
 }
+
+// ---- Users ------------------------------------------------------------------
+
+func (p *PostgresStore) UpsertUser(ctx context.Context, user *UserRecord) error {
+	username := strings.ToLower(strings.TrimSpace(user.Username))
+	id := strings.ToLower(strings.TrimSpace(user.ID))
+	if id == "" {
+		id = username
+	}
+	if username == "" {
+		username = id
+	}
+	role := user.Role
+	if role == "" {
+		role = UserRoleUser
+	}
+	_, err := p.db.ExecContext(ctx, `
+		INSERT INTO users (
+			id, username, display_name, email, role, tenant_id,
+			workspaces, clusters, groups, password_hash, disabled, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,NOW())
+		ON CONFLICT (id) DO UPDATE SET
+			username = EXCLUDED.username,
+			display_name = EXCLUDED.display_name,
+			email = EXCLUDED.email,
+			role = EXCLUDED.role,
+			tenant_id = EXCLUDED.tenant_id,
+			workspaces = EXCLUDED.workspaces,
+			clusters = EXCLUDED.clusters,
+			groups = EXCLUDED.groups,
+			password_hash = CASE WHEN EXCLUDED.password_hash <> '' THEN EXCLUDED.password_hash ELSE users.password_hash END,
+			disabled = EXCLUDED.disabled,
+			updated_at = NOW()`,
+		id, username, user.DisplayName, user.Email, role, user.TenantID,
+		marshalStringsJSON(user.Workspaces),
+		marshalStringsJSON(user.Clusters),
+		marshalStringsJSON(user.Groups),
+		user.PasswordHash, user.Disabled)
+	return err
+}
+
+func (p *PostgresStore) GetUser(ctx context.Context, idOrUsername string) (*UserRecord, error) {
+	norm := strings.ToLower(strings.TrimSpace(idOrUsername))
+	var rec UserRecord
+	var ws, clusters, groups []byte
+	err := p.db.QueryRowContext(ctx, `
+		SELECT id, username, display_name, email, role, tenant_id,
+			workspaces, clusters, groups, password_hash, disabled, created_at, updated_at
+		FROM users WHERE id = $1 OR username = $1 LIMIT 1`, norm).
+		Scan(&rec.ID, &rec.Username, &rec.DisplayName, &rec.Email, &rec.Role, &rec.TenantID,
+			&ws, &clusters, &groups, &rec.PasswordHash, &rec.Disabled, &rec.CreatedAt, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.Workspaces = unmarshalStringsJSON(ws)
+	rec.Clusters = unmarshalStringsJSON(clusters)
+	rec.Groups = unmarshalStringsJSON(groups)
+	return &rec, nil
+}
+
+func (p *PostgresStore) ListUsers(ctx context.Context, f *UserFilter) ([]UserRecord, error) {
+	if f == nil {
+		f = &UserFilter{}
+	}
+	var where []string
+	var args []any
+	add := func(col string, val any) {
+		args = append(args, val)
+		where = append(where, fmt.Sprintf("%s = $%d", col, len(args)))
+	}
+	if f.TenantID != "" {
+		add("tenant_id", f.TenantID)
+	}
+	if f.Role != "" {
+		add("role", f.Role)
+	}
+	if f.Disabled != nil {
+		add("disabled", *f.Disabled)
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT id, username, display_name, email, role, tenant_id,
+			workspaces, clusters, groups, password_hash, disabled, created_at, updated_at
+		FROM users`+clause+` ORDER BY username ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]UserRecord, 0)
+	for rows.Next() {
+		var rec UserRecord
+		var ws, clusters, groups []byte
+		if err := rows.Scan(&rec.ID, &rec.Username, &rec.DisplayName, &rec.Email, &rec.Role, &rec.TenantID,
+			&ws, &clusters, &groups, &rec.PasswordHash, &rec.Disabled, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		rec.Workspaces = unmarshalStringsJSON(ws)
+		rec.Clusters = unmarshalStringsJSON(clusters)
+		rec.Groups = unmarshalStringsJSON(groups)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) DeleteUser(ctx context.Context, idOrUsername string) error {
+	norm := strings.ToLower(strings.TrimSpace(idOrUsername))
+	_, err := p.db.ExecContext(ctx, `DELETE FROM users WHERE id = $1 OR username = $1`, norm)
+	return err
+}
+
+// ---- Spec Prices ------------------------------------------------------------
+
+func (p *PostgresStore) UpsertSpecPrice(ctx context.Context, price *SpecPriceRecord) error {
+	it := strings.TrimSpace(price.InstanceType)
+	if it == "" {
+		it = "*"
+	}
+	rp := strings.TrimSpace(price.ResourcePool)
+	metric := strings.TrimSpace(price.Metric)
+	currency := price.Currency
+	if currency == "" {
+		currency = "CNY"
+	}
+	id := price.ID
+	if id == "" {
+		id = SpecPriceID(it, rp, metric)
+	}
+	_, err := p.db.ExecContext(ctx, `
+		INSERT INTO spec_prices (
+			id, instance_type, resource_pool, metric, unit_price, currency, description, updated_at
+		) VALUES ($1,$2,$3,$4,$5::numeric,$6,$7,NOW())
+		ON CONFLICT (id) DO UPDATE SET
+			instance_type = EXCLUDED.instance_type,
+			resource_pool = EXCLUDED.resource_pool,
+			metric = EXCLUDED.metric,
+			unit_price = EXCLUDED.unit_price,
+			currency = EXCLUDED.currency,
+			description = EXCLUDED.description,
+			updated_at = NOW()`,
+		id, it, rp, metric, price.UnitPrice, currency, price.Description)
+	return err
+}
+
+func (p *PostgresStore) GetSpecPrice(ctx context.Context, id string) (*SpecPriceRecord, error) {
+	var rec SpecPriceRecord
+	err := p.db.QueryRowContext(ctx, `
+		SELECT id, instance_type, resource_pool, metric, unit_price::text, currency, description, created_at, updated_at
+		FROM spec_prices WHERE id = $1`, id).
+		Scan(&rec.ID, &rec.InstanceType, &rec.ResourcePool, &rec.Metric, &rec.UnitPrice,
+			&rec.Currency, &rec.Description, &rec.CreatedAt, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (p *PostgresStore) ListSpecPrices(ctx context.Context, f *SpecPriceFilter) ([]SpecPriceRecord, error) {
+	if f == nil {
+		f = &SpecPriceFilter{}
+	}
+	var where []string
+	var args []any
+	addEq := func(col, val string) {
+		if val != "" {
+			args = append(args, val)
+			where = append(where, fmt.Sprintf("%s = $%d", col, len(args)))
+		}
+	}
+	addEq("instance_type", f.InstanceType)
+	addEq("resource_pool", f.ResourcePool)
+	addEq("metric", f.Metric)
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT id, instance_type, resource_pool, metric, unit_price::text, currency, description, created_at, updated_at
+		FROM spec_prices`+clause+` ORDER BY instance_type ASC, resource_pool ASC, metric ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]SpecPriceRecord, 0)
+	for rows.Next() {
+		var rec SpecPriceRecord
+		if err := rows.Scan(&rec.ID, &rec.InstanceType, &rec.ResourcePool, &rec.Metric, &rec.UnitPrice,
+			&rec.Currency, &rec.Description, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresStore) DeleteSpecPrice(ctx context.Context, id string) error {
+	_, err := p.db.ExecContext(ctx, `DELETE FROM spec_prices WHERE id = $1`, id)
+	return err
+}
+
+// ---- Workspaces -------------------------------------------------------------
 
 func (p *PostgresStore) UpsertWorkspace(ctx context.Context, ws *WorkspaceRecord) error {
 	spec := ws.SpecJSON
@@ -258,6 +457,8 @@ func (p *PostgresStore) DeleteWorkspace(ctx context.Context, name string) error 
 	_, err := p.db.ExecContext(ctx, `DELETE FROM workspaces WHERE name = $1`, name)
 	return err
 }
+
+// ---- Queues -----------------------------------------------------------------
 
 func (p *PostgresStore) UpsertQueue(ctx context.Context, q *QueueRecord) error {
 	id := q.ID
@@ -326,6 +527,8 @@ func (p *PostgresStore) DeleteQueue(ctx context.Context, workspace, name string)
 	_, err := p.db.ExecContext(ctx, `DELETE FROM queues WHERE workspace = $1 AND name = $2`, workspace, name)
 	return err
 }
+
+// ---- Workloads --------------------------------------------------------------
 
 func (p *PostgresStore) UpsertWorkload(ctx context.Context, wl *WorkloadRecord) error {
 	id := wl.ID
@@ -505,24 +708,26 @@ func (p *PostgresStore) ListTerminalBefore(ctx context.Context, cutoff time.Time
 	return scanWorkloads(rows)
 }
 
+// ---- Metering ---------------------------------------------------------------
+
 func (p *PostgresStore) UpsertMeteringRecord(ctx context.Context, rec *MeteringRecord) error {
 	_, err := p.db.ExecContext(ctx, `
 		INSERT INTO metering_records (
-			id, tenant_id, parent_tenant_id, workspace, cluster, workload_uid, workload_kind,
-			resource_type, metric, quantity, usage_seconds, external_labels, window_start, window_end
+			id, tenant_id, workspace, cluster, workload_uid, workload_kind,
+			instance_type, resource_type, metric, quantity, usage_seconds, external_labels, window_start, window_end
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::numeric,$11,$12::jsonb,$13,$14)
 		ON CONFLICT (id) DO UPDATE SET
 			tenant_id = EXCLUDED.tenant_id,
-			parent_tenant_id = EXCLUDED.parent_tenant_id,
 			workload_uid = EXCLUDED.workload_uid,
 			workload_kind = EXCLUDED.workload_kind,
+			instance_type = EXCLUDED.instance_type,
 			resource_type = EXCLUDED.resource_type,
 			quantity = EXCLUDED.quantity,
 			usage_seconds = EXCLUDED.usage_seconds,
 			external_labels = EXCLUDED.external_labels,
 			window_end = EXCLUDED.window_end`,
-		rec.ID, rec.TenantID, rec.ParentTenantID, rec.Workspace, rec.Cluster,
-		rec.WorkloadUID, rec.WorkloadKind, rec.ResourceType, rec.Metric, rec.Quantity,
+		rec.ID, rec.TenantID, rec.Workspace, rec.Cluster,
+		rec.WorkloadUID, rec.WorkloadKind, rec.InstanceType, rec.ResourceType, rec.Metric, rec.Quantity,
 		rec.UsageSeconds, marshalLabelsJSON(rec.ExternalLabels), rec.WindowStart, rec.WindowEnd)
 	return err
 }
@@ -547,8 +752,8 @@ func (p *PostgresStore) QueryMetering(ctx context.Context, workspace string, fro
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT id, tenant_id, parent_tenant_id, workspace, cluster, workload_uid, workload_kind,
-			resource_type, metric, quantity::text, usage_seconds, external_labels, window_start, window_end, created_at
+		SELECT id, tenant_id, workspace, cluster, workload_uid, workload_kind,
+			instance_type, resource_type, metric, quantity::text, usage_seconds, external_labels, window_start, window_end, created_at
 		FROM metering_records`+clause+` ORDER BY window_start ASC`, args...)
 	if err != nil {
 		return nil, err
@@ -563,21 +768,13 @@ func (p *PostgresStore) ListMeteringRecords(ctx context.Context, f *MeteringFilt
 	}
 	var where []string
 	var args []any
-	if f.TenantID != "" {
-		args = append(args, f.TenantID)
-		idx := len(args)
-		if f.IncludeSubTenants {
-			where = append(where, fmt.Sprintf("(tenant_id = $%d OR parent_tenant_id = $%d)", idx, idx))
-		} else {
-			where = append(where, fmt.Sprintf("tenant_id = $%d", idx))
-		}
-	}
 	addEq := func(col, val string) {
 		if val != "" {
 			args = append(args, val)
 			where = append(where, fmt.Sprintf("%s = $%d", col, len(args)))
 		}
 	}
+	addEq("tenant_id", f.TenantID)
 	addEq("workspace", f.Workspace)
 	addEq("cluster", f.Cluster)
 	addEq("metric", f.Metric)
@@ -607,8 +804,8 @@ func (p *PostgresStore) ListMeteringRecords(ctx context.Context, f *MeteringFilt
 	offset := decodeOffset(f.PageToken)
 	args = append(args, pageSize, offset)
 	query := fmt.Sprintf(`
-		SELECT id, tenant_id, parent_tenant_id, workspace, cluster, workload_uid, workload_kind,
-			resource_type, metric, quantity::text, usage_seconds, external_labels, window_start, window_end, created_at
+		SELECT id, tenant_id, workspace, cluster, workload_uid, workload_kind,
+			instance_type, resource_type, metric, quantity::text, usage_seconds, external_labels, window_start, window_end, created_at
 		FROM metering_records%s
 		ORDER BY created_at ASC, id ASC
 		LIMIT $%d OFFSET $%d`, clause, len(args)-1, len(args))
@@ -627,6 +824,8 @@ func (p *PostgresStore) ListMeteringRecords(ctx context.Context, f *MeteringFilt
 	}
 	return page, nil
 }
+
+// ---- Idempotency ------------------------------------------------------------
 
 func (p *PostgresStore) GetIdempotency(ctx context.Context, scope, key string, now time.Time) (*IdempotencyRecord, error) {
 	var rec IdempotencyRecord
@@ -687,8 +886,8 @@ func scanMetering(rows *sql.Rows) ([]MeteringRecord, error) {
 	for rows.Next() {
 		var rec MeteringRecord
 		var labels []byte
-		if err := rows.Scan(&rec.ID, &rec.TenantID, &rec.ParentTenantID, &rec.Workspace, &rec.Cluster,
-			&rec.WorkloadUID, &rec.WorkloadKind, &rec.ResourceType, &rec.Metric, &rec.Quantity,
+		if err := rows.Scan(&rec.ID, &rec.TenantID, &rec.Workspace, &rec.Cluster,
+			&rec.WorkloadUID, &rec.WorkloadKind, &rec.InstanceType, &rec.ResourceType, &rec.Metric, &rec.Quantity,
 			&rec.UsageSeconds, &labels, &rec.WindowStart, &rec.WindowEnd, &rec.CreatedAt); err != nil {
 			return nil, err
 		}

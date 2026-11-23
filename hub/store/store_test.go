@@ -92,46 +92,97 @@ func TestMemoryStoreWorkloadsPaginationAndTerminalGC(t *testing.T) {
 	}
 }
 
-func TestMemoryStoreTenantsHierarchyAndQueues(t *testing.T) {
+func TestMemoryStoreTenantsUsersPricingAndQueues(t *testing.T) {
 	ctx := context.Background()
 	st := NewMemory()
 
 	if err := st.UpsertTenant(ctx, &TenantRecord{
-		ID:          "t-wholesale",
-		Slug:        "partner-a",
-		DisplayName: "Partner A",
-		TenantType:  TenantTypeWholesale,
+		ID:                   "t-acme",
+		Slug:                 "acme",
+		DisplayName:          "Acme AI",
+		Admins:               []string{"alice"},
+		AllowedResourcePools: []string{"h800"},
+		ExternalLabels:       map[string]string{"crm_id": "cust-88"},
 	}); err != nil {
-		t.Fatalf("upsert wholesale tenant: %v", err)
+		t.Fatalf("upsert tenant: %v", err)
 	}
 	if err := st.UpsertTenant(ctx, &TenantRecord{
-		ID:             "t-sub-1",
-		Slug:           "partner-a-sub1",
-		DisplayName:    "Sub 1",
-		TenantType:     TenantTypeSubTenant,
-		ParentTenantID: "t-wholesale",
-		ExternalLabels: map[string]string{"crm_id": "cust-88"},
+		ID:          "t-beta",
+		Slug:        "beta",
+		DisplayName: "Beta AI",
 	}); err != nil {
-		t.Fatalf("upsert sub-tenant: %v", err)
-	}
-	// Attempting to nest a 3rd level under SUB_TENANT must fail.
-	err := st.UpsertTenant(ctx, &TenantRecord{
-		ID:             "t-grandchild",
-		Slug:           "too-deep",
-		TenantType:     TenantTypeSubTenant,
-		ParentTenantID: "t-sub-1",
-	})
-	if !errors.Is(err, ErrInvalidHierarchy) {
-		t.Fatalf("nested sub-tenant err = %v, want ErrInvalidHierarchy", err)
+		t.Fatalf("upsert beta tenant: %v", err)
 	}
 
-	bySlug, err := st.GetTenant(ctx, "partner-a-sub1")
-	if err != nil || bySlug.ID != "t-sub-1" || bySlug.ExternalLabels["crm_id"] != "cust-88" {
+	bySlug, err := st.GetTenant(ctx, "acme")
+	if err != nil || bySlug.ID != "t-acme" || bySlug.ExternalLabels["crm_id"] != "cust-88" || len(bySlug.Admins) != 1 || bySlug.Admins[0] != "alice" {
 		t.Fatalf("GetTenant by slug = %+v, err=%v", bySlug, err)
 	}
-	subs, err := st.ListTenants(ctx, &TenantFilter{ParentTenantID: "t-wholesale"})
-	if err != nil || len(subs) != 1 || subs[0].ID != "t-sub-1" {
-		t.Fatalf("ListTenants by parent = %+v, err=%v", subs, err)
+	allTenants, err := st.ListTenants(ctx, &TenantFilter{Status: TenantStatusActive})
+	if err != nil || len(allTenants) != 2 {
+		t.Fatalf("ListTenants active = %+v, err=%v", allTenants, err)
+	}
+
+	// Users CRUD and password hash preservation on update.
+	if err := st.UpsertUser(ctx, &UserRecord{
+		Username:     "alice",
+		DisplayName:  "Alice",
+		Email:        "alice@acme.io",
+		Role:         UserRoleTenantAdmin,
+		TenantID:     "acme",
+		Workspaces:   []string{"acme-ml"},
+		PasswordHash: "hash-v1",
+	}); err != nil {
+		t.Fatalf("UpsertUser: %v", err)
+	}
+	if err := st.UpsertUser(ctx, &UserRecord{
+		Username:    "alice",
+		DisplayName: "Alice Updated",
+		Role:        UserRoleTenantAdmin,
+		TenantID:    "acme",
+	}); err != nil {
+		t.Fatalf("UpsertUser update: %v", err)
+	}
+	gotUser, err := st.GetUser(ctx, "alice")
+	if err != nil || gotUser.DisplayName != "Alice Updated" || gotUser.PasswordHash != "hash-v1" || gotUser.Disabled {
+		t.Fatalf("GetUser = %+v, err=%v", gotUser, err)
+	}
+	users, err := st.ListUsers(ctx, &UserFilter{TenantID: "acme", Role: UserRoleTenantAdmin})
+	if err != nil || len(users) != 1 || users[0].Username != "alice" {
+		t.Fatalf("ListUsers = %+v, err=%v", users, err)
+	}
+	if err := st.DeleteUser(ctx, "alice"); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if _, err := st.GetUser(ctx, "alice"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetUser after delete err = %v, want ErrNotFound", err)
+	}
+
+	// Spec pricing CRUD.
+	priceID := SpecPriceID("gpu.h800.8x", "h800", "gpu-hour")
+	if err := st.UpsertSpecPrice(ctx, &SpecPriceRecord{
+		InstanceType: "gpu.h800.8x",
+		ResourcePool: "h800",
+		Metric:       "gpu-hour",
+		UnitPrice:    "18.5000",
+		Currency:     "CNY",
+		Description:  "H800 8x hourly rate",
+	}); err != nil {
+		t.Fatalf("UpsertSpecPrice: %v", err)
+	}
+	gotPrice, err := st.GetSpecPrice(ctx, priceID)
+	if err != nil || gotPrice.UnitPrice != "18.5000" || gotPrice.Currency != "CNY" {
+		t.Fatalf("GetSpecPrice = %+v, err=%v", gotPrice, err)
+	}
+	prices, err := st.ListSpecPrices(ctx, &SpecPriceFilter{InstanceType: "gpu.h800.8x"})
+	if err != nil || len(prices) != 1 || prices[0].ID != priceID {
+		t.Fatalf("ListSpecPrices = %+v, err=%v", prices, err)
+	}
+	if err := st.DeleteSpecPrice(ctx, priceID); err != nil {
+		t.Fatalf("DeleteSpecPrice: %v", err)
+	}
+	if _, err := st.GetSpecPrice(ctx, priceID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetSpecPrice after delete err = %v, want ErrNotFound", err)
 	}
 
 	// Queues under a workspace bind to specific clusters.
@@ -182,11 +233,12 @@ func TestMemoryStoreIdempotencyAndPureMetering(t *testing.T) {
 
 	if err := st.UpsertMeteringRecord(ctx, &MeteringRecord{
 		ID:             "m-1",
-		TenantID:       "t-wholesale",
+		TenantID:       "t-acme",
 		Workspace:      "acme",
 		Cluster:        "beijing",
 		WorkloadUID:    "uid-1",
 		WorkloadKind:   "TrainJob",
+		InstanceType:   "gpu.h800.8x",
 		ResourceType:   "gpu.h800",
 		Metric:         "gpu-hour",
 		Quantity:       "1.500000",
@@ -199,43 +251,41 @@ func TestMemoryStoreIdempotencyAndPureMetering(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.UpsertMeteringRecord(ctx, &MeteringRecord{
-		ID:             "m-2",
-		TenantID:       "t-sub-1",
-		ParentTenantID: "t-wholesale",
-		Workspace:      "sub-ws",
-		Cluster:        "ningxia",
-		WorkloadUID:    "uid-2",
-		WorkloadKind:   "DevBox",
-		ResourceType:   "gpu.4090",
-		Metric:         "gpu-hour",
-		Quantity:       "2.000000",
-		UsageSeconds:   7200,
-		WindowStart:    now.Add(-time.Hour),
-		WindowEnd:      now,
-		CreatedAt:      now.Add(time.Second),
+		ID:           "m-2",
+		TenantID:     "t-acme",
+		Workspace:    "acme-rl",
+		Cluster:      "ningxia",
+		WorkloadUID:  "uid-2",
+		WorkloadKind: "DevBox",
+		InstanceType: "gpu.4090.1x",
+		ResourceType: "gpu.4090",
+		Metric:       "gpu-hour",
+		Quantity:     "2.000000",
+		UsageSeconds: 7200,
+		WindowStart:  now.Add(-time.Hour),
+		WindowEnd:    now,
+		CreatedAt:    now.Add(time.Second),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	from := now.Add(-30 * time.Minute)
 	recs, err := st.QueryMetering(ctx, "acme", &from, nil)
-	if err != nil || len(recs) != 1 || recs[0].Quantity != "1.500000" || recs[0].ExternalLabels["order_id"] != "ord-100" {
+	if err != nil || len(recs) != 1 || recs[0].Quantity != "1.500000" || recs[0].InstanceType != "gpu.h800.8x" || recs[0].ExternalLabels["order_id"] != "ord-100" {
 		t.Fatalf("QueryMetering = %+v, err=%v", recs, err)
 	}
 
-	// Cursor-paginated tenant pull with IncludeSubTenants aggregates parent + child records.
+	// Cursor-paginated tenant pull returns all records for that tenant in order.
 	page1, err := st.ListMeteringRecords(ctx, &MeteringFilter{
-		TenantID:          "t-wholesale",
-		IncludeSubTenants: true,
-		PageSize:          1,
+		TenantID: "t-acme",
+		PageSize: 1,
 	})
 	if err != nil || page1.TotalSize != 2 || len(page1.Items) != 1 || page1.Items[0].ID != "m-1" || page1.NextPageToken == "" {
 		t.Fatalf("ListMeteringRecords page1 = %+v, err=%v", page1, err)
 	}
 	page2, err := st.ListMeteringRecords(ctx, &MeteringFilter{
-		TenantID:          "t-wholesale",
-		IncludeSubTenants: true,
-		PageSize:          1,
-		PageToken:         page1.NextPageToken,
+		TenantID:  "t-acme",
+		PageSize:  1,
+		PageToken: page1.NextPageToken,
 	})
 	if err != nil || len(page2.Items) != 1 || page2.Items[0].ID != "m-2" || page2.NextPageToken != "" {
 		t.Fatalf("ListMeteringRecords page2 = %+v, err=%v", page2, err)
@@ -244,8 +294,18 @@ func TestMemoryStoreIdempotencyAndPureMetering(t *testing.T) {
 	if !strings.Contains(SchemaSQL, "NUMERIC(20, 6)") {
 		t.Fatal("SchemaSQL must declare NUMERIC(20, 6) for exact metering decimals")
 	}
-	if strings.Contains(SchemaSQL, "currency") || strings.Contains(SchemaSQL, "amount") {
-		t.Fatal("SchemaSQL must remain pure metering without pricing/currency columns")
+	if !strings.Contains(SchemaSQL, "CREATE TABLE IF NOT EXISTS users") || !strings.Contains(SchemaSQL, "CREATE TABLE IF NOT EXISTS spec_prices") {
+		t.Fatal("SchemaSQL must declare users and spec_prices tables")
+	}
+	// metering_records table itself must remain pure physical metering without currency/amount columns.
+	meteringDDLStart := strings.Index(SchemaSQL, "CREATE TABLE IF NOT EXISTS metering_records")
+	if meteringDDLStart < 0 {
+		t.Fatal("SchemaSQL missing metering_records table")
+	}
+	meteringDDLEnd := strings.Index(SchemaSQL[meteringDDLStart:], ");")
+	meteringDDL := SchemaSQL[meteringDDLStart : meteringDDLStart+meteringDDLEnd]
+	if strings.Contains(meteringDDL, "currency") || strings.Contains(meteringDDL, "amount") {
+		t.Fatal("metering_records table must remain pure physical metering without pricing/currency columns")
 	}
 	if !strings.Contains(SchemaSQL, "synced_generation < desired_generation") {
 		t.Fatal("idx_workloads_pending_sync must include synced_generation < desired_generation")

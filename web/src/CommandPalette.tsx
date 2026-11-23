@@ -96,6 +96,20 @@ export function CommandPalette({
         run: () => navigate({ view: "tenants" }),
       });
     }
+    if (caps.canManageUsers) {
+      out.push({
+        id: "nav:users",
+        section: t("palette.secNavigate"),
+        title: t("nav.users"),
+        subtitle:
+          locale === "zh"
+            ? "管理平台与租户内用户账号、角色与工作空间归属"
+            : "Manage user accounts, roles, and workspace assignments",
+        keywords: "users accounts rbac roles password 用户 账号 角色 权限",
+        visualId: "users",
+        run: () => navigate({ view: "users" }),
+      });
+    }
     out.push({
       id: "nav:workspaces",
       section: t("palette.secNavigate"),
@@ -134,11 +148,23 @@ export function CommandPalette({
       title: t("nav.metering"),
       subtitle:
         locale === "zh"
-          ? "物理资源消耗与计量汇总"
-          : "Physical resource usage totals",
-      keywords: "usage metrics gpu hours consumption metering 用量 计量",
+          ? "按规格统计资源使用量与估算费用"
+          : "Per-spec resource usage statistics & estimated cost",
+      keywords: "usage metrics gpu hours consumption metering cost 用量 统计 计量 费用",
       visualId: "metering",
       run: () => navigate({ view: "metering", workspace: scopedWs }),
+    });
+    out.push({
+      id: "nav:pricing",
+      section: t("palette.secNavigate"),
+      title: t("metering.tabPricing"),
+      subtitle:
+        locale === "zh"
+          ? "配置各实例规格参考单价（用于使用情况统计）"
+          : "Configure per-spec reference unit prices for usage statistics",
+      keywords: "pricing spec unit price rate cost 规格 定价 单价",
+      visualId: "pricing",
+      run: () => navigate({ view: "metering", tab: "pricing", workspace: scopedWs }),
     });
     out.push({
       id: "nav:settings",

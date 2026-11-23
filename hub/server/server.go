@@ -86,6 +86,10 @@ type Routes struct {
 	V1Tenants                http.HandlerFunc
 	V1Tenant                 http.HandlerFunc
 	V1TenantMeteringRecords  http.HandlerFunc
+	V1Users                  http.HandlerFunc
+	V1User                   http.HandlerFunc
+	V1Pricing                http.HandlerFunc
+	V1PricingItem            http.HandlerFunc
 	V1WorkspaceMetering      http.HandlerFunc
 	V1WorkspaceRoutingQueues http.HandlerFunc
 	V1WorkspaceRoutingQueue  http.HandlerFunc
@@ -219,7 +223,7 @@ func (s *Server) router() http.Handler {
 			r.Get("/metering/records", rt.V1MeteringRecords)
 		}
 
-		// Layer 2 Fleet multi-tenant federation endpoints (501 in standalone mode).
+		// Tenant, user, and spec pricing management (both standalone and fleet).
 		if rt.V1Tenants != nil {
 			r.HandleFunc("/tenants", rt.V1Tenants)
 		}
@@ -228,6 +232,18 @@ func (s *Server) router() http.Handler {
 		}
 		if rt.V1Tenant != nil {
 			r.HandleFunc("/tenants/{tenant}", rt.V1Tenant)
+		}
+		if rt.V1Users != nil {
+			r.HandleFunc("/users", rt.V1Users)
+		}
+		if rt.V1User != nil {
+			r.HandleFunc("/users/{user}", rt.V1User)
+		}
+		if rt.V1Pricing != nil {
+			r.HandleFunc("/pricing", rt.V1Pricing)
+		}
+		if rt.V1PricingItem != nil {
+			r.HandleFunc("/pricing/{id}", rt.V1PricingItem)
 		}
 
 		// Workspace-scoped AIP collections and views.
@@ -289,6 +305,18 @@ func (s *Server) router() http.Handler {
 		// (ls, cat, put) changes the semantics of the same resource.
 		r.HandleFunc("/volumes/{volume}/fs/{action}", rt.ProxyVolumeFile)
 		r.Get("/metering", rt.Metering)
+		if rt.V1Users != nil {
+			r.HandleFunc("/users", rt.V1Users)
+		}
+		if rt.V1User != nil {
+			r.HandleFunc("/users/{user}", rt.V1User)
+		}
+		if rt.V1Pricing != nil {
+			r.HandleFunc("/pricing", rt.V1Pricing)
+		}
+		if rt.V1PricingItem != nil {
+			r.HandleFunc("/pricing/{id}", rt.V1PricingItem)
+		}
 
 		// Per-cluster addressing for callers that cannot set a header (a
 		// browser form, a plain curl). It shares the header path's handler.

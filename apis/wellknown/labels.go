@@ -67,12 +67,6 @@ const (
 	// LabelClaim names the SandboxClaim that holds a sandbox, so the sandbox
 	// pod and the claim that bills for it can be joined without a lookup.
 	LabelClaim = "sandbox.scclabs.dev/claim"
-
-	// Legacy label names kept for migrating objects off the pre-monorepo
-	// repositories; controllers must tolerate them on read and never write them.
-	LabelLegacyWorkspace    = "workspace.wutz.io/name"
-	LabelLegacyResourcePool = "workspace.wutz.io/resource-pool"
-	LabelLegacyInstanceType = "workspace.wutz.io/instance-type"
 )
 
 const (

@@ -133,20 +133,41 @@ func (h *Hub) V1MeteringRecordsHandler(w http.ResponseWriter, r *http.Request) {
 	h.meteringRecords(w, r)
 }
 
-// V1TenantsHandler serves GET/POST /v1/tenants (fleet mode).
+// V1TenantsHandler serves GET/POST /v1/tenants.
 func (h *Hub) V1TenantsHandler(w http.ResponseWriter, r *http.Request) {
 	h.v1Tenants(w, r)
 }
 
 // V1TenantHandler serves GET/DELETE /v1/tenants/{tenant} and
-// POST /v1/tenants/{tenant}:suspend|:resume (fleet mode).
+// POST /v1/tenants/{tenant}:suspend|:resume.
 func (h *Hub) V1TenantHandler(w http.ResponseWriter, r *http.Request) {
 	h.v1Tenant(w, r)
 }
 
-// V1TenantMeteringRecordsHandler serves GET /v1/tenants/{tenant}/meteringRecords (fleet mode).
+// V1TenantMeteringRecordsHandler serves GET /v1/tenants/{tenant}/meteringRecords.
 func (h *Hub) V1TenantMeteringRecordsHandler(w http.ResponseWriter, r *http.Request) {
 	h.v1TenantMeteringRecords(w, r)
+}
+
+// V1UsersHandler serves GET/POST /v1/users and /api/v1/users.
+func (h *Hub) V1UsersHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1Users(w, r)
+}
+
+// V1UserHandler serves GET/PATCH/DELETE /v1/users/{user} and
+// POST /v1/users/{user}:enable|:disable|:resetPassword.
+func (h *Hub) V1UserHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1User(w, r)
+}
+
+// V1PricingHandler serves GET/POST /v1/pricing and /api/v1/pricing.
+func (h *Hub) V1PricingHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1Pricing(w, r)
+}
+
+// V1PricingItemHandler serves GET/DELETE /v1/pricing/{id} and /api/v1/pricing/{id}.
+func (h *Hub) V1PricingItemHandler(w http.ResponseWriter, r *http.Request) {
+	h.v1PricingItem(w, r)
 }
 
 // V1WorkspaceRoutingQueuesHandler serves GET/POST /v1/workspaces/{workspace}/routingQueues (fleet mode).

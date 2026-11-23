@@ -12,15 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package store provides the Hub control-plane persistence layer (Layer 2 Fleet
-// Federation Kernel): multi-tenant hierarchy (direct, wholesale, sub-tenant),
-// workspaces, cluster-anchored routing queues, desired/observed workload intents
-// (including permanent terminal archives), pure physical metering records
-// (strictly without commercial pricing/ledger fields), and 24-hour idempotency keys.
+// Package store provides the Hub control-plane persistence layer for both
+// private deployments and public-cloud Layer 3 API integration: flat tenants,
+// managed users (platform_admin / tenant_admin / user), per-spec pricing rules
+// for usage statistics, workspaces, cluster-anchored routing queues,
+// desired/observed workload intents (including terminal archives), raw
+// physical metering records, and 24-hour idempotency keys.
 //
 // Production deployments back Store with a single PostgreSQL database via
-// OpenPostgres; local development and standalone tests run cleanly on NewMemory
-// with identical semantics.
+// OpenPostgres; local development and single-cluster deployments without a
+// database run cleanly on NewMemory with identical semantics.
 package store
 
 import (
@@ -31,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -42,10 +44,6 @@ var SchemaSQL string
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("store: not found")
 
-// ErrInvalidHierarchy is returned when a sub-tenant attempts to nest more than
-// one level deep (for example, attaching a child to another SUB_TENANT).
-var ErrInvalidHierarchy = errors.New("store: sub-tenant hierarchy exceeds maximum depth of 1")
-
 // SyncState tracks convergence between the Hub's desired intent and the spoke cluster.
 const (
 	SyncPending  = "Pending"
@@ -54,45 +52,99 @@ const (
 	SyncArchived = "Archived"
 )
 
-// Tenant types supported by the Layer 2 Federation Kernel.
-//
-// Commercial products on Layer 3 decide which types they expose: for example, a
-// direct-to-user cloud may create only DIRECT tenants in Phase 1 while keeping
-// the schema ready for future WHOLESALE / SUB_TENANT distribution.
-const (
-	TenantTypeDirect    = "DIRECT"
-	TenantTypeWholesale = "WHOLESALE"
-	TenantTypeSubTenant = "SUB_TENANT"
-)
-
 // Tenant lifecycle statuses.
 const (
 	TenantStatusActive    = "ACTIVE"
 	TenantStatusSuspended = "SUSPENDED"
 )
 
-// TenantRecord models a federated tenant (direct customer, wholesale distributor,
-// or sub-tenant under a single wholesale parent).
+// Managed Hub user roles.
+const (
+	UserRolePlatformAdmin = "platform_admin"
+	UserRoleTenantAdmin   = "tenant_admin"
+	UserRoleUser          = "user"
+)
+
+// TenantRecord models one organizational tenant (company, department, or team).
 type TenantRecord struct {
-	ID              string            `json:"id"`
-	Slug            string            `json:"slug"`
-	DisplayName     string            `json:"displayName,omitempty"`
-	TenantType      string            `json:"tenantType"`
-	ParentTenantID  string            `json:"parentTenantId,omitempty"`
-	CustomDomain    string            `json:"customDomain,omitempty"`
-	WholesaleQuotas json.RawMessage   `json:"wholesaleQuotas,omitempty"`
-	Status          string            `json:"status"`
-	SuspendReason   string            `json:"suspendReason,omitempty"`
-	ExternalLabels  map[string]string `json:"externalLabels,omitempty"`
-	CreatedAt       time.Time         `json:"createdAt"`
-	UpdatedAt       time.Time         `json:"updatedAt"`
+	ID                   string            `json:"id"`
+	Slug                 string            `json:"slug"`
+	DisplayName          string            `json:"displayName,omitempty"`
+	Admins               []string          `json:"admins,omitempty"`
+	AllowedResourcePools []string          `json:"allowedResourcePools,omitempty"`
+	AllowedStoragePools  []string          `json:"allowedStoragePools,omitempty"`
+	Quota                json.RawMessage   `json:"quota,omitempty"`
+	Status               string            `json:"status"`
+	SuspendReason        string            `json:"suspendReason,omitempty"`
+	ExternalLabels       map[string]string `json:"externalLabels,omitempty"`
+	CreatedAt            time.Time         `json:"createdAt"`
+	UpdatedAt            time.Time         `json:"updatedAt"`
 }
 
 // TenantFilter narrows ListTenants queries.
 type TenantFilter struct {
-	ParentTenantID string
-	TenantType     string
-	Status         string
+	Status string
+}
+
+// UserRecord stores a managed Hub user account for private deployments and
+// API-driven IAM. PasswordHash is strictly a bcrypt digest and is never
+// emitted in JSON responses.
+type UserRecord struct {
+	ID           string    `json:"id"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"displayName,omitempty"`
+	Email        string    `json:"email,omitempty"`
+	Role         string    `json:"role"`
+	TenantID     string    `json:"tenantId,omitempty"`
+	Workspaces   []string  `json:"workspaces,omitempty"`
+	Clusters     []string  `json:"clusters,omitempty"`
+	Groups       []string  `json:"groups,omitempty"`
+	PasswordHash string    `json:"-"`
+	Disabled     bool      `json:"disabled,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// UserFilter narrows ListUsers queries.
+type UserFilter struct {
+	TenantID string
+	Role     string
+	Disabled *bool
+}
+
+// SpecPriceRecord defines the Hub reference unit price for one compute or
+// storage specification, used to compute usage statistics and cost breakdowns.
+type SpecPriceRecord struct {
+	ID           string    `json:"id"`
+	InstanceType string    `json:"instanceType"`
+	ResourcePool string    `json:"resourcePool,omitempty"`
+	Metric       string    `json:"metric"`
+	UnitPrice    string    `json:"unitPrice"`
+	Currency     string    `json:"currency"`
+	Description  string    `json:"description,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// SpecPriceFilter narrows ListSpecPrices queries.
+type SpecPriceFilter struct {
+	InstanceType string
+	ResourcePool string
+	Metric       string
+}
+
+// SpecPriceID builds a deterministic identifier for one spec price entry.
+func SpecPriceID(instanceType, resourcePool, metric string) string {
+	it := strings.TrimSpace(instanceType)
+	if it == "" {
+		it = "*"
+	}
+	rp := strings.TrimSpace(resourcePool)
+	m := strings.TrimSpace(metric)
+	if rp == "" {
+		return fmt.Sprintf("%s:%s", it, m)
+	}
+	return fmt.Sprintf("%s:%s:%s", rp, it, m)
 }
 
 // WorkspaceRecord is the Hub's global metadata row for a tenant workspace.
@@ -178,16 +230,17 @@ type WorkloadPage struct {
 }
 
 // MeteringRecord persists one immutable physical usage slice with exact decimal
-// strings. Pricing, currency, discounts, and account balances deliberately belong
-// to upper-layer billing systems (Layer 3), never to the Hub store.
+// strings. Raw metering records stay pricing-free so Layer 3 public-cloud
+// billing systems pull objective physical usage; Hub spec pricing is applied
+// dynamically in usage statistics views (/v1/metering).
 type MeteringRecord struct {
 	ID             string            `json:"id"`
 	TenantID       string            `json:"tenantId,omitempty"`
-	ParentTenantID string            `json:"parentTenantId,omitempty"`
 	Workspace      string            `json:"workspace"`
 	Cluster        string            `json:"cluster"`
 	WorkloadUID    string            `json:"workloadUid,omitempty"`
 	WorkloadKind   string            `json:"workloadKind,omitempty"`
+	InstanceType   string            `json:"instanceType,omitempty"`
 	ResourceType   string            `json:"resourceType,omitempty"`
 	Metric         string            `json:"metric"`
 	Quantity       string            `json:"quantity"`
@@ -199,17 +252,16 @@ type MeteringRecord struct {
 }
 
 // MeteringFilter selects and cursor-paginates physical metering records for
-// outbox-style consumption by external billing systems.
+// outbox-style consumption by Layer 3 public-cloud billing systems.
 type MeteringFilter struct {
-	TenantID          string
-	IncludeSubTenants bool
-	Workspace         string
-	Cluster           string
-	Metric            string
-	From              *time.Time
-	To                *time.Time
-	PageSize          int
-	PageToken         string
+	TenantID  string
+	Workspace string
+	Cluster   string
+	Metric    string
+	From      *time.Time
+	To        *time.Time
+	PageSize  int
+	PageToken string
 }
 
 // MeteringPage is one cursor-paginated page of physical metering records.
@@ -235,6 +287,16 @@ type Store interface {
 	GetTenant(ctx context.Context, idOrSlug string) (*TenantRecord, error)
 	ListTenants(ctx context.Context, f *TenantFilter) ([]TenantRecord, error)
 	DeleteTenant(ctx context.Context, id string) error
+
+	UpsertUser(ctx context.Context, user *UserRecord) error
+	GetUser(ctx context.Context, idOrUsername string) (*UserRecord, error)
+	ListUsers(ctx context.Context, f *UserFilter) ([]UserRecord, error)
+	DeleteUser(ctx context.Context, idOrUsername string) error
+
+	UpsertSpecPrice(ctx context.Context, price *SpecPriceRecord) error
+	GetSpecPrice(ctx context.Context, id string) (*SpecPriceRecord, error)
+	ListSpecPrices(ctx context.Context, f *SpecPriceFilter) ([]SpecPriceRecord, error)
+	DeleteSpecPrice(ctx context.Context, id string) error
 
 	UpsertWorkspace(ctx context.Context, ws *WorkspaceRecord) error
 	GetWorkspace(ctx context.Context, name string) (*WorkspaceRecord, error)
@@ -298,6 +360,15 @@ func cloneLabels(in map[string]string) map[string]string {
 	return out
 }
 
+func cloneStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
 func marshalLabelsJSON(in map[string]string) string {
 	if len(in) == 0 {
 		return "{}"
@@ -318,4 +389,26 @@ func unmarshalLabelsJSON(raw []byte) map[string]string {
 		return nil
 	}
 	return m
+}
+
+func marshalStringsJSON(in []string) string {
+	if len(in) == 0 {
+		return "[]"
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func unmarshalStringsJSON(raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var s []string
+	if err := json.Unmarshal(raw, &s); err != nil || len(s) == 0 {
+		return nil
+	}
+	return s
 }

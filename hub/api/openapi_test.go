@@ -130,7 +130,7 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		t.Error("ClusterListItem schema missing from components.schemas")
 	}
 
-	// Verify /v1 JWKS, AIP STS, meteringRecords, tenants, and routingQueues are documented.
+	// Verify /v1 JWKS, AIP STS, meteringRecords, tenants, users, pricing, and routingQueues are documented.
 	for _, p := range []string{
 		"/.well-known/jwks.json",
 		"/v1/.well-known/jwks.json",
@@ -143,6 +143,10 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		"/v1/tenants/{tenant}:suspend",
 		"/v1/tenants/{tenant}:resume",
 		"/v1/tenants/{tenant}/meteringRecords",
+		"/v1/users",
+		"/v1/users/{user}",
+		"/v1/pricing",
+		"/v1/pricing/{id}",
 		"/v1/workspaces/{workspace}/routingQueues",
 		"/v1/workspaces/{workspace}/routingQueues/{queue}",
 	} {
@@ -150,7 +154,7 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 			t.Errorf("expected path %s missing from OpenAPI", p)
 		}
 	}
-	for _, s := range []string{"Tenant", "RoutingQueue", "MeteringRecord", "MeteringPage"} {
+	for _, s := range []string{"Tenant", "User", "SpecPrice", "RoutingQueue", "MeteringRecord", "MeteringPage"} {
 		if _, ok := schemas[s]; !ok {
 			t.Errorf("expected schema %s missing from components.schemas", s)
 		}

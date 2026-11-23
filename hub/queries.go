@@ -248,6 +248,10 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 		}
 	}
 
+	// Load Hub spec pricing once per query so every cluster fan-out computes
+	// consistent per-spec cost statistics without redundant store reads.
+	prices, _ := h.store.ListSpecPrices(ctx, nil)
+
 	// One goroutine per reachable cluster: a fleet of twenty must not take
 	// twenty round trips in sequence.
 	views := make([]clusterMeters, len(targets))
@@ -260,7 +264,7 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 		wg.Add(1)
 		go func(i int, cluster string) {
 			defer wg.Done()
-			views[i] = h.clusterMeters(ctx, p, cluster, ws, start, end)
+			views[i] = h.clusterMeters(ctx, p, cluster, ws, start, end, prices)
 		}(i, target.name)
 	}
 	wg.Wait()
@@ -272,6 +276,7 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 		Clusters:  views,
 	}
 	sum := map[string]*metricTotal{}
+	bySpec := map[string]*specUsageTotal{}
 	for i := range views {
 		if views[i].Error != "" {
 			out.Errors = append(out.Errors, views[i].Cluster+": "+views[i].Error)
@@ -284,10 +289,37 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 				sum[t.Metric] = acc
 			}
 			acc.Quantity = addDecimal(acc.Quantity, t.Quantity)
-			acc.Amount = addDecimal(acc.Amount, t.Amount)
+			if t.Amount != "" {
+				acc.Amount = addDecimal(acc.Amount, t.Amount)
+			}
 			acc.Records += t.Records
 			if acc.Currency == "" {
 				acc.Currency = t.Currency
+			}
+		}
+		for _, s := range views[i].ByInstanceType {
+			key := s.InstanceType + "|" + s.ResourcePool + "|" + s.Metric
+			acc, ok := bySpec[key]
+			if !ok {
+				acc = &specUsageTotal{
+					InstanceType: s.InstanceType,
+					ResourcePool: s.ResourcePool,
+					Metric:       s.Metric,
+					UnitPrice:    s.UnitPrice,
+					Currency:     s.Currency,
+				}
+				bySpec[key] = acc
+			}
+			acc.Quantity = addDecimal(acc.Quantity, s.Quantity)
+			if s.Amount != "" {
+				acc.Amount = addDecimal(acc.Amount, s.Amount)
+			}
+			acc.Records += s.Records
+			if acc.UnitPrice == "" {
+				acc.UnitPrice = s.UnitPrice
+			}
+			if acc.Currency == "" {
+				acc.Currency = s.Currency
 			}
 		}
 	}
@@ -295,6 +327,18 @@ func (h *Hub) usage(ctx context.Context, p *identity.Principal, ws, from, to str
 		out.Totals = append(out.Totals, *t)
 	}
 	sort.Slice(out.Totals, func(i, j int) bool { return out.Totals[i].Metric < out.Totals[j].Metric })
+	for _, s := range bySpec {
+		out.ByInstanceType = append(out.ByInstanceType, *s)
+	}
+	sort.Slice(out.ByInstanceType, func(i, j int) bool {
+		if out.ByInstanceType[i].InstanceType != out.ByInstanceType[j].InstanceType {
+			return out.ByInstanceType[i].InstanceType < out.ByInstanceType[j].InstanceType
+		}
+		if out.ByInstanceType[i].ResourcePool != out.ByInstanceType[j].ResourcePool {
+			return out.ByInstanceType[i].ResourcePool < out.ByInstanceType[j].ResourcePool
+		}
+		return out.ByInstanceType[i].Metric < out.ByInstanceType[j].Metric
+	})
 	return out, nil
 }
 

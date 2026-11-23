@@ -110,6 +110,10 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "amber", glyph: <DriveGlyph /> };
     case "tenants":
       return { color: "indigo", glyph: <OrgGlyph /> };
+    case "users":
+      return { color: "blue", glyph: <UsersGlyph /> };
+    case "pricing":
+      return { color: "amber", glyph: <PriceTagGlyph /> };
     case "workspaces":
       return { color: "blue", glyph: <FolderGlyph /> };
     case "resourcegroups":
@@ -330,6 +334,31 @@ function OrgGlyph() {
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <rect x="2.5" y="2.5" width="7" height="11" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
       <path d="M9.5 6.5h4v7h-4M5 5.5h2M5 8h2M5 10.5h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function UsersGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <circle cx="6.2" cy="5.2" r="2.4" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M2.2 13a4 4 0 0 1 8 0" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <circle cx="11.3" cy="5.8" r="1.8" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M10.4 13h3.6a3 3 0 0 0-3-3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function PriceTagGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <path
+        d="M2.5 8.6V3.5a1 1 0 0 1 1-1h5.1l5 5a1.2 1.2 0 0 1 0 1.7l-3.4 3.4a1.2 1.2 0 0 1-1.7 0l-5-5a1.4 1.4 0 0 1-.4-1Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+      <circle cx="5.6" cy="5.6" r="0.9" fill="currentColor" />
     </svg>
   );
 }

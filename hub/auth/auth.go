@@ -60,6 +60,13 @@ type Options struct {
 	// OIDC configures single sign-on. A nil OIDC leaves password login and API
 	// keys working and answers the SSO endpoints with a hint.
 	OIDC *OIDCOptions
+	// AccountLookup resolves managed users stored in the Hub store (for
+	// password logins created via the /v1/users API). Checked before static
+	// AccountsFile entries so live edits take effect immediately.
+	AccountLookup func(name string) (*Account, bool)
+	// HasDynamicAccounts reports whether any managed users exist in the store
+	// so /auth/methods enables the password form automatically.
+	HasDynamicAccounts func() bool
 	// AllowAnonymous admits requests with no token. Only for a private
 	// network or behind an authenticating ingress.
 	AllowAnonymous bool
@@ -73,16 +80,22 @@ const DefaultSessionTTL = 12 * time.Hour
 
 // Store resolves bearer tokens to principals.
 type Store struct {
-	keys     *identity.Store
-	accounts []Account
-	sessions *sessions
-	oidc     *oidcProvider
+	keys          *identity.Store
+	accounts      []Account
+	accountLookup func(name string) (*Account, bool)
+	hasDynamic    func() bool
+	sessions      *sessions
+	oidc          *oidcProvider
 }
 
 // New builds the authenticator, failing closed.
-func New(opts Options) (*Store, error) {
-	if opts.SessionTTL == 0 {
-		opts.SessionTTL = DefaultSessionTTL
+func New(opts *Options) (*Store, error) {
+	if opts == nil {
+		opts = &Options{}
+	}
+	ttl := opts.SessionTTL
+	if ttl == 0 {
+		ttl = DefaultSessionTTL
 	}
 
 	var accts []Account
@@ -94,11 +107,16 @@ func New(opts Options) (*Store, error) {
 		accts = loaded
 	}
 
-	sess, err := newSessions(opts.SessionTTL, []byte(opts.SessionSigningKey))
+	sess, err := newSessions(ttl, []byte(opts.SessionSigningKey))
 	if err != nil {
 		return nil, err
 	}
-	st := &Store{accounts: accts, sessions: sess}
+	st := &Store{
+		accounts:      accts,
+		accountLookup: opts.AccountLookup,
+		hasDynamic:    opts.HasDynamicAccounts,
+		sessions:      sess,
+	}
 	if opts.OIDC != nil {
 		st.oidc = newOIDC(opts.OIDC)
 	}
@@ -188,7 +206,11 @@ func (s *Store) Methods() Methods {
 	if s == nil {
 		return Methods{}
 	}
-	return Methods{Password: len(s.accounts) > 0, OIDC: s.oidc != nil}
+	password := len(s.accounts) > 0
+	if !password && s.hasDynamic != nil {
+		password = s.hasDynamic()
+	}
+	return Methods{Password: password, OIDC: s.oidc != nil}
 }
 
 // Bearer extracts a bearer token from the Authorization header.

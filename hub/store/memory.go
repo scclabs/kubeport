@@ -17,15 +17,18 @@ package store
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
 
 // MemoryStore is an in-process Store implementation used when --database-url
-// is unset (local development, single-cluster smoke runs, and unit tests).
+// is unset (local development, single-cluster runs, and unit tests).
 type MemoryStore struct {
 	mu          sync.RWMutex
 	tenants     map[string]TenantRecord
+	users       map[string]UserRecord
+	specPrices  map[string]SpecPriceRecord
 	workspaces  map[string]WorkspaceRecord
 	queues      map[string]QueueRecord
 	workloads   map[string]WorkloadRecord
@@ -37,6 +40,8 @@ type MemoryStore struct {
 func NewMemory() *MemoryStore {
 	return &MemoryStore{
 		tenants:     map[string]TenantRecord{},
+		users:       map[string]UserRecord{},
+		specPrices:  map[string]SpecPriceRecord{},
 		workspaces:  map[string]WorkspaceRecord{},
 		queues:      map[string]QueueRecord{},
 		workloads:   map[string]WorkloadRecord{},
@@ -56,21 +61,6 @@ func (m *MemoryStore) UpsertTenant(_ context.Context, tenant *TenantRecord) erro
 	if rec.Slug == "" {
 		rec.Slug = rec.ID
 	}
-	if rec.ParentTenantID != "" {
-		parent, ok := m.tenants[rec.ParentTenantID]
-		if !ok {
-			return ErrNotFound
-		}
-		if parent.ParentTenantID != "" || parent.TenantType == TenantTypeSubTenant {
-			return ErrInvalidHierarchy
-		}
-		if rec.TenantType == "" {
-			rec.TenantType = TenantTypeSubTenant
-		}
-	}
-	if rec.TenantType == "" {
-		rec.TenantType = TenantTypeDirect
-	}
 	if rec.Status == "" {
 		rec.Status = TenantStatusActive
 	}
@@ -82,6 +72,9 @@ func (m *MemoryStore) UpsertTenant(_ context.Context, tenant *TenantRecord) erro
 	if rec.UpdatedAt.IsZero() {
 		rec.UpdatedAt = now
 	}
+	rec.Admins = cloneStrings(rec.Admins)
+	rec.AllowedResourcePools = cloneStrings(rec.AllowedResourcePools)
+	rec.AllowedStoragePools = cloneStrings(rec.AllowedStoragePools)
 	rec.ExternalLabels = cloneLabels(rec.ExternalLabels)
 	m.tenants[rec.ID] = rec
 	return nil
@@ -91,19 +84,24 @@ func (m *MemoryStore) GetTenant(_ context.Context, idOrSlug string) (*TenantReco
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if rec, ok := m.tenants[idOrSlug]; ok {
-		cp := rec
-		cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
-		return &cp, nil
+		return cloneTenant(&rec), nil
 	}
 	for id := range m.tenants {
 		rec := m.tenants[id]
 		if rec.Slug == idOrSlug {
-			cp := rec
-			cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
-			return &cp, nil
+			return cloneTenant(&rec), nil
 		}
 	}
 	return nil, ErrNotFound
+}
+
+func cloneTenant(rec *TenantRecord) *TenantRecord {
+	cp := *rec
+	cp.Admins = cloneStrings(rec.Admins)
+	cp.AllowedResourcePools = cloneStrings(rec.AllowedResourcePools)
+	cp.AllowedStoragePools = cloneStrings(rec.AllowedStoragePools)
+	cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
+	return &cp
 }
 
 func (m *MemoryStore) ListTenants(_ context.Context, f *TenantFilter) ([]TenantRecord, error) {
@@ -115,18 +113,10 @@ func (m *MemoryStore) ListTenants(_ context.Context, f *TenantFilter) ([]TenantR
 	out := make([]TenantRecord, 0, len(m.tenants))
 	for id := range m.tenants {
 		rec := m.tenants[id]
-		if f.ParentTenantID != "" && rec.ParentTenantID != f.ParentTenantID {
-			continue
-		}
-		if f.TenantType != "" && rec.TenantType != f.TenantType {
-			continue
-		}
 		if f.Status != "" && rec.Status != f.Status {
 			continue
 		}
-		cp := rec
-		cp.ExternalLabels = cloneLabels(rec.ExternalLabels)
-		out = append(out, cp)
+		out = append(out, *cloneTenant(&rec))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
@@ -140,9 +130,203 @@ func (m *MemoryStore) ListTenants(_ context.Context, f *TenantFilter) ([]TenantR
 func (m *MemoryStore) DeleteTenant(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.tenants, id)
+	if _, ok := m.tenants[id]; ok {
+		delete(m.tenants, id)
+		return nil
+	}
+	for k := range m.tenants {
+		if m.tenants[k].Slug == id {
+			delete(m.tenants, k)
+			break
+		}
+	}
 	return nil
 }
+
+// ---- Users ------------------------------------------------------------------
+
+func cloneUser(rec *UserRecord) *UserRecord {
+	cp := *rec
+	cp.Workspaces = cloneStrings(rec.Workspaces)
+	cp.Clusters = cloneStrings(rec.Clusters)
+	cp.Groups = cloneStrings(rec.Groups)
+	return &cp
+}
+
+func (m *MemoryStore) UpsertUser(_ context.Context, user *UserRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	rec := *user
+	rec.Username = strings.ToLower(strings.TrimSpace(rec.Username))
+	if rec.ID == "" {
+		rec.ID = rec.Username
+	} else {
+		rec.ID = strings.ToLower(strings.TrimSpace(rec.ID))
+	}
+	if rec.Username == "" {
+		rec.Username = rec.ID
+	}
+	if rec.Role == "" {
+		rec.Role = UserRoleUser
+	}
+	if existing, ok := m.users[rec.ID]; ok {
+		if !existing.CreatedAt.IsZero() {
+			rec.CreatedAt = existing.CreatedAt
+		}
+		if rec.PasswordHash == "" {
+			rec.PasswordHash = existing.PasswordHash
+		}
+	} else if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	rec.UpdatedAt = now
+	rec.Workspaces = cloneStrings(rec.Workspaces)
+	rec.Clusters = cloneStrings(rec.Clusters)
+	rec.Groups = cloneStrings(rec.Groups)
+	m.users[rec.ID] = rec
+	return nil
+}
+
+func (m *MemoryStore) GetUser(_ context.Context, idOrUsername string) (*UserRecord, error) {
+	norm := strings.ToLower(strings.TrimSpace(idOrUsername))
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if rec, ok := m.users[norm]; ok {
+		return cloneUser(&rec), nil
+	}
+	for id := range m.users {
+		rec := m.users[id]
+		if strings.EqualFold(rec.Username, norm) {
+			return cloneUser(&rec), nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemoryStore) ListUsers(_ context.Context, f *UserFilter) ([]UserRecord, error) {
+	if f == nil {
+		f = &UserFilter{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]UserRecord, 0, len(m.users))
+	for id := range m.users {
+		rec := m.users[id]
+		if f.TenantID != "" && rec.TenantID != f.TenantID {
+			continue
+		}
+		if f.Role != "" && rec.Role != f.Role {
+			continue
+		}
+		if f.Disabled != nil && rec.Disabled != *f.Disabled {
+			continue
+		}
+		out = append(out, *cloneUser(&rec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Username < out[j].Username
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteUser(_ context.Context, idOrUsername string) error {
+	norm := strings.ToLower(strings.TrimSpace(idOrUsername))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[norm]; ok {
+		delete(m.users, norm)
+		return nil
+	}
+	for k := range m.users {
+		if strings.EqualFold(m.users[k].Username, norm) {
+			delete(m.users, k)
+			break
+		}
+	}
+	return nil
+}
+
+// ---- Spec Prices ------------------------------------------------------------
+
+func (m *MemoryStore) UpsertSpecPrice(_ context.Context, price *SpecPriceRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	rec := *price
+	rec.InstanceType = strings.TrimSpace(rec.InstanceType)
+	if rec.InstanceType == "" {
+		rec.InstanceType = "*"
+	}
+	rec.ResourcePool = strings.TrimSpace(rec.ResourcePool)
+	rec.Metric = strings.TrimSpace(rec.Metric)
+	if rec.Currency == "" {
+		rec.Currency = "CNY"
+	}
+	if rec.ID == "" {
+		rec.ID = SpecPriceID(rec.InstanceType, rec.ResourcePool, rec.Metric)
+	}
+	if existing, ok := m.specPrices[rec.ID]; ok && !existing.CreatedAt.IsZero() {
+		rec.CreatedAt = existing.CreatedAt
+	} else if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	rec.UpdatedAt = now
+	m.specPrices[rec.ID] = rec
+	return nil
+}
+
+func (m *MemoryStore) GetSpecPrice(_ context.Context, id string) (*SpecPriceRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.specPrices[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := rec
+	return &cp, nil
+}
+
+func (m *MemoryStore) ListSpecPrices(_ context.Context, f *SpecPriceFilter) ([]SpecPriceRecord, error) {
+	if f == nil {
+		f = &SpecPriceFilter{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]SpecPriceRecord, 0, len(m.specPrices))
+	for id := range m.specPrices {
+		rec := m.specPrices[id]
+		if f.InstanceType != "" && rec.InstanceType != f.InstanceType {
+			continue
+		}
+		if f.ResourcePool != "" && rec.ResourcePool != f.ResourcePool {
+			continue
+		}
+		if f.Metric != "" && rec.Metric != f.Metric {
+			continue
+		}
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].InstanceType != out[j].InstanceType {
+			return out[i].InstanceType < out[j].InstanceType
+		}
+		if out[i].ResourcePool != out[j].ResourcePool {
+			return out[i].ResourcePool < out[j].ResourcePool
+		}
+		return out[i].Metric < out[j].Metric
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteSpecPrice(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.specPrices, id)
+	return nil
+}
+
+// ---- Workspaces -------------------------------------------------------------
 
 func (m *MemoryStore) UpsertWorkspace(_ context.Context, ws *WorkspaceRecord) error {
 	m.mu.Lock()
@@ -193,6 +377,8 @@ func (m *MemoryStore) DeleteWorkspace(_ context.Context, name string) error {
 	delete(m.workspaces, name)
 	return nil
 }
+
+// ---- Queues -----------------------------------------------------------------
 
 func (m *MemoryStore) UpsertQueue(_ context.Context, q *QueueRecord) error {
 	m.mu.Lock()
@@ -251,6 +437,8 @@ func (m *MemoryStore) DeleteQueue(_ context.Context, workspace, name string) err
 	delete(m.queues, QueueID(workspace, name))
 	return nil
 }
+
+// ---- Workloads --------------------------------------------------------------
 
 func (m *MemoryStore) UpsertWorkload(_ context.Context, wl *WorkloadRecord) error {
 	m.mu.Lock()
@@ -400,6 +588,8 @@ func (m *MemoryStore) ListTerminalBefore(_ context.Context, cutoff time.Time, li
 	return out, nil
 }
 
+// ---- Metering ---------------------------------------------------------------
+
 func (m *MemoryStore) UpsertMeteringRecord(_ context.Context, rec *MeteringRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -443,12 +633,8 @@ func (m *MemoryStore) ListMeteringRecords(_ context.Context, f *MeteringFilter) 
 	matched := make([]MeteringRecord, 0, len(m.metering))
 	for id := range m.metering {
 		rec := m.metering[id]
-		if f.TenantID != "" {
-			matchSelf := rec.TenantID == f.TenantID
-			matchChild := f.IncludeSubTenants && rec.ParentTenantID == f.TenantID
-			if !matchSelf && !matchChild {
-				continue
-			}
+		if f.TenantID != "" && rec.TenantID != f.TenantID {
+			continue
 		}
 		if f.Workspace != "" && rec.Workspace != f.Workspace {
 			continue
@@ -501,6 +687,8 @@ func (m *MemoryStore) ListMeteringRecords(_ context.Context, f *MeteringFilter) 
 	}
 	return page, nil
 }
+
+// ---- Idempotency ------------------------------------------------------------
 
 func (m *MemoryStore) GetIdempotency(_ context.Context, scope, key string, now time.Time) (*IdempotencyRecord, error) {
 	m.mu.RLock()

@@ -1,16 +1,20 @@
 # API 网关控制面、客户端与多集群联邦扩展设计（`hub/` & `cli/` & `web/`）
 
-> **默认架构基线（单集群优先 / `--mode=standalone`）**：随算力集群同部署的无状态 `kp-hub` API 网关 + 集群内全套自治 Operators（`charts/kp-cluster`）+ 按调用方身份 Kubernetes RBAC Impersonation + 数据面 15 分钟 Ed25519 STS 直连——**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**。
+> **双场景定位（私有化开箱部署 + 对外 API 对接 Layer 3 公有云）**：
+> - **私有化部署**：内置 Web 控制台、扁平多租户管理、三层权限分级（**超级管理员**管理租户/工作空间/用户/规格定价，**租户管理员**管理所属租户的用户/工作空间，**普通用户**管理授权工作空间负载）以及**按实例规格参考定价管理（`/v1/pricing`）与使用情况成本统计（`/v1/metering`）**；
+> - **对外 API（Layer 3 公有云对接）**：可通过 `--enable-console=false` 无头运行，统一暴露 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + OpenAPI 3.1、15 分钟 Ed25519 STS 令牌、`externalLabels` 透传以及**零定价纯物理计量 Outbox（`/v1/metering/records`）**。
 >
-> **可选多集群扩展（联邦模式 / `--mode=fleet`）**：当业务演进至跨机房 / 跨可用区异构算力调度、BYOC / 边缘单机 K3s 纳管或 B2B2B 渠道分销时，无缝切换为独立中心 `kp-hub` + `kp-cluster-agent` mTLS `:9443` 反向隧道 + 可选单 PostgreSQL 持久化底座（6 组核心表 + 自研水平触发声明式调谐引擎），对外 REST API、STS 令牌与 `kpctl` / MCP 体验 **100% 保持不变**。
+> **默认架构基线（单集群优先 / `--mode=standalone`）**：随算力集群同部署的 `kp-hub` API 网关 + 集群内全套自治 Operators（`charts/kp-cluster`）+ 按调用方身份 Kubernetes RBAC Impersonation + 数据面 15 分钟 Ed25519 STS 直连——**零外部数据库起步、零 `ManagedCluster` CRD、零反向隧道**（按需可挂载单套 PostgreSQL 持久化用户与规格定价）。
+>
+> **可选多集群扩展（联邦模式 / `--mode=fleet`）**：当业务演进至跨机房 / 跨可用区异构算力调度或 BYOC / 边缘单机 K3s 纳管时，无缝切换为独立中心 `kp-hub` + `kp-cluster-agent` mTLS `:9443` 反向隧道 + 可选单 PostgreSQL 持久化底座，对外 REST API、STS 令牌与 `kpctl` / MCP 体验 **100% 保持不变**。
 
 - **核心组件**：
   - `cmd/kp-hub`：多副本无状态 REST API 网关与内嵌控制台宿主（支持 `--mode=standalone` 单集群模式与 `--mode=fleet` 多集群联邦模式；注：出于历史兼容，`cmd/kp-hub` 与 `charts/kp-hub` 代码默认参数仍为 `fleet`，单集群随 `charts/kp-cluster` 部署时通过 `--set api.enabled=true --set agent.enabled=false` 显式启用 `standalone`）；
   - `cli/`（`cmd/kpctl` 命令行与内置 MCP Server）与 `web/`（编译期内嵌至 `kp-hub` 的 React 控制台）；
   - `cmd/kp-cluster-agent`（**多集群扩展组件**）：用于将防火墙后方的私有 K8s / BYOC / 单机 K3s 集群经 mTLS `:9443` 反向隧道接入中心 `kp-hub`。
 - **核心架构定位（平台唯一对外集成入口）**：
-  - 无论单集群还是多集群扩展，**所有内部研发团队、垂直 AI SaaS 平台及算力渠道分销商统一且仅通过 `kp-hub` 暴露的 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + OpenAPI 3.1 接口对外对接**（不提供 gRPC / ConnectRPC，底层 K8s Operator 与 CRD 不对外开放直连），同时持短效 Ed25519 STS 令牌直连边缘数据面；
-  - `kp-hub` 严守**“单集群零外部依赖起步、按需单 PostgreSQL 扩展、只做计量不做计价、大带宽数据流不经 Hub”**的工程边界。
+  - 无论单集群还是多集群扩展，**私有化终端用户与 Layer 3 公有云产品后端统一且仅通过 `kp-hub` 暴露的 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + OpenAPI 3.1 接口对外对接**（不提供 gRPC / ConnectRPC，底层 K8s Operator 与 CRD 不对外开放直连），同时持短效 Ed25519 STS 令牌直连边缘数据面；
+  - `kp-hub` 严守**“单集群零外部依赖起步、按需单 PostgreSQL 扩展、参考规格定价仅用于统计而原始物理流水零定价、大带宽数据流不经 Hub”**的工程边界。
 
 ---
 
@@ -20,7 +24,7 @@
 
 1. **单集群开箱即用与极简运维（首要目标）**：一套单集群智算平台只需安装 `charts/kp-cluster`（开启 `api.enabled=true, agent.enabled=false`），即可立即获得完整的租户工作空间、开发机、分布式训练、在线推理、容器镜像、存储、计量与可观测性 REST API 与内嵌控制台，**零外部数据库、零反向隧道、零额外中控集群**。
 2. **统一对外契约与屏蔽异构底层**：对外提供单一标准 RESTful JSON 领域模型，彻底隔离底层 Kubernetes CRD 演进、Kueue/Volcano 调度器与异构 GPU/RDMA 驱动细节；若团队仅有 2～3 个独立集群（如 dev / staging / prod）且无需跨集群聚合，只需使用 `kpctl config use-context` 切换独立单集群网关即可。
-3. **按需平滑升级多集群联邦（扩展目标）**：当需要统一纳管跨区域大型 GPU 集群（InfiniBand / RoCE）、防火墙后方单机 K3s 边缘节点或客户自带算力集群（BYOC）时，可平滑升级至 `kp-hub --mode=fleet` 并按需挂载单套 PostgreSQL 承载跨集群聚合、终态历史归档与两级商业租户（直客 / B2B2B 渠道分销），无需修改业务侧 API 集成代码。
+3. **按需平滑升级多集群联邦（扩展目标）**：当需要统一纳管跨区域大型 GPU 集群（InfiniBand / RoCE）、防火墙后方单机 K3s 边缘节点或客户自带算力集群（BYOC）时，可平滑升级至 `kp-hub --mode=fleet` 并按需挂载单套 PostgreSQL 承载跨集群聚合、终态历史归档、扁平租户/用户与规格定价持久化，无需修改上层 API 集成代码。
 4. **控制面保护与强一致性**：默认单集群模式下通过网关缓存与边缘 STS 离线验签避免大带宽数据流与高频观测冲击 `kube-apiserver`；在多集群扩展持久化模式下，进一步通过单库事务咨询锁与水平触发版本号对账，彻底卸载子集群终态批处理 CRD 并根除“孤儿 GPU 算力（漏计费）”与“配额死账”。
 
 ### 1.2 核心架构选型依据
@@ -29,7 +33,7 @@
 | :--- | :--- | :--- | :--- |
 | **直接暴露原始 K8s API** | ❌ 不采纳 | 无 | 业务方需直接适配复杂 CRD 与多套 kubeconfig；高并发 `LIST` 易打挂 `etcd`；无法统一做边缘 STS 令牌签发、租户隔离封装与平台级 API 演进。 |
 | **单集群无状态网关（`--mode=standalone`）** | ✅ **默认推荐基线**<br/>单套生产/研发智算集群，或靠 `kpctl` 多上下文切换的少量独立集群 | **零外部依赖**<br/>（仅依赖当前集群 K8s APIServer；多副本 HA 仅需共享 `api.sts.signingKeySecret`） | 极简部署与故障面收敛；直接调用集群内 `charts/kp-cluster` Operators，通过 per-caller K8s RBAC Impersonation 实施零信任鉴权；完整保留 `/v1` REST API、内嵌控制台与边缘 STS 直连。 |
-| **多集群联邦网关 + 可选单 PG 调谐引擎（`--mode=fleet`）** | 🔌 **可选扩展形态**<br/>跨地域多集群统一调度、BYOC / K3s 反向隧道纳管、海量批处理终态长期归档、B2B2B 多租户商业分销 | 独立 `kp-hub` + 可选**单套 PostgreSQL**<br/>（无 Redis / 无 Kafka / 无 Temporal） | 支持先以无库内存态接入多集群，再按需启用单套 PG 承载 6 组核心表与 300～500 行纯 Go 水平触发（Level-Triggered）版本号对账引擎，避开 Temporal 边沿触发与三重状态源负担。 |
+| **多集群联邦网关 + 可选单 PG 调谐引擎（`--mode=fleet`）** | 🔌 **可选扩展形态**<br/>跨地域多集群统一调度、BYOC / K3s 反向隧道纳管、海量批处理终态长期归档、私有化大型多机房或 Layer 3 公有云统一多集群底座 | 独立 `kp-hub` + 可选**单套 PostgreSQL**<br/>（无 Redis / 无 Kafka / 无 Temporal） | 支持先以无库内存态接入多集群，再按需启用单套 PG 承载扁平租户、用户、规格定价、路由队列、工作负载与计量流水及水平触发（Level-Triggered）版本号对账引擎。 |
 
 ---
 
@@ -89,9 +93,9 @@ graph TB
 
 ---
 
-## 3. 多集群扩展：联邦拓扑、两级商业租户与全局 `Workspace` / 集群锚定 `Queue` 模型
+## 3. 多集群扩展：联邦拓扑、扁平多租户与全局 `Workspace` / 集群锚定 `Queue` 模型
 
-> **扩展激活条件**：以下 §3～§6 仅在需要**跨机房/跨区域多集群统一控制面**、**BYOC / 单机 K3s 反向隧道纳管**、**海量终态批处理历史永久归档**或**两级商业多租户（B2B2B 分销）**时按需启用（部署 `charts/kp-hub` `--mode=fleet` + 各算力集群启用 `agent.enabled=true`）。其中，中心 PostgreSQL 亦可按需渐进接入（初期轻量化联邦可不配 `--database-url` 以内存态启动，商业化与大规模归档阶段接入单套 PostgreSQL）。
+> **扩展激活条件**：以下 §3～§6 在需要**跨机房/跨区域多集群统一控制面**、**BYOC / 单机 K3s 反向隧道纳管**或**海量终态批处理历史永久归档**时按需启用（部署 `charts/kp-hub` `--mode=fleet` + 各算力集群启用 `agent.enabled=true`）。其中，中心 PostgreSQL 亦可按需渐进接入（初期轻量化部署可不配 `--database-url` 以内存态启动，生产环境接入单套 PostgreSQL 持久化租户、用户、规格定价与工作负载归档）。
 
 ### 3.1 多集群联邦三层拓扑与 SSOT 切分铁律
 
@@ -99,22 +103,22 @@ graph TB
 
 ```mermaid
 graph TB
-    subgraph "调用方 (Web 控制台 / kpctl CLI & MCP / 第三方 SaaS 与算力分销平台)"
-        Clients["Web 控制台 · kpctl / AI Agent · 第三方 SaaS / 算力分销平台"]
+    subgraph "调用方 (私有化 Web 控制台 / kpctl CLI & MCP / Layer 3 公有云产品后端)"
+        Clients["Web 控制台 · kpctl / AI Agent · Layer 3 公有云产品后端"]
     end
 
     subgraph "中心聚合控制面：kp-hub --mode=fleet (多副本无状态)"
         direction LR
-        APIGW["API & IAM 网关层<br/>• AK/SK & OIDC 认证<br/>• 15min Ed25519 STS 签发 & JWKS<br/>• 咨询锁实时配额校验 & 亲和校验"]
+        APIGW["API & IAM 网关层<br/>• API Key / Password / OIDC 认证<br/>• 15min Ed25519 STS 签发 & JWKS<br/>• 三级权限校验 & 规格定价统计"]
         SyncEngine["多集群声明式调谐引擎 (Sync Engine)<br/>• Dispatcher (SKIP LOCKED + SSA 下发)<br/>• Informer Watcher (CAS 回写 + 故障归一)<br/>• 终态 5m 延迟 GC & 整点计量结算"]
     end
 
-    PG[("PostgreSQL (扩展持久化唯一事实源)<br/>• tenants / principals / iam_bindings<br/>• clusters / workspaces / queues<br/>• workloads / volumes / templates<br/>• metering_records")]
+    PG[("PostgreSQL (扩展持久化唯一事实源)<br/>• tenants / users / spec_prices<br/>• workspaces / queues / workloads<br/>• metering_records / idempotency_keys")]
 
     subgraph "自治算力集群 (Spoke: 标准 K8s / 单机 K3s / BYOC)"
         direction TB
         SpokeCtrl["[控制层] charts/kp-cluster (agent.enabled=true)<br/>Kueue (Cohort 借用 / 成组准入) + Volcano<br/>DevBox / Train / Infer / Image / Storage / Catalog Operators"]
-        EdgeDP["[直连数据面网关 (本地缓存 JWKS 离线验签，零中心库依赖)]<br/>• Edge SSH Gateway (sshpiperd 开发机终端直连)<br/>• Gateway API / Envoy (在线推理高并发流量与白标域名)<br/>• kp-o11y-gateway (VictoriaLogs / VictoriaMetrics)"]
+        EdgeDP["[直连数据面网关 (本地缓存 JWKS 离线验签，零中心库依赖)]<br/>• Edge SSH Gateway (sshpiperd 开发机终端直连)<br/>• Gateway API / Envoy (在线推理高并发流量)<br/>• kp-o11y-gateway (VictoriaLogs / VictoriaMetrics)"]
     end
 
     Clients -->|"1. 控制面 REST (/v1/*)"| APIGW
@@ -129,205 +133,93 @@ graph TB
 
 | 数据维度 | 唯一事实来源（SSOT） | 同步方向与闭环规则 |
 | :--- | :--- | :--- |
-| **集群、租户、Workspace、队列、IAM 凭证** | **PostgreSQL** | 仅存中心 PG；必要的 `Namespace`、镜像拉取 Secret 与 Kueue 队列由 Hub 单向推送至关联子集群。 |
-| **工作负载期望配置与控制意图** | **PostgreSQL (`spec` + `desired_gen`)** | **PG → Spoke K8s**。API 层仅在 PG 事务内修改期望态，严禁在 HTTP Handler 内直接同步调用 K8s API。 |
+| **集群、租户、用户、规格定价、Workspace、队列** | **PostgreSQL（或单集群本地 CRD + 内存/PG）** | 租户/用户/规格定价由 Hub 统一治理；必要的 `Namespace`、镜像拉取 Secret 与 Kueue 队列由 Hub 单向推送至关联子集群。 |
+| **工作负载期望配置与控制意图** | **PostgreSQL (`spec` + `desired_gen`)** | **PG → Spoke K8s**。API 层在 PG 事务内修改期望态，由 Dispatcher 幂等下发。 |
 | **工作负载运行期实时状态** | **Spoke K8s (`CRD Status`)** | **Spoke K8s → PG**。任务处于非终态时，以子集群自治 Operator 的调谐结果为准，单向回写至 PG。 |
-| **终态历史归档与秒级计量流水** | **PostgreSQL** | 任务进入终态（`SUCCEEDED`/`FAILED`/`CANCELED`）后在 PG 事务内冻结归档并生成账单，随后**主动清理子集群 CRD** 释放 `etcd`。 |
+| **终态历史归档与秒级计量流水** | **PostgreSQL** | 任务进入终态（`SUCCEEDED`/`FAILED`/`CANCELED`）后在 PG 事务内冻结归档并生成物理流水，随后**主动清理子集群 CRD** 释放 `etcd`。 |
 
-### 3.2 多租户身份域、全局 `Workspace` 与集群级 `Queue` 锚定模型
+### 3.2 扁平多租户、三层用户治理与全局 `Workspace` / 集群级 `Queue` 锚定模型
 
-- **身份主体（`Principal`）全局解耦**：自然人（`USER`，对接 OIDC / 本地账号）与机器凭证（`SERVICE_ACCOUNT`，对接 AK/SK）独立于单个租户存储，通过 `iam_bindings` 以 $M:N$ 关系绑定至 `PLATFORM`、`TENANT` 或 `WORKSPACE` 作用域。
-- **两级商业租户（`Tenant`）兼容直客与渠道分销**：
-  - **模式 A（SaaS 托管模式）**：1 个第三方垂直平台映射为 1 个 `DIRECT` 租户，其下游每个终端客户映射为 1 个独立的全局 `Workspace`，并通过 `external_labels` 透传业务侧订单与子客户标识。
-  - **模式 B（B2B2B 渠道分销模式）**：渠道商映射为批发型租户（`WHOLESALE`），可通过 API 自助开通归属于自己的下游企业子租户（`SUB_TENANT`，通过 `parent_tenant_id` 关联，数据库约束强制最大层级深度为 `1`），并支持配置白标自定义边缘域名模板（`custom_domain`）。
+- **扁平化租户（`Tenant`）模型**：单集群与多集群采用**完全一致的扁平组织模型**（无多层嵌套与渠道分销包袱），每个 `Tenant` 定义 `admins`（租户管理员列表）、`allowedResourcePools` / `allowedStoragePools`、`quota`、`status`（`ACTIVE` / `SUSPENDED`）与 `externalLabels`：
+  - **私有化部署**：每个部门、事业部或客户组织对应 1 个 `Tenant`，下挂多个项目 `Workspace` 与多个用户账号（`tenant_admin` / `user`）；
+  - **Layer 3 公有云对接**：公有云后端按需将客户账号映射为 `Tenant` 或 `Workspace`，并通过 `externalLabels` 透传业务订单/账号元数据。
+- **三层分级用户管理（`/v1/users`）**：
+  - **超级管理员（`platform_admin`）**：管理全部租户、工作空间、所有角色用户（含创建/启停/重置密码）、规格定价（`/v1/pricing`）与集群基础设施；
+  - **租户管理员（`tenant_admin`）**：管理所属租户内的用户（`tenant_admin` / `user`）与工作空间，不可创建/修改 `platform_admin` 或访问其他租户资源；
+  - **普通用户（`user`）**：仅访问授权工作空间内的开发机、训练、推理、沙箱、存储与用量统计。
 
 ```text
-Tenant (计费边界、合规冻结与批发总配额池)
-  └── Workspace (跨集群全局逻辑项目空间：统一成员 RBAC、全局 S3 数据集、镜像资产)
+Tenant (扁平组织边界：admins、资源池白名单、配额与级联冻结)
+  ├── Users (/v1/users: tenant_admin / user，支持 bcrypt 密码即时登录)
+  └── Workspace (跨集群全局逻辑项目空间：成员 RBAC、存储、镜像资产)
         ├── Queue 1 [绑定 bj01 集群 - RTX5090 池] ──► DevBox / 轻量调试任务
         └── Queue 2 [绑定 ulcb02 集群 - H100 IB 池] ──► 大规模分布式 TrainingJob
 ```
 
-1. **体验与确定性路由兼得**：算法团队或第三方下游客户只需维护 **1 个全局 `Workspace`**（在关联子集群自动物化确定性命名空间 `ws-{id}`）。管理员将不同物理集群的算力配额以 **`Queue`（队列）** 形式授权到该空间下；提交工作负载时只需指定 `queue`，系统即确定性推导出目标物理集群 `cluster_id`，无需在业务 URL 中硬编码集群路径。
+1. **体验与确定性路由兼得**：算法团队或上层业务只需维护逻辑 `Workspace`（在关联子集群自动物化确定性命名空间）。管理员将不同物理集群的算力配额以 **`Queue`（队列）** 形式授权到该空间下；提交工作负载时只需指定 `queue`，系统即确定性推导出目标物理集群 `cluster_id`。
 2. **存储亲和前置校验（Fail-Fast）**：
    - `GLOBAL_S3` 类型对象存储卷（对应子集群 `ObjectMount`）允许被同一 `Workspace` 下任意集群队列的任务挂载；
-   - `CLUSTER_LOCAL` 类型高性能并行文件卷或块盘（对应子集群 `SharedVolume` GPFS/Lustre/CephFS、`CloudDisk`、`PublicData`）强绑定具体 `cluster_id`。若提交任务所选 `Queue` 所在集群与挂载卷集群不一致，Hub API 直接同步返回 `400 INVALID_ARGUMENT`。
-3. **两级弹性配额与超卖复用**：每个 `Queue` 定义 `guaranteed_gpus`（保障算力）与 `burst_gpus`（弹性借用上限）。Hub 层通过 PG 事务咨询锁实时拦截总配额上限，子集群侧同步映射为 Kueue 的 `Cohort`（对应父级 Tenant 总池）与 `ClusterQueue`/`LocalQueue`（对应子级队列），安全实现第三方平台多客户错峰超卖。
-4. **只做计量（Metering），不做计价（Pricing）**：平台按精确秒级时长记录 `GPU 型号 × 卡数 × 秒数` 流水并原样附带 `external_labels`，由各第三方平台拉取流水后按自身商业策略（包月、阶梯价、算力券）计价扣费；当第三方平台判定欠费或违规时，可调用 `POST /v1/tenants/{tenant}:suspend` 触发底层基础设施一键阻断新建与存量停机执行机制。
+   - `CLUSTER_LOCAL` 类型高性能并行文件卷或块盘（对应子集群 `SharedVolume`、`CloudDisk`、`PublicData`）强绑定具体 `cluster_id`。若所选 `Queue` 所在集群与挂载卷集群不一致，Hub API 直接同步返回 `400 INVALID_ARGUMENT`。
+3. **规格定价统计与公有云纯物理流水双轨分离**：
+   - Hub 内置 `/v1/pricing` 管理各 `InstanceType`（支持可选 `ResourcePool` 覆盖与 `*` 默认兜底）的参考单价，专供 `/v1/metering` 生成按规格统计与估算费用（`byInstanceType`）；
+   - 面向 Layer 3 公有云的原始物理计量接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`、`/v1/tenants/{tenant}/meteringRecords`）严格不输出价格与金额字段，仅输出客观物理消耗事实与 `externalLabels`；当上层判定欠费或违规时，可调用 `POST /v1/tenants/{tenant}:suspend` 触发底层基础设施保盘冻结。
 
 ---
 
-## 4. 多集群扩展：可选单 PostgreSQL 核心存储模型设计（DDL）
+## 4. Hub 持久化存储模型（`hub/store/schema.sql`）
 
-仅在启用多集群持久化扩展（`--mode=fleet` + `--database-url`）时需要部署单套 PostgreSQL。采用**“核心检索列关系化 + 异构业务载荷 `JSONB` 化”**的单表多态设计，仅需 **6 组核心表**即可覆盖全平台多集群控制面状态：
+当配置 `--database-url` 时，Hub 使用单套 PostgreSQL（未配置时自动退回同语义内存存储 `store.NewMemory()`）。核心表结构与代码 `hub/store/schema.sql` 一一对应：
 
 ```sql
--- 1. 算力集群注册表 (兼容标准 K8s、单机 K3s 与反向隧道 BYOC)
-CREATE TABLE clusters (
-    id                   VARCHAR(36) PRIMARY KEY,               -- 如 cls-bj01
-    code                 VARCHAR(24) UNIQUE NOT NULL,           -- 集群短码，如 bj01
-    display_name         VARCHAR(128) NOT NULL,
-    connect_mode         VARCHAR(16) NOT NULL DEFAULT 'DIRECT', -- DIRECT | TUNNEL
-    kubeconfig_cipher    BYTEA,                                 -- AES-GCM 加密存储的连接凭证
-    ownership_tenant_id  VARCHAR(36),                           -- 为空表示平台自营池，非空表示租户 BYOC 独占集群
-    edge_endpoints       JSONB NOT NULL DEFAULT '{}',           -- {"ssh": "ssh.bj01...", "logs": "https://logs.bj01...", "metrics": "https://metrics.bj01...", "inferDomain": "*.infer.bj01..."}
-    capabilities         JSONB NOT NULL DEFAULT '{}',           -- GPU 型号列表、RDMA 类型 (IB/RoCE)、存储 StorageClass 映射
-    status               VARCHAR(20) NOT NULL DEFAULT 'ONLINE', -- ONLINE | DRAINING | OFFLINE
-    last_heartbeat_at    TIMESTAMPTZ,
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+-- 1. 扁平租户表
+CREATE TABLE IF NOT EXISTS tenants (
+    id                     TEXT PRIMARY KEY,
+    slug                   TEXT UNIQUE NOT NULL,
+    display_name           TEXT NOT NULL DEFAULT '',
+    admins                 JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_resource_pools JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_storage_pools  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    quota                  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status                 TEXT NOT NULL DEFAULT 'ACTIVE',     -- ACTIVE | SUSPENDED
+    suspend_reason         TEXT NOT NULL DEFAULT '',
+    external_labels        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 2. 租户表 (统一支持直客、批发渠道商与下游子租户)
-CREATE TABLE tenants (
-    id                   VARCHAR(36) PRIMARY KEY,               -- 如 tnt-8a9b2c
-    slug                 VARCHAR(63) UNIQUE NOT NULL,           -- API 路径标识: tenants/{slug}
-    display_name         VARCHAR(128) NOT NULL,
-    tenant_type          VARCHAR(20) NOT NULL DEFAULT 'DIRECT', -- DIRECT | WHOLESALE | SUB_TENANT
-    parent_tenant_id     VARCHAR(36) REFERENCES tenants(id),
-    custom_domain        VARCHAR(255),                          -- 白标自定义边缘域名模板
-    wholesale_quotas     JSONB NOT NULL DEFAULT '{}',           -- 渠道商在各集群/资源池的批发总卡数上限
-    status               VARCHAR(20) NOT NULL DEFAULT 'ACTIVE', -- ACTIVE | SUSPENDED
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CONSTRAINT chk_single_hierarchy CHECK (parent_tenant_id IS NULL OR tenant_type = 'SUB_TENANT')
+-- 2. 平台与租户用户表 (bcrypt 密码摘要，不向 JSON 响应泄露)
+CREATE TABLE IF NOT EXISTS users (
+    id            TEXT PRIMARY KEY,
+    username      TEXT UNIQUE NOT NULL,
+    display_name  TEXT NOT NULL DEFAULT '',
+    email         TEXT NOT NULL DEFAULT '',
+    role          TEXT NOT NULL DEFAULT 'user',                -- platform_admin | tenant_admin | user
+    tenant_id     TEXT NOT NULL DEFAULT '',
+    workspaces    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    clusters      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    groups        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    password_hash TEXT NOT NULL DEFAULT '',
+    disabled      BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 3. 身份主体与 RBAC 绑定表
-CREATE TABLE principals (
-    id                   VARCHAR(36) PRIMARY KEY,               -- usr-xxx 或 sa-xxx
-    kind                 VARCHAR(20) NOT NULL,                  -- USER | SERVICE_ACCOUNT
-    subject              VARCHAR(255) UNIQUE NOT NULL,          -- OIDC sub 或 AccessKey ID
-    secret_hash          VARCHAR(255),                          -- SecretKey 哈希 (Argon2id/Bcrypt)
-    owner_tenant_id      VARCHAR(36) REFERENCES tenants(id),
-    status               VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+-- 3. 规格参考定价表 (仅用于 Hub 使用情况统计与成本估算)
+CREATE TABLE IF NOT EXISTS spec_prices (
+    id            TEXT PRIMARY KEY,                            -- [{resource_pool}:]{instance_type}:{metric}
+    instance_type TEXT NOT NULL,                               -- 实例规格名或 '*' 默认通配
+    resource_pool TEXT NOT NULL DEFAULT '',
+    metric        TEXT NOT NULL,                               -- gpu-hour / cpu-hour / memory-gb-hour / storage-gb-hour / token-1k
+    unit_price    NUMERIC(20, 6) NOT NULL,
+    currency      TEXT NOT NULL DEFAULT 'CNY',
+    description   TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE iam_bindings (
-    principal_id         VARCHAR(36) NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
-    scope_type           VARCHAR(20) NOT NULL,                  -- PLATFORM | TENANT | WORKSPACE
-    scope_id             VARCHAR(36) NOT NULL,
-    role                 VARCHAR(40) NOT NULL,                  -- 如 tenant.admin, tenant.reseller, workspace.developer
-    PRIMARY KEY (principal_id, scope_type, scope_id, role)
-);
-
--- 4. 全局工作空间与集群锚定队列表
-CREATE TABLE workspaces (
-    id                   VARCHAR(36) PRIMARY KEY,               -- 如 ws-4f5e6d
-    name                 VARCHAR(63) UNIQUE NOT NULL,           -- API 路径标识: workspaces/{name}
-    display_name         VARCHAR(128) NOT NULL,
-    tenant_id            VARCHAR(36) NOT NULL REFERENCES tenants(id),
-    k8s_namespace        VARCHAR(63) UNIQUE NOT NULL,           -- 确定性命名: ws-{id}
-    external_labels      JSONB NOT NULL DEFAULT '{}',           -- 第三方业务透传标签
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE queues (
-    id                   VARCHAR(36) PRIMARY KEY,               -- 如 que-7c8d9e
-    workspace_id         VARCHAR(36) NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    name                 VARCHAR(63) NOT NULL,                  -- 空间内唯一队列名，如 bj01-h100-ib
-    cluster_id           VARCHAR(36) NOT NULL REFERENCES clusters(id),
-    resource_pool        VARCHAR(63) NOT NULL,                  -- 节点池选择器标识 (对应子集群 ResourcePool)
-    guaranteed_gpus      INT NOT NULL DEFAULT 0,
-    burst_gpus           INT NOT NULL DEFAULT 0,
-    priority_class       VARCHAR(32) NOT NULL DEFAULT 'NORMAL',
-    desired_gen          BIGINT NOT NULL DEFAULT 1,             -- 驱动 Namespace 与 Kueue LocalQueue 异步同步
-    synced_gen           BIGINT NOT NULL DEFAULT 0,
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (workspace_id, name)
-);
-
--- 5. 存储卷声明与应用模板表
-CREATE TABLE volumes (
-    id                   VARCHAR(36) PRIMARY KEY,
-    workspace_id         VARCHAR(36) NOT NULL REFERENCES workspaces(id),
-    name                 VARCHAR(63) NOT NULL,
-    scope                VARCHAR(20) NOT NULL,                  -- GLOBAL_S3 | CLUSTER_LOCAL
-    cluster_id           VARCHAR(36) REFERENCES clusters(id),   -- CLUSTER_LOCAL 时必填
-    capacity_gib         INT NOT NULL DEFAULT 0,
-    backend_spec         JSONB NOT NULL,                        -- S3 Bucket/Prefix 或底层 StorageClass/PVC 映射参数
-    desired_gen          BIGINT NOT NULL DEFAULT 1,
-    synced_gen           BIGINT NOT NULL DEFAULT 0,
-    phase                VARCHAR(20) NOT NULL DEFAULT 'PENDING',
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (workspace_id, name)
-);
-
-CREATE TABLE templates (
-    id                   VARCHAR(36) PRIMARY KEY,
-    slug                 VARCHAR(63) UNIQUE NOT NULL,
-    owner_tenant_id      VARCHAR(36) REFERENCES tenants(id),    -- 为空则为平台公共模板
-    display_name         VARCHAR(128) NOT NULL,
-    manifest_spec        JSONB NOT NULL,                        -- 参数 Schema 及展开后的 Volume + Workload 蓝图
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
--- 6. 核心统一工作负载表与秒级计量流水表
-CREATE TABLE workloads (
-    uid                  VARCHAR(48) PRIMARY KEY,               -- 如 trj-bj01-9f8e7d6c (直接作为 K8s CRD metadata.name)
-    kind                 VARCHAR(24) NOT NULL,                  -- DEV_BOX | TRAINING_JOB | INFERENCE_SERVICE | IMAGE_BUILD_JOB (可扩展 TRAIN_JOB_GROUP | BENCHMARK_SUITE | RL_JOB | SANDBOX_CLAIM)
-    tenant_id            VARCHAR(36) NOT NULL REFERENCES tenants(id),
-    workspace_id         VARCHAR(36) NOT NULL REFERENCES workspaces(id),
-    queue_id             VARCHAR(36) NOT NULL REFERENCES queues(id),
-    cluster_id           VARCHAR(36) NOT NULL REFERENCES clusters(id),
-    name                 VARCHAR(63) NOT NULL,                  -- 业务侧资源名
-
-    -- 算力占用核心统计列 (用于免维护账本的实时 SUM 聚合)
-    accelerator_model    VARCHAR(32) NOT NULL DEFAULT '',
-    accelerator_count    INT NOT NULL DEFAULT 0,                -- 总加速卡数 (副本数 * 单副本卡数)
-    cpu_milli            BIGINT NOT NULL DEFAULT 0,
-    memory_mib           BIGINT NOT NULL DEFAULT 0,
-    is_active            BOOLEAN NOT NULL DEFAULT TRUE,         -- 占用配额的活跃标记，进入终态或关机时置为 FALSE
-
-    -- 声明式调谐状态机核心字段
-    desired_state        VARCHAR(20) NOT NULL DEFAULT 'PRESENT', -- PRESENT | STOPPED | DELETED | GC_CLEANUP
-    desired_gen          BIGINT NOT NULL DEFAULT 1,             -- 每次意图变更自增 1
-    synced_gen           BIGINT NOT NULL DEFAULT 0,             -- 目标 K8s 集群确认对齐的版本号
-    sync_attempts        INT NOT NULL DEFAULT 0,
-    next_sync_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
-    -- 领域模型载荷与运行态投影
-    spec                 JSONB NOT NULL,                        -- 对外标准请求 Spec
-    phase                VARCHAR(24) NOT NULL DEFAULT 'QUEUED', -- QUEUED | PROVISIONING | RUNNING | STOPPED | SUCCEEDED | FAILED | CANCELED
-    diagnosis_code       VARCHAR(48) NOT NULL DEFAULT 'OK',     -- 标准化故障码: OOM_KILLED / IMAGE_AUTH_FAILED / NCCL_TIMEOUT / RDMA_DEVICE_ERROR 等
-    status               JSONB NOT NULL DEFAULT '{}',           -- 副本状态、K8s ObservedGeneration、暴露端点等
-    external_labels      JSONB NOT NULL DEFAULT '{}',
-
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    started_at           TIMESTAMPTZ,
-    last_metered_at      TIMESTAMPTZ,                           -- 上次切分计量账单的时间水位
-    finished_at          TIMESTAMPTZ,
-    UNIQUE (workspace_id, kind, name)
-);
-
--- 性能关键索引：仅索引待同步的少量行，使后台轮询成本趋近于 O(1)
-CREATE INDEX idx_workloads_pending_sync ON workloads (next_sync_at)
-    WHERE desired_gen != synced_gen;
-
--- 配额实时聚合与多租户列表检索索引
-CREATE INDEX idx_workloads_active_quota ON workloads (queue_id, tenant_id)
-    WHERE is_active = TRUE;
-CREATE INDEX idx_workloads_tenant_list ON workloads (tenant_id, workspace_id, kind, created_at DESC);
-CREATE INDEX idx_workloads_ext_labels ON workloads USING GIN (external_labels);
-
--- 计量账单切片表 (Append-Only 幂等写入)
-CREATE TABLE metering_records (
-    record_id            VARCHAR(64) PRIMARY KEY,               -- 幂等键: {workload_uid}_{window_start_unix}
-    tenant_id            VARCHAR(36) NOT NULL,
-    parent_tenant_id     VARCHAR(36),
-    workspace_id         VARCHAR(36) NOT NULL,
-    cluster_id           VARCHAR(36) NOT NULL,
-    workload_uid         VARCHAR(48) NOT NULL,
-    workload_kind        VARCHAR(24) NOT NULL,
-    resource_type        VARCHAR(32) NOT NULL,                  -- 如 NVIDIA_H100_80GB / STORAGE_LUSTRE_GIB
-    quantity             NUMERIC(12, 2) NOT NULL,               -- 卡数或容量 (高精度定点数，严禁 float64)
-    usage_seconds        BIGINT NOT NULL,                       -- 窗口内精确运行秒数
-    window_start         TIMESTAMPTZ NOT NULL,
-    window_end           TIMESTAMPTZ NOT NULL,
-    external_labels      JSONB NOT NULL DEFAULT '{}',
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_at ASC, record_id ASC);
+-- 4. 工作空间与跨集群锚定路由队列表 (workspaces / queues)
+-- 5. 统一工作负载期望与终态归档表 (workloads，含 idx_workloads_pending_sync 部分索引)
+-- 6. 原始物理计量流水表 (metering_records，严格不含 unit_price/amount/currency) 与 24h 幂等键表 (idempotency_keys)
 ```
 
 ---
@@ -340,13 +232,13 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 
 当客户端调用 `POST /v1/workspaces/{ws}/trainingJobs` 等写接口提交任务时：
 1. 开启 PostgreSQL 本地事务，校验租户状态 `tenants.status == 'ACTIVE'`，并校验挂载的所有 `CLUSTER_LOCAL` 存储卷与目标 `Queue` 属于同一 `cluster_id`（不一致直接同步返回 `400 INVALID_ARGUMENT`）。
-2. **零死账配额校验**：执行 `SELECT pg_advisory_xact_lock(hashtext(queue_id))` 获取队列级事务咨询锁（若属渠道商子租户 `SUB_TENANT`，按固定字典序同时锁住父租户批发池 ID 防止死锁），随后实时聚合当前活跃算力：
+2. **零死账配额校验**：执行 `SELECT pg_advisory_xact_lock(hashtext(queue_id))` 获取队列级事务咨询锁，随后实时聚合当前活跃算力：
    ```sql
    SELECT COALESCE(SUM(accelerator_count), 0)
    FROM workloads
    WHERE queue_id = $1 AND is_active = TRUE;
    ```
-   校验 `当前活跃卡数 + 本次申请卡数 <= burst_gpus`（以及父租户 `wholesale_quotas` 上限）。由于不维护单独的加减法计数器列，任何任务崩溃、关机或取消只需将 `is_active` 置为 `FALSE`，配额即刻自动释放，绝无死账泄漏。
+   校验 `当前活跃卡数 + 本次申请卡数 <= burst_gpus`。由于不维护单独的加减法计数器列，任何任务崩溃、关机或取消只需将 `is_active` 置为 `FALSE`，配额即刻自动释放，绝无死账泄漏。
 3. 插入 `workloads` 记录（`desired_gen = 1, synced_gen = 0, phase = 'QUEUED'`），并在同一事务内执行 `NOTIFY workload_sync` 唤醒调谐协程，提交事务后立即返回 `201 Created`。
 
 ### 5.2 下行同步（Dispatcher）：无锁并发抢占 + Server-Side Apply
@@ -426,23 +318,23 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 | **训练 & 推理**（开发机、自定义任务、推理服务） | **训练 & 推理** | `开发机`、`自定义任务`、`任务组`、`推理服务` | `DevBox`、`TrainJob`、`TrainJobGroup`、`InferService` 全生命周期、Pod `:logs`、`:commitImage`/`:resize`、`:scale`/`:rollout` | 同语义接口，跨集群提交并由 Sync Engine 调谐（终态保留历史记录） |
 | **实验 `Beta`** | **实验 `Beta`** | `强化学习`、`AI 沙箱`（子标签：`沙箱申请` / `沙箱池` / `沙箱实例`）、`评测任务` | `RLJob`、`SandboxClaim`（`:exec`/`:release`）、`SandboxPool`（热池水位）、`Sandbox`、`BenchmarkSuite` | 同语义接口按集群管理 |
 | **资产**（镜像、模型、数据集、存储） | **资产** | `镜像中心`（`集群镜像` / `镜像仓库` / `镜像构建` / `仓库凭证`）、`模型与数据集`（`模型` / `模型版本` / `数据集` / `数据集版本`）、`公开数据`、`存储挂载`（`共享存储` / `云盘` / `对象挂载`） | `ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`Model`/`Dataset`/`PublicData`、`SharedVolume`（类 vePFS）/`CloudDisk`/`ObjectMount`（类 TOS） | 支持 `ImageBuild` 跨集群仓库 `replicateTo` 复制与多集群镜像同步 |
-| **资源**（资源组、队列、工作空间、租户） | **资源** | `队列管理`、`资源组`（`资源组` / `实例规格`）、`工作空间`、`租户管理`（仅超级管理员/租户管理员可见） | Kueue `Queue`、`ResourcePool`（含 `startableCounts`）、`InstanceType`、`Workspace`、单集群 `Tenant` CRD（`DIRECT`） | `/v1/tenants` 两级联邦租户（`DIRECT`/`WHOLESALE`/`SUB_TENANT` + 自定义域名 + 挂起影响面审计）、`/v1/workspaces/{ws}/routingQueues` 跨集群路由队列 |
-| **管理**（计量、网关、全局配置） | **管理** | `资源用量`、`SSH 密钥`、`接入网关`（`SSH 路由` / `SSH 网关` / `用量记录`）、`全局配置` | `Metering` 物理用量汇总、`SSHKey`/`SSHRoute`/`SSHGateway`/`UsageRecord`、账号/SSO/API Key、中英文/黑白主题、能力边界矩阵 | 跨集群 `Metering` 聚合与 `/v1/tenants/{tenant}/meteringRecords` 导出 |
+| **资源**（资源组、队列、工作空间、租户、用户） | **资源** | `队列管理`、`资源组`（`资源组` / `实例规格`）、`工作空间`、`租户管理`、`用户管理`（仅超级管理员/租户管理员可见） | Kueue `Queue`、`ResourcePool`、`InstanceType`、`Workspace`、扁平 `Tenant` CRD、`/api/v1/users` 用户管理 | 统一扁平 `/v1/tenants` 联邦租户、`/api/v1/users` 用户管理、`/v1/workspaces/{ws}/routingQueues` 跨集群路由队列 |
+| **管理**（用量与规格定价、网关、全局配置） | **管理** | `用量与定价`（`使用情况统计` / `规格定价管理`）、`接入网关`（`SSH 密钥` / `SSH 路由` / `SSH 网关` / `用量流水`）、`全局配置` | 按规格用量统计与估算费用（`byInstanceType`）、`/api/v1/pricing` 规格定价管理、`SSHKey`/`SSHRoute`/`SSHGateway`/`UsageRecord`、账号/SSO/API Key | 跨集群 `Metering` 聚合成本统计与 `/v1/tenants/{tenant}/meteringRecords` 原始物理流水导出 |
 
 #### 2. 三层权限角色与作用域切换（RBAC）
 
-- **超级管理员（`platform_admin`）**：可切换全局/指定租户与工作空间；独享租户全生命周期管理（L1 `Tenant` CRD / L2 联邦 `DIRECT`·`WHOLESALE`·`SUB_TENANT`）、集群级基础设施变更（`ResourcePool`、`InstanceType`、`ImageRegistry`、`SSHGateway`）及跨集群联邦管理。
-- **租户管理员（`tenant_admin`）**：只读查看所属租户配置，可管理所管租户下的 `Workspace`（配额/成员/资源池/路由队列），支持在授权租户与工作空间之间切换。
+- **超级管理员（`platform_admin`）**：可切换全局/指定租户与工作空间；管理全部租户、工作空间、全平台用户（`/v1/users`）、规格定价（`/v1/pricing`）、集群级基础设施（`ResourcePool`、`InstanceType`、`ImageRegistry`、`SSHGateway`）及跨集群联邦管理。
+- **租户管理员（`tenant_admin`）**：只读查看所属租户配置，可管理所管租户内的用户（`/v1/users`，不可操作超级管理员或跨租户用户）与 `Workspace`（配额/成员/资源池/路由队列），支持在授权租户与工作空间之间切换。
 - **普通用户（`user`）**：聚焦常规资源与负载管理（开发机、训练、推理服务、强化学习、AI 沙箱、资产与存储、SSH 密钥与资源用量），可在授权工作空间间切换，隐藏全局基础设施写入口与不可见的页内子标签以避免无谓 403/400。
 
 #### 3. 当前实现限制与分层能力边界（控制台显式透明呈现）
 
 为避免过度承诺或伪造假数据，控制台在对应视图与「设置 → 平台架构与能力边界」中明确遵循以下限制：
 
-1. **纯物理计量，不含计费/钱包/价格**：Layer 1 与 Layer 2 仅采集并展示高精度物理资源消耗（`UsageRecord` / `metering_records`），单价、余额、账单发票与欠费扣款归属 Layer 3 商业平台。
+1. **参考规格定价仅用于使用统计，不内置商业钱包/发票**：Hub 通过 `/v1/pricing` 提供按实例规格的参考单价配置，专供 `/v1/metering`（`byInstanceType`）展示内部用量与估算成本；面向 Layer 3 公有云对接的原始物理计量接口（`/v1/metering/records` 等）严格零定价，钱包余额、充值、优惠券、账单发票与扣款归属 Layer 3 公有云产品。
 2. **不经 Hub 代理 Prometheus/Grafana 曲线与单卡温度**：Hub 控制面仅聚合 `ResourcePool` 容量、Pod 计数与 `/v1/inventory` 离散可启动槽位；高吞吐指标图表与日志大流由边缘 `kp-o11y-gateway` 凭 15 分钟 Ed25519 STS JWT 直连，控制台仅代理容器实时 `:logs` 文本查看。
 3. **无内置 WebIDE / RDP 反向代理与深度诊断套件**：`DevBox` 提供 SSH 端点（`status.sshEndpoint`）与镜像固化（`:commitImage`），`SandboxClaim` 提供命令执行（`:exec`）；MLP 中的 WebIDE 代理、Hang 检测、Py-spy 采样、故障节点提报与在线压测引擎暂不在 `kp-hub` 实现范围，控制台以标准化 `diagnosisCode`、容器日志与生命周期动作覆盖核心运维闭环。
-4. **Layer 1 与 Layer 2 接口分界**：单集群 `standalone` 模式下，`/v1/clusters:join`、`/v1/workspaces/{ws}/routingQueues` 及两级 `WHOLESALE`/`SUB_TENANT` 租户后端返回 `501 STANDALONE_MODE`；控制台基于 `/api/v1/version` 的 `mode` 字段自动切换双模视图并在单集群下以温和提示说明边界。
+4. **Layer 1 与 Layer 2 接口分界**：单集群 `standalone` 模式下，多集群专用接口 `/v1/clusters:join` 与 `/v1/workspaces/{ws}/routingQueues` 返回 `501 STANDALONE_MODE`；租户（`/v1/tenants`）、用户（`/v1/users`）与规格定价（`/v1/pricing`）在单集群与多集群模式下统一可用。
 
 #### 4. 视觉设计系统与控制台框架（与登录后火山引擎 MLP / Arco Design 1:1 对齐）
 
@@ -458,4 +350,4 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 | :--- | :--- |
 | **阶段一（M1：单集群控制面与核心开发/训练闭环）** | • 单集群随 `charts/kp-cluster`（`api.enabled=true, agent.enabled=false`）开箱落地无状态 `kp-hub --mode=standalone`、Fail-Closed 认证、RBAC Impersonation、15 分钟 Ed25519 STS（`/.well-known/jwks.json`）及内嵌 Web 控制台 / `kpctl` / MCP。<br>• 打通 `Workspace` / Kueue 队列、存储卷、`DevBox`（边缘 SSH Gateway）与 `TrainingJob` 全生命周期及集群本地 `modules/metering` 计量与可观测性闭环。 |
 | **阶段二（M2：容器镜像闭环与在线推理服务）** | • 对接 `modules/image` 镜像构建算子，支持 `DevBox` 在线环境一键固化提交镜像（`:commitImage`）与跨节点预热（`:prewarm`）。<br>• 接入 `InferenceService` 与集群边缘推理网关，支持多副本弹性扩缩容、Scale-to-Zero、金丝雀灰度与自定义域名映射。 |
-| **阶段三（M3：可选多集群联邦与商业化分销扩展）** | • 启用独立 `kp-hub --mode=fleet`、单套 PostgreSQL 6 组核心表与水平触发 Sync Engine（含终态 5 分钟延迟 CRD 自动卸载），提供跨集群聚合、`/v1/templates` 一键模板编排、两级商业租户（`WHOLESALE`/`SUB_TENANT`）与白标域名。<br>• 上线中心 `metering_records` 秒级计量结算接口（`GET /v1/tenants/{tenant}/meteringRecords`）及租户一键冻结/恢复风控（`:suspend`/`:resume`），并支持单机 K3s 算力节点与 BYOC 集群通过 `kp-cluster-agent` 反向隧道即插即用接入。 |
+| **阶段三（M3：可选多集群联邦扩展与 Layer 3 公有云对接）** | • 启用独立 `kp-hub --mode=fleet`、单套 PostgreSQL 持久化（`tenants`/`users`/`spec_prices`/`workspaces`/`queues`/`workloads`/`metering_records`/`idempotency_keys`）与水平触发 Sync Engine（含终态 5 分钟延迟 CRD 自动卸载），提供跨集群聚合、扁平租户与用户管理及规格定价成本统计。<br>• 提供中心 `metering_records` 零定价物理流水导出接口（`GET /v1/tenants/{tenant}/meteringRecords`）及租户一键冻结/恢复风控（`:suspend`/`:resume`）供 Layer 3 公有云产品对接，并支持单机 K3s 算力节点与 BYOC 集群通过 `kp-cluster-agent` 反向隧道即插即用接入。 |

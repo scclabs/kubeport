@@ -35,9 +35,9 @@ rules:
   - apiGroups: ["workspace.scclabs.dev"]
     resources: ["instancetypes", "resourcepools", "workspaces"]
     verbs: ["get", "list", "watch"]
-  # Read-only pod summary for /api/v1/clusters/{name}/overview.
+  # Read-only pod summary and node hardware probing for overview & pricing auto-sync.
   - apiGroups: [""]
-    resources: ["pods"]
+    resources: ["pods", "nodes"]
     verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

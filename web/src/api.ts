@@ -941,6 +941,21 @@ export function upsertSpecPrice(input: SpecPriceInput): Promise<SpecPrice> {
   });
 }
 
+/** syncSpecPrices probes cluster hardware and seeds Volcengine reference prices (Platform Admin only). */
+export function syncSpecPrices(overwrite = false): Promise<{
+  source: string;
+  created: number;
+  updated: number;
+  skipped: number;
+  items: SpecPrice[];
+  total: number;
+}> {
+  return requestJSON("/api/v1/pricing?action=sync", undefined, {
+    method: "POST",
+    body: { overwrite },
+  });
+}
+
 /** deleteSpecPrice deletes a spec price entry by id (Platform Admin only). */
 export function deleteSpecPrice(id: string): Promise<{ deleted: boolean; id: string }> {
   return requestJSON<{ deleted: boolean; id: string }>(

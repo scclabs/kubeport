@@ -12,16 +12,18 @@ import {
   deleteSpecPrice,
   listFull,
   listSpecPrices,
+  syncSpecPrices,
   upsertSpecPrice,
   usageTotals,
   type SpecPrice,
 } from "../api";
-import { href, navigate } from "../router";
+import { href } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { ViewProps } from "../viewprops";
 import {
   ActionFilterBar,
+  CardSubTabs,
   Empty,
   InlineFilterTabs,
   Metric,
@@ -30,7 +32,7 @@ import {
   Pill,
   timeAgo,
 } from "../ui";
-import { CloseIcon, PlusIcon } from "../icons";
+import { CloseIcon, PlusIcon, RefreshIcon } from "../icons";
 import { useI18n } from "../i18n";
 import { notify } from "../toast";
 
@@ -40,9 +42,10 @@ type MeteringSubTab = "usage" | "pricing";
 const METRIC_OPTIONS = [
   "gpu-hour",
   "cpu-hour",
-  "memory-gb-hour",
-  "storage-gb-hour",
-  "token-1k",
+  "storage-gib-hour",
+  "registry-gib",
+  "object-gib",
+  "sandbox-second",
 ];
 
 function isoDate(d: Date): string {
@@ -74,14 +77,6 @@ export function MeteringView({ route, fleet, workspace }: ViewProps) {
   const subTab: MeteringSubTab = route.tab === "pricing" ? "pricing" : "usage";
   const activeCluster = fleet.clusters[0]?.name ?? fleet.version?.cluster;
 
-  const switchSubTab = (next: MeteringSubTab) => {
-    navigate({
-      view: "metering",
-      tab: next === "pricing" ? "pricing" : undefined,
-      workspace: workspace || undefined,
-    });
-  };
-
   return (
     <div className="pane-scroll">
       <PageHeader
@@ -104,26 +99,23 @@ export function MeteringView({ route, fleet, workspace }: ViewProps) {
         }
       />
 
-      <div className="ve-subtabs" role="tablist" aria-label={t("metering.title")}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === "usage"}
-          className={`ve-subtab ${subTab === "usage" ? "active" : ""}`.trim()}
-          onClick={() => switchSubTab("usage")}
-        >
-          {t("metering.tabUsage")}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === "pricing"}
-          className={`ve-subtab ${subTab === "pricing" ? "active" : ""}`.trim()}
-          onClick={() => switchSubTab("pricing")}
-        >
-          {t("metering.tabPricing")}
-        </button>
-      </div>
+      <CardSubTabs
+        ariaLabel={t("metering.title")}
+        items={[
+          {
+            id: "usage",
+            label: t("metering.tabUsage"),
+            active: subTab === "usage",
+            hrefUrl: href({ view: "metering", workspace: workspace || undefined }),
+          },
+          {
+            id: "pricing",
+            label: t("metering.tabPricing"),
+            active: subTab === "pricing",
+            hrefUrl: href({ view: "metering", tab: "pricing", workspace: workspace || undefined }),
+          },
+        ]}
+      />
 
       {subTab === "pricing" ? (
         <SpecPricingTab
@@ -356,6 +348,17 @@ function SpecPricingTab({
     },
   );
 
+  const syncMut = useMutation(
+    async (overwrite: boolean) => syncSpecPrices(overwrite),
+    (res) => {
+      notify(
+        t("pricing.syncedToast", { created: res.created, skipped: res.skipped }),
+        "success",
+      );
+      list.reload();
+    },
+  );
+
   const items = list.data?.items ?? [];
 
   const knownSpecs = useMemo(
@@ -384,6 +387,7 @@ function SpecPricingTab({
       <Notice kind="info" message={t("pricing.hint")} />
 
       {removeMut.error ? <Notice kind="error" message={errorLine(removeMut.error)} /> : null}
+      {syncMut.error ? <Notice kind="error" message={errorLine(syncMut.error)} /> : null}
       {list.error ? (
         <Notice
           kind="warning"
@@ -395,17 +399,28 @@ function SpecPricingTab({
       <ActionFilterBar
         left={
           canManage ? (
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => {
-                setEditing(null);
-                setCreating(true);
-              }}
-            >
-              <PlusIcon />
-              <span>{t("pricing.newBtn")}</span>
-            </button>
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  setEditing(null);
+                  setCreating(true);
+                }}
+              >
+                <PlusIcon />
+                <span>{t("pricing.newBtn")}</span>
+              </button>
+              <button
+                type="button"
+                className="btn outline-primary"
+                disabled={syncMut.pending}
+                onClick={() => syncMut.run("sync", false)}
+              >
+                <RefreshIcon spin={syncMut.pending} />
+                <span>{syncMut.pending ? t("pricing.syncing") : t("pricing.syncBtn")}</span>
+              </button>
+            </div>
           ) : (
             <Pill label={t("common.readOnly")} />
           )

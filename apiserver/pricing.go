@@ -173,6 +173,10 @@ func (s *Server) v1Pricing(w http.ResponseWriter, r *http.Request) {
 				"use a platform-admin credential"))
 			return
 		}
+		if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("action")), "sync") {
+			s.syncSpecPrices(w, r)
+			return
+		}
 		s.withIdempotency(w, r, s.upsertSpecPrice)
 
 	default:

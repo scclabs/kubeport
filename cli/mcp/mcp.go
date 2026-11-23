@@ -177,12 +177,12 @@ func MCPTools() []Tool {
 	return []Tool{
 		{
 			Name:        "kp_cluster_list",
-			Description: "List every kubeport compute cluster with region, connection mode, health and enabled capabilities. Call this first to discover valid --cluster values.",
+			Description: "Return the compute cluster's region, health, Kubernetes version, and enabled capabilities.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
 			Name:        "kp_instancetype_list",
-			Description: "List instance types with the number of instances startable right now in each cluster. Use before submitting a job so the request matches real free capacity.",
+			Description: "List instance types with the number of instances startable right now in the cluster. Use before submitting a job so the request matches real free capacity.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
@@ -196,8 +196,7 @@ func MCPTools() []Tool {
 					"image":                map[string]any{"type": "string"},
 					"instanceType":         map[string]any{"type": "string"},
 					"resourcePool":         map[string]any{"type": "string"},
-					"enableContainerBuild": map[string]any{"type": "boolean", "description": "enable safe in-devbox rootless BuildKit/nerdctl builds with tenant registry push credentials"},
-					"cluster":              map[string]any{"type": "string"},
+					"enableContainerBuild": map[string]any{"type": "boolean", "description": "enable safe in-devbox rootless BuildKit/nerdctl builds with workspace registry push credentials"},
 				},
 				"required": []string{"name", "image", "instanceType", "resourcePool"},
 			},
@@ -225,7 +224,6 @@ func MCPTools() []Tool {
 					"sourceRef":    map[string]any{"type": "string", "description": "source DevBox name for Snapshot mode"},
 					"registry":     map[string]any{"type": "string", "description": "destination ImageRegistry name"},
 					"workspace":    map[string]any{"type": "string"},
-					"cluster":      map[string]any{"type": "string"},
 				},
 				"required": []string{"targetImage"},
 			},
@@ -249,7 +247,6 @@ func MCPTools() []Tool {
 					"ttlSeconds": map[string]any{"type": "integer", "default": 1800},
 					"name":       map[string]any{"type": "string", "description": "optional claim name; defaults to one derived from the request"},
 					"workspace":  map[string]any{"type": "string"},
-					"cluster":    map[string]any{"type": "string"},
 				},
 				"required": []string{"pool"},
 			},

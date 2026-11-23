@@ -87,7 +87,7 @@ The second is what a human uses; the first is what CI uses.`,
 				return &ui.Error{
 					Code:    "MISSING_CREDENTIALS",
 					Message: "either --api-key, or both --user and --password, are required",
-					Hint:    "the login form is name@tenant; an API key starts with kp_sk_",
+					Hint:    "pass --user and --password, or an API key starting with kp_sk_",
 				}
 			case key == "":
 				sess, err := apiclient.Login(c.Context(), server, user, password)
@@ -139,7 +139,7 @@ The second is what a human uses; the first is what CI uses.`,
 	}
 	c.Flags().StringVar(&server, "server", "", "kp-apiserver base URL")
 	c.Flags().StringVar(&key, "api-key", "", "API key (kp_sk_...)")
-	c.Flags().StringVar(&user, "user", "", "account login, name@tenant")
+	c.Flags().StringVar(&user, "user", "", "account username")
 	c.Flags().StringVar(&password, "password", "", "account password (prefer KP_PASSWORD in a shell history)")
 	return c
 }

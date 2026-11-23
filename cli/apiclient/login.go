@@ -31,7 +31,7 @@ type Session struct {
 	Principal string `json:"principal"`
 }
 
-// Login exchanges a "name@tenant" password for a session token.
+// Login exchanges a username and password for a session token.
 //
 // It builds its own client because the caller has no key yet — the whole point
 // of the call is to get one. Only the server URL and the two credentials are sent.

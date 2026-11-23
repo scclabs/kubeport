@@ -53,16 +53,17 @@ The password is read from stdin, never from argv: an argument is visible in
 the process list and lands in shell history. Pipe it in, or let the command
 prompt:
 
-  kpctl account hash --name alice@acme < /run/secrets/alice
+  kpctl account hash --name alice < /run/secrets/alice
 
 Paste the printed stanza into the Secret referenced by api.accountsSecret.`,
 		Args: noArgs,
 		RunE: newRunE(a, func(c *cobra.Command) error {
-			if name == "" || !strings.Contains(name, "@") {
+			name = strings.TrimSpace(name)
+			if name == "" {
 				return &ui.Error{
 					Code:    "NAME_REQUIRED",
-					Message: "--name must be the account login, name@tenant",
-					Hint:    "the tenant part is what scopes the account's workspaces",
+					Message: "--name is required",
+					Hint:    "pass the account username, e.g. --name alice or --name admin",
 				}
 			}
 			password, err := readPassword(c.InOrStdin())
@@ -85,7 +86,7 @@ Paste the printed stanza into the Secret referenced by api.accountsSecret.`,
 			return emit(a, stanza)
 		}),
 	}
-	c.Flags().StringVar(&name, "name", "", "account login, name@tenant (required)")
+	c.Flags().StringVar(&name, "name", "", "account username, e.g. alice (required)")
 	return c
 }
 

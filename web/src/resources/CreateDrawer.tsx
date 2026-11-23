@@ -13,6 +13,7 @@ import { Notice } from "../ui";
 import { notify } from "../toast";
 import { CloseIcon } from "../icons";
 import { useI18n } from "../i18n";
+import { translateDescription, translateFieldLabel } from "../fieldLabels";
 import {
   buildManifest,
   getPath,
@@ -53,7 +54,7 @@ export function CreateDrawer({
    */
   onCreated: (created?: ProjectedObject | ApplyResult) => void;
 }) {
-  const { t, tRes } = useI18n();
+  const { t, tRes, locale } = useI18n();
   const resTitle = tRes(def.id, def.kind);
   const [mode, setMode] = useState<"form" | "json">("form");
   const [name, setName] = useState("");
@@ -240,7 +241,7 @@ export function CreateDrawer({
               {def.apiVersion} · {def.namespaced ? t("common.namespace") : t("cluster.scopeCluster")}
             </div>
             <h2>{t("cluster.newResource", { label: resTitle, kind: def.kind })}</h2>
-            <div className="card-meta">{def.description}</div>
+            <div className="card-meta">{translateDescription(locale, def.id, def.description)}</div>
           </div>
           <button
             type="button"
@@ -350,21 +351,22 @@ export function CreateDrawer({
                         disabled={busy || locked}
                         lookupOptions={f.lookup ? lookups[f.lookup] : undefined}
                         emptyLookupHint={t("drawer.lookupEmpty")}
+                        locale={locale}
+                        selectLabel={t("drawer.optionSelect")}
+                        noneLabel={t("drawer.optionNone")}
                         onChange={(v) => setValues((prev) => ({ ...prev, [f.path]: v }))}
                       />
                     );
                   })}
                 </div>
                 {def.extraSpecDefaults ? (
-                  <p className="mono muted" style={{ margin: 0 }}>
-                    Tip: switch to <strong>{t("drawer.modeJson")}</strong> to customize nested member jobs, sweeps, env, or volumes.
-                  </p>
+                  <p className="field-hint">{t("drawer.jsonTip", { mode: t("drawer.modeJson") })}</p>
                 ) : null}
               </section>
             </div>
           ) : (
             <div className="field">
-              <label htmlFor="create-json">Kubernetes JSON Manifest (Server-Side Apply)</label>
+              <label htmlFor="create-json">{t("drawer.jsonLabel")}</label>
               <textarea
                 id="create-json"
                 className="code-area mono"
@@ -378,12 +380,12 @@ export function CreateDrawer({
           )}
 
           {formError ? (
-            <div className="mono" style={{ color: "var(--warning-deep)" }}>
+            <div className="field-hint error" role="alert">
               {formError}
             </div>
           ) : null}
           {apiErr ? (
-            <Notice kind="error" message={`Could not create ${def.kind}.`} hint={errorLine(apiErr)} />
+            <Notice kind="error" message={t("drawer.createFailed", { kind: def.kind })} hint={errorLine(apiErr)} />
           ) : null}
         </div>
 
@@ -416,6 +418,9 @@ function FieldControl({
   disabled,
   lookupOptions,
   emptyLookupHint,
+  locale,
+  selectLabel,
+  noneLabel,
   onChange,
 }: {
   field: FieldDef;
@@ -423,10 +428,14 @@ function FieldControl({
   disabled: boolean;
   lookupOptions?: LookupOption[];
   emptyLookupHint?: string;
+  locale: "zh" | "en";
+  selectLabel: string;
+  noneLabel: string;
   onChange: (next: string | boolean) => void;
 }) {
   const id = `f-${field.path.replace(/[^a-z0-9]/gi, "-")}`;
-  const labelText = field.required ? `${field.label} *` : field.label;
+  const baseLabel = translateFieldLabel(locale, field.label);
+  const labelText = field.required ? `${baseLabel} *` : baseLabel;
 
   if (field.type === "boolean") {
     return (
@@ -437,7 +446,7 @@ function FieldControl({
           disabled={disabled}
           onChange={(ev) => onChange(ev.target.checked)}
         />
-        <span className="mono">{field.label}</span>
+        <span>{baseLabel}</span>
       </label>
     );
   }
@@ -451,7 +460,7 @@ function FieldControl({
         <select id={id} value={strVal} disabled={disabled} onChange={(ev) => onChange(ev.target.value)}>
           {(field.options ?? []).map((opt) => (
             <option key={opt} value={opt}>
-              {opt || "— none —"}
+              {opt || noneLabel}
             </option>
           ))}
         </select>
@@ -485,7 +494,7 @@ function FieldControl({
         <label htmlFor={id}>{labelText}</label>
         {opts.length > 0 && field.lookupValueField !== "image" ? (
           <select id={id} value={strVal} disabled={disabled} onChange={(ev) => onChange(ev.target.value)}>
-            <option value="">{field.required ? "— select —" : "— none —"}</option>
+            <option value="">{field.required ? selectLabel : noneLabel}</option>
             {opts.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}

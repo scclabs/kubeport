@@ -2601,8 +2601,8 @@ td {
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--space-3) var(--space-4);
-  align-items: end;
+  gap: var(--space-4) var(--space-4);
+  align-items: start;
 }
 .form-section {
   display: flex;
@@ -2633,7 +2633,9 @@ td {
   flex-direction: row;
   align-items: center;
   gap: var(--space-2);
-  padding-bottom: 6px;
+  min-height: 32px;
+  align-self: end;
+  font-size: 13px;
   cursor: pointer;
 }
 .form-grid .field.check input[type="checkbox"] {

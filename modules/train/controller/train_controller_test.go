@@ -48,7 +48,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func TestTrainJobFinalizeWithoutVolcanoSucceeds(t *testing.T) {
+func TestTrainJobFinalizeSucceeds(t *testing.T) {
 	scheme := testScheme(t)
 	now := metav1.NewTime(time.Now())
 	job := &trainv1alpha1.TrainJob{
@@ -71,7 +71,7 @@ func TestTrainJobFinalizeWithoutVolcanoSucceeds(t *testing.T) {
 	r := &TrainJobReconciler{Client: c}
 
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}); err != nil {
-		t.Fatalf("finalize without Volcano should not error: %v", err)
+		t.Fatalf("finalize should not error: %v", err)
 	}
 }
 

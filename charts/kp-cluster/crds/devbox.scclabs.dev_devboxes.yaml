@@ -119,6 +119,16 @@ spec:
                 description: Owner is the human account the box belongs to (drives
                   SSH key and idle policy).
                 type: string
+              priority:
+                description: |-
+                  Priority is the optional Kubernetes PriorityClassName for mixed-workload
+                  preemption ordering (typically infer > devbox > train).
+                type: string
+              queue:
+                description: |-
+                  Queue is the optional Kueue LocalQueue absorbing this devbox's quota
+                  when sharing a physical GPU pool with training and inference workloads.
+                type: string
               resourcePool:
                 description: ResourcePool is the scheduling pool.
                 minLength: 1

@@ -20,7 +20,7 @@
 ### 1.1 四大核心目标
 
 1. **单集群开箱即用与极简运维**：一套智算集群只需安装 `charts/kp-cluster`（开启 `api.enabled=true`），即可立即获得完整的 `Workspace`、开发机、分布式训练、在线推理、容器镜像、存储、用户管理、按规格定价统计与可观测性 REST API 及内嵌控制台，**零外部数据库、零反向隧道、零额外中控集群**。
-2. **统一对外契约与屏蔽异构底层**：对外提供单一标准 RESTful JSON 领域模型（OpenAPI 3.1），彻底隔离底层 Kubernetes CRD 演进、Kueue/Volcano 调度器与异构 GPU/RDMA 驱动细节。
+2. **统一对外契约与屏蔽异构底层**：对外提供单一标准 RESTful JSON 领域模型（OpenAPI 3.1），彻底隔离底层 Kubernetes CRD 演进、Kueue/LWS 调度器与异构 GPU/RDMA 驱动细节。
 3. **多独立集群轻量协同**：若团队维护多个独立集群（如 `dev`、`staging`、`bj-h100`、`sh-rtx5090`），每个集群独立运行 `charts/kp-cluster`，工程师与 AI Agent 通过 `kpctl config set-context / use-context` 切换上下文，上层商业平台通过统一 `/v1` REST API 自行聚合，避免在底座引入中心联邦数据库单点与反向隧道复杂度。
 4. **控制面保护与零瓶颈数据面**：通过内存离散库存缓存（`aggregator`）、24 小时内存幂等保护（`idempotency.go`）与边缘 15 分钟 Ed25519 STS 离线验签，避免高频列表与大带宽数据流冲击 `kube-apiserver`。
 
@@ -38,7 +38,7 @@ graph TB
         end
 
         subgraph "集群内自治执行面 (K8s APIServer + 11 个 Operators / 30 CRDs)"
-            Operators["Kueue (Cohort / LocalQueue) + Volcano<br/>Workspace / DevBox / Train / Infer / Image / Storage / Catalog / Metering Operators<br/>Webhook & CEL 准入守卫"]
+            Operators["Kueue (Cohort / LocalQueue / PodGroup) + kube-scheduler<br/>Workspace / DevBox / Train / Infer / Image / Storage / Catalog / Metering Operators<br/>Webhook & CEL 准入守卫"]
         end
 
         subgraph "直连数据面网关 (本地缓存 JWKS 离线验签，零网关带宽瓶颈)"

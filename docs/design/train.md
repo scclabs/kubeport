@@ -2,14 +2,14 @@
 
 - **API Group / Version**：`train.scclabs.dev/v1alpha1`
 - **前身子项目与原始设计来源**：全量合入 `wutz/trainpilot` 原始架构规范与平台 PRD v3.0 训练任务矩阵（含 PyTorch DDP/Torchrun/MPI/Ray 多协议编排、机架交换机拓扑感知、疑似故障节点自动上报隔离、原地登录 Worker 调试与分布式进程栈采集、分轮次容错历史日志，以及三大类千卡集群验收压测套件）
-- **底层生态协同**：[Volcano Scheduler (`PodGroup` + Network Topology)](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/)、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)、RoCE v2 / InfiniBand RDMA、[NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/dcgm/latest/reference/dcgm-exporter-metrics.html)
+- **底层生态协同**：[Kueue (`LocalQueue` + PodGroup + `waitForPodsReady` + TAS)](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)、原生 `kube-scheduler`（可选 `scheduler-plugins/Coscheduling` + `MostAllocated` 装箱，面向 Kubernetes 原生 Gang Scheduling KEP-4671 演进）、RoCE v2 / InfiniBand RDMA、[NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/dcgm/latest/reference/dcgm-exporter-metrics.html)
 - **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），遵循**“数据与环境在开发机/共享存储就绪，Worker 纯粹确定性执行计算与容错续训”**第一性原理，以单一轻量无第三方训练框架锁定的控制器支撑单卡微调至千卡预训练与集群极限压测。
 
 ## 1. 第一性原理推导与系统全景架构
 
 1. **全有或全无成组原子性（Gang Scheduling）**：同步集合通信中缺 1 个 Rank 即导致其余 $N-1$ 个节点死等，必须以 $N \times \text{InstanceType}$ 精确总资源作为原子准入门槛。
 2. **多框架通信原语同构收敛**：无论用户运行 `torchrun`、Megatron-LM、`mpirun` 还是 Ray 批任务，底层分布式原语完全收敛为**确定性有序主机名 DNS（`{job}-{rank}.{job}-master.{ns}.svc`）+ 拓扑环境变量注入 + 统一生命周期管理**，省去同时维护多套外部重型训练 Operator 的高昂复杂度。
-3. **机内—机架—集群三级通信局部性**：机内自动配齐 `50%` RAM 内存共享卷与 NVLink；8 卡整机规格自动直通 RoCE/IB RDMA 网卡并锁定内存页（`IPC_LOCK`）；多机调度联动 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 优先同接入交换机（Leaf/ToR Switch）紧凑装箱并向容器透传机架交换机拓扑变量。
+3. **机内—机架—集群三级通信局部性与统一单调度器混部**：机内自动配齐 `50%` RAM 内存共享卷与 NVLink；8 卡整机规格自动直通 RoCE/IB RDMA 网卡并锁定内存页（`IPC_LOCK`）；所有计算负载（开发机、推理、训练）统一运行于 `kube-scheduler`（避免引入 Volcano 导致的双调度器脑裂与节点碎片打散），由 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 统一完成多机 `PodGroup` 原子准入、TAS 交换机拓扑亲和与跨负载优先级抢占。
 4. **千卡级硬件故障必然性与秒级闭环自愈**：百机规模下光模块闪断、GPU ECC 双比特错误（DBE）与 Xid 掉卡是常态。系统必须具备**“单点异常秒级全组止损 → 疑似坏机打标隔离 → 递增 `attempt` 异地重拉整组从最新 Checkpoint 续训 → 保留每一轮次容错历史日志”**的全自动闭环。
 
 ```mermaid
@@ -21,15 +21,15 @@ graph TD
 
     subgraph "核心训练作业编排层 (TrainJobReconciler)"
         TJ["TrainJob (attempt = 1..maxRetries+1)"]
-        Kueue["Kueue Workload 队列配额准入 (管理 spec.suspend)"]
-        PG["Volcano PodGroup<br/>minMember = Workers<br/>minResources = Workers × Flavor<br/>ToR 交换机拓扑亲和"]
+        Kueue["Kueue LocalQueue + PodGroup<br/>kueue.x-k8s.io/pod-group-total-count = Workers<br/>waitForPodsReady + TAS 拓扑准入"]
+        Sched["原生 kube-scheduler<br/>(MostAllocated 装箱 / 可选 Coscheduling<br/>面向 K8s 原生 Gang KEP-4671 演进)"]
         HSvc["Headless Service: {job}-master<br/>(publishNotReadyAddresses: true)"]
         Workers["Worker Pods: {job}-0 .. {job}-{N-1}<br/>FQDN: {job}-{r}.{job}-master.{ns}.svc<br/>50% RAM dshm + RDMA + 交换机拓扑 Env"]
         Health["硬件故障归因与坏机隔离器<br/>(检测 Xid / ECC / NCCL 超时上报疑似坏机)"]
     end
 
     TJG & BS --> TJ
-    TJ --> Kueue --> PG
+    TJ --> Kueue --> Sched
     TJ --> HSvc & Workers
     Workers --> Health
     Health -.隔离异常节点并递增 attempt 重建整组.-> TJ
@@ -43,8 +43,7 @@ apis/train/v1alpha1/
 modules/train/
   AGENTS.md
   pkg/trainpack/
-    topology.go                   # 纯函数: MasterService、Worker FQDN、DDP/Torchrun/MPI/Ray 四协议启动命令与通信 Env 合成
-    podgroup.go                   # 纯函数: Volcano PodGroup (精确 Workers × InstanceType 资源乘积 + 交换机拓扑亲和注解)
+    train.go                      # 纯函数: MasterService、Worker FQDN、Kueue PodGroup 注解、四协议通信 Env、超参展开与压测模板
     fault.go                      # 纯函数: ClassifyWorkerFailure(pod, nodeEvents) 区分代码退出码错误与可自愈硬件/抢占异常
     sweep.go                      # 纯函数: 笛卡尔积超参展开与滑动并发窗口计算
     benchmark.go                  # 纯函数: 三类千卡压测阶梯模板渲染、结果日志结构化解析与二分法慢节点定位算法
@@ -67,7 +66,7 @@ modules/train/
 | `spec.workers` | `int32` | `1`（`Min=1, Max=1024`） | 协同节点总数 |
 | `spec.image` / `command[]` / `args[]` | `string` / `[]string` | 必填 | 训练镜像（准入强制校验 `Scopes` 含 `train` 且 `Inspection.Compatible == true`）与入口命令 |
 | `spec.rdma` | `*bool` | 自动推导（8 卡整机且池开启 RDMA 时默认 `true`） | 自动挂载 `rdma/hca` 设备、`IPC_LOCK` 能力、`ulimit -l unlimited` 与非虚拟网卡自适应配置 |
-| `spec.topologyAffinity` | `string` | `None\|PreferredToR\|RequiredToR`（默认 `PreferredToR`） | 联动 Volcano 网络拓扑调度优先将多 Worker 紧凑放置在同一接入交换机（Leaf Switch）下 |
+| `spec.topologyAffinity` | `string` | `None\|PreferredToR\|RequiredToR`（默认 `PreferredToR`） | 联动 Kueue TAS（Topology-Aware Scheduling）优先将多 Worker 紧凑放置在同一接入交换机（Leaf Switch）下 |
 | `spec.shmSize` | `*Quantity` | 实例请求内存的 `50%` | 大容量 POSIX 共享内存卷，支撑机内 NCCL SHM 通道与多进程 DataLoader |
 | `spec.volumes[]` | `[]WorkloadVolume` | 7 类卷全对称支持 | 统一挂载 `sharedVolume`（代码与 Checkpoint 主盘）、`datasetVersion`、`modelVersion`、`publicData`、`objectMount` 等 |
 | `spec.checkpoint` | `*CheckpointSpec` | 可选 | 声明 `mountPath`、`saveIntervalSteps` 与自动恢复环境变量 `KP_RESUME_FROM_CHECKPOINT` |
@@ -93,9 +92,9 @@ modules/train/
 2. **机架与交换机拓扑环境变量自动注入（对齐超算大规模训练规范）**：
    - 将宿主机节点上的物理拓扑标签（如 `topology.kubernetes.io/zone`、`kubeport.scclabs.dev/rack`、`kubeport.scclabs.dev/tor-switch`、`kubeport.scclabs.dev/spine-switch`）通过 Downward API / 控制器投影注入容器环境变量 `KP_TOPOLOGY_RACK`、`KP_TOPOLOGY_SWITCH`、`KP_NODE_NAME`；
    - 移除脆弱的硬编码 `NCCL_SOCKET_IFNAME=eth0`，改由 `ResourcePool` 声明带外引导网卡规则或默认注入 `NCCL_SOCKET_IFNAME=^lo,docker,cilium,veth,cali`，兼容裸金属服务器 `bond0` / `eno*` / `ens*` 命名。
-3. **Kueue 队列准入与 Volcano 节点级成组无缝交接**：
-   - 作业初始带 `kueue.x-k8s.io/queue-name` 提交并处于 `spec.suspend: true`（不创建任何 Pod/PodGroup）；
-   - 当 Kueue 确认租户队列配额（或跨池借用额度）充足并将 `spec.suspend` 置为 `false` 后，`TrainJobReconciler` 原子创建 `PodGroup`（`minMember = W`、**`minResources = W × ResourceList(InstanceType)` 精确乘积**）与全部 $W$ 个 Worker Pod，交由 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 完成交换机拓扑亲和绑定。
+3. **Kueue 成组准入与统一单调度器无缝协同**：
+   - 多节点 `TrainJob`（`workers > 1` 且配置了 `spec.queue`）自动在全部 Worker Pod 上写入 `kueue.x-k8s.io/queue-name`、`kueue.x-k8s.io/pod-group-name: {job}` 与 `kueue.x-k8s.io/pod-group-total-count: {W}`，并保持默认 `kube-scheduler`（不切换 `schedulerName`）；
+   - 当 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 确认租户队列配额（或同 `cohort` 跨空间借用额度）及 TAS 拓扑域容量充足后，一次性放行整个 PodGroup 交由 `kube-scheduler` 绑定节点；配合 `waitForPodsReady` 超时整组回滚机制，避免部分起卡死锁，并确保与同池混部的 `DevBox` 和 `InferService` 共享统一的配额与优先级视图（推荐 `infer > devbox > train`）。
 
 ### 4.2 整组秒级止损、疑似坏机自动上报隔离与容错续训状态机
 

@@ -45,7 +45,7 @@ graph TB
     end
 
     subgraph L1["Layer 1：单集群自治算力底座（charts/kp-cluster · 32 种已注册 CRD）"]
-        Ops["Tenant · Workspace · ResourcePool · InstanceType · Queue(Kueue)<br/>DevBox · TrainJob(Volcano) · TrainJobGroup · BenchmarkSuite · InferService(LWS)<br/>Model/Dataset · ClusterImage/ImageRepository/ImageBuild · SharedVolume/ObjectMount/CloudDisk/PublicData · SSHKey · Metering Outbox"]
+        Ops["Tenant · Workspace · ResourcePool · InstanceType · Queue(Kueue)<br/>DevBox(Kueue) · TrainJob(Kueue PodGroup) · TrainJobGroup · BenchmarkSuite · InferService(LWS/Kueue)<br/>Model/Dataset · ClusterImage/ImageRepository/ImageBuild · SharedVolume/ObjectMount/CloudDisk/PublicData · SSHKey · Metering Outbox"]
     end
 
     Console --> L3Orch
@@ -107,7 +107,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-04** | 开发机 | 闲置自动关机 & 队列级默认关机规则 | 🔷 **L3 组合编排** | L1 `DevBox` 已支持 `spec.idleShutdownMinutes`，但 **DevBox 仅绑定 `resourcePool` 而无 `queue` 字段**；队列级默认规则由 L3 在创建时注入 `idleShutdownMinutes` |
 | **A-05** | 开发机 | SSH / WebIDE / 自定义端口公网接入 | 🟡 **L1 Schema 预留** | L1 `DevBox` 的 `extraPorts` 仅暴露 Pod/ClusterIP 端口，`spec.sshPublicKeys` 与 `status.accessURLs` 未自动生成公网 Ingress/SSHRoute；需依赖外部网关或 L1 补齐接入层 |
 | **A-06** | 开发机 | 开发机直挂云盘（CloudDisk） | 🔴 **L1 暂未提供** | `modules/devbox` (`devboxpack`) **源码显式禁止 `cloudDisk` 挂载**（仅允许 `SharedVolume` / `ObjectMount` / `PublicData` / `PVC`），Demo 与向导中已诚实置灰并提示 |
-| **A-07** | 自定义任务 | 单机/多机分布式训练（DDP / Torchrun / MPI / Ray） | ✅ **L1 原生直供** | `TrainJob` CRD 原生支持 4 种框架、Volcano `PodGroup` 成组调度、Kueue `queue` 准入、IB/RoCE `rdma` 与 `checkpoint` 配置 |
+| **A-07** | 自定义任务 | 单机/多机分布式训练（DDP / Torchrun / MPI / Ray） | ✅ **L1 原生直供** | `TrainJob` CRD 原生支持 4 种框架、Kueue `PodGroup` 成组准入（统一 `kube-scheduler` 单调度器混部）、IB/RoCE `rdma` 与 `checkpoint` 配置 |
 | **A-08** | 自定义任务 | 训练硬件故障自动剔除疑似坏节点并续训 | ✅ **L1 原生直供** | `TrainJob` 控制器已完整实现 `maxRetries` + `status.suspectedBadNodes` + `ExcludeNodesAffinity` 自动重调度续训 |
 | **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现 |
 | **A-10** | 自定义任务 | 交换机/机架拓扑感知调度（`MLP_RACK_TOPO_FILE`） | 🔴 **L1 暂未提供** | Layer 1 尚未集成网络拓扑感知插件（如 Volcano NetworkTopology / TAS），无法自动注入机架拓扑文件 |
@@ -204,7 +204,7 @@ sequenceDiagram
     L3->>L3: 注入队列默认闲置关机策略 + SharedVolume 子目录 subPath/readOnly + externalLabels
     L3->>Hub: POST /v1/workspaces/{ws}/{kind} (或 POST /v1/apply?dryRun=true 预览)
     Hub->>L1: 创建/Apply 对应 CRD
-    L1-->>Hub: Reconcile 就绪 (Volcano/Kueue/LWS)
+    L1-->>Hub: Reconcile 就绪 (Kueue/LWS/kube-scheduler)
     Hub-->>L3: 201 Created + Status
 
     U->>L3: 2. 修改 Queue 配额 / 开启 ClusterImage 预热

@@ -66,6 +66,16 @@ const (
 	// LabelClaim names the SandboxClaim that holds a sandbox, so the sandbox
 	// pod and the claim that bills for it can be joined without a lookup.
 	LabelClaim = "sandbox.scclabs.dev/claim"
+
+	// LabelKueueQueueName binds a workload or pod to a Kueue LocalQueue.
+	LabelKueueQueueName = "kueue.x-k8s.io/queue-name"
+	// AnnotationKueuePodGroupName groups multi-node pods into one atomic Kueue
+	// PodGroup workload so all workers are admitted together without a second
+	// pod scheduler.
+	AnnotationKueuePodGroupName = "kueue.x-k8s.io/pod-group-name"
+	// AnnotationKueuePodGroupTotalCount declares the exact member count of a
+	// Kueue PodGroup.
+	AnnotationKueuePodGroupTotalCount = "kueue.x-k8s.io/pod-group-total-count"
 )
 
 const (

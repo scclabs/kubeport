@@ -19,13 +19,19 @@
 | **持久化存储 CSI** | RWO 块存储 CSI + RWX 并行存储 CSI + 可选 [JuiceFS CSI](https://juicefs.com/docs/csi/introduction/) | 分别承载系统盘/`CloudDisk`、`SharedVolume` 并行卷与对象存储本地缓存挂载 |
 | **容器镜像仓库** | [Harbor](https://goharbor.io/)（`v2.8+`）或标准 OCI Registry | 托管公共基础镜像与构建产物 |
 
-### 1.2 按需渐进增强的上游调度组件（`RESTMapper` 自动探测）
+### 1.2 统一单调度器混部方案与按需增强组件（`RESTMapper` 自动探测）
 
-未安装以下组件时，集群 Operator 自动降级为基础原生模式运行：
-- **[Volcano Scheduler](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/)**：多节点 `TrainJob` 自动创建 `PodGroup` 启用原子成组调度；
-- **[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)**：`Queue` 自动映射为 `ClusterQueue` / `LocalQueue`（配合 `Workspace.spec.cohort` 实现跨空间空闲借用与抢占）；
-- **[LeaderWorkerSet (LWS)](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/)**：`InferService` 自动启用跨节点显存分片分布式推理；
+为避免**开发机（`DevBox`）、在线推理（`InferService`）与分布式训练（`TrainJob`）**在同一 GPU 池混部时出现双调度器脑裂与节点碎片打散，KubePort 统一采用 **`kube-scheduler` 单调度器 + [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)** 架构（**不再依赖 Volcano**）：
+
+- **[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（推荐生产必装）**：
+  - `Queue` 自动映射为 `ClusterQueue` / `LocalQueue`（配合 `Workspace.spec.cohort` 实现跨空间空闲借用与抢占）；
+  - `DevBox`、`InferService`（含 `LeaderWorkerSet`）与 `TrainJob` 均可通过 `spec.queue` 与 `spec.priority` 统一纳入 Kueue 配额记账与三级优先级抢占（推荐 **`infer > devbox > train`**）；
+  - 多节点 `TrainJob` 自动注入 `kueue.x-k8s.io/pod-group-name` 与 `kueue.x-k8s.io/pod-group-total-count`，配合 Kueue `waitForPodsReady` 与 **TAS（Topology-Aware Scheduling）** 实现全有或全无（All-or-Nothing）成组准入；
+  - 建议在 `kube-scheduler` 中开启 `MostAllocated` 装箱打分（避免 1~2 卡开发机打碎 8 卡整机），并按需配 `scheduler-plugins/Coscheduling` 过渡（待 Kubernetes 原生 Gang Scheduling KEP-4671 / `scheduling.k8s.io` `Workload`+`PodGroup` 从 v1.35/v1.36 Alpha 演进至 Beta/GA 后可无缝切换至原生绑定）。
+- **[LeaderWorkerSet (LWS)](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/)**：`InferService` 自动启用跨节点显存分片分布式推理（Kueue 原生纳管）；
 - **[gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata Containers](https://katacontainers.io/)**：启用实验性 `sandbox` 模块时提供内核/虚拟化强隔离。
+
+> 未安装上述组件时，集群 Operator 自动降级为基础原生模式运行（所有负载始终走默认 `kube-scheduler`）。
 
 ## 2. 安装 `charts/kp-cluster` 算力底座
 

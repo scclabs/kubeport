@@ -163,7 +163,7 @@ type TrainJobStatus struct {
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// TrainJob is one distributed training run scheduled through Volcano Gang.
+// TrainJob is one distributed training run scheduled through kube-scheduler and Kueue.
 type TrainJob struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

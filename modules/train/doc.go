@@ -14,7 +14,7 @@
 
 // Package train implements the train module.
 //
-// Distributed training. DDP/MPI/Ray/Torchrun jobs on Volcano gang scheduling, plus sweeps and benchmark suites.
+// Distributed training. DDP/MPI/Ray/Torchrun jobs on kube-scheduler + Kueue PodGroup admission, plus sweeps and benchmark suites.
 //
 // The module owns the train.scclabs.dev/v1alpha1 API group and may
 // import only apis/ and pkg/ — never a sibling module and never hub/.

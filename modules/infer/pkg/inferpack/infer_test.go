@@ -198,3 +198,31 @@ func TestPhase(t *testing.T) {
 		}
 	}
 }
+
+func TestInferPodAndLWSWireKueueQueueAndPriorityOnDefaultScheduler(t *testing.T) {
+	svc := testService()
+	svc.Spec.Queue = "acme-shared"
+	svc.Spec.Priority = "kp-infer-high"
+	svc.Spec.Distributed = &inferv1alpha1.DistributedInferenceSpec{Workers: 1, Parallelism: "tensor", TensorParallelSize: 8}
+
+	pod := PodWithPool(svc, nil, testFlavor(), 0, "1")
+	if pod.Spec.SchedulerName != "" {
+		t.Fatalf("SchedulerName = %q, want empty (default kube-scheduler)", pod.Spec.SchedulerName)
+	}
+	if pod.Labels[wellknown.LabelQueue] != "acme-shared" || pod.Labels[wellknown.LabelKueueQueueName] != "acme-shared" {
+		t.Fatalf("pod queue labels = %v", pod.Labels)
+	}
+	if pod.Spec.PriorityClassName != "kp-infer-high" {
+		t.Fatalf("pod PriorityClassName = %q, want kp-infer-high", pod.Spec.PriorityClassName)
+	}
+
+	lws := LeaderWorkerSetWithPool(svc, nil, testFlavor(), false, "1")
+	if lws.GetLabels()[wellknown.LabelKueueQueueName] != "acme-shared" {
+		t.Fatalf("LWS queue label = %v", lws.GetLabels())
+	}
+	leaderPriority, _, _ := unstructured.NestedString(lws.Object, "spec", "leaderWorkerTemplate", "leaderTemplate", "spec", "priorityClassName")
+	workerPriority, _, _ := unstructured.NestedString(lws.Object, "spec", "leaderWorkerTemplate", "workerTemplate", "spec", "priorityClassName")
+	if leaderPriority != "kp-infer-high" || workerPriority != "kp-infer-high" {
+		t.Fatalf("LWS priorityClassName = leader:%q worker:%q", leaderPriority, workerPriority)
+	}
+}

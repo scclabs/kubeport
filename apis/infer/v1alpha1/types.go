@@ -35,8 +35,16 @@ type InferServiceSpec struct {
 	ModelVersion string `json:"modelVersion,omitempty"`
 	// ResourcePool is the scheduling pool.
 	ResourcePool string `json:"resourcePool"`
+	// Queue is the optional Kueue LocalQueue absorbing this service's quota
+	// when sharing a physical GPU pool with devboxes and training jobs.
+	// +optional
+	Queue string `json:"queue,omitempty"`
 	// InstanceType is the serving flavor (one replica per instance).
 	InstanceType string `json:"instanceType"`
+	// Priority is the optional Kubernetes PriorityClassName for mixed-workload
+	// preemption ordering (typically infer > devbox > train).
+	// +optional
+	Priority string `json:"priority,omitempty"`
 	// Replicas is the desired replica count.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=0

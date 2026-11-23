@@ -210,6 +210,13 @@ func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Resour
 	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(svc.Spec.Workspace)
+	if svc.Spec.Queue != "" {
+		pod.Labels[wellknown.LabelQueue] = svc.Spec.Queue
+		pod.Labels[wellknown.LabelKueueQueueName] = svc.Spec.Queue
+	}
+	if svc.Spec.Priority != "" {
+		pod.Spec.PriorityClassName = svc.Spec.Priority
+	}
 	probeHandler := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: ServePath(svc), Port: intstrFromInt(Port(svc))}}
 	pod.Spec.Containers[0].StartupProbe = &corev1.Probe{
 		ProbeHandler:        probeHandler,
@@ -307,11 +314,19 @@ func LeaderWorkerSetWithPool(svc *inferv1alpha1.InferService, pool *workspacev1a
 		tplLabels["kubeport.scclabs.dev/revision"] = revision
 	}
 
+	lwsLabels := Labels(svc)
+	if svc.Spec.Queue != "" {
+		// Kueue natively manages LeaderWorkerSet workloads via the top-level
+		// queue-name label on the LWS object.
+		lwsLabels[wellknown.LabelQueue] = svc.Spec.Queue
+		lwsLabels[wellknown.LabelKueueQueueName] = svc.Spec.Queue
+	}
+
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(LeaderWorkerSetGVK)
 	obj.SetName(svc.Name)
 	obj.SetNamespace(wellknown.WorkspaceNamespace(svc.Spec.Workspace))
-	obj.SetLabels(Labels(svc))
+	obj.SetLabels(lwsLabels)
 	if revision != "" {
 		obj.SetAnnotations(map[string]string{wellknown.AnnotationPodSpecHash: revision})
 	}

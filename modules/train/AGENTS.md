@@ -1,6 +1,6 @@
 # train module
 
-**Owner scope:** Distributed training. DDP/MPI/Ray/Torchrun jobs on Volcano gang scheduling, plus sweeps and benchmark suites.
+**Owner scope:** Distributed training. DDP/MPI/Ray/Torchrun jobs on kube-scheduler + Kueue PodGroup admission, plus sweeps and benchmark suites.
 
 ## Boundary rules
 
@@ -23,7 +23,7 @@ modules/train/
 
 ## Dependencies
 
-apis/train, apis/workspace; Volcano PodGroup; Kueue
+apis/train, apis/workspace; Kueue (LocalQueue + PodGroup annotations); kube-scheduler
 
 ## Contract
 

@@ -13,7 +13,7 @@
    - **大带宽数据面直连边缘（旁路 API 网关）**：SSH 终端流、在线推理流量、权重读写及日志/指标流一律由客户端持 **15 分钟 Ed25519 STS JWT** 直连集群边缘网关（本地缓存 `/.well-known/jwks.json` 离线验签，零外部库依赖）。
 3. **单一 `Workspace` 隔离原语与物理硬件拓扑保真**
    - **合并原 Tenant/Workspace 为单一 `Workspace`**：`Workspace` 是唯一的租户/项目隔离边界，1:1 映射一个 Kubernetes Namespace、RBAC 成员权限、资源池/存储池白名单与物理配额上限；同组织跨空间闲置 GPU 借用通过可选字段 `spec.cohort`（映射至 Kueue `ClusterQueue.spec.cohort`）表达，上层商业组织/项目元数据通过 `spec.externalLabels` 透传；
-   - **算存状态正交解耦与硬件拓扑保真**：计算 Pod 是瞬态载体，持久化锚点为系统盘 PVC、静态根隔离并行卷（`SharedVolume`）与两阶段原子校验落盘的 `Catalog`；精确建模节点离散可启动槽位（`Startable`）、大容量 `/dev/shm`、cgroup v2 `CPUSet` 绑核、[Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 成组调度与 IB/RoCE 亲和、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort` 借用与抢占、[LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片。
+   - **算存状态正交解耦与硬件拓扑保真**：计算 Pod 是瞬态载体，持久化锚点为系统盘 PVC、静态根隔离并行卷（`SharedVolume`）与两阶段原子校验落盘的 `Catalog`；精确建模节点离散可启动槽位（`Startable`）、大容量 `/dev/shm`、cgroup v2 `CPUSet` 绑核、统一 `kube-scheduler` 单调度器与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort` 借用 / `PodGroup` 成组准入 / TAS 拓扑亲和 / 跨负载抢占、[LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片。
 4. **单仓零横向耦合与清晰的上下层边界**
    - 源码层通过 `depguard` 与 `test/boundary` 严禁 `modules/*` 间横向 `import`，每个领域仅通过 `apis/` CRD 契约解耦；
    - **多集群聚合留给上层业务系统或客户端上下文**：KubePort 本身专注把单集群做到极致简单可靠。多套独立集群可直接通过 `kpctl config set-context / use-context` 客户端切换，或由上层商业产品/平台通过统一 `/v1` REST API 自行聚合。
@@ -66,7 +66,7 @@ graph TB
 | 架构边界维度 | `kp-hub` 对外 REST API 网关（唯一对外对接面） | 底层 K8s Operator / CRD（内部执行面，不对外直连） |
 | :--- | :--- | :--- |
 | **认证与权限收敛** | 统一承担 API Key / Password / OIDC 鉴权，并透传 `Impersonate-User`/`Impersonate-Group` 交由集群 RBAC 裁决 | 调用方不持有任何 kubeconfig 凭据，从根源消除凭证泄露与越权创建裸 Pod/PV 风险 |
-| **语义抽象与版本屏蔽** | 暴露稳定 OpenAPI 3.1 契约、幂等重试（`Idempotency-Key`）、离散可启动容量缓存与统一错误码 | 屏蔽底层 K8s/K3s 版本、Volcano/Kueue/LWS 调度细节及 CRD 内部演进 |
+| **语义抽象与版本屏蔽** | 暴露稳定 OpenAPI 3.1 契约、幂等重试（`Idempotency-Key`）、离散可启动容量缓存与统一错误码 | 屏蔽底层 K8s/K3s 版本、Kueue/LWS 调度细节及 CRD 内部演进 |
 | **数据面性能与隔离** | 通过 `POST /v1/sts/token` 签发 15m Ed25519 STS JWT 直连边缘网关，零 API 网关带宽瓶颈 | 避免大带宽日志、终端与推理流量冲击 `kube-apiserver` |
 
 ### 2.2 多套独立集群的轻量协同

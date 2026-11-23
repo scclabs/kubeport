@@ -22,9 +22,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,9 +40,9 @@ import (
 //
 // The module deliberately does not invent a new job abstraction: workers are
 // plain pods owned by the TrainJob, which keeps logs, exec and kubectl
-// debugging identical to the rest of the cluster. Gang admission, when Volcano
-// is present, comes from a PodGroup rather than from the module's own
-// bookkeeping.
+// debugging identical to the rest of the cluster. All workloads share the
+// default kube-scheduler while Kueue coordinates quota, cohort borrowing,
+// priority preemption, and multi-node PodGroup all-or-nothing admission.
 type TrainJobReconciler struct {
 	client.Client
 }
@@ -159,13 +157,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
-	gangEnabled := job.Spec.Workers > 1 && r.gangInstalled()
-	if gangEnabled {
-		if err := r.ensureGang(ctx, &job, &it.Spec); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, ns, gangEnabled); err != nil {
+	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, ns); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -265,7 +257,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 }
 
 // ensureTopology creates the master service and every worker pod.
-func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string, gangEnabled bool) error {
+func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string) error {
 	svc := trainpack.MasterService(job)
 	var live corev1.Service
 	if err := r.Get(ctx, client.ObjectKeyFromObject(svc), &live); apierrors.IsNotFound(err) {
@@ -281,9 +273,6 @@ func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alp
 
 	for rank := int32(0); rank < job.Spec.Workers; rank++ {
 		desired := trainpack.WorkerWithPool(job, pool, it, rank)
-		if gangEnabled {
-			trainpack.AttachGang(desired, job)
-		}
 		var cur corev1.Pod
 		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: desired.Name}, &cur)
 		if err == nil {
@@ -298,42 +287,6 @@ func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alp
 		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("create worker %s: %w", desired.Name, err)
 		}
-	}
-	return nil
-}
-
-// gangInstalled reports whether the Volcano PodGroup CRD is served.
-//
-// A cluster without Volcano is a supported configuration, so absence must be a
-// quiet "no gang" rather than an error that blocks every multi-node job.
-func (r *TrainJobReconciler) gangInstalled() bool {
-	if r.RESTMapper() == nil {
-		return false
-	}
-	_, err := r.RESTMapper().RESTMapping(trainpack.GangGroupGVK.GroupKind(), trainpack.GangGroupGVK.Version)
-	return err == nil
-}
-
-// ensureGang creates the Volcano PodGroup when Volcano is installed.
-//
-// Absence of Volcano is not an error: the job still runs, it simply loses
-// all-or-nothing admission.
-func (r *TrainJobReconciler) ensureGang(ctx context.Context, job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec) error {
-	if job.Spec.Workers <= 1 || !r.gangInstalled() {
-		return nil
-	}
-	pg := trainpack.PodGroupWithFlavor(job, it)
-	var cur unstructured.Unstructured
-	cur.SetGroupVersionKind(pg.GroupVersionKind())
-	err := r.Get(ctx, client.ObjectKeyFromObject(pg), &cur)
-	if apierrors.IsNotFound(err) {
-		if err := r.Create(ctx, pg); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create podgroup: %w", err)
-		}
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("get podgroup: %w", err)
 	}
 	return nil
 }
@@ -409,16 +362,10 @@ func (r *TrainJobReconciler) listWorkers(ctx context.Context, job *trainv1alpha1
 	return out, nil
 }
 
-// finalize removes the gang object after the owned pods are gone.
+// finalize removes the job finalizer once cleanup completes.
 func (r *TrainJobReconciler) finalize(ctx context.Context, job *trainv1alpha1.TrainJob) error {
 	if !kubeutil.HasFinalizer(job, wellknown.FinalizerTrainJob) {
 		return nil
-	}
-	if r.gangInstalled() {
-		pg := trainpack.PodGroup(job)
-		if err := kubeutil.DeleteIfExists(ctx, r.Client, pg); err != nil && !meta.IsNoMatchError(err) {
-			return err
-		}
 	}
 	base := job.DeepCopy()
 	kubeutil.RemoveFinalizer(job, wellknown.FinalizerTrainJob)

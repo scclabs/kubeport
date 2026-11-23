@@ -84,8 +84,6 @@ const MESSAGES = {
   "shell.hideSidebar": { zh: "收起侧边导航", en: "Collapse sidebar" },
   "shell.showSidebar": { zh: "展开侧边导航", en: "Expand sidebar" },
   "shell.cluster": { zh: "集群", en: "Cluster" },
-  "shell.clusters": { zh: "算力集群", en: "Clusters" },
-  "shell.allClusters": { zh: "全部集群 ({n})", en: "All clusters ({n})" },
   "shell.workspace": { zh: "项目空间", en: "Workspace" },
   "shell.workspaceFull": { zh: "工作空间", en: "Workspace" },
   "shell.allWorkspaces": { zh: "账号全部资源 ({n})", en: "All workspaces ({n})" },
@@ -143,30 +141,19 @@ const MESSAGES = {
 
   // Architecture Layer Badges
   "layer.l1Short": { zh: "单集群", en: "Single-Cluster" },
-  "layer.l2Short": { zh: "控制面", en: "Control Plane" },
   "layer.l1Full": { zh: "单集群控制台", en: "Single-Cluster Mode" },
-  "layer.l2Full": { zh: "集群控制面", en: "Control Plane Mode" },
 
   // Overview
   "overview.welcomeL1": { zh: "欢迎来到机器学习平台", en: "Welcome to ML Platform" },
-  "overview.welcomeL2": { zh: "欢迎来到机器学习平台", en: "Welcome to ML Platform" },
   "overview.welcomeDescL1": {
     zh: "机器学习平台是一套服务于专业算法工程师，整合云原生的工具 + 算力（GPU、CPU 集群：{cluster}），进行一站式 AI 算法开发和迭代的平台。",
-    en: "An end-to-end cloud-native AI compute platform integrating GPU/CPU clusters ({cluster}), interactive DevBoxes, distributed training, and online serving.",
-  },
-  "overview.welcomeDescL2": {
-    zh: "机器学习平台整合云原生 GPU/CPU 集群资源与调度队列，提供一站式 AI 算法开发、分布式训练与在线推理服务。",
-    en: "Unified cloud-native AI compute platform spanning GPU/CPU clusters, scheduling queues, training, and online serving.",
+    en: "An end-to-end cloud-native AI compute platform integrating GPU/CPU cluster ({cluster}), interactive DevBoxes, distributed training, and online serving.",
   },
   "overview.bannerPrefix": { zh: "如需", en: "Visit " },
   "overview.bannerHighlight": { zh: "更丰富能力", en: "Global Config" },
   "overview.bannerSuffixL1": {
     zh: "可前往全局配置（当前运行：单集群模式）",
     en: " to manage credentials & services (Single-Cluster Mode)",
-  },
-  "overview.bannerSuffixL2": {
-    zh: "可前往全局配置（{ready}/{total} 集群就绪）",
-    en: " to manage cluster access ({ready}/{total} ready)",
   },
   "overview.bannerSubLead": { zh: "可配置并使用以下能力：", en: "Integrated capabilities:" },
   "overview.bannerCap1K": { zh: "SSH 网关", en: "SSH Gateway" },
@@ -182,10 +169,6 @@ const MESSAGES = {
   "overview.bannerTitleL1": {
     zh: "如需更丰富能力可前往全局配置（单集群模式）",
     en: "Configure API server credentials and SSH keys in Global Config",
-  },
-  "overview.bannerTitleL2": {
-    zh: "集群概览：{total} 个集群（{ready} 个就绪）",
-    en: "Cluster status: {total} clusters ({ready} ready)",
   },
   "overview.bannerItems": {
     zh: "已启用：CRD 生命周期 · Kueue 资源组与队列 · 实时容器日志 (:logs) · 离散库存 (/v1/inventory) · 边缘监控直连 (STS)",
@@ -289,10 +272,6 @@ const MESSAGES = {
     zh: "单集群 {cluster} · 资源组容量、可启动规格槽位与实时工作负载",
     en: "Cluster {cluster} · resource group capacity, startable flavor slots, and live workloads",
   },
-  "overview.l2Subtitle": {
-    zh: "{total} 个集群 · {ready} 个就绪 · {agents} 条安全隧道 · {tenants} 个联邦租户",
-    en: "{total} clusters · {ready} ready · {agents} live tunnels · {tenants} federated tenants",
-  },
   "overview.quickActions": { zh: "实验与高频工作台", en: "Experiments & Workbench" },
   "overview.qaDevBox": { zh: "开发机", en: "DevBox" },
   "overview.qaDevBoxSub": { zh: "交互式容器开发与 SSH 接入", en: "Interactive GPU container & SSH" },
@@ -307,16 +286,15 @@ const MESSAGES = {
   "overview.qaSandbox": { zh: "AI 沙箱", en: "AI Sandboxes" },
   "overview.qaSandboxSub": { zh: "毫秒级温池申请、命令调试与释放", en: "Warm pool claims & isolated exec" },
   "overview.qaQueues": { zh: "队列管理", en: "Queues" },
-  "overview.qaQueuesSub": { zh: "Kueue 配额与 L2 路由队列绑定", en: "Kueue quotas & L2 routing queues" },
+  "overview.qaQueuesSub": { zh: "Kueue 队列配额与借用策略", en: "Kueue queue quotas & borrowing" },
   "overview.kpiGpu": { zh: "资源组 GPU 容量", en: "GPU Capacity" },
   "overview.kpiNodes": { zh: "资源组节点", en: "Resource Group Nodes" },
   "overview.kpiWorkloads": { zh: "活跃工作负载", en: "Active Workloads" },
   "overview.kpiPods": { zh: "运行中 Pods", en: "Running Pods" },
-  "overview.kpiStartable": { zh: "全网可启动规格槽位", en: "Startable Slots" },
+  "overview.kpiStartable": { zh: "可启动规格槽位", en: "Startable Slots" },
   "overview.sectionPools": { zh: "资源组与可启动规格槽位", en: "Resource Groups & Startable Slots" },
   "overview.sectionInventory": { zh: "可启动算力库存（/v1/inventory）", en: "Startable Inventory (/v1/inventory)" },
   "overview.sectionWorkloads": { zh: "活跃工作负载快照", en: "Active Workloads" },
-  "overview.sectionClusters": { zh: "算力集群列表", en: "Compute Clusters" },
   "overview.viewAll": { zh: "查看全部", en: "View all" },
   "overview.noPools": { zh: "暂无资源组数据", en: "No resource groups configured" },
   "overview.noPoolsBody": {
@@ -384,10 +362,6 @@ const MESSAGES = {
     zh: "通过 KubePort 语义网关统一管理计算集群 {cluster} 的多租户与 AI 负载。",
     en: "Manage compute cluster {cluster} through the KubePort semantic API gateway.",
   },
-  "auth.ledeFleet": {
-    zh: "面向多集群 GPU 算力的统一 AI 基础设施控制平面。",
-    en: "Unified AI infrastructure control plane across your registered GPU compute clusters.",
-  },
   "auth.rejectedMsg": {
     zh: "当前保存的会话或 API Key 已被拒绝（HTTP 401）。",
     en: "Your saved session or API key was rejected (HTTP 401).",
@@ -399,10 +373,6 @@ const MESSAGES = {
   "auth.subStandalone": {
     zh: "集群 {cluster} · 需要身份认证",
     en: "Cluster {cluster} · authentication required",
-  },
-  "auth.subFleet": {
-    zh: "请使用账号密码、SSO 或 API Key 登录",
-    en: "Authenticate with your account or API key",
   },
   "auth.account": { zh: "账号", en: "Account" },
   "auth.password": { zh: "密码", en: "Password" },
@@ -853,7 +823,6 @@ const MESSAGES = {
   "palette.secTenant": { zh: "切换租户范围", en: "Tenant Scope" },
   "palette.secWorkspace": { zh: "切换工作空间", en: "Workspace Scope" },
   "palette.secAccounts": { zh: "切换账号", en: "Switch Account" },
-  "palette.secClusters": { zh: "切换算力集群", en: "Clusters" },
   "palette.secActions": { zh: "快捷动作", en: "Actions" },
   "palette.secAppearance": { zh: "外观与语言", en: "Appearance & Language" },
   "palette.hintNav": { zh: "移动选择", en: "navigate" },

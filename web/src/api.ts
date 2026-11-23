@@ -264,8 +264,10 @@ async function requestJSON<T>(
     headers["X-Kubeport-Workspace"] = workspace;
   }
   if (init.idempotencyKey) {
-    // The hub honours this on create, so a retry after a timeout converges on
-    // the object the first attempt made instead of failing ALREADY_EXISTS.
+    // The API server honours Idempotency-Key (and legacy X-Kubeport-Idempotency-Key)
+    // on create, so a retry after a timeout converges on the object the first
+    // attempt made instead of failing ALREADY_EXISTS.
+    headers["Idempotency-Key"] = init.idempotencyKey;
     headers["X-Kubeport-Idempotency-Key"] = init.idempotencyKey;
   }
   if (init.body !== undefined) {
@@ -319,23 +321,39 @@ function kindPath(cluster: string, kind: string, name?: string): string {
 }
 
 /**
- * createKind submits a manifest.
+ * v1CollectionPath builds the canonical Google AIP REST path served by
+ * kp-apiserver (`/v1/workspaces/{ws}/{collection}` or `/v1/{collection}`).
+ */
+export function v1CollectionPath(collection: string, workspace?: string, name?: string): string {
+  const base = workspace
+    ? `/v1/workspaces/${encodeURIComponent(workspace)}/${encodeURIComponent(collection)}`
+    : `/v1/${encodeURIComponent(collection)}`;
+  return name ? `${base}/${encodeURIComponent(name)}` : base;
+}
+
+/**
+ * createKind creates a resource via the canonical kp-apiserver `/v1` REST API.
  *
- * A bare spec is accepted by the hub (it wraps it and lifts `name` out), but
- * the console sends the full envelope because it also sends a generated name
- * for kinds whose controller does not name them.
+ * Accepts a clean flat semantic JSON payload (`{ name, image, resourcePool, ... }`)
+ * as well as a K8s manifest envelope; kp-apiserver's `decodeObject` normalizes
+ * both server-side.
  */
 export function createKind(
   cluster: string,
   kind: string,
-  manifest: Record<string, unknown>,
+  payload: Record<string, unknown>,
   workspace?: string,
-): Promise<ProjectedObject> {
-  return requestJSON<ProjectedObject>(kindPath(cluster, kind), workspace, {
-    method: "POST",
-    body: manifest,
-    idempotencyKey: newIdempotencyKey(),
-  });
+): Promise<ProjectedObject & Record<string, unknown>> {
+  return requestJSON<ProjectedObject & Record<string, unknown>>(
+    v1CollectionPath(kind, workspace),
+    workspace,
+    {
+      method: "POST",
+      cluster,
+      body: payload,
+      idempotencyKey: newIdempotencyKey(),
+    },
+  );
 }
 
 /** DeleteResult is what DELETE answers; a missing object is a soft success. */
@@ -465,10 +483,18 @@ export function listFull(
   cluster: string,
   kind: string,
   workspace?: string,
+  extraParams?: Record<string, string>,
 ): Promise<Array<Record<string, unknown>>> {
   const q = new URLSearchParams({ view: "full" });
   if (workspace) {
     q.set("workspace", workspace);
+  }
+  if (extraParams) {
+    for (const [k, v] of Object.entries(extraParams)) {
+      if (v) {
+        q.set(k, v);
+      }
+    }
   }
   return requestJSON<{ items: Array<Record<string, unknown>> }>(
     `${kindPath(cluster, kind)}?${q.toString()}`,

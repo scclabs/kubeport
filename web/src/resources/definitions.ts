@@ -1409,13 +1409,13 @@ export function validateName(name: string): string | undefined {
   return undefined;
 }
 
-/** Build a clean K8s manifest from guided form state. */
-export function buildManifest(
+/** Build a clean flat kp-apiserver `/v1` REST JSON payload from guided form state. */
+export function buildApiPayload(
   def: ResourceDef,
   name: string,
   workspace: string,
   values: Record<string, string | boolean>,
-): { manifest?: Record<string, unknown>; error?: string } {
+): { payload?: Record<string, unknown>; error?: string } {
   const trimmedName = name.trim();
   const nameError = validateName(trimmedName);
   if (nameError) {
@@ -1425,16 +1425,17 @@ export function buildManifest(
     return { error: `Select a workspace: ${def.kind} is namespaced.` };
   }
 
-  const spec: Record<string, unknown> = def.extraSpecDefaults ? { ...def.extraSpecDefaults(workspace.trim()) } : {};
-  if (def.specWorkspace && workspace.trim()) {
-    spec.workspace = workspace.trim();
-  }
+  const payload: Record<string, unknown> = {
+    name: trimmedName,
+    ...(def.specWorkspace && workspace.trim() ? { workspace: workspace.trim() } : {}),
+    ...(def.extraSpecDefaults ? def.extraSpecDefaults(workspace.trim()) : {}),
+  };
 
   for (const f of def.fields) {
     const raw = values[f.path];
     if (f.type === "boolean") {
       if (raw === true || f.defaultValue === true) {
-        setPath(spec, f.path, Boolean(raw));
+        setPath(payload, f.path, Boolean(raw));
       }
       continue;
     }
@@ -1450,14 +1451,14 @@ export function buildManifest(
       if (Number.isNaN(n)) {
         return { error: `${f.label} must be a valid number.` };
       }
-      setPath(spec, f.path, n);
+      setPath(payload, f.path, n);
     } else if (f.type === "csv") {
       const list = text
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
       if (list.length > 0) {
-        setPath(spec, f.path, list);
+        setPath(payload, f.path, list);
       }
     } else if (f.type === "intcsv") {
       const nums = text
@@ -1467,25 +1468,39 @@ export function buildManifest(
       if (nums.length === 0) {
         return { error: `${f.label} must be a comma-separated list of integers.` };
       }
-      setPath(spec, f.path, nums);
+      setPath(payload, f.path, nums);
     } else if (f.type === "argv") {
       const argv = parseArgv(text);
       if (argv.length === 0 && f.required) {
         return { error: `${f.label} is required.` };
       }
       if (argv.length > 0) {
-        setPath(spec, f.path, argv);
+        setPath(payload, f.path, argv);
       }
     } else {
-      setPath(spec, f.path, text);
+      setPath(payload, f.path, text);
     }
   }
 
-  const metadata: Record<string, unknown> = { name: trimmedName };
+  return { payload };
+}
+
+/** Build a clean K8s manifest from guided form state (legacy compatibility). */
+export function buildManifest(
+  def: ResourceDef,
+  name: string,
+  workspace: string,
+  values: Record<string, string | boolean>,
+): { manifest?: Record<string, unknown>; error?: string } {
+  const { payload, error } = buildApiPayload(def, name, workspace, values);
+  if (error || !payload) {
+    return { error };
+  }
+  const { name: objName, ...spec } = payload;
+  const metadata: Record<string, unknown> = { name: objName };
   if (def.namespaced && workspace.trim()) {
     metadata.namespace = workspace.trim();
   }
-
   return {
     manifest: {
       apiVersion: def.apiVersion,

@@ -420,6 +420,20 @@ const MESSAGES = {
     zh: "请输入账号（name@tenant）与密码",
     en: "enter the account login (name@tenant) and its password",
   },
+  "auth.switchAccount": { zh: "切换账号", en: "Switch Account" },
+  "auth.addAccount": { zh: "登录其他账号", en: "Add / sign in another account" },
+  "auth.addAccountTitle": { zh: "添加或切换账号", en: "Add or Switch Account" },
+  "auth.addAccountSub": {
+    zh: "登录新账号后将保留已有会话，可在左侧边栏随时一键切换不同权限账号。",
+    en: "Existing saved sessions are kept so you can switch roles in one click from the sidebar.",
+  },
+  "auth.savedAccounts": { zh: "已保存账号", en: "Saved accounts" },
+  "auth.currentAccount": { zh: "当前账号", en: "Current account" },
+  "auth.switchedToast": { zh: "已切换账号：{principal}", en: "Switched account: {principal}" },
+  "auth.removedToast": { zh: "已移除保存的账号：{principal}", en: "Removed saved account: {principal}" },
+  "auth.removeSaved": { zh: "移除保存的账号", en: "Remove saved account" },
+  "auth.expiredShort": { zh: "已过期", en: "Expired" },
+  "auth.signOutCurrent": { zh: "退出当前账号", en: "Sign out" },
 
   // Common actions & filters
   "common.all": { zh: "全部", en: "All" },
@@ -792,6 +806,7 @@ const MESSAGES = {
   "palette.secNavigate": { zh: "控制台导航", en: "Navigate" },
   "palette.secTenant": { zh: "切换租户范围", en: "Tenant Scope" },
   "palette.secWorkspace": { zh: "切换工作空间", en: "Workspace Scope" },
+  "palette.secAccounts": { zh: "切换账号", en: "Switch Account" },
   "palette.secClusters": { zh: "切换算力集群", en: "Clusters" },
   "palette.secActions": { zh: "快捷动作", en: "Actions" },
   "palette.secAppearance": { zh: "外观与语言", en: "Appearance & Language" },

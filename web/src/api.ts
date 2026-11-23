@@ -14,6 +14,8 @@
  *     actionable sentence instead of "HTTP 502".
  */
 
+import { removeAccount, upsertAccount } from "./accounts";
+
 export interface APIErrorBody {
   code: string;
   message: string;
@@ -646,6 +648,12 @@ export async function login(user: string, password: string): Promise<Session> {
     throw new APIError(res.status, (body as APIErrorBody | null) ?? null);
   }
   const sess = body as Session;
+  upsertAccount({
+    principal: sess.principal || user,
+    token: sess.token,
+    kind: "session",
+    expiresAt: sess.expiresAt,
+  });
   storeKey(sess.token);
   return sess;
 }
@@ -653,6 +661,9 @@ export async function login(user: string, password: string): Promise<Session> {
 /** logout ends the server-side session (a no-op for a plain API key). */
 export async function logout(): Promise<void> {
   const key = storedKey();
+  if (key) {
+    removeAccount(key);
+  }
   storeKey("");
   if (!key) {
     return;

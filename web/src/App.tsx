@@ -8,13 +8,16 @@
  *   - Full-height right content canvas with zero top-bar chrome overhead.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   APIError,
   clusterOverview,
+  isSession,
+  logout,
   serverVersion,
   listClusters,
   listFull,
+  storeKey,
   storedKey,
   subscribeKey,
   whoami as fetchWhoami,
@@ -22,6 +25,13 @@ import {
   type VersionInfo,
   type Whoami,
 } from "./api";
+import {
+  isAccountExpired,
+  removeAccount,
+  upsertAccount,
+  useSavedAccounts,
+  type SavedAccount,
+} from "./accounts";
 import { href, navigate, type Route } from "./router";
 import {
   storedWorkspace,
@@ -50,10 +60,12 @@ import {
   type ResourceCategory,
 } from "./resources/definitions";
 import {
+  CloseIcon,
   KubePortLogo,
   MonitorIcon,
   MoonIcon,
   NavBadge,
+  PlusIcon,
   ScopeDiamondIcon,
   SearchIcon,
   SidebarCollapseIcon,
@@ -79,6 +91,7 @@ export function App({ route }: { route: Route }) {
   const [workspace, setWorkspaceState] = useState<string>(() => storedWorkspace());
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [paused, setPaused] = useState(false);
   const [, setStatusText] = useState("");
@@ -167,6 +180,19 @@ export function App({ route }: { route: Route }) {
       }
       const who = whoRes.status === "fulfilled" ? whoRes.value : undefined;
       setIdentity(who);
+      const activeToken = storedKey();
+      if (who && activeToken) {
+        const whoPrincipal = who.user || who.principal;
+        if (whoPrincipal) {
+          upsertAccount({
+            principal: whoPrincipal,
+            token: activeToken,
+            kind: isSession() ? "session" : "apikey",
+            role: who.platformAdmin ? "platform_admin" : "user",
+            workspaces: who.workspaces,
+          });
+        }
+      }
 
       if (clustersRes.status === "fulfilled") {
         const list = clustersRes.value.items;
@@ -279,6 +305,19 @@ export function App({ route }: { route: Route }) {
   const toggleSidebar = useCallback(() => setSidebarOpen((o) => !o), []);
   const openTerminal = useCallback(() => setTerminalOpen(true), []);
   const openCommandPalette = useCallback(() => setPaletteOpen(true), []);
+  const openAddAccount = useCallback(() => setAddAccountOpen(true), []);
+
+  const switchAccount = useCallback(
+    (account: SavedAccount) => {
+      upsertAccount(account);
+      storeKey(account.token);
+      notify(t("auth.switchedToast", { principal: account.principal }), "info");
+      if (route.view === "users" && account.role !== "platform_admin") {
+        navigate({ view: "overview" });
+      }
+    },
+    [route.view, t],
+  );
 
   const fleet: Fleet = useMemo(
     () => ({
@@ -432,6 +471,8 @@ export function App({ route }: { route: Route }) {
           onCycleLang={cycleLang}
           roleLabel={identity ? tRole(capabilities.role) : undefined}
           experimental={experimental}
+          onSwitchAccount={switchAccount}
+          onAddAccount={openAddAccount}
         />
         <main className="workspace-pane">{renderBody()}</main>
       </div>
@@ -442,6 +483,13 @@ export function App({ route }: { route: Route }) {
         activeCluster={activeCluster}
         workspace={workspace}
         setWorkspace={setWorkspace}
+        onSwitchAccount={switchAccount}
+        onAddAccount={openAddAccount}
+      />
+      <AddAccountModal
+        open={addAccountOpen}
+        onClose={() => setAddAccountOpen(false)}
+        fleet={fleet}
       />
       <TerminalDrawer
         open={terminalOpen}
@@ -529,6 +577,8 @@ function Sidebar({
   onCycleLang,
   roleLabel,
   experimental,
+  onSwitchAccount,
+  onAddAccount,
 }: {
   route: Route;
   fleet: Fleet;
@@ -543,6 +593,8 @@ function Sidebar({
   onCycleLang: () => void;
   roleLabel?: string;
   experimental: ExperimentalFeatures;
+  onSwitchAccount: (account: SavedAccount) => void;
+  onAddAccount: () => void;
 }) {
   const { t, tCat, tRes } = useI18n();
   const caps = fleet.capabilities;
@@ -897,33 +949,278 @@ function Sidebar({
           ) : null}
         </div>
 
-        <a
-          className={`sidebar-account ${route.view === "settings" ? "active" : ""}`.trim()}
-          href={href({ view: "settings" })}
-          title={
-            principal
-              ? `${principal}${roleLabel ? ` · ${roleLabel}` : ""}`
-              : t("shell.notSignedIn")
-          }
+        <AccountSwitcherMenu
+          principal={principal}
+          avatarChar={avatarChar}
+          roleLabel={roleLabel}
+          role={caps.role}
+          isRegularUser={caps.isRegularUser}
+          verLabel={verLabel}
+          collapsed={collapsed}
+          onSwitchAccount={onSwitchAccount}
+          onAddAccount={onAddAccount}
+        />
+      </div>
+    </aside>
+  );
+}
+
+function AccountSwitcherMenu({
+  principal,
+  avatarChar,
+  roleLabel,
+  role,
+  isRegularUser,
+  verLabel,
+  collapsed,
+  onSwitchAccount,
+  onAddAccount,
+}: {
+  principal: string;
+  avatarChar: string;
+  roleLabel?: string;
+  role: "platform_admin" | "user";
+  isRegularUser: boolean;
+  verLabel?: string;
+  collapsed: boolean;
+  onSwitchAccount: (account: SavedAccount) => void;
+  onAddAccount: () => void;
+}) {
+  const { t, tRole } = useI18n();
+  const savedAccounts = useSavedAccounts();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (ev: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const currentKey = storedKey();
+  const otherAccounts = savedAccounts.filter(
+    (a) => a.token !== currentKey && a.principal.toLowerCase() !== principal.toLowerCase(),
+  );
+
+  return (
+    <div ref={wrapRef} className="sidebar-account-wrap">
+      {open ? (
+        <div
+          className="account-popover"
+          role="menu"
+          aria-label={t("auth.switchAccount")}
         >
-          <span className="avatar-circle" aria-hidden="true">
-            {avatarChar}
-          </span>
-          {!collapsed ? (
+          <div className="account-popover-head">
+            <span className="account-popover-kicker">{t("auth.currentAccount")}</span>
+            <div className="account-popover-current">
+              <span className="avatar-circle" aria-hidden="true">
+                {avatarChar}
+              </span>
+              <span className="account-item-copy">
+                <span className="account-item-name">{principal || t("shell.notSignedIn")}</span>
+                {roleLabel ? (
+                  <span className="account-item-meta">
+                    <span className={`role-pill role-${role}`}>{roleLabel}</span>
+                  </span>
+                ) : null}
+              </span>
+            </div>
+          </div>
+
+          {otherAccounts.length > 0 ? (
+            <div className="account-popover-section">
+              <div className="account-popover-kicker">{t("auth.switchAccount")}</div>
+              <div className="account-popover-list">
+                {otherAccounts.map((acc) => {
+                  const expired = isAccountExpired(acc);
+                  return (
+                    <div key={acc.id} className="account-item-row">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="account-item-btn"
+                        onClick={() => {
+                          setOpen(false);
+                          onSwitchAccount(acc);
+                        }}
+                      >
+                        <span className="avatar-circle" aria-hidden="true">
+                          {(acc.principal.charAt(0) || "K").toUpperCase()}
+                        </span>
+                        <span className="account-item-copy">
+                          <span className="account-item-name">{acc.principal}</span>
+                          <span className="account-item-meta">
+                            {acc.role ? (
+                              <span className={`role-pill role-${acc.role}`}>{tRole(acc.role)}</span>
+                            ) : null}
+                            {expired ? (
+                              <span className="account-expired-tag">{t("auth.expiredShort")}</span>
+                            ) : null}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="account-remove-btn"
+                        title={t("auth.removeSaved")}
+                        aria-label={t("auth.removeSaved")}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          removeAccount(acc.id);
+                          notify(t("auth.removedToast", { principal: acc.principal }), "info");
+                        }}
+                      >
+                        <CloseIcon />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="account-popover-actions">
+            <button
+              type="button"
+              role="menuitem"
+              className="account-action-btn"
+              onClick={() => {
+                setOpen(false);
+                onAddAccount();
+              }}
+            >
+              <PlusIcon />
+              <span>{t("auth.addAccount")}</span>
+            </button>
+            <a
+              role="menuitem"
+              className="account-action-btn"
+              href={href({ view: "settings" })}
+              onClick={() => setOpen(false)}
+            >
+              <span>{t("nav.globalConfig")}</span>
+            </a>
+            <button
+              type="button"
+              role="menuitem"
+              className="account-action-btn danger"
+              onClick={() => {
+                setOpen(false);
+                void logout();
+              }}
+            >
+              <span>{t("auth.signOutCurrent")}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <button
+        type="button"
+        className={`sidebar-account ${open ? "active" : ""}`.trim()}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        title={
+          principal
+            ? `${principal}${roleLabel ? ` · ${roleLabel}` : ""} (${t("auth.switchAccount")})`
+            : t("shell.notSignedIn")
+        }
+      >
+        <span className="avatar-circle" aria-hidden="true">
+          {avatarChar}
+        </span>
+        {!collapsed ? (
+          <>
             <span className="sidebar-account-meta">
               <span className="sidebar-account-name">{principal || t("shell.notSignedIn")}</span>
               <span className="sidebar-account-sub">
-                {roleLabel && !caps.isRegularUser ? (
-                  <span className={`role-pill role-${caps.role}`}>{roleLabel}</span>
+                {roleLabel && !isRegularUser ? (
+                  <span className={`role-pill role-${role}`}>{roleLabel}</span>
                 ) : (
-                  <span>{verLabel ?? t("layer.l1Short")}</span>
+                  <span>{roleLabel ?? verLabel ?? t("layer.l1Short")}</span>
                 )}
               </span>
             </span>
-          ) : null}
-        </a>
+            <span className="sidebar-account-caret" aria-hidden="true">
+              ⇅
+            </span>
+          </>
+        ) : null}
+      </button>
+    </div>
+  );
+}
+
+function AddAccountModal({
+  open,
+  onClose,
+  fleet,
+}: {
+  open: boolean;
+  onClose: () => void;
+  fleet: Fleet;
+}) {
+  const { t } = useI18n();
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div className="cmd-scrim" role="presentation" onClick={onClose}>
+      <div
+        className="account-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("auth.addAccountTitle")}
+        onClick={(ev) => ev.stopPropagation()}
+      >
+        <div className="account-modal-head">
+          <div>
+            <h3>{t("auth.addAccountTitle")}</h3>
+            <p className="muted">{t("auth.addAccountSub")}</p>
+          </div>
+          <button
+            type="button"
+            className="icon-btn ghost"
+            onClick={onClose}
+            aria-label={t("common.close")}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+        <LoginPanel
+          fleet={fleet}
+          showSavedAccounts={false}
+          initialApiKey=""
+          onAuthenticated={onClose}
+        />
       </div>
-    </aside>
+    </div>
   );
 }
 

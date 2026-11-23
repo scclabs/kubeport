@@ -14,6 +14,7 @@ import { NavBadge, SearchIcon, resourceVisual } from "./icons";
 import { setThemeMode, type ThemeMode } from "./theme";
 import { isSidebarResourceVisible } from "./rbac";
 import { isExperimentalResourceEnabled, useExperimentalFeatures } from "./features";
+import { useSavedAccounts, type SavedAccount } from "./accounts";
 import { setLangMode, useI18n, type LangMode } from "./i18n";
 import { notify } from "./toast";
 
@@ -35,6 +36,8 @@ export function CommandPalette({
   activeCluster,
   workspace,
   setWorkspace,
+  onSwitchAccount,
+  onAddAccount,
 }: {
   open: boolean;
   onClose: () => void;
@@ -42,9 +45,12 @@ export function CommandPalette({
   activeCluster: string | undefined;
   workspace: string;
   setWorkspace: (ws: string) => void;
+  onSwitchAccount?: (account: SavedAccount) => void;
+  onAddAccount?: () => void;
 }) {
-  const { t, tCat, tRes, locale } = useI18n();
+  const { t, tCat, tRes, tRole, locale } = useI18n();
   const [experimental] = useExperimentalFeatures();
+  const savedAccounts = useSavedAccounts();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -224,6 +230,37 @@ export function CommandPalette({
       }
     }
 
+    // Account switching commands
+    const currentPrincipal = (fleet.whoami?.user || fleet.whoami?.principal || "").toLowerCase();
+    if (onSwitchAccount) {
+      for (const acc of savedAccounts) {
+        if (acc.principal.toLowerCase() === currentPrincipal) continue;
+        out.push({
+          id: `acct:${acc.id}`,
+          section: t("palette.secAccounts"),
+          title:
+            locale === "zh"
+              ? `切换账号：${acc.principal}`
+              : `Switch account: ${acc.principal}`,
+          subtitle: acc.role ? tRole(acc.role) : acc.kind === "apikey" ? "API Key" : "Session",
+          keywords: `account user switch role login 账号 切换 登录 权限 ${acc.principal} ${acc.role ?? ""}`,
+          visualId: "users",
+          run: () => onSwitchAccount(acc),
+        });
+      }
+    }
+    if (onAddAccount) {
+      out.push({
+        id: "acct:add",
+        section: t("palette.secAccounts"),
+        title: t("auth.addAccount"),
+        subtitle: t("auth.addAccountSub"),
+        keywords: "account login switch user add 账号 切换 登录",
+        visualId: "users",
+        run: () => onAddAccount(),
+      });
+    }
+
     // Quick actions
     out.push({
       id: "act:terminal",
@@ -337,7 +374,7 @@ export function CommandPalette({
     }
 
     return out;
-  }, [fleet, activeCluster, workspace, setWorkspace, locale, experimental]);
+  }, [fleet, activeCluster, workspace, setWorkspace, locale, experimental, savedAccounts, onSwitchAccount, onAddAccount]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

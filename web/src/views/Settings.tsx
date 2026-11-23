@@ -29,8 +29,15 @@ import { Empty, Notice, PageHeader, Pill, SegmentedControl } from "../ui";
 import { detectSystemTheme, useTheme, type ThemeMode } from "../theme";
 import { useI18n, type LangMode } from "../i18n";
 import { useExperimentalFeatures, type ExperimentalFeatureKey } from "../features";
+import {
+  isAccountExpired,
+  removeAccount,
+  upsertAccount,
+  useSavedAccounts,
+  type SavedAccount,
+} from "../accounts";
 import { copyText, notify } from "../toast";
-import { CopyIcon, DocBookIcon, GearGlyph, NavBadge, TerminalIcon, resourceVisual } from "../icons";
+import { CloseIcon, CopyIcon, DocBookIcon, GearGlyph, NavBadge, TerminalIcon, resourceVisual } from "../icons";
 
 const SSH_STORAGE = "kp.sshPublicKeys";
 
@@ -72,13 +79,24 @@ function landingRoute(_version?: VersionInfo) {
   return { view: "overview" as const };
 }
 
-/** Focused standalone login form used when the console has no active session. */
-export function LoginPanel({ fleet }: { fleet: ViewProps["fleet"] }) {
-  const { t } = useI18n();
+/** Focused standalone login form used when the console has no active session or adding another account. */
+export function LoginPanel({
+  fleet,
+  onAuthenticated,
+  showSavedAccounts = true,
+  initialApiKey,
+}: {
+  fleet: ViewProps["fleet"];
+  onAuthenticated?: () => void;
+  showSavedAccounts?: boolean;
+  initialApiKey?: string;
+}) {
+  const { t, tRole } = useI18n();
+  const savedAccounts = useSavedAccounts();
   const [mode, setMode] = useState<"account" | "apikey">("account");
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
-  const [apiKey, setApiKey] = useState(() => storedKey());
+  const [apiKey, setApiKey] = useState(() => (initialApiKey !== undefined ? initialApiKey : storedKey()));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [methods, setMethods] = useState<AuthMethods | null>(null);
@@ -109,7 +127,11 @@ export function LoginPanel({ fleet }: { fleet: ViewProps["fleet"] }) {
     try {
       await login(user.trim(), password);
       setPassword("");
-      navigate(landingRoute(fleet.version));
+      if (onAuthenticated) {
+        onAuthenticated();
+      } else {
+        navigate(landingRoute(fleet.version));
+      }
     } catch (err) {
       const d = describe(err);
       setError(d.hint ? `${d.message} — ${d.hint}` : d.message);
@@ -125,7 +147,22 @@ export function LoginPanel({ fleet }: { fleet: ViewProps["fleet"] }) {
     }
     setError("");
     storeKey(trimmed);
-    navigate(landingRoute(fleet.version));
+    if (onAuthenticated) {
+      onAuthenticated();
+    } else {
+      navigate(landingRoute(fleet.version));
+    }
+  };
+
+  const pickSaved = (account: SavedAccount) => {
+    upsertAccount(account);
+    storeKey(account.token);
+    notify(t("auth.switchedToast", { principal: account.principal }), "info");
+    if (onAuthenticated) {
+      onAuthenticated();
+    } else {
+      navigate(landingRoute(fleet.version));
+    }
   };
 
   return (
@@ -253,6 +290,53 @@ export function LoginPanel({ fleet }: { fleet: ViewProps["fleet"] }) {
             </p>
           </div>
         )}
+
+        {showSavedAccounts && savedAccounts.length > 0 ? (
+          <div className="login-saved-section">
+            <div className="login-saved-title">{t("auth.savedAccounts")}</div>
+            <div className="login-saved-list">
+              {savedAccounts.map((acc) => {
+                const expired = isAccountExpired(acc);
+                return (
+                  <div key={acc.id} className="account-item-row">
+                    <button
+                      type="button"
+                      className="account-item-btn"
+                      onClick={() => pickSaved(acc)}
+                    >
+                      <span className="avatar-circle" aria-hidden="true">
+                        {(acc.principal.charAt(0) || "K").toUpperCase()}
+                      </span>
+                      <span className="account-item-copy">
+                        <span className="account-item-name">{acc.principal}</span>
+                        <span className="account-item-meta">
+                          {acc.role ? (
+                            <span className={`role-pill role-${acc.role}`}>{tRole(acc.role)}</span>
+                          ) : null}
+                          {expired ? (
+                            <span className="account-expired-tag">{t("auth.expiredShort")}</span>
+                          ) : null}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="account-remove-btn"
+                      title={t("auth.removeSaved")}
+                      aria-label={t("auth.removeSaved")}
+                      onClick={() => {
+                        removeAccount(acc.id);
+                        notify(t("auth.removedToast", { principal: acc.principal }), "info");
+                      }}
+                    >
+                      <CloseIcon />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

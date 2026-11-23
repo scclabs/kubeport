@@ -847,15 +847,26 @@ h3 {
   background: var(--ve-blue);
 }
 
+.sidebar-account-wrap {
+  position: relative;
+  width: 100%;
+}
+
 .sidebar-account {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   padding: 5px 6px;
+  border: 0;
   border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--ink);
+  font: inherit;
+  text-align: left;
   text-decoration: none;
   min-width: 0;
+  cursor: pointer;
   transition: background 100ms ease;
 }
 .sidebar.is-rail .sidebar-account {
@@ -889,6 +900,211 @@ h3 {
   font-size: 11px;
   color: var(--mute);
   margin-top: 1px;
+}
+.sidebar-account-caret {
+  font-size: 11px;
+  color: var(--mute);
+  flex: 0 0 auto;
+  margin-left: 2px;
+}
+
+/* Account Switcher Popover */
+.account-popover {
+  position: fixed;
+  left: 12px;
+  bottom: 54px;
+  width: 264px;
+  max-height: 420px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+}
+.account-popover-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--hairline-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.account-popover-kicker {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mute);
+}
+.account-popover-current {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.account-popover-section {
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--hairline-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.account-popover-section .account-popover-kicker {
+  padding: 0 4px;
+}
+.account-popover-list,
+.login-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.account-item-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-sm);
+  transition: background 90ms ease;
+}
+.account-item-row:hover {
+  background: var(--sidebar-hover);
+}
+.account-item-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.account-item-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  line-height: 1.25;
+}
+.account-item-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+.account-expired-tag {
+  font-size: 10px;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 3px;
+  background: var(--ve-orange-soft);
+  color: var(--ve-orange-deep);
+}
+.account-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--mute);
+  cursor: pointer;
+  flex: 0 0 24px;
+}
+.account-remove-btn:hover {
+  background: var(--control-bg);
+  color: var(--ve-red);
+}
+.account-popover-actions {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.account-action-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 90ms ease, color 90ms ease;
+}
+.account-action-btn:hover {
+  background: var(--sidebar-hover);
+  color: var(--ink);
+}
+.account-action-btn.danger {
+  color: var(--ve-red);
+}
+.account-action-btn.danger:hover {
+  background: rgba(245, 63, 63, 0.08);
+  color: var(--ve-red);
+}
+
+/* Add / Switch Account Modal */
+.account-modal {
+  width: min(440px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--sidebar-bg);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.24);
+}
+.account-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.account-modal-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 3px;
+}
+.account-modal-head p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.login-saved-section {
+  border-top: 1px solid var(--hairline-soft);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.login-saved-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mute);
 }
 
 .sidebar-collapse-btn {

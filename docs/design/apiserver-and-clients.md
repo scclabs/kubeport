@@ -86,12 +86,12 @@ graph TB
 
 - **独立登录页**：未登录或会话过期时仅呈现居中登录卡片（支持账号密码 / OIDC SSO 与 API Key 标签切换），不渲染侧边栏、命令面板或终端抽屉。
 - **统一左侧可折叠边栏**：集成品牌标识、**工作空间选择器**、快捷搜索（`⌘K` 命令面板）、主导航域以及底部工具区（实时刷新控制、Web 终端、深浅主题、中英文切换与账号入口）。
-- **语义化 `/v1` 负载创建**：开发机、自定义任务与在线服务均提供全页向导式创建（通过 `kp-apiserver` 标准 `/v1/workspaces/{ws}/{collection}` REST 接口提交）。
+- **语义化 `/v1` 负载创建**：开发机、训练任务与推理服务均提供全页向导式创建（通过 `kp-apiserver` 标准 `/v1/workspaces/{ws}/{collection}` REST 接口提交）。
 
 | 导航域 | 侧边栏入口与子标签 | 对应后端 CRD 与能力 |
 | :--- | :--- | :--- |
 | **概览** | 集群欢迎栏、快速入门/深度使用三列卡片、GPU/节点/负载 KPI 与资源组可启动槽位 | `ResourcePool` 容量、`/v1/inventory` 离散可启动槽位、`DevBox`/`TrainJob`/`InferService` 快照 |
-| **负载** | `开发机`、`自定义任务`、`在线服务` | `DevBox`、`TrainJob`、`InferService` 全生命周期、`/v1` 语义化创建、`:logs`、`:commitImage`/`:resize`、`:scale`/`:rollout` |
+| **负载** | `开发机`、`训练任务`、`推理服务` | `DevBox`、`TrainJob`、`InferService` 全生命周期、`/v1` 语义化创建、`:logs`、`:commitImage`/`:resize`、`:scale`/`:rollout` |
 | **实验性**（默认隐藏） | `强化学习`、`AI 沙箱`（`沙箱申请`/`沙箱池`/`沙箱实例`） | 标记为**实验性**，默认关闭；需用户在「全局配置 → 实验性功能」中显式开启后方在侧边栏、命令面板与概览中显示（`RLJob`、`SandboxClaim`、`:exec`/`:release`、`SandboxPool`、`Sandbox`） |
 | **资产** | `镜像中心`、`模型仓库`、`存储挂载` | `ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`Model`/`Dataset`/`PublicData`、`SharedVolume`/`CloudDisk`/`ObjectMount` |
 | **资源** | `队列管理`、`资源组`（`资源组`/`实例规格`）、`工作空间`、`用户管理`（仅平台管理员可见） | Kueue `Queue`、`ResourcePool`、`InstanceType`、单一 `Workspace`（含 `spec.cohort` 与成员/配额管理）、`/api/v1/users` 受管用户管理 |

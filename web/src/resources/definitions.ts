@@ -633,7 +633,7 @@ export const RESOURCES: ResourceDef[] = [
     kind: "InferService",
     singular: "inferservice",
     apiVersion: "infer.scclabs.dev/v1alpha1",
-    label: "Online Services",
+    label: "Inference Services",
     category: "compute",
     namespaced: true,
     specWorkspace: true,

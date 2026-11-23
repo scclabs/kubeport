@@ -147,8 +147,9 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 		return nil, badRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z")
 	}
 
-	// Load spec pricing once per query so per-spec cost statistics stay consistent.
-	prices := s.prices.list(nil)
+	// Load spec pricing once per query (merging InstanceType.spec.referencePrice
+	// with fallback rules) so per-spec cost statistics stay consistent.
+	prices := s.loadEffectiveSpecPrices(ctx)
 
 	views := []clusterMeters{s.clusterMeters(ctx, p, s.cfg.ClusterName, ws, start, end, prices)}
 

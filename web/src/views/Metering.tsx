@@ -1,22 +1,23 @@
 /**
- * Volcengine Machine Learning Platform (MLP) Metering & Spec Pricing View (`用量统计与规格定价`):
+ * Volcengine Machine Learning Platform (MLP) Metering & Unified Instance Specs / Pricing View (`用量与定价`):
  *   - Sub-tab 1 (`usage`): Cluster usage statistics & estimated cost
  *     broken down by InstanceType / ResourcePool / Metric (`byInstanceType`).
- *   - Sub-tab 2 (`pricing`): API server per-spec pricing table (`/api/v1/pricing`)
- *     managed by Super Admins for usage statistics; raw physical metering
- *     outbox (`/v1/metering/records`) remains pricing-free for external billing integration.
+ *   - Sub-tab 2 (`pricing`, Platform Admin only): Unified `InstanceType` +
+ *     `spec.isResourceSpec` + `spec.referencePrice` management backed directly
+ *     by Kubernetes `InstanceType` CRDs, with one-click hardware probing &
+ *     Volcengine reference rate seeding (`POST /api/v1/pricing?action=sync`).
+ *     Raw physical metering outbox (`/v1/metering/records`) remains pricing-free.
  */
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  deleteSpecPrice,
+  applyManifest,
+  deleteKind,
   listFull,
-  listSpecPrices,
   syncSpecPrices,
-  upsertSpecPrice,
   usageTotals,
-  type SpecPrice,
 } from "../api";
+import { getPath } from "../resources/definitions";
 import { href } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
@@ -30,7 +31,6 @@ import {
   Notice,
   PageHeader,
   Pill,
-  timeAgo,
 } from "../ui";
 import { CloseIcon, PlusIcon, RefreshIcon } from "../icons";
 import { useI18n } from "../i18n";
@@ -39,14 +39,73 @@ import { notify } from "../toast";
 type RangePreset = "today" | "7d" | "30d" | "mtd" | "custom";
 type MeteringSubTab = "usage" | "pricing";
 
-const METRIC_OPTIONS = [
-  "gpu-hour",
-  "cpu-hour",
-  "storage-gib-hour",
-  "registry-gib",
-  "object-gib",
-  "sandbox-second",
-];
+const SPEC_METRIC_OPTIONS = ["gpu-hour", "cpu-hour"];
+
+interface ParsedInstanceSpec {
+  raw: Record<string, unknown>;
+  name: string;
+  displayName: string;
+  cpu: number;
+  memory: string;
+  gpu: number;
+  gpuType: string;
+  isResourceSpec: boolean;
+  autoManaged: boolean;
+  refMetric: string;
+  refUnitPrice: string;
+  refCurrency: string;
+  refSource: string;
+  refDescription: string;
+}
+
+function parseInstanceSpec(obj: Record<string, unknown>): ParsedInstanceSpec {
+  const name = String(getPath(obj, "metadata.name") ?? "");
+  const displayName = String(getPath(obj, "spec.displayName") ?? "");
+  const cpuRaw = getPath(obj, "spec.cpu");
+  const cpu = typeof cpuRaw === "number" ? cpuRaw : Number(cpuRaw ?? 0) || 0;
+  const memory = String(getPath(obj, "spec.memory") ?? "");
+  const gpuRaw = getPath(obj, "spec.gpu");
+  const gpu = typeof gpuRaw === "number" ? gpuRaw : Number(gpuRaw ?? 0) || 0;
+  const gpuType = String(getPath(obj, "spec.gpuType") ?? "");
+  const isResourceSpec = getPath(obj, "spec.isResourceSpec") === true;
+  const autoManaged =
+    getPath(obj, "metadata.annotations.kubeport.scclabs.dev/auto-managed") === "true" ||
+    String(
+      ((obj.metadata as { annotations?: Record<string, string> } | undefined)?.annotations ?? {})[
+        "kubeport.scclabs.dev/auto-managed"
+      ] ?? "",
+    ) === "true";
+  const ref = (getPath(obj, "spec.referencePrice") ?? {}) as Record<string, unknown>;
+  const refMetric = String(ref.metric ?? (gpu > 0 ? "gpu-hour" : "cpu-hour"));
+  const refUnitPrice = String(ref.unitPrice ?? "").trim();
+  const refCurrency = String(ref.currency ?? "CNY").trim() || "CNY";
+  const refSource = String(ref.source ?? "").trim();
+  const refDescription = String(ref.description ?? "").trim();
+  return {
+    raw: obj,
+    name,
+    displayName,
+    cpu,
+    memory,
+    gpu,
+    gpuType,
+    isResourceSpec,
+    autoManaged,
+    refMetric,
+    refUnitPrice,
+    refCurrency,
+    refSource,
+    refDescription,
+  };
+}
+
+function estimateHourlyCost(spec: ParsedInstanceSpec): string {
+  if (!spec.refUnitPrice) return "";
+  const unit = Number(spec.refUnitPrice);
+  if (!Number.isFinite(unit) || unit < 0) return "";
+  const mult = spec.refMetric === "gpu-hour" ? Math.max(spec.gpu, 1) : Math.max(spec.cpu, 1);
+  return `${(unit * mult).toFixed(2)} ${spec.refCurrency}/h`;
+}
 
 function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
@@ -74,8 +133,28 @@ function endOfDay(day: string): string | undefined {
 export function MeteringView({ route, fleet, workspace }: ViewProps) {
   const { t } = useI18n();
   const caps = fleet.capabilities;
-  const subTab: MeteringSubTab = route.tab === "pricing" ? "pricing" : "usage";
+  const canManage = caps.canManagePricing;
+  const subTab: MeteringSubTab = route.tab === "pricing" && canManage ? "pricing" : "usage";
   const activeCluster = fleet.clusters[0]?.name ?? fleet.version?.cluster;
+
+  const tabItems = [
+    {
+      id: "usage",
+      label: t("metering.tabUsage"),
+      active: subTab === "usage",
+      hrefUrl: href({ view: "metering", workspace: workspace || undefined }),
+    },
+    ...(canManage
+      ? [
+          {
+            id: "pricing",
+            label: t("metering.tabPricing"),
+            active: subTab === "pricing",
+            hrefUrl: href({ view: "metering", tab: "pricing", workspace: workspace || undefined }),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div className="pane-scroll">
@@ -99,30 +178,10 @@ export function MeteringView({ route, fleet, workspace }: ViewProps) {
         }
       />
 
-      <CardSubTabs
-        ariaLabel={t("metering.title")}
-        items={[
-          {
-            id: "usage",
-            label: t("metering.tabUsage"),
-            active: subTab === "usage",
-            hrefUrl: href({ view: "metering", workspace: workspace || undefined }),
-          },
-          {
-            id: "pricing",
-            label: t("metering.tabPricing"),
-            active: subTab === "pricing",
-            hrefUrl: href({ view: "metering", tab: "pricing", workspace: workspace || undefined }),
-          },
-        ]}
-      />
+      {tabItems.length > 1 ? <CardSubTabs ariaLabel={t("metering.title")} items={tabItems} /> : null}
 
-      {subTab === "pricing" ? (
-        <SpecPricingTab
-          fleet={fleet}
-          activeCluster={activeCluster}
-          canManage={caps.canManagePricing}
-        />
+      {subTab === "pricing" && canManage ? (
+        <InstanceSpecsPricingTab fleet={fleet} activeCluster={activeCluster} />
       ) : (
         <UsageStatsTab fleet={fleet} workspace={workspace} />
       )}
@@ -314,36 +373,30 @@ function UsageStatsTab({
   );
 }
 
-function SpecPricingTab({
+function InstanceSpecsPricingTab({
   fleet,
   activeCluster,
-  canManage,
 }: {
   fleet: ViewProps["fleet"];
   activeCluster?: string;
-  canManage: boolean;
 }) {
   const { t } = useI18n();
-  const list = useAsync(() => listSpecPrices(), []);
-  const specs = useAsync(
+  const list = useAsync(
     () => (activeCluster ? listFull(activeCluster, "instancetypes") : Promise.resolve([])),
-    [activeCluster],
-  );
-  const pools = useAsync(
-    () => (activeCluster ? listFull(activeCluster, "resourcepools") : Promise.resolve([])),
     [activeCluster],
   );
 
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<SpecPrice | null>(null);
+  const [editing, setEditing] = useState<ParsedInstanceSpec | null>(null);
 
   const removeMut = useMutation(
-    async (id: string) => {
-      await deleteSpecPrice(id);
-      return id;
+    async (name: string) => {
+      if (!activeCluster) throw new Error("no active cluster");
+      await deleteKind(activeCluster, "instancetypes", name);
+      return name;
     },
-    (id) => {
-      notify(t("pricing.deletedToast", { id }), "info");
+    (name) => {
+      notify(t("pricing.deletedToast", { id: name }), "info");
       list.reload();
     },
   );
@@ -352,31 +405,26 @@ function SpecPricingTab({
     async (overwrite: boolean) => syncSpecPrices(overwrite),
     (res) => {
       notify(
-        t("pricing.syncedToast", { created: res.created, skipped: res.skipped }),
+        t("pricing.syncedToast", {
+          created: res.created,
+          updated: res.updated,
+          skipped: res.skipped,
+        }),
         "success",
       );
       list.reload();
     },
   );
 
-  const items = list.data?.items ?? [];
-
-  const knownSpecs = useMemo(
-    () =>
-      (specs.data ?? [])
-        .map((o) => String((o.metadata as { name?: string } | undefined)?.name ?? ""))
-        .filter(Boolean)
-        .sort(),
-    [specs.data],
-  );
-  const knownPools = useMemo(
-    () =>
-      (pools.data ?? [])
-        .map((o) => String((o.metadata as { name?: string } | undefined)?.name ?? ""))
-        .filter(Boolean)
-        .sort(),
-    [pools.data],
-  );
+  const items = useMemo(() => {
+    const parsed = (list.data ?? []).map(parseInstanceSpec).filter((s) => s.name);
+    parsed.sort((a, b) => {
+      if (a.gpu !== b.gpu) return b.gpu - a.gpu;
+      if (a.cpu !== b.cpu) return b.cpu - a.cpu;
+      return a.name.localeCompare(b.name);
+    });
+    return parsed;
+  }, [list.data]);
 
   useEffect(() => {
     fleet.shell.setStatusText(`${t("metering.tabPricing")} · ${items.length}`);
@@ -398,32 +446,29 @@ function SpecPricingTab({
 
       <ActionFilterBar
         left={
-          canManage ? (
-            <div className="row" style={{ gap: 8 }}>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => {
-                  setEditing(null);
-                  setCreating(true);
-                }}
-              >
-                <PlusIcon />
-                <span>{t("pricing.newBtn")}</span>
-              </button>
-              <button
-                type="button"
-                className="btn outline-primary"
-                disabled={syncMut.pending}
-                onClick={() => syncMut.run("sync", false)}
-              >
-                <RefreshIcon spin={syncMut.pending} />
-                <span>{syncMut.pending ? t("pricing.syncing") : t("pricing.syncBtn")}</span>
-              </button>
-            </div>
-          ) : (
-            <Pill label={t("common.readOnly")} />
-          )
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!activeCluster}
+              onClick={() => {
+                setEditing(null);
+                setCreating(true);
+              }}
+            >
+              <PlusIcon />
+              <span>{t("pricing.newBtn")}</span>
+            </button>
+            <button
+              type="button"
+              className="btn outline-primary"
+              disabled={syncMut.pending || !activeCluster}
+              onClick={() => syncMut.run("sync", false)}
+            >
+              <RefreshIcon spin={syncMut.pending} />
+              <span>{syncMut.pending ? t("pricing.syncing") : t("pricing.syncBtn")}</span>
+            </button>
+          </div>
         }
         onRefresh={() => list.reload()}
         refreshing={list.pending}
@@ -434,24 +479,24 @@ function SpecPricingTab({
           <thead>
             <tr>
               <th>{t("pricing.colSpec")}</th>
-              <th>{t("pricing.colPool")}</th>
+              <th>{t("pricing.colHardware")}</th>
               <th>{t("pricing.colMetric")}</th>
               <th>{t("pricing.colUnitPrice")}</th>
+              <th>{t("pricing.colHourlyEst")}</th>
               <th>{t("pricing.colDesc")}</th>
-              <th>{t("common.age")}</th>
-              {canManage ? <th className="ve-col-actions">{t("common.actions")}</th> : null}
+              <th className="ve-col-actions">{t("common.actions")}</th>
             </tr>
           </thead>
           <tbody>
             {list.pending && !list.data ? (
               <tr>
-                <td colSpan={canManage ? 7 : 6} style={{ padding: "28px 24px" }}>
+                <td colSpan={7} style={{ padding: "28px 24px" }}>
                   <div className="skeleton" style={{ width: "55%" }} />
                 </td>
               </tr>
             ) : items.length === 0 ? (
               <tr className="ve-empty-row">
-                <td colSpan={canManage ? 7 : 6} className="ve-empty-cell">
+                <td colSpan={7} className="ve-empty-cell">
                   <Empty
                     flat
                     title={t("empty.noData")}
@@ -460,28 +505,52 @@ function SpecPricingTab({
                 </td>
               </tr>
             ) : (
-              items.map((p) => (
-                <tr key={p.id}>
-                  <td className="mono" style={{ fontWeight: 500 }}>
-                    {p.instanceType === "*" ? `* (${t("pricing.wildcardLabel")})` : p.instanceType}
-                  </td>
-                  <td className={`mono ${!p.resourcePool ? "cell-zero" : ""}`.trim()}>
-                    {p.resourcePool || t("common.all")}
-                  </td>
-                  <td className="mono">{p.metric}</td>
-                  <td className="mono" style={{ fontWeight: 600 }}>
-                    {p.unitPrice} {p.currency}
-                  </td>
-                  <td className="muted">{p.description || "-"}</td>
-                  <td className="mono muted">{timeAgo(p.updatedAt || p.createdAt)}</td>
-                  {canManage ? (
+              items.map((spec) => {
+                const hourly = estimateHourlyCost(spec);
+                const hwLabel =
+                  spec.gpu > 0
+                    ? `${spec.gpu}× ${spec.gpuType || "GPU"} · ${spec.cpu}C ${spec.memory || "-"}`
+                    : `CPU ${spec.cpu}C ${spec.memory || "-"}`;
+                return (
+                  <tr key={spec.name}>
+                    <td>
+                      <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                        <span className="mono" style={{ fontWeight: 600 }}>
+                          {spec.name}
+                        </span>
+                        {spec.isResourceSpec ? (
+                          <Pill label={t("pricing.resourceSpecBadge")} tone="live" />
+                        ) : null}
+                        {spec.autoManaged ? (
+                          <Pill label={t("pricing.autoProbedBadge")} />
+                        ) : null}
+                      </div>
+                      {spec.displayName ? (
+                        <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                          {spec.displayName}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="mono">{hwLabel}</td>
+                    <td className="mono">{spec.refMetric}</td>
+                    <td className={`mono ${!spec.refUnitPrice ? "cell-zero" : ""}`.trim()} style={{ fontWeight: spec.refUnitPrice ? 600 : undefined }}>
+                      {spec.refUnitPrice
+                        ? `${spec.refUnitPrice} ${spec.refCurrency}`
+                        : t("pricing.unpriced")}
+                    </td>
+                    <td className={`mono ${!hourly ? "cell-zero" : ""}`.trim()}>
+                      {hourly || "-"}
+                    </td>
+                    <td className="muted" style={{ maxWidth: 260 }}>
+                      {spec.refDescription || spec.refSource || "-"}
+                    </td>
                     <td className="ve-col-actions">
                       <div className="ve-op-links">
                         <button
                           type="button"
                           className="ve-link-action"
                           onClick={() => {
-                            setEditing(p);
+                            setEditing(spec);
                             setCreating(true);
                           }}
                         >
@@ -492,8 +561,8 @@ function SpecPricingTab({
                           className="ve-link-action danger"
                           disabled={removeMut.pending}
                           onClick={() => {
-                            if (window.confirm(t("pricing.confirmDelete", { id: p.id }))) {
-                              removeMut.run(p.id, p.id);
+                            if (window.confirm(t("pricing.confirmDelete", { id: spec.name }))) {
+                              removeMut.run(spec.name, spec.name);
                             }
                           }}
                         >
@@ -501,19 +570,18 @@ function SpecPricingTab({
                         </button>
                       </div>
                     </td>
-                  ) : null}
-                </tr>
-              ))
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
 
-      {creating && canManage ? (
-        <SpecPriceDrawer
+      {creating && activeCluster ? (
+        <InstanceSpecDrawer
+          cluster={activeCluster}
           initial={editing}
-          knownSpecs={knownSpecs}
-          knownPools={knownPools}
           onClose={() => {
             setCreating(false);
             setEditing(null);
@@ -525,43 +593,109 @@ function SpecPricingTab({
   );
 }
 
-function SpecPriceDrawer({
+function InstanceSpecDrawer({
+  cluster,
   initial,
-  knownSpecs,
-  knownPools,
   onClose,
   onSaved,
 }: {
-  initial: SpecPrice | null;
-  knownSpecs: string[];
-  knownPools: string[];
+  cluster: string;
+  initial: ParsedInstanceSpec | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const { t } = useI18n();
-  const [instanceType, setInstanceType] = useState(initial?.instanceType ?? "*");
-  const [resourcePool, setResourcePool] = useState(initial?.resourcePool ?? "");
-  const [metric, setMetric] = useState(initial?.metric ?? "gpu-hour");
-  const [unitPrice, setUnitPrice] = useState(initial?.unitPrice ?? "");
-  const [currency, setCurrency] = useState(initial?.currency ?? "CNY");
-  const [description, setDescription] = useState(initial?.description ?? "");
+  const [name, setName] = useState(initial?.name ?? "");
+  const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
+  const [cpu, setCpu] = useState(String(initial?.cpu ?? 8));
+  const [memory, setMemory] = useState(initial?.memory ?? "32Gi");
+  const [gpu, setGpu] = useState(String(initial?.gpu ?? 0));
+  const [gpuType, setGpuType] = useState(initial?.gpuType ?? "");
+  const [isResourceSpec, setIsResourceSpec] = useState(initial?.isResourceSpec ?? false);
+
+  const [metric, setMetric] = useState(
+    initial?.refMetric ?? ((initial?.gpu ?? 0) > 0 ? "gpu-hour" : "cpu-hour"),
+  );
+  const [unitPrice, setUnitPrice] = useState(initial?.refUnitPrice ?? "");
+  const [currency, setCurrency] = useState(initial?.refCurrency ?? "CNY");
+  const [description, setDescription] = useState(initial?.refDescription ?? "");
 
   const saveMut = useMutation(
     async () => {
-      if (!unitPrice.trim()) {
-        throw new Error(t("pricing.errPriceRequired"));
+      const trimmedName = name.trim();
+      if (!trimmedName) {
+        throw new Error(t("pricing.errNameRequired"));
       }
-      return upsertSpecPrice({
-        instanceType: instanceType.trim() || "*",
-        resourcePool: resourcePool.trim() || undefined,
-        metric: metric.trim(),
-        unitPrice: unitPrice.trim(),
-        currency: currency.trim() || "CNY",
-        description: description.trim() || undefined,
-      });
+      const cpuNum = Math.max(1, Number.parseInt(cpu, 10) || 1);
+      const gpuNum = Math.max(0, Number.parseInt(gpu, 10) || 0);
+      const trimmedPrice = unitPrice.trim();
+      if (trimmedPrice !== "") {
+        const parsedPrice = Number(trimmedPrice);
+        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+          throw new Error(t("pricing.errPriceRequired"));
+        }
+      }
+
+      const baseSpec: Record<string, unknown> =
+        initial && initial.raw.spec && typeof initial.raw.spec === "object"
+          ? { ...(initial.raw.spec as Record<string, unknown>) }
+          : {};
+
+      baseSpec.displayName = displayName.trim() || undefined;
+      baseSpec.cpu = cpuNum;
+      baseSpec.memory = memory.trim() || "16Gi";
+      if (gpuNum > 0) {
+        baseSpec.gpu = gpuNum;
+      } else {
+        delete baseSpec.gpu;
+      }
+      if (gpuType.trim()) {
+        baseSpec.gpuType = gpuType.trim();
+      } else {
+        delete baseSpec.gpuType;
+      }
+      baseSpec.isResourceSpec = isResourceSpec;
+
+      if (trimmedPrice !== "") {
+        const prevRef =
+          baseSpec.referencePrice && typeof baseSpec.referencePrice === "object"
+            ? { ...(baseSpec.referencePrice as Record<string, unknown>) }
+            : {};
+        baseSpec.referencePrice = {
+          ...prevRef,
+          metric: metric.trim() || (gpuNum > 0 ? "gpu-hour" : "cpu-hour"),
+          unitPrice: trimmedPrice,
+          currency: currency.trim() || "CNY",
+          source: "manual",
+          description: description.trim() || undefined,
+        };
+      } else {
+        delete baseSpec.referencePrice;
+      }
+
+      const manifest: Record<string, unknown> = initial
+        ? {
+            ...initial.raw,
+            apiVersion: "workspace.scclabs.dev/v1alpha1",
+            kind: "InstanceType",
+            metadata: {
+              ...((initial.raw.metadata as Record<string, unknown> | undefined) ?? {}),
+              name: trimmedName,
+            },
+            spec: baseSpec,
+          }
+        : {
+            apiVersion: "workspace.scclabs.dev/v1alpha1",
+            kind: "InstanceType",
+            metadata: { name: trimmedName },
+            spec: baseSpec,
+          };
+
+      await applyManifest(cluster, manifest);
+      return trimmedName;
     },
-    (saved) => {
-      notify(t("pricing.savedToast", { id: saved.id }), "success");
+    (savedName) => {
+      notify(t("pricing.savedToast", { id: savedName }), "success");
       onSaved();
       onClose();
     },
@@ -584,65 +718,104 @@ function SpecPriceDrawer({
         <div className="drawer-body">
           {saveMut.error ? <Notice kind="error" message={errorLine(saveMut.error)} /> : null}
 
-          <div className="field">
-            <label>{t("pricing.colSpec")}</label>
-            <input
-              type="text"
-              list="spec-price-instancetypes"
-              placeholder="gpu.h800.8x (* for default)"
-              value={instanceType}
-              disabled={Boolean(initial)}
-              onChange={(ev) => setInstanceType(ev.target.value)}
-            />
-            <datalist id="spec-price-instancetypes">
-              <option value="*" />
-              {knownSpecs.map((s) => (
-                <option key={s} value={s} />
-              ))}
-            </datalist>
-          </div>
-
-          <div className="field">
-            <label>{t("pricing.poolOptionalLabel")}</label>
-            <input
-              type="text"
-              list="spec-price-pools"
-              placeholder={t("pricing.poolPlaceholder")}
-              value={resourcePool}
-              disabled={Boolean(initial)}
-              onChange={(ev) => setResourcePool(ev.target.value)}
-            />
-            <datalist id="spec-price-pools">
-              {knownPools.map((p) => (
-                <option key={p} value={p} />
-              ))}
-            </datalist>
-          </div>
-
-          <div className="field">
-            <label>{t("pricing.colMetric")}</label>
-            <select
-              value={metric}
-              disabled={Boolean(initial)}
-              onChange={(ev) => setMetric(ev.target.value)}
-            >
-              {METRIC_OPTIONS.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+          <div className="form-grid">
+            <div className="field">
+              <label>{t("pricing.specNameLabel")}</label>
+              <input
+                type="text"
+                placeholder="gpu-h20-8x"
+                value={name}
+                disabled={Boolean(initial)}
+                onChange={(ev) => setName(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>{t("pricing.displayNameLabel")}</label>
+              <input
+                type="text"
+                placeholder="8x NVIDIA-H20 · 64C 512Gi"
+                value={displayName}
+                onChange={(ev) => setDisplayName(ev.target.value)}
+              />
+            </div>
           </div>
 
           <div className="form-grid">
             <div className="field">
-              <label>{t("pricing.colUnitPrice")}</label>
+              <label>{t("pricing.cpuLabel")}</label>
+              <input
+                type="number"
+                min={1}
+                value={cpu}
+                onChange={(ev) => setCpu(ev.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>{t("pricing.memoryLabel")}</label>
               <input
                 type="text"
-                placeholder="18.50"
-                value={unitPrice}
-                onChange={(ev) => setUnitPrice(ev.target.value)}
+                placeholder="64Gi"
+                value={memory}
+                onChange={(ev) => setMemory(ev.target.value)}
               />
+            </div>
+          </div>
+
+          <div className="form-grid">
+            <div className="field">
+              <label>{t("pricing.gpuLabel")}</label>
+              <input
+                type="number"
+                min={0}
+                value={gpu}
+                onChange={(ev) => {
+                  const next = ev.target.value;
+                  setGpu(next);
+                  const n = Number.parseInt(next, 10) || 0;
+                  setMetric(n > 0 ? "gpu-hour" : "cpu-hour");
+                }}
+              />
+            </div>
+            <div className="field">
+              <label>{t("pricing.gpuTypeLabel")}</label>
+              <input
+                type="text"
+                placeholder="NVIDIA-H20-96GB"
+                value={gpuType}
+                onChange={(ev) => setGpuType(ev.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="field">
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={isResourceSpec}
+                onChange={(ev) => setIsResourceSpec(ev.target.checked)}
+              />
+              <span>{t("pricing.isResourceSpecLabel")}</span>
+            </label>
+            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+              {t("pricing.isResourceSpecHelp")}
+            </div>
+          </div>
+
+          <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "12px 0" }} />
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
+            {t("pricing.priceSection")}
+          </div>
+
+          <div className="form-grid">
+            <div className="field">
+              <label>{t("pricing.colMetric")}</label>
+              <select value={metric} onChange={(ev) => setMetric(ev.target.value)}>
+                {SPEC_METRIC_OPTIONS.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="field">
               <label>{t("pricing.currencyLabel")}</label>
@@ -651,6 +824,16 @@ function SpecPriceDrawer({
                 <option value="USD">USD</option>
               </select>
             </div>
+          </div>
+
+          <div className="field">
+            <label>{t("pricing.colUnitPrice")}</label>
+            <input
+              type="text"
+              placeholder="32.00"
+              value={unitPrice}
+              onChange={(ev) => setUnitPrice(ev.target.value)}
+            />
           </div>
 
           <div className="field">

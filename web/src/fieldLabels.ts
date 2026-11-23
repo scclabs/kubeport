@@ -78,6 +78,7 @@ const BASE_ZH: Record<string, string> = {
   "Image": "镜像",
   "Instance type": "实例规格",
   "Instance types": "实例规格",
+  "Resource specs": "资源规格",
   "License": "许可证",
   "Listen port": "监听端口",
   "Max concurrent jobs": "最大并发任务数",

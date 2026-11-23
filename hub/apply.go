@@ -136,9 +136,26 @@ func (h *Hub) apply(w http.ResponseWriter, r *http.Request) {
 		target = res.Namespace(ns)
 	}
 
+	if kind.Kind == "Tenant" && !c.principal.IsPlatformAdmin() {
+		writeErr(w, api.Forbidden("only platform administrators can apply Tenant resources", ""))
+		return
+	}
+
 	action := "configured"
-	if _, err := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(err) {
+	existingObj, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
+	if apierrors.IsNotFound(getErr) {
 		action = "created"
+	} else if getErr == nil && kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin() && len(c.principal.AdminTenants()) > 0 {
+		if !c.principal.IsTenantAdmin(workspaceTenant(existingObj)) {
+			writeErr(w, api.Forbidden("workspace "+obj.GetName()+" belongs to another tenant", ""))
+			return
+		}
+	}
+	if kind.Kind == "Workspace" {
+		if err := h.prepareAndValidateWorkspaceCreate(r.Context(), c.principal, sc, &obj); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get(headerIdemKey))
@@ -184,9 +201,9 @@ func (h *Hub) joinCluster(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, h.errStandaloneUnsupported("cluster join"))
 		return
 	}
-	if len(p.Workspaces) > 0 || len(p.Clusters) > 0 {
+	if !p.IsPlatformAdmin() {
 		// Any tenant- or cluster-scoped credential may not mint a cluster registration.
-		writeErr(w, api.Forbidden("this credential is scoped and cannot register a cluster", "use an unrestricted administrative key"))
+		writeErr(w, api.Forbidden("only platform administrators can register a cluster", "use a platform-admin credential"))
 		return
 	}
 	name := r.URL.Query().Get("name")

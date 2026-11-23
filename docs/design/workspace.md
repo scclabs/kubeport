@@ -48,21 +48,25 @@ Platform Admin (集群超管：管理 Node / ResourcePool / InstanceType / Tenan
 ```
 
 核心治理能力：
-- **三层权责分离**：`Platform Admin` 管控物理资源池与 `Tenant` 边界；`Tenant Admin`（通过 `Tenant.spec.admins[]` 或 `kp:tenant-admin:{tenant}` 组委派）只能只读查看自身 `Tenant`，并在 `allowedResourcePools` 与 `quota.maxWorkspaces` 边界内自助管理本租户 `Workspace` 与 `Queue`；`Workspace` 成员仅在各自命名空间内按 `owner / admin / member / viewer` 运作；
+- **三层权责分离**：
+  - **超级管理员（`platform_admin`）**：管控物理资源池、实例规格、全局规格定价以及所有**租户（`Tenant`）、工作空间（`Workspace`）与用户（`User`）**；
+  - **租户管理员（`tenant_admin`）**：通过 `Tenant.spec.admins[]`、`kp:tenant-admin:{tenant}` 组或 Hub 用户角色委派，仅可只读查看自身 `Tenant`，并在 `allowedResourcePools` 与 `quota.maxWorkspaces` 边界内自助管理**本租户下的用户（`/v1/users`）与工作空间（`Workspace` / `Queue`）**，严禁创建/修改 `platform_admin` 或跨租户越权；
+  - **普通用户（`user`）**：仅在授权工作空间内按 `owner / admin / member / viewer` 管理开发机、训练、推理、沙箱与存储负载；
 - **同租户 Kueue `Cohort` 错峰借用**：`QueueReconciler` 读取所属 `Workspace.spec.tenant`，自动将投影出的 Kueue `ClusterQueue` 加入 `kp-tenant-{tenant}` `cohort`，实现同一租户下多个项目空间之间的空闲 GPU 安全借用而不跨租户泄漏；
 - **租户级保盘级联冻结**：当 `Tenant.spec.suspend: true`（例如经 `POST /v1/tenants/{tenant}:suspend` 触发）时，所有归属该租户的 `Workspace` 自动以有效冻结态生效（`ResourceQuota` 强制 `pods=0`、`Phase=Suspended`，保留全部存储 PVC 与子空间原始 `spec.suspend` 字段），解冻后无损恢复。
 
-当按需启用多集群联邦扩展（独立部署 `kp-hub --mode=fleet` + 可选单 PG，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）时，`Tenant` 概念无缝上升为跨集群两级商业租户（`DIRECT` / `WHOLESALE` / `SUB_TENANT`），业务侧面向**跨集群全局 `Workspace`** 操作，而物理集群归属由下挂的 **`Queue`（`routingQueues`）锚定**：
+当按需启用多集群联邦扩展（独立部署 `kp-hub --mode=fleet` + 可选单 PG，详见 [`hub-and-clients.md` §3](./hub-and-clients.md)）时，**保持完全一致的扁平 `Tenant` → 全局 `Workspace` → 集群锚定 `Queue`（`routingQueues`）模型**：
 
 ```text
-Tenant (DIRECT / WHOLESALE / SUB_TENANT: 跨集群计量、冻结与批发总配额边界)
+Tenant (扁平组织边界：admins、allowedResourcePools、quota、跨集群计量与级联冻结)
+  ├── Users (租户管理员 & 普通用户，经 /v1/users 分级管理)
   └── 全局 Workspace (PG 唯一事实源，确定性命名空间 k8s_namespace = ws-{id}，透传 external_labels)
         ├── Queue 1 [绑定 bj01 集群 - RTX5090 池]  ──► Sync Engine 推送至 bj01 集群 Namespace + Kueue LocalQueue
         └── Queue 2 [绑定 ulcb02 集群 - H100 IB 池] ──► Sync Engine 推送至 ulcb02 集群 Namespace + Kueue LocalQueue
 ```
 
 - **按需物化命名空间**：只有当全局 `Workspace` 下挂了绑定目标 `cluster_id` 的 `Queue`（`queues.desired_gen != synced_gen`）时，`kp-hub` Sync Engine 才通过 Server-Side Apply 在该子集群自动推送对应的 `Workspace`（`ws-{id}`）、镜像拉取 Secret 与 `Queue` CR；
-- **两级零死账弹性超卖**：中心 `kp-hub` 通过 PostgreSQL 事务咨询锁（`pg_advisory_xact_lock`）实时聚合 `is_active = TRUE` 卡数拦截 `burst_gpus` 与父租户 `wholesale_quotas` 上限；子集群 `QueueReconciler` 同步将其映射为 Kueue 的 **`Cohort`（对应父级 `Tenant` 批发总池）** 与 **`ClusterQueue`/`LocalQueue`（对应子级 `guaranteed_gpus` 保底与 `burst_gpus` 弹性借用）**，安全实现 B2B2B 渠道商多客户错峰超卖。
+- **零死账弹性借用**：中心 `kp-hub` 通过 PostgreSQL 事务咨询锁（`pg_advisory_xact_lock`）实时校验活跃卡数上限；子集群 `QueueReconciler` 同步将其映射为 Kueue `Cohort`（按 `Tenant` 维度共享空闲算力）与 `ClusterQueue`/`LocalQueue`（`guaranteed_gpus` 保底与 `burst_gpus` 弹性借用）。
 
 ## 2. 源码包结构与原 `wutz/workspace` 纯函数契约
 

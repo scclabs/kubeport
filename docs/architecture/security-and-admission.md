@@ -33,7 +33,7 @@ graph TB
 ### 2.2 多集群联邦扩展（`--mode=fleet`，可选）
 
 启用多集群联邦与单套 PostgreSQL 持久化扩展时，可在上述单集群基线之上叠加中心 IAM 与商业多租户边界：
-- **中心 IAM 与两级租户隔离**：自然人（`USER`）与服务凭证（`SERVICE_ACCOUNT`）通过中心 `principals` / `iam_bindings` 以 $M:N$ 关系绑定至 `PLATFORM` / `TENANT` / `WORKSPACE` 作用域；`WHOLESALE` 渠道商仅能管理 `parent_tenant_id` 归属自身的 `SUB_TENANT`（最大层级深度 `1`），BYOC 集群通过 `clusters.ownership_tenant_id` 强制隔离；
+- **三层分级 IAM 与扁平租户隔离**：`kp-hub` 内置三层角色模型——**超级管理员（`platform_admin`）**可管理全部租户、工作空间、用户、规格定价与集群基础设施；**租户管理员（`tenant_admin`）**仅可管理归属自身租户的用户（不可操作超级管理员或跨租户用户）与工作空间（受限于租户 `allowedResourcePools` 与 `quota`）；**普通用户（`user`）**仅限授权工作空间内操作。所有写接口（含 `POST /api/v1/apply`）均在服务端强制校验租户边界；
 - **mTLS 反向隧道证书钉死**：边缘/BYOC 算力集群经一次性 Bootstrap Token 换取绑定集群名 DNS SAN 的客户端证书，建立 `:9443` mTLS 反向隧道，杜绝集群冒充；
 - **欠费/风控一键冻结**：调用 `:suspend` 将租户置为 `SUSPENDED` 后，联邦控制面立即阻断新建请求并异步下发存量停机指令。
 

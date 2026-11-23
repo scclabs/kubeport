@@ -1,18 +1,18 @@
 # KubePort — 云原生 AI 算力编排底座（单集群优先 · 可扩展多集群联邦）
 
-**KubePort** 是一套从计算机系统与大规模分布式调度**第一性原理**构建的云原生 AI 算力基础设施单仓（Modular Monorepo）。项目严格剥离底层基础设施机制（Mechanism）与商业计价策略（Policy，**只做秒级计量，不做计价**），坚持**单集群优先、极简无状态交付**的设计理念：
+**KubePort** 是一套从计算机系统与大规模分布式调度**第一性原理**构建的云原生 AI 算力基础设施单仓（Modular Monorepo）。`kp-hub` 同时面向**私有化部署**（内置 Web 控制台、扁平多租户/工作空间/用户分级管理及按规格定价使用统计）与**对外 API 交付**（供 Layer 3 公有云产品无头对接，原始物理计量流水不含商业计费），坚持**单集群优先、极简无状态起步、按需扩展多集群联邦**的设计理念：
 
 - **默认首选：单集群一体化部署（零外部数据库 · 零反向隧道）**——仅需在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可开箱获得 **11 个零横向耦合的自治 Operator 执行引擎 + 无状态 REST API 网关与内嵌 Web 控制台（`kp-hub --mode=standalone`）+ 基于 Ed25519 STS 离线验签的直连边缘数据面**；
 - **可选扩展：多集群联邦聚合（`--mode=fleet`）**——当业务需要跨地域、跨机房或 BYOC 统一纳管多套计算集群时，可在同一套 REST API、OpenAPI 3.1、`kpctl` / MCP 与 Web 控制台契约之上，按需扩展部署中心 `kp-hub`（`DIRECT` / mTLS `:9443` 反向隧道、可选单套 PostgreSQL 持久化与水平触发调谐引擎）。
 
 ## 核心架构定位与唯一对外集成入口
 
-1. **默认推荐形态：单集群无状态 API 网关 + 自治执行面（`charts/kp-cluster`，`api.enabled=true`）**
-   - **唯一对外集成入口**：`kp-hub --mode=standalone` 作为集群内无状态网关，通过集群内 per-caller RBAC 模拟（Impersonation）对外提供 `/v1`（Google AIP）与 `/api/v1` RESTful JSON API（配套 OpenAPI 3.1 `GET /v1/openapi.json`）、15 分钟 Ed25519 STS 签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）、内嵌 Web 控制台（可 `--enable-console=false` 关闭）以及 `kpctl` / MCP 接入；
-   - **极简零外置依赖**：无需 PostgreSQL、Redis、Kafka、`ManagedCluster` CRD 或反向隧道；多套独立单集群可直接通过 `kpctl config set-context / use-context` 客户端切换，或由上层业务平台自行聚合；
+1. **双场景统一控制面（`kp-hub`：私有化开箱部署 + 对外 API 对接 Layer 3 公有云）**
+   - **私有化部署（内置 Web 控制台）**：支持三级分级权限——**超级管理员（`platform_admin`）**统一管理租户、工作空间、用户、规格定价与集群基础设施；**租户管理员（`tenant_admin`）**自助管理所属租户内的用户与工作空间；**普通用户（`user`）**在授权工作空间内使用开发机、训练、推理、沙箱与存储服务；并内置**规格定价管理（`/v1/pricing`）**驱动使用情况统计与成本估算（`/v1/metering`）；
+   - **对外提供 REST API（供 Layer 3 公有云产品对接）**：可通过 `--enable-console=false` 无头运行，对外暴露 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + OpenAPI 3.1（`GET /v1/openapi.json`）、15 分钟 Ed25519 STS 签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）、不透明业务标签透传（`externalLabels`）以及**不含定价字段的纯物理计量 Outbox（`/v1/metering/records`）**，供上层公有云产品完成自身计费、钱包扣款与门户封装；
    - **自治执行面与直连数据面**：11 个 `*.scclabs.dev/v1alpha1` 模块化 Operator 负责算存编排与集群内零信任隔离（底层 `kube-apiserver` 不对外暴露）；SSH、在线推理、流式文件与日志/指标大带宽流量直连集群边缘网关，旁路 API 网关零中转瓶颈。
-2. **可选架构扩展：多集群联邦聚合模式（`charts/kp-hub --mode=fleet`，实验性）**
-   - 在保持完全一致的外部 REST / STS / CLI 契约前提下，按需引入中心 `kp-hub` + `ManagedCluster` CRD + 算力集群侧 `kp-cluster-agent`（`DIRECT` 或零入站端口 mTLS `:9443` `TUNNEL` 反向隧道），并支持可选单套 PostgreSQL 持久化与水平触发调谐引擎（Sync Engine），实现跨集群统一库存视图、终态归档与集中计量。
+2. **默认单集群起步与可选多集群扩展（`--mode=standalone` / `--mode=fleet`）**
+   - 单集群模式零外部数据库、零反向隧道即可运行；当需跨地域统一纳管多集群时，按需切换为 `kp-hub --mode=fleet` + `ManagedCluster` CRD + 算力集群侧 `kp-cluster-agent`（`DIRECT` 或零入站端口 mTLS `:9443` `TUNNEL` 反向隧道）+ 可选单套 PostgreSQL 持久化与水平触发调谐引擎（Sync Engine），对外 REST / STS / CLI 契约 100% 保持一致。
 
 ## 模块全景与演进成熟度
 
@@ -47,12 +47,11 @@ $ KP_CC_KEEP=1 ./hack/e2e/cross-cluster.sh
   - [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./docs/deployment/production-operations-and-ha.md)
 - **用户使用指南**
   - [（一）端到端 AI 工作流快速上手](./docs/user-guide/quickstart.md) · [（二）租户工作空间、算力池与队列](./docs/user-guide/workspace-and-resources.md) · [（三）交互式开发机 (`DevBox`)](./docs/user-guide/devbox.md) · [（四）分布式训练与千卡压测](./docs/user-guide/training.md) · [（五）推理服务部署与弹性伸缩](./docs/user-guide/inference.md) · [（六）存储、镜像、目录与 MCP 接入](./docs/user-guide/storage-image-catalog.md) · [（七）日志检索、GPU/LLM 监控与故障归因](./docs/user-guide/observability-and-diagnostics.md)
-- **子项目设计导入、模块设计与审查改进账本（`docs/design/`）**
-  - [前身子项目导入、缺口补齐与 12 项深度工程改进总表](./docs/design/legacy-migration-and-gap-analysis.md)
+- **模块详细架构设计（`docs/design/`）**
   - 核心计算：[开发机 (`devbox`)](./docs/design/devbox.md) · [分布式训练 (`train`)](./docs/design/train.md) · [推理服务 (`infer`)](./docs/design/infer.md)
-  - 配套底座：[工作空间 (`workspace`)](./docs/design/workspace.md) · [存储管理 (`storage`)](./docs/design/storage.md) · [镜像船坞 (`image`)](./docs/design/image.md) · [模型与数据集目录 (`catalog`)](./docs/design/catalog.md) · [网络与对外网关 (`gateway`)](./docs/design/gateway-and-network.md) · [可观测性 (`observability`)](./docs/design/observability.md) · [资源计量与秒级账单切片 (`metering`)](./docs/design/metering.md)
+  - 配套底座：[工作空间与多租户 (`workspace`)](./docs/design/workspace.md) · [存储管理 (`storage`)](./docs/design/storage.md) · [镜像船坞 (`image`)](./docs/design/image.md) · [模型与数据集目录 (`catalog`)](./docs/design/catalog.md) · [网络与对外网关 (`gateway`)](./docs/design/gateway-and-network.md) · [可观测性 (`observability`)](./docs/design/observability.md) · [资源计量与按规格定价统计 (`metering`)](./docs/design/metering.md)
   - API 网关、多集群扩展与实验前瞻：[API 网关、客户端与多集群联邦扩展设计 (`hub` & `kpctl`)](./docs/design/hub-and-clients.md) · [实验性：强化学习 (`rl`)](./docs/design/experimental-rl.md) · [实验性：安全沙箱 (`sandbox`)](./docs/design/experimental-sandbox.md)
-- **研发规范**：[工程守则 (`AGENTS.md`)](./AGENTS.md) · [控制台视觉系统 (`DESIGN.md`)](./DESIGN.md)
+- **研发规范**：[工程守则 (`AGENTS.md`)](./AGENTS.md) · [Hub 模块开发契约 (`hub/AGENTS.md`)](./hub/AGENTS.md)
 
 ## 研发构建与三级验证命令
 

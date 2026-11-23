@@ -16,7 +16,6 @@ import {
   listV1Tenants,
   upsertV1Tenant,
   type FederatedTenant,
-  type FederatedTenantType,
 } from "../api";
 import { navigate } from "../router";
 import { useAsync } from "../useAsync";
@@ -43,7 +42,6 @@ import { CloseIcon, PlusIcon } from "../icons";
 import { notify } from "../toast";
 
 type TenantFilter = "all" | "active" | "suspended";
-type FleetTenantFilter = "all" | "active" | "suspended" | "WHOLESALE" | "SUB_TENANT";
 
 export function TenantsView(props: ViewProps) {
   const { t, tRole } = useI18n();
@@ -436,7 +434,7 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<FederatedTenant | null>(null);
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<FleetTenantFilter>("all");
+  const [filter, setFilter] = useState<TenantFilter>("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
@@ -489,15 +487,13 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
   const stats = useMemo(() => {
     let active = 0;
     let suspended = 0;
-    let wholesale = 0;
-    let sub = 0;
+    let adminCount = 0;
     for (const item of allItems) {
       if (item.status === "SUSPENDED") suspended++;
       else active++;
-      if (item.tenantType === "WHOLESALE") wholesale++;
-      else if (item.tenantType === "SUB_TENANT") sub++;
+      adminCount += item.admins?.length ?? 0;
     }
-    return { active, suspended, wholesale, sub };
+    return { active, suspended, adminCount };
   }, [allItems]);
 
   const items = useMemo(() => {
@@ -506,16 +502,13 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
       const isSusp = item.status === "SUSPENDED";
       if (filter === "active" && isSusp) return false;
       if (filter === "suspended" && !isSusp) return false;
-      if (filter === "WHOLESALE" && item.tenantType !== "WHOLESALE") return false;
-      if (filter === "SUB_TENANT" && item.tenantType !== "SUB_TENANT") return false;
       if (!q) return true;
       return (
         item.id.toLowerCase().includes(q) ||
         item.slug.toLowerCase().includes(q) ||
         (item.displayName ?? "").toLowerCase().includes(q) ||
-        (item.parentTenantId ?? "").toLowerCase().includes(q) ||
-        (item.customDomain ?? "").toLowerCase().includes(q) ||
-        item.tenantType.toLowerCase().includes(q)
+        (item.admins ?? []).join(" ").toLowerCase().includes(q) ||
+        (item.allowedResourcePools ?? []).join(" ").toLowerCase().includes(q)
       );
     });
   }, [allItems, search, filter]);
@@ -529,11 +522,6 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
     const safe = Math.min(Math.max(1, page), totalPages);
     return items.slice((safe - 1) * pageSize, safe * pageSize);
   }, [items, page, pageSize]);
-
-  const topLevelParents = useMemo(
-    () => allItems.filter((x) => x.tenantType !== "SUB_TENANT"),
-    [allItems],
-  );
 
   useEffect(() => {
     fleet.shell.setStatusText(
@@ -559,11 +547,7 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
           <Metric accent="blue" label={t("tenants.metricTotal")} value={String(allItems.length)} />
           <Metric accent="green" label={t("tenants.metricActive")} value={String(stats.active)} />
           <Metric accent="indigo" label={t("tenants.metricSuspended")} value={String(stats.suspended)} />
-          <Metric
-            accent="teal"
-            label={t("tenants.metricWholesale")}
-            value={`${stats.wholesale} / ${stats.sub}`}
-          />
+          <Metric accent="teal" label={t("tenants.colAdmins")} value={String(stats.adminCount)} />
         </div>
 
         {toggleStatus.error ? <Notice kind="error" message={errorLine(toggleStatus.error)} /> : null}
@@ -595,7 +579,7 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
                 ) : (
                   <Pill label={t("common.readOnly")} />
                 )}
-                <InlineFilterTabs<FleetTenantFilter>
+                <InlineFilterTabs<TenantFilter>
                   value={filter}
                   onChange={setFilter}
                   ariaLabel={t("tenants.title")}
@@ -603,8 +587,6 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
                     { id: "all", label: t("common.all") },
                     { id: "active", label: t("common.active"), count: stats.active },
                     { id: "suspended", label: t("common.suspended"), count: stats.suspended },
-                    { id: "WHOLESALE", label: "WHOLESALE", count: stats.wholesale },
-                    { id: "SUB_TENANT", label: "SUB_TENANT", count: stats.sub },
                   ]}
                 />
               </>
@@ -628,9 +610,8 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
                   <tr>
                     <th>{t("common.name")}</th>
                     <th>{t("common.status")}</th>
-                    <th>{t("tenants.colType")}</th>
-                    <th>{t("tenants.colParent")}</th>
-                    <th>{t("tenants.colDomain")}</th>
+                    <th>{t("tenants.colAdmins")}</th>
+                    <th>{t("tenants.colPools")}</th>
                     <th>{t("common.age")}</th>
                     <th className="ve-col-actions">{t("common.actions")}</th>
                   </tr>
@@ -638,7 +619,7 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
                 <tbody>
                   {list.pending && !list.data ? (
                     <tr>
-                      <td colSpan={7} style={{ padding: "28px 24px" }}>
+                      <td colSpan={6} style={{ padding: "28px 24px" }}>
                         <div className="stack">
                           <div className="skeleton" style={{ width: "40%" }} />
                           <div className="skeleton" style={{ width: "65%" }} />
@@ -647,7 +628,7 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
                     </tr>
                   ) : pagedItems.length === 0 ? (
                     <tr className="ve-empty-row">
-                      <td colSpan={7} className="ve-empty-cell">
+                      <td colSpan={6} className="ve-empty-cell">
                         <Empty
                           flat
                           title={t("empty.noData")}
@@ -662,12 +643,8 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
                       const key = item.slug || item.id;
                       const isSusp = item.status === "SUSPENDED";
                       const isActiveScope = tenant === key || tenant === item.id;
-                      const typeTone =
-                        item.tenantType === "WHOLESALE"
-                          ? "live"
-                          : item.tenantType === "SUB_TENANT"
-                            ? "degraded"
-                            : undefined;
+                      const adminList = item.admins ?? [];
+                      const poolList = item.allowedResourcePools ?? [];
                       return (
                         <tr key={item.id} className={isActiveScope ? "is-selected" : undefined}>
                           <td>
@@ -695,14 +672,11 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
                               }
                             />
                           </td>
-                          <td>
-                            <Pill label={item.tenantType || "DIRECT"} tone={typeTone} />
+                          <td className={`mono ${adminList.length === 0 ? "cell-zero" : ""}`.trim()}>
+                            {adminList.length > 0 ? adminList.join(", ") : "-"}
                           </td>
-                          <td className={`mono ${!item.parentTenantId ? "cell-zero" : ""}`.trim()}>
-                            {item.parentTenantId || "-"}
-                          </td>
-                          <td className={`mono ${!item.customDomain ? "cell-zero" : ""}`.trim()}>
-                            {item.customDomain || "-"}
+                          <td className="mono">
+                            {poolList.length > 0 ? poolList.join(", ") : t("common.all")}
                           </td>
                           <td className="mono muted">{timeAgo(item.createdAt)}</td>
                           <td className="ve-col-actions">
@@ -777,7 +751,6 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
       {creating && caps.canManageTenants ? (
         <FleetTenantDrawer
           initial={editing}
-          parents={topLevelParents}
           onClose={() => {
             setCreating(false);
             setEditing(null);
@@ -791,23 +764,18 @@ function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
 
 function FleetTenantDrawer({
   initial,
-  parents,
   onClose,
   onSaved,
 }: {
   initial: FederatedTenant | null;
-  parents: FederatedTenant[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const { t } = useI18n();
   const [slug, setSlug] = useState(initial?.slug ?? "");
   const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
-  const [tenantType, setTenantType] = useState<FederatedTenantType>(
-    (initial?.tenantType as FederatedTenantType) || "DIRECT",
-  );
-  const [parentTenantId, setParentTenantId] = useState(initial?.parentTenantId ?? "");
-  const [customDomain, setCustomDomain] = useState(initial?.customDomain ?? "");
+  const [adminsRaw, setAdminsRaw] = useState((initial?.admins ?? []).join(", "));
+  const [poolsRaw, setPoolsRaw] = useState((initial?.allowedResourcePools ?? []).join(", "));
 
   const saveMut = useMutation(
     async () => {
@@ -815,13 +783,20 @@ function FleetTenantDrawer({
       if (!cleanedSlug) {
         throw new Error("slug is required");
       }
+      const admins = adminsRaw
+        .split(/[,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const allowedResourcePools = poolsRaw
+        .split(/[,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       return upsertV1Tenant({
         id: initial?.id || cleanedSlug,
         slug: cleanedSlug,
         displayName: displayName.trim() || undefined,
-        tenantType,
-        parentTenantId: tenantType === "SUB_TENANT" ? parentTenantId.trim() || undefined : undefined,
-        customDomain: customDomain.trim() || undefined,
+        admins: admins.length > 0 ? admins : undefined,
+        allowedResourcePools: allowedResourcePools.length > 0 ? allowedResourcePools : undefined,
       });
     },
     (created) => {
@@ -870,43 +845,22 @@ function FleetTenantDrawer({
           </div>
 
           <div className="field">
-            <label>{t("tenants.colType")}</label>
-            <select
-              value={tenantType}
-              onChange={(ev) => setTenantType(ev.target.value as FederatedTenantType)}
-            >
-              <option value="DIRECT">{t("tenants.typeDirect")}</option>
-              <option value="WHOLESALE">{t("tenants.typeWholesale")}</option>
-              <option value="SUB_TENANT">{t("tenants.typeSub")}</option>
-            </select>
-          </div>
-
-          {tenantType === "SUB_TENANT" ? (
-            <div className="field">
-              <label>{t("tenants.parentLabel")}</label>
-              <select
-                value={parentTenantId}
-                onChange={(ev) => setParentTenantId(ev.target.value)}
-              >
-                <option value="">—</option>
-                {parents
-                  .filter((p) => p.id !== initial?.id)
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.displayName ? `${p.displayName} (${p.slug})` : p.slug} [{p.tenantType}]
-                    </option>
-                  ))}
-              </select>
-            </div>
-          ) : null}
-
-          <div className="field">
-            <label>{t("tenants.domainLabel")}</label>
+            <label>{t("tenants.colAdmins")}</label>
             <input
               type="text"
-              placeholder="console.partner-ai.com"
-              value={customDomain}
-              onChange={(ev) => setCustomDomain(ev.target.value)}
+              placeholder="alice@acme, lead@acme"
+              value={adminsRaw}
+              onChange={(ev) => setAdminsRaw(ev.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label>{t("tenants.colPools")}</label>
+            <input
+              type="text"
+              placeholder="h800-pool, a100-pool"
+              value={poolsRaw}
+              onChange={(ev) => setPoolsRaw(ev.target.value)}
             />
           </div>
         </div>

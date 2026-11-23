@@ -1,14 +1,16 @@
-# 资源计量与秒级账单切片架构设计（`modules/metering` & 可选中心 PostgreSQL 扩展）
+# 资源计量与按规格定价统计架构设计（`modules/metering` & `kp-hub`）
 
-- **单集群核心底座**：`metering.scclabs.dev/v1alpha1`（`modules/metering` 物理 Pod/PVC 级 `UsageRecord` 72h 本地账本，由单集群 `kp-hub --mode=standalone` 经 `GET /v1/metering` 对外暴露，**零外部数据库依赖**）
-- **多集群扩展持久化（可选）**：中心 PostgreSQL `metering_records`（Append-Only 幂等切片表，在 `kp-hub --mode=fleet` + `--database-url` 商业多租户/多集群联邦模式下按需启用）
-- **职责边界（只做计量，不做计价）**：全链路仅按精确秒级时长输出**不可篡改的客观物理消耗事实（`GPU 型号 × 卡数 × 秒数` / 存储容量）**并原样透传业务 `external_labels`；**绝不内置套餐捆绑、阶梯定价、算力券或余额扣款等商业计价逻辑**。上层财务/计费系统拉取流水后按自身商业策略计价扣费，判定欠费或违规时可冻结对应工作空间或租户。
+- **单集群核心底座**：`metering.scclabs.dev/v1alpha1`（`modules/metering` 物理 Pod/PVC 级 `UsageRecord` 72h 本地账本，由单集群 `kp-hub --mode=standalone` 经 `GET /v1/metering` 与 `GET /v1/metering/records` 对外暴露，**零外部数据库依赖**）
+- **多集群扩展持久化（可选）**：中心 PostgreSQL `metering_records`（Append-Only 幂等原始物理切片表）与 `spec_prices`（按实例规格参考定价表，用于使用情况统计）
+- **职责边界（统计定价与公有云纯物理流水双轨隔离）**：
+  - **私有化使用情况统计**：`kp-hub` 提供**按规格参考定价管理（`/v1/pricing`）**，按优先级（`规格+资源池` > `规格` > `默认通配 *`）在 `GET /v1/metering` 与 `GET /v1/workspaces/{ws}/metering` 中以 `math/big.Rat` 精确计算按实例规格分组的消耗与估算费用（`byInstanceType`），供私有化管理员做内部用量统计与成本核算；
+  - **Layer 3 公有云纯物理流水**：原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`、`/v1/tenants/{tenant}/meteringRecords`）及 `metering_records` 表**严格不含 `unitPrice`/`amount`/`currency`**，仅输出不可篡改的客观物理消耗事实并原样透传业务 `externalLabels`，绝不内置钱包、充值、优惠券、阶梯折扣或发票等商业计费系统；上层公有云判定欠费或违规时，可调用 `:suspend`/`:resume` 原语触发保盘冻结与恢复。
 
 ---
 
-## 1. 单集群优先的分层计量架构总览
+## 1. 单集群优先的分层计量与统计架构总览
 
-系统默认在单集群内即可完成高精度、零外部依赖的计量闭环；当扩展至多集群联邦或商业化分销时，无缝叠加中心 PostgreSQL `metering_records` 长期归档与两级租户汇总层：
+系统默认在单集群内即可完成高精度、零外部依赖的计量与按规格统计闭环；当扩展至多集群联邦时，无缝叠加中心 PostgreSQL `metering_records` 长期归档与 `spec_prices` 持久化定价表：
 
 ```mermaid
 graph LR
@@ -65,33 +67,46 @@ graph LR
 
 ---
 
-## 3. 多集群与商业化扩展：中心 PostgreSQL 秒级计量模型（`--mode=fleet`）
+## 3. 多集群扩展：中心 PostgreSQL 秒级计量与规格定价表（`--mode=fleet` / 可选 PG）
 
-> **扩展激活条件**：当需要**跨多集群统一汇总计量流水**、**超越 72 小时长期账单留存**或支撑 **B2B2B 渠道分销（`WHOLESALE` / `SUB_TENANT`）** 时，在 `kp-hub --mode=fleet` 启用单套 PostgreSQL 承载 `metering_records` 主账本，同时将各集群本地 `UsageRecord` 作为物理核验与断网防丢 Outbox。
+> **扩展激活条件**：当需要**跨多集群统一汇总计量流水**、**超越 72 小时长期留存**或持久化**规格定价配置（`spec_prices`）**时，可配置 `--database-url` 使用单套 PostgreSQL 承载主账本，同时将各集群本地 `UsageRecord` 作为物理核验与断网防丢 Outbox。
 
-### 3.1 Append-Only 幂等计量表结构
+### 3.1 Append-Only 幂等原始计量表与规格参考定价表
 
-与多集群控制面共享**同一套 PostgreSQL**（不引入独立数仓或 Kafka，详见 [`hub-and-clients.md` §4](./hub-and-clients.md)）：
+与控制面共享**同一套 PostgreSQL**（不引入独立数仓或 Kafka，详见 [`hub-and-clients.md` §4](./hub-and-clients.md)）：
 
 ```sql
-CREATE TABLE metering_records (
-    record_id            VARCHAR(64) PRIMARY KEY,       -- 幂等键: {workload_uid}_{window_start_unix}
-    tenant_id            VARCHAR(36) NOT NULL,          -- 归属租户 (直客或渠道子租户)
-    parent_tenant_id     VARCHAR(36),                   -- 渠道商父租户 ID (B2B2B 分销汇总用)
-    workspace_id         VARCHAR(36) NOT NULL,
-    cluster_id           VARCHAR(36) NOT NULL,
-    workload_uid         VARCHAR(48) NOT NULL,
-    workload_kind        VARCHAR(24) NOT NULL,
-    resource_type        VARCHAR(32) NOT NULL,          -- 如 NVIDIA_H100_80GB / STORAGE_LUSTRE_GIB
-    quantity             NUMERIC(12, 2) NOT NULL,       -- 卡数或容量 (定点数，严禁 float64)
-    usage_seconds        BIGINT NOT NULL,               -- 窗口内精确运行秒数
-    window_start         TIMESTAMPTZ NOT NULL,
-    window_end           TIMESTAMPTZ NOT NULL,
-    external_labels      JSONB NOT NULL DEFAULT '{}',   -- 原样透传 subTenantId / orderId 等业务标签
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+-- 原始物理计量流水表（供 Layer 3 公有云对接，严格不含 unit_price/amount/currency）
+CREATE TABLE IF NOT EXISTS metering_records (
+    record_id       VARCHAR(64) PRIMARY KEY,            -- 幂等键: {workload_uid}_{window_start_unix}
+    tenant_id       VARCHAR(64),                        -- 归属租户
+    workspace       VARCHAR(64) NOT NULL,
+    cluster         VARCHAR(64) NOT NULL,
+    workload_uid    VARCHAR(64) NOT NULL,
+    workload_kind   VARCHAR(32) NOT NULL,
+    instance_type   VARCHAR(64),                        -- 实例规格（如 gpu.h800.8x）
+    resource_type   VARCHAR(64) NOT NULL,               -- 物理资源类型
+    metric          VARCHAR(32) NOT NULL,               -- gpu-hour / cpu-hour / storage-gb-hour 等
+    quantity        NUMERIC(20, 6) NOT NULL,            -- 精确十进制消耗量（严禁 float64）
+    usage_seconds   BIGINT NOT NULL DEFAULT 0,          -- 窗口内精确运行秒数
+    window_start    TIMESTAMPTZ NOT NULL,
+    window_end      TIMESTAMPTZ NOT NULL,
+    external_labels JSONB NOT NULL DEFAULT '{}',        -- 原样透传 Layer 3 order_id 等业务标签
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_at ASC, record_id ASC);
+-- Hub 规格参考定价表（仅用于私有化使用情况统计与成本估算，不写入 metering_records）
+CREATE TABLE IF NOT EXISTS spec_prices (
+    id              VARCHAR(160) PRIMARY KEY,           -- [{resource_pool}:]{instance_type}:{metric}
+    instance_type   VARCHAR(64) NOT NULL,               -- 具体规格名或 '*' 默认通配
+    resource_pool   VARCHAR(64) NOT NULL DEFAULT '',    -- 可选资源池覆盖
+    metric          VARCHAR(32) NOT NULL,               -- gpu-hour / cpu-hour / memory-gb-hour / storage-gb-hour / token-1k
+    unit_price      NUMERIC(20, 6) NOT NULL,            -- 精确非负单价
+    currency        VARCHAR(16) NOT NULL DEFAULT 'CNY',
+    description     TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 ```
 
 ### 3.2 双触发幂等切片与终态 `etcd` 卸载原子事务
@@ -106,18 +121,20 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 
 ---
 
-## 4. 对外标准计量接口契约（已实现 · 纯物理计量无金额字段）
+## 4. 对外标准计量与规格定价接口契约（已实现）
 
 > **实现要点**：
 > - `UsageRecordSpec.ExternalLabels`（`apis/metering/v1alpha1`）由 `modules/metering` 在采集阶段从工作负载/Pod 注解自动透传写入集群本地 `UsageRecord` CR；
-> - `hub/store` 中的 `metering_records` 表与 `MeteringRecord` 模型已严格剥离任何 `amount`/`currency` 计价字段，仅保留客观物理消耗指标（`resourceType`/`quantity`/`usageSeconds`/`windowStart`/`windowEnd`）及 `externalLabels`。
+> - `hub/store` 中的 `metering_records` 表与 `MeteringRecord` 模型严格不含 `unitPrice`/`amount`/`currency`，确保面向 Layer 3 公有云对接的原始流水完全客观纯粹；
+> - `hub/pricing.go` 提供的 `/v1/pricing` 与 `spec_prices` 仅用于计算 `GET /v1/metering` 中的使用情况统计与按规格估算费用（`byInstanceType`），匹配优先级固定为：`规格+资源池` > `规格` > `*+资源池` > `*`。
 
 | 接口端点 | 适用模式 | 核心参数 | 工程特性 |
 | :--- | :--- | :--- | :--- |
-| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering`（兼容 `/api/v1/...`） | **单集群默认** / 联邦兼容 | `workspace`、`from`、`to`、`kind` | 汇总视图：由 `kp-hub --mode=standalone` 直接聚合本集群 `modules/metering` 的 `UsageRecord`（`big.Rat` 精确求和）对外导出，零外部数据库依赖。 |
-| `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | **单集群默认** / 联邦兼容 | `startTime`、`endTime`、`cluster`、`workloadKind`、`pageSize`、`pageToken` | **统一游标分页物理流水导出（`MeteringPage`）**：单集群模式直接从本地 `UsageRecord` Outbox 投影输出（自动附带 `externalLabels`）；联邦模式无缝切至中心 `store` 持久层，上层计费对接代码零改造。 |
-| `GET /v1/tenants/{tenant}/meteringRecords` | **多集群 / 联邦扩展**（`fleet`；单集群返回 `501 STANDALONE_MODE`） | `startTime`、`endTime`、`workspace`、`cluster`、`workloadKind`、`includeSubTenants=true\|false`、`pageSize`、`pageToken` | 基于 `(tenant_id, created_at ASC, record_id ASC)` 复合索引游标增量拉取幂等秒级切片，原样透传 `externalLabels`，供上层计费系统逐笔核对入账；`WHOLESALE` 租户可通过 `includeSubTenants=true` 汇总名下全部 `SUB_TENANT` 消耗。 |
-| `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`） | **单集群默认** / 联邦兼容 | `reason`（可选） | 单集群欠费/风控保盘冻结原语：写入 `kubeport.scclabs.dev/suspend-reason` 并在 `pkg/tenancy` 强制将 `hard["pods"]` 收紧为 `0`，**同时完整保留所有持久化存储配额与用户数据**。 |
-| `POST /v1/tenants/{tenant}:suspend` / `:resume` | **多集群 / 联邦扩展**（`fleet`；单集群返回 `501 STANDALONE_MODE`） | `reason` | 多集群租户级欠费/风控一键冻结止损：阻断该租户及下属空间新建任务，充值解冻后一键恢复。 |
+| `GET/POST /v1/pricing`、`GET/DELETE /v1/pricing/{id}`（兼容 `/api/v1/pricing*`） | **单集群 / 联邦通用** | `instanceType`、`resourcePool`（可选）、`metric`、`unitPrice`、`currency`、`description` | **规格参考定价管理**：任何已认证用户可读取；仅**超级管理员（`platform_admin`）**可创建、修改或删除。 |
+| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering`（兼容 `/api/v1/...`） | **单集群 / 联邦通用** | `workspace`、`from`、`to` | **使用情况统计与成本估算**：以 `big.Rat` 精确求和并套用 Hub 规格定价，返回 `totals[]`、`byInstanceType[]`（规格/资源池/指标/用量/单价/估算费用）与 `clusters[]`。 |
+| `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | **单集群 / 联邦通用** | `startTime`、`endTime`、`cluster`、`workloadKind`、`pageSize`、`pageToken` | **纯物理流水游标导出（`MeteringPage`）**：严格不含价格/金额字段，附带 `instanceType` 与 `externalLabels`，专供 Layer 3 公有云商业计费系统消费。 |
+| `GET /v1/tenants/{tenant}/meteringRecords` | **单集群 / 联邦通用** | `startTime`、`endTime`、`workspace`、`cluster`、`workloadKind`、`pageSize`、`pageToken` | 按租户维度游标增量拉取纯物理计量流水（超级管理员或对应租户管理员可访问），严格不含价格/金额字段。 |
+| `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`） | **单集群 / 联邦通用** | `reason`（可选） | 工作空间级保盘冻结原语：写入 `kubeport.scclabs.dev/suspend-reason` 并将 `hard["pods"]` 收紧为 `0`，**完整保留持久化存储配额与用户数据**。 |
+| `POST /v1/tenants/{tenant}:suspend` / `:resume` | **单集群 / 联邦通用** | `reason` | 租户级一键冻结止损：阻断该租户及下属空间新建任务，恢复后无损解冻。 |
 
 > **内部接口边界说明**：无论单集群还是多集群模式，外部计费系统与第三方平台统一且仅通过 `kp-hub` 暴露的 REST 计量接口消费流水。集群本地的 `UsageRecord` CR 属于 KubePort 内部物理账本与反熵 Outbox，不对外提供原始 `kube-apiserver` 直连消费；集群侧 Outbox GC Reconciler 自动清理超过 72h 保留期的 `Sealed` 记录，确保集群 `etcd` 恒定维持低水位。

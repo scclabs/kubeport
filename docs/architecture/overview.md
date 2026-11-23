@@ -4,9 +4,9 @@
 
 ## 1. 四大第一性原理设计公理
 
-1. **基础设施机制（Mechanism）与商业计价策略（Policy）严格正交**
-   - 全栈只解决确定性的物理系统问题：多租户控制/存储/网络隔离、拓扑感知调度、算存状态解耦、OCI 增量层组装、高并发边缘遥测读取与客观秒级物理资源—时间积分计量；
-   - **只做计量（Metering），不做计价（Pricing）**：绝不内置套餐捆绑、阶梯定价、算力券或钱包扣款等产品计价策略，仅输出客观精确的计量流水（单集群本地 `UsageRecord` 精确有理数账本；多集群扩展可聚合至中心 `metering_records` 并原样携带 `external_labels`），并对外提供可供第三方计费风控系统调用的冻结/恢复执行原语。
+1. **基础设施机制（Mechanism）与公有云商业计费策略（Policy）清晰解耦**
+   - 底层算力底座解决确定性的物理系统问题：多租户控制/存储/网络隔离、拓扑感知调度、算存状态解耦、OCI 增量层组装、高并发边缘遥测读取与客观秒级物理资源—时间积分计量；
+   - **私有化参考定价统计与公有云纯物理流水双轨并行**：`kp-hub` 内置**按规格参考定价管理（`/v1/pricing`）**，专门用于私有化部署下的**使用情况统计与成本估算（`/v1/metering` 中的 `byInstanceType`）**；而面向 Layer 3 公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`、`/v1/tenants/{tenant}/meteringRecords`）严格保持零定价、不含 `amount`/`currency`，绝不内置钱包、充值、阶梯折扣、算力券或发票逻辑，并对外提供可供上层风控调用的冻结/恢复执行原语。
 2. **单集群优先与极简无状态三层解耦（零外部数据库 · 零中心数据瓶颈）**
    - **单集群开箱即用**：在单个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可同时运行 **11 个自治 Operator** 与**无状态 REST API 网关（`kp-hub --mode=standalone`）**——**零外部 PostgreSQL、零 Redis/Kafka、零 `ManagedCluster` CRD、零反向隧道**；
    - **状态归属清晰**：单集群默认以 Kubernetes APIServer + `*.scclabs.dev/v1alpha1` CRD 作为集群内唯一事实源（SSOT），API 网关仅做鉴权与 per-caller RBAC 模拟（Impersonation），不维护旁路状态，支持多副本无状态水平扩展；
@@ -24,9 +24,9 @@
 
 | 架构层次 | 承载形态 | 核心职责（应该做） | 明确边界（严禁下沉） | 典型使用方 |
 | :--- | :--- | :--- | :--- | :--- |
-| **层 1 · 单集群技术底座** | `charts/kp-cluster` + `kp-hub --mode=standalone` | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；**单集群原生 `Tenant` CRD 与 `Tenant Admin` 委派权限**（免外放集群超管，支持同租户 Kueue `Cohort` 借用与租户级保盘级联冻结）；不透明 `externalLabels` 透传；归一化 `diagnosisCode`；可配置 `--brand-name`/`--cli-binary`；纯物理 `UsageRecord` 72h Outbox 导出（`/v1/metering/records`、`/v1/tenants/{tenant}/meteringRecords`） | 严禁内置账号注册、定价、余额、优惠券、渠道抽佣或产品 UI 耦合；多集群联邦专用路由（`:join`、`routingQueues`）返回 `501 STANDALONE_MODE` | 公司内部多部门共享集群、垂直 AI 平台、独立算力集群对外租户交付 |
-| **层 2 · 多集群联邦内核** | `charts/kp-hub --mode=fleet` + 单 PostgreSQL | 跨地域/BYOC/K3s 集群纳管与 mTLS `:9443` 反向隧道；全网离散 `Startable` 库存聚合；跨集群两级商业租户（`DIRECT`/`WHOLESALE`/`SUB_TENANT` 强制深度 ≤ 1）与 `:suspend`/`:resume` 风控止损；集群锚定路由队列（`/v1/workspaces/{ws}/routingQueues*`）；纯物理秒级计量切片聚合（`/v1/tenants/{tenant}/meteringRecords`） | **只做计量，不做计价**（`metering_records` 严格不含 `amount`/`currency`）；不承载支付网关、发票、营销活动、客服工单等强业务状态 | 多地域算力聚合管控、企业多租户平台与渠道底座 |
-| **层 3 · 商业产品层** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com` AI 训推平台） | 自身平台主/子账号与用户组管理、资源池/存储目录级授权、复式账本与按秒精确计费/子账号消费配额、硬件故障自动免单与欠费保盘冻结、训推一体化控制台体验；仅通过标准 `/v1` REST API 对接层 1 或层 2 | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 产品经理与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
+| **层 1 · 单集群底座与私有化交付** | `charts/kp-cluster` + `kp-hub --mode=standalone` | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；**扁平 `Tenant` + 三级分级权限**（超级管理员管理租户/工作空间/用户/规格定价，租户管理员管理所属租户的用户与工作空间，普通用户使用授权工作空间负载）；**按规格参考定价（`/v1/pricing`）与用量成本统计（`/v1/metering`）**；不透明 `externalLabels` 透传、归一化 `diagnosisCode` 与纯物理 Outbox 导出（`/v1/metering/records`） | 严禁内置公有云支付钱包、充值、优惠券、复杂阶梯计费、发票或商业营销逻辑；多集群联邦专用路由（`:join`、`routingQueues`）返回 `501 STANDALONE_MODE` | 企业/高校私有化部署、多部门共享智算集群、单集群对接 Layer 3 API |
+| **层 2 · 多集群联邦控制面** | `charts/kp-hub --mode=fleet` + 可选单 PostgreSQL | 跨地域/BYOC/K3s 集群纳管与 mTLS `:9443` 反向隧道；全网离散 `Startable` 库存聚合；**私有化内置控制台或无头 API（`--enable-console=false`）**；统一扁平租户（`/v1/tenants*`）、用户管理（`/v1/users*`）、规格定价统计（`/v1/pricing*` & `/v1/metering`）、集群锚定路由队列（`/v1/workspaces/{ws}/routingQueues*`）与纯物理秒级计量切片聚合（`/v1/tenants/{tenant}/meteringRecords`） | `metering_records` 原始物理流水严格不含 `amount`/`currency`；不承载支付网关、余额扣款、发票、客服工单等强公有云商业状态 | 大型企业多机房私有化平台、Layer 3 公有云统一多集群算力 API 底座 |
+| **层 3 · 公有云商业产品层** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com` AI 训推平台） | 公有云自身主/子账号与用户组管理、资源池/存储目录级授权、复式账本与商业定价/钱包余额/子账号消费配额、硬件故障自动免单与欠费保盘冻结、公有云训推控制台体验；仅通过 `kp-hub` 标准 `/v1` REST API 对接层 1 或层 2 | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 公有云产品与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
 
 ## 2. 默认推荐架构：单集群极简三层拓扑（`charts/kp-cluster` + `api.enabled=true`）
 
@@ -121,7 +121,7 @@ graph TB
 | **工作负载运行期实时状态** | **Spoke K8s (`CRD Status`)** | **Spoke K8s → PG**。以子集群自治 Operator 调谐结果为准，由 Watcher 以单调状态机 CAS 回写 PG。 |
 | **终态历史归档与集中计量流水** | **中心 PostgreSQL** | 批处理任务进入终态后在 PG 事务内冻结归档并结算尾部计量，延迟 5 分钟清理子集群 CRD 保护 `etcd`。 |
 
-> 在多集群商业多租户规划中，进一步支持两级 `Tenant`（`DIRECT` / `WHOLESALE` / `SUB_TENANT`）→ 跨集群全局 `Workspace` → 集群锚定 `Queue` 的路由模型及 `GLOBAL_S3` / `CLUSTER_LOCAL` 存储亲和前置校验（详见 [`hub-and-clients.md`](../design/hub-and-clients.md)）。
+> 在多集群扩展模式下，系统使用统一的扁平 `Tenant` → 全局 `Workspace` → 集群锚定 `Queue`（`routingQueues`）模型，配合 `users`（超级管理员 / 租户管理员 / 普通用户）与 `spec_prices`（按规格统计参考单价）共同服务私有化部署与 Layer 3 公有云对接（详见 [`hub-and-clients.md`](../design/hub-and-clients.md)）。
 
 ## 4. 多租户零信任纵深安全防线（详见 [安全与准入控制设计](./security-and-admission.md)）
 
@@ -153,4 +153,4 @@ graph TB
 
 - **网关与多集群扩展设计**：[API 网关、客户端与多集群联邦扩展详细设计](../design/hub-and-clients.md) · [KubePort 全功能 REST API 参考规范](../deployment/api-integration-reference.md)
 - **单集群部署与运维**：[单集群一体化部署与第三方对接指南](../deployment/standalone-and-demo.md) · [单集群基础设施环境准备与 `charts/kp-cluster` 部署指南](../deployment/operator-integration.md) · [生产高可用运维、GPU 节点故障自愈与升级灾备指南](../deployment/production-operations-and-ha.md)
-- **安全与改进总账本**：[多租户零信任安全与准入控制设计](./security-and-admission.md) · [前身子项目导入、缺口补齐与 12 项工程改进总表](../design/legacy-migration-and-gap-analysis.md)
+- **安全与网关设计**：[多租户零信任安全与准入控制设计](./security-and-admission.md) · [资源计量与按规格定价统计设计](../design/metering.md)

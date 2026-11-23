@@ -190,10 +190,8 @@ func Build() map[string]any {
 			map[string]any{"200": jsonResponse("A page of pure physical metering records.", map[string]any{"$ref": "#/components/schemas/MeteringPage"})}),
 	}
 	paths["/v1/tenants"] = map[string]any{
-		"get": operation("Tenants", "v1 list tenants", "List tenants (backed by local Tenant CRDs in standalone mode or fleet tenant store in fleet mode).",
+		"get": operation("Tenants", "v1 list tenants", "List tenants (Platform Admin sees all; Tenant Admin sees only own tenant(s)).",
 			[]any{
-				queryParam("parent_tenant_id", "filter sub-tenants by parent tenant ID (fleet mode)"),
-				queryParam("tenant_type", "filter by DIRECT, WHOLESALE, or SUB_TENANT"),
 				queryParam("status", "filter by ACTIVE or SUSPENDED"),
 			},
 			map[string]any{
@@ -205,12 +203,11 @@ func Build() map[string]any {
 					},
 				}),
 			}),
-		"post": operation("Tenants", "v1 create tenant", "Create or update a tenant (local Tenant CRD in standalone mode; DIRECT, WHOLESALE, and 1-level SUB_TENANT in fleet mode).",
+		"post": operation("Tenants", "v1 create tenant", "Create or update a tenant (Platform Admin only).",
 			[]any{idempotencyKeyParam()},
 			map[string]any{
 				"201": jsonResponse("The created tenant.", map[string]any{"$ref": "#/components/schemas/Tenant"}),
-				"400": errorResponse("Invalid tenant payload or hierarchy depth > 1."),
-				"501": errorResponse("WHOLESALE/SUB_TENANT hierarchy requires fleet mode."),
+				"400": errorResponse("Invalid tenant payload."),
 			}, map[string]any{"$ref": "#/components/schemas/Tenant"}),
 	}
 	paths["/v1/tenants/{tenant}"] = map[string]any{
@@ -227,7 +224,7 @@ func Build() map[string]any {
 			}),
 	}
 	paths["/v1/tenants/{tenant}:suspend"] = map[string]any{
-		"post": operation("Tenants", "v1 suspend tenant", "Suspend a tenant (cascade-suspends owned workspaces in standalone mode) and report affected workspaces.",
+		"post": operation("Tenants", "v1 suspend tenant", "Suspend a tenant and report affected workspaces.",
 			[]any{tenantPathParam(), idempotencyKeyParam()},
 			map[string]any{
 				"200": jsonResponse("Updated tenant and affected workspaces.", map[string]any{"type": "object"}),
@@ -243,11 +240,90 @@ func Build() map[string]any {
 			}, optionalBody()),
 	}
 	paths["/v1/tenants/{tenant}/meteringRecords"] = map[string]any{
-		"get": operation("Tenants", "v1 list tenant metering records", "Cursor-paginated pure physical metering records for a tenant (accessible by Platform Admin or that tenant's Tenant Admin).",
-			append([]any{tenantPathParam(), queryParam("include_sub_tenants", "set true to include child SUB_TENANT records (fleet mode)")}, meteringRecordParams...),
+		"get": operation("Tenants", "v1 list tenant metering records", "Cursor-paginated raw physical metering records for a tenant (accessible by Platform Admin or that tenant's Tenant Admin).",
+			append([]any{tenantPathParam()}, meteringRecordParams...),
 			map[string]any{
 				"200": jsonResponse("A page of pure physical metering records.", map[string]any{"$ref": "#/components/schemas/MeteringPage"}),
 				"404": errorResponse("No such tenant."),
+			}),
+	}
+	paths["/v1/users"] = map[string]any{
+		"get": operation("Users", "v1 list users", "List managed users (Platform Admin sees all; Tenant Admin sees users in their own tenant).",
+			[]any{
+				queryParam("tenant_id", "filter by owning tenant ID"),
+				queryParam("role", "filter by platform_admin, tenant_admin, or user"),
+			},
+			map[string]any{
+				"200": jsonResponse("Managed users visible to the caller.", map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/User"}},
+						"total": map[string]any{"type": "integer"},
+					},
+				}),
+			}),
+		"post": operation("Users", "v1 create user", "Create or update a managed user (Platform Admin: any role/tenant; Tenant Admin: own tenant, non-platform_admin).",
+			[]any{idempotencyKeyParam()},
+			map[string]any{
+				"201": jsonResponse("The created user.", map[string]any{"$ref": "#/components/schemas/User"}),
+				"400": errorResponse("Invalid user payload or weak password."),
+				"403": errorResponse("Insufficient privileges for target tenant or role."),
+			}, map[string]any{"$ref": "#/components/schemas/User"}),
+	}
+	paths["/v1/users/{user}"] = map[string]any{
+		"get": operation("Users", "v1 get user", "Read one managed user.",
+			[]any{userPathParam()},
+			map[string]any{
+				"200": jsonResponse("The user.", map[string]any{"$ref": "#/components/schemas/User"}),
+				"404": errorResponse("No such user."),
+			}),
+		"patch": operation("Users", "v1 update user", "Update a managed user's profile, role, workspaces, or password.",
+			[]any{userPathParam(), idempotencyKeyParam()},
+			map[string]any{
+				"200": jsonResponse("The updated user.", map[string]any{"$ref": "#/components/schemas/User"}),
+				"403": errorResponse("Insufficient privileges."),
+			}, map[string]any{"$ref": "#/components/schemas/User"}),
+		"delete": operation("Users", "v1 delete user", "Delete one managed user.",
+			[]any{userPathParam()},
+			map[string]any{
+				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
+			}),
+	}
+	paths["/v1/pricing"] = map[string]any{
+		"get": operation("Pricing", "v1 list spec prices", "List configured per-spec reference unit prices used for usage statistics.",
+			[]any{
+				queryParam("instance_type", "filter by InstanceType name or *"),
+				queryParam("resource_pool", "filter by ResourcePool name"),
+				queryParam("metric", "filter by usage metric (e.g. gpu-hour, cpu-hour, storage-gib-hour)"),
+			},
+			map[string]any{
+				"200": jsonResponse("Configured spec prices.", map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/SpecPrice"}},
+						"total": map[string]any{"type": "integer"},
+					},
+				}),
+			}),
+		"post": operation("Pricing", "v1 upsert spec price", "Create or update a per-spec unit price for usage statistics (Platform Admin only).",
+			[]any{idempotencyKeyParam()},
+			map[string]any{
+				"201": jsonResponse("The saved spec price.", map[string]any{"$ref": "#/components/schemas/SpecPrice"}),
+				"400": errorResponse("Invalid spec price payload."),
+				"403": errorResponse("Platform Admin required."),
+			}, map[string]any{"$ref": "#/components/schemas/SpecPrice"}),
+	}
+	paths["/v1/pricing/{id}"] = map[string]any{
+		"get": operation("Pricing", "v1 get spec price", "Read one spec price rule.",
+			[]any{priceIDPathParam()},
+			map[string]any{
+				"200": jsonResponse("The spec price.", map[string]any{"$ref": "#/components/schemas/SpecPrice"}),
+				"404": errorResponse("No such spec price."),
+			}),
+		"delete": operation("Pricing", "v1 delete spec price", "Delete one spec price rule (Platform Admin only).",
+			[]any{priceIDPathParam()},
+			map[string]any{
+				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
 			}),
 	}
 	paths["/v1/workspaces/{workspace}/routingQueues"] = map[string]any{
@@ -316,12 +392,14 @@ func Build() map[string]any {
 	}
 
 	tags = append(tags,
-		map[string]string{"name": "Clusters", "description": "the aggregation plane"},
-		map[string]string{"name": "Metering", "description": "pure physical usage metering"},
+		map[string]string{"name": "Clusters", "description": "compute cluster inventory and health"},
+		map[string]string{"name": "Metering", "description": "physical usage metering outbox and cost-attributed usage statistics"},
+		map[string]string{"name": "Pricing", "description": "per-spec reference pricing management for usage statistics"},
 		map[string]string{"name": "Identity", "description": "who the caller is"},
 		map[string]string{"name": "Queues", "description": "cluster-anchored fleet routing queues"},
 		map[string]string{"name": "STS", "description": "short-lived Ed25519 data-plane tokens and public JWKS"},
-		map[string]string{"name": "Tenants", "description": "multi-cluster tenant federation (DIRECT, WHOLESALE, SUB_TENANT)"},
+		map[string]string{"name": "Tenants", "description": "organizational tenant governance"},
+		map[string]string{"name": "Users", "description": "platform and tenant user account management"},
 		map[string]string{"name": "Workloads", "description": "unified Hub workload ledger"},
 	)
 	sort.Slice(tags, func(i, j int) bool { return tags[i]["name"] < tags[j]["name"] })
@@ -406,18 +484,51 @@ func componentSchemas() map[string]any {
 			"type":     "object",
 			"required": []string{"slug"},
 			"properties": map[string]any{
-				"id":              map[string]any{"type": "string"},
-				"slug":            map[string]any{"type": "string"},
-				"displayName":     map[string]any{"type": "string"},
-				"tenantType":      map[string]any{"type": "string", "enum": []string{"DIRECT", "WHOLESALE", "SUB_TENANT"}},
-				"parentTenantId":  map[string]any{"type": "string"},
-				"customDomain":    map[string]any{"type": "string"},
-				"wholesaleQuotas": map[string]any{"type": "object"},
-				"status":          map[string]any{"type": "string", "enum": []string{"ACTIVE", "SUSPENDED"}},
-				"suspendReason":   map[string]any{"type": "string"},
-				"externalLabels":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
-				"createdAt":       map[string]any{"type": "string", "format": "date-time"},
-				"updatedAt":       map[string]any{"type": "string", "format": "date-time"},
+				"id":                   map[string]any{"type": "string"},
+				"slug":                 map[string]any{"type": "string"},
+				"displayName":          map[string]any{"type": "string"},
+				"admins":               map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"allowedResourcePools": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"allowedStoragePools":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"quota":                map[string]any{"type": "object"},
+				"status":               map[string]any{"type": "string", "enum": []string{"ACTIVE", "SUSPENDED"}},
+				"suspendReason":        map[string]any{"type": "string"},
+				"externalLabels":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+				"createdAt":            map[string]any{"type": "string", "format": "date-time"},
+				"updatedAt":            map[string]any{"type": "string", "format": "date-time"},
+			},
+		},
+		"User": map[string]any{
+			"type":     "object",
+			"required": []string{"username"},
+			"properties": map[string]any{
+				"id":          map[string]any{"type": "string"},
+				"username":    map[string]any{"type": "string"},
+				"displayName": map[string]any{"type": "string"},
+				"email":       map[string]any{"type": "string"},
+				"role":        map[string]any{"type": "string", "enum": []string{"platform_admin", "tenant_admin", "user"}},
+				"tenantId":    map[string]any{"type": "string"},
+				"workspaces":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"clusters":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"groups":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"disabled":    map[string]any{"type": "boolean"},
+				"createdAt":   map[string]any{"type": "string", "format": "date-time"},
+				"updatedAt":   map[string]any{"type": "string", "format": "date-time"},
+			},
+		},
+		"SpecPrice": map[string]any{
+			"type":     "object",
+			"required": []string{"instanceType", "metric", "unitPrice"},
+			"properties": map[string]any{
+				"id":           map[string]any{"type": "string"},
+				"instanceType": map[string]any{"type": "string", "description": "InstanceType name or * for default"},
+				"resourcePool": map[string]any{"type": "string", "description": "optional ResourcePool narrowing"},
+				"metric":       map[string]any{"type": "string", "enum": []string{"gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second"}},
+				"unitPrice":    map[string]any{"type": "string", "description": "non-negative exact decimal unit price"},
+				"currency":     map[string]any{"type": "string", "description": "ISO currency code, default CNY"},
+				"description":  map[string]any{"type": "string"},
+				"createdAt":    map[string]any{"type": "string", "format": "date-time"},
+				"updatedAt":    map[string]any{"type": "string", "format": "date-time"},
 			},
 		},
 		"RoutingQueue": map[string]any{
@@ -442,14 +553,14 @@ func componentSchemas() map[string]any {
 			"properties": map[string]any{
 				"id":             map[string]any{"type": "string"},
 				"tenantId":       map[string]any{"type": "string"},
-				"parentTenantId": map[string]any{"type": "string"},
 				"workspace":      map[string]any{"type": "string"},
 				"cluster":        map[string]any{"type": "string"},
 				"workloadUid":    map[string]any{"type": "string"},
 				"workloadKind":   map[string]any{"type": "string"},
+				"instanceType":   map[string]any{"type": "string"},
 				"resourceType":   map[string]any{"type": "string"},
 				"metric":         map[string]any{"type": "string"},
-				"quantity":       map[string]any{"type": "string", "description": "exact decimal physical usage quantity (no currency or pricing)"},
+				"quantity":       map[string]any{"type": "string", "description": "exact decimal physical usage quantity (pricing-free for Layer 3 outbox)"},
 				"usageSeconds":   map[string]any{"type": "integer"},
 				"externalLabels": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 				"windowStart":    map[string]any{"type": "string", "format": "date-time"},
@@ -623,7 +734,19 @@ func idempotencyKeyParam() map[string]any {
 
 func tenantPathParam() map[string]any {
 	return map[string]any{"name": "tenant", "in": "path", "required": true,
-		"description": "federated tenant ID or slug",
+		"description": "tenant ID or slug",
+		"schema":      map[string]any{"type": "string"}}
+}
+
+func userPathParam() map[string]any {
+	return map[string]any{"name": "user", "in": "path", "required": true,
+		"description": "managed user ID or username",
+		"schema":      map[string]any{"type": "string"}}
+}
+
+func priceIDPathParam() map[string]any {
+	return map[string]any{"name": "id", "in": "path", "required": true,
+		"description": "spec pricing rule ID",
 		"schema":      map[string]any{"type": "string"}}
 }
 

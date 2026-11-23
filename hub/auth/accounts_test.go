@@ -53,7 +53,7 @@ func accountStore(t *testing.T, ttl time.Duration) *Store {
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatalf("write accounts: %v", err)
 	}
-	st, err := New(Options{AccountsFile: path, SessionTTL: ttl})
+	st, err := New(&Options{AccountsFile: path, SessionTTL: ttl})
 	if err != nil {
 		t.Fatalf("build store: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestLoadAccountsRejectsAPlaintextPassword(t *testing.T) {
 }
 
 func TestNewRequiresSomethingToAuthenticateWith(t *testing.T) {
-	if _, err := New(Options{}); !errors.Is(err, ErrNoStore) {
+	if _, err := New(&Options{}); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("empty options = %v, want ErrNoStore", err)
 	}
 }
@@ -222,15 +222,15 @@ func TestSignedSessionVerifiesAcrossReplicas(t *testing.T) {
 		t.Fatalf("write accounts: %v", err)
 	}
 
-	replica1, err := New(Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(keyPEM)})
+	replica1, err := New(&Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(keyPEM)})
 	if err != nil {
 		t.Fatalf("build replica1: %v", err)
 	}
-	replica2, err := New(Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(keyPEM)})
+	replica2, err := New(&Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(keyPEM)})
 	if err != nil {
 		t.Fatalf("build replica2: %v", err)
 	}
-	otherCluster, err := New(Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(otherKeyPEM)})
+	otherCluster, err := New(&Options{AccountsFile: path, SessionTTL: time.Hour, SessionSigningKey: string(otherKeyPEM)})
 	if err != nil {
 		t.Fatalf("build otherCluster: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestSignedSessionExpires(t *testing.T) {
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatalf("write accounts: %v", err)
 	}
-	st, err := New(Options{AccountsFile: path, SessionTTL: time.Millisecond, SessionSigningKey: string(keyPEM)})
+	st, err := New(&Options{AccountsFile: path, SessionTTL: time.Millisecond, SessionSigningKey: string(keyPEM)})
 	if err != nil {
 		t.Fatalf("build store: %v", err)
 	}

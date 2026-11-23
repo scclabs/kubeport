@@ -35,6 +35,10 @@ export interface RoleCapabilities {
   canViewTenants: boolean;
   /** Super Admin or Tenant Admin: create, edit policy, suspend/resume, and delete Workspaces. */
   canManageWorkspaces: boolean;
+  /** Super Admin or Tenant Admin: manage users within authorized tenant scope. */
+  canManageUsers: boolean;
+  /** Super Admin: configure per-spec pricing rules for usage statistics. */
+  canManagePricing: boolean;
   /** Super Admin: mutate cluster-scoped infrastructure CRDs (pools, flavors, gateways, etc.). */
   canManageClusterInfra: boolean;
   /** Super Admin: may select "All tenants" / "All workspaces" unscoped views. */
@@ -65,6 +69,8 @@ export function getRoleCapabilities(whoami?: Whoami): RoleCapabilities {
     canManageTenants: isPlatformAdmin,
     canViewTenants: isPlatformAdmin || isTenantAdmin,
     canManageWorkspaces: isPlatformAdmin || isTenantAdmin,
+    canManageUsers: isPlatformAdmin || isTenantAdmin,
+    canManagePricing: isPlatformAdmin,
     canManageClusterInfra: isPlatformAdmin,
     canViewAllScopes: isPlatformAdmin,
     adminTenants,

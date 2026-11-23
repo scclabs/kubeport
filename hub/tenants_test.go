@@ -90,24 +90,19 @@ func TestFleetTenantsQueuesAndMeteringRecords(t *testing.T) {
 		t.Fatalf("scoped tenant list = %d, want 403", forbRec.Code)
 	}
 
-	// 3. Create wholesale parent tenant and 1-level sub-tenant.
-	res := doReq(http.MethodPost, "/v1/tenants", adminToken, `{"id":"t-partner","slug":"partner-a","displayName":"Partner A","tenantType":"WHOLESALE","customDomain":"ai.partner.example"}`)
+	// 3. Create flat tenants with admins, allowedResourcePools, and externalLabels.
+	res := doReq(http.MethodPost, "/v1/tenants", adminToken, `{"id":"t-acme","slug":"acme","displayName":"Acme AI","admins":["alice"],"allowedResourcePools":["h800"]}`)
 	if res.Code != http.StatusCreated {
-		t.Fatalf("create wholesale = %d %s", res.Code, res.Body.String())
+		t.Fatalf("create tenant acme = %d %s", res.Code, res.Body.String())
 	}
-	res = doReq(http.MethodPost, "/v1/tenants", adminToken, `{"id":"t-sub1","slug":"partner-sub1","parentTenantId":"t-partner","externalLabels":{"crm_id":"c-42"}}`)
+	res = doReq(http.MethodPost, "/v1/tenants", adminToken, `{"id":"t-beta","slug":"beta","displayName":"Beta AI","externalLabels":{"crm_id":"c-42"}}`)
 	if res.Code != http.StatusCreated {
-		t.Fatalf("create sub-tenant = %d %s", res.Code, res.Body.String())
-	}
-	// 2nd-level nesting under SUB_TENANT must fail with 400 INVALID_HIERARCHY.
-	bad := doReq(http.MethodPost, "/v1/tenants", adminToken, `{"id":"t-too-deep","slug":"too-deep","parentTenantId":"t-sub1"}`)
-	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "INVALID_HIERARCHY") {
-		t.Fatalf("nested sub-tenant = %d %s, want 400 INVALID_HIERARCHY", bad.Code, bad.Body.String())
+		t.Fatalf("create tenant beta = %d %s", res.Code, res.Body.String())
 	}
 
 	// 4. Bind workspace to tenant and test :suspend / :resume.
-	_ = st.UpsertWorkspace(t.Context(), &store.WorkspaceRecord{Name: "acme", TenantID: "t-partner"})
-	susp := doReq(http.MethodPost, "/v1/tenants/partner-a:suspend", adminToken, `{"reason":"arrearage"}`)
+	_ = st.UpsertWorkspace(t.Context(), &store.WorkspaceRecord{Name: "acme", TenantID: "t-acme"})
+	susp := doReq(http.MethodPost, "/v1/tenants/acme:suspend", adminToken, `{"reason":"arrearage"}`)
 	if susp.Code != http.StatusOK {
 		t.Fatalf("suspend tenant = %d %s", susp.Code, susp.Body.String())
 	}
@@ -121,7 +116,7 @@ func TestFleetTenantsQueuesAndMeteringRecords(t *testing.T) {
 	if suspOut.Tenant.Status != store.TenantStatusSuspended || suspOut.Tenant.SuspendReason != "arrearage" || len(suspOut.AffectedWorkspaces) != 1 || suspOut.AffectedWorkspaces[0] != "acme" {
 		t.Fatalf("unexpected suspend response: %+v", suspOut)
 	}
-	resumed := doReq(http.MethodPost, "/v1/tenants/t-partner:resume", adminToken, `{}`)
+	resumed := doReq(http.MethodPost, "/v1/tenants/t-acme:resume", adminToken, `{}`)
 	if resumed.Code != http.StatusOK || !strings.Contains(resumed.Body.String(), `"status":"ACTIVE"`) {
 		t.Fatalf("resume tenant = %d %s", resumed.Code, resumed.Body.String())
 	}
@@ -130,9 +125,10 @@ func TestFleetTenantsQueuesAndMeteringRecords(t *testing.T) {
 	t0 := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
 	_ = st.UpsertMeteringRecord(t.Context(), &store.MeteringRecord{
 		ID:             "rec-1",
-		TenantID:       "t-partner",
+		TenantID:       "t-acme",
 		Workspace:      "acme",
 		Cluster:        "beijing",
+		InstanceType:   "gpu.h800.8x",
 		Metric:         "gpu-hour",
 		Quantity:       "4.000000",
 		UsageSeconds:   3600,
@@ -142,20 +138,20 @@ func TestFleetTenantsQueuesAndMeteringRecords(t *testing.T) {
 		CreatedAt:      t0,
 	})
 	_ = st.UpsertMeteringRecord(t.Context(), &store.MeteringRecord{
-		ID:             "rec-2",
-		TenantID:       "t-sub1",
-		ParentTenantID: "t-partner",
-		Workspace:      "sub-ws",
-		Cluster:        "ningxia",
-		Metric:         "gpu-hour",
-		Quantity:       "2.000000",
-		UsageSeconds:   1800,
-		WindowStart:    t0,
-		WindowEnd:      t0.Add(30 * time.Minute),
-		CreatedAt:      t0.Add(time.Second),
+		ID:           "rec-2",
+		TenantID:     "t-acme",
+		Workspace:    "acme-rl",
+		Cluster:      "ningxia",
+		InstanceType: "gpu.4090.1x",
+		Metric:       "gpu-hour",
+		Quantity:     "2.000000",
+		UsageSeconds: 1800,
+		WindowStart:  t0,
+		WindowEnd:    t0.Add(30 * time.Minute),
+		CreatedAt:    t0.Add(time.Second),
 	})
 
-	mRec := doReq(http.MethodGet, "/v1/tenants/t-partner/meteringRecords?include_sub_tenants=true&page_size=1", adminToken, "")
+	mRec := doReq(http.MethodGet, "/v1/tenants/t-acme/meteringRecords?page_size=1", adminToken, "")
 	if mRec.Code != http.StatusOK {
 		t.Fatalf("tenant meteringRecords = %d %s", mRec.Code, mRec.Body.String())
 	}
@@ -213,8 +209,6 @@ func TestStandaloneGatesFleetEndpointsWith501(t *testing.T) {
 		body   string
 	}{
 		{http.MethodGet, "/v1/workspaces/acme/routingQueues", ""},
-		{http.MethodPost, "/v1/tenants", `{"slug":"partner","tenantType":"WHOLESALE"}`},
-		{http.MethodPost, "/v1/tenants", `{"slug":"sub1","tenantType":"SUB_TENANT","parentTenantId":"partner"}`},
 	} {
 		var rbody io.Reader = http.NoBody
 		if tc.body != "" {
@@ -521,6 +515,14 @@ func TestStandaloneNativeTenantsAndTenantAdminScoping(t *testing.T) {
 	resumed := do(http.MethodPost, "/v1/tenants/acme:resume", adminTok, `{}`)
 	if resumed.Code != http.StatusOK || !strings.Contains(resumed.Body.String(), `"status":"ACTIVE"`) {
 		t.Fatalf("resume acme = %d %s", resumed.Code, resumed.Body.String())
+	}
+
+	// 7. Tenant Admin cannot apply Tenant or cross-tenant Workspace via POST /api/v1/apply.
+	if r := do(http.MethodPost, "/api/v1/apply", acmeAdminTok, `{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Tenant","metadata":{"name":"rogue-tn"}}`); r.Code != http.StatusForbidden {
+		t.Fatalf("tenant admin apply Tenant = %d %s, want 403", r.Code, r.Body.String())
+	}
+	if r := do(http.MethodPost, "/api/v1/apply", acmeAdminTok, `{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Workspace","metadata":{"name":"beta-hijack"},"spec":{"tenant":"beta"}}`); r.Code != http.StatusForbidden {
+		t.Fatalf("tenant admin apply cross-tenant Workspace = %d %s, want 403", r.Code, r.Body.String())
 	}
 }
 

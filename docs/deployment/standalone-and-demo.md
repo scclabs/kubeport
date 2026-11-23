@@ -2,8 +2,10 @@
 
 本指南面向**部署 KubePort 云原生 AI 算力平台并将其统一 REST API 对接至内部研发团队、垂直 SaaS 或上层业务平台**的架构师与运维团队。
 
-KubePort 遵循**“单集群优先、多集群作为可选扩展”**的部署哲学：
-- **默认推荐（单集群无状态一体化）**：在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster` 并开启 `api.enabled=true`（复用 `kp-hub --mode=standalone`），**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**即可开箱获得完整的自治 Operator 矩阵、Google AIP `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS（`/.well-known/jwks.json`）、内嵌 Web 控制台与 `kpctl` / MCP 接入；
+KubePort 遵循**“单集群优先、多集群作为可选扩展；同时面向私有化部署与 Layer 3 公有云 API 对接”**的部署哲学：
+- **私有化部署（内置 Web 控制台，`api.enableConsole=true`）**：开箱提供超级管理员（管理租户、工作空间、用户、规格定价与集群基础设施）、租户管理员（管理所属租户用户与工作空间）与普通用户三级控制台，以及按规格定价驱动的使用情况统计（`/v1/metering` & `/v1/pricing`）；
+- **无头对外 API（Layer 3 公有云对接，`api.enableConsole=false`）**：关闭内置控制台，纯对外暴露 Google AIP `/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS 与零定价纯物理计量 Outbox（`/v1/metering/records`）；
+- **默认推荐（单集群一体化）**：在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster` 并开启 `api.enabled=true`（复用 `kp-hub --mode=standalone`），**零外部数据库起步、零 `ManagedCluster` CRD、零反向隧道**；
 - **可选扩展（多集群联邦 `fleet`）**：当确实需要由 KubePort 统一纳管跨地域/跨机房/BYOC 多集群时，可按需部署 `charts/kp-hub`（`mode: fleet`）+ 可选单套 PostgreSQL + 算力集群侧 `agent.enabled=true` 反向隧道，复用完全一致的外部 REST 与 STS 契约。
 
 > 若您正在准备单集群的底层 GPU/RDMA 驱动、存储 CSI、Cilium、Kueue/Volcano 调度组件及 `charts/kp-cluster` 算力底座安装细节，请参阅 [部署指南（二）：单集群基础设施环境准备与 `charts/kp-cluster` 算力底座部署指南](./operator-integration.md)。

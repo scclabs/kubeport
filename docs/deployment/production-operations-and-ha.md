@@ -22,8 +22,6 @@ $ kubectl apply --server-side -f ./charts/kp-cluster/crds/
 $ helm upgrade kubeport ./charts/kp-cluster -n kubeport-system -f values-standalone-prod.yaml --wait
 ```
 
-> **若涉及存量旧标签迁移**：先运行 `./hack/migrate-from-legacy.sh`（Dry-Run 预览），核对无误后执行 `./hack/migrate-from-legacy.sh --apply` 幂等补齐新标签。
-
 ## 2. 大规模集群 GPU / RDMA 硬件故障自动隔离与任务自愈闭环
 
 在百机千卡集群中，单卡显存 ECC 双比特翻转、Xid 掉卡或光模块闪断是日常高频事件。若故障节点未被及时打上污点隔离，新提交或容错重拉起的 `TrainJob` 会被 Kubernetes Scheduler 反复调度回同一台坏机器，形成“秒级崩溃消耗光重试次数”的故障黑洞！

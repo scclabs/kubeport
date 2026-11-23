@@ -391,8 +391,15 @@ func (st *Store) Logout(token string) bool {
 // find matches an account name case-insensitively on the tenant part too:
 // "Alice@Acme" and "alice@acme" are the same person, and a login form that
 // disagreed with the audit log would be worse than one that is lenient.
+// Dynamic managed accounts in the Hub store take precedence over static file
+// entries so password resets, role edits, and disabling take effect immediately.
 func (st *Store) find(name string) *Account {
 	norm := strings.ToLower(strings.TrimSpace(name))
+	if st.accountLookup != nil {
+		if acct, ok := st.accountLookup(norm); ok && acct != nil {
+			return acct
+		}
+	}
 	for i := range st.accounts {
 		if strings.EqualFold(st.accounts[i].Name, norm) {
 			return &st.accounts[i]

@@ -35,21 +35,22 @@ import (
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// usageTotals is the cross-cluster metering answer.
+// usageTotals is the cross-cluster usage and cost-statistics answer.
 //
 // UsageRecord lives in each spoke, so no single cluster can answer "how much
 // did this tenant consume everywhere". The hub fans out, sums the decimal
-// strings with exact rational arithmetic and reports per-cluster detail
-// alongside the total so a billing dispute can be traced back to the cluster
-// that produced the record.
+// strings with exact rational arithmetic, applies Hub spec pricing rules
+// (falling back to spoke BillingRule amounts when present), and reports
+// per-spec (`byInstanceType`) and per-cluster breakdowns alongside the totals.
 type usageTotals struct {
-	Workspace string          `json:"workspace,omitempty"`
-	From      string          `json:"from,omitempty"`
-	To        string          `json:"to,omitempty"`
-	Totals    []metricTotal   `json:"totals"`
-	Clusters  []clusterMeters `json:"clusters"`
+	Workspace      string           `json:"workspace,omitempty"`
+	From           string           `json:"from,omitempty"`
+	To             string           `json:"to,omitempty"`
+	Totals         []metricTotal    `json:"totals"`
+	ByInstanceType []specUsageTotal `json:"byInstanceType,omitempty"`
+	Clusters       []clusterMeters  `json:"clusters"`
 	// Errors reports clusters that could not be read. A total that silently
-	// omitted an unreachable cluster would under-bill, so it is explicit.
+	// omitted an unreachable cluster would under-report usage, so it is explicit.
 	Errors []string `json:"errors,omitempty"`
 }
 
@@ -61,11 +62,25 @@ type metricTotal struct {
 	Records  int    `json:"records"`
 }
 
+// specUsageTotal aggregates usage and estimated cost by (instanceType,
+// resourcePool, metric) for private-deployment usage statistics.
+type specUsageTotal struct {
+	InstanceType string `json:"instanceType"`
+	ResourcePool string `json:"resourcePool,omitempty"`
+	Metric       string `json:"metric"`
+	Quantity     string `json:"quantity"`
+	UnitPrice    string `json:"unitPrice,omitempty"`
+	Amount       string `json:"amount,omitempty"`
+	Currency     string `json:"currency,omitempty"`
+	Records      int    `json:"records"`
+}
+
 type clusterMeters struct {
-	Cluster     string        `json:"cluster"`
-	Error       string        `json:"error,omitempty"`
-	Totals      []metricTotal `json:"totals,omitempty"`
-	RecordCount int           `json:"recordCount"`
+	Cluster        string           `json:"cluster"`
+	Error          string           `json:"error,omitempty"`
+	Totals         []metricTotal    `json:"totals,omitempty"`
+	ByInstanceType []specUsageTotal `json:"byInstanceType,omitempty"`
+	RecordCount    int              `json:"recordCount"`
 }
 
 // metering answers GET /api/v1/metering and GET /v1/workspaces/{ws}/metering.
@@ -97,8 +112,9 @@ func (h *Hub) metering(w http.ResponseWriter, r *http.Request) {
 
 // clusterMeters reads one cluster's usage records as the caller's identity,
 // following Kubernetes list pagination cursors so no billing records are
-// silently truncated past a single page limit.
-func (h *Hub) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time) clusterMeters {
+// silently truncated past a single page limit. Hub spec prices are applied
+// when configured to produce per-spec cost statistics.
+func (h *Hub) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time, prices []store.SpecPriceRecord) clusterMeters {
 	out := clusterMeters{Cluster: cluster}
 	sc, err := h.scope(ctx, p, cluster, ws)
 	if err != nil {
@@ -128,6 +144,7 @@ func (h *Hub) clusterMeters(ctx context.Context, p *identity.Principal, cluster,
 	}
 
 	byMetric := map[string]*metricTotal{}
+	bySpec := map[string]*specUsageTotal{}
 	for i := range items {
 		spec, _ := items[i].Object["spec"].(map[string]any)
 		if spec == nil {
@@ -142,20 +159,78 @@ func (h *Hub) clusterMeters(ctx context.Context, p *identity.Principal, cluster,
 			continue
 		}
 		metric := asString(spec["metric"])
+		qty := asString(spec["quantity"])
+		instType := asString(spec["instanceType"])
+		pool := asString(spec["resourcePool"])
+		unitPrice := asString(spec["unitPrice"])
+		amount := asString(spec["amount"])
+		currency := asString(spec["currency"])
+
+		if matched := matchSpecPrice(prices, instType, pool, metric); matched != nil {
+			unitPrice = matched.UnitPrice
+			amount = multiplyDecimal(qty, matched.UnitPrice)
+			currency = matched.Currency
+		}
+
 		acc, ok := byMetric[metric]
 		if !ok {
-			acc = &metricTotal{Metric: metric, Currency: asString(spec["currency"])}
+			acc = &metricTotal{Metric: metric, Currency: currency}
 			byMetric[metric] = acc
 		}
-		acc.Quantity = addDecimal(acc.Quantity, asString(spec["quantity"]))
-		acc.Amount = addDecimal(acc.Amount, asString(spec["amount"]))
+		acc.Quantity = addDecimal(acc.Quantity, qty)
+		if amount != "" {
+			acc.Amount = addDecimal(acc.Amount, amount)
+		}
+		if acc.Currency == "" {
+			acc.Currency = currency
+		}
 		acc.Records++
+
+		specLabel := instType
+		if specLabel == "" {
+			specLabel = "default"
+		}
+		specKey := specLabel + "|" + pool + "|" + metric
+		sAcc, ok := bySpec[specKey]
+		if !ok {
+			sAcc = &specUsageTotal{
+				InstanceType: specLabel,
+				ResourcePool: pool,
+				Metric:       metric,
+				UnitPrice:    unitPrice,
+				Currency:     currency,
+			}
+			bySpec[specKey] = sAcc
+		}
+		sAcc.Quantity = addDecimal(sAcc.Quantity, qty)
+		if amount != "" {
+			sAcc.Amount = addDecimal(sAcc.Amount, amount)
+		}
+		if sAcc.UnitPrice == "" {
+			sAcc.UnitPrice = unitPrice
+		}
+		if sAcc.Currency == "" {
+			sAcc.Currency = currency
+		}
+		sAcc.Records++
 		out.RecordCount++
 	}
 	for _, t := range byMetric {
 		out.Totals = append(out.Totals, *t)
 	}
 	sort.Slice(out.Totals, func(i, j int) bool { return out.Totals[i].Metric < out.Totals[j].Metric })
+	for _, s := range bySpec {
+		out.ByInstanceType = append(out.ByInstanceType, *s)
+	}
+	sort.Slice(out.ByInstanceType, func(i, j int) bool {
+		if out.ByInstanceType[i].InstanceType != out.ByInstanceType[j].InstanceType {
+			return out.ByInstanceType[i].InstanceType < out.ByInstanceType[j].InstanceType
+		}
+		if out.ByInstanceType[i].ResourcePool != out.ByInstanceType[j].ResourcePool {
+			return out.ByInstanceType[i].ResourcePool < out.ByInstanceType[j].ResourcePool
+		}
+		return out.ByInstanceType[i].Metric < out.ByInstanceType[j].Metric
+	})
 	return out
 }
 
@@ -307,15 +382,14 @@ func (h *Hub) meteringRecords(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page, err := h.store.ListMeteringRecords(r.Context(), &store.MeteringFilter{
-		TenantID:          q.Get("tenant_id"),
-		IncludeSubTenants: q.Get("include_sub_tenants") == "true",
-		Workspace:         ws,
-		Cluster:           cluster,
-		Metric:            metric,
-		From:              from,
-		To:                to,
-		PageSize:          pageSize,
-		PageToken:         pageToken,
+		TenantID:  q.Get("tenant_id"),
+		Workspace: ws,
+		Cluster:   cluster,
+		Metric:    metric,
+		From:      from,
+		To:        to,
+		PageSize:  pageSize,
+		PageToken: pageToken,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -379,11 +453,16 @@ func (h *Hub) standaloneMeteringRecords(
 		if !overlaps(start, end, from, to) {
 			continue
 		}
+		wlKind := asString(spec["workloadKind"])
+		if wlKind == "" {
+			wlKind = asString(spec["workloadType"])
+		}
 		rec := store.MeteringRecord{
 			ID:             u.GetNamespace() + "/" + u.GetName(),
 			Workspace:      recWS,
 			Cluster:        h.cfg.ClusterName,
-			WorkloadKind:   asString(spec["workloadType"]),
+			WorkloadKind:   wlKind,
+			InstanceType:   asString(spec["instanceType"]),
 			ResourceType:   asString(spec["resourcePool"]),
 			Metric:         recMetric,
 			Quantity:       asString(spec["quantity"]),

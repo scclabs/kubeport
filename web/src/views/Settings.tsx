@@ -756,8 +756,8 @@ function PlatformCapabilitiesCard({ id, fleet }: { id: string; fleet: ViewProps[
     },
     {
       label: t("settings.capRow2"),
-      badge: isFleet ? t("layer.l2Short") : t("layer.l1Short"),
-      tone: isFleet ? "live" : "ready",
+      badge: t("settings.capActive"),
+      tone: "ready",
     },
     {
       label: t("settings.capRow3"),
@@ -777,7 +777,7 @@ function PlatformCapabilitiesCard({ id, fleet }: { id: string; fleet: ViewProps[
     {
       label: t("settings.capRow6"),
       badge: t("settings.capL3"),
-      tone: undefined,
+      tone: "live",
     },
   ];
 

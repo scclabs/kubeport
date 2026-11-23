@@ -1,29 +1,65 @@
 -- Copyright 2026 The scclabs Authors.
--- Single PostgreSQL control-plane schema for kp-hub (Layer 2 Fleet Federation Kernel).
--- Strictly product-agnostic: stores multi-tenant hierarchy, cluster-anchored queues,
--- desired/observed workload state, and pure physical metering records (no pricing/ledger).
+-- Single PostgreSQL control-plane schema for kp-hub.
+-- Supports both private deployments (tenants, users, spec pricing & usage
+-- statistics) and public-cloud Layer 3 API integration (workspaces, queues,
+-- workloads, raw physical metering outbox, and 24-hour idempotency keys).
 
 CREATE TABLE IF NOT EXISTS tenants (
-    id               TEXT PRIMARY KEY,
-    slug             TEXT NOT NULL UNIQUE,
-    display_name     TEXT NOT NULL DEFAULT '',
-    tenant_type      TEXT NOT NULL DEFAULT 'DIRECT',
-    parent_tenant_id TEXT NOT NULL DEFAULT '',
-    custom_domain    TEXT NOT NULL DEFAULT '',
-    wholesale_quotas JSONB NOT NULL DEFAULT '{}'::jsonb,
-    status           TEXT NOT NULL DEFAULT 'ACTIVE',
-    suspend_reason   TEXT NOT NULL DEFAULT '',
-    external_labels  JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id                     TEXT PRIMARY KEY,
+    slug                   TEXT NOT NULL UNIQUE,
+    display_name           TEXT NOT NULL DEFAULT '',
+    admins                 JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_resource_pools JSONB NOT NULL DEFAULT '[]'::jsonb,
+    allowed_storage_pools  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    quota                  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status                 TEXT NOT NULL DEFAULT 'ACTIVE',
+    suspend_reason         TEXT NOT NULL DEFAULT '',
+    external_labels        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
-CREATE INDEX IF NOT EXISTS idx_tenants_parent
-    ON tenants (parent_tenant_id)
-    WHERE parent_tenant_id <> '';
 
 CREATE INDEX IF NOT EXISTS idx_tenants_status
     ON tenants (status);
+
+CREATE TABLE IF NOT EXISTS users (
+    id            TEXT PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE,
+    display_name  TEXT NOT NULL DEFAULT '',
+    email         TEXT NOT NULL DEFAULT '',
+    role          TEXT NOT NULL DEFAULT 'user',
+    tenant_id     TEXT NOT NULL DEFAULT '',
+    workspaces    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    clusters      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    groups        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    password_hash TEXT NOT NULL DEFAULT '',
+    disabled      BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_tenant
+    ON users (tenant_id)
+    WHERE tenant_id <> '';
+
+CREATE INDEX IF NOT EXISTS idx_users_role
+    ON users (role);
+
+CREATE TABLE IF NOT EXISTS spec_prices (
+    id            TEXT PRIMARY KEY,
+    instance_type TEXT NOT NULL,
+    resource_pool TEXT NOT NULL DEFAULT '',
+    metric        TEXT NOT NULL,
+    unit_price    NUMERIC(20, 6) NOT NULL,
+    currency      TEXT NOT NULL DEFAULT 'CNY',
+    description   TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (instance_type, resource_pool, metric)
+);
+
+CREATE INDEX IF NOT EXISTS idx_spec_prices_lookup
+    ON spec_prices (metric, instance_type, resource_pool);
 
 CREATE TABLE IF NOT EXISTS workspaces (
     name            TEXT PRIMARY KEY,
@@ -93,21 +129,21 @@ CREATE INDEX IF NOT EXISTS idx_workloads_workspace_kind
     ON workloads (workspace, kind, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS metering_records (
-    id               TEXT PRIMARY KEY,
-    tenant_id        TEXT NOT NULL DEFAULT '',
-    parent_tenant_id TEXT NOT NULL DEFAULT '',
-    workspace        TEXT NOT NULL,
-    cluster          TEXT NOT NULL,
-    workload_uid     TEXT NOT NULL DEFAULT '',
-    workload_kind    TEXT NOT NULL DEFAULT '',
-    resource_type    TEXT NOT NULL DEFAULT '',
-    metric           TEXT NOT NULL,
-    quantity         NUMERIC(20, 6) NOT NULL,
-    usage_seconds    BIGINT NOT NULL DEFAULT 0,
-    external_labels  JSONB NOT NULL DEFAULT '{}'::jsonb,
-    window_start     TIMESTAMPTZ NOT NULL,
-    window_end       TIMESTAMPTZ NOT NULL,
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id              TEXT PRIMARY KEY,
+    tenant_id       TEXT NOT NULL DEFAULT '',
+    workspace       TEXT NOT NULL,
+    cluster         TEXT NOT NULL,
+    workload_uid    TEXT NOT NULL DEFAULT '',
+    workload_kind   TEXT NOT NULL DEFAULT '',
+    instance_type   TEXT NOT NULL DEFAULT '',
+    resource_type   TEXT NOT NULL DEFAULT '',
+    metric          TEXT NOT NULL,
+    quantity        NUMERIC(20, 6) NOT NULL,
+    usage_seconds   BIGINT NOT NULL DEFAULT 0,
+    external_labels JSONB NOT NULL DEFAULT '{}'::jsonb,
+    window_start    TIMESTAMPTZ NOT NULL,
+    window_end      TIMESTAMPTZ NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_metering_workspace_window
@@ -115,10 +151,6 @@ CREATE INDEX IF NOT EXISTS idx_metering_workspace_window
 
 CREATE INDEX IF NOT EXISTS idx_metering_tenant_cursor
     ON metering_records (tenant_id, created_at ASC, id ASC);
-
-CREATE INDEX IF NOT EXISTS idx_metering_parent_cursor
-    ON metering_records (parent_tenant_id, created_at ASC, id ASC)
-    WHERE parent_tenant_id <> '';
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     scope          TEXT NOT NULL,

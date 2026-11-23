@@ -207,29 +207,33 @@ func New(cfg Config, c client.Client, log *slog.Logger) (*Hub, error) { //nolint
 		}
 	}
 
-	// Fail closed: hub/auth refuses to build without a key store unless the
-	// operator said --allow-anonymous out loud.
-	keys, err := auth.New(auth.Options{
-		KeysFile:          cfg.KeysFile,
-		AccountsFile:      cfg.AccountsFile,
-		SessionSigningKey: string(cfg.STSSigningKey),
-		AllowAnonymous:    cfg.AllowAnonymous,
-		OIDC:              cfg.OIDC,
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	st := cfg.Store
 	if st == nil {
 		if cfg.DatabaseURL != "" {
-			st, err = store.OpenPostgres(context.Background(), cfg.DatabaseURL)
-			if err != nil {
-				return nil, err
+			var openErr error
+			st, openErr = store.OpenPostgres(context.Background(), cfg.DatabaseURL)
+			if openErr != nil {
+				return nil, openErr
 			}
 		} else {
 			st = store.NewMemory()
 		}
+	}
+
+	// Fail closed: hub/auth refuses to build without a key store unless the
+	// operator said --allow-anonymous out loud.
+	keys, err := auth.New(&auth.Options{
+		KeysFile:           cfg.KeysFile,
+		AccountsFile:       cfg.AccountsFile,
+		SessionSigningKey:  string(cfg.STSSigningKey),
+		AllowAnonymous:     cfg.AllowAnonymous,
+		OIDC:               cfg.OIDC,
+		AccountLookup:      lookupManagedAccount(st),
+		HasDynamicAccounts: hasManagedAccounts(st),
+	})
+	if err != nil {
+		_ = st.Close()
+		return nil, err
 	}
 
 	stsIssuer, err := sts.NewIssuer(cfg.ConsoleURL, cfg.STSSigningKey)

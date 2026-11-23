@@ -38,9 +38,9 @@ import (
 
 // v1Tenants serves GET /v1/tenants and POST /v1/tenants.
 //
-// In standalone mode, tenants are backed directly by cluster-scoped Layer 1
-// `Tenant` CRDs on the local cluster. In fleet mode, tenants are backed by the
-// Hub federated store (supporting DIRECT, WHOLESALE, and 1-level SUB_TENANT).
+// Both standalone and fleet modes expose the same flat organizational Tenant
+// contract: Platform Admins manage all tenants; Tenant Admins inspect only
+// their own tenant(s) read-only while managing users and workspaces underneath.
 func (h *Hub) v1Tenants(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.caller(w, r)
 	if !ok {
@@ -59,9 +59,7 @@ func (h *Hub) v1Tenants(w http.ResponseWriter, r *http.Request) {
 		}
 		q := r.URL.Query()
 		items, err := h.store.ListTenants(r.Context(), &store.TenantFilter{
-			ParentTenantID: q.Get("parent_tenant_id"),
-			TenantType:     q.Get("tenant_type"),
-			Status:         q.Get("status"),
+			Status: q.Get("status"),
 		})
 		if err != nil {
 			writeErr(w, err)
@@ -101,14 +99,15 @@ func (h *Hub) createTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID              string            `json:"id"`
-		Slug            string            `json:"slug"`
-		DisplayName     string            `json:"displayName"`
-		TenantType      string            `json:"tenantType"`
-		ParentTenantID  string            `json:"parentTenantId"`
-		CustomDomain    string            `json:"customDomain"`
-		WholesaleQuotas json.RawMessage   `json:"wholesaleQuotas"`
-		ExternalLabels  map[string]string `json:"externalLabels"`
+		ID                   string            `json:"id"`
+		Slug                 string            `json:"slug"`
+		Name                 string            `json:"name"`
+		DisplayName          string            `json:"displayName"`
+		Admins               []string          `json:"admins"`
+		AllowedResourcePools []string          `json:"allowedResourcePools"`
+		AllowedStoragePools  []string          `json:"allowedStoragePools"`
+		Quota                json.RawMessage   `json:"quota"`
+		ExternalLabels       map[string]string `json:"externalLabels"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		writeErr(w, api.BadRequest("invalid tenant payload: "+err.Error(), ""))
@@ -116,8 +115,11 @@ func (h *Hub) createTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ID = strings.TrimSpace(req.ID)
 	req.Slug = strings.TrimSpace(req.Slug)
+	if req.Slug == "" {
+		req.Slug = strings.TrimSpace(req.Name)
+	}
 	if req.ID == "" && req.Slug == "" {
-		writeErr(w, api.BadRequest("tenant requires id or slug", `{"slug": "acme-ai", "tenantType": "DIRECT"}`))
+		writeErr(w, api.BadRequest("tenant requires id or slug", `{"slug": "acme-ai", "displayName": "Acme AI"}`))
 		return
 	}
 	if req.ID == "" {
@@ -126,38 +128,19 @@ func (h *Hub) createTenant(w http.ResponseWriter, r *http.Request) {
 	if req.Slug == "" {
 		req.Slug = req.ID
 	}
-	if req.TenantType != "" &&
-		req.TenantType != store.TenantTypeDirect &&
-		req.TenantType != store.TenantTypeWholesale &&
-		req.TenantType != store.TenantTypeSubTenant {
-		writeErr(w, api.BadRequest("unsupported tenantType "+req.TenantType, "supported: DIRECT, WHOLESALE, SUB_TENANT"))
-		return
-	}
 	rec := &store.TenantRecord{
-		ID:              req.ID,
-		Slug:            req.Slug,
-		DisplayName:     req.DisplayName,
-		TenantType:      req.TenantType,
-		ParentTenantID:  strings.TrimSpace(req.ParentTenantID),
-		CustomDomain:    strings.TrimSpace(req.CustomDomain),
-		WholesaleQuotas: req.WholesaleQuotas,
-		Status:          store.TenantStatusActive,
-		ExternalLabels:  req.ExternalLabels,
+		ID:                   req.ID,
+		Slug:                 req.Slug,
+		DisplayName:          req.DisplayName,
+		Admins:               normalizeStringList(req.Admins),
+		AllowedResourcePools: normalizeStringList(req.AllowedResourcePools),
+		AllowedStoragePools:  normalizeStringList(req.AllowedStoragePools),
+		Quota:                req.Quota,
+		Status:               store.TenantStatusActive,
+		ExternalLabels:       req.ExternalLabels,
 	}
 	if err := h.store.UpsertTenant(r.Context(), rec); err != nil {
-		switch {
-		case errors.Is(err, store.ErrInvalidHierarchy):
-			writeErr(w, &api.Error{
-				Status:  http.StatusBadRequest,
-				Code:    "INVALID_HIERARCHY",
-				Message: err.Error(),
-				Hint:    "sub-tenants can only attach to a top-level WHOLESALE or DIRECT tenant (max depth 1)",
-			})
-		case errors.Is(err, store.ErrNotFound):
-			writeErr(w, api.NotFound("parent tenant "+rec.ParentTenantID+" not found", "create the parent tenant first"))
-		default:
-			writeErr(w, err)
-		}
+		writeErr(w, err)
 		return
 	}
 	stored, err := h.store.GetTenant(r.Context(), rec.ID)
@@ -277,8 +260,8 @@ func (h *Hub) setTenantStatus(w http.ResponseWriter, r *http.Request, tenantID, 
 		return
 	}
 
-	// Collect associated workspaces so callers (Layer 3 billing/risk-control)
-	// can audit the exact blast radius of a tenant suspension or resumption.
+	// Collect associated workspaces so callers (Layer 3 public-cloud risk control
+	// or private-deployment admins) can audit the exact blast radius.
 	affected := []string{}
 	if workspaces, err := h.store.ListWorkspaces(r.Context()); err == nil {
 		for i := range workspaces {
@@ -300,9 +283,8 @@ func (h *Hub) setTenantStatus(w http.ResponseWriter, r *http.Request, tenantID, 
 
 // v1TenantMeteringRecords serves GET /v1/tenants/{tenant}/meteringRecords.
 //
-// Emits cursor-paginated pure physical usage records for the tenant (and
-// optionally all its sub-tenants in fleet mode when include_sub_tenants=true)
-// so commercial billing engines or Tenant Admins can export raw usage cleanly.
+// Emits cursor-paginated pure physical usage records for the tenant so Layer 3
+// public-cloud billing engines or Tenant Admins can export raw usage cleanly.
 func (h *Hub) v1TenantMeteringRecords(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.caller(w, r)
 	if !ok {
@@ -341,15 +323,14 @@ func (h *Hub) v1TenantMeteringRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := h.store.ListMeteringRecords(r.Context(), &store.MeteringFilter{
-		TenantID:          tenant.ID,
-		IncludeSubTenants: q.Get("include_sub_tenants") == "true",
-		Workspace:         q.Get("workspace"),
-		Cluster:           q.Get("cluster"),
-		Metric:            strings.TrimSpace(q.Get("metric")),
-		From:              from,
-		To:                to,
-		PageSize:          parsePageSize(q.Get("page_size"), 100, 1000),
-		PageToken:         q.Get("page_token"),
+		TenantID:  tenant.ID,
+		Workspace: q.Get("workspace"),
+		Cluster:   q.Get("cluster"),
+		Metric:    strings.TrimSpace(q.Get("metric")),
+		From:      from,
+		To:        to,
+		PageSize:  parsePageSize(q.Get("page_size"), 100, 1000),
+		PageToken: q.Get("page_token"),
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -396,14 +377,10 @@ func (h *Hub) listStandaloneTenants(w http.ResponseWriter, r *http.Request, p *i
 	}
 
 	statusFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
-	typeFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("tenant_type")))
 	items := make([]map[string]any, 0, len(objs))
 	for i := range objs {
 		v := standaloneTenantView(&objs[i])
 		if statusFilter != "" && asString(v["status"]) != statusFilter {
-			continue
-		}
-		if typeFilter != "" && asString(v["tenantType"]) != typeFilter {
 			continue
 		}
 		items = append(items, v)
@@ -425,8 +402,6 @@ func (h *Hub) createStandaloneTenant(w http.ResponseWriter, r *http.Request, p *
 		Slug                 string            `json:"slug"`
 		Name                 string            `json:"name"`
 		DisplayName          string            `json:"displayName"`
-		TenantType           string            `json:"tenantType"`
-		ParentTenantID       string            `json:"parentTenantId"`
 		Admins               []string          `json:"admins"`
 		AllowedResourcePools []string          `json:"allowedResourcePools"`
 		AllowedStoragePools  []string          `json:"allowedStoragePools"`
@@ -435,16 +410,6 @@ func (h *Hub) createStandaloneTenant(w http.ResponseWriter, r *http.Request, p *
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		writeErr(w, api.BadRequest("invalid tenant payload: "+err.Error(), ""))
-		return
-	}
-	req.TenantType = strings.TrimSpace(req.TenantType)
-	req.ParentTenantID = strings.TrimSpace(req.ParentTenantID)
-	if req.TenantType == store.TenantTypeWholesale || req.TenantType == store.TenantTypeSubTenant || req.ParentTenantID != "" {
-		writeErr(w, h.errStandaloneUnsupported("multi-tier wholesale/sub-tenant hierarchy"))
-		return
-	}
-	if req.TenantType != "" && req.TenantType != store.TenantTypeDirect {
-		writeErr(w, api.BadRequest("unsupported tenantType "+req.TenantType, "supported in standalone mode: DIRECT"))
 		return
 	}
 
@@ -698,12 +663,17 @@ func (h *Hub) standaloneTenantMeteringRecords(w http.ResponseWriter, r *http.Req
 				if recWS == "" {
 					recWS = ws
 				}
+				wlKind := asString(spec["workloadKind"])
+				if wlKind == "" {
+					wlKind = asString(spec["workloadType"])
+				}
 				rec := store.MeteringRecord{
 					ID:             u.GetNamespace() + "/" + u.GetName(),
 					TenantID:       tenantID,
 					Workspace:      recWS,
 					Cluster:        h.cfg.ClusterName,
-					WorkloadKind:   asString(spec["workloadType"]),
+					WorkloadKind:   wlKind,
+					InstanceType:   asString(spec["instanceType"]),
 					ResourceType:   asString(spec["resourcePool"]),
 					Metric:         recMetric,
 					Quantity:       asString(spec["quantity"]),
@@ -799,49 +769,37 @@ func standaloneTenantView(u *unstructured.Unstructured) map[string]any {
 	ann := u.GetAnnotations()
 	suspendReason := ""
 	if ann != nil {
-		suspendReason = ann[wellknown.AnnotationSuspendReason]
+		suspendReason = strings.TrimSpace(ann[wellknown.AnnotationSuspendReason])
 	}
-	view := map[string]any{
+	out := map[string]any{
 		"id":          u.GetName(),
 		"slug":        u.GetName(),
 		"displayName": asString(spec["displayName"]),
-		"tenantType":  store.TenantTypeDirect,
 		"status":      status,
 		"createdAt":   u.GetCreationTimestamp().UTC(),
 	}
 	if suspendReason != "" {
-		view["suspendReason"] = suspendReason
+		out["suspendReason"] = suspendReason
 	}
 	if admins, ok, _ := unstructured.NestedStringSlice(u.Object, "spec", "admins"); ok && len(admins) > 0 {
-		view["admins"] = admins
+		out["admins"] = admins
 	}
 	if pools, ok, _ := unstructured.NestedStringSlice(u.Object, "spec", "allowedResourcePools"); ok && len(pools) > 0 {
-		view["allowedResourcePools"] = pools
+		out["allowedResourcePools"] = pools
 	}
-	if pools, ok, _ := unstructured.NestedStringSlice(u.Object, "spec", "allowedStoragePools"); ok && len(pools) > 0 {
-		view["allowedStoragePools"] = pools
+	if spools, ok, _ := unstructured.NestedStringSlice(u.Object, "spec", "allowedStoragePools"); ok && len(spools) > 0 {
+		out["allowedStoragePools"] = spools
 	}
-	if quota, ok, _ := unstructured.NestedMap(u.Object, "spec", "quota"); ok && len(quota) > 0 {
-		view["quota"] = quota
+	if quota, ok := spec["quota"].(map[string]any); ok && len(quota) > 0 {
+		out["quota"] = quota
 	}
 	if ext := extractSpecExternalLabels(spec, ann); len(ext) > 0 {
-		view["externalLabels"] = ext
+		out["externalLabels"] = ext
 	}
-	if statusMap != nil {
-		if cohort := asString(statusMap["cohort"]); cohort != "" {
-			view["cohort"] = cohort
-		}
-		if ws, ok, _ := unstructured.NestedStringSlice(u.Object, "status", "workspaces"); ok {
-			view["workspaces"] = ws
-		}
-		if cnt, ok, _ := unstructured.NestedInt64(u.Object, "status", "workspaceCount"); ok {
-			view["workspaceCount"] = cnt
-		}
-		if gpus, ok, _ := unstructured.NestedInt64(u.Object, "status", "allocatedGPU"); ok {
-			view["allocatedGPU"] = gpus
-		}
+	if len(statusMap) > 0 {
+		out["observedStatus"] = statusMap
 	}
-	return view
+	return out
 }
 
 func stringSliceToAny(in []string) []any {

@@ -13,7 +13,7 @@
  */
 
 export interface Route {
-  view: "overview" | "cluster" | "tenants" | "workspace" | "metering" | "settings";
+  view: "overview" | "cluster" | "tenants" | "users" | "workspace" | "metering" | "settings";
   cluster?: string;
   tenant?: string;
   workspace?: string;
@@ -40,13 +40,22 @@ export function parseRoute(hash: string): Route {
       return second
         ? { view: "tenants", tenant: decodeURIComponent(second) }
         : { view: "tenants", tenant: scopedTenant };
+    case "users":
+      return { view: "users", tenant: scopedTenant };
     case "workspaces":
       return second
         ? { view: "workspace", workspace: decodeURIComponent(second), tenant: scopedTenant }
         : { view: "workspace", tenant: scopedTenant };
     case "metering":
     case "billing":
-      return { view: "metering", workspace: scoped, tenant: scopedTenant };
+      return {
+        view: "metering",
+        tab: second ? decodeURIComponent(second) : undefined,
+        workspace: scoped,
+        tenant: scopedTenant,
+      };
+    case "pricing":
+      return { view: "metering", tab: "pricing", workspace: scoped, tenant: scopedTenant };
     case "settings":
       return { view: "settings" };
     default:
@@ -64,10 +73,12 @@ export function href(route: Route): string {
     }
     case "tenants":
       return route.tenant ? `#/tenants/${encodeURIComponent(route.tenant)}` : "#/tenants";
+    case "users":
+      return route.tenant ? `#/users?tenant=${encodeURIComponent(route.tenant)}` : "#/users";
     case "workspace":
       return route.workspace ? `#/workspaces/${encodeURIComponent(route.workspace)}` : "#/workspaces";
     case "metering":
-      return "#/metering" + scope;
+      return (route.tab ? `#/metering/${encodeURIComponent(route.tab)}` : "#/metering") + scope;
     case "settings":
       return "#/settings";
     default:

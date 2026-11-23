@@ -872,10 +872,10 @@ function Sidebar({
         ) : null}
 
         {/* 4. 资源 */}
-        <div className="nav-group">
-          {renderGroupTitle("resources")}
-          <div className="nav-group-items">
-            {activeCluster ? (
+        {activeCluster ? (
+          <div className="nav-group">
+            {renderGroupTitle("resources")}
+            <div className="nav-group-items">
               <SidebarLink
                 id="queues"
                 label={tRes("queues", "Queues")}
@@ -883,8 +883,15 @@ function Sidebar({
                 active={activeTab === "queues"}
                 collapsed={collapsed}
               />
-            ) : null}
-            {groupLink("resourcegroups")}
+              {groupLink("resourcegroups")}
+            </div>
+          </div>
+        ) : null}
+
+        {/* 5. 管理 */}
+        <div className="nav-group">
+          {renderGroupTitle("management")}
+          <div className="nav-group-items">
             <SidebarLink
               id="workspaces"
               label={t("nav.workspaces")}
@@ -901,20 +908,6 @@ function Sidebar({
                 collapsed={collapsed}
               />
             ) : null}
-          </div>
-        </div>
-
-        {/* 5. 管理 */}
-        <div className="nav-group">
-          {renderGroupTitle("management")}
-          <div className="nav-group-items">
-            <SidebarLink
-              id="settings"
-              label={t("nav.globalConfig")}
-              hrefUrl={href({ view: "settings" })}
-              active={route.view === "settings"}
-              collapsed={collapsed}
-            />
             <SidebarLink
               id="metering"
               label={t("nav.metering")}
@@ -923,6 +916,13 @@ function Sidebar({
               collapsed={collapsed}
             />
             {groupLink("gateway")}
+            <SidebarLink
+              id="settings"
+              label={t("nav.globalConfig")}
+              hrefUrl={href({ view: "settings" })}
+              active={route.view === "settings"}
+              collapsed={collapsed}
+            />
           </div>
         </div>
       </nav>

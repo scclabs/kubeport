@@ -26,8 +26,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -37,9 +35,6 @@ import (
 
 // MasterPort is the rendezvous port shared by every framework.
 const MasterPort = 29500
-
-// GangGroupGVK is the Volcano PodGroup a distributed run is scheduled through.
-var GangGroupGVK = schema.GroupVersionKind{Group: "scheduling.volcano.sh", Version: "v1beta1", Kind: "PodGroup"}
 
 // MasterServiceName is the headless service providing stable DNS for rank 0.
 func MasterServiceName(job *trainv1alpha1.TrainJob) string {
@@ -172,23 +167,24 @@ func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Resourc
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
 	if job.Spec.Queue != "" {
-		// Kueue admits a job when the label points at a LocalQueue; Volcano
-		// uses the PodGroup annotation instead, so both are set.
-		pod.Labels["kueue.x-k8s.io/queue-name"] = job.Spec.Queue
+		// All workloads (DevBox, InferService, TrainJob) stay on the default
+		// kube-scheduler and share one Kueue accounting view. Multi-node jobs
+		// declare a Kueue PodGroup so Kueue admits all ranks atomically
+		// (all-or-nothing) without introducing a second pod scheduler.
+		pod.Labels[wellknown.LabelQueue] = job.Spec.Queue
+		pod.Labels[wellknown.LabelKueueQueueName] = job.Spec.Queue
+		if job.Spec.Workers > 1 {
+			if pod.Annotations == nil {
+				pod.Annotations = map[string]string{}
+			}
+			pod.Annotations[wellknown.AnnotationKueuePodGroupName] = job.Name
+			pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount] = strconv.Itoa(int(job.Spec.Workers))
+		}
 	}
 	if job.Spec.Priority != "" {
 		pod.Spec.PriorityClassName = job.Spec.Priority
 	}
 	return pod
-}
-
-// AttachGang wires a worker pod into the job's Volcano PodGroup.
-func AttachGang(pod *corev1.Pod, job *trainv1alpha1.TrainJob) {
-	if pod.Annotations == nil {
-		pod.Annotations = map[string]string{}
-	}
-	pod.Annotations["scheduling.k8s.io/group-name"] = job.Name
-	pod.Spec.SchedulerName = "volcano"
 }
 
 // MasterService is the headless service that gives rank 0 stable DNS.
@@ -203,57 +199,6 @@ func MasterService(job *trainv1alpha1.TrainJob) *corev1.Service {
 	svc.Spec.ClusterIP = corev1.ClusterIPNone
 	svc.Spec.PublishNotReadyAddresses = true
 	return svc
-}
-
-// PodGroup is the Volcano gang with fallback minimum resources.
-func PodGroup(job *trainv1alpha1.TrainJob) *unstructured.Unstructured {
-	return PodGroupWithFlavor(job, nil)
-}
-
-// PodGroupWithFlavor is the Volcano gang: all workers are admitted together or
-// not at all, sizing minResources to workers * flavor so Volcano reserves the
-// true gang footprint (CPU, memory, GPUs, RDMA) before admitting any worker.
-func PodGroupWithFlavor(job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec) *unstructured.Unstructured {
-	obj := &unstructured.Unstructured{Object: map[string]any{}}
-	obj.SetGroupVersionKind(GangGroupGVK)
-	obj.SetName(job.Name)
-	obj.SetNamespace(wellknown.WorkspaceNamespace(job.Spec.Workspace))
-	obj.SetLabels(Labels(job))
-
-	workers := int64(job.Spec.Workers)
-	if workers < 1 {
-		workers = 1
-	}
-	minRes := map[string]any{
-		corev1.ResourceCPU.String():    "1",
-		corev1.ResourceMemory.String(): "1Gi",
-	}
-	if it != nil {
-		perWorker := kubeutil.ResourceList(it)
-		if job.Spec.RDMA && !it.RDMA {
-			perWorker[corev1.ResourceName(kubeutil.ResourceRDMA)] = kubeutil.MustQuantity("1")
-		}
-		if len(perWorker) > 0 {
-			minRes = make(map[string]any, len(perWorker))
-			for k, q := range perWorker {
-				scaled := q.DeepCopy()
-				for i := int64(1); i < workers; i++ {
-					scaled.Add(q)
-				}
-				minRes[k.String()] = scaled.String()
-			}
-		}
-	}
-
-	spec := map[string]any{
-		"minMember":    workers,
-		"minResources": minRes,
-	}
-	if job.Spec.Priority != "" {
-		spec["priorityClassName"] = job.Spec.Priority
-	}
-	obj.Object["spec"] = spec
-	return obj
 }
 
 // SuspendAnnotation is set on worker pods while a job is suspended.

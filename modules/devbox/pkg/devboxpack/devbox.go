@@ -326,6 +326,13 @@ func PodWithObjectMounts(
 	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(db.Spec.Workspace)
+	if db.Spec.Queue != "" {
+		pod.Labels[wellknown.LabelQueue] = db.Spec.Queue
+		pod.Labels[wellknown.LabelKueueQueueName] = db.Spec.Queue
+	}
+	if db.Spec.Priority != "" {
+		pod.Spec.PriorityClassName = db.Spec.Priority
+	}
 	if db.Spec.EnableContainerBuild {
 		// Rootless BuildKit (rootlesskit + newuidmap) requires user-namespace
 		// syscalls and setuid helpers without privileged host access or host
@@ -366,10 +373,12 @@ func setDefaultEnv(env map[string]string, key, value string) map[string]string {
 func PodSpecHash(pod *corev1.Pod) string {
 	payload := struct {
 		Pool         string         `json:"pool,omitempty"`
+		Queue        string         `json:"queue,omitempty"`
 		InstanceType string         `json:"instanceType,omitempty"`
 		Spec         corev1.PodSpec `json:"spec"`
 	}{
 		Pool:         pod.Labels[wellknown.LabelResourcePool],
+		Queue:        pod.Labels[wellknown.LabelKueueQueueName],
 		InstanceType: pod.Labels[wellknown.LabelInstanceType],
 		Spec:         pod.Spec,
 	}

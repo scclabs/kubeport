@@ -28,7 +28,7 @@
 | **安全与准入** | [多租户零信任安全模型与准入控制 (`architecture/security-and-admission.md`)](./architecture/security-and-admission.md) | 单集群零信任基线（无状态认证 + K8s RBAC 模拟 + 15m Ed25519 STS 离线验签 + Webhook/CEL 六条铁律 + 静态 PV 根隔离 + 观测 AST 沙箱） |
 | **平台部署** | [部署指南（一）：单集群一体化部署与第三方 API 对接 (`deployment/standalone-and-demo.md`)](./deployment/standalone-and-demo.md) | **单集群无状态一体化部署**（`charts/kp-cluster` `api.enabled=true`，零 PG / 零隧道，支持私有化控制台与无头 API）、多独立集群 `kpctl config` 上下文切换、边缘可观测栈配置与本地 E2E 演示 |
 | **API 参考** | [KubePort 全功能 REST API 参考规范 (`deployment/api-integration-reference.md`)](./deployment/api-integration-reference.md) | **唯一对外接口规范（纯 RESTful JSON + OpenAPI 3.1）**：覆盖私有化控制台与上层公有云对接统一契约，包含认证与 STS、工作空间/用户管理、规格定价与用量统计、容量与队列、五类存储、镜像构建、资产目录、开发机·训练·推理与实验模块 |
-| **集群底座** | [部署指南（二）：单集群基础设施环境准备与 `charts/kp-cluster` 部署指南 (`deployment/operator-integration.md`)](./deployment/operator-integration.md) | GPU/RDMA/CSI/Cilium/Kueue/Volcano 基础设施准备与 `charts/kp-cluster` 算力底座安装 |
+| **集群底座** | [部署指南（二）：单集群基础设施环境准备与 `charts/kp-cluster` 部署指南 (`deployment/operator-integration.md`)](./deployment/operator-integration.md) | GPU/RDMA/CSI/Cilium/Kueue 单调度器混部基础设施准备与 `charts/kp-cluster` 算力底座安装 |
 | **Day-2 运维** | [生产高可用运维、GPU 节点故障自愈与升级灾备指南 (`deployment/production-operations-and-ha.md`)](./deployment/production-operations-and-ha.md) | 单集群无状态 API 网关与 Operator 高可用滚动升级、GPU 硬件故障自愈闭环与 `etcd`/存储灾备 |
 
 ## 3. 用户使用指南（User Guide）
@@ -38,7 +38,7 @@
 | [（一）端到端 AI 工作流快速上手](./user-guide/quickstart.md) | `kpctl` CLI 与 REST API 双视角：走通开发调试 → 快照转镜像 → 多机训练 → 在线推理零数据迁移闭环 |
 | [（二）工作空间、算力资源池与队列管理](./user-guide/workspace-and-resources.md) | 单一 `Workspace` 隔离与 `spec.cohort`、四类物理资源池、离散节点槽位实时可启动数、四级 RBAC、显式物理配额与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 工作守恒队列 |
 | [（三）交互式开发机 (`DevBox`)](./user-guide/devbox.md) | 统一承载 CPU 与 GPU 规格，纯 CPU 池离卡准备数据、无特权持久化用户环境目录、挂起释放算力、网络块盘安全跨节点/跨池改配与 `KP_CPUSET` |
-| [（四）分布式训练、任务组与千卡压测](./user-guide/training.md) | 标准无头服务 FQDN 协商、[Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 精确资源乘积成组调度、`maxRetries` 整组续训、`maxParallelism` 网格实验与阶梯压测 |
+| [（四）分布式训练、任务组与千卡压测](./user-guide/training.md) | 标准无头服务 FQDN 协商、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `PodGroup` 成组准入与统一单调度器混部、`maxRetries` 整组续训、`maxParallelism` 网格实验与阶梯压测 |
 | [（五）推理服务部署、灰度升级与弹性扩缩容](./user-guide/inference.md) | 单机与跨节点 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 显存分片推理、30m `StartupProbe` 冷启动保护、双 Service 金丝雀切流与零副本伸缩 |
 | [（六）存储、镜像中心、资产目录与 MCP 接入](./user-guide/storage-image-catalog.md) | 四类存储卷挂载、按需唤醒流式传文件、主空间统一提交的四模 `ImageBuild`、两阶段原子校验 `Catalog` 与 `kpctl mcp serve` |
 | [（七）计算负载日志检索、GPU/LLM 监控与故障归因诊断](./user-guide/observability-and-diagnostics.md) | 多 Rank 与崩溃前历史轮次（`attempt`）日志流、GPU/RDMA 与 LLM `TTFT`/`ITL`/`KV-Cache` 指标、Grafana 接入与硬件异常脱敏归因 |
@@ -48,7 +48,7 @@
 | 演进分层 | 设计文档路径 | 核心架构设计与边界要点 |
 | :--- | :--- | :--- |
 | **核心计算** | [交互式开发机设计 (`modules/devbox`)](./design/devbox.md) | 统一承载 CPU/GPU 规格与跨池改配、持久化用户环境目录、运行态安全 `resize` 与 RWO 卷解绑重建、注入 `50%` 共享内存与真实活跃度探测 |
-| **核心计算** | [分布式训练与压测设计 (`modules/train`)](./design/train.md) | 标准无头服务 FQDN 协商、Volcano 精确资源乘积成组调度、单点失败全组秒级止损与 `maxRetries` 整组续训、`TrainJobGroup` 与 `BenchmarkSuite` |
+| **核心计算** | [分布式训练与压测设计 (`modules/train`)](./design/train.md) | 标准无头服务 FQDN 协商、Kueue `PodGroup` 成组准入与统一 `kube-scheduler` 混部、单点失败全组秒级止损与 `maxRetries` 整组续训、`TrainJobGroup` 与 `BenchmarkSuite` |
 | **核心计算** | [推理服务设计 (`modules/infer`)](./design/infer.md) | 兼容单机与 LeaderWorkerSet 多机显存分片推理、`StartupProbe` 冷启动保护、`preStop` 排空与双子服务 Canary 切流 |
 | **配套底座** | [工作空间与算力池化设计 (`modules/workspace`)](./design/workspace.md) | 单一 `Workspace` 合并原 Tenant/Workspace 概念：池选择器防绕过、零信任东西向网络隔离、本地 `Startable` 投影与基于 `spec.cohort` 的 Kueue `v1beta2` 队列借用 |
 | **配套底座** | [存储管理设计 (`modules/storage`)](./design/storage.md) | 五类存储原语统一建模：跨空间静态 PV/PVC 投影、物理根路径下沉堵死 `SubPath` 越权并统一 [JuiceFS CSI](https://juicefs.com/docs/csi/introduction/) 挂载 |

@@ -37,10 +37,18 @@ type DevBoxSpec struct {
 	// ResourcePool is the scheduling pool.
 	// +kubebuilder:validation:MinLength=1
 	ResourcePool string `json:"resourcePool"`
+	// Queue is the optional Kueue LocalQueue absorbing this devbox's quota
+	// when sharing a physical GPU pool with training and inference workloads.
+	// +optional
+	Queue string `json:"queue,omitempty"`
 	// InstanceType is the compute flavor. A CPU-only flavor (gpu omitted or 0)
 	// creates a CPU-only box; resize may switch both resourcePool and instanceType.
 	// +kubebuilder:validation:MinLength=1
 	InstanceType string `json:"instanceType"`
+	// Priority is the optional Kubernetes PriorityClassName for mixed-workload
+	// preemption ordering (typically infer > devbox > train).
+	// +optional
+	Priority string `json:"priority,omitempty"`
 	// Suspend controls the runtime state of the box. When set, it takes
 	// precedence over StartSuspended so :start (suspend=false) can wake a box
 	// created with startSuspended=true.

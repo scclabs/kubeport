@@ -425,3 +425,28 @@ func TestEnableContainerBuildWiringConfigAndHash(t *testing.T) {
 		t.Fatalf("explicit BUILDKIT_HOST override = %q", got)
 	}
 }
+
+func TestPodWiresKueueQueueAndPriorityOnDefaultScheduler(t *testing.T) {
+	db := testBox()
+	db.Spec.Queue = "acme-shared"
+	db.Spec.Priority = "kp-devbox"
+	pod := Pod(db, testFlavor())
+
+	if pod.Spec.SchedulerName != "" {
+		t.Fatalf("SchedulerName = %q, want empty (default kube-scheduler)", pod.Spec.SchedulerName)
+	}
+	if pod.Labels[wellknown.LabelQueue] != "acme-shared" || pod.Labels[wellknown.LabelKueueQueueName] != "acme-shared" {
+		t.Fatalf("queue labels = %v", pod.Labels)
+	}
+	if pod.Spec.PriorityClassName != "kp-devbox" {
+		t.Fatalf("PriorityClassName = %q, want kp-devbox", pod.Spec.PriorityClassName)
+	}
+
+	// Changing Queue or Priority must change PodSpecHash so resize/update reconciles.
+	other := testBox()
+	other.Spec.Queue = "acme-other"
+	other.Spec.Priority = "kp-devbox"
+	if PodSpecHash(pod) == PodSpecHash(Pod(other, testFlavor())) {
+		t.Fatal("PodSpecHash did not change when queue changed")
+	}
+}

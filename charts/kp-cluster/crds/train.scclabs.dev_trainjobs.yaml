@@ -34,8 +34,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: TrainJob is one distributed training run scheduled through Volcano
-          Gang.
+        description: TrainJob is one distributed training run scheduled through kube-scheduler
+          and Kueue.
         properties:
           apiVersion:
             description: |-

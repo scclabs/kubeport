@@ -26,8 +26,7 @@
 
 - **原设计隐患**：一个 `RLJob` 同时申请 Rollout 池（如 4 台 4 卡）与 Trainer 池（如 4 台 8 卡）。若未做联合准入控制，在集群紧张时可能发生“作业 A 拿到了全部 Rollout 卡等 Trainer 卡，作业 B 拿到了全部 Trainer 卡等 Rollout 卡”的跨角色死锁！
 - **改进后的联合原子准入契约**：
-  1. 当集群启用 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 时，控制器为整个 `RLJob` 生成包含 `rollout` 与 `trainer` 双 `PodSet` 的单一联合 `Workload` 准入请求，确保两个角色池的配额同时满足才一并放行创建 Pod；
-  2. 当集群启用 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 时，创建 `minMember = rollout.replicas + trainer.nodes` 且 `minResources` 精确汇总两类规格总和的联合 `PodGroup`。
+  1. 当集群启用 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 时，控制器为整个 `RLJob` 生成包含 `rollout` 与 `trainer` 双 `PodSet` 的单一联合 `Workload`（或 `PodGroup` 注解）准入请求，确保两个角色池的配额与拓扑容量同时满足才一并放行交由默认 `kube-scheduler` 绑定，避免引入第二调度器产生混部脑裂。
 
 ### 2.3 【重大改进三】补齐多节点 Trainer Headless DNS 与资源池调度约束合成
 

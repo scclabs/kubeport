@@ -2,7 +2,7 @@
 
 - **API Group / Version**：`workspace.scclabs.dev/v1alpha1`
 - **前身子项目与原始设计来源**：全量合入 `wutz/workspace`（`v0.5.2`，含 [pkg/instancetype](https://pkg.go.dev/github.com/wutz/workspace/pkg/instancetype) 节点规格自动推导与实时可启动数引擎、[pkg/kf](https://pkg.go.dev/github.com/wutz/workspace/pkg/kf) Kueue/Kubeflow 对接层；原 [pkg/harbor](https://pkg.go.dev/github.com/wutz/workspace/pkg/harbor) 已剥离至 `pkg/harbor` 与 `modules/image`），并融合平台 PRD v3.0 两层算力资源模型、共享开发机池与二维权限配置模板
-- **底层生态协同**：Kubernetes Namespace / RBAC / `ResourceQuota` / CEL ValidatingAdmissionPolicy、[Cilium](https://docs.cilium.io/en/stable/)、[Kueue (`v1beta2`)](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)、[Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/)、[HAMi](https://project-hami.io/zh/docs)（可选共享开发机显存硬限额隔离）
+- **底层生态协同**：Kubernetes Namespace / RBAC / `ResourceQuota` / CEL ValidatingAdmissionPolicy、[Cilium](https://docs.cilium.io/en/stable/)、[Kueue (`v1beta2`)](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（统一覆盖 `DevBox`/`InferService`/`TrainJob` 与多机 `PodGroup` 成组准入）、原生 `kube-scheduler`（`MostAllocated` 装箱防碎片）、[HAMi](https://project-hami.io/zh/docs)（可选共享开发机显存硬限额隔离）
 - **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），统一定义租户隔离边界、两层算力供给池化（专属池 / 共享开发机池 / 弹性与 Spot 池）、离散硬件规格推导与实时可启动槽位计算、二维细粒度授权以及公平共享队列。
 
 ## 1. 原始架构继承与两层算力资源模型

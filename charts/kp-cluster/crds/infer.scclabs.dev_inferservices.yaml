@@ -155,6 +155,16 @@ spec:
                 description: Port is the server port.
                 format: int32
                 type: integer
+              priority:
+                description: |-
+                  Priority is the optional Kubernetes PriorityClassName for mixed-workload
+                  preemption ordering (typically infer > devbox > train).
+                type: string
+              queue:
+                description: |-
+                  Queue is the optional Kueue LocalQueue absorbing this service's quota
+                  when sharing a physical GPU pool with devboxes and training jobs.
+                type: string
               replicas:
                 default: 1
                 description: Replicas is the desired replica count.

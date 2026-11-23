@@ -19,7 +19,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -140,18 +139,31 @@ func TestMasterServiceIsHeadless(t *testing.T) {
 	}
 }
 
-func TestPodGroupNeedsEveryWorker(t *testing.T) {
-	pg := PodGroupWithFlavor(testJob(), testFlavor())
-	member, _, _ := unstructured.NestedInt64(pg.Object, "spec", "minMember")
-	if member != 4 {
-		t.Fatalf("minMember = %d", member)
+func TestMultiNodeJobEmitsKueuePodGroupOnDefaultScheduler(t *testing.T) {
+	job := testJob()
+	job.Spec.Priority = "kp-train-low"
+	pod := Worker(job, testFlavor(), 0)
+	if pod.Spec.SchedulerName != "" {
+		t.Fatalf("SchedulerName = %q, want empty (default kube-scheduler)", pod.Spec.SchedulerName)
 	}
-	gpus, _, _ := unstructured.NestedString(pg.Object, "spec", "minResources", "nvidia.com/gpu")
-	if gpus != "32" {
-		t.Fatalf("minResources nvidia.com/gpu = %q, want 32 (4 workers * 8 GPUs)", gpus)
+	if pod.Labels[wellknown.LabelQueue] != "acme-train" || pod.Labels[wellknown.LabelKueueQueueName] != "acme-train" {
+		t.Fatalf("queue labels = %v", pod.Labels)
 	}
-	if pg.GetNamespace() != "acme" || pg.GetName() != "llama" {
-		t.Fatalf("podgroup = %s/%s", pg.GetNamespace(), pg.GetName())
+	if pod.Annotations[wellknown.AnnotationKueuePodGroupName] != "llama" {
+		t.Fatalf("pod-group-name = %q, want llama", pod.Annotations[wellknown.AnnotationKueuePodGroupName])
+	}
+	if pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount] != "4" {
+		t.Fatalf("pod-group-total-count = %q, want 4", pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount])
+	}
+	if pod.Spec.PriorityClassName != "kp-train-low" {
+		t.Fatalf("PriorityClassName = %q, want kp-train-low", pod.Spec.PriorityClassName)
+	}
+
+	single := testJob()
+	single.Spec.Workers = 1
+	singlePod := Worker(single, testFlavor(), 0)
+	if _, ok := singlePod.Annotations[wellknown.AnnotationKueuePodGroupName]; ok {
+		t.Fatalf("single-node job should not emit pod-group annotations: %v", singlePod.Annotations)
 	}
 }
 

@@ -110,7 +110,7 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
 
 ## 5. 第四步：提交多机 RDMA 分布式训练作业（`TrainJob`）
 
-直接复用上一步固化的镜像与同一份 `shared-lustre` 并行卷，通过 `kp-hub` 提交双机 16 卡 `Torchrun` 作业（集群内部自动配置 [Volcano](https://volcano.sh/docs/ecosystem/kubeflowonvolcano/) 成组调度与 RDMA 直通）：
+直接复用上一步固化的镜像与同一份 `shared-lustre` 并行卷，通过 `kp-hub` 提交双机 16 卡 `Torchrun` 作业（集群内部自动通过 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `PodGroup` 成组准入、默认 `kube-scheduler` 统一调度与 RDMA 直通）：
 
 - **使用 `kp-hub` REST API（`POST /v1/workspaces/team-nlp/trainjobs`）**：
   ```bash

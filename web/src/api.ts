@@ -651,12 +651,41 @@ export async function login(user: string, password: string): Promise<Session> {
   const sess = body as Session;
   upsertAccount({
     principal: sess.principal || user,
+    loginName: user.trim(),
     token: sess.token,
     kind: "session",
     expiresAt: sess.expiresAt,
+    invalid: false,
   });
   storeKey(sess.token);
   return sess;
+}
+
+/**
+ * verifyToken checks whether a saved bearer token is still accepted by
+ * kp-apiserver (`GET /api/v1/whoami`) without mutating the active session.
+ * Returns the resolved Whoami on 200, or null when rejected (401/403).
+ */
+export async function verifyToken(token: string): Promise<Whoami | null> {
+  const trimmed = token.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    const res = await fetch("/api/v1/whoami", {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${trimmed}`,
+      },
+    });
+    if (!res.ok) {
+      return null;
+    }
+    return (await res.json()) as Whoami;
+  } catch {
+    return null;
+  }
 }
 
 /** logout ends the server-side session (a no-op for a plain API key). */

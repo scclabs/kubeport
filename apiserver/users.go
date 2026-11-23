@@ -175,16 +175,21 @@ func (s *Server) v1Users(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !p.IsPlatformAdmin() {
-		writeErr(w, api.Forbidden("only platform administrators can manage users",
-			"use a platform-admin credential"))
-		return
-	}
 
 	switch r.Method {
 	case http.MethodGet:
-		s.listUsers(w, r)
+		if !p.IsPlatformAdmin() && !s.callerIsAnyWorkspaceAdmin(r.Context(), p) {
+			writeErr(w, api.Forbidden("only platform administrators or workspace admins can list users",
+				"use a platform-admin or workspace-admin credential"))
+			return
+		}
+		s.listUsers(w, r, p.IsPlatformAdmin())
 	case http.MethodPost:
+		if !p.IsPlatformAdmin() {
+			writeErr(w, api.Forbidden("only platform administrators can manage users",
+				"use a platform-admin credential"))
+			return
+		}
 		s.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
 			s.upsertUser(rw, req, "")
 		})
@@ -250,12 +255,19 @@ func (s *Server) v1User(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, fullDetails bool) {
 	q := r.URL.Query()
 	items := s.users.list(&UserFilter{
 		Workspace: strings.TrimSpace(q.Get("workspace")),
 		Role:      strings.TrimSpace(q.Get("role")),
 	})
+	if !fullDetails {
+		for i := range items {
+			items[i].Workspaces = nil
+			items[i].Clusters = nil
+			items[i].Groups = nil
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
@@ -286,7 +298,7 @@ func (s *Server) upsertUser(w http.ResponseWriter, r *http.Request, pathUser str
 		username = strings.ToLower(strings.TrimSpace(req.Username))
 	}
 	if username == "" {
-		writeErr(w, api.BadRequest("username is required", `{"username":"alice@acme","role":"user","workspaces":["acme-ml"],"password":"..."}`))
+		writeErr(w, api.BadRequest("username is required", `{"username":"alice","role":"user","workspaces":["team-a"],"password":"..."}`))
 		return
 	}
 

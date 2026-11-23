@@ -71,14 +71,16 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
+	wsRoles := s.callerWorkspaceRoles(r.Context(), p)
 	out := map[string]any{
-		"user":          p.User,
-		"keyID":         p.KeyID,
-		"principal":     p.QualifiedUser(),
-		"platformAdmin": p.IsPlatformAdmin(),
-		"groups":        orEmpty(p.Groups),
-		"workspaces":    orEmpty(p.Workspaces),
-		"clusters":      orEmpty(p.Clusters),
+		"user":           p.User,
+		"keyID":          p.KeyID,
+		"principal":      p.QualifiedUser(),
+		"platformAdmin":  p.IsPlatformAdmin(),
+		"groups":         orEmpty(p.Groups),
+		"workspaces":     orEmpty(p.Workspaces),
+		"workspaceRoles": wsRoles,
+		"clusters":       orEmpty(p.Clusters),
 	}
 	writeJSON(w, http.StatusOK, out)
 }

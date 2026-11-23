@@ -121,6 +121,10 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 	}
 
 	switch {
+	case r.Method == http.MethodGet && name == "" && kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin():
+		s.listWorkspacesForMember(w, r, c, kind)
+	case r.Method == http.MethodGet && name != "" && action == "" && kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin():
+		s.getWorkspaceForMember(w, r, c, kind, name)
 	case r.Method == http.MethodGet && name == "":
 		s.listKind(w, r, kind, target)
 	case r.Method == http.MethodGet && action == "logs":
@@ -158,6 +162,54 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 	default:
 		writeErr(w, api.MethodNotAllowed(r.Method))
 	}
+}
+
+func (s *Server) listWorkspacesForMember(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind) {
+	adminDyn, err := s.localDynClient()
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	opts := metav1.ListOptions{LabelSelector: r.URL.Query().Get("labelSelector")}
+	list, err := adminDyn.Resource(kinds.GVR(kind)).List(r.Context(), opts)
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	filtered := make([]unstructured.Unstructured, 0, len(list.Items))
+	for i := range list.Items {
+		if canReadWorkspace(&list.Items[i], c.principal) {
+			filtered = append(filtered, list.Items[i])
+		}
+	}
+	list.Items = filtered
+	if r.URL.Query().Get("view") == "full" {
+		writeJSON(w, http.StatusOK, list)
+		return
+	}
+	items := make([]any, 0, len(list.Items))
+	for i := range list.Items {
+		items = append(items, projectList(kind, &list.Items[i]))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"kind": kind.Kind, "items": items, "total": len(items)})
+}
+
+func (s *Server) getWorkspaceForMember(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, name string) {
+	adminDyn, err := s.localDynClient()
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	obj, err := adminDyn.Resource(kinds.GVR(kind)).Get(r.Context(), name, metav1.GetOptions{})
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	if !canReadWorkspace(obj, c.principal) {
+		writeErr(w, api.Forbidden("workspace "+name+" is outside caller scope", ""))
+		return
+	}
+	writeJSON(w, http.StatusOK, obj)
 }
 
 func (s *Server) listKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, res dynamic.ResourceInterface) {

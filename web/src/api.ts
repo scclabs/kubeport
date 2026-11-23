@@ -166,6 +166,7 @@ export interface Whoami {
   platformAdmin?: boolean;
   groups?: string[];
   workspaces?: string[];
+  workspaceRoles?: Record<string, string>;
   clusters?: string[];
 }
 

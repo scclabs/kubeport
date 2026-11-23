@@ -204,25 +204,7 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
     workloads.reload();
   };
 
-  const quickActions = [
-    {
-      id: "devboxes",
-      title: t("overview.qaDevBox"),
-      sub: t("overview.qaDevBoxSub"),
-      hrefUrl: href({ view: "cluster", cluster: clusterName, tab: "devboxes", workspace: scopedWs }),
-    },
-    {
-      id: "trainjobs",
-      title: t("overview.qaTrain"),
-      sub: t("overview.qaTrainSub"),
-      hrefUrl: href({ view: "cluster", cluster: clusterName, tab: "trainjobs", workspace: scopedWs }),
-    },
-    {
-      id: "inferservices",
-      title: t("overview.qaInfer"),
-      sub: t("overview.qaInferSub"),
-      hrefUrl: href({ view: "cluster", cluster: clusterName, tab: "inferservices", workspace: scopedWs }),
-    },
+  const secondaryActions = [
     {
       id: "imagebuilds",
       title: t("overview.qaImage"),
@@ -244,12 +226,13 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
   ];
 
   const { telemetry } = fleet;
+  const clusterDisplay = cluster?.displayName || clusterName || "local";
 
   return (
     <>
       <ViewToolbar
         title={t("nav.overviewL1")}
-        subtitle={t("overview.l1Subtitle", { cluster: cluster?.displayName || clusterName || "local" })}
+        subtitle={t("overview.l1Subtitle", { cluster: clusterDisplay })}
         fleet={fleet}
         controls={
           <>
@@ -265,20 +248,104 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
             >
               <RefreshIcon spin={pools.pending || workloads.pending} />
             </button>
-            <a href={href({ view: "workspace" })} className="btn pill-btn">
-              {t("nav.workspaces")}
-            </a>
           </>
         }
       />
 
       <div className="pane-scroll">
-        <div className="pane-pad stack">
-          {fleet.error ? (
-            <Notice kind="error" message={fleet.error} />
-          ) : null}
+        <div className="pane-pad mlp-overview stack">
+          {fleet.error ? <Notice kind="error" message={fleet.error} /> : null}
 
-          {/* KPI Summary Strip */}
+          {/* Top Soft-Blue Capability Notice Banner (mirrors Volcengine MLP top banner) */}
+          <div className="mlp-top-banner">
+            <div className="mlp-top-banner-body">
+              <div className="mlp-top-banner-title">{t("overview.bannerTitleL1")}</div>
+              <div className="mlp-top-banner-sub">{t("overview.bannerItems")}</div>
+            </div>
+            <a href={href({ view: "settings" })} className="btn outline-primary">
+              {t("overview.goGlobalConfig")}
+            </a>
+          </div>
+
+          {/* Welcome Hero Header */}
+          <section className="mlp-welcome">
+            <h1 className="mlp-welcome-title">{t("overview.welcomeL1")}</h1>
+            <p className="mlp-welcome-desc">
+              {t("overview.welcomeDescL1", { cluster: clusterDisplay })}
+            </p>
+          </section>
+
+          {/* Volcengine MLP Signature 3-Column Gradient Quick-Start Cards */}
+          <section className="stack" style={{ gap: 12 }}>
+            <div className="mlp-section-head">
+              <span className="mlp-section-title">{t("overview.quickStartTitle")}</span>
+              <span className="mlp-section-sep">|</span>
+              <span className="mlp-section-sub">{t("overview.quickStartSub")}</span>
+            </div>
+            <div className="mlp-hero-grid">
+              <div className="mlp-hero-card tone-dev">
+                <div className="mlp-hero-kicker">{t("overview.cardDevKicker")}</div>
+                <div className="mlp-hero-title">{t("overview.cardDevTitle")}</div>
+                <div className="mlp-hero-desc">{t("overview.cardDevDesc")}</div>
+                <div className="mlp-hero-actions">
+                  <a
+                    href={href({ view: "cluster", cluster: clusterName, tab: "devboxes", workspace: scopedWs })}
+                    className="mlp-hero-btn-solid"
+                  >
+                    {t("overview.cardDevCta")}
+                  </a>
+                  <a
+                    href={href({ view: "cluster", cluster: clusterName, tab: "devboxes", workspace: scopedWs })}
+                    className="mlp-hero-btn-ghost"
+                  >
+                    {t("overview.viewDetail")} ↗
+                  </a>
+                </div>
+              </div>
+
+              <div className="mlp-hero-card tone-train">
+                <div className="mlp-hero-kicker">{t("overview.cardTrainKicker")}</div>
+                <div className="mlp-hero-title">{t("overview.cardTrainTitle")}</div>
+                <div className="mlp-hero-desc">{t("overview.cardTrainDesc")}</div>
+                <div className="mlp-hero-actions">
+                  <a
+                    href={href({ view: "cluster", cluster: clusterName, tab: "trainjobs", workspace: scopedWs })}
+                    className="mlp-hero-btn-solid"
+                  >
+                    {t("overview.cardTrainCta")}
+                  </a>
+                  <a
+                    href={href({ view: "cluster", cluster: clusterName, tab: "trainjobs", workspace: scopedWs })}
+                    className="mlp-hero-btn-ghost"
+                  >
+                    {t("overview.viewDetail")} ↗
+                  </a>
+                </div>
+              </div>
+
+              <div className="mlp-hero-card tone-infer">
+                <div className="mlp-hero-kicker">{t("overview.cardInferKicker")}</div>
+                <div className="mlp-hero-title">{t("overview.cardInferTitle")}</div>
+                <div className="mlp-hero-desc">{t("overview.cardInferDesc")}</div>
+                <div className="mlp-hero-actions">
+                  <a
+                    href={href({ view: "cluster", cluster: clusterName, tab: "inferservices", workspace: scopedWs })}
+                    className="mlp-hero-btn-solid"
+                  >
+                    {t("overview.cardInferCta")}
+                  </a>
+                  <a
+                    href={href({ view: "cluster", cluster: clusterName, tab: "inferservices", workspace: scopedWs })}
+                    className="mlp-hero-btn-ghost"
+                  >
+                    {t("overview.viewDetail")} ↗
+                  </a>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Operational KPI Strip */}
           <div className="grid metrics">
             {poolStats.gpusTotal > 0 ? (
               <Metric
@@ -322,10 +389,10 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
             />
           </div>
 
-          {/* Volcengine MLP-aligned Quick Actions */}
+          {/* Secondary Workbench Modules */}
           <section className="stack" style={{ gap: 10 }}>
             <div className="spread">
-              <span className="eyebrow" style={{ margin: 0 }}>
+              <span className="mlp-section-title" style={{ fontSize: 15 }}>
                 {t("overview.quickActions")}
               </span>
               {fleet.capabilities.canManageTenants ? (
@@ -335,11 +402,11 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
               ) : null}
             </div>
             <div className="qa-grid">
-              {quickActions.map((qa) => {
+              {secondaryActions.map((qa) => {
                 const vis = resourceVisual(qa.id);
                 return (
                   <a key={qa.id} href={qa.hrefUrl} className="qa-card">
-                    <NavBadge color={vis.color} active={false}>
+                    <NavBadge color={vis.color} variant="tile">
                       {vis.glyph}
                     </NavBadge>
                     <div className="qa-body">
@@ -355,7 +422,7 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
           {/* Resource Groups & Discrete Startable Flavor Inventory */}
           <section className="stack" style={{ gap: 10 }}>
             <div className="spread">
-              <span className="eyebrow" style={{ margin: 0 }}>
+              <span className="mlp-section-title" style={{ fontSize: 15 }}>
                 {t("overview.sectionPools")}
               </span>
               {clusterName && !fleet.capabilities.isRegularUser ? (
@@ -449,7 +516,7 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
           {/* Active Workloads Snapshot */}
           <section className="stack" style={{ gap: 10 }}>
             <div className="spread">
-              <span className="eyebrow" style={{ margin: 0 }}>
+              <span className="mlp-section-title" style={{ fontSize: 15 }}>
                 {t("overview.sectionWorkloads")}
               </span>
               {workspace ? <Pill label={workspace} /> : <Pill label={t("shell.allWorkspacesPlaceholder")} />}
@@ -465,7 +532,7 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
             ) : workloadRows.length === 0 ? (
               <Empty title={t("overview.noWorkloads")} body={t("overview.noWorkloadsBody")} />
             ) : (
-              <div className="card" style={{ padding: 0, overflow: "hidden" }}>
+              <div className="table-wrap">
                 <table className="mac-table">
                   <thead>
                     <tr>
@@ -509,6 +576,37 @@ function StandaloneOverview({ fleet, workspace }: ViewProps) {
                 </table>
               </div>
             )}
+          </section>
+
+          {/* Bottom Volcengine-style Quick Guides Strip */}
+          <section className="stack" style={{ gap: 10 }}>
+            <span className="mlp-section-title" style={{ fontSize: 15 }}>
+              {t("overview.quickGuide")}
+            </span>
+            <div className="mlp-guide-strip">
+              <a href={href({ view: "settings" })} className="mlp-guide-item">
+                <span>{t("nav.globalConfig")}</span>
+                <span className="mlp-guide-arrow">↗</span>
+              </a>
+              <a href={href({ view: "workspace" })} className="mlp-guide-item">
+                <span>{t("nav.workspaces")}</span>
+                <span className="mlp-guide-arrow">↗</span>
+              </a>
+              {fleet.capabilities.canViewTenants ? (
+                <a href={href({ view: "tenants" })} className="mlp-guide-item">
+                  <span>{fleet.capabilities.canManageTenants ? t("nav.tenants") : t("nav.myTenant")}</span>
+                  <span className="mlp-guide-arrow">↗</span>
+                </a>
+              ) : null}
+              <button
+                type="button"
+                className="mlp-guide-item"
+                onClick={fleet.shell.openTerminal}
+              >
+                <span>{t("shell.openTerminal")}</span>
+                <span className="mlp-guide-arrow">↗</span>
+              </button>
+            </div>
           </section>
 
           {/* Transparent Architecture Boundary Footer */}
@@ -656,15 +754,12 @@ function FleetOverview({ fleet, workspace }: ViewProps) {
             >
               <RefreshIcon spin={inv.pending} />
             </button>
-            <a href={href({ view: "workspace" })} className="btn pill-btn">
-              {t("nav.workspaces")}
-            </a>
           </>
         }
       />
 
       <div className="pane-scroll">
-        <div className="pane-pad stack">
+        <div className="pane-pad mlp-overview stack">
           {error ? (
             <Notice
               kind="error"
@@ -672,6 +767,24 @@ function FleetOverview({ fleet, workspace }: ViewProps) {
               hint="The hub may be starting, or your API key may have been rotated."
             />
           ) : null}
+
+          {/* Top Soft-Blue Fleet Capability Banner */}
+          <div className="mlp-top-banner">
+            <div className="mlp-top-banner-body">
+              <div className="mlp-top-banner-title">
+                {t("overview.bannerTitleL2", { total: clusters.length, ready: ready.length })}
+              </div>
+              <div className="mlp-top-banner-sub">{t("overview.bannerItems")}</div>
+            </div>
+            <a href={href({ view: "settings" })} className="btn outline-primary">
+              {t("overview.goGlobalConfig")}
+            </a>
+          </div>
+
+          <section className="mlp-welcome">
+            <h1 className="mlp-welcome-title">{t("overview.welcomeL2")}</h1>
+            <p className="mlp-welcome-desc">{t("overview.welcomeDescL2")}</p>
+          </section>
 
           <div className="grid metrics">
             <Metric
@@ -715,9 +828,9 @@ function FleetOverview({ fleet, workspace }: ViewProps) {
 
           {/* Fleet Startable Inventory Bar */}
           {fleetSlots.topFlavors.length > 0 ? (
-            <div className="card" style={{ padding: "10px 14px" }}>
+            <div className="card" style={{ padding: "12px 16px" }}>
               <div className="spread" style={{ marginBottom: 8 }}>
-                <span className="eyebrow" style={{ margin: 0 }}>
+                <span className="mlp-section-title" style={{ fontSize: 14 }}>
                   {t("overview.sectionInventory")}
                 </span>
                 {primaryCluster ? (
@@ -746,7 +859,7 @@ function FleetOverview({ fleet, workspace }: ViewProps) {
 
           <section className="stack" style={{ gap: 10 }}>
             <div className="spread">
-              <span className="eyebrow" style={{ margin: 0 }}>
+              <span className="mlp-section-title" style={{ fontSize: 15 }}>
                 {t("overview.sectionClusters")}
               </span>
               {fleet.capabilities.canViewTenants ? (

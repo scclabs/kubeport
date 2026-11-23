@@ -20,33 +20,36 @@ export type BadgeColor =
   | "red"
   | "gray";
 
-const BADGE_BG: Record<BadgeColor, string> = {
-  blue: "#007AFF",
-  green: "#30C454",
-  pink: "#FF2D55",
-  orange: "#FF9500",
-  teal: "#22A9C0",
-  indigo: "#5856D6",
-  purple: "#AF52DE",
-  amber: "#D99B00",
-  red: "#FF3B30",
-  gray: "#8E8E93",
-};
-
-/** NavBadge renders a 20x20 macOS squircle icon tile with semantic color. */
+/**
+ * NavBadge renders a crisp monochrome Volcengine MLP sidebar icon by default,
+ * or a soft-tinted icon tile when `variant="tile"` is passed (e.g. quick-action
+ * cards). Active items inherit Volcengine primary blue (`#1664ff`).
+ */
 export function NavBadge({
   color,
   active,
+  variant = "icon",
   children,
 }: {
   color: BadgeColor;
   active?: boolean;
+  variant?: "icon" | "tile";
   children: ReactNode;
 }) {
+  if (variant === "tile") {
+    return (
+      <span
+        className={`nav-tile nav-tile-${color} ${active ? "on-active" : ""}`.trim()}
+        aria-hidden="true"
+      >
+        {children}
+      </span>
+    );
+  }
   return (
     <span
-      className={`nav-squircle ${active ? "on-active" : ""}`.trim()}
-      style={active ? undefined : { background: BADGE_BG[color] }}
+      className={`nav-icon ${active ? "on-active" : ""}`.trim()}
+      data-tone={color}
       aria-hidden="true"
     >
       {children}
@@ -58,17 +61,21 @@ export function NavBadge({
 export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNode } {
   switch (id) {
     case "overview":
-      return { color: "gray", glyph: <GridGlyph /> };
+      return { color: "blue", glyph: <GridGlyph /> };
     case "resourcepools":
       return { color: "green", glyph: <ChipGlyph /> };
     case "devboxes":
       return { color: "blue", glyph: <CodeBoxGlyph /> };
+    case "trainjobs":
     case "trainingjobs":
-      return { color: "pink", glyph: <BoltGlyph /> };
+    case "traingroups":
+      return { color: "indigo", glyph: <BoltGlyph /> };
+    case "inferservices":
     case "inferenceservices":
-      return { color: "orange", glyph: <SparkGlyph /> };
+      return { color: "teal", glyph: <SparkGlyph /> };
     case "rljobs":
       return { color: "purple", glyph: <NodesGlyph /> };
+    case "evaljobs":
     case "benchmarksuites":
       return { color: "amber", glyph: <GaugeGlyph /> };
     case "sandboxpools":
@@ -81,6 +88,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "modelversions":
       return { color: "purple", glyph: <BrainGlyph /> };
     case "datasets":
+    case "datasetversions":
     case "publicdatasets":
       return { color: "teal", glyph: <DatabaseGlyph /> };
     case "clusterimages":
@@ -95,7 +103,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "tenants":
       return { color: "indigo", glyph: <OrgGlyph /> };
     case "workspaces":
-      return { color: "teal", glyph: <FolderGlyph /> };
+      return { color: "blue", glyph: <FolderGlyph /> };
     case "instancetypes":
       return { color: "green", glyph: <SlidersGlyph /> };
     case "queues":
@@ -479,6 +487,57 @@ export function CommandIcon() {
         strokeWidth="1.25"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+export function HomeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 7.2 8 2.6l5.5 4.6v5.7a.8.8 0 0 1-.8.8H9.8V9.8H6.2v3.9H3.3a.8.8 0 0 1-.8-.8V7.2Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function EmptyDocIcon() {
+  return (
+    <svg width="46" height="52" viewBox="0 0 46 52" fill="none" aria-hidden="true">
+      <path
+        d="M8 6a4 4 0 0 1 4-4h18l10 10v34a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V6Z"
+        fill="var(--control-bg)"
+        stroke="var(--hairline-input)"
+        strokeWidth="1.4"
+      />
+      <path d="M30 2v8a2 2 0 0 0 2 2h8" stroke="var(--hairline-input)" strokeWidth="1.4" />
+      <rect x="14" y="21" width="18" height="3" rx="1.5" fill="var(--hairline-hover)" opacity="0.65" />
+      <rect x="14" y="28" width="13" height="3" rx="1.5" fill="var(--hairline-hover)" opacity="0.45" />
+      <rect x="14" y="35" width="16" height="3" rx="1.5" fill="var(--hairline-hover)" opacity="0.35" />
+    </svg>
+  );
+}
+
+export function ProductEmblem({ size = 24 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true">
+      <rect width="28" height="28" rx="7" fill="url(#kp-volc-grad)" />
+      <path
+        d="M8.5 14a5.5 5.5 0 0 1 10.2-2.85M19.5 14a5.5 5.5 0 0 1-10.2 2.85"
+        stroke="#fff"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <circle cx="14" cy="14" r="2.2" fill="#fff" />
+      <defs>
+        <linearGradient id="kp-volc-grad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#1664ff" />
+          <stop offset="1" stopColor="#4c84ff" />
+        </linearGradient>
+      </defs>
     </svg>
   );
 }

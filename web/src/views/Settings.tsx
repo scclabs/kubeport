@@ -88,18 +88,21 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
   }, [embedded, fleet.whoami?.user, fleet.whoami?.principal, fleet.shell, t]);
 
   const content = (
-    <div className="detail-grid">
-      <div className="stack">
-        <SignInCard fleet={fleet} />
-        <APIKeyCard fleet={fleet} />
-        <SSHKeyCard workspace={workspace} />
-        <CLICard />
-      </div>
-      <div className="stack">
-        <PreferencesCard />
-        {fleet.whoami ? <RoleCard fleet={fleet} /> : null}
-        <HubCard fleet={fleet} />
-        {!embedded ? <PlatformCapabilitiesCard fleet={fleet} /> : null}
+    <div className="stack" style={{ gap: 16 }}>
+      {!embedded ? <Notice kind="info" message={t("settings.globalBanner")} /> : null}
+      <div className="detail-grid">
+        <div className="stack">
+          <SignInCard fleet={fleet} />
+          <APIKeyCard fleet={fleet} />
+          <SSHKeyCard workspace={workspace} />
+          <CLICard />
+        </div>
+        <div className="stack">
+          <PreferencesCard />
+          {fleet.whoami ? <RoleCard fleet={fleet} /> : null}
+          <HubCard fleet={fleet} />
+          {!embedded ? <PlatformCapabilitiesCard fleet={fleet} /> : null}
+        </div>
       </div>
     </div>
   );
@@ -127,9 +130,7 @@ function PreferencesCard() {
 
   return (
     <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 12 }}>
-        {t("settings.prefsCard")}
-      </div>
+      <div className="card-section-title">{t("settings.prefsCard")}</div>
       <div className="stack" style={{ gap: 14 }}>
         <div className="field">
           <label>{t("theme.label")}</label>
@@ -150,7 +151,7 @@ function PreferencesCard() {
               ]}
             />
           </div>
-          <p className="mono muted" style={{ margin: "6px 0 0", fontSize: 11.5 }}>
+          <p className="muted settings-help">
             {t("settings.themeHelp")} ({osTheme === "dark" ? t("theme.dark") : t("theme.light")})
           </p>
         </div>
@@ -174,7 +175,7 @@ function PreferencesCard() {
               ]}
             />
           </div>
-          <p className="mono muted" style={{ margin: "6px 0 0", fontSize: 11.5 }}>
+          <p className="muted settings-help">
             {t("settings.langHelp", { detected: systemLocale === "zh" ? "中文" : "English" })}
           </p>
         </div>
@@ -202,9 +203,7 @@ function RoleCard({ fleet }: { fleet: ViewProps["fleet"] }) {
 
   return (
     <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 10 }}>
-        {t("settings.roleCard")}
-      </div>
+      <div className="card-section-title">{t("settings.roleCard")}</div>
       <div className="spread" style={{ padding: "6px 0" }}>
         <span className="muted">{t("settings.roleLabel")}</span>
         <Pill label={tRole(caps.role)} tone={roleTone} />
@@ -298,9 +297,7 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
 
   return (
     <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 12 }}>
-        {t("settings.signInCard")}
-      </div>
+      <div className="card-section-title">{t("settings.signInCard")}</div>
       {ssoErr ? <Notice kind="error" message={"single sign-on failed: " + ssoErr} /> : null}
       {methods?.oidc ? (
         <div className="field">
@@ -391,9 +388,7 @@ function SignInCard({ fleet }: { fleet: ViewProps["fleet"] }) {
           </>
         ) : null}
       </div>
-      <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "60ch" }}>
-        Signing in needs kp-hub started with `--accounts-file` (or `--oidc-issuer` for SSO). A session expires; an API key does not.
-      </p>
+      <p className="muted settings-help">{t("settings.signInHelp")}</p>
     </div>
   );
 }
@@ -429,17 +424,15 @@ function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
 
   return (
     <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 12 }}>
-        {t("settings.apiKeyCard")}
-      </div>
+      <div className="card-section-title">{t("settings.apiKeyCard")}</div>
       <div className="field">
-        <label htmlFor="api-key">API key</label>
+        <label htmlFor="api-key">{t("settings.apiKeyLabel")}</label>
         <div className="row">
           <input
             id="api-key"
             type="password"
             placeholder="kp_sk_…"
-            aria-label="API key"
+            aria-label={t("settings.apiKeyLabel")}
             value={value}
             autoComplete="off"
             spellCheck={false}
@@ -459,25 +452,21 @@ function APIKeyCard({ fleet }: { fleet: ViewProps["fleet"] }) {
           </button>
         </div>
       </div>
-      <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "60ch" }}>
-        Stored in localStorage, sent only to this origin as `Authorization: Bearer`. No cookie is set, so closing the tab
-        is not a logout — use Clear.
-      </p>
-      <div style={{ marginTop: 12 }}>
-        {saved === "stored" ? <Pill label="key stored for this browser" tone="ready" /> : null}
-        {saved === "cleared" ? <Pill label="key cleared" tone="degraded" /> : null}
+      <p className="muted settings-help">{t("settings.apiKeyHelp")}</p>
+      <div style={{ marginTop: 10 }}>
+        {saved === "stored" ? <Pill label={t("settings.apiKeyStored")} tone="ready" /> : null}
+        {saved === "cleared" ? <Pill label={t("settings.apiKeyCleared")} tone="degraded" /> : null}
       </div>
     </div>
   );
 }
 
 function SSHKeyCard({ workspace }: { workspace: string }) {
+  const { t } = useI18n();
   const [keys, setKeys] = useState<string[]>(() => storedSSHKeys());
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
 
-  // The list is per browser, so another tab closing a key should be visible
-  // here without a reload.
   useEffect(() => {
     const sync = (ev: StorageEvent) => {
       if (ev.key === SSH_STORAGE) {
@@ -510,17 +499,15 @@ function SSHKeyCard({ workspace }: { workspace: string }) {
 
   return (
     <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 12 }}>
-        ssh public keys
-      </div>
+      <div className="card-section-title">{t("settings.sshCard")}</div>
       <div className="field">
-        <label htmlFor="ssh-key">Add a key</label>
+        <label htmlFor="ssh-key">{t("settings.sshAddLabel")}</label>
         <div className="row">
           <input
             id="ssh-key"
             type="text"
             placeholder="<type> AAAA… you@laptop"
-            aria-label="SSH public key"
+            aria-label={t("settings.sshCard")}
             value={draft}
             autoComplete="off"
             spellCheck={false}
@@ -533,7 +520,7 @@ function SSHKeyCard({ workspace }: { workspace: string }) {
             }}
           />
           <button className="btn" onClick={add}>
-            Add
+            {t("settings.sshAddBtn")}
           </button>
         </div>
         {error ? (
@@ -554,50 +541,40 @@ function SSHKeyCard({ workspace }: { workspace: string }) {
                   {parts[2] ? <span className="muted"> {parts[2]}</span> : null}
                 </span>
                 <button className="btn" onClick={() => remove(key)} aria-label={`Remove ${parts[0]} key`}>
-                  Remove
+                  {t("settings.sshRemoveBtn")}
                 </button>
               </div>
             );
           })}
         </div>
       ) : (
-        <p className="mono muted" style={{ margin: "14px 0 0" }}>
-          No keys yet. Keys are injected into the workspace authorized_keys secret, so a DevBox or sandbox started from
-          this tenant accepts `ssh root@&lt;devbox&gt;` without a password.
-        </p>
+        <p className="muted settings-help">{t("settings.sshEmpty")}</p>
       )}
 
-      <p className="mono muted" style={{ margin: "14px 0 0", maxWidth: "64ch" }}>
-        Tenant: {workspace || "— none selected"}. Keys are recorded in this browser only; the cluster reads them from
-        the Workspace object. The workspace page manages membership and roles, not key lists, so paste the stanza
-        below into the object with `kpctl apply`.
+      <p className="muted settings-help">
+        {t("settings.sshFootnote", { ws: workspace || "—" })}
       </p>
       {keys.length > 0 ? (
-        <pre className="mono" style={{ margin: "8px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-all", color: "var(--ink)" }}>
-          {stanza}
-        </pre>
+        <pre className="mono code-block">{stanza}</pre>
       ) : null}
     </div>
   );
 }
 
 function CLICard() {
+  const { t } = useI18n();
   return (
     <div className="card">
-      <div className="eyebrow" style={{ marginBottom: 10 }}>
-        equivalent CLI
-      </div>
-      <pre className="mono" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
-        {"kpctl auth login --hub " + window.location.origin + " --user name@tenant --password …"}
-      </pre>
-      <pre className="mono" style={{ margin: "8px 0 0", whiteSpace: "pre-wrap" }}>
-        {"kpctl auth sts --cluster <name> --workspace <ws>"}
+      <div className="card-section-title">{t("settings.cliCard")}</div>
+      <pre className="mono code-block">
+        {"kpctl auth login --hub " + window.location.origin + " --user name@tenant --password …\nkpctl auth sts --cluster <name> --workspace <ws>"}
       </pre>
     </div>
   );
 }
 
 function HubCard({ fleet }: { fleet: ViewProps["fleet"] }) {
+  const { t } = useI18n();
   const { version, error, whoami, authRejected, clusters } = fleet;
   const standalone = version?.mode === "standalone";
   const localCluster = clusters[0];
@@ -609,39 +586,41 @@ function HubCard({ fleet }: { fleet: ViewProps["fleet"] }) {
 
   return (
     <div className="card">
-      <div className="eyebrow">{standalone ? "cluster gateway" : "hub"}</div>
-      <div style={{ marginTop: 10 }}>
+      <div className="card-section-title">
+        {standalone ? t("settings.gatewayCard") : t("settings.hubCard")}
+      </div>
+      <div>
         {error && !version ? (
           <HubError message={error} />
         ) : version ? (
           <>
-            <div className="spread" style={{ padding: "6px 0" }}>
-              <span className="muted">mode</span>
+            <div className="spread kv-row">
+              <span className="muted">{t("settings.gwMode")}</span>
               <span className="mono">{version.mode ?? "fleet"}</span>
             </div>
             {standalone ? (
-              <div className="spread" style={{ padding: "6px 0" }}>
-                <span className="muted">cluster</span>
+              <div className="spread kv-row">
+                <span className="muted">{t("settings.gwCluster")}</span>
                 <span className="mono">{clusterLabel}</span>
               </div>
             ) : (
-              <div className="spread" style={{ padding: "6px 0" }}>
-                <span className="muted">live agents</span>
+              <div className="spread kv-row">
+                <span className="muted">{t("settings.gwAgents")}</span>
                 <span className="mono">{version.agents ?? 0}</span>
               </div>
             )}
-            <div className="spread" style={{ padding: "6px 0" }}>
-              <span className="muted">version</span>
+            <div className="spread kv-row">
+              <span className="muted">{t("settings.gwVersion")}</span>
               <span className="mono">{version.version ?? "—"}</span>
             </div>
-            <div className="spread" style={{ padding: "6px 0" }}>
-              <span className="muted">session</span>
+            <div className="spread kv-row">
+              <span className="muted">{t("settings.gwSession")}</span>
               {whoami ? (
                 <Pill label={whoami.principal || whoami.user || "authenticated"} tone="ready" />
               ) : authRejected ? (
-                <Pill label="expired / rejected" tone="degraded" />
+                <Pill label={t("settings.gwExpired")} tone="degraded" />
               ) : (
-                <Pill label="sign in required" tone="degraded" />
+                <Pill label={t("settings.gwSignInReq")} tone="degraded" />
               )}
             </div>
             {error && authRejected ? (
@@ -651,16 +630,11 @@ function HubCard({ fleet }: { fleet: ViewProps["fleet"] }) {
             ) : null}
           </>
         ) : (
-          // Not an error state: the page must be usable before the key is set,
-          // and the only "failure" at this point is that load() has not
-          // resolved yet.
           <>
             <div className="row">
-              <Pill label="no gateway reached yet" tone="degraded" />
+              <Pill label={t("settings.gwNotReached")} tone="degraded" />
             </div>
-            <p className="mono muted" style={{ margin: "10px 0 0" }}>
-              Sign in or save an API key to contact the gateway.
-            </p>
+            <p className="muted settings-help">{t("settings.gwNotReachedHelp")}</p>
           </>
         )}
       </div>
@@ -711,7 +685,7 @@ function PlatformCapabilitiesCard({ fleet }: { fleet: ViewProps["fleet"] }) {
   return (
     <div className="card">
       <div className="spread" style={{ marginBottom: 10 }}>
-        <div className="eyebrow" style={{ margin: 0 }}>
+        <div className="card-section-title" style={{ marginBottom: 0 }}>
           {t("settings.capCard")}
         </div>
         <Pill label={isFleet ? t("layer.l2Short") : t("layer.l1Short")} tone="live" />

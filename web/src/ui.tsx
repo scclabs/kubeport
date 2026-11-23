@@ -6,7 +6,7 @@
 import type { ReactNode } from "react";
 import type { Cluster } from "./api";
 import type { Fleet } from "./viewprops";
-import { PauseIcon, PlayIcon, SearchIcon, SidebarToggleIcon } from "./icons";
+import { EmptyDocIcon, PauseIcon, PlayIcon, SearchIcon, SidebarToggleIcon } from "./icons";
 
 export type Tone = "ready" | "degraded" | "failed" | "live" | "";
 
@@ -80,16 +80,19 @@ export function Notice({
 }: {
   message: string;
   hint?: string;
-  kind?: "warning" | "error";
+  kind?: "info" | "warning" | "error";
 }) {
   return (
-    <div className={`notice ${kind === "error" ? "error" : ""}`.trim()}>
-      <div>{message}</div>
-      {hint ? (
-        <div className="mono muted" style={{ marginTop: 6 }}>
-          {hint}
+    <div className={`notice ${kind}`.trim()}>
+      <div className="notice-row">
+        <span className="notice-dot" aria-hidden="true">
+          {kind === "info" ? "i" : "!"}
+        </span>
+        <div className="notice-content">
+          <div className="notice-msg">{message}</div>
+          {hint ? <div className="mono muted notice-hint">{hint}</div> : null}
         </div>
-      ) : null}
+      </div>
     </div>
   );
 }
@@ -97,8 +100,11 @@ export function Notice({
 export function Empty({ title, body }: { title: string; body?: string }) {
   return (
     <div className="empty">
-      <div style={{ fontWeight: 500, color: "var(--ink)" }}>{title}</div>
-      {body ? <div style={{ marginTop: 6 }}>{body}</div> : null}
+      <div className="empty-icon">
+        <EmptyDocIcon />
+      </div>
+      <div className="empty-title">{title}</div>
+      {body ? <div className="empty-tip">{body}</div> : null}
     </div>
   );
 }

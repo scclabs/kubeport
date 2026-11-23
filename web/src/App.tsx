@@ -49,9 +49,11 @@ import { MeteringView } from "./views/Metering";
 import { CATEGORIES, RESOURCES, getPath, type ResourceCategory } from "./resources/definitions";
 import {
   GearGlyph,
+  HomeIcon,
   MonitorIcon,
   MoonIcon,
   NavBadge,
+  ProductEmblem,
   SearchIcon,
   SidebarToggleIcon,
   SunIcon,
@@ -563,15 +565,14 @@ export function App({ route }: { route: Route }) {
   };
 
   return (
-    <div className={`shell ${sidebarOpen ? "" : "sidebar-collapsed"}`.trim()}>
-      <Sidebar
+    <div className="console-app">
+      <TopConsoleBar
         route={route}
         fleet={fleet}
         tenant={tenant}
         setTenant={setTenant}
         workspace={workspace}
         setWorkspace={setWorkspace}
-        activeCluster={activeCluster}
         theme={theme}
         onCycleTheme={cycleTheme}
         langMode={langMode}
@@ -579,15 +580,24 @@ export function App({ route }: { route: Route }) {
         onCycleLang={cycleLang}
         roleLabel={identity ? tRole(capabilities.role) : undefined}
       />
-      <div className="workspace-pane">
-        {renderBody()}
-        <StatusBar
+      <div className={`shell ${sidebarOpen ? "" : "sidebar-collapsed"}`.trim()}>
+        <Sidebar
+          route={route}
           fleet={fleet}
-          tenant={tenant}
           workspace={workspace}
           activeCluster={activeCluster}
-          statusText={statusText}
+          roleLabel={identity ? tRole(capabilities.role) : undefined}
         />
+        <div className="workspace-pane">
+          {renderBody()}
+          <StatusBar
+            fleet={fleet}
+            tenant={tenant}
+            workspace={workspace}
+            activeCluster={activeCluster}
+            statusText={statusText}
+          />
+        </div>
       </div>
       <CommandPalette
         open={paletteOpen}
@@ -607,6 +617,11 @@ export function App({ route }: { route: Route }) {
       <ToastHost />
     </div>
   );
+}
+
+function formatVersionLabel(v?: string): string | undefined {
+  if (!v) return undefined;
+  return v.startsWith("v") ? v : `v${v}`;
 }
 
 function ThemeToggleButton({
@@ -652,11 +667,11 @@ function LangToggleButton({
       : langMode === "zh"
         ? t("lang.tip.zh")
         : t("lang.tip.en");
-  const shortLabel = locale === "zh" ? "中" : "EN";
+  const shortLabel = locale === "zh" ? "中文" : "EN";
   return (
     <button
       type="button"
-      className={`icon-btn ghost lang-btn ${langMode === "auto" ? "is-auto" : ""}`.trim()}
+      className={`topbar-text-btn lang-btn ${langMode === "auto" ? "is-auto" : ""}`.trim()}
       onClick={onClick}
       title={title}
       aria-label={title}
@@ -666,14 +681,13 @@ function LangToggleButton({
   );
 }
 
-function Sidebar({
+function TopConsoleBar({
   route,
   fleet,
   tenant,
   setTenant,
   workspace,
   setWorkspace,
-  activeCluster,
   theme,
   onCycleTheme,
   langMode,
@@ -687,12 +701,261 @@ function Sidebar({
   setTenant: (tenant: string) => void;
   workspace: string;
   setWorkspace: (workspace: string) => void;
-  activeCluster: string | undefined;
   theme: ThemeMode;
   onCycleTheme: () => void;
   langMode: LangMode;
   locale: "zh" | "en";
   onCycleLang: () => void;
+  roleLabel?: string;
+}) {
+  const { t } = useI18n();
+  const caps = fleet.capabilities;
+  const standalone = fleet.version?.mode === "standalone";
+  const soleCluster = standalone ? fleet.clusters[0] : undefined;
+  const standaloneName = standalone ? (soleCluster?.name ?? fleet.version?.cluster) : undefined;
+  const sorted = [...fleet.clusters].sort((a, b) => a.name.localeCompare(b.name));
+  const activeTab = route.view === "cluster" ? (route.tab ?? defaultClusterTab(caps)) : undefined;
+  const scopedWs = workspace || undefined;
+  const brandName = fleet.version?.brand?.trim() || "KubePort";
+  const principal = fleet.whoami?.user || fleet.whoami?.principal || "";
+  const avatarChar = (principal.charAt(0) || brandName.charAt(0) || "K").toUpperCase();
+
+  const [wsDraft, setWsDraft] = useState(workspace);
+  useEffect(() => setWsDraft(workspace), [workspace]);
+
+  const applyWorkspace = (value: string) => {
+    const trimmed = value.trim();
+    setWorkspace(trimmed);
+    if (route.view === "workspace") {
+      navigate({ view: "workspace", workspace: trimmed || undefined });
+    } else if (trimmed) {
+      navigate({ ...route, workspace: trimmed });
+    }
+  };
+
+  const showTenantSelector =
+    caps.isPlatformAdmin ||
+    (caps.isTenantAdmin && fleet.tenants.length > 0) ||
+    (caps.isRegularUser && Boolean(caps.homeTenant));
+  const canSwitchTenant =
+    caps.isPlatformAdmin || (caps.isTenantAdmin && fleet.tenants.length > 1);
+
+  return (
+    <header className="topbar" aria-label="Global console header">
+      <div className="topbar-left">
+        <button
+          type="button"
+          className="icon-btn ghost"
+          onClick={fleet.shell.toggleSidebar}
+          title={fleet.shell.sidebarOpen ? t("shell.hideSidebar") : t("shell.showSidebar")}
+          aria-label={fleet.shell.sidebarOpen ? t("shell.hideSidebar") : t("shell.showSidebar")}
+        >
+          <SidebarToggleIcon />
+        </button>
+
+        <a className="topbar-brand" href={href({ view: "overview", workspace: scopedWs })}>
+          <ProductEmblem size={22} />
+          <span className="topbar-brand-name">{brandName}</span>
+        </a>
+
+        <a
+          className={`topbar-home-pill ${route.view === "overview" ? "active" : ""}`.trim()}
+          href={href({ view: "overview", workspace: scopedWs })}
+        >
+          <HomeIcon />
+          <span>{t("nav.overviewShort")}</span>
+        </a>
+
+        <span className="topbar-divider" aria-hidden="true" />
+
+        {/* Inline Context Switchers: Tenant / Workspace / Cluster (aligned with Volcengine top bar) */}
+        <div className="topbar-scopes">
+          {showTenantSelector ? (
+            canSwitchTenant ? (
+              <label className="topbar-scope" title={t("shell.tenant")}>
+                <span className="topbar-scope-k">{t("shell.tenant")}</span>
+                <select
+                  aria-label={t("shell.tenant")}
+                  value={tenant}
+                  onChange={(ev) => {
+                    const next = ev.target.value;
+                    setTenant(next);
+                    notify(
+                      next
+                        ? t("tenants.switchedToast", { name: next })
+                        : t("tenants.allSwitchedToast"),
+                      "info",
+                    );
+                  }}
+                >
+                  {caps.canViewAllScopes ? (
+                    <option value="">{t("shell.allTenants", { n: fleet.tenants.length })}</option>
+                  ) : null}
+                  {fleet.tenants.map((ten) => (
+                    <option key={ten.name} value={ten.name}>
+                      {ten.displayName ? `${ten.displayName} (${ten.name})` : ten.name}
+                    </option>
+                  ))}
+                  {tenant && !fleet.tenants.some((x) => x.name === tenant) ? (
+                    <option value={tenant}>{tenant}</option>
+                  ) : null}
+                </select>
+              </label>
+            ) : (
+              <div className="topbar-scope is-static" title={`${t("shell.tenant")}: ${tenant || caps.homeTenant}`}>
+                <span className="topbar-scope-k">{t("shell.tenant")}</span>
+                <span className="topbar-scope-v">{tenant || caps.homeTenant}</span>
+              </div>
+            )
+          ) : null}
+
+          <label className="topbar-scope" title={t("shell.workspaceFull")}>
+            <span className="topbar-scope-k">{t("shell.workspace")}</span>
+            {fleet.workspaces.length > 0 ? (
+              <select
+                aria-label={t("shell.workspaceFull")}
+                value={workspace}
+                onChange={(ev) => applyWorkspace(ev.target.value)}
+              >
+                {caps.canViewAllScopes ? (
+                  <option value="">{t("shell.allWorkspaces", { n: fleet.workspaces.length })}</option>
+                ) : null}
+                {fleet.workspaces.map((ws) => (
+                  <option key={ws} value={ws}>
+                    {ws}
+                  </option>
+                ))}
+                {workspace && !fleet.workspaces.includes(workspace) ? (
+                  <option value={workspace}>{workspace}</option>
+                ) : null}
+              </select>
+            ) : caps.canViewAllScopes ? (
+              <input
+                type="text"
+                aria-label={t("shell.workspaceFull")}
+                placeholder={t("shell.allWorkspacesPlaceholder")}
+                value={wsDraft}
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(ev) => setWsDraft(ev.target.value)}
+                onKeyDown={(ev) => {
+                  if (ev.key === "Enter") {
+                    applyWorkspace(wsDraft);
+                  }
+                }}
+                onBlur={() => {
+                  if (wsDraft.trim() !== workspace) {
+                    applyWorkspace(wsDraft);
+                  }
+                }}
+              />
+            ) : (
+              <span className="topbar-scope-v muted">{t("shell.noWorkspacesAvailable")}</span>
+            )}
+          </label>
+
+          {!standalone && fleet.clusters.length > 0 ? (
+            <label className="topbar-scope" title={t("shell.cluster")}>
+              <span className="topbar-scope-k">{t("shell.cluster")}</span>
+              <select
+                aria-label={t("shell.cluster")}
+                value={route.view === "cluster" ? (route.cluster ?? "") : ""}
+                onChange={(ev) => {
+                  const name = ev.target.value;
+                  if (name) {
+                    navigate({
+                      view: "cluster",
+                      cluster: name,
+                      tab: activeTab ?? defaultClusterTab(caps),
+                      workspace: scopedWs,
+                    });
+                  } else {
+                    navigate({ view: "overview", workspace: scopedWs });
+                  }
+                }}
+              >
+                <option value="">{t("shell.allClusters", { n: fleet.clusters.length })}</option>
+                {sorted.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.displayName || c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : standaloneName ? (
+            <div className="topbar-scope is-static" title={`${t("shell.cluster")}: ${standaloneName}`}>
+              <span className="topbar-scope-k">{t("shell.cluster")}</span>
+              <span className="topbar-scope-v">{standaloneName}</span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Centered Global Search Trigger */}
+      <button
+        type="button"
+        className="topbar-search"
+        onClick={fleet.shell.openCommandPalette}
+        title={t("shell.quickJumpTitle")}
+      >
+        <SearchIcon />
+        <span className="topbar-search-placeholder">{t("shell.quickJump")}</span>
+        <kbd className="kbd">⌘K</kbd>
+      </button>
+
+      {/* Right Utilities: Layer Mode, Language, Theme, Terminal, Global Config, User Avatar */}
+      <div className="topbar-right">
+        <span className={`brand-tag ${standalone ? "is-l1" : "is-l2"}`}>
+          {standalone ? t("layer.l1Short") : t("layer.l2Short")}
+        </span>
+        <LangToggleButton langMode={langMode} locale={locale} onClick={onCycleLang} />
+        <ThemeToggleButton theme={theme} onClick={onCycleTheme} />
+        <button
+          type="button"
+          className="icon-btn ghost"
+          onClick={fleet.shell.openTerminal}
+          title={t("shell.openTerminal")}
+          aria-label={t("shell.openTerminal")}
+        >
+          <TerminalIcon />
+        </button>
+        <a
+          className={`topbar-text-btn ${route.view === "settings" ? "active" : ""}`.trim()}
+          href={href({ view: "settings" })}
+          title={t("shell.settingsTip")}
+        >
+          {t("nav.globalConfig")}
+        </a>
+        <a
+          className="topbar-avatar"
+          href={href({ view: "settings" })}
+          title={
+            principal
+              ? `${principal}${roleLabel ? ` · ${roleLabel}` : ""}`
+              : t("shell.notSignedIn")
+          }
+        >
+          <span className="avatar-circle" aria-hidden="true">
+            {avatarChar}
+          </span>
+          {roleLabel ? <span className={`role-pill role-${caps.role}`}>{roleLabel}</span> : null}
+        </a>
+      </div>
+    </header>
+  );
+}
+
+function Sidebar({
+  route,
+  fleet,
+  workspace,
+  activeCluster,
+  roleLabel,
+}: {
+  route: Route;
+  fleet: Fleet;
+  workspace: string;
+  activeCluster: string | undefined;
   roleLabel?: string;
 }) {
   const { t, tCat, tRes } = useI18n();
@@ -706,25 +969,11 @@ function Sidebar({
   const isClusterSurface = route.view === "cluster";
   const activeTab = isClusterSurface ? (route.tab ?? defaultClusterTab(caps)) : undefined;
   const scopedWs = workspace || undefined;
-  const brandName = fleet.version?.brand?.trim() || "KubePort";
-  const brandLetter = brandName.charAt(0).toUpperCase() || "K";
 
   const [collapsed, setCollapsed] = useState<Partial<Record<ResourceCategory, boolean>>>({});
-  const [wsDraft, setWsDraft] = useState(workspace);
-  useEffect(() => setWsDraft(workspace), [workspace]);
 
   const toggleGroup = (id: ResourceCategory) => {
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const applyWorkspace = (value: string) => {
-    const trimmed = value.trim();
-    setWorkspace(trimmed);
-    if (route.view === "workspace") {
-      navigate({ view: "workspace", workspace: trimmed || undefined });
-    } else if (trimmed) {
-      navigate({ ...route, workspace: trimmed });
-    }
   };
 
   const gpuPct =
@@ -741,171 +990,20 @@ function Sidebar({
     "KubePort Hub";
   const footSubParts = [
     fleet.whoami?.user || fleet.whoami?.principal || t("shell.notSignedIn"),
-    fleet.version?.version ? `v${fleet.version.version}` : undefined,
+    formatVersionLabel(fleet.version?.version),
   ].filter(Boolean);
-
-  const showTenantSelector =
-    caps.isPlatformAdmin ||
-    (caps.isTenantAdmin && fleet.tenants.length > 0) ||
-    (caps.isRegularUser && Boolean(caps.homeTenant));
-  const canSwitchTenant =
-    caps.isPlatformAdmin || (caps.isTenantAdmin && fleet.tenants.length > 1);
 
   return (
     <aside className="sidebar" aria-label="Sidebar">
-      {/* Top sidebar chrome: brand + collapse toggle */}
+      {/* Product Header matching Volcengine MLP sidebar ("机器学习平台") */}
       <div className="sidebar-head">
         <a className="brand" href={href({ view: "overview", workspace: scopedWs })}>
-          <span className="brand-mark" aria-hidden="true">
-            {brandLetter}
-          </span>
-          <span className="brand-name">{brandName}</span>
-          <span className={`brand-tag ${standalone ? "is-l1" : "is-l2"}`}>
-            {standalone ? "L1" : "L2"}
-          </span>
+          <ProductEmblem size={24} />
+          <span className="brand-name">{t("nav.productTitle")}</span>
         </a>
-        <button
-          type="button"
-          className="icon-btn ghost"
-          onClick={fleet.shell.toggleSidebar}
-          title={t("shell.hideSidebar")}
-          aria-label={t("shell.hideSidebar")}
-        >
-          <SidebarToggleIcon />
-        </button>
       </div>
 
-      {/* Quick Jump Command Palette Trigger (`⌘K`) + Role-Aware Scope Selectors */}
-      <div className="sidebar-scopes">
-        <button
-          type="button"
-          className="sidebar-search-btn"
-          onClick={fleet.shell.openCommandPalette}
-          title={t("shell.quickJumpTitle")}
-        >
-          <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
-            <SearchIcon />
-            <span>{t("shell.quickJump")}</span>
-          </span>
-          <kbd className="kbd">⌘K</kbd>
-        </button>
-
-        {!standalone && fleet.clusters.length > 0 ? (
-          <label className="scope-control">
-            <span className="scope-label">{t("shell.cluster")}</span>
-            <select
-              aria-label={t("shell.cluster")}
-              value={route.view === "cluster" ? (route.cluster ?? "") : ""}
-              onChange={(ev) => {
-                const name = ev.target.value;
-                if (name) {
-                  navigate({
-                    view: "cluster",
-                    cluster: name,
-                    tab: activeTab ?? defaultClusterTab(caps),
-                    workspace: scopedWs,
-                  });
-                } else {
-                  navigate({ view: "overview", workspace: scopedWs });
-                }
-              }}
-            >
-              <option value="">{t("shell.allClusters", { n: fleet.clusters.length })}</option>
-              {sorted.map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.displayName || c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-
-        {showTenantSelector ? (
-          canSwitchTenant ? (
-            <label className="scope-control">
-              <span className="scope-label">{t("shell.tenant")}</span>
-              <select
-                aria-label={t("shell.tenant")}
-                value={tenant}
-                onChange={(ev) => {
-                  const next = ev.target.value;
-                  setTenant(next);
-                  notify(
-                    next
-                      ? t("tenants.switchedToast", { name: next })
-                      : t("tenants.allSwitchedToast"),
-                    "info",
-                  );
-                }}
-              >
-                {caps.canViewAllScopes ? (
-                  <option value="">{t("shell.allTenants", { n: fleet.tenants.length })}</option>
-                ) : null}
-                {fleet.tenants.map((ten) => (
-                  <option key={ten.name} value={ten.name}>
-                    {ten.displayName ? `${ten.displayName} (${ten.name})` : ten.name}
-                  </option>
-                ))}
-                {tenant && !fleet.tenants.some((x) => x.name === tenant) ? (
-                  <option value={tenant}>{tenant}</option>
-                ) : null}
-              </select>
-            </label>
-          ) : (
-            <div className="scope-control scope-static" title={`${t("shell.tenant")}: ${tenant || caps.homeTenant}`}>
-              <span className="scope-label">{t("shell.tenant")}</span>
-              <span className="scope-value mono">{tenant || caps.homeTenant}</span>
-            </div>
-          )
-        ) : null}
-
-        <label className="scope-control">
-          <span className="scope-label">{t("shell.workspace")}</span>
-          {fleet.workspaces.length > 0 ? (
-            <select
-              aria-label={t("shell.workspaceFull")}
-              value={workspace}
-              onChange={(ev) => applyWorkspace(ev.target.value)}
-            >
-              {caps.canViewAllScopes ? (
-                <option value="">{t("shell.allWorkspaces", { n: fleet.workspaces.length })}</option>
-              ) : null}
-              {fleet.workspaces.map((ws) => (
-                <option key={ws} value={ws}>
-                  {ws}
-                </option>
-              ))}
-              {workspace && !fleet.workspaces.includes(workspace) ? (
-                <option value={workspace}>{workspace}</option>
-              ) : null}
-            </select>
-          ) : caps.canViewAllScopes ? (
-            <input
-              type="text"
-              aria-label={t("shell.workspaceFull")}
-              placeholder={t("shell.allWorkspacesPlaceholder")}
-              value={wsDraft}
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(ev) => setWsDraft(ev.target.value)}
-              onKeyDown={(ev) => {
-                if (ev.key === "Enter") {
-                  applyWorkspace(wsDraft);
-                }
-              }}
-              onBlur={() => {
-                if (wsDraft.trim() !== workspace) {
-                  applyWorkspace(wsDraft);
-                }
-              }}
-            />
-          ) : (
-            <span className="scope-value muted">{t("shell.noWorkspacesAvailable")}</span>
-          )}
-        </label>
-      </div>
-
-      {/* Categorized Role-Aware macOS Sidebar Navigation */}
+      {/* Categorized Role-Aware Volcengine MLP Sidebar Navigation */}
       <nav className="nav" aria-label="Platform navigation">
         <SidebarLink
           id="overview"
@@ -990,7 +1088,7 @@ function Sidebar({
             return null;
           }
           const hasActiveItem =
-            (cat.id === "ops" && route.view === "metering") ||
+            (cat.id === "ops" && (route.view === "metering" || route.view === "settings")) ||
             catResources.some((r) => activeTab === r.id);
           const isCollapsed = Boolean(collapsed[cat.id]) && !hasActiveItem;
 
@@ -1013,12 +1111,20 @@ function Sidebar({
               {!isCollapsed ? (
                 <div className="nav-group-items">
                   {cat.id === "ops" ? (
-                    <SidebarLink
-                      id="metering"
-                      label={t("nav.metering")}
-                      hrefUrl={href({ view: "metering", workspace: scopedWs })}
-                      active={route.view === "metering"}
-                    />
+                    <>
+                      <SidebarLink
+                        id="metering"
+                        label={t("nav.metering")}
+                        hrefUrl={href({ view: "metering", workspace: scopedWs })}
+                        active={route.view === "metering"}
+                      />
+                      <SidebarLink
+                        id="settings"
+                        label={t("nav.globalConfig")}
+                        hrefUrl={href({ view: "settings" })}
+                        active={route.view === "settings"}
+                      />
+                    </>
                   ) : null}
                   {activeCluster
                     ? catResources.map((r) => (
@@ -1043,34 +1149,21 @@ function Sidebar({
         })}
       </nav>
 
-      {/* Pinned macOS Footer: Role + Identity + Language / Theme / Terminal / Settings */}
+      {/* Compact Volcengine-style Sidebar Footer with cluster/version info & collapse toggle */}
       <div className="sidebar-foot">
         <div className="sidebar-foot-meta" title={`${footTitle} — ${footSubParts.join(" · ")}`}>
           <div className="sidebar-foot-title-row">
             <span className="sidebar-foot-title">{footTitle}</span>
-            {roleLabel ? (
-              <span className={`role-pill role-${caps.role}`}>{roleLabel}</span>
-            ) : null}
+            {roleLabel ? <span className={`role-pill role-${caps.role}`}>{roleLabel}</span> : null}
           </div>
           <div className="sidebar-foot-sub">{footSubParts.join(" · ")}</div>
         </div>
         <div className="sidebar-foot-actions">
-          <LangToggleButton langMode={langMode} locale={locale} onClick={onCycleLang} />
-          <ThemeToggleButton theme={theme} onClick={onCycleTheme} />
-          <button
-            type="button"
-            className="icon-btn ghost"
-            onClick={fleet.shell.openTerminal}
-            title={t("shell.openTerminal")}
-            aria-label={t("shell.openTerminal")}
-          >
-            <TerminalIcon />
-          </button>
           <a
             className={`icon-btn ghost ${route.view === "settings" ? "active" : ""}`.trim()}
             href={href({ view: "settings" })}
             title={t("shell.settingsTip")}
-            aria-label={t("shell.settings")}
+            aria-label={t("nav.globalConfig")}
           >
             <GearGlyph size={14} />
           </a>

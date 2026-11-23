@@ -93,17 +93,17 @@ $ helm upgrade --install kp ./charts/kp-cluster \
     -f values-prod.yaml --wait
 ```
 
-### 1.4 客户端接入与多独立集群上下文切换
+### 1.4 客户端接入与上下文管理
 
-使用 `kpctl` 操作单集群时无需传 `--cluster`；若同时运维多套独立集群（如北京、上海或 dev/prod），只需配置多个本地上下文即可无缝切换：
+使用 `kpctl` 操作集群时，可通过本地命名上下文保存不同环境（如 dev / prod）或不同账号的端点与工作空间默认配置：
 
 ```bash
-kpctl config set-context bj --server https://kp.bj.example.com --api-key kp_sk_bj --workspace team-a --use
-kpctl config set-context sh --server https://kp.sh.example.com --api-key kp_sk_sh --workspace team-a
+kpctl config set-context dev --server https://kp.dev.example.com --api-key kp_sk_dev --workspace team-a --use
+kpctl config set-context prod --server https://kp.prod.example.com --api-key kp_sk_prod --workspace team-a
 
-kpctl cluster capacity              # 默认查询 bj 集群离散可启动容量
-kpctl devbox list                   # 默认操作 bj 集群（无需传 --cluster）
-kpctl --context sh devbox list      # 单次命令切换至 sh 集群
+kpctl cluster capacity               # 查询当前上下文集群的离散可启动容量
+kpctl devbox list                    # 列出默认上下文工作空间下的开发机
+kpctl --context prod devbox list     # 单次命令切换至 prod 上下文
 ```
 
 ### 1.5 集群边缘可观测采集栈配置（独立部署）

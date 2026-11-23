@@ -31,8 +31,8 @@ means.
 
 ## Contract
 
-- Zero API-server-owned CRDs: the local cluster is exposed directly as a
-  synthetic `Local` cluster (named by `--cluster-name`, default `"local"`).
+- Zero API-server-owned CRDs: the local cluster is exposed directly (named by
+  `--cluster-name`, default `"local"`).
 - Emits, per request, the identity Kubernetes authorizes: `Impersonate-User` and
   `Impersonate-Group` derived from the caller's `*identity.Principal`. The API
   server says who is calling and the cluster's RBAC decides what that may do —
@@ -40,9 +40,10 @@ means.
 - Emits the kind table and the OpenAPI document generated from it. A kind missing
   from the table is invisible to `kpctl schema`, the console and MCP even though
   the cluster serves it, which is why adding a kind is a change here too.
-- Stateless: holds only an in-memory inventory informer cache (`inventory`),
-  in-memory login sessions (`auth`), and a 24-hour in-memory idempotency cache
-  (`idempotency.go`).
+- Zero external DB: holds an in-memory inventory informer cache (`inventory`),
+  stateless/in-memory login sessions (`auth`), a 24-hour in-memory idempotency
+  cache (`idempotency.go`), and persists managed users in Kubernetes
+  `Secret <state-namespace>/kp-managed-users` (`user_store_k8s.go`).
 
 ## Shape
 

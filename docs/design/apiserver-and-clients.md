@@ -77,15 +77,15 @@ graph TB
 
 ### 3.1 确定性 CLI（`kpctl`）与内置 MCP Server
 
-1. **Agent-First 确定性 CLI**：在管道或 `KP_AGENT=1` 下自动关闭交互与 ANSI 色彩，统一输出 JSON 与 `{"code","message","hint","retryable"}` 结构化自愈错误（可重试错误退出码 `75`），支持 `kpctl schema {kind}`、`--help-json`、`--wait` 与 `--request-id`；支持 `kpctl config set-context / use-context` 在多个独立单集群间切换。
+1. **Agent-First 确定性 CLI**：在管道或 `KP_AGENT=1` 下自动关闭交互与 ANSI 色彩，统一输出 JSON 与 `{"code","message","hint","retryable"}` 结构化自愈错误（可重试错误退出码 `75`），支持 `kpctl schema {kind}`、`--help-json`、`--wait` 与 `--request-id`；支持 `kpctl config set-context / use-context` 管理多套端点或账号上下文。
 2. **内置标准 MCP Server（`kpctl mcp serve`）**：一键向 Claude Code、Cursor、Codex 暴露容量探测、开发机/训练/推理/沙箱/RL 编排与日志检索工具。
 
 ### 3.2 内嵌 Web 控制台（`web/`）
 
 编译期内嵌至 `kp-apiserver` 单一二进制（`--enable-console=true`），采用**去顶部栏的左侧边栏优先（Sidebar-First）布局**，配套全新 KubePort 几何品牌标识与独立登录页：
 
-- **独立登录页**：未登录或会话过期时仅呈现居中登录卡片（支持账号密码 / OIDC SSO 与 API Key 标签切换），不渲染侧边栏、命令面板或终端抽屉。
-- **统一左侧可折叠边栏**：集成品牌标识、**工作空间选择器**、快捷搜索（`⌘K` 命令面板）、主导航域以及底部工具区（实时刷新控制、Web 终端、深浅主题、中英文切换与账号入口）。
+- **独立登录页**：未登录或会话过期时仅呈现居中登录卡片（支持账号密码 / OIDC SSO、API Key 标签切换与已保存账号一键切回），不渲染侧边栏、命令面板或终端抽屉。
+- **统一左侧可折叠边栏**：集成品牌标识、**工作空间选择器**、主导航域以及底部工具区（深浅主题、中英文切换与多账号切换菜单；全局命令面板通过 `⌘K` 快捷键唤起，集群元数据收敛展示于「全局配置」）。
 - **语义化 `/v1` 负载创建**：开发机、训练任务与推理服务均提供全页向导式创建（通过 `kp-apiserver` 标准 `/v1/workspaces/{ws}/{collection}` REST 接口提交）。
 
 | 导航域 | 侧边栏入口与子标签 | 对应后端 CRD 与能力 |

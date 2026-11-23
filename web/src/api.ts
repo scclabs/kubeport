@@ -43,7 +43,6 @@ export interface Cluster {
   name: string;
   displayName: string;
   region: string;
-  connectMode: "Local" | string;
   phase: string;
   kubernetesVersion?: string;
   enabledCapabilities?: string[];
@@ -118,7 +117,6 @@ export interface ManagedUser {
   email?: string;
   role: ManagedUserRole | string;
   workspaces?: string[];
-  clusters?: string[];
   groups?: string[];
   disabled?: boolean;
   createdAt?: string;
@@ -131,7 +129,6 @@ export interface ManagedUserInput {
   email?: string;
   role?: ManagedUserRole;
   workspaces?: string[];
-  clusters?: string[];
   password?: string;
   disabled?: boolean;
 }
@@ -167,10 +164,9 @@ export interface Whoami {
   groups?: string[];
   workspaces?: string[];
   workspaceRoles?: Record<string, string>;
-  clusters?: string[];
 }
 
-/** MetricTotal is one metered usage metric, summed across the cluster or fleet. */
+/** MetricTotal is one metered usage metric, summed across the cluster. */
 export interface MetricTotal {
   metric: string;
   /** Decimal strings, not numbers, to avoid floating-point drift in metered totals. */

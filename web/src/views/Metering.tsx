@@ -180,11 +180,6 @@ function UsageStatsTab({
     );
   }, [from, to, workspace, window.data?.totals.length, fleet.shell, t]);
 
-  const maxRecords = Math.max(
-    1,
-    ...(window.data?.clusters ?? []).map((c) => c.recordCount),
-  );
-
   const specRows = window.data?.byInstanceType ?? [];
 
   return (
@@ -245,7 +240,7 @@ function UsageStatsTab({
           {window.data.errors?.length ? (
             <Notice
               kind="error"
-              message="Some clusters could not be read, so these totals are incomplete."
+              message={t("metering.noRecordsTitle")}
               hint={window.data.errors.join(" · ")}
             />
           ) : null}
@@ -320,69 +315,6 @@ function UsageStatsTab({
                 </tbody>
               </table>
             </div>
-          </div>
-
-          {/* Per-Cluster Summary */}
-          <div className="ve-table-box">
-            <table className="mac-table">
-              <thead>
-                <tr>
-                  <th>{t("metering.colCluster")}</th>
-                  <th style={{ width: 180 }}>{t("metering.colRecords")}</th>
-                  <th>{t("metering.colUsage")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {window.data.clusters.length === 0 || window.data.totals.length === 0 ? (
-                  <tr className="ve-empty-row">
-                    <td colSpan={3} className="ve-empty-cell">
-                      <Empty
-                        flat
-                        title={t("metering.noRecordsTitle")}
-                        tips={[t("metering.noRecordsBody")]}
-                      />
-                    </td>
-                  </tr>
-                ) : (
-                  window.data.clusters.map((c) => {
-                    const pct =
-                      c.recordCount > 0 ? Math.max(6, Math.round((c.recordCount / maxRecords) * 100)) : 0;
-                    return (
-                      <tr key={c.cluster}>
-                        <td className="mono">{c.cluster}</td>
-                        <td>
-                          <div className="usage-bar-cell">
-                            <span className={`mono ${c.recordCount === 0 ? "cell-zero" : ""}`.trim()}>
-                              {c.recordCount}
-                            </span>
-                            <span className="usage-bar-track">
-                              <span className="usage-bar-fill" style={{ width: `${pct}%` }} />
-                            </span>
-                          </div>
-                        </td>
-                        <td>
-                          {c.error ? (
-                            <span className="mono" style={{ color: "var(--warning-deep)" }}>
-                              {c.error}
-                            </span>
-                          ) : (
-                            <span className="mono muted">
-                              {(c.totals ?? [])
-                                .map((tot) =>
-                                  tot.amount
-                                    ? `${tot.metric} ${tot.quantity} (${tot.amount} ${tot.currency || "CNY"})`
-                                    : `${tot.metric} ${tot.quantity}`,
-                                )
-                                .join(" · ") || "-"}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
           </div>
         </>
       )}

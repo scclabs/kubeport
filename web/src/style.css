@@ -1664,6 +1664,65 @@ h3 {
   }
 }
 
+/* Minimal Overview Layout (`概览`) */
+.ov-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.ov-quick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--elevated);
+  border: 1px solid var(--hairline);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.ov-quick-card:hover {
+  border-color: var(--ve-blue);
+  background: var(--surface);
+}
+.ov-quick-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ov-quick-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--mute);
+}
+.ov-quick-arrow {
+  transition: transform 140ms ease, color 140ms ease;
+}
+.ov-quick-card:hover .ov-quick-arrow {
+  color: var(--ve-blue);
+  transform: translateX(2px);
+}
+.ov-quick-desc {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--mute);
+}
+.ov-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 18px;
+  align-items: start;
+}
+.ov-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
 /* ---- Volcengine MLP Dashboard (`概览页`) --------------------------------- */
 
 .mlp-dashboard-scroll {
@@ -4324,6 +4383,8 @@ textarea:focus-visible {
   .mlp-hero-grid.active-2 {
     grid-template-columns: 1fr;
   }
+  .ov-quick-grid,
+  .ov-columns,
   .mlp-bento-columns,
   .ve-global-config-layout {
     grid-template-columns: 1fr;

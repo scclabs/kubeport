@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/scclabs/kubeport/apiserver/api"
@@ -91,6 +92,10 @@ type Config struct {
 	// LocalConfig is the Kubernetes REST config of the single cluster served
 	// by this gateway. Required.
 	LocalConfig *rest.Config
+	// StateNamespace is the Kubernetes namespace where kp-apiserver persists
+	// cluster-backed state Secrets (such as managed users). Defaults to
+	// "kubeport-system".
+	StateNamespace string
 	// BrandName overrides the platform brand name reported by /v1/version.
 	// Empty defaults to "kubeport".
 	BrandName string
@@ -158,7 +163,12 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 		localCfg.Burst = 100
 	}
 
-	users := newUserStore()
+	var users *userStore
+	if k8sClient, err := kubernetes.NewForConfig(localCfg); err == nil {
+		users = newUserStoreWithK8s(k8sClient, cfg.StateNamespace, log)
+	} else {
+		users = newUserStore()
+	}
 	prices := newSpecPriceStore()
 
 	// Fail closed: apiserver/auth refuses to build without a key store unless

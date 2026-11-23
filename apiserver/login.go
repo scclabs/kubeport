@@ -56,11 +56,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 	if err != nil {
-		writeErr(w, api.BadRequest("unreadable request body", "send {\"user\":\"alice@acme\",\"password\":\"...\"}"))
+		writeErr(w, api.BadRequest("unreadable request body", "send {\"user\":\"alice\",\"password\":\"...\"}"))
 		return
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
-		writeErr(w, api.BadRequest("request body is not JSON", "send {\"user\":\"alice@acme\",\"password\":\"...\"}"))
+		writeErr(w, api.BadRequest("request body is not JSON", "send {\"user\":\"alice\",\"password\":\"...\"}"))
 		return
 	}
 

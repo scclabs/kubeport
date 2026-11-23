@@ -87,7 +87,7 @@ func LoadAccounts(path string) ([]Account, error) {
 func (a *Account) validate() error {
 	a.Name = strings.TrimSpace(a.Name)
 	if a.Name == "" {
-		return errors.New("auth: an account needs a name (user@tenant)")
+		return errors.New("auth: an account needs a username")
 	}
 	hash := strings.TrimSpace(a.PasswordHash)
 	if !strings.HasPrefix(hash, "$2") {

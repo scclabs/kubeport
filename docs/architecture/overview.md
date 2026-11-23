@@ -16,14 +16,14 @@
    - **算存状态正交解耦与硬件拓扑保真**：计算 Pod 是瞬态载体，持久化锚点为系统盘 PVC、静态根隔离并行卷（`SharedVolume`）与两阶段原子校验落盘的 `Catalog`；精确建模节点离散可启动槽位（`Startable`）、大容量 `/dev/shm`、cgroup v2 `CPUSet` 绑核、统一 `kube-scheduler` 单调度器与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort` 借用 / `PodGroup` 成组准入 / TAS 拓扑亲和 / 跨负载抢占、[LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片。
 4. **单仓零横向耦合与清晰的上下层边界**
    - 源码层通过 `depguard` 与 `test/boundary` 严禁 `modules/*` 间横向 `import`，每个领域仅通过 `apis/` CRD 契约解耦；
-   - **多集群聚合留给上层业务系统或客户端上下文**：KubePort 本身专注把单集群做到极致简单可靠。多套独立集群可直接通过 `kpctl config set-context / use-context` 客户端切换，或由上层商业产品/平台通过统一 `/v1` REST API 自行聚合。
+   - **纯粹单集群设计**：KubePort 专注把单集群做到极致简单可靠，不内置多集群联邦控制面或反向隧道，所有对外能力通过统一 `/v1` REST API 交付。
 
 ### 1.1 底座与上层商业产品两层职责定位
 
 | 架构层次 | 承载形态 | 核心职责（应该做） | 明确边界（严禁下沉） | 典型使用方 |
 | :--- | :--- | :--- | :--- | :--- |
-| **层 1 · 单集群算力底座与私有化交付（KubePort）** | `charts/kp-cluster`（11 个 Operator + 无状态 `kp-apiserver`） | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；单一 `Workspace` 隔离、`spec.cohort` Kueue 共享借用与 `:suspend`/`:unsuspend` 保盘冻结；内置用户管理（`/v1/users`）、按规格参考定价（`/v1/pricing`）与用量成本统计（`/v1/metering`）；不透明 `externalLabels` 透传、归一化 `diagnosisCode`、可配置 `--brand-name`/`--cli-binary` 与纯物理 `UsageRecord` 72h Outbox 导出（`/v1/metering/records`） | 严禁内置跨集群联邦数据库/隧道、多级商业分销组织树、公有云支付钱包、余额、优惠券、发票或复杂计费逻辑 | 内部多团队共享集群、企业私有化部署、垂直 AI 平台、独立算力集群交付 |
-| **层 2 · 商业产品与多集群聚合层（独立上层系统）** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com` AI 训推平台） | 跨多套独立 KubePort 集群的聚合路由、自身平台主/子账号与组织树、资源池/存储目录级授权、复式账本与按秒精确计费/子账号消费配额、硬件故障自动免单与欠费保盘冻结；仅通过标准 `/v1` REST API 对接各集群 `kp-apiserver` | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 公有云产品与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
+| **层 1 · 单集群算力底座与私有化交付（KubePort）** | `charts/kp-cluster`（11 个 Operator + 无状态 `kp-apiserver`） | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；单一 `Workspace` 隔离、`spec.cohort` Kueue 共享借用与 `:suspend`/`:unsuspend` 保盘冻结；内置用户管理（`/v1/users`）、按规格参考定价（`/v1/pricing`）与用量成本统计（`/v1/metering`）；不透明 `externalLabels` 透传、归一化 `diagnosisCode`、可配置 `--brand-name`/`--cli-binary` 与纯物理 `UsageRecord` 72h Outbox 导出（`/v1/metering/records`） | 严禁内置外部联邦数据库/隧道、多级商业分销组织树、公有云支付钱包、余额、优惠券、发票或复杂计费逻辑 | 内部多团队共享集群、企业私有化部署、垂直 AI 平台、独立算力集群交付 |
+| **层 2 · 商业产品业务层（独立上层系统）** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com` AI 训推平台） | 自身平台主/子账号与组织树、资源池/存储目录级授权、复式账本与按秒精确计费/子账号消费配额、硬件故障自动免单与欠费保盘冻结；仅通过标准 `/v1` REST API 对接 `kp-apiserver` | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 公有云产品与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
 
 ## 2. 单集群极简三层架构拓扑（`charts/kp-cluster` + `api.enabled=true`）
 
@@ -33,8 +33,8 @@
 graph TB
     subgraph "调用方：研发团队、AI Agent 与上层业务平台"
         direction LR
-        ThirdParty["上层业务平台 / 多集群门户<br/>(对接各集群 /v1 RESTful JSON + OpenAPI 3.1)"]
-        WebCLI["内嵌 Web 控制台 + kpctl CLI / MCP<br/>(多独立集群通过 kpctl config use-context 切换)"]
+        ThirdParty["上层业务平台 / 垂直 SaaS<br/>(对接 /v1 RESTful JSON + OpenAPI 3.1)"]
+        WebCLI["内嵌 Web 控制台 + kpctl CLI / MCP<br/>(通过 kpctl config 管理端点与账号上下文)"]
     end
 
     subgraph "单集群一体化交付：charts/kp-cluster (零外部 DB · 零反向隧道)"

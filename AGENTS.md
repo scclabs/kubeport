@@ -144,5 +144,5 @@ invent its fields.
 Source is private; artifacts are public: `ghcr.io/scclabs/kubeport/{component}:{tag}` and Helm
 `oci://ghcr.io/scclabs/charts/kp-cluster`. Consumers set `GOPRIVATE=github.com/scclabs/*` and
 authenticate to GHCR. Client config is `~/.kubeport/config.yaml` (0600); `KP_API_KEY`,
-`KP_SERVER` (or legacy `KP_HUB_URL`), `KP_CLUSTER` and `KP_WORKSPACE` override it per process, which is how parallel
-agents target different workspaces or clusters without racing on the file.
+`KP_SERVER` and `KP_WORKSPACE` override it per process, which is how parallel
+agents target different workspaces without racing on the file.

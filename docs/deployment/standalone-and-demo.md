@@ -1,6 +1,6 @@
 # 部署指南（一）：单集群一体化部署、边缘底座配置与第三方标准对接指南
 
-本指南面向**部署 KubePort 云原生 AI 算力底座并将其统一 REST API 对接至内部研发团队、垂直 SaaS 或上层多集群业务平台**的架构师与运维团队。
+本指南面向**部署 KubePort 云原生 AI 算力底座并将其统一 REST API 对接至内部研发团队、垂直 SaaS 或上层业务平台**的架构师与运维团队。
 
 KubePort 采用**极简无状态单集群一体化部署**，同时面向**私有化部署**与**上层公有云 API 对接**两种场景：在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster` 并开启 `api.enabled=true`，**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**即可开箱获得完整的 11 个自治 Operator（30 个 CRD）、Google AIP `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS（`/.well-known/jwks.json`）及 `kpctl` / MCP 接入：
 - **私有化部署（内置 Web 控制台，`api.enableConsole=true`）**：开箱提供平台管理员（管理 `Workspace`、受管用户 `/v1/users`、规格参考定价 `/v1/pricing` 与集群基础设施）与普通用户两级控制台，以及按规格定价驱动的使用情况统计（`/v1/metering`）；
@@ -119,7 +119,7 @@ kpctl --context sh devbox list      # 单次命令切换至 sh 集群
 
 ## 2. 第三方业务平台如何对接 KubePort 标准 REST 接口？
 
-第三方 SaaS 或自建多集群算力平台只需按集群对接 HTTPS REST 地址与 API Key / OIDC 凭证（实时契约请以运行实例暴露的 `GET /v1/openapi.json` 为准，完整规范见 [全功能 REST API 参考规范](./api-integration-reference.md)）：
+第三方 SaaS 或自建算力平台只需对接 HTTPS REST 地址与 API Key / OIDC 凭证（实时契约请以运行实例暴露的 `GET /v1/openapi.json` 为准，完整规范见 [全功能 REST API 参考规范](./api-integration-reference.md)）：
 
 - **身份与元数据**：`GET /v1/version`、`GET /v1/kinds`、`GET /v1/openapi.json`、`GET /v1/whoami`、`GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）；
 - **集群与离散容量**：`GET /v1/clusters`、`GET /v1/clusters/{cluster}`、`GET /v1/clusters/{cluster}/inventory`、`GET /v1/inventory`；

@@ -3,14 +3,14 @@
 **KubePort** 是一套从计算机系统与大规模分布式调度**第一性原理**构建的云原生 AI 算力基础设施单仓（Modular Monorepo）。`kp-apiserver` 同时面向**私有化部署**（内置 Web 控制台、单一 `Workspace` 多租户治理、用户管理及按规格参考定价使用统计）与**对外 API 交付**（供上层公有云/商业产品无头对接，原始物理计量流水不含商业计费），坚持**极简无状态单集群交付与单一 `Workspace` 隔离模型**：
 
 - **单一部署形态：单集群一体化部署（零外部数据库 · 零反向隧道）**——在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可开箱获得 **11 个零横向耦合的自治 Operator 执行引擎 + 无状态 REST API 服务与内嵌 Web 控制台（`kp-apiserver`）+ 基于 Ed25519 STS 离线验签的直连边缘数据面**；
-- **统一租户/项目原语：单一 `Workspace`**——每个 `Workspace` 对应一个 Kubernetes Namespace、RBAC 成员权限、资源池/存储池白名单、配额上限、Kueue 借用共享组（`spec.cohort`）以及上层商业元数据透传（`spec.externalLabels`）。多集群聚合、跨集群计费或分级代理商组织树由上层业务平台或客户端多上下文（`kpctl config set-context / use-context`）自然承接。
+- **统一租户/项目原语：单一 `Workspace`**——每个 `Workspace` 对应一个 Kubernetes Namespace、RBAC 成员权限、资源池/存储池白名单、配额上限、Kueue 借用共享组（`spec.cohort`）以及上层商业元数据透传（`spec.externalLabels`）。
 
 ## 核心架构定位与唯一对外集成入口
 
 1. **双场景无状态单集群 API Server + 内嵌控制台（`kp-apiserver`，通过 `charts/kp-cluster` `api.enabled=true` 部署）**
    - **私有化部署（内置 Web 控制台）**：支持两级平台权限——**平台管理员（`platform_admin`）**统一管理 `Workspace`、用户账号（`/v1/users`）、按规格参考定价（`/v1/pricing`）与集群基础设施；**普通用户（`user`）**在授权 `Workspace` 内依 `owner`/`admin`/`member`/`viewer` RBAC 使用开发机、训练、推理、沙箱与存储服务，并通过 `/v1/metering` 查看按实例规格汇总的消耗与估算费用（`byInstanceType`）；
    - **对外提供无头 REST API（供上层公有云产品对接）**：可通过 `--enable-console=false` 关闭控制台，对外暴露 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + OpenAPI 3.1（`GET /v1/openapi.json`）、15 分钟 Ed25519 STS 签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）、不透明业务标签透传（`externalLabels`）以及**不含定价字段的纯物理计量 Outbox（`/v1/metering/records`）**；
-   - **极简零外置依赖**：无需 PostgreSQL、Redis、Kafka、`ManagedCluster` CRD 或反向隧道；多套独立集群可直接通过 `kpctl config set-context / use-context` 客户端切换，或由上层业务平台通过统一 REST `/v1` 契约聚合。
+   - **极简零外置依赖**：无需 PostgreSQL、Redis、Kafka、`ManagedCluster` CRD 或反向隧道；专注单集群开箱即用与标准 REST `/v1` 契约。
 2. **自治执行面与直连数据面（`charts/kp-cluster` 11 个模块 Operator）**
    - 11 个 `*.scclabs.dev/v1alpha1` 模块化 Operator（共 30 个 CRD）负责算存编排与集群内零信任隔离（底层 `kube-apiserver` 不对外暴露）；
    - SSH、在线推理、流式文件与日志/指标大带宽流量直连集群边缘网关，旁路 API Server 零中转瓶颈。

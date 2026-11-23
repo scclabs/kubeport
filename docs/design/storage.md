@@ -15,12 +15,6 @@
 | **4. 平台公共数据只读池** | `PublicData` (`pdata`) | Cluster（向全租户空间投影） | `ReadOnlyMany` 并行存储公共区 | 集群全局仅存单份物理副本（开源基座权重与公开数据集），以内核级 `readOnly: true` 投影至各租户命名空间，零配额占用且防训练脚本误删 |
 | **5. 对象存储直挂** | `ObjectMount` (`omount`) | Namespaced | `ReadWriteMany` / `ReadOnlyMany`（[GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar / [JuiceFS CSI](https://juicefs.com/docs/csi/guide/configurations/)） | 租户 AK/SK 留在本空间 Secret 不外泄（公有只读桶可省略 Secret 匿名挂载）、业务主容器零 `SYS_ADMIN` FUSE 特权、支持可选本地磁盘缓存（`cacheSizeGiB`）、内存上限（`memoryLimitMB`）与透传参数（`extraArgs`） |
 
-### 1.1 可选多集群扩展：存储亲和分类与前置校验（Fail-Fast）
-
-上述 5 类存储卷均直接在本集群内就地编排挂载，通过 `Workspace` 隔离边界与静态 PV 根路径下沉保证跨工作空间零越权访问。若上层业务系统需要跨多集群数据共享，推荐使用对象存储（`ObjectMount`）：
-- **`GLOBAL_S3`（跨集群全局卷 → 映射集群内 `ObjectMount`）**：不绑定特定 `cluster_id`，允许被同一 `Workspace` 下任意物理集群队列（`Queue`）提交的工作负载挂载；Sync Engine 按需在目标集群自动物化同空间 `ObjectMount`；
-- **`CLUSTER_LOCAL`（集群本地高速卷 → 映射 `SharedVolume` GPFS/Lustre/CephFS、`CloudDisk`、`PublicData` 或本地 PVC）**：强绑定创建时指定的 `cluster_id`。当客户端向 `kp-apiserver` 提交工作负载时，若所选 `Queue` 锚定的集群与任一挂载的 `CLUSTER_LOCAL` 卷所在集群不一致，上层协调阶段直接同步返回 **`400 INVALID_ARGUMENT`**（Fail-Fast），绝不产生无法调度的僵尸任务。
-
 ## 2. 源码目录布局与跨命名空间投影架构
 
 ```text

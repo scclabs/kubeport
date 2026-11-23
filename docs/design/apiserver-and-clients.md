@@ -93,7 +93,7 @@ graph TB
 | **概览** | 集群欢迎栏、快速入门/深度使用三列卡片、GPU/节点/负载 KPI 与资源组可启动槽位 | `ResourcePool` 容量、`/v1/inventory` 离散可启动槽位、`DevBox`/`TrainJob`/`InferService` 快照 |
 | **负载** | `开发机`、`训练任务`、`推理服务` | `DevBox`、`TrainJob`、`InferService` 全生命周期、`/v1` 语义化创建、`:logs`、`:commitImage`/`:resize`、`:scale`/`:rollout` |
 | **实验性**（默认隐藏） | `强化学习`、`AI 沙箱`（`沙箱申请`/`沙箱池`/`沙箱实例`） | 标记为**实验性**，默认关闭；需用户在「全局配置 → 实验性功能」中显式开启后方在侧边栏、命令面板与概览中显示（`RLJob`、`SandboxClaim`、`:exec`/`:release`、`SandboxPool`、`Sandbox`） |
-| **资产** | `镜像中心`、`模型仓库`、`存储挂载` | `ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`Model`/`Dataset`/`PublicData`、`SharedVolume`/`CloudDisk`/`ObjectMount` |
+| **存储** | `镜像中心`、`模型仓库`、`数据集`、`存储挂载` | `ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`Model`/`Dataset`/`PublicData`、`SharedVolume`/`CloudDisk`/`ObjectMount` |
 | **资源** | `队列管理`、`资源组`（`资源组`/`实例规格`）、`工作空间`、`用户管理`（仅平台管理员可见） | Kueue `Queue`、`ResourcePool`、`InstanceType`、单一 `Workspace`（含 `spec.cohort` 与成员/配额管理）、`/api/v1/users` 受管用户管理 |
 | **管理** | `全局配置`、`用量与定价`（`使用情况统计` / `规格定价管理`）、`接入网关` | 账号/SSO/API Key、实验性功能开关、中英文与深浅主题、按规格用量统计与估算费用（`byInstanceType`）、`/v1/pricing` 规格参考定价管理、`SSHKey`/`SSHRoute`/`SSHGateway`/`UsageRecord` |
 

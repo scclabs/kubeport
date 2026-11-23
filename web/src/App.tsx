@@ -2,7 +2,7 @@
  * KubePort Console Shell (Sidebar-First Layout):
  *   - Unified collapsible Left Product Sidebar (224px expanded / 56px icon rail)
  *     containing the KubePort brand mark, workspace scope switcher, quick search
- *     (`⌘K`), domain navigation (`负载`, optional `实验性`, `资产`, `资源`, `管理`),
+ *     (`⌘K`), domain navigation (`负载`, optional `实验性`, `存储`, `资源`, `管理`),
  *     and bottom utility/account controls (live telemetry toggle, Web Terminal,
  *     theme, language, collapse toggle, and user profile).
  *   - Full-height right content canvas with zero top-bar chrome overhead.
@@ -858,7 +858,7 @@ function Sidebar({
           </div>
         ) : null}
 
-        {/* 3. 资产 */}
+        {/* 3. 存储 */}
         {activeCluster ? (
           <div className="nav-group">
             {renderGroupTitle("assets")}

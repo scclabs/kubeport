@@ -28,10 +28,13 @@ export default defineConfig({
     },
   },
   server: {
-    // `make web-dev` with `make run-apiserver` in another shell: forward the API
-    // instead of asking the developer to fight CORS.
+    // `make web-dev` with `make run-apiserver` in another shell: forward the
+    // canonical `/v1`, legacy `/api`, and `/.well-known` routes instead of
+    // asking the developer to fight CORS.
     proxy: {
+      "/v1": { target: "http://127.0.0.1:8080", changeOrigin: true, ws: true },
       "/api": { target: "http://127.0.0.1:8080", changeOrigin: true, ws: true },
+      "/.well-known": { target: "http://127.0.0.1:8080", changeOrigin: true },
     },
   },
 });

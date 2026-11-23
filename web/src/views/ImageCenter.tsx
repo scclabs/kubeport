@@ -126,8 +126,8 @@ export function Builds({
     if (!workspace) {
       setFormError(
         zh
-          ? "请先在顶部切换栏选择一个工作空间：镜像构建需在租户命名空间内执行"
-          : "Select a workspace in the top bar: image builds run inside the tenant's build namespace",
+          ? "请先在左侧边栏选择一个工作空间：镜像构建需在工作空间命名空间内执行"
+          : "Select a workspace in the sidebar: image builds run inside the workspace namespace",
       );
       return;
     }
@@ -354,7 +354,7 @@ export function Builds({
         <p className="muted" style={{ margin: "10px 0 0", fontSize: 12 }}>
           {zh
             ? `当前工作空间共 ${list.total} 条构建记录（集群 ${cluster}）。提交后由集群内 image 控制器实时调度更新状态。`
-            : `${list.total} build${list.total === 1 ? "" : "s"} in this tenant on ${cluster}. Phase comes live from the cluster controller.`}
+            : `${list.total} build${list.total === 1 ? "" : "s"} in this workspace on ${cluster}. Phase comes live from the cluster controller.`}
         </p>
       ) : null}
     </div>

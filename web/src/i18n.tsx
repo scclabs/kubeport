@@ -86,9 +86,6 @@ const MESSAGES = {
   "shell.cluster": { zh: "集群", en: "Cluster" },
   "shell.clusters": { zh: "算力集群", en: "Clusters" },
   "shell.allClusters": { zh: "全部集群 ({n})", en: "All clusters ({n})" },
-  "shell.tenant": { zh: "租户", en: "Tenant" },
-  "shell.allTenants": { zh: "账号全部租户 ({n})", en: "All tenants ({n})" },
-  "shell.noTenant": { zh: "未绑定租户", en: "No tenant" },
   "shell.workspace": { zh: "项目空间", en: "Workspace" },
   "shell.workspaceFull": { zh: "工作空间", en: "Workspace" },
   "shell.allWorkspaces": { zh: "账号全部资源 ({n})", en: "All workspaces ({n})" },
@@ -112,28 +109,21 @@ const MESSAGES = {
 
   // Roles
   "role.platform_admin": { zh: "超级管理员", en: "Super Admin" },
-  "role.tenant_admin": { zh: "租户管理员", en: "Tenant Admin" },
   "role.user": { zh: "普通用户", en: "Member" },
   "role.platform_admin.desc": {
-    zh: "拥有平台全局权限，可管理所有租户、工作空间、用户、规格定价及集群基础设施",
-    en: "Platform-wide authority across tenants, workspaces, users, spec pricing, and cluster infrastructure",
-  },
-  "role.tenant_admin.desc": {
-    zh: "拥有所管租户权限，可管理租户内的用户、工作空间与配额",
-    en: "Delegated admin for assigned tenant(s): manage users, workspaces, and quotas",
+    zh: "拥有平台全局权限，可管理所有工作空间、用户、规格定价及集群基础设施",
+    en: "Platform-wide authority across workspaces, users, spec pricing, and cluster infrastructure",
   },
   "role.user.desc": {
-    zh: "拥有授权工作空间权限，可管理常规计算、沙箱、存储与模型负载",
-    en: "Workspace member: manage workloads, sandboxes, storage, models, and images",
+    zh: "拥有授权工作空间权限，可管理常规计算、存储、模型与镜像负载",
+    en: "Workspace member: manage workloads, storage, models, and images",
   },
 
-  // Top-level Navigation (aligned 1:1 with Volcengine MLP domains)
+  // Top-level Navigation
   "nav.overview": { zh: "概览页", en: "Overview" },
   "nav.overviewL1": { zh: "概览页", en: "Overview" },
   "nav.overviewShort": { zh: "总览", en: "Overview" },
   "nav.productTitle": { zh: "机器学习平台", en: "ML Platform" },
-  "nav.tenants": { zh: "租户管理", en: "Tenants" },
-  "nav.myTenant": { zh: "所属租户", en: "My Tenant" },
   "nav.users": { zh: "用户管理", en: "Users" },
   "nav.workspaces": { zh: "工作空间", en: "Workspaces" },
   "nav.resourcepools": { zh: "资源组", en: "Resource Groups" },
@@ -289,16 +279,6 @@ const MESSAGES = {
     en: "Organize model versions, datasets, parallel volumes, and object storage mounts shared across DevBoxes, training, and serving.",
   },
   "overview.deepDataCta": { zh: "浏览模型仓库", en: "Open Models" },
-
-  "overview.deepFleetSpeed": { zh: "跨可用区调度", en: "Multi-Cluster" },
-  "overview.deepFleetShortTitle": { zh: "联邦路由队列", en: "Routing Queues" },
-  "overview.deepFleetShortSub": { zh: "逻辑队列锚定物理集群，业务零改造", en: "Bind workspace queues to target clusters" },
-  "overview.deepFleetTitle": { zh: "全局工作空间 ｜ 跨集群确定性路由队列", en: "Global Workspaces ｜ Fleet Routing Queues" },
-  "overview.deepFleetDesc": {
-    zh: "将工作空间逻辑队列绑定至指定算力集群与资源组，保障卡数与弹性借用配额统一治理，业务提交任务无需硬编码集群。",
-    en: "Map logical workspace queues to physical cluster resource groups with guaranteed and burst GPU quotas.",
-  },
-  "overview.deepFleetCta": { zh: "管理路由队列", en: "Manage Queues" },
 
   "overview.viewDetail": { zh: "查看详情", en: "View list" },
   "overview.quickGuide": { zh: "快速指引", en: "Quick Guides" },
@@ -475,90 +455,18 @@ const MESSAGES = {
   "common.yes": { zh: "是", en: "yes" },
   "common.no": { zh: "否", en: "no" },
 
-  // Tenants Management View (Layer 1 CRD & Layer 2 Federated)
-  "tenants.title": { zh: "租户列表", en: "Tenants" },
-  "tenants.myTitle": { zh: "所属租户", en: "My Tenant" },
-  "tenants.subtitle": {
-    zh: "共 {n} 个租户 · 管理租户隔离边界、租户管理员、允许资源组与配额上限",
-    en: "{n} tenants · manage organizational isolation, delegated admins, allowed resource groups, and quotas",
-  },
-  "tenants.subtitleFleet": {
-    zh: "共 {n} 个联邦租户 · 统一管理租户管理员、允许资源组与跨集群挂起/恢复",
-    en: "{n} federated tenants · manage tenant admins, allowed resource groups, and cross-cluster suspend/resume",
-  },
-  "tenants.readonlySub": {
-    zh: "租户管理员只读视图 · 如需调整配额或资源组白名单请联系超级管理员",
-    en: "Read-only view for Tenant Admins · contact a Super Admin to adjust quotas or allowed pools",
-  },
-  "tenants.l1Hint": {
-    zh: "当前运行在单集群模式，通过本地 Tenant CRD 提供扁平化组织隔离与租户管理员委派；可前往「用户管理」与「工作空间」维护租户成员与项目空间。",
-    en: "Running in standalone mode using local Tenant CRDs for flat organizational isolation and Tenant Admin delegation.",
-  },
-  "tenants.search": { zh: "输入租户名称、管理员或 Cohort 以搜索", en: "Search tenants, admins, cohort…" },
-  "tenants.searchFleet": { zh: "输入租户标识、管理员或资源组以搜索", en: "Search slug, admins, resource groups…" },
-  "tenants.newBtn": { zh: "创建租户", en: "Create Tenant" },
-  "tenants.metricTotal": { zh: "租户总数", en: "Total tenants" },
-  "tenants.metricActive": { zh: "运行中租户", en: "Active" },
-  "tenants.metricSuspended": { zh: "已挂起", en: "Suspended" },
-  "tenants.metricWorkspaces": { zh: "关联工作空间", en: "Workspaces" },
-  "tenants.colAdmins": { zh: "租户管理员", en: "Tenant Admins" },
-  "tenants.colPools": { zh: "允许资源组", en: "Allowed Pools" },
-  "tenants.colWorkspaces": { zh: "工作空间", en: "Workspaces" },
-  "tenants.colGPUs": { zh: "GPU 配额", en: "GPUs" },
-  "tenants.colCohort": { zh: "Kueue Cohort", en: "Cohort" },
-  "tenants.createFleetTitle": { zh: "创建联邦租户", en: "Create Federated Tenant" },
-  "tenants.createFleetSub": {
-    zh: "写入 Hub Store（POST /v1/tenants），配置租户管理员与允许使用的资源组白名单",
-    en: "Persists to Hub Store (POST /v1/tenants) with delegated tenant admins and allowed resource groups.",
-  },
-  "tenants.slugLabel": { zh: "租户标识 (Slug / ID)", en: "Tenant Slug / ID" },
-  "tenants.createdToast": { zh: "已保存租户 {name}", en: "Saved tenant {name}" },
-  "tenants.deletedToast": { zh: "已删除租户 {name}", en: "Deleted tenant {name}" },
-  "tenants.confirmDelete": {
-    zh: "确认删除租户「{name}」？此操作不可撤销。",
-    en: 'Delete tenant "{name}"? This cannot be undone.',
-  },
-  "tenants.affectedWsToast": {
-    zh: "已{action}租户 {name}（影响工作空间：{ws}）",
-    en: "{action} tenant {name} (affected workspaces: {ws})",
-  },
-  "tenants.viewWorkspaces": { zh: "管理空间", en: "Workspaces" },
-  "tenants.emptyTitle": { zh: "暂无数据", en: "No data" },
-  "tenants.emptyMatch": { zh: "暂无匹配租户", en: "No matching tenants" },
-  "tenants.emptyBody": {
-    zh: "点击左上角「创建租户」建立租户隔离边界，并为其指定租户管理员和资源组白名单。",
-    en: "Create a Tenant to establish organizational isolation, delegated Tenant Admins, and resource group allowlists.",
-  },
-  "tenants.emptyMatchBody": {
-    zh: "请尝试清空搜索关键词或切换状态筛选至「全部」。",
-    en: "Try clearing your search or switching status filter to All.",
-  },
-  "tenants.noPermissionTitle": { zh: "需要超级管理员权限", en: "Super Admin access required" },
-  "tenants.noPermissionBody": {
-    zh: "当前身份（{role}）仅支持管理工作空间内资源，无法访问全局租户管理。",
-    en: "Your current role ({role}) is scoped to workload management and cannot access global Tenant management.",
-  },
-  "tenants.backToWorkloads": { zh: "返回开发机列表", en: "Back to DevBoxes" },
-  "tenants.suspendedToast": { zh: "已挂起租户 {name}", en: "Suspended tenant {name}" },
-  "tenants.resumedToast": { zh: "已恢复租户 {name}", en: "Resumed tenant {name}" },
-  "tenants.switchedToast": { zh: "已切换至租户：{name}", en: "Switched tenant scope: {name}" },
-  "tenants.allSwitchedToast": { zh: "已切换至全部租户视图", en: "Switched to all tenants" },
-
   // Users Management View
   "users.title": { zh: "用户管理", en: "Users" },
   "users.superAdminHint": {
-    zh: "超级管理员可管理全平台用户（超级管理员、租户管理员、普通用户），创建的账号可直接通过账号密码登录控制台与 API。",
-    en: "Super Admins manage users across all tenants and roles (platform_admin, tenant_admin, user). Created accounts can sign in immediately.",
-  },
-  "users.tenantAdminHint": {
-    zh: "租户管理员可管理所属租户内的租户管理员与普通用户，分配工作空间权限并执行重置密码或启停操作。",
-    en: "Tenant Admins manage users within their administered tenant(s), assign workspaces, reset passwords, and enable/disable accounts.",
+    zh: "超级管理员可管理全平台用户（超级管理员与普通用户），创建的账号可直接通过账号密码登录控制台与 API。",
+    en: "Super Admins manage platform users (platform_admin, user). Created accounts can sign in immediately.",
   },
   "users.noPermissionTitle": { zh: "需要管理员权限", en: "Administrator access required" },
   "users.noPermissionBody": {
-    zh: "当前身份（{role}）无法管理用户，请联系租户管理员或超级管理员。",
-    en: "Your current role ({role}) cannot manage users. Contact a Tenant Admin or Super Admin.",
+    zh: "当前身份（{role}）无法管理用户，请联系平台管理员。",
+    en: "Your current role ({role}) cannot manage users. Contact a Platform Admin.",
   },
+  "users.backToWorkloads": { zh: "返回开发机列表", en: "Back to DevBoxes" },
   "users.metricTotal": { zh: "用户总数", en: "Total users" },
   "users.metricActive": { zh: "已启用", en: "Active" },
   "users.metricDisabled": { zh: "已禁用", en: "Disabled" },
@@ -595,41 +503,13 @@ const MESSAGES = {
   "users.resetPasswordToast": { zh: "已重置用户 {name} 的密码", en: "Reset password for {name}" },
   "users.confirmDelete": { zh: "确认删除用户「{name}」？此操作不可撤销。", en: 'Delete user "{name}"? This cannot be undone.' },
   "users.emptyBody": {
-    zh: "点击左上角「创建用户」添加租户管理员或普通研发成员。",
-    en: "Click Create User to add Tenant Admins or workspace members.",
+    zh: "点击左上角「创建用户」添加平台管理员或普通研发成员。",
+    en: "Click Create User to add Platform Admins or workspace members.",
   },
   "users.emptyMatchBody": {
     zh: "请尝试清空搜索关键词或切换筛选条件。",
     en: "Try clearing search keywords or switching filters.",
   },
-
-  // Routing Queues (Layer 2 Fleet)
-  "rq.title": { zh: "联邦路由队列（Layer 2 Routing Queues）", en: "Fleet Routing Queues (Layer 2)" },
-  "rq.subtitle": {
-    zh: "将工作空间逻辑队列名绑定到指定物理集群与资源组，提交任务无需硬编码集群名",
-    en: "Anchor logical workspace queue names to a physical cluster and resource group so workloads route without hardcoding cluster placement",
-  },
-  "rq.l1Notice": {
-    zh: "当前为 Layer 1 单集群模式：调度队列直接由本地 Kueue Queue CRD（下表）驱动。跨集群路由队列（/v1/workspaces/{ws}/routingQueues）在 Layer 2 多集群联邦模式下自动启用。",
-    en: "Layer 1 standalone mode schedules directly via local Kueue Queue CRDs below. Cross-cluster Routing Queues (/v1/workspaces/{ws}/routingQueues) activate in Layer 2 Fleet mode.",
-  },
-  "rq.selectWs": {
-    zh: "请先在左侧边栏选择一个工作空间以管理该空间的联邦路由队列。",
-    en: "Select a workspace in the sidebar to manage its Fleet Routing Queues.",
-  },
-  "rq.addBtn": { zh: "绑定路由队列", en: "Bind Routing Queue" },
-  "rq.name": { zh: "逻辑队列名", en: "Queue Name" },
-  "rq.cluster": { zh: "目标集群", en: "Target Cluster" },
-  "rq.pool": { zh: "资源组 (ResourcePool)", en: "Resource Group" },
-  "rq.guaranteed": { zh: "保障卡数", en: "Guaranteed GPUs" },
-  "rq.burst": { zh: "弹性上限", en: "Burst GPUs" },
-  "rq.priority": { zh: "优先级", en: "Priority Class" },
-  "rq.empty": {
-    zh: "工作空间 {ws} 尚未绑定联邦路由队列。",
-    en: "No fleet routing queues bound for workspace {ws} yet.",
-  },
-  "rq.savedToast": { zh: "已保存路由队列 {name} → {cluster}", en: "Saved routing queue {name} → {cluster}" },
-  "rq.deletedToast": { zh: "已删除路由队列 {name}", en: "Deleted routing queue {name}" },
 
   // Workspaces View
   "ws.title": { zh: "工作空间列表", en: "Workspaces" },
@@ -860,7 +740,6 @@ const MESSAGES = {
   "settings.capL3": { zh: "Layer 3 公有云对接", en: "Layer 3 API" },
   "settings.capRow1": { zh: "单集群自治 CRD、单一 Workspace 多租户隔离与用户管理（平台管理员 / 用户）", en: "Single-Cluster CRDs, Unified Workspace Isolation & User Management (Platform Admin / User)" },
   "settings.capRow2": { zh: "按规格定价管理（/v1/pricing）与精确使用情况统计（/v1/metering）", en: "Per-Spec Pricing Management (/v1/pricing) & Usage Cost Statistics (/v1/metering)" },
-  "settings.capRow3": { zh: "跨集群联邦路由队列与 mTLS 反向隧道纳管", en: "Fleet Routing Queues & mTLS Tunnel Join" },
   "settings.capRow4": { zh: "实时容器日志 (:logs) 与离散可启动库存 (/v1/inventory)", en: "Live Pod Logs (:logs) & Startable Inventory" },
   "settings.capRow5": { zh: "高级监控 Prometheus/VM 与高带宽 SSH/推理数据面", en: "Edge Prometheus/VM & High-BW SSH/Inference Data Plane" },
   "settings.capRow6": { zh: "无头 REST API 与原始物理计量流水（/v1/metering/records）供 Layer 3 公有云对接", en: "Headless REST API & Pure Physical Metering Outbox for Layer 3 Public Cloud" },

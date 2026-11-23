@@ -2,7 +2,7 @@
  * Console entry.
  *
  * React 18's `createRoot`, one `<App>` per document. The shell owns the fleet
- * fetch, the refresh timer and the top bar; the pages are pure functions of
+ * fetch, the refresh timer and the sidebar; the pages are pure functions of
  * the route and that fleet, which is what lets each one re-fetch independently
  * without a store in between.
  */

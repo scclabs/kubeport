@@ -677,7 +677,7 @@ function Policy({
         <Notice
           kind="error"
           message={doc.error?.message ?? `No cluster returned a Workspace named ${workspace}.`}
-          hint={doc.error?.hint ?? "the Workspace CRD lives on the cluster that administers this tenant"}
+          hint={doc.error?.hint ?? "the Workspace CRD lives on the cluster that administers this workspace"}
         />
       </div>
     );
@@ -689,7 +689,7 @@ function Policy({
   const invite = () => {
     const who = name.trim();
     if (!who) {
-      setFormError("enter the member's login identity (name@tenant)");
+      setFormError("enter the member's login identity (e.g. alice@org)");
       return;
     }
     if (!/^[a-z0-9][a-z0-9._@-]*$/i.test(who)) {

@@ -56,6 +56,41 @@ subjects:
     name: {{ $apiName }}
     namespace: {{ .Release.Namespace }}
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $apiName }}-state
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+rules:
+  # Persist managed users across kp-apiserver restarts in Secret kp-managed-users.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["kp-managed-users"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $apiName }}-state
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $apiName }}-state
+subjects:
+  - kind: ServiceAccount
+    name: {{ $apiName }}
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -93,6 +128,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --cluster-name={{ .Values.api.clusterName | default .Release.Name }}
+            - --state-namespace={{ .Release.Namespace }}
             {{- if .Values.api.displayName }}
             - --cluster-display-name={{ .Values.api.displayName }}
             {{- end }}

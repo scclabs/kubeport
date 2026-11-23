@@ -15,7 +15,9 @@ import {
   deleteKind,
   fetchFull,
   listFull,
+  listUsers,
   workspaceOverview,
+  type ManagedUser,
   type WorkspaceOverview,
 } from "../api";
 import { href, navigate } from "../router";
@@ -27,8 +29,8 @@ import {
   CompositeSearch,
   Empty,
   InlineFilterTabs,
+  Metric,
   Notice,
-  PageHead,
   PageHeader,
   Pill,
   StatusBadge,
@@ -88,32 +90,22 @@ export function WorkspaceView({
   };
 
   return (
-    <div className="pane-scroll">
-      <PageHeader
-        title={workspace}
-        breadcrumb={
-          caps.canManageWorkspaces || fleet.workspaces.length > 1
-            ? { label: t("ws.allBtn"), onClick: goBackList }
-            : undefined
-        }
-        subtitle={caps.canManageWorkspaces ? t("ws.detailSub") : t("ws.detailSubReadonly")}
-      />
-      <div className="ve-page-body stack">
-        <Overview workspace={workspace} overview={overview} />
-        {caps.canManageWorkspaces ? (
-          <Policy
-            workspace={workspace}
-            candidates={(overview.data?.clusters ?? []).map((c) => c.cluster)}
-            onDeleted={() => {
-              setWorkspace("");
-              fleet.reload();
-              navigate({ view: "workspace" });
-            }}
-            onUpdated={fleet.reload}
-          />
-        ) : null}
-      </div>
-    </div>
+    <WorkspaceDetail
+      workspace={workspace}
+      primaryCluster={primaryCluster}
+      fleet={fleet}
+      overview={overview}
+      onBack={caps.canManageWorkspaces || fleet.workspaces.length > 1 ? goBackList : undefined}
+      onDeleted={() => {
+        setWorkspace("");
+        fleet.reload();
+        navigate({ view: "workspace" });
+      }}
+      onUpdated={() => {
+        overview.reload();
+        fleet.reload();
+      }}
+    />
   );
 }
 
@@ -130,8 +122,8 @@ function WorkspaceIndex({
   const caps = fleet.capabilities;
   const wsDef = RESOURCE_BY_ID["workspaces"]!;
   const list = useAsync(
-    () => (cluster && caps.canManageWorkspaces ? listFull(cluster, "workspaces") : Promise.resolve([])),
-    [cluster, caps.canManageWorkspaces],
+    () => (cluster ? listFull(cluster, "workspaces") : Promise.resolve([])),
+    [cluster],
   );
   const [creating, setCreating] = useState(false);
   const [inspecting, setInspecting] = useState<Record<string, unknown> | null>(null);
@@ -248,7 +240,7 @@ function WorkspaceIndex({
               ariaLabel={t("ws.search")}
             />
           }
-          onRefresh={cluster && caps.canManageWorkspaces ? () => list.reload() : undefined}
+          onRefresh={cluster ? () => list.reload() : undefined}
           refreshing={list.pending}
         />
 
@@ -452,94 +444,6 @@ function WorkspaceIndex({
   );
 }
 
-function Overview({
-  workspace,
-  overview,
-}: {
-  workspace: string;
-  overview: AsyncState<WorkspaceOverview | undefined>;
-}) {
-  if (overview.pending && !overview.data) {
-    return (
-      <div className="grid clusters">
-        <div className="card">
-          <div className="skeleton" style={{ width: "60%" }} />
-        </div>
-      </div>
-    );
-  }
-  if (overview.error) {
-    return (
-      <Notice
-        kind="error"
-        message={overview.error.message}
-        hint={overview.error.hint ?? overview.error.code}
-      />
-    );
-  }
-  const o = overview.data;
-  if (!o || o.clusters.length === 0) {
-    return (
-      <Empty
-        title="No clusters registered"
-        body="A workspace can only be read once kp-apiserver has synced the cluster."
-      />
-    );
-  }
-  return (
-    <div className="grid clusters">
-      {o.clusters.map((c) => {
-        const entries = Object.entries(c.objects ?? {}).sort(([a], [b]) => a.localeCompare(b));
-        const total = entries.reduce((sum, [, n]) => sum + n, 0);
-        return (
-          <a
-            key={c.cluster}
-            className="card interactive"
-            href={href({ view: "cluster", cluster: c.cluster, workspace })}
-            style={{ display: "block", color: "inherit" }}
-          >
-            <div className="card-head">
-              <div>
-                <span className="card-title" style={{ color: "var(--ve-blue)" }}>
-                  {c.cluster}
-                </span>
-                <div className="card-meta">namespace {o.namespace}</div>
-              </div>
-              {c.ready ? (
-                <Pill label={`${total} objects`} tone="ready" />
-              ) : (
-                <Pill label="not ready" tone="degraded" />
-              )}
-            </div>
-            {c.error ? (
-              <div className="mono" style={{ color: "var(--warning-deep)", marginTop: 8 }}>
-                {c.error}
-              </div>
-            ) : entries.length === 0 ? (
-              <div className="mono muted" style={{ marginTop: 8 }}>
-                0 objects in this namespace
-              </div>
-            ) : (
-              <div className="grid" style={{ gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 8 }}>
-                {entries.map(([kind, n]) => (
-                  <div
-                    key={kind}
-                    className="spread"
-                    style={{ padding: "6px 0", borderBottom: "1px solid var(--hairline-soft)" }}
-                  >
-                    <span className="mono muted">{kind}</span>
-                    <span className="mono">{n}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </a>
-        );
-      })}
-    </div>
-  );
-}
-
 interface WorkspaceMember {
   name: string;
   role: string;
@@ -548,6 +452,7 @@ interface WorkspaceMember {
 
 interface WorkspaceSpec {
   displayName?: string;
+  cohort?: string;
   members?: WorkspaceMember[];
   resourcePools?: string[];
   storagePools?: string[];
@@ -567,18 +472,59 @@ interface WorkspaceDoc {
   spec: WorkspaceSpec;
 }
 
-function Policy({
+const MANUAL_USER_SENTINEL = "__manual__";
+
+function resolveCallerMemberRole(
+  members: WorkspaceMember[],
+  fleet: Fleet,
+  workspace: string,
+): Role | undefined {
+  const fromWhoami = fleet.whoami?.workspaceRoles?.[workspace]?.toLowerCase();
+  if (fromWhoami === "owner" || fromWhoami === "admin" || fromWhoami === "member" || fromWhoami === "viewer") {
+    return fromWhoami;
+  }
+  const cands = [fleet.whoami?.user, fleet.whoami?.principal]
+    .map((v) => (v ?? "").trim().toLowerCase())
+    .filter(Boolean);
+  for (const m of members) {
+    if (cands.includes(m.name.trim().toLowerCase())) {
+      const r = m.role.trim().toLowerCase();
+      if (r === "owner" || r === "admin" || r === "member" || r === "viewer") {
+        return r;
+      }
+    }
+  }
+  return undefined;
+}
+
+function WorkspaceDetail({
   workspace,
-  candidates,
+  primaryCluster,
+  fleet,
+  overview,
+  onBack,
   onDeleted,
   onUpdated,
 }: {
   workspace: string;
-  candidates: string[];
+  primaryCluster: string;
+  fleet: Fleet;
+  overview: AsyncState<WorkspaceOverview | undefined>;
+  onBack?: () => void;
   onDeleted: () => void;
   onUpdated: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, tRes, locale } = useI18n();
+  const zh = locale === "zh";
+  const caps = fleet.capabilities;
+  const candidates = useMemo(() => {
+    const list = (overview.data?.clusters ?? []).map((c) => c.cluster).filter(Boolean);
+    if (list.length === 0 && primaryCluster) {
+      return [primaryCluster];
+    }
+    return list;
+  }, [overview.data, primaryCluster]);
+
   const [version, setVersion] = useState(0);
   const doc = useAsync(async (): Promise<WorkspaceDoc | undefined> => {
     void version;
@@ -593,7 +539,32 @@ function Policy({
     return undefined;
   }, [candidates.join(","), workspace, version]);
 
-  const [name, setName] = useState("");
+  const members = doc.data?.spec.members ?? [];
+  const myRole = useMemo(
+    () => resolveCallerMemberRole(members, fleet, workspace),
+    [members, fleet, workspace],
+  );
+  const canEditPlatformPolicy = caps.canManageWorkspaces;
+  const canManageMembers =
+    canEditPlatformPolicy || myRole === "owner" || myRole === "admin";
+  const canEditOwners = canEditPlatformPolicy || myRole === "owner";
+
+  // Fetch existing system users so platform & workspace admins can pick from a dropdown.
+  const systemUsers = useAsync<ManagedUser[]>(
+    async () => {
+      if (!canManageMembers) return [];
+      try {
+        const res = await listUsers();
+        return res.items ?? [];
+      } catch {
+        return [];
+      }
+    },
+    [canManageMembers, workspace],
+  );
+
+  const [selectedUser, setSelectedUser] = useState("");
+  const [manualName, setManualName] = useState("");
   const [role, setRole] = useState<Role>("member");
   const [formError, setFormError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -609,9 +580,7 @@ function Policy({
 
   useEffect(() => {
     const s = doc.data?.spec;
-    if (!s) {
-      return;
-    }
+    if (!s) return;
     setDisplayName(s.displayName ?? "");
     setResourcePools((s.resourcePools ?? []).join(", "));
     setStoragePools((s.storagePools ?? []).join(", "));
@@ -622,12 +591,22 @@ function Policy({
     setMaxSandboxes(s.quota?.maxSandboxConcurrency ? String(s.quota.maxSandboxConcurrency) : "");
   }, [doc.data]);
 
-  const members = doc.data?.spec.members ?? [];
   const owners = members.filter((m) => m.role === "owner").length;
+  const memberNamesLower = useMemo(
+    () => new Set(members.map((m) => m.name.trim().toLowerCase())),
+    [members],
+  );
+  const candidateUsers = useMemo(
+    () =>
+      (systemUsers.data ?? []).filter(
+        (u) => !u.disabled && !memberNamesLower.has(u.username.trim().toLowerCase()),
+      ),
+    [systemUsers.data, memberNamesLower],
+  );
 
   const save = useMutation(
     async (manifest: Record<string, unknown>) =>
-      applyManifest(doc.data?.cluster ?? "", manifest, workspace),
+      applyManifest(doc.data?.cluster ?? primaryCluster, manifest, workspace),
     () => {
       setVersion((v) => v + 1);
       onUpdated();
@@ -636,7 +615,7 @@ function Policy({
 
   const toggleSuspend = useMutation(
     async (suspend: boolean) =>
-      actKind(doc.data?.cluster ?? "", "workspaces", workspace, suspend ? "suspend" : "resume", {}),
+      actKind(doc.data?.cluster ?? primaryCluster, "workspaces", workspace, suspend ? "suspend" : "resume", {}),
     () => {
       setVersion((v) => v + 1);
       onUpdated();
@@ -644,7 +623,7 @@ function Policy({
   );
 
   const delWs = useMutation(
-    async () => deleteKind(doc.data?.cluster ?? "", "workspaces", workspace),
+    async () => deleteKind(doc.data?.cluster ?? primaryCluster, "workspaces", workspace),
     () => {
       onDeleted();
     },
@@ -652,9 +631,7 @@ function Policy({
 
   const applySpecPatch = (patch: Record<string, unknown>, label: string) => {
     const base = doc.data;
-    if (!base) {
-      return;
-    }
+    if (!base) return;
     const updated: Record<string, unknown> = {
       ...base.manifest,
       spec: { ...(base.manifest.spec as Record<string, unknown> | undefined), ...patch },
@@ -662,51 +639,74 @@ function Policy({
     save.run(label, updated);
   };
 
-  if (doc.pending && !doc.data) {
-    return (
-      <div className="stack" style={{ marginTop: 12 }}>
-        <div className="card">
-          <div className="skeleton" style={{ width: "50%" }} />
-        </div>
-      </div>
-    );
-  }
-  if (!doc.data) {
-    return (
-      <div className="stack" style={{ marginTop: 12 }}>
-        <Notice
-          kind="error"
-          message={doc.error?.message ?? `No cluster returned a Workspace named ${workspace}.`}
-          hint={doc.error?.hint ?? "the Workspace CRD lives on the cluster that administers this workspace"}
-        />
-      </div>
-    );
-  }
+  const roleLabel = (r: string) => {
+    switch (r) {
+      case "owner":
+        return t("ws.roleOwner");
+      case "admin":
+        return t("ws.roleAdmin");
+      case "member":
+        return t("ws.roleMember");
+      case "viewer":
+        return t("ws.roleViewer");
+      default:
+        return r;
+    }
+  };
 
-  const { cluster, spec } = doc.data;
+  const spec = doc.data?.spec;
+  const cluster = doc.data?.cluster ?? primaryCluster;
   const busy = save.pending || toggleSuspend.pending || delWs.pending;
 
+  const isManualMode = selectedUser === MANUAL_USER_SENTINEL || candidateUsers.length === 0;
+  const effectiveInviteName = isManualMode ? manualName.trim() : selectedUser.trim();
+
   const invite = () => {
-    const who = name.trim();
+    const who = effectiveInviteName;
     if (!who) {
-      setFormError("enter the member's login identity (e.g. alice@org)");
+      setFormError(
+        zh ? "请选择系统已有用户或输入成员登录账号" : "Select an existing user or enter a username",
+      );
       return;
     }
     if (!/^[a-z0-9][a-z0-9._@-]*$/i.test(who)) {
-      setFormError("a member name is a login identity: letters, digits and . _ @ - only");
+      setFormError(
+        zh
+          ? "账号仅支持字母、数字及 . _ @ -"
+          : "Username may only contain letters, digits, and . _ @ -",
+      );
       return;
     }
-    if (members.some((m) => m.name === who)) {
-      setFormError(`${who} is already a member; change their role below`);
+    if (memberNamesLower.has(who.toLowerCase())) {
+      setFormError(
+        zh
+          ? `${who} 已是当前工作空间成员，可在上方调整角色`
+          : `${who} is already a member; change their role above`,
+      );
+      return;
+    }
+    if (role === "owner" && !canEditOwners) {
+      setFormError(
+        zh
+          ? "仅工作空间所有者或平台管理员可授予 owner 角色"
+          : "Only workspace owners or platform admins can grant the owner role",
+      );
       return;
     }
     setFormError("");
-    setName("");
+    setSelectedUser("");
+    setManualName("");
     applySpecPatch({ members: [...members, { name: who, role }] }, `added ${who} as ${role}`);
   };
 
   const changeRole = (member: WorkspaceMember, next: Role) => {
-    if (member.role === next) {
+    if (member.role === next) return;
+    if ((member.role === "owner" || next === "owner") && !canEditOwners) {
+      setFormError(
+        zh
+          ? "仅工作空间所有者或平台管理员可修改 owner 权限"
+          : "Only workspace owners or platform admins can modify owner permissions",
+      );
       return;
     }
     setFormError("");
@@ -718,7 +718,19 @@ function Policy({
 
   const remove = (member: WorkspaceMember) => {
     if (member.role === "owner" && owners <= 1) {
-      setFormError("the last owner cannot be removed: promote another member first");
+      setFormError(
+        zh
+          ? "不能移除最后一位所有者，请先将其他成员设为 owner"
+          : "Cannot remove the last owner: promote another member first",
+      );
+      return;
+    }
+    if (member.role === "owner" && !canEditOwners) {
+      setFormError(
+        zh
+          ? "仅工作空间所有者或平台管理员可移除 owner"
+          : "Only workspace owners or platform admins can remove an owner",
+      );
       return;
     }
     setFormError("");
@@ -736,12 +748,22 @@ function Policy({
         .filter(Boolean);
     const parseOptNum = (raw: string): number | undefined => {
       const trimmed = raw.trim();
-      if (!trimmed) {
-        return undefined;
-      }
+      if (!trimmed) return undefined;
       const n = Number(trimmed);
       return Number.isNaN(n) ? undefined : n;
     };
+
+    if (!canEditPlatformPolicy) {
+      applySpecPatch(
+        {
+          displayName: displayName.trim() || workspace,
+          imageRegistry: imageRegistry.trim() || undefined,
+        },
+        `updated profile for ${workspace}`,
+      );
+      return;
+    }
+
     const quota: Record<string, number> = {};
     const gpuH = parseOptNum(maxGPUHours);
     if (gpuH !== undefined) quota.maxGPUHoursPerMonth = gpuH;
@@ -764,278 +786,501 @@ function Policy({
     );
   };
 
+  const clusterOverview = overview.data?.clusters?.[0];
+  const objectEntries = useMemo(
+    () =>
+      Object.entries(clusterOverview?.objects ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    [clusterOverview],
+  );
+  const totalObjects = objectEntries.reduce((sum, [, n]) => sum + n, 0);
+  const poolCount = spec?.resourcePools?.length ?? 0;
+  const adminCount = members.filter((m) => m.role === "owner" || m.role === "admin").length;
+  const quotaSummary = [
+    spec?.quota?.maxGPUHoursPerMonth ? `${spec.quota.maxGPUHoursPerMonth} GPU·h` : "",
+    spec?.quota?.maxConcurrentJobs ? `${spec.quota.maxConcurrentJobs} jobs` : "",
+    spec?.quota?.maxStorageGiB ? `${spec.quota.maxStorageGiB} GiB` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const availableRolesForInvite = canEditOwners ? ROLES : (["admin", "member", "viewer"] as const);
+  const headerSubtitle = canEditPlatformPolicy
+    ? t("ws.detailSub")
+    : canManageMembers
+      ? t("ws.detailSubAdmin")
+      : t("ws.detailSubReadonly");
+
   return (
-    <div className="stack" style={{ marginTop: 12 }}>
-      <PageHead
-        title={t("ws.policyTitle")}
-        lede={t("ws.policyLede", { cluster })}
-        actions={
+    <div className="pane-scroll">
+      <PageHeader
+        title={spec?.displayName && spec.displayName !== workspace ? spec.displayName : workspace}
+        breadcrumb={onBack ? { label: t("ws.allBtn"), onClick: onBack } : undefined}
+        subtitle={headerSubtitle}
+        badges={
           <>
-            <button
-              className="btn"
-              disabled={busy}
-              onClick={() =>
-                toggleSuspend.run(
-                  spec.suspend ? `resumed ${workspace}` : `suspended ${workspace}`,
-                  !spec.suspend,
-                )
-              }
-            >
-              {spec.suspend ? t("ws.resumeBtn") : t("ws.suspendBtn")}
-            </button>
-            {!confirmDelete ? (
-              <button className="btn danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
-                {t("ws.deleteBtn")}
+            <Pill label={workspace} />
+            <StatusBadge phase={spec?.suspend ? "Suspended" : "Active"} />
+            {myRole ? <Pill label={roleLabel(myRole)} tone={myRole === "owner" || myRole === "admin" ? "live" : ""} /> : null}
+          </>
+        }
+        extra={
+          canEditPlatformPolicy && doc.data ? (
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() =>
+                  toggleSuspend.run(
+                    spec?.suspend ? `resumed ${workspace}` : `suspended ${workspace}`,
+                    !spec?.suspend,
+                  )
+                }
+              >
+                {spec?.suspend ? t("ws.resumeBtn") : t("ws.suspendBtn")}
               </button>
-            ) : (
-              <>
+              {!confirmDelete ? (
                 <button
+                  type="button"
                   className="btn danger"
                   disabled={busy}
-                  onClick={() => delWs.run(`deleted ${workspace}`, undefined)}
+                  onClick={() => setConfirmDelete(true)}
                 >
-                  {delWs.pending ? "Deleting…" : `${t("common.confirm")} (${workspace})`}
+                  {t("ws.deleteBtn")}
                 </button>
-                <button className="btn" disabled={busy} onClick={() => setConfirmDelete(false)}>
-                  {t("common.cancel")}
-                </button>
-              </>
-            )}
-          </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    disabled={busy}
+                    onClick={() => delWs.run(`deleted ${workspace}`, undefined)}
+                  >
+                    {delWs.pending ? t("drawer.submitting") : `${t("common.confirm")} (${workspace})`}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </>
+              )}
+            </div>
+          ) : undefined
         }
       />
 
-      {toggleSuspend.error ? (
-        <Notice kind="error" message="Suspend/resume failed." hint={errorLine(toggleSuspend.error)} />
-      ) : null}
-      {delWs.error ? (
-        <Notice kind="error" message="Delete failed." hint={errorLine(delWs.error)} />
-      ) : null}
+      <div className="ve-page-body stack" style={{ gap: 16 }}>
+        {toggleSuspend.error ? (
+          <Notice kind="error" message={errorLine(toggleSuspend.error)} />
+        ) : null}
+        {delWs.error ? <Notice kind="error" message={errorLine(delWs.error)} /> : null}
+        {overview.error ? (
+          <Notice
+            kind="error"
+            message={overview.error.message}
+            hint={overview.error.hint ?? overview.error.code}
+          />
+        ) : null}
+        {doc.error && !doc.data ? (
+          <Notice
+            kind="warning"
+            message={doc.error.message}
+            hint={doc.error.hint ?? doc.error.code}
+          />
+        ) : null}
 
-      <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 }}>
-        <div className="card">
-          <div className="spread" style={{ marginBottom: 12 }}>
-            <div className="card-section-title" style={{ marginBottom: 0 }}>
-              {t("ws.membersCard")}
-            </div>
-            {busy ? <Pill label={t("drawer.submitting")} tone="degraded" /> : null}
-          </div>
-          {members.length === 0 ? (
-            <p className="muted" style={{ margin: "0 0 12px" }}>
-              {t("empty.noData")}
-            </p>
-          ) : (
-            <div className="ve-table-box">
-              <table className="mac-table">
-                <thead>
-                  <tr>
-                    <th>{t("auth.account")}</th>
-                    <th>{t("ws.memberRole")}</th>
-                    <th>SSH</th>
-                    <th className="ve-col-actions">{t("common.actions")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {members.map((m) => {
-                    const ownerLocked = m.role === "owner" && owners <= 1;
-                    return (
-                      <tr key={m.name}>
-                        <td className="mono">{m.name}</td>
-                        <td>
-                          <select
-                            aria-label={`Role for ${m.name}`}
-                            value={m.role}
-                            disabled={busy || ownerLocked}
-                            onChange={(ev) => changeRole(m, ev.target.value as Role)}
-                          >
-                            {ROLES.map((r) => (
-                              <option key={r} value={r}>
-                                {r}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="mono muted">{(m.sshPublicKeys ?? []).length || "-"}</td>
-                        <td className="ve-col-actions">
-                          <button
-                            type="button"
-                            className="ve-link-action danger"
-                            disabled={busy || ownerLocked}
-                            onClick={() => remove(m)}
-                          >
-                            {t("common.remove")}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <div className="form-grid" style={{ marginTop: 14 }}>
-            <div className="field">
-              <label htmlFor="member-name">{t("ws.addMember")}</label>
-              <input
-                id="member-name"
-                type="text"
-                placeholder="name@tenant"
-                autoComplete="off"
-                spellCheck={false}
-                value={name}
-                disabled={busy}
-                onChange={(ev) => setName(ev.target.value)}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Enter") {
-                    invite();
-                  }
-                }}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="member-role">{t("ws.memberRole")}</label>
-              <select
-                id="member-role"
-                value={role}
-                disabled={busy}
-                onChange={(ev) => setRole(ev.target.value as Role)}
-              >
-                {ROLES.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="form-action">
-              <button className="btn primary" disabled={busy} onClick={invite}>
-                {busy ? t("drawer.submitting") : t("ws.inviteBtn")}
-              </button>
-            </div>
-          </div>
-
-          {formError ? (
-            <div className="mono" style={{ color: "var(--warning-deep)", marginTop: 10 }}>
-              {formError}
-            </div>
-          ) : null}
-          {save.error ? (
-            <div style={{ marginTop: 12 }}>
-              <Notice kind="error" message="The change was not applied." hint={errorLine(save.error)} />
-            </div>
-          ) : null}
-          {save.success ? (
-            <div className="mutation-ok mono">
-              confirmed by {cluster}: {save.success}
-            </div>
-          ) : null}
+        {/* Top KPI Strip */}
+        <div className="grid metrics">
+          <Metric
+            accent="blue"
+            label={t("ws.kpiMembers")}
+            value={String(members.length)}
+            foot={
+              zh
+                ? `含 ${adminCount} 位管理员 / 所有者`
+                : `${adminCount} owner/admin${adminCount === 1 ? "" : "s"}`
+            }
+          />
+          <Metric
+            accent="indigo"
+            label={t("ws.kpiResources")}
+            value={String(totalObjects)}
+            foot={`${cluster || "local"} · ns/${overview.data?.namespace ?? workspace}`}
+          />
+          <Metric
+            accent="green"
+            label={t("ws.kpiPools")}
+            value={poolCount > 0 ? String(poolCount) : t("common.all")}
+            foot={(spec?.resourcePools ?? []).slice(0, 3).join(", ") || (zh ? "未限定资源组" : "All pools")}
+          />
+          <Metric
+            accent="teal"
+            label={t("ws.kpiQuota")}
+            value={quotaSummary || t("ws.unlimited")}
+            foot={spec?.cohort ? `Cohort: ${spec.cohort}` : spec?.imageRegistry || "—"}
+          />
         </div>
 
-        <div className="card">
-          <div className="spread" style={{ marginBottom: 12 }}>
-            <div className="card-section-title" style={{ marginBottom: 0 }}>
-              {t("ws.quotasCard")}
-            </div>
-            <StatusBadge phase={spec.suspend ? "Suspended" : "Active"} />
+        {/* Main 2-Column Workspace Detail Grid */}
+        <div className="ws-detail-grid">
+          {/* Left Column: Members + Namespace Resources */}
+          <div className="stack" style={{ gap: 16 }}>
+            <section className="card">
+              <div className="spread" style={{ marginBottom: 12 }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <div className="card-section-title" style={{ marginBottom: 0 }}>
+                    {t("ws.membersCard")}
+                  </div>
+                  <Pill label={String(members.length)} />
+                </div>
+                {busy ? <Pill label={t("drawer.submitting")} tone="degraded" /> : null}
+              </div>
+
+              {doc.pending && !doc.data ? (
+                <div className="stack">
+                  <div className="skeleton" style={{ width: "45%" }} />
+                  <div className="skeleton" style={{ width: "70%" }} />
+                </div>
+              ) : members.length === 0 ? (
+                <p className="muted" style={{ margin: "0 0 12px" }}>
+                  {t("empty.noData")}
+                </p>
+              ) : (
+                <div className="ve-table-box">
+                  <table className="mac-table">
+                    <thead>
+                      <tr>
+                        <th>{t("auth.account")}</th>
+                        <th>{t("ws.memberRole")}</th>
+                        <th>SSH</th>
+                        {canManageMembers ? (
+                          <th className="ve-col-actions">{t("common.actions")}</th>
+                        ) : null}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {members.map((m) => {
+                        const ownerLocked =
+                          (m.role === "owner" && owners <= 1) ||
+                          (m.role === "owner" && !canEditOwners);
+                        return (
+                          <tr key={m.name}>
+                            <td>
+                              <div className="ws-member-cell">
+                                <span className="avatar-circle" aria-hidden="true">
+                                  {(m.name.charAt(0) || "U").toUpperCase()}
+                                </span>
+                                <span className="mono">{m.name}</span>
+                              </div>
+                            </td>
+                            <td>
+                              {canManageMembers ? (
+                                <select
+                                  aria-label={`Role for ${m.name}`}
+                                  value={m.role}
+                                  disabled={busy || ownerLocked}
+                                  onChange={(ev) => changeRole(m, ev.target.value as Role)}
+                                >
+                                  {ROLES.map((r) => (
+                                    <option
+                                      key={r}
+                                      value={r}
+                                      disabled={r === "owner" && !canEditOwners}
+                                    >
+                                      {roleLabel(r)}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <Pill
+                                  label={roleLabel(m.role)}
+                                  tone={m.role === "owner" || m.role === "admin" ? "live" : ""}
+                                />
+                              )}
+                            </td>
+                            <td className="mono muted">{(m.sshPublicKeys ?? []).length || "-"}</td>
+                            {canManageMembers ? (
+                              <td className="ve-col-actions">
+                                <button
+                                  type="button"
+                                  className="ve-link-action danger"
+                                  disabled={busy || ownerLocked}
+                                  onClick={() => remove(m)}
+                                >
+                                  {t("common.remove")}
+                                </button>
+                              </td>
+                            ) : null}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {canManageMembers && doc.data ? (
+                <div className="ws-invite-bar">
+                  <div className="field">
+                    <label htmlFor="member-name">{t("ws.addMember")}</label>
+                    {candidateUsers.length > 0 ? (
+                      <div className="stack" style={{ gap: 6 }}>
+                        <select
+                          id="member-name"
+                          value={selectedUser}
+                          disabled={busy}
+                          onChange={(ev) => {
+                            setSelectedUser(ev.target.value);
+                            setFormError("");
+                          }}
+                        >
+                          <option value="">{t("ws.pickUserOption")}</option>
+                          {candidateUsers.map((u) => (
+                            <option key={u.username} value={u.username}>
+                              {u.displayName ? `${u.displayName} (${u.username})` : u.username}
+                            </option>
+                          ))}
+                          <option value={MANUAL_USER_SENTINEL}>{t("ws.manualUserOption")}</option>
+                        </select>
+                        {selectedUser === MANUAL_USER_SENTINEL ? (
+                          <input
+                            type="text"
+                            placeholder="alice"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={manualName}
+                            disabled={busy}
+                            onChange={(ev) => setManualName(ev.target.value)}
+                            onKeyDown={(ev) => {
+                              if (ev.key === "Enter") invite();
+                            }}
+                          />
+                        ) : null}
+                      </div>
+                    ) : (
+                      <input
+                        id="member-name"
+                        type="text"
+                        placeholder="alice"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={manualName}
+                        disabled={busy}
+                        onChange={(ev) => setManualName(ev.target.value)}
+                        onKeyDown={(ev) => {
+                          if (ev.key === "Enter") invite();
+                        }}
+                      />
+                    )}
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="member-role">{t("ws.memberRole")}</label>
+                    <select
+                      id="member-role"
+                      value={role}
+                      disabled={busy}
+                      onChange={(ev) => setRole(ev.target.value as Role)}
+                    >
+                      {availableRolesForInvite.map((r) => (
+                        <option key={r} value={r}>
+                          {roleLabel(r)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={busy || !effectiveInviteName}
+                    onClick={invite}
+                  >
+                    {busy ? t("drawer.submitting") : t("ws.inviteBtn")}
+                  </button>
+                </div>
+              ) : null}
+
+              {formError ? (
+                <div className="field-hint error" style={{ marginTop: 10 }}>
+                  {formError}
+                </div>
+              ) : null}
+              {save.error ? (
+                <div style={{ marginTop: 12 }}>
+                  <Notice kind="error" message={errorLine(save.error)} />
+                </div>
+              ) : null}
+              {save.success ? (
+                <div className="mutation-ok mono" style={{ marginTop: 10 }}>
+                  {cluster}: {save.success}
+                </div>
+              ) : null}
+            </section>
+
+            {/* Namespace Resources Card */}
+            <section className="card">
+              <div className="spread" style={{ marginBottom: 12 }}>
+                <div className="card-section-title" style={{ marginBottom: 0 }}>
+                  {t("ws.resourcesCard")}
+                </div>
+                {cluster ? (
+                  <a
+                    className="link-inline"
+                    href={href({ view: "cluster", cluster, tab: "devboxes", workspace })}
+                  >
+                    {t("overview.viewAll")} →
+                  </a>
+                ) : null}
+              </div>
+
+              {overview.pending && !overview.data ? (
+                <div className="skeleton" style={{ width: "60%" }} />
+              ) : objectEntries.length === 0 ? (
+                <p className="muted" style={{ margin: 0 }}>
+                  {t("ws.resourcesEmpty")}
+                </p>
+              ) : (
+                <div className="ws-resource-tiles">
+                  {objectEntries.map(([kind, count]) => (
+                    <a
+                      key={kind}
+                      className="ws-resource-tile"
+                      href={href({ view: "cluster", cluster, tab: kind, workspace })}
+                    >
+                      <span className="ws-resource-tile-label">{tRes(kind, kind)}</span>
+                      <span className="ws-resource-tile-count">{count}</span>
+                    </a>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
-          <div className="form-grid">
-            <div className="field">
-              <label htmlFor="ws-disp">{t("common.displayName")}</label>
-              <input
-                id="ws-disp"
-                type="text"
-                value={displayName}
-                disabled={busy}
-                onChange={(ev) => setDisplayName(ev.target.value)}
-              />
+
+          {/* Right Column: Profile & Quota Policy */}
+          <section className="card">
+            <div className="spread" style={{ marginBottom: 12 }}>
+              <div className="card-section-title" style={{ marginBottom: 0 }}>
+                {t("ws.quotasCard")}
+              </div>
+              <StatusBadge phase={spec?.suspend ? "Suspended" : "Active"} />
             </div>
-            <div className="field">
-              <label htmlFor="ws-reg">Image registry</label>
-              <input
-                id="ws-reg"
-                type="text"
-                value={imageRegistry}
-                disabled={busy}
-                spellCheck={false}
-                placeholder="default"
-                onChange={(ev) => setImageRegistry(ev.target.value)}
-              />
+
+            {!canEditPlatformPolicy && canManageMembers ? (
+              <p className="muted settings-help" style={{ marginTop: 0, marginBottom: 12 }}>
+                {t("ws.quotaPlatformNote")}
+              </p>
+            ) : null}
+
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="ws-disp">{t("common.displayName")}</label>
+                <input
+                  id="ws-disp"
+                  type="text"
+                  value={displayName}
+                  disabled={busy || !canManageMembers}
+                  onChange={(ev) => setDisplayName(ev.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ws-reg">{t("ws.colImageRegistry")}</label>
+                <input
+                  id="ws-reg"
+                  type="text"
+                  value={imageRegistry}
+                  disabled={busy || !canManageMembers}
+                  spellCheck={false}
+                  placeholder="default"
+                  onChange={(ev) => setImageRegistry(ev.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ws-pools">{t("ws.colPools")}</label>
+                <input
+                  id="ws-pools"
+                  type="text"
+                  value={resourcePools}
+                  disabled={busy || !canEditPlatformPolicy}
+                  spellCheck={false}
+                  placeholder="rtx5090-gpu, cpu-shared"
+                  onChange={(ev) => setResourcePools(ev.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ws-spools">{t("ws.colStoragePools")}</label>
+                <input
+                  id="ws-spools"
+                  type="text"
+                  value={storagePools}
+                  disabled={busy || !canEditPlatformPolicy}
+                  spellCheck={false}
+                  placeholder="lustre-fast"
+                  onChange={(ev) => setStoragePools(ev.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ws-gpu-h">{t("ws.colMaxGPUHours")}</label>
+                <input
+                  id="ws-gpu-h"
+                  type="number"
+                  value={maxGPUHours}
+                  disabled={busy || !canEditPlatformPolicy}
+                  placeholder={t("ws.unlimited")}
+                  onChange={(ev) => setMaxGPUHours(ev.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ws-storage">{t("ws.colMaxStorage")}</label>
+                <input
+                  id="ws-storage"
+                  type="number"
+                  value={maxStorage}
+                  disabled={busy || !canEditPlatformPolicy}
+                  placeholder={t("ws.unlimited")}
+                  onChange={(ev) => setMaxStorage(ev.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ws-jobs">{t("ws.colMaxJobs")}</label>
+                <input
+                  id="ws-jobs"
+                  type="number"
+                  value={maxJobs}
+                  disabled={busy || !canEditPlatformPolicy}
+                  placeholder={t("ws.unlimited")}
+                  onChange={(ev) => setMaxJobs(ev.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ws-sbx">{t("ws.colMaxSandboxes")}</label>
+                <input
+                  id="ws-sbx"
+                  type="number"
+                  value={maxSandboxes}
+                  disabled={busy || !canEditPlatformPolicy}
+                  placeholder={t("ws.unlimited")}
+                  onChange={(ev) => setMaxSandboxes(ev.target.value)}
+                />
+              </div>
             </div>
-            <div className="field">
-              <label htmlFor="ws-pools">Resource pools (CSV)</label>
-              <input
-                id="ws-pools"
-                type="text"
-                value={resourcePools}
-                disabled={busy}
-                spellCheck={false}
-                placeholder="rtx5090-gpu, cpu-shared"
-                onChange={(ev) => setResourcePools(ev.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ws-spools">Storage pools (CSV)</label>
-              <input
-                id="ws-spools"
-                type="text"
-                value={storagePools}
-                disabled={busy}
-                spellCheck={false}
-                placeholder="lustre-fast"
-                onChange={(ev) => setStoragePools(ev.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ws-gpu-h">Max GPU hrs / mo</label>
-              <input
-                id="ws-gpu-h"
-                type="number"
-                value={maxGPUHours}
-                disabled={busy}
-                placeholder="unlimited"
-                onChange={(ev) => setMaxGPUHours(ev.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ws-storage">Max storage GiB</label>
-              <input
-                id="ws-storage"
-                type="number"
-                value={maxStorage}
-                disabled={busy}
-                placeholder="unlimited"
-                onChange={(ev) => setMaxStorage(ev.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ws-jobs">Max concurrent jobs</label>
-              <input
-                id="ws-jobs"
-                type="number"
-                value={maxJobs}
-                disabled={busy}
-                placeholder="unlimited"
-                onChange={(ev) => setMaxJobs(ev.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ws-sbx">Max sandboxes</label>
-              <input
-                id="ws-sbx"
-                type="number"
-                value={maxSandboxes}
-                disabled={busy}
-                placeholder="unlimited"
-                onChange={(ev) => setMaxSandboxes(ev.target.value)}
-              />
-            </div>
-          </div>
-          <div style={{ marginTop: 14 }}>
-            <button className="btn primary" disabled={busy} onClick={saveLimits}>
-              {busy ? t("drawer.submitting") : t("ws.saveQuotasBtn")}
-            </button>
-          </div>
+
+            {canManageMembers && doc.data ? (
+              <div style={{ marginTop: 14 }}>
+                <button type="button" className="btn primary" disabled={busy} onClick={saveLimits}>
+                  {busy
+                    ? t("drawer.submitting")
+                    : canEditPlatformPolicy
+                      ? t("ws.saveQuotasBtn")
+                      : t("ws.saveProfileBtn")}
+                </button>
+              </div>
+            ) : null}
+          </section>
         </div>
       </div>
     </div>

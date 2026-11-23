@@ -207,7 +207,7 @@ export function LoginPanel({
                   <input
                     id="login-page-user"
                     type="text"
-                    placeholder="name@tenant"
+                    placeholder="alice"
                     autoComplete="username"
                     spellCheck={false}
                     autoFocus
@@ -724,7 +724,7 @@ function SignInCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
               <input
                 id="login-user"
                 type="text"
-                placeholder="name@tenant"
+                placeholder="alice"
                 autoComplete="username"
                 spellCheck={false}
                 value={user}
@@ -903,7 +903,7 @@ function SSHKeyCard({ id, workspace }: { id: string; workspace: string }) {
   };
 
   const stanza = JSON.stringify(
-    { spec: { members: [{ name: "<you@tenant>", role: "member", sshPublicKeys: keys }] } },
+    { spec: { members: [{ name: "<username>", role: "member", sshPublicKeys: keys }] } },
     null,
     2,
   );
@@ -1126,7 +1126,7 @@ function CLICard({ id }: { id: string }) {
   const snippet =
     "kpctl auth login --server " +
     window.location.origin +
-    " --user name@tenant --password …\nkpctl auth sts --cluster <name> --workspace <ws>";
+    " --user alice --password …\nkpctl auth sts --cluster <name> --workspace <ws>";
   return (
     <section id={id} className="ve-config-card">
       <div className="ve-config-card-head">

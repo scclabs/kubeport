@@ -128,8 +128,30 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin() {
-		writeErr(w, api.Forbidden("only platform administrators can apply Workspace resources", ""))
-		return
+		// Allow workspace owners and admins to update members / profile of an
+		// existing Workspace they administer, while keeping creation and
+		// platform-governed quota/pool fields restricted to platform admins.
+		adminDyn, dErr := s.localDynClient()
+		if dErr != nil {
+			writeErr(w, FromAPI(dErr))
+			return
+		}
+		adminTarget := adminDyn.Resource(kinds.GVR(kind))
+		existing, gErr := adminTarget.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
+		if gErr != nil {
+			writeErr(w, api.Forbidden("only platform administrators or workspace owners/admins can apply Workspace resources", ""))
+			return
+		}
+		wsRole := workspaceMemberRole(existing, c.principal)
+		if !isWorkspaceAdminRole(wsRole) {
+			writeErr(w, api.Forbidden("only platform administrators or workspace owners/admins can update this Workspace", ""))
+			return
+		}
+		if sErr := sanitizeWorkspaceUpdateForAdmin(existing, &obj, wsRole); sErr != nil {
+			writeErr(w, api.Forbidden(sErr.Error(), ""))
+			return
+		}
+		target = adminTarget
 	}
 
 	action := "configured"

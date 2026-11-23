@@ -1,0 +1,212 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package apiserver
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
+
+	"github.com/scclabs/kubeport/pkg/identity"
+	"github.com/scclabs/kubeport/pkg/kinds"
+)
+
+func (s *Server) localDynClient() (dynamic.Interface, error) {
+	if s.localCfg == nil {
+		return nil, fmt.Errorf("local cluster config is not initialized")
+	}
+	return dynamic.NewForConfig(s.localCfg)
+}
+
+func workspaceGVR() (kinds.Kind, error) {
+	return kinds.LookupKind("Workspace")
+}
+
+// isWorkspaceAdminRole reports whether a WorkspaceMember role has workspace
+// administration authority (member management and workspace profile updates).
+func isWorkspaceAdminRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "owner", "admin":
+		return true
+	default:
+		return false
+	}
+}
+
+// workspaceMemberRole returns the caller's role in a Workspace CRD's
+// spec.members list ("owner", "admin", "member", "viewer", or "").
+func workspaceMemberRole(ws *unstructured.Unstructured, p *identity.Principal) string {
+	if ws == nil || p == nil {
+		return ""
+	}
+	members, found, err := unstructured.NestedSlice(ws.Object, "spec", "members")
+	if err != nil || !found {
+		return ""
+	}
+	wsName := ws.GetName()
+	candidates := make([]string, 0, 3)
+	addCand := func(v string) {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v != "" && !slices.Contains(candidates, v) {
+			candidates = append(candidates, v)
+		}
+	}
+	addCand(p.User)
+	addCand(p.QualifiedUser())
+	addCand(wellKnownUID(p, wsName))
+
+	for _, raw := range members {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		role, _ := m["role"].(string)
+		if slices.Contains(candidates, strings.ToLower(strings.TrimSpace(name))) {
+			return strings.ToLower(strings.TrimSpace(role))
+		}
+	}
+	return ""
+}
+
+// canReadWorkspace reports whether caller p may read ws (either as a platform
+// admin, via principal workspace scope, or via membership in spec.members).
+func canReadWorkspace(ws *unstructured.Unstructured, p *identity.Principal) bool {
+	if ws == nil || p == nil {
+		return false
+	}
+	if p.IsPlatformAdmin() {
+		return true
+	}
+	if slices.Contains(p.Workspaces, ws.GetName()) {
+		return true
+	}
+	return workspaceMemberRole(ws, p) != ""
+}
+
+// callerWorkspaceRoles returns a map of workspace name -> member role for all
+// Workspaces where caller p is listed in spec.members.
+func (s *Server) callerWorkspaceRoles(ctx context.Context, p *identity.Principal) map[string]string {
+	out := map[string]string{}
+	if p == nil || s.localCfg == nil {
+		return out
+	}
+	dyn, err := s.localDynClient()
+	if err != nil {
+		return out
+	}
+	k, err := workspaceGVR()
+	if err != nil {
+		return out
+	}
+	list, err := dyn.Resource(kinds.GVR(&k)).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return out
+	}
+	for i := range list.Items {
+		ws := &list.Items[i]
+		if role := workspaceMemberRole(ws, p); role != "" {
+			out[ws.GetName()] = role
+		}
+	}
+	return out
+}
+
+// callerIsAnyWorkspaceAdmin reports whether caller p is an owner or admin of
+// at least one Workspace.
+func (s *Server) callerIsAnyWorkspaceAdmin(ctx context.Context, p *identity.Principal) bool {
+	if p == nil {
+		return false
+	}
+	if p.IsPlatformAdmin() {
+		return true
+	}
+	for _, role := range s.callerWorkspaceRoles(ctx, p) {
+		if isWorkspaceAdminRole(role) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeWorkspaceUpdateForAdmin preserves platform-governed fields on a
+// Workspace update submitted by a workspace owner/admin (non-platform-admin)
+// so they can manage members, displayName, and imageRegistry without escalating
+// quotas, resource pools, storage pools, cohort, or suspend state.
+func sanitizeWorkspaceUpdateForAdmin(existing, incoming *unstructured.Unstructured, callerRole string) error {
+	if existing == nil || incoming == nil {
+		return fmt.Errorf("workspace object is required")
+	}
+	existSpec, _, _ := unstructured.NestedMap(existing.Object, "spec")
+	inSpec, _, _ := unstructured.NestedMap(incoming.Object, "spec")
+	if existSpec == nil {
+		existSpec = map[string]any{}
+	}
+	if inSpec == nil {
+		inSpec = map[string]any{}
+	}
+
+	// Only workspace owners (not admins) may add, demote, or remove owners.
+	if callerRole == "admin" {
+		if !ownersEqual(existSpec["members"], inSpec["members"]) {
+			return fmt.Errorf("only workspace owners or platform administrators can modify owner memberships")
+		}
+	}
+
+	// Build merged spec: start from existing platform-governed spec and only
+	// accept workspace-admin-editable fields.
+	merged := map[string]any{}
+	for k, v := range existSpec {
+		merged[k] = v
+	}
+	for _, allowed := range []string{"displayName", "members", "imageRegistry"} {
+		if v, ok := inSpec[allowed]; ok {
+			merged[allowed] = v
+		}
+	}
+	incoming.Object["spec"] = merged
+	// Preserve cluster metadata fields that must not be forged.
+	incoming.SetName(existing.GetName())
+	return nil
+}
+
+func ownersEqual(aRaw, bRaw any) bool {
+	extract := func(raw any) []string {
+		list, ok := raw.([]any)
+		if !ok {
+			return nil
+		}
+		var out []string
+		for _, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			role, _ := m["role"].(string)
+			name, _ := m["name"].(string)
+			if strings.EqualFold(strings.TrimSpace(role), "owner") {
+				out = append(out, strings.ToLower(strings.TrimSpace(name)))
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	return slices.Equal(extract(aRaw), extract(bRaw))
+}

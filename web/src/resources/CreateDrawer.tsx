@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { applyManifest, createKind, listFull } from "../api";
+import { applyManifest, createKind, listFull, type ApplyResult, type ProjectedObject } from "../api";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice } from "../ui";
 import { notify } from "../toast";
@@ -18,6 +18,7 @@ import {
   getPath,
   initialFormValues,
   metaOf,
+  validateName,
   type FieldDef,
   type LookupSource,
   type ResourceDef,
@@ -45,7 +46,12 @@ export function CreateDrawer({
   defaultValues?: Record<string, string | boolean>;
   lockedFields?: string[];
   onClose: () => void;
-  onCreated: () => void;
+  /**
+   * onCreated receives the object the server returned, so the list can select
+   * the new resource and open its detail drawer instead of leaving the
+   * operator to hunt for it in a refreshed table.
+   */
+  onCreated: (created?: ProjectedObject | ApplyResult) => void;
 }) {
   const { t, tRes } = useI18n();
   const resTitle = tRes(def.id, def.kind);
@@ -58,6 +64,7 @@ export function CreateDrawer({
   }));
   const [jsonText, setJsonText] = useState("");
   const [formError, setFormError] = useState("");
+  const [nameTouched, setNameTouched] = useState(false);
   const [lookups, setLookups] = useState<Partial<Record<LookupSource, LookupOption[]>>>({});
   const defaultsKey = JSON.stringify(defaultValues ?? {});
 
@@ -138,9 +145,9 @@ export function CreateDrawer({
   const submitForm = useMutation(
     async (payload: { manifest: Record<string, unknown>; ws?: string }) =>
       createKind(cluster, def.id, payload.manifest, payload.ws),
-    () => {
-      notify(`Created ${def.kind} ${name.trim()}`, "success");
-      onCreated();
+    (created) => {
+      notify(t("drawer.createdToast", { kind: def.kind, name: name.trim() }), "success");
+      onCreated(created);
       onClose();
     },
   );
@@ -148,26 +155,29 @@ export function CreateDrawer({
   const submitJSON = useMutation(
     async (payload: { manifest: Record<string, unknown>; ws?: string }) =>
       applyManifest(cluster, payload.manifest, payload.ws),
-    () => {
-      notify(`Applied ${def.kind} manifest`, "success");
-      onCreated();
+    (applied) => {
+      notify(t("drawer.appliedToast", { kind: def.kind }), "success");
+      onCreated(applied);
       onClose();
     },
   );
 
+  const nameError = nameTouched ? validateName(name) : undefined;
+
   const switchToJSON = () => {
-    const built = buildManifest(def, name || `my-${def.singular}`, targetWs || workspace || "demo", values);
+    const ws = targetWs || workspace || "";
+    const built = buildManifest(def, name || `my-${def.singular}`, ws, values);
     const sample =
       built.manifest ?? {
         apiVersion: def.apiVersion,
         kind: def.kind,
         metadata: {
           name: name.trim() || `my-${def.singular}`,
-          ...(def.namespaced ? { namespace: targetWs || workspace || "demo" } : {}),
+          ...(def.namespaced && ws ? { namespace: ws } : {}),
         },
         spec: {
-          ...(def.specWorkspace ? { workspace: targetWs || workspace || "demo" } : {}),
-          ...(def.extraSpecDefaults ? def.extraSpecDefaults(targetWs || workspace || "demo") : {}),
+          ...(def.specWorkspace && ws ? { workspace: ws } : {}),
+          ...(def.extraSpecDefaults && ws ? def.extraSpecDefaults(ws) : {}),
         },
       };
     setJsonText(JSON.stringify(sample, null, 2));
@@ -266,75 +276,91 @@ export function CreateDrawer({
         <div className="drawer-body">
           {mode === "form" ? (
             <div className="stack">
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="create-name">{t("common.name")} *</label>
-                  <input
-                    id="create-name"
-                    type="text"
-                    value={name}
-                    disabled={busy}
-                    spellCheck={false}
-                    autoComplete="off"
-                    placeholder={`my-${def.singular}`}
-                    onChange={(ev) => setName(ev.target.value)}
-                  />
-                </div>
-                {def.namespaced ? (
+              <section className="form-section">
+                <h3 className="form-section-title">{t("drawer.basicInfo")}</h3>
+                <div className="form-grid">
                   <div className="field">
-                    <label htmlFor="create-ws">{t("shell.workspaceFull")} *</label>
-                    {workspaces.length > 0 ? (
-                      <select
-                        id="create-ws"
-                        value={targetWs}
-                        disabled={busy}
-                        onChange={(ev) => setTargetWs(ev.target.value)}
-                      >
-                        <option value="">—</option>
-                        {workspaces.map((w) => (
-                          <option key={w} value={w}>
-                            {w}
-                          </option>
-                        ))}
-                        {targetWs && !workspaces.includes(targetWs) ? (
-                          <option value={targetWs}>{targetWs}</option>
-                        ) : null}
-                      </select>
-                    ) : (
-                      <input
-                        id="create-ws"
-                        type="text"
-                        value={targetWs}
-                        disabled={busy}
-                        spellCheck={false}
-                        placeholder="demo"
-                        onChange={(ev) => setTargetWs(ev.target.value)}
-                      />
-                    )}
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="form-grid">
-                {def.fields.map((f) => {
-                  const locked = Boolean(lockedFields?.includes(f.path));
-                  return (
-                    <FieldControl
-                      key={f.path}
-                      field={f}
-                      value={values[f.path]}
-                      disabled={busy || locked}
-                      lookupOptions={f.lookup ? lookups[f.lookup] : undefined}
-                      onChange={(v) => setValues((prev) => ({ ...prev, [f.path]: v }))}
+                    <label htmlFor="create-name">{t("common.name")} *</label>
+                    <input
+                      id="create-name"
+                      type="text"
+                      value={name}
+                      disabled={busy}
+                      spellCheck={false}
+                      autoComplete="off"
+                      aria-invalid={nameError ? true : undefined}
+                      placeholder={`my-${def.singular}`}
+                      onChange={(ev) => {
+                        setName(ev.target.value);
+                        setNameTouched(true);
+                      }}
                     />
-                  );
-                })}
-              </div>
-              {def.extraSpecDefaults ? (
-                <p className="mono muted" style={{ margin: 0 }}>
-                  Tip: switch to <strong>{t("drawer.modeJson")}</strong> to customize nested member jobs, sweeps, env, or volumes.
-                </p>
-              ) : null}
+                    {nameError ? (
+                      <p className="field-hint error" role="alert">
+                        {t("drawer.nameInvalid")}
+                      </p>
+                    ) : null}
+                  </div>
+                  {def.namespaced ? (
+                    <div className="field">
+                      <label htmlFor="create-ws">{t("shell.workspaceFull")} *</label>
+                      {workspaces.length > 0 ? (
+                        <select
+                          id="create-ws"
+                          value={targetWs}
+                          disabled={busy}
+                          onChange={(ev) => setTargetWs(ev.target.value)}
+                        >
+                          <option value="">—</option>
+                          {workspaces.map((w) => (
+                            <option key={w} value={w}>
+                              {w}
+                            </option>
+                          ))}
+                          {targetWs && !workspaces.includes(targetWs) ? (
+                            <option value={targetWs}>{targetWs}</option>
+                          ) : null}
+                        </select>
+                      ) : (
+                        <input
+                          id="create-ws"
+                          type="text"
+                          value={targetWs}
+                          disabled={busy}
+                          spellCheck={false}
+                          placeholder="workspace-name"
+                          onChange={(ev) => setTargetWs(ev.target.value)}
+                        />
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              </section>
+
+              <section className="form-section">
+                <h3 className="form-section-title">{t("drawer.configInfo")}</h3>
+                <div className="form-grid">
+                  {def.fields.map((f) => {
+                    const locked = Boolean(lockedFields?.includes(f.path));
+                    return (
+                      <FieldControl
+                        key={f.path}
+                        field={f}
+                        value={values[f.path]}
+                        disabled={busy || locked}
+                        lookupOptions={f.lookup ? lookups[f.lookup] : undefined}
+                        emptyLookupHint={t("drawer.lookupEmpty")}
+                        onChange={(v) => setValues((prev) => ({ ...prev, [f.path]: v }))}
+                      />
+                    );
+                  })}
+                </div>
+                {def.extraSpecDefaults ? (
+                  <p className="mono muted" style={{ margin: 0 }}>
+                    Tip: switch to <strong>{t("drawer.modeJson")}</strong> to customize nested member jobs, sweeps, env, or volumes.
+                  </p>
+                ) : null}
+              </section>
             </div>
           ) : (
             <div className="field">
@@ -389,12 +415,14 @@ function FieldControl({
   value,
   disabled,
   lookupOptions,
+  emptyLookupHint,
   onChange,
 }: {
   field: FieldDef;
   value: string | boolean | undefined;
   disabled: boolean;
   lookupOptions?: LookupOption[];
+  emptyLookupHint?: string;
   onChange: (next: string | boolean) => void;
 }) {
   const id = `f-${field.path.replace(/[^a-z0-9]/gi, "-")}`;
@@ -489,6 +517,9 @@ function FieldControl({
             ) : null}
           </>
         )}
+        {opts.length === 0 && emptyLookupHint ? (
+          <p className="field-hint">{emptyLookupHint}</p>
+        ) : null}
       </div>
     );
   }

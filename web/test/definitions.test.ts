@@ -1,0 +1,215 @@
+/**
+ * Regression tests for the console's guided-create contract.
+ *
+ * These pin the manifest a create drawer produces for every Layer 1 resource,
+ * because that manifest is the only thing the hub sees: a wrong nested key
+ * (TrainJobGroup's `trainJob`, say) fails at the API server, where nobody is
+ * watching a unit test. `bun test` runs this from `make test-web`.
+ */
+import { describe, expect, it } from "bun:test";
+import {
+  RESOURCES,
+  buildManifest,
+  initialFormValues,
+  validateName,
+  type FieldDef,
+  type ResourceDef,
+} from "../src/resources/definitions";
+
+const WORKSPACE = "team-a";
+
+/** A value good enough to satisfy a required field of any type. */
+function requiredValue(field: FieldDef): string {
+  switch (field.type) {
+    case "select":
+      return (field.options ?? []).find((o) => o) ?? "";
+    case "number":
+      return "1";
+    case "argv":
+      return "echo hello";
+    case "intcsv":
+      return "1,2";
+    case "csv":
+      return "a,b";
+    case "lookup":
+      return "lookup-value";
+    default:
+      return "value";
+  }
+}
+
+function valuesFor(def: ResourceDef): Record<string, string | boolean> {
+  const values = initialFormValues(def, "cluster-x") as Record<string, string | boolean>;
+  for (const field of def.fields) {
+    const current = values[field.path];
+    if (field.type === "boolean") {
+      values[field.path] = false;
+      continue;
+    }
+    if (typeof current === "string" && current.trim() !== "") {
+      continue;
+    }
+    if (field.required) {
+      values[field.path] = requiredValue(field);
+    }
+  }
+  return values;
+}
+
+describe("validateName", () => {
+  it("accepts DNS-1123 labels", () => {
+    expect(validateName("my-devbox")).toBeUndefined();
+    expect(validateName("a1")).toBeUndefined();
+    expect(validateName("stage-2-run")).toBeUndefined();
+  });
+
+  it("rejects empty, uppercase, edge dashes, underscores and over-long names", () => {
+    expect(validateName("")).toBeDefined();
+    expect(validateName("  ")).toBeDefined();
+    expect(validateName("MyBox")).toBeDefined();
+    expect(validateName("-leading")).toBeDefined();
+    expect(validateName("trailing-")).toBeDefined();
+    expect(validateName("under_score")).toBeDefined();
+    expect(validateName("a".repeat(64))).toBeDefined();
+    expect(validateName("a".repeat(63))).toBeUndefined();
+  });
+});
+
+describe("buildManifest", () => {
+  it("rejects an invalid name before it reaches the API server", () => {
+    const devboxes = RESOURCES.find((r) => r.id === "devboxes")!;
+    const result = buildManifest(devboxes, "Bad_Name", WORKSPACE, valuesFor(devboxes));
+    expect(result.manifest).toBeUndefined();
+    expect(result.error).toContain("lowercase");
+  });
+
+  it("requires a workspace for a namespaced kind", () => {
+    const devboxes = RESOURCES.find((r) => r.id === "devboxes")!;
+    const result = buildManifest(devboxes, "my-box", "", valuesFor(devboxes));
+    expect(result.manifest).toBeUndefined();
+    expect(result.error).toContain("workspace");
+  });
+
+  it("sets metadata.namespace and spec.workspace from the chosen workspace", () => {
+    const devboxes = RESOURCES.find((r) => r.id === "devboxes")!;
+    const values = valuesFor(devboxes);
+    values.image = "pytorch:24.10";
+    values.resourcePool = "gpu-a100";
+    values.instanceType = "a100-1";
+    const { manifest } = buildManifest(devboxes, "my-box", WORKSPACE, values);
+    expect(manifest).toBeDefined();
+    const doc = manifest as {
+      metadata: { name: string; namespace: string };
+      spec: Record<string, unknown>;
+    };
+    expect(doc.metadata).toEqual({ name: "my-box", namespace: WORKSPACE });
+    expect(doc.spec.workspace).toBe(WORKSPACE);
+    expect(doc.spec.image).toBe("pytorch:24.10");
+  });
+
+  it("converts numeric, argv, csv and intcsv fields to their JSON types", () => {
+    const devboxes = RESOURCES.find((r) => r.id === "devboxes")!;
+    const values = valuesFor(devboxes);
+    values.image = "pytorch:24.10";
+    values.resourcePool = "gpu-a100";
+    values.instanceType = "a100-1";
+    values.systemDiskGiB = "120";
+    const { manifest } = buildManifest(devboxes, "my-box", WORKSPACE, values);
+    const spec = (manifest as { spec: Record<string, unknown> }).spec;
+    expect(spec.systemDiskGiB).toBe(120);
+  });
+
+  it("writes a true boolean and omits a false one that defaults to false", () => {
+    const devboxes = RESOURCES.find((r) => r.id === "devboxes")!;
+    const values = valuesFor(devboxes);
+    values.image = "pytorch:24.10";
+    values.resourcePool = "gpu-a100";
+    values.instanceType = "a100-1";
+    values.sshEnabled = true;
+    values.startSuspended = false;
+    const { manifest } = buildManifest(devboxes, "my-box", WORKSPACE, values);
+    const spec = (manifest as { spec: Record<string, unknown> }).spec;
+    expect(spec.sshEnabled).toBe(true);
+    // Not sent, so the CRD default decides — false must not be spelled out.
+    expect(spec.startSuspended).toBeUndefined();
+  });
+
+  it("writes an explicit false when the field defaults to true", () => {
+    const devboxes = RESOURCES.find((r) => r.id === "devboxes")!;
+    const values = valuesFor(devboxes);
+    values.image = "pytorch:24.10";
+    values.resourcePool = "gpu-a100";
+    values.instanceType = "a100-1";
+    values.sshEnabled = false;
+    const { manifest } = buildManifest(devboxes, "my-box", WORKSPACE, values);
+    const spec = (manifest as { spec: Record<string, unknown> }).spec;
+    expect(spec.sshEnabled).toBe(false);
+  });
+
+  it("reports a missing required field by its label", () => {
+    const trainjobs = RESOURCES.find((r) => r.id === "trainjobs")!;
+    const values = valuesFor(trainjobs);
+    values.image = "";
+    const result = buildManifest(trainjobs, "my-job", WORKSPACE, values);
+    expect(result.manifest).toBeUndefined();
+    expect(result.error).toBe("Image is required.");
+  });
+
+  it("builds a TrainJobGroup whose members carry `trainJob`, not `spec`", () => {
+    const groups = RESOURCES.find((r) => r.id === "trainjobgroups")!;
+    const { manifest } = buildManifest(groups, "sweep-1", WORKSPACE, valuesFor(groups));
+    const spec = (manifest as { spec: Record<string, unknown> }).spec;
+    const jobs = spec.jobs as Array<Record<string, unknown>>;
+    expect(Array.isArray(jobs)).toBe(true);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].name).toBe("stage-1");
+    const member = jobs[0].trainJob as Record<string, unknown>;
+    expect(member).toBeDefined();
+    expect(member).not.toHaveProperty("spec");
+    expect(member.workspace).toBe(WORKSPACE);
+    expect(member.image).toBe("python:3.11-slim");
+    expect(member.command).toEqual(["python3", "-c", "print('stage-1')"]);
+  });
+
+  it("uses the chosen workspace, never a hardcoded default, in spec defaults", () => {
+    const groups = RESOURCES.find((r) => r.id === "trainjobgroups")!;
+    const { manifest } = buildManifest(groups, "sweep-1", "team-b", valuesFor(groups));
+    const spec = (manifest as { spec: Record<string, unknown> }).spec;
+    const jobs = spec.jobs as Array<{ trainJob: { workspace: string } }>;
+    expect(jobs[0].trainJob.workspace).toBe("team-b");
+    expect(JSON.stringify(manifest)).not.toContain('"demo"');
+  });
+
+  it("produces an API-server-shaped manifest for every namespaced resource", () => {
+    for (const def of RESOURCES) {
+      if (!def.namespaced) {
+        continue;
+      }
+      const name = `smoke-${def.singular}`.replace(/[^a-z0-9-]/g, "");
+      const { manifest, error } = buildManifest(def, name, WORKSPACE, valuesFor(def));
+      expect(error).toBeUndefined();
+      expect(manifest).toBeDefined();
+      const doc = manifest as {
+        apiVersion: string;
+        kind: string;
+        metadata: { name: string; namespace?: string };
+        spec: Record<string, unknown>;
+      };
+      expect(doc.apiVersion).toBe(def.apiVersion);
+      expect(doc.kind).toBe(def.kind);
+      expect(doc.metadata.name).toBe(name);
+      expect(doc.metadata.namespace).toBe(WORKSPACE);
+      expect(doc.spec).toBeDefined();
+      for (const field of def.fields) {
+        if (!field.required) {
+          continue;
+        }
+        let node: unknown = doc.spec;
+        for (const part of field.path.split(".")) {
+          node = (node as Record<string, unknown> | undefined)?.[part];
+        }
+        expect(node).toBeDefined();
+      }
+    }
+  });
+});

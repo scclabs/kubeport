@@ -93,6 +93,15 @@ web: ## Build the console bundle into web/dist and sync to web/console/dist (emb
 web-dev: ## Run the console dev server against a local hub.
 	@cd web && { command -v bun >/dev/null 2>&1 && bun install && bun run dev; } || npm install --no-package-lock && npm run dev
 
+.PHONY: test-web
+test-web: ## Console unit tests (manifest building, name rules); needs bun.
+	@if command -v bun >/dev/null 2>&1; then \
+		(cd web && bun install --frozen-lockfile && bun test); \
+	else \
+		echo "bun not found; skipping console tests"; \
+		exit 0; \
+	fi
+
 .PHONY: run-hub
 run-hub: ## Run kp-hub locally.
 	$(GO) run ./cmd/kp-hub

@@ -679,11 +679,13 @@ export const RESOURCES: ResourceDef[] = [
         options: ["Sequential", "Parallel"],
       },
     ],
+    // TrainJobGroupMember carries the job template under `trainJob`, not
+    // `spec`; the API server rejects the whole group when that key is absent.
     extraSpecDefaults: (workspace) => ({
       jobs: [
         {
           name: "stage-1",
-          spec: {
+          trainJob: {
             workspace: workspace || "demo",
             framework: "Torchrun",
             image: "python:3.11-slim",
@@ -1462,6 +1464,21 @@ export function initialFormValues(def: ResourceDef, clusterName: string): Record
   return out;
 }
 
+/**
+ * validateName checks a resource name against the DNS-1123 subdomain rule
+ * every CRD applies, so the drawer can flag a bad name before the round trip.
+ */
+export function validateName(name: string): string | undefined {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return "Name is required.";
+  }
+  if (trimmed.length > 63 || !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(trimmed)) {
+    return "Name must be 1–63 lowercase letters, digits or '-', starting and ending with a letter or digit.";
+  }
+  return undefined;
+}
+
 /** Build a clean K8s manifest from guided form state. */
 export function buildManifest(
   def: ResourceDef,
@@ -1470,11 +1487,9 @@ export function buildManifest(
   values: Record<string, string | boolean>,
 ): { manifest?: Record<string, unknown>; error?: string } {
   const trimmedName = name.trim();
-  if (!trimmedName) {
-    return { error: "Name is required." };
-  }
-  if (!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(trimmedName)) {
-    return { error: "Name must use lowercase letters, digits, and '-', starting and ending with a letter or digit." };
+  const nameError = validateName(trimmedName);
+  if (nameError) {
+    return { error: nameError };
   }
   if (def.namespaced && !workspace.trim()) {
     return { error: `Select a workspace: ${def.kind} is namespaced.` };

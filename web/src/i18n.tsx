@@ -79,7 +79,6 @@ export function nextLangMode(cur: LangMode): LangMode {
 const MESSAGES = {
   // Brand & Shell
   "shell.quickJump": { zh: "搜索资源、工作空间或命令…", en: "Search resources, workspaces, commands…" },
-  "shell.quickJumpShort": { zh: "快捷搜索…", en: "Quick search…" },
   "shell.quickJumpTitle": { zh: "全局搜索与命令面板 (⌘K)", en: "Global search & command palette (⌘K)" },
   "shell.hideSidebar": { zh: "收起侧边导航", en: "Collapse sidebar" },
   "shell.showSidebar": { zh: "展开侧边导航", en: "Expand sidebar" },
@@ -359,7 +358,7 @@ const MESSAGES = {
   "auth.signingIn": { zh: "正在登录…", en: "Signing in…" },
   "auth.signOut": { zh: "退出登录", en: "Sign out" },
   "auth.ledeStandalone": {
-    zh: "通过 KubePort 语义网关统一管理计算集群 {cluster} 的多租户与 AI 负载。",
+    zh: "通过 KubePort 语义网关统一管理计算集群 {cluster} 的工作空间与 AI 负载。",
     en: "Manage compute cluster {cluster} through the KubePort semantic API gateway.",
   },
   "auth.rejectedMsg": {
@@ -467,7 +466,7 @@ const MESSAGES = {
   "users.statusActive": { zh: "已启用", en: "Active" },
   "users.statusDisabled": { zh: "已禁用", en: "Disabled" },
   "users.newBtn": { zh: "创建用户", en: "Create User" },
-  "users.search": { zh: "输入用户名、邮箱、租户或工作空间以搜索", en: "Search username, email, tenant, workspace…" },
+  "users.search": { zh: "输入用户名、邮箱或工作空间以搜索", en: "Search username, email, workspace…" },
   "users.colUser": { zh: "用户", en: "User" },
   "users.colRole": { zh: "角色", en: "Role" },
   "users.colWorkspaces": { zh: "授权工作空间", en: "Workspaces" },
@@ -577,8 +576,6 @@ const MESSAGES = {
   },
   "ws.switchedToast": { zh: "已切换工作空间：{name}", en: "Workspace scope: {name}" },
   "ws.allSwitchedToast": { zh: "已切换至全部工作空间", en: "Switched scope to all workspaces" },
-  "ws.filteredByTenant": { zh: "当前租户筛选：{tenant}", en: "Tenant filter: {tenant}" },
-  "ws.clearTenantFilter": { zh: "查看全部租户", en: "Show all tenants" },
   "ws.policyTitle": { zh: "成员授权与配额策略", en: "Members & Quota Policy" },
   "ws.policyLede": {
     zh: "管理集群 {cluster} 上的 Workspace 声明式策略，保存后通过 Server-Side Apply 实时生效。",
@@ -597,7 +594,6 @@ const MESSAGES = {
   // Cluster / Resource Manager
   "cluster.newResource": { zh: "创建{label}", en: "Create {kind}" },
   "cluster.searchPlaceholder": { zh: "输入{label}名称以搜索", en: "Enter {label} name to search" },
-  "cluster.infoTip": { zh: "集群详情", en: "Cluster Info" },
   "cluster.allWsTag": { zh: "全部工作空间", en: "all workspaces" },
   "cluster.wsRequiredTitle": { zh: "请先选择工作空间", en: "Select a workspace" },
   "cluster.wsRequiredBody": {
@@ -733,7 +729,7 @@ const MESSAGES = {
   "settings.prefsCard": { zh: "控制台外观与语言", en: "Appearance & Language" },
   "settings.expCard": { zh: "实验性功能", en: "Experimental Features" },
   "settings.expDesc": {
-    zh: "实验性功能默认关闭，开启后将在左侧边栏与快捷搜索中显示对应入口。配置保存在当前浏览器中并即时生效。",
+    zh: "实验性功能默认关闭，开启后将在左侧边栏与命令面板（⌘K）中显示对应入口。配置保存在当前浏览器中并即时生效。",
     en: "Experimental features are hidden by default. Enable a feature below to show it in the sidebar and command palette immediately.",
   },
   "settings.expEnabledCount": { zh: "已开启 {n}/2", en: "{n}/2 enabled" },
@@ -760,7 +756,6 @@ const MESSAGES = {
   },
   "settings.roleCard": { zh: "当前账号权限与作用域", en: "Identity Role & Scope" },
   "settings.roleLabel": { zh: "当前角色", en: "Role" },
-  "settings.tenantScope": { zh: "租户范围", en: "Tenant scope" },
   "settings.wsScope": { zh: "工作空间范围", en: "Workspace scope" },
   "settings.allScope": { zh: "账号全部资源（无限制）", en: "All (unrestricted)" },
   "settings.capCard": { zh: "平台分层与云原生服务边界", en: "Platform Layer & Service Matrix" },
@@ -820,7 +815,6 @@ const MESSAGES = {
   },
   "palette.empty": { zh: "未找到匹配「{q}」的资源或命令", en: 'No matching commands for "{q}"' },
   "palette.secNavigate": { zh: "控制台导航", en: "Navigate" },
-  "palette.secTenant": { zh: "切换租户范围", en: "Tenant Scope" },
   "palette.secWorkspace": { zh: "切换工作空间", en: "Workspace Scope" },
   "palette.secAccounts": { zh: "切换账号", en: "Switch Account" },
   "palette.secActions": { zh: "快捷动作", en: "Actions" },

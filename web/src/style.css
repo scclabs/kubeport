@@ -679,7 +679,7 @@ h3 {
   white-space: nowrap;
 }
 
-/* Small `#1664ff` dot beside `开发机 •` / `自定义任务 •` in Volcengine MLP */
+/* Small `#1664ff` indicator dot for sidebar items */
 .nav-feature-dot {
   width: 5px;
   height: 5px;

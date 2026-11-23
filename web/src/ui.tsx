@@ -250,7 +250,7 @@ export function timeAgo(iso?: string): string {
 /**
  * PageHeader renders Volcengine MLP's clean inner-page title row:
  * 18px title (+ optional breadcrumb / badge) on the left, lightweight helper
- * links (`集群详情`, `帮助文档`) on the right.
+ * links (e.g. `帮助文档`) on the right.
  */
 export function PageHeader({
   title,

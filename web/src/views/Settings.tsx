@@ -1106,6 +1106,18 @@ function APIServerCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] })
               <span className="kv-label">{t("settings.gwVersion")}</span>
               <span className="kv-value mono">{version.version ?? "—"}</span>
             </div>
+            {localCluster?.kubernetesVersion ? (
+              <div className="kv-item">
+                <span className="kv-label">Kubernetes</span>
+                <span className="kv-value mono">{localCluster.kubernetesVersion}</span>
+              </div>
+            ) : null}
+            {localCluster?.region ? (
+              <div className="kv-item">
+                <span className="kv-label">Region</span>
+                <span className="kv-value mono">{localCluster.region}</span>
+              </div>
+            ) : null}
             <div className="kv-item">
               <span className="kv-label">{t("settings.gwSession")}</span>
               <span className="kv-value mono">

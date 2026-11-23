@@ -7,15 +7,24 @@
  * log support without duplicating boilerplate across views.
  */
 
-export type ResourceCategory = "compute" | "sandbox" | "catalog" | "images" | "storage" | "tenancy" | "ops";
+export type ResourceCategory =
+  | "compute"
+  | "serving"
+  | "sandbox"
+  | "catalog"
+  | "images"
+  | "storage"
+  | "tenancy"
+  | "ops";
 
 export const CATEGORIES: Array<{ id: ResourceCategory; label: string; subtitle: string }> = [
-  { id: "compute", label: "Training & Inference", subtitle: "devboxes, training, inference, rl, benchmarks" },
-  { id: "sandbox", label: "Sandboxes", subtitle: "warm pools, claims, instances" },
+  { id: "compute", label: "Dev & Training", subtitle: "devboxes, custom jobs, job groups, rl, benchmarks" },
+  { id: "serving", label: "Online Serving", subtitle: "inference services, canary rollouts, autoscaling" },
+  { id: "sandbox", label: "AI Sandboxes", subtitle: "warm pools, claims, instances" },
   { id: "catalog", label: "Models & Datasets", subtitle: "models, versions, datasets, public data" },
-  { id: "images", label: "Images & Registry", subtitle: "cluster images, registries, repos, builds" },
-  { id: "storage", label: "Storage", subtitle: "shared volumes, cloud disks, object mounts" },
-  { id: "tenancy", label: "Cluster & Tenancy", subtitle: "tenants, workspaces, pools, flavors, queues, ssh keys" },
+  { id: "images", label: "Image Registry", subtitle: "preset images, repositories, builds, registries" },
+  { id: "storage", label: "Storage & Mounts", subtitle: "shared volumes, cloud disks, object mounts" },
+  { id: "tenancy", label: "Resource Groups", subtitle: "resource groups, instance types, queues, ssh keys" },
   { id: "ops", label: "Gateway & Metering", subtitle: "metering, usage records, ssh gateways, routes" },
 ];
 
@@ -596,8 +605,8 @@ export const RESOURCES: ResourceDef[] = [
     kind: "InferService",
     singular: "inferservice",
     apiVersion: "infer.scclabs.dev/v1alpha1",
-    label: "Inference",
-    category: "compute",
+    label: "Online Services",
+    category: "serving",
     namespaced: true,
     specWorkspace: true,
     hasLogs: true,

@@ -15,6 +15,7 @@ import {
   hubVersion,
   listClusters,
   listFull,
+  listV1Tenants,
   storedKey,
   subscribeKey,
   whoami as fetchWhoami,
@@ -158,9 +159,11 @@ export function App({ route }: { route: Route }) {
         hubVersion(),
         fetchWhoami(),
       ]);
-      if (versionRes.status === "fulfilled") {
-        setVersion(versionRes.value);
+      const resolvedVersion = versionRes.status === "fulfilled" ? versionRes.value : undefined;
+      if (resolvedVersion) {
+        setVersion(resolvedVersion);
       }
+      const isFleetMode = resolvedVersion?.mode === "fleet";
       const who = whoRes.status === "fulfilled" ? whoRes.value : undefined;
       setIdentity(who);
       const caps = getRoleCapabilities(who);
@@ -172,9 +175,14 @@ export function App({ route }: { route: Route }) {
         setAuthRejected(false);
         const primary = list.find((c) => c.ready) ?? list[0];
         if (primary) {
-          const [wsRes, tenantRes] = await Promise.allSettled([
+          const [wsRes, crdTenantRes, v1TenantRes] = await Promise.allSettled([
             listFull(primary.name, "workspaces"),
-            caps.canViewTenants ? listFull(primary.name, "tenants") : Promise.resolve([]),
+            caps.canViewTenants && !isFleetMode
+              ? listFull(primary.name, "tenants")
+              : Promise.resolve([]),
+            caps.canViewTenants && isFleetMode
+              ? listV1Tenants()
+              : Promise.resolve({ items: [], total: 0 }),
           ]);
 
           // Build WorkspaceSummary[] preserving spec.tenant
@@ -208,10 +216,20 @@ export function App({ route }: { route: Route }) {
           }
           setAllWorkspaces(wsList);
 
-          // Build TenantSummary[] according to role
+          // Build TenantSummary[] according to layer mode & role
           const tenantMap = new Map<string, TenantSummary>();
-          if (caps.canViewTenants && tenantRes.status === "fulfilled") {
-            for (const obj of tenantRes.value ?? []) {
+          if (caps.canViewTenants && isFleetMode && v1TenantRes.status === "fulfilled") {
+            for (const item of v1TenantRes.value.items ?? []) {
+              const name = item.slug || item.id;
+              if (!name) continue;
+              tenantMap.set(name, {
+                name,
+                displayName: item.displayName || undefined,
+                suspended: item.status === "SUSPENDED",
+              });
+            }
+          } else if (caps.canViewTenants && crdTenantRes.status === "fulfilled") {
+            for (const obj of crdTenantRes.value ?? []) {
               const name = String(getPath(obj, "metadata.name") ?? "");
               if (!name) continue;
               const displayName = getPath(obj, "spec.displayName");
@@ -540,19 +558,6 @@ export function App({ route }: { route: Route }) {
       case "settings":
         return <SettingsView {...props} />;
       default:
-        if (soleCluster) {
-          return (
-            <ClusterView
-              {...props}
-              route={{
-                view: "cluster",
-                cluster: soleCluster.name,
-                tab: route.tab ?? defaultClusterTab(capabilities),
-                workspace: route.workspace,
-              }}
-            />
-          );
-        }
         return <OverviewView {...props} />;
     }
   };
@@ -698,9 +703,11 @@ function Sidebar({
   const sorted = [...fleet.clusters].sort((a, b) => a.name.localeCompare(b.name));
   const currentClusterObj = fleet.clusters.find((c) => c.name === activeCluster) ?? soleCluster;
 
-  const isClusterSurface = route.view === "cluster" || (route.view === "overview" && standalone);
+  const isClusterSurface = route.view === "cluster";
   const activeTab = isClusterSurface ? (route.tab ?? defaultClusterTab(caps)) : undefined;
   const scopedWs = workspace || undefined;
+  const brandName = fleet.version?.brand?.trim() || "KubePort";
+  const brandLetter = brandName.charAt(0).toUpperCase() || "K";
 
   const [collapsed, setCollapsed] = useState<Partial<Record<ResourceCategory, boolean>>>({});
   const [wsDraft, setWsDraft] = useState(workspace);
@@ -750,10 +757,12 @@ function Sidebar({
       <div className="sidebar-head">
         <a className="brand" href={href({ view: "overview", workspace: scopedWs })}>
           <span className="brand-mark" aria-hidden="true">
-            K
+            {brandLetter}
           </span>
-          <span className="brand-name">KubePort</span>
-          <span className="brand-tag">{standalone ? "local" : "hub"}</span>
+          <span className="brand-name">{brandName}</span>
+          <span className={`brand-tag ${standalone ? "is-l1" : "is-l2"}`}>
+            {standalone ? "L1" : "L2"}
+          </span>
         </a>
         <button
           type="button"
@@ -898,15 +907,13 @@ function Sidebar({
 
       {/* Categorized Role-Aware macOS Sidebar Navigation */}
       <nav className="nav" aria-label="Platform navigation">
-        {!standalone ? (
-          <SidebarLink
-            id="overview"
-            label={t("nav.overview")}
-            hrefUrl={href({ view: "overview", workspace: scopedWs })}
-            active={route.view === "overview"}
-            badge={fleet.clusters.length > 0 ? String(fleet.clusters.length) : undefined}
-          />
-        ) : null}
+        <SidebarLink
+          id="overview"
+          label={standalone ? t("nav.overviewL1") : t("nav.overview")}
+          hrefUrl={href({ view: "overview", workspace: scopedWs })}
+          active={route.view === "overview"}
+          badge={!standalone && fleet.clusters.length > 0 ? String(fleet.clusters.length) : undefined}
+        />
 
         {caps.canViewTenants ? (
           <SidebarLink

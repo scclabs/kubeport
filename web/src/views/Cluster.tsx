@@ -40,6 +40,7 @@ import {
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
+import { RoutingQueuesPanel } from "./RoutingQueuesPanel";
 import { CopyIcon, InfoIcon, PlusIcon, RefreshIcon, RowGlyph } from "../icons";
 import { copyText } from "../toast";
 import { canMutateResource, defaultClusterTab } from "../rbac";
@@ -291,6 +292,7 @@ function ResourceManager({
     (def.id === "sandboxpools" && (full.data?.length ?? 0) > 0) ||
     (def.id === "rljobs" && (full.data?.length ?? 0) > 0) ||
     (def.id === "benchmarksuites" && (full.data?.length ?? 0) > 0) ||
+    def.id === "queues" ||
     def.id === "imagebuilds";
 
   const resTitle = tRes(def.id, def.label);
@@ -369,6 +371,13 @@ function ResourceManager({
             {hasInsetPanel ? (
               <div className="pane-inset-strip">
                 {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
+                {def.id === "queues" ? (
+                  <RoutingQueuesPanel
+                    fleet={fleet}
+                    workspace={workspace}
+                    defaultCluster={cluster.name}
+                  />
+                ) : null}
                 {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
                 {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
                 {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
@@ -810,14 +819,14 @@ function ClusterInfoPopover({ cluster, onClose }: { cluster: Cluster; onClose: (
   );
 }
 
-/** GPU & node capacity strip above the ResourcePools table. */
+/** GPU, node capacity, and discrete startable flavor strip above the ResourcePools table. */
 function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
   const pools = full ?? [];
   if (pools.length === 0) {
     return null;
   }
   return (
-    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
       {pools.map((p) => {
         const m = metaOf(p);
         const total = Number(getPath(p, "status.totalGPUs") ?? 0);
@@ -825,15 +834,28 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
         const used = Math.max(0, total - free);
         const nodes = Number(getPath(p, "status.nodeCount") ?? 0);
         const disp = String(getPath(p, "spec.displayName") ?? m.name);
+        const mode = String(getPath(p, "spec.mode") ?? "");
+        const rdma = Boolean(getPath(p, "spec.rdma.enabled") ?? getPath(p, "spec.rdma"));
+        const rawSlots = getPath(p, "status.startableCounts");
+        const slots: Array<[string, number]> =
+          rawSlots && typeof rawSlots === "object" && !Array.isArray(rawSlots)
+            ? Object.entries(rawSlots as Record<string, unknown>)
+                .map(([k, v]) => [k, Number(v ?? 0)] as [string, number])
+                .filter(([, n]) => n > 0)
+            : [];
         return (
           <div key={m.name} className="card" style={{ padding: "10px 13px" }}>
-            <div className="spread">
+            <div className="spread" style={{ marginBottom: 4 }}>
               <span className="name" style={{ fontWeight: 600 }}>
                 {m.name}
               </span>
-              <span className="mono muted" style={{ fontSize: 11 }}>
-                {nodes > 0 ? `${nodes} nodes` : disp}
-              </span>
+              <div className="row" style={{ gap: 4 }}>
+                {mode ? <Pill label={mode} /> : null}
+                {rdma ? <Pill label="RDMA" tone="ready" /> : null}
+                <span className="mono muted" style={{ fontSize: 11 }}>
+                  {nodes > 0 ? `${nodes} nodes` : disp}
+                </span>
+              </div>
             </div>
             {total > 0 ? (
               <Meter label={`GPUs used (${free} free)`} used={used} total={total} />
@@ -842,6 +864,15 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
                 CPU-only pool · {disp}
               </div>
             )}
+            {slots.length > 0 ? (
+              <div className="flavor-chips">
+                {slots.slice(0, 5).map(([flavor, count]) => (
+                  <span key={flavor} className="flavor-chip mono">
+                    {flavor} × {count}
+                  </span>
+                ))}
+              </div>
+            ) : null}
           </div>
         );
       })}

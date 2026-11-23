@@ -85,9 +85,93 @@ export interface ClusterOverview {
 
 export interface VersionInfo {
   version: string;
+  brand?: string;
   mode?: "standalone" | "fleet" | string;
   cluster?: string;
   agents: number;
+}
+
+export interface FlavorAvailability {
+  cluster: string;
+  pool: string;
+  flavor: string;
+  gpus?: number;
+  gpuType?: string;
+  freeGPU: number;
+  startable: number;
+}
+
+export interface ClusterInventoryView {
+  cluster: string;
+  synced: boolean;
+  error?: string;
+  availability: FlavorAvailability[];
+}
+
+export interface FleetInventoryResponse {
+  clusters: ClusterInventoryView[];
+}
+
+export type FederatedTenantType = "DIRECT" | "WHOLESALE" | "SUB_TENANT";
+
+/**
+ * FederatedTenant matches `GET/POST /v1/tenants` (Layer 2 Hub Store `TenantRecord`,
+ * and the normalized view returned in Layer 1 standalone mode).
+ */
+export interface FederatedTenant {
+  id: string;
+  slug: string;
+  displayName?: string;
+  tenantType: FederatedTenantType | string;
+  parentTenantId?: string;
+  customDomain?: string;
+  wholesaleQuotas?: unknown;
+  status: "ACTIVE" | "SUSPENDED" | string;
+  suspendReason?: string;
+  externalLabels?: Record<string, string>;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface FederatedTenantInput {
+  id?: string;
+  slug: string;
+  displayName?: string;
+  tenantType: FederatedTenantType;
+  parentTenantId?: string;
+  customDomain?: string;
+  externalLabels?: Record<string, string>;
+}
+
+export interface TenantActionResult {
+  tenant: FederatedTenant;
+  affectedWorkspaces: string[];
+}
+
+/**
+ * RoutingQueue matches `/v1/workspaces/{workspace}/routingQueues` (Layer 2 Fleet).
+ * Anchors a logical workspace queue name to a physical cluster and resource pool.
+ */
+export interface RoutingQueue {
+  id: string;
+  workspace: string;
+  name: string;
+  cluster: string;
+  resourcePool?: string;
+  guaranteedGpus?: number;
+  burstGpus?: number;
+  priorityClass?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface RoutingQueueInput {
+  name: string;
+  cluster: string;
+  resourcePool?: string;
+  guaranteedGpus?: number;
+  burstGpus?: number;
+  priorityClass?: string;
 }
 
 export interface Whoami {
@@ -718,6 +802,89 @@ export function sandboxExecURL(claim: string, workspace?: string): string {
   const path = `/api/v1/sandboxclaims/${encodeURIComponent(claim)}:exec`;
   const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
   return `${scheme}//${window.location.host}${path}${query}`;
+}
+
+/** clusterInventory reads per-flavor startable capacity for one cluster. */
+export function clusterInventory(cluster: string): Promise<ClusterInventoryView> {
+  return request<ClusterInventoryView>(`/api/v1/clusters/${encodeURIComponent(cluster)}/inventory`);
+}
+
+/** fleetInventory reads per-flavor startable capacity across every visible cluster. */
+export function fleetInventory(): Promise<FleetInventoryResponse> {
+  return request<FleetInventoryResponse>("/api/v1/inventory");
+}
+
+/** listV1Tenants reads tenants from `/v1/tenants` (Layer 2 federated store or normalized Layer 1). */
+export function listV1Tenants(): Promise<ListResponse<FederatedTenant>> {
+  return request<ListResponse<FederatedTenant>>("/v1/tenants");
+}
+
+/** upsertV1Tenant creates or updates a tenant via `POST /v1/tenants`. */
+export function upsertV1Tenant(input: FederatedTenantInput): Promise<FederatedTenant> {
+  return requestJSON<FederatedTenant>("/v1/tenants", undefined, {
+    method: "POST",
+    body: input,
+    idempotencyKey: newIdempotencyKey(),
+  });
+}
+
+/** deleteV1Tenant removes a tenant via `DELETE /v1/tenants/{id}`. */
+export function deleteV1Tenant(id: string): Promise<{ deleted: boolean; tenant: string }> {
+  return requestJSON<{ deleted: boolean; tenant: string }>(
+    `/v1/tenants/${encodeURIComponent(id)}`,
+    undefined,
+    { method: "DELETE" },
+  );
+}
+
+/** actV1Tenant suspends or resumes a tenant and returns affected workspaces. */
+export function actV1Tenant(
+  id: string,
+  action: "suspend" | "resume",
+  reason?: string,
+): Promise<TenantActionResult> {
+  return requestJSON<TenantActionResult>(
+    `/v1/tenants/${encodeURIComponent(id)}:${action}`,
+    undefined,
+    {
+      method: "POST",
+      body: reason ? { reason } : {},
+      idempotencyKey: newIdempotencyKey(),
+    },
+  );
+}
+
+/** listRoutingQueues lists Layer 2 fleet routing queues for a workspace (501 in standalone mode). */
+export function listRoutingQueues(workspace: string): Promise<ListResponse<RoutingQueue>> {
+  return request<ListResponse<RoutingQueue>>(
+    `/v1/workspaces/${encodeURIComponent(workspace)}/routingQueues`,
+    workspace,
+  );
+}
+
+/** upsertRoutingQueue creates or updates a Layer 2 routing queue binding a logical queue to cluster + pool. */
+export function upsertRoutingQueue(workspace: string, input: RoutingQueueInput): Promise<RoutingQueue> {
+  return requestJSON<RoutingQueue>(
+    `/v1/workspaces/${encodeURIComponent(workspace)}/routingQueues`,
+    workspace,
+    {
+      method: "POST",
+      body: input,
+      idempotencyKey: newIdempotencyKey(),
+    },
+  );
+}
+
+/** deleteRoutingQueue removes a Layer 2 routing queue binding. */
+export function deleteRoutingQueue(
+  workspace: string,
+  name: string,
+): Promise<{ deleted: boolean; workspace: string; queue: string }> {
+  return requestJSON<{ deleted: boolean; workspace: string; queue: string }>(
+    `/v1/workspaces/${encodeURIComponent(workspace)}/routingQueues/${encodeURIComponent(name)}`,
+    workspace,
+    { method: "DELETE" },
+  );
 }
 
 /** describe renders an unknown thrown value as a sentence for the UI. */

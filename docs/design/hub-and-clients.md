@@ -414,7 +414,38 @@ CREATE INDEX idx_metering_tenant_cursor ON metering_records (tenant_id, created_
 2. **内置标准 MCP Server（`kpctl mcp serve`）**：一键向 Claude Code、Cursor、Codex 暴露容量探测、开发机/训练/推理编排、日志检索与高信噪比指标/故障诊断快照工具。
 3. **内嵌式 Web 控制台（`web/`）**：编译期内嵌至 `kp-hub` 单一二进制（`--enable-console=true`），单集群模式下零额外组件即可展示集群资源拓扑、工作负载实时日志与 GPU/LLM 监控面板；扩展至 `fleet` 模式后自动聚合展示跨可用区视图。
 
-### 7.2 渐进式工程演进里程碑（单集群闭环优先，多集群按需扩展）
+### 7.2 Layer 1 & Layer 2 控制台架构（与火山引擎机器学习平台 MLP 对齐）
+
+内嵌 Web 控制台（`web/`）面向**单集群（Layer 1，`--mode=standalone`）**与**多集群联邦（Layer 2，`--mode=fleet`）**提供统一信息架构，整体工作流与火山引擎机器学习平台（MLP）控制台对齐，同时严格遵循 KubePort 控制面与边缘数据面职责边界（不伪造未实现能力）。
+
+#### 1. 火山引擎 MLP ↔ KubePort Layer 1 / Layer 2 导航与概念对齐
+
+| 火山引擎 MLP 控制台域 | KubePort 控制台导航域 | Layer 1（单集群 CRD 实现） | Layer 2（多集群联邦扩展） |
+| :--- | :--- | :--- | :--- |
+| **概览** | **控制台概览 / 联邦概览** | 单集群资源组 GPU 容量、`/v1/inventory` 离散可启动槽位、活跃负载快照与快捷入口 | 跨集群聚合概览、全网可启动库存、Tunnel/Direct 节点健康与联邦租户入口 |
+| **开发与训练**（开发机、自定义任务、任务流、模型评测） | **开发与训练** | `DevBox`、`TrainJob`、`TrainJobGroup`、`RLJob`、`BenchmarkSuite` 全生命周期、Pod `:logs`、`:commitImage`/`:resize` | 同语义接口，跨集群提交并由 Sync Engine 调谐（终态保留历史记录） |
+| **在线服务**（推理服务、灰度发布、扩缩容） | **在线服务** | `InferService`（`:scale`、`:rollout` 金丝雀、`:pause`/`:unpause`、`:logs`） | 多集群部署与统一入口查询 |
+| *（KubePort 扩展）* | **AI 安全沙箱** | `SandboxPool`（热池水位）、`SandboxClaim`（`:exec` / `:release`）、`Sandbox` | 同语义接口按集群管理 |
+| **资产中心**（镜像仓库、模型、数据集、存储挂载） | **模型与数据集** / **镜像仓库** / **数据存储与挂载** | `Model`/`ModelVersion`、`Dataset`/`DatasetVersion`/`PublicData`、`ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`SharedVolume`（类 vePFS）/`CloudDisk`/`ObjectMount`（类 TOS） | 支持 `ImageBuild` 跨集群仓库 `replicateTo` 复制与多集群镜像同步 |
+| **资源组管理**（资源组、队列、规格、项目/租户） | **资源组管理**（资源组、实例规格、调度队列、租户、工作空间） | `ResourcePool`（含 `startableCounts`）、`InstanceType`、Kueue `Queue`、单集群 `Tenant` CRD（`DIRECT`）、`Workspace` | `/v1/tenants` 两级联邦租户（`DIRECT`/`WHOLESALE`/`SUB_TENANT` + 自定义域名 + 挂起影响面审计）、`/v1/workspaces/{ws}/routingQueues` 跨集群路由队列 |
+| **全局配置与计量** | **网关与计量** + **设置** | `Metering` 物理用量汇总、`UsageRecord`、`SSHKey`/`SSHRoute`/`SSHGateway`、账号/SSO/API Key、中英文/黑白主题、能力边界矩阵 | 跨集群 `Metering` 聚合与 `/v1/tenants/{tenant}/meteringRecords` 导出 |
+
+#### 2. 三层权限角色与作用域切换（RBAC）
+
+- **超级管理员（`platform_admin`）**：可切换全局/指定租户与工作空间；独享租户全生命周期管理（L1 `Tenant` CRD / L2 联邦 `DIRECT`·`WHOLESALE`·`SUB_TENANT`）、集群级基础设施变更（`ResourcePool`、`InstanceType`、`ImageRegistry`、`SSHGateway`）及跨集群联邦管理。
+- **租户管理员（`tenant_admin`）**：只读查看所属租户配置，可管理所管租户下的 `Workspace`（配额/成员/资源池/路由队列），支持在授权租户与工作空间之间切换。
+- **普通用户（`user`）**：聚焦常规资源与负载管理（开发机、训练、在线服务、沙箱、模型、数据集、镜像、存储、SSH 密钥与用量计量），可在授权工作空间间切换，隐藏全局基础设施写入口以避免无谓 403/400。
+
+#### 3. 当前实现限制与分层能力边界（控制台显式透明呈现）
+
+为避免过度承诺或伪造假数据，控制台在对应视图与「设置 → 平台架构与能力边界」中明确遵循以下限制：
+
+1. **纯物理计量，不含计费/钱包/价格**：Layer 1 与 Layer 2 仅采集并展示高精度物理资源消耗（`UsageRecord` / `metering_records`），单价、余额、账单发票与欠费扣款归属 Layer 3 商业平台。
+2. **不经 Hub 代理 Prometheus/Grafana 曲线与单卡温度**：Hub 控制面仅聚合 `ResourcePool` 容量、Pod 计数与 `/v1/inventory` 离散可启动槽位；高吞吐指标图表与日志大流由边缘 `kp-o11y-gateway` 凭 15 分钟 Ed25519 STS JWT 直连，控制台仅代理容器实时 `:logs` 文本查看。
+3. **无内置 WebIDE / RDP 反向代理与深度诊断套件**：`DevBox` 提供 SSH 端点（`status.sshEndpoint`）与镜像固化（`:commitImage`），`SandboxClaim` 提供命令执行（`:exec`）；MLP 中的 WebIDE 代理、Hang 检测、Py-spy 采样、故障节点提报与在线压测引擎暂不在 `kp-hub` 实现范围，控制台以标准化 `diagnosisCode`、容器日志与生命周期动作覆盖核心运维闭环。
+4. **Layer 1 与 Layer 2 接口分界**：单集群 `standalone` 模式下，`/v1/clusters:join`、`/v1/workspaces/{ws}/routingQueues` 及两级 `WHOLESALE`/`SUB_TENANT` 租户后端返回 `501 STANDALONE_MODE`；控制台基于 `/api/v1/version` 的 `mode` 字段自动切换双模视图并在单集群下以温和提示说明边界。
+
+### 7.3 渐进式工程演进里程碑（单集群闭环优先，多集群按需扩展）
 
 依托现有模块化 Go Monorepo（`hub/` + OpenAPI 3.1 REST 契约 + `modules/*` 集群内 Operator），按“单集群闭环 → 镜像与推理全栈 → 多集群与商业化扩展”三阶段演进：
 

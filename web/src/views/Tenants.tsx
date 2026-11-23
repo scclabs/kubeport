@@ -1,16 +1,30 @@
 /**
- * Tenants management view:
- *   - Super Admin (`platform_admin`): full lifecycle management of single-cluster
- *     Tenant CRDs — create, search/filter, inspect/edit admins, allowed resource &
- *     storage pools, aggregate quotas, suspend/resume, delete, and one-click jump
- *     into a tenant's Workspaces.
- *   - Tenant Admin (`tenant_admin`): read-only view of their own administered
- *     Tenant(s) with quick navigation to their Workspaces.
- *   - Regular User (`user`): clean access notice routing back to workloads.
+ * Dual-mode Tenants management view (Layer 1 Standalone CRD & Layer 2 Federated):
+ *   - Layer 1 (standalone): manages single-cluster `Tenant` CRDs via spoke API
+ *     (delegated admins, allowed resource/storage pools, aggregate quotas,
+ *     Kueue Cohort, suspend/resume).
+ *   - Layer 2 (fleet): manages Hub Store federated `TenantRecord`s via
+ *     `/v1/tenants` — supporting DIRECT, WHOLESALE, and 1-level SUB_TENANT
+ *     hierarchy, custom white-label domains, suspend/resume with affected
+ *     workspace blast-radius reporting, and deletion.
+ *
+ * Role-aware across all 3 tiers:
+ *   - `platform_admin`: full CRUD & suspend/resume.
+ *   - `tenant_admin`: read-only inspection of administered tenant(s).
+ *   - `user`: clear permission notice routing back to workloads.
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { actKind, listFull } from "../api";
+import {
+  actKind,
+  actV1Tenant,
+  deleteV1Tenant,
+  listFull,
+  listV1Tenants,
+  upsertV1Tenant,
+  type FederatedTenant,
+  type FederatedTenantType,
+} from "../api";
 import { navigate } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
@@ -34,16 +48,64 @@ import { PlusIcon, RefreshIcon, RowGlyph } from "../icons";
 import { notify } from "../toast";
 
 type TenantFilter = "all" | "active" | "suspended";
+type FleetTenantFilter = "all" | "active" | "suspended" | "WHOLESALE" | "SUB_TENANT";
 
-export function TenantsView({ fleet, tenant, setTenant }: ViewProps) {
+export function TenantsView(props: ViewProps) {
   const { t, tRole } = useI18n();
+  const { fleet } = props;
+  const caps = fleet.capabilities;
+  const primaryCluster = (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name ?? "";
+
+  if (!caps.canViewTenants) {
+    return (
+      <>
+        <ViewToolbar title={t("tenants.title")} subtitle={t("tenants.noPermissionTitle")} fleet={fleet} />
+        <div className="pane-scroll">
+          <div className="pane-pad stack">
+            <Notice
+              kind="warning"
+              message={t("tenants.noPermissionTitle")}
+              hint={t("tenants.noPermissionBody", { role: tRole(caps.role) })}
+            />
+            <div>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() =>
+                  navigate(
+                    primaryCluster
+                      ? { view: "cluster", cluster: primaryCluster, tab: "devboxes" }
+                      : { view: "overview" },
+                  )
+                }
+              >
+                {t("tenants.backToWorkloads")}
+              </button>
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  const isFleet = fleet.version?.mode === "fleet";
+  if (isFleet) {
+    return <FleetTenantsView {...props} />;
+  }
+  return <StandaloneTenantsView {...props} />;
+}
+
+/* ---- Layer 1: Single-Cluster Tenant CRD View ----------------------------- */
+
+function StandaloneTenantsView({ fleet, tenant, setTenant }: ViewProps) {
+  const { t } = useI18n();
   const caps = fleet.capabilities;
   const primaryCluster = (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name ?? "";
   const tenantDef = RESOURCE_BY_ID["tenants"]!;
 
   const list = useAsync(
-    () => (caps.canViewTenants && primaryCluster ? listFull(primaryCluster, "tenants") : Promise.resolve([])),
-    [caps.canViewTenants, primaryCluster],
+    () => (primaryCluster ? listFull(primaryCluster, "tenants") : Promise.resolve([])),
+    [primaryCluster],
   );
 
   const [creating, setCreating] = useState(false);
@@ -115,38 +177,6 @@ export function TenantsView({ fleet, tenant, setTenant }: ViewProps) {
     );
   }, [caps.canManageTenants, items.length, allItems.length, primaryCluster, fleet.shell, t]);
 
-  if (!caps.canViewTenants) {
-    return (
-      <>
-        <ViewToolbar title={t("tenants.title")} subtitle={t("tenants.noPermissionTitle")} fleet={fleet} />
-        <div className="pane-scroll">
-          <div className="pane-pad stack">
-            <Notice
-              kind="warning"
-              message={t("tenants.noPermissionTitle")}
-              hint={t("tenants.noPermissionBody", { role: tRole(caps.role) })}
-            />
-            <div>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() =>
-                  navigate(
-                    primaryCluster
-                      ? { view: "cluster", cluster: primaryCluster, tab: "devboxes" }
-                      : { view: "overview" },
-                  )
-                }
-              >
-                {t("tenants.backToWorkloads")}
-              </button>
-            </div>
-          </div>
-        </div>
-      </>
-    );
-  }
-
   const openTenantWorkspaces = (tenantName: string) => {
     setTenant(tenantName);
     notify(t("tenants.switchedToast", { name: tenantName }), "info");
@@ -165,6 +195,7 @@ export function TenantsView({ fleet, tenant, setTenant }: ViewProps) {
         fleet={fleet}
         controls={
           <>
+            <Pill label={t("layer.l1Short")} />
             <SearchPill
               value={search}
               onChange={setSearch}
@@ -212,6 +243,10 @@ export function TenantsView({ fleet, tenant, setTenant }: ViewProps) {
             <Metric label={t("tenants.metricActive")} value={String(stats.active)} />
             <Metric label={t("tenants.metricSuspended")} value={String(stats.suspended)} />
             <Metric label={t("tenants.metricWorkspaces")} value={String(stats.workspaces)} />
+          </div>
+          <div className="boundary-banner">
+            <Pill label={t("layer.l1Short")} />
+            <span>{t("tenants.l1Hint")}</span>
           </div>
           {toggleSuspend.error ? (
             <Notice kind="error" message={errorLine(toggleSuspend.error)} />
@@ -382,5 +417,492 @@ export function TenantsView({ fleet, tenant, setTenant }: ViewProps) {
         />
       ) : null}
     </>
+  );
+}
+
+/* ---- Layer 2: Federated Multi-Tenant Store View (/v1/tenants) ------------ */
+
+function FleetTenantsView({ fleet, tenant, setTenant }: ViewProps) {
+  const { t } = useI18n();
+  const caps = fleet.capabilities;
+
+  const list = useAsync(() => listV1Tenants(), []);
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<FederatedTenant | null>(null);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<FleetTenantFilter>("all");
+
+  const changed = () => {
+    list.reload();
+    fleet.reload();
+  };
+
+  const toggleStatus = useMutation(
+    async (req: { id: string; action: "suspend" | "resume" }) => {
+      const res = await actV1Tenant(req.id, req.action);
+      return { req, res };
+    },
+    ({ req, res }) => {
+      const affected = res.affectedWorkspaces ?? [];
+      if (affected.length > 0) {
+        notify(
+          t("tenants.affectedWsToast", {
+            action: req.action === "suspend" ? t("common.suspend") : t("common.resume"),
+            name: req.id,
+            ws: affected.join(", "),
+          }),
+          req.action === "suspend" ? "info" : "success",
+        );
+      } else {
+        notify(
+          t(req.action === "suspend" ? "tenants.suspendedToast" : "tenants.resumedToast", {
+            name: req.id,
+          }),
+          req.action === "suspend" ? "info" : "success",
+        );
+      }
+      changed();
+    },
+  );
+
+  const removeTenant = useMutation(
+    async (id: string) => {
+      await deleteV1Tenant(id);
+      return id;
+    },
+    (id) => {
+      notify(t("tenants.deletedToast", { name: id }), "info");
+      changed();
+    },
+  );
+
+  const allItems = list.data?.items ?? [];
+
+  const stats = useMemo(() => {
+    let active = 0;
+    let suspended = 0;
+    let wholesale = 0;
+    let sub = 0;
+    for (const item of allItems) {
+      if (item.status === "SUSPENDED") suspended++;
+      else active++;
+      if (item.tenantType === "WHOLESALE") wholesale++;
+      else if (item.tenantType === "SUB_TENANT") sub++;
+    }
+    return { active, suspended, wholesale, sub };
+  }, [allItems]);
+
+  const items = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allItems.filter((item) => {
+      const isSusp = item.status === "SUSPENDED";
+      if (filter === "active" && isSusp) return false;
+      if (filter === "suspended" && !isSusp) return false;
+      if (filter === "WHOLESALE" && item.tenantType !== "WHOLESALE") return false;
+      if (filter === "SUB_TENANT" && item.tenantType !== "SUB_TENANT") return false;
+      if (!q) return true;
+      return (
+        item.id.toLowerCase().includes(q) ||
+        item.slug.toLowerCase().includes(q) ||
+        (item.displayName ?? "").toLowerCase().includes(q) ||
+        (item.parentTenantId ?? "").toLowerCase().includes(q) ||
+        (item.customDomain ?? "").toLowerCase().includes(q) ||
+        item.tenantType.toLowerCase().includes(q)
+      );
+    });
+  }, [allItems, search, filter]);
+
+  const topLevelParents = useMemo(
+    () => allItems.filter((x) => x.tenantType !== "SUB_TENANT"),
+    [allItems],
+  );
+
+  useEffect(() => {
+    fleet.shell.setStatusText(
+      `${caps.canManageTenants ? t("tenants.title") : t("tenants.myTitle")} · ${items.length}/${allItems.length} · ${t("layer.l2Short")}`,
+    );
+  }, [caps.canManageTenants, items.length, allItems.length, fleet.shell, t]);
+
+  const openTenantWorkspaces = (tenantName: string) => {
+    setTenant(tenantName);
+    notify(t("tenants.switchedToast", { name: tenantName }), "info");
+    navigate({ view: "workspace", tenant: tenantName });
+  };
+
+  return (
+    <>
+      <ViewToolbar
+        title={caps.canManageTenants ? t("tenants.title") : t("tenants.myTitle")}
+        subtitle={
+          caps.canManageTenants
+            ? t("tenants.subtitleFleet", { n: allItems.length })
+            : t("tenants.readonlySub")
+        }
+        fleet={fleet}
+        controls={
+          <>
+            <Pill label={t("layer.l2Short")} tone="live" />
+            <SearchPill
+              value={search}
+              onChange={setSearch}
+              placeholder={t("tenants.searchFleet")}
+              ariaLabel={t("tenants.searchFleet")}
+            />
+            <SegmentedControl<FleetTenantFilter>
+              value={filter}
+              onChange={setFilter}
+              ariaLabel={t("tenants.title")}
+              options={[
+                { id: "all", label: t("common.all") },
+                { id: "active", label: t("common.active"), count: stats.active },
+                { id: "suspended", label: t("common.suspended"), count: stats.suspended },
+                { id: "WHOLESALE", label: "WHOLESALE", count: stats.wholesale },
+                { id: "SUB_TENANT", label: "SUB", count: stats.sub },
+              ]}
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={list.pending}
+              onClick={() => list.reload()}
+              title={t("common.refresh")}
+              aria-label={t("common.refresh")}
+            >
+              <RefreshIcon spin={list.pending} />
+            </button>
+            {caps.canManageTenants ? (
+              <button
+                type="button"
+                className="btn primary pill-btn"
+                onClick={() => {
+                  setEditing(null);
+                  setCreating(true);
+                }}
+              >
+                <PlusIcon />
+                <span>{t("tenants.newBtn")}</span>
+              </button>
+            ) : null}
+          </>
+        }
+      />
+
+      <div className="pane-scroll">
+        <div className="pane-pad stack" style={{ paddingBottom: 0 }}>
+          <div className="grid metrics">
+            <Metric label={t("tenants.metricTotal")} value={String(allItems.length)} />
+            <Metric label={t("tenants.metricActive")} value={String(stats.active)} />
+            <Metric label={t("tenants.metricSuspended")} value={String(stats.suspended)} />
+            <Metric
+              label={t("tenants.metricWholesale")}
+              value={`${stats.wholesale} / ${stats.sub}`}
+            />
+          </div>
+          {toggleStatus.error ? <Notice kind="error" message={errorLine(toggleStatus.error)} /> : null}
+          {removeTenant.error ? <Notice kind="error" message={errorLine(removeTenant.error)} /> : null}
+          {list.error ? (
+            <Notice
+              kind="warning"
+              message={list.error.message}
+              hint={list.error.hint ?? list.error.code}
+            />
+          ) : null}
+        </div>
+
+        <div className="mac-table-wrap" style={{ marginTop: 12 }}>
+          {list.pending && !list.data ? (
+            <div className="pane-pad stack">
+              <div className="skeleton" style={{ width: "40%" }} />
+              <div className="skeleton" style={{ width: "65%" }} />
+            </div>
+          ) : items.length === 0 ? (
+            <div className="pane-pad">
+              <Empty
+                title={allItems.length > 0 ? t("tenants.emptyMatch") : t("tenants.emptyTitle")}
+                body={allItems.length > 0 ? t("tenants.emptyMatchBody") : t("tenants.emptyBody")}
+              />
+            </div>
+          ) : (
+            <table className="mac-table">
+              <thead>
+                <tr>
+                  <th>{t("common.name")}</th>
+                  <th>{t("common.displayName")}</th>
+                  <th>{t("tenants.colType")}</th>
+                  <th>{t("tenants.colParent")}</th>
+                  <th>{t("tenants.colDomain")}</th>
+                  <th>{t("common.status")}</th>
+                  <th>{t("common.age")}</th>
+                  <th style={{ textAlign: "right" }}>{t("common.actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => {
+                  const key = item.slug || item.id;
+                  const isSusp = item.status === "SUSPENDED";
+                  const isActiveScope = tenant === key || tenant === item.id;
+                  const typeTone =
+                    item.tenantType === "WHOLESALE"
+                      ? "live"
+                      : item.tenantType === "SUB_TENANT"
+                        ? "degraded"
+                        : undefined;
+                  return (
+                    <tr key={item.id} className={isActiveScope ? "is-selected" : undefined}>
+                      <td>
+                        <div className="name-cell">
+                          <RowGlyph id="tenants" />
+                          <button
+                            type="button"
+                            className="link-btn name"
+                            onClick={() => openTenantWorkspaces(key)}
+                          >
+                            {key}
+                          </button>
+                          {isActiveScope ? <Pill label={t("common.active")} tone="live" /> : null}
+                        </div>
+                      </td>
+                      <td className={!item.displayName ? "cell-zero" : undefined}>
+                        {item.displayName || "—"}
+                      </td>
+                      <td>
+                        <Pill label={item.tenantType || "DIRECT"} tone={typeTone} />
+                      </td>
+                      <td className={`mono ${!item.parentTenantId ? "cell-zero" : ""}`.trim()}>
+                        {item.parentTenantId || "—"}
+                      </td>
+                      <td className={`mono ${!item.customDomain ? "cell-zero" : ""}`.trim()}>
+                        {item.customDomain || "—"}
+                      </td>
+                      <td>
+                        {isSusp ? (
+                          <Pill
+                            label={
+                              item.suspendReason
+                                ? `${t("common.suspended")} · ${item.suspendReason}`
+                                : t("common.suspended")
+                            }
+                            tone="degraded"
+                          />
+                        ) : (
+                          <Pill label={t("common.active")} tone="ready" />
+                        )}
+                      </td>
+                      <td className="mono muted">{timeAgo(item.createdAt)}</td>
+                      <td style={{ textAlign: "right" }}>
+                        <div
+                          className="row"
+                          style={{ justifyContent: "flex-end", gap: 5, flexWrap: "nowrap" }}
+                        >
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => openTenantWorkspaces(key)}
+                          >
+                            {t("tenants.viewWorkspaces")}
+                          </button>
+                          {caps.canManageTenants ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => {
+                                  setEditing(item);
+                                  setCreating(true);
+                                }}
+                              >
+                                {t("common.edit")}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={toggleStatus.pending}
+                                onClick={() =>
+                                  toggleStatus.run(item.id, {
+                                    id: item.id,
+                                    action: isSusp ? "resume" : "suspend",
+                                  })
+                                }
+                              >
+                                {isSusp ? t("common.resume") : t("common.suspend")}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm danger"
+                                disabled={removeTenant.pending}
+                                onClick={() => {
+                                  if (window.confirm(t("tenants.confirmDelete", { name: key }))) {
+                                    removeTenant.run(item.id, item.id);
+                                  }
+                                }}
+                              >
+                                {t("common.delete")}
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      {creating && caps.canManageTenants ? (
+        <FleetTenantDrawer
+          initial={editing}
+          parents={topLevelParents}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+          onSaved={changed}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function FleetTenantDrawer({
+  initial,
+  parents,
+  onClose,
+  onSaved,
+}: {
+  initial: FederatedTenant | null;
+  parents: FederatedTenant[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { t } = useI18n();
+  const [slug, setSlug] = useState(initial?.slug ?? "");
+  const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
+  const [tenantType, setTenantType] = useState<FederatedTenantType>(
+    (initial?.tenantType as FederatedTenantType) || "DIRECT",
+  );
+  const [parentTenantId, setParentTenantId] = useState(initial?.parentTenantId ?? "");
+  const [customDomain, setCustomDomain] = useState(initial?.customDomain ?? "");
+
+  const saveMut = useMutation(
+    async () => {
+      const cleanedSlug = slug.trim();
+      if (!cleanedSlug) {
+        throw new Error("slug is required");
+      }
+      return upsertV1Tenant({
+        id: initial?.id || cleanedSlug,
+        slug: cleanedSlug,
+        displayName: displayName.trim() || undefined,
+        tenantType,
+        parentTenantId: tenantType === "SUB_TENANT" ? parentTenantId.trim() || undefined : undefined,
+        customDomain: customDomain.trim() || undefined,
+      });
+    },
+    (created) => {
+      notify(t("tenants.createdToast", { name: created.slug || created.id }), "success");
+      onSaved();
+      onClose();
+    },
+  );
+
+  return (
+    <div className="drawer-scrim" role="presentation" onClick={onClose}>
+      <div className="drawer" role="dialog" aria-modal="true" onClick={(ev) => ev.stopPropagation()}>
+        <div className="drawer-head">
+          <div>
+            <div className="eyebrow">{t("layer.l2Short")}</div>
+            <h2>{initial ? `${t("common.edit")} ${initial.slug}` : t("tenants.createFleetTitle")}</h2>
+          </div>
+          <button type="button" className="btn btn-sm" onClick={onClose}>
+            {t("common.close")}
+          </button>
+        </div>
+        <div className="drawer-subhead muted" style={{ fontSize: 12 }}>
+          {t("tenants.createFleetSub")}
+        </div>
+        <div className="drawer-body">
+          {saveMut.error ? <Notice kind="error" message={errorLine(saveMut.error)} /> : null}
+
+          <div className="field">
+            <label>{t("tenants.slugLabel")}</label>
+            <input
+              type="text"
+              placeholder="acme-ai"
+              value={slug}
+              disabled={Boolean(initial)}
+              onChange={(ev) => setSlug(ev.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label>{t("common.displayName")}</label>
+            <input
+              type="text"
+              placeholder="Acme AI Labs"
+              value={displayName}
+              onChange={(ev) => setDisplayName(ev.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label>{t("tenants.colType")}</label>
+            <select
+              value={tenantType}
+              onChange={(ev) => setTenantType(ev.target.value as FederatedTenantType)}
+            >
+              <option value="DIRECT">{t("tenants.typeDirect")}</option>
+              <option value="WHOLESALE">{t("tenants.typeWholesale")}</option>
+              <option value="SUB_TENANT">{t("tenants.typeSub")}</option>
+            </select>
+          </div>
+
+          {tenantType === "SUB_TENANT" ? (
+            <div className="field">
+              <label>{t("tenants.parentLabel")}</label>
+              <select
+                value={parentTenantId}
+                onChange={(ev) => setParentTenantId(ev.target.value)}
+              >
+                <option value="">—</option>
+                {parents
+                  .filter((p) => p.id !== initial?.id)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.displayName ? `${p.displayName} (${p.slug})` : p.slug} [{p.tenantType}]
+                    </option>
+                  ))}
+              </select>
+            </div>
+          ) : null}
+
+          <div className="field">
+            <label>{t("tenants.domainLabel")}</label>
+            <input
+              type="text"
+              placeholder="console.partner-ai.com"
+              value={customDomain}
+              onChange={(ev) => setCustomDomain(ev.target.value)}
+            />
+          </div>
+
+          <div className="row" style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={saveMut.pending}
+              onClick={() => saveMut.run("save", undefined)}
+            >
+              {t("common.save")}
+            </button>
+            <button type="button" className="btn" onClick={onClose}>
+              {t("common.cancel")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

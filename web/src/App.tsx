@@ -1,14 +1,11 @@
 /**
- * Volcengine Machine Learning Platform (MLP) Console Shell:
- *   - 48px Global Top Console Bar (`#ffffff`) with far-left hamburger menu (`☰`),
- *     brand wordmark, soft-blue `🏠 总览` pill, Volcengine project/tenant/workspace
- *     (`<ScopeDiamondIcon />`) and cluster/region (`<RegionPinIcon />`) switchers,
- *     rounded pill search trigger (`⌘K`), live telemetry status, Web Terminal,
- *     Global Config, theme & language toggles, and circular user avatar.
- *   - 200px Left Product Sidebar (`#f6f8fa`, collapsible to a 52px icon rail) with
- *     circular AI brain emblem (`机器学习平台`), 5 Volcengine MLP domains
- *     (`训练 & 推理`, `实验管理 Beta`, `资产`, `资源`, `管理`), and bottom collapse bar.
- *   - Clean full-height right content canvas without IDE clutter.
+ * KubePort Console Shell (Sidebar-First Layout):
+ *   - Unified collapsible Left Product Sidebar (224px expanded / 56px icon rail)
+ *     containing the KubePort brand mark, workspace scope switcher, quick search
+ *     (`⌘K`), domain navigation (`负载`, optional `实验性`, `资产`, `资源`, `管理`),
+ *     and bottom utility/account controls (live telemetry toggle, Web Terminal,
+ *     theme, language, collapse toggle, and user profile).
+ *   - Full-height right content canvas with zero top-bar chrome overhead.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -31,6 +28,7 @@ import {
   storeWorkspace,
   subscribeWorkspace,
 } from "./workspace";
+import { useExperimentalFeatures, type ExperimentalFeatures } from "./features";
 import { TerminalDrawer } from "./terminal";
 import { CommandPalette } from "./CommandPalette";
 import { ToastHost, notify } from "./toast";
@@ -52,14 +50,10 @@ import {
   type ResourceCategory,
 } from "./resources/definitions";
 import {
-  BrandFlameEmblem,
-  HamburgerIcon,
-  HomeIcon,
+  KubePortLogo,
   MonitorIcon,
   MoonIcon,
   NavBadge,
-  ProductEmblem,
-  RegionPinIcon,
   ScopeDiamondIcon,
   SearchIcon,
   SidebarCollapseIcon,
@@ -89,6 +83,7 @@ export function App({ route }: { route: Route }) {
   const [paused, setPaused] = useState(false);
   const [, setStatusText] = useState("");
   const [theme, setTheme] = useTheme();
+  const [experimental] = useExperimentalFeatures();
   const [telemetryData, setTelemetryData] = useState<
     Omit<Telemetry, "paused" | "togglePause">
   >({});
@@ -380,7 +375,7 @@ export function App({ route }: { route: Route }) {
           />
           <div className="pane-pad auth-stage">
             <div className="auth-hero">
-              <ProductEmblem size={36} />
+              <KubePortLogo size={40} />
               <div>
                 <h2 className="auth-title">
                   {needsSignIn ? t("auth.title") : t("auth.settingsTitle")}
@@ -430,25 +425,21 @@ export function App({ route }: { route: Route }) {
 
   return (
     <div className="console-app">
-      <TopConsoleBar
-        route={route}
-        fleet={fleet}
-        workspace={workspace}
-        setWorkspace={setWorkspace}
-        theme={theme}
-        onCycleTheme={cycleTheme}
-        langMode={langMode}
-        locale={locale}
-        onCycleLang={cycleLang}
-        roleLabel={identity ? tRole(capabilities.role) : undefined}
-      />
       <div className={`shell ${sidebarOpen ? "" : "sidebar-collapsed"}`.trim()}>
         <Sidebar
           route={route}
           fleet={fleet}
           workspace={workspace}
+          setWorkspace={setWorkspace}
           activeCluster={activeCluster}
           collapsed={!sidebarOpen}
+          theme={theme}
+          onCycleTheme={cycleTheme}
+          langMode={langMode}
+          locale={locale}
+          onCycleLang={cycleLang}
+          roleLabel={identity ? tRole(capabilities.role) : undefined}
+          experimental={experimental}
         />
         <main className="workspace-pane">{renderBody()}</main>
       </div>
@@ -492,7 +483,7 @@ function ThemeToggleButton({
   return (
     <button
       type="button"
-      className="icon-btn ghost"
+      className="sidebar-tool-btn"
       onClick={onClick}
       title={title}
       aria-label={title}
@@ -518,11 +509,11 @@ function LangToggleButton({
       : langMode === "zh"
         ? t("lang.tip.zh")
         : t("lang.tip.en");
-  const shortLabel = locale === "zh" ? "中文" : "EN";
+  const shortLabel = locale === "zh" ? "中" : "EN";
   return (
     <button
       type="button"
-      className={`topbar-lang-btn ${langMode === "auto" ? "is-auto" : ""}`.trim()}
+      className={`sidebar-tool-btn sidebar-lang-btn ${langMode === "auto" ? "is-auto" : ""}`.trim()}
       onClick={onClick}
       title={title}
       aria-label={title}
@@ -532,37 +523,46 @@ function LangToggleButton({
   );
 }
 
-function TopConsoleBar({
+function Sidebar({
   route,
   fleet,
   workspace,
   setWorkspace,
+  activeCluster,
+  collapsed,
   theme,
   onCycleTheme,
   langMode,
   locale,
   onCycleLang,
   roleLabel,
+  experimental,
 }: {
   route: Route;
   fleet: Fleet;
   workspace: string;
   setWorkspace: (workspace: string) => void;
+  activeCluster: string | undefined;
+  collapsed: boolean;
   theme: ThemeMode;
   onCycleTheme: () => void;
   langMode: LangMode;
   locale: "zh" | "en";
   onCycleLang: () => void;
   roleLabel?: string;
+  experimental: ExperimentalFeatures;
 }) {
-  const { t } = useI18n();
+  const { t, tCat, tRes } = useI18n();
   const caps = fleet.capabilities;
-  const soleCluster = fleet.clusters[0];
-  const clusterDisplay = soleCluster?.displayName || soleCluster?.name || fleet.version?.cluster;
+
+  const isClusterSurface = route.view === "cluster";
+  const activeTab = isClusterSurface ? (route.tab ?? defaultClusterTab(caps)) : undefined;
   const scopedWs = workspace || undefined;
   const brandName = fleet.version?.brand?.trim() || "KubePort";
+  const soleCluster = fleet.clusters[0];
+  const clusterDisplay = soleCluster?.displayName || soleCluster?.name || fleet.version?.cluster;
   const principal = fleet.whoami?.user || fleet.whoami?.principal || "";
-  const avatarChar = (principal.charAt(0) || brandName.charAt(0) || "W").toUpperCase();
+  const avatarChar = (principal.charAt(0) || brandName.charAt(0) || "K").toUpperCase();
 
   const [wsDraft, setWsDraft] = useState(workspace);
   useEffect(() => setWsDraft(workspace), [workspace]);
@@ -577,42 +577,108 @@ function TopConsoleBar({
     }
   };
 
+  const tabUrl = (tab: string) =>
+    href({
+      view: "cluster",
+      cluster: activeCluster ?? "",
+      tab,
+      workspace: scopedWs,
+    });
+
+  const groupLink = (groupId: string, badge?: string, tag?: string) => {
+    const group = RESOURCE_TAB_GROUPS.find((g) => g.id === groupId);
+    if (!group || !activeCluster) return null;
+    const visibleTabs = group.tabs.filter((id) => isResourceTabVisible(id, caps));
+    if (visibleTabs.length === 0) return null;
+    const firstTab = visibleTabs.includes(group.defaultTab) ? group.defaultTab : visibleTabs[0];
+    const isSingleFallback = visibleTabs.length === 1;
+    const label = isSingleFallback
+      ? tRes(firstTab, firstTab)
+      : t(`nav.group.${group.id}` as MessageKey);
+    const visualId = isSingleFallback ? firstTab : group.visualId;
+    const isActive = Boolean(activeTab && visibleTabs.includes(activeTab));
+    return (
+      <SidebarLink
+        key={group.id}
+        id={visualId}
+        label={label}
+        hrefUrl={tabUrl(firstTab)}
+        active={isActive}
+        badge={badge}
+        tag={tag}
+        collapsed={collapsed}
+      />
+    );
+  };
+
   const { telemetry } = fleet;
-  const gpuTelemetryLabel =
-    telemetry.gpusTotal !== undefined && telemetry.gpusTotal > 0
-      ? `GPU ${telemetry.gpusUsed ?? 0}/${telemetry.gpusTotal}`
+  const gpuPct =
+    telemetry.gpusTotal && telemetry.gpusTotal > 0
+      ? `${telemetry.gpusUsed ?? 0}/${telemetry.gpusTotal}`
       : undefined;
 
+  const renderGroupTitle = (catId: ResourceCategory, experimentalTag?: boolean) => {
+    if (collapsed) {
+      return <div className="nav-rail-divider" aria-hidden="true" />;
+    }
+    return (
+      <div className="nav-group-label">
+        <span>{tCat(catId)}</span>
+        {experimentalTag ? <span className="nav-experimental-tag">{t("nav.experimental")}</span> : null}
+      </div>
+    );
+  };
+
+  const computeTabs = ["devboxes", "trainjobs", "inferservices"];
+  const showExperimentalGroup =
+    Boolean(activeCluster) && (experimental.rljobs || experimental.sandboxes);
+  const verLabel = formatVersionLabel(fleet.version?.version);
+
   return (
-    <header className="topbar" aria-label="Global console header">
-      <div className="topbar-left">
-        <button
-          type="button"
-          className="icon-btn ghost topbar-menu-btn"
-          onClick={fleet.shell.toggleSidebar}
-          title={fleet.shell.sidebarOpen ? t("shell.hideSidebar") : t("shell.showSidebar")}
-          aria-label={fleet.shell.sidebarOpen ? t("shell.hideSidebar") : t("shell.showSidebar")}
-        >
-          <HamburgerIcon />
-        </button>
-
-        <a className="topbar-brand" href={href({ view: "overview", workspace: scopedWs })}>
-          <BrandFlameEmblem size={20} />
-          <span className="topbar-brand-name">{brandName}</span>
-        </a>
-
+    <aside className={`sidebar ${collapsed ? "is-rail" : ""}`.trim()} aria-label="Product sidebar">
+      {/* Brand Header */}
+      <div className="sidebar-head">
         <a
-          className={`topbar-home-pill ${route.view === "overview" ? "active" : ""}`.trim()}
+          className="brand"
           href={href({ view: "overview", workspace: scopedWs })}
+          title={clusterDisplay ? `${brandName} · ${clusterDisplay}` : brandName}
         >
-          <HomeIcon />
-          <span>{t("nav.overviewShort")}</span>
+          <KubePortLogo size={26} />
+          {!collapsed ? (
+            <span className="brand-copy">
+              <span className="brand-name">{brandName}</span>
+              {clusterDisplay ? <span className="brand-sub">{clusterDisplay}</span> : null}
+            </span>
+          ) : null}
         </a>
+        {!collapsed ? (
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            onClick={fleet.shell.toggleSidebar}
+            title={t("shell.hideSidebar")}
+            aria-label={t("shell.hideSidebar")}
+          >
+            <SidebarCollapseIcon collapsed={false} />
+          </button>
+        ) : null}
+      </div>
 
-        {/* Context Switchers: Workspace (◇) + Cluster (📍) */}
-        <div className="topbar-scopes">
-          <label className="topbar-scope" title={t("shell.workspaceFull")}>
-            <span className="topbar-scope-icon">
+      {/* Workspace Scope Switcher + Quick Search */}
+      <div className="sidebar-controls">
+        {collapsed ? (
+          <button
+            type="button"
+            className="sidebar-rail-btn"
+            onClick={fleet.shell.toggleSidebar}
+            title={`${t("shell.workspaceFull")}: ${workspace || t("shell.allWorkspacesPlaceholder")}`}
+            aria-label={t("shell.workspaceFull")}
+          >
+            <ScopeDiamondIcon />
+          </button>
+        ) : (
+          <label className="sidebar-ws-box" title={t("shell.workspaceFull")}>
+            <span className="sidebar-ws-icon">
               <ScopeDiamondIcon />
             </span>
             {fleet.workspaces.length > 0 ? (
@@ -654,175 +720,29 @@ function TopConsoleBar({
                 }}
               />
             ) : (
-              <span className="topbar-scope-v muted">{t("shell.noWorkspacesAvailable")}</span>
+              <span className="sidebar-ws-empty muted">{t("shell.noWorkspacesAvailable")}</span>
             )}
           </label>
-
-          {clusterDisplay ? (
-            <div className="topbar-scope is-static" title={`${t("shell.cluster")}: ${clusterDisplay}`}>
-              <span className="topbar-scope-icon">
-                <RegionPinIcon />
-              </span>
-              <span className="topbar-scope-v">{clusterDisplay}</span>
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Rounded Pill Global Search Trigger */}
-      <button
-        type="button"
-        className="topbar-search"
-        onClick={fleet.shell.openCommandPalette}
-        title={t("shell.quickJumpTitle")}
-      >
-        <SearchIcon />
-        <span className="topbar-search-placeholder">{t("shell.quickJump")}</span>
-        <kbd className="kbd">⌘K</kbd>
-      </button>
-
-      {/* Right Console Utilities */}
-      <div className="topbar-right">
-        <button
-          type="button"
-          className={`topbar-live-pill ${telemetry.paused ? "is-paused" : ""}`.trim()}
-          onClick={telemetry.togglePause}
-          title={telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
-        >
-          <span className={`status-dot ${telemetry.paused ? "orange" : "green"}`.trim()} />
-          <span>{gpuTelemetryLabel ?? t("layer.l1Short")}</span>
-        </button>
+        )}
 
         <button
           type="button"
-          className="topbar-text-btn"
-          onClick={fleet.shell.openTerminal}
-          title={t("shell.openTerminal")}
+          className={collapsed ? "sidebar-rail-btn" : "sidebar-search"}
+          onClick={fleet.shell.openCommandPalette}
+          title={t("shell.quickJumpTitle")}
+          aria-label={t("shell.quickJumpTitle")}
         >
-          <TerminalIcon />
-          <span>{t("shell.openTerminal")}</span>
-        </button>
-
-        <a
-          className={`topbar-text-btn ${route.view === "settings" ? "active" : ""}`.trim()}
-          href={href({ view: "settings" })}
-          title={t("shell.settingsTip")}
-        >
-          {t("nav.globalConfig")}
-        </a>
-
-        <ThemeToggleButton theme={theme} onClick={onCycleTheme} />
-        <LangToggleButton langMode={langMode} locale={locale} onClick={onCycleLang} />
-
-        <a
-          className="topbar-avatar"
-          href={href({ view: "settings" })}
-          title={
-            principal
-              ? `${principal}${roleLabel ? ` · ${roleLabel}` : ""}`
-              : t("shell.notSignedIn")
-          }
-        >
-          <span className="avatar-circle" aria-hidden="true">
-            {avatarChar}
-          </span>
-          {roleLabel && !caps.isRegularUser ? (
-            <span className={`role-pill role-${caps.role}`}>{roleLabel}</span>
+          <SearchIcon />
+          {!collapsed ? (
+            <>
+              <span className="sidebar-search-placeholder">{t("shell.quickJumpShort")}</span>
+              <kbd className="kbd">⌘K</kbd>
+            </>
           ) : null}
-        </a>
-      </div>
-    </header>
-  );
-}
-
-function Sidebar({
-  route,
-  fleet,
-  workspace,
-  activeCluster,
-  collapsed,
-}: {
-  route: Route;
-  fleet: Fleet;
-  workspace: string;
-  activeCluster: string | undefined;
-  collapsed: boolean;
-}) {
-  const { t, tCat, tRes } = useI18n();
-  const caps = fleet.capabilities;
-
-  const isClusterSurface = route.view === "cluster";
-  const activeTab = isClusterSurface ? (route.tab ?? defaultClusterTab(caps)) : undefined;
-  const scopedWs = workspace || undefined;
-
-  const tabUrl = (tab: string) =>
-    href({
-      view: "cluster",
-      cluster: activeCluster ?? "",
-      tab,
-      workspace: scopedWs,
-    });
-
-  const groupLink = (groupId: string, badge?: string) => {
-    const group = RESOURCE_TAB_GROUPS.find((g) => g.id === groupId);
-    if (!group || !activeCluster) return null;
-    const visibleTabs = group.tabs.filter((id) => isResourceTabVisible(id, caps));
-    if (visibleTabs.length === 0) return null;
-    const firstTab = visibleTabs.includes(group.defaultTab) ? group.defaultTab : visibleTabs[0];
-    const isSingleFallback = visibleTabs.length === 1;
-    const label = isSingleFallback
-      ? tRes(firstTab, firstTab)
-      : t(`nav.group.${group.id}` as MessageKey);
-    const visualId = isSingleFallback ? firstTab : group.visualId;
-    const isActive = Boolean(activeTab && visibleTabs.includes(activeTab));
-    return (
-      <SidebarLink
-        key={group.id}
-        id={visualId}
-        label={label}
-        hrefUrl={tabUrl(firstTab)}
-        active={isActive}
-        badge={badge}
-        collapsed={collapsed}
-      />
-    );
-  };
-
-  const gpuPct =
-    fleet.telemetry.gpusTotal && fleet.telemetry.gpusTotal > 0
-      ? `${fleet.telemetry.gpusUsed ?? 0}/${fleet.telemetry.gpusTotal}`
-      : undefined;
-
-  const renderGroupTitle = (catId: ResourceCategory, beta?: boolean) => {
-    if (collapsed) {
-      return <div className="nav-rail-divider" aria-hidden="true" />;
-    }
-    return (
-      <div className="nav-group-label">
-        <span>{tCat(catId)}</span>
-        {beta ? <span className="nav-beta-tag">{t("nav.beta")}</span> : null}
-      </div>
-    );
-  };
-
-  const computeTabs = ["devboxes", "trainjobs", "trainjobgroups", "inferservices"];
-  const verLabel = formatVersionLabel(fleet.version?.version);
-
-  return (
-    <aside className={`sidebar ${collapsed ? "is-rail" : ""}`.trim()} aria-label="Product sidebar">
-      {/* Volcengine MLP Product Header (`机器学习平台`) */}
-      <div className="sidebar-head">
-        <a
-          className="brand"
-          href={href({ view: "overview", workspace: scopedWs })}
-          title={t("nav.productTitle")}
-        >
-          <ProductEmblem size={24} />
-          {!collapsed ? <span className="brand-name">{t("nav.productTitle")}</span> : null}
-        </a>
+        </button>
       </div>
 
-      {/* Volcengine MLP 5-Domain Menu */}
+      {/* Navigation Domains */}
       <nav className="nav" aria-label="Platform navigation">
         <SidebarLink
           id="overview"
@@ -832,7 +752,7 @@ function Sidebar({
           collapsed={collapsed}
         />
 
-        {/* 1. 训练 & 推理 */}
+        {/* 1. 负载 */}
         {activeCluster ? (
           <div className="nav-group">
             {renderGroupTitle("compute")}
@@ -852,26 +772,24 @@ function Sidebar({
           </div>
         ) : null}
 
-        {/* 2. 实验管理 Beta */}
-        {activeCluster ? (
+        {/* 2. 实验性 (opt-in via Global Config) */}
+        {showExperimentalGroup ? (
           <div className="nav-group">
             {renderGroupTitle("experiments", true)}
             <div className="nav-group-items">
-              <SidebarLink
-                id="rljobs"
-                label={tRes("rljobs", "RL jobs")}
-                hrefUrl={tabUrl("rljobs")}
-                active={activeTab === "rljobs"}
-                collapsed={collapsed}
-              />
-              {groupLink("sandboxes")}
-              <SidebarLink
-                id="benchmarksuites"
-                label={tRes("benchmarksuites", "Benchmarks")}
-                hrefUrl={tabUrl("benchmarksuites")}
-                active={activeTab === "benchmarksuites"}
-                collapsed={collapsed}
-              />
+              {experimental.rljobs ? (
+                <SidebarLink
+                  id="rljobs"
+                  label={tRes("rljobs", "RL jobs")}
+                  hrefUrl={tabUrl("rljobs")}
+                  active={activeTab === "rljobs"}
+                  tag={t("nav.experimental")}
+                  collapsed={collapsed}
+                />
+              ) : null}
+              {experimental.sandboxes
+                ? groupLink("sandboxes", undefined, t("nav.experimental"))
+                : null}
             </div>
           </div>
         ) : null}
@@ -945,23 +863,73 @@ function Sidebar({
         </div>
       </nav>
 
-      {/* Volcengine MLP Bottom Collapse Bar (`volc-menu-collapse-btn`) */}
-      <div className="sidebar-foot">
-        <button
-          type="button"
-          className="sidebar-collapse-btn"
-          onClick={fleet.shell.toggleSidebar}
-          title={collapsed ? t("shell.showSidebar") : t("shell.hideSidebar")}
-          aria-label={collapsed ? t("shell.showSidebar") : t("shell.hideSidebar")}
+      {/* Bottom Utilities & Account */}
+      <div className="sidebar-footer">
+        <div className="sidebar-tools">
+          <button
+            type="button"
+            className={`sidebar-tool-btn ${telemetry.paused ? "is-paused" : ""}`.trim()}
+            onClick={telemetry.togglePause}
+            title={
+              (telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")) +
+              (gpuPct ? ` · GPU ${gpuPct}` : "")
+            }
+            aria-label={telemetry.paused ? t("shell.resumeRefresh") : t("shell.pauseRefresh")}
+          >
+            <span className={`status-dot ${telemetry.paused ? "orange" : "green"}`.trim()} />
+          </button>
+
+          <button
+            type="button"
+            className="sidebar-tool-btn"
+            onClick={fleet.shell.openTerminal}
+            title={t("shell.openTerminal")}
+            aria-label={t("shell.openTerminal")}
+          >
+            <TerminalIcon />
+          </button>
+
+          <ThemeToggleButton theme={theme} onClick={onCycleTheme} />
+          <LangToggleButton langMode={langMode} locale={locale} onClick={onCycleLang} />
+
+          {collapsed ? (
+            <button
+              type="button"
+              className="sidebar-tool-btn"
+              onClick={fleet.shell.toggleSidebar}
+              title={t("shell.showSidebar")}
+              aria-label={t("shell.showSidebar")}
+            >
+              <SidebarCollapseIcon collapsed />
+            </button>
+          ) : null}
+        </div>
+
+        <a
+          className={`sidebar-account ${route.view === "settings" ? "active" : ""}`.trim()}
+          href={href({ view: "settings" })}
+          title={
+            principal
+              ? `${principal}${roleLabel ? ` · ${roleLabel}` : ""}`
+              : t("shell.notSignedIn")
+          }
         >
-          <SidebarCollapseIcon collapsed={collapsed} />
-        </button>
-        {!collapsed ? (
-          <span className="sidebar-foot-ver">
-            {t("layer.l1Short")}
-            {verLabel ? ` · ${verLabel}` : ""}
+          <span className="avatar-circle" aria-hidden="true">
+            {avatarChar}
           </span>
-        ) : null}
+          {!collapsed ? (
+            <span className="sidebar-account-meta">
+              <span className="sidebar-account-name">{principal || t("shell.notSignedIn")}</span>
+              <span className="sidebar-account-sub">
+                {roleLabel && !caps.isRegularUser ? (
+                  <span className={`role-pill role-${caps.role}`}>{roleLabel}</span>
+                ) : (
+                  <span>{verLabel ?? t("layer.l1Short")}</span>
+                )}
+              </span>
+            </span>
+          ) : null}
+        </a>
       </div>
     </aside>
   );
@@ -973,6 +941,7 @@ function SidebarLink({
   hrefUrl,
   active,
   badge,
+  tag,
   dot,
   collapsed,
 }: {
@@ -981,6 +950,7 @@ function SidebarLink({
   hrefUrl: string;
   active: boolean;
   badge?: string;
+  tag?: string;
   dot?: boolean;
   collapsed?: boolean;
 }) {
@@ -989,7 +959,7 @@ function SidebarLink({
     <a
       className={`nav-item ${active ? "active" : ""} ${collapsed ? "is-rail" : ""}`.trim()}
       href={hrefUrl}
-      title={collapsed ? label : undefined}
+      title={collapsed ? (tag ? `${label} (${tag})` : label) : undefined}
     >
       <span className="nav-item-left">
         <NavBadge color={color} active={active}>
@@ -1002,7 +972,8 @@ function SidebarLink({
           </span>
         ) : null}
       </span>
-      {!collapsed && badge ? <span className="nav-badge">{badge}</span> : null}
+      {!collapsed && tag ? <span className="nav-item-exp-tag">{tag}</span> : null}
+      {!collapsed && !tag && badge ? <span className="nav-badge">{badge}</span> : null}
     </a>
   );
 }

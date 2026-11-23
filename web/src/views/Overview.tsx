@@ -27,6 +27,7 @@ import {
 } from "../ui";
 import { PauseIcon, PlayIcon, RefreshIcon } from "../icons";
 import { useI18n } from "../i18n";
+import { useExperimentalFeatures } from "../features";
 import { getPath, metaOf, phaseOf, poolMetrics } from "../resources/definitions";
 
 type HeroMode = "quick" | "deep";
@@ -195,6 +196,7 @@ function MlpHeroSection({
 
 export function OverviewView({ fleet, workspace }: ViewProps) {
   const { t, tRes, locale } = useI18n();
+  const [experimental] = useExperimentalFeatures();
   const [heroMode, setHeroMode] = useState<HeroMode>("quick");
   const cluster = fleet.clusters[0];
   const clusterName = cluster?.name ?? fleet.version?.cluster ?? "";
@@ -370,30 +372,56 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   ];
 
   const deepCards: HeroCardSpec[] = [
-    {
-      key: "rl",
-      tone: "dev",
-      speed: t("overview.deepRlSpeed"),
-      shortTitle: t("overview.deepRlShortTitle"),
-      shortSub: t("overview.deepRlShortSub"),
-      fullTitle: t("overview.deepRlTitle"),
-      fullDesc: t("overview.deepRlDesc"),
-      ctaLabel: t("overview.deepRlCta"),
-      ctaHref: tabLink("rljobs"),
-      detailHref: tabLink("rljobs"),
-    },
-    {
-      key: "sbx",
-      tone: "train",
-      speed: t("overview.deepSbxSpeed"),
-      shortTitle: t("overview.deepSbxShortTitle"),
-      shortSub: t("overview.deepSbxShortSub"),
-      fullTitle: t("overview.deepSbxTitle"),
-      fullDesc: t("overview.deepSbxDesc"),
-      ctaLabel: t("overview.deepSbxCta"),
-      ctaHref: tabLink("sandboxclaims"),
-      detailHref: tabLink("sandboxpools"),
-    },
+    experimental.rljobs
+      ? {
+          key: "rl",
+          tone: "dev",
+          speed: `${t("nav.experimental")} · ${t("overview.deepRlSpeed")}`,
+          shortTitle: t("overview.deepRlShortTitle"),
+          shortSub: t("overview.deepRlShortSub"),
+          fullTitle: t("overview.deepRlTitle"),
+          fullDesc: t("overview.deepRlDesc"),
+          ctaLabel: t("overview.deepRlCta"),
+          ctaHref: tabLink("rljobs"),
+          detailHref: tabLink("rljobs"),
+        }
+      : {
+          key: "queues",
+          tone: "dev",
+          speed: t("overview.deepQueueSpeed"),
+          shortTitle: t("overview.deepQueueShortTitle"),
+          shortSub: t("overview.deepQueueShortSub"),
+          fullTitle: t("overview.deepQueueTitle"),
+          fullDesc: t("overview.deepQueueDesc"),
+          ctaLabel: t("overview.deepQueueCta"),
+          ctaHref: tabLink("queues"),
+          detailHref: tabLink("queues"),
+        },
+    experimental.sandboxes
+      ? {
+          key: "sbx",
+          tone: "train",
+          speed: `${t("nav.experimental")} · ${t("overview.deepSbxSpeed")}`,
+          shortTitle: t("overview.deepSbxShortTitle"),
+          shortSub: t("overview.deepSbxShortSub"),
+          fullTitle: t("overview.deepSbxTitle"),
+          fullDesc: t("overview.deepSbxDesc"),
+          ctaLabel: t("overview.deepSbxCta"),
+          ctaHref: tabLink("sandboxclaims"),
+          detailHref: tabLink("sandboxpools"),
+        }
+      : {
+          key: "data",
+          tone: "train",
+          speed: t("overview.deepDataSpeed"),
+          shortTitle: t("overview.deepDataShortTitle"),
+          shortSub: t("overview.deepDataShortSub"),
+          fullTitle: t("overview.deepDataTitle"),
+          fullDesc: t("overview.deepDataDesc"),
+          ctaLabel: t("overview.deepDataCta"),
+          ctaHref: tabLink("models"),
+          detailHref: tabLink("sharedvolumes"),
+        },
     {
       key: "asset",
       tone: "infer",
@@ -404,7 +432,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
       fullDesc: t("overview.deepAssetDesc"),
       ctaLabel: t("overview.deepAssetCta"),
       ctaHref: tabLink("clusterimages"),
-      detailHref: tabLink("benchmarksuites"),
+      detailHref: tabLink("imagebuilds"),
     },
   ];
 

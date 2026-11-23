@@ -20,8 +20,8 @@ export const CATEGORIES: Array<{
   subtitle: string;
   beta?: boolean;
 }> = [
-  { id: "compute", label: "Training & Inference", subtitle: "devboxes, custom jobs, job groups, online serving" },
-  { id: "experiments", label: "Experiments", subtitle: "reinforcement learning, ai sandboxes, benchmarks", beta: true },
+  { id: "compute", label: "Workloads", subtitle: "devboxes, custom jobs, online serving" },
+  { id: "experiments", label: "Experimental", subtitle: "reinforcement learning, ai sandboxes", beta: true },
   { id: "assets", label: "Assets", subtitle: "image registry, models, datasets, storage" },
   { id: "resources", label: "Resources", subtitle: "queues, resource groups, instance types, workspaces, tenants" },
   { id: "management", label: "Management", subtitle: "global config, metering, ssh keys & gateways" },

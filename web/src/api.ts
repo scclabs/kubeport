@@ -1,14 +1,15 @@
 /**
- * The kp-hub semantic API client.
+ * The kp-apiserver semantic API client.
  *
  * It talks to the same endpoints `kpctl` uses, with the same bearer token, so
  * the console can never show something the CLI disagrees with. Two deliberate
  * choices:
  *
- *   - The key lives in localStorage, not a cookie. The hub serves the console
- *     from the same origin as the API, so a cookie would be ambient authority
- *     for every cross-site request; a header the page attaches itself is not.
- *   - Errors are the hub's structured shape (`code`, `message`, `hint`,
+ *   - The key lives in localStorage, not a cookie. kp-apiserver serves the
+ *     console from the same origin as the API, so a cookie would be ambient
+ *     authority for every cross-site request; a header the page attaches
+ *     itself is not.
+ *   - Errors are the API server's structured shape (`code`, `message`, `hint`,
  *     `retryable`) all the way to the view, so a failure renders as an
  *     actionable sentence instead of "HTTP 502".
  */
@@ -623,7 +624,7 @@ export async function login(user: string, password: string): Promise<Session> {
   return sess;
 }
 
-/** logout ends the hub-side session (a no-op for a plain API key). */
+/** logout ends the server-side session (a no-op for a plain API key). */
 export async function logout(): Promise<void> {
   const key = storedKey();
   storeKey("");
@@ -645,17 +646,17 @@ export function isSession(key: string = storedKey()): boolean {
   return key.startsWith("kp_sess_");
 }
 
-/** AuthMethods is which sign-in routes the hub offers. */
+/** AuthMethods is which sign-in routes kp-apiserver offers. */
 export interface AuthMethods {
   password: boolean;
   oidc: boolean;
 }
 
 /**
- * authMethods asks the hub what it can sign people in with.
+ * authMethods asks kp-apiserver what it can sign people in with.
  *
  * Public by design: a login page cannot need a login to know whether to show
- * one. Failing it must not break the page, so an unreachable hub reads as
+ * one. Failing it must not break the page, so an unreachable server reads as
  * "password only" and the form still offers to paste a key.
  */
 export async function authMethods(): Promise<AuthMethods> {
@@ -670,7 +671,7 @@ export async function authMethods(): Promise<AuthMethods> {
 /**
  * ssoURL is where the browser goes to start single sign-on.
  *
- * A full navigation, not fetch: the hub answers 302 to the identity provider
+ * A full navigation, not fetch: kp-apiserver answers 302 to the identity provider
  * and the provider needs the browser, its cookies and its own login page.
  */
 export const ssoURL = "/api/v1/auth/oidc/start";
@@ -678,7 +679,7 @@ export const ssoURL = "/api/v1/auth/oidc/start";
 /**
  * takeSSOToken consumes the credential an SSO callback left in the fragment.
  *
- * The hub redirects to `#/settings?token=kp_sess_…` — the fragment because a
+ * kp-apiserver redirects to `#/settings?token=kp_sess_…` — the fragment because a
  * browser never sends it to a server, so it stays out of access logs. Reading
  * it here, once, and rewriting the URL without it means a reload or a copied
  * link does not carry the credential.
@@ -708,8 +709,8 @@ export function takeSSOToken(): { token?: string; error?: string } {
   return { token, error };
 }
 
-/** hubVersion reports the hub build and how many agents are dialled in. */
-export function hubVersion(): Promise<VersionInfo> {
+/** serverVersion reports the kp-apiserver build and cluster metadata. */
+export function serverVersion(): Promise<VersionInfo> {
   return request<VersionInfo>("/api/v1/version");
 }
 

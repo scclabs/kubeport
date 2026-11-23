@@ -17,7 +17,7 @@
 // Tenancy. A Workspace is the isolation unit: it owns a namespace, a Kueue queue tree, quota and the membership list.
 //
 // The module owns the workspace.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package workspace
 
 // ModuleName is the module's directory name; it identifies installers,

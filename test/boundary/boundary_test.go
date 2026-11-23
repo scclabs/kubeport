@@ -64,9 +64,9 @@ func TestModuleBoundaries(t *testing.T) {
 			for _, spec := range file.Imports {
 				importPath := strings.Trim(spec.Path.Value, `"`)
 
-				if importPath == "github.com/scclabs/kubeport/hub" ||
-					strings.HasPrefix(importPath, "github.com/scclabs/kubeport/hub/") {
-					t.Errorf("%s imports %s: a module must never depend on hub", rel, importPath)
+				if importPath == "github.com/scclabs/kubeport/apiserver" ||
+					strings.HasPrefix(importPath, "github.com/scclabs/kubeport/apiserver/") {
+					t.Errorf("%s imports %s: a module must never depend on apiserver", rel, importPath)
 				}
 
 				if !strings.HasPrefix(importPath, modulePrefix) {

@@ -20,7 +20,7 @@ package schema
 // reconciles — and an agent that cannot introspect a kind invents its fields.
 //
 // The split from schema.go is only for reading: both maps are merged into the
-// same catalog, so every consumer (kpctl, the hub's OpenAPI document) sees one
+// same catalog, so every consumer (kpctl, kp-apiserver's OpenAPI document) sees one
 // flat set. SchemaCatalogCoversTheChart keeps the two halves honest against the
 // CRDs in charts/kp-cluster/crds.
 var moreCatalog = map[string]SchemaEntry{

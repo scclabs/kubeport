@@ -17,7 +17,7 @@
 // volume, lists it, and streams files as tar.
 //
 // It holds no HTTP server and no Kubernetes client, so the same rules run in
-// the in-cluster file agent, in the hub, and in a test. The safety rules live
+// the in-cluster file agent, kp-apiserver, and tests. The safety rules live
 // here rather than in the agent because the agent is a pod inside the tenant
 // namespace: a path that escapes the volume is a path that reads every secret
 // the tenant's service account can read, and that check must be unit-testable

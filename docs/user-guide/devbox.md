@@ -2,7 +2,7 @@
 
 本指南介绍如何基于 KubePort 的**算存状态解耦机制**使用统一的交互式开发机（`DevBox`）：在数据准备、代码同步与环境编译阶段选择**纯 CPU 资源池 + CPU 实例规格**，需要上卡调试时通过**跨池无损改配（`resize`）**一键切换至 GPU 资源池，在完整保留软件环境的前提下最大化集群加速卡周转效率。
 
-> **接口边界提示**：KubePort 统一通过集群内置的无状态 `kp-hub`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接，底层 Kubernetes Operator 与 CRD 不对外裸露。下文命令均通过 `kpctl` 或 `kp-hub` `/v1` API 提交并由控制面自动编排。
+> **接口边界提示**：KubePort 统一通过集群内置的无状态 `kp-apiserver`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接，底层 Kubernetes Operator 与 CRD 不对外裸露。下文命令均通过 `kpctl` 或 `kp-apiserver` `/v1` API 提交并由控制面自动编排。
 
 ## 1. 使用纯 CPU 规格 `DevBox` 处理非 GPU 前置工作
 

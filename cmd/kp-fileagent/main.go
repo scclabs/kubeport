@@ -15,11 +15,11 @@
 // kp-fileagent serves `kpctl storage ls` and `kpctl storage cp` for the
 // volumes of one tenant.
 //
-// It exists because the hub has no filesystem and should not gain one: shared
+// It exists because kp-apiserver has no filesystem and should not gain one: shared
 // parallel storage is mounted inside the tenant's namespace by the cluster's
-// CSI driver, and a process that can see it must run there. The hub reaches
-// this pod through the spoke's service proxy, which means the caller still
-// arrives impersonated and the spoke's RBAC decides whether it may reach this
+// CSI driver, and a process that can see it must run there. kp-apiserver reaches
+// this pod through the Kubernetes service proxy, which means the caller still
+// arrives impersonated and Kubernetes RBAC decides whether it may reach this
 // service at all — the agent itself authenticates nobody.
 //
 // Each SharedVolume is mounted at its spec.mountPath and registered by name

@@ -17,7 +17,7 @@
 // Reinforcement learning. Couples a rollout role, an environment role and a trainer role, with weight sync over a shared volume, NCCL or HTTP.
 //
 // The module owns the rl.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package rl
 
 // ModuleName is the module's directory name; it identifies installers,

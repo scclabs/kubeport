@@ -1,8 +1,7 @@
-/* KubePort Hub Console — Volcengine Machine Learning Platform (Arco Design) UI
+/* KubePort Console — Volcengine Machine Learning Platform (Arco Design) UI
  *
  * Aligned pixel-for-pixel with the logged-in Volcengine Machine Learning Platform
- * (`https://console.volcengine.com/ml-platform`) across Layer 1 (`standalone`)
- * and Layer 2 (`fleet`):
+ * (`https://console.volcengine.com/ml-platform`):
  *   - Primary Brand Blue: #1664ff (hover #387bff, active #0e4fd8, soft rgba(22,100,255,0.08))
  *   - 48px Global Top Console Bar (#ffffff, subtle hairline #eaedf1) with far-left
  *     hamburger toggle, brand prism, soft-blue `🏠 总览` pill, Volcengine `◇` scope

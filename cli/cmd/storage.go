@@ -29,7 +29,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 	"github.com/scclabs/kubeport/pkg/volumeio"
 )
@@ -76,7 +76,7 @@ the path independently, which reads better in a pipeline.
   kpctl storage ls lustre /datasets/imagenet`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -120,7 +120,7 @@ func simpleList(a *ui.Attributes, noun, _, desc string) *cobra.Command {
 		Short: desc,
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -156,7 +156,7 @@ stream through this laptop.
   kpctl storage cp lustre:/ckpt/last.pt ./last.pt`,
 		Args: cobra.ExactArgs(2),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -245,7 +245,7 @@ func dirOf(p string) (string, bool) {
 	return p, err == nil && st.IsDir()
 }
 
-func downloadFile(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, src fileRef, local string) error {
+func downloadFile(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, src fileRef, local string) error {
 	dir, isDir := dirOf(local)
 	if isDir {
 		return &ui.Error{
@@ -291,7 +291,7 @@ func downloadFile(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, src f
 	})
 }
 
-func uploadFile(a *ui.Attributes, cmd *cobra.Command, cl *hubapi.Client, local string, dst fileRef, force bool) error {
+func uploadFile(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, local string, dst fileRef, force bool) error {
 	st, err := os.Stat(local)
 	if err != nil {
 		return &ui.Error{Code: "LOCAL_READ_FAILED", Message: err.Error(),

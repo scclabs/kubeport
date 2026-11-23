@@ -20,7 +20,7 @@ import "testing"
 // volume or a local path.
 //
 // Getting it wrong is not cosmetic: "./a:b" treated as a volume sends a local
-// file name to the hub as a volume address, and "C:\x" on Windows would name a
+// file name to the API server as a volume address, and "C:\x" on Windows would name a
 // volume called "C" — so the colon must not be preceded by a path separator,
 // and a drive letter has to stay local.
 func TestParseFileRef(t *testing.T) {

@@ -9,7 +9,7 @@
  * the other would be the wrong object in the wrong place.
  *
  * Both follow the same rule: delete is the only removal the kind API has, it
- * asks a second time, and the row disappears only once the hub confirms.
+ * asks a second time, and the row disappears only once kp-apiserver confirms.
  */
 
 import { useState } from "react";
@@ -100,7 +100,7 @@ function Rows({
   if (items.length === 0) {
     return (
       <div style={{ padding: 12 }}>
-        <Empty title="Nothing here yet" body="Create one above; it appears once the hub says it exists." />
+        <Empty title="Nothing here yet" body="Create one above; it appears once kp-apiserver confirms it exists." />
       </div>
     );
   }
@@ -362,7 +362,7 @@ export function SharedVolumes({
  * ObjectMounts is the bucket tab: mount a tenant bucket through the FUSE cache.
  *
  * Everything here is namespaced, so the workspace selector is required — a
- * mount with no tenant has no namespace to live in and the hub refuses it.
+ * mount with no tenant has no namespace to live in and kp-apiserver refuses it.
  */
 export function ObjectMounts({
   cluster,

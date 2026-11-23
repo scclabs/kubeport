@@ -37,7 +37,7 @@ jobs:
         # laptop, so it ships as a tarball (see the binaries job), not as
         # something to pull into a cluster.
         component:
-          - kp-hub
+          - kp-apiserver
           - kp-fileagent
           - kp-all-in-one
           - kp-operator-core

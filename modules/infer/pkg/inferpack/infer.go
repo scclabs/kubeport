@@ -356,7 +356,7 @@ func LeaderWorkerSetWithPool(svc *inferv1alpha1.InferService, pool *workspacev1a
 // Full cron evaluation would pull a scheduling library into a hot reconcile
 // path; the operator-facing contract is a pair of Cron expressions and the
 // platform records the window in status. The decision itself is delegated to
-// the hub's scheduler in production; here the pure helper reports "not yet
+// scaled behavior is evaluated externally; here the pure helper reports "not yet
 // scaled down" so the service never silently stops serving.
 func ShouldScaleDown(*inferv1alpha1.InferScheduleSpec, time.Time) bool {
 	return false

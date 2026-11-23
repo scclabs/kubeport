@@ -14,10 +14,9 @@
 
 // Package version carries the build identity every kubeport binary reports.
 //
-// It is a package rather than a per-binary variable so kp-hub, kpctl and the
-// cluster agent agree on one string: the console shows the hub's version and
-// the agent's side by side, and a mismatch must be visible rather than
-// reconstructed by hand.
+// It is a package rather than a per-binary variable so kp-apiserver, kpctl and
+// the operators report one consistent string: the console shows the API
+// server's version and a mismatch is immediately visible.
 package version
 
 // Variables are set with -ldflags "-X ..." at release time.

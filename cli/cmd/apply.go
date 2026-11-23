@@ -23,7 +23,7 @@ import (
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 	"github.com/scclabs/kubeport/pkg/version"
 )
@@ -101,7 +101,7 @@ func newManifestSubmit(a *ui.Attributes, command, kind, short string) *cobra.Com
 		Short: short,
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -118,7 +118,7 @@ func newManifestSubmit(a *ui.Attributes, command, kind, short string) *cobra.Com
 
 // NewApplyCommand builds `kpctl apply`.
 //
-// The cluster comes from the global --cluster (resolved by hubapi.Client), not
+// The cluster comes from the global --cluster (resolved by apiclient.Client), not
 // from a private flag: two spellings for the same thing meant `kpctl apply
 // --cluster bj` silently applied to the active cluster instead.
 func NewApplyCommand(a *ui.Attributes) *cobra.Command {
@@ -128,7 +128,7 @@ func NewApplyCommand(a *ui.Attributes) *cobra.Command {
 		Short: "Declaratively apply kubeport resources",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -137,7 +137,7 @@ func NewApplyCommand(a *ui.Attributes) *cobra.Command {
 				return readErr
 			}
 			var out any
-			// Idempotency-Key is sent via X-Kubeport-Idempotency-Key by hubapi.Client.
+			// Idempotency-Key is sent via X-Kubeport-Idempotency-Key by apiclient.Client.
 			body := map[string]any{"manifest": string(raw)}
 			if err := cl.Post(cmd.Context(), "/api/v1/apply", body, &out); err != nil {
 				return err
@@ -171,7 +171,7 @@ func NewGetCommand(a *ui.Attributes) *cobra.Command {
 		Short: "Query any kubeport resource across clusters",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}

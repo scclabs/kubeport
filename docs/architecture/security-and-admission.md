@@ -18,7 +18,7 @@ graph TB
 
 ## 2. 第一道防线：API 网关鉴权、RBAC 模拟与边缘短效 STS
 
-1. **Fail-Closed 认证与最小权限 RBAC 模拟（`kp-hub`）**：
+1. **Fail-Closed 认证与最小权限 RBAC 模拟（`kp-apiserver`）**：
    - API 网关默认 **Fail-Closed**：未配置 `--keys-file` / `--accounts-file` / OIDC 且未显式开启 `--allow-anonymous` 时拒绝启动；API Key（`kp_sk_...`）经恒定时间 SHA-256 哈希比对，自然人账号支持 bcrypt 口令登录与 OIDC PKCE 单点登录（会话令牌仅驻留内存，不落盘）；
    - **两级平台权限 + 单一权限真相源（Per-Caller Impersonation）**：身份模型仅保留 `PlatformAdmin`（集群平台管理员）与普通用户（按 `Workspace.spec.members` 角色 `owner`/`admin`/`member`/`viewer` 授权）。API 网关仅负责识别调用者身份（`*identity.Principal`），向本集群 `kube-apiserver` 转发的每一次用户请求都附带 `Impersonate-User: <user>@<keyID>` 与 `Impersonate-Group: kubeport:relay, kp:workspace:<ws>`，由集群自身 `pkg/tenancy` 生成的最小权限 RBAC 裁决具体读写权限——API 网关绝不维护第二套分裂的授权逻辑。
 2. **数据面 15 分钟 Ed25519 STS 降权令牌（零中心库依赖离线验签）**：
@@ -27,7 +27,7 @@ graph TB
 3. **底层 `kube-apiserver` 不对外暴露与禁裸 Pod 铁律**：
    - 算力集群的 Kubernetes API 与 `*.scclabs.dev` CRD **严禁向任何外部业务方或用户开放直接访问**（无 kubeconfig 分发与 `/k8s/*` 透传）；
    - 集群内部各工作负载 Pod 默认禁用或最小化 ServiceAccount Token，**严禁向任何工作空间命名空间或业务容器授予创建/修改原生裸 `Pod` / `PV` / `ResourceQuota` / `NetworkPolicy` 的权限**：即便单个业务容器遭遇异常，也绝不可能绕过受控 Operator 启动 `privileged: true`、`hostNetwork: true` 且脱离计量的裸 Pod！
-   - `kp-hub` 对管理写操作执行显式服务端边界守卫：`/v1/users*`、`/v1/pricing*` 写操作以及 `POST /api/v1/apply` 对 `Workspace` 资源的变更仅限 `platform_admin` 调用。
+   - `kp-apiserver` 对管理写操作执行显式服务端边界守卫：`/v1/users*`、`/v1/pricing*` 写操作以及 `POST /api/v1/apply` 对 `Workspace` 资源的变更仅限 `platform_admin` 调用。
 
 ## 3. 第二道防线：集群准入控制（Validating Webhook & CRD CEL 六条铁律）
 

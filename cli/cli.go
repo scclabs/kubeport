@@ -16,7 +16,7 @@
 // and AI agents through structured output, self-healing errors, schema
 // introspection and a built-in MCP server.
 //
-// Package layout: cli/ui holds the shared value types and cli/hubapi the API
+// Package layout: cli/ui holds the shared value types and cli/apiclient the API
 // client, so this package and cli/cmd can both depend on them.
 package cli
 
@@ -57,11 +57,11 @@ func NewRoot(attrs *ui.Attributes) *cobra.Command {
 	var helpJSON bool
 	root := &cobra.Command{
 		Use:   "kpctl",
-		Short: "kubeport multi-cluster AI compute control client",
+		Short: "kubeport AI compute control client",
 		Long: strings.TrimSpace(`
-kpctl drives every kubeport compute cluster from one endpoint: tenant
-workspaces, images, storage, catalog, devboxes, training, inference,
-reinforcement learning and sandboxes.
+kpctl drives a kubeport AI compute cluster from one endpoint (and switches
+between clusters with named contexts): tenant workspaces, images, storage,
+catalog, devboxes, training, inference, reinforcement learning and sandboxes.
 
 Machine mode: every command accepts -o json|yaml|jsonl and honors KP_AGENT=1,
 which disables colour, spinners and every y/N prompt. Failures print a
@@ -91,7 +91,9 @@ required markers as JSON.
 	pf.StringVar(&attrs.Context, "context", "", "named config context to use (overrides currentContext)")
 	pf.StringVar(&attrs.Cluster, "cluster", "", "target compute cluster (overrides the active one)")
 	pf.StringVar(&attrs.Workspace, "workspace", "", "target tenant workspace")
-	pf.StringVar(&attrs.HubURL, "hub", "", "kp-hub base URL")
+	pf.StringVar(&attrs.ServerURL, "server", "", "kp-apiserver base URL")
+	pf.StringVar(&attrs.LegacyHubURL, "hub", "", "deprecated alias for --server")
+	_ = pf.MarkHidden("hub")
 	pf.StringVar(&attrs.APIKey, "api-key", "", "API key (kp_sk_...)")
 	pf.BoolVar(&attrs.Wait, "wait", false, "block until the resource reaches its terminal state")
 	pf.Var(&attrs.Timeout, "timeout", "wait timeout, e.g. 15m (default 15m)")

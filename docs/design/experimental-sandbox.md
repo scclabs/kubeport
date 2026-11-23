@@ -24,7 +24,7 @@ stateDiagram-v2
 
 ### 2.1 【重大改进一】修复 `sandbox-agent` 只拷贝未启动导致 `:8080` 执行端口不可达的致命缺陷
 
-- **原代码缺陷诊断**：`sandboxpack.Pod` 虽然用 InitContainer 将 `sandbox-agent` 拷贝到了共享内存卷，但主容器的 `Command` 却写成了 `sleep infinity`！这意味着容器启动后**根本没有任何进程监听 `ExecPort (:8080)`**，`kp-hub` 转发来的远程代码执行与文件上传请求会 100% `Connection refused`；同时用户代码派生的孤儿后台子进程在 `sleep` 作为 PID 1 时无人收割（`waitpid`），会产生大量僵尸进程。
+- **原代码缺陷诊断**：`sandboxpack.Pod` 虽然用 InitContainer 将 `sandbox-agent` 拷贝到了共享内存卷，但主容器的 `Command` 却写成了 `sleep infinity`！这意味着容器启动后**根本没有任何进程监听 `ExecPort (:8080)`**，`kp-apiserver` 转发来的远程代码执行与文件上传请求会 100% `Connection refused`；同时用户代码派生的孤儿后台子进程在 `sleep` 作为 PID 1 时无人收割（`waitpid`），会产生大量僵尸进程。
 - **改进后的 PID 1 守护包装器架构**：
   - 主容器固定以静态编译的 `/opt/kubeport/bin/sandbox-agent serve --port 8080` 作为 **PID 1 入口守护进程**（若用户自定义了后台常驻子命令，则由 `sandbox-agent` 作为父进程拉起并托管生命周期）；
   - `sandbox-agent` 同时承担三项核心职责：(1) 作为合法的 Linux `init` 进程自动收割一切孤儿子进程；(2) 提供带单次超时熔断与输出流控的进程组执行接口（超时使用负 PID 杀灭整个进程树 `-pgid`，防止子孙进程残留）；(3) 配置 HTTP `ReadinessProbe` 探测 `:8080/healthz`，确保只有代理真正就绪的沙箱才进入 `Warm` 可领用池。

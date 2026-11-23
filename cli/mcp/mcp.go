@@ -33,8 +33,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/scclabs/kubeport/cli/apiclient"
 	kpcli "github.com/scclabs/kubeport/cli/cmd"
-	"github.com/scclabs/kubeport/cli/hubapi"
 	"github.com/scclabs/kubeport/cli/ui"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/schema"
@@ -291,24 +291,24 @@ func MCPTools() []Tool {
 	}
 }
 
-// devboxCreateFields is the devbox create payload the hub accepts, mirroring
+// devboxCreateFields is the devbox create payload kp-apiserver accepts, mirroring
 // the kp_devbox_create schema. Listing it once keeps the schema and the body
 // from drifting apart.
 var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool", "enableContainerBuild"}
 
-// createBody completes a create payload with the two fields the hub's route
+// createBody completes a create payload with the two fields kp-apiserver's route
 // requires and an agent should not have to supply.
 //
-//   - metadata.name. The hub refuses a manifest without a name, and a claim or
+//   - metadata.name. kp-apiserver refuses a manifest without a name, and a claim or
 //     a job is named by the platform rather than by the model. Supplying one is
 //     allowed; omitting it derives one from the arguments, so a retried
 //     identical call converges on the object the first call created instead of
 //     submitting the work twice. That is the retry an agent performs after a
 //     timeout, and duplicating a job is worse than any name it could pick.
 //   - spec.workspace. Every namespaced kind in the contract requires it. The
-//     session already resolved the tenant, so the server states it once here
+//     session already resolved the tenant, so the client states it once here
 //     instead of asking every model to echo it back — and a model that echoed a
-//     different one would have the call rejected by the spoke, or accept it and
+//     different one would have the call rejected by the server, or accept it and
 //     record the job against the wrong tenant.
 //
 // A body that already carries either field keeps it: the caller who named the
@@ -362,7 +362,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		return v
 	}
 
-	// Offline tool: schema lookup does not require hub connectivity or config.
+	// Offline tool: schema lookup does not require API server connectivity or config.
 	if name == "kp_schema" {
 		kind := str("kind")
 		// Case-insensitive, like `kpctl schema`: a model that says "DevBox"
@@ -384,7 +384,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		callAttrs.Workspace = w
 	}
 
-	client, err := hubapi.NewClient(&callAttrs)
+	client, err := apiclient.NewClient(&callAttrs)
 	if err != nil {
 		return nil, err
 	}

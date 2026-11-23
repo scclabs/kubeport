@@ -17,7 +17,7 @@
 // Development machines. Overlay system disks with persistent upper dirs, idle shutdown, volume mounts and SSH access.
 //
 // The module owns the devbox.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package devbox
 
 // ModuleName is the module's directory name; it identifies installers,

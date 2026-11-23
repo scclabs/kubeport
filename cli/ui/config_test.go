@@ -22,6 +22,8 @@ import (
 func TestConfigMultiContextPrecedenceAndPersistence(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv(EnvConfig, cfgPath)
+	t.Setenv(EnvServer, "")
+	t.Setenv("KP_API_URL", "")
 	t.Setenv(EnvHubURL, "")
 	t.Setenv(EnvAPIKey, "")
 	t.Setenv(EnvCluster, "")
@@ -29,14 +31,14 @@ func TestConfigMultiContextPrecedenceAndPersistence(t *testing.T) {
 	t.Setenv(EnvContext, "")
 
 	orig := &Config{
-		HubURL:         "https://legacy.example",
+		ServerURL:      "https://legacy.example",
 		APIKey:         "kp_sk_legacy",
 		Cluster:        "legacy-cl",
 		Workspace:      "legacy-ws",
 		CurrentContext: "bj",
 		Contexts: map[string]*Context{
-			"bj": {HubURL: "https://bj.example", APIKey: "kp_sk_bj", Workspace: "team-bj"},
-			"sh": {HubURL: "https://sh.example", APIKey: "kp_sk_sh", Cluster: "sh-gpu", Workspace: "team-sh"},
+			"bj": {ServerURL: "https://bj.example", APIKey: "kp_sk_bj", Workspace: "team-bj"},
+			"sh": {ServerURL: "https://sh.example", APIKey: "kp_sk_sh", Cluster: "sh-gpu", Workspace: "team-sh"},
 		},
 	}
 	if err := SaveConfig(orig); err != nil {
@@ -49,24 +51,39 @@ func TestConfigMultiContextPrecedenceAndPersistence(t *testing.T) {
 
 	// Default uses CurrentContext ("bj"); unset cluster must NOT leak legacy flat cluster.
 	a := &Attributes{}
-	hub, key, cl, ws := a.Effective(loaded)
-	if hub != "https://bj.example" || key != "kp_sk_bj" || cl != "" || ws != "team-bj" {
-		t.Fatalf("current context effective = (%q, %q, %q, %q)", hub, key, cl, ws)
+	srv, key, cl, ws := a.Effective(loaded)
+	if srv != "https://bj.example" || key != "kp_sk_bj" || cl != "" || ws != "team-bj" {
+		t.Fatalf("current context effective = (%q, %q, %q, %q)", srv, key, cl, ws)
 	}
 
 	// Explicit --context selects "sh".
 	a.Context = "sh"
-	hub, key, cl, ws = a.Effective(loaded)
-	if hub != "https://sh.example" || key != "kp_sk_sh" || cl != "sh-gpu" || ws != "team-sh" {
-		t.Fatalf("--context sh effective = (%q, %q, %q, %q)", hub, key, cl, ws)
+	srv, key, cl, ws = a.Effective(loaded)
+	if srv != "https://sh.example" || key != "kp_sk_sh" || cl != "sh-gpu" || ws != "team-sh" {
+		t.Fatalf("--context sh effective = (%q, %q, %q, %q)", srv, key, cl, ws)
 	}
 
 	// Env var overrides context; explicit flag overrides env var.
 	t.Setenv(EnvWorkspace, "env-ws")
-	a.HubURL = "https://flag.example"
-	hub, _, _, ws = a.Effective(loaded)
-	if hub != "https://flag.example" || ws != "env-ws" {
-		t.Fatalf("override effective = (%q, %q)", hub, ws)
+	t.Setenv(EnvHubURL, "https://env-hub.example")
+	srv, _, _, ws = a.Effective(loaded)
+	if srv != "https://env-hub.example" || ws != "env-ws" {
+		t.Fatalf("legacy env override effective = (%q, %q)", srv, ws)
+	}
+	t.Setenv(EnvServer, "https://env-server.example")
+	srv, _, _, _ = a.Effective(loaded)
+	if srv != "https://env-server.example" {
+		t.Fatalf("KP_SERVER should take precedence over KP_HUB_URL, got %q", srv)
+	}
+	a.LegacyHubURL = "https://legacy-flag.example"
+	srv, _, _, _ = a.Effective(loaded)
+	if srv != "https://legacy-flag.example" {
+		t.Fatalf("--hub fallback override = %q", srv)
+	}
+	a.ServerURL = "https://flag.example"
+	srv, _, _, ws = a.Effective(loaded)
+	if srv != "https://flag.example" || ws != "env-ws" {
+		t.Fatalf("override effective = (%q, %q)", srv, ws)
 	}
 
 	// Unknown explicit context returns UNKNOWN_CONTEXT error.
@@ -82,6 +99,8 @@ func TestConfigMultiContextPrecedenceAndPersistence(t *testing.T) {
 }
 
 func TestConfigLegacyFlatBackwardCompatibility(t *testing.T) {
+	t.Setenv(EnvServer, "")
+	t.Setenv("KP_API_URL", "")
 	t.Setenv(EnvHubURL, "")
 	t.Setenv(EnvAPIKey, "")
 	t.Setenv(EnvCluster, "")
@@ -99,8 +118,8 @@ func TestConfigLegacyFlatBackwardCompatibility(t *testing.T) {
 	if err != nil || name != "" || entry != nil {
 		t.Fatalf("ResolveContext flat = (%q, %+v, %v)", name, entry, err)
 	}
-	hub, key, cl, ws := a.Effective(cfg)
-	if hub != "https://hub.example" || key != "kp_sk_flat" || cl != "az1" || ws != "team-a" {
-		t.Fatalf("flat effective = (%q, %q, %q, %q)", hub, key, cl, ws)
+	srv, key, cl, ws := a.Effective(cfg)
+	if srv != "https://hub.example" || key != "kp_sk_flat" || cl != "az1" || ws != "team-a" {
+		t.Fatalf("flat effective = (%q, %q, %q, %q)", srv, key, cl, ws)
 	}
 }

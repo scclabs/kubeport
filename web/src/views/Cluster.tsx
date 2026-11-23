@@ -1,6 +1,6 @@
 /**
  * Volcengine Machine Learning Platform (MLP) Resource List & Management View
- * for all 31 Layer 1 & Layer 2 KubePort resources:
+ * for KubePort Kubernetes resources:
  *   - Clean Volcengine PageHeader (`18px` title + scope pill + right-side Cluster/CLI links)
  *   - Arco Card Sub-Tabs (`border-top: 2px solid #1664ff` on active tab) for grouped domains
  *   - ActionFilterBar: left `+ 创建...` primary button + inline divider status tabs,
@@ -1214,7 +1214,7 @@ function SandboxDrawer({
 
   const submit = () => {
     if (!workspace) {
-      setFormError("select a workspace in the top bar: the hub resolves the sandbox in that namespace");
+      setFormError("select a workspace in the top bar: kp-apiserver resolves the sandbox in that namespace");
       return;
     }
     if (!command.trim()) {

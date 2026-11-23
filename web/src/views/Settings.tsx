@@ -93,7 +93,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
         </div>
         <div className="stack">
           <PreferencesCard id="cfg-prefs" />
-          <HubCard id="cfg-gateway" fleet={fleet} />
+          <APIServerCard id="cfg-gateway" fleet={fleet} />
         </div>
       </div>
     );
@@ -142,7 +142,7 @@ export function SettingsView({ fleet, workspace, embedded }: ViewProps & { embed
             <APIKeyCard id="cfg-apikey" fleet={fleet} />
             <SSHKeyCard id="cfg-ssh" workspace={workspace} />
             <PreferencesCard id="cfg-prefs" />
-            <HubCard id="cfg-gateway" fleet={fleet} />
+            <APIServerCard id="cfg-gateway" fleet={fleet} />
             <PlatformCapabilitiesCard id="cfg-caps" fleet={fleet} />
             <CLICard id="cfg-cli" />
           </div>
@@ -639,7 +639,7 @@ function SSHKeyCard({ id, workspace }: { id: string; workspace: string }) {
   );
 }
 
-function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
+function APIServerCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   const { t, tRole } = useI18n();
   const { version, error, whoami, authRejected, clusters, capabilities } = fleet;
   const localCluster = clusters[0];
@@ -668,7 +668,7 @@ function HubCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
       />
       <div className="ve-config-card-body">
         {error && !version ? (
-          <HubError message={error} />
+          <APIServerError message={error} />
         ) : version ? (
           <div className="kv-grid">
             <div className="kv-item">
@@ -771,7 +771,7 @@ function PlatformCapabilitiesCard({ id }: { id: string; fleet?: ViewProps["fleet
 function CLICard({ id }: { id: string }) {
   const { t } = useI18n();
   const snippet =
-    "kpctl auth login --hub " +
+    "kpctl auth login --server " +
     window.location.origin +
     " --user name@tenant --password …\nkpctl auth sts --cluster <name> --workspace <ws>";
   return (
@@ -802,7 +802,7 @@ function CLICard({ id }: { id: string }) {
   );
 }
 
-function HubError({ message }: { message: string }) {
+function APIServerError({ message }: { message: string }) {
   const e = describe(new Error(message));
   return <Notice kind="error" message={e.message} hint={e.hint ?? e.code} />;
 }

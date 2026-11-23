@@ -5,7 +5,7 @@
 ## Boundary rules
 
 - This module may import `apis/`, `pkg/` and the standard library. It may **not**
-  import another `modules/*` package or `hub/`; `make lint` enforces this with
+  import another `modules/*` package or `apiserver/`; `make lint` enforces this with
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
@@ -24,7 +24,7 @@ modules/workspace/
 ## SSH keys
 
 `SSHKey` is a user's public key registered once (through `kpctl sshkey add`,
-which hits the hub) and injected everywhere that person works. The flow is:
+which hits `kp-apiserver`) and injected everywhere that person works. The flow is:
 
 1. `SSHKeyReconciler` parses the line (`pkg/tenancy.ParseSSHKey`) and publishes
    `status.fingerprint` in OpenSSH `SHA256:` form plus a `Parsed` condition. A

@@ -1,9 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// The hub serves this bundle from its own origin, under `/`, and proxies
-// `/api/v1` to the same process. Nothing here needs a base path or an asset
-// CDN: the whole point is that kp-hub is one image with the console inside it.
+// kp-apiserver serves this bundle from its own origin, under `/`, and serves
+// `/api/v1` from the same process. Nothing here needs a base path or an asset
+// CDN: the whole point is that kp-apiserver is one image with the console inside it.
 export default defineConfig({
   plugins: [react()],
   build: {
@@ -28,7 +28,7 @@ export default defineConfig({
     },
   },
   server: {
-    // `make web-dev` with `make run-hub` in another shell: forward the API
+    // `make web-dev` with `make run-apiserver` in another shell: forward the API
     // instead of asking the developer to fight CORS.
     proxy: {
       "/api": { target: "http://127.0.0.1:8080", changeOrigin: true, ws: true },

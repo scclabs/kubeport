@@ -48,8 +48,8 @@ const (
 	DefaultInterval = 5 * time.Minute
 	// IntervalEnv overrides DefaultInterval (a Go duration, e.g. "30s").
 	IntervalEnv = "KP_METERING_INTERVAL"
-	// ClusterNameEnv names the compute cluster in every record this spoke
-	// writes. The cluster agent uses the same variable for its tunnel.
+	// ClusterNameEnv names the compute cluster in every record this
+	// collector writes.
 	ClusterNameEnv = "KP_CLUSTER_NAME"
 	// DefaultClusterName is the fallback when neither the field nor the env
 	// is set; a single-cluster development deployment needs no configuration.
@@ -75,7 +75,8 @@ const (
 //
 // It is the one thing in the platform that turns running workloads into
 // billable facts. Everything else in metering is downstream of it: the
-// UsageRecordReconciler prices what the collector writes, and the hub sums it.
+// UsageRecordReconciler prices what the collector writes, and kp-apiserver
+// aggregates usage summaries over those records.
 type Collector struct {
 	// Client reads workloads and writes records.
 	Client client.Client

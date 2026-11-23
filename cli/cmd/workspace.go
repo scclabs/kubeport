@@ -19,7 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
@@ -79,7 +79,7 @@ func newWorkspaceList(a *ui.Attributes) *cobra.Command {
 		Short: "List tenant workspaces",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -98,7 +98,7 @@ func newWorkspaceOverview(a *ui.Attributes) *cobra.Command {
 		Short: "Show a tenant's quota, running workloads and live free capacity",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -124,7 +124,7 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 		Short: "Show the quota and current consumption of a tenant",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -165,7 +165,7 @@ func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 		Short: short,
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -184,7 +184,7 @@ func newInstanceTypeList(a *ui.Attributes) *cobra.Command {
 		Short: "List instance types with per-cluster startable counts",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}

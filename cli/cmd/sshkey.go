@@ -25,15 +25,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/kubeport/cli/hubapi"
+	"github.com/scclabs/kubeport/cli/apiclient"
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
 // NewSSHKeyCommand builds `kpctl sshkey`.
 //
-// The key is registered once against the hub and the workspace module injects
-// it into every DevBox in that tenant, on every cluster, so a user
-// never re-uploads the same key per cluster.
+// The key is registered once against kp-apiserver and the workspace module injects
+// it into every DevBox in that tenant, so a user never re-uploads the same key
+// per machine.
 func NewSSHKeyCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:     "sshkey",
@@ -62,7 +62,7 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -71,7 +71,7 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 					Hint: "pass --workspace, set KP_WORKSPACE, or run `kpctl workspace use <name>`"}
 			}
 			if owner == "" {
-				// The key is opaque, so only the hub can say whose it is.
+				// The key is opaque, so only kp-apiserver can say whose it is.
 				var me struct {
 					Principal string `json:"principal"`
 				}
@@ -167,7 +167,7 @@ func newSSHKeyList(a *ui.Attributes) *cobra.Command {
 		Short: "List registered keys and their fingerprints",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
@@ -186,7 +186,7 @@ func newSSHKeyRemove(a *ui.Attributes) *cobra.Command {
 		Short: "Revoke a registered key",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := hubapi.NewClient(a)
+			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}

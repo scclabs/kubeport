@@ -167,7 +167,7 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 		t.Fatalf("owner rolebinding: %v", err)
 	}
 	// The subject is the member name verbatim, and a member is "{user}@{tenant}":
-	// that is the string the hub impersonates, so any other spelling binds a
+	// that is the string kp-apiserver impersonates, so any other spelling binds a
 	// user no request ever carries.
 	if len(binding.Subjects) != 1 || binding.Subjects[0].Name != "e2e-user@e2e" {
 		t.Fatalf("owner rolebinding subjects = %v, want exactly e2e-user@e2e", binding.Subjects)

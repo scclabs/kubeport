@@ -6,8 +6,8 @@
 
 ### 1.1 控制面与运行态工作负载彻底解耦原则
 
-KubePort 所有集群组件——包括无状态 REST API 网关（`kp-hub`）与 Operator 套件（`kp-operator-core`、`kp-operator-workload`）——均遵循**“控制面重启零数据面闪断”**准则：
-- **API 网关高可用（`charts/kp-cluster` `api.enabled=true`）**：`kp-hub` 无外置数据库状态，配置共享 Ed25519 签名密钥（`api.sts.signingKeySecret`）后即可设置 `api.replicas >= 2` 配合 PodAntiAffinity 实现无状态水平高可用。各边缘网关本地缓存 `/.well-known/jwks.json` 离线验签，API 网关滚动重启期间线上推理流量、SSH 开发终端与日志监控查询零闪断。
+KubePort 所有集群组件——包括无状态 REST API Server（`kp-apiserver`）与 Operator 套件（`kp-operator-core`、`kp-operator-workload`）——均遵循**“控制面重启零数据面闪断”**准则：
+- **API Server 高可用（`charts/kp-cluster` `api.enabled=true`）**：`kp-apiserver` 无外置数据库状态，配置共享 Ed25519 签名密钥（`api.sts.signingKeySecret`）后即可设置 `api.replicas >= 2` 配合 PodAntiAffinity 实现无状态水平高可用。各边缘网关本地缓存 `/.well-known/jwks.json` 离线验签，API Server 滚动重启期间线上推理流量、SSH 开发终端与日志监控查询零闪断。
 - **Operator 控制器高可用**：`kp-operator-core` 与 `kp-operator-workload` 通过 Kubernetes Lease 执行 Leader Election（建议 `operator.replicas: 2` 一主一备热待命）。升级 Operator 二进制绝不会重启已创建的 `DevBox`、`TrainJob` 或 `InferService` Pod（控制器仅在关键拓扑摘要变化时才更新底层 Pod）。
 
 ### 1.2 CRD Schema 演进与标准升级操作顺序
@@ -57,4 +57,4 @@ graph LR
 | **Operator 调谐环健康度** | `controller_runtime_reconcile_errors_total`、`workqueue_depth` | 连续 `5m` 错误率大于 `1%` 或队列积压持续增长不收敛 |
 | **集群计量采集存活自检** | `Workspace.status.conditions[type="MeteringCollecting"]` | 采集状态超过 `15m` 未刷新或出现持续错误 |
 | **安全沙箱热池枯竭** | `SandboxPool` 当前空闲 `Warm` 实例数 `/ warmPoolSize` | 空闲水位连续 `3m` 低于 `20%`（热池扩容跟不上突发申领速率） |
-| **API 网关存活探测** | `kp-hub` `/healthz` 与 `/readyz` | 任一副本就绪探测连续失败超过 `30s` |
+| **API Server 存活探测** | `kp-apiserver` `/healthz` 与 `/readyz` | 任一副本就绪探测连续失败超过 `30s` |

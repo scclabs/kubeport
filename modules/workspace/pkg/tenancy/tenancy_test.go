@@ -221,9 +221,9 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	}
 }
 
-// The hub impersonates a Group as well as a User, and a group nobody binds
+// kp-apiserver impersonates a Group as well as a User, and a group nobody binds
 // authorizes nothing. This asserts the group half of the contract, which is
-// the half that fails as a 403 from the hub rather than as a failed apply.
+// the half that fails as a 403 from kp-apiserver rather than as a failed apply.
 func TestGroupRoleBindingBindsTheImpersonationGroup(t *testing.T) {
 	ws := testWorkspace()
 	rb := GroupRoleBinding(ws, "acme")

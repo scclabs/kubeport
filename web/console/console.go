@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package console embeds the built web console into kp-hub.
+// Package console embeds the built web console into kp-apiserver.
 //
-// The assets are compiled by `npm run build` into web/dist and are not checked
-// in. A binary built without them still works: hub.New logs that the console is
-// absent and serves the API only, which is what a Go-only contributor wants
-// rather than a build error about a directory they never built.
+// The assets are compiled by `bun run build` into web/dist and synced to
+// web/console/dist. A binary built without them still works: apiserver.New logs
+// that the console is absent and serves the API only, which is what a Go-only
+// contributor wants rather than a build error about a directory they never built.
 package console

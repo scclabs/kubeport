@@ -17,7 +17,7 @@
 // Model and dataset catalog. Records provenance, resolves artifact sources (HuggingFace, S3, shared volume, OCI) and pins versions.
 //
 // The module owns the catalog.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package catalog
 
 // ModuleName is the module's directory name; it identifies installers,

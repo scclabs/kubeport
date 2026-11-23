@@ -404,8 +404,8 @@ func init() {
 	)
 }
 
-// SSHKey is a user's public key registered once at the hub and injected into
-// every workload the user creates, in any cluster, without re-uploading it.
+// SSHKey is a user's public key registered once via kp-apiserver and injected into
+// every workload the user creates in the workspace, without re-uploading it.
 //
 // It lives in the workspace group so it shares the tenant's authorization
 // model: the key belongs to a Workspace and its owner names the member

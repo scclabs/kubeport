@@ -6,7 +6,7 @@
 | **文档版本** | `v3.0.0`（信息架构与交互体验全面对齐**火山引擎机器学习平台 MLP**，并基于 KubePort Layer 1 源码逐项核验底层可交付边界） |
 | **产品定位** | **并行科技云原生 AI 训推平台**：前台对标火山引擎机器学习平台（开发机 → 自定义任务 → 在线服务 → 资产与存储 → 资源组/队列）成熟控制台体验，底层 100% 诚实锚定 KubePort Layer 1 算力底座能力 |
 | **视觉与交互风格** | 保留 `ai.paratera.com` 现网 `.para` 品牌资产（品牌蓝 `#004ea2`、浅蓝选中底色 `#eff3fb`、顶栏导航 + 固定浅色左侧分组菜单），引入火山 MLP 标准**列表 + 右侧滑出详情抽屉（概览/配置/实时日志/CRD YAML）+ 分步创建向导** |
-| **底层技术架构** | Layer 3 并行智算云产品控制台（本文范围） $\rightarrow$ Layer 2/1 `kp-hub` 标准 API 网关（单集群 `standalone` / 多集群 `fleet`） $\rightarrow$ Layer 1 单集群自治算力底座（`charts/kp-cluster`） |
+| **底层技术架构** | Layer 3 并行智算云产品控制台（本文范围） $\rightarrow$ 无状态 REST API Server：`kp-apiserver` $\rightarrow$ 单集群自治算力底座（`charts/kp-cluster`） |
 | **配套可交互演示** | [`docs/product/paratera-ai-cloud-demo.html`](./paratera-ai-cloud-demo.html)（含 15 个对齐视图、右侧详情抽屉、24 项「火山 MLP × Layer 1 能力对齐矩阵」与 100% 真实 L1 REST 请求追踪面板） |
 
 ---
@@ -21,12 +21,12 @@
    - 列表页支持点击实例名呼出**右侧滑出详情抽屉**（`概览信息` / `配置与挂载` / `实时日志 :logs` / `CRD YAML`），无需反复跳转页面；
    - 创建页采用**左表单 + 右侧实时资源汇总/费用预估 + Dry-Run CRD YAML 预览**的火山 MLP 标准向导。
 2. **100% 工程诚实性（逐项对照 Layer 1 Go 源码核验）**：
-   - 本次 PRD 与 Demo 均基于仓库真实代码（`apis/*/v1alpha1/types.go`、`pkg/kinds/kinds.go`、`hub/server/server.go`、`hub/kindapi.go`、`hub/files.go` 与 `modules/*/controller`）逐项核验；
+   - 本次 PRD 与 Demo 均基于仓库真实代码（`apis/*/v1alpha1/types.go`、`pkg/kinds/kinds.go`、`apiserver/server/server.go`、`apiserver/kindapi.go`、`apiserver/files.go` 与 `modules/*/controller`）逐项核验；
    - 明确将所有产品特性划分为 **4 档底层支撑状态**，严禁虚构不存在的 Layer 1 API、HTTP 方法或控制器行为：
 
 | 标记 | 含义 | 说明 |
 | :--- | :--- | :--- |
-| ✅ **L1 原生直供** | KubePort Layer 1 CRD 与控制器已完整实现 | 控制台可直接通过 `kp-hub` 标准 REST/Action 闭环交付 |
+| ✅ **L1 原生直供** | KubePort Layer 1 CRD 与控制器已完整实现 | 控制台可直接通过 `kp-apiserver` 标准 REST/Action 闭环交付 |
 | 🔷 **L3 组合编排** | Layer 1 提供底层原子接口，由 Layer 3 业务层编排落地 | 例如计费/配额、回收站 7 天保护、队列默认关机注入、存储子目录 RO/RW 策略 |
 | 🟡 **L1 Schema 预留** | CRD `types.go` 已定义字段，但控制器尚未 reconcile 生效 | 控制台在 UI 与 YAML 预览中诚实标注「L1 待落地」，不误导用户已生效 |
 | 🔴 **L1 暂未提供** | 火山 MLP 具备但 Layer 1 尚无对应 CRD / 控制器能力 | 控制台提供只读能力占位与明确缺口说明，并纳入文末 L1 演进路线图 |
@@ -40,8 +40,8 @@ graph TB
         L3Orch["Layer 3 产品编排层<br/>账单与子账号配额 · 7天回收站编排 · 队列级自动关机策略注入 · SharedVolume 子目录 RO/RW 策略"]
     end
 
-    subgraph GW["API 网关：kp-hub（standalone 单集群 / fleet 多集群）"]
-        Hub["标准 REST /v1/*（仅支持 GET / POST / DELETE + POST /v1/apply SSA）<br/>精确 :action 动词 · GET /v1/inventory · /api/v1/volumes/{vol}/fs/{ls|cat|put}"]
+    subgraph GW["API Server：kp-apiserver（无状态单集群）"]
+        APISrv["标准 REST /v1/*（仅支持 GET / POST / DELETE + POST /v1/apply SSA）<br/>精确 :action 动词 · GET /v1/inventory · /api/v1/volumes/{vol}/fs/{ls|cat|put}"]
     end
 
     subgraph L1["Layer 1：单集群自治算力底座（charts/kp-cluster · 32 种已注册 CRD）"]
@@ -49,8 +49,8 @@ graph TB
     end
 
     Console --> L3Orch
-    L3Orch -->|"REST /v1/* & /api/v1/volumes/*"| Hub
-    Hub -->|"K8s API (Impersonation / mTLS)"| Ops
+    L3Orch -->|"REST /v1/* & /api/v1/volumes/*"| APISrv
+    APISrv -->|"K8s API (Impersonation)"| Ops
 ```
 
 ---
@@ -63,7 +63,7 @@ graph TB
 - **顶部主导航栏**：品牌蓝 `#004ea2`（高 `56px`），左侧为并行智算云 Logo 与产品线切换，中部展示当前**集群上下文**（Standalone 集群 `cls-nx-01`）与 **Workspace 工作空间切换器**（映射 L1 `Workspace` CRD 与 RBAC 边界），右侧提供**账号角色切换（租户管理员 / 成员）**、费用/回收站快捷入口与 API 实时跟踪开关；
 - **左侧分组菜单**：白底 `#ffffff`（宽 `224px`，固定视口高度不随主内容滚动），选中态文字 `#004ea2` + 浅蓝底 `#eff3fb`，底部常驻「火山 MLP × L1 对齐矩阵」入口；
 - **右侧详情抽屉**：宽 `680px`，滑出展示任意开发机、训练任务、推理服务、资源组或队列的 `概览信息`、`配置与挂载`、`实时日志 (:logs)`、`CRD YAML`；
-- **悬浮 L1 API 实时跟踪器**：每次前端交互自动记录真实的 HTTP Method、Exact Hub Path、L1/L3 层级标签与 Request Payload。
+- **悬浮 L1 API 实时跟踪器**：每次前端交互自动记录真实的 HTTP Method、Exact API Path、L1/L3 层级标签与 Request Payload。
 
 ### 2.2 对齐火山 MLP 的控制台信息架构（IA）
 
@@ -111,7 +111,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-08** | 自定义任务 | 训练硬件故障自动剔除疑似坏节点并续训 | ✅ **L1 原生直供** | `TrainJob` 控制器已完整实现 `maxRetries` + `status.suspectedBadNodes` + `ExcludeNodesAffinity` 自动重调度续训 |
 | **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现 |
 | **A-10** | 自定义任务 | 交换机/机架拓扑感知调度（`MLP_RACK_TOPO_FILE`） | 🔴 **L1 暂未提供** | Layer 1 尚未集成网络拓扑感知插件（如 Volcano NetworkTopology / TAS），无法自动注入机架拓扑文件 |
-| **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | Layer 1 尚无托管 TensorBoard Sidecar/CRD，且 `kp-hub` 未实现 `:dumpStacks`（`py-spy` 并发堆栈采集）动作 |
+| **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | Layer 1 尚无托管 TensorBoard Sidecar/CRD，且 `kp-apiserver` 未实现 `:dumpStacks`（`py-spy` 并发堆栈采集）动作 |
 | **A-12** | 在线服务 | 单机与多机分布式大参数推理部署（LWS） | ✅ **L1 原生直供** | `InferService` CRD 原生支持单机 Deployment 与多机 `LeaderWorkerSet`（`distributed.workers/parallelism/TP/PP/rdma`） |
 | **A-13** | 在线服务 | 手动扩缩容（含缩至 0）、优雅退出与滚动升级 | ✅ **L1 原生直供** | 支持 `POST .../inferservices/{id}:scale`（支持 `replicas=0`）、`:pause`/`:unpause`、`:rollout` 与 `RollingUpdate`（`maxUnavailable` / `drainSeconds`） |
 | **A-14** | 在线服务 | 金丝雀按比例切流 / 弹性伸缩（HPA/KEDA）/ 定时启停 | 🟡 **L1 Schema 预留** | `InferService` Schema 中虽有 `Canary`、`Autoscaling`、`Schedule`、`ManualBatch` 定义，但控制器未 reconcile（如 `inferpack.ShouldScaleDown` 当前硬编码返回 `false`） |
@@ -176,14 +176,14 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 
 ---
 
-## 5. 经核验的 Layer 1 `kp-hub` 接口契约规范
+## 5. 经核验的 Layer 1 `kp-apiserver` 接口契约规范
 
-> 基于仓库 `hub/server/server.go`、`hub/kindapi.go`、`hub/files.go` 与 `hub/routes.go` 逐行核验，Layer 3 后端与前端必须严格遵守以下约束：
+> 基于仓库 `apiserver/server/server.go`、`apiserver/kindapi.go`、`apiserver/files.go` 与 `apiserver/routes.go` 逐行核验，Layer 3 后端与前端必须严格遵守以下约束：
 
 1. **HTTP 动词硬约束**：
    - 资源集合路由 `/v1/{kind}` 与 `/v1/workspaces/{ws}/{kind}` **仅支持 `GET`、`POST`（创建或 `:action`）、`DELETE`**；
    - **禁止使用 `PATCH` 或 `PUT`** 更新 CRD；所有增量修改（如修改 Queue 配额、更新 `ClusterImage.spec.warmup.enabled`、绑定 `ResourcePool.spec.reservedForWorkspaces`）统一通过 **`POST /v1/apply`**（Server-Side Apply）提交；
-2. **精确 `:action` 动词清单（`hub/kindapi.go`）**：
+2. **精确 `:action` 动词清单（`apiserver/kindapi.go`）**：
    - 生命周期与控制：`:stop`、`:suspend`、`:freeze`、`:start`、`:resume`、`:unsuspend`、`:unfreeze`、`:pause`、`:unpause`；
    - 弹性与变更：`:scale`、`:rollout`、`:resize`、`:release`、`:commitImage`（仅 `DevBox`）；
    - 只读与交互：`:logs`（所有负载及 `ImageBuild`），以及 `SandboxClaim` 专属的 `:exec` / `:upload` / `:download`；
@@ -197,32 +197,32 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 sequenceDiagram
     participant U as 控制台用户 (ai.paratera.com)
     participant L3 as Layer 3 业务与计费层
-    participant Hub as kp-hub API Gateway
+    participant API as kp-apiserver
     participant L1 as Layer 1 算力集群 (kp-cluster)
 
     U->>L3: 1. 通过向导创建 DevBox / TrainJob / InferService
     L3->>L3: 注入队列默认闲置关机策略 + SharedVolume 子目录 subPath/readOnly + externalLabels
-    L3->>Hub: POST /v1/workspaces/{ws}/{kind} (或 POST /v1/apply?dryRun=true 预览)
-    Hub->>L1: 创建/Apply 对应 CRD
-    L1-->>Hub: Reconcile 就绪 (Kueue/LWS/kube-scheduler)
-    Hub-->>L3: 201 Created + Status
+    L3->>API: POST /v1/workspaces/{ws}/{kind} (或 POST /v1/apply?dryRun=true 预览)
+    API->>L1: 创建/Apply 对应 CRD
+    L1-->>API: Reconcile 就绪 (Kueue/LWS/kube-scheduler)
+    API-->>L3: 201 Created + Status
 
     U->>L3: 2. 修改 Queue 配额 / 开启 ClusterImage 预热
-    L3->>Hub: POST /v1/apply (Server-Side Apply · 严禁 PATCH)
-    Hub->>L1: SSA Patch CRD Spec
+    L3->>API: POST /v1/apply (Server-Side Apply · 严禁 PATCH)
+    API->>L1: SSA Patch CRD Spec
 
     U->>L3: 3. 免开机浏览或上传 SharedVolume 文件
-    L3->>Hub: GET /api/v1/volumes/{vol}/fs/ls | PUT /api/v1/volumes/{vol}/fs/put
-    Hub->>L1: Service Proxy 转发至工作空间内 kp-fileagent:8080
+    L3->>API: GET /api/v1/volumes/{vol}/fs/ls | PUT /api/v1/volumes/{vol}/fs/put
+    API->>L1: Service Proxy 转发至工作空间内 kp-fileagent:8080
 
     loop 每 5 分钟增量计费与欠费风控
-        L3->>Hub: GET /v1/workspaces/{ws}/meteringRecords?page_size=50
-        Hub-->>L3: 不可篡改物理计量切片 (UsageRecord)
+        L3->>API: GET /v1/workspaces/{ws}/meteringRecords?page_size=50
+        API-->>L3: 不可篡改物理计量切片 (UsageRecord)
         L3->>L3: 计价扣款与子账号配额核销
     end
     opt 欠费超宽限期
-        L3->>Hub: POST /v1/workspaces/{ws}:suspend
-        Hub->>L1: 冻结 Workspace (ResourceQuota pods=0，保留存储)
+        L3->>API: POST /v1/workspaces/{ws}:suspend
+        API->>L1: 冻结 Workspace (ResourceQuota pods=0，保留存储)
     end
 ```
 
@@ -236,7 +236,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- | :--- |
 | **P0** | 在线服务 | 落地 `InferService` 的 `Canary` 双 Service 权重切流、`Autoscaling`（HPA/KEDA）与 `Schedule` 定时启停控制器 | **Layer 1** (`modules/infer`) | 激活已有 CRD Schema，打通推理灰度发布与潮汐降本闭环 |
 | **P0** | 开发机 | 实现 `DevBox` 公网/网关自动路由回填（`status.accessURLs` 覆盖 WebIDE/SSH/extraPorts）与按需开放 `CloudDisk` 挂载 | **Layer 1** (`modules/devbox`) | 消除开发机远程接入与个人块盘挂载的最后一公里断点 |
-| **P1** | 自定义任务 | 引入交换机/机架网络拓扑感知调度（注入 `MLP_RACK_TOPO_FILE`）与分布式 Hang 进程栈一键抓取（`:dumpStacks`） | **Layer 1** (`modules/train` + `hub`) | 显著提升千卡级大模型训练通信带宽与排障效率 |
-| **P1** | 资源组管理 | 新增集群级 `NodeDoctor` 疑似故障节点上报、健康巡检与一键 Cordon/Uncordon API | **Layer 1** (`modules/workspace` + `hub`) | 从单任务级坏节点规避升级为集群级主动容错治理 |
+| **P1** | 自定义任务 | 引入交换机/机架网络拓扑感知调度（注入 `MLP_RACK_TOPO_FILE`）与分布式 Hang 进程栈一键抓取（`:dumpStacks`） | **Layer 1** (`modules/train` + `apiserver`) | 显著提升千卡级大模型训练通信带宽与排障效率 |
+| **P1** | 资源组管理 | 新增集群级 `NodeDoctor` 疑似故障节点上报、健康巡检与一键 Cordon/Uncordon API | **Layer 1** (`modules/workspace` + `apiserver`) | 从单任务级坏节点规避升级为集群级主动容错治理 |
 | **P1** | 镜像与队列 | 将 `ImageRepository.spec.retentionDays`/`public` 同步至 Harbor API；将 `Queue.spec.priorityClass` 投影至 Kueue `ClusterQueue` | **Layer 1** (`modules/image`, `modules/workspace`) | 闭合已有 Schema 与底层控制器的最后差异 |
 | **P2** | 批量推理与可观测 | 新增 `BatchInferJob` 离线批量推理 CRD、托管 TensorBoard 组件与在线服务 Profiling Timeline；扩展 `kp-fileagent` 支持 `mkdir`/`rm`/`mv` | **Layer 1** + **Layer 3** | 完整对齐火山引擎 MLP 全链路高级特性 |

@@ -117,11 +117,11 @@ export KUBECONFIG="$KUBECONFIG_FILE"
 CREATED=0
 
 cleanup() {
-  # The agent loop's hub, if the run got that far. Owned here rather than in a
+  # The agent loop's kp-apiserver, if the run got that far. Owned here rather than in a
   # second EXIT trap: a second `trap ... EXIT` replaces the first, and cleanup's
   # `$?` would then read the `kill`'s status instead of the assertion's, so a
   # failing run would exit 0.
-  if [ -n "${HUB_PID:-}" ]; then kill "$HUB_PID" 2>/dev/null || true; fi
+  if [ -n "${APISERVER_PID:-}" ]; then kill "$APISERVER_PID" 2>/dev/null || true; fi
   if [ "$EXTERNAL_CLUSTER" = 1 ]; then
     rm -f "$KUBECONFIG_FILE" .e2e/kubeconfig
     log "external cluster left as it was (the vcluster is yours to delete)"
@@ -150,7 +150,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" go build -trimpath \
   -o .e2e/bin/kp-all-in-one ./cmd/kp-all-in-one
 
 # Hand-rolled image instead of the repo Dockerfile: that one also runs a bun
-# build of the console, which only kp-hub embeds. The runnable artifact for
+# build of the console, which only kp-apiserver embeds. The runnable artifact for
 # this binary is the static executable on the same distroless base the release
 # images use.
 phase "packaging image ${IMAGE_REPO}:${IMAGE_TAG}"
@@ -421,19 +421,16 @@ KP_E2E_KUBECONFIG="$KUBECONFIG_FILE" KP_E2E_BUDGET="${GO_BUDGET}s" \
 # The design's last acceptance step: an agent speaking nothing but MCP tool
 # names claims a sandbox and submits a GRPO job. Everything between those two
 # tool calls and a reconciled object is under test — the tool schemas, the
-# create body the hub's route insists on, the tenant the hub impersonates, and
-# the RBAC the workspace reconciler grants that tenant's group.
+# create body kp-apiserver's route insists on, the tenant kp-apiserver
+# impersonates, and the RBAC the workspace reconciler grants that tenant's group.
 #
-# The hub runs on this machine rather than in a pod. Its kubeconfig is the one
-# kubectl is already using, which is by definition reachable from here; the
-# in-cluster shape, where that address is unreachable and only the node's
-# admin.conf works, is `hack/e2e/cross-cluster.sh`'s problem and is covered
-# there.
+# kp-apiserver runs on this machine rather than in a pod. Its kubeconfig is the
+# one kubectl is already using, which is by definition reachable from here.
 require_budget 180 "the agent loop"
 phase "the agent loop: kpctl mcp serve"
 mkdir -p .e2e/bin
 go build -trimpath -o .e2e/bin/kpctl ./cmd/kpctl
-go build -trimpath -o .e2e/bin/kp-hub ./cmd/kp-hub
+go build -trimpath -o .e2e/bin/kp-apiserver ./cmd/kp-apiserver
 
 # kind has no gVisor, and a SandboxPool's default runtime class is gvisor. A
 # RuntimeClass whose handler is runc keeps the pool spec honest — it still names
@@ -463,7 +460,7 @@ spec:
   networkMode: none
 EOF
 
-HUB_PORT="${HUB_PORT:-18080}"
+APISERVER_PORT="${APISERVER_PORT:-18080}"
 # The agent is a named member of the workspace, not an anonymous caller. A claim
 # and a job are creates, and the group binding only grants the viewer verbs: a
 # create is `create`, which belongs to the role the member list assigns. The
@@ -480,21 +477,21 @@ keys:
     hash: ${AGENT_HASH}
 EOF
 
-KUBECONFIG="$KUBECONFIG_FILE" .e2e/bin/kp-hub \
+KUBECONFIG="$KUBECONFIG_FILE" .e2e/bin/kp-apiserver \
   --cluster-name e2e \
   --cluster-display-name e2e \
   --cluster-region local \
-  --listen-addr "127.0.0.1:${HUB_PORT}" \
+  --listen-addr "127.0.0.1:${APISERVER_PORT}" \
   --keys-file .e2e/keys.yaml \
   --enable-console=false \
-  >.e2e/hub.log 2>&1 &
-HUB_PID=$!
+  >.e2e/apiserver.log 2>&1 &
+APISERVER_PID=$!
 reachable=""
 for _ in $(seq 1 30); do
-  curl -fsS "http://127.0.0.1:${HUB_PORT}/healthz" >/dev/null 2>&1 && { reachable=1; break; }
+  curl -fsS "http://127.0.0.1:${APISERVER_PORT}/healthz" >/dev/null 2>&1 && { reachable=1; break; }
   sleep 1
 done
-[ -n "$reachable" ] || { cat .e2e/hub.log; die "kp-hub did not become reachable"; }
+[ -n "$reachable" ] || { cat .e2e/apiserver.log; die "kp-apiserver did not become reachable"; }
 
 # The transcript is exactly what an MCP host sends: handshake, then two tool
 # calls. Nothing here mentions a namespace, a spec envelope or an API path —
@@ -504,7 +501,7 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kp_sandbox_claim","arguments":{"pool":"kp-agent","ttlSeconds":300,"name":"agent-claim"}}}' \
   "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kp_rl_submit\",\"arguments\":{\"spec\":{\"framework\":\"verl\",\"algorithm\":\"grpo\",\"rollout\":{\"image\":\"${FIXTURE_IMAGE}\",\"resourcePool\":\"e2e\",\"instanceType\":\"e2e-small\",\"replicas\":1},\"trainer\":{\"image\":\"${FIXTURE_IMAGE}\",\"resourcePool\":\"e2e\",\"instanceType\":\"e2e-small\",\"nodes\":1}}}}}" \
-  | .e2e/bin/kpctl --hub "http://127.0.0.1:${HUB_PORT}" --api-key "$AGENT_KEY" \
+  | .e2e/bin/kpctl --server "http://127.0.0.1:${APISERVER_PORT}" --api-key "$AGENT_KEY" \
       --cluster e2e --workspace e2e --no-color \
       mcp serve >.e2e/mcp.out 2>.e2e/mcp.err \
   || { cat .e2e/mcp.err; die "kpctl mcp serve exited non-zero"; }

@@ -2,19 +2,19 @@
  * The web terminal drawer.
  *
  * The design puts an "always one keystroke away" web terminal in the top bar.
- * The hub does not serve `GET /api/v1/sandboxclaims/{name}:exec` yet — the
+ * The API server does not serve `GET /api/v1/sandboxclaims/{name}:exec` yet — the
  * semantic API answers `exec` with a coded hint pointing at `kpctl exec` — so
  * the drawer's job for now is to be honest about that:
  *
- *   - dial the socket, because a hub that gains the route should light this up
- *     with no console change;
+ *   - dial the socket, because an API server that gains the route should light
+ *     this up with no console change;
  *   - wait at most a few seconds for the handshake, because a missing route
  *     fails by closing the socket, not by never answering;
  *   - on close, error or timeout, render "terminal endpoint not available on
- *     this hub" with the exact URL it tried and the CLI that works today.
+ *     this server" with the exact URL it tried and the CLI that works today.
  *
  * A drawer that sat on "connecting…" forever would be indistinguishable from a
- * hung hub, which is the failure mode this state exists to prevent.
+ * hung server, which is the failure mode this state exists to prevent.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -93,7 +93,7 @@ function useTerminal(claim: string, workspace: string, attempt: number) {
         setDetail(`connection closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`);
       } else {
         setPhase("unavailable");
-        setDetail("the hub refused the WebSocket upgrade");
+        setDetail("the API server refused the WebSocket upgrade");
       }
     };
 
@@ -247,7 +247,7 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
             <div className="stack">
               <Notice
                 kind="error"
-                message={zh ? "当前 Hub 暂未开放 WebSocket 终端直连端点。" : "Terminal endpoint not available on this hub."}
+                message={zh ? "当前 API Server 暂未开放 WebSocket 终端直连端点。" : "Terminal endpoint not available on this API server."}
                 hint={
                   detail
                     ? `${detail} — GET /api/v1/sandboxclaims/{name}:exec is not served yet`
@@ -279,8 +279,8 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
               </code>
               <p className="muted" style={{ margin: "10px 0 0", fontSize: 12 }}>
                 {zh
-                  ? "WebSocket 字节流已就绪；当 Hub 启用该路由后，终端按键与标准输出将直接通过此连接双向传输。"
-                  : "The stream is byte-oriented; once the hub serves this route, keystrokes and output flow over this socket with no further console change."}
+                  ? "WebSocket 字节流已就绪；当服务端启用该路由后，终端按键与标准输出将直接通过此连接双向传输。"
+                  : "The stream is byte-oriented; once kp-apiserver serves this route, keystrokes and output flow over this socket with no further console change."}
               </p>
             </div>
           ) : (
@@ -293,13 +293,13 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
                     <>
                       请在上方输入「AI 沙箱 → 沙箱申请」中的实例名称并点击「连接」。
                       <br />
-                      抽屉将发起 WebSocket 握手；若当前 Hub 未暴露该路由，将在数秒内明确提示并给出等效 `kpctl` 命令。
+                      抽屉将发起 WebSocket 握手；若当前 API Server 未暴露该路由，将在数秒内明确提示并给出等效 `kpctl` 命令。
                     </>
                   ) : (
                     <>
                       Enter a sandbox claim name from the Sandboxes tab and press Connect.
                       <br />
-                      The drawer attaches over WebSocket; if this hub does not serve the route it says so instead of
+                      The drawer attaches over WebSocket; if kp-apiserver does not serve the route it says so instead of
                       waiting.
                     </>
                   )}

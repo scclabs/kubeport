@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package identity turns an inbound kp-hub request into the Kubernetes
-// identity the spoke should evaluate RBAC against.
+// Package identity turns an inbound kp-apiserver request into the Kubernetes
+// identity the Kubernetes API server should evaluate RBAC against.
 //
-// The hub is a relay, never an identity provider: it authenticates the caller
-// with an API key, then impersonates a *narrow* identity at the spoke whose
-// username encodes the caller and whose groups encode the tenant. That split
-// is what lets one hub service account reach every cluster while each tenant's
-// RBAC still applies — the hub cannot widen a caller's rights because the
-// spoke's authorizer, not the hub, decides.
+// kp-apiserver is a relay, never an identity provider: it authenticates the
+// caller with an API key or OIDC/session token, then impersonates a *narrow*
+// identity whose username encodes the caller and whose groups encode the
+// tenant. That split lets one API server service account proxy requests while
+// Kubernetes RBAC still applies — kp-apiserver cannot widen a caller's rights
+// because Kubernetes RBAC decides.
 package identity
 
 import (
@@ -36,10 +36,10 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Well-known group names the hub always impersonates.
+// Well-known group names kp-apiserver always impersonates.
 const (
-	// GroupRelay marks the hub as the requester so a spoke can write an
-	// audit rule that is stricter than the default.
+	// GroupRelay marks kp-apiserver as the requester so an audit rule can be
+	// written that is stricter than the default.
 	GroupRelay = "kubeport:relay"
 	// GroupAnonymous is assigned when keys are configured but none matched.
 	GroupAnonymous = "system:unauthenticated"
@@ -57,10 +57,10 @@ const reservedGroupsPrefix = "system:"
 // relayableGroups keeps the caller's own groups and drops the ones Kubernetes
 // reserves.
 //
-// This is the producer-side fix rather than an RBAC one: the spoke's
-// ClusterRole must grant impersonate on groups for the tenant group the hub
-// derives, so narrowing the agent's grant would break every tenant. The
-// escalation is closed where the group list is built instead.
+// This is the producer-side fix rather than an RBAC one: the cluster
+// ClusterRole must grant impersonate on groups for the tenant group
+// kp-apiserver derives, so narrowing the server's grant would break every
+// tenant. The escalation is closed where the group list is built instead.
 func relayableGroups(in []string) []string {
 	out := make([]string, 0, len(in))
 	for _, g := range in {
@@ -74,15 +74,15 @@ func relayableGroups(in []string) []string {
 
 // Principal is one authenticated caller.
 type Principal struct {
-	// User is the identity a human sees, e.g. "alice@corp". It never reaches
-	// the spoke verbatim: For() prefixes it with the key id so two tenants'
-	// identically-named humans cannot collide in one audit log.
+	// User is the identity a human sees, e.g. "alice@corp". For() qualifies it
+	// with KeyID so two tenants' identically-named humans cannot collide in
+	// audit logs or RoleBindings.
 	User string `json:"user" yaml:"user"`
 	// KeyID is the control-plane grouping a user belongs to, e.g. "acme".
 	// It is what makes the impersonated username unique across workspaces.
 	KeyID string `json:"keyID,omitempty" yaml:"keyID,omitempty"`
 	// Groups are extra groups the caller belongs to, in addition to the
-	// workspace group the hub derives from the workspace it targets.
+	// workspace group kp-apiserver derives from the workspace it targets.
 	Groups []string `json:"groups,omitempty" yaml:"groups,omitempty"`
 	// Workspaces restricts which workspaces the key may act for. Empty means
 	// every workspace: a platform-admin key.
@@ -123,8 +123,8 @@ type Key struct {
 // Store validates bearer tokens.
 type Store struct {
 	keys []Key
-	// Anonymous allows requests without a token, which is only safe for a
-	// hub on a private network.
+	// Anonymous allows requests without a token, which is only safe for an
+	// API server on a private network.
 	Anonymous bool
 }
 
@@ -218,7 +218,7 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Impersonation is the Kubernetes identity the hub presents to the spoke.
+// Impersonation is the Kubernetes identity kp-apiserver presents to Kubernetes.
 type Impersonation struct {
 	User   string
 	Groups []string
@@ -260,7 +260,7 @@ func (p *Principal) QualifiedUser() string {
 	return user
 }
 
-// For builds the spoke-side identity for a caller acting on a workspace.
+// For builds the impersonation identity for a caller acting on a workspace.
 //
 // The tenant group is derived here, server-side, from the workspace the
 // caller asked for — never from a caller-supplied group list. A key that is
@@ -270,8 +270,8 @@ func (p *Principal) For(cluster, workspace string) (Impersonation, error) {
 		return Impersonation{}, err
 	}
 	// "{user}@{tenant}" is the workspace member's own login, which is the name
-	// the tenant RoleBinding binds. Appending the key id here would make every
-	// scoped request fail authorization at the spoke.
+	// the tenant RoleBinding binds. Changing it here would make every scoped
+	// request fail Kubernetes RBAC.
 	user := p.QualifiedUser()
 	groups := []string{GroupRelay}
 	groups = append(groups, relayableGroups(p.Groups)...)

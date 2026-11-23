@@ -31,7 +31,7 @@ spec:
   # a RoleBinding. Without one the RBAC path is never exercised, and that path
   # is exactly what the chart's ClusterRole used to be missing.
   members:
-    # Members are named "{user}@{tenant}" — the hub impersonates that exact
+    # Members are named "{user}@{tenant}" — kp-apiserver impersonates that exact
     # string, so a member listed without the tenant suffix is bound under a
     # name no proxied request ever carries. The agent loop in run.sh depends on
     # this matching its API key's user and key id.

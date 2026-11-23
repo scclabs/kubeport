@@ -142,7 +142,7 @@ cmd/image-helper/
    - Rootless BuildKit 容器内执行 `newuidmap`（带 `setuid` 位，要求 `allowPrivilegeEscalation: true`）、挂载 `Localhost` Seccomp Profile `operator/imagebuild.json` 并开启 `Unconfined` AppArmor，无法通过租户主空间的 `Baseline` PodSecurity 校验；
    - 用户 `Dockerfile` 的 `RUN` 脚本可执行任意网络扫描，隔离在 `{workspace}-build` 后通过默认拒绝东西向流量的 `NetworkPolicy` 物理阻断其探测同租户无鉴权训练/推理端口，且租户业务 Pod 永远接触不到 Harbor Push 写凭据。
 2. **消除 API 双空间分裂**：
-   - 用户与 `kp-hub` 始终在主空间 `{workspace}` 创建和查询 `ImageBuild`；
+   - 用户与 `kp-apiserver` 始终在主空间 `{workspace}` 创建和查询 `ImageBuild`；
    - 对于 `dockerfile` 与 `baseImageScript` 模式，`ImageBuildReconciler` 自动确保 `{workspace}-build` 命名空间就绪（固化 `ResourceQuota` 并发上限、GPU 节点硬性反亲和 `nvidia.com/gpu.present DoesNotExist`、`buildkitd.toml` 内网 `RegistryMirrors` 缓存源、以及租户对 `{workspace}-build` 的只读 `pods/log` `RoleBinding`）；
    - 构建 Pod 打上确定性标签 `image.scclabs.dev/workspace: {workspace}` 与 `image.scclabs.dev/build-name: {name}`，控制器通过 `EnqueueRequestsFromMapFunc` 跨空间映射调谐，并依靠 `image.scclabs.dev/finalizer` 在 `ImageBuild` 删除时确定性清理 `{workspace}-build` 中的 Pod、临时 Dockerfile `ConfigMap` 与单次凭据 Secret。
 

@@ -5,11 +5,12 @@ Licensed under the Apache License, Version 2.0 (the "License");
 {{- /*
 The file agent serves `kpctl storage ls` and `kpctl storage cp`.
 
-It is namespaced deliberately. The hub has no filesystem and a shared parallel
-volume is a namespaced PVC, so the process that can read one must run beside it.
-One Deployment per tenant namespace, mounting that tenant's claims at
-/volumes/<volume-name>; the hub reaches it through the spoke's service proxy, so
-the caller still arrives impersonated and the spoke's RBAC decides access.
+It is namespaced deliberately. The API server has no filesystem and a shared
+parallel volume is a namespaced PVC, so the process that can read one must run
+beside it. One Deployment per workspace namespace, mounting that workspace's
+claims at /volumes/<volume-name>; kp-apiserver reaches it through the cluster's
+service proxy, so the caller still arrives impersonated and cluster RBAC decides
+access.
 */ -}}
 {{- if .Values.fileagent.enabled }}
 {{- range .Values.fileagent.namespaces }}

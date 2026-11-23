@@ -6,9 +6,9 @@
 
 1. **基础设施机制（Mechanism）与公有云商业计费策略（Policy）清晰解耦**
    - 底层算力底座解决确定性的物理系统问题：多工作空间控制/存储/网络隔离、拓扑感知调度、算存状态解耦、OCI 增量层组装、高并发边缘遥测读取与客观秒级物理资源—时间积分计量；
-   - **私有化参考定价统计与公有云纯物理流水双轨并行**：`kp-hub` 内置**按规格参考定价管理（`/v1/pricing`）**，专门用于私有化部署下的**使用情况统计与成本估算（`/v1/metering` 中的 `byInstanceType`）**；而面向 Layer 3 公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）严格保持零定价、不含 `amount`/`currency`，绝不内置钱包、充值、阶梯折扣、算力券或发票逻辑，并对外提供可供上层风控调用的冻结/恢复执行原语（`:suspend`/`:unsuspend`）。
+   - **私有化参考定价统计与公有云纯物理流水双轨并行**：`kp-apiserver` 内置**按规格参考定价管理（`/v1/pricing`）**，专门用于私有化部署下的**使用情况统计与成本估算（`/v1/metering` 中的 `byInstanceType`）**；而面向公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）严格保持零定价、不含 `amount`/`currency`，绝不内置钱包、充值、阶梯折扣、算力券或发票逻辑，并对外提供可供上层风控调用的冻结/恢复执行原语（`:suspend`/`:unsuspend`）。
 2. **极简无状态单集群三层解耦（零外部数据库 · 零反向隧道 · 零中心瓶颈）**
-   - **单集群开箱即用**：在单个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可同时运行 **11 个自治 Operator（30 个 CRD）** 与**无状态 REST API 网关（`kp-hub`）**——**零外部 PostgreSQL、零 Redis/Kafka、零 `ManagedCluster` CRD、零反向隧道**；
+   - **单集群开箱即用**：在单个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可同时运行 **11 个自治 Operator（30 个 CRD）** 与**无状态 REST API Server（`kp-apiserver`）**——**零外部 PostgreSQL、零 Redis/Kafka、零 `ManagedCluster` CRD、零反向隧道**；
    - **状态归属清晰**：Kubernetes APIServer + `*.scclabs.dev/v1alpha1` CRD 是集群内唯一事实源（SSOT）；API 网关仅做鉴权、per-caller RBAC 模拟（Impersonation）、内存离散容量缓存、24h 内存幂等保护以及轻量化内存用户/参考定价管理，支持多副本无状态水平扩展；
    - **大带宽数据面直连边缘（旁路 API 网关）**：SSH 终端流、在线推理流量、权重读写及日志/指标流一律由客户端持 **15 分钟 Ed25519 STS JWT** 直连集群边缘网关（本地缓存 `/.well-known/jwks.json` 离线验签，零外部库依赖）。
 3. **单一 `Workspace` 隔离原语与物理硬件拓扑保真**
@@ -22,12 +22,12 @@
 
 | 架构层次 | 承载形态 | 核心职责（应该做） | 明确边界（严禁下沉） | 典型使用方 |
 | :--- | :--- | :--- | :--- | :--- |
-| **层 1 · 单集群算力底座与私有化交付（KubePort）** | `charts/kp-cluster`（11 个 Operator + 无状态 `kp-hub`） | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；单一 `Workspace` 隔离、`spec.cohort` Kueue 共享借用与 `:suspend`/`:unsuspend` 保盘冻结；内置用户管理（`/v1/users`）、按规格参考定价（`/v1/pricing`）与用量成本统计（`/v1/metering`）；不透明 `externalLabels` 透传、归一化 `diagnosisCode`、可配置 `--brand-name`/`--cli-binary` 与纯物理 `UsageRecord` 72h Outbox 导出（`/v1/metering/records`） | 严禁内置跨集群联邦数据库/隧道、多级商业分销组织树、公有云支付钱包、余额、优惠券、发票或复杂计费逻辑 | 内部多团队共享集群、企业私有化部署、垂直 AI 平台、独立算力集群交付 |
-| **层 2 · 商业产品与多集群聚合层（独立上层系统）** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com` AI 训推平台） | 跨多套独立 KubePort 集群的聚合路由、自身平台主/子账号与组织树、资源池/存储目录级授权、复式账本与按秒精确计费/子账号消费配额、硬件故障自动免单与欠费保盘冻结；仅通过标准 `/v1` REST API 对接各集群 `kp-hub` | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 公有云产品与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
+| **层 1 · 单集群算力底座与私有化交付（KubePort）** | `charts/kp-cluster`（11 个 Operator + 无状态 `kp-apiserver`） | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；单一 `Workspace` 隔离、`spec.cohort` Kueue 共享借用与 `:suspend`/`:unsuspend` 保盘冻结；内置用户管理（`/v1/users`）、按规格参考定价（`/v1/pricing`）与用量成本统计（`/v1/metering`）；不透明 `externalLabels` 透传、归一化 `diagnosisCode`、可配置 `--brand-name`/`--cli-binary` 与纯物理 `UsageRecord` 72h Outbox 导出（`/v1/metering/records`） | 严禁内置跨集群联邦数据库/隧道、多级商业分销组织树、公有云支付钱包、余额、优惠券、发票或复杂计费逻辑 | 内部多团队共享集群、企业私有化部署、垂直 AI 平台、独立算力集群交付 |
+| **层 2 · 商业产品与多集群聚合层（独立上层系统）** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com` AI 训推平台） | 跨多套独立 KubePort 集群的聚合路由、自身平台主/子账号与组织树、资源池/存储目录级授权、复式账本与按秒精确计费/子账号消费配额、硬件故障自动免单与欠费保盘冻结；仅通过标准 `/v1` REST API 对接各集群 `kp-apiserver` | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 公有云产品与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
 
 ## 2. 单集群极简三层架构拓扑（`charts/kp-cluster` + `api.enabled=true`）
 
-整套算力底座运行在单个 K8s / K3s 集群内，无需任何外置数据库、中心联邦 Hub 或反向隧道：
+整套算力底座运行在单个 K8s / K3s 集群内，无需任何外置数据库、中心联邦组件或反向隧道：
 
 ```mermaid
 graph TB
@@ -39,7 +39,7 @@ graph TB
 
     subgraph "单集群一体化交付：charts/kp-cluster (零外部 DB · 零反向隧道)"
         direction TB
-        APIGW["无状态 REST API 网关：kp-hub<br/>• API Key / Password / OIDC 鉴权 (Fail-Closed)<br/>• Per-Caller K8s RBAC 模拟 (Impersonate-User/Group)<br/>• 内存离散容量缓存 (aggregator) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 可选内嵌 Web 控制台 (--enable-console)"]
+        APIGW["无状态 REST API Server：kp-apiserver<br/>• API Key / Password / OIDC 鉴权 (Fail-Closed)<br/>• Per-Caller K8s RBAC 模拟 (Impersonate-User/Group)<br/>• 内存离散容量缓存 (inventory) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 可选内嵌 Web 控制台 (--enable-console)"]
 
         K8sAPI["集群内部 Kubernetes APIServer + Validating Webhook / CEL<br/>(集群唯一事实源 SSOT · 不对外暴露)"]
 
@@ -61,9 +61,9 @@ graph TB
 
 ### 2.1 接口边界铁律：统一通过 REST API 网关对接，底层 `kube-apiserver` 不对外暴露
 
-> **对外契约唯一性声明**：`kp-hub` 暴露的 **Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）与边缘 STS 数据面是平台**唯一对外对接面**（详见 [全功能 REST API 参考规范](../deployment/api-integration-reference.md)）。底层 Kubernetes Operator 与 `*.scclabs.dev/v1alpha1` CRD 属于**集群内部执行引擎**，不向业务方或用户直接开放 `kube-apiserver` 连接。
+> **对外契约唯一性声明**：`kp-apiserver` 暴露的 **Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）与边缘 STS 数据面是平台**唯一对外对接面**（详见 [全功能 REST API 参考规范](../deployment/api-integration-reference.md)）。底层 Kubernetes Operator 与 `*.scclabs.dev/v1alpha1` CRD 属于**集群内部执行引擎**，不向业务方或用户直接开放 `kube-apiserver` 连接。
 
-| 架构边界维度 | `kp-hub` 对外 REST API 网关（唯一对外对接面） | 底层 K8s Operator / CRD（内部执行面，不对外直连） |
+| 架构边界维度 | `kp-apiserver` 对外 REST API Server（唯一对外对接面） | 底层 K8s Operator / CRD（内部执行面，不对外直连） |
 | :--- | :--- | :--- |
 | **认证与权限收敛** | 统一承担 API Key / Password / OIDC 鉴权，并透传 `Impersonate-User`/`Impersonate-Group` 交由集群 RBAC 裁决 | 调用方不持有任何 kubeconfig 凭据，从根源消除凭证泄露与越权创建裸 Pod/PV 风险 |
 | **语义抽象与版本屏蔽** | 暴露稳定 OpenAPI 3.1 契约、幂等重试（`Idempotency-Key`）、离散可启动容量缓存与统一错误码 | 屏蔽底层 K8s/K3s 版本、Kueue/LWS 调度细节及 CRD 内部演进 |
@@ -78,7 +78,7 @@ graph TB
 ## 3. 零信任纵深安全防线（详见 [安全与准入控制设计](./security-and-admission.md)）
 
 系统在单集群内独立完整生效四道刚性防线：
-1. **无状态认证、RBAC 模拟与短效 STS 离线验签**：`kp-hub` 默认 Fail-Closed 校验 API Key / Password / OIDC 凭据，通过 per-caller `Impersonate-User`/`Impersonate-Group` 将鉴权完全委托给集群 RBAC；数据面边缘网关仅通过本地缓存的 `/.well-known/jwks.json` 离线校验 15 分钟 Ed25519 STS JWT；
+1. **无状态认证、RBAC 模拟与短效 STS 离线验签**：`kp-apiserver` 默认 Fail-Closed 校验 API Key / Password / OIDC 凭据，通过 per-caller `Impersonate-User`/`Impersonate-Group` 将鉴权完全委托给集群 RBAC；数据面边缘网关仅通过本地缓存的 `/.well-known/jwks.json` 离线校验 15 分钟 Ed25519 STS JWT；
 2. **集群准入控制（Validating Webhook & CEL）与禁裸 Pod 铁律**：集群 `kube-apiserver` 不对用户暴露；内置 Validating Webhook / CEL 强制校验命名空间一致性、资源池白名单、受保护标签防篡改与 `HostNetwork` 整机独占限制，严禁业务主体创建裸 `Pod`/`PV`；
 3. **存储与运行时内核隔离**：并行存储 `SharedVolume` 在集群静态 `PV` 层物理锚定工作空间根路径（杜绝 `SubPath` 绕过），构建容器运行于无特权 Rootless 环境，不可信 Agent 代码关入 [gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata](https://katacontainers.io/) 虚拟化沙箱；
 4. **东西向网络隔离与观测语法树沙箱**：默认下发拒绝跨空间互访的 `NetworkPolicy`（推荐 [Cilium](https://docs.cilium.io/en/stable/)），并在边缘 `kp-o11y-gateway` 执行 AST 级 `namespace="{ws}"` 强制锁死。
@@ -87,7 +87,7 @@ graph TB
 
 | 模块分层 | 模块路径 | API Group (`v1alpha1`) | 核心 CRD / 控制面契约 | 定位与成熟度 |
 | :--- | :--- | :--- | :--- | :--- |
-| **无状态 API 网关** | `hub/` | Google AIP `/v1` & `/api/v1` | 无状态单集群 REST 网关 + RBAC 模拟 + Ed25519 STS + 24h 幂等缓存 + 内嵌控制台 | **Core（主力交付）** |
+| **无状态 API Server** | `apiserver/` | Google AIP `/v1` & `/api/v1` | 无状态单集群 REST API Server + RBAC 模拟 + Ed25519 STS + 24h 幂等缓存 + 内嵌控制台 | **Core（主力交付）** |
 | **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`（统一覆盖 GPU 与纯 CPU 规格） | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/train` | `train.scclabs.dev` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/infer` | `infer.scclabs.dev` | `InferService` | **Core（当前主力交付）** |
@@ -103,6 +103,6 @@ graph TB
 
 ## 5. 延伸阅读索引
 
-- **网关与 API 规范**：[API 网关与客户端设计 (`hub` & `kpctl`)](../design/hub-and-clients.md) · [KubePort 全功能 REST API 参考规范](../deployment/api-integration-reference.md)
+- **API Server 与规范**：[API Server 与客户端设计 (`apiserver` & `kpctl`)](../design/apiserver-and-clients.md) · [KubePort 全功能 REST API 参考规范](../deployment/api-integration-reference.md)
 - **单集群部署与运维**：[单集群一体化部署与第三方对接指南](../deployment/standalone-and-demo.md) · [单集群基础设施环境准备与 `charts/kp-cluster` 部署指南](../deployment/operator-integration.md) · [生产高可用运维、GPU 节点故障自愈与升级灾备指南](../deployment/production-operations-and-ha.md)
 - **安全与网关设计**：[多租户零信任安全与准入控制设计](./security-and-admission.md) · [资源计量与按规格定价统计设计](../design/metering.md)

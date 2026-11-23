@@ -17,7 +17,7 @@
 // Distributed training. DDP/MPI/Ray/Torchrun jobs on kube-scheduler + Kueue PodGroup admission, plus sweeps and benchmark suites.
 //
 // The module owns the train.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package train
 
 // ModuleName is the module's directory name; it identifies installers,

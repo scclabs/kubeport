@@ -23,7 +23,7 @@ import (
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
-// NewConfigCommand builds `kpctl config` for managing named cluster/hub contexts.
+// NewConfigCommand builds `kpctl config` for managing named cluster/server contexts.
 func NewConfigCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "config",
@@ -42,7 +42,7 @@ func NewConfigCommand(a *ui.Attributes) *cobra.Command {
 type contextItem struct {
 	Name      string `json:"name"`
 	Current   bool   `json:"current"`
-	HubURL    string `json:"hubURL,omitempty"`
+	ServerURL string `json:"serverURL,omitempty"`
 	Cluster   string `json:"cluster,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
 	HasAPIKey bool   `json:"hasAPIKey"`
@@ -72,7 +72,7 @@ func newConfigGetContexts(a *ui.Attributes) *cobra.Command {
 				items = append(items, contextItem{
 					Name:      name,
 					Current:   name == cfg.CurrentContext,
-					HubURL:    entry.HubURL,
+					ServerURL: entry.Endpoint(),
 					Cluster:   entry.Cluster,
 					Workspace: entry.Workspace,
 					HasAPIKey: entry.APIKey != "",
@@ -121,7 +121,7 @@ func newConfigUseContext(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{
 					Code:    "UNKNOWN_CONTEXT",
 					Message: fmt.Sprintf("context %q does not exist", name),
-					Hint:    "run `kpctl config get-contexts` or create it with `kpctl config set-context " + name + " --hub URL`",
+					Hint:    "run `kpctl config get-contexts` or create it with `kpctl config set-context " + name + " --server URL`",
 				}
 			}
 			cfg.CurrentContext = name
@@ -130,7 +130,7 @@ func newConfigUseContext(a *ui.Attributes) *cobra.Command {
 			}
 			return emit(a, map[string]any{
 				"currentContext": name,
-				"hubURL":         cfg.Contexts[name].HubURL,
+				"serverURL":      cfg.Contexts[name].Endpoint(),
 			})
 		}),
 	}
@@ -138,7 +138,8 @@ func newConfigUseContext(a *ui.Attributes) *cobra.Command {
 
 func newConfigSetContext(a *ui.Attributes) *cobra.Command {
 	var (
-		hubURL    string
+		serverURL string
+		legacyHub string
 		apiKey    string
 		cluster   string
 		workspace string
@@ -166,8 +167,12 @@ This is useful when switching between multiple cluster API gateways
 				entry = &ui.Context{}
 				cfg.Contexts[name] = entry
 			}
-			if cmd.Flags().Changed("hub") {
-				entry.HubURL = hubURL
+			if cmd.Flags().Changed("server") {
+				entry.ServerURL = serverURL
+				entry.HubURL = ""
+			} else if cmd.Flags().Changed("hub") {
+				entry.ServerURL = legacyHub
+				entry.HubURL = ""
 			}
 			if cmd.Flags().Changed("api-key") {
 				entry.APIKey = apiKey
@@ -187,14 +192,16 @@ This is useful when switching between multiple cluster API gateways
 			return emit(a, contextItem{
 				Name:      name,
 				Current:   cfg.CurrentContext == name,
-				HubURL:    entry.HubURL,
+				ServerURL: entry.Endpoint(),
 				Cluster:   entry.Cluster,
 				Workspace: entry.Workspace,
 				HasAPIKey: entry.APIKey != "",
 			})
 		}),
 	}
-	c.Flags().StringVar(&hubURL, "hub", "", "kp-hub or standalone cluster API base URL")
+	c.Flags().StringVar(&serverURL, "server", "", "kp-apiserver base URL")
+	c.Flags().StringVar(&legacyHub, "hub", "", "deprecated alias for --server")
+	_ = c.Flags().MarkHidden("hub")
 	c.Flags().StringVar(&apiKey, "api-key", "", "API key (kp_sk_...)")
 	c.Flags().StringVar(&cluster, "cluster", "", "default cluster name for this context")
 	c.Flags().StringVar(&workspace, "workspace", "", "default workspace name for this context")

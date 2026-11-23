@@ -190,9 +190,9 @@ func (r *WorkspaceReconciler) syncNamespaceCohortLabel(ctx context.Context, nsNa
 // ensureRBAC creates one ClusterRole per membership role and binds the
 // members into the namespace.
 func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
-	// The impersonation group is the path every hub-proxied request takes, and
-	// it is not one of the membership roles, so it is emitted first and kept
-	// outside the loop below.
+	// The impersonation group is the path every kp-apiserver proxied request
+	// takes, and it is not one of the membership roles, so it is emitted first
+	// and kept outside the loop below.
 	if err := r.ensureGroupRBAC(ctx, ws, ns); err != nil {
 		return err
 	}
@@ -286,8 +286,8 @@ func (r *WorkspaceReconciler) ensureRoleBinding(ctx context.Context, ws *workspa
 //
 // It is separate from ensureRBAC's role loop because it is not a membership
 // role: no member carries it, and the subject is a Group rather than a list of
-// User names. Without it `kpctl --cluster` gets a 403 from the hub on every
-// request — the impersonated identity has the group, nothing on this side
+// User names. Without it `kpctl` requests through kp-apiserver get a 403 —
+// the impersonated identity has the group, nothing on Kubernetes RBAC
 // authorizes it, and the per-member bindings next to it match a different
 // subject.
 func (r *WorkspaceReconciler) ensureGroupRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {

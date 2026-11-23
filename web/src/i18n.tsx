@@ -149,12 +149,12 @@ const MESSAGES = {
   "nav.group.gateway": { zh: "接入网关", en: "SSH & Gateway" },
 
   // Architecture Layer Badges
-  "layer.l1Short": { zh: "L1 单集群", en: "L1 Standalone" },
-  "layer.l2Short": { zh: "L2 联邦", en: "L2 Fleet" },
-  "layer.l1Full": { zh: "Layer 1 · 单集群模式 (Standalone)", en: "Layer 1 · Standalone Mode" },
-  "layer.l2Full": { zh: "Layer 2 · 多集群联邦模式 (Fleet)", en: "Layer 2 · Multi-Cluster Fleet" },
+  "layer.l1Short": { zh: "单集群", en: "Single-Cluster" },
+  "layer.l2Short": { zh: "控制面", en: "Control Plane" },
+  "layer.l1Full": { zh: "单集群控制台", en: "Single-Cluster Mode" },
+  "layer.l2Full": { zh: "集群控制面", en: "Control Plane Mode" },
 
-  // Overview (Layer 1 & Layer 2 unified Volcengine MLP dashboard)
+  // Overview
   "overview.welcomeL1": { zh: "欢迎来到机器学习平台", en: "Welcome to ML Platform" },
   "overview.welcomeL2": { zh: "欢迎来到机器学习平台", en: "Welcome to ML Platform" },
   "overview.welcomeDescL1": {
@@ -162,18 +162,18 @@ const MESSAGES = {
     en: "An end-to-end cloud-native AI compute platform integrating GPU/CPU clusters ({cluster}), interactive DevBoxes, distributed training, and online serving.",
   },
   "overview.welcomeDescL2": {
-    zh: "机器学习平台多集群联邦控制面整合跨地域 GPU/CPU 集群、mTLS 反向隧道与联邦路由队列，提供一站式 AI 算法开发、分布式训练与在线推理服务。",
-    en: "Unified multi-cluster AI compute platform spanning federated GPU/CPU clusters, mTLS tunnels, routing queues, training, and online serving.",
+    zh: "机器学习平台整合云原生 GPU/CPU 集群资源与调度队列，提供一站式 AI 算法开发、分布式训练与在线推理服务。",
+    en: "Unified cloud-native AI compute platform spanning GPU/CPU clusters, scheduling queues, training, and online serving.",
   },
   "overview.bannerPrefix": { zh: "如需", en: "Visit " },
   "overview.bannerHighlight": { zh: "更丰富能力", en: "Global Config" },
   "overview.bannerSuffixL1": {
-    zh: "可前往全局配置（当前运行：Layer 1 单集群模式）",
-    en: " to manage credentials & services (Layer 1 Standalone)",
+    zh: "可前往全局配置（当前运行：单集群模式）",
+    en: " to manage credentials & services (Single-Cluster Mode)",
   },
   "overview.bannerSuffixL2": {
-    zh: "可前往全局配置（当前运行：Layer 2 多集群联邦 · {ready}/{total} 集群就绪）",
-    en: " to manage federated access (Layer 2 Fleet · {ready}/{total} ready)",
+    zh: "可前往全局配置（{ready}/{total} 集群就绪）",
+    en: " to manage cluster access ({ready}/{total} ready)",
   },
   "overview.bannerSubLead": { zh: "可配置并使用以下能力：", en: "Integrated capabilities:" },
   "overview.bannerCap1K": { zh: "SSH 网关", en: "SSH Gateway" },
@@ -187,12 +187,12 @@ const MESSAGES = {
   "overview.bannerCap5K": { zh: "监控", en: "Metrics" },
   "overview.bannerCap5V": { zh: "边缘 STS 高级监控", en: "Edge STS Prometheus/VM" },
   "overview.bannerTitleL1": {
-    zh: "如需更丰富能力可前往全局配置（Layer 1 单集群模式）",
-    en: "Configure gateway credentials and SSH keys in Global Config (Layer 1 Standalone)",
+    zh: "如需更丰富能力可前往全局配置（单集群模式）",
+    en: "Configure API server credentials and SSH keys in Global Config",
   },
   "overview.bannerTitleL2": {
-    zh: "当前运行在多集群联邦模式（Layer 2），已接入 {total} 个集群（{ready} 个就绪）",
-    en: "Running in Layer 2 fleet mode across {total} clusters ({ready} ready)",
+    zh: "集群概览：{total} 个集群（{ready} 个就绪）",
+    en: "Cluster status: {total} clusters ({ready} ready)",
   },
   "overview.bannerItems": {
     zh: "已启用：CRD 生命周期 · Kueue 资源组与队列 · 实时容器日志 (:logs) · 离散库存 (/v1/inventory) · 边缘监控直连 (STS)",
@@ -311,7 +311,7 @@ const MESSAGES = {
   "overview.kpiPods": { zh: "运行中 Pods", en: "Running Pods" },
   "overview.kpiStartable": { zh: "全网可启动规格槽位", en: "Startable Slots" },
   "overview.sectionPools": { zh: "资源组与可启动规格槽位", en: "Resource Groups & Startable Slots" },
-  "overview.sectionInventory": { zh: "全网可启动算力库存（/v1/inventory）", en: "Fleet Startable Inventory (/v1/inventory)" },
+  "overview.sectionInventory": { zh: "可启动算力库存（/v1/inventory）", en: "Startable Inventory (/v1/inventory)" },
   "overview.sectionWorkloads": { zh: "活跃工作负载快照", en: "Active Workloads" },
   "overview.sectionClusters": { zh: "算力集群列表", en: "Compute Clusters" },
   "overview.viewAll": { zh: "查看全部", en: "View all" },
@@ -331,8 +331,8 @@ const MESSAGES = {
   },
   "overview.startableSlots": { zh: "可启动规格", en: "Startable" },
   "overview.boundaryNote": {
-    zh: "kp-hub 同时支持私有化部署（内置控制台、多租户/工作空间/用户管理及按规格定价使用统计）与对外 API 输出（供 Layer 3 公有云产品对接）；原始物理计量流水不含商业计费。",
-    en: "kp-hub supports private deployment (console, tenant/workspace/user management, per-spec pricing & usage stats) and headless API delivery for Layer 3 public-cloud products; raw metering outbox stays pricing-free.",
+    zh: "kp-apiserver 同时支持私有化部署（内置控制台、多租户/工作空间/用户管理及按规格定价使用统计）与无头 REST API 输出（供外部公有云平台对接）；原始物理计量流水不含商业计费。",
+    en: "kp-apiserver supports private deployment (console, workspace/user management, per-spec pricing & usage stats) and headless API delivery for external billing platforms; raw metering outbox stays pricing-free.",
   },
   "overview.viewCapabilities": { zh: "查看全局配置", en: "Open Global Config" },
 
@@ -551,8 +551,8 @@ const MESSAGES = {
   "users.resetPasswordBtn": { zh: "重置密码", en: "Reset Password" },
   "users.createTitle": { zh: "创建用户", en: "Create User" },
   "users.createSub": {
-    zh: "通过 POST /api/v1/users 持久化至 Hub Store，密码使用 bcrypt 加密存储且即时生效。",
-    en: "Persists to Hub Store via POST /api/v1/users with bcrypt-hashed password, active immediately.",
+    zh: "通过 POST /api/v1/users 创建并持久化用户账号，密码使用 bcrypt 加密存储且即时生效。",
+    en: "Persists via POST /api/v1/users with bcrypt-hashed password, active immediately.",
   },
   "users.usernameLabel": { zh: "登录账号 (Username)", en: "Username" },
   "users.emailLabel": { zh: "邮箱（可选）", en: "Email (optional)" },
@@ -755,8 +755,8 @@ const MESSAGES = {
 
   // Spec Pricing Management
   "pricing.hint": {
-    zh: "规格定价仅用于 Hub 内部使用情况统计与成本估算；面向 Layer 3 公有云对接的原始物理计量接口（/v1/metering/records）始终不含价格字段。",
-    en: "Spec prices power Hub usage statistics and internal cost estimation. Raw physical metering APIs (/v1/metering/records) remain strictly pricing-free for Layer 3 public-cloud billing.",
+    zh: "规格定价仅用于平台内部使用情况统计与成本估算；面向外部公有云对接的原始物理计量接口（/v1/metering/records）始终不含价格字段。",
+    en: "Spec prices power internal usage statistics and cost estimation. Raw physical metering APIs (/v1/metering/records) remain strictly pricing-free for external billing.",
   },
   "pricing.newBtn": { zh: "新增规格定价", en: "Add Spec Price" },
   "pricing.createTitle": { zh: "新增规格定价", en: "Add Spec Price" },
@@ -812,7 +812,7 @@ const MESSAGES = {
   "settings.allScope": { zh: "账号全部资源（无限制）", en: "All (unrestricted)" },
   "settings.capCard": { zh: "平台分层与云原生服务边界", en: "Platform Layer & Service Matrix" },
   "settings.capActive": { zh: "已开通", en: "Enabled" },
-  "settings.capL2Only": { zh: "多集群模式", en: "Fleet Mode" },
+  "settings.capSignInHelpOldUnused": { zh: "", en: "" },
   "settings.capEdge": { zh: "边缘 STS 直连", en: "Edge STS Direct" },
   "settings.capL3": { zh: "Layer 3 公有云对接", en: "Layer 3 API" },
   "settings.capRow1": { zh: "单集群自治 CRD、单一 Workspace 多租户隔离与用户管理（平台管理员 / 用户）", en: "Single-Cluster CRDs, Unified Workspace Isolation & User Management (Platform Admin / User)" },
@@ -823,8 +823,8 @@ const MESSAGES = {
   "settings.capRow6": { zh: "无头 REST API 与原始物理计量流水（/v1/metering/records）供 Layer 3 公有云对接", en: "Headless REST API & Pure Physical Metering Outbox for Layer 3 Public Cloud" },
   "settings.signInCard": { zh: "账号会话与单点登录 (OIDC)", en: "Account Session & SSO (OIDC)" },
   "settings.signInHelp": {
-    zh: "账号登录需 kp-hub 启用 --accounts-file（或 --oidc-issuer 单点登录）。会话令牌会定期过期，API Key 不会自动过期。",
-    en: "Sign-in requires kp-hub started with --accounts-file (or --oidc-issuer for SSO). Sessions expire; API keys do not.",
+    zh: "账号登录需 kp-apiserver 启用 --accounts-file（或 --oidc-issuer 单点登录）。会话令牌会定期过期，API Key 不会自动过期。",
+    en: "Sign-in requires kp-apiserver started with --accounts-file (or --oidc-issuer for SSO). Sessions expire; API keys do not.",
   },
   "settings.apiKeyCard": { zh: "API 访问密钥 (Bearer Token)", en: "API Access Key (Bearer Token)" },
   "settings.apiKeyLabel": { zh: "API Key 令牌", en: "API key" },
@@ -847,12 +847,11 @@ const MESSAGES = {
     en: "Workspace: {ws}. Recorded locally; apply the stanza below via kpctl apply or create an SSHKey resource under SSH & Gateway.",
   },
   "settings.cliCard": { zh: "命令行工具 (kpctl) 快速接入", en: "CLI Tool (kpctl) Quick Setup" },
-  "settings.gatewayCard": { zh: "单集群网关连接状态 (Layer 1)", en: "Standalone Gateway Status (Layer 1)" },
-  "settings.hubCard": { zh: "多集群联邦控制面状态 (Layer 2)", en: "Federated Hub Status (Layer 2)" },
-  "settings.gwMode": { zh: "运行架构模式", en: "Runtime mode" },
+  "settings.gatewayCard": { zh: "API Server 连接状态", en: "API Server Status" },
+  "settings.gwMode": { zh: "运行模式", en: "Runtime mode" },
   "settings.gwCluster": { zh: "绑定算力集群", en: "Target cluster" },
-  "settings.gwAgents": { zh: "在线反向隧道 Agent", en: "Connected tunnel agents" },
-  "settings.gwVersion": { zh: "控制面版本", en: "Gateway version" },
+  "settings.gwAgents": { zh: "控制面端点", en: "API Server endpoint" },
+  "settings.gwVersion": { zh: "API Server 版本", en: "API Server version" },
   "settings.gwSession": { zh: "当前认证主体", en: "Authenticated principal" },
   "settings.gwExpired": { zh: "凭证已过期 / 拒绝", en: "Expired / rejected" },
   "settings.gwSignInReq": { zh: "待登录认证", en: "Sign in required" },

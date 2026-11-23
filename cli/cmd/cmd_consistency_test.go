@@ -121,7 +121,7 @@ func TestImageCommandsUseClusterImagesAndWaitReadsStatusPhase(t *testing.T) {
 	defer srv.Close()
 
 	a := &ui.Attributes{
-		HubURL:         srv.URL,
+		ServerURL:      srv.URL,
 		APIKey:         "kp_test",
 		Workspace:      "acme",
 		Output:         "json",
@@ -172,7 +172,7 @@ func TestWorkspaceQuotaQueuesAndUse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Cluster: "az1", Output: "json"}
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Cluster: "az1", Output: "json"}
 
 	useCmd := NewWorkspaceCommand(a)
 	useCmd.SetArgs([]string{"use", "acme"})
@@ -218,7 +218,7 @@ func TestDevBoxDeleteLogsAndTrainGet(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Output: "json"}
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Output: "json"}
 
 	delCmd := NewDevboxCommand(a)
 	delCmd.SetArgs([]string{"delete", "box-1"})
@@ -277,7 +277,7 @@ func TestSSHKeyAddAndClusterStatusSingleCluster(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
 	sshCmd := NewSSHKeyCommand(a)
 	sshCmd.SetArgs([]string{"add", "--owner", "alice@acme", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest alice@host"})
 	if err := sshCmd.ExecuteContext(t.Context()); err != nil {
@@ -326,7 +326,7 @@ func TestDevBoxCreateEnableContainerBuildFlag(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := &ui.Attributes{HubURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
 
 	c1 := NewDevboxCommand(a)
 	c1.SetArgs([]string{"create", "box-default", "--pool", "cpu-aux", "--instance-type", "cpu-2c4g", "--image", "ubuntu:24.04"})

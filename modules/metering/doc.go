@@ -17,7 +17,7 @@
 // Metering. Samples resource usage into UsageRecords, applies BillingRule pricing, and exposes per-tenant, per-pool spend.
 //
 // The module owns the metering.scclabs.dev/v1alpha1 API group and may
-// import only apis/ and pkg/ — never a sibling module and never hub/.
+// import only apis/ and pkg/ — never a sibling module and never apiserver/.
 package metering
 
 // ModuleName is the module's directory name; it identifies installers,

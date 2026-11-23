@@ -29,14 +29,14 @@ import (
 
 // NewAccountCommand builds `kpctl account`.
 //
-// Accounts live in the hub's accounts file, which is a Secret the operator
+// Accounts live in kp-apiserver's accounts file, which is a Secret the operator
 // manages; there is no account API to call. What kpctl can do is the one step
 // that must not leak: turning a password into a bcrypt hash without it
 // appearing in a shell history, an argv list or a terminal scrollback.
 func NewAccountCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "account",
-		Short: "Prepare password logins for kp-hub's accounts file",
+		Short: "Prepare password logins for kp-apiserver's accounts file",
 	}
 	c.AddCommand(newAccountHash(a))
 	return c

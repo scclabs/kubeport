@@ -63,23 +63,23 @@ linters:
           files:
             - "modules/**"
           deny:
-            - pkg: "github.com/scclabs/kubeport/hub"
+            - pkg: "github.com/scclabs/kubeport/apiserver"
               desc: >-
-                modules must never import hub: the spoke operates with no hub
-                present, and hub is the aggregation plane, not a library
+                modules must never import apiserver: operators run without the
+                API server present, and apiserver is the HTTP gateway, not a library
             - pkg: "github.com/scclabs/kubeport/modules"
               desc: >-
                 a module may not import another module. Share the contract
                 through apis/ and behaviour through pkg/ instead.
-        hub-isolation:
+        apiserver-isolation:
           list-mode: lax
           files:
-            - "hub/**"
+            - "apiserver/**"
           deny:
             - pkg: "github.com/scclabs/kubeport/modules"
               desc: >-
-                hub aggregates spokes over the API, it does not link their
-                reconcilers; importing a module would make the hub a spoke
+                apiserver talks to the Kubernetes API, it does not link module
+                reconcilers directly
 
     forbidigo:
       forbid:

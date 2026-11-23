@@ -1,8 +1,8 @@
 /**
  * Regression tests for the console's guided-create contract.
  *
- * These pin the manifest a create drawer produces for every Layer 1 resource,
- * because that manifest is the only thing the hub sees: a wrong nested key
+ * These pin the manifest a create drawer produces for every KubePort resource,
+ * because that manifest is the only thing kp-apiserver sees: a wrong nested key
  * (TrainJobGroup's `trainJob`, say) fails at the API server, where nobody is
  * watching a unit test. `bun test` runs this from `make test-web`.
  */

@@ -853,7 +853,6 @@ function Sidebar({
                   label={tRes(id, id)}
                   hrefUrl={tabUrl(id)}
                   active={activeTab === id}
-                  dot={id === "devboxes" || id === "trainjobs"}
                   collapsed={collapsed}
                 />
               ))}

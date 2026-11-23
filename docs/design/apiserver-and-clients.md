@@ -94,8 +94,8 @@ graph TB
 | **负载** | `开发机`、`训练任务`、`推理服务` | `DevBox`、`TrainJob`、`InferService` 全生命周期、`/v1` 语义化创建、`:logs`、`:commitImage`/`:resize`、`:scale`/`:rollout` |
 | **实验性**（默认隐藏） | `强化学习`、`AI 沙箱`（`沙箱申请`/`沙箱池`/`沙箱实例`） | 标记为**实验性**，默认关闭；需用户在「全局配置 → 实验性功能」中显式开启后方在侧边栏、命令面板与概览中显示（`RLJob`、`SandboxClaim`、`:exec`/`:release`、`SandboxPool`、`Sandbox`） |
 | **存储** | `镜像中心`、`模型仓库`、`数据集`、`存储挂载` | `ClusterImage`/`ImageRepository`/`ImageBuild`/`ImageRegistry`、`Model`/`Dataset`/`PublicData`、`SharedVolume`/`CloudDisk`/`ObjectMount` |
-| **资源** | `队列管理`、`资源组`（`资源组`/`实例规格`） | Kueue `Queue`、`ResourcePool`、`InstanceType` |
-| **管理** | `工作空间`、`用户管理`（仅平台管理员可见）、`用量与定价`（`使用情况统计` / `规格定价管理`）、`接入网关`、`全局配置` | 单一 `Workspace`（含 `spec.cohort` 与成员/配额管理）、`/api/v1/users` 受管用户管理、按规格用量统计与估算费用（`byInstanceType`）、`/v1/pricing` 规格参考定价管理、`SSHKey`/`SSHRoute`/`SSHGateway`/`UsageRecord`、账号/SSO/API Key、实验性功能开关、中英文与深浅主题 |
+| **资源** | `队列管理`、`资源组` | Kueue `Queue`、`ResourcePool`（仅绑定标记为 `isResourceSpec: true` 的整机资源规格） |
+| **管理** | `工作空间`、`用户管理`（仅平台管理员可见）、`用量与定价`（`使用情况统计` / 平台管理员专属 `实例规格与定价`）、`接入网关`、`全局配置` | 单一 `Workspace`（含 `spec.cohort` 与成员/配额管理）、`/api/v1/users` 受管用户管理、按规格用量统计与估算费用（`byInstanceType`）、`InstanceType` 硬件规格与 `spec.referencePrice` 统一管理（含 Operator 自动探测与火山参考价一键生成）、`SSHKey`/`SSHRoute`/`SSHGateway`/`UsageRecord`、账号/SSO/API Key、实验性功能开关、中英文与深浅主题 |
 
 - **两级角色视角**：**平台管理员（`platform_admin`）**可管理集群基础设施（`ResourcePool`、`InstanceType`、`ImageRegistry`、`SSHGateway`）、受管用户（`/v1/users`）、规格参考定价（`/v1/pricing`）及所有 `Workspace` 并可选择“全部工作空间”；**普通用户（`user`）**自动收敛至获授权的 `Workspace` 作用域，专注开发机、训练、推理、存储、镜像与用量统计使用。
 - **能力边界透明**：参考规格定价（`/v1/pricing`）仅用于内部使用情况统计与成本估算（`/v1/metering`）；面向 Layer 3 公有云的原始物理计量 Outbox（`/v1/metering/records`）严格保持零定价、不含价格/金额字段。

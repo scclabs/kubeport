@@ -40,8 +40,12 @@ func TestHardwareSpecsFromNodeAndVolcengineReferencePrice(t *testing.T) {
 		},
 	}
 	specs := hardwareSpecsFromNode(gpuNode)
-	if len(specs) != 2 || specs[0].InstanceType != "gpu-h20-1x" || specs[1].InstanceType != "gpu-h20-8x" {
+	if len(specs) != 4 || specs[0].InstanceType != "gpu-h20-1x" || specs[1].InstanceType != "gpu-h20-2x" ||
+		specs[2].InstanceType != "gpu-h20-4x" || specs[3].InstanceType != "gpu-h20-8x" {
 		t.Fatalf("unexpected GPU node specs: %+v", specs)
+	}
+	if specs[0].IsResourceSpec || specs[1].IsResourceSpec || specs[2].IsResourceSpec || !specs[3].IsResourceSpec {
+		t.Fatalf("expected only whole-node 8x slice to be marked isResourceSpec, got %+v", specs)
 	}
 	ref := volcengineReferencePrice(&specs[0])
 	if ref.Metric != "gpu-hour" || ref.UnitPrice != "32.00" || ref.Currency != "CNY" {
@@ -68,18 +72,45 @@ func TestHardwareSpecsFromNodeAndVolcengineReferencePrice(t *testing.T) {
 }
 
 func TestSyncSpecPricesProbesHardwareAndPreservesManualAdjustments(t *testing.T) {
+	// Stateful fake Kubernetes apiserver storing InstanceType CRDs.
+	store := map[string]map[string]any{
+		"gpu-a800-1x": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "gpu-a800-1x"},
+			"spec":       map[string]any{"cpu": 16, "memory": "128Gi", "gpu": 1, "gpuType": "NVIDIA-A800-80GB"},
+		},
+	}
+
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/apis/workspace.scclabs.dev/v1alpha1/instancetypes":
-			_, _ = w.Write([]byte(`{
-				"apiVersion":"workspace.scclabs.dev/v1alpha1",
-				"kind":"InstanceTypeList",
-				"items":[
-					{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"InstanceType","metadata":{"name":"gpu-a800-1x"},"spec":{"cpu":16,"memory":"128Gi","gpu":1,"gpuType":"NVIDIA-A800-80GB"}}
-				]
-			}`))
-		case "/api/v1/nodes":
+		switch {
+		case r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/instancetypes" && r.Method == http.MethodGet:
+			items := make([]map[string]any, 0, len(store))
+			for _, v := range store {
+				items = append(items, v)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "workspace.scclabs.dev/v1alpha1",
+				"kind":       "InstanceTypeList",
+				"items":      items,
+			})
+		case r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/instancetypes" && r.Method == http.MethodPost:
+			var obj map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&obj)
+			meta, _ := obj["metadata"].(map[string]any)
+			name, _ := meta["name"].(string)
+			store[name] = obj
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(obj)
+		case len(r.URL.Path) > len("/apis/workspace.scclabs.dev/v1alpha1/instancetypes/") && r.Method == http.MethodPut:
+			var obj map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&obj)
+			meta, _ := obj["metadata"].(map[string]any)
+			name, _ := meta["name"].(string)
+			store[name] = obj
+			_ = json.NewEncoder(w).Encode(obj)
+		case r.URL.Path == "/api/v1/nodes":
 			_, _ = w.Write([]byte(`{
 				"apiVersion":"v1",
 				"kind":"NodeList",
@@ -99,36 +130,41 @@ func TestSyncSpecPricesProbesHardwareAndPreservesManualAdjustments(t *testing.T)
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	srv := newTestHTTPServer(t, s)
 
-	// 1. Auto-sync probes InstanceTypes + Nodes and generates Volcengine reference prices.
+	// 1. Auto-sync probes InstanceTypes + Nodes, creates L20 slices (1x/2x/4x) and seeds Volcengine reference prices.
 	st, body := postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{})
 	if st != http.StatusOK {
 		t.Fatalf("sync pricing status = %d, body = %s", st, body)
 	}
 	var resp struct {
 		Created int               `json:"created"`
+		Updated int               `json:"updated"`
 		Skipped int               `json:"skipped"`
 		Items   []SpecPriceRecord `json:"items"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode sync response: %v", err)
 	}
-	if resp.Created < 3 {
-		t.Fatalf("expected at least 3 generated rules (a800, l20, storage), got %+v", resp)
+	if resp.Created < 4 || resp.Updated < 1 {
+		t.Fatalf("expected >=4 created (l20-1x/2x/4x + storage) and >=1 updated (a800-1x), got %+v", resp)
+	}
+	if _, ok := store["gpu-l20-4x"]; !ok {
+		t.Fatalf("expected gpu-l20-4x InstanceType CRD to be created, store=%v", store)
 	}
 
-	// 2. Manually adjust gpu-a800-1x price.
-	st, body = postJSONStatus(t, srv, "/v1/pricing", testSecret, map[string]any{
-		"instanceType": "gpu-a800-1x",
-		"metric":       "gpu-hour",
-		"unitPrice":    "19.99",
-		"currency":     "CNY",
-		"description":  "custom negotiated price",
-	})
-	if st != http.StatusOK && st != http.StatusCreated {
-		t.Fatalf("manual price edit status = %d, body = %s", st, body)
+	// 2. Manually adjust gpu-a800-1x referencePrice directly on the InstanceType CRD.
+	a800Spec := store["gpu-a800-1x"]["spec"].(map[string]any)
+	a800Spec["referencePrice"] = map[string]any{
+		"metric":      "gpu-hour",
+		"unitPrice":   "19.99",
+		"currency":    "CNY",
+		"source":      "manual",
+		"description": "custom negotiated price",
+		"poolOverrides": map[string]any{
+			"vip-pool": "24.50",
+		},
 	}
 
-	// 3. Re-running sync without overwrite must preserve the manual price.
+	// 3. Re-running sync without overwrite must preserve the manual CRD price.
 	st, body = postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{})
 	if st != http.StatusOK {
 		t.Fatalf("second sync status = %d, body = %s", st, body)
@@ -139,16 +175,23 @@ func TestSyncSpecPricesProbesHardwareAndPreservesManualAdjustments(t *testing.T)
 	if err := json.Unmarshal(body, &resp2); err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	foundBase := false
+	foundOverride := false
 	for _, item := range resp2.Items {
-		if item.InstanceType == "gpu-a800-1x" && item.Metric == "gpu-hour" {
-			found = true
+		if item.InstanceType == "gpu-a800-1x" && item.ResourcePool == "" && item.Metric == "gpu-hour" {
+			foundBase = true
 			if item.UnitPrice != "19.99" {
-				t.Fatalf("manual price was overwritten: got %q, want 19.99", item.UnitPrice)
+				t.Fatalf("manual CRD price was overwritten: got %q, want 19.99", item.UnitPrice)
+			}
+		}
+		if item.InstanceType == "gpu-a800-1x" && item.ResourcePool == "vip-pool" && item.Metric == "gpu-hour" {
+			foundOverride = true
+			if item.UnitPrice != "24.50" {
+				t.Fatalf("pool override mismatch: got %q, want 24.50", item.UnitPrice)
 			}
 		}
 	}
-	if !found {
-		t.Fatalf("gpu-a800-1x rule missing after second sync: %+v", resp2.Items)
+	if !foundBase || !foundOverride {
+		t.Fatalf("expected base & pool override prices from InstanceType CRD, got %+v", resp2.Items)
 	}
 }

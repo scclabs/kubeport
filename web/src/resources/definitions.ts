@@ -76,7 +76,7 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     category: "resources",
     visualId: "resourcepools",
     defaultTab: "resourcepools",
-    tabs: ["resourcepools", "instancetypes"],
+    tabs: ["resourcepools"],
   },
   {
     id: "gateway",
@@ -361,7 +361,13 @@ export const RESOURCES: ResourceDef[] = [
     fields: [
       { path: "displayName", label: "Display name", type: "text", required: true, placeholder: "RTX 5090 Pool" },
       { path: "mode", label: "Mode", type: "select", defaultValue: "Dedicated", options: ["Dedicated", "SharedDevBox"] },
-      { path: "instanceTypes", label: "Instance types (CSV)", type: "csv", placeholder: "rtx5090-1x, rtx5090-4x" },
+      {
+        path: "instanceTypes",
+        label: "Resource specs (CSV)",
+        type: "csv",
+        placeholder: "gpu-h20-8x, cpu-16c32g",
+        help: "Whole-node ResourceSpecs (isResourceSpec=true) governed by this pool; managed under Usage & Pricing",
+      },
       {
         path: "reservedForWorkspaces",
         label: "Reserved workspaces (CSV)",

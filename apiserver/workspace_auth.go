@@ -146,6 +146,63 @@ func (s *Server) callerIsAnyWorkspaceAdmin(ctx context.Context, p *identity.Prin
 	return false
 }
 
+// enrichPrincipalWorkspaces returns a copy of p whose Workspaces list includes
+// live workspaces granted via Workspace.spec.members and the managed userStore,
+// so inviting a user to a second workspace takes effect immediately without
+// requiring re-login or leaving their session pinned to only the initial workspace.
+func (s *Server) enrichPrincipalWorkspaces(ctx context.Context, p *identity.Principal) *identity.Principal {
+	if p == nil || p.IsPlatformAdmin() {
+		return p
+	}
+	var extra []string
+	if s.users != nil {
+		if rec, ok := s.users.get(p.QualifiedUser()); ok && rec != nil {
+			extra = append(extra, rec.Workspaces...)
+		} else if rec, ok := s.users.get(p.User); ok && rec != nil {
+			extra = append(extra, rec.Workspaces...)
+		}
+	}
+	for wsName := range s.callerWorkspaceRoles(ctx, p) {
+		extra = append(extra, wsName)
+	}
+	return mergePrincipalWorkspaces(p, extra)
+}
+
+// mergePrincipalWorkspaces merges additional workspace names into a cloned
+// Principal without ever clearing an existing non-empty scope (which would
+// unintentionally turn a scoped user into a platform admin).
+func mergePrincipalWorkspaces(p *identity.Principal, extra []string) *identity.Principal {
+	if p == nil || p.IsPlatformAdmin() || len(extra) == 0 {
+		return p
+	}
+	seen := make(map[string]struct{}, len(p.Workspaces)+len(extra))
+	merged := make([]string, 0, len(p.Workspaces)+len(extra))
+	add := func(ws string) {
+		ws = strings.TrimSpace(ws)
+		if ws == "" {
+			return
+		}
+		if _, dup := seen[ws]; dup {
+			return
+		}
+		seen[ws] = struct{}{}
+		merged = append(merged, ws)
+	}
+	for _, ws := range p.Workspaces {
+		add(ws)
+	}
+	for _, ws := range extra {
+		add(ws)
+	}
+	if len(merged) == 0 {
+		return p
+	}
+	slices.Sort(merged)
+	cp := *p
+	cp.Workspaces = merged
+	return &cp
+}
+
 // sanitizeWorkspaceUpdateForAdmin preserves platform-governed fields on a
 // Workspace update submitted by a workspace owner/admin (non-platform-admin)
 // so they can manage members, displayName, and imageRegistry without escalating

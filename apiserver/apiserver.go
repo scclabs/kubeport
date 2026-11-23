@@ -207,7 +207,11 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 
 // authenticate resolves the caller's principal from the Authorization header.
 func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
-	return s.keys.Authenticate(r)
+	p, err := s.keys.Authenticate(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.enrichPrincipalWorkspaces(r.Context(), p), nil
 }
 
 // Start launches the REST API server and inventory cache, blocking until ctx is cancelled.

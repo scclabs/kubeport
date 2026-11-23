@@ -117,3 +117,27 @@ func TestSanitizeWorkspaceUpdateForAdmin(t *testing.T) {
 		t.Fatalf("expected owner promoting bob to succeed, got %v", err)
 	}
 }
+
+func TestMergePrincipalWorkspaces(t *testing.T) {
+	p := &identity.Principal{
+		User:       "wutz",
+		Workspaces: []string{"ws-a"},
+	}
+	merged := mergePrincipalWorkspaces(p, []string{"ws-b", "ws-a", ""})
+	if merged.IsPlatformAdmin() {
+		t.Fatal("merged regular user must not become platform admin")
+	}
+	if len(merged.Workspaces) != 2 || merged.Workspaces[0] != "ws-a" || merged.Workspaces[1] != "ws-b" {
+		t.Fatalf("merged.Workspaces = %v, want [ws-a ws-b]", merged.Workspaces)
+	}
+	if err := merged.Authorize("", "ws-b"); err != nil {
+		t.Fatalf("expected authorization for newly joined ws-b, got %v", err)
+	}
+	if err := merged.Authorize("", "ws-c"); err == nil {
+		t.Fatal("expected ws-c outside membership to remain forbidden")
+	}
+	// Original principal slice must remain untouched.
+	if len(p.Workspaces) != 1 || p.Workspaces[0] != "ws-a" {
+		t.Fatalf("original principal mutated: %v", p.Workspaces)
+	}
+}

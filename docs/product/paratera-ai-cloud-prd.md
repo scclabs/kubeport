@@ -2,271 +2,241 @@
 
 | 文档属性 | 内容 |
 | :--- | :--- |
-| **产品名称** | 并行智算云 · AI 训推平台（`https://ai.paratera.com` 顶栏一级产品模块，升级现有 `/aistudio/*`） |
-| **文档版本** | `v2.1.0`（完全对齐 `ai.paratera.com` 现网「主账号 + 子账号 + 资源池/存储分配」极简模型，并补齐团队协作与训推核心能力） |
-| **产品定位** | **并行科技自有云原生 AI 训推平台**，统一采用「主账号 + 子账号」模型，同时满足独立开发者开箱即用与企业/科研团队多人协同 |
-| **视觉与交互风格** | 严格复用 `ai.paratera.com` 现网 `.para` 品牌体系（主色 `#004ea2`、选中底色 `#eff3fb`、顶栏导航 + 左侧浅色菜单 + Ant Design 表格与容器卡片） |
-| **底层技术架构** | Layer 3 并行智算云产品层（本文范围） $\rightarrow$ Layer 2 KubePort 多集群控制面（`kp-hub --mode=fleet`） $\rightarrow$ Layer 1 单集群自治算力底座（`charts/kp-cluster`） |
-| **配套可交互演示** | [`docs/product/paratera-ai-cloud-demo.html`](./paratera-ai-cloud-demo.html)（复刻 `ai.paratera.com` 控制台风格，含主/子账号真实权限视角切换与 L3→L2→L1 实时 API 跟踪） |
+| **产品名称** | 并行智算云 · AI 训推平台（`https://ai.paratera.com` 顶栏一级产品模块） |
+| **文档版本** | `v3.0.0`（信息架构与交互体验全面对齐**火山引擎机器学习平台 MLP**，并基于 KubePort Layer 1 源码逐项核验底层可交付边界） |
+| **产品定位** | **并行科技云原生 AI 训推平台**：前台对标火山引擎机器学习平台（开发机 → 自定义任务 → 在线服务 → 资产与存储 → 资源组/队列）成熟控制台体验，底层 100% 诚实锚定 KubePort Layer 1 算力底座能力 |
+| **视觉与交互风格** | 保留 `ai.paratera.com` 现网 `.para` 品牌资产（品牌蓝 `#004ea2`、浅蓝选中底色 `#eff3fb`、顶栏导航 + 固定浅色左侧分组菜单），引入火山 MLP 标准**列表 + 右侧滑出详情抽屉（概览/配置/实时日志/CRD YAML）+ 分步创建向导** |
+| **底层技术架构** | Layer 3 并行智算云产品控制台（本文范围） $\rightarrow$ Layer 2/1 `kp-hub` 标准 API 网关（单集群 `standalone` / 多集群 `fleet`） $\rightarrow$ Layer 1 单集群自治算力底座（`charts/kp-cluster`） |
+| **配套可交互演示** | [`docs/product/paratera-ai-cloud-demo.html`](./paratera-ai-cloud-demo.html)（含 15 个对齐视图、右侧详情抽屉、24 项「火山 MLP × Layer 1 能力对齐矩阵」与 100% 真实 L1 REST 请求追踪面板） |
 
 ---
 
-## 1. 产品背景与升级策略
+## 1. 设计目标与工程诚实性原则
 
-### 1.1 沿用 `ai.paratera.com` 现网心智，不额外增加“多工作空间”认知负担
+### 1.1 双重对齐策略：交互对标火山 MLP × 能力锚定 KubePort Layer 1
 
-并行智算云（`https://ai.paratera.com`）已具备成熟的产品导航（**总览、云服务器、容器云、昇腾服务器、大模型、云监控、AI 训练推理平台**）以及用户高度熟悉的账号与财务心智：
-- **统一主/子账号体系**：不将个人版与企业版拆分为两套产品，也不强推沉重的“多工作空间（Workspace）”概念；独立开发者注册即得主账号直接开用，团队/企业/课题组在**同一主账号下添加子账号**协同；
-- **资源直配与主账号统一兜底**：主账号直接把**算力资源池**、**文件存储**的权限分配给子账号，并为子账号配置**消费配额上限**与**主账号余额兜底扣费**。
+本次 `v3.0.0` 升级同时解决两个核心问题：
+1. **体验与心智对齐火山引擎机器学习平台（Volcengine MLP）**：
+   - 将原平铺菜单升级为火山 MLP 标准的六大能力分组：**工作台（概览）**、**开发与训练（开发机、自定义任务）**、**模型部署（在线服务与批量推理）**、**资产与数据（模型管理、数据集、镜像仓库、存储挂载）**、**资源组管理（资源组、资源队列）**、**系统治理（全局配置、火山对齐与 L1 矩阵）**；
+   - 列表页支持点击实例名呼出**右侧滑出详情抽屉**（`概览信息` / `配置与挂载` / `实时日志 :logs` / `CRD YAML`），无需反复跳转页面；
+   - 创建页采用**左表单 + 右侧实时资源汇总/费用预估 + Dry-Run CRD YAML 预览**的火山 MLP 标准向导。
+2. **100% 工程诚实性（逐项对照 Layer 1 Go 源码核验）**：
+   - 本次 PRD 与 Demo 均基于仓库真实代码（`apis/*/v1alpha1/types.go`、`pkg/kinds/kinds.go`、`hub/server/server.go`、`hub/kindapi.go`、`hub/files.go` 与 `modules/*/controller`）逐项核验；
+   - 明确将所有产品特性划分为 **4 档底层支撑状态**，严禁虚构不存在的 Layer 1 API、HTTP 方法或控制器行为：
 
-本次 AI 训推平台升级采取 **“保留现网极简模型 + 补齐团队协作短板 + 升级云原生训推内核”** 三步合一策略：
-1. **底层能力全面云原生化**：在现有开发机、训练任务、推理服务、镜像、文件存储、资源池之上，引入 KubePort 底座的**跨区离散可启动库存（`Startable`）、纯 CPU↔GPU 无损跨池改配、关机停费保盘、CSI 快照固化镜像、排队期 0 计费、标准故障归因与坏节点自动续训、跨机 LWS 推理与双 Service 金丝雀切流、免开机流式文件浏览**；
-2. **无缝衔接现网主/子账号管理，补齐 5 项团队协作短板**：
-   - **用户组批量授权**（避免子账号逐个勾选分配权限）；
-   - **共享存储目录级读写权限（RO/RW）**（同一 ParaFS 文件系统内按目录隔离数据集、模型与个人产出）；
-   - **主账号私有镜像库同区默认共享**（替代手输逗号分隔账号点对点共享，同时支持仅自己可见）；
-   - **团队成员用卡统计看板**（实时查看各成员当前占卡数、累计卡时与共享池显存占比）；
-   - **离职资源移交与 30 秒 SSH 公钥/AccessKey 自动回收**。
-3. **仅专注精确计费与欠费止损**：基于底层纯物理秒级计量构建透明账单、子账号消费配额与账单导出、硬件故障自动免单冲正及欠费保盘冻结闭环（本期不含营销活动与卡券模块）。
+| 标记 | 含义 | 说明 |
+| :--- | :--- | :--- |
+| ✅ **L1 原生直供** | KubePort Layer 1 CRD 与控制器已完整实现 | 控制台可直接通过 `kp-hub` 标准 REST/Action 闭环交付 |
+| 🔷 **L3 组合编排** | Layer 1 提供底层原子接口，由 Layer 3 业务层编排落地 | 例如计费/配额、回收站 7 天保护、队列默认关机注入、存储子目录 RO/RW 策略 |
+| 🟡 **L1 Schema 预留** | CRD `types.go` 已定义字段，但控制器尚未 reconcile 生效 | 控制台在 UI 与 YAML 预览中诚实标注「L1 待落地」，不误导用户已生效 |
+| 🔴 **L1 暂未提供** | 火山 MLP 具备但 Layer 1 尚无对应 CRD / 控制器能力 | 控制台提供只读能力占位与明确缺口说明，并纳入文末 L1 演进路线图 |
 
-### 1.2 三层架构与极简概念映射
-
-前端控制台保持 `ai.paratera.com` 极简心智（**主账号 / 子账号 + 用户组 + 资源池 + 共享存储**），Layer 3 产品后端将其自动映射至底层 KubePort 标准化原语（详见 [总体架构设计](../architecture/overview.md)）：
+### 1.2 三层架构与工作空间 / 账号映射
 
 ```mermaid
 graph TB
-    subgraph L3["Layer 3：并行智算云 AI 训推平台（ai.paratera.com · 本 PRD 范围）"]
-        Console["训推控制台（#004ea2 顶栏 + 浅色菜单 · 无多工作空间切换）<br/>算力资源池 · 开发机 · 训练任务 · 推理服务 · 镜像 · 文件存储与模型数据"]
-        Account["主/子账号与权限管理（沿用 ai.paratera.com 既有体系）<br/>主账号 · 子账号 · 用户组 · 资源池/存储目录授权 · AccessKey · SSH 公钥"]
-        Billing["计费与风控中心（仅专注计费，无活动）<br/>主账号余额/授信 · 子账号消费配额 · 按秒计价 · 故障免单 · 欠费保盘冻结 · 账单导出与开票"]
+    subgraph L3["Layer 3：并行智算云 AI 训推平台（ai.paratera.com · 对齐火山 MLP 控制台）"]
+        Console["火山 MLP 对齐控制台（#004ea2 顶栏 + 分组浅色侧栏 + 右侧详情抽屉）<br/>概览 · 开发机 · 自定义任务 · 在线服务 · 模型/数据集/镜像/存储 · 资源组/队列 · 全局配置"]
+        L3Orch["Layer 3 产品编排层<br/>账单与子账号配额 · 7天回收站编排 · 队列级自动关机策略注入 · SharedVolume 子目录 RO/RW 策略"]
     end
 
-    subgraph L2["Layer 2：KubePort 多集群控制面（kp-hub --mode=fleet）"]
-        Fed["Tenant (1:1 主账号) · 默认 Workspace & RoutingQueue (隐式映射资源池)<br/>跨区 Startable 库存 · 15m Ed25519 STS · 纯物理 Metering Outbox · :suspend/:resume"]
+    subgraph GW["API 网关：kp-hub（standalone 单集群 / fleet 多集群）"]
+        Hub["标准 REST /v1/*（仅支持 GET / POST / DELETE + POST /v1/apply SSA）<br/>精确 :action 动词 · GET /v1/inventory · /api/v1/volumes/{vol}/fs/{ls|cat|put}"]
     end
 
-    subgraph L1["Layer 1：单集群自治算力底座（charts/kp-cluster · 宁夏/内蒙/北京/昇腾）"]
-        Ops["DevBox · TrainJob · TrainJobGroup · InferService · Image · Storage · Catalog · Metering<br/>物理槽位精准计量 · 硬件故障隔离 · Workspace 冻结 (pods=0 保存储)"]
+    subgraph L1["Layer 1：单集群自治算力底座（charts/kp-cluster · 32 种已注册 CRD）"]
+        Ops["Tenant · Workspace · ResourcePool · InstanceType · Queue(Kueue)<br/>DevBox · TrainJob(Volcano) · TrainJobGroup · BenchmarkSuite · InferService(LWS)<br/>Model/Dataset · ClusterImage/ImageRepository/ImageBuild · SharedVolume/ObjectMount/CloudDisk/PublicData · SSHKey · Metering Outbox"]
     end
 
-    Console & Account & Billing -->|"REST /v1/* + externalLabels(主/子账号/项目)"| Fed
-    Fed -->|"Direct / mTLS Tunnel"| Ops
-    Billing <-->|"游标拉取纯物理计量切片"| Fed
-    Billing -->|"欠费止损 :suspend / 充值 :resume"| Fed
+    Console --> L3Orch
+    L3Orch -->|"REST /v1/* & /api/v1/volumes/*"| Hub
+    Hub -->|"K8s API (Impersonation / mTLS)"| Ops
 ```
-
-#### 产品范围界定
-
-| 维度 | ✅ 纳入范围 | 🚫 明确排除 |
-| :--- | :--- | :--- |
-| **账号与团队模型** | 复用 `ai.paratera.com` **主账号 + 子账号**模型，新增**用户组批量授权**、授权范围（`我的` / `指定资源池` / `主账号下全部`）、成员用卡统计、离职资源移交与 SSH 公钥/AccessKey 自动回收 | 强行拆分“个人版/企业版”双产品、显式“多工作空间（Workspace）”顶层切换、第三方外部身份源接入、外部渠道商/代理商二级账号与白标域名 |
-| **训推核心功能** | 算力资源池（专属池 + 共享开发机池 + `Startable` 实时库存）、开发机（DevBox）、分布式训练与批量超参组（TrainJob / TrainJobGroup）、在线推理服务（InferService）、镜像管理与四模构建、文件存储与模型/数据集目录 | 实验性强化学习集群编排（`RLJob`）、高密度 Agent 沙箱（`Sandbox`）暂不纳入 V1 主流程 |
-| **计费与风控** | **仅聚焦精确计费与账务闭环**：主账号现金余额/企业授信、子账号余额兜底与消费配额上限、按秒透明计价、子账号账单导出与开票、硬件故障自动免单冲正、欠费宽限期与保盘冻结/解冻 | 营销促销活动、代金券/超算券/优惠券中心、限时折扣与拉新返赠等运营活动模块 |
 
 ---
 
-## 2. 视觉风格规范与信息架构（完全对齐 `ai.paratera.com`）
+## 2. 信息架构与视觉规范
 
-### 2.1 `ai.paratera.com` 现网视觉规范复用
+### 2.1 视觉规范复用
 
-| 设计要素 | `ai.paratera.com` 现网 `.para` 标准规范（Ant Design v5） |
-| :--- | :--- |
-| **顶部导航栏** | 品牌蓝底色 `#004ea2`（高 `60px`）；左侧 `并行智算云` Logo + `1px #f1f1f1` 竖分隔线 + 一级产品导航（`总览` / `云服务器` / `容器云` / `大模型` / `AI 训推平台`），选中项底部 `4px` `#b3cae3` 指示条；右侧提供 `文档` / `费用 ▾`（含费用中心与账号类型/子账号管理） / `通知` / `账号 ▾` |
-| **左侧产品菜单** | 浅色白底（`#ffffff`，宽 `218px`，右侧 `1px solid #eeeeee`），**固定视口高度不随主内容区滚动**；选中菜单项文字 `#004ea2`、浅蓝底 `#eff3fb`、`border-radius: 6px`（**无多工作空间下拉框**），专注算力池/队列/开发机/训练/推理/镜像/存储与回收站 |
-| **主内容画布与卡片** | **全屏满页视口布局**（`100vh`，顶栏与侧栏固定、主区独立滚动）；画布底色 `#fafafa`；区块容器采用 `.common-container`（白底 `#ffffff`、`padding: 16px 20px`、`border-radius: 4px`、`box-shadow: 0 2px 6px rgba(0,0,0,0.08)`），子页签采用 `.common-title-tabs`（`#004ea2` 选中底线） |
-| **表格与控件** | 表头 `#f1f1f1`、`#333333` 加粗 `600`、底边框 `#e8e8e8`；偶数行 `#fafafa`、悬浮行 `#e6edf6`；按钮与输入框统一 `border-radius: 5px`，主按钮 `#004ea2`（悬浮 `#1960ab`） |
-| **字体与状态色** | `"Helvetica Neue", Helvetica, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif`，正文字号 `14px`（密集表格 `12.5px–13px`）；运行中 `#13ce66`/`#22863a`，告警 `#faad14`，异常 `#ff4d4f` |
+沿用 `ai.paratera.com` 现网 `.para` 设计语言（Ant Design 风格），不做割裂式换皮：
+- **顶部主导航栏**：品牌蓝 `#004ea2`（高 `56px`），左侧为并行智算云 Logo 与产品线切换，中部展示当前**集群上下文**（Standalone 集群 `cls-nx-01`）与 **Workspace 工作空间切换器**（映射 L1 `Workspace` CRD 与 RBAC 边界），右侧提供**账号角色切换（租户管理员 / 成员）**、费用/回收站快捷入口与 API 实时跟踪开关；
+- **左侧分组菜单**：白底 `#ffffff`（宽 `224px`，固定视口高度不随主内容滚动），选中态文字 `#004ea2` + 浅蓝底 `#eff3fb`，底部常驻「火山 MLP × L1 对齐矩阵」入口；
+- **右侧详情抽屉**：宽 `680px`，滑出展示任意开发机、训练任务、推理服务、资源组或队列的 `概览信息`、`配置与挂载`、`实时日志 (:logs)`、`CRD YAML`；
+- **悬浮 L1 API 实时跟踪器**：每次前端交互自动记录真实的 HTTP Method、Exact Hub Path、L1/L3 层级标签与 Request Payload。
 
-### 2.2 信息架构（IA）
-
-直接承接 `ai.paratera.com` 现有菜单结构，零迁移成本：
+### 2.2 对齐火山 MLP 的控制台信息架构（IA）
 
 ```text
-https://ai.paratera.com（并行智算云统一控制台 · 全页满屏 + 固定顶栏/侧栏）
-├── 顶部主导航栏（#004ea2）
-│   ├── 左侧产品切换：总览 | 云服务器 | 容器云 | 大模型 | [AI 训推平台]
-│   └── 右侧平台工具：文档 | 费用（费用中心 · 账号类型与子账号权限） | 通知 | 当前账号（主/子账号）
-├── 左侧菜单（AI 训推平台 · 专注训推功能本身，无 Workspace 切换器）
-│   ├── 1. 算力资源池（Dedicated/SharedDevBox/Spot · 节点槽位与坏卡隔离 · Startable 实时库存 · 成员用卡统计）
-│   ├── 2. 调度队列（Kueue ClusterQueue/LocalQueue · Nominal 保底与同 Cohort 弹性借用 · 抢占归还 · Open/Closed 排空）
-│   ├── 3. 开发机（DevBox：CPU/GPU 统一创建、跨池改配、关机停费保盘、快照转镜像、SSH/Jupyter 直连）
-│   ├── 4. 训练任务（TrainJob & 批量超参实验组 · 排队 0 计费 · 标准故障码续训 · 一键诊断栈）
-│   ├── 5. 推理服务（InferService：vLLM/SGLang · 跨机 LWS · 金丝雀切流 · 缩容至 0）
-│   ├── 6. 镜像管理（公共预置镜像 · 主账号私有库同区默认共享 · 四模 Rootless 构建）
-│   ├── 7. 文件存储与模型数据（ParaFS 共享存储目录级 RO/RW 分配 · ParaOSS · 免开机文件浏览 · 模型/数据集目录）
-│   └── 8. 回收站（软删除 7 天保护期 · 移入即释放 GPU 并停止算力计费 · 一键恢复 / 彻底删除 / 清空）
-└── 平台原有入口「费用」（顶部导航右侧 费用▾）
-    ├── 9. 费用中心（主账号余额/授信 · 按秒计价账单明细 · 子账号消费配额与账单导出 · 故障自动免单 · 欠费保盘冻结）
-    └── 10. 账号类型与子账号权限（主/子账号类型切换 · 用户组批量授权 · 资源池/存储分配 · AccessKey · SSH 公钥与离职回收）
+https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引擎 MLP）
+├── 顶部导航栏（#004ea2）
+│   ├── 左侧：并行智算云 Logo | 集群 (cls-nx-01 · Standalone) | 工作空间切换器 (Workspace CRD)
+│   └── 右侧：角色视角 (租户管理员 / 普通成员) | 费用中心 | 回收站 | L1 API 跟踪面板开关
+└── 左侧分组菜单（固定视口高度）
+    ├── 【工作台】
+    │   └── 1. 概览（核心资源统计 · 火山 MLP 四步快捷流 · 离散可启动库存概览 · 工作空间配额）
+    ├── 【开发与训练】
+    │   ├── 2. 开发机（DevBox 列表 · 详情抽屉 · SSH/Jupyter 接入 · 跨池改配 · 快照转镜像 · 独立创建向导）
+    │   └── 3. 自定义任务（单任务 TrainJob + 坏节点自动续训 | 超参实验组 TrainJobGroup | 基准压测 BenchmarkSuite）
+    ├── 【模型部署】
+    │   └── 4. 在线服务与推理（在线服务 InferService · LWS 多机推理 · 扩缩容/暂停/滚动升级 | 批量推理 [🔴 L1 缺口占位]）
+    ├── 【资产与数据】
+    │   ├── 5. 模型管理（公共/私有 Model & ModelVersion · 一键部署至在线服务）
+    │   ├── 6. 数据集（Dataset & DatasetVersion · HF/S3/SharedVolume/OCI · 一键挂载至训练）
+    │   ├── 7. 镜像仓库（预置镜像 ClusterImage 含 DaemonSet 预热 | 私有仓库 ImageRepository | 五模构建 ImageBuild）
+    │   └── 8. 存储挂载（SharedVolume + L3 子目录 RO/RW + 免开机文件浏览 | ObjectMount GeeseFS | CloudDisk | PublicData）
+    ├── 【资源组管理】
+    │   ├── 9. 资源组（ResourcePool 列表 · 离散 Startable 库存 · 物理节点负载与 GPU 拓扑）
+    │   └── 10. 资源队列（Kueue Queue 列表 · Nominal/BorrowLimit/抢占策略 · 队列级默认关机策略 [🔷 L3]）
+    └── 【系统治理】
+        ├── 11. 全局配置（工作空间与租户冻结 | SSH 公钥管理 | 计费账本与计量拉取 | L3 回收站）
+        └── 12. 火山对齐与 L1 矩阵（24 项能力交互式筛选看板：L1 原生 / L3 编排 / Schema 预留 / L1 缺口）
 ```
 
 ---
 
-## 3. 团队协同工作流（主账号 + 子账号 + 用户组）
+## 3. 火山引擎 MLP × KubePort Layer 1 能力对齐与可行性矩阵（核心）
 
-| 角色 | 账号形态 | 典型协作流程 |
-| :--- | :--- | :--- |
-| **独立开发者 / 个人研究者** | 并行主账号（单人使用） | 注册实名后直接开用，无需配置任何子账号或权限 $\rightarrow$ 看跨区 `Startable` 库存 $\rightarrow$ 纯 CPU 创建开发机配环境、免下载挂公共模型 $\rightarrow$ 无损升配 GPU 调试 $\rightarrow$ 快照一键存私有镜像 $\rightarrow$ 关机停费 $\rightarrow$ 提交训练任务 $\rightarrow$ 发布推理服务 |
-| **团队管理员 / 课题组 PI** | 并行主账号 | 在主账号下创建成员子账号并按项目归入**用户组** $\rightarrow$ 创建专属资源池（训练/推理）与共享资源池（多人调试）并批量**分配权限** $\rightarrow$ 在 ParaFS 共享存储内划分子目录（`/datasets` 只读、`/shared` 读写）授权给团队 $\rightarrow$ 为子账号设置**消费配额上限** $\rightarrow$ 通过**成员用卡统计**与**子账号账单导出**掌握算力与花费 $\rightarrow$ 成员离职时移交资源并 30 秒回收 SSH 公钥 |
-| **团队算法工程师 / 学生** | 并行子账号 | 登录后仅看到主账号授权的**资源池**、**共享存储目录**以及**自己创建的**开发机/训练/推理（默认与其他成员隔离） $\rightarrow$ 直接复用主账号同区共享的私有镜像与公共模型 $\rightarrow$ 消费自动计入自身配额并由主账号余额兜底 |
+以下 **24 项** 均与 `docs/product/paratera-ai-cloud-demo.html` 中的 `ALIGN_MATRIX` 一一对应，并已与 KubePort Layer 1 源码核对完毕：
 
----
-
-## 4. 训推平台功能需求规格（P0 / P1）
-
-### 4.1 模块一：算力资源池、离散可启动库存与成员用卡统计（P0）
-
-| 需求编号 | 功能点 | 详细规则与验收标准（AC） |
-| :--- | :--- | :--- |
-| **POOL-01** | 跨算力区离散可启动库存（`Startable`） | 对接 `GET /v1/inventory`，按“算力区 × 规格（如 `1×RTX 5090`、`4×A100`、`8×H800 IB`、`8×昇腾 910B`、`纯 CPU 8C32G`）”实时计算并展示**真实可立即启动实例数**，区分充足、紧张（≤3 组）、需排队，彻底消除碎片卡虚标。 |
-| **POOL-02** | 三态池化形态与节点槽位故障隔离 | 1. 支持 `Dedicated`（整机独享）、`SharedDevBox`（显存复用调试）与 `Spot`（潮汐抢占）三态虚拟资源池；<br/>2. 提供物理节点槽位透视图，支持坏卡节点（NotReady Taint）秒级隔离，实时重算并剔除 `Startable` 槽位。 |
-| **POOL-03** | 资源池权限分配（子账号 / 用户组） | 主账号点击【分配权限】，可直接勾选将指定资源池分配给**用户组**或单个**子账号**；子账号在创建开发机/训练/推理时仅能选择已授权的资源池。 |
-| **POOL-04** | 团队成员用卡统计看板 | 主账号可按资源池查看实时负载、GPU 利用率与**成员用卡统计**（每位子账号当前占用卡数、累计用卡时长、活跃实例数），提升团队算力透明度与调度协同效率。 |
-| **QUEUE-01** | 调度队列与 Cohort 弹性借用 | 对接 Kueue `ClusterQueue / LocalQueue` 与同租户 `Cohort`：支持为队列配置保底配额（`nominalQuota`）、跨队借用上限（`borrowLimit`）、优先级（`PriorityClass`）与抢占归还策略（`ReclaimWithinCohort` / `LowerPriority`），支持 `Open / Closed` 优雅排空切换并在创建开发机/训练任务时绑定队列。 |
-| **TRASH-01** | 回收站（软删除 7 天保护与恢复） | 覆盖 DevBox、TrainJob、InferService、私有镜像与存储卷：移入回收站后**立即释放 GPU 算力并停止卡费**，保留系统盘 PVC、日志、Manifest 与存储数据 7 天；支持一键原位恢复、单条彻底删除及批量清空回收站确认。 |
-
-### 4.2 模块二：交互式开发机 DevBox（P0）
-
-| 需求编号 | 功能点 | 详细规则与验收标准（AC） |
-| :--- | :--- | :--- |
-| **DEV-01** | CPU / GPU 统一创建与零拷贝挂载 | 统一覆盖 `0-GPU 纯 CPU` 到 `8×H800` 全规格；支持挂载已授权的 ParaFS 共享存储目录、ParaOSS 对象存储、云盘（最多 5 块）以及公共/私有模型与数据集目录（只读零拷贝秒级挂载，无需耗时下载）；勾选集群本地 ParaFS 卷时自动提示并锁定所属算力区。 |
-| **DEV-02** | 关机停算力费与系统盘持久化 | 点击【关机】调用 `:stop`，秒级释放 GPU/CPU 算力并终止算力计费；系统盘（默认 50GiB 起，支持在线单向扩容）内代码与 Conda 环境 100% 保留，关机期间仅计极低系统盘存储费。 |
-| **DEV-03** | 无损跨池改配（`CPU ↔ GPU` / 升降卡） | 点击【改配】调用 `:resize`，支持在纯 CPU 池与 GPU 池之间无损切换规格，底层自动完成 RWO 块存储解绑与重挂载，系统盘环境与挂载路径 100% 保留。 |
-| **DEV-04** | 免特权快照固化为私有镜像 | 点击【保存镜像】触发底层 CSI 一致性快照（`DEVBOX_COMMIT` 模式）无特权导出至主账号私有镜像仓库，无需写 Dockerfile，默认同区团队可用。 |
-| **DEV-05** | 多方式安全直连与闲置自动关机 | 提供 Web Terminal、JupyterLab、VS Code Remote SSH 命令与自定义端口开放（最多 8 个端口），底层签发 15 分钟 Ed25519 STS JWT 直连边缘网关；支持配置闲置自动关机（默认 60 分钟，关机前 15 分钟预警并支持延后）。 |
-
-### 4.3 模块三：分布式训练任务 TrainJob 与批量超参组（P0）
-
-| 需求编号 | 功能点 | 详细规则与验收标准（AC） |
-| :--- | :--- | :--- |
-| **TRN-01** | 单机/多机分布式训练与高速互联 | 支持 PyTorch DDP、Torchrun、MPI、Ray 与自定义命令；支持多机成组调度（Volcano 精确资源乘积防死锁）、标准无头服务 FQDN 协商、IB/RoCE RDMA 亲和与共享内存（50% RAM `/dev/shm`）注入。 |
-| **TRN-02** | 批量超参实验组（`TrainJobGroup`） | 支持按学习率/Batch Size 等网格一次提交多个实验子任务，通过 `maxParallelism` 控制最大并发占卡数，统一对比各子任务状态、指标与卡时消耗。 |
-| **TRN-03** | 排队期严格 0 计费 | 任务处于排队等待调度（`Queued / Pending`）期间严格 0 计费；仅从 `PodScheduled` 锁定物理卡起开始物理计量，任务终态即刻封口结清。 |
-| **TRN-04** | 标准化故障归因与坏节点自动续训 | 将底层事件归一化为清晰的中文诊断码与处理建议：`OOM_KILLED`、`NCCL_TIMEOUT`、`IMAGE_AUTH_FAILED`、`NODE_GPU_HARDWARE_FAULT`、`RDMA_DEVICE_ERROR`。开启 `maxRetries > 0` 时，硬件故障自动拉黑坏节点并从最近 Checkpoint 全组重启续训。 |
-| **TRN-05** | 一键进程栈追踪与历史日志回溯 | 针对多机训练“卡死不报错（Hang）”提供【诊断进程栈】（`:dumpStacks`）并发采集全部 Worker 的 Python/C++ 堆栈并聚类定位慢节点；支持按 Rank 与历史重试轮次（`attempt`）检索归档日志与 GPU/RDMA 监控曲线。 |
-
-### 4.4 模块四：在线推理服务 InferService（P0）
-
-| 需求编号 | 功能点 | 详细规则与验收标准（AC） |
-| :--- | :--- | :--- |
-| **INF-01** | 模型一键部署与跨机大参数分片 | 支持 vLLM / SGLang / TEI 一键部署单机多卡及跨节点 LeaderWorkerSet（LWS）显存分片推理服务，内置最长 30 分钟冷启动保护（`StartupProbe`）与优雅排空（`preStop`）。 |
-| **INF-02** | OpenAI 兼容端点与性能指标 | 自动生成独立 HTTPS 推理端点（兼容 OpenAI 协议），使用平台 AccessKey 鉴权，并实时展示 TTFT、ITL、KV-Cache 利用率与 QPS 指标。 |
-| **INF-03** | 双 Service 金丝雀灰度切流与缩容至 0 | 版本升级支持滑块调节灰度流量权重（`0% → 10% → 50% → 100%`），异常一键回滚零断流；低频业务支持开启空闲自动缩容至 `0` 副本停止算力计费，有请求时自动唤醒。 |
-
-### 4.5 模块五：镜像管理与同区团队默认共享（P0）
-
-| 需求编号 | 功能点 | 详细规则与验收标准（AC） |
-| :--- | :--- | :--- |
-| **IMG-01** | 公共预置镜像与主账号私有库默认共享 | 提供官方预置 PyTorch / CUDA / vLLM / SGLang / 昇腾 CANN 镜像；主账号下的私有镜像**默认在同可用区对名下子账号共享可见**（无需逐一手工输入逗号分隔账号），同时支持将敏感镜像切换为「仅创建者可见」；被运行中实例引用或团队共享的镜像删除前须二次校验防误删。 |
-| **IMG-02** | 四模无特权镜像构建（`ImageBuild`） | 全部在 Rootless 无特权容器内执行，支持 4 种模式：① Dockerfile 构建、② 代码仓库构建、③ 运行中 DevBox CSI 快照固化、④ 镜像仓库同步拉取，提供实时构建日志与预热状态。 |
-
-### 4.6 模块六：文件存储与模型/数据集目录（P0）
-
-| 需求编号 | 功能点 | 详细规则与验收标准（AC） |
-| :--- | :--- | :--- |
-| **STO-01** | ParaFS 目录级权限分配与多类型存储纳管 | 统一纳管 **ParaFS 共享并行存储**（集群本地物理根隔离）、**ParaOSS 对象存储**（全局跨区访问）与 **开发机系统盘/云盘**；主账号可在 ParaFS 共享卷内按子目录（如 `/datasets`、`/models`、`/team-work`）为**用户组或子账号**分配**只读（RO）/ 读写（RW）**权限。 |
-| **STO-02** | 免开机流式文件浏览器 | 无需启动 GPU 开发机，直接通过控制台按需唤醒 `kp-fileagent` 执行目录浏览、文件上传下载与目录管理，彻底省去“为传文件而开 GPU 机”的浪费。 |
-| **CAT-01** | 公共/私有模型与数据集目录 | 平台预置主流开源大模型（DeepSeek、Qwen、Llama 等）与公开数据集，全区只读零拷贝挂载；支持注册私有模型/数据集版本，采用 `.staging` + SHA-256 两阶段原子校验落盘，保障数据完整性。 |
-
-### 4.7 模块七：主/子账号、用户组与权限治理（P0 · 对齐现网并补齐短板）
-
-> 严格复用 `ai.paratera.com` 自有账号与实名认证体系，无第三方身份源、无显式多工作空间切换。
-
-| 需求编号 | 功能点 | 详细规则与验收标准（AC） |
-| :--- | :--- | :--- |
-| **ACC-01** | 统一登录与实名准入 | 沿用 `ai.paratera.com` 手机号/邮箱 + 密码登录及实名认证（姓名、所属单位、证件校验）；未实名账号禁止创建或启动任何计算实例。 |
-| **ACC-02** | 主/子账号可见性边界与用户组批量授权 | 1. 保留现网核心规则：**主账号可查看所有子账号资源；子账号默认仅管理自己资源（`我的`），不可操作主账号及其他子账号资源**；<br/>2. 新增**用户组**，支持按项目/小组批量分配**资源池权限**、**共享存储目录（RO/RW）权限**及授权范围（`我的` / `指定资源池` / `主账号下全部`）。 |
-| **ACC-03** | AccessKey、SSH 公钥托管与离职回收 | 1. 每个账号独立维护 `AccessKey`（用于 `kpctl` CLI / REST / 推理端点）与 `SSH 公钥`（自动热同步至其有权访问的 DevBox）；主账号可查看并吊销名下所有子账号的 AccessKey；<br/>2. **离职交接与安全 AC**：停用/注销子账号前支持一键将其名下开发机、存储与镜像**移交**给主账号或指定成员；子账号移出/停用后 **30 秒内**吊销全部访问权限并同步清除其开发机上的 SSH 公钥。 |
-
-### 4.8 模块八：计费中心、子账号消费配额与欠费保盘冻结（P0 · Layer 3 计费核心）
-
-> **职责边界**：底层 Layer 1/2 仅输出不可篡改的纯物理用量切片（`Quantity × UsageSeconds`），**计价、主/子账号账本扣款、子账号配额拦截、故障自动免单冲正、欠费冻结决策与开票全在 Layer 3 计费中心完成**；本期仅专注计费本身，不含任何营销活动与卡券模块。
-
-#### （1）账本模型、主账号兜底与子账号消费配额
-- **主账号统一账本**：每个主账号维护**现金余额账户**与（合同客户可选的）**企业授信额度账户**，定点数（PostgreSQL `NUMERIC(20, 6)`）精确核算，支持增值税专票/普票抬头管理与账单导出。
-- **沿用现网子账号扣费与消费配额规则**：
-  - 子账号产生消费时，优先扣减自身余额，**余额不足时自动从归属主账号余额兜底扣费**；
-  - 主账号可为每个子账号设置/追加**累计消费配额上限**（或设为不限制），实时查看「累计配额 / 已消费 / 可消费 / 超出部分」，超额后禁止该子账号新建或启动计算实例，并支持一键**导出子账号账单**。
-- **按量秒级透明计价与分摊标签**：
-  $$\text{实付金额} = \text{物理用量（Quantity）} \times \text{规格刊例单价（SKU）}$$
-  - 每次创建资源时自动透传 `externalLabels`（如 `{"master_uid":"m-1001","sub_uid":"u-10293","group":"llm-team","pool":"nx-h800-ib"}`），底层计量切片原样回传，支持按子账号、用户组、资源池一键汇总对账；
-  - 严格执行**排队期 0 计费**与**开发机关机 0 算力费（仅计系统盘）**。
-- **硬件故障自动免单冲正**：当底层计量切片携带 `diagnosisCode == NODE_GPU_HARDWARE_FAULT` 或 `RDMA_DEVICE_ERROR` 时，计费引擎自动免除该故障窗口费用（上限 30 分钟），实时退回原扣款账户并自动返还对应子账号已扣配额。
-
-#### （2）欠费分级风控与保盘冻结状态机
-
-```mermaid
-stateDiagram-v2
-    [*] --> Normal: 主账号可用余额/授信 > 预警阈值
-    Normal --> LowBalance: 余额低于阈值 (可用 < 4小时消耗)
-    LowBalance --> Normal: 充值恢复
-    LowBalance --> GracePeriod: 余额 <= 0 (进入 24h 宽限期，禁新购/开机)
-    GracePeriod --> Normal: 24h 内充值平账
-    GracePeriod --> Frozen: 宽限期满仍欠费<br/>调用 Layer 2 :suspend (pods=0 保留存储)
-    Frozen --> Normal: 充值入账后调用 :resume (30s 内解冻)
-    Frozen --> ReclaimWarning: 冻结满 15 天发送最终提醒
-    ReclaimWarning --> Reclaimed: 满 30 天按服务协议释放存储
-```
+| 编号 | 模块 | 火山引擎 MLP 对标能力 | 支撑状态 | KubePort Layer 1 底层事实 / 实现约束与落地路径 |
+| :--- | :--- | :--- | :--- | :--- |
+| **A-01** | 开发机 | 交互式开发机生命周期（创建/关机停费保盘/开机） | ✅ **L1 原生直供** | `DevBox` CRD + `POST .../devboxes/{id}:stop\|:start`（底层 MergePatch `spec.suspend`），Overlay PVC 系统盘保留且支持单向扩容 |
+| **A-02** | 开发机 | 跨规格/跨资源池无损改配（`CPU ↔ GPU` / 升降卡） | ✅ **L1 原生直供** | `POST .../devboxes/{id}:resize`；控制器自动等待旧节点 RWO `VolumeAttachment` 彻底卸载后再拉起新 Pod，系统盘零丢失 |
+| **A-03** | 开发机 | 开发机镜像归档 / 容器内无特权构建 | ✅ **L1 原生直供** | `POST .../devboxes/{id}:commitImage` 生成 `Snapshot` 模式 `ImageBuild`；`spec.enableContainerBuild` 注入 Rootless BuildKit/nerdctl |
+| **A-04** | 开发机 | 闲置自动关机 & 队列级默认关机规则 | 🔷 **L3 组合编排** | L1 `DevBox` 已支持 `spec.idleShutdownMinutes`，但 **DevBox 仅绑定 `resourcePool` 而无 `queue` 字段**；队列级默认规则由 L3 在创建时注入 `idleShutdownMinutes` |
+| **A-05** | 开发机 | SSH / WebIDE / 自定义端口公网接入 | 🟡 **L1 Schema 预留** | L1 `DevBox` 的 `extraPorts` 仅暴露 Pod/ClusterIP 端口，`spec.sshPublicKeys` 与 `status.accessURLs` 未自动生成公网 Ingress/SSHRoute；需依赖外部网关或 L1 补齐接入层 |
+| **A-06** | 开发机 | 开发机直挂云盘（CloudDisk） | 🔴 **L1 暂未提供** | `modules/devbox` (`devboxpack`) **源码显式禁止 `cloudDisk` 挂载**（仅允许 `SharedVolume` / `ObjectMount` / `PublicData` / `PVC`），Demo 与向导中已诚实置灰并提示 |
+| **A-07** | 自定义任务 | 单机/多机分布式训练（DDP / Torchrun / MPI / Ray） | ✅ **L1 原生直供** | `TrainJob` CRD 原生支持 4 种框架、Volcano `PodGroup` 成组调度、Kueue `queue` 准入、IB/RoCE `rdma` 与 `checkpoint` 配置 |
+| **A-08** | 自定义任务 | 训练硬件故障自动剔除疑似坏节点并续训 | ✅ **L1 原生直供** | `TrainJob` 控制器已完整实现 `maxRetries` + `status.suspectedBadNodes` + `ExcludeNodesAffinity` 自动重调度续训 |
+| **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现 |
+| **A-10** | 自定义任务 | 交换机/机架拓扑感知调度（`MLP_RACK_TOPO_FILE`） | 🔴 **L1 暂未提供** | Layer 1 尚未集成网络拓扑感知插件（如 Volcano NetworkTopology / TAS），无法自动注入机架拓扑文件 |
+| **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | Layer 1 尚无托管 TensorBoard Sidecar/CRD，且 `kp-hub` 未实现 `:dumpStacks`（`py-spy` 并发堆栈采集）动作 |
+| **A-12** | 在线服务 | 单机与多机分布式大参数推理部署（LWS） | ✅ **L1 原生直供** | `InferService` CRD 原生支持单机 Deployment 与多机 `LeaderWorkerSet`（`distributed.workers/parallelism/TP/PP/rdma`） |
+| **A-13** | 在线服务 | 手动扩缩容（含缩至 0）、优雅退出与滚动升级 | ✅ **L1 原生直供** | 支持 `POST .../inferservices/{id}:scale`（支持 `replicas=0`）、`:pause`/`:unpause`、`:rollout` 与 `RollingUpdate`（`maxUnavailable` / `drainSeconds`） |
+| **A-14** | 在线服务 | 金丝雀按比例切流 / 弹性伸缩（HPA/KEDA）/ 定时启停 | 🟡 **L1 Schema 预留** | `InferService` Schema 中虽有 `Canary`、`Autoscaling`、`Schedule`、`ManualBatch` 定义，但控制器未 reconcile（如 `inferpack.ShouldScaleDown` 当前硬编码返回 `false`） |
+| **A-15** | 批量推理 | 离线批量推理任务（Batch Inference）与推理性能 Profiling | 🔴 **L1 暂未提供** | Layer 1 尚无 `BatchInferJob` CRD，也不具备在线服务 Profiling Timeline 采集能力 |
+| **A-16** | 资产管理 | 模型版本管理与数据集管理（多源物化） | ✅ **L1 原生直供** | `Model`/`ModelVersion` 与 `Dataset`/`DatasetVersion`（`HF`/`S3`/`SharedVolume`/`OCI`）均已在 L1 控制器实现 |
+| **A-17** | 镜像仓库 | 公共预置镜像（含预热）、私有库与五模无特权构建 | ✅ **L1 原生直供** | `ClusterImage`（`spec.warmup.enabled` 驱动 DaemonSet 预拉取）、`ImageRepository`（Harbor 项目/配额/Robot/PullSecret）、`ImageBuild`（5 种模式全实现）；注：`ImageRepository` 的 `retentionDays`/`public` 为 🟡 Schema 预留 |
+| **A-18** | 存储挂载 | 高性能共享存储、对象存储挂载与免开机文件浏览 | ✅ **L1 原生直供** | `SharedVolume`、`ObjectMount`（GeeseFS Sidecar：S3/TOS/OSS/MinIO）、`CloudDisk`、`PublicData` 全实现；`kp-fileagent` 暴露 `/api/v1/volumes/{vol}/fs/{ls\|cat\|put}`（无 mkdir/delete/rename） |
+| **A-19** | 存储挂载 | vePFS Fileset 风格子目录级只读/读写（RO/RW）授权 | 🔷 **L3 组合编排** | Layer 1 `SharedVolume` 为命名空间级整卷挂载；L3 维护子目录权限策略，在下发负载 Spec 时自动注入 `volumes[].subPath` + `readOnly` |
+| **A-20** | 资源组管理 | 资源组隔离、实时离散可启动库存（`Startable`） | ✅ **L1 原生直供** | `ResourcePool`（`Dedicated`/`SharedDevBox`、`rdmaEnabled`、`reservedForWorkspaces`）+ `InstanceType` + `GET /v1/inventory` 聚合缓存实时返回离散库存 |
+| **A-21** | 资源队列 | 资源队列配额、同 Cohort 弹性借用与抢占归还 | ✅ **L1 原生直供** | `Queue` CRD 原生映射 Kueue `ClusterQueue`/`LocalQueue`（`nominalQuota`、`borrowLimit`、`preemptionPolicy`）；注：`spec.priorityClass` 当前未写入 Kueue 投影（🟡 Schema 预留） |
+| **A-22** | 资源组管理 | 疑似故障节点手动上报与整机隔离（NodeDoctor） | 🔴 **L1 暂未提供** | 除 `TrainJob` 任务级 `suspectedBadNodes` 规避外，Layer 1 尚未提供面向用户的集群级坏节点上报、健康检查巡检与一键 Cordon API |
+| **A-23** | 系统治理 | 租户/工作空间管理、4 级 RBAC、SSHKey 托管与保盘冻结 | ✅ **L1 原生直供** | `Tenant`（级联 `:suspend`/`:resume`、Kueue Cohort）、`Workspace`（4 级 RBAC、`pods=0` 保盘冻结）、命名空间级 `SSHKey`（`/v1/workspaces/{ws}/sshkeys` 自动合并至 Secret）全实现 |
+| **A-24** | 系统治理 | 精确按秒计费账本、子账号消费配额与 7 天回收站 | 🔷 **L3 组合编排** | L1 提供不可篡改物理计量 Outbox（`GET /v1/tenants/{t}/meteringRecords`）与 `:suspend`/`:resume`；计价/配额/欠费风控由 L3 计费引擎完成；L1 `DELETE` 为立即销毁，7 天回收站由 L3 缓存 Manifest + 调 L1 `:stop`/`:scale(0)` 编排 |
 
 ---
 
-## 5. 层间接口协同契约（Layer 3 $\rightarrow$ Layer 2 $\rightarrow$ Layer 1）
+## 4. 核心模块功能规格与 Layer 1 契约约束
 
-`ai.paratera.com` AI 训推平台后端严格通过 Layer 2 `kp-hub` 标准 `/v1` REST API 交互，不直连任何集群 `kube-apiserver`：
+### 4.1 概览（工作台）
+- 展示当前 Workspace 下活跃开发机、运行/排队中自定义任务、在线推理服务与可用离散 GPU 库存（数据源：`GET /v1/inventory`）；
+- 提供火山 MLP 标准的四步快捷工作流入口：**① 创建开发机调试 → ② 提交自定义训练 → ③ 注册模型资产 → ④ 部署在线服务**；
+- 顶部提供 `Workspace` 工作空间与 `租户管理员 / 普通成员` 视角切换，严格校验 RBAC（普通成员仅查看及操作当前授权范围，无权修改集群级资源组、队列配额或触发租户级冻结）。
+
+### 4.2 开发机（DevBox）
+- **列表与右侧详情抽屉**：按稳定实例 ID 索引操作（杜绝筛选态数组下标错位），点击实例名展开详情抽屉，查看连接命令、挂载卷清单、实时日志（`GET /v1/workspaces/{ws}/devboxes/{id}:logs`）与真实 CRD YAML；
+- **全生命周期动作**：
+  - 关机停费保盘 / 开机：`POST /v1/workspaces/{ws}/devboxes/{id}:stop` / `:start`；
+  - 无损跨池改配：`POST /v1/workspaces/{ws}/devboxes/{id}:resize`；
+  - 快照固化镜像：`POST /v1/workspaces/{ws}/devboxes/{id}:commitImage`（自动生成 `Snapshot` 模式 `ImageBuild`）；
+- **显式标注的 Layer 1 约束**：
+  - 创建向导中 `DevBox` 绑定 `resourcePool`（不绑定 `queue`），若勾选「继承队列默认闲置关机策略」，由 L3 自动换算写入 `spec.idleShutdownMinutes`；
+  - 挂载面板明确禁止选择 `CloudDisk`（与 `devboxpack` 控制器约束保持一致）；
+  - 自定义端口（`extraPorts`）明确标注当前仅开放集群内端口，公网 HTTPS/SSH 路由需接入网关支持（🟡 Schema 预留）。
+
+### 4.3 自定义任务（TrainJob / TrainJobGroup / BenchmarkSuite）
+- **单任务（`TrainJob`）**：支持 `PyTorch DDP`、`Torchrun`、`MPI`、`Ray`；支持绑定 `resourcePool` + `queue`、开启 IB/RoCE `rdma`、配置 `checkpoint` 与 `maxRetries`；内置「模拟硬件故障自愈」演示按钮，还原 L1 控制器写入 `status.suspectedBadNodes` 并通过 `ExcludeNodesAffinity` 自动全组重启续训的真实行为；
+- **超参实验组（`TrainJobGroup`）**：支持 `Sequential` / `Parallel` 调度模式与 `spec.sweep` 笛卡尔积展开；
+- **集群压测（`BenchmarkSuite`）**：支持 `all-reduce`、`nccl-test`、`llama-pretrain`、`resnet`、`custom` 顺序递增阶梯压测（诚实标注不支持自动二分查找 `:bisect`）；
+- **缺口透明提示**：交换机拓扑感知（`MLP_RACK_TOPO_FILE`）、托管 TensorBoard、Hang 进程栈一键采集（`:dumpStacks`）均标注 🔴 L1 暂未提供，避免虚假承诺。
+
+### 4.4 在线服务与批量推理（InferService）
+- **在线服务（`InferService`）**：支持单机多卡与跨机 `LeaderWorkerSet`（配置 `workers` / `TP` / `PP` / `rdma`）；支持手动扩缩容至 `0`（`:scale`）、发布门控暂停/恢复（`:pause`/`:unpause`）、滚动升级（`:rollout`，支持 `maxUnavailable` 与优雅退出 `drainSeconds`）；
+- **Schema 预留提示**：创建向导与升级弹窗中，金丝雀按比例切流（`canaryTrafficPercent`）、HPA/KEDA 自动弹性伸缩与定时缩容明确标注为 🟡 **L1 Schema 预留（控制器待落地）**，实际下发仅启用已生效的 `RollingUpdate`；
+- **批量推理页签**：展示火山 MLP 对标的离线批量推理入口，明确标注 🔴 **L1 暂未提供（规划 `BatchInferJob` CRD）**。
+
+### 4.5 资产与数据（模型 / 数据集 / 镜像仓库 / 存储挂载）
+- **模型管理 & 数据集**：对接 `Model`/`ModelVersion` 与 `Dataset`/`DatasetVersion`（`HF`/`S3`/`SharedVolume`/`OCI`），提供「一键部署至在线服务」「一键挂载至训练任务」快捷串联；
+- **镜像仓库**：分 3 个页签管理 `ClusterImage`（通过 `POST /v1/apply` 更新 `spec.warmup.enabled` 触发节点 DaemonSet 预热）、`ImageRepository`（Harbor 私有项目与配额；标注 `retentionDays`/`public` 为 🟡 Schema 预留）与 `ImageBuild`（完整支持 `BuildKit`/`Snapshot`/`Import`/`Commit`/`BaseImageScript` 5 种模式及 `:logs` 日志查看）；
+- **存储挂载**：
+  - `SharedVolume`：支持通过 `kp-fileagent` 真实接口执行免开机文件浏览与传输（`GET /api/v1/volumes/{vol}/fs/ls`、`GET .../fs/cat`、`PUT .../fs/put`，诚实说明暂不支持在线新建目录/删除/重命名），并通过 L3 编排提供类似火山 vePFS Fileset 的子目录 RO/RW 权限分配；
+  - `ObjectMount`（GeeseFS Sidecar：S3/TOS/OSS/MinIO）、`CloudDisk`（独立云盘，仅供非 DevBox 负载）、`PublicData`（集群只读公共数据）全量纳管。
+
+### 4.6 资源组与资源队列（ResourcePool / Queue）
+- **资源组（`ResourcePool`）**：区分 `Dedicated` / `SharedDevBox`，展示 `GET /v1/inventory` 实时离散可启动库存（`Startable`），支持通过 `POST /v1/apply` 更新 `spec.reservedForWorkspaces`；提供物理节点负载与 GPU 拓扑子页签，并诚实标注集群级疑似故障节点人工上报/一键 Cordon（`NodeDoctor`）为 🔴 L1 暂未提供；
+- **资源队列（`Queue`）**：映射 Kueue `ClusterQueue`/`LocalQueue`，支持新建、通过 `POST /v1/apply` 修改 `nominalQuota`、`borrowLimit`、`preemptionPolicy` 与删除空载队列；同时提供 L3 编排的「队列默认开发机闲置关机策略」配置。
+
+### 4.7 全局配置（Workspace / SSHKey / 计费账本 / L3 回收站）
+- **工作空间与保盘冻结**：支持工作空间级 `:suspend`/`:unsuspend`（`pods=0` 保留全部存储）与租户级级联 `:suspend`/`:resume`；
+- **SSH 公钥管理**：严格调用命名空间级路由 `POST/DELETE /v1/workspaces/{ws}/sshkeys`（非集群级 `/v1/sshKeys`），由 L1 自动汇总至 `kubeport-ssh-authorized-keys` Secret；
+- **计费与风控（🔷 L3 编排）**：演示通过 `GET /v1/tenants/{tenant}/meteringRecords` 游标拉取 L1 纯物理用量切片并在 L3 完成按秒计价、子账号配额核销、欠费触发 `POST /v1/tenants/{tenant}:suspend` 止损及充值触发 `:resume` 解冻闭环；
+- **回收站（🔷 L3 编排）**：因为 L1 `DELETE` 为不可逆立即销毁，L3 回收站对 DevBox/InferService 软删除时底层分别调用 `:stop` / `:scale(0)` 立即停费，同时在 L3 缓存 Manifest 7 天，支持原位恢复（`:start` / `:scale(1)`）或彻底销毁（`DELETE`）。
+
+---
+
+## 5. 经核验的 Layer 1 `kp-hub` 接口契约规范
+
+> 基于仓库 `hub/server/server.go`、`hub/kindapi.go`、`hub/files.go` 与 `hub/routes.go` 逐行核验，Layer 3 后端与前端必须严格遵守以下约束：
+
+1. **HTTP 动词硬约束**：
+   - 资源集合路由 `/v1/{kind}` 与 `/v1/workspaces/{ws}/{kind}` **仅支持 `GET`、`POST`（创建或 `:action`）、`DELETE`**；
+   - **禁止使用 `PATCH` 或 `PUT`** 更新 CRD；所有增量修改（如修改 Queue 配额、更新 `ClusterImage.spec.warmup.enabled`、绑定 `ResourcePool.spec.reservedForWorkspaces`）统一通过 **`POST /v1/apply`**（Server-Side Apply）提交；
+2. **精确 `:action` 动词清单（`hub/kindapi.go`）**：
+   - 生命周期与控制：`:stop`、`:suspend`、`:freeze`、`:start`、`:resume`、`:unsuspend`、`:unfreeze`、`:pause`、`:unpause`；
+   - 弹性与变更：`:scale`、`:rollout`、`:resize`、`:release`、`:commitImage`（仅 `DevBox`）；
+   - 只读与交互：`:logs`（所有负载及 `ImageBuild`），以及 `SandboxClaim` 专属的 `:exec` / `:upload` / `:download`；
+3. **关键非集合专用路由**：
+   - 实时离散库存：`GET /v1/inventory`、`GET /v1/clusters/{cluster}/inventory`；
+   - 免开机卷文件代理（注意前缀为 `/api/v1` 而非 `/v1`）：`GET /api/v1/volumes/{volume}/fs/ls`、`GET /api/v1/volumes/{volume}/fs/cat`、`PUT /api/v1/volumes/{volume}/fs/put`；
+   - 命名空间级 SSH 公钥：`GET/POST/DELETE /v1/workspaces/{ws}/sshkeys`；
+   - 物理计量切片拉取：`GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords`、`GET /v1/tenants/{tenant}/meteringRecords`。
 
 ```mermaid
 sequenceDiagram
-    participant U as 主/子账号 (ai.paratera.com)
-    participant L3 as Layer 3 训推产品后端<br/>(主子账号/权限/计费配额)
-    participant L2 as Layer 2 KubePort Hub<br/>(kp-hub --mode=fleet)
-    participant L1 as Layer 1 算力集群<br/>(charts/kp-cluster)
+    participant U as 控制台用户 (ai.paratera.com)
+    participant L3 as Layer 3 业务与计费层
+    participant Hub as kp-hub API Gateway
+    participant L1 as Layer 1 算力集群 (kp-cluster)
 
-    U->>L3: 1. 子账号在已授权资源池创建 DevBox / 提交 TrainJob
-    L3->>L3: 校验实名 + 资源池/存储目录授权 + 主账号余额 & 子账号消费配额
-    L3->>L2: POST /v1/workspaces/{master_ws}/devboxes (或 trainjobs)<br/>(Idempotency-Key + externalLabels:{master_uid,sub_uid,group,pool})
-    L2->>L1: 路由至对应算力池集群下发 CR (透传 annotations)
-    L1-->>L2: PodScheduled 就绪 & 返回访问坐标
-    L2-->>L3: 201 Created + 实例状态
-    L3-->>U: 展示运行态 + 签发 15m Ed25519 STS 直连终端/Jupyter
+    U->>L3: 1. 通过向导创建 DevBox / TrainJob / InferService
+    L3->>L3: 注入队列默认闲置关机策略 + SharedVolume 子目录 subPath/readOnly + externalLabels
+    L3->>Hub: POST /v1/workspaces/{ws}/{kind} (或 POST /v1/apply?dryRun=true 预览)
+    Hub->>L1: 创建/Apply 对应 CRD
+    L1-->>Hub: Reconcile 就绪 (Volcano/Kueue/LWS)
+    Hub-->>L3: 201 Created + Status
 
-    loop 每 5 分钟增量计费与配额核销
-        L3->>L2: GET /v1/tenants/{master_tenant}/meteringRecords?page_token={cursor}
-        L2-->>L3: 返回纯物理用量切片 (Quantity, UsageSeconds, diagnosisCode, externalLabels)
-        L3->>L3: 按刊例单价扣减主账号账本并累计子账号已消费配额<br/>(若 diagnosisCode 为硬件故障则自动免单冲正)
+    U->>L3: 2. 修改 Queue 配额 / 开启 ClusterImage 预热
+    L3->>Hub: POST /v1/apply (Server-Side Apply · 严禁 PATCH)
+    Hub->>L1: SSA Patch CRD Spec
+
+    U->>L3: 3. 免开机浏览或上传 SharedVolume 文件
+    L3->>Hub: GET /api/v1/volumes/{vol}/fs/ls | PUT /api/v1/volumes/{vol}/fs/put
+    Hub->>L1: Service Proxy 转发至工作空间内 kp-fileagent:8080
+
+    loop 每 5 分钟增量计费与欠费风控
+        L3->>Hub: GET /v1/tenants/{tenant}/meteringRecords?page_size=50
+        Hub-->>L3: 不可篡改物理计量切片 (UsageRecord)
+        L3->>L3: 计价扣款与子账号配额核销
     end
-
-    Note over L3,L1: 主账号余额 <= 0 且 24h 宽限期满
-    L3->>L2: POST /v1/tenants/{master_tenant}:suspend {"reason":"arrearage"}
-    L2->>L1: Workspace.Spec.Suspend=true (ResourceQuota pods=0，保留存储)
-    L1-->>L2: 主/子账号下算力实例全部停机止损，数据盘 100% 完好
+    opt 欠费超宽限期
+        L3->>Hub: POST /v1/tenants/{tenant}:suspend
+        Hub->>L1: 级联冻结全部 Workspace (ResourceQuota pods=0，保留存储)
+    end
 ```
 
 ---
 
-## 6. 非功能需求与核心指标（KPI）
+## 6. Layer 1 缺口补齐与双层演进路线图
 
-### 6.1 非功能需求
+为使并行智算云 AI 训推平台在体验上全面追平火山引擎 MLP，将已识别的 🟡 Schema 预留与 🔴 L1 缺口按业务价值排期如下：
 
-- **计费零误差**：依托底层 Pod `Finalizer` 结清钩子、切片幂等主键与 T+1 日终平账任务，任何金额差异超过 ¥0.01 自动告警；
-- **高可用与数据面性能**：控制台与控制面 SLA $\ge 99.95\%$；SSH、Jupyter、文件传输、日志监控与推理流量一律持 15 分钟 Ed25519 STS 直连边缘网关，单集群故障不影响其他算力区；
-- **安全合规**：满足等保三级要求；密码/AccessKey 密文存储；操作审计日志留存 $\ge 180$ 天；异常挖矿行为检测触发自动冻结。
-
-### 6.2 核心验收指标（V1.0 上线后 90 天）
-
-| 指标维度 | 核心指标 | 目标值 |
-| :--- | :--- | :--- |
-| **训推效率** | 首次拉起开发机至进入终端/Jupyter 中位耗时 | $\le 45\text{ 秒}$（公共模型零拷贝免下载） |
-| **训推闭环使用率** | 使用“开发机改配 / 快照转镜像 / 训练提交”串联流程的活跃账号占比 | $\ge 40\%$ |
-| **团队协作升级** | 团队主账号启用用户组批量授权 / 目录级存储权限占比 | $\ge 70\%$ |
-| **训练与推理稳定性** | 硬件故障自动续训成功率 / 自动免单覆盖率 / 推理切流零断流率 | 续训 $\ge 90\%$ / 免单 $\ge 95\%$ / 切流 $\ge 99.9\%$ |
-| **计费与风控健康度** | 计费准确度 / 欠费坏账率 / 计费客诉率 | 准确度 `100%` / 坏账率 $< 0.1\%$ / 客诉 $< 0.05\%$ |
-
----
-
-## 7. 迭代路线图（Roadmap）
-
-| 阶段 | 时间窗口 | 核心交付内容 |
-| :--- | :--- | :--- |
-| **Phase 1（V1.0 · 核心训推闭环与现网平滑升级）** | `M1 – M2` | 完全复用 `ai.paratera.com` 顶栏/浅色菜单与主/子账号体系；上线算力资源池（`Startable` 实时库存 + 成员用卡统计）、开发机（统一 CPU/GPU 创建、跨池改配、关机保盘、快照转镜像、STS 直连）、分布式训练（排队 0 计费、标准故障码、坏节点续训、一键诊断栈）、私有镜像同区默认共享、ParaFS 目录级存储权限、主/子账号计费配额与欠费保盘冻结闭环。 |
-| **Phase 2（V1.1 · 推理与批量实验增强）** | `M3 – M4` | 完善在线推理服务（跨机 LWS 分片、金丝雀切流、空闲缩容至 0、TTFT/ITL 指标）、批量超参训练组（`TrainJobGroup`）、共享开发机资源池（多卡复用）、免开机流式文件浏览器、私有模型/数据集原子校验及离职资源一键移交。 |
-| **Phase 3（V1.2 · 前沿负载扩展）** | `M5+` | 按需开放后训练强化学习集群编排（`RLJob`）与高密度安全沙箱（`Sandbox`）。 |
+| 优先级 | 目标模块 | 待补齐底层能力 | 所属层级 | 预期交付价值 |
+| :--- | :--- | :--- | :--- | :--- |
+| **P0** | 在线服务 | 落地 `InferService` 的 `Canary` 双 Service 权重切流、`Autoscaling`（HPA/KEDA）与 `Schedule` 定时启停控制器 | **Layer 1** (`modules/infer`) | 激活已有 CRD Schema，打通推理灰度发布与潮汐降本闭环 |
+| **P0** | 开发机 | 实现 `DevBox` 公网/网关自动路由回填（`status.accessURLs` 覆盖 WebIDE/SSH/extraPorts）与按需开放 `CloudDisk` 挂载 | **Layer 1** (`modules/devbox`) | 消除开发机远程接入与个人块盘挂载的最后一公里断点 |
+| **P1** | 自定义任务 | 引入交换机/机架网络拓扑感知调度（注入 `MLP_RACK_TOPO_FILE`）与分布式 Hang 进程栈一键抓取（`:dumpStacks`） | **Layer 1** (`modules/train` + `hub`) | 显著提升千卡级大模型训练通信带宽与排障效率 |
+| **P1** | 资源组管理 | 新增集群级 `NodeDoctor` 疑似故障节点上报、健康巡检与一键 Cordon/Uncordon API | **Layer 1** (`modules/workspace` + `hub`) | 从单任务级坏节点规避升级为集群级主动容错治理 |
+| **P1** | 镜像与队列 | 将 `ImageRepository.spec.retentionDays`/`public` 同步至 Harbor API；将 `Queue.spec.priorityClass` 投影至 Kueue `ClusterQueue` | **Layer 1** (`modules/image`, `modules/workspace`) | 闭合已有 Schema 与底层控制器的最后差异 |
+| **P2** | 批量推理与可观测 | 新增 `BatchInferJob` 离线批量推理 CRD、托管 TensorBoard 组件与在线服务 Profiling Timeline；扩展 `kp-fileagent` 支持 `mkdir`/`rm`/`mv` | **Layer 1** + **Layer 3** | 完整对齐火山引擎 MLP 全链路高级特性 |

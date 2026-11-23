@@ -362,3 +362,44 @@ func TestOwnerMayCreateInTheTenantNamespace(t *testing.T) {
 		t.Fatalf("owner rules do not grant create on devbox.scclabs.dev: %+v", cr.Rules)
 	}
 }
+
+func TestRolesGrantScopedFileAgentServiceProxy(t *testing.T) {
+	ws := testWorkspace()
+	hasProxy := func(role string, wantVerbs ...string) {
+		t.Helper()
+		cr := ClusterRole(ws, role)
+		granted := map[string]bool{}
+		for _, rule := range cr.Rules {
+			hasProxyRes := false
+			for _, res := range rule.Resources {
+				if res == "services/proxy" {
+					hasProxyRes = true
+				}
+			}
+			if !hasProxyRes {
+				continue
+			}
+			hasAgentName := false
+			for _, rn := range rule.ResourceNames {
+				if rn == "http:"+wellknown.FileAgentServiceName+":8080" || rn == wellknown.FileAgentServiceName {
+					hasAgentName = true
+				}
+			}
+			if !hasAgentName {
+				t.Fatalf("role %s granted services/proxy without scoping resourceNames to %s: %+v", role, wellknown.FileAgentServiceName, rule)
+			}
+			for _, v := range rule.Verbs {
+				granted[v] = true
+			}
+		}
+		for _, v := range wantVerbs {
+			if !granted[v] {
+				t.Fatalf("role %s lacks %q verb on services/proxy (granted=%v)", role, v, granted)
+			}
+		}
+	}
+
+	hasProxy("viewer", "get")
+	hasProxy("member", "get", "create", "update")
+	hasProxy("owner", "get", "create", "update")
+}

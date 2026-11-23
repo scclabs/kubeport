@@ -34,6 +34,7 @@ rules:
       - pods/log
       - pods/portforward
       - services
+      - services/proxy
       - secrets
       - configmaps
       - persistentvolumeclaims
@@ -131,3 +132,98 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "kp-cluster.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+---
+# Platform administrators impersonated by kp-apiserver carry Group kp:platform-admin.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-platform-admin
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - workspace.scclabs.dev
+      - image.scclabs.dev
+      - storage.scclabs.dev
+      - catalog.scclabs.dev
+      - devbox.scclabs.dev
+      - train.scclabs.dev
+      - infer.scclabs.dev
+      - rl.scclabs.dev
+      - sandbox.scclabs.dev
+      - gateway.scclabs.dev
+      - metering.scclabs.dev
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+      - services
+      - configmaps
+      - persistentvolumeclaims
+      - namespaces
+      - events
+      - resourcequotas
+      - nodes
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/portforward", "pods/attach"]
+    verbs: ["get", "create"]
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    verbs: ["get", "create", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-platform-admin
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-platform-admin
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: kp:platform-admin
+---
+# Cluster-scoped read access to shared compute flavors, resource pools, preset
+# images, and shared/public storage metadata for authenticated kubeport:relay users.
+# Sensitive cluster infra (workspaces, imageregistries, sshgateways, billingrules)
+# stays restricted so tenant isolation and admin credentials are never exposed.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-relay-cluster-reader
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["instancetypes", "resourcepools"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["image.scclabs.dev"]
+    resources: ["clusterimages"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.scclabs.dev"]
+    resources: ["publicdata", "sharedvolumes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-relay-cluster-reader
+  labels:
+    {{- include "kp-cluster.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-relay-cluster-reader
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: kubeport:relay

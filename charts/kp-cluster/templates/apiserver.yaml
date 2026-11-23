@@ -33,8 +33,12 @@ rules:
   # Read-only capacity inventory and workspace metadata for
   # inventory.Cache (/api/v1/inventory) and workspace lookup.
   - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["instancetypes", "resourcepools", "workspaces"]
+    resources: ["resourcepools", "workspaces"]
     verbs: ["get", "list", "watch"]
+  # Hardware probing & Volcengine reference price sync on InstanceTypes (/v1/pricing?action=sync).
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["instancetypes"]
+    verbs: ["get", "list", "watch", "create", "update"]
   # Read-only pod summary and node hardware probing for overview & pricing auto-sync.
   - apiGroups: [""]
     resources: ["pods", "nodes"]

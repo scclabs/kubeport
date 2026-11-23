@@ -139,6 +139,10 @@ var (
 )
 
 func policyRulesForRole(role string) []rbacv1.PolicyRule {
+	fileAgentServiceNames := []string{
+		fmt.Sprintf("http:%s:%d", wellknown.FileAgentServiceName, wellknown.FileAgentPort),
+		wellknown.FileAgentServiceName,
+	}
 	viewerRules := []rbacv1.PolicyRule{
 		{
 			APIGroups: kubeportReadGroups,
@@ -149,6 +153,12 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 			APIGroups: []string{""},
 			Resources: safeCoreReadResources,
 			Verbs:     roleVerbs["viewer"],
+		},
+		{
+			APIGroups:     []string{""},
+			Resources:     []string{"services/proxy"},
+			ResourceNames: fileAgentServiceNames,
+			Verbs:         []string{"get"},
 		},
 	}
 
@@ -170,6 +180,12 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 				APIGroups: []string{""},
 				Resources: []string{"pods/exec", "pods/portforward", "pods/attach"},
 				Verbs:     []string{"get", "create"},
+			},
+			rbacv1.PolicyRule{
+				APIGroups:     []string{""},
+				Resources:     []string{"services/proxy"},
+				ResourceNames: fileAgentServiceNames,
+				Verbs:         []string{"get", "create", "update"},
 			},
 			rbacv1.PolicyRule{
 				APIGroups: []string{""},
@@ -198,6 +214,12 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 				APIGroups: []string{""},
 				Resources: []string{"pods/exec", "pods/portforward", "pods/attach"},
 				Verbs:     []string{"get", "create"},
+			},
+			rbacv1.PolicyRule{
+				APIGroups:     []string{""},
+				Resources:     []string{"services/proxy"},
+				ResourceNames: fileAgentServiceNames,
+				Verbs:         []string{"get", "create", "update"},
 			},
 			rbacv1.PolicyRule{
 				APIGroups: []string{""},

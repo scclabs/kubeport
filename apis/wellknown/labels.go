@@ -87,6 +87,9 @@ const (
 	// AnnotationIdempotencyKey carries the client-supplied idempotency key so
 	// retried create calls (kpctl --idempotency-key) resolve to one object.
 	AnnotationIdempotencyKey = "kubeport.scclabs.dev/idempotency-key"
+	// AnnotationAutoManaged marks an object (such as an InstanceType) that was
+	// synthesized from live cluster hardware by an operator.
+	AnnotationAutoManaged = "kubeport.scclabs.dev/auto-managed"
 	// AnnotationSuspendReason records why a devbox / service was auto-suspended.
 	AnnotationSuspendReason = "kubeport.scclabs.dev/suspend-reason"
 	// AnnotationTTLExpiresAt holds the RFC3339 deadline enforced by the sandbox TTL reaper.

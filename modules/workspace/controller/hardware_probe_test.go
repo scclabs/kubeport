@@ -1,0 +1,98 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+)
+
+func TestSynthesizeInstanceTypesFromNodesMarksMaxAsResourceSpec(t *testing.T) {
+	gpuNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "gpu-h20-node",
+			Labels: map[string]string{"nvidia.com/gpu.product": "NVIDIA-H20-96GB"},
+		},
+		Status: corev1.NodeStatus{
+			Capacity: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("64"),
+				corev1.ResourceMemory:                 resource.MustParse("512Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("64"),
+				corev1.ResourceMemory:                 resource.MustParse("512Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+		},
+	}
+
+	s := workspaceTestScheme(t)
+	// Pre-seed a manually customized 1x flavor to verify auto-probe does not overwrite it.
+	g1 := int32(1)
+	manual := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-h20-1x"},
+		Spec: workspacev1alpha1.InstanceTypeSpec{
+			DisplayName: "Custom 1x H20",
+			CPU:         12,
+			Memory:      "96Gi",
+			GPU:         &g1,
+			GPUType:     "NVIDIA-H20-96GB",
+			ReferencePrice: &workspacev1alpha1.InstanceTypeReferencePrice{
+				Metric:    "gpu-hour",
+				UnitPrice: "29.90",
+				Currency:  "CNY",
+				Source:    "manual",
+			},
+		},
+	}
+
+	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(manual).Build()
+	r := &ResourcePoolReconciler{Client: fc}
+	r.ensureHardwareInstanceTypes(t.Context(), []*corev1.Node{gpuNode})
+
+	var list workspacev1alpha1.InstanceTypeList
+	if err := fc.List(t.Context(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 4 {
+		t.Fatalf("expected 4 slices (1x, 2x, 4x, 8x), got %d", len(list.Items))
+	}
+
+	var got1x, got8x workspacev1alpha1.InstanceType
+	if err := fc.Get(t.Context(), client.ObjectKey{Name: "gpu-h20-1x"}, &got1x); err != nil {
+		t.Fatal(err)
+	}
+	if got1x.Spec.DisplayName != "Custom 1x H20" || got1x.Spec.ReferencePrice == nil || got1x.Spec.ReferencePrice.UnitPrice != "29.90" {
+		t.Fatalf("manual InstanceType was overwritten: %+v", got1x.Spec)
+	}
+
+	if err := fc.Get(t.Context(), client.ObjectKey{Name: "gpu-h20-8x"}, &got8x); err != nil {
+		t.Fatal(err)
+	}
+	if !got8x.Spec.IsResourceSpec {
+		t.Fatal("expected max whole-node slice gpu-h20-8x to have IsResourceSpec=true")
+	}
+	if got8x.Spec.GPU == nil || *got8x.Spec.GPU != 8 || got8x.Spec.CPU != 64 {
+		t.Fatalf("unexpected 8x spec: %+v", got8x.Spec)
+	}
+}

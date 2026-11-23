@@ -40,7 +40,7 @@ type scoped struct {
 // scope resolves the caller's identity for a cluster and builds a client that
 // presents it.
 func (s *Server) scope(ctx context.Context, p *identity.Principal, cluster, workspace string) (*scoped, error) {
-	im, err := p.For(cluster, workspace)
+	im, err := p.For(workspace)
 	if err != nil {
 		return nil, err
 	}

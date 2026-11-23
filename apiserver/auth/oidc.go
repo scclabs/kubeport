@@ -199,11 +199,10 @@ func (o *oidcProvider) Finish(state, code string, now time.Time) (*PrincipalClai
 type PrincipalClaims struct {
 	// Name is "user@tenant", derived from preferred_username, email, or sub.
 	Name string
-	// Groups, Workspaces and Clusters are optional scope restrictions a
-	// provider may add; absence means the same as on an account: unrestricted.
+	// Groups and Workspaces are optional scope restrictions a provider may add;
+	// absence means the same as on an account: unrestricted.
 	Groups     []string
 	Workspaces []string
-	Clusters   []string
 }
 
 // verify checks the ID token signature and the standard claims.
@@ -257,7 +256,6 @@ func (o *oidcProvider) verify(token string, doc *discovery, now time.Time) (*Pri
 		Groups   []string        `json:"groups"`
 		Scope    struct {
 			Workspaces []string `json:"workspaces"`
-			Clusters   []string `json:"clusters"`
 		} `json:"kubeport"`
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
@@ -289,7 +287,6 @@ func (o *oidcProvider) verify(token string, doc *discovery, now time.Time) (*Pri
 		Name:       strings.ToLower(name + "@" + tenant),
 		Groups:     claims.Groups,
 		Workspaces: claims.Scope.Workspaces,
-		Clusters:   claims.Scope.Clusters,
 	}, nil
 }
 
@@ -404,7 +401,7 @@ func (o *oidcProvider) key(kid string, doc *discovery, now time.Time) (*rsa.Publ
 
 // SessionForOIDC mints a session from verified claims.
 func (st *Store) SessionForOIDC(c *PrincipalClaims) (string, *identity.Principal, time.Time, error) {
-	p := &identity.Principal{User: "", KeyID: "", Groups: c.Groups, Workspaces: c.Workspaces, Clusters: c.Clusters}
+	p := &identity.Principal{User: "", KeyID: "", Groups: c.Groups, Workspaces: c.Workspaces}
 	user, tenant, _ := strings.Cut(c.Name, "@")
 	p.User, p.KeyID = user, tenant
 	return st.issueFor(p)

@@ -76,7 +76,7 @@ func (s *Server) resolveScope(_ context.Context, p *identity.Principal, cluster,
 	if cluster == "" {
 		cluster = s.cfg.ClusterName
 	}
-	if err := p.Authorize(cluster, workspace); err != nil {
+	if err := p.Authorize(workspace); err != nil {
 		return nil, api.Forbidden(err.Error(), "")
 	}
 	if cluster != s.cfg.ClusterName {

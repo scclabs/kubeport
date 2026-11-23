@@ -374,12 +374,8 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		return entry, nil
 	}
 
-	// Tool calls inherit the session's transport by default; a per-call
-	// cluster lets one MCP server target several clusters.
+	// Tool calls inherit the session's transport by default.
 	callAttrs := *a
-	if c := str("cluster"); c != "" {
-		callAttrs.Cluster = c
-	}
 	if w := str("workspace"); w != "" {
 		callAttrs.Workspace = w
 	}

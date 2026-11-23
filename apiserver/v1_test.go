@@ -30,7 +30,7 @@ import (
 func TestV1JWKSEndpointIsPublicAndMatchesSTSIssuer(t *testing.T) {
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "bob", KeyID: "west", Clusters: []string{"gpu-bj-1"}, Workspaces: []string{"ws-a"}}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "west", Workspaces: []string{"ws-a"}}, Hash: identity.HashToken(westSecret)},
 	})
 	s := newStandaloneTestServer(t, "http://127.0.0.1:1", func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
@@ -64,10 +64,10 @@ func TestV1JWKSEndpointIsPublicAndMatchesSTSIssuer(t *testing.T) {
 		t.Fatalf("unauthenticated STS status = %d, want 401", st)
 	}
 
-	// 3. Out-of-scope cluster or workspace is rejected (403).
+	// 3. Unknown cluster (404) or out-of-scope workspace (403) is rejected.
 	st, _ = postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{"cluster": "az2", "workspace": "ws-a"})
-	if st != http.StatusForbidden {
-		t.Fatalf("out-of-scope cluster STS status = %d, want 403", st)
+	if st != http.StatusNotFound {
+		t.Fatalf("unknown cluster STS status = %d, want 404", st)
 	}
 	st, _ = postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{"cluster": "gpu-bj-1", "workspace": "ws-b"})
 	if st != http.StatusForbidden {
@@ -104,7 +104,7 @@ func TestV1JWKSEndpointIsPublicAndMatchesSTSIssuer(t *testing.T) {
 func TestV1IdempotencyMiddlewareReplayAndConflict(t *testing.T) {
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "bob", KeyID: "west", Clusters: []string{"gpu-bj-1"}}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "west"}, Hash: identity.HashToken(westSecret)},
 	})
 	s := newStandaloneTestServer(t, "http://127.0.0.1:1", func(cfg *Config) { cfg.KeysFile = keysPath })
 	calls := 0

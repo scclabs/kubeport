@@ -135,12 +135,6 @@ func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 				doc += "      - " + g + "\n"
 			}
 		}
-		if len(k.Clusters) > 0 {
-			doc += "    clusters:\n"
-			for _, c := range k.Clusters {
-				doc += "      - " + c + "\n"
-			}
-		}
 		if len(k.Workspaces) > 0 {
 			doc += "    workspaces:\n"
 			for _, ws := range k.Workspaces {
@@ -229,7 +223,7 @@ func newStandaloneTestServer(t *testing.T, localURL string, opts ...func(*Config
 	t.Helper()
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "bob", KeyID: "other", Clusters: []string{"other-cluster"}, Workspaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "other", Workspaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
 	})
 	cfg := Config{
 		ClusterName:        "gpu-bj-1",
@@ -278,21 +272,13 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 		t.Fatalf("clusters = %+v, want 1 item", clusters)
 	}
 	cl := clusters.Items[0]
-	if cl.Name != "gpu-bj-1" || cl.DisplayName != "Beijing GPU" || cl.Region != "cn-north" || cl.ConnectMode != "Local" || !cl.Ready {
+	if cl.Name != "gpu-bj-1" || cl.DisplayName != "Beijing GPU" || cl.Region != "cn-north" || !cl.Ready {
 		t.Fatalf("unexpected local cluster item: %+v", cl)
 	}
 	if cl.KubernetesVersion != "v1.31.2" {
 		t.Fatalf("KubernetesVersion = %q, want v1.31.2", cl.KubernetesVersion)
 	}
 
-	// Scoped key for another cluster sees 0 clusters and 403 on local cluster.
-	getJSON(t, srv, "/api/v1/clusters", westSecret, &clusters)
-	if clusters.Total != 0 {
-		t.Fatalf("other-cluster key saw %d clusters, want 0", clusters.Total)
-	}
-	if st, _ := getStatus(t, srv, "/api/v1/clusters/gpu-bj-1", westSecret); st != http.StatusForbidden {
-		t.Fatalf("foreign-scoped key status = %d, want 403", st)
-	}
 	if st, _ := getStatus(t, srv, "/api/v1/clusters/unknown", testSecret); st != http.StatusNotFound {
 		t.Fatalf("unknown cluster status = %d, want 404", st)
 	}

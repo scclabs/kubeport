@@ -27,33 +27,26 @@ import (
 // kp-apiserver deployment.
 type Context struct {
 	ServerURL string `json:"serverURL,omitempty" yaml:"serverURL,omitempty"`
-	HubURL    string `json:"hubURL,omitempty" yaml:"hubURL,omitempty"`
 	APIKey    string `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
-	Cluster   string `json:"cluster,omitempty" yaml:"cluster,omitempty"`
 	Workspace string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 }
 
-// Endpoint returns the context's server URL, falling back to legacy hubURL.
+// Endpoint returns the context's server URL.
 func (c *Context) Endpoint() string {
 	if c == nil {
 		return ""
 	}
-	if c.ServerURL != "" {
-		return c.ServerURL
-	}
-	return c.HubURL
+	return c.ServerURL
 }
 
 // Config is the persisted ~/.kubeport/config.yaml.
 //
-// Legacy flat fields (ServerURL, HubURL, APIKey, Cluster, Workspace) are kept
-// for backward compatibility. When named contexts are configured, the selected
-// context supplies defaults ahead of the flat fields.
+// Flat fields (ServerURL, APIKey, Workspace) are used when no named context is
+// active. When named contexts are configured, the selected context supplies
+// defaults ahead of the flat fields.
 type Config struct {
 	ServerURL      string              `json:"serverURL,omitempty" yaml:"serverURL,omitempty"`
-	HubURL         string              `json:"hubURL,omitempty" yaml:"hubURL,omitempty"`
 	APIKey         string              `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
-	Cluster        string              `json:"cluster,omitempty" yaml:"cluster,omitempty"`
 	Workspace      string              `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 	CurrentContext string              `json:"currentContext,omitempty" yaml:"currentContext,omitempty"`
 	Contexts       map[string]*Context `json:"contexts,omitempty" yaml:"contexts,omitempty"`
@@ -141,12 +134,12 @@ func (a *Attributes) ResolveContext(cfg *Config) (string, *Context, error) {
 	return "", nil, nil
 }
 
-// Effective merges explicit flags > environment > active context (or legacy flat config when no context is active).
+// Effective merges explicit flags > environment > active context (or flat config when no context is active).
 //
-// When a named context is active, legacy flat fields (cfg.ServerURL/HubURL/APIKey/Cluster/Workspace)
-// are NOT used as fallbacks so credentials or cluster names from another deployment
-// cannot leak into a different named context.
-func (a *Attributes) Effective(cfg *Config) (serverURL, apiKey, cluster, workspace string) {
+// When a named context is active, flat fields (cfg.ServerURL/APIKey/Workspace)
+// are NOT used as fallbacks so credentials from another deployment cannot leak
+// into a different named context.
+func (a *Attributes) Effective(cfg *Config) (serverURL, apiKey, workspace string) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
@@ -163,15 +156,13 @@ func (a *Attributes) Effective(cfg *Config) (serverURL, apiKey, cluster, workspa
 		ctxEntry = nil
 	}
 	if ctxEntry != nil {
-		serverURL = pick(a.ServerURL, a.LegacyHubURL, os.Getenv(EnvServer), os.Getenv("KP_API_URL"), os.Getenv(EnvHubURL), ctxEntry.ServerURL, ctxEntry.HubURL)
+		serverURL = pick(a.ServerURL, os.Getenv(EnvServer), os.Getenv("KP_API_URL"), ctxEntry.ServerURL)
 		apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), ctxEntry.APIKey)
-		cluster = pick(a.Cluster, os.Getenv(EnvCluster), ctxEntry.Cluster)
 		workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), ctxEntry.Workspace)
-		return serverURL, apiKey, cluster, workspace
+		return serverURL, apiKey, workspace
 	}
-	serverURL = pick(a.ServerURL, a.LegacyHubURL, os.Getenv(EnvServer), os.Getenv("KP_API_URL"), os.Getenv(EnvHubURL), cfg.ServerURL, cfg.HubURL)
+	serverURL = pick(a.ServerURL, os.Getenv(EnvServer), os.Getenv("KP_API_URL"), cfg.ServerURL)
 	apiKey = pick(a.APIKey, os.Getenv(EnvAPIKey), cfg.APIKey)
-	cluster = pick(a.Cluster, os.Getenv(EnvCluster), cfg.Cluster)
 	workspace = pick(a.Workspace, os.Getenv(EnvWorkspace), cfg.Workspace)
-	return serverURL, apiKey, cluster, workspace
+	return serverURL, apiKey, workspace
 }

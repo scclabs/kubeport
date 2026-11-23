@@ -31,14 +31,14 @@ func NewClusterCommand(a *ui.Attributes) *cobra.Command {
 		Aliases: []string{"clusters", "cl"},
 		Short:   "Inspect the compute cluster and startable capacity",
 	}
-	c.AddCommand(newClusterList(a), newClusterUse(a), newClusterStatus(a), newClusterCapacity(a))
+	c.AddCommand(newClusterList(a), newClusterStatus(a), newClusterCapacity(a))
 	return c
 }
 
 func newClusterList(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List every registered cluster with health and inventory",
+		Short: "Show the local cluster with health and inventory",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)
@@ -54,48 +54,17 @@ func newClusterList(a *ui.Attributes) *cobra.Command {
 	}
 }
 
-func newClusterUse(a *ui.Attributes) *cobra.Command {
-	return &cobra.Command{
-		Use:   "use CLUSTER",
-		Short: "Set the default target cluster",
-		Args:  cobra.ExactArgs(1),
-		RunE: newRunEArgs(a, func(_ *cobra.Command, args []string) error {
-			cfg, err := ui.LoadConfig()
-			if err != nil {
-				return err
-			}
-			ctxName, entry, err := a.ResolveContext(cfg)
-			if err != nil {
-				return err
-			}
-			if entry != nil {
-				entry.Cluster = args[0]
-			} else {
-				cfg.Cluster = args[0]
-			}
-			if err := ui.SaveConfig(cfg); err != nil {
-				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
-			}
-			out := map[string]any{"cluster": args[0]}
-			if ctxName != "" {
-				out["context"] = ctxName
-			}
-			return emit(a, out)
-		}),
-	}
-}
-
 func newClusterStatus(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status [CLUSTER]",
-		Short: "Show one cluster's connection health, inventory and free capacity",
+		Short: "Show the cluster's connection health, inventory and free capacity",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
-			name := cl.Cluster
+			name := ""
 			if len(args) == 1 {
 				name = args[0]
 			}
@@ -114,8 +83,8 @@ func newClusterStatus(a *ui.Attributes) *cobra.Command {
 			if name == "" {
 				return &ui.Error{
 					Code:    "NO_CLUSTER",
-					Message: "no cluster selected",
-					Hint:    "pass a CLUSTER argument, use --cluster, or run `kpctl cluster use <name>`",
+					Message: "could not determine cluster name",
+					Hint:    "pass a CLUSTER argument or check `kpctl cluster list`",
 				}
 			}
 			var out any
@@ -149,15 +118,13 @@ func newClusterCapacity(a *ui.Attributes) *cobra.Command {
 			path := "/api/v1/inventory"
 			if len(args) == 1 {
 				path = "/api/v1/clusters/" + url.PathEscape(args[0]) + "/inventory"
-			} else if cl.Cluster != "" {
-				path = "/api/v1/clusters/" + url.PathEscape(cl.Cluster) + "/inventory"
 			}
 
 			var raw struct {
 				Clusters []capacityCluster `json:"clusters"`
 			}
 			one := capacityCluster{}
-			if len(args) == 1 || cl.Cluster != "" {
+			if len(args) == 1 {
 				if err := cl.Get(cmd.Context(), path, &one); err != nil {
 					return err
 				}

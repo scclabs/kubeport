@@ -38,11 +38,8 @@ const DefaultWaitTimeout = 15 * time.Minute
 // agent subprocesses can target different clusters and tenants concurrently
 // without racing on ~/.kubeport/config.yaml.
 const (
-	EnvAPIKey = "KP_API_KEY"
-	EnvServer = "KP_SERVER"
-	// EnvHubURL is kept as a deprecated fallback for KP_SERVER.
-	EnvHubURL    = "KP_HUB_URL"
-	EnvCluster   = "KP_CLUSTER"
+	EnvAPIKey    = "KP_API_KEY"
+	EnvServer    = "KP_SERVER"
 	EnvWorkspace = "KP_WORKSPACE"
 	EnvContext   = "KP_CONTEXT"
 	EnvAgent     = "KP_AGENT"
@@ -55,14 +52,10 @@ type Attributes struct {
 	Output string
 	// Context overrides currentContext in ~/.kubeport/config.yaml.
 	Context string
-	// Cluster overrides the active cluster.
-	Cluster string
-	// Workspace overrides the active tenant.
+	// Workspace overrides the active workspace.
 	Workspace string
-	// ServerURL overrides KP_SERVER, legacy KP_HUB_URL, and the config file.
+	// ServerURL overrides KP_SERVER and the config file.
 	ServerURL string
-	// LegacyHubURL captures the deprecated hidden --hub flag when --server is unset.
-	LegacyHubURL string
 	// APIKey overrides KP_API_KEY and the config file.
 	APIKey string
 	// Wait blocks until the requested terminal state is reached.

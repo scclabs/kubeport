@@ -87,9 +87,6 @@ type Principal struct {
 	// Workspaces restricts which workspaces the key may act for. Empty means
 	// every workspace: a platform-admin key.
 	Workspaces []string `json:"workspaces,omitempty" yaml:"workspaces,omitempty"`
-	// Clusters optionally restricts which cluster name the key may target.
-	// Empty means any cluster name.
-	Clusters []string `json:"clusters,omitempty" yaml:"clusters,omitempty"`
 }
 
 const (
@@ -99,7 +96,7 @@ const (
 
 // IsPlatformAdmin reports whether the principal holds unrestricted platform-level
 // administrative authority (explicitly via kp:platform-admin, or an unscoped
-// administrative key with no workspace/cluster restriction).
+// administrative key with no workspace restriction).
 func (p *Principal) IsPlatformAdmin() bool {
 	if p == nil {
 		return false
@@ -109,7 +106,7 @@ func (p *Principal) IsPlatformAdmin() bool {
 			return true
 		}
 	}
-	return len(p.Workspaces) == 0 && len(p.Clusters) == 0
+	return len(p.Workspaces) == 0
 }
 
 // Key is one stored API key. Only a hashed form is ever compared; the plain
@@ -188,12 +185,9 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 	return nil, ErrUnauthenticated
 }
 
-// Authorize checks that the principal may act for the given cluster and
-// workspace. Either may be empty when the request does not name one.
-func (p *Principal) Authorize(cluster, workspace string) error {
-	if cluster != "" && !allows(p.Clusters, cluster) {
-		return ErrForbidden
-	}
+// Authorize checks that the principal may act for the given workspace.
+// Empty workspace means the request does not name one.
+func (p *Principal) Authorize(workspace string) error {
 	if workspace != "" && !allows(p.Workspaces, workspace) {
 		return ErrForbidden
 	}
@@ -265,8 +259,8 @@ func (p *Principal) QualifiedUser() string {
 // The tenant group is derived here, server-side, from the workspace the
 // caller asked for — never from a caller-supplied group list. A key that is
 // scoped to specific workspaces is re-checked at the same moment.
-func (p *Principal) For(cluster, workspace string) (Impersonation, error) {
-	if err := p.Authorize(cluster, workspace); err != nil {
+func (p *Principal) For(workspace string) (Impersonation, error) {
+	if err := p.Authorize(workspace); err != nil {
 		return Impersonation{}, err
 	}
 	// "{user}@{tenant}" is the workspace member's own login, which is the name

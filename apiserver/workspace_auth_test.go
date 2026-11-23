@@ -130,10 +130,10 @@ func TestMergePrincipalWorkspaces(t *testing.T) {
 	if len(merged.Workspaces) != 2 || merged.Workspaces[0] != "ws-a" || merged.Workspaces[1] != "ws-b" {
 		t.Fatalf("merged.Workspaces = %v, want [ws-a ws-b]", merged.Workspaces)
 	}
-	if err := merged.Authorize("", "ws-b"); err != nil {
+	if err := merged.Authorize("ws-b"); err != nil {
 		t.Fatalf("expected authorization for newly joined ws-b, got %v", err)
 	}
-	if err := merged.Authorize("", "ws-c"); err == nil {
+	if err := merged.Authorize("ws-c"); err == nil {
 		t.Fatal("expected ws-c outside membership to remain forbidden")
 	}
 	// Original principal slice must remain untouched.

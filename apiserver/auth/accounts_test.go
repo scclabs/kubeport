@@ -46,7 +46,6 @@ func accountStore(t *testing.T, ttl time.Duration) *Store {
 		"  - name: alice@acme\n" +
 		"    passwordHash: \"" + hash + "\"\n" +
 		"    workspaces: [team-a]\n" +
-		"    clusters: [beijing]\n" +
 		"  - name: bob@acme\n" +
 		"    passwordHash: \"" + hash + "\"\n" +
 		"    disabled: true\n"
@@ -92,11 +91,11 @@ func TestLoginIssuesAWorkingSession(t *testing.T) {
 	if got.QualifiedUser() != "alice@acme" {
 		t.Fatalf("session user = %q", got.QualifiedUser())
 	}
-	if err := got.Authorize("beijing", "team-a"); err != nil {
+	if err := got.Authorize("team-a"); err != nil {
 		t.Fatalf("session lost the account's scope: %v", err)
 	}
-	if err := got.Authorize("shanghai", ""); !errors.Is(err, identity.ErrForbidden) {
-		t.Fatalf("authorize outside the cluster list = %v, want ErrForbidden", err)
+	if err := got.Authorize("team-b"); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("authorize outside the workspace list = %v, want ErrForbidden", err)
 	}
 }
 
@@ -257,7 +256,7 @@ func TestSignedSessionVerifiesAcrossReplicas(t *testing.T) {
 	if len(got.Groups) != 1 || got.Groups[0] != "kp:platform-admin" {
 		t.Fatalf("replica2 groups = %v", got.Groups)
 	}
-	if err := got.Authorize("bz1-dev1", "demo"); err != nil {
+	if err := got.Authorize("demo"); err != nil {
 		t.Fatalf("replica2 authorize: %v", err)
 	}
 

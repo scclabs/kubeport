@@ -296,7 +296,6 @@ func (s *Server) localClusterItem(ctx context.Context) ListItem {
 		Name:              s.cfg.ClusterName,
 		DisplayName:       displayName,
 		Region:            s.cfg.ClusterRegion,
-		ConnectMode:       "Local",
 		Phase:             "Ready",
 		KubernetesVersion: s.localK8sVersion(ctx),
 		Ready:             true,

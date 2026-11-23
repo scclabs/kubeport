@@ -55,15 +55,6 @@ func (s *Server) caller(w http.ResponseWriter, r *http.Request) (*identity.Princ
 	return p, true
 }
 
-// requireCluster checks the caller's key may reach the named cluster.
-func (s *Server) requireCluster(w http.ResponseWriter, p *identity.Principal, cluster string) bool {
-	if err := p.Authorize(cluster, ""); err != nil {
-		writeErr(w, api.Forbidden(err.Error(), "this API key is scoped to other clusters"))
-		return false
-	}
-	return true
-}
-
 // whoami reports who the API server thinks the caller is.
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	p, err := s.authenticate(r)
@@ -80,7 +71,6 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		"groups":         orEmpty(p.Groups),
 		"workspaces":     orEmpty(p.Workspaces),
 		"workspaceRoles": wsRoles,
-		"clusters":       orEmpty(p.Clusters),
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -131,25 +121,20 @@ func (s *Server) serveKindByPath(w http.ResponseWriter, r *http.Request, kindNam
 	s.serveKind(w, r, c, &found, tail)
 }
 
-// listClusters returns the local cluster when authorized.
+// listClusters returns the local cluster.
 func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.caller(w, r)
-	if !ok {
+	if _, ok := s.caller(w, r); !ok {
 		return
 	}
-	items := s.authorizedClusters(r.Context(), p)
+	items := s.authorizedClusters(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 }
 
 func (s *Server) getCluster(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.caller(w, r)
-	if !ok {
+	if _, ok := s.caller(w, r); !ok {
 		return
 	}
 	name := chi.URLParam(r, "cluster")
-	if !s.requireCluster(w, p, name) {
-		return
-	}
 	if _, err := s.localRemote(name); err != nil {
 		writeErr(w, err)
 		return
@@ -164,9 +149,6 @@ func (s *Server) clusterOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := chi.URLParam(r, "cluster")
-	if !s.requireCluster(w, p, name) {
-		return
-	}
 	if _, err := s.localRemote(name); err != nil {
 		writeErr(w, err)
 		return
@@ -214,7 +196,6 @@ type ListItem struct {
 	Name                string   `json:"name"`
 	DisplayName         string   `json:"displayName"`
 	Region              string   `json:"region"`
-	ConnectMode         string   `json:"connectMode"`
 	Phase               string   `json:"phase"`
 	KubernetesVersion   string   `json:"kubernetesVersion,omitempty"`
 	EnabledCapabilities []string `json:"enabledCapabilities,omitempty"`

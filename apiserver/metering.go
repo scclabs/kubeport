@@ -377,7 +377,7 @@ func (s *Server) meteringRecords(w http.ResponseWriter, r *http.Request) {
 	if cluster == "" {
 		cluster = r.Header.Get(api.HeaderCluster)
 	}
-	if err := p.Authorize(cluster, ws); err != nil {
+	if err := p.Authorize(ws); err != nil {
 		writeErr(w, api.Forbidden(err.Error(), ""))
 		return
 	}

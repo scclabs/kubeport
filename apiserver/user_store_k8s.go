@@ -48,7 +48,6 @@ type storedUserRecord struct {
 	Email        string    `json:"email,omitempty"`
 	Role         string    `json:"role"`
 	Workspaces   []string  `json:"workspaces,omitempty"`
-	Clusters     []string  `json:"clusters,omitempty"`
 	Groups       []string  `json:"groups,omitempty"`
 	Disabled     bool      `json:"disabled,omitempty"`
 	PasswordHash string    `json:"passwordHash,omitempty"`
@@ -64,7 +63,6 @@ func toStoredUser(u *UserRecord) storedUserRecord {
 		Email:        u.Email,
 		Role:         u.Role,
 		Workspaces:   append([]string(nil), u.Workspaces...),
-		Clusters:     append([]string(nil), u.Clusters...),
 		Groups:       append([]string(nil), u.Groups...),
 		Disabled:     u.Disabled,
 		PasswordHash: u.PasswordHash,
@@ -89,7 +87,6 @@ func fromStoredUser(r *storedUserRecord) *UserRecord {
 		Email:        r.Email,
 		Role:         r.Role,
 		Workspaces:   append([]string(nil), r.Workspaces...),
-		Clusters:     append([]string(nil), r.Clusters...),
 		Groups:       append([]string(nil), r.Groups...),
 		Disabled:     r.Disabled,
 		PasswordHash: r.PasswordHash,

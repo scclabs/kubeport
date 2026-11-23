@@ -27,24 +27,19 @@ import (
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
-// TestClusterFlagReachesEveryRequest pins the one thing `--cluster` has to do:
-// every request in one invocation carries the cluster the user named, and the
-// answer rendered is that cluster's.
-//
-// It is worth a test because the alternative — a flag that is parsed, shown in
-// --help and then silently not forwarded — produces output that looks exactly
-// like success: a plausible list from whichever cluster the key defaults to.
-func TestClusterFlagReachesEveryRequest(t *testing.T) {
+// TestWorkspaceFlagReachesEveryRequest pins that `--workspace` forwards
+// X-Kubeport-Workspace on every request in one invocation.
+func TestWorkspaceFlagReachesEveryRequest(t *testing.T) {
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cluster := r.Header.Get("X-Kubeport-Cluster")
+		ws := r.Header.Get("X-Kubeport-Workspace")
 		if got := r.Header.Get("Authorization"); got != "Bearer kp_test" {
 			http.Error(w, `{"code":"UNAUTHENTICATED"}`, http.StatusUnauthorized)
 			return
 		}
-		seen = append(seen, cluster)
+		seen = append(seen, ws)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"items":[{"name":"%s-only","gpu":8}],"total":1}`, cluster)
+		fmt.Fprintf(w, `{"items":[{"name":"%s-only","gpu":8}],"total":1}`, ws)
 	}))
 	defer srv.Close()
 
@@ -52,17 +47,15 @@ func TestClusterFlagReachesEveryRequest(t *testing.T) {
 	// decide what this test is talking to.
 	t.Setenv(ui.EnvConfig, filepath.Join(t.TempDir(), "config.yaml"))
 
-	for _, cluster := range []string{"az1", "az2"} {
+	for _, ws := range []string{"team-a", "team-b"} {
 		seen = nil
 		out := runKPCTL(t, srv.URL,
-			"workspace", "instancetypes", "--cluster", cluster, "-o", "json")
-		if len(seen) == 0 || seen[0] != cluster {
-			t.Fatalf("--cluster %s: server saw clusters %v", cluster, seen)
+			"workspace", "instancetypes", "--workspace", ws, "-o", "json")
+		if len(seen) == 0 || seen[0] != ws {
+			t.Fatalf("--workspace %s: server saw workspaces %v", ws, seen)
 		}
-		// The rendered answer must be the one the server scoped to that
-		// cluster, so a mis-forwarded flag fails here rather than in a console.
-		if !strings.Contains(out, cluster+"-only") {
-			t.Fatalf("--cluster %s: output %q does not come from that cluster", cluster, out)
+		if !strings.Contains(out, ws+"-only") {
+			t.Fatalf("--workspace %s: output %q does not come from that workspace", ws, out)
 		}
 	}
 }

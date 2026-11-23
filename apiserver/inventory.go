@@ -52,23 +52,18 @@ type inventoryView struct {
 
 // inventoryList returns the cached startable capacity of this cluster.
 func (s *Server) inventoryList(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.caller(w, r)
-	if !ok {
+	if _, ok := s.caller(w, r); !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"clusters": s.inventoryListFor(p)})
+	writeJSON(w, http.StatusOK, map[string]any{"clusters": s.inventoryListFor()})
 }
 
 // clusterInventory returns startable capacity for the named local cluster.
 func (s *Server) clusterInventory(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.caller(w, r)
-	if !ok {
+	if _, ok := s.caller(w, r); !ok {
 		return
 	}
 	name := chi.URLParam(r, "cluster")
-	if !s.requireCluster(w, p, name) {
-		return
-	}
 	if _, err := s.localRemote(name); err != nil {
 		writeErr(w, err)
 		return

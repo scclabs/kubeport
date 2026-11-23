@@ -346,12 +346,11 @@ func componentSchemas() map[string]any {
 		},
 		"ClusterListItem": map[string]any{
 			"type":     "object",
-			"required": []string{"name", "displayName", "region", "connectMode", "phase", "ready"},
+			"required": []string{"name", "displayName", "region", "phase", "ready"},
 			"properties": map[string]any{
 				"name":                map[string]any{"type": "string"},
 				"displayName":         map[string]any{"type": "string"},
 				"region":              map[string]any{"type": "string"},
-				"connectMode":         map[string]any{"type": "string"},
 				"phase":               map[string]any{"type": "string"},
 				"kubernetesVersion":   map[string]any{"type": "string"},
 				"enabledCapabilities": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},

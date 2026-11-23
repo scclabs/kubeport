@@ -103,7 +103,7 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 			"pass --workspace, set KP_WORKSPACE, or use a key scoped to one workspace"))
 		return
 	}
-	im, err := c.principal.For(c.cluster, c.workspace)
+	im, err := c.principal.For(c.workspace)
 	if err != nil {
 		writeErr(w, api.Forbidden(err.Error(), ""))
 		return

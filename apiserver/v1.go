@@ -91,8 +91,8 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := p.Authorize(body.Cluster, body.Workspace); err != nil {
-		writeErr(w, api.Forbidden(err.Error(), "requested cluster or workspace exceeds caller scope"))
+	if err := p.Authorize(body.Workspace); err != nil {
+		writeErr(w, api.Forbidden(err.Error(), "requested workspace exceeds caller scope"))
 		return
 	}
 	if _, err := s.localRemote(body.Cluster); err != nil {

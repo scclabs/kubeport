@@ -34,7 +34,7 @@ func NewAuthCommand(a *ui.Attributes) *cobra.Command {
 }
 
 func newAuthLogin(a *ui.Attributes) *cobra.Command {
-	var server, legacyHub, key, user, password string
+	var server, key, user, password string
 	c := &cobra.Command{
 		Use:   "login",
 		Short: "Store the API server endpoint and a credential",
@@ -43,29 +43,20 @@ func newAuthLogin(a *ui.Attributes) *cobra.Command {
 Two credentials work:
 
   --api-key kp_sk_...        a long-lived machine key, written to the config file
-  --user NAME --password ... a person's login ("name@tenant"); kp-apiserver returns
+  --user NAME --password ... a person's login; kp-apiserver returns
                              a short-lived session token, still stored in the config
 
 The second is what a human uses; the first is what CI uses.`,
 		Args: noArgs,
 		RunE: newRunE(a, func(c *cobra.Command) error {
 			if server == "" {
-				server = legacyHub
-			}
-			if server == "" {
 				server = a.ServerURL
-			}
-			if server == "" {
-				server = a.LegacyHubURL
 			}
 			if server == "" {
 				server = os.Getenv(ui.EnvServer)
 			}
 			if server == "" {
 				server = os.Getenv("KP_API_URL")
-			}
-			if server == "" {
-				server = os.Getenv(ui.EnvHubURL)
 			}
 			if password == "" {
 				password = os.Getenv("KP_PASSWORD")
@@ -124,13 +115,11 @@ The second is what a human uses; the first is what CI uses.`,
 					cfg.Contexts[targetCtx] = entry
 				}
 				entry.ServerURL, entry.APIKey = server, token
-				entry.HubURL = ""
 				if cfg.CurrentContext == "" || a.RequestedContext() != "" {
 					cfg.CurrentContext = targetCtx
 				}
 			} else {
 				cfg.ServerURL, cfg.APIKey = server, token
-				cfg.HubURL = ""
 			}
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
@@ -149,8 +138,6 @@ The second is what a human uses; the first is what CI uses.`,
 		}),
 	}
 	c.Flags().StringVar(&server, "server", "", "kp-apiserver base URL")
-	c.Flags().StringVar(&legacyHub, "hub", "", "deprecated alias for --server")
-	_ = c.Flags().MarkHidden("hub")
 	c.Flags().StringVar(&key, "api-key", "", "API key (kp_sk_...)")
 	c.Flags().StringVar(&user, "user", "", "account login, name@tenant")
 	c.Flags().StringVar(&password, "password", "", "account password (prefer KP_PASSWORD in a shell history)")
@@ -181,9 +168,6 @@ func newAuthLogout(a *ui.Attributes) *cobra.Command {
 				entry.APIKey = ""
 			} else {
 				ep := cfg.ServerURL
-				if ep == "" {
-					ep = cfg.HubURL
-				}
 				if ep != "" && cfg.APIKey != "" {
 					_ = apiclient.Logout(c.Context(), ep, cfg.APIKey)
 				}
@@ -204,7 +188,7 @@ func newAuthLogout(a *ui.Attributes) *cobra.Command {
 func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
 		Use:   "whoami",
-		Short: "Show the effective principal, cluster and workspace",
+		Short: "Show the effective principal and workspace",
 		Args:  noArgs,
 		RunE: newRunE(a, func(c *cobra.Command) error {
 			cfg := mustConfig()
@@ -212,14 +196,13 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			serverURL, apiKey, cluster, workspace := a.Effective(cfg)
+			serverURL, apiKey, workspace := a.Effective(cfg)
 			masked := ""
 			if len(apiKey) > 8 {
 				masked = apiKey[:8] + "..." + apiKey[len(apiKey)-4:]
 			}
 			out := map[string]any{
 				"serverURL": serverURL,
-				"cluster":   cluster,
 				"workspace": workspace,
 				"apiKey":    masked,
 				"linked":    serverURL != "" && apiKey != "",
@@ -266,7 +249,7 @@ func newAuthToken(a *ui.Attributes) *cobra.Command {
 			if _, _, err := a.ResolveContext(cfg); err != nil {
 				return err
 			}
-			_, apiKey, _, _ := a.Effective(cfg)
+			_, apiKey, _ := a.Effective(cfg)
 			if apiKey == "" {
 				return &ui.Error{
 					Code:    "NO_CREDENTIALS",
@@ -302,7 +285,6 @@ func newAuthSTS(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			body := map[string]any{
-				"cluster":   cl.Cluster,
 				"workspace": cl.Workspace,
 			}
 			if audience != "" {

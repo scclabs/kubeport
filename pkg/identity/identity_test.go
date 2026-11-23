@@ -59,7 +59,7 @@ func TestNewStoreRejectsMalformedHash(t *testing.T) {
 // that is the name the tenant RoleBinding binds.
 func TestForNamesTheWorkspaceMember(t *testing.T) {
 	p := Principal{User: "alice", KeyID: "corp"}
-	im, err := p.For("bj", "team-a")
+	im, err := p.For("team-a")
 	if err != nil {
 		t.Fatalf("For: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestForDropsReservedGroups(t *testing.T) {
 		KeyID:  "corp",
 		Groups: []string{"system:masters", "data-team", "system:authenticated"},
 	}
-	im, err := p.For("bj", "team-a")
+	im, err := p.For("team-a")
 	if err != nil {
 		t.Fatalf("For: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestQualifiedUserMatchesTheImpersonatedName(t *testing.T) {
 		{User: "zhangsan@acme", KeyID: "acme"},
 		{User: "alice"},
 	} {
-		im, err := p.For("", "")
+		im, err := p.For("")
 		if err != nil {
 			t.Fatalf("For: %v", err)
 		}
@@ -119,7 +119,7 @@ func TestQualifiedUserMatchesTheImpersonatedName(t *testing.T) {
 
 func TestForLeavesAnAlreadyQualifiedLoginAlone(t *testing.T) {
 	p := Principal{User: "zhangsan@acme", KeyID: "acme"}
-	im, err := p.For("", "acme")
+	im, err := p.For("acme")
 	if err != nil {
 		t.Fatalf("For: %v", err)
 	}
@@ -129,24 +129,22 @@ func TestForLeavesAnAlreadyQualifiedLoginAlone(t *testing.T) {
 }
 
 func TestAuthorize(t *testing.T) {
-	p := Principal{Workspaces: []string{"team-a"}, Clusters: []string{"bj"}}
+	p := Principal{Workspaces: []string{"team-a"}}
 	cases := []struct {
-		cluster, workspace string
-		ok                 bool
+		workspace string
+		ok        bool
 	}{
-		{"bj", "team-a", true},
-		{"sh", "team-a", false},
-		{"bj", "team-b", false},
-		{"bj", "", true},
-		{"", "team-a", true},
+		{"team-a", true},
+		{"team-b", false},
+		{"", true},
 	}
 	for _, c := range cases {
-		err := p.Authorize(c.cluster, c.workspace)
+		err := p.Authorize(c.workspace)
 		if c.ok && err != nil {
-			t.Errorf("Authorize(%q, %q) = %v, want nil", c.cluster, c.workspace, err)
+			t.Errorf("Authorize(%q) = %v, want nil", c.workspace, err)
 		}
 		if !c.ok && !errors.Is(err, ErrForbidden) {
-			t.Errorf("Authorize(%q, %q) = %v, want ErrForbidden", c.cluster, c.workspace, err)
+			t.Errorf("Authorize(%q) = %v, want ErrForbidden", c.workspace, err)
 		}
 	}
 }

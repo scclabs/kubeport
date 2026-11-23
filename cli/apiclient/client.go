@@ -34,7 +34,6 @@ import (
 type Client struct {
 	ServerURL string
 	APIKey    string
-	Cluster   string
 	Workspace string
 	// IdempotencyKey is sent as X-Kubeport-Idempotency-Key, which kp-apiserver
 	// records as an annotation so a retried create does not double-book.
@@ -53,7 +52,7 @@ func NewClient(a *ui.Attributes) (*Client, error) {
 	if _, _, err := a.ResolveContext(cfg); err != nil {
 		return nil, err
 	}
-	serverURL, apiKey, cluster, workspace := a.Effective(cfg)
+	serverURL, apiKey, workspace := a.Effective(cfg)
 	if serverURL == "" {
 		return nil, &ui.Error{
 			Code:    "NO_SERVER_URL",
@@ -64,7 +63,6 @@ func NewClient(a *ui.Attributes) (*Client, error) {
 	return &Client{
 		ServerURL:      strings.TrimRight(serverURL, "/"),
 		APIKey:         apiKey,
-		Cluster:        cluster,
 		Workspace:      workspace,
 		IdempotencyKey: a.IdempotencyKey,
 		http:           &http.Client{Timeout: 60 * time.Second},
@@ -191,9 +189,6 @@ func (c *Client) Stream(ctx context.Context, method, path string, body io.Reader
 func (c *Client) decorate(req *http.Request) {
 	if c.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	if c.Cluster != "" {
-		req.Header.Set("X-Kubeport-Cluster", c.Cluster)
 	}
 	if c.Workspace != "" {
 		req.Header.Set("X-Kubeport-Workspace", c.Workspace)

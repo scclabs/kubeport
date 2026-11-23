@@ -50,7 +50,6 @@ type Account struct {
 	// Principal is what the session carries and what the cluster impersonates.
 	Groups     []string `json:"groups,omitempty" yaml:"groups,omitempty"`
 	Workspaces []string `json:"workspaces,omitempty" yaml:"workspaces,omitempty"`
-	Clusters   []string `json:"clusters,omitempty" yaml:"clusters,omitempty"`
 	// Disabled locks an account without deleting it.
 	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 }
@@ -111,7 +110,6 @@ func (a *Account) principal() *identity.Principal {
 		KeyID:      keyID,
 		Groups:     a.Groups,
 		Workspaces: a.Workspaces,
-		Clusters:   a.Clusters,
 	}
 }
 
@@ -152,7 +150,6 @@ type signedSessionClaims struct {
 	KeyID      string   `json:"k,omitempty"`
 	Groups     []string `json:"g,omitempty"`
 	Workspaces []string `json:"w,omitempty"`
-	Clusters   []string `json:"c,omitempty"`
 	Nonce      string   `json:"n"`
 	ExpiresNS  int64    `json:"exp"`
 }
@@ -212,7 +209,6 @@ func (s *sessions) issuePrincipal(p *identity.Principal, now time.Time) (string,
 			KeyID:      p.KeyID,
 			Groups:     p.Groups,
 			Workspaces: p.Workspaces,
-			Clusters:   p.Clusters,
 			Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
 			ExpiresNS:  expires.UTC().UnixNano(),
 		}
@@ -280,7 +276,6 @@ func (s *sessions) verifySigned(token string, now time.Time) (*identity.Principa
 		KeyID:      claims.KeyID,
 		Groups:     claims.Groups,
 		Workspaces: claims.Workspaces,
-		Clusters:   claims.Clusters,
 	}, expires, true
 }
 

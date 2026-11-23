@@ -68,9 +68,7 @@ func TestConfigContextCommands(t *testing.T) {
 	t.Setenv(ui.EnvConfig, cfgPath)
 	t.Setenv(ui.EnvServer, "")
 	t.Setenv("KP_API_URL", "")
-	t.Setenv(ui.EnvHubURL, "")
 	t.Setenv(ui.EnvAPIKey, "")
-	t.Setenv(ui.EnvCluster, "")
 	t.Setenv(ui.EnvWorkspace, "")
 	t.Setenv(ui.EnvContext, "")
 
@@ -83,8 +81,8 @@ func TestConfigContextCommands(t *testing.T) {
 		t.Fatalf("set-context bj-gpu out = %+v", out)
 	}
 
-	// Second set-context with legacy hidden --hub alias and --use still works and saves serverURL.
-	out, err = runCLIJSON(t, "config", "set-context", "sh-gpu", "--hub", "https://sh.example", "--api-key", "kp_sk_sh", "--use")
+	// Second set-context with --use switches currentContext and saves serverURL.
+	out, err = runCLIJSON(t, "config", "set-context", "sh-gpu", "--server", "https://sh.example", "--api-key", "kp_sk_sh", "--use")
 	if err != nil {
 		t.Fatalf("set-context sh-gpu: %v", err)
 	}
@@ -146,7 +144,7 @@ func TestMultiContextRouting(t *testing.T) {
 			case "/api/v1/clusters":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"items": []map[string]any{
-						{"name": clusterName, "connectMode": "Local", "connected": true},
+						{"name": clusterName, "connected": true},
 					},
 				})
 			default:
@@ -164,9 +162,7 @@ func TestMultiContextRouting(t *testing.T) {
 	t.Setenv(ui.EnvConfig, cfgPath)
 	t.Setenv(ui.EnvServer, "")
 	t.Setenv("KP_API_URL", "")
-	t.Setenv(ui.EnvHubURL, "")
 	t.Setenv(ui.EnvAPIKey, "")
-	t.Setenv(ui.EnvCluster, "")
 	t.Setenv(ui.EnvWorkspace, "")
 	t.Setenv(ui.EnvContext, "")
 

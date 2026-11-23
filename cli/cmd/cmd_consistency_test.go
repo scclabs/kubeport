@@ -172,7 +172,7 @@ func TestWorkspaceQuotaQueuesAndUse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Cluster: "az1", Output: "json"}
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Output: "json"}
 
 	useCmd := NewWorkspaceCommand(a)
 	useCmd.SetArgs([]string{"use", "acme"})

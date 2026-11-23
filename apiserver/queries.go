@@ -61,12 +61,9 @@ func kindItems() []kindItem {
 	return items
 }
 
-// authorizedClusters returns the local cluster if the principal may access it.
-func (s *Server) authorizedClusters(ctx context.Context, p *identity.Principal) []ListItem {
-	if p.Authorize(s.cfg.ClusterName, "") == nil {
-		return []ListItem{s.localClusterItem(ctx)}
-	}
-	return []ListItem{}
+// authorizedClusters returns the local cluster.
+func (s *Server) authorizedClusters(ctx context.Context) []ListItem {
+	return []ListItem{s.localClusterItem(ctx)}
 }
 
 // inventoryFor answers this cluster's startable capacity, waiting for the first
@@ -78,13 +75,10 @@ func (s *Server) inventoryFor(ctx context.Context, name string) inventoryView {
 	return s.inventoryOf(name)
 }
 
-// inventoryListFor answers startable capacity from the cache for authorized clusters.
-func (s *Server) inventoryListFor(p *identity.Principal) []inventoryView {
+// inventoryListFor answers startable capacity from the cache for this cluster.
+func (s *Server) inventoryListFor() []inventoryView {
 	views := make([]inventoryView, 0, len(s.inv.Clusters()))
 	for _, name := range s.inv.Clusters() {
-		if p.Authorize(name, "") != nil {
-			continue
-		}
 		views = append(views, s.inventoryOf(name))
 	}
 	return views
@@ -106,34 +100,30 @@ type workspaceSummary struct {
 }
 
 func (s *Server) workspaceSummaryOf(ctx context.Context, p *identity.Principal, ws string) (*workspaceSummary, error) {
-	if err := p.Authorize("", ws); err != nil {
+	if err := p.Authorize(ws); err != nil {
 		return nil, forbidden(err.Error())
 	}
 
 	ns := wellknown.WorkspaceNamespace(ws)
-	views := make([]clusterView, 0, 1)
-	if p.Authorize(s.cfg.ClusterName, "") == nil {
-		view := clusterView{Cluster: s.cfg.ClusterName, Ready: true}
-		sc, err := s.scope(ctx, p, s.cfg.ClusterName, ws)
-		if err != nil {
-			view.Error = err.Error()
-		} else {
-			counts := map[string]any{}
-			for j := range kinds.Kinds {
-				k := &kinds.Kinds[j]
-				if !k.Namespaced {
-					continue
-				}
-				res := sc.dyn.Resource(kinds.GVR(k)).Namespace(ns)
-				if list, err := res.List(ctx, metav1.ListOptions{Limit: 500}); err == nil {
-					counts[k.Plural] = len(list.Items)
-				}
+	view := clusterView{Cluster: s.cfg.ClusterName, Ready: true}
+	sc, err := s.scope(ctx, p, s.cfg.ClusterName, ws)
+	if err != nil {
+		view.Error = err.Error()
+	} else {
+		counts := map[string]any{}
+		for j := range kinds.Kinds {
+			k := &kinds.Kinds[j]
+			if !k.Namespaced {
+				continue
 			}
-			view.Objects = counts
+			res := sc.dyn.Resource(kinds.GVR(k)).Namespace(ns)
+			if list, err := res.List(ctx, metav1.ListOptions{Limit: 500}); err == nil {
+				counts[k.Plural] = len(list.Items)
+			}
 		}
-		views = append(views, view)
+		view.Objects = counts
 	}
-	return &workspaceSummary{Workspace: ws, Namespace: ns, Clusters: views}, nil
+	return &workspaceSummary{Workspace: ws, Namespace: ns, Clusters: []clusterView{view}}, nil
 }
 
 // resolveWorkspace pins a key scoped to a single workspace when omitted.
@@ -149,7 +139,7 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 	if len(p.Workspaces) > 0 && ws == "" {
 		return nil, badRequest("workspace is required for a workspace-scoped credential", "pass ?workspace= or X-Kubeport-Workspace")
 	}
-	if err := p.Authorize("", ws); err != nil {
+	if err := p.Authorize(ws); err != nil {
 		return nil, forbidden(err.Error())
 	}
 	start, end, err := parseWindow(from, to)
@@ -160,10 +150,7 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 	// Load spec pricing once per query so per-spec cost statistics stay consistent.
 	prices := s.prices.list(nil)
 
-	views := make([]clusterMeters, 0, 1)
-	if p.Authorize(s.cfg.ClusterName, "") == nil {
-		views = append(views, s.clusterMeters(ctx, p, s.cfg.ClusterName, ws, start, end, prices))
-	}
+	views := []clusterMeters{s.clusterMeters(ctx, p, s.cfg.ClusterName, ws, start, end, prices)}
 
 	out := &usageTotals{
 		Workspace: ws,

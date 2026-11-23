@@ -107,7 +107,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 			ns = wellknown.WorkspaceNamespace(c.workspace)
 			obj.SetNamespace(ns)
 		} else {
-			if err := c.principal.Authorize(c.cluster, ns); err != nil {
+			if err := c.principal.Authorize(ns); err != nil {
 				writeErr(w, api.Forbidden(err.Error(), "manifest metadata.namespace exceeds caller workspace scope"))
 				return
 			}

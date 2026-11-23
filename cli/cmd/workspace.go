@@ -143,7 +143,7 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(ws), &obj); err != nil {
 				return err
 			}
-			out := map[string]any{"workspace": ws, "cluster": cl.Cluster}
+			out := map[string]any{"workspace": ws}
 			if spec, ok := obj["spec"].(map[string]any); ok {
 				out["quota"] = spec["quota"]
 			}
@@ -181,7 +181,7 @@ func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 func newInstanceTypeList(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
 		Use:   "instancetypes",
-		Short: "List instance types with per-cluster startable counts",
+		Short: "List instance types with startable counts",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)

@@ -168,7 +168,7 @@ func readAll(path string) ([]byte, error) {
 func NewGetCommand(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get KIND [NAME]",
-		Short: "Query any kubeport resource across clusters",
+		Short: "Query any kubeport resource",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := apiclient.NewClient(a)

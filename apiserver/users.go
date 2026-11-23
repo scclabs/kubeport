@@ -48,7 +48,6 @@ type UserRecord struct {
 	Email        string    `json:"email,omitempty"`
 	Role         string    `json:"role"`
 	Workspaces   []string  `json:"workspaces,omitempty"`
-	Clusters     []string  `json:"clusters,omitempty"`
 	Groups       []string  `json:"groups,omitempty"`
 	Disabled     bool      `json:"disabled,omitempty"`
 	PasswordHash string    `json:"-"`
@@ -78,7 +77,6 @@ func newUserStore() *userStore {
 func cloneUser(u *UserRecord) UserRecord {
 	cp := *u
 	cp.Workspaces = append([]string(nil), u.Workspaces...)
-	cp.Clusters = append([]string(nil), u.Clusters...)
 	cp.Groups = append([]string(nil), u.Groups...)
 	return cp
 }
@@ -180,7 +178,6 @@ func (s *userStore) lookupAccount(name string) (*auth.Account, bool) {
 		PasswordHash: u.PasswordHash,
 		Groups:       deriveUserGroups(u.Role, u.Groups),
 		Workspaces:   u.Workspaces,
-		Clusters:     u.Clusters,
 		Disabled:     u.Disabled,
 	}, true
 }
@@ -294,7 +291,6 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, fullDetails b
 	if !fullDetails {
 		for i := range items {
 			items[i].Workspaces = nil
-			items[i].Clusters = nil
 			items[i].Groups = nil
 		}
 	}
@@ -313,7 +309,6 @@ func (s *Server) upsertUser(w http.ResponseWriter, r *http.Request, pathUser str
 		Email       *string   `json:"email"`
 		Role        string    `json:"role"`
 		Workspaces  *[]string `json:"workspaces"`
-		Clusters    *[]string `json:"clusters"`
 		Groups      *[]string `json:"groups"`
 		Password    string    `json:"password"`
 		Disabled    *bool     `json:"disabled"`
@@ -363,9 +358,6 @@ func (s *Server) upsertUser(w http.ResponseWriter, r *http.Request, pathUser str
 
 	if req.Workspaces != nil {
 		rec.Workspaces = normalizeStringList(*req.Workspaces)
-	}
-	if req.Clusters != nil {
-		rec.Clusters = normalizeStringList(*req.Clusters)
 	}
 	if req.Groups != nil {
 		rec.Groups = normalizeStringList(*req.Groups)

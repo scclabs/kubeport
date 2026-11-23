@@ -154,10 +154,10 @@ func TestOIDCLoginIssuesASessionWithTheProvidersScopes(t *testing.T) {
 	if got, want := p.QualifiedUser(), "dana@acme"; got != want {
 		t.Fatalf("principal = %q, want %q", got, want)
 	}
-	if err := p.Authorize("", "team-a"); err != nil {
+	if err := p.Authorize("team-a"); err != nil {
 		t.Fatalf("SSO scopes lost: %v", err)
 	}
-	if err := p.Authorize("", "team-b"); err == nil {
+	if err := p.Authorize("team-b"); err == nil {
 		t.Fatal("a workspace outside the claim was allowed")
 	}
 

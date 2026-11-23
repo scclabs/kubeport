@@ -52,6 +52,7 @@ import {
 } from "../resources/definitions";
 import { CreateDrawer } from "../resources/CreateDrawer";
 import { InspectDrawer } from "../resources/InspectDrawer";
+import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
 import { CloseIcon, CopyIcon, DocBookIcon, InfoIcon, PlusIcon, SortArrowsIcon } from "../icons";
 import { copyText } from "../toast";
@@ -324,6 +325,38 @@ function ResourceManager({
 
   const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""} -c ${cluster.name}`;
 
+  const handleCreated = (created?: (ProjectedObject & Record<string, unknown>) | { name?: string }) => {
+    changed();
+    // Select the object the server named and open its detail view, the
+    // way the MLP console does after a create. createKind returns the full
+    // unstructured object (with metadata.name) or a projection (with name).
+    const obj = created as Record<string, unknown> | undefined;
+    const createdName = (obj ? metaOf(obj).name : "") || created?.name;
+    const createdNs = (obj ? metaOf(obj).namespace : "") || (def.namespaced ? workspace : undefined);
+    if (createdName) {
+      setSelectedKey(`${createdNs ?? ""}/${createdName}`);
+      void fetchFull(cluster.name, def.id, createdName, def.namespaced ? createdNs || workspace : undefined)
+        .then((object) => setInspecting({ object, tab: "overview" }))
+        .catch(() => {
+          // The list refresh above already shows the new row; a failed
+          // read must not block the successful create.
+        });
+    }
+  };
+
+  if (creating && canMutate && isFullPageWorkload(def.id)) {
+    return (
+      <WorkloadCreatePage
+        cluster={cluster.name}
+        def={def}
+        workspace={workspace}
+        fleet={fleet}
+        onCancel={() => setCreating(false)}
+        onCreated={handleCreated}
+      />
+    );
+  }
+
   return (
     <div className="pane-scroll">
       <PageHeader
@@ -487,29 +520,14 @@ function ResourceManager({
         )}
       </div>
 
-      {creating && canMutate ? (
+      {creating && canMutate && !isFullPageWorkload(def.id) ? (
         <CreateDrawer
           cluster={cluster.name}
           def={def}
           workspace={workspace}
           workspaces={fleet.workspaces}
           onClose={() => setCreating(false)}
-          onCreated={(created) => {
-            changed();
-            // Select the object the server named and open its detail view, the
-            // way the MLP console does after a create. The create answer is a
-            // projection, so read the full manifest before painting the drawer.
-            const name = created?.name;
-            if (name) {
-              setSelectedKey(name);
-              void fetchFull(cluster.name, def.id, name, def.namespaced ? workspace : undefined)
-                .then((object) => setInspecting({ object, tab: "overview" }))
-                .catch(() => {
-                  // The list refresh above already shows the new row; a failed
-                  // read must not block the successful create.
-                });
-            }
-          }}
+          onCreated={handleCreated}
         />
       ) : null}
 

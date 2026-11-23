@@ -9,12 +9,14 @@
 import { describe, expect, it } from "bun:test";
 import {
   RESOURCES,
+  buildApiPayload,
   buildManifest,
   initialFormValues,
   validateName,
   type FieldDef,
   type ResourceDef,
 } from "../src/resources/definitions";
+import { v1CollectionPath } from "../src/api";
 import { translateDescription, translateFieldLabel } from "../src/fieldLabels";
 
 const WORKSPACE = "team-a";
@@ -243,5 +245,34 @@ describe("create form field labels", () => {
   it("composes optional and CSV suffixes", () => {
     expect(translateFieldLabel("zh", "Queue (optional)")).toBe("队列（可选）");
     expect(translateFieldLabel("zh", "Scopes (CSV)")).toBe("作用范围（逗号分隔）");
+  });
+});
+
+describe("kp-apiserver /v1 semantic REST payload & paths", () => {
+  it("buildApiPayload returns flat semantic JSON without K8s envelope fields", () => {
+    const devboxes = RESOURCES.find((r) => r.id === "devboxes")!;
+    const values = valuesFor(devboxes);
+    values.image = "nvcr.io/nvidia/pytorch:24.10-py3";
+    values.resourcePool = "gpu-h100";
+    values.instanceType = "h100-1";
+    const { payload, error } = buildApiPayload(devboxes, "my-devbox", WORKSPACE, values);
+    expect(error).toBeUndefined();
+    expect(payload).toBeDefined();
+    expect(payload).not.toHaveProperty("apiVersion");
+    expect(payload).not.toHaveProperty("kind");
+    expect(payload).not.toHaveProperty("metadata");
+    expect(payload).not.toHaveProperty("spec");
+    expect(payload?.name).toBe("my-devbox");
+    expect(payload?.workspace).toBe(WORKSPACE);
+    expect(payload?.image).toBe("nvcr.io/nvidia/pytorch:24.10-py3");
+    expect(payload?.resourcePool).toBe("gpu-h100");
+    expect(payload?.instanceType).toBe("h100-1");
+  });
+
+  it("v1CollectionPath formats workspace-scoped and cluster-scoped /v1 routes", () => {
+    expect(v1CollectionPath("devboxes", "team-a")).toBe("/v1/workspaces/team-a/devboxes");
+    expect(v1CollectionPath("devboxes", "team-a", "box-1")).toBe("/v1/workspaces/team-a/devboxes/box-1");
+    expect(v1CollectionPath("workspaces")).toBe("/v1/workspaces");
+    expect(v1CollectionPath("resourcepools", undefined, "gpu-h100")).toBe("/v1/resourcepools/gpu-h100");
   });
 });

@@ -1,13 +1,13 @@
 /**
- * Volcengine Arco Slide-over Resource Creation Drawer supporting all 31
- * Layer 1 KubePort CRDs:
+ * Volcengine Arco Slide-over Resource Creation Drawer supporting KubePort
+ * resources via kp-apiserver's canonical `/v1` REST API:
  *   - Guided Form mode with live cluster lookup dropdowns
- *   - Full JSON Manifest mode via Server-Side Apply
+ *   - Semantic kp-apiserver REST JSON payload mode (`POST /v1/workspaces/{ws}/{collection}`)
  *   - Sticky bottom footer bar (`取消` + `#1664ff` `立即创建`).
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { applyManifest, createKind, listFull, type ApplyResult, type ProjectedObject } from "../api";
+import { createKind, listFull, v1CollectionPath, type ApplyResult, type ProjectedObject } from "../api";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice } from "../ui";
 import { notify } from "../toast";
@@ -15,7 +15,7 @@ import { CloseIcon } from "../icons";
 import { useI18n } from "../i18n";
 import { translateDescription, translateFieldLabel } from "../fieldLabels";
 import {
-  buildManifest,
+  buildApiPayload,
   getPath,
   initialFormValues,
   metaOf,
@@ -144,8 +144,8 @@ export function CreateDrawer({
   }, [cluster, neededLookups, targetWs, workspace]);
 
   const submitForm = useMutation(
-    async (payload: { manifest: Record<string, unknown>; ws?: string }) =>
-      createKind(cluster, def.id, payload.manifest, payload.ws),
+    async (payload: { body: Record<string, unknown>; ws?: string }) =>
+      createKind(cluster, def.id, payload.body, payload.ws),
     (created) => {
       notify(t("drawer.createdToast", { kind: def.kind, name: name.trim() }), "success");
       onCreated(created);
@@ -154,32 +154,26 @@ export function CreateDrawer({
   );
 
   const submitJSON = useMutation(
-    async (payload: { manifest: Record<string, unknown>; ws?: string }) =>
-      applyManifest(cluster, payload.manifest, payload.ws),
-    (applied) => {
+    async (payload: { body: Record<string, unknown>; ws?: string }) =>
+      createKind(cluster, def.id, payload.body, payload.ws),
+    (created) => {
       notify(t("drawer.appliedToast", { kind: def.kind }), "success");
-      onCreated(applied);
+      onCreated(created);
       onClose();
     },
   );
 
   const nameError = nameTouched ? validateName(name) : undefined;
+  const endpointPath = v1CollectionPath(def.id, def.namespaced ? targetWs.trim() || "{workspace}" : undefined);
 
   const switchToJSON = () => {
     const ws = targetWs || workspace || "";
-    const built = buildManifest(def, name || `my-${def.singular}`, ws, values);
+    const built = buildApiPayload(def, name || `my-${def.singular}`, ws, values);
     const sample =
-      built.manifest ?? {
-        apiVersion: def.apiVersion,
-        kind: def.kind,
-        metadata: {
-          name: name.trim() || `my-${def.singular}`,
-          ...(def.namespaced && ws ? { namespace: ws } : {}),
-        },
-        spec: {
-          ...(def.specWorkspace && ws ? { workspace: ws } : {}),
-          ...(def.extraSpecDefaults && ws ? def.extraSpecDefaults(ws) : {}),
-        },
+      built.payload ?? {
+        name: name.trim() || `my-${def.singular}`,
+        ...(def.specWorkspace && ws ? { workspace: ws } : {}),
+        ...(def.extraSpecDefaults && ws ? def.extraSpecDefaults(ws) : {}),
       };
     setJsonText(JSON.stringify(sample, null, 2));
     setFormError("");
@@ -190,12 +184,12 @@ export function CreateDrawer({
     setFormError("");
     if (mode === "form") {
       const ws = def.namespaced ? targetWs.trim() : undefined;
-      const { manifest, error } = buildManifest(def, name, ws ?? "", values);
-      if (error || !manifest) {
+      const { payload, error } = buildApiPayload(def, name, ws ?? "", values);
+      if (error || !payload) {
         setFormError(error ?? "invalid form");
         return;
       }
-      submitForm.run(`created ${name.trim()}`, { manifest, ws });
+      submitForm.run(`created ${name.trim()}`, { body: payload, ws });
       return;
     }
 
@@ -207,20 +201,26 @@ export function CreateDrawer({
       return;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setFormError("Manifest must be a JSON object.");
+      setFormError("Request payload must be a JSON object.");
       return;
     }
     const doc = parsed as Record<string, unknown>;
     const meta = (doc.metadata ?? {}) as { name?: string; namespace?: string };
-    const ws = def.namespaced ? meta.namespace || targetWs.trim() || undefined : undefined;
+    const wsFromDoc =
+      typeof doc.workspace === "string" && doc.workspace.trim()
+        ? doc.workspace.trim()
+        : meta.namespace;
+    const ws = def.namespaced ? wsFromDoc || targetWs.trim() || undefined : undefined;
     if (def.namespaced && !ws) {
-      setFormError(`Namespaced ${def.kind} requires metadata.namespace or a selected workspace.`);
+      setFormError(`Namespaced ${def.kind} requires a workspace.`);
       return;
     }
-    if (def.namespaced && ws && !meta.namespace) {
-      doc.metadata = { ...meta, namespace: ws };
+    const docName = (typeof doc.name === "string" && doc.name.trim()) || meta.name || "";
+    if (!docName) {
+      setFormError("Payload requires a `name` field.");
+      return;
     }
-    submitJSON.run(`applied ${meta.name ?? def.kind}`, { manifest: doc, ws });
+    submitJSON.run(`created ${docName}`, { body: doc, ws });
   };
 
   const busy = submitForm.pending || submitJSON.pending;
@@ -237,9 +237,7 @@ export function CreateDrawer({
       >
         <header className="drawer-head">
           <div>
-            <div className="eyebrow">
-              {def.apiVersion} · {def.namespaced ? t("common.namespace") : t("cluster.scopeCluster")}
-            </div>
+            <div className="eyebrow mono">POST {endpointPath}</div>
             <h2>{t("cluster.newResource", { label: resTitle, kind: def.kind })}</h2>
             <div className="card-meta">{translateDescription(locale, def.id, def.description)}</div>
           </div>
@@ -366,7 +364,9 @@ export function CreateDrawer({
             </div>
           ) : (
             <div className="field">
-              <label htmlFor="create-json">{t("drawer.jsonLabel")}</label>
+              <label htmlFor="create-json">
+                {t("drawer.jsonLabel")} · <code className="mono">POST {endpointPath}</code>
+              </label>
               <textarea
                 id="create-json"
                 className="code-area mono"

@@ -1,0 +1,607 @@
+/**
+ * Volcengine Machine Learning Platform (MLP) Full-Page Resource Detail View:
+ *   - Top back-nav breadcrumb header (`‹ {资源类型} / {名称}` + StatusBadge +
+ *     direct lifecycle actions + CLI copy + Refresh + Delete)
+ *   - Arco CardSubTabs (`基本信息` / `运行日志` / `编辑配置`)
+ *   - Clean 3-column KV summary card + ResourcePool capacity panel + Conditions table
+ *   - Collapsible Spec / Status JSON inspector (secondary, clean by default)
+ *   - Full-page Server-Side Apply JSON editor with sticky footer.
+ */
+
+import { useEffect, useState } from "react";
+import { actKind, applyManifest, deleteKind, getKind } from "../api";
+import { useAsync } from "../useAsync";
+import { errorLine, useMutation } from "../useMutation";
+import { Meter, Notice, Pill, StatusBadge, timeAgo } from "../ui";
+import { copyText, notify } from "../toast";
+import { CopyIcon, RefreshIcon } from "../icons";
+import { useI18n } from "../i18n";
+import {
+  getPath,
+  metaOf,
+  phaseOf,
+  poolMetrics,
+  type ActionModalKind,
+  type ResourceDef,
+} from "./definitions";
+import { ActionForm, LogsPanel } from "./InspectDrawer";
+
+type DetailTab = "overview" | "edit" | "logs";
+
+function stripServerFields(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...obj };
+  delete out.status;
+  if (out.metadata && typeof out.metadata === "object" && !Array.isArray(out.metadata)) {
+    const m = { ...(out.metadata as Record<string, unknown>) };
+    delete m.managedFields;
+    delete m.resourceVersion;
+    delete m.uid;
+    delete m.generation;
+    delete m.creationTimestamp;
+    delete m.selfLink;
+    out.metadata = m;
+  }
+  return out;
+}
+
+export function ResourceDetailPage({
+  cluster,
+  def,
+  object: initialObject,
+  initialTab = "overview",
+  workspace,
+  readOnly = false,
+  onBack,
+  onChanged,
+  onOpenSandboxDebug,
+}: {
+  cluster: string;
+  def: ResourceDef;
+  object: Record<string, unknown>;
+  initialTab?: DetailTab;
+  workspace: string;
+  readOnly?: boolean;
+  onBack: () => void;
+  onChanged: () => void;
+  onOpenSandboxDebug?: (name: string, ns: string) => void;
+}) {
+  const { t, tRes, locale } = useI18n();
+  const zh = locale === "zh";
+  const resTitle = tRes(def.id, def.label);
+  const initMeta = metaOf(initialObject);
+  const name = initMeta.name;
+  const ns = def.namespaced ? initMeta.namespace || workspace || "" : "";
+
+  const [tab, setTab] = useState<DetailTab>(readOnly && initialTab === "edit" ? "overview" : initialTab);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [activeModal, setActiveModal] = useState<ActionModalKind | null>(null);
+  const [showRawJson, setShowRawJson] = useState(false);
+  const [jsonText, setJsonText] = useState("");
+  const [jsonDirty, setJsonDirty] = useState(false);
+  const [jsonError, setJsonError] = useState("");
+
+  const live = useAsync(
+    () => getKind(cluster, def.id, name, ns || undefined),
+    [cluster, def.id, name, ns],
+  );
+  const obj = live.data ?? initialObject;
+  const phase = phaseOf(obj);
+  const meta = metaOf(obj);
+  const dispRaw = getPath(obj, "spec.displayName");
+  const displayName =
+    typeof dispRaw === "string" && dispRaw.trim() && dispRaw.trim() !== name ? dispRaw.trim() : "";
+
+  useEffect(() => {
+    if (!jsonDirty) {
+      setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
+    }
+  }, [obj, jsonDirty]);
+
+  const runAction = useMutation(
+    async (req: { verb: string; body?: Record<string, unknown> }) =>
+      actKind(cluster, def.id, name, req.verb, req.body ?? {}, ns || undefined),
+    () => {
+      notify(zh ? `已执行操作 (${name})` : `Action applied to ${def.kind} ${name}`, "success");
+      setActiveModal(null);
+      live.reload();
+      onChanged();
+    },
+  );
+
+  const saveEdit = useMutation(
+    async (doc: Record<string, unknown>) => applyManifest(cluster, doc, ns || undefined),
+    () => {
+      notify(zh ? `已保存 ${name}` : `Saved ${def.kind} ${name}`, "success");
+      setJsonDirty(false);
+      live.reload();
+      onChanged();
+    },
+  );
+
+  const remove = useMutation(
+    () => deleteKind(cluster, def.id, name, ns || undefined),
+    () => {
+      notify(zh ? `已删除 ${name}` : `Deleted ${def.kind} ${name}`, "info");
+      onChanged();
+      onBack();
+    },
+  );
+
+  const handleApply = () => {
+    setJsonError("");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (err) {
+      setJsonError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      setJsonError("Manifest must be a JSON object.");
+      return;
+    }
+    const doc = parsed as Record<string, unknown>;
+    if (!doc.apiVersion) doc.apiVersion = def.apiVersion;
+    if (!doc.kind) doc.kind = def.kind;
+    saveEdit.run(`updated ${name}`, doc);
+  };
+
+  const visibleActions = (def.actions ?? []).filter((a) => !a.show || a.show(obj));
+  const conditions = Array.isArray(getPath(obj, "status.conditions"))
+    ? (getPath(obj, "status.conditions") as Array<{
+        type?: string;
+        status?: string;
+        reason?: string;
+        message?: string;
+        lastTransitionTime?: string;
+      }>)
+    : [];
+  const cliCommand = `kpctl get ${def.singular} ${name}${ns ? ` -w ${ns}` : ""} -c ${cluster}`;
+
+  const tabItems = [
+    {
+      id: "overview",
+      label: zh ? "基本信息" : "Basic Info",
+      active: tab === "overview",
+      onClick: () => setTab("overview"),
+    },
+    ...(def.hasLogs
+      ? [
+          {
+            id: "logs",
+            label: t("drawer.tabLogs"),
+            active: tab === "logs",
+            onClick: () => setTab("logs"),
+          },
+        ]
+      : []),
+    ...(!readOnly
+      ? [
+          {
+            id: "edit",
+            label: t("drawer.tabEdit"),
+            active: tab === "edit",
+            onClick: () => setTab("edit"),
+          },
+        ]
+      : []),
+  ];
+
+  const poolBoundSpecs = Array.isArray(getPath(obj, "spec.instanceTypes"))
+    ? (getPath(obj, "spec.instanceTypes") as unknown[]).map(String).filter(Boolean)
+    : [];
+  const poolNodeSelector =
+    getPath(obj, "spec.nodeSelector") && typeof getPath(obj, "spec.nodeSelector") === "object"
+      ? (getPath(obj, "spec.nodeSelector") as Record<string, string>)
+      : {};
+
+  return (
+    <div className="ve-create-page">
+      {/* Top Breadcrumb & Quick Actions Bar */}
+      <div className="ve-create-topbar">
+        <div className="row" style={{ gap: 10, minWidth: 0, flexWrap: "wrap" }}>
+          <button type="button" className="ve-create-back" onClick={onBack}>
+            <span aria-hidden="true">‹</span>
+            <span>{resTitle}</span>
+          </button>
+          <span className="ve-detail-breadcrumb-sep">/</span>
+          <span style={{ fontWeight: 600, fontSize: 15 }} className={displayName ? "" : "mono"}>
+            {displayName || name}
+          </span>
+          {displayName ? <span className="muted mono" style={{ fontSize: 12.5 }}>{name}</span> : null}
+          <button
+            type="button"
+            className="row-copy-btn"
+            title={`${t("common.copy")} "${name}"`}
+            onClick={() => void copyText(name, `${t("common.copy")}: "${name}"`)}
+          >
+            <CopyIcon />
+          </button>
+          {phase ? <StatusBadge phase={phase} /> : null}
+        </div>
+
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          {!readOnly
+            ? visibleActions.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={`btn btn-sm ${a.tone === "danger" ? "danger" : a.tone === "primary" ? "primary" : ""}`.trim()}
+                  disabled={runAction.pending}
+                  onClick={() => {
+                    if (a.modal) {
+                      setTab("overview");
+                      setActiveModal(activeModal === a.modal ? null : a.modal);
+                    } else {
+                      runAction.run(`${a.label.toLowerCase()} ${name}`, { verb: a.verb });
+                    }
+                  }}
+                >
+                  {a.label}
+                </button>
+              ))
+            : null}
+          {!readOnly && def.hasSandboxDebug && onOpenSandboxDebug ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onOpenSandboxDebug(name, ns)}
+            >
+              {t("common.debug")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void copyText(cliCommand, "Copied kpctl command")}
+            title={cliCommand}
+          >
+            <CopyIcon />
+            <span>CLI</span>
+          </button>
+          <button
+            type="button"
+            className="ve-refresh-btn"
+            onClick={() => live.reload()}
+            title={t("common.refresh")}
+            aria-label={t("common.refresh")}
+          >
+            <RefreshIcon spin={live.pending} />
+          </button>
+          {!readOnly ? (
+            !confirmDelete ? (
+              <button
+                type="button"
+                className="btn btn-sm danger"
+                onClick={() => setConfirmDelete(true)}
+              >
+                {t("common.delete")}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm danger"
+                  disabled={remove.pending}
+                  onClick={() => remove.run(`deleted ${name}`, undefined)}
+                >
+                  {remove.pending ? t("drawer.submitting") : t("common.confirm")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={remove.pending}
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  {t("common.cancel")}
+                </button>
+              </>
+            )
+          ) : null}
+        </div>
+      </div>
+
+      {/* Arco Sub-Tabs */}
+      <div className="ve-card-tabs" role="tablist" aria-label={`${def.kind} ${name}`}>
+        {tabItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={item.active}
+            className={`ve-card-tab ${item.active ? "active" : ""}`.trim()}
+            onClick={item.onClick}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Body */}
+      <div className="ve-create-scroll">
+        <div className="ve-create-shell">
+          {runAction.error ? (
+            <Notice kind="error" message="Action failed." hint={errorLine(runAction.error)} />
+          ) : null}
+          {remove.error ? (
+            <Notice kind="error" message="Delete failed." hint={errorLine(remove.error)} />
+          ) : null}
+
+          {tab === "overview" ? (
+            <>
+              {activeModal && !readOnly ? (
+                <section className="ve-create-section">
+                  <h3 className="ve-create-section-title">{t("drawer.actionsTitle")}</h3>
+                  <ActionForm
+                    cluster={cluster}
+                    modal={activeModal}
+                    obj={obj}
+                    busy={runAction.pending}
+                    onCancel={() => setActiveModal(null)}
+                    onSubmit={(verb, body, label) => runAction.run(label, { verb, body })}
+                  />
+                </section>
+              ) : null}
+
+              {/* Basic Information 3-column KV Card */}
+              <section className="ve-create-section">
+                <div className="ve-create-section-head">
+                  <h3 className="ve-create-section-title">{zh ? "基本信息" : "Basic Information"}</h3>
+                  <button
+                    type="button"
+                    className="ve-link-action"
+                    onClick={() => void copyText(JSON.stringify(obj, null, 2), "Copied full JSON")}
+                  >
+                    <CopyIcon />
+                    <span>{t("drawer.copyJson")}</span>
+                  </button>
+                </div>
+
+                <div className="ve-detail-kv-grid">
+                  <div className="ve-detail-kv-item">
+                    <span className="ve-detail-kv-label">{t("common.name")}</span>
+                    <span className="ve-detail-kv-value mono">{name}</span>
+                  </div>
+                  <div className="ve-detail-kv-item">
+                    <span className="ve-detail-kv-label">{t("common.status")}</span>
+                    <span className="ve-detail-kv-value">
+                      {phase ? <StatusBadge phase={phase} /> : "—"}
+                    </span>
+                  </div>
+                  <div className="ve-detail-kv-item">
+                    <span className="ve-detail-kv-label">{t("common.namespace")}</span>
+                    <span className="ve-detail-kv-value mono">{ns || t("cluster.scopeCluster")}</span>
+                  </div>
+                  <div className="ve-detail-kv-item">
+                    <span className="ve-detail-kv-label">{t("common.age")}</span>
+                    <span className="ve-detail-kv-value mono" title={meta.creationTimestamp ?? ""}>
+                      {timeAgo(meta.creationTimestamp)}
+                    </span>
+                  </div>
+                  <div className="ve-detail-kv-item">
+                    <span className="ve-detail-kv-label">API Version</span>
+                    <span className="ve-detail-kv-value mono">{def.apiVersion}</span>
+                  </div>
+                  {def.columns.map((col) => (
+                    <div key={col.label} className="ve-detail-kv-item">
+                      <span className="ve-detail-kv-label">{col.label}</span>
+                      <span
+                        className={`ve-detail-kv-value ${col.mono ? "mono" : ""}`.trim()}
+                        title={col.value(obj)}
+                      >
+                        {col.value(obj)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* ResourcePool Dedicated Capacity & Binding Panel */}
+              {def.id === "resourcepools" ? (() => {
+                const pm = poolMetrics(obj);
+                const healthyNodes = Number(getPath(obj, "status.healthyNodes") ?? pm.totalNodes) || 0;
+                const billing = String(getPath(obj, "spec.billingMode") ?? "subscription");
+                const selectorEntries = Object.entries(poolNodeSelector);
+                return (
+                  <section className="ve-create-section">
+                    <h3 className="ve-create-section-title">
+                      {zh ? "容量与规格治理" : "Capacity & Resource Spec Governance"}
+                    </h3>
+                    <div className="ve-detail-kv-grid" style={{ marginBottom: 14 }}>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "GPU 分配 / 总量" : "Allocated / Total GPU"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {pm.allocatedGPU} / {pm.totalGPU} ({zh ? "空闲" : "free"} {pm.freeGPU})
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "健康节点 / 总节点" : "Healthy / Total Nodes"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {healthyNodes} / {pm.totalNodes}
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "计费模式" : "Billing Mode"}</span>
+                        <span className="ve-detail-kv-value mono">{billing}</span>
+                      </div>
+                    </div>
+                    {pm.totalGPU > 0 ? (
+                      <div style={{ marginBottom: 14 }}>
+                        <Meter
+                          label={zh ? "GPU 利用率" : "GPU Utilization"}
+                          used={pm.allocatedGPU}
+                          total={pm.totalGPU}
+                        />
+                      </div>
+                    ) : null}
+                    <div className="ve-detail-kv-grid">
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "绑定资源规格" : "Bound ResourceSpecs"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {poolBoundSpecs.length > 0 ? (
+                            poolBoundSpecs.map((s) => <Pill key={s} label={s} tone="live" />)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "节点标签筛选" : "Node Selectors"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {selectorEntries.length > 0 ? (
+                            selectorEntries.map(([k, v]) => (
+                              <Pill key={k} label={`${k}=${v}`} />
+                            ))
+                          ) : (
+                            <span className="muted">{zh ? "全部节点" : "All nodes"}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                );
+              })() : null}
+
+              {/* Conditions Table */}
+              {conditions.length > 0 ? (
+                <section className="ve-create-section">
+                  <h3 className="ve-create-section-title">{t("drawer.conditionsTitle")}</h3>
+                  <div className="ve-table-box">
+                    <table className="mac-table">
+                      <thead>
+                        <tr>
+                          <th>Type</th>
+                          <th>Status</th>
+                          <th>Reason / Message</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {conditions.map((c, idx) => (
+                          <tr key={`${c.type ?? idx}`}>
+                            <td className="mono">{c.type ?? "—"}</td>
+                            <td>
+                              <Pill
+                                label={c.status ?? "Unknown"}
+                                tone={c.status === "True" ? "ready" : c.status === "False" ? "degraded" : ""}
+                              />
+                            </td>
+                            <td className="mono muted" style={{ whiteSpace: "normal" }}>
+                              {c.reason ? <strong>{c.reason}</strong> : null}
+                              {c.message ? ` ${c.message}` : ""}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ) : null}
+
+              {/* Collapsible Raw Spec / Status */}
+              <section className="ve-create-section">
+                <div className="ve-create-section-head" style={{ marginBottom: showRawJson ? 12 : 0 }}>
+                  <div>
+                    <h3 className="ve-create-section-title" style={{ marginBottom: 0 }}>
+                      {zh ? "声明式配置与状态 (Spec / Status)" : "Declarative Spec & Status"}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setShowRawJson((v) => !v)}
+                  >
+                    {showRawJson
+                      ? zh
+                        ? "收起 JSON"
+                        : "Hide JSON"
+                      : zh
+                        ? "展开完整 JSON"
+                        : "Show Full JSON"}
+                  </button>
+                </div>
+
+                {showRawJson ? (
+                  <div className="stack" style={{ gap: 12 }}>
+                    <div>
+                      <div className="eyebrow" style={{ marginBottom: 6 }}>
+                        spec
+                      </div>
+                      <pre className="json-preview mono">{JSON.stringify(obj.spec ?? {}, null, 2)}</pre>
+                    </div>
+                    {obj.status ? (
+                      <div>
+                        <div className="eyebrow" style={{ marginBottom: 6 }}>
+                          status
+                        </div>
+                        <pre className="json-preview mono">{JSON.stringify(obj.status, null, 2)}</pre>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </section>
+            </>
+          ) : tab === "logs" ? (
+            <section className="ve-create-section">
+              <LogsPanel cluster={cluster} kind={def.id} name={name} workspace={ns} />
+            </section>
+          ) : (
+            <section className="ve-create-section">
+              <div className="ve-create-section-head">
+                <div>
+                  <h3 className="ve-create-section-title">
+                    {zh ? "声明式配置 JSON (Server-Side Apply)" : "Manifest JSON (Server-Side Apply)"}
+                  </h3>
+                  <p className="ve-create-section-sub">
+                    {zh
+                      ? "修改后点击右下角「保存变更」通过 Server-Side Apply 生效。"
+                      : "Click Save Changes below to apply via Kubernetes Server-Side Apply."}
+                  </p>
+                </div>
+              </div>
+              {jsonError ? <Notice kind="error" message={jsonError} /> : null}
+              {saveEdit.error ? (
+                <Notice kind="error" message="Apply failed." hint={errorLine(saveEdit.error)} />
+              ) : null}
+              <textarea
+                className="code-area mono"
+                rows={24}
+                spellCheck={false}
+                value={jsonText}
+                disabled={saveEdit.pending}
+                onChange={(ev) => {
+                  setJsonText(ev.target.value);
+                  setJsonDirty(true);
+                }}
+              />
+            </section>
+          )}
+        </div>
+      </div>
+
+      {tab === "edit" && !readOnly ? (
+        <footer className="ve-create-footer">
+          <button
+            type="button"
+            className="btn"
+            disabled={saveEdit.pending}
+            onClick={() => {
+              setJsonDirty(false);
+              setJsonText(JSON.stringify(stripServerFields(obj), null, 2));
+              setJsonError("");
+            }}
+          >
+            {t("drawer.reset")}
+          </button>
+          <div className="row" style={{ gap: 10 }}>
+            <button type="button" className="btn" disabled={saveEdit.pending} onClick={() => setTab("overview")}>
+              {t("common.cancel")}
+            </button>
+            <button type="button" className="btn primary" disabled={saveEdit.pending} onClick={handleApply}>
+              {saveEdit.pending ? t("drawer.submitting") : t("drawer.saveChanges")}
+            </button>
+          </div>
+        </footer>
+      ) : null}
+    </div>
+  );
+}

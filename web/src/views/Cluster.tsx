@@ -48,8 +48,8 @@ import {
   poolMetrics,
   type ResourceDef,
 } from "../resources/definitions";
-import { CreateDrawer } from "../resources/CreateDrawer";
-import { InspectDrawer } from "../resources/InspectDrawer";
+import { ResourceCreatePage } from "../resources/ResourceCreatePage";
+import { ResourceDetailPage } from "../resources/ResourceDetailPage";
 import { ResourcePoolCreatePage } from "../resources/ResourcePoolCreatePage";
 import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
@@ -362,6 +362,46 @@ function ResourceManager({
     );
   }
 
+  if (creating && canMutate) {
+    return (
+      <ResourceCreatePage
+        cluster={cluster.name}
+        def={def}
+        workspace={workspace}
+        workspaces={fleet.workspaces}
+        onCancel={() => setCreating(false)}
+        onCreated={handleCreated}
+      />
+    );
+  }
+
+  if (inspecting) {
+    return (
+      <>
+        <ResourceDetailPage
+          cluster={cluster.name}
+          def={def}
+          object={inspecting.object}
+          initialTab={inspecting.tab}
+          workspace={workspace}
+          readOnly={!canMutate}
+          onBack={() => setInspecting(null)}
+          onChanged={changed}
+          onOpenSandboxDebug={(name, ns) => setDebugging({ name, ns })}
+        />
+        {debugging ? (
+          <SandboxDrawer
+            cluster={cluster.name}
+            workspace={debugging.ns || workspace}
+            claim={debugging.name}
+            onClose={() => setDebugging(null)}
+            onChanged={changed}
+          />
+        ) : null}
+      </>
+    );
+  }
+
   return (
     <div className="pane-scroll">
       <PageHeader
@@ -514,31 +554,6 @@ function ResourceManager({
           </>
         )}
       </div>
-
-      {creating && canMutate && !isFullPageWorkload(def.id) ? (
-        <CreateDrawer
-          cluster={cluster.name}
-          def={def}
-          workspace={workspace}
-          workspaces={fleet.workspaces}
-          onClose={() => setCreating(false)}
-          onCreated={handleCreated}
-        />
-      ) : null}
-
-      {inspecting ? (
-        <InspectDrawer
-          cluster={cluster.name}
-          def={def}
-          object={inspecting.object}
-          initialTab={inspecting.tab}
-          workspace={workspace}
-          readOnly={!canMutate}
-          onClose={() => setInspecting(null)}
-          onChanged={changed}
-          onOpenSandboxDebug={(name, ns) => setDebugging({ name, ns })}
-        />
-      ) : null}
 
       {debugging ? (
         <SandboxDrawer

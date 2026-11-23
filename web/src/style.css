@@ -4310,6 +4310,43 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
+/* ---- Volcengine MLP Full-Page Resource Detail --------------------------- */
+
+.ve-detail-breadcrumb-sep {
+  color: var(--mute);
+  font-size: 14px;
+}
+
+.ve-detail-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 24px;
+}
+
+.ve-detail-kv-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ve-detail-kv-label {
+  font-size: 12px;
+  color: var(--mute);
+}
+
+.ve-detail-kv-value {
+  font-size: 13.5px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+@media (max-width: 900px) {
+  .ve-detail-kv-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ---- Responsive Breakpoints --------------------------------------------- */
 
 /* Workspace Detail Improved Layout */

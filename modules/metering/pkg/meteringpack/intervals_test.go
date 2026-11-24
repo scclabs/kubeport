@@ -229,6 +229,29 @@ func TestRecordNameForStorageWithoutSubjectName(t *testing.T) {
 	}
 }
 
+func TestRecordNameSeparatesInstanceTypeAndResourcePool(t *testing.T) {
+	specA := meteringv1alpha1.UsageRecordSpec{
+		Workspace: "acme", WorkloadKind: "RLJob", WorkloadName: "ppo",
+		Metric: meteringv1alpha1.MetricGPUHour, InstanceType: "gpu-4090-1x", ResourcePool: "rollout-pool",
+		WindowStart: metav1.NewTime(t0),
+	}
+	specB := specA
+	specB.InstanceType = "gpu-h800-8x"
+	specB.ResourcePool = "trainer-pool"
+
+	nameA := RecordNameForCluster(&specA, "c1")
+	nameB := RecordNameForCluster(&specB, "c1")
+	if nameA == nameB {
+		t.Fatalf("distinct pool/instanceType specs collided on record name %q", nameA)
+	}
+	if len(nameA) > MaxNameLength || len(nameB) > MaxNameLength {
+		t.Fatalf("record names exceed %d chars: %q / %q", MaxNameLength, nameA, nameB)
+	}
+	if a, b := RecordName(&specA), RecordNameForCluster(&specA, ""); a != b {
+		t.Fatalf("RecordName (%q) must equal RecordNameForCluster with empty cluster (%q)", a, b)
+	}
+}
+
 func TestResourceUnits(t *testing.T) {
 	if got := ResourceUnits(res(map[corev1.ResourceName]string{corev1.ResourceCPU: "500m"}), meteringv1alpha1.MetricCPUHour); got != 500 {
 		t.Fatalf("500m cpu units = %d", got)

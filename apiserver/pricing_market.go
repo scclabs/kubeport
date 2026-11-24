@@ -795,14 +795,26 @@ func canonicalGPUModel(raw string) string {
 		return "V100"
 	case strings.Contains(compact, "A40"):
 		return "A40"
-	case strings.Contains(compact, "T4"):
+	case hasAlnumToken(up, "T4"):
 		return "T4"
 	case strings.Contains(compact, "A10"):
 		return "A10"
-	case strings.Contains(compact, "L4"):
+	case hasAlnumToken(up, "L4"):
 		return "L4"
 	}
 	return ""
+}
+
+func hasAlnumToken(up, token string) bool {
+	fields := strings.FieldsFunc(up, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < '0' || r > '9')
+	})
+	for _, f := range fields {
+		if f == token {
+			return true
+		}
+	}
+	return false
 }
 
 type existingInstanceSpec struct {

@@ -481,3 +481,61 @@ func TestSamplePropagatesExternalLabelsToUsageRecord(t *testing.T) {
 		t.Fatalf("UsageRecord externalLabels = %+v, want order_id=ord-2026-001 cost_center=ai-lab", gpu.Spec.ExternalLabels)
 	}
 }
+
+func TestPodMeterReconcilerPreservesActiveGangSiblings(t *testing.T) {
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	now := start.Add(30 * time.Minute)
+
+	pod0 := collectedPod(start)
+	pod0.Name = "llama-0"
+	pod0.UID = "uid-0"
+	pod0.Finalizers = []string{wellknown.FinalizerMetering}
+	pod0.Status.Phase = corev1.PodSucceeded
+	pod0.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: "main",
+		State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(start.Add(15 * time.Minute))},
+		},
+	}}
+
+	pod1 := collectedPod(start)
+	pod1.Name = "llama-1"
+	pod1.UID = "uid-1"
+	pod1.Status.Phase = corev1.PodRunning
+
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(pod0, pod1).Build()
+	r := &PodMeterReconciler{
+		Client:    cl,
+		Collector: &Collector{Client: cl, Cluster: "c1", Now: func() time.Time { return now }},
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod0)}); err != nil {
+		t.Fatalf("reconcile terminating gang sibling: %v", err)
+	}
+	recs := recordsByKey(t, cl)
+	gpu := recs[recordKey(meteringv1alpha1.MetricGPUHour, start)]
+	// pod0 held 8 GPUs for 0.25h (2) + pod1 held 8 GPUs for 0.5h (4) = 6 gpu-hours; WindowEnd must advance to now.
+	if gpu.Spec.Quantity != "6" || gpu.Spec.WindowEnd == nil || !gpu.Spec.WindowEnd.Time.Equal(now) {
+		t.Fatalf("unexpected gang settled GPU record: %+v", gpu.Spec)
+	}
+}
+
+func TestCollectorSampleBoundsLookbackTo48Hours(t *testing.T) {
+	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	now := start.Add(120 * time.Hour)
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	pod := collectedPod(start)
+	c := newCollector(t, &now, pod, ws)
+	if err := c.Sample(context.Background()); err != nil {
+		t.Fatalf("sample: %v", err)
+	}
+	var list meteringv1alpha1.UsageRecordList
+	if err := c.Client.List(context.Background(), &list); err != nil {
+		t.Fatal(err)
+	}
+	minAllowed := now.Add(-48 * time.Hour).UTC().Truncate(time.Hour)
+	for i := range list.Items {
+		if list.Items[i].Spec.WindowStart.Time.Before(minAllowed) {
+			t.Fatalf("collector scanned past 48h cap: got WindowStart %s < %s", list.Items[i].Spec.WindowStart.Time, minAllowed)
+		}
+	}
+}

@@ -335,3 +335,48 @@ func TestDedicatedGatewayObservations(t *testing.T) {
 		t.Fatalf("pending dedicated SSHGateway must not be billed: %+v", o)
 	}
 }
+
+func TestStorageAndGatewayObservationHardening(t *testing.T) {
+	// Projected shared & public PVCs and kubeport-system PVCs must not bill tenants.
+	for _, name := range []string{"kp-sharedvolume-datasets", "kp-publicdata-imagenet"} {
+		pvc := boundPVC("acme", "500Gi")
+		pvc.Name = name
+		if o := storageObservation(pvc, sampleTime); !o.Subject.Empty() {
+			t.Fatalf("projected shared/public PVC %s billed tenant: %+v", name, o)
+		}
+	}
+	sysPVC := boundPVC(wellknown.SystemNamespace, "50Gi")
+	if o := storageObservation(sysPVC, sampleTime); !o.Subject.Empty() {
+		t.Fatalf("kubeport-system PVC must not bill: %+v", o)
+	}
+	spoofPVC := boundPVC("acme", "100Gi")
+	spoofPVC.Namespace = "evil-ns"
+	if o := storageObservation(spoofPVC, sampleTime); !o.Subject.Empty() {
+		t.Fatalf("cross-namespace workspace-labeled PVC must not bill: %+v", o)
+	}
+
+	// Gateway billing starts at Ready/Programmed transition time, not CreationTimestamp.
+	readyAt := sampleTime.Add(-20 * time.Minute)
+	dedHTTP := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "acme-http",
+			CreationTimestamp: metav1.NewTime(sampleTime.Add(-2 * time.Hour)),
+		},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			TenancyMode: gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:   "acme",
+		},
+		Status: gatewayv1alpha1.HTTPGatewayStatus{
+			Phase: wellknown.PhaseRunning,
+			Conditions: []metav1.Condition{{
+				Type:               "Programmed",
+				Status:             metav1.ConditionTrue,
+				LastTransitionTime: metav1.NewTime(readyAt),
+			}},
+		},
+	}
+	ho := httpGatewayObservation(dedHTTP, sampleTime)
+	if len(ho.Intervals) != 1 || !ho.Intervals[0].Start.Equal(readyAt) {
+		t.Fatalf("expected gateway billing start at %s, got %+v", readyAt, ho.Intervals)
+	}
+}

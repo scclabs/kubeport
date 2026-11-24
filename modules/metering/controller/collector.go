@@ -226,6 +226,9 @@ func (c *Collector) Sample(ctx context.Context) error {
 			// not a reason to rewrite a number already published.
 			continue
 		}
+		if minStart := meteringpack.PeriodStart(now.Add(-48 * time.Hour)); first.Before(minStart) {
+			first = minStart
+		}
 		for _, period := range meteringpack.PeriodsBetween(first, now) {
 			if err := c.settle(ctx, cluster, obs, period, now, owned); err != nil {
 				failures = append(failures, err)

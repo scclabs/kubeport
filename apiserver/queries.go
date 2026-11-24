@@ -122,8 +122,8 @@ func resolveWorkspace(p *identity.Principal, named string) string {
 
 // usage sums UsageRecords for one workspace on this cluster.
 func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to string) (*usageTotals, error) {
-	if len(p.Workspaces) > 0 && ws == "" {
-		return nil, badRequest("workspace is required for a workspace-scoped credential", "pass ?workspace= or X-Kubeport-Workspace")
+	if !p.IsPlatformAdmin() && ws == "" {
+		return nil, badRequest("workspace is required for a non-admin credential", "pass ?workspace= or X-Kubeport-Workspace")
 	}
 	if err := p.Authorize(ws); err != nil {
 		return nil, forbidden(err.Error())
@@ -153,10 +153,11 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 			continue
 		}
 		for _, t := range views[i].Totals {
-			acc, ok := sum[t.Metric]
+			metricKey := t.Metric + "\x00" + t.Currency
+			acc, ok := sum[metricKey]
 			if !ok {
 				acc = &metricTotal{Metric: t.Metric, Currency: t.Currency}
-				sum[t.Metric] = acc
+				sum[metricKey] = acc
 			}
 			acc.Quantity = addDecimal(acc.Quantity, t.Quantity)
 			if t.Amount != "" {
@@ -196,7 +197,12 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 	for _, t := range sum {
 		out.Totals = append(out.Totals, *t)
 	}
-	sort.Slice(out.Totals, func(i, j int) bool { return out.Totals[i].Metric < out.Totals[j].Metric })
+	sort.Slice(out.Totals, func(i, j int) bool {
+		if out.Totals[i].Metric != out.Totals[j].Metric {
+			return out.Totals[i].Metric < out.Totals[j].Metric
+		}
+		return out.Totals[i].Currency < out.Totals[j].Currency
+	})
 	for _, sp := range bySpec {
 		out.ByInstanceType = append(out.ByInstanceType, *sp)
 	}

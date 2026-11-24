@@ -141,11 +141,9 @@ func TestMultiContextRouting(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
-			case "/api/v1/clusters":
+			case "/api/v1/overview":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"items": []map[string]any{
-						{"name": clusterName, "connected": true},
-					},
+					"cluster": map[string]any{"name": clusterName, "ready": true},
 				})
 			default:
 				http.NotFound(w, r)
@@ -178,9 +176,9 @@ func TestMultiContextRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cluster list (bj default): %v", err)
 	}
-	items, _ := out["items"].([]any)
-	if len(items) != 1 || items[0].(map[string]any)["name"] != "gpu-bj-1" {
-		t.Fatalf("default context clusters = %+v", out)
+	cl, _ := out["cluster"].(map[string]any)
+	if cl["name"] != "gpu-bj-1" {
+		t.Fatalf("default context cluster = %+v", out)
 	}
 
 	// Per-command --context sh hits shSrv with sh API key.
@@ -188,9 +186,9 @@ func TestMultiContextRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cluster list (--context sh): %v", err)
 	}
-	items, _ = out["items"].([]any)
-	if len(items) != 1 || items[0].(map[string]any)["name"] != "gpu-sh-1" {
-		t.Fatalf("--context sh clusters = %+v", out)
+	cl, _ = out["cluster"].(map[string]any)
+	if cl["name"] != "gpu-sh-1" {
+		t.Fatalf("--context sh cluster = %+v", out)
 	}
 
 	// Unknown --context fails fast before hitting any server.

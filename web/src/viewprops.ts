@@ -18,7 +18,6 @@ export interface WorkspaceSummary {
 }
 
 export interface Telemetry {
-  cluster?: string;
   podsRunning?: number;
   podsTotal?: number;
   gpusUsed?: number;
@@ -38,7 +37,7 @@ export interface ShellControls {
 }
 
 export interface Fleet {
-  clusters: Cluster[];
+  cluster?: Cluster;
   version?: VersionInfo;
   whoami?: Whoami;
   capabilities: RoleCapabilities;

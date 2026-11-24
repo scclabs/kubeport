@@ -46,7 +46,6 @@ function stripServerFields(obj: Record<string, unknown>): Record<string, unknown
 }
 
 export function ResourceDetailPage({
-  cluster,
   def,
   object: initialObject,
   initialTab = "overview",
@@ -56,7 +55,6 @@ export function ResourceDetailPage({
   onChanged,
   onOpenSandboxDebug,
 }: {
-  cluster: string;
   def: ResourceDef;
   object: Record<string, unknown>;
   initialTab?: DetailTab;
@@ -82,8 +80,8 @@ export function ResourceDetailPage({
   const [jsonError, setJsonError] = useState("");
 
   const live = useAsync(
-    () => getKind(cluster, def.id, name, ns || undefined),
-    [cluster, def.id, name, ns],
+    () => getKind(def.id, name, ns || undefined),
+    [def.id, name, ns],
   );
   const obj = live.data ?? initialObject;
   const phase = phaseOf(obj);
@@ -100,7 +98,7 @@ export function ResourceDetailPage({
 
   const runAction = useMutation(
     async (req: { verb: string; body?: Record<string, unknown> }) =>
-      actKind(cluster, def.id, name, req.verb, req.body ?? {}, ns || undefined),
+      actKind(def.id, name, req.verb, req.body ?? {}, ns || undefined),
     () => {
       notify(zh ? `已执行操作 (${name})` : `Action applied to ${def.kind} ${name}`, "success");
       setActiveModal(null);
@@ -110,7 +108,7 @@ export function ResourceDetailPage({
   );
 
   const saveEdit = useMutation(
-    async (doc: Record<string, unknown>) => applyManifest(cluster, doc, ns || undefined),
+    async (doc: Record<string, unknown>) => applyManifest(doc, ns || undefined),
     () => {
       notify(zh ? `已保存 ${name}` : `Saved ${def.kind} ${name}`, "success");
       setJsonDirty(false);
@@ -120,7 +118,7 @@ export function ResourceDetailPage({
   );
 
   const remove = useMutation(
-    () => deleteKind(cluster, def.id, name, ns || undefined),
+    () => deleteKind(def.id, name, ns || undefined),
     () => {
       notify(zh ? `已删除 ${name}` : `Deleted ${def.kind} ${name}`, "info");
       onChanged();
@@ -157,7 +155,7 @@ export function ResourceDetailPage({
         lastTransitionTime?: string;
       }>)
     : [];
-  const cliCommand = `kpctl get ${def.singular} ${name}${ns ? ` -w ${ns}` : ""} -c ${cluster}`;
+  const cliCommand = `kpctl get ${def.singular} ${name}${ns ? ` -w ${ns}` : ""}`;
 
   const tabItems = [
     {
@@ -334,7 +332,6 @@ export function ResourceDetailPage({
                 <section className="ve-create-section">
                   <h3 className="ve-create-section-title">{t("drawer.actionsTitle")}</h3>
                   <ActionForm
-                    cluster={cluster}
                     modal={activeModal}
                     obj={obj}
                     busy={runAction.pending}
@@ -543,7 +540,7 @@ export function ResourceDetailPage({
             </>
           ) : tab === "logs" ? (
             <section className="ve-create-section">
-              <LogsPanel cluster={cluster} kind={def.id} name={name} workspace={ns} />
+              <LogsPanel kind={def.id} name={name} workspace={ns} />
             </section>
           ) : (
             <section className="ve-create-section">

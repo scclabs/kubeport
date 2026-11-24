@@ -74,20 +74,9 @@ func (s *Server) OIDCCallbackHandler(w http.ResponseWriter, r *http.Request) { s
 // ApplyHandler runs a server-side apply of one manifest.
 func (s *Server) ApplyHandler(w http.ResponseWriter, r *http.Request) { s.apply(w, r) }
 
-// ListClustersHandler returns the local cluster entry.
-func (s *Server) ListClustersHandler(w http.ResponseWriter, r *http.Request) { s.listClusters(w, r) }
-
-// GetClusterHandler returns the local cluster.
-func (s *Server) GetClusterHandler(w http.ResponseWriter, r *http.Request) { s.getCluster(w, r) }
-
-// ClusterOverviewHandler summarizes the cluster for the console's landing card.
-func (s *Server) ClusterOverviewHandler(w http.ResponseWriter, r *http.Request) {
-	s.clusterOverview(w, r)
-}
-
-// ClusterInventoryHandler is per-flavor startable capacity for the named cluster.
-func (s *Server) ClusterInventoryHandler(w http.ResponseWriter, r *http.Request) {
-	s.clusterInventory(w, r)
+// OverviewHandler returns single-cluster overview and running pod counts.
+func (s *Server) OverviewHandler(w http.ResponseWriter, r *http.Request) {
+	s.overview(w, r)
 }
 
 // InventoryHandler returns per-flavor startable capacity for the local cluster.
@@ -155,13 +144,7 @@ func (s *Server) V1CollectionHandler(w http.ResponseWriter, r *http.Request) {
 	s.v1Collection(w, r)
 }
 
-// HandleClusterKindHandler routes /clusters/{cluster}/kinds/{kind}[/{name}]
-// by folding path segments into the headers the shared handler already reads.
-func (s *Server) HandleClusterKindHandler(w http.ResponseWriter, r *http.Request) {
-	s.handleClusterKind(w, r)
-}
-
-// ActiveClusterHandler routes /{kind}[/{name}] against the caller's cluster.
-func (s *Server) ActiveClusterHandler(w http.ResponseWriter, r *http.Request) {
-	s.handleActiveClusterAPI(w, r)
+// KindAPIHandler routes /{kind}[/{name}] against the local cluster.
+func (s *Server) KindAPIHandler(w http.ResponseWriter, r *http.Request) {
+	s.handleKindAPI(w, r)
 }

@@ -41,7 +41,6 @@ type UserFilter = "all" | "active" | "disabled" | "platform_admin" | "user";
 export function UsersView({ fleet, workspace }: ViewProps) {
   const { t, tRole } = useI18n();
   const caps = fleet.capabilities;
-  const primaryCluster = (fleet.clusters.find((c) => c.ready) ?? fleet.clusters[0])?.name ?? "";
 
   if (!caps.canManageUsers) {
     return (
@@ -59,8 +58,8 @@ export function UsersView({ fleet, workspace }: ViewProps) {
               className="btn primary"
               onClick={() =>
                 navigate(
-                  primaryCluster
-                    ? { view: "cluster", cluster: primaryCluster, tab: "devboxes" }
+                  fleet.cluster
+                    ? { view: "resource", tab: "devboxes" }
                     : { view: "overview" },
                 )
               }

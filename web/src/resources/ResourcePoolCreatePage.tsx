@@ -53,12 +53,10 @@ const BILLING_MODES = [
 ] as const;
 
 export function ResourcePoolCreatePage({
-  cluster,
   fleet,
   onCancel,
   onCreated,
 }: {
-  cluster: string;
   fleet: Fleet;
   onCancel: () => void;
   onCreated: (created?: ProjectedObject & Record<string, unknown>) => void;
@@ -92,7 +90,7 @@ export function ResourcePoolCreatePage({
   useEffect(() => {
     let live = true;
     setLoadingSpecs(true);
-    listFull(cluster, "instancetypes")
+    listFull("instancetypes")
       .then((list) => {
         if (!live) return;
         const parsed: SpecCardItem[] = list
@@ -131,7 +129,7 @@ export function ResourcePoolCreatePage({
     return () => {
       live = false;
     };
-  }, [cluster]);
+  }, []);
 
   const resourceSpecs = useMemo(() => specs.filter((s) => s.isResourceSpec), [specs]);
   const visibleSpecs = useMemo(() => {
@@ -198,7 +196,7 @@ export function ResourcePoolCreatePage({
   };
 
   const submitMutation = useMutation(
-    async (payload: Record<string, unknown>) => createKind(cluster, "resourcepools", payload),
+    async (payload: Record<string, unknown>) => createKind("resourcepools", payload),
     (created) => {
       notify(
         zh ? `已创建资源组 ${name.trim() || created.name}` : `Created ResourcePool ${name.trim() || created.name}`,

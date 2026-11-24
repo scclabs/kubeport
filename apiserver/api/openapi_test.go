@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/scclabs/kubeport/pkg/kinds"
@@ -121,19 +122,33 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		}
 	}
 
-	// ClusterList must reference ClusterListItem, not ManagedCluster.
-	clItems := schemas["ClusterList"].(map[string]any)["properties"].(map[string]any)["items"].(map[string]any)["items"].(map[string]any)
-	if clItems["$ref"] != "#/components/schemas/ClusterListItem" {
-		t.Errorf("ClusterList items ref = %v, want #/components/schemas/ClusterListItem", clItems["$ref"])
-	}
-	if _, ok := schemas["ClusterListItem"]; !ok {
-		t.Error("ClusterListItem schema missing from components.schemas")
+	// Ensure single-cluster routes omit /clusters path prefixes and cluster parameters.
+	for pathStr, rawMethods := range paths {
+		if strings.Contains(pathStr, "/clusters") {
+			t.Errorf("OpenAPI path %q must not include /clusters in single-cluster architecture", pathStr)
+		}
+		methods, _ := rawMethods.(map[string]any)
+		for _, rawOp := range methods {
+			op, _ := rawOp.(map[string]any)
+			params, _ := op["parameters"].([]any)
+			for _, rawParam := range params {
+				pm, _ := rawParam.(map[string]any)
+				name, _ := pm["name"].(string)
+				if name == "cluster" || name == HeaderCluster {
+					t.Errorf("OpenAPI path %q must not advertise multi-cluster parameter %q", pathStr, name)
+				}
+			}
+		}
 	}
 
-	// Verify /v1 JWKS, AIP STS, meteringRecords, users, and pricing are documented.
+	// Verify /v1 and /api/v1 single-cluster overview, inventory, STS, meteringRecords, users, and pricing.
 	for _, p := range []string{
 		"/.well-known/jwks.json",
 		"/v1/.well-known/jwks.json",
+		"/v1/overview",
+		"/api/v1/overview",
+		"/v1/inventory",
+		"/api/v1/inventory",
 		"/v1/sts/token",
 		"/v1/iam:mintScopedToken",
 		"/v1/metering/records",
@@ -147,7 +162,7 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 			t.Errorf("expected path %s missing from OpenAPI", p)
 		}
 	}
-	for _, s := range []string{"User", "SpecPrice", "MeteringRecord", "MeteringPage"} {
+	for _, s := range []string{"SystemOverview", "Inventory", "User", "SpecPrice", "MeteringRecord", "MeteringPage"} {
 		if _, ok := schemas[s]; !ok {
 			t.Errorf("expected schema %s missing from components.schemas", s)
 		}

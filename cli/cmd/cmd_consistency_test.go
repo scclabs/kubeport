@@ -265,12 +265,9 @@ func TestSSHKeyAddAndClusterStatusSingleCluster(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sshkeys":
 			_ = json.NewDecoder(r.Body).Decode(&sshBody)
 			_, _ = io.WriteString(w, `{"metadata":{"name":"alice-1234"}}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/clusters":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/overview":
 			clusterPaths = append(clusterPaths, r.URL.Path)
-			_, _ = io.WriteString(w, `{"items":[{"name":"local"}]}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/clusters/local":
-			clusterPaths = append(clusterPaths, r.URL.Path)
-			_, _ = io.WriteString(w, `{"name":"local","ready":true}`)
+			_, _ = io.WriteString(w, `{"cluster":{"name":"local","ready":true}}`)
 		default:
 			_, _ = io.WriteString(w, `{}`)
 		}
@@ -295,7 +292,7 @@ func TestSSHKeyAddAndClusterStatusSingleCluster(t *testing.T) {
 	if err := clCmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("cluster status single-cluster fallback: %v", err)
 	}
-	if len(clusterPaths) != 2 || clusterPaths[0] != "/api/v1/clusters" || clusterPaths[1] != "/api/v1/clusters/local" {
+	if len(clusterPaths) != 1 || clusterPaths[0] != "/api/v1/overview" {
 		t.Fatalf("unexpected cluster status paths: %+v", clusterPaths)
 	}
 }

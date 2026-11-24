@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo } from "react";
 import {
-  clusterInventory,
+  getInventory,
   listFull,
   type FlavorAvailability,
 } from "../api";
@@ -41,17 +41,17 @@ interface WorkloadRow {
 
 export function OverviewView({ fleet, workspace }: ViewProps) {
   const { t, tRes, locale } = useI18n();
-  const cluster = fleet.clusters[0];
+  const cluster = fleet.cluster;
   const clusterName = cluster?.name ?? fleet.version?.cluster ?? "";
   const scopedWs = workspace || undefined;
   const needsWorkspace = !workspace && !fleet.capabilities.canViewAllScopes;
 
   const pools = useAsync(
-    () => (clusterName ? listFull(clusterName, "resourcepools") : Promise.resolve([])),
+    () => (clusterName ? listFull("resourcepools") : Promise.resolve([])),
     [clusterName],
   );
   const inventory = useAsync(
-    () => (clusterName ? clusterInventory(clusterName) : Promise.resolve(undefined)),
+    () => (clusterName ? getInventory() : Promise.resolve(undefined)),
     [clusterName],
   );
   const workloads = useAsync(async () => {
@@ -59,9 +59,9 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
       return { devboxes: [], trainjobs: [], inferservices: [] };
     }
     const [devRes, trainRes, inferRes] = await Promise.allSettled([
-      listFull(clusterName, "devboxes", scopedWs),
-      listFull(clusterName, "trainjobs", scopedWs),
-      listFull(clusterName, "inferservices", scopedWs),
+      listFull("devboxes", scopedWs),
+      listFull("trainjobs", scopedWs),
+      listFull("inferservices", scopedWs),
     ]);
     return {
       devboxes: devRes.status === "fulfilled" ? devRes.value : [],
@@ -170,7 +170,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   };
 
   const tabLink = (tab: string) =>
-    href({ view: "cluster", cluster: clusterName, tab, workspace: scopedWs });
+    href({ view: "resource", tab, workspace: scopedWs });
 
   const quickEntries = [
     {

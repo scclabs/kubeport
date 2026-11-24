@@ -262,35 +262,43 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 		t.Fatalf("version = %+v", ver)
 	}
 
-	// 2. /api/v1/clusters returns the single local cluster with discovered k8s version.
-	var clusters struct {
-		Items []ListItem `json:"items"`
-		Total int        `json:"total"`
-	}
-	getJSON(t, srv, "/api/v1/clusters", testSecret, &clusters)
-	if clusters.Total != 1 || len(clusters.Items) != 1 {
-		t.Fatalf("clusters = %+v, want 1 item", clusters)
-	}
-	cl := clusters.Items[0]
-	if cl.Name != "gpu-bj-1" || cl.DisplayName != "Beijing GPU" || cl.Region != "cn-north" || !cl.Ready {
-		t.Fatalf("unexpected local cluster item: %+v", cl)
-	}
-	if cl.KubernetesVersion != "v1.31.2" {
-		t.Fatalf("KubernetesVersion = %q, want v1.31.2", cl.KubernetesVersion)
-	}
-
-	if st, _ := getStatus(t, srv, "/api/v1/clusters/unknown", testSecret); st != http.StatusNotFound {
-		t.Fatalf("unknown cluster status = %d, want 404", st)
-	}
-
-	// 3. /api/v1/clusters/{name}/overview returns cluster + pod counts.
+	// 2. /v1/overview and /api/v1/overview return local cluster + discovered k8s version + pod counts.
 	var overview struct {
 		Cluster ListItem       `json:"cluster"`
 		Pods    map[string]int `json:"pods"`
 	}
-	getJSON(t, srv, "/api/v1/clusters/gpu-bj-1/overview", testSecret, &overview)
-	if overview.Cluster.Name != "gpu-bj-1" || overview.Pods["running"] != 1 || overview.Pods["total"] != 2 {
-		t.Fatalf("overview = %+v", overview)
+	getJSON(t, srv, "/api/v1/overview", testSecret, &overview)
+	cl := overview.Cluster
+	if cl.Name != "gpu-bj-1" || cl.DisplayName != "Beijing GPU" || cl.Region != "cn-north" || !cl.Ready {
+		t.Fatalf("unexpected local cluster overview: %+v", cl)
+	}
+	if cl.KubernetesVersion != "v1.31.2" {
+		t.Fatalf("KubernetesVersion = %q, want v1.31.2", cl.KubernetesVersion)
+	}
+	if overview.Pods["running"] != 1 || overview.Pods["total"] != 2 {
+		t.Fatalf("overview pods = %+v", overview.Pods)
+	}
+	var v1Overview struct {
+		Cluster ListItem `json:"cluster"`
+	}
+	getJSON(t, srv, "/v1/overview", testSecret, &v1Overview)
+	if v1Overview.Cluster.Name != "gpu-bj-1" {
+		t.Fatalf("v1 overview = %+v", v1Overview)
+	}
+
+	// Legacy /clusters/* HTTP routes are removed.
+	for _, removed := range []string{
+		"/api/v1/clusters",
+		"/api/v1/clusters/gpu-bj-1",
+		"/api/v1/clusters/gpu-bj-1/overview",
+		"/api/v1/clusters/gpu-bj-1/inventory",
+		"/api/v1/clusters/gpu-bj-1/kinds/devboxes",
+		"/v1/clusters",
+		"/v1/clusters/gpu-bj-1/overview",
+	} {
+		if st, _ := getStatus(t, srv, removed, testSecret); st != http.StatusNotFound && st != http.StatusBadRequest {
+			t.Fatalf("removed cluster path %s returned status %d, want 404/400", removed, st)
+		}
 	}
 
 	// 4. Kind requests without X-Kubeport-Cluster route to local cluster with impersonation.
@@ -315,14 +323,16 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 		t.Fatalf("wrong cluster kind query status = %d, want 404", st)
 	}
 
-	// 5. Inventory and metering work directly against local cluster CRDs.
+	// 5. Inventory and metering work directly against single-cluster /inventory routes.
 	var inv inventoryView
-	getJSON(t, srv, "/api/v1/clusters/gpu-bj-1/inventory", testSecret, &inv)
+	getJSON(t, srv, "/api/v1/inventory", testSecret, &inv)
 	if !inv.Synced || onlyFlavor(t, inv) != "h100-8" {
-		t.Fatalf("inventory = %+v", inv)
+		t.Fatalf("api inventory = %+v", inv)
 	}
-	if st, _ := getStatus(t, srv, "/api/v1/clusters/other/inventory", testSecret); st != http.StatusNotFound {
-		t.Fatalf("unknown cluster inventory status = %d, want 404", st)
+	var v1Inv inventoryView
+	getJSON(t, srv, "/v1/inventory", testSecret, &v1Inv)
+	if !v1Inv.Synced || onlyFlavor(t, v1Inv) != "h100-8" {
+		t.Fatalf("v1 inventory = %+v", v1Inv)
 	}
 	var meter usageTotals
 	getJSON(t, srv, "/v1/workspaces/team-a/metering", testSecret, &meter)

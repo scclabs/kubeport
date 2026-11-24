@@ -122,7 +122,7 @@ kpctl --context prod devbox list     # 单次命令切换至 prod 上下文
 第三方 SaaS 或自建算力平台只需对接 HTTPS REST 地址与 API Key / OIDC 凭证（实时契约请以运行实例暴露的 `GET /v1/openapi.json` 为准，完整规范见 [全功能 REST API 参考规范](./api-integration-reference.md)）：
 
 - **身份与元数据**：`GET /v1/version`、`GET /v1/kinds`、`GET /v1/openapi.json`、`GET /v1/whoami`、`GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）；
-- **集群与离散容量**：`GET /v1/clusters`、`GET /v1/clusters/{cluster}`、`GET /v1/clusters/{cluster}/inventory`、`GET /v1/inventory`；
+- **集群概览与离散容量**：`GET /v1/overview`、`GET /v1/inventory`；
 - **工作空间与全量资源编排**：`GET|POST /v1/workspaces`、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、`GET|POST /v1/workspaces/{workspace}/{collection}`、`GET|PATCH|DELETE /v1/workspaces/{workspace}/{collection}/{name}`、`POST /v1/apply` 及状态动作（如 `:stop`、`:resume`、`:resize`、`:scale`、`:rollout`、`:exec`）；
 - **精确计量流水查询**：`GET /v1/metering`、`GET /v1/metering/records`、`GET /v1/workspaces/{workspace}/metering`、`GET /v1/workspaces/{workspace}/meteringRecords`（支持按时间窗过滤与游标分页，原样透传 `externalLabels`）。
 

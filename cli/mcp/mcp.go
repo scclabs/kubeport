@@ -388,7 +388,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 	var out any
 	switch name {
 	case "kp_cluster_list":
-		err = client.Get(ctx, "/api/v1/clusters", &out)
+		err = client.Get(ctx, "/api/v1/overview", &out)
 	case "kp_instancetype_list":
 		err = client.Get(ctx, "/api/v1/inventory", &out)
 	case "kp_devbox_create":

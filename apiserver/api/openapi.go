@@ -63,7 +63,6 @@ func Build() map[string]any {
 		paths[name] = map[string]any{
 			"get": operation(k.Kind, "list "+k.Plural, "List "+k.Plural+".",
 				[]any{
-					queryParam("cluster", "read from this cluster only"),
 					queryParam("workspace", "read from this tenant workspace only"),
 					queryParam("labelSelector", "label selector, as in kubectl"),
 					queryParam("view", `response view: "summary" (default) or "full"`),
@@ -75,7 +74,7 @@ func Build() map[string]any {
 					},
 				})}),
 			"post": operation(k.Kind, "create "+k.Plural, "Create one "+k.Kind+". Honors Idempotency-Key and scclabs.dev/idempotency-key.",
-				[]any{clusterParam(), workspaceParam(namespaced)},
+				[]any{workspaceParam(namespaced)},
 				map[string]any{
 					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
 					"409": errorResponse("An object of that name already exists."),
@@ -83,24 +82,24 @@ func Build() map[string]any {
 		}
 		paths[name+"/{name}"] = map[string]any{
 			"get": operation(k.Kind, "get "+k.Plural, "Read one "+k.Kind+".",
-				[]any{nameParam(), clusterParam(), workspaceParam(namespaced)},
+				[]any{nameParam(), workspaceParam(namespaced)},
 				map[string]any{"200": jsonResponse("The object.", map[string]any{"$ref": ref}),
 					"404": errorResponse("No such object.")}),
 			"delete": operation(k.Kind, "delete "+k.Plural, "Delete one "+k.Kind+".",
-				[]any{nameParam(), clusterParam(), workspaceParam(namespaced)},
+				[]any{nameParam(), workspaceParam(namespaced)},
 				map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
 					"404": errorResponse("No such object.")}),
 		}
 		paths[name+"/{name}:{action}"] = map[string]any{
 			"post": operation(k.Kind, "act on "+k.Plural,
 				"Invoke a named action on one "+k.Kind+". The API server only patches spec or status; it never mutates derived resources.",
-				[]any{nameParam(), clusterParam(), workspaceParam(namespaced), actionParam()},
+				[]any{nameParam(), workspaceParam(namespaced), actionParam()},
 				map[string]any{"200": jsonResponse("The object after the action.", map[string]any{"$ref": ref}),
 					"404": errorResponse("No such object.")}, optionalBody()),
 		}
-		v1Params := []any{queryParam("cluster", "target cluster")}
+		var v1Params []any
 		if k.Namespaced {
-			v1Params = append([]any{workspacePathParam()}, v1Params...)
+			v1Params = []any{workspacePathParam()}
 		}
 		paths[v1Base] = map[string]any{
 			"get": operation(k.Kind, "v1 list "+k.Plural, "List "+k.Plural+" via the canonical /v1 REST API.",
@@ -160,7 +159,6 @@ func Build() map[string]any {
 	}
 	meteringRecordParams := []any{
 		queryParam("workspace", "filter by workspace"),
-		queryParam("cluster", "filter by cluster"),
 		queryParam("metric", "filter by usage metric (e.g. gpu-hour, cpu-hour, storage-gib-hour)"),
 		queryParam("from", "RFC3339 window start"),
 		queryParam("to", "RFC3339 window end"),
@@ -259,25 +257,25 @@ func Build() map[string]any {
 				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
 			}),
 	}
-	paths["/v1/clusters"] = map[string]any{
-		"get": operation("Clusters", "v1 list clusters", "The local cluster served by this gateway, with health.", nil,
-			map[string]any{"200": jsonResponse("Cluster info.", map[string]any{"$ref": "#/components/schemas/ClusterList"})}),
+	paths["/v1/overview"] = map[string]any{
+		"get": operation("System", "v1 get overview", "Single-cluster platform overview, local cluster health, and running pod counts.", nil,
+			map[string]any{"200": jsonResponse("System overview.", map[string]any{"$ref": "#/components/schemas/SystemOverview"})}),
 	}
 	paths["/v1/inventory"] = map[string]any{
-		"get": operation("Clusters", "v1 startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.", nil,
-			map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"type": "object"})}),
+		"get": operation("System", "v1 startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.", nil,
+			map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"$ref": "#/components/schemas/Inventory"})}),
 	}
 	paths["/v1/whoami"] = map[string]any{
 		"get": operation("Identity", "v1 who am I", "The caller's server-side identity.", nil,
 			map[string]any{"200": jsonResponse("The principal.", map[string]any{"$ref": "#/components/schemas/Principal"})}),
 	}
-	paths["/api/v1/clusters"] = map[string]any{
-		"get": operation("Clusters", "list clusters", "The local cluster served by this gateway, with health.", nil,
-			map[string]any{"200": jsonResponse("Cluster info.", map[string]any{"$ref": "#/components/schemas/ClusterList"})}),
+	paths["/api/v1/overview"] = map[string]any{
+		"get": operation("System", "get overview", "Single-cluster platform overview, local cluster health, and running pod counts.", nil,
+			map[string]any{"200": jsonResponse("System overview.", map[string]any{"$ref": "#/components/schemas/SystemOverview"})}),
 	}
 	paths["/api/v1/inventory"] = map[string]any{
-		"get": operation("Clusters", "startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.", nil,
-			map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"type": "object"})}),
+		"get": operation("System", "startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.", nil,
+			map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"$ref": "#/components/schemas/Inventory"})}),
 	}
 	paths["/api/v1/metering"] = map[string]any{
 		"get": operation("Metering", "usage totals", "Sum UsageRecords for one workspace.",
@@ -290,7 +288,7 @@ func Build() map[string]any {
 	}
 
 	tags = append(tags,
-		map[string]string{"name": "Clusters", "description": "local cluster inventory and health"},
+		map[string]string{"name": "System", "description": "local platform overview and startable capacity"},
 		map[string]string{"name": "Metering", "description": "physical usage metering outbox and cost-attributed usage statistics"},
 		map[string]string{"name": "Pricing", "description": "per-spec reference pricing management for usage statistics"},
 		map[string]string{"name": "Identity", "description": "who the caller is"},
@@ -346,24 +344,53 @@ func componentSchemas() map[string]any {
 				"workspaces":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			},
 		},
-		"ClusterListItem": map[string]any{
+		"SystemOverview": map[string]any{
 			"type":     "object",
-			"required": []string{"name", "displayName", "region", "phase", "ready"},
+			"required": []string{"cluster"},
 			"properties": map[string]any{
-				"name":                map[string]any{"type": "string"},
-				"displayName":         map[string]any{"type": "string"},
-				"region":              map[string]any{"type": "string"},
-				"phase":               map[string]any{"type": "string"},
-				"kubernetesVersion":   map[string]any{"type": "string"},
-				"enabledCapabilities": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"ready":               map[string]any{"type": "boolean"},
+				"cluster": map[string]any{
+					"type":     "object",
+					"required": []string{"name", "displayName", "region", "phase", "ready"},
+					"properties": map[string]any{
+						"name":                map[string]any{"type": "string"},
+						"displayName":         map[string]any{"type": "string"},
+						"region":              map[string]any{"type": "string"},
+						"phase":               map[string]any{"type": "string"},
+						"kubernetesVersion":   map[string]any{"type": "string"},
+						"enabledCapabilities": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"ready":               map[string]any{"type": "boolean"},
+					},
+				},
+				"pods": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"running": map[string]any{"type": "integer"},
+						"total":   map[string]any{"type": "integer"},
+					},
+				},
 			},
 		},
-		"ClusterList": map[string]any{
-			"type": "object",
+		"Inventory": map[string]any{
+			"type":     "object",
+			"required": []string{"synced", "availability"},
 			"properties": map[string]any{
-				"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ClusterListItem"}},
-				"total": map[string]any{"type": "integer"},
+				"cluster": map[string]any{"type": "string"},
+				"synced":  map[string]any{"type": "boolean"},
+				"error":   map[string]any{"type": "string"},
+				"availability": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"pool":      map[string]any{"type": "string"},
+							"flavor":    map[string]any{"type": "string"},
+							"gpus":      map[string]any{"type": "integer"},
+							"gpuType":   map[string]any{"type": "string"},
+							"freeGPU":   map[string]any{"type": "integer"},
+							"startable": map[string]any{"type": "integer"},
+						},
+					},
+				},
 			},
 		},
 		"User": map[string]any{
@@ -544,12 +571,6 @@ func errorResponse(description string) map[string]any {
 func queryParam(name, description string) map[string]any {
 	return map[string]any{"name": name, "in": "query", "required": false,
 		"description": description, "schema": map[string]any{"type": "string"}}
-}
-
-func clusterParam() map[string]any {
-	return map[string]any{"name": HeaderCluster, "in": "header", "required": false,
-		"description": "target cluster; the query parameter `cluster` is equivalent",
-		"schema":      map[string]any{"type": "string"}}
 }
 
 func workspaceParam(needed bool) map[string]any {

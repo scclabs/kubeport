@@ -110,7 +110,8 @@ func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1
 	if pool == nil {
 		return nil
 	}
-	if len(pool.Spec.ReservedForWorkspaces) > 0 {
+	switch {
+	case len(pool.Spec.ReservedForWorkspaces) > 0:
 		wsName := ""
 		if ws != nil {
 			wsName = ws.Name
@@ -118,7 +119,9 @@ func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1
 		if wsName == "" || !slices.Contains(pool.Spec.ReservedForWorkspaces, wsName) {
 			return fmt.Errorf("resource pool %q is reserved for %v, not workspace %q", pool.Name, pool.Spec.ReservedForWorkspaces, wsName)
 		}
-	} else if ws != nil && len(ws.Spec.ResourcePools) > 0 && !slices.Contains(ws.Spec.ResourcePools, pool.Name) {
+	case ws == nil && workloadKind != "":
+		return fmt.Errorf("workspace is required to validate access to resource pool %q", pool.Name)
+	case ws != nil && len(ws.Spec.ResourcePools) > 0 && !slices.Contains(ws.Spec.ResourcePools, pool.Name):
 		return fmt.Errorf("workspace %q is not authorized for resource pool %q", ws.Name, pool.Name)
 	}
 	if workloadKind != "" {
@@ -142,6 +145,7 @@ func ApplyWorkloadQoS(pod *corev1.Pod, pool *workspacev1alpha1.ResourcePoolSpec,
 	if pod.Labels == nil {
 		pod.Labels = map[string]string{}
 	}
+	isSpotPool := pool != nil && pool.BillingMode == wellknown.BillingSpot
 	if preemptible {
 		pod.Labels[wellknown.LabelBillingMode] = wellknown.BillingSpot
 	} else if pool != nil && pool.BillingMode != "" {
@@ -149,8 +153,17 @@ func ApplyWorkloadQoS(pod *corev1.Pod, pool *workspacev1alpha1.ResourcePoolSpec,
 	}
 	if explicitPriority != "" {
 		pod.Spec.PriorityClassName = explicitPriority
-	} else if preemptible {
+	} else if preemptible || isSpotPool {
 		pod.Spec.PriorityClassName = wellknown.PrioritySpotOpportunistic
+	}
+}
+
+// ApplyWorkloadQoSWithDefault applies ApplyWorkloadQoS and falls back to
+// defaultPriority when neither explicitPriority nor spot preemption set a class.
+func ApplyWorkloadQoSWithDefault(pod *corev1.Pod, pool *workspacev1alpha1.ResourcePoolSpec, explicitPriority, defaultPriority string, preemptible bool) {
+	ApplyWorkloadQoS(pod, pool, explicitPriority, preemptible)
+	if pod != nil && pod.Spec.PriorityClassName == "" && defaultPriority != "" {
+		pod.Spec.PriorityClassName = defaultPriority
 	}
 }
 
@@ -174,7 +187,8 @@ func ExcludeNodesAffinity(base *corev1.Affinity, excludedNodes []string) *corev1
 		Operator: corev1.NodeSelectorOpNotIn,
 		Values:   CopyStrings(excludedNodes),
 	}
-	if out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+	if out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil ||
+		len(out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms) == 0 {
 		out.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
 			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{req}}},
 		}

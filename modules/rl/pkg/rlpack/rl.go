@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	rlv1alpha1 "github.com/scclabs/kubeport/apis/rl/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -232,6 +233,27 @@ func SharedVolumes(job *rlv1alpha1.RLJob) ([]corev1.Volume, []corev1.VolumeMount
 	return []corev1.Volume{vol}, []corev1.VolumeMount{mount}
 }
 
+// SharedVolumesWithPolicy returns the volume + mount for the job's shared
+// volume with SharedVolume cluster constraints (ReadOnly, SubPathTemplate, MountPath).
+func SharedVolumesWithPolicy(job *rlv1alpha1.RLJob, sharedVolumes map[string]*storagev1alpha1.SharedVolume) ([]corev1.Volume, []corev1.VolumeMount) {
+	if job.Spec.SharedVolumeName == "" {
+		return nil, nil
+	}
+	var sv *storagev1alpha1.SharedVolume
+	if sharedVolumes != nil {
+		sv = sharedVolumes[job.Spec.SharedVolumeName]
+	}
+	mountPath, subPath, readOnly := kubeutil.EffectiveSharedVolumeMount(sv, job.Spec.Workspace, job.Spec.SharedVolumeName, SharedVolumeMount, "", false)
+	vol := corev1.Volume{
+		Name: "shared",
+		VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SharedVolumeClaimName(job.Spec.SharedVolumeName), ReadOnly: readOnly},
+		},
+	}
+	mount := corev1.VolumeMount{Name: "shared", MountPath: mountPath, SubPath: subPath, ReadOnly: readOnly}
+	return []corev1.Volume{vol}, []corev1.VolumeMount{mount}
+}
+
 // RolloutPod builds generation replica i without ResourcePool overrides.
 func RolloutPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
 	return RolloutPodWithPool(job, nil, it, i)
@@ -239,11 +261,17 @@ func RolloutPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i
 
 // RolloutPodWithPool builds generation replica i with ResourcePool placement.
 func RolloutPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
+	return RolloutPodWithVolumes(job, pool, it, i, nil)
+}
+
+// RolloutPodWithVolumes builds generation replica i with ResourcePool placement
+// and SharedVolume policy constraints applied.
+func RolloutPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, i int32, sharedVolumes map[string]*storagev1alpha1.SharedVolume) (*corev1.Pod, error) {
 	env, err := RolloutEnv(job)
 	if err != nil {
 		return nil, err
 	}
-	volumes, mounts := SharedVolumes(job)
+	volumes, mounts := SharedVolumesWithPolicy(job, sharedVolumes)
 	labels := Labels(job, RoleRollout)
 	labels["statefulset.kubernetes.io/pod-name"] = RolloutPodName(job, i)
 	if job.Spec.Rollout.ResourcePool != "" {
@@ -281,7 +309,7 @@ func RolloutPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourceP
 		Owner:         job,
 	})
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
-	kubeutil.ApplyWorkloadQoS(pod, pool, "", job.Spec.Preemptible)
+	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, "", wellknown.PriorityTrain, job.Spec.Preemptible)
 	return pod, nil
 }
 
@@ -293,6 +321,12 @@ func TrainerPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i
 // TrainerPodWithPool builds trainer node i with ResourcePool placement and
 // headless-service DNS for multi-node rendezvous.
 func TrainerPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
+	return TrainerPodWithVolumes(job, pool, it, i, nil)
+}
+
+// TrainerPodWithVolumes builds trainer node i with ResourcePool placement and
+// SharedVolume policy constraints applied.
+func TrainerPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, i int32, sharedVolumes map[string]*storagev1alpha1.SharedVolume) (*corev1.Pod, error) {
 	env, err := WeightSyncEnv(job)
 	if err != nil {
 		return nil, err
@@ -307,7 +341,7 @@ func TrainerPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourceP
 		env["NCCL_IB_HCA"] = "mlx5"
 	}
 
-	volumes, mounts := SharedVolumes(job)
+	volumes, mounts := SharedVolumesWithPolicy(job, sharedVolumes)
 	command := job.Spec.Trainer.Command
 	if len(command) == 0 {
 		// The framework images all ship an entrypoint that reads these
@@ -354,7 +388,7 @@ func TrainerPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourceP
 		Owner:         job,
 	})
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
-	kubeutil.ApplyWorkloadQoS(pod, pool, "", job.Spec.Preemptible)
+	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, "", wellknown.PriorityTrain, job.Spec.Preemptible)
 	return pod, nil
 }
 

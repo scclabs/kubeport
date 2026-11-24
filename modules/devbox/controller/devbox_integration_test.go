@@ -50,6 +50,12 @@ func TestDevBoxPreservesSSHEnabledFalse(t *testing.T) {
 	if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
+	if err := env.Client.Create(ctx, &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "devbox-test"}}); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	if err := env.Client.Create(ctx, &workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "default"}}); err != nil {
+		t.Fatalf("create resourcepool: %v", err)
+	}
 	if err := env.Client.Create(ctx, &workspacev1alpha1.InstanceType{
 		ObjectMeta: metav1.ObjectMeta{Name: "small"},
 		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 1, Memory: "1Gi"},
@@ -143,6 +149,9 @@ func TestDevBoxRejectsCloudDiskAndMountsGeeseFSObjectStorage(t *testing.T) {
 	ns := wellknown.WorkspaceNamespace("devbox-s3")
 	if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatalf("create namespace: %v", err)
+	}
+	if err := env.Client.Create(ctx, &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "devbox-s3"}}); err != nil {
+		t.Fatalf("create workspace: %v", err)
 	}
 	if err := env.Client.Create(ctx, &workspacev1alpha1.InstanceType{
 		ObjectMeta: metav1.ObjectMeta{Name: "cpu-small"},
@@ -306,6 +315,9 @@ func TestDevBoxEnableContainerBuildIntegration(t *testing.T) {
 	ns := wellknown.WorkspaceNamespace("devbox-build-test")
 	if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatalf("create namespace: %v", err)
+	}
+	if err := env.Client.Create(ctx, &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "devbox-build-test"}}); err != nil {
+		t.Fatalf("create workspace: %v", err)
 	}
 	if err := env.Client.Create(ctx, &workspacev1alpha1.InstanceType{
 		ObjectMeta: metav1.ObjectMeta{Name: "small"},

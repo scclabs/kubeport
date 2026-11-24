@@ -18,6 +18,8 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,8 +29,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
@@ -83,8 +88,52 @@ func (r *TrainJobReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&trainv1alpha1.TrainJob{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Pod{}).
+		Owns(&corev1.Service{}).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.jobsForWorkspace)).
+		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.jobsForResourcePool)).
+		Watches(&workspacev1alpha1.InstanceType{}, handler.EnqueueRequestsFromMapFunc(r.jobsForInstanceType)).
 		Named("trainjob").
 		Complete(r)
+}
+
+func (r *TrainJobReconciler) jobsForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list trainv1alpha1.TrainJobList
+	if err := r.List(ctx, &list, client.InNamespace(wellknown.WorkspaceNamespace(obj.GetName()))); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+func (r *TrainJobReconciler) jobsForResourcePool(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list trainv1alpha1.TrainJobList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.ResourcePool == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
+}
+
+func (r *TrainJobReconciler) jobsForInstanceType(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list trainv1alpha1.TrainJobList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.InstanceType == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
 }
 
 // Reconcile drives one TrainJob.
@@ -94,10 +143,14 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	base := job.DeepCopy()
-	ns := wellknown.WorkspaceNamespace(job.Spec.Workspace)
+	ns := job.Namespace
+	if err := kubeutil.ValidateWorkspaceNamespace(&job, job.Spec.Workspace); err != nil {
+		r.setState(&job, wellknown.PhaseFailed, "InvalidWorkspace", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &job, base)
+	}
 
 	if !job.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.finalize(ctx, &job)
+		return ctrl.Result{}, r.finalize(ctx, &job, ns)
 	}
 	if !kubeutil.HasFinalizer(&job, wellknown.FinalizerTrainJob) {
 		kubeutil.AddFinalizer(&job, wellknown.FinalizerTrainJob)
@@ -112,10 +165,37 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 
+	var wsPtr *workspacev1alpha1.Workspace
+	if job.Spec.Workspace != "" {
+		var ws workspacev1alpha1.Workspace
+		if wsErr := r.Get(ctx, client.ObjectKey{Name: job.Spec.Workspace}, &ws); wsErr == nil {
+			wsPtr = &ws
+		} else if !apierrors.IsNotFound(wsErr) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", job.Spec.Workspace, wsErr)
+		}
+	}
+	if wsPtr != nil && wsPtr.Spec.Suspend {
+		if kubeutil.ApplyAnnotation(&job, wellknown.AnnotationDiagnosisCode, wellknown.DiagWorkspaceSuspended) {
+			if err := r.Patch(ctx, &job, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("mark trainjob workspace-suspended: %w", err)
+			}
+			base = job.DeepCopy()
+		}
+		return ctrl.Result{}, r.suspend(ctx, &job, base, ns)
+	}
+	if job.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagWorkspaceSuspended {
+		if kubeutil.RemoveAnnotation(&job, wellknown.AnnotationDiagnosisCode) {
+			if err := r.Patch(ctx, &job, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("clear trainjob workspace-suspended annotation: %w", err)
+			}
+			base = job.DeepCopy()
+		}
+	}
+
 	var it workspacev1alpha1.InstanceType
 	if err := r.Get(ctx, client.ObjectKey{Name: job.Spec.InstanceType}, &it); err != nil {
 		if apierrors.IsNotFound(err) {
-			r.setState(&job, wellknown.PhasePending, condWorkers, metav1.ConditionFalse, "InstanceTypeNotFound",
+			r.setState(&job, wellknown.PhasePending, "InstanceTypeNotFound",
 				"instance type "+job.Spec.InstanceType+" does not exist")
 			return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
 		}
@@ -125,24 +205,34 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	var poolSpec *workspacev1alpha1.ResourcePoolSpec
 	if job.Spec.ResourcePool != "" {
 		var pool workspacev1alpha1.ResourcePool
-		if err := r.Get(ctx, client.ObjectKey{Name: job.Spec.ResourcePool}, &pool); err == nil {
-			var ws workspacev1alpha1.Workspace
-			var wsPtr *workspacev1alpha1.Workspace
-			if wsErr := r.Get(ctx, client.ObjectKey{Name: job.Spec.Workspace}, &ws); wsErr == nil {
-				wsPtr = &ws
-			}
-			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadTrain); vErr != nil {
-				r.setState(&job, wellknown.PhasePending, condWorkers, metav1.ConditionFalse, "ResourcePoolDenied", vErr.Error())
+		if err := r.Get(ctx, client.ObjectKey{Name: job.Spec.ResourcePool}, &pool); err != nil {
+			if apierrors.IsNotFound(err) {
+				r.setState(&job, wellknown.PhasePending, "ResourcePoolNotFound",
+					"resource pool "+job.Spec.ResourcePool+" does not exist")
 				return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
 			}
-			poolSpec = kubeutil.EffectivePoolSpec(&pool)
-		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", job.Spec.ResourcePool, err)
 		}
+		if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadTrain); vErr != nil {
+			r.setState(&job, wellknown.PhasePending, "ResourcePoolDenied", vErr.Error())
+			return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
+		}
+		poolSpec = kubeutil.EffectivePoolSpec(&pool)
 	}
 
 	if !trainpack.ShouldRun(&job) {
 		return ctrl.Result{}, r.suspend(ctx, &job, base, ns)
+	}
+	kubeutil.RemoveCondition(&job.Status.Conditions, condSuspended)
+
+	sharedVolumes, volErr := r.resolveSharedVolumes(ctx, &job)
+	if volErr != nil {
+		if strings.Contains(volErr.Error(), "not allowed") || strings.Contains(volErr.Error(), "ReadWriteOnce") {
+			r.setState(&job, wellknown.PhaseFailed, "InvalidVolume", volErr.Error())
+			return ctrl.Result{}, r.writeStatus(ctx, &job, base)
+		}
+		r.setState(&job, wellknown.PhasePending, "SharedVolumePending", volErr.Error())
+		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
 	}
 
 	// Wait for terminating workers from a prior retry or suspend before spawning
@@ -157,7 +247,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
-	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, ns); err != nil {
+	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, sharedVolumes, ns); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -166,7 +256,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
-	phase := trainpack.Phase(workers)
+	phase := trainpack.Phase(workers, job.Spec.Workers)
 	job.Status.Workers = job.Spec.Workers
 	job.Status.MasterAddr = trainpack.MasterAddr(&job)
 	var active int32
@@ -207,10 +297,10 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				base = job.DeepCopy()
 			}
 		}
-		if err := r.deleteWorkers(ctx, &job, ns); err != nil {
-			return ctrl.Result{}, err
-		}
 		if job.Status.Attempt < job.Spec.MaxRetries {
+			if err := r.deleteWorkers(ctx, &job, ns); err != nil {
+				return ctrl.Result{}, err
+			}
 			job.Status.Attempt++
 			job.Status.Phase = wellknown.PhasePending
 			job.Status.ActiveWorkers = 0
@@ -230,6 +320,11 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				return ctrl.Result{}, err
 			}
 			return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
+		}
+		// Final failure: delete only non-failed sibling pods to release remaining GPUs
+		// while preserving failed worker pods so container logs remain inspectable.
+		if err := r.deleteNonFailedWorkers(ctx, &job, ns); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 
@@ -251,7 +346,8 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			job.Status.CompletionTime = &t
 		}
 	}
-	if cp := job.Spec.Checkpoint; cp != nil && cp.Path != "" {
+	if cp := job.Spec.Checkpoint; cp != nil && cp.Path != "" &&
+		(job.Status.Phase == wellknown.PhaseRunning || job.Status.Phase == wellknown.PhaseSucceeded) {
 		job.Status.LatestCheckpoint = cp.Path
 	}
 
@@ -288,8 +384,38 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	return ctrl.Result{RequeueAfter: requeueShort}, nil
 }
 
+func (r *TrainJobReconciler) resolveSharedVolumes(ctx context.Context, job *trainv1alpha1.TrainJob) (map[string]*storagev1alpha1.SharedVolume, error) {
+	out := make(map[string]*storagev1alpha1.SharedVolume)
+	for _, v := range job.Spec.Volumes {
+		if v.Kind == "cloudDisk" && job.Spec.Workers > 1 {
+			return nil, fmt.Errorf("cloudDisk %q is ReadWriteOnce and cannot be mounted across multi-worker TrainJobs", v.Name)
+		}
+		if v.Kind != "sharedVolume" {
+			continue
+		}
+		if _, ok := out[v.Name]; ok {
+			continue
+		}
+		sv, err := kubeutil.ResolveSharedVolume(ctx, r.Client, v.Name, job.Spec.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		out[v.Name] = sv
+	}
+	if cp := job.Spec.Checkpoint; cp != nil && cp.Volume != "" {
+		if _, ok := out[cp.Volume]; !ok {
+			sv, err := kubeutil.ResolveSharedVolume(ctx, r.Client, cp.Volume, job.Spec.Workspace)
+			if err != nil {
+				return nil, err
+			}
+			out[cp.Volume] = sv
+		}
+	}
+	return out, nil
+}
+
 // ensureTopology creates the master service and every worker pod.
-func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string) error {
+func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, sharedVolumes map[string]*storagev1alpha1.SharedVolume, ns string) error {
 	svc := trainpack.MasterService(job)
 	var live corev1.Service
 	if err := r.Get(ctx, client.ObjectKeyFromObject(svc), &live); apierrors.IsNotFound(err) {
@@ -304,7 +430,7 @@ func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alp
 	}
 
 	for rank := int32(0); rank < job.Spec.Workers; rank++ {
-		desired := trainpack.WorkerWithPool(job, pool, it, rank)
+		desired := trainpack.WorkerWithVolumes(job, pool, it, rank, sharedVolumes)
 		var cur corev1.Pod
 		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: desired.Name}, &cur)
 		if err == nil {
@@ -376,7 +502,23 @@ func (r *TrainJobReconciler) deleteWorkers(ctx context.Context, job *trainv1alph
 	return nil
 }
 
-// listWorkers returns the job's worker pods in rank order.
+func (r *TrainJobReconciler) deleteNonFailedWorkers(ctx context.Context, job *trainv1alpha1.TrainJob, ns string) error {
+	workers, err := r.listWorkers(ctx, job, ns)
+	if err != nil {
+		return err
+	}
+	for i := range workers {
+		if workers[i].Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, &workers[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// listWorkers returns the job's worker pods in numeric rank order.
 func (r *TrainJobReconciler) listWorkers(ctx context.Context, job *trainv1alpha1.TrainJob, ns string) ([]corev1.Pod, error) {
 	pods, err := kubeutil.ListPods(ctx, r.Client, ns, map[string]string{
 		"kubeport.scclabs.dev/job": job.Name,
@@ -390,24 +532,44 @@ func (r *TrainJobReconciler) listWorkers(ctx context.Context, job *trainv1alpha1
 			out = append(out, pods[i])
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		ri, errI := strconv.Atoi(out[i].Labels["kubeport.scclabs.dev/rank"])
+		rj, errJ := strconv.Atoi(out[j].Labels["kubeport.scclabs.dev/rank"])
+		if errI == nil && errJ == nil && ri != rj {
+			return ri < rj
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out, nil
 }
 
-// finalize removes the job finalizer once cleanup completes.
-func (r *TrainJobReconciler) finalize(ctx context.Context, job *trainv1alpha1.TrainJob) error {
+// finalize removes owned worker pods, master service, and finalizer once cleanup completes.
+func (r *TrainJobReconciler) finalize(ctx context.Context, job *trainv1alpha1.TrainJob, ns string) error {
 	if !kubeutil.HasFinalizer(job, wellknown.FinalizerTrainJob) {
 		return nil
+	}
+	if err := r.deleteWorkers(ctx, job, ns); err != nil {
+		return err
+	}
+	var svc corev1.Service
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: trainpack.MasterServiceName(job)}, &svc); err == nil {
+		if metav1.IsControlledBy(&svc, job) {
+			if err := kubeutil.DeleteIfExists(ctx, r.Client, &svc); err != nil {
+				return err
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return err
 	}
 	base := job.DeepCopy()
 	kubeutil.RemoveFinalizer(job, wellknown.FinalizerTrainJob)
 	return r.Patch(ctx, job, client.MergeFrom(base))
 }
 
-func (r *TrainJobReconciler) setState(job *trainv1alpha1.TrainJob, phase, condType string, status metav1.ConditionStatus, reason, msg string) {
+func (r *TrainJobReconciler) setState(job *trainv1alpha1.TrainJob, phase, reason, msg string) {
 	job.Status.Phase = phase
 	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
-		Type: condType, Status: status, Reason: reason, Message: msg, ObservedGeneration: job.Generation,
+		Type: condWorkers, Status: metav1.ConditionFalse, Reason: reason, Message: msg, ObservedGeneration: job.Generation,
 	})
 }
 

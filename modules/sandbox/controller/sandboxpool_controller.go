@@ -25,6 +25,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sandboxv1alpha1 "github.com/scclabs/kubeport/apis/sandbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -65,8 +67,51 @@ func (r *PoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&sandboxv1alpha1.SandboxPool{}).
 		Owns(&sandboxv1alpha1.Sandbox{}).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.poolsForWorkspace)).
+		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.poolsForResourcePool)).
+		Watches(&workspacev1alpha1.InstanceType{}, handler.EnqueueRequestsFromMapFunc(r.poolsForInstanceType)).
 		Named("sandboxpool").
 		Complete(r)
+}
+
+func (r *PoolReconciler) poolsForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list sandboxv1alpha1.SandboxPoolList
+	if err := r.List(ctx, &list, client.InNamespace(wellknown.WorkspaceNamespace(obj.GetName()))); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+func (r *PoolReconciler) poolsForResourcePool(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list sandboxv1alpha1.SandboxPoolList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.ResourcePool == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
+}
+
+func (r *PoolReconciler) poolsForInstanceType(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list sandboxv1alpha1.SandboxPoolList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.InstanceType == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
 }
 
 // Reconcile sizes the pool.
@@ -78,8 +123,10 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	base := pool.DeepCopy()
 
 	ns := pool.Namespace
-	if pool.Spec.Workspace != "" {
-		ns = wellknown.WorkspaceNamespace(pool.Spec.Workspace)
+	if err := kubeutil.ValidateWorkspaceNamespace(&pool, pool.Spec.Workspace); err != nil {
+		setPoolCondition(&pool, metav1.ConditionFalse, "InvalidWorkspace", err.Error())
+		pool.Status.Phase = wellknown.PhaseFailed
+		return ctrl.Result{}, r.writePoolStatus(ctx, &pool, base)
 	}
 	if !pool.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalize(ctx, &pool)
@@ -97,12 +144,56 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	var it workspacev1alpha1.InstanceType
 	if err := r.Get(ctx, client.ObjectKey{Name: pool.Spec.InstanceType}, &it); err != nil {
 		if apierrors.IsNotFound(err) {
-			setPoolCondition(&pool, condPoolReady, metav1.ConditionFalse, "InstanceTypeNotFound",
+			setPoolCondition(&pool, metav1.ConditionFalse, "InstanceTypeNotFound",
 				"instance type "+pool.Spec.InstanceType+" does not exist")
 			pool.Status.Phase = wellknown.PhaseFailed
 			return ctrl.Result{RequeueAfter: time.Minute}, r.writePoolStatus(ctx, &pool, base)
 		}
 		return ctrl.Result{}, fmt.Errorf("get instancetype %s: %w", pool.Spec.InstanceType, err)
+	}
+
+	var wsPtr *workspacev1alpha1.Workspace
+	if pool.Spec.Workspace != "" {
+		var ws workspacev1alpha1.Workspace
+		if wsErr := r.Get(ctx, client.ObjectKey{Name: pool.Spec.Workspace}, &ws); wsErr == nil {
+			wsPtr = &ws
+		} else if !apierrors.IsNotFound(wsErr) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", pool.Spec.Workspace, wsErr)
+		}
+	}
+	if pool.Spec.ResourcePool != "" {
+		var rp workspacev1alpha1.ResourcePool
+		if err := r.Get(ctx, client.ObjectKey{Name: pool.Spec.ResourcePool}, &rp); err != nil {
+			if apierrors.IsNotFound(err) {
+				setPoolCondition(&pool, metav1.ConditionFalse, "ResourcePoolNotFound",
+					"resource pool "+pool.Spec.ResourcePool+" does not exist")
+				pool.Status.Phase = wellknown.PhaseFailed
+				return ctrl.Result{RequeueAfter: RequeuePool}, r.writePoolStatus(ctx, &pool, base)
+			}
+			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", pool.Spec.ResourcePool, err)
+		}
+		if err := kubeutil.ValidatePoolAccess(wsPtr, &rp, wellknown.WorkloadSandbox); err != nil {
+			setPoolCondition(&pool, metav1.ConditionFalse, "ResourcePoolDenied", err.Error())
+			pool.Status.Phase = wellknown.PhaseFailed
+			return ctrl.Result{RequeueAfter: RequeuePool}, r.writePoolStatus(ctx, &pool, base)
+		}
+	}
+
+	wsSuspended := wsPtr != nil && wsPtr.Spec.Suspend
+	if wsSuspended {
+		if kubeutil.ApplyAnnotation(&pool, wellknown.AnnotationDiagnosisCode, wellknown.DiagWorkspaceSuspended) {
+			if err := r.Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("mark sandboxpool workspace-suspended: %w", err)
+			}
+			base = pool.DeepCopy()
+		}
+	} else if pool.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagWorkspaceSuspended {
+		if kubeutil.RemoveAnnotation(&pool, wellknown.AnnotationDiagnosisCode) {
+			if err := r.Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("clear sandboxpool workspace-suspended annotation: %w", err)
+			}
+			base = pool.DeepCopy()
+		}
 	}
 
 	list, err := sandboxesOf(ctx, r.Client, ns, pool.Name)
@@ -111,11 +202,11 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	// Reap failed unclaimed sandboxes before sizing so crashed warm pods are
-	// replaced promptly rather than occupying warm capacity forever.
+	// replaced cleanly with a short backoff.
 	if reaped, err := r.reapFailedWarm(ctx, ns, list); err != nil {
 		return ctrl.Result{}, err
 	} else if reaped > 0 {
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
 	templateHash := sandboxpack.TemplateHash(&pool)
@@ -133,7 +224,11 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 
 	// Target: warm pool full plus one slot per outstanding claim. Capping at
 	// maxPoolSize is what makes a request queue rather than overrun the host.
+	// When the owning Workspace is suspended, shrink warm targets to 0.
 	target := int(pool.Spec.WarmPoolSize) + claimed
+	if wsSuspended {
+		target = claimed
+	}
 	if target > int(pool.Spec.MaxPoolSize) {
 		target = int(pool.Spec.MaxPoolSize)
 	}
@@ -161,7 +256,7 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 				created++
 				continue
 			}
-			setPoolCondition(&pool, condPoolReady, metav1.ConditionFalse, "SandboxCreateFailed", err.Error())
+			setPoolCondition(&pool, metav1.ConditionFalse, "SandboxCreateFailed", err.Error())
 			return ctrl.Result{}, r.writePoolStatus(ctx, &pool, base)
 		}
 		list = append(list, *sbx)
@@ -176,7 +271,7 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// so terminating sandboxes never cause live warm capacity to be over-pruned.
 	pruned := 0
 	if excess := len(active) - target; excess > 0 {
-		pruned, err = r.prune(ctx, ns, active, excess)
+		pruned, err = r.prune(ctx, &pool, ns, active, excess)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -186,7 +281,11 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	pool.Status.Warm = int32(warmCount)
 	pool.Status.Claimed = int32(claimed)
 	pool.Status.Total = pool.Status.Warm + pool.Status.Claimed
-	pool.Status.Phase = phaseFor(pool.Status.Warm, pool.Status.Claimed)
+	if wsSuspended {
+		pool.Status.Phase = wellknown.PhasePaused
+	} else {
+		pool.Status.Phase = phaseFor(pool.Status.Warm, pool.Status.Claimed)
+	}
 	pool.Status.ObservedGeneration = pool.Generation
 
 	readyCond := metav1.ConditionTrue
@@ -208,7 +307,7 @@ func (r *PoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if unenforced := sandboxpack.UnenforcedAllowlist(pool.Spec.EgressAllowlist); unenforced > 0 {
 		msg += fmt.Sprintf("; %d egress allowlist entries are DNS globs NetworkPolicy cannot enforce", unenforced)
 	}
-	setPoolCondition(&pool, condPoolReady, readyCond, reason, msg)
+	setPoolCondition(&pool, readyCond, reason, msg)
 
 	if err := r.writePoolStatus(ctx, &pool, base); err != nil {
 		return ctrl.Result{}, err
@@ -247,7 +346,9 @@ func classify(pool *sandboxv1alpha1.SandboxPool, list []sandboxv1alpha1.Sandbox)
 		// counting it warm in that window is what makes the pool prune it.
 		if sbx.Status.ClaimRef == "" && sbx.Annotations[wellknown.AnnotationClaimRef] == "" &&
 			sbx.Status.Phase != sandboxpack.PhaseClaimed {
-			warm++
+			if sbx.Status.Phase != wellknown.PhaseFailed {
+				warm++
+			}
 			continue
 		}
 		claimed++
@@ -306,12 +407,24 @@ func nextSequence(pool *sandboxv1alpha1.SandboxPool, list []sandboxv1alpha1.Sand
 	return highest + 1
 }
 
-// prune deletes the n highest-numbered sandboxes, skipping any that a claim
-// picked up since the list was read, and returns how many were pruned.
-func (r *PoolReconciler) prune(ctx context.Context, ns string, list []sandboxv1alpha1.Sandbox, n int) (int, error) {
+// prune deletes up to n unclaimed sandboxes, evicting unready slots before
+// ready PhaseWarm ones and ordering by highest numeric sequence down.
+func (r *PoolReconciler) prune(ctx context.Context, pool *sandboxv1alpha1.SandboxPool, ns string, list []sandboxv1alpha1.Sandbox, n int) (int, error) {
 	sorted := make([]sandboxv1alpha1.Sandbox, len(list))
 	copy(sorted, list)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name > sorted[j].Name })
+	sort.Slice(sorted, func(i, j int) bool {
+		iWarm := sorted[i].Status.Phase == sandboxpack.PhaseWarm
+		jWarm := sorted[j].Status.Phase == sandboxpack.PhaseWarm
+		if iWarm != jWarm {
+			return !iWarm
+		}
+		si := sandboxpack.ParseSequence(sorted[i].Name, pool.Name)
+		sj := sandboxpack.ParseSequence(sorted[j].Name, pool.Name)
+		if si != sj {
+			return si > sj
+		}
+		return sorted[i].Name > sorted[j].Name
+	})
 	deleted := 0
 	for i := 0; i < len(sorted) && deleted < n; i++ {
 		name := sorted[i].Name
@@ -409,9 +522,9 @@ func phaseFor(warm, claimed int32) string {
 	}
 }
 
-func setPoolCondition(pool *sandboxv1alpha1.SandboxPool, condType string, status metav1.ConditionStatus, reason, msg string) {
+func setPoolCondition(pool *sandboxv1alpha1.SandboxPool, status metav1.ConditionStatus, reason, msg string) {
 	kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
-		Type: condType, Status: status, Reason: reason, Message: msg, ObservedGeneration: pool.Generation,
+		Type: condPoolReady, Status: status, Reason: reason, Message: msg, ObservedGeneration: pool.Generation,
 	})
 }
 

@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -73,10 +75,54 @@ func (r *DevBoxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&devboxv1alpha1.DevBox{}).
 		Owns(&corev1.Pod{}).
+		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
 		Watches(&storagev1alpha1.ObjectMount{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForObjectMount)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForWorkspace)).
+		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForResourcePool)).
+		Watches(&workspacev1alpha1.InstanceType{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForInstanceType)).
 		Named("devbox").
 		Complete(r)
+}
+
+func (r *DevBoxReconciler) devBoxesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list devboxv1alpha1.DevBoxList
+	if err := r.List(ctx, &list, client.InNamespace(wellknown.WorkspaceNamespace(obj.GetName()))); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+func (r *DevBoxReconciler) devBoxesForResourcePool(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list devboxv1alpha1.DevBoxList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.ResourcePool == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
+}
+
+func (r *DevBoxReconciler) devBoxesForInstanceType(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list devboxv1alpha1.DevBoxList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.InstanceType == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
 }
 
 func (r *DevBoxReconciler) devBoxesForObjectMount(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -111,7 +157,11 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		nowFn = time.Now
 	}
 	now := nowFn()
-	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
+	ns := db.Namespace
+	if err := kubeutil.ValidateWorkspaceNamespace(&db, db.Spec.Workspace); err != nil {
+		r.setState(&db, wellknown.PhaseFailed, condPod, metav1.ConditionFalse, "InvalidWorkspace", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &db, base)
+	}
 	if !db.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalize(ctx, &db, ns)
 	}
@@ -153,6 +203,34 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		db.Status.LastActiveAt = &t
 	}
 
+	// Fetch owning Workspace for suspension enforcement and pool authorization.
+	var wsPtr *workspacev1alpha1.Workspace
+	if db.Spec.Workspace != "" {
+		var ws workspacev1alpha1.Workspace
+		if wsErr := r.Get(ctx, client.ObjectKey{Name: db.Spec.Workspace}, &ws); wsErr == nil {
+			wsPtr = &ws
+		} else if !apierrors.IsNotFound(wsErr) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", db.Spec.Workspace, wsErr)
+		}
+	}
+	if wsPtr != nil && wsPtr.Spec.Suspend {
+		if kubeutil.ApplyAnnotation(&db, wellknown.AnnotationDiagnosisCode, wellknown.DiagWorkspaceSuspended) {
+			if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("mark devbox workspace-suspended: %w", err)
+			}
+			base = db.DeepCopy()
+		}
+		return ctrl.Result{}, r.pause(ctx, &db, base, ns)
+	}
+	if db.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagWorkspaceSuspended {
+		if kubeutil.RemoveAnnotation(&db, wellknown.AnnotationDiagnosisCode) {
+			if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("clear devbox workspace-suspended annotation: %w", err)
+			}
+			base = db.DeepCopy()
+		}
+	}
+
 	// The flavor is the single input that decides the resource request; an
 	// unknown flavor is a user error worth reporting rather than guessing.
 	var it workspacev1alpha1.InstanceType
@@ -167,23 +245,33 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	var poolSpec *workspacev1alpha1.ResourcePoolSpec
 	if db.Spec.ResourcePool != "" {
 		var pool workspacev1alpha1.ResourcePool
-		if err := r.Get(ctx, client.ObjectKey{Name: db.Spec.ResourcePool}, &pool); err == nil {
-			poolSpec = kubeutil.EffectivePoolSpec(&pool)
-			var ws workspacev1alpha1.Workspace
-			var wsPtr *workspacev1alpha1.Workspace
-			if wsErr := r.Get(ctx, client.ObjectKey{Name: db.Spec.Workspace}, &ws); wsErr == nil {
-				wsPtr = &ws
+		if err := r.Get(ctx, client.ObjectKey{Name: db.Spec.ResourcePool}, &pool); err != nil {
+			if apierrors.IsNotFound(err) {
+				r.setState(&db, wellknown.PhasePending, condPod, metav1.ConditionFalse, "ResourcePoolNotFound", "resource pool "+db.Spec.ResourcePool+" does not exist")
+				return ctrl.Result{RequeueAfter: 30 * time.Second}, r.writeStatus(ctx, &db, base)
 			}
-			if err := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadDevBox); err != nil {
-				r.setState(&db, wellknown.PhaseFailed, condPod, metav1.ConditionFalse, "PoolAccessDenied", err.Error())
-				return ctrl.Result{RequeueAfter: time.Minute}, r.writeStatus(ctx, &db, base)
-			}
-		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", db.Spec.ResourcePool, err)
 		}
+		if err := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadDevBox); err != nil {
+			r.setState(&db, wellknown.PhaseFailed, condPod, metav1.ConditionFalse, "PoolAccessDenied", err.Error())
+			return ctrl.Result{RequeueAfter: time.Minute}, r.writeStatus(ctx, &db, base)
+		}
+		poolSpec = kubeutil.EffectivePoolSpec(&pool)
 	}
 
 	if devboxpack.RequireSuspended(&db, now) {
+		// Persist spec.suspend=true on idle auto-shutdown so an explicit
+		// :start (setting spec.suspend=false) increments metadata.generation
+		// and resets LastActiveAt cleanly.
+		if db.Spec.Suspend == nil || !*db.Spec.Suspend {
+			if idle, _ := devboxpack.IdleDeadline(&db, now); idle {
+				db.Spec.Suspend = kubeutil.PtrTo(true)
+				if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
+					return ctrl.Result{}, fmt.Errorf("persist idle suspend: %w", err)
+				}
+				base = db.DeepCopy()
+			}
+		}
 		return ctrl.Result{}, r.pause(ctx, &db, base, ns)
 	}
 	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
@@ -191,7 +279,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		Message: "devbox is active", ObservedGeneration: db.Generation,
 	})
 
-	objectMounts, volRes, stop, err := r.resolveVolumes(ctx, &db, base, ns)
+	objectMounts, sharedVolumes, volRes, stop, err := r.resolveVolumes(ctx, &db, base, ns)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -210,7 +298,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, r.writeStatus(ctx, &db, base)
 	}
 
-	recreating, hash, err := r.ensurePod(ctx, &db, poolSpec, &it.Spec, objectMounts, ns)
+	recreating, hash, err := r.ensurePod(ctx, &db, poolSpec, &it.Spec, objectMounts, sharedVolumes, ns)
 	if err != nil {
 		r.setState(&db, wellknown.PhaseFailed, condPod, metav1.ConditionFalse, "PodApplyFailed", err.Error())
 		return ctrl.Result{}, r.writeStatus(ctx, &db, base)
@@ -237,8 +325,13 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	switch {
 	case kubeutil.PodReady(&pod):
 		db.Status.Phase = wellknown.PhaseRunning
-		db.Status.SSHHost = devboxpack.PodName(&db) + "." + ns
-		db.Status.SSHPort = devboxpack.SSHPort
+		if db.Spec.SSHEnabled {
+			db.Status.SSHHost = devboxpack.PodName(&db) + "." + ns
+			db.Status.SSHPort = devboxpack.SSHPort
+		} else {
+			db.Status.SSHHost = ""
+			db.Status.SSHPort = 0
+		}
 		r.setState(&db, wellknown.PhaseRunning, condPod, metav1.ConditionTrue, "Running", "devbox pod is ready")
 	case pod.Status.Phase == corev1.PodFailed:
 		db.Status.Phase = wellknown.PhaseFailed
@@ -269,13 +362,12 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{RequeueAfter: requeue}, nil
 }
 
-// pause removes the pod but keeps the disk.
+// pause removes the pod (and service) when owned by this DevBox, keeping the disk.
 //
 // Pausing must be observable as Paused, not as Starting-forever: a box whose
 // pod is gone is paused, and the status says so before the delete is issued.
 func (r *DevBoxReconciler) pause(ctx context.Context, db, base *devboxv1alpha1.DevBox, ns string) error {
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: devboxpack.PodName(db)}}
-	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
+	if err := r.deleteOwned(ctx, &corev1.Pod{}, ns, devboxpack.PodName(db), db); err != nil {
 		return err
 	}
 	db.Status.Phase = wellknown.PhasePaused
@@ -290,6 +382,16 @@ func (r *DevBoxReconciler) pause(ctx context.Context, db, base *devboxv1alpha1.D
 	})
 	db.Status.ObservedGeneration = db.Generation
 	return r.writeStatus(ctx, db, base)
+}
+
+func (r *DevBoxReconciler) deleteOwned(ctx context.Context, obj client.Object, ns, name string, owner *devboxv1alpha1.DevBox) error {
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(obj, owner) {
+		return nil
+	}
+	return kubeutil.DeleteIfExists(ctx, r.Client, obj)
 }
 
 // awaitNamespace reports whether the tenant namespace exists yet.
@@ -349,40 +451,64 @@ func (r *DevBoxReconciler) ensureDisk(ctx context.Context, db *devboxv1alpha1.De
 }
 
 // resolveVolumes validates DevBox volume declarations, fetches any referenced
-// ObjectMount CRs from the workspace namespace, and checks that referenced
-// object-storage credential Secrets exist and carry access-key / secret-key.
+// ObjectMount and SharedVolume CRs, and checks that referenced object-storage
+// credential Secrets exist and carry access-key / secret-key.
 func (r *DevBoxReconciler) resolveVolumes(
 	ctx context.Context,
 	db, base *devboxv1alpha1.DevBox,
 	ns string,
-) (objectMounts map[string]*storagev1alpha1.ObjectMount, res ctrl.Result, stop bool, err error) {
+) (objectMounts map[string]*storagev1alpha1.ObjectMount, sharedVolumes map[string]*storagev1alpha1.SharedVolume, res ctrl.Result, stop bool, err error) {
 	if len(db.Spec.Volumes) == 0 {
-		return nil, ctrl.Result{}, false, nil
+		return nil, nil, ctrl.Result{}, false, nil
 	}
 
 	objectMounts = make(map[string]*storagev1alpha1.ObjectMount)
+	sharedVolumes = make(map[string]*storagev1alpha1.SharedVolume)
 	for i := range db.Spec.Volumes {
 		v := &db.Spec.Volumes[i]
-		if v.Kind != "objectMount" {
-			continue
-		}
-		if _, loaded := objectMounts[v.Name]; loaded {
-			continue
-		}
-		var om storagev1alpha1.ObjectMount
-		if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: v.Name}, &om); getErr != nil {
-			if apierrors.IsNotFound(getErr) {
-				r.setState(db, wellknown.PhasePending, condVolumes, metav1.ConditionFalse, "ObjectMountNotFound",
-					fmt.Sprintf("objectMount %q does not exist in namespace %s", v.Name, ns))
-				if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
-					return nil, ctrl.Result{}, true, writeErr
-				}
-				return nil, ctrl.Result{RequeueAfter: 15 * time.Second}, true, nil
+		switch v.Kind {
+		case "sharedVolume":
+			if _, loaded := sharedVolumes[v.Name]; loaded {
+				continue
 			}
-			return nil, ctrl.Result{}, true, fmt.Errorf("get objectmount %s/%s: %w", ns, v.Name, getErr)
+			sv, svErr := kubeutil.ResolveSharedVolume(ctx, r.Client, v.Name, db.Spec.Workspace)
+			if svErr != nil {
+				if strings.Contains(svErr.Error(), "not found") {
+					r.setState(db, wellknown.PhasePending, condVolumes, metav1.ConditionFalse, "SharedVolumeNotFound", svErr.Error())
+					if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
+						return nil, nil, ctrl.Result{}, true, writeErr
+					}
+					return nil, nil, ctrl.Result{RequeueAfter: 30 * time.Second}, true, nil
+				}
+				if strings.Contains(svErr.Error(), "not allowed") {
+					r.setState(db, wellknown.PhaseFailed, condVolumes, metav1.ConditionFalse, "SharedVolumeDenied", svErr.Error())
+					if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
+						return nil, nil, ctrl.Result{}, true, writeErr
+					}
+					return nil, nil, ctrl.Result{}, true, nil
+				}
+				return nil, nil, ctrl.Result{}, true, svErr
+			}
+			sharedVolumes[v.Name] = sv
+		case "objectMount":
+			if _, loaded := objectMounts[v.Name]; loaded {
+				continue
+			}
+			var om storagev1alpha1.ObjectMount
+			if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: v.Name}, &om); getErr != nil {
+				if apierrors.IsNotFound(getErr) {
+					r.setState(db, wellknown.PhasePending, condVolumes, metav1.ConditionFalse, "ObjectMountNotFound",
+						fmt.Sprintf("objectMount %q does not exist in namespace %s", v.Name, ns))
+					if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
+						return nil, nil, ctrl.Result{}, true, writeErr
+					}
+					return nil, nil, ctrl.Result{RequeueAfter: 15 * time.Second}, true, nil
+				}
+				return nil, nil, ctrl.Result{}, true, fmt.Errorf("get objectmount %s/%s: %w", ns, v.Name, getErr)
+			}
+			omCopy := om
+			objectMounts[v.Name] = &omCopy
 		}
-		omCopy := om
-		objectMounts[v.Name] = &omCopy
 	}
 
 	resolved, valErr := devboxpack.ValidateVolumes(db, objectMounts)
@@ -393,9 +519,9 @@ func (r *DevBoxReconciler) resolveVolumes(
 		}
 		r.setState(db, wellknown.PhaseFailed, condVolumes, metav1.ConditionFalse, reason, valErr.Error())
 		if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
-			return nil, ctrl.Result{}, true, writeErr
+			return nil, nil, ctrl.Result{}, true, writeErr
 		}
-		return nil, ctrl.Result{}, true, nil
+		return nil, nil, ctrl.Result{}, true, nil
 	}
 
 	checkedSecrets := make(map[string]struct{}, len(resolved))
@@ -413,19 +539,19 @@ func (r *DevBoxReconciler) resolveVolumes(
 				r.setState(db, wellknown.PhasePending, condVolumes, metav1.ConditionFalse, "CredentialSecretNotFound",
 					fmt.Sprintf("credential secret %q for object mount %q does not exist in namespace %s", m.CredentialSecretRef, m.Name, ns))
 				if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
-					return nil, ctrl.Result{}, true, writeErr
+					return nil, nil, ctrl.Result{}, true, writeErr
 				}
-				return nil, ctrl.Result{RequeueAfter: 15 * time.Second}, true, nil
+				return nil, nil, ctrl.Result{RequeueAfter: 15 * time.Second}, true, nil
 			}
-			return nil, ctrl.Result{}, true, fmt.Errorf("get credential secret %s/%s: %w", ns, m.CredentialSecretRef, getErr)
+			return nil, nil, ctrl.Result{}, true, fmt.Errorf("get credential secret %s/%s: %w", ns, m.CredentialSecretRef, getErr)
 		}
 		if !secretHasKey(&sec, devboxpack.SecretKeyAccessKey) || !secretHasKey(&sec, devboxpack.SecretKeySecretKey) {
 			r.setState(db, wellknown.PhaseFailed, condVolumes, metav1.ConditionFalse, "InvalidCredentialSecret",
 				fmt.Sprintf("credential secret %q must contain %q and %q keys", m.CredentialSecretRef, devboxpack.SecretKeyAccessKey, devboxpack.SecretKeySecretKey))
 			if writeErr := r.writeStatus(ctx, db, base); writeErr != nil {
-				return nil, ctrl.Result{}, true, writeErr
+				return nil, nil, ctrl.Result{}, true, writeErr
 			}
-			return nil, ctrl.Result{}, true, nil
+			return nil, nil, ctrl.Result{}, true, nil
 		}
 		checkedSecrets[m.CredentialSecretRef] = struct{}{}
 	}
@@ -435,7 +561,7 @@ func (r *DevBoxReconciler) resolveVolumes(
 		Message:            fmt.Sprintf("validated %d volume(s) (%d geesefs object mount(s))", len(db.Spec.Volumes), len(resolved)),
 		ObservedGeneration: db.Generation,
 	})
-	return objectMounts, ctrl.Result{}, false, nil
+	return objectMounts, sharedVolumes, ctrl.Result{}, false, nil
 }
 
 func secretHasKey(sec *corev1.Secret, key string) bool {
@@ -485,10 +611,15 @@ func (r *DevBoxReconciler) ensurePod(
 	pool *workspacev1alpha1.ResourcePoolSpec,
 	it *workspacev1alpha1.InstanceTypeSpec,
 	objectMounts map[string]*storagev1alpha1.ObjectMount,
+	sharedVolumes map[string]*storagev1alpha1.SharedVolume,
 	ns string,
 ) (recreating bool, hash string, err error) {
-	desired := devboxpack.PodWithObjectMounts(db, pool, it, objectMounts)
+	desired := devboxpack.PodWithVolumes(db, pool, it, objectMounts, sharedVolumes)
 	hash = desired.Annotations[wellknown.AnnotationPodSpecHash]
+
+	if svcErr := r.ensureService(ctx, db, ns); svcErr != nil {
+		return false, hash, svcErr
+	}
 
 	var cur corev1.Pod
 	err = r.Get(ctx, client.ObjectKey{Namespace: ns, Name: desired.Name}, &cur)
@@ -496,7 +627,7 @@ func (r *DevBoxReconciler) ensurePod(
 		if cur.Annotations[wellknown.AnnotationPodSpecHash] == hash {
 			return false, hash, nil
 		}
-		if cur.DeletionTimestamp.IsZero() {
+		if cur.DeletionTimestamp.IsZero() && metav1.IsControlledBy(&cur, db) {
 			if delErr := kubeutil.DeleteIfExists(ctx, r.Client, &cur); delErr != nil {
 				return false, hash, fmt.Errorf("delete outdated pod %s/%s: %w", ns, cur.Name, delErr)
 			}
@@ -522,17 +653,37 @@ func (r *DevBoxReconciler) ensurePod(
 	if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
 		return false, hash, fmt.Errorf("create pod %s/%s: %w", ns, desired.Name, err)
 	}
-	svc := devboxpack.Service(db)
+	return false, hash, nil
+}
+
+func (r *DevBoxReconciler) ensureService(ctx context.Context, db *devboxv1alpha1.DevBox, ns string) error {
+	desired := devboxpack.Service(db)
+	if desired == nil {
+		return r.deleteOwned(ctx, &corev1.Service{}, ns, devboxpack.PodName(db), db)
+	}
 	var live corev1.Service
-	if err := r.Get(ctx, client.ObjectKeyFromObject(svc), &live); apierrors.IsNotFound(err) {
-		if err := controllerutil.SetControllerReference(db, svc, r.Scheme()); err != nil {
-			return false, hash, fmt.Errorf("own service: %w", err)
+	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: desired.Name}, &live)
+	if apierrors.IsNotFound(err) {
+		if err := controllerutil.SetControllerReference(db, desired, r.Scheme()); err != nil {
+			return fmt.Errorf("own service: %w", err)
 		}
-		if err := r.Create(ctx, svc); err != nil && !apierrors.IsAlreadyExists(err) {
-			return false, hash, fmt.Errorf("create service %s/%s: %w", ns, svc.Name, err)
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create service %s/%s: %w", ns, desired.Name, err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get service %s/%s: %w", ns, desired.Name, err)
+	}
+	if !slices.EqualFunc(live.Spec.Ports, desired.Spec.Ports, func(a, b corev1.ServicePort) bool {
+		return a.Name == b.Name && a.Port == b.Port && a.TargetPort == b.TargetPort && a.Protocol == b.Protocol
+	}) {
+		live.Spec.Ports = desired.Spec.Ports
+		if err := r.Update(ctx, &live); err != nil {
+			return fmt.Errorf("update service %s/%s: %w", ns, live.Name, err)
 		}
 	}
-	return false, hash, nil
+	return nil
 }
 
 func (r *DevBoxReconciler) isSystemDiskAttached(ctx context.Context, db *devboxv1alpha1.DevBox, ns string) (bool, error) {
@@ -563,22 +714,22 @@ func (r *DevBoxReconciler) isSystemDiskAttached(ctx context.Context, db *devboxv
 	return false, nil
 }
 
-// finalize deletes the pod, optional container-build ConfigMap and, unless the
-// disk was explicitly retained, the PVC.
+// finalize deletes the owned pod, service, optional container-build ConfigMap and
+// system-disk PVC.
 func (r *DevBoxReconciler) finalize(ctx context.Context, db *devboxv1alpha1.DevBox, ns string) error {
 	if !kubeutil.HasFinalizer(db, wellknown.FinalizerDevbox) {
 		return nil
 	}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: devboxpack.PodName(db)}}
-	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
+	if err := r.deleteOwned(ctx, &corev1.Pod{}, ns, devboxpack.PodName(db), db); err != nil {
 		return err
 	}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: devboxpack.ContainerBuildConfigMapName(db)}}
-	if err := kubeutil.DeleteIfExists(ctx, r.Client, cm); err != nil {
+	if err := r.deleteOwned(ctx, &corev1.Service{}, ns, devboxpack.PodName(db), db); err != nil {
 		return err
 	}
-	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: devboxpack.SystemDiskClaimName(db)}}
-	if err := kubeutil.DeleteIfExists(ctx, r.Client, pvc); err != nil {
+	if err := r.deleteOwned(ctx, &corev1.ConfigMap{}, ns, devboxpack.ContainerBuildConfigMapName(db), db); err != nil {
+		return err
+	}
+	if err := r.deleteOwned(ctx, &corev1.PersistentVolumeClaim{}, ns, devboxpack.SystemDiskClaimName(db), db); err != nil {
 		return err
 	}
 	base := db.DeepCopy()

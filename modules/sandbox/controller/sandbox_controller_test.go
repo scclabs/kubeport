@@ -386,3 +386,95 @@ func TestSandboxReconcilerEmptyWorkspaceAndEqualEgress(t *testing.T) {
 		t.Fatal("equalEgress ignored port differences")
 	}
 }
+
+func TestSandboxPoolResourcePoolValidationNumericPruneAndClaimAdoption(t *testing.T) {
+	scheme := testScheme(t)
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "2c4g"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"},
+	}
+
+	// 1. Missing ResourcePool -> SandboxPool marks Failed (ResourcePoolNotFound) instead of spawning sandboxes.
+	pool := &sandboxv1alpha1.SandboxPool{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-sbx", Namespace: "acme", Finalizers: []string{wellknown.FinalizerSandbox}},
+		Spec:       sandboxv1alpha1.SandboxPoolSpec{Workspace: "acme", Image: "python:3.12", InstanceType: "2c4g", ResourcePool: "missing", WarmPoolSize: 1, MaxPoolSize: 2},
+	}
+	// 2. Claim with mismatched workspace fails InvalidWorkspace without touching target namespace.
+	spoofClaim := &sandboxv1alpha1.SandboxClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "spoof", Namespace: "acme"},
+		Spec:       sandboxv1alpha1.SandboxClaimSpec{Pool: "eval", Workspace: "victim"},
+	}
+	// 3. Existing pool-0009 (Ready) & pool-0010 (Ready) -> numeric prune removes pool-0010, NOT pool-0009!
+	resizePool := &sandboxv1alpha1.SandboxPool{
+		ObjectMeta: metav1.ObjectMeta{Name: "eval", Namespace: "acme", Finalizers: []string{wellknown.FinalizerSandbox}},
+		Spec:       sandboxv1alpha1.SandboxPoolSpec{Workspace: "acme", Image: "python:3.12", InstanceType: "2c4g", WarmPoolSize: 1, MaxPoolSize: 2},
+	}
+	hash := sandboxpack.TemplateHash(resizePool)
+	s9 := &sandboxv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "eval-0009", Namespace: "acme", Labels: sandboxpack.PoolLabels("eval"),
+			Annotations: map[string]string{wellknown.AnnotationTemplateHash: hash},
+		},
+		Spec:   sandboxv1alpha1.SandboxSpec{Pool: "eval", Workspace: "acme"},
+		Status: sandboxv1alpha1.SandboxStatus{Phase: sandboxpack.PhaseWarm},
+	}
+	s10 := &sandboxv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "eval-0010", Namespace: "acme", Labels: sandboxpack.PoolLabels("eval"),
+			Annotations: map[string]string{wellknown.AnnotationTemplateHash: hash},
+		},
+		Spec:   sandboxv1alpha1.SandboxSpec{Pool: "eval", Workspace: "acme"},
+		Status: sandboxv1alpha1.SandboxStatus{Phase: sandboxpack.PhaseWarm},
+	}
+	// 4. Sandbox already carrying ClaimRef=recover-claim must be adopted by recoverClaim.
+	sAdopt := &sandboxv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "eval-0002", Namespace: "acme", Labels: sandboxpack.PoolLabels("eval")},
+		Spec:       sandboxv1alpha1.SandboxSpec{Pool: "eval", Workspace: "acme"},
+		Status:     sandboxv1alpha1.SandboxStatus{Phase: sandboxpack.PhaseClaimed, ClaimRef: "recover-claim"},
+	}
+	recoverClaim := &sandboxv1alpha1.SandboxClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "recover-claim", Namespace: "acme", Finalizers: []string{wellknown.FinalizerSandbox}},
+		Spec:       sandboxv1alpha1.SandboxClaimSpec{Pool: "eval", Workspace: "acme"},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(it, pool, spoofClaim, resizePool, s9, s10, sAdopt, recoverClaim).
+		WithStatusSubresource(pool, spoofClaim, resizePool, s9, s10, sAdopt, recoverClaim).
+		Build()
+	pr := &PoolReconciler{Client: c}
+	cr := &ClaimReconciler{Client: c, Now: func() time.Time { return time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC) }}
+
+	if _, err := pr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(pool), pool)
+	if pool.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("missing ResourcePool pool phase = %q, want Failed", pool.Status.Phase)
+	}
+
+	if _, err := cr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(spoofClaim)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(spoofClaim), spoofClaim)
+	if spoofClaim.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("spoofClaim phase = %q, want Failed", spoofClaim.Status.Phase)
+	}
+
+	if _, err := pr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(resizePool)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(s10), &sandboxv1alpha1.Sandbox{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("numeric prune should have deleted eval-0010, got err=%v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(s9), &sandboxv1alpha1.Sandbox{}); err != nil {
+		t.Fatalf("numeric prune must keep eval-0009, got err=%v", err)
+	}
+
+	if _, err := cr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(recoverClaim)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(recoverClaim), recoverClaim)
+	if recoverClaim.Status.SandboxName != "eval-0002" {
+		t.Fatalf("recoverClaim failed to adopt eval-0002: %q", recoverClaim.Status.SandboxName)
+	}
+}

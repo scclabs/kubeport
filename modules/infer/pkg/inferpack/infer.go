@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	inferv1alpha1 "github.com/scclabs/kubeport/apis/infer/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -141,6 +142,12 @@ func Pod(svc *inferv1alpha1.InferService, it *workspacev1alpha1.InstanceTypeSpec
 // PodWithPool builds one serving replica pod with ResourcePool placement,
 // /dev/shm backing, StartupProbe for large-model cold loads, and PreStop drain.
 func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, replica int32, revision string) *corev1.Pod {
+	return PodWithVolumes(svc, pool, it, replica, revision, nil)
+}
+
+// PodWithVolumes builds one serving replica pod with ResourcePool placement
+// and validated SharedVolume policies merged onto mounts.
+func PodWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, replica int32, revision string, sharedVolumes map[string]*storagev1alpha1.SharedVolume) *corev1.Pod {
 	ns := wellknown.WorkspaceNamespace(svc.Spec.Workspace)
 	labels := Labels(svc)
 	labels["kubeport.scclabs.dev/replica"] = strconv.Itoa(int(replica))
@@ -170,17 +177,29 @@ func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Resour
 		if mountPath == "" {
 			mountPath = "/mnt/" + v.Name
 		}
-		claim := v.Name
-		if v.Kind != "pvc" {
+		subPath := v.SubPath
+		readOnly := v.ReadOnly
+		var claim string
+		switch v.Kind {
+		case "pvc":
+			claim = v.Name
+		case "sharedVolume":
+			claim = "kp-sharedvolume-" + wellknown.SanitizeName(v.Name)
+			var sv *storagev1alpha1.SharedVolume
+			if sharedVolumes != nil {
+				sv = sharedVolumes[v.Name]
+			}
+			mountPath, subPath, readOnly = kubeutil.EffectiveSharedVolumeMount(sv, svc.Spec.Workspace, v.Name, v.MountPath, v.SubPath, v.ReadOnly)
+		default:
 			claim = "kp-" + strings.ToLower(v.Kind) + "-" + wellknown.SanitizeName(v.Name)
 		}
 		volumes = append(volumes, corev1.Volume{
 			Name: name,
 			VolumeSource: corev1.VolumeSource{
-				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: v.ReadOnly},
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: readOnly},
 			},
 		})
-		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: v.SubPath, ReadOnly: v.ReadOnly})
+		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: subPath, ReadOnly: readOnly})
 	}
 
 	resources := kubeutil.ResourceList(it)
@@ -214,7 +233,7 @@ func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Resour
 		pod.Labels[wellknown.LabelQueue] = svc.Spec.Queue
 		pod.Labels[wellknown.LabelKueueQueueName] = svc.Spec.Queue
 	}
-	kubeutil.ApplyWorkloadQoS(pod, pool, svc.Spec.Priority, false)
+	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, svc.Spec.Priority, wellknown.PriorityInferHigh, false)
 	probeHandler := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: ServePath(svc), Port: intstrFromInt(Port(svc))}}
 	pod.Spec.Containers[0].StartupProbe = &corev1.Probe{
 		ProbeHandler:        probeHandler,
@@ -256,7 +275,16 @@ func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Resour
 // restarted.
 func PodRevisionHash(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) string {
 	pod := PodWithPool(svc, pool, it, 0, "")
-	raw, _ := json.Marshal(pod.Spec)
+	payload := struct {
+		Queue       string         `json:"queue,omitempty"`
+		BillingMode string         `json:"billingMode,omitempty"`
+		Spec        corev1.PodSpec `json:"spec"`
+	}{
+		Queue:       pod.Labels[wellknown.LabelKueueQueueName],
+		BillingMode: pod.Labels[wellknown.LabelBillingMode],
+		Spec:        pod.Spec,
+	}
+	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:6])
 }
@@ -299,13 +327,28 @@ func LeaderWorkerSet(svc *inferv1alpha1.InferService) *unstructured.Unstructured
 // degree as environment. LWS is the upstream answer to "one logical model
 // sharded across pods", so the platform does not reimplement it.
 func LeaderWorkerSetWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, scaledDown bool, revision string) *unstructured.Unstructured {
+	return LeaderWorkerSetWithVolumes(svc, pool, it, scaledDown, revision, nil)
+}
+
+// LeaderWorkerSetWithVolumes projects multi-node serving onto LWS with
+// validated SharedVolume policies applied to mounts. Headless worker containers
+// have leader HTTP probes and serving ports stripped so LWS workers do not fail
+// HTTP health checks.
+func LeaderWorkerSetWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, scaledDown bool, revision string, sharedVolumes map[string]*storagev1alpha1.SharedVolume) *unstructured.Unstructured {
 	d := svc.Spec.Distributed
 	if d == nil {
 		return nil
 	}
-	pod := PodWithPool(svc, pool, it, 0, revision)
+	pod := PodWithVolumes(svc, pool, it, 0, revision, sharedVolumes)
 	podSpec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&pod.Spec)
-	workerSpec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&pod.Spec)
+	workerPod := pod.DeepCopy()
+	for i := range workerPod.Spec.Containers {
+		workerPod.Spec.Containers[i].StartupProbe = nil
+		workerPod.Spec.Containers[i].ReadinessProbe = nil
+		workerPod.Spec.Containers[i].LivenessProbe = nil
+		workerPod.Spec.Containers[i].Ports = nil
+	}
+	workerSpec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&workerPod.Spec)
 
 	tplLabels := Labels(svc)
 	if bm := pod.Labels[wellknown.LabelBillingMode]; bm != "" {
@@ -352,15 +395,127 @@ func LeaderWorkerSetWithPool(svc *inferv1alpha1.InferService, pool *workspacev1a
 	return obj
 }
 
-// ShouldScaleDown evaluates a cron window.
-//
-// Full cron evaluation would pull a scheduling library into a hot reconcile
-// path; the operator-facing contract is a pair of Cron expressions and the
-// platform records the window in status. The decision itself is delegated to
-// scaled behavior is evaluated externally; here the pure helper reports "not yet
-// scaled down" so the service never silently stops serving.
-func ShouldScaleDown(*inferv1alpha1.InferScheduleSpec, time.Time) bool {
+// ShouldScaleDown reports whether now falls within the configured scaleDown ->
+// scaleUp cron window in sched.Timezone (default UTC).
+func ShouldScaleDown(sched *inferv1alpha1.InferScheduleSpec, now time.Time) bool {
+	if sched == nil || strings.TrimSpace(sched.ScaleDownCron) == "" || strings.TrimSpace(sched.ScaleUpCron) == "" {
+		return false
+	}
+	down, ok := parseCron(sched.ScaleDownCron)
+	if !ok {
+		return false
+	}
+	up, ok := parseCron(sched.ScaleUpCron)
+	if !ok {
+		return false
+	}
+	loc := time.UTC
+	if sched.Timezone != "" {
+		if loaded, err := time.LoadLocation(sched.Timezone); err == nil {
+			loc = loaded
+		}
+	}
+	cur := now.In(loc).Truncate(time.Minute)
+	const maxLookbackMinutes = 7 * 24 * 60
+	for offset := 0; offset <= maxLookbackMinutes; offset++ {
+		t := cur.Add(-time.Duration(offset) * time.Minute)
+		downHit := down.matches(t)
+		upHit := up.matches(t)
+		if downHit && !upHit {
+			return true
+		}
+		if upHit && !downHit {
+			return false
+		}
+	}
 	return false
+}
+
+type cronExpr struct {
+	min   map[int]bool
+	hour  map[int]bool
+	dom   map[int]bool
+	month map[int]bool
+	dow   map[int]bool
+}
+
+func (c cronExpr) matches(t time.Time) bool {
+	return c.min[t.Minute()] &&
+		c.hour[t.Hour()] &&
+		c.dom[t.Day()] &&
+		c.month[int(t.Month())] &&
+		c.dow[int(t.Weekday())]
+}
+
+func parseCron(expr string) (cronExpr, bool) {
+	fields := strings.Fields(expr)
+	if len(fields) != 5 {
+		return cronExpr{}, false
+	}
+	minSet, ok := parseCronField(fields[0], 0, 59, false)
+	if !ok {
+		return cronExpr{}, false
+	}
+	hourSet, ok := parseCronField(fields[1], 0, 23, false)
+	if !ok {
+		return cronExpr{}, false
+	}
+	domSet, ok := parseCronField(fields[2], 1, 31, false)
+	if !ok {
+		return cronExpr{}, false
+	}
+	monthSet, ok := parseCronField(fields[3], 1, 12, false)
+	if !ok {
+		return cronExpr{}, false
+	}
+	dowSet, ok := parseCronField(fields[4], 0, 6, true)
+	if !ok {
+		return cronExpr{}, false
+	}
+	return cronExpr{min: minSet, hour: hourSet, dom: domSet, month: monthSet, dow: dowSet}, true
+}
+
+func parseCronField(field string, minVal, maxVal int, isDOW bool) (map[int]bool, bool) {
+	out := make(map[int]bool)
+	for _, part := range strings.Split(field, ",") {
+		base, stepStr, hasStep := strings.Cut(part, "/")
+		step := 1
+		if hasStep {
+			n, err := strconv.Atoi(stepStr)
+			if err != nil || n <= 0 {
+				return nil, false
+			}
+			step = n
+		}
+		start, end := minVal, maxVal
+		if base != "*" {
+			if aStr, bStr, isRange := strings.Cut(base, "-"); isRange {
+				a, errA := strconv.Atoi(aStr)
+				b, errB := strconv.Atoi(bStr)
+				if errA != nil || errB != nil || a > b {
+					return nil, false
+				}
+				start, end = a, b
+			} else {
+				v, err := strconv.Atoi(base)
+				if err != nil {
+					return nil, false
+				}
+				start, end = v, v
+			}
+		}
+		for v := start; v <= end; v += step {
+			val := v
+			if isDOW && val == 7 {
+				val = 0
+			}
+			if val < minVal || val > maxVal {
+				return nil, false
+			}
+			out[val] = true
+		}
+	}
+	return out, len(out) > 0
 }
 
 // Phase projects replica readiness onto the serving lifecycle.

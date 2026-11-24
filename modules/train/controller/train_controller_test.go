@@ -116,7 +116,9 @@ func TestTrainJobWaitsForTerminatingFailedPodWithoutDoubleCountingRetries(t *tes
 		Status: corev1.PodStatus{Phase: corev1.PodFailed},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, job, terminatingPod).WithStatusSubresource(job).Build()
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	pool := &workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, pool, job, terminatingPod).WithStatusSubresource(job).Build()
 	r := &TrainJobReconciler{Client: c}
 
 	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)})
@@ -246,7 +248,9 @@ func TestTrainJobPreemptedWorkerDoesNotBlacklistHealthyNode(t *testing.T) {
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, job, preemptedPod).WithStatusSubresource(job).Build()
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	pool := &workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "elastic-h800"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, pool, job, preemptedPod).WithStatusSubresource(job).Build()
 	r := &TrainJobReconciler{Client: c}
 
 	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)})
@@ -269,5 +273,95 @@ func TestTrainJobPreemptedWorkerDoesNotBlacklistHealthyNode(t *testing.T) {
 	}
 	if got.Status.Attempt != 1 {
 		t.Fatalf("Attempt = %d, want 1", got.Status.Attempt)
+	}
+}
+
+func TestTrainJobTenantIsolationFailedLogRetentionAndRankOrder(t *testing.T) {
+	scheme := testScheme(t)
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+
+	// 1. Cross-namespace spoofing must fail InvalidWorkspace without adding finalizer.
+	spoof := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "spoof", Namespace: "acme"},
+		Spec:       trainv1alpha1.TrainJobSpec{Workspace: "other", Framework: trainv1alpha1.FrameworkTorch, Image: "pytorch:latest", InstanceType: "1xh800", Workers: 1},
+	}
+	// 2. Missing ResourcePool must stay Pending (ResourcePoolNotFound).
+	missingPool := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "ghost-pool", Namespace: "acme", Finalizers: []string{wellknown.FinalizerTrainJob}},
+		Spec:       trainv1alpha1.TrainJobSpec{Workspace: "acme", Framework: trainv1alpha1.FrameworkTorch, Image: "pytorch:latest", ResourcePool: "missing", InstanceType: "1xh800", Workers: 1},
+	}
+	// 3. Final failure (Attempt == MaxRetries) must keep Failed worker pod for log inspection while deleting Running sibling.
+	finalFail := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "fail-keep-logs", Namespace: "acme", UID: types.UID("uid-fail-logs"), Finalizers: []string{wellknown.FinalizerTrainJob}},
+		Spec:       trainv1alpha1.TrainJobSpec{Workspace: "acme", Framework: trainv1alpha1.FrameworkTorch, Image: "pytorch:latest", InstanceType: "1xh800", Workers: 2, MaxRetries: 0},
+	}
+	pFailed := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "fail-keep-logs-0", Namespace: "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "fail-keep-logs", "kubeport.scclabs.dev/rank": "0"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(finalFail)},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+	pRunning := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "fail-keep-logs-1", Namespace: "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "fail-keep-logs", "kubeport.scclabs.dev/rank": "10"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(finalFail)},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	pRank2 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "fail-keep-logs-2", Namespace: "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "fail-keep-logs", "kubeport.scclabs.dev/rank": "2"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(finalFail)},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(it, ws, spoof, missingPool, finalFail, pFailed, pRunning, pRank2).
+		WithStatusSubresource(spoof, missingPool, finalFail).
+		Build()
+	r := &TrainJobReconciler{Client: c}
+
+	// Verify numeric rank sort order: rank 0, 2, 10 (not lexicographical 0, 10, 2).
+	listed, err := r.listWorkers(context.Background(), finalFail, "acme")
+	if err != nil || len(listed) != 3 || listed[1].Name != "fail-keep-logs-2" || listed[2].Name != "fail-keep-logs-1" {
+		t.Fatalf("listWorkers rank order failed: err=%v listed=%v", err, listed)
+	}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(spoof)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotSpoof trainv1alpha1.TrainJob
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(spoof), &gotSpoof)
+	if gotSpoof.Status.Phase != wellknown.PhaseFailed || kubeutil.HasFinalizer(&gotSpoof, wellknown.FinalizerTrainJob) {
+		t.Fatalf("spoof job not rejected cleanly: %+v", gotSpoof.Status)
+	}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(missingPool)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotMissing trainv1alpha1.TrainJob
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(missingPool), &gotMissing)
+	if gotMissing.Status.Phase != wellknown.PhasePending {
+		t.Fatalf("missingPool phase = %q, want Pending", gotMissing.Status.Phase)
+	}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(finalFail)}); err != nil {
+		t.Fatal(err)
+	}
+	// Failed pod must be retained for logs while healthy sibling pod was deleted.
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pFailed), &corev1.Pod{}); err != nil {
+		t.Fatalf("failed pod should be retained for log inspection: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pRunning), &corev1.Pod{}); err == nil {
+		t.Fatal("surviving Running pod should be deleted on job failure")
 	}
 }

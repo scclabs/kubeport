@@ -156,4 +156,33 @@ func TestExtractTarRejectsEscapingSymlinkAndDirOverSymlink(t *testing.T) {
 	if !bytes.Equal(outsideBytes, []byte("original")) {
 		t.Fatalf("outside file was modified through symlink: %q", string(outsideBytes))
 	}
+
+	// 5. Chained self-referential symlink: s1 -> ., then s1/s2/s3/s4/escape -> ../../../..
+	// Collapsing s1 drops one path level, so '../../../../' reaches the parent of root.
+	chainedRoot := t.TempDir()
+	var chainBuf bytes.Buffer
+	tw = tar.NewWriter(&chainBuf)
+	for _, hdr := range []*tar.Header{
+		{Name: "s1", Typeflag: tar.TypeSymlink, Linkname: "."},
+		{Name: "s1/s2/s3/s4/escape", Typeflag: tar.TypeSymlink, Linkname: "../../../.."},
+	} {
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	if _, err := ExtractTar(&chainBuf, chainedRoot, "", true); err == nil {
+		t.Fatal("ExtractTar(chained self-referential symlink escape) should have failed")
+	}
+
+	// 6. Negative size regular entry must be rejected.
+	negRoot := t.TempDir()
+	var negBuf bytes.Buffer
+	tw = tar.NewWriter(&negBuf)
+	if err := tw.WriteHeader(&tar.Header{Name: "neg.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: -1}); err == nil {
+		_ = tw.Close()
+		if _, err := ExtractTar(&negBuf, negRoot, "", true); err == nil {
+			t.Fatal("ExtractTar(negative size) should have failed")
+		}
+	}
 }

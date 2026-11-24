@@ -115,7 +115,9 @@ func TestDevBoxResumeFromPausedRefreshesLastActiveAtAndClearsPausedCondition(t *
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, it, db).WithStatusSubresource(db).Build()
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	poolCPU := &workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "cpu"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, ws, poolCPU, it, db).WithStatusSubresource(db).Build()
 	r := &DevBoxReconciler{Client: c, Now: func() time.Time { return baseTime }}
 
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}); err != nil {
@@ -267,7 +269,9 @@ func TestDevBoxRejectsCloudDiskVolume(t *testing.T) {
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, it, db).WithStatusSubresource(db).Build()
+	wsBuild := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	poolBuild := &workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "cpu-aux"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, wsBuild, poolBuild, it, db).WithStatusSubresource(db).Build()
 	r := &DevBoxReconciler{Client: c}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}); err != nil {
 		t.Fatalf("Reconcile returned unexpected error: %v", err)
@@ -348,7 +352,7 @@ func TestDevBoxObjectMountsReconcile(t *testing.T) {
 	if err := c.Get(context.Background(), req.NamespacedName, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status.Phase != wellknown.PhasePending || !hasCondition(got.Status.Conditions, condVolumes, metav1.ConditionFalse, "ObjectMountNotFound") {
+	if got.Status.Phase != wellknown.PhasePending || !hasCondition(got.Status.Conditions, condVolumes, "ObjectMountNotFound") {
 		t.Fatalf("unexpected status before ObjectMount exists: phase=%q conds=%+v", got.Status.Phase, got.Status.Conditions)
 	}
 
@@ -372,7 +376,7 @@ func TestDevBoxObjectMountsReconcile(t *testing.T) {
 	if err := c.Get(context.Background(), req.NamespacedName, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status.Phase != wellknown.PhasePending || !hasCondition(got.Status.Conditions, condVolumes, metav1.ConditionFalse, "CredentialSecretNotFound") {
+	if got.Status.Phase != wellknown.PhasePending || !hasCondition(got.Status.Conditions, condVolumes, "CredentialSecretNotFound") {
 		t.Fatalf("unexpected status before Secret exists: phase=%q conds=%+v", got.Status.Phase, got.Status.Conditions)
 	}
 
@@ -390,7 +394,7 @@ func TestDevBoxObjectMountsReconcile(t *testing.T) {
 	if err := c.Get(context.Background(), req.NamespacedName, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status.Phase != wellknown.PhaseFailed || !hasCondition(got.Status.Conditions, condVolumes, metav1.ConditionFalse, "InvalidCredentialSecret") {
+	if got.Status.Phase != wellknown.PhaseFailed || !hasCondition(got.Status.Conditions, condVolumes, "InvalidCredentialSecret") {
 		t.Fatalf("unexpected status with invalid Secret: phase=%q conds=%+v", got.Status.Phase, got.Status.Conditions)
 	}
 
@@ -444,9 +448,9 @@ func TestDevBoxObjectMountsReconcile(t *testing.T) {
 	}
 }
 
-func hasCondition(conds []metav1.Condition, condType string, status metav1.ConditionStatus, reason string) bool {
+func hasCondition(conds []metav1.Condition, condType, reason string) bool {
 	for _, c := range conds {
-		if c.Type == condType && c.Status == status && c.Reason == reason {
+		if c.Type == condType && c.Status == metav1.ConditionFalse && c.Reason == reason {
 			return true
 		}
 	}
@@ -475,7 +479,9 @@ func TestDevBoxContainerBuildLifecycle(t *testing.T) {
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, it, db).WithStatusSubresource(db).Build()
+	wsBuild := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	poolBuild := &workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "cpu-aux"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, wsBuild, poolBuild, it, db).WithStatusSubresource(db).Build()
 	r := &DevBoxReconciler{Client: c}
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}
 
@@ -537,5 +543,117 @@ func TestDevBoxContainerBuildLifecycle(t *testing.T) {
 		if v.Name == "docker-config" || v.Name == "container-build" || v.Name == "container-build-config" {
 			t.Fatalf("stale container build volume %q survived disable", v.Name)
 		}
+	}
+}
+
+func TestDevBoxTenantIsolationWorkspaceSuspendAndMissingPool(t *testing.T) {
+	scheme := testScheme(t)
+	nsAcme := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	nsVictim := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "victim"}}
+	victimPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "shared-name", Namespace: "victim"}}
+	wsAcme := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "2c4g"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"},
+	}
+
+	// 1. Cross-namespace spoofing must fail before touching victim namespace or adding finalizers.
+	spoof := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared-name", Namespace: "acme"},
+		Spec: devboxv1alpha1.DevBoxSpec{
+			Workspace:    "victim",
+			Image:        "ubuntu:24.04",
+			InstanceType: "2c4g",
+			Suspend:      kubeutil.PtrTo(true),
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(nsAcme, nsVictim, victimPod, wsAcme, it, spoof).
+		WithStatusSubresource(spoof).
+		Build()
+	r := &DevBoxReconciler{Client: c}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(spoof)}); err != nil {
+		t.Fatalf("reconcile spoof: %v", err)
+	}
+	var gotSpoof devboxv1alpha1.DevBox
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(spoof), &gotSpoof); err != nil {
+		t.Fatal(err)
+	}
+	if gotSpoof.Status.Phase != wellknown.PhaseFailed || !hasCondition(gotSpoof.Status.Conditions, condPod, "InvalidWorkspace") {
+		t.Fatalf("spoof status = phase:%q conds:%+v, want InvalidWorkspace", gotSpoof.Status.Phase, gotSpoof.Status.Conditions)
+	}
+	if kubeutil.HasFinalizer(&gotSpoof, wellknown.FinalizerDevbox) {
+		t.Fatal("spoofing DevBox must not receive finalizer")
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(victimPod), &corev1.Pod{}); err != nil {
+		t.Fatalf("victim pod was touched by cross-namespace DevBox: %v", err)
+	}
+
+	// 2. Missing ResourcePool -> Pending (ResourcePoolNotFound), never bypassed.
+	missingPoolBox := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{Name: "box-rp", Namespace: "acme", Finalizers: []string{wellknown.FinalizerDevbox}},
+		Spec:       devboxv1alpha1.DevBoxSpec{Workspace: "acme", Image: "ubuntu:24.04", ResourcePool: "ghost", InstanceType: "2c4g"},
+	}
+	if err := c.Create(context.Background(), missingPoolBox); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(missingPoolBox)}); err != nil {
+		t.Fatalf("reconcile missing pool: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(missingPoolBox), missingPoolBox); err != nil {
+		t.Fatal(err)
+	}
+	if missingPoolBox.Status.Phase != wellknown.PhasePending || !hasCondition(missingPoolBox.Status.Conditions, condPod, "ResourcePoolNotFound") {
+		t.Fatalf("missing pool status = phase:%q conds:%+v, want ResourcePoolNotFound", missingPoolBox.Status.Phase, missingPoolBox.Status.Conditions)
+	}
+
+	// 3. Denied SharedVolume -> Failed (SharedVolumeDenied).
+	deniedSV := &storagev1alpha1.SharedVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "secret-fs"},
+		Spec:       storagev1alpha1.SharedVolumeSpec{DisplayName: "Secret", Backend: storagev1alpha1.BackendNFS, StorageClassName: "nfs", AllowedWorkspaces: []string{"victim"}},
+	}
+	svBox := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sv-box", Namespace: "acme", Finalizers: []string{wellknown.FinalizerDevbox}},
+		Spec: devboxv1alpha1.DevBoxSpec{
+			Workspace: "acme", Image: "ubuntu:24.04", InstanceType: "2c4g",
+			Volumes: []devboxv1alpha1.DevBoxVolume{{Kind: "sharedVolume", Name: "secret-fs"}},
+		},
+	}
+	if err := c.Create(context.Background(), deniedSV); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(context.Background(), svBox); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svBox)}); err != nil {
+		t.Fatalf("reconcile denied SharedVolume: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(svBox), svBox); err != nil {
+		t.Fatal(err)
+	}
+	if svBox.Status.Phase != wellknown.PhaseFailed || !hasCondition(svBox.Status.Conditions, condVolumes, "SharedVolumeDenied") {
+		t.Fatalf("denied sv status = phase:%q conds:%+v, want SharedVolumeDenied", svBox.Status.Phase, svBox.Status.Conditions)
+	}
+
+	// 4. Workspace.Spec.Suspend freezes DevBox with WORKSPACE_SUSPENDED diagnosis.
+	liveBox := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{Name: "live-box", Namespace: "acme", Finalizers: []string{wellknown.FinalizerDevbox}},
+		Spec:       devboxv1alpha1.DevBoxSpec{Workspace: "acme", Image: "ubuntu:24.04", InstanceType: "2c4g"},
+	}
+	if err := c.Create(context.Background(), liveBox); err != nil {
+		t.Fatal(err)
+	}
+	wsAcme.Spec.Suspend = true
+	if err := c.Update(context.Background(), wsAcme); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(liveBox)}); err != nil {
+		t.Fatalf("reconcile suspended workspace: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(liveBox), liveBox); err != nil {
+		t.Fatal(err)
+	}
+	if liveBox.Status.Phase != wellknown.PhasePaused || liveBox.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagWorkspaceSuspended {
+		t.Fatalf("suspended ws box = phase:%q diag:%q", liveBox.Status.Phase, liveBox.Annotations[wellknown.AnnotationDiagnosisCode])
 	}
 }

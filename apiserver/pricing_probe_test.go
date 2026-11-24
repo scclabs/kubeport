@@ -446,8 +446,8 @@ func TestSyncSpecPricesDetectsStaleCRDPruning(t *testing.T) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if resp.Errors != 2 || resp.Updated != 0 || resp.Created != 1 {
-		t.Fatalf("expected errors=2 updated=0 created=1, got %+v", resp)
+	if resp.Errors != 2 || resp.Updated != 0 || resp.Created != 4 {
+		t.Fatalf("expected errors=2 updated=0 created=4, got %+v", resp)
 	}
 	if len(resp.Synced) != 2 {
 		t.Fatalf("expected 2 synced items, got %d", len(resp.Synced))
@@ -461,5 +461,136 @@ func TestSyncSpecPricesDetectsStaleCRDPruning(t *testing.T) {
 		if rec.InstanceType == "rtx5090-1x" || rec.InstanceType == "cpu-4c8g" {
 			t.Fatalf("pruned InstanceType price should not be recorded in items: %+v", rec)
 		}
+	}
+}
+
+func TestCanonicalGPUModelShortTokenBoundary(t *testing.T) {
+	if got := canonicalGPUModel("gpt-4-worker"); got != "" {
+		t.Fatalf("gpt-4-worker false matched GPU model %q", got)
+	}
+	if got := canonicalGPUModel("pool-4-cpu"); got != "" {
+		t.Fatalf("pool-4-cpu false matched GPU model %q", got)
+	}
+	if got := canonicalGPUModel("Standard_NC4as_T4_v3"); got != "T4" {
+		t.Fatalf("Standard_NC4as_T4_v3 = %q, want T4", got)
+	}
+	if got := canonicalGPUModel("NVIDIA L4"); got != "L4" {
+		t.Fatalf("NVIDIA L4 = %q, want L4", got)
+	}
+}
+
+func TestPricingPersistencePoolOverridePreservationAndGatewayDefaults(t *testing.T) {
+	store := map[string]map[string]any{
+		"gpu-h100-8x": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "gpu-h100-8x"},
+			"spec": map[string]any{
+				"cpu":     96,
+				"memory":  "1024Gi",
+				"gpu":     8,
+				"gpuType": "NVIDIA-H100",
+				"referencePrice": map[string]any{
+					"metric":        "gpu-hour",
+					"unitPrice":     "40.00",
+					"currency":      "CNY",
+					"poolOverrides": map[string]any{"vip-pool": "45.00"},
+				},
+			},
+		},
+	}
+
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/instancetypes" && r.Method == http.MethodGet:
+			items := make([]map[string]any, 0, len(store))
+			for _, v := range store {
+				items = append(items, v)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "workspace.scclabs.dev/v1alpha1", "kind": "InstanceTypeList", "items": items})
+		case strings.HasPrefix(r.URL.Path, "/apis/workspace.scclabs.dev/v1alpha1/instancetypes/") && r.Method == http.MethodGet:
+			name := strings.TrimPrefix(r.URL.Path, "/apis/workspace.scclabs.dev/v1alpha1/instancetypes/")
+			if obj, ok := store[name]; ok {
+				_ = json.NewEncoder(w).Encode(obj)
+				return
+			}
+			http.NotFound(w, r)
+		case strings.HasPrefix(r.URL.Path, "/apis/workspace.scclabs.dev/v1alpha1/instancetypes/") && r.Method == http.MethodPut:
+			var obj map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&obj)
+			name := obj["metadata"].(map[string]any)["name"].(string)
+			store[name] = obj
+			_ = json.NewEncoder(w).Encode(obj)
+		default:
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		}
+	}))
+	defer k8sSrv.Close()
+
+	downSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	defer downSrv.Close()
+
+	s := newStandaloneTestServer(t, k8sSrv.URL)
+	s.market = &marketPricingClient{
+		azureURL: downSrv.URL, runpodURL: downSrv.URL, skypilotBaseURL: downSrv.URL,
+		fxPrimaryURL: downSrv.URL, fxSecondaryURL: downSrv.URL,
+		httpClient: &http.Client{Timeout: 2 * time.Second}, cacheTTL: defaultMarketTTL, cache: map[string]*MarketSnapshot{},
+	}
+	srv := newTestHTTPServer(t, s)
+
+	// 1. Fresh server hydrates GET /v1/pricing and GET /v1/pricing/{id} directly from InstanceType CRD.
+	var listResp struct {
+		Items []SpecPriceRecord `json:"items"`
+	}
+	getJSON(t, srv, "/v1/pricing", testSecret, &listResp)
+	if len(listResp.Items) != 2 {
+		t.Fatalf("expected GET /v1/pricing to hydrate base + poolOverride from CRD, got %+v", listResp.Items)
+	}
+	var itemResp SpecPriceRecord
+	getJSON(t, srv, "/v1/pricing/"+SpecPriceID("gpu-h100-8x", "vip-pool", "gpu-hour"), testSecret, &itemResp)
+	if itemResp.UnitPrice != "45.00" {
+		t.Fatalf("GET /v1/pricing/{id} = %+v, want 45.00", itemResp)
+	}
+
+	// 2. sync with overwrite=true preserves poolOverrides and seeds gateway-hour defaults.
+	st, body := postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{"overwrite": true})
+	if st != http.StatusOK {
+		t.Fatalf("sync status=%d body=%s", st, body)
+	}
+	var syncResp struct {
+		Items []SpecPriceRecord `json:"items"`
+	}
+	_ = json.Unmarshal(body, &syncResp)
+	var hasOverride, hasGatewayHTTP bool
+	for _, it := range syncResp.Items {
+		if it.InstanceType == "gpu-h100-8x" && it.ResourcePool == "vip-pool" && it.UnitPrice == "45.00" {
+			hasOverride = true
+		}
+		if it.Metric == "gateway-hour" && it.InstanceType == "dedicated-http" {
+			hasGatewayHTTP = true
+		}
+	}
+	if !hasOverride || !hasGatewayHTTP {
+		t.Fatalf("expected poolOverride preserved and gateway-hour seeded, got %+v", syncResp.Items)
+	}
+
+	// 3. POST /v1/pricing persists unitPrice onto InstanceType CRD even after clearing s.prices.
+	stUp, bodyUp := postJSONStatus(t, srv, "/v1/pricing", testSecret, map[string]any{
+		"instanceType": "gpu-h100-8x",
+		"metric":       "gpu-hour",
+		"unitPrice":    "38.50",
+		"currency":     "CNY",
+	})
+	if stUp != http.StatusCreated {
+		t.Fatalf("upsert status=%d body=%s", stUp, bodyUp)
+	}
+	s.prices.delete(SpecPriceID("gpu-h100-8x", "", "gpu-hour"))
+	var reloaded SpecPriceRecord
+	getJSON(t, srv, "/v1/pricing/"+SpecPriceID("gpu-h100-8x", "", "gpu-hour"), testSecret, &reloaded)
+	if reloaded.UnitPrice != "38.5" {
+		t.Fatalf("expected CRD-persisted price 38.5, got %+v", reloaded)
 	}
 }

@@ -15,6 +15,7 @@
 package apiserver
 
 import (
+	"context"
 	"encoding/json"
 	"math/big"
 	"net/http"
@@ -24,8 +25,14 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
 // SpecPriceRecord defines a reference unit price for an InstanceType (and
@@ -98,18 +105,14 @@ func (s *specPriceStore) list(filter *SpecPriceFilter) []SpecPriceRecord {
 	return out
 }
 
-func (s *specPriceStore) get(id string) (*SpecPriceRecord, bool) {
+func (s *specPriceStore) has(id string) bool {
 	if s == nil {
-		return nil, false
+		return false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rec, ok := s.items[id]
-	if !ok {
-		return nil, false
-	}
-	cp := *rec
-	return &cp, true
+	_, ok := s.items[id]
+	return ok
 }
 
 func (s *specPriceStore) upsert(rec *SpecPriceRecord) SpecPriceRecord {
@@ -161,7 +164,7 @@ func (s *Server) v1Pricing(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		q := r.URL.Query()
-		items := s.prices.list(&SpecPriceFilter{
+		items := filterSpecPrices(s.loadEffectiveSpecPrices(r.Context()), &SpecPriceFilter{
 			InstanceType: strings.TrimSpace(q.Get("instance_type")),
 			ResourcePool: strings.TrimSpace(q.Get("resource_pool")),
 			Metric:       strings.TrimSpace(q.Get("metric")),
@@ -199,17 +202,23 @@ func (s *Server) v1PricingItem(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		rec, ok := s.prices.get(id)
-		if !ok {
-			writeErr(w, api.NotFound("spec price "+id+" not found", ""))
-			return
+		items := s.loadEffectiveSpecPrices(r.Context())
+		for i := range items {
+			if items[i].ID == id {
+				writeJSON(w, http.StatusOK, items[i])
+				return
+			}
 		}
-		writeJSON(w, http.StatusOK, rec)
+		writeErr(w, api.NotFound("spec price "+id+" not found", ""))
 
 	case http.MethodDelete:
 		if !p.IsPlatformAdmin() {
 			writeErr(w, api.Forbidden("only platform administrators can delete spec pricing",
 				"use a platform-admin credential"))
+			return
+		}
+		if err := s.deleteSpecPriceFromCRD(r.Context(), id); err != nil {
+			writeErr(w, FromAPI(err))
 			return
 		}
 		s.prices.delete(id)
@@ -282,7 +291,135 @@ func (s *Server) upsertSpecPrice(w http.ResponseWriter, r *http.Request) {
 		Currency:     req.Currency,
 		Description:  strings.TrimSpace(req.Description),
 	})
+	if err := s.persistSpecPriceToCRD(r.Context(), &stored); err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
 	writeJSON(w, http.StatusCreated, stored)
+}
+
+func filterSpecPrices(items []SpecPriceRecord, filter *SpecPriceFilter) []SpecPriceRecord {
+	if filter == nil || (filter.InstanceType == "" && filter.ResourcePool == "" && filter.Metric == "") {
+		return items
+	}
+	out := make([]SpecPriceRecord, 0, len(items))
+	for i := range items {
+		rec := &items[i]
+		if filter.InstanceType != "" && rec.InstanceType != filter.InstanceType {
+			continue
+		}
+		if filter.ResourcePool != "" && rec.ResourcePool != filter.ResourcePool {
+			continue
+		}
+		if filter.Metric != "" && rec.Metric != filter.Metric {
+			continue
+		}
+		out = append(out, *rec)
+	}
+	return out
+}
+
+func (s *Server) lookupInstanceTypeCRD(ctx context.Context, instName string) (dynamic.ResourceInterface, *unstructured.Unstructured, error) {
+	dyn, err := s.localDynClient()
+	if err != nil {
+		return nil, nil, err
+	}
+	k, err := kinds.LookupKind("InstanceType")
+	if err != nil {
+		return nil, nil, err
+	}
+	res := dyn.Resource(kinds.GVR(&k))
+	existing, err := res.Get(ctx, instName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || runtime.IsMissingKind(err) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if existing.GetName() != instName {
+		return nil, nil, nil
+	}
+	return res, existing, nil
+}
+
+func (s *Server) persistSpecPriceToCRD(ctx context.Context, rec *SpecPriceRecord) error {
+	if rec == nil || rec.InstanceType == "" || rec.InstanceType == "*" {
+		return nil
+	}
+	if rec.Metric != "gpu-hour" && rec.Metric != "cpu-hour" {
+		return nil
+	}
+	res, existing, err := s.lookupInstanceTypeCRD(ctx, rec.InstanceType)
+	if err != nil || existing == nil {
+		return err
+	}
+	ref, _, _ := unstructured.NestedMap(existing.Object, "spec", "referencePrice")
+	if ref == nil {
+		ref = map[string]any{}
+	}
+	if rec.ResourcePool == "" {
+		ref["metric"] = rec.Metric
+		ref["unitPrice"] = rec.UnitPrice
+		ref["currency"] = rec.Currency
+		if rec.Description != "" {
+			ref["description"] = rec.Description
+		}
+		if strings.TrimSpace(asString(ref["source"])) == "" {
+			ref["source"] = "manual"
+		}
+	} else {
+		overrides, _ := ref["poolOverrides"].(map[string]any)
+		if overrides == nil {
+			overrides = map[string]any{}
+		}
+		overrides[rec.ResourcePool] = rec.UnitPrice
+		ref["poolOverrides"] = overrides
+		if strings.TrimSpace(asString(ref["metric"])) == "" {
+			ref["metric"] = rec.Metric
+		}
+		if strings.TrimSpace(asString(ref["currency"])) == "" {
+			ref["currency"] = rec.Currency
+		}
+	}
+	_ = unstructured.SetNestedMap(existing.Object, ref, "spec", "referencePrice")
+	_, err = res.Update(ctx, existing, metav1.UpdateOptions{})
+	return err
+}
+
+func (s *Server) deleteSpecPriceFromCRD(ctx context.Context, id string) error {
+	parts := strings.SplitN(id, ":", 3)
+	if len(parts) != 3 || parts[0] == "" || parts[0] == "*" {
+		return nil
+	}
+	inst, pool := parts[0], parts[1]
+	res, existing, err := s.lookupInstanceTypeCRD(ctx, inst)
+	if err != nil || existing == nil {
+		return err
+	}
+	ref, found, _ := unstructured.NestedMap(existing.Object, "spec", "referencePrice")
+	if !found || len(ref) == 0 {
+		return nil
+	}
+	if pool == "*" {
+		delete(ref, "unitPrice")
+		delete(ref, "source")
+		delete(ref, "description")
+	} else if overrides, ok := ref["poolOverrides"].(map[string]any); ok {
+		delete(overrides, pool)
+		if len(overrides) == 0 {
+			delete(ref, "poolOverrides")
+		} else {
+			ref["poolOverrides"] = overrides
+		}
+	}
+	remOverrides, _ := ref["poolOverrides"].(map[string]any)
+	if strings.TrimSpace(asString(ref["unitPrice"])) == "" && len(remOverrides) == 0 {
+		unstructured.RemoveNestedField(existing.Object, "spec", "referencePrice")
+	} else {
+		_ = unstructured.SetNestedMap(existing.Object, ref, "spec", "referencePrice")
+	}
+	_, err = res.Update(ctx, existing, metav1.UpdateOptions{})
+	return err
 }
 
 // matchSpecPrice selects the most specific SpecPriceRecord matching

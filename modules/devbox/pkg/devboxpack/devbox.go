@@ -330,9 +330,7 @@ func PodWithObjectMounts(
 		pod.Labels[wellknown.LabelQueue] = db.Spec.Queue
 		pod.Labels[wellknown.LabelKueueQueueName] = db.Spec.Queue
 	}
-	if db.Spec.Priority != "" {
-		pod.Spec.PriorityClassName = db.Spec.Priority
-	}
+	kubeutil.ApplyWorkloadQoS(pod, pool, db.Spec.Priority, false)
 	if db.Spec.EnableContainerBuild {
 		// Rootless BuildKit (rootlesskit + newuidmap) requires user-namespace
 		// syscalls and setuid helpers without privileged host access or host

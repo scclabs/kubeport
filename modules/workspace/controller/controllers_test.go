@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -186,5 +187,153 @@ func TestWorkspaceForSSHKeyMapsToWorkspace(t *testing.T) {
 	})
 	if len(reqs) != 1 || reqs[0].Name != "acme" {
 		t.Fatalf("workspaceForSSHKey = %+v, want [acme]", reqs)
+	}
+}
+
+func TestDedicatedPoolRequiresNodeSelectorAndSyncsTaintsWithFinalizer(t *testing.T) {
+	s := workspaceTestScheme(t)
+
+	// 1. Dedicated pool with empty nodeSelector is rejected as Invalid.
+	badPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-dedicated"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:           "Bad Dedicated",
+			ReservedForWorkspaces: []string{"ws-pro"},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(badPool).WithObjects(badPool).Build()
+	r := &ResourcePoolReconciler{Client: c}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: badPool.Name}}); err != nil {
+		t.Fatalf("Reconcile bad pool: %v", err)
+	}
+	var gotBad workspacev1alpha1.ResourcePool
+	if err := c.Get(t.Context(), types.NamespacedName{Name: badPool.Name}, &gotBad); err != nil {
+		t.Fatal(err)
+	}
+	if gotBad.Status.Phase != "Invalid" {
+		t.Fatalf("Phase = %q, want Invalid", gotBad.Status.Phase)
+	}
+
+	// 2. Dedicated pool with nodeSelector applies dedicated taint, strips auto-pool label,
+	// preserves existing nvidia.com/gpu taint, and cleans up on node removal and deletion.
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws-pro-h800"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:           "Pro H800",
+			NodeSelector:          map[string]string{wellknown.LabelNodePool: "ws-pro-h800"},
+			ReservedForWorkspaces: []string{"ws-pro"},
+		},
+	}
+	node1 := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "n1",
+			Labels: map[string]string{
+				wellknown.LabelNodePool: "ws-pro-h800",
+				wellknown.LabelAutoPool: "elastic-h800",
+			},
+		},
+		Spec: corev1.NodeSpec{
+			Taints: []corev1.Taint{{Key: kubeutil.ResourceNVIDIA, Value: "present", Effect: corev1.TaintEffectNoSchedule}},
+		},
+		Status: corev1.NodeStatus{
+			Allocatable: corev1.ResourceList{corev1.ResourceName(kubeutil.ResourceNVIDIA): resource.MustParse("8")},
+			Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	c2 := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(pool).
+		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string {
+			p := obj.(*corev1.Pod)
+			if p.Spec.NodeName == "" {
+				return nil
+			}
+			return []string{p.Spec.NodeName}
+		}).
+		WithObjects(pool, node1).
+		Build()
+	r2 := &ResourcePoolReconciler{Client: c2}
+	if _, err := r2.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: pool.Name}}); err != nil {
+		t.Fatalf("Reconcile dedicated pool: %v", err)
+	}
+
+	var gotNode corev1.Node
+	if err := c2.Get(t.Context(), types.NamespacedName{Name: "n1"}, &gotNode); err != nil {
+		t.Fatal(err)
+	}
+	if gotNode.Labels[wellknown.LabelAutoPool] != "" {
+		t.Fatalf("auto-pool label was not stripped when dedicated pool claimed node: %v", gotNode.Labels)
+	}
+	if len(gotNode.Spec.Taints) != 2 {
+		t.Fatalf("expected nvidia taint + dedicated taint, got %+v", gotNode.Spec.Taints)
+	}
+	var hasDedicated, hasNvidia bool
+	for _, taint := range gotNode.Spec.Taints {
+		if taint.Key == wellknown.TaintDedicatedPool && taint.Value == pool.Name && taint.Effect == corev1.TaintEffectNoSchedule {
+			hasDedicated = true
+		}
+		if taint.Key == kubeutil.ResourceNVIDIA {
+			hasNvidia = true
+		}
+	}
+	if !hasDedicated || !hasNvidia {
+		t.Fatalf("unexpected node taints: %+v", gotNode.Spec.Taints)
+	}
+
+	// Delete pool and verify dedicated taint is stripped while nvidia taint remains.
+	var livePool workspacev1alpha1.ResourcePool
+	if err := c2.Get(t.Context(), types.NamespacedName{Name: pool.Name}, &livePool); err != nil {
+		t.Fatal(err)
+	}
+	if !kubeutil.HasFinalizer(&livePool, wellknown.FinalizerResourcePool) {
+		t.Fatalf("expected finalizer %q on dedicated pool", wellknown.FinalizerResourcePool)
+	}
+	if err := c2.Delete(t.Context(), &livePool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r2.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: pool.Name}}); err != nil {
+		t.Fatalf("Reconcile delete dedicated pool: %v", err)
+	}
+	if err := c2.Get(t.Context(), types.NamespacedName{Name: "n1"}, &gotNode); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotNode.Spec.Taints) != 1 || gotNode.Spec.Taints[0].Key != kubeutil.ResourceNVIDIA {
+		t.Fatalf("expected only nvidia taint after pool deletion, got %+v", gotNode.Spec.Taints)
+	}
+	if err := c2.Get(t.Context(), types.NamespacedName{Name: pool.Name}, &livePool); err == nil {
+		t.Fatalf("expected pool to be deleted after cleanup, finalizers=%v", livePool.Finalizers)
+	}
+}
+
+func TestQueueRejectsUnauthorizedDedicatedPool(t *testing.T) {
+	s := workspaceTestScheme(t)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta1"}})
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
+
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "vip-h800"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			NodeSelector:          map[string]string{wellknown.LabelNodePool: "vip-h800"},
+			ReservedForWorkspaces: []string{"other-ws"},
+		},
+	}
+	q := &workspacev1alpha1.Queue{
+		ObjectMeta: metav1.ObjectMeta{Name: "q-vip", Namespace: "acme"},
+		Spec:       workspacev1alpha1.QueueSpec{Workspace: "acme", ResourcePool: "vip-h800", NominalQuota: 4},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(q).WithObjects(ws, pool, q).Build()
+	r := &QueueReconciler{Client: c, RESTMapper: mapper}
+
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	var got workspacev1alpha1.Queue
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(q), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.State != "Invalid" {
+		t.Fatalf("Queue status.state = %q, want Invalid", got.Status.State)
 	}
 }

@@ -181,10 +181,26 @@ func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Resourc
 			pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount] = strconv.Itoa(int(job.Spec.Workers))
 		}
 	}
-	if job.Spec.Priority != "" {
-		pod.Spec.PriorityClassName = job.Spec.Priority
-	}
+	kubeutil.ApplyWorkloadQoS(pod, pool, job.Spec.Priority, job.Spec.Preemptible)
 	return pod
+}
+
+// IsPodPreempted reports whether a worker pod failed or terminated because of
+// preemption or quota reclamation rather than a node hardware fault.
+func IsPodPreempted(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+	if pod.Status.Reason == "Preempting" || pod.Status.Reason == "Evicted" {
+		return true
+	}
+	for i := range pod.Status.Conditions {
+		c := &pod.Status.Conditions[i]
+		if c.Type == corev1.DisruptionTarget && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
 }
 
 // MasterService is the headless service that gives rank 0 stable DNS.

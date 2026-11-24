@@ -124,6 +124,12 @@ spec:
               owner:
                 description: Owner is the human account that submitted the job.
                 type: string
+              preemptible:
+                description: |-
+                  Preemptible runs the job as an opportunistic Spot workload on shared
+                  elastic or borrowable pools using kp-spot-opportunistic priority and
+                  spot billing attribution.
+                type: boolean
               priority:
                 description: Priority is the queue priority class name.
                 type: string

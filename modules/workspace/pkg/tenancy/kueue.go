@@ -91,7 +91,11 @@ func ClusterQueueWithCohort(q *workspacev1alpha1.Queue, queueName, flavor, cohor
 		}},
 		"queueingStrategy": "BestEffortFIFO",
 		"preemption": map[string]any{
-			"withinClusterQueue": kueuePreemption(q.Spec.PreemptionPolicy),
+			"withinClusterQueue":  kueuePreemption(q.Spec.PreemptionPolicy),
+			"reclaimWithinCohort": "Any",
+			"borrowWithinCohort": map[string]any{
+				"policy": "LowerPriority",
+			},
 		},
 	}
 	if cohort != "" {

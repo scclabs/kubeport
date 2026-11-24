@@ -135,7 +135,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				r.setState(&job, wellknown.PhasePending, condWorkers, metav1.ConditionFalse, "ResourcePoolDenied", vErr.Error())
 				return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
 			}
-			poolSpec = &pool.Spec
+			poolSpec = kubeutil.EffectivePoolSpec(&pool)
 		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", job.Spec.ResourcePool, err)
 		}
@@ -177,12 +177,34 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	job.Status.ActiveWorkers = active
 
+	var preempted bool
 	if phase == wellknown.PhaseFailed {
 		// Record failed worker nodes for bad-node exclusion and tear down all
-		// surviving workers so partial gangs never leak GPUs.
+		// surviving workers so partial gangs never leak GPUs. Preempted pods
+		// indicate healthy nodes reclaimed by higher-priority work, so they
+		// must never poison SuspectedBadNodes.
 		for i := range workers {
-			if workers[i].Status.Phase == corev1.PodFailed && workers[i].Spec.NodeName != "" {
+			if workers[i].Status.Phase != corev1.PodFailed {
+				continue
+			}
+			if trainpack.IsPodPreempted(&workers[i]) {
+				preempted = true
+				continue
+			}
+			if workers[i].Spec.NodeName != "" {
 				job.Status.SuspectedBadNodes = appendUnique(job.Status.SuspectedBadNodes, workers[i].Spec.NodeName)
+			}
+		}
+		if preempted {
+			if job.Annotations == nil {
+				job.Annotations = map[string]string{}
+			}
+			if job.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagQuotaPreempted {
+				job.Annotations[wellknown.AnnotationDiagnosisCode] = wellknown.DiagQuotaPreempted
+				if err := r.Patch(ctx, &job, client.MergeFrom(base)); err != nil {
+					return ctrl.Result{}, fmt.Errorf("annotate preempted trainjob: %w", err)
+				}
+				base = job.DeepCopy()
 			}
 		}
 		if err := r.deleteWorkers(ctx, &job, ns); err != nil {
@@ -192,10 +214,16 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			job.Status.Attempt++
 			job.Status.Phase = wellknown.PhasePending
 			job.Status.ActiveWorkers = 0
+			reason := "Retrying"
+			msg := fmt.Sprintf("worker failed; retrying attempt %d/%d", job.Status.Attempt, job.Spec.MaxRetries)
+			if preempted {
+				reason = wellknown.DiagQuotaPreempted
+				msg = fmt.Sprintf("worker preempted; retrying attempt %d/%d", job.Status.Attempt, job.Spec.MaxRetries)
+			}
 			kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
 				Type: condWorkers, Status: metav1.ConditionFalse,
-				Reason:             "Retrying",
-				Message:            fmt.Sprintf("worker failed; retrying attempt %d/%d", job.Status.Attempt, job.Spec.MaxRetries),
+				Reason:             reason,
+				Message:            msg,
 				ObservedGeneration: job.Generation,
 			})
 			if err := r.writeStatus(ctx, &job, base); err != nil {
@@ -232,9 +260,13 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Reason: "Observed", Message: fmt.Sprintf("%d/%d workers running", active, job.Spec.Workers),
 		ObservedGeneration: job.Generation,
 	})
+	completeReason := "Terminal"
+	if preempted && job.Status.Phase == wellknown.PhaseFailed {
+		completeReason = wellknown.DiagQuotaPreempted
+	}
 	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
 		Type: condComplete, Status: boolCond(job.Status.Phase == wellknown.PhaseSucceeded),
-		Reason: "Terminal", Message: "phase is " + job.Status.Phase,
+		Reason: completeReason, Message: "phase is " + job.Status.Phase,
 		ObservedGeneration: job.Generation,
 	})
 

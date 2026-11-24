@@ -204,3 +204,70 @@ func TestMemberJobNamePrefixesAndBoundsLength(t *testing.T) {
 		t.Fatalf("distinct long member names collided: %q", a)
 	}
 }
+
+func TestTrainJobPreemptedWorkerDoesNotBlacklistHealthyNode(t *testing.T) {
+	scheme := testScheme(t)
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	job := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "spot-job",
+			Namespace:  "acme",
+			UID:        types.UID("uid-spot-job"),
+			Finalizers: []string{wellknown.FinalizerTrainJob},
+		},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:    "acme",
+			Framework:    trainv1alpha1.FrameworkTorch,
+			Image:        "pytorch:latest",
+			ResourcePool: "elastic-h800",
+			InstanceType: "1xh800",
+			Workers:      1,
+			MaxRetries:   2,
+			Preemptible:  true,
+		},
+		Status: trainv1alpha1.TrainJobStatus{
+			Phase: wellknown.PhaseRunning,
+		},
+	}
+	preemptedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "spot-job-0",
+			Namespace:       "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "spot-job"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(job)},
+		},
+		Spec: corev1.PodSpec{NodeName: "healthy-gpu-node-1"},
+		Status: corev1.PodStatus{
+			Phase:  corev1.PodFailed,
+			Reason: "Preempting",
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, job, preemptedPod).WithStatusSubresource(job).Build()
+	r := &TrainJobReconciler{Client: c}
+
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Fatal("expected retry requeue after preemption")
+	}
+
+	var got trainv1alpha1.TrainJob
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(job), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Status.SuspectedBadNodes) != 0 {
+		t.Fatalf("preempted pod must not taint SuspectedBadNodes: %v", got.Status.SuspectedBadNodes)
+	}
+	if got.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagQuotaPreempted {
+		t.Fatalf("diagnosis code = %q, want %q", got.Annotations[wellknown.AnnotationDiagnosisCode], wellknown.DiagQuotaPreempted)
+	}
+	if got.Status.Attempt != 1 {
+		t.Fatalf("Attempt = %d, want 1", got.Status.Attempt)
+	}
+}

@@ -51,6 +51,12 @@ const (
 	LabelCluster = "cluster.scclabs.dev/name"
 	// LabelResourcePool selects the target resource pool.
 	LabelResourcePool = "workspace.scclabs.dev/resource-pool"
+	// LabelNodePool pins a physical Node to an explicit or dedicated ResourcePool.
+	LabelNodePool = "kubeport.scclabs.dev/pool"
+	// LabelAutoPool marks a physical Node grouped into an auto-managed homogeneous elastic ResourcePool.
+	LabelAutoPool = "kubeport.scclabs.dev/auto-pool"
+	// TaintDedicatedPool is the node taint key enforced on workspace-dedicated ResourcePools.
+	TaintDedicatedPool = "workspace.scclabs.dev/dedicated"
 	// LabelQueue selects the target queue inside a resource pool.
 	LabelQueue = "workspace.scclabs.dev/queue"
 	// LabelInstanceType records the selected compute instance type.
@@ -87,9 +93,12 @@ const (
 	// AnnotationIdempotencyKey carries the client-supplied idempotency key so
 	// retried create calls (kpctl --idempotency-key) resolve to one object.
 	AnnotationIdempotencyKey = "kubeport.scclabs.dev/idempotency-key"
-	// AnnotationAutoManaged marks an object (such as an InstanceType) that was
+	// AnnotationAutoManaged marks an object (such as an InstanceType or elastic ResourcePool) that was
 	// synthesized from live cluster hardware by an operator.
 	AnnotationAutoManaged = "kubeport.scclabs.dev/auto-managed"
+	// AnnotationManagedPoolTaints records the node taints managed per ResourcePool on a Node
+	// so shrinking or deleting a dedicated pool strips only its own taints cleanly.
+	AnnotationManagedPoolTaints = "workspace.scclabs.dev/managed-pool-taints"
 	// AnnotationSuspendReason records why a devbox / service was auto-suspended.
 	AnnotationSuspendReason = "kubeport.scclabs.dev/suspend-reason"
 	// AnnotationTTLExpiresAt holds the RFC3339 deadline enforced by the sandbox TTL reaper.
@@ -169,6 +178,8 @@ const (
 const (
 	// FinalizerWorkspace guards deletion ordering of a workspace namespace.
 	FinalizerWorkspace = "workspace.scclabs.dev/finalizer"
+	// FinalizerResourcePool strips controller-managed dedicated taints from Nodes on pool deletion.
+	FinalizerResourcePool = "workspace.scclabs.dev/resourcepool-cleanup"
 	// FinalizerImageBuild guards remote build execution until the image is committed.
 	FinalizerImageBuild = "image.scclabs.dev/finalizer"
 	// FinalizerStorage guards volume release / snapshot-taking on deletion.
@@ -222,6 +233,14 @@ const (
 	BillingElastic      = "elastic"
 	BillingSpot         = "spot"
 	BillingFree         = "free"
+)
+
+// Standard platform PriorityClass names for mixed-workload and preemptible scheduling.
+const (
+	PriorityInferHigh         = "kp-infer-high"
+	PriorityDevBox            = "kp-devbox"
+	PriorityTrain             = "kp-train"
+	PrioritySpotOpportunistic = "kp-spot-opportunistic"
 )
 
 // Phase is the platform-wide lifecycle vocabulary. Every CRD status.phase

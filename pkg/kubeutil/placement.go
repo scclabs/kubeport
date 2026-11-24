@@ -24,6 +24,33 @@ import (
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
+// EffectivePoolSpec returns a copy of pool.Spec with platform-managed defaults
+// applied, notably appending the dedicated workspace node taint when
+// ReservedForWorkspaces and NodeSelector are both non-empty.
+func EffectivePoolSpec(pool *workspacev1alpha1.ResourcePool) *workspacev1alpha1.ResourcePoolSpec {
+	if pool == nil {
+		return nil
+	}
+	out := pool.Spec.DeepCopy()
+	if len(out.ReservedForWorkspaces) > 0 && len(out.NodeSelector) > 0 {
+		hasDedicated := false
+		for _, t := range out.Taints {
+			if t.Key == wellknown.TaintDedicatedPool && t.Value == pool.Name {
+				hasDedicated = true
+				break
+			}
+		}
+		if !hasDedicated {
+			out.Taints = append(out.Taints, workspacev1alpha1.ResourcePoolTaint{
+				Key:    wellknown.TaintDedicatedPool,
+				Value:  pool.Name,
+				Effect: string(corev1.TaintEffectNoSchedule),
+			})
+		}
+	}
+	return out
+}
+
 // PlacementFor merges a ResourcePool's scheduling constraints with an
 // InstanceType's hardware selectors and tolerations.
 //
@@ -71,13 +98,17 @@ func PlacementFor(pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha
 }
 
 // ValidatePoolAccess enforces workspace-to-pool allowlists and pool mode
-// constraints (e.g. SharedDevBox pools only admit DevBox workloads).
+// constraints (e.g. SharedDevBox pools only admit DevBox workloads, and spot
+// node pools reject online InferService workloads).
+//
+// ResourcePool.Spec.ReservedForWorkspaces is the single authoritative owner
+// grant for dedicated pools: a workspace listed there is authorized without
+// duplicating the pool name in Workspace.Spec.ResourcePools. For shared pools
+// (empty ReservedForWorkspaces), a non-empty Workspace.Spec.ResourcePools acts
+// as an allowlist restricting which shared pools the workspace may consume.
 func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1.ResourcePool, workloadKind string) error {
 	if pool == nil {
 		return nil
-	}
-	if ws != nil && len(ws.Spec.ResourcePools) > 0 && !slices.Contains(ws.Spec.ResourcePools, pool.Name) {
-		return fmt.Errorf("workspace %q is not authorized for resource pool %q", ws.Name, pool.Name)
 	}
 	if len(pool.Spec.ReservedForWorkspaces) > 0 {
 		wsName := ""
@@ -87,15 +118,40 @@ func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1
 		if wsName == "" || !slices.Contains(pool.Spec.ReservedForWorkspaces, wsName) {
 			return fmt.Errorf("resource pool %q is reserved for %v, not workspace %q", pool.Name, pool.Spec.ReservedForWorkspaces, wsName)
 		}
+	} else if ws != nil && len(ws.Spec.ResourcePools) > 0 && !slices.Contains(ws.Spec.ResourcePools, pool.Name) {
+		return fmt.Errorf("workspace %q is not authorized for resource pool %q", ws.Name, pool.Name)
 	}
-	if pool.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox {
-		switch workloadKind {
-		case wellknown.WorkloadDevBox:
-		default:
+	if workloadKind != "" {
+		if pool.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox && workloadKind != wellknown.WorkloadDevBox {
 			return fmt.Errorf("resource pool %q is in SharedDevBox mode and rejects %s workloads", pool.Name, workloadKind)
+		}
+		if pool.Spec.BillingMode == wellknown.BillingSpot && workloadKind == wellknown.WorkloadInfer {
+			return fmt.Errorf("resource pool %q uses spot billing and rejects %s workloads", pool.Name, workloadKind)
 		}
 	}
 	return nil
+}
+
+// ApplyWorkloadQoS sets the pod's billing-mode metering label and
+// PriorityClassName according to pool billing defaults, workload preemptibility,
+// and any explicit PriorityClass override.
+func ApplyWorkloadQoS(pod *corev1.Pod, pool *workspacev1alpha1.ResourcePoolSpec, explicitPriority string, preemptible bool) {
+	if pod == nil {
+		return
+	}
+	if pod.Labels == nil {
+		pod.Labels = map[string]string{}
+	}
+	if preemptible {
+		pod.Labels[wellknown.LabelBillingMode] = wellknown.BillingSpot
+	} else if pool != nil && pool.BillingMode != "" {
+		pod.Labels[wellknown.LabelBillingMode] = pool.BillingMode
+	}
+	if explicitPriority != "" {
+		pod.Spec.PriorityClassName = explicitPriority
+	} else if preemptible {
+		pod.Spec.PriorityClassName = wellknown.PrioritySpotOpportunistic
+	}
 }
 
 // ExcludeNodesAffinity returns an Affinity that forbids scheduling onto any

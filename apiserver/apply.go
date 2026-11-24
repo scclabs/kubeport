@@ -127,6 +127,11 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		target = res.Namespace(ns)
 	}
 
+	if kind.Kind == "ResourcePool" && !c.principal.IsPlatformAdmin() {
+		writeErr(w, api.Forbidden("only platform administrators can manage resource pools", ""))
+		return
+	}
+
 	if kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin() {
 		// Allow workspace owners and admins to update members / profile of an
 		// existing Workspace they administer, while keeping creation and

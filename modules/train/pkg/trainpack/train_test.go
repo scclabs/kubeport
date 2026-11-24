@@ -223,3 +223,29 @@ func TestGroupPhase(t *testing.T) {
 		t.Fatalf("partial = %q", got)
 	}
 }
+
+func TestPreemptibleWorkerSetsSpotPriorityAndBillingMode(t *testing.T) {
+	job := testJob()
+	job.Spec.Preemptible = true
+	pool := &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingElastic}
+	pod := WorkerWithPool(job, pool, testFlavor(), 0)
+	if pod.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+		t.Fatalf("PriorityClassName = %q, want %q", pod.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
+	}
+	if pod.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
+		t.Fatalf("billing-mode label = %q, want %q", pod.Labels[wellknown.LabelBillingMode], wellknown.BillingSpot)
+	}
+
+	preempted := &corev1.Pod{Status: corev1.PodStatus{Reason: "Preempting"}}
+	if !IsPodPreempted(preempted) {
+		t.Fatal("expected Reason=Preempting pod to be classified as preempted")
+	}
+	disrupted := &corev1.Pod{
+		Status: corev1.PodStatus{
+			Conditions: []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue}},
+		},
+	}
+	if !IsPodPreempted(disrupted) {
+		t.Fatal("expected DisruptionTarget=True pod to be classified as preempted")
+	}
+}

@@ -111,6 +111,7 @@ const BASE_ZH: Record<string, string> = {
   "Platform": "平台",
   "Pre-pull warmup": "镜像预热",
   "Preemption policy": "抢占策略",
+  "Preemptible (Spot)": "抢占式运行 (Spot)",
   "Prefix": "前缀",
   "Priority class": "优先级",
   "Project path": "项目路径",

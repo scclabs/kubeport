@@ -142,7 +142,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			r.setState(&sbx, wellknown.PhaseFailed, metav1.ConditionFalse, "ResourcePoolDenied", err.Error())
 			return ctrl.Result{RequeueAfter: time.Minute}, r.writeStatus(ctx, &sbx, base)
 		}
-		rpSpec = &rp.Spec
+		rpSpec = kubeutil.EffectivePoolSpec(&rp)
 	}
 
 	if err := r.ensureNetworkPolicy(ctx, &sbx, &pool, ns); err != nil {

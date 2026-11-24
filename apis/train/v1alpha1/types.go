@@ -84,6 +84,11 @@ type TrainJobSpec struct {
 	// Priority is the queue priority class name.
 	// +optional
 	Priority string `json:"priority,omitempty"`
+	// Preemptible runs the job as an opportunistic Spot workload on shared
+	// elastic or borrowable pools using kp-spot-opportunistic priority and
+	// spot billing attribution.
+	// +optional
+	Preemptible bool `json:"preemptible,omitempty"`
 }
 
 // TrainVolume mounts storage into training workers.
@@ -283,6 +288,9 @@ type BenchmarkSuiteSpec struct {
 	// ReportVolume receives the raw benchmark output.
 	// +optional
 	ReportVolume string `json:"reportVolume,omitempty"`
+	// Preemptible runs each benchmark ladder step as an opportunistic Spot workload.
+	// +optional
+	Preemptible bool `json:"preemptible,omitempty"`
 }
 
 // BenchmarkSuiteStatus reports the ladder progress and the best result.

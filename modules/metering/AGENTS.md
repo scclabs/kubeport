@@ -16,9 +16,9 @@
 
 ```
 modules/metering/
-  controller/   reconcilers; one file per kind + a Register(manager)
+  controller/   metering_controller.go, pod_meter.go + register.go
     collector.go  the producer: samples the cluster on a ticker into UsageRecords
-    observe.go    cluster object → billable interval (pod, PVC, SandboxClaim)
+    observe.go    cluster object → billable interval (pod, PVC, SandboxClaim, HTTPGateway, SSHGateway)
   pkg/          module-internal helpers (not importable elsewhere by policy)
     meteringpack/ interval arithmetic, windowing, record naming
   AGENTS.md     this file

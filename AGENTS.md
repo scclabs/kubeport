@@ -27,7 +27,7 @@ apis/                    its own Go module: github.com/scclabs/kubeport/apis
   {group}/v1alpha1/      CRD types — the only cross-module contract
   wellknown/             labels, annotations, finalizers, fixed names
   scheme/, internal/scheme/   one registration point; typed SchemeBuilder
-pkg/                     stateless libraries (kubeutil, harbor, testenv, operators, kinds, schema, identity, volumeio)
+pkg/                     stateless libraries (kubeutil, harbor, testenv, operators, kinds, schema, identity, volumeio, sshacl, version)
 modules/{name}/          one module: controller/ + pkg/ + AGENTS.md
 apiserver/               kp-apiserver: stateless single-cluster semantic REST API & console host
   server/                HTTP mechanics only: router, middleware, MapError, console
@@ -61,7 +61,7 @@ Read a module's own `AGENTS.md` before changing it: that is its local contract.
 - [image](modules/image/AGENTS.md) — the image dock: build, commit, import, inspect, warm
 - [storage](modules/storage/AGENTS.md) — cloud disks, parallel volumes, object mounts, public data
 - [catalog](modules/catalog/AGENTS.md) — model and dataset versions
-- [gateway](modules/gateway/AGENTS.md) — SSH routes into dev boxes
+- [gateway](modules/gateway/AGENTS.md) — Shared/Dedicated SSH & HTTP gateways, Gateway API L7 routes, and workspace network policies
 - [metering](modules/metering/AGENTS.md) — usage records and billing rules
 - [devbox](modules/devbox/AGENTS.md) — the AI dev machine, SSH-key injected
 - [train](modules/train/AGENTS.md) — TrainJob, groups, sweeps, benchmarks
@@ -110,10 +110,12 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 
 - **Single `Workspace` isolation unit.** `Workspace` is cluster-scoped and is the sole
   tenancy/project boundary: it owns a namespace, RBAC members, resource/storage pool
-  allowlists, quota ceilings, optional Kueue borrowing cohort (`spec.cohort`), and
-  optional upstream metadata (`spec.externalLabels`). Every namespaced object lives in
-  its namespace. Use `apis/wellknown` helpers (`WorkspaceNamespace`, `WorkloadLabels`)
-  rather than formatting names by hand.
+  allowlists, quota ceilings (including `spec.quota.maxDedicatedGateways`), workspace
+  network policy (`spec.network`: `egressMode`, `isolateCrossWorkspace`, `gatewayAccessMode`),
+  optional Kueue borrowing cohort (`spec.cohort`), and optional upstream metadata
+  (`spec.externalLabels`). Every namespaced object lives in its namespace. Use
+  `apis/wellknown` helpers (`WorkspaceNamespace`, `WorkloadLabels`) rather than
+  formatting names by hand.
 - **API groups**: `{module}.scclabs.dev/v1alpha1`. One group per module, owned by
   that module. Never put another module's types in your group.
 - **Status, not logs.** Reconcilers report through `status.phase`/`status.conditions`;

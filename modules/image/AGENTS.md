@@ -1,6 +1,6 @@
 # image module
 
-**Owner scope:** Image dock. Curates the cluster image catalog, provisions Harbor projects/robots/quota, and runs build, snapshot, import and commit pipelines.
+**Owner scope:** Image dock. Curates the cluster image catalog, provisions Harbor projects/robots/quota, and runs build, snapshot, import, commit, and base-image script (`BaseImageScript`) pipelines.
 
 ## Boundary rules
 

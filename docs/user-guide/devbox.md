@@ -109,9 +109,11 @@ $ kpctl --workspace team-nlp devbox create llm-lab \
   > 若在同一资源池内升降规格（如 `gpu-h800-1x` ↔ `gpu-h800-2x`），可省略 `--pool` 参数。
 - **空闲自动挂起保护**：`idleShutdownMinutes`（默认 `30` 分钟）在检测到连续无活跃连接超时后自动将实例置为 `Paused`；如需执行无人值守长任务可显式设为 `0`。
 
-## 3. Web 调试端口暴露、`CPUSet` 物理核亲和与仓库免密推送
+## 3. 网关路由暴露（SSHRoute / GatewayRoute）、`CPUSet` 物理核亲和与仓库免密推送
 
-1. **Jupyter / TensorBoard / Gradio 调试端口路由**：在 `DevBox.spec.extraPorts` 中声明目标端口（如 `[6006, 7860, 8888]`），容器内服务需绑定监听 `0.0.0.0` 以便七层网关代理转发。
+1. **SSH 路由与 L7 调试端口（Jupyter / TensorBoard / Gradio）暴露**：
+   - 如需绑定特定共享/专属 `SSHGateway` 或限制客户端来源网段（`allowedCIDRs`/`deniedCIDRs`），可声明 `SSHRoute`（`targetKind: devbox`、`spec.gatewayRef`、`authMode: public-key`）；
+   - 在 `DevBox.spec.extraPorts` 中声明目标端口（如 `[6006, 7860, 8888]`），容器内服务绑定监听 `0.0.0.0` 后，通过 `GatewayRoute`（引用 `HTTPGateway`，可选开启 `authMode: workspace-member` 经 `/v1/auth/verify` 鉴权）对外暴露 HTTPS 预览入口。
 2. **容器内有效物理核绑定（`KP_CPUSET`）**：开启 `spec.cpuSet: true` 后，请依据容器内注入的 `KP_CPUSET` 环境变量（解析自 cgroup v2 有效分配核集与 NUMA 亲和拓扑）设置 `OMP_NUM_THREADS` 与 DataLoader `num_workers`，避免误按宿主机总核数创建过多线程引发调度争用。
 3. **按需开启容器内安全构建（`--enable-container-build`）**：当需要在开发机终端内手工运行 Rootless BuildKit / `nerdctl` / `crane` 构建并免登录推送镜像至本租户 Harbor 仓库时，创建开发机时传入 `--enable-container-build`（对应 `spec.enableContainerBuild: true`，默认 `false`）。控制面会自动注入 `kubeport-docker-config` 推送凭据（挂载至 `/root/.docker/config.json`）、只读 Rootless BuildKit/`nerdctl` 配置及独立临时构建缓存卷（避免污染持久化系统盘）。
 4. **开发机一键固化镜像（`kpctl image commit` / `:commitImage`）**：将开发机系统盘 `upper/` 增量层直接导出为新镜像由独立无特权 `image-helper` Pod 完成，**与 `enableContainerBuild` 正交且互不依赖**——即使未开启 `--enable-container-build` 或开发机已挂起（`Paused`），仍可直接执行 `kpctl image commit <devbox> --target <image>` 或调用 `POST /v1/workspaces/{ws}/devboxes/{box}:commitImage`。

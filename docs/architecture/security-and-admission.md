@@ -1,59 +1,63 @@
-# 多租户零信任安全模型与准入控制（Webhook / CEL）架构设计
+# 多租户零信任安全模型与边界校验架构设计
 
-本文档作为跨模块横切架构规范，系统定义 **KubePort** 在多工作空间共享 GPU 集群场景下的**四层纵深安全防御体系**与**准入控制（Admission Control）硬约束**。全部四道防线在单集群无状态架构下 100% 独立生效，零外部数据库依赖，彻底堵死越权占卡、计量标签伪造、存储路径穿越与容器内核逃逸风险。
+本文档作为跨模块横切架构规范，系统定义 **KubePort** 在多工作空间共享 GPU 集群场景下的**四层纵深安全防御体系**与**控制面服务端 / 控制器边界校验约束**。全部防线在单集群无状态架构下 100% 独立生效，零外部数据库依赖，彻底堵死越权占卡、计量标签伪造、存储路径穿越、SSRF 与容器内核逃逸风险。
 
 ## 1. 威胁模型与信任边界定义
 
 在多团队共用的算力集群中，安全设计遵循**“零信任假设”**：
 - **工作空间成员及其提交的训练脚本 / 推理镜像 / Agent 生成代码均视为潜在不可信输入**；
-- 任何安全边界如果仅靠客户端（`kpctl` / 前端 UI）校验，攻击者只需绕过 UI 直接发送构造好的 API / YAML 请求即可击穿；因此**所有鉴权、配额、资源池归属、存储挂载边界与容器特权限制必须在集群控制面强制执行**。
+- 任何安全边界如果仅靠客户端（`kpctl` / 前端 UI）校验，攻击者只需绕过 UI 直接发送构造好的 API / YAML 请求即可击穿；因此**所有鉴权、配额、资源池归属、存储挂载边界、网络访问列表与容器特权限制必须在 `kp-apiserver`、Kubernetes RBAC 及集群控制器内强制执行**。
 
 ```mermaid
 graph TB
-    Req["外部请求 (上层业务平台 / Web 控制台 / kpctl / MCP)"] --> L1["第一道防线：无状态认证、K8s RBAC 模拟与边缘 STS 离线验签<br/>(API Key / Password / OIDC · Impersonate-User/Group · 15m Ed25519 STS + JWKS)"]
-    L1 --> L2["第二道防线：集群内准入控制 (Validating Webhook & CRD CEL 六条铁律)<br/>(命名空间一致 · 资源池白名单 · 禁伪造系统标签 · HostNetwork 整机独占 · 防路径穿越)"]
-    L2 --> L3["第三道防线：存储与运行时内核隔离<br/>(PV 物理根路径锚定 · 禁特权容器 · gVisor/Kata 沙箱)"]
-    L3 --> L4["第四道防线：东西向与南北向网络微隔离<br/>(Workspace 级默认拒绝 NetworkPolicy + 边缘观测 AST 语法树隔离)"]
+    Req["外部请求 (上层业务平台 / Web 控制台 / kpctl / MCP)"] --> L1["第一道防线：无状态认证、K8s RBAC 模拟与边缘鉴权<br/>(API Key / Password / OIDC · Impersonate-User/Group · /v1/auth/verify · 15m STS)"]
+    L1 --> L2["第二道防线：API Server 守卫 · OpenAPI Schema · 控制器准入核验<br/>(命名空间一致 · 池白名单 · 冻结/配额 · 禁止裸 Pod · 路径穿越检查)"]
+    L2 --> L3["第三道防线：存储与运行时内核隔离<br/>(SubPath / 独立构建命名空间 · 禁特权容器 · GeeseFS 凭据隔离 · gVisor/Kata 沙箱)"]
+    L3 --> L4["第四道防线：东西向与南北向多面网络微隔离<br/>(kp-ws-baseline-ingress · Workspace.spec.network · Cilium SSRF/FQDN · pkg/sshacl)"]
 ```
 
 ## 2. 第一道防线：API 网关鉴权、RBAC 模拟与边缘短效 STS
 
 1. **Fail-Closed 认证与最小权限 RBAC 模拟（`kp-apiserver`）**：
-   - API 网关默认 **Fail-Closed**：未配置 `--keys-file` / `--accounts-file` / OIDC 且未显式开启 `--allow-anonymous` 时拒绝启动；API Key（`kp_sk_...`）经恒定时间 SHA-256 哈希比对，自然人账号支持 bcrypt 口令登录与 OIDC PKCE 单点登录（会话令牌仅驻留内存，不落盘）；
-   - **两级平台权限 + 单一权限真相源（Per-Caller Impersonation）**：身份模型仅保留 `PlatformAdmin`（集群平台管理员）与普通用户（按 `Workspace.spec.members` 角色 `owner`/`admin`/`member`/`viewer` 授权）。API 网关仅负责识别调用者身份（`*identity.Principal`），向本集群 `kube-apiserver` 转发的每一次用户请求都附带 `Impersonate-User: <user>@<keyID>` 与 `Impersonate-Group: kubeport:relay, kp:workspace:<ws>`，由集群自身 `pkg/tenancy` 生成的最小权限 RBAC 裁决具体读写权限——API 网关绝不维护第二套分裂的授权逻辑。
-2. **数据面 15 分钟 Ed25519 STS 降权令牌（零中心库依赖离线验签）**：
-   - 客户端访问开发机终端（Edge SSH Gateway）、推理接口或边缘日志/指标（`kp-o11y-gateway`）前，向集群 API 网关调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）换取 **15 分钟短效 Ed25519 STS JWT**，权限严格收敛至单个 `workspace`、单资源 `uid` 与指定动作集合；
-   - 各集群边缘网关本地缓存 `GET /.well-known/jwks.json`（兼容 `/v1/.well-known/jwks.json`）公钥集完成离线验签，既防止长期凭证泄露至边缘数据面，又确保边缘热路径零外部依赖。
-3. **底层 `kube-apiserver` 不对外暴露与禁裸 Pod 铁律**：
+   - API 网关默认 **Fail-Closed**：未配置 `--keys-file` / `--accounts-file` / OIDC 且未显式开启 `--allow-anonymous` 时拒绝启动；API Key（`kp_sk_...`）经恒定时间 SHA-256 哈希比对，自然人账号支持 bcrypt 口令登录与 OIDC PKCE 单点登录；
+   - **两级平台权限 + 单一权限真相源（Per-Caller Impersonation）**：身份模型仅保留 `PlatformAdmin`（集群平台管理员）与普通用户（按 `Workspace.spec.members` 角色 `owner`/`admin`/`member`/`viewer` 授权）。`kp-apiserver` 仅负责识别调用者身份（`*identity.Principal`），向本集群 `kube-apiserver` 转发请求时依据 `wellKnownUID`（若主体名已包含 `@` 则原样透传，否则拼接 `<user>@<keyID>` 或 `<user>@<workspace>`）设置 `Impersonate-User`，并附带 `Impersonate-Group: kubeport:relay, kp:workspace:<ws>`（仅平台管理员追加 `kp:platform-admin`），由 `modules/workspace` (`pkg/tenancy`) 生成的最小权限 RBAC 裁决具体读写权限。
+2. **边缘数据面鉴权（`/v1/auth/verify` 与 15 分钟 Ed25519 STS JWT）**：
+   - 浏览器/API 客户端访问 `GatewayRoute`（`AuthModeWorkspaceMember`）暴露的推理服务或 `DevBox` 预览端口时，Envoy `SecurityPolicy` 经 `GET|POST /v1/auth/verify` 向 `kp-apiserver` 执行转发鉴权（校验持有凭证是否有效且具备目标 `workspace` 成员资格）；
+   - 客户端接入 STS 保护的数据面通道前，可调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）签发 **15 分钟短效 Ed25519 STS JWT**，各边缘网关定期拉取 `GET /.well-known/jwks.json`（兼容 `/v1/.well-known/jwks.json`）完成离线验签。
+3. **底层 `kube-apiserver` 不对外暴露与服务端管理边界守卫**：
    - 算力集群的 Kubernetes API 与 `*.scclabs.dev` CRD **严禁向任何外部业务方或用户开放直接访问**（无 kubeconfig 分发与 `/k8s/*` 透传）；
-   - 集群内部各工作负载 Pod 默认禁用或最小化 ServiceAccount Token，**严禁向任何工作空间命名空间或业务容器授予创建/修改原生裸 `Pod` / `PV` / `ResourceQuota` / `NetworkPolicy` 的权限**：即便单个业务容器遭遇异常，也绝不可能绕过受控 Operator 启动 `privileged: true`、`hostNetwork: true` 且脱离计量的裸 Pod！
-   - `kp-apiserver` 对管理写操作执行显式服务端边界守卫：`/v1/users*`、`/v1/pricing*` 写操作以及 `POST /api/v1/apply` 对 `Workspace` 资源的变更仅限 `platform_admin` 调用。
+   - 集群工作负载 Pod 禁用自动挂载控制面特权 Token，**严禁向任何工作空间成员授予直接创建原生 `Pod` / `PV` / `ResourceQuota` / `NetworkPolicy` / `CiliumNetworkPolicy` 的写权限**；
+   - `kp-apiserver` 对管理写操作执行显式服务端边界守卫：`POST /v1/users*` 与 `/v1/pricing*` 写操作以及创建/删除 `Workspace`、读写改写 `ResourcePool` 仅限 `platform_admin`（工作空间 `owner`/`admin` 可调用 `GET /v1/users` 获取脱敏用户列表，并通过 `POST /v1/apply` 经 `sanitizeWorkspaceUpdateForAdmin` 受限更新本空间成员/展示信息，绝不可自提配额、资源池或 `cohort`）；普通成员创建/删除 `SSHKey` 由 `enforceSSHKeyOwner` 锁定只能操作自身身份的公钥。
 
-## 3. 第二道防线：集群准入控制（Validating Webhook & CRD CEL 六条铁律）
+## 3. 第二道防线：API 服务端约束、OpenAPI 校验与控制器边界守卫
 
-在集群内，所有跨对象引用与标签完整性校验均通过 CRD 内置 CEL 校验规则结合 `kp-operator-core` 内嵌的轻量 `ValidatingAdmissionWebhook` 强制实施，不依赖任何外置数据库：
+> **当前实现机制说明**：KubePort 当前未启用独立的内嵌 `ValidatingAdmissionWebhook` 或跨对象 CRD `XValidation` CEL 钩子，而是通过 **`kp-apiserver` 服务端写入守卫 + CRD OpenAPI Schema 校验 + Kubernetes `ResourceQuota` + 控制器 `Reconcile` 前置校验** 四重协同确保多租户硬边界无法被绕过（Webhook / CEL 为可选的纵深加固增强项）。
 
-| 准入规则编号 | 拦截的越权攻击场景 | 强制校验逻辑 |
+| 约束维度 | 拦截的越权风险场景 | 当前集群内实际强制执行机制 |
 | :--- | :--- | :--- |
-| **Rule 1：命名空间与 `spec.workspace` 强一致** | 用户在自己有权限的 `team-a` 命名空间提交 `DevBox`，却将 `spec.workspace` 写成 `team-b`，试图把账单嫁祸给 `team-b` 或触发控制器跨空间创建资源 | 强制要求 `metadata.namespace == wellknown.WorkspaceNamespace(spec.workspace)`，且 `spec.workspace` 字段创建后不可变（CEL `self == oldSelf`） |
-| **Rule 2：物理资源池与规格准入白名单** | 普通用户在请求中将 `spec.resourcePool` 改为其他部门的独占 H800 池 | 实时读取集群 `Workspace` 与 `ResourcePool` 对象，校验 `spec.resourcePool ∈ Workspace.spec.resourcePools` 且 `spec.instanceType ∈ ResourcePool.spec.instanceTypes` |
-| **Rule 3：系统契约标签与计量对象防篡改** | 用户调用 Patch 删除或修改对象上的 `workspace.scclabs.dev/*`、`metering.scclabs.dev/*` 标签以逃避计量与监控归集 | 仅允许 `kubeport-system` 控制器 ServiceAccount 写入 `*.scclabs.dev/*` 受保护前缀标签及创建/修改 `UsageRecord` 对象 |
-| **Rule 4：`HostNetwork` 整机独占限制** | 在共享节点池提交开启 `rdma: true`（触发 `hostNetwork: true`）的小规格任务，监听宿主机端口嗅探邻空间流量 | 校验仅当所选 `InstanceType` 为整机独占规格或所在 `ResourcePool` 声明为独占池时才允许启用 `HostNetwork` |
-| **Rule 5：跨空间构建上下文越界拦截** | 在 `ImageBuild` 或 `DevBoxVolume` 的 `subPath` 中填入 `../../other-ws` 路径穿越字符 | 静态正则与 `filepath.Clean` 校验所有 `subPath` / `mountPath`，严禁包含 `..` 段或覆盖平台保留挂载点 |
-| **Rule 6：工作空间冻结与硬配额前置拦截** | 当 `Workspace.spec.suspend == true` 或并发作业数已达 `quota.maxConcurrentJobs` 时继续堆积提交新作业 | 在准入阶段快速返回 `403 Forbidden` 结构化配额超限提示，避免产生大量无效 Pending 对象 |
+| **1. 命名空间与 `spec.workspace` 一致** | 提交 `DevBox` / `TrainJob` 时将 `spec.workspace` 写成邻团队工作空间以转嫁用量或触发跨空间操作 | `apiserver/kindapi.go` / `apply.go` 与 `pkg/kubeutil.ValidateWorkspaceNamespace` 校验 `metadata.namespace == wellknown.WorkspaceNamespace(spec.workspace)` |
+| **2. 物理资源池与规格准入白名单** | 普通用户指定未授权的独占 `ResourcePool` 或不兼容 `InstanceType` | 控制器调用 `kubeutil.ValidatePoolAccess` 校验 `spec.resourcePool ∈ Workspace.spec.resourcePools` 且 `InstanceType` 属于该池，违规立即置为 `Invalid` 并拒绝创建 Pod；网关读取时过滤未授权独占/共享池 |
+| **3. 专有标签、计量与服务端只读字段防护** | 用户伪造 `status`、`UsageRecord` 或篡改专属构建命名空间/网关配额 | SSA 写入入口（`apiserver/apply.go`）在服务端强制剥离 `status` 与只读 `metadata` 字段；`UsageRecord` 仅限系统/管理员；`modules/gateway` 独立核验 `Workspace.spec.quota.maxDedicatedGateways`；控制器强制覆写标准 `WorkloadLabels` |
+| **4. 独占网关访问与硬件拓扑隔离** | 未启用独占能力的工作空间访问共享网关之外的独占网关，或在非独占池混部高风险任务 | `Workspace.spec.network.gatewayAccessMode` 约束路由绑定与网关可见性（`gatewaySharePolicy`）；独占 `ResourcePool` 自动同步节点 Taint 并强制注入 `nodeSelector` 与 `Toleration` |
+| **5. 跨空间构建、挂载与压缩包路径穿越** | 在 `SharedVolume`、`DevBoxVolume`、`kp-fileagent` 或 `:upload` 中构造 `../` 或符号链接逃逸 | `storagepack` / `devboxpack.ValidateVolumes` / `pkg/volumeio` 对 `subPath`、挂载路径（`DevBox` 亦拒绝不支持的 `cloudDisk`）、归档路径、绝对符号链接与体积上限执行严格校验与拒绝 |
+| **6. 工作空间冻结与物理配额拦截** | `Workspace.spec.suspend == true` 或达到并发/GPU 配额上限后继续提交算力任务 | `modules/workspace` 将挂起空间的 Kubernetes `ResourceQuota` `hard["pods"]` 置为 `"0"` 阻断算力 Pod 调度同时保留持久化 PVC；Kueue `ClusterQueue`/`LocalQueue` 拦截超额并发 |
 
 ## 4. 第三道防线：容器运行时与存储物理边界加固
 
-1. **常规工作负载默认无特权基线**：
+1. **常规工作负载默认无特权基线与构建命名空间隔离**：
    - `DevBox`、`TrainJob`、`InferService` 容器默认禁止 `privileged: true`、禁止挂载宿主机 Docker / containerd 套接字、禁止 `hostPID` / `hostIPC`；
-   - 在线构建 `Dockerfile` 强制在受控 Rootless BuildKit 非 root UID 运行；
-   - AI Agent 不可信代码执行强制落入 [gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) 或 [Kata Containers](https://katacontainers.io/) 虚拟化沙箱，剥离全部 Linux Capabilities 并禁用集群 Token 自动挂载。
-2. **存储卷物理根隔离与密钥零拷贝**：
-   - `SharedVolume` 在集群静态 `PersistentVolume` 层直接将导出根路径锚定在工作空间专属子目录，消除客户端侧 `SubPath` 绕过面；
-   - `ObjectMount` 引用的 AK/SK Secret 始终保留在工作空间自身命名空间，控制面绝不打印或跨空间复制明文凭据。
+   - `ImageBuild`（`BuildKit` 模式）在独立隔离构建命名空间 `{workspace}-build`（`BuildNamespace`）内的无特权 Rootless BuildKit 容器运行，并与工作空间业务网络隔离（禁止访问业务存储卷与邻租户网段）；
+   - AI Agent 不可信代码执行强制落入 [gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) 或 [Kata Containers](https://katacontainers.io/) 虚拟化沙箱（`SandboxPool` / `Sandbox`），配置严格 `SecurityContext`、剥离全部 Linux Capabilities 并禁用集群 `ServiceAccount` Token 自动挂载。
+2. **存储隔离与密钥零拷贝**：
+   - `SharedVolume` 在工作空间内部生成 PVC 并按工作空间白名单（`reservedForWorkspaces`）授权访问与子路径划分（`SubPath`）；
+   - `ObjectMount` 引用的 AK/SK Secret 始终保留在工作空间自身命名空间，由 `DevBox` GeeseFS Native Sidecar 原地加载，控制面绝不跨空间复制明文凭据。
 
-## 5. 第四道防线：网络微隔离与可观测查询沙箱
+## 5. 第四道防线：多平面网络微隔离与网关 ACL 防护
 
-1. **东西向默认零信任网络策略**：每个工作空间命名空间自动物化基准 `NetworkPolicy`（推荐底层采用 [Cilium](https://docs.cilium.io/en/stable/) eBPF 策略执行），阻断跨空间容器互访。
-2. **推理引擎 `/metrics` 内部保护**：许多开源推理服务（如 [vLLM](https://docs.vllm.ai/en/latest/design/metrics/)）在同一端口同时提供带 API Key 保护的 `/v1/*` 接口与无鉴权的 `/metrics` 接口；南北向七层网关路由规则显式屏蔽外部路径访问 `/metrics`，仅允许集群内部采集器抓取。
-3. **可观测查询语法树强隔离**：`kp-o11y-gateway` 对所有外部传入的 PromQL 与 LogsQL 在抽象语法树（AST）级别强制重写注入 `namespace="{ws}"`（参考 [prom-label-proxy](https://github.com/prometheus-community/prom-label-proxy)），确保任何监控查询绝不可能越过当前授权工作空间边界。
+1. **工作空间基准入站隔离与 `spec.network` / `NetworkAccessPolicy` 零信任控制**：
+   - `modules/workspace` 为工作空间默认生成 `kp-ws-baseline-ingress` `NetworkPolicy`（除非显式设置 `spec.network.isolateCrossWorkspace: false`）；
+   - `modules/gateway` 联合调谐 `Workspace.spec.network`（`egressMode: AllowAll | Allowlist | Blocklist | DenyAll`、CIDR/域名黑白名单）与 `NetworkAccessPolicy`，下发 `CiliumNetworkPolicy`（自动在出站规则注入 **`169.254.169.254/32` 云厂商元数据 SSRF 阻断**、放行内部核心 DNS 与集群服务并支持 `toFQDNs` 域名级过滤；非 Cilium 集群降级生成标准 K8s `NetworkPolicy`）并对 `{workspace}-build` 构建命名空间执行隔离约束。
+2. **SSH 与 L7 网关细粒度访问控制**：
+   - `SSHGateway` & `SSHRoute` 通过 `pkg/sshacl`（`acl.json`）在启用 `externalTrafficPolicy: Local` / `PROXY protocol v2` 保留真实源 IP 的前提下执行 `allowedCIDRs`/`deniedCIDRs` 白黑名单核验（全局规则与路由规则无交集时默认失败关闭 Fail-Closed），专属 `SSHGateway` 还将允许的源网段同步至 Service `loadBalancerSourceRanges`；
+   - `HTTPGateway` & `GatewayRoute` 统一由 Gateway API（可选 Envoy Gateway `SecurityPolicy` / `ClientTrafficPolicy` `trustedProxyHops`）执行源 IP CIDR 过滤与 `/v1/auth/verify` 成员态转发鉴权；
+   - *(规划扩展)* 针对可观测查询的 `kp-o11y-gateway`（PromQL/LogsQL AST `namespace="{ws}"` 强制改写）设计规划详见 [可观测性架构设计](../design/observability.md)。

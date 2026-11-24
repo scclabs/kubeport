@@ -22,17 +22,17 @@ graph TD
     subgraph "租户主命名空间 ({workspace})"
         CR["DevBox CR<br/>(GPU 规格 或 纯 CPU 规格)"] --> Ctrl["DevBoxReconciler<br/>(纯函数包 devboxpack)"]
         Ctrl --> Pod["开发机瞬态 Pod<br/>Native Sidecar: GeeseFS FUSE (Bidirectional)<br/>Main: sshd (:2222, 无特权, HostToContainer)"]
-        Ctrl --> Svc["ClusterIP Service + {box}-hostkey Secret"]
-        Ctrl --> SSHR["SSHRoute + 预览 HTTPRoute"]
-        Ctrl --> SysPVC["系统盘 RWO PVC: {box}-system<br/>(upper/{root,home,opt-conda,usr-local})"]
+        Ctrl --> Svc["Headless Service ({box})"]
+        Ctrl --> BuildCM["容器构建 ConfigMap ({box}-container-build，按需)"]
+        Ctrl --> SysPVC["系统盘 RWO PVC: {box}-system<br/>(upper/ 持久化增量层)"]
         Pod --> SysPVC
         Pod --> Shm["内存共享卷 dshm (50% RAM)"]
         Pod --> DataVols["SharedVolume / ObjectMount (GeeseFS) / PublicData / PVC"]
     end
 
-    SSHGW --> Svc --> Pod
-    HTTPGW --> Svc
-    SysPVC -.CSI VolumeSnapshot / upper 增量层.-> ImgCommit["ImageBuild (devBoxCommit)"]
+    SSHGW -.由独立 SSHRoute 关联.-> Svc --> Pod
+    HTTPGW -.由独立 GatewayRoute 关联.-> Svc
+    SysPVC -.upper/ 增量层导出.-> ImgCommit["ImageBuild (Snapshot)"]
 ```
 
 ## 2. 源码目录布局与纯函数分层契约
@@ -61,34 +61,32 @@ modules/devbox/
 | `spec.resourcePool` | `string` | 必填 | 目标专属池、共享开发机池（`SharedDevBox`）、纯 CPU 辅助池（`cpu-aux`/`free`）或弹性/Spot 池；支持随 `resize` 跨池切换 |
 | `spec.instanceType` | `string` | 必填 | 算力规格名；支持与 `resourcePool` 协同在线热改配（含 CPU 规格 ↔ GPU 规格无损迁移） |
 | `spec.image` | `string` | 必填 | 容器镜像（需通过 `Scopes` 含 `devbox` 校验）；支持在线更换基础镜像 |
-| `spec.suspend` | `bool` | `false` | **`true` 立即优雅终止计算 Pod 释放全部算力槽位，仅保留系统盘 PVC；`false` 唤醒拉起** |
-| `spec.systemDiskGiB` | `int32` | `100`（`Min=20, Max=4096`） | 持久化系统盘容量，仅支持单向在线调大（调小在准入层显式拦截） |
-| `spec.shmSize` | `*Quantity` | 实例请求内存的 `50%` | 容器共享内存大小（挂载 `medium: Memory` 卷，消除多进程 DataLoader / NCCL `Bus error`） |
+| `spec.suspend` | `*bool` | `false` | **`true` 立即优雅终止计算 Pod 释放全部算力槽位，仅保留系统盘 PVC；`false` 唤醒拉起（优先级高于 `startSuspended`）** |
+| `spec.startSuspended` | `bool` | `false` | 兼容创建期初始挂起标记；写入 `spec.suspend` 后以其为准 |
+| `spec.systemDiskGiB` | `int32` | 默认 `100` | 持久化系统盘容量（支持单向扩容；`storageClassName` 可选指定存储类） |
 | `spec.volumes[]` | `[]DevBoxVolume` | `kind` 枚举为 `sharedVolume \| objectMount \| publicData \| pvc`（不支持 `cloudDisk`） | 统一挂载并行存储 `sharedVolume`、只读 `publicData`、普通 `pvc`，以及通过 `objectMount` 引用租户 `ObjectMount` CR 的 [GeeseFS](https://github.com/yandex-cloud/geesefs) 对象存储直挂 |
-| `spec.sshEnabled` | `bool` | `true` | 是否启动内置 `sshd (:2222)` 并自动创建外部 `SSHRoute` 与 `<name>-hostkey` |
-| `spec.extraPorts[]` | `[]ExtraPort` | 可选（最多 8 个） | 声明需生成受鉴权 Web 预览链接的容器端口（如 `8888` Jupyter、`6006` TensorBoard、`7860` Gradio、`8080` Web IDE） |
-| `spec.cpuSet` | `bool` | `true` | 是否注入容器实际分配物理核与 NUMA 拓扑环境变量（`KP_CPUSET*`） |
-| `spec.enableContainerBuild` | `bool` | `false` | 是否启用开发机内安全容器构建能力（注入 Rootless BuildKit / `nerdctl` 配置与 `kubeport-docker-config` 免密推送凭据） |
-| `spec.idleShutdownMinutes` | `int32` | `30`（受池策略上限约束） | 无活跃连接且无有效加速卡负载时的自动关机阈值（`0` 仅在池策略允许时关闭） |
-| `spec.skipIdleShutdownUntil` | `*metav1.Time` | 可选（一键取消当次关机写入） | 处于闲置倒计时提醒窗口时，用户点击“取消当次自动关机”写入豁免截止时刻 |
-| `spec.env[]` / `command[]` | 数组 | 可选 | 自定义附加环境变量与用户初始化后置钩子 |
+| `spec.sshEnabled` | `bool` | `true` | 是否启用 SSH 服务与容器内 sshd 入口（公钥来自 `modules/workspace` 生成的 `kubeport-ssh-authorized-keys`；外部入口需搭配 `SSHRoute`） |
+| `spec.extraPorts[]` | `[]int32` | 可选 | 声明容器需开放的调试服务端口（如 `8888` Jupyter、`6006` TensorBoard、`7860` Gradio），可搭配 `GatewayRoute` 对外预览 |
+| `spec.cpuSet` | `bool` | `false` | 是否请求独占绑核与注入相关环境上下文 |
+| `spec.enableContainerBuild` | `bool` | `false` | 是否启用开发机内安全容器构建能力（注入 Rootless BuildKit / `nerdctl` 配置 `{box}-container-build` 与 `kubeport-docker-config` 免密推送凭据） |
+| `spec.idleShutdownMinutes` | `int32` | `30` | 无活跃度超时后自动关机阈值（`0` 表示禁用） |
+| `spec.queue` / `spec.priority` | `string` | 可选 | 绑定工作空间 Kueue `LocalQueue` 队列及混部优先级类名（如 `kp-devbox`） |
+| `spec.env` / `command[]` / `args[]` / `sshPublicKeys[]` | 映射 / 数组 | 可选 | 自定义环境变量、覆盖入口命令/参数及附加内联 SSH 公钥 |
 
-### 3.2 `DevBoxStatus`（细粒度子进度追踪与观测输出）
+### 3.2 `DevBoxStatus`（核心生命周期输出）
 
-对齐原 `devpilot` 与 PRD v3.0 生命周期规范，在顶层 `phase` 之外提供精确到部署子步骤的可观测字段：
+> **实现注记**：当前控制器实际写回 `apis/devbox/v1alpha1/types.go` 定义的精简状态字段，`PodSpecHash` 用于在线改配变更检测，`SystemDiskUsedGiB` 当前直接映射自 `spec.systemDiskGiB`。
 
 | 字段路径 | 类型 | 取值范围 / 说明 |
 | :--- | :--- | :--- |
-| `status.phase` | `string` | `Pending`（创建/排队中）\| `Deploying`（部署子阶段推进中）\| `Running`（运行中）\| `Stopping`（关机/改配解绑中）\| `Paused`（已关机零算力占用）\| `Failed`（镜像/启动致命错误） |
-| `status.deployStage` | `string` | 部署期细粒度子进度枚举：`WaitingWorkspace` → `Queuing` → `SchedulingNode` → `MountingVolumes` → `PullingImage` → `InitializingEnv` → `Ready` |
-| `status.queuedSince` / `runningSince` | `*metav1.Time` | 精确计算界面展示的“已排队时长”与“本次连续运行时长” |
-| `status.appliedSpecHash` | `string` | 当前运行 Pod 对应的 `PodSpecHash` 摘要（纳入 `resourcePool` / `instanceType` 与 `PodSpec`，驱动无死锁在线跨池/跨规格 `resize`） |
-| `status.podName` / `nodeName` | `string` | 当前绑定计算 Pod 名与宿主机节点名（`Paused` 态清空） |
-| `status.systemDiskPVCName` / `baseImage` | `string` | 供 `ImageBuild.spec.source.devBoxCommit` 一键固化镜像直接读取的状态契约 |
-| `status.systemDiskCapacityGiB` / `systemDiskUsedGiB` | `int32` / `string` | 区分系统盘分配配额与 Kubelet Volume Stats 真实已用空间 |
-| `status.sshHost` / `sshPort` / `sshUsername` | `string` / `int32` / `string` | 从同名 `SSHRoute.status` 实时同步的集群外网关真实接入三元组（如 `ssh.az1.kubeport.internal:22`、`{ws}.{box}`） |
-| `status.accessURLs` | `map[string]string` | 包含 `webTerminal`、`vscodeRemote`（`vscode://vscode-remote/ssh-remote+...`）、`tensorboard` 及各 `extraPorts` 的完整受保护 URL |
-| `status.lastActiveAt` / `idleShutdownAt` | `*metav1.Time` | 最近活跃时刻与预计触发闲时自动关机的精确倒计时截止时刻（提前 10 分钟激活前端倒计时横幅与飞书/Webhook 提醒） |
+| `status.phase` | `string` | `Pending` \| `Starting` \| `Running` \| `Paused` \| `Failed` |
+| `status.podSpecHash` | `string` | 当前物化 Pod 模板的摘要哈希（驱动无死锁在线跨池/跨规格 `resize`） |
+| `status.podName` / `nodeName` | `string` | 当前绑定计算 Pod 名与宿主机节点名 |
+| `status.systemDiskUsedGiB` | `int32` | 系统盘配额/用量视图（当前等于 `spec.systemDiskGiB`） |
+| `status.sshHost` / `sshPort` | `string` / `int32` | 经由 `kpctl devbox ssh` 或控制台使用的 SSH 网关坐标（来自关联 `SSHRoute`/`SSHGateway`） |
+| `status.accessURLs` | `map[string]string` | 按端口/用途记录的 HTTP 接入地址 |
+| `status.lastActiveAt` | `*metav1.Time` | 最近活跃时间戳 |
+| `status.conditions` / `observedGeneration` | `[]metav1.Condition` / `int64` | 细粒度条件及最新调谐代数 |
 
 ### 3.3 为什么不单独设计 `AICoder` CRD：CPU 规格 vs. `gpu: 0` 与跨池 `resize` 规范
 
@@ -103,15 +101,14 @@ modules/devbox/
 
 | 当前状态 (`Phase`) | 触发事件 / 守卫条件 | 控制面执行动作 (`Actions`) | 下一状态 |
 | :--- | :--- | :--- | :--- |
-| `(新建)` | 租户 Namespace 尚未就绪 | 写入 `deployStage=WaitingWorkspace`，`RequeueAfter: 2s`（绝不误锁死 `Failed`） | `Pending` |
-| `Pending` | `spec.suspend == true` | 仅确保 `{box}-system` PVC 创建完成，不创建 Pod | `Paused` |
-| `Pending` | `spec.suspend == false`，Pod 处于 `PodScheduled=False` | 同步 `{box}-system` PVC、`Service`、`<box>-hostkey` 与 `SSHRoute`；记录 `queuedSince`，透传调度器不可调度原因 | `Pending` (`Queuing`) |
-| `Pending` / `Deploying` | Pod 已绑定节点，Init/容器拉取中 | 解析 `PodStatus` 精确映射 `MountingVolumes` / `PullingImage` / `InitializingEnv`；若命中 `ErrImagePull`/`ImagePullBackOff` 超阈值或启动脚本退出非 0 则转 `Failed` | `Deploying` 或 `Failed` |
-| `Deploying` | Pod `Ready == True` 且 `SSHRoute` `Accepted == True` | 回填 `runningSince`、`sshHost/Port/Username`、`accessURLs` 与初始 `lastActiveAt` | `Running` |
-| `Running` | 用户设置 `spec.suspend = true` **或** 闲置满 `idleShutdownMinutes`（且未处于 `skipIdleShutdownUntil` 豁免期） | 优雅删除计算 Pod（保留 `{box}-system` PVC 与远端对象存储数据），等待 Pod 消失与 RWO `VolumeAttachment` 解绑 | `Stopping` → `Paused` |
-| `Running` | 用户在线修改 `resourcePool`/`instanceType`（如 `cpu-aux/cpu-2c4g ↔ h800-rdma/gpu-h800-4x`）、`image`、`volumes` 或引用的 `ObjectMount` 导致 `pod-spec-hash` 变化 | **严禁忽略或并发双建 Pod**：先进入 `Stopping` 删除旧 Pod → 轮询确认旧 Pod 彻底移除且旧节点 RWO `VolumeAttachment` 已清理（彻底规避跨节点 `Multi-Attach error`）→ 创建新规格 Pod | `Stopping` → `Deploying` → `Running` |
-| `Paused` | 用户设置 `spec.suspend = false` | 按最新 `Spec` 渲染拉起新 Pod，挂载原 `{box}-system` PVC 完整恢复软件环境 | `Deploying` → `Running` |
-| `任意状态` | `deletionTimestamp != nil`（触发 `devbox.scclabs.dev/finalizer`） | 删除关联 Pod、`SSHRoute`、预览 `HTTPRoute`、`Service`、`<box>-hostkey` 与 `{box}-system` 系统盘 PVC（**绝不删除独立的 `SharedVolume`、`ObjectMount` 及对象存储桶内数据**），确认无残留后移除 Finalizer | `(已销毁)` |
+| `(新建)` | 租户 Namespace 尚未就绪 | `RequeueAfter: 2s` 等待租户 Namespace 创建（绝不误锁死 `Failed`） | `Pending` |
+| `Pending` | `spec.suspend == true`（或 `startSuspended == true`） | 仅确保 `{box}-system` PVC 创建完成，不创建 Pod | `Paused` |
+| `Pending` | `spec.suspend == false` | 同步 `{box}-system` PVC、Headless `Service`、按需 `{box}-container-build` ConfigMap 并创建 Pod | `Pending` → `Starting` |
+| `Pending` / `Starting` | Pod 拉取镜像与初始化中 | Pod 容器启动并在 `ReadinessProbe` 就绪后同步状态 | `Starting` → `Running` 或 `Failed` |
+| `Running` | 用户设置 `spec.suspend = true` **或** 空闲超时 `idleShutdownMinutes` | 删除计算 Pod（保留 `{box}-system` PVC 与远端对象存储数据） | `Paused` |
+| `Running` | 用户在线修改 `resourcePool`/`instanceType`（如 `cpu-aux/cpu-2c4g ↔ h800-rdma/gpu-h800-4x`）、`image` 或 `volumes` 导致 `podSpecHash` 变化 | 删除旧 Pod 并等待 RWO `VolumeAttachment` 卸载完成（彻底规避跨节点 `Multi-Attach error`）→ 创建新规格 Pod | `Starting` → `Running` |
+| `Paused` | `:start` 将 `spec.suspend = false` | 按最新 `Spec` 拉起新 Pod 并挂载原 `{box}-system` PVC | `Starting` → `Running` |
+| `任意状态` | 删除 `DevBox` | 通过 Controller OwnerReference 自动级联回收关联 Pod、Headless `Service`、ConfigMap 与 `{box}-system` PVC（**绝不删除独立的 `SharedVolume`、`ObjectMount` 与桶数据**） | `(已销毁)` |
 
 ## 5. 数据面深水区工程机制（完整还原 `devpilot` 设计细节）
 
@@ -144,7 +141,7 @@ modules/devbox/
    - 四层 `SSHGateway` 与七层 Web Terminal / IDE 代理当前活跃连接数 `== 0`；
    - 容器内非守护进程 CPU 平均利用率 `< 5%`（防止误杀断开终端后仍在后台执行的源码编译或数据解压）；
    - 分配加速卡的 GPU SM 计算活跃度（DCGM `GR_ENGINE_ACTIVE` / `GPU_UTIL`）`< 5%`。
-2. **倒计时预警与一键单次豁免**：距 `idleShutdownAt` 剩余 `10m` 时，更新 Condition `IdleShutdownImminent=True` 触发控制台倒计时横幅与 Webhook/IM 机器人告警；用户执行 `kpctl devbox snooze <name>` 或点击界面“取消当次自动关机”，即将 `spec.skipIdleShutdownUntil` 顺延至下一个完整周期。
+2. **闲置自动挂起**：基于 `status.lastActiveAt` 与 `spec.idleShutdownMinutes` 超时后自动触发挂起（`Phase=Paused`），保留系统盘等待按需 `:start` 唤醒。
 
 ## 6. 面向 Agent 与 CI 的五层全场景验证金字塔
 

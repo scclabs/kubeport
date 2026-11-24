@@ -38,6 +38,11 @@ apis/train, apis/workspace; Kueue (LocalQueue + PodGroup annotations); kube-sche
 - `BenchmarkSuite` drives the thousand-card stress run and reports one
   `BenchmarkResult` per measured point, which is what makes "千卡压测" a status
   field rather than a log to read.
+- Both `TrainJob` and `BenchmarkSuite` honour `spec.preemptible`: `kubeutil.ApplyWorkloadQoS`
+  routes preemptible jobs onto `kp-spot-opportunistic` priority with the `spot`
+  billing label, and `trainpack.IsPodPreempted` records `QUOTA_PREEMPTED` without
+  poisoning `status.suspectedBadNodes` (whereas hardware/runtime failures exclude
+  bad nodes via affinity across retries).
 - Reads outside its own kinds: worker pods and the master Service.
 
 ## Tests

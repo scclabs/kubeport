@@ -19,6 +19,7 @@ modules/sandbox/
   controller/   sandboxpool_controller.go  — sizes the pool, prunes excess
                 sandbox_controller.go      — pod + egress NetworkPolicy per sandbox
                 sandboxclaim_controller.go — binding, TTL reaper, release
+                register.go                — registers reconcilers on manager
   pkg/sandboxpack/  pure layer: names, pod shape, NetworkPolicy, TTL arithmetic
   AGENTS.md     this file
 ```

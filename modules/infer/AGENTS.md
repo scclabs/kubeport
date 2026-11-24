@@ -1,6 +1,6 @@
 # infer module
 
-**Owner scope:** Inference. LeaderWorkerSet + llm-d serving with autoscaling, schedule-driven scale-to-zero and canary rollout.
+**Owner scope:** Inference. Reconciles `InferService` on standalone Pods or `LeaderWorkerSet`, with revision-hash rolling rollout and cron schedule scale-to-zero (`autoscaling` / weighted `Canary` schema fields reserved).
 
 ## Boundary rules
 
@@ -23,13 +23,17 @@ modules/infer/
 
 ## Dependencies
 
-apis/infer, apis/catalog, apis/workspace; LeaderWorkerSet; KEDA
+apis/infer, apis/storage, apis/workspace; LeaderWorkerSet (optional CRD)
 
 ## Contract
 
 - Owns `InferService`, `InferVolume`.
-- Emits the serving pod, its `Service`, and `status.url`. Clients, the gateway
+- Emits the serving pod(s), its `Service`, and `status.url`. Clients, the gateway
   and the console all read that field; nothing else formats an endpoint.
+- Evaluates `spec.schedule` (`scaleDownCron` / `scaleUpCron` / `timezone`) via
+  `inferpack.ShouldScaleDown` to toggle scheduled zero-replica scaling. (`spec.autoscaling`
+  `minReplicas` is honoured when scaling from 0, while external HPA/KEDA integration and
+  weighted dual-Service `Canary` traffic splitting remain schema-reserved.)
 - Emits a `LeaderWorkerSet` when that CRD is installed, so one model can be
   sharded across nodes. Absent the CRD the same spec serves from standalone
   pods and loses only the cross-node sharding — never serving as a whole.

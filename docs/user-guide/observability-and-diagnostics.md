@@ -1,6 +1,6 @@
 # 用户使用指南（七）：计算负载日志检索、GPU/LLM 监控与故障归因诊断
 
-本指南介绍如何通过 `kp-apiserver` 统一接口、Web 控制台、`kpctl` CLI 以及持 15 分钟 Ed25519 STS JWT 直连边缘可观测网关（含第三方 Grafana 数据源），实时或回溯查看开发机（`DevBox`）、分布式训练（`TrainingJob`）、推理服务（`InferenceService`）与强化学习（`RLJob`）的日志、硬件/引擎监控指标与故障归因报告（架构细节见 [可观测性子模块设计](../design/observability.md)）。
+本指南介绍如何通过 `kp-apiserver` 统一接口、Web 控制台、`kpctl` CLI 以及持 15 分钟 Ed25519 STS JWT 直连边缘可观测网关（含第三方 Grafana 数据源），实时或回溯查看开发机（`DevBox`）、分布式训练（`TrainJob`）、推理服务（`InferService`）与强化学习（`RLJob`）的日志、硬件/引擎监控指标与故障归因报告（架构细节见 [可观测性子模块设计](../design/observability.md)）。
 
 > **接口边界与实现状态提示**：
 > - KubePort 统一通过集群内置的无状态 `kp-apiserver` 对外提供控制面与 STS 签发接口，底层 Kubernetes Operator 与 CRD 不对外裸露。
@@ -89,6 +89,6 @@ spec:
 ## 4. 故障归因排障建议
 
 当多机训练意外中断或推理副本频繁重启时，可按以下顺序快速定位：
-1. 运行 `kpctl --workspace team-nlp train get <name>`（或 `kpctl get <kind> <name> -o json`）查看最新 `status.phase`、`status.conditions` 与重试状态；
+1. 运行 `kpctl --workspace team-nlp train get <name>`（或 `kpctl get <kind> <name> -o json`）查看最新 `status.phase`、`status.conditions`、`status.diagnosis` 以及注解 `metadata.annotations["kubeport.scclabs.dev/diagnosis-code"]`（如 `QUOTA_PREEMPTED` / `OOM_KILLED`）；
 2. 运行 `kpctl --workspace team-nlp train logs <name> --tail 500`（或经由 AI Agent 调用 MCP 工具 `kp_logs`）检查业务异常栈与集合通信告警；
 3. 结合集群节点 DCGM / 硬件健康监控区分用户代码问题与宿主机 GPU/RDMA 故障。

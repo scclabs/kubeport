@@ -20,7 +20,7 @@ import {
   type ExecResult,
   type ProjectedObject,
 } from "../api";
-import { href } from "../router";
+import { href, navigate } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { Fleet, ViewProps } from "../viewprops";
@@ -88,6 +88,7 @@ export function ResourceView({ route, fleet, workspace }: ViewProps) {
     <ResourceManager
       key={def.id}
       def={def}
+      inspectName={route.inspect}
       workspace={workspace}
       fleet={fleet}
     />
@@ -96,14 +97,16 @@ export function ResourceView({ route, fleet, workspace }: ViewProps) {
 
 function ResourceManager({
   def,
+  inspectName,
   workspace,
   fleet,
 }: {
   def: ResourceDef;
+  inspectName?: string;
   workspace: string;
   fleet: Fleet;
 }) {
-  const { t, tRes, locale } = useI18n();
+  const { t, tRes } = useI18n();
   const canMutate = canMutateResource(def, fleet.capabilities, workspace, fleet.whoami?.workspaceRoles);
   const needsWorkspace = def.namespaced && !workspace && !fleet.capabilities.canViewAllScopes;
   const scope = def.namespaced ? workspace || undefined : undefined;
@@ -139,6 +142,23 @@ function ResourceManager({
       fleet.reload();
     }
   };
+
+  useEffect(() => {
+    if (!inspectName || needsWorkspace) return;
+    let live = true;
+    void fetchFull(def.id, inspectName, def.namespaced ? workspace || undefined : undefined)
+      .then((object) => {
+        if (live) {
+          setInspecting({ object, tab: "overview" });
+        }
+      })
+      .catch(() => {
+        /* ignore deep-link miss; table remains visible */
+      });
+    return () => {
+      live = false;
+    };
+  }, [def.id, def.namespaced, inspectName, workspace, needsWorkspace]);
 
   const peers = def.id === "imagebuilds" ? peersOf(registries.data) : [];
   const allItems = full.data ?? [];
@@ -347,6 +367,15 @@ function ResourceManager({
   }
 
   if (inspecting) {
+    const inspectNs = def.namespaced
+      ? metaOf(inspecting.object).namespace || workspace || ""
+      : "";
+    const inspectCanMutate = canMutateResource(
+      def,
+      fleet.capabilities,
+      inspectNs,
+      fleet.whoami?.workspaceRoles,
+    );
     return (
       <>
         <ResourceDetailPage
@@ -354,12 +383,17 @@ function ResourceManager({
           object={inspecting.object}
           initialTab={inspecting.tab}
           workspace={workspace}
-          readOnly={!canMutate}
-          onBack={() => setInspecting(null)}
+          readOnly={!inspectCanMutate}
+          onBack={() => {
+            setInspecting(null);
+            if (inspectName) {
+              navigate({ view: "resource", tab: def.id, workspace: workspace || undefined });
+            }
+          }}
           onChanged={changed}
           onOpenSandboxDebug={(name, ns) => setDebugging({ name, ns })}
         />
-        {debugging ? (
+        {debugging && inspectCanMutate ? (
           <SandboxDrawer
             workspace={debugging.ns || workspace}
             claim={debugging.name}
@@ -424,7 +458,7 @@ function ResourceManager({
                 {def.id === "networkaccesspolicies" ? (
                   <NetworkAccessPanel full={full.data} workspace={workspace} />
                 ) : null}
-                {def.id === "imagebuilds" ? (
+                {def.id === "imagebuilds" && canMutate ? (
                   <Builds
                     workspace={workspace}
                     registries={registries.data}
@@ -459,9 +493,7 @@ function ResourceManager({
                     >
                       <PlusIcon />
                       <span>
-                        {locale === "zh"
-                          ? t("cluster.newResource", { label: resTitle, kind: def.kind })
-                          : t("cluster.newResource", { label: resTitle, kind: def.kind })}
+                        {t("cluster.newResource", { label: resTitle, kind: def.kind })}
                       </span>
                     </button>
                   ) : (
@@ -496,6 +528,8 @@ function ResourceManager({
               def={def}
               workspace={workspace}
               canMutate={canMutate}
+              capabilities={fleet.capabilities}
+              workspaceRoles={fleet.whoami?.workspaceRoles}
               pending={full.pending && !full.data}
               error={full.error}
               items={pagedItems}
@@ -524,7 +558,7 @@ function ResourceManager({
         )}
       </div>
 
-      {debugging ? (
+      {debugging && canMutate ? (
         <SandboxDrawer
           workspace={debugging.ns || workspace}
           claim={debugging.name}
@@ -568,6 +602,8 @@ function ResourceTable({
   def,
   workspace,
   canMutate,
+  capabilities,
+  workspaceRoles,
   pending,
   error,
   items,
@@ -592,6 +628,8 @@ function ResourceTable({
   def: ResourceDef;
   workspace: string;
   canMutate: boolean;
+  capabilities: Fleet["capabilities"];
+  workspaceRoles?: Record<string, string>;
   pending: boolean;
   error: { code: string; message: string; hint?: string } | undefined;
   items: Array<Record<string, unknown>>;
@@ -614,6 +652,7 @@ function ResourceTable({
   onClearFilters: () => void;
 }) {
   const { t, tRes, locale } = useI18n();
+  const zh = locale === "zh";
   const resTitle = tRes(def.id, def.label);
   const colSpan = 3 + (def.namespaced ? 1 : 0) + def.columns.length;
 
@@ -623,8 +662,12 @@ function ResourceTable({
         kind="error"
         message={
           error.code === "FORBIDDEN"
-            ? `Your identity may not list ${resTitle} here.`
-            : `Could not list ${resTitle}.`
+            ? zh
+              ? `当前身份无权查看 ${resTitle} 列表`
+              : `Your identity may not list ${resTitle} here.`
+            : zh
+              ? `无法加载 ${resTitle} 列表`
+              : `Could not list ${resTitle}.`
         }
         hint={error.hint ?? error.message}
       />
@@ -733,6 +776,12 @@ function ResourceTable({
                     ? dispRaw.trim()
                     : "";
                 const objNs = def.namespaced ? m.namespace || workspace || "" : "";
+                const rowCanMutate = canMutateResource(
+                  def,
+                  capabilities,
+                  objNs,
+                  workspaceRoles,
+                );
                 const targetImg =
                   def.id === "imagebuilds"
                     ? buildTarget({ ...o, kind: "ImageBuild", name: m.name } as ProjectedObject)
@@ -805,7 +854,7 @@ function ResourceTable({
                     <td className="mono muted">{timeAgo(m.creationTimestamp)}</td>
                     <td className="ve-col-actions" onClick={(ev) => ev.stopPropagation()}>
                       <div className="ve-op-links">
-                        {def.hasSandboxDebug ? (
+                        {def.hasSandboxDebug && rowCanMutate ? (
                           <button
                             type="button"
                             className="ve-link-action"
@@ -823,7 +872,7 @@ function ResourceTable({
                             {t("common.logs")}
                           </button>
                         ) : null}
-                        {def.id === "imagebuilds" && targetImg && peers.length > 0 ? (
+                        {def.id === "imagebuilds" && rowCanMutate && targetImg && peers.length > 0 ? (
                           <SyncAction
                             workspace={objNs}
                             targetImage={targetImg}
@@ -831,7 +880,7 @@ function ResourceTable({
                             onChanged={onChanged}
                           />
                         ) : null}
-                        {canMutate && (def.id === "networkaccesspolicies" || def.id === "gatewayroutes") ? (
+                        {rowCanMutate && (def.id === "networkaccesspolicies" || def.id === "gatewayroutes") ? (
                           <DisabledToggleAction
                             kindId={def.id}
                             workspace={objNs}
@@ -920,7 +969,7 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
               />
             ) : (
               <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
-                CPU-only · {m.name}
+                {locale === "zh" ? "纯 CPU" : "CPU-only"} · {m.name}
               </div>
             )}
             {slots.length > 0 ? (
@@ -941,6 +990,8 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
 
 /** PoolPanel is the sandbox hot-pool readout. */
 function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
   const pools = (full ?? []) as Array<{
     metadata?: { name?: string; namespace?: string };
     status?: { phase?: string; warm?: number; claimed?: number; total?: number; claimsPerSecond?: string };
@@ -964,9 +1015,9 @@ function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined 
                 {st.claimsPerSecond ? ` · ${st.claimsPerSecond}/s` : ""}
               </span>
             </div>
-            <Meter label="warm / total" used={warm} total={total} />
+            <Meter label={zh ? "预热 / 总量" : "warm / total"} used={warm} total={total} />
             <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
-              warm {warm} · claimed {st.claimed ?? 0} · total {total}
+              {zh ? `预热 ${warm} · 已申领 ${st.claimed ?? 0} · 总计 ${total}` : `warm ${warm} · claimed ${st.claimed ?? 0} · total ${total}`}
             </div>
           </div>
         );
@@ -977,6 +1028,8 @@ function PoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined 
 
 /** RoleTopology draws an RLJob as the three roles it is: rollout, environment and trainer. */
 function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
   const jobs = (full ?? []) as Array<{
     metadata?: { name?: string; namespace?: string };
     spec?: {
@@ -1001,7 +1054,7 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
   const role = (label: string, ready: boolean | undefined, present: boolean, count?: number) =>
     present ? (
       <Pill
-        label={`${label} ${count ? `${count}× ` : ""}${ready ? "ready" : "starting"}`}
+        label={`${label} ${count ? `${count}× ` : ""}${ready ? (zh ? "就绪" : "ready") : zh ? "启动中" : "starting"}`}
         tone={ready ? "ready" : "degraded"}
       />
     ) : null;
@@ -1021,13 +1074,13 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
               </span>
             </div>
             <div className="row" style={{ gap: 5 }}>
-              {role("rollout", st.rolloutReady, Boolean(j.spec?.rollout), j.spec?.rollout?.replicas)}
-              {role("env", st.envReady, Boolean(j.spec?.environment), j.spec?.environment?.concurrency)}
-              {role("trainer", st.trainerReady, Boolean(j.spec?.trainer), j.spec?.trainer?.nodes)}
+              {role(zh ? "推理采样" : "rollout", st.rolloutReady, Boolean(j.spec?.rollout), j.spec?.rollout?.replicas)}
+              {role(zh ? "沙箱环境" : "env", st.envReady, Boolean(j.spec?.environment), j.spec?.environment?.concurrency)}
+              {role(zh ? "训练器" : "trainer", st.trainerReady, Boolean(j.spec?.trainer), j.spec?.trainer?.nodes)}
             </div>
-            {total > 0 ? <Meter label="optimization step" used={step} total={total} /> : null}
+            {total > 0 ? <Meter label={zh ? "训练步数" : "optimization step"} used={step} total={total} /> : null}
             <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
-              weights synced {timeAgo(st.lastWeightSyncTime)}
+              {zh ? "权重同步" : "weights synced"} {timeAgo(st.lastWeightSyncTime)}
               {st.latestCheckpoint ? ` · ${st.latestCheckpoint}` : ""}
             </div>
           </div>
@@ -1039,6 +1092,8 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
 
 /** LadderPanel draws a BenchmarkSuite as the sweep it is. */
 function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
   const suites = (full ?? []) as Array<{
     metadata?: { name?: string; namespace?: string };
     spec?: { pattern?: string; ladder?: number[]; rdma?: boolean };
@@ -1062,10 +1117,16 @@ function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefine
                 {s.spec?.pattern ?? "—"} · {st.phase ?? "—"}
               </span>
             </div>
-            {ladder.length > 0 ? <Meter label="ladder step" used={at} total={ladder.length} /> : null}
+            {ladder.length > 0 ? <Meter label={zh ? "阶梯压测步数" : "ladder step"} used={at} total={ladder.length} /> : null}
             <div className="mono faint" style={{ marginTop: 6, fontSize: 11 }}>
-              {ladder.length > 0 ? `at ${ladder[Math.min(at, ladder.length - 1)] ?? "—"} workers` : "no ladder"}
-              {st.bestThroughput ? ` · best ${st.bestThroughput}` : ""}
+              {ladder.length > 0
+                ? zh
+                  ? `当前 ${ladder[Math.min(at, ladder.length - 1)] ?? "—"} workers`
+                  : `at ${ladder[Math.min(at, ladder.length - 1)] ?? "—"} workers`
+                : zh
+                  ? "未配置梯度"
+                  : "no ladder"}
+              {st.bestThroughput ? ` · ${zh ? "最优" : "best"} ${st.bestThroughput}` : ""}
             </div>
           </div>
         );
@@ -1079,7 +1140,6 @@ interface ClaimDetail {
   phase?: string;
   sandboxName?: string;
   expiresAt?: string;
-  podName?: string;
 }
 
 function detailOf(full: Array<Record<string, unknown>> | undefined, name: string): ClaimDetail {
@@ -1104,7 +1164,8 @@ function SandboxDrawer({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
   const name = claim;
   const [command, setCommand] = useState("echo hello from $(hostname)");
   const [container, setContainer] = useState("");
@@ -1151,11 +1212,15 @@ function SandboxDrawer({
 
   const submit = () => {
     if (!workspace) {
-      setFormError("select a workspace in the sidebar: kp-apiserver resolves the sandbox in that namespace");
+      setFormError(
+        zh
+          ? "请先在左侧边栏选择工作空间，才能定位沙箱所属命名空间。"
+          : "select a workspace in the sidebar: kp-apiserver resolves the sandbox in that namespace",
+      );
       return;
     }
     if (!command.trim()) {
-      setFormError("enter a command to run");
+      setFormError(zh ? "请输入要执行的命令。" : "enter a command to run");
       return;
     }
     setFormError("");
@@ -1179,8 +1244,8 @@ function SandboxDrawer({
             <div className="eyebrow">SandboxClaim · {workspace || "—"}</div>
             <h2 className="mono">{name}</h2>
             <div className="card-meta">
-              pool {info.pool || "—"} · sandbox {info.sandboxName || "—"}
-              {info.expiresAt ? ` · expires ${info.expiresAt}` : ""}
+              {zh ? "沙箱池" : "pool"} {info.pool || "—"} · {zh ? "沙箱实例" : "sandbox"} {info.sandboxName || "—"}
+              {info.expiresAt ? ` · ${zh ? "过期时间" : "expires"} ${info.expiresAt}` : ""}
             </div>
           </div>
           <div className="row">
@@ -1193,7 +1258,7 @@ function SandboxDrawer({
 
         <div className="drawer-body">
           <div className="field">
-            <label htmlFor="sandbox-command">Command</label>
+            <label htmlFor="sandbox-command">{zh ? "执行命令" : "Command"}</label>
             <div className="row">
               <input
                 id="sandbox-command"
@@ -1211,14 +1276,14 @@ function SandboxDrawer({
                 }}
               />
               <button className="btn primary" disabled={run.pending || released} onClick={submit}>
-                {run.pending ? "Running…" : "Exec"}
+                {run.pending ? (zh ? "执行中…" : "Running…") : zh ? "执行" : "Exec"}
               </button>
             </div>
             <div className="row">
               <input
                 type="text"
-                aria-label="Container (optional)"
-                placeholder="container (optional)"
+                aria-label={zh ? "容器名称（可选）" : "Container (optional)"}
+                placeholder={zh ? "容器名称（可选）" : "container (optional)"}
                 value={container}
                 spellCheck={false}
                 disabled={run.pending || released}
@@ -1230,15 +1295,19 @@ function SandboxDrawer({
                 disabled={run.pending || released}
                 onClick={() => {
                   if (!workspace) {
-                    setFormError("select a workspace first: release needs the claim's namespace");
+                    setFormError(
+                      zh
+                        ? "请先选择工作空间，释放沙箱需要定位所属命名空间。"
+                        : "select a workspace first: release needs the claim's namespace",
+                    );
                     return;
                   }
                   setFormError("");
                   release.run(`released ${name}`, undefined);
                 }}
-                title="Return this claim's sandbox to its pool now"
+                title={zh ? "立即将此申领的沙箱归还给沙箱池" : "Return this claim's sandbox to its pool now"}
               >
-                {release.pending ? "Releasing…" : "Release"}
+                {release.pending ? (zh ? "释放中…" : "Releasing…") : zh ? "释放沙箱" : "Release"}
               </button>
             </div>
           </div>
@@ -1251,16 +1320,35 @@ function SandboxDrawer({
           {run.error ? (
             <Notice
               kind="error"
-              message={run.error.code === "NOT_BOUND" ? "The claim has no sandbox yet." : "The command did not run."}
+              message={
+                run.error.code === "NOT_BOUND"
+                  ? zh
+                    ? "该申领尚未绑定沙箱实例。"
+                    : "The claim has no sandbox yet."
+                  : zh
+                    ? "命令执行失败。"
+                    : "The command did not run."
+              }
               hint={errorLine(run.error)}
             />
           ) : null}
-          {release.error ? <Notice kind="error" message="Release failed." hint={errorLine(release.error)} /> : null}
-          {released ? <Pill label="released · commands disabled" tone="degraded" /> : null}
+          {release.error ? (
+            <Notice
+              kind="error"
+              message={zh ? "释放失败。" : "Release failed."}
+              hint={errorLine(release.error)}
+            />
+          ) : null}
+          {released ? (
+            <Pill
+              label={zh ? "已释放 · 命令执行已禁用" : "released · commands disabled"}
+              tone="degraded"
+            />
+          ) : null}
 
           <div>
             <div className="eyebrow" style={{ marginBottom: 6 }}>
-              output
+              {zh ? "输出日志" : "output"}
             </div>
             <pre
               className="log-screen mono"
@@ -1268,7 +1356,9 @@ function SandboxDrawer({
             >
               {output || (
                 <span className="muted">
-                  Nothing run yet. `echo hello` proves exec reaches the pod.
+                  {zh
+                    ? "尚未执行命令。运行 `echo hello` 可验证命令执行是否到达沙箱 Pod。"
+                    : "Nothing run yet. `echo hello` proves exec reaches the pod."}
                 </span>
               )}
             </pre>

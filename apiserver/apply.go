@@ -209,6 +209,18 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		ann[wellknown.AnnotationIdempotencyKey] = idemKey
 		obj.SetAnnotations(ann)
 	}
+	// Strip status and server-managed metadata fields before Server-Side Apply so
+	// callers (kpctl apply, web console, external API clients) can re-apply
+	// fetched manifests cleanly without Kubernetes rejecting managedFields/status.
+	delete(obj.Object, "status")
+	if meta, ok := obj.Object["metadata"].(map[string]any); ok {
+		delete(meta, "managedFields")
+		delete(meta, "resourceVersion")
+		delete(meta, "uid")
+		delete(meta, "generation")
+		delete(meta, "creationTimestamp")
+		delete(meta, "selfLink")
+	}
 	payload, err := json.Marshal(obj.Object)
 	if err != nil {
 		writeErr(w, api.BadRequest("encode manifest: "+err.Error(), ""))

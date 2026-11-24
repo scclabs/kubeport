@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   createKind,
+  getKind,
   listFull,
   v1CollectionPath,
   type ApplyResult,
@@ -98,13 +99,48 @@ export function ResourceCreatePage({
     let live = true;
     setLoadingLookups(true);
     const scope = targetWs || workspace || undefined;
-    Promise.all(
-      neededLookups.map(async (src): Promise<[LookupSource, LookupOption[]]> => {
+    const wsPromise =
+      scope && (neededLookups.includes("httpgateways") || neededLookups.includes("sshgateways"))
+        ? getKind("workspaces", scope).catch(() => null)
+        : Promise.resolve(null);
+    const lookupsPromise = Promise.all(
+      neededLookups.map(async (src): Promise<[LookupSource, Array<Record<string, unknown>>]> => {
         try {
           const namespacedLookup =
             src === "sandboxpools" || src === "models" || src === "datasets" || src === "queues";
           const items = await listFull(src, namespacedLookup ? scope : undefined);
-          const opts: LookupOption[] = items.map((item) => {
+          return [src, items];
+        } catch {
+          return [src, []];
+        }
+      }),
+    );
+    Promise.all([wsPromise, lookupsPromise])
+      .then(([wsObj, entries]) => {
+        if (!live) return;
+        const gwAccessMode =
+          wsObj && typeof wsObj === "object"
+            ? String(getPath(wsObj, "spec.network.gatewayAccessMode") ?? "Shared")
+            : "Shared";
+        const next: Partial<Record<LookupSource, LookupOption[]>> = {};
+        for (const [src, rawItems] of entries) {
+          const filtered =
+            src === "httpgateways" || src === "sshgateways"
+              ? rawItems.filter((item) => {
+                  const tenancy = String(getPath(item, "spec.tenancyMode") ?? "Shared");
+                  const gwWs = String(getPath(item, "spec.workspace") ?? "");
+                  if (gwAccessMode === "Dedicated") {
+                    return tenancy === "Dedicated" && (!scope || gwWs === scope);
+                  }
+                  if (tenancy === "Dedicated") {
+                    return !scope || gwWs === scope;
+                  }
+                  const allowedRaw = getPath(item, "spec.allowedWorkspaces");
+                  const allowed = Array.isArray(allowedRaw) ? allowedRaw.map(String).filter(Boolean) : [];
+                  return allowed.length === 0 || !scope || allowed.includes(scope);
+                })
+              : rawItems;
+          next[src] = filtered.map((item) => {
             const m = metaOf(item);
             if (src === "clusterimages") {
               const img = String(getPath(item, "spec.image") ?? "");
@@ -117,16 +153,7 @@ export function ResourceCreatePage({
               label: disp ? `${m.name} · ${String(disp)}` : m.name,
             };
           });
-          return [src, opts];
-        } catch {
-          return [src, []];
         }
-      }),
-    )
-      .then((entries) => {
-        if (!live) return;
-        const next: Partial<Record<LookupSource, LookupOption[]>> = {};
-        for (const [k, v] of entries) next[k] = v;
         setLookups(next);
       })
       .finally(() => {
@@ -147,7 +174,7 @@ export function ResourceCreatePage({
     },
   );
 
-  const nameError = nameTouched ? validateName(name) : undefined;
+  const nameError = nameTouched ? validateName(name, locale) : undefined;
   const endpointPath = v1CollectionPath(
     def.id,
     def.namespaced ? targetWs.trim() || "{workspace}" : undefined,
@@ -156,10 +183,37 @@ export function ResourceCreatePage({
   const handleSubmit = () => {
     setFormError("");
     setNameTouched(true);
+    if (def.id === "imagebuilds") {
+      const mode = String(values.mode ?? "BuildKit");
+      if (mode === "BuildKit" && !String(values["buildContext.gitURL"] ?? "").trim()) {
+        setFormError(
+          zh ? "BuildKit 构建需要填写构建上下文 Git URL。" : "Context Git URL is required in BuildKit mode.",
+        );
+        return;
+      }
+      if (mode === "BaseImageScript") {
+        if (!String(values.baseImage ?? "").trim() || !String(values.buildScript ?? "").trim()) {
+          setFormError(
+            zh
+              ? "BaseImageScript 模式需要同时填写基础镜像与构建脚本。"
+              : "Base image and Build script are required in BaseImageScript mode.",
+          );
+          return;
+        }
+      }
+      if (mode === "Import" && !String(values.baseImage ?? "").trim()) {
+        setFormError(zh ? "Import 模式需要填写外部源镜像。" : "Base image is required in Import mode.");
+        return;
+      }
+      if ((mode === "Commit" || mode === "Snapshot") && !String(values.sourceRef ?? "").trim()) {
+        setFormError(zh ? `${mode} 模式需要填写源开发机名称。` : `Source ref is required in ${mode} mode.`);
+        return;
+      }
+    }
     const ws = def.namespaced ? targetWs.trim() : undefined;
-    const { payload, error } = buildApiPayload(def, name, ws ?? "", values);
+    const { payload, error } = buildApiPayload(def, name, ws ?? "", values, locale);
     if (error || !payload) {
-      setFormError(error ?? "invalid form");
+      setFormError(error ?? (zh ? "表单配置无效" : "Invalid form"));
       return;
     }
     submitForm.run(`created ${name.trim()}`, { body: payload, ws });
@@ -168,14 +222,20 @@ export function ResourceCreatePage({
   const busy = submitForm.pending;
   const apiErr = submitForm.error;
 
-  const displayNameField = def.fields.find((f) => f.path === "displayName");
-  const configFields = def.fields.filter((f) => f.path !== "displayName");
+  const visibleFields = def.fields.filter((f) => !f.showWhen || f.showWhen(values));
+  const displayNameField = visibleFields.find((f) => f.path === "displayName");
+  const configFields = visibleFields.filter((f) => f.path !== "displayName");
 
   const renderFieldRow = (field: FieldDef) => {
     const val = values[field.path];
     const locked = Boolean(lockedFields?.includes(field.path));
     const opts = field.lookup ? lookups[field.lookup] ?? [] : [];
     const labelText = translateFieldLabel(locale, field.label);
+    const isRequired =
+      field.required ||
+      ((def.id === "sshgateways" || def.id === "httpgateways") &&
+        field.path === "workspace" &&
+        values.tenancyMode === "Dedicated");
     const setVal = (next: string | boolean) =>
       setValues((prev) => ({ ...prev, [field.path]: next }));
 
@@ -183,7 +243,7 @@ export function ResourceCreatePage({
       <div key={field.path} className="ve-form-row">
         <div className="ve-form-label">
           {labelText}
-          {field.required ? <span className="req-star">*</span> : null}
+          {isRequired ? <span className="req-star">*</span> : null}
         </div>
         <div className="ve-form-control">
           {field.type === "boolean" ? (
@@ -274,6 +334,9 @@ export function ResourceCreatePage({
             <input
               type={field.type === "number" ? "number" : "text"}
               className={field.type === "number" ? "ve-input-md" : "ve-input-wide"}
+              min={field.type === "number" ? field.min : undefined}
+              max={field.type === "number" ? field.max : undefined}
+              step={field.type === "number" && field.integer ? 1 : undefined}
               value={String(val ?? "")}
               placeholder={field.placeholder ?? ""}
               disabled={busy || locked}

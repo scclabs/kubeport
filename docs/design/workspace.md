@@ -63,9 +63,9 @@ modules/workspace/
     kf/                           # 继承自 wutz/workspace/pkg/kf: Kueue v1beta2 非结构化投影与 Kubeflow Trainer v2 只读 RBAC
   controller/
     workspace_controller.go       # 调谐主空间 {ws}、构建空间 {ws}-build、cohort 标签、RBAC、配额与网络隔离
-    resourcepool_controller.go    # 节点污点同步、池健康水位聚合与各规格实时可启动数 status.startableByInstanceType 回写
-    instancetype_controller.go    # 静态规格合法性校验与可选基于集群 GPU Class 的动态规格派生
-    queue_controller.go           # Kueue ResourceFlavor / ClusterQueue (含 Workspace spec.cohort) / LocalQueue 双向状态映射
+    resourcepool_controller.go    # 节点独占污点同步（Finalizer 清理）、池健康水位聚合与不可变选择器校验
+    instancetype_controller.go    # 静态规格合法性校验；hardware_probe.go 探测节点自动派生 InstanceType、同构 elastic-* 资源组与四级 PriorityClass
+    queue_controller.go           # ValidatePoolAccess 跨池校验、Kueue ResourceFlavor / ClusterQueue (含 cohort 与 reclaimWithinCohort) / LocalQueue 映射
     sshkey_controller.go          # OpenSSH 公钥指纹计算 (SHA256) 与空间级 kubeport-ssh-authorized-keys 实时热聚合
 ```
 
@@ -93,7 +93,8 @@ modules/workspace/
 | 字段路径 | 类型 | 约束 / 默认值 | 设计语义与准入行为 |
 | :--- | :--- | :--- | :--- |
 | `spec.displayName` | `string` | 必填 | 资源池展示名，如 `"H800 专属训练池"`、`"A10 共享开发机池"` |
-| `spec.poolMode` | `string` | `Enum=Dedicated;SharedDevBox;Elastic;Spot`（默认 `Dedicated`） | **核心池模式**：`Dedicated` 支持全负载物理独占；`SharedDevBox` **仅允许 `devbox` 负载**，支持单节点高密复用（如单台 8 卡节点最多运行 `maxDevBoxesPerNode: 16` 台共享开发机）并可选集成 [HAMi](https://project-hami.io/zh/docs) `nvidia.com/gpumem` 显存硬限额隔离；`Spot` 承载可中断潮汐任务 |
+| `spec.poolMode` | `string` | `Enum=Dedicated;SharedDevBox`（默认 `Dedicated`） | **核心池模式**：`Dedicated` 支持全负载物理独占；`SharedDevBox` **仅允许 `devbox` 负载**，面向交互式开发机高密度复用。详见 [资源组分级治理与抢占式混部设计](./resource-group.md) |
+| `spec.billingMode` | `string` | `Enum=subscription;elastic;spot;free`（默认 `subscription`） | 池默认计费模式：包节点专属池用 `subscription`、自动/共享弹性池用 `elastic`；批处理任务开启 `preemptible: true` 时在 Pod 层覆写为 `spot` 并使用 `kp-spot-opportunistic` 优先级复用同池算力；云厂商 Spot VM 节点池使用 `spot` 并拒绝在线推理 |
 | `spec.acceleratorResource` | `string` | 默认 `"nvidia.com/gpu"` | 支持异构加速卡统一纳管（如华为昇腾 `huawei.com/Ascend910`、AMD `amd.com/gpu`、海光 DCU 等） |
 | `spec.nodeSelector` / `taints[]` | `map` / `[]Taint` | 可选 | 物理节点归属标签与专用排他污点，由 `kubeutil.PlacementFor(pool, it)` 强制合并注入工作负载 Pod |
 | `spec.instanceTypes[]` | `[]string` | 必填白名单 | 该池允许调度的 `InstanceType` 列表 |

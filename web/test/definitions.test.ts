@@ -295,6 +295,19 @@ describe("kp-apiserver /v1 semantic REST payload & paths", () => {
     expect(payload?.instanceType).toBe("h100-1");
   });
 
+  it("buildApiPayload includes preemptible on TrainJob when enabled", () => {
+    const trainjobs = RESOURCES.find((r) => r.id === "trainjobs")!;
+    const values = valuesFor(trainjobs);
+    values.image = "pytorch:24.10";
+    values.resourcePool = "elastic-h800";
+    values.instanceType = "gpu-h800-8x";
+    values.preemptible = true;
+    const { payload, error } = buildApiPayload(trainjobs, "spot-run", WORKSPACE, values);
+    expect(error).toBeUndefined();
+    expect(payload?.preemptible).toBe(true);
+    expect(translateFieldLabel("zh", "Preemptible (Spot)")).toBe("抢占式运行 (Spot)");
+  });
+
   it("v1CollectionPath formats workspace-scoped and cluster-scoped /v1 routes", () => {
     expect(v1CollectionPath("devboxes", "team-a")).toBe("/v1/workspaces/team-a/devboxes");
     expect(v1CollectionPath("devboxes", "team-a", "box-1")).toBe("/v1/workspaces/team-a/devboxes/box-1");

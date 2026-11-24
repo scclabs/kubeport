@@ -238,6 +238,7 @@ export function WorkloadCreatePage({
   const [commandText, setCommandText] = useState("torchrun --nproc_per_node=1 train.py");
   const [trainArgsText, setTrainArgsText] = useState("");
   const [rdma, setRdma] = useState(false);
+  const [preemptible, setPreemptible] = useState(false);
   const [maxRetries, setMaxRetries] = useState("0");
   const [maxRuntimeSeconds, setMaxRuntimeSeconds] = useState("");
   const [ckptEnabled, setCkptEnabled] = useState(false);
@@ -319,18 +320,46 @@ export function WorkloadCreatePage({
       ]) => {
         if (!live) return;
 
-        const parsedPools: PoolItem[] = rawPools.map((p) => {
-          const m = metaOf(p);
-          const pm = poolMetrics(p);
-          return {
-            name: m.name,
-            displayName: asString(getPath(p, "spec.displayName")) || m.name,
-            poolType: asString(getPath(p, "spec.type")) || "Shared",
-            freeGPU: pm.freeGPU,
-            totalGPU: pm.totalGPU,
-            allowedFlavors: asStringArray(getPath(p, "spec.instanceTypes")),
-          };
-        });
+        const parsedPools: PoolItem[] = rawPools
+          .filter((p) => {
+            const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
+            return reserved.length === 0 || !scope || reserved.includes(scope);
+          })
+          .map((p) => {
+            const m = metaOf(p);
+            const pm = poolMetrics(p);
+            const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
+            const billing = asString(getPath(p, "spec.billingMode")) || "subscription";
+            const modeLabel = asString(getPath(p, "spec.mode")) || "Dedicated";
+            const scopeTag =
+              reserved.length > 0 ? (zh ? "专属" : "Dedicated") : zh ? "公共" : "Shared";
+            const billingTag =
+              billing === "elastic"
+                ? zh
+                  ? "弹性"
+                  : "Elastic"
+                : billing === "spot"
+                  ? "Spot"
+                  : billing === "free"
+                    ? zh
+                      ? "免费"
+                      : "Free"
+                    : zh
+                      ? "包节点"
+                      : "Subscription";
+            const poolType =
+              modeLabel === "SharedDevBox"
+                ? `${scopeTag} · SharedDevBox`
+                : `${scopeTag} · ${billingTag}`;
+            return {
+              name: m.name,
+              displayName: asString(getPath(p, "spec.displayName")) || m.name,
+              poolType,
+              freeGPU: pm.freeGPU,
+              totalGPU: pm.totalGPU,
+              allowedFlavors: asStringArray(getPath(p, "spec.instanceTypes")),
+            };
+          });
 
         const parsedFlavors: FlavorItem[] = rawFlavors.map((f) => {
           const m = metaOf(f);
@@ -395,8 +424,10 @@ export function WorkloadCreatePage({
           datasetversions: rawDatasetVers.map((x) => metaOf(x).name).filter(Boolean),
         });
 
-        // Apply smart defaults if user hasn't picked yet
-        setResourcePool((prev) => prev || parsedPools[0]?.name || "");
+        // Apply smart defaults if user hasn't picked yet (or previous pool is not accessible to workspace)
+        setResourcePool((prev) =>
+          prev && parsedPools.some((p) => p.name === prev) ? prev : parsedPools[0]?.name || "",
+        );
         setInstanceType((prev) => prev || parsedFlavors[0]?.name || "");
         setImage((prev) => prev || parsedPresets[0]?.image || "");
         setCkptVolume((prev) => prev || metaOf(rawShared[0] ?? {}).name || "");
@@ -533,6 +564,7 @@ export function WorkloadCreatePage({
       const args = parseArgv(trainArgsText.trim());
       if (args.length > 0) payload.args = args;
       if (rdma) payload.rdma = true;
+      if (preemptible) payload.preemptible = true;
       const retries = Number(maxRetries);
       if (Number.isInteger(retries) && retries > 0) payload.maxRetries = retries;
       const maxRun = Number(maxRuntimeSeconds);
@@ -697,6 +729,7 @@ export function WorkloadCreatePage({
     } else if (kindId === "trainjobs") {
       items.push({ label: zh ? "框架" : "Framework", value: `${framework} × ${workers || "1"}` });
       if (rdma) items.push({ label: "RDMA", value: zh ? "开启" : "On" });
+      if (preemptible) items.push({ label: zh ? "调度" : "QoS", value: "Spot" });
     } else {
       items.push({ label: zh ? "副本" : "Replicas", value: replicas || "1" });
       items.push({ label: zh ? "端口" : "Port", value: port || "8000" });
@@ -719,6 +752,7 @@ export function WorkloadCreatePage({
     framework,
     workers,
     rdma,
+    preemptible,
     replicas,
     port,
     volumes,
@@ -1667,6 +1701,29 @@ export function WorkloadCreatePage({
                           <span>{zh ? "启用 IB / RoCE RDMA 高速互联" : "Enable RDMA interconnect"}</span>
                         </label>
                       </div>
+                    </div>
+                  </div>
+                  <div className="ve-form-row">
+                    <div className="ve-form-label">{zh ? "抢占式算力 (Spot)" : "Preemptible (Spot)"}</div>
+                    <div className="ve-form-control">
+                      <label className="ve-check-label">
+                        <input
+                          type="checkbox"
+                          checked={preemptible}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setPreemptible(next);
+                            if (next && maxRetries === "0") {
+                              setMaxRetries("3");
+                            }
+                          }}
+                        />
+                        <span>
+                          {zh
+                            ? "以抢占式低优任务运行（复用共享弹性池或同 Cohort 闲置算力，按 Spot 计费；建议配合 Checkpoint 与自动重试）"
+                            : "Run as preemptible Spot workload on elastic/borrowable pools (kp-spot-opportunistic priority, Spot billing)"}
+                        </span>
+                      </label>
                     </div>
                   </div>
                   <div className="ve-form-row">

@@ -74,6 +74,11 @@ type RLJobSpec struct {
 	// Suspend pauses the job while keeping queue position.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+	// Preemptible runs the RL job as an opportunistic Spot workload on shared
+	// elastic or borrowable pools using kp-spot-opportunistic priority and
+	// spot billing attribution.
+	// +optional
+	Preemptible bool `json:"preemptible,omitempty"`
 }
 
 // RLRolloutRoleSpec is the inference generation pool.

@@ -168,7 +168,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if db.Spec.ResourcePool != "" {
 		var pool workspacev1alpha1.ResourcePool
 		if err := r.Get(ctx, client.ObjectKey{Name: db.Spec.ResourcePool}, &pool); err == nil {
-			poolSpec = &pool.Spec
+			poolSpec = kubeutil.EffectivePoolSpec(&pool)
 			var ws workspacev1alpha1.Workspace
 			var wsPtr *workspacev1alpha1.Workspace
 			if wsErr := r.Get(ctx, client.ObjectKey{Name: db.Spec.Workspace}, &ws); wsErr == nil {

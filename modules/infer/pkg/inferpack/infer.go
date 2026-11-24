@@ -214,9 +214,7 @@ func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Resour
 		pod.Labels[wellknown.LabelQueue] = svc.Spec.Queue
 		pod.Labels[wellknown.LabelKueueQueueName] = svc.Spec.Queue
 	}
-	if svc.Spec.Priority != "" {
-		pod.Spec.PriorityClassName = svc.Spec.Priority
-	}
+	kubeutil.ApplyWorkloadQoS(pod, pool, svc.Spec.Priority, false)
 	probeHandler := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: ServePath(svc), Port: intstrFromInt(Port(svc))}}
 	pod.Spec.Containers[0].StartupProbe = &corev1.Probe{
 		ProbeHandler:        probeHandler,
@@ -310,6 +308,9 @@ func LeaderWorkerSetWithPool(svc *inferv1alpha1.InferService, pool *workspacev1a
 	workerSpec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&pod.Spec)
 
 	tplLabels := Labels(svc)
+	if bm := pod.Labels[wellknown.LabelBillingMode]; bm != "" {
+		tplLabels[wellknown.LabelBillingMode] = bm
+	}
 	if revision != "" {
 		tplLabels["kubeport.scclabs.dev/revision"] = revision
 	}

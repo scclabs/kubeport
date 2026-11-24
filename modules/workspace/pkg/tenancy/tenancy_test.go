@@ -209,6 +209,14 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	if preemption != "Never" {
 		t.Fatalf("preemption = %q", preemption)
 	}
+	reclaim, _, _ := unstructured.NestedString(cq.Object, "spec", "preemption", "reclaimWithinCohort")
+	if reclaim != "Any" {
+		t.Fatalf("reclaimWithinCohort = %q, want Any", reclaim)
+	}
+	borrowPolicy, _, _ := unstructured.NestedString(cq.Object, "spec", "preemption", "borrowWithinCohort", "policy")
+	if borrowPolicy != "LowerPriority" {
+		t.Fatalf("borrowWithinCohort.policy = %q, want LowerPriority", borrowPolicy)
+	}
 	nsSel, _, _ := unstructured.NestedStringSlice(cq.Object, "spec", "namespaceSelector", "matchLabels", wellknown.LabelWorkspace)
 	_ = nsSel
 

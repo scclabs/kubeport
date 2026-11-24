@@ -51,6 +51,7 @@
 | **核心计算** | [分布式训练与压测设计 (`modules/train`)](./design/train.md) | 标准无头服务 FQDN 协商、Kueue `PodGroup` 成组准入与统一 `kube-scheduler` 混部、单点失败全组秒级止损与 `maxRetries` 整组续训、`TrainJobGroup` 与 `BenchmarkSuite` |
 | **核心计算** | [推理服务设计 (`modules/infer`)](./design/infer.md) | 兼容单机与 LeaderWorkerSet 多机显存分片推理、`StartupProbe` 冷启动保护、`preStop` 排空与双子服务 Canary 切流 |
 | **配套底座** | [工作空间与算力池化设计 (`modules/workspace`)](./design/workspace.md) | 单一 `Workspace` 合并原 Tenant/Workspace 概念：池选择器防绕过、零信任东西向网络隔离、本地 `Startable` 投影与基于 `spec.cohort` 的 Kueue `v1beta2` 队列借用 |
+| **配套底座** | [资源组分级治理、弹性自动建池与抢占式混部设计 (`resource-group`)](./design/resource-group.md) | 专属包节点池（强制 `nodeSelector` + 自动独占污点 + 单一权威准入）、同构弹性池自动探测生成（`elastic-*`）、同池抢占式任务（`preemptible` + `kp-spot-opportunistic` + `reclaimWithinCohort`） |
 | **配套底座** | [存储管理设计 (`modules/storage`)](./design/storage.md) | 五类存储原语统一建模：跨空间静态 PV/PVC 投影、物理根路径下沉堵死 `SubPath` 越权并统一 [JuiceFS CSI](https://juicefs.com/docs/csi/introduction/) 挂载 |
 | **配套底座** | [镜像船坞与构建设计 (`modules/image`)](./design/image.md) | 主空间统一提交的四模 `ImageBuild`、CSI `VolumeSnapshot` 一致性克隆、Harbor 配额与级联 GC、节点预热 `ClusterImage` |
 | **配套底座** | [模型与数据集目录设计 (`modules/catalog`)](./design/catalog.md) | `.staging` + SHA-256 两阶段原子物化、公共资产跨空间只读投影与 GPU 节点反亲和防碎片 |

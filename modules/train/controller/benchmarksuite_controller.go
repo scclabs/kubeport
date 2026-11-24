@@ -106,6 +106,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				Command:           cmd,
 				RDMA:              suite.Spec.RDMA,
 				MaxRuntimeSeconds: int64(suite.Spec.DurationSeconds) + 300,
+				Preemptible:       suite.Spec.Preemptible,
 			},
 		}
 		if len(cmd) == 0 {

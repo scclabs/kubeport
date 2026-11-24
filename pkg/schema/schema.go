@@ -75,6 +75,7 @@ var catalog = map[string]SchemaEntry{
 			"workers":      {Type: "integer", Required: true, Note: "defaults to 1"},
 			"command":      {Type: "[]string", Required: true},
 			"rdma":         {Type: "boolean", Note: "required for multi-node all-reduce"},
+			"preemptible":  {Type: "boolean", Note: "runs as opportunistic Spot workload (kp-spot-opportunistic priority, spot billing) on elastic or borrowable pools"},
 		},
 	},
 	"inferservice": {
@@ -100,6 +101,7 @@ var catalog = map[string]SchemaEntry{
 			"rollout":     {Type: "object", Required: true},
 			"trainer":     {Type: "object", Required: true},
 			"environment": {Type: "object", Note: "{sandboxPool, concurrency, rewardServiceURL, maxStepsPerEpisode}"},
+			"preemptible": {Type: "boolean", Note: "runs as opportunistic Spot workload (kp-spot-opportunistic priority, spot billing) on elastic or borrowable pools"},
 		},
 	},
 	"sandboxpool": {

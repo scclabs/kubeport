@@ -582,6 +582,7 @@ export const RESOURCES: ResourceDef[] = [
       { path: "args", label: "Args (argv, optional)", type: "argv", placeholder: "--epochs 3" },
       { path: "maxRetries", label: "Max retries", type: "number", defaultValue: 0 },
       { path: "rdma", label: "Enable RDMA", type: "boolean", defaultValue: false },
+      { path: "preemptible", label: "Preemptible (Spot)", type: "boolean", defaultValue: false },
     ],
     actions: [
       { id: "stop", label: "Stop", verb: "stop", show: (o) => !boolVal(o, "spec.suspend") },
@@ -758,6 +759,7 @@ export const RESOURCES: ResourceDef[] = [
         options: ["shared-volume", "nccl", "http"],
       },
       { path: "sharedVolumeName", label: "Shared volume (optional)", type: "lookup", lookup: "sharedvolumes" },
+      { path: "preemptible", label: "Preemptible (Spot)", type: "boolean", defaultValue: false },
     ],
     actions: [
       { id: "stop", label: "Stop", verb: "stop", show: (o) => !boolVal(o, "spec.suspend") },
@@ -802,6 +804,7 @@ export const RESOURCES: ResourceDef[] = [
       { path: "ladder", label: "Worker ladder (CSV ints)", type: "intcsv", required: true, defaultValue: "1, 2, 4" },
       { path: "durationSeconds", label: "Duration / step (s)", type: "number", defaultValue: 600 },
       { path: "rdma", label: "RDMA enabled", type: "boolean", defaultValue: true },
+      { path: "preemptible", label: "Preemptible (Spot)", type: "boolean", defaultValue: false },
     ],
   },
 

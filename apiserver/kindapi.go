@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -109,6 +110,11 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		return
 	}
 
+	if kind.Kind == "ResourcePool" && r.Method != http.MethodGet && r.Method != http.MethodHead && !c.principal.IsPlatformAdmin() {
+		writeErr(w, api.Forbidden("only platform administrators can manage resource pools", ""))
+		return
+	}
+
 	sc, err := s.scope(r.Context(), c.principal, c.cluster, c.workspace)
 	if err != nil {
 		writeErr(w, FromAPI(err))
@@ -126,13 +132,17 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 	case r.Method == http.MethodGet && name != "" && action == "" && kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin():
 		s.getWorkspaceForMember(w, r, c, kind, name)
 	case r.Method == http.MethodGet && name == "":
-		s.listKind(w, r, kind, target)
+		s.listKind(w, r, c, kind, target)
 	case r.Method == http.MethodGet && action == "logs":
 		s.streamLogs(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodGet:
 		obj, err := target.Get(r.Context(), name, metav1.GetOptions{})
 		if err != nil {
 			writeErr(w, FromAPI(err))
+			return
+		}
+		if kind.Kind == "ResourcePool" && !canReadResourcePool(obj, c.principal, c.workspace) {
+			writeErr(w, api.Forbidden("resource pool "+name+" is reserved for another workspace", ""))
 			return
 		}
 		writeJSON(w, http.StatusOK, obj)
@@ -212,12 +222,21 @@ func (s *Server) getWorkspaceForMember(w http.ResponseWriter, r *http.Request, c
 	writeJSON(w, http.StatusOK, obj)
 }
 
-func (s *Server) listKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, res dynamic.ResourceInterface) {
+func (s *Server) listKind(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, res dynamic.ResourceInterface) {
 	opts := metav1.ListOptions{LabelSelector: r.URL.Query().Get("labelSelector")}
 	list, err := res.List(r.Context(), opts)
 	if err != nil {
 		writeErr(w, FromAPI(err))
 		return
+	}
+	if kind.Kind == "ResourcePool" && !c.principal.IsPlatformAdmin() {
+		filtered := make([]unstructured.Unstructured, 0, len(list.Items))
+		for i := range list.Items {
+			if canReadResourcePool(&list.Items[i], c.principal, c.workspace) {
+				filtered = append(filtered, list.Items[i])
+			}
+		}
+		list.Items = filtered
 	}
 	if scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope")); scopeFilter != "" && kind.Kind == "ClusterImage" {
 		filtered := make([]unstructured.Unstructured, 0, len(list.Items))
@@ -237,6 +256,31 @@ func (s *Server) listKind(w http.ResponseWriter, r *http.Request, kind *kinds.Ki
 		items = append(items, projectList(kind, &list.Items[i]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"kind": kind.Kind, "items": items, "total": len(items)})
+}
+
+// canReadResourcePool reports whether principal p may view the ResourcePool.
+// Shared pools (empty reservedForWorkspaces) are readable by all callers;
+// dedicated pools are visible only to platform admins and authorized workspaces.
+func canReadResourcePool(u *unstructured.Unstructured, p *identity.Principal, scopedWS string) bool {
+	if u == nil || p == nil {
+		return false
+	}
+	if p.IsPlatformAdmin() {
+		return true
+	}
+	reserved, found, err := unstructured.NestedStringSlice(u.Object, "spec", "reservedForWorkspaces")
+	if err != nil || !found || len(reserved) == 0 {
+		return true
+	}
+	if scopedWS != "" {
+		return slices.Contains(reserved, scopedWS)
+	}
+	for _, ws := range p.Workspaces {
+		if slices.Contains(reserved, ws) {
+			return true
+		}
+	}
+	return false
 }
 
 // clusterImageMatchesScope reports whether a ClusterImage is usable for scope.

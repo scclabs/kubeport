@@ -271,6 +271,7 @@ var moreCatalog = map[string]SchemaEntry{
 			"rdma":            {Type: "boolean", Note: "defaults to true"},
 			"durationSeconds": {Type: "integer", Note: "defaults to 600, per ladder step"},
 			"reportVolume":    {Type: "string", Note: "receives the raw benchmark output"},
+			"preemptible":     {Type: "boolean", Note: "runs each ladder step as an opportunistic Spot workload"},
 		},
 	},
 }

@@ -215,7 +215,7 @@ func (r *RLJobReconciler) pool(ctx context.Context, name, workspace, _ string) (
 	if err := kubeutil.ValidatePoolAccess(ws, &rp, wellknown.WorkloadRL); err != nil {
 		return nil, err
 	}
-	return &rp.Spec, nil
+	return kubeutil.EffectivePoolSpec(&rp), nil
 }
 
 // ensureRollout creates the rollout service and every replica pod.

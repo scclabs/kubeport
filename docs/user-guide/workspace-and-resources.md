@@ -9,10 +9,10 @@
 KubePort 将物理基础设施的**“节点分区与隔离属性”**同工作负载申请的**“单实例硬件资源向量”**解耦为两个正交维度：
 
 1. **资源池（`ResourcePool` — 物理供给来自哪组节点、具备何种拓扑与隔离度）**：
-   - **独占保障池（Dedicated Pool）**：通过节点污点与 `reservedForWorkspaces` 绑定高保障物理机（如配备 RoCE/IB RDMA 网络的 8 卡训练节点），任务独占整卡或整机，无跨租户干扰；
-   - **共享切分池（Shared / Sliced Pool）**：面向 GPU 平均算力占空比低的轻量交互式 `DevBox`，支持多实例共享节点加速卡（可配合 [HAMi](https://project-hami.io/docs/faq) 实施单实例显存硬隔离），提升交互式开发密度；
-   - **可抢占潮汐池（Preemptible Pool）**：面向具备 Checkpoint 自愈能力的训练作业或无状态推理扩容副本，利用集群波谷空闲节点运行，当高优先级队列需要资源时优雅驱逐归还；
-   - **纯 CPU 辅助池（CPU-Only Pool）**：挂载通用 CPU 节点，专门承载纯 CPU 规格 `DevBox`、数据集异步拉取（`Catalog`）与镜像构建（`BuildKit`），防止非加速任务挤占 GPU 服务器资源。
+   - **专属包节点资源组（Workspace-Dedicated Pool）**：由平台管理员或上游订单系统创建并配置 `reservedForWorkspaces` 与非空 `nodeSelector`（默认 `billingMode: subscription`）。控制器自动给匹配节点打上独占污点 `workspace.scclabs.dev/dedicated=<pool>:NoSchedule`，`reservedForWorkspaces` 作为唯一权威授权源直接放行所属工作空间的工作负载与队列，普通用户无权新建或修改资源组；
+   - **全局共享弹性资源组（Cluster-Shared Elastic Pool）**：`reservedForWorkspaces` 为空，仅允许平台管理员创建或由底层 `NodeHardwareProbeReconciler` 按同构 `(GPU型号, RDMA能力)` 自动归类生成（如 `elastic-h800-rdma`、`elastic-5090`、`elastic-cpu`，默认 `billingMode: elastic`）；
+   - **共享切分开发机池（`SharedDevBox` Mode）**：面向 GPU 平均算力占空比低的轻量交互式 `DevBox`，仅允许 `devbox` 工作负载落入并阻止训练/推理任务混入；
+   - **抢占式算力（Co-located Spot）与云 Spot 节点池例外**：常规抢占式训练/RL 任务**无需独立资源组**，提交时勾选 `preemptible: true` 即可复用弹性池或同 `Cohort` 闲时算力（自动绑定 `kp-spot-opportunistic` 优先级与 `spot` 计费标签，被高优任务抢占后输出 `QUOTA_PREEMPTED` 并基于 Checkpoint 自动重排）；仅当底层物理节点本身为公有云 Spot 虚拟机时才单独建立 `billingMode: spot` 节点池（自动拒绝在线 `InferService`）。
 2. **实例规格（`InstanceType` — 单个 Pod 申请的离散硬件向量）**：
    - 精确声明加速卡型号（`gpuType`）、卡数（`0`、`1`、`2`、`4`、`8`）、CPU 核数、内存、本地 NVMe 临时盘（`ephemeralStorage`）、`cpuSetPinning` 独占绑核与 `rdma` 开关。
 

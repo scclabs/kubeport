@@ -111,6 +111,12 @@ spec:
               modelVersion:
                 description: ModelVersion is the initial policy checkpoint.
                 type: string
+              preemptible:
+                description: |-
+                  Preemptible runs the RL job as an opportunistic Spot workload on shared
+                  elastic or borrowable pools using kp-spot-opportunistic priority and
+                  spot billing attribution.
+                type: boolean
               rollout:
                 description: Rollout is the sampling / generation role pool.
                 properties:

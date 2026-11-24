@@ -278,3 +278,93 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
 }
+
+func TestResourcePoolAdminMutationAndTenantViewIsolation(t *testing.T) {
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"WorkspaceList","items":[]}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/resourcepools":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePoolList","items":[` +
+				`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"elastic-h800"},"spec":{"displayName":"Elastic H800","billingMode":"elastic"}},` +
+				`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"vip-team-a"},"spec":{"displayName":"Team A Dedicated","billingMode":"subscription","reservedForWorkspaces":["team-a"]}},` +
+				`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"vip-team-b"},"spec":{"displayName":"Team B Dedicated","billingMode":"subscription","reservedForWorkspaces":["team-b"]}}` +
+				`]}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/resourcepools/elastic-h800":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"elastic-h800"},"spec":{"displayName":"Elastic H800","billingMode":"elastic"}}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/resourcepools/vip-team-a":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"vip-team-a"},"spec":{"displayName":"Team A Dedicated","reservedForWorkspaces":["team-a"]}}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/resourcepools/vip-team-b":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"vip-team-b"},"spec":{"displayName":"Team B Dedicated","reservedForWorkspaces":["team-b"]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer k8sSrv.Close()
+
+	s := newStandaloneTestServer(t, k8sSrv.URL) // testSecret = alice (platform admin), westSecret = bob (team-a)
+	srv := newTestHTTPServer(t, s)
+
+	// 1. Non-admin cannot create, delete, or apply ResourcePools.
+	if st, _ := postJSONStatus(t, srv, "/v1/resourcepools", westSecret, map[string]any{
+		"name":        "rogue-pool",
+		"displayName": "Rogue",
+	}); st != http.StatusForbidden {
+		t.Fatalf("non-admin POST /v1/resourcepools = %d, want 403", st)
+	}
+	delReq, _ := http.NewRequestWithContext(t.Context(), http.MethodDelete, srv.URL+"/v1/resourcepools/vip-team-a", http.NoBody)
+	delReq.Header.Set("Authorization", "Bearer "+westSecret)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin DELETE /v1/resourcepools = %d, want 403", delResp.StatusCode)
+	}
+	if st, _ := postJSONStatus(t, srv, "/api/v1/apply", westSecret, map[string]any{
+		"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: ResourcePool\nmetadata:\n  name: rogue-apply\nspec:\n  displayName: Rogue\n",
+	}); st != http.StatusForbidden {
+		t.Fatalf("non-admin POST /api/v1/apply ResourcePool = %d, want 403", st)
+	}
+
+	// 2. Non-admin list sees shared elastic-h800 and own vip-team-a, never vip-team-b.
+	var bobList struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	getJSON(t, srv, "/v1/resourcepools", westSecret, &bobList)
+	if bobList.Total != 2 {
+		t.Fatalf("bob resourcepools total = %d (%+v), want 2", bobList.Total, bobList.Items)
+	}
+	for _, it := range bobList.Items {
+		if it.Name == "vip-team-b" {
+			t.Fatalf("bob should not see team-b dedicated pool: %+v", bobList.Items)
+		}
+	}
+
+	// 3. Single GET returns 200 for shared/own pool and 403 for other workspace's dedicated pool.
+	if st, _ := getStatus(t, srv, "/v1/resourcepools/elastic-h800", westSecret); st != http.StatusOK {
+		t.Fatalf("bob GET shared pool = %d, want 200", st)
+	}
+	if st, _ := getStatus(t, srv, "/v1/resourcepools/vip-team-a", westSecret); st != http.StatusOK {
+		t.Fatalf("bob GET own dedicated pool = %d, want 200", st)
+	}
+	if st, _ := getStatus(t, srv, "/v1/resourcepools/vip-team-b", westSecret); st != http.StatusForbidden {
+		t.Fatalf("bob GET other dedicated pool = %d, want 403", st)
+	}
+
+	// 4. Platform admin still sees all 3 pools.
+	var adminList struct {
+		Total int `json:"total"`
+	}
+	getJSON(t, srv, "/v1/resourcepools", testSecret, &adminList)
+	if adminList.Total != 3 {
+		t.Fatalf("admin resourcepools total = %d, want 3", adminList.Total)
+	}
+}

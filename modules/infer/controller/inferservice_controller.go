@@ -111,7 +111,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				})
 				return ctrl.Result{RequeueAfter: requeueInfer}, r.writeStatus(ctx, &svc, base)
 			}
-			poolSpec = &pool.Spec
+			poolSpec = kubeutil.EffectivePoolSpec(&pool)
 		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("get resourcepool: %w", err)
 		}

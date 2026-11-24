@@ -281,6 +281,7 @@ func RolloutPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourceP
 		Owner:         job,
 	})
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
+	kubeutil.ApplyWorkloadQoS(pod, pool, "", job.Spec.Preemptible)
 	return pod, nil
 }
 
@@ -353,6 +354,7 @@ func TrainerPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourceP
 		Owner:         job,
 	})
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
+	kubeutil.ApplyWorkloadQoS(pod, pool, "", job.Spec.Preemptible)
 	return pod, nil
 }
 

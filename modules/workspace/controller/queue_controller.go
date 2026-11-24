@@ -59,8 +59,23 @@ func (r *QueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Queue{}).
 		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.queuesForWorkspace)).
+		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.queuesForPool)).
 		Named("queue").
 		Complete(r)
+}
+
+func (r *QueueReconciler) queuesForPool(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list workspacev1alpha1.QueueList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0)
+	for i := range list.Items {
+		if list.Items[i].Spec.ResourcePool == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
 }
 
 func (r *QueueReconciler) queuesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -126,6 +141,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	var cohortLabel, cohort string
 	var suspended bool
+	var wsPtr *workspacev1alpha1.Workspace
 	wsName := q.Spec.Workspace
 	if wsName == "" {
 		wsName = q.Namespace
@@ -133,11 +149,34 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if wsName != "" {
 		var ws workspacev1alpha1.Workspace
 		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &ws); err == nil {
+			wsPtr = &ws
 			suspended = ws.Spec.Suspend
 			if ws.Spec.Cohort != "" {
 				cohortLabel = ws.Spec.Cohort
 				cohort = wellknown.CohortName(ws.Spec.Cohort)
 			}
+		} else {
+			wsPtr = &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: wsName}}
+		}
+	}
+
+	if q.Spec.ResourcePool != "" {
+		var pool workspacev1alpha1.ResourcePool
+		if err := r.Get(ctx, client.ObjectKey{Name: q.Spec.ResourcePool}, &pool); err == nil {
+			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, ""); vErr != nil {
+				q.Status.State = "Invalid"
+				kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
+					Type:               condProjected,
+					Status:             metav1.ConditionFalse,
+					Reason:             "ResourcePoolDenied",
+					Message:            vErr.Error(),
+					ObservedGeneration: q.Generation,
+				})
+				q.Status.ObservedGeneration = q.Generation
+				return ctrl.Result{}, r.writeStatus(ctx, &q, base)
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", q.Spec.ResourcePool, err)
 		}
 	}
 

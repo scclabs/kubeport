@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	rlv1alpha1 "github.com/scclabs/kubeport/apis/rl/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
@@ -209,5 +210,27 @@ func TestRolloutHostIsNamespaced(t *testing.T) {
 	job := testJob()
 	if got := RolloutHost(job); got != "grpo-run-rollout.demo.svc" {
 		t.Fatalf("rollout host = %q", got)
+	}
+}
+
+func TestPreemptibleRLJobSetsSpotPriorityAndBillingMode(t *testing.T) {
+	job := testJob()
+	job.Spec.Preemptible = true
+	pool := &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingElastic}
+	rollout, err := RolloutPodWithPool(job, pool, testFlavor(false), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trainer, err := TrainerPodWithPool(job, pool, testFlavor(false), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, pod := range map[string]*corev1.Pod{"rollout": rollout, "trainer": trainer} {
+		if pod.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+			t.Fatalf("%s PriorityClassName = %q, want %q", name, pod.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
+		}
+		if pod.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
+			t.Fatalf("%s billing-mode = %q, want %q", name, pod.Labels[wellknown.LabelBillingMode], wellknown.BillingSpot)
+		}
 	}
 }

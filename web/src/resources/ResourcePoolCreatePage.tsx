@@ -68,7 +68,8 @@ export function ResourcePoolCreatePage({
   const [nameTouched, setNameTouched] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [poolMode, setPoolMode] = useState<"Dedicated" | "SharedDevBox">("Dedicated");
-  const [billingMode, setBillingMode] = useState<string>("subscription");
+  const [billingMode, setBillingMode] = useState<string>("elastic");
+  const [billingTouched, setBillingTouched] = useState(false);
   const [rdmaEnabled, setRdmaEnabled] = useState(false);
 
   const [specs, setSpecs] = useState<SpecCardItem[]>([]);
@@ -217,6 +218,24 @@ export function ResourcePoolCreatePage({
       setFormError(zh ? "请输入资源组显示名称。" : "Display name is required.");
       return;
     }
+    if (wsScope === "selected") {
+      if (reservedWorkspaces.length === 0) {
+        setFormError(
+          zh
+            ? "指定工作空间独占资源组必须至少选择一个目标工作空间。"
+            : "Select at least one workspace for a dedicated resource group.",
+        );
+        return;
+      }
+      if (!selectors.some((row) => row.key.trim() !== "")) {
+        setFormError(
+          zh
+            ? "专属工作空间资源组必须配置至少一条节点标签筛选规则（nodeSelector），以防独占污点误覆盖公共节点。"
+            : "Dedicated workspace resource groups require at least one nodeSelector rule.",
+        );
+        return;
+      }
+    }
     submitMutation.run(`create resourcepool ${name.trim()}`, buildPayload());
   };
 
@@ -351,11 +370,23 @@ export function ResourcePoolCreatePage({
                           key={b.id}
                           type="button"
                           className={`ve-pill-btn ${billingMode === b.id ? "active" : ""}`.trim()}
-                          onClick={() => setBillingMode(b.id)}
+                          onClick={() => {
+                            setBillingMode(b.id);
+                            setBillingTouched(true);
+                          }}
                         >
                           <span>{zh ? b.zh : b.en}</span>
                         </button>
                       ))}
+                    </div>
+                    <div className="field-hint">
+                      {billingMode === "spot"
+                        ? zh
+                          ? "仅用于云厂商 Spot 抢占式虚拟机底层节点池（会自动拒绝在线推理服务）；常规可抢占训练/RL 任务可直接复用按量弹性池并在提交任务时勾选 preemptible。"
+                          : "Only for cloud-provider Spot VM node pools (rejects online InferServices). Regular preemptible jobs share elastic/dedicated pools via workload preemptible."
+                        : zh
+                          ? "专属包节点池推荐「包年包月」；全部工作空间共享的弹性计算池推荐「按量弹性」。"
+                          : "Use Subscription for workspace-dedicated nodes and Elastic for cluster-shared pools."}
                     </div>
                   </div>
                 </div>
@@ -501,9 +532,13 @@ export function ResourcePoolCreatePage({
                       {zh ? "节点筛选与污点调度" : "Node Selection & Taints"}
                     </h3>
                     <p className="ve-create-section-sub">
-                      {zh
-                        ? "通过 Kubernetes 节点标签（nodeSelector）将物理节点归入本资源组；留空则匹配全部未分组节点。"
-                        : "Select physical Kubernetes nodes via nodeSelector labels; leave empty to match all nodes."}
+                      {wsScope === "selected"
+                        ? zh
+                          ? "专属工作空间资源组必须配置至少一条 nodeSelector 标签规则，控制器会自动为匹配节点添加专属独占污点。"
+                          : "Dedicated workspace pools require at least one nodeSelector label; the controller automatically syncs exclusive node taints."
+                        : zh
+                          ? "通过 Kubernetes 节点标签（nodeSelector）将物理节点归入本资源组；留空则匹配全部未分组节点。"
+                          : "Select physical Kubernetes nodes via nodeSelector labels; leave empty to match all nodes."}
                     </p>
                   </div>
                   <button
@@ -694,14 +729,20 @@ export function ResourcePoolCreatePage({
                       <button
                         type="button"
                         className={`ve-pill-btn ${wsScope === "all" ? "active" : ""}`.trim()}
-                        onClick={() => setWsScope("all")}
+                        onClick={() => {
+                          setWsScope("all");
+                          if (!billingTouched) setBillingMode("elastic");
+                        }}
                       >
                         <span>{zh ? "全部工作空间共享" : "Shared across all workspaces"}</span>
                       </button>
                       <button
                         type="button"
                         className={`ve-pill-btn ${wsScope === "selected" ? "active" : ""}`.trim()}
-                        onClick={() => setWsScope("selected")}
+                        onClick={() => {
+                          setWsScope("selected");
+                          if (!billingTouched) setBillingMode("subscription");
+                        }}
                       >
                         <span>{zh ? "指定工作空间独占" : "Reserved for specific workspaces"}</span>
                       </button>

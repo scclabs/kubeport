@@ -79,6 +79,10 @@ spec:
                 - resnet
                 - custom
                 type: string
+              preemptible:
+                description: Preemptible runs each benchmark ladder step as an opportunistic
+                  Spot workload.
+                type: boolean
               rdma:
                 default: true
                 description: RDMA enables the RDMA fabric during the run.

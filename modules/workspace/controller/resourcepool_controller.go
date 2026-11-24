@@ -16,15 +16,19 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -34,7 +38,8 @@ import (
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
-// ResourcePoolReconciler projects real node capacity into pool status.
+// ResourcePoolReconciler projects real node capacity into pool status and
+// enforces physical taint isolation for dedicated workspace pools.
 //
 // The pool is the unit an operator cares about: "how many GPUs do we have, how
 // many are free, is any node unhealthy". Deriving it from the live node list
@@ -59,8 +64,18 @@ func (r *ResourcePoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}); err != nil {
 		return fmt.Errorf("index pods by spec.nodeName: %w", err)
 	}
+	deletionTransition := predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld != nil && e.ObjectNew != nil &&
+				e.ObjectOld.GetDeletionTimestamp().IsZero() &&
+				!e.ObjectNew.GetDeletionTimestamp().IsZero()
+		},
+	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&workspacev1alpha1.ResourcePool{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&workspacev1alpha1.ResourcePool{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, deletionTransition))).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.poolsForNode)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.poolsForPod)).
 		Named("resourcepool").
@@ -80,7 +95,10 @@ func (r *ResourcePoolReconciler) poolsForPod(ctx context.Context, obj client.Obj
 	return r.poolsForNode(ctx, &node)
 }
 
-// poolsForNode enqueues every pool whose selector matches the node.
+// poolsForNode enqueues every pool whose selector matches the node, whose
+// managed taints are currently present on the node, or that is an auto-managed
+// pool tracking non-zero nodes (so shrinking out of an elastic pool recounts
+// immediately).
 func (r *ResourcePoolReconciler) poolsForNode(ctx context.Context, obj client.Object) []reconcile.Request {
 	node, ok := obj.(*corev1.Node)
 	if !ok {
@@ -90,18 +108,22 @@ func (r *ResourcePoolReconciler) poolsForNode(ctx context.Context, obj client.Ob
 	if err := r.List(ctx, &pools); err != nil {
 		return nil
 	}
+	managed := parseManagedPoolTaints(node.Annotations[wellknown.AnnotationManagedPoolTaints])
 	out := make([]reconcile.Request, 0, len(pools.Items))
 	for i := range pools.Items {
-		sel := labels.SelectorFromSet(pools.Items[i].Spec.NodeSelector)
-		if sel.Matches(labels.Set(node.Labels)) {
-			out = append(out, reconcile.Request{NamespacedName: client.ObjectKey{Name: pools.Items[i].Name}})
+		p := &pools.Items[i]
+		sel := labels.SelectorFromSet(p.Spec.NodeSelector)
+		_, ownsTaint := managed[p.Name]
+		autoShrink := p.Annotations[wellknown.AnnotationAutoManaged] == "true" && p.Status.TotalNodes > 0
+		if sel.Matches(labels.Set(node.Labels)) || ownsTaint || autoShrink {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKey{Name: p.Name}})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
-// Reconcile recomputes pool capacity from matching nodes.
+// Reconcile enforces dedicated pool isolation and recomputes pool capacity from matching nodes.
 func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var pool workspacev1alpha1.ResourcePool
 	if err := r.Get(ctx, req.NamespacedName, &pool); err != nil {
@@ -109,11 +131,67 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	base := pool.DeepCopy()
 
+	if !pool.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.cleanup(ctx, &pool, base)
+	}
+
+	// Dedicated workspace pools must declare a non-empty nodeSelector so they
+	// never accidentally claim and taint the entire cluster.
+	if len(pool.Spec.ReservedForWorkspaces) > 0 && len(pool.Spec.NodeSelector) == 0 {
+		if kubeutil.HasFinalizer(&pool, wellknown.FinalizerResourcePool) {
+			if err := r.cleanupPoolTaints(ctx, pool.Name); err != nil {
+				return ctrl.Result{}, err
+			}
+			kubeutil.RemoveFinalizer(&pool, wellknown.FinalizerResourcePool)
+			if err := r.Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("remove resourcepool finalizer: %w", err)
+			}
+			base = pool.DeepCopy()
+		}
+		pool.Status.Phase = "Invalid"
+		pool.Status.TotalNodes = 0
+		pool.Status.HealthyNodes = 0
+		pool.Status.TotalGPU = 0
+		pool.Status.AllocatedGPU = 0
+		pool.Status.FreeGPU = 0
+		pool.Status.ObservedGeneration = pool.Generation
+		kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+			Type:               condCapacity,
+			Status:             metav1.ConditionFalse,
+			Reason:             "SelectorRequired",
+			Message:            "nodeSelector is required when reservedForWorkspaces is set",
+			ObservedGeneration: pool.Generation,
+		})
+		if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
+		}
+		return ctrl.Result{}, nil
+	}
+
+	eff := kubeutil.EffectivePoolSpec(&pool)
+	hasManagedTaints := len(pool.Spec.NodeSelector) > 0 && len(eff.Taints) > 0
+	if hasManagedTaints && kubeutil.AddFinalizer(&pool, wellknown.FinalizerResourcePool) {
+		if err := r.Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add resourcepool finalizer: %w", err)
+		}
+		base = pool.DeepCopy()
+	}
+
 	var nodes corev1.NodeList
 	if err := r.List(ctx, &nodes); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list nodes: %w", err)
 	}
 	sel := labels.SelectorFromSet(pool.Spec.NodeSelector)
+
+	if len(pool.Spec.NodeSelector) > 0 {
+		if err := r.syncNodeTaintsAndLabels(ctx, &pool, eff.Taints, sel, nodes.Items); err != nil {
+			return ctrl.Result{}, err
+		}
+	} else if kubeutil.HasFinalizer(&pool, wellknown.FinalizerResourcePool) {
+		if err := r.cleanupPoolTaints(ctx, pool.Name); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	var total, healthy, totalGPU, schedulableGPU, allocated int32
 	matchedNodes := make([]*corev1.Node, 0, len(nodes.Items))
@@ -173,8 +251,198 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
 	}
+	if !hasManagedTaints && kubeutil.HasFinalizer(&pool, wellknown.FinalizerResourcePool) {
+		metaBase := pool.DeepCopy()
+		kubeutil.RemoveFinalizer(&pool, wellknown.FinalizerResourcePool)
+		if err := r.Patch(ctx, &pool, client.MergeFrom(metaBase)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("remove resourcepool finalizer: %w", err)
+		}
+	}
 	r.ensureHardwareInstanceTypes(ctx, matchedNodes)
 	return ctrl.Result{}, nil
+}
+
+func (r *ResourcePoolReconciler) cleanup(ctx context.Context, pool, base *workspacev1alpha1.ResourcePool) error {
+	if err := r.cleanupPoolTaints(ctx, pool.Name); err != nil {
+		return err
+	}
+	if kubeutil.HasFinalizer(pool, wellknown.FinalizerResourcePool) {
+		kubeutil.RemoveFinalizer(pool, wellknown.FinalizerResourcePool)
+		if err := r.Patch(ctx, pool, client.MergeFrom(base)); err != nil {
+			return fmt.Errorf("remove resourcepool finalizer: %w", err)
+		}
+	}
+	return nil
+}
+
+func (r *ResourcePoolReconciler) cleanupPoolTaints(ctx context.Context, poolName string) error {
+	var nodes corev1.NodeList
+	if err := r.List(ctx, &nodes); err != nil {
+		return fmt.Errorf("list nodes for pool cleanup: %w", err)
+	}
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		managed := parseManagedPoolTaints(node.Annotations[wellknown.AnnotationManagedPoolTaints])
+		prev, ok := managed[poolName]
+		if !ok {
+			continue
+		}
+		orig := node.DeepCopy()
+		delete(managed, poolName)
+		node.Spec.Taints = reconcileNodeTaints(node.Spec.Taints, prev, nil, managed)
+		setManagedPoolTaints(node, managed)
+		if !equality.Semantic.DeepEqual(orig, node) {
+			if err := r.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
+				return fmt.Errorf("cleanup taints on node %s: %w", node.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (r *ResourcePoolReconciler) syncNodeTaintsAndLabels(
+	ctx context.Context,
+	pool *workspacev1alpha1.ResourcePool,
+	wantTaints []workspacev1alpha1.ResourcePoolTaint,
+	sel labels.Selector,
+	nodes []corev1.Node,
+) error {
+	isAutoPool := pool.Annotations[wellknown.AnnotationAutoManaged] == "true"
+	for i := range nodes {
+		node := &nodes[i]
+		matched := sel.Matches(labels.Set(node.Labels))
+		managed := parseManagedPoolTaints(node.Annotations[wellknown.AnnotationManagedPoolTaints])
+		prev, hadManaged := managed[pool.Name]
+		if !matched && !hadManaged {
+			continue
+		}
+
+		orig := node.DeepCopy()
+		if matched {
+			if !isAutoPool && node.Labels[wellknown.LabelAutoPool] != "" {
+				delete(node.Labels, wellknown.LabelAutoPool)
+			}
+			if len(wantTaints) > 0 || hadManaged {
+				if managed == nil {
+					managed = map[string][]workspacev1alpha1.ResourcePoolTaint{}
+				}
+				node.Spec.Taints = reconcileNodeTaints(node.Spec.Taints, prev, wantTaints, managed)
+				if len(wantTaints) > 0 {
+					managed[pool.Name] = append([]workspacev1alpha1.ResourcePoolTaint(nil), wantTaints...)
+				} else {
+					delete(managed, pool.Name)
+				}
+				setManagedPoolTaints(node, managed)
+			}
+		} else {
+			delete(managed, pool.Name)
+			node.Spec.Taints = reconcileNodeTaints(node.Spec.Taints, prev, nil, managed)
+			setManagedPoolTaints(node, managed)
+		}
+
+		if !equality.Semantic.DeepEqual(orig, node) {
+			if err := r.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
+				return fmt.Errorf("sync node %s for pool %s: %w", node.Name, pool.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func parseManagedPoolTaints(raw string) map[string][]workspacev1alpha1.ResourcePoolTaint {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out map[string][]workspacev1alpha1.ResourcePoolTaint
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func setManagedPoolTaints(node *corev1.Node, managed map[string][]workspacev1alpha1.ResourcePoolTaint) {
+	if len(managed) == 0 {
+		if node.Annotations != nil {
+			delete(node.Annotations, wellknown.AnnotationManagedPoolTaints)
+		}
+		return
+	}
+	raw, err := json.Marshal(managed)
+	if err != nil {
+		return
+	}
+	if node.Annotations == nil {
+		node.Annotations = map[string]string{}
+	}
+	node.Annotations[wellknown.AnnotationManagedPoolTaints] = string(raw)
+}
+
+func reconcileNodeTaints(
+	existing []corev1.Taint,
+	prev []workspacev1alpha1.ResourcePoolTaint,
+	want []workspacev1alpha1.ResourcePoolTaint,
+	otherManaged map[string][]workspacev1alpha1.ResourcePoolTaint,
+) []corev1.Taint {
+	taintOwnedElsewhere := func(t corev1.Taint) bool {
+		for _, pt := range want {
+			if sameTaint(t, pt) {
+				return true
+			}
+		}
+		for _, list := range otherManaged {
+			for _, pt := range list {
+				if sameTaint(t, pt) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	wasPrev := func(t corev1.Taint) bool {
+		for _, pt := range prev {
+			if sameTaint(t, pt) {
+				return true
+			}
+		}
+		return false
+	}
+
+	out := make([]corev1.Taint, 0, len(existing)+len(want))
+	for _, t := range existing {
+		if wasPrev(t) && !taintOwnedElsewhere(t) {
+			continue
+		}
+		out = append(out, t)
+	}
+	for _, pt := range want {
+		found := false
+		for _, t := range out {
+			if sameTaint(t, pt) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			effect := corev1.TaintEffect(pt.Effect)
+			if effect == "" {
+				effect = corev1.TaintEffectNoSchedule
+			}
+			out = append(out, corev1.Taint{
+				Key:    pt.Key,
+				Value:  pt.Value,
+				Effect: effect,
+			})
+		}
+	}
+	return out
+}
+
+func sameTaint(a corev1.Taint, b workspacev1alpha1.ResourcePoolTaint) bool {
+	eff := b.Effect
+	if eff == "" {
+		eff = string(corev1.TaintEffectNoSchedule)
+	}
+	return a.Key == b.Key && a.Value == b.Value && string(a.Effect) == eff
 }
 
 // nodeGPUCount prefers Allocatable over Capacity so device-plugin reservations

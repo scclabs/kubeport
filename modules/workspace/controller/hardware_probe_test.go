@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -25,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
@@ -135,5 +137,121 @@ func TestNodeHardwareProbeReconcilerSynthesizesInstanceTypesWithoutPool(t *testi
 		if got.Spec.IsResourceSpec != wantRS {
 			t.Fatalf("%s IsResourceSpec = %v, want %v", name, got.Spec.IsResourceSpec, wantRS)
 		}
+	}
+
+	var pool workspacev1alpha1.ResourcePool
+	if err := fc.Get(t.Context(), client.ObjectKey{Name: "elastic-5090"}, &pool); err != nil {
+		t.Fatalf("expected auto elastic pool elastic-5090: %v", err)
+	}
+	if pool.Spec.BillingMode != wellknown.BillingElastic || pool.Annotations[wellknown.AnnotationAutoManaged] != "true" {
+		t.Fatalf("unexpected elastic-5090 pool: %+v", pool)
+	}
+	if len(pool.Spec.ReservedForWorkspaces) != 0 {
+		t.Fatalf("elastic pool must be shared across all workspaces, got %v", pool.Spec.ReservedForWorkspaces)
+	}
+}
+
+func TestNodeHardwareProbeCreatesHomogeneousPoolsPriorityClassesAndSkipsDedicated(t *testing.T) {
+	s := workspaceTestScheme(t)
+	if err := schedulingv1.AddToScheme(s); err != nil {
+		t.Fatalf("schedulingv1 AddToScheme: %v", err)
+	}
+
+	h800RDMANode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "gn-h800-01",
+			Labels: map[string]string{
+				"nvidia.com/gpu.product":    "NVIDIA-H800",
+				"kubeport.scclabs.dev/rdma": "true",
+			},
+		},
+		Status: corev1.NodeStatus{
+			Capacity: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("128"),
+				corev1.ResourceMemory:                 resource.MustParse("1024Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("128"),
+				corev1.ResourceMemory:                 resource.MustParse("1024Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+		},
+	}
+	cpuNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-01"},
+		Status: corev1.NodeStatus{
+			Capacity: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("32"),
+				corev1.ResourceMemory: resource.MustParse("128Gi"),
+			},
+		},
+	}
+	controlPlane := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "cp-01",
+			Labels: map[string]string{"node-role.kubernetes.io/control-plane": ""},
+		},
+		Status: corev1.NodeStatus{
+			Capacity: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("8"),
+				corev1.ResourceMemory: resource.MustParse("32Gi"),
+			},
+		},
+	}
+	dedicatedNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ded-h800-01",
+			Labels: map[string]string{
+				"nvidia.com/gpu.product": "NVIDIA-H800",
+				wellknown.LabelNodePool:  "vip-pool",
+			},
+		},
+		Status: h800RDMANode.Status,
+	}
+
+	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(h800RDMANode, cpuNode, controlPlane, dedicatedNode).Build()
+	r := &NodeHardwareProbeReconciler{Client: fc}
+	for _, n := range []*corev1.Node{h800RDMANode, cpuNode, controlPlane, dedicatedNode} {
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: n.Name}}); err != nil {
+			t.Fatalf("Reconcile %s: %v", n.Name, err)
+		}
+	}
+
+	// Verify PriorityClasses created.
+	for _, pcName := range []string{
+		wellknown.PriorityInferHigh,
+		wellknown.PriorityDevBox,
+		wellknown.PriorityTrain,
+		wellknown.PrioritySpotOpportunistic,
+	} {
+		var pc schedulingv1.PriorityClass
+		if err := fc.Get(t.Context(), client.ObjectKey{Name: pcName}, &pc); err != nil {
+			t.Fatalf("expected PriorityClass %s: %v", pcName, err)
+		}
+		if pcName == wellknown.PrioritySpotOpportunistic && (pc.Value != -1000 || pc.PreemptionPolicy == nil || *pc.PreemptionPolicy != corev1.PreemptNever) {
+			t.Fatalf("unexpected spot PriorityClass: %+v", pc)
+		}
+	}
+
+	// Verify homogeneous pools created: elastic-h800-rdma and elastic-cpu.
+	var h800Pool workspacev1alpha1.ResourcePool
+	if err := fc.Get(t.Context(), client.ObjectKey{Name: "elastic-h800-rdma"}, &h800Pool); err != nil {
+		t.Fatalf("expected elastic-h800-rdma: %v", err)
+	}
+	if !h800Pool.Spec.RDMAEnabled {
+		t.Fatal("expected RDMAEnabled=true on elastic-h800-rdma")
+	}
+	var cpuPool workspacev1alpha1.ResourcePool
+	if err := fc.Get(t.Context(), client.ObjectKey{Name: "elastic-cpu"}, &cpuPool); err != nil {
+		t.Fatalf("expected elastic-cpu: %v", err)
+	}
+
+	// Verify control-plane and dedicated nodes were NOT tagged with auto-pool.
+	var gotCP, gotDed corev1.Node
+	_ = fc.Get(t.Context(), client.ObjectKey{Name: "cp-01"}, &gotCP)
+	_ = fc.Get(t.Context(), client.ObjectKey{Name: "ded-h800-01"}, &gotDed)
+	if gotCP.Labels[wellknown.LabelAutoPool] != "" || gotDed.Labels[wellknown.LabelAutoPool] != "" {
+		t.Fatalf("control-plane or dedicated node must not receive auto-pool label: cp=%v ded=%v", gotCP.Labels, gotDed.Labels)
 	}
 }

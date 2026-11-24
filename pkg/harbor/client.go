@@ -97,7 +97,10 @@ type Project struct {
 // EnsureProject creates the project if absent, returning its ID.
 func (c *Client) EnsureProject(ctx context.Context, project Project) (int, error) {
 	existing, err := c.Project(ctx, project.Name)
-	if err == nil && existing != nil {
+	if err != nil {
+		return 0, err
+	}
+	if existing != nil {
 		return existing.ProjectID, nil
 	}
 	var created Project
@@ -135,23 +138,25 @@ type harborQuota struct {
 	ID int64 `json:"id"`
 }
 
-// SetQuota applies a storage quota (bytes) via Harbor v2's quotas API and keeps
-// the project private.
+// SetQuota applies a storage quota (bytes) via Harbor v2's quotas API while
+// preserving the project's existing visibility setting (defaulting to private).
 func (c *Client) SetQuota(ctx context.Context, project string, limitBytes int64) error {
-	metaBody := map[string]any{
-		"metadata": map[string]string{
-			"public": "false",
-		},
-	}
-	if err := c.do(ctx, http.MethodPut, "/api/v2.0/projects/"+url.PathEscape(project), metaBody, nil); err != nil {
-		return err
-	}
 	proj, err := c.Project(ctx, project)
 	if err != nil {
 		return err
 	}
 	if proj == nil {
 		return fmt.Errorf("harbor: project %q not found for quota update", project)
+	}
+	if proj.Metadata == nil || proj.Metadata["public"] == "" {
+		metaBody := map[string]any{
+			"metadata": map[string]string{
+				"public": "false",
+			},
+		}
+		if err := c.do(ctx, http.MethodPut, "/api/v2.0/projects/"+url.PathEscape(project), metaBody, nil); err != nil {
+			return err
+		}
 	}
 	var quotas []harborQuota
 	qPath := fmt.Sprintf("/api/v2.0/quotas?reference=project&reference_id=%d", proj.ProjectID)
@@ -179,12 +184,12 @@ type RobotAccount struct {
 	Level    string `json:"level,omitempty"`
 }
 
-// CreateRobotAccount mints a pull/push robot account for one project.
+// CreateRobotAccount mints a non-expiring pull/push robot account for one project.
 func (c *Client) CreateRobotAccount(ctx context.Context, project, name string) (*RobotAccount, error) {
 	shortName := strings.TrimPrefix(name, "robot$")
 	body := map[string]any{
 		"name":     shortName,
-		"duration": 365,
+		"duration": -1,
 		"level":    "project",
 		"permissions": []map[string]any{
 			{
@@ -216,13 +221,21 @@ func RobotAccountName(project, name string) string {
 	return project + "+" + strings.TrimPrefix(name, "robot$")
 }
 
-// FindRobot returns the robot account with the given short name, or nil.
+// FindRobot returns the robot account with the given short name inside project, or nil.
 func (c *Client) FindRobot(ctx context.Context, project, name string) (*RobotAccount, error) {
+	proj, err := c.Project(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	if proj == nil {
+		return nil, nil
+	}
+	q := url.QueryEscape(fmt.Sprintf("Level=project,ProjectID=%d", proj.ProjectID))
 	want := RobotAccountName(project, name)
 	wantPrefixed := "robot$" + want
 	for page := 1; ; page++ {
 		var batch []RobotAccount
-		path := fmt.Sprintf("/api/v2.0/robots?page=%d&page_size=100", page)
+		path := fmt.Sprintf("/api/v2.0/robots?q=%s&page=%d&page_size=100", q, page)
 		if err := c.do(ctx, http.MethodGet, path, nil, &batch); err != nil {
 			return nil, err
 		}
@@ -238,6 +251,13 @@ func (c *Client) FindRobot(ctx context.Context, project, name string) (*RobotAcc
 			return nil, nil
 		}
 	}
+}
+
+// CurrentUser probes Harbor's authenticated identity endpoint to validate
+// connectivity and admin credentials.
+func (c *Client) CurrentUser(ctx context.Context) error {
+	var user map[string]any
+	return c.do(ctx, http.MethodGet, "/api/v2.0/users/current", nil, &user)
 }
 
 // Repository summarizes one repository in a project.

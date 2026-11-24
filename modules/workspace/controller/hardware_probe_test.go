@@ -255,3 +255,38 @@ func TestNodeHardwareProbeCreatesHomogeneousPoolsPriorityClassesAndSkipsDedicate
 		t.Fatalf("control-plane or dedicated node must not receive auto-pool label: cp=%v ded=%v", gotCP.Labels, gotDed.Labels)
 	}
 }
+
+func TestInstanceTypesUseAllocatableCPUAndMemory(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "gn-alloc",
+			Labels: map[string]string{"nvidia.com/gpu.product": "NVIDIA-H100"},
+		},
+		Status: corev1.NodeStatus{
+			Capacity: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("64"),
+				corev1.ResourceMemory:                 resource.MustParse("512Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("48"),
+				corev1.ResourceMemory:                 resource.MustParse("400Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+		},
+	}
+	its := instanceTypesForNode(node)
+	var maxIT *workspacev1alpha1.InstanceType
+	for _, it := range its {
+		if it.Name == "gpu-h100-8x" {
+			maxIT = it
+			break
+		}
+	}
+	if maxIT == nil {
+		t.Fatal("expected gpu-h100-8x")
+	}
+	if maxIT.Spec.CPU != 48 || maxIT.Spec.Memory != "400Gi" {
+		t.Fatalf("whole-node spec = %dC/%s, want Allocatable 48C/400Gi", maxIT.Spec.CPU, maxIT.Spec.Memory)
+	}
+}

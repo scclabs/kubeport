@@ -258,7 +258,9 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			return ctrl.Result{}, fmt.Errorf("remove resourcepool finalizer: %w", err)
 		}
 	}
-	r.ensureHardwareInstanceTypes(ctx, matchedNodes)
+	if err := r.ensureHardwareInstanceTypes(ctx, matchedNodes); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 

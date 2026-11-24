@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
@@ -149,6 +151,7 @@ func TestQueueRejectsCrossTenantWorkspace(t *testing.T) {
 func TestQueueFinalizerLifecycle(t *testing.T) {
 	s := workspaceTestScheme(t)
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta1"}})
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}, meta.RESTScopeRoot)
 	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
 	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
 
@@ -312,6 +315,7 @@ func TestDedicatedPoolRequiresNodeSelectorAndSyncsTaintsWithFinalizer(t *testing
 func TestQueueRejectsUnauthorizedDedicatedPool(t *testing.T) {
 	s := workspaceTestScheme(t)
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta1"}})
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}, meta.RESTScopeRoot)
 	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
 	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
 
@@ -339,5 +343,103 @@ func TestQueueRejectsUnauthorizedDedicatedPool(t *testing.T) {
 	}
 	if got.Status.State != "Invalid" {
 		t.Fatalf("Queue status.state = %q, want Invalid", got.Status.State)
+	}
+}
+
+func TestQueueMaterializesResourceFlavorAndSyncsStatusAndSSHKeyDefaults(t *testing.T) {
+	s := workspaceTestScheme(t)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta1"}})
+	mapper.Add(tenancy.ResourceFlavorGVK, meta.RESTScopeRoot)
+	mapper.Add(tenancy.ClusterQueueGVK, meta.RESTScopeRoot)
+	mapper.Add(tenancy.LocalQueueGVK, meta.RESTScopeNamespace)
+
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "h100"},
+		Spec:       workspacev1alpha1.ResourcePoolSpec{NodeSelector: map[string]string{"pool": "h100"}},
+	}
+	q := &workspacev1alpha1.Queue{
+		ObjectMeta: metav1.ObjectMeta{Name: "q-train", Namespace: "acme"},
+		Spec:       workspacev1alpha1.QueueSpec{Workspace: "acme", ResourcePool: "h100", NominalQuota: 8},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(q).WithObjects(pool, q).Build()
+	qr := &QueueReconciler{Client: c, RESTMapper: mapper}
+
+	if _, err := qr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
+		t.Fatalf("Queue Reconcile 1: %v", err)
+	}
+	var rf unstructured.Unstructured
+	rf.SetGroupVersionKind(tenancy.ResourceFlavorGVK)
+	if err := c.Get(t.Context(), client.ObjectKey{Name: "h100"}, &rf); err != nil {
+		t.Fatalf("expected ResourceFlavor h100: %v", err)
+	}
+	rfRV := rf.GetResourceVersion()
+
+	// Populate ClusterQueue status and re-reconcile: ResourceFlavor should not be updated,
+	// while Queue.Status reflects RunningJobs / PendingJobs / AdmittedGPU / State.
+	var cq unstructured.Unstructured
+	cq.SetGroupVersionKind(tenancy.ClusterQueueGVK)
+	if err := c.Get(t.Context(), client.ObjectKey{Name: "acme-q-train"}, &cq); err != nil {
+		t.Fatalf("get ClusterQueue: %v", err)
+	}
+	cq.Object["status"] = map[string]any{
+		"admittedWorkloads": int64(2),
+		"pendingWorkloads":  int64(1),
+		"flavorsUsage": []any{map[string]any{
+			"name": "h100",
+			"resources": []any{map[string]any{
+				"name":  kubeutil.ResourceNVIDIA,
+				"total": "8",
+			}},
+		}},
+	}
+	if err := c.Update(t.Context(), &cq); err != nil {
+		t.Fatalf("update ClusterQueue status: %v", err)
+	}
+	if _, err := qr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
+		t.Fatalf("Queue Reconcile 2: %v", err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Name: "h100"}, &rf); err != nil {
+		t.Fatal(err)
+	}
+	if rf.GetResourceVersion() != rfRV {
+		t.Fatalf("expected no-op ResourceFlavor update to be skipped (RV %s -> %s)", rfRV, rf.GetResourceVersion())
+	}
+	var gotQ workspacev1alpha1.Queue
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(q), &gotQ); err != nil {
+		t.Fatal(err)
+	}
+	if gotQ.Status.RunningJobs != 2 || gotQ.Status.PendingJobs != 1 || gotQ.Status.AdmittedGPU != 8 || gotQ.Status.State != "Closed" {
+		t.Fatalf("Queue status = %+v, want RunningJobs=2 PendingJobs=1 AdmittedGPU=8 State=Closed", gotQ.Status)
+	}
+
+	// Verify SSHKey InvalidSpec short-circuit and spec default persistence before status patch.
+	emptyOwner := &workspacev1alpha1.SSHKey{
+		ObjectMeta: metav1.ObjectMeta{Name: "k-invalid", Namespace: "acme"},
+		Spec:       workspacev1alpha1.SSHKeySpec{PublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@host"},
+	}
+	validKey := &workspacev1alpha1.SSHKey{
+		ObjectMeta: metav1.ObjectMeta{Name: "k-valid", Namespace: "acme"},
+		Spec: workspacev1alpha1.SSHKeySpec{
+			Owner:     "alice",
+			PublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl alice@laptop",
+		},
+	}
+	kc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(emptyOwner, validKey).WithObjects(emptyOwner, validKey).Build()
+	kr := &SSHKeyReconciler{Client: kc}
+	if _, err := kr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(emptyOwner)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotInv workspacev1alpha1.SSHKey
+	_ = kc.Get(t.Context(), client.ObjectKeyFromObject(emptyOwner), &gotInv)
+	if gotInv.Status.Fingerprint != "" || gotInv.Spec.Type != "" {
+		t.Fatalf("empty owner SSHKey fell through: type=%q fp=%q", gotInv.Spec.Type, gotInv.Status.Fingerprint)
+	}
+	if _, err := kr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(validKey)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotVal workspacev1alpha1.SSHKey
+	_ = kc.Get(t.Context(), client.ObjectKeyFromObject(validKey), &gotVal)
+	if gotVal.Spec.Type != "ssh-ed25519" || gotVal.Spec.Comment != "alice@laptop" || gotVal.Status.Fingerprint == "" {
+		t.Fatalf("valid SSHKey defaults/status missing: spec=%+v status=%+v", gotVal.Spec, gotVal.Status)
 	}
 }

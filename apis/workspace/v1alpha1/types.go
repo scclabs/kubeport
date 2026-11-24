@@ -508,7 +508,7 @@ type SSHKeySpec struct {
 	// Type is the key algorithm. It is derived when omitted and validated
 	// against the public key's own prefix, so a mismatch is rejected rather
 	// than silently stored.
-	// +kubebuilder:validation:Enum=ssh-ed25519;ssh-rsa;ecdsa-sha2-nistp256;ecdsa-sha2-nistp384;ecdsa-sha2-nistp521
+	// +kubebuilder:validation:Enum=ssh-ed25519;ssh-rsa;ecdsa-sha2-nistp256;ecdsa-sha2-nistp384;ecdsa-sha2-nistp521;sk-ssh-ed25519@openssh.com;sk-ecdsa-sha2-nistp256@openssh.com
 	// +optional
 	Type string `json:"type,omitempty"`
 	// PublicKey is one authorized_keys line, e.g. "ssh-ed25519 AAAA... user@host".

@@ -198,3 +198,63 @@ func TestObjectMountAnonymousReady(t *testing.T) {
 		t.Fatalf("expected Ready=True (AnonymousReady), got %+v", got.Status.Conditions)
 	}
 }
+
+func TestCloudDiskStoragePoolAndPublicDataRunningGate(t *testing.T) {
+	s := storageTestScheme(t)
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
+		Spec:       workspacev1alpha1.WorkspaceSpec{StoragePools: []string{"fast-nvme"}},
+	}
+	disk := &storagev1alpha1.CloudDisk{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-disk", Namespace: "acme"},
+		Spec:       storagev1alpha1.CloudDiskSpec{Workspace: "acme", Size: "10Gi", StorageClassName: "forbidden-sc"},
+	}
+	pd := &storagev1alpha1.PublicData{
+		ObjectMeta: metav1.ObjectMeta{Name: "pile", Namespace: wellknown.SystemNamespace, Generation: 1},
+		Spec:       storagev1alpha1.PublicDataSpec{Source: "s3://bucket/pile"},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(disk, pd).WithObjects(ws, disk, pd).Build()
+
+	dr := &CloudDiskReconciler{Client: c}
+	if _, err := dr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(disk)}); err != nil {
+		t.Fatalf("CloudDisk Reconcile: %v", err)
+	}
+	var gotDisk storagev1alpha1.CloudDisk
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(disk), &gotDisk)
+	if gotDisk.Status.Phase != phaseInvalid {
+		t.Fatalf("CloudDisk phase = %q, want Invalid for disallowed storagePool", gotDisk.Status.Phase)
+	}
+
+	pdr := &PublicDataReconciler{Client: c}
+	if _, err := pdr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pd)}); err != nil {
+		t.Fatalf("PublicData Reconcile 1: %v", err)
+	}
+	var syncPod corev1.Pod
+	podKey := client.ObjectKey{Namespace: wellknown.SystemNamespace, Name: storagepack.SyncJobName(pd)}
+	if err := c.Get(context.Background(), podKey, &syncPod); err != nil {
+		t.Fatalf("expected SyncPod: %v", err)
+	}
+	syncPod.Status.Phase = corev1.PodRunning
+	if err := c.Status().Update(context.Background(), &syncPod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pdr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pd)}); err != nil {
+		t.Fatalf("PublicData Reconcile 2: %v", err)
+	}
+	var gotPD storagev1alpha1.PublicData
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(pd), &gotPD)
+	if gotPD.Status.Phase == wellknown.PhaseRunning {
+		t.Fatalf("PublicData must not be Running while SyncPod is still Running, got %q", gotPD.Status.Phase)
+	}
+	syncPod.Status.Phase = corev1.PodSucceeded
+	if err := c.Status().Update(context.Background(), &syncPod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pdr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pd)}); err != nil {
+		t.Fatalf("PublicData Reconcile 3: %v", err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(pd), &gotPD)
+	if gotPD.Status.Phase != wellknown.PhaseRunning {
+		t.Fatalf("PublicData phase = %q after PodSucceeded, want Running", gotPD.Status.Phase)
+	}
+}

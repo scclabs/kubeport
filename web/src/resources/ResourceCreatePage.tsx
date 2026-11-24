@@ -2,7 +2,7 @@
  * Volcengine Machine Learning Platform (MLP) Unified Full-Page Creation View
  * for all KubePort resources (queues, storage, models, datasets, images,
  * gateways, sandboxes, RL jobs, benchmarks, etc.):
- *   - Top back-nav header (`‹ 创建{资源}` + `POST /v1/...` pill + Form / API JSON switch)
+ *   - Top back-nav header (`‹ 创建{资源}` + `POST /v1/...` pill)
  *   - Clean white `.ve-create-section` cards with blue left-accent titles
  *   - 2-column `.ve-form-row` layout (`152px` label + Volcengine control: pill groups
  *     for short selects, live cluster lookup dropdowns, toggle checkboxes)
@@ -58,14 +58,12 @@ export function ResourceCreatePage({
   const { t, tRes, locale } = useI18n();
   const zh = locale === "zh";
   const resTitle = tRes(def.id, def.kind);
-  const [mode, setMode] = useState<"form" | "json">("form");
   const [name, setName] = useState("");
   const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
   const [values, setValues] = useState<Record<string, string | boolean>>(() => ({
     ...initialFormValues(def),
     ...(defaultValues ?? {}),
   }));
-  const [jsonText, setJsonText] = useState("");
   const [formError, setFormError] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
   const [lookups, setLookups] = useState<Partial<Record<LookupSource, LookupOption[]>>>({});
@@ -80,7 +78,6 @@ export function ResourceCreatePage({
       ...(defaultValues ?? {}),
     });
     setFormError("");
-    setMode("form");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [def.id, workspace, workspaces, defaultsKey]);
 
@@ -150,82 +147,26 @@ export function ResourceCreatePage({
     },
   );
 
-  const submitJSON = useMutation(
-    async (payload: { body: Record<string, unknown>; ws?: string }) =>
-      createKind(def.id, payload.body, payload.ws),
-    (created) => {
-      notify(t("drawer.appliedToast", { kind: def.kind }), "success");
-      onCreated(created);
-      onCancel();
-    },
-  );
-
   const nameError = nameTouched ? validateName(name) : undefined;
   const endpointPath = v1CollectionPath(
     def.id,
     def.namespaced ? targetWs.trim() || "{workspace}" : undefined,
   );
 
-  const switchToJSON = () => {
-    const ws = targetWs || workspace || "";
-    const built = buildApiPayload(def, name || `my-${def.singular}`, ws, values);
-    const sample =
-      built.payload ?? {
-        name: name.trim() || `my-${def.singular}`,
-        ...(def.specWorkspace && ws ? { workspace: ws } : {}),
-        ...(def.extraSpecDefaults && ws ? def.extraSpecDefaults(ws) : {}),
-      };
-    setJsonText(JSON.stringify(sample, null, 2));
-    setFormError("");
-    setMode("json");
-  };
-
   const handleSubmit = () => {
     setFormError("");
-    if (mode === "form") {
-      setNameTouched(true);
-      const ws = def.namespaced ? targetWs.trim() : undefined;
-      const { payload, error } = buildApiPayload(def, name, ws ?? "", values);
-      if (error || !payload) {
-        setFormError(error ?? "invalid form");
-        return;
-      }
-      submitForm.run(`created ${name.trim()}`, { body: payload, ws });
+    setNameTouched(true);
+    const ws = def.namespaced ? targetWs.trim() : undefined;
+    const { payload, error } = buildApiPayload(def, name, ws ?? "", values);
+    if (error || !payload) {
+      setFormError(error ?? "invalid form");
       return;
     }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(jsonText);
-    } catch (err) {
-      setFormError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setFormError("Request payload must be a JSON object.");
-      return;
-    }
-    const doc = parsed as Record<string, unknown>;
-    const meta = (doc.metadata ?? {}) as { name?: string; namespace?: string };
-    const wsFromDoc =
-      typeof doc.workspace === "string" && doc.workspace.trim()
-        ? doc.workspace.trim()
-        : meta.namespace;
-    const ws = def.namespaced ? wsFromDoc || targetWs.trim() || undefined : undefined;
-    if (def.namespaced && !ws) {
-      setFormError(`Namespaced ${def.kind} requires a workspace.`);
-      return;
-    }
-    const docName = (typeof doc.name === "string" && doc.name.trim()) || meta.name || "";
-    if (!docName) {
-      setFormError("Payload requires a `name` field.");
-      return;
-    }
-    submitJSON.run(`created ${docName}`, { body: doc, ws });
+    submitForm.run(`created ${name.trim()}`, { body: payload, ws });
   };
 
-  const busy = submitForm.pending || submitJSON.pending;
-  const apiErr = submitForm.error ?? submitJSON.error;
+  const busy = submitForm.pending;
+  const apiErr = submitForm.error;
 
   const displayNameField = def.fields.find((f) => f.path === "displayName");
   const configFields = def.fields.filter((f) => f.path !== "displayName");
@@ -362,26 +303,6 @@ export function ResourceCreatePage({
             </span>
           ) : null}
         </div>
-        <div className="ve-mode-switch" role="tablist" aria-label="Creation mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "form"}
-            className={`ve-mode-btn ${mode === "form" ? "active" : ""}`.trim()}
-            onClick={() => setMode("form")}
-          >
-            {t("drawer.modeForm")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "json"}
-            className={`ve-mode-btn ${mode === "json" ? "active" : ""}`.trim()}
-            onClick={switchToJSON}
-          >
-            {t("drawer.modeJson")}
-          </button>
-        </div>
       </div>
 
       <div className="ve-create-scroll">
@@ -399,30 +320,7 @@ export function ResourceCreatePage({
             />
           ) : null}
 
-          {mode === "json" ? (
-            <section className="ve-create-section">
-              <div className="ve-create-section-head">
-                <div>
-                  <h3 className="ve-create-section-title">{t("drawer.jsonLabel")}</h3>
-                  <p className="ve-create-section-sub">
-                    {zh
-                      ? `直接提交至 POST ${endpointPath}（语义化扁平 JSON）。`
-                      : `Submitted directly to POST ${endpointPath} as flat semantic JSON.`}
-                  </p>
-                </div>
-              </div>
-              <textarea
-                className="code-area mono"
-                rows={22}
-                spellCheck={false}
-                value={jsonText}
-                disabled={busy}
-                onChange={(ev) => setJsonText(ev.target.value)}
-              />
-            </section>
-          ) : (
-            <>
-              <section className="ve-create-section">
+          <section className="ve-create-section">
                 <h3 className="ve-create-section-title">{t("drawer.basicInfo")}</h3>
 
                 <div className="ve-form-row">
@@ -494,8 +392,6 @@ export function ResourceCreatePage({
                   {configFields.map(renderFieldRow)}
                 </section>
               ) : null}
-            </>
-          )}
         </div>
       </div>
 

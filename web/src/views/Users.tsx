@@ -430,7 +430,6 @@ function UserCreatePage({
 }) {
   const { t, tRole, locale } = useI18n();
   const zh = locale === "zh";
-  const [mode, setMode] = useState<"form" | "json">("form");
   const [username, setUsername] = useState(initial?.username ?? "");
   const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
   const [email, setEmail] = useState(initial?.email ?? "");
@@ -446,7 +445,6 @@ function UserCreatePage({
   );
   const [customWorkspaces, setCustomWorkspaces] = useState("");
   const [password, setPassword] = useState("");
-  const [jsonText, setJsonText] = useState("");
   const [formError, setFormError] = useState("");
 
   const availableWorkspaces = useMemo(
@@ -469,66 +467,8 @@ function UserCreatePage({
     );
   };
 
-  const buildPayload = () => {
-    const cleanedUser = username.trim().toLowerCase();
-    if (initial) {
-      return {
-        displayName: displayName.trim(),
-        email: email.trim(),
-        role,
-        workspaces: resolvedWorkspaces,
-        ...(password ? { password } : {}),
-      };
-    }
-    return {
-      username: cleanedUser,
-      displayName: displayName.trim() || undefined,
-      email: email.trim() || undefined,
-      role,
-      workspaces: resolvedWorkspaces,
-      password,
-    };
-  };
-
-  const switchToJSON = () => {
-    const payload = buildPayload();
-    setJsonText(JSON.stringify(payload, null, 2));
-    setFormError("");
-    setMode("json");
-  };
-
   const saveMut = useMutation(
     async () => {
-      if (mode === "json") {
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(jsonText) as Record<string, unknown>;
-        } catch (err) {
-          throw new Error(
-            zh
-              ? `JSON 格式错误：${err instanceof Error ? err.message : String(err)}`
-              : `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-        if (initial) {
-          return updateUser(initial.username, parsed);
-        }
-        const parsedUser = String(parsed.username ?? "").trim().toLowerCase();
-        if (!parsedUser) {
-          throw new Error(t("users.errUsernameRequired"));
-        }
-        return upsertUser({
-          username: parsedUser,
-          displayName: typeof parsed.displayName === "string" ? parsed.displayName : undefined,
-          email: typeof parsed.email === "string" ? parsed.email : undefined,
-          role: parsed.role === "platform_admin" ? "platform_admin" : "user",
-          workspaces: Array.isArray(parsed.workspaces)
-            ? parsed.workspaces.map(String).filter(Boolean)
-            : [],
-          password: typeof parsed.password === "string" ? parsed.password : "",
-        });
-      }
-
       const cleanedUser = username.trim().toLowerCase();
       if (!cleanedUser) {
         throw new Error(t("users.errUsernameRequired"));
@@ -565,15 +505,13 @@ function UserCreatePage({
 
   const handleSubmit = () => {
     setFormError("");
-    if (mode === "form") {
-      if (!username.trim()) {
-        setFormError(t("users.errUsernameRequired"));
-        return;
-      }
-      if ((!initial || password) && password.length < 8) {
-        setFormError(t("users.errPasswordMin"));
-        return;
-      }
+    if (!username.trim()) {
+      setFormError(t("users.errUsernameRequired"));
+      return;
+    }
+    if ((!initial || password) && password.length < 8) {
+      setFormError(t("users.errPasswordMin"));
+      return;
     }
     saveMut.run("save", undefined);
   };
@@ -591,52 +529,11 @@ function UserCreatePage({
           </button>
           <span className="ve-endpoint-pill mono">{endpointLabel}</span>
         </div>
-        <div className="ve-mode-switch" role="tablist" aria-label="Creation mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "form"}
-            className={`ve-mode-btn ${mode === "form" ? "active" : ""}`.trim()}
-            onClick={() => setMode("form")}
-          >
-            {t("drawer.modeForm")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "json"}
-            className={`ve-mode-btn ${mode === "json" ? "active" : ""}`.trim()}
-            onClick={switchToJSON}
-          >
-            API JSON
-          </button>
-        </div>
       </div>
 
       <div className="ve-create-scroll">
         <div className="ve-create-shell">
-          {mode === "json" ? (
-            <section className="ve-create-section">
-              <div className="ve-create-section-head">
-                <div>
-                  <h3 className="ve-create-section-title">
-                    {zh ? "kp-apiserver 用户管理 API JSON 请求体" : "kp-apiserver Users API JSON Payload"}
-                  </h3>
-                  <p className="ve-create-section-sub">{t("users.createSub")}</p>
-                </div>
-              </div>
-              <textarea
-                className="mono"
-                rows={14}
-                style={{ width: "100%", fontFamily: "var(--font-mono)" }}
-                value={jsonText}
-                spellCheck={false}
-                onChange={(ev) => setJsonText(ev.target.value)}
-              />
-            </section>
-          ) : (
-            <>
-              <section className="ve-create-section">
+          <section className="ve-create-section">
                 <div className="ve-create-section-head">
                   <div>
                     <h3 className="ve-create-section-title">{t("users.basicSection")}</h3>
@@ -781,8 +678,6 @@ function UserCreatePage({
                   </div>
                 </div>
               </section>
-            </>
-          )}
 
           {formError ? (
             <div className="field-hint error" role="alert" style={{ marginTop: 8 }}>

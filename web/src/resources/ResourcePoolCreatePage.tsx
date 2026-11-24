@@ -64,7 +64,6 @@ export function ResourcePoolCreatePage({
   const { locale } = useI18n();
   const zh = locale === "zh";
 
-  const [mode, setMode] = useState<"form" | "json">("form");
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
   const [displayName, setDisplayName] = useState("");
@@ -84,7 +83,6 @@ export function ResourcePoolCreatePage({
   const [wsScope, setWsScope] = useState<"all" | "selected">("all");
   const [reservedWorkspaces, setReservedWorkspaces] = useState<string[]>([]);
 
-  const [jsonText, setJsonText] = useState("");
   const [formError, setFormError] = useState("");
 
   useEffect(() => {
@@ -207,52 +205,19 @@ export function ResourcePoolCreatePage({
     },
   );
 
-  const switchToJSON = () => {
-    const sample = buildPayload();
-    if (!sample.name) {
-      sample.name = "gpu-h20-pool";
-      sample.displayName = sample.displayName || "H20 独占算力组";
-    }
-    setJsonText(JSON.stringify(sample, null, 2));
-    setFormError("");
-    setMode("json");
-  };
-
   const handleSubmit = () => {
     setFormError("");
-    if (mode === "form") {
-      setNameTouched(true);
-      const err = validateName(name);
-      if (err) {
-        setFormError(err);
-        return;
-      }
-      if (!displayName.trim()) {
-        setFormError(zh ? "请输入资源组显示名称。" : "Display name is required.");
-        return;
-      }
-      submitMutation.run(`create resourcepool ${name.trim()}`, buildPayload());
+    setNameTouched(true);
+    const err = validateName(name);
+    if (err) {
+      setFormError(err);
       return;
     }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(jsonText);
-    } catch (e) {
-      setFormError(`Invalid JSON: ${e instanceof Error ? e.message : String(e)}`);
+    if (!displayName.trim()) {
+      setFormError(zh ? "请输入资源组显示名称。" : "Display name is required.");
       return;
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setFormError("Request payload must be a JSON object.");
-      return;
-    }
-    const doc = parsed as Record<string, unknown>;
-    const docName = String(doc.name ?? getPath(doc, "metadata.name") ?? "").trim();
-    if (!docName) {
-      setFormError("Payload requires a `name` field.");
-      return;
-    }
-    submitMutation.run(`create resourcepool ${docName}`, doc);
+    submitMutation.run(`create resourcepool ${name.trim()}`, buildPayload());
   };
 
   const endpointPath = v1CollectionPath("resourcepools");
@@ -275,26 +240,6 @@ export function ResourcePoolCreatePage({
             </span>
           ) : null}
         </div>
-        <div className="ve-mode-switch" role="tablist" aria-label="Creation mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "form"}
-            className={`ve-mode-btn ${mode === "form" ? "active" : ""}`.trim()}
-            onClick={() => setMode("form")}
-          >
-            {zh ? "表单配置" : "Form"}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "json"}
-            className={`ve-mode-btn ${mode === "json" ? "active" : ""}`.trim()}
-            onClick={switchToJSON}
-          >
-            API JSON
-          </button>
-        </div>
       </div>
 
       <div className="ve-create-scroll">
@@ -304,33 +249,8 @@ export function ResourcePoolCreatePage({
             <Notice kind="error" message={errorLine(submitMutation.error)} />
           ) : null}
 
-          {mode === "json" ? (
-            <section className="ve-create-section">
-              <div className="ve-create-section-head">
-                <div>
-                  <h3 className="ve-create-section-title">
-                    {zh ? "kp-apiserver REST API JSON 请求体" : "kp-apiserver REST API JSON Payload"}
-                  </h3>
-                  <p className="ve-create-section-sub">
-                    {zh
-                      ? `直接提交至 POST ${endpointPath}（语义化扁平 JSON）。`
-                      : `Submitted directly to POST ${endpointPath} as flat semantic JSON.`}
-                  </p>
-                </div>
-              </div>
-              <textarea
-                className="code-area mono"
-                rows={22}
-                spellCheck={false}
-                value={jsonText}
-                disabled={submitMutation.pending}
-                onChange={(e) => setJsonText(e.target.value)}
-              />
-            </section>
-          ) : (
-            <>
-              {/* Section 1: Basic Information */}
-              <section className="ve-create-section">
+          {/* Section 1: Basic Information */}
+          <section className="ve-create-section">
                 <h3 className="ve-create-section-title">{zh ? "基础信息" : "Basic Information"}</h3>
 
                 <div className="ve-form-row">
@@ -816,8 +736,6 @@ export function ResourcePoolCreatePage({
                   </div>
                 </div>
               </section>
-            </>
-          )}
         </div>
       </div>
 

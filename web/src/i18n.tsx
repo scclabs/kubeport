@@ -622,8 +622,6 @@ const MESSAGES = {
   "common.debug": { zh: "在线调试", en: "Debug" },
 
   // Drawers (Create & Inspect)
-  "drawer.modeForm": { zh: "表单配置", en: "Form" },
-  "drawer.modeJson": { zh: "API JSON", en: "API JSON" },
   "drawer.basicInfo": { zh: "基本信息", en: "Basic information" },
   "drawer.configInfo": { zh: "参数配置", en: "Configuration" },
   "drawer.nameInvalid": {
@@ -636,14 +634,8 @@ const MESSAGES = {
   },
   "drawer.optionSelect": { zh: "请选择", en: "— select —" },
   "drawer.optionNone": { zh: "不设置", en: "— none —" },
-  "drawer.jsonLabel": { zh: "kp-apiserver REST JSON 请求体", en: "kp-apiserver REST JSON Payload" },
-  "drawer.jsonTip": {
-    zh: "如需自定义成员任务、超参搜索、环境变量或存储卷，请切换到「{mode}」。",
-    en: "Switch to {mode} to customize nested member jobs, sweeps, env, or volumes.",
-  },
   "drawer.createFailed": { zh: "创建 {kind} 失败", en: "Could not create {kind}." },
   "drawer.createdToast": { zh: "已创建 {kind} {name}", en: "Created {kind} {name}" },
-  "drawer.appliedToast": { zh: "已提交创建 {kind}", en: "Created {kind}" },
   "drawer.tabOverview": { zh: "概览与操作", en: "Overview & Actions" },
   "drawer.tabOverviewReadonly": { zh: "资源概览", en: "Overview" },
   "drawer.tabEdit": { zh: "编辑 JSON", en: "Edit JSON" },
@@ -651,7 +643,6 @@ const MESSAGES = {
   "drawer.copyJson": { zh: "复制 JSON", en: "Copy JSON" },
   "drawer.copyCli": { zh: "复制 CLI", en: "Copy CLI" },
   "drawer.submitCreate": { zh: "立即创建", en: "Create" },
-  "drawer.submitApply": { zh: "立即创建", en: "Create via API" },
   "drawer.saveChanges": { zh: "保存变更", en: "Save changes" },
   "drawer.submitting": { zh: "正在提交…", en: "Submitting…" },
   "drawer.reset": { zh: "重置", en: "Reset" },

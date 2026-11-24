@@ -3,8 +3,7 @@
  * AI compute workloads (`devboxes`, `trainjobs`, `inferservices`):
  *
  *   - Submits clean semantic flat JSON payloads directly to kp-apiserver's
- *     canonical Google AIP REST API (`POST /v1/workspaces/{ws}/{collection}`),
- *     with an editable API JSON preview/mode (no K8s apiVersion/kind/metadata/spec).
+ *     canonical Google AIP REST API (`POST /v1/workspaces/{ws}/{collection}`).
  *   - 3-mode image picker (Preset ClusterImage filtered by workload scope /
  *     Custom workspace ImageRepository / Custom Image URL).
  *   - Linked ResourcePool -> InstanceType pill/card selector enriched with
@@ -199,9 +198,6 @@ export function WorkloadCreatePage({
   const kindId = def.id as WorkloadKindId;
   const workspaces = fleet.workspaces;
 
-  // View mode: structured Volcengine MLP form vs editable kp-apiserver REST JSON
-  const [mode, setMode] = useState<"form" | "json">("form");
-  const [jsonText, setJsonText] = useState("");
   const [formError, setFormError] = useState("");
   const [activeAnchor, setActiveAnchor] = useState("sec-env");
 
@@ -456,19 +452,19 @@ export function WorkloadCreatePage({
   const nameError = nameTouched ? validateName(name) : undefined;
 
   // Build flat kp-apiserver /v1 REST JSON payload from current form state
-  const buildPayload = (allowPlaceholderName = false): { payload?: Record<string, unknown>; error?: string } => {
-    const trimmedName = name.trim() || (allowPlaceholderName ? `my-${def.singular}` : "");
+  const buildPayload = (): { payload?: Record<string, unknown>; error?: string } => {
+    const trimmedName = name.trim();
     const nErr = validateName(trimmedName);
     if (nErr) return { error: nErr };
     const ws = targetWs.trim();
     if (!ws) return { error: zh ? "请选择工作空间。" : "Select a workspace." };
-    if (!image.trim() && !allowPlaceholderName) {
+    if (!image.trim()) {
       return { error: zh ? "请选择或输入容器镜像。" : "Select or enter a container image." };
     }
-    if (!resourcePool.trim() && !allowPlaceholderName) {
+    if (!resourcePool.trim()) {
       return { error: zh ? "请选择资源池。" : "Select a resource pool." };
     }
-    if (!instanceType.trim() && !allowPlaceholderName) {
+    if (!instanceType.trim()) {
       return { error: zh ? "请选择计算规格。" : "Select an instance type." };
     }
 
@@ -530,10 +526,10 @@ export function WorkloadCreatePage({
       }
       payload.workers = w;
       const cmd = parseArgv(commandText.trim());
-      if (cmd.length === 0 && !allowPlaceholderName) {
+      if (cmd.length === 0) {
         return { error: zh ? "请填写启动命令。" : "Command is required." };
       }
-      payload.command = cmd.length > 0 ? cmd : ["python3", "train.py"];
+      payload.command = cmd;
       const args = parseArgv(trainArgsText.trim());
       if (args.length > 0) payload.args = args;
       if (rdma) payload.rdma = true;
@@ -604,53 +600,15 @@ export function WorkloadCreatePage({
     },
   );
 
-  const switchToJSON = () => {
-    const built = buildPayload(true);
-    setJsonText(JSON.stringify(built.payload ?? { name: `my-${def.singular}`, workspace: targetWs }, null, 2));
-    setFormError("");
-    setMode("json");
-  };
-
   const handleSubmit = () => {
     setFormError("");
-    if (mode === "form") {
-      setNameTouched(true);
-      const { payload, error } = buildPayload(false);
-      if (error || !payload) {
-        setFormError(error ?? "Invalid configuration");
-        return;
-      }
-      submitMutation.run(`created ${String(payload.name)}`, { body: payload, ws: targetWs.trim() });
+    setNameTouched(true);
+    const { payload, error } = buildPayload();
+    if (error || !payload) {
+      setFormError(error ?? "Invalid configuration");
       return;
     }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(jsonText);
-    } catch (err) {
-      setFormError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setFormError(zh ? "请求体必须是合法的 JSON 对象。" : "Request body must be a JSON object.");
-      return;
-    }
-    const doc = parsed as Record<string, unknown>;
-    const meta = (doc.metadata ?? {}) as { name?: string; namespace?: string };
-    const ws =
-      (typeof doc.workspace === "string" && doc.workspace.trim()) ||
-      meta.namespace ||
-      targetWs.trim();
-    if (!ws) {
-      setFormError(zh ? "缺少 workspace。" : "Workspace is required.");
-      return;
-    }
-    const docName = (typeof doc.name === "string" && doc.name.trim()) || meta.name || "";
-    if (!docName) {
-      setFormError(zh ? "请求体缺少 `name` 字段。" : "Payload requires a `name` field.");
-      return;
-    }
-    submitMutation.run(`created ${docName}`, { body: doc, ws });
+    submitMutation.run(`created ${String(payload.name)}`, { body: payload, ws: targetWs.trim() });
   };
 
   const titleLabel =
@@ -1360,29 +1318,9 @@ export function WorkloadCreatePage({
             </span>
           ) : null}
         </div>
-        <div className="ve-mode-switch" role="tablist" aria-label="Creation mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "form"}
-            className={`ve-mode-btn ${mode === "form" ? "active" : ""}`.trim()}
-            onClick={() => setMode("form")}
-          >
-            {zh ? "表单配置" : "Form"}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "json"}
-            className={`ve-mode-btn ${mode === "json" ? "active" : ""}`.trim()}
-            onClick={switchToJSON}
-          >
-            API JSON
-          </button>
-        </div>
       </div>
 
-      {kindId === "inferservices" && mode === "form" ? (
+      {kindId === "inferservices" ? (
         <div className="ve-create-stepper">
           <div className="ve-step-item active">
             <span className="ve-step-circle">1</span>
@@ -1398,30 +1336,7 @@ export function WorkloadCreatePage({
 
       <div className="ve-create-scroll">
         <div className="ve-create-shell">
-          {mode === "json" ? (
-            <section className="ve-create-section">
-              <div className="ve-create-section-head">
-                <div>
-                  <h3 className="ve-create-section-title">
-                    {zh ? "kp-apiserver REST API JSON 请求体" : "kp-apiserver REST API JSON Payload"}
-                  </h3>
-                  <p className="ve-create-section-sub">
-                    {zh
-                      ? `直接提交至 POST ${endpointPath}（语义化扁平 JSON，无需填写 Kubernetes apiVersion / kind / metadata / spec）。`
-                      : `Submitted directly to POST ${endpointPath} as flat semantic JSON (no K8s apiVersion/kind/metadata/spec wrapper).`}
-                  </p>
-                </div>
-              </div>
-              <textarea
-                className="code-area mono"
-                rows={24}
-                spellCheck={false}
-                value={jsonText}
-                disabled={submitMutation.pending}
-                onChange={(e) => setJsonText(e.target.value)}
-              />
-            </section>
-          ) : kindId === "devboxes" ? (
+          {kindId === "devboxes" ? (
             <>
               <section className="ve-create-section">
                 <h3 className="ve-create-section-title">{zh ? "基础信息" : "Basic Information"}</h3>

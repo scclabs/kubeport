@@ -27,7 +27,8 @@ export function ActionForm({
   onCancel: () => void;
   onSubmit: (verb: string, body: Record<string, unknown>, label: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
   const [replicas, setReplicas] = useState(() => String(getPath(obj, "spec.replicas") ?? 1));
   const [image, setImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));
   const [strategy, setStrategy] = useState("RollingUpdate");
@@ -52,8 +53,8 @@ export function ActionForm({
     setErr("");
     if (modal === "scale") {
       const n = Number(replicas);
-      if (Number.isNaN(n) || n < 0) {
-        setErr("Replicas must be a non-negative integer.");
+      if (!Number.isInteger(n) || n < 0) {
+        setErr(zh ? "副本数必须为非负整数。" : "Replicas must be a non-negative integer.");
         return;
       }
       onSubmit("scale", { replicas: n }, `scaled to ${n} replicas`);
@@ -61,7 +62,7 @@ export function ActionForm({
     }
     if (modal === "rollout") {
       if (!image.trim()) {
-        setErr("Target image is required.");
+        setErr(zh ? "请填写目标镜像地址。" : "Target image is required.");
         return;
       }
       const body: Record<string, unknown> = { image: image.trim(), strategy };
@@ -73,7 +74,7 @@ export function ActionForm({
     }
     if (modal === "resize") {
       if (!instanceType.trim()) {
-        setErr("Instance type is required.");
+        setErr(zh ? "请选择或输入目标实例规格。" : "Instance type is required.");
         return;
       }
       const body: Record<string, unknown> = { instanceType: instanceType.trim() };
@@ -85,7 +86,11 @@ export function ActionForm({
     }
     if (modal === "commitImage") {
       if (!targetImage.trim()) {
-        setErr("Target image reference is required (e.g. registry/project/name:tag).");
+        setErr(
+          zh
+            ? "请填写目标镜像引用（例如 registry/project/name:tag）。"
+            : "Target image reference is required (e.g. registry/project/name:tag).",
+        );
         return;
       }
       const body: Record<string, unknown> = { targetImage: targetImage.trim() };
@@ -104,7 +109,7 @@ export function ActionForm({
       {modal === "scale" ? (
         <div className="form-grid">
           <div className="field">
-            <label htmlFor="act-replicas">Replicas</label>
+            <label htmlFor="act-replicas">{zh ? "副本数" : "Replicas"}</label>
             <input
               id="act-replicas"
               type="number"
@@ -118,7 +123,7 @@ export function ActionForm({
       ) : modal === "rollout" ? (
         <div className="form-grid">
           <div className="field">
-            <label htmlFor="act-img">New image *</label>
+            <label htmlFor="act-img">{zh ? "目标新镜像 *" : "New image *"}</label>
             <input
               id="act-img"
               type="text"
@@ -129,7 +134,7 @@ export function ActionForm({
             />
           </div>
           <div className="field">
-            <label htmlFor="act-strat">Strategy</label>
+            <label htmlFor="act-strat">{zh ? "发布策略" : "Strategy"}</label>
             <select id="act-strat" value={strategy} disabled={busy} onChange={(ev) => setStrategy(ev.target.value)}>
               <option value="RollingUpdate">RollingUpdate</option>
               <option value="Canary">Canary</option>
@@ -138,7 +143,7 @@ export function ActionForm({
           </div>
           {strategy === "Canary" ? (
             <div className="field">
-              <label htmlFor="act-canary">Canary traffic %</label>
+              <label htmlFor="act-canary">{zh ? "灰度流量比例 (%)" : "Canary traffic %"}</label>
               <input
                 id="act-canary"
                 type="number"
@@ -154,7 +159,7 @@ export function ActionForm({
       ) : modal === "resize" ? (
         <div className="form-grid">
           <div className="field">
-            <label htmlFor="act-it">Instance type *</label>
+            <label htmlFor="act-it">{zh ? "目标实例规格 *" : "Instance type *"}</label>
             {flavors.data && flavors.data.length > 0 ? (
               <select
                 id="act-it"
@@ -162,7 +167,7 @@ export function ActionForm({
                 disabled={busy}
                 onChange={(ev) => setInstanceType(ev.target.value)}
               >
-                <option value="">— select flavor —</option>
+                <option value="">{zh ? "— 请选择规格 —" : "— select flavor —"}</option>
                 {flavors.data.map((f) => {
                   const n = metaOf(f).name;
                   return (
@@ -184,7 +189,7 @@ export function ActionForm({
             )}
           </div>
           <div className="field">
-            <label htmlFor="act-pool">Resource pool (optional)</label>
+            <label htmlFor="act-pool">{zh ? "目标资源组（可选）" : "Resource pool (optional)"}</label>
             {pools.data && pools.data.length > 0 ? (
               <select
                 id="act-pool"
@@ -192,7 +197,7 @@ export function ActionForm({
                 disabled={busy}
                 onChange={(ev) => setResourcePool(ev.target.value)}
               >
-                <option value="">— keep current —</option>
+                <option value="">{zh ? "— 保持当前资源组 —" : "— keep current —"}</option>
                 {pools.data.map((p) => {
                   const n = metaOf(p).name;
                   return (
@@ -217,7 +222,7 @@ export function ActionForm({
       ) : (
         <div className="form-grid">
           <div className="field">
-            <label htmlFor="act-target-img">Target image *</label>
+            <label htmlFor="act-target-img">{zh ? "目标镜像 *" : "Target image *"}</label>
             <input
               id="act-target-img"
               type="text"
@@ -229,7 +234,7 @@ export function ActionForm({
             />
           </div>
           <div className="field">
-            <label htmlFor="act-reg">Registry (optional)</label>
+            <label htmlFor="act-reg">{zh ? "镜像仓库（可选）" : "Registry (optional)"}</label>
             <input
               id="act-reg"
               type="text"
@@ -240,7 +245,7 @@ export function ActionForm({
             />
           </div>
           <div className="field">
-            <label htmlFor="act-base">Base image (optional)</label>
+            <label htmlFor="act-base">{zh ? "基础镜像（可选）" : "Base image (optional)"}</label>
             <input
               id="act-base"
               type="text"
@@ -279,7 +284,8 @@ export function LogsPanel({
   name: string;
   workspace: string;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
   const [tailLines, setTailLines] = useState(200);
   const [container, setContainer] = useState("");
   const [previous, setPrevious] = useState(false);
@@ -318,7 +324,7 @@ export function LogsPanel({
     <div className="stack">
       <div className="form-grid">
         <div className="field">
-          <label htmlFor="log-tail">Tail lines</label>
+          <label htmlFor="log-tail">{zh ? "显示行数" : "Tail lines"}</label>
           <select id="log-tail" value={tailLines} onChange={(ev) => setTailLines(Number(ev.target.value))}>
             <option value={100}>100</option>
             <option value={200}>200</option>
@@ -327,23 +333,23 @@ export function LogsPanel({
           </select>
         </div>
         <div className="field">
-          <label htmlFor="log-container">Container (optional)</label>
+          <label htmlFor="log-container">{zh ? "容器名称（可选）" : "Container (optional)"}</label>
           <input
             id="log-container"
             type="text"
             value={container}
-            placeholder="default first container"
+            placeholder={zh ? "默认首个容器" : "default first container"}
             spellCheck={false}
             onChange={(ev) => setContainer(ev.target.value)}
           />
         </div>
         <div className="field">
-          <label htmlFor="log-filter">Filter lines</label>
+          <label htmlFor="log-filter">{zh ? "关键词过滤" : "Filter lines"}</label>
           <input
             id="log-filter"
             type="text"
             value={search}
-            placeholder="grep substring…"
+            placeholder={zh ? "输入关键字过滤…" : "grep substring…"}
             spellCheck={false}
             onChange={(ev) => setSearch(ev.target.value)}
           />
@@ -354,15 +360,15 @@ export function LogsPanel({
         <div className="row" style={{ gap: 10 }}>
           <label className="row" style={{ gap: 5, cursor: "pointer", fontSize: 12 }}>
             <input type="checkbox" checked={previous} onChange={(ev) => setPrevious(ev.target.checked)} />
-            <span>Previous</span>
+            <span>{zh ? "上次退出容器" : "Previous"}</span>
           </label>
           <label className="row" style={{ gap: 5, cursor: "pointer", fontSize: 12 }}>
             <input type="checkbox" checked={wrap} onChange={(ev) => setWrap(ev.target.checked)} />
-            <span>Wrap</span>
+            <span>{zh ? "自动换行" : "Wrap"}</span>
           </label>
           <label className="row" style={{ gap: 5, cursor: "pointer", fontSize: 12 }}>
             <input type="checkbox" checked={autoFollow} onChange={(ev) => setAutoFollow(ev.target.checked)} />
-            <span>Live (5s)</span>
+            <span>{zh ? "实时刷新 (5s)" : "Live (5s)"}</span>
           </label>
           {state.data?.pod ? (
             <span className="mono faint">
@@ -376,7 +382,7 @@ export function LogsPanel({
             type="button"
             className="btn btn-sm"
             disabled={!displayedText}
-            onClick={() => void copyText(displayedText, "Copied logs to clipboard")}
+            onClick={() => void copyText(displayedText, zh ? "已复制日志到剪贴板" : "Copied logs to clipboard")}
           >
             <CopyIcon />
             <span>{t("common.copy")}</span>
@@ -389,7 +395,11 @@ export function LogsPanel({
       </div>
 
       {state.error ? (
-        <Notice kind="error" message="Could not load logs." hint={errorLine(state.error)} />
+        <Notice
+          kind="error"
+          message={zh ? "无法加载容器日志" : "Could not load logs."}
+          hint={errorLine(state.error)}
+        />
       ) : (
         <pre
           className="log-screen mono"
@@ -399,11 +409,13 @@ export function LogsPanel({
           }}
         >
           {state.pending && !state.data ? (
-            "Loading logs…"
+            zh ? "正在加载日志…" : "Loading logs…"
           ) : (
             displayedText || (
               <span className="muted">
-                {search ? "(no matching log lines)" : "(no log output yet)"}
+                {search
+                  ? zh ? "（无匹配日志行）" : "(no matching log lines)"
+                  : zh ? "（暂无日志输出）" : "(no log output yet)"}
               </span>
             )
           )}

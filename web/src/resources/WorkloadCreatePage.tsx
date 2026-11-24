@@ -23,6 +23,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   createKind,
   getInventory,
+  getKind,
   listFull,
   v1CollectionPath,
   type FlavorAvailability,
@@ -117,7 +118,7 @@ function asStringArray(v: unknown): string[] {
 function defaultScopeFor(kindId: WorkloadKindId): string {
   if (kindId === "devboxes") return "devbox";
   if (kindId === "trainjobs") return "train";
-  return "inference";
+  return "infer";
 }
 
 const VOLUME_KINDS_BY_WORKLOAD: Record<
@@ -289,7 +290,9 @@ export function WorkloadCreatePage({
     const safe = <T,>(p: Promise<T>, fallback: T): Promise<T> => p.catch(() => fallback);
 
     Promise.all([
-      safe(listFull("resourcepools"), []),
+      safe(listFull("resourcepools", scope), []),
+      scope ? safe(getKind("workspaces", scope), null) : Promise.resolve(null),
+      safe(listFull("imageregistries"), []),
       safe(listFull("instancetypes"), []),
       safe(getInventory(), { cluster: "", synced: false, availability: [] }),
       safe(listFull("queues", scope), []),
@@ -305,6 +308,8 @@ export function WorkloadCreatePage({
     ]).then(
       ([
         rawPools,
+        wsObj,
+        rawRegistries,
         rawFlavors,
         invResp,
         rawQueues,
@@ -320,10 +325,19 @@ export function WorkloadCreatePage({
       ]) => {
         if (!live) return;
 
+        const wsAllowedPools = wsObj ? asStringArray(getPath(wsObj, "spec.resourcePools")) : [];
+
         const parsedPools: PoolItem[] = rawPools
           .filter((p) => {
+            const m = metaOf(p);
             const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
-            return reserved.length === 0 || !scope || reserved.includes(scope);
+            if (reserved.length > 0 && scope && !reserved.includes(scope)) return false;
+            if (wsAllowedPools.length > 0 && !wsAllowedPools.includes(m.name)) return false;
+            const modeLabel = asString(getPath(p, "spec.mode")) || "Dedicated";
+            if (modeLabel === "SharedDevBox" && kindId !== "devboxes") return false;
+            const billing = asString(getPath(p, "spec.billingMode")) || "subscription";
+            if (billing === "spot" && kindId === "inferservices") return false;
+            return true;
           })
           .map((p) => {
             const m = metaOf(p);
@@ -384,17 +398,33 @@ export function WorkloadCreatePage({
               displayName: asString(getPath(ci, "spec.displayName")) || m.name,
               image: img || m.name,
               category: asString(getPath(ci, "spec.category")),
-              recommended: getPath(ci, "spec.recommended") === true,
+              recommended:
+                getPath(ci, "spec.recommended") === true ||
+                asStringArray(getPath(ci, "spec.recommendedInstanceTypes")).length > 0,
             };
           })
           .sort((a, b) => Number(b.recommended) - Number(a.recommended));
 
+        const registryHosts = new Map<string, string>();
+        for (const r of rawRegistries) {
+          const rm = metaOf(r);
+          const host = asString(getPath(r, "spec.host"));
+          if (rm.name && host) {
+            registryHosts.set(rm.name, host.replace(/\/+$/g, ""));
+          }
+        }
+
         const parsedCustom: CustomImageItem[] = rawRepos.map((repo) => {
           const m = metaOf(repo);
-          const ref =
+          const directRef =
             asString(getPath(repo, "status.latestRef")) ||
-            asString(getPath(repo, "spec.repository")) ||
-            m.name;
+            asString(getPath(repo, "spec.repository"));
+          const regName = asString(getPath(repo, "spec.registry"));
+          const regHost = regName ? (registryHosts.get(regName) ?? "") : "";
+          const projPath = asString(getPath(repo, "spec.project")) || scope || m.name;
+          const ref =
+            directRef ||
+            (regHost ? `${regHost}/${projPath}:latest` : `${projPath}:latest`);
           return {
             name: m.name,
             ref,
@@ -480,12 +510,12 @@ export function WorkloadCreatePage({
   }, [model, modelVersions]);
 
   const endpointPath = v1CollectionPath(def.id, targetWs.trim() || "{workspace}");
-  const nameError = nameTouched ? validateName(name) : undefined;
+  const nameError = nameTouched ? validateName(name, locale) : undefined;
 
   // Build flat kp-apiserver /v1 REST JSON payload from current form state
   const buildPayload = (): { payload?: Record<string, unknown>; error?: string } => {
     const trimmedName = name.trim();
-    const nErr = validateName(trimmedName);
+    const nErr = validateName(trimmedName, locale);
     if (nErr) return { error: nErr };
     const ws = targetWs.trim();
     if (!ws) return { error: zh ? "请选择工作空间。" : "Select a workspace." };

@@ -37,7 +37,7 @@ import {
   TablePagination,
   timeAgo,
 } from "../ui";
-import { RESOURCE_BY_ID, getPath, metaOf, phaseOf } from "../resources/definitions";
+import { RESOURCE_BY_ID, getPath, metaOf, phaseOf, stripServerFields } from "../resources/definitions";
 import { ResourceCreatePage } from "../resources/ResourceCreatePage";
 import { ResourceDetailPage } from "../resources/ResourceDetailPage";
 import { PlusIcon } from "../icons";
@@ -651,9 +651,10 @@ function WorkspaceDetail({
   const applySpecPatch = (patch: Record<string, unknown>, label: string) => {
     const base = doc.data;
     if (!base) return;
+    const clean = stripServerFields(base.manifest);
     const updated: Record<string, unknown> = {
-      ...base.manifest,
-      spec: { ...(base.manifest.spec as Record<string, unknown> | undefined), ...patch },
+      ...clean,
+      spec: { ...(clean.spec as Record<string, unknown> | undefined), ...patch },
     };
     save.run(label, updated);
   };
@@ -759,16 +760,27 @@ function WorkspaceDetail({
   };
 
   const saveLimits = () => {
+    setFormError("");
     const parseCSV = (raw: string) =>
       raw
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-    const parseOptNum = (raw: string): number | undefined => {
+    const parseIntQuota = (
+      raw: string,
+      labelZh: string,
+      labelEn: string,
+      min = 0,
+    ): { val?: number; err?: string } => {
       const trimmed = raw.trim();
-      if (!trimmed) return undefined;
+      if (!trimmed) return { val: undefined };
       const n = Number(trimmed);
-      return Number.isNaN(n) ? undefined : n;
+      if (!Number.isInteger(n) || n < min) {
+        return {
+          err: zh ? `${labelZh} 必须为 >= ${min} 的整数` : `${labelEn} must be an integer >= ${min}`,
+        };
+      }
+      return { val: n };
     };
 
     const network: WorkspaceNetworkSpec = {
@@ -776,17 +788,24 @@ function WorkspaceDetail({
       egressAllowCIDRs: parseCSV(egressAllowCIDRs),
       egressAllowDomains: parseCSV(egressAllowDomains),
       egressDenyCIDRs: parseCSV(egressDenyCIDRs),
-      isolateCrossWorkspace: canEditPlatformPolicy ? isolateCrossWorkspace : (spec?.network?.isolateCrossWorkspace !== false),
-      gatewayAccessMode: canEditPlatformPolicy ? gatewayAccessMode : (spec?.network?.gatewayAccessMode ?? "Shared"),
+      isolateCrossWorkspace: canEditPlatformPolicy
+        ? isolateCrossWorkspace
+        : spec?.network?.isolateCrossWorkspace !== false,
+      gatewayAccessMode: canEditPlatformPolicy
+        ? gatewayAccessMode
+        : spec?.network?.gatewayAccessMode ?? "Shared",
       ingressAllowCIDRs: parseCSV(ingressAllowCIDRs),
       ingressDenyCIDRs: parseCSV(ingressDenyCIDRs),
     };
+
+    const nextReg = imageRegistry.trim();
+    const regPatch = nextReg ? nextReg : spec?.imageRegistry ? null : undefined;
 
     if (!canEditPlatformPolicy) {
       applySpecPatch(
         {
           displayName: displayName.trim() || workspace,
-          imageRegistry: imageRegistry.trim() || undefined,
+          ...(regPatch !== undefined ? { imageRegistry: regPatch } : {}),
           network,
         },
         `updated profile and network policy for ${workspace}`,
@@ -794,24 +813,39 @@ function WorkspaceDetail({
       return;
     }
 
-    const quota: Record<string, number> = {};
-    const gpuH = parseOptNum(maxGPUHours);
-    if (gpuH !== undefined) quota.maxGPUHoursPerMonth = gpuH;
-    const stor = parseOptNum(maxStorage);
-    if (stor !== undefined) quota.maxStorageGiB = stor;
-    const jobs = parseOptNum(maxJobs);
-    if (jobs !== undefined) quota.maxConcurrentJobs = jobs;
-    const sbx = parseOptNum(maxSandboxes);
-    if (sbx !== undefined) quota.maxSandboxConcurrency = sbx;
-    const dedGw = parseOptNum(maxDedicatedGateways);
-    if (dedGw !== undefined) quota.maxDedicatedGateways = dedGw;
+    const gpuHRes = parseIntQuota(maxGPUHours, "月度 GPU 时长上限", "Max GPU hours / mo", 0);
+    const storRes = parseIntQuota(maxStorage, "存储容量上限 (GiB)", "Max storage GiB", 0);
+    const jobsRes = parseIntQuota(maxJobs, "最大并发任务数", "Max concurrent jobs", 0);
+    const sbxRes = parseIntQuota(maxSandboxes, "最大沙箱并发数", "Max sandboxes", 0);
+    const dedGwRes = parseIntQuota(maxDedicatedGateways, "独占网关数量上限", "Max dedicated gateways", -1);
+    const firstErr = gpuHRes.err || storRes.err || jobsRes.err || sbxRes.err || dedGwRes.err;
+    if (firstErr) {
+      setFormError(firstErr);
+      return;
+    }
+
+    const quota: Record<string, number | null> = {};
+    const prevQuota = spec?.quota;
+    const setQuotaField = (key: keyof NonNullable<WorkspaceSpec["quota"]>, val: number | undefined) => {
+      if (val !== undefined) {
+        quota[key] = val;
+      } else if (prevQuota?.[key] !== undefined && prevQuota?.[key] !== 0) {
+        // Explicit null clears fields previously owned by kp-apiserver under SSA.
+        quota[key] = null;
+      }
+    };
+    setQuotaField("maxGPUHoursPerMonth", gpuHRes.val);
+    setQuotaField("maxStorageGiB", storRes.val);
+    setQuotaField("maxConcurrentJobs", jobsRes.val);
+    setQuotaField("maxSandboxConcurrency", sbxRes.val);
+    setQuotaField("maxDedicatedGateways", dedGwRes.val);
 
     applySpecPatch(
       {
         displayName: displayName.trim() || workspace,
         resourcePools: parseCSV(resourcePools),
         storagePools: parseCSV(storagePools),
-        imageRegistry: imageRegistry.trim() || undefined,
+        ...(regPatch !== undefined ? { imageRegistry: regPatch } : {}),
         network,
         quota,
       },
@@ -832,6 +866,8 @@ function WorkspaceDetail({
     spec?.quota?.maxGPUHoursPerMonth ? `${spec.quota.maxGPUHoursPerMonth} GPU·h` : "",
     spec?.quota?.maxConcurrentJobs ? `${spec.quota.maxConcurrentJobs} jobs` : "",
     spec?.quota?.maxStorageGiB ? `${spec.quota.maxStorageGiB} GiB` : "",
+    spec?.quota?.maxSandboxConcurrency ? `${spec.quota.maxSandboxConcurrency} sbx` : "",
+    spec?.quota?.maxDedicatedGateways ? `${spec.quota.maxDedicatedGateways} gw` : "",
   ]
     .filter(Boolean)
     .join(" · ");

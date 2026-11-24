@@ -448,8 +448,11 @@ function UserCreatePage({
   const [formError, setFormError] = useState("");
 
   const availableWorkspaces = useMemo(
-    () => fleet.allWorkspaces.map((w) => w.name),
-    [fleet.allWorkspaces],
+    () =>
+      Array.from(
+        new Set([...fleet.allWorkspaces.map((w) => w.name), ...selectedWorkspaces]),
+      ).filter(Boolean),
+    [fleet.allWorkspaces, selectedWorkspaces],
   );
 
   const resolvedWorkspaces = useMemo(() => {

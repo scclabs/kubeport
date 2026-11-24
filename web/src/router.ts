@@ -14,6 +14,7 @@ export interface Route {
   view: "overview" | "resource" | "users" | "workspace" | "metering" | "settings";
   workspace?: string;
   tab?: string;
+  inspect?: string;
 }
 
 export function parseRoute(hash: string): Route {
@@ -24,6 +25,7 @@ export function parseRoute(hash: string): Route {
   const [head, second] = pathOnly.split("/");
   const params = new URLSearchParams(query);
   const scoped = params.get("workspace") || undefined;
+  const inspect = params.get("name") || undefined;
 
   switch (head) {
     case "":
@@ -51,6 +53,7 @@ export function parseRoute(hash: string): Route {
         view: "resource",
         tab: decodeURIComponent(head),
         workspace: scoped,
+        ...(inspect ? { inspect } : {}),
       };
   }
 }
@@ -58,8 +61,13 @@ export function parseRoute(hash: string): Route {
 export function href(route: Route): string {
   const scope = route.workspace ? `?workspace=${encodeURIComponent(route.workspace)}` : "";
   switch (route.view) {
-    case "resource":
-      return `#/${encodeURIComponent(route.tab ?? "devboxes")}${scope}`;
+    case "resource": {
+      const qp = new URLSearchParams();
+      if (route.workspace) qp.set("workspace", route.workspace);
+      if (route.inspect) qp.set("name", route.inspect);
+      const qs = qp.toString();
+      return `#/${encodeURIComponent(route.tab ?? "devboxes")}${qs ? `?${qs}` : ""}`;
+    }
     case "users":
       return "#/users" + scope;
     case "workspace":

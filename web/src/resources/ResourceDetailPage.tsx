@@ -22,6 +22,7 @@ import {
   metaOf,
   phaseOf,
   poolMetrics,
+  stripServerFields,
   type ActionModalKind,
   type ResourceDef,
 } from "./definitions";
@@ -29,21 +30,7 @@ import { ActionForm, LogsPanel } from "./InspectDrawer";
 
 type DetailTab = "overview" | "edit" | "logs";
 
-function stripServerFields(obj: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...obj };
-  delete out.status;
-  if (out.metadata && typeof out.metadata === "object" && !Array.isArray(out.metadata)) {
-    const m = { ...(out.metadata as Record<string, unknown>) };
-    delete m.managedFields;
-    delete m.resourceVersion;
-    delete m.uid;
-    delete m.generation;
-    delete m.creationTimestamp;
-    delete m.selfLink;
-    out.metadata = m;
-  }
-  return out;
-}
+export { stripServerFields };
 
 export function ResourceDetailPage({
   def,
@@ -132,11 +119,15 @@ export function ResourceDetailPage({
     try {
       parsed = JSON.parse(jsonText);
     } catch (err) {
-      setJsonError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      setJsonError(
+        zh
+          ? `JSON 格式错误：${err instanceof Error ? err.message : String(err)}`
+          : `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
       return;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setJsonError("Manifest must be a JSON object.");
+      setJsonError(zh ? "Manifest 必须为 JSON 对象。" : "Manifest must be a JSON object.");
       return;
     }
     const doc = parsed as Record<string, unknown>;
@@ -252,7 +243,9 @@ export function ResourceDetailPage({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => void copyText(cliCommand, "Copied kpctl command")}
+            onClick={() =>
+              void copyText(cliCommand, zh ? "已复制 kpctl 命令" : "Copied kpctl command")
+            }
             title={cliCommand}
           >
             <CopyIcon />
@@ -320,10 +313,18 @@ export function ResourceDetailPage({
       <div className="ve-create-scroll">
         <div className="ve-create-shell">
           {runAction.error ? (
-            <Notice kind="error" message="Action failed." hint={errorLine(runAction.error)} />
+            <Notice
+              kind="error"
+              message={zh ? "操作执行失败" : "Action failed."}
+              hint={errorLine(runAction.error)}
+            />
           ) : null}
           {remove.error ? (
-            <Notice kind="error" message="Delete failed." hint={errorLine(remove.error)} />
+            <Notice
+              kind="error"
+              message={zh ? "删除失败" : "Delete failed."}
+              hint={errorLine(remove.error)}
+            />
           ) : null}
 
           {tab === "overview" ? (
@@ -348,7 +349,9 @@ export function ResourceDetailPage({
                   <button
                     type="button"
                     className="ve-link-action"
-                    onClick={() => void copyText(JSON.stringify(obj, null, 2), "Copied full JSON")}
+                    onClick={() =>
+                      void copyText(JSON.stringify(obj, null, 2), zh ? "已复制完整 JSON" : "Copied full JSON")
+                    }
                   >
                     <CopyIcon />
                     <span>{t("drawer.copyJson")}</span>
@@ -377,7 +380,7 @@ export function ResourceDetailPage({
                     </span>
                   </div>
                   <div className="ve-detail-kv-item">
-                    <span className="ve-detail-kv-label">API Version</span>
+                    <span className="ve-detail-kv-label">{zh ? "API 版本" : "API Version"}</span>
                     <span className="ve-detail-kv-value mono">{def.apiVersion}</span>
                   </div>
                   {def.columns.map((col) => (
@@ -568,6 +571,166 @@ export function ResourceDetailPage({
                         <div className="muted" style={{ marginTop: 4, fontSize: 13 }}>{description}</div>
                       </div>
                     ) : null}
+                  </section>
+                );
+              })() : null}
+
+              {/* SSHGateway Configuration, Service & Source-Range ACL Summary */}
+              {def.id === "sshgateways" ? (() => {
+                const tenancyMode = String(getPath(obj, "spec.tenancyMode") ?? "Shared") || "Shared";
+                const dedicatedWs = String(getPath(obj, "spec.workspace") ?? "");
+                const tier = String(getPath(obj, "spec.tier") ?? "");
+                const billingMode = String(getPath(obj, "spec.billingMode") ?? "");
+                const host = String(getPath(obj, "spec.host") ?? "");
+                const listenPort = Number(getPath(obj, "spec.listenPort") ?? 22) || 22;
+                const portRange = String(getPath(obj, "spec.portRange") ?? "30000-40000");
+                const svcType = String(getPath(obj, "spec.serviceType") ?? "LoadBalancer");
+                const trafficPolicy = String(getPath(obj, "spec.externalTrafficPolicy") ?? "Local");
+                const proxyProto = getPath(obj, "spec.proxyProtocol") === true;
+                const svcName = String(getPath(obj, "status.serviceName") ?? "");
+                const aclCm = String(getPath(obj, "status.aclConfigMap") ?? "");
+                const activeConns = Number(getPath(obj, "status.activeConnections") ?? 0) || 0;
+                const allocatedPorts = Number(getPath(obj, "status.allocatedPorts") ?? 0) || 0;
+                const effSrc = Array.isArray(getPath(obj, "status.effectiveSourceRanges"))
+                  ? (getPath(obj, "status.effectiveSourceRanges") as unknown[]).map(String).filter(Boolean)
+                  : [];
+                return (
+                  <section className="ve-create-section">
+                    <h3 className="ve-create-section-title">
+                      {zh ? "SSH 网关配置与数据面状态" : "SSH Gateway Configuration & Data-Plane Status"}
+                    </h3>
+                    <div className="ve-detail-kv-grid" style={{ marginBottom: 14 }}>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "部署模式与计费" : "Tenancy & Billing"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          <Pill
+                            label={tenancyMode === "Dedicated" ? (zh ? `独占 · ${dedicatedWs}` : `Dedicated · ${dedicatedWs}`) : (zh ? "共享网关" : "Shared")}
+                            tone={tenancyMode === "Dedicated" ? "degraded" : "live"}
+                          />
+                          {tenancyMode === "Dedicated" ? (
+                            <Pill label={`${tier || "dedicated-ssh"} · ${billingMode || "subscription"} (gateway-hour)`} />
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "对外接入端点" : "Endpoint & Port Range"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {host ? `${host}:${listenPort}` : "—"} · {portRange}
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "Service / 流量策略" : "Service & Traffic Policy"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          <Pill label={`${svcType} · ${trafficPolicy}`} />
+                          {proxyProto ? <Pill label="PROXY protocol v2" tone="live" /> : null}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "物化 Service / ACL ConfigMap" : "Materialized Service / ACL"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {svcName || "—"}{aclCm ? ` · ${aclCm}` : ""}
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "已分配端口 / 活跃连接" : "Allocated Ports / Connections"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {allocatedPorts} · {activeConns}
+                        </span>
+                      </div>
+                    </div>
+                    {effSrc.length > 0 ? (
+                      <div>
+                        <span className="ve-detail-kv-label">{zh ? "生效入站源 IP 白名单" : "Effective Source IP Ranges"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {effSrc.map((c) => <Pill key={c} label={c} tone="live" />)}
+                        </div>
+                      </div>
+                    ) : null}
+                  </section>
+                );
+              })() : null}
+
+              {/* SSHRoute Public Address & Client-IP ACL Summary */}
+              {def.id === "sshroutes" ? (() => {
+                const gwName = String(getPath(obj, "status.gatewayName") ?? getPath(obj, "spec.gatewayRef") ?? "") || "auto";
+                const host = String(getPath(obj, "status.host") ?? getPath(obj, "spec.hostname") ?? "");
+                const pubPort = getPath(obj, "status.port") ?? getPath(obj, "spec.publicPort");
+                const url = String(getPath(obj, "status.url") ?? "") || (host ? (pubPort ? `${host}:${String(pubPort)}` : host) : "");
+                const targetKind = String(getPath(obj, "spec.targetKind") ?? "devbox");
+                const targetName = String(getPath(obj, "spec.targetName") ?? "");
+                const targetPort = Number(getPath(obj, "spec.targetPort") ?? 22) || 22;
+                const protocol = String(getPath(obj, "spec.protocol") ?? "tcp");
+                const authMode = String(getPath(obj, "spec.authMode") ?? "public-key");
+                const effAllow = Array.isArray(getPath(obj, "status.effectiveClientAllowCIDRs"))
+                  ? (getPath(obj, "status.effectiveClientAllowCIDRs") as unknown[]).map(String).filter(Boolean)
+                  : [];
+                const effDeny = Array.isArray(getPath(obj, "status.effectiveClientDenyCIDRs"))
+                  ? (getPath(obj, "status.effectiveClientDenyCIDRs") as unknown[]).map(String).filter(Boolean)
+                  : [];
+                return (
+                  <section className="ve-create-section">
+                    <h3 className="ve-create-section-title">
+                      {zh ? "SSH 路由接入地址与来源 IP 控制" : "SSH Route Endpoint & Client-IP ACL"}
+                    </h3>
+                    <div className="ve-detail-kv-grid" style={{ marginBottom: 14 }}>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "公网接入地址" : "Public Endpoint"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <span className="ve-detail-kv-value mono">{url || "—"}</span>
+                          {url ? (
+                            <button
+                              type="button"
+                              className="row-copy-btn"
+                              title={t("common.copy")}
+                              onClick={() => void copyText(url, `${t("common.copy")}: "${url}"`)}
+                            >
+                              <CopyIcon />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "关联网关" : "Resolved Gateway"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <Pill label={gwName} tone="live" />
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "后端目标" : "Backend Target"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {targetKind}/{targetName}:{targetPort}
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "协议 / 认证" : "Protocol & Auth"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <Pill label={protocol} />
+                          <Pill label={authMode} tone="ready" />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="ve-detail-kv-grid">
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "生效允许来源 IP" : "Effective Allow CIDRs"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {effAllow.length > 0 ? (
+                            effAllow.map((c) => <Pill key={c} label={c} tone="ready" />)
+                          ) : (
+                            <span className="muted">{zh ? "不限（除黑名单外）" : "Any (except denied)"}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "生效拒绝来源 IP" : "Effective Deny CIDRs"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {effDeny.length > 0 ? (
+                            effDeny.map((c) => <Pill key={c} label={c} tone="degraded" />)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   </section>
                 );
               })() : null}
@@ -785,9 +948,9 @@ export function ResourceDetailPage({
                     <table className="mac-table">
                       <thead>
                         <tr>
-                          <th>Type</th>
-                          <th>Status</th>
-                          <th>Reason / Message</th>
+                          <th>{zh ? "类型" : "Type"}</th>
+                          <th>{zh ? "状态" : "Status"}</th>
+                          <th>{zh ? "原因 / 详情" : "Reason / Message"}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -875,7 +1038,11 @@ export function ResourceDetailPage({
               </div>
               {jsonError ? <Notice kind="error" message={jsonError} /> : null}
               {saveEdit.error ? (
-                <Notice kind="error" message="Apply failed." hint={errorLine(saveEdit.error)} />
+                <Notice
+                  kind="error"
+                  message={zh ? "保存应用失败" : "Apply failed."}
+                  hint={errorLine(saveEdit.error)}
+                />
               ) : null}
               <textarea
                 className="code-area mono"

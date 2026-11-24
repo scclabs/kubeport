@@ -68,6 +68,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "blue", glyph: <CodeBoxGlyph /> };
     case "trainjobs":
     case "trainingjobs":
+    case "training":
       return { color: "indigo", glyph: <TargetRingGlyph /> };
     case "traingroups":
     case "trainjobgroups":
@@ -129,6 +130,7 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "blue", glyph: <ShieldCheckGlyph /> };
     case "metering":
     case "usagerecords":
+    case "billingrules":
       return { color: "amber", glyph: <MonitorWaveGlyph /> };
     case "gateway":
     case "sshgateways":

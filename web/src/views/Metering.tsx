@@ -878,7 +878,7 @@ function InstanceSpecDrawer({
               />
               <span>{t("pricing.isResourceSpecLabel")}</span>
             </label>
-            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            <div className="field-hint">
               {t("pricing.isResourceSpecHelp")}
             </div>
           </div>

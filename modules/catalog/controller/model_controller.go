@@ -205,6 +205,15 @@ func (r *ModelVersionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if (ns == wellknown.SystemNamespace && v.Namespace != wellknown.SystemNamespace) || ns != v.Namespace {
+		v.Status.Phase = phaseInvalid
+		kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message:            fmt.Sprintf("cannot create catalog resources in namespace %q from %q", ns, v.Namespace),
+			ObservedGeneration: v.Generation,
+		})
+		return ctrl.Result{}, r.writeModelVersionStatus(ctx, &v, base)
+	}
 
 	if v.Spec.SourceType == catalogv1alpha1.SourceSharedVolume {
 		var sv storagev1alpha1.SharedVolume
@@ -252,6 +261,7 @@ func (r *ModelVersionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		ns, claimName, string(v.Spec.SourceType), v.Spec.Source, v.Spec.Revision,
 		catalogpack.ModelMountPath(&v),
 	)
+	pod.Annotations = map[string]string{wellknown.AnnotationMaterializedDigest: digest}
 	var cur corev1.Pod
 	err = r.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
 	if apierrors.IsNotFound(err) {
@@ -268,6 +278,12 @@ func (r *ModelVersionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("get puller pod: %w", err)
+	}
+	if isPullerPodStale(&cur, digest, string(v.Spec.SourceType), v.Spec.Source, v.Spec.Revision) {
+		if delErr := kubeutil.DeleteIfExists(ctx, r.Client, &cur); delErr != nil {
+			return ctrl.Result{}, fmt.Errorf("delete stale puller pod: %w", delErr)
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
 	switch cur.Status.Phase {
@@ -361,4 +377,28 @@ func atLeast(a, b int32) int32 {
 		return a
 	}
 	return b
+}
+
+func isPullerPodStale(pod *corev1.Pod, digest, sourceType, source, revision string) bool {
+	if pod == nil {
+		return false
+	}
+	if got := pod.Annotations[wellknown.AnnotationMaterializedDigest]; got != "" {
+		return got != digest
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return true
+	}
+	var gotType, gotSource, gotRev string
+	for _, e := range pod.Spec.Containers[0].Env {
+		switch e.Name {
+		case "KP_SOURCE_TYPE":
+			gotType = e.Value
+		case "KP_SOURCE":
+			gotSource = e.Value
+		case "KP_REVISION":
+			gotRev = e.Value
+		}
+	}
+	return gotType != sourceType || gotSource != source || gotRev != revision
 }

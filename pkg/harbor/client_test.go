@@ -116,18 +116,24 @@ func TestEnsureProjectMissingAfterCreateReturnsError(t *testing.T) {
 
 func TestRobotSecretAndPrefix(t *testing.T) {
 	var createdName string
+	var createdDuration any
+	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2.0/projects/acme":
+			_ = json.NewEncoder(w).Encode(Project{ProjectID: 5, Name: "acme"})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2.0/robots":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			createdName, _ = body["name"].(string)
+			createdDuration = body["duration"]
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":     9,
 				"name":   "robot$acme+" + createdName,
 				"secret": "harbor-v2-secret",
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2.0/robots"):
+			gotQuery = r.URL.Query().Get("q")
 			_ = json.NewEncoder(w).Encode([]RobotAccount{
 				{ID: 9, Name: "robot$acme+puller"},
 			})
@@ -148,6 +154,9 @@ func TestRobotSecretAndPrefix(t *testing.T) {
 	if createdName != "puller" {
 		t.Fatalf("created short name = %q, want puller", createdName)
 	}
+	if createdDuration != float64(-1) {
+		t.Fatalf("created duration = %v, want -1", createdDuration)
+	}
 	if robot.Token != "harbor-v2-secret" {
 		t.Fatalf("robot.Token = %q, want harbor-v2-secret", robot.Token)
 	}
@@ -158,5 +167,65 @@ func TestRobotSecretAndPrefix(t *testing.T) {
 	}
 	if found == nil || found.ID != 9 {
 		t.Fatalf("FindRobot = %+v, want ID 9", found)
+	}
+	if gotQuery != "Level=project,ProjectID=5" {
+		t.Fatalf("FindRobot q = %q, want Level=project,ProjectID=5", gotQuery)
+	}
+}
+
+func TestSetQuotaPreservesPublicFlagAndCurrentUserProbe(t *testing.T) {
+	var projectUpdated bool
+	var postCalled bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2.0/projects/pub":
+			_ = json.NewEncoder(w).Encode(Project{ProjectID: 11, Name: "pub", Metadata: map[string]string{"public": "true"}})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v2.0/projects/pub":
+			projectUpdated = true
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2.0/quotas":
+			_ = json.NewEncoder(w).Encode([]harborQuota{{ID: 3}})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v2.0/quotas/3":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2.0/projects/errproj":
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2.0/projects":
+			postCalled = true
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2.0/users/current":
+			user, pass, ok := r.BasicAuth()
+			if !ok || user != "admin" || pass != "secret" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"username": "admin"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(Config{Host: srv.URL, Username: "admin", Password: "secret"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := c.SetQuota(context.Background(), "pub", 1<<30); err != nil {
+		t.Fatalf("SetQuota: %v", err)
+	}
+	if projectUpdated {
+		t.Fatal("SetQuota overwrote existing public=true project visibility metadata")
+	}
+	if _, err := c.EnsureProject(context.Background(), Project{Name: "errproj"}); err == nil {
+		t.Fatal("EnsureProject should propagate 401 instead of POSTing")
+	}
+	if postCalled {
+		t.Fatal("EnsureProject must not POST when GET returns non-404 error")
+	}
+	if err := c.CurrentUser(context.Background()); err != nil {
+		t.Fatalf("CurrentUser valid creds: %v", err)
+	}
+	bad, _ := New(Config{Host: srv.URL, Username: "admin", Password: "wrong"})
+	if err := bad.CurrentUser(context.Background()); err == nil {
+		t.Fatal("expected CurrentUser with wrong password to fail")
 	}
 }

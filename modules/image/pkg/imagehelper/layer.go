@@ -16,7 +16,6 @@ package imagehelper
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -48,16 +47,42 @@ type Options struct {
 // DefaultExcludes are the pseudo-filesystems that must never enter a layer.
 var DefaultExcludes = []string{"/proc", "/sys", "/dev", "/run", "/tmp/.X11-unix"}
 
-// LayerFromDir tars dir into a gzip layer.
-//
-// The walk is the snapshot and commit implementation: both copy an existing
-// filesystem, so both go through here with a different root and a different
-// history comment. Hard links are preserved as hard links and devices are
-// skipped — a layer that names a device node cannot be run by a non-privileged
-// container, and the runtime recreates the ones it needs.
-func LayerFromDir(ctx context.Context, dir string, opts Options) (compressed []byte, diffID string, err error) {
-	var raw bytes.Buffer
-	tw := tar.NewWriter(&raw)
+type countingWriter struct {
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	if c.n+int64(len(p)) > maxLayerBytes {
+		return 0, fmt.Errorf("compressed layer exceeded %d-byte limit", maxLayerBytes)
+	}
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
+// LayerFromDirFile streams dir through tar+gzip directly into a temporary file,
+// computing both the uncompressed diffID and the compressed blob digest/size
+// without holding the archive in memory. Caller owns removing tmpPath.
+func LayerFromDirFile(ctx context.Context, dir string, opts Options) (tmpPath, diffID, blobDigest string, size int64, err error) {
+	tmpFile, err := os.CreateTemp("", "kp-layer-*.tar.gz")
+	if err != nil {
+		return "", "", "", 0, fmt.Errorf("create temp layer: %w", err)
+	}
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpFile.Name())
+	}
+
+	gzHasher := sha256.New()
+	var gzCount countingWriter
+	gzOut := io.MultiWriter(tmpFile, gzHasher, &gzCount)
+	zw, err := gzip.NewWriterLevel(gzOut, gzip.BestSpeed)
+	if err != nil {
+		cleanup()
+		return "", "", "", 0, err
+	}
+
+	diffHasher := sha256.New()
+	tw := tar.NewWriter(io.MultiWriter(diffHasher, zw))
 	seen := map[fileKey]string{}
 	excludes := append(append([]string{}, DefaultExcludes...), opts.Exclude...)
 
@@ -100,34 +125,42 @@ func LayerFromDir(ctx context.Context, dir string, opts Options) (compressed []b
 	})
 	if walkErr != nil {
 		_ = tw.Close()
-		return nil, "", walkErr
+		_ = zw.Close()
+		cleanup()
+		return "", "", "", 0, walkErr
 	}
 	if err := tw.Close(); err != nil {
-		return nil, "", err
+		_ = zw.Close()
+		cleanup()
+		return "", "", "", 0, err
+	}
+	if err := zw.Close(); err != nil {
+		cleanup()
+		return "", "", "", 0, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpFile.Name())
+		return "", "", "", 0, err
 	}
 
-	// The diff id is the digest of the *uncompressed* tar, and the registry
-	// blob digest is of the gzip. Both are needed and they are not the same
-	// value; storing only one produces an image that pulls and fails to start.
-	rawSum := sha256.Sum256(raw.Bytes())
-	diffID = "sha256:" + hex.EncodeToString(rawSum[:])
+	diffID = "sha256:" + hex.EncodeToString(diffHasher.Sum(nil))
+	blobDigest = "sha256:" + hex.EncodeToString(gzHasher.Sum(nil))
+	return tmpFile.Name(), diffID, blobDigest, gzCount.n, nil
+}
 
-	var gz bytes.Buffer
-	zw, err := gzip.NewWriterLevel(&gz, gzip.BestSpeed)
+// LayerFromDir tars dir into a gzip layer in memory. Prefer LayerFromDirFile
+// for large snapshots/commits to avoid memory pressure.
+func LayerFromDir(ctx context.Context, dir string, opts Options) (compressed []byte, diffID string, err error) {
+	tmpPath, diffID, _, _, err := LayerFromDirFile(ctx, dir, opts)
 	if err != nil {
 		return nil, "", err
 	}
-	if _, err := io.Copy(zw, &raw); err != nil {
-		_ = zw.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
+	compressed, err = os.ReadFile(tmpPath)
+	if err != nil {
 		return nil, "", err
 	}
-	if err := zw.Close(); err != nil {
-		return nil, "", err
-	}
-	if int64(gz.Len()) > maxLayerBytes {
-		return nil, "", fmt.Errorf("layer is %d bytes compressed, over the %d-byte limit", gz.Len(), maxLayerBytes)
-	}
-	return gz.Bytes(), diffID, nil
+	return compressed, diffID, nil
 }
 
 // fileKey identifies a hard-linked inode.

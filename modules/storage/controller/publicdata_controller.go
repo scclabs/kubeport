@@ -87,7 +87,7 @@ func (r *ObjectMountReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	var sec corev1.Secret
 	err := r.Get(ctx, client.ObjectKey{
-		Namespace: wellknown.WorkspaceNamespace(om.Spec.Workspace),
+		Namespace: om.Namespace,
 		Name:      om.Spec.CredentialSecretRef,
 	}, &sec)
 	if apierrors.IsNotFound(err) {
@@ -210,7 +210,14 @@ func (r *PublicDataReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		return ctrl.Result{RequeueAfter: requeueStorage}, r.writeStatus(ctx, &pd, base)
 	}
-	pd.Status.Phase = wellknown.PhaseRunning
+	pd.Status.Phase = wellknown.PhaseStarting
+	if existing.Status.Phase == corev1.PodPending || existing.Status.Phase == "" {
+		pd.Status.Phase = wellknown.PhasePending
+	}
+	kubeutil.SetCondition(&pd.Status.Conditions, &metav1.Condition{
+		Type: condSyncing, Status: metav1.ConditionFalse, Reason: "Syncing",
+		Message: "waiting for sync pod " + existing.Name + " to complete", ObservedGeneration: pd.Generation,
+	})
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, r.writeStatus(ctx, &pd, base)
 }
 

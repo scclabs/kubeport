@@ -17,7 +17,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -160,9 +162,11 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 	}
 
+	var poolObj *workspacev1alpha1.ResourcePool
 	if q.Spec.ResourcePool != "" {
 		var pool workspacev1alpha1.ResourcePool
 		if err := r.Get(ctx, client.ObjectKey{Name: q.Spec.ResourcePool}, &pool); err == nil {
+			poolObj = &pool
 			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, ""); vErr != nil {
 				q.Status.State = "Invalid"
 				kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
@@ -184,17 +188,37 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if q.Spec.ResourcePool != "" {
 		flavor = q.Spec.ResourcePool
 	}
-	cq := tenancy.ClusterQueueWithCohort(&q, q.Name, flavor, cohort, cohortLabel)
-	if err := r.applyUnstructured(ctx, cq); err != nil {
+	if r.hasKind(tenancy.ResourceFlavorGVK) {
+		var nodeLabels map[string]string
+		if poolObj != nil {
+			nodeLabels = poolObj.Spec.NodeSelector
+		}
+		rf := tenancy.ResourceFlavor(flavor, q.Spec.ResourcePool, nodeLabels)
+		if _, err := r.applyUnstructured(ctx, rf); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	qProj := q
+	if qProj.Spec.Workspace == "" {
+		qProj.Spec.Workspace = wsName
+	}
+	cq := tenancy.ClusterQueueWithCohort(&qProj, q.Name, flavor, cohort, cohortLabel)
+	liveCQ, err := r.applyUnstructured(ctx, cq)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	lq := tenancy.LocalQueue(&q, q.Namespace)
-	if err := r.applyUnstructured(ctx, lq); err != nil {
+	lq := tenancy.LocalQueue(&qProj, q.Namespace)
+	if _, err := r.applyUnstructured(ctx, lq); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	q.Status.State = tenancy.QueueState(suspended, q.Status.AdmittedGPU, q.Status.PendingJobs)
+	runningJobs, pendingJobs, admittedGPU := tenancy.ExtractClusterQueueStatus(liveCQ)
+	q.Status.RunningJobs = runningJobs
+	q.Status.PendingJobs = pendingJobs
+	q.Status.AdmittedGPU = admittedGPU
+	q.Status.State = tenancy.QueueState(suspended, admittedGPU, pendingJobs)
 	q.Status.ObservedGeneration = q.Generation
 	kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
 		Type:               condProjected,
@@ -206,35 +230,56 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{}, r.writeStatus(ctx, &q, base)
 }
 
-// kueueInstalled reports whether the Kueue CRDs are served.
-func (r *QueueReconciler) kueueInstalled() bool {
+// hasKind reports whether a specific Kueue GVK is served by the cluster.
+func (r *QueueReconciler) hasKind(gvk schema.GroupVersionKind) bool {
 	if r.RESTMapper == nil {
 		return false
 	}
-	_, err := r.RESTMapper.RESTMapping(tenancy.ClusterQueueGVK.GroupKind(), tenancy.ClusterQueueGVK.Version)
+	_, err := r.RESTMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 	return err == nil
 }
 
-// applyUnstructured creates or updates the spec of an unstructured object.
-func (r *QueueReconciler) applyUnstructured(ctx context.Context, obj *unstructured.Unstructured) error {
+// kueueInstalled reports whether the Kueue CRDs are served.
+func (r *QueueReconciler) kueueInstalled() bool {
+	return r.hasKind(tenancy.ClusterQueueGVK)
+}
+
+// applyUnstructured creates or updates the spec/metadata of an unstructured object
+// only when the desired fields drift, and returns the live cluster object.
+func (r *QueueReconciler) applyUnstructured(ctx context.Context, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	var cur unstructured.Unstructured
 	cur.SetGroupVersionKind(obj.GroupVersionKind())
 	err := r.Get(ctx, client.ObjectKeyFromObject(obj), &cur)
 	if apierrors.IsNotFound(err) {
-		if err := r.Create(ctx, obj); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create %s %s: %w", obj.GetKind(), obj.GetName(), err)
+		if err := r.Create(ctx, obj); err != nil {
+			if !apierrors.IsAlreadyExists(err) {
+				return nil, fmt.Errorf("create %s %s: %w", obj.GetKind(), obj.GetName(), err)
+			}
+			if getErr := r.Get(ctx, client.ObjectKeyFromObject(obj), &cur); getErr != nil {
+				return nil, fmt.Errorf("get existing %s %s: %w", obj.GetKind(), obj.GetName(), getErr)
+			}
+			return &cur, nil
 		}
-		return nil
+		return obj, nil
 	}
 	if err != nil {
-		return fmt.Errorf("get %s %s: %w", obj.GetKind(), obj.GetName(), err)
+		return nil, fmt.Errorf("get %s %s: %w", obj.GetKind(), obj.GetName(), err)
 	}
 	want, _, _ := unstructured.NestedMap(obj.Object, "spec")
-	cur.Object["spec"] = want
-	if err := r.Update(ctx, &cur); err != nil {
-		return fmt.Errorf("update %s %s: %w", obj.GetKind(), obj.GetName(), err)
+	if apiequality.Semantic.DeepEqual(cur.Object["spec"], want) &&
+		maps.Equal(cur.GetLabels(), obj.GetLabels()) &&
+		maps.Equal(cur.GetAnnotations(), obj.GetAnnotations()) {
+		return &cur, nil
 	}
-	return nil
+	cur.Object["spec"] = want
+	cur.SetLabels(maps.Clone(obj.GetLabels()))
+	if anns := obj.GetAnnotations(); len(anns) > 0 || len(cur.GetAnnotations()) > 0 {
+		cur.SetAnnotations(maps.Clone(anns))
+	}
+	if err := r.Update(ctx, &cur); err != nil {
+		return nil, fmt.Errorf("update %s %s: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	return &cur, nil
 }
 
 // cleanup deletes the derived Kueue objects when the Queue goes away.

@@ -136,3 +136,76 @@ func TestDatasetVersionRejectsPrivateSystemNamespaceFallback(t *testing.T) {
 		t.Fatalf("expected error for private system dataset fallback, got ns=%q", ns)
 	}
 }
+
+func TestCatalogSecurityAndStalePullerCleanupAndVersionsCondition(t *testing.T) {
+	s := catalogTestScheme(t)
+	pubModel := &catalogv1alpha1.Model{
+		ObjectMeta: metav1.ObjectMeta{Name: "pub-m", Namespace: wellknown.SystemNamespace},
+		Spec:       catalogv1alpha1.ModelSpec{DisplayName: "Public", Visibility: catalogv1alpha1.VisibilityPublic},
+	}
+	tenantVer := &catalogv1alpha1.ModelVersion{
+		ObjectMeta: metav1.ObjectMeta{Name: "hijack", Namespace: "tenant-b"},
+		Spec:       catalogv1alpha1.ModelVersionSpec{Model: "pub-m", Version: "v1", SourceType: catalogv1alpha1.SourceHF, Source: "evil/repo"},
+	}
+	wsDS := &catalogv1alpha1.Dataset{
+		ObjectMeta: metav1.ObjectMeta{Name: "wiki", Namespace: "acme"},
+		Spec:       catalogv1alpha1.DatasetSpec{DisplayName: "Wiki", Workspace: "acme"},
+	}
+	wsDVer := &catalogv1alpha1.DatasetVersion{
+		ObjectMeta: metav1.ObjectMeta{Name: "wiki-v1", Namespace: "acme"},
+		Spec:       catalogv1alpha1.DatasetVersionSpec{Dataset: "wiki", Version: "v1", SourceType: catalogv1alpha1.SourceHF, Source: "org/new", Revision: "rev2"},
+		Status:     catalogv1alpha1.DatasetVersionStatus{Phase: wellknown.PhaseRunning},
+	}
+	stalePod := catalogpack.MaterializePod(
+		catalogpack.VersionPodName("dataset", "wiki", "v1"),
+		"acme", catalogpack.DatasetClaim("wiki-v1"), "HuggingFace", "org/old", "rev1",
+		catalogpack.DatasetMountPath(wsDVer),
+	)
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(tenantVer, wsDS, wsDVer).
+		WithObjects(pubModel, tenantVer, wsDS, wsDVer, stalePod).Build()
+
+	mvr := &ModelVersionReconciler{Client: c}
+	if _, err := mvr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tenantVer)}); err != nil {
+		t.Fatalf("ModelVersion Reconcile: %v", err)
+	}
+	var gotMV catalogv1alpha1.ModelVersion
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(tenantVer), &gotMV)
+	if gotMV.Status.Phase != phaseInvalid {
+		t.Fatalf("cross-namespace system materialization phase = %q, want Invalid", gotMV.Status.Phase)
+	}
+	var pods corev1.PodList
+	_ = c.List(context.Background(), &pods, client.InNamespace(wellknown.SystemNamespace))
+	if len(pods.Items) != 0 {
+		t.Fatalf("expected 0 puller pods in kubeport-system, got %d", len(pods.Items))
+	}
+
+	dsr := &DatasetReconciler{Client: c}
+	if _, err := dsr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wsDS)}); err != nil {
+		t.Fatalf("Dataset Reconcile: %v", err)
+	}
+	var gotDS catalogv1alpha1.Dataset
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(wsDS), &gotDS)
+	var indexed bool
+	for _, cond := range gotDS.Status.Conditions {
+		if cond.Type == condVersions && cond.Status == metav1.ConditionTrue {
+			indexed = true
+		}
+	}
+	if !indexed {
+		t.Fatalf("expected VersionsIndexed=True on Dataset, got %+v", gotDS.Status.Conditions)
+	}
+
+	dvr := &DatasetVersionReconciler{Client: c}
+	if _, err := dvr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wsDVer)}); err != nil {
+		t.Fatalf("DatasetVersion Reconcile: %v", err)
+	}
+	var gotClaim corev1.PersistentVolumeClaim
+	_ = c.Get(context.Background(), client.ObjectKey{Namespace: "acme", Name: catalogpack.DatasetClaim("wiki-v1")}, &gotClaim)
+	if gotClaim.Labels[wellknown.LabelWorkspace] != "acme" {
+		t.Fatalf("catalog PVC missing workspace label: %+v", gotClaim.Labels)
+	}
+	var gotPod corev1.Pod
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(stalePod), &gotPod); err == nil {
+		t.Fatalf("expected stale puller pod to be deleted on source/revision change")
+	}
+}

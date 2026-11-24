@@ -22,6 +22,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -119,6 +120,7 @@ func buildWarmDaemonSet(img *imagev1alpha1.ClusterImage) *appsv1.DaemonSet {
 				ObjectMeta: metav1.ObjectMeta{Labels: spec.Labels},
 				Spec: corev1.PodSpec{
 					NodeSelector: spec.NodeSelector,
+					Tolerations:  []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
 					Containers: []corev1.Container{{
 						Name:            "warm",
 						Image:           spec.Image,
@@ -180,7 +182,13 @@ func (r *ClusterImageReconciler) reconcileWarmDaemonSet(ctx context.Context, img
 	if err != nil {
 		return fmt.Errorf("get warm daemonset: %w", err)
 	}
+	if apiequality.Semantic.DeepEqual(cur.Labels, want.Labels) &&
+		apiequality.Semantic.DeepEqual(cur.Spec.Selector, want.Spec.Selector) &&
+		apiequality.Semantic.DeepEqual(cur.Spec.Template, want.Spec.Template) {
+		return nil
+	}
 	cur.Labels = want.Labels
+	cur.Spec.Selector = want.Spec.Selector
 	cur.Spec.Template = want.Spec.Template
 	if err := r.Update(ctx, &cur); err != nil {
 		return fmt.Errorf("update warm daemonset: %w", err)
@@ -188,12 +196,30 @@ func (r *ClusterImageReconciler) reconcileWarmDaemonSet(ctx context.Context, img
 	return nil
 }
 
-// warmCoverage reports how many nodes already hold the image.
-//
-// The check is a label selector over nodes rather than an image-store query:
-// nodes are labelled by the warm daemonset as it becomes ready, which is the
-// platform's own record of coverage and needs no node-local agent.
+// warmCoverage reports how many nodes currently hold the warm image.
+// It prefers the live warm DaemonSet's status (DesiredNumberScheduled /
+// NumberReady) when present and falls back to matching node labels when
+// DaemonSet status has not been populated yet.
 func (r *ClusterImageReconciler) warmCoverage(ctx context.Context, img *imagev1alpha1.ClusterImage) (warm, total int32, err error) {
+	if img.Spec.Warmup.Enabled {
+		var ds appsv1.DaemonSet
+		dsKey := client.ObjectKey{Namespace: wellknown.SystemNamespace, Name: imagebuild.WarmDaemonSet(img).Name}
+		if getErr := r.Get(ctx, dsKey, &ds); getErr == nil {
+			if ds.Status.DesiredNumberScheduled > 0 {
+				ready := ds.Status.NumberReady
+				if ready > ds.Status.DesiredNumberScheduled {
+					ready = ds.Status.DesiredNumberScheduled
+				}
+				if ready < 0 {
+					ready = 0
+				}
+				return ready, ds.Status.DesiredNumberScheduled, nil
+			}
+		} else if !apierrors.IsNotFound(getErr) {
+			return 0, 0, fmt.Errorf("get warm daemonset: %w", getErr)
+		}
+	}
+
 	var nodes corev1.NodeList
 	if err := r.List(ctx, &nodes); err != nil {
 		return 0, 0, fmt.Errorf("list nodes: %w", err)

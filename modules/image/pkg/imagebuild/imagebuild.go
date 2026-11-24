@@ -21,6 +21,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"path"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -79,14 +81,26 @@ const BuilderImage = "moby/buildkit:v0.35.1-rootless"
 
 // ProjectName is the Harbor project of a tenant.
 //
-// It is the workspace name sanitized rather than derived from the object name,
-// so two ImageRepository objects cannot claim the same Harbor project and
-// fight over its quota.
+// It always includes the sanitized workspace prefix so two tenants specifying
+// the same spec.project (or one tenant targeting another's workspace name)
+// never share or overwrite each other's Harbor project.
 func ProjectName(repo *imagev1alpha1.ImageRepository) string {
-	if repo.Spec.Project != "" {
-		return wellknown.SanitizeName(repo.Spec.Project)
+	wsName := repo.Spec.Workspace
+	if wsName == "" {
+		wsName = repo.Namespace
 	}
-	return wellknown.SanitizeName(repo.Spec.Workspace)
+	ws := wellknown.SanitizeName(wsName)
+	if repo.Spec.Project == "" {
+		return ws
+	}
+	proj := wellknown.SanitizeName(repo.Spec.Project)
+	if proj == "" || proj == ws {
+		return ws
+	}
+	if strings.HasPrefix(proj, ws+"-") {
+		return proj
+	}
+	return ws + "-" + proj
 }
 
 // RobotName is the least-privilege robot account of a tenant.
@@ -174,7 +188,124 @@ func BuildPodName(build *imagev1alpha1.ImageBuild) string {
 // BuildNamespace is the tenant build namespace, which isolates rootless
 // BuildKit privileges and build-log RBAC from the tenant's workload namespace.
 func BuildNamespace(build *imagev1alpha1.ImageBuild) string {
-	return wellknown.BuildNamespace(build.Spec.Workspace)
+	ws := build.Spec.Workspace
+	if ws == "" {
+		ws = build.Namespace
+	}
+	return wellknown.BuildNamespace(ws)
+}
+
+// BuildContextConfigMapName names the ConfigMap holding inline or script
+// build context files for one ImageBuild.
+func BuildContextConfigMapName(build *imagev1alpha1.ImageBuild) string {
+	return "kp-build-ctx-" + wellknown.SanitizeName(build.Name)
+}
+
+type inlineContextEntry struct {
+	cmKey string
+	rel   string
+	body  string
+}
+
+func inlineContextEntries(build *imagev1alpha1.ImageBuild) ([]inlineContextEntry, error) {
+	if build.Spec.Mode == imagev1alpha1.BuildModeBaseImageScript {
+		if build.Spec.BaseImage == "" {
+			return nil, fmt.Errorf("BaseImageScript build needs spec.baseImage")
+		}
+		if strings.TrimSpace(build.Spec.BuildScript) == "" {
+			return nil, fmt.Errorf("BaseImageScript build needs spec.buildScript")
+		}
+		dockerfile := fmt.Sprintf("FROM %s\nCOPY kp-build.sh /tmp/kp-build.sh\nRUN sh -e /tmp/kp-build.sh && rm -f /tmp/kp-build.sh\n",
+			strings.TrimSpace(build.Spec.BaseImage))
+		entries := []inlineContextEntry{
+			{cmKey: "dockerfile", rel: "Dockerfile", body: dockerfile},
+			{cmKey: "kp-build.sh", rel: "kp-build.sh", body: build.Spec.BuildScript},
+		}
+		if ctx := build.Spec.BuildContext; ctx != nil && len(ctx.InlineFiles) > 0 {
+			keys := make([]string, 0, len(ctx.InlineFiles))
+			for k := range ctx.InlineFiles {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for i, k := range keys {
+				clean, err := CleanPath(k)
+				if err != nil {
+					return nil, fmt.Errorf("spec.buildContext.inlineFiles[%q]: %w", k, err)
+				}
+				if clean == "" || clean == "Dockerfile" || clean == "kp-build.sh" {
+					continue
+				}
+				entries = append(entries, inlineContextEntry{
+					cmKey: fmt.Sprintf("file-%d", i),
+					rel:   clean,
+					body:  ctx.InlineFiles[k],
+				})
+			}
+		}
+		return entries, nil
+	}
+	ctxSpec := build.Spec.BuildContext
+	if ctxSpec == nil || len(ctxSpec.InlineFiles) == 0 {
+		return nil, nil
+	}
+	if ctxSpec.Type != "" && !strings.EqualFold(ctxSpec.Type, "Inline") {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(ctxSpec.InlineFiles))
+	for k := range ctxSpec.InlineFiles {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	entries := make([]inlineContextEntry, 0, len(keys))
+	for i, k := range keys {
+		clean, err := CleanPath(k)
+		if err != nil {
+			return nil, fmt.Errorf("spec.buildContext.inlineFiles[%q]: %w", k, err)
+		}
+		if clean == "" {
+			return nil, fmt.Errorf("spec.buildContext.inlineFiles contains empty path")
+		}
+		entries = append(entries, inlineContextEntry{
+			cmKey: fmt.Sprintf("file-%d", i),
+			rel:   clean,
+			body:  ctxSpec.InlineFiles[k],
+		})
+	}
+	return entries, nil
+}
+
+// BuildContextConfigMap builds the ConfigMap holding materialized InlineFiles
+// or synthesized BaseImageScript Dockerfile in the build pod's namespace.
+// Returns (nil, nil) when no ConfigMap is needed for this mode.
+func BuildContextConfigMap(build *imagev1alpha1.ImageBuild) (*corev1.ConfigMap, error) {
+	entries, err := inlineContextEntries(build)
+	if err != nil || len(entries) == 0 {
+		return nil, err
+	}
+	data := make(map[string]string, len(entries))
+	for _, e := range entries {
+		data[e.cmKey] = e.body
+	}
+	ns := BuildPodNamespace(build)
+	ws := build.Spec.Workspace
+	if ws == "" {
+		ws = build.Namespace
+	}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      BuildContextConfigMapName(build),
+			Namespace: ns,
+			Labels: map[string]string{
+				wellknown.LabelWorkspace:           ws,
+				wellknown.LabelWorkloadKind:        wellknown.WorkloadImageBuild,
+				wellknown.LabelImageBuildName:      build.Name,
+				wellknown.LabelImageBuildNamespace: build.Namespace,
+				"app.kubernetes.io/managed-by":     "kubeport",
+			},
+		},
+		Data: data,
+	}
+	return cm, nil
 }
 
 // BuildSource is the volume a snapshot or commit reads.
@@ -206,11 +337,15 @@ type BuildSource struct {
 // Dockerfile; the helper does not run user code, and it reads a volume the
 // tenant's own devbox already has mounted.
 func BuildPodNamespace(build *imagev1alpha1.ImageBuild) string {
+	ws := build.Spec.Workspace
+	if ws == "" {
+		ws = build.Namespace
+	}
 	switch build.Spec.Mode {
 	case imagev1alpha1.BuildModeSnapshot, imagev1alpha1.BuildModeCommit:
-		return wellknown.WorkspaceNamespace(build.Spec.Workspace)
+		return wellknown.WorkspaceNamespace(ws)
 	}
-	return BuildNamespace(build)
+	return wellknown.BuildNamespace(ws)
 }
 
 // CleanPath validates a relative build path (subPath or Dockerfile path) to
@@ -278,9 +413,17 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 		RestartPolicy: corev1.RestartPolicyNever,
 		Owner:         owner,
 	}
+	ws := build.Spec.Workspace
+	if ws == "" {
+		ws = build.Namespace
+	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ServiceAccountName = BuildServiceAccount
-	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(build.Spec.Workspace)
+	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(ws)
+
+	if build.Spec.Mode == imagev1alpha1.BuildModeBuildKit || build.Spec.Mode == imagev1alpha1.BuildModeBaseImageScript {
+		pod.Spec.Containers[0].Command = []string{"/bin/sh", "-ec", buildkitEntrypointScript}
+	}
 
 	// The helper pushes, so it needs the registry credential the tenant already
 	// has for pulling: the same secret, mounted as a docker config. Optional
@@ -304,6 +447,27 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{
 		Name: "DOCKER_CONFIG", Value: "/var/run/kubeport/dockerconfig",
 	})
+	inlineEntries, err := inlineContextEntries(build)
+	if err != nil {
+		return nil, err
+	}
+	if len(inlineEntries) > 0 {
+		items := make([]corev1.KeyToPath, 0, len(inlineEntries))
+		for _, e := range inlineEntries {
+			items = append(items, corev1.KeyToPath{Key: e.cmKey, Path: e.rel})
+		}
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+			Name: "inline-context",
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: BuildContextConfigMapName(build)},
+					Items:                items,
+				},
+			},
+		})
+		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{Name: "inline-context", MountPath: "/workspace", ReadOnly: true})
+	}
 	// A commit may take its source from the build context: the spec names the
 	// volume holding the workload's root filesystem, and that same volume is
 	// the /source mount below. Mounting it twice under two paths would make the
@@ -374,16 +538,25 @@ func buildResources(build *imagev1alpha1.ImageBuild) corev1.ResourceList {
 	}
 }
 
+// buildkitEntrypointScript runs rootless buildctl-daemonless.sh while keeping
+// Container.Args[0] = "build", captures the pushed digest from BuildKit's
+// metadata JSON, and emits the single-line Result JSON contract.
+const buildkitEntrypointScript = `mkdir -p /tmp/kp-meta
+buildctl-daemonless.sh "$0" "$@"
+digest=""
+if [ -f /tmp/kp-meta/meta.json ]; then
+  digest=$(sed -n 's/.*"containerimage\.digest"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/kp-meta/meta.json | head -n1)
+fi
+line=$(printf '{"image":"%s","digest":"%s","sizeBytes":0}' "$KP_BUILD_TARGET" "$digest")
+printf '\n%s\n' "$line"
+printf '%s' "$line" > /dev/termination-log 2>/dev/null || true`
+
 // buildArgs is the mode-specific helper contract.
 func buildArgs(build *imagev1alpha1.ImageBuild) ([]string, error) {
 	target := build.Spec.TargetImage
 	switch build.Spec.Mode {
 	case imagev1alpha1.BuildModeBuildKit:
-		args := []string{"build", "--frontend", "dockerfile.v0", "--output", "type=image,name=" + target + ",push=true"}
-		if build.Spec.Platform != "" {
-			args = append(args, "--opt", "platform="+build.Spec.Platform)
-		}
-		return args, nil
+		return buildKitArgs(build, target), nil
 	case imagev1alpha1.BuildModeBaseImageScript:
 		if build.Spec.BaseImage == "" {
 			return nil, fmt.Errorf("BaseImageScript build needs spec.baseImage")
@@ -391,7 +564,13 @@ func buildArgs(build *imagev1alpha1.ImageBuild) ([]string, error) {
 		if strings.TrimSpace(build.Spec.BuildScript) == "" {
 			return nil, fmt.Errorf("BaseImageScript build needs spec.buildScript")
 		}
-		args := []string{"build", "--frontend", "dockerfile.v0", "--output", "type=image,name=" + target + ",push=true"}
+		args := []string{
+			"build", "--frontend", "dockerfile.v0",
+			"--local", "context=/workspace",
+			"--local", "dockerfile=/workspace",
+			"--output", buildKitOutputSpec(target),
+			"--metadata-file", "/tmp/kp-meta/meta.json",
+		}
 		if build.Spec.Platform != "" {
 			args = append(args, "--opt", "platform="+build.Spec.Platform)
 		}
@@ -414,6 +593,56 @@ func buildArgs(build *imagev1alpha1.ImageBuild) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("unsupported build mode %q", build.Spec.Mode)
 	}
+}
+
+func buildKitOutputSpec(target string) string {
+	out := "type=image,name=" + target + ",push=true"
+	host, _, _ := strings.Cut(target, "/")
+	for _, p := range PlaintextRegistries {
+		if strings.TrimSpace(p) == host && host != "" {
+			return out + ",registry.insecure=true"
+		}
+	}
+	return out
+}
+
+func buildKitArgs(build *imagev1alpha1.ImageBuild, target string) []string {
+	args := []string{
+		"build", "--frontend", "dockerfile.v0",
+		"--output", buildKitOutputSpec(target),
+		"--metadata-file", "/tmp/kp-meta/meta.json",
+	}
+	ctx := build.Spec.BuildContext
+	if ctx != nil && strings.EqualFold(ctx.Type, "Git") && ctx.GitURL != "" {
+		gitCtx := ctx.GitURL
+		if ctx.GitRef != "" {
+			gitCtx += "#" + ctx.GitRef
+		}
+		args = append(args, "--opt", "context="+gitCtx)
+	} else {
+		contextDir := "/workspace"
+		if ctx != nil {
+			if cleanSub, _ := CleanPath(ctx.SubPath); cleanSub != "" {
+				contextDir = path.Join("/workspace", cleanSub)
+			}
+		}
+		dockerfileDir := contextDir
+		dockerfileName := ""
+		if ctx != nil {
+			if cleanDF, _ := CleanPath(ctx.Dockerfile); cleanDF != "" {
+				dockerfileDir = path.Dir(path.Join(contextDir, cleanDF))
+				dockerfileName = path.Base(cleanDF)
+			}
+		}
+		args = append(args, "--local", "context="+contextDir, "--local", "dockerfile="+dockerfileDir)
+		if dockerfileName != "" {
+			args = append(args, "--opt", "filename="+dockerfileName)
+		}
+	}
+	if build.Spec.Platform != "" {
+		args = append(args, "--opt", "platform="+build.Spec.Platform)
+	}
+	return args
 }
 
 // buildEnv passes the build context through the environment rather than
@@ -457,8 +686,12 @@ func buildEnv(build *imagev1alpha1.ImageBuild) map[string]string {
 
 // workloadLabels are carried by every build pod and reported in status.
 func workloadLabels(build *imagev1alpha1.ImageBuild) map[string]string {
+	ws := build.Spec.Workspace
+	if ws == "" {
+		ws = build.Namespace
+	}
 	return map[string]string{
-		wellknown.LabelWorkspace:           build.Spec.Workspace,
+		wellknown.LabelWorkspace:           ws,
 		wellknown.LabelWorkloadKind:        wellknown.WorkloadImageBuild,
 		wellknown.LabelImageBuildName:      build.Name,
 		wellknown.LabelImageBuildNamespace: build.Namespace,

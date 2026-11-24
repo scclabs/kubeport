@@ -16,7 +16,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -126,15 +128,17 @@ func (r *SharedVolumeReconciler) projectWorkspaceClaims(ctx context.Context, sv 
 	if err := r.List(ctx, &workspaces); err != nil {
 		return fmt.Errorf("list workspaces: %w", err)
 	}
+	var errs []error
 	for i := range workspaces.Items {
 		ws := &workspaces.Items[i]
 		nsName := wellknown.WorkspaceNamespace(ws.Name)
 		want := storagepack.SharedVolumeClaim(sv, ws.Name)
-		if !storagepack.AllowsWorkspace(sv, ws.Name) {
+		poolAllowed := len(ws.Spec.StoragePools) == 0 || slices.Contains(ws.Spec.StoragePools, sv.Spec.StorageClassName)
+		if !storagepack.AllowsWorkspace(sv, ws.Name) || !poolAllowed {
 			if err := kubeutil.DeleteIfExists(ctx, r.Client, &corev1.PersistentVolumeClaim{
 				ObjectMeta: metav1.ObjectMeta{Namespace: want.Namespace, Name: want.Name},
 			}); err != nil {
-				return fmt.Errorf("revoke shared volume claim %s/%s: %w", want.Namespace, want.Name, err)
+				errs = append(errs, fmt.Errorf("revoke shared volume claim %s/%s: %w", want.Namespace, want.Name, err))
 			}
 			continue
 		}
@@ -143,19 +147,20 @@ func (r *SharedVolumeReconciler) projectWorkspaceClaims(ctx context.Context, sv 
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			return fmt.Errorf("get workspace namespace %s: %w", nsName, err)
+			errs = append(errs, fmt.Errorf("get workspace namespace %s: %w", nsName, err))
+			continue
 		}
 		var cur corev1.PersistentVolumeClaim
 		err := r.Get(ctx, client.ObjectKey{Namespace: want.Namespace, Name: want.Name}, &cur)
 		if apierrors.IsNotFound(err) {
 			if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
-				return fmt.Errorf("create shared volume claim %s/%s: %w", want.Namespace, want.Name, err)
+				errs = append(errs, fmt.Errorf("create shared volume claim %s/%s: %w", want.Namespace, want.Name, err))
 			}
 		} else if err != nil {
-			return fmt.Errorf("get shared volume claim %s/%s: %w", want.Namespace, want.Name, err)
+			errs = append(errs, fmt.Errorf("get shared volume claim %s/%s: %w", want.Namespace, want.Name, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (r *SharedVolumeReconciler) writeStatus(ctx context.Context, sv, base *storagev1alpha1.SharedVolume) error {
@@ -196,12 +201,18 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, &disk); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !disk.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.finalize(ctx, &disk)
-	}
 	base := disk.DeepCopy()
 
 	if disk.Spec.Workspace != "" && wellknown.WorkspaceNamespace(disk.Spec.Workspace) != disk.Namespace {
+		if !disk.DeletionTimestamp.IsZero() {
+			if kubeutil.HasFinalizer(&disk, wellknown.FinalizerStorage) {
+				kubeutil.RemoveFinalizer(&disk, wellknown.FinalizerStorage)
+				if err := r.Patch(ctx, &disk, client.MergeFrom(base)); err != nil {
+					return ctrl.Result{}, fmt.Errorf("remove storage finalizer: %w", err)
+				}
+			}
+			return ctrl.Result{}, nil
+		}
 		disk.Status.Phase = phaseInvalid
 		kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
@@ -209,6 +220,31 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			ObservedGeneration: disk.Generation,
 		})
 		return ctrl.Result{}, r.writeStatus(ctx, &disk, base)
+	}
+
+	if !disk.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, &disk)
+	}
+
+	if disk.Spec.StorageClassName != "" {
+		wsName := disk.Spec.Workspace
+		if wsName == "" {
+			wsName = disk.Namespace
+		}
+		var ws workspacev1alpha1.Workspace
+		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &ws); err == nil {
+			if len(ws.Spec.StoragePools) > 0 && !slices.Contains(ws.Spec.StoragePools, disk.Spec.StorageClassName) {
+				disk.Status.Phase = phaseInvalid
+				kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
+					Type: condValid, Status: metav1.ConditionFalse, Reason: "StoragePoolDenied",
+					Message:            fmt.Sprintf("storage class %q is not in workspace %q storagePools", disk.Spec.StorageClassName, ws.Name),
+					ObservedGeneration: disk.Generation,
+				})
+				return ctrl.Result{}, r.writeStatus(ctx, &disk, base)
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", wsName, err)
+		}
 	}
 
 	if disk.Spec.DeleteWithOwner {
@@ -283,7 +319,7 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 func (r *CloudDiskReconciler) finalize(ctx context.Context, disk *storagev1alpha1.CloudDisk) error {
 	if disk.Spec.DeleteWithOwner {
 		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
-			Name: storagepack.DiskClaimName(disk), Namespace: wellknown.WorkspaceNamespace(disk.Spec.Workspace),
+			Name: storagepack.DiskClaimName(disk), Namespace: disk.Namespace,
 		}}
 		if err := kubeutil.DeleteIfExists(ctx, r.Client, claim); err != nil {
 			return err

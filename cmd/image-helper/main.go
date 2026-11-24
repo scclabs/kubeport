@@ -25,9 +25,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -117,11 +120,12 @@ func runSnapshot(ctx context.Context, args []string) error {
 	if *target == "" {
 		return fmt.Errorf("snapshot: --target is required")
 	}
-	layer, diffID, err := imagehelper.LayerFromDir(ctx, *dir, imagehelper.Options{})
+	layerPath, diffID, blobDigest, layerSize, err := imagehelper.LayerFromDirFile(ctx, *dir, imagehelper.Options{})
 	if err != nil {
 		return fmt.Errorf("snapshot %s: %w", *source, err)
 	}
-	return push(ctx, *target, *base, layer, []string{diffID},
+	defer func() { _ = os.Remove(layerPath) }()
+	return pushFile(ctx, *target, *base, layerPath, blobDigest, layerSize, []string{diffID},
 		"kubeport snapshot of devbox "+*source)
 }
 
@@ -141,11 +145,12 @@ func runCommit(ctx context.Context, args []string) error {
 	if *target == "" {
 		return fmt.Errorf("commit: --target is required")
 	}
-	layer, diffID, err := imagehelper.LayerFromDir(ctx, *dir, imagehelper.Options{})
+	layerPath, diffID, blobDigest, layerSize, err := imagehelper.LayerFromDirFile(ctx, *dir, imagehelper.Options{})
 	if err != nil {
 		return fmt.Errorf("commit %s: %w", *source, err)
 	}
-	return push(ctx, *target, *base, layer, []string{diffID},
+	defer func() { _ = os.Remove(layerPath) }()
+	return pushFile(ctx, *target, *base, layerPath, blobDigest, layerSize, []string{diffID},
 		"kubeport commit of workload "+*source)
 }
 
@@ -204,14 +209,31 @@ func runImport(ctx context.Context, args []string) error {
 	}
 	size += int64(len(cfg))
 	for _, l := range m.Layers {
-		blob, err := src.GetBlob(ctx, l.Digest)
+		exists, err := dst.BlobExists(ctx, l.Digest)
 		if err != nil {
-			return fmt.Errorf("import %s: fetch layer %s: %w", *source, l.Digest, err)
-		}
-		if _, err := dst.PushBlob(ctx, l.MediaType, blob); err != nil {
 			return fail(err)
 		}
-		size += int64(len(blob))
+		if exists {
+			size += l.Size
+			continue
+		}
+		if l.Size > 0 && l.Digest != "" {
+			if _, err := dst.PushBlobReader(ctx, l.MediaType, l.Digest, l.Size, func() (io.ReadCloser, error) {
+				rc, _, openErr := src.OpenBlob(ctx, l.Digest)
+				if openErr != nil {
+					return nil, fmt.Errorf("import %s: fetch layer %s: %w", *source, l.Digest, openErr)
+				}
+				return rc, nil
+			}); err != nil {
+				return fail(err)
+			}
+			size += l.Size
+			continue
+		}
+		if err := copyBlobViaTemp(ctx, src, dst, *source, l); err != nil {
+			return fail(err)
+		}
+		size += l.Size
 	}
 	d, err := dst.PushManifest(ctx, &m)
 	if err != nil {
@@ -220,13 +242,68 @@ func runImport(ctx context.Context, args []string) error {
 	return emit(Result{Image: dstRef.String(), Digest: d.Digest, SizeBytes: size})
 }
 
+func copyBlobViaTemp(ctx context.Context, src, dst *imagehelper.Client, source string, l imagehelper.Descriptor) error {
+	rc, _, err := src.OpenBlob(ctx, l.Digest)
+	if err != nil {
+		return fmt.Errorf("import %s: fetch layer %s: %w", source, l.Digest, err)
+	}
+	tmp, err := os.CreateTemp("", "kp-import-blob-*")
+	if err != nil {
+		_ = rc.Close()
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(tmp, h), rc)
+	_ = rc.Close()
+	if copyErr != nil {
+		return fmt.Errorf("import %s: stream layer %s: %w", source, l.Digest, copyErr)
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	digest := l.Digest
+	if digest == "" {
+		digest = "sha256:" + hex.EncodeToString(h.Sum(nil))
+	}
+	_, err = dst.PushBlobReader(ctx, l.MediaType, digest, n, func() (io.ReadCloser, error) {
+		return os.Open(tmpPath)
+	})
+	return err
+}
+
 // runBuild relays to BuildKit.
 //
-// The pod image is the BuildKit image for this mode, so buildctl is on PATH.
-// exec rather than a client library keeps the helper's own dependency list
-// free of BuildKit and matches what `buildctl` does in a build pod anyway.
+// The pod image is the BuildKit image for this mode, so buildctl /
+// buildctl-daemonless.sh is on PATH. exec rather than a client library keeps the
+// helper's own dependency list free of BuildKit and matches what BuildKit pods run.
 func runBuild(ctx context.Context, args []string) error {
-	bin := envOr("KP_BUILDCTL", "buildctl")
+	bin := envOr("KP_BUILDCTL", "buildctl-daemonless.sh")
+	meta := os.Getenv("KP_BUILD_METADATA")
+	hasMetaFlag := false
+	for _, a := range args {
+		if a == "--metadata-file" || strings.HasPrefix(a, "--metadata-file=") {
+			hasMetaFlag = true
+			break
+		}
+	}
+	if !hasMetaFlag {
+		if meta == "" {
+			tmpMeta, err := os.CreateTemp("", "kp-buildctl-meta-*.json")
+			if err == nil {
+				meta = tmpMeta.Name()
+				_ = tmpMeta.Close()
+				defer func() { _ = os.Remove(meta) }()
+			}
+		}
+		if meta != "" {
+			args = append(append([]string{}, args...), "--metadata-file", meta)
+		}
+	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -238,7 +315,7 @@ func runBuild(ctx context.Context, args []string) error {
 	// build pod asks for it; when it did not, the result line is the target.
 	target := os.Getenv("KP_BUILD_TARGET")
 	digest := ""
-	if meta := os.Getenv("KP_BUILD_METADATA"); meta != "" {
+	if meta != "" {
 		if raw, err := os.ReadFile(meta); err == nil {
 			digest = imagehelper.DigestFromMetadata(raw)
 		}
@@ -246,8 +323,8 @@ func runBuild(ctx context.Context, args []string) error {
 	return emit(Result{Image: target, Digest: digest})
 }
 
-// push assembles and uploads a single-layer image.
-func push(ctx context.Context, target, base string, layer []byte, diffIDs []string, comment string) error {
+// pushFile assembles and uploads a single-layer image directly from a gzip layer file on disk.
+func pushFile(ctx context.Context, target, base, layerPath, blobDigest string, layerSize int64, diffIDs []string, comment string) error {
 	ref, err := imagehelper.ParseRef(target)
 	if err != nil {
 		return err
@@ -275,11 +352,13 @@ func push(ctx context.Context, target, base string, layer []byte, diffIDs []stri
 		}
 	}
 
-	layerDesc, err := client.PushBlob(ctx, imagehelper.MediaTypeLayerGzip, layer)
+	layerDesc, err := client.PushBlobReader(ctx, imagehelper.MediaTypeLayerGzip, blobDigest, layerSize, func() (io.ReadCloser, error) {
+		return os.Open(layerPath)
+	})
 	if err != nil {
 		return fail(err)
 	}
-	cfg, err := imagehelper.BuildConfigFromBase(baseCfg, layer, append(inheritedDiff, diffIDs...), comment, ref)
+	cfg, err := imagehelper.BuildConfigFromBase(baseCfg, nil, append(inheritedDiff, diffIDs...), comment, ref)
 	if err != nil {
 		return err
 	}

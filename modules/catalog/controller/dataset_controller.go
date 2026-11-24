@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -101,6 +102,11 @@ func (r *DatasetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	ds.Status.VersionCount = int32(len(versions))
 	ds.Status.LatestVersion = catalogpack.LatestVersion(readyLabels)
+	kubeutil.SetCondition(&ds.Status.Conditions, &metav1.Condition{
+		Type: condVersions, Status: metav1.ConditionTrue, Reason: "Indexed",
+		Message:            fmt.Sprintf("%d versions (%d ready); latest %s", len(versions), len(readyLabels), ds.Status.LatestVersion),
+		ObservedGeneration: ds.Generation,
+	})
 	return ctrl.Result{}, r.writeStatus(ctx, &ds, base)
 }
 
@@ -165,6 +171,15 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if (ns == wellknown.SystemNamespace && v.Namespace != wellknown.SystemNamespace) || ns != v.Namespace {
+		v.Status.Phase = phaseInvalid
+		kubeutil.SetCondition(&v.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message:            fmt.Sprintf("cannot create catalog resources in namespace %q from %q", ns, v.Namespace),
+			ObservedGeneration: v.Generation,
+		})
+		return ctrl.Result{}, r.writeDSVersionStatus(ctx, &v, base)
+	}
 
 	if v.Spec.SourceType == catalogv1alpha1.SourceSharedVolume {
 		var sv storagev1alpha1.SharedVolume
@@ -217,6 +232,7 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		ns, claimName, string(v.Spec.SourceType), v.Spec.Source, v.Spec.Revision,
 		catalogpack.DatasetMountPath(&v),
 	)
+	pod.Annotations = map[string]string{wellknown.AnnotationMaterializedDigest: digest}
 	var cur corev1.Pod
 	err = r.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
 	if apierrors.IsNotFound(err) {
@@ -235,6 +251,12 @@ func (r *DatasetVersionReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("get puller pod: %w", err)
+	}
+	if isPullerPodStale(&cur, digest, string(v.Spec.SourceType), v.Spec.Source, v.Spec.Revision) {
+		if delErr := kubeutil.DeleteIfExists(ctx, r.Client, &cur); delErr != nil {
+			return ctrl.Result{}, fmt.Errorf("delete stale puller pod: %w", delErr)
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
 	switch cur.Status.Phase {

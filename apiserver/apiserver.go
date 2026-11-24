@@ -102,6 +102,9 @@ type Config struct {
 	// CLIBinary overrides the CLI command name referenced in API error hints.
 	// Empty defaults to "kpctl".
 	CLIBinary string
+	// PricingFeedURL optionally points at an internal/enterprise JSON feed used by
+	// POST /v1/pricing?action=sync ahead of public cloud market channels.
+	PricingFeedURL string
 }
 
 // Server is the running single-cluster REST API gateway and web-console host.
@@ -114,6 +117,7 @@ type Server struct {
 	loginLim *loginRateLimiter
 	users    *userStore
 	prices   *specPriceStore
+	market   *marketPricingClient
 
 	// localCfg is the cloned base REST config; every user request layers
 	// Impersonate-User/Group on top of a copy.
@@ -201,6 +205,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 		loginLim: newLoginRateLimiter(defaultLoginRateLimit, defaultLoginRateWindow),
 		users:    users,
 		prices:   prices,
+		market:   newMarketPricingClient(cfg.PricingFeedURL),
 		localCfg: localCfg,
 		inv:      inventory.New(),
 		invGen:   map[string]uint64{},

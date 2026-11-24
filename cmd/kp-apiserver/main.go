@@ -47,6 +47,7 @@ func main() {
 		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "KP_HUB_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
 		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "KP_HUB_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
 		stateNamespace     = flag.String("state-namespace", envOr("KP_APISERVER_STATE_NAMESPACE", "POD_NAMESPACE", apiserver.DefaultStateNamespace), "Kubernetes namespace used to persist managed-user state Secrets")
+		pricingFeedURL     = flag.String("pricing-feed-url", envOr("KP_APISERVER_PRICING_FEED_URL", "", ""), "optional custom JSON feed URL for market reference pricing sync")
 		debug              = flag.Bool("debug", false, "enable debug logging")
 	)
 	flag.Parse()
@@ -113,6 +114,7 @@ func main() {
 		STSSigningKey:      stsSigningKey,
 		BrandName:          *brandName,
 		CLIBinary:          *cliBinary,
+		PricingFeedURL:     *pricingFeedURL,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)

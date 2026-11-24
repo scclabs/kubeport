@@ -20,6 +20,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -94,5 +96,44 @@ func TestSynthesizeInstanceTypesFromNodesMarksMaxAsResourceSpec(t *testing.T) {
 	}
 	if got8x.Spec.GPU == nil || *got8x.Spec.GPU != 8 || got8x.Spec.CPU != 64 {
 		t.Fatalf("unexpected 8x spec: %+v", got8x.Spec)
+	}
+}
+
+func TestNodeHardwareProbeReconcilerSynthesizesInstanceTypesWithoutPool(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "gn-5090-01",
+			Labels: map[string]string{"nvidia.com/gpu.product": "NVIDIA-GeForce-RTX-5090"},
+		},
+		Status: corev1.NodeStatus{
+			Capacity: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("128"),
+				corev1.ResourceMemory:                 resource.MustParse("1007Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("128"),
+				corev1.ResourceMemory:                 resource.MustParse("1007Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+		},
+	}
+
+	s := workspaceTestScheme(t)
+	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(node).Build()
+	r := &NodeHardwareProbeReconciler{Client: fc}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: node.Name}}); err != nil {
+		t.Fatalf("Reconcile node: %v", err)
+	}
+
+	for _, name := range []string{"gpu-5090-1x", "gpu-5090-2x", "gpu-5090-4x", "gpu-5090-8x"} {
+		var got workspacev1alpha1.InstanceType
+		if err := fc.Get(t.Context(), client.ObjectKey{Name: name}, &got); err != nil {
+			t.Fatalf("expected %s to be synthesized without ResourcePool: %v", name, err)
+		}
+		wantRS := name == "gpu-5090-8x"
+		if got.Spec.IsResourceSpec != wantRS {
+			t.Fatalf("%s IsResourceSpec = %v, want %v", name, got.Spec.IsResourceSpec, wantRS)
+		}
 	}
 }

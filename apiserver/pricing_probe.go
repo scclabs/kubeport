@@ -17,147 +17,26 @@ package apiserver
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/kubernetes"
 
-	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// detectedHardwareSpec describes one compute flavor discovered from cluster
-// InstanceType CRDs or live Kubernetes Node hardware.
-type detectedHardwareSpec struct {
-	InstanceType   string `json:"instanceType"`
-	DisplayName    string `json:"displayName,omitempty"`
-	GPUType        string `json:"gpuType,omitempty"`
-	GPUCount       int64  `json:"gpuCount,omitempty"`
-	CPUCores       int64  `json:"cpuCores,omitempty"`
-	MemoryGiB      int64  `json:"memoryGiB,omitempty"`
-	IsResourceSpec bool   `json:"isResourceSpec,omitempty"`
-	Source         string `json:"source"` // "instancetype" | "node"
-}
-
-type volcengineRefPrice struct {
-	Metric      string
-	UnitPrice   string
-	Currency    string
-	Description string
-}
-
-// volcengineReferencePrice maps detected GPU / CPU hardware to Volcengine
-// (火山引擎) MLP / ECS pay-as-you-go reference unit prices (CNY per hour).
-// Users can always manually adjust any generated rule via POST /v1/pricing.
-func volcengineReferencePrice(spec *detectedHardwareSpec) volcengineRefPrice {
-	if spec != nil && (spec.GPUCount > 0 || strings.TrimSpace(spec.GPUType) != "") {
-		model := strings.ToUpper(strings.TrimSpace(spec.GPUType))
-		if model == "" {
-			model = strings.ToUpper(spec.InstanceType)
-		}
-		switch {
-		case strings.Contains(model, "H100") || strings.Contains(model, "H800"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "58.00",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA H800/H100 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "H20"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "32.00",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA H20 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "A100") || strings.Contains(model, "A800"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "28.00",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA A100/A800 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "910B") || strings.Contains(model, "ASCEND"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "26.00",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · Ascend 910B 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "L40"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "16.00",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA L40/L40S 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "V100"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "14.00",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA V100 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "L20"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "12.50",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA L20 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "A10"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "9.50",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA A10 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "T4"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "5.80",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA T4 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "4090"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "4.20",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA RTX 4090 按量计费（元/卡·时，可手动调整）",
-			}
-		case strings.Contains(model, "3090"):
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "2.80",
-				Currency:    "CNY",
-				Description: "火山引擎参考价 · NVIDIA RTX 3090 按量计费（元/卡·时，可手动调整）",
-			}
-		default:
-			label := strings.TrimSpace(spec.GPUType)
-			if label == "" {
-				label = "GPU"
-			}
-			return volcengineRefPrice{
-				Metric:      "gpu-hour",
-				UnitPrice:   "18.00",
-				Currency:    "CNY",
-				Description: fmt.Sprintf("火山引擎参考价 · %s 按量计费（元/卡·时，可手动调整）", label),
-			}
-		}
-	}
-	return volcengineRefPrice{
-		Metric:      "cpu-hour",
-		UnitPrice:   "0.25",
-		Currency:    "CNY",
-		Description: "火山引擎参考价 · 通用计算 CPU 按量计费（元/核·时，可手动调整）",
-	}
+type syncSpecResultItem struct {
+	InstanceType   string        `json:"instanceType"`
+	CanonicalModel string        `json:"canonicalModel,omitempty"`
+	Metric         string        `json:"metric"`
+	UnitPrice      string        `json:"unitPrice"`
+	Currency       string        `json:"currency"`
+	Source         string        `json:"source"`
+	Action         string        `json:"action"` // "updated" | "skipped" | "error"
+	Description    string        `json:"description,omitempty"`
+	Quotes         []MarketQuote `json:"quotes,omitempty"`
 }
 
 // loadEffectiveSpecPrices merges InstanceType.spec.referencePrice (canonical
@@ -251,14 +130,16 @@ func specPricesFromInstanceType(u *unstructured.Unstructured) []SpecPriceRecord 
 	return out
 }
 
-// syncSpecPrices probes cluster hardware (InstanceType CRDs + Kubernetes Nodes),
-// creates any missing sliced InstanceType CRDs (marking whole-node max slices
-// with isResourceSpec=true), and seeds Volcengine reference prices onto
-// InstanceType.spec.referencePrice without overwriting manually adjusted prices
+// syncSpecPrices reads existing Operator-probed InstanceType CRDs (without
+// probing Nodes or synthesizing new CRDs), fetches mainstream public cloud GPU /
+// CPU pricing channels, and writes resolved reference prices onto
+// InstanceType.spec.referencePrice without overwriting manually edited prices
 // unless overwrite=true is requested.
 func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Overwrite bool `json:"overwrite"`
+		Overwrite bool   `json:"overwrite"`
+		Currency  string `json:"currency"`
+		Refresh   bool   `json:"refresh"`
 	}
 	if r.Body != nil {
 		if raw, err := readBody(w, r); err == nil && len(raw) > 0 {
@@ -266,88 +147,128 @@ func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
+	if currency != "USD" {
+		currency = "CNY"
+	}
+
 	ctx := r.Context()
-	detected := s.probeClusterHardware(ctx)
+	market := s.market
+	if market == nil {
+		market = newMarketPricingClient(s.cfg.PricingFeedURL)
+	}
+	snap := market.Fetch(ctx, currency, req.Refresh)
 
 	created := 0
 	updated := 0
 	skipped := 0
+	synced := make([]syncSpecResultItem, 0)
 
-	// Sync directly onto InstanceType CRDs so hardware specs + reference pricing
-	// remain unified in one source of truth.
 	if dyn, err := s.localDynClient(); err == nil {
 		if k, kErr := kinds.LookupKind("InstanceType"); kErr == nil {
 			res := dyn.Resource(kinds.GVR(&k))
-			existingByName := map[string]*unstructured.Unstructured{}
 			if list, lErr := res.List(ctx, metav1.ListOptions{}); lErr == nil {
-				for i := range list.Items {
-					item := list.Items[i]
-					existingByName[item.GetName()] = &item
-				}
-			}
+				sort.Slice(list.Items, func(i, j int) bool {
+					return list.Items[i].GetName() < list.Items[j].GetName()
+				})
 
-			for i := range detected {
-				spec := &detected[i]
-				ref := volcengineReferencePrice(spec)
-				refMap := map[string]any{
-					"metric":      ref.Metric,
-					"unitPrice":   ref.UnitPrice,
-					"currency":    ref.Currency,
-					"source":      "volcengine-reference",
-					"description": ref.Description,
-				}
-				if existing, ok := existingByName[spec.InstanceType]; ok {
-					curPrice, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "unitPrice")
-					if strings.TrimSpace(curPrice) != "" && !req.Overwrite {
-						skipped++
+				for i := range list.Items {
+					existing := list.Items[i].DeepCopy()
+					spec := existingSpecFromInstanceType(existing)
+					if spec.InstanceType == "" {
 						continue
 					}
+
+					curPrice, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "unitPrice")
+					curMetric, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "metric")
+					curCurrency, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "currency")
+					curSource, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "source")
+					curDesc, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "description")
+
+					if strings.TrimSpace(curPrice) != "" && !req.Overwrite {
+						skipped++
+						if curMetric == "" {
+							if spec.GPUCount > 0 || strings.TrimSpace(spec.GPUType) != "" {
+								curMetric = "gpu-hour"
+							} else {
+								curMetric = "cpu-hour"
+							}
+						}
+						if curCurrency == "" {
+							curCurrency = currency
+						}
+						model := canonicalGPUModel(spec.GPUType)
+						if model == "" && (spec.GPUCount > 0 || strings.TrimSpace(spec.GPUType) != "") {
+							model = canonicalGPUModel(spec.InstanceType)
+						}
+						synced = append(synced, syncSpecResultItem{
+							InstanceType:   spec.InstanceType,
+							CanonicalModel: model,
+							Metric:         curMetric,
+							UnitPrice:      curPrice,
+							Currency:       curCurrency,
+							Source:         curSource,
+							Action:         "skipped",
+							Description:    curDesc,
+						})
+						continue
+					}
+
+					ref := resolveReferencePrice(snap, &spec)
+					refMap := map[string]any{
+						"metric":      ref.Metric,
+						"unitPrice":   ref.UnitPrice,
+						"currency":    ref.Currency,
+						"source":      ref.Source,
+						"description": ref.Description,
+					}
 					_ = unstructured.SetNestedMap(existing.Object, refMap, "spec", "referencePrice")
+					action := "updated"
 					if _, uErr := res.Update(ctx, existing, metav1.UpdateOptions{}); uErr == nil {
 						updated++
+						s.prices.upsert(&SpecPriceRecord{
+							ID:           SpecPriceID(spec.InstanceType, "", ref.Metric),
+							InstanceType: spec.InstanceType,
+							Metric:       ref.Metric,
+							UnitPrice:    ref.UnitPrice,
+							Currency:     ref.Currency,
+							Description:  ref.Description,
+						})
+					} else {
+						action = "error"
 					}
-				} else {
-					obj := buildInstanceTypeUnstructured(spec, refMap)
-					if _, cErr := res.Create(ctx, obj, metav1.CreateOptions{}); cErr == nil {
-						created++
-					} else if !apierrors.IsAlreadyExists(cErr) {
-						// Best-effort fallback to in-memory pricing table below.
-						_ = cErr
-					}
+					synced = append(synced, syncSpecResultItem{
+						InstanceType:   spec.InstanceType,
+						CanonicalModel: ref.CanonicalModel,
+						Metric:         ref.Metric,
+						UnitPrice:      ref.UnitPrice,
+						Currency:       ref.Currency,
+						Source:         ref.Source,
+						Action:         action,
+						Description:    ref.Description,
+						Quotes:         ref.Quotes,
+					})
 				}
 			}
 		}
 	}
 
-	// Mirror probed rates into in-memory fallback store (without overwriting
-	// manual edits unless overwrite=true) and ensure baseline storage rule exists.
-	for i := range detected {
-		spec := &detected[i]
-		ref := volcengineReferencePrice(spec)
-		id := SpecPriceID(spec.InstanceType, "", ref.Metric)
-		_, exists := s.prices.get(id)
-		if exists && !req.Overwrite {
-			continue
-		}
-		s.prices.upsert(&SpecPriceRecord{
-			ID:           id,
-			InstanceType: spec.InstanceType,
-			Metric:       ref.Metric,
-			UnitPrice:    ref.UnitPrice,
-			Currency:     ref.Currency,
-			Description:  ref.Description,
-		})
-	}
-
+	// Ensure baseline wildcard storage fallback rate exists in memory without creating CRDs.
 	storageID := SpecPriceID("*", "", "storage-gib-hour")
 	if _, exists := s.prices.get(storageID); !exists || req.Overwrite {
+		storagePrice := formatMarketPrice(convertCurrency(0.0012, "CNY", snap.Currency, snap.FXRate))
+		storageDesc := "基准参考价 · 持久化存储卷按量计费（元/GiB·时，可手动调整）"
+		if snap.CustomStorageQuote != nil && snap.CustomStorageQuote.UnitPrice > 0 {
+			storagePrice = formatMarketPrice(snap.CustomStorageQuote.UnitPrice)
+			storageDesc = "自定义定价源 · 持久化存储卷按量计费（" + snap.CustomStorageQuote.Provider + "）"
+		}
 		s.prices.upsert(&SpecPriceRecord{
 			ID:           storageID,
 			InstanceType: "*",
 			Metric:       "storage-gib-hour",
-			UnitPrice:    "0.0012",
-			Currency:     "CNY",
-			Description:  "火山引擎参考价 · 持久化存储卷按量计费（元/GiB·时，可手动调整）",
+			UnitPrice:    storagePrice,
+			Currency:     snap.Currency,
+			Description:  storageDesc,
 		})
 		if exists {
 			updated++
@@ -360,8 +281,12 @@ func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 
 	items := s.loadEffectiveSpecPrices(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"source":   "volcengine-reference",
-		"detected": detected,
+		"source":   summarizeMarketSource(snap),
+		"currency": snap.Currency,
+		"fxRate":   snap.FXRate,
+		"fxSource": snap.FXSource,
+		"channels": snap.Channels,
+		"synced":   synced,
 		"created":  created,
 		"updated":  updated,
 		"skipped":  skipped,
@@ -370,243 +295,50 @@ func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func buildInstanceTypeUnstructured(spec *detectedHardwareSpec, refPrice map[string]any) *unstructured.Unstructured {
-	cpu := spec.CPUCores
-	if cpu < 1 {
-		cpu = 1
-	}
-	mem := spec.MemoryGiB
-	if mem < 1 {
-		mem = 1
-	}
-	display := spec.DisplayName
-	if display == "" {
-		if spec.GPUCount > 0 {
-			label := spec.GPUType
-			if label == "" {
-				label = "GPU"
-			}
-			display = fmt.Sprintf("%dx %s · %dC %dGi", spec.GPUCount, label, cpu, mem)
-		} else {
-			display = fmt.Sprintf("CPU %dC %dGi", cpu, mem)
-		}
-	}
-	specMap := map[string]any{
-		"displayName":    display,
-		"cpu":            cpu,
-		"memory":         fmt.Sprintf("%dGi", mem),
-		"isResourceSpec": spec.IsResourceSpec,
-		"referencePrice": refPrice,
-	}
-	if spec.GPUCount > 0 {
-		specMap["gpu"] = spec.GPUCount
-	}
-	if spec.GPUType != "" {
-		specMap["gpuType"] = spec.GPUType
-	}
-	return &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "workspace.scclabs.dev/v1alpha1",
-			"kind":       "InstanceType",
-			"metadata": map[string]any{
-				"name": spec.InstanceType,
-				"annotations": map[string]any{
-					wellknown.AnnotationAutoManaged: "true",
-				},
-			},
-			"spec": specMap,
-		},
-	}
-}
-
-func (s *Server) probeClusterHardware(ctx context.Context) []detectedHardwareSpec {
-	byName := map[string]detectedHardwareSpec{}
-
-	// 1. Probe InstanceType CRDs defined in the cluster.
-	if dyn, err := s.localDynClient(); err == nil {
-		if k, kErr := kinds.LookupKind("InstanceType"); kErr == nil {
-			if list, lErr := dyn.Resource(kinds.GVR(&k)).List(ctx, metav1.ListOptions{}); lErr == nil {
-				for i := range list.Items {
-					spec := hardwareSpecFromInstanceType(&list.Items[i])
-					if spec.InstanceType != "" {
-						byName[spec.InstanceType] = spec
-					}
-				}
-			}
-		}
-	}
-
-	// 2. Probe live Kubernetes Node hardware (GPU product/capacity + CPU/Memory).
-	if s.localCfg != nil {
-		if cs, err := kubernetes.NewForConfig(s.localCfg); err == nil {
-			if nodes, nErr := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{}); nErr == nil {
-				for i := range nodes.Items {
-					for _, spec := range hardwareSpecsFromNode(&nodes.Items[i]) {
-						if _, exists := byName[spec.InstanceType]; !exists {
-							byName[spec.InstanceType] = spec
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// Fallback baseline if cluster has no InstanceTypes and nodes could not be listed.
-	if len(byName) == 0 {
-		byName["cpu-standard"] = detectedHardwareSpec{
-			InstanceType: "cpu-standard",
-			CPUCores:     4,
-			MemoryGiB:    16,
-			Source:       "node",
-		}
-	}
-
-	out := make([]detectedHardwareSpec, 0, len(byName))
-	for _, v := range byName {
-		out = append(out, v)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].InstanceType < out[j].InstanceType })
-	return out
-}
-
-func hardwareSpecFromInstanceType(u *unstructured.Unstructured) detectedHardwareSpec {
+func existingSpecFromInstanceType(u *unstructured.Unstructured) existingInstanceSpec {
 	name := strings.TrimSpace(u.GetName())
+	displayName, _, _ := unstructured.NestedString(u.Object, "spec", "displayName")
 	gpuCount, _, _ := unstructured.NestedInt64(u.Object, "spec", "gpu")
 	gpuType, _, _ := unstructured.NestedString(u.Object, "spec", "gpuType")
 	cpuCores, _, _ := unstructured.NestedInt64(u.Object, "spec", "cpu")
-	return detectedHardwareSpec{
-		InstanceType: name,
-		GPUType:      strings.TrimSpace(gpuType),
-		GPUCount:     gpuCount,
-		CPUCores:     cpuCores,
-		Source:       "instancetype",
+	memory, _, _ := unstructured.NestedString(u.Object, "spec", "memory")
+	isRS, _, _ := unstructured.NestedBool(u.Object, "spec", "isResourceSpec")
+	return existingInstanceSpec{
+		InstanceType:   name,
+		DisplayName:    strings.TrimSpace(displayName),
+		GPUType:        strings.TrimSpace(gpuType),
+		GPUCount:       gpuCount,
+		CPUCores:       cpuCores,
+		Memory:         strings.TrimSpace(memory),
+		IsResourceSpec: isRS,
 	}
 }
 
-func hardwareSpecsFromNode(node *corev1.Node) []detectedHardwareSpec {
-	if node == nil {
-		return nil
+func summarizeMarketSource(snap *MarketSnapshot) string {
+	if snap == nil {
+		return "baseline-fallback"
 	}
-	labels := node.Labels
-	gpuQty := node.Status.Capacity[corev1.ResourceName("nvidia.com/gpu")]
-	gpuCount := gpuQty.Value()
-	if gpuCount == 0 {
-		if q, ok := node.Status.Capacity[corev1.ResourceName("huawei.com/Ascend910")]; ok {
-			gpuCount = q.Value()
+	var okChannels []string
+	hasCustom := false
+	for _, ch := range snap.Channels {
+		if ch.Status != "ok" || ch.Quotes == 0 {
+			continue
 		}
+		if ch.Name == "custom-feed" {
+			hasCustom = true
+			continue
+		}
+		okChannels = append(okChannels, ch.Name)
 	}
-	cpuCores := node.Status.Capacity.Cpu().Value()
-	memGiB := node.Status.Capacity.Memory().Value() / (1 << 30)
-
-	if gpuCount > 0 {
-		gpuModel := firstLabel(labels,
-			"nvidia.com/gpu.product",
-			"gpu.nvidia.com/model",
-			"accelerator",
-			"kubeport.scclabs.dev/gpu-type",
-		)
-		slug := normalizeGPUModelSlug(gpuModel)
-		// Generate power-of-two slices (1, 2, 4, ...) up to full-node gpuCount.
-		// The whole-node max slice is marked as a ResourceSpec for ResourcePool governance.
-		var slices []int64
-		for n := int64(1); n < gpuCount; n *= 2 {
-			slices = append(slices, n)
-		}
-		slices = append(slices, gpuCount)
-
-		out := make([]detectedHardwareSpec, 0, len(slices))
-		for _, n := range slices {
-			sliceCPU := max(cpuCores*n/gpuCount, 1)
-			sliceMem := max(memGiB*n/gpuCount, 1)
-			out = append(out, detectedHardwareSpec{
-				InstanceType:   fmt.Sprintf("gpu-%s-%dx", slug, n),
-				GPUType:        gpuModel,
-				GPUCount:       n,
-				CPUCores:       sliceCPU,
-				MemoryGiB:      sliceMem,
-				IsResourceSpec: n == gpuCount,
-				Source:         "node",
-			})
-		}
-		return out
-	}
-
-	// CPU-only node: synthesize a clean standard CPU flavor based on node capacity.
-	flavor := "cpu-standard"
+	sort.Strings(okChannels)
 	switch {
-	case cpuCores >= 32:
-		flavor = "cpu-16c32g"
-	case cpuCores >= 16:
-		flavor = "cpu-8c16g"
-	case cpuCores >= 8:
-		flavor = "cpu-4c8g"
+	case hasCustom && len(okChannels) > 0:
+		return "custom-feed+" + strings.Join(okChannels, "+")
+	case hasCustom:
+		return "custom-feed"
+	case len(okChannels) > 0:
+		return "public-market:" + strings.Join(okChannels, "+")
+	default:
+		return "baseline-fallback"
 	}
-	return []detectedHardwareSpec{
-		{
-			InstanceType:   flavor,
-			CPUCores:       cpuCores,
-			MemoryGiB:      memGiB,
-			IsResourceSpec: true,
-			Source:         "node",
-		},
-	}
-}
-
-func firstLabel(labels map[string]string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(labels[k]); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func normalizeGPUModelSlug(model string) string {
-	up := strings.ToUpper(strings.TrimSpace(model))
-	switch {
-	case strings.Contains(up, "H100"):
-		return "h100"
-	case strings.Contains(up, "H800"):
-		return "h800"
-	case strings.Contains(up, "H20"):
-		return "h20"
-	case strings.Contains(up, "A100"):
-		return "a100"
-	case strings.Contains(up, "A800"):
-		return "a800"
-	case strings.Contains(up, "L40S"):
-		return "l40s"
-	case strings.Contains(up, "L40"):
-		return "l40"
-	case strings.Contains(up, "L20"):
-		return "l20"
-	case strings.Contains(up, "V100"):
-		return "v100"
-	case strings.Contains(up, "A10"):
-		return "a10"
-	case strings.Contains(up, "T4"):
-		return "t4"
-	case strings.Contains(up, "4090"):
-		return "4090"
-	case strings.Contains(up, "3090"):
-		return "3090"
-	case strings.Contains(up, "910B"):
-		return "910b"
-	}
-	if up == "" {
-		return "generic"
-	}
-	var b strings.Builder
-	for _, r := range strings.ToLower(up) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else if b.Len() > 0 && b.String()[b.Len()-1] != '-' {
-			b.WriteByte('-')
-		}
-	}
-	res := strings.Trim(b.String(), "-")
-	if res == "" {
-		return "generic"
-	}
-	return res
 }

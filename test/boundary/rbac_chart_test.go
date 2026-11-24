@@ -46,7 +46,7 @@ func TestChartRBACCoversImpersonationGroupsAndSpecSync(t *testing.T) {
 		t.Fatalf("read %s: %v", apiPath, err)
 	}
 	apiText := string(apiRaw)
-	for _, want := range []string{`resources: ["instancetypes"]`, `"create"`, `"update"`} {
+	for _, want := range []string{`resources: ["instancetypes"]`, `"update"`} {
 		if !strings.Contains(apiText, want) {
 			t.Errorf("%s missing InstanceType sync permission token %q", apiPath, want)
 		}

@@ -18,67 +18,62 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
-
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"time"
 )
 
-func TestHardwareSpecsFromNodeAndVolcengineReferencePrice(t *testing.T) {
-	gpuNode := &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   "gpu-node-1",
-			Labels: map[string]string{"nvidia.com/gpu.product": "NVIDIA-H20-96GB"},
-		},
-		Status: corev1.NodeStatus{
-			Capacity: corev1.ResourceList{
-				corev1.ResourceCPU:                    resource.MustParse("64"),
-				corev1.ResourceMemory:                 resource.MustParse("512Gi"),
-				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
-			},
-		},
+func TestCanonicalGPUModel(t *testing.T) {
+	cases := map[string]string{
+		"NVIDIA-GeForce-RTX-5090": "RTX5090",
+		"RTX-5090":                "RTX5090",
+		"NVIDIA-H20-96GB":         "H20",
+		"NVIDIA H100 80GB HBM3":   "H100",
+		"NVIDIA H200 NVL":         "H200",
+		"NVIDIA L40S":             "L40S",
+		"NVIDIA L4":               "L4",
+		"NVIDIA A100-SXM4-80GB":   "A100",
+		"NVIDIA A10":              "A10",
+		"gpu-h20-8x":              "H20",
+		"gpu-5090-1x":             "RTX5090",
 	}
-	specs := hardwareSpecsFromNode(gpuNode)
-	if len(specs) != 4 || specs[0].InstanceType != "gpu-h20-1x" || specs[1].InstanceType != "gpu-h20-2x" ||
-		specs[2].InstanceType != "gpu-h20-4x" || specs[3].InstanceType != "gpu-h20-8x" {
-		t.Fatalf("unexpected GPU node specs: %+v", specs)
-	}
-	if specs[0].IsResourceSpec || specs[1].IsResourceSpec || specs[2].IsResourceSpec || !specs[3].IsResourceSpec {
-		t.Fatalf("expected only whole-node 8x slice to be marked isResourceSpec, got %+v", specs)
-	}
-	ref := volcengineReferencePrice(&specs[0])
-	if ref.Metric != "gpu-hour" || ref.UnitPrice != "32.00" || ref.Currency != "CNY" {
-		t.Fatalf("unexpected H20 ref price: %+v", ref)
-	}
-
-	cpuNode := &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{Name: "cpu-node-1"},
-		Status: corev1.NodeStatus{
-			Capacity: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("32"),
-				corev1.ResourceMemory: resource.MustParse("64Gi"),
-			},
-		},
-	}
-	cpuSpecs := hardwareSpecsFromNode(cpuNode)
-	if len(cpuSpecs) != 1 || cpuSpecs[0].InstanceType != "cpu-16c32g" {
-		t.Fatalf("unexpected CPU node specs: %+v", cpuSpecs)
-	}
-	cpuRef := volcengineReferencePrice(&cpuSpecs[0])
-	if cpuRef.Metric != "cpu-hour" || cpuRef.UnitPrice != "0.25" {
-		t.Fatalf("unexpected CPU ref price: %+v", cpuRef)
+	for input, want := range cases {
+		if got := canonicalGPUModel(input); got != want {
+			t.Errorf("canonicalGPUModel(%q) = %q, want %q", input, got, want)
+		}
 	}
 }
 
-func TestSyncSpecPricesProbesHardwareAndPreservesManualAdjustments(t *testing.T) {
-	// Stateful fake Kubernetes apiserver storing InstanceType CRDs.
+func TestSyncSpecPricesFromPublicMarketChannelsAndPreservesManual(t *testing.T) {
+	var createdCRDs atomic.Int32
+	var listedNodes atomic.Int32
+
+	// Existing Operator-probed InstanceType CRDs only.
 	store := map[string]map[string]any{
-		"gpu-a800-1x": {
+		"gpu-5090-1x": {
 			"apiVersion": "workspace.scclabs.dev/v1alpha1",
 			"kind":       "InstanceType",
-			"metadata":   map[string]any{"name": "gpu-a800-1x"},
-			"spec":       map[string]any{"cpu": 16, "memory": "128Gi", "gpu": 1, "gpuType": "NVIDIA-A800-80GB"},
+			"metadata":   map[string]any{"name": "gpu-5090-1x"},
+			"spec":       map[string]any{"cpu": 16, "memory": "125Gi", "gpu": 1, "gpuType": "NVIDIA-GeForce-RTX-5090"},
+		},
+		"gpu-h100-8x": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "gpu-h100-8x"},
+			"spec":       map[string]any{"cpu": 96, "memory": "1024Gi", "gpu": 8, "gpuType": "NVIDIA-H100-80GB", "isResourceSpec": true},
+		},
+		"gpu-h20-8x": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "gpu-h20-8x"},
+			"spec":       map[string]any{"cpu": 64, "memory": "512Gi", "gpu": 8, "gpuType": "NVIDIA-H20-96GB", "isResourceSpec": true},
+		},
+		"cpu-8c16g": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "cpu-8c16g"},
+			"spec":       map[string]any{"cpu": 8, "memory": "16Gi"},
 		},
 	}
 
@@ -96,14 +91,9 @@ func TestSyncSpecPricesProbesHardwareAndPreservesManualAdjustments(t *testing.T)
 				"items":      items,
 			})
 		case r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/instancetypes" && r.Method == http.MethodPost:
-			var obj map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&obj)
-			meta, _ := obj["metadata"].(map[string]any)
-			name, _ := meta["name"].(string)
-			store[name] = obj
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(obj)
-		case len(r.URL.Path) > len("/apis/workspace.scclabs.dev/v1alpha1/instancetypes/") && r.Method == http.MethodPut:
+			createdCRDs.Add(1)
+			http.Error(w, "apiserver must not synthesize InstanceType CRDs", http.StatusBadRequest)
+		case strings.HasPrefix(r.URL.Path, "/apis/workspace.scclabs.dev/v1alpha1/instancetypes/") && r.Method == http.MethodPut:
 			var obj map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&obj)
 			meta, _ := obj["metadata"].(map[string]any)
@@ -111,87 +101,269 @@ func TestSyncSpecPricesProbesHardwareAndPreservesManualAdjustments(t *testing.T)
 			store[name] = obj
 			_ = json.NewEncoder(w).Encode(obj)
 		case r.URL.Path == "/api/v1/nodes":
-			_, _ = w.Write([]byte(`{
-				"apiVersion":"v1",
-				"kind":"NodeList",
-				"items":[
-					{
-						"metadata":{"name":"n1","labels":{"nvidia.com/gpu.product":"NVIDIA-L20"}},
-						"status":{"capacity":{"cpu":"32","memory":"128Gi","nvidia.com/gpu":"4"}}
-					}
-				]
-			}`))
+			listedNodes.Add(1)
+			http.Error(w, "apiserver must not list nodes during pricing sync", http.StatusBadRequest)
 		default:
 			_, _ = w.Write([]byte(`{"items":[]}`))
 		}
 	}))
 	defer k8sSrv.Close()
 
+	// Local mock public pricing channels.
+	fxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"amount":1.0,"base":"USD","rates":{"CNY":7.00}}`))
+	}))
+	defer fxSrv.Close()
+
+	runpodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"gpuTypes":[
+			{"id":"NVIDIA GeForce RTX 5090","displayName":"RTX 5090","memoryInGb":32,"securePrice":1.40,"communityPrice":0.70},
+			{"id":"NVIDIA H100 80GB HBM3","displayName":"H100 SXM","memoryInGb":80,"securePrice":4.00,"communityPrice":2.60},
+			{"id":"NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb","displayName":"PRO 6000 MIG 24GB","memoryInGb":24,"securePrice":0.69}
+		]}}`))
+	}))
+	defer runpodSrv.Close()
+
+	azureSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Items":[
+			{"armSkuName":"Standard_ND96isr_H100_v5","productName":"Virtual Machines NDsr H100 v5 Series","skuName":"ND96isrH100v5","currencyCode":"CNY","retailPrice":400.0},
+			{"armSkuName":"Standard_D4s_v5","productName":"Virtual Machines Dsv5 Series","skuName":"D4s v5","currencyCode":"CNY","retailPrice":1.60},
+			{"armSkuName":"Standard_D4s_v5","productName":"Virtual Machines Dsv5 Series Windows","skuName":"D4s v5","currencyCode":"CNY","retailPrice":3.20}
+		]}`))
+	}))
+	defer azureSrv.Close()
+
+	skySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/lambda/vms.csv":
+			_, _ = w.Write([]byte("InstanceType,AcceleratorName,AcceleratorCount,vCPUs,MemoryGiB,Price,Region,GpuInfo,SpotPrice\n" +
+				"gpu_8x_h100_sxm5,H100,8.0,208,1800,24.00,us-east-1,,\n" +
+				"cpu_4x_generalx,,,4.0,16.0,0.40,us-east-1,,\n"))
+		case "/shadeform/vms.csv":
+			_, _ = w.Write([]byte("InstanceType,AcceleratorName,AcceleratorCount,vCPUs,MemoryGiB,Price,Region,GpuInfo,SpotPrice\n" +
+				"B,H100,1.0,16,200,3.50,us-east-1,,\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer skySrv.Close()
+
 	s := newStandaloneTestServer(t, k8sSrv.URL)
+	s.market = &marketPricingClient{
+		azureURL:        azureSrv.URL,
+		runpodURL:       runpodSrv.URL,
+		skypilotBaseURL: skySrv.URL,
+		fxPrimaryURL:    fxSrv.URL,
+		httpClient:      &http.Client{Timeout: 3 * time.Second},
+		cacheTTL:        defaultMarketTTL,
+		cache:           map[string]*MarketSnapshot{},
+	}
 	srv := newTestHTTPServer(t, s)
 
-	// 1. Auto-sync probes InstanceTypes + Nodes, creates L20 slices (1x/2x/4x) and seeds Volcengine reference prices.
+	// 1. Live sync populates all 4 existing CRDs from public market + fallback for H20.
 	st, body := postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{})
 	if st != http.StatusOK {
-		t.Fatalf("sync pricing status = %d, body = %s", st, body)
+		t.Fatalf("sync status = %d, body = %s", st, body)
 	}
+	if createdCRDs.Load() != 0 {
+		t.Fatalf("apiserver attempted to create %d InstanceType CRDs, want 0", createdCRDs.Load())
+	}
+	if listedNodes.Load() != 0 {
+		t.Fatalf("apiserver attempted to list nodes %d times, want 0", listedNodes.Load())
+	}
+
 	var resp struct {
-		Created int               `json:"created"`
-		Updated int               `json:"updated"`
-		Skipped int               `json:"skipped"`
-		Items   []SpecPriceRecord `json:"items"`
+		Source   string               `json:"source"`
+		Currency string               `json:"currency"`
+		FXRate   float64              `json:"fxRate"`
+		Updated  int                  `json:"updated"`
+		Synced   []syncSpecResultItem `json:"synced"`
+		Items    []SpecPriceRecord    `json:"items"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode sync response: %v", err)
 	}
-	if resp.Created < 4 || resp.Updated < 1 {
-		t.Fatalf("expected >=4 created (l20-1x/2x/4x + storage) and >=1 updated (a800-1x), got %+v", resp)
+	if resp.Currency != "CNY" || resp.FXRate != 7.0 || resp.Updated < 4 {
+		t.Fatalf("unexpected sync metadata: %+v", resp)
 	}
-	if _, ok := store["gpu-l20-4x"]; !ok {
-		t.Fatalf("expected gpu-l20-4x InstanceType CRD to be created, store=%v", store)
+	if !strings.HasPrefix(resp.Source, "public-market:") {
+		t.Fatalf("expected public-market source summary, got %q", resp.Source)
 	}
 
-	// 2. Manually adjust gpu-a800-1x referencePrice directly on the InstanceType CRD.
-	a800Spec := store["gpu-a800-1x"]["spec"].(map[string]any)
-	a800Spec["referencePrice"] = map[string]any{
-		"metric":      "gpu-hour",
-		"unitPrice":   "19.99",
-		"currency":    "CNY",
-		"source":      "manual",
-		"description": "custom negotiated price",
+	bySpec := map[string]syncSpecResultItem{}
+	for _, it := range resp.Synced {
+		bySpec[it.InstanceType] = it
+	}
+	// gpu-5090-1x: RunPod 1.40 USD * 7.00 = 9.80 CNY
+	if got := bySpec["gpu-5090-1x"]; got.UnitPrice != "9.80" || got.Source != "public-market:runpod" {
+		t.Fatalf("gpu-5090-1x mismatch: %+v", got)
+	}
+	// gpu-h100-8x: azure=400/8=50, runpod=4*7=28, lambda=(24/8)*7=21, shadeform=3.5*7=24.5
+	// sorted: [21, 24.5, 28, 50] -> median = (24.5 + 28) / 2 = 26.25 CNY
+	if got := bySpec["gpu-h100-8x"]; got.UnitPrice != "26.25" || !strings.Contains(got.Source, "azure-retail") || len(got.Quotes) != 4 {
+		t.Fatalf("gpu-h100-8x mismatch: %+v", got)
+	}
+	// gpu-h20-8x: China-only model -> baseline-fallback 32.00 CNY
+	if got := bySpec["gpu-h20-8x"]; got.UnitPrice != "32.00" || got.Source != "baseline-fallback" {
+		t.Fatalf("gpu-h20-8x mismatch: %+v", got)
+	}
+	// cpu-8c16g: azure=1.60/4=0.40, lambda=(0.40/4)*7=0.70 -> median=0.55 CNY
+	if got := bySpec["cpu-8c16g"]; got.UnitPrice != "0.55" || !strings.Contains(got.Source, "public-market:") {
+		t.Fatalf("cpu-8c16g mismatch: %+v", got)
+	}
+
+	// 2. Manual adjustment on gpu-5090-1x must be preserved when overwrite=false.
+	spec5090 := store["gpu-5090-1x"]["spec"].(map[string]any)
+	spec5090["referencePrice"] = map[string]any{
+		"metric":    "gpu-hour",
+		"unitPrice": "6.66",
+		"currency":  "CNY",
+		"source":    "manual",
 		"poolOverrides": map[string]any{
-			"vip-pool": "24.50",
+			"vip-pool": "8.88",
 		},
 	}
 
-	// 3. Re-running sync without overwrite must preserve the manual CRD price.
-	st, body = postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{})
+	st, body = postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{"overwrite": false})
 	if st != http.StatusOK {
 		t.Fatalf("second sync status = %d, body = %s", st, body)
 	}
 	var resp2 struct {
 		Items []SpecPriceRecord `json:"items"`
 	}
-	if err := json.Unmarshal(body, &resp2); err != nil {
-		t.Fatal(err)
-	}
-	foundBase := false
-	foundOverride := false
-	for _, item := range resp2.Items {
-		if item.InstanceType == "gpu-a800-1x" && item.ResourcePool == "" && item.Metric == "gpu-hour" {
+	_ = json.Unmarshal(body, &resp2)
+	foundBase, foundOverride := false, false
+	for _, it := range resp2.Items {
+		if it.InstanceType == "gpu-5090-1x" && it.ResourcePool == "" && it.UnitPrice == "6.66" {
 			foundBase = true
-			if item.UnitPrice != "19.99" {
-				t.Fatalf("manual CRD price was overwritten: got %q, want 19.99", item.UnitPrice)
-			}
 		}
-		if item.InstanceType == "gpu-a800-1x" && item.ResourcePool == "vip-pool" && item.Metric == "gpu-hour" {
+		if it.InstanceType == "gpu-5090-1x" && it.ResourcePool == "vip-pool" && it.UnitPrice == "8.88" {
 			foundOverride = true
-			if item.UnitPrice != "24.50" {
-				t.Fatalf("pool override mismatch: got %q, want 24.50", item.UnitPrice)
-			}
 		}
 	}
 	if !foundBase || !foundOverride {
-		t.Fatalf("expected base & pool override prices from InstanceType CRD, got %+v", resp2.Items)
+		t.Fatalf("manual price or poolOverride was overwritten: %+v", resp2.Items)
+	}
+
+	// 3. Re-running with overwrite=true refreshes the CRD from market rates.
+	st, body = postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{"overwrite": true})
+	if st != http.StatusOK {
+		t.Fatalf("overwrite sync status = %d, body = %s", st, body)
+	}
+	var resp3 struct {
+		Synced []syncSpecResultItem `json:"synced"`
+	}
+	_ = json.Unmarshal(body, &resp3)
+	for _, it := range resp3.Synced {
+		if it.InstanceType == "gpu-5090-1x" && it.UnitPrice != "9.80" {
+			t.Fatalf("expected overwrite=true to refresh gpu-5090-1x to 9.80, got %+v", it)
+		}
+	}
+}
+
+func TestSyncSpecPricesCustomFeedAndOfflineFallback(t *testing.T) {
+	store := map[string]map[string]any{
+		"gpu-h100-1x": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "gpu-h100-1x"},
+			"spec":       map[string]any{"cpu": 16, "memory": "128Gi", "gpu": 1, "gpuType": "NVIDIA-H100"},
+		},
+		"gpu-5090-1x": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "gpu-5090-1x"},
+			"spec":       map[string]any{"cpu": 16, "memory": "125Gi", "gpu": 1, "gpuType": "RTX-5090"},
+		},
+	}
+
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/instancetypes" && r.Method == http.MethodGet:
+			items := make([]map[string]any, 0, len(store))
+			for _, v := range store {
+				items = append(items, v)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "workspace.scclabs.dev/v1alpha1",
+				"kind":       "InstanceTypeList",
+				"items":      items,
+			})
+		case strings.HasPrefix(r.URL.Path, "/apis/workspace.scclabs.dev/v1alpha1/instancetypes/") && r.Method == http.MethodPut:
+			var obj map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&obj)
+			name := obj["metadata"].(map[string]any)["name"].(string)
+			store[name] = obj
+			_ = json.NewEncoder(w).Encode(obj)
+		default:
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		}
+	}))
+	defer k8sSrv.Close()
+
+	downSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "upstream down", http.StatusServiceUnavailable)
+	}))
+	defer downSrv.Close()
+
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"source": "internal-volc",
+			"currency": "CNY",
+			"gpu": {"H100": 55.5},
+			"storagePerGiBHour": 0.0015
+		}`))
+	}))
+	defer feedSrv.Close()
+
+	s := newStandaloneTestServer(t, k8sSrv.URL)
+	s.market = &marketPricingClient{
+		customFeedURL:   feedSrv.URL,
+		azureURL:        downSrv.URL,
+		runpodURL:       downSrv.URL,
+		skypilotBaseURL: downSrv.URL,
+		fxPrimaryURL:    downSrv.URL,
+		fxSecondaryURL:  downSrv.URL,
+		httpClient:      &http.Client{Timeout: 2 * time.Second},
+		cacheTTL:        defaultMarketTTL,
+		cache:           map[string]*MarketSnapshot{},
+	}
+	srv := newTestHTTPServer(t, s)
+
+	st, body := postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{})
+	if st != http.StatusOK {
+		t.Fatalf("sync status = %d, body = %s", st, body)
+	}
+	var resp struct {
+		FXSource string               `json:"fxSource"`
+		FXRate   float64              `json:"fxRate"`
+		Synced   []syncSpecResultItem `json:"synced"`
+		Items    []SpecPriceRecord    `json:"items"`
+	}
+	_ = json.Unmarshal(body, &resp)
+	if resp.FXSource != "fallback" || resp.FXRate != fallbackUSDToCNY {
+		t.Fatalf("expected fallback FX, got source=%q rate=%v", resp.FXSource, resp.FXRate)
+	}
+
+	bySpec := map[string]syncSpecResultItem{}
+	for _, it := range resp.Synced {
+		bySpec[it.InstanceType] = it
+	}
+	if bySpec["gpu-h100-1x"].UnitPrice != "55.50" || bySpec["gpu-h100-1x"].Source != "custom-feed:internal-volc" {
+		t.Fatalf("expected custom feed price for H100, got %+v", bySpec["gpu-h100-1x"])
+	}
+	if bySpec["gpu-5090-1x"].UnitPrice != "9.80" || bySpec["gpu-5090-1x"].Source != "baseline-fallback" {
+		t.Fatalf("expected offline baseline fallback for 5090, got %+v", bySpec["gpu-5090-1x"])
+	}
+
+	var storagePrice string
+	for _, it := range resp.Items {
+		if it.InstanceType == "*" && it.Metric == "storage-gib-hour" {
+			storagePrice = it.UnitPrice
+		}
+	}
+	if storagePrice != "0.0015" {
+		t.Fatalf("expected custom feed storage price 0.0015, got %q", storagePrice)
 	}
 }

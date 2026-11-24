@@ -15,6 +15,7 @@ import {
   deleteKind,
   listFull,
   syncSpecPrices,
+  type SyncSpecPricesResult,
   usageTotals,
 } from "../api";
 import { getPath } from "../resources/definitions";
@@ -31,6 +32,7 @@ import {
   Notice,
   PageHeader,
   Pill,
+  type Tone,
 } from "../ui";
 import { CloseIcon, PlusIcon, RefreshIcon } from "../icons";
 import { useI18n } from "../i18n";
@@ -388,6 +390,8 @@ function InstanceSpecsPricingTab({
 
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<ParsedInstanceSpec | null>(null);
+  const [overwrite, setOverwrite] = useState(false);
+  const [syncResult, setSyncResult] = useState<SyncSpecPricesResult | null>(null);
 
   const removeMut = useMutation(
     async (name: string) => {
@@ -402,11 +406,12 @@ function InstanceSpecsPricingTab({
   );
 
   const syncMut = useMutation(
-    async (overwrite: boolean) => syncSpecPrices(overwrite),
+    async (ow: boolean) => syncSpecPrices({ overwrite: ow, currency: "CNY", refresh: true }),
     (res) => {
+      setSyncResult(res);
       notify(
         t("pricing.syncedToast", {
-          created: res.created,
+          source: res.source,
           updated: res.updated,
           skipped: res.skipped,
         }),
@@ -446,7 +451,7 @@ function InstanceSpecsPricingTab({
 
       <ActionFilterBar
         left={
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row" style={{ gap: 10, flexWrap: "wrap", alignItems: "center" }}>
             <button
               type="button"
               className="btn primary"
@@ -463,16 +468,47 @@ function InstanceSpecsPricingTab({
               type="button"
               className="btn outline-primary"
               disabled={syncMut.pending || !activeCluster}
-              onClick={() => syncMut.run("sync", false)}
+              onClick={() => syncMut.run("sync", overwrite)}
             >
               <RefreshIcon spin={syncMut.pending} />
               <span>{syncMut.pending ? t("pricing.syncing") : t("pricing.syncBtn")}</span>
             </button>
+            <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: "pointer", userSelect: "none" }}>
+              <input
+                type="checkbox"
+                checked={overwrite}
+                disabled={syncMut.pending || !activeCluster}
+                onChange={(ev) => setOverwrite(ev.target.checked)}
+              />
+              <span>{t("pricing.overwriteLabel")}</span>
+            </label>
           </div>
         }
         onRefresh={() => list.reload()}
         refreshing={list.pending}
       />
+
+      {syncResult ? (
+        <div className="stack" style={{ gap: 6 }}>
+          <Notice
+            kind="info"
+            message={t("pricing.syncReportTitle", {
+              source: syncResult.source,
+              updated: syncResult.updated,
+              skipped: syncResult.skipped,
+            })}
+            hint={
+              [
+                `1 USD = ${syncResult.fxRate.toFixed(2)} CNY (${syncResult.fxSource})`,
+                ...(syncResult.channels ?? []).map((ch) =>
+                  `${ch.name}: ${ch.status === "ok" ? `${ch.quotes} quotes` : ch.error || ch.status}`,
+                ),
+              ].join(" · ")
+            }
+            onDismiss={() => setSyncResult(null)}
+          />
+        </div>
+      ) : null}
 
       <div className="ve-table-box">
         <table className="mac-table">
@@ -541,8 +577,11 @@ function InstanceSpecsPricingTab({
                     <td className={`mono ${!hourly ? "cell-zero" : ""}`.trim()}>
                       {hourly || "-"}
                     </td>
-                    <td className="muted" style={{ maxWidth: 260 }}>
-                      {spec.refDescription || spec.refSource || "-"}
+                    <td className="muted" style={{ maxWidth: 320 }}>
+                      <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                        <SourcePill source={spec.refSource} />
+                        <span>{spec.refDescription || spec.refSource || "-"}</span>
+                      </div>
                     </td>
                     <td className="ve-col-actions">
                       <div className="ve-op-links">
@@ -591,6 +630,25 @@ function InstanceSpecsPricingTab({
       ) : null}
     </div>
   );
+}
+
+function SourcePill({ source }: { source: string }) {
+  const { t } = useI18n();
+  if (!source) return null;
+  let key: "pricing.sourceBaseline" | "pricing.sourceMarket" | "pricing.sourceCustom" | "pricing.sourceManual" =
+    "pricing.sourceBaseline";
+  let tone: Tone = "";
+  if (source.startsWith("public-market:")) {
+    key = "pricing.sourceMarket";
+    tone = "ready";
+  } else if (source.startsWith("custom-feed:")) {
+    key = "pricing.sourceCustom";
+    tone = "live";
+  } else if (source === "manual") {
+    key = "pricing.sourceManual";
+    tone = "live";
+  }
+  return <Pill label={t(key)} tone={tone} />;
 }
 
 function InstanceSpecDrawer({

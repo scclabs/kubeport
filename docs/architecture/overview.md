@@ -6,7 +6,7 @@
 
 1. **基础设施机制（Mechanism）与公有云商业计费策略（Policy）清晰解耦**
    - 底层算力底座解决确定性的物理系统问题：多工作空间控制/存储/网络隔离、拓扑感知调度、算存状态解耦、OCI 增量层组装、高并发边缘遥测读取与客观秒级物理资源—时间积分计量；
-   - **私有化参考定价统计与公有云纯物理流水双轨并行**：`InstanceType` CRD 统一承载硬件规格、整机资源规格标记（`spec.isResourceSpec`，供 `ResourcePool` 治理）与可选参考定价（`spec.referencePrice`，支持 Operator 节点硬件自动探测与 `/v1/pricing?action=sync` 火山引擎参考价一键同步），专门用于私有化部署下的**使用情况统计与成本估算（`/v1/metering` 中的 `byInstanceType`）**；而面向公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）严格保持零定价、不含 `amount`/`currency`，绝不内置钱包、充值、阶梯折扣、算力券或发票逻辑，并对外提供可供上层风控调用的冻结/恢复执行原语（`:suspend`/`:unsuspend`）。
+   - **私有化参考定价统计与公有云纯物理流水双轨并行**：`InstanceType` CRD 统一承载硬件规格、整机资源规格标记（`spec.isResourceSpec`，供 `ResourcePool` 治理）与可选参考定价（`spec.referencePrice`，Operator 自动探测节点硬件，`/v1/pricing?action=sync` 实时拉取主流公开云定价渠道 Azure Retail Prices / RunPod / SkyPilot + 实时汇率并支持 `--pricing-feed-url` 自定义源及离线回退），专门用于私有化部署下的**使用情况统计与成本估算（`/v1/metering` 中的 `byInstanceType`）**；而面向公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）严格保持零定价、不含 `amount`/`currency`，绝不内置钱包、充值、阶梯折扣、算力券或发票逻辑，并对外提供可供上层风控调用的冻结/恢复执行原语（`:suspend`/`:unsuspend`）。
 2. **极简无状态单集群三层解耦（零外部数据库 · 零反向隧道 · 零中心瓶颈）**
    - **单集群开箱即用**：在单个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可同时运行 **11 个自治 Operator（30 个 CRD）** 与**无状态 REST API Server（`kp-apiserver`）**——**零外部 PostgreSQL、零 Redis/Kafka、零 `ManagedCluster` CRD、零反向隧道**；
    - **状态归属清晰**：Kubernetes APIServer + `*.scclabs.dev/v1alpha1` CRD 是集群内唯一事实源（SSOT）；API 网关仅做鉴权、per-caller RBAC 模拟（Impersonation）、内存离散容量缓存、24h 内存幂等保护以及轻量化内存用户/参考定价管理，支持多副本无状态水平扩展；

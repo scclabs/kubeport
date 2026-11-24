@@ -281,3 +281,76 @@ func TestDedicatedHTTPGatewayAndClientTrafficPolicy(t *testing.T) {
 		t.Fatalf("expected Workspace.spec.network ingress allowlist merged into route, got %+v", res.ClientIPPolicy)
 	}
 }
+
+func TestHTTPGatewayHardening(t *testing.T) {
+	t.Setenv("KP_APISERVER_URL", "http://custom-release-kp-apiserver.kubeport-prod.svc:8080")
+
+	sharedGW := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared-gw"},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			GatewayClassName:  "eg",
+			BaseDomain:        "apps.example.com",
+			AllowedWorkspaces: []string{"team-a", "team-c"},
+		},
+	}
+
+	// Listener selector must enforce AllowedWorkspaces on Shared HTTPGateway.
+	gwObj := BuildGatewayObject(sharedGW)
+	listeners, _, _ := unstructured.NestedSlice(gwObj.Object, "spec", "listeners")
+	allowedNS, _, _ := unstructured.NestedMap(listeners[0].(map[string]any), "allowedRoutes", "namespaces")
+	if allowedNS["from"] != "Selector" {
+		t.Fatalf("expected Shared HTTPGateway with AllowedWorkspaces to use Selector, got %+v", allowedNS)
+	}
+
+	// Resolved GatewayRoute ignores attacker-controlled spec.gatewayNamespace when gw is present.
+	route := &gatewayv1alpha1.GatewayRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "team-a"},
+		Spec: gatewayv1alpha1.GatewayRouteSpec{
+			Workspace:        "team-a",
+			GatewayRef:       "shared-gw",
+			GatewayNamespace: "kube-system",
+			TargetName:       "svc",
+			AuthMode:         "sts-jwt",
+		},
+	}
+	res, err := ResolveGatewayRoute(route, sharedGW, nil)
+	if err != nil {
+		t.Fatalf("ResolveGatewayRoute: %v", err)
+	}
+	if res.GatewayNamespace != wellknown.SystemNamespace {
+		t.Fatalf("expected GatewayNamespace %q ignoring spoofed override, got %q", wellknown.SystemNamespace, res.GatewayNamespace)
+	}
+
+	// sts-jwt without IP ACL still generates workspace claim authorization + honors KP_APISERVER_URL.
+	sp := BuildEnvoySecurityPolicy(route, sharedGW, res)
+	if sp == nil {
+		t.Fatal("expected SecurityPolicy for sts-jwt route")
+	}
+	defAct, _, _ := unstructured.NestedString(sp.Object, "spec", "authorization", "defaultAction")
+	if defAct != "Deny" {
+		t.Fatalf("expected defaultAction=Deny for sts-jwt workspace binding, got %q", defAct)
+	}
+	providers, _, _ := unstructured.NestedSlice(sp.Object, "spec", "jwt", "providers")
+	jwksURI, _, _ := unstructured.NestedString(providers[0].(map[string]any), "remoteJWKS", "uri")
+	if jwksURI != "http://custom-release-kp-apiserver.kubeport-prod.svc:8080/.well-known/jwks.json" {
+		t.Fatalf("unexpected jwksURI: %q", jwksURI)
+	}
+
+	// api-key mode builds ReferenceGrant in custom kp-apiserver namespace.
+	res.AuthMode = "api-key"
+	rg := BuildEnvoyExtAuthReferenceGrant(route, sharedGW, res)
+	if rg == nil || rg.GetNamespace() != "kubeport-prod" {
+		t.Fatalf("expected ReferenceGrant in kubeport-prod, got %+v", rg)
+	}
+
+	// Disjoint DenyAll ClientIPPolicy fails closed with no Allow rule.
+	res.AuthMode = "sts-jwt"
+	res.ClientIPPolicy = &ClientIPPolicy{DenyAll: true, DenyCIDRs: []string{"0.0.0.0/0", "::/0"}}
+	spDeny := BuildEnvoySecurityPolicy(route, sharedGW, res)
+	authRules, _, _ := unstructured.NestedSlice(spDeny.Object, "spec", "authorization", "rules")
+	for _, r := range authRules {
+		if r.(map[string]any)["action"] == "Allow" {
+			t.Fatalf("DenyAll policy must emit no Allow rule, got %+v", authRules)
+		}
+	}
+}

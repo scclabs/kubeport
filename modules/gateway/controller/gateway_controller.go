@@ -194,6 +194,28 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		})
 		return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 	}
+	if gw == nil {
+		r.allocMu.Lock()
+		r.releaseReservationLocked(req.NamespacedName)
+		r.allocMu.Unlock()
+		route.Status.Phase = wellknown.PhasePending
+		route.Status.GatewayName = ""
+		route.Status.Host = ""
+		route.Status.Port = 0
+		route.Status.URL = ""
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
+			Message: "route spec is valid", ObservedGeneration: route.Generation,
+		})
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type: condGateway, Status: metav1.ConditionFalse, Reason: "GatewayPending",
+			Message: "no active SSHGateway found yet", ObservedGeneration: route.Generation,
+		})
+		if err := r.writeStatus(ctx, &route, base); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
 	low, high, err := gatewaypack.ParsePortRange(gw.Spec.PortRange)
 	if err != nil {
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
@@ -307,7 +329,7 @@ func (r *SSHRouteReconciler) resolveGateway(
 			return gw, nil
 		}
 	}
-	return &gatewayv1alpha1.SSHGateway{}, nil
+	return nil, nil
 }
 
 func (r *SSHRouteReconciler) takenPorts(ctx context.Context, self types.NamespacedName, gwName string) (map[int32]bool, error) {
@@ -371,6 +393,8 @@ func (r *SSHGatewayReconciler) gatewaysForAny(ctx context.Context, _ client.Obje
 	return reqs
 }
 
+const finalizerSSHGateway = "gateway.scclabs.dev/sshgateway-cleanup"
+
 // Reconcile validates the SSHGateway, enforces dedicated-gateway quota, ensures its entry Service
 // (pushing workspace ingress allowlists into LoadBalancerSourceRanges on Dedicated gateways) and
 // hot-reloaded client-IP ACL ConfigMap exist, and reports allocation status.
@@ -379,11 +403,19 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.Get(ctx, req.NamespacedName, &gw); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if !gw.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.cleanup(ctx, &gw)
+	}
 	base := gw.DeepCopy()
 
 	if err := gatewaypack.ValidateSSHGateway(&gw); err != nil {
+		if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
+			return ctrl.Result{}, dErr
+		}
 		gw.Status.Phase = phaseInvalid
 		gw.Status.ServiceName = ""
+		gw.Status.ACLConfigMap = ""
+		gw.Status.AllocatedPorts = 0
 		gw.Status.EffectiveSourceRanges = nil
 		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
@@ -410,8 +442,13 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				return ctrl.Result{}, qErr
 			}
 			if exceeded {
+				if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
+					return ctrl.Result{}, dErr
+				}
 				gw.Status.Phase = phaseInvalid
 				gw.Status.ServiceName = ""
+				gw.Status.ACLConfigMap = ""
+				gw.Status.AllocatedPorts = 0
 				gw.Status.EffectiveSourceRanges = nil
 				msg := fmt.Sprintf("workspace %q dedicated gateway quota exceeded (%d > maxDedicatedGateways %d)", wsName, count, wsObj.Spec.Quota.MaxDedicatedGateways)
 				kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
@@ -427,6 +464,13 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
+	if kubeutil.AddFinalizer(&gw, finalizerSSHGateway) {
+		if err := r.Patch(ctx, &gw, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add sshgateway finalizer: %w", err)
+		}
+		base = gw.DeepCopy()
+	}
+
 	var routes gatewayv1alpha1.SSHRouteList
 	if err := r.List(ctx, &routes); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list ssh routes: %w", err)
@@ -438,7 +482,10 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	byWS := map[string][]gatewayv1alpha1.NetworkAccessPolicy{}
 	for i := range allPolicies.Items {
 		p := allPolicies.Items[i]
-		ws := p.Spec.Workspace
+		ws := strings.TrimSpace(p.Spec.Workspace)
+		if ws != "" && p.Namespace != "" && wellknown.WorkspaceNamespace(ws) != p.Namespace {
+			continue
+		}
 		if ws == "" {
 			ws = p.Namespace
 		}
@@ -448,9 +495,18 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	effectiveSourceRanges := gw.Spec.LoadBalancerSourceRanges
 	if gatewaypack.IsDedicatedSSHGateway(&gw) {
 		wsName := strings.TrimSpace(gw.Spec.Workspace)
-		if cip, err := gatewaypack.CompileWorkspaceClientIPPolicy(workspacesMap[wsName], byWS[wsName], nil, nil); err == nil && cip != nil && len(cip.AllowCIDRs) > 0 {
-			if merged, mErr := gatewaypack.IntersectCIDRLists(gw.Spec.LoadBalancerSourceRanges, cip.AllowCIDRs); mErr == nil {
-				effectiveSourceRanges = merged
+		if cip, err := gatewaypack.CompileWorkspaceClientIPPolicy(workspacesMap[wsName], byWS[wsName], nil, nil); err == nil && cip != nil {
+			switch {
+			case cip.DenyAll:
+				effectiveSourceRanges = []string{"0.0.0.0/32"}
+			case len(cip.AllowCIDRs) > 0:
+				if merged, mErr := gatewaypack.IntersectCIDRLists(gw.Spec.LoadBalancerSourceRanges, cip.AllowCIDRs); mErr == nil {
+					if len(merged) == 0 && len(gw.Spec.LoadBalancerSourceRanges) > 0 {
+						effectiveSourceRanges = []string{"0.0.0.0/32"}
+					} else {
+						effectiveSourceRanges = merged
+					}
+				}
 			}
 		}
 	}
@@ -589,6 +645,39 @@ func (r *SSHGatewayReconciler) listenPort(gw *gatewayv1alpha1.SSHGateway) int32 
 		return gw.Spec.ListenPort
 	}
 	return 22
+}
+
+func (r *SSHGatewayReconciler) deleteMaterialized(ctx context.Context, gw *gatewayv1alpha1.SSHGateway) error {
+	ns := gatewaypack.SSHGatewayNamespace(gw)
+	if svcName := gatewaypack.SSHGatewayServiceName(gw); svcName != "" {
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: svcName},
+		}); err != nil {
+			return err
+		}
+	}
+	if cmName := gatewaypack.SSHGatewayACLConfigMapName(gw); cmName != "" {
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *SSHGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1.SSHGateway) error {
+	if err := r.deleteMaterialized(ctx, gw); err != nil {
+		return err
+	}
+	if kubeutil.HasFinalizer(gw, finalizerSSHGateway) {
+		base := gw.DeepCopy()
+		kubeutil.RemoveFinalizer(gw, finalizerSSHGateway)
+		if err := r.Patch(ctx, gw, client.MergeFrom(base)); err != nil {
+			return fmt.Errorf("remove sshgateway finalizer: %w", err)
+		}
+	}
+	return nil
 }
 
 func (r *SSHGatewayReconciler) writeStatus(ctx context.Context, gw, base *gatewayv1alpha1.SSHGateway) error {

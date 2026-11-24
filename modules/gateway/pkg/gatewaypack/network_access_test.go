@@ -451,3 +451,33 @@ func TestWorkspaceNetworkModesAndGatewayPeersIsolation(t *testing.T) {
 		t.Fatalf("Dedicated-only workspace airgap must allow ONLY its own dedicated gateway peer, got %+v", peersAir)
 	}
 }
+
+func TestCompileGatewayClientIPPolicyFailsClosedOnDisjointAndCoveredAllowlists(t *testing.T) {
+	wsPol := []gatewayv1alpha1.NetworkAccessPolicy{{
+		ObjectMeta: metav1.ObjectMeta{Name: "office", Namespace: "acme"},
+		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+			Workspace: "acme",
+			Mode:      "Allowlist",
+			Direction: "Ingress",
+			CIDRs:     []string{"203.0.113.0/24"},
+		},
+	}}
+
+	// Disjoint allowlists must fail closed rather than opening 0.0.0.0/0.
+	cip, err := CompileGatewayClientIPPolicy(wsPol, []string{"198.51.100.0/24"}, nil)
+	if err != nil {
+		t.Fatalf("CompileGatewayClientIPPolicy disjoint: %v", err)
+	}
+	if !cip.DenyAll || len(cip.AllowCIDRs) != 0 || !slices.Equal(cip.DenyCIDRs, []string{"0.0.0.0/0", "::/0"}) {
+		t.Fatalf("expected fail-closed DenyAll for disjoint allowlists, got %+v", cip)
+	}
+
+	// Route allowlist completely covered by route/workspace denylist must fail closed.
+	cipCovered, err := CompileGatewayClientIPPolicy(nil, []string{"198.51.100.0/24"}, []string{"198.51.100.0/23"})
+	if err != nil {
+		t.Fatalf("CompileGatewayClientIPPolicy covered: %v", err)
+	}
+	if !cipCovered.DenyAll || len(cipCovered.AllowCIDRs) != 0 || !slices.Equal(cipCovered.DenyCIDRs, []string{"0.0.0.0/0", "::/0"}) {
+		t.Fatalf("expected fail-closed DenyAll for deny-covered allowlist, got %+v", cipCovered)
+	}
+}

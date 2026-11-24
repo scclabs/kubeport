@@ -322,6 +322,11 @@ func BuildSSHGatewayACLConfigMapForWorkspaces(
 		}
 		if dedicatedWS == "" {
 			if wsObj := workspaces[ws]; wsObj != nil && wsObj.Spec.Network != nil && wsObj.Spec.Network.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated {
+				// Fail closed on Shared gateways when a workspace mandates Dedicated gateway access.
+				doc.Workspaces[ws] = &ClientIPPolicy{
+					DenyAll:   true,
+					DenyCIDRs: []string{"0.0.0.0/0", "::/0"},
+				}
 				continue
 			}
 		}
@@ -352,6 +357,15 @@ func BuildSSHGatewayACLConfigMapForWorkspaces(
 		}
 		if ref := strings.TrimSpace(rt.Spec.GatewayRef); ref != "" && gw.Name != "" && ref != gw.Name {
 			continue
+		}
+		if dedicatedWS == "" {
+			if wsObj := workspaces[rt.Spec.Workspace]; wsObj != nil && wsObj.Spec.Network != nil && wsObj.Spec.Network.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated {
+				doc.Routes[rt.Namespace+"/"+rt.Name] = &ClientIPPolicy{
+					DenyAll:   true,
+					DenyCIDRs: []string{"0.0.0.0/0", "::/0"},
+				}
+				continue
+			}
 		}
 		pol, err := CompileWorkspaceClientIPPolicy(workspaces[rt.Spec.Workspace], policiesByWorkspace[rt.Spec.Workspace], rt.Spec.AllowedCIDRs, rt.Spec.DeniedCIDRs)
 		if err == nil && pol.HasRestriction() {

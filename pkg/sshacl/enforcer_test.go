@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -147,6 +148,92 @@ func TestExtractClientConnProxyV1AndV2(t *testing.T) {
 		}
 		if string(buf) != "SSH-2.0-Test" {
 			t.Fatalf("banner = %q, want SSH-2.0-Test", string(buf))
+		}
+	})
+}
+
+func TestExtractClientConnAndACLHardening(t *testing.T) {
+	t.Run("reject-proxy-v1-unknown", func(t *testing.T) {
+		server, client := net.Pipe()
+		defer func() { _ = server.Close() }()
+		defer func() { _ = client.Close() }()
+
+		go func() {
+			_, _ = client.Write([]byte("PROXY UNKNOWN\r\nSSH-2.0-Test"))
+		}()
+		if _, err := ExtractClientConn(server, true); err == nil {
+			t.Fatal("expected PROXY UNKNOWN to be rejected")
+		}
+	})
+
+	t.Run("reject-oversized-proxy-v1", func(t *testing.T) {
+		server, client := net.Pipe()
+		defer func() { _ = server.Close() }()
+		defer func() { _ = client.Close() }()
+
+		go func() {
+			_, _ = client.Write([]byte("PROXY TCP4 " + strings.Repeat("1", 120) + "\r\n"))
+		}()
+		if _, err := ExtractClientConn(server, true); err == nil {
+			t.Fatal("expected oversized proxy v1 header to be rejected")
+		}
+	})
+
+	t.Run("proxy-v2-local-healthcheck-and-af-unspec", func(t *testing.T) {
+		server, client := net.Pipe()
+		defer func() { _ = server.Close() }()
+		defer func() { _ = client.Close() }()
+
+		go func() {
+			var pkt []byte
+			pkt = append(pkt, proxyV2Sig...)
+			pkt = append(pkt, 0x20, 0x00, 0x00, 0x00) // v2 LOCAL health check
+			_, _ = client.Write(pkt)
+		}()
+		cc, err := ExtractClientConn(server, true)
+		if err != nil {
+			t.Fatalf("ExtractClientConn LOCAL: %v", err)
+		}
+		if !cc.IsHealthCheck() || cc.ClientIP().IsValid() {
+			t.Fatalf("expected IsHealthCheck=true and invalid ClientIP, got health=%v ip=%v", cc.IsHealthCheck(), cc.ClientIP())
+		}
+
+		server2, client2 := net.Pipe()
+		defer func() { _ = server2.Close() }()
+		defer func() { _ = client2.Close() }()
+		go func() {
+			var pkt []byte
+			pkt = append(pkt, proxyV2Sig...)
+			pkt = append(pkt, 0x21, 0x00, 0x00, 0x00) // v2 PROXY AF_UNSPEC
+			_, _ = client2.Write(pkt)
+		}()
+		if _, err := ExtractClientConn(server2, true); err == nil {
+			t.Fatal("expected v2 PROXY AF_UNSPEC to be rejected")
+		}
+	})
+
+	t.Run("denyAll-and-ipv4-mapped-ipv6", func(t *testing.T) {
+		enf, err := NewEnforcer([]byte(`{
+			"tenancyMode": "Shared",
+			"workspaces": {
+				"ded-ws": {"denyAll": true},
+				"v6-mapped": {"allowCIDRs": ["::ffff:10.0.0.0/104"]}
+			}
+		}`))
+		if err != nil {
+			t.Fatalf("NewEnforcer: %v", err)
+		}
+		if enf.AllowTarget(netip.MustParseAddr("127.0.0.1"), "ded-ws", "ded-ws/box") {
+			t.Fatal("expected denyAll workspace to reject every IP")
+		}
+		if !enf.AllowTarget(netip.MustParseAddr("10.1.2.3"), "v6-mapped", "") {
+			t.Fatal("expected IPv4 client to match ::ffff:10.0.0.0/104")
+		}
+		if !enf.AllowTarget(netip.MustParseAddr("::ffff:10.1.2.3"), "v6-mapped", "") {
+			t.Fatal("expected IPv4-mapped IPv6 client to match ::ffff:10.0.0.0/104")
+		}
+		if enf.AllowTarget(netip.MustParseAddr("192.168.1.1"), "v6-mapped", "") {
+			t.Fatal("expected non-matching IP to be rejected")
 		}
 	})
 }

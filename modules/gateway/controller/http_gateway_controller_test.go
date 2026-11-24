@@ -291,3 +291,58 @@ func TestDedicatedHTTPGatewayClientTrafficPolicyAndQuota(t *testing.T) {
 		t.Fatalf("expected gw2 QuotaExceeded Invalid, got %+v", got2.Status)
 	}
 }
+
+func TestGatewayRoutePendingWithoutGatewayAndGatewayTeardown(t *testing.T) {
+	ctx := context.Background()
+	s := httpGatewayTestScheme(t)
+	mapper := gatewayAPIMapper(true, true)
+
+	rt := &gatewayv1alpha1.GatewayRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "no-gw", Namespace: "team-a"},
+		Spec:       gatewayv1alpha1.GatewayRouteSpec{Workspace: "team-a", Host: "api.example.com", TargetName: "svc"},
+	}
+	gw := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "temp-gw"},
+		Spec:       gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "eg", BaseDomain: "gw.example.com"},
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithRESTMapper(mapper).
+		WithObjects(rt, gw).
+		WithStatusSubresource(rt, gw).
+		Build()
+
+	rtRec := &GatewayRouteReconciler{Client: c, RESTMapper: mapper}
+	gwRec := &HTTPGatewayReconciler{Client: c, RESTMapper: mapper}
+
+	// Delete the HTTPGateway after materializing it; confirm Gateway + CTP are torn down.
+	if _, err := gwRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gw)}); err != nil {
+		t.Fatal(err)
+	}
+	var gwObj unstructured.Unstructured
+	gwObj.SetGroupVersionKind(gatewaypack.GatewayAPIGatewayGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: wellknown.SystemNamespace, Name: "temp-gw"}, &gwObj); err != nil {
+		t.Fatalf("expected Gateway created: %v", err)
+	}
+	if err := c.Delete(ctx, gw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gwRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gw)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: wellknown.SystemNamespace, Name: "temp-gw"}, &gwObj); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Gateway torn down on delete, got err=%v", err)
+	}
+
+	// Route with no active HTTPGateway reports Pending instead of attaching to kubeport-system/default.
+	if _, err := rtRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotRT gatewayv1alpha1.GatewayRoute
+	if err := c.Get(ctx, client.ObjectKeyFromObject(rt), &gotRT); err != nil {
+		t.Fatal(err)
+	}
+	if gotRT.Status.Phase != wellknown.PhasePending || gotRT.Status.MaterializedObject != "" {
+		t.Fatalf("expected Pending route without gateway, got %+v", gotRT.Status)
+	}
+}

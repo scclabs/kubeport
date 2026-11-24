@@ -30,10 +30,18 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
+)
+
+const (
+	maxProxyV1Len      = 108
+	maxProxyV2AddrLen  = 4096
+	proxyHeaderTimeout = 5 * time.Second
 )
 
 // Policy mirrors the client-IP allowlist/blocklist encoded in acl.json.
 type Policy struct {
+	DenyAll    bool     `json:"denyAll,omitempty"`
 	AllowCIDRs []string `json:"allowCIDRs,omitempty"`
 	DenyCIDRs  []string `json:"denyCIDRs,omitempty"`
 }
@@ -48,13 +56,17 @@ type Document struct {
 }
 
 type compiledPolicy struct {
-	allow []netip.Prefix
-	deny  []netip.Prefix
+	denyAll bool
+	allow   []netip.Prefix
+	deny    []netip.Prefix
 }
 
 func (c *compiledPolicy) permits(ip netip.Addr) bool {
 	if c == nil {
 		return true
+	}
+	if c.denyAll {
+		return false
 	}
 	ip = ip.Unmap()
 	for _, d := range c.deny {
@@ -148,7 +160,7 @@ func compilePolicy(p *Policy) (*compiledPolicy, error) {
 	if p == nil {
 		return nil, nil
 	}
-	cp := &compiledPolicy{}
+	cp := &compiledPolicy{denyAll: p.DenyAll}
 	for _, raw := range p.AllowCIDRs {
 		pfx, err := parsePrefix(raw)
 		if err != nil {
@@ -236,8 +248,9 @@ var proxyV2Sig = []byte{0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x
 // ClientConn wraps a net.Conn with a buffered reader and the extracted real client IP.
 type ClientConn struct {
 	net.Conn
-	br       *bufio.Reader
-	clientIP netip.Addr
+	br            *bufio.Reader
+	clientIP      netip.Addr
+	isHealthCheck bool
 }
 
 // Read reads from the buffered stream so any bytes peeked after a PROXY header are preserved.
@@ -248,6 +261,11 @@ func (c *ClientConn) Read(p []byte) (int, error) {
 // ClientIP returns the verified real client IP extracted from PROXY protocol or RemoteAddr.
 func (c *ClientConn) ClientIP() netip.Addr {
 	return c.clientIP
+}
+
+// IsHealthCheck reports whether this connection carried a PROXY v2 LOCAL health-check probe.
+func (c *ClientConn) IsHealthCheck() bool {
+	return c != nil && c.isHealthCheck
 }
 
 // ExtractClientConn reads an optional PROXY protocol v1 or v2 header (when expectProxyProtocol
@@ -262,19 +280,22 @@ func ExtractClientConn(conn net.Conn, expectProxyProtocol bool) (*ClientConn, er
 		return &ClientConn{Conn: conn, br: br, clientIP: ip}, nil
 	}
 
+	_ = conn.SetReadDeadline(time.Now().Add(proxyHeaderTimeout))
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
+
 	hdr, err := br.Peek(len(proxyV2Sig))
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("peek proxy header: %w", err)
 	}
 	if len(hdr) >= len(proxyV2Sig) && bytes.Equal(hdr[:len(proxyV2Sig)], proxyV2Sig) {
-		ip, err := readProxyV2(br, conn.RemoteAddr())
+		ip, health, err := readProxyV2(br)
 		if err != nil {
 			return nil, err
 		}
-		return &ClientConn{Conn: conn, br: br, clientIP: ip}, nil
+		return &ClientConn{Conn: conn, br: br, clientIP: ip, isHealthCheck: health}, nil
 	}
 	if len(hdr) >= 6 && string(hdr[:6]) == "PROXY " {
-		ip, err := readProxyV1(br, conn.RemoteAddr())
+		ip, err := readProxyV1(br)
 		if err != nil {
 			return nil, err
 		}
@@ -283,65 +304,86 @@ func ExtractClientConn(conn net.Conn, expectProxyProtocol bool) (*ClientConn, er
 	return nil, fmt.Errorf("missing required PROXY protocol v1/v2 header")
 }
 
-func readProxyV1(br *bufio.Reader, fallback net.Addr) (netip.Addr, error) {
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return netip.Addr{}, fmt.Errorf("read proxy v1 header: %w", err)
+func readProxyV1(br *bufio.Reader) (netip.Addr, error) {
+	var buf []byte
+	for len(buf) < maxProxyV1Len {
+		b, err := br.ReadByte()
+		if err != nil {
+			return netip.Addr{}, fmt.Errorf("read proxy v1 header: %w", err)
+		}
+		buf = append(buf, b)
+		if b != '\n' {
+			continue
+		}
+		fields := strings.Fields(strings.TrimRight(string(buf), "\r\n"))
+		if len(fields) < 2 || fields[0] != "PROXY" {
+			return netip.Addr{}, fmt.Errorf("malformed proxy v1 header")
+		}
+		switch fields[1] {
+		case "TCP4", "TCP6":
+		default:
+			return netip.Addr{}, fmt.Errorf("unsupported proxy v1 protocol %q", fields[1])
+		}
+		if len(fields) != 6 {
+			return netip.Addr{}, fmt.Errorf("malformed proxy v1 header field count %d", len(fields))
+		}
+		ip, err := netip.ParseAddr(fields[2])
+		if err != nil {
+			return netip.Addr{}, fmt.Errorf("proxy v1 source ip %q: %w", fields[2], err)
+		}
+		ip = ip.Unmap()
+		if (fields[1] == "TCP4" && !ip.Is4()) || (fields[1] == "TCP6" && !ip.Is6()) || ip.Zone() != "" {
+			return netip.Addr{}, fmt.Errorf("proxy v1 address %q mismatches protocol %s", fields[2], fields[1])
+		}
+		return ip, nil
 	}
-	fields := strings.Fields(strings.TrimRight(line, "\r\n"))
-	if len(fields) < 2 || fields[0] != "PROXY" {
-		return netip.Addr{}, fmt.Errorf("malformed proxy v1 header")
-	}
-	if fields[1] == "UNKNOWN" {
-		return remoteAddrIP(fallback)
-	}
-	if len(fields) != 6 {
-		return netip.Addr{}, fmt.Errorf("malformed proxy v1 header field count %d", len(fields))
-	}
-	ip, err := netip.ParseAddr(fields[2])
-	if err != nil {
-		return netip.Addr{}, fmt.Errorf("proxy v1 source ip %q: %w", fields[2], err)
-	}
-	return ip.Unmap(), nil
+	return netip.Addr{}, fmt.Errorf("proxy v1 header exceeds %d bytes", maxProxyV1Len)
 }
 
-func readProxyV2(br *bufio.Reader, fallback net.Addr) (netip.Addr, error) {
+func readProxyV2(br *bufio.Reader) (netip.Addr, bool, error) {
 	var fixed [16]byte
 	if _, err := io.ReadFull(br, fixed[:]); err != nil {
-		return netip.Addr{}, fmt.Errorf("read proxy v2 fixed header: %w", err)
+		return netip.Addr{}, false, fmt.Errorf("read proxy v2 fixed header: %w", err)
 	}
 	verCmd := fixed[12]
 	if verCmd>>4 != 0x2 {
-		return netip.Addr{}, fmt.Errorf("unsupported proxy v2 version %d", verCmd>>4)
+		return netip.Addr{}, false, fmt.Errorf("unsupported proxy v2 version %d", verCmd>>4)
 	}
 	cmd := verCmd & 0x0F
 	famProto := fixed[13]
 	addrLen := int(binary.BigEndian.Uint16(fixed[14:16]))
+	if addrLen > maxProxyV2AddrLen {
+		return netip.Addr{}, false, fmt.Errorf("proxy v2 payload length %d exceeds max %d", addrLen, maxProxyV2AddrLen)
+	}
 	payload := make([]byte, addrLen)
 	if _, err := io.ReadFull(br, payload); err != nil {
-		return netip.Addr{}, fmt.Errorf("read proxy v2 payload: %w", err)
+		return netip.Addr{}, false, fmt.Errorf("read proxy v2 payload: %w", err)
 	}
 	if cmd == 0x0 {
-		// LOCAL health check command.
-		return remoteAddrIP(fallback)
+		// LOCAL health check command: return zero invalid ClientIP so AllowConnection/AllowTarget
+		// remain fail-closed if a health-check probe ever attempts session setup.
+		return netip.Addr{}, true, nil
+	}
+	if cmd != 0x1 {
+		return netip.Addr{}, false, fmt.Errorf("unsupported proxy v2 command 0x%x", cmd)
 	}
 	switch famProto >> 4 {
 	case 0x1: // AF_INET
 		if len(payload) < 12 {
-			return netip.Addr{}, fmt.Errorf("truncated proxy v2 ipv4 payload")
+			return netip.Addr{}, false, fmt.Errorf("truncated proxy v2 ipv4 payload")
 		}
 		var b [4]byte
 		copy(b[:], payload[0:4])
-		return netip.AddrFrom4(b), nil
+		return netip.AddrFrom4(b), false, nil
 	case 0x2: // AF_INET6
 		if len(payload) < 36 {
-			return netip.Addr{}, fmt.Errorf("truncated proxy v2 ipv6 payload")
+			return netip.Addr{}, false, fmt.Errorf("truncated proxy v2 ipv6 payload")
 		}
 		var b [16]byte
 		copy(b[:], payload[0:16])
-		return netip.AddrFrom16(b).Unmap(), nil
+		return netip.AddrFrom16(b).Unmap(), false, nil
 	default:
-		return remoteAddrIP(fallback)
+		return netip.Addr{}, false, fmt.Errorf("unsupported proxy v2 address family 0x%x", famProto>>4)
 	}
 }
 

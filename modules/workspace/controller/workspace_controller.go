@@ -162,7 +162,13 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
-	if isolated {
+	buildIsolated, err := r.ensureBaselineNetworkPolicy(ctx, &ws, buildNS)
+	if err != nil {
+		r.setCondition(&ws, condNetPol, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
+	}
+	if isolated && buildIsolated {
 		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Applied", "default cross-workspace east-west isolation is active")
 	} else {
 		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Disabled", "cross-workspace isolation explicitly disabled via spec.network.isolateCrossWorkspace")

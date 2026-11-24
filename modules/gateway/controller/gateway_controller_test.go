@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -251,5 +252,96 @@ func TestDedicatedSSHGatewaySourceRangesAndQuota(t *testing.T) {
 	}
 	if gotBad.Status.Phase != phaseInvalid {
 		t.Fatalf("expected Dedicated-only workspace route to reject Shared SSHGateway, got %+v", gotBad.Status)
+	}
+}
+
+func TestSSHRoutePendingWithoutGatewayAndSSHGatewayTeardown(t *testing.T) {
+	ctx := context.Background()
+	s := gatewayTestScheme(t)
+
+	// 1. SSHRoute with no SSHGateway CRs stays Pending instead of synthesizing a phantom gateway.
+	rt := &gatewayv1alpha1.SSHRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "wait-gw", Namespace: "acme"},
+		Spec:       gatewayv1alpha1.SSHRouteSpec{Workspace: "acme", TargetKind: "devbox", TargetName: "box-1"},
+	}
+
+	// 2. Spoofed cross-namespace NetworkAccessPolicy + disjoint LoadBalancerSourceRanges fail closed.
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Acme",
+			Network: &workspacev1alpha1.WorkspaceNetworkSpec{
+				IngressAllowCIDRs: []string{"198.51.100.0/24"},
+			},
+		},
+	}
+	spoofPol := &gatewayv1alpha1.NetworkAccessPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "spoof", Namespace: "evil"},
+		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+			Workspace: "acme",
+			Mode:      "Allowlist",
+			Direction: "Ingress",
+			CIDRs:     []string{"0.0.0.0/0"},
+		},
+	}
+	dedGW := &gatewayv1alpha1.SSHGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme-ded"},
+		Spec: gatewayv1alpha1.SSHGatewaySpec{
+			TenancyMode:              gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:                "acme",
+			Host:                     "ssh.acme.example.com",
+			LoadBalancerSourceRanges: []string{"203.0.113.0/24"}, // disjoint with 198.51.100.0/24
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(rt, dedGW).
+		WithObjects(rt, ws, spoofPol, dedGW).
+		Build()
+
+	rtRec := &SSHRouteReconciler{Client: c}
+	gwRec := &SSHGatewayReconciler{Client: c}
+
+	// Empty-gateway check uses a separate store without dedGW so Pending behavior is verified.
+	cEmpty := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&gatewayv1alpha1.SSHRoute{}).WithObjects(rt.DeepCopy()).Build()
+	rtRecEmpty := &SSHRouteReconciler{Client: cEmpty}
+	if _, err := rtRecEmpty.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotPending gatewayv1alpha1.SSHRoute
+	if err := cEmpty.Get(ctx, client.ObjectKeyFromObject(rt), &gotPending); err != nil {
+		t.Fatal(err)
+	}
+	if gotPending.Status.Phase != wellknown.PhasePending || gotPending.Status.Port != 0 {
+		t.Fatalf("expected Pending route with port 0 when no SSHGateway exists, got %+v", gotPending.Status)
+	}
+	_ = rtRec
+
+	// Reconcile dedicated SSHGateway with disjoint ranges -> fails closed to 0.0.0.0/32 and ignores spoofPol.
+	if _, err := gwRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dedGW)}); err != nil {
+		t.Fatal(err)
+	}
+	var svc corev1.Service
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "kp-ssh-gw-acme-ded"}, &svc); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(svc.Spec.LoadBalancerSourceRanges, []string{"0.0.0.0/32"}) {
+		t.Fatalf("expected fail-closed LoadBalancerSourceRanges [0.0.0.0/32], got %v", svc.Spec.LoadBalancerSourceRanges)
+	}
+
+	// Delete dedicated SSHGateway -> finalizer deletes materialized Service & ACL ConfigMap.
+	if err := c.Delete(ctx, dedGW); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gwRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dedGW)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "kp-ssh-gw-acme-ded"}, &svc); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Service deleted on SSHGateway teardown, got err=%v", err)
+	}
+	var cm corev1.ConfigMap
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "kp-ssh-gw-acme-ded-acl"}, &cm); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected ACL ConfigMap deleted on SSHGateway teardown, got err=%v", err)
 	}
 }

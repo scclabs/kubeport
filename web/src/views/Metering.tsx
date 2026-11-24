@@ -604,10 +604,24 @@ function InstanceSpecsPricingTab({
                     <td className={`mono ${!hourly ? "cell-zero" : ""}`.trim()}>
                       {hourly || "-"}
                     </td>
-                    <td className="muted" style={{ maxWidth: 320 }}>
-                      <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <td
+                      className="muted"
+                      style={{
+                        minWidth: 240,
+                        maxWidth: 360,
+                        whiteSpace: "normal",
+                        overflowWrap: "anywhere",
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <div
+                        className="row"
+                        style={{ gap: 6, flexWrap: "wrap", alignItems: "center", minWidth: 0 }}
+                      >
                         <SourcePill source={spec.refSource} />
-                        <span>{spec.refDescription || spec.refSource || "-"}</span>
+                        <span style={{ minWidth: 0 }}>
+                          {spec.refDescription || spec.refSource || "-"}
+                        </span>
                       </div>
                     </td>
                     <td className="ve-col-actions">

@@ -33,12 +33,23 @@ rules:
   # Read-only capacity inventory and workspace metadata for
   # inventory.Cache (/api/v1/inventory) and workspace lookup.
   - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["resourcepools", "workspaces"]
+    resources: ["resourcepools"]
     verbs: ["get", "list", "watch"]
+  # Workspace admins can update allowed workspace settings (quotas, suspension, network) via kp-apiserver.
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["workspaces"]
+    verbs: ["get", "list", "watch", "patch", "update"]
   # Public cloud market reference price sync on existing Operator-probed InstanceTypes (/v1/pricing?action=sync).
   - apiGroups: ["workspace.scclabs.dev"]
     resources: ["instancetypes"]
-    verbs: ["get", "list", "watch", "update"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  # Gateway and shared volume lookups used for tenant-filtered listing and authorization in kp-apiserver.
+  - apiGroups: ["gateway.scclabs.dev"]
+    resources: ["httpgateways", "sshgateways"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.scclabs.dev"]
+    resources: ["sharedvolumes"]
+    verbs: ["get", "list", "watch"]
   # Read-only pod and node summary for cluster overview.
   - apiGroups: [""]
     resources: ["pods", "nodes"]
@@ -104,6 +115,9 @@ metadata:
     {{- include "kp-cluster.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 spec:
+  {{- if and (gt (int .Values.api.replicas) 1) (not (and .Values.api.sts .Values.api.sts.signingKeySecret)) }}
+  {{- fail "api.sts.signingKeySecret is required when api.replicas > 1 so STS signing keys are shared across replicas" }}
+  {{- end }}
   replicas: {{ .Values.api.replicas }}
   selector:
     matchLabels:
@@ -198,9 +212,10 @@ spec:
               readOnly: true
             {{- end }}
           {{- end }}
+          {{- $apiPort := ((.Values.api.listenAddr | default ":8080" | toString | splitList ":" | last) | default "8080") | int }}
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: {{ $apiPort }}
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 5

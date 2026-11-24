@@ -40,15 +40,59 @@ func TestChartRBACCoversImpersonationGroupsAndSpecSync(t *testing.T) {
 		}
 	}
 
+	// Split YAML documents so each ClusterRole can be inspected independently.
+	docs := strings.Split(rbacText, "\n---\n")
+	var operatorDoc, platformAdminDoc, relayReaderDoc string
+	for _, doc := range docs {
+		if strings.Contains(doc, "kind: ClusterRoleBinding") {
+			continue
+		}
+		switch {
+		case strings.Contains(doc, "kind: ClusterRole\n") && strings.Contains(doc, "-operator\n"):
+			operatorDoc = doc
+		case strings.Contains(doc, "kind: ClusterRole\n") && strings.Contains(doc, "-platform-admin\n"):
+			platformAdminDoc = doc
+		case strings.Contains(doc, "kind: ClusterRole\n") && strings.Contains(doc, "-relay-cluster-reader\n"):
+			relayReaderDoc = doc
+		}
+	}
+	if operatorDoc == "" || platformAdminDoc == "" || relayReaderDoc == "" {
+		t.Fatalf("expected operator, platform-admin, and relay-cluster-reader ClusterRoles in %s", rbacPath)
+	}
+	for _, forbidden := range []string{`verbs: ["impersonate"]`, "- pods/exec", "- pods/portforward"} {
+		if strings.Contains(operatorDoc, forbidden) {
+			t.Errorf("operator ClusterRole in %s must not contain %q", rbacPath, forbidden)
+		}
+	}
+	for _, want := range []string{`"backendtrafficpolicies"`, `"delete"`, `"patch"`} {
+		if !strings.Contains(rbacText, want) {
+			t.Errorf("%s missing expected RBAC permission token %q", rbacPath, want)
+		}
+	}
+	wantProxyRule := "    resources: [\"services/proxy\"]\n    verbs: [\"get\", \"create\", \"update\", \"patch\", \"delete\"]"
+	if !strings.Contains(platformAdminDoc, wantProxyRule) {
+		t.Errorf("platform-admin ClusterRole in %s must allow patch and delete on services/proxy", rbacPath)
+	}
+	if strings.Contains(relayReaderDoc, `apiGroups: ["gateway.scclabs.dev"]`) {
+		t.Errorf("relay-cluster-reader ClusterRole in %s must not grant direct cluster reads on gateway.scclabs.dev resources", rbacPath)
+	}
+
 	apiPath := filepath.Join(root, "charts", "kp-cluster", "templates", "apiserver.yaml")
 	apiRaw, err := os.ReadFile(apiPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", apiPath, err)
 	}
 	apiText := string(apiRaw)
-	for _, want := range []string{`resources: ["instancetypes"]`, `"update"`} {
+	for _, want := range []string{
+		`resources: ["instancetypes"]`,
+		`"update"`,
+		`resources: ["workspaces"]`,
+		`"patch"`,
+		`resources: ["httpgateways", "sshgateways"]`,
+		`resources: ["sharedvolumes"]`,
+	} {
 		if !strings.Contains(apiText, want) {
-			t.Errorf("%s missing InstanceType sync permission token %q", apiPath, want)
+			t.Errorf("%s missing required RBAC permission token %q", apiPath, want)
 		}
 	}
 }

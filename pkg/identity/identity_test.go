@@ -178,4 +178,34 @@ func TestPlatformAdminHelpers(t *testing.T) {
 	if wsUser.IsPlatformAdmin() {
 		t.Fatalf("workspace-scoped user must not be PlatformAdmin")
 	}
+
+	// Anonymous user from AllowAnonymous store must carry GroupUser and never be PlatformAdmin.
+	anonStore, err := NewStore(nil, true)
+	if err != nil {
+		t.Fatalf("NewStore(anonymous): %v", err)
+	}
+	anon, err := anonStore.Authenticate("")
+	if err != nil {
+		t.Fatalf("Authenticate(anonymous): %v", err)
+	}
+	if anon.IsPlatformAdmin() {
+		t.Fatal("anonymous principal must never be PlatformAdmin")
+	}
+
+	// External kp:workspace:* claims must be dropped by relayableGroups.
+	spoofed := Principal{
+		User:       "mallory",
+		KeyID:      "corp",
+		Workspaces: []string{"team-a"},
+		Groups:     []string{"kp:workspace:team-b", "system:masters", "custom-group"},
+	}
+	im, err := spoofed.For("team-a")
+	if err != nil {
+		t.Fatalf("spoofed.For: %v", err)
+	}
+	for _, g := range im.Groups {
+		if g == "kp:workspace:team-b" || g == "system:masters" {
+			t.Fatalf("spoofed group %q was relayed: %v", g, im.Groups)
+		}
+	}
 }

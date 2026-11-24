@@ -150,24 +150,33 @@ func (s *Server) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim
 			Message: "claim " + claim + " has no bound sandbox yet",
 			Hint:    "retry with --wait, or check the claim's status.phase"}
 	}
+	name = strings.TrimSpace(name)
+	if !validVolumeName(name) {
+		return nil, api.BadRequest("invalid sandbox pod name "+name, "")
+	}
 
-	// The pod may be named exactly like the sandbox or carry it as a label;
-	// try the name first because that is the pool's convention.
-	if pod, err := cs.CoreV1().Pods(ns).Get(r.Context(), name, metav1.GetOptions{}); err == nil {
-		return pod, nil
+	// Check exact pod name, then "<sandbox>-sbx" (sandboxpack.PodName), then
+	// label selectors matching Sandbox pods.
+	for _, candidate := range []string{name, name + "-sbx"} {
+		if pod, err := cs.CoreV1().Pods(ns).Get(r.Context(), candidate, metav1.GetOptions{}); err == nil {
+			return pod, nil
+		}
 	}
-	pods, err := cs.CoreV1().Pods(ns).List(r.Context(), metav1.ListOptions{
-		LabelSelector: "app.kubernetes.io/name=" + strings.TrimSpace(name),
-	})
-	if err != nil {
-		return nil, FromAPI(err)
+	for _, sel := range []string{
+		"sandbox.scclabs.dev/sandbox=" + name,
+		"app.kubernetes.io/name=" + name,
+	} {
+		pods, err := cs.CoreV1().Pods(ns).List(r.Context(), metav1.ListOptions{LabelSelector: sel})
+		if err != nil {
+			return nil, FromAPI(err)
+		}
+		if len(pods.Items) > 0 {
+			return &pods.Items[0], nil
+		}
 	}
-	if len(pods.Items) == 0 {
-		return nil, &api.Error{Status: http.StatusNotFound, Code: "NO_POD",
-			Message: "sandbox " + name + " has no pod in " + ns,
-			Hint:    "the sandbox may still be starting; check `kpctl sandbox list`"}
-	}
-	return &pods.Items[0], nil
+	return nil, &api.Error{Status: http.StatusNotFound, Code: "NO_POD",
+		Message: "sandbox " + name + " has no pod in " + ns,
+		Hint:    "the sandbox may still be starting; check `kpctl sandbox list`"}
 }
 
 // syncBuffer is a bounded bytes.Buffer the SPDY executor can write from its own

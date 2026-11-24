@@ -17,9 +17,11 @@ package apiserver
 import (
 	"net/http"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/inventory"
 )
 
@@ -51,10 +53,40 @@ type inventoryView struct {
 
 // inventoryList returns the cached startable capacity of this cluster.
 func (s *Server) inventoryList(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.caller(w, r); !ok {
+	p, ok := s.caller(w, r)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.inventoryFor(r.Context(), s.cfg.ClusterName))
+	ws := r.Header.Get(api.HeaderWorkspace)
+	if ws == "" {
+		ws = r.URL.Query().Get("workspace")
+	}
+	ws = resolveWorkspace(p, ws)
+	if err := p.Authorize(ws); err != nil {
+		writeErr(w, api.Forbidden(err.Error(), ""))
+		return
+	}
+	view := s.inventoryFor(r.Context(), s.cfg.ClusterName)
+	if !p.IsPlatformAdmin() {
+		pools := s.inv.List(s.cfg.ClusterName, inventory.KindResourcePool)
+		if len(pools) > 0 {
+			allowed := make(map[string]bool, len(pools))
+			for _, entry := range pools {
+				u := &unstructured.Unstructured{Object: entry.Object}
+				if canReadResourcePool(u, p, ws) {
+					allowed[entry.Name] = true
+				}
+			}
+			filtered := make([]inventory.FlavorAvailability, 0, len(view.Availability))
+			for _, av := range view.Availability {
+				if allowed[av.Pool] {
+					filtered = append(filtered, av)
+				}
+			}
+			view.Availability = filtered
+		}
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) inventoryOf(name string) inventoryView {

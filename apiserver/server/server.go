@@ -140,6 +140,8 @@ func (s *Server) Serve(addr string) error {
 		Addr:              addr,
 		Handler:           s.mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 	if err := s.http.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -172,7 +174,9 @@ func (s *Server) mount() {
 func (s *Server) router() http.Handler {
 	rt := s.routes
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.Recoverer, middleware.RealIP, s.securityHeaders, s.accessLog)
+	// Do not install chi's unconditional RealIP middleware: trusting spoofable
+	// X-Forwarded-For headers lets unauthenticated callers bypass login IP rate limits.
+	r.Use(middleware.RequestID, middleware.Recoverer, s.securityHeaders, s.accessLog)
 
 	r.Get("/healthz", rt.Health)
 	r.Get("/readyz", rt.Ready)

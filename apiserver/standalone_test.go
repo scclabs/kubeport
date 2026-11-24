@@ -88,6 +88,7 @@ func subscribeCluster(t *testing.T, s *Server, cluster, flavor string) {
 	listKinds := map[schema.GroupVersionResource]string{
 		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}: "ResourcePoolList",
 		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}: "InstanceTypeList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:    "WorkspaceList",
 	}
 	pool := &unstructured.Unstructured{
 		Object: map[string]any{

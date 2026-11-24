@@ -52,10 +52,13 @@ const (
 // external input; relaying one of these verbatim would hand the caller a
 // built-in cluster-admin binding that no tenant RBAC ever intended, so they are
 // dropped before impersonation.
-const reservedGroupsPrefix = "system:"
+const (
+	reservedGroupsPrefix         = "system:"
+	reservedWorkspaceGroupPrefix = "kp:workspace:"
+)
 
 // relayableGroups keeps the caller's own groups and drops the ones Kubernetes
-// reserves.
+// or KubePort tenant isolation reserves.
 //
 // This is the producer-side fix rather than an RBAC one: the cluster
 // ClusterRole must grant impersonate on groups for the tenant group
@@ -64,7 +67,7 @@ const reservedGroupsPrefix = "system:"
 func relayableGroups(in []string) []string {
 	out := make([]string, 0, len(in))
 	for _, g := range in {
-		if strings.HasPrefix(g, reservedGroupsPrefix) {
+		if strings.HasPrefix(g, reservedGroupsPrefix) || strings.HasPrefix(g, reservedWorkspaceGroupPrefix) {
 			continue
 		}
 		out = append(out, g)
@@ -180,7 +183,7 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 	}
 	if token == "" {
 		if s.Anonymous {
-			return &Principal{User: "anonymous", Groups: []string{GroupAnonymous}}, nil
+			return &Principal{User: "anonymous", Groups: []string{GroupAnonymous, GroupUser}}, nil
 		}
 		return nil, ErrUnauthenticated
 	}

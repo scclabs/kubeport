@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/scclabs/kubeport/apiserver/inventory"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
@@ -68,9 +69,11 @@ func workspaceMemberRole(ws *unstructured.Unstructured, p *identity.Principal) s
 			candidates = append(candidates, v)
 		}
 	}
-	addCand(p.User)
 	addCand(p.QualifiedUser())
-	addCand(wellKnownUID(p, wsName))
+	if p.KeyID == "" && !strings.Contains(p.User, "@") {
+		addCand(p.User)
+		addCand(wellKnownUID(p, wsName))
+	}
 
 	for _, raw := range members {
 		m, ok := raw.(map[string]any)
@@ -105,7 +108,20 @@ func canReadWorkspace(ws *unstructured.Unstructured, p *identity.Principal) bool
 // Workspaces where caller p is listed in spec.members.
 func (s *Server) callerWorkspaceRoles(ctx context.Context, p *identity.Principal) map[string]string {
 	out := map[string]string{}
-	if p == nil || s.localCfg == nil {
+	if p == nil {
+		return out
+	}
+	if s.inv != nil && s.inv.Synced(s.cfg.ClusterName) {
+		entries := s.inv.List(s.cfg.ClusterName, inventory.KindWorkspace)
+		for _, e := range entries {
+			ws := &unstructured.Unstructured{Object: e.Object}
+			if role := workspaceMemberRole(ws, p); role != "" {
+				out[ws.GetName()] = role
+			}
+		}
+		return out
+	}
+	if s.localCfg == nil {
 		return out
 	}
 	dyn, err := s.localDynClient()
@@ -127,6 +143,16 @@ func (s *Server) callerWorkspaceRoles(ctx context.Context, p *identity.Principal
 		}
 	}
 	return out
+}
+
+func (s *Server) isWorkspaceAdmin(ctx context.Context, wsName string, p *identity.Principal) bool {
+	if p == nil || wsName == "" {
+		return false
+	}
+	if p.IsPlatformAdmin() {
+		return true
+	}
+	return isWorkspaceAdminRole(s.callerWorkspaceRoles(ctx, p)[wsName])
 }
 
 // callerIsAnyWorkspaceAdmin reports whether caller p is an owner or admin of
@@ -158,8 +184,10 @@ func (s *Server) enrichPrincipalWorkspaces(ctx context.Context, p *identity.Prin
 	if s.users != nil {
 		if rec, ok := s.users.get(p.QualifiedUser()); ok && rec != nil {
 			extra = append(extra, rec.Workspaces...)
-		} else if rec, ok := s.users.get(p.User); ok && rec != nil {
-			extra = append(extra, rec.Workspaces...)
+		} else if p.KeyID == "" && !strings.Contains(p.User, "@") {
+			if rec, ok := s.users.get(p.User); ok && rec != nil {
+				extra = append(extra, rec.Workspaces...)
+			}
 		}
 	}
 	for wsName := range s.callerWorkspaceRoles(ctx, p) {
@@ -238,11 +266,31 @@ func sanitizeWorkspaceUpdateForAdmin(existing, incoming *unstructured.Unstructur
 			merged[allowed] = v
 		}
 	}
+	if rawNet, ok := inSpec["network"].(map[string]any); ok {
+		netCopy := make(map[string]any, len(rawNet))
+		for k, v := range rawNet {
+			netCopy[k] = v
+		}
+		// Keep platform-enforced gatewayAccessMode immutable for non-platform-admins.
+		if existNet, ok := existSpec["network"].(map[string]any); ok {
+			if mode, has := existNet["gatewayAccessMode"]; has && mode != "" {
+				netCopy["gatewayAccessMode"] = mode
+			} else {
+				delete(netCopy, "gatewayAccessMode")
+			}
+		} else {
+			delete(netCopy, "gatewayAccessMode")
+		}
+		merged["network"] = netCopy
+	}
 	incoming.Object["spec"] = merged
+	delete(incoming.Object, "status")
 	// Preserve cluster metadata fields that must not be forged or stripped by
-	// workspace admins (name, labels, finalizers, ownerReferences).
+	// workspace admins (name, labels, annotations, resourceVersion, finalizers, ownerReferences).
 	incoming.SetName(existing.GetName())
 	incoming.SetLabels(existing.GetLabels())
+	incoming.SetAnnotations(existing.GetAnnotations())
+	incoming.SetResourceVersion(existing.GetResourceVersion())
 	incoming.SetFinalizers(existing.GetFinalizers())
 	incoming.SetOwnerReferences(existing.GetOwnerReferences())
 	return nil

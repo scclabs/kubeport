@@ -31,12 +31,23 @@ type idempotencyRecord struct {
 // idempotencyCache is a bounded in-memory TTL store for HTTP Idempotency-Key
 // replay without any external database dependency.
 type idempotencyCache struct {
-	mu      sync.Mutex
-	entries map[string]idempotencyRecord
+	mu         sync.Mutex
+	entries    map[string]idempotencyRecord
+	totalBytes int
 }
 
 func newIdempotencyCache() *idempotencyCache {
 	return &idempotencyCache{entries: map[string]idempotencyRecord{}}
+}
+
+func (c *idempotencyCache) deleteLocked(k string) {
+	if rec, ok := c.entries[k]; ok {
+		c.totalBytes -= len(rec.responseBody)
+		if c.totalBytes < 0 {
+			c.totalBytes = 0
+		}
+		delete(c.entries, k)
+	}
 }
 
 func (c *idempotencyCache) get(scope, key string, now time.Time) (idempotencyRecord, bool) {
@@ -48,7 +59,7 @@ func (c *idempotencyCache) get(scope, key string, now time.Time) (idempotencyRec
 		return idempotencyRecord{}, false
 	}
 	if !rec.expiresAt.IsZero() && now.After(rec.expiresAt) {
-		delete(c.entries, k)
+		c.deleteLocked(k)
 		return idempotencyRecord{}, false
 	}
 	cp := rec
@@ -57,8 +68,9 @@ func (c *idempotencyCache) get(scope, key string, now time.Time) (idempotencyRec
 }
 
 const (
-	maxIdempotencyEntries   = 4096
-	maxIdempotencyBodyBytes = 1 << 20 // 1 MiB cap per cached JSON response
+	maxIdempotencyEntries    = 4096
+	maxIdempotencyBodyBytes  = 1 << 20  // 1 MiB cap per cached JSON response
+	maxIdempotencyTotalBytes = 32 << 20 // 32 MiB total heap budget across all cached responses
 )
 
 func (c *idempotencyCache) save(scope, key string, rec idempotencyRecord, now time.Time) {
@@ -67,29 +79,33 @@ func (c *idempotencyCache) save(scope, key string, rec idempotencyRecord, now ti
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Sweep expired entries when the cache grows, and enforce a hard upper
-	// bound so distinct Idempotency-Key headers cannot exhaust server memory.
-	if len(c.entries) >= maxIdempotencyEntries {
+	fullKey := scope + "\x00" + key
+	// Evict expired entries first when approaching entry or byte budget.
+	if len(c.entries) >= maxIdempotencyEntries || c.totalBytes+len(rec.responseBody) > maxIdempotencyTotalBytes {
 		for k, v := range c.entries {
 			if !v.expiresAt.IsZero() && now.After(v.expiresAt) {
-				delete(c.entries, k)
-			}
-		}
-		if len(c.entries) >= maxIdempotencyEntries {
-			var oldestKey string
-			var oldestExp time.Time
-			for k, v := range c.entries {
-				if oldestKey == "" || v.expiresAt.Before(oldestExp) {
-					oldestKey = k
-					oldestExp = v.expiresAt
-				}
-			}
-			if oldestKey != "" {
-				delete(c.entries, oldestKey)
+				c.deleteLocked(k)
 			}
 		}
 	}
+	// If replacing an existing key, subtract its old body size before evicting.
+	c.deleteLocked(fullKey)
+	for len(c.entries) >= maxIdempotencyEntries || (len(c.entries) > 0 && c.totalBytes+len(rec.responseBody) > maxIdempotencyTotalBytes) {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range c.entries {
+			if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		c.deleteLocked(oldestKey)
+	}
 	cp := rec
 	cp.responseBody = append([]byte(nil), rec.responseBody...)
-	c.entries[scope+"\x00"+key] = cp
+	c.entries[fullKey] = cp
+	c.totalBytes += len(cp.responseBody)
 }

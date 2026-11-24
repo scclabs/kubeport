@@ -58,15 +58,17 @@ type Kind string
 const (
 	KindInstanceType Kind = "InstanceType"
 	KindResourcePool Kind = "ResourcePool"
+	KindWorkspace    Kind = "Workspace"
 )
 
 // kinds is the subscription order; List iterates the same order so output is
 // stable across calls.
-var kindOrder = []Kind{KindInstanceType, KindResourcePool}
+var kindOrder = []Kind{KindInstanceType, KindResourcePool, KindWorkspace}
 
 var gvrByKind = map[Kind]schema.GroupVersionResource{
 	KindInstanceType: {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"},
 	KindResourcePool: {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"},
+	KindWorkspace:    {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"},
 }
 
 // Cache stores the inventory kinds of every reachable cluster.

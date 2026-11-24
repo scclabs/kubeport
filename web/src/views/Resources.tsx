@@ -12,6 +12,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  actKind,
   execSandbox,
   fetchFull,
   listFull,
@@ -53,10 +54,10 @@ import { ResourcePoolCreatePage } from "../resources/ResourcePoolCreatePage";
 import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
 import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
 import { CloseIcon, CopyIcon, DocBookIcon, PlusIcon, SortArrowsIcon } from "../icons";
-import { copyText } from "../toast";
+import { copyText, notify } from "../toast";
 import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
 import { useI18n, type MessageKey } from "../i18n";
-import { translateColumnLabel } from "../fieldLabels";
+import { translateActionLabel, translateColumnLabel } from "../fieldLabels";
 
 type PhaseFilter = "all" | "active" | "pending" | "failed";
 type SortDir = "asc" | "desc";
@@ -103,7 +104,7 @@ function ResourceManager({
   fleet: Fleet;
 }) {
   const { t, tRes, locale } = useI18n();
-  const canMutate = canMutateResource(def, fleet.capabilities);
+  const canMutate = canMutateResource(def, fleet.capabilities, workspace, fleet.whoami?.workspaceRoles);
   const needsWorkspace = def.namespaced && !workspace && !fleet.capabilities.canViewAllScopes;
   const scope = def.namespaced ? workspace || undefined : undefined;
   const full = useAsync(
@@ -287,6 +288,7 @@ function ResourceManager({
     (def.id === "sandboxpools" && (full.data?.length ?? 0) > 0) ||
     (def.id === "rljobs" && (full.data?.length ?? 0) > 0) ||
     (def.id === "benchmarksuites" && (full.data?.length ?? 0) > 0) ||
+    (def.id === "networkaccesspolicies" && ((full.data?.length ?? 0) > 0 || Boolean(workspace))) ||
     def.id === "imagebuilds";
 
   const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""}`;
@@ -419,6 +421,9 @@ function ResourceManager({
                 {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
                 {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
                 {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
+                {def.id === "networkaccesspolicies" ? (
+                  <NetworkAccessPanel full={full.data} workspace={workspace} />
+                ) : null}
                 {def.id === "imagebuilds" ? (
                   <Builds
                     workspace={workspace}
@@ -823,6 +828,15 @@ function ResourceTable({
                             workspace={objNs}
                             targetImage={targetImg}
                             peers={peers}
+                            onChanged={onChanged}
+                          />
+                        ) : null}
+                        {canMutate && (def.id === "networkaccesspolicies" || def.id === "ingressroutes") ? (
+                          <DisabledToggleAction
+                            kindId={def.id}
+                            workspace={objNs}
+                            name={m.name}
+                            disabled={getPath(o, "spec.disabled") === true}
                             onChanged={onChanged}
                           />
                         ) : null}
@@ -1282,4 +1296,178 @@ function formatExchange(command: string, result: ExecResult): string {
     parts.push(`[exit ${result.exitCode}]`);
   }
   return parts.join("\n");
+}
+
+function DisabledToggleAction({
+  kindId,
+  workspace,
+  name,
+  disabled,
+  onChanged,
+}: {
+  kindId: "networkaccesspolicies" | "ingressroutes";
+  workspace: string;
+  name: string;
+  disabled: boolean;
+  onChanged: () => void;
+}) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
+  const verb = disabled ? "enable" : "disable";
+  const toggle = useMutation(
+    () => actKind(kindId, name, verb, {}, workspace || undefined),
+    () => {
+      notify(
+        zh ? `${disabled ? "已启用" : "已停用"} ${name}` : `${disabled ? "Enabled" : "Disabled"} ${name}`,
+        "success",
+      );
+      onChanged();
+    },
+  );
+  return (
+    <button
+      type="button"
+      className="ve-link-action"
+      disabled={toggle.pending}
+      onClick={() => toggle.run(`${verb} ${name}`, undefined)}
+      title={toggle.error ? errorLine(toggle.error) : undefined}
+    >
+      {translateActionLabel(locale, disabled ? "Enable" : "Disable")}
+    </button>
+  );
+}
+
+/** Workspace-scoped NetworkAccessPolicy summary strip showing effective Egress/Ingress posture. */
+function NetworkAccessPanel({
+  full,
+  workspace,
+}: {
+  full: Array<Record<string, unknown>> | undefined;
+  workspace: string;
+}) {
+  const { locale } = useI18n();
+  const zh = locale === "zh";
+  const items = full ?? [];
+
+  const grouped = new Map<string, Array<Record<string, unknown>>>();
+  for (const obj of items) {
+    const m = metaOf(obj);
+    const ws = String(getPath(obj, "spec.workspace") ?? m.namespace ?? workspace ?? "").trim();
+    if (!ws) continue;
+    const list = grouped.get(ws) ?? [];
+    list.push(obj);
+    grouped.set(ws, list);
+  }
+  if (workspace && !grouped.has(workspace)) {
+    grouped.set(workspace, []);
+  }
+  const entries = [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) {
+    return null;
+  }
+
+  const postureFor = (allow: number, deny: number) => {
+    if (allow > 0 && deny > 0) {
+      return {
+        label: zh ? "白名单 + 黑名单" : "Allowlist + Blocklist",
+        tone: "ready" as const,
+      };
+    }
+    if (allow > 0) {
+      return {
+        label: zh ? "白名单限制" : "Allowlist",
+        tone: "ready" as const,
+      };
+    }
+    if (deny > 0) {
+      return {
+        label: zh ? "黑名单拦截" : "Blocklist",
+        tone: "degraded" as const,
+      };
+    }
+    return {
+      label: zh ? "默认放行" : "Default Open",
+      tone: "" as const,
+    };
+  };
+
+  return (
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 12 }}>
+      {entries.map(([ws, list]) => {
+        let activeCount = 0;
+        let egressAllow = 0;
+        let egressDeny = 0;
+        let ingressAllow = 0;
+        let ingressDeny = 0;
+        for (const obj of list) {
+          if (getPath(obj, "spec.disabled") === true) continue;
+          if (phaseOf(obj).toLowerCase() === "invalid") continue;
+          const cidrs = Array.isArray(getPath(obj, "spec.cidrs"))
+            ? (getPath(obj, "spec.cidrs") as unknown[]).filter(Boolean)
+            : [];
+          activeCount++;
+          if (cidrs.length === 0) continue;
+          const mode = String(getPath(obj, "spec.mode") ?? "Allowlist");
+          const dir = String(getPath(obj, "spec.direction") ?? "Egress") || "Egress";
+          const isDeny = mode === "Blocklist";
+          if (dir === "Egress" || dir === "Both") {
+            if (isDeny) egressDeny++;
+            else egressAllow++;
+          }
+          if (dir === "Ingress" || dir === "Both") {
+            if (isDeny) ingressDeny++;
+            else ingressAllow++;
+          }
+        }
+        const eg = postureFor(egressAllow, egressDeny);
+        const ig = postureFor(ingressAllow, ingressDeny);
+        return (
+          <div key={ws} className="card" style={{ padding: "12px 14px" }}>
+            <div className="spread" style={{ marginBottom: 8 }}>
+              <span className="mono" style={{ fontWeight: 600, color: "var(--ink)" }}>
+                {ws}
+              </span>
+              <Pill
+                label={zh ? `${activeCount} 条生效规则` : `${activeCount} active`}
+                tone={activeCount > 0 ? "live" : ""}
+              />
+            </div>
+            <div className="stack" style={{ gap: 6 }}>
+              <div className="spread">
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {zh ? "出站 (Egress)" : "Egress"}
+                </span>
+                <div className="row" style={{ gap: 6 }}>
+                  <Pill label={eg.label} tone={eg.tone} />
+                  <span className="mono faint" style={{ fontSize: 11 }}>
+                    {zh
+                      ? `${egressAllow} 白 / ${egressDeny} 黑`
+                      : `${egressAllow} allow / ${egressDeny} deny`}
+                  </span>
+                </div>
+              </div>
+              <div className="spread">
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {zh ? "入站 (Ingress)" : "Ingress"}
+                </span>
+                <div className="row" style={{ gap: 6 }}>
+                  <Pill label={ig.label} tone={ig.tone} />
+                  <span className="mono faint" style={{ fontSize: 11 }}>
+                    {zh
+                      ? `${ingressAllow} 白 / ${ingressDeny} 黑`
+                      : `${ingressAllow} allow / ${ingressDeny} deny`}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="faint" style={{ marginTop: 8, fontSize: 11 }}>
+              {zh
+                ? "黑名单优先于白名单 · 保留同空间通信、CoreDNS 与控制面流量（出站排除 AI 沙箱）"
+                : "Blocklist overrides allowlist · Intra-workspace, CoreDNS & control-plane preserved (sandboxes isolated separately)"}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 }

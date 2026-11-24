@@ -872,7 +872,25 @@ function Sidebar({
           </div>
         ) : null}
 
-        {/* 5. 管理 */}
+        {/* 5. 网络 */}
+        {soleCluster ? (
+          <div className="nav-group">
+            {renderGroupTitle("network")}
+            <div className="nav-group-items">
+              {groupLink("gateway")}
+              {groupLink("ingress")}
+              <SidebarLink
+                id="networkaccesspolicies"
+                label={tRes("networkaccesspolicies", "Network Access Lists")}
+                hrefUrl={tabUrl("networkaccesspolicies")}
+                active={activeTab === "networkaccesspolicies"}
+                collapsed={collapsed}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {/* 6. 管理 */}
         <div className="nav-group">
           {renderGroupTitle("management")}
           <div className="nav-group-items">
@@ -899,7 +917,6 @@ function Sidebar({
               active={route.view === "metering" || activeTab === "usagerecords"}
               collapsed={collapsed}
             />
-            {groupLink("gateway")}
             <SidebarLink
               id="settings"
               label={t("nav.globalConfig")}

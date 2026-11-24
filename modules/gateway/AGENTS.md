@@ -1,6 +1,6 @@
 # gateway module
 
-**Owner scope:** SSH gateway. Terminates `ssh <devbox>` and routes it to the right devbox pod with the tenant's identity.
+**Owner scope:** SSH gateway, L7 Ingress / Gateway API management, and workspace network access policies. Terminates `ssh <devbox>` and routes it to the right devbox pod with the tenant's identity, reconciles `HTTPGateway` and `IngressRoute` onto Kubernetes `Ingress` or `gateway.networking.k8s.io/v1` `Gateway`/`HTTPRoute`, and compiles per-workspace `NetworkAccessPolicy` allowlists/blocklists into Kubernetes `NetworkPolicy` objects.
 
 ## Boundary rules
 
@@ -9,7 +9,7 @@
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
-- Owns the API group `gateway.scclabs.dev/v1alpha1`, kinds: SSHGateway, SSHRoute.
+- Owns the API group `gateway.scclabs.dev/v1alpha1`, kinds: SSHGateway, SSHRoute, HTTPGateway, IngressRoute, NetworkAccessPolicy.
 - Deepcopy code is generated: never hand-edit `zz_generated.deepcopy.go`.
 
 ## Layout
@@ -23,18 +23,26 @@ modules/gateway/
 
 ## Dependencies
 
-apis/gateway, apis/devbox; the tunnel or ingress in front of it
+apis/gateway, apis/devbox; Kubernetes `networking.k8s.io/{Ingress,NetworkPolicy}`; optional Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; the tunnel or ingress in front of it
 
 ## Contract
 
-- Owns `SSHGateway`, `SSHRoute`.
+- Owns `SSHGateway`, `SSHRoute`, `HTTPGateway`, `IngressRoute`, `NetworkAccessPolicy`.
 - Emits the SSH entry `Service` and its backing pod per gateway, and the
   resolved host/port an `SSHRoute` reports. `kpctl devbox forward` and the
   console's terminal both dial that status rather than a Service they compute.
+- Reconciles `HTTPGateway` (`Ingress` or `GatewayAPI` driver) and workspace-scoped
+  `IngressRoute` (`kp-route-<name>` `Ingress` or `HTTPRoute`), detecting Gateway API
+  CRDs via `RESTMapper` so clusters without Gateway API CRDs report `Pending` cleanly.
+- Compiles all active `NetworkAccessPolicy` objects in a workspace namespace into
+  at most two workspace `NetworkPolicy` objects (`kp-ws-netacl-egress`,
+  `kp-ws-netacl-ingress`) with deny-overrides-allow semantics, preserving
+  intra-workspace pod traffic, CoreDNS, and `kubeport-system` control-plane traffic,
+  while excluding sandbox pods (`kubeport.scclabs.dev/workload-kind=sandbox`) on egress.
 - Routing is data, not code: adding a route is a CR, so the gateway holds no
   per-box configuration and a crash loses nothing.
-- Reads outside its own kinds: the pods a route points at, and the Service it
-  owns.
+- Reads outside its own kinds: the pods a route points at, the Service it owns,
+  and the `Ingress`, `Gateway`, `HTTPRoute`, and `NetworkPolicy` objects it materializes.
 
 ## Tests
 

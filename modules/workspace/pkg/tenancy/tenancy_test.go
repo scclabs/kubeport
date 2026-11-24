@@ -411,3 +411,66 @@ func TestRolesGrantScopedFileAgentServiceProxy(t *testing.T) {
 	hasProxy("member", "get", "create", "update")
 	hasProxy("owner", "get", "create", "update")
 }
+
+func TestGatewayAndNetworkAccessPolicyRBAC(t *testing.T) {
+	ws := testWorkspace()
+
+	hasWrite := func(role, group, resource string) bool {
+		cr := ClusterRole(ws, role)
+		for _, rule := range cr.Rules {
+			groupMatch := false
+			for _, g := range rule.APIGroups {
+				if g == group {
+					groupMatch = true
+					break
+				}
+			}
+			if !groupMatch {
+				continue
+			}
+			resMatch := false
+			for _, res := range rule.Resources {
+				if res == "*" || res == resource {
+					resMatch = true
+					break
+				}
+			}
+			if !resMatch {
+				continue
+			}
+			for _, v := range rule.Verbs {
+				if v == "create" || v == "update" || v == "patch" || v == "delete" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	if hasWrite("viewer", "gateway.scclabs.dev", "sshroutes") ||
+		hasWrite("viewer", "gateway.scclabs.dev", "ingressroutes") ||
+		hasWrite("viewer", "gateway.scclabs.dev", "networkaccesspolicies") {
+		t.Fatal("viewer must be read-only on gateway.scclabs.dev")
+	}
+	if !hasWrite("member", "gateway.scclabs.dev", "sshroutes") || !hasWrite("member", "gateway.scclabs.dev", "ingressroutes") {
+		t.Fatal("member must retain write access on sshroutes and ingressroutes")
+	}
+	if hasWrite("member", "gateway.scclabs.dev", "networkaccesspolicies") {
+		t.Fatal("member must not mutate networkaccesspolicies")
+	}
+	for _, role := range []string{"admin", "owner"} {
+		if !hasWrite(role, "gateway.scclabs.dev", "sshroutes") ||
+			!hasWrite(role, "gateway.scclabs.dev", "ingressroutes") ||
+			!hasWrite(role, "gateway.scclabs.dev", "networkaccesspolicies") {
+			t.Fatalf("%s must have write access on sshroutes, ingressroutes, and networkaccesspolicies", role)
+		}
+	}
+	for _, role := range []string{"viewer", "member", "admin", "owner"} {
+		if hasWrite(role, "networking.k8s.io", "networkpolicies") || hasWrite(role, "networking.k8s.io", "ingresses") {
+			t.Fatalf("role %s must never directly mutate raw networking.k8s.io resources", role)
+		}
+		if hasWrite(role, "gateway.networking.k8s.io", "httproutes") || hasWrite(role, "gateway.networking.k8s.io", "gateways") {
+			t.Fatalf("role %s must never directly mutate raw gateway.networking.k8s.io resources", role)
+		}
+	}
+}

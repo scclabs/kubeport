@@ -36,7 +36,12 @@ export interface RoleCapabilities {
 }
 
 /** Platform-admin-only cluster infrastructure kinds hidden from regular user sidebars. */
-const PLATFORM_ADMIN_ONLY_NAV = new Set(["imageregistries", "sshgateways", "instancetypes"]);
+const PLATFORM_ADMIN_ONLY_NAV = new Set([
+  "imageregistries",
+  "sshgateways",
+  "httpgateways",
+  "instancetypes",
+]);
 
 /** Kinds whose sidebar visibility is elevated to dedicated top-level management views. */
 const TOP_LEVEL_MANAGED = new Set(["workspaces", "resourcepools", "instancetypes"]);
@@ -61,12 +66,27 @@ export function getRoleCapabilities(whoami?: Whoami): RoleCapabilities {
  * Reports whether the current role may create/edit/delete or run write actions
  * on a given CRD kind in the console.
  */
-export function canMutateResource(def: ResourceDef, caps: RoleCapabilities): boolean {
+export function canMutateResource(
+  def: ResourceDef,
+  caps: RoleCapabilities,
+  workspace?: string,
+  workspaceRoles?: Record<string, string>,
+): boolean {
   if (def.id === "workspaces") {
     return caps.canManageWorkspaces;
   }
   if (!def.namespaced) {
     return caps.canManageClusterInfra;
+  }
+  if (def.id === "networkaccesspolicies") {
+    if (caps.isPlatformAdmin) {
+      return true;
+    }
+    if (!workspace) {
+      return false;
+    }
+    const wsRole = workspaceRoles?.[workspace]?.toLowerCase();
+    return wsRole === "owner" || wsRole === "admin";
   }
   return true;
 }

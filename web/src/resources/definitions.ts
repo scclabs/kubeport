@@ -12,6 +12,7 @@ export type ResourceCategory =
   | "experiments"
   | "assets"
   | "resources"
+  | "network"
   | "management";
 
 export const CATEGORIES: Array<{
@@ -24,7 +25,8 @@ export const CATEGORIES: Array<{
   { id: "experiments", label: "Experimental", subtitle: "reinforcement learning, ai sandboxes", beta: true },
   { id: "assets", label: "Assets", subtitle: "image registry, models, datasets, storage" },
   { id: "resources", label: "Resources", subtitle: "queues, resource groups, workspaces" },
-  { id: "management", label: "Management", subtitle: "global config, metering, ssh keys & gateways" },
+  { id: "network", label: "Network", subtitle: "ssh gateway, ingress / http gateway, network access lists" },
+  { id: "management", label: "Management", subtitle: "workspaces, users, metering, global config" },
 ];
 
 export interface ResourceTabGroup {
@@ -80,10 +82,17 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
   },
   {
     id: "gateway",
-    category: "management",
-    visualId: "sshkeys",
-    defaultTab: "sshkeys",
-    tabs: ["sshkeys", "sshroutes", "sshgateways"],
+    category: "network",
+    visualId: "sshgateways",
+    defaultTab: "sshgateways",
+    tabs: ["sshgateways", "sshroutes", "sshkeys"],
+  },
+  {
+    id: "ingress",
+    category: "network",
+    visualId: "ingressroutes",
+    defaultTab: "ingressroutes",
+    tabs: ["ingressroutes", "httpgateways"],
   },
 ];
 
@@ -101,7 +110,8 @@ export type LookupSource =
   | "models"
   | "datasets"
   | "sharedvolumes"
-  | "queues";
+  | "queues"
+  | "httpgateways";
 
 export type FieldType =
   | "text"
@@ -456,7 +466,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sshkey",
     apiVersion: "workspace.scclabs.dev/v1alpha1",
     label: "SSH keys",
-    category: "management",
+    category: "network",
     namespaced: true,
     description: "Member SSH public keys synchronized into workspace DevBoxes and gateway authorized_keys.",
     columns: [
@@ -1257,14 +1267,14 @@ export const RESOURCES: ResourceDef[] = [
     ],
   },
 
-  // ==================== 6. Gateway & Metering ====================
+  // ==================== 6. Network, Gateway & Metering ====================
   {
     id: "sshgateways",
     kind: "SSHGateway",
     singular: "sshgateway",
     apiVersion: "gateway.scclabs.dev/v1alpha1",
     label: "SSH gateways",
-    category: "management",
+    category: "network",
     namespaced: false,
     description: "Cluster ingress bastion exposing SSH and file transfer to DevBoxes and workloads.",
     columns: [
@@ -1285,7 +1295,7 @@ export const RESOURCES: ResourceDef[] = [
     singular: "sshroute",
     apiVersion: "gateway.scclabs.dev/v1alpha1",
     label: "SSH routes",
-    category: "management",
+    category: "network",
     namespaced: true,
     specWorkspace: true,
     description: "Per-workload SSH / TCP / HTTP ingress routes bound through an SSHGateway.",
@@ -1315,6 +1325,259 @@ export const RESOURCES: ResourceDef[] = [
       },
       { path: "hostname", label: "Hostname (optional)", type: "text", placeholder: "app.dev1.example.com" },
       { path: "publicPort", label: "Public port (optional)", type: "number" },
+    ],
+  },
+  {
+    id: "httpgateways",
+    kind: "HTTPGateway",
+    singular: "httpgateway",
+    apiVersion: "gateway.scclabs.dev/v1alpha1",
+    label: "HTTP gateways",
+    category: "network",
+    namespaced: false,
+    description: "Cluster-wide L7 HTTP/HTTPS entry point backed by Kubernetes Ingress or Gateway API.",
+    columns: [
+      { label: "Driver", mono: true, value: (o) => str(o, "spec.driver") },
+      {
+        label: "Class",
+        mono: true,
+        value: (o) =>
+          str(o, "spec.driver") === "GatewayAPI"
+            ? str(o, "spec.gatewayClassName")
+            : str(o, "spec.ingressClassName"),
+      },
+      { label: "Base domain", mono: true, value: (o) => str(o, "spec.baseDomain") },
+      { label: "Routes", mono: true, value: (o) => String(numVal(o, "status.attachedRoutes")) },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "Cluster L7 Gateway" },
+      {
+        path: "driver",
+        label: "Driver",
+        type: "select",
+        required: true,
+        defaultValue: "Ingress",
+        options: ["Ingress", "GatewayAPI"],
+      },
+      { path: "ingressClassName", label: "IngressClass (optional)", type: "text", placeholder: "nginx" },
+      { path: "gatewayClassName", label: "GatewayClass (optional)", type: "text", placeholder: "cilium" },
+      { path: "namespace", label: "Gateway namespace (optional)", type: "text", placeholder: "kubeport-system" },
+      { path: "baseDomain", label: "Base domain (optional)", type: "text", placeholder: "apps.cluster.example.com" },
+      { path: "httpPort", label: "HTTP port", type: "number", defaultValue: 80 },
+      { path: "httpsPort", label: "HTTPS port", type: "number", defaultValue: 443 },
+      { path: "tlsSecretRef", label: "TLS secret ref (optional)", type: "text", placeholder: "wildcard-tls" },
+      {
+        path: "allowedWorkspaces",
+        label: "Allowed workspaces (CSV)",
+        type: "csv",
+        placeholder: "team-a, team-b",
+        help: "Leave empty to allow all workspaces.",
+      },
+    ],
+  },
+  {
+    id: "ingressroutes",
+    kind: "IngressRoute",
+    singular: "ingressroute",
+    apiVersion: "gateway.scclabs.dev/v1alpha1",
+    label: "Ingress routes",
+    category: "network",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Workspace-scoped HTTP/HTTPS route compiled into Kubernetes Ingress or Gateway API HTTPRoute.",
+    columns: [
+      {
+        label: "Driver",
+        mono: true,
+        value: (o) => {
+          const eff = str(o, "status.effectiveDriver");
+          return eff !== "—" ? eff : str(o, "spec.driver");
+        },
+      },
+      {
+        label: "Endpoint",
+        mono: true,
+        value: (o) => {
+          const url = str(o, "status.url");
+          return url !== "—" ? url : str(o, "spec.host");
+        },
+      },
+      {
+        label: "Target",
+        mono: true,
+        value: (o) => {
+          const kind = str(o, "spec.targetKind");
+          const name = str(o, "spec.targetName");
+          const port = getPath(o, "spec.targetPort");
+          return `${kind !== "—" ? kind : "infer"}/${name}${port ? `:${port}` : ""}`;
+        },
+      },
+      {
+        label: "Auth / TLS",
+        mono: true,
+        value: (o) => {
+          const auth = str(o, "spec.authMode");
+          const tls = boolVal(o, "spec.tlsEnabled") || str(o, "spec.tlsSecretName") !== "—";
+          return `${auth !== "—" ? auth : "none"} · ${tls ? "HTTPS" : "HTTP"}`;
+        },
+      },
+    ],
+    actions: [
+      { id: "disable", label: "Disable", verb: "disable", show: (o) => !boolVal(o, "spec.disabled") },
+      { id: "enable", label: "Enable", verb: "enable", tone: "primary", show: (o) => boolVal(o, "spec.disabled") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "Qwen Serving API" },
+      { path: "gatewayRef", label: "HTTP gateway (optional)", type: "lookup", lookup: "httpgateways" },
+      {
+        path: "driver",
+        label: "Driver",
+        type: "select",
+        defaultValue: "Auto",
+        options: ["Auto", "Ingress", "GatewayAPI"],
+      },
+      { path: "host", label: "Hostname (optional)", type: "text", placeholder: "qwen.team-a.example.com" },
+      { path: "path", label: "Path", type: "text", defaultValue: "/" },
+      {
+        path: "pathType",
+        label: "Path type",
+        type: "select",
+        defaultValue: "Prefix",
+        options: ["Prefix", "Exact"],
+      },
+      {
+        path: "targetKind",
+        label: "Target kind",
+        type: "select",
+        required: true,
+        defaultValue: "infer",
+        options: ["infer", "devbox", "service"],
+      },
+      { path: "targetName", label: "Target name", type: "text", required: true, placeholder: "qwen-serving" },
+      { path: "targetPort", label: "Target port (optional)", type: "number", placeholder: "8000" },
+      { path: "ingressClassName", label: "IngressClass (optional)", type: "text", placeholder: "nginx" },
+      { path: "tlsEnabled", label: "Enable TLS (HTTPS)", type: "boolean", defaultValue: false },
+      { path: "tlsSecretName", label: "TLS secret name (optional)", type: "text", placeholder: "route-tls" },
+      {
+        path: "authMode",
+        label: "Auth mode",
+        type: "select",
+        defaultValue: "none",
+        options: ["none", "sts-jwt", "api-key"],
+      },
+      { path: "disabled", label: "Start disabled", type: "boolean", defaultValue: false },
+    ],
+  },
+  {
+    id: "networkaccesspolicies",
+    kind: "NetworkAccessPolicy",
+    singular: "networkaccesspolicy",
+    apiVersion: "gateway.scclabs.dev/v1alpha1",
+    label: "Network access lists",
+    category: "network",
+    namespaced: true,
+    specWorkspace: true,
+    description: "Workspace-scoped network access allowlist and blocklist rules compiled into Kubernetes NetworkPolicy.",
+    columns: [
+      { label: "Mode", mono: true, value: (o) => str(o, "spec.mode") },
+      {
+        label: "Direction",
+        mono: true,
+        value: (o) => {
+          const d = str(o, "spec.direction");
+          return d !== "—" ? d : "Egress";
+        },
+      },
+      {
+        label: "Targets",
+        mono: true,
+        value: (o) => {
+          const cidrs = Array.isArray(getPath(o, "spec.cidrs"))
+            ? (getPath(o, "spec.cidrs") as unknown[]).map(String).filter(Boolean)
+            : [];
+          const domains = Array.isArray(getPath(o, "spec.domains"))
+            ? (getPath(o, "spec.domains") as unknown[]).map(String).filter(Boolean)
+            : [];
+          const all = [...cidrs, ...domains];
+          if (all.length === 0) return "—";
+          if (all.length <= 2) return all.join(", ");
+          return `${all.slice(0, 2).join(", ")} (+${all.length - 2})`;
+        },
+      },
+      {
+        label: "Ports",
+        mono: true,
+        value: (o) => {
+          if (String(getPath(o, "spec.mode") ?? "") === "Blocklist") return "All";
+          const ports = Array.isArray(getPath(o, "spec.ports"))
+            ? (getPath(o, "spec.ports") as unknown[]).map(String).filter(Boolean)
+            : [];
+          if (ports.length === 0) return "All";
+          const proto = String(getPath(o, "spec.protocol") ?? "TCP") || "TCP";
+          return `${proto}: ${ports.join(", ")}`;
+        },
+      },
+      {
+        label: "Enforced",
+        mono: true,
+        value: (o) => {
+          if (boolVal(o, "spec.disabled")) return "—";
+          const cidrs = numVal(o, "status.effectiveCIDRCount");
+          const domains = numVal(o, "status.unenforcedDomainCount");
+          if (cidrs === 0 && domains === 0) return "—";
+          if (domains > 0) {
+            return cidrs > 0 ? `${cidrs} CIDR + ${domains} L7` : `${domains} L7`;
+          }
+          return `${cidrs} CIDR`;
+        },
+      },
+    ],
+    actions: [
+      { id: "disable", label: "Disable", verb: "disable", show: (o) => !boolVal(o, "spec.disabled") },
+      { id: "enable", label: "Enable", verb: "enable", tone: "primary", show: (o) => boolVal(o, "spec.disabled") },
+    ],
+    fields: [
+      { path: "displayName", label: "Display name", type: "text", placeholder: "Internal PyPI allowlist" },
+      {
+        path: "mode",
+        label: "Access mode",
+        type: "select",
+        required: true,
+        defaultValue: "Allowlist",
+        options: ["Allowlist", "Blocklist"],
+      },
+      {
+        path: "direction",
+        label: "Traffic direction",
+        type: "select",
+        required: true,
+        defaultValue: "Egress",
+        options: ["Egress", "Ingress", "Both"],
+      },
+      {
+        path: "cidrs",
+        label: "IP / CIDR list (CSV)",
+        type: "csv",
+        placeholder: "10.0.0.0/8, 203.0.113.10/32",
+        help: "IPv4/IPv6 addresses or CIDR blocks; single IPs normalize to /32 or /128.",
+      },
+      {
+        path: "domains",
+        label: "Domains (CSV)",
+        type: "csv",
+        placeholder: "pypi.org, *.huggingface.co",
+        help: "Optional domain patterns recorded for L7/FQDN gateways (L3 NetworkPolicy enforces CIDRs).",
+      },
+      {
+        path: "ports",
+        label: "Ports (CSV ints)",
+        type: "intcsv",
+        placeholder: "80, 443",
+        help: "Allowlist mode only. Leave empty to allow all ports.",
+      },
+      { path: "protocol", label: "Protocol", type: "select", defaultValue: "TCP", options: ["TCP", "UDP", "All"] },
+      { path: "description", label: "Description", type: "text", placeholder: "Allow outbound access to approved registries" },
+      { path: "disabled", label: "Start disabled", type: "boolean", defaultValue: false },
     ],
   },
   {
@@ -1469,7 +1732,7 @@ export function buildApiPayload(
       setPath(payload, f.path, n);
     } else if (f.type === "csv") {
       const list = text
-        .split(",")
+        .split(/[\n,]+/)
         .map((s) => s.trim())
         .filter(Boolean);
       if (list.length > 0) {

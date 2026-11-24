@@ -22,7 +22,7 @@ import (
 )
 
 // Kinds reconciled by this module, in registration order.
-var Kinds = []string{"SSHGateway", "SSHRoute"}
+var Kinds = []string{"SSHGateway", "SSHRoute", "HTTPGateway", "IngressRoute", "NetworkAccessPolicy"}
 
 // Register installs the gateway controllers on mgr.
 func Register(mgr ctrl.Manager) error {
@@ -31,6 +31,15 @@ func Register(mgr ctrl.Manager) error {
 	}
 	if err := (&SSHRouteReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("sshroute controller: %w", err)
+	}
+	if err := (&HTTPGatewayReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("httpgateway controller: %w", err)
+	}
+	if err := (&IngressRouteReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("ingressroute controller: %w", err)
+	}
+	if err := (&NetworkAccessPolicyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("networkaccesspolicy controller: %w", err)
 	}
 	return nil
 }

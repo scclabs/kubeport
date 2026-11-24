@@ -59,11 +59,13 @@ export function phaseToneForObject(phase: string): Tone {
     case "suspended":
     case "stopped":
     case "paused":
+    case "disabled":
     case "building":
     case "provisioning":
     case "draining":
       return "degraded";
     case "failed":
+    case "invalid":
     case "error":
     case "unhealthy":
     case "terminated":

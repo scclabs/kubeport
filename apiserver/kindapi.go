@@ -428,6 +428,10 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 		// object stays for audit, so this is a status-field patch, not a
 		// delete.
 		spec["released"] = true
+	case "enable":
+		spec["disabled"] = false
+	case "disable":
+		spec["disabled"] = true
 	case "exec":
 		// SandboxClaim :exec is handled before this switch (apiserver/exec.go); any
 		// other kind has no command surface.
@@ -447,7 +451,7 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 			Hint:    "use `kpctl image commit <devbox> --target <image>` or POST /v1/workspaces/{ws}/devboxes/{box}:commitImage"}
 	default:
 		return nil, api.BadRequest("unknown action :"+action,
-			"supported: stop, suspend, freeze, start, resume, unsuspend, unfreeze, pause, unpause, scale, rollout, resize, release, commitImage")
+			"supported: stop, suspend, freeze, start, resume, unsuspend, unfreeze, pause, unpause, scale, rollout, resize, release, enable, disable, commitImage")
 	}
 	patch := map[string]any{"spec": spec}
 	if len(annotations) > 0 {

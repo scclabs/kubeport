@@ -8,7 +8,9 @@
  */
 import { describe, expect, it } from "bun:test";
 import {
+  CATEGORIES,
   RESOURCES,
+  RESOURCE_TAB_GROUPS,
   buildApiPayload,
   buildManifest,
   initialFormValues,
@@ -16,6 +18,7 @@ import {
   type FieldDef,
   type ResourceDef,
 } from "../src/resources/definitions";
+import { canMutateResource, getRoleCapabilities, isResourceTabVisible } from "../src/rbac";
 import { v1CollectionPath } from "../src/api";
 import {
   translateActionLabel,
@@ -313,5 +316,107 @@ describe("kp-apiserver /v1 semantic REST payload & paths", () => {
     expect(v1CollectionPath("devboxes", "team-a", "box-1")).toBe("/v1/workspaces/team-a/devboxes/box-1");
     expect(v1CollectionPath("workspaces")).toBe("/v1/workspaces");
     expect(v1CollectionPath("resourcepools", undefined, "gpu-h100")).toBe("/v1/resourcepools/gpu-h100");
+    expect(v1CollectionPath("networkaccesspolicies", "team-a")).toBe(
+      "/v1/workspaces/team-a/networkaccesspolicies",
+    );
+  });
+});
+
+describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC", () => {
+  it("groups SSH gateway resources and networkaccesspolicies under the network category", () => {
+    const netCat = CATEGORIES.find((c) => c.id === "network");
+    expect(netCat).toBeDefined();
+
+    const gwGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "gateway");
+    expect(gwGroup).toBeDefined();
+    expect(gwGroup?.category).toBe("network");
+    expect(gwGroup?.tabs).toEqual(["sshgateways", "sshroutes", "sshkeys"]);
+
+    const ingGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "ingress");
+    expect(ingGroup).toBeDefined();
+    expect(ingGroup?.category).toBe("network");
+    expect(ingGroup?.tabs).toEqual(["ingressroutes", "httpgateways"]);
+
+    for (const id of [
+      "sshgateways",
+      "sshroutes",
+      "sshkeys",
+      "httpgateways",
+      "ingressroutes",
+      "networkaccesspolicies",
+    ]) {
+      const def = RESOURCES.find((r) => r.id === id);
+      expect(def?.category).toBe("network");
+    }
+  });
+
+  it("builds IngressRoute API payloads and hides HTTPGateway from regular users", () => {
+    const def = RESOURCES.find((r) => r.id === "ingressroutes")!;
+    const values = valuesFor(def);
+    values.targetKind = "infer";
+    values.targetName = "qwen-serving";
+    values.targetPort = "8000";
+    values.host = "qwen.apps.example.com";
+    values.tlsEnabled = true;
+
+    const { payload, error } = buildApiPayload(def, "qwen-api", WORKSPACE, values);
+    expect(error).toBeUndefined();
+    expect(payload).toEqual({
+      name: "qwen-api",
+      workspace: WORKSPACE,
+      driver: "Auto",
+      host: "qwen.apps.example.com",
+      path: "/",
+      pathType: "Prefix",
+      targetKind: "infer",
+      targetName: "qwen-serving",
+      targetPort: 8000,
+      tlsEnabled: true,
+      authMode: "none",
+    });
+
+    const adminCaps = getRoleCapabilities({ platformAdmin: true });
+    const userCaps = getRoleCapabilities({ platformAdmin: false, workspaces: ["team-a"] });
+    expect(isResourceTabVisible("httpgateways", adminCaps)).toBe(true);
+    expect(isResourceTabVisible("httpgateways", userCaps)).toBe(false);
+    expect(isResourceTabVisible("ingressroutes", userCaps)).toBe(true);
+  });
+
+  it("builds NetworkAccessPolicy API payloads with comma and newline CIDRs", () => {
+    const def = RESOURCES.find((r) => r.id === "networkaccesspolicies")!;
+    const values = valuesFor(def);
+    values.mode = "Allowlist";
+    values.direction = "Both";
+    values.cidrs = "10.0.0.0/8,\n203.0.113.10";
+    values.domains = "pypi.org, *.huggingface.co";
+    values.ports = "80, 443";
+    values.protocol = "TCP";
+
+    const { payload, error } = buildApiPayload(def, "corp-allow", WORKSPACE, values);
+    expect(error).toBeUndefined();
+    expect(payload).toEqual({
+      name: "corp-allow",
+      workspace: WORKSPACE,
+      mode: "Allowlist",
+      direction: "Both",
+      cidrs: ["10.0.0.0/8", "203.0.113.10"],
+      domains: ["pypi.org", "*.huggingface.co"],
+      ports: [80, 443],
+      protocol: "TCP",
+    });
+  });
+
+  it("gates NetworkAccessPolicy mutations to platform admins and workspace admins/owners", () => {
+    const netDef = RESOURCES.find((r) => r.id === "networkaccesspolicies")!;
+    const adminCaps = getRoleCapabilities({ platformAdmin: true });
+    const userCaps = getRoleCapabilities({ platformAdmin: false, workspaces: ["team-a", "team-b"] });
+    const roles = { "team-a": "admin", "team-b": "member", "team-c": "owner", "team-d": "viewer" };
+
+    expect(canMutateResource(netDef, adminCaps)).toBe(true);
+    expect(canMutateResource(netDef, userCaps, "team-a", roles)).toBe(true);
+    expect(canMutateResource(netDef, userCaps, "team-c", roles)).toBe(true);
+    expect(canMutateResource(netDef, userCaps, "team-b", roles)).toBe(false);
+    expect(canMutateResource(netDef, userCaps, "team-d", roles)).toBe(false);
+    expect(canMutateResource(netDef, userCaps, "", roles)).toBe(false);
   });
 });

@@ -86,7 +86,14 @@ func orEmpty(v []string) []string {
 // handleKindAPI routes /{kind}[/{name}] against the local cluster.
 func (s *Server) handleKindAPI(w http.ResponseWriter, r *http.Request) {
 	tail := chi.URLParam(r, "*")
-	s.serveKindByPath(w, r, chi.URLParam(r, "kind"), tail)
+	kindName := chi.URLParam(r, "kind")
+	if isStreamingAction(tail) {
+		s.serveKindByPath(w, r, kindName, tail)
+		return
+	}
+	s.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
+		s.serveKindByPath(rw, req, kindName, tail)
+	})
 }
 
 // serveKindByPath resolves the kind, splits an optional action off the name and

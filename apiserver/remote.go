@@ -17,6 +17,7 @@ package apiserver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/client-go/dynamic"
@@ -51,7 +52,7 @@ func (s *Server) scope(ctx context.Context, p *identity.Principal, cluster, work
 	cfg := rest.CopyConfig(rm.config)
 	cfg.Impersonate = rest.ImpersonationConfig{
 		UserName: wellKnownUID(p, workspace),
-		Groups:   im.Groups,
+		Groups:   impersonationGroups(p, im),
 	}
 	cfg.UserAgent = "kp-apiserver"
 
@@ -60,6 +61,14 @@ func (s *Server) scope(ctx context.Context, p *identity.Principal, cluster, work
 		return nil, fmt.Errorf("apiserver: build client for %s: %w", cluster, err)
 	}
 	return &scoped{cluster: cluster, dyn: dyn, cfg: cfg}, nil
+}
+
+func impersonationGroups(p *identity.Principal, im identity.Impersonation) []string {
+	groups := append([]string(nil), im.Groups...)
+	if p != nil && p.IsPlatformAdmin() && !slices.Contains(groups, identity.GroupPlatformAdmin) {
+		groups = append(groups, identity.GroupPlatformAdmin)
+	}
+	return groups
 }
 
 // wellKnownUID renders the impersonated username.

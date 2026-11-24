@@ -230,6 +230,7 @@ func relayTar(src io.Reader, dst io.Writer) relayResult {
 	tr := tar.NewReader(src)
 	tw := tar.NewWriter(dst)
 	var res relayResult
+	symlinks := map[string]struct{}{}
 
 	fail := func(err error) relayResult {
 		res.err = err
@@ -252,6 +253,14 @@ func relayTar(src io.Reader, dst io.Writer) relayResult {
 		if !ok {
 			return fail(fmt.Errorf("entry %q escapes the destination directory", h.Name))
 		}
+		if _, isSym := symlinks[name]; isSym {
+			return fail(fmt.Errorf("entry %q conflicts with an earlier symlink", h.Name))
+		}
+		for dir := path.Dir(name); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if _, isSym := symlinks[dir]; isSym {
+				return fail(fmt.Errorf("entry %q traverses symlink %q", h.Name, dir))
+			}
+		}
 		h.Name = name
 		switch h.Typeflag {
 		case tar.TypeLink:
@@ -270,6 +279,7 @@ func relayTar(src io.Reader, dst io.Writer) relayResult {
 			if resolved == ".." || strings.HasPrefix(resolved, "../") || path.IsAbs(resolved) {
 				return fail(fmt.Errorf("symlink %q points at %q, outside the destination", h.Name, h.Linkname))
 			}
+			symlinks[name] = struct{}{}
 		}
 		if h.Size < 0 || h.Size > maxSandboxEntry {
 			return fail(fmt.Errorf("entry %q is %d bytes, over the %d limit", h.Name, h.Size, maxSandboxEntry))

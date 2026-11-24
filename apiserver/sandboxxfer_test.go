@@ -150,4 +150,14 @@ func TestRelayTarSymlinkAndTypeValidation(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("safe relative symlink rejected: %v", res.err)
 	}
+
+	// Chained symlink traversal across two entries must be rejected.
+	var chained bytes.Buffer
+	tw := tar.NewWriter(&chained)
+	_ = tw.WriteHeader(&tar.Header{Name: "s1", Typeflag: tar.TypeSymlink, Linkname: "."})
+	_ = tw.WriteHeader(&tar.Header{Name: "s1/escape", Typeflag: tar.TypeSymlink, Linkname: "../.."})
+	_ = tw.Close()
+	if res := relayTar(bytes.NewReader(chained.Bytes()), io.Discard); res.err == nil {
+		t.Fatal("chained symlink traversal in relayTar was not rejected")
+	}
 }

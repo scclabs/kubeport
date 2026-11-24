@@ -76,7 +76,7 @@ func resolveCommitTarget(req *commitImageRequest) string {
 // the devbox pod), commit exports the overlay upper directory from a separate
 // unprivileged image-helper pod and works even when enableContainerBuild is
 // false or the devbox is Paused.
-func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *scoped, devboxRes dynamic.ResourceInterface, devboxName, ns string) {
+func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *scoped, devboxRes dynamic.ResourceInterface, devboxName, ns, workspace string) {
 	if ns == "" {
 		writeErr(w, api.BadRequest("commitImage needs a workspace",
 			"set --workspace, KP_WORKSPACE, or use /v1/workspaces/{workspace}/devboxes/{name}:commitImage"))
@@ -99,7 +99,7 @@ func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *s
 		return
 	}
 
-	// Verify the source DevBox exists and inherit workspace / baseImage when omitted.
+	// Verify the source DevBox exists and inherit baseImage when omitted.
 	box, err := devboxRes.Get(r.Context(), devboxName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -111,7 +111,7 @@ func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *s
 		return
 	}
 
-	ws, _, _ := unstructured.NestedString(box.Object, "spec", "workspace")
+	ws := strings.TrimSpace(workspace)
 	if ws == "" {
 		ws = ns
 	}
@@ -126,7 +126,10 @@ func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *s
 		return
 	}
 
-	idemKey := strings.TrimSpace(r.Header.Get(headerIdemKey))
+	idemKey := strings.TrimSpace(r.Header.Get(headerStandardIdemKey))
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(r.Header.Get(headerIdemKey))
+	}
 	buildName := strings.TrimSpace(req.Name)
 	if buildName == "" {
 		seed := devboxName + "|" + targetImage + "|"
@@ -170,10 +173,12 @@ func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *s
 	ibRes := sc.dyn.Resource(kinds.GVR(&ibKind)).Namespace(ns)
 	created, err := ibRes.Create(r.Context(), obj, metav1.CreateOptions{})
 	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
+		if apierrors.IsAlreadyExists(err) && idemKey != "" {
 			if existing, getErr := ibRes.Get(r.Context(), buildName, metav1.GetOptions{}); getErr == nil {
-				writeJSON(w, http.StatusOK, existing)
-				return
+				if existing.GetAnnotations()[wellknown.AnnotationIdempotencyKey] == idemKey {
+					writeJSON(w, http.StatusOK, existing)
+					return
+				}
 			}
 		}
 		writeErr(w, FromAPI(err))

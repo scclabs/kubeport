@@ -97,6 +97,7 @@ func main() {
 	mux.HandleFunc("GET /volumes/{volume}/ls", a.handleList)
 	mux.HandleFunc("GET /volumes/{volume}/cat", a.handleCat)
 	mux.HandleFunc("POST /volumes/{volume}/put", a.handlePut)
+	mux.HandleFunc("PUT /volumes/{volume}/put", a.handlePut)
 
 	srv := &http.Server{
 		Addr:              *listen,
@@ -172,6 +173,14 @@ func (a *agent) discoverLoop(ctx context.Context, every time.Duration) {
 				}
 				if !isSafeRelativeMount(mount) {
 					a.log.Warn("ignoring unsafe volume mount annotation", "volume", name, "mount", mount)
+					continue
+				}
+				resolved, rErr := volumeio.Resolve(a.root, mount)
+				if rErr != nil {
+					continue
+				}
+				info, sErr := os.Stat(resolved)
+				if sErr != nil || !info.IsDir() {
 					continue
 				}
 				next[name] = mount

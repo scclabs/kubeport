@@ -185,6 +185,55 @@ func TestOIDCDerivesTheTenantFromEmailWhenNoClaimSays(t *testing.T) {
 	if got, want := p.QualifiedUser(), "erin@corp.example"; got != want {
 		t.Fatalf("principal = %q, want %q", got, want)
 	}
+	if p.IsPlatformAdmin() {
+		t.Fatal("OIDC login without platform-admin group must never become PlatformAdmin")
+	}
+}
+
+func TestOIDCSessionStripsWorkspaceGroupsAndBoundsPendingStates(t *testing.T) {
+	f := newFakeProvider(t)
+	f.claims = map[string]any{
+		"preferred_username": "mallory",
+		"tenant":             "corp",
+		"groups":             []string{"kp:workspace:victim", "system:masters", "eng"},
+	}
+	st := f.store(t)
+	loc, err := st.OIDCStart()
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	_, p, _, err := st.OIDCFinish(stateFrom(t, loc), "code-1")
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if p.IsPlatformAdmin() {
+		t.Fatal("OIDC user without kp:platform-admin must not be PlatformAdmin")
+	}
+	for _, g := range p.Groups {
+		if g == "kp:workspace:victim" || g == "system:masters" {
+			t.Fatalf("unexpected privileged group %q in %v", g, p.Groups)
+		}
+	}
+
+	// Verify pending map never grows beyond maxPendingOIDCStates.
+	now := time.Now()
+	st.oidc.mu.Lock()
+	for i := range maxPendingOIDCStates + 10 {
+		st.oidc.pending["seed-"+string(rune('a'+i%26))+"-"+time.Duration(i).String()] = pendingLogin{
+			verifier: "v",
+			expires:  now.Add(time.Duration(i+1) * time.Second),
+		}
+	}
+	st.oidc.mu.Unlock()
+	if _, err := st.OIDCStart(); err != nil {
+		t.Fatalf("start at capacity: %v", err)
+	}
+	st.oidc.mu.Lock()
+	n := len(st.oidc.pending)
+	st.oidc.mu.Unlock()
+	if n > maxPendingOIDCStates {
+		t.Fatalf("pending OIDC state count = %d, exceeds cap %d", n, maxPendingOIDCStates)
+	}
 }
 
 func TestOIDCRejectsASignatureThatDoesNotVerify(t *testing.T) {

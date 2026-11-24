@@ -23,19 +23,25 @@ import (
 // Version is the API server build, injected with -ldflags at release time.
 var Version = "dev"
 
-// clusterTransport picks the RoundTripper for a cluster.
+// clusterTransport picks and caches the RoundTripper for a cluster.
 //
 // A tunnel config already carries its own transport; a direct config builds
 // one the first time it is used, which is also where the bearer token from the
 // kubeconfig is applied.
-func clusterTransport(rm *remote) http.RoundTripper {
+func (s *Server) clusterTransport(rm *remote) http.RoundTripper {
 	if rm.config.Transport != nil {
 		return rm.config.Transport
+	}
+	s.transportMu.Lock()
+	defer s.transportMu.Unlock()
+	if s.localTR != nil {
+		return s.localTR
 	}
 	tr, err := rest.TransportFor(rm.config)
 	if err != nil {
 		return &failingTransport{err: err}
 	}
+	s.localTR = tr
 	return tr
 }
 

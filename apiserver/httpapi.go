@@ -76,7 +76,9 @@ func (s *Server) OIDCStartHandler(w http.ResponseWriter, r *http.Request) { s.oi
 func (s *Server) OIDCCallbackHandler(w http.ResponseWriter, r *http.Request) { s.oidcCallback(w, r) }
 
 // ApplyHandler runs a server-side apply of one manifest.
-func (s *Server) ApplyHandler(w http.ResponseWriter, r *http.Request) { s.apply(w, r) }
+func (s *Server) ApplyHandler(w http.ResponseWriter, r *http.Request) {
+	s.withIdempotency(w, r, s.apply)
+}
 
 // OverviewHandler returns single-cluster overview and running pod counts.
 func (s *Server) OverviewHandler(w http.ResponseWriter, r *http.Request) {

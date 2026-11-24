@@ -83,19 +83,8 @@ func orEmpty(v []string) []string {
 	return v
 }
 
-// handleClusterKind routes /clusters/{cluster}/kinds/{kind}[/{name}] by folding
-// the path segments into the headers the shared handler already reads.
-func (s *Server) handleClusterKind(w http.ResponseWriter, r *http.Request) {
-	r.Header.Set(api.HeaderCluster, chi.URLParam(r, "cluster"))
-	tail := chi.URLParam(r, "*")
-	if v := r.URL.Query().Get("workspace"); v != "" && r.Header.Get(api.HeaderWorkspace) == "" {
-		r.Header.Set(api.HeaderWorkspace, v)
-	}
-	s.serveKindByPath(w, r, chi.URLParam(r, "kind"), tail)
-}
-
-// handleActiveClusterAPI routes /{kind}[/{name}] against the local cluster.
-func (s *Server) handleActiveClusterAPI(w http.ResponseWriter, r *http.Request) {
+// handleKindAPI routes /{kind}[/{name}] against the local cluster.
+func (s *Server) handleKindAPI(w http.ResponseWriter, r *http.Request) {
 	tail := chi.URLParam(r, "*")
 	s.serveKindByPath(w, r, chi.URLParam(r, "kind"), tail)
 }
@@ -121,36 +110,10 @@ func (s *Server) serveKindByPath(w http.ResponseWriter, r *http.Request, kindNam
 	s.serveKind(w, r, c, &found, tail)
 }
 
-// listClusters returns the local cluster.
-func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.caller(w, r); !ok {
-		return
-	}
-	items := s.authorizedClusters(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
-}
-
-func (s *Server) getCluster(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.caller(w, r); !ok {
-		return
-	}
-	name := chi.URLParam(r, "cluster")
-	if _, err := s.localRemote(name); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, s.localClusterItem(r.Context()))
-}
-
-// clusterOverview summarizes the local cluster for the console's landing card.
-func (s *Server) clusterOverview(w http.ResponseWriter, r *http.Request) {
+// overview summarizes the local cluster and pod status for the console landing card.
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.caller(w, r)
 	if !ok {
-		return
-	}
-	name := chi.URLParam(r, "cluster")
-	if _, err := s.localRemote(name); err != nil {
-		writeErr(w, err)
 		return
 	}
 	item := s.localClusterItem(r.Context())
@@ -161,7 +124,7 @@ func (s *Server) clusterOverview(w http.ResponseWriter, r *http.Request) {
 		podNS = ws
 	}
 	if len(p.Workspaces) == 0 || ws != "" {
-		if sc, err := s.scope(r.Context(), p, name, ws); err == nil {
+		if sc, err := s.scope(r.Context(), p, s.cfg.ClusterName, ws); err == nil {
 			if ns, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
 				running := 0
 				for i := range ns {

@@ -1068,8 +1068,7 @@ function SSHKeyCard({ id, workspace }: { id: string; workspace: string }) {
 
 function APIServerCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   const { t, tRole } = useI18n();
-  const { version, error, whoami, authRejected, clusters, capabilities } = fleet;
-  const localCluster = clusters[0];
+  const { version, error, whoami, authRejected, cluster: localCluster, capabilities } = fleet;
   const clusterLabel = localCluster
     ? localCluster.displayName
       ? `${localCluster.displayName} (${localCluster.name})`

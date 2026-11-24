@@ -1388,7 +1388,7 @@ export function parseArgv(raw: string): string[] {
 }
 
 /** Build initial form values from field defaults. */
-export function initialFormValues(def: ResourceDef, clusterName: string): Record<string, string | boolean> {
+export function initialFormValues(def: ResourceDef, clusterName = ""): Record<string, string | boolean> {
   const out: Record<string, string | boolean> = {};
   for (const f of def.fields) {
     if (f.type === "boolean") {

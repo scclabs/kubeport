@@ -22,8 +22,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  clusterInventory,
   createKind,
+  getInventory,
   listFull,
   v1CollectionPath,
   type FlavorAvailability,
@@ -182,14 +182,12 @@ const INFER_PRESETS: Record<
 };
 
 export function WorkloadCreatePage({
-  cluster,
   def,
   workspace,
   fleet,
   onCancel,
   onCreated,
 }: {
-  cluster: string;
   def: ResourceDef;
   workspace: string;
   fleet: Fleet;
@@ -294,19 +292,19 @@ export function WorkloadCreatePage({
     const safe = <T,>(p: Promise<T>, fallback: T): Promise<T> => p.catch(() => fallback);
 
     Promise.all([
-      safe(listFull(cluster, "resourcepools"), []),
-      safe(listFull(cluster, "instancetypes"), []),
-      safe(clusterInventory(cluster), { cluster, synced: false, availability: [] }),
-      safe(listFull(cluster, "queues", scope), []),
-      safe(listFull(cluster, "clusterimages", undefined, { scope: imgScope }), []),
-      safe(listFull(cluster, "imagerepositories", scope), []),
-      safe(listFull(cluster, "sharedvolumes", scope), []),
-      safe(listFull(cluster, "objectmounts", scope), []),
-      safe(listFull(cluster, "publicdata"), []),
-      safe(listFull(cluster, "clouddisks", scope), []),
-      kindId !== "devboxes" ? safe(listFull(cluster, "models", scope), []) : Promise.resolve([]),
-      kindId !== "devboxes" ? safe(listFull(cluster, "modelversions", scope), []) : Promise.resolve([]),
-      kindId === "trainjobs" ? safe(listFull(cluster, "datasetversions", scope), []) : Promise.resolve([]),
+      safe(listFull("resourcepools"), []),
+      safe(listFull("instancetypes"), []),
+      safe(getInventory(), { cluster: "", synced: false, availability: [] }),
+      safe(listFull("queues", scope), []),
+      safe(listFull("clusterimages", undefined, { scope: imgScope }), []),
+      safe(listFull("imagerepositories", scope), []),
+      safe(listFull("sharedvolumes", scope), []),
+      safe(listFull("objectmounts", scope), []),
+      safe(listFull("publicdata"), []),
+      safe(listFull("clouddisks", scope), []),
+      kindId !== "devboxes" ? safe(listFull("models", scope), []) : Promise.resolve([]),
+      kindId !== "devboxes" ? safe(listFull("modelversions", scope), []) : Promise.resolve([]),
+      kindId === "trainjobs" ? safe(listFull("datasetversions", scope), []) : Promise.resolve([]),
     ]).then(
       ([
         rawPools,
@@ -413,7 +411,7 @@ export function WorkloadCreatePage({
     return () => {
       live = false;
     };
-  }, [cluster, kindId, targetWs, workspace]);
+  }, [kindId, targetWs, workspace]);
 
   // Inventory lookup map keyed by `${pool}:${flavor}`
   const inventoryMap = useMemo(() => {
@@ -594,7 +592,7 @@ export function WorkloadCreatePage({
 
   const submitMutation = useMutation(
     async (req: { body: Record<string, unknown>; ws: string }) =>
-      createKind(cluster, def.id, req.body, req.ws),
+      createKind(def.id, req.body, req.ws),
     (created) => {
       const createdName = metaOf(created).name || created.name || name.trim() || def.kind;
       notify(

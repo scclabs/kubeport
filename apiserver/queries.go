@@ -61,11 +61,6 @@ func kindItems() []kindItem {
 	return items
 }
 
-// authorizedClusters returns the local cluster.
-func (s *Server) authorizedClusters(ctx context.Context) []ListItem {
-	return []ListItem{s.localClusterItem(ctx)}
-}
-
 // inventoryFor answers this cluster's startable capacity, waiting for the first
 // cache list when cold.
 func (s *Server) inventoryFor(ctx context.Context, name string) inventoryView {
@@ -73,15 +68,6 @@ func (s *Server) inventoryFor(ctx context.Context, name string) inventoryView {
 		s.inv.WaitForSync(ctx, name, inventory.WaitTimeout)
 	}
 	return s.inventoryOf(name)
-}
-
-// inventoryListFor answers startable capacity from the cache for this cluster.
-func (s *Server) inventoryListFor() []inventoryView {
-	views := make([]inventoryView, 0, len(s.inv.Clusters()))
-	for _, name := range s.inv.Clusters() {
-		views = append(views, s.inventoryOf(name))
-	}
-	return views
 }
 
 // clusterView is one cluster's row in a workspace overview.

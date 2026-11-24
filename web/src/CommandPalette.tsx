@@ -33,7 +33,6 @@ export function CommandPalette({
   open,
   onClose,
   fleet,
-  activeCluster,
   workspace,
   setWorkspace,
   onSwitchAccount,
@@ -42,7 +41,6 @@ export function CommandPalette({
   open: boolean;
   onClose: () => void;
   fleet: Fleet;
-  activeCluster: string | undefined;
   workspace: string;
   setWorkspace: (ws: string) => void;
   onSwitchAccount?: (account: SavedAccount) => void;
@@ -107,7 +105,7 @@ export function CommandPalette({
       visualId: "workspaces",
       run: () => navigate({ view: "workspace" }),
     });
-    if (activeCluster && !caps.isRegularUser) {
+    if (!caps.isRegularUser) {
       out.push({
         id: "res:resourcepools",
         section: t("palette.secNavigate"),
@@ -120,8 +118,7 @@ export function CommandPalette({
         visualId: "resourcepools",
         run: () =>
           navigate({
-            view: "cluster",
-            cluster: activeCluster,
+            view: "resource",
             tab: "resourcepools",
             workspace: scopedWs,
           }),
@@ -164,30 +161,27 @@ export function CommandPalette({
     });
 
     // Role-scoped KubePort CRDs (respecting experimental feature flags and sidebar visibility)
-    if (activeCluster) {
-      for (const r of RESOURCES) {
-        if (!isSidebarResourceVisible(r, caps)) continue;
-        if (r.id === "trainjobgroups" || r.id === "benchmarksuites") continue;
-        if (!isExperimentalResourceEnabled(r.id, experimental)) continue;
-        const cat = CATEGORIES.find((c) => c.id === r.category);
-        const catTitle = cat ? tCat(cat.id, cat.label) : "Resources";
-        const resTitle = tRes(r.id, r.label);
-        out.push({
-          id: `res:${r.id}`,
-          section: catTitle,
-          title: resTitle,
-          subtitle: `${r.kind} · ${r.description}`,
-          keywords: `${r.id} ${r.kind} ${r.singular} ${r.label} ${resTitle} ${cat?.label ?? ""} ${catTitle}`,
-          visualId: r.id,
-          run: () =>
-            navigate({
-              view: "cluster",
-              cluster: activeCluster,
-              tab: r.id,
-              workspace: scopedWs,
-            }),
-        });
-      }
+    for (const r of RESOURCES) {
+      if (!isSidebarResourceVisible(r, caps)) continue;
+      if (r.id === "trainjobgroups" || r.id === "benchmarksuites") continue;
+      if (!isExperimentalResourceEnabled(r.id, experimental)) continue;
+      const cat = CATEGORIES.find((c) => c.id === r.category);
+      const catTitle = cat ? tCat(cat.id, cat.label) : "Resources";
+      const resTitle = tRes(r.id, r.label);
+      out.push({
+        id: `res:${r.id}`,
+        section: catTitle,
+        title: resTitle,
+        subtitle: `${r.kind} · ${r.description}`,
+        keywords: `${r.id} ${r.kind} ${r.singular} ${r.label} ${resTitle} ${cat?.label ?? ""} ${catTitle}`,
+        visualId: r.id,
+        run: () =>
+          navigate({
+            view: "resource",
+            tab: r.id,
+            workspace: scopedWs,
+          }),
+      });
     }
 
     // Workspace quick scope switchers
@@ -376,7 +370,7 @@ export function CommandPalette({
     }
 
     return out;
-  }, [fleet, activeCluster, workspace, setWorkspace, locale, experimental, savedAccounts, onSwitchAccount, onAddAccount]);
+  }, [fleet, workspace, setWorkspace, locale, experimental, savedAccounts, onSwitchAccount, onAddAccount]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

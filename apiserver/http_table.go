@@ -46,12 +46,8 @@ func (s *Server) Routes() server.Routes {
 		OIDCStart:    s.OIDCStartHandler,
 		OIDCCallback: s.OIDCCallbackHandler,
 		Apply:        s.ApplyHandler,
-
-		ListClusters:     s.ListClustersHandler,
-		GetCluster:       s.GetClusterHandler,
-		ClusterOverview:  s.ClusterOverviewHandler,
-		ClusterInventory: s.ClusterInventoryHandler,
-		Inventory:        s.InventoryHandler,
+		Overview:     s.OverviewHandler,
+		Inventory:    s.InventoryHandler,
 
 		WorkspaceOverview: s.WorkspaceOverviewHandler,
 		ProxyVolumeFile:   s.ProxyVolumeFileHandler,
@@ -66,8 +62,7 @@ func (s *Server) Routes() server.Routes {
 		V1WorkspaceCollection: s.V1WorkspaceCollectionHandler,
 		V1Collection:          s.V1CollectionHandler,
 
-		ClusterKind:      s.HandleClusterKindHandler,
-		ActiveClusterAPI: s.ActiveClusterHandler,
+		KindAPI: s.KindAPIHandler,
 
 		ConsoleDir:     s.cfg.ConsoleDir,
 		DisableConsole: s.cfg.DisableConsole,

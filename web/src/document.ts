@@ -40,9 +40,9 @@ export function useRoute(): Route {
 
 export function pageTitle(route: Route): string {
   switch (route.view) {
-    case "cluster": {
+    case "resource": {
       const res = route.tab ? RESOURCE_BY_ID[route.tab]?.label : undefined;
-      return res ? `${res} · ${route.cluster ?? "Cluster"} · kubeport` : `${route.cluster ?? "Cluster"} · kubeport`;
+      return res ? `${res} · kubeport` : "kubeport";
     }
     case "workspace":
       return `${route.workspace ?? "Workspaces"} · kubeport`;

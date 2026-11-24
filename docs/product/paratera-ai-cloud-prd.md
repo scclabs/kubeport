@@ -188,7 +188,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
    - 弹性与变更：`:scale`、`:rollout`、`:resize`、`:release`、`:commitImage`（仅 `DevBox`）；
    - 只读与交互：`:logs`（所有负载及 `ImageBuild`），以及 `SandboxClaim` 专属的 `:exec` / `:upload` / `:download`；
 3. **关键非集合专用路由**：
-   - 实时离散库存：`GET /v1/inventory`、`GET /v1/clusters/{cluster}/inventory`；
+   - 实时离散库存：`GET /v1/inventory`（集群概览：`GET /v1/overview`）；
    - 免开机卷文件代理（注意前缀为 `/api/v1` 而非 `/v1`）：`GET /api/v1/volumes/{volume}/fs/ls`、`GET /api/v1/volumes/{volume}/fs/cat`、`PUT /api/v1/volumes/{volume}/fs/put`；
    - 命名空间级 SSH 公钥：`GET/POST/DELETE /v1/workspaces/{ws}/sshkeys`；
    - 物理计量切片拉取：`GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords`。

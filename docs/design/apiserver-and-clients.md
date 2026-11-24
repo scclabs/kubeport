@@ -56,7 +56,7 @@ graph TB
 
 ## 2. 无状态控制面运行机制
 
-1. **本地逻辑集群投影（`apiserver/apiserver.go`）**：`kp-apiserver` 直接使用集群内 `InClusterConfig`（或本地 kubeconfig），将当前集群投影为唯一只读目标集群（默认名 `local`，可通过 `--cluster-name` / `api.clusterName` 定制为如 `gpu-bj-1`），继续完整兼容 `/v1/clusters`、`/v1/clusters/{cluster}/inventory`、`/v1/inventory` 等读路径。
+1. **单集群语义控制面（`apiserver/apiserver.go`）**：`kp-apiserver` 直接使用集群内 `InClusterConfig`（或本地 kubeconfig）连接当前唯一算力集群（默认名 `local`，可通过 `--cluster-name` / `api.clusterName` 定制为如 `gpu-bj-1`），通过 `GET /v1/overview` 与 `GET /v1/inventory` 对外提供集群概览与实时离散库存。
 2. **单一 `Workspace` 隔离与两级权限**：
    - `Workspace` 是唯一的租户/项目隔离原语，支持 `spec.cohort`（映射至 Kueue `ClusterQueue.spec.cohort` 实现跨空间空闲借用）、`spec.externalLabels`（上层元数据透传）与 `spec.suspend`（保盘冻结）；
    - 平台级角色简化为 **`platform_admin`**（平台管理员，管理 `ResourcePool`、`InstanceType`、`Workspace` 等集群级基础设施）与 **`user`**（普通用户，在所属 `Workspace` 内依 `owner`/`admin`/`member`/`viewer` RBAC 操作工作负载）。

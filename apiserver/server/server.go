@@ -66,13 +66,10 @@ type Routes struct {
 	OIDCStart    http.HandlerFunc
 	OIDCCallback http.HandlerFunc
 
-	// Manifest apply and cluster views.
-	Apply            http.HandlerFunc
-	ListClusters     http.HandlerFunc
-	GetCluster       http.HandlerFunc
-	ClusterOverview  http.HandlerFunc
-	ClusterInventory http.HandlerFunc
-	Inventory        http.HandlerFunc
+	// Manifest apply and single-cluster views.
+	Apply     http.HandlerFunc
+	Overview  http.HandlerFunc
+	Inventory http.HandlerFunc
 
 	// Workspace and volume views.
 	WorkspaceOverview http.HandlerFunc
@@ -89,9 +86,8 @@ type Routes struct {
 	V1WorkspaceCollection http.HandlerFunc
 	V1Collection          http.HandlerFunc
 
-	// The two addressing schemes under /api/v1.
-	ClusterKind      http.HandlerFunc
-	ActiveClusterAPI http.HandlerFunc
+	// Direct kind addressing under /api/v1.
+	KindAPI http.HandlerFunc
 
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
 	// embedded one, which is what a release image carries.
@@ -203,10 +199,7 @@ func (s *Server) router() http.Handler {
 		r.Get("/auth/oidc/callback", rt.OIDCCallback)
 		r.Post("/apply", rt.Apply)
 
-		r.Get("/clusters", rt.ListClusters)
-		r.Get("/clusters/{cluster}", rt.GetCluster)
-		r.Get("/clusters/{cluster}/overview", rt.ClusterOverview)
-		r.Get("/clusters/{cluster}/inventory", rt.ClusterInventory)
+		r.Get("/overview", rt.Overview)
 		r.Get("/inventory", rt.Inventory)
 		r.Get("/metering", rt.Metering)
 		if rt.V1MeteringRecords != nil {
@@ -262,10 +255,7 @@ func (s *Server) router() http.Handler {
 		r.Get("/auth/oidc/callback", rt.OIDCCallback)
 		r.Post("/apply", rt.Apply)
 
-		r.Get("/clusters", rt.ListClusters)
-		r.Get("/clusters/{cluster}", rt.GetCluster)
-		r.Get("/clusters/{cluster}/overview", rt.ClusterOverview)
-		r.Get("/clusters/{cluster}/inventory", rt.ClusterInventory)
+		r.Get("/overview", rt.Overview)
 		r.Get("/inventory", rt.Inventory)
 
 		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
@@ -288,13 +278,8 @@ func (s *Server) router() http.Handler {
 			r.HandleFunc("/pricing/{id}", rt.V1PricingItem)
 		}
 
-		// Per-cluster addressing for callers that cannot set a header (a
-		// browser form, a plain curl). It shares the header path's handler.
-		r.HandleFunc("/clusters/{cluster}/kinds/{kind}", rt.ClusterKind)
-		r.HandleFunc("/clusters/{cluster}/kinds/{kind}/*", rt.ClusterKind)
-
-		r.HandleFunc("/{kind}", rt.ActiveClusterAPI)
-		r.HandleFunc("/{kind}/*", rt.ActiveClusterAPI)
+		r.HandleFunc("/{kind}", rt.KindAPI)
+		r.HandleFunc("/{kind}/*", rt.KindAPI)
 	})
 
 	s.serveConsole(r)
@@ -374,9 +359,9 @@ func (s *Server) mapError(err error) *api.Error {
 // serveConsole hosts the built web/ bundle.
 //
 // Unknown paths fall back to index.html because the console is a single-page
-// app: a deep link such as /clusters/beijing/devboxes must render client-side
-// rather than 404. Asset requests that miss do 404, so a missing file is
-// obvious in the browser instead of silently returning HTML.
+// app: a deep link such as /devboxes must render client-side rather than 404.
+// Asset requests that miss do 404, so a missing file is obvious in the browser
+// instead of silently returning HTML.
 func (s *Server) serveConsole(r chi.Router) {
 	if s.routes.DisableConsole {
 		return

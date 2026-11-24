@@ -1,20 +1,17 @@
 /**
- * Hash routing.
- *
  * Hash routes, not history routes, because the gateway serves the console as a
  * static bundle behind one SPA fallback: a deep link must work when someone
- * bookmarks `/clusters/local` and the browser asks the server for that path.
+ * bookmarks `/devboxes` and the browser asks the server for that path.
  * Hash keeps every navigation client-side with no server rewrite, which means
  * the same bundle also opens from `file://` during development.
  *
- * A route may carry `?workspace=` (`#/clusters/local?workspace=team-a`).
+ * A route may carry `?workspace=` (`#/devboxes?workspace=team-a`).
  * The workspace selector writes it there so a copied link reopens the same
- * workspace scope, and the cluster view reads it when it lists namespaced kinds.
+ * workspace scope, and resource views read it when listing namespaced kinds.
  */
 
 export interface Route {
-  view: "overview" | "cluster" | "users" | "workspace" | "metering" | "settings";
-  cluster?: string;
+  view: "overview" | "resource" | "users" | "workspace" | "metering" | "settings";
   workspace?: string;
   tab?: string;
 }
@@ -24,16 +21,14 @@ export function parseRoute(hash: string): Route {
   const qIdx = cleaned.indexOf("?");
   const pathOnly = qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned;
   const query = qIdx >= 0 ? cleaned.slice(qIdx + 1) : "";
-  const [head, second, third] = pathOnly.split("/");
+  const [head, second] = pathOnly.split("/");
   const params = new URLSearchParams(query);
   const scoped = params.get("workspace") || undefined;
-  const tab = third ? decodeURIComponent(third) : undefined;
 
   switch (head) {
-    case "clusters":
-      return second
-        ? { view: "cluster", cluster: decodeURIComponent(second), tab, workspace: scoped }
-        : { view: "overview", workspace: scoped };
+    case "":
+    case "overview":
+      return { view: "overview", workspace: scoped };
     case "users":
       return { view: "users", workspace: scoped };
     case "workspaces":
@@ -52,18 +47,19 @@ export function parseRoute(hash: string): Route {
     case "settings":
       return { view: "settings" };
     default:
-      return { view: "overview", workspace: scoped };
+      return {
+        view: "resource",
+        tab: decodeURIComponent(head),
+        workspace: scoped,
+      };
   }
 }
 
 export function href(route: Route): string {
   const scope = route.workspace ? `?workspace=${encodeURIComponent(route.workspace)}` : "";
   switch (route.view) {
-    case "cluster": {
-      const tab = route.tab ? `/${route.tab}` : "";
-      // The query has to follow the last path segment, so the tab goes first.
-      return `#/clusters/${encodeURIComponent(route.cluster ?? "")}${tab}${scope}`;
-    }
+    case "resource":
+      return `#/${encodeURIComponent(route.tab ?? "devboxes")}${scope}`;
     case "users":
       return "#/users" + scope;
     case "workspace":

@@ -39,7 +39,6 @@ interface LookupOption {
 }
 
 export function ResourceCreatePage({
-  cluster,
   def,
   workspace,
   workspaces,
@@ -48,7 +47,6 @@ export function ResourceCreatePage({
   onCancel,
   onCreated,
 }: {
-  cluster: string;
   def: ResourceDef;
   workspace: string;
   workspaces: string[];
@@ -64,7 +62,7 @@ export function ResourceCreatePage({
   const [name, setName] = useState("");
   const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
   const [values, setValues] = useState<Record<string, string | boolean>>(() => ({
-    ...initialFormValues(def, cluster),
+    ...initialFormValues(def),
     ...(defaultValues ?? {}),
   }));
   const [jsonText, setJsonText] = useState("");
@@ -78,13 +76,13 @@ export function ResourceCreatePage({
     setName("");
     setTargetWs(workspace || workspaces[0] || "");
     setValues({
-      ...initialFormValues(def, cluster),
+      ...initialFormValues(def),
       ...(defaultValues ?? {}),
     });
     setFormError("");
     setMode("form");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [def.id, cluster, workspace, workspaces, defaultsKey]);
+  }, [def.id, workspace, workspaces, defaultsKey]);
 
   const neededLookups = useMemo(() => {
     const set = new Set<LookupSource>();
@@ -108,7 +106,7 @@ export function ResourceCreatePage({
         try {
           const namespacedLookup =
             src === "sandboxpools" || src === "models" || src === "datasets" || src === "queues";
-          const items = await listFull(cluster, src, namespacedLookup ? scope : undefined);
+          const items = await listFull(src, namespacedLookup ? scope : undefined);
           const opts: LookupOption[] = items.map((item) => {
             const m = metaOf(item);
             if (src === "clusterimages") {
@@ -140,11 +138,11 @@ export function ResourceCreatePage({
     return () => {
       live = false;
     };
-  }, [cluster, neededLookups, targetWs, workspace]);
+  }, [neededLookups, targetWs, workspace]);
 
   const submitForm = useMutation(
     async (payload: { body: Record<string, unknown>; ws?: string }) =>
-      createKind(cluster, def.id, payload.body, payload.ws),
+      createKind(def.id, payload.body, payload.ws),
     (created) => {
       notify(t("drawer.createdToast", { kind: def.kind, name: name.trim() }), "success");
       onCreated(created);
@@ -154,7 +152,7 @@ export function ResourceCreatePage({
 
   const submitJSON = useMutation(
     async (payload: { body: Record<string, unknown>; ws?: string }) =>
-      createKind(cluster, def.id, payload.body, payload.ws),
+      createKind(def.id, payload.body, payload.ws),
     (created) => {
       notify(t("drawer.appliedToast", { kind: def.kind }), "success");
       onCreated(created);

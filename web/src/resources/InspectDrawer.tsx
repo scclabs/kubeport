@@ -15,14 +15,12 @@ import { getPath, metaOf, type ActionModalKind } from "./definitions";
 
 /** Parameterized action form for scale / rollout / resize / commitImage. */
 export function ActionForm({
-  cluster,
   modal,
   obj,
   busy,
   onCancel,
   onSubmit,
 }: {
-  cluster: string;
   modal: ActionModalKind;
   obj: Record<string, unknown>;
   busy: boolean;
@@ -42,12 +40,12 @@ export function ActionForm({
   const [err, setErr] = useState("");
 
   const flavors = useAsync(
-    () => (modal === "resize" ? listFull(cluster, "instancetypes") : Promise.resolve([])),
-    [cluster, modal],
+    () => (modal === "resize" ? listFull("instancetypes") : Promise.resolve([])),
+    [modal],
   );
   const pools = useAsync(
-    () => (modal === "resize" ? listFull(cluster, "resourcepools") : Promise.resolve([])),
-    [cluster, modal],
+    () => (modal === "resize" ? listFull("resourcepools") : Promise.resolve([])),
+    [modal],
   );
 
   const submit = () => {
@@ -273,12 +271,10 @@ export function ActionForm({
 
 /** Pod logs viewer with filter, auto-refresh, wrap toggle, and copy. */
 export function LogsPanel({
-  cluster,
   kind,
   name,
   workspace,
 }: {
-  cluster: string;
   kind: string;
   name: string;
   workspace: string;
@@ -293,12 +289,12 @@ export function LogsPanel({
 
   const load = useCallback(
     (): Promise<LogsResult> =>
-      fetchLogs(cluster, kind, name, workspace, {
+      fetchLogs(kind, name, workspace, {
         tailLines,
         container: container.trim() || undefined,
         previous,
       }),
-    [cluster, kind, name, workspace, tailLines, container, previous],
+    [kind, name, workspace, tailLines, container, previous],
   );
 
   const state = useAsync(load, [load]);

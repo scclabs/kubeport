@@ -11,11 +11,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   APIError,
-  clusterOverview,
+  getOverview,
   isSession,
   logout,
   serverVersion,
-  listClusters,
   listFull,
   storeKey,
   storedKey,
@@ -50,7 +49,7 @@ import { defaultClusterTab, getRoleCapabilities, isResourceTabVisible } from "./
 import { Notice } from "./ui";
 import type { Fleet, Telemetry, WorkspaceSummary } from "./viewprops";
 import { OverviewView } from "./views/Overview";
-import { ClusterView } from "./views/Cluster";
+import { ResourceView } from "./views/Resources";
 import { UsersView } from "./views/Users";
 import { WorkspaceView } from "./views/Workspace";
 import { LoginPanel, SettingsView } from "./views/Settings";
@@ -80,7 +79,7 @@ const REFRESH_MS = 30_000;
 
 export function App({ route }: { route: Route }) {
   const { t, tRole, langMode, locale, setLangMode } = useI18n();
-  const [clusters, setClusters] = useState<Cluster[]>([]);
+  const [cluster, setCluster] = useState<Cluster | undefined>(undefined);
   const [version, setVersion] = useState<VersionInfo | undefined>(undefined);
   const [identity, setIdentity] = useState<Whoami | undefined>(undefined);
   const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -104,14 +103,10 @@ export function App({ route }: { route: Route }) {
 
   const capabilities = useMemo(() => getRoleCapabilities(identity), [identity]);
 
-  const soleCluster = clusters[0];
-  const clusterName = soleCluster?.name ?? version?.cluster;
-
-  const activeCluster =
-    route.view === "cluster" && route.cluster ? route.cluster : clusterName;
+  const clusterName = cluster?.name ?? version?.cluster;
 
   const noKey = !hasKey;
-  const blocked = clusters.length === 0 && (Boolean(error) || noKey);
+  const blocked = !cluster && (Boolean(error) || noKey);
   const brandName = version?.brand?.trim() || "KubePort";
 
   // Global ⌘K / Ctrl+K shortcut for Command Palette (only when signed in)
@@ -127,14 +122,10 @@ export function App({ route }: { route: Route }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [blocked]);
 
-  const loadTelemetry = useCallback(async (targetCluster: string | undefined) => {
-    if (!targetCluster) {
-      setTelemetryData({});
-      return;
-    }
+  const loadTelemetry = useCallback(async () => {
     const [ovRes, poolsRes] = await Promise.allSettled([
-      clusterOverview(targetCluster),
-      listFull(targetCluster, "resourcepools"),
+      getOverview(),
+      listFull("resourcepools"),
     ]);
     let podsRunning: number | undefined;
     let podsTotal: number | undefined;
@@ -157,7 +148,6 @@ export function App({ route }: { route: Route }) {
       }
     }
     setTelemetryData({
-      cluster: targetCluster,
       podsRunning,
       podsTotal,
       gpusUsed: poolCount !== undefined ? gpusUsed : undefined,
@@ -170,8 +160,8 @@ export function App({ route }: { route: Route }) {
   const load = useCallback(async () => {
     const hadKey = Boolean(storedKey());
     try {
-      const [clustersRes, versionRes, whoRes] = await Promise.allSettled([
-        listClusters(),
+      const [overviewRes, versionRes, whoRes] = await Promise.allSettled([
+        getOverview(),
         serverVersion(),
         fetchWhoami(),
       ]);
@@ -196,48 +186,44 @@ export function App({ route }: { route: Route }) {
         }
       }
 
-      if (clustersRes.status === "fulfilled") {
-        const list = clustersRes.value.items;
-        setClusters(list);
+      if (overviewRes.status === "fulfilled") {
+        const currentCluster = overviewRes.value.cluster;
+        setCluster(currentCluster);
         setError(undefined);
         setAuthRejected(false);
-        const primary = list[0];
-        if (primary) {
-          const [wsRes] = await Promise.allSettled([
-            listFull(primary.name, "workspaces"),
-          ]);
 
-          let wsList: WorkspaceSummary[] = [];
-          if (wsRes.status === "fulfilled") {
-            wsList = (wsRes.value ?? [])
-              .map((obj) => {
-                const name = String(getPath(obj, "metadata.name") ?? "");
-                if (!name) return null;
-                const displayName = getPath(obj, "spec.displayName");
-                const cohort = getPath(obj, "spec.cohort");
-                const suspended = Boolean(getPath(obj, "spec.suspend"));
-                return {
-                  name,
-                  displayName: typeof displayName === "string" ? displayName : undefined,
-                  cohort: typeof cohort === "string" ? cohort : undefined,
-                  suspended,
-                } as WorkspaceSummary;
-              })
-              .filter((w): w is WorkspaceSummary => w !== null)
-              .sort((a, b) => a.name.localeCompare(b.name));
-          } else {
-            const scoped = who?.workspaces ?? [];
-            wsList = [...scoped]
-              .filter(Boolean)
-              .sort((a, b) => a.localeCompare(b))
-              .map((name) => ({ name }));
-          }
-          setAllWorkspaces(wsList);
+        const [wsRes] = await Promise.allSettled([listFull("workspaces")]);
+
+        let wsList: WorkspaceSummary[] = [];
+        if (wsRes.status === "fulfilled") {
+          wsList = (wsRes.value ?? [])
+            .map((obj) => {
+              const name = String(getPath(obj, "metadata.name") ?? "");
+              if (!name) return null;
+              const displayName = getPath(obj, "spec.displayName");
+              const cohort = getPath(obj, "spec.cohort");
+              const suspended = Boolean(getPath(obj, "spec.suspend"));
+              return {
+                name,
+                displayName: typeof displayName === "string" ? displayName : undefined,
+                cohort: typeof cohort === "string" ? cohort : undefined,
+                suspended,
+              } as WorkspaceSummary;
+            })
+            .filter((w): w is WorkspaceSummary => w !== null)
+            .sort((a, b) => a.name.localeCompare(b.name));
+        } else {
+          const scoped = who?.workspaces ?? [];
+          wsList = [...scoped]
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b))
+            .map((name) => ({ name }));
         }
+        setAllWorkspaces(wsList);
       } else {
-        const err = clustersRes.reason;
+        const err = overviewRes.reason;
         if (err instanceof APIError && err.status === 401) {
-          setClusters([]);
+          setCluster(undefined);
           setAuthRejected(hadKey);
           if (hadKey && activeToken) {
             markAccountInvalid(activeToken);
@@ -270,16 +256,18 @@ export function App({ route }: { route: Route }) {
     }
     const timer = window.setInterval(() => {
       void load();
-      void loadTelemetry(activeCluster);
+      if (cluster) {
+        void loadTelemetry();
+      }
     }, REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [paused, load, loadTelemetry, activeCluster]);
+  }, [paused, load, loadTelemetry, cluster]);
 
   useEffect(() => {
-    if (clusters.length > 0 && activeCluster) {
-      void loadTelemetry(activeCluster);
+    if (cluster) {
+      void loadTelemetry();
     }
-  }, [clusters.length, activeCluster, loadTelemetry]);
+  }, [cluster, loadTelemetry]);
 
   useEffect(() => subscribeWorkspace(setWorkspaceState), []);
 
@@ -299,7 +287,7 @@ export function App({ route }: { route: Route }) {
   const setWorkspace = useCallback(
     (next: string) => {
       storeWorkspace(next);
-      if (route.view === "cluster" || route.view === "overview" || route.view === "metering") {
+      if (route.view === "resource" || route.view === "overview" || route.view === "metering") {
         navigate({ ...route, workspace: next || undefined });
       }
     },
@@ -359,7 +347,7 @@ export function App({ route }: { route: Route }) {
 
   const fleet: Fleet = useMemo(
     () => ({
-      clusters,
+      cluster,
       version,
       whoami: identity,
       capabilities,
@@ -381,11 +369,13 @@ export function App({ route }: { route: Route }) {
       },
       reload: () => {
         void load();
-        void loadTelemetry(activeCluster);
+        if (cluster) {
+          void loadTelemetry();
+        }
       },
     }),
     [
-      clusters,
+      cluster,
       version,
       identity,
       capabilities,
@@ -402,7 +392,6 @@ export function App({ route }: { route: Route }) {
       openCommandPalette,
       load,
       loadTelemetry,
-      activeCluster,
     ],
   );
 
@@ -422,7 +411,7 @@ export function App({ route }: { route: Route }) {
     notify(t("lang.toast", { mode: label }), "info");
   };
 
-  if (!initialized && hasKey && clusters.length === 0) {
+  if (!initialized && hasKey && !cluster) {
     return (
       <div className="console-app">
         <div className="login-page">
@@ -477,8 +466,8 @@ export function App({ route }: { route: Route }) {
   const renderBody = () => {
     const props = { route, fleet, workspace, setWorkspace };
     switch (route.view) {
-      case "cluster":
-        return <ClusterView {...props} />;
+      case "resource":
+        return <ResourceView {...props} />;
       case "users":
         return <UsersView {...props} />;
       case "workspace":
@@ -500,7 +489,6 @@ export function App({ route }: { route: Route }) {
           fleet={fleet}
           workspace={workspace}
           setWorkspace={setWorkspace}
-          activeCluster={activeCluster}
           collapsed={!sidebarOpen}
           theme={theme}
           onCycleTheme={cycleTheme}
@@ -518,7 +506,6 @@ export function App({ route }: { route: Route }) {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         fleet={fleet}
-        activeCluster={activeCluster}
         workspace={workspace}
         setWorkspace={setWorkspace}
         onSwitchAccount={switchAccount}
@@ -611,7 +598,6 @@ function Sidebar({
   fleet,
   workspace,
   setWorkspace,
-  activeCluster,
   collapsed,
   theme,
   onCycleTheme,
@@ -627,7 +613,6 @@ function Sidebar({
   fleet: Fleet;
   workspace: string;
   setWorkspace: (workspace: string) => void;
-  activeCluster: string | undefined;
   collapsed: boolean;
   theme: ThemeMode;
   onCycleTheme: () => void;
@@ -642,11 +627,11 @@ function Sidebar({
   const { t, tCat, tRes } = useI18n();
   const caps = fleet.capabilities;
 
-  const isClusterSurface = route.view === "cluster";
-  const activeTab = isClusterSurface ? (route.tab ?? defaultClusterTab(caps)) : undefined;
+  const isResourceSurface = route.view === "resource";
+  const activeTab = isResourceSurface ? (route.tab ?? defaultClusterTab(caps)) : undefined;
   const scopedWs = workspace || undefined;
   const brandName = fleet.version?.brand?.trim() || "KubePort";
-  const soleCluster = fleet.clusters[0];
+  const soleCluster = fleet.cluster;
   const clusterDisplay = soleCluster?.displayName || soleCluster?.name || fleet.version?.cluster;
   const principal = fleet.whoami?.user || fleet.whoami?.principal || "";
   const avatarChar = (principal.charAt(0) || brandName.charAt(0) || "K").toUpperCase();
@@ -666,15 +651,14 @@ function Sidebar({
 
   const tabUrl = (tab: string) =>
     href({
-      view: "cluster",
-      cluster: activeCluster ?? "",
+      view: "resource",
       tab,
       workspace: scopedWs,
     });
 
   const groupLink = (groupId: string, badge?: string, tag?: string) => {
     const group = RESOURCE_TAB_GROUPS.find((g) => g.id === groupId);
-    if (!group || !activeCluster) return null;
+    if (!group || !soleCluster) return null;
     const visibleTabs = group.tabs.filter((id) => isResourceTabVisible(id, caps));
     if (visibleTabs.length === 0) return null;
     const firstTab = visibleTabs.includes(group.defaultTab) ? group.defaultTab : visibleTabs[0];
@@ -712,7 +696,7 @@ function Sidebar({
 
   const computeTabs = ["devboxes", "trainjobs", "inferservices"];
   const showExperimentalGroup =
-    Boolean(activeCluster) && (experimental.rljobs || experimental.sandboxes);
+    Boolean(soleCluster) && (experimental.rljobs || experimental.sandboxes);
   const verLabel = formatVersionLabel(fleet.version?.version);
 
   return (
@@ -818,7 +802,7 @@ function Sidebar({
         />
 
         {/* 1. 负载 */}
-        {activeCluster ? (
+        {soleCluster ? (
           <div className="nav-group">
             {renderGroupTitle("compute")}
             <div className="nav-group-items">
@@ -859,7 +843,7 @@ function Sidebar({
         ) : null}
 
         {/* 3. 存储 */}
-        {activeCluster ? (
+        {soleCluster ? (
           <div className="nav-group">
             {renderGroupTitle("assets")}
             <div className="nav-group-items">
@@ -872,7 +856,7 @@ function Sidebar({
         ) : null}
 
         {/* 4. 资源 */}
-        {activeCluster ? (
+        {soleCluster ? (
           <div className="nav-group">
             {renderGroupTitle("resources")}
             <div className="nav-group-items">

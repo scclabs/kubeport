@@ -75,6 +75,8 @@ export interface WorkspaceOverview {
   }>;
 }
 
+export type SystemOverview = ClusterOverview;
+
 export interface ClusterOverview {
   cluster: Cluster;
   pods?: { running: number; total: number };
@@ -101,10 +103,6 @@ export interface ClusterInventoryView {
   synced: boolean;
   error?: string;
   availability: FlavorAvailability[];
-}
-
-export interface FleetInventoryResponse {
-  clusters: ClusterInventoryView[];
 }
 
 export type ManagedUserRole = "platform_admin" | "user";
@@ -249,15 +247,12 @@ export function subscribeKey(fn: () => void): () => void {
 async function requestJSON<T>(
   path: string,
   workspace?: string,
-  init: { method?: string; body?: unknown; idempotencyKey?: string; cluster?: string } = {},
+  init: { method?: string; body?: unknown; idempotencyKey?: string } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   const key = storedKey();
   if (key) {
     headers.Authorization = `Bearer ${key}`;
-  }
-  if (init.cluster) {
-    headers["X-Kubeport-Cluster"] = init.cluster;
   }
   if (workspace) {
     headers["X-Kubeport-Workspace"] = workspace;
@@ -307,15 +302,10 @@ export function newIdempotencyKey(): string {
 }
 
 /**
- * kindPath names one kind on one cluster without the routing headers.
- *
- * The console always knows which cluster it is looking at, so it uses the
- * per-cluster path rather than the header form: a copied request reproduces
- * outside the browser, and a view that forgot to select a cluster gets a 404
- * naming the path instead of silently acting on "whichever cluster is Ready".
+ * kindPath names one kind in the cluster semantic REST API (`/api/v1/{kind}`).
  */
-function kindPath(cluster: string, kind: string, name?: string): string {
-  const base = `/api/v1/clusters/${encodeURIComponent(cluster)}/kinds/${encodeURIComponent(kind)}`;
+function kindPath(kind: string, name?: string): string {
+  const base = `/api/v1/${encodeURIComponent(kind)}`;
   return name ? `${base}/${encodeURIComponent(name)}` : base;
 }
 
@@ -338,7 +328,6 @@ export function v1CollectionPath(collection: string, workspace?: string, name?: 
  * both server-side.
  */
 export function createKind(
-  cluster: string,
   kind: string,
   payload: Record<string, unknown>,
   workspace?: string,
@@ -348,7 +337,6 @@ export function createKind(
     workspace,
     {
       method: "POST",
-      cluster,
       body: payload,
       idempotencyKey: newIdempotencyKey(),
     },
@@ -364,12 +352,11 @@ export interface DeleteResult {
 }
 
 export function deleteKind(
-  cluster: string,
   kind: string,
   name: string,
   workspace?: string,
 ): Promise<DeleteResult> {
-  const path = kindPath(cluster, kind, name);
+  const path = kindPath(kind, name);
   return requestJSON<DeleteResult>(
     workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
     workspace,
@@ -412,14 +399,12 @@ function cleanForApply(manifest: Record<string, unknown>): Record<string, unknow
 }
 
 export function applyManifest(
-  cluster: string,
   manifest: Record<string, unknown>,
   workspace?: string,
 ): Promise<ApplyResult> {
   return requestJSON<ApplyResult>("/api/v1/apply", workspace, {
     method: "POST",
-    cluster,
-    body: { manifest: JSON.stringify(cleanForApply(manifest)), cluster },
+    body: { manifest: JSON.stringify(cleanForApply(manifest)) },
   });
 }
 
@@ -440,13 +425,12 @@ export interface ExecResult {
  * API error.
  */
 export function execSandbox(
-  cluster: string,
   claim: string,
   command: string[],
   workspace?: string,
   container?: string,
 ): Promise<ExecResult> {
-  return requestJSON<ExecResult>(`${kindPath(cluster, "sandboxclaims", claim)}:exec`, workspace, {
+  return requestJSON<ExecResult>(`${kindPath("sandboxclaims", claim)}:exec`, workspace, {
     method: "POST",
     body: container ? { command, container } : { command },
   });
@@ -460,12 +444,11 @@ export function execSandbox(
  * phase Released rather than disappear.
  */
 export function releaseSandboxClaim(
-  cluster: string,
   claim: string,
   workspace?: string,
 ): Promise<Record<string, unknown>> {
   return requestJSON<Record<string, unknown>>(
-    `${kindPath(cluster, "sandboxclaims", claim)}:release`,
+    `${kindPath("sandboxclaims", claim)}:release`,
     workspace,
     { method: "POST", body: {} },
   );
@@ -479,7 +462,6 @@ export function releaseSandboxClaim(
  * full objects on the same endpoint, so a panel that needs them asks once.
  */
 export function listFull(
-  cluster: string,
   kind: string,
   workspace?: string,
   extraParams?: Record<string, string>,
@@ -496,7 +478,7 @@ export function listFull(
     }
   }
   return requestJSON<{ items: Array<Record<string, unknown>> }>(
-    `${kindPath(cluster, kind)}?${q.toString()}`,
+    `${kindPath(kind)}?${q.toString()}`,
     workspace,
   ).then((list) => list.items ?? []);
 }
@@ -508,14 +490,13 @@ export function listFull(
  * `release`, `commitImage`, `freeze`, `unfreeze`.
  */
 export function actKind(
-  cluster: string,
   kind: string,
   name: string,
   action: string,
   body: Record<string, unknown> = {},
   workspace?: string,
 ): Promise<Record<string, unknown>> {
-  const path = `${kindPath(cluster, kind, name)}:${encodeURIComponent(action)}`;
+  const path = `${kindPath(kind, name)}:${encodeURIComponent(action)}`;
   return requestJSON<Record<string, unknown>>(
     workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
     workspace,
@@ -536,7 +517,6 @@ export interface LogsResult {
  * Supported for DevBox, TrainJob, InferService, RLJob, Sandbox and ImageBuild.
  */
 export async function fetchLogs(
-  cluster: string,
   kind: string,
   name: string,
   workspace: string,
@@ -563,7 +543,7 @@ export async function fetchLogs(
   if (workspace) {
     headers["X-Kubeport-Workspace"] = workspace;
   }
-  const path = `${kindPath(cluster, kind, name)}:logs${q.toString() ? `?${q.toString()}` : ""}`;
+  const path = `${kindPath(kind, name)}:logs${q.toString() ? `?${q.toString()}` : ""}`;
   const res = await fetch(path, { method: "GET", headers });
   const text = await res.text();
   if (!res.ok) {
@@ -591,12 +571,11 @@ export async function fetchLogs(
  * takes a label selector, not a name.
  */
 export function fetchFull(
-  cluster: string,
   kind: string,
   name: string,
   workspace?: string,
 ): Promise<Record<string, unknown>> {
-  return listFull(cluster, kind, workspace).then((items) => {
+  return listFull(kind, workspace).then((items) => {
     const found = items.find((item) => {
       const meta = item.metadata as { name?: string } | undefined;
       return meta?.name === name;
@@ -604,7 +583,7 @@ export function fetchFull(
     if (!found) {
       throw new APIError(404, {
         code: "NOT_FOUND",
-        message: `${kind} ${name} was not found on ${cluster}`,
+        message: `${kind} ${name} was not found`,
         hint: "refresh the page; the object may have been deleted",
       });
     }
@@ -782,33 +761,28 @@ export function whoami(): Promise<Whoami> {
   return request<Whoami>("/api/v1/whoami");
 }
 
-/** listClusters returns every registered cluster. */
-export function listClusters(): Promise<ListResponse<Cluster>> {
-  return request<ListResponse<Cluster>>("/api/v1/clusters");
-}
-
-export function clusterOverview(name: string): Promise<ClusterOverview> {
-  return request<ClusterOverview>(`/api/v1/clusters/${encodeURIComponent(name)}/overview`);
+/** getOverview returns the cluster metadata and aggregate pod counts. */
+export function getOverview(): Promise<ClusterOverview> {
+  return request<ClusterOverview>("/api/v1/overview");
 }
 
 /**
- * listKind reads one kind from one cluster, using the header-based routing.
- * When `workspace` is set the hub also accepts `?workspace=`, which is what
+ * listKind reads one kind projection.
+ * When `workspace` is set the server also accepts `?workspace=`, which is what
  * makes a copied console URL reproducible outside the browser.
  */
 export function listKind(
-  cluster: string,
   kind: string,
   workspace?: string,
 ): Promise<ListResponse<ProjectedObject>> {
-  const path = `/api/v1/clusters/${encodeURIComponent(cluster)}/kinds/${encodeURIComponent(kind)}`;
+  const path = kindPath(kind);
   return request<ListResponse<ProjectedObject>>(
     workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
     workspace,
   );
 }
 
-/** workspaceOverview is the per-cluster object counts for one tenant. */
+/** workspaceOverview is the object counts for one workspace. */
 export function workspaceOverview(workspace: string): Promise<WorkspaceOverview> {
   return request<WorkspaceOverview>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/overview`);
 }
@@ -817,12 +791,11 @@ export function workspaceOverview(workspace: string): Promise<WorkspaceOverview>
  * getKind reads one object by name (cluster-scoped or namespaced).
  */
 export function getKind(
-  cluster: string,
   kind: string,
   name: string,
   workspace?: string,
 ): Promise<Record<string, unknown>> {
-  const path = kindPath(cluster, kind, name);
+  const path = kindPath(kind, name);
   return request<Record<string, unknown>>(
     workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
     workspace,
@@ -864,14 +837,9 @@ export function sandboxExecURL(claim: string, workspace?: string): string {
   return `${scheme}//${window.location.host}${path}${query}`;
 }
 
-/** clusterInventory reads per-flavor startable capacity for this cluster. */
-export function clusterInventory(cluster: string): Promise<ClusterInventoryView> {
-  return request<ClusterInventoryView>(`/api/v1/clusters/${encodeURIComponent(cluster)}/inventory`);
-}
-
-/** fleetInventory reads per-flavor startable capacity for the cluster. */
-export function fleetInventory(): Promise<FleetInventoryResponse> {
-  return request<FleetInventoryResponse>("/api/v1/inventory");
+/** getInventory reads per-flavor startable capacity for the cluster. */
+export function getInventory(): Promise<ClusterInventoryView> {
+  return request<ClusterInventoryView>("/api/v1/inventory");
 }
 
 /** listUsers lists managed users visible to the current Platform Admin. */

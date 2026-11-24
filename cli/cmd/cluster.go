@@ -15,7 +15,6 @@
 package cmd
 
 import (
-	"net/url"
 	"sort"
 
 	"github.com/spf13/cobra"
@@ -46,7 +45,7 @@ func newClusterList(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/clusters", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/api/v1/overview", &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -56,39 +55,16 @@ func newClusterList(a *ui.Attributes) *cobra.Command {
 
 func newClusterStatus(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
-		Use:   "status [CLUSTER]",
+		Use:   "status",
 		Short: "Show the cluster's connection health, inventory and free capacity",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+		Args:  noArgs,
+		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
-			name := ""
-			if len(args) == 1 {
-				name = args[0]
-			}
-			if name == "" {
-				var list struct {
-					Items []map[string]any `json:"items"`
-				}
-				if err := cl.Get(cmd.Context(), "/api/v1/clusters", &list); err == nil && len(list.Items) == 1 {
-					if n, ok := list.Items[0]["name"].(string); ok && n != "" {
-						name = n
-					} else {
-						return emit(a, list.Items[0])
-					}
-				}
-			}
-			if name == "" {
-				return &ui.Error{
-					Code:    "NO_CLUSTER",
-					Message: "could not determine cluster name",
-					Hint:    "pass a CLUSTER argument or check `kpctl cluster list`",
-				}
-			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/clusters/"+url.PathEscape(name), &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/api/v1/overview", &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -105,49 +81,34 @@ func newClusterCapacity(a *ui.Attributes) *cobra.Command {
 	var gpuType string
 	var minStartable int32
 	c := &cobra.Command{
-		Use:   "capacity [CLUSTER]",
+		Use:   "capacity",
 		Short: "Show per-flavor startable capacity for the cluster",
 		Long: "Show how many more instances of each flavor can start right now\n" +
 			"in the target cluster.",
-		Args: cobra.MaximumNArgs(1),
-		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+		Args: noArgs,
+		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
-			path := "/api/v1/inventory"
-			if len(args) == 1 {
-				path = "/api/v1/clusters/" + url.PathEscape(args[0]) + "/inventory"
-			}
-
-			var raw struct {
-				Clusters []capacityCluster `json:"clusters"`
-			}
-			one := capacityCluster{}
-			if len(args) == 1 {
-				if err := cl.Get(cmd.Context(), path, &one); err != nil {
-					return err
-				}
-				raw.Clusters = []capacityCluster{one}
-			} else if err := cl.Get(cmd.Context(), path, &raw); err != nil {
+			var clusterInv capacityCluster
+			if err := cl.Get(cmd.Context(), "/api/v1/inventory", &clusterInv); err != nil {
 				return err
 			}
 
-			rows := make([]capacityRow, 0, 16)
-			for _, cluster := range raw.Clusters {
-				for _, av := range cluster.Availability {
-					if gpuType != "" && av.GPUType != gpuType {
-						continue
-					}
-					if minStartable > 0 && av.Startable < minStartable {
-						continue
-					}
-					rows = append(rows, capacityRow{
-						Cluster: cluster.Cluster, Pool: av.Pool, Flavor: av.Flavor,
-						GPUType: av.GPUType, GPUs: av.GPUs, FreeGPU: av.FreeGPU,
-						Startable: av.Startable, Synced: cluster.Synced,
-					})
+			rows := make([]capacityRow, 0, len(clusterInv.Availability))
+			for _, av := range clusterInv.Availability {
+				if gpuType != "" && av.GPUType != gpuType {
+					continue
 				}
+				if minStartable > 0 && av.Startable < minStartable {
+					continue
+				}
+				rows = append(rows, capacityRow{
+					Cluster: clusterInv.Cluster, Pool: av.Pool, Flavor: av.Flavor,
+					GPUType: av.GPUType, GPUs: av.GPUs, FreeGPU: av.FreeGPU,
+					Startable: av.Startable, Synced: clusterInv.Synced,
+				})
 			}
 			// Most startable first: the question is "where do I put this",
 			// and the answer should be the first line of output.

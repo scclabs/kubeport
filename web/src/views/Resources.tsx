@@ -16,7 +16,6 @@ import {
   fetchFull,
   listFull,
   releaseSandboxClaim,
-  type Cluster,
   type ExecResult,
   type ProjectedObject,
 } from "../api";
@@ -81,38 +80,12 @@ function isZeroish(val: string): boolean {
   return s === "" || s === "—" || s === "-" || s === "0" || s === "0/0" || s === "0.0";
 }
 
-export function ClusterView({ route, fleet, workspace }: ViewProps) {
-  const cluster = fleet.clusters.find((c) => c.name === route.cluster) ?? fleet.clusters[0];
-
-  if (!cluster) {
-    return (
-      <div className="pane-scroll">
-        <PageHeader
-          title="Unknown cluster"
-          subtitle="Cluster information is not yet available"
-        />
-        <div className="pane-pad">
-          <Notice
-            kind="error"
-            message={`No cluster named ${route.cluster ?? "—"}.`}
-            hint="Check your gateway connection or return to overview."
-          />
-          <div style={{ marginTop: 16 }}>
-            <a className="btn" href={href({ view: "overview" })}>
-              Back to overview
-            </a>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
+export function ResourceView({ route, fleet, workspace }: ViewProps) {
   const def = findResource(route.tab ?? defaultClusterTab(fleet.capabilities));
 
   return (
     <ResourceManager
-      key={`${cluster.name}:${def.id}`}
-      cluster={cluster}
+      key={def.id}
       def={def}
       workspace={workspace}
       fleet={fleet}
@@ -121,12 +94,10 @@ export function ClusterView({ route, fleet, workspace }: ViewProps) {
 }
 
 function ResourceManager({
-  cluster,
   def,
   workspace,
   fleet,
 }: {
-  cluster: Cluster;
   def: ResourceDef;
   workspace: string;
   fleet: Fleet;
@@ -136,12 +107,12 @@ function ResourceManager({
   const needsWorkspace = def.namespaced && !workspace && !fleet.capabilities.canViewAllScopes;
   const scope = def.namespaced ? workspace || undefined : undefined;
   const full = useAsync(
-    () => (needsWorkspace ? Promise.resolve([]) : listFull(cluster.name, def.id, scope)),
-    [cluster.name, def.id, scope, needsWorkspace],
+    () => (needsWorkspace ? Promise.resolve([]) : listFull(def.id, scope)),
+    [def.id, scope, needsWorkspace],
   );
   const registries = useAsync(
-    () => (def.id === "imagebuilds" ? listFull(cluster.name, "imageregistries") : Promise.resolve([])),
-    [cluster.name, def.id],
+    () => (def.id === "imagebuilds" ? listFull("imageregistries") : Promise.resolve([])),
+    [def.id],
   );
 
   const [creating, setCreating] = useState(false);
@@ -260,9 +231,9 @@ function ResourceManager({
 
   useEffect(() => {
     fleet.shell.setStatusText(
-      `${t("cluster.statusShowing", { shown: items.length, total: allItems.length, label: resTitle })} · ${scopeLabel} · ${cluster.name}`,
+      `${t("cluster.statusShowing", { shown: items.length, total: allItems.length, label: resTitle })} · ${scopeLabel}`,
     );
-  }, [items.length, allItems.length, resTitle, scopeLabel, cluster.name, fleet.shell, t]);
+  }, [items.length, allItems.length, resTitle, scopeLabel, fleet.shell, t]);
 
   // Keyboard table navigation (`↑`/`↓` select row, `Enter` inspect).
   useEffect(() => {
@@ -318,7 +289,7 @@ function ResourceManager({
     (def.id === "benchmarksuites" && (full.data?.length ?? 0) > 0) ||
     def.id === "imagebuilds";
 
-  const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""} -c ${cluster.name}`;
+  const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""}`;
 
   const handleCreated = (created?: (ProjectedObject & Record<string, unknown>) | { name?: string }) => {
     changed();
@@ -330,7 +301,7 @@ function ResourceManager({
     const createdNs = (obj ? metaOf(obj).namespace : "") || (def.namespaced ? workspace : undefined);
     if (createdName) {
       setSelectedKey(`${createdNs ?? ""}/${createdName}`);
-      void fetchFull(cluster.name, def.id, createdName, def.namespaced ? createdNs || workspace : undefined)
+      void fetchFull(def.id, createdName, def.namespaced ? createdNs || workspace : undefined)
         .then((object) => setInspecting({ object, tab: "overview" }))
         .catch(() => {
           // The list refresh above already shows the new row; a failed
@@ -342,7 +313,6 @@ function ResourceManager({
   if (creating && canMutate && def.id === "resourcepools") {
     return (
       <ResourcePoolCreatePage
-        cluster={cluster.name}
         fleet={fleet}
         onCancel={() => setCreating(false)}
         onCreated={handleCreated}
@@ -353,7 +323,6 @@ function ResourceManager({
   if (creating && canMutate && isFullPageWorkload(def.id)) {
     return (
       <WorkloadCreatePage
-        cluster={cluster.name}
         def={def}
         workspace={workspace}
         fleet={fleet}
@@ -366,7 +335,6 @@ function ResourceManager({
   if (creating && canMutate) {
     return (
       <ResourceCreatePage
-        cluster={cluster.name}
         def={def}
         workspace={workspace}
         workspaces={fleet.workspaces}
@@ -380,7 +348,6 @@ function ResourceManager({
     return (
       <>
         <ResourceDetailPage
-          cluster={cluster.name}
           def={def}
           object={inspecting.object}
           initialTab={inspecting.tab}
@@ -392,7 +359,6 @@ function ResourceManager({
         />
         {debugging ? (
           <SandboxDrawer
-            cluster={cluster.name}
             workspace={debugging.ns || workspace}
             claim={debugging.name}
             onClose={() => setDebugging(null)}
@@ -431,8 +397,7 @@ function ResourceManager({
             label: tRes(tabId, tabId),
             active: tabId === def.id,
             hrefUrl: href({
-              view: "cluster",
-              cluster: cluster.name,
+              view: "resource",
               tab: tabId,
               workspace: workspace || undefined,
             }),
@@ -456,7 +421,6 @@ function ResourceManager({
                 {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
                 {def.id === "imagebuilds" ? (
                   <Builds
-                    cluster={cluster.name}
                     workspace={workspace}
                     registries={registries.data}
                     list={
@@ -524,7 +488,6 @@ function ResourceManager({
             />
 
             <ResourceTable
-              cluster={cluster.name}
               def={def}
               workspace={workspace}
               canMutate={canMutate}
@@ -558,7 +521,6 @@ function ResourceManager({
 
       {debugging ? (
         <SandboxDrawer
-          cluster={cluster.name}
           workspace={debugging.ns || workspace}
           claim={debugging.name}
           onClose={() => setDebugging(null)}
@@ -598,7 +560,6 @@ function SortHeader({
 }
 
 function ResourceTable({
-  cluster,
   def,
   workspace,
   canMutate,
@@ -623,7 +584,6 @@ function ResourceTable({
   onCreate,
   onClearFilters,
 }: {
-  cluster: string;
   def: ResourceDef;
   workspace: string;
   canMutate: boolean;
@@ -860,7 +820,6 @@ function ResourceTable({
                         ) : null}
                         {def.id === "imagebuilds" && targetImg && peers.length > 0 ? (
                           <SyncAction
-                            cluster={cluster}
                             workspace={objNs}
                             targetImage={targetImg}
                             peers={peers}
@@ -1121,13 +1080,11 @@ function detailOf(full: Array<Record<string, unknown>> | undefined, name: string
 
 /** SandboxDrawer is the sandbox debug control (`POST …/{claim}:exec` + `:release`). */
 function SandboxDrawer({
-  cluster,
   workspace,
   claim,
   onClose,
   onChanged,
 }: {
-  cluster: string;
   workspace: string;
   claim: string;
   onClose: () => void;
@@ -1140,8 +1097,8 @@ function SandboxDrawer({
   const [commands, setCommands] = useState<string[]>([]);
   const [formError, setFormError] = useState("");
   const detail = useAsync(
-    () => (workspace ? listFull(cluster, "sandboxclaims", workspace) : Promise.resolve([])),
-    [cluster, workspace],
+    () => (workspace ? listFull("sandboxclaims", workspace) : Promise.resolve([])),
+    [workspace],
   );
   const info = detailOf(detail.data, name);
 
@@ -1153,7 +1110,7 @@ function SandboxDrawer({
       if (shellMatch) {
         const inner = (shellMatch[1] ?? "").trim();
         const unwrapped =
-          (inner.startsWith("'") && inner.startsWith("'")) || (inner.startsWith('"') && inner.endsWith('"'))
+          (inner.startsWith("'") && inner.endsWith("'")) || (inner.startsWith('"') && inner.endsWith('"'))
             ? inner.slice(1, -1)
             : inner;
         argv = ["sh", "-c", unwrapped];
@@ -1162,7 +1119,7 @@ function SandboxDrawer({
       } else {
         argv = trimmed.split(/\s+/);
       }
-      return execSandbox(cluster, name, argv, workspace || undefined, container.trim() || undefined);
+      return execSandbox(name, argv, workspace || undefined, container.trim() || undefined);
     },
     (result) => {
       setCommands((prev) => [...prev, formatExchange(command.trim(), result)]);
@@ -1171,7 +1128,7 @@ function SandboxDrawer({
   );
 
   const release = useMutation(
-    () => releaseSandboxClaim(cluster, name, workspace || undefined),
+    () => releaseSandboxClaim(name, workspace || undefined),
     () => {
       onChanged();
       onClose();

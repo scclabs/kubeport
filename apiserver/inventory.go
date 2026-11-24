@@ -17,7 +17,6 @@ package apiserver
 import (
 	"net/http"
 
-	"github.com/go-chi/chi/v5"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
@@ -55,20 +54,7 @@ func (s *Server) inventoryList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.caller(w, r); !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"clusters": s.inventoryListFor()})
-}
-
-// clusterInventory returns startable capacity for the named local cluster.
-func (s *Server) clusterInventory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.caller(w, r); !ok {
-		return
-	}
-	name := chi.URLParam(r, "cluster")
-	if _, err := s.localRemote(name); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, s.inventoryFor(r.Context(), name))
+	writeJSON(w, http.StatusOK, s.inventoryFor(r.Context(), s.cfg.ClusterName))
 }
 
 func (s *Server) inventoryOf(name string) inventoryView {

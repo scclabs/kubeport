@@ -88,13 +88,11 @@ function validImage(value: string): boolean {
 
 /** Builds is the submit form above the image-builds table. */
 export function Builds({
-  cluster,
   workspace,
   registries,
   list,
   onChanged,
 }: {
-  cluster: string;
   workspace: string;
   /** Full ImageRegistry objects, for the mirror-to picker. */
   registries: Array<Record<string, unknown>> | undefined;
@@ -116,7 +114,7 @@ export function Builds({
   const peers = peersOf(registries);
 
   const create = useMutation(
-    (body: Record<string, unknown>) => createKind(cluster, "imagebuilds", body, workspace),
+    (body: Record<string, unknown>) => createKind("imagebuilds", body, workspace),
     () => {
       onChanged();
     },
@@ -306,8 +304,8 @@ export function Builds({
           {peers.length === 0 ? (
             <p className="mono muted" style={{ margin: 0, fontSize: 12 }}>
               {zh
-                ? `当前集群 ${cluster} 暂无对端仓库配置；配置后也可在下方列表中发起同步`
-                : `No peer registries configured on ${cluster}; a sync can still be run from the table below`}
+                ? "当前集群暂无对端仓库配置；配置后也可在下方列表中发起同步"
+                : "No peer registries configured; a sync can still be run from the table below"}
             </p>
           ) : (
             <select
@@ -349,12 +347,12 @@ export function Builds({
           />
         </div>
       ) : null}
-      {create.success ? <div className="mutation-ok mono">confirmed by {cluster}: {create.success}</div> : null}
+      {create.success ? <div className="mutation-ok mono">confirmed: {create.success}</div> : null}
       {list ? (
         <p className="muted" style={{ margin: "10px 0 0", fontSize: 12 }}>
           {zh
-            ? `当前工作空间共 ${list.total} 条构建记录（集群 ${cluster}）。提交后由集群内 image 控制器实时调度更新状态。`
-            : `${list.total} build${list.total === 1 ? "" : "s"} in this workspace on ${cluster}. Phase comes live from the cluster controller.`}
+            ? `当前工作空间共 ${list.total} 条构建记录。提交后由集群内 image 控制器实时调度更新状态。`
+            : `${list.total} build${list.total === 1 ? "" : "s"} in this workspace. Phase comes live from the cluster controller.`}
         </p>
       ) : null}
     </div>
@@ -369,13 +367,11 @@ export function Builds({
  * target reference keeps the path and tag and swaps the host.
  */
 export function SyncAction({
-  cluster,
   workspace,
   targetImage,
   peers,
   onChanged,
 }: {
-  cluster: string;
   workspace: string;
   /** The built image reference to copy. */
   targetImage: string;
@@ -391,7 +387,6 @@ export function SyncAction({
       const path = targetImage.replace(/^[^/]*\//, "");
       const name = buildName(`sync-${path}`);
       return createKind(
-        cluster,
         "imagebuilds",
         {
           metadata: { name },

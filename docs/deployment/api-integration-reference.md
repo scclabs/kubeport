@@ -5,7 +5,7 @@
 > **接口边界与单集群契约说明**：
 > - **唯一对外对接面**：`kp-apiserver`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
 > - 底层算力集群的 Kubernetes Operator、CRD（`*.scclabs.dev/v1alpha1`）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
-> - **开箱即用核心路由（已实现，以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`（含可配置 `brand` 标识，`--brand-name`/`--cli-binary`）、`/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`/v1/clusters*`（返回本地逻辑集群视图）、`/v1/inventory`、**受管用户管理** `/v1/users*`（含 `:enable`/`:disable`/`:resetPassword`）、**规格参考定价管理** `/v1/pricing*`、`/v1/workspaces`（单一工作空间原语，含可选 `cohort` 与 `externalLabels`）、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、**使用情况与成本统计** `/v1/metering` & `/v1/workspaces/{workspace}/metering`（含 `byInstanceType`）、**面向 Layer 3 公有云的零定价原始物理计量 Outbox** `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`queues`、`rljobs`、`sandboxclaims`，均支持 `externalLabels` 透传与 `diagnosisCode` 投影）及 `/v1/apply`。
+> - **开箱即用核心路由（已实现，以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`（含可配置 `brand` 标识，`--brand-name`/`--cli-binary`）、`/.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET /v1/overview`（返回当前算力集群与 Pod 汇总）、`GET /v1/inventory`、**受管用户管理** `/v1/users*`（含 `:enable`/`:disable`/`:resetPassword`）、**规格参考定价管理** `/v1/pricing*`、`/v1/workspaces`（单一工作空间原语，含可选 `cohort` 与 `externalLabels`）、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、**使用情况与成本统计** `/v1/metering` & `/v1/workspaces/{workspace}/metering`（含 `byInstanceType`）、**面向 Layer 3 公有云的零定价原始物理计量 Outbox** `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、`/v1/workspaces/{workspace}/{collection}`（小写复数集合名如 `devboxes`、`trainjobs`、`inferservices`、`queues`、`rljobs`、`sandboxclaims`，均支持 `externalLabels` 透传与 `diagnosisCode` 投影）及 `/v1/apply`。
 
 ---
 
@@ -83,9 +83,8 @@
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
-| `GET /v1/clusters` | 已认证主体 | 查询当前算力集群逻辑视图（名称、展示名、区域、Kubernetes 版本与就绪状态）。 |
-| `GET /v1/clusters/{cluster}` | 已认证主体 | 查询当前算力集群详情与运行状态。 |
-| `GET /v1/clusters/{cluster}/inventory` | 已认证主体 | **实时离散容量探测**：按每台物理节点剩余空闲槽位精确计算各 `resourcePool × instanceType` 的真实可启动实例数（`startable`）；也可直接调用 `GET /v1/inventory`。 |
+| `GET /v1/overview` | 已认证主体 | 查询当前算力集群详情（名称、展示名、区域、Kubernetes 版本、就绪状态）及 Pod 汇总统计。 |
+| `GET /v1/inventory` | 已认证主体 | **实时离散容量探测**：按每台物理节点剩余空闲槽位精确计算各 `resourcePool × instanceType` 的真实可启动实例数（`startable`）。 |
 | `GET /v1/resourcepools` | 已认证主体 | 查询集群物理资源池列表（`Dedicated` / `SharedDevBox` / `Elastic` / `Spot` / `CPU`、加速卡资源名、RDMA 能力等）。 |
 | `GET /v1/instancetypes` | 已认证主体 | 查询集群可用硬件规格（`gpuType`、`gpuCount` 含 `0-GPU`、`cpuCores`、`memoryGiB`、`ephemeralStorageGiB`、`cpuSetPinning`、`rdma`）。 |
 
@@ -276,8 +275,8 @@ KubePort 合并原 `Tenant` 与 `Workspace` 为**单一集群级原语 `Workspac
 | `GET /v1/workspaces/{ws}/rlJobs` | `modules/rl` | 分页查询强化学习作业列表（支持 `-` 跨空间检索）。 |
 | `GET\|DELETE /v1/workspaces/{ws}/rlJobs/{job}` | `modules/rl` | 查询三角色池运行状态、当前策略步数、边缘日志/指标端点或删除历史记录。 |
 | `POST /v1/workspaces/{ws}/rlJobs/{job}:cancel` | `modules/rl` | 终止运行中的强化学习作业并原子释放三角色池算力与结算尾账。 |
-| `POST\|GET /v1/clusters/{cluster}/sandboxPools` | `modules/sandbox` | 平台管理员创建或查询基于 gVisor / Kata 的安全沙箱常驻热池（配置 `warmPoolSize`、`image`、`diskLimitGiB`、`runtimeClass`，更新镜像自动触发热池滚动换血）。 |
-| `GET\|PATCH\|DELETE /v1/clusters/{cluster}/sandboxPools/{pool}` | `modules/sandbox` | 查看热池空闲水位（`warmCount`/`claimedCount`）、调整池容量/镜像或销毁热池。 |
+| `POST\|GET /v1/sandboxPools` | `modules/sandbox` | 平台管理员创建或查询基于 gVisor / Kata 的安全沙箱常驻热池（配置 `warmPoolSize`、`image`、`diskLimitGiB`、`runtimeClass`，更新镜像自动触发热池滚动换血）。 |
+| `GET\|PATCH\|DELETE /v1/sandboxPools/{pool}` | `modules/sandbox` | 查看热池空闲水位（`warmCount`/`claimedCount`）、调整池容量/镜像或销毁热池。 |
 | `POST /v1/workspaces/{ws}/sandboxClaims` | `modules/sandbox` | **百毫秒级 CAS 原子领用干净安全沙箱**（传入 `sandboxPool`、`ttlSeconds`、可选 `bootstrapFiles`），返回短效直连执行端点 `endpoints.execUrl` 与 `expiresAt`。 |
 | `GET /v1/workspaces/{ws}/sandboxClaims` | `modules/sandbox` | 分页查询活跃及历史沙箱租约。 |
 | `GET /v1/workspaces/{ws}/sandboxClaims/{claim}` | `modules/sandbox` | 查询单个沙箱租约状态与到期时间。 |

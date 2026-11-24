@@ -137,7 +137,7 @@ export function MeteringView({ route, fleet, workspace }: ViewProps) {
   const caps = fleet.capabilities;
   const canManage = caps.canManagePricing;
   const subTab: MeteringSubTab = route.tab === "pricing" && canManage ? "pricing" : "usage";
-  const activeCluster = fleet.clusters[0]?.name ?? fleet.version?.cluster;
+  const clusterReady = Boolean(fleet.cluster ?? fleet.version?.cluster);
 
   const tabItems = [
     {
@@ -164,12 +164,11 @@ export function MeteringView({ route, fleet, workspace }: ViewProps) {
         title={t("metering.title")}
         badges={<Pill label={workspace ? `${t("shell.workspaceFull")}: ${workspace}` : t("cluster.allWsTag")} />}
         extra={
-          activeCluster ? (
+          clusterReady ? (
             <a
               className="ve-doc-link"
               href={href({
-                view: "cluster",
-                cluster: activeCluster,
+                view: "resource",
                 tab: "usagerecords",
                 workspace: workspace || undefined,
               })}
@@ -183,7 +182,7 @@ export function MeteringView({ route, fleet, workspace }: ViewProps) {
       {tabItems.length > 1 ? <CardSubTabs ariaLabel={t("metering.title")} items={tabItems} /> : null}
 
       {subTab === "pricing" && canManage ? (
-        <InstanceSpecsPricingTab fleet={fleet} activeCluster={activeCluster} />
+        <InstanceSpecsPricingTab fleet={fleet} clusterReady={clusterReady} />
       ) : (
         <UsageStatsTab fleet={fleet} workspace={workspace} />
       )}
@@ -377,15 +376,15 @@ function UsageStatsTab({
 
 function InstanceSpecsPricingTab({
   fleet,
-  activeCluster,
+  clusterReady,
 }: {
   fleet: ViewProps["fleet"];
-  activeCluster?: string;
+  clusterReady: boolean;
 }) {
   const { t } = useI18n();
   const list = useAsync(
-    () => (activeCluster ? listFull(activeCluster, "instancetypes") : Promise.resolve([])),
-    [activeCluster],
+    () => (clusterReady ? listFull("instancetypes") : Promise.resolve([])),
+    [clusterReady],
   );
 
   const [creating, setCreating] = useState(false);
@@ -395,8 +394,8 @@ function InstanceSpecsPricingTab({
 
   const removeMut = useMutation(
     async (name: string) => {
-      if (!activeCluster) throw new Error("no active cluster");
-      await deleteKind(activeCluster, "instancetypes", name);
+      if (!clusterReady) throw new Error("cluster is not ready");
+      await deleteKind("instancetypes", name);
       return name;
     },
     (name) => {
@@ -455,7 +454,7 @@ function InstanceSpecsPricingTab({
             <button
               type="button"
               className="btn primary"
-              disabled={!activeCluster}
+              disabled={!clusterReady}
               onClick={() => {
                 setEditing(null);
                 setCreating(true);
@@ -467,7 +466,7 @@ function InstanceSpecsPricingTab({
             <button
               type="button"
               className="btn outline-primary"
-              disabled={syncMut.pending || !activeCluster}
+              disabled={syncMut.pending || !clusterReady}
               onClick={() => syncMut.run("sync", overwrite)}
             >
               <RefreshIcon spin={syncMut.pending} />
@@ -477,7 +476,7 @@ function InstanceSpecsPricingTab({
               <input
                 type="checkbox"
                 checked={overwrite}
-                disabled={syncMut.pending || !activeCluster}
+                disabled={syncMut.pending || !clusterReady}
                 onChange={(ev) => setOverwrite(ev.target.checked)}
               />
               <span>{t("pricing.overwriteLabel")}</span>
@@ -617,9 +616,8 @@ function InstanceSpecsPricingTab({
         </table>
       </div>
 
-      {creating && activeCluster ? (
+      {creating && clusterReady ? (
         <InstanceSpecDrawer
-          cluster={activeCluster}
           initial={editing}
           onClose={() => {
             setCreating(false);
@@ -652,12 +650,10 @@ function SourcePill({ source }: { source: string }) {
 }
 
 function InstanceSpecDrawer({
-  cluster,
   initial,
   onClose,
   onSaved,
 }: {
-  cluster: string;
   initial: ParsedInstanceSpec | null;
   onClose: () => void;
   onSaved: () => void;
@@ -749,7 +745,7 @@ function InstanceSpecDrawer({
             spec: baseSpec,
           };
 
-      await applyManifest(cluster, manifest);
+      await applyManifest(manifest);
       return trimmedName;
     },
     (savedName) => {

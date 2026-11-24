@@ -151,23 +151,43 @@ func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, clust
 		return out
 	}
 
-	ns := ""
-	if ws != "" {
-		ns = wellknown.WorkspaceNamespace(ws)
-	}
-	res := sc.dyn.Resource(kinds.GVR(&found)).Namespace(ns)
-	var items []unstructured.Unstructured
-	cont := ""
-	for {
-		list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
-		if err != nil {
-			out.Error = err.Error()
-			return out
+	var namespaces []string
+	switch {
+	case ws != "":
+		namespaces = []string{wellknown.WorkspaceNamespace(ws)}
+	case p != nil && p.IsPlatformAdmin():
+		namespaces = []string{""}
+	case p != nil:
+		seen := make(map[string]struct{}, len(p.Workspaces))
+		for _, memberWS := range p.Workspaces {
+			memberWS = strings.TrimSpace(memberWS)
+			if memberWS == "" {
+				continue
+			}
+			ns := wellknown.WorkspaceNamespace(memberWS)
+			if _, ok := seen[ns]; ok {
+				continue
+			}
+			seen[ns] = struct{}{}
+			namespaces = append(namespaces, ns)
 		}
-		items = append(items, list.Items...)
-		cont = list.GetContinue()
-		if cont == "" {
-			break
+	}
+
+	var items []unstructured.Unstructured
+	for _, ns := range namespaces {
+		res := sc.dyn.Resource(kinds.GVR(&found)).Namespace(ns)
+		cont := ""
+		for {
+			list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
+			if err != nil {
+				out.Error = err.Error()
+				return out
+			}
+			items = append(items, list.Items...)
+			cont = list.GetContinue()
+			if cont == "" {
+				break
+			}
 		}
 	}
 

@@ -69,6 +69,7 @@ type RLJobSpec struct {
 	// +optional
 	ModelVersion string `json:"modelVersion,omitempty"`
 	// MaxRuntimeSeconds hard-stops the job (0 = unlimited).
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxRuntimeSeconds int64 `json:"maxRuntimeSeconds,omitempty"`
 	// Suspend pauses the job while keeping queue position.
@@ -94,6 +95,7 @@ type RLRolloutRoleSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	Replicas int32 `json:"replicas"`
 	// GPUsPerReplica is used for cross-node tensor parallelism.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	GPUsPerReplica int32 `json:"gpusPerReplica,omitempty"`
 	// Args are server arguments.
@@ -106,6 +108,7 @@ type RLEnvRoleSpec struct {
 	// SandboxPool is the SandboxPool serving environment evaluations.
 	SandboxPool string `json:"sandboxPool"`
 	// Concurrency is the simultaneous sandbox claims.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=32
 	// +optional
 	Concurrency int32 `json:"concurrency,omitempty"`
@@ -113,6 +116,7 @@ type RLEnvRoleSpec struct {
 	// +optional
 	RewardServiceURL string `json:"rewardServiceURL,omitempty"`
 	// MaxStepsPerEpisode bounds tool-call turns.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=16
 	// +optional
 	MaxStepsPerEpisode int32 `json:"maxStepsPerEpisode,omitempty"`
@@ -170,6 +174,8 @@ type RLJobStatus struct {
 	// Metrics are the latest reward / KL / throughput values surfaced to the console.
 	// +optional
 	Metrics map[string]string `json:"metrics,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -180,7 +186,7 @@ type RLJobStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=rlj,categories=kubeport
 // +kubebuilder:printcolumn:name="Algorithm",type=string,JSONPath=`.spec.algorithm`
-// +kubebuilder:printcolumn:name="Step",type=string,JSONPath=`.status.step`
+// +kubebuilder:printcolumn:name="Step",type=integer,JSONPath=`.status.step`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 

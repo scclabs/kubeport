@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net/http"
@@ -331,12 +332,30 @@ func newLogsCommand(a *ui.Attributes, plural, short string) *cobra.Command {
 				return err
 			}
 			defer func() { _ = resp.Body.Close() }()
-			if !follow && (a.Agent || (a.Output != "" && a.Output != "table")) {
+			isStructured := a.Agent || (a.Output != "" && a.Output != "table")
+			if !follow && isStructured {
 				raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 				if readErr != nil {
 					return &ui.Error{Code: "READ_FAILED", Message: readErr.Error(), Retryable: true}
 				}
 				return emit(a, map[string]any{"name": args[0], "logs": string(raw)})
+			}
+			if follow && isStructured {
+				outFmt := a.Output
+				if outFmt == "" || outFmt == "table" || outFmt == "json" {
+					outFmt = "jsonl"
+				}
+				sc := bufio.NewScanner(resp.Body)
+				sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+				for sc.Scan() {
+					if err := ui.Render(cmd.OutOrStdout(), outFmt, map[string]any{"name": args[0], "line": sc.Text()}); err != nil {
+						return err
+					}
+				}
+				if scanErr := sc.Err(); scanErr != nil {
+					return &ui.Error{Code: "READ_FAILED", Message: scanErr.Error(), Retryable: true}
+				}
+				return nil
 			}
 			if _, err := io.Copy(cmd.OutOrStdout(), resp.Body); err != nil {
 				return &ui.Error{Code: "READ_FAILED", Message: err.Error(), Retryable: true}

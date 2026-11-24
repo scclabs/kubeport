@@ -26,6 +26,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
+	"strings"
+	"text/tabwriter"
 	"time"
 
 	"sigs.k8s.io/yaml"
@@ -170,11 +173,190 @@ func Render(w io.Writer, format string, v any) error {
 		return err
 	case "jsonl":
 		return renderJSONL(w, v)
+	case "table":
+		return renderTable(w, v)
 	default:
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(v)
 	}
+}
+
+func renderTable(w io.Writer, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	var items []any
+	var envelope map[string]any
+	isList := false
+	if json.Unmarshal(raw, &envelope) == nil && envelope != nil {
+		if list, ok := envelope["items"].([]any); ok {
+			items = list
+			isList = true
+		}
+	} else {
+		var slice []any
+		if json.Unmarshal(raw, &slice) == nil {
+			items = slice
+			isList = true
+		}
+	}
+	if !isList {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	}
+	if len(items) == 0 {
+		_, err := fmt.Fprintln(w, "No resources found.")
+		return err
+	}
+
+	rows := make([]map[string]any, 0, len(items))
+	extraKeysSet := map[string]struct{}{}
+	hasName, hasWS, hasPhase := false, false, false
+	skipExtra := map[string]bool{
+		"kind": true, "apiVersion": true, "metadata": true, "spec": true, "status": true,
+		"selfURL": true, "externalLabels": true, "conditions": true, "createdAt": true, "updatedAt": true,
+		"name": true, "username": true, "id": true, "workspace": true, "namespace": true, "phase": true, "state": true,
+	}
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			enc := json.NewEncoder(w)
+			enc.SetIndent("", "  ")
+			return enc.Encode(v)
+		}
+		rows = append(rows, m)
+		if tableFieldName(m) != "" {
+			hasName = true
+		}
+		if tableFieldWorkspace(m) != "" {
+			hasWS = true
+		}
+		if tableFieldPhase(m) != "" {
+			hasPhase = true
+		}
+		for k, val := range m {
+			if skipExtra[k] {
+				continue
+			}
+			switch val.(type) {
+			case string, float64, bool:
+				extraKeysSet[k] = struct{}{}
+			}
+		}
+	}
+	extraKeys := make([]string, 0, len(extraKeysSet))
+	for k := range extraKeysSet {
+		extraKeys = append(extraKeys, k)
+	}
+	sort.Strings(extraKeys)
+	if len(extraKeys) > 4 {
+		extraKeys = extraKeys[:4]
+	}
+
+	var headers []string
+	if hasName {
+		headers = append(headers, "NAME")
+	}
+	if hasWS {
+		headers = append(headers, "WORKSPACE")
+	}
+	if hasPhase {
+		headers = append(headers, "PHASE")
+	}
+	for _, k := range extraKeys {
+		headers = append(headers, strings.ToUpper(k))
+	}
+	if len(headers) == 0 {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	}
+
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	if _, err := fmt.Fprintln(tw, strings.Join(headers, "\t")); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		var cols []string
+		if hasName {
+			cols = append(cols, tableCellOrDash(tableFieldName(row)))
+		}
+		if hasWS {
+			cols = append(cols, tableCellOrDash(tableFieldWorkspace(row)))
+		}
+		if hasPhase {
+			cols = append(cols, tableCellOrDash(tableFieldPhase(row)))
+		}
+		for _, k := range extraKeys {
+			if val, ok := row[k]; ok && val != nil {
+				cols = append(cols, tableCellOrDash(fmt.Sprint(val)))
+			} else {
+				cols = append(cols, "-")
+			}
+		}
+		if _, err := fmt.Fprintln(tw, strings.Join(cols, "\t")); err != nil {
+			return err
+		}
+	}
+	return tw.Flush()
+}
+
+func tableFieldName(m map[string]any) string {
+	for _, k := range []string{"name", "username", "id"} {
+		if s, _ := m[k].(string); s != "" {
+			return s
+		}
+	}
+	if meta, ok := m["metadata"].(map[string]any); ok {
+		if s, _ := meta["name"].(string); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func tableFieldWorkspace(m map[string]any) string {
+	for _, k := range []string{"workspace", "namespace"} {
+		if s, _ := m[k].(string); s != "" {
+			return s
+		}
+	}
+	if meta, ok := m["metadata"].(map[string]any); ok {
+		if s, _ := meta["namespace"].(string); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func tableFieldPhase(m map[string]any) string {
+	for _, k := range []string{"phase", "state"} {
+		if s, _ := m[k].(string); s != "" {
+			return s
+		}
+	}
+	if st, ok := m["status"].(map[string]any); ok {
+		for _, k := range []string{"phase", "state"} {
+			if s, _ := st[k].(string); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func tableCellOrDash(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "-"
+	}
+	if len(s) > 64 {
+		return s[:61] + "..."
+	}
+	return s
 }
 
 func renderJSONL(w io.Writer, v any) error {

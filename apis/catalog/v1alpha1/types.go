@@ -32,7 +32,7 @@ const (
 // Model is a model family with versioned weights.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=model,categories=kubeport
+// +kubebuilder:resource:shortName=mdl,categories=kubeport
 // +kubebuilder:printcolumn:name="Visibility",type=string,JSONPath=`.spec.visibility`
 // +kubebuilder:printcolumn:name="Latest",type=string,JSONPath=`.status.latestVersion`
 // +kubebuilder:printcolumn:name="Versions",type=integer,JSONPath=`.status.versionCount`
@@ -80,6 +80,8 @@ type ModelStatus struct {
 	LatestVersion string `json:"latestVersion,omitempty"`
 	// +optional
 	VersionCount int32 `json:"versionCount,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -146,6 +148,7 @@ type ModelVersionSpec struct {
 	// +optional
 	SizeGiB int32 `json:"sizeGiB,omitempty"`
 	// Format is safetensors | gguf | onnx | huggingface.
+	// +kubebuilder:validation:Enum=safetensors;gguf;onnx;huggingface
 	// +optional
 	Format string `json:"format,omitempty"`
 	// PullPolicy is Always | IfNotPresent.
@@ -165,6 +168,8 @@ type ModelVersionStatus struct {
 	SizeBytes int64 `json:"sizeBytes,omitempty"`
 	// +optional
 	MaterializedPath string `json:"materializedPath,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -223,6 +228,8 @@ type DatasetStatus struct {
 	LatestVersion string `json:"latestVersion,omitempty"`
 	// +optional
 	VersionCount int32 `json:"versionCount,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -272,6 +279,7 @@ type DatasetVersionSpec struct {
 	// +optional
 	SharedVolume string `json:"sharedVolume,omitempty"`
 	// Format is parquet | jsonl | webdataset | arrow.
+	// +kubebuilder:validation:Enum=parquet;jsonl;webdataset;arrow
 	// +optional
 	Format string `json:"format,omitempty"`
 	// SizeGiB is the snapshot size.
@@ -292,6 +300,8 @@ type DatasetVersionStatus struct {
 	SizeBytes int64 `json:"sizeBytes,omitempty"`
 	// +optional
 	MaterializedPath string `json:"materializedPath,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional

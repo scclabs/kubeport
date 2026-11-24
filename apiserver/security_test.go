@@ -579,6 +579,68 @@ func TestGatewaySharedVolumeInventoryAndSpecWorkspaceIsolation(t *testing.T) {
 	}
 }
 
+func TestDedicatedGatewayAccessModeBlocksSharedGateways(t *testing.T) {
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces/team-ded":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Workspace","metadata":{"name":"team-ded"},"spec":{"network":{"gatewayAccessMode":"Dedicated"}}}`))
+		case "/apis/gateway.scclabs.dev/v1alpha1/httpgateways":
+			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGatewayList","items":[` +
+				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"shared-all"},"spec":{"tenancyMode":"Shared"}},` +
+				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"ded-gw"},"spec":{"tenancyMode":"Dedicated","workspace":"team-ded"}}` +
+				`]}`))
+		case "/apis/gateway.scclabs.dev/v1alpha1/httpgateways/shared-all":
+			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"shared-all"},"spec":{"tenancyMode":"Shared"}}`))
+		case "/apis/gateway.scclabs.dev/v1alpha1/sshgateways":
+			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGatewayList","items":[` +
+				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGateway","metadata":{"name":"ssh-shared"},"spec":{"tenancyMode":"Shared","allowedWorkspaces":["team-ded"]}},` +
+				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGateway","metadata":{"name":"ssh-ded"},"spec":{"tenancyMode":"Dedicated","workspace":"team-ded"}}` +
+				`]}`))
+		case "/apis/gateway.scclabs.dev/v1alpha1/sshgateways/ssh-shared":
+			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGateway","metadata":{"name":"ssh-shared"},"spec":{"tenancyMode":"Shared","allowedWorkspaces":["team-ded"]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer k8sSrv.Close()
+
+	memberSecret := "member-dedicated-secret-0123456789"
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "bob", KeyID: "ded", Workspaces: []string{"team-ded"}}, Hash: identity.HashToken(memberSecret)},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	srv := newTestHTTPServer(t, s)
+
+	var gwList struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	getJSON(t, srv, "/v1/httpgateways", memberSecret, &gwList)
+	if len(gwList.Items) != 1 || gwList.Items[0].Name != "ded-gw" {
+		t.Fatalf("httpgateways = %+v, want only [ded-gw]", gwList.Items)
+	}
+	if st, _ := getStatus(t, srv, "/v1/httpgateways/shared-all", memberSecret); st != http.StatusForbidden {
+		t.Fatalf("GET shared-all in Dedicated mode = %d, want 403", st)
+	}
+
+	var sshList struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	getJSON(t, srv, "/v1/sshgateways", memberSecret, &sshList)
+	if len(sshList.Items) != 1 || sshList.Items[0].Name != "ssh-ded" {
+		t.Fatalf("sshgateways = %+v, want only [ssh-ded]", sshList.Items)
+	}
+	if st, _ := getStatus(t, srv, "/v1/sshgateways/ssh-shared", memberSecret); st != http.StatusForbidden {
+		t.Fatalf("GET ssh-shared in Dedicated mode = %d, want 403", st)
+	}
+}
+
 func TestStreamLogsAndSandboxPodResolution(t *testing.T) {
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

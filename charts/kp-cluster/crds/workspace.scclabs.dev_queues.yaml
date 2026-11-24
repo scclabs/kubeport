@@ -14,7 +14,7 @@ spec:
     listKind: QueueList
     plural: queues
     shortNames:
-    - queue
+    - q
     singular: queue
   scope: Namespaced
   versions:
@@ -62,6 +62,7 @@ spec:
               borrowLimit:
                 description: BorrowLimit allows bursting into the pool's free capacity.
                 format: int32
+                minimum: 0
                 type: integer
               displayName:
                 description: DisplayName is the console label.
@@ -71,6 +72,7 @@ spec:
                 description: NominalQuota is the guaranteed GPU-card count for this
                   tenant's queue.
                 format: int32
+                minimum: 0
                 type: integer
               preemptionPolicy:
                 default: LowerPriority
@@ -159,6 +161,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               observedGeneration:
                 format: int64
                 type: integer

@@ -14,9 +14,11 @@
 
 // Package scheme is the single registration point every binary uses.
 //
-// Modules never register each other's groups themselves: each cmd/ entrypoint
-// installs only the groups it reconciles, while shared tooling (testenv,
-// apiserver, kpctl) uses AddToScheme to see the whole platform.
+// Shared tooling (operators.Run, testenv, apiserver, kpctl) uses AddToScheme /
+// Scheme to install all 11 kubeport API groups so cross-module reads and watches
+// work identically in split and all-in-one deployments. AddCoreToScheme and
+// AddWorkloadToScheme additionally include the cross-referenced groups read by
+// each binary's reconcilers.
 package scheme
 
 import (
@@ -52,8 +54,8 @@ var GroupVersions = []func(*runtime.Scheme) error{
 	meteringv1alpha1.AddToScheme,
 }
 
-// CoreGroupVersions are the control-plane modules the production
-// kp-operator-core binary reconciles.
+// CoreGroupVersions are the control-plane groups plus cross-referenced
+// devbox/sandbox schemas inspected by metering and image/gateway controllers.
 var CoreGroupVersions = []func(*runtime.Scheme) error{
 	workspacev1alpha1.AddToScheme,
 	imagev1alpha1.AddToScheme,
@@ -61,16 +63,21 @@ var CoreGroupVersions = []func(*runtime.Scheme) error{
 	catalogv1alpha1.AddToScheme,
 	meteringv1alpha1.AddToScheme,
 	gatewayv1alpha1.AddToScheme,
+	devboxv1alpha1.AddToScheme,
+	sandboxv1alpha1.AddToScheme,
 }
 
-// WorkloadGroupVersions are the workload modules the production
-// kp-operator-workload binary reconciles.
+// WorkloadGroupVersions are the workload groups plus cross-referenced
+// workspace/storage/catalog schemas read by workload controllers.
 var WorkloadGroupVersions = []func(*runtime.Scheme) error{
 	devboxv1alpha1.AddToScheme,
 	trainv1alpha1.AddToScheme,
 	inferv1alpha1.AddToScheme,
 	rlv1alpha1.AddToScheme,
 	sandboxv1alpha1.AddToScheme,
+	workspacev1alpha1.AddToScheme,
+	storagev1alpha1.AddToScheme,
+	catalogv1alpha1.AddToScheme,
 }
 
 // AddToScheme registers every kubeport API group on s.

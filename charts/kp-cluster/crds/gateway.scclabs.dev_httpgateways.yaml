@@ -19,6 +19,12 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .spec.tenancyMode
+      name: Tenancy
+      type: string
+    - jsonPath: .spec.workspace
+      name: Workspace
+      type: string
     - jsonPath: .spec.gatewayClassName
       name: Class
       type: string
@@ -123,11 +129,15 @@ spec:
                 default: 80
                 description: HTTPPort is the HTTP listener port (defaults to 80).
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               httpsPort:
                 default: 443
                 description: HTTPSPort is the HTTPS listener port (defaults to 443).
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               jwksURI:
                 description: |-

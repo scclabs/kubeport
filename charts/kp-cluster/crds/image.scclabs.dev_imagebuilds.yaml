@@ -134,6 +134,7 @@ spec:
                 default: 3600
                 description: TimeoutSeconds hard-bounds a build run.
                 format: int32
+                minimum: 0
                 type: integer
               workspace:
                 description: Workspace is the owning tenant (also selects the "-build"
@@ -206,6 +207,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               digest:
                 type: string
               image:

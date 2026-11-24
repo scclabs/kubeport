@@ -98,6 +98,8 @@ spec:
                 description: PublicPort is the externally reachable port allocated
                   by the gateway.
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               targetKind:
                 description: TargetKind is devbox | infer | train | pod | service.
@@ -119,6 +121,8 @@ spec:
                 default: 22
                 description: TargetPort is the container port that receives the traffic.
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               workspace:
                 description: Workspace is the owning tenant.
@@ -187,6 +191,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               effectiveClientAllowCIDRs:
                 description: EffectiveClientAllowCIDRs reports the merged client-IP
                   allowlist enforced at SSHGateway.

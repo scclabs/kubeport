@@ -55,6 +55,11 @@ spec:
             properties:
               format:
                 description: Format is safetensors | gguf | onnx | huggingface.
+                enum:
+                - safetensors
+                - gguf
+                - onnx
+                - huggingface
                 type: string
               model:
                 description: Model is the owning Model object name.
@@ -160,6 +165,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               materializedPath:
                 type: string
               observedGeneration:

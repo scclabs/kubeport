@@ -87,6 +87,7 @@ spec:
                   TTLSeconds is the claim lifetime; the claim is released automatically
                   when it elapses (0 falls back to the pool default).
                 format: int32
+                minimum: 0
                 type: integer
               waitPolicy:
                 default: WaitForWarm
@@ -164,6 +165,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               execEndpoint:
                 description: ExecEndpoint is the WebSocket exec URL kpctl / MCP use
                   to run commands.

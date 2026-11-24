@@ -143,20 +143,60 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 
 	// Verify /v1 and /api/v1 single-cluster overview, inventory, STS, meteringRecords, users, and pricing.
 	for _, p := range []string{
+		"/healthz",
+		"/readyz",
+		"/v1/version",
+		"/api/v1/version",
+		"/v1/kinds",
+		"/api/v1/kinds",
+		"/v1/openapi.json",
+		"/api/v1/openapi.json",
 		"/.well-known/jwks.json",
 		"/v1/.well-known/jwks.json",
+		"/v1/auth/methods",
+		"/api/v1/auth/methods",
+		"/v1/auth/verify",
+		"/api/v1/auth/verify",
+		"/v1/auth/login",
+		"/api/v1/auth/login",
+		"/v1/auth/logout",
+		"/api/v1/auth/logout",
+		"/v1/auth/oidc/start",
+		"/api/v1/auth/oidc/start",
+		"/v1/auth/oidc/callback",
+		"/api/v1/auth/oidc/callback",
+		"/v1/apply",
+		"/api/v1/apply",
 		"/v1/overview",
 		"/api/v1/overview",
+		"/v1/workspaces/{workspace}/overview",
+		"/api/v1/workspaces/{workspace}/overview",
 		"/v1/inventory",
 		"/api/v1/inventory",
 		"/v1/sts/token",
+		"/api/v1/sts/token",
 		"/v1/iam:mintScopedToken",
+		"/v1/metering",
+		"/api/v1/metering",
 		"/v1/metering/records",
 		"/v1/workspaces/{workspace}/meteringRecords",
 		"/v1/users",
+		"/api/v1/users",
 		"/v1/users/{user}",
+		"/api/v1/users/{user}",
+		"/v1/users/{user}:{action}",
+		"/api/v1/users/{user}:{action}",
 		"/v1/pricing",
+		"/api/v1/pricing",
 		"/v1/pricing/{id}",
+		"/api/v1/pricing/{id}",
+		"/api/v1/volumes/{volume}/fs/{action}",
+		"/v1/workspaces/{workspace}/devboxes/{name}",
+		"/v1/workspaces/{workspace}/devboxes/{name}:{action}",
+		"/v1/workspaces/{workspace}/devboxes/{name}/logs",
+		"/api/v1/devboxes/{name}/logs",
+		"/v1/clusterimages/{name}",
+		"/v1/clusterimages/{name}:{action}",
 	} {
 		if _, ok := paths[p]; !ok {
 			t.Errorf("expected path %s missing from OpenAPI", p)
@@ -166,6 +206,18 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		if _, ok := schemas[s]; !ok {
 			t.Errorf("expected schema %s missing from components.schemas", s)
 		}
+	}
+
+	userProps := schemas["User"].(map[string]any)["properties"].(map[string]any)
+	if _, hasPW := userProps["password"]; !hasPW {
+		t.Errorf("User schema missing write-only password property")
+	}
+	principalProps := schemas["Principal"].(map[string]any)["properties"].(map[string]any)
+	if _, hasWSRoles := principalProps["workspaceRoles"]; !hasWSRoles {
+		t.Errorf("Principal schema missing workspaceRoles property")
+	}
+	if _, hasPut := paths["/v1/users/{user}"].(map[string]any)["put"]; !hasPut {
+		t.Errorf("/v1/users/{user} missing PUT method")
 	}
 
 	// Verify InstanceType advertises unified ResourceSpec + referencePrice fields,

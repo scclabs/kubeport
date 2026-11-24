@@ -37,7 +37,7 @@ import (
 func NewSSHKeyCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:     "sshkey",
-		Aliases: []string{"sshkeys", "ssh"},
+		Aliases: []string{"sshkeys"},
 		Short:   "SSH public keys registered once and injected into every dev machine",
 	}
 	c.AddCommand(newSSHKeyAdd(a), newSSHKeyList(a), newSSHKeyRemove(a))

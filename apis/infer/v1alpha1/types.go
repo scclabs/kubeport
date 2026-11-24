@@ -60,6 +60,8 @@ type InferServiceSpec struct {
 	// +optional
 	Env map[string]string `json:"env,omitempty"`
 	// Port is the server port.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:default=8000
 	// +optional
 	Port int32 `json:"port,omitempty"`
@@ -143,18 +145,23 @@ type InferRolloutSpec struct {
 	// +kubebuilder:default=Canary
 	Strategy string `json:"strategy,omitempty"`
 	// MaxUnavailable bounds how many replicas may go down at once.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=1
 	// +optional
 	MaxUnavailable int32 `json:"maxUnavailable,omitempty"`
 	// DrainSeconds is the preStop sleep duration allowing in-flight SSE/HTTP streams to finish.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=10
 	// +optional
 	DrainSeconds int32 `json:"drainSeconds,omitempty"`
 	// CanaryReplicas is the initial canary size.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=1
 	// +optional
 	CanaryReplicas int32 `json:"canaryReplicas,omitempty"`
 	// CanaryTrafficPercent routes a share of traffic to the canary step.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
 	// +optional
 	CanaryTrafficPercent int32 `json:"canaryTrafficPercent,omitempty"`
 }
@@ -197,6 +204,8 @@ type InferServiceStatus struct {
 	// ScaledDown reports that schedule-driven scale-to-zero is active.
 	// +optional
 	ScaledDown bool `json:"scaledDown,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional

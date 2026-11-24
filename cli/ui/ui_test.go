@@ -14,7 +14,11 @@
 
 package ui
 
-import "testing"
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
 
 // TestFailPassesASuccessThrough pins the nil check: every kpctl command ends
 // its RunE in Fail, so a nil dereference there crashes the CLI on success —
@@ -33,5 +37,30 @@ func TestFailNormalizesAnError(t *testing.T) {
 	var apiErr *Error
 	if !AsError(err, &apiErr) || apiErr.Code != "BAD_ARGS" {
 		t.Fatalf("Fail returned %v, want the normalized *Error", err)
+	}
+}
+
+func TestRenderTableFormatsListEnvelopes(t *testing.T) {
+	var buf bytes.Buffer
+	payload := map[string]any{
+		"items": []map[string]any{
+			{"name": "box-a", "workspace": "acme", "phase": "Running", "gpu": 1},
+			{"name": "box-b", "workspace": "acme", "phase": "Paused", "gpu": 2},
+		},
+	}
+	if err := Render(&buf, "table", payload); err != nil {
+		t.Fatalf("Render table: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "NAME") || !strings.Contains(out, "WORKSPACE") || !strings.Contains(out, "PHASE") || !strings.Contains(out, "box-a") {
+		t.Fatalf("expected tabular output, got:\n%s", out)
+	}
+
+	buf.Reset()
+	if err := Render(&buf, "table", map[string]any{"items": []any{}}); err != nil {
+		t.Fatalf("Render empty table: %v", err)
+	}
+	if !strings.Contains(buf.String(), "No resources found.") {
+		t.Fatalf("expected empty table message, got %q", buf.String())
 	}
 }

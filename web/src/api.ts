@@ -941,18 +941,63 @@ export function upsertSpecPrice(input: SpecPriceInput): Promise<SpecPrice> {
   });
 }
 
-/** syncSpecPrices probes cluster hardware and seeds Volcengine reference prices (Platform Admin only). */
-export function syncSpecPrices(overwrite = false): Promise<{
+export interface MarketChannelStatus {
+  name: string;
+  status: "ok" | "error" | "skipped";
+  quotes: number;
+  url?: string;
+  error?: string;
+}
+
+export interface MarketQuote {
+  provider: string;
+  unitPrice: number;
+  currency: string;
+  rawUnitPrice?: string;
+  rawSpec?: string;
+}
+
+export interface SyncSpecResultItem {
+  instanceType: string;
+  canonicalModel?: string;
+  metric: string;
+  unitPrice: string;
+  currency: string;
   source: string;
+  action: "updated" | "skipped" | "error";
+  description?: string;
+  quotes?: MarketQuote[];
+}
+
+export interface SyncSpecPricesResult {
+  source: string;
+  currency: string;
+  fxRate: number;
+  fxSource: string;
+  channels?: MarketChannelStatus[];
+  synced?: SyncSpecResultItem[];
   created: number;
   updated: number;
   skipped: number;
   items: SpecPrice[];
   total: number;
-}> {
+}
+
+/** syncSpecPrices fetches live public cloud GPU/CPU market rates and updates InstanceType reference prices (Platform Admin only). */
+export function syncSpecPrices(
+  opts: { overwrite?: boolean; currency?: "CNY" | "USD"; refresh?: boolean } | boolean = false,
+): Promise<SyncSpecPricesResult> {
+  const body =
+    typeof opts === "boolean"
+      ? { overwrite: opts, currency: "CNY", refresh: true }
+      : {
+          overwrite: Boolean(opts.overwrite),
+          currency: opts.currency ?? "CNY",
+          refresh: opts.refresh ?? true,
+        };
   return requestJSON("/api/v1/pricing?action=sync", undefined, {
     method: "POST",
-    body: { overwrite },
+    body,
   });
 }
 

@@ -685,16 +685,25 @@ const MESSAGES = {
 
   // Unified Instance Specs & Reference Pricing (Platform Admin)
   "pricing.hint": {
-    zh: "底层 Operator 自动探测集群节点硬件并生成实例规格（整机最大规格标记为「资源规格」供资源组使用）。管理员可在此调整规格参数、配置或一键探测火山引擎参考单价；面向外部公有云的原始物理计量接口（/v1/metering/records）始终不含价格字段。",
-    en: "The workspace operator probes node hardware to synthesize InstanceTypes (marking whole-node max slices as ResourceSpecs for ResourcePools). Platform Admins can edit hardware specs and seed or customize Volcengine reference prices here. Raw metering (/v1/metering/records) remains strictly pricing-free.",
+    zh: "底层 Operator 自动探测集群节点硬件并生成实例规格（整机最大规格标记为「资源规格」供资源组使用）。管理员可点击「同步主流云参考价」实时拉取公开云市场 GPU/CPU 定价（Azure Retail / RunPod / SkyPilot + 实时汇率，支持通过 --pricing-feed-url 接入企业内部定价源及离线基准回退）并手动微调；面向外部公有云的原始物理计量接口（/v1/metering/records）始终不含价格字段。",
+    en: "The workspace operator probes node hardware to synthesize InstanceTypes (marking whole-node max slices as ResourceSpecs for ResourcePools). Platform Admins can sync live public cloud GPU/CPU market rates (Azure Retail, RunPod, SkyPilot + FX, or --pricing-feed-url) and customize them here. Raw metering (/v1/metering/records) remains strictly pricing-free.",
   },
   "pricing.newBtn": { zh: "新增实例规格", en: "Add Instance Spec" },
-  "pricing.syncBtn": { zh: "探测硬件并生成火山参考价", en: "Probe Hardware & Seed Volcengine Rates" },
-  "pricing.syncing": { zh: "正在探测集群硬件…", en: "Probing cluster hardware…" },
+  "pricing.syncBtn": { zh: "同步主流云参考价", en: "Sync Market Reference Prices" },
+  "pricing.syncing": { zh: "正在拉取公开云市场定价…", en: "Fetching public cloud market pricing…" },
+  "pricing.overwriteLabel": { zh: "覆盖已有定价", en: "Overwrite existing" },
   "pricing.syncedToast": {
-    zh: "已探测集群硬件：新增 {created} 项、更新 {updated} 项参考价（保留 {skipped} 项已有配置）",
-    en: "Probed cluster hardware: {created} created, {updated} priced ({skipped} existing kept)",
+    zh: "已同步参考价（{source}）：更新 {updated} 项，保留 {skipped} 项",
+    en: "Synced reference pricing ({source}): {updated} updated, {skipped} kept",
   },
+  "pricing.syncReportTitle": {
+    zh: "公开定价渠道同步完成（{source} · 更新 {updated} 项 / 保留 {skipped} 项）",
+    en: "Market pricing synced ({source} · {updated} updated / {skipped} kept)",
+  },
+  "pricing.sourceMarket": { zh: "公开市场", en: "Public Market" },
+  "pricing.sourceCustom": { zh: "自定义源", en: "Custom Feed" },
+  "pricing.sourceBaseline": { zh: "内建参考", en: "Baseline" },
+  "pricing.sourceManual": { zh: "手动配置", en: "Manual" },
   "pricing.createTitle": { zh: "新增实例规格与参考价", en: "Add Instance Spec & Pricing" },
   "pricing.editTitle": { zh: "编辑实例规格与参考价", en: "Edit Instance Spec & Pricing" },
   "pricing.createSub": {
@@ -727,15 +736,15 @@ const MESSAGES = {
   "pricing.poolOptionalLabel": { zh: "限定资源池（留空表示匹配全部资源池）", en: "Resource Pool (leave empty for all pools)" },
   "pricing.poolPlaceholder": { zh: "留空匹配全部资源池", en: "Leave blank for all pools" },
   "pricing.currencyLabel": { zh: "币种", en: "Currency" },
-  "pricing.descPlaceholder": { zh: "例如：火山引擎参考价 · H20 按量计费（元/卡·时）", en: "e.g. Volcengine reference rate for H20" },
+  "pricing.descPlaceholder": { zh: "例如：公开云市场参考价 · H100 按量计费（元/卡·时）", en: "e.g. Public market reference rate for H100" },
   "pricing.errNameRequired": { zh: "请输入有效的规格名称", en: "Spec name is required" },
   "pricing.errPriceRequired": { zh: "请输入有效的非负单价", en: "Valid non-negative unit price is required" },
   "pricing.savedToast": { zh: "已保存实例规格 {id}", en: "Saved instance spec {id}" },
   "pricing.deletedToast": { zh: "已删除实例规格 {id}", en: "Deleted instance spec {id}" },
   "pricing.confirmDelete": { zh: "确认删除实例规格「{id}」？", en: 'Delete instance spec "{id}"?' },
   "pricing.emptyBody": {
-    zh: "集群暂无实例规格。平台管理员可点击「探测硬件并生成火山参考价」自动识别当前集群节点规格，或点击「新增实例规格」手动添加。",
-    en: "No instance specs found. Click Probe Hardware to auto-generate specs and Volcengine reference rates, or add one manually.",
+    zh: "集群暂无实例规格。平台管理员可通过底层 Workspace Operator 自动探测节点规格，或点击「新增实例规格」手动添加后再执行「同步主流云参考价」。",
+    en: "No instance specs found. The Workspace Operator probes cluster nodes automatically; add an instance spec manually or wait for Operator sync before syncing market reference pricing.",
   },
 
   // Settings & Platform Capability Matrix (aligned 1:1 with Volcengine MLP Global Config)

@@ -22,29 +22,59 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
-// ensureHardwareInstanceTypes probes the matched nodes' physical hardware and
+// NodeHardwareProbeReconciler watches cluster Nodes directly so InstanceType
+// CRDs are synthesized automatically from hardware capabilities even when no
+// ResourcePool has been created yet.
+type NodeHardwareProbeReconciler struct {
+	client.Client
+}
+
+// SetupWithManager registers the node-level hardware probe controller.
+func (r *NodeHardwareProbeReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&corev1.Node{}).
+		Named("instancetype-hardware-probe").
+		Complete(r)
+}
+
+// Reconcile ensures sliced InstanceType CRDs exist for the reconciled Node.
+func (r *NodeHardwareProbeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var node corev1.Node
+	if err := r.Get(ctx, req.NamespacedName, &node); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	ensureHardwareInstanceTypes(ctx, r.Client, []*corev1.Node{&node})
+	return ctrl.Result{}, nil
+}
+
+// ensureHardwareInstanceTypes probes the given nodes' physical hardware and
 // creates missing sliced InstanceType CRDs (marking the whole-node maximum
 // flavor with IsResourceSpec=true). Existing InstanceTypes are never
 // overwritten so manual administrator adjustments are always preserved.
-func (r *ResourcePoolReconciler) ensureHardwareInstanceTypes(ctx context.Context, nodes []*corev1.Node) {
+func ensureHardwareInstanceTypes(ctx context.Context, c client.Client, nodes []*corev1.Node) {
 	candidates := synthesizeInstanceTypesFromNodes(nodes)
 	for _, it := range candidates {
 		var existing workspacev1alpha1.InstanceType
-		err := r.Get(ctx, client.ObjectKey{Name: it.Name}, &existing)
+		err := c.Get(ctx, client.ObjectKey{Name: it.Name}, &existing)
 		if err == nil {
 			continue
 		}
 		if !apierrors.IsNotFound(err) {
 			continue
 		}
-		_ = r.Create(ctx, it)
+		_ = c.Create(ctx, it)
 	}
+}
+
+func (r *ResourcePoolReconciler) ensureHardwareInstanceTypes(ctx context.Context, nodes []*corev1.Node) {
+	ensureHardwareInstanceTypes(ctx, r.Client, nodes)
 }
 
 // synthesizeInstanceTypesFromNodes derives standard sliced InstanceType specs
@@ -179,6 +209,12 @@ func firstNodeLabel(labels map[string]string, keys ...string) string {
 func gpuModelSlug(model string) string {
 	up := strings.ToUpper(strings.TrimSpace(model))
 	switch {
+	case strings.Contains(up, "B300"):
+		return "b300"
+	case strings.Contains(up, "B200"):
+		return "b200"
+	case strings.Contains(up, "H200"):
+		return "h200"
 	case strings.Contains(up, "H100"):
 		return "h100"
 	case strings.Contains(up, "H800"):
@@ -195,18 +231,28 @@ func gpuModelSlug(model string) string {
 		return "l40"
 	case strings.Contains(up, "L20"):
 		return "l20"
+	case strings.Contains(up, "L4"):
+		return "l4"
+	case strings.Contains(up, "A40"):
+		return "a40"
 	case strings.Contains(up, "V100"):
 		return "v100"
 	case strings.Contains(up, "A10"):
 		return "a10"
 	case strings.Contains(up, "T4"):
 		return "t4"
+	case strings.Contains(up, "5090"):
+		return "5090"
+	case strings.Contains(up, "5080"):
+		return "5080"
 	case strings.Contains(up, "4090"):
 		return "4090"
 	case strings.Contains(up, "3090"):
 		return "3090"
 	case strings.Contains(up, "910B"):
 		return "910b"
+	case strings.Contains(up, "MI300X"):
+		return "mi300x"
 	}
 	if up == "" {
 		return "generic"

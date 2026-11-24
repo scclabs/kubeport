@@ -42,6 +42,9 @@ func Register(mgr ctrl.Manager) error {
 	if err := (&InstanceTypeReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("instancetype controller: %w", err)
 	}
+	if err := (&NodeHardwareProbeReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("instancetype hardware probe controller: %w", err)
+	}
 	if err := (&SSHKeyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("sshkey controller: %w", err)
 	}

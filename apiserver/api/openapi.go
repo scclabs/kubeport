@@ -235,10 +235,10 @@ func Build() map[string]any {
 					},
 				}),
 			}),
-		"post": operation("Pricing", "v1 upsert or sync spec prices", "Create/update a per-spec unit price, or pass ?action=sync to probe cluster hardware and seed Volcengine reference prices (Platform Admin only).",
+		"post": operation("Pricing", "v1 upsert or sync spec prices", "Create/update a per-spec unit price, or pass ?action=sync to fetch live public cloud market reference prices (Azure Retail Prices / RunPod / SkyPilot + FX, plus optional --pricing-feed-url) and sync onto existing Operator-probed InstanceType CRDs (Platform Admin only).",
 			[]any{
 				idempotencyKeyParam(),
-				queryParam("action", `pass "sync" to probe cluster hardware and seed Volcengine reference prices`),
+				queryParam("action", `pass "sync" to fetch live public market reference prices for existing InstanceType CRDs`),
 			},
 			map[string]any{
 				"201": jsonResponse("The saved spec price.", map[string]any{"$ref": "#/components/schemas/SpecPrice"}),

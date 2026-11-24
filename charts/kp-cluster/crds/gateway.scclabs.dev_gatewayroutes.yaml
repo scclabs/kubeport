@@ -139,6 +139,8 @@ spec:
                 description: TargetPort is the Service port (defaults to 8000 for
                   infer, 8080 otherwise).
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               tlsEnabled:
                 description: TLSEnabled exposes this route over HTTPS via the parent

@@ -74,6 +74,7 @@ type TrainJobSpec struct {
 	// +optional
 	Checkpoint *TrainCheckpoint `json:"checkpoint,omitempty"`
 	// MaxRuntimeSeconds hard-stops the job (0 = unlimited).
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxRuntimeSeconds int64 `json:"maxRuntimeSeconds,omitempty"`
 	// MaxRetries restarts the entire gang after a worker failure while
@@ -93,8 +94,8 @@ type TrainJobSpec struct {
 
 // TrainVolume mounts storage into training workers.
 type TrainVolume struct {
-	// Kind is sharedVolume | datasetVersion | modelVersion | cloudDisk | pvc.
-	// +kubebuilder:validation:Enum=sharedVolume;datasetVersion;modelVersion;cloudDisk;pvc
+	// Kind is sharedVolume | datasetVersion | modelVersion | publicData | cloudDisk | pvc.
+	// +kubebuilder:validation:Enum=sharedVolume;datasetVersion;modelVersion;publicData;cloudDisk;pvc
 	Kind string `json:"kind"`
 	// Name is the referenced object.
 	Name string `json:"name"`
@@ -118,6 +119,7 @@ type TrainCheckpoint struct {
 	// +optional
 	Path string `json:"path,omitempty"`
 	// IntervalSeconds is the periodic save cadence.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	IntervalSeconds int32 `json:"intervalSeconds,omitempty"`
 	// Keep is the number of recent checkpoints retained.
@@ -154,6 +156,8 @@ type TrainJobStatus struct {
 	// LatestCheckpoint is the newest checkpoint path.
 	// +optional
 	LatestCheckpoint string `json:"latestCheckpoint,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -230,6 +234,8 @@ type TrainJobGroupStatus struct {
 	SucceededJobs int32 `json:"succeededJobs,omitempty"`
 	// +optional
 	FailedJobs int32 `json:"failedJobs,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -239,6 +245,11 @@ type TrainJobGroupStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=tjg,categories=kubeport
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
+// +kubebuilder:printcolumn:name="Succeeded",type=integer,JSONPath=`.status.succeededJobs`
+// +kubebuilder:printcolumn:name="Failed",type=integer,JSONPath=`.status.failedJobs`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // TrainJobGroup is a batch of training jobs, optionally expanded as a sweep.
 type TrainJobGroup struct {
@@ -282,6 +293,7 @@ type BenchmarkSuiteSpec struct {
 	// +optional
 	RDMA bool `json:"rdma,omitempty"`
 	// DurationSeconds bounds each ladder step.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=600
 	// +optional
 	DurationSeconds int32 `json:"durationSeconds,omitempty"`
@@ -303,6 +315,8 @@ type BenchmarkSuiteStatus struct {
 	BestThroughput string `json:"bestThroughput,omitempty"`
 	// +optional
 	Results []BenchmarkResult `json:"results,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -324,6 +338,11 @@ type BenchmarkResult struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=bs,categories=kubeport
+// +kubebuilder:printcolumn:name="Pattern",type=string,JSONPath=`.spec.pattern`
+// +kubebuilder:printcolumn:name="Step",type=integer,JSONPath=`.status.currentStep`
+// +kubebuilder:printcolumn:name="Throughput",type=string,JSONPath=`.status.bestThroughput`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // BenchmarkSuite is a multi-step scale-out validation template.
 type BenchmarkSuite struct {

@@ -16,8 +16,10 @@ package cmd
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -37,7 +39,41 @@ func NewTrainCommand(a *ui.Attributes) *cobra.Command {
 		newWorkloadAction(a, "trainjobs", "get"),
 		newLogsCommand(a, "trainjobs", "Stream training job logs"),
 		newWorkloadAction(a, "trainjobs", "stop"),
+		newTrainGroupCommand(a),
 		newBenchmark(a),
+	)
+	return c
+}
+
+func newTrainGroupCommand(a *ui.Attributes) *cobra.Command {
+	var file string
+	c := &cobra.Command{
+		Use:     "group",
+		Aliases: []string{"groups"},
+		Short:   "Manage TrainJobGroups (sequential or parallel sweep/experiment groups)",
+	}
+	submit := &cobra.Command{
+		Use:   "submit [-f FILE]",
+		Short: "Submit a TrainJobGroup from a manifest",
+		Args:  noArgs,
+		RunE: newRunE(a, func(cmd *cobra.Command) error {
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			body, err := loadManifest(file)
+			if err != nil {
+				return err
+			}
+			return createAndMaybeWait(a, cmd, cl, "/api/v1/trainjobgroups", body, "train job group")
+		}),
+	}
+	submit.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
+	c.AddCommand(
+		submit,
+		simpleList(a, "trainjobgroups", "", "List training job groups"),
+		newWorkloadAction(a, "trainjobgroups", "get"),
+		newKindDeleteCommand(a, "trainjobgroups", "Delete a training job group"),
 	)
 	return c
 }
@@ -71,9 +107,13 @@ func newTrainSubmit(a *ui.Attributes) *cobra.Command {
 // commands existed and exit 0, they just answered about the wrong object.
 func newWorkloadAction(a *ui.Attributes, plural, verb string) *cobra.Command {
 	short := map[string]string{
-		"get":    "Show one object in full",
-		"stop":   "Stop the object",
-		"status": "Show role-by-role progress",
+		"get":     "Show one object in full",
+		"stop":    "Stop the object",
+		"status":  "Show role-by-role progress",
+		"pause":   "Pause the object",
+		"unpause": "Unpause the object",
+		"enable":  "Enable the object",
+		"disable": "Disable the object",
 	}[verb]
 	return &cobra.Command{
 		Use:   verb + " NAME",
@@ -87,7 +127,7 @@ func newWorkloadAction(a *ui.Attributes, plural, verb string) *cobra.Command {
 			base := "/api/v1/" + plural + "/" + url.PathEscape(args[0])
 			var out any
 			switch verb {
-			case "stop":
+			case "stop", "pause", "unpause", "enable", "disable":
 				if err := cl.Post(cmd.Context(), base+":"+verb, nil, &out); err != nil {
 					return err
 				}
@@ -111,7 +151,7 @@ func newBenchmark(a *ui.Attributes) *cobra.Command {
 	var file string
 	c := &cobra.Command{
 		Use:   "benchmark [-f FILE]",
-		Short: "Run a multi-step scale benchmark (e.g. 8 → 64 → 256 → 1024 cards)",
+		Short: "Run or inspect multi-step scale benchmarks (e.g. 8 → 64 → 256 → 1024 cards)",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)
@@ -126,6 +166,11 @@ func newBenchmark(a *ui.Attributes) *cobra.Command {
 		}),
 	}
 	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
+	c.AddCommand(
+		simpleList(a, "benchmarksuites", "", "List benchmark suites"),
+		newWorkloadAction(a, "benchmarksuites", "get"),
+		newKindDeleteCommand(a, "benchmarksuites", "Delete a benchmark suite"),
+	)
 	return c
 }
 
@@ -138,9 +183,13 @@ func NewInferCommand(a *ui.Attributes) *cobra.Command {
 	c.AddCommand(
 		newInferDeploy(a),
 		simpleList(a, "inferservices", "", "List inference services with replicas and URL"),
+		newWorkloadAction(a, "inferservices", "get"),
 		newInferScale(a),
 		newInferRollout(a),
+		newWorkloadAction(a, "inferservices", "pause"),
+		newWorkloadAction(a, "inferservices", "unpause"),
 		newLogsCommand(a, "inferservices", "Stream inference service logs"),
+		newKindDeleteCommand(a, "inferservices", "Delete an inference service"),
 	)
 	return c
 }
@@ -211,7 +260,7 @@ func newInferRollout(a *ui.Attributes) *cobra.Command {
 		}),
 	}
 	c.Flags().StringVar(&image, "image", "", "new image reference")
-	c.Flags().StringVar(&strategy, "strategy", "Canary", "Canary | RollingUpdate")
+	c.Flags().StringVar(&strategy, "strategy", "Canary", "Canary | RollingUpdate | ManualBatch")
 	c.Flags().Int32Var(&percent, "canary-percent", 10, "share of traffic sent to the canary")
 	return c
 }
@@ -239,9 +288,15 @@ func NewSandboxCommand(a *ui.Attributes) *cobra.Command {
 		Use:   "sandbox",
 		Short: "Claim isolated sandboxes for agent execution and RL evaluation",
 	}
+	claimsList := simpleList(a, "sandboxclaims", "", "List claimed sandboxes")
+	claimsList.Use = "claims"
+	claimsList.Aliases = []string{"claim-list"}
 	c.AddCommand(
 		newSandboxClaim(a),
 		simpleList(a, "sandboxpools", "", "List sandbox pools with warm and claimed counts"),
+		claimsList,
+		newWorkloadAction(a, "sandboxclaims", "get"),
+		newLogsCommand(a, "sandboxes", "Stream sandbox pod logs"),
 		newSandboxExec(a),
 		newSandboxTransfer(a, "upload"),
 		newSandboxTransfer(a, "download"),
@@ -272,10 +327,7 @@ func newSandboxClaim(a *ui.Attributes) *cobra.Command {
 					Hint:    "list pools with `kpctl sandbox list`",
 				}
 			}
-			claimName := name
-			if claimName == "" {
-				claimName = randomResourceName("claim")
-			}
+			claimName := resourceNameOrGenerated(name, "claim", a.IdempotencyKey)
 			body := map[string]any{"name": claimName, "pool": pool, "ttlSeconds": ttl}
 			if cl.Workspace != "" {
 				body["workspace"] = cl.Workspace
@@ -287,6 +339,19 @@ func newSandboxClaim(a *ui.Attributes) *cobra.Command {
 	c.Flags().StringVar(&pool, "pool", "", "SandboxPool name (required)")
 	c.Flags().Int32Var(&ttl, "ttl", 1800, "claim lifetime in seconds")
 	return c
+}
+
+// resourceNameOrGenerated returns explicit when set, a stable hash name when
+// idemKey is provided (so retried creates remain idempotent), or a random name.
+func resourceNameOrGenerated(explicit, prefix, idemKey string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if key := strings.TrimSpace(idemKey); key != "" {
+		sum := sha256.Sum256([]byte(prefix + "|" + key))
+		return prefix + "-" + hex.EncodeToString(sum[:4])
+	}
+	return randomResourceName(prefix)
 }
 
 func randomResourceName(prefix string) string {

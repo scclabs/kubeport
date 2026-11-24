@@ -421,11 +421,47 @@ func TestBillingRuleReconcilerDoesNotRequeueOnInvalidSpec(t *testing.T) {
 			UnitPrice: "-5",
 		},
 	}
-	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(bad).Build()
+	good := &meteringv1alpha1.BillingRule{
+		ObjectMeta: metav1.ObjectMeta{Name: "good-rule"},
+		Spec: meteringv1alpha1.BillingRuleSpec{
+			Metric:    meteringv1alpha1.MetricGPUHour,
+			UnitPrice: "12.50",
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(bad, good).
+		WithStatusSubresource(&meteringv1alpha1.BillingRule{}).
+		Build()
 	r := &BillingRuleReconciler{Client: cl}
 	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(bad)})
 	if err != nil || res.RequeueAfter != 0 {
 		t.Fatalf("invalid static rule must not requeue in backoff loop: res=%+v err=%v", res, err)
+	}
+	var gotBad meteringv1alpha1.BillingRule
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(bad), &gotBad); err != nil {
+		t.Fatalf("get bad rule: %v", err)
+	}
+	if gotBad.Status.Phase != "Invalid" {
+		t.Fatalf("bad rule phase = %q, want Invalid", gotBad.Status.Phase)
+	}
+	cond := meta.FindStatusCondition(gotBad.Status.Conditions, "Valid")
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "InvalidSpec" {
+		t.Fatalf("bad rule Valid condition = %+v, want False/InvalidSpec", cond)
+	}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(good)}); err != nil {
+		t.Fatalf("reconcile valid rule: %v", err)
+	}
+	var gotGood meteringv1alpha1.BillingRule
+	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(good), &gotGood); err != nil {
+		t.Fatalf("get good rule: %v", err)
+	}
+	if gotGood.Status.Phase != "Ready" {
+		t.Fatalf("good rule phase = %q, want Ready", gotGood.Status.Phase)
+	}
+	goodCond := meta.FindStatusCondition(gotGood.Status.Conditions, "Valid")
+	if goodCond == nil || goodCond.Status != metav1.ConditionTrue || goodCond.Reason != "ValidSpec" {
+		t.Fatalf("good rule Valid condition = %+v, want True/ValidSpec", goodCond)
 	}
 }
 

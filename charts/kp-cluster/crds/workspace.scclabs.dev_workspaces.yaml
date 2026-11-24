@@ -182,26 +182,31 @@ spec:
                   maxConcurrentJobs:
                     description: MaxConcurrentJobs caps simultaneously running workloads.
                     format: int32
+                    minimum: 0
                     type: integer
                   maxDedicatedGateways:
                     description: MaxDedicatedGateways caps dedicated HTTP and SSH
-                      gateways billed to this workspace (0 means unlimited).
+                      gateways billed to this workspace (0 means unlimited, -1 disables).
                     format: int32
+                    minimum: -1
                     type: integer
                   maxGPUHoursPerMonth:
                     description: MaxGPUHoursPerMonth is the monthly GPU-hour ceiling
                       (0 means unlimited).
                     format: int32
+                    minimum: 0
                     type: integer
                   maxSandboxConcurrency:
                     description: MaxSandboxConcurrency caps simultaneously claimed
                       sandboxes.
                     format: int32
+                    minimum: 0
                     type: integer
                   maxStorageGiB:
                     description: MaxStorageGiB caps persistent and shared storage
                       combined.
                     format: int32
+                    minimum: 0
                     type: integer
                 type: object
               resourcePools:

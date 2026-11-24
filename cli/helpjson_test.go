@@ -163,7 +163,7 @@ func TestHelpJSONParentCommand(t *testing.T) {
 			if doc.Runnable {
 				t.Error("sandbox should not be runnable")
 			}
-			want := []string{"claim", "download", "exec", "list", "release", "upload"}
+			want := []string{"claim", "claims", "download", "exec", "get", "list", "logs", "release", "upload"}
 			if strings.Join(doc.Subcommands, ",") != strings.Join(want, ",") {
 				t.Errorf("subcommands = %v, want %v", doc.Subcommands, want)
 			}

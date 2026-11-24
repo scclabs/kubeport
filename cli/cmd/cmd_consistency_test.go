@@ -347,3 +347,130 @@ func TestDevBoxCreateEnableContainerBuildFlag(t *testing.T) {
 		t.Fatalf("expected enableContainerBuild=true, got %+v", bodies[1])
 	}
 }
+
+func TestIdempotencyKeyDeterministicNamingAndCommitRoute(t *testing.T) {
+	var seen []struct {
+		method string
+		path   string
+		body   map[string]any
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seen = append(seen, struct {
+			method string
+			path   string
+			body   map[string]any
+		}{r.Method, r.URL.RequestURI(), body})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"metadata":{"name":"ok"},"status":{"phase":"Succeeded"}}`)
+	}))
+	defer srv.Close()
+
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json", IdempotencyKey: "fixed-retry-key"}
+	c1 := NewSandboxCommand(a)
+	c1.SetArgs([]string{"claim", "--pool", "p1"})
+	if err := c1.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("sandbox claim 1: %v", err)
+	}
+	c2 := NewSandboxCommand(a)
+	c2.SetArgs([]string{"claim", "--pool", "p1"})
+	if err := c2.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("sandbox claim 2: %v", err)
+	}
+	if seen[0].body["name"] != seen[1].body["name"] || seen[0].body["name"] == "" {
+		t.Fatalf("expected deterministic idempotent claim name, got %v vs %v", seen[0].body["name"], seen[1].body["name"])
+	}
+
+	commitCmd := NewImageCommand(a)
+	commitCmd.SetArgs([]string{"commit", "box-1", "--target", "reg/app:v1"})
+	if err := commitCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("image commit: %v", err)
+	}
+	if seen[2].method != http.MethodPost || seen[2].path != "/api/v1/devboxes/box-1:commitImage" {
+		t.Fatalf("image commit = %s %s, want POST /api/v1/devboxes/box-1:commitImage", seen[2].method, seen[2].path)
+	}
+
+	// Missing --target must fail client-side with BAD_ARGS.
+	badCommit := NewImageCommand(a)
+	badCommit.SetArgs([]string{"commit", "box-1"})
+	if err := badCommit.ExecuteContext(t.Context()); err == nil {
+		t.Fatalf("expected image commit without --target to fail")
+	}
+}
+
+func TestInferRolloutStrategyAndNewPlatformCommands(t *testing.T) {
+	a := &ui.Attributes{Output: "json"}
+	infer := NewInferCommand(a)
+	var helpBuf strings.Builder
+	infer.SetOut(&helpBuf)
+	infer.SetErr(&helpBuf)
+	infer.SetArgs([]string{"rollout", "--help"})
+	_ = infer.ExecuteContext(t.Context())
+	if !strings.Contains(helpBuf.String(), "ManualBatch") {
+		t.Fatalf("rollout help missing ManualBatch: %s", helpBuf.String())
+	}
+
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/logs") {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "l1\nl2\n")
+			return
+		}
+		_, _ = io.WriteString(w, `{"items":[]}`)
+	}))
+	defer srv.Close()
+
+	runAttr := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
+	gw := NewGatewayCommand(runAttr)
+	gw.SetArgs([]string{"policy", "enable", "p1"})
+	if err := gw.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("gateway policy enable: %v", err)
+	}
+	mt := NewMeteringCommand(runAttr)
+	mt.SetArgs([]string{"summary"})
+	if err := mt.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("metering summary: %v", err)
+	}
+	pr := NewPricingCommand(runAttr)
+	pr.SetArgs([]string{"sync"})
+	if err := pr.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("pricing sync: %v", err)
+	}
+	us := NewUserCommand(runAttr)
+	us.SetArgs([]string{"disable", "carol"})
+	if err := us.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("user disable: %v", err)
+	}
+
+	agentAttr := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Agent: true, Output: "jsonl"}
+	db := NewDevboxCommand(agentAttr)
+	var logBuf strings.Builder
+	db.SetOut(&logBuf)
+	db.SetArgs([]string{"logs", "box-1", "-f"})
+	if err := db.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("devbox logs -f in agent mode: %v", err)
+	}
+	if !strings.Contains(logBuf.String(), `{"line":"l1","name":"box-1"}`) {
+		t.Fatalf("expected JSONL log lines in agent follow mode, got: %q", logBuf.String())
+	}
+
+	want := []string{
+		"POST /api/v1/networkaccesspolicies/p1:enable",
+		"GET /v1/workspaces/acme/metering",
+		"POST /v1/pricing?action=sync",
+		"POST /v1/users/carol:disable",
+		"GET /api/v1/devboxes/box-1/logs?follow=true&tailLines=200",
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %+v, want %+v", calls, want)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Fatalf("call[%d] = %q, want %q", i, calls[i], want[i])
+		}
+	}
+}

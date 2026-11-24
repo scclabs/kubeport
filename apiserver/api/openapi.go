@@ -60,21 +60,26 @@ func Build() map[string]any {
 		ref := "#/components/schemas/" + k.Kind
 		namespaced := k.Namespaced
 
+		apiListParams := []any{
+			queryParam("workspace", "read from this tenant workspace only"),
+			queryParam("labelSelector", "label selector, as in kubectl"),
+			queryParam("view", `response view: "summary" (default) or "full"`),
+		}
+		if k.Kind == "ClusterImage" {
+			apiListParams = append(apiListParams, queryParam("scope", `filter visibility scope ("Public" or "Workspace")`))
+		}
+		listSchema := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"items": map[string]any{"type": "array", "items": refOrNil(ref)},
+				"total": map[string]any{"type": "integer"},
+			},
+		}
 		paths[name] = map[string]any{
 			"get": operation(k.Kind, "list "+k.Plural, "List "+k.Plural+".",
-				[]any{
-					queryParam("workspace", "read from this tenant workspace only"),
-					queryParam("labelSelector", "label selector, as in kubectl"),
-					queryParam("view", `response view: "summary" (default) or "full"`),
-				}, map[string]any{"200": jsonResponse("A page of objects.", map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"items": map[string]any{"type": "array", "items": refOrNil(ref)},
-						"total": map[string]any{"type": "integer"},
-					},
-				})}),
-			"post": operation(k.Kind, "create "+k.Plural, "Create one "+k.Kind+". Honors Idempotency-Key and scclabs.dev/idempotency-key.",
-				[]any{workspaceParam(namespaced)},
+				apiListParams, map[string]any{"200": jsonResponse("A page of objects.", listSchema)}),
+			"post": operation(k.Kind, "create "+k.Plural, "Create one "+k.Kind+". Honors Idempotency-Key and kubeport.scclabs.dev/idempotency-key.",
+				[]any{workspaceParam(namespaced), idempotencyKeyParam()},
 				map[string]any{
 					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
 					"409": errorResponse("An object of that name already exists."),
@@ -90,33 +95,94 @@ func Build() map[string]any {
 				map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
 					"404": errorResponse("No such object.")}),
 		}
-		paths[name+"/{name}:{action}"] = map[string]any{
+		actionItemOps := map[string]any{
 			"post": operation(k.Kind, "act on "+k.Plural,
-				"Invoke a named action on one "+k.Kind+". The API server only patches spec or status; it never mutates derived resources.",
+				"Invoke a named action on one "+k.Kind+". Standard actions patch spec/metadata; DevBox :commitImage creates a Snapshot ImageBuild; SandboxClaim :exec and :upload/:download relay pod commands/archives.",
 				[]any{nameParam(), workspaceParam(namespaced), actionParam()},
-				map[string]any{"200": jsonResponse("The object after the action.", map[string]any{"$ref": ref}),
+				map[string]any{"200": jsonResponse("The object or action result.", map[string]any{"$ref": ref}),
 					"404": errorResponse("No such object.")}, optionalBody()),
 		}
-		var v1Params []any
-		if k.Namespaced {
-			v1Params = []any{workspacePathParam()}
+		if k.Kind == "SandboxClaim" {
+			actionItemOps["get"] = operation(k.Kind, "download from "+k.Plural,
+				"Download a tar archive from a SandboxClaim pod via :download action.",
+				[]any{nameParam(), workspaceParam(namespaced), actionParam(), queryParam("path", "container source path")},
+				map[string]any{"200": map[string]any{"description": "Tar stream.", "content": map[string]any{"application/x-tar": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}}})
 		}
+		paths[name+"/{name}:{action}"] = actionItemOps
+
+		v1ListParams := make([]any, 0, 4)
+		v1ItemParams := make([]any, 0, 3)
+		v1PostParams := make([]any, 0, 2)
+		if k.Namespaced {
+			v1ListParams = append(v1ListParams, workspacePathParam())
+			v1ItemParams = append(v1ItemParams, workspacePathParam())
+			v1PostParams = append(v1PostParams, workspacePathParam())
+		}
+		v1ListParams = append(v1ListParams,
+			queryParam("labelSelector", "label selector, as in kubectl"),
+			queryParam("view", `response view: "summary" (default) or "full"`),
+		)
+		if k.Kind == "ClusterImage" {
+			v1ListParams = append(v1ListParams, queryParam("scope", `filter visibility scope ("Public" or "Workspace")`))
+		}
+		v1ItemParams = append(v1ItemParams, nameParam())
+		v1PostParams = append(v1PostParams, idempotencyKeyParam())
+
 		paths[v1Base] = map[string]any{
 			"get": operation(k.Kind, "v1 list "+k.Plural, "List "+k.Plural+" via the canonical /v1 REST API.",
-				v1Params, map[string]any{"200": jsonResponse("A page of objects.", map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"items": map[string]any{"type": "array", "items": refOrNil(ref)},
-						"total": map[string]any{"type": "integer"},
-					},
-				})}),
+				v1ListParams, map[string]any{"200": jsonResponse("A page of objects.", listSchema)}),
 			"post": operation(k.Kind, "v1 create "+k.Plural, "Create one "+k.Kind+" via the canonical /v1 REST API. Honors Idempotency-Key (24h replay/conflict).",
-				append(v1Params, idempotencyKeyParam()),
+				v1PostParams,
 				map[string]any{
 					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
 					"409": errorResponse("Conflict or Idempotency-Key payload mismatch."),
 				}, bodyRef(&k.Kind)),
 		}
+		paths[v1Base+"/{name}"] = map[string]any{
+			"get": operation(k.Kind, "v1 get "+k.Plural, "Read one "+k.Kind+" via the canonical /v1 REST API.",
+				v1ItemParams,
+				map[string]any{"200": jsonResponse("The object.", map[string]any{"$ref": ref}),
+					"404": errorResponse("No such object.")}),
+			"delete": operation(k.Kind, "v1 delete "+k.Plural, "Delete one "+k.Kind+" via the canonical /v1 REST API.",
+				v1ItemParams,
+				map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
+					"404": errorResponse("No such object.")}),
+		}
+		v1ActionParams := append(append([]any(nil), v1ItemParams...), actionParam(), idempotencyKeyParam())
+		v1ActionOps := map[string]any{
+			"post": operation(k.Kind, "v1 act on "+k.Plural,
+				"Invoke a named action on one "+k.Kind+" via the canonical /v1 REST API.",
+				v1ActionParams,
+				map[string]any{"200": jsonResponse("The object or action result.", map[string]any{"$ref": ref}),
+					"404": errorResponse("No such object.")}, optionalBody()),
+		}
+		if k.Kind == "SandboxClaim" {
+			v1ActionOps["get"] = operation(k.Kind, "v1 download from "+k.Plural,
+				"Download a tar archive from a SandboxClaim pod via :download action.",
+				append(append([]any(nil), v1ItemParams...), actionParam(), queryParam("path", "container source path")),
+				map[string]any{"200": map[string]any{"description": "Tar stream.", "content": map[string]any{"application/x-tar": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}}})
+		}
+		paths[v1Base+"/{name}:{action}"] = v1ActionOps
+
+		switch k.Kind {
+		case "DevBox", "TrainJob", "InferService", "RLJob", "Sandbox", "SandboxClaim", "ImageBuild":
+			logParams := []any{
+				queryParam("container", "container name (default: primary container)"),
+				queryParam("follow", `"true" to stream live logs`),
+				queryParam("tailLines", "trailing lines to return (1-10000, default 200)"),
+				queryParam("previous", `"true" for previous terminated container logs`),
+			}
+			apiLogParams := append([]any{nameParam(), workspaceParam(namespaced)}, logParams...)
+			v1LogParams := append(append([]any(nil), v1ItemParams...), logParams...)
+			logResp := map[string]any{"200": map[string]any{"description": "Plain-text pod log stream.", "content": map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}}}}
+			paths[name+"/{name}/logs"] = map[string]any{
+				"get": operation(k.Kind, "stream logs for "+k.Plural, "Stream pod logs for one "+k.Kind+".", apiLogParams, logResp),
+			}
+			paths[v1Base+"/{name}/logs"] = map[string]any{
+				"get": operation(k.Kind, "v1 stream logs for "+k.Plural, "Stream pod logs for one "+k.Kind+" via /v1.", v1LogParams, logResp),
+			}
+		}
+
 		tags = append(tags, map[string]string{"name": k.Kind, "description": k.Group + "/" + k.Version})
 	}
 
@@ -138,20 +204,111 @@ func Build() map[string]any {
 			"ttl_seconds": map[string]any{"type": "integer"},
 		},
 	}
-	paths["/v1/sts/token"] = map[string]any{
-		"post": operation("STS", "issue sts token", "Mint a short-lived Ed25519 JWT bounded to the caller's authorized cluster and workspace.", nil,
-			map[string]any{
-				"200": jsonResponse("Signed STS JWT and expiry.", map[string]any{"type": "object"}),
-				"403": errorResponse("Requested cluster or workspace exceeds caller scope."),
-			}, stsTokenBody),
+	paths["/healthz"] = map[string]any{
+		"get": operation("System", "liveness probe", "API server liveness probe.", nil,
+			map[string]any{"200": jsonResponse("Alive.", map[string]any{"type": "object"})}),
 	}
+	paths["/readyz"] = map[string]any{
+		"get": operation("System", "readiness probe", "API server readiness probe.", nil,
+			map[string]any{"200": jsonResponse("Ready.", map[string]any{"type": "object"})}),
+	}
+	versionOp := operation("System", "version", "API server build and brand metadata.", nil,
+		map[string]any{"200": jsonResponse("Version metadata.", map[string]any{"type": "object"})})
+	paths["/v1/version"] = map[string]any{"get": versionOp}
+	paths["/api/v1/version"] = map[string]any{"get": versionOp}
+	kindsOp := operation("System", "list kinds", "List every addressable resource kind supported by kp-apiserver.", nil,
+		map[string]any{"200": jsonResponse("Kind metadata list.", map[string]any{"type": "object"})})
+	paths["/v1/kinds"] = map[string]any{"get": kindsOp}
+	paths["/api/v1/kinds"] = map[string]any{"get": kindsOp}
+	openAPIOp := operation("System", "openapi schema", "OpenAPI 3.1 document describing every endpoint and CRD schema.", nil,
+		map[string]any{"200": jsonResponse("OpenAPI JSON specification.", map[string]any{"type": "object"})})
+	paths["/v1/openapi.json"] = map[string]any{"get": openAPIOp}
+	paths["/api/v1/openapi.json"] = map[string]any{"get": openAPIOp}
+
+	authMethodsOp := operation("Auth", "auth methods", "Advertises whether password or OIDC login is configured (public).", nil,
+		map[string]any{"200": jsonResponse("Supported sign-in methods.", map[string]any{"type": "object"})})
+	paths["/v1/auth/methods"] = map[string]any{"get": authMethodsOp}
+	paths["/api/v1/auth/methods"] = map[string]any{"get": authMethodsOp}
+	authVerifyOp := operation("Auth", "verify auth", "Edge Gateway API ext-authz callback validating API keys, sessions, or STS JWTs.",
+		[]any{queryParam("workspace", "optional workspace scope override")},
+		map[string]any{
+			"200": jsonResponse("Authenticated identity and role headers.", map[string]any{"type": "object"}),
+			"401": errorResponse("Missing or invalid credentials."),
+			"403": errorResponse("Caller is not authorized for the requested workspace."),
+		})
+	paths["/v1/auth/verify"] = map[string]any{"get": authVerifyOp, "post": authVerifyOp}
+	paths["/api/v1/auth/verify"] = map[string]any{"get": authVerifyOp, "post": authVerifyOp}
+	loginBody := map[string]any{
+		"type":     "object",
+		"required": []string{"user", "password"},
+		"properties": map[string]any{
+			"user":     map[string]any{"type": "string"},
+			"password": map[string]any{"type": "string"},
+		},
+	}
+	loginOp := operation("Auth", "password login", "Exchange a user login and password for a bearer session token.", nil,
+		map[string]any{
+			"200": jsonResponse("Session token and expiry.", map[string]any{"type": "object"}),
+			"401": errorResponse("Invalid credentials."),
+			"429": errorResponse("Too many login attempts."),
+		}, loginBody)
+	paths["/v1/auth/login"] = map[string]any{"post": loginOp}
+	paths["/api/v1/auth/login"] = map[string]any{"post": loginOp}
+	logoutOp := operation("Auth", "logout", "Invalidate the caller's session token.", nil,
+		map[string]any{"204": map[string]any{"description": "Session terminated."}})
+	paths["/v1/auth/logout"] = map[string]any{"post": logoutOp}
+	paths["/api/v1/auth/logout"] = map[string]any{"post": logoutOp}
+	oidcStartOp := operation("Auth", "oidc start", "Redirect the browser to the configured OIDC provider with PKCE.", nil,
+		map[string]any{"302": map[string]any{"description": "Redirect to OIDC authorize endpoint."}})
+	paths["/v1/auth/oidc/start"] = map[string]any{"get": oidcStartOp}
+	paths["/api/v1/auth/oidc/start"] = map[string]any{"get": oidcStartOp}
+	oidcCallbackOp := operation("Auth", "oidc callback", "Complete an OIDC authorization code exchange and redirect back to the console.",
+		[]any{queryParam("state", "PKCE state token"), queryParam("code", "authorization code")},
+		map[string]any{"302": map[string]any{"description": "Redirect to console with session token."}})
+	paths["/v1/auth/oidc/callback"] = map[string]any{"get": oidcCallbackOp}
+	paths["/api/v1/auth/oidc/callback"] = map[string]any{"get": oidcCallbackOp}
+
+	applyBody := map[string]any{
+		"type":     "object",
+		"required": []string{"manifest"},
+		"properties": map[string]any{
+			"manifest": map[string]any{"type": "string", "description": "JSON or YAML manifest for one addressable kind"},
+		},
+	}
+	applyOp := operation("System", "server-side apply", "Server-side apply one YAML or JSON resource manifest as the caller's impersonated identity.",
+		[]any{queryParam("workspace", "optional workspace override"), idempotencyKeyParam()},
+		map[string]any{
+			"200": jsonResponse("Apply result (created or configured).", map[string]any{"type": "object"}),
+			"400": errorResponse("Invalid manifest."),
+		}, applyBody)
+	paths["/v1/apply"] = map[string]any{"post": applyOp}
+	paths["/api/v1/apply"] = map[string]any{"post": applyOp}
+
+	wsOverviewOp := operation("System", "workspace overview", "Read quota and per-kind object counts for one workspace.",
+		[]any{workspacePathParam()},
+		map[string]any{"200": jsonResponse("Workspace overview.", map[string]any{"type": "object"})})
+	paths["/v1/workspaces/{workspace}/overview"] = map[string]any{"get": wsOverviewOp}
+	paths["/api/v1/workspaces/{workspace}/overview"] = map[string]any{"get": wsOverviewOp}
+
+	stsOp := operation("STS", "issue sts token", "Mint a short-lived Ed25519 JWT bounded to the caller's workspace.", nil,
+		map[string]any{
+			"200": jsonResponse("Signed STS JWT and expiry.", map[string]any{"type": "object"}),
+			"403": errorResponse("Requested workspace exceeds caller scope."),
+		}, stsTokenBody)
+	paths["/v1/sts/token"] = map[string]any{"post": stsOp}
+	paths["/api/v1/sts/token"] = map[string]any{"post": stsOp}
 	paths["/v1/iam:mintScopedToken"] = map[string]any{
-		"post": operation("STS", "mint scoped token", "Mint a short-lived Ed25519 JWT bounded to the caller's authorized cluster and workspace (AIP alias for /v1/sts/token).", nil,
+		"post": operation("STS", "mint scoped token", "Mint a short-lived Ed25519 JWT bounded to the caller's workspace (AIP alias for /v1/sts/token).", nil,
 			map[string]any{
 				"200": jsonResponse("Signed STS JWT and expiry.", map[string]any{"type": "object"}),
-				"403": errorResponse("Requested cluster or workspace exceeds caller scope."),
+				"403": errorResponse("Requested workspace exceeds caller scope."),
 			}, stsTokenBody),
 	}
+	meteringOp := operation("Metering", "usage totals", "Exact-decimal usage totals across authorized workspaces.",
+		[]any{queryParam("workspace", "filter by workspace"), queryParam("from", "RFC3339 window start"), queryParam("to", "RFC3339 window end")},
+		map[string]any{"200": jsonResponse("Totals and cluster split.", map[string]any{"type": "object"})})
+	paths["/v1/metering"] = map[string]any{"get": meteringOp}
+	paths["/api/v1/metering"] = map[string]any{"get": meteringOp}
 	paths["/v1/workspaces/{workspace}/metering"] = map[string]any{
 		"get": operation("Metering", "v1 workspace metering", "Exact-decimal usage totals for one workspace.",
 			[]any{workspacePathParam(), queryParam("from", "RFC3339 window start"), queryParam("to", "RFC3339 window end")},
@@ -198,7 +355,7 @@ func Build() map[string]any {
 				"403": errorResponse("Platform Admin required."),
 			}, map[string]any{"$ref": "#/components/schemas/User"}),
 	}
-	paths["/v1/users/{user}"] = map[string]any{
+	userItemOps := map[string]any{
 		"get": operation("Users", "v1 get user", "Read one managed user.",
 			[]any{userPathParam()},
 			map[string]any{
@@ -211,12 +368,34 @@ func Build() map[string]any {
 				"200": jsonResponse("The updated user.", map[string]any{"$ref": "#/components/schemas/User"}),
 				"403": errorResponse("Platform Admin required."),
 			}, map[string]any{"$ref": "#/components/schemas/User"}),
+		"put": operation("Users", "v1 replace user", "Replace/update a managed user's profile, role, workspaces, or password.",
+			[]any{userPathParam(), idempotencyKeyParam()},
+			map[string]any{
+				"200": jsonResponse("The updated user.", map[string]any{"$ref": "#/components/schemas/User"}),
+				"403": errorResponse("Platform Admin required."),
+			}, map[string]any{"$ref": "#/components/schemas/User"}),
 		"delete": operation("Users", "v1 delete user", "Delete one managed user.",
 			[]any{userPathParam()},
 			map[string]any{
 				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
 			}),
 	}
+	userActionOps := map[string]any{
+		"post": operation("Users", "act on user", "Invoke a user management action (enable, disable, resetPassword).",
+			[]any{
+				userPathParam(),
+				map[string]any{"name": "action", "in": "path", "required": true, "schema": map[string]any{"type": "string", "enum": []string{"enable", "disable", "resetPassword"}}},
+			},
+			map[string]any{
+				"200": jsonResponse("The updated user.", map[string]any{"$ref": "#/components/schemas/User"}),
+				"403": errorResponse("Platform Admin required."),
+			}, optionalBody()),
+	}
+	paths["/api/v1/users"] = paths["/v1/users"]
+	paths["/v1/users/{user}"] = userItemOps
+	paths["/api/v1/users/{user}"] = userItemOps
+	paths["/v1/users/{user}:{action}"] = userActionOps
+	paths["/api/v1/users/{user}:{action}"] = userActionOps
 	paths["/v1/pricing"] = map[string]any{
 		"get": operation("Pricing", "v1 list spec prices", "List configured per-spec reference unit prices used for usage statistics.",
 			[]any{
@@ -244,6 +423,7 @@ func Build() map[string]any {
 				"403": errorResponse("Platform Admin required."),
 			}, map[string]any{"$ref": "#/components/schemas/SpecPrice"}),
 	}
+	paths["/api/v1/pricing"] = paths["/v1/pricing"]
 	paths["/v1/pricing/{id}"] = map[string]any{
 		"get": operation("Pricing", "v1 get spec price", "Read one spec price rule.",
 			[]any{priceIDPathParam()},
@@ -256,6 +436,24 @@ func Build() map[string]any {
 			map[string]any{
 				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
 			}),
+	}
+	paths["/api/v1/pricing/{id}"] = paths["/v1/pricing/{id}"]
+	volumeFSParams := []any{
+		map[string]any{"name": "volume", "in": "path", "required": true, "schema": map[string]any{"type": "string"}},
+		map[string]any{"name": "action", "in": "path", "required": true, "schema": map[string]any{"type": "string", "enum": []string{"ls", "cat", "put"}}},
+		workspaceParam(false),
+		queryParam("path", "target path inside the SharedVolume"),
+	}
+	paths["/api/v1/volumes/{volume}/fs/{action}"] = map[string]any{
+		"get": operation("Volumes", "list or read volume files", "Relay ls or cat against the workspace's kp-fileagent service.",
+			volumeFSParams,
+			map[string]any{"200": jsonResponse("Directory listing or file tar stream.", map[string]any{"type": "object"})}),
+		"put": operation("Volumes", "upload archive into volume", "Extract a tar archive into a SharedVolume directory via kp-fileagent.",
+			volumeFSParams,
+			map[string]any{"200": jsonResponse("Upload status.", map[string]any{"type": "object"})}),
+		"post": operation("Volumes", "upload archive into volume (POST)", "Extract a tar archive into a SharedVolume directory via kp-fileagent.",
+			volumeFSParams,
+			map[string]any{"200": jsonResponse("Upload status.", map[string]any{"type": "object"})}),
 	}
 	paths["/v1/overview"] = map[string]any{
 		"get": operation("System", "v1 get overview", "Single-cluster platform overview, local cluster health, and running pod counts.", nil,
@@ -277,11 +475,6 @@ func Build() map[string]any {
 		"get": operation("System", "startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.", nil,
 			map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"$ref": "#/components/schemas/Inventory"})}),
 	}
-	paths["/api/v1/metering"] = map[string]any{
-		"get": operation("Metering", "usage totals", "Sum UsageRecords for one workspace.",
-			[]any{workspaceParam(true), queryParam("from", "RFC3339 window start"), queryParam("to", "RFC3339 window end")},
-			map[string]any{"200": jsonResponse("Totals and cluster split.", map[string]any{"type": "object"})}),
-	}
 	paths["/api/v1/whoami"] = map[string]any{
 		"get": operation("Identity", "who am I", "The caller's server-side identity, exactly as impersonated against the cluster.", nil,
 			map[string]any{"200": jsonResponse("The principal.", map[string]any{"$ref": "#/components/schemas/Principal"})}),
@@ -289,6 +482,8 @@ func Build() map[string]any {
 
 	tags = append(tags,
 		map[string]string{"name": "System", "description": "local platform overview and startable capacity"},
+		map[string]string{"name": "Auth", "description": "authentication methods, login, logout, OIDC SSO, and ext-authz verification"},
+		map[string]string{"name": "Volumes", "description": "file operations proxied to per-workspace kp-fileagent"},
 		map[string]string{"name": "Metering", "description": "physical usage metering outbox and cost-attributed usage statistics"},
 		map[string]string{"name": "Pricing", "description": "per-spec reference pricing management for usage statistics"},
 		map[string]string{"name": "Identity", "description": "who the caller is"},
@@ -336,12 +531,13 @@ func componentSchemas() map[string]any {
 		"Principal": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"principal":     map[string]any{"type": "string", "description": "user@org, the impersonated identity"},
-				"user":          map[string]any{"type": "string"},
-				"keyID":         map[string]any{"type": "string"},
-				"platformAdmin": map[string]any{"type": "boolean"},
-				"groups":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"workspaces":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"principal":      map[string]any{"type": "string", "description": "user@org, the impersonated identity"},
+				"user":           map[string]any{"type": "string"},
+				"keyID":          map[string]any{"type": "string"},
+				"platformAdmin":  map[string]any{"type": "boolean"},
+				"groups":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"workspaces":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"workspaceRoles": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "effective member roles keyed by workspace name"},
 			},
 		},
 		"SystemOverview": map[string]any{
@@ -404,6 +600,7 @@ func componentSchemas() map[string]any {
 				"role":        map[string]any{"type": "string", "enum": []string{"platform_admin", "user"}},
 				"workspaces":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"groups":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"password":    map[string]any{"type": "string", "writeOnly": true, "description": "Initial or replacement password on write; never returned in responses."},
 				"disabled":    map[string]any{"type": "boolean"},
 				"createdAt":   map[string]any{"type": "string", "format": "date-time"},
 				"updatedAt":   map[string]any{"type": "string", "format": "date-time"},
@@ -586,7 +783,7 @@ func nameParam() map[string]any {
 
 func actionParam() map[string]any {
 	return map[string]any{"name": "action", "in": "path", "required": true,
-		"description": "one of the kind's actions, e.g. start, stop, scale, logs",
+		"description": "named action: stop, suspend, freeze, start, resume, unsuspend, unfreeze, pause, unpause, scale, rollout, resize, release, enable, disable, exec, upload, download, commitImage",
 		"schema":      map[string]any{"type": "string"}}
 }
 

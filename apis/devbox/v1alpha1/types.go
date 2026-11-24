@@ -59,10 +59,12 @@ type DevBoxSpec struct {
 	// +optional
 	StartSuspended bool `json:"startSuspended,omitempty"`
 	// IdleShutdownMinutes suspends the box after this much inactivity (0 = never).
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=30
 	// +optional
 	IdleShutdownMinutes int32 `json:"idleShutdownMinutes,omitempty"`
 	// SystemDiskGiB is the upper-dir quota. It may only grow.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	SystemDiskGiB int32 `json:"systemDiskGiB,omitempty"`
 	// StorageClassName backs the persistent system disk.

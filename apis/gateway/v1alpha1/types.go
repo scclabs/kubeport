@@ -44,6 +44,8 @@ type SSHRouteSpec struct {
 	// +optional
 	TargetNamespace string `json:"targetNamespace,omitempty"`
 	// TargetPort is the container port that receives the traffic.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:default=22
 	// +optional
 	TargetPort int32 `json:"targetPort,omitempty"`
@@ -56,6 +58,8 @@ type SSHRouteSpec struct {
 	// +optional
 	Hostname string `json:"hostname,omitempty"`
 	// PublicPort is the externally reachable port allocated by the gateway.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	// +optional
 	PublicPort int32 `json:"publicPort,omitempty"`
 	// AuthMode is public-key | token | none.
@@ -92,6 +96,8 @@ type SSHRouteStatus struct {
 	// EffectiveClientDenyCIDRs reports the merged client-IP blocklist enforced at SSHGateway.
 	// +optional
 	EffectiveClientDenyCIDRs []string `json:"effectiveClientDenyCIDRs,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -170,10 +176,13 @@ type SSHGatewaySpec struct {
 	// +optional
 	ProxyProtocol bool `json:"proxyProtocol,omitempty"`
 	// ListenPort is the gateway's SSH listen port.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:default=22
 	// +optional
 	ListenPort int32 `json:"listenPort,omitempty"`
 	// PortRange bounds the ports allocated to SSH routes, e.g. "30000-40000".
+	// +kubebuilder:validation:Pattern=`^\d+-\d+$`
 	// +kubebuilder:default="30000-40000"
 	// +optional
 	PortRange string `json:"portRange,omitempty"`
@@ -222,6 +231,8 @@ type SSHGatewayStatus struct {
 	// EffectiveSourceRanges reports the L3/L4 LoadBalancerSourceRanges enforced on the entry Service.
 	// +optional
 	EffectiveSourceRanges []string `json:"effectiveSourceRanges,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -231,6 +242,8 @@ type SSHGatewayStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=sshgw,categories=kubeport
+// +kubebuilder:printcolumn:name="Tenancy",type=string,JSONPath=`.spec.tenancyMode`
+// +kubebuilder:printcolumn:name="Workspace",type=string,JSONPath=`.spec.workspace`
 // +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.spec.host`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 
@@ -432,10 +445,14 @@ type HTTPGatewaySpec struct {
 	// +optional
 	BaseDomain string `json:"baseDomain,omitempty"`
 	// HTTPPort is the HTTP listener port (defaults to 80).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:default=80
 	// +optional
 	HTTPPort int32 `json:"httpPort,omitempty"`
 	// HTTPSPort is the HTTPS listener port (defaults to 443).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:default=443
 	// +optional
 	HTTPSPort int32 `json:"httpsPort,omitempty"`
@@ -484,6 +501,8 @@ type HTTPGatewayStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=httpgw,categories=kubeport
+// +kubebuilder:printcolumn:name="Tenancy",type=string,JSONPath=`.spec.tenancyMode`
+// +kubebuilder:printcolumn:name="Workspace",type=string,JSONPath=`.spec.workspace`
 // +kubebuilder:printcolumn:name="Class",type=string,JSONPath=`.spec.gatewayClassName`
 // +kubebuilder:printcolumn:name="Domain",type=string,JSONPath=`.spec.baseDomain`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
@@ -546,6 +565,8 @@ type GatewayRouteSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	TargetName string `json:"targetName"`
 	// TargetPort is the Service port (defaults to 8000 for infer, 8080 otherwise).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	// +optional
 	TargetPort int32 `json:"targetPort,omitempty"`
 	// TLSEnabled exposes this route over HTTPS via the parent Gateway's HTTPS listener.

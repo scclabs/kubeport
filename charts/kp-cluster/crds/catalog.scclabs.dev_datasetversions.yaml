@@ -63,6 +63,11 @@ spec:
                 type: string
               format:
                 description: Format is parquet | jsonl | webdataset | arrow.
+                enum:
+                - parquet
+                - jsonl
+                - webdataset
+                - arrow
                 type: string
               mountPath:
                 default: /mnt/datasets
@@ -157,6 +162,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               materializedPath:
                 type: string
               observedGeneration:

@@ -83,6 +83,8 @@ type SharedVolumeStatus struct {
 	Capacity string `json:"capacity,omitempty"`
 	// +optional
 	Used string `json:"used,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -149,6 +151,8 @@ type CloudDiskStatus struct {
 	PVCName string `json:"pvcName,omitempty"`
 	// +optional
 	UsedBytes int64 `json:"usedBytes,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -224,6 +228,8 @@ type ObjectMountSpec struct {
 type ObjectMountStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -284,6 +290,8 @@ type PublicDataStatus struct {
 	Size string `json:"size,omitempty"`
 	// +optional
 	LastSyncTime *metav1.Time `json:"lastSyncTime,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional

@@ -64,6 +64,7 @@ spec:
               quotaGiB:
                 description: QuotaGiB caps storage usage (0 means the registry default).
                 format: int32
+                minimum: 0
                 type: integer
               registry:
                 description: Registry is the ImageRegistry object name.
@@ -72,6 +73,7 @@ spec:
                 description: RetentionDays purges tags older than this many days (0
                   keeps everything).
                 format: int32
+                minimum: 0
                 type: integer
               workspace:
                 description: Workspace is the owning tenant.
@@ -141,6 +143,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               observedGeneration:
                 format: int64
                 type: integer

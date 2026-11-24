@@ -208,3 +208,68 @@ type atomicInt32ForTest struct{ n int32 }
 
 func (a *atomicInt32ForTest) Inc()        { a.n++ }
 func (a *atomicInt32ForTest) Load() int32 { return a.n }
+
+func TestClusterMetersScopesNonAdminWorkspaces(t *testing.T) {
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
+		case "/apis/metering.scclabs.dev/v1alpha1/usagerecords":
+			http.Error(w, `{"status":"Failure","message":"forbidden cluster-wide list","code":403}`, http.StatusForbidden)
+		case "/apis/metering.scclabs.dev/v1alpha1/namespaces/team-a/usagerecords":
+			_, _ = w.Write([]byte(`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecordList","items":[` +
+				`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u1","namespace":"team-a"},"spec":{"workspace":"team-a","metric":"gpu-hour","quantity":"2","windowStart":"2026-04-01T00:00:00Z","windowEnd":"2026-04-01T02:00:00Z"}}` +
+				`]}`))
+		case "/apis/metering.scclabs.dev/v1alpha1/namespaces/team-b/usagerecords":
+			_, _ = w.Write([]byte(`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecordList","items":[` +
+				`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u2","namespace":"team-b"},"spec":{"workspace":"team-b","metric":"gpu-hour","quantity":"3","windowStart":"2026-04-01T00:00:00Z","windowEnd":"2026-04-01T03:00:00Z"}}` +
+				`]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer k8sSrv.Close()
+
+	memberTok := "member-multi-ws-secret-0123456789"
+	zeroWSTok := "member-zero-ws-secret-0123456789"
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "bob", KeyID: "multi", Workspaces: []string{"team-a", "team-b"}}, Hash: identity.HashToken(memberTok)},
+		{Principal: identity.Principal{User: "eve", KeyID: "empty", Workspaces: nil}, Hash: identity.HashToken(zeroWSTok)},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	srv := newTestHTTPServer(t, s)
+
+	// Direct clusterMeters check with unscoped multi-workspace non-admin caller:
+	// must NOT call cluster-wide /usagerecords (which returns 403 here), and must
+	// aggregate across the caller's authorized workspace namespaces.
+	pMulti := &identity.Principal{User: "bob", KeyID: "multi", Workspaces: []string{"team-a", "team-b"}}
+	cm := s.clusterMeters(t.Context(), pMulti, s.cfg.ClusterName, "", nil, nil, nil)
+	if cm.Error != "" {
+		t.Fatalf("unexpected clusterMeters error: %q", cm.Error)
+	}
+	if len(cm.Totals) != 1 || cm.Totals[0].Metric != "gpu-hour" || cm.Totals[0].Quantity != "5" || cm.RecordCount != 2 {
+		t.Fatalf("unexpected clusterMeters totals/records: totals=%+v recordCount=%d", cm.Totals, cm.RecordCount)
+	}
+
+	// Zero-workspace non-admin caller must see zero records without cluster list.
+	pZero := &identity.Principal{User: "eve", KeyID: "empty", Groups: []string{identity.GroupUser}}
+	cmEmpty := s.clusterMeters(t.Context(), pZero, s.cfg.ClusterName, "", nil, nil, nil)
+	if cmEmpty.Error != "" || cmEmpty.RecordCount != 0 {
+		t.Fatalf("unexpected zero-workspace clusterMeters: %+v", cmEmpty)
+	}
+
+	// Over HTTP, /v1/metering still requires explicit workspace for multi-workspace
+	// non-admin callers (400) and succeeds when workspace is specified (200).
+	if st, _ := getStatus(t, srv, "/v1/metering", memberTok); st != http.StatusBadRequest {
+		t.Fatalf("GET /v1/metering without workspace = %d, want 400", st)
+	}
+	var out struct {
+		Totals   []metricTotal   `json:"totals"`
+		Clusters []clusterMeters `json:"clusters"`
+	}
+	getJSON(t, srv, "/v1/metering?workspace=team-a", memberTok, &out)
+	if len(out.Clusters) != 1 || out.Clusters[0].Error != "" || len(out.Totals) != 1 || out.Totals[0].Quantity != "2" || out.Clusters[0].RecordCount != 1 {
+		t.Fatalf("unexpected GET /v1/metering?workspace=team-a: %+v", out)
+	}
+}

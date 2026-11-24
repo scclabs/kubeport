@@ -94,6 +94,8 @@ type ClusterImageStatus struct {
 	WarmNodes int32 `json:"warmNodes,omitempty"`
 	// +optional
 	TotalNodes int32 `json:"totalNodes,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -151,6 +153,8 @@ type ImageRegistryPeer struct {
 type ImageRegistryStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -188,9 +192,11 @@ type ImageRepositorySpec struct {
 	// Project is the Harbor project name; defaults to the workspace name.
 	Project string `json:"project"`
 	// QuotaGiB caps storage usage (0 means the registry default).
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	QuotaGiB int32 `json:"quotaGiB,omitempty"`
 	// RetentionDays purges tags older than this many days (0 keeps everything).
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	RetentionDays int32 `json:"retentionDays,omitempty"`
 	// Public makes the project anonymously readable.
@@ -210,6 +216,8 @@ type ImageRepositoryStatus struct {
 	// RobotAccount is the Harbor robot account name bound to the tenant.
 	// +optional
 	RobotAccount string `json:"robotAccount,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -288,6 +296,7 @@ type ImageBuildSpec struct {
 	// +optional
 	Platform string `json:"platform,omitempty"`
 	// TimeoutSeconds hard-bounds a build run.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=3600
 	// +optional
 	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
@@ -336,6 +345,8 @@ type ImageBuildStatus struct {
 	// LogTail is the last chunk of build output, surfaced to kpctl on failure.
 	// +optional
 	LogTail string `json:"logTail,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional

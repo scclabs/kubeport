@@ -349,9 +349,10 @@ func (s *Server) listGatewaysForMember(w http.ResponseWriter, r *http.Request, c
 		writeErr(w, FromAPI(err))
 		return
 	}
+	sharedAllowed, sharedWS := s.gatewaySharePolicy(r.Context(), adminDyn, c.principal, c.workspace)
 	filtered := make([]unstructured.Unstructured, 0, len(list.Items))
 	for i := range list.Items {
-		if canReadGateway(&list.Items[i], c.principal, c.workspace) {
+		if canReadGateway(&list.Items[i], c.principal, c.workspace, sharedAllowed, sharedWS) {
 			item := list.Items[i]
 			if kind.Kind == "SSHGateway" {
 				item = *redactSSHGatewayForMember(&item)
@@ -382,7 +383,8 @@ func (s *Server) getGatewayForMember(w http.ResponseWriter, r *http.Request, c *
 		writeErr(w, FromAPI(err))
 		return
 	}
-	if !canReadGateway(obj, c.principal, c.workspace) {
+	sharedAllowed, sharedWS := s.gatewaySharePolicy(r.Context(), adminDyn, c.principal, c.workspace)
+	if !canReadGateway(obj, c.principal, c.workspace, sharedAllowed, sharedWS) {
 		writeErr(w, api.Forbidden(kind.Kind+" "+name+" is outside caller scope", ""))
 		return
 	}
@@ -392,7 +394,47 @@ func (s *Server) getGatewayForMember(w http.ResponseWriter, r *http.Request, c *
 	writeJSON(w, http.StatusOK, obj)
 }
 
-func canReadGateway(u *unstructured.Unstructured, p *identity.Principal, scopedWS string) bool {
+// gatewaySharePolicy resolves whether Shared gateways are visible to a member
+// based on Workspace.spec.network.gatewayAccessMode ("Dedicated" excludes all
+// Shared gateways for that workspace).
+func (s *Server) gatewaySharePolicy(ctx context.Context, adminDyn dynamic.Interface, p *identity.Principal, scopedWS string) (sharedAllowed bool, sharedWorkspaces map[string]bool) {
+	wsKind, err := kinds.LookupKind("workspace")
+	if err != nil {
+		return true, nil
+	}
+	wsRes := adminDyn.Resource(kinds.GVR(&wsKind))
+	isDedicated := func(ws string) bool {
+		obj, getErr := wsRes.Get(ctx, ws, metav1.GetOptions{})
+		if getErr != nil {
+			// Preserve unit-test mocks that do not stub Workspace objects; fail
+			// closed on unexpected cluster errors.
+			return !apierrors.IsNotFound(getErr)
+		}
+		mode, _, _ := unstructured.NestedString(obj.Object, "spec", "network", "gatewayAccessMode")
+		return strings.EqualFold(strings.TrimSpace(mode), "Dedicated")
+	}
+	if scopedWS != "" {
+		return !isDedicated(scopedWS), nil
+	}
+	if p == nil || len(p.Workspaces) == 0 {
+		return true, nil
+	}
+	sharedWorkspaces = make(map[string]bool, len(p.Workspaces))
+	anyDedicated := false
+	for _, ws := range p.Workspaces {
+		if isDedicated(ws) {
+			anyDedicated = true
+			continue
+		}
+		sharedWorkspaces[ws] = true
+	}
+	if len(sharedWorkspaces) == 0 && anyDedicated {
+		return false, sharedWorkspaces
+	}
+	return true, sharedWorkspaces
+}
+
+func canReadGateway(u *unstructured.Unstructured, p *identity.Principal, scopedWS string, sharedAllowed bool, sharedWorkspaces map[string]bool) bool {
 	if u == nil || p == nil {
 		return false
 	}
@@ -407,6 +449,9 @@ func canReadGateway(u *unstructured.Unstructured, p *identity.Principal, scopedW
 		}
 		return slices.Contains(p.Workspaces, gwWS)
 	}
+	if !sharedAllowed {
+		return false
+	}
 	allowed, found, err := unstructured.NestedStringSlice(u.Object, "spec", "allowedWorkspaces")
 	if err != nil || !found || len(allowed) == 0 {
 		return true
@@ -415,6 +460,9 @@ func canReadGateway(u *unstructured.Unstructured, p *identity.Principal, scopedW
 		return slices.Contains(allowed, scopedWS)
 	}
 	for _, ws := range p.Workspaces {
+		if sharedWorkspaces != nil && !sharedWorkspaces[ws] {
+			continue
+		}
 		if slices.Contains(allowed, ws) {
 			return true
 		}

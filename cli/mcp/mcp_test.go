@@ -320,8 +320,8 @@ func TestMCPLogsImageBuildInventoryAndEnvWorkspace(t *testing.T) {
 	if len(seen) != 3 {
 		t.Fatalf("expected 3 API calls, got %d: %+v", len(seen), seen)
 	}
-	if seen[0].Path != "/api/v1/inventory" {
-		t.Fatalf("kp_instancetype_list hit %q, want /api/v1/inventory", seen[0].Path)
+	if seen[0].Path != "/api/v1/instancetypes" {
+		t.Fatalf("kp_instancetype_list hit %q, want /api/v1/instancetypes", seen[0].Path)
 	}
 	if seen[1].Path != "/api/v1/imagebuilds" {
 		t.Fatalf("kp_image_build hit %q, want /api/v1/imagebuilds", seen[1].Path)
@@ -373,5 +373,89 @@ func TestMCPDevBoxCreateEnableContainerBuild(t *testing.T) {
 	}
 	if payload["enableContainerBuild"] != true {
 		t.Fatalf("expected enableContainerBuild=true in MCP devbox create payload, got %s", seen[0].Body)
+	}
+}
+
+func TestMCPNewToolsAndCallToolErrorResult(t *testing.T) {
+	var seen []recorded
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, recorded{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/devboxes/missing" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"code":"NOT_FOUND","message":"no such devbox","retryable":false}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	// Verify tool catalogue schemas match implementation.
+	tools := MCPTools()
+	toolMap := map[string]Tool{}
+	for _, tl := range tools {
+		toolMap[tl.Name] = tl
+	}
+	for _, reqName := range []string{"kp_inventory", "kp_list", "kp_get", "kp_apply", "kp_delete", "kp_sandbox_release"} {
+		if _, ok := toolMap[reqName]; !ok {
+			t.Fatalf("missing MCP tool %s", reqName)
+		}
+	}
+	imgDesc, _ := toolMap["kp_image_build"].InputSchema["properties"].(map[string]any)["buildContext"].(map[string]any)["description"].(string)
+	if !strings.Contains(imgDesc, "inlineFiles") || strings.Contains(imgDesc, "inlineDockerfile") {
+		t.Fatalf("unexpected kp_image_build buildContext description: %q", imgDesc)
+	}
+
+	in := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_inventory","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kp_list","arguments":{"kind":"trainjob","labelSelector":"team=a"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_get","arguments":{"kind":"devbox","name":"missing"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_apply","arguments":{"manifest":"kind: DevBox"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_sandbox_release","arguments":{"claim":"c1"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kp_delete","arguments":{"kind":"devbox","name":"box-1"}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme"}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+
+	want := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/inventory"},
+		{http.MethodGet, "/api/v1/trainjobs?labelSelector=team%3Da"},
+		{http.MethodGet, "/api/v1/devboxes/missing"},
+		{http.MethodPost, "/api/v1/apply"},
+		{http.MethodPost, "/api/v1/sandboxclaims/c1:release"},
+		{http.MethodDelete, "/api/v1/devboxes/box-1"},
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("seen = %+v, want %d calls", seen, len(want))
+	}
+	for i, w := range want {
+		if seen[i].Method != w.method || seen[i].Path != w.path {
+			t.Fatalf("call %d = %s %s, want %s %s", i, seen[i].Method, seen[i].Path, w.method, w.path)
+		}
+	}
+
+	// API errors must return CallToolResult{isError: true} instead of JSON-RPC -32603.
+	responses := decodeResponses(t, out.String())
+	var rpcErrCheck struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+		Error *rpcError `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(responses[2]), &rpcErrCheck); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if rpcErrCheck.Error != nil || !rpcErrCheck.Result.IsError || len(rpcErrCheck.Result.Content) == 0 || !strings.Contains(rpcErrCheck.Result.Content[0].Text, "NOT_FOUND") {
+		t.Fatalf("expected MCP CallToolResult isError=true with NOT_FOUND, got: %s", responses[2])
 	}
 }

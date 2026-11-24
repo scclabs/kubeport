@@ -170,9 +170,312 @@ type SSHGatewayList struct {
 	Items           []SSHGateway `json:"items"`
 }
 
+// NetworkAccessPolicySpec declares a workspace-scoped network access allowlist
+// or blocklist rule compiled into Kubernetes NetworkPolicy objects.
+type NetworkAccessPolicySpec struct {
+	// Workspace is the owning tenant workspace.
+	// +kubebuilder:validation:MinLength=1
+	Workspace string `json:"workspace"`
+	// DisplayName is an optional human-readable label shown in the console.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// Description explains why this rule exists.
+	// +optional
+	Description string `json:"description,omitempty"`
+	// Mode selects Allowlist (permit matching traffic) or Blocklist (deny matching traffic).
+	// +kubebuilder:validation:Enum=Allowlist;Blocklist
+	// +kubebuilder:default=Allowlist
+	Mode string `json:"mode"`
+	// Direction selects Egress, Ingress, or Both.
+	// +kubebuilder:validation:Enum=Egress;Ingress;Both
+	// +kubebuilder:default=Egress
+	// +optional
+	Direction string `json:"direction,omitempty"`
+	// CIDRs lists IP addresses or CIDR ranges enforced via NetworkPolicy IPBlock.
+	// +optional
+	CIDRs []string `json:"cidrs,omitempty"`
+	// Domains lists DNS names or wildcard patterns (e.g. "*.huggingface.co")
+	// recorded for L7/FQDN gateways. Standard Kubernetes NetworkPolicy enforces CIDRs.
+	// +optional
+	Domains []string `json:"domains,omitempty"`
+	// Ports restricts Allowlist rules to the listed destination/target port numbers.
+	// +optional
+	Ports []int32 `json:"ports,omitempty"`
+	// Protocol selects TCP, UDP, or All for Ports (defaults to TCP).
+	// +kubebuilder:validation:Enum=TCP;UDP;All
+	// +kubebuilder:default=TCP
+	// +optional
+	Protocol string `json:"protocol,omitempty"`
+	// Disabled suspends enforcement of this policy without deleting its spec.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
+}
+
+// NetworkAccessPolicyStatus reports validation and NetworkPolicy materialization.
+type NetworkAccessPolicyStatus struct {
+	// Phase is Running | Disabled | Invalid.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// EffectiveCIDRCount is the number of validated CIDR rules enforced by NetworkPolicy.
+	// +optional
+	EffectiveCIDRCount int32 `json:"effectiveCIDRCount,omitempty"`
+	// UnenforcedDomainCount is the number of domain entries requiring an L7/FQDN CNI.
+	// +optional
+	UnenforcedDomainCount int32 `json:"unenforcedDomainCount,omitempty"`
+	// NetworkPolicies names the Kubernetes NetworkPolicy objects materialized in the workspace.
+	// +optional
+	NetworkPolicies []string `json:"networkPolicies,omitempty"`
+	// Conditions describe validation and enforcement state.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// ObservedGeneration is the last reconciled generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=nap,categories=kubeport
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
+// +kubebuilder:printcolumn:name="Direction",type=string,JSONPath=`.spec.direction`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="CIDRs",type=integer,JSONPath=`.status.effectiveCIDRCount`
+
+// NetworkAccessPolicy is a workspace-scoped network allowlist or blocklist rule.
+type NetworkAccessPolicy struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   NetworkAccessPolicySpec   `json:"spec,omitempty"`
+	Status NetworkAccessPolicyStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// NetworkAccessPolicyList contains a list of NetworkAccessPolicy.
+type NetworkAccessPolicyList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []NetworkAccessPolicy `json:"items"`
+}
+
+// HTTPGatewaySpec declares a cluster-wide L7 HTTP/HTTPS entry point backed by
+// either Kubernetes Ingress or Kubernetes Gateway API (gateway.networking.k8s.io/v1).
+type HTTPGatewaySpec struct {
+	// DisplayName is an optional human-readable label shown in the console.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// Driver selects Ingress (networking.k8s.io/v1) or GatewayAPI (gateway.networking.k8s.io/v1).
+	// +kubebuilder:validation:Enum=Ingress;GatewayAPI
+	// +kubebuilder:default=Ingress
+	Driver string `json:"driver"`
+	// IngressClassName selects the IngressClass when Driver is Ingress.
+	// +optional
+	IngressClassName string `json:"ingressClassName,omitempty"`
+	// GatewayClassName selects the GatewayClass when Driver is GatewayAPI.
+	// +optional
+	GatewayClassName string `json:"gatewayClassName,omitempty"`
+	// Namespace is the target namespace where a GatewayAPI Gateway is materialized
+	// (defaults to kubeport-system).
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	// BaseDomain is the default base domain used to derive hostnames when an
+	// IngressRoute omits spec.host.
+	// +optional
+	BaseDomain string `json:"baseDomain,omitempty"`
+	// HTTPPort is the HTTP listener port (defaults to 80).
+	// +kubebuilder:default=80
+	// +optional
+	HTTPPort int32 `json:"httpPort,omitempty"`
+	// HTTPSPort is the HTTPS listener port (defaults to 443).
+	// +kubebuilder:default=443
+	// +optional
+	HTTPSPort int32 `json:"httpsPort,omitempty"`
+	// TLSSecretRef names the default TLS Secret used for HTTPS termination.
+	// +optional
+	TLSSecretRef string `json:"tlsSecretRef,omitempty"`
+	// AllowedWorkspaces restricts which workspaces may attach IngressRoutes
+	// (empty allows all workspaces).
+	// +optional
+	AllowedWorkspaces []string `json:"allowedWorkspaces,omitempty"`
+	// DefaultAnnotations are merged into every Ingress / HTTPRoute attached to this gateway.
+	// +optional
+	DefaultAnnotations map[string]string `json:"defaultAnnotations,omitempty"`
+}
+
+// HTTPGatewayStatus reports L7 gateway readiness and attached route count.
+type HTTPGatewayStatus struct {
+	// Phase is Running | Pending | Invalid.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// AttachedRoutes counts live IngressRoutes referencing this gateway.
+	// +optional
+	AttachedRoutes int32 `json:"attachedRoutes,omitempty"`
+	// MaterializedObject names the backing Kubernetes resource (e.g. Gateway/kubeport-system/default).
+	// +optional
+	MaterializedObject string `json:"materializedObject,omitempty"`
+	// Conditions describe gateway readiness and programming state.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// ObservedGeneration is the last reconciled generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster,shortName=httpgw,categories=kubeport
+// +kubebuilder:printcolumn:name="Driver",type=string,JSONPath=`.spec.driver`
+// +kubebuilder:printcolumn:name="Domain",type=string,JSONPath=`.spec.baseDomain`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Routes",type=integer,JSONPath=`.status.attachedRoutes`
+
+// HTTPGateway is a cluster-wide L7 Ingress / Gateway API controller entry point.
+type HTTPGateway struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   HTTPGatewaySpec   `json:"spec,omitempty"`
+	Status HTTPGatewayStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// HTTPGatewayList contains a list of HTTPGateway.
+type HTTPGatewayList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []HTTPGateway `json:"items"`
+}
+
+// IngressRouteSpec declares a workspace-scoped HTTP/HTTPS route compiled into
+// either a Kubernetes Ingress or a Gateway API HTTPRoute.
+type IngressRouteSpec struct {
+	// Workspace is the owning tenant workspace.
+	// +kubebuilder:validation:MinLength=1
+	Workspace string `json:"workspace"`
+	// DisplayName is an optional human-readable label shown in the console.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// GatewayRef names the cluster HTTPGateway to bind against (defaults to "default").
+	// +optional
+	GatewayRef string `json:"gatewayRef,omitempty"`
+	// Driver selects Auto (inherit HTTPGateway), Ingress, or GatewayAPI.
+	// +kubebuilder:validation:Enum=Auto;Ingress;GatewayAPI
+	// +kubebuilder:default=Auto
+	// +optional
+	Driver string `json:"driver,omitempty"`
+	// IngressClassName overrides the IngressClass when materialized as an Ingress.
+	// +optional
+	IngressClassName string `json:"ingressClassName,omitempty"`
+	// GatewayNamespace overrides the parent Gateway namespace for GatewayAPI routes.
+	// +optional
+	GatewayNamespace string `json:"gatewayNamespace,omitempty"`
+	// Host is the HTTP hostname; derived from HTTPGateway.spec.baseDomain when omitted.
+	// +optional
+	Host string `json:"host,omitempty"`
+	// Path is the HTTP match path (defaults to "/").
+	// +kubebuilder:default="/"
+	// +optional
+	Path string `json:"path,omitempty"`
+	// PathType selects Prefix or Exact path matching (defaults to Prefix).
+	// +kubebuilder:validation:Enum=Prefix;Exact
+	// +kubebuilder:default=Prefix
+	// +optional
+	PathType string `json:"pathType,omitempty"`
+	// TargetKind selects infer | devbox | service (defaults to infer).
+	// +kubebuilder:validation:Enum=infer;devbox;service
+	// +kubebuilder:default=infer
+	// +optional
+	TargetKind string `json:"targetKind,omitempty"`
+	// TargetName is the backing Kubernetes Service name in the workspace namespace.
+	// +kubebuilder:validation:MinLength=1
+	TargetName string `json:"targetName"`
+	// TargetPort is the Service port (defaults to 8000 for infer, 8080 otherwise).
+	// +optional
+	TargetPort int32 `json:"targetPort,omitempty"`
+	// TLSEnabled enables HTTPS termination for this route.
+	// +optional
+	TLSEnabled bool `json:"tlsEnabled,omitempty"`
+	// TLSSecretName names the workspace TLS Secret for Ingress TLS termination.
+	// +optional
+	TLSSecretName string `json:"tlsSecretName,omitempty"`
+	// AuthMode declares the edge authentication mode (none | sts-jwt | api-key).
+	// +kubebuilder:validation:Enum=none;sts-jwt;api-key
+	// +kubebuilder:default=none
+	// +optional
+	AuthMode string `json:"authMode,omitempty"`
+	// Annotations carries additional annotations applied to the materialized Ingress or HTTPRoute.
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+	// Disabled suspends routing without deleting this resource.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
+}
+
+// IngressRouteStatus reports route compilation and reachability.
+type IngressRouteStatus struct {
+	// Phase is Running | Pending | Disabled | Invalid.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// EffectiveDriver is the resolved driver (Ingress or GatewayAPI).
+	// +optional
+	EffectiveDriver string `json:"effectiveDriver,omitempty"`
+	// ResolvedHost is the effective hostname bound on the route.
+	// +optional
+	ResolvedHost string `json:"resolvedHost,omitempty"`
+	// URL is the externally reachable HTTP/HTTPS endpoint.
+	// +optional
+	URL string `json:"url,omitempty"`
+	// MaterializedObject names the backing Ingress or HTTPRoute object.
+	// +optional
+	MaterializedObject string `json:"materializedObject,omitempty"`
+	// Conditions describe route validation and programming state.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// ObservedGeneration is the last reconciled generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=ingrt,categories=kubeport
+// +kubebuilder:printcolumn:name="Driver",type=string,JSONPath=`.status.effectiveDriver`
+// +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.status.resolvedHost`
+// +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.spec.targetName`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+
+// IngressRoute exposes a workspace workload via Kubernetes Ingress or Gateway API HTTPRoute.
+type IngressRoute struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   IngressRouteSpec   `json:"spec,omitempty"`
+	Status IngressRouteStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// IngressRouteList contains a list of IngressRoute.
+type IngressRouteList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []IngressRoute `json:"items"`
+}
+
 func init() {
 	SchemeBuilder.Register(
 		&SSHGateway{}, &SSHGatewayList{},
 		&SSHRoute{}, &SSHRouteList{},
+		&NetworkAccessPolicy{}, &NetworkAccessPolicyList{},
+		&HTTPGateway{}, &HTTPGatewayList{},
+		&IngressRoute{}, &IngressRouteList{},
 	)
 }

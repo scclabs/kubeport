@@ -101,9 +101,12 @@ var Kinds = []Kind{
 	{Name: "sandbox", Kind: "Sandbox", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxes", Namespaced: true, Aliases: []string{"sbx"}},
 	{Name: "sandboxclaim", Kind: "SandboxClaim", Group: "sandbox.scclabs.dev", Version: "v1alpha1", Plural: "sandboxclaims", Namespaced: true, Aliases: []string{"claim", "sc"}},
 
-	// Access.
+	// Access & Network.
 	{Name: "sshgateway", Kind: "SSHGateway", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshgateways", ClusterScoped: true, Aliases: []string{"sshgw"}},
 	{Name: "sshroute", Kind: "SSHRoute", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "sshroutes", Namespaced: true, Aliases: []string{"route", "sshrt"}},
+	{Name: "httpgateway", Kind: "HTTPGateway", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "httpgateways", ClusterScoped: true, Aliases: []string{"httpgw"}},
+	{Name: "ingressroute", Kind: "IngressRoute", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "ingressroutes", Namespaced: true, Aliases: []string{"ingrt", "ingress", "httproute"}},
+	{Name: "networkaccesspolicy", Kind: "NetworkAccessPolicy", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "networkaccesspolicies", Namespaced: true, Aliases: []string{"nap", "netacl", "acl"}},
 
 	// Metering.
 	{Name: "billingrule", Kind: "BillingRule", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "billingrules", ClusterScoped: true, Aliases: []string{"br"}},

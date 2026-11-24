@@ -123,16 +123,23 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "queues":
       return { color: "blue", glyph: <QueueColumnsGlyph /> };
     case "sshkeys":
-    case "gateway":
       return { color: "gray", glyph: <KeyGlyph /> };
+    case "network":
+    case "networkaccesspolicies":
+      return { color: "blue", glyph: <ShieldCheckGlyph /> };
     case "metering":
     case "usagerecords":
       return { color: "amber", glyph: <MonitorWaveGlyph /> };
+    case "gateway":
     case "sshgateways":
     case "sshroutes":
     case "gatewayroutes":
     case "routes":
       return { color: "teal", glyph: <GlobeGlyph /> };
+    case "ingress":
+    case "ingressroutes":
+    case "httpgateways":
+      return { color: "indigo", glyph: <RouteSplitGlyph /> };
     case "settings":
       return { color: "gray", glyph: <HexGearGlyph /> };
     default:
@@ -810,4 +817,40 @@ export function BrandFlameEmblem({ size = 22 }: { size?: number }) {
 
 export function ProductEmblem({ size = 24 }: { size?: number }) {
   return <KubePortLogo size={size} />;
+}
+
+function ShieldCheckGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <path
+        d="M8 1.8 13.2 4v3.8c0 3.2-2.2 5.4-5.2 6.4-3-1-5.2-3.2-5.2-6.4V4L8 1.8Z"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinejoin="round"
+      />
+      <path
+        d="m5.6 8.1 1.7 1.7 3.2-3.3"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function RouteSplitGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <circle cx="3.2" cy="8" r="1.5" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="12.5" cy="4" r="1.5" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="12.5" cy="12" r="1.5" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M4.7 8h2.5c1.1 0 1.6-4 3.8-4M7.2 8c1.1 0 1.6 4 3.8 4"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
 }

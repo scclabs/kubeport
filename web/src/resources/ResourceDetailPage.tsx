@@ -460,6 +460,256 @@ export function ResourceDetailPage({
                 );
               })() : null}
 
+              {/* NetworkAccessPolicy Rules & Compiled NetworkPolicy Summary */}
+              {def.id === "networkaccesspolicies" ? (() => {
+                const mode = String(getPath(obj, "spec.mode") ?? "Allowlist");
+                const direction = String(getPath(obj, "spec.direction") ?? "Egress") || "Egress";
+                const protocol = String(getPath(obj, "spec.protocol") ?? "TCP") || "TCP";
+                const disabled = getPath(obj, "spec.disabled") === true;
+                const description = String(getPath(obj, "spec.description") ?? "").trim();
+                const cidrs = Array.isArray(getPath(obj, "spec.cidrs"))
+                  ? (getPath(obj, "spec.cidrs") as unknown[]).map(String).filter(Boolean)
+                  : [];
+                const domains = Array.isArray(getPath(obj, "spec.domains"))
+                  ? (getPath(obj, "spec.domains") as unknown[]).map(String).filter(Boolean)
+                  : [];
+                const ports = Array.isArray(getPath(obj, "spec.ports"))
+                  ? (getPath(obj, "spec.ports") as unknown[]).map(String).filter(Boolean)
+                  : [];
+                const netpols = Array.isArray(getPath(obj, "status.networkPolicies"))
+                  ? (getPath(obj, "status.networkPolicies") as unknown[]).map(String).filter(Boolean)
+                  : [];
+                return (
+                  <section className="ve-create-section">
+                    <h3 className="ve-create-section-title">
+                      {zh ? "访问控制规则与编译结果" : "Access Control Rules & Enforcement"}
+                    </h3>
+                    <div className="ve-detail-kv-grid" style={{ marginBottom: 14 }}>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "策略模式" : "Access Mode"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <Pill label={mode} tone={mode === "Blocklist" ? "degraded" : "ready"} />
+                          {disabled ? <Pill label={zh ? "已停用" : "Disabled"} tone="degraded" /> : null}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "流量方向" : "Direction"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <Pill label={direction} />
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "端口与协议" : "Ports & Protocol"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {mode === "Blocklist"
+                            ? zh ? "全部端口 (IPBlock.Except)" : "All ports (IPBlock.Except)"
+                            : ports.length > 0
+                              ? `${protocol}: ${ports.join(", ")}`
+                              : zh ? "全部端口" : "All ports"}
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">
+                          {zh ? "已编译 NetworkPolicy" : "Compiled NetworkPolicies"}
+                        </span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {netpols.length > 0 ? (
+                            netpols.map((np) => <Pill key={np} label={np} tone="live" />)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="ve-detail-kv-grid">
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "IP / CIDR 规则" : "IP / CIDR Entries"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {cidrs.length > 0 ? (
+                            cidrs.map((c) => <Pill key={c} label={c} />)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "域名列表" : "Domains"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {domains.length > 0 ? (
+                            domains.map((d) => <Pill key={d} label={d} tone="degraded" />)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </div>
+                        {domains.length > 0 ? (
+                          <div className="faint" style={{ fontSize: 11, marginTop: 6 }}>
+                            {zh
+                              ? "域名规则仅作记录或由 L7/FQDN CNI（如 Cilium）执行；标准 L3 NetworkPolicy 仅匹配 IP/CIDR。"
+                              : "Domain entries require an L7/FQDN-aware CNI (e.g. Cilium); standard L3 NetworkPolicy enforces CIDRs."}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                    {description ? (
+                      <div style={{ marginTop: 12 }}>
+                        <span className="ve-detail-kv-label">{zh ? "备注说明" : "Description"}</span>
+                        <div className="muted" style={{ marginTop: 4, fontSize: 13 }}>{description}</div>
+                      </div>
+                    ) : null}
+                  </section>
+                );
+              })() : null}
+
+              {/* HTTPGateway Configuration & Projection Summary */}
+              {def.id === "httpgateways" ? (() => {
+                const driver = String(getPath(obj, "spec.driver") ?? "Ingress");
+                const className =
+                  driver === "GatewayAPI"
+                    ? String(getPath(obj, "spec.gatewayClassName") ?? "")
+                    : String(getPath(obj, "spec.ingressClassName") ?? "");
+                const baseDomain = String(getPath(obj, "spec.baseDomain") ?? "");
+                const gwNs = String(getPath(obj, "spec.namespace") ?? "kubeport-system");
+                const httpPort = Number(getPath(obj, "spec.httpPort") ?? 80) || 80;
+                const httpsPort = Number(getPath(obj, "spec.httpsPort") ?? 443) || 443;
+                const tlsSecret = String(getPath(obj, "spec.tlsSecretRef") ?? "");
+                const allowedWs = Array.isArray(getPath(obj, "spec.allowedWorkspaces"))
+                  ? (getPath(obj, "spec.allowedWorkspaces") as unknown[]).map(String).filter(Boolean)
+                  : [];
+                const materialized = String(getPath(obj, "status.materializedObject") ?? "");
+                const attachedRoutes = Number(getPath(obj, "status.attachedRoutes") ?? 0) || 0;
+                return (
+                  <section className="ve-create-section">
+                    <h3 className="ve-create-section-title">
+                      {zh ? "七层网关与投影详情" : "L7 Gateway Configuration & Projection"}
+                    </h3>
+                    <div className="ve-detail-kv-grid" style={{ marginBottom: 14 }}>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "驱动类型" : "Driver"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <Pill label={driver} tone="live" />
+                          {className ? <Pill label={className} /> : null}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "基础域名" : "Base Domain"}</span>
+                        <span className="ve-detail-kv-value mono">{baseDomain || "—"}</span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "监听端口" : "Ports"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          HTTP :{httpPort} · HTTPS :{httpsPort}
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "挂载路由数" : "Attached Routes"}</span>
+                        <span className="ve-detail-kv-value mono">{attachedRoutes}</span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "物化对象" : "Materialized Object"}</span>
+                        <span className="ve-detail-kv-value mono">{materialized || "—"}</span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "命名空间 / TLS" : "Namespace / TLS"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {gwNs}{tlsSecret ? ` · ${tlsSecret}` : ""}
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <span className="ve-detail-kv-label">{zh ? "允许的工作空间" : "Allowed Workspaces"}</span>
+                      <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                        {allowedWs.length > 0 ? (
+                          allowedWs.map((w) => <Pill key={w} label={w} />)
+                        ) : (
+                          <span className="muted">{zh ? "全部工作空间" : "All workspaces"}</span>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+                );
+              })() : null}
+
+              {/* IngressRoute Endpoint & Target Routing Summary */}
+              {def.id === "ingressroutes" ? (() => {
+                const effDriver = String(
+                  getPath(obj, "status.effectiveDriver") ?? getPath(obj, "spec.driver") ?? "Auto",
+                );
+                const resolvedHost = String(
+                  getPath(obj, "status.resolvedHost") ?? getPath(obj, "spec.host") ?? "",
+                );
+                const resolvedUrl = String(getPath(obj, "status.url") ?? "");
+                const path = String(getPath(obj, "spec.path") ?? "/") || "/";
+                const pathType = String(getPath(obj, "spec.pathType") ?? "Prefix") || "Prefix";
+                const targetKind = String(getPath(obj, "spec.targetKind") ?? "infer") || "infer";
+                const targetName = String(getPath(obj, "spec.targetName") ?? "");
+                const targetPort = getPath(obj, "spec.targetPort");
+                const authMode = String(getPath(obj, "spec.authMode") ?? "none") || "none";
+                const tlsEnabled =
+                  getPath(obj, "spec.tlsEnabled") === true || Boolean(getPath(obj, "spec.tlsSecretName"));
+                const tlsSecret = String(getPath(obj, "spec.tlsSecretName") ?? "");
+                const gwRef = String(getPath(obj, "spec.gatewayRef") ?? "");
+                const materialized = String(getPath(obj, "status.materializedObject") ?? "");
+                return (
+                  <section className="ve-create-section">
+                    <h3 className="ve-create-section-title">
+                      {zh ? "路由转发与入口端点" : "Route Mapping & Endpoint"}
+                    </h3>
+                    <div className="ve-detail-kv-grid">
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "访问 URL" : "Resolved URL"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <span className="ve-detail-kv-value mono">{resolvedUrl || resolvedHost || "—"}</span>
+                          {resolvedUrl ? (
+                            <button
+                              type="button"
+                              className="row-copy-btn"
+                              title={t("common.copy")}
+                              onClick={() => void copyText(resolvedUrl, `${t("common.copy")}: "${resolvedUrl}"`)}
+                            >
+                              <CopyIcon />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "生效驱动 / 网关" : "Effective Driver / Gateway"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <Pill label={effDriver} tone="live" />
+                          {gwRef ? <Pill label={gwRef} /> : null}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "后端目标" : "Backend Target"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {targetKind}/{targetName}
+                          {targetPort ? `:${String(targetPort)}` : ""}
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "路径匹配" : "Path Match"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {pathType} {path}
+                        </span>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "TLS 与边缘鉴权" : "TLS & Edge Auth"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <Pill label={tlsEnabled ? "HTTPS" : "HTTP"} tone={tlsEnabled ? "ready" : ""} />
+                          <Pill label={authMode} />
+                          {tlsSecret ? <span className="mono muted">{tlsSecret}</span> : null}
+                        </div>
+                      </div>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "物化对象" : "Materialized Object"}</span>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          {materialized ? <Pill label={materialized} tone="live" /> : <span className="muted">—</span>}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                );
+              })() : null}
+
               {/* Conditions Table */}
               {conditions.length > 0 ? (
                 <section className="ve-create-section">

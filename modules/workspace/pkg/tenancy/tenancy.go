@@ -114,6 +114,8 @@ var (
 	}
 	// kubeportWriteGroups are the kubeport API groups members and admins may
 	// create, update and delete inside their tenant namespace.
+	// gateway.scclabs.dev is split per-resource below: members may manage
+	// sshroutes, while networkaccesspolicies are restricted to admins/owners.
 	kubeportWriteGroups = []string{
 		"devbox.scclabs.dev",
 		"train.scclabs.dev",
@@ -123,7 +125,6 @@ var (
 		"storage.scclabs.dev",
 		"image.scclabs.dev",
 		"catalog.scclabs.dev",
-		"gateway.scclabs.dev",
 	}
 	// safeCoreReadResources are core v1 resources readable by every tenant
 	// role. Secrets are deliberately omitted from viewer / group read access.
@@ -177,6 +178,11 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 				Verbs:     verbs,
 			},
 			rbacv1.PolicyRule{
+				APIGroups: []string{"gateway.scclabs.dev"},
+				Resources: []string{"sshroutes", "ingressroutes"},
+				Verbs:     verbs,
+			},
+			rbacv1.PolicyRule{
 				APIGroups: []string{""},
 				Resources: []string{"pods/exec", "pods/portforward", "pods/attach"},
 				Verbs:     []string{"get", "create"},
@@ -195,10 +201,10 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 		)
 	case "admin", "owner":
 		verbs := roleVerbs[role]
-		// Admins and owners may manage tenant workloads, queues, SSH keys and
-		// workspace data objects, and delete stuck pods, but may NEVER create
-		// raw pods or mutate platform-enforced isolation objects (ResourceQuota,
-		// RoleBinding, NetworkPolicy).
+		// Admins and owners may manage tenant workloads, queues, SSH keys,
+		// network access policies and workspace data objects, and delete stuck
+		// pods, but may NEVER create raw pods or mutate platform-enforced
+		// isolation objects (ResourceQuota, RoleBinding, NetworkPolicy).
 		return append(viewerRules,
 			rbacv1.PolicyRule{
 				APIGroups: kubeportWriteGroups,
@@ -208,6 +214,11 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 			rbacv1.PolicyRule{
 				APIGroups: []string{"workspace.scclabs.dev"},
 				Resources: []string{"sshkeys", "queues"},
+				Verbs:     verbs,
+			},
+			rbacv1.PolicyRule{
+				APIGroups: []string{"gateway.scclabs.dev"},
+				Resources: []string{"sshroutes", "ingressroutes", "networkaccesspolicies"},
 				Verbs:     verbs,
 			},
 			rbacv1.PolicyRule{

@@ -1,0 +1,244 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: ingressroutes.gateway.scclabs.dev
+spec:
+  group: gateway.scclabs.dev
+  names:
+    categories:
+    - kubeport
+    kind: IngressRoute
+    listKind: IngressRouteList
+    plural: ingressroutes
+    shortNames:
+    - ingrt
+    singular: ingressroute
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.effectiveDriver
+      name: Driver
+      type: string
+    - jsonPath: .status.resolvedHost
+      name: Host
+      type: string
+    - jsonPath: .spec.targetName
+      name: Target
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: IngressRoute exposes a workspace workload via Kubernetes Ingress
+          or Gateway API HTTPRoute.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              IngressRouteSpec declares a workspace-scoped HTTP/HTTPS route compiled into
+              either a Kubernetes Ingress or a Gateway API HTTPRoute.
+            properties:
+              annotations:
+                additionalProperties:
+                  type: string
+                description: Annotations carries additional annotations applied to
+                  the materialized Ingress or HTTPRoute.
+                type: object
+              authMode:
+                default: none
+                description: AuthMode declares the edge authentication mode (none
+                  | sts-jwt | api-key).
+                enum:
+                - none
+                - sts-jwt
+                - api-key
+                type: string
+              disabled:
+                description: Disabled suspends routing without deleting this resource.
+                type: boolean
+              displayName:
+                description: DisplayName is an optional human-readable label shown
+                  in the console.
+                type: string
+              driver:
+                default: Auto
+                description: Driver selects Auto (inherit HTTPGateway), Ingress, or
+                  GatewayAPI.
+                enum:
+                - Auto
+                - Ingress
+                - GatewayAPI
+                type: string
+              gatewayNamespace:
+                description: GatewayNamespace overrides the parent Gateway namespace
+                  for GatewayAPI routes.
+                type: string
+              gatewayRef:
+                description: GatewayRef names the cluster HTTPGateway to bind against
+                  (defaults to "default").
+                type: string
+              host:
+                description: Host is the HTTP hostname; derived from HTTPGateway.spec.baseDomain
+                  when omitted.
+                type: string
+              ingressClassName:
+                description: IngressClassName overrides the IngressClass when materialized
+                  as an Ingress.
+                type: string
+              path:
+                default: /
+                description: Path is the HTTP match path (defaults to "/").
+                type: string
+              pathType:
+                default: Prefix
+                description: PathType selects Prefix or Exact path matching (defaults
+                  to Prefix).
+                enum:
+                - Prefix
+                - Exact
+                type: string
+              targetKind:
+                default: infer
+                description: TargetKind selects infer | devbox | service (defaults
+                  to infer).
+                enum:
+                - infer
+                - devbox
+                - service
+                type: string
+              targetName:
+                description: TargetName is the backing Kubernetes Service name in
+                  the workspace namespace.
+                minLength: 1
+                type: string
+              targetPort:
+                description: TargetPort is the Service port (defaults to 8000 for
+                  infer, 8080 otherwise).
+                format: int32
+                type: integer
+              tlsEnabled:
+                description: TLSEnabled enables HTTPS termination for this route.
+                type: boolean
+              tlsSecretName:
+                description: TLSSecretName names the workspace TLS Secret for Ingress
+                  TLS termination.
+                type: string
+              workspace:
+                description: Workspace is the owning tenant workspace.
+                minLength: 1
+                type: string
+            required:
+            - targetName
+            - workspace
+            type: object
+          status:
+            description: IngressRouteStatus reports route compilation and reachability.
+            properties:
+              conditions:
+                description: Conditions describe route validation and programming
+                  state.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              effectiveDriver:
+                description: EffectiveDriver is the resolved driver (Ingress or GatewayAPI).
+                type: string
+              materializedObject:
+                description: MaterializedObject names the backing Ingress or HTTPRoute
+                  object.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the last reconciled generation.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is Running | Pending | Disabled | Invalid.
+                type: string
+              resolvedHost:
+                description: ResolvedHost is the effective hostname bound on the route.
+                type: string
+              url:
+                description: URL is the externally reachable HTTP/HTTPS endpoint.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

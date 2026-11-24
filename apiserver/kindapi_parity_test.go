@@ -221,6 +221,30 @@ func TestResolveCommitTargetAndActionGuard(t *testing.T) {
 	}
 }
 
+func TestActionPatchEnableDisable(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		want   bool
+	}{
+		{action: "enable", want: false},
+		{action: "disable", want: true},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/networkaccesspolicies/p1:"+tc.action, http.NoBody)
+		patchBytes, err := actionPatch(req, tc.action)
+		if err != nil {
+			t.Fatalf("actionPatch(%s) failed: %v", tc.action, err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(patchBytes, &got); err != nil {
+			t.Fatalf("unmarshal patch: %v", err)
+		}
+		spec, _ := got["spec"].(map[string]any)
+		if spec["disabled"] != tc.want {
+			t.Errorf("action %s spec.disabled = %v, want %v", tc.action, spec["disabled"], tc.want)
+		}
+	}
+}
+
 func TestDevBoxCommitImageCreatesSnapshotBuild(t *testing.T) {
 	var createdBuild map[string]any
 	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

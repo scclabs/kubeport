@@ -136,7 +136,8 @@ const MESSAGES = {
   "nav.group.datasets": { zh: "数据集", en: "Datasets" },
   "nav.group.storage": { zh: "存储挂载", en: "Storage Mounts" },
   "nav.group.resourcegroups": { zh: "资源组", en: "Resource Groups" },
-  "nav.group.gateway": { zh: "接入网关", en: "SSH & Gateway" },
+  "nav.group.gateway": { zh: "SSH 网关", en: "SSH Gateway" },
+  "nav.group.ingress": { zh: "Ingress / 网关", en: "Ingress & Gateway" },
 
   // Architecture Layer Badges
   "layer.l1Short": { zh: "单集群", en: "Single-Cluster" },
@@ -822,8 +823,8 @@ const MESSAGES = {
     en: "No SSH public keys configured yet. Add your key to enable passwordless SSH into DevBoxes and Sandboxes.",
   },
   "settings.sshFootnote": {
-    zh: "当前工作空间：{ws}。公钥保存在本地浏览器，可复制下方片段通过 kpctl apply 写入 Workspace 对象，或在「接入网关 → SSH 密钥」直接创建。",
-    en: "Workspace: {ws}. Recorded locally; apply the stanza below via kpctl apply or create an SSHKey resource under SSH & Gateway.",
+    zh: "当前工作空间：{ws}。公钥保存在本地浏览器，可复制下方片段通过 kpctl apply 写入 Workspace 对象，或在「网络 → SSH 网关 → SSH 密钥」直接创建。",
+    en: "Workspace: {ws}. Recorded locally; apply the stanza below via kpctl apply or create an SSHKey resource under Network → SSH Gateway → SSH keys.",
   },
   "settings.cliCard": { zh: "命令行工具 (kpctl) 快速接入", en: "CLI Tool (kpctl) Quick Setup" },
   "settings.gatewayCard": { zh: "API Server 连接状态", en: "API Server Status" },
@@ -865,6 +866,7 @@ const CATEGORY_LABELS: Record<ResourceCategory, { zh: string; en: string }> = {
   experiments: { zh: "实验性", en: "Experimental" },
   assets: { zh: "存储", en: "Storage" },
   resources: { zh: "资源", en: "Resources" },
+  network: { zh: "网络", en: "Network" },
   management: { zh: "管理", en: "Management" },
 };
 
@@ -898,6 +900,9 @@ const RESOURCE_LABELS: Record<string, { zh: string; en: string }> = {
   datasetversions: { zh: "数据集版本", en: "Dataset versions" },
   sshgateways: { zh: "SSH 网关", en: "SSH gateways" },
   sshroutes: { zh: "SSH 路由", en: "SSH routes" },
+  httpgateways: { zh: "HTTP 网关", en: "HTTP Gateways" },
+  ingressroutes: { zh: "Ingress 路由", en: "Ingress Routes" },
+  networkaccesspolicies: { zh: "网络访问黑白名单", en: "Network Access Lists" },
   usagerecords: { zh: "用量流水", en: "Usage records" },
 };
 
@@ -918,10 +923,12 @@ const PHASE_ZH: Record<string, string> = {
   suspended: "已挂起",
   stopped: "已关机",
   paused: "已暂停",
+  disabled: "已停用",
   released: "已释放",
   degraded: "降级",
   draining: "排空中",
   failed: "异常",
+  invalid: "配置无效",
   error: "异常",
   unhealthy: "不健康",
   terminated: "已终止",

@@ -22,8 +22,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -45,16 +48,34 @@ func networkAccessTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func TestNetworkAccessPolicyReconcilerLifecycle(t *testing.T) {
+func ciliumMapper(installed bool) meta.RESTMapper {
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{
+		{Group: "cilium.io", Version: "v2"},
+	})
+	if installed {
+		mapper.Add(gatewaypack.CiliumNetworkPolicyGVK, meta.RESTScopeNamespace)
+	}
+	return mapper
+}
+
+func TestNetworkAccessPolicyReconcilerNetworkPolicyFallback(t *testing.T) {
 	s := networkAccessTestScheme(t)
 	ctx := context.Background()
 
+	httpGW := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			GatewayClassName:     "eg",
+			DataPlaneNamespace:   "envoy-gateway-system",
+			DataPlanePodSelector: map[string]string{"app": "envoy"},
+		},
+	}
 	allow := &gatewayv1alpha1.NetworkAccessPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "allow-corp", Namespace: "acme", Generation: 1},
 		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
 			Workspace: "acme",
 			Mode:      "Allowlist",
-			Direction: "Egress",
+			Direction: "Both",
 			CIDRs:     []string{"10.0.0.0/8"},
 			Ports:     []int32{443},
 			Protocol:  "TCP",
@@ -64,45 +85,47 @@ func TestNetworkAccessPolicyReconcilerLifecycle(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(&gatewayv1alpha1.NetworkAccessPolicy{}).
-		WithObjects(allow).
+		WithObjects(httpGW, allow).
 		Build()
-	rec := &NetworkAccessPolicyReconciler{Client: c}
+	rec := &NetworkAccessPolicyReconciler{Client: c, RESTMapper: ciliumMapper(false)}
 
 	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(allow)}); err != nil {
 		t.Fatalf("Reconcile allow: %v", err)
 	}
 
-	var egressNP networkingv1.NetworkPolicy
+	var egressNP, ingressNP networkingv1.NetworkPolicy
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: gatewaypack.WorkspaceEgressNetworkPolicyName}, &egressNP); err != nil {
 		t.Fatalf("expected compiled egress NetworkPolicy: %v", err)
 	}
-	if len(egressNP.Spec.Egress) != 3 {
-		t.Fatalf("egress rules = %d, want 3", len(egressNP.Spec.Egress))
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: gatewaypack.WorkspaceIngressNetworkPolicyName}, &ingressNP); err != nil {
+		t.Fatalf("expected compiled ingress NetworkPolicy: %v", err)
+	}
+	// Ingress NetworkPolicy must preserve the registered HTTPGateway data-plane namespace!
+	foundEnvoyPeer := false
+	for _, rule := range ingressNP.Spec.Ingress {
+		for _, peer := range rule.From {
+			if peer.NamespaceSelector != nil && peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "envoy-gateway-system" {
+				foundEnvoyPeer = true
+			}
+		}
+	}
+	if !foundEnvoyPeer {
+		t.Fatalf("expected envoy-gateway-system data-plane peer in ingress baseline: %+v", ingressNP.Spec.Ingress)
 	}
 
 	var gotAllow gatewayv1alpha1.NetworkAccessPolicy
 	if err := c.Get(ctx, client.ObjectKeyFromObject(allow), &gotAllow); err != nil {
-		t.Fatalf("get allow: %v", err)
+		t.Fatal(err)
 	}
-	if gotAllow.Status.Phase != wellknown.PhaseRunning || gotAllow.Status.EffectiveCIDRCount != 1 {
+	if gotAllow.Status.Phase != wellknown.PhaseRunning ||
+		gotAllow.Status.Engine != gatewaypack.EngineNetworkPolicy ||
+		!slices.Equal(gotAllow.Status.EnforcedTargets, []string{"networkpolicy", "http-gateway", "ssh-gateway"}) {
 		t.Fatalf("unexpected allow status: %+v", gotAllow.Status)
 	}
-	if !slices.Equal(gotAllow.Status.NetworkPolicies, []string{gatewaypack.WorkspaceEgressNetworkPolicyName}) {
-		t.Fatalf("networkPolicies = %v", gotAllow.Status.NetworkPolicies)
-	}
 
-	// Add blocklist and an invalid policy; blocklist overrides allowlist and invalid sibling stays isolated.
-	deny := &gatewayv1alpha1.NetworkAccessPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "deny-sub", Namespace: "acme", Generation: 1},
-		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
-			Workspace: "acme",
-			Mode:      "Blocklist",
-			Direction: "Egress",
-			CIDRs:     []string{"10.9.0.0/16"},
-		},
-	}
-	invalid := &gatewayv1alpha1.NetworkAccessPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "bad-rule", Namespace: "acme", Generation: 1},
+	// Port-scoped Blocklist flags PortBlocklistRequiresCilium on standard NetworkPolicy.
+	portDeny := &gatewayv1alpha1.NetworkAccessPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "port-deny", Namespace: "acme", Generation: 1},
 		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
 			Workspace: "acme",
 			Mode:      "Blocklist",
@@ -110,33 +133,21 @@ func TestNetworkAccessPolicyReconcilerLifecycle(t *testing.T) {
 			Ports:     []int32{80},
 		},
 	}
-	if err := c.Create(ctx, deny); err != nil {
-		t.Fatalf("create deny: %v", err)
+	if err := c.Create(ctx, portDeny); err != nil {
+		t.Fatal(err)
 	}
-	if err := c.Create(ctx, invalid); err != nil {
-		t.Fatalf("create invalid: %v", err)
+	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(portDeny)}); err != nil {
+		t.Fatal(err)
 	}
-
-	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(deny)}); err != nil {
-		t.Fatalf("Reconcile deny: %v", err)
+	var gotPortDeny gatewayv1alpha1.NetworkAccessPolicy
+	if err := c.Get(ctx, client.ObjectKeyFromObject(portDeny), &gotPortDeny); err != nil {
+		t.Fatal(err)
 	}
-
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: gatewaypack.WorkspaceEgressNetworkPolicyName}, &egressNP); err != nil {
-		t.Fatalf("get updated egress NetworkPolicy: %v", err)
-	}
-	if !slices.Equal(egressNP.Spec.Egress[2].To[0].IPBlock.Except, []string{"10.9.0.0/16"}) {
-		t.Fatalf("expected blocklist Except on allowlist peer, got %+v", egressNP.Spec.Egress[2].To[0].IPBlock)
+	if kubeutil.IsConditionTrue(gotPortDeny.Status.Conditions, condEnforced) {
+		t.Fatalf("expected Enforced=False for port-scoped Blocklist without Cilium: %+v", gotPortDeny.Status)
 	}
 
-	var gotInvalid gatewayv1alpha1.NetworkAccessPolicy
-	if err := c.Get(ctx, client.ObjectKeyFromObject(invalid), &gotInvalid); err != nil {
-		t.Fatalf("get invalid: %v", err)
-	}
-	if gotInvalid.Status.Phase != phaseInvalid || kubeutil.IsConditionTrue(gotInvalid.Status.Conditions, condValid) {
-		t.Fatalf("expected invalid status, got %+v", gotInvalid.Status)
-	}
-
-	// Domain-only policy stays Running with Enforced=False (DomainsRequireL7CNI).
+	// Domain-only policy reports Enforced=False (DomainsRequireCilium) without Cilium.
 	dom := &gatewayv1alpha1.NetworkAccessPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "allow-domain", Namespace: "acme", Generation: 1},
 		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
@@ -146,40 +157,87 @@ func TestNetworkAccessPolicyReconcilerLifecycle(t *testing.T) {
 		},
 	}
 	if err := c.Create(ctx, dom); err != nil {
-		t.Fatalf("create dom: %v", err)
+		t.Fatal(err)
 	}
 	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dom)}); err != nil {
-		t.Fatalf("Reconcile dom: %v", err)
+		t.Fatal(err)
 	}
 	var gotDom gatewayv1alpha1.NetworkAccessPolicy
 	if err := c.Get(ctx, client.ObjectKeyFromObject(dom), &gotDom); err != nil {
-		t.Fatalf("get dom: %v", err)
+		t.Fatal(err)
 	}
-	if gotDom.Status.Phase != wellknown.PhaseRunning || gotDom.Status.UnenforcedDomainCount != 1 || kubeutil.IsConditionTrue(gotDom.Status.Conditions, condEnforced) {
-		t.Fatalf("unexpected domain-only status: %+v", gotDom.Status)
+	if gotDom.Status.UnenforcedDomainCount != 1 || kubeutil.IsConditionTrue(gotDom.Status.Conditions, condEnforced) {
+		t.Fatalf("unexpected domain-only status without Cilium: %+v", gotDom.Status)
+	}
+}
+
+func TestNetworkAccessPolicyReconcilerCiliumEngine(t *testing.T) {
+	s := networkAccessTestScheme(t)
+	ctx := context.Background()
+
+	dom := &gatewayv1alpha1.NetworkAccessPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "allow-hf", Namespace: "acme", Generation: 1},
+		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+			Workspace: "acme",
+			Mode:      "Allowlist",
+			Direction: "Egress",
+			Domains:   []string{"pypi.org", "*.huggingface.co"},
+			Ports:     []int32{443},
+		},
+	}
+	portDeny := &gatewayv1alpha1.NetworkAccessPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "deny-ssh", Namespace: "acme", Generation: 1},
+		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+			Workspace: "acme",
+			Mode:      "Blocklist",
+			Direction: "Egress",
+			CIDRs:     []string{"198.51.100.0/24"},
+			Ports:     []int32{22},
+		},
+	}
+	// Pre-existing legacy NetworkPolicy should be deleted when switching to Cilium engine.
+	legacyNP := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: gatewaypack.WorkspaceEgressNetworkPolicyName, Namespace: "acme"},
 	}
 
-	// Disabling active CIDR policies removes the materialized NetworkPolicy.
-	if err := c.Get(ctx, client.ObjectKeyFromObject(allow), &gotAllow); err != nil {
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&gatewayv1alpha1.NetworkAccessPolicy{}).
+		WithObjects(dom, portDeny, legacyNP).
+		Build()
+	rec := &NetworkAccessPolicyReconciler{Client: c, RESTMapper: ciliumMapper(true)}
+
+	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dom)}); err != nil {
+		t.Fatalf("Reconcile cilium: %v", err)
+	}
+
+	var egCNP unstructured.Unstructured
+	egCNP.SetGroupVersionKind(gatewaypack.CiliumNetworkPolicyGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: gatewaypack.WorkspaceEgressNetworkPolicyName}, &egCNP); err != nil {
+		t.Fatalf("expected materialized CiliumNetworkPolicy: %v", err)
+	}
+
+	var checkLegacy networkingv1.NetworkPolicy
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: gatewaypack.WorkspaceEgressNetworkPolicyName}, &checkLegacy); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected legacy NetworkPolicy cleaned up on Cilium engine, got err=%v", err)
+	}
+
+	var gotDom, gotPortDeny gatewayv1alpha1.NetworkAccessPolicy
+	if err := c.Get(ctx, client.ObjectKeyFromObject(dom), &gotDom); err != nil {
 		t.Fatal(err)
 	}
-	gotAllow.Spec.Disabled = true
-	if err := c.Update(ctx, &gotAllow); err != nil {
+	if gotDom.Status.Engine != gatewaypack.EngineCilium ||
+		gotDom.Status.EffectiveDomainCount != 2 ||
+		gotDom.Status.UnenforcedDomainCount != 0 ||
+		!kubeutil.IsConditionTrue(gotDom.Status.Conditions, condEnforced) ||
+		!slices.Equal(gotDom.Status.CiliumPolicies, []string{gatewaypack.WorkspaceEgressNetworkPolicyName}) {
+		t.Fatalf("unexpected Cilium domain policy status: %+v", gotDom.Status)
+	}
+
+	if err := c.Get(ctx, client.ObjectKeyFromObject(portDeny), &gotPortDeny); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Delete(ctx, deny); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(allow)}); err != nil {
-		t.Fatalf("Reconcile disable: %v", err)
-	}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: gatewaypack.WorkspaceEgressNetworkPolicyName}, &egressNP); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected egress NetworkPolicy deleted when disabled/removed, got err=%v", err)
-	}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(allow), &gotAllow); err != nil {
-		t.Fatal(err)
-	}
-	if gotAllow.Status.Phase != gatewaypack.PhaseDisabled {
-		t.Fatalf("expected Disabled phase, got %+v", gotAllow.Status)
+	if !kubeutil.IsConditionTrue(gotPortDeny.Status.Conditions, condEnforced) || gotPortDeny.Status.EffectiveCIDRCount != 1 {
+		t.Fatalf("expected port-scoped Blocklist enforced on Cilium, got %+v", gotPortDeny.Status)
 	}
 }

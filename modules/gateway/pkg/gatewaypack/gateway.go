@@ -17,9 +17,16 @@
 package gatewaypack
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"sort"
 	"strconv"
 	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -33,6 +40,42 @@ const (
 
 // DefaultTargetPort is the SSH port inside a devbox.
 const DefaultTargetPort int32 = 22
+
+// GatewayServiceName is the fixed service name of the SSH gateway itself.
+const GatewayServiceName = "kp-ssh-gateway"
+
+// GatewayPodName is the fixed pod name of the SSH gateway.
+const GatewayPodName = "kp-ssh-gateway"
+
+// GatewayACLConfigMapName is the ConfigMap holding per-workspace/per-route SSH client-IP ACLs.
+const GatewayACLConfigMapName = "kp-ssh-gateway-acl"
+
+// DefaultSSHGatewayPodSelector matches the SSH gateway pods when spec.podSelector is omitted.
+func DefaultSSHGatewayPodSelector() map[string]string {
+	return map[string]string{"app.kubernetes.io/component": "ssh-gateway"}
+}
+
+// SSHGatewayNamespace returns the namespace hosting the SSH gateway Service and ACL ConfigMap.
+func SSHGatewayNamespace(gw *gatewayv1alpha1.SSHGateway) string {
+	if gw != nil {
+		if ns := strings.TrimSpace(gw.Spec.Namespace); ns != "" {
+			return ns
+		}
+	}
+	return wellknown.SystemNamespace
+}
+
+// SSHGatewayPeer returns the trusted GatewayPeer for workspace ingress NetworkPolicy allowlisting.
+func SSHGatewayPeer(gw *gatewayv1alpha1.SSHGateway) GatewayPeer {
+	sel := DefaultSSHGatewayPodSelector()
+	if gw != nil && len(gw.Spec.PodSelector) > 0 {
+		sel = maps.Clone(gw.Spec.PodSelector)
+	}
+	return GatewayPeer{
+		Namespace:   SSHGatewayNamespace(gw),
+		PodSelector: sel,
+	}
+}
 
 // ParsePortRange reads a "low-high" range.
 func ParsePortRange(r string) (low, high int32, err error) {
@@ -57,6 +100,156 @@ func ParsePortRange(r string) (low, high int32, err error) {
 	return int32(l), int32(h), nil
 }
 
+// ValidateSSHGateway validates an SSHGateway spec including source-IP preservation fields.
+func ValidateSSHGateway(gw *gatewayv1alpha1.SSHGateway) error {
+	if gw == nil {
+		return fmt.Errorf("sshgateway is nil")
+	}
+	if strings.TrimSpace(gw.Spec.Host) == "" {
+		return fmt.Errorf("spec.host is required")
+	}
+	if _, _, err := ParsePortRange(gw.Spec.PortRange); err != nil {
+		return err
+	}
+	switch gw.Spec.ServiceType {
+	case "", "LoadBalancer", "NodePort", "ClusterIP":
+	default:
+		return fmt.Errorf("spec.serviceType %q must be LoadBalancer, NodePort, or ClusterIP", gw.Spec.ServiceType)
+	}
+	switch gw.Spec.ExternalTrafficPolicy {
+	case "", "Local", "Cluster":
+	default:
+		return fmt.Errorf("spec.externalTrafficPolicy %q must be Local or Cluster", gw.Spec.ExternalTrafficPolicy)
+	}
+	if _, err := NormalizeCIDRList(gw.Spec.LoadBalancerSourceRanges); err != nil {
+		return fmt.Errorf("spec.loadBalancerSourceRanges: %w", err)
+	}
+	return nil
+}
+
+// BuildSSHGatewayService renders the SSH gateway entry Service with client source-IP
+// preservation (ExternalTrafficPolicy: Local by default) and optional LoadBalancerSourceRanges.
+func BuildSSHGatewayService(gw *gatewayv1alpha1.SSHGateway) *corev1.Service {
+	svcType := corev1.ServiceTypeLoadBalancer
+	switch gw.Spec.ServiceType {
+	case "NodePort":
+		svcType = corev1.ServiceTypeNodePort
+	case "ClusterIP":
+		svcType = corev1.ServiceTypeClusterIP
+	}
+	listenPort := gw.Spec.ListenPort
+	if listenPort <= 0 {
+		listenPort = 22
+	}
+	selector := DefaultSSHGatewayPodSelector()
+	if len(gw.Spec.PodSelector) > 0 {
+		selector = maps.Clone(gw.Spec.PodSelector)
+	}
+
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      GatewayServiceName,
+			Namespace: SSHGatewayNamespace(gw),
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by": "kubeport",
+				"app.kubernetes.io/part-of":    "kubeport",
+				"app.kubernetes.io/component":  "ssh-gateway",
+			},
+		},
+		Spec: corev1.ServiceSpec{
+			Type:     svcType,
+			Selector: selector,
+			Ports: []corev1.ServicePort{{
+				Name:       "ssh",
+				Protocol:   corev1.ProtocolTCP,
+				Port:       listenPort,
+				TargetPort: intstr.FromInt32(2222),
+			}},
+		},
+	}
+	if svcType == corev1.ServiceTypeLoadBalancer || svcType == corev1.ServiceTypeNodePort {
+		etp := corev1.ServiceExternalTrafficPolicyLocal
+		if gw.Spec.ExternalTrafficPolicy == "Cluster" {
+			etp = corev1.ServiceExternalTrafficPolicyCluster
+		}
+		svc.Spec.ExternalTrafficPolicy = etp
+	}
+	if svcType == corev1.ServiceTypeLoadBalancer && len(gw.Spec.LoadBalancerSourceRanges) > 0 {
+		if pfxs, err := NormalizeCIDRList(gw.Spec.LoadBalancerSourceRanges); err == nil {
+			svc.Spec.LoadBalancerSourceRanges = prefixStrings(pfxs)
+		}
+	}
+	return svc
+}
+
+// SSHGatewayACLDocument is serialized into the kp-ssh-gateway-acl ConfigMap for
+// hot-reloaded client-IP enforcement on incoming SSH connections.
+type SSHGatewayACLDocument struct {
+	ProxyProtocol bool                       `json:"proxyProtocol"`
+	Workspaces    map[string]*ClientIPPolicy `json:"workspaces,omitempty"`
+	Routes        map[string]*ClientIPPolicy `json:"routes,omitempty"`
+}
+
+// BuildSSHGatewayACLConfigMap compiles workspace and per-route Ingress client-IP ACLs
+// into a deterministic ConfigMap consumed by the SSH gateway data plane.
+func BuildSSHGatewayACLConfigMap(
+	gw *gatewayv1alpha1.SSHGateway,
+	routes []gatewayv1alpha1.SSHRoute,
+	policiesByWorkspace map[string][]gatewayv1alpha1.NetworkAccessPolicy,
+) *corev1.ConfigMap {
+	doc := SSHGatewayACLDocument{
+		ProxyProtocol: gw.Spec.ProxyProtocol,
+		Workspaces:    map[string]*ClientIPPolicy{},
+		Routes:        map[string]*ClientIPPolicy{},
+	}
+
+	wsNames := make([]string, 0, len(policiesByWorkspace))
+	for ws := range policiesByWorkspace {
+		wsNames = append(wsNames, ws)
+	}
+	sort.Strings(wsNames)
+	for _, ws := range wsNames {
+		if pol, err := CompileGatewayClientIPPolicy(policiesByWorkspace[ws], nil, nil); err == nil && pol.HasRestriction() {
+			doc.Workspaces[ws] = pol
+		}
+	}
+
+	orderedRoutes := make([]gatewayv1alpha1.SSHRoute, len(routes))
+	copy(orderedRoutes, routes)
+	sort.Slice(orderedRoutes, func(i, j int) bool {
+		if orderedRoutes[i].Namespace != orderedRoutes[j].Namespace {
+			return orderedRoutes[i].Namespace < orderedRoutes[j].Namespace
+		}
+		return orderedRoutes[i].Name < orderedRoutes[j].Name
+	})
+	for i := range orderedRoutes {
+		rt := &orderedRoutes[i]
+		if !rt.DeletionTimestamp.IsZero() {
+			continue
+		}
+		pol, err := CompileGatewayClientIPPolicy(policiesByWorkspace[rt.Spec.Workspace], rt.Spec.AllowedCIDRs, rt.Spec.DeniedCIDRs)
+		if err == nil && pol.HasRestriction() {
+			doc.Routes[rt.Namespace+"/"+rt.Name] = pol
+		}
+	}
+
+	raw, _ := json.MarshalIndent(doc, "", "  ")
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      GatewayACLConfigMapName,
+			Namespace: SSHGatewayNamespace(gw),
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by": "kubeport",
+				"app.kubernetes.io/part-of":    "kubeport",
+				"app.kubernetes.io/component":  "ssh-gateway",
+			},
+		},
+		Data: map[string]string{
+			"acl.json": string(raw),
+		},
+	}
+}
+
 // TargetPort is the effective container port of a route.
 func TargetPort(r *gatewayv1alpha1.SSHRoute) int32 {
 	if r.Spec.TargetPort > 0 {
@@ -66,9 +259,6 @@ func TargetPort(r *gatewayv1alpha1.SSHRoute) int32 {
 }
 
 // TargetNamespace resolves the namespace a route points at.
-//
-// A route may target an injected namespace (a build namespace, a system pod),
-// so the default is the tenant namespace rather than the route's own.
 func TargetNamespace(r *gatewayv1alpha1.SSHRoute) string {
 	if r.Spec.TargetNamespace != "" {
 		return r.Spec.TargetNamespace
@@ -77,16 +267,9 @@ func TargetNamespace(r *gatewayv1alpha1.SSHRoute) string {
 }
 
 // TargetService is the Kubernetes service a route forwards to.
-//
-// Workload kinds map onto the service naming each module creates: a devbox's
-// service is its own name, an infer service's service is the InferService
-// name. Keeping the mapping here means the gateway never reads another
-// module's internals, only the names those modules document.
 func TargetService(r *gatewayv1alpha1.SSHRoute) string {
 	switch r.Spec.TargetKind {
 	case "pod":
-		// A bare pod has no service; the gateway forwards to the pod IP via
-		// the service it creates itself.
 		return r.Spec.TargetName
 	default:
 		return r.Spec.TargetName
@@ -94,10 +277,6 @@ func TargetService(r *gatewayv1alpha1.SSHRoute) string {
 }
 
 // AllocatePort picks the first free port in the range.
-//
-// Allocation is deterministic on purpose: a route that is deleted and
-// re-created gets a new port, but two live routes never share one, and a
-// caller can recompute the answer from status without talking to the gateway.
 func AllocatePort(taken map[int32]bool, low, high, requested int32) (int32, error) {
 	if requested > 0 {
 		if requested < low || requested > high {
@@ -158,14 +337,14 @@ func ValidateRoute(r *gatewayv1alpha1.SSHRoute) error {
 	if (r.Spec.Protocol == "http" || r.Spec.Protocol == "https") && r.Spec.Hostname == "" {
 		return fmt.Errorf("an HTTP route needs spec.hostname")
 	}
+	if _, err := NormalizeCIDRList(r.Spec.AllowedCIDRs); err != nil {
+		return fmt.Errorf("spec.allowedCIDRs: %w", err)
+	}
+	if _, err := NormalizeCIDRList(r.Spec.DeniedCIDRs); err != nil {
+		return fmt.Errorf("spec.deniedCIDRs: %w", err)
+	}
 	return nil
 }
-
-// GatewayServiceName is the fixed service name of the gateway itself.
-const GatewayServiceName = "kp-ssh-gateway"
-
-// GatewayPodName is the fixed pod name of the gateway.
-const GatewayPodName = "kp-ssh-gateway"
 
 // HostKeySecretName returns the Secret storing an upstream workload's pinned
 // SSH host public key for sshpiperd verification (avoiding ignore_hostkey MITM).
@@ -173,13 +352,16 @@ func HostKeySecretName(r *gatewayv1alpha1.SSHRoute) string {
 	return TargetService(r) + "-hostkey"
 }
 
-// SSHPiperUpstream describes one sshpiperd pipe entry with pinned known_hosts.
+// SSHPiperUpstream describes one sshpiperd pipe entry with pinned known_hosts
+// and optional per-route client-IP allowlist/blocklist rules.
 type SSHPiperUpstream struct {
 	Username       string
 	Host           string
 	AuthorizedKeys []string
 	KnownHostsData string
 	IgnoreHostKey  bool
+	AllowedCIDRs   []string
+	DeniedCIDRs    []string
 }
 
 var allowedSSHKeyTypes = map[string]bool{
@@ -226,6 +408,10 @@ func BuildSSHPiperUpstream(r *gatewayv1alpha1.SSHRoute, username string, authori
 		up.KnownHostsData = fmt.Sprintf("%s %s\n", TargetService(r)+"."+TargetNamespace(r)+".svc", cleanHostKey)
 		up.IgnoreHostKey = false
 	}
+	if pol, err := CompileGatewayClientIPPolicy(nil, r.Spec.AllowedCIDRs, r.Spec.DeniedCIDRs); err == nil && pol != nil {
+		up.AllowedCIDRs = pol.AllowCIDRs
+		up.DeniedCIDRs = pol.DenyCIDRs
+	}
 	return up
 }
 
@@ -251,10 +437,10 @@ func DetectUsernameConflicts(routes []gatewayv1alpha1.SSHRoute, usernameFn func(
 		ts := r.CreationTimestamp.UnixNano()
 		if cur, exists := owners[user]; exists {
 			if ts < cur.ts || (ts == cur.ts && key < cur.key) {
-				conflicts[cur.key] = fmt.Sprintf("username %q claimed by older route %s", user, key)
+				conflicts[cur.key] = fmt.Sprintf("username %q claimed by earlier route %s", user, key)
 				owners[user] = winner{key: key, ts: ts}
 			} else {
-				conflicts[key] = fmt.Sprintf("username %q already claimed by %s", user, cur.key)
+				conflicts[key] = fmt.Sprintf("username %q claimed by earlier route %s", user, cur.key)
 			}
 		} else {
 			owners[user] = winner{key: key, ts: ts}

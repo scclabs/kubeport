@@ -332,17 +332,17 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     expect(gwGroup?.category).toBe("network");
     expect(gwGroup?.tabs).toEqual(["sshgateways", "sshroutes", "sshkeys"]);
 
-    const ingGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "ingress");
-    expect(ingGroup).toBeDefined();
-    expect(ingGroup?.category).toBe("network");
-    expect(ingGroup?.tabs).toEqual(["ingressroutes", "httpgateways"]);
+    const gwRouteGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "httpgateway");
+    expect(gwRouteGroup).toBeDefined();
+    expect(gwRouteGroup?.category).toBe("network");
+    expect(gwRouteGroup?.tabs).toEqual(["gatewayroutes", "httpgateways"]);
 
     for (const id of [
       "sshgateways",
       "sshroutes",
       "sshkeys",
       "httpgateways",
-      "ingressroutes",
+      "gatewayroutes",
       "networkaccesspolicies",
     ]) {
       const def = RESOURCES.find((r) => r.id === id);
@@ -350,21 +350,21 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     }
   });
 
-  it("builds IngressRoute API payloads and hides HTTPGateway from regular users", () => {
-    const def = RESOURCES.find((r) => r.id === "ingressroutes")!;
+  it("builds GatewayRoute API payloads (Gateway API only) and hides HTTPGateway from regular users", () => {
+    const def = RESOURCES.find((r) => r.id === "gatewayroutes")!;
     const values = valuesFor(def);
     values.targetKind = "infer";
     values.targetName = "qwen-serving";
     values.targetPort = "8000";
     values.host = "qwen.apps.example.com";
     values.tlsEnabled = true;
+    values.allowedCIDRs = "203.0.113.0/24";
 
     const { payload, error } = buildApiPayload(def, "qwen-api", WORKSPACE, values);
     expect(error).toBeUndefined();
     expect(payload).toEqual({
       name: "qwen-api",
       workspace: WORKSPACE,
-      driver: "Auto",
       host: "qwen.apps.example.com",
       path: "/",
       pathType: "Prefix",
@@ -373,13 +373,14 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
       targetPort: 8000,
       tlsEnabled: true,
       authMode: "none",
+      allowedCIDRs: ["203.0.113.0/24"],
     });
 
     const adminCaps = getRoleCapabilities({ platformAdmin: true });
     const userCaps = getRoleCapabilities({ platformAdmin: false, workspaces: ["team-a"] });
     expect(isResourceTabVisible("httpgateways", adminCaps)).toBe(true);
     expect(isResourceTabVisible("httpgateways", userCaps)).toBe(false);
-    expect(isResourceTabVisible("ingressroutes", userCaps)).toBe(true);
+    expect(isResourceTabVisible("gatewayroutes", userCaps)).toBe(true);
   });
 
   it("builds NetworkAccessPolicy API payloads with comma and newline CIDRs", () => {
@@ -387,6 +388,7 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     const values = valuesFor(def);
     values.mode = "Allowlist";
     values.direction = "Both";
+    values.scope = "All";
     values.cidrs = "10.0.0.0/8,\n203.0.113.10";
     values.domains = "pypi.org, *.huggingface.co";
     values.ports = "80, 443";
@@ -399,6 +401,7 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
       workspace: WORKSPACE,
       mode: "Allowlist",
       direction: "Both",
+      scope: "All",
       cidrs: ["10.0.0.0/8", "203.0.113.10"],
       domains: ["pypi.org", "*.huggingface.co"],
       ports: [80, 443],

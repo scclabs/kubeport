@@ -54,13 +54,12 @@ api:
   keysSecret: "kp-api-keys"
   sts:
     signingKeySecret: "kp-sts-ed25519"
-  ingress:
+  gateway:
     enabled: true
-    className: nginx
+    parentName: default
+    parentNamespace: kubeport-system
+    sectionName: https
     host: kp.cn-north-az1.example.com
-    tls:
-      enabled: true
-      secretName: kp-api-tls
 
 modules:
   workspace: true

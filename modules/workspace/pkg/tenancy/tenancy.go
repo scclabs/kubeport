@@ -23,6 +23,7 @@ import (
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -179,7 +180,7 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 			},
 			rbacv1.PolicyRule{
 				APIGroups: []string{"gateway.scclabs.dev"},
-				Resources: []string{"sshroutes", "ingressroutes"},
+				Resources: []string{"sshroutes", "gatewayroutes"},
 				Verbs:     verbs,
 			},
 			rbacv1.PolicyRule{
@@ -218,7 +219,7 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 			},
 			rbacv1.PolicyRule{
 				APIGroups: []string{"gateway.scclabs.dev"},
-				Resources: []string{"sshroutes", "ingressroutes", "networkaccesspolicies"},
+				Resources: []string{"sshroutes", "gatewayroutes", "networkaccesspolicies"},
 				Verbs:     verbs,
 			},
 			rbacv1.PolicyRule{
@@ -419,6 +420,50 @@ func ResourceQuota(ws *workspacev1alpha1.Workspace, namespace string) *corev1.Re
 			Labels:    NamespaceLabels(ws),
 		},
 		Spec: corev1.ResourceQuotaSpec{Hard: hard},
+	}
+}
+
+// BaselineIngressNetworkPolicyName is the default cross-workspace east-west
+// isolation NetworkPolicy materialized in every tenant namespace.
+const BaselineIngressNetworkPolicyName = "kp-ws-baseline-ingress"
+
+// BaselineIngressNetworkPolicy builds the default workspace ingress isolation
+// NetworkPolicy blocking cross-tenant pod-to-pod access while permitting
+// intra-workspace pods, kubeport-system control-plane/SSH gateway pods, and
+// namespaces labeled gateway.scclabs.dev/data-plane=true.
+//
+// Because Kubernetes unions multiple NetworkPolicies, this baseline is a strict
+// subset of gateway module's kp-ws-netacl-ingress and never weakens allowlists.
+func BaselineIngressNetworkPolicy(ws *workspacev1alpha1.Workspace, namespace string) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      BaselineIngressNetworkPolicyName,
+			Namespace: namespace,
+			Labels:    NamespaceLabels(ws),
+		},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{
+				{
+					From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}},
+				},
+				{
+					From: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: &metav1.LabelSelector{
+							MatchLabels: map[string]string{"kubernetes.io/metadata.name": wellknown.SystemNamespace},
+						},
+					}},
+				},
+				{
+					From: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: &metav1.LabelSelector{
+							MatchLabels: map[string]string{wellknown.LabelGatewayDataPlane: "true"},
+						},
+					}},
+				},
+			},
+		},
 	}
 }
 

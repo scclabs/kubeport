@@ -19,7 +19,9 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -52,6 +54,7 @@ const (
 	condRBAC      = "RBACReady"
 	condKeys      = "AuthorizedKeysReady"
 	condQuota     = "QuotaReady"
+	condNetPol    = "NetworkIsolationReady"
 )
 
 // SetupWithManager registers the workspace controller.
@@ -153,6 +156,13 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	r.setCondition(&ws, condQuota, metav1.ConditionTrue, "Applied", "resource quota is current")
 
+	if err := r.ensureBaselineNetworkPolicy(ctx, &ws, ns); err != nil {
+		r.setCondition(&ws, condNetPol, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
+	}
+	r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Applied", "default cross-workspace east-west isolation is active")
+
 	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace) &&
 		kubeutil.IsConditionTrue(ws.Status.Conditions, condRBAC)
 	ws.Status.Phase = tenancy.Phase(&ws, ready)
@@ -162,6 +172,35 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// ensureBaselineNetworkPolicy maintains the default east-west ingress isolation
+// NetworkPolicy inside the tenant namespace.
+func (r *WorkspaceReconciler) ensureBaselineNetworkPolicy(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	desired := tenancy.BaselineIngressNetworkPolicy(ws, ns)
+	var cur networkingv1.NetworkPolicy
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
+			return fmt.Errorf("own baseline networkpolicy: %w", err)
+		}
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create baseline networkpolicy %s/%s: %w", ns, desired.Name, err)
+		}
+	case err != nil:
+		return fmt.Errorf("get baseline networkpolicy %s/%s: %w", ns, desired.Name, err)
+	default:
+		if apiequality.Semantic.DeepEqual(cur.Spec, desired.Spec) && apiequality.Semantic.DeepEqual(cur.Labels, desired.Labels) {
+			return nil
+		}
+		cur.Spec = desired.Spec
+		cur.Labels = desired.Labels
+		if err := r.Update(ctx, &cur); err != nil {
+			return fmt.Errorf("update baseline networkpolicy %s/%s: %w", ns, cur.Name, err)
+		}
+	}
+	return nil
 }
 
 // syncNamespaceCohortLabel keeps workspace.scclabs.dev/cohort aligned on the

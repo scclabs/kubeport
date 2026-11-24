@@ -59,6 +59,10 @@ func (s *Server) WhoamiHandler(w http.ResponseWriter, r *http.Request) { s.whoam
 // account, a provider or a policy; it is public by design.
 func (s *Server) AuthMethodsHandler(w http.ResponseWriter, r *http.Request) { s.authMethods(w, r) }
 
+// AuthVerifyHandler validates an API key, session token, or STS JWT for edge
+// Gateway API ext-authz callbacks.
+func (s *Server) AuthVerifyHandler(w http.ResponseWriter, r *http.Request) { s.authVerify(w, r) }
+
 // LoginHandler mints a session from a password.
 func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) { s.login(w, r) }
 

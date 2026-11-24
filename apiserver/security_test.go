@@ -368,3 +368,58 @@ func TestResourcePoolAdminMutationAndTenantViewIsolation(t *testing.T) {
 		t.Fatalf("admin resourcepools total = %d, want 3", adminList.Total)
 	}
 }
+
+func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
+	k8sSrv, _ := newFakeLocalAPIServer(t)
+	s := newStandaloneTestServer(t, k8sSrv.URL) // testSecret = alice (admin), westSecret = bob (team-a)
+	srv := newTestHTTPServer(t, s)
+
+	// 1. Unauthenticated returns 401.
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?workspace=team-a", ""); st != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /v1/auth/verify = %d, want 401", st)
+	}
+
+	// 2. Authorized API key via X-Api-Key succeeds and echoes identity headers.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify?workspace=team-a", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Api-Key", westSecret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("X-Api-Key /v1/auth/verify = %d, want 200", resp.StatusCode)
+	}
+	if resp.Header.Get("X-Kubeport-Workspace") != "team-a" || resp.Header.Get("X-Kubeport-User") == "" {
+		t.Fatalf("missing identity headers: user=%q ws=%q", resp.Header.Get("X-Kubeport-User"), resp.Header.Get("X-Kubeport-Workspace"))
+	}
+
+	// 3. Wrong workspace returns 403.
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?workspace=team-b", westSecret); st != http.StatusForbidden {
+		t.Fatalf("wrong workspace /v1/auth/verify = %d, want 403", st)
+	}
+
+	// 4. Scoped Ed25519 STS JWT succeeds for its workspace and is rejected for another.
+	st, body := postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{
+		"workspace": "team-a",
+		"scope":     "infer:read",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("mint STS token = %d %s", st, body)
+	}
+	var tokResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(body, &tokResp); err != nil || tokResp.AccessToken == "" {
+		t.Fatalf("decode STS token: %v (%s)", err, body)
+	}
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?workspace=team-a", tokResp.AccessToken); st != http.StatusOK {
+		t.Fatalf("STS JWT /v1/auth/verify team-a = %d, want 200", st)
+	}
+	if st, _ := getStatus(t, srv, "/v1/auth/verify?workspace=team-b", tokResp.AccessToken); st != http.StatusForbidden {
+		t.Fatalf("STS JWT /v1/auth/verify team-b = %d, want 403", st)
+	}
+}

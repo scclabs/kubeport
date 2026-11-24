@@ -17,9 +17,12 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,12 +47,8 @@ const (
 // phaseInvalid is the status of an object whose spec cannot be honored.
 const phaseInvalid = "Invalid"
 
-// SSHRouteReconciler allocates an external port for one workload.
-//
-// The gateway config is generated from the set of routes, not from a
-// per-route sidecar: one process owns the listen socket, and every route is a
-// line in its config. That makes the route's status the single source of truth
-// for "how do I reach this box".
+// SSHRouteReconciler allocates an external port for one workload and computes
+// its effective client-IP ACL from workspace NetworkAccessPolicies and route overrides.
 type SSHRouteReconciler struct {
 	client.Client
 	allocMu  sync.Mutex
@@ -61,6 +60,7 @@ func (r *SSHRouteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gatewayv1alpha1.SSHRoute{}).
 		Watches(&gatewayv1alpha1.SSHGateway{}, handler.EnqueueRequestsFromMapFunc(r.routesForGateway)).
+		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.routesForNamespace)).
 		Named("sshroute").
 		Complete(r)
 }
@@ -68,6 +68,22 @@ func (r *SSHRouteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *SSHRouteReconciler) routesForGateway(ctx context.Context, _ client.Object) []reconcile.Request {
 	var list gatewayv1alpha1.SSHRouteList
 	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+func (r *SSHRouteReconciler) routesForNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+	ns := obj.GetNamespace()
+	if ns == "" {
+		return nil
+	}
+	var list gatewayv1alpha1.SSHRouteList
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil
 	}
 	reqs := make([]reconcile.Request, 0, len(list.Items))
@@ -85,7 +101,7 @@ func (r *SSHRouteReconciler) releaseReservationLocked(key types.NamespacedName) 
 	}
 }
 
-// Reconcile allocates a stable public port.
+// Reconcile allocates a stable public port and projects client-IP ACL status.
 func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var route gatewayv1alpha1.SSHRoute
 	if err := r.Get(ctx, req.NamespacedName, &route); err != nil {
@@ -116,6 +132,22 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 	}
 
+	var wsPolicies gatewayv1alpha1.NetworkAccessPolicyList
+	if err := r.List(ctx, &wsPolicies, client.InNamespace(route.Namespace)); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies in %s: %w", route.Namespace, err)
+	}
+	clientIP, err := gatewaypack.CompileGatewayClientIPPolicy(wsPolicies.Items, route.Spec.AllowedCIDRs, route.Spec.DeniedCIDRs)
+	if err != nil {
+		route.Status.Phase = phaseInvalid
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
+			Message: err.Error(), ObservedGeneration: route.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &route, base)
+	}
+	route.Status.EffectiveClientAllowCIDRs = clientIP.AllowCIDRs
+	route.Status.EffectiveClientDenyCIDRs = clientIP.DenyCIDRs
+
 	gw, err := r.gateway(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -130,112 +162,84 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 	}
 
-	// Serialize port allocation across concurrent reconciles and track in-memory
-	// reservations so informer cache lag cannot double-allocate the same port.
 	r.allocMu.Lock()
 	defer r.allocMu.Unlock()
 	if r.reserved == nil {
 		r.reserved = map[int32]types.NamespacedName{}
 	}
 
-	taken, err := r.takenPortsLocked(ctx, &route, low, high)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	port := route.Status.Port
 	if port == 0 {
-		port, err = gatewaypack.AllocatePort(taken, low, high, route.Spec.PublicPort)
+		taken, err := r.takenPorts(ctx, req.NamespacedName)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		for p, owner := range r.reserved {
+			if owner != req.NamespacedName {
+				taken[p] = true
+			}
+		}
+		allocated, err := gatewaypack.AllocatePort(taken, low, high, route.Spec.PublicPort)
 		if err != nil {
 			kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
-				Type: condPort, Status: metav1.ConditionFalse, Reason: "Exhausted",
+				Type: condPort, Status: metav1.ConditionFalse, Reason: "AllocationFailed",
 				Message: err.Error(), ObservedGeneration: route.Generation,
 			})
 			route.Status.Phase = wellknown.PhasePending
 			return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 		}
+		port = allocated
+	}
+	r.reserved[port] = req.NamespacedName
+
+	host := gw.Spec.Host
+	if host == "" {
+		host = gatewaypack.GatewayServiceName + "." + gatewaypack.SSHGatewayNamespace(gw) + ".svc"
+	}
+	if (route.Spec.Protocol == "http" || route.Spec.Protocol == "https") && route.Spec.Hostname != "" {
+		host = route.Spec.Hostname
 	}
 
-	urlHost := gw.Spec.Host
-	if (route.Spec.Protocol == "http" || route.Spec.Protocol == "https") && route.Spec.Hostname != "" {
-		urlHost = route.Spec.Hostname
-	}
+	route.Status.Host = host
 	route.Status.Port = port
-	route.Status.Host = gw.Spec.Host
-	route.Status.URL = gatewaypack.URL(urlHost, port, route.Spec.Protocol)
+	route.Status.URL = gatewaypack.URL(host, port, route.Spec.Protocol)
 	route.Status.Phase = wellknown.PhaseRunning
 	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
-		Type: condPort, Status: metav1.ConditionTrue, Reason: "Allocated",
-		Message: fmt.Sprintf("%s -> %s/%s:%d", route.Status.URL, gatewaypack.TargetNamespace(&route),
-			gatewaypack.TargetService(&route), gatewaypack.TargetPort(&route)),
-		ObservedGeneration: route.Generation,
+		Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
+		Message: "route spec is valid", ObservedGeneration: route.Generation,
 	})
 	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
-		Type: condGateway, Status: condStatus(gw.Status.Phase == wellknown.PhaseRunning),
-		Reason: "Observed", Message: "gateway is " + gw.Status.Phase, ObservedGeneration: route.Generation,
+		Type: condPort, Status: metav1.ConditionTrue, Reason: "Allocated",
+		Message: fmt.Sprintf("allocated %s:%d", host, port), ObservedGeneration: route.Generation,
 	})
-	if err := r.writeStatus(ctx, &route, base); err != nil {
-		return ctrl.Result{}, err
-	}
-	r.releaseReservationLocked(req.NamespacedName)
-	r.reserved[port] = req.NamespacedName
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 }
 
-// gateway resolves the cluster gateway, defaulting the host when none exists.
 func (r *SSHRouteReconciler) gateway(ctx context.Context) (*gatewayv1alpha1.SSHGateway, error) {
-	var gw gatewayv1alpha1.SSHGateway
-	err := r.Get(ctx, client.ObjectKey{Name: "default"}, &gw)
-	if apierrors.IsNotFound(err) {
-		// Without an SSHGateway object the routes still get ports; they just
-		// report the generic host, which is what a single-node dev cluster
-		// needs.
-		return &gatewayv1alpha1.SSHGateway{Spec: gatewayv1alpha1.SSHGatewaySpec{Host: "localhost"}}, nil
+	var list gatewayv1alpha1.SSHGatewayList
+	if err := r.List(ctx, &list); err != nil {
+		return nil, fmt.Errorf("list sshgateways: %w", err)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("get ssh gateway: %w", err)
+	if len(list.Items) == 0 {
+		return &gatewayv1alpha1.SSHGateway{}, nil
 	}
-	return &gw, nil
+	return &list.Items[0], nil
 }
 
-// takenPortsLocked collects every port held by another live route or reserved
-// in-memory by a recent allocation whose status patch may not yet be in the cache.
-func (r *SSHRouteReconciler) takenPortsLocked(ctx context.Context, self *gatewayv1alpha1.SSHRoute, low, high int32) (map[int32]bool, error) {
+func (r *SSHRouteReconciler) takenPorts(ctx context.Context, self types.NamespacedName) (map[int32]bool, error) {
 	var list gatewayv1alpha1.SSHRouteList
 	if err := r.List(ctx, &list); err != nil {
-		return nil, fmt.Errorf("list ssh routes: %w", err)
+		return nil, fmt.Errorf("list sshroutes: %w", err)
 	}
-	selfKey := client.ObjectKeyFromObject(self)
-	liveKeys := make(map[types.NamespacedName]bool, len(list.Items))
-	taken := make(map[int32]bool, len(list.Items)+len(r.reserved))
+	taken := map[int32]bool{}
 	for i := range list.Items {
-		other := &list.Items[i]
-		otherKey := client.ObjectKeyFromObject(other)
-		if other.DeletionTimestamp == nil {
-			liveKeys[otherKey] = true
-		}
-		if otherKey == selfKey {
+		rt := &list.Items[i]
+		if client.ObjectKeyFromObject(rt) == self || !rt.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if other.DeletionTimestamp != nil || other.Status.Phase == phaseInvalid {
-			continue
+		if rt.Status.Port > 0 {
+			taken[rt.Status.Port] = true
 		}
-		if p := other.Status.Port; p > 0 {
-			taken[p] = true
-		} else if p := other.Spec.PublicPort; p >= low && p <= high {
-			// A valid requested-but-unallocated port is reserved so concurrent
-			// auto-allocations do not steal it before this route reconciles.
-			taken[p] = true
-		}
-	}
-	for port, owner := range r.reserved {
-		if owner == selfKey {
-			continue
-		}
-		if !liveKeys[owner] {
-			delete(r.reserved, port)
-			continue
-		}
-		taken[port] = true
 	}
 	return taken, nil
 }
@@ -248,14 +252,8 @@ func (r *SSHRouteReconciler) writeStatus(ctx context.Context, route, base *gatew
 	return nil
 }
 
-func condStatus(ok bool) metav1.ConditionStatus {
-	if ok {
-		return metav1.ConditionTrue
-	}
-	return metav1.ConditionFalse
-}
-
-// SSHGatewayReconciler maintains the cluster gateway workload.
+// SSHGatewayReconciler maintains the cluster SSH gateway Service (with source-IP
+// preservation), its hot-reloaded client-IP ACL ConfigMap, and gateway status.
 type SSHGatewayReconciler struct {
 	client.Client
 }
@@ -266,12 +264,14 @@ func (r *SSHGatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&gatewayv1alpha1.SSHGateway{}).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.Service{}).
-		Watches(&gatewayv1alpha1.SSHRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
+		Owns(&corev1.ConfigMap{}).
+		Watches(&gatewayv1alpha1.SSHRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForAny)).
+		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForAny)).
 		Named("sshgateway").
 		Complete(r)
 }
 
-func (r *SSHGatewayReconciler) gatewaysForRoute(ctx context.Context, _ client.Object) []reconcile.Request {
+func (r *SSHGatewayReconciler) gatewaysForAny(ctx context.Context, _ client.Object) []reconcile.Request {
 	var list gatewayv1alpha1.SSHGatewayList
 	if err := r.List(ctx, &list); err != nil {
 		return nil
@@ -283,7 +283,8 @@ func (r *SSHGatewayReconciler) gatewaysForRoute(ctx context.Context, _ client.Ob
 	return reqs
 }
 
-// Reconcile ensures the gateway pod and its service exist.
+// Reconcile validates the SSHGateway, ensures its entry Service and client-IP ACL
+// ConfigMap exist, and reports allocation status.
 func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var gw gatewayv1alpha1.SSHGateway
 	if err := r.Get(ctx, req.NamespacedName, &gw); err != nil {
@@ -291,19 +292,122 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	base := gw.DeepCopy()
 
-	if gw.Spec.Host == "" {
+	if err := gatewaypack.ValidateSSHGateway(&gw); err != nil {
 		gw.Status.Phase = phaseInvalid
 		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
-			Message: "spec.host is required", ObservedGeneration: gw.Generation,
+			Message: err.Error(), ObservedGeneration: gw.Generation,
 		})
 		return ctrl.Result{}, r.writeStatus(ctx, &gw, base)
 	}
+
+	if err := r.syncService(ctx, gatewaypack.BuildSSHGatewayService(&gw)); err != nil {
+		if apierrors.IsNotFound(err) {
+			return r.markNamespacePending(ctx, &gw, base, gatewaypack.SSHGatewayNamespace(&gw))
+		}
+		return ctrl.Result{}, err
+	}
+
+	var routes gatewayv1alpha1.SSHRouteList
+	if err := r.List(ctx, &routes); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list ssh routes: %w", err)
+	}
+	var allPolicies gatewayv1alpha1.NetworkAccessPolicyList
+	if err := r.List(ctx, &allPolicies); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies: %w", err)
+	}
+	byWS := map[string][]gatewayv1alpha1.NetworkAccessPolicy{}
+	for i := range allPolicies.Items {
+		p := allPolicies.Items[i]
+		ws := p.Spec.Workspace
+		if ws == "" {
+			ws = p.Namespace
+		}
+		byWS[ws] = append(byWS[ws], p)
+	}
+	aclCM := gatewaypack.BuildSSHGatewayACLConfigMap(&gw, routes.Items, byWS)
+	if err := r.syncConfigMap(ctx, aclCM); err != nil {
+		if apierrors.IsNotFound(err) {
+			return r.markNamespacePending(ctx, &gw, base, aclCM.Namespace)
+		}
+		return ctrl.Result{}, err
+	}
+	gw.Status.ACLConfigMap = aclCM.Namespace + "/" + aclCM.Name
 
 	if err := r.ComputeGatewayStatus(ctx, &gw); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.writeStatus(ctx, &gw, base)
+}
+
+func (r *SSHGatewayReconciler) markNamespacePending(
+	ctx context.Context,
+	gw, base *gatewayv1alpha1.SSHGateway,
+	ns string,
+) (ctrl.Result, error) {
+	gw.Status.Phase = wellknown.PhasePending
+	kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+		Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
+		Message: "ssh gateway spec is valid", ObservedGeneration: gw.Generation,
+	})
+	kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+		Type: condGateway, Status: metav1.ConditionFalse, Reason: "NamespaceNotFound",
+		Message:            fmt.Sprintf("target namespace %q does not exist yet", ns),
+		ObservedGeneration: gw.Generation,
+	})
+	if err := r.writeStatus(ctx, gw, base); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+}
+
+func (r *SSHGatewayReconciler) syncService(ctx context.Context, desired *corev1.Service) error {
+	var cur corev1.Service
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
+	if apierrors.IsNotFound(err) {
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create sshgateway service %s/%s: %w", desired.Namespace, desired.Name, err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get sshgateway service %s/%s: %w", desired.Namespace, desired.Name, err)
+	}
+	// Preserve cluster-assigned ClusterIP while syncing gateway exposure settings.
+	desired.Spec.ClusterIP = cur.Spec.ClusterIP
+	desired.Spec.ClusterIPs = cur.Spec.ClusterIPs
+	if apiequality.Semantic.DeepEqual(cur.Spec, desired.Spec) && maps.Equal(cur.Labels, desired.Labels) {
+		return nil
+	}
+	cur.Spec = desired.Spec
+	cur.Labels = desired.Labels
+	if err := r.Update(ctx, &cur); err != nil {
+		return fmt.Errorf("update sshgateway service %s/%s: %w", cur.Namespace, cur.Name, err)
+	}
+	return nil
+}
+
+func (r *SSHGatewayReconciler) syncConfigMap(ctx context.Context, desired *corev1.ConfigMap) error {
+	var cur corev1.ConfigMap
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
+	if apierrors.IsNotFound(err) {
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create sshgateway acl configmap %s/%s: %w", desired.Namespace, desired.Name, err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get sshgateway acl configmap %s/%s: %w", desired.Namespace, desired.Name, err)
+	}
+	if maps.Equal(cur.Data, desired.Data) && maps.Equal(cur.Labels, desired.Labels) {
+		return nil
+	}
+	cur.Data = desired.Data
+	cur.Labels = desired.Labels
+	if err := r.Update(ctx, &cur); err != nil {
+		return fmt.Errorf("update sshgateway acl configmap %s/%s: %w", cur.Namespace, cur.Name, err)
+	}
+	return nil
 }
 
 // ComputeGatewayStatus recomputes allocation counters and the phase.
@@ -320,6 +424,10 @@ func (r *SSHGatewayReconciler) ComputeGatewayStatus(ctx context.Context, gw *gat
 	}
 	gw.Status.AllocatedPorts = allocated
 	gw.Status.Phase = wellknown.PhaseRunning
+	kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+		Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
+		Message: "ssh gateway spec is valid", ObservedGeneration: gw.Generation,
+	})
 	kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 		Type: condGateway, Status: metav1.ConditionTrue, Reason: "Serving",
 		Message:            fmt.Sprintf("%d routes on %s:%d", allocated, gw.Spec.Host, r.listenPort(gw)),

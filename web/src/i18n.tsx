@@ -137,7 +137,7 @@ const MESSAGES = {
   "nav.group.storage": { zh: "存储挂载", en: "Storage Mounts" },
   "nav.group.resourcegroups": { zh: "资源组", en: "Resource Groups" },
   "nav.group.gateway": { zh: "SSH 网关", en: "SSH Gateway" },
-  "nav.group.ingress": { zh: "Ingress / 网关", en: "Ingress & Gateway" },
+  "nav.group.httpgateway": { zh: "HTTP 网关", en: "HTTP Gateway" },
 
   // Architecture Layer Badges
   "layer.l1Short": { zh: "单集群", en: "Single-Cluster" },
@@ -901,7 +901,7 @@ const RESOURCE_LABELS: Record<string, { zh: string; en: string }> = {
   sshgateways: { zh: "SSH 网关", en: "SSH gateways" },
   sshroutes: { zh: "SSH 路由", en: "SSH routes" },
   httpgateways: { zh: "HTTP 网关", en: "HTTP Gateways" },
-  ingressroutes: { zh: "Ingress 路由", en: "Ingress Routes" },
+  gatewayroutes: { zh: "HTTP 路由", en: "Gateway Routes" },
   networkaccesspolicies: { zh: "网络访问黑白名单", en: "Network Access Lists" },
   usagerecords: { zh: "用量流水", en: "Usage records" },
 };

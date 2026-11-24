@@ -56,6 +56,12 @@ spec:
           spec:
             description: SSHRouteSpec maps one external port to one workload target.
             properties:
+              allowedCIDRs:
+                description: AllowedCIDRs restricts incoming client IPs for this route
+                  (intersected with workspace NetworkAccessPolicy).
+                items:
+                  type: string
+                type: array
               authMode:
                 default: public-key
                 description: AuthMode is public-key | token | none.
@@ -64,6 +70,12 @@ spec:
                 - token
                 - none
                 type: string
+              deniedCIDRs:
+                description: DeniedCIDRs blocks incoming client IPs for this route
+                  (merged with workspace NetworkAccessPolicy, deny overrides allow).
+                items:
+                  type: string
+                type: array
               hostname:
                 description: Hostname is the requested DNS name on the gateway (HTTP
                   routes only).
@@ -168,6 +180,18 @@ spec:
                   - status
                   - type
                   type: object
+                type: array
+              effectiveClientAllowCIDRs:
+                description: EffectiveClientAllowCIDRs reports the merged client-IP
+                  allowlist enforced at SSHGateway.
+                items:
+                  type: string
+                type: array
+              effectiveClientDenyCIDRs:
+                description: EffectiveClientDenyCIDRs reports the merged client-IP
+                  blocklist enforced at SSHGateway.
+                items:
+                  type: string
                 type: array
               host:
                 description: Host / Port are the coordinates clients connect to.

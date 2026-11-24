@@ -41,6 +41,7 @@ func (s *Server) Routes() server.Routes {
 		OpenAPI:      api.Handler(),
 		Whoami:       s.WhoamiHandler,
 		AuthMethods:  s.AuthMethodsHandler,
+		AuthVerify:   s.AuthVerifyHandler,
 		Login:        s.LoginHandler,
 		Logout:       s.LogoutHandler,
 		OIDCStart:    s.OIDCStartHandler,

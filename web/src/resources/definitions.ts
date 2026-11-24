@@ -25,7 +25,7 @@ export const CATEGORIES: Array<{
   { id: "experiments", label: "Experimental", subtitle: "reinforcement learning, ai sandboxes", beta: true },
   { id: "assets", label: "Assets", subtitle: "image registry, models, datasets, storage" },
   { id: "resources", label: "Resources", subtitle: "queues, resource groups, workspaces" },
-  { id: "network", label: "Network", subtitle: "ssh gateway, ingress / http gateway, network access lists" },
+  { id: "network", label: "Network", subtitle: "ssh gateway, http gateway api, network access lists" },
   { id: "management", label: "Management", subtitle: "workspaces, users, metering, global config" },
 ];
 
@@ -88,11 +88,11 @@ export const RESOURCE_TAB_GROUPS: ResourceTabGroup[] = [
     tabs: ["sshgateways", "sshroutes", "sshkeys"],
   },
   {
-    id: "ingress",
+    id: "httpgateway",
     category: "network",
-    visualId: "ingressroutes",
-    defaultTab: "ingressroutes",
-    tabs: ["ingressroutes", "httpgateways"],
+    visualId: "gatewayroutes",
+    defaultTab: "gatewayroutes",
+    tabs: ["gatewayroutes", "httpgateways"],
   },
 ];
 
@@ -1276,13 +1276,30 @@ export const RESOURCES: ResourceDef[] = [
     label: "SSH gateways",
     category: "network",
     namespaced: false,
-    description: "Cluster ingress bastion exposing SSH and file transfer to DevBoxes and workloads.",
+    description: "Cluster SSH bastion exposing DevBoxes and workloads with client source-IP preservation.",
     columns: [
       { label: "Host / Port", mono: true, value: (o) => `${str(o, "spec.host")}:${str(o, "spec.listenPort")}` },
       { label: "Port range", mono: true, value: (o) => str(o, "spec.portRange") },
     ],
     fields: [
       { path: "host", label: "External host", type: "text", required: true, placeholder: "ssh.dev1.bz1.paratera.com" },
+      {
+        path: "serviceType",
+        label: "Service type",
+        type: "select",
+        defaultValue: "LoadBalancer",
+        options: ["LoadBalancer", "NodePort", "ClusterIP"],
+      },
+      {
+        path: "externalTrafficPolicy",
+        label: "External traffic policy",
+        type: "select",
+        defaultValue: "Local",
+        options: ["Local", "Cluster"],
+        help: "Local preserves real client source IPs for workspace ACL enforcement.",
+      },
+      { path: "loadBalancerSourceRanges", label: "LoadBalancer source ranges (CSV)", type: "csv", placeholder: "203.0.113.0/24" },
+      { path: "proxyProtocol", label: "PROXY protocol v2", type: "boolean", defaultValue: false },
       { path: "listenPort", label: "Listen port", type: "number", defaultValue: 22 },
       { path: "portRange", label: "Public port range", type: "text", defaultValue: "30000-40000" },
       { path: "hostKeySecretRef", label: "Host key secret ref", type: "text" },
@@ -1298,7 +1315,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "network",
     namespaced: true,
     specWorkspace: true,
-    description: "Per-workload SSH / TCP / HTTP ingress routes bound through an SSHGateway.",
+    description: "Per-workload SSH / TCP routes bound through an SSHGateway with optional client-IP ACLs.",
     columns: [
       { label: "Target", mono: true, value: (o) => `${str(o, "spec.targetKind")}/${str(o, "spec.targetName")}:${str(o, "spec.targetPort")}` },
       { label: "Protocol / Auth", mono: true, value: (o) => `${str(o, "spec.protocol")} · ${str(o, "spec.authMode")}` },
@@ -1325,6 +1342,8 @@ export const RESOURCES: ResourceDef[] = [
       },
       { path: "hostname", label: "Hostname (optional)", type: "text", placeholder: "app.dev1.example.com" },
       { path: "publicPort", label: "Public port (optional)", type: "number" },
+      { path: "allowedCIDRs", label: "Client allow CIDRs (CSV)", type: "csv", placeholder: "203.0.113.0/24" },
+      { path: "deniedCIDRs", label: "Client deny CIDRs (CSV)", type: "csv", placeholder: "203.0.113.99/32" },
     ],
   },
   {
@@ -1335,33 +1354,30 @@ export const RESOURCES: ResourceDef[] = [
     label: "HTTP gateways",
     category: "network",
     namespaced: false,
-    description: "Cluster-wide L7 HTTP/HTTPS entry point backed by Kubernetes Ingress or Gateway API.",
+    description: "Cluster-wide L7 HTTP/HTTPS entry point backed exclusively by Kubernetes Gateway API.",
     columns: [
-      { label: "Driver", mono: true, value: (o) => str(o, "spec.driver") },
-      {
-        label: "Class",
-        mono: true,
-        value: (o) =>
-          str(o, "spec.driver") === "GatewayAPI"
-            ? str(o, "spec.gatewayClassName")
-            : str(o, "spec.ingressClassName"),
-      },
+      { label: "Class", mono: true, value: (o) => str(o, "spec.gatewayClassName") },
       { label: "Base domain", mono: true, value: (o) => str(o, "spec.baseDomain") },
       { label: "Routes", mono: true, value: (o) => String(numVal(o, "status.attachedRoutes")) },
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", placeholder: "Cluster L7 Gateway" },
-      {
-        path: "driver",
-        label: "Driver",
-        type: "select",
-        required: true,
-        defaultValue: "Ingress",
-        options: ["Ingress", "GatewayAPI"],
-      },
-      { path: "ingressClassName", label: "IngressClass (optional)", type: "text", placeholder: "nginx" },
-      { path: "gatewayClassName", label: "GatewayClass (optional)", type: "text", placeholder: "cilium" },
+      { path: "gatewayClassName", label: "GatewayClass", type: "text", required: true, defaultValue: "cilium", placeholder: "cilium" },
       { path: "namespace", label: "Gateway namespace (optional)", type: "text", placeholder: "kubeport-system" },
+      {
+        path: "dataPlaneNamespace",
+        label: "Data-plane namespace (optional)",
+        type: "text",
+        placeholder: "envoy-gateway-system",
+        help: "Namespace where gateway proxy pods run; auto-allowed in workspace ingress policies.",
+      },
+      {
+        path: "policyDialect",
+        label: "Policy dialect",
+        type: "select",
+        defaultValue: "Auto",
+        options: ["Auto", "EnvoyGateway", "Cilium", "Annotations"],
+      },
       { path: "baseDomain", label: "Base domain (optional)", type: "text", placeholder: "apps.cluster.example.com" },
       { path: "httpPort", label: "HTTP port", type: "number", defaultValue: 80 },
       { path: "httpsPort", label: "HTTPS port", type: "number", defaultValue: 443 },
@@ -1376,22 +1392,22 @@ export const RESOURCES: ResourceDef[] = [
     ],
   },
   {
-    id: "ingressroutes",
-    kind: "IngressRoute",
-    singular: "ingressroute",
+    id: "gatewayroutes",
+    kind: "GatewayRoute",
+    singular: "gatewayroute",
     apiVersion: "gateway.scclabs.dev/v1alpha1",
-    label: "Ingress routes",
+    label: "Gateway routes",
     category: "network",
     namespaced: true,
     specWorkspace: true,
-    description: "Workspace-scoped HTTP/HTTPS route compiled into Kubernetes Ingress or Gateway API HTTPRoute.",
+    description: "Workspace-scoped HTTP/HTTPS route compiled into a Kubernetes Gateway API HTTPRoute and edge SecurityPolicy.",
     columns: [
       {
-        label: "Driver",
+        label: "Gateway",
         mono: true,
         value: (o) => {
-          const eff = str(o, "status.effectiveDriver");
-          return eff !== "—" ? eff : str(o, "spec.driver");
+          const gw = str(o, "spec.gatewayRef");
+          return gw !== "—" ? gw : "default";
         },
       },
       {
@@ -1417,7 +1433,7 @@ export const RESOURCES: ResourceDef[] = [
         mono: true,
         value: (o) => {
           const auth = str(o, "spec.authMode");
-          const tls = boolVal(o, "spec.tlsEnabled") || str(o, "spec.tlsSecretName") !== "—";
+          const tls = boolVal(o, "spec.tlsEnabled");
           return `${auth !== "—" ? auth : "none"} · ${tls ? "HTTPS" : "HTTP"}`;
         },
       },
@@ -1429,13 +1445,7 @@ export const RESOURCES: ResourceDef[] = [
     fields: [
       { path: "displayName", label: "Display name", type: "text", placeholder: "Qwen Serving API" },
       { path: "gatewayRef", label: "HTTP gateway (optional)", type: "lookup", lookup: "httpgateways" },
-      {
-        path: "driver",
-        label: "Driver",
-        type: "select",
-        defaultValue: "Auto",
-        options: ["Auto", "Ingress", "GatewayAPI"],
-      },
+      { path: "sectionName", label: "Section name (optional)", type: "text", placeholder: "https" },
       { path: "host", label: "Hostname (optional)", type: "text", placeholder: "qwen.team-a.example.com" },
       { path: "path", label: "Path", type: "text", defaultValue: "/" },
       {
@@ -1455,9 +1465,7 @@ export const RESOURCES: ResourceDef[] = [
       },
       { path: "targetName", label: "Target name", type: "text", required: true, placeholder: "qwen-serving" },
       { path: "targetPort", label: "Target port (optional)", type: "number", placeholder: "8000" },
-      { path: "ingressClassName", label: "IngressClass (optional)", type: "text", placeholder: "nginx" },
       { path: "tlsEnabled", label: "Enable TLS (HTTPS)", type: "boolean", defaultValue: false },
-      { path: "tlsSecretName", label: "TLS secret name (optional)", type: "text", placeholder: "route-tls" },
       {
         path: "authMode",
         label: "Auth mode",
@@ -1465,6 +1473,8 @@ export const RESOURCES: ResourceDef[] = [
         defaultValue: "none",
         options: ["none", "sts-jwt", "api-key"],
       },
+      { path: "allowedCIDRs", label: "Client allow CIDRs (CSV)", type: "csv", placeholder: "203.0.113.0/24" },
+      { path: "deniedCIDRs", label: "Client deny CIDRs (CSV)", type: "csv", placeholder: "203.0.113.99/32" },
       { path: "disabled", label: "Start disabled", type: "boolean", defaultValue: false },
     ],
   },
@@ -1477,7 +1487,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "network",
     namespaced: true,
     specWorkspace: true,
-    description: "Workspace-scoped network access allowlist and blocklist rules compiled into Kubernetes NetworkPolicy.",
+    description: "Workspace-scoped network allowlists and blocklists enforced via Cilium / NetworkPolicy and gateway client-IP ACLs.",
     columns: [
       { label: "Mode", mono: true, value: (o) => str(o, "spec.mode") },
       {
@@ -1487,6 +1497,11 @@ export const RESOURCES: ResourceDef[] = [
           const d = str(o, "spec.direction");
           return d !== "—" ? d : "Egress";
         },
+      },
+      {
+        label: "Engine",
+        mono: true,
+        value: (o) => str(o, "status.engine"),
       },
       {
         label: "Targets",
@@ -1508,7 +1523,6 @@ export const RESOURCES: ResourceDef[] = [
         label: "Ports",
         mono: true,
         value: (o) => {
-          if (String(getPath(o, "spec.mode") ?? "") === "Blocklist") return "All";
           const ports = Array.isArray(getPath(o, "spec.ports"))
             ? (getPath(o, "spec.ports") as unknown[]).map(String).filter(Boolean)
             : [];
@@ -1523,12 +1537,13 @@ export const RESOURCES: ResourceDef[] = [
         value: (o) => {
           if (boolVal(o, "spec.disabled")) return "—";
           const cidrs = numVal(o, "status.effectiveCIDRCount");
-          const domains = numVal(o, "status.unenforcedDomainCount");
-          if (cidrs === 0 && domains === 0) return "—";
-          if (domains > 0) {
-            return cidrs > 0 ? `${cidrs} CIDR + ${domains} L7` : `${domains} L7`;
-          }
-          return `${cidrs} CIDR`;
+          const effDomains = numVal(o, "status.effectiveDomainCount");
+          const unDomains = numVal(o, "status.unenforcedDomainCount");
+          const parts: string[] = [];
+          if (cidrs > 0) parts.push(`${cidrs} CIDR`);
+          if (effDomains > 0) parts.push(`${effDomains} FQDN`);
+          if (unDomains > 0) parts.push(`${unDomains} L7*`);
+          return parts.length > 0 ? parts.join(" + ") : "—";
         },
       },
     ],
@@ -1555,6 +1570,14 @@ export const RESOURCES: ResourceDef[] = [
         options: ["Egress", "Ingress", "Both"],
       },
       {
+        path: "scope",
+        label: "Enforcement scope",
+        type: "select",
+        defaultValue: "All",
+        options: ["All", "Pod", "Gateway"],
+        help: "For Ingress rules: All enforces on pods + SSH/HTTP gateways; Gateway enforces client-IP ACLs at gateways only.",
+      },
+      {
         path: "cidrs",
         label: "IP / CIDR list (CSV)",
         type: "csv",
@@ -1566,14 +1589,14 @@ export const RESOURCES: ResourceDef[] = [
         label: "Domains (CSV)",
         type: "csv",
         placeholder: "pypi.org, *.huggingface.co",
-        help: "Optional domain patterns recorded for L7/FQDN gateways (L3 NetworkPolicy enforces CIDRs).",
+        help: "Enforced natively via CiliumNetworkPolicy toFQDNs on Egress Allowlists when Cilium is installed.",
       },
       {
         path: "ports",
         label: "Ports (CSV ints)",
         type: "intcsv",
         placeholder: "80, 443",
-        help: "Allowlist mode only. Leave empty to allow all ports.",
+        help: "Optional destination ports (Blocklist port filtering requires Cilium).",
       },
       { path: "protocol", label: "Protocol", type: "select", defaultValue: "TCP", options: ["TCP", "UDP", "All"] },
       { path: "description", label: "Description", type: "text", placeholder: "Allow outbound access to approved registries" },

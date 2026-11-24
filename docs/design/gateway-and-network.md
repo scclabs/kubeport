@@ -93,17 +93,32 @@ sequenceDiagram
    - `sshpiperd` 的 YAML 插件在**每次新连接建立时动态读取挂载的 `sshpiperd.yaml`**；通过挂载 Secret/ConfigMap（不使用 `subPath` 以保留 Kubelet 原子符号链接刷新）在数秒内无损生效，存量活跃 SSH 长连接零闪断；
    - 若特殊内网环境启用兼容 `PortPool` 模式，**严禁在分散的 `SSHRouteReconciler` 中并发 `List` 挑端口（会引发 TOCTOU 双发撞端口竞态）**，统一收口至单一 `SSHGatewayReconciler` 在 `SSHGateway.status.portBindings` 中经 `resourceVersion` 乐观并发锁原子分配后再回写 `SSHRoute`。
 
-## 3. 七层 HTTP/HTTPS 路由设计（[Gateway API](https://gateway-api.sigs.k8s.io/) / Ingress 双模适配）
+## 3. 七层 HTTP/HTTPS 路由设计（仅支持 [Kubernetes Gateway API](https://gateway-api.sigs.k8s.io/)）
 
-通过控制器启动参数 `--http-driver=gateway-api|ingress`（默认推荐标准 [`HTTPRoute`](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/)）为两类计算负载自动编排南北向七层入口：
+KubePort 全面放弃传统 Kubernetes `networking.k8s.io/v1` `Ingress`，统一通过集群级 `HTTPGateway` 与工作空间级 `GatewayRoute`（CRD 简称 `gwrt`）编排标准 [`gateway.networking.k8s.io/v1`](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/) `Gateway` 与 `HTTPRoute`；并在集群安装了 [Envoy Gateway](https://gateway.envoyproxy.io/) 时通过 `RESTMapper` 自动生成 `gateway.envoyproxy.io/v1alpha1` `SecurityPolicy` 下发客户端源 IP 授权、JWKS 离线验签与外部鉴权：
 
 | 业务场景 | 路由匹配规则与主机名模板 | 鉴权与流量治理机制 |
 | :--- | :--- | :--- |
-| **推理服务外部高并发访问** (`InferService`) | `https://{svc}-{ws}.{inferDomain}/v1/*` | 边缘网关本地缓存 `GET /v1/.well-known/jwks.json`，**零中心库依赖离线验签** 15 分钟 Ed25519 STS JWT 或租户推理密钥；Canary 阶段按 [`HTTPRoute` Traffic Splitting](https://gateway-api.sigs.k8s.io/guides/user-guides/traffic-splitting/) 自动配置 `{svc}-stable`（权重 `100 - w`）与 `{svc}-canary`（权重 `w`），并开启 SSE 流式长超时（`requestTimeout: 600s`、禁用响应缓冲） |
-| **推理服务账号保护 Web UI** (`InferService`) | `https://ui-{svc}-{ws}.{inferDomain}/*` | 边缘校验短效 Ed25519 STS JWT（或 `extAuthz` / `forwardAuth` 会话校验），仅具备该 `Workspace` `viewer+` 角色成员可访问 |
-| **开发机交互式端口预览与 Web 终端** (`DevBox.spec.extraPorts`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 强制要求携带针对该 `DevBox` 签发的 15 分钟 Ed25519 STS JWT（离线验签）或同租户 OIDC 会话并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
+| **推理服务外部高并发访问** (`InferService`) | `https://{svc}-{ws}.{inferDomain}/v1/*` | 边缘网关通过 `SecurityPolicy`（`jwt`）本地缓存 `GET /v1/.well-known/jwks.json`，**零中心库依赖离线验签** 15 分钟 Ed25519 STS JWT 或租户推理密钥；Canary 阶段按 [`HTTPRoute` Traffic Splitting](https://gateway-api.sigs.k8s.io/guides/user-guides/traffic-splitting/) 自动配置权重切分，并支持 SSE 流式长超时 |
+| **推理服务账号保护 Web UI** (`InferService`) | `https://ui-{svc}-{ws}.{inferDomain}/*` | 边缘通过 `SecurityPolicy`（`extAuth`）调用 `kp-apiserver` 的 `GET/POST /v1/auth/verify?workspace={ws}`（支持 API Key、会话令牌与 STS JWT 校验及工作空间成员权限验证），仅具备该 `Workspace` 成员角色的用户可访问 |
+| **开发机交互式端口预览与 Web 终端** (`DevBox.spec.extraPorts`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 通过 `GatewayRoute`（`authMode: sts-jwt|api-key`）配合 `SecurityPolicy` 实现客户端 IP ACL + 身份认证（`api-key` 模式经 `/v1/auth/verify` 兼容 API Key、会话令牌与 STS JWT），并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
 
-> **边缘数据面离线验签与解耦原则**：集群内 Edge SSH Gateway、Envoy/Gateway API 推理网关与 `kp-o11y-gateway` 均通过定期同步缓存 `kp-apiserver` 的 `GET /.well-known/jwks.json` 在边缘完成 Ed25519 离线验签，大带宽数据流量直达边缘不经过控制面 API Server；控制面维护重启均不影响线上推理与开发机交互。
+> **边缘数据面离线验签与解耦原则**：集群内 Edge SSH Gateway、Envoy/Gateway API 推理网关与 `kp-o11y-gateway` 均通过定期同步缓存 `kp-apiserver` 的 `GET /.well-known/jwks.json` 在边缘完成 Ed25519 离线验签（会话/API Key 场景可按需调用轻量无状态 `/v1/auth/verify`），大带宽数据流量直达边缘不经过控制面 API Server；控制面维护重启均不影响线上推理与开发机交互。
+
+### 3.1 统一网络访问控制（单一策略，多目标下发）
+
+工作空间管理员仅需维护 `NetworkAccessPolicy`（支持 `direction: Egress|Ingress|Both` 与入站生效范围 `scope: All|Pod|Gateway`），控制器按集群能力自动编译到对应执行平面，避免 CNI 与网关规则割裂：
+
+1. **Pod 东西向与出站层（Cilium 优先，标准 `NetworkPolicy` 诚实降级）**：
+   - `WorkspaceReconciler` 在初始化命名空间时自动创建基线入站隔离 `NetworkPolicy`（`kp-ws-baseline-ingress`），默认仅放行同空间 Pod、`kubeport-system` 与带 `gateway.scclabs.dev/data-plane=true` 标签的网关 Pod，零配置封堵跨工作空间横向探测；
+   - `NetworkAccessPolicyReconciler` 通过 `RESTMapper` 自动探测 `cilium.io/v2` `CiliumNetworkPolicy`：
+     - **Cilium 引擎**：原生编译 L7 `toFQDNs`（自动放行 CoreDNS 53 端口并启用 DNS 代理）、端口级 `egressDeny`/`ingressDeny`，并默认阻断云元数据 SSRF 地址 `169.254.169.254/32`；
+     - **标准 `NetworkPolicy` 降级**：动态注入已注册 `HTTPGateway`/`SSHGateway` 的数据面 Pod 放行规则（避免开启入站白名单后自断网关流量），并在 `status.conditions` 如实上报 `DomainsRequireCilium` / `PortBlocklistRequiresCilium` / `PartiallyEnforced`（绝不静默假装生效）。
+2. **七层 HTTP 网关真实客户端源 IP 管控**：
+   - `GatewayRouteReconciler` 监听同空间 `NetworkAccessPolicy`（`Ingress`/`Both` 且 `scope` 为 `All` 或 `Gateway`），将其与路由自身 `allowedCIDRs`/`deniedCIDRs` 求交集（黑名单始终优先），投影到 `HTTPRoute` 注解与 Envoy Gateway `SecurityPolicy.spec.authorization.rules`（`principal.clientCIDRs`）。
+3. **四层 SSH 网关源 IP 保留与客户端 ACL**：
+   - `SSHGatewayReconciler` 维护入口 `Service`（默认 `externalTrafficPolicy: Local` 保留客户端真实源 IP，支持 `loadBalancerSourceRanges` 与 `proxyProtocol`）及 `kp-ssh-gateway-acl` ConfigMap（`acl.json`）；
+   - `SSHRouteReconciler` 合并工作空间 `NetworkAccessPolicy` 与路由 `allowedCIDRs`/`deniedCIDRs`，写入 `status.effectiveClientAllowCIDRs` / `status.effectiveClientDenyCIDRs` 供数据面读取执行。
 
 ## 4. 在线文件传输引擎详细设计（合入 `wutz/fileserver` -> `cmd/kp-fileagent`）
 

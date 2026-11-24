@@ -133,11 +133,10 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "gateway":
     case "sshgateways":
     case "sshroutes":
-    case "gatewayroutes":
     case "routes":
       return { color: "teal", glyph: <GlobeGlyph /> };
-    case "ingress":
-    case "ingressroutes":
+    case "httpgateway":
+    case "gatewayroutes":
     case "httpgateways":
       return { color: "indigo", glyph: <RouteSplitGlyph /> };
     case "settings":

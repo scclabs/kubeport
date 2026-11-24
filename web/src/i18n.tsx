@@ -700,6 +700,14 @@ const MESSAGES = {
     zh: "公开定价渠道同步完成（{source} · 更新 {updated} 项 / 保留 {skipped} 项）",
     en: "Market pricing synced ({source} · {updated} updated / {skipped} kept)",
   },
+  "pricing.syncErrorToast": {
+    zh: "参考价同步存在写入失败（成功 {updated} 项，失败 {errors} 项）",
+    en: "Reference price sync had write failures ({updated} updated, {errors} failed)",
+  },
+  "pricing.syncReportErrorTitle": {
+    zh: "参考价同步存在写入失败（{source} · 更新 {updated} 项 / 保留 {skipped} 项 / 失败 {errors} 项）",
+    en: "Reference price sync had write failures ({source} · {updated} updated / {skipped} kept / {errors} failed)",
+  },
   "pricing.sourceMarket": { zh: "公开市场", en: "Public Market" },
   "pricing.sourceCustom": { zh: "自定义源", en: "Custom Feed" },
   "pricing.sourceBaseline": { zh: "内建参考", en: "Baseline" },

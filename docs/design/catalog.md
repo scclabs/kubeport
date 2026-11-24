@@ -40,14 +40,11 @@ apis/catalog/v1alpha1/
 modules/catalog/
   AGENTS.md
   pkg/catalogpack/
-    validate.go                   # 纯函数: ParseQuantity 容量安全解析、源 URI 规范校验、子路径防穿越校验
-    materialize.go                # 纯函数: 渲染纯 CPU 反亲和 artifact-puller Job、两阶段原子提交脚本与完成信标解析
-    family.go                     # 纯函数: 按语义化版本/创建时间聚合计算 latestVersion 与 versionCount
+    catalog.go                    # 纯函数: 源校验、物化路径推导 (ModelPath/DatasetPath)、版本聚合统计与存储大小核算
   controller/
-    model_controller.go           # 汇总子版本状态回写 ModelStatus
-    modelversion_controller.go    # 驱动权重版本校验、异步物化、信标确认与公共只读卷投影请求
-    dataset_controller.go         # 汇总数据集版本状态回写 DatasetStatus
-    datasetversion_controller.go  # 驱动数据集版本物化、样本数/字节数统计与只读挂载路径发布
+    register.go                   # 注册 Model / ModelVersion / Dataset / DatasetVersion Reconciler
+    model_controller.go           # 调谐 Model 家族聚合及 ModelVersion 状态/尺寸核算
+    dataset_controller.go         # 调谐 Dataset 家族聚合及 DatasetVersion 状态更新
 ```
 
 ## 3. 完整 CRD Schema 契约（`catalog.scclabs.dev/v1alpha1`）
@@ -57,11 +54,11 @@ modules/catalog/
 | 字段路径 | 适用资源 | 类型 / 枚举约束 | 设计语义 |
 | :--- | :--- | :--- | :--- |
 | `spec.displayName` | 两者共有 | `string`（必填） | 控制台与 CLI 展示名称 |
-| `spec.visibility` | 两者共有 | `Enum=public;workspace`（默认 `workspace`） | `public` 为全局只读公共资产（仅平台管理员可写，自动向全租户投影）；`workspace` 为租户私有资产 |
+| `spec.visibility` | 两者共有 | `Enum=public;workspace`（默认 `workspace`） | `public` 为全局只读公共资产（仅平台管理员可写）；`workspace` 为租户私有资产 |
 | `spec.workspace` | 两者共有 | `string` | `visibility == workspace` 时必填且必须等于所在 Namespace |
 | `spec.family` / `parameterCount` / `modalities[]` / `license` | `Model` | `string` / `[]string` | 模型架构族（如 `Qwen2.5`、`DeepSeek-V3`）、参数规模（`72B`）、模态（`text\|image\|audio\|video`）与开源协议 |
 | `spec.kind` / `task` | `Dataset` | `Enum=pretrain;sft;rl-trajectory;eval;raw` | 区分预训练语料、指令微调、强化学习采样轨迹、评测基准与原始文件集 |
-| `status.latestVersion` / `versionCount` | 两者共有 | `string` / `int32` | 最新就绪（`Phase == Ready`）的版本标识与总版本计数（裸引用家族名时默认解析至 `latestVersion`） |
+| `status.latestVersion` / `versionCount` | 两者共有 | `string` / `int32` | 最新就绪（`Phase == Ready`）的版本标识与总版本计数 |
 
 ### 3.2 版本资源：`ModelVersion`（短名 `modelv`）与 `DatasetVersion`（短名 `dsv`）
 
@@ -69,23 +66,19 @@ modules/catalog/
 | :--- | :--- | :--- | :--- |
 | `spec.model` / `spec.dataset` | `string` | 必填，不可变 | 归属的父级 `Model` 或 `Dataset` 对象名 |
 | `spec.version` | `string` | 必填，不可变 | 版本号标识（如 `v1.0`、`bf16`、`q4-k-m`），创建并 `Ready` 后锁死防覆盖 |
-| `spec.sourceType` | `ArtifactSourceType` | `Enum=HF;S3;SharedVolume;OCI` | 资产来源协议（兼容 HuggingFace/ModelScope 镜像源、S3/TOS URI、OCI 模型制品与共享卷已有目录） |
-| `spec.source` | `string` | 必填，不可变 | 上游引用地址（如 `Qwen/Qwen2.5-72B-Instruct`、`s3://weights/qwen72b/`、`subpath/in/sharedvol`） |
+| `spec.sourceType` | `ArtifactSourceType` | `Enum=HF;S3;SharedVolume;OCI` | 资产来源协议（HuggingFace、S3/TOS URI、OCI 模型制品或共享卷目录） |
+| `spec.source` | `string` | 必填，不可变 | 上游引用地址（如 `Qwen/Qwen2.5-72B-Instruct`、`s3://weights/qwen72b/`） |
 | `spec.revision` | `string` | 可选 | 锁定的上游 Git Commit SHA、Tag 或 OCI Digest |
-| `spec.checksumManifest` | `string` | 可选 | 期望的 SHA-256 校验和或校验清单，防止坏块混入 |
-| `spec.authSecretName` | `string` | 可选 | 访问私有 HuggingFace Token（`HF_TOKEN`）、私有 S3 或私有 OCI 仓库的本空间 Secret 引用 |
-| `spec.sharedVolume` | `string` | 可选 | 指定物化落盘的目标共享并行卷（推荐生产配置，实现多节点训练/推理零拷贝并发读） |
-| `spec.mountPath` | `string` | 默认 `/mnt/models` 或 `/mnt/datasets` | 下游工作负载未显式指定 `mountPath` 时的默认容器内挂载路径 |
-| `spec.sizeGiB` | `string` / `int32` | 可选（默认 `100Gi`） | 独立卷模式下的预分配容量（内部严格使用 `resource.ParseQuantity` 安全解析，杜绝空值 `MustParse` Panic） |
-| `spec.format` | `string` | `safetensors\|gguf\|onnx\|parquet\|jsonl\|webdataset` | 权重或数据集存储格式元数据（供推理引擎模板与样本统计器识别） |
-| `spec.pullPolicy` | `string` | `Enum=Always;IfNotPresent`（默认 `IfNotPresent`） | 已存在有效 `.kp-materialized.json` 信标时是否跳过重复拉取 |
-| `status.phase` | `string` | `Pending\|Materializing\|Verifying\|Ready\|Failed` | 五态确定性物化状态机 |
-| `status.materializedPath` | `string` | 控制器回填 | 在目标共享卷或只读池中的精确不可变相对子路径（如 `.catalog/models/{model}/{version}-{rev8}`） |
-| `status.resolvedRevision` / `sizeBytes` / `samples` | `string` / `int64` | 控制器回填 | 实际拉取锁定的精确上游 Commit/Digest、落盘总字节数及数据集样本条数 |
+| `spec.checksum` | `string` | 可选（`DatasetVersion` 字段） | 数据集 Manifest SHA-256 校验摘要，用于跨区去重与一致性核对 |
+| `spec.sharedVolume` / `mountPath` | `string` | 可选（默认 `/mnt/models` 或 `/mnt/datasets`） | 目标共享并行卷及下游工作负载挂载路径 |
+| `spec.sizeGiB` | `int32` | 可选 | 版本预期体积（控制器据此回算 `status.sizeBytes = sizeGiB << 30`） |
+| `spec.format` | `string` | `ModelVersion`: `safetensors\|gguf\|onnx\|huggingface`；`DatasetVersion`: `parquet\|jsonl\|webdataset\|arrow` | 存储格式元数据 |
+| `spec.pullPolicy` | `string` | `ModelVersion` 可选：`Always\|IfNotPresent` | 拉取策略声明 |
+| `status.phase` / `materializedPath` / `sizeBytes` | 状态字段 | 控制器回填 | 物化阶段、容器路径与字节容量（`ModelVersion` 写入 `resolvedRevision`；`DatasetVersion` 记录 `samples`） |
 
-## 4. 关键数据面机制与工程加固
+## 4. 关键数据面机制与演进说明
 
-### 4.1 两阶段原子物化协议（彻底消除“PVC Bound 即误判 Ready”半成品上线事故）
+> **当前控制器行为说明**：`ModelVersionReconciler` 与 `DatasetVersionReconciler` 当前在控制面校验元数据、计算 `materializedPath`、`sizeBytes`（如 `sizeGiB << 30`）并推进 `Phase=Ready`（供 `DevBox`/`TrainJob`/`InferService` 消费挂载）；第 1 节架构图中展示的离线 `.staging-{uid}` 分片下载器 `artifact-puller Job`、HuggingFace/S3 鉴权 Secret 与自动样本行扫描属于后续外部拉取流水线增强规划。
 
 1. **阶段一：离卡纯 CPU 隔离下载（`.staging-{uid}`）**：
    - `artifact-puller` `batch/v1.Job` 强制注入 **GPU 节点硬性反亲和**（`nvidia.com/gpu.present DoesNotExist`），确保永远调度至通用纯 CPU 辅助节点池，绝不占用 8 卡训练节点的配套主机 CPU 造成算力碎片；

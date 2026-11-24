@@ -10,8 +10,8 @@
 graph LR
     Step1["1. 初始化工作空间 & 登记公钥<br/>(Workspace + Queue + SSHKey)"] --> Step2["2. 交互调试与持久化环境<br/>(DevBox + SharedVolume)"]
     Step2 --> Step3["3. 系统盘 upper/ 增量转镜像<br/>(DevBox :commitImage)"]
-    Step3 --> Step4["4. 多机 RDMA 训练刷盘权重<br/>(TrainingJob -> SharedVolume)"]
-    Step4 --> Step5["5. 原地只读挂载权重提供服务<br/>(InferenceService)"]
+    Step3 --> Step4["4. 多机 RDMA 训练刷盘权重<br/>(TrainJob -> SharedVolume)"]
+    Step4 --> Step5["5. 原地只读挂载权重提供服务<br/>(InferService + GatewayRoute)"]
 ```
 
 ## 2. 第一步：确认离散可启动槽位并初始化工作空间
@@ -80,7 +80,7 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
     }'
   ```
 
-在容器内安装的 Python 包与编译产物均持久保存在开发机系统盘的增量层中。当仅需整理代码而无需加速卡时，可执行 `kpctl --workspace team-nlp devbox resize qwen-dev --instance-type cpu-0gpu-8c32g` 无损切换至 **0-GPU 纯 CPU 规格**释放显卡槽位。
+在容器内安装的 Python 包与编译产物均持久保存在开发机系统盘的增量层中。当仅需整理代码而无需加速卡时，可执行 `kpctl --workspace team-nlp devbox resize qwen-dev --pool elastic-cpu --instance-type cpu-0gpu-8c32g` 无损跨池切换至 **0-GPU 纯 CPU 规格**释放显卡槽位。
 
 ## 4. 第三步：免 Dockerfile 将开发机增量层固化为镜像
 
@@ -170,4 +170,4 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
     }'
   ```
 
-当 `phase == "Running"` 时，读取返回的 `endpoint` 即可直连集群边缘推理网关调用 OpenAI 兼容推理接口（流量直达边缘不经 `kp-apiserver` 中转）。
+当 `phase == "Running"` 时，读取 `status.url` 即可访问集群内 Service 端点；如需对外网/公网调用者暴露 HTTPS 入口，可配套创建 `GatewayRoute`（引用共享或专属 `HTTPGateway`）将流量代理至集群边缘 L7 网关（流量直达边缘不经 `kp-apiserver` 中转）。

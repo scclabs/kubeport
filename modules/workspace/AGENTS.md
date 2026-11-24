@@ -16,7 +16,7 @@
 
 ```
 modules/workspace/
-  controller/   reconcilers; one file per kind + a Register(manager)
+  controller/   reconcilers; one file per kind + hardware_probe.go + register.go
   pkg/          module-internal helpers (not importable elsewhere by policy)
   AGENTS.md     this file
 ```
@@ -58,16 +58,24 @@ apis/workspace; Kueue ClusterQueue/LocalQueue; the namespace it creates
   ClusterRole and its binding. The API gateway impersonates this group, so these rules
   are what make an impersonated request authorized inside the cluster — a
   missing verb here shows up as a 403 from the gateway, not as a failed apply here.
-- Emits a per-workspace `ResourceQuota` (including `maxDedicatedGateways`), a default
-  cross-workspace east-west isolation `NetworkPolicy` (`kp-ws-baseline-ingress`, unless
-  `spec.network.isolateCrossWorkspace=false`), and the `workspace.scclabs.dev/name` and
-  `workspace.scclabs.dev/cohort` labels that metering and the console select on.
+- Emits a per-workspace `ResourceQuota` (`pods` + `requests.storage`; `spec.quota.maxDedicatedGateways`
+  caps billable dedicated `SSHGateway`/`HTTPGateway` resources and is enforced by `modules/gateway`
+  since gateways are cluster-scoped), a default cross-workspace east-west isolation
+  `NetworkPolicy` (`kp-ws-baseline-ingress`, unless `spec.network.isolateCrossWorkspace=false`),
+  and the `workspace.scclabs.dev/name` and `workspace.scclabs.dev/cohort` labels that
+  metering and the console select on.
 - `Workspace.spec.network` declares workspace-level outbound egress mode (`AllowAll` default,
   `Allowlist`, `Blocklist`, `DenyAll`), gateway client-IP CIDRs, and `gatewayAccessMode`
   (`Shared` | `Dedicated`), which `modules/gateway` watches and compiles onto Cilium /
   NetworkPolicy and gateway ACL planes.
-- Reads outside its own kinds: Nodes (a pool *is* a node set, so a label change
-  re-reconciles that pool) and pods in workspace namespaces (pool utilisation).
+- `NodeHardwareProbeReconciler` (`hardware_probe.go`) watches `Node`s to synthesize/prune
+  auto-probed homogeneous `elastic-*` `ResourcePool`s and sliced `InstanceType`s (and
+  ensures the four platform `PriorityClass`es: `kp-infer-high`, `kp-devbox`, `kp-train`,
+  `kp-spot-opportunistic`); `ResourcePoolReconciler` also syncs dedicated pool taints and
+  managed-pool-taint annotations onto member `Node`s.
+- Reads/writes outside its own kinds: `Node`s (pool membership, `auto-pool` labels, and
+  dedicated pool taints), pods in workspace namespaces (pool utilisation), and
+  `PriorityClass`es (`scheduling.k8s.io/v1`).
 
 ## Tests
 

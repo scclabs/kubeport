@@ -23,12 +23,12 @@ modules/devbox/
 
 ## Dependencies
 
-apis/devbox, apis/storage, apis/workspace; StatefulSet/Pod; overlayfs
+apis/devbox, apis/storage, apis/workspace; core Pod, Service, PersistentVolumeClaim, ConfigMap; overlayfs
 
 ## Contract
 
 - Owns `DevBox`, `DevBoxVolume`.
-- Emits the box's pod and, when `sshEnabled` is set, its Service.
+- Emits the box's Pod and its headless/cluster Service (`devboxpack.Service`) whenever running.
 - Emits the system-disk claim mounted at `DevBoxUpperDirSubPath` (`upper/`).
   That subpath is the contract: it is what makes pause and resume keep the
   filesystem changes above the image, and moving it silently loses every box's
@@ -38,8 +38,9 @@ apis/devbox, apis/storage, apis/workspace; StatefulSet/Pod; overlayfs
   for `kind: objectMount` referencing a workspace `storage.scclabs.dev/v1alpha1`
   `ObjectMount` CR. `cloudDisk` is not supported in `DevBox` and is rejected by
   both CRD validation and `devboxpack.ValidateVolumes`.
-- Emits the authorized-keys Secret, merged from every `SSHKey` in the workspace,
-  so a key added to the tenant reaches running boxes without a rebuild.
+- Consumes `DevBoxAuthorizedKeysSecret` (emitted and updated by `modules/workspace`
+  from workspace `SSHKey`s and `WorkspaceMember.sshPublicKeys`), mounting it into
+  the Pod so a key added to the tenant reaches boxes without coupling `devbox` to `SSHKey`.
 - Consumes `ImagePullSecretName` by constant, and mounts
   `DevBoxDockerConfigSecret` plus an owned rootless BuildKit / `nerdctl`
   ConfigMap (`<devbox>-container-build`) and ephemeral build cache volume only

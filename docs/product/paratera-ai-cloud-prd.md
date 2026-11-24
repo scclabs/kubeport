@@ -41,11 +41,11 @@ graph TB
     end
 
     subgraph GW["API Server：kp-apiserver（无状态单集群）"]
-        APISrv["标准 REST /v1/*（仅支持 GET / POST / DELETE + POST /v1/apply SSA）<br/>精确 :action 动词 · GET /v1/inventory · /api/v1/volumes/{vol}/fs/{ls|cat|put}"]
+        APISrv["标准 REST /v1/*（CRD 仅支持 GET / POST / DELETE + POST /v1/apply SSA）<br/>精确 :action 动词 · GET /v1/inventory · /api/v1/volumes/{vol}/fs/{ls|cat|put}"]
     end
 
-    subgraph L1["Layer 1：单集群自治算力底座（charts/kp-cluster · 30 种已注册 CRD）"]
-        Ops["Workspace · ResourcePool · InstanceType(isResourceSpec/referencePrice) · Queue(Kueue)<br/>DevBox(Kueue) · TrainJob(Kueue PodGroup) · TrainJobGroup · BenchmarkSuite · InferService(LWS/Kueue)<br/>Model/Dataset · ClusterImage/ImageRepository/ImageBuild · SharedVolume/ObjectMount/CloudDisk/PublicData · SSHKey · Metering Outbox"]
+    subgraph L1["Layer 1：单集群自治算力底座（charts/kp-cluster · 33 种已注册 CRD）"]
+        Ops["Workspace · ResourcePool · InstanceType(isResourceSpec/referencePrice) · Queue(Kueue) · SSHKey<br/>DevBox · TrainJob(PodGroup) · TrainJobGroup · BenchmarkSuite · InferService(LWS/Cron)<br/>Model/Dataset · ClusterImage/ImageRegistry/ImageRepository/ImageBuild · SharedVolume/ObjectMount/CloudDisk/PublicData<br/>SSHGateway/SSHRoute/HTTPGateway/GatewayRoute/NetworkAccessPolicy · BillingRule/UsageRecord · RLJob/Sandbox*"]
     end
 
     Console --> L3Orch
@@ -114,7 +114,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | Layer 1 尚无托管 TensorBoard Sidecar/CRD，且 `kp-apiserver` 未实现 `:dumpStacks`（`py-spy` 并发堆栈采集）动作 |
 | **A-12** | 在线服务 | 单机与多机分布式大参数推理部署（LWS） | ✅ **L1 原生直供** | `InferService` CRD 原生支持单机 Deployment 与多机 `LeaderWorkerSet`（`distributed.workers/parallelism/TP/PP/rdma`） |
 | **A-13** | 在线服务 | 手动扩缩容（含缩至 0）、优雅退出与滚动升级 | ✅ **L1 原生直供** | 支持 `POST .../inferservices/{id}:scale`（支持 `replicas=0`）、`:pause`/`:unpause`、`:rollout` 与 `RollingUpdate`（`maxUnavailable` / `drainSeconds`） |
-| **A-14** | 在线服务 | 金丝雀按比例切流 / 弹性伸缩（HPA/KEDA）/ 定时启停 | 🟡 **L1 Schema 预留** | `InferService` Schema 中虽有 `Canary`、`Autoscaling`、`Schedule`、`ManualBatch` 定义，但控制器未 reconcile（如 `inferpack.ShouldScaleDown` 当前硬编码返回 `false`） |
+| **A-14** | 在线服务 | 金丝雀按比例切流 / 弹性伸缩（HPA/KEDA）/ 定时启停 | 🟡 **L1 定时已实现 · 其余预留** | L1 `InferService` 控制器已内置 `Schedule` 5 段 Cron 定时缩零（`inferpack.ShouldScaleDown`）；`Canary` 双后端切流、`Autoscaling` 指标采集（除 `replicas==0` 恢复读 `minReplicas` 外）与 `ManualBatch` 仍为 `types.go` 预留字段 |
 | **A-15** | 批量推理 | 离线批量推理任务（Batch Inference）与推理性能 Profiling | 🔴 **L1 暂未提供** | Layer 1 尚无 `BatchInferJob` CRD，也不具备在线服务 Profiling Timeline 采集能力 |
 | **A-16** | 资产管理 | 模型版本管理与数据集管理（多源物化） | ✅ **L1 原生直供** | `Model`/`ModelVersion` 与 `Dataset`/`DatasetVersion`（`HF`/`S3`/`SharedVolume`/`OCI`）均已在 L1 控制器实现 |
 | **A-17** | 镜像仓库 | 公共预置镜像（含预热）、私有库与五模无特权构建 | ✅ **L1 原生直供** | `ClusterImage`（`spec.warmup.enabled` 驱动 DaemonSet 预拉取）、`ImageRepository`（Harbor 项目/配额/Robot/PullSecret）、`ImageBuild`（5 种模式全实现）；注：`ImageRepository` 的 `retentionDays`/`public` 为 🟡 Schema 预留 |
@@ -185,11 +185,11 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
    - **禁止使用 `PATCH` 或 `PUT`** 更新 CRD；所有增量修改（如修改 Queue 配额、更新 `ClusterImage.spec.warmup.enabled`、绑定 `ResourcePool.spec.reservedForWorkspaces`）统一通过 **`POST /v1/apply`**（Server-Side Apply）提交；
 2. **精确 `:action` 动词清单（`apiserver/kindapi.go`）**：
    - 生命周期与控制：`:stop`、`:suspend`、`:freeze`、`:start`、`:resume`、`:unsuspend`、`:unfreeze`、`:pause`、`:unpause`；
-   - 弹性与变更：`:scale`、`:rollout`、`:resize`、`:release`、`:commitImage`（仅 `DevBox`）；
+   - 弹性与变更：`:scale`、`:rollout`、`:resize`、`:release`、`:enable`、`:disable`、`:commitImage`（仅 `DevBox`）；
    - 只读与交互：`:logs`（所有负载及 `ImageBuild`），以及 `SandboxClaim` 专属的 `:exec` / `:upload` / `:download`；
 3. **关键非集合专用路由**：
    - 实时离散库存：`GET /v1/inventory`（集群概览：`GET /v1/overview`）；
-   - 免开机卷文件代理（注意前缀为 `/api/v1` 而非 `/v1`）：`GET /api/v1/volumes/{volume}/fs/ls`、`GET /api/v1/volumes/{volume}/fs/cat`、`PUT /api/v1/volumes/{volume}/fs/put`；
+   - 免开机卷文件代理（注意前缀为 `/api/v1` 而非 `/v1`）：`GET /api/v1/volumes/{volume}/fs/ls`、`GET /api/v1/volumes/{volume}/fs/cat`、`PUT|POST /api/v1/volumes/{volume}/fs/put`；
    - 命名空间级 SSH 公钥：`GET/POST/DELETE /v1/workspaces/{ws}/sshkeys`；
    - 物理计量切片拉取：`GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords`。
 

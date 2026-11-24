@@ -13,27 +13,23 @@
 2. **Environment（交互评测池 — 不可信 CPU 沙箱）**：并发运行模型合成的待验证代码或工具动作，通过 `SandboxClaim` 隔离在纯 CPU 安全沙箱池中；
 3. **Trainer（策略更新池 — 浮点算力与 RDMA 通信受限）**：独占 8 卡 NVLink + RoCE/IB RDMA 节点执行同步反向传播，并以零重启方式向 Rollout 池热同步最新策略权重。
 
-## 2. 不合理功能点审查与关键架构改进（Design Refinements）
+- **Runtime 与抢占 QoS（已实现）**：除三角色编排、`SharedVolumeName`（通过 `kubeutil` 安全共享卷解析）与 `KP_RL_*` 权重契约外，`RLJobSpec`（`apis/rl/v1alpha1/types.go`）已实现 **`spec.preemptible`**（经 `kubeutil.ApplyWorkloadQoS` 自动绑定 `kp-spot-opportunistic` 优先级与 `spot` 计费标签，支持弹性/借用池机会式运行）。
 
-经审查实验版原型代码（`modules/rl/pkg/rlpack/rl.go`），识别并修正以下四项跨模块契约不一致与分布式死锁隐患：
+## 2. 后续架构演进规划（Design Refinements，尚未全量合入代码）
 
-### 2.1 【重大改进一】修复 `SharedVolumes` 卷命名契约不一致与 `Catalog` 挂载缺失
+经审查实验版代码（`modules/rl/pkg/rlpack/rl.go`），记录以下三项待演进加固点与后续架构设计目标（其中 `SharedVolumeName` 统一使用共享卷投影规则，`DatasetVersion` / `ModelVersion` 仅作为 `KP_RL_DATASET` / `KP_RL_MODEL` 环境变量注入；跨角色联合准入与异步滞后步数尚未实现）：
 
-- **原原型缺陷诊断**：`rlpack.SharedVolumes` 直接将 `job.Spec.SharedVolumeName` 原样填入了 PVC `ClaimName`，而平台 `modules/storage` 约定的标准派生 PVC 名称为 `kp-sharedvolume-{sanitizedName}`，导致 `RLJob` 创建后因找不到 PVC 无法启动；同时 `RLJobSpec` 虽声明了 `datasetVersion` 与 `modelVersion`，却只注入了环境变量而未挂载对应的只读 PVC！
-- **改进设计**：统一调用公共卷推导规则挂载 `kp-sharedvolume-{name}`、`kp-modelversion-{name}`（只读）与 `kp-datasetversion-{name}`（只读），并为 Rollout 与 Trainer 容器默认注入 `50%` 请求内存大小的 `medium: Memory` 共享内存卷，支撑张量并行 IPC 与 NCCL 机内通信。
+### 2.1 【演进规划一】`ModelVersion` / `DatasetVersion` 独立只读 PVC 自动挂载与 `dshm` 注入
 
-### 2.2 【重大改进二】修复跨角色池分批准入引发的资源互锁（Cross-Pool Gang Deadlock）
+- **当前实现**：`rlpack` 挂载 `SharedVolumeName` 并通过 `KP_RL_MODEL` / `KP_RL_DATASET` 注入版本引用；
+- **规划目标**：后续同步挂载只读模型/数据集版本 PVC，并为 Rollout 与 Trainer 默认注入 `50%` 内存 `emptyDir`（`dshm`）。
 
-- **原设计隐患**：一个 `RLJob` 同时申请 Rollout 池（如 4 台 4 卡）与 Trainer 池（如 4 台 8 卡）。若未做联合准入控制，在集群紧张时可能发生“作业 A 拿到了全部 Rollout 卡等 Trainer 卡，作业 B 拿到了全部 Trainer 卡等 Rollout 卡”的跨角色死锁！
-- **改进后的联合原子准入契约**：
-  1. 当集群启用 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 时，控制器为整个 `RLJob` 生成包含 `rollout` 与 `trainer` 双 `PodSet` 的单一联合 `Workload`（或 `PodGroup` 注解）准入请求，确保两个角色池的配额与拓扑容量同时满足才一并放行交由默认 `kube-scheduler` 绑定，避免引入第二调度器产生混部脑裂。
+### 2.2 【演进规划二】跨角色池联合原子准入（Cross-Pool Gang Deadlock 防护）
 
-### 2.3 【重大改进三】补齐多节点 Trainer Headless DNS 与资源池调度约束合成
+- **当前实现**：`RLJobReconciler` 独立调谐 `rollout` Pod、`trainer` Pod 与环境 `SandboxClaim`；
+- **规划目标**：当集群启用 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 时，为整个 `RLJob` 生成包含 `rollout` 与 `trainer` 双 `PodSet` 的单一联合 `Workload`（或 `PodGroup`）准入请求，确保两个角色池配额与拓扑容量同时满足后再一并放行。
 
-- **标准主节点域名解析**：与 `TrainJob` 对齐，为多节点 Trainer 创建无头服务 `{job}-trainer`，并为每个 Trainer Pod 配置 `hostname: {job}-trainer-{rank}` 与 `subdomain: {job}-trainer`，使 `KP_RL_TRAINER_MASTER`（`{job}-trainer-0.{job}-trainer.{ns}.svc`）在 CoreDNS 中 100% 可解析；
-- **独立资源池选择器合并**：`RolloutPod` 与 `TrainerPod` 分别合并各自指定的 `rollout.resourcePool` 与 `trainer.resourcePool` 节点选择器及污点容忍，确保采样池与训练池准确落入对应异构硬件分区。
+### 2.3 【演进规划三】权重热同步原子性与陈旧度保护（Staleness Guard，规划字段）
 
-### 2.4 【重大改进四】权重热同步原子性与陈旧度保护（Staleness Guard）
-
-- **原子文件发布**：在 `shared-volume` 同步模式下，Trainer 必须先将新 Step 权重完整刷盘至临时目录 `step-{k}.tmp` 并执行 `fsync`，重命名为 `step-{k}` 后再以原子移动操作更新 `checkpoints/latest` 标记文件，防止 Rollout 读到写了一半的不完整权重崩溃；
-- **最大策略滞后步数约束（`maxPolicyStaleness`）**：支持配置异步 RL 允许的最大策略步数差（默认 `0` 表示严格同步 On-Policy，设为 `1..K` 支持流水线异步采样），防止某个慢 Rollout 副本持续生产过期轨迹污染梯度。
+- **原子文件发布**：在 `shared-volume` 同步模式下，建议 Trainer 将新 Step 权重刷盘至临时目录 `step-{k}.tmp` 执行 `fsync` 并原子重命名 `checkpoints/latest`；
+- **最大策略滞后步数约束（规划字段 `maxPolicyStaleness`）**：后续在 `apis/rl/v1alpha1` 增加异步 RL 最大策略步数差字段，防止慢 Rollout 副本生产过期轨迹污染梯度。

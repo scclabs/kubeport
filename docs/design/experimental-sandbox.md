@@ -11,37 +11,35 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Warm: SandboxPool 维持 warmPoolSize 个就绪 Pod<br/>(PID 1 运行 sandbox-agent serve :8080)
-    Warm --> Claimed: SandboxClaim 乐观锁 CAS 绑定<br/>(校验 status.claimRef 为空且 poolHash 为最新)
-    Claimed --> Running: 写入 bootstrapFiles，返回流式 exec / files 端点
+    [*] --> Warm: SandboxPool 维持 warmPoolSize 个就绪 Pod
+    Warm --> Claimed: SandboxClaim 乐观锁 CAS 绑定<br/>(校验 status.claimRef 为空且 template-hash 为最新)
+    Claimed --> Running: 写入 bootstrapFiles，执行命令 / 文件传输
     Running --> Releasing: 主动标记 spec.released=true 或到达 TTL (status.expiresAt)
-    Releasing --> [*]: 5s 内强制销毁 Sandbox CR 与底层脏 Pod<br/>(绝不回收复用；Pool 异步补充全新干净实例)
+    Releasing --> [*]: 强制销毁 Sandbox CR 与底层脏 Pod<br/>(绝不回收复用；Pool 异步补充全新干净实例)
 ```
 
-## 2. 不合理功能点审查与关键架构改进（Design Refinements）
+## 2. 已落地安全加固与后续工程改进规划
 
-经逐行审查现有沙箱原型代码（`modules/sandbox/pkg/sandboxpack/sandbox.go` 与控制器），识别并修正以下四项会导致执行不可达、环境变量覆盖或热池陈旧的严重工程缺陷：
+对照当前代码（`modules/sandbox/pkg/sandboxpack/sandbox.go` 与控制器），**热池模板滚动换血（§2.3）与最小权限安全上下文 / `SizeLimit` 保底定额（§2.4）已合入代码实现**，以下 §2.1 与 §2.2 记录后续计划演进的进程模型改进：
 
-### 2.1 【重大改进一】修复 `sandbox-agent` 只拷贝未启动导致 `:8080` 执行端口不可达的致命缺陷
+### 2.1 【后续改进规划一】`sandbox-agent serve --port 8080` PID 1 守护（目标架构）
 
-- **原代码缺陷诊断**：`sandboxpack.Pod` 虽然用 InitContainer 将 `sandbox-agent` 拷贝到了共享内存卷，但主容器的 `Command` 却写成了 `sleep infinity`！这意味着容器启动后**根本没有任何进程监听 `ExecPort (:8080)`**，`kp-apiserver` 转发来的远程代码执行与文件上传请求会 100% `Connection refused`；同时用户代码派生的孤儿后台子进程在 `sleep` 作为 PID 1 时无人收割（`waitpid`），会产生大量僵尸进程。
-- **改进后的 PID 1 守护包装器架构**：
-  - 主容器固定以静态编译的 `/opt/kubeport/bin/sandbox-agent serve --port 8080` 作为 **PID 1 入口守护进程**（若用户自定义了后台常驻子命令，则由 `sandbox-agent` 作为父进程拉起并托管生命周期）；
-  - `sandbox-agent` 同时承担三项核心职责：(1) 作为合法的 Linux `init` 进程自动收割一切孤儿子进程；(2) 提供带单次超时熔断与输出流控的进程组执行接口（超时使用负 PID 杀灭整个进程树 `-pgid`，防止子孙进程残留）；(3) 配置 HTTP `ReadinessProbe` 探测 `:8080/healthz`，确保只有代理真正就绪的沙箱才进入 `Warm` 可领用池。
+- **当前实现现状**：`sandboxpack.Pod` 默认主容器运行 `DefaultCommand = []string{"/bin/sh", "-c", "sleep infinity"}`，且未挂载 `:8080/healthz` HTTP `ReadinessProbe`（执行与文件传输通过 `kp-apiserver` / Kubernetes exec API 或代理接入）。
+- **规划目标架构**：
+  - 将主容器切换为静态编译 `/opt/kubeport/bin/sandbox-agent serve --port 8080` 作为 **PID 1 入口守护进程**，统一承担孤儿子进程 `waitpid` 回收、`-pgid` 超时进程树熔断与 `:8080/healthz` `ReadinessProbe` 就绪探针。
 
-### 2.2 【重大改进二】修复 `addPath` 硬编码覆盖用户镜像原有 `PATH`（破坏 Conda / Node / Rust 工具链）的缺陷
+### 2.2 【后续改进规划二】运行时 `PATH` 动态前置保留用户工具链（目标架构）
 
-- **原代码缺陷诊断**：`sandboxpack.addPath` 直接注入了写死的系统默认路径字符串，覆盖掉了自定义评测镜像 Dockerfile `ENV PATH` 中预置的虚拟环境目录（如 `/opt/conda/bin`、`/root/.cargo/bin`），导致评测脚本报 `python: command not found` 或命中错误的系统旧版解释器。
-- **改进设计**：不在 Pod Spec 静态覆盖 `PATH`，而是在 `sandbox-agent` 启动子进程时读取容器镜像自身的原始运行时 `os.Getenv("PATH")`，动态将平台工具目录前置拼接，100% 保留用户评测镜像的工具链环境。
+- **当前实现现状**：`sandboxpack` 在容器环境静态调用 `addPath(pod, "/opt/kubeport/bin")`。
+- **规划目标架构**：待切换至 `sandbox-agent` PID 1 模式后，在守护进程启动子命令时动态读取镜像自身 `PATH` 前置拼接工具目录，完整保留镜像预置的 Conda / Node / Rust 目录。
 
-### 2.3 【重大改进三】补齐 `SandboxPool` 镜像更新时的热池滚动换血机制（Template Hash Rollout）
+### 2.3 【已实现】`SandboxPool` 镜像更新热池滚动换血机制（Template Hash Rollout）
 
-- **原设计缺失**：当管理员更新 `SandboxPool.spec.image` 或 `env` 升级评测依赖包后，已处于 `Warm` 态的存量空闲沙箱不会更新，导致新提交的 `SandboxClaim` 持续领到旧版本镜像实例。
-- **改进设计**：`SandboxPoolReconciler` 计算池规格摘要写入 `Sandbox` 标签 `sandbox.scclabs.dev/template-hash`：
-  1. `SandboxClaim` 抢占时**仅挑选匹配当前最新 `template-hash` 的 `Warm` 实例**；
-  2. 池调谐器对持有旧 Hash 且未被领用（`Warm`）的陈旧空闲沙箱执行分批优雅销毁并补建新 Hash 实例，而已被领用（`Claimed`）的实例不受打扰直至正常释放。
+- `SandboxPoolReconciler`（`modules/sandbox/controller/sandboxpool_controller.go`）计算池规格摘要写入 `Sandbox` **注解** `kubeport.scclabs.dev/template-hash`（`wellknown.AnnotationTemplateHash`）：
+  1. `SandboxClaim` 抢占绑定时优先/严格校验匹配当前最新 `template-hash` 的 `Warm` 实例；
+  2. 池调谐器对持有旧 Hash 且未被领用（`Warm`）的陈旧空闲沙箱分批销毁并补建新 Hash 实例，已被领用（`Claimed`）的实例不受干扰直至正常释放。
 
-### 2.4 【重大改进四】加固容器安全上下文与 `SizeLimit` 严格校验
+### 2.4 【已实现】容器安全上下文加固与 `SizeLimit` 严格校验
 
-1. **补齐最小权限 `SecurityContext`**：除强制绑定 `RuntimeClass`（[gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata](https://katacontainers.io/)）与禁用 `AutomountServiceAccountToken` 外，显式注入 `allowPrivilegeEscalation: false`、`capabilities: {drop: ["ALL"]}` 及 `seccompProfile: {type: RuntimeDefault}`。
-2. **修复非法 `SizeLimit` 静默回退为无限磁盘的漏洞**：原 `sandboxpack.sizeLimit` 对解析失败的字符串返回 `nil`（变成无上限内存/磁盘卷，恶意代码可写瘫宿主机 Kubelet）；改进后默认强制赋予池级保底磁盘定额（如 `10Gi`），并在准入层严格拒绝非法格式。
+1. **最小权限 `SecurityContext`**：除强制绑定 `RuntimeClass`（[gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata](https://katacontainers.io/)）与禁用 `AutomountServiceAccountToken` 外，显式注入 `allowPrivilegeEscalation: false`、`capabilities: {drop: ["ALL"]}` 及 `seccompProfile: {type: RuntimeDefault}`。
+2. **保底磁盘定额 `SizeLimit`**：对沙箱 `/workspace` 临时存储卷强制施加容量上限（默认 `10Gi` 保底，非法字符串不回退为无限制），防止恶意代码耗尽宿主机 Kubelet 空间。

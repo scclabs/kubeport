@@ -8,9 +8,10 @@ zero reverse tunnels:
 
 1. **Private / on-premises deployments**: hosts the embedded Web console, unified
    `Workspace` multi-tenancy, two-tier RBAC user management (`/v1/users` — Platform
-   Admin manages workspaces, users, spec pricing, and cluster infrastructure; regular
-   users operate inside assigned workspaces), and per-spec reference pricing
-   (`/v1/pricing`) for usage statistics (`/v1/metering`).
+   Admin manages user lifecycle, pricing, workspaces, and cluster infrastructure;
+   workspace admins/owners may read redacted user lists via `GET /v1/users` and update
+   existing workspace members/display fields via `POST /v1/apply`), and per-spec reference
+   pricing (`/v1/pricing` persisted in `BillingRule` CRDs) for usage statistics (`/v1/metering`).
 2. **Headless external API for Layer 3 public-cloud integration** (`--enable-console=false`
    optional): exposes the canonical Google AIP `/v1` OpenAPI 3.1 contract, short-lived
    Ed25519 STS tokens, opaque `externalLabels` pass-through, and strictly pricing-free
@@ -41,38 +42,47 @@ means.
   from the table is invisible to `kpctl schema`, the console and MCP even though
   the cluster serves it, which is why adding a kind is a change here too.
 - Zero external DB: holds an in-memory inventory informer cache (`inventory`),
-  stateless/in-memory login sessions (`auth`), a 24-hour in-memory idempotency
-  cache (`idempotency.go`), and persists managed users in Kubernetes
-  `Secret <state-namespace>/kp-managed-users` (`user_store_k8s.go`).
+  in-memory login sessions (plus optional stateless HMAC-signed session tokens when
+  `--sts-signing-key` / `STSSigningKey` is set), a 24-hour in-memory idempotency cache
+  (`idempotency.go`), and persists managed users in Kubernetes
+  `Secret <state-namespace>/kp-managed-users` (`user_store_k8s.go`) and spec pricing
+  rules in `BillingRule` CRDs (`pricing.go`).
 
 ## Shape
 
 ```
-apiserver.go    Config, Server, New, Start, local cluster synthesis, version probe
-idempotency.go  24h in-memory Idempotency-Key cache for POST /v1/*
-auth/           caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login)
-inventory/      SharedInformer cache for InstanceType + ResourcePool -> per-flavor startable counts
-sts/            Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
-server/         the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and console host (optional via DisableConsole).
-                Owns no state and no handler — apiserver hands it a Routes table built in http_table.go.
-api/            the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
-v1.go           canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token, and Idempotency-Key middleware
-users.go        Platform Admin managed user CRUD (/v1/users) + :enable/:disable/:resetPassword + live auth.Store AccountLookup bridge
-pricing.go      Platform Admin per-spec reference pricing CRUD (/v1/pricing) + specificity matcher & big.Rat decimal multiplication
-routes.go       cluster/workspace overviews, /whoami, the kind-path adapters
-http_table.go   the endpoint table as data: one named function per URL, handed to server.New
-httpapi.go      handler adapters wired into http_table.go
-kindapi.go      generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI
-apply.go        server-side apply (Platform Admin guarded for Workspace)
-stream.go       pod log resolution and streaming
-exec.go         exec/attach attachment
-sandboxxfer.go  tar-over-exec file transfer for sandbox claims (:upload, :download)
-files.go        the volume file relay to the per-workspace kp-fileagent (service proxy)
-remote.go       per-caller scoped dynamic client over local rest.Config
-metering.go     exact-decimal (math/big.Rat) usage & per-spec cost statistics + pricing-free raw meteringRecords outbox
-queries.go      shared read projections called by /v1 and /api/v1 REST handlers
-serve.go        the build string
-inventory.go    the cache's lifecycle hooks and its two HTTP endpoints
+apiserver.go      Config, Server, New, Start, local cluster synthesis, version probe
+idempotency.go    24h in-memory Idempotency-Key cache for POST /v1/*
+auth/             caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login)
+inventory/        SharedInformer cache for InstanceType + ResourcePool -> per-flavor startable counts
+sts/              Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
+server/           the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and console host (optional via DisableConsole).
+                  Owns no state and no handler — apiserver hands it a Routes table built in http_table.go.
+api/              the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
+v1.go             canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token (& /v1/iam:mintScopedToken), and Idempotency-Key middleware
+users.go          managed user CRUD (/v1/users; full CRUD for Platform Admin, redacted GET for workspace admins) + :enable/:disable/:resetPassword
+user_store_k8s.go Kubernetes Secret (<state-namespace>/kp-managed-users) persistence backing users.go
+pricing.go        Platform Admin per-spec reference pricing CRUD (/v1/pricing) backed by BillingRule CRDs + big.Rat decimal matching
+pricing_market.go public cloud reference price feeds (Azure / RunPod / SkyPilot + live FX) for POST /v1/pricing?action=sync
+pricing_probe.go  probes external/market price feed payloads & patches InstanceType.spec.referencePrice
+authmethods.go    public GET /v1/auth/methods handler
+authverify.go     GET|POST /v1/auth/verify edge forward-auth check for GatewayRoute AuthModeWorkspaceMember
+login.go          password login / logout / OIDC start & callback handlers
+devbox_commit.go  POST /v1/workspaces/{ws}/devboxes/{name}:commitImage (and :commit) -> ImageBuild CR
+routes.go         cluster/workspace overviews, /whoami, the kind-path adapters
+http_table.go     the endpoint table as data: one named function per URL, handed to server.New
+httpapi.go        handler adapters wired into http_table.go
+kindapi.go        generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI, enforceSSHKeyOwner
+apply.go          server-side apply (strips status/server metadata; Platform Admin for create & ResourcePool, sanitized workspace admin updates)
+stream.go         pod log resolution and streaming
+exec.go           exec/attach attachment
+sandboxxfer.go    tar-over-exec file transfer for sandbox claims (:upload, :download)
+files.go          the volume file relay to the per-workspace kp-fileagent (service proxy)
+remote.go         per-caller scoped dynamic client over local rest.Config
+metering.go       exact-decimal (math/big.Rat) usage & per-spec cost statistics + pricing-free raw meteringRecords outbox
+queries.go        shared read projections called by /v1 and /api/v1 REST handlers
+serve.go          the build string
+inventory.go      the cache's lifecycle hooks and its two HTTP endpoints
 ```
 
 ## REST-only external gateway
@@ -103,29 +113,31 @@ Two credentials resolve to the same `*identity.Principal`:
 | Credential | Where it lives | Lifetime | Who uses it |
 | --- | --- | --- | --- |
 | API key `kp_sk_…` | the operator's keys file | until rotated | agents, CI, scripts |
-| Session `kp_sess_…` | minted by `POST /api/v1/auth/login` or an SSO callback | 12 h (in memory) | people, via the console or `kpctl auth login --user` |
+| Session `kp_sess_…` | minted by `POST /v1/auth/login` (or `/api/v1/auth/login`) or an SSO callback | 12 h (in-memory, or stateless signed when `STSSigningKey` is set) | people, via the console or `kpctl auth login --user` |
 
-Sessions are in memory on purpose: a stolen disk holds no live credential,
-and a restart logging everyone out is the right trade for a stateless API server.
+In-memory sessions ensure a stolen disk holds no live credential; when `STSSigningKey` is
+configured, signed session tokens also remain verifiable across API server restarts.
 Accounts live in `--accounts-file` as bcrypt hashes; `kpctl account hash`
 produces the stanza without the plaintext touching argv or history.
 
-`GET /api/v1/auth/methods` is public and answers `{password, oidc}` so the
-console can render a sign-in form before anyone has a credential.
+`GET /v1/auth/methods` (`/api/v1/auth/methods`) is public and answers `{password, oidc}` so
+the console can render a sign-in form before anyone has a credential. `GET|POST /v1/auth/verify`
+(`/api/v1/auth/verify`) checks bearer tokens and optional `workspace` membership for edge
+GatewayRoute forward-auth.
 
 ### SSO
 
 `--oidc-issuer` + `--oidc-client-id` + `--external-url` enable authorization
 code with PKCE (`apiserver/auth/oidc.go`, stdlib only). `--external-url` is required
 because the finished login redirects back to the console. The provider must
-register `<external-url>/api/v1/auth/oidc/callback`.
+register `<external-url>/v1/auth/oidc/callback` (or `/api/v1/auth/oidc/callback`).
 
-`GET /api/v1/whoami` returns the `principal` string (`user@domain`), which is
+`GET /v1/whoami` (`/api/v1/whoami`) returns the `principal` string (`user@domain`), which is
 exactly the impersonated Kubernetes user — `kpctl sshkey add` uses it as the
 key owner without asking.
 
-`GET /api/v1/openapi.json` describes the semantic API in OpenAPI 3.1. It is
-generated from `pkg/kinds` plus `pkg/schema`, never hand-written, so a kind
+`GET /v1/openapi.json` (`/api/v1/openapi.json`) describes the semantic API in OpenAPI 3.1.
+It is generated from `pkg/kinds` plus `pkg/schema`, never hand-written, so a kind
 added to the table appears in the document with no second edit. The same
 catalog backs `kpctl schema` and the MCP tool descriptions — one copy, three
 readers.
@@ -133,7 +145,7 @@ readers.
 ## Inventory cache
 
 `inventory` holds the two *inventory* kinds (`InstanceType`,
-`ResourcePool`) for the local cluster, so `/api/v1/inventory` and
+`ResourcePool`) for the local cluster, so `/v1/inventory` (`/api/v1/inventory`) and
 `kpctl cluster capacity` answer "what can start right now" from memory.
 
 Rules that keep it correct:
@@ -155,8 +167,9 @@ path: a stale pod count is worse than a slow one.
 1. The caller presents `Authorization: Bearer kp_sk_...`.
 2. `pkg/identity` hashes it and compares in constant time (SHA-256).
 3. The principal is checked against the cluster and workspace it named.
-4. Every upstream request is sent with `Impersonate-User:
-   <user>@<keyID>` and `Impersonate-Group: kubeport:relay,
+4. Every upstream request is sent with `Impersonate-User` (`wellKnownUID`:
+   `p.User` verbatim when it already contains `@`, otherwise `<user>@<keyID>`
+   or `<user>@<workspace>`) and `Impersonate-Group: kubeport:relay,
    kp:workspace:<ws>` (plus `kp:platform-admin` only for platform admins).
 
 The local API server then authorizes that identity against its own RBAC. Never
@@ -168,15 +181,18 @@ request. `s.scope(...)` exists so that is the only easy way to build one.
 The API server has one handler per *shape*, not per kind. To make a new CRD reachable:
 
 1. Add it to `pkg/kinds/kinds.go` — name, kind, group, plural, scope, aliases.
-2. That is all: `/{kind}`, `/{kind}/{name}`, `/{kind}/{name}:{action}` and
-   `/{kind}/{name}:logs` all resolve from the table.
+2. Register its spec struct and kind metadata in `pkg/schema/schema.go` so
+   `/v1/openapi.json`, `kpctl schema`, and MCP expose its schema.
+3. All `/{kind}`, `/{kind}/{name}`, `/{kind}/{name}:{action}`, and
+   `/{kind}/{name}:logs` routes then resolve from the table automatically.
 
 ## Errors
 
 Every failure is `{"code","message","hint","retryable"}` with a stable code.
-Codes kpctl and agents branch on: `UNAUTHENTICATED`, `FORBIDDEN`,
-`CLUSTER_REQUIRED`, `NO_CLUSTER`, `NOT_FOUND`, `ALREADY_EXISTS`, `CONFLICT`,
-`CLUSTER_UNAVAILABLE`, `CLUSTER_BUSY`.
+Codes `kpctl` and agents branch on (`apiserver/api/api.go`): `UNAUTHENTICATED`,
+`FORBIDDEN`, `NOT_FOUND`, `ALREADY_EXISTS`, `CONFLICT`, `IDEMPOTENCY_CONFLICT`,
+`BAD_REQUEST`, `INVALID`, `METHOD_NOT_ALLOWED`, `CLUSTER_REQUIRED`, `NO_CLUSTER`,
+`CLUSTER_BUSY`, `CLUSTER_ERROR`.
 
 ## Testing
 

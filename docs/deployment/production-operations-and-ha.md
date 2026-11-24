@@ -42,8 +42,8 @@ graph LR
 ## 3. 集群 `etcd` 容量防护与核心资产灾备
 
 1. **集群 `etcd` 低水位保护**：
-   - `modules/metering` 的不可变 `UsageRecord` CR 内置默认 `72h` TTL 自动回收机制，防止计量流水长期堆积；
-   - 批处理任务（`TrainJob`、`ImageBuild`）的完整日志归档在集群 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) 中，建议配合定期归档/清理已终结历史 CR（或按需由上层业务系统定时拉取归档后清理），避免数万条历史批处理对象撑爆 `etcd`；
+   - `modules/metering` 的不可变 `UsageRecord` CR 当前**未内置自动 TTL GC 控制器**，流水对象会随工作空间长期保留；建议由上层计费系统在拉取消费 `/v1/metering/records` 后按窗口定期归档清理历史 `UsageRecord`（或随历史工作空间清理），避免长期堆积占用 `etcd`；
+   - 批处理任务（`TrainJob`、`ImageBuild`）的完整日志建议归档至独立可观测栈（如 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)），并定期清理已终结的历史批处理 CR；
    - 集群 Kubernetes `etcd` 必须开启定期快照备份（推荐每小时快照 + 异地对象存储归档），以便极端故障下快速恢复 CRD 声明态。
 2. **共享并行存储与镜像仓库灾备**：
    - 核心资产集中在并行文件系统（`SharedVolume`）与 [Harbor](https://goharbor.io/) 镜像仓库：建议启用 Harbor 跨可用区异步镜像复制（映射于 `ImageRegistry.spec.replicas[]`），并对关键 `ModelVersion` / `DatasetVersion` 启用对象存储冷备归档。

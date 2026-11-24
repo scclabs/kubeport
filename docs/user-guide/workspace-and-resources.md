@@ -27,7 +27,7 @@ $ kpctl --workspace team-nlp workspace pools
 
 ## 2. 管理租户工作空间、角色权限与物理配额（`Workspace`）
 
-每个 `Workspace` 是 KubePort 唯一的租户与项目隔离边界，自动在集群内物化独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build`、RBAC 成员权限、硬配额与零信任东西向网络策略；并可通过可选字段 `spec.cohort` 将同一组织下的多个工作空间编入同一个 Kueue 借用组（`kp-cohort-<cohort>`），以及通过 `spec.externalLabels` 透传上层业务元数据：
+每个 `Workspace` 是 KubePort 唯一的租户与项目隔离边界，自动在集群内物化独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build`、RBAC 成员权限、硬配额（`spec.quota` 含 `maxGPUs`、`maxConcurrentJobs` 与专属网关上限 `maxDedicatedGateways`）、网络出入站与网关访问策略（`spec.network`：`egressMode`、`isolateCrossWorkspace`、`gatewayAccessMode`、`ingressAllowCIDRs`/`egressAllowCIDRs`/`egressAllowDomains`/`egressDenyCIDRs`）；并可通过可选字段 `spec.cohort` 将同一组织下的多个工作空间编入同一个 Kueue 借用组（`kp-cohort-<cohort>`），以及通过 `spec.externalLabels` 透传上层业务元数据（细粒度工作空间出入口规则亦可通过 `NetworkAccessPolicy` CR 下发）：
 
 | 角色枚举 | `kp-apiserver` 权限边界 | 适用职责 |
 | :--- | :--- | :--- |
@@ -51,7 +51,7 @@ $ kpctl --workspace team-nlp get usagerecords
 
 `Workspace` 下挂的每个 `Queue` 锚定本集群具体 `ResourcePool` 并声明 `nominalQuota` / `borrowLimit` 两级配额；若所属 `Workspace` 配置了 `spec.cohort`，队列自动加入对应的 Kueue `Cohort` 实现跨空间空闲算力借用。
 
-多团队共享同一套大型算力池时，集群内 Operator 将该 `Queue` 声明动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort`、`ClusterQueue` 与 `LocalQueue`，同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**（以下为通过 `kpctl apply -f` 或 REST API 提交的配置结构示例）：
+多团队共享同一套大型算力池时，集群内 Operator 将该 `Queue` 声明动态映射为 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `ClusterQueue` 与 `LocalQueue`（当所属 `Workspace` 设置了 `spec.cohort` 时自动将 `ClusterQueue.spec.cohort` 设为 `kp-cohort-<cohort>`），同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**（平台内置 `PriorityClass` 为 `kp-infer-high` / `kp-devbox` / `kp-train` / `kp-spot-opportunistic`；以下为通过 `kpctl apply -f` 提交的配置结构示例）：
 
 ```yaml
 apiVersion: workspace.scclabs.dev/v1alpha1
@@ -65,7 +65,7 @@ spec:
   displayName: "NLP 核心训练高优队列"
   nominalQuota: 32                  # 保障本队列随时可用 32 张加速卡
   borrowLimit: 64                   # 当同池其他队列空闲时，最多额外借用 64 张加速卡
-  priorityClass: high-priority
+  priorityClass: kp-train
   preemptionPolicy: LowerPriority   # 资源紧张时自动驱逐超额借用或低优任务归还保底配额
 ```
 

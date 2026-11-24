@@ -98,3 +98,29 @@ app.kubernetes.io/part-of: kubeport
 {{- end -}}
 {{- if $flag -}}true{{- end -}}
 {{- end -}}
+
+{{- /* metricsPort extracts the numeric port from operator.metricsAddr, or empty when disabled (:0 / 0 / ""). */ -}}
+{{- define "kp-cluster.metricsPort" -}}
+{{- $addr := .Values.operator.metricsAddr | default "" | toString -}}
+{{- $port := $addr | splitList ":" | last -}}
+{{- if and (ne $addr "") (ne $port "") (ne $port "0") -}}{{ $port | int }}{{- end -}}
+{{- end -}}
+
+{{- /* healthPort extracts the numeric port from operator.healthAddr, or empty when disabled (:0 / 0 / ""). */ -}}
+{{- define "kp-cluster.healthPort" -}}
+{{- $addr := .Values.operator.healthAddr | default "" | toString -}}
+{{- $port := $addr | splitList ":" | last -}}
+{{- if and (ne $addr "") (ne $port "") (ne $port "0") -}}{{ $port | int }}{{- end -}}
+{{- end -}}
+
+{{- /* apiserverURL returns the in-cluster service URL for kp-apiserver when api.enabled is true. */ -}}
+{{- define "kp-cluster.apiserverURL" -}}
+{{- if .Values.api.enabled -}}
+{{- $apiName := printf "%s-kp-apiserver" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- $port := 8080 -}}
+{{- if and (hasKey .Values.api "service") (kindIs "map" .Values.api.service) (.Values.api.service.port) -}}
+{{- $port = .Values.api.service.port -}}
+{{- end -}}
+{{- printf "http://%s.%s.svc:%d" $apiName .Release.Namespace (int $port) -}}
+{{- end -}}
+{{- end -}}

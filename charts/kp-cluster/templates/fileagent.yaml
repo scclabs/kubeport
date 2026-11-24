@@ -21,9 +21,8 @@ metadata:
   name: kp-fileagent
   namespace: {{ .name }}
   labels:
-    app.kubernetes.io/name: kubeport
+    {{- include "kp-cluster.labels" $ | nindent 4 }}
     app.kubernetes.io/component: fileagent
-    app.kubernetes.io/instance: {{ $.Release.Name }}
 spec:
   replicas: 1
   # Never two at once: the agent writes into the same files, and an upload in
@@ -38,9 +37,8 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: kubeport
+        {{- include "kp-cluster.labels" $ | nindent 8 }}
         app.kubernetes.io/component: fileagent
-        app.kubernetes.io/instance: {{ $.Release.Name }}
     spec:
       serviceAccountName: kp-fileagent
       securityContext:
@@ -88,12 +86,33 @@ spec:
           {{- end }}
       {{- if .volumes }}
       volumes:
+        {{- $seenClaims := dict }}
+        {{- $claimReadOnly := dict }}
         {{- range .volumes }}
+        {{- $ro := .readOnly | default false }}
+        {{- if hasKey $claimReadOnly .claim }}
+        {{- if not $ro }}{{- $_ := set $claimReadOnly .claim false }}{{- end }}
+        {{- else }}
+        {{- $_ := set $claimReadOnly .claim $ro }}
+        {{- end }}
+        {{- end }}
+        {{- range .volumes }}
+        {{- if not (hasKey $seenClaims .claim) }}
+        {{- $_ := set $seenClaims .claim true }}
         - name: {{ .claim }}
           persistentVolumeClaim:
             claimName: {{ .claim }}
-            readOnly: {{ .readOnly | default false }}
+            readOnly: {{ index $claimReadOnly .claim }}
         {{- end }}
+        {{- end }}
+      {{- end }}
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
       {{- end }}
 ---
 apiVersion: v1
@@ -102,9 +121,8 @@ metadata:
   name: {{ $.Values.fileagent.serviceName }}
   namespace: {{ .name }}
   labels:
-    app.kubernetes.io/name: kubeport
+    {{- include "kp-cluster.labels" $ | nindent 4 }}
     app.kubernetes.io/component: fileagent
-    app.kubernetes.io/instance: {{ $.Release.Name }}
 spec:
   selector:
     app.kubernetes.io/name: kubeport
@@ -121,9 +139,8 @@ metadata:
   name: kp-fileagent
   namespace: {{ .name }}
   labels:
-    app.kubernetes.io/name: kubeport
+    {{- include "kp-cluster.labels" $ | nindent 4 }}
     app.kubernetes.io/component: fileagent
-    app.kubernetes.io/instance: {{ $.Release.Name }}
 {{- end }}
 {{- if gt (len .Values.fileagent.namespaces) 0 }}
 ---
@@ -134,9 +151,8 @@ kind: ClusterRole
 metadata:
   name: {{ .Release.Name }}-fileagent
   labels:
-    app.kubernetes.io/name: kubeport
+    {{- include "kp-cluster.labels" . | nindent 4 }}
     app.kubernetes.io/component: fileagent
-    app.kubernetes.io/instance: {{ .Release.Name }}
 rules:
   - apiGroups: ["storage.scclabs.dev"]
     resources: ["sharedvolumes"]
@@ -147,9 +163,8 @@ kind: ClusterRoleBinding
 metadata:
   name: {{ .Release.Name }}-fileagent
   labels:
-    app.kubernetes.io/name: kubeport
+    {{- include "kp-cluster.labels" . | nindent 4 }}
     app.kubernetes.io/component: fileagent
-    app.kubernetes.io/instance: {{ .Release.Name }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole

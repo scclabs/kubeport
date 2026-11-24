@@ -15,9 +15,9 @@
 package gatewaypack
 
 import (
+	"slices"
 	"testing"
 
-	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -27,25 +27,23 @@ import (
 
 func TestValidateHTTPGateway(t *testing.T) {
 	if err := ValidateHTTPGateway(&gatewayv1alpha1.HTTPGateway{
-		ObjectMeta: metav1.ObjectMeta{Name: "default"},
-		Spec:       gatewayv1alpha1.HTTPGatewaySpec{Driver: DriverIngress, IngressClassName: "nginx", BaseDomain: "apps.example.com"},
-	}); err != nil {
-		t.Fatalf("valid Ingress gateway failed: %v", err)
-	}
-
-	if err := ValidateHTTPGateway(&gatewayv1alpha1.HTTPGateway{
 		ObjectMeta: metav1.ObjectMeta{Name: "gw"},
-		Spec:       gatewayv1alpha1.HTTPGatewaySpec{Driver: DriverGatewayAPI, GatewayClassName: "cilium"},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			GatewayClassName:   "cilium",
+			DataPlaneNamespace: "kube-system",
+			PolicyDialect:      DialectAuto,
+			BaseDomain:         "apps.example.com",
+		},
 	}); err != nil {
-		t.Fatalf("valid GatewayAPI gateway failed: %v", err)
+		t.Fatalf("valid Gateway API HTTPGateway failed: %v", err)
 	}
 
 	bad := []*gatewayv1alpha1.HTTPGateway{
 		nil,
-		{Spec: gatewayv1alpha1.HTTPGatewaySpec{Driver: "Other"}},
-		{Spec: gatewayv1alpha1.HTTPGatewaySpec{Driver: DriverGatewayAPI}},
-		{Spec: gatewayv1alpha1.HTTPGatewaySpec{Driver: DriverIngress, HTTPPort: 70000}},
-		{Spec: gatewayv1alpha1.HTTPGatewaySpec{Driver: DriverIngress, BaseDomain: "*.example.com"}},
+		{Spec: gatewayv1alpha1.HTTPGatewaySpec{}},
+		{Spec: gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "cilium", PolicyDialect: "Unknown"}},
+		{Spec: gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "cilium", HTTPPort: 70000}},
+		{Spec: gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "cilium", BaseDomain: "*.example.com"}},
 	}
 	for i, gw := range bad {
 		if err := ValidateHTTPGateway(gw); err == nil {
@@ -54,38 +52,57 @@ func TestValidateHTTPGateway(t *testing.T) {
 	}
 }
 
-func TestResolveIngressRouteAndBuilders(t *testing.T) {
+func TestResolveGatewayRouteAndBuilders(t *testing.T) {
 	gw := &gatewayv1alpha1.HTTPGateway{
 		ObjectMeta: metav1.ObjectMeta{Name: "default"},
 		Spec: gatewayv1alpha1.HTTPGatewaySpec{
-			Driver:             DriverGatewayAPI,
-			GatewayClassName:   "cilium",
-			IngressClassName:   "nginx",
-			BaseDomain:         "apps.cluster.local",
-			TLSSecretRef:       "cluster-tls",
-			AllowedWorkspaces:  []string{"team-a"},
-			DefaultAnnotations: map[string]string{"nginx.ingress.kubernetes.io/proxy-read-timeout": "600", "override": "gw"},
+			GatewayClassName:     "eg",
+			DataPlaneNamespace:   "envoy-gateway-system",
+			DataPlanePodSelector: map[string]string{"gateway.envoyproxy.io/owning-gateway-name": "default"},
+			BaseDomain:           "apps.cluster.local",
+			TLSSecretRef:         "cluster-tls",
+			AllowedWorkspaces:    []string{"team-a"},
+			DefaultAnnotations:   map[string]string{"override": "gw"},
 		},
 	}
 
-	route := &gatewayv1alpha1.IngressRoute{
+	wsPolicies := []gatewayv1alpha1.NetworkAccessPolicy{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "corp-ingress", Namespace: "team-a"},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: "team-a",
+				Mode:      "Allowlist",
+				Direction: "Ingress",
+				CIDRs:     []string{"203.0.113.0/24", "198.51.100.0/24"},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "block-bad-ip", Namespace: "team-a"},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: "team-a",
+				Mode:      "Blocklist",
+				Direction: "Ingress",
+				CIDRs:     []string{"203.0.113.99"},
+			},
+		},
+	}
+
+	route := &gatewayv1alpha1.GatewayRoute{
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "team-a"},
-		Spec: gatewayv1alpha1.IngressRouteSpec{
-			Workspace:   "team-a",
-			TargetKind:  "infer",
-			TargetName:  "qwen-svc",
-			TLSEnabled:  true,
-			AuthMode:    "sts-jwt",
-			Annotations: map[string]string{"override": "route"},
+		Spec: gatewayv1alpha1.GatewayRouteSpec{
+			Workspace:    "team-a",
+			TargetKind:   "infer",
+			TargetName:   "qwen-svc",
+			TLSEnabled:   true,
+			AuthMode:     "sts-jwt",
+			AllowedCIDRs: []string{"203.0.113.0/25"},
+			Annotations:  map[string]string{"override": "route"},
 		},
 	}
 
-	res, err := ResolveIngressRoute(route, gw)
+	res, err := ResolveGatewayRoute(route, gw, wsPolicies)
 	if err != nil {
-		t.Fatalf("ResolveIngressRoute failed: %v", err)
-	}
-	if res.Driver != DriverGatewayAPI {
-		t.Fatalf("driver = %q, want GatewayAPI", res.Driver)
+		t.Fatalf("ResolveGatewayRoute failed: %v", err)
 	}
 	if res.Host != "qwen-team-a.apps.cluster.local" {
 		t.Fatalf("host = %q", res.Host)
@@ -93,10 +110,20 @@ func TestResolveIngressRouteAndBuilders(t *testing.T) {
 	if res.URL != "https://qwen-team-a.apps.cluster.local" {
 		t.Fatalf("url = %q", res.URL)
 	}
-	if res.TargetPort != 8000 || res.TLSSecretName != "cluster-tls" || res.GatewayNamespace != wellknown.SystemNamespace {
+	if res.SectionName != "https" || res.TargetPort != 8000 || res.GatewayNamespace != wellknown.SystemNamespace {
 		t.Fatalf("unexpected resolved fields: %+v", res)
 	}
-	if res.Annotations["override"] != "route" || res.Annotations[AnnotationAuthMode] != "sts-jwt" {
+	// Route allowedCIDRs (203.0.113.0/25) intersects workspace allowlist -> 203.0.113.0/25; deny keeps 203.0.113.99/32.
+	if !slices.Equal(res.ClientIPPolicy.AllowCIDRs, []string{"203.0.113.0/25"}) {
+		t.Fatalf("unexpected allowCIDRs: %v", res.ClientIPPolicy.AllowCIDRs)
+	}
+	if !slices.Equal(res.ClientIPPolicy.DenyCIDRs, []string{"203.0.113.99/32"}) {
+		t.Fatalf("unexpected denyCIDRs: %v", res.ClientIPPolicy.DenyCIDRs)
+	}
+	if res.Annotations["override"] != "route" ||
+		res.Annotations[AnnotationAuthMode] != "sts-jwt" ||
+		res.Annotations[AnnotationAllowCIDRs] != "203.0.113.0/25" ||
+		res.Annotations[AnnotationDenyCIDRs] != "203.0.113.99/32" {
 		t.Fatalf("unexpected annotations: %+v", res.Annotations)
 	}
 
@@ -110,12 +137,16 @@ func TestResolveIngressRouteAndBuilders(t *testing.T) {
 		t.Fatalf("expected HTTP + HTTPS listeners, got %d", len(listeners))
 	}
 
-	// HTTPRoute builder (Exact path)
+	// HTTPRoute builder (Exact path + sectionName)
 	res.Path = "/v1"
 	res.PathType = "Exact"
 	hr := BuildGatewayHTTPRoute(route, res)
 	if hr.GetName() != "kp-route-qwen" || hr.GetNamespace() != "team-a" {
 		t.Fatalf("unexpected httproute identity %s/%s", hr.GetNamespace(), hr.GetName())
+	}
+	parentRefs, _, _ := unstructured.NestedSlice(hr.Object, "spec", "parentRefs")
+	if parentRefs[0].(map[string]any)["sectionName"] != "https" {
+		t.Fatalf("expected sectionName=https on parentRef, got %+v", parentRefs[0])
 	}
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
 	matches := rules[0].(map[string]any)["matches"].([]any)
@@ -124,31 +155,44 @@ func TestResolveIngressRouteAndBuilders(t *testing.T) {
 		t.Fatalf("unexpected path match: %+v", pathMatch)
 	}
 
-	// Ingress builder
-	ing := BuildKubernetesIngress(route, res)
-	if ing.Name != "kp-route-qwen" || *ing.Spec.IngressClassName != "nginx" {
-		t.Fatalf("unexpected ingress: %+v", ing)
+	// Envoy Gateway SecurityPolicy builder (client-IP authorization + JWT)
+	sp := BuildEnvoySecurityPolicy(route, gw, res)
+	if sp == nil || sp.GetName() != "kp-route-qwen" {
+		t.Fatalf("expected SecurityPolicy, got %+v", sp)
 	}
-	if len(ing.Spec.TLS) != 1 || ing.Spec.TLS[0].SecretName != "cluster-tls" {
-		t.Fatalf("unexpected ingress TLS: %+v", ing.Spec.TLS)
+	defAct, _, _ := unstructured.NestedString(sp.Object, "spec", "authorization", "defaultAction")
+	if defAct != "Deny" {
+		t.Fatalf("defaultAction = %q, want Deny for allowlist", defAct)
 	}
-	if *ing.Spec.Rules[0].HTTP.Paths[0].PathType != networkingv1.PathTypeExact {
-		t.Fatalf("unexpected ingress pathType: %v", *ing.Spec.Rules[0].HTTP.Paths[0].PathType)
+	authRules, _, _ := unstructured.NestedSlice(sp.Object, "spec", "authorization", "rules")
+	if len(authRules) != 2 || authRules[0].(map[string]any)["action"] != "Deny" || authRules[1].(map[string]any)["action"] != "Allow" {
+		t.Fatalf("expected Deny before Allow in SecurityPolicy authorization rules: %+v", authRules)
+	}
+	if _, found, _ := unstructured.NestedMap(sp.Object, "spec", "jwt"); !found {
+		t.Fatalf("expected jwt block for sts-jwt authMode")
+	}
+
+	// api-key mode emits extAuth pointing at /v1/auth/verify?workspace=team-a
+	res.AuthMode = "api-key"
+	spAPIKey := BuildEnvoySecurityPolicy(route, gw, res)
+	extPath, _, _ := unstructured.NestedString(spAPIKey.Object, "spec", "extAuth", "http", "path")
+	if extPath != "/v1/auth/verify?workspace=team-a" {
+		t.Fatalf("extAuth path = %q", extPath)
 	}
 
 	// Workspace restriction
 	blockedRoute := route.DeepCopy()
 	blockedRoute.Namespace = "team-b"
 	blockedRoute.Spec.Workspace = "team-b"
-	if _, err := ResolveIngressRoute(blockedRoute, gw); err == nil {
+	if _, err := ResolveGatewayRoute(blockedRoute, gw, nil); err == nil {
 		t.Fatal("expected workspace allowlist error")
 	}
 
 	// Missing host without BaseDomain
-	if _, err := ResolveIngressRoute(&gatewayv1alpha1.IngressRoute{
+	if _, err := ResolveGatewayRoute(&gatewayv1alpha1.GatewayRoute{
 		ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "team-a"},
-		Spec:       gatewayv1alpha1.IngressRouteSpec{Workspace: "team-a", TargetName: "svc"},
-	}, nil); err == nil {
+		Spec:       gatewayv1alpha1.GatewayRouteSpec{Workspace: "team-a", TargetName: "svc"},
+	}, nil, nil); err == nil {
 		t.Fatal("expected missing host error when no BaseDomain")
 	}
 }

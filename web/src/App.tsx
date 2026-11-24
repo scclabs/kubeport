@@ -878,7 +878,7 @@ function Sidebar({
             {renderGroupTitle("network")}
             <div className="nav-group-items">
               {groupLink("gateway")}
-              {groupLink("ingress")}
+              {groupLink("httpgateway")}
               <SidebarLink
                 id="networkaccesspolicies"
                 label={tRes("networkaccesspolicies", "Network Access Lists")}

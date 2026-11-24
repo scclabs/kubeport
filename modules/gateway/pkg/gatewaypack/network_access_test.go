@@ -21,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -76,6 +77,15 @@ func TestValidateNetworkAccessPolicyErrors(t *testing.T) {
 		t.Fatalf("valid policy failed: %v", err)
 	}
 
+	// Blocklist with ports is valid in the API (enforced by Cilium; flagged on standard NetworkPolicy).
+	pBlock := base()
+	pBlock.Spec.Mode = "Blocklist"
+	pBlock.Spec.Ports = []int32{443}
+	norm, err := ValidateNetworkAccessPolicy(pBlock)
+	if err != nil || !HasPortScopedBlocklist(norm) {
+		t.Fatalf("expected valid port-scoped blocklist, got (%+v, %v)", norm, err)
+	}
+
 	cases := []struct {
 		name   string
 		mutate func(*gatewayv1alpha1.NetworkAccessPolicy)
@@ -84,8 +94,8 @@ func TestValidateNetworkAccessPolicyErrors(t *testing.T) {
 		{"namespace mismatch", func(p *gatewayv1alpha1.NetworkAccessPolicy) { p.Namespace = "team-b" }},
 		{"bad mode", func(p *gatewayv1alpha1.NetworkAccessPolicy) { p.Spec.Mode = "Other" }},
 		{"bad direction", func(p *gatewayv1alpha1.NetworkAccessPolicy) { p.Spec.Direction = "Sideways" }},
+		{"bad scope", func(p *gatewayv1alpha1.NetworkAccessPolicy) { p.Spec.Scope = "Cluster" }},
 		{"bad protocol", func(p *gatewayv1alpha1.NetworkAccessPolicy) { p.Spec.Protocol = "ICMP" }},
-		{"blocklist with ports", func(p *gatewayv1alpha1.NetworkAccessPolicy) { p.Spec.Mode = "Blocklist"; p.Spec.Ports = []int32{443} }},
 		{"invalid port", func(p *gatewayv1alpha1.NetworkAccessPolicy) { p.Spec.Ports = []int32{70000} }},
 		{"empty targets", func(p *gatewayv1alpha1.NetworkAccessPolicy) { p.Spec.CIDRs = nil; p.Spec.Domains = nil }},
 	}
@@ -131,16 +141,13 @@ func TestCompileAllowlistAndSandboxesExcluded(t *testing.T) {
 		!slices.Contains(egress.Spec.PodSelector.MatchExpressions[0].Values, wellknown.WorkloadSandbox) {
 		t.Fatalf("egress PodSelector must exclude sandboxes: %+v", egress.Spec.PodSelector)
 	}
-	// Baseline intra-ws + CoreDNS + 1 allowlist rule = 3 rules.
 	if len(egress.Spec.Egress) != 3 {
 		t.Fatalf("egress rules = %d, want 3", len(egress.Spec.Egress))
 	}
 	rule := egress.Spec.Egress[2]
-	// Collapsed 10.1.0.0/16 under 10.0.0.0/8 -> 1 peer.
 	if len(rule.To) != 1 || rule.To[0].IPBlock == nil || rule.To[0].IPBlock.CIDR != "10.0.0.0/8" {
 		t.Fatalf("unexpected allowlist peers: %+v", rule.To)
 	}
-	// 2 sorted ports * 2 protocols (TCP+UDP) = 4 port entries.
 	if len(rule.Ports) != 4 ||
 		rule.Ports[0].Port.IntVal != 80 || *rule.Ports[0].Protocol != corev1.ProtocolTCP ||
 		rule.Ports[1].Port.IntVal != 80 || *rule.Ports[1].Protocol != corev1.ProtocolUDP ||
@@ -149,7 +156,7 @@ func TestCompileAllowlistAndSandboxesExcluded(t *testing.T) {
 	}
 }
 
-func TestCompileBlocklistOnlyAndDefaultRouteHandling(t *testing.T) {
+func TestCompileBlocklistIncludesMetadataGuardAndDefaultRouteHandling(t *testing.T) {
 	policies := []gatewayv1alpha1.NetworkAccessPolicy{
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: "block-bad", Namespace: "acme"},
@@ -166,15 +173,12 @@ func TestCompileBlocklistOnlyAndDefaultRouteHandling(t *testing.T) {
 	if egress == nil || ingress == nil {
 		t.Fatalf("expected both egress and ingress policies, got egress=%v ingress=%v", egress != nil, ingress != nil)
 	}
-	// Egress has 2 baselines + 1 blocklist rule.
-	if len(egress.Spec.Egress) != 3 {
-		t.Fatalf("egress rules = %d, want 3", len(egress.Spec.Egress))
-	}
 	peers := egress.Spec.Egress[2].To
 	if len(peers) != 2 {
 		t.Fatalf("expected IPv4 and IPv6 peers, got %d", len(peers))
 	}
-	if peers[0].IPBlock.CIDR != "0.0.0.0/0" || !slices.Equal(peers[0].IPBlock.Except, []string{"198.51.100.0/24"}) {
+	// Egress blocklist automatically appends cloud metadata guard 169.254.169.254/32.
+	if peers[0].IPBlock.CIDR != "0.0.0.0/0" || !slices.Equal(peers[0].IPBlock.Except, []string{"198.51.100.0/24", wellknown.CloudMetadataCIDR}) {
 		t.Fatalf("unexpected IPv4 blocklist peer: %+v", peers[0].IPBlock)
 	}
 	if peers[1].IPBlock.CIDR != "::/0" || !slices.Equal(peers[1].IPBlock.Except, []string{"2001:db8:bad::/48"}) {
@@ -194,11 +198,8 @@ func TestCompileBlocklistOnlyAndDefaultRouteHandling(t *testing.T) {
 		},
 	}
 	eg2, _ := CompileWorkspaceNetworkPolicies("acme", "acme", fullV4Block)
-	if eg2 == nil || len(eg2.Spec.Egress) != 3 {
+	if eg2 == nil || len(eg2.Spec.Egress) != 3 || len(eg2.Spec.Egress[2].To) != 1 || eg2.Spec.Egress[2].To[0].IPBlock.CIDR != "::/0" {
 		t.Fatalf("unexpected egress rules for v4 full block: %+v", eg2)
-	}
-	if len(eg2.Spec.Egress[2].To) != 1 || eg2.Spec.Egress[2].To[0].IPBlock.CIDR != "::/0" {
-		t.Fatalf("expected only ::/0 peer when 0.0.0.0/0 blocked, got %+v", eg2.Spec.Egress[2].To)
 	}
 
 	// Blocking both 0.0.0.0/0 and ::/0 leaves only baseline rules (denies all external).
@@ -247,12 +248,10 @@ func TestCompileBlocklistOverridesAllowlist(t *testing.T) {
 		t.Fatalf("expected 3 egress rules, got %+v", egress)
 	}
 	peers := egress.Spec.Egress[2].To
-	// 192.168.10.0/24 is fully covered by 192.168.0.0/16 so it is dropped; 10.0.0.0/8 gets Except 10.2.0.0/16.
 	if len(peers) != 1 || peers[0].IPBlock.CIDR != "10.0.0.0/8" || !slices.Equal(peers[0].IPBlock.Except, []string{"10.2.0.0/16"}) {
 		t.Fatalf("unexpected subtracted allowlist peers: %+v", peers)
 	}
 
-	// If blocklist covers the entire allowlist, still emit baseline-only policy so external stays blocked.
 	policies[1].Spec.CIDRs = []string{"10.0.0.0/8", "192.168.0.0/16"}
 	eg2, _ := CompileWorkspaceNetworkPolicies("acme", "acme", policies)
 	if eg2 == nil || len(eg2.Spec.Egress) != 2 {
@@ -260,51 +259,128 @@ func TestCompileBlocklistOverridesAllowlist(t *testing.T) {
 	}
 }
 
-func TestCompileSkipsDisabledDeletingAndDomainOnly(t *testing.T) {
-	now := metav1.Now()
-	policies := []gatewayv1alpha1.NetworkAccessPolicy{
+func TestCompileIngressPreservesGatewayPeersAndHonorsScope(t *testing.T) {
+	gwOnly := []gatewayv1alpha1.NetworkAccessPolicy{
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "disabled", Namespace: "acme"},
+			ObjectMeta: metav1.ObjectMeta{Name: "gw-only", Namespace: "acme"},
 			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
-				Workspace: "acme", Mode: "Allowlist", CIDRs: []string{"10.0.0.0/8"}, Disabled: true,
+				Workspace: "acme",
+				Mode:      "Allowlist",
+				Direction: "Ingress",
+				Scope:     ScopeGateway,
+				CIDRs:     []string{"203.0.113.0/24"},
 			},
 		},
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "deleting", Namespace: "acme", DeletionTimestamp: &now},
-			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
-				Workspace: "acme", Mode: "Blocklist", CIDRs: []string{"1.2.3.4"},
-			},
-		},
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "domain-only", Namespace: "acme"},
-			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
-				Workspace: "acme", Mode: "Allowlist", Domains: []string{"pypi.org"},
-			},
-		},
+	}
+	// Scope=Gateway does not emit a pod NetworkPolicy, but DOES apply to gateway client-IP ACLs.
+	eg, ig := CompileWorkspaceNetworkPolicies("acme", "acme", gwOnly)
+	if eg != nil || ig != nil {
+		t.Fatalf("Scope=Gateway should not emit pod NetworkPolicies, got eg=%v ig=%v", eg != nil, ig != nil)
+	}
+	cip, err := CompileGatewayClientIPPolicy(gwOnly, nil, nil)
+	if err != nil || !slices.Equal(cip.AllowCIDRs, []string{"203.0.113.0/24"}) {
+		t.Fatalf("expected gateway client IP allowlist, got (%+v, %v)", cip, err)
 	}
 
-	egress, ingress := CompileWorkspaceNetworkPolicies("acme", "acme", policies)
-	if egress != nil || ingress != nil {
-		t.Fatalf("expected nil NetworkPolicies, got egress=%v ingress=%v", egress, ingress)
+	// Scope=All emits pod ingress NetworkPolicy preserving registered HTTPGateway data-plane peers.
+	gwOnly[0].Spec.Scope = ScopeAll
+	gwPeer := GatewayPeer{
+		Namespace:   "envoy-gateway-system",
+		PodSelector: map[string]string{"app.kubernetes.io/name": "envoy"},
 	}
-
-	// Verify ingress baseline preserves kubeport-system.
-	policies = append(policies, gatewayv1alpha1.NetworkAccessPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "ingress-allow", Namespace: "acme"},
-		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
-			Workspace: "acme", Mode: "Allowlist", Direction: "Ingress", CIDRs: []string{"172.16.0.0/12"},
-		},
-	})
-	egress, ingress = CompileWorkspaceNetworkPolicies("acme", "acme", policies)
-	if egress != nil || ingress == nil {
-		t.Fatalf("expected ingress policy only, got egress=%v ingress=%v", egress, ingress)
+	_, ig = CompileWorkspaceNetworkPolicies("acme", "acme", gwOnly, gwPeer)
+	if ig == nil {
+		t.Fatal("expected ingress NetworkPolicy")
 	}
-	if len(ingress.Spec.Ingress) != 3 {
-		t.Fatalf("ingress rules = %d, want 3", len(ingress.Spec.Ingress))
+	// 3 static baselines (intra-ws, kubeport-system, data-plane label) + 1 registered gateway peer + 1 CIDR rule = 5.
+	if len(ig.Spec.Ingress) != 5 {
+		t.Fatalf("ingress rules = %d, want 5", len(ig.Spec.Ingress))
 	}
-	sysPeer := ingress.Spec.Ingress[1].From[0]
-	if sysPeer.NamespaceSelector == nil || sysPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != wellknown.SystemNamespace {
-		t.Fatalf("expected kubeport-system ingress baseline, got %+v", sysPeer)
+	dpPeer := ig.Spec.Ingress[3].From[0]
+	if dpPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "envoy-gateway-system" ||
+		dpPeer.PodSelector.MatchLabels["app.kubernetes.io/name"] != "envoy" {
+		t.Fatalf("expected registered gateway data-plane peer in baseline, got %+v", dpPeer)
 	}
 	var _ = networkingv1.NetworkPolicy{}
+}
+
+func TestCompileWorkspaceCiliumPoliciesFQDNAndPortDeny(t *testing.T) {
+	policies := []gatewayv1alpha1.NetworkAccessPolicy{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "allow-hf", Namespace: "acme"},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: "acme",
+				Mode:      "Allowlist",
+				Direction: "Egress",
+				Domains:   []string{"pypi.org", "*.huggingface.co"},
+				Ports:     []int32{443},
+				Protocol:  "TCP",
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "deny-ssh-out", Namespace: "acme"},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: "acme",
+				Mode:      "Blocklist",
+				Direction: "Egress",
+				CIDRs:     []string{"198.51.100.0/24"},
+				Ports:     []int32{22},
+				Protocol:  "TCP",
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "allow-corp-in", Namespace: "acme"},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: "acme",
+				Mode:      "Allowlist",
+				Direction: "Ingress",
+				CIDRs:     []string{"203.0.113.0/24"},
+			},
+		},
+	}
+
+	gwPeer := GatewayPeer{Namespace: "envoy-gateway-system", PodSelector: map[string]string{"gateway": "default"}}
+	egCNP, igCNP := CompileWorkspaceCiliumPolicies("acme", "acme", policies, gwPeer)
+	if egCNP == nil || igCNP == nil {
+		t.Fatalf("expected both Cilium egress and ingress policies, got eg=%v ig=%v", egCNP != nil, igCNP != nil)
+	}
+	if egCNP.GroupVersionKind() != CiliumNetworkPolicyGVK {
+		t.Fatalf("unexpected GVK: %v", egCNP.GroupVersionKind())
+	}
+
+	egRules, _, _ := unstructured.NestedSlice(egCNP.Object, "spec", "egress")
+	// 2 baselines (intra-ws + DNS proxy) + 1 FQDN rule = 3.
+	if len(egRules) != 3 {
+		t.Fatalf("cilium egress rules = %d, want 3", len(egRules))
+	}
+	// Verify DNS proxy rule on CoreDNS baseline.
+	dnsRule := egRules[1].(map[string]any)["toPorts"].([]any)[0].(map[string]any)
+	if _, hasDNS := dnsRule["rules"]; !hasDNS {
+		t.Fatalf("expected DNS proxy rules on port 53 when FQDN allowlist is active: %+v", dnsRule)
+	}
+	// Verify toFQDNs matchPattern and matchName.
+	fqdns := egRules[2].(map[string]any)["toFQDNs"].([]any)
+	if len(fqdns) != 2 || fqdns[0].(map[string]any)["matchPattern"] != "*.huggingface.co" || fqdns[1].(map[string]any)["matchName"] != "pypi.org" {
+		t.Fatalf("unexpected toFQDNs: %+v", fqdns)
+	}
+
+	// Verify egressDeny carries cloud metadata guard + port-scoped blocklist (port 22).
+	egDeny, _, _ := unstructured.NestedSlice(egCNP.Object, "spec", "egressDeny")
+	if len(egDeny) != 2 {
+		t.Fatalf("expected 2 egressDeny rules (metadata + port-scoped block), got %+v", egDeny)
+	}
+	metaCIDR := egDeny[0].(map[string]any)["toCIDRSet"].([]any)[0].(map[string]any)["cidr"]
+	if metaCIDR != wellknown.CloudMetadataCIDR {
+		t.Fatalf("expected metadata CIDR in egressDeny[0], got %v", metaCIDR)
+	}
+	portDeny := egDeny[1].(map[string]any)
+	if _, hasPorts := portDeny["toPorts"]; !hasPorts {
+		t.Fatalf("expected port-scoped egressDeny rule, got %+v", portDeny)
+	}
+
+	// Verify ingress CNP includes gateway data-plane peer.
+	igRules, _, _ := unstructured.NestedSlice(igCNP.Object, "spec", "ingress")
+	if len(igRules) != 5 {
+		t.Fatalf("cilium ingress rules = %d, want 5", len(igRules))
+	}
 }

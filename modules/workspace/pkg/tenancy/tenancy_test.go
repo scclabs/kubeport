@@ -448,29 +448,41 @@ func TestGatewayAndNetworkAccessPolicyRBAC(t *testing.T) {
 	}
 
 	if hasWrite("viewer", "gateway.scclabs.dev", "sshroutes") ||
-		hasWrite("viewer", "gateway.scclabs.dev", "ingressroutes") ||
+		hasWrite("viewer", "gateway.scclabs.dev", "gatewayroutes") ||
 		hasWrite("viewer", "gateway.scclabs.dev", "networkaccesspolicies") {
 		t.Fatal("viewer must be read-only on gateway.scclabs.dev")
 	}
-	if !hasWrite("member", "gateway.scclabs.dev", "sshroutes") || !hasWrite("member", "gateway.scclabs.dev", "ingressroutes") {
-		t.Fatal("member must retain write access on sshroutes and ingressroutes")
+	if !hasWrite("member", "gateway.scclabs.dev", "sshroutes") || !hasWrite("member", "gateway.scclabs.dev", "gatewayroutes") {
+		t.Fatal("member must retain write access on sshroutes and gatewayroutes")
 	}
 	if hasWrite("member", "gateway.scclabs.dev", "networkaccesspolicies") {
 		t.Fatal("member must not mutate networkaccesspolicies")
 	}
 	for _, role := range []string{"admin", "owner"} {
 		if !hasWrite(role, "gateway.scclabs.dev", "sshroutes") ||
-			!hasWrite(role, "gateway.scclabs.dev", "ingressroutes") ||
+			!hasWrite(role, "gateway.scclabs.dev", "gatewayroutes") ||
 			!hasWrite(role, "gateway.scclabs.dev", "networkaccesspolicies") {
-			t.Fatalf("%s must have write access on sshroutes, ingressroutes, and networkaccesspolicies", role)
+			t.Fatalf("%s must have write access on sshroutes, gatewayroutes, and networkaccesspolicies", role)
 		}
 	}
 	for _, role := range []string{"viewer", "member", "admin", "owner"} {
-		if hasWrite(role, "networking.k8s.io", "networkpolicies") || hasWrite(role, "networking.k8s.io", "ingresses") {
+		if hasWrite(role, "networking.k8s.io", "networkpolicies") {
 			t.Fatalf("role %s must never directly mutate raw networking.k8s.io resources", role)
+		}
+		if hasWrite(role, "cilium.io", "ciliumnetworkpolicies") {
+			t.Fatalf("role %s must never directly mutate raw cilium.io resources", role)
 		}
 		if hasWrite(role, "gateway.networking.k8s.io", "httproutes") || hasWrite(role, "gateway.networking.k8s.io", "gateways") {
 			t.Fatalf("role %s must never directly mutate raw gateway.networking.k8s.io resources", role)
 		}
+	}
+
+	baseWS := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
+	np := BaselineIngressNetworkPolicy(baseWS, "team-a")
+	if np.Name != BaselineIngressNetworkPolicyName || np.Namespace != "team-a" {
+		t.Fatalf("unexpected baseline networkpolicy identity: %s/%s", np.Namespace, np.Name)
+	}
+	if len(np.Spec.Ingress) != 3 {
+		t.Fatalf("baseline ingress rules = %d, want 3 (intra-ws, kubeport-system, gateway data-plane)", len(np.Spec.Ingress))
 	}
 }

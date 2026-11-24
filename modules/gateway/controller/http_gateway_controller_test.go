@@ -16,10 +16,10 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,7 +39,7 @@ import (
 func httpGatewayTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, networkingv1.AddToScheme, gatewayv1alpha1.AddToScheme} {
+	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1alpha1.AddToScheme} {
 		if err := fn(s); err != nil {
 			t.Fatalf("AddToScheme: %v", err)
 		}
@@ -47,141 +47,59 @@ func httpGatewayTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func gatewayAPIMapper(installed bool) meta.RESTMapper {
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{
+func gatewayAPIMapper(installed, envoySecPolicy bool) meta.RESTMapper {
+	gvs := []schema.GroupVersion{
 		{Group: "gateway.networking.k8s.io", Version: "v1"},
-	})
+		{Group: "gateway.envoyproxy.io", Version: "v1alpha1"},
+	}
+	mapper := meta.NewDefaultRESTMapper(gvs)
 	if installed {
 		mapper.Add(gatewaypack.GatewayAPIGatewayGVK, meta.RESTScopeNamespace)
 		mapper.Add(gatewaypack.GatewayAPIHTTPRouteGVK, meta.RESTScopeNamespace)
 	}
+	if envoySecPolicy {
+		mapper.Add(gatewaypack.EnvoySecurityPolicyGVK, meta.RESTScopeNamespace)
+	}
 	return mapper
 }
 
-func TestIngressDriverLifecycleAndDisableDelete(t *testing.T) {
-	s := httpGatewayTestScheme(t)
-	ctx := context.Background()
-
-	gw := &gatewayv1alpha1.HTTPGateway{
-		ObjectMeta: metav1.ObjectMeta{Name: "default", Generation: 1},
-		Spec: gatewayv1alpha1.HTTPGatewaySpec{
-			Driver:           gatewaypack.DriverIngress,
-			IngressClassName: "nginx",
-			BaseDomain:       "apps.cluster.local",
-			TLSSecretRef:     "wildcard-tls",
-		},
-	}
-	route := &gatewayv1alpha1.IngressRoute{
-		ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "acme", Generation: 1},
-		Spec: gatewayv1alpha1.IngressRouteSpec{
-			Workspace:  "acme",
-			TargetKind: "infer",
-			TargetName: "qwen-svc",
-			TLSEnabled: true,
-			AuthMode:   "sts-jwt",
-		},
-	}
-
-	c := fake.NewClientBuilder().
-		WithScheme(s).
-		WithStatusSubresource(&gatewayv1alpha1.HTTPGateway{}, &gatewayv1alpha1.IngressRoute{}).
-		WithObjects(gw, route).
-		Build()
-
-	mapper := gatewayAPIMapper(false)
-	gwRec := &HTTPGatewayReconciler{Client: c, RESTMapper: mapper}
-	rtRec := &IngressRouteReconciler{Client: c, RESTMapper: mapper}
-
-	if _, err := gwRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gw)}); err != nil {
-		t.Fatalf("Reconcile gw: %v", err)
-	}
-	if _, err := rtRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(route)}); err != nil {
-		t.Fatalf("Reconcile route: %v", err)
-	}
-
-	var gotGW gatewayv1alpha1.HTTPGateway
-	if err := c.Get(ctx, client.ObjectKeyFromObject(gw), &gotGW); err != nil {
-		t.Fatal(err)
-	}
-	if gotGW.Status.Phase != wellknown.PhaseRunning || gotGW.Status.AttachedRoutes != 1 || gotGW.Status.MaterializedObject != "IngressClass/nginx" {
-		t.Fatalf("unexpected gw status: %+v", gotGW.Status)
-	}
-
-	var ing networkingv1.Ingress
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "kp-route-qwen"}, &ing); err != nil {
-		t.Fatalf("expected materialized Ingress: %v", err)
-	}
-	if ing.Spec.IngressClassName == nil || *ing.Spec.IngressClassName != "nginx" {
-		t.Fatalf("unexpected ingressClassName: %v", ing.Spec.IngressClassName)
-	}
-	if ing.Spec.Rules[0].Host != "qwen-acme.apps.cluster.local" {
-		t.Fatalf("unexpected ingress host: %s", ing.Spec.Rules[0].Host)
-	}
-
-	var gotRt gatewayv1alpha1.IngressRoute
-	if err := c.Get(ctx, client.ObjectKeyFromObject(route), &gotRt); err != nil {
-		t.Fatal(err)
-	}
-	if gotRt.Status.Phase != wellknown.PhaseRunning || gotRt.Status.URL != "https://qwen-acme.apps.cluster.local" {
-		t.Fatalf("unexpected route status: %+v", gotRt.Status)
-	}
-
-	// Disable deletes the materialized Ingress without deleting the CR.
-	gotRt.Spec.Disabled = true
-	if err := c.Update(ctx, &gotRt); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rtRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(route)}); err != nil {
-		t.Fatalf("Reconcile disable: %v", err)
-	}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "kp-route-qwen"}, &ing); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected Ingress deleted on disable, got err=%v", err)
-	}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(route), &gotRt); err != nil {
-		t.Fatal(err)
-	}
-	if gotRt.Status.Phase != gatewaypack.PhaseDisabled {
-		t.Fatalf("expected Disabled phase, got %+v", gotRt.Status)
-	}
-
-	// Delete removes finalizer cleanly.
-	if err := c.Delete(ctx, &gotRt); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rtRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(route)}); err != nil {
-		t.Fatalf("Reconcile delete: %v", err)
-	}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(route), &gotRt); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected IngressRoute deleted after finalizer cleanup, got err=%v", err)
-	}
-}
-
-func TestGatewayAPIDriverMissingCRDAndProjectionAndAllowlist(t *testing.T) {
+func TestGatewayAPIOnlyLifecycleAndSecurityPolicyProjection(t *testing.T) {
 	s := httpGatewayTestScheme(t)
 	ctx := context.Background()
 
 	gw := &gatewayv1alpha1.HTTPGateway{
 		ObjectMeta: metav1.ObjectMeta{Name: "edge-gw", Generation: 1},
 		Spec: gatewayv1alpha1.HTTPGatewaySpec{
-			Driver:            gatewaypack.DriverGatewayAPI,
-			GatewayClassName:  "cilium",
+			GatewayClassName:  "eg",
 			BaseDomain:        "gw.example.com",
+			TLSSecretRef:      "wildcard-tls",
 			AllowedWorkspaces: []string{"team-a"},
 		},
 	}
-	allowedRoute := &gatewayv1alpha1.IngressRoute{
+	wsPolicy := &gatewayv1alpha1.NetworkAccessPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "corp-in", Namespace: "team-a", Generation: 1},
+		Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+			Workspace: "team-a",
+			Mode:      "Allowlist",
+			Direction: "Ingress",
+			CIDRs:     []string{"203.0.113.0/24"},
+		},
+	}
+	allowedRoute := &gatewayv1alpha1.GatewayRoute{
 		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "team-a", Generation: 1},
-		Spec: gatewayv1alpha1.IngressRouteSpec{
+		Spec: gatewayv1alpha1.GatewayRouteSpec{
 			Workspace:  "team-a",
 			GatewayRef: "edge-gw",
 			TargetKind: "service",
 			TargetName: "my-api",
 			TargetPort: 9000,
+			TLSEnabled: true,
+			AuthMode:   "api-key",
 		},
 	}
-	deniedRoute := &gatewayv1alpha1.IngressRoute{
+	deniedRoute := &gatewayv1alpha1.GatewayRoute{
 		ObjectMeta: metav1.ObjectMeta{Name: "denied", Namespace: "team-b", Generation: 1},
-		Spec: gatewayv1alpha1.IngressRouteSpec{
+		Spec: gatewayv1alpha1.GatewayRouteSpec{
 			Workspace:  "team-b",
 			GatewayRef: "edge-gw",
 			TargetName: "evil-svc",
@@ -190,14 +108,14 @@ func TestGatewayAPIDriverMissingCRDAndProjectionAndAllowlist(t *testing.T) {
 
 	c := fake.NewClientBuilder().
 		WithScheme(s).
-		WithStatusSubresource(&gatewayv1alpha1.HTTPGateway{}, &gatewayv1alpha1.IngressRoute{}).
-		WithObjects(gw, allowedRoute, deniedRoute).
+		WithStatusSubresource(&gatewayv1alpha1.HTTPGateway{}, &gatewayv1alpha1.GatewayRoute{}).
+		WithObjects(gw, wsPolicy, allowedRoute, deniedRoute).
 		Build()
 
 	// Without Gateway API CRDs installed, both report Pending + GatewayAPINotInstalled cleanly.
-	absentMapper := gatewayAPIMapper(false)
+	absentMapper := gatewayAPIMapper(false, false)
 	gwRecAbsent := &HTTPGatewayReconciler{Client: c, RESTMapper: absentMapper}
-	rtRecAbsent := &IngressRouteReconciler{Client: c, RESTMapper: absentMapper}
+	rtRecAbsent := &GatewayRouteReconciler{Client: c, RESTMapper: absentMapper}
 
 	if _, err := gwRecAbsent.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gw)}); err != nil {
 		t.Fatalf("Reconcile gw absent: %v", err)
@@ -214,10 +132,10 @@ func TestGatewayAPIDriverMissingCRDAndProjectionAndAllowlist(t *testing.T) {
 		t.Fatalf("expected Pending/GatewayAPINotInstalled on gw, got %+v", gotGW.Status)
 	}
 
-	// With Gateway API installed, Gateway + HTTPRoute materialize and unauthorized workspace is Invalid.
-	presentMapper := gatewayAPIMapper(true)
+	// With Gateway API + Envoy Gateway SecurityPolicy CRDs installed, Gateway + HTTPRoute + SecurityPolicy materialize.
+	presentMapper := gatewayAPIMapper(true, true)
 	gwRec := &HTTPGatewayReconciler{Client: c, RESTMapper: presentMapper}
-	rtRec := &IngressRouteReconciler{Client: c, RESTMapper: presentMapper}
+	rtRec := &GatewayRouteReconciler{Client: c, RESTMapper: presentMapper}
 
 	if _, err := gwRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gw)}); err != nil {
 		t.Fatalf("Reconcile gw present: %v", err)
@@ -240,12 +158,61 @@ func TestGatewayAPIDriverMissingCRDAndProjectionAndAllowlist(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-route-api"}, &hrObj); err != nil {
 		t.Fatalf("expected materialized HTTPRoute object: %v", err)
 	}
+	if hrObj.GetAnnotations()[gatewaypack.AnnotationAllowCIDRs] != "203.0.113.0/24" {
+		t.Fatalf("expected workspace ingress allow CIDRs annotated on HTTPRoute, got %+v", hrObj.GetAnnotations())
+	}
 
-	var gotDenied gatewayv1alpha1.IngressRoute
+	var spObj unstructured.Unstructured
+	spObj.SetGroupVersionKind(gatewaypack.EnvoySecurityPolicyGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-route-api"}, &spObj); err != nil {
+		t.Fatalf("expected materialized SecurityPolicy object: %v", err)
+	}
+
+	var gotAllowed gatewayv1alpha1.GatewayRoute
+	if err := c.Get(ctx, client.ObjectKeyFromObject(allowedRoute), &gotAllowed); err != nil {
+		t.Fatal(err)
+	}
+	if gotAllowed.Status.Phase != wellknown.PhaseRunning ||
+		gotAllowed.Status.MaterializedObject != "HTTPRoute/kp-route-api" ||
+		gotAllowed.Status.SecurityPolicyObject != "SecurityPolicy/kp-route-api" ||
+		!slices.Equal(gotAllowed.Status.EffectiveClientAllowCIDRs, []string{"203.0.113.0/24"}) {
+		t.Fatalf("unexpected allowed route status: %+v", gotAllowed.Status)
+	}
+
+	var gotDenied gatewayv1alpha1.GatewayRoute
 	if err := c.Get(ctx, client.ObjectKeyFromObject(deniedRoute), &gotDenied); err != nil {
 		t.Fatal(err)
 	}
 	if gotDenied.Status.Phase != phaseInvalid {
 		t.Fatalf("expected denied workspace route to be Invalid, got %+v", gotDenied.Status)
+	}
+
+	// Disable deletes both HTTPRoute and SecurityPolicy without deleting the CR.
+	gotAllowed.Spec.Disabled = true
+	if err := c.Update(ctx, &gotAllowed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(allowedRoute)}); err != nil {
+		t.Fatalf("Reconcile disable: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-route-api"}, &hrObj); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected HTTPRoute deleted on disable, got err=%v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-route-api"}, &spObj); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected SecurityPolicy deleted on disable, got err=%v", err)
+	}
+
+	// Delete cleans up finalizer.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(allowedRoute), &gotAllowed); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, &gotAllowed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(allowedRoute)}); err != nil {
+		t.Fatalf("Reconcile delete: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(allowedRoute), &gotAllowed); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected GatewayRoute deleted after finalizer cleanup, got err=%v", err)
 	}
 }

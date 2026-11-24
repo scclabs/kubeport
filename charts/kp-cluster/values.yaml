@@ -141,13 +141,16 @@ api:
   service:
     type: ClusterIP
     port: 80
-  ingress:
+  # Expose kp-apiserver via Kubernetes Gateway API (gateway.networking.k8s.io/v1 HTTPRoute).
+  gateway:
     enabled: false
-    className: nginx
+    # Parent Gateway name and namespace (defaults to release namespace when empty).
+    parentName: default
+    parentNamespace: ""
+    # Optional Gateway listener sectionName (e.g. "https" or "http").
+    sectionName: ""
     host: kubeport.example.com
-    tls:
-      enabled: true
-      secretName: ""
+    annotations: {}
   resources:
     requests:
       cpu: 100m

@@ -56,6 +56,14 @@ spec:
                 description: AuthorizedKeysSecretRef names the workspace-key broker
                   secret.
                 type: string
+              externalTrafficPolicy:
+                default: Local
+                description: ExternalTrafficPolicy preserves client source IPs when
+                  set to Local (default).
+                enum:
+                - Local
+                - Cluster
+                type: string
               fileTransfer:
                 description: FileTransfer configures the web upload/download service.
                 properties:
@@ -63,16 +71,17 @@ spec:
                     default: true
                     description: Enabled serves the web file manager.
                     type: boolean
-                  ingressAnnotations:
-                    additionalProperties:
-                      type: string
-                    description: IngressAnnotations are applied to the gateway Ingress.
-                    type: object
                   maxUploadSizeMiB:
                     default: 10240
                     description: MaxUploadSizeMiB caps a single upload.
                     format: int32
                     type: integer
+                  routeAnnotations:
+                    additionalProperties:
+                      type: string
+                    description: RouteAnnotations are applied to the file-transfer
+                      Gateway API HTTPRoute.
+                    type: object
                 type: object
               host:
                 description: Host is the externally advertised gateway host.
@@ -85,10 +94,40 @@ spec:
                 description: ListenPort is the gateway's SSH listen port.
                 format: int32
                 type: integer
+              loadBalancerSourceRanges:
+                description: LoadBalancerSourceRanges sets an optional cluster-wide
+                  L3/L4 outer guard on the LoadBalancer Service.
+                items:
+                  type: string
+                type: array
+              namespace:
+                description: Namespace is where the SSH gateway Service, Pod, and
+                  ACL ConfigMap live (defaults to kubeport-system).
+                type: string
+              podSelector:
+                additionalProperties:
+                  type: string
+                description: |-
+                  PodSelector matches the SSH gateway data-plane pods for workspace NetworkPolicy allowlisting
+                  (defaults to app.kubernetes.io/component=ssh-gateway).
+                type: object
               portRange:
                 default: 30000-40000
                 description: PortRange bounds the ports allocated to SSH routes, e.g.
                   "30000-40000".
+                type: string
+              proxyProtocol:
+                description: ProxyProtocol enables PROXY protocol v2 client-IP parsing
+                  when behind an external L4 load balancer.
+                type: boolean
+              serviceType:
+                default: LoadBalancer
+                description: ServiceType selects the Kubernetes Service type for the
+                  SSH gateway entry point.
+                enum:
+                - LoadBalancer
+                - NodePort
+                - ClusterIP
                 type: string
             required:
             - host
@@ -96,6 +135,10 @@ spec:
           status:
             description: SSHGatewayStatus reports gateway health.
             properties:
+              aclConfigMap:
+                description: ACLConfigMap names the materialized per-workspace client-IP
+                  ACL ConfigMap.
+                type: string
               activeConnections:
                 format: int32
                 type: integer

@@ -17,11 +17,11 @@ package gatewaypack
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
-	networkingv1 "k8s.io/api/networking/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -30,17 +30,27 @@ import (
 )
 
 const (
-	// DriverIngress projects IngressRoute onto networking.k8s.io/v1.Ingress.
-	DriverIngress = "Ingress"
-	// DriverGatewayAPI projects HTTPGateway/IngressRoute onto gateway.networking.k8s.io/v1.
-	DriverGatewayAPI = "GatewayAPI"
-
-	// AnnotationAuthMode records edge authentication intent on materialized Ingress/HTTPRoute objects.
+	// AnnotationAuthMode records edge authentication intent on materialized HTTPRoute objects.
 	AnnotationAuthMode = "gateway.scclabs.dev/auth-mode"
-	// LabelIngressRoute links a materialized Ingress or HTTPRoute back to its owning IngressRoute CR.
-	LabelIngressRoute = "gateway.scclabs.dev/ingress-route"
-	// DefaultHTTPGatewayName is used when IngressRoute omits spec.gatewayRef.
+	// AnnotationAllowCIDRs records compiled client-IP allowlist CIDRs on materialized HTTPRoute objects.
+	AnnotationAllowCIDRs = "gateway.scclabs.dev/allow-cidrs"
+	// AnnotationDenyCIDRs records compiled client-IP blocklist CIDRs on materialized HTTPRoute objects.
+	AnnotationDenyCIDRs = "gateway.scclabs.dev/deny-cidrs"
+	// LabelGatewayRoute links a materialized HTTPRoute or SecurityPolicy back to its owning GatewayRoute CR.
+	LabelGatewayRoute = "gateway.scclabs.dev/gateway-route"
+	// DefaultHTTPGatewayName is used when GatewayRoute omits spec.gatewayRef.
 	DefaultHTTPGatewayName = "default"
+
+	// Policy dialect constants for HTTPGateway.spec.policyDialect.
+	DialectAuto         = "Auto"
+	DialectEnvoyGateway = "EnvoyGateway"
+	DialectCilium       = "Cilium"
+	DialectAnnotations  = "Annotations"
+
+	// DefaultExternalAuthURL is kp-apiserver's edge ext-auth verification endpoint.
+	DefaultExternalAuthURL = "http://kp-apiserver." + wellknown.SystemNamespace + ".svc:80/v1/auth/verify"
+	// DefaultJWKSURI is kp-apiserver's Ed25519 STS JWKS endpoint for offline JWT verification.
+	DefaultJWKSURI = "http://kp-apiserver." + wellknown.SystemNamespace + ".svc:80/.well-known/jwks.json"
 )
 
 var (
@@ -48,15 +58,16 @@ var (
 	GatewayAPIGatewayGVK = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"}
 	// GatewayAPIHTTPRouteGVK is the Kubernetes Gateway API HTTPRoute resource.
 	GatewayAPIHTTPRouteGVK = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
+	// EnvoySecurityPolicyGVK is the Envoy Gateway SecurityPolicy resource detected via RESTMapper.
+	EnvoySecurityPolicyGVK = schema.GroupVersionKind{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Kind: "SecurityPolicy"}
 )
 
-// ResolvedIngressRoute holds validated and defaulted parameters for materializing
-// either a Kubernetes Ingress or Gateway API HTTPRoute.
-type ResolvedIngressRoute struct {
-	Driver           string
-	IngressClassName string
+// ResolvedGatewayRoute holds validated and defaulted parameters for materializing
+// a Kubernetes Gateway API HTTPRoute and its optional edge SecurityPolicy.
+type ResolvedGatewayRoute struct {
 	GatewayName      string
 	GatewayNamespace string
+	SectionName      string
 	Host             string
 	Path             string
 	PathType         string
@@ -64,13 +75,13 @@ type ResolvedIngressRoute struct {
 	TargetName       string
 	TargetPort       int32
 	TLSEnabled       bool
-	TLSSecretName    string
 	AuthMode         string
+	ClientIPPolicy   *ClientIPPolicy
 	Annotations      map[string]string
 	URL              string
 }
 
-// HTTPGatewayNamespace returns the namespace where a GatewayAPI Gateway lives.
+// HTTPGatewayNamespace returns the namespace where the Gateway API Gateway lives.
 func HTTPGatewayNamespace(gw *gatewayv1alpha1.HTTPGateway) string {
 	if gw != nil {
 		if ns := strings.TrimSpace(gw.Spec.Namespace); ns != "" {
@@ -80,23 +91,44 @@ func HTTPGatewayNamespace(gw *gatewayv1alpha1.HTTPGateway) string {
 	return wellknown.SystemNamespace
 }
 
-// IngressRouteObjectName returns the deterministic Ingress / HTTPRoute name.
-func IngressRouteObjectName(route *gatewayv1alpha1.IngressRoute) string {
+// HTTPGatewayDataPlanePeer returns the namespace and pod selector of the
+// Gateway data-plane pods for workspace ingress NetworkPolicy allowlisting.
+func HTTPGatewayDataPlanePeer(gw *gatewayv1alpha1.HTTPGateway) GatewayPeer {
+	ns := HTTPGatewayNamespace(gw)
+	var sel map[string]string
+	if gw != nil {
+		if dpNS := strings.TrimSpace(gw.Spec.DataPlaneNamespace); dpNS != "" {
+			ns = dpNS
+		}
+		sel = copyStringMap(gw.Spec.DataPlanePodSelector)
+	}
+	return GatewayPeer{
+		Namespace:   ns,
+		PodSelector: sel,
+	}
+}
+
+// GatewayRouteObjectName returns the deterministic Gateway API HTTPRoute / SecurityPolicy name.
+func GatewayRouteObjectName(route *gatewayv1alpha1.GatewayRoute) string {
 	return "kp-route-" + route.Name
 }
 
-// ValidateHTTPGateway checks the cluster HTTPGateway configuration.
+// ValidateHTTPGateway checks the cluster HTTPGateway configuration (Gateway API only).
 func ValidateHTTPGateway(gw *gatewayv1alpha1.HTTPGateway) error {
 	if gw == nil {
 		return fmt.Errorf("httpgateway is nil")
 	}
-	switch gw.Spec.Driver {
-	case DriverIngress, DriverGatewayAPI:
-	default:
-		return fmt.Errorf("spec.driver %q must be Ingress or GatewayAPI", gw.Spec.Driver)
+	if strings.TrimSpace(gw.Spec.GatewayClassName) == "" {
+		return fmt.Errorf("spec.gatewayClassName is required (Kubernetes Gateway API)")
 	}
-	if gw.Spec.Driver == DriverGatewayAPI && strings.TrimSpace(gw.Spec.GatewayClassName) == "" {
-		return fmt.Errorf("spec.gatewayClassName is required when driver is GatewayAPI")
+	dialect := gw.Spec.PolicyDialect
+	if dialect == "" {
+		dialect = DialectAuto
+	}
+	switch dialect {
+	case DialectAuto, DialectEnvoyGateway, DialectCilium, DialectAnnotations:
+	default:
+		return fmt.Errorf("spec.policyDialect %q must be Auto, EnvoyGateway, Cilium, or Annotations", gw.Spec.PolicyDialect)
 	}
 	httpPort := gw.Spec.HTTPPort
 	if httpPort == 0 {
@@ -124,11 +156,16 @@ func ValidateHTTPGateway(gw *gatewayv1alpha1.HTTPGateway) error {
 	return nil
 }
 
-// ResolveIngressRoute validates an IngressRoute against its optional parent HTTPGateway
-// and resolves driver, hostname, ports, annotations, and external URL.
-func ResolveIngressRoute(route *gatewayv1alpha1.IngressRoute, gw *gatewayv1alpha1.HTTPGateway) (*ResolvedIngressRoute, error) {
+// ResolveGatewayRoute validates a GatewayRoute against its optional parent HTTPGateway
+// and workspace NetworkAccessPolicies, resolving hostname, ports, client-IP ACLs,
+// annotations, and external URL.
+func ResolveGatewayRoute(
+	route *gatewayv1alpha1.GatewayRoute,
+	gw *gatewayv1alpha1.HTTPGateway,
+	wsPolicies []gatewayv1alpha1.NetworkAccessPolicy,
+) (*ResolvedGatewayRoute, error) {
 	if route == nil {
-		return nil, fmt.Errorf("ingressroute is nil")
+		return nil, fmt.Errorf("gatewayroute is nil")
 	}
 	ws := strings.TrimSpace(route.Spec.Workspace)
 	if ws == "" {
@@ -198,23 +235,13 @@ func ResolveIngressRoute(route *gatewayv1alpha1.IngressRoute, gw *gatewayv1alpha
 		return nil, fmt.Errorf("workspace %q is not allowed on HTTPGateway %q", ws, gw.Name)
 	}
 
-	driver := route.Spec.Driver
-	if driver == "" || driver == "Auto" {
-		if gw != nil && gw.Spec.Driver != "" {
-			driver = gw.Spec.Driver
-		} else {
-			driver = DriverIngress
-		}
-	}
-	switch driver {
-	case DriverIngress, DriverGatewayAPI:
-	default:
-		return nil, fmt.Errorf("spec.driver %q must be Auto, Ingress, or GatewayAPI", route.Spec.Driver)
+	clientIP, err := CompileGatewayClientIPPolicy(wsPolicies, route.Spec.AllowedCIDRs, route.Spec.DeniedCIDRs)
+	if err != nil {
+		return nil, err
 	}
 
 	var host string
 	if rawHost := strings.TrimSpace(route.Spec.Host); rawHost != "" {
-		var err error
 		host, err = ValidateDomain(rawHost)
 		if err != nil {
 			return nil, fmt.Errorf("spec.host: %w", err)
@@ -232,11 +259,6 @@ func ResolveIngressRoute(route *gatewayv1alpha1.IngressRoute, gw *gatewayv1alpha
 		return nil, fmt.Errorf("spec.host is required when no HTTPGateway baseDomain is configured")
 	}
 
-	ingressClassName := strings.TrimSpace(route.Spec.IngressClassName)
-	if ingressClassName == "" && gw != nil {
-		ingressClassName = strings.TrimSpace(gw.Spec.IngressClassName)
-	}
-
 	gatewayName := strings.TrimSpace(route.Spec.GatewayRef)
 	if gatewayName == "" {
 		if gw != nil && gw.Name != "" {
@@ -251,13 +273,19 @@ func ResolveIngressRoute(route *gatewayv1alpha1.IngressRoute, gw *gatewayv1alpha
 		gatewayNamespace = HTTPGatewayNamespace(gw)
 	}
 
-	tlsSecretName := strings.TrimSpace(route.Spec.TLSSecretName)
-	if tlsSecretName == "" && gw != nil {
-		tlsSecretName = strings.TrimSpace(gw.Spec.TLSSecretRef)
+	tlsEnabled := route.Spec.TLSEnabled
+	sectionName := strings.TrimSpace(route.Spec.SectionName)
+	if sectionName == "" && tlsEnabled && gw != nil && strings.TrimSpace(gw.Spec.TLSSecretRef) != "" {
+		sectionName = "https"
 	}
-	tlsEnabled := route.Spec.TLSEnabled || route.Spec.TLSSecretName != ""
 
 	var annotations map[string]string
+	setAnnotation := func(k, v string) {
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[k] = v
+	}
 	if gw != nil && len(gw.Spec.DefaultAnnotations) > 0 {
 		annotations = maps.Clone(gw.Spec.DefaultAnnotations)
 	}
@@ -268,26 +296,28 @@ func ResolveIngressRoute(route *gatewayv1alpha1.IngressRoute, gw *gatewayv1alpha
 		maps.Copy(annotations, route.Spec.Annotations)
 	}
 	if authMode != "none" {
-		if annotations == nil {
-			annotations = map[string]string{}
-		}
-		annotations[AnnotationAuthMode] = authMode
+		setAnnotation(AnnotationAuthMode, authMode)
+	}
+	if clientIP != nil && len(clientIP.AllowCIDRs) > 0 {
+		setAnnotation(AnnotationAllowCIDRs, strings.Join(clientIP.AllowCIDRs, ","))
+	}
+	if clientIP != nil && len(clientIP.DenyCIDRs) > 0 {
+		setAnnotation(AnnotationDenyCIDRs, strings.Join(clientIP.DenyCIDRs, ","))
 	}
 
 	scheme := "http"
 	if tlsEnabled {
 		scheme = "https"
 	}
-	url := scheme + "://" + host
+	endpointURL := scheme + "://" + host
 	if path != "/" {
-		url += path
+		endpointURL += path
 	}
 
-	return &ResolvedIngressRoute{
-		Driver:           driver,
-		IngressClassName: ingressClassName,
+	return &ResolvedGatewayRoute{
 		GatewayName:      gatewayName,
 		GatewayNamespace: gatewayNamespace,
+		SectionName:      sectionName,
 		Host:             host,
 		Path:             path,
 		PathType:         pathType,
@@ -295,10 +325,10 @@ func ResolveIngressRoute(route *gatewayv1alpha1.IngressRoute, gw *gatewayv1alpha
 		TargetName:       targetName,
 		TargetPort:       targetPort,
 		TLSEnabled:       tlsEnabled,
-		TLSSecretName:    tlsSecretName,
 		AuthMode:         authMode,
+		ClientIPPolicy:   clientIP,
 		Annotations:      annotations,
-		URL:              url,
+		URL:              endpointURL,
 	}, nil
 }
 
@@ -364,77 +394,21 @@ func BuildGatewayObject(gw *gatewayv1alpha1.HTTPGateway) *unstructured.Unstructu
 	return obj
 }
 
-// BuildKubernetesIngress renders a networking.k8s.io/v1 Ingress object for an IngressRoute.
-func BuildKubernetesIngress(route *gatewayv1alpha1.IngressRoute, res *ResolvedIngressRoute) *networkingv1.Ingress {
-	pt := networkingv1.PathTypePrefix
-	if res.PathType == "Exact" {
-		pt = networkingv1.PathTypeExact
-	}
-	var ingressClass *string
-	if res.IngressClassName != "" {
-		c := res.IngressClassName
-		ingressClass = &c
-	}
-
-	ing := &networkingv1.Ingress{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        IngressRouteObjectName(route),
-			Namespace:   route.Namespace,
-			Annotations: maps.Clone(res.Annotations),
-			Labels: map[string]string{
-				wellknown.LabelWorkspace:       route.Spec.Workspace,
-				"app.kubernetes.io/managed-by": "kubeport",
-				"app.kubernetes.io/part-of":    "kubeport",
-				LabelIngressRoute:              route.Name,
-			},
-		},
-		Spec: networkingv1.IngressSpec{
-			IngressClassName: ingressClass,
-			Rules: []networkingv1.IngressRule{{
-				Host: res.Host,
-				IngressRuleValue: networkingv1.IngressRuleValue{
-					HTTP: &networkingv1.HTTPIngressRuleValue{
-						Paths: []networkingv1.HTTPIngressPath{{
-							Path:     res.Path,
-							PathType: &pt,
-							Backend: networkingv1.IngressBackend{
-								Service: &networkingv1.IngressServiceBackend{
-									Name: res.TargetName,
-									Port: networkingv1.ServiceBackendPort{Number: res.TargetPort},
-								},
-							},
-						}},
-					},
-				},
-			}},
-		},
-	}
-
-	if res.TLSEnabled {
-		tls := networkingv1.IngressTLS{Hosts: []string{res.Host}}
-		if res.TLSSecretName != "" {
-			tls.SecretName = res.TLSSecretName
-		}
-		ing.Spec.TLS = []networkingv1.IngressTLS{tls}
-	}
-	return ing
-}
-
-// BuildGatewayHTTPRoute renders a gateway.networking.k8s.io/v1 HTTPRoute for an IngressRoute.
-func BuildGatewayHTTPRoute(route *gatewayv1alpha1.IngressRoute, res *ResolvedIngressRoute) *unstructured.Unstructured {
+// BuildGatewayHTTPRoute renders a gateway.networking.k8s.io/v1 HTTPRoute for a GatewayRoute.
+func BuildGatewayHTTPRoute(route *gatewayv1alpha1.GatewayRoute, res *ResolvedGatewayRoute) *unstructured.Unstructured {
 	gwPathType := "PathPrefix"
 	if res.PathType == "Exact" {
 		gwPathType = "Exact"
 	}
 
 	meta := map[string]any{
-		"name":      IngressRouteObjectName(route),
+		"name":      GatewayRouteObjectName(route),
 		"namespace": route.Namespace,
 		"labels": map[string]any{
 			wellknown.LabelWorkspace:       route.Spec.Workspace,
 			"app.kubernetes.io/managed-by": "kubeport",
 			"app.kubernetes.io/part-of":    "kubeport",
-			LabelIngressRoute:              route.Name,
+			LabelGatewayRoute:              route.Name,
 		},
 	}
 	if len(res.Annotations) > 0 {
@@ -445,17 +419,20 @@ func BuildGatewayHTTPRoute(route *gatewayv1alpha1.IngressRoute, res *ResolvedIng
 		meta["annotations"] = ann
 	}
 
+	parentRef := map[string]any{
+		"name":      res.GatewayName,
+		"namespace": res.GatewayNamespace,
+	}
+	if res.SectionName != "" {
+		parentRef["sectionName"] = res.SectionName
+	}
+
 	obj := &unstructured.Unstructured{
 		Object: map[string]any{
 			"metadata": meta,
 			"spec": map[string]any{
-				"parentRefs": []any{
-					map[string]any{
-						"name":      res.GatewayName,
-						"namespace": res.GatewayNamespace,
-					},
-				},
-				"hostnames": []any{res.Host},
+				"parentRefs": []any{parentRef},
+				"hostnames":  []any{res.Host},
 				"rules": []any{
 					map[string]any{
 						"matches": []any{
@@ -479,4 +456,169 @@ func BuildGatewayHTTPRoute(route *gatewayv1alpha1.IngressRoute, res *ResolvedIng
 	}
 	obj.SetGroupVersionKind(GatewayAPIHTTPRouteGVK)
 	return obj
+}
+
+// BuildEnvoySecurityPolicy renders a gateway.envoyproxy.io/v1alpha1 SecurityPolicy
+// enforcing client-IP authorization and/or edge JWT/extAuth on the materialized HTTPRoute.
+// Returns nil when neither client-IP ACLs nor edge authentication apply.
+func BuildEnvoySecurityPolicy(
+	route *gatewayv1alpha1.GatewayRoute,
+	gw *gatewayv1alpha1.HTTPGateway,
+	res *ResolvedGatewayRoute,
+) *unstructured.Unstructured {
+	if route == nil || res == nil {
+		return nil
+	}
+	hasACL := res.ClientIPPolicy.HasRestriction()
+	hasAuth := res.AuthMode != "" && res.AuthMode != "none"
+	if !hasACL && !hasAuth {
+		return nil
+	}
+
+	spec := map[string]any{
+		"targetRefs": []any{
+			map[string]any{
+				"group": "gateway.networking.k8s.io",
+				"kind":  "HTTPRoute",
+				"name":  GatewayRouteObjectName(route),
+			},
+		},
+	}
+
+	if hasACL {
+		defaultAction := "Allow"
+		if len(res.ClientIPPolicy.AllowCIDRs) > 0 {
+			defaultAction = "Deny"
+		}
+		var rules []any
+		// Deny rules come first so deny always overrides allow.
+		if len(res.ClientIPPolicy.DenyCIDRs) > 0 {
+			denyList := make([]any, 0, len(res.ClientIPPolicy.DenyCIDRs))
+			for _, c := range res.ClientIPPolicy.DenyCIDRs {
+				denyList = append(denyList, c)
+			}
+			rules = append(rules, map[string]any{
+				"name":   "deny-client-cidrs",
+				"action": "Deny",
+				"principal": map[string]any{
+					"clientCIDRs": denyList,
+				},
+			})
+		}
+		if len(res.ClientIPPolicy.AllowCIDRs) > 0 {
+			allowList := make([]any, 0, len(res.ClientIPPolicy.AllowCIDRs))
+			for _, c := range res.ClientIPPolicy.AllowCIDRs {
+				allowList = append(allowList, c)
+			}
+			rules = append(rules, map[string]any{
+				"name":   "allow-client-cidrs",
+				"action": "Allow",
+				"principal": map[string]any{
+					"clientCIDRs": allowList,
+				},
+			})
+		}
+		spec["authorization"] = map[string]any{
+			"defaultAction": defaultAction,
+			"rules":         rules,
+		}
+	}
+
+	switch res.AuthMode {
+	case "sts-jwt":
+		jwksURI := DefaultJWKSURI
+		if gw != nil && strings.TrimSpace(gw.Spec.JWKSURI) != "" {
+			jwksURI = strings.TrimSpace(gw.Spec.JWKSURI)
+		}
+		spec["jwt"] = map[string]any{
+			"providers": []any{
+				map[string]any{
+					"name": "kubeport-sts",
+					"remoteJWKS": map[string]any{
+						"uri": jwksURI,
+					},
+					"claimToHeaders": []any{
+						map[string]any{"claim": "sub", "header": "X-Kubeport-User"},
+						map[string]any{"claim": "workspace", "header": "X-Kubeport-Workspace"},
+					},
+				},
+			},
+		}
+	case "api-key":
+		authURL := DefaultExternalAuthURL
+		if gw != nil && strings.TrimSpace(gw.Spec.ExternalAuthURL) != "" {
+			authURL = strings.TrimSpace(gw.Spec.ExternalAuthURL)
+		}
+		svcName, svcNS, svcPort, authPath := parseServiceURL(authURL)
+		spec["extAuth"] = map[string]any{
+			"http": map[string]any{
+				"backendRefs": []any{
+					map[string]any{
+						"name":      svcName,
+						"namespace": svcNS,
+						"port":      int64(svcPort),
+					},
+				},
+				"path": authPath + "?workspace=" + url.QueryEscape(route.Spec.Workspace),
+				"headersToBackend": []any{
+					"X-Kubeport-User",
+					"X-Kubeport-Workspace",
+					"X-Kubeport-Role",
+				},
+			},
+			"headersToExtAuth": []any{
+				"Authorization",
+				"X-Api-Key",
+				"X-Kubeport-Workspace",
+			},
+		}
+	}
+
+	obj := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				"name":      GatewayRouteObjectName(route),
+				"namespace": route.Namespace,
+				"labels": map[string]any{
+					wellknown.LabelWorkspace:       route.Spec.Workspace,
+					"app.kubernetes.io/managed-by": "kubeport",
+					"app.kubernetes.io/part-of":    "kubeport",
+					LabelGatewayRoute:              route.Name,
+				},
+			},
+			"spec": spec,
+		},
+	}
+	obj.SetGroupVersionKind(EnvoySecurityPolicyGVK)
+	return obj
+}
+
+func parseServiceURL(raw string) (svcName, svcNS string, port int32, path string) {
+	svcName = "kp-apiserver"
+	svcNS = wellknown.SystemNamespace
+	port = 80
+	path = "/v1/auth/verify"
+
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return svcName, svcNS, port, path
+	}
+	if u.Path != "" {
+		path = u.Path
+	}
+	host := u.Hostname()
+	if parts := strings.Split(host, "."); len(parts) >= 2 {
+		svcName = parts[0]
+		svcNS = parts[1]
+	} else if host != "" {
+		svcName = host
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
+			port = int32(n)
+		}
+	} else if u.Scheme == "https" {
+		port = 443
+	}
+	return svcName, svcNS, port, path
 }

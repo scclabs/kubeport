@@ -831,7 +831,7 @@ function ResourceTable({
                             onChanged={onChanged}
                           />
                         ) : null}
-                        {canMutate && (def.id === "networkaccesspolicies" || def.id === "ingressroutes") ? (
+                        {canMutate && (def.id === "networkaccesspolicies" || def.id === "gatewayroutes") ? (
                           <DisabledToggleAction
                             kindId={def.id}
                             workspace={objNs}
@@ -1305,7 +1305,7 @@ function DisabledToggleAction({
   disabled,
   onChanged,
 }: {
-  kindId: "networkaccesspolicies" | "ingressroutes";
+  kindId: "networkaccesspolicies" | "gatewayroutes";
   workspace: string;
   name: string;
   disabled: boolean;

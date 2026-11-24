@@ -18,12 +18,15 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"sort"
 	"strings"
 
 	networkingv1 "k8s.io/api/networking/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,16 +43,24 @@ import (
 const condEnforced = "Enforced"
 
 // NetworkAccessPolicyReconciler compiles workspace-scoped NetworkAccessPolicy
-// allowlists and blocklists into workspace Kubernetes NetworkPolicy objects.
+// allowlists and blocklists into CiliumNetworkPolicy (when Cilium CRDs are
+// installed) or standard Kubernetes NetworkPolicy objects, dynamically keeping
+// registered HTTPGateway and SSHGateway data-plane peers reachable.
 type NetworkAccessPolicyReconciler struct {
 	client.Client
+	RESTMapper meta.RESTMapper
 }
 
 // SetupWithManager registers the network access policy controller.
 func (r *NetworkAccessPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.RESTMapper == nil {
+		r.RESTMapper = mgr.GetRESTMapper()
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gatewayv1alpha1.NetworkAccessPolicy{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(r.policiesForNetworkPolicy)).
+		Watches(&gatewayv1alpha1.HTTPGateway{}, handler.EnqueueRequestsFromMapFunc(r.onePolicyPerNamespace)).
+		Watches(&gatewayv1alpha1.SSHGateway{}, handler.EnqueueRequestsFromMapFunc(r.onePolicyPerNamespace)).
 		Named("networkaccesspolicy").
 		Complete(r)
 }
@@ -69,8 +80,34 @@ func (r *NetworkAccessPolicyReconciler) policiesForNetworkPolicy(ctx context.Con
 	return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(&list.Items[0])}}
 }
 
-// Reconcile compiles all active policies in the request namespace into the
-// workspace egress/ingress NetworkPolicies and updates per-policy status.
+// onePolicyPerNamespace re-reconciles each namespace holding NetworkAccessPolicies
+// whenever a cluster HTTPGateway or SSHGateway changes its data-plane coordinates.
+func (r *NetworkAccessPolicyReconciler) onePolicyPerNamespace(ctx context.Context, _ client.Object) []reconcile.Request {
+	var list gatewayv1alpha1.NetworkAccessPolicyList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	seenNS := map[string]reconcile.Request{}
+	for i := range list.Items {
+		ns := list.Items[i].Namespace
+		if _, ok := seenNS[ns]; !ok {
+			seenNS[ns] = reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])}
+		}
+	}
+	keys := make([]string, 0, len(seenNS))
+	for ns := range seenNS {
+		keys = append(keys, ns)
+	}
+	sort.Strings(keys)
+	out := make([]reconcile.Request, 0, len(keys))
+	for _, ns := range keys {
+		out = append(out, seenNS[ns])
+	}
+	return out
+}
+
+// Reconcile compiles all active policies in the request namespace into either
+// CiliumNetworkPolicies or standard Kubernetes NetworkPolicies and updates per-policy status.
 func (r *NetworkAccessPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if req.Namespace == "" {
 		return ctrl.Result{}, nil
@@ -88,17 +125,47 @@ func (r *NetworkAccessPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 	}
 
-	egressNP, ingressNP := gatewaypack.CompileWorkspaceNetworkPolicies(ws, req.Namespace, list.Items)
-
-	if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceEgressNetworkPolicyName, egressNP); err != nil {
-		return ctrl.Result{}, err
+	var httpGWs gatewayv1alpha1.HTTPGatewayList
+	if err := r.List(ctx, &httpGWs); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list httpgateways: %w", err)
 	}
-	if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceIngressNetworkPolicyName, ingressNP); err != nil {
-		return ctrl.Result{}, err
+	var sshGWs gatewayv1alpha1.SSHGatewayList
+	if err := r.List(ctx, &sshGWs); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list sshgateways: %w", err)
 	}
+	gatewayPeers := gatewaypack.DefaultGatewayPeers(httpGWs.Items, sshGWs.Items)
 
-	hasEgress := egressNP != nil
-	hasIngress := ingressNP != nil
+	useCilium := crdInstalled(r.RESTMapper, gatewaypack.CiliumNetworkPolicyGVK)
+	var hasEgress, hasIngress bool
+
+	if useCilium {
+		egressCNP, ingressCNP := gatewaypack.CompileWorkspaceCiliumPolicies(ws, req.Namespace, list.Items, gatewayPeers...)
+		if err := r.syncCiliumPolicy(ctx, req.Namespace, gatewaypack.WorkspaceEgressNetworkPolicyName, egressCNP); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.syncCiliumPolicy(ctx, req.Namespace, gatewaypack.WorkspaceIngressNetworkPolicyName, ingressCNP); err != nil {
+			return ctrl.Result{}, err
+		}
+		// Remove legacy standard NetworkPolicies so Cilium and K8s NetworkPolicy never conflict.
+		if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceEgressNetworkPolicyName, nil); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceIngressNetworkPolicyName, nil); err != nil {
+			return ctrl.Result{}, err
+		}
+		hasEgress = egressCNP != nil
+		hasIngress = ingressCNP != nil
+	} else {
+		egressNP, ingressNP := gatewaypack.CompileWorkspaceNetworkPolicies(ws, req.Namespace, list.Items, gatewayPeers...)
+		if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceEgressNetworkPolicyName, egressNP); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceIngressNetworkPolicyName, ingressNP); err != nil {
+			return ctrl.Result{}, err
+		}
+		hasEgress = egressNP != nil
+		hasIngress = ingressNP != nil
+	}
 
 	for i := range list.Items {
 		p := list.Items[i]
@@ -106,7 +173,7 @@ func (r *NetworkAccessPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 			continue
 		}
 		base := p.DeepCopy()
-		updatePolicyStatus(&p, hasEgress, hasIngress)
+		updatePolicyStatus(&p, useCilium, hasEgress, hasIngress)
 		if !apiequality.Semantic.DeepEqual(base.Status, p.Status) {
 			if err := r.Status().Patch(ctx, &p, client.MergeFrom(base)); err != nil {
 				return ctrl.Result{}, fmt.Errorf("patch networkaccesspolicy %s/%s status: %w", p.Namespace, p.Name, err)
@@ -114,6 +181,17 @@ func (r *NetworkAccessPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *NetworkAccessPolicyReconciler) syncCiliumPolicy(ctx context.Context, ns, name string, desired *unstructured.Unstructured) error {
+	if desired == nil {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(gatewaypack.CiliumNetworkPolicyGVK)
+		obj.SetNamespace(ns)
+		obj.SetName(name)
+		return kubeutil.DeleteIfExists(ctx, r.Client, obj)
+	}
+	return applyUnstructured(ctx, r.Client, desired)
 }
 
 func (r *NetworkAccessPolicyReconciler) syncNetworkPolicy(ctx context.Context, ns, name string, desired *networkingv1.NetworkPolicy) error {
@@ -152,13 +230,22 @@ func (r *NetworkAccessPolicyReconciler) syncNetworkPolicy(ctx context.Context, n
 	return nil
 }
 
-func updatePolicyStatus(p *gatewayv1alpha1.NetworkAccessPolicy, hasEgress, hasIngress bool) {
+func updatePolicyStatus(p *gatewayv1alpha1.NetworkAccessPolicy, useCilium, hasEgress, hasIngress bool) {
+	engine := gatewaypack.EngineNetworkPolicy
+	if useCilium {
+		engine = gatewaypack.EngineCilium
+	}
+	p.Status.Engine = engine
+
 	norm, valErr := gatewaypack.ValidateNetworkAccessPolicy(p)
 	if valErr != nil {
 		p.Status.Phase = phaseInvalid
 		p.Status.EffectiveCIDRCount = 0
+		p.Status.EffectiveDomainCount = 0
 		p.Status.UnenforcedDomainCount = 0
 		p.Status.NetworkPolicies = nil
+		p.Status.CiliumPolicies = nil
+		p.Status.EnforcedTargets = nil
 		kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: valErr.Error(), ObservedGeneration: p.Generation,
@@ -174,8 +261,11 @@ func updatePolicyStatus(p *gatewayv1alpha1.NetworkAccessPolicy, hasEgress, hasIn
 	if p.Spec.Disabled {
 		p.Status.Phase = gatewaypack.PhaseDisabled
 		p.Status.EffectiveCIDRCount = 0
+		p.Status.EffectiveDomainCount = 0
 		p.Status.UnenforcedDomainCount = int32(len(norm.Domains))
 		p.Status.NetworkPolicies = nil
+		p.Status.CiliumPolicies = nil
+		p.Status.EnforcedTargets = nil
 		kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
 			Message: "policy spec is valid", ObservedGeneration: p.Generation,
@@ -189,27 +279,80 @@ func updatePolicyStatus(p *gatewayv1alpha1.NetworkAccessPolicy, hasEgress, hasIn
 	}
 
 	p.Status.Phase = wellknown.PhaseRunning
-	p.Status.EffectiveCIDRCount = int32(len(norm.CIDRs))
-	p.Status.UnenforcedDomainCount = int32(len(norm.Domains))
-	p.Status.NetworkPolicies = appliedPoliciesForDirection(norm, hasEgress, hasIngress)
-
 	kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
 		Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
 		Message: "policy spec is valid", ObservedGeneration: p.Generation,
 	})
-	if len(norm.CIDRs) > 0 {
-		msg := fmt.Sprintf("enforcing %d CIDR rule(s) via %s", len(norm.CIDRs), strings.Join(p.Status.NetworkPolicies, ", "))
-		if len(norm.Domains) > 0 {
-			msg += fmt.Sprintf("; %d domain entry(ies) require an L7/FQDN CNI", len(norm.Domains))
-		}
-		kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
-			Type: condEnforced, Status: metav1.ConditionTrue, Reason: "Applied",
-			Message: msg, ObservedGeneration: p.Generation,
-		})
+
+	ciliumEnforcesDomains := useCilium && norm.Mode == "Allowlist" && (norm.Direction == "Egress" || norm.Direction == "Both")
+	var effDomains, unenforcedDomains int32
+	if ciliumEnforcesDomains {
+		effDomains = int32(len(norm.Domains))
 	} else {
+		unenforcedDomains = int32(len(norm.Domains))
+	}
+
+	portBlockRequiresCilium := !useCilium && gatewaypack.HasPortScopedBlocklist(norm)
+	var effCIDRs int32
+	if !portBlockRequiresCilium {
+		effCIDRs = int32(len(norm.CIDRs))
+	}
+
+	p.Status.EffectiveCIDRCount = effCIDRs
+	p.Status.EffectiveDomainCount = effDomains
+	p.Status.UnenforcedDomainCount = unenforcedDomains
+
+	applied := appliedPoliciesForDirection(norm, hasEgress, hasIngress)
+	if useCilium {
+		p.Status.CiliumPolicies = applied
+		p.Status.NetworkPolicies = nil
+	} else {
+		p.Status.NetworkPolicies = applied
+		p.Status.CiliumPolicies = nil
+	}
+
+	var targets []string
+	if len(applied) > 0 {
+		if useCilium {
+			targets = append(targets, "cilium")
+		} else {
+			targets = append(targets, "networkpolicy")
+		}
+	}
+	if (norm.Direction == "Ingress" || norm.Direction == "Both") && norm.Scope != gatewaypack.ScopePod && len(norm.CIDRs) > 0 {
+		targets = append(targets, "http-gateway", "ssh-gateway")
+	}
+	p.Status.EnforcedTargets = targets
+
+	switch {
+	case portBlockRequiresCilium:
 		kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
-			Type: condEnforced, Status: metav1.ConditionFalse, Reason: "DomainsRequireL7CNI",
-			Message:            fmt.Sprintf("%d domain entry(ies) recorded; standard Kubernetes NetworkPolicy requires an L7/FQDN CNI for domain enforcement", len(norm.Domains)),
+			Type: condEnforced, Status: metav1.ConditionFalse, Reason: "PortBlocklistRequiresCilium",
+			Message:            "port-scoped Blocklist rules require CiliumNetworkPolicy (standard NetworkPolicy IPBlock.Except cannot scope to ports)",
+			ObservedGeneration: p.Generation,
+		})
+	case effCIDRs == 0 && effDomains == 0 && unenforcedDomains > 0:
+		kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
+			Type: condEnforced, Status: metav1.ConditionFalse, Reason: "DomainsRequireCilium",
+			Message:            fmt.Sprintf("%d domain entry(ies) require Cilium toFQDNs (egress Allowlist); standard NetworkPolicy enforces CIDRs only", unenforcedDomains),
+			ObservedGeneration: p.Generation,
+		})
+	case unenforcedDomains > 0:
+		kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
+			Type: condEnforced, Status: metav1.ConditionFalse, Reason: "PartiallyEnforced",
+			Message:            fmt.Sprintf("enforced %d CIDR(s) via %s; %d domain entry(ies) not enforced without Cilium egress Allowlist", effCIDRs, engine, unenforcedDomains),
+			ObservedGeneration: p.Generation,
+		})
+	case norm.Direction == "Ingress" && norm.Scope == gatewaypack.ScopeGateway && effCIDRs > 0:
+		kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
+			Type: condEnforced, Status: metav1.ConditionTrue, Reason: "GatewayOnly",
+			Message:            fmt.Sprintf("enforced %d client-IP CIDR(s) on http-gateway and ssh-gateway", effCIDRs),
+			ObservedGeneration: p.Generation,
+		})
+	default:
+		kubeutil.SetCondition(&p.Status.Conditions, &metav1.Condition{
+			Type: condEnforced, Status: metav1.ConditionTrue, Reason: "Enforced",
+			Message:            fmt.Sprintf("enforced %d CIDR(s) and %d domain(s) via %s (%s)", effCIDRs, effDomains, engine, strings.Join(targets, ", ")),
 			ObservedGeneration: p.Generation,
 		})
 	}
@@ -217,14 +360,11 @@ func updatePolicyStatus(p *gatewayv1alpha1.NetworkAccessPolicy, hasEgress, hasIn
 }
 
 func appliedPoliciesForDirection(norm *gatewaypack.NormalizedPolicy, hasEgress, hasIngress bool) []string {
-	if len(norm.CIDRs) == 0 {
-		return nil
-	}
 	var out []string
 	if (norm.Direction == "Egress" || norm.Direction == "Both") && hasEgress {
 		out = append(out, gatewaypack.WorkspaceEgressNetworkPolicyName)
 	}
-	if (norm.Direction == "Ingress" || norm.Direction == "Both") && hasIngress {
+	if (norm.Direction == "Ingress" || norm.Direction == "Both") && norm.Scope != gatewaypack.ScopeGateway && hasIngress {
 		out = append(out, gatewaypack.WorkspaceIngressNetworkPolicyName)
 	}
 	return out

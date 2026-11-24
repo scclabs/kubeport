@@ -16,6 +16,7 @@ package gatewaypack
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -32,29 +33,135 @@ import (
 )
 
 const (
-	// WorkspaceEgressNetworkPolicyName is the single compiled egress NetworkPolicy
+	// WorkspaceEgressNetworkPolicyName is the single compiled egress policy
 	// materialized per workspace namespace from all active NetworkAccessPolicy CRs.
 	WorkspaceEgressNetworkPolicyName = "kp-ws-netacl-egress"
-	// WorkspaceIngressNetworkPolicyName is the single compiled ingress NetworkPolicy
+	// WorkspaceIngressNetworkPolicyName is the single compiled ingress policy
 	// materialized per workspace namespace from all active NetworkAccessPolicy CRs.
 	WorkspaceIngressNetworkPolicyName = "kp-ws-netacl-ingress"
-	// LabelManagedByNetACL marks NetworkPolicy objects owned by the workspace
-	// network access allowlist/blocklist reconciler.
+	// LabelManagedByNetACL marks NetworkPolicy / CiliumNetworkPolicy objects
+	// owned by the workspace network access allowlist/blocklist reconciler.
 	LabelManagedByNetACL = "gateway.scclabs.dev/network-access-policy"
 	// PhaseDisabled is reported when spec.disabled is true.
 	PhaseDisabled = "Disabled"
+
+	// ScopeAll enforces Ingress policies on both pod CNI policies and SSH/HTTP gateways.
+	ScopeAll = "All"
+	// ScopePod enforces Ingress policies on pod CNI policies only.
+	ScopePod = "Pod"
+	// ScopeGateway enforces Ingress policies on SSH/HTTP gateway client-IP ACLs only.
+	ScopeGateway = "Gateway"
+
+	// EngineCilium indicates enforcement via cilium.io/v2 CiliumNetworkPolicy.
+	EngineCilium = "Cilium"
+	// EngineNetworkPolicy indicates enforcement via standard networking.k8s.io/v1 NetworkPolicy.
+	EngineNetworkPolicy = "NetworkPolicy"
 )
 
-var domainLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+var (
+	domainLabelRe     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	cloudMetadataPref = netip.MustParsePrefix(wellknown.CloudMetadataCIDR)
+)
+
+// GatewayPeer identifies a trusted cluster gateway data-plane pod set so
+// workspace ingress NetworkPolicies never sever legitimate gateway traffic.
+type GatewayPeer struct {
+	Namespace   string
+	PodSelector map[string]string
+}
 
 // NormalizedPolicy holds validated, canonicalized fields of one NetworkAccessPolicy.
 type NormalizedPolicy struct {
 	Mode      string
 	Direction string
+	Scope     string
 	Protocol  string
 	CIDRs     []netip.Prefix
 	Domains   []string
 	Ports     []int32
+}
+
+// ClientIPPolicy holds the compiled client-IP allowlist and blocklist rules
+// enforced at the edge by HTTPGateway (Gateway API) and SSHGateway.
+type ClientIPPolicy struct {
+	AllowCIDRs []string `json:"allowCIDRs,omitempty"`
+	DenyCIDRs  []string `json:"denyCIDRs,omitempty"`
+}
+
+// HasRestriction reports whether any client-IP allowlist or blocklist applies.
+func (c *ClientIPPolicy) HasRestriction() bool {
+	return c != nil && (len(c.AllowCIDRs) > 0 || len(c.DenyCIDRs) > 0)
+}
+
+// DefaultGatewayPeers extracts deduplicated, sorted GatewayPeer entries from
+// active cluster HTTPGateway and SSHGateway objects.
+func DefaultGatewayPeers(httpGateways []gatewayv1alpha1.HTTPGateway, sshGateways []gatewayv1alpha1.SSHGateway) []GatewayPeer {
+	var raw []GatewayPeer
+	for i := range httpGateways {
+		gw := &httpGateways[i]
+		if !gw.DeletionTimestamp.IsZero() {
+			continue
+		}
+		raw = append(raw, HTTPGatewayDataPlanePeer(gw))
+	}
+	for i := range sshGateways {
+		gw := &sshGateways[i]
+		if !gw.DeletionTimestamp.IsZero() {
+			continue
+		}
+		raw = append(raw, SSHGatewayPeer(gw))
+	}
+	return dedupeGatewayPeers(raw)
+}
+
+func dedupeGatewayPeers(in []GatewayPeer) []GatewayPeer {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]GatewayPeer, 0, len(in))
+	for _, p := range in {
+		ns := strings.TrimSpace(p.Namespace)
+		if ns == "" {
+			continue
+		}
+		key := peerCanonicalKey(ns, p.PodSelector)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, GatewayPeer{
+			Namespace:   ns,
+			PodSelector: maps.Clone(p.PodSelector),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return peerCanonicalKey(out[i].Namespace, out[i].PodSelector) < peerCanonicalKey(out[j].Namespace, out[j].PodSelector)
+	})
+	return out
+}
+
+func peerCanonicalKey(ns string, sel map[string]string) string {
+	if len(sel) == 0 {
+		return ns + "|"
+	}
+	keys := make([]string, 0, len(sel))
+	for k := range sel {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString(ns)
+	b.WriteByte('|')
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(sel[k])
+	}
+	return b.String()
 }
 
 // NormalizeCIDR parses a single IP address or CIDR block and returns its
@@ -80,6 +187,28 @@ func NormalizeCIDR(raw string) (netip.Prefix, error) {
 	}
 	addr = addr.Unmap()
 	return netip.PrefixFrom(addr, addr.BitLen()).Masked(), nil
+}
+
+// NormalizeCIDRList parses, deduplicates, and sorts a list of IP/CIDR entries.
+func NormalizeCIDRList(in []string) ([]netip.Prefix, error) {
+	seen := make(map[string]bool, len(in))
+	out := make([]netip.Prefix, 0, len(in))
+	for _, raw := range in {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		pfx, err := NormalizeCIDR(raw)
+		if err != nil {
+			return nil, err
+		}
+		key := pfx.String()
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, pfx)
+		}
+	}
+	sortPrefixes(out)
+	return out, nil
 }
 
 // ValidateDomain validates and normalizes a domain name or single leading
@@ -109,6 +238,13 @@ func ValidateDomain(raw string) (string, error) {
 		}
 	}
 	return d, nil
+}
+
+// HasPortScopedBlocklist reports whether a policy declares port-scoped Blocklist rules,
+// which are enforced natively by Cilium egressDeny/ingressDeny but cannot be represented
+// per-port in standard Kubernetes NetworkPolicy IPBlock.Except.
+func HasPortScopedBlocklist(norm *NormalizedPolicy) bool {
+	return norm != nil && norm.Mode == "Blocklist" && len(norm.Ports) > 0
 }
 
 // ValidateNetworkAccessPolicy validates spec fields and returns normalized lists.
@@ -142,6 +278,16 @@ func ValidateNetworkAccessPolicy(p *gatewayv1alpha1.NetworkAccessPolicy) (*Norma
 		return nil, fmt.Errorf("spec.direction %q must be Egress, Ingress, or Both", p.Spec.Direction)
 	}
 
+	scope := p.Spec.Scope
+	if scope == "" {
+		scope = ScopeAll
+	}
+	switch scope {
+	case ScopeAll, ScopePod, ScopeGateway:
+	default:
+		return nil, fmt.Errorf("spec.scope %q must be All, Pod, or Gateway", p.Spec.Scope)
+	}
+
 	proto := p.Spec.Protocol
 	if proto == "" {
 		proto = "TCP"
@@ -150,10 +296,6 @@ func ValidateNetworkAccessPolicy(p *gatewayv1alpha1.NetworkAccessPolicy) (*Norma
 	case "TCP", "UDP", "All":
 	default:
 		return nil, fmt.Errorf("spec.protocol %q must be TCP, UDP, or All", p.Spec.Protocol)
-	}
-
-	if mode == "Blocklist" && len(p.Spec.Ports) > 0 {
-		return nil, fmt.Errorf("spec.ports is only supported in Allowlist mode (Kubernetes NetworkPolicy IPBlock.Except blocks all ports for blocked CIDRs)")
 	}
 
 	portSeen := make(map[int32]bool, len(p.Spec.Ports))
@@ -169,23 +311,10 @@ func ValidateNetworkAccessPolicy(p *gatewayv1alpha1.NetworkAccessPolicy) (*Norma
 	}
 	slices.Sort(ports)
 
-	cidrSeen := make(map[string]bool, len(p.Spec.CIDRs))
-	cidrs := make([]netip.Prefix, 0, len(p.Spec.CIDRs))
-	for _, raw := range p.Spec.CIDRs {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		pfx, err := NormalizeCIDR(raw)
-		if err != nil {
-			return nil, err
-		}
-		key := pfx.String()
-		if !cidrSeen[key] {
-			cidrSeen[key] = true
-			cidrs = append(cidrs, pfx)
-		}
+	cidrs, err := NormalizeCIDRList(p.Spec.CIDRs)
+	if err != nil {
+		return nil, err
 	}
-	sortPrefixes(cidrs)
 
 	domSeen := make(map[string]bool, len(p.Spec.Domains))
 	domains := make([]string, 0, len(p.Spec.Domains))
@@ -211,6 +340,7 @@ func ValidateNetworkAccessPolicy(p *gatewayv1alpha1.NetworkAccessPolicy) (*Norma
 	return &NormalizedPolicy{
 		Mode:      mode,
 		Direction: dir,
+		Scope:     scope,
 		Protocol:  proto,
 		CIDRs:     cidrs,
 		Domains:   domains,
@@ -223,21 +353,7 @@ type activeRule struct {
 	norm *NormalizedPolicy
 }
 
-// CompileWorkspaceNetworkPolicies compiles all valid, enabled NetworkAccessPolicy
-// objects in a workspace into up to two deterministic Kubernetes NetworkPolicy
-// objects (egress and ingress) with deny-overrides-allow semantics.
-//
-// Aggregating all workspace rules into a single policy per direction avoids
-// Kubernetes's additive-union pitfall where a separate allowlist NetworkPolicy
-// would defeat a blocklist NetworkPolicy.
-func CompileWorkspaceNetworkPolicies(workspace, namespace string, policies []gatewayv1alpha1.NetworkAccessPolicy) (egressNP, ingressNP *networkingv1.NetworkPolicy) {
-	if namespace == "" && workspace != "" {
-		namespace = wellknown.WorkspaceNamespace(workspace)
-	}
-	if workspace == "" {
-		workspace = namespace
-	}
-
+func collectActiveRules(policies []gatewayv1alpha1.NetworkAccessPolicy) []activeRule {
 	ordered := make([]gatewayv1alpha1.NetworkAccessPolicy, len(policies))
 	copy(ordered, policies)
 	sort.Slice(ordered, func(i, j int) bool {
@@ -254,10 +370,136 @@ func CompileWorkspaceNetworkPolicies(workspace, namespace string, policies []gat
 			continue
 		}
 		norm, err := ValidateNetworkAccessPolicy(p)
-		if err != nil || len(norm.CIDRs) == 0 {
+		if err != nil {
 			continue
 		}
 		active = append(active, activeRule{name: p.Name, norm: norm})
+	}
+	return active
+}
+
+func appliesToPodDirection(norm *NormalizedPolicy, dir string) bool {
+	if norm.Direction != dir && norm.Direction != "Both" {
+		return false
+	}
+	if dir == "Ingress" && norm.Scope == ScopeGateway {
+		return false
+	}
+	return true
+}
+
+func appliesToGatewayIngress(norm *NormalizedPolicy) bool {
+	if norm.Direction != "Ingress" && norm.Direction != "Both" {
+		return false
+	}
+	return norm.Scope != ScopePod
+}
+
+// CompileGatewayClientIPPolicy merges workspace-level Ingress NetworkAccessPolicies
+// (Scope All or Gateway) with optional route-level AllowedCIDRs and DeniedCIDRs.
+//
+// Semantics:
+//   - Deny always overrides Allow.
+//   - If both workspace and route declare an Allowlist, their CIDR intersection is used
+//     so a route can narrow, never widen, workspace ingress allowlists.
+func CompileGatewayClientIPPolicy(policies []gatewayv1alpha1.NetworkAccessPolicy, routeAllow, routeDeny []string) (*ClientIPPolicy, error) {
+	rtAllow, err := NormalizeCIDRList(routeAllow)
+	if err != nil {
+		return nil, fmt.Errorf("allowedCIDRs: %w", err)
+	}
+	rtDeny, err := NormalizeCIDRList(routeDeny)
+	if err != nil {
+		return nil, fmt.Errorf("deniedCIDRs: %w", err)
+	}
+
+	var wsAllow, wsDeny []netip.Prefix
+	for _, r := range collectActiveRules(policies) {
+		if !appliesToGatewayIngress(r.norm) || len(r.norm.CIDRs) == 0 {
+			continue
+		}
+		if r.norm.Mode == "Allowlist" {
+			wsAllow = append(wsAllow, r.norm.CIDRs...)
+		} else {
+			wsDeny = append(wsDeny, r.norm.CIDRs...)
+		}
+	}
+
+	wsAllow = collapsePrefixes(wsAllow)
+	rtAllow = collapsePrefixes(rtAllow)
+
+	var effectiveAllow []netip.Prefix
+	switch {
+	case len(wsAllow) > 0 && len(rtAllow) > 0:
+		effectiveAllow = intersectPrefixes(wsAllow, rtAllow)
+	case len(wsAllow) > 0:
+		effectiveAllow = wsAllow
+	case len(rtAllow) > 0:
+		effectiveAllow = rtAllow
+	}
+
+	effectiveDeny := collapsePrefixes(append(wsDeny, rtDeny...))
+	if len(effectiveAllow) > 0 && len(effectiveDeny) > 0 {
+		// Drop allow entries completely covered by deny entries; keep narrower deny entries
+		// in DenyCIDRs so gateways enforce deny-before-allow cleanly.
+		filteredAllow := make([]netip.Prefix, 0, len(effectiveAllow))
+		for _, a := range effectiveAllow {
+			if !isCoveredByAny(a, effectiveDeny) {
+				filteredAllow = append(filteredAllow, a)
+			}
+		}
+		effectiveAllow = filteredAllow
+	}
+
+	return &ClientIPPolicy{
+		AllowCIDRs: prefixStrings(effectiveAllow),
+		DenyCIDRs:  prefixStrings(effectiveDeny),
+	}, nil
+}
+
+// intersectPrefixes computes the exact CIDR intersection of two prefix sets.
+// Because any two IP prefixes are either disjoint or one contains the other,
+// their intersection is simply the more-specific prefix whenever they overlap.
+func intersectPrefixes(a, b []netip.Prefix) []netip.Prefix {
+	var out []netip.Prefix
+	for _, pa := range a {
+		for _, pb := range b {
+			if pa.Addr().Is6() != pb.Addr().Is6() {
+				continue
+			}
+			if pa.Bits() <= pb.Bits() && pa.Contains(pb.Addr()) {
+				out = append(out, pb)
+			} else if pb.Bits() < pa.Bits() && pb.Contains(pa.Addr()) {
+				out = append(out, pa)
+			}
+		}
+	}
+	return collapsePrefixes(out)
+}
+
+// CompileWorkspaceNetworkPolicies compiles all valid, enabled NetworkAccessPolicy
+// objects in a workspace into up to two deterministic Kubernetes NetworkPolicy
+// objects (egress and ingress) with deny-overrides-allow semantics.
+//
+// GatewayPeers are added to the ingress baseline so enabling workspace ingress
+// allowlists never severs HTTP Gateway API or SSHGateway traffic.
+func CompileWorkspaceNetworkPolicies(workspace, namespace string, policies []gatewayv1alpha1.NetworkAccessPolicy, gatewayPeers ...GatewayPeer) (egressNP, ingressNP *networkingv1.NetworkPolicy) {
+	if namespace == "" && workspace != "" {
+		namespace = wellknown.WorkspaceNamespace(workspace)
+	}
+	if workspace == "" {
+		workspace = namespace
+	}
+
+	var active []activeRule
+	for _, r := range collectActiveRules(policies) {
+		if len(r.norm.CIDRs) == 0 {
+			continue
+		}
+		// Standard Kubernetes NetworkPolicy IPBlock.Except cannot scope to a port.
+		if HasPortScopedBlocklist(r.norm) {
+			continue
+		}
+		active = append(active, r)
 	}
 
 	egressRules := compileDirectionRules(active, "Egress")
@@ -267,7 +509,7 @@ func CompileWorkspaceNetworkPolicies(workspace, namespace string, policies []gat
 
 	ingressRules := compileDirectionRules(active, "Ingress")
 	if ingressRules != nil {
-		ingressNP = buildIngressNetworkPolicy(workspace, namespace, ingressRules)
+		ingressNP = buildIngressNetworkPolicy(workspace, namespace, ingressRules, dedupeGatewayPeers(gatewayPeers))
 	}
 
 	return egressNP, ingressNP
@@ -283,7 +525,7 @@ func compileDirectionRules(active []activeRule, dir string) []compiledRule {
 	var blockedV4, blockedV6 []netip.Prefix
 
 	for _, r := range active {
-		if r.norm.Direction != dir && r.norm.Direction != "Both" {
+		if !appliesToPodDirection(r.norm, dir) {
 			continue
 		}
 		if r.norm.Mode == "Allowlist" {
@@ -301,6 +543,11 @@ func compileDirectionRules(active []activeRule, dir string) []compiledRule {
 
 	if len(allowRules) == 0 && len(blockedV4) == 0 && len(blockedV6) == 0 {
 		return nil
+	}
+
+	// Default cloud instance metadata SSRF guard on open-egress Blocklist rules.
+	if dir == "Egress" && len(allowRules) == 0 {
+		blockedV4 = append(blockedV4, cloudMetadataPref)
 	}
 
 	blockedV4 = collapsePrefixes(blockedV4)
@@ -373,7 +620,7 @@ func subtractBlocked(allowed, blockedV4, blockedV6 []netip.Prefix) []networkingv
 
 func isCoveredByAny(p netip.Prefix, set []netip.Prefix) bool {
 	for _, q := range set {
-		if q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
+		if q.Addr().Is6() == p.Addr().Is6() && q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
 			return true
 		}
 	}
@@ -509,18 +756,39 @@ func buildEgressNetworkPolicy(workspace, namespace string, compiled []compiledRu
 	}
 }
 
-func buildIngressNetworkPolicy(workspace, namespace string, compiled []compiledRule) *networkingv1.NetworkPolicy {
+func buildIngressNetworkPolicy(workspace, namespace string, compiled []compiledRule, gatewayPeers []GatewayPeer) *networkingv1.NetworkPolicy {
 	rules := []networkingv1.NetworkPolicyIngressRule{
 		// Baseline: preserve intra-workspace pod-to-pod traffic.
 		{
 			From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}},
 		},
-		// Baseline: preserve control-plane / SSH gateway traffic from kubeport-system.
+		// Baseline: preserve control-plane traffic from kubeport-system.
 		{
 			From: []networkingv1.NetworkPolicyPeer{{
 				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": wellknown.SystemNamespace}},
 			}},
 		},
+		// Baseline: preserve Gateway API / SSH data-plane namespaces labeled as gateway data planes.
+		{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{wellknown.LabelGatewayDataPlane: "true"}},
+			}},
+		},
+	}
+	// Baseline: dynamically permit every registered HTTPGateway and SSHGateway data-plane peer
+	// so enabling workspace ingress allowlists never severs gateway-routed traffic.
+	for _, gp := range gatewayPeers {
+		peer := networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"kubernetes.io/metadata.name": gp.Namespace},
+			},
+		}
+		if len(gp.PodSelector) > 0 {
+			peer.PodSelector = &metav1.LabelSelector{MatchLabels: maps.Clone(gp.PodSelector)}
+		}
+		rules = append(rules, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{peer},
+		})
 	}
 	for _, r := range compiled {
 		rules = append(rules, networkingv1.NetworkPolicyIngressRule{

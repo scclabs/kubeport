@@ -61,6 +61,7 @@ type Routes struct {
 	OpenAPI      http.Handler
 	Whoami       http.HandlerFunc
 	AuthMethods  http.HandlerFunc
+	AuthVerify   http.HandlerFunc
 	Login        http.HandlerFunc
 	Logout       http.HandlerFunc
 	OIDCStart    http.HandlerFunc
@@ -193,6 +194,10 @@ func (s *Server) router() http.Handler {
 			r.Post("/iam:mintScopedToken", rt.STSToken)
 		}
 		r.Get("/auth/methods", rt.AuthMethods)
+		if rt.AuthVerify != nil {
+			r.Get("/auth/verify", rt.AuthVerify)
+			r.Post("/auth/verify", rt.AuthVerify)
+		}
 		r.Post("/auth/login", rt.Login)
 		r.Post("/auth/logout", rt.Logout)
 		r.Get("/auth/oidc/start", rt.OIDCStart)
@@ -249,6 +254,10 @@ func (s *Server) router() http.Handler {
 			r.Post("/sts/token", rt.STSToken)
 		}
 		r.Get("/auth/methods", rt.AuthMethods)
+		if rt.AuthVerify != nil {
+			r.Get("/auth/verify", rt.AuthVerify)
+			r.Post("/auth/verify", rt.AuthVerify)
+		}
 		r.Post("/auth/login", rt.Login)
 		r.Post("/auth/logout", rt.Logout)
 		r.Get("/auth/oidc/start", rt.OIDCStart)

@@ -25,7 +25,7 @@ KubePort 采用**极简无状态单集群一体化部署**，同时面向**私�
 在目标算力集群的 `kubeport-system` 命名空间创建：
 1. **API 鉴权密钥（`kp-api-keys`，key：`keys.yaml`）**：配置服务账号或管理员的 API Key SHA-256 哈希（另可按需配置 `api.accountsSecret` 或 `api.oidc`；网关默认 Fail-Closed，未配置任何鉴权且未显式开启 `allowAnonymous` 时拒绝启动）。
 2. **Ed25519 STS 签名密钥（`kp-sts-ed25519`，key：`sts.key`，多副本高可用必填）**：存放 Ed25519 PKCS#8 PEM 私钥，用于签发 15 分钟短效 STS JWT 并通过 `GET /.well-known/jwks.json` 暴露公钥集（单副本测试可留空由网关自动生成临时密钥）。
-3. **Ingress TLS 证书（`kp-api-tls`，可选）**：用于为 API 网关与控制台提供 HTTPS 终止。
+3. **Gateway API TLS 证书（`kp-api-tls`，可选）**：配置在父级 Kubernetes `Gateway` Listener 上，用于为 API Server 与控制台提供 HTTPS 终止。
 
 ### 1.3 一键安装或生产配置 `charts/kp-cluster`
 
@@ -78,13 +78,12 @@ api:
   sts:
     signingKeySecret: "kp-sts-ed25519"
     signingKeySecretKey: "sts.key"
-  ingress:
+  gateway:
     enabled: true
-    className: nginx
+    parentName: default
+    parentNamespace: kubeport-system
+    sectionName: https
     host: kp.bj.example.com
-    tls:
-      enabled: true
-      secretName: kp-api-tls
 ```
 
 ```console

@@ -256,35 +256,36 @@ spec:
     app.kubernetes.io/name: kubeport
     app.kubernetes.io/component: apiserver
     app.kubernetes.io/instance: {{ .Release.Name }}
-{{- if .Values.api.ingress.enabled }}
+{{- if .Values.api.gateway.enabled }}
 ---
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
 metadata:
   name: {{ $apiName }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kp-cluster.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
-spec:
-  ingressClassName: {{ .Values.api.ingress.className }}
-  {{- if .Values.api.ingress.tls.enabled }}
-  tls:
-    - hosts: [{{ .Values.api.ingress.host | quote }}]
-      {{- with .Values.api.ingress.tls.secretName }}
-      secretName: {{ . }}
-      {{- end }}
+  {{- with .Values.api.gateway.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
   {{- end }}
+spec:
+  parentRefs:
+    - name: {{ .Values.api.gateway.parentName }}
+      namespace: {{ .Values.api.gateway.parentNamespace | default .Release.Namespace }}
+      {{- with .Values.api.gateway.sectionName }}
+      sectionName: {{ . }}
+      {{- end }}
+  hostnames:
+    - {{ .Values.api.gateway.host | quote }}
   rules:
-    - host: {{ .Values.api.ingress.host | quote }}
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ $apiName }}
-                port:
-                  number: {{ .Values.api.service.port }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ $apiName }}
+          port: {{ .Values.api.service.port }}
 {{- end }}
 {{- end }}

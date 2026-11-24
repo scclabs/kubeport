@@ -91,6 +91,9 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	base := gw.DeepCopy()
 	if err := gatewaypack.ValidateHTTPGateway(&gw); err != nil {
+		if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
+			return ctrl.Result{}, dErr
+		}
 		gw.Status.Phase = phaseInvalid
 		gw.Status.MaterializedObject = ""
 		gw.Status.ClientTrafficPolicyObject = ""
@@ -119,6 +122,9 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 					return ctrl.Result{}, qErr
 				}
 				if exceeded {
+					if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
+						return ctrl.Result{}, dErr
+					}
 					gw.Status.Phase = phaseInvalid
 					gw.Status.MaterializedObject = ""
 					gw.Status.ClientTrafficPolicyObject = ""
@@ -144,7 +150,11 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies in %s: %w", wsName, err)
 		}
 		if cip, err := gatewaypack.CompileWorkspaceClientIPPolicy(wsPtr, wsPolicies.Items, nil, nil); err == nil && cip != nil {
-			effectiveSourceRanges = cip.AllowCIDRs
+			if cip.DenyAll {
+				effectiveSourceRanges = []string{"0.0.0.0/32"}
+			} else {
+				effectiveSourceRanges = cip.AllowCIDRs
+			}
 		}
 	}
 	attached, err := r.countAttachedRoutes(ctx, &gw)
@@ -282,7 +292,7 @@ func (r *HTTPGatewayReconciler) countAttachedRoutes(ctx context.Context, gw *gat
 	return count, nil
 }
 
-func (r *HTTPGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
+func (r *HTTPGatewayReconciler) deleteMaterialized(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
 	if err := r.deleteClientTrafficPolicyIfExists(ctx, gw); err != nil {
 		return err
 	}
@@ -294,6 +304,13 @@ func (r *HTTPGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1
 		if err := kubeutil.DeleteIfExists(ctx, r.Client, obj); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (r *HTTPGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
+	if err := r.deleteMaterialized(ctx, gw); err != nil {
+		return err
 	}
 	if kubeutil.HasFinalizer(gw, finalizerHTTPGateway) {
 		base := gw.DeepCopy()
@@ -397,15 +414,6 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		base = route.DeepCopy()
 	}
 
-	gw, gwErr := r.resolveGateway(ctx, &route)
-	if gwErr != nil {
-		if err := r.deleteMaterialized(ctx, &route); err != nil {
-			return ctrl.Result{}, err
-		}
-		r.setInvalid(&route, "GatewayNotFound", gwErr.Error())
-		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
-	}
-
 	var wsObj workspacev1alpha1.Workspace
 	var wsPtr *workspacev1alpha1.Workspace
 	if wsName := strings.TrimSpace(route.Spec.Workspace); wsName != "" {
@@ -414,6 +422,41 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", wsName, err)
 		}
+	}
+
+	gw, gwErr := r.resolveGateway(ctx, &route)
+	if gwErr != nil {
+		if err := r.deleteMaterialized(ctx, &route); err != nil {
+			return ctrl.Result{}, err
+		}
+		r.setInvalid(&route, "GatewayNotFound", gwErr.Error())
+		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
+	}
+	if gw == nil {
+		if err := r.deleteMaterialized(ctx, &route); err != nil {
+			return ctrl.Result{}, err
+		}
+		if wsPtr != nil && wsPtr.Spec.Network != nil && wsPtr.Spec.Network.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated {
+			r.setInvalid(&route, "DedicatedGatewayRequired", fmt.Sprintf("workspace %q requires a Dedicated HTTPGateway (gatewayAccessMode=Dedicated)", wsPtr.Name))
+			return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
+		}
+		route.Status.Phase = wellknown.PhasePending
+		route.Status.ResolvedHost = ""
+		route.Status.URL = ""
+		route.Status.MaterializedObject = ""
+		route.Status.SecurityPolicyObject = ""
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
+			Message: "route spec is valid", ObservedGeneration: route.Generation,
+		})
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "GatewayPending",
+			Message: "no active HTTPGateway found yet", ObservedGeneration: route.Generation,
+		})
+		if err := r.writeStatusIfChanged(ctx, &route, base); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 
 	var wsPolicies gatewayv1alpha1.NetworkAccessPolicyList
@@ -533,6 +576,13 @@ func (r *GatewayRouteReconciler) syncEdgeSecurityPolicy(
 	}
 	if err := applyUnstructured(ctx, r.Client, desired); err != nil {
 		return "", err
+	}
+	if crdInstalled(r.RESTMapper, gatewaypack.GatewayAPIReferenceGrantGVK) {
+		if rg := gatewaypack.BuildEnvoyExtAuthReferenceGrant(route, gw, res); rg != nil {
+			if err := applyUnstructured(ctx, r.Client, rg); err != nil {
+				return "", err
+			}
+		}
 	}
 	return "SecurityPolicy/" + desired.GetName(), nil
 }

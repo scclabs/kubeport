@@ -270,3 +270,34 @@ func TestNetworkAccessReconcilerWorkspaceSpecNetworkAndCiliumBaseline(t *testing
 		t.Fatalf("expected cloud metadata + cross-workspace egressDeny baseline, got %+v", egDeny)
 	}
 }
+
+func TestNetworkAccessPolicySyncsBuildNamespace(t *testing.T) {
+	ctx := context.Background()
+	s := networkAccessTestScheme(t)
+	mapper := ciliumMapper(true)
+
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Acme",
+			Network: &workspacev1alpha1.WorkspaceNetworkSpec{
+				EgressMode: "DenyAll",
+			},
+		},
+	}
+	wsNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: wellknown.WorkspaceNamespace("acme")}}
+	buildNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: wellknown.BuildNamespace("acme")}}
+
+	c := fake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(ws, wsNS, buildNS).Build()
+	rec := &NetworkAccessPolicyReconciler{Client: c, RESTMapper: mapper}
+
+	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: wsNS.Name, Name: "__workspace__"}}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	var buildEgress unstructured.Unstructured
+	buildEgress.SetGroupVersionKind(gatewaypack.CiliumNetworkPolicyGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: buildNS.Name, Name: gatewaypack.WorkspaceEgressNetworkPolicyName}, &buildEgress); err != nil {
+		t.Fatalf("expected egress CiliumNetworkPolicy mirrored into %s: %v", buildNS.Name, err)
+	}
+}

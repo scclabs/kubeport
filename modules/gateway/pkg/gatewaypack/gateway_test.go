@@ -15,9 +15,13 @@
 package gatewaypack
 
 import (
+	"encoding/json"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
 func TestParsePortRange(t *testing.T) {
@@ -150,5 +154,38 @@ func TestBuildSSHPiperUpstreamSanitizesKeys(t *testing.T) {
 	valid := BuildSSHPiperUpstream(r, "alice", keys[:1], "ssh-ed25519 AAAAC3HostKey comment")
 	if valid.KnownHostsData != "box-1.acme.svc ssh-ed25519 AAAAC3HostKey\n" || valid.IgnoreHostKey {
 		t.Fatalf("valid upstream = %+v", valid)
+	}
+}
+
+func TestSharedSSHGatewayACLBlocksDedicatedWorkspaces(t *testing.T) {
+	sharedGW := &gatewayv1alpha1.SSHGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec:       gatewayv1alpha1.SSHGatewaySpec{Host: "ssh.example.com"},
+	}
+	workspaces := map[string]*workspacev1alpha1.Workspace{
+		"fin": {
+			ObjectMeta: metav1.ObjectMeta{Name: "fin"},
+			Spec: workspacev1alpha1.WorkspaceSpec{
+				Network: &workspacev1alpha1.WorkspaceNetworkSpec{
+					GatewayAccessMode: gatewayv1alpha1.TenancyModeDedicated,
+					IngressAllowCIDRs: []string{"10.0.0.0/8"},
+				},
+			},
+		},
+	}
+	routes := []gatewayv1alpha1.SSHRoute{{
+		ObjectMeta: metav1.ObjectMeta{Name: "box", Namespace: "fin"},
+		Spec:       gatewayv1alpha1.SSHRouteSpec{Workspace: "fin", TargetKind: "devbox", TargetName: "box"},
+	}}
+	cm := BuildSSHGatewayACLConfigMapForWorkspaces(sharedGW, routes, workspaces, nil)
+	var doc SSHGatewayACLDocument
+	if err := json.Unmarshal([]byte(cm.Data["acl.json"]), &doc); err != nil {
+		t.Fatalf("unmarshal acl.json: %v", err)
+	}
+	if doc.Workspaces["fin"] == nil || !doc.Workspaces["fin"].DenyAll {
+		t.Fatalf("expected Shared gateway acl.json to emit explicit DenyAll for Dedicated workspace, got %+v", doc.Workspaces["fin"])
+	}
+	if doc.Routes["fin/box"] == nil || !doc.Routes["fin/box"].DenyAll {
+		t.Fatalf("expected Shared gateway acl.json to emit explicit DenyAll for Dedicated workspace route, got %+v", doc.Routes["fin/box"])
 	}
 }

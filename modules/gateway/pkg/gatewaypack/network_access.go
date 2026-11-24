@@ -85,13 +85,14 @@ type NormalizedPolicy struct {
 // ClientIPPolicy holds the compiled client-IP allowlist and blocklist rules
 // enforced at the edge by HTTPGateway (Gateway API) and SSHGateway.
 type ClientIPPolicy struct {
+	DenyAll    bool     `json:"denyAll,omitempty"`
 	AllowCIDRs []string `json:"allowCIDRs,omitempty"`
 	DenyCIDRs  []string `json:"denyCIDRs,omitempty"`
 }
 
 // HasRestriction reports whether any client-IP allowlist or blocklist applies.
 func (c *ClientIPPolicy) HasRestriction() bool {
-	return c != nil && (len(c.AllowCIDRs) > 0 || len(c.DenyCIDRs) > 0)
+	return c != nil && (c.DenyAll || len(c.AllowCIDRs) > 0 || len(c.DenyCIDRs) > 0)
 }
 
 // WorkspaceCompileOptions controls baseline isolation and default egress posture
@@ -635,6 +636,15 @@ func CompileGatewayClientIPPolicy(policies []gatewayv1alpha1.NetworkAccessPolicy
 			}
 		}
 		effectiveAllow = filteredAllow
+	}
+
+	// Fail closed when allowlists existed (workspace and/or route) but their
+	// intersection or subtraction against deny rules leaves no allowed CIDRs.
+	if (len(wsAllow) > 0 || len(rtAllow) > 0) && len(effectiveAllow) == 0 {
+		return &ClientIPPolicy{
+			DenyAll:   true,
+			DenyCIDRs: []string{"0.0.0.0/0", "::/0"},
+		}, nil
 	}
 
 	return &ClientIPPolicy{

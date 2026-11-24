@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -62,11 +63,25 @@ func (r *NetworkAccessPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gatewayv1alpha1.NetworkAccessPolicy{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.requestForWorkspace)).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.requestForNamespaceObj)).
 		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(r.policiesForNetworkPolicy)).
 		Watches(&gatewayv1alpha1.HTTPGateway{}, handler.EnqueueRequestsFromMapFunc(r.onePolicyPerNamespace)).
 		Watches(&gatewayv1alpha1.SSHGateway{}, handler.EnqueueRequestsFromMapFunc(r.onePolicyPerNamespace)).
 		Named("networkaccesspolicy").
 		Complete(r)
+}
+
+func (r *NetworkAccessPolicyReconciler) requestForNamespaceObj(_ context.Context, obj client.Object) []reconcile.Request {
+	wsName := strings.TrimSpace(obj.GetLabels()[wellknown.LabelWorkspace])
+	if wsName == "" {
+		return nil
+	}
+	return []reconcile.Request{{
+		NamespacedName: types.NamespacedName{
+			Namespace: wellknown.WorkspaceNamespace(wsName),
+			Name:      "__workspace__",
+		},
+	}}
 }
 
 func (r *NetworkAccessPolicyReconciler) requestForWorkspace(_ context.Context, obj client.Object) []reconcile.Request {
@@ -178,47 +193,27 @@ func (r *NetworkAccessPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 	effectivePolicies := gatewaypack.MergeWorkspacePolicies(wsPtr, list.Items)
 
 	useCilium := crdInstalled(r.RESTMapper, gatewaypack.CiliumNetworkPolicyGVK)
-	var hasEgress, hasIngress bool
+	targetNamespaces := []string{req.Namespace}
+	if buildNS := wellknown.BuildNamespace(ws); buildNS != "" && buildNS != req.Namespace {
+		var bns corev1.Namespace
+		if err := r.Get(ctx, client.ObjectKey{Name: buildNS}, &bns); err == nil && bns.DeletionTimestamp.IsZero() {
+			targetNamespaces = append(targetNamespaces, buildNS)
+		}
+	}
 
-	if useCilium {
-		egressCNP, ingressCNP := gatewaypack.CompileWorkspaceCiliumPoliciesWithOptions(ws, req.Namespace, effectivePolicies, opts, gatewayPeers...)
-		if err := r.syncCiliumPolicy(ctx, req.Namespace, gatewaypack.WorkspaceEgressNetworkPolicyName, egressCNP); err != nil {
-			if apierrors.IsNotFound(err) {
-				return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-			}
-			return ctrl.Result{}, err
+	var hasEgress, hasIngress bool
+	for _, targetNS := range targetNamespaces {
+		eg, ing, requeue, syncErr := r.syncTargetNamespacePolicies(ctx, ws, targetNS, effectivePolicies, opts, gatewayPeers, useCilium)
+		if syncErr != nil {
+			return ctrl.Result{}, syncErr
 		}
-		if err := r.syncCiliumPolicy(ctx, req.Namespace, gatewaypack.WorkspaceIngressNetworkPolicyName, ingressCNP); err != nil {
-			if apierrors.IsNotFound(err) {
-				return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-			}
-			return ctrl.Result{}, err
+		if requeue {
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 		}
-		// Remove legacy standard NetworkPolicies so Cilium and K8s NetworkPolicy never conflict.
-		if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceEgressNetworkPolicyName, nil); err != nil {
-			return ctrl.Result{}, err
+		if targetNS == req.Namespace {
+			hasEgress = eg
+			hasIngress = ing
 		}
-		if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceIngressNetworkPolicyName, nil); err != nil {
-			return ctrl.Result{}, err
-		}
-		hasEgress = egressCNP != nil
-		hasIngress = ingressCNP != nil
-	} else {
-		egressNP, ingressNP := gatewaypack.CompileWorkspaceNetworkPoliciesWithOptions(ws, req.Namespace, effectivePolicies, opts, gatewayPeers...)
-		if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceEgressNetworkPolicyName, egressNP); err != nil {
-			if apierrors.IsNotFound(err) {
-				return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-			}
-			return ctrl.Result{}, err
-		}
-		if err := r.syncNetworkPolicy(ctx, req.Namespace, gatewaypack.WorkspaceIngressNetworkPolicyName, ingressNP); err != nil {
-			if apierrors.IsNotFound(err) {
-				return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-			}
-			return ctrl.Result{}, err
-		}
-		hasEgress = egressNP != nil
-		hasIngress = ingressNP != nil
 	}
 
 	for i := range list.Items {
@@ -235,6 +230,54 @@ func (r *NetworkAccessPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *NetworkAccessPolicyReconciler) syncTargetNamespacePolicies(
+	ctx context.Context,
+	ws, targetNS string,
+	effectivePolicies []gatewayv1alpha1.NetworkAccessPolicy,
+	opts gatewaypack.WorkspaceCompileOptions,
+	gatewayPeers []gatewaypack.GatewayPeer,
+	useCilium bool,
+) (hasEgress, hasIngress, requeue bool, err error) {
+	if useCilium {
+		egressCNP, ingressCNP := gatewaypack.CompileWorkspaceCiliumPoliciesWithOptions(ws, targetNS, effectivePolicies, opts, gatewayPeers...)
+		if err := r.syncCiliumPolicy(ctx, targetNS, gatewaypack.WorkspaceEgressNetworkPolicyName, egressCNP); err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, false, true, nil
+			}
+			return false, false, false, err
+		}
+		if err := r.syncCiliumPolicy(ctx, targetNS, gatewaypack.WorkspaceIngressNetworkPolicyName, ingressCNP); err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, false, true, nil
+			}
+			return false, false, false, err
+		}
+		// Remove legacy standard NetworkPolicies so Cilium and K8s NetworkPolicy never conflict.
+		if err := r.syncNetworkPolicy(ctx, targetNS, gatewaypack.WorkspaceEgressNetworkPolicyName, nil); err != nil {
+			return false, false, false, err
+		}
+		if err := r.syncNetworkPolicy(ctx, targetNS, gatewaypack.WorkspaceIngressNetworkPolicyName, nil); err != nil {
+			return false, false, false, err
+		}
+		return egressCNP != nil, ingressCNP != nil, false, nil
+	}
+
+	egressNP, ingressNP := gatewaypack.CompileWorkspaceNetworkPoliciesWithOptions(ws, targetNS, effectivePolicies, opts, gatewayPeers...)
+	if err := r.syncNetworkPolicy(ctx, targetNS, gatewaypack.WorkspaceEgressNetworkPolicyName, egressNP); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, false, true, nil
+		}
+		return false, false, false, err
+	}
+	if err := r.syncNetworkPolicy(ctx, targetNS, gatewaypack.WorkspaceIngressNetworkPolicyName, ingressNP); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, false, true, nil
+		}
+		return false, false, false, err
+	}
+	return egressNP != nil, ingressNP != nil, false, nil
 }
 
 func (r *NetworkAccessPolicyReconciler) syncCiliumPolicy(ctx context.Context, ns, name string, desired *unstructured.Unstructured) error {

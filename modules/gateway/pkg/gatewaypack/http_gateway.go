@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,7 +64,27 @@ var (
 	EnvoySecurityPolicyGVK = schema.GroupVersionKind{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Kind: "SecurityPolicy"}
 	// EnvoyClientTrafficPolicyGVK is the Envoy Gateway ClientTrafficPolicy resource detected via RESTMapper.
 	EnvoyClientTrafficPolicyGVK = schema.GroupVersionKind{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Kind: "ClientTrafficPolicy"}
+	// GatewayAPIReferenceGrantGVK is the Kubernetes Gateway API ReferenceGrant resource for cross-namespace backendRefs.
+	GatewayAPIReferenceGrantGVK = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1beta1", Kind: "ReferenceGrant"}
 )
+
+// ResolveDefaultExternalAuthURL returns the configured kp-apiserver ext-auth URL,
+// honoring KP_APISERVER_URL when set on the operator.
+func ResolveDefaultExternalAuthURL() string {
+	if base := strings.TrimRight(strings.TrimSpace(os.Getenv("KP_APISERVER_URL")), "/"); base != "" {
+		return base + "/v1/auth/verify"
+	}
+	return DefaultExternalAuthURL
+}
+
+// ResolveDefaultJWKSURI returns the configured kp-apiserver JWKS endpoint,
+// honoring KP_APISERVER_URL when set on the operator.
+func ResolveDefaultJWKSURI() string {
+	if base := strings.TrimRight(strings.TrimSpace(os.Getenv("KP_APISERVER_URL")), "/"); base != "" {
+		return base + "/.well-known/jwks.json"
+	}
+	return DefaultJWKSURI
+}
 
 // ResolvedGatewayRoute holds validated and defaulted parameters for materializing
 // a Kubernetes Gateway API HTTPRoute and its optional edge SecurityPolicy.
@@ -347,9 +368,15 @@ func ResolveGatewayRouteForWorkspace(
 		}
 	}
 
-	gatewayNamespace := strings.TrimSpace(route.Spec.GatewayNamespace)
-	if gatewayNamespace == "" {
+	var gatewayNamespace string
+	if gw != nil {
+		// Always bind to the resolved HTTPGateway's authoritative namespace; ignore user-supplied overrides.
 		gatewayNamespace = HTTPGatewayNamespace(gw)
+	} else {
+		gatewayNamespace = strings.TrimSpace(route.Spec.GatewayNamespace)
+		if gatewayNamespace == "" {
+			gatewayNamespace = HTTPGatewayNamespace(nil)
+		}
 	}
 
 	tlsEnabled := route.Spec.TLSEnabled
@@ -442,6 +469,36 @@ func BuildGatewayObject(gw *gatewayv1alpha1.HTTPGateway) *unstructured.Unstructu
 						},
 					},
 				},
+			}
+		}
+		if len(gw.Spec.AllowedWorkspaces) > 0 {
+			allowedNS := make([]string, 0, len(gw.Spec.AllowedWorkspaces))
+			for _, w := range gw.Spec.AllowedWorkspaces {
+				if trimmed := strings.TrimSpace(w); trimmed != "" {
+					allowedNS = append(allowedNS, wellknown.WorkspaceNamespace(trimmed))
+				}
+			}
+			if len(allowedNS) > 0 {
+				slices.Sort(allowedNS)
+				allowedNS = slices.Compact(allowedNS)
+				vals := make([]any, 0, len(allowedNS))
+				for _, ns := range allowedNS {
+					vals = append(vals, ns)
+				}
+				return map[string]any{
+					"namespaces": map[string]any{
+						"from": "Selector",
+						"selector": map[string]any{
+							"matchExpressions": []any{
+								map[string]any{
+									"key":      "kubernetes.io/metadata.name",
+									"operator": "In",
+									"values":   vals,
+								},
+							},
+						},
+					},
+				}
 			}
 		}
 		return map[string]any{
@@ -637,6 +694,8 @@ func BuildEnvoySecurityPolicy(
 	if !hasACL && !hasAuth {
 		return nil
 	}
+	wsName := strings.TrimSpace(route.Spec.Workspace)
+	requireSTSWorkspace := res.AuthMode == "sts-jwt" && wsName != ""
 
 	spec := map[string]any{
 		"targetRefs": []any{
@@ -648,14 +707,14 @@ func BuildEnvoySecurityPolicy(
 		},
 	}
 
-	if hasACL {
+	if hasACL || requireSTSWorkspace {
 		defaultAction := "Allow"
-		if len(res.ClientIPPolicy.AllowCIDRs) > 0 {
+		if requireSTSWorkspace || (res.ClientIPPolicy != nil && (res.ClientIPPolicy.DenyAll || len(res.ClientIPPolicy.AllowCIDRs) > 0)) {
 			defaultAction = "Deny"
 		}
 		var rules []any
 		// Deny rules come first so deny always overrides allow.
-		if len(res.ClientIPPolicy.DenyCIDRs) > 0 {
+		if res.ClientIPPolicy != nil && len(res.ClientIPPolicy.DenyCIDRs) > 0 {
 			denyList := make([]any, 0, len(res.ClientIPPolicy.DenyCIDRs))
 			for _, c := range res.ClientIPPolicy.DenyCIDRs {
 				denyList = append(denyList, c)
@@ -668,28 +727,54 @@ func BuildEnvoySecurityPolicy(
 				},
 			})
 		}
-		if len(res.ClientIPPolicy.AllowCIDRs) > 0 {
-			allowList := make([]any, 0, len(res.ClientIPPolicy.AllowCIDRs))
-			for _, c := range res.ClientIPPolicy.AllowCIDRs {
-				allowList = append(allowList, c)
+		denyAll := res.ClientIPPolicy != nil && res.ClientIPPolicy.DenyAll
+		if !denyAll {
+			var allowCIDRs []string
+			if res.ClientIPPolicy != nil {
+				allowCIDRs = res.ClientIPPolicy.AllowCIDRs
 			}
-			rules = append(rules, map[string]any{
-				"name":   "allow-client-cidrs",
-				"action": "Allow",
-				"principal": map[string]any{
-					"clientCIDRs": allowList,
-				},
-			})
+			if len(allowCIDRs) > 0 || requireSTSWorkspace {
+				principal := map[string]any{}
+				ruleName := "allow-client-cidrs"
+				if len(allowCIDRs) > 0 {
+					allowList := make([]any, 0, len(allowCIDRs))
+					for _, c := range allowCIDRs {
+						allowList = append(allowList, c)
+					}
+					principal["clientCIDRs"] = allowList
+				} else {
+					ruleName = "allow-workspace-jwt"
+				}
+				if requireSTSWorkspace {
+					principal["jwt"] = map[string]any{
+						"provider": "kubeport-sts",
+						"claims": []any{
+							map[string]any{
+								"name":   "workspace",
+								"values": []any{wsName},
+							},
+						},
+					}
+				}
+				rules = append(rules, map[string]any{
+					"name":      ruleName,
+					"action":    "Allow",
+					"principal": principal,
+				})
+			}
 		}
-		spec["authorization"] = map[string]any{
+		authz := map[string]any{
 			"defaultAction": defaultAction,
-			"rules":         rules,
 		}
+		if len(rules) > 0 {
+			authz["rules"] = rules
+		}
+		spec["authorization"] = authz
 	}
 
 	switch res.AuthMode {
 	case "sts-jwt":
-		jwksURI := DefaultJWKSURI
+		jwksURI := ResolveDefaultJWKSURI()
 		if gw != nil && strings.TrimSpace(gw.Spec.JWKSURI) != "" {
 			jwksURI = strings.TrimSpace(gw.Spec.JWKSURI)
 		}
@@ -708,7 +793,7 @@ func BuildEnvoySecurityPolicy(
 			},
 		}
 	case "api-key":
-		authURL := DefaultExternalAuthURL
+		authURL := ResolveDefaultExternalAuthURL()
 		if gw != nil && strings.TrimSpace(gw.Spec.ExternalAuthURL) != "" {
 			authURL = strings.TrimSpace(gw.Spec.ExternalAuthURL)
 		}
@@ -753,6 +838,58 @@ func BuildEnvoySecurityPolicy(
 		},
 	}
 	obj.SetGroupVersionKind(EnvoySecurityPolicyGVK)
+	return obj
+}
+
+// BuildEnvoyExtAuthReferenceGrant renders a Gateway API ReferenceGrant in the
+// target ext-auth Service namespace so cross-namespace SecurityPolicy objects
+// can reference kp-apiserver. Returns nil if the target Service is in the same namespace.
+func BuildEnvoyExtAuthReferenceGrant(
+	route *gatewayv1alpha1.GatewayRoute,
+	gw *gatewayv1alpha1.HTTPGateway,
+	res *ResolvedGatewayRoute,
+) *unstructured.Unstructured {
+	if route == nil || res == nil || res.AuthMode != "api-key" {
+		return nil
+	}
+	authURL := ResolveDefaultExternalAuthURL()
+	if gw != nil && strings.TrimSpace(gw.Spec.ExternalAuthURL) != "" {
+		authURL = strings.TrimSpace(gw.Spec.ExternalAuthURL)
+	}
+	svcName, svcNS, _, _ := parseServiceURL(authURL)
+	if svcNS == "" || svcNS == route.Namespace {
+		return nil
+	}
+	obj := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				"name":      "kp-extauth-" + wellknown.SanitizeName(route.Namespace),
+				"namespace": svcNS,
+				"labels": map[string]any{
+					wellknown.LabelWorkspace:       route.Spec.Workspace,
+					"app.kubernetes.io/managed-by": "kubeport",
+					"app.kubernetes.io/part-of":    "kubeport",
+				},
+			},
+			"spec": map[string]any{
+				"from": []any{
+					map[string]any{
+						"group":     "gateway.envoyproxy.io",
+						"kind":      "SecurityPolicy",
+						"namespace": route.Namespace,
+					},
+				},
+				"to": []any{
+					map[string]any{
+						"group": "",
+						"kind":  "Service",
+						"name":  svcName,
+					},
+				},
+			},
+		},
+	}
+	obj.SetGroupVersionKind(GatewayAPIReferenceGrantGVK)
 	return obj
 }
 

@@ -69,18 +69,19 @@ func NetworkPolicy(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPo
 		// Egress policy with no rules: every packet is dropped.
 		return np
 	case "egress-open":
-		// An empty rule list for Egress means "allow all".
-		np.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
+		// Open internet egress still blocks the link-local cloud metadata endpoint
+		// so untrusted sandbox code cannot steal instance IAM credentials.
+		np.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{openEgressRule()}
 		return np
 	}
 
-	ports := make([]networkingv1.NetworkPolicyPort, 0, len(EgressPorts)+1)
-	ports = append(ports, networkingv1.NetworkPolicyPort{
-		Protocol: kubeutilPtr(corev1.ProtocolUDP),
-		Port:     kubeutilPtr(intstr.FromInt32(DNSPort)),
-	})
+	dnsPorts := []networkingv1.NetworkPolicyPort{
+		{Protocol: kubeutilPtr(corev1.ProtocolUDP), Port: kubeutilPtr(intstr.FromInt32(DNSPort))},
+		{Protocol: kubeutilPtr(corev1.ProtocolTCP), Port: kubeutilPtr(intstr.FromInt32(DNSPort))},
+	}
+	egressPorts := make([]networkingv1.NetworkPolicyPort, 0, len(EgressPorts))
 	for _, p := range EgressPorts {
-		ports = append(ports, networkingv1.NetworkPolicyPort{
+		egressPorts = append(egressPorts, networkingv1.NetworkPolicyPort{
 			Protocol: kubeutilPtr(corev1.ProtocolTCP),
 			Port:     kubeutilPtr(intstr.FromInt32(p)),
 		})
@@ -93,9 +94,10 @@ func NetworkPolicy(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPo
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}},
 			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}},
 		}},
-		Ports: []networkingv1.NetworkPolicyPort{{Protocol: kubeutilPtr(corev1.ProtocolUDP), Port: kubeutilPtr(intstr.FromInt32(DNSPort))}},
+		Ports: dnsPorts,
 	}}
 
+	metaIP := net.ParseIP("169.254.169.254")
 	peers := make([]networkingv1.NetworkPolicyPeer, 0, len(pool.Spec.EgressAllowlist))
 	for _, entry := range pool.Spec.EgressAllowlist {
 		block := strings.TrimSpace(entry)
@@ -104,23 +106,40 @@ func NetworkPolicy(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPo
 		}
 		if block == "*" || block == "0.0.0.0/0" || block == "::/0" {
 			// An explicit wildcard is the operator asking for open egress;
-			// keep the policy but allow everything.
-			np.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
+			// keep the policy but still block cloud instance metadata SSRF.
+			np.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{openEgressRule()}
 			return np
 		}
-		if _, _, err := net.ParseCIDR(block); err != nil {
+		_, ipNet, err := net.ParseCIDR(block)
+		if err != nil {
 			// A DNS glob cannot be expressed in NetworkPolicy. Creating a rule
 			// that matches nothing would read as "allowed but broken", so the
 			// entry is dropped; the pool status reports the count.
 			continue
 		}
-		peers = append(peers, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: block}})
+		ipBlock := &networkingv1.IPBlock{CIDR: block}
+		if ipNet.Contains(metaIP) {
+			if ones, bits := ipNet.Mask.Size(); ones == bits {
+				continue
+			}
+			ipBlock.Except = []string{"169.254.169.254/32"}
+		}
+		peers = append(peers, networkingv1.NetworkPolicyPeer{IPBlock: ipBlock})
 	}
 	if len(peers) > 0 {
-		rules = append(rules, networkingv1.NetworkPolicyEgressRule{To: peers, Ports: ports[1:]})
+		rules = append(rules, networkingv1.NetworkPolicyEgressRule{To: peers, Ports: egressPorts})
 	}
 	np.Spec.Egress = rules
 	return np
+}
+
+func openEgressRule() networkingv1.NetworkPolicyEgressRule {
+	return networkingv1.NetworkPolicyEgressRule{
+		To: []networkingv1.NetworkPolicyPeer{
+			{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{"169.254.169.254/32"}}},
+			{IPBlock: &networkingv1.IPBlock{CIDR: "::/0"}},
+		},
+	}
 }
 
 // UnenforcedAllowlist counts allowlist entries NetworkPolicy cannot express.

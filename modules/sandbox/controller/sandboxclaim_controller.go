@@ -95,15 +95,16 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	base := sc.DeepCopy()
 	now := r.now()
 	ns := sc.Namespace
-	if sc.Spec.Workspace != "" {
-		ns = wellknown.WorkspaceNamespace(sc.Spec.Workspace)
+	if err := kubeutil.ValidateWorkspaceNamespace(&sc, sc.Spec.Workspace); err != nil {
+		r.setClaimState(&sc, wellknown.PhaseFailed, "InvalidWorkspace", err.Error())
+		return ctrl.Result{}, r.writeClaimStatus(ctx, &sc, base)
 	}
 
 	if !sc.DeletionTimestamp.IsZero() {
 		// Deleting a claim releases its bound sandbox before the claim disappears
 		// so capacity is reclaimed immediately rather than waiting for TTL.
 		if sc.Status.SandboxName != "" {
-			if err := r.release(ctx, ns, sc.Status.SandboxName); err != nil {
+			if err := r.release(ctx, ns, sc.Status.SandboxName, sc.Name); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -215,7 +216,7 @@ func (r *ClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	switch sbx.Status.Phase {
 	case wellknown.PhaseFailed:
 		r.setClaimState(&sc, wellknown.PhaseFailed, "SandboxFailed", "the sandbox backing this claim failed")
-		if err := r.release(ctx, ns, sbx.Name); err != nil {
+		if err := r.release(ctx, ns, sbx.Name, sc.Name); err != nil {
 			return ctrl.Result{}, err
 		}
 	case sandboxpack.PhaseWarm, sandboxpack.PhaseClaimed, wellknown.PhaseRunning:
@@ -245,10 +246,35 @@ func (r *ClaimReconciler) bind(ctx context.Context, sc *sandboxv1alpha1.SandboxC
 	if err != nil {
 		return false, err
 	}
-	// Oldest first: sequence order is creation order, and draining a warm pool
-	// least-recently-created first keeps the newest sandboxes warm.
-	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	// Oldest first using numeric sequence so pool-9 comes before pool-10 and
+	// pool-10000.
+	sort.Slice(list, func(i, j int) bool {
+		si := sandboxpack.ParseSequence(list[i].Name, pool.Name)
+		sj := sandboxpack.ParseSequence(list[j].Name, pool.Name)
+		if si != sj {
+			return si < sj
+		}
+		return list[i].Name < list[j].Name
+	})
 	wantHash := sandboxpack.TemplateHash(pool)
+
+	// Recover from an earlier partial failure where the sandbox was already
+	// claimed by sc (via status.claimRef or creation annotation) before claim
+	// status was persisted.
+	for i := range list {
+		sbx := &list[i]
+		if !sbx.DeletionTimestamp.IsZero() || sbx.Status.Phase == sandboxpack.PhaseReleasing || sbx.Status.Phase == wellknown.PhaseFailed {
+			continue
+		}
+		if sbx.Status.ClaimRef == sc.Name || sbx.Annotations[wellknown.AnnotationClaimRef] == sc.Name {
+			sc.Status.SandboxName = sbx.Name
+			sc.Status.Phase = sandboxpack.ClaimPhaseBound
+			if sc.Status.ExpiresAt == nil && sbx.Status.ExpiresAt != nil {
+				sc.Status.ExpiresAt = sbx.Status.ExpiresAt
+			}
+			return true, nil
+		}
+	}
 
 	activeCount := 0
 	// Claim a warm sandbox with an optimistic-locked compare-and-set on status.claimRef.
@@ -336,30 +362,36 @@ func (r *ClaimReconciler) tryClaim(ctx context.Context, sc *sandboxv1alpha1.Sand
 // clear: the sandbox is owned by the pool (so the pool reaps it) but is never
 // warm, so no other claim can observe it as available.
 func (r *ClaimReconciler) spawn(ctx context.Context, sc *sandboxv1alpha1.SandboxClaim, pool *sandboxv1alpha1.SandboxPool, ns string, list []sandboxv1alpha1.Sandbox, now time.Time) (bool, error) {
-	sbx := &sandboxv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{
-		Name:      sandboxpack.SandboxName(pool.Name, nextSequence(pool, list)),
-		Namespace: ns,
-		Labels:    sandboxpack.PoolLabels(pool.Name),
-		// The claim is announced in metadata at creation, not only in the
-		// status patch below: the pool reconciles on its own schedule and a
-		// sandbox it reads as unclaimed is capacity it will prune.
-		Annotations: map[string]string{
-			wellknown.AnnotationClaimRef:     sc.Name,
-			wellknown.AnnotationTemplateHash: sandboxpack.TemplateHash(pool),
-		},
-	}}
-	sbx.Spec = sandboxv1alpha1.SandboxSpec{Pool: pool.Name, Workspace: sc.Spec.Workspace}
-	// Owned by the pool, not the claim: the pool is what reaps sandboxes it
-	// no longer needs, and a claim may be deleted while its sandbox is still
-	// being torn down.
-	if err := controllerutil.SetControllerReference(pool, sbx, r.Scheme()); err != nil {
-		return false, fmt.Errorf("own sandbox: %w", err)
-	}
-	if err := r.Create(ctx, sbx); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			return false, nil
+	var sbx *sandboxv1alpha1.Sandbox
+	const maxSeqAttempts = 3
+	for attempt := 0; attempt < maxSeqAttempts; attempt++ {
+		sbx = &sandboxv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{
+			Name:      sandboxpack.SandboxName(pool.Name, nextSequence(pool, list)),
+			Namespace: ns,
+			Labels:    sandboxpack.PoolLabels(pool.Name),
+			// The claim is announced in metadata at creation, not only in the
+			// status patch below: the pool reconciles on its own schedule and a
+			// sandbox it reads as unclaimed is capacity it will prune.
+			Annotations: map[string]string{
+				wellknown.AnnotationClaimRef:     sc.Name,
+				wellknown.AnnotationTemplateHash: sandboxpack.TemplateHash(pool),
+			},
+		}}
+		sbx.Spec = sandboxv1alpha1.SandboxSpec{Pool: pool.Name, Workspace: sc.Spec.Workspace}
+		// Owned by the pool, not the claim: the pool is what reaps sandboxes it
+		// no longer needs, and a claim may be deleted while its sandbox is still
+		// being torn down.
+		if err := controllerutil.SetControllerReference(pool, sbx, r.Scheme()); err != nil {
+			return false, fmt.Errorf("own sandbox: %w", err)
 		}
-		return false, fmt.Errorf("create sandbox %s/%s: %w", ns, sbx.Name, err)
+		if err := r.Create(ctx, sbx); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				list = append(list, *sbx)
+				continue
+			}
+			return false, fmt.Errorf("create sandbox %s/%s: %w", ns, sbx.Name, err)
+		}
+		break
 	}
 
 	// Status is a subresource, so anything staged on the object before Create
@@ -393,7 +425,7 @@ func (r *ClaimReconciler) spawn(ctx context.Context, sc *sandboxv1alpha1.Sandbox
 // binding, so the next reconcile finds it Released.
 func (r *ClaimReconciler) releaseSession(ctx context.Context, sc *sandboxv1alpha1.SandboxClaim, ns string, now time.Time) error {
 	if sc.Status.SandboxName != "" {
-		if err := r.release(ctx, ns, sc.Status.SandboxName); err != nil {
+		if err := r.release(ctx, ns, sc.Status.SandboxName, sc.Name); err != nil {
 			return err
 		}
 	}
@@ -420,10 +452,13 @@ func (r *ClaimReconciler) releaseSession(ctx context.Context, sc *sandboxv1alpha
 // The pod is deleted first. That is what actually reclaims the memory a
 // tenant was billed for; leaving it running while the sandbox reads Released
 // would make the number in the console a lie.
-func (r *ClaimReconciler) release(ctx context.Context, ns, sandbox string) error {
+func (r *ClaimReconciler) release(ctx context.Context, ns, sandbox, claimName string) error {
 	var sbx sandboxv1alpha1.Sandbox
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: sandbox}, &sbx); err != nil {
 		return client.IgnoreNotFound(err)
+	}
+	if claimName != "" && sbx.Status.ClaimRef != "" && sbx.Status.ClaimRef != claimName {
+		return nil
 	}
 	base := sbx.DeepCopy()
 	sbx.Status.Phase = sandboxpack.PhaseReleasing

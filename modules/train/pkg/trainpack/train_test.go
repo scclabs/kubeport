@@ -210,6 +210,16 @@ func TestExpandSweepIsCartesianAndStable(t *testing.T) {
 	if name := SweepJobName("sweep", "base", combos[0]); name != SweepJobName("sweep", "base", again[0]) {
 		t.Fatalf("sweep job names differ: %q vs %q", name, SweepJobName("sweep", "base", again[0]))
 	}
+	// Distinct raw values that sanitize identically must not collide.
+	nDot := SweepJobName("sweep", "base", map[string]string{"LR": "0.001"})
+	nDash := SweepJobName("sweep", "base", map[string]string{"LR": "0-001"})
+	if nDot == nDash {
+		t.Fatalf("distinct sweep values collided: %q", nDot)
+	}
+	// Partial succeeded workers must stay Running rather than latching Succeeded.
+	if got := Phase([]corev1.Pod{{Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}}, 4); got != wellknown.PhaseRunning {
+		t.Fatalf("partial succeeded (1/4) Phase = %q, want Running", got)
+	}
 }
 
 func TestGroupPhase(t *testing.T) {

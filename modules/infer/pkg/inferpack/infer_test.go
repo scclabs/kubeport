@@ -16,6 +16,7 @@ package inferpack
 
 import (
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -224,5 +225,26 @@ func TestInferPodAndLWSWireKueueQueueAndPriorityOnDefaultScheduler(t *testing.T)
 	workerPriority, _, _ := unstructured.NestedString(lws.Object, "spec", "leaderWorkerTemplate", "workerTemplate", "spec", "priorityClassName")
 	if leaderPriority != "kp-infer-high" || workerPriority != "kp-infer-high" {
 		t.Fatalf("LWS priorityClassName = leader:%q worker:%q", leaderPriority, workerPriority)
+	}
+	// Headless LWS worker pods must not carry HTTP probes or container ports.
+	workerProbes, _, _ := unstructured.NestedMap(lws.Object, "spec", "leaderWorkerTemplate", "workerTemplate", "spec", "containers")
+	_ = workerProbes
+	containers, _, _ := unstructured.NestedSlice(lws.Object, "spec", "leaderWorkerTemplate", "workerTemplate", "spec", "containers")
+	if len(containers) > 0 {
+		c0, _ := containers[0].(map[string]any)
+		for _, k := range []string{"livenessProbe", "readinessProbe", "startupProbe", "ports"} {
+			if _, ok := c0[k]; ok {
+				t.Fatalf("LWS workerTemplate must strip HTTP %s", k)
+			}
+		}
+	}
+
+	// Verify 5-field cron ShouldScaleDown window evaluation.
+	sched := &inferv1alpha1.InferScheduleSpec{ScaleDownCron: "0 20 * * *", ScaleUpCron: "0 8 * * *", Timezone: "UTC"}
+	if !ShouldScaleDown(sched, time.Date(2026, 6, 1, 22, 0, 0, 0, time.UTC)) {
+		t.Fatal("expected ShouldScaleDown=true at 22:00 UTC inside 20:00..08:00 window")
+	}
+	if ShouldScaleDown(sched, time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)) {
+		t.Fatal("expected ShouldScaleDown=false at 10:00 UTC outside 20:00..08:00 window")
 	}
 }

@@ -83,7 +83,6 @@ spec:
                   kept for audit; the controller moves it to phase Released.
                 type: boolean
               ttlSeconds:
-                default: 1800
                 description: |-
                   TTLSeconds is the claim lifetime; the claim is released automatically
                   when it elapses (0 falls back to the pool default).

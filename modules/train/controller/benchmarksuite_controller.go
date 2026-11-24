@@ -57,7 +57,16 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	base := suite.DeepCopy()
-	ns := wellknown.WorkspaceNamespace(suite.Spec.Workspace)
+	ns := suite.Namespace
+	if err := kubeutil.ValidateWorkspaceNamespace(&suite, suite.Spec.Workspace); err != nil {
+		kubeutil.SetCondition(&suite.Status.Conditions, &metav1.Condition{
+			Type: condWorkers, Status: metav1.ConditionFalse, Reason: "InvalidWorkspace",
+			Message: err.Error(), ObservedGeneration: suite.Generation,
+		})
+		suite.Status.Phase = wellknown.PhaseFailed
+		suite.Status.ObservedGeneration = suite.Generation
+		return ctrl.Result{}, r.writeStatus(ctx, &suite, base)
+	}
 
 	ladder := append([]int32(nil), suite.Spec.Ladder...)
 	if len(ladder) == 0 {
@@ -72,7 +81,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.writeStatus(ctx, &suite, base)
 	}
 
-	name := trainpack.BenchmarkJobName(&suite, ladder[step])
+	name := trainpack.BenchmarkJobName(&suite, step, ladder[step])
 	var job trainv1alpha1.TrainJob
 	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &job)
 	if apierrors.IsNotFound(err) {

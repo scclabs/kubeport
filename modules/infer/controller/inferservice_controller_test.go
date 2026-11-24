@@ -226,3 +226,60 @@ func TestInferServiceLWSOwnershipSelectorAndReplicaCounting(t *testing.T) {
 		t.Fatalf("LWS replica counts = total:%d ready:%d updated:%d, want 1/1/1", got.Status.TotalReplicas, got.Status.ReadyReplicas, got.Status.UpdatedReplicas)
 	}
 }
+
+func TestInferUnreadyRolloutRollbackNotDeadlockedAndTenantIsolation(t *testing.T) {
+	scheme := testScheme(t)
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	svc := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "acme", UID: types.UID("uid-llm")},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:    "acme",
+			Image:        "vllm:good",
+			InstanceType: "1xh800",
+			Replicas:     1,
+		},
+	}
+	// Broken unready pod from previous bad revision must still be replaced even when unavailable == maxUnavailable (1).
+	brokenPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "llm-0",
+			Namespace: "acme",
+			Labels: map[string]string{
+				"kubeport.scclabs.dev/service":  "llm",
+				"kubeport.scclabs.dev/revision": "bad-rev",
+			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "infer.scclabs.dev/v1alpha1", Kind: "InferService",
+				Name: svc.Name, UID: svc.UID, Controller: &[]bool{true}[0],
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	spoof := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "spoof", Namespace: "acme"},
+		Spec:       inferv1alpha1.InferServiceSpec{Workspace: "other", Image: "vllm:0.7", InstanceType: "1xh800", Replicas: 1},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, svc, brokenPod, spoof).WithStatusSubresource(svc, spoof).Build()
+	r := &InferServiceReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile rollback: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(brokenPod), &corev1.Pod{}); err == nil {
+		t.Fatal("unready stale pod should have been deleted for rollback instead of deadlocking")
+	}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(spoof)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotSpoof inferv1alpha1.InferService
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(spoof), &gotSpoof)
+	if gotSpoof.Status.Phase != "Failed" {
+		t.Fatalf("spoof status phase = %q, want Failed", gotSpoof.Status.Phase)
+	}
+}

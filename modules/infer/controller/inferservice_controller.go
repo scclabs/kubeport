@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,8 +28,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	inferv1alpha1 "github.com/scclabs/kubeport/apis/infer/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/infer/pkg/inferpack"
@@ -62,8 +66,51 @@ func (r *InferServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&inferv1alpha1.InferService{}).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.Service{}).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.servicesForWorkspace)).
+		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.servicesForResourcePool)).
+		Watches(&workspacev1alpha1.InstanceType{}, handler.EnqueueRequestsFromMapFunc(r.servicesForInstanceType)).
 		Named("inferservice").
 		Complete(r)
+}
+
+func (r *InferServiceReconciler) servicesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list inferv1alpha1.InferServiceList
+	if err := r.List(ctx, &list, client.InNamespace(wellknown.WorkspaceNamespace(obj.GetName()))); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+func (r *InferServiceReconciler) servicesForResourcePool(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list inferv1alpha1.InferServiceList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.ResourcePool == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
+}
+
+func (r *InferServiceReconciler) servicesForInstanceType(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list inferv1alpha1.InferServiceList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.InstanceType == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
 }
 
 // Reconcile drives one InferService.
@@ -72,14 +119,32 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.Get(ctx, req.NamespacedName, &svc); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	base := svc.DeepCopy()
+	ns := svc.Namespace
+	if err := kubeutil.ValidateWorkspaceNamespace(&svc, svc.Spec.Workspace); err != nil {
+		svc.Status.Phase = wellknown.PhaseFailed
+		kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
+			Type: condReplicas, Status: metav1.ConditionFalse, Reason: "InvalidWorkspace",
+			Message: err.Error(), ObservedGeneration: svc.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &svc, base)
+	}
 	if !svc.DeletionTimestamp.IsZero() {
 		// Pods, the service and the LeaderWorkerSet all carry owner references,
 		// so garbage collection removes them; nothing here outlives the
 		// InferService and no finalizer is needed.
 		return ctrl.Result{}, nil
 	}
-	base := svc.DeepCopy()
-	ns := wellknown.WorkspaceNamespace(svc.Spec.Workspace)
+
+	var wsPtr *workspacev1alpha1.Workspace
+	if svc.Spec.Workspace != "" {
+		var ws workspacev1alpha1.Workspace
+		if wsErr := r.Get(ctx, client.ObjectKey{Name: svc.Spec.Workspace}, &ws); wsErr == nil {
+			wsPtr = &ws
+		} else if !apierrors.IsNotFound(wsErr) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", svc.Spec.Workspace, wsErr)
+		}
+	}
 
 	var it workspacev1alpha1.InstanceType
 	if err := r.Get(ctx, client.ObjectKey{Name: svc.Spec.InstanceType}, &it); err != nil {
@@ -97,31 +162,68 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	var poolSpec *workspacev1alpha1.ResourcePoolSpec
 	if svc.Spec.ResourcePool != "" {
 		var pool workspacev1alpha1.ResourcePool
-		if err := r.Get(ctx, client.ObjectKey{Name: svc.Spec.ResourcePool}, &pool); err == nil {
-			var ws workspacev1alpha1.Workspace
-			var wsPtr *workspacev1alpha1.Workspace
-			if wsErr := r.Get(ctx, client.ObjectKey{Name: svc.Spec.Workspace}, &ws); wsErr == nil {
-				wsPtr = &ws
-			}
-			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadInfer); vErr != nil {
+		if err := r.Get(ctx, client.ObjectKey{Name: svc.Spec.ResourcePool}, &pool); err != nil {
+			if apierrors.IsNotFound(err) {
 				svc.Status.Phase = wellknown.PhasePending
 				kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
-					Type: condReplicas, Status: metav1.ConditionFalse, Reason: "ResourcePoolDenied",
-					Message: vErr.Error(), ObservedGeneration: svc.Generation,
+					Type: condReplicas, Status: metav1.ConditionFalse, Reason: "ResourcePoolNotFound",
+					Message: "resource pool " + svc.Spec.ResourcePool + " does not exist", ObservedGeneration: svc.Generation,
 				})
 				return ctrl.Result{RequeueAfter: requeueInfer}, r.writeStatus(ctx, &svc, base)
 			}
-			poolSpec = kubeutil.EffectivePoolSpec(&pool)
-		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("get resourcepool: %w", err)
+		}
+		if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, wellknown.WorkloadInfer); vErr != nil {
+			svc.Status.Phase = wellknown.PhasePending
+			kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
+				Type: condReplicas, Status: metav1.ConditionFalse, Reason: "ResourcePoolDenied",
+				Message: vErr.Error(), ObservedGeneration: svc.Generation,
+			})
+			return ctrl.Result{RequeueAfter: requeueInfer}, r.writeStatus(ctx, &svc, base)
+		}
+		poolSpec = kubeutil.EffectivePoolSpec(&pool)
+	}
+
+	sharedVolumes, volErr := r.resolveVolumes(ctx, &svc)
+	if volErr != nil {
+		if strings.Contains(volErr.Error(), "unsupported") || strings.Contains(volErr.Error(), "not allowed") {
+			svc.Status.Phase = wellknown.PhaseFailed
+			kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
+				Type: condReplicas, Status: metav1.ConditionFalse, Reason: "InvalidVolume",
+				Message: volErr.Error(), ObservedGeneration: svc.Generation,
+			})
+			return ctrl.Result{}, r.writeStatus(ctx, &svc, base)
+		}
+		svc.Status.Phase = wellknown.PhasePending
+		kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
+			Type: condReplicas, Status: metav1.ConditionFalse, Reason: "SharedVolumePending",
+			Message: volErr.Error(), ObservedGeneration: svc.Generation,
+		})
+		return ctrl.Result{RequeueAfter: requeueInfer}, r.writeStatus(ctx, &svc, base)
+	}
+
+	wsSuspended := wsPtr != nil && wsPtr.Spec.Suspend
+	if wsSuspended {
+		if kubeutil.ApplyAnnotation(&svc, wellknown.AnnotationDiagnosisCode, wellknown.DiagWorkspaceSuspended) {
+			if err := r.Patch(ctx, &svc, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("mark inferservice workspace-suspended: %w", err)
+			}
+			base = svc.DeepCopy()
+		}
+	} else if svc.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagWorkspaceSuspended {
+		if kubeutil.RemoveAnnotation(&svc, wellknown.AnnotationDiagnosisCode) {
+			if err := r.Patch(ctx, &svc, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("clear inferservice workspace-suspended annotation: %w", err)
+			}
+			base = svc.DeepCopy()
 		}
 	}
 
-	scaledDown := inferpack.ShouldScaleDown(svc.Spec.Schedule, time.Now())
+	scaledDown := wsSuspended || inferpack.ShouldScaleDown(svc.Spec.Schedule, time.Now())
 	desired := inferpack.Replicas(&svc, scaledDown)
 	revision := inferpack.PodRevisionHash(&svc, poolSpec, &it.Spec)
 
-	lwsManaged, err := r.ensureLWS(ctx, &svc, poolSpec, &it.Spec, scaledDown, revision)
+	lwsManaged, err := r.ensureLWS(ctx, &svc, poolSpec, &it.Spec, sharedVolumes, scaledDown, revision)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -130,8 +232,13 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	var rolling bool
-	if !lwsManaged {
-		rolling, err = r.scale(ctx, &svc, poolSpec, &it.Spec, ns, desired, revision)
+	if lwsManaged {
+		// Delete any orphaned standalone pods from an earlier non-distributed revision.
+		if _, err := r.scale(ctx, &svc, poolSpec, &it.Spec, sharedVolumes, ns, 0, revision); err != nil {
+			return ctrl.Result{}, err
+		}
+	} else {
+		rolling, err = r.scale(ctx, &svc, poolSpec, &it.Spec, sharedVolumes, ns, desired, revision)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -145,6 +252,9 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	svc.Status.ReadyReplicas = ready
 	svc.Status.UpdatedReplicas = updated
 	svc.Status.Phase = inferpack.Phase(desired, ready, total)
+	if wsSuspended {
+		svc.Status.Phase = wellknown.PhasePaused
+	}
 	svc.Status.URL = inferpack.ServiceURL(&svc)
 	svc.Status.ScaledDown = scaledDown
 	svc.Status.CurrentRevision = revision
@@ -213,12 +323,44 @@ func (r *InferServiceReconciler) ensureEndpoint(ctx context.Context, svc *inferv
 	return nil
 }
 
+func (r *InferServiceReconciler) resolveVolumes(ctx context.Context, svc *inferv1alpha1.InferService) (map[string]*storagev1alpha1.SharedVolume, error) {
+	out := make(map[string]*storagev1alpha1.SharedVolume)
+	for _, v := range svc.Spec.Volumes {
+		if v.Kind == "objectMount" {
+			return nil, fmt.Errorf("unsupported volume kind %q on InferService", v.Kind)
+		}
+		if v.Kind != "sharedVolume" {
+			continue
+		}
+		if _, ok := out[v.Name]; ok {
+			continue
+		}
+		sv, err := kubeutil.ResolveSharedVolume(ctx, r.Client, v.Name, svc.Spec.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		out[v.Name] = sv
+	}
+	return out, nil
+}
+
 // ensureLWS creates the LeaderWorkerSet for distributed serving when LWS is
 // installed, and keeps its replica count and pod template in step. Returns true
 // when LWS owns the serving pods so standalone scale() is skipped.
-func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, scaledDown bool, revision string) (bool, error) {
-	desired := inferpack.LeaderWorkerSetWithPool(svc, pool, it, scaledDown, revision)
+func (r *InferServiceReconciler) ensureLWS(ctx context.Context, svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, sharedVolumes map[string]*storagev1alpha1.SharedVolume, scaledDown bool, revision string) (bool, error) {
+	desired := inferpack.LeaderWorkerSetWithVolumes(svc, pool, it, scaledDown, revision, sharedVolumes)
 	if desired == nil {
+		if r.lwsInstalled() {
+			stale := &unstructured.Unstructured{}
+			stale.SetGroupVersionKind(inferpack.LeaderWorkerSetGVK)
+			stale.SetName(svc.Name)
+			stale.SetNamespace(svc.Namespace)
+			if err := r.Get(ctx, client.ObjectKeyFromObject(stale), stale); err == nil && metav1.IsControlledBy(stale, svc) {
+				if err := kubeutil.DeleteIfExists(ctx, r.Client, stale); err != nil {
+					return false, fmt.Errorf("delete stale leaderworkerset: %w", err)
+				}
+			}
+		}
 		return false, nil
 	}
 	if !r.lwsInstalled() {
@@ -285,7 +427,7 @@ func (r *InferServiceReconciler) lwsInstalled() bool {
 // scale creates missing replicas, performs bounded rolling updates respecting
 // Paused and MaxUnavailable without delete/create name races, and deletes
 // surplus replicas.
-func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, ns string, desired int32, revision string) (bool, error) {
+func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, sharedVolumes map[string]*storagev1alpha1.SharedVolume, ns string, desired int32, revision string) (bool, error) {
 	pods, err := kubeutil.ListPods(ctx, r.Client, ns, map[string]string{
 		"kubeport.scclabs.dev/service": svc.Name,
 	})
@@ -312,7 +454,7 @@ func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.I
 	var rolling bool
 
 	for i := int32(0); i < desired; i++ {
-		pod := inferpack.PodWithPool(svc, pool, it, i, revision)
+		pod := inferpack.PodWithVolumes(svc, pool, it, i, revision, sharedVolumes)
 		cur, exists := byName[pod.Name]
 		if exists {
 			if !cur.DeletionTimestamp.IsZero() {
@@ -326,7 +468,9 @@ func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.I
 			if svc.Spec.Paused {
 				continue
 			}
-			if unavailable >= maxUnavailable {
+			// Only block eviction of Ready pods once unavailability reaches budget;
+			// already-unready stale pods do not worsen availability when replaced.
+			if kubeutil.PodReady(cur) && unavailable >= maxUnavailable {
 				rolling = true
 				continue
 			}
@@ -335,7 +479,9 @@ func (r *InferServiceReconciler) scale(ctx context.Context, svc *inferv1alpha1.I
 			if err := kubeutil.DeleteIfExists(ctx, r.Client, cur); err != nil {
 				return false, err
 			}
-			unavailable++
+			if kubeutil.PodReady(cur) {
+				unavailable++
+			}
 			rolling = true
 			continue
 		}
@@ -375,6 +521,9 @@ func (r *InferServiceReconciler) countReplicas(ctx context.Context, svc *inferv1
 		return 0, 0, 0, err
 	}
 	for i := range pods {
+		if !pods[i].DeletionTimestamp.IsZero() {
+			continue
+		}
 		if lwsManaged {
 			if pods[i].Labels[inferpack.LabelLWSWorkerIndex] != "0" {
 				continue

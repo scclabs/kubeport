@@ -63,7 +63,28 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	base := g.DeepCopy()
-	ns := r.jobNamespace(&g)
+	ns := g.Namespace
+	if err := kubeutil.ValidateWorkspaceNamespace(&g, g.Spec.Workspace); err != nil {
+		kubeutil.SetCondition(&g.Status.Conditions, &metav1.Condition{
+			Type: condWorkers, Status: metav1.ConditionFalse, Reason: "InvalidWorkspace",
+			Message: err.Error(), ObservedGeneration: g.Generation,
+		})
+		g.Status.Phase = wellknown.PhaseFailed
+		return ctrl.Result{}, r.writeStatus(ctx, &g, base)
+	}
+
+	if g.Spec.Sweep != nil {
+		for _, k := range g.Spec.Sweep.EnvKeys {
+			if len(g.Spec.Sweep.Values[k]) == 0 {
+				kubeutil.SetCondition(&g.Status.Conditions, &metav1.Condition{
+					Type: condWorkers, Status: metav1.ConditionFalse, Reason: "InvalidSweep",
+					Message: fmt.Sprintf("sweep key %q has no values", k), ObservedGeneration: g.Generation,
+				})
+				g.Status.Phase = wellknown.PhaseFailed
+				return ctrl.Result{}, r.writeStatus(ctx, &g, base)
+			}
+		}
+	}
 
 	members, err := r.expand(&g)
 	if err != nil {
@@ -72,6 +93,15 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			Message: err.Error(), ObservedGeneration: g.Generation,
 		})
 		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &g, base)
+	}
+	const maxSweepJobs = 256
+	if len(members) > maxSweepJobs {
+		kubeutil.SetCondition(&g.Status.Conditions, &metav1.Condition{
+			Type: condWorkers, Status: metav1.ConditionFalse, Reason: "SweepTooLarge",
+			Message: fmt.Sprintf("expanded sweep has %d jobs (max %d)", len(members), maxSweepJobs), ObservedGeneration: g.Generation,
+		})
+		g.Status.Phase = wellknown.PhaseFailed
+		return ctrl.Result{}, r.writeStatus(ctx, &g, base)
 	}
 
 	// Sequential means: create the next member only after all previous ones
@@ -107,13 +137,15 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.List(ctx, &list, client.InNamespace(ns), client.MatchingLabels{"kubeport.scclabs.dev/group": g.Name}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list member jobs: %w", err)
 	}
-	var succeeded, failed int32
+	var succeeded, failed, running int32
 	for i := range list.Items {
 		switch list.Items[i].Status.Phase {
 		case wellknown.PhaseSucceeded:
 			succeeded++
 		case wellknown.PhaseFailed:
 			failed++
+		default:
+			running++
 		}
 	}
 	g.Status.TotalJobs = int32(len(members))
@@ -124,7 +156,7 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.writeStatus(ctx, &g, base); err != nil {
 		return ctrl.Result{}, err
 	}
-	if g.Status.Phase == wellknown.PhaseSucceeded || g.Status.Phase == wellknown.PhaseFailed {
+	if g.Status.Phase == wellknown.PhaseSucceeded || (g.Status.Phase == wellknown.PhaseFailed && running == 0) {
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{RequeueAfter: requeueShort}, nil

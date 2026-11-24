@@ -129,7 +129,8 @@ func TestRLJobLifecycleCompletionSuspendResumeAndReportErrorRequeue(t *testing.T
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, job).WithStatusSubresource(job).Build()
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, job).WithStatusSubresource(job).Build()
 	r := &RLJobReconciler{Client: c, Now: func() time.Time { return time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC) }}
 
 	// 1. Missing InstanceType reports error AND requeues.
@@ -221,5 +222,39 @@ func TestRLJobLifecycleCompletionSuspendResumeAndReportErrorRequeue(t *testing.T
 	}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.RolloutPodName(job, 0)}, &corev1.Pod{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("terminal RLJob recreated rollout pod on subsequent reconcile")
+	}
+
+	// 5. Failed RLJob must tear down rollout pods and release SandboxClaim so GPUs do not leak.
+	failJob := &rlv1alpha1.RLJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "grpo-fail", Namespace: "acme", UID: types.UID("uid-grpo-fail"), Finalizers: []string{wellknown.FinalizerRL}},
+		Spec: rlv1alpha1.RLJobSpec{
+			Workspace: "acme", Framework: rlv1alpha1.FrameworkVerl, Algorithm: rlv1alpha1.AlgorithmGRPO,
+			Rollout:     rlv1alpha1.RLRolloutRoleSpec{Image: "vllm:latest", InstanceType: "a100", Replicas: 1},
+			Trainer:     rlv1alpha1.RLTrainerRoleSpec{Image: "verl:latest", InstanceType: "a100", Nodes: 1},
+			Environment: &rlv1alpha1.RLEnvRoleSpec{SandboxPool: "eval"},
+		},
+	}
+	if err := c.Create(context.Background(), failJob); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(failJob)}); err != nil {
+		t.Fatal(err)
+	}
+	var failTrainer corev1.Pod
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.TrainerPodName(failJob, 0)}, &failTrainer); err != nil {
+		t.Fatal(err)
+	}
+	failTrainer.Status.Phase = corev1.PodFailed
+	if err := c.Status().Update(context.Background(), &failTrainer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(failJob)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.RolloutPodName(failJob, 0)}, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("failed RLJob must tear down rollout pod, got err=%v", err)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.EnvClaimName(failJob)}, &sandboxv1alpha1.SandboxClaim{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("failed RLJob must release SandboxClaim, got err=%v", err)
 	}
 }

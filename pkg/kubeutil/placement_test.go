@@ -93,10 +93,17 @@ func TestValidatePoolAccess(t *testing.T) {
 	if err := ValidatePoolAccess(ws, sharedDenied, wellknown.WorkloadTrain); err == nil {
 		t.Fatal("shared pool outside Workspace.spec.resourcePools allowlist must be rejected")
 	}
+	openWS := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "open-ws"}}
 	if err := ValidatePoolAccess(nil, spotPool, wellknown.WorkloadInfer); err == nil {
+		t.Fatal("infer workload without workspace must be rejected")
+	}
+	if err := ValidatePoolAccess(nil, spotPool, wellknown.WorkloadTrain); err == nil {
+		t.Fatal("train workload without workspace must be rejected")
+	}
+	if err := ValidatePoolAccess(openWS, spotPool, wellknown.WorkloadInfer); err == nil {
 		t.Fatal("infer workload on spot-billed node pool must be rejected")
 	}
-	if err := ValidatePoolAccess(nil, spotPool, wellknown.WorkloadTrain); err != nil {
+	if err := ValidatePoolAccess(openWS, spotPool, wellknown.WorkloadTrain); err != nil {
 		t.Fatalf("train workload on spot-billed node pool should be allowed: %v", err)
 	}
 }

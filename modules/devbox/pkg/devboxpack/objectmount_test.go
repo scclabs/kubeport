@@ -463,4 +463,12 @@ func TestCustomCommandWrappedWithObjectMountLinks(t *testing.T) {
 	if !slices.Equal(main.Args, wantArgs) {
 		t.Fatalf("wrapped args = %#v, want %#v", main.Args, wantArgs)
 	}
+	if pod.Spec.ShareProcessNamespace != nil && *pod.Spec.ShareProcessNamespace {
+		t.Fatal("ShareProcessNamespace must be false when privileged GeeseFS sidecars are present")
+	}
+	for _, shadow := range []string{"/etc", "/etc/kubeport", "/var", "/var/run/secrets"} {
+		if _, err := validateMountPath(shadow); err == nil {
+			t.Fatalf("validateMountPath(%q) should reject reserved/ancestor shadowing path", shadow)
+		}
+	}
 }

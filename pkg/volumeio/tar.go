@@ -34,6 +34,10 @@ import (
 // after the header is read.
 const MaxEntryBytes int64 = 64 << 30 // 64 GiB
 
+// MaxArchiveEntries caps the number of tar entries processed in one ExtractTar
+// call to defend against inode exhaustion / archive bombs.
+const MaxArchiveEntries = 1_000_000
+
 // WriteTar streams the subtree named by src as a tar archive rooted at the
 // destination's base name.
 //
@@ -146,7 +150,10 @@ func checkNoSymlinkEscape(root, dest string) error {
 	return CheckWithinRoot(root, filepath.Dir(dest))
 }
 
-// checkSymlinkTarget ensures a symlink created at dest cannot point outside root.
+// checkSymlinkTarget ensures a symlink created at dest cannot point outside root,
+// resolving canonical parent directories and walking intermediate symlinks
+// along linkname. Caller must ensure filepath.Dir(dest) already exists and
+// stays within root.
 func checkSymlinkTarget(root, dest, linkname string) error {
 	if linkname == "" {
 		return errors.New("symlink has empty target")
@@ -162,11 +169,41 @@ func checkSymlinkTarget(root, dest, linkname string) error {
 		absRoot = canon
 	}
 	parent := filepath.Dir(dest)
-	if canonParent, err := filepath.EvalSymlinks(parent); err == nil {
-		parent = canonParent
+	canonParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return fmt.Errorf("resolve symlink parent %q: %w", parent, err)
 	}
-	resolvedTarget := filepath.Clean(filepath.Join(parent, filepath.FromSlash(linkname)))
-	rel, err := filepath.Rel(absRoot, resolvedTarget)
+	if err := ensureWithinCanonicalRoot(absRoot, canonParent); err != nil {
+		return errors.New("symlink parent escapes the volume")
+	}
+	// Walk every path segment in linkname from the canonical parent so an
+	// intermediate symlink (such as s1 -> .) followed by ".." cannot collapse
+	// directory depth and escape absRoot.
+	cur := canonParent
+	cleaned := path.Clean(strings.ReplaceAll(linkname, "\\", "/"))
+	for _, seg := range strings.Split(cleaned, "/") {
+		switch seg {
+		case "", ".":
+		case "..":
+			cur = filepath.Dir(cur)
+		default:
+			next := filepath.Join(cur, seg)
+			if canonNext, err := filepath.EvalSymlinks(next); err == nil {
+				cur = canonNext
+			} else {
+				cur = next
+			}
+		}
+		if err := ensureWithinCanonicalRoot(absRoot, cur); err != nil {
+			return errors.New("symlink target escapes the volume")
+		}
+	}
+	resolvedTarget := filepath.Clean(filepath.Join(canonParent, filepath.FromSlash(linkname)))
+	return ensureWithinCanonicalRoot(absRoot, resolvedTarget)
+}
+
+func ensureWithinCanonicalRoot(absRoot, candidate string) error {
+	rel, err := filepath.Rel(absRoot, candidate)
 	if err != nil {
 		return err
 	}
@@ -211,6 +248,9 @@ func ExtractTar(r io.Reader, root, dir string, overwrite bool) (int, error) {
 		if name == "" || name == "." {
 			continue
 		}
+		if n >= MaxArchiveEntries {
+			return n, fmt.Errorf("archive exceeds max entry limit (%d)", MaxArchiveEntries)
+		}
 		dest, err := Resolve(target, name)
 		if err != nil {
 			return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
@@ -227,8 +267,8 @@ func ExtractTar(r io.Reader, root, dir string, overwrite bool) (int, error) {
 				return n, err
 			}
 		case tar.TypeReg:
-			if h.Size > MaxEntryBytes {
-				return n, fmt.Errorf("archive entry %q is %d bytes, over the %d-byte limit", h.Name, h.Size, MaxEntryBytes)
+			if h.Size < 0 || h.Size > MaxEntryBytes {
+				return n, fmt.Errorf("archive entry %q has invalid size %d (max %d)", h.Name, h.Size, MaxEntryBytes)
 			}
 			if fi, lerr := os.Lstat(dest); lerr == nil {
 				if !overwrite {
@@ -264,16 +304,22 @@ func ExtractTar(r io.Reader, root, dir string, overwrite bool) (int, error) {
 				return n, err
 			}
 		case tar.TypeSymlink:
-			if err := checkSymlinkTarget(target, dest, h.Linkname); err != nil {
-				return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
-			}
 			if !overwrite {
 				if _, err := os.Lstat(dest); err == nil {
 					return n, fmt.Errorf("%s already exists (pass --force to overwrite)", name)
 				}
 			}
+			// Create and verify parent directories BEFORE validating the symlink
+			// target so canonical parent resolution cannot be skipped or tricked
+			// by non-existent intermediate symlinked directories (e.g. s1 -> .).
 			if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 				return n, err
+			}
+			if err := checkNoSymlinkEscape(target, dest); err != nil {
+				return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
+			}
+			if err := checkSymlinkTarget(target, dest, h.Linkname); err != nil {
+				return n, fmt.Errorf("archive entry %q: %w", h.Name, err)
 			}
 			_ = os.Remove(dest)
 			if err := os.Symlink(h.Linkname, dest); err != nil {

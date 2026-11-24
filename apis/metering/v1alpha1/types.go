@@ -18,7 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// +kubebuilder:validation:Enum=gpu-hour;cpu-hour;storage-gib-hour;registry-gib;object-gib;sandbox-second
+// +kubebuilder:validation:Enum=gpu-hour;cpu-hour;storage-gib-hour;registry-gib;object-gib;sandbox-second;gateway-hour
 type UsageMetric string
 
 const (
@@ -34,6 +34,8 @@ const (
 	MetricObjectGiB UsageMetric = "object-gib"
 	// MetricSandboxSecond records sandbox claim seconds.
 	MetricSandboxSecond UsageMetric = "sandbox-second"
+	// MetricGatewayHour records dedicated HTTP/SSH gateway instance-hours.
+	MetricGatewayHour UsageMetric = "gateway-hour"
 )
 
 // UsageRecord is one closed usage window for one billable subject.

@@ -29,13 +29,14 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/gateway/pkg/gatewaypack"
 )
 
 func gatewayTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1alpha1.AddToScheme} {
+	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1alpha1.AddToScheme, workspacev1alpha1.AddToScheme} {
 		if err := fn(s); err != nil {
 			t.Fatalf("AddToScheme: %v", err)
 		}
@@ -141,5 +142,114 @@ func TestSSHRoutePortReservationAndClientIPACL(t *testing.T) {
 	}
 	if !doc.ProxyProtocol || doc.Workspaces["acme"] == nil || doc.Routes["acme/r1"] == nil {
 		t.Fatalf("unexpected SSH ACL document: %+v", doc)
+	}
+}
+
+func TestDedicatedSSHGatewaySourceRangesAndQuota(t *testing.T) {
+	s := gatewayTestScheme(t)
+	ctx := context.Background()
+
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "fin-team"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Finance",
+			Quota:       workspacev1alpha1.WorkspaceQuota{MaxDedicatedGateways: 1},
+			Network: &workspacev1alpha1.WorkspaceNetworkSpec{
+				GatewayAccessMode: gatewayv1alpha1.TenancyModeDedicated,
+				IngressAllowCIDRs: []string{"198.51.100.0/24"},
+			},
+		},
+	}
+	sharedGW := &gatewayv1alpha1.SSHGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec:       gatewayv1alpha1.SSHGatewaySpec{Host: "ssh.shared.example.com"},
+	}
+	dedGW1 := &gatewayv1alpha1.SSHGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "fin-ssh-1"},
+		Spec: gatewayv1alpha1.SSHGatewaySpec{
+			TenancyMode: gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:   "fin-team",
+			Tier:        "dedicated-ssh",
+			Host:        "ssh.fin.example.com",
+		},
+	}
+	dedGW2 := &gatewayv1alpha1.SSHGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "fin-ssh-2"},
+		Spec: gatewayv1alpha1.SSHGatewaySpec{
+			TenancyMode: gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:   "fin-team",
+			Host:        "ssh2.fin.example.com",
+		},
+	}
+	rt := &gatewayv1alpha1.SSHRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "box-1", Namespace: "fin-team"},
+		Spec:       gatewayv1alpha1.SSHRouteSpec{Workspace: "fin-team", TargetKind: "devbox", TargetName: "box-1"},
+	}
+	badSharedRt := &gatewayv1alpha1.SSHRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-shared", Namespace: "fin-team"},
+		Spec:       gatewayv1alpha1.SSHRouteSpec{Workspace: "fin-team", GatewayRef: "default", TargetKind: "devbox", TargetName: "box-2"},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(ws, sharedGW, dedGW1, dedGW2, rt, badSharedRt).
+		WithStatusSubresource(sharedGW, dedGW1, dedGW2, rt, badSharedRt).
+		Build()
+
+	gwRec := &SSHGatewayReconciler{Client: c}
+	rtRec := &SSHRouteReconciler{Client: c}
+
+	// Reconcile both dedicated gateways: fin-ssh-1 succeeds, fin-ssh-2 exceeds maxDedicatedGateways=1.
+	if _, err := gwRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dedGW1)}); err != nil {
+		t.Fatalf("reconcile dedGW1: %v", err)
+	}
+	if _, err := gwRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dedGW2)}); err != nil {
+		t.Fatalf("reconcile dedGW2: %v", err)
+	}
+
+	var gotGW1, gotGW2 gatewayv1alpha1.SSHGateway
+	if err := c.Get(ctx, client.ObjectKeyFromObject(dedGW1), &gotGW1); err != nil {
+		t.Fatal(err)
+	}
+	if gotGW1.Status.Phase != wellknown.PhaseRunning ||
+		gotGW1.Status.ServiceName != "fin-team/kp-ssh-gw-fin-ssh-1" ||
+		!slices.Equal(gotGW1.Status.EffectiveSourceRanges, []string{"198.51.100.0/24"}) {
+		t.Fatalf("unexpected dedicated SSHGateway status: %+v", gotGW1.Status)
+	}
+	// Verify dedicated Service pushed workspace allowlist to LoadBalancerSourceRanges.
+	var svc corev1.Service
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "fin-team", Name: "kp-ssh-gw-fin-ssh-1"}, &svc); err != nil {
+		t.Fatalf("expected dedicated SSH Service: %v", err)
+	}
+	if !slices.Equal(svc.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) {
+		t.Fatalf("dedicated LoadBalancerSourceRanges = %v, want [198.51.100.0/24]", svc.Spec.LoadBalancerSourceRanges)
+	}
+
+	if err := c.Get(ctx, client.ObjectKeyFromObject(dedGW2), &gotGW2); err != nil {
+		t.Fatal(err)
+	}
+	if gotGW2.Status.Phase != phaseInvalid {
+		t.Fatalf("expected dedGW2 to fail QuotaExceeded, got %+v", gotGW2.Status)
+	}
+
+	// Auto-binding SSHRoute picks fin-ssh-1; explicit binding to Shared gateway is rejected.
+	if _, err := rtRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtRec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(badSharedRt)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotRt, gotBad gatewayv1alpha1.SSHRoute
+	if err := c.Get(ctx, client.ObjectKeyFromObject(rt), &gotRt); err != nil {
+		t.Fatal(err)
+	}
+	if gotRt.Status.Phase != wellknown.PhaseRunning || gotRt.Status.GatewayName != "fin-ssh-1" || gotRt.Status.Host != "ssh.fin.example.com" {
+		t.Fatalf("expected SSHRoute auto-bound to fin-ssh-1, got %+v", gotRt.Status)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(badSharedRt), &gotBad); err != nil {
+		t.Fatal(err)
+	}
+	if gotBad.Status.Phase != phaseInvalid {
+		t.Fatalf("expected Dedicated-only workspace route to reject Shared SSHGateway, got %+v", gotBad.Status)
 	}
 }

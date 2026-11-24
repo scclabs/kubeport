@@ -448,6 +448,17 @@ interface WorkspaceMember {
   sshPublicKeys?: string[];
 }
 
+interface WorkspaceNetworkSpec {
+  egressMode?: "AllowAll" | "Allowlist" | "Blocklist" | "DenyAll";
+  egressAllowCIDRs?: string[];
+  egressAllowDomains?: string[];
+  egressDenyCIDRs?: string[];
+  isolateCrossWorkspace?: boolean;
+  ingressAllowCIDRs?: string[];
+  ingressDenyCIDRs?: string[];
+  gatewayAccessMode?: "Shared" | "Dedicated";
+}
+
 interface WorkspaceSpec {
   displayName?: string;
   cohort?: string;
@@ -456,11 +467,13 @@ interface WorkspaceSpec {
   storagePools?: string[];
   imageRegistry?: string;
   suspend?: boolean;
+  network?: WorkspaceNetworkSpec;
   quota?: {
     maxGPUHoursPerMonth?: number;
     maxStorageGiB?: number;
     maxConcurrentJobs?: number;
     maxSandboxConcurrency?: number;
+    maxDedicatedGateways?: number;
   };
 }
 
@@ -565,6 +578,15 @@ function WorkspaceDetail({
   const [maxStorage, setMaxStorage] = useState("");
   const [maxJobs, setMaxJobs] = useState("");
   const [maxSandboxes, setMaxSandboxes] = useState("");
+  const [maxDedicatedGateways, setMaxDedicatedGateways] = useState("");
+  const [egressMode, setEgressMode] = useState<"AllowAll" | "Allowlist" | "Blocklist" | "DenyAll">("AllowAll");
+  const [egressAllowCIDRs, setEgressAllowCIDRs] = useState("");
+  const [egressAllowDomains, setEgressAllowDomains] = useState("");
+  const [egressDenyCIDRs, setEgressDenyCIDRs] = useState("");
+  const [isolateCrossWorkspace, setIsolateCrossWorkspace] = useState(true);
+  const [gatewayAccessMode, setGatewayAccessMode] = useState<"Shared" | "Dedicated">("Shared");
+  const [ingressAllowCIDRs, setIngressAllowCIDRs] = useState("");
+  const [ingressDenyCIDRs, setIngressDenyCIDRs] = useState("");
 
   useEffect(() => {
     const s = doc.data?.spec;
@@ -577,6 +599,15 @@ function WorkspaceDetail({
     setMaxStorage(s.quota?.maxStorageGiB ? String(s.quota.maxStorageGiB) : "");
     setMaxJobs(s.quota?.maxConcurrentJobs ? String(s.quota.maxConcurrentJobs) : "");
     setMaxSandboxes(s.quota?.maxSandboxConcurrency ? String(s.quota.maxSandboxConcurrency) : "");
+    setMaxDedicatedGateways(s.quota?.maxDedicatedGateways ? String(s.quota.maxDedicatedGateways) : "");
+    setEgressMode(s.network?.egressMode ?? "AllowAll");
+    setEgressAllowCIDRs((s.network?.egressAllowCIDRs ?? []).join(", "));
+    setEgressAllowDomains((s.network?.egressAllowDomains ?? []).join(", "));
+    setEgressDenyCIDRs((s.network?.egressDenyCIDRs ?? []).join(", "));
+    setIsolateCrossWorkspace(s.network?.isolateCrossWorkspace !== false);
+    setGatewayAccessMode(s.network?.gatewayAccessMode ?? "Shared");
+    setIngressAllowCIDRs((s.network?.ingressAllowCIDRs ?? []).join(", "));
+    setIngressDenyCIDRs((s.network?.ingressDenyCIDRs ?? []).join(", "));
   }, [doc.data]);
 
   const owners = members.filter((m) => m.role === "owner").length;
@@ -740,13 +771,25 @@ function WorkspaceDetail({
       return Number.isNaN(n) ? undefined : n;
     };
 
+    const network: WorkspaceNetworkSpec = {
+      egressMode,
+      egressAllowCIDRs: parseCSV(egressAllowCIDRs),
+      egressAllowDomains: parseCSV(egressAllowDomains),
+      egressDenyCIDRs: parseCSV(egressDenyCIDRs),
+      isolateCrossWorkspace: canEditPlatformPolicy ? isolateCrossWorkspace : (spec?.network?.isolateCrossWorkspace !== false),
+      gatewayAccessMode: canEditPlatformPolicy ? gatewayAccessMode : (spec?.network?.gatewayAccessMode ?? "Shared"),
+      ingressAllowCIDRs: parseCSV(ingressAllowCIDRs),
+      ingressDenyCIDRs: parseCSV(ingressDenyCIDRs),
+    };
+
     if (!canEditPlatformPolicy) {
       applySpecPatch(
         {
           displayName: displayName.trim() || workspace,
           imageRegistry: imageRegistry.trim() || undefined,
+          network,
         },
-        `updated profile for ${workspace}`,
+        `updated profile and network policy for ${workspace}`,
       );
       return;
     }
@@ -760,6 +803,8 @@ function WorkspaceDetail({
     if (jobs !== undefined) quota.maxConcurrentJobs = jobs;
     const sbx = parseOptNum(maxSandboxes);
     if (sbx !== undefined) quota.maxSandboxConcurrency = sbx;
+    const dedGw = parseOptNum(maxDedicatedGateways);
+    if (dedGw !== undefined) quota.maxDedicatedGateways = dedGw;
 
     applySpecPatch(
       {
@@ -767,6 +812,7 @@ function WorkspaceDetail({
         resourcePools: parseCSV(resourcePools),
         storagePools: parseCSV(storagePools),
         imageRegistry: imageRegistry.trim() || undefined,
+        network,
         quota,
       },
       `updated policy for ${workspace}`,
@@ -1253,6 +1299,128 @@ function WorkspaceDetail({
                   placeholder={t("ws.unlimited")}
                   onChange={(ev) => setMaxSandboxes(ev.target.value)}
                 />
+              </div>
+              <div className="field">
+                <label htmlFor="ws-ded-gw">{zh ? "独占网关数量上限" : "Max dedicated gateways"}</label>
+                <input
+                  id="ws-ded-gw"
+                  type="number"
+                  value={maxDedicatedGateways}
+                  disabled={busy || !canEditPlatformPolicy}
+                  placeholder={t("ws.unlimited")}
+                  onChange={(ev) => setMaxDedicatedGateways(ev.target.value)}
+                />
+              </div>
+            </div>
+
+            <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+              <div className="card-section-title" style={{ marginBottom: 10 }}>
+                {zh ? "工作空间网络访问控制（出站 / 跨空间隔离 / 网关源 IP）" : "Workspace Network Security (Egress / Cross-Workspace / Gateway ACL)"}
+              </div>
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor="ws-egress-mode">{zh ? "出站流量模式" : "Outbound (Egress) mode"}</label>
+                  <select
+                    id="ws-egress-mode"
+                    value={egressMode}
+                    disabled={busy || !canManageMembers}
+                    onChange={(ev) => setEgressMode(ev.target.value as "AllowAll" | "Allowlist" | "Blocklist" | "DenyAll")}
+                  >
+                    <option value="AllowAll">{zh ? "AllowAll（缺省允许所有外部访问）" : "AllowAll (default allow external)"}</option>
+                    <option value="Allowlist">{zh ? "Allowlist（仅允许白名单网段/域名）" : "Allowlist (allow listed CIDRs/domains only)"}</option>
+                    <option value="Blocklist">{zh ? "Blocklist（默认允许，拒绝黑名单网段）" : "Blocklist (deny listed CIDRs)"}</option>
+                    <option value="DenyAll">{zh ? "DenyAll（完全禁止外网访问）" : "DenyAll (air-gapped)"}</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="ws-gw-mode">{zh ? "网关接入模式" : "Gateway access mode"}</label>
+                  <select
+                    id="ws-gw-mode"
+                    value={gatewayAccessMode}
+                    disabled={busy || !canEditPlatformPolicy}
+                    onChange={(ev) => setGatewayAccessMode(ev.target.value as "Shared" | "Dedicated")}
+                  >
+                    <option value="Shared">{zh ? "Shared（允许共享网关 + 独占网关）" : "Shared (shared + dedicated gateways)"}</option>
+                    <option value="Dedicated">{zh ? "Dedicated（仅允许本空间独占网关，计费）" : "Dedicated (dedicated gateways only, billed)"}</option>
+                  </select>
+                </div>
+                {egressMode === "Allowlist" ? (
+                  <>
+                    <div className="field">
+                      <label htmlFor="ws-egress-allow-cidrs">{zh ? "出站允许 CIDR（逗号分隔）" : "Egress allow CIDRs (CSV)"}</label>
+                      <input
+                        id="ws-egress-allow-cidrs"
+                        type="text"
+                        value={egressAllowCIDRs}
+                        disabled={busy || !canManageMembers}
+                        spellCheck={false}
+                        placeholder="10.0.0.0/8, 203.0.113.0/24"
+                        onChange={(ev) => setEgressAllowCIDRs(ev.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="ws-egress-allow-domains">{zh ? "出站允许域名（Cilium toFQDNs）" : "Egress allow domains (Cilium)"}</label>
+                      <input
+                        id="ws-egress-allow-domains"
+                        type="text"
+                        value={egressAllowDomains}
+                        disabled={busy || !canManageMembers}
+                        spellCheck={false}
+                        placeholder="pypi.org, *.huggingface.co"
+                        onChange={(ev) => setEgressAllowDomains(ev.target.value)}
+                      />
+                    </div>
+                  </>
+                ) : null}
+                {egressMode !== "DenyAll" ? (
+                  <div className="field">
+                    <label htmlFor="ws-egress-deny-cidrs">{zh ? "出站黑名单 CIDR（逗号分隔）" : "Egress deny CIDRs (CSV)"}</label>
+                    <input
+                      id="ws-egress-deny-cidrs"
+                      type="text"
+                      value={egressDenyCIDRs}
+                      disabled={busy || !canManageMembers}
+                      spellCheck={false}
+                      placeholder="198.51.100.0/24"
+                      onChange={(ev) => setEgressDenyCIDRs(ev.target.value)}
+                    />
+                  </div>
+                ) : null}
+                <div className="field">
+                  <label htmlFor="ws-ingress-allow-cidrs">{zh ? "网关入站允许源 IP（HTTP / SSH）" : "Gateway ingress allow CIDRs"}</label>
+                  <input
+                    id="ws-ingress-allow-cidrs"
+                    type="text"
+                    value={ingressAllowCIDRs}
+                    disabled={busy || !canManageMembers}
+                    spellCheck={false}
+                    placeholder="203.0.113.0/24"
+                    onChange={(ev) => setIngressAllowCIDRs(ev.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ws-ingress-deny-cidrs">{zh ? "网关入站拒绝源 IP（黑名单优先）" : "Gateway ingress deny CIDRs"}</label>
+                  <input
+                    id="ws-ingress-deny-cidrs"
+                    type="text"
+                    value={ingressDenyCIDRs}
+                    disabled={busy || !canManageMembers}
+                    spellCheck={false}
+                    placeholder="203.0.113.99/32"
+                    onChange={(ev) => setIngressDenyCIDRs(ev.target.value)}
+                  />
+                </div>
+                <div className="field" style={{ justifyContent: "center" }}>
+                  <label className="row" style={{ gap: 8, cursor: canEditPlatformPolicy ? "pointer" : "default" }}>
+                    <input
+                      type="checkbox"
+                      checked={isolateCrossWorkspace}
+                      disabled={busy || !canEditPlatformPolicy}
+                      onChange={(ev) => setIsolateCrossWorkspace(ev.target.checked)}
+                    />
+                    <span>{zh ? "缺省限制跨工作空间网络访问（双向隔离）" : "Isolate cross-workspace traffic (default on)"}</span>
+                  </label>
+                </div>
               </div>
             </div>
 

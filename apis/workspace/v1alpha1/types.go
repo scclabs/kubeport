@@ -48,10 +48,52 @@ type WorkspaceSpec struct {
 	// persistent storage or metadata.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+	// Network configures workspace-level outbound traffic limits, default
+	// cross-workspace isolation, and gateway client-IP / tenancy mode.
+	// +optional
+	Network *WorkspaceNetworkSpec `json:"network,omitempty"`
 	// ExternalLabels carries opaque upstream CRM / billing / org metadata
 	// echoed verbatim in API and metering responses.
 	// +optional
 	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
+}
+
+// WorkspaceNetworkSpec configures workspace-level outbound access control,
+// default cross-workspace isolation, and gateway client-IP / tenancy mode.
+type WorkspaceNetworkSpec struct {
+	// EgressMode controls outbound traffic from workspace pods:
+	// AllowAll (default: permits external traffic while enforcing cross-workspace & metadata guards),
+	// Allowlist (deny external egress by default; permit only EgressAllowCIDRs / EgressAllowDomains),
+	// Blocklist (permit external egress except EgressDenyCIDRs),
+	// DenyAll (air-gapped: allow intra-workspace pods and CoreDNS only).
+	// +kubebuilder:validation:Enum=AllowAll;Allowlist;Blocklist;DenyAll
+	// +kubebuilder:default=AllowAll
+	// +optional
+	EgressMode string `json:"egressMode,omitempty"`
+	// EgressAllowCIDRs lists outbound IP/CIDR allowlist entries (applied when EgressMode is Allowlist).
+	// +optional
+	EgressAllowCIDRs []string `json:"egressAllowCIDRs,omitempty"`
+	// EgressAllowDomains lists outbound DNS/wildcard patterns (enforced via Cilium toFQDNs when EgressMode is Allowlist).
+	// +optional
+	EgressAllowDomains []string `json:"egressAllowDomains,omitempty"`
+	// EgressDenyCIDRs lists outbound IP/CIDR blocklist entries (deny always overrides allow).
+	// +optional
+	EgressDenyCIDRs []string `json:"egressDenyCIDRs,omitempty"`
+	// IsolateCrossWorkspace blocks east-west traffic between distinct Workspaces (defaults to true when nil).
+	// +optional
+	IsolateCrossWorkspace *bool `json:"isolateCrossWorkspace,omitempty"`
+	// IngressAllowCIDRs restricts external client source IPs reaching this workspace's HTTP and SSH gateways.
+	// +optional
+	IngressAllowCIDRs []string `json:"ingressAllowCIDRs,omitempty"`
+	// IngressDenyCIDRs blocks external client source IPs reaching this workspace's HTTP and SSH gateways (deny overrides allow).
+	// +optional
+	IngressDenyCIDRs []string `json:"ingressDenyCIDRs,omitempty"`
+	// GatewayAccessMode controls whether this workspace accepts Shared gateways (default)
+	// or exclusively its own Dedicated gateways (Dedicated).
+	// +kubebuilder:validation:Enum=Shared;Dedicated
+	// +kubebuilder:default=Shared
+	// +optional
+	GatewayAccessMode string `json:"gatewayAccessMode,omitempty"`
 }
 
 // WorkspaceMember is one person's membership and role in a workspace.
@@ -80,6 +122,9 @@ type WorkspaceQuota struct {
 	// MaxSandboxConcurrency caps simultaneously claimed sandboxes.
 	// +optional
 	MaxSandboxConcurrency int32 `json:"maxSandboxConcurrency,omitempty"`
+	// MaxDedicatedGateways caps dedicated HTTP and SSH gateways billed to this workspace (0 means unlimited).
+	// +optional
+	MaxDedicatedGateways int32 `json:"maxDedicatedGateways,omitempty"`
 }
 
 // WorkspaceStatus reports the observed state of a tenant project.

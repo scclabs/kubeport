@@ -111,7 +111,8 @@ export type LookupSource =
   | "datasets"
   | "sharedvolumes"
   | "queues"
-  | "httpgateways";
+  | "httpgateways"
+  | "sshgateways";
 
 export type FieldType =
   | "text"
@@ -1276,12 +1277,38 @@ export const RESOURCES: ResourceDef[] = [
     label: "SSH gateways",
     category: "network",
     namespaced: false,
-    description: "Cluster SSH bastion exposing DevBoxes and workloads with client source-IP preservation.",
+    description: "Shared or billable workspace-dedicated SSH bastion exposing DevBoxes with source-IP preservation.",
     columns: [
+      {
+        label: "Tenancy",
+        mono: true,
+        value: (o) => {
+          const mode = str(o, "spec.tenancyMode");
+          const ws = str(o, "spec.workspace");
+          return mode === "Dedicated" ? `Dedicated (${ws})` : "Shared";
+        },
+      },
       { label: "Host / Port", mono: true, value: (o) => `${str(o, "spec.host")}:${str(o, "spec.listenPort")}` },
       { label: "Port range", mono: true, value: (o) => str(o, "spec.portRange") },
     ],
     fields: [
+      {
+        path: "tenancyMode",
+        label: "Tenancy mode",
+        type: "select",
+        defaultValue: "Shared",
+        options: ["Shared", "Dedicated"],
+        help: "Shared serves all workspaces; Dedicated binds to one billable workspace and pushes allowlists to LoadBalancerSourceRanges.",
+      },
+      { path: "workspace", label: "Dedicated workspace (optional)", type: "lookup", lookup: "workspaces" },
+      { path: "tier", label: "Gateway tier (optional)", type: "text", placeholder: "dedicated-ssh" },
+      {
+        path: "billingMode",
+        label: "Billing mode",
+        type: "select",
+        defaultValue: "subscription",
+        options: ["subscription", "elastic", "free"],
+      },
       { path: "host", label: "External host", type: "text", required: true, placeholder: "ssh.dev1.bz1.paratera.com" },
       {
         path: "serviceType",
@@ -1315,13 +1342,24 @@ export const RESOURCES: ResourceDef[] = [
     category: "network",
     namespaced: true,
     specWorkspace: true,
-    description: "Per-workload SSH / TCP routes bound through an SSHGateway with optional client-IP ACLs.",
+    description: "Per-workload SSH / TCP routes bound through a shared or dedicated SSHGateway with client-IP ACLs.",
     columns: [
+      {
+        label: "Gateway",
+        mono: true,
+        value: (o) => {
+          const gw = str(o, "status.gatewayName");
+          if (gw !== "—") return gw;
+          const ref = str(o, "spec.gatewayRef");
+          return ref !== "—" ? ref : "auto";
+        },
+      },
       { label: "Target", mono: true, value: (o) => `${str(o, "spec.targetKind")}/${str(o, "spec.targetName")}:${str(o, "spec.targetPort")}` },
       { label: "Protocol / Auth", mono: true, value: (o) => `${str(o, "spec.protocol")} · ${str(o, "spec.authMode")}` },
       { label: "Public", mono: true, value: (o) => str(o, "spec.hostname") !== "—" ? str(o, "spec.hostname") : str(o, "spec.publicPort") },
     ],
     fields: [
+      { path: "gatewayRef", label: "SSH gateway (optional)", type: "lookup", lookup: "sshgateways" },
       {
         path: "targetKind",
         label: "Target kind",
@@ -1354,14 +1392,40 @@ export const RESOURCES: ResourceDef[] = [
     label: "HTTP gateways",
     category: "network",
     namespaced: false,
-    description: "Cluster-wide L7 HTTP/HTTPS entry point backed exclusively by Kubernetes Gateway API.",
+    description: "Shared or billable workspace-dedicated L7 HTTP/HTTPS entry point backed exclusively by Kubernetes Gateway API.",
     columns: [
+      {
+        label: "Tenancy",
+        mono: true,
+        value: (o) => {
+          const mode = str(o, "spec.tenancyMode");
+          const ws = str(o, "spec.workspace");
+          return mode === "Dedicated" ? `Dedicated (${ws})` : "Shared";
+        },
+      },
       { label: "Class", mono: true, value: (o) => str(o, "spec.gatewayClassName") },
       { label: "Base domain", mono: true, value: (o) => str(o, "spec.baseDomain") },
       { label: "Routes", mono: true, value: (o) => String(numVal(o, "status.attachedRoutes")) },
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", placeholder: "Cluster L7 Gateway" },
+      {
+        path: "tenancyMode",
+        label: "Tenancy mode",
+        type: "select",
+        defaultValue: "Shared",
+        options: ["Shared", "Dedicated"],
+        help: "Shared serves multiple workspaces; Dedicated binds to one billable workspace and emits gateway-hour metering records.",
+      },
+      { path: "workspace", label: "Dedicated workspace (optional)", type: "lookup", lookup: "workspaces" },
+      { path: "tier", label: "Gateway tier (optional)", type: "text", placeholder: "dedicated-http" },
+      {
+        path: "billingMode",
+        label: "Billing mode",
+        type: "select",
+        defaultValue: "subscription",
+        options: ["subscription", "elastic", "free"],
+      },
       { path: "gatewayClassName", label: "GatewayClass", type: "text", required: true, defaultValue: "cilium", placeholder: "cilium" },
       { path: "namespace", label: "Gateway namespace (optional)", type: "text", placeholder: "kubeport-system" },
       {
@@ -1378,6 +1442,14 @@ export const RESOURCES: ResourceDef[] = [
         defaultValue: "Auto",
         options: ["Auto", "EnvoyGateway", "Cilium", "Annotations"],
       },
+      {
+        path: "trustedProxyHops",
+        label: "Trusted proxy hops (optional)",
+        type: "number",
+        placeholder: "0",
+        help: "Number of upstream L7 proxies for X-Forwarded-For client-IP extraction in Envoy ClientTrafficPolicy.",
+      },
+      { path: "proxyProtocol", label: "PROXY protocol", type: "boolean", defaultValue: false },
       { path: "baseDomain", label: "Base domain (optional)", type: "text", placeholder: "apps.cluster.example.com" },
       { path: "httpPort", label: "HTTP port", type: "number", defaultValue: 80 },
       { path: "httpsPort", label: "HTTPS port", type: "number", defaultValue: 443 },
@@ -1387,7 +1459,7 @@ export const RESOURCES: ResourceDef[] = [
         label: "Allowed workspaces (CSV)",
         type: "csv",
         placeholder: "team-a, team-b",
-        help: "Leave empty to allow all workspaces.",
+        help: "Leave empty to allow all workspaces on Shared gateways.",
       },
     ],
   },
@@ -1627,7 +1699,7 @@ export const RESOURCES: ResourceDef[] = [
         type: "select",
         required: true,
         defaultValue: "gpu-hour",
-        options: ["gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second"],
+        options: ["gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second", "gateway-hour"],
       },
       { path: "quantity", label: "Quantity", type: "text", required: true, defaultValue: "1.0" },
       { path: "workloadKind", label: "Workload kind", type: "text", placeholder: "DevBox" },

@@ -105,20 +105,32 @@ KubePort 全面放弃传统 Kubernetes `networking.k8s.io/v1` `Ingress`，统一
 
 > **边缘数据面离线验签与解耦原则**：集群内 Edge SSH Gateway、Envoy/Gateway API 推理网关与 `kp-o11y-gateway` 均通过定期同步缓存 `kp-apiserver` 的 `GET /.well-known/jwks.json` 在边缘完成 Ed25519 离线验签（会话/API Key 场景可按需调用轻量无状态 `/v1/auth/verify`），大带宽数据流量直达边缘不经过控制面 API Server；控制面维护重启均不影响线上推理与开发机交互。
 
-### 3.1 统一网络访问控制（单一策略，多目标下发）
+### 3.1 共享 / 独占双模式网关与计费模型
 
-工作空间管理员仅需维护 `NetworkAccessPolicy`（支持 `direction: Egress|Ingress|Both` 与入站生效范围 `scope: All|Pod|Gateway`），控制器按集群能力自动编译到对应执行平面，避免 CNI 与网关规则割裂：
+`HTTPGateway` 与 `SSHGateway` 均支持两种部署模式（`spec.tenancyMode`）：
 
-1. **Pod 东西向与出站层（Cilium 优先，标准 `NetworkPolicy` 诚实降级）**：
-   - `WorkspaceReconciler` 在初始化命名空间时自动创建基线入站隔离 `NetworkPolicy`（`kp-ws-baseline-ingress`），默认仅放行同空间 Pod、`kubeport-system` 与带 `gateway.scclabs.dev/data-plane=true` 标签的网关 Pod，零配置封堵跨工作空间横向探测；
-   - `NetworkAccessPolicyReconciler` 通过 `RESTMapper` 自动探测 `cilium.io/v2` `CiliumNetworkPolicy`：
-     - **Cilium 引擎**：原生编译 L7 `toFQDNs`（自动放行 CoreDNS 53 端口并启用 DNS 代理）、端口级 `egressDeny`/`ingressDeny`，并默认阻断云元数据 SSRF 地址 `169.254.169.254/32`；
-     - **标准 `NetworkPolicy` 降级**：动态注入已注册 `HTTPGateway`/`SSHGateway` 的数据面 Pod 放行规则（避免开启入站白名单后自断网关流量），并在 `status.conditions` 如实上报 `DomainsRequireCilium` / `PortBlocklistRequiresCilium` / `PartiallyEnforced`（绝不静默假装生效）。
+| 模式 | 归属与隔离 | 源 IP 访问控制机制 | 计费 (`modules/metering`) |
+| :--- | :--- | :--- | :--- |
+| **`Shared`（默认共享）** | 集群多工作空间共用 VIP；`HTTPGateway` 可选 `allowedWorkspaces` | HTTP 通过按路由独立下发的 Envoy `SecurityPolicy.spec.authorization` + `ClientTrafficPolicy`（`trustedProxyHops`/`proxyProtocol`）；SSH 通过 `acl.json` + `pkg/sshacl` 在握手期按工作空间/路由拦截 | 免费（不产生独立网关计费） |
+| **`Dedicated`（独占）** | 强制绑定单一 `spec.workspace`；默认部署于归属工作空间命名空间，独立 Service/Gateway 名（`kp-ssh-gw-<name>`），`Gateway` `allowedRoutes` 仅允许本空间挂载，受 `Workspace.spec.quota.maxDedicatedGateways` 配额控制 | 除 L7 `SecurityPolicy` / `acl.json` 外，同步将归属工作空间入站允许 CIDR 下推到 `LoadBalancerSourceRanges`（L3/L4 建连前丢包），并可配合 `Workspace.spec.network.gatewayAccessMode=Dedicated` 彻底封堵共享网关入站 | `Collector` 按小时采集 Running 态独占网关产出 `UsageRecord`（`metric: gateway-hour`、`workloadKind: HTTPGateway|SSHGateway`、`instanceType: spec.tier`） |
+
+### 3.2 统一网络访问控制（工作空间一等公民配置 + 单一策略多目标下发）
+
+工作空间通过 `Workspace.spec.network` 直接配置默认网络策略（并自动与工作空间内高级 `NetworkAccessPolicy` 规则合并编译）：
+
+1. **出站默认全通 + 双向跨工作空间默认隔离**：
+   - `egressMode` 默认为 `AllowAll`（允许访问所有外部地址），支持切换为 `Allowlist`（仅允许配置 CIDR/域名）、`Blocklist`（黑名单封禁）或 `DenyAll`（完全断外网，仅同空间 + CoreDNS）；
+   - `isolateCrossWorkspace` 默认 `true`：
+     - **入站侧**：`WorkspaceReconciler` 维护 `kp-ws-baseline-ingress`，仅放行同空间 Pod、`kubeport-system` 控制面（`app.kubernetes.io/part-of=kubeport`）、归属本空间的独占网关 Pod，以及（非 `Dedicated` 模式下）非独占共享网关数据面；
+     - **出站侧**：`NetworkAccessPolicyReconciler` 在 Cilium 集群下即使 `AllowAll` 无规则也会下发基线 `CiliumNetworkPolicy`，通过 `egressDeny` 双向阻断跨工作空间 Pod 互访以及云元数据 SSRF 地址 `169.254.169.254/32`；
+   - **标准 `NetworkPolicy` 降级**：在 `status.conditions` 如实上报 `DomainsRequireCilium` / `PortBlocklistRequiresCilium` / `PartiallyEnforced`。
 2. **七层 HTTP 网关真实客户端源 IP 管控**：
-   - `GatewayRouteReconciler` 监听同空间 `NetworkAccessPolicy`（`Ingress`/`Both` 且 `scope` 为 `All` 或 `Gateway`），将其与路由自身 `allowedCIDRs`/`deniedCIDRs` 求交集（黑名单始终优先），投影到 `HTTPRoute` 注解与 Envoy Gateway `SecurityPolicy.spec.authorization.rules`（`principal.clientCIDRs`）。
-3. **四层 SSH 网关源 IP 保留与客户端 ACL**：
-   - `SSHGatewayReconciler` 维护入口 `Service`（默认 `externalTrafficPolicy: Local` 保留客户端真实源 IP，支持 `loadBalancerSourceRanges` 与 `proxyProtocol`）及 `kp-ssh-gateway-acl` ConfigMap（`acl.json`）；
-   - `SSHRouteReconciler` 合并工作空间 `NetworkAccessPolicy` 与路由 `allowedCIDRs`/`deniedCIDRs`，写入 `status.effectiveClientAllowCIDRs` / `status.effectiveClientDenyCIDRs` 供数据面读取执行。
+   - `HTTPGatewayReconciler` 在配置 `trustedProxyHops` 或 `proxyProtocol` 时自动下发 Envoy Gateway `ClientTrafficPolicy`；
+   - `GatewayRouteReconciler` 合并 `Workspace.spec.network`、`NetworkAccessPolicy` 与路由自身 `allowedCIDRs`/`deniedCIDRs`（黑名单优先），投影到 `HTTPRoute` 注解与 Envoy Gateway `SecurityPolicy`。
+3. **四层 SSH 网关源 IP 保留与数据面 ACL 执行（`pkg/sshacl`）**：
+   - `SSHGatewayReconciler` 维护入口 `Service`（默认 `externalTrafficPolicy: Local`；独占网关自动收敛 `loadBalancerSourceRanges`）及 `acl.json` ConfigMap；
+   - `SSHRouteReconciler` 支持 `spec.gatewayRef`（未填时优先自动绑定工作空间独占 SSH 网关，否则回落共享网关），并写入 `status.gatewayName` 与 `status.effectiveClient*CIDRs`；
+   - `pkg/sshacl` 提供支持 PROXY protocol v1/v2 解析与原子热加载 `acl.json` 的连接级/路由级源 IP 门禁执行库。
 
 ## 4. 在线文件传输引擎详细设计（合入 `wutz/fileserver` -> `cmd/kp-fileagent`）
 

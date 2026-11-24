@@ -83,6 +83,7 @@ spec:
                 - registry-gib
                 - object-gib
                 - sandbox-second
+                - gateway-hour
                 type: string
               resourcePool:
                 description: ResourcePool narrows the rule to one pool (empty = every

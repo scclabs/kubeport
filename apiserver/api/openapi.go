@@ -416,7 +416,7 @@ func componentSchemas() map[string]any {
 				"id":           map[string]any{"type": "string"},
 				"instanceType": map[string]any{"type": "string", "description": "InstanceType name or * for default"},
 				"resourcePool": map[string]any{"type": "string", "description": "optional ResourcePool narrowing"},
-				"metric":       map[string]any{"type": "string", "enum": []string{"gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second"}},
+				"metric":       map[string]any{"type": "string", "enum": []string{"gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second", "gateway-hour"}},
 				"unitPrice":    map[string]any{"type": "string", "description": "non-negative exact decimal unit price"},
 				"currency":     map[string]any{"type": "string", "description": "ISO currency code, default CNY"},
 				"description":  map[string]any{"type": "string"},

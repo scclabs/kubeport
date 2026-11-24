@@ -32,6 +32,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/gateway/pkg/gatewaypack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -39,7 +40,7 @@ import (
 func httpGatewayTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1alpha1.AddToScheme} {
+	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1alpha1.AddToScheme, workspacev1alpha1.AddToScheme} {
 		if err := fn(s); err != nil {
 			t.Fatalf("AddToScheme: %v", err)
 		}
@@ -59,6 +60,7 @@ func gatewayAPIMapper(installed, envoySecPolicy bool) meta.RESTMapper {
 	}
 	if envoySecPolicy {
 		mapper.Add(gatewaypack.EnvoySecurityPolicyGVK, meta.RESTScopeNamespace)
+		mapper.Add(gatewaypack.EnvoyClientTrafficPolicyGVK, meta.RESTScopeNamespace)
 	}
 	return mapper
 }
@@ -214,5 +216,78 @@ func TestGatewayAPIOnlyLifecycleAndSecurityPolicyProjection(t *testing.T) {
 	}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(allowedRoute), &gotAllowed); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected GatewayRoute deleted after finalizer cleanup, got err=%v", err)
+	}
+}
+
+func TestDedicatedHTTPGatewayClientTrafficPolicyAndQuota(t *testing.T) {
+	ctx := context.Background()
+	s := httpGatewayTestScheme(t)
+	mapper := gatewayAPIMapper(true, true)
+
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Team A",
+			Quota:       workspacev1alpha1.WorkspaceQuota{MaxDedicatedGateways: 1},
+			Network: &workspacev1alpha1.WorkspaceNetworkSpec{
+				IngressAllowCIDRs: []string{"203.0.113.0/24"},
+				GatewayAccessMode: gatewayv1alpha1.TenancyModeDedicated,
+			},
+		},
+	}
+	gw1 := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a-http"},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			TenancyMode:      gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:        "team-a",
+			GatewayClassName: "eg",
+			BaseDomain:       "a.example.com",
+			TrustedProxyHops: 1,
+		},
+	}
+	gw2 := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a-http-2"},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			TenancyMode:      gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:        "team-a",
+			GatewayClassName: "eg",
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithRESTMapper(mapper).
+		WithObjects(ws, gw1, gw2).
+		WithStatusSubresource(gw1, gw2).
+		Build()
+
+	rec := &HTTPGatewayReconciler{Client: c, RESTMapper: mapper}
+	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gw1)}); err != nil {
+		t.Fatalf("reconcile gw1: %v", err)
+	}
+	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gw2)}); err != nil {
+		t.Fatalf("reconcile gw2: %v", err)
+	}
+
+	var got1, got2 gatewayv1alpha1.HTTPGateway
+	if err := c.Get(ctx, client.ObjectKeyFromObject(gw1), &got1); err != nil {
+		t.Fatal(err)
+	}
+	if got1.Status.Phase != wellknown.PhaseRunning ||
+		got1.Status.ClientTrafficPolicyObject != "ClientTrafficPolicy/team-a/kp-ctp-team-a-http" ||
+		!slices.Equal(got1.Status.EffectiveSourceRanges, []string{"203.0.113.0/24"}) {
+		t.Fatalf("unexpected dedicated HTTPGateway status: %+v", got1.Status)
+	}
+	var ctp unstructured.Unstructured
+	ctp.SetGroupVersionKind(gatewaypack.EnvoyClientTrafficPolicyGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-ctp-team-a-http"}, &ctp); err != nil {
+		t.Fatalf("expected materialized ClientTrafficPolicy: %v", err)
+	}
+
+	if err := c.Get(ctx, client.ObjectKeyFromObject(gw2), &got2); err != nil {
+		t.Fatal(err)
+	}
+	if got2.Status.Phase != phaseInvalid {
+		t.Fatalf("expected gw2 QuotaExceeded Invalid, got %+v", got2.Status)
 	}
 }

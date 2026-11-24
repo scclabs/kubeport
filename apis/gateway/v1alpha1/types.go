@@ -18,10 +18,23 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// Gateway tenancy modes for HTTPGateway and SSHGateway.
+const (
+	// TenancyModeShared serves multiple workspaces on a cluster-shared gateway.
+	TenancyModeShared = "Shared"
+	// TenancyModeDedicated binds a billable gateway exclusively to one workspace.
+	TenancyModeDedicated = "Dedicated"
+)
+
 // SSHRouteSpec maps one external port to one workload target.
 type SSHRouteSpec struct {
 	// Workspace is the owning tenant.
 	Workspace string `json:"workspace"`
+	// GatewayRef optionally selects a specific SSHGateway (shared or dedicated).
+	// When omitted, prefers an active Dedicated SSHGateway owned by Workspace,
+	// falling back to the cluster Shared SSHGateway.
+	// +optional
+	GatewayRef string `json:"gatewayRef,omitempty"`
 	// TargetKind is devbox | infer | train | pod | service.
 	// +kubebuilder:validation:Enum=devbox;infer;train;pod;service
 	TargetKind string `json:"targetKind"`
@@ -60,8 +73,12 @@ type SSHRouteSpec struct {
 
 // SSHRouteStatus is the materialized route.
 type SSHRouteStatus struct {
+	// Phase is Running | Pending | Invalid.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// GatewayName reports the resolved SSHGateway serving this route.
+	// +optional
+	GatewayName string `json:"gatewayName,omitempty"`
 	// Host / Port are the coordinates clients connect to.
 	// +optional
 	Host string `json:"host,omitempty"`
@@ -107,15 +124,32 @@ type SSHRouteList struct {
 	Items           []SSHRoute `json:"items"`
 }
 
-// SSHGatewaySpec declares the cluster's SSH and file-transfer gateway.
+// SSHGatewaySpec declares a shared or workspace-dedicated SSH and file-transfer gateway.
 type SSHGatewaySpec struct {
+	// TenancyMode selects Shared (cluster multi-tenant, default) or Dedicated (billable, bound to one Workspace).
+	// +kubebuilder:validation:Enum=Shared;Dedicated
+	// +kubebuilder:default=Shared
+	// +optional
+	TenancyMode string `json:"tenancyMode,omitempty"`
+	// Workspace names the single owning workspace when TenancyMode is Dedicated (must be empty when Shared).
+	// +optional
+	Workspace string `json:"workspace,omitempty"`
+	// Tier names the gateway capacity/pricing tier reported to metering for Dedicated gateways (e.g. "dedicated-ssh").
+	// +optional
+	Tier string `json:"tier,omitempty"`
+	// BillingMode records how a Dedicated gateway is billed (subscription | elastic | free; defaults to subscription).
+	// +kubebuilder:validation:Enum=subscription;elastic;free
+	// +kubebuilder:default=subscription
+	// +optional
+	BillingMode string `json:"billingMode,omitempty"`
 	// Host is the externally advertised gateway host.
 	Host string `json:"host"`
-	// Namespace is where the SSH gateway Service, Pod, and ACL ConfigMap live (defaults to kubeport-system).
+	// Namespace is where the SSH gateway Service, Pod, and ACL ConfigMap live
+	// (defaults to the workspace namespace for Dedicated gateways, or kubeport-system for Shared).
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 	// PodSelector matches the SSH gateway data-plane pods for workspace NetworkPolicy allowlisting
-	// (defaults to app.kubernetes.io/component=ssh-gateway).
+	// (defaults to app.kubernetes.io/component=ssh-gateway plus tenancy/workspace labels).
 	// +optional
 	PodSelector map[string]string `json:"podSelector,omitempty"`
 	// ServiceType selects the Kubernetes Service type for the SSH gateway entry point.
@@ -128,7 +162,8 @@ type SSHGatewaySpec struct {
 	// +kubebuilder:default=Local
 	// +optional
 	ExternalTrafficPolicy string `json:"externalTrafficPolicy,omitempty"`
-	// LoadBalancerSourceRanges sets an optional cluster-wide L3/L4 outer guard on the LoadBalancer Service.
+	// LoadBalancerSourceRanges sets an optional L3/L4 outer guard on the LoadBalancer Service.
+	// On Dedicated gateways, this is automatically intersected with the owning workspace's ingress allowlist.
 	// +optional
 	LoadBalancerSourceRanges []string `json:"loadBalancerSourceRanges,omitempty"`
 	// ProxyProtocol enables PROXY protocol v2 client-IP parsing when behind an external L4 load balancer.
@@ -151,6 +186,9 @@ type SSHGatewaySpec struct {
 	// FileTransfer configures the web upload/download service.
 	// +optional
 	FileTransfer *FileTransferSpec `json:"fileTransfer,omitempty"`
+	// ExternalLabels carries opaque upstream billing/order metadata echoed into UsageRecords.
+	// +optional
+	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
 }
 
 // FileTransferSpec configures the browser file channel.
@@ -175,9 +213,15 @@ type SSHGatewayStatus struct {
 	ActiveConnections int32 `json:"activeConnections,omitempty"`
 	// +optional
 	AllocatedPorts int32 `json:"allocatedPorts,omitempty"`
+	// ServiceName names the materialized SSH entry Service (namespace/name).
+	// +optional
+	ServiceName string `json:"serviceName,omitempty"`
 	// ACLConfigMap names the materialized per-workspace client-IP ACL ConfigMap.
 	// +optional
 	ACLConfigMap string `json:"aclConfigMap,omitempty"`
+	// EffectiveSourceRanges reports the L3/L4 LoadBalancerSourceRanges enforced on the entry Service.
+	// +optional
+	EffectiveSourceRanges []string `json:"effectiveSourceRanges,omitempty"`
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -321,17 +365,33 @@ type NetworkAccessPolicyList struct {
 	Items           []NetworkAccessPolicy `json:"items"`
 }
 
-// HTTPGatewaySpec declares a cluster-wide L7 HTTP/HTTPS entry point backed
-// exclusively by Kubernetes Gateway API (gateway.networking.k8s.io/v1 Gateway).
+// HTTPGatewaySpec declares a shared or workspace-dedicated L7 HTTP/HTTPS entry point
+// backed exclusively by Kubernetes Gateway API (gateway.networking.k8s.io/v1 Gateway).
 type HTTPGatewaySpec struct {
 	// DisplayName is an optional human-readable label shown in the console.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
+	// TenancyMode selects Shared (cluster multi-tenant, default) or Dedicated (billable, bound to one Workspace).
+	// +kubebuilder:validation:Enum=Shared;Dedicated
+	// +kubebuilder:default=Shared
+	// +optional
+	TenancyMode string `json:"tenancyMode,omitempty"`
+	// Workspace names the single owning workspace when TenancyMode is Dedicated (must be empty when Shared).
+	// +optional
+	Workspace string `json:"workspace,omitempty"`
+	// Tier names the gateway capacity/pricing tier reported to metering for Dedicated gateways (e.g. "dedicated-http").
+	// +optional
+	Tier string `json:"tier,omitempty"`
+	// BillingMode records how a Dedicated gateway is billed (subscription | elastic | free; defaults to subscription).
+	// +kubebuilder:validation:Enum=subscription;elastic;free
+	// +kubebuilder:default=subscription
+	// +optional
+	BillingMode string `json:"billingMode,omitempty"`
 	// GatewayClassName selects the GatewayClass for the materialized Gateway API Gateway.
 	// +kubebuilder:validation:MinLength=1
 	GatewayClassName string `json:"gatewayClassName"`
 	// Namespace is the target namespace where the Gateway API Gateway is materialized
-	// (defaults to kubeport-system).
+	// (defaults to the workspace namespace for Dedicated gateways, or kubeport-system for Shared).
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 	// DataPlaneNamespace is the namespace where the Gateway data-plane proxy pods run
@@ -350,6 +410,15 @@ type HTTPGatewaySpec struct {
 	// +kubebuilder:default=Auto
 	// +optional
 	PolicyDialect string `json:"policyDialect,omitempty"`
+	// TrustedProxyHops sets the number of trusted upstream proxies for X-Forwarded-For client-IP
+	// extraction in Envoy Gateway ClientTrafficPolicy (0 uses direct remote address / PROXY protocol).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=10
+	// +optional
+	TrustedProxyHops int32 `json:"trustedProxyHops,omitempty"`
+	// ProxyProtocol enables PROXY protocol parsing on Envoy Gateway ClientTrafficPolicy when fronted by an L4 LB.
+	// +optional
+	ProxyProtocol bool `json:"proxyProtocol,omitempty"`
 	// ExternalAuthURL is the kp-apiserver /v1/auth/verify endpoint used for api-key edge auth
 	// (defaults to http://kp-apiserver.kubeport-system.svc:80/v1/auth/verify).
 	// +optional
@@ -374,12 +443,15 @@ type HTTPGatewaySpec struct {
 	// +optional
 	TLSSecretRef string `json:"tlsSecretRef,omitempty"`
 	// AllowedWorkspaces restricts which workspaces may attach GatewayRoutes
-	// (empty allows all workspaces).
+	// (empty allows all workspaces on Shared gateways; ignored/restricted to Workspace on Dedicated gateways).
 	// +optional
 	AllowedWorkspaces []string `json:"allowedWorkspaces,omitempty"`
 	// DefaultAnnotations are merged into every Gateway API HTTPRoute attached to this gateway.
 	// +optional
 	DefaultAnnotations map[string]string `json:"defaultAnnotations,omitempty"`
+	// ExternalLabels carries opaque upstream billing/order metadata echoed into UsageRecords.
+	// +optional
+	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
 }
 
 // HTTPGatewayStatus reports L7 gateway readiness and attached route count.
@@ -393,6 +465,12 @@ type HTTPGatewayStatus struct {
 	// MaterializedObject names the backing Kubernetes Gateway resource (e.g. Gateway/kubeport-system/default).
 	// +optional
 	MaterializedObject string `json:"materializedObject,omitempty"`
+	// ClientTrafficPolicyObject names the backing Envoy Gateway ClientTrafficPolicy when materialized.
+	// +optional
+	ClientTrafficPolicyObject string `json:"clientTrafficPolicyObject,omitempty"`
+	// EffectiveSourceRanges reports workspace ingress CIDR allowlists projected onto a Dedicated gateway.
+	// +optional
+	EffectiveSourceRanges []string `json:"effectiveSourceRanges,omitempty"`
 	// Conditions describe gateway readiness and programming state.
 	// +listType=map
 	// +listMapKey=type

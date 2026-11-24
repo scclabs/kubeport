@@ -76,6 +76,12 @@ spec:
                 items:
                   type: string
                 type: array
+              gatewayRef:
+                description: |-
+                  GatewayRef optionally selects a specific SSHGateway (shared or dedicated).
+                  When omitted, prefers an active Dedicated SSHGateway owned by Workspace,
+                  falling back to the cluster Shared SSHGateway.
+                type: string
               hostname:
                 description: Hostname is the requested DNS name on the gateway (HTTP
                   routes only).
@@ -193,6 +199,10 @@ spec:
                 items:
                   type: string
                 type: array
+              gatewayName:
+                description: GatewayName reports the resolved SSHGateway serving this
+                  route.
+                type: string
               host:
                 description: Host / Port are the coordinates clients connect to.
                 type: string
@@ -200,6 +210,7 @@ spec:
                 format: int64
                 type: integer
               phase:
+                description: Phase is Running | Pending | Invalid.
                 type: string
               port:
                 format: int32

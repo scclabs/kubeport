@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"sort"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/gateway/pkg/gatewaypack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -59,6 +61,8 @@ func (r *HTTPGatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gatewayv1alpha1.HTTPGateway{}).
 		Watches(&gatewayv1alpha1.GatewayRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
+		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
 		Named("httpgateway").
 		Complete(r)
 }
@@ -89,6 +93,8 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err := gatewaypack.ValidateHTTPGateway(&gw); err != nil {
 		gw.Status.Phase = phaseInvalid
 		gw.Status.MaterializedObject = ""
+		gw.Status.ClientTrafficPolicyObject = ""
+		gw.Status.EffectiveSourceRanges = nil
 		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: err.Error(), ObservedGeneration: gw.Generation,
@@ -100,20 +106,66 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
 	}
 
+	var effectiveSourceRanges []string
+	if gatewaypack.IsDedicatedHTTPGateway(&gw) {
+		wsName := strings.TrimSpace(gw.Spec.Workspace)
+		var wsObj workspacev1alpha1.Workspace
+		var wsPtr *workspacev1alpha1.Workspace
+		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &wsObj); err == nil {
+			wsPtr = &wsObj
+			if limit := wsObj.Spec.Quota.MaxDedicatedGateways; limit > 0 {
+				exceeded, count, qErr := checkDedicatedGatewayQuota(ctx, r.Client, wsName, "HTTPGateway", gw.Name, limit)
+				if qErr != nil {
+					return ctrl.Result{}, qErr
+				}
+				if exceeded {
+					gw.Status.Phase = phaseInvalid
+					gw.Status.MaterializedObject = ""
+					gw.Status.ClientTrafficPolicyObject = ""
+					gw.Status.EffectiveSourceRanges = nil
+					msg := fmt.Sprintf("workspace %q dedicated gateway quota exceeded (%d > maxDedicatedGateways %d)", wsName, count, limit)
+					kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+						Type: condValid, Status: metav1.ConditionFalse, Reason: "QuotaExceeded",
+						Message: msg, ObservedGeneration: gw.Generation,
+					})
+					kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+						Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "QuotaExceeded",
+						Message: msg, ObservedGeneration: gw.Generation,
+					})
+					return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
+				}
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", wsName, err)
+		}
+
+		var wsPolicies gatewayv1alpha1.NetworkAccessPolicyList
+		if err := r.List(ctx, &wsPolicies, client.InNamespace(wellknown.WorkspaceNamespace(wsName))); err != nil {
+			return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies in %s: %w", wsName, err)
+		}
+		if cip, err := gatewaypack.CompileWorkspaceClientIPPolicy(wsPtr, wsPolicies.Items, nil, nil); err == nil && cip != nil {
+			effectiveSourceRanges = cip.AllowCIDRs
+		}
+	}
 	attached, err := r.countAttachedRoutes(ctx, &gw)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	gw.Status.AttachedRoutes = attached
 
-	kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
-		Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
-		Message: "gateway spec is valid", ObservedGeneration: gw.Generation,
-	})
+	applyBaseStatus := func() {
+		gw.Status.EffectiveSourceRanges = effectiveSourceRanges
+		gw.Status.AttachedRoutes = attached
+		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
+			Message: "gateway spec is valid", ObservedGeneration: gw.Generation,
+		})
+	}
 
 	if !crdInstalled(r.RESTMapper, gatewaypack.GatewayAPIGatewayGVK) {
+		applyBaseStatus()
 		gw.Status.Phase = wellknown.PhasePending
 		gw.Status.MaterializedObject = ""
+		gw.Status.ClientTrafficPolicyObject = ""
 		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 			Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "GatewayAPINotInstalled",
 			Message:            "gateway.networking.k8s.io/v1 Gateway CRD is not served by this cluster",
@@ -128,12 +180,14 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 		base = gw.DeepCopy()
 	}
+	applyBaseStatus()
 
 	desired := gatewaypack.BuildGatewayObject(&gw)
 	if err := applyUnstructured(ctx, r.Client, desired); err != nil {
 		if apierrors.IsNotFound(err) {
 			gw.Status.Phase = wellknown.PhasePending
 			gw.Status.MaterializedObject = ""
+			gw.Status.ClientTrafficPolicyObject = ""
 			kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 				Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "NamespaceNotFound",
 				Message:            fmt.Sprintf("target namespace %q does not exist yet", desired.GetNamespace()),
@@ -146,14 +200,59 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 		return ctrl.Result{}, err
 	}
+
+	ctpName, err := r.syncClientTrafficPolicy(ctx, &gw)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	gw.Status.Phase = wellknown.PhaseRunning
 	gw.Status.MaterializedObject = fmt.Sprintf("Gateway/%s/%s", desired.GetNamespace(), desired.GetName())
+	gw.Status.ClientTrafficPolicyObject = ctpName
 	kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 		Type: condProgrammed, Status: metav1.ConditionTrue, Reason: "Programmed",
 		Message:            fmt.Sprintf("Gateway %s/%s synced (%d attached routes)", desired.GetNamespace(), desired.GetName(), attached),
 		ObservedGeneration: gw.Generation,
 	})
 	return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
+}
+
+func (r *HTTPGatewayReconciler) syncClientTrafficPolicy(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) (string, error) {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoyClientTrafficPolicyGVK) {
+		return "", nil
+	}
+	dialect := gw.Spec.PolicyDialect
+	if dialect == "" {
+		dialect = gatewaypack.DialectAuto
+	}
+	if dialect != gatewaypack.DialectAuto && dialect != gatewaypack.DialectEnvoyGateway {
+		if err := r.deleteClientTrafficPolicyIfExists(ctx, gw); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	desired := gatewaypack.BuildEnvoyClientTrafficPolicy(gw)
+	if desired == nil {
+		if err := r.deleteClientTrafficPolicyIfExists(ctx, gw); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	if err := applyUnstructured(ctx, r.Client, desired); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("ClientTrafficPolicy/%s/%s", desired.GetNamespace(), desired.GetName()), nil
+}
+
+func (r *HTTPGatewayReconciler) deleteClientTrafficPolicyIfExists(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoyClientTrafficPolicyGVK) {
+		return nil
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gatewaypack.EnvoyClientTrafficPolicyGVK)
+	obj.SetNamespace(gatewaypack.HTTPGatewayNamespace(gw))
+	obj.SetName(gatewaypack.ClientTrafficPolicyObjectName(gw))
+	return kubeutil.DeleteIfExists(ctx, r.Client, obj)
 }
 
 func (r *HTTPGatewayReconciler) countAttachedRoutes(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) (int32, error) {
@@ -168,14 +267,25 @@ func (r *HTTPGatewayReconciler) countAttachedRoutes(ctx context.Context, gw *gat
 			continue
 		}
 		ref := strings.TrimSpace(rt.Spec.GatewayRef)
-		if ref == gw.Name || (ref == "" && gw.Name == gatewaypack.DefaultHTTPGatewayName) {
+		if ref == gw.Name {
 			count++
+			continue
+		}
+		if ref == "" {
+			if gatewaypack.IsDedicatedHTTPGateway(gw) && strings.TrimSpace(gw.Spec.Workspace) == rt.Spec.Workspace {
+				count++
+			} else if !gatewaypack.IsDedicatedHTTPGateway(gw) && gw.Name == gatewaypack.DefaultHTTPGatewayName {
+				count++
+			}
 		}
 	}
 	return count, nil
 }
 
 func (r *HTTPGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
+	if err := r.deleteClientTrafficPolicyIfExists(ctx, gw); err != nil {
+		return err
+	}
 	if crdInstalled(r.RESTMapper, gatewaypack.GatewayAPIGatewayGVK) {
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(gatewaypack.GatewayAPIGatewayGVK)
@@ -223,8 +333,22 @@ func (r *GatewayRouteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&gatewayv1alpha1.GatewayRoute{}).
 		Watches(&gatewayv1alpha1.HTTPGateway{}, handler.EnqueueRequestsFromMapFunc(r.routesForHTTPGateway)).
 		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.routesForNamespace)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.routesForWorkspace)).
 		Named("gatewayroute").
 		Complete(r)
+}
+
+func (r *GatewayRouteReconciler) routesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	ns := wellknown.WorkspaceNamespace(obj.GetName())
+	var list gatewayv1alpha1.GatewayRouteList
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
 }
 
 func (r *GatewayRouteReconciler) routesForHTTPGateway(ctx context.Context, _ client.Object) []reconcile.Request {
@@ -282,12 +406,22 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
 	}
 
+	var wsObj workspacev1alpha1.Workspace
+	var wsPtr *workspacev1alpha1.Workspace
+	if wsName := strings.TrimSpace(route.Spec.Workspace); wsName != "" {
+		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &wsObj); err == nil {
+			wsPtr = &wsObj
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", wsName, err)
+		}
+	}
+
 	var wsPolicies gatewayv1alpha1.NetworkAccessPolicyList
 	if err := r.List(ctx, &wsPolicies, client.InNamespace(route.Namespace)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies in %s: %w", route.Namespace, err)
 	}
 
-	res, err := gatewaypack.ResolveGatewayRoute(&route, gw, wsPolicies.Items)
+	res, err := gatewaypack.ResolveGatewayRouteForWorkspace(&route, gw, wsPtr, wsPolicies.Items)
 	if err != nil {
 		if delErr := r.deleteMaterialized(ctx, &route); delErr != nil {
 			return ctrl.Result{}, delErr
@@ -412,14 +546,78 @@ func (r *GatewayRouteReconciler) resolveGateway(ctx context.Context, route *gate
 		}
 		return &gw, nil
 	}
-	err := r.Get(ctx, client.ObjectKey{Name: gatewaypack.DefaultHTTPGatewayName}, &gw)
-	if apierrors.IsNotFound(err) {
-		return nil, nil
+	// When gatewayRef is omitted, prefer an active Dedicated HTTPGateway owned by this workspace.
+	var list gatewayv1alpha1.HTTPGatewayList
+	if err := r.List(ctx, &list); err != nil {
+		return nil, fmt.Errorf("list httpgateways: %w", err)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("get default httpgateway: %w", err)
+	sort.Slice(list.Items, func(i, j int) bool { return list.Items[i].Name < list.Items[j].Name })
+	wsName := strings.TrimSpace(route.Spec.Workspace)
+	for i := range list.Items {
+		cand := &list.Items[i]
+		if !cand.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if gatewaypack.IsDedicatedHTTPGateway(cand) && strings.TrimSpace(cand.Spec.Workspace) == wsName {
+			return cand, nil
+		}
 	}
-	return &gw, nil
+	for i := range list.Items {
+		cand := &list.Items[i]
+		if !cand.DeletionTimestamp.IsZero() && cand.Name == gatewaypack.DefaultHTTPGatewayName {
+			continue
+		}
+		if cand.Name == gatewaypack.DefaultHTTPGatewayName {
+			return cand, nil
+		}
+	}
+	return nil, nil
+}
+
+// checkDedicatedGatewayQuota counts all active Dedicated HTTP and SSH gateways for a workspace
+// in deterministic (CreationTimestamp, Kind, Name) order and reports whether this gateway exceeds limit.
+func checkDedicatedGatewayQuota(ctx context.Context, c client.Client, workspace, kind, name string, limit int32) (exceeded bool, total int32, err error) {
+	type entry struct {
+		ts   int64
+		kind string
+		name string
+	}
+	var entries []entry
+	var httpList gatewayv1alpha1.HTTPGatewayList
+	if err := c.List(ctx, &httpList); err != nil {
+		return false, 0, fmt.Errorf("list httpgateways for quota: %w", err)
+	}
+	for i := range httpList.Items {
+		g := &httpList.Items[i]
+		if g.DeletionTimestamp.IsZero() && gatewaypack.IsDedicatedHTTPGateway(g) && strings.TrimSpace(g.Spec.Workspace) == workspace {
+			entries = append(entries, entry{ts: g.CreationTimestamp.UnixNano(), kind: "HTTPGateway", name: g.Name})
+		}
+	}
+	var sshList gatewayv1alpha1.SSHGatewayList
+	if err := c.List(ctx, &sshList); err != nil {
+		return false, 0, fmt.Errorf("list sshgateways for quota: %w", err)
+	}
+	for i := range sshList.Items {
+		g := &sshList.Items[i]
+		if g.DeletionTimestamp.IsZero() && gatewaypack.IsDedicatedSSHGateway(g) && strings.TrimSpace(g.Spec.Workspace) == workspace {
+			entries = append(entries, entry{ts: g.CreationTimestamp.UnixNano(), kind: "SSHGateway", name: g.Name})
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].ts != entries[j].ts {
+			return entries[i].ts < entries[j].ts
+		}
+		if entries[i].kind != entries[j].kind {
+			return entries[i].kind < entries[j].kind
+		}
+		return entries[i].name < entries[j].name
+	})
+	for idx, e := range entries {
+		if e.kind == kind && e.name == name {
+			return int32(idx+1) > limit, int32(len(entries)), nil
+		}
+	}
+	return int32(len(entries)) > limit, int32(len(entries)), nil
 }
 
 func (r *GatewayRouteReconciler) deleteHTTPRouteIfExists(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {

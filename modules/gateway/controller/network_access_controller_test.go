@@ -33,6 +33,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/gateway/pkg/gatewaypack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -40,7 +41,7 @@ import (
 func networkAccessTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, networkingv1.AddToScheme, gatewayv1alpha1.AddToScheme} {
+	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, networkingv1.AddToScheme, gatewayv1alpha1.AddToScheme, workspacev1alpha1.AddToScheme} {
 		if err := fn(s); err != nil {
 			t.Fatalf("AddToScheme: %v", err)
 		}
@@ -239,5 +240,33 @@ func TestNetworkAccessPolicyReconcilerCiliumEngine(t *testing.T) {
 	}
 	if !kubeutil.IsConditionTrue(gotPortDeny.Status.Conditions, condEnforced) || gotPortDeny.Status.EffectiveCIDRCount != 1 {
 		t.Fatalf("expected port-scoped Blocklist enforced on Cilium, got %+v", gotPortDeny.Status)
+	}
+}
+
+func TestNetworkAccessReconcilerWorkspaceSpecNetworkAndCiliumBaseline(t *testing.T) {
+	ctx := context.Background()
+	s := networkAccessTestScheme(t)
+	mapper := ciliumMapper(true)
+
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "default-open"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Default Open",
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(ws).Build()
+	rec := &NetworkAccessPolicyReconciler{Client: c, RESTMapper: mapper}
+
+	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "default-open", Name: "__workspace__"}}); err != nil {
+		t.Fatalf("reconcile workspace baseline: %v", err)
+	}
+	var cnp unstructured.Unstructured
+	cnp.SetGroupVersionKind(gatewaypack.CiliumNetworkPolicyGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "default-open", Name: gatewaypack.WorkspaceEgressNetworkPolicyName}, &cnp); err != nil {
+		t.Fatalf("expected Cilium default egress baseline for workspace with no NetworkAccessPolicy CRs: %v", err)
+	}
+	egDeny, _, _ := unstructured.NestedSlice(cnp.Object, "spec", "egressDeny")
+	if len(egDeny) != 2 {
+		t.Fatalf("expected cloud metadata + cross-workspace egressDeny baseline, got %+v", egDeny)
 	}
 }

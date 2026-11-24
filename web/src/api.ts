@@ -934,6 +934,7 @@ export interface SyncSpecResultItem {
   source: string;
   action: "updated" | "skipped" | "error";
   description?: string;
+  error?: string;
   quotes?: MarketQuote[];
 }
 
@@ -947,6 +948,7 @@ export interface SyncSpecPricesResult {
   created: number;
   updated: number;
   skipped: number;
+  errors?: number;
   items: SpecPrice[];
   total: number;
 }

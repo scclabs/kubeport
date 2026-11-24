@@ -367,3 +367,99 @@ func TestSyncSpecPricesCustomFeedAndOfflineFallback(t *testing.T) {
 		t.Fatalf("expected custom feed storage price 0.0015, got %q", storagePrice)
 	}
 }
+
+func TestSyncSpecPricesDetectsStaleCRDPruning(t *testing.T) {
+	store := map[string]map[string]any{
+		"rtx5090-1x": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "rtx5090-1x"},
+			"spec":       map[string]any{"cpu": 16, "memory": "64Gi", "gpu": 1, "gpuType": "RTX-5090"},
+		},
+		"cpu-4c8g": {
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "cpu-4c8g"},
+			"spec":       map[string]any{"cpu": 4, "memory": "8Gi"},
+		},
+	}
+
+	// Simulate an outdated Kubernetes CRD schema that silently prunes spec.referencePrice
+	// and still responds HTTP 200 on PUT.
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/instancetypes" && r.Method == http.MethodGet:
+			items := make([]map[string]any, 0, len(store))
+			for _, v := range store {
+				items = append(items, v)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "workspace.scclabs.dev/v1alpha1",
+				"kind":       "InstanceTypeList",
+				"items":      items,
+			})
+		case strings.HasPrefix(r.URL.Path, "/apis/workspace.scclabs.dev/v1alpha1/instancetypes/") && r.Method == http.MethodPut:
+			var obj map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&obj)
+			if spec, ok := obj["spec"].(map[string]any); ok {
+				delete(spec, "referencePrice")
+			}
+			name := obj["metadata"].(map[string]any)["name"].(string)
+			store[name] = obj
+			_ = json.NewEncoder(w).Encode(obj)
+		default:
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		}
+	}))
+	defer k8sSrv.Close()
+
+	downSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	defer downSrv.Close()
+
+	s := newStandaloneTestServer(t, k8sSrv.URL)
+	s.market = &marketPricingClient{
+		azureURL:        downSrv.URL,
+		runpodURL:       downSrv.URL,
+		skypilotBaseURL: downSrv.URL,
+		fxPrimaryURL:    downSrv.URL,
+		fxSecondaryURL:  downSrv.URL,
+		httpClient:      &http.Client{Timeout: 2 * time.Second},
+		cacheTTL:        defaultMarketTTL,
+		cache:           map[string]*MarketSnapshot{},
+	}
+	srv := newTestHTTPServer(t, s)
+
+	st, body := postJSONStatus(t, srv, "/v1/pricing?action=sync", testSecret, map[string]any{})
+	if st != http.StatusOK {
+		t.Fatalf("sync status = %d, body = %s", st, body)
+	}
+	var resp struct {
+		Created int                  `json:"created"`
+		Updated int                  `json:"updated"`
+		Errors  int                  `json:"errors"`
+		Synced  []syncSpecResultItem `json:"synced"`
+		Items   []SpecPriceRecord    `json:"items"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Errors != 2 || resp.Updated != 0 || resp.Created != 1 {
+		t.Fatalf("expected errors=2 updated=0 created=1, got %+v", resp)
+	}
+	if len(resp.Synced) != 2 {
+		t.Fatalf("expected 2 synced items, got %d", len(resp.Synced))
+	}
+	for _, item := range resp.Synced {
+		if item.Action != "error" || !strings.Contains(item.Error, "pruned spec.referencePrice") {
+			t.Fatalf("expected pruning error item, got %+v", item)
+		}
+	}
+	for _, rec := range resp.Items {
+		if rec.InstanceType == "rtx5090-1x" || rec.InstanceType == "cpu-4c8g" {
+			t.Fatalf("pruned InstanceType price should not be recorded in items: %+v", rec)
+		}
+	}
+}

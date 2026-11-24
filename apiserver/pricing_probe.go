@@ -36,6 +36,7 @@ type syncSpecResultItem struct {
 	Source         string        `json:"source"`
 	Action         string        `json:"action"` // "updated" | "skipped" | "error"
 	Description    string        `json:"description,omitempty"`
+	Error          string        `json:"error,omitempty"`
 	Quotes         []MarketQuote `json:"quotes,omitempty"`
 }
 
@@ -162,95 +163,118 @@ func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 	created := 0
 	updated := 0
 	skipped := 0
+	failed := 0
 	synced := make([]syncSpecResultItem, 0)
 
-	if dyn, err := s.localDynClient(); err == nil {
-		if k, kErr := kinds.LookupKind("InstanceType"); kErr == nil {
-			res := dyn.Resource(kinds.GVR(&k))
-			if list, lErr := res.List(ctx, metav1.ListOptions{}); lErr == nil {
-				sort.Slice(list.Items, func(i, j int) bool {
-					return list.Items[i].GetName() < list.Items[j].GetName()
-				})
+	dyn, err := s.localDynClient()
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	k, err := kinds.LookupKind("InstanceType")
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	res := dyn.Resource(kinds.GVR(&k))
+	list, err := res.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
 
-				for i := range list.Items {
-					existing := list.Items[i].DeepCopy()
-					spec := existingSpecFromInstanceType(existing)
-					if spec.InstanceType == "" {
-						continue
-					}
+	sort.Slice(list.Items, func(i, j int) bool {
+		return list.Items[i].GetName() < list.Items[j].GetName()
+	})
 
-					curPrice, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "unitPrice")
-					curMetric, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "metric")
-					curCurrency, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "currency")
-					curSource, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "source")
-					curDesc, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "description")
+	for i := range list.Items {
+		existing := list.Items[i].DeepCopy()
+		spec := existingSpecFromInstanceType(existing)
+		if spec.InstanceType == "" {
+			continue
+		}
 
-					if strings.TrimSpace(curPrice) != "" && !req.Overwrite {
-						skipped++
-						if curMetric == "" {
-							if spec.GPUCount > 0 || strings.TrimSpace(spec.GPUType) != "" {
-								curMetric = "gpu-hour"
-							} else {
-								curMetric = "cpu-hour"
-							}
-						}
-						if curCurrency == "" {
-							curCurrency = currency
-						}
-						model := canonicalGPUModel(spec.GPUType)
-						if model == "" && (spec.GPUCount > 0 || strings.TrimSpace(spec.GPUType) != "") {
-							model = canonicalGPUModel(spec.InstanceType)
-						}
-						synced = append(synced, syncSpecResultItem{
-							InstanceType:   spec.InstanceType,
-							CanonicalModel: model,
-							Metric:         curMetric,
-							UnitPrice:      curPrice,
-							Currency:       curCurrency,
-							Source:         curSource,
-							Action:         "skipped",
-							Description:    curDesc,
-						})
-						continue
-					}
+		curPrice, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "unitPrice")
+		curMetric, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "metric")
+		curCurrency, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "currency")
+		curSource, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "source")
+		curDesc, _, _ := unstructured.NestedString(existing.Object, "spec", "referencePrice", "description")
 
-					ref := resolveReferencePrice(snap, &spec)
-					refMap := map[string]any{
-						"metric":      ref.Metric,
-						"unitPrice":   ref.UnitPrice,
-						"currency":    ref.Currency,
-						"source":      ref.Source,
-						"description": ref.Description,
-					}
-					_ = unstructured.SetNestedMap(existing.Object, refMap, "spec", "referencePrice")
-					action := "updated"
-					if _, uErr := res.Update(ctx, existing, metav1.UpdateOptions{}); uErr == nil {
-						updated++
-						s.prices.upsert(&SpecPriceRecord{
-							ID:           SpecPriceID(spec.InstanceType, "", ref.Metric),
-							InstanceType: spec.InstanceType,
-							Metric:       ref.Metric,
-							UnitPrice:    ref.UnitPrice,
-							Currency:     ref.Currency,
-							Description:  ref.Description,
-						})
-					} else {
-						action = "error"
-					}
-					synced = append(synced, syncSpecResultItem{
-						InstanceType:   spec.InstanceType,
-						CanonicalModel: ref.CanonicalModel,
-						Metric:         ref.Metric,
-						UnitPrice:      ref.UnitPrice,
-						Currency:       ref.Currency,
-						Source:         ref.Source,
-						Action:         action,
-						Description:    ref.Description,
-						Quotes:         ref.Quotes,
-					})
+		if strings.TrimSpace(curPrice) != "" && !req.Overwrite {
+			skipped++
+			if curMetric == "" {
+				if spec.GPUCount > 0 || strings.TrimSpace(spec.GPUType) != "" {
+					curMetric = "gpu-hour"
+				} else {
+					curMetric = "cpu-hour"
 				}
 			}
+			if curCurrency == "" {
+				curCurrency = currency
+			}
+			model := canonicalGPUModel(spec.GPUType)
+			if model == "" && (spec.GPUCount > 0 || strings.TrimSpace(spec.GPUType) != "") {
+				model = canonicalGPUModel(spec.InstanceType)
+			}
+			synced = append(synced, syncSpecResultItem{
+				InstanceType:   spec.InstanceType,
+				CanonicalModel: model,
+				Metric:         curMetric,
+				UnitPrice:      curPrice,
+				Currency:       curCurrency,
+				Source:         curSource,
+				Action:         "skipped",
+				Description:    curDesc,
+			})
+			continue
 		}
+
+		ref := resolveReferencePrice(snap, &spec)
+		refMap := map[string]any{
+			"metric":      ref.Metric,
+			"unitPrice":   ref.UnitPrice,
+			"currency":    ref.Currency,
+			"source":      ref.Source,
+			"description": ref.Description,
+		}
+		_ = unstructured.SetNestedMap(existing.Object, refMap, "spec", "referencePrice")
+		action := "updated"
+		var itemErr string
+		updatedObj, uErr := res.Update(ctx, existing, metav1.UpdateOptions{})
+		if uErr != nil {
+			action = "error"
+			itemErr = uErr.Error()
+			failed++
+		} else {
+			persistedPrice, _, _ := unstructured.NestedString(updatedObj.Object, "spec", "referencePrice", "unitPrice")
+			if strings.TrimSpace(persistedPrice) == "" {
+				action = "error"
+				itemErr = "CRD instancetypes.workspace.scclabs.dev pruned spec.referencePrice; apply the latest charts/kp-cluster/crds/workspace.scclabs.dev_instancetypes.yaml"
+				failed++
+			} else {
+				updated++
+				s.prices.upsert(&SpecPriceRecord{
+					ID:           SpecPriceID(spec.InstanceType, "", ref.Metric),
+					InstanceType: spec.InstanceType,
+					Metric:       ref.Metric,
+					UnitPrice:    ref.UnitPrice,
+					Currency:     ref.Currency,
+					Description:  ref.Description,
+				})
+			}
+		}
+		synced = append(synced, syncSpecResultItem{
+			InstanceType:   spec.InstanceType,
+			CanonicalModel: ref.CanonicalModel,
+			Metric:         ref.Metric,
+			UnitPrice:      ref.UnitPrice,
+			Currency:       ref.Currency,
+			Source:         ref.Source,
+			Action:         action,
+			Description:    ref.Description,
+			Error:          itemErr,
+			Quotes:         ref.Quotes,
+		})
 	}
 
 	// Ensure baseline wildcard storage fallback rate exists in memory without creating CRDs.
@@ -290,6 +314,7 @@ func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 		"created":  created,
 		"updated":  updated,
 		"skipped":  skipped,
+		"errors":   failed,
 		"items":    items,
 		"total":    len(items),
 	})

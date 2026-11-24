@@ -408,14 +408,25 @@ function InstanceSpecsPricingTab({
     async (ow: boolean) => syncSpecPrices({ overwrite: ow, currency: "CNY", refresh: true }),
     (res) => {
       setSyncResult(res);
-      notify(
-        t("pricing.syncedToast", {
-          source: res.source,
-          updated: res.updated,
-          skipped: res.skipped,
-        }),
-        "success",
-      );
+      const errCount = res.errors ?? (res.synced ?? []).filter((it) => it.action === "error").length;
+      if (errCount > 0) {
+        notify(
+          t("pricing.syncErrorToast", {
+            updated: res.updated,
+            errors: errCount,
+          }),
+          "error",
+        );
+      } else {
+        notify(
+          t("pricing.syncedToast", {
+            source: res.source,
+            updated: res.updated,
+            skipped: res.skipped,
+          }),
+          "success",
+        );
+      }
       list.reload();
     },
   );
@@ -487,27 +498,44 @@ function InstanceSpecsPricingTab({
         refreshing={list.pending}
       />
 
-      {syncResult ? (
-        <div className="stack" style={{ gap: 6 }}>
-          <Notice
-            kind="info"
-            message={t("pricing.syncReportTitle", {
-              source: syncResult.source,
-              updated: syncResult.updated,
-              skipped: syncResult.skipped,
-            })}
-            hint={
-              [
-                `1 USD = ${syncResult.fxRate.toFixed(2)} CNY (${syncResult.fxSource})`,
-                ...(syncResult.channels ?? []).map((ch) =>
-                  `${ch.name}: ${ch.status === "ok" ? `${ch.quotes} quotes` : ch.error || ch.status}`,
-                ),
-              ].join(" · ")
-            }
-            onDismiss={() => setSyncResult(null)}
-          />
-        </div>
-      ) : null}
+      {syncResult
+        ? (() => {
+            const errItems = (syncResult.synced ?? []).filter((it) => it.action === "error");
+            const errCount = syncResult.errors ?? errItems.length;
+            const errReasons = [
+              ...new Set(errItems.map((it) => it.error).filter((v): v is string => Boolean(v))),
+            ];
+            const channelHints = [
+              `1 USD = ${syncResult.fxRate.toFixed(2)} CNY (${syncResult.fxSource})`,
+              ...(syncResult.channels ?? []).map((ch) =>
+                `${ch.name}: ${ch.status === "ok" ? `${ch.quotes} quotes` : ch.error || ch.status}`,
+              ),
+            ];
+            return (
+              <div className="stack" style={{ gap: 6 }}>
+                <Notice
+                  kind={errCount > 0 ? "error" : "info"}
+                  message={
+                    errCount > 0
+                      ? t("pricing.syncReportErrorTitle", {
+                          source: syncResult.source,
+                          updated: syncResult.updated,
+                          skipped: syncResult.skipped,
+                          errors: errCount,
+                        })
+                      : t("pricing.syncReportTitle", {
+                          source: syncResult.source,
+                          updated: syncResult.updated,
+                          skipped: syncResult.skipped,
+                        })
+                  }
+                  hint={[...errReasons, ...channelHints].join(" · ")}
+                  onDismiss={() => setSyncResult(null)}
+                />
+              </div>
+            );
+          })()
+        : null}
 
       <div className="ve-table-box">
         <table className="mac-table">

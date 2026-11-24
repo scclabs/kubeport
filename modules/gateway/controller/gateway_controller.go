@@ -18,6 +18,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +35,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/gateway/pkg/gatewaypack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -47,12 +50,18 @@ const (
 // phaseInvalid is the status of an object whose spec cannot be honored.
 const phaseInvalid = "Invalid"
 
+type sshPortKey struct {
+	gateway string
+	port    int32
+}
+
 // SSHRouteReconciler allocates an external port for one workload and computes
-// its effective client-IP ACL from workspace NetworkAccessPolicies and route overrides.
+// its effective client-IP ACL from Workspace.spec.network, workspace NetworkAccessPolicies,
+// and route overrides.
 type SSHRouteReconciler struct {
 	client.Client
 	allocMu  sync.Mutex
-	reserved map[int32]types.NamespacedName
+	reserved map[sshPortKey]types.NamespacedName
 }
 
 // SetupWithManager registers the route controller.
@@ -61,8 +70,22 @@ func (r *SSHRouteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&gatewayv1alpha1.SSHRoute{}).
 		Watches(&gatewayv1alpha1.SSHGateway{}, handler.EnqueueRequestsFromMapFunc(r.routesForGateway)).
 		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.routesForNamespace)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.routesForWorkspace)).
 		Named("sshroute").
 		Complete(r)
+}
+
+func (r *SSHRouteReconciler) routesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	ns := wellknown.WorkspaceNamespace(obj.GetName())
+	var list gatewayv1alpha1.SSHRouteList
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
 }
 
 func (r *SSHRouteReconciler) routesForGateway(ctx context.Context, _ client.Object) []reconcile.Request {
@@ -132,11 +155,21 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 	}
 
+	var wsObj workspacev1alpha1.Workspace
+	var wsPtr *workspacev1alpha1.Workspace
+	if wsName := strings.TrimSpace(route.Spec.Workspace); wsName != "" {
+		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &wsObj); err == nil {
+			wsPtr = &wsObj
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", wsName, err)
+		}
+	}
+
 	var wsPolicies gatewayv1alpha1.NetworkAccessPolicyList
 	if err := r.List(ctx, &wsPolicies, client.InNamespace(route.Namespace)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies in %s: %w", route.Namespace, err)
 	}
-	clientIP, err := gatewaypack.CompileGatewayClientIPPolicy(wsPolicies.Items, route.Spec.AllowedCIDRs, route.Spec.DeniedCIDRs)
+	clientIP, err := gatewaypack.CompileWorkspaceClientIPPolicy(wsPtr, wsPolicies.Items, route.Spec.AllowedCIDRs, route.Spec.DeniedCIDRs)
 	if err != nil {
 		route.Status.Phase = phaseInvalid
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
@@ -148,9 +181,18 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	route.Status.EffectiveClientAllowCIDRs = clientIP.AllowCIDRs
 	route.Status.EffectiveClientDenyCIDRs = clientIP.DenyCIDRs
 
-	gw, err := r.gateway(ctx)
-	if err != nil {
-		return ctrl.Result{}, err
+	gw, gwErr := r.resolveGateway(ctx, &route, wsPtr)
+	if gwErr != nil {
+		r.allocMu.Lock()
+		r.releaseReservationLocked(req.NamespacedName)
+		r.allocMu.Unlock()
+		route.Status.Phase = phaseInvalid
+		route.Status.GatewayName = ""
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionFalse, Reason: "GatewayUnavailable",
+			Message: gwErr.Error(), ObservedGeneration: route.Generation,
+		})
+		return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 	}
 	low, high, err := gatewaypack.ParsePortRange(gw.Spec.PortRange)
 	if err != nil {
@@ -165,18 +207,19 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	r.allocMu.Lock()
 	defer r.allocMu.Unlock()
 	if r.reserved == nil {
-		r.reserved = map[int32]types.NamespacedName{}
+		r.reserved = map[sshPortKey]types.NamespacedName{}
 	}
 
 	port := route.Status.Port
-	if port == 0 {
-		taken, err := r.takenPorts(ctx, req.NamespacedName)
+	if port == 0 || (route.Status.GatewayName != "" && route.Status.GatewayName != gw.Name) {
+		r.releaseReservationLocked(req.NamespacedName)
+		taken, err := r.takenPorts(ctx, req.NamespacedName, gw.Name)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		for p, owner := range r.reserved {
-			if owner != req.NamespacedName {
-				taken[p] = true
+		for pk, owner := range r.reserved {
+			if pk.gateway == gw.Name && owner != req.NamespacedName {
+				taken[pk.port] = true
 			}
 		}
 		allocated, err := gatewaypack.AllocatePort(taken, low, high, route.Spec.PublicPort)
@@ -190,16 +233,17 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 		port = allocated
 	}
-	r.reserved[port] = req.NamespacedName
+	r.reserved[sshPortKey{gateway: gw.Name, port: port}] = req.NamespacedName
 
 	host := gw.Spec.Host
 	if host == "" {
-		host = gatewaypack.GatewayServiceName + "." + gatewaypack.SSHGatewayNamespace(gw) + ".svc"
+		host = gatewaypack.SSHGatewayServiceName(gw) + "." + gatewaypack.SSHGatewayNamespace(gw) + ".svc"
 	}
 	if (route.Spec.Protocol == "http" || route.Spec.Protocol == "https") && route.Spec.Hostname != "" {
 		host = route.Spec.Hostname
 	}
 
+	route.Status.GatewayName = gw.Name
 	route.Status.Host = host
 	route.Status.Port = port
 	route.Status.URL = gatewaypack.URL(host, port, route.Spec.Protocol)
@@ -215,18 +259,58 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	return ctrl.Result{}, r.writeStatus(ctx, &route, base)
 }
 
-func (r *SSHRouteReconciler) gateway(ctx context.Context) (*gatewayv1alpha1.SSHGateway, error) {
+func (r *SSHRouteReconciler) resolveGateway(
+	ctx context.Context,
+	route *gatewayv1alpha1.SSHRoute,
+	wsObj *workspacev1alpha1.Workspace,
+) (*gatewayv1alpha1.SSHGateway, error) {
+	wsName := strings.TrimSpace(route.Spec.Workspace)
+	dedicatedOnly := wsObj != nil && wsObj.Spec.Network != nil && wsObj.Spec.Network.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated
+
+	if ref := strings.TrimSpace(route.Spec.GatewayRef); ref != "" {
+		var gw gatewayv1alpha1.SSHGateway
+		if err := r.Get(ctx, client.ObjectKey{Name: ref}, &gw); err != nil {
+			return nil, fmt.Errorf("sshgateway %q: %w", ref, err)
+		}
+		if gatewaypack.IsDedicatedSSHGateway(&gw) {
+			if strings.TrimSpace(gw.Spec.Workspace) != wsName {
+				return nil, fmt.Errorf("dedicated SSHGateway %q belongs to workspace %q, not %q", gw.Name, gw.Spec.Workspace, wsName)
+			}
+			return &gw, nil
+		}
+		if dedicatedOnly {
+			return nil, fmt.Errorf("workspace %q requires a Dedicated SSHGateway (gatewayAccessMode=Dedicated); shared gateway %q is forbidden", wsName, gw.Name)
+		}
+		return &gw, nil
+	}
+
 	var list gatewayv1alpha1.SSHGatewayList
 	if err := r.List(ctx, &list); err != nil {
 		return nil, fmt.Errorf("list sshgateways: %w", err)
 	}
-	if len(list.Items) == 0 {
-		return &gatewayv1alpha1.SSHGateway{}, nil
+	sort.Slice(list.Items, func(i, j int) bool { return list.Items[i].Name < list.Items[j].Name })
+
+	// Prefer a Dedicated SSHGateway belonging to this workspace.
+	for i := range list.Items {
+		gw := &list.Items[i]
+		if gw.DeletionTimestamp.IsZero() && gatewaypack.IsDedicatedSSHGateway(gw) && strings.TrimSpace(gw.Spec.Workspace) == wsName {
+			return gw, nil
+		}
 	}
-	return &list.Items[0], nil
+	if dedicatedOnly {
+		return nil, fmt.Errorf("workspace %q requires a Dedicated SSHGateway (gatewayAccessMode=Dedicated) and none is provisioned", wsName)
+	}
+	// Fall back to a Shared SSHGateway.
+	for i := range list.Items {
+		gw := &list.Items[i]
+		if gw.DeletionTimestamp.IsZero() && !gatewaypack.IsDedicatedSSHGateway(gw) {
+			return gw, nil
+		}
+	}
+	return &gatewayv1alpha1.SSHGateway{}, nil
 }
 
-func (r *SSHRouteReconciler) takenPorts(ctx context.Context, self types.NamespacedName) (map[int32]bool, error) {
+func (r *SSHRouteReconciler) takenPorts(ctx context.Context, self types.NamespacedName, gwName string) (map[int32]bool, error) {
 	var list gatewayv1alpha1.SSHRouteList
 	if err := r.List(ctx, &list); err != nil {
 		return nil, fmt.Errorf("list sshroutes: %w", err)
@@ -235,6 +319,9 @@ func (r *SSHRouteReconciler) takenPorts(ctx context.Context, self types.Namespac
 	for i := range list.Items {
 		rt := &list.Items[i]
 		if client.ObjectKeyFromObject(rt) == self || !rt.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if gwName != "" && rt.Status.GatewayName != "" && rt.Status.GatewayName != gwName {
 			continue
 		}
 		if rt.Status.Port > 0 {
@@ -267,6 +354,7 @@ func (r *SSHGatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ConfigMap{}).
 		Watches(&gatewayv1alpha1.SSHRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForAny)).
 		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForAny)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForAny)).
 		Named("sshgateway").
 		Complete(r)
 }
@@ -283,8 +371,9 @@ func (r *SSHGatewayReconciler) gatewaysForAny(ctx context.Context, _ client.Obje
 	return reqs
 }
 
-// Reconcile validates the SSHGateway, ensures its entry Service and client-IP ACL
-// ConfigMap exist, and reports allocation status.
+// Reconcile validates the SSHGateway, enforces dedicated-gateway quota, ensures its entry Service
+// (pushing workspace ingress allowlists into LoadBalancerSourceRanges on Dedicated gateways) and
+// hot-reloaded client-IP ACL ConfigMap exist, and reports allocation status.
 func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var gw gatewayv1alpha1.SSHGateway
 	if err := r.Get(ctx, req.NamespacedName, &gw); err != nil {
@@ -294,6 +383,8 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	if err := gatewaypack.ValidateSSHGateway(&gw); err != nil {
 		gw.Status.Phase = phaseInvalid
+		gw.Status.ServiceName = ""
+		gw.Status.EffectiveSourceRanges = nil
 		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: err.Error(), ObservedGeneration: gw.Generation,
@@ -301,11 +392,39 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, r.writeStatus(ctx, &gw, base)
 	}
 
-	if err := r.syncService(ctx, gatewaypack.BuildSSHGatewayService(&gw)); err != nil {
-		if apierrors.IsNotFound(err) {
-			return r.markNamespacePending(ctx, &gw, base, gatewaypack.SSHGatewayNamespace(&gw))
+	var workspacesList workspacev1alpha1.WorkspaceList
+	if err := r.List(ctx, &workspacesList); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list workspaces: %w", err)
+	}
+	workspacesMap := make(map[string]*workspacev1alpha1.Workspace, len(workspacesList.Items))
+	for i := range workspacesList.Items {
+		ws := workspacesList.Items[i]
+		workspacesMap[ws.Name] = &ws
+	}
+
+	if gatewaypack.IsDedicatedSSHGateway(&gw) {
+		wsName := strings.TrimSpace(gw.Spec.Workspace)
+		if wsObj := workspacesMap[wsName]; wsObj != nil && wsObj.Spec.Quota.MaxDedicatedGateways > 0 {
+			exceeded, count, qErr := checkDedicatedGatewayQuota(ctx, r.Client, wsName, "SSHGateway", gw.Name, wsObj.Spec.Quota.MaxDedicatedGateways)
+			if qErr != nil {
+				return ctrl.Result{}, qErr
+			}
+			if exceeded {
+				gw.Status.Phase = phaseInvalid
+				gw.Status.ServiceName = ""
+				gw.Status.EffectiveSourceRanges = nil
+				msg := fmt.Sprintf("workspace %q dedicated gateway quota exceeded (%d > maxDedicatedGateways %d)", wsName, count, wsObj.Spec.Quota.MaxDedicatedGateways)
+				kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+					Type: condValid, Status: metav1.ConditionFalse, Reason: "QuotaExceeded",
+					Message: msg, ObservedGeneration: gw.Generation,
+				})
+				kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+					Type: condGateway, Status: metav1.ConditionFalse, Reason: "QuotaExceeded",
+					Message: msg, ObservedGeneration: gw.Generation,
+				})
+				return ctrl.Result{}, r.writeStatus(ctx, &gw, base)
+			}
 		}
-		return ctrl.Result{}, err
 	}
 
 	var routes gatewayv1alpha1.SSHRouteList
@@ -325,7 +444,28 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		byWS[ws] = append(byWS[ws], p)
 	}
-	aclCM := gatewaypack.BuildSSHGatewayACLConfigMap(&gw, routes.Items, byWS)
+
+	effectiveSourceRanges := gw.Spec.LoadBalancerSourceRanges
+	if gatewaypack.IsDedicatedSSHGateway(&gw) {
+		wsName := strings.TrimSpace(gw.Spec.Workspace)
+		if cip, err := gatewaypack.CompileWorkspaceClientIPPolicy(workspacesMap[wsName], byWS[wsName], nil, nil); err == nil && cip != nil && len(cip.AllowCIDRs) > 0 {
+			if merged, mErr := gatewaypack.IntersectCIDRLists(gw.Spec.LoadBalancerSourceRanges, cip.AllowCIDRs); mErr == nil {
+				effectiveSourceRanges = merged
+			}
+		}
+	}
+
+	svc := gatewaypack.BuildSSHGatewayServiceWithSourceRanges(&gw, effectiveSourceRanges)
+	if err := r.syncService(ctx, svc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return r.markNamespacePending(ctx, &gw, base, svc.Namespace)
+		}
+		return ctrl.Result{}, err
+	}
+	gw.Status.ServiceName = svc.Namespace + "/" + svc.Name
+	gw.Status.EffectiveSourceRanges = svc.Spec.LoadBalancerSourceRanges
+
+	aclCM := gatewaypack.BuildSSHGatewayACLConfigMapForWorkspaces(&gw, routes.Items, workspacesMap, byWS)
 	if err := r.syncConfigMap(ctx, aclCM); err != nil {
 		if apierrors.IsNotFound(err) {
 			return r.markNamespacePending(ctx, &gw, base, aclCM.Namespace)
@@ -418,9 +558,17 @@ func (r *SSHGatewayReconciler) ComputeGatewayStatus(ctx context.Context, gw *gat
 	}
 	var allocated int32
 	for i := range routes.Items {
-		if routes.Items[i].Status.Port > 0 {
-			allocated++
+		rt := &routes.Items[i]
+		if rt.Status.Port <= 0 {
+			continue
 		}
+		if rt.Status.GatewayName != "" && gw.Name != "" && rt.Status.GatewayName != gw.Name {
+			continue
+		}
+		if gatewaypack.IsDedicatedSSHGateway(gw) && rt.Spec.Workspace != strings.TrimSpace(gw.Spec.Workspace) {
+			continue
+		}
+		allocated++
 	}
 	gw.Status.AllocatedPorts = allocated
 	gw.Status.Phase = wellknown.PhaseRunning

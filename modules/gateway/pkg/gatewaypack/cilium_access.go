@@ -47,6 +47,24 @@ func CompileWorkspaceCiliumPolicies(
 	policies []gatewayv1alpha1.NetworkAccessPolicy,
 	gatewayPeers ...GatewayPeer,
 ) (egressCNP, ingressCNP *unstructured.Unstructured) {
+	return CompileWorkspaceCiliumPoliciesWithOptions(
+		workspace,
+		namespace,
+		policies,
+		WorkspaceCompileOptions{ProtectCloudMetadata: true},
+		gatewayPeers...,
+	)
+}
+
+// CompileWorkspaceCiliumPoliciesWithOptions compiles CiliumNetworkPolicies while
+// enforcing Workspace.spec.network options (AllowAll with cross-workspace & cloud
+// metadata egressDeny baseline, DenyAll air-gapped egress, and Dedicated gateway isolation).
+func CompileWorkspaceCiliumPoliciesWithOptions(
+	workspace, namespace string,
+	policies []gatewayv1alpha1.NetworkAccessPolicy,
+	opts WorkspaceCompileOptions,
+	gatewayPeers ...GatewayPeer,
+) (egressCNP, ingressCNP *unstructured.Unstructured) {
 	if namespace == "" && workspace != "" {
 		namespace = wellknown.WorkspaceNamespace(workspace)
 	}
@@ -55,12 +73,12 @@ func CompileWorkspaceCiliumPolicies(
 	}
 
 	active := collectActiveRules(policies)
-	egressCNP = buildCiliumEgressPolicy(workspace, namespace, active)
-	ingressCNP = buildCiliumIngressPolicy(workspace, namespace, active, dedupeGatewayPeers(gatewayPeers))
+	egressCNP = buildCiliumEgressPolicy(workspace, namespace, active, opts)
+	ingressCNP = buildCiliumIngressPolicy(workspace, namespace, active, opts.DedicatedGatewayOnly, dedupeGatewayPeers(gatewayPeers))
 	return egressCNP, ingressCNP
 }
 
-func buildCiliumEgressPolicy(workspace, namespace string, active []activeRule) *unstructured.Unstructured {
+func buildCiliumEgressPolicy(workspace, namespace string, active []activeRule, opts WorkspaceCompileOptions) *unstructured.Unstructured {
 	var allowRules, denyRules []activeRule
 	hasDomains := false
 	explicitlyAllowsMetadata := false
@@ -82,7 +100,7 @@ func buildCiliumEgressPolicy(workspace, namespace string, active []activeRule) *
 		}
 	}
 
-	if len(allowRules) == 0 && len(denyRules) == 0 {
+	if !opts.DenyAllEgress && !opts.IsolateCrossWorkspace && len(allowRules) == 0 && len(denyRules) == 0 {
 		return nil
 	}
 
@@ -93,7 +111,7 @@ func buildCiliumEgressPolicy(workspace, namespace string, active []activeRule) *
 			map[string]any{"port": "53", "protocol": "TCP"},
 		},
 	}
-	if hasDomains {
+	if hasDomains && !opts.DenyAllEgress {
 		dnsPortRule["rules"] = map[string]any{
 			"dns": []any{map[string]any{"matchPattern": "*"}},
 		}
@@ -116,12 +134,21 @@ func buildCiliumEgressPolicy(workspace, namespace string, active []activeRule) *
 		},
 	}
 
-	if len(allowRules) == 0 {
-		// Blocklist-only mode: permit general external traffic and deny specific targets in egressDeny.
+	switch {
+	case opts.DenyAllEgress:
+		// Air-gapped egress: intra-workspace + CoreDNS only.
+	case len(allowRules) == 0:
+		// AllowAll / Blocklist-only mode: permit general external/cluster traffic
+		// while egressDeny enforces cross-workspace isolation, cloud metadata guard, and blocklists.
 		egress = append(egress, map[string]any{
 			"toEntities": []any{"world"},
 		})
-	} else {
+		if opts.IsolateCrossWorkspace {
+			egress = append(egress, map[string]any{
+				"toEntities": []any{"cluster"},
+			})
+		}
+	default:
 		for _, ar := range allowRules {
 			ports := buildCiliumPorts(ar.norm.Ports, ar.norm.Protocol)
 			if len(ar.norm.CIDRs) > 0 {
@@ -146,9 +173,30 @@ func buildCiliumEgressPolicy(workspace, namespace string, active []activeRule) *
 	}
 
 	var egressDeny []any
-	if !explicitlyAllowsMetadata {
+	if opts.ProtectCloudMetadata && !explicitlyAllowsMetadata {
 		egressDeny = append(egressDeny, map[string]any{
 			"toCIDRSet": []any{map[string]any{"cidr": wellknown.CloudMetadataCIDR}},
+		})
+	}
+	if opts.IsolateCrossWorkspace && namespace != "" {
+		// Bidirectional cross-workspace isolation: explicitly deny egress to pods in any
+		// other KubePort-managed workspace namespace even in default AllowAll mode.
+		egressDeny = append(egressDeny, map[string]any{
+			"toEndpoints": []any{
+				map[string]any{
+					"matchExpressions": []any{
+						map[string]any{
+							"key":      "k8s:io.cilium.k8s.namespace.labels." + wellknown.LabelWorkspace,
+							"operator": "Exists",
+						},
+						map[string]any{
+							"key":      "k8s:io.kubernetes.pod.namespace",
+							"operator": "NotIn",
+							"values":   []any{namespace},
+						},
+					},
+				},
+			},
 		})
 	}
 	for _, dr := range denyRules {
@@ -182,7 +230,7 @@ func buildCiliumEgressPolicy(workspace, namespace string, active []activeRule) *
 	return newCiliumPolicyObject(WorkspaceEgressNetworkPolicyName, namespace, workspace, spec)
 }
 
-func buildCiliumIngressPolicy(workspace, namespace string, active []activeRule, gatewayPeers []GatewayPeer) *unstructured.Unstructured {
+func buildCiliumIngressPolicy(workspace, namespace string, active []activeRule, dedicatedOnly bool, gatewayPeers []GatewayPeer) *unstructured.Unstructured {
 	var allowRules, denyRules []activeRule
 	for _, r := range active {
 		if !appliesToPodDirection(r.norm, "Ingress") || len(r.norm.CIDRs) == 0 {
@@ -208,19 +256,40 @@ func buildCiliumIngressPolicy(workspace, namespace string, active []activeRule, 
 				map[string]any{
 					"matchLabels": map[string]any{
 						"k8s:io.kubernetes.pod.namespace": wellknown.SystemNamespace,
+						"app.kubernetes.io/part-of":       "kubeport",
 					},
 				},
 			},
 		},
-		map[string]any{
+	}
+	if workspace != "" {
+		ingress = append(ingress, map[string]any{
+			"fromEndpoints": []any{
+				map[string]any{
+					"matchLabels": map[string]any{
+						wellknown.LabelGatewayWorkspace: workspace,
+					},
+				},
+			},
+		})
+	}
+	if !dedicatedOnly {
+		ingress = append(ingress, map[string]any{
 			"fromEndpoints": []any{
 				map[string]any{
 					"matchLabels": map[string]any{
 						"k8s:io.cilium.k8s.namespace.labels." + wellknown.LabelGatewayDataPlane: "true",
 					},
+					"matchExpressions": []any{
+						map[string]any{
+							"key":      wellknown.LabelGatewayTenancy,
+							"operator": "NotIn",
+							"values":   []any{wellknown.GatewayTenancyDedicated},
+						},
+					},
 				},
 			},
-		},
+		})
 	}
 
 	for _, gp := range gatewayPeers {

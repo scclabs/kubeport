@@ -27,6 +27,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
 const (
@@ -60,6 +61,8 @@ var (
 	GatewayAPIHTTPRouteGVK = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
 	// EnvoySecurityPolicyGVK is the Envoy Gateway SecurityPolicy resource detected via RESTMapper.
 	EnvoySecurityPolicyGVK = schema.GroupVersionKind{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Kind: "SecurityPolicy"}
+	// EnvoyClientTrafficPolicyGVK is the Envoy Gateway ClientTrafficPolicy resource detected via RESTMapper.
+	EnvoyClientTrafficPolicyGVK = schema.GroupVersionKind{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Kind: "ClientTrafficPolicy"}
 )
 
 // ResolvedGatewayRoute holds validated and defaulted parameters for materializing
@@ -81,11 +84,21 @@ type ResolvedGatewayRoute struct {
 	URL              string
 }
 
+// IsDedicatedHTTPGateway reports whether gw is a billable single-workspace gateway.
+func IsDedicatedHTTPGateway(gw *gatewayv1alpha1.HTTPGateway) bool {
+	return gw != nil && gw.Spec.TenancyMode == gatewayv1alpha1.TenancyModeDedicated
+}
+
 // HTTPGatewayNamespace returns the namespace where the Gateway API Gateway lives.
+// Dedicated gateways default to their owning workspace namespace; Shared gateways
+// default to kubeport-system.
 func HTTPGatewayNamespace(gw *gatewayv1alpha1.HTTPGateway) string {
 	if gw != nil {
 		if ns := strings.TrimSpace(gw.Spec.Namespace); ns != "" {
 			return ns
+		}
+		if IsDedicatedHTTPGateway(gw) && strings.TrimSpace(gw.Spec.Workspace) != "" {
+			return wellknown.WorkspaceNamespace(strings.TrimSpace(gw.Spec.Workspace))
 		}
 	}
 	return wellknown.SystemNamespace
@@ -101,6 +114,12 @@ func HTTPGatewayDataPlanePeer(gw *gatewayv1alpha1.HTTPGateway) GatewayPeer {
 			ns = dpNS
 		}
 		sel = copyStringMap(gw.Spec.DataPlanePodSelector)
+		if len(sel) == 0 && IsDedicatedHTTPGateway(gw) && strings.TrimSpace(gw.Spec.Workspace) != "" {
+			sel = map[string]string{
+				wellknown.LabelGatewayTenancy:   wellknown.GatewayTenancyDedicated,
+				wellknown.LabelGatewayWorkspace: strings.TrimSpace(gw.Spec.Workspace),
+			}
+		}
 	}
 	return GatewayPeer{
 		Namespace:   ns,
@@ -113,10 +132,45 @@ func GatewayRouteObjectName(route *gatewayv1alpha1.GatewayRoute) string {
 	return "kp-route-" + route.Name
 }
 
+// ClientTrafficPolicyObjectName returns the Envoy Gateway ClientTrafficPolicy name for an HTTPGateway.
+func ClientTrafficPolicyObjectName(gw *gatewayv1alpha1.HTTPGateway) string {
+	return "kp-ctp-" + gw.Name
+}
+
 // ValidateHTTPGateway checks the cluster HTTPGateway configuration (Gateway API only).
 func ValidateHTTPGateway(gw *gatewayv1alpha1.HTTPGateway) error {
 	if gw == nil {
 		return fmt.Errorf("httpgateway is nil")
+	}
+	mode := gw.Spec.TenancyMode
+	if mode == "" {
+		mode = gatewayv1alpha1.TenancyModeShared
+	}
+	switch mode {
+	case gatewayv1alpha1.TenancyModeShared, gatewayv1alpha1.TenancyModeDedicated:
+	default:
+		return fmt.Errorf("spec.tenancyMode %q must be Shared or Dedicated", gw.Spec.TenancyMode)
+	}
+	ws := strings.TrimSpace(gw.Spec.Workspace)
+	if mode == gatewayv1alpha1.TenancyModeDedicated {
+		if ws == "" {
+			return fmt.Errorf("spec.workspace is required when spec.tenancyMode is Dedicated")
+		}
+		for _, allowed := range gw.Spec.AllowedWorkspaces {
+			if strings.TrimSpace(allowed) != "" && strings.TrimSpace(allowed) != ws {
+				return fmt.Errorf("dedicated httpgateway for workspace %q cannot allow other workspace %q", ws, allowed)
+			}
+		}
+	} else if ws != "" {
+		return fmt.Errorf("spec.workspace must be empty when spec.tenancyMode is Shared")
+	}
+	switch gw.Spec.BillingMode {
+	case "", wellknown.BillingSubscription, wellknown.BillingElastic, wellknown.BillingFree:
+	default:
+		return fmt.Errorf("spec.billingMode %q must be subscription, elastic, or free", gw.Spec.BillingMode)
+	}
+	if gw.Spec.TrustedProxyHops < 0 || gw.Spec.TrustedProxyHops > 10 {
+		return fmt.Errorf("spec.trustedProxyHops %d out of valid range 0-10", gw.Spec.TrustedProxyHops)
 	}
 	if strings.TrimSpace(gw.Spec.GatewayClassName) == "" {
 		return fmt.Errorf("spec.gatewayClassName is required (Kubernetes Gateway API)")
@@ -162,6 +216,18 @@ func ValidateHTTPGateway(gw *gatewayv1alpha1.HTTPGateway) error {
 func ResolveGatewayRoute(
 	route *gatewayv1alpha1.GatewayRoute,
 	gw *gatewayv1alpha1.HTTPGateway,
+	wsPolicies []gatewayv1alpha1.NetworkAccessPolicy,
+) (*ResolvedGatewayRoute, error) {
+	return ResolveGatewayRouteForWorkspace(route, gw, nil, wsPolicies)
+}
+
+// ResolveGatewayRouteForWorkspace validates a GatewayRoute against its parent HTTPGateway,
+// owning Workspace (enforcing Dedicated gateway isolation and Workspace.spec.network ingress CIDRs),
+// and workspace NetworkAccessPolicies.
+func ResolveGatewayRouteForWorkspace(
+	route *gatewayv1alpha1.GatewayRoute,
+	gw *gatewayv1alpha1.HTTPGateway,
+	wsObj *workspacev1alpha1.Workspace,
 	wsPolicies []gatewayv1alpha1.NetworkAccessPolicy,
 ) (*ResolvedGatewayRoute, error) {
 	if route == nil {
@@ -231,11 +297,24 @@ func ResolveGatewayRoute(
 		return nil, fmt.Errorf("spec.authMode %q must be none, sts-jwt, or api-key", route.Spec.AuthMode)
 	}
 
-	if gw != nil && len(gw.Spec.AllowedWorkspaces) > 0 && !slices.Contains(gw.Spec.AllowedWorkspaces, ws) {
-		return nil, fmt.Errorf("workspace %q is not allowed on HTTPGateway %q", ws, gw.Name)
+	if gw != nil {
+		if IsDedicatedHTTPGateway(gw) {
+			if strings.TrimSpace(gw.Spec.Workspace) != ws {
+				return nil, fmt.Errorf("dedicated HTTPGateway %q belongs to workspace %q, not %q", gw.Name, gw.Spec.Workspace, ws)
+			}
+		} else {
+			if wsObj != nil && wsObj.Spec.Network != nil && wsObj.Spec.Network.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated {
+				return nil, fmt.Errorf("workspace %q requires a Dedicated HTTPGateway (gatewayAccessMode=Dedicated); shared gateway %q is forbidden", ws, gw.Name)
+			}
+			if len(gw.Spec.AllowedWorkspaces) > 0 && !slices.Contains(gw.Spec.AllowedWorkspaces, ws) {
+				return nil, fmt.Errorf("workspace %q is not allowed on HTTPGateway %q", ws, gw.Name)
+			}
+		}
+	} else if wsObj != nil && wsObj.Spec.Network != nil && wsObj.Spec.Network.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated {
+		return nil, fmt.Errorf("workspace %q requires a Dedicated HTTPGateway (gatewayAccessMode=Dedicated)", ws)
 	}
 
-	clientIP, err := CompileGatewayClientIPPolicy(wsPolicies, route.Spec.AllowedCIDRs, route.Spec.DeniedCIDRs)
+	clientIP, err := CompileWorkspaceClientIPPolicy(wsObj, wsPolicies, route.Spec.AllowedCIDRs, route.Spec.DeniedCIDRs)
 	if err != nil {
 		return nil, err
 	}
@@ -333,6 +412,8 @@ func ResolveGatewayRoute(
 }
 
 // BuildGatewayObject renders a gateway.networking.k8s.io/v1 Gateway object from HTTPGateway.
+// Dedicated gateways restrict listener allowedRoutes strictly to their owning workspace namespace
+// and stamp tenancy/workspace labels for least-privilege network isolation.
 func BuildGatewayObject(gw *gatewayv1alpha1.HTTPGateway) *unstructured.Unstructured {
 	httpPort := gw.Spec.HTTPPort
 	if httpPort <= 0 {
@@ -343,15 +424,37 @@ func BuildGatewayObject(gw *gatewayv1alpha1.HTTPGateway) *unstructured.Unstructu
 		httpsPort = 443
 	}
 
-	allNamespaces := map[string]any{
-		"namespaces": map[string]any{"from": "All"},
+	gwNS := HTTPGatewayNamespace(gw)
+	allowedRoutesFn := func() map[string]any {
+		if IsDedicatedHTTPGateway(gw) && strings.TrimSpace(gw.Spec.Workspace) != "" {
+			wsNS := wellknown.WorkspaceNamespace(strings.TrimSpace(gw.Spec.Workspace))
+			if gwNS == wsNS {
+				return map[string]any{
+					"namespaces": map[string]any{"from": "Same"},
+				}
+			}
+			return map[string]any{
+				"namespaces": map[string]any{
+					"from": "Selector",
+					"selector": map[string]any{
+						"matchLabels": map[string]any{
+							"kubernetes.io/metadata.name": wsNS,
+						},
+					},
+				},
+			}
+		}
+		return map[string]any{
+			"namespaces": map[string]any{"from": "All"},
+		}
 	}
+
 	listeners := []any{
 		map[string]any{
 			"name":          "http",
 			"protocol":      "HTTP",
 			"port":          int64(httpPort),
-			"allowedRoutes": allNamespaces,
+			"allowedRoutes": allowedRoutesFn(),
 		},
 	}
 	if tlsSecret := strings.TrimSpace(gw.Spec.TLSSecretRef); tlsSecret != "" {
@@ -368,21 +471,28 @@ func BuildGatewayObject(gw *gatewayv1alpha1.HTTPGateway) *unstructured.Unstructu
 					},
 				},
 			},
-			"allowedRoutes": map[string]any{
-				"namespaces": map[string]any{"from": "All"},
-			},
+			"allowedRoutes": allowedRoutesFn(),
 		})
+	}
+
+	labels := map[string]any{
+		"app.kubernetes.io/managed-by": "kubeport",
+		"app.kubernetes.io/part-of":    "kubeport",
+		wellknown.LabelGatewayTenancy:  wellknown.GatewayTenancyShared,
+	}
+	if IsDedicatedHTTPGateway(gw) && strings.TrimSpace(gw.Spec.Workspace) != "" {
+		ws := strings.TrimSpace(gw.Spec.Workspace)
+		labels[wellknown.LabelGatewayTenancy] = wellknown.GatewayTenancyDedicated
+		labels[wellknown.LabelGatewayWorkspace] = ws
+		labels[wellknown.LabelWorkspace] = ws
 	}
 
 	obj := &unstructured.Unstructured{
 		Object: map[string]any{
 			"metadata": map[string]any{
 				"name":      gw.Name,
-				"namespace": HTTPGatewayNamespace(gw),
-				"labels": map[string]any{
-					"app.kubernetes.io/managed-by": "kubeport",
-					"app.kubernetes.io/part-of":    "kubeport",
-				},
+				"namespace": gwNS,
+				"labels":    labels,
 			},
 			"spec": map[string]any{
 				"gatewayClassName": strings.TrimSpace(gw.Spec.GatewayClassName),
@@ -391,6 +501,59 @@ func BuildGatewayObject(gw *gatewayv1alpha1.HTTPGateway) *unstructured.Unstructu
 		},
 	}
 	obj.SetGroupVersionKind(GatewayAPIGatewayGVK)
+	return obj
+}
+
+// BuildEnvoyClientTrafficPolicy renders a gateway.envoyproxy.io/v1alpha1 ClientTrafficPolicy
+// configuring trusted X-Forwarded-For proxy hops and/or PROXY protocol client-IP preservation
+// on the backing Gateway. Returns nil when neither setting is enabled.
+func BuildEnvoyClientTrafficPolicy(gw *gatewayv1alpha1.HTTPGateway) *unstructured.Unstructured {
+	if gw == nil || (gw.Spec.TrustedProxyHops <= 0 && !gw.Spec.ProxyProtocol) {
+		return nil
+	}
+	spec := map[string]any{
+		"targetRefs": []any{
+			map[string]any{
+				"group": "gateway.networking.k8s.io",
+				"kind":  "Gateway",
+				"name":  gw.Name,
+			},
+		},
+	}
+	if gw.Spec.TrustedProxyHops > 0 {
+		spec["clientIPDetection"] = map[string]any{
+			"xForwardedFor": map[string]any{
+				"numTrustedHops": int64(gw.Spec.TrustedProxyHops),
+			},
+		}
+	}
+	if gw.Spec.ProxyProtocol {
+		spec["enableProxyProtocol"] = true
+	}
+
+	labels := map[string]any{
+		"app.kubernetes.io/managed-by": "kubeport",
+		"app.kubernetes.io/part-of":    "kubeport",
+		wellknown.LabelGatewayTenancy:  wellknown.GatewayTenancyShared,
+	}
+	if IsDedicatedHTTPGateway(gw) && strings.TrimSpace(gw.Spec.Workspace) != "" {
+		ws := strings.TrimSpace(gw.Spec.Workspace)
+		labels[wellknown.LabelGatewayTenancy] = wellknown.GatewayTenancyDedicated
+		labels[wellknown.LabelGatewayWorkspace] = ws
+		labels[wellknown.LabelWorkspace] = ws
+	}
+
+	obj := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				"name":      ClientTrafficPolicyObjectName(gw),
+				"namespace": HTTPGatewayNamespace(gw),
+				"labels":    labels,
+			},
+			"spec": spec,
+		},
+	}
+	obj.SetGroupVersionKind(EnvoyClientTrafficPolicyGVK)
 	return obj
 }
 

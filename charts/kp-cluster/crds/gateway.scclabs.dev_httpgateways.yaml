@@ -56,13 +56,13 @@ spec:
             type: object
           spec:
             description: |-
-              HTTPGatewaySpec declares a cluster-wide L7 HTTP/HTTPS entry point backed
-              exclusively by Kubernetes Gateway API (gateway.networking.k8s.io/v1 Gateway).
+              HTTPGatewaySpec declares a shared or workspace-dedicated L7 HTTP/HTTPS entry point
+              backed exclusively by Kubernetes Gateway API (gateway.networking.k8s.io/v1 Gateway).
             properties:
               allowedWorkspaces:
                 description: |-
                   AllowedWorkspaces restricts which workspaces may attach GatewayRoutes
-                  (empty allows all workspaces).
+                  (empty allows all workspaces on Shared gateways; ignored/restricted to Workspace on Dedicated gateways).
                 items:
                   type: string
                 type: array
@@ -70,6 +70,15 @@ spec:
                 description: |-
                   BaseDomain is the default base domain used to derive hostnames when a
                   GatewayRoute omits spec.host.
+                type: string
+              billingMode:
+                default: subscription
+                description: BillingMode records how a Dedicated gateway is billed
+                  (subscription | elastic | free; defaults to subscription).
+                enum:
+                - subscription
+                - elastic
+                - free
                 type: string
               dataPlaneNamespace:
                 description: |-
@@ -99,6 +108,12 @@ spec:
                   ExternalAuthURL is the kp-apiserver /v1/auth/verify endpoint used for api-key edge auth
                   (defaults to http://kp-apiserver.kubeport-system.svc:80/v1/auth/verify).
                 type: string
+              externalLabels:
+                additionalProperties:
+                  type: string
+                description: ExternalLabels carries opaque upstream billing/order
+                  metadata echoed into UsageRecords.
+                type: object
               gatewayClassName:
                 description: GatewayClassName selects the GatewayClass for the materialized
                   Gateway API Gateway.
@@ -122,7 +137,7 @@ spec:
               namespace:
                 description: |-
                   Namespace is the target namespace where the Gateway API Gateway is materialized
-                  (defaults to kubeport-system).
+                  (defaults to the workspace namespace for Dedicated gateways, or kubeport-system for Shared).
                 type: string
               policyDialect:
                 default: Auto
@@ -136,9 +151,37 @@ spec:
                 - Cilium
                 - Annotations
                 type: string
+              proxyProtocol:
+                description: ProxyProtocol enables PROXY protocol parsing on Envoy
+                  Gateway ClientTrafficPolicy when fronted by an L4 LB.
+                type: boolean
+              tenancyMode:
+                default: Shared
+                description: TenancyMode selects Shared (cluster multi-tenant, default)
+                  or Dedicated (billable, bound to one Workspace).
+                enum:
+                - Shared
+                - Dedicated
+                type: string
+              tier:
+                description: Tier names the gateway capacity/pricing tier reported
+                  to metering for Dedicated gateways (e.g. "dedicated-http").
+                type: string
               tlsSecretRef:
                 description: TLSSecretRef names the default TLS Secret used for HTTPS
                   termination on the Gateway listener.
+                type: string
+              trustedProxyHops:
+                description: |-
+                  TrustedProxyHops sets the number of trusted upstream proxies for X-Forwarded-For client-IP
+                  extraction in Envoy Gateway ClientTrafficPolicy (0 uses direct remote address / PROXY protocol).
+                format: int32
+                maximum: 10
+                minimum: 0
+                type: integer
+              workspace:
+                description: Workspace names the single owning workspace when TenancyMode
+                  is Dedicated (must be empty when Shared).
                 type: string
             required:
             - gatewayClassName
@@ -152,6 +195,10 @@ spec:
                   this gateway.
                 format: int32
                 type: integer
+              clientTrafficPolicyObject:
+                description: ClientTrafficPolicyObject names the backing Envoy Gateway
+                  ClientTrafficPolicy when materialized.
+                type: string
               conditions:
                 description: Conditions describe gateway readiness and programming
                   state.
@@ -213,6 +260,12 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              effectiveSourceRanges:
+                description: EffectiveSourceRanges reports workspace ingress CIDR
+                  allowlists projected onto a Dedicated gateway.
+                items:
+                  type: string
+                type: array
               materializedObject:
                 description: MaterializedObject names the backing Kubernetes Gateway
                   resource (e.g. Gateway/kubeport-system/default).

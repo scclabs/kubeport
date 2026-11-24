@@ -30,6 +30,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
 const (
@@ -93,13 +94,190 @@ func (c *ClientIPPolicy) HasRestriction() bool {
 	return c != nil && (len(c.AllowCIDRs) > 0 || len(c.DenyCIDRs) > 0)
 }
 
+// WorkspaceCompileOptions controls baseline isolation and default egress posture
+// derived from Workspace.spec.network.
+type WorkspaceCompileOptions struct {
+	// DenyAllEgress denies all external egress (intra-workspace + CoreDNS only).
+	DenyAllEgress bool
+	// IsolateCrossWorkspace explicitly denies egress to other KubePort workspace namespaces.
+	IsolateCrossWorkspace bool
+	// ProtectCloudMetadata blocks 169.254.169.254/32 egress unless explicitly allowed.
+	ProtectCloudMetadata bool
+	// DedicatedGatewayOnly restricts ingress gateway baselines to dedicated gateways bound to this workspace.
+	DedicatedGatewayOnly bool
+}
+
+// WorkspaceNetworkOptions derives compilation options from Workspace.spec.network.
+// When ws is nil, defaults to AllowAll egress, cross-workspace isolation enabled,
+// cloud metadata protection enabled, and shared+dedicated gateway access.
+func WorkspaceNetworkOptions(ws *workspacev1alpha1.Workspace) WorkspaceCompileOptions {
+	opts := WorkspaceCompileOptions{
+		IsolateCrossWorkspace: true,
+		ProtectCloudMetadata:  true,
+	}
+	if ws == nil || ws.Spec.Network == nil {
+		return opts
+	}
+	net := ws.Spec.Network
+	if net.IsolateCrossWorkspace != nil {
+		opts.IsolateCrossWorkspace = *net.IsolateCrossWorkspace
+	}
+	if net.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated {
+		opts.DedicatedGatewayOnly = true
+	}
+	switch net.EgressMode {
+	case "DenyAll":
+		opts.DenyAllEgress = true
+	case "Allowlist":
+		if len(net.EgressAllowCIDRs) == 0 && len(net.EgressAllowDomains) == 0 {
+			opts.DenyAllEgress = true
+		}
+	}
+	return opts
+}
+
+// SynthesizeWorkspaceNetworkPolicies converts Workspace.spec.network into canonical
+// NetworkAccessPolicy rules that merge cleanly with explicit NetworkAccessPolicy CRs.
+func SynthesizeWorkspaceNetworkPolicies(ws *workspacev1alpha1.Workspace) ([]gatewayv1alpha1.NetworkAccessPolicy, error) {
+	if ws == nil || ws.Spec.Network == nil {
+		return nil, nil
+	}
+	net := ws.Spec.Network
+	switch net.EgressMode {
+	case "", "AllowAll", "Allowlist", "Blocklist", "DenyAll":
+	default:
+		return nil, fmt.Errorf("spec.network.egressMode %q must be AllowAll, Allowlist, Blocklist, or DenyAll", net.EgressMode)
+	}
+	switch net.GatewayAccessMode {
+	case "", gatewayv1alpha1.TenancyModeShared, gatewayv1alpha1.TenancyModeDedicated:
+	default:
+		return nil, fmt.Errorf("spec.network.gatewayAccessMode %q must be Shared or Dedicated", net.GatewayAccessMode)
+	}
+
+	wsNS := wellknown.WorkspaceNamespace(ws.Name)
+	var out []gatewayv1alpha1.NetworkAccessPolicy
+
+	if net.EgressMode == "Allowlist" && (len(net.EgressAllowCIDRs) > 0 || len(net.EgressAllowDomains) > 0) {
+		p := gatewayv1alpha1.NetworkAccessPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "__ws-egress-allow", Namespace: wsNS},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: ws.Name,
+				Mode:      "Allowlist",
+				Direction: "Egress",
+				CIDRs:     net.EgressAllowCIDRs,
+				Domains:   net.EgressAllowDomains,
+			},
+		}
+		if _, err := ValidateNetworkAccessPolicy(&p); err != nil {
+			return nil, fmt.Errorf("spec.network.egressAllow: %w", err)
+		}
+		out = append(out, p)
+	}
+	if net.EgressMode != "DenyAll" && len(net.EgressDenyCIDRs) > 0 {
+		p := gatewayv1alpha1.NetworkAccessPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "__ws-egress-deny", Namespace: wsNS},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: ws.Name,
+				Mode:      "Blocklist",
+				Direction: "Egress",
+				CIDRs:     net.EgressDenyCIDRs,
+			},
+		}
+		if _, err := ValidateNetworkAccessPolicy(&p); err != nil {
+			return nil, fmt.Errorf("spec.network.egressDenyCIDRs: %w", err)
+		}
+		out = append(out, p)
+	}
+	if len(net.IngressAllowCIDRs) > 0 {
+		p := gatewayv1alpha1.NetworkAccessPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "__ws-ingress-allow", Namespace: wsNS},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: ws.Name,
+				Mode:      "Allowlist",
+				Direction: "Ingress",
+				Scope:     ScopeGateway,
+				CIDRs:     net.IngressAllowCIDRs,
+			},
+		}
+		if _, err := ValidateNetworkAccessPolicy(&p); err != nil {
+			return nil, fmt.Errorf("spec.network.ingressAllowCIDRs: %w", err)
+		}
+		out = append(out, p)
+	}
+	if len(net.IngressDenyCIDRs) > 0 {
+		p := gatewayv1alpha1.NetworkAccessPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "__ws-ingress-deny", Namespace: wsNS},
+			Spec: gatewayv1alpha1.NetworkAccessPolicySpec{
+				Workspace: ws.Name,
+				Mode:      "Blocklist",
+				Direction: "Ingress",
+				Scope:     ScopeGateway,
+				CIDRs:     net.IngressDenyCIDRs,
+			},
+		}
+		if _, err := ValidateNetworkAccessPolicy(&p); err != nil {
+			return nil, fmt.Errorf("spec.network.ingressDenyCIDRs: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// MergeWorkspacePolicies prepends synthesized Workspace.spec.network rules ahead
+// of explicit NetworkAccessPolicy CRs (ignoring invalid workspace network specs).
+func MergeWorkspacePolicies(ws *workspacev1alpha1.Workspace, policies []gatewayv1alpha1.NetworkAccessPolicy) []gatewayv1alpha1.NetworkAccessPolicy {
+	synth, err := SynthesizeWorkspaceNetworkPolicies(ws)
+	if err != nil || len(synth) == 0 {
+		return policies
+	}
+	merged := make([]gatewayv1alpha1.NetworkAccessPolicy, 0, len(synth)+len(policies))
+	merged = append(merged, synth...)
+	merged = append(merged, policies...)
+	return merged
+}
+
 // DefaultGatewayPeers extracts deduplicated, sorted GatewayPeer entries from
-// active cluster HTTPGateway and SSHGateway objects.
+// active cluster-shared HTTPGateway and SSHGateway objects (Dedicated gateways
+// are excluded when no workspace context is supplied).
 func DefaultGatewayPeers(httpGateways []gatewayv1alpha1.HTTPGateway, sshGateways []gatewayv1alpha1.SSHGateway) []GatewayPeer {
+	return GatewayPeersForWorkspace(nil, httpGateways, sshGateways)
+}
+
+// GatewayPeersForWorkspace extracts the exact GatewayPeer set authorized to reach
+// a workspace's pods:
+//   - Dedicated gateways are included ONLY for their single owning workspace.
+//   - Shared gateways are included ONLY when workspace gatewayAccessMode != Dedicated
+//     and (for HTTPGateway) allowedWorkspaces permits the workspace.
+func GatewayPeersForWorkspace(
+	ws *workspacev1alpha1.Workspace,
+	httpGateways []gatewayv1alpha1.HTTPGateway,
+	sshGateways []gatewayv1alpha1.SSHGateway,
+) []GatewayPeer {
+	wsName := ""
+	dedicatedOnly := false
+	if ws != nil {
+		wsName = ws.Name
+		if ws.Spec.Network != nil && ws.Spec.Network.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated {
+			dedicatedOnly = true
+		}
+	}
+
 	var raw []GatewayPeer
 	for i := range httpGateways {
 		gw := &httpGateways[i]
 		if !gw.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if gw.Spec.TenancyMode == gatewayv1alpha1.TenancyModeDedicated {
+			if wsName != "" && strings.TrimSpace(gw.Spec.Workspace) == wsName {
+				raw = append(raw, HTTPGatewayDataPlanePeer(gw))
+			}
+			continue
+		}
+		if dedicatedOnly {
+			continue
+		}
+		if wsName != "" && len(gw.Spec.AllowedWorkspaces) > 0 && !slices.Contains(gw.Spec.AllowedWorkspaces, wsName) {
 			continue
 		}
 		raw = append(raw, HTTPGatewayDataPlanePeer(gw))
@@ -107,6 +285,15 @@ func DefaultGatewayPeers(httpGateways []gatewayv1alpha1.HTTPGateway, sshGateways
 	for i := range sshGateways {
 		gw := &sshGateways[i]
 		if !gw.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if gw.Spec.TenancyMode == gatewayv1alpha1.TenancyModeDedicated {
+			if wsName != "" && strings.TrimSpace(gw.Spec.Workspace) == wsName {
+				raw = append(raw, SSHGatewayPeer(gw))
+			}
+			continue
+		}
+		if dedicatedOnly {
 			continue
 		}
 		raw = append(raw, SSHGatewayPeer(gw))
@@ -476,6 +663,41 @@ func intersectPrefixes(a, b []netip.Prefix) []netip.Prefix {
 	return collapsePrefixes(out)
 }
 
+// CompileWorkspaceClientIPPolicy merges Workspace.spec.network ingress CIDRs,
+// workspace NetworkAccessPolicies (Scope All or Gateway), and route-level CIDRs.
+func CompileWorkspaceClientIPPolicy(
+	ws *workspacev1alpha1.Workspace,
+	policies []gatewayv1alpha1.NetworkAccessPolicy,
+	routeAllow, routeDeny []string,
+) (*ClientIPPolicy, error) {
+	return CompileGatewayClientIPPolicy(MergeWorkspacePolicies(ws, policies), routeAllow, routeDeny)
+}
+
+// IntersectCIDRLists computes the normalized CIDR intersection of two allowlists.
+// If only one list is non-empty, returns that normalized list.
+func IntersectCIDRLists(a, b []string) ([]string, error) {
+	pa, err := NormalizeCIDRList(a)
+	if err != nil {
+		return nil, err
+	}
+	pb, err := NormalizeCIDRList(b)
+	if err != nil {
+		return nil, err
+	}
+	pa = collapsePrefixes(pa)
+	pb = collapsePrefixes(pb)
+	switch {
+	case len(pa) > 0 && len(pb) > 0:
+		return prefixStrings(intersectPrefixes(pa, pb)), nil
+	case len(pa) > 0:
+		return prefixStrings(pa), nil
+	case len(pb) > 0:
+		return prefixStrings(pb), nil
+	default:
+		return nil, nil
+	}
+}
+
 // CompileWorkspaceNetworkPolicies compiles all valid, enabled NetworkAccessPolicy
 // objects in a workspace into up to two deterministic Kubernetes NetworkPolicy
 // objects (egress and ingress) with deny-overrides-allow semantics.
@@ -483,6 +705,23 @@ func intersectPrefixes(a, b []netip.Prefix) []netip.Prefix {
 // GatewayPeers are added to the ingress baseline so enabling workspace ingress
 // allowlists never severs HTTP Gateway API or SSHGateway traffic.
 func CompileWorkspaceNetworkPolicies(workspace, namespace string, policies []gatewayv1alpha1.NetworkAccessPolicy, gatewayPeers ...GatewayPeer) (egressNP, ingressNP *networkingv1.NetworkPolicy) {
+	return CompileWorkspaceNetworkPoliciesWithOptions(
+		workspace,
+		namespace,
+		policies,
+		WorkspaceCompileOptions{ProtectCloudMetadata: true},
+		gatewayPeers...,
+	)
+}
+
+// CompileWorkspaceNetworkPoliciesWithOptions compiles workspace NetworkPolicies
+// while honoring Workspace.spec.network options such as DenyAllEgress and DedicatedGatewayOnly.
+func CompileWorkspaceNetworkPoliciesWithOptions(
+	workspace, namespace string,
+	policies []gatewayv1alpha1.NetworkAccessPolicy,
+	opts WorkspaceCompileOptions,
+	gatewayPeers ...GatewayPeer,
+) (egressNP, ingressNP *networkingv1.NetworkPolicy) {
 	if namespace == "" && workspace != "" {
 		namespace = wellknown.WorkspaceNamespace(workspace)
 	}
@@ -502,14 +741,19 @@ func CompileWorkspaceNetworkPolicies(workspace, namespace string, policies []gat
 		active = append(active, r)
 	}
 
-	egressRules := compileDirectionRules(active, "Egress")
-	if egressRules != nil {
-		egressNP = buildEgressNetworkPolicy(workspace, namespace, egressRules)
+	if opts.DenyAllEgress {
+		// Air-gapped egress: intra-workspace pods + CoreDNS only.
+		egressNP = buildEgressNetworkPolicy(workspace, namespace, nil)
+	} else {
+		egressRules := compileDirectionRules(active, "Egress")
+		if egressRules != nil {
+			egressNP = buildEgressNetworkPolicy(workspace, namespace, egressRules)
+		}
 	}
 
 	ingressRules := compileDirectionRules(active, "Ingress")
 	if ingressRules != nil {
-		ingressNP = buildIngressNetworkPolicy(workspace, namespace, ingressRules, dedupeGatewayPeers(gatewayPeers))
+		ingressNP = buildIngressNetworkPolicy(workspace, namespace, ingressRules, opts.DedicatedGatewayOnly, dedupeGatewayPeers(gatewayPeers))
 	}
 
 	return egressNP, ingressNP
@@ -756,26 +1000,46 @@ func buildEgressNetworkPolicy(workspace, namespace string, compiled []compiledRu
 	}
 }
 
-func buildIngressNetworkPolicy(workspace, namespace string, compiled []compiledRule, gatewayPeers []GatewayPeer) *networkingv1.NetworkPolicy {
+func buildIngressNetworkPolicy(workspace, namespace string, compiled []compiledRule, dedicatedOnly bool, gatewayPeers []GatewayPeer) *networkingv1.NetworkPolicy {
 	rules := []networkingv1.NetworkPolicyIngressRule{
 		// Baseline: preserve intra-workspace pod-to-pod traffic.
 		{
 			From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}},
 		},
-		// Baseline: preserve control-plane traffic from kubeport-system.
+		// Baseline: preserve control-plane traffic from kubeport-system KubePort pods.
 		{
 			From: []networkingv1.NetworkPolicyPeer{{
 				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": wellknown.SystemNamespace}},
-			}},
-		},
-		// Baseline: preserve Gateway API / SSH data-plane namespaces labeled as gateway data planes.
-		{
-			From: []networkingv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{wellknown.LabelGatewayDataPlane: "true"}},
+				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/part-of": "kubeport"}},
 			}},
 		},
 	}
-	// Baseline: dynamically permit every registered HTTPGateway and SSHGateway data-plane peer
+	if workspace != "" {
+		// Baseline: permit dedicated gateway pods explicitly owned by this workspace.
+		rules = append(rules, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: &metav1.LabelSelector{},
+				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{wellknown.LabelGatewayWorkspace: workspace}},
+			}},
+		})
+	}
+	if !dedicatedOnly {
+		// Baseline: preserve shared Gateway API / SSH data-plane namespaces while excluding
+		// other workspaces' dedicated gateways.
+		rules = append(rules, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{wellknown.LabelGatewayDataPlane: "true"}},
+				PodSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{{
+						Key:      wellknown.LabelGatewayTenancy,
+						Operator: metav1.LabelSelectorOpNotIn,
+						Values:   []string{wellknown.GatewayTenancyDedicated},
+					}},
+				},
+			}},
+		})
+	}
+	// Baseline: dynamically permit every authorized HTTPGateway and SSHGateway data-plane peer
 	// so enabling workspace ingress allowlists never severs gateway-routed traffic.
 	for _, gp := range gatewayPeers {
 		peer := networkingv1.NetworkPolicyPeer{

@@ -574,10 +574,14 @@ export function ResourceDetailPage({
 
               {/* HTTPGateway Configuration & Gateway API Projection Summary */}
               {def.id === "httpgateways" ? (() => {
+                const tenancyMode = String(getPath(obj, "spec.tenancyMode") ?? "Shared") || "Shared";
+                const dedicatedWs = String(getPath(obj, "spec.workspace") ?? "");
+                const tier = String(getPath(obj, "spec.tier") ?? "");
+                const billingMode = String(getPath(obj, "spec.billingMode") ?? "");
                 const className = String(getPath(obj, "spec.gatewayClassName") ?? "");
                 const dialect = String(getPath(obj, "spec.policyDialect") ?? "Auto") || "Auto";
                 const baseDomain = String(getPath(obj, "spec.baseDomain") ?? "");
-                const gwNs = String(getPath(obj, "spec.namespace") ?? "kubeport-system");
+                const gwNs = String(getPath(obj, "spec.namespace") ?? (tenancyMode === "Dedicated" && dedicatedWs ? dedicatedWs : "kubeport-system"));
                 const dpNs = String(getPath(obj, "spec.dataPlaneNamespace") ?? "") || gwNs;
                 const httpPort = Number(getPath(obj, "spec.httpPort") ?? 80) || 80;
                 const httpsPort = Number(getPath(obj, "spec.httpsPort") ?? 443) || 443;
@@ -586,6 +590,10 @@ export function ResourceDetailPage({
                   ? (getPath(obj, "spec.allowedWorkspaces") as unknown[]).map(String).filter(Boolean)
                   : [];
                 const materialized = String(getPath(obj, "status.materializedObject") ?? "");
+                const ctpObj = String(getPath(obj, "status.clientTrafficPolicyObject") ?? "");
+                const effSrc = Array.isArray(getPath(obj, "status.effectiveSourceRanges"))
+                  ? (getPath(obj, "status.effectiveSourceRanges") as unknown[]).map(String).filter(Boolean)
+                  : [];
                 const attachedRoutes = Number(getPath(obj, "status.attachedRoutes") ?? 0) || 0;
                 return (
                   <section className="ve-create-section">
@@ -593,6 +601,18 @@ export function ResourceDetailPage({
                       {zh ? "七层 Gateway API 网关配置与投影" : "L7 Gateway API Configuration & Projection"}
                     </h3>
                     <div className="ve-detail-kv-grid" style={{ marginBottom: 14 }}>
+                      <div className="ve-detail-kv-item">
+                        <span className="ve-detail-kv-label">{zh ? "部署模式与计费" : "Tenancy & Billing"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          <Pill
+                            label={tenancyMode === "Dedicated" ? (zh ? `独占 · ${dedicatedWs}` : `Dedicated · ${dedicatedWs}`) : (zh ? "共享网关" : "Shared")}
+                            tone={tenancyMode === "Dedicated" ? "degraded" : "live"}
+                          />
+                          {tenancyMode === "Dedicated" ? (
+                            <Pill label={`${tier || "dedicated-http"} · ${billingMode || "subscription"} (gateway-hour)`} />
+                          ) : null}
+                        </div>
+                      </div>
                       <div className="ve-detail-kv-item">
                         <span className="ve-detail-kv-label">{zh ? "GatewayClass / 策略引擎" : "GatewayClass & Dialect"}</span>
                         <div className="row" style={{ gap: 6, marginTop: 4 }}>
@@ -615,8 +635,10 @@ export function ResourceDetailPage({
                         <span className="ve-detail-kv-value mono">{attachedRoutes}</span>
                       </div>
                       <div className="ve-detail-kv-item">
-                        <span className="ve-detail-kv-label">{zh ? "物化 Gateway 对象" : "Materialized Gateway"}</span>
-                        <span className="ve-detail-kv-value mono">{materialized || "—"}</span>
+                        <span className="ve-detail-kv-label">{zh ? "物化 Gateway / 流量策略" : "Materialized Gateway / CTP"}</span>
+                        <span className="ve-detail-kv-value mono">
+                          {materialized || "—"}{ctpObj ? ` · ${ctpObj}` : ""}
+                        </span>
                       </div>
                       <div className="ve-detail-kv-item">
                         <span className="ve-detail-kv-label">{zh ? "网关 / 数据面命名空间" : "Gateway / Data-Plane NS"}</span>
@@ -625,10 +647,20 @@ export function ResourceDetailPage({
                         </span>
                       </div>
                     </div>
+                    {effSrc.length > 0 ? (
+                      <div style={{ marginBottom: 10 }}>
+                        <span className="ve-detail-kv-label">{zh ? "生效入站源 IP 白名单" : "Effective Source IP Ranges"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                          {effSrc.map((c) => <Pill key={c} label={c} tone="live" />)}
+                        </div>
+                      </div>
+                    ) : null}
                     <div>
                       <span className="ve-detail-kv-label">{zh ? "允许的工作空间" : "Allowed Workspaces"}</span>
                       <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 4 }}>
-                        {allowedWs.length > 0 ? (
+                        {tenancyMode === "Dedicated" && dedicatedWs ? (
+                          <Pill label={dedicatedWs} tone="live" />
+                        ) : allowedWs.length > 0 ? (
                           allowedWs.map((w) => <Pill key={w} label={w} />)
                         ) : (
                           <span className="muted">{zh ? "全部工作空间" : "All workspaces"}</span>

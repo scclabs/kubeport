@@ -25,6 +25,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
 func TestNormalizeCIDRAndValidateDomain(t *testing.T) {
@@ -292,11 +293,11 @@ func TestCompileIngressPreservesGatewayPeersAndHonorsScope(t *testing.T) {
 	if ig == nil {
 		t.Fatal("expected ingress NetworkPolicy")
 	}
-	// 3 static baselines (intra-ws, kubeport-system, data-plane label) + 1 registered gateway peer + 1 CIDR rule = 5.
-	if len(ig.Spec.Ingress) != 5 {
-		t.Fatalf("ingress rules = %d, want 5", len(ig.Spec.Ingress))
+	// 4 static baselines (intra-ws, kubeport-system, dedicated self, shared data-plane) + 1 registered gateway peer + 1 CIDR rule = 6.
+	if len(ig.Spec.Ingress) != 6 {
+		t.Fatalf("ingress rules = %d, want 6", len(ig.Spec.Ingress))
 	}
-	dpPeer := ig.Spec.Ingress[3].From[0]
+	dpPeer := ig.Spec.Ingress[4].From[0]
 	if dpPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "envoy-gateway-system" ||
 		dpPeer.PodSelector.MatchLabels["app.kubernetes.io/name"] != "envoy" {
 		t.Fatalf("expected registered gateway data-plane peer in baseline, got %+v", dpPeer)
@@ -378,9 +379,75 @@ func TestCompileWorkspaceCiliumPoliciesFQDNAndPortDeny(t *testing.T) {
 		t.Fatalf("expected port-scoped egressDeny rule, got %+v", portDeny)
 	}
 
-	// Verify ingress CNP includes gateway data-plane peer.
+	// Verify ingress CNP includes gateway data-plane peer (4 static baselines + 1 registered peer + 1 CIDR = 6).
 	igRules, _, _ := unstructured.NestedSlice(igCNP.Object, "spec", "ingress")
-	if len(igRules) != 5 {
-		t.Fatalf("cilium ingress rules = %d, want 5", len(igRules))
+	if len(igRules) != 6 {
+		t.Fatalf("cilium ingress rules = %d, want 6", len(igRules))
+	}
+}
+
+func TestWorkspaceNetworkModesAndGatewayPeersIsolation(t *testing.T) {
+	// Default Workspace (AllowAll + IsolateCrossWorkspace=true) with zero NetworkAccessPolicy CRs
+	// emits a Cilium egress baseline blocking cloud metadata + cross-workspace egress.
+	wsA := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Team A",
+		},
+	}
+	optsA := WorkspaceNetworkOptions(wsA)
+	egBase, igBase := CompileWorkspaceCiliumPoliciesWithOptions("team-a", "team-a", nil, optsA)
+	if egBase == nil || igBase != nil {
+		t.Fatalf("expected default Cilium egress baseline only, got eg=%v ig=%v", egBase != nil, igBase != nil)
+	}
+	egDeny, _, _ := unstructured.NestedSlice(egBase.Object, "spec", "egressDeny")
+	if len(egDeny) != 2 {
+		t.Fatalf("expected 2 egressDeny rules (metadata + cross-workspace), got %+v", egDeny)
+	}
+
+	// Air-gapped DenyAll egress mode yields intra-workspace + CoreDNS only on both K8s and Cilium.
+	wsAir := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "airgap"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			Network: &workspacev1alpha1.WorkspaceNetworkSpec{
+				EgressMode:        "DenyAll",
+				GatewayAccessMode: gatewayv1alpha1.TenancyModeDedicated,
+				IngressAllowCIDRs: []string{"198.51.100.0/24"},
+			},
+		},
+	}
+	optsAir := WorkspaceNetworkOptions(wsAir)
+	if !optsAir.DenyAllEgress || !optsAir.DedicatedGatewayOnly {
+		t.Fatalf("unexpected airgap options: %+v", optsAir)
+	}
+	egAirNP, _ := CompileWorkspaceNetworkPoliciesWithOptions("airgap", "airgap", MergeWorkspacePolicies(wsAir, nil), optsAir)
+	if egAirNP == nil || len(egAirNP.Spec.Egress) != 2 {
+		t.Fatalf("airgap egress NetworkPolicy should allow intra-ws + CoreDNS only, got %+v", egAirNP)
+	}
+	cip, err := CompileWorkspaceClientIPPolicy(wsAir, nil, nil, nil)
+	if err != nil || !slices.Equal(cip.AllowCIDRs, []string{"198.51.100.0/24"}) {
+		t.Fatalf("expected workspace ingress allowlist projected, got (%+v, %v)", cip, err)
+	}
+
+	// GatewayPeersForWorkspace isolates Dedicated gateways strictly to their owning workspace
+	// and drops Shared gateways when gatewayAccessMode == Dedicated.
+	httpGWs := []gatewayv1alpha1.HTTPGateway{
+		{ObjectMeta: metav1.ObjectMeta{Name: "shared"}, Spec: gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "eg", DataPlaneNamespace: "envoy-gateway-system"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "ded-a"}, Spec: gatewayv1alpha1.HTTPGatewaySpec{TenancyMode: gatewayv1alpha1.TenancyModeDedicated, Workspace: "team-a", GatewayClassName: "eg"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "ded-b"}, Spec: gatewayv1alpha1.HTTPGatewaySpec{TenancyMode: gatewayv1alpha1.TenancyModeDedicated, Workspace: "team-b", GatewayClassName: "eg"}},
+	}
+	sshGWs := []gatewayv1alpha1.SSHGateway{
+		{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: gatewayv1alpha1.SSHGatewaySpec{Host: "ssh.shared.example.com"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "air-ssh"}, Spec: gatewayv1alpha1.SSHGatewaySpec{TenancyMode: gatewayv1alpha1.TenancyModeDedicated, Workspace: "airgap", Host: "ssh.air.example.com"}},
+	}
+	peersA := GatewayPeersForWorkspace(wsA, httpGWs, sshGWs)
+	for _, p := range peersA {
+		if p.Namespace == "team-b" || p.Namespace == "airgap" {
+			t.Fatalf("team-a must never allow another tenant's dedicated gateway peer: %+v", peersA)
+		}
+	}
+	peersAir := GatewayPeersForWorkspace(wsAir, httpGWs, sshGWs)
+	if len(peersAir) != 1 || peersAir[0].Namespace != "airgap" {
+		t.Fatalf("Dedicated-only workspace airgap must allow ONLY its own dedicated gateway peer, got %+v", peersAir)
 	}
 }

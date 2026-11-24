@@ -179,7 +179,7 @@ func CloseWindow(start, now time.Time) (*time.Time, time.Duration) {
 func QuantityFor(metric meteringv1alpha1.UsageMetric, window time.Duration, units int64) (string, error) {
 	switch metric {
 	case meteringv1alpha1.MetricGPUHour, meteringv1alpha1.MetricCPUHour,
-		meteringv1alpha1.MetricStorageGiBHour:
+		meteringv1alpha1.MetricStorageGiBHour, meteringv1alpha1.MetricGatewayHour:
 		return formatRat(new(big.Rat).Mul(
 			new(big.Rat).SetInt64(units),
 			hoursFraction(window),

@@ -58,8 +58,14 @@ apis/workspace; Kueue ClusterQueue/LocalQueue; the namespace it creates
   ClusterRole and its binding. The API gateway impersonates this group, so these rules
   are what make an impersonated request authorized inside the cluster — a
   missing verb here shows up as a 403 from the gateway, not as a failed apply here.
-- Emits a per-workspace `ResourceQuota` and the `workspace.scclabs.dev/name` and
+- Emits a per-workspace `ResourceQuota` (including `maxDedicatedGateways`), a default
+  cross-workspace east-west isolation `NetworkPolicy` (`kp-ws-baseline-ingress`, unless
+  `spec.network.isolateCrossWorkspace=false`), and the `workspace.scclabs.dev/name` and
   `workspace.scclabs.dev/cohort` labels that metering and the console select on.
+- `Workspace.spec.network` declares workspace-level outbound egress mode (`AllowAll` default,
+  `Allowlist`, `Blocklist`, `DenyAll`), gateway client-IP CIDRs, and `gatewayAccessMode`
+  (`Shared` | `Dedicated`), which `modules/gateway` watches and compiles onto Cilium /
+  NetworkPolicy and gateway ACL planes.
 - Reads outside its own kinds: Nodes (a pool *is* a node set, so a label change
   re-reconciles that pool) and pods in workspace namespaces (pool utilisation).
 

@@ -19,6 +19,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	meteringv1alpha1 "github.com/scclabs/kubeport/apis/metering/v1alpha1"
 	sandboxv1alpha1 "github.com/scclabs/kubeport/apis/sandbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -378,4 +379,114 @@ func claimObservation(claim *sandboxv1alpha1.SandboxClaim, now time.Time) meteri
 			},
 		},
 	}
+}
+
+// httpGatewayObservation turns a Dedicated Running HTTPGateway into a gateway-hour observation.
+// Shared cluster gateways are never billed to individual workspaces.
+func httpGatewayObservation(gw *gatewayv1alpha1.HTTPGateway, now time.Time) meteringpack.Observation {
+	if gw == nil || gw.Spec.TenancyMode != gatewayv1alpha1.TenancyModeDedicated || gw.Spec.Workspace == "" {
+		return meteringpack.Observation{}
+	}
+	if gw.Status.Phase != wellknown.PhaseRunning && gw.DeletionTimestamp == nil {
+		return meteringpack.Observation{}
+	}
+	end := now
+	if gw.DeletionTimestamp != nil && !gw.DeletionTimestamp.IsZero() && !gw.DeletionTimestamp.After(now) {
+		if gw.Status.Phase != wellknown.PhaseRunning {
+			return meteringpack.Observation{}
+		}
+		end = gw.DeletionTimestamp.Time
+	}
+	start := clampStart(gw.CreationTimestamp.Time, end)
+	if !end.After(start) {
+		return meteringpack.Observation{}
+	}
+	tier := gw.Spec.Tier
+	if tier == "" {
+		tier = "dedicated-http"
+	}
+	billingMode := gw.Spec.BillingMode
+	if billingMode == "" {
+		billingMode = wellknown.BillingSubscription
+	}
+	ext := mergeExternalLabels(wellknown.ExtractExternalLabels(gw.Annotations), gw.Spec.ExternalLabels)
+	return meteringpack.Observation{
+		Subject: meteringpack.Subject{
+			Workspace:      gw.Spec.Workspace,
+			Kind:           "HTTPGateway",
+			Name:           gw.Name,
+			InstanceType:   tier,
+			BillingMode:    billingMode,
+			ExternalLabels: ext,
+		},
+		Metric: meteringv1alpha1.MetricGatewayHour,
+		Intervals: []meteringpack.Interval{{
+			Start:      start,
+			End:        end,
+			Units:      1,
+			ResourceID: resourceID(string(gw.UID), "httpgateway", gw.Name),
+		}},
+	}
+}
+
+// sshGatewayObservation turns a Dedicated Running SSHGateway into a gateway-hour observation.
+// Shared cluster gateways are never billed to individual workspaces.
+func sshGatewayObservation(gw *gatewayv1alpha1.SSHGateway, now time.Time) meteringpack.Observation {
+	if gw == nil || gw.Spec.TenancyMode != gatewayv1alpha1.TenancyModeDedicated || gw.Spec.Workspace == "" {
+		return meteringpack.Observation{}
+	}
+	if gw.Status.Phase != wellknown.PhaseRunning && gw.DeletionTimestamp == nil {
+		return meteringpack.Observation{}
+	}
+	end := now
+	if gw.DeletionTimestamp != nil && !gw.DeletionTimestamp.IsZero() && !gw.DeletionTimestamp.After(now) {
+		if gw.Status.Phase != wellknown.PhaseRunning {
+			return meteringpack.Observation{}
+		}
+		end = gw.DeletionTimestamp.Time
+	}
+	start := clampStart(gw.CreationTimestamp.Time, end)
+	if !end.After(start) {
+		return meteringpack.Observation{}
+	}
+	tier := gw.Spec.Tier
+	if tier == "" {
+		tier = "dedicated-ssh"
+	}
+	billingMode := gw.Spec.BillingMode
+	if billingMode == "" {
+		billingMode = wellknown.BillingSubscription
+	}
+	ext := mergeExternalLabels(wellknown.ExtractExternalLabels(gw.Annotations), gw.Spec.ExternalLabels)
+	return meteringpack.Observation{
+		Subject: meteringpack.Subject{
+			Workspace:      gw.Spec.Workspace,
+			Kind:           "SSHGateway",
+			Name:           gw.Name,
+			InstanceType:   tier,
+			BillingMode:    billingMode,
+			ExternalLabels: ext,
+		},
+		Metric: meteringv1alpha1.MetricGatewayHour,
+		Intervals: []meteringpack.Interval{{
+			Start:      start,
+			End:        end,
+			Units:      1,
+			ResourceID: resourceID(string(gw.UID), "sshgateway", gw.Name),
+		}},
+	}
+}
+
+func mergeExternalLabels(base, extra map[string]string) map[string]string {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(base)+len(extra))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
 }

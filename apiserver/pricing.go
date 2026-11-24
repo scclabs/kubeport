@@ -141,6 +141,7 @@ var validPricingMetrics = map[string]bool{
 	"registry-gib":     true,
 	"object-gib":       true,
 	"sandbox-second":   true,
+	"gateway-hour":     true,
 }
 
 // v1Pricing serves GET and POST on /v1/pricing and /api/v1/pricing.
@@ -250,7 +251,7 @@ func (s *Server) upsertSpecPrice(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validPricingMetrics[req.Metric] {
 		writeErr(w, api.BadRequest("unsupported metric "+req.Metric,
-			"supported metrics: gpu-hour, cpu-hour, storage-gib-hour, registry-gib, object-gib, sandbox-second"))
+			"supported metrics: gpu-hour, cpu-hour, storage-gib-hour, registry-gib, object-gib, sandbox-second, gateway-hour"))
 		return
 	}
 	req.UnitPrice = strings.TrimSpace(req.UnitPrice)

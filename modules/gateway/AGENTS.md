@@ -23,19 +23,20 @@ modules/gateway/
 
 ## Dependencies
 
-apis/gateway, apis/devbox; Kubernetes `networking.k8s.io/v1/NetworkPolicy`; Kubernetes Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; optional `cilium.io/v2/CiliumNetworkPolicy`; optional Envoy Gateway `gateway.envoyproxy.io/v1alpha1/SecurityPolicy` (all detected via `RESTMapper`)
+apis/gateway, apis/workspace (read only: `Workspace.spec.network` and `Workspace.spec.quota.maxDedicatedGateways`), apis/devbox; Kubernetes `networking.k8s.io/v1/NetworkPolicy`; Kubernetes Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; optional `cilium.io/v2/CiliumNetworkPolicy`; optional Envoy Gateway `gateway.envoyproxy.io/v1alpha1/{SecurityPolicy,ClientTrafficPolicy}` (all detected via `RESTMapper`)
 
 ## Contract
 
 - Owns `SSHGateway`, `SSHRoute`, `HTTPGateway`, `GatewayRoute`, `NetworkAccessPolicy`.
-- Emits the SSH entry `Service` (`externalTrafficPolicy: Local` by default + optional `loadBalancerSourceRanges`) and `kp-ssh-gateway-acl` ConfigMap (`acl.json`), plus the resolved host/port and effective client-IP ACLs an `SSHRoute` reports. `kpctl devbox forward` and the console's terminal both dial that status rather than a Service they compute.
-- Reconciles `HTTPGateway` and workspace-scoped `GatewayRoute` (`kp-route-<name>` `HTTPRoute` + optional Envoy Gateway `SecurityPolicy` for client-IP CIDR ACLs, JWT, and extAuth) exclusively via Kubernetes Gateway API (Kubernetes `Ingress` is not supported), detecting Gateway API and Envoy Gateway CRDs via `RESTMapper` so clusters without them report `Pending`/degraded cleanly.
-- Compiles all active `NetworkAccessPolicy` objects in a workspace namespace using a single-policy multi-target model:
-  - L3/L4/L7 Pod plane: prefers `cilium.io/v2/CiliumNetworkPolicy` (with native `toFQDNs` + DNS proxy on port 53, port-scoped `egressDeny`/`ingressDeny`, and cloud metadata `169.254.169.254/32` guard) when Cilium CRDs are installed, falling back to at most two standard `NetworkPolicy` objects (`kp-ws-netacl-egress`, `kp-ws-netacl-ingress`) with honest degraded conditions (`PortBlocklistRequiresCilium`, `DomainsRequireCilium`, `PartiallyEnforced`).
-  - Preserves intra-workspace pod traffic, CoreDNS, `kubeport-system`, and all registered `HTTPGateway`/`SSHGateway` data-plane peers on ingress; excludes sandbox pods (`kubeport.scclabs.dev/workload-kind=sandbox`) on egress.
-  - L7/L4 Gateway plane: projects workspace `Ingress`/`Both` CIDRs (with `scope: All|Gateway`, intersected with route-level `allowedCIDRs`/`deniedCIDRs`) onto `GatewayRoute` (`HTTPRoute` + Envoy `SecurityPolicy`) and `SSHRoute`/`SSHGateway` (`kp-ssh-gateway-acl`).
+- Supports **Shared** (multi-tenant cluster default, free) and **Dedicated** (single-workspace billable via `metering` `gateway-hour`, capped by `Workspace.spec.quota.maxDedicatedGateways`) tenancy modes for both `HTTPGateway` and `SSHGateway`.
+- Emits per-gateway SSH entry `Service` (`externalTrafficPolicy: Local` by default; `LoadBalancerSourceRanges` automatically narrowed to workspace ingress allowlist on Dedicated gateways) and `acl.json` ConfigMap (consumed by `pkg/sshacl` with PROXY protocol v1/v2 & hot-reload support), plus per-gateway port allocation and effective client-IP ACLs on `SSHRoute`.
+- Reconciles `HTTPGateway` (`Gateway` + optional Envoy `ClientTrafficPolicy` for `trustedProxyHops`/`proxyProtocol`) and workspace-scoped `GatewayRoute` (`kp-route-<name>` `HTTPRoute` + optional Envoy `SecurityPolicy` for client-IP CIDR ACLs, JWT, and extAuth) exclusively via Kubernetes Gateway API (Kubernetes `Ingress` is not supported). Dedicated `HTTPGateway` restricts `allowedRoutes` strictly to its owning workspace namespace.
+- Compiles `Workspace.spec.network` (`egressMode: AllowAll|Allowlist|Blocklist|DenyAll`, `isolateCrossWorkspace` default `true`, `gatewayAccessMode: Shared|Dedicated`, ingress client-IP CIDRs) merged with active `NetworkAccessPolicy` CRs using a single-policy multi-target model:
+  - L3/L4/L7 Pod plane: prefers `cilium.io/v2/CiliumNetworkPolicy` (default `AllowAll` with bidirectional cross-workspace `egressDeny` + cloud metadata `169.254.169.254/32` guard, native `toFQDNs` + DNS proxy on port 53, port-scoped `egressDeny`/`ingressDeny`, and `DenyAll` air-gapped egress), falling back to standard `NetworkPolicy` with honest degraded conditions.
+  - Preserves intra-workspace pod traffic, CoreDNS, `kubeport-system` KubePort pods, and only authorized `HTTPGateway`/`SSHGateway` peers (Dedicated gateways are isolated to their owning workspace; workspaces in `gatewayAccessMode=Dedicated` exclude Shared gateways).
+  - L7/L4 Gateway plane: projects `Workspace.spec.network` + `NetworkAccessPolicy` ingress CIDRs (intersected with route overrides) onto `GatewayRoute` (`HTTPRoute` + Envoy `SecurityPolicy`) and `SSHRoute`/`SSHGateway` (`acl.json` + Dedicated `LoadBalancerSourceRanges`).
 - Routing is data, not code: adding a route is a CR, so the gateway holds no per-box configuration and a crash loses nothing.
-- Reads outside its own kinds: the pods a route points at, the `Service`/`ConfigMap` it owns, and the `Gateway`, `HTTPRoute`, `SecurityPolicy`, `CiliumNetworkPolicy`, and `NetworkPolicy` objects it materializes.
+- Reads outside its own kinds: `Workspace` (`spec.network` & `spec.quota`), the pods a route points at, the `Service`/`ConfigMap` it owns, and the `Gateway`, `HTTPRoute`, `SecurityPolicy`, `ClientTrafficPolicy`, `CiliumNetworkPolicy`, and `NetworkPolicy` objects it materializes.
 
 ## Tests
 

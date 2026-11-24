@@ -479,10 +479,32 @@ func TestGatewayAndNetworkAccessPolicyRBAC(t *testing.T) {
 
 	baseWS := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
 	np := BaselineIngressNetworkPolicy(baseWS, "team-a")
-	if np.Name != BaselineIngressNetworkPolicyName || np.Namespace != "team-a" {
-		t.Fatalf("unexpected baseline networkpolicy identity: %s/%s", np.Namespace, np.Name)
+	if np == nil || np.Name != BaselineIngressNetworkPolicyName || np.Namespace != "team-a" {
+		t.Fatalf("unexpected baseline networkpolicy identity: %+v", np)
 	}
-	if len(np.Spec.Ingress) != 3 {
-		t.Fatalf("baseline ingress rules = %d, want 3 (intra-ws, kubeport-system, gateway data-plane)", len(np.Spec.Ingress))
+	if len(np.Spec.Ingress) != 4 {
+		t.Fatalf("baseline ingress rules (Shared mode) = %d, want 4 (intra-ws, kubeport-system, dedicated self, shared data-plane)", len(np.Spec.Ingress))
+	}
+
+	dedWS := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-b"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			Network: &workspacev1alpha1.WorkspaceNetworkSpec{GatewayAccessMode: "Dedicated"},
+		},
+	}
+	dedNP := BaselineIngressNetworkPolicy(dedWS, "team-b")
+	if dedNP == nil || len(dedNP.Spec.Ingress) != 3 {
+		t.Fatalf("baseline ingress rules (Dedicated mode) = %d, want 3 (no shared data-plane)", len(dedNP.Spec.Ingress))
+	}
+
+	disabled := false
+	openWS := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-c"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			Network: &workspacev1alpha1.WorkspaceNetworkSpec{IsolateCrossWorkspace: &disabled},
+		},
+	}
+	if got := BaselineIngressNetworkPolicy(openWS, "team-c"); got != nil {
+		t.Fatalf("expected nil baseline networkpolicy when isolateCrossWorkspace=false, got %+v", got)
 	}
 }

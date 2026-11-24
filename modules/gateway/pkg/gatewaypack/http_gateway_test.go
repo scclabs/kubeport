@@ -23,6 +23,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
 func TestValidateHTTPGateway(t *testing.T) {
@@ -194,5 +195,89 @@ func TestResolveGatewayRouteAndBuilders(t *testing.T) {
 		Spec:       gatewayv1alpha1.GatewayRouteSpec{Workspace: "team-a", TargetName: "svc"},
 	}, nil, nil); err == nil {
 		t.Fatal("expected missing host error when no BaseDomain")
+	}
+}
+
+func TestDedicatedHTTPGatewayAndClientTrafficPolicy(t *testing.T) {
+	// Dedicated requires workspace; Shared forbids workspace.
+	if err := ValidateHTTPGateway(&gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-ded"},
+		Spec:       gatewayv1alpha1.HTTPGatewaySpec{TenancyMode: gatewayv1alpha1.TenancyModeDedicated, GatewayClassName: "eg"},
+	}); err == nil {
+		t.Fatal("expected error when Dedicated HTTPGateway omits spec.workspace")
+	}
+	if err := ValidateHTTPGateway(&gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-shared"},
+		Spec:       gatewayv1alpha1.HTTPGatewaySpec{TenancyMode: gatewayv1alpha1.TenancyModeShared, Workspace: "team-a", GatewayClassName: "eg"},
+	}); err == nil {
+		t.Fatal("expected error when Shared HTTPGateway sets spec.workspace")
+	}
+
+	dedGW := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a-gw"},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			TenancyMode:      gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:        "team-a",
+			Tier:             "dedicated-http-pro",
+			GatewayClassName: "eg",
+			BaseDomain:       "team-a.example.com",
+			TrustedProxyHops: 2,
+			ProxyProtocol:    true,
+		},
+	}
+	if err := ValidateHTTPGateway(dedGW); err != nil {
+		t.Fatalf("ValidateHTTPGateway dedicated: %v", err)
+	}
+	gwObj := BuildGatewayObject(dedGW)
+	if gwObj.GetNamespace() != "team-a" {
+		t.Fatalf("dedicated Gateway namespace = %q, want team-a", gwObj.GetNamespace())
+	}
+	if gwObj.GetLabels()[wellknown.LabelGatewayTenancy] != wellknown.GatewayTenancyDedicated ||
+		gwObj.GetLabels()[wellknown.LabelGatewayWorkspace] != "team-a" {
+		t.Fatalf("unexpected dedicated Gateway labels: %+v", gwObj.GetLabels())
+	}
+	listeners, _, _ := unstructured.NestedSlice(gwObj.Object, "spec", "listeners")
+	from, _, _ := unstructured.NestedString(listeners[0].(map[string]any), "allowedRoutes", "namespaces", "from")
+	if from != "Same" {
+		t.Fatalf("dedicated Gateway listener allowedRoutes.namespaces.from = %q, want Same", from)
+	}
+
+	ctp := BuildEnvoyClientTrafficPolicy(dedGW)
+	if ctp == nil || ctp.GroupVersionKind() != EnvoyClientTrafficPolicyGVK {
+		t.Fatalf("expected Envoy ClientTrafficPolicy, got %+v", ctp)
+	}
+	hops, _, _ := unstructured.NestedInt64(ctp.Object, "spec", "clientIPDetection", "xForwardedFor", "numTrustedHops")
+	pp, _, _ := unstructured.NestedBool(ctp.Object, "spec", "enableProxyProtocol")
+	if hops != 2 || !pp {
+		t.Fatalf("unexpected ClientTrafficPolicy spec: hops=%d pp=%v", hops, pp)
+	}
+
+	// Workspace requiring Dedicated rejects a Shared gateway.
+	wsDed := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			Network: &workspacev1alpha1.WorkspaceNetworkSpec{
+				GatewayAccessMode: gatewayv1alpha1.TenancyModeDedicated,
+				IngressAllowCIDRs: []string{"10.20.0.0/16"},
+			},
+		},
+	}
+	sharedGW := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec:       gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "eg", BaseDomain: "shared.example.com"},
+	}
+	route := &gatewayv1alpha1.GatewayRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "team-a"},
+		Spec:       gatewayv1alpha1.GatewayRouteSpec{Workspace: "team-a", TargetName: "svc"},
+	}
+	if _, err := ResolveGatewayRouteForWorkspace(route, sharedGW, wsDed, nil); err == nil {
+		t.Fatal("expected Dedicated-only workspace to reject Shared HTTPGateway")
+	}
+	res, err := ResolveGatewayRouteForWorkspace(route, dedGW, wsDed, nil)
+	if err != nil {
+		t.Fatalf("ResolveGatewayRouteForWorkspace dedicated: %v", err)
+	}
+	if !slices.Equal(res.ClientIPPolicy.AllowCIDRs, []string{"10.20.0.0/16"}) {
+		t.Fatalf("expected Workspace.spec.network ingress allowlist merged into route, got %+v", res.ClientIPPolicy)
 	}
 }

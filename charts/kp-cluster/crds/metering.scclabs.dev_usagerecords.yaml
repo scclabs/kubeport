@@ -88,6 +88,7 @@ spec:
                 - registry-gib
                 - object-gib
                 - sandbox-second
+                - gateway-hour
                 type: string
               quantity:
                 description: Quantity is the metric amount as a decimal string, e.g.

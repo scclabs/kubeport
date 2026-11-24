@@ -26,11 +26,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	meteringv1alpha1 "github.com/scclabs/kubeport/apis/metering/v1alpha1"
 	sandboxv1alpha1 "github.com/scclabs/kubeport/apis/sandbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -393,9 +395,17 @@ func (c *Collector) observe(ctx context.Context, now time.Time) ([]meteringpack.
 	if err := c.Client.List(ctx, &sandboxes); err != nil {
 		return nil, nil, fmt.Errorf("list sandbox claims: %w", err)
 	}
+	var httpGateways gatewayv1alpha1.HTTPGatewayList
+	if err := c.Client.List(ctx, &httpGateways); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return nil, nil, fmt.Errorf("list http gateways: %w", err)
+	}
+	var sshGateways gatewayv1alpha1.SSHGatewayList
+	if err := c.Client.List(ctx, &sshGateways); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return nil, nil, fmt.Errorf("list ssh gateways: %w", err)
+	}
 
 	touched := map[string]struct{}{}
-	obs := make([]meteringpack.Observation, 0, len(pods.Items)*2+len(claims.Items)+len(sandboxes.Items))
+	obs := make([]meteringpack.Observation, 0, len(pods.Items)*2+len(claims.Items)+len(sandboxes.Items)+len(httpGateways.Items)+len(sshGateways.Items))
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		for _, metric := range []meteringv1alpha1.UsageMetric{
@@ -418,6 +428,18 @@ func (c *Collector) observe(ctx context.Context, now time.Time) ([]meteringpack.
 	}
 	for i := range sandboxes.Items {
 		if o := claimObservation(&sandboxes.Items[i], now); !o.Subject.Empty() {
+			touched[o.Subject.Workspace] = struct{}{}
+			obs = append(obs, o)
+		}
+	}
+	for i := range httpGateways.Items {
+		if o := httpGatewayObservation(&httpGateways.Items[i], now); !o.Subject.Empty() {
+			touched[o.Subject.Workspace] = struct{}{}
+			obs = append(obs, o)
+		}
+	}
+	for i := range sshGateways.Items {
+		if o := sshGatewayObservation(&sshGateways.Items[i], now); !o.Subject.Empty() {
 			touched[o.Subject.Workspace] = struct{}{}
 			obs = append(obs, o)
 		}

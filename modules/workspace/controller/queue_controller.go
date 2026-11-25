@@ -118,7 +118,8 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, r.writeStatus(ctx, &q, base)
 	}
 
-	if !r.kueueInstalled() {
+	kv, kerr := tenancy.ResolveVersions(r.RESTMapper)
+	if kerr != nil {
 		// Kueue is optional: the platform chart may be installed with the
 		// built-in scheduler instead. Record it and stop retrying rather than
 		// erroring on every resync.
@@ -127,7 +128,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			Type:               condProjected,
 			Status:             metav1.ConditionFalse,
 			Reason:             "KueueNotInstalled",
-			Message:            "kueue.x-k8s.io/v1beta1 is not served by this cluster; queues are recorded but not projected",
+			Message:            kerr.Error() + "; queues are recorded but not projected",
 			ObservedGeneration: q.Generation,
 		})
 		q.Status.ObservedGeneration = q.Generation
@@ -188,28 +189,26 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if q.Spec.ResourcePool != "" {
 		flavor = q.Spec.ResourcePool
 	}
-	if r.hasKind(tenancy.ResourceFlavorGVK) {
-		var nodeLabels map[string]string
-		if poolObj != nil {
-			nodeLabels = poolObj.Spec.NodeSelector
-		}
-		rf := tenancy.ResourceFlavor(flavor, q.Spec.ResourcePool, nodeLabels)
-		if _, err := r.applyUnstructured(ctx, rf); err != nil {
-			return ctrl.Result{}, err
-		}
+	var nodeLabels map[string]string
+	if poolObj != nil {
+		nodeLabels = poolObj.Spec.NodeSelector
+	}
+	rf := tenancy.ResourceFlavor(kv.ResourceFlavor, flavor, q.Spec.ResourcePool, nodeLabels)
+	if _, err := r.applyUnstructured(ctx, rf); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	qProj := q
 	if qProj.Spec.Workspace == "" {
 		qProj.Spec.Workspace = wsName
 	}
-	cq := tenancy.ClusterQueueWithCohort(&qProj, q.Name, flavor, cohort, cohortLabel)
+	cq := tenancy.ClusterQueueWithCohort(kv.ClusterQueue, &qProj, q.Name, flavor, cohort, cohortLabel)
 	liveCQ, err := r.applyUnstructured(ctx, cq)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	lq := tenancy.LocalQueue(&qProj, q.Namespace)
+	lq := tenancy.LocalQueue(kv.LocalQueue, &qProj, q.Namespace)
 	if _, err := r.applyUnstructured(ctx, lq); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -228,20 +227,6 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		ObservedGeneration: q.Generation,
 	})
 	return ctrl.Result{}, r.writeStatus(ctx, &q, base)
-}
-
-// hasKind reports whether a specific Kueue GVK is served by the cluster.
-func (r *QueueReconciler) hasKind(gvk schema.GroupVersionKind) bool {
-	if r.RESTMapper == nil {
-		return false
-	}
-	_, err := r.RESTMapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-	return err == nil
-}
-
-// kueueInstalled reports whether the Kueue CRDs are served.
-func (r *QueueReconciler) kueueInstalled() bool {
-	return r.hasKind(tenancy.ClusterQueueGVK)
 }
 
 // applyUnstructured creates or updates the spec/metadata of an unstructured object
@@ -284,13 +269,13 @@ func (r *QueueReconciler) applyUnstructured(ctx context.Context, obj *unstructur
 
 // cleanup deletes the derived Kueue objects when the Queue goes away.
 func (r *QueueReconciler) cleanup(ctx context.Context, q *workspacev1alpha1.Queue) error {
-	if r.kueueInstalled() {
+	if kv, err := tenancy.ResolveVersions(r.RESTMapper); err == nil {
 		for _, ref := range []struct {
 			gvk schema.GroupVersionKind
 			key client.ObjectKey
 		}{
-			{tenancy.LocalQueueGVK, client.ObjectKey{Namespace: q.Namespace, Name: q.Name}},
-			{tenancy.ClusterQueueGVK, client.ObjectKey{Name: tenancy.ClusterQueueName(q.Namespace, q.Name)}},
+			{kv.LocalQueue, client.ObjectKey{Namespace: q.Namespace, Name: q.Name}},
+			{kv.ClusterQueue, client.ObjectKey{Name: tenancy.ClusterQueueName(q.Namespace, q.Name)}},
 		} {
 			obj := &unstructured.Unstructured{}
 			obj.SetGroupVersionKind(ref.gvk)

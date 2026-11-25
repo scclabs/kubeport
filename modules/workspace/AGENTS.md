@@ -41,7 +41,7 @@ kind exists.
 
 ## Dependencies
 
-apis/workspace; Kueue ClusterQueue/LocalQueue; the namespace it creates
+apis/workspace; Kueue ClusterQueue/LocalQueue/ResourceFlavor (API version resolved at runtime against the cluster, see `tenancy.ResolveVersions`); the namespace it creates
 
 ## Contract
 

@@ -150,10 +150,10 @@ func TestQueueRejectsCrossTenantWorkspace(t *testing.T) {
 
 func TestQueueFinalizerLifecycle(t *testing.T) {
 	s := workspaceTestScheme(t)
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta1"}})
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}, meta.RESTScopeRoot)
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ResourceFlavor"}, meta.RESTScopeRoot)
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
 
 	q := &workspacev1alpha1.Queue{
 		ObjectMeta: metav1.ObjectMeta{Name: "q1", Namespace: "acme"},
@@ -314,10 +314,10 @@ func TestDedicatedPoolRequiresNodeSelectorAndSyncsTaintsWithFinalizer(t *testing
 
 func TestQueueRejectsUnauthorizedDedicatedPool(t *testing.T) {
 	s := workspaceTestScheme(t)
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta1"}})
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}, meta.RESTScopeRoot)
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ResourceFlavor"}, meta.RESTScopeRoot)
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
+	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
 
 	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
 	pool := &workspacev1alpha1.ResourcePool{
@@ -348,10 +348,10 @@ func TestQueueRejectsUnauthorizedDedicatedPool(t *testing.T) {
 
 func TestQueueMaterializesResourceFlavorAndSyncsStatusAndSSHKeyDefaults(t *testing.T) {
 	s := workspaceTestScheme(t)
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta1"}})
-	mapper.Add(tenancy.ResourceFlavorGVK, meta.RESTScopeRoot)
-	mapper.Add(tenancy.ClusterQueueGVK, meta.RESTScopeRoot)
-	mapper.Add(tenancy.LocalQueueGVK, meta.RESTScopeNamespace)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
+	mapper.Add(tenancy.VersionsFor("v1beta2").ResourceFlavor, meta.RESTScopeRoot)
+	mapper.Add(tenancy.VersionsFor("v1beta2").ClusterQueue, meta.RESTScopeRoot)
+	mapper.Add(tenancy.VersionsFor("v1beta2").LocalQueue, meta.RESTScopeNamespace)
 
 	pool := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "h100"},
@@ -368,7 +368,7 @@ func TestQueueMaterializesResourceFlavorAndSyncsStatusAndSSHKeyDefaults(t *testi
 		t.Fatalf("Queue Reconcile 1: %v", err)
 	}
 	var rf unstructured.Unstructured
-	rf.SetGroupVersionKind(tenancy.ResourceFlavorGVK)
+	rf.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ResourceFlavor)
 	if err := c.Get(t.Context(), client.ObjectKey{Name: "h100"}, &rf); err != nil {
 		t.Fatalf("expected ResourceFlavor h100: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestQueueMaterializesResourceFlavorAndSyncsStatusAndSSHKeyDefaults(t *testi
 	// Populate ClusterQueue status and re-reconcile: ResourceFlavor should not be updated,
 	// while Queue.Status reflects RunningJobs / PendingJobs / AdmittedGPU / State.
 	var cq unstructured.Unstructured
-	cq.SetGroupVersionKind(tenancy.ClusterQueueGVK)
+	cq.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ClusterQueue)
 	if err := c.Get(t.Context(), client.ObjectKey{Name: "acme-q-train"}, &cq); err != nil {
 		t.Fatalf("get ClusterQueue: %v", err)
 	}

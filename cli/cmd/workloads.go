@@ -38,10 +38,47 @@ func NewTrainCommand(a *ui.Attributes) *cobra.Command {
 		simpleList(a, "trainjobs", "", "List training jobs with workers and phase"),
 		newWorkloadAction(a, "trainjobs", "get"),
 		newLogsCommand(a, "trainjobs", "Stream training job logs"),
+		newTrainExec(a),
 		newWorkloadAction(a, "trainjobs", "stop"),
 		newTrainGroupCommand(a),
 		newBenchmark(a),
 	)
+	return c
+}
+
+// newTrainExec builds `kpctl train exec`: one command, inside one worker rank,
+// with stdout, stderr and the remote exit code coming back as JSON.
+//
+// The command exits 0 when the call itself succeeded, even when the remote
+// command failed -- the remote exit code is in the result, and conflating the
+// two would make a job-side failure look like a kpctl-side one. There is no
+// TTY and no stdin (that is the SSH gateway's job), and the rank is resolved
+// server-side, so a pod name is never accepted in place of a rank.
+func newTrainExec(a *ui.Attributes) *cobra.Command {
+	var rank int32
+	c := &cobra.Command{
+		Use:   "exec JOB -- COMMAND...",
+		Short: "Run one command inside a worker rank of a running training job",
+		Long: `Run one command inside one worker rank of a running TrainJob.
+
+The rank defaults to 0, the rendezvous rank; --rank picks another. A stuck job
+is exactly the case this is for: its logs can show that it hangs, but only a
+command aimed at one rank can say which rank is stuck and on what.`,
+		Args: cobra.MinimumNArgs(2),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			var out any
+			body := map[string]any{"command": args[1:], "rank": rank}
+			if err := cl.Post(cmd.Context(), "/api/v1/trainjobs/"+url.PathEscape(args[0])+":exec", body, &out); err != nil {
+				return err
+			}
+			return emit(a, out)
+		}),
+	}
+	c.Flags().Int32Var(&rank, "rank", 0, "worker rank to run in (0 is the rendezvous rank)")
 	return c
 }
 

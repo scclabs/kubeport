@@ -111,7 +111,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-08** | 自定义任务 | 训练硬件故障自动剔除疑似坏节点并续训 | ✅ **L1 原生直供** | `TrainJob` 控制器已完整实现 `maxRetries` + `status.suspectedBadNodes` + `ExcludeNodesAffinity` 自动重调度续训 |
 | **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` 失败策略 + `spec.maxParallelism` 成员滑窗 + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现 |
 | **A-10** | 自定义任务 | 交换机/机架拓扑感知调度（`MLP_RACK_TOPO_FILE`） | 🔴 **L1 暂未提供** | Layer 1 尚未集成网络拓扑感知插件（如 Volcano NetworkTopology / TAS），无法自动注入机架拓扑文件 |
-| **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | Layer 1 尚无托管 TensorBoard Sidecar/CRD，且 `kp-apiserver` 未实现 `:dumpStacks`（`py-spy` 并发堆栈采集）动作 |
+| **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | Layer 1 尚无托管 TensorBoard Sidecar/CRD，且 `kp-apiserver` 未实现 `:dumpStacks`（`py-spy` 并发堆栈采集）动作；rank 级 `POST .../trainjobs/{name}:exec` 已提供（单 rank 执行一条命令），缺的是「一次调用并发采集全部 rank 并聚类」这一步 |
 | **A-12** | 在线服务 | 单机与多机分布式大参数推理部署（LWS） | ✅ **L1 原生直供** | `InferService` CRD 原生支持单机 Deployment 与多机 `LeaderWorkerSet`（`distributed.workers/parallelism/TP/PP/rdma`） |
 | **A-13** | 在线服务 | 手动扩缩容（含缩至 0）、优雅退出与滚动升级 | ✅ **L1 原生直供** | 支持 `POST .../inferservices/{id}:scale`（支持 `replicas=0`）、`:pause`/`:unpause`、`:rollout` 与 `RollingUpdate`（`maxUnavailable` / `drainSeconds`） |
 | **A-14** | 在线服务 | 金丝雀按比例切流 / 弹性伸缩（HPA/KEDA）/ 定时启停 | 🟡 **L1 定时已实现 · 其余预留** | L1 `InferService` 控制器已内置 `Schedule` 5 段 Cron 定时缩零（`inferpack.ShouldScaleDown`）；`Canary` 双后端切流、`Autoscaling` 指标采集（除 `replicas==0` 恢复读 `minReplicas` 外）与 `ManualBatch` 仍为 `types.go` 预留字段 |
@@ -186,7 +186,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 2. **精确 `:action` 动词清单（`apiserver/kindapi.go`）**：
    - 生命周期与控制：`:stop`、`:suspend`、`:freeze`、`:start`、`:resume`、`:unsuspend`、`:unfreeze`、`:pause`、`:unpause`；
    - 弹性与变更：`:scale`、`:rollout`、`:resize`、`:release`、`:enable`、`:disable`、`:commitImage`（仅 `DevBox`）；
-   - 只读与交互：`:logs`（所有负载及 `ImageBuild`），以及 `SandboxClaim` 专属的 `:exec` / `:upload` / `:download`；
+   - 只读与交互：`:logs`（所有负载及 `ImageBuild`）、`TrainJob` 的 `:exec`（进指定 rank 执行一条命令，请求体 `{"command":[...],"rank":N}`，无 TTY/stdin），以及 `SandboxClaim` 专属的 `:exec` / `:upload` / `:download`；
 3. **关键非集合专用路由**：
    - 实时离散库存：`GET /v1/inventory`（集群概览：`GET /v1/overview`）；
    - 免开机卷文件代理（注意前缀为 `/api/v1` 而非 `/v1`）：`GET /api/v1/volumes/{volume}/fs/ls`、`GET /api/v1/volumes/{volume}/fs/cat`、`PUT|POST /api/v1/volumes/{volume}/fs/put`；

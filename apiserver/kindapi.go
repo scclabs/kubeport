@@ -162,6 +162,8 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		writeJSON(w, http.StatusOK, obj)
 	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "SandboxClaim":
 		s.execSandbox(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "TrainJob":
+		s.execTrainJob(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && action == "upload" && kind.Kind == "SandboxClaim":
 		s.uploadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodGet && action == "download" && kind.Kind == "SandboxClaim":
@@ -673,11 +675,11 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 	case "disable":
 		spec["disabled"] = true
 	case "exec":
-		// SandboxClaim :exec is handled before this switch (apiserver/exec.go); any
-		// other kind has no command surface.
+		// SandboxClaim and TrainJob :exec are handled before this switch
+		// (apiserver/exec.go); any other kind has no command surface.
 		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
-			Message: "exec is only available on a sandbox claim",
-			Hint:    "only sandbox claims can be exec'd; use the SSH gateway for devboxes"}
+			Message: "exec is only available on a sandbox claim or a TrainJob rank",
+			Hint:    "use `kpctl train exec` for a training job rank; use the SSH gateway for devboxes"}
 	case "upload", "download":
 		// Handled before this switch for a sandbox claim (apiserver/sandboxxfer.go).
 		// Any other kind reaching here is a misuse of the patch surface.

@@ -68,7 +68,7 @@ httpapi.go        handler adapters wired into http_table.go
 kindapi.go        generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI, enforceSSHKeyOwner
 apply.go          server-side apply (strips status/server metadata; Platform Admin for create & ResourcePool, sanitized workspace admin updates)
 stream.go         pod log resolution and streaming
-exec.go           exec/attach attachment
+exec.go           exec into a sandbox claim, or into one TrainJob rank resolved by job+rank labels
 sandboxxfer.go    tar-over-exec file transfer for sandbox claims (:upload, :download)
 files.go          the volume file relay to the per-workspace kp-fileagent (service proxy)
 remote.go         per-caller scoped dynamic client over local rest.Config

@@ -122,4 +122,4 @@ spec:
 }
 ```
 
-智能体可组合调用内置 MCP 工具：`kp_cluster_list`、`kp_instancetype_list`、`kp_devbox_create`、`kp_image_build`、`kp_train_submit`、`kp_rl_submit`、`kp_sandbox_claim`、`kp_sandbox_exec`、`kp_logs` 与 `kp_schema`，自主完成从容量探测、镜像构建、作业提交到日志排查的全闭环操作。
+智能体可组合调用内置 MCP 工具：`kp_cluster_list`、`kp_instancetype_list`、`kp_devbox_create`、`kp_image_build`、`kp_train_submit`、`kp_train_exec`、`kp_rl_submit`、`kp_sandbox_claim`、`kp_sandbox_exec`、`kp_logs` 与 `kp_schema`，自主完成从容量探测、镜像构建、作业提交到日志排查的全闭环操作。

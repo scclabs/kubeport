@@ -25,9 +25,9 @@ spec:
     - jsonPath: .status.currentStep
       name: Step
       type: integer
-    - jsonPath: .status.bestThroughput
-      name: Throughput
-      type: string
+    - jsonPath: .status.bestMetric.metric.value
+      name: Metric
+      type: number
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -133,8 +133,49 @@ spec:
             description: BenchmarkSuiteStatus reports the ladder progress and the
               best result.
             properties:
-              bestThroughput:
-                type: string
+              bestMetric:
+                description: |-
+                  BestMetric is the highest value measured so far, and the workers that
+                  reached it. It is a whole result rather than a bare value because a
+                  number without its worker count and unit answers no question: 312 GB/s
+                  at 8 workers and at 256 are different findings.
+                properties:
+                  metric:
+                    description: |-
+                      Metric is what the step measured. It is absent when the step ran and
+                      reported nothing, which is why Passed is false then: a benchmark that
+                      produced no number did not pass, it merely finished.
+                    properties:
+                      name:
+                        description: Name identifies the measurement, e.g. bus-bandwidth.
+                        type: string
+                      unit:
+                        description: Unit is the unit Value is expressed in, e.g.
+                          GB/s.
+                        type: string
+                      value:
+                        description: Value is the measurement, expressed in Unit.
+                        type: number
+                    required:
+                    - name
+                    - value
+                    type: object
+                  passed:
+                    description: Passed indicates the step met its correctness/latency
+                      gate.
+                    type: boolean
+                  scalingEfficiency:
+                    description: ScalingEfficiency is the efficiency versus the first
+                      step, e.g. "0.92".
+                    type: string
+                  workers:
+                    description: Workers is the step's worker count.
+                    format: int32
+                    type: integer
+                required:
+                - passed
+                - workers
+                type: object
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -206,6 +247,26 @@ spec:
                 items:
                   description: BenchmarkResult is one ladder step's outcome.
                   properties:
+                    metric:
+                      description: |-
+                        Metric is what the step measured. It is absent when the step ran and
+                        reported nothing, which is why Passed is false then: a benchmark that
+                        produced no number did not pass, it merely finished.
+                      properties:
+                        name:
+                          description: Name identifies the measurement, e.g. bus-bandwidth.
+                          type: string
+                        unit:
+                          description: Unit is the unit Value is expressed in, e.g.
+                            GB/s.
+                          type: string
+                        value:
+                          description: Value is the measurement, expressed in Unit.
+                          type: number
+                      required:
+                      - name
+                      - value
+                      type: object
                     passed:
                       description: Passed indicates the step met its correctness/latency
                         gate.
@@ -213,9 +274,6 @@ spec:
                     scalingEfficiency:
                       description: ScalingEfficiency is the efficiency versus the
                         first step, e.g. "0.92".
-                      type: string
-                    throughput:
-                      description: Throughput is the reported metric, e.g. "312 TFLOPS/GPU".
                       type: string
                     workers:
                       description: Workers is the step's worker count.

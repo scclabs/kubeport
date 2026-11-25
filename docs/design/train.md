@@ -76,6 +76,8 @@ modules/train/
 | `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点与最新 Checkpoint 路径 |
 | `TrainJobGroup.spec.mode` | `Enum=Sequential;Parallel` | 默认 `Sequential` | 结合 `jobs[]` 与 `sweep{envKeys,values}` 笛卡尔积批量运行成员作业 |
 | `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds`、Spot `preemptible`，以及可选 `queue`（下发给每个阶梯步的子 `TrainJob`，使其按 Kueue 队列整体准入并计入配额） |
+| `status.metrics[]` | `[]TrainMetric`（`name` / `value`（`number`）/ `unit`） | 控制器在作业转 `Succeeded` 的那一次调谐中回填 | 测量通道：负载自身输出是第三方二进制唯一的报告途径，控制器在计算 `Succeeded` 的同一次调谐内读取容器 `terminationMessage` 与最多 3 个 rank 的日志尾部并解析出数值（`Avg bus bandwidth` 页脚或 `{"metric":{...}}`），随后该终态作业不再被调谐 |
+| `BenchmarkSuite.status.results[].metric` / `bestMetric` | `*TrainMetric` / `*BenchmarkResult` | 校验步骤通过与否 | 阶梯以「是否产出数值」判定步骤通过（无测量即 `passed: false`），`bestMetric` 记录数值最高的一步及其 `workers`（`312 GB/s` 出现在 8 卡还是 256 卡是不同结论）；`ScalingEfficiency` 仍未计算 |
 
 ## 4. 核心控制面与数据面机制详解
 

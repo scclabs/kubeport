@@ -276,6 +276,43 @@ spec:
               masterAddr:
                 description: MasterAddr is the rendezvous address for the launcher.
                 type: string
+              metrics:
+                description: |-
+                  Metrics are the numbers the workload reported about itself, read out of
+                  its own output when the run succeeded.
+
+                  The payload is a third-party binary — nccl-tests, or whatever the image
+                  runs — so there is no field for it to write and no API for it to call.
+                  Its output is the only channel it has, and this is that channel typed:
+                  a benchmark whose number lives only in a log is a benchmark nobody can
+                  compare. Empty means the run finished without reporting anything, which
+                  is not the same as reporting zero.
+                items:
+                  description: |-
+                    TrainMetric is one number a workload measured about itself.
+
+                    It is a value, not a formatted string, because a formatted string cannot be
+                    compared across ladder steps — which is the entire point of a ladder — and
+                    because the unit is then unverifiable: "312.45" and "312 TFLOPS/GPU" are the
+                    same field today and mean different things.
+                  properties:
+                    name:
+                      description: Name identifies the measurement, e.g. bus-bandwidth.
+                      type: string
+                    unit:
+                      description: Unit is the unit Value is expressed in, e.g. GB/s.
+                      type: string
+                    value:
+                      description: Value is the measurement, expressed in Unit.
+                      type: number
+                  required:
+                  - name
+                  - value
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               observedGeneration:
                 format: int64
                 type: integer

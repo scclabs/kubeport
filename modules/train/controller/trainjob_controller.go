@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -53,7 +55,22 @@ import (
 // priority preemption, and multi-node PodGroup all-or-nothing admission.
 type TrainJobReconciler struct {
 	client.Client
+	// Logs reads a worker pod's container log. It is injected so the controller
+	// does not need the REST config and so tests can fake a workload's output.
+	Logs PodLogReader
 }
+
+// PodLogReader reads a pod container's log tail.
+type PodLogReader func(ctx context.Context, namespace, pod, container string) (string, error)
+
+// measureAttempts bounds how many worker logs one success transition reads.
+//
+// Rank 0 is the pod that measures: nccl-tests prints its summary only on the
+// main process (its PRINT is guarded by is_main_thread, set from `proc == 0`)
+// and every launcher prints the same way, so the first read answers almost
+// always. The bound is there so a payload that reported on another rank is
+// still found without turning a 1024-worker success into 1024 log reads.
+const measureAttempts = 3
 
 // timeNow is time.Now behind a variable for tests.
 func timeNow() time.Time { return time.Now() }
@@ -346,6 +363,13 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			t := metav1.Now()
 			job.Status.CompletionTime = &t
 		}
+		// The numbers this run measured have to be read on the pass that first
+		// computes Succeeded: a terminal job is never reconciled again (see the
+		// guard above), so a number left behind in a worker's log is a number
+		// nobody will ever read.
+		if len(job.Status.Metrics) == 0 {
+			job.Status.Metrics = r.measure(ctx, workers)
+		}
 	case wellknown.PhaseFailed:
 		if job.Status.CompletionTime == nil {
 			t := metav1.Now()
@@ -589,6 +613,78 @@ func (r *TrainJobReconciler) listWorkers(ctx context.Context, job *trainv1alpha1
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+// measure reads the numbers a run reported about itself out of its workers'
+// output.
+//
+// The payload is a third-party binary — nccl-tests, or whatever a user's image
+// runs — so it cannot write a status field. Its output is the only channel it
+// has, and reading it back is this reconciler's job. Workers are in rank order
+// (listWorkers sorts them), so this reads rank 0 and then, at most,
+// measureAttempts-1 more.
+func (r *TrainJobReconciler) measure(ctx context.Context, workers []corev1.Pod) []trainv1alpha1.TrainMetric {
+	if r.Logs == nil {
+		return nil
+	}
+	for i := range workers {
+		if i >= measureAttempts {
+			break
+		}
+		if m, ok := trainpack.MeasureMetric(r.logTail(ctx, &workers[i])); ok {
+			return []trainv1alpha1.TrainMetric{*m}
+		}
+	}
+	return nil
+}
+
+// logTail reads a worker's Kubernetes termination-log message first (where a
+// payload can put its number so it survives log truncation), falling back to
+// the trailing 8KiB of container logs.
+func (r *TrainJobReconciler) logTail(ctx context.Context, pod *corev1.Pod) string {
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		if cs.State.Terminated != nil && strings.TrimSpace(cs.State.Terminated.Message) != "" {
+			return strings.TrimSpace(cs.State.Terminated.Message)
+		}
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return ""
+	}
+	out, err := r.Logs(ctx, pod.Namespace, pod.Name, pod.Spec.Containers[0].Name)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// podLogTail reads the last 200 lines of a container log, capped at 1MiB read
+// and 8KiB retained, which is enough to hold a workload's final summary.
+func podLogTail(cs kubernetes.Interface) PodLogReader {
+	return func(ctx context.Context, namespace, pod, container string) (string, error) {
+		tail := int64(200)
+		stream, err := cs.CoreV1().Pods(namespace).GetLogs(pod, &corev1.PodLogOptions{
+			Container: container,
+			TailLines: &tail,
+		}).Stream(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = stream.Close() }()
+
+		const (
+			maxRead = 1 << 20 // cap stream read at 1MiB
+			maxLog  = 8 << 10 // retain trailing 8KiB
+		)
+		data, err := io.ReadAll(io.LimitReader(stream, maxRead))
+		if err != nil && len(data) == 0 {
+			return "", err
+		}
+		if len(data) > maxLog {
+			data = data[len(data)-maxLog:]
+		}
+		return strings.TrimSpace(string(data)), nil
+	}
 }
 
 // finalize removes owned worker pods, master service, and finalizer once cleanup completes.

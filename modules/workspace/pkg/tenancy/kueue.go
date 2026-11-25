@@ -15,8 +15,11 @@
 package tenancy
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -31,20 +34,65 @@ import (
 // The objects are built as unstructured values on purpose: Kueue is an
 // optional dependency installed by the platform chart, and a controller that
 // hard-imported its Go types would refuse to start on a cluster without it.
-var (
-	// ResourceFlavorGVK is kueue.x-k8s.io/v1beta1 ResourceFlavor.
-	ResourceFlavorGVK = schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}
-	// ClusterQueueGVK is kueue.x-k8s.io/v1beta1 ClusterQueue.
-	ClusterQueueGVK = schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}
-	// LocalQueueGVK is kueue.x-k8s.io/v1beta1 LocalQueue.
-	LocalQueueGVK = schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}
-)
+// kueueGroup is the API group every Kueue kind below belongs to.
+const kueueGroup = "kueue.x-k8s.io"
+
+// SupportedKueueVersions lists the Kueue API versions this build knows how to
+// write, newest first. Kueue retires old versions (v1beta1 stopped being served
+// in v0.20), so the version is resolved against the cluster at runtime instead
+// of being hard-coded. Supporting a new version means adding it here and
+// checking the field mapping in the builders below; the object shapes are not
+// guaranteed to be identical across versions.
+var SupportedKueueVersions = []string{"v1beta2", "v1beta1"}
+
+// ErrKueueNotServed means the cluster serves none of SupportedKueueVersions for
+// all three kinds the module projects.
+var ErrKueueNotServed = errors.New("kueue api not served")
+
+// Versions is the resolved set of Kueue GroupVersionKinds for one cluster.
+type Versions struct {
+	ResourceFlavor schema.GroupVersionKind
+	ClusterQueue   schema.GroupVersionKind
+	LocalQueue     schema.GroupVersionKind
+}
+
+// VersionsFor builds the kinds for one Kueue API version.
+func VersionsFor(version string) Versions {
+	return Versions{
+		ResourceFlavor: schema.GroupVersionKind{Group: kueueGroup, Version: version, Kind: "ResourceFlavor"},
+		ClusterQueue:   schema.GroupVersionKind{Group: kueueGroup, Version: version, Kind: "ClusterQueue"},
+		LocalQueue:     schema.GroupVersionKind{Group: kueueGroup, Version: version, Kind: "LocalQueue"},
+	}
+}
+
+// ResolveVersions returns the newest supported Kueue version that the cluster
+// serves for all three kinds. It returns ErrKueueNotServed, wrapped with the
+// versions it tried, when none matches.
+func ResolveVersions(mapper meta.RESTMapper) (Versions, error) {
+	if mapper == nil {
+		return Versions{}, fmt.Errorf("%w: no RESTMapper", ErrKueueNotServed)
+	}
+	for _, v := range SupportedKueueVersions {
+		vs := VersionsFor(v)
+		if served(mapper, vs.ResourceFlavor) && served(mapper, vs.ClusterQueue) && served(mapper, vs.LocalQueue) {
+			return vs, nil
+		}
+	}
+	return Versions{}, fmt.Errorf("%w: cluster serves none of %s for ResourceFlavor, ClusterQueue and LocalQueue",
+		ErrKueueNotServed, strings.Join(SupportedKueueVersions, ", "))
+}
+
+// served reports whether the cluster's RESTMapper knows gvk.
+func served(mapper meta.RESTMapper, gvk schema.GroupVersionKind) bool {
+	_, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	return err == nil
+}
 
 // ResourceFlavor projects a ResourcePool (or the default flavor) onto a Kueue
 // ResourceFlavor so ClusterQueue flavors always resolve to a backing object.
-func ResourceFlavor(flavor, poolName string, nodeLabels map[string]string) *unstructured.Unstructured {
+func ResourceFlavor(gvk schema.GroupVersionKind, flavor, poolName string, nodeLabels map[string]string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
-	obj.SetGroupVersionKind(ResourceFlavorGVK)
+	obj.SetGroupVersionKind(gvk)
 	obj.SetName(flavor)
 	labels := map[string]string{
 		"app.kubernetes.io/managed-by": "kubeport",
@@ -75,14 +123,14 @@ func ClusterQueueName(namespace, name string) string {
 // The nominal quota is expressed in GPUs because every kubeport pool is
 // GPU-shaped; CPU and memory follow from the flavor table, and Kueue only
 // needs the scarce resource to make fair-sharing decisions correct.
-func ClusterQueue(q *workspacev1alpha1.Queue, queueName, flavor string) *unstructured.Unstructured {
-	return ClusterQueueWithCohort(q, queueName, flavor, "", "")
+func ClusterQueue(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, queueName, flavor string) *unstructured.Unstructured {
+	return ClusterQueueWithCohort(gvk, q, queueName, flavor, "", "")
 }
 
 // ClusterQueueWithCohort projects a Queue onto a Kueue ClusterQueue optionally
 // attached to a borrowing Cohort so peer Workspaces sharing a cohort can borrow
 // idle GPUs without leaking across unrelated Workspaces.
-func ClusterQueueWithCohort(q *workspacev1alpha1.Queue, queueName, flavor, cohort, cohortLabel string) *unstructured.Unstructured {
+func ClusterQueueWithCohort(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, queueName, flavor, cohort, cohortLabel string) *unstructured.Unstructured {
 	nominal := q.Spec.NominalQuota
 	if nominal <= 0 {
 		nominal = 1
@@ -105,7 +153,7 @@ func ClusterQueueWithCohort(q *workspacev1alpha1.Queue, queueName, flavor, cohor
 	}
 
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
-	obj.SetGroupVersionKind(ClusterQueueGVK)
+	obj.SetGroupVersionKind(gvk)
 	obj.SetName(ClusterQueueName(q.Namespace, q.Name))
 	obj.SetLabels(labels)
 	if queueName != "" {
@@ -136,9 +184,9 @@ func ClusterQueueWithCohort(q *workspacev1alpha1.Queue, queueName, flavor, cohor
 }
 
 // LocalQueue is the namespace-scoped handle workloads point at.
-func LocalQueue(q *workspacev1alpha1.Queue, namespace string) *unstructured.Unstructured {
+func LocalQueue(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, namespace string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
-	obj.SetGroupVersionKind(LocalQueueGVK)
+	obj.SetGroupVersionKind(gvk)
 	obj.SetNamespace(namespace)
 	obj.SetName(q.Name)
 	obj.SetLabels(map[string]string{

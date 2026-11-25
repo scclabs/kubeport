@@ -190,7 +190,7 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 			PreemptionPolicy: "Never",
 		},
 	}
-	cq := ClusterQueue(q, "train", "h800")
+	cq := ClusterQueue(VersionsFor("v1beta2").ClusterQueue, q, "train", "h800")
 	if cq.GetName() != "acme-train" {
 		t.Fatalf("name = %q", cq.GetName())
 	}
@@ -220,7 +220,7 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	nsSel, _, _ := unstructured.NestedStringSlice(cq.Object, "spec", "namespaceSelector", "matchLabels", wellknown.LabelWorkspace)
 	_ = nsSel
 
-	cohortCQ := ClusterQueueWithCohort(q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
+	cohortCQ := ClusterQueueWithCohort(VersionsFor("v1beta2").ClusterQueue, q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
 	if got, _, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohort"); got != "kp-cohort-org-a" {
 		t.Fatalf("cohort = %q, want kp-cohort-org-a", got)
 	}

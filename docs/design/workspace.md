@@ -2,7 +2,7 @@
 
 - **API Group / Version**：`workspace.scclabs.dev/v1alpha1`
 - **前身子项目与原始设计来源**：合并 `wutz/workspace` 节点规格推导与实时可启动数思想、二维权限配置与两层算力资源模型，并在资源组分级治理方面协同 [资源组分级治理设计](./resource-group.md)
-- **底层生态协同**：Kubernetes Namespace / RBAC / `ResourceQuota` / `NetworkPolicy`、[Cilium](https://docs.cilium.io/en/stable/)（`modules/gateway`）、[Kueue (`kueue.x-k8s.io/v1beta1`)](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（统一覆盖 `DevBox`/`InferService`/`TrainJob` 与多机 `PodGroup` 成组准入）、原生 `kube-scheduler`
+- **底层生态协同**：Kubernetes Namespace / RBAC / `ResourceQuota` / `NetworkPolicy`、[Cilium](https://docs.cilium.io/en/stable/)（`modules/gateway`）、[Kueue (`kueue.x-k8s.io/v1beta2`)](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（统一覆盖 `DevBox`/`InferService`/`TrainJob` 与多机 `PodGroup` 成组准入）、原生 `kube-scheduler`
 - **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），统一定义租户隔离边界、网络策略基线、两层算力供给池化（专属池 / 共享开发机池 / 弹性与 Spot 池）、离散硬件规格探测与实时可启动槽位计算以及公平共享队列。
 
 ## 1. 原始架构继承与两层算力资源模型
@@ -26,7 +26,7 @@ graph TD
 
     subgraph "租户空间与访问控制 (Workspace & Queue)"
         WS["Workspace (Cluster-Scoped)<br/>Namespace + RBAC + spec.network + spec.quota (含 maxDedicatedGateways) + SSH 公钥"]
-        Queue["Queue -> Kueue v1beta1<br/>ClusterQueue (cohort / reclaimWithinCohort: Any) + LocalQueue"]
+        Queue["Queue -> Kueue v1beta2<br/>ClusterQueue (cohort / reclaimWithinCohort: Any) + LocalQueue"]
     end
 
     DedPool & SharedPool & SpotPool --> FitCalc
@@ -60,7 +60,7 @@ modules/workspace/
   pkg/
     tenancy/
       tenancy.go                  # 纯函数渲染: Namespace、RBAC Role/RoleBinding、ResourceQuota、kp-ws-baseline-ingress NetworkPolicy
-      kueue.go                    # 纯函数渲染: kueue.x-k8s.io/v1beta1 ClusterQueue (含 cohort 与 reclaimWithinCohort: Any) + LocalQueue
+      kueue.go                    # 纯函数渲染: kueue.x-k8s.io/v1beta2 ClusterQueue (含 cohort 与 reclaimWithinCohort: Any) + LocalQueue
       sshkeys.go                  # 纯函数: OpenSSH 公钥解析 (ParseSSHKey) 与 authorized_keys 聚合 (KeyLines)
   controller/
     register.go                   # 注册所有控制面 Reconciler
@@ -68,7 +68,7 @@ modules/workspace/
     resourcepool_controller.go    # 节点独占污点同步 (managed-pool-taints)、池可用性聚合与状态回写
     instancetype_controller.go    # 规格校验与协调
     hardware_probe.go             # NodeHardwareProbeReconciler: 探测节点硬件合成 elastic-* 资源池、InstanceType 与四级 PriorityClass
-    queue_controller.go           # ValidatePoolAccess 跨池校验、Kueue v1beta1 ClusterQueue / LocalQueue 映射
+    queue_controller.go           # ValidatePoolAccess 跨池校验、Kueue v1beta2 ClusterQueue / LocalQueue 映射
     sshkey_controller.go          # OpenSSH 公钥 SHA256 指纹计算与 Parsed 条件写回
 ```
 
@@ -109,9 +109,9 @@ modules/workspace/
 2. **出站与跨空间双向兜底隔离（`modules/gateway`）**：工作空间出站策略（`egressMode`、跨工作空间 `egressDeny`、`169.254.169.254/32` 元数据 SSRF 防护与域名 `toFQDNs` 规则）由 `modules/gateway` 的 `NetworkAccessPolicyReconciler` 统一渲染 `CiliumNetworkPolicy` / `NetworkPolicy` 执行。
 3. **构建空间隔离**：`ImageBuild` 构建任务在独立 `{workspace}-build` 命名空间运行并受构建网络隔离策略约束，杜绝访问工作空间持久化存储。
 
-### 3.4 工作守恒队列与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `v1beta1` 投影（`pkg/tenancy/kueue.go`）
+### 3.4 工作守恒队列与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `v1beta2` 投影（`pkg/tenancy/kueue.go`）
 
-通过 `unstructured.Unstructured` 零第三方 API 强依赖直接映射 `kueue.x-k8s.io/v1beta1` 的 **`ClusterQueue`** 与 **`LocalQueue`**（当前不主动生成独立 `ResourceFlavor` CR）：
+通过 `unstructured.Unstructured` 零第三方 API 强依赖直接映射 `kueue.x-k8s.io/v1beta2` 的 **`ClusterQueue`** 与 **`LocalQueue`**（当前不主动生成独立 `ResourceFlavor` CR）：
 - 每个租户 `Queue` 投影为一对全局 `ClusterQueue`（配置 `nominalQuota` 保底卡数、`borrowingLimit` 同 `cohort` 空闲借用上限、当 `Workspace.spec.cohort` 非空时绑定 `kp-cohort-{cohort}`，配置 `reclaimWithinCohort: Any` / `withinClusterQueue: LowerPriority` 优雅抢占）及工作空间命名空间内的 `LocalQueue`；
 - **优雅降级**：若集群未安装 Kueue CRD，`QueueReconciler` 上报状态条件而非崩溃，常规队列下工作负载直接交由原生 `kube-scheduler` 调度。
 
@@ -124,4 +124,4 @@ modules/workspace/
 | 节点发生硬件故障被打上 `NotReady` / 隔离污点 | 节点失联或报障 | `apiserver/inventory` 扣减可启动容量，`NodeHardwareProbeReconciler` 动态更新 `elastic-*` 池状态 |
 | 集群未安装 Kueue CRD（极简演示环境） | `RESTMapper` 返回 `NoMatchError` | `QueueReconciler` 优雅降级写入条件说明，主调谐不崩溃 |
 
-- **验证闭环**：(1) **L0 纯函数单测**（验证 `tenancy` Namespace/RBAC/Quota/`kp-ws-baseline-ingress`/`kueue.go` `v1beta1` 对象渲染、SSH 公钥校验）；(2) **L1 EnvTest 集成测试**（验证跨池越权拦截、`Workspace.spec.network`、`NodeHardwareProbeReconciler` 自动合成 `elastic-*` 池与 4 级 `PriorityClass`）。
+- **验证闭环**：(1) **L0 纯函数单测**（验证 `tenancy` Namespace/RBAC/Quota/`kp-ws-baseline-ingress`/`kueue.go` `v1beta2` 对象渲染、SSH 公钥校验）；(2) **L1 EnvTest 集成测试**（验证跨池越权拦截、`Workspace.spec.network`、`NodeHardwareProbeReconciler` 自动合成 `elastic-*` 池与 4 级 `PriorityClass`）。

@@ -405,8 +405,20 @@ type BenchmarkResult struct {
 	// produced no number did not pass, it merely finished.
 	// +optional
 	Metric *TrainMetric `json:"metric,omitempty"`
-	// ScalingEfficiency is the efficiency versus the first step, e.g. "0.92".
-	ScalingEfficiency string `json:"scalingEfficiency,omitempty"`
+	// ScalingEfficiency compares the step's metric with the first ladder step's:
+	// 1 is the baseline, and below it is the loss this ladder exists to find.
+	// It is reported only for a metric whose scaling law the platform owns — bus
+	// bandwidth, which nccl-tests already normalises by rank, so a flat line is
+	// a healthy fabric. A metric a payload reported in its own marker is left
+	// unset, and that is not a gap: whether such a number should stay flat or
+	// climb with workers is the payload's to state, and guessing from its name
+	// would publish a number whose meaning changes with the workload.
+	//
+	// The first step is 1 by construction. A step whose baseline reported no
+	// number has none, because the ladder's baseline is its first step and a
+	// baseline without a number answers nothing.
+	// +optional
+	ScalingEfficiency *float64 `json:"scalingEfficiency,omitempty"`
 	// Passed indicates the step met its correctness/latency gate.
 	Passed bool `json:"passed"`
 }

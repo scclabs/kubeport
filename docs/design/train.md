@@ -78,7 +78,8 @@ modules/train/
 | `TrainJobGroup.spec.maxParallelism` | `int32` | `0`（`Min=0`），缺省即该 mode 自己的窗口 | **在飞成员数**上限，滑窗推进：成员一次终结（成功，或 `Parallel` 下的失败）即释放槽位，下一位成员随即创建 —— 不是阶段屏障，不等整组跑完。`0`/缺省时 `Sequential` 取 `1`、`Parallel` 取不限，所以不设该字段的既有对象形状不变。调低窗口只停止新启动，不打断已在运行的成员（见 §4.3） |
 | `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds`、Spot `preemptible`，以及可选 `queue`（下发给每个阶梯步的子 `TrainJob`，使其按 Kueue 队列整体准入并计入配额） |
 | `status.metrics[]` | `[]TrainMetric`（`name` / `value`（`number`）/ `unit`） | 控制器在作业转 `Succeeded` 的那一次调谐中回填 | 测量通道：负载自身输出是第三方二进制唯一的报告途径，控制器在计算 `Succeeded` 的同一次调谐内读取容器 `terminationMessage` 与最多 3 个 rank 的日志尾部并解析出数值（`Avg bus bandwidth` 页脚或 `{"metric":{...}}`），随后该终态作业不再被调谐 |
-| `BenchmarkSuite.status.results[].metric` / `bestMetric` | `*TrainMetric` / `*BenchmarkResult` | 校验步骤通过与否 | 阶梯以「是否产出数值」判定步骤通过（无测量即 `passed: false`），`bestMetric` 记录数值最高的一步及其 `workers`（`312 GB/s` 出现在 8 卡还是 256 卡是不同结论）；`ScalingEfficiency` 仍未计算 |
+| `BenchmarkSuite.status.results[].metric` / `bestMetric` | `*TrainMetric` / `*BenchmarkResult` | 校验步骤通过与否 | 阶梯以「是否产出数值」判定步骤通过（无测量即 `passed: false`），`bestMetric` 记录数值最高的一步及其 `workers`（`312 GB/s` 出现在 8 卡还是 256 卡是不同结论） |
+| `BenchmarkSuite.status.results[].scalingEfficiency` | `*float64`（`number`） | 与阶梯第一步的比值 | 只对**平台拥有伸缩律定义**的 metric 填充：`bus-bandwidth` 的定义自带 rank 归一（`2(n-1)/n`），即「每卡可用链路带宽」，理想情况与卡数无关，故 `1` 为基准、低于 `1` 即规模扩大后真实退化。负载用 marker 自报的 metric（如 `tokens-per-second`）一律留空 —— 它该平还是该随卡数增长由负载声明，平台按名字猜会发布一个含义随负载变化的数。第一步与自己相比恒为 `1`；基准步未产出数值时后续各步均留空 |
 
 ## 4. 核心控制面与数据面机制详解
 

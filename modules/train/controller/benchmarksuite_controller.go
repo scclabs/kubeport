@@ -153,6 +153,16 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		// What makes a step pass is that it produced a number: a benchmark that
 		// produced none did not pass, it merely finished.
 		result.Passed = result.Metric != nil
+		// The ladder's baseline is its first step, which is this very result on
+		// the pass that records that step, so the first step comes out 1 by
+		// construction. Every later step is read against the result already at
+		// index 0, and gets no efficiency at all if that baseline never
+		// reported a number.
+		baseline := result.Metric
+		if len(suite.Status.Results) > 0 {
+			baseline = suite.Status.Results[0].Metric
+		}
+		result.ScalingEfficiency = trainpack.ScalingEfficiency(baseline, result.Metric)
 		suite.Status.Results = append(suite.Status.Results, result)
 		if isBetterResult(&result, suite.Status.BestMetric) {
 			suite.Status.BestMetric = &result

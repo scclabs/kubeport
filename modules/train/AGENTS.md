@@ -44,6 +44,13 @@ apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, an
   `BenchmarkResult` per measured point, which is what makes "千卡压测" a status
   field rather than a log to read. A step that reports no number did not pass,
   it merely finished: it is recorded with `passed: false`.
+- A step's `scalingEfficiency` is its metric over the first step's, and it is
+  reported **only** for a metric whose scaling law this module owns —
+  `bus-bandwidth`, which nccl-tests already normalises by rank, so 1 means the
+  fabric lost nothing. A metric a payload reported in its own marker is left
+  unset: whether it should stay flat or climb with workers is the payload's to
+  state, and guessing it from the name would publish one field meaning two
+  things. `trainpack.ScalingEfficiency` is the whole rule.
 - The number itself is the one thing this module reads *out of* a log, and it
   reads it as input. The payload is a third-party binary — nccl-tests, or
   whatever the image runs — with no status field to write and no API to call, so

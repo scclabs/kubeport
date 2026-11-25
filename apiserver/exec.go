@@ -15,23 +15,42 @@
 package apiserver
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/remotecommand"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// execRequest is the body of POST /api/v1/sandboxclaims/{claim}:exec.
+// Worker pod labels, as modules/train/pkg/trainpack writes them. They are
+// spelled out here for the same reason stream.go spells out the job label: the
+// module's constants are not importable across the module boundary, and the
+// label is the addressing contract between the two sides.
+const (
+	labelTrainJob  = "kubeport.scclabs.dev/job"
+	labelTrainRank = "kubeport.scclabs.dev/rank"
+)
+
+// execRequest is the body of the exec actions: POST
+// /api/v1/sandboxclaims/{claim}:exec and POST /api/v1/trainjobs/{job}:exec.
 type execRequest struct {
 	Command   []string `json:"command"`
 	Container string   `json:"container,omitempty"`
+	// Rank picks one worker of a TrainJob. A sandbox claim is a single pod, so
+	// a rank there is refused rather than ignored: dropping it silently would
+	// run the command somewhere and look like it had worked.
+	Rank int32 `json:"rank,omitempty"`
 }
 
 // maxExecOutput caps buffered stdout/stderr per exec call so a chatty sandbox
@@ -58,18 +77,13 @@ type execResponse struct {
 // impersonated identity against the local cluster, exactly like every other
 // request: the API server cannot exec into anything the caller's workspace RBAC forbids.
 func (s *Server) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, claim, ns string) {
-	raw, err := readBody(w, r)
-	if err != nil {
-		writeErr(w, err)
+	req, ok := readExecBody(w, r)
+	if !ok {
 		return
 	}
-	var req execRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
-		writeErr(w, api.BadRequest("exec body: "+err.Error(), `{"command": ["sh","-c","echo hi"]}`))
-		return
-	}
-	if len(req.Command) == 0 {
-		writeErr(w, api.BadRequest("exec needs a command", `{"command": ["sh","-c","echo hi"]}`))
+	if req.Rank != 0 {
+		writeErr(w, api.BadRequest("exec on a sandbox claim has no rank",
+			"a claim is one pod; --rank belongs to a TrainJob, whose ranks are addressable pods"))
 		return
 	}
 	if ns == "" {
@@ -82,14 +96,71 @@ func (s *Server) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped,
 		writeErr(w, err)
 		return
 	}
-	container := req.Container
+	writeJSON(w, http.StatusOK, s.runExec(r.Context(), sc, pod, req.Container, req.Command))
+}
+
+// execTrainJob runs a command inside one worker rank of a TrainJob.
+//
+// The rank is the point of the action. A hung job prints nothing on any of its
+// pods, so `:logs` can say a job is stuck but never which rank is stuck where;
+// aiming a command at rank 7 is what turns that into an answer. It is
+// deliberately not a shell: no TTY, no stdin, one command, one JSON result, so
+// an agent can drive it and a hang cannot hold a session open forever.
+//
+// The caller names a job and a rank and the server finds the pod from the job's
+// own worker labels. A pod name is never accepted, because a pod name is a way
+// around the job: the workspace RBAC grid grants pods/exec through a workload's
+// tenancy, and resolving the pod here keeps the action on that grid instead of
+// letting the API surface address arbitrary pods.
+func (s *Server) execTrainJob(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, job, ns string) {
+	req, ok := readExecBody(w, r)
+	if !ok {
+		return
+	}
+	if ns == "" {
+		writeErr(w, api.BadRequest("exec needs a workspace", "pass --workspace so the API server knows which namespace the job is in"))
+		return
+	}
+
+	pod, err := s.trainJobPod(r, sc, kind, job, ns, req.Rank)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.runExec(r.Context(), sc, pod, req.Container, req.Command))
+}
+
+// readExecBody parses an exec body, writing the error response itself and
+// reporting whether the caller may continue.
+func readExecBody(w http.ResponseWriter, r *http.Request) (*execRequest, bool) {
+	raw, err := readBody(w, r)
+	if err != nil {
+		writeErr(w, err)
+		return nil, false
+	}
+	var req execRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeErr(w, api.BadRequest("exec body: "+err.Error(), `{"command": ["sh","-c","echo hi"]}`))
+		return nil, false
+	}
+	if len(req.Command) == 0 {
+		writeErr(w, api.BadRequest("exec needs a command", `{"command": ["sh","-c","echo hi"]}`))
+		return nil, false
+	}
+	return &req, true
+}
+
+// runExec streams one command through one container and returns the caller's
+// JSON view of it: both streams, the command's own exit code, and whether the
+// output had to be cut off at maxExecOutput.
+func (s *Server) runExec(ctx context.Context, sc *scoped, pod *corev1.Pod, container string, command []string) execResponse {
 	if container == "" && len(pod.Spec.Containers) > 0 {
 		container = pod.Spec.Containers[0].Name
 	}
 
 	stdout := newBoundedBuffer(maxExecOutput)
 	stderr := newBoundedBuffer(maxExecOutput)
-	runErr := s.streamExec(r.Context(), sc, pod, container, req.Command,
+	runErr := s.streamExec(ctx, sc, pod, container, command,
 		remotecommand.StreamOptions{Stdout: stdout, Stderr: stderr})
 	resp := execResponse{
 		Stdout:    stdout.String(),
@@ -107,7 +178,7 @@ func (s *Server) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped,
 			resp.Stderr = runErr.Error()
 		}
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
 
 // sandboxPod resolves the pod backing a claim.
@@ -125,25 +196,10 @@ func (s *Server) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim
 	if err != nil {
 		return nil, FromAPI(err)
 	}
-	str := func(fields ...string) string {
-		cur := obj.Object
-		for i, f := range fields {
-			v, ok := cur[f].(map[string]any)
-			if !ok {
-				if i == len(fields)-1 {
-					s, _ := cur[f].(string)
-					return s
-				}
-				return ""
-			}
-			cur = v
-		}
-		return ""
-	}
 
-	name := str("status", "podName")
+	name := nestedString(obj.Object, "status", "podName")
 	if name == "" {
-		name = str("status", "sandboxName")
+		name = nestedString(obj.Object, "status", "sandboxName")
 	}
 	if name == "" {
 		return nil, &api.Error{Status: http.StatusConflict, Code: "NOT_BOUND",
@@ -177,6 +233,110 @@ func (s *Server) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim
 	return nil, &api.Error{Status: http.StatusNotFound, Code: "NO_POD",
 		Message: "sandbox " + name + " has no pod in " + ns,
 		Hint:    "the sandbox may still be starting; check `kpctl sandbox list`"}
+}
+
+// trainJobPod resolves the pod backing one rank of a job.
+//
+// The job is read first, which is what makes the failure honest: the rank is
+// checked against spec.workers, so a rank that cannot exist says so instead of
+// looking like a pod that has not started, and the job's phase is what the
+// no-pod error is explained with (still starting, or over). Only then are the
+// pods listed, by the module's own worker labels, and only a Running pod is
+// usable -- exec into a terminated container is a stream that immediately ends,
+// which reads like an empty result rather than like a refusal.
+func (s *Server) trainJobPod(r *http.Request, sc *scoped, kind *kinds.Kind, job, ns string, rank int32) (*corev1.Pod, error) {
+	cs, err := clientsetFor(sc.cfg)
+	if err != nil {
+		return nil, FromAPI(err)
+	}
+	res := sc.dyn.Resource(kinds.GVR(kind)).Namespace(ns)
+	obj, err := res.Get(r.Context(), job, metav1.GetOptions{})
+	if err != nil {
+		return nil, FromAPI(err)
+	}
+
+	// Workers is required, but a job that somehow carries a zero is read as
+	// one worker rather than as a job whose only rank is out of range.
+	workers, _ := nestedInt(obj.Object, "spec", "workers")
+	if workers < 1 {
+		workers = 1
+	}
+	// Both ends of the range in one check, because a negative rank is not a
+	// rank either, and this is the only place with the authority to say so.
+	if rank < 0 || int64(rank) >= workers {
+		return nil, &api.Error{Status: http.StatusBadRequest, Code: api.CodeBadRequest,
+			Message: fmt.Sprintf("TrainJob %s has %s; rank %d does not exist", job, pluralWorkers(workers), rank),
+			Hint:    fmt.Sprintf("ranks are 0-based and run from 0 to %d", workers-1)}
+	}
+	phase := nestedString(obj.Object, "status", "phase")
+
+	sel := strings.Join([]string{
+		labelTrainJob + "=" + job,
+		wellknown.LabelWorkloadKind + "=train",
+		labelTrainRank + "=" + strconv.Itoa(int(rank)),
+	}, ",")
+	pods, err := cs.CoreV1().Pods(ns).List(r.Context(), metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return nil, FromAPI(err)
+	}
+	for i := range pods.Items {
+		if pods.Items[i].Status.Phase == corev1.PodRunning {
+			return &pods.Items[i], nil
+		}
+	}
+	if len(pods.Items) > 0 {
+		return nil, &api.Error{Status: http.StatusConflict, Code: "RANK_NOT_RUNNING",
+			Message: fmt.Sprintf("rank %d of TrainJob %s is %s, not Running", rank, job, pods.Items[0].Status.Phase),
+			Hint:    "a rank can only be exec'd while its container is running; check `kpctl train get " + job + "`"}
+	}
+	hint := "the rank may not have started yet; `kpctl train get " + job + "` shows the phase"
+	switch phase {
+	case "", wellknown.PhasePending, wellknown.PhaseStarting, wellknown.PhaseRunning:
+		// The job is on its way up, or up without this rank: it is not there yet.
+	default:
+		hint = "TrainJob " + job + " is " + phase + ", so its ranks have no running container to exec into"
+	}
+	return nil, &api.Error{Status: http.StatusNotFound, Code: "POD_NOT_FOUND",
+		Message: fmt.Sprintf("TrainJob %s has no pod for rank %d in %s", job, rank, ns),
+		Hint:    hint}
+}
+
+func pluralWorkers(n int64) string {
+	if n == 1 {
+		return "1 worker"
+	}
+	return strconv.FormatInt(n, 10) + " workers"
+}
+
+// nestedString reads a string field out of an unstructured object, returning ""
+// for anything absent or of another type.
+func nestedString(obj map[string]any, fields ...string) string {
+	v, _, _ := unstructured.NestedString(obj, fields...)
+	return v
+}
+
+// nestedInt reads a whole number out of an unstructured object.
+//
+// The dynamic client preserves an integer as int64, but an object built in
+// process may hold any of the int widths or a float64, and the number is the
+// same number in all of them: a type assertion that failed would report a
+// broken field where the value is right there.
+func nestedInt(obj map[string]any, fields ...string) (int64, bool) {
+	v, found, err := unstructured.NestedFieldNoCopy(obj, fields...)
+	if err != nil || !found {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int32:
+		return int64(n), true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	}
+	return 0, false
 }
 
 // syncBuffer is a bounded bytes.Buffer the SPDY executor can write from its own

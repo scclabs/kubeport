@@ -206,8 +206,15 @@ func TestWorkspaceQuotaQueuesAndUse(t *testing.T) {
 
 func TestDevBoxDeleteLogsAndTrainGet(t *testing.T) {
 	var paths []string
+	var execBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.RequestURI())
+		if strings.HasSuffix(r.URL.Path, ":exec") {
+			_ = json.NewDecoder(r.Body).Decode(&execBody)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"stdout":"","stderr":"","exitCode":0}`)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/logs") {
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = io.WriteString(w, "ok log line\n")
@@ -233,18 +240,31 @@ func TestDevBoxDeleteLogsAndTrainGet(t *testing.T) {
 	}
 
 	trainCmd := NewTrainCommand(a)
-	if sub, _, err := trainCmd.Find([]string{"exec"}); err == nil && sub != nil && sub.Name() == "exec" {
-		t.Fatalf("train exec should not be registered")
+	if sub, _, err := trainCmd.Find([]string{"exec"}); err != nil || sub == nil {
+		t.Fatalf("train exec should be registered: %v", err)
 	}
 	trainCmd.SetArgs([]string{"get", "job-1"})
 	if err := trainCmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("train get: %v", err)
 	}
 
+	execCmd := NewTrainCommand(a)
+	execCmd.SetArgs([]string{"exec", "job-1", "--rank", "2", "--", "nvidia-smi", "-q"})
+	if err := execCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("train exec: %v", err)
+	}
+	if got, want := execBody["rank"], float64(2); got != want {
+		t.Fatalf("exec body rank = %v, want %v", got, want)
+	}
+	if cmds, _ := execBody["command"].([]any); len(cmds) != 2 || cmds[0] != "nvidia-smi" || cmds[1] != "-q" {
+		t.Fatalf("exec body command = %v, want [nvidia-smi -q]", execBody["command"])
+	}
+
 	want := []string{
 		"DELETE /api/v1/devboxes/box-1",
 		"GET /api/v1/devboxes/box-1/logs?tailLines=25",
 		"GET /api/v1/trainjobs/job-1",
+		"POST /api/v1/trainjobs/job-1:exec",
 	}
 	if len(paths) != len(want) {
 		t.Fatalf("paths = %+v, want %+v", paths, want)

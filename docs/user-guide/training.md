@@ -82,6 +82,30 @@ $ kpctl --workspace team-nlp train logs llama3-70b-pretrain --tail 500
 $ kpctl --workspace team-nlp train stop llama3-70b-pretrain
 ```
 
+### 3.1 进入某个 rank 排查（`kpctl train exec`）
+
+作业卡住时日志往往帮不上忙：128 个 rank 的集合通信一 Hang，每个 Pod 上都是同样的安静。`train exec` 把一条命令送进**指定 rank** 的容器，返回 stdout / stderr / 退出码的 JSON，于是「哪个 rank 卡在哪」有了回答：
+
+```console
+# 默认进 rank 0（rendezvous rank）；命令写在 -- 之后
+$ kpctl --workspace team-nlp train exec llama3-70b-pretrain -- nvidia-smi -q -d TEMPERATURE
+
+# 指定 rank：看它此刻的调用栈、对端连接、显存占用
+$ kpctl --workspace team-nlp train exec llama3-70b-pretrain --rank 7 -- \
+    sh -c 'py-spy dump --pid 1 || cat /proc/1/stack'
+
+# 一条命令一个结果，stdout / stderr / exitCode / truncated 分开给
+$ kpctl --workspace team-nlp train exec llama3-70b-pretrain --rank 3 -- ib_write_bw -d mlx5_0
+```
+
+四点要知道：
+
+- **不是 shell，也没有 TTY / stdin**：一次一条命令，输出以 JSON 返回，适合脚本与智能体调用 —— 智能体侧就是 MCP 工具 `kp_train_exec`（参数 `job` / `command` / `rank`）；要交互式会话请走 SSH 网关。
+- **只认作业名 + rank**，`--rank` 是 0 基的、默认 `0`；Pod 由服务端按 `kubeport.scclabs.dev/job` 与 `kubeport.scclabs.dev/rank` 标签解析，所以不存在「指定 Pod」这种用法。
+- **rank 越界 / 未就绪 / 作业已结束的回答是不同的**：超出 `spec.workers` 是 400（这个 rank 不存在），Pod 在但没 Running 是 409，作业还没起来或已经结束是 404 并在提示里说明原因。
+- **命令自身的失败不是调用失败**：远端 `exitCode` 非 0 时 HTTP 仍是 200，退出码在结果里；每路输出超过 4 MiB 会被截断并把 `truncated` 置真。
+- 权限上没有任何放宽：`:exec` 以你的工作区身份执行，需要 `pods/exec`（工作区 `MEMBER` 及以上按策略已获授权）。
+
 ## 4. 超参网格搜索实验组（`TrainJobGroup`）
 
 对比多维超参数组合时，提交带 `sweep` 网格配置的 `TrainJobGroup`（支持 `Sequential` 顺序执行与 `Parallel` 并行执行两种 `mode`）：

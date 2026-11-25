@@ -241,6 +241,20 @@ func MCPTools() []Tool {
 			},
 		},
 		{
+			Name:        "kp_train_exec",
+			Description: "Run one command inside a single rank of a running TrainJob and return its stdout, stderr and exit code. The rank defaults to 0; the pod is resolved from the job name and the rank, so no pod name is needed. A non-zero exit code is the command's own result, not a failed call.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"job":       map[string]any{"type": "string"},
+					"command":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"rank":      map[string]any{"type": "integer", "default": 0, "description": "0-based rank to run in, below the job's spec.workers"},
+					"workspace": map[string]any{"type": "string"},
+				},
+				"required": []string{"job", "command"},
+			},
+		},
+		{
 			Name:        "kp_image_build",
 			Description: "Build, snapshot, or import a container image into the workspace registry. Returns an ImageBuild whose status carries the image reference the devbox or job should then use.",
 			InputSchema: map[string]any{
@@ -536,6 +550,19 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 	case "kp_train_submit":
 		err = client.Post(ctx, "/api/v1/trainjobs",
 			createBody("train", specBody(obj("spec")), client.Workspace), &out)
+	case "kp_train_exec":
+		job := str("job")
+		if job == "" {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "job is required"}
+		}
+		body := map[string]any{"command": obj("command")}
+		// Rank 0 is the server's default, so a caller that does not care which
+		// rank it lands in sends no rank at all instead of a field restating
+		// the default. A rank that is sent is the caller's choice and travels.
+		if rank := obj("rank"); rank != nil {
+			body["rank"] = rank
+		}
+		err = client.Post(ctx, "/api/v1/trainjobs/"+url.PathEscape(job)+":exec", body, &out)
 	case "kp_rl_submit":
 		err = client.Post(ctx, "/api/v1/rljobs",
 			createBody("rl", specBody(obj("spec")), client.Workspace), &out)

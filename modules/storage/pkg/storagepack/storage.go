@@ -104,19 +104,19 @@ func SharedMount(sv *storagev1alpha1.SharedVolume, workspace, claimName string) 
 		path = "/mnt/shared"
 	}
 	return corev1.Volume{
-			Name: claimName,
-			VolumeSource: corev1.VolumeSource{
-				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-					ClaimName: claimName,
-					ReadOnly:  sv.Spec.ReadOnly,
-				},
+		Name: claimName,
+		VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: claimName,
+				ReadOnly:  sv.Spec.ReadOnly,
 			},
-		}, corev1.VolumeMount{
-			Name:      claimName,
-			MountPath: path,
-			SubPath:   TenantSubPath(sv, workspace),
-			ReadOnly:  sv.Spec.ReadOnly,
-		}
+		},
+	}, corev1.VolumeMount{
+		Name:      claimName,
+		MountPath: path,
+		SubPath:   TenantSubPath(sv, workspace),
+		ReadOnly:  sv.Spec.ReadOnly,
+	}
 }
 
 // TenantSubPath expands the per-tenant sub directory template.

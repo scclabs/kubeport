@@ -131,21 +131,26 @@ ifeq ($(MOD),)
 	@cd $(APIS_DIR) && $(GO) test ./...
 endif
 
-# INTEGRATION_PKGS is the set of packages whose tests *exist only* under the
-# integration tag: the tagged package list minus the untagged one. Deriving it
-# from `go list` rather than hardcoding a tree means a new module's integration
-# tests are picked up without a Makefile edit, and the guard in the target below
-# fails when the tag compiles to nothing — the exact silent no-op this target
-# used to be.
+# INTEGRATION_PKGS is the set of packages that gain a test *file* under the
+# integration tag. The diff is over files rather than packages for a reason: a
+# package that already has unit tests is listed either way, so a package-level
+# diff reports only the ones whose every test file is tagged — which is how this
+# target came to run nothing but ./test/integration while four modules' envtest
+# suites sat unrun behind it. Deriving it from `go list` rather than hardcoding
+# a tree means a new module's integration tests are picked up without a Makefile
+# edit, and the guard in the target below fails when the tag compiles to nothing
+# — the exact silent no-op this target used to be.
 # ./test/... is in scope because the composition test that boots every module in
 # one manager lives outside modules/ — the boundary rule forbids a module
 # importing its siblings, so the place all eleven are composed has to be here.
 INTEGRATION_SCOPE := ./modules/... ./apiserver/... ./test/...
-PACKAGES_WITH_TESTS = $(GO) list $(if $(1),-tags=$(1)) -f \
-	'{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $(INTEGRATION_SCOPE)
+TEST_FILES = $(GO) list $(if $(1),-tags=$(1)) -f \
+	'{{$$p := .ImportPath}}{{range .TestGoFiles}}{{$$p}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$$p}}/{{.}}{{"\n"}}{{end}}' \
+	$(INTEGRATION_SCOPE)
 INTEGRATION_PKGS = $(shell comm -13 \
-	<( $(call PACKAGES_WITH_TESTS,) | sort -u ) \
-	<( $(call PACKAGES_WITH_TESTS,integration) | sort -u ) 2>/dev/null)
+	<( $(call TEST_FILES,) | sort -u ) \
+	<( $(call TEST_FILES,integration) | sort -u ) 2>/dev/null \
+	| sed 's|/[^/]*\.go$$||' | sort -u)
 
 .PHONY: test-integration
 test-integration: manifests $(SETUP_ENVTEST) ## envtest control-plane tests (-tags=integration).

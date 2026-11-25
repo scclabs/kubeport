@@ -109,7 +109,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-06** | 开发机 | 开发机直挂云盘（CloudDisk） | 🔴 **L1 暂未提供** | `modules/devbox` (`devboxpack`) **源码显式禁止 `cloudDisk` 挂载**（仅允许 `SharedVolume` / `ObjectMount` / `PublicData` / `PVC`），Demo 与向导中已诚实置灰并提示 |
 | **A-07** | 自定义任务 | 单机/多机分布式训练（DDP / Torchrun / MPI / Ray） | ✅ **L1 原生直供** | `TrainJob` CRD 原生支持 4 种框架、Kueue `PodGroup` 成组准入（统一 `kube-scheduler` 单调度器混部）、IB/RoCE `rdma` 与 `checkpoint` 配置 |
 | **A-08** | 自定义任务 | 训练硬件故障自动剔除疑似坏节点并续训 | ✅ **L1 原生直供** | `TrainJob` 控制器已完整实现 `maxRetries` + `status.suspectedBadNodes` + `ExcludeNodesAffinity` 自动重调度续训 |
-| **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现 |
+| **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` 失败策略 + `spec.maxParallelism` 成员滑窗 + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现 |
 | **A-10** | 自定义任务 | 交换机/机架拓扑感知调度（`MLP_RACK_TOPO_FILE`） | 🔴 **L1 暂未提供** | Layer 1 尚未集成网络拓扑感知插件（如 Volcano NetworkTopology / TAS），无法自动注入机架拓扑文件 |
 | **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | Layer 1 尚无托管 TensorBoard Sidecar/CRD，且 `kp-apiserver` 未实现 `:dumpStacks`（`py-spy` 并发堆栈采集）动作 |
 | **A-12** | 在线服务 | 单机与多机分布式大参数推理部署（LWS） | ✅ **L1 原生直供** | `InferService` CRD 原生支持单机 Deployment 与多机 `LeaderWorkerSet`（`distributed.workers/parallelism/TP/PP/rdma`） |
@@ -148,7 +148,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 
 ### 4.3 自定义任务（TrainJob / TrainJobGroup / BenchmarkSuite）
 - **单任务（`TrainJob`）**：支持 `PyTorch DDP`、`Torchrun`、`MPI`、`Ray`；支持绑定 `resourcePool` + `queue`、开启 IB/RoCE `rdma`、配置 `checkpoint` 与 `maxRetries`；内置「模拟硬件故障自愈」演示按钮，还原 L1 控制器写入 `status.suspectedBadNodes` 并通过 `ExcludeNodesAffinity` 自动全组重启续训的真实行为；
-- **超参实验组（`TrainJobGroup`）**：支持 `Sequential` / `Parallel` 调度模式与 `spec.sweep` 笛卡尔积展开；
+- **超参实验组（`TrainJobGroup`）**：支持 `Sequential` / `Parallel` 失败策略、`spec.maxParallelism` 成员滑窗并发与 `spec.sweep` 笛卡尔积展开；
 - **集群压测（`BenchmarkSuite`）**：支持 `all-reduce`、`nccl-test`、`llama-pretrain`、`resnet`、`custom` 顺序递增阶梯压测（诚实标注不支持自动二分查找 `:bisect`）；
 - **缺口透明提示**：交换机拓扑感知（`MLP_RACK_TOPO_FILE`）、托管 TensorBoard、Hang 进程栈一键采集（`:dumpStacks`）均标注 🔴 L1 暂未提供，避免虚假承诺。
 

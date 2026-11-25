@@ -238,6 +238,82 @@ func TestGroupPhase(t *testing.T) {
 	}
 }
 
+func TestGroupWindowFallsBackToTheMode(t *testing.T) {
+	cases := []struct {
+		mode        string
+		parallelism int32
+		want        int32
+	}{
+		// Unset: the mode's own window, which is what keeps the field additive.
+		{trainv1alpha1.GroupModeSequential, 0, 1},
+		{trainv1alpha1.GroupModeParallel, 0, 0}, // 0 = unbounded
+		// An explicit bound wins in both modes.
+		{trainv1alpha1.GroupModeSequential, 3, 3},
+		{trainv1alpha1.GroupModeParallel, 3, 3},
+		// The CRD rejects an unknown mode, but the resolver must not hand a
+		// group a window of zero members if one ever reaches it.
+		{"", 0, 1},
+	}
+	for _, tc := range cases {
+		if got := GroupWindow(tc.mode, tc.parallelism); got != tc.want {
+			t.Errorf("GroupWindow(%q, %d) = %d, want %d", tc.mode, tc.parallelism, got, tc.want)
+		}
+	}
+}
+
+// The window slides: a member that finished frees its slot, so the next one
+// starts. This is the whole difference between a window and a phase barrier.
+func TestGroupScheduleSlidesTheWindow(t *testing.T) {
+	missing := GroupMemberState{}
+	running := GroupMemberState{Exists: true, Phase: wellknown.PhaseRunning}
+	succeeded := GroupMemberState{Exists: true, Phase: wellknown.PhaseSucceeded}
+	failed := GroupMemberState{Exists: true, Phase: wellknown.PhaseFailed}
+
+	cases := []struct {
+		name        string
+		mode        string
+		parallelism int32
+		members     []GroupMemberState
+		want        int
+	}{
+		{"window of two fills both slots then stops", trainv1alpha1.GroupModeParallel, 2,
+			[]GroupMemberState{running, running, missing, missing}, 2},
+		{"a finished member frees its slot", trainv1alpha1.GroupModeParallel, 2,
+			[]GroupMemberState{succeeded, running, missing, missing}, 3},
+		{"unbounded creates the whole group", trainv1alpha1.GroupModeParallel, 0,
+			[]GroupMemberState{missing, missing, missing}, 3},
+		// The pre-existing shape: a Sequential group with no window set.
+		{"sequential default runs one at a time", trainv1alpha1.GroupModeSequential, 0,
+			[]GroupMemberState{running, missing, missing}, 1},
+		{"sequential advances after a success", trainv1alpha1.GroupModeSequential, 0,
+			[]GroupMemberState{succeeded, missing, missing}, 2},
+		// Nothing to create: every member in the prefix already exists.
+		{"an empty group schedules nothing", trainv1alpha1.GroupModeParallel, 0, nil, 0},
+		// A window lowered under a running group stops the next start instead of
+		// evicting anyone: the two members in flight stay in flight.
+		{"a lowered window does not evict", trainv1alpha1.GroupModeParallel, 1,
+			[]GroupMemberState{running, running, missing}, 2},
+	}
+	for _, tc := range cases {
+		if got := GroupSchedule(tc.mode, tc.parallelism, tc.members); got != tc.want {
+			t.Errorf("%s: GroupSchedule = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	// Fail-fast is the mode, not the window: three at a time still stops at the
+	// first failure once a member has actually failed.
+	if got := GroupSchedule(trainv1alpha1.GroupModeSequential, 3,
+		[]GroupMemberState{succeeded, failed, running, missing}); got != 2 {
+		t.Errorf("fail-fast with a window of 3 scheduled %d members, want 2 (the failed member and nothing after it)", got)
+	}
+	// The same states under Parallel keep going: best-effort means a failure is
+	// recorded, not fatal.
+	if got := GroupSchedule(trainv1alpha1.GroupModeParallel, 2,
+		[]GroupMemberState{succeeded, failed, running, missing}); got != 4 {
+		t.Errorf("parallel scheduled %d members over a failure, want 4", got)
+	}
+}
+
 func TestPreemptibleWorkerSetsSpotPriorityAndBillingMode(t *testing.T) {
 	job := testJob()
 	job.Spec.Preemptible = true

@@ -110,6 +110,7 @@ const BASE_ZH: Record<string, string> = {
   "Max dedicated gateways": "独占网关数量上限",
   "Max GPU hours / mo": "每月 GPU 小时上限",
   "Max GPUs": "GPU 数量上限",
+  "Max parallelism": "最大并行成员数",
   "Max pool size": "资源池大小上限",
   "Max retries": "最大重试次数",
   "Max sandboxes": "沙箱数量上限",

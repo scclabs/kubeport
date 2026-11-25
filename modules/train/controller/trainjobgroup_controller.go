@@ -104,32 +104,27 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, r.writeStatus(ctx, &g, base)
 	}
 
-	// Sequential means: create the next member only after all previous ones
-	// succeeded (stop immediately if any previous member failed). Parallel
-	// means: create every member now.
-	previousSucceeded := true
-	for i := range members {
-		m := members[i]
+	// Which members may exist is a pure decision (trainpack.GroupSchedule);
+	// this loop only supplies it with what the cluster says. The two used to be
+	// one loop, and the consequence was that "has not succeeded yet" and "has
+	// failed" were the same boolean — good enough while a Sequential group ran
+	// with a window of one, wrong the moment a window can hold several members.
+	states := make([]trainpack.GroupMemberState, len(members))
+	for i, m := range members {
 		var existing trainv1alpha1.TrainJob
-		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: m.Name}, &existing)
-		switch {
+		switch err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: m.Name}, &existing); {
 		case err == nil:
-			if existing.Status.Phase != wellknown.PhaseSucceeded {
-				previousSucceeded = false
-			}
-		case apierrors.IsNotFound(err):
-			if g.Spec.Mode == "Sequential" && !previousSucceeded {
-				break
-			}
-			if err := r.Create(ctx, m); err != nil && !apierrors.IsAlreadyExists(err) {
-				return ctrl.Result{}, fmt.Errorf("create member job %s: %w", m.Name, err)
-			}
-			previousSucceeded = false
-		default:
+			states[i] = trainpack.GroupMemberState{Exists: true, Phase: existing.Status.Phase}
+		case !apierrors.IsNotFound(err):
 			return ctrl.Result{}, fmt.Errorf("get member job %s: %w", m.Name, err)
 		}
-		if g.Spec.Mode == "Sequential" && !previousSucceeded {
-			break
+	}
+	for i := 0; i < trainpack.GroupSchedule(g.Spec.Mode, g.Spec.MaxParallelism, states); i++ {
+		if states[i].Exists {
+			continue
+		}
+		if err := r.Create(ctx, members[i]); err != nil && !apierrors.IsAlreadyExists(err) {
+			return ctrl.Result{}, fmt.Errorf("create member job %s: %w", members[i].Name, err)
 		}
 	}
 

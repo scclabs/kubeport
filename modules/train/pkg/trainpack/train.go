@@ -433,6 +433,78 @@ func SweepJobName(group, member string, combo map[string]string) string {
 	return boundedDNSName(group+"-"+member+suffix+"-"+hashSuffix, 55)
 }
 
+// GroupMemberState is one group member's observed state, in declaration order.
+type GroupMemberState struct {
+	// Exists is true when the member's TrainJob is already in the cluster.
+	Exists bool
+	// Phase is the member's status.phase. It means something only when Exists.
+	Phase string
+}
+
+// GroupWindow resolves how many members of a group may be in flight at once.
+// A window of 0 means unbounded: the whole group runs at once.
+//
+// An explicit MaxParallelism wins. Left at 0 it falls back to the mode's own
+// window, which is what makes the field additive — a group created before it
+// existed keeps the shape it was created with, one member at a time for
+// Sequential and everything at once for Parallel. An unrecognised mode is
+// treated as Sequential for the same reason the CRD defaults to it.
+func GroupWindow(mode string, maxParallelism int32) int32 {
+	switch {
+	case maxParallelism > 0:
+		return maxParallelism
+	case mode == trainv1alpha1.GroupModeParallel:
+		return 0
+	default:
+		return 1
+	}
+}
+
+// GroupSchedule returns how many leading members may be ensured to exist, out
+// of the members observed in declaration order. The answer is always a prefix:
+// members start in declaration order, so whatever stops the group at index i
+// stops every member after it as well.
+//
+// Two things stop it. A member that failed ends the run in fail-fast mode
+// (Sequential): the members after it do not start, and the failed member itself
+// is left where it is. And the window: a member whose TrainJob does not exist
+// yet may start only while fewer than GroupWindow members are in flight.
+//
+// "In flight" is a member that exists and has not reached a terminal phase.
+// A finished member frees its slot, which is what makes the window slide; under
+// Parallel a failed member frees its slot too, and the rest of the group keeps
+// racing.
+func GroupSchedule(mode string, maxParallelism int32, members []GroupMemberState) int {
+	window := GroupWindow(mode, maxParallelism)
+	var inFlight int32
+	for i := range members {
+		m := members[i]
+		if !m.Exists {
+			if window > 0 && inFlight >= window {
+				return i
+			}
+			inFlight++
+			continue
+		}
+		switch m.Phase {
+		case wellknown.PhaseSucceeded:
+			// Done; its slot is free.
+		case wellknown.PhaseFailed:
+			if mode != trainv1alpha1.GroupModeParallel {
+				return i + 1
+			}
+		default:
+			inFlight++
+			// A window lowered under a running group evicts nobody; it only
+			// stops the next start.
+			if window > 0 && inFlight > window {
+				return i + 1
+			}
+		}
+	}
+	return len(members)
+}
+
 // GroupPhase aggregates member job phases.
 func GroupPhase(members int, succeeded, failed int32) string {
 	switch {

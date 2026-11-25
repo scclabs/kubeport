@@ -349,11 +349,12 @@ var moreCatalog = map[string]SchemaEntry{
 	"trainjobgroup": {
 		Kind: "TrainJobGroup", APIVersion: "train.scclabs.dev/v1alpha1", Scope: "Namespaced",
 		Spec: map[string]FieldDoc{
-			"workspace":   {Type: "string", Required: true},
-			"displayName": {Type: "string"},
-			"mode":        {Type: "string", Enum: []string{"Sequential", "Parallel"}, Note: "defaults to Sequential"},
-			"jobs":        {Type: "[]object", Required: true, Note: "each entry is {name, trainJob}; trainJob is a full TrainJobSpec"},
-			"sweep":       {Type: "object", Note: "{envKeys, values}: jobs become the Cartesian product over the grid"},
+			"workspace":      {Type: "string", Required: true},
+			"displayName":    {Type: "string"},
+			"mode":           {Type: "string", Enum: []string{"Sequential", "Parallel"}, Note: "defaults to Sequential"},
+			"maxParallelism": {Type: "integer", Note: "how many members run at once, sliding as they finish; 0 or absent keeps the mode's own window (Sequential: one at a time, Parallel: all at once)"},
+			"jobs":           {Type: "[]object", Required: true, Note: "each entry is {name, trainJob}; trainJob is a full TrainJobSpec"},
+			"sweep":          {Type: "object", Note: "{envKeys, values}: jobs become the Cartesian product over the grid"},
 		},
 		Example: map[string]any{
 			"apiVersion": "train.scclabs.dev/v1alpha1",

@@ -190,6 +190,96 @@ func TestTrainJobGroupPreservesSequentialOrderAndStopsOnFailure(t *testing.T) {
 	}
 }
 
+// TestTrainJobGroupMaxParallelismSlidesTheWindow is the reconciler end of
+// trainpack.GroupSchedule: the field has to reach the decision, and the window
+// has to advance on a member's own success rather than on a timer.
+func TestTrainJobGroupMaxParallelismSlidesTheWindow(t *testing.T) {
+	scheme := testScheme(t)
+	member := func(name string) trainv1alpha1.TrainJobGroupMember {
+		return trainv1alpha1.TrainJobGroupMember{Name: name, TrainJob: trainv1alpha1.TrainJobSpec{
+			Workspace: "acme", Framework: trainv1alpha1.FrameworkTorch, Image: "img:1",
+			ResourcePool: "gpu", InstanceType: "1xh800", Workers: 1,
+		}}
+	}
+	g := &trainv1alpha1.TrainJobGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "grid", Namespace: "acme", UID: types.UID("uid-grid")},
+		Spec: trainv1alpha1.TrainJobGroupSpec{
+			Workspace: "acme", Mode: trainv1alpha1.GroupModeParallel, MaxParallelism: 2,
+			Jobs: []trainv1alpha1.TrainJobGroupMember{member("m0"), member("m1"), member("m2"), member("m3")},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(g).
+		WithStatusSubresource(g, &trainv1alpha1.TrainJob{}).Build()
+	r := &TrainJobGroupReconciler{Client: c}
+	key := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g)}
+	ctx := context.Background()
+
+	names := func() []string {
+		t.Helper()
+		var jobs trainv1alpha1.TrainJobList
+		if err := c.List(ctx, &jobs, client.InNamespace("acme")); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for i := range jobs.Items {
+			out = append(out, jobs.Items[i].Name)
+		}
+		return out
+	}
+	finish := func(name string) {
+		t.Helper()
+		var job trainv1alpha1.TrainJob
+		if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: name}, &job); err != nil {
+			t.Fatal(err)
+		}
+		job.Status.Phase = wellknown.PhaseSucceeded
+		if err := c.Status().Update(ctx, &job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, key); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+	}
+
+	step()
+	if got := names(); len(got) != 2 {
+		t.Fatalf("window of 2 created %v, want two members", got)
+	}
+	// One slot frees, one member starts — the window slides, it does not wait
+	// for the whole group to finish.
+	finish(memberJobName("grid-m0"))
+	step()
+	if got := names(); len(got) != 3 {
+		t.Fatalf("after one success the group holds %v, want three members", got)
+	}
+	finish(memberJobName("grid-m1"))
+	step()
+	if got := names(); len(got) != 4 {
+		t.Fatalf("after a second success the group holds %v, want all four members", got)
+	}
+
+	// With every member succeeded the group is done and stops requeueing.
+	finish(memberJobName("grid-m2"))
+	finish(memberJobName("grid-m3"))
+	res, err := r.Reconcile(ctx, key)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter != 0 {
+		t.Fatalf("RequeueAfter = %v for a Succeeded group, want 0", res.RequeueAfter)
+	}
+	var got trainv1alpha1.TrainJobGroup
+	if err := c.Get(ctx, client.ObjectKeyFromObject(g), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseSucceeded {
+		t.Fatalf("group phase = %q, want Succeeded", got.Status.Phase)
+	}
+}
+
 func TestMemberJobNamePrefixesAndBoundsLength(t *testing.T) {
 	short := memberJobName("grp-stage1")
 	if short != "grp-stage1" {

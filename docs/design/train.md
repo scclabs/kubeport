@@ -55,7 +55,7 @@ modules/train/
 
 ### 3.1 `TrainJobSpec`、`TrainJobStatus`、`TrainJobGroup` 与 `BenchmarkSuite`
 
-> **契约同步说明**：下表精确对齐当前 `apis/train/v1alpha1/types.go`；原规划中的 `maxParallelism`、`dumpStacks` 与二分法 `culpritNodes[]` 列入 §4.3 演进规划。
+> **契约同步说明**：下表精确对齐当前 `apis/train/v1alpha1/types.go`；原规划中的 `dumpStacks` 与二分法 `culpritNodes[]` 列入 §4.4 演进规划（`maxParallelism` 已实现，见 §4.3）。
 
 | 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
 | :--- | :--- | :--- | :--- |
@@ -74,7 +74,8 @@ modules/train/
 | `status.attempt` / `workers` / `activeWorkers` | `int32` | 控制器实时汇总 | 当前重启轮次（从 `0` 起递增）、已就绪 Worker 数与活跃 Worker 数 |
 | `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 非抢占失败触发重拉时自动注入硬性 `NodeAffinity (NotIn)` 避开的疑似异常节点 |
 | `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点与最新 Checkpoint 路径 |
-| `TrainJobGroup.spec.mode` | `Enum=Sequential;Parallel` | 默认 `Sequential` | 结合 `jobs[]` 与 `sweep{envKeys,values}` 笛卡尔积批量运行成员作业 |
+| `TrainJobGroup.spec.mode` | `Enum=Sequential;Parallel` | 默认 `Sequential` | 结合 `jobs[]` 与 `sweep{envKeys,values}` 笛卡尔积批量运行成员作业。`mode` 回答的是「一个成员失败对**后续**成员意味着什么」，不是并发数：`Sequential` 在首个失败成员处停下（其后的成员不再创建），`Parallel` 记录失败但其余成员继续跑（见 §4.3） |
+| `TrainJobGroup.spec.maxParallelism` | `int32` | `0`（`Min=0`），缺省即该 mode 自己的窗口 | **在飞成员数**上限，滑窗推进：成员一次终结（成功，或 `Parallel` 下的失败）即释放槽位，下一位成员随即创建 —— 不是阶段屏障，不等整组跑完。`0`/缺省时 `Sequential` 取 `1`、`Parallel` 取不限，所以不设该字段的既有对象形状不变。调低窗口只停止新启动，不打断已在运行的成员（见 §4.3） |
 | `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds`、Spot `preemptible`，以及可选 `queue`（下发给每个阶梯步的子 `TrainJob`，使其按 Kueue 队列整体准入并计入配额） |
 | `status.metrics[]` | `[]TrainMetric`（`name` / `value`（`number`）/ `unit`） | 控制器在作业转 `Succeeded` 的那一次调谐中回填 | 测量通道：负载自身输出是第三方二进制唯一的报告途径，控制器在计算 `Succeeded` 的同一次调谐内读取容器 `terminationMessage` 与最多 3 个 rank 的日志尾部并解析出数值（`Avg bus bandwidth` 页脚或 `{"metric":{...}}`），随后该终态作业不再被调谐 |
 | `BenchmarkSuite.status.results[].metric` / `bestMetric` | `*TrainMetric` / `*BenchmarkResult` | 校验步骤通过与否 | 阶梯以「是否产出数值」判定步骤通过（无测量即 `passed: false`），`bestMetric` 记录数值最高的一步及其 `workers`（`312 GB/s` 出现在 8 卡还是 256 卡是不同结论）；`ScalingEfficiency` 仍未计算 |
@@ -129,11 +130,28 @@ flowchart TD
 - **疑似坏机排除（Suspected Bad-Node Isolation）**：非抢占失败会把失败 Worker 所在节点追加进 `status.suspectedBadNodes`，下一轮 Worker Pod 模板经 `kubeutil.ExcludeNodesAffinity` 注入硬性 `NodeAffinity (NotIn)`，整组换机重来，不会反复掉进同一台坏机。抢占（`trainpack.IsPodPreempted`）是健康节点被高优作业收回，只标 `QUOTA_PREEMPTED` diagnosis，**绝不**污染 `suspectedBadNodes`。
 - **轮次与日志**：`status.attempt` 从 `0` 起、每重试一次递增，Pod 名与 Kueue pod-group-name 都随之更换（`{job}` → `{job}-{attempt}`）。重试时旧轮 Worker Pod 会被删除，只有最终失败的那一轮保留失败的 Pod（只删除未失败的兄弟 Pod）。Worker Pod 带 `kubeport.scclabs.dev/rank` 标签，但**没有** attempt 标签；`kpctl train logs` 只读当前存活的那个 Pod。
 
-本节没有写的部分就是没有实现的部分，逐条列在 §4.3 —— 特别是：平台目前**不读任何硬件健康信号**（DCGM / Node Problem Detector 的 Xid、不可纠正 ECC、NVLink 掉线），也不发 Event、不给节点打污点。「可疑」的判据只有一次非抢占的 Worker 失败。
+本节没有写的部分就是没有实现的部分，逐条列在 §4.4 —— 特别是：平台目前**不读任何硬件健康信号**（DCGM / Node Problem Detector 的 Xid、不可纠正 ECC、NVLink 掉线），也不发 Event、不给节点打污点。「可疑」的判据只有一次非抢占的 Worker 失败。
 
-### 4.3 后续演进规划（尚未内置于当前控制面）
+### 4.3 成员作业组滑窗调度（`TrainJobGroup`）
 
-下面四项在当前 `apiserver/`、`cli/` 与 `modules/train` 中都没有实现，但它们的来历并不相同，不要按同一句话读：[PRD](../../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md) 里只有第 1 项进了路线图（P1，`Layer 1`），来源是 A-11（🔴 L1 暂未提供）。第 3 项对应 A-22（🔴 L1 暂未提供），但 A-22 只覆盖「面向用户的集群级上报与隔离」，Event 与污点仍是本设计自己的意图。第 2、4 项**没有** PRD 行 —— PRD §4.3 反而写明「诚实标注不支持自动二分查找 `:bisect`」，`maxParallelism` 在 PRD 中从未出现。
+`TrainJobGroup` 的成员是普通 `TrainJob`，组本身不发卡、不建 Pod：它只决定**哪些成员现在该存在**，其余全部交给成员自己的控制器（§4.2）。这条边界使得「并发」在组这一层只有两种可观察的含义，而它们过去被挤在一个字段里：
+
+- **失败策略**（`spec.mode`）：一个成员失败之后，后面的成员还该不该启动。`Sequential` = 不该（fail-fast），`Parallel` = 该（best-effort）。
+- **并发上限**（`spec.maxParallelism`）：此刻最多几个成员在飞。
+
+两者正交，所以是两个字段：`Sequential` + `maxParallelism: 3` 是「三路并发、首个失败即止损」，`Parallel` + `maxParallelism: 3` 是「三路并发、失败也照跑」。旧对象不必改写 —— `maxParallelism` 缺省为 `0`，此时窗口回落到该 mode 自己的那个值（`Sequential` 为 `1`、`Parallel` 为不限），即这个字段出现之前的行为。
+
+判定本身是纯函数 `trainpack.GroupSchedule(mode, maxParallelism, []GroupMemberState)`：输入是**按声明顺序**观察到的成员状态，输出是「前 N 个成员应当存在」。它一定是前缀，因为成员按声明顺序启动 —— 在索引 `i` 处停下的理由（一个失败成员、或窗口已满）同样适用于它之后的每一个成员。滑窗的含义就在这句话里：**槽位随成员终结而释放**，不是整组跑完才一起放行，所以「4 个成员、窗口 2」是两条流水线而不是两批。
+
+三个容易读错的地方：
+
+- **窗口只停止新启动，从不驱逐**。把 `maxParallelism` 从 3 调到 1 时，已经在跑的 3 个成员继续跑完，只是不再新开；组的失败语义也不因此变化。
+- **`Sequential` 不等同于「一次一个」**。`mode` 只决定失败是否止损；`Sequential` + `maxParallelism: 3` 是合法组合，此时组进入终态 `Failed` 之前仍可能有 3 个成员在跑。
+- **组的终态可以不满员**。fail-fast 停下之后 `status.succeededJobs + failedJobs < totalJobs`：没被创建的成员既不算成功也不算失败，这是「还没轮到」而不是「丢失」。`trainpack.GroupPhase` 的判据仍是有失败即 `Failed`、全部成功即 `Succeeded`，不需要为窗口改动。
+
+### 4.4 后续演进规划（尚未内置于当前控制面）
+
+下面四项在当前 `apiserver/`、`cli/` 与 `modules/train` 中都没有实现，但它们的来历并不相同，不要按同一句话读：[PRD](../../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md) 里只有第 1 项进了路线图（P1，`Layer 1`），来源是 A-11（🔴 L1 暂未提供）。第 3 项对应 A-22（🔴 L1 暂未提供），但 A-22 只覆盖「面向用户的集群级上报与隔离」，Event 与污点仍是本设计自己的意图。第 2、4 项**没有** PRD 行 —— PRD §4.3 反而写明「诚实标注不支持自动二分查找 `:bisect`」。
 1. **交互式 Rank Shell 与 Hang 调用栈抓取（`:exec` / `:dumpStacks`）**：针对 NCCL Hang 的多 Rank 进程栈并发采集聚类尚未上线，目前可通过 `kpctl train logs <job>` 与集群监控排查。
 2. **`BenchmarkSuite` 自动化二分法慢卡定位（`culpritNodes[]`）**：二分的判据目前不成立，所以这一项不是「补一个字段」—— 集合通信里每个 rank 报出的耗时是同一个值（慢的那个是原因，但不体现在它自己的数字里），因此「哪一半慢」只能靠**等 N 的互斥子集对比**（同一尺寸下比较两组节点，把 N 依赖抵消掉）来判定，而这要求一个今天不存在的能力：让基准跑在**指定节点集**上。`BenchmarkSuite` 只有 `ladder[]` 尺寸、没有节点选择面，`suspectedBadNodes` 只能排除，且「租户能否指定节点集」本身是个策略问题。先要有「按节点本地化的证据 + 节点选择面」，二分才谈得上；PRD §4.3 也据此明确标注不支持自动二分查找 `:bisect`。
 3. **硬件故障信号接入、`SuspectedUnhealthyNode` Event 与节点软隔离污点**：即 §4.2 曾以现在时描述、实际未实现的那两条 —— 读取 DCGM / Node Problem Detector 的节点事件（`Xid 31/48/79/94/95`、不可纠正 ECC DBE、NVLink 掉线、RDMA 链路 Down）作为「坏机」判据，向集群发出告警 Event，并可选给节点打 `kubeport.scclabs.dev/suspected-hardware-fault: PreferNoSchedule` 污点。当前 `modules/train` 连 Event Recorder 都没有，判据只有一次非抢占的 Worker 失败（见 §4.2）；节点级的上报、巡检与隔离在 PRD 中标注为 L1 暂未提供（A-22），且节点污点需要一个回收协议与唯一写入方 —— 目前只有 `modules/workspace` 的 ResourcePool 控制器写节点污点，并用 `AnnotationManagedPoolTaints` 记账以便池子删除时摘除。
@@ -141,6 +159,6 @@ flowchart TD
 
 ## 5. 分层验证矩阵
 
-- **L0 纯函数单测**：验证 `{job}-{r}.{job}-master.{ns}.svc` FQDN、`PodGroup` 注解与环境渲染、`trainpack.IsPodPreempted` 抢占识别、`TrainJobGroup` `sweep` 笛卡尔积展开与 `BenchmarkSuite` 阶梯模板，以及失败路径的控制面决策 —— 单 Worker 失败后的 `attempt` 重试与轮次不重复计数、`suspectedBadNodes` 排除亲和性注入、抢占不污染 `suspectedBadNodes`（`TestTrainJobPreemptedWorkerDoesNotBlacklistHealthyNode`）、重试时释放上一轮的 Kueue group Workload。
-- **L1 EnvTest 集成测试**：验证真 kube-apiserver 与 chart CRD 下才成立的行为 —— `BenchmarkSuite` 的 `queue` 与 CRD 默认值真正落到子 `TrainJob` 的 Worker Pod 上、CRD schema 对非法字段的拒绝、`TrainMetric.Value` 以 `number` 往返、finalizer 一直持有到 Worker 全部消失、`TrainJobGroup` `Sequential` 逐个运行成员作业。
+- **L0 纯函数单测**：验证 `{job}-{r}.{job}-master.{ns}.svc` FQDN、`PodGroup` 注解与环境渲染、`trainpack.IsPodPreempted` 抢占识别、`TrainJobGroup` `sweep` 笛卡尔积展开与 `BenchmarkSuite` 阶梯模板、`trainpack.GroupSchedule` 的滑窗前缀判定（窗口满即停、成员终结即补位、fail-fast 与窗口正交），以及失败路径的控制面决策 —— 单 Worker 失败后的 `attempt` 重试与轮次不重复计数、`suspectedBadNodes` 排除亲和性注入、抢占不污染 `suspectedBadNodes`（`TestTrainJobPreemptedWorkerDoesNotBlacklistHealthyNode`）、重试时释放上一轮的 Kueue group Workload。
+- **L1 EnvTest 集成测试**：验证真 kube-apiserver 与 chart CRD 下才成立的行为 —— `BenchmarkSuite` 的 `queue` 与 CRD 默认值真正落到子 `TrainJob` 的 Worker Pod 上、CRD schema 对非法字段的拒绝（含 `maxParallelism: -1` 触发的 `Minimum=0`）、`TrainMetric.Value` 以 `number` 往返、finalizer 一直持有到 Worker 全部消失、`TrainJobGroup` `Sequential` 逐个运行成员作业。
 - **L2 Kind 多节点 E2E**：跑通基础 `TrainJob` 收敛闭环。

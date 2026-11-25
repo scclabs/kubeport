@@ -144,10 +144,6 @@ spec:
                           format: int64
                           minimum: 0
                           type: integer
-                        owner:
-                          description: Owner is the human account that submitted the
-                            job.
-                          type: string
                         preemptible:
                           description: |-
                             Preemptible runs the job as an opportunistic Spot workload on shared

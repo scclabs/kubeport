@@ -35,9 +35,6 @@ type TrainJobSpec struct {
 	// DisplayName is the console label.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
-	// Owner is the human account that submitted the job.
-	// +optional
-	Owner string `json:"owner,omitempty"`
 	// Framework selects the launcher topology.
 	Framework TrainFramework `json:"framework"`
 	// Image is the training image.
@@ -297,9 +294,6 @@ type BenchmarkSuiteSpec struct {
 	// +kubebuilder:default=600
 	// +optional
 	DurationSeconds int32 `json:"durationSeconds,omitempty"`
-	// ReportVolume receives the raw benchmark output.
-	// +optional
-	ReportVolume string `json:"reportVolume,omitempty"`
 	// Preemptible runs each benchmark ladder step as an opportunistic Spot workload.
 	// +optional
 	Preemptible bool `json:"preemptible,omitempty"`

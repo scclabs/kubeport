@@ -104,9 +104,6 @@ spec:
                 default: true
                 description: RDMA enables the RDMA fabric during the run.
                 type: boolean
-              reportVolume:
-                description: ReportVolume receives the raw benchmark output.
-                type: string
               resourcePool:
                 description: ResourcePool is the scheduling pool.
                 type: string

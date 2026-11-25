@@ -579,7 +579,6 @@ export function WorkloadCreatePage({
         .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
       if (ports.length > 0) payload.extraPorts = ports;
     } else if (kindId === "trainjobs") {
-      if (owner.trim()) payload.owner = owner.trim();
       payload.framework = framework;
       const w = Number(workers);
       if (!Number.isInteger(w) || w < 1) {

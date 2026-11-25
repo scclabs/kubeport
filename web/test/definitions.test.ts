@@ -158,6 +158,26 @@ describe("buildManifest", () => {
     expect(spec.sshEnabled).toBe(false);
   });
 
+  it("omits BenchmarkSuite rdma unless the operator asks for the fabric", () => {
+    // The suite's CRD default is false, so an untouched form must not spell
+    // rdma out: sending true would request rdma/hca and make every ladder step
+    // unschedulable on a cluster without an RDMA fabric.
+    const suites = RESOURCES.find((r) => r.id === "benchmarksuites")!;
+    const values = valuesFor(suites);
+    values.image = "busybox:1.36";
+    values.resourcePool = "gpu-sim";
+    values.instanceType = "sim-gpu8";
+    values.ladder = "2";
+    const { manifest } = buildManifest(suites, "ladder-1", WORKSPACE, values);
+    const spec = (manifest as { spec: Record<string, unknown> }).spec;
+    expect(spec.rdma).toBeUndefined();
+
+    // Checking the box still asks for it.
+    values.rdma = true;
+    const on = buildManifest(suites, "ladder-2", WORKSPACE, values);
+    expect(((on.manifest as { spec: Record<string, unknown> }).spec as Record<string, unknown>).rdma).toBe(true);
+  });
+
   it("reports a missing required field by its label", () => {
     const trainjobs = RESOURCES.find((r) => r.id === "trainjobs")!;
     const values = valuesFor(trainjobs);

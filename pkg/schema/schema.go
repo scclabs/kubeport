@@ -81,7 +81,6 @@ var catalog = map[string]SchemaEntry{
 		Spec: map[string]FieldDoc{
 			"workspace":         {Type: "string", Required: true},
 			"displayName":       {Type: "string"},
-			"owner":             {Type: "string"},
 			"framework":         {Type: "string", Required: true, Enum: []string{"DDP", "MPI", "Ray", "Torchrun"}},
 			"image":             {Type: "string", Required: true},
 			"resourcePool":      {Type: "string", Required: true},

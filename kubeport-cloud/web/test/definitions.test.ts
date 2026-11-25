@@ -178,6 +178,42 @@ describe("buildManifest", () => {
     expect(((on.manifest as { spec: Record<string, unknown> }).spec as Record<string, unknown>).rdma).toBe(true);
   });
 
+  it("only sends a BenchmarkSuite command for the custom pattern", () => {
+    // `pattern` says whose launcher it is, so the wizard must not send a command
+    // beside a named pattern: the API server and the controller both refuse that
+    // combination rather than dropping the command.
+    const suites = RESOURCES.find((r) => r.id === "benchmarksuites")!;
+    const named = valuesFor(suites);
+    named.image = "busybox:1.36";
+    named.resourcePool = "gpu-sim";
+    named.instanceType = "sim-gpu8";
+    named.ladder = "2";
+    named.command = "bash -lc";
+    expect(buildApiPayload(suites, "named-1", WORKSPACE, named).payload?.command).toBeUndefined();
+    expect(buildApiPayload(suites, "named-1", WORKSPACE, named).payload?.args).toBeUndefined();
+
+    const custom = { ...named, pattern: "custom", command: "bash -lc", args: "torchrun train.py" };
+    const { payload, error } = buildApiPayload(suites, "custom-1", WORKSPACE, custom);
+    expect(error).toBeUndefined();
+    expect(payload?.command).toEqual(["bash", "-lc"]);
+    expect(payload?.args).toEqual(["torchrun", "train.py"]);
+  });
+
+  it("requires a command where the pattern needs one", () => {
+    // Hidden fields are skipped before the required check, so a named pattern
+    // never trips over the command field it cannot see — but "custom" without a
+    // launcher has nothing to run and must be caught here, not on the cluster.
+    const suites = RESOURCES.find((r) => r.id === "benchmarksuites")!;
+    const values = valuesFor(suites);
+    values.image = "busybox:1.36";
+    values.resourcePool = "gpu-sim";
+    values.instanceType = "sim-gpu8";
+    values.ladder = "2";
+    values.pattern = "custom";
+    values.command = "";
+    expect(buildApiPayload(suites, "custom-2", WORKSPACE, values).error).toBe("Command (argv) is required.");
+  });
+
   it("reports a missing required field by its label", () => {
     const trainjobs = RESOURCES.find((r) => r.id === "trainjobs")!;
     const values = valuesFor(trainjobs);
@@ -218,7 +254,8 @@ describe("buildManifest", () => {
         continue;
       }
       const name = `smoke-${def.singular}`.replace(/[^a-z0-9-]/g, "");
-      const { manifest, error } = buildManifest(def, name, WORKSPACE, valuesFor(def));
+      const values = valuesFor(def);
+      const { manifest, error } = buildManifest(def, name, WORKSPACE, values);
       expect(error).toBeUndefined();
       expect(manifest).toBeDefined();
       const doc = manifest as {
@@ -233,7 +270,10 @@ describe("buildManifest", () => {
       expect(doc.metadata.namespace).toBe(WORKSPACE);
       expect(doc.spec).toBeDefined();
       for (const field of def.fields) {
-        if (!field.required) {
+        // A required field the form hides is not sent, and must not be: the
+        // predicate keeps it out of the payload as well as off the screen, so
+        // what the assertion is about is every required field the operator saw.
+        if (!field.required || (field.showWhen && !field.showWhen(values))) {
           continue;
         }
         let node: unknown = doc.spec;

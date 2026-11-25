@@ -384,6 +384,8 @@ var moreCatalog = map[string]SchemaEntry{
 			"workspace":       {Type: "string", Required: true},
 			"displayName":     {Type: "string"},
 			"pattern":         {Type: "string", Required: true, Enum: []string{"all-reduce", "nccl-test", "llama-pretrain", "resnet", "custom"}},
+			"command":         {Type: "[]string", Note: `argv to run for pattern "custom"; required there, refused for the named patterns, which carry their own launcher. Values only the shell can read (WORLD_SIZE, RANK, MASTER_ADDR...) mean saying so: ["bash","-lc"] with the line in args`},
+			"args":            {Type: "[]string", Note: `launcher arguments for pattern "custom"`},
 			"image":           {Type: "string", Required: true},
 			"resourcePool":    {Type: "string", Required: true},
 			"queue":           {Type: "string", Note: "optional Kueue LocalQueue each ladder step's child job absorbs quota from"},

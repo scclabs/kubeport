@@ -182,6 +182,119 @@ func TestBenchmarkSuiteDefaultsAndQueueReachTheWorkerPods(t *testing.T) {
 	}
 }
 
+// TestBenchmarkCustomLauncherIsTheCallersArgv walks a "custom" suite from the
+// object a user writes to the argv the container runs.
+//
+// Two halves of one decision are pinned here. The launcher reaches the container
+// verbatim — not wrapped in a shell, not reinterpreted — because "custom" is the
+// caller saying the launcher is theirs. And a suite with no launcher produces no
+// job at all: it fails on the spot, which is the only outcome that keeps a green
+// suite from meaning "ran the whole ladder and measured nothing".
+//
+// The refusal is the controller's, not the schema's, and that is deliberate:
+// there is no CEL rule in apis/, so the API server admits a "custom" suite with
+// no command — as it must, since nothing else in this group is validated there
+// either — and the first reconcile is where it is answered.
+func TestBenchmarkCustomLauncherIsTheCallersArgv(t *testing.T) {
+	env, ctx, ns := startTrain(t)
+
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bring-your-own"},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    trainWorkspace,
+			Pattern:      trainpack.PatternCustom,
+			Image:        "busybox:1.36",
+			ResourcePool: trainPool,
+			InstanceType: trainInstanceType,
+			Ladder:       []int32{2},
+			Command:      []string{"bash", "-lc"},
+			Args:         []string{`echo "# Avg bus bandwidth    : 190.66"`},
+		},
+	}
+	if err := env.Client.Create(ctx, suite); err != nil {
+		t.Fatalf("create benchmark suite: %v", err)
+	}
+
+	var stored trainv1alpha1.BenchmarkSuite
+	if err := env.Client.Get(ctx, client.ObjectKeyFromObject(suite), &stored); err != nil {
+		t.Fatalf("get benchmark suite: %v", err)
+	}
+	if got := fmt.Sprint(stored.Spec.Command); got != "[bash -lc]" {
+		t.Fatalf("spec.command = %s after a round trip, want [bash -lc]", got)
+	}
+
+	child := waitForChild(t, env, ctx, ns, trainpack.BenchmarkJobName(&stored, 0, 2))
+	if got := fmt.Sprint(child.Spec.Command); got != "[bash -lc]" {
+		t.Errorf("child spec.command = %s, want the suite's argv", got)
+	}
+	if len(child.Spec.Args) != 1 || child.Spec.Args[0] != stored.Spec.Args[0] {
+		t.Errorf("child spec.args = %v, want the suite's %v", child.Spec.Args, stored.Spec.Args)
+	}
+
+	// The container runs that argv as it stands: `bash -lc` is the container's
+	// command and the benchmark line is its argument, because the shell is the
+	// caller's choice and not something the module inserts.
+	pod := waitForPod(t, env, ctx, ns, trainpack.WorkerName(&child, 0))
+	if len(pod.Spec.Containers) == 0 {
+		t.Fatal("worker pod has no containers")
+	}
+	c := pod.Spec.Containers[0]
+	if len(c.Command) != 2 || c.Command[0] != "bash" || c.Command[1] != "-lc" {
+		t.Errorf("container command = %v, want [bash -lc] verbatim", c.Command)
+	}
+	if len(c.Args) != 1 || c.Args[0] != stored.Spec.Args[0] {
+		t.Errorf("container args = %v, want %v", c.Args, stored.Spec.Args)
+	}
+
+	// The other half: no launcher, no job.
+	empty := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "no-launcher"},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    trainWorkspace,
+			Pattern:      trainpack.PatternCustom,
+			Image:        "busybox:1.36",
+			ResourcePool: trainPool,
+			InstanceType: trainInstanceType,
+			Ladder:       []int32{2},
+		},
+	}
+	if err := env.Client.Create(ctx, empty); err != nil {
+		t.Fatalf("the API server refused a launcher-less suite; the refusal belongs to the controller: %v", err)
+	}
+	key := client.ObjectKeyFromObject(empty)
+	testenv.WaitFor(ctx, t, 60*time.Second, func(ctx context.Context) (bool, error) {
+		var live trainv1alpha1.BenchmarkSuite
+		if err := env.Client.Get(ctx, key, &live); err != nil {
+			return false, err
+		}
+		return live.Status.Phase == wellknown.PhaseFailed, nil
+	})
+
+	var live trainv1alpha1.BenchmarkSuite
+	if err := env.Client.Get(ctx, key, &live); err != nil {
+		t.Fatalf("get launcher-less suite: %v", err)
+	}
+	found := false
+	for _, cond := range live.Status.Conditions {
+		if cond.Reason == trainpack.ReasonMissingCommand {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("conditions = %+v, want one with reason %s",
+			live.Status.Conditions, trainpack.ReasonMissingCommand)
+	}
+	var children trainv1alpha1.TrainJobList
+	if err := env.Client.List(ctx, &children, client.InNamespace(ns), client.MatchingLabels{
+		"kubeport.scclabs.dev/benchmark": empty.Name,
+	}); err != nil {
+		t.Fatalf("list child jobs: %v", err)
+	}
+	if len(children.Items) != 0 {
+		t.Errorf("a suite with no launcher created %d child jobs, want none", len(children.Items))
+	}
+}
+
 // TestTrainKindsRejectWhatTheSchemaDoesNotAllow pins the CRD schema as the
 // contract. The enums and required fields live only in the generated chart
 // CRD, so a bad edit there — or a lost marker in apis/ — leaves the API server

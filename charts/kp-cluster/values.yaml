@@ -26,9 +26,10 @@ image:
   # downgrades that host and nothing else. The case it exists for is a registry
   # running inside the cluster, where the only certificate available would be
   # one the helper has no way to trust.
-  # Optional override for the GeeseFS FUSE sidecar image used by DevBox direct
-  # object storage mounts. Empty defaults to <registry>/geesefs:<tag>.
-  geesefsImage: ""
+  # Optional override for the kp-devbox-init binary image used to assemble the
+  # DevBox OverlayFS root disk and built-in SSH host. Empty defaults to
+  # <registry>/kp-devbox-init:<tag>.
+  devboxInitImage: ""
   plaintextRegistries: []
 
 # Per-module toggles. Disabling a module skips its installer; its CRDs stay

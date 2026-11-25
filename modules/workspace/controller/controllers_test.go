@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
@@ -585,5 +586,61 @@ func TestAutoAllocateResourcePoolClaimsIdleNodesAndSlices(t *testing.T) {
 	}
 	if n2.Labels[wellknown.LabelNodePool] != "" || len(n2.Spec.Taints) != 0 {
 		t.Fatalf("released node still has pool label or taint: labels=%v taints=%+v", n2.Labels, n2.Spec.Taints)
+	}
+}
+
+func TestWorkspaceSyncDevBoxSuspension(t *testing.T) {
+	s := workspaceTestScheme(t)
+	if err := devboxv1alpha1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme", UID: "ws-uid"},
+		Spec:       workspacev1alpha1.WorkspaceSpec{Suspend: true},
+	}
+	ns := wellknown.WorkspaceNamespace("acme")
+	runningBox := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{Name: "box-active", Namespace: ns},
+		Spec:       devboxv1alpha1.DevBoxSpec{Image: "ubuntu:24.04"},
+	}
+	userPausedBox := &devboxv1alpha1.DevBox{
+		ObjectMeta: metav1.ObjectMeta{Name: "box-user-paused", Namespace: ns},
+		Spec: devboxv1alpha1.DevBoxSpec{
+			Image:   "ubuntu:24.04",
+			Suspend: kubeutil.PtrTo(true),
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(ws, runningBox, userPausedBox).Build()
+	r := &WorkspaceReconciler{Client: c}
+
+	if err := r.syncDevBoxSuspension(t.Context(), ws, ns); err != nil {
+		t.Fatalf("syncDevBoxSuspension(true): %v", err)
+	}
+	var gotActive, gotUser devboxv1alpha1.DevBox
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(runningBox), &gotActive)
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(userPausedBox), &gotUser)
+	if gotActive.Spec.Suspend == nil || !*gotActive.Spec.Suspend || gotActive.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagWorkspaceSuspended {
+		t.Fatalf("active box not cascade-suspended: spec=%+v ann=%+v", gotActive.Spec.Suspend, gotActive.Annotations)
+	}
+	if _, tagged := gotUser.Annotations[wellknown.AnnotationDiagnosisCode]; tagged {
+		t.Fatalf("user-paused box should not get workspace diagnosis tag, got %+v", gotUser.Annotations)
+	}
+
+	// Unsuspending the workspace resumes only the box it suspended.
+	ws.Spec.Suspend = false
+	if err := r.syncDevBoxSuspension(t.Context(), ws, ns); err != nil {
+		t.Fatalf("syncDevBoxSuspension(false): %v", err)
+	}
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(runningBox), &gotActive)
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(userPausedBox), &gotUser)
+	if gotActive.Spec.Suspend == nil || *gotActive.Spec.Suspend {
+		t.Fatalf("expected active box resumed, got suspend=%+v", gotActive.Spec.Suspend)
+	}
+	if _, tagged := gotActive.Annotations[wellknown.AnnotationDiagnosisCode]; tagged {
+		t.Fatalf("expected workspace diagnosis annotation cleared, got %+v", gotActive.Annotations)
+	}
+	if gotUser.Spec.Suspend == nil || !*gotUser.Spec.Suspend {
+		t.Fatalf("user-paused box must stay suspended, got %+v", gotUser.Spec.Suspend)
 	}
 }

@@ -18,109 +18,179 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// DevBoxSpec declares an interactive development machine.
+// DevBoxSpec declares a standalone interactive development machine.
 //
-// The persistent system disk is an overlay: an immutable lower layer from the
-// image plus a writable upper layer kept in a PVC subPath ("upper"). Resizing
-// the instance therefore never loses installed packages or code.
+// The persistent system disk is mounted as a real Linux OverlayFS root via
+// kp-devbox-init (immutable image lower layer + persistent PVC upper/ layer),
+// while /workspace is mounted as a separate PVC subPath so code survives image
+// rebases and never bloats snapshot layers.
 type DevBoxSpec struct {
-	// Workspace is the owning tenant; the pod lands in that namespace.
-	Workspace string `json:"workspace"`
 	// DisplayName is the console label.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
-	// Owner is the human account the box belongs to (drives SSH key and idle policy).
-	// +optional
-	Owner string `json:"owner,omitempty"`
-	// Image is the image reference, typically a ClusterImage entry.
+	// Image is the container image reference.
+	// +kubebuilder:validation:MinLength=1
 	Image string `json:"image"`
-	// ResourcePool is the scheduling pool.
-	// +kubebuilder:validation:MinLength=1
-	ResourcePool string `json:"resourcePool"`
-	// Queue is the optional Kueue LocalQueue absorbing this devbox's quota
-	// when sharing a physical GPU pool with training and inference workloads.
-	// +optional
-	Queue string `json:"queue,omitempty"`
-	// InstanceType is the compute flavor. A CPU-only flavor (gpu omitted or 0)
-	// creates a CPU-only box; resize may switch both resourcePool and instanceType.
-	// +kubebuilder:validation:MinLength=1
-	InstanceType string `json:"instanceType"`
-	// Priority is the optional Kubernetes PriorityClassName for mixed-workload
-	// preemption ordering (typically infer > devbox > train).
-	// +optional
-	Priority string `json:"priority,omitempty"`
-	// Suspend controls the runtime state of the box. When set, it takes
-	// precedence over StartSuspended so :start (suspend=false) can wake a box
-	// created with startSuspended=true.
-	// +optional
-	Suspend *bool `json:"suspend,omitempty"`
-	// StartSuspended creates the box without starting it (legacy initial flag;
-	// overridden once spec.suspend is set).
-	// +optional
-	StartSuspended bool `json:"startSuspended,omitempty"`
-	// IdleShutdownMinutes suspends the box after this much inactivity (0 = never).
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:default=30
-	// +optional
-	IdleShutdownMinutes int32 `json:"idleShutdownMinutes,omitempty"`
-	// SystemDiskGiB is the upper-dir quota. It may only grow.
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	SystemDiskGiB int32 `json:"systemDiskGiB,omitempty"`
-	// StorageClassName backs the persistent system disk.
-	// +optional
-	StorageClassName string `json:"storageClassName,omitempty"`
-	// SSHPublicKeys are appended to the workspace's authorized keys.
-	// +optional
-	SSHPublicKeys []string `json:"sshPublicKeys,omitempty"`
-	// Env is the environment for the shell / IDE entrypoint.
-	// +optional
-	Env map[string]string `json:"env,omitempty"`
-	// Volumes mounts shared volumes, direct object storage (GeeseFS), public data, and PVCs.
-	// +optional
-	Volumes []DevBoxVolume `json:"volumes,omitempty"`
-	// CPUSet requests exclusive (static) CPU pinning for latency-sensitive work.
-	// +optional
-	CPUSet bool `json:"cpuSet,omitempty"`
-	// EnableContainerBuild enables safe in-devbox container image builds by
-	// mounting the tenant registry push secret (kubeport-docker-config) and
-	// injecting rootless BuildKit / nerdctl configuration. Not required for
-	// `devbox commit` (ImageBuild Snapshot mode), which exports the system disk
-	// from a separate unprivileged helper pod.
-	// +optional
-	EnableContainerBuild bool `json:"enableContainerBuild,omitempty"`
-	// SSHEnabled exposes the box through the cluster SSH gateway.
-	// +kubebuilder:default=true
-	// +optional
-	SSHEnabled bool `json:"sshEnabled,omitempty"`
-	// ExtraPorts exposes additional TCP ports through the gateway (Jupyter, TensorBoard...).
-	// +optional
-	ExtraPorts []int32 `json:"extraPorts,omitempty"`
 	// Command overrides the image entrypoint.
 	// +optional
 	Command []string `json:"command,omitempty"`
 	// Args appends to the entrypoint arguments.
 	// +optional
 	Args []string `json:"args,omitempty"`
+	// Env is the environment for the container entrypoint and SSH sessions.
+	// +optional
+	Env map[string]string `json:"env,omitempty"`
+	// Resources declares CPU, memory, GPU, and ephemeral/shm sizing.
+	// +optional
+	Resources DevBoxResources `json:"resources,omitempty"`
+	// RootDisk configures the persistent OverlayFS system disk PVC.
+	// +optional
+	RootDisk RootDiskSpec `json:"rootDisk,omitempty"`
+	// Volumes mounts standard Kubernetes PersistentVolumeClaims into the devbox.
+	// +optional
+	Volumes []DevBoxVolume `json:"volumes,omitempty"`
+	// Suspend controls the runtime state of the box (true = pod deleted, disk retained).
+	// +optional
+	Suspend *bool `json:"suspend,omitempty"`
+	// IdleShutdownMinutes suspends the box after this much inactivity (0 = never).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:default=30
+	// +optional
+	IdleShutdownMinutes int32 `json:"idleShutdownMinutes,omitempty"`
+	// SSH configures built-in SSH server access (enabled by default on port 22).
+	// +optional
+	SSH *DevBoxSSH `json:"ssh,omitempty"`
+	// ExtraPorts exposes additional TCP ports through the devbox Service (Jupyter, TensorBoard...).
+	// +optional
+	ExtraPorts []int32 `json:"extraPorts,omitempty"`
+	// Scheduling configures Kubernetes-native pod placement, priority, queue, and pull secrets.
+	// +optional
+	Scheduling DevBoxScheduling `json:"scheduling,omitempty"`
+	// PodLabels are propagated onto the materialized Pod and Service metadata.
+	// +optional
+	PodLabels map[string]string `json:"podLabels,omitempty"`
 }
 
-// DevBoxVolume mounts one storage object into a devbox.
+// DevBoxResources declares compute and temporary-storage sizing using Kubernetes quantities.
+type DevBoxResources struct {
+	// CPU is the requested/limited CPU cores (e.g. "4", "500m"; defaults to "2").
+	// +optional
+	CPU string `json:"cpu,omitempty"`
+	// Memory is the requested/limited memory (e.g. "8Gi"; defaults to "4Gi").
+	// +optional
+	Memory string `json:"memory,omitempty"`
+	// GPU is the accelerator count (0 means CPU-only with NVIDIA_VISIBLE_DEVICES=void).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	GPU int32 `json:"gpu,omitempty"`
+	// GPUResourceName is the extended resource key for GPU (defaults to "nvidia.com/gpu").
+	// +optional
+	GPUResourceName string `json:"gpuResourceName,omitempty"`
+	// EphemeralStorage is the requested/limited local ephemeral storage (e.g. "100Gi").
+	// +optional
+	EphemeralStorage string `json:"ephemeralStorage,omitempty"`
+	// ShmRatio is the fraction of Memory given to /dev/shm (defaults to "0.5", floor 64Mi).
+	// +kubebuilder:validation:Pattern=`^(0(\.[0-9]+)?|1(\.0+)?)$`
+	// +optional
+	ShmRatio string `json:"shmRatio,omitempty"`
+	// TmpSizeLimit bounds the emptyDir volumes mounted at /tmp and /var/tmp.
+	// +optional
+	TmpSizeLimit string `json:"tmpSizeLimit,omitempty"`
+	// Extra holds additional extended resource requests/limits (e.g. {"rdma/hca": "1"}).
+	// +optional
+	Extra map[string]string `json:"extra,omitempty"`
+}
+
+// RootDiskSpec configures the persistent OverlayFS system disk PVC.
+type RootDiskSpec struct {
+	// SizeGiB is the system disk capacity in GiB (defaults to 100). It may only grow.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	SizeGiB int32 `json:"sizeGiB,omitempty"`
+	// StorageClassName backs the persistent system disk PVC.
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+	// PersistWorkspace mounts subPath "workspace" at /workspace outside upper/
+	// (defaults to true unless a user volume targets /workspace).
+	// +optional
+	PersistWorkspace *bool `json:"persistWorkspace,omitempty"`
+	// VolumeSnapshotClassName optionally names the CSI VolumeSnapshotClass for online snapshots.
+	// +optional
+	VolumeSnapshotClassName string `json:"volumeSnapshotClassName,omitempty"`
+}
+
+// DevBoxVolume mounts one standard Kubernetes PersistentVolumeClaim into a devbox.
 type DevBoxVolume struct {
-	// Kind is sharedVolume | objectMount | publicData | pvc.
-	// +kubebuilder:validation:Enum=sharedVolume;objectMount;publicData;pvc
-	Kind string `json:"kind"`
-	// Name is the referenced object name.
-	Name string `json:"name"`
-	// MountPath overrides the object's conventional mount path.
+	// ClaimName is the PersistentVolumeClaim name in the same namespace.
+	// +kubebuilder:validation:MinLength=1
+	ClaimName string `json:"claimName"`
+	// MountPath is the absolute path inside the devbox (defaults to /mnt/<claimName>).
 	// +optional
 	MountPath string `json:"mountPath,omitempty"`
-	// SubPath mounts a sub directory of the volume. For kind=objectMount,
-	// subPath is appended to the ObjectMount's bucket key prefix.
+	// SubPath mounts a sub directory of the PVC.
 	// +optional
 	SubPath string `json:"subPath,omitempty"`
-	// ReadOnly mounts the volume read-only.
+	// ReadOnly mounts the PVC read-only.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
+}
+
+// DevBoxSSH configures the built-in SSH server inside the devbox.
+type DevBoxSSH struct {
+	// Enabled turns SSH access on (defaults to true).
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+	// Port is the SSH listening port (defaults to 22).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	Port int32 `json:"port,omitempty"`
+	// AuthorizedKeysSecretRef names a Secret in the same namespace containing an
+	// "authorized_keys" entry. Updates hot-reload without restarting the pod.
+	// +optional
+	AuthorizedKeysSecretRef string `json:"authorizedKeysSecretRef,omitempty"`
+	// AuthorizedKeys are additional inline OpenSSH public keys permitted to log in.
+	// +optional
+	AuthorizedKeys []string `json:"authorizedKeys,omitempty"`
+	// Shell overrides the default login shell for SSH sessions (e.g. /bin/bash).
+	// +optional
+	Shell string `json:"shell,omitempty"`
+}
+
+// DevBoxScheduling holds Kubernetes-native scheduling and pull settings.
+type DevBoxScheduling struct {
+	// NodeSelector constrains which nodes the pod may schedule on.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+	// Tolerations allow scheduling onto tainted nodes.
+	// +optional
+	Tolerations []DevBoxToleration `json:"tolerations,omitempty"`
+	// PriorityClassName sets pod PriorityClassName.
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+	// RuntimeClassName selects the container runtime class (e.g. nvidia, kata).
+	// +optional
+	RuntimeClassName string `json:"runtimeClassName,omitempty"`
+	// QueueName sets the standard Kueue queue label (kueue.x-k8s.io/queue-name).
+	// +optional
+	QueueName string `json:"queueName,omitempty"`
+	// ImagePullSecrets lists Secret names used to pull the container image.
+	// +optional
+	ImagePullSecrets []string `json:"imagePullSecrets,omitempty"`
+}
+
+// DevBoxToleration mirrors corev1.Toleration without pulling k8s.io/api into apis/.
+type DevBoxToleration struct {
+	// +optional
+	Key string `json:"key,omitempty"`
+	// +kubebuilder:validation:Enum=Equal;Exists
+	// +optional
+	Operator string `json:"operator,omitempty"`
+	// +optional
+	Value string `json:"value,omitempty"`
+	// +kubebuilder:validation:Enum=NoSchedule;PreferNoSchedule;NoExecute
+	// +optional
+	Effect string `json:"effect,omitempty"`
 }
 
 // DevBoxStatus is the observed devbox lifecycle.
@@ -137,21 +207,27 @@ type DevBoxStatus struct {
 	// NodeName is the scheduled node.
 	// +optional
 	NodeName string `json:"nodeName,omitempty"`
-	// SSHHost / SSHPort are the gateway coordinates for `kpctl devbox ssh`.
+	// RootDiskPVC is the generated persistent system disk PVC name.
+	// +optional
+	RootDiskPVC string `json:"rootDiskPVC,omitempty"`
+	// ActiveImage is the container image reference currently in use.
+	// +optional
+	ActiveImage string `json:"activeImage,omitempty"`
+	// ActiveImageDigest is the observed immutable image digest of the running container.
+	// +optional
+	ActiveImageDigest string `json:"activeImageDigest,omitempty"`
+	// SSHHost / SSHPort are the gateway/service coordinates for `kpctl devbox ssh`.
 	// +optional
 	SSHHost string `json:"sshHost,omitempty"`
 	// +optional
 	SSHPort int32 `json:"sshPort,omitempty"`
-	// AccessURLs are exposed HTTP endpoints keyed by purpose (jupyter, tensorboard).
-	// +optional
-	AccessURLs map[string]string `json:"accessURLs,omitempty"`
-	// SystemDiskUsedGiB is the upper-dir usage.
+	// SystemDiskUsedGiB is the provisioned system disk size.
 	// +optional
 	SystemDiskUsedGiB int32 `json:"systemDiskUsedGiB,omitempty"`
 	// LastActiveAt drives idle auto-shutdown.
 	// +optional
 	LastActiveAt *metav1.Time `json:"lastActiveAt,omitempty"`
-	// Conditions describe pod readiness, volume mounting and SSH key injection.
+	// Conditions describe pod readiness, disk binding, volume validation and SSH key setup.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -164,12 +240,12 @@ type DevBoxStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=db,categories=kubeport
-// +kubebuilder:printcolumn:name="Instance",type=string,JSONPath=`.spec.instanceType`
+// +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.image`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="SSH",type=string,JSONPath=`.status.sshHost`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// DevBox is an interactive development machine with a persistent system disk.
+// DevBox is an interactive development machine with an OverlayFS persistent system disk.
 type DevBox struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

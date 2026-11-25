@@ -312,7 +312,7 @@ func TestAuthTokenValidatesUnknownContext(t *testing.T) {
 	}
 }
 
-func TestDevBoxCreateEnableContainerBuildFlag(t *testing.T) {
+func TestDevBoxCreateVolumeAndSuspendFlags(t *testing.T) {
 	var bodies []map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -332,19 +332,23 @@ func TestDevBoxCreateEnableContainerBuildFlag(t *testing.T) {
 	}
 
 	c2 := NewDevboxCommand(a)
-	c2.SetArgs([]string{"create", "box-builder", "--pool", "cpu-aux", "--instance-type", "cpu-2c4g", "--image", "ubuntu:24.04", "--enable-container-build"})
+	c2.SetArgs([]string{"create", "box-vols", "--pool", "cpu-aux", "--instance-type", "cpu-2c4g", "--image", "ubuntu:24.04", "--pvc", "data-pvc:/data:ro", "--suspended"})
 	if err := c2.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("devbox create --enable-container-build: %v", err)
+		t.Fatalf("devbox create --pvc: %v", err)
 	}
 
 	if len(bodies) != 2 {
 		t.Fatalf("expected 2 requests, got %d", len(bodies))
 	}
-	if _, set := bodies[0]["enableContainerBuild"]; set {
-		t.Fatalf("default create should omit enableContainerBuild, got %+v", bodies[0])
+	if _, set := bodies[0]["suspend"]; set {
+		t.Fatalf("default create should omit suspend, got %+v", bodies[0])
 	}
-	if bodies[1]["enableContainerBuild"] != true {
-		t.Fatalf("expected enableContainerBuild=true, got %+v", bodies[1])
+	if bodies[1]["suspend"] != true {
+		t.Fatalf("expected suspend=true, got %+v", bodies[1])
+	}
+	vols, _ := bodies[1]["volumes"].([]any)
+	if len(vols) != 1 {
+		t.Fatalf("expected 1 volume, got %+v", bodies[1]["volumes"])
 	}
 }
 

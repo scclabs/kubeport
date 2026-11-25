@@ -20,9 +20,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -36,16 +38,49 @@ import (
 // otherwise be pushed in full before anyone noticed.
 const maxLayerBytes int64 = 200 << 30 // 200 GiB
 
+const (
+	// WhiteoutPrefix marks a deleted entry in an OCI layer (.wh.<name>).
+	WhiteoutPrefix = ".wh."
+	// OpaqueMarker marks a replaced directory in an OCI layer (.wh..wh..opq).
+	OpaqueMarker = ".wh..wh..opq"
+	whiteoutMode = 0o600
+)
+
 // Options tune the layer build.
 type Options struct {
 	// Include is a set of top-level paths to keep; empty keeps everything.
 	Include []string
-	// Exclude drops prefixes (proc, sys, dev).
+	// Exclude drops prefixes or globs relative to layer root.
 	Exclude []string
+	// OpaqueDirs lists slash-separated relative paths of OverlayFS directories
+	// carrying overlay.opaque=y to emit as .wh..wh..opq markers.
+	OpaqueDirs []string
+	// UseDevBoxDefaults excludes runtime pseudo-filesystems, container runtime
+	// injected /etc files, and host SSH keys captured during DevBox execution.
+	UseDevBoxDefaults bool
+	// CleanPackageCache drops apt, pip, uv, and npm download caches when true.
+	CleanPackageCache bool
 }
 
 // DefaultExcludes are the pseudo-filesystems that must never enter a layer.
 var DefaultExcludes = []string{"/proc", "/sys", "/dev", "/run", "/tmp/.X11-unix"}
+
+var devBoxExcludeRules = []string{
+	"tmp/**", "var/tmp/**", "run/**", "var/run/**", "proc/**", "sys/**", "dev/**",
+	".old_root/**",
+	"etc/hosts", "etc/hostname", "etc/resolv.conf",
+	"etc/ssh/ssh_host_*_key", "etc/ssh/ssh_host_*_key.pub",
+	"run/secrets/**", "var/run/secrets/**",
+	"root/.local/share/jupyter/runtime/**",
+}
+
+var packageCacheExcludeRules = []string{
+	"var/cache/apt/archives/**",
+	"root/.cache/pip/**",
+	"home/*/.cache/pip/**",
+	"root/.cache/uv/**",
+	"root/.npm/_cacache/**",
+}
 
 type countingWriter struct {
 	n int64
@@ -59,10 +94,115 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// ReadOpaqueDirsFile loads the .meta/opaque-dirs.json index produced by kp-devbox-init.
+// A missing file yields nil, nil so snapshots without an opaque index still succeed.
+func ReadOpaqueDirsFile(metaPath string) ([]string, error) {
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read opaque dir index %s: %w", metaPath, err)
+	}
+	var dirs []string
+	if err := json.Unmarshal(raw, &dirs); err != nil {
+		return nil, fmt.Errorf("parse opaque dir index %s: %w", metaPath, err)
+	}
+	return dirs, nil
+}
+
+type excludeRule struct {
+	matched func(absName, rel string) bool
+}
+
+func compileExcludeRules(opts *Options) ([]excludeRule, error) {
+	if opts == nil {
+		opts = &Options{}
+	}
+	patterns := make([]string, 0, len(DefaultExcludes)+len(devBoxExcludeRules)+len(packageCacheExcludeRules)+len(opts.Exclude))
+	patterns = append(patterns, DefaultExcludes...)
+	if opts.UseDevBoxDefaults {
+		patterns = append(patterns, devBoxExcludeRules...)
+	}
+	if opts.CleanPackageCache {
+		patterns = append(patterns, packageCacheExcludeRules...)
+	}
+	patterns = append(patterns, opts.Exclude...)
+
+	rules := make([]excludeRule, 0, len(patterns))
+	for _, raw := range patterns {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		// Legacy prefix exclude starting with "/" and containing no glob metacharacters.
+		if strings.HasPrefix(trimmed, "/") && !strings.ContainsAny(trimmed, "*?[") {
+			prefix := strings.TrimSuffix(trimmed, "/")
+			rules = append(rules, excludeRule{
+				matched: func(absName, _ string) bool {
+					return absName == prefix || strings.HasPrefix(absName, prefix+"/")
+				},
+			})
+			continue
+		}
+		pat := strings.TrimPrefix(trimmed, "/")
+		if base, ok := strings.CutSuffix(pat, "/**"); ok {
+			rules = append(rules, excludeRule{
+				matched: func(_, rel string) bool {
+					return rel == base || strings.HasPrefix(rel, base+"/")
+				},
+			})
+			continue
+		}
+		if _, err := path.Match(pat, "probe"); err != nil {
+			return nil, fmt.Errorf("invalid exclude pattern %q: %w", raw, err)
+		}
+		rules = append(rules, excludeRule{
+			matched: func(_, rel string) bool {
+				if ok, _ := path.Match(pat, rel); ok {
+					return true
+				}
+				if base, ok := strings.CutSuffix(pat, "/*"); ok && rel == base {
+					return true
+				}
+				return false
+			},
+		})
+	}
+	return rules, nil
+}
+
+func normalizeOpaqueDirs(dirs []string) (map[string]struct{}, error) {
+	out := make(map[string]struct{}, len(dirs))
+	for _, dir := range dirs {
+		clean := path.Clean(strings.TrimPrefix(filepath.ToSlash(dir), "./"))
+		if clean == "." || clean == "" {
+			continue
+		}
+		if clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
+			return nil, fmt.Errorf("opaque dir %q escapes the layer", dir)
+		}
+		out[clean] = struct{}{}
+	}
+	return out, nil
+}
+
 // LayerFromDirFile streams dir through tar+gzip directly into a temporary file,
 // computing both the uncompressed diffID and the compressed blob digest/size
 // without holding the archive in memory. Caller owns removing tmpPath.
-func LayerFromDirFile(ctx context.Context, dir string, opts Options) (tmpPath, diffID, blobDigest string, size int64, err error) {
+func LayerFromDirFile(ctx context.Context, dir string, opts *Options) (tmpPath, diffID, blobDigest string, size int64, err error) {
+	if opts == nil {
+		opts = &Options{}
+	}
+	excludes, err := compileExcludeRules(opts)
+	if err != nil {
+		return "", "", "", 0, err
+	}
+	opaqueSet, err := normalizeOpaqueDirs(opts.OpaqueDirs)
+	if err != nil {
+		return "", "", "", 0, err
+	}
+
 	tmpFile, err := os.CreateTemp("", "kp-layer-*.tar.gz")
 	if err != nil {
 		return "", "", "", 0, fmt.Errorf("create temp layer: %w", err)
@@ -84,14 +224,13 @@ func LayerFromDirFile(ctx context.Context, dir string, opts Options) (tmpPath, d
 	diffHasher := sha256.New()
 	tw := tar.NewWriter(io.MultiWriter(diffHasher, zw))
 	seen := map[fileKey]string{}
-	excludes := append(append([]string{}, DefaultExcludes...), opts.Exclude...)
 
-	walkErr := filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil // vanished during the walk: the layer is a point in time
+	walkErr := filepath.Walk(dir, func(p string, fi os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
 			}
-			return err
+			return walkErr
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -103,9 +242,10 @@ func LayerFromDirFile(ctx context.Context, dir string, opts Options) (tmpPath, d
 		if rel == "." {
 			return nil
 		}
-		name := "/" + filepath.ToSlash(rel)
-		for _, ex := range excludes {
-			if name == ex || strings.HasPrefix(name, ex+"/") {
+		tarRel := filepath.ToSlash(rel)
+		absName := "/" + tarRel
+		for _, rule := range excludes {
+			if rule.matched(absName, tarRel) {
 				if fi.IsDir() {
 					return filepath.SkipDir
 				}
@@ -113,15 +253,15 @@ func LayerFromDirFile(ctx context.Context, dir string, opts Options) (tmpPath, d
 			}
 		}
 		if len(opts.Include) > 0 {
-			top := "/" + strings.Split(strings.TrimPrefix(name, "/"), "/")[0]
+			top := "/" + strings.Split(strings.TrimPrefix(absName, "/"), "/")[0]
 			if !contains(opts.Include, top) {
-				if fi.IsDir() && filepath.Dir(name) == "/" {
+				if fi.IsDir() && filepath.Dir(absName) == "/" {
 					return filepath.SkipDir
 				}
 				return nil
 			}
 		}
-		return appendEntry(tw, p, name, fi, seen)
+		return appendEntry(tw, p, absName, tarRel, fi, opaqueSet, seen)
 	})
 	if walkErr != nil {
 		_ = tw.Close()
@@ -150,7 +290,7 @@ func LayerFromDirFile(ctx context.Context, dir string, opts Options) (tmpPath, d
 
 // LayerFromDir tars dir into a gzip layer in memory. Prefer LayerFromDirFile
 // for large snapshots/commits to avoid memory pressure.
-func LayerFromDir(ctx context.Context, dir string, opts Options) (compressed []byte, diffID string, err error) {
+func LayerFromDir(ctx context.Context, dir string, opts *Options) (compressed []byte, diffID string, err error) {
 	tmpPath, diffID, _, _, err := LayerFromDirFile(ctx, dir, opts)
 	if err != nil {
 		return nil, "", err
@@ -168,7 +308,14 @@ type fileKey struct {
 	dev, ino uint64
 }
 
-func appendEntry(tw *tar.Writer, p, name string, fi os.FileInfo, seen map[fileKey]string) error {
+func appendEntry(tw *tar.Writer, p, absName, tarRel string, fi os.FileInfo, opaqueSet map[string]struct{}, seen map[fileKey]string) error {
+	if isZeroCharDevice(fi) {
+		return writeWhiteoutHeader(tw, tarRel, fi)
+	}
+	if fi.Mode()&(fs.ModeNamedPipe|fs.ModeSocket) != 0 {
+		return nil
+	}
+
 	link := ""
 	if fi.Mode()&os.ModeSymlink != 0 {
 		target, err := os.Readlink(p)
@@ -181,14 +328,11 @@ func appendEntry(tw *tar.Writer, p, name string, fi os.FileInfo, seen map[fileKe
 	if err != nil {
 		return err
 	}
-	h.Name = strings.TrimPrefix(name, "/")
+	h.Name = strings.TrimPrefix(absName, "/")
 	if fi.IsDir() && !strings.HasSuffix(h.Name, "/") {
 		h.Name += "/"
 	}
 	if fi.Mode().IsRegular() {
-		// A second name for an inode already archived is written as a tar
-		// hard link. Deciding before WriteHeader is what makes that possible:
-		// the type byte is part of the header and cannot be patched later.
 		if k, ok := keyOf(fi); ok {
 			if first, dup := seen[k]; dup && first != h.Name {
 				h.Typeflag = tar.TypeLink
@@ -202,6 +346,19 @@ func appendEntry(tw *tar.Writer, p, name string, fi os.FileInfo, seen map[fileKe
 	if err := tw.WriteHeader(h); err != nil {
 		return err
 	}
+	if fi.IsDir() {
+		if _, isOpaque := opaqueSet[tarRel]; isOpaque {
+			return tw.WriteHeader(&tar.Header{
+				Typeflag: tar.TypeReg,
+				Name:     path.Join(tarRel, OpaqueMarker),
+				Mode:     whiteoutMode,
+				Size:     0,
+				ModTime:  fi.ModTime(),
+				Format:   tar.FormatPAX,
+			})
+		}
+		return nil
+	}
 	if !fi.Mode().IsRegular() {
 		return nil
 	}
@@ -212,6 +369,17 @@ func appendEntry(tw *tar.Writer, p, name string, fi os.FileInfo, seen map[fileKe
 	defer func() { _ = f.Close() }()
 	_, err = io.CopyN(tw, f, fi.Size())
 	return err
+}
+
+func writeWhiteoutHeader(tw *tar.Writer, tarRel string, fi os.FileInfo) error {
+	return tw.WriteHeader(&tar.Header{
+		Typeflag: tar.TypeReg,
+		Name:     path.Join(path.Dir(tarRel), WhiteoutPrefix+path.Base(tarRel)),
+		Mode:     whiteoutMode,
+		Size:     0,
+		ModTime:  fi.ModTime(),
+		Format:   tar.FormatPAX,
+	})
 }
 
 func keyOf(fi os.FileInfo) (fileKey, bool) {
@@ -228,8 +396,7 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// LayerName is the archive name of the first entry of a layer. It is only used
-// for the history comment and for tests that want a stable name.
+// LayerName is the archive name of the first entry of a layer.
 func LayerName(dir string) string {
 	return path.Base(filepath.Clean(dir))
 }

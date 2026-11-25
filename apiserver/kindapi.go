@@ -168,6 +168,8 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		s.downloadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && (action == "commitImage" || action == "commit") && kind.Kind == "DevBox":
 		s.commitDevBoxImage(w, r, sc, target, name, ns, c.workspace)
+	case r.Method == http.MethodPost && action == "resize" && kind.Kind == "DevBox":
+		s.resizeDevBox(w, r, c, target, name, c.workspace)
 	case r.Method == http.MethodPost && action != "":
 		s.actKind(w, r, kind, target, name, action)
 	case r.Method == http.MethodPost:
@@ -535,6 +537,12 @@ func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kin
 		writeErr(w, err)
 		return
 	}
+	if kind.Kind == "DevBox" {
+		if err := s.translateDevBoxManifest(r.Context(), targetWS, c.principal, obj); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 	if kind.Kind == "SSHKey" && !c.principal.IsPlatformAdmin() && !s.isWorkspaceAdmin(r.Context(), targetWS, c.principal) {
 		if err := enforceSSHKeyOwner(obj, c.principal, targetWS); err != nil {
 			writeErr(w, err)
@@ -651,19 +659,10 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 			spec["rollout"] = rollout
 		}
 	case "resize":
-		// A devbox resize is a spec change like any other: the controller
-		// decides whether the running box can be resized in place or must be
-		// recreated, and reports that through status. An optional resourcePool
-		// lets a box migrate between CPU-only and GPU pools while keeping its
-		// persistent system disk.
-		instanceType, ok := body["instanceType"].(string)
-		if !ok || instanceType == "" {
-			return nil, api.BadRequest("resize needs an instanceType", `{"instanceType": "a100-1"}`)
-		}
-		spec["instanceType"] = instanceType
-		if pool, ok := body["resourcePool"].(string); ok && pool != "" {
-			spec["resourcePool"] = pool
-		}
+		// DevBox :resize is handled by s.resizeDevBox in serveKind.
+		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
+			Message: ":resize is only available on a devbox",
+			Hint:    "use `kpctl devbox resize <name> --instance-type <type>` or POST /v1/workspaces/{ws}/devboxes/{box}:resize"}
 	case "release":
 		// Releasing a sandbox claim returns the box to its pool; the claim
 		// object stays for audit, so this is a status-field patch, not a

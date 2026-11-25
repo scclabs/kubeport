@@ -77,38 +77,11 @@ func TestActionPatchRolloutIncludesStrategyAndCanary(t *testing.T) {
 	}
 }
 
-func TestActionPatchResizeSupportsOptionalResourcePool(t *testing.T) {
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/devboxes/box:resize",
-		strings.NewReader(`{"instanceType":"cpu-2c4g","resourcePool":"cpu-aux"}`))
-	patchBytes, err := actionPatch(req, "resize")
-	if err != nil {
-		t.Fatalf("actionPatch failed: %v", err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(patchBytes, &got); err != nil {
-		t.Fatalf("unmarshal patch: %v", err)
-	}
-	spec := got["spec"].(map[string]any)
-	if spec["instanceType"] != "cpu-2c4g" {
-		t.Errorf("spec.instanceType = %v, want cpu-2c4g", spec["instanceType"])
-	}
-	if spec["resourcePool"] != "cpu-aux" {
-		t.Errorf("spec.resourcePool = %v, want cpu-aux", spec["resourcePool"])
-	}
-
-	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/devboxes/box:resize",
-		strings.NewReader(`{"instanceType":"gpu-h800-1x"}`))
-	patchBytes2, err := actionPatch(req2, "resize")
-	if err != nil {
-		t.Fatalf("actionPatch without pool failed: %v", err)
-	}
-	var got2 map[string]any
-	if err := json.Unmarshal(patchBytes2, &got2); err != nil {
-		t.Fatalf("unmarshal patch: %v", err)
-	}
-	spec2 := got2["spec"].(map[string]any)
-	if _, hasPool := spec2["resourcePool"]; hasPool {
-		t.Errorf("spec.resourcePool should be omitted when not supplied, got %v", spec2["resourcePool"])
+func TestActionPatchResizeIsNotAPatchForNonDevBox(t *testing.T) {
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/trainjobs/job-1:resize",
+		strings.NewReader(`{"instanceType":"cpu-2c4g"}`))
+	if _, err := actionPatch(req, "resize"); err == nil {
+		t.Fatal("expected NOT_A_PATCH error when :resize reaches actionPatch directly")
 	}
 }
 

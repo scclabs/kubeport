@@ -28,6 +28,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -80,10 +81,21 @@ func TestEveryModuleReconciles(t *testing.T) {
 		t.Fatalf("create tenant namespace: %v", err)
 	}
 
-	// The substrate every workload module references: a tenant, one flavor and
-	// one pool. Creating these first means a failure below is the module under
-	// test, not a missing dependency it was asked to resolve.
+	// The substrate every workload module references: a tenant, one flavor, one
+	// pool, and platform PriorityClasses (created by Helm/NodeHardwareProbe in a
+	// real cluster). Creating these first means a failure below is the module
+	// under test, not a missing dependency it was asked to resolve.
+	preemptLower := corev1.PreemptLowerPriority
+	preemptNever := corev1.PreemptNever
 	substrate := []client.Object{
+		&schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: wellknown.PriorityInferHigh},
+			Value: 10000, PreemptionPolicy: &preemptLower},
+		&schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: wellknown.PriorityDevBox},
+			Value: 5000, PreemptionPolicy: &preemptLower},
+		&schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: wellknown.PriorityTrain},
+			Value: 1000, PreemptionPolicy: &preemptLower},
+		&schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: wellknown.PrioritySpotOpportunistic},
+			Value: -1000, PreemptionPolicy: &preemptNever},
 		&workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-comp"},
 			Spec: workspacev1alpha1.WorkspaceSpec{DisplayName: "composition"}},
 		&workspacev1alpha1.InstanceType{ObjectMeta: metav1.ObjectMeta{Name: "2c4g"},
@@ -124,11 +136,12 @@ func TestEveryModuleReconciles(t *testing.T) {
 		},
 		&devboxv1alpha1.DevBox{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "box"},
-			// The flavor is what the reconciler resolves before it can price or
-			// place the pod; without it the object never acquires a status.
 			Spec: devboxv1alpha1.DevBoxSpec{
-				Workspace: "tenant-comp", Image: "pytorch/pytorch:2.4",
-				ResourcePool: "default", InstanceType: "2c4g",
+				Image: "pytorch/pytorch:2.4",
+				Resources: devboxv1alpha1.DevBoxResources{
+					CPU:    "2",
+					Memory: "4Gi",
+				},
 			},
 		},
 		&trainv1alpha1.TrainJob{

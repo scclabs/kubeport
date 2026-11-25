@@ -53,15 +53,15 @@ func NewDevboxCommand(a *ui.Attributes) *cobra.Command {
 
 func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	var (
-		image                string
-		instanceType         string
-		pool                 string
-		workspace            string
-		systemDisk           int32
-		idleMinutes          int32
-		suspend              bool
-		objectMounts         []string
-		enableContainerBuild bool
+		image         string
+		instanceType  string
+		pool          string
+		workspace     string
+		systemDisk    int32
+		idleMinutes   int32
+		suspend       bool
+		pvcMounts     []string
+		sharedVolumes []string
 	)
 	c := &cobra.Command{
 		Use:   "create NAME",
@@ -79,7 +79,7 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 			if ws == "" {
 				return &ui.Error{Code: "NO_WORKSPACE", Message: "no workspace selected", Hint: "pass --workspace or set KP_WORKSPACE"}
 			}
-			volumes, err := parseDevboxObjectMounts(objectMounts)
+			volumes, err := parseDevboxVolumes(pvcMounts, sharedVolumes)
 			if err != nil {
 				return &ui.Error{Code: "BAD_ARGS", Message: err.Error()}
 			}
@@ -91,13 +91,12 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 				"resourcePool":        pool,
 				"systemDiskGiB":       systemDisk,
 				"idleShutdownMinutes": idleMinutes,
-				"startSuspended":      suspend,
+			}
+			if suspend {
+				body["suspend"] = true
 			}
 			if len(volumes) > 0 {
 				body["volumes"] = volumes
-			}
-			if enableContainerBuild {
-				body["enableContainerBuild"] = true
 			}
 			return createAndMaybeWait(a, cmd, cl, "/api/v1/devboxes", body, "devbox")
 		}),
@@ -109,15 +108,22 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 	c.Flags().Int32Var(&systemDisk, "system-disk-gib", 100, "persistent system disk size")
 	c.Flags().Int32Var(&idleMinutes, "idle-shutdown", 30, "auto-suspend after this many idle minutes (0 = never)")
 	c.Flags().BoolVar(&suspend, "suspended", false, "create without starting")
-	c.Flags().StringArrayVar(&objectMounts, "object-mount", nil, "mount a workspace ObjectMount via GeeseFS: NAME[:MOUNT_PATH[:ro]] (repeatable)")
-	c.Flags().BoolVar(&enableContainerBuild, "enable-container-build", false, "enable rootless BuildKit/nerdctl builds and mount tenant registry push credentials inside the devbox")
+	c.Flags().StringArrayVar(&pvcMounts, "pvc", nil, "mount a PersistentVolumeClaim: CLAIM[:MOUNT_PATH[:ro]] (repeatable)")
+	c.Flags().StringArrayVar(&sharedVolumes, "shared-volume", nil, "mount a SharedVolume: NAME[:MOUNT_PATH[:ro]] (repeatable)")
 	return c
 }
 
-func parseDevboxObjectMounts(objectMounts []string) ([]map[string]any, error) {
-	volumes := make([]map[string]any, 0, len(objectMounts))
-	for _, spec := range objectMounts {
-		v, err := parseObjectMountFlag(spec)
+func parseDevboxVolumes(pvcMounts, sharedVolumes []string) ([]map[string]any, error) {
+	volumes := make([]map[string]any, 0, len(pvcMounts)+len(sharedVolumes))
+	for _, spec := range pvcMounts {
+		v, err := parseVolumeFlag("--pvc", "pvc", spec)
+		if err != nil {
+			return nil, err
+		}
+		volumes = append(volumes, v)
+	}
+	for _, spec := range sharedVolumes {
+		v, err := parseVolumeFlag("--shared-volume", "sharedVolume", spec)
 		if err != nil {
 			return nil, err
 		}
@@ -126,17 +132,20 @@ func parseDevboxObjectMounts(objectMounts []string) ([]map[string]any, error) {
 	return volumes, nil
 }
 
-func parseObjectMountFlag(raw string) (map[string]any, error) {
+func parseVolumeFlag(flagName, kind, raw string) (map[string]any, error) {
 	parts := strings.Split(strings.TrimSpace(raw), ":")
 	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
-		return nil, fmt.Errorf("--object-mount requires NAME[:MOUNT_PATH[:ro]]")
+		return nil, fmt.Errorf("%s requires NAME[:MOUNT_PATH[:ro]]", flagName)
 	}
 	if len(parts) > 3 {
-		return nil, fmt.Errorf("invalid --object-mount %q: expected NAME[:MOUNT_PATH[:ro]]", raw)
+		return nil, fmt.Errorf("invalid %s %q: expected NAME[:MOUNT_PATH[:ro]]", flagName, raw)
 	}
-	vol := map[string]any{
-		"kind": "objectMount",
-		"name": strings.TrimSpace(parts[0]),
+	name := strings.TrimSpace(parts[0])
+	vol := map[string]any{"kind": kind}
+	if kind == "pvc" {
+		vol["claimName"] = name
+	} else {
+		vol["name"] = name
 	}
 	if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
 		vol["mountPath"] = strings.TrimSpace(parts[1])
@@ -147,7 +156,7 @@ func parseObjectMountFlag(raw string) (map[string]any, error) {
 			vol["readOnly"] = true
 		case "rw", "false", "":
 		default:
-			return nil, fmt.Errorf("invalid --object-mount mode %q: expected ro or rw", parts[2])
+			return nil, fmt.Errorf("invalid %s mode %q: expected ro or rw", flagName, parts[2])
 		}
 	}
 	return vol, nil

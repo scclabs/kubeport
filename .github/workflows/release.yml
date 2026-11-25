@@ -42,6 +42,7 @@ jobs:
           - kp-all-in-one
           - kp-operator-core
           - kp-operator-workload
+          - kp-devbox-init
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -111,38 +112,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           no-cache: true
 
-  # geesefs ships from its own Dockerfile because DevBox direct object storage
-  # mounts need fusermount and the verified GeeseFS binary.
-  geesefs:
-    needs: ci
-    runs-on: bz1
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ github.repository }}/geesefs
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=,format=short
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.geesefs
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          no-cache: true
-
   # kpctl is installed, not deployed: a dev machine, a jump host, and the
   # agents that drive it all want a single static binary for their own
   # platform. Building all six here keeps them one tag and one checksum file.
@@ -193,7 +162,7 @@ jobs:
 
   charts:
     runs-on: bz1
-    needs: [images, image-helper, geesefs]
+    needs: [images, image-helper]
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4

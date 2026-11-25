@@ -251,12 +251,19 @@ export function metaOf(obj: Record<string, unknown>): {
   name: string;
   namespace?: string;
   creationTimestamp?: string;
+  labels?: Record<string, string>;
 } {
-  const m = (obj.metadata ?? {}) as { name?: string; namespace?: string; creationTimestamp?: string };
+  const m = (obj.metadata ?? {}) as {
+    name?: string;
+    namespace?: string;
+    creationTimestamp?: string;
+    labels?: Record<string, string>;
+  };
   return {
     name: m.name ?? "",
     namespace: m.namespace,
     creationTimestamp: m.creationTimestamp,
+    ...(m.labels ? { labels: m.labels } : {}),
   };
 }
 
@@ -549,7 +556,21 @@ export const RESOURCES: ResourceDef[] = [
     hasLogs: true,
     description: "Interactive GPU/CPU development containers with persistent system disk, SSH access, and image commit.",
     columns: [
-      { label: "Pool / Flavor", mono: true, value: (o) => `${str(o, "spec.resourcePool")} · ${str(o, "spec.instanceType")}` },
+      {
+        label: "Pool / Flavor",
+        mono: true,
+        value: (o) => {
+          const labels = metaOf(o).labels ?? {};
+          const pool = labels["workspace.scclabs.dev/resource-pool"] || str(o, "spec.resourcePool");
+          const it = labels["workspace.scclabs.dev/instance-type"] || str(o, "spec.instanceType");
+          if (pool !== "—" || it !== "—") {
+            return `${pool} · ${it}`;
+          }
+          const cpu = str(o, "spec.resources.cpu");
+          const mem = str(o, "spec.resources.memory");
+          return cpu !== "—" || mem !== "—" ? `${cpu}c · ${mem}` : "—";
+        },
+      },
       { label: "Image", mono: true, value: (o) => str(o, "spec.image") },
       {
         label: "State",
@@ -587,7 +608,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "storageClassName", label: "Storage class (optional)", type: "text", placeholder: "default" },
       { path: "sshEnabled", label: "Enable SSH", type: "boolean", defaultValue: true },
       { path: "startSuspended", label: "Start suspended", type: "boolean", defaultValue: false },
-      { path: "enableContainerBuild", label: "Enable container build", type: "boolean", defaultValue: false },
     ],
     actions: [
       { id: "stop", label: "Stop", verb: "stop", show: (o) => !boolVal(o, "spec.suspend") },
@@ -718,7 +738,21 @@ export const RESOURCES: ResourceDef[] = [
     hasLogs: true,
     description: "Online model serving with replica scaling, canary rollouts, autoscaling, and pause/unpause.",
     columns: [
-      { label: "Pool / Flavor", mono: true, value: (o) => `${str(o, "spec.resourcePool")} · ${str(o, "spec.instanceType")}` },
+      {
+        label: "Pool / Flavor",
+        mono: true,
+        value: (o) => {
+          const labels = metaOf(o).labels ?? {};
+          const pool = labels["workspace.scclabs.dev/resource-pool"] || str(o, "spec.resourcePool");
+          const it = labels["workspace.scclabs.dev/instance-type"] || str(o, "spec.instanceType");
+          if (pool !== "—" || it !== "—") {
+            return `${pool} · ${it}`;
+          }
+          const cpu = str(o, "spec.resources.cpu");
+          const mem = str(o, "spec.resources.memory");
+          return cpu !== "—" || mem !== "—" ? `${cpu}c · ${mem}` : "—";
+        },
+      },
       {
         label: "Replicas",
         mono: true,

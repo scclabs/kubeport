@@ -181,7 +181,7 @@ func TestLayerFromDirFileAndStreamingBlobTransfer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "weights.bin"), []byte("hello-stream-layer"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tmpPath, diffID, blobDigest, size, err := LayerFromDirFile(context.Background(), dir, Options{})
+	tmpPath, diffID, blobDigest, size, err := LayerFromDirFile(context.Background(), dir, &Options{})
 	if err != nil {
 		t.Fatalf("LayerFromDirFile: %v", err)
 	}

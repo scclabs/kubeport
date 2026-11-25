@@ -34,9 +34,11 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/modules/image/pkg/imagehelper"
 	"github.com/scclabs/kubeport/pkg/version"
 )
@@ -112,6 +114,7 @@ func runSnapshot(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
 	source := fs.String("source", "", "devbox name (recorded in the image history)")
 	dir := fs.String("dir", envOr("KP_SNAPSHOT_DIR", "/source"), "directory holding the overlay upper layer")
+	metaDir := fs.String("meta-dir", envOr("KP_SNAPSHOT_META_DIR", "/source-meta"), "directory holding kp-devbox-init .meta files")
 	target := fs.String("target", "", "destination image")
 	base := fs.String("base", envOr("KP_BUILD_BASE", ""), "base image this layer sits on")
 	if err := fs.Parse(args); err != nil {
@@ -120,7 +123,15 @@ func runSnapshot(ctx context.Context, args []string) error {
 	if *target == "" {
 		return fmt.Errorf("snapshot: --target is required")
 	}
-	layerPath, diffID, blobDigest, layerSize, err := imagehelper.LayerFromDirFile(ctx, *dir, imagehelper.Options{})
+	opaqueDirs, err := imagehelper.ReadOpaqueDirsFile(filepath.Join(*metaDir, wellknown.DevBoxOpaqueIndexFile))
+	if err != nil {
+		return fmt.Errorf("snapshot %s: %w", *source, err)
+	}
+	layerPath, diffID, blobDigest, layerSize, err := imagehelper.LayerFromDirFile(ctx, *dir, &imagehelper.Options{
+		OpaqueDirs:        opaqueDirs,
+		UseDevBoxDefaults: true,
+		CleanPackageCache: true,
+	})
 	if err != nil {
 		return fmt.Errorf("snapshot %s: %w", *source, err)
 	}
@@ -145,7 +156,7 @@ func runCommit(ctx context.Context, args []string) error {
 	if *target == "" {
 		return fmt.Errorf("commit: --target is required")
 	}
-	layerPath, diffID, blobDigest, layerSize, err := imagehelper.LayerFromDirFile(ctx, *dir, imagehelper.Options{})
+	layerPath, diffID, blobDigest, layerSize, err := imagehelper.LayerFromDirFile(ctx, *dir, &imagehelper.Options{})
 	if err != nil {
 		return fmt.Errorf("commit %s: %w", *source, err)
 	}

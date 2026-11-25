@@ -127,7 +127,6 @@ const VOLUME_KINDS_BY_WORKLOAD: Record<
 > = {
   devboxes: [
     { kind: "sharedVolume", zh: "并行共享存储 (SharedVolume)", en: "SharedVolume", lookupKey: "sharedvolumes" },
-    { kind: "objectMount", zh: "对象存储挂载 (ObjectMount)", en: "ObjectMount", lookupKey: "objectmounts" },
     { kind: "publicData", zh: "公共数据 (PublicData)", en: "PublicData", lookupKey: "publicdata" },
     { kind: "pvc", zh: "自定义 PVC", en: "PVC", lookupKey: "" },
   ],
@@ -229,7 +228,6 @@ export function WorkloadCreatePage({
   const [idleShutdownMinutes, setIdleShutdownMinutes] = useState("60");
   const [sshEnabled, setSshEnabled] = useState(true);
   const [extraPortsText, setExtraPortsText] = useState("8888");
-  const [enableContainerBuild, setEnableContainerBuild] = useState(true);
   const [cpuSet, setCpuSet] = useState(false);
   const [startSuspended, setStartSuspended] = useState(false);
 
@@ -570,7 +568,6 @@ export function WorkloadCreatePage({
       const idle = Number(idleShutdownMinutes);
       if (Number.isFinite(idle) && idle >= 0) payload.idleShutdownMinutes = idle;
       payload.sshEnabled = sshEnabled;
-      if (enableContainerBuild) payload.enableContainerBuild = true;
       if (cpuSet) payload.cpuSet = true;
       if (startSuspended) payload.startSuspended = true;
       const ports = extraPortsText
@@ -1530,18 +1527,6 @@ export function WorkloadCreatePage({
                 <div className="ve-form-row">
                   <div className="ve-form-label">{zh ? "开发增强能力" : "Capabilities"}</div>
                   <div className="ve-form-control stack" style={{ gap: 8 }}>
-                    <label className="ve-check-label">
-                      <input
-                        type="checkbox"
-                        checked={enableContainerBuild}
-                        onChange={(e) => setEnableContainerBuild(e.target.checked)}
-                      />
-                      <span>
-                        {zh
-                          ? "开启机内容器镜像构建（注入 Rootless BuildKit 与私有仓库推送凭据）"
-                          : "Enable in-devbox rootless container image builds (BuildKit)"}
-                      </span>
-                    </label>
                     <label className="ve-check-label">
                       <input
                         type="checkbox"

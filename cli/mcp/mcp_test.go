@@ -346,7 +346,7 @@ func TestMCPLogsImageBuildInventoryAndEnvWorkspace(t *testing.T) {
 	}
 }
 
-func TestMCPDevBoxCreateEnableContainerBuild(t *testing.T) {
+func TestMCPDevBoxCreateStandardFields(t *testing.T) {
 	var seen []recorded
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -356,7 +356,7 @@ func TestMCPDevBoxCreateEnableContainerBuild(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"builder","image":"ubuntu:24.04","instanceType":"cpu-2c4g","resourcePool":"cpu-aux","enableContainerBuild":true}}}` + "\n"
+	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"box-1","image":"ubuntu:24.04","instanceType":"cpu-2c4g","resourcePool":"cpu-aux"}}}` + "\n"
 	var out bytes.Buffer
 	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test"}
 	cmd := &cobra.Command{}
@@ -371,8 +371,8 @@ func TestMCPDevBoxCreateEnableContainerBuild(t *testing.T) {
 	if err := json.Unmarshal(seen[0].Body, &payload); err != nil {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
-	if payload["enableContainerBuild"] != true {
-		t.Fatalf("expected enableContainerBuild=true in MCP devbox create payload, got %s", seen[0].Body)
+	if payload["name"] != "box-1" || payload["instanceType"] != "cpu-2c4g" || payload["resourcePool"] != "cpu-aux" {
+		t.Fatalf("unexpected MCP devbox create payload: %s", seen[0].Body)
 	}
 }
 

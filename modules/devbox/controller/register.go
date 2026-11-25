@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package controller holds the devbox reconciliers.
 package controller
 
 import (
@@ -24,23 +23,14 @@ import (
 	"github.com/scclabs/kubeport/modules/devbox/pkg/devboxpack"
 )
 
-// Kinds reconciled by this module, in registration order.
+// Kinds is the list of CRDs this module owns.
 var Kinds = []string{"DevBox"}
 
-// Register installs the devbox controller on mgr.
+// Register installs every controller owned by the devbox module on mgr.
 func Register(mgr ctrl.Manager) error {
-	devboxpack.SetGeeseFSImage(os.Getenv("KP_GEESEFS_IMAGE"))
+	devboxpack.SetInitImage(os.Getenv("KP_DEVBOX_INIT_IMAGE"))
 	if err := (&DevBoxReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("devbox controller: %w", err)
+		return fmt.Errorf("register DevBox: %w", err)
 	}
 	return nil
-}
-
-// KindList describes the module for kpctl schema and the console.
-func KindList() []string {
-	out := make([]string, 0, len(Kinds))
-	for _, k := range Kinds {
-		out = append(out, fmt.Sprintf("devbox.scclabs.dev/v1alpha1/%s", k))
-	}
-	return out
 }

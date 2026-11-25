@@ -283,7 +283,7 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Phase is Pending | Running | Succeeded | Failed | Suspended.
+                description: Phase is Pending | Running | Succeeded | Failed | Paused.
                 type: string
               startTime:
                 description: StartTime / CompletionTime bound the run.

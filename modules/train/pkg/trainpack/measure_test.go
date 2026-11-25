@@ -170,3 +170,65 @@ func TestScalingMetricPrefersBusBandwidth(t *testing.T) {
 		t.Fatalf("ScalingMetric of no metrics = %+v, want nil", none)
 	}
 }
+
+// busBandwidth is a step's bus bandwidth in the unit nccl-tests reports.
+func busBandwidth(value float64) *trainv1alpha1.TrainMetric {
+	return &trainv1alpha1.TrainMetric{
+		Name: trainv1alpha1.MetricBusBandwidth, Value: value, Unit: trainv1alpha1.UnitGigabytesPerSecond,
+	}
+}
+
+// The efficiency is the step's number over the baseline's, and the numbers here
+// are the ones a real ladder produced: 190.66 GB/s at one worker, 180.25 at two.
+// A fabric that lost 5% between them is what the ladder is for, which is why
+// this ratio is published and a per-worker normalisation is not — dividing by
+// the worker count as well would turn "barely moved" into 0.47.
+func TestScalingEfficiencyIsTheRatioToTheBaseline(t *testing.T) {
+	got := ScalingEfficiency(busBandwidth(190.66), busBandwidth(180.25))
+	if got == nil {
+		t.Fatal("ScalingEfficiency of two measured steps = nil, want a ratio")
+	}
+	if math.Abs(*got-0.9454) > 1e-4 {
+		t.Fatalf("ScalingEfficiency = %v, want 180.25/190.66 = 0.9454", *got)
+	}
+}
+
+// The first step is compared with itself and comes out 1, which is what lets
+// the controller write it without a special case: no branch, and no step that
+// silently lacks the field because it happens to be the baseline.
+func TestScalingEfficiencyOfTheBaselineIsOne(t *testing.T) {
+	baseline := busBandwidth(190.66)
+	got := ScalingEfficiency(baseline, baseline)
+	if got == nil || *got != 1 {
+		t.Fatalf("ScalingEfficiency(step, step) = %v, want 1", got)
+	}
+}
+
+// Every way the ratio would be meaningless leaves the field unset instead of
+// publishing a number nobody can read. This is the guard against the field
+// becoming the one thing the review rejected: a value whose meaning depends on
+// what the payload happened to print.
+func TestScalingEfficiencyLeavesUnanswerableLaddersUnset(t *testing.T) {
+	tokensPerSecond := &trainv1alpha1.TrainMetric{Name: "tokens-per-second", Value: 1700.5, Unit: "tok/s"}
+	cases := []struct {
+		name     string
+		baseline *trainv1alpha1.TrainMetric
+		step     *trainv1alpha1.TrainMetric
+	}{
+		{"a step that measured nothing", busBandwidth(190.66), nil},
+		{"a baseline that measured nothing", nil, busBandwidth(180.25)},
+		{"a metric the platform does not define", tokensPerSecond, tokensPerSecond},
+		{"two different metrics", busBandwidth(190.66), tokensPerSecond},
+		{"the same name in two units", busBandwidth(190.66), &trainv1alpha1.TrainMetric{
+			Name: trainv1alpha1.MetricBusBandwidth, Value: 180.25, Unit: "Gb/s",
+		}},
+		{"a baseline of zero", busBandwidth(0), busBandwidth(180.25)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ScalingEfficiency(tc.baseline, tc.step); got != nil {
+				t.Fatalf("ScalingEfficiency = %v, want none", *got)
+			}
+		})
+	}
+}

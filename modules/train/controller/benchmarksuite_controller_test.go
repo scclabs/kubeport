@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -57,6 +58,21 @@ func reconcileN(t *testing.T, c client.Client, key types.NamespacedName, n int) 
 		t.Fatal(err)
 	}
 	return &got
+}
+
+// measuredBusBandwidth is a ladder step's bus bandwidth in the unit nccl-tests
+// reports, which is the one metric a scaling efficiency is computed for.
+func measuredBusBandwidth(value float64) trainv1alpha1.TrainMetric {
+	return trainv1alpha1.TrainMetric{
+		Name: trainv1alpha1.MetricBusBandwidth, Value: value, Unit: trainv1alpha1.UnitGigabytesPerSecond,
+	}
+}
+
+// measuredBusBandwidthPtr is measuredBusBandwidth where a result needs a metric
+// of its own rather than a value to copy.
+func measuredBusBandwidthPtr(value float64) *trainv1alpha1.TrainMetric {
+	m := measuredBusBandwidth(value)
+	return &m
 }
 
 // A failed ladder step must be recorded exactly once, however many times the
@@ -172,9 +188,7 @@ func TestBenchmarkUnmeasuredStepIsNotPassed(t *testing.T) {
 // and the best-so-far records both the number and the worker count that reached
 // it — 312 GB/s at 8 workers and at 256 are different findings.
 func TestBenchmarkStepRecordsTheMeasuredNumber(t *testing.T) {
-	measured := trainv1alpha1.TrainMetric{
-		Name: trainv1alpha1.MetricBusBandwidth, Value: 190.66, Unit: trainv1alpha1.UnitGigabytesPerSecond,
-	}
+	measured := measuredBusBandwidth(190.66)
 	b, suite := benchmarkFixture(t, &trainv1alpha1.TrainJobStatus{
 		Phase:   wellknown.PhaseSucceeded,
 		Metrics: []trainv1alpha1.TrainMetric{measured},
@@ -201,6 +215,123 @@ func TestBenchmarkStepRecordsTheMeasuredNumber(t *testing.T) {
 	cond := meta.FindStatusCondition(got.Status.Conditions, condMeasurement)
 	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != "Measured" {
 		t.Fatalf("%s condition = %+v, want True/Measured", condMeasurement, cond)
+	}
+}
+
+// The step the ladder is recorded from is its own baseline, so it is written as
+// 1 without a special case in the controller. That is what makes the result a
+// complete column: every step of the ladder carries a number to compare, and
+// the first one is not an unexplained blank.
+func TestBenchmarkFirstStepIsItsOwnBaseline(t *testing.T) {
+	b, suite := benchmarkFixture(t, &trainv1alpha1.TrainJobStatus{
+		Phase:   wellknown.PhaseSucceeded,
+		Metrics: []trainv1alpha1.TrainMetric{measuredBusBandwidth(190.66)},
+	})
+	got := reconcileN(t, b.Build(), client.ObjectKeyFromObject(suite), 3)
+
+	if len(got.Status.Results) != 1 {
+		t.Fatalf("results = %d, want 1", len(got.Status.Results))
+	}
+	eff := got.Status.Results[0].ScalingEfficiency
+	if eff == nil || *eff != 1 {
+		t.Fatalf("first step scalingEfficiency = %v, want 1", eff)
+	}
+}
+
+// Each step is read against the ladder's first step, not against the step
+// before it: a ladder is a series of points against one baseline, and chaining
+// per-step ratios would make the last step's number depend on every step in
+// between. The numbers are the ones a real run produced.
+func TestBenchmarkStepIsReadAgainstTheFirstStep(t *testing.T) {
+	ns := wellknown.WorkspaceNamespace("acme")
+	one := 1.0
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Name: "bench", Namespace: ns, UID: "suite-uid", Generation: 1},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    "acme",
+			Pattern:      "all-reduce",
+			Image:        "busybox:1.36",
+			ResourcePool: "gpu-sim",
+			InstanceType: "sim-gpu8",
+			Ladder:       []int32{2, 4},
+		},
+		Status: trainv1alpha1.BenchmarkSuiteStatus{
+			Phase:       wellknown.PhaseRunning,
+			CurrentStep: 1,
+			Results: []trainv1alpha1.BenchmarkResult{{
+				Workers: 2, Passed: true, ScalingEfficiency: &one,
+				Metric: measuredBusBandwidthPtr(190.66),
+			}},
+			BestMetric: &trainv1alpha1.BenchmarkResult{Workers: 2, Passed: true, Metric: measuredBusBandwidthPtr(190.66)},
+		},
+	}
+	child := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{Name: trainpack.BenchmarkJobName(suite, 1, 4), Namespace: ns},
+		Status: trainv1alpha1.TrainJobStatus{
+			Phase:   wellknown.PhaseSucceeded,
+			Metrics: []trainv1alpha1.TrainMetric{measuredBusBandwidth(180.25)},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(suite, child).WithStatusSubresource(suite, child).Build()
+	got := reconcileN(t, c, client.ObjectKeyFromObject(suite), 3)
+
+	if len(got.Status.Results) != 2 {
+		t.Fatalf("results = %d, want 2", len(got.Status.Results))
+	}
+	eff := got.Status.Results[1].ScalingEfficiency
+	if eff == nil {
+		t.Fatal("second step scalingEfficiency = nil, want a ratio against the first step")
+	}
+	if math.Abs(*eff-0.9454) > 1e-4 {
+		t.Fatalf("second step scalingEfficiency = %v, want 180.25/190.66 = 0.9454", *eff)
+	}
+	if first := got.Status.Results[0].ScalingEfficiency; first == nil || *first != 1 {
+		t.Fatalf("first step scalingEfficiency = %v, want it left at 1", first)
+	}
+}
+
+// A baseline that never reported a number leaves the rest of the ladder without
+// an efficiency: the ladder's baseline is its first step, and the ratio to a
+// step that measured nothing does not exist. Recording nothing is the honest
+// answer, and it points at the step that has to be fixed.
+func TestBenchmarkUnmeasuredBaselineLeavesNoEfficiency(t *testing.T) {
+	ns := wellknown.WorkspaceNamespace("acme")
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Name: "bench", Namespace: ns, UID: "suite-uid", Generation: 1},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    "acme",
+			Pattern:      "all-reduce",
+			Image:        "busybox:1.36",
+			ResourcePool: "gpu-sim",
+			InstanceType: "sim-gpu8",
+			Ladder:       []int32{2, 4},
+		},
+		Status: trainv1alpha1.BenchmarkSuiteStatus{
+			Phase:       wellknown.PhaseRunning,
+			CurrentStep: 1,
+			Results:     []trainv1alpha1.BenchmarkResult{{Workers: 2, Passed: false}},
+		},
+	}
+	child := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{Name: trainpack.BenchmarkJobName(suite, 1, 4), Namespace: ns},
+		Status: trainv1alpha1.TrainJobStatus{
+			Phase:   wellknown.PhaseSucceeded,
+			Metrics: []trainv1alpha1.TrainMetric{measuredBusBandwidth(180.25)},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(suite, child).WithStatusSubresource(suite, child).Build()
+	got := reconcileN(t, c, client.ObjectKeyFromObject(suite), 3)
+
+	if len(got.Status.Results) != 2 {
+		t.Fatalf("results = %d, want 2", len(got.Status.Results))
+	}
+	if eff := got.Status.Results[1].ScalingEfficiency; eff != nil {
+		t.Fatalf("second step scalingEfficiency = %v with no baseline, want none", *eff)
+	}
+	if !got.Status.Results[1].Passed {
+		t.Fatal("the step measured a number, so it still passes; only its efficiency is unanswerable")
 	}
 }
 

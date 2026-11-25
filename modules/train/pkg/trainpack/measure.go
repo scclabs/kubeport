@@ -140,3 +140,46 @@ func ScalingMetric(metrics []trainv1alpha1.TrainMetric) *trainv1alpha1.TrainMetr
 	m := metrics[0]
 	return &m
 }
+
+// ScalingEfficiency reports how much of the baseline's number survived at a
+// step's scale: the step's metric over the baseline's, or nil when the ladder
+// cannot be asked that question.
+//
+// Each of the four ways the question can be unanswerable leaves the efficiency
+// unset rather than guessed at. A step or a baseline that measured nothing has
+// no numbers to divide. Two different metrics, or the same metric in two units,
+// are not a scale-out loss. A metric whose scaling law the platform does not own
+// would make the ratio mean something else (see scalingLawKnown). A baseline of
+// zero leaves nothing to divide by.
+func ScalingEfficiency(baseline, step *trainv1alpha1.TrainMetric) *float64 {
+	if baseline == nil || step == nil {
+		return nil
+	}
+	if baseline.Name != step.Name || baseline.Unit != step.Unit {
+		return nil
+	}
+	if !scalingLawKnown(step.Name) {
+		return nil
+	}
+	if baseline.Value == 0 {
+		return nil
+	}
+	eff := step.Value / baseline.Value
+	return &eff
+}
+
+// scalingLawKnown reports whether the platform defines how a metric behaves as
+// worker counts grow, which is the whole reason a ratio to the baseline can be
+// read as an efficiency.
+//
+// Bus bandwidth qualifies because its definition carries the rank
+// normalisation: nccl-tests reports 2(n-1)/n of the algorithmic bandwidth, i.e.
+// bandwidth per rank, so an ideal fabric keeps it flat and a ratio below 1 is a
+// real loss. A metric that arrives in a payload's own marker has no such
+// definition — a token rate should climb with workers, so the same ratio would
+// be a speedup, and one field cannot mean both. Adding a metric here means
+// being able to say which of the two it is; guessing that from a name is what
+// this guard exists to prevent.
+func scalingLawKnown(name string) bool {
+	return name == trainv1alpha1.MetricBusBandwidth
+}

@@ -30,6 +30,9 @@ import (
 )
 
 func (s *Server) localDynClient() (dynamic.Interface, error) {
+	if s.localDyn != nil {
+		return s.localDyn, nil
+	}
 	if s.localCfg == nil {
 		return nil, fmt.Errorf("local cluster config is not initialized")
 	}

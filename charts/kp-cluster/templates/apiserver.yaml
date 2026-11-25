@@ -39,6 +39,13 @@ rules:
   - apiGroups: ["workspace.scclabs.dev"]
     resources: ["workspaces"]
     verbs: ["get", "list", "watch", "patch", "update"]
+  # Prepaid wallets, their ledger, and paid resource-group orders. The API
+  # server is the only writer on the /v1/workspaces/{ws}/wallet and
+  # /resourcePoolOrders paths; it authorizes the caller before touching these
+  # objects with its own identity.
+  - apiGroups: ["workspace.scclabs.dev"]
+    resources: ["workspacewallets", "wallettransactions", "resourcepoolorders"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
   # Public cloud market reference price sync on existing Operator-probed InstanceTypes (/v1/pricing?action=sync).
   - apiGroups: ["workspace.scclabs.dev"]
     resources: ["instancetypes"]

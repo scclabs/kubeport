@@ -497,6 +497,9 @@ func init() {
 		&Queue{}, &QueueList{},
 		&InstanceType{}, &InstanceTypeList{},
 		&SSHKey{}, &SSHKeyList{},
+		&WorkspaceWallet{}, &WorkspaceWalletList{},
+		&WalletTransaction{}, &WalletTransactionList{},
+		&ResourcePoolOrder{}, &ResourcePoolOrderList{},
 	)
 }
 

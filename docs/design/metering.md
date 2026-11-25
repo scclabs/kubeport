@@ -64,3 +64,15 @@ graph LR
 | `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`） | `reason`（可选） | 工作空间级保盘冻结原语：写入 `kubeport.scclabs.dev/suspend-reason` 并在 `pkg/tenancy` 强制将 `hard["pods"]` 收紧为 `0`，**完整保留持久化存储配额与用户数据**。 |
 
 > **内部接口边界说明**：外部计费系统与第三方平台统一且仅通过 `kp-apiserver` 暴露的 REST 计量接口消费流水；`UsageRecord` CR 作为集群本地不可变账本供网关聚合与游标导出，建议上层在归档后按窗口清理过期对象以维持 `etcd` 低水位（自动 72h TTL 回收属后续规划增强）。
+
+---
+
+## 4. 预付费钱包与订单结算（`WorkspaceWallet`）
+
+计量回答“用了多少”，钱包回答“还能买多少”。两者刻意分开：
+
+- `UsageRecord` 是**后付费**事实流水，由 `modules/metering` 采集，不含余额；
+- `WorkspaceWallet` 是**预付费**额度，由平台管理员充值，供 `ResourcePoolOrder` 扣款，扣款瞬间生成 `WalletTransaction` 并冻结订单报价；
+- 因此 `GET /v1/metering` 的 `byInstanceType[].amount` 是估算成本（统计用途），而钱包余额是可用购买力（结算用途）。二者不互相推导，避免“统计口径”与“账户口径”混用。
+
+钱包状态由 `WalletReconciler` 投影：`spec.balance` 为权威，`status.balance/available/totalCredited/totalDebited/phase/lastTransaction` 为观测值；`phase` 优先级为 `Suspended` > `Empty` > `LowBalance` > `Active`，并维护 `Funded`、`LowBalance`、`Suspended`、`LedgerValid` 条件。`LedgerValid` 用于暴露 `spec.balance` 与流水累加不一致（例如人工直接改 CR），便于审计发现绕过 API 的改动。

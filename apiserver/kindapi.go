@@ -110,6 +110,12 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		return
 	}
 
+	if isBillingKind(kind.Kind) && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeErr(w, api.Forbidden(kind.Plural+" are written through the workspace billing API",
+			"use /v1/workspaces/{workspace}/wallet:credit, /resourcePoolOrders, or /resourcePoolOrders/{name}:cancel"))
+		return
+	}
+
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && !c.principal.IsPlatformAdmin() {
 		if kind.ClusterScoped {
 			writeErr(w, api.Forbidden("only platform administrators can manage "+kind.Plural, ""))

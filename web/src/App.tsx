@@ -54,6 +54,7 @@ import { UsersView } from "./views/Users";
 import { WorkspaceView } from "./views/Workspace";
 import { LoginPanel, SettingsView } from "./views/Settings";
 import { MeteringView, PricingView } from "./views/Metering";
+import { BillingView } from "./views/Billing";
 import {
   RESOURCE_TAB_GROUPS,
   getPath,
@@ -544,6 +545,8 @@ export function App({ route }: { route: Route }) {
         return <MeteringView {...props} />;
       case "pricing":
         return <PricingView {...props} />;
+      case "billing":
+        return <BillingView {...props} />;
       case "settings":
         return <SettingsView {...props} />;
       default:
@@ -958,6 +961,13 @@ function Sidebar({
                   collapsed={collapsed}
                 />
               ) : null}
+              <SidebarLink
+                id="billing"
+                label={t("nav.billing")}
+                hrefUrl={href({ view: "billing", workspace: workspace || undefined })}
+                active={route.view === "billing"}
+                collapsed={collapsed}
+              />
             </div>
           </div>
         ) : null}

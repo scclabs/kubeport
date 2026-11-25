@@ -129,3 +129,48 @@ Helm Chart（`charts/kp-cluster/templates/priorityclasses.yaml`）与 `NodeHardw
          policy: LowerPriority
      ```
    - 当专业用户的包节点池与同组织工作空间共享 `spec.cohort` 时，低优或抢占式任务可顺畅借用闲置卡；一旦包节点工作空间提交任务，Kueue 通过 `reclaimWithinCohort: Any` 立即触发跨队列抢占收回额定配额。
+
+---
+
+## 5. 付费自助建资源组：`ResourcePoolOrder` 与预付费钱包
+
+### 5.1 为什么不给空间管理员 `ResourcePool` 写权限
+`ResourcePool` 暴露 `spec.nodeSelector`、`spec.taints` 与 `spec.billingMode`。把写权限交给租户等于允许其圈占任意物理机、摘除独占污点或把计费模式改成不计费——这不是权限粒度问题，而是商业边界问题。因此租户侧只拥有**商务选择**：规格、节点数、时长、付款方；节点筛选、打标、建池与计费模式全部由控制器按平台策略执行。
+
+新增三个集群级 CRD（`workspace.scclabs.dev/v1alpha1`）：
+
+| 对象 | 作用 | 谁可写 |
+| :--- | :--- | :--- |
+| `WorkspaceWallet` | 空间钱包（`spec.owner` 为空）或成员钱包（`spec.owner=<member>`），`spec.balance` 是余额权威 | 仅平台管理员（经 `kp-apiserver`） |
+| `WalletTransaction` | 只追加的审计流水（`credit` / `debit` / `refund`），记录前后余额、操作人、关联订单 | 仅 `kp-apiserver` 与退款控制器 |
+| `ResourcePoolOrder` | 一次付费包节点请求 + 冻结报价 | 空间 owner/admin（空间钱包）或成员本人（个人钱包） |
+
+### 5.2 余额变更的幂等不变量
+- `spec.balance` 与注解 `workspace.scclabs.dev/applied-wallet-entries`（已应用的 entry ID → 结果余额）**在同一次 `resourceVersion` 校验的 update 中写入**。重试的扣款命中注解即返回原结果，不会二次扣费。
+- 金额一律为十进制定点字符串，服务端用 `math/big.Rat` 计算，禁止 `float64`。
+- 每次变更随后写一条 `WalletTransaction`，对象名由 entry ID 决定性派生（`wtx-…`），因此“写流水”本身也可以安全重试。
+- 退款采用**先冻结再入账**：控制器先把退款金额写入订单注解 `workspace.scclabs.dev/refund-amount`，再调用钱包 entry `refund-<order>`；任一环节失败重启后都从冻结值继续，不会重复退款。
+
+### 5.3 下单、交付与释放
+1. `POST /v1/workspaces/{ws}/resourcePoolOrders` 校验：规格必须是 `spec.isResourceSpec=true` 的整机规格且有 `spec.referencePrice`；`nodeCount ∈ [1,64]`、`durationDays ∈ [1,365]`；钱包未 `suspended`，且报价不超过 `spec.purchaseLimit`、不超过可用余额（不足返回 `402 INSUFFICIENT_FUNDS`）。
+2. 通过后按报价扣款，创建订单（`spec.quote` 冻结单价与总价，后续改价不影响已付订单）。订单创建失败则用独立 entry ID `refund-…` 原路退回。
+3. `ResourcePoolOrderReconciler` 选节点：排除 control-plane、`NotReady`、cordon、被手工 `kubeport.scclabs.dev/pool` 钉住的节点、其他订单已占用节点以及带阻断污点的节点；优先复用已带本订单池标签的节点，其余从弹性池补足；随后给节点打 `kubeport.scclabs.dev/pool=<po-…-pool>` 并摘除 `kubeport.scclabs.dev/auto-pool`。
+4. 控制器创建 `ResourcePool`：`mode=Dedicated`、专属污点、`billingMode=subscription`、`reservedForWorkspaces=[ws]`，并附 `workspace.scclabs.dev/pool-order` 注解；同时把池加入 `Workspace.spec.resourcePools`。
+5. 取消：`POST …/resourcePoolOrders/{name}:cancel` 置 `spec.cancelRequested=true`。未开始计时全额退款；已开始按剩余整小时比例退款（向下取整到分）。到期释放不退款。释放只删除自己创建的池（注解匹配），并摘除节点池标签，节点回到弹性池。
+
+### 5.4 接口与授权矩阵
+
+| 接口 | 授权 |
+| :--- | :--- |
+| `GET /v1/workspaces/{ws}/wallet`、`/wallets`、`/wallets/{member}` | 空间成员可读空间钱包；成员钱包仅本人、平台管理员可读 |
+| `GET /v1/workspaces/{ws}/walletTransactions[/{name}]` | 同上，按钱包归属过滤 |
+| `POST /v1/workspaces/{ws}/wallet:credit\|:debit\|:set` | **仅平台管理员**；`set` 以差额写入一条 credit 或 debit，保持流水可解释 |
+| `POST /v1/workspaces/{ws}/resourcePoolOrders:quote` | 任意空间成员 |
+| `GET /v1/workspaces/{ws}/resourcePoolOrders[/{name}]` | 空间管理员可见全部；普通成员仅见自己发起或自己钱包付款的订单 |
+| `POST /v1/workspaces/{ws}/resourcePoolOrders` | 空间 owner/admin（`payer=workspace`）；任意成员（`payer=member`，仅限本人钱包） |
+| `POST /v1/workspaces/{ws}/resourcePoolOrders/{name}:cancel` | 下单人、空间 owner/admin、平台管理员 |
+
+通用对象 API（`/api/v1/workspacewallets` 等）对这三个 kind 一律拒绝写操作并提示改用上述端点，避免绕过授权直接改 `spec.balance`。
+
+### 5.5 测试
+`modules/workspace/controller/billing_controller_test.go`（建池、容量不足全额退款、未开始/已开始取消、到期释放、钱包状态）与 `apiserver/billing_test.go`（充值幂等、透支拒绝、`set` 差额入账、成员钱包可见性、下单与限额、取消、通用 API 拦截）覆盖了上述不变量。

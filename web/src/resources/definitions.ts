@@ -904,7 +904,7 @@ export const RESOURCES: ResourceDef[] = [
       { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
       { path: "ladder", label: "Worker ladder (CSV ints)", type: "intcsv", required: true, defaultValue: "1, 2, 4" },
       { path: "durationSeconds", label: "Duration / step (s)", type: "number", defaultValue: 600 },
-      { path: "rdma", label: "RDMA enabled", type: "boolean", defaultValue: true },
+      { path: "rdma", label: "RDMA enabled", type: "boolean", defaultValue: false },
       { path: "preemptible", label: "Preemptible (Spot)", type: "boolean", defaultValue: false },
     ],
   },

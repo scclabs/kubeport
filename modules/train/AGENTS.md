@@ -27,8 +27,8 @@ apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, an
 
 ## Contract
 
-- Owns `TrainJob`, `TrainJobGroup`, `BenchmarkSuite`, `BenchmarkResult`,
-  `TrainCheckpoint`, `TrainVolume`.
+- Owns kinds `TrainJob`, `TrainJobGroup`, `BenchmarkSuite`. `BenchmarkResult`,
+  `TrainCheckpoint` and `TrainVolume` are spec/status types, not kinds.
 - Emits the master `Service` every rank resolves as its rendezvous point, and
   one pod per rank. The service name is the contract; ranks find each other
   through it, not through environment variables this module also sets.

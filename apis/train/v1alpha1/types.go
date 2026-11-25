@@ -129,7 +129,7 @@ type TrainCheckpoint struct {
 
 // TrainJobStatus is the job lifecycle and runtime position.
 type TrainJobStatus struct {
-	// Phase is Pending | Running | Succeeded | Failed | Suspended.
+	// Phase is Pending | Running | Succeeded | Failed | Paused.
 	// +optional
 	Phase string `json:"phase,omitempty"`
 	// Workers is the number of workers that reached Ready.

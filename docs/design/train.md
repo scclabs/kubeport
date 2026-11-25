@@ -61,7 +61,7 @@ modules/train/
 | :--- | :--- | :--- | :--- |
 | `spec.workspace` / `resourcePool` / `queue` | `string` | `workspace`/`resourcePool` 必填；`queue` 可选 | 租户空间、专属/弹性/Spot 训练资源池与关联 `Queue`（映射 Kueue `LocalQueue`） |
 | `spec.instanceType` | `string` | 必填 | 单 Worker 实例规格（`gpusPerNode` 自动对齐 `InstanceType`） |
-| `spec.framework` | `string` | `Enum=PyTorchDDP;Torchrun;MPI;Ray` | 分布式启动协议 |
+| `spec.framework` | `string` | `Enum=DDP;MPI;Ray;Torchrun` | 分布式启动协议 |
 | `spec.workers` | `int32` | `1`（`Min=1`） | 协同节点总数 |
 | `spec.image` / `command[]` / `args[]` / `env` | `string` / 数组 / `map` | 必填 `image`/`command` | 训练镜像、入口命令与环境变量 |
 | `spec.rdma` | `bool` | 可选 | 是否开启 RoCE/IB `rdma/hca` 设备直通与 `IPC_LOCK` |
@@ -70,7 +70,7 @@ modules/train/
 | `spec.maxRetries` | `int32` | `0`（`Min=0`） | Worker 失败后的整组容错重启最大次数 |
 | `spec.maxRuntimeSeconds` / `suspend` | `int64` / `bool` | 可选 / `false` | 最大运行时长硬限制与队列挂起开关 |
 | `spec.priority` / `spec.preemptible` | `string` / `bool` | 可选 | 指定调度 `PriorityClass`；`preemptible: true` 启用 `kp-spot-opportunistic` 与 `spot` 计费归因（被抢占记 `QUOTA_PREEMPTED`，不拉黑健康物理节点） |
-| `status.phase` | `string` | `Pending\|Running\|Succeeded\|Failed\|Suspended` | 五态训练作业生命周期 |
+| `status.phase` | `string` | `Pending\|Running\|Succeeded\|Failed\|Paused` | 五态训练作业生命周期 |
 | `status.attempt` / `workers` / `activeWorkers` | `int32` | 控制器实时汇总 | 当前重启轮次（从 `0` 起递增）、已就绪 Worker 数与活跃 Worker 数 |
 | `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 非抢占失败触发重拉时自动注入硬性 `NodeAffinity (NotIn)` 避开的疑似异常节点 |
 | `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点与最新 Checkpoint 路径 |

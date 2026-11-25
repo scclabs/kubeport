@@ -98,6 +98,15 @@ const (
 	// AnnotationKueuePodGroupTotalCount declares the exact member count of a
 	// Kueue PodGroup.
 	AnnotationKueuePodGroupTotalCount = "kueue.x-k8s.io/pod-group-total-count"
+	// AnnotationKueueRetriableInGroup marks pod-group members as not retried
+	// by Kueue. A group whose members are all terminal then finishes.
+	AnnotationKueueRetriableInGroup = "kueue.x-k8s.io/retriable-in-group"
+	// KueueUnretriable is the value that marks a pod group member unretriable.
+	KueueUnretriable = "false"
+	// FinalizerKueuePod is the finalizer Kueue puts on every pod it admits.
+	// Kueue removes it only when the pod's group Workload is deleted or the
+	// pod is finalized, so a deleting pod that still holds it blocks the group.
+	FinalizerKueuePod = "kueue.x-k8s.io/managed"
 )
 
 const (

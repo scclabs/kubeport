@@ -23,7 +23,7 @@ modules/train/
 
 ## Dependencies
 
-apis/train, apis/workspace; Kueue (LocalQueue + PodGroup label and annotation); kube-scheduler
+apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, and the group Workload, which it deletes on job delete and retry so Kueue releases the group); kube-scheduler
 
 ## Contract
 

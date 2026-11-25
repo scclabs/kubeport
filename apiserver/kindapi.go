@@ -164,6 +164,8 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		s.execSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "TrainJob":
 		s.execTrainJob(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodPost && action == "dumpStacks" && kind.Kind == "TrainJob":
+		s.dumpStacks(w, r, sc, kind, name, ns, s.rankStackExec(sc))
 	case r.Method == http.MethodPost && action == "upload" && kind.Kind == "SandboxClaim":
 		s.uploadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodGet && action == "download" && kind.Kind == "SandboxClaim":
@@ -967,7 +969,22 @@ func extractDiagnosisCode(u *unstructured.Unstructured, status map[string]any) s
 	return ""
 }
 
-func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	raw, err := readBodyOptional(w, r)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, api.BadRequest("empty body", "pipe a JSON or YAML manifest on stdin")
+	}
+	return raw, nil
+}
+
+// readBodyOptional is readBody for an action whose body may be absent because
+// the defaults *are* the request -- :dumpStacks collects every rank when asked
+// for nothing. An action that needs arguments keeps using readBody, where an
+// empty body is the mistake it usually is.
+func readBodyOptional(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 	defer func() { _ = r.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
@@ -979,9 +996,6 @@ func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 			Code:    "PAYLOAD_TOO_LARGE",
 			Message: fmt.Sprintf("request body exceeds %d bytes", maxBody),
 		}
-	}
-	if len(raw) == 0 {
-		return nil, api.BadRequest("empty body", "pipe a JSON or YAML manifest on stdin")
 	}
 	return raw, nil
 }

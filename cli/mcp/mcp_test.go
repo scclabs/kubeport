@@ -256,6 +256,86 @@ func TestTrainExecAddressesAJobAndRankOverStdio(t *testing.T) {
 	}
 }
 
+// The whole-job counterpart of kp_train_exec. A tool that ran py-spy itself
+// would have to know the image, the rank count and the timeouts, and would send
+// back one dump per rank for the model to diff by eye; what this pins is that
+// the request is the job (plus what the caller chose to narrow) and that the
+// reply is already grouped, because grouping is the part a model cannot do
+// reliably and the server can.
+func TestTrainDumpStacksFansOutOverStdio(t *testing.T) {
+	var seen []recorded
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		seen = append(seen, recorded{Method: r.Method, Path: r.URL.Path, Body: body})
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"job":"llama3-70b-pretrain","collected":119,"failed":9,`+
+			`"groups":[{"stack":"Thread 1 (waiting)","ranks":[0,1,2]}],`+
+			`"ranks":[{"rank":127,"group":-1,"error":"timed out after 15s"}]}`)
+	}))
+	defer srv.Close()
+
+	in := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_train_dump_stacks",` +
+			`"arguments":{"job":"llama3-70b-pretrain"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_train_dump_stacks",` +
+			`"arguments":{"job":"llama3-70b-pretrain","ranks":[0,127],"timeoutSeconds":5,` +
+			`"command":["gdb","-p","1","-batch","-ex","bt"]}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme"}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+
+	responses := decodeResponses(t, out.String())
+	if !strings.Contains(responses[1], `"kp_train_dump_stacks"`) {
+		t.Fatalf("tools/list does not offer kp_train_dump_stacks: %s", responses[1])
+	}
+
+	if len(seen) != 2 {
+		t.Fatalf("%d hub calls, want 2: %+v", len(seen), seen)
+	}
+	for i, r := range seen {
+		if r.Method != http.MethodPost || r.Path != "/api/v1/trainjobs/llama3-70b-pretrain:dumpStacks" {
+			t.Fatalf("call %d = %s %s, want POST to the trainjobs dumpStacks action", i, r.Method, r.Path)
+		}
+	}
+	// A bare call sends the job and nothing else: the defaults -- every rank,
+	// the built-in sampler, the server's timeout -- belong to the server, and
+	// restating them here would be a second place for them to drift.
+	var bare map[string]any
+	if err := json.Unmarshal(seen[0].Body, &bare); err != nil {
+		t.Fatalf("body 0: %v", err)
+	}
+	if len(bare) != 0 {
+		t.Fatalf("a call naming only the job sent more than that: %s", seen[0].Body)
+	}
+	assertBody(t, seen[1].Body, map[string]any{
+		"ranks":          []any{float64(0), float64(127)},
+		"timeoutSeconds": float64(5),
+		"command":        []any{"gdb", "-p", "1", "-batch", "-ex", "bt"},
+	})
+
+	// The reply is the server's grouping, so the model reads the distinct
+	// stacks and which ranks failed rather than diffing 128 dumps itself.
+	// The envelope JSON-escapes the payload, so the field names are matched
+	// without their quotes.
+	for _, want := range []string{"groups", "failed", "timed out after 15s"} {
+		if !strings.Contains(responses[2], want) {
+			t.Fatalf("kp_train_dump_stacks reply is missing %s: %s", want, responses[2])
+		}
+	}
+}
+
 // recorded is one hub API call the MCP server made.
 type recorded struct {
 	Method string

@@ -65,10 +65,10 @@ apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, an
 - Worker pods carry `kubeport.scclabs.dev/job`, `kubeport.scclabs.dev/rank` and
   `kubeport.scclabs.dev/workload-kind=train`, written in `trainpack`. Those three
   labels are the addressing contract for anything outside the module that has to
-  find one rank: `kp-apiserver`'s `TrainJob :exec` resolves its pod with exactly
-  them, so renaming or omitting one breaks the action rather than only a
-  selector. The labels are also why a rank is addressable without anyone
-  handing out pod names.
+  find one rank: `kp-apiserver`'s `TrainJob :exec` and `:dumpStacks` resolve
+  their pods with exactly them, so renaming or omitting one breaks the actions
+  rather than only a selector. The labels are also why a rank is addressable
+  without anyone handing out pod names.
 
 ## Tests
 

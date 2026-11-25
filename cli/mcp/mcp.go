@@ -255,6 +255,22 @@ func MCPTools() []Tool {
 			},
 		},
 		{
+			Name:        "kp_train_dump_stacks",
+			Description: "Collect one stack per worker rank of a running TrainJob in a single call and return the distinct stacks with the ranks that share each one. This is the read side of a hang: when a job produces no logs, the grouped stacks say which ranks agree and which one is holding the others up. With no command each rank is sampled with py-spy, which the image must provide; a command replaces the sampler and runs in every rank. A rank that times out is reported as a rank without a stack, so a partial answer is still a 200 -- read collected and failed rather than treating the call as all-or-nothing.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"job":            map[string]any{"type": "string"},
+					"command":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional sampler run in each rank; defaults to the built-in py-spy command"},
+					"ranks":          map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "ranks to collect; omit to collect every rank of the job"},
+					"timeoutSeconds": map[string]any{"type": "integer", "description": "per-rank time limit, default 15, maximum 300"},
+					"container":      map[string]any{"type": "string"},
+					"workspace":      map[string]any{"type": "string"},
+				},
+				"required": []string{"job"},
+			},
+		},
+		{
 			Name:        "kp_image_build",
 			Description: "Build, snapshot, or import a container image into the workspace registry. Returns an ImageBuild whose status carries the image reference the devbox or job should then use.",
 			InputSchema: map[string]any{
@@ -563,6 +579,21 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 			body["rank"] = rank
 		}
 		err = client.Post(ctx, "/api/v1/trainjobs/"+url.PathEscape(job)+":exec", body, &out)
+	case "kp_train_dump_stacks":
+		job := str("job")
+		if job == "" {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "job is required"}
+		}
+		body := map[string]any{}
+		// Every field is optional: the server's defaults collect every rank
+		// with the built-in sampler, so an agent that just wants to know why a
+		// job is hung sends the job name and nothing else.
+		for _, k := range []string{"command", "ranks", "timeoutSeconds", "container"} {
+			if v := obj(k); v != nil {
+				body[k] = v
+			}
+		}
+		err = client.Post(ctx, "/api/v1/trainjobs/"+url.PathEscape(job)+":dumpStacks", body, &out)
 	case "kp_rl_submit":
 		err = client.Post(ctx, "/api/v1/rljobs",
 			createBody("rl", specBody(obj("spec")), client.Workspace), &out)

@@ -18,7 +18,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -39,6 +43,7 @@ func NewTrainCommand(a *ui.Attributes) *cobra.Command {
 		newWorkloadAction(a, "trainjobs", "get"),
 		newLogsCommand(a, "trainjobs", "Stream training job logs"),
 		newTrainExec(a),
+		newTrainDumpStacks(a),
 		newWorkloadAction(a, "trainjobs", "stop"),
 		newTrainGroupCommand(a),
 		newBenchmark(a),
@@ -476,4 +481,199 @@ func newSandboxRelease(a *ui.Attributes) *cobra.Command {
 			return emit(a, out)
 		}),
 	}
+}
+
+// stackDump mirrors the :dumpStacks answer so the CLI can render it for a
+// human without asking the API server for a second shape. The wire document is
+// the contract; this is one reader of it.
+type stackDump struct {
+	Job       string       `json:"job"`
+	Command   []string     `json:"command"`
+	Collected int          `json:"collected"`
+	Failed    int          `json:"failed"`
+	Groups    []stackGroup `json:"groups"`
+	Ranks     []stackRank  `json:"ranks"`
+}
+
+// stackGroup is one distinct stack and the ranks that share it. The ranks come
+// smallest-first, and a single-rank group is a rank that disagrees with every
+// other -- which in a collective hang is usually the one being waited on.
+type stackGroup struct {
+	Stack string  `json:"stack"`
+	Ranks []int32 `json:"ranks"`
+}
+
+// stackRank is the per-rank row: which group it landed in, and why it has no
+// stack when it has none.
+type stackRank struct {
+	Rank  int32  `json:"rank"`
+	Group int    `json:"group"`
+	Error string `json:"error,omitempty"`
+}
+
+// newTrainDumpStacks builds `kpctl train dumpstacks`: every worker rank's stack
+// collected in one call, then clustered by the API server so the caller reads
+// the distinct stacks rather than one dump per rank.
+//
+// It is the read side of a hang. `train exec` aims one command at one rank and
+// answers "is rank 7 stuck"; this asks the whole job at once, which is the only
+// way to tell a rank that is stuck apart from one that is waiting on another.
+// Partial failure is not an error: a rank that timed out says so in its row and
+// the other ranks still answer, because a hang is exactly when some ranks
+// cannot be reached at all.
+func newTrainDumpStacks(a *ui.Attributes) *cobra.Command {
+	var (
+		ranks     string
+		container string
+		timeout   ui.Duration
+	)
+	c := &cobra.Command{
+		Use:   "dumpstacks JOB [-- COMMAND...]",
+		Short: "Collect every worker rank's stack at once and show the distinct ones",
+		Long: `Collect one stack per worker rank of a running TrainJob and group the
+ranks whose stacks are the same.
+
+With no COMMAND the job's ranks are sampled with py-spy, which the training
+image has to provide: if it does not, every rank says so rather than silently
+falling back to another tool. COMMAND replaces the sampler and runs in each
+rank, so the output is whatever that command prints on stdout.
+
+A rank that times out or fails is reported as a rank without a stack and does
+not fail the call -- the ranks that did answer are the point.`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if len(args) > 1 {
+				body["command"] = args[1:]
+			}
+			if container != "" {
+				body["container"] = container
+			}
+			if ranks != "" {
+				list, err := parseRanks(ranks)
+				if err != nil {
+					return err
+				}
+				body["ranks"] = list
+			}
+			if timeout.Duration > 0 {
+				body["timeoutSeconds"] = int32(timeout.Seconds())
+			}
+			var out stackDump
+			if err := cl.Post(cmd.Context(), "/api/v1/trainjobs/"+url.PathEscape(args[0])+":dumpStacks", body, &out); err != nil {
+				return err
+			}
+			if a.Output == "table" {
+				return renderStackDump(os.Stdout, &out)
+			}
+			return emit(a, out)
+		}),
+	}
+	c.Flags().StringVar(&ranks, "ranks", "", "comma-separated worker ranks to collect (default: every rank)")
+	c.Flags().StringVar(&container, "container", "", "container to sample (default: the pod's first)")
+	c.Flags().Var(&timeout, "timeout", "per-rank time limit, e.g. 15s (default 15s, ceiling 5m)")
+	return c
+}
+
+// parseRanks reads --ranks. Ranges are deliberately not accepted: "3-7" has no
+// agreed convention for whether the endpoints are ranks or array positions, and
+// a silently misread range would collect the wrong ranks and look like an answer.
+func parseRanks(s string) ([]int32, error) {
+	parts := strings.Split(s, ",")
+	out := make([]int32, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(p, 10, 32)
+		if err != nil {
+			return nil, &ui.Error{
+				Code:    "BAD_ARGS",
+				Message: fmt.Sprintf("--ranks %q is not a list of whole ranks", s),
+				Hint:    "name them one by one, e.g. --ranks 0,7,63",
+			}
+		}
+		out = append(out, int32(n))
+	}
+	if len(out) == 0 {
+		return nil, &ui.Error{
+			Code:    "BAD_ARGS",
+			Message: "--ranks is empty",
+			Hint:    "omit --ranks to collect every rank",
+		}
+	}
+	return out, nil
+}
+
+// renderStackDump prints the grouped answer for a terminal.
+//
+// The JSON document is the contract and agents read it; this is the same answer
+// laid out so a human can see the shape of a hang at a glance -- how many ranks
+// agree, and which ones do not. Groups print in the server's order, smallest
+// first, because in a collective hang the minority stack is the one everyone
+// else is blocked on.
+func renderStackDump(w io.Writer, out *stackDump) error {
+	total := out.Collected + out.Failed
+	if _, err := fmt.Fprintf(w, "TrainJob %s: %d of %d ranks produced a stack\n", out.Job, out.Collected, total); err != nil {
+		return err
+	}
+	if len(out.Command) > 0 {
+		if _, err := fmt.Fprintf(w, "sampled with: %s\n", strings.Join(out.Command, " ")); err != nil {
+			return err
+		}
+	}
+	for i, g := range out.Groups {
+		if _, err := fmt.Fprintf(w, "\n--- group %d: %s (%d) ---\n%s\n",
+			i, rankList(g.Ranks), len(g.Ranks), strings.TrimRight(g.Stack, "\n")); err != nil {
+			return err
+		}
+	}
+	failed := make([]stackRank, 0, out.Failed)
+	for _, r := range out.Ranks {
+		if r.Error != "" {
+			failed = append(failed, r)
+		}
+	}
+	if len(failed) > 0 {
+		if _, err := fmt.Fprintf(w, "\nno stack:\n"); err != nil {
+			return err
+		}
+		for _, r := range failed {
+			if _, err := fmt.Fprintf(w, "  rank %d: %s\n", r.Rank, r.Error); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// rankList names a group's ranks the way a person would: one rank, or a run.
+func rankList(ranks []int32) string {
+	switch len(ranks) {
+	case 0:
+		return "no ranks"
+	case 1:
+		return "rank " + strconv.Itoa(int(ranks[0]))
+	}
+	lo, hi := ranks[0], ranks[0]
+	contiguous := true
+	for _, r := range ranks[1:] {
+		if r != hi+1 {
+			contiguous = false
+		}
+		hi = r
+	}
+	if contiguous {
+		return fmt.Sprintf("ranks %d-%d", lo, hi)
+	}
+	parts := make([]string, 0, len(ranks))
+	for _, r := range ranks {
+		parts = append(parts, strconv.Itoa(int(r)))
+	}
+	return "ranks " + strings.Join(parts, ",")
 }

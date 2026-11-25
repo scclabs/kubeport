@@ -75,7 +75,7 @@ modules/train/
 | `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 非抢占失败触发重拉时自动注入硬性 `NodeAffinity (NotIn)` 避开的疑似异常节点 |
 | `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点与最新 Checkpoint 路径 |
 | `TrainJobGroup.spec.mode` | `Enum=Sequential;Parallel` | 默认 `Sequential` | 结合 `jobs[]` 与 `sweep{envKeys,values}` 笛卡尔积批量运行成员作业 |
-| `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds` 与 Spot `preemptible` |
+| `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds`、Spot `preemptible`，以及可选 `queue`（下发给每个阶梯步的子 `TrainJob`，使其按 Kueue 队列整体准入并计入配额） |
 
 ## 4. 核心控制面与数据面机制详解
 

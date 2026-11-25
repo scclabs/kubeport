@@ -113,6 +113,7 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				Framework:         trainv1alpha1.FrameworkTorch,
 				Image:             suite.Spec.Image,
 				ResourcePool:      suite.Spec.ResourcePool,
+				Queue:             suite.Spec.Queue,
 				InstanceType:      suite.Spec.InstanceType,
 				Workers:           ladder[step],
 				Command:           cmd,

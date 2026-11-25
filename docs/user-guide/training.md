@@ -129,8 +129,11 @@ spec:
   pattern: nccl-test
   image: harbor.kubeport.internal/public/nccl-tests:2.23-cuda12.4
   resourcePool: h800-rdma
+  queue: team-nlp-high
   instanceType: gpu-h800-8x
   ladder: [2, 8, 32, 128]
   rdma: true
   durationSeconds: 600
 ```
+
+`queue` 是每个阶梯步派生的子 `TrainJob` 所使用的 Kueue 队列，可选但**强烈建议填写**：不填时阶梯步的 worker 不带 Kueue PodGroup，多机阶梯步会被逐个 rank 调度而不是整体准入 —— 集群容量不足时会出现一半 rank 起来、另一半一直等的情况，而阶梯最后几步（`128` 这类）恰好是占用最大的几步，它们的资源消耗也不会进入队列的公平配额账。填写后每个阶梯步与普通 `TrainJob` 一样按队列整体准入。

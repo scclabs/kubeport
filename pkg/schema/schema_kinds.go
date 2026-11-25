@@ -385,6 +385,7 @@ var moreCatalog = map[string]SchemaEntry{
 			"pattern":         {Type: "string", Required: true, Enum: []string{"all-reduce", "nccl-test", "llama-pretrain", "resnet", "custom"}},
 			"image":           {Type: "string", Required: true},
 			"resourcePool":    {Type: "string", Required: true},
+			"queue":           {Type: "string", Note: "optional Kueue LocalQueue each ladder step's child job absorbs quota from"},
 			"instanceType":    {Type: "string", Required: true},
 			"ladder":          {Type: "[]integer", Note: "worker counts to sweep, default [8,64,256]"},
 			"rdma":            {Type: "boolean", Note: "defaults to false; set it to measure an RDMA fabric"},

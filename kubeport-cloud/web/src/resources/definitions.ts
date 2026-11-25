@@ -902,6 +902,7 @@ export const RESOURCES: ResourceDef[] = [
         required: true,
       },
       { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "queue", label: "Queue (optional)", type: "lookup", lookup: "queues" },
       { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
       { path: "ladder", label: "Worker ladder (CSV ints)", type: "intcsv", required: true, defaultValue: "1, 2, 4" },
       { path: "durationSeconds", label: "Duration / step (s)", type: "number", defaultValue: 600 },

@@ -37,13 +37,26 @@ apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, an
   fail without wedging the group.
 - `BenchmarkSuite` drives the thousand-card stress run and reports one
   `BenchmarkResult` per measured point, which is what makes "千卡压测" a status
-  field rather than a log to read.
+  field rather than a log to read. A step that reports no number did not pass,
+  it merely finished: it is recorded with `passed: false`.
+- The number itself is the one thing this module reads *out of* a log, and it
+  reads it as input. The payload is a third-party binary — nccl-tests, or
+  whatever the image runs — with no status field to write and no API to call, so
+  its own output is the only channel it has. `TrainJobReconciler` reads it on the
+  pass that first computes `Succeeded`, because a terminal job is never
+  reconciled again and a number left behind in a log is a number nobody will
+  ever read: termination message first, then the log tail of up to three ranks in
+  rank order, recorded in `status.metrics`. Two things count as a report —
+  nccl-tests' `Avg bus bandwidth` footer, and `{"metric":{...}}` on its own line
+  for every other payload; `trainpack.MeasureMetric` is the whole parser. "Status,
+  not logs" governs what this module *reports*, not what it may read.
 - Both `TrainJob` and `BenchmarkSuite` honour `spec.preemptible`: `kubeutil.ApplyWorkloadQoS`
   routes preemptible jobs onto `kp-spot-opportunistic` priority with the `spot`
   billing label, and `trainpack.IsPodPreempted` records `QUOTA_PREEMPTED` without
   poisoning `status.suspectedBadNodes` (whereas hardware/runtime failures exclude
   bad nodes via affinity across retries).
-- Reads outside its own kinds: worker pods and the master Service.
+- Reads outside its own kinds: worker pods, the master Service, and worker pod
+  logs (the measurement channel above).
 
 ## Tests
 

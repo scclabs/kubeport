@@ -1156,6 +1156,26 @@ function RoleTopology({ full }: { full: Array<Record<string, unknown>> | undefin
   );
 }
 
+/** BenchmarkResultRow is one ladder step's outcome as the API returns it. */
+interface BenchmarkResultRow {
+  workers?: number;
+  metric?: { name?: string; value?: number; unit?: string };
+  passed?: boolean;
+}
+
+/**
+ * fmtMetric renders a reported measurement as "190.66 GB/s".
+ *
+ * A measurement that is not a number renders as nothing: the API types value as
+ * a number, and printing "undefined GB/s" would look like a measurement.
+ */
+function fmtMetric(metric: BenchmarkResultRow["metric"]): string {
+  if (typeof metric?.value !== "number") {
+    return "";
+  }
+  return `${metric.value}${metric.unit ? ` ${metric.unit}` : ""}`;
+}
+
 /** LadderPanel draws a BenchmarkSuite as the sweep it is. */
 function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
   const { locale } = useI18n();
@@ -1163,7 +1183,7 @@ function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefine
   const suites = (full ?? []) as Array<{
     metadata?: { name?: string; namespace?: string };
     spec?: { pattern?: string; ladder?: number[]; rdma?: boolean };
-    status?: { phase?: string; currentStep?: number; bestThroughput?: string; results?: unknown[] };
+    status?: { phase?: string; currentStep?: number; bestMetric?: BenchmarkResultRow; results?: unknown[] };
   }>;
   if (suites.length === 0) {
     return null;
@@ -1175,6 +1195,8 @@ function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefine
         const st = s.status ?? {};
         const ladder = s.spec?.ladder ?? [];
         const at = st.currentStep ?? 0;
+        const best = st.bestMetric;
+        const bestText = fmtMetric(best?.metric);
         return (
           <div key={`${s.metadata?.namespace ?? ""}/${name}`} className="card" style={{ padding: "10px 13px" }}>
             <div className="spread">
@@ -1192,7 +1214,9 @@ function LadderPanel({ full }: { full: Array<Record<string, unknown>> | undefine
                 : zh
                   ? "未配置梯度"
                   : "no ladder"}
-              {st.bestThroughput ? ` · ${zh ? "最优" : "best"} ${st.bestThroughput}` : ""}
+              {bestText
+                ? ` · ${zh ? "最优" : "best"} ${bestText}${best?.workers ? ` @ ${best.workers} workers` : ""}`
+                : ""}
             </div>
           </div>
         );

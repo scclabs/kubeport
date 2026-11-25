@@ -137,3 +137,15 @@ spec:
 ```
 
 `queue` 是每个阶梯步派生的子 `TrainJob` 所使用的 Kueue 队列，可选但**强烈建议填写**：不填时阶梯步的 worker 不带 Kueue PodGroup，多机阶梯步会被逐个 rank 调度而不是整体准入 —— 集群容量不足时会出现一半 rank 起来、另一半一直等的情况，而阶梯最后几步（`128` 这类）恰好是占用最大的几步，它们的资源消耗也不会进入队列的公平配额账。填写后每个阶梯步与普通 `TrainJob` 一样按队列整体准入。
+
+### 5.1 数字从哪来：负载自己的输出
+
+阶梯要回答的是「加到多少卡就不线性了」，所以每一步都要有一个可比较的**数值**，而不是一句「跑通了」。这个数值只能由负载自己报出来：镜像里跑的是第三方二进制（`nccl-tests`、`torchrun` 或用户自己的脚本），它没有 CRD 字段可写、也没有 API 可调，输出是它唯一的通道。因此 `TrainJob` 在把作业判为 `Succeeded` 的那一次调谐里读取容器输出并把数字写进 `status.metrics[]`（之后作业进入终态、不再被调谐，这一步没有第二次机会）：
+
+1. 先读容器的 `terminationMessage`（日志被轮转或截断时它仍在），再读日志尾部；
+2. 按 rank 顺序最多读 3 个 worker 的日志，命中即止 —— 1024 卡的作业不会变成 1024 次日志读取；
+3. 从后往前逐行匹配，命中以下任一种即为一次数值上报：
+   - `nccl-tests` 的页脚：`# Avg bus bandwidth    : 190.66` → `{name: bus-bandwidth, value: 190.66, unit: GB/s}`（`all-reduce` / `nccl-test` 两个 pattern 走的就是它，无需额外配置）；
+   - 任意负载都可打印的标记行：`{"metric":{"name":"tokens-per-second","value":1234.5,"unit":"tok/s"}}`（独占一行、必须是带 `metric` 键的 JSON 对象，普通日志行不会被误认）。
+
+没报出数字的步骤记为 `passed: false` 并在 `MeasurementAvailable` 条件上给出原因 —— 它确实跑完了，但没有回答阶梯要问的问题。因此 `pattern: custom` 或自研脚本若想参与阶梯比较，请按上面的标记行打印一行 JSON。

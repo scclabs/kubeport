@@ -18,6 +18,7 @@ package controller
 import (
 	"fmt"
 
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
@@ -26,7 +27,15 @@ var Kinds = []string{"TrainJob", "TrainJobGroup", "BenchmarkSuite"}
 
 // Register installs the training controllers on mgr.
 func Register(mgr ctrl.Manager) error {
-	if err := (&TrainJobReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	// A job's measurement is reported by the workload in its own output, so the
+	// reconciler needs a log reader. Left nil — which is how it shipped — every
+	// benchmark step recorded no measurement, and a scale-out ladder reported
+	// nothing about the scale-out it exists to measure.
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return fmt.Errorf("worker log reader: %w", err)
+	}
+	if err := (&TrainJobReconciler{Client: mgr.GetClient(), Logs: podLogTail(clientset)}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("trainjob controller: %w", err)
 	}
 	if err := (&TrainJobGroupReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {

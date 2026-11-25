@@ -252,6 +252,120 @@ func TestTrainKindsRejectWhatTheSchemaDoesNotAllow(t *testing.T) {
 	}
 }
 
+// TestTrainMetricSurvivesTheAPIServerAsANumber covers the one field in this
+// group that is not a string, from the write to the number a reader gets back.
+//
+// A measurement is stored as a JSON number rather than a formatted string, which
+// puts a real loss question in the path: the API server decodes custom resources
+// into unstructured maps, and a hop that turns a fractional number into text, an
+// integer or a float32 loses the measurement without failing anything. The
+// values below are picked so a lossy hop shows up — 190.66 has no exact binary
+// representation, and 0.1+0.2 needs all seventeen digits of a float64 to come
+// back whole. The rejected write pins the other half of the decision: the field
+// is a number, so "190.66" as a string is refused rather than stored beside real
+// ones, where it would compare as neither greater nor smaller.
+func TestTrainMetricSurvivesTheAPIServerAsANumber(t *testing.T) {
+	env, ctx, ns := startTrain(t)
+
+	job := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "measured"},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace: trainWorkspace, Framework: "Torchrun", Image: "busybox:1.36",
+			ResourcePool: trainPool, InstanceType: trainInstanceType,
+			Workers: 1, Command: []string{"true"},
+		},
+	}
+	if err := env.Client.Create(ctx, job); err != nil {
+		t.Fatalf("create trainjob: %v", err)
+	}
+	key := client.ObjectKeyFromObject(job)
+
+	want := []trainv1alpha1.TrainMetric{
+		{Name: "bus-bandwidth", Value: 190.66, Unit: "GB/s"},
+		{Name: "loss", Value: 0.1 + 0.2},
+	}
+	// The job's own reconciler writes this status too, so the write is retried
+	// on conflict rather than assumed to win the first time.
+	testenv.WaitFor(ctx, t, 60*time.Second, func(ctx context.Context) (bool, error) {
+		var live trainv1alpha1.TrainJob
+		if err := env.Client.Get(ctx, key, &live); err != nil {
+			return false, err
+		}
+		live.Status.Metrics = want
+		if err := env.Client.Status().Update(ctx, &live); err != nil {
+			if apierrors.IsConflict(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	})
+
+	var got trainv1alpha1.TrainJob
+	if err := env.Client.Get(ctx, key, &got); err != nil {
+		t.Fatalf("get measured trainjob: %v", err)
+	}
+	if len(got.Status.Metrics) != len(want) {
+		t.Fatalf("status.metrics = %+v, want %+v", got.Status.Metrics, want)
+	}
+	for _, w := range want {
+		found := metricNamed(got.Status.Metrics, w.Name)
+		if found == nil {
+			t.Errorf("metric %q missing from %+v", w.Name, got.Status.Metrics)
+			continue
+		}
+		if found.Value != w.Value || found.Unit != w.Unit {
+			t.Errorf("metric %q came back as %+v, want %+v: the measurement did not survive the API server",
+				w.Name, *found, w)
+		}
+	}
+
+	// A formatted string is not a measurement this API stores. The object is
+	// built unstructured because that is what a YAML file arrives as, and the
+	// write goes through the status subresource because that is where the field
+	// lives — creating it with a bad status would be stripped, not validated.
+	asText := unstructuredObject(ns, "measured-as-text", "TrainJob", map[string]any{
+		"workspace": trainWorkspace, "framework": "Torchrun", "image": "busybox:1.36",
+		"resourcePool": trainPool, "instanceType": trainInstanceType,
+		"workers": 1, "command": []any{"true"},
+	})
+	if err := env.Client.Create(ctx, asText); err != nil {
+		t.Fatalf("create trainjob for the text write: %v", err)
+	}
+	textKey := client.ObjectKeyFromObject(asText)
+	var err error
+	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); {
+		var live unstructured.Unstructured
+		live.SetGroupVersionKind(asText.GroupVersionKind())
+		if getErr := env.Client.Get(ctx, textKey, &live); getErr != nil {
+			t.Fatalf("get trainjob for the text write: %v", getErr)
+		}
+		if setErr := unstructured.SetNestedSlice(live.Object,
+			[]any{map[string]any{"name": "bus-bandwidth", "value": "190.66"}}, "status", "metrics"); setErr != nil {
+			t.Fatalf("build the text metric: %v", setErr)
+		}
+		if err = env.Client.Status().Update(ctx, &live); !apierrors.IsConflict(err) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err == nil {
+		t.Error("the API server stored a string as a measurement value; the CRD must type it as a number")
+	} else if !apierrors.IsInvalid(err) {
+		t.Errorf("string measurement value: error = %v, want an Invalid (schema) rejection", err)
+	}
+}
+
+// metricNamed returns the metric with that name, wherever the API server put it.
+func metricNamed(metrics []trainv1alpha1.TrainMetric, name string) *trainv1alpha1.TrainMetric {
+	for i := range metrics {
+		if metrics[i].Name == name {
+			return &metrics[i]
+		}
+	}
+	return nil
+}
+
 // TestTrainJobFinalizerHoldsDeletionUntilWorkersAreGone covers the cleanup path
 // end to end: the finalizer goes on, the workers and the rendezvous service
 // exist, deletion is refused until the reconciler has removed them, and the

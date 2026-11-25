@@ -15,6 +15,8 @@
 package trainpack
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -353,5 +355,97 @@ func TestMultiNodeGroupPodsAreUnretriableInGroup(t *testing.T) {
 	single.Spec.Workers = 1
 	if _, ok := Worker(single, testFlavor(), 0).Annotations["kueue.x-k8s.io/retriable-in-group"]; ok {
 		t.Fatal("single-node pod must not be marked unretriable in group")
+	}
+}
+
+// A suite that says "custom" is saying the launcher is the caller's, so the
+// caller's argv is what the ladder step runs — command and args both, unchanged.
+func TestBenchmarkLauncherForwardsTheCallersCommand(t *testing.T) {
+	cmd, args, err := BenchmarkLauncher(PatternCustom, 8,
+		[]string{"bash", "-lc"}, []string{"torchrun --nnodes=$WORLD_SIZE train.py"})
+	if err != nil {
+		t.Fatalf("custom launcher: %v", err)
+	}
+	if len(cmd) != 2 || cmd[0] != "bash" || cmd[1] != "-lc" {
+		t.Fatalf("command = %v, want the caller's argv verbatim", cmd)
+	}
+	if len(args) != 1 || args[0] != "torchrun --nnodes=$WORLD_SIZE train.py" {
+		t.Fatalf("args = %v, want the caller's argv verbatim", args)
+	}
+}
+
+// "custom" with no command has nothing to run. It must be refused rather than
+// resolved to something else: a suite that ran a placeholder instead would take
+// the whole ladder to end green without having measured anything.
+func TestBenchmarkLauncherRefusesCustomWithoutCommand(t *testing.T) {
+	if _, _, err := BenchmarkLauncher(PatternCustom, 8, nil, nil); err == nil {
+		t.Fatal("custom with no command resolved to a launcher; want a refusal")
+	}
+	var le *LauncherError
+	if _, _, err := BenchmarkLauncher(PatternCustom, 8, nil, nil); !errors.As(err, &le) {
+		t.Fatalf("err = %v, want a *LauncherError", err)
+	} else if le.Reason != ReasonMissingCommand {
+		t.Fatalf("reason = %q, want %q", le.Reason, ReasonMissingCommand)
+	}
+	// args alone are not a launcher either.
+	if _, _, err := BenchmarkLauncher(PatternCustom, 8, nil, []string{"--steps", "100"}); err == nil {
+		t.Fatal("custom with args but no command resolved to a launcher; want a refusal")
+	}
+}
+
+// A named pattern carries a launcher this module owns. A command beside it
+// cannot be honoured — the ladder step runs the built-in launcher — so it is
+// refused instead of dropped, because dropping it runs some other program and
+// still looks like it had worked.
+func TestBenchmarkLauncherRefusesACommandBesideANamedPattern(t *testing.T) {
+	for _, pattern := range []string{"all-reduce", "nccl-test", "llama-pretrain", "resnet"} {
+		_, _, err := BenchmarkLauncher(pattern, 8, []string{"bash", "-lc"}, nil)
+		if err == nil {
+			t.Fatalf("pattern %q accepted a command; want a refusal", pattern)
+		}
+		var le *LauncherError
+		if !errors.As(err, &le) || le.Reason != ReasonCommandNotAllowed {
+			t.Fatalf("pattern %q err = %v, want %s", pattern, err, ReasonCommandNotAllowed)
+		}
+		// args count too: they would be appended to somebody else's launcher.
+		if _, _, err := BenchmarkLauncher(pattern, 8, nil, []string{"--steps", "100"}); err == nil {
+			t.Fatalf("pattern %q accepted args; want a refusal", pattern)
+		}
+	}
+}
+
+// An unknown pattern is still the pattern's fault, and a command beside it does
+// not change that: the reason names what the caller has to fix.
+func TestBenchmarkLauncherReportsAnUnknownPattern(t *testing.T) {
+	var le *LauncherError
+	_, _, err := BenchmarkLauncher("perf-test", 8, nil, nil)
+	if !errors.As(err, &le) || le.Reason != ReasonInvalidPattern {
+		t.Fatalf("err = %v, want %s", err, ReasonInvalidPattern)
+	}
+}
+
+// A named pattern still resolves to its built-in launcher, sized by the ladder
+// step it is running at.
+func TestBenchmarkLauncherResolvesNamedPatterns(t *testing.T) {
+	cmd, args, err := BenchmarkLauncher("nccl-test", 64, nil, nil)
+	if err != nil {
+		t.Fatalf("nccl-test launcher: %v", err)
+	}
+	if len(cmd) == 0 || cmd[0] != "all_reduce_perf" {
+		t.Fatalf("command = %v, want nccl-test's built-in launcher", cmd)
+	}
+	if len(args) != 0 {
+		t.Fatalf("args = %v for a named pattern, want none", args)
+	}
+	small, _, err := BenchmarkLauncher("llama-pretrain", 8, nil, nil)
+	if err != nil {
+		t.Fatalf("llama-pretrain launcher: %v", err)
+	}
+	large, _, err := BenchmarkLauncher("llama-pretrain", 256, nil, nil)
+	if err != nil {
+		t.Fatalf("llama-pretrain launcher: %v", err)
+	}
+	if strings.Join(small, " ") == strings.Join(large, " ") {
+		t.Fatal("llama-pretrain launcher ignores the ladder step's worker count")
 	}
 }

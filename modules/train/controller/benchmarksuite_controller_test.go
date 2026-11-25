@@ -391,3 +391,158 @@ func TestBenchmarkBestMetricKeepsTheFastestStep(t *testing.T) {
 		t.Fatalf("phase = %q after the last step, want %q", got.Status.Phase, wellknown.PhaseSucceeded)
 	}
 }
+
+// A "custom" suite's command is its launcher, so the ladder step's child job
+// must run exactly that argv. Nothing wraps it in a shell and nothing reads the
+// suite's pattern to decide what to run.
+func TestBenchmarkCustomSuiteRunsTheCallersCommand(t *testing.T) {
+	ns := wellknown.WorkspaceNamespace("acme")
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Name: "bench", Namespace: ns, UID: "suite-uid", Generation: 1},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    "acme",
+			Pattern:      trainpack.PatternCustom,
+			Image:        "ubuntu:22.04",
+			ResourcePool: "gpu-sim",
+			InstanceType: "sim-gpu8",
+			Ladder:       []int32{2},
+			Command:      []string{"bash", "-lc"},
+			Args:         []string{"nccl-tests/build/all_reduce_perf -b 8 -e 8G"},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(suite).WithStatusSubresource(suite).Build()
+
+	if _, err := (&BenchmarkSuiteReconciler{Client: c}).Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(suite)}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	var child trainv1alpha1.TrainJob
+	if err := c.Get(context.Background(), client.ObjectKey{
+		Namespace: ns, Name: trainpack.BenchmarkJobName(suite, 0, 2),
+	}, &child); err != nil {
+		t.Fatalf("get child: %v", err)
+	}
+	if len(child.Spec.Command) != 2 || child.Spec.Command[0] != "bash" || child.Spec.Command[1] != "-lc" {
+		t.Fatalf("child command = %v, want the suite's argv verbatim", child.Spec.Command)
+	}
+	if len(child.Spec.Args) != 1 || child.Spec.Args[0] != "nccl-tests/build/all_reduce_perf -b 8 -e 8G" {
+		t.Fatalf("child args = %v, want the suite's argv verbatim", child.Spec.Args)
+	}
+}
+
+// A suite with no launcher cannot measure anything, so it fails before a single
+// child job exists. The alternative — creating the step anyway — spends the
+// whole ladder to end green having measured nothing.
+func TestBenchmarkSuiteWithoutLauncherFailsBeforeCreatingAJob(t *testing.T) {
+	ns := wellknown.WorkspaceNamespace("acme")
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Name: "bench", Namespace: ns, UID: "suite-uid", Generation: 1},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    "acme",
+			Pattern:      trainpack.PatternCustom,
+			Image:        "ubuntu:22.04",
+			ResourcePool: "gpu-sim",
+			InstanceType: "sim-gpu8",
+			Ladder:       []int32{2},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(suite).WithStatusSubresource(suite).Build()
+	key := client.ObjectKeyFromObject(suite)
+
+	if _, err := (&BenchmarkSuiteReconciler{Client: c}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	var got trainv1alpha1.BenchmarkSuite
+	if err := c.Get(context.Background(), key, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("phase = %q, want %q", got.Status.Phase, wellknown.PhaseFailed)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, condWorkers)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != trainpack.ReasonMissingCommand {
+		t.Fatalf("%s condition = %+v, want False/%s", condWorkers, cond, trainpack.ReasonMissingCommand)
+	}
+	var jobs trainv1alpha1.TrainJobList
+	if err := c.List(context.Background(), &jobs, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Fatalf("created %d child jobs for a suite with no launcher, want none", len(jobs.Items))
+	}
+}
+
+// A named pattern carries the module's launcher. A command beside it cannot be
+// honoured, and accepting it quietly would run the built-in launcher while the
+// caller believed their own command was running.
+func TestBenchmarkNamedPatternWithACommandIsRefused(t *testing.T) {
+	ns := wellknown.WorkspaceNamespace("acme")
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Name: "bench", Namespace: ns, UID: "suite-uid", Generation: 1},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    "acme",
+			Pattern:      "nccl-test",
+			Image:        "ubuntu:22.04",
+			ResourcePool: "gpu-sim",
+			InstanceType: "sim-gpu8",
+			Ladder:       []int32{2},
+			Command:      []string{"bash", "-lc"},
+			Args:         []string{"echo mine"},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(suite).WithStatusSubresource(suite).Build()
+	key := client.ObjectKeyFromObject(suite)
+
+	if _, err := (&BenchmarkSuiteReconciler{Client: c}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	var got trainv1alpha1.BenchmarkSuite
+	if err := c.Get(context.Background(), key, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("phase = %q, want %q", got.Status.Phase, wellknown.PhaseFailed)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, condWorkers)
+	if cond == nil || cond.Reason != trainpack.ReasonCommandNotAllowed {
+		t.Fatalf("%s condition = %+v, want reason %s", condWorkers, cond, trainpack.ReasonCommandNotAllowed)
+	}
+}
+
+// The three launcher faults have three different fixes, so the reason must name
+// which one it is rather than reporting every one of them as an invalid pattern.
+func TestBenchmarkUnknownPatternNamesThePattern(t *testing.T) {
+	ns := wellknown.WorkspaceNamespace("acme")
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Name: "bench", Namespace: ns, UID: "suite-uid", Generation: 1},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    "acme",
+			Pattern:      "perf-test",
+			Image:        "ubuntu:22.04",
+			ResourcePool: "gpu-sim",
+			InstanceType: "sim-gpu8",
+			Ladder:       []int32{2},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(suite).WithStatusSubresource(suite).Build()
+	key := client.ObjectKeyFromObject(suite)
+
+	if _, err := (&BenchmarkSuiteReconciler{Client: c}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	var got trainv1alpha1.BenchmarkSuite
+	if err := c.Get(context.Background(), key, &got); err != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, condWorkers)
+	if cond == nil || cond.Reason != trainpack.ReasonInvalidPattern {
+		t.Fatalf("%s condition = %+v, want reason %s", condWorkers, cond, trainpack.ReasonInvalidPattern)
+	}
+}

@@ -314,6 +314,21 @@ type BenchmarkSuiteSpec struct {
 	// Pattern is all-reduce | nccl-test | llama-pretrain | resnet | custom.
 	// +kubebuilder:validation:Enum=all-reduce;nccl-test;llama-pretrain;resnet;custom
 	Pattern string `json:"pattern"`
+	// Command is the launcher for pattern "custom", as argv: the container runs
+	// it directly, with no shell in between, exactly like TrainJob's own
+	// command. It is required for "custom" and refused for the named patterns,
+	// which carry a launcher the module owns — a command that was silently
+	// dropped would run some other program and still look like it had worked.
+	//
+	// The rendezvous is injected as environment (WORLD_SIZE, RANK,
+	// NPROC_PER_NODE, MASTER_ADDR, MASTER_PORT), and reading environment needs a
+	// shell; the argv form states that rather than assuming it, so a launcher
+	// that wants them says so: command ["bash","-lc"] with the line in args.
+	// +optional
+	Command []string `json:"command,omitempty"`
+	// Args are the launcher arguments for pattern "custom".
+	// +optional
+	Args []string `json:"args,omitempty"`
 	// Image is the benchmark image.
 	Image string `json:"image"`
 	// ResourcePool is the scheduling pool.

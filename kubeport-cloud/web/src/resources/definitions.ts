@@ -906,6 +906,25 @@ export const RESOURCES: ResourceDef[] = [
         options: ["all-reduce", "nccl-test", "llama-pretrain", "resnet", "custom"],
       },
       {
+        // Only "custom" has a launcher of its own; the named patterns carry
+        // theirs. The predicate hides the field *and* keeps it out of the
+        // payload, so a named pattern cannot be sent a command the API server
+        // and the controller both refuse.
+        path: "command",
+        label: "Command (argv)",
+        type: "argv",
+        required: true,
+        showWhen: (v) => v.pattern === "custom",
+        help: 'argv only — no shell. To use WORLD_SIZE / MASTER_ADDR, write ["bash","-lc"] here and the line in args.',
+      },
+      {
+        path: "args",
+        label: "Args (argv, optional)",
+        type: "argv",
+        showWhen: (v) => v.pattern === "custom",
+        placeholder: '--nnodes=$WORLD_SIZE --rdzv_endpoint=$MASTER_ADDR:$MASTER_PORT',
+      },
+      {
         path: "image",
         label: "Image",
         type: "lookup",

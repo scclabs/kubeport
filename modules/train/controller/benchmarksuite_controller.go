@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -88,10 +89,20 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	var job trainv1alpha1.TrainJob
 	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &job)
 	if apierrors.IsNotFound(err) {
-		cmd, cmdErr := trainpack.BenchmarkPatterns(suite.Spec.Pattern, ladder[step])
+		cmd, cmdArgs, cmdErr := trainpack.BenchmarkLauncher(suite.Spec.Pattern, ladder[step], suite.Spec.Command, suite.Spec.Args)
 		if cmdErr != nil {
+			// Which fault it is decides what the caller has to change, so the
+			// reason names it rather than reporting every one of them as an
+			// invalid pattern. Nothing is created: a suite with no launcher
+			// cannot measure anything, and a placeholder would take the whole
+			// ladder to say so at the end.
+			reason := trainpack.ReasonInvalidPattern
+			var le *trainpack.LauncherError
+			if errors.As(cmdErr, &le) {
+				reason = le.Reason
+			}
 			kubeutil.SetCondition(&suite.Status.Conditions, &metav1.Condition{
-				Type: condWorkers, Status: metav1.ConditionFalse, Reason: "InvalidPattern",
+				Type: condWorkers, Status: metav1.ConditionFalse, Reason: reason,
 				Message: cmdErr.Error(), ObservedGeneration: suite.Generation,
 			})
 			suite.Status.Phase = wellknown.PhaseFailed
@@ -117,13 +128,11 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				InstanceType:      suite.Spec.InstanceType,
 				Workers:           ladder[step],
 				Command:           cmd,
+				Args:              cmdArgs,
 				RDMA:              suite.Spec.RDMA,
 				MaxRuntimeSeconds: int64(suite.Spec.DurationSeconds) + 300,
 				Preemptible:       suite.Spec.Preemptible,
 			},
-		}
-		if len(cmd) == 0 {
-			desired.Spec.Command = []string{"bash", "-lc", "echo custom benchmark"}
 		}
 		if err := controllerutil.SetControllerReference(&suite, desired, r.Scheme()); err != nil {
 			return ctrl.Result{}, fmt.Errorf("own benchmark job: %w", err)

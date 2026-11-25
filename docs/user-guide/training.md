@@ -201,7 +201,7 @@ spec:
    - `nccl-tests` 的页脚：`# Avg bus bandwidth    : 190.66` → `{name: bus-bandwidth, value: 190.66, unit: GB/s}`（`all-reduce` / `nccl-test` 两个 pattern 走的就是它，无需额外配置）；
    - 任意负载都可打印的标记行：`{"metric":{"name":"tokens-per-second","value":1234.5,"unit":"tok/s"}}`（独占一行、必须是带 `metric` 键的 JSON 对象，普通日志行不会被误认）。
 
-没报出数字的步骤记为 `passed: false` 并在 `MeasurementAvailable` 条件上给出原因 —— 它确实跑完了，但没有回答阶梯要问的问题。因此 `pattern: custom` 或自研脚本若想参与阶梯比较，请按上面的标记行打印一行 JSON。
+没报出数字的步骤记为 `passed: false` 并在 `MeasurementAvailable` 条件上给出原因 —— 它确实跑完了，但没有回答阶梯要问的问题。因此 `pattern: custom` 或自研脚本若想参与阶梯比较，请按上面的标记行打印一行 JSON（启动器怎么写见 §5.3）。
 
 ### 5.2 线性度：`scalingEfficiency` 怎么读
 
@@ -210,3 +210,40 @@ spec:
 它只对**平台拥有伸缩律定义**的 metric 填写，目前就是 `bus-bandwidth`：nccl-tests 的 busbw 定义自带 rank 归一（`2(n-1)/n`），含义是「每卡可用的链路带宽」，理想情况下**与卡数无关**，所以一条平线才是健康的网，掉下去就是真实的规模退化。这也是唯一能把它读成「效率」的前提。
 
 负载用 marker 自报的 metric（`tokens-per-second` 之类）**不会**填这个字段，这不是缺口：这类数值理想情况下应当**随卡数增长**，除以基准得到的是加速比而不是效率，同一个字段不能同时表示两种含义。要判断这类负载的线性度，请自行用 `results[].metric` 配合 `workers` 计算（`(v/N) / (v₀/N₀)`）；平台不会替你猜一个负载的伸缩性质。按名字猜正是这个字段拒绝做的事。
+
+### 5.3 用自己的命令压测：`pattern: custom`
+
+`pattern` 说明的是**启动器归谁所有**：`all-reduce`、`nccl-test`、`llama-pretrain`、`resnet` 自带启动器，模块替你决定跑什么；`custom` 表示启动器由你给出，写在同一份 spec 里：
+
+```yaml
+apiVersion: train.scclabs.dev/v1alpha1
+kind: BenchmarkSuite
+metadata:
+  name: llama70b-ladder
+  namespace: team-nlp
+spec:
+  workspace: team-nlp
+  pattern: custom
+  image: harbor.kubeport.internal/team-nlp/megatron-lm:cuda12.4
+  resourcePool: h800-rdma
+  instanceType: gpu-h800-8x
+  ladder: [2, 8, 32]
+  # 启动器归你：argv 形式，容器直接 exec 它，中间没有 shell。
+  # 先起一个 shell，下面的行内容才取得到 $WORLD_SIZE 这类注入变量。
+  command: ["bash", "-lc"]
+  args:
+    - >-
+      torchrun
+      --nnodes="$WORLD_SIZE"
+      --node_rank="$RANK"
+      --nproc_per_node="$NPROC_PER_NODE"
+      --rdzv_backend=c10d
+      --rdzv_endpoint="$MASTER_ADDR:$MASTER_PORT"
+      pretrain_gpt.py --steps 100
+```
+
+三点需要留意：
+
+1. **`command`/`args` 是 argv，不经 shell** —— 与 `TrainJob.spec.command` 完全一致。所以 `$(MASTER_ADDR)`、`$WORLD_SIZE` 这类写法在这里**不会**被展开，除非你自己写上一个 shell：上面用 `["bash","-lc"]` 起 shell、把命令行整行放进 `args`，就是这个用法。反过来说，如果启动器本来就自己读环境变量（`torchrun` 是），也可以直接 `command: ["torchrun", "--nnodes=...", ...]` 而不用 shell —— 两种写法都行，区别只在于「谁来展开这串变量」。`WORLD_SIZE`、`RANK`、`LOCAL_RANK`、`MASTER_ADDR`、`MASTER_PORT`、`NNODES`、`NODE_RANK`、`KP_TRAIN_FRAMEWORK` 由控制器注入（`RANK` / `NODE_RANK` 按 Pod 自己的序号取值），`NPROC_PER_NODE` 在 `instanceType` 带 GPU 时一并注入；每个阶梯步按该步的 worker 数重新计算，所以同一份启动器在第 2 步和第 32 步拿到的 `WORLD_SIZE` 不同。像 `nccl-tests` 这类不读环境变量、纯靠 MPI 启动器传参的二进制，就属于必须自己写 shell 或自己包一层启动脚本的情形。
+2. **`custom` 必须有 `command`**：没有启动器的套件没有任何东西可跑，控制面会在创建**第一个子作业之前**就置 `phase: Failed`，条件写 `MissingCommand`。早失败是有意的 —— 否则整条阶梯跑完、套件变绿，却一个数字都没测到。
+3. **具名 pattern 不接受 `command`/`args`**：它们自带启动器，悄悄丢掉你写的命令会跑起另一个程序却看起来像是成功了，所以控制面对这种组合同样在创建子作业前置 `Failed`，条件写 `CommandNotAllowed`。三种启动器故障用三个不同的 reason 区分（`MissingCommand` / `CommandNotAllowed` / `InvalidPattern`），因为它们各自的修法不同。

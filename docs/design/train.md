@@ -55,7 +55,7 @@ modules/train/
 
 ### 3.1 `TrainJobSpec`、`TrainJobStatus`、`TrainJobGroup` 与 `BenchmarkSuite`
 
-> **契约同步说明**：下表精确对齐当前 `apis/train/v1alpha1/types.go`；原规划中的 `maxParallelism`、`dumpStacks` 与二分法 `culpritNodes[]` 列入第 6 节演进规划。
+> **契约同步说明**：下表精确对齐当前 `apis/train/v1alpha1/types.go`；原规划中的 `maxParallelism`、`dumpStacks` 与二分法 `culpritNodes[]` 列入 §4.3 演进规划。
 
 | 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
 | :--- | :--- | :--- | :--- |
@@ -64,13 +64,13 @@ modules/train/
 | `spec.framework` | `string` | `Enum=DDP;MPI;Ray;Torchrun` | 分布式启动协议 |
 | `spec.workers` | `int32` | `1`（`Min=1`） | 协同节点总数 |
 | `spec.image` / `command[]` / `args[]` / `env` | `string` / 数组 / `map` | 必填 `image`/`command` | 训练镜像、入口命令与环境变量 |
-| `spec.rdma` | `bool` | 可选 | 是否开启 RoCE/IB `rdma/hca` 设备直通与 `IPC_LOCK` |
+| `spec.rdma` | `bool` | 可选 | 是否请求 RoCE/IB 扩展资源 `rdma/hca`（网卡设备直通）。内存页锁定（`IPC_LOCK`）**不在本模块的 Pod 模板里**，由集群侧 RDMA 运行时 / 设备插件配置决定；本字段只承诺它自己能做的那件事 |
 | `spec.volumes[]` | `[]TrainVolume` | `kind`: `sharedVolume\|datasetVersion\|modelVersion\|publicData\|cloudDisk\|pvc` | 统一挂载共享盘、数据集/模型版本、公共数据、云盘或已有 PVC |
 | `spec.checkpoint` | `*TrainCheckpoint` | 可选（`volume`, `path`, `intervalSeconds`, `keep`） | 周期性 Checkpoint 持久化路径配置 |
 | `spec.maxRetries` | `int32` | `0`（`Min=0`） | Worker 失败后的整组容错重启最大次数 |
 | `spec.maxRuntimeSeconds` / `suspend` | `int64` / `bool` | 可选 / `false` | 最大运行时长硬限制与队列挂起开关 |
 | `spec.priority` / `spec.preemptible` | `string` / `bool` | 可选 | 指定调度 `PriorityClass`；`preemptible: true` 启用 `kp-spot-opportunistic` 与 `spot` 计费归因（被抢占记 `QUOTA_PREEMPTED`，不拉黑健康物理节点） |
-| `status.phase` | `string` | `Pending\|Running\|Succeeded\|Failed\|Paused` | 五态训练作业生命周期 |
+| `status.phase` | `string` | `Pending\|Starting\|Running\|Paused\|Succeeded\|Failed` | 六态训练作业生命周期（`Starting` = Worker Pod 已创建但尚无 Running，见 §4.2） |
 | `status.attempt` / `workers` / `activeWorkers` | `int32` | 控制器实时汇总 | 当前重启轮次（从 `0` 起递增）、已就绪 Worker 数与活跃 Worker 数 |
 | `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 非抢占失败触发重拉时自动注入硬性 `NodeAffinity (NotIn)` 避开的疑似异常节点 |
 | `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点与最新 Checkpoint 路径 |
@@ -94,35 +94,53 @@ modules/train/
    - 多节点 `TrainJob`（`workers > 1` 且配置了 `spec.queue`）自动在全部 Worker Pod 上写入 `kueue.x-k8s.io/queue-name` 与 label `kueue.x-k8s.io/pod-group-name: {job}`，并写入 annotation `kueue.x-k8s.io/pod-group-total-count: {W}`（Kueue 从 label 读取 pod-group-name），并保持默认 `kube-scheduler`（不切换 `schedulerName`）；
    - 当 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 确认租户队列配额（或同 `cohort` 跨空间借用额度）及 TAS 拓扑域容量充足后，一次性放行整个 PodGroup 交由 `kube-scheduler` 绑定节点；配合 `waitForPodsReady` 超时整组回滚机制，避免部分起卡死锁，并确保与同池混部的 `DevBox` 和 `InferService` 共享统一的配额与优先级视图（推荐 `infer > devbox > train`）。
 
-### 4.2 整组秒级止损、疑似坏机自动上报隔离与容错续训状态机
+### 4.2 整组秒级止损、疑似坏机排除与容错重试
+
+`status.phase` 只有上表那些取值，没有额外的中间状态：「正在等 Kueue 放行」「正在等 Worker 起来」这类信息由 `phase` 加一条 condition 表达，因为 `kpctl`、控制台和 AI agent 都必须能只凭 `phase` 判断作业是否已经终态。
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Suspended: 提交作业 (等待 Kueue 配额准入)
-    Suspended --> Queued: Kueue 放行，创建精确 minResources PodGroup 与 W 个 Worker
-    Queued --> Running: 全部 W 个 Worker 成组绑定节点并进入 Running
-    Running --> Succeeded: Worker 0 (或全部 DDP Worker) 以 ExitCode 0 正常退出，清理残余辅助进程
-    Running --> EvaluateFailure: 任一 Worker 异常退出 (ExitCode != 0) 或节点失联驱逐
-    state EvaluateFailure <<choice>>
-    EvaluateFailure --> Failed: 用户代码语法/配置错误 或 attempt > maxRetries (立即并发删除其余全部活跃 Worker 零秒止损!)
-    EvaluateFailure --> Restarting: 硬件 Xid/ECC 异常、节点失联或 Spot 抢占 且 attempt <= maxRetries
-    Restarting --> Queued: 1. 并发删除旧轮次全部残余 Worker Pod<br/>2. 若属节点硬件异常，标记 suspectedBadNodes 注入 NodeAntiAffinity 并上报节点污点事件<br/>3. 归档 attemptHistory，attempt++，拉起全新整组从 Checkpoint 续训
+    [*] --> Pending: 提交作业（等待 Kueue 配额准入）
+    Pending --> Starting: Worker Pod 已创建，尚无 Running
+    Starting --> Running: 至少一个 Worker 进入 Running
+    Running --> Succeeded: W 个 Worker 全部 ExitCode 0
+    Running --> Failed: 任一 Worker 异常退出或节点失联驱逐
+    Failed --> Pending: 失败可归因且 attempt < spec.maxRetries（整组重拉）
+    Pending --> Paused: spec.suspend = true
+    Paused --> Pending: spec.suspend = false
+    Succeeded --> [*]
+    Failed --> [*]: attempt = spec.maxRetries，或用户代码 / 配置错误
 ```
 
-- **疑似故障节点上报与自动换机（Suspected Bad-Node Isolation）**：
-  当某 Worker 崩溃且关联节点在同一时间窗出现 GPU 致命事件（如 DCGM / Node Problem Detector 上报 `Xid 31/48/79/94/95`、不可纠正 ECC DBE、NVLink 掉线或 RDMA 链路 Down），`TrainJobReconciler` 执行两步自愈：
-  1. 将该节点名追加至 `TrainJob.status.suspectedBadNodes`，在新一轮 `attempt + 1` 的 Worker Pod 模板中自动注入针对 `suspectedBadNodes` 的硬性 `NodeAffinity (NotIn)`，确保重拉起的训练组**100% 换上健康机器**，绝不反复掉入同一台坏机死循环；
-  2. 向集群发出标准告警 Event `SuspectedUnhealthyNode` 并可选为节点打上 `kubeport.scclabs.dev/suspected-hardware-fault: PreferNoSchedule` 软隔离污点触发运维巡检诊断。
-- **容错历史日志独立留存**：由于每轮 Worker Pod 均携带精确的 `kubeport.scclabs.dev/attempt: "{attempt}"` 标签，VictoriaLogs 自动持久化归档已销毁旧轮次 Pod 的标准输出日志，用户在 `kp-apiserver` 或 `kpctl train logs <job> --attempt 1 --rank 3` 中可随时调阅任意历史崩溃轮次的遗言栈，互不覆盖。
+`Failed` 可以从任意非终态进入（只要有一个 Worker 失败），上图只画了最常见的那条路径。
+
+```mermaid
+flowchart TD
+    A[Worker 异常退出或节点失联] --> B{被高优作业抢占?}
+    B -- 是 --> C[标注 QUOTA_PREEMPTED<br/>不计入 suspectedBadNodes]
+    B -- 否 --> D[失败 Worker 所在节点<br/>计入 status.suspectedBadNodes]
+    C --> E{attempt < spec.maxRetries?}
+    D --> E
+    E -- 是 --> F[并发删除本轮全部 Worker 与 Kueue group Workload<br/>attempt++，下一轮注入 ExcludeNodesAffinity<br/>phase 回 Pending，重新拉起整组]
+    E -- 否 --> G[phase = Failed 终态<br/>保留失败的那批 Worker Pod 以便查看遗言]
+```
+
+- **整组秒级止损**：判定失败的那一次调谐里并发删除本轮全部 Worker Pod，并删除本轮的 Kueue group Workload（Kueue 只在整组 Workload 被删除后才释放配额）。不做部分重拉：半个 gang 占着卡等一个永远不会起来的 rank，比整组重来更贵。
+- **疑似坏机排除（Suspected Bad-Node Isolation）**：非抢占失败会把失败 Worker 所在节点追加进 `status.suspectedBadNodes`，下一轮 Worker Pod 模板经 `kubeutil.ExcludeNodesAffinity` 注入硬性 `NodeAffinity (NotIn)`，整组换机重来，不会反复掉进同一台坏机。抢占（`trainpack.IsPodPreempted`）是健康节点被高优作业收回，只标 `QUOTA_PREEMPTED` diagnosis，**绝不**污染 `suspectedBadNodes`。
+- **轮次与日志**：`status.attempt` 从 `0` 起、每重试一次递增，Pod 名与 Kueue pod-group-name 都随之更换（`{job}` → `{job}-{attempt}`）。重试时旧轮 Worker Pod 会被删除，只有最终失败的那一轮保留失败的 Pod（只删除未失败的兄弟 Pod）。Worker Pod 带 `kubeport.scclabs.dev/rank` 标签，但**没有** attempt 标签；`kpctl train logs` 只读当前存活的那个 Pod。
+
+本节没有写的部分就是没有实现的部分，逐条列在 §4.3 —— 特别是：平台目前**不读任何硬件健康信号**（DCGM / Node Problem Detector 的 Xid、不可纠正 ECC、NVLink 掉线），也不发 Event、不给节点打污点。「可疑」的判据只有一次非抢占的 Worker 失败。
 
 ### 4.3 后续演进规划（尚未内置于当前控制面）
 
-以下高阶特性已在设计规划中（详见 [PRD 路线图](../../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md)），当前 `apiserver/`、`cli/` 与 `modules/train` 尚未提供实现：
+下面四项在当前 `apiserver/`、`cli/` 与 `modules/train` 中都没有实现，但它们的来历并不相同，不要按同一句话读：[PRD](../../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md) 里只有第 1 项进了路线图（P1，`Layer 1`），来源是 A-11（🔴 L1 暂未提供）。第 3 项对应 A-22（🔴 L1 暂未提供），但 A-22 只覆盖「面向用户的集群级上报与隔离」，Event 与污点仍是本设计自己的意图。第 2、4 项**没有** PRD 行 —— PRD §4.3 反而写明「诚实标注不支持自动二分查找 `:bisect`」，`maxParallelism` 在 PRD 中从未出现。
 1. **交互式 Rank Shell 与 Hang 调用栈抓取（`:exec` / `:dumpStacks`）**：针对 NCCL Hang 的多 Rank 进程栈并发采集聚类尚未上线，目前可通过 `kpctl train logs <job>` 与集群监控排查。
-2. **`BenchmarkSuite` 自动化二分法慢卡定位（`culpritNodes[]`）与 `TrainJobGroup` 滑动并发窗（`maxParallelism`）**：目前 `BenchmarkSuite` 按 `ladder[]` 顺序逐档跑完所有阶梯、`TrainJobGroup` 支持 `Sequential` / `Parallel` 两种调度模式。
+2. **`BenchmarkSuite` 自动化二分法慢卡定位（`culpritNodes[]`）**：二分的判据目前不成立，所以这一项不是「补一个字段」—— 集合通信里每个 rank 报出的耗时是同一个值（慢的那个是原因，但不体现在它自己的数字里），因此「哪一半慢」只能靠**等 N 的互斥子集对比**（同一尺寸下比较两组节点，把 N 依赖抵消掉）来判定，而这要求一个今天不存在的能力：让基准跑在**指定节点集**上。`BenchmarkSuite` 只有 `ladder[]` 尺寸、没有节点选择面，`suspectedBadNodes` 只能排除，且「租户能否指定节点集」本身是个策略问题。先要有「按节点本地化的证据 + 节点选择面」，二分才谈得上；PRD §4.3 也据此明确标注不支持自动二分查找 `:bisect`。
+3. **硬件故障信号接入、`SuspectedUnhealthyNode` Event 与节点软隔离污点**：即 §4.2 曾以现在时描述、实际未实现的那两条 —— 读取 DCGM / Node Problem Detector 的节点事件（`Xid 31/48/79/94/95`、不可纠正 ECC DBE、NVLink 掉线、RDMA 链路 Down）作为「坏机」判据，向集群发出告警 Event，并可选给节点打 `kubeport.scclabs.dev/suspected-hardware-fault: PreferNoSchedule` 污点。当前 `modules/train` 连 Event Recorder 都没有，判据只有一次非抢占的 Worker 失败（见 §4.2）；节点级的上报、巡检与隔离在 PRD 中标注为 L1 暂未提供（A-22），且节点污点需要一个回收协议与唯一写入方 —— 目前只有 `modules/workspace` 的 ResourcePool 控制器写节点污点，并用 `AnnotationManagedPoolTaints` 记账以便池子删除时摘除。
+4. **按轮次 / rank 回看历史日志**（`kpctl train logs --attempt N --rank R`）：接口形状还到不了这一步 —— `kp-apiserver` 的 `:logs` 只接受 `container` / `follow` / `tailLines`，并自行挑选一个 Pod（第一个 Running 的，否则列表第一个）；`kpctl` 也只暴露 `--follow` / `--tail`。Worker Pod 已带 `kubeport.scclabs.dev/rank` 标签，缺的是 attempt 维度的标记与日志后端按 Pod 生命周期的索引。
 
 ## 5. 分层验证矩阵
 
-- **L0 纯函数单测**：验证 `{job}-{r}.{job}-master.{ns}.svc` FQDN、`PodGroup` 注解与环境渲染、`trainpack.IsPodPreempted` 抢占识别、以及 `TrainJobGroup` `sweep` 笛卡尔积展开与 `BenchmarkSuite` 阶梯模板。
-- **L1 EnvTest 集成测试**：验证单 Worker 失败后 `attempt` 重试、`suspectedBadNodes` 排除亲和性以及 `QUOTA_PREEMPTED` 诊断写入。
+- **L0 纯函数单测**：验证 `{job}-{r}.{job}-master.{ns}.svc` FQDN、`PodGroup` 注解与环境渲染、`trainpack.IsPodPreempted` 抢占识别、`TrainJobGroup` `sweep` 笛卡尔积展开与 `BenchmarkSuite` 阶梯模板，以及失败路径的控制面决策 —— 单 Worker 失败后的 `attempt` 重试与轮次不重复计数、`suspectedBadNodes` 排除亲和性注入、抢占不污染 `suspectedBadNodes`（`TestTrainJobPreemptedWorkerDoesNotBlacklistHealthyNode`）、重试时释放上一轮的 Kueue group Workload。
+- **L1 EnvTest 集成测试**：验证真 kube-apiserver 与 chart CRD 下才成立的行为 —— `BenchmarkSuite` 的 `queue` 与 CRD 默认值真正落到子 `TrainJob` 的 Worker Pod 上、CRD schema 对非法字段的拒绝、`TrainMetric.Value` 以 `number` 往返、finalizer 一直持有到 Worker 全部消失、`TrainJobGroup` `Sequential` 逐个运行成员作业。
 - **L2 Kind 多节点 E2E**：跑通基础 `TrainJob` 收敛闭环。

@@ -23,7 +23,7 @@ modules/train/
 
 ## Dependencies
 
-apis/train, apis/workspace; Kueue (LocalQueue + PodGroup annotations); kube-scheduler
+apis/train, apis/workspace; Kueue (LocalQueue + PodGroup label and annotation); kube-scheduler
 
 ## Contract
 

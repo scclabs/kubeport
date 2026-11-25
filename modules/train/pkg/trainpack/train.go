@@ -245,7 +245,7 @@ func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Reso
 			if job.Status.Attempt > 0 {
 				pgName = fmt.Sprintf("%s-%d", job.Name, job.Status.Attempt)
 			}
-			pod.Annotations[wellknown.AnnotationKueuePodGroupName] = pgName
+			pod.Labels[wellknown.LabelKueuePodGroupName] = pgName
 			pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount] = strconv.Itoa(int(job.Spec.Workers))
 		}
 	}

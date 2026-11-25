@@ -89,7 +89,7 @@ modules/train/
    - 将宿主机节点上的物理拓扑标签（如 `topology.kubernetes.io/zone`、`kubeport.scclabs.dev/rack`、`kubeport.scclabs.dev/tor-switch`、`kubeport.scclabs.dev/spine-switch`）通过 Downward API / 控制器投影注入容器环境变量 `KP_TOPOLOGY_RACK`、`KP_TOPOLOGY_SWITCH`、`KP_NODE_NAME`；
    - 移除脆弱的硬编码 `NCCL_SOCKET_IFNAME=eth0`，改由 `ResourcePool` 声明带外引导网卡规则或默认注入 `NCCL_SOCKET_IFNAME=^lo,docker,cilium,veth,cali`，兼容裸金属服务器 `bond0` / `eno*` / `ens*` 命名。
 3. **Kueue 成组准入与统一单调度器无缝协同**：
-   - 多节点 `TrainJob`（`workers > 1` 且配置了 `spec.queue`）自动在全部 Worker Pod 上写入 `kueue.x-k8s.io/queue-name`、`kueue.x-k8s.io/pod-group-name: {job}` 与 `kueue.x-k8s.io/pod-group-total-count: {W}`，并保持默认 `kube-scheduler`（不切换 `schedulerName`）；
+   - 多节点 `TrainJob`（`workers > 1` 且配置了 `spec.queue`）自动在全部 Worker Pod 上写入 `kueue.x-k8s.io/queue-name` 与 label `kueue.x-k8s.io/pod-group-name: {job}`，并写入 annotation `kueue.x-k8s.io/pod-group-total-count: {W}`（Kueue 从 label 读取 pod-group-name），并保持默认 `kube-scheduler`（不切换 `schedulerName`）；
    - 当 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 确认租户队列配额（或同 `cohort` 跨空间借用额度）及 TAS 拓扑域容量充足后，一次性放行整个 PodGroup 交由 `kube-scheduler` 绑定节点；配合 `waitForPodsReady` 超时整组回滚机制，避免部分起卡死锁，并确保与同池混部的 `DevBox` 和 `InferService` 共享统一的配额与优先级视图（推荐 `infer > devbox > train`）。
 
 ### 4.2 整组秒级止损、疑似坏机自动上报隔离与容错续训状态机

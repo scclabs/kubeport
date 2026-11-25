@@ -149,8 +149,12 @@ func TestMultiNodeJobEmitsKueuePodGroupOnDefaultScheduler(t *testing.T) {
 	if pod.Labels[wellknown.LabelQueue] != "acme-train" || pod.Labels[wellknown.LabelKueueQueueName] != "acme-train" {
 		t.Fatalf("queue labels = %v", pod.Labels)
 	}
-	if pod.Annotations[wellknown.AnnotationKueuePodGroupName] != "llama" {
-		t.Fatalf("pod-group-name = %q, want llama", pod.Annotations[wellknown.AnnotationKueuePodGroupName])
+	// Kueue reads pod-group-name from labels; an annotation is silently ignored.
+	if pod.Labels[wellknown.LabelKueuePodGroupName] != "llama" {
+		t.Fatalf("pod-group-name label = %q, want llama", pod.Labels[wellknown.LabelKueuePodGroupName])
+	}
+	if _, ok := pod.Annotations["kueue.x-k8s.io/pod-group-name"]; ok {
+		t.Fatalf("pod-group-name must be a label, found it in annotations: %v", pod.Annotations)
 	}
 	if pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount] != "4" {
 		t.Fatalf("pod-group-total-count = %q, want 4", pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount])
@@ -162,8 +166,8 @@ func TestMultiNodeJobEmitsKueuePodGroupOnDefaultScheduler(t *testing.T) {
 	single := testJob()
 	single.Spec.Workers = 1
 	singlePod := Worker(single, testFlavor(), 0)
-	if _, ok := singlePod.Annotations[wellknown.AnnotationKueuePodGroupName]; ok {
-		t.Fatalf("single-node job should not emit pod-group annotations: %v", singlePod.Annotations)
+	if _, ok := singlePod.Labels[wellknown.LabelKueuePodGroupName]; ok {
+		t.Fatalf("single-node job should not emit a pod-group label: %v", singlePod.Labels)
 	}
 }
 

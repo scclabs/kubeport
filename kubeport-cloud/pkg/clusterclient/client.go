@@ -1,0 +1,386 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package clusterclient connects kubeport-cloud to each managed cluster's
+// stateless kp-apiserver over REST + 60s Ed25519 delegated JWTs.
+package clusterclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/auth"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/order"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/store"
+)
+
+// APIError captures an upstream kp-apiserver non-2xx JSON response.
+type APIError struct {
+	Status    int    `json:"-"`
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Hint      string `json:"hint,omitempty"`
+	Retryable bool   `json:"retryable,omitempty"`
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("cluster API (%d %s): %s", e.Status, e.Code, e.Message)
+}
+
+// MeteringRecord mirrors kp-apiserver's /v1/metering/records item.
+type MeteringRecord struct {
+	ID             string            `json:"id"`
+	Workspace      string            `json:"workspace"`
+	Cluster        string            `json:"cluster"`
+	WorkloadUID    string            `json:"workloadUid,omitempty"`
+	WorkloadKind   string            `json:"workloadKind,omitempty"`
+	WorkloadName   string            `json:"workloadName,omitempty"`
+	InstanceType   string            `json:"instanceType,omitempty"`
+	ResourcePool   string            `json:"resourcePool,omitempty"`
+	ResourceType   string            `json:"resourceType,omitempty"`
+	BillingMode    string            `json:"billingMode,omitempty"`
+	Metric         string            `json:"metric"`
+	Quantity       string            `json:"quantity"`
+	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
+	WindowStart    time.Time         `json:"windowStart"`
+	WindowEnd      *time.Time        `json:"windowEnd,omitempty"`
+	CreatedAt      time.Time         `json:"createdAt,omitempty"`
+}
+
+// MeteringPage mirrors kp-apiserver's cursor-paginated /v1/metering/records response.
+type MeteringPage struct {
+	Items         []MeteringRecord `json:"items"`
+	NextPageToken string           `json:"next_page_token,omitempty"`
+	TotalSize     int              `json:"total_size"`
+}
+
+// InventoryAvailability mirrors one item in kp-apiserver's /v1/inventory response.
+type InventoryAvailability struct {
+	Pool      string `json:"pool"`
+	Flavor    string `json:"flavor"`
+	GPUs      int32  `json:"gpus"`
+	GPUType   string `json:"gpuType"`
+	FreeGPU   int32  `json:"freeGPU"`
+	Startable int32  `json:"startable"`
+}
+
+// Client talks to single-cluster kp-apiserver endpoints with delegated JWTs.
+type Client struct {
+	signer  *auth.Signer
+	timeout time.Duration
+
+	mu      sync.Mutex
+	clients map[string]*http.Client
+}
+
+// New builds a Client that delegates identities using signer.
+func New(signer *auth.Signer) *Client {
+	return &Client{
+		signer:  signer,
+		timeout: 30 * time.Second,
+		clients: map[string]*http.Client{},
+	}
+}
+
+func (c *Client) httpClientFor(cluster *store.ClusterRecord) (*http.Client, error) {
+	caPEM := ""
+	if cluster != nil {
+		caPEM = strings.TrimSpace(cluster.CAPEM)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cl, ok := c.clients[caPEM]; ok {
+		return cl, nil
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if caPEM != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+			return nil, fmt.Errorf("invalid CA PEM for cluster %q", cluster.Name)
+		}
+		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
+	cl := &http.Client{Transport: tr, Timeout: c.timeout}
+	c.clients[caPEM] = cl
+	return cl, nil
+}
+
+// AdminPrincipal returns a short-lived cloud system principal for background
+// reconciliation against clusters.
+func AdminPrincipal() *auth.Principal {
+	return &auth.Principal{
+		Username:      "system:kubeport-cloud",
+		Role:          "platform_admin",
+		Groups:        []string{auth.GroupPlatformAdmins},
+		PlatformAdmin: true,
+	}
+}
+
+func (c *Client) authHeader(p *auth.Principal) (string, error) {
+	if c.signer == nil {
+		return "", nil
+	}
+	if p == nil {
+		p = AdminPrincipal()
+	}
+	tok, err := c.signer.MintDelegatedToken(p, 60*time.Second)
+	if err != nil {
+		return "", err
+	}
+	return "Bearer " + tok, nil
+}
+
+// DoJSON issues a REST request to cluster's kp-apiserver with JWT delegation and optional Idempotency-Key.
+func (c *Client) DoJSON(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, method, path string, body any, idemKey string, out any) (int, error) {
+	if cluster == nil || strings.TrimSpace(cluster.APIURL) == "" {
+		return 0, fmt.Errorf("cluster API URL is required")
+	}
+	base := strings.TrimRight(cluster.APIURL, "/")
+	var reqBody io.Reader = http.NoBody
+	var contentType string
+	if body != nil {
+		switch v := body.(type) {
+		case []byte:
+			reqBody = bytes.NewReader(v)
+			contentType = "application/json"
+		case string:
+			reqBody = strings.NewReader(v)
+			contentType = "application/json"
+		default:
+			raw, err := json.Marshal(body)
+			if err != nil {
+				return 0, err
+			}
+			reqBody = bytes.NewReader(raw)
+			contentType = "application/json"
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, reqBody)
+	if err != nil {
+		return 0, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if idemKey != "" {
+		req.Header.Set("Idempotency-Key", idemKey)
+	}
+	if hdr, err := c.authHeader(p); err != nil {
+		return 0, err
+	} else if hdr != "" {
+		req.Header.Set("Authorization", hdr)
+	}
+	cl, err := c.httpClientFor(cluster)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return resp.StatusCode, err
+	}
+	if resp.StatusCode >= 400 {
+		ae := &APIError{Status: resp.StatusCode, Code: http.StatusText(resp.StatusCode), Message: strings.TrimSpace(string(raw))}
+		_ = json.Unmarshal(raw, ae)
+		if ae.Status == 0 {
+			ae.Status = resp.StatusCode
+		}
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			ae.Retryable = true
+		}
+		return resp.StatusCode, ae
+	}
+	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return resp.StatusCode, fmt.Errorf("decode %s %s: %w", method, path, err)
+		}
+	}
+	return resp.StatusCode, nil
+}
+
+// Forward forwards a caller's raw HTTP request onto cluster's kp-apiserver,
+// stripping caller credentials and injecting a 60s delegated Ed25519 JWT.
+func (c *Client) Forward(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, in *http.Request) (*http.Response, error) {
+	if cluster == nil || strings.TrimSpace(cluster.APIURL) == "" {
+		return nil, fmt.Errorf("cluster API URL is required")
+	}
+	base, err := url.Parse(strings.TrimRight(cluster.APIURL, "/"))
+	if err != nil {
+		return nil, err
+	}
+	targetURL := *in.URL
+	targetURL.Scheme = base.Scheme
+	targetURL.Host = base.Host
+	if base.Path != "" && base.Path != "/" {
+		targetURL.Path = strings.TrimRight(base.Path, "/") + targetURL.Path
+	}
+	req, err := http.NewRequestWithContext(ctx, in.Method, targetURL.String(), in.Body)
+	if err != nil {
+		return nil, err
+	}
+	for k, vals := range in.Header {
+		if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Cookie") || strings.EqualFold(k, "Host") {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if hdr, err := c.authHeader(p); err != nil {
+		return nil, err
+	} else if hdr != "" {
+		req.Header.Set("Authorization", hdr)
+	}
+	cl, err := c.httpClientFor(cluster)
+	if err != nil {
+		return nil, err
+	}
+	return cl.Do(req)
+}
+
+func (c *Client) GetOverview(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal) (map[string]any, error) {
+	var out map[string]any
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/overview", nil, "", &out)
+	return out, err
+}
+
+func (c *Client) GetInventory(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal) ([]InventoryAvailability, error) {
+	var resp struct {
+		Availability []InventoryAvailability `json:"availability"`
+	}
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/inventory", nil, "", &resp)
+	return resp.Availability, err
+}
+
+func (c *Client) GetInstanceType(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, name string) (*workspacev1alpha1.InstanceType, error) {
+	var out workspacev1alpha1.InstanceType
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/instancetypes/"+url.PathEscape(name), nil, "", &out)
+	return &out, err
+}
+
+func (c *Client) ListInstanceTypes(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal) ([]workspacev1alpha1.InstanceType, error) {
+	var resp struct {
+		Items []workspacev1alpha1.InstanceType `json:"items"`
+	}
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/instancetypes", nil, "", &resp)
+	return resp.Items, err
+}
+
+func (c *Client) ListResourcePools(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal) ([]workspacev1alpha1.ResourcePool, error) {
+	var resp struct {
+		Items []workspacev1alpha1.ResourcePool `json:"items"`
+	}
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/resourcepools", nil, "", &resp)
+	return resp.Items, err
+}
+
+// CountSellableNodes estimates whole-node idle capacity on cluster for flavorName
+// by inspecting public/unreserved pools and live /v1/inventory startable counts.
+func (c *Client) CountSellableNodes(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, flavorName string) (int32, error) {
+	pools, err := c.ListResourcePools(ctx, cluster, p)
+	if err != nil {
+		return 0, err
+	}
+	publicPool := map[string]bool{}
+	for i := range pools {
+		rp := &pools[i]
+		if len(rp.Spec.ReservedForWorkspaces) == 0 {
+			publicPool[rp.Name] = true
+		}
+	}
+	avail, err := c.GetInventory(ctx, cluster, p)
+	if err != nil {
+		return 0, err
+	}
+	var total int32
+	for _, a := range avail {
+		if a.Flavor == flavorName && publicPool[a.Pool] && a.Startable > 0 {
+			total += a.Startable
+		}
+	}
+	return total, nil
+}
+
+// EnsureAutoAllocatedPool sends an idempotent /v1/apply request to cluster creating
+// or updating a dedicated ResourcePool driven by spec.autoAllocate.
+func (c *Client) EnsureAutoAllocatedPool(ctx context.Context, cluster *store.ClusterRecord, ord *order.Record, idemKey string) error {
+	mode := ord.Mode
+	if mode == "" {
+		mode = order.ModeDedicated
+	}
+	displayName := ord.DisplayName
+	if strings.TrimSpace(displayName) == "" {
+		displayName = ord.PoolName
+	}
+	manifest := fmt.Sprintf(
+		"apiVersion: workspace.scclabs.dev/v1alpha1\nkind: ResourcePool\nmetadata:\n  name: %s\n  annotations:\n    kubeport.scclabs.dev/cloud-order-id: %q\nspec:\n  displayName: %q\n  mode: %s\n  billingMode: subscription\n  reservedForWorkspaces:\n    - %s\n  autoAllocate:\n    instanceType: %s\n    nodeCount: %d\n",
+		ord.PoolName, ord.ID, displayName, mode, ord.Workspace, ord.InstanceType, ord.NodeCount,
+	)
+	_, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPost, "/v1/apply", map[string]any{
+		"manifest": manifest,
+	}, idemKey, nil)
+	return err
+}
+
+func (c *Client) GetResourcePool(ctx context.Context, cluster *store.ClusterRecord, name string) (*workspacev1alpha1.ResourcePool, int, error) {
+	var out workspacev1alpha1.ResourcePool
+	st, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodGet, "/v1/resourcepools/"+url.PathEscape(name), nil, "", &out)
+	if err != nil {
+		return nil, st, err
+	}
+	return &out, st, nil
+}
+
+func (c *Client) DeleteResourcePool(ctx context.Context, cluster *store.ClusterRecord, name, idemKey string) (int, error) {
+	return c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodDelete, "/v1/resourcepools/"+url.PathEscape(name), nil, idemKey, nil)
+}
+
+func (c *Client) SuspendWorkspace(ctx context.Context, cluster *store.ClusterRecord, workspace string, suspend bool, idemKey string) error {
+	action := ":suspend"
+	if !suspend {
+		action = ":unsuspend"
+	}
+	_, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPost, "/v1/workspaces/"+url.PathEscape(workspace)+action, map[string]any{}, idemKey, nil)
+	return err
+}
+
+func (c *Client) FetchMeteringRecords(ctx context.Context, cluster *store.ClusterRecord, pageToken string, pageSize int) (MeteringPage, error) {
+	if pageSize <= 0 {
+		pageSize = 200
+	}
+	q := url.Values{}
+	q.Set("page_size", strconv.Itoa(pageSize))
+	if pageToken != "" {
+		q.Set("page_token", pageToken)
+	}
+	var out MeteringPage
+	_, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodGet, "/v1/metering/records?"+q.Encode(), nil, "", &out)
+	return out, err
+}

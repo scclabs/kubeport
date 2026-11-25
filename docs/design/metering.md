@@ -1,24 +1,24 @@
-# 资源计量与按规格定价统计架构设计（`modules/metering` & `kp-apiserver`）
+# 资源计量架构设计（`modules/metering` & `kp-apiserver`）
 
-- **API Group / Version**：`metering.scclabs.dev/v1alpha1`（`modules/metering` 采集 Pods / Bound PVCs / `SandboxClaim` / 专属 `HTTPGateway` 与 `SSHGateway` 生成不可变 `UsageRecord` CR，并通过 `BillingRule` 存储计费规则，由无状态单集群 `kp-apiserver` 经 `GET /v1/metering` 与 `GET /v1/metering/records` 对外暴露，**零外部数据库依赖**）
-- **职责边界（统计定价与公有云纯物理流水双轨隔离）**：
-  - **私有化使用情况统计**：`kp-apiserver` 管理持久化于 `BillingRule` CR 的**按规格参考定价（`/v1/pricing` + `POST /v1/pricing?action=sync`）**，按优先级（`规格+资源池` > `规格` > `*+资源池` > `*`）在 `GET /v1/metering` 与 `GET /v1/workspaces/{ws}/metering` 中以 `math/big.Rat` 精确计算按实例规格分组的消耗与估算费用（`byInstanceType`），供私有化管理员做内部用量统计与成本核算；
-  - **Layer 3 公有云纯物理流水**：原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）**严格不含 `unitPrice`/`amount`/`currency`**，仅输出不可篡改的客观物理消耗事实并原样透传 `instanceType` 与业务 `externalLabels`，绝不内置钱包、充值、优惠券、阶梯折扣或发票等商业计费系统；上层公有云判定欠费或违规时，可调用 `POST /v1/workspaces/{ws}:suspend` 触发保盘冻结与恢复。
+- **API Group / Version**：`metering.scclabs.dev/v1alpha1`（仅包含单一不可变 **`UsageRecord`** + `UsageRecordStatus`；`modules/metering` 采集 Pods / Bound PVCs / `SandboxClaim` / 专属 `HTTPGateway` 与 `SSHGateway` 生成纯物理消耗流水，由无状态单集群 `kp-apiserver` 经 `GET /v1/metering` 与 `GET /v1/metering/records` 对外暴露，**零外部数据库、零商业定价依赖**）
+- **职责边界（单集群纯物理事实 vs 上层商业评级扣费）**：
+  - **单集群底座极简契约**：`UsageRecord`、`GET /v1/metering` 与 `GET /v1/metering/records` **严格不含 `unitPrice`/`amount`/`currency` 价格或货币字段**，也**不内置定价表（原 `BillingRule` 已移出）或钱包（`WorkspaceWallet`）**——仅记录客观物理消耗事实并原样透传 `instanceType`、`resourcePool`、`billingMode` 与 `externalLabels`；
+  - **上层商业评级与欠费冻结**：费率匹配、增量去重扣费、余额扣减与参考行情同步由独立子项目 **[`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)** 承担；当上层认定欠费或违规时，可调用单集群 `POST /v1/workspaces/{ws}:suspend`（保留存储仅清零计算 Pod）执行强隔离冻结与 `:unsuspend` 恢复。
 
 ---
 
-## 1. 单集群物理计量与按规格统计架构总览
+## 1. 单集群纯物理计量流水架构总览
 
 ```mermaid
 graph LR
     Truth["Pods / Bound PVCs / SandboxClaims / Dedicated HTTPGateway & SSHGateway<br/>小时整点切分 · 无内存中间状态"]
-    Collector["Leader-Elected Collector<br/>(零内存状态 · big.Rat 有理数精确积分)"]
-    Outbox["UsageRecord CR (集群内不可变账本)<br/>按整点窗口名幂等归集 · 单调只增"]
-    APIGW["无状态 kp-apiserver<br/>GET /v1/metering & /v1/metering/records & /v1/pricing"]
-    Consumer["内部财务系统 / 上层商业平台计费中心"]
+    Collector["Leader-Elected Collector + UsageRecordReconciler<br/>(零内存状态 · big.Rat 有理数精确积分 · 校验写回 Status)"]
+    Outbox["UsageRecord CR (集群内不可变物理账本)<br/>按整点窗口名幂等归集 · 单调只增"]
+    APIGW["无状态 kp-apiserver<br/>GET /v1/metering & /v1/metering/records"]
+    Cloud["上层 kubeport-cloud / 财务计费平台<br/>(拉取物理流水 · 费率定价 · 增量扣费)"]
 
-    Truth --> Collector --> Outbox --> APIGW --> Consumer
-    Consumer -. "欠费/风控触发工作空间冻结 (:suspend / :unsuspend)" .-> APIGW
+    Truth --> Collector --> Outbox --> APIGW --> Cloud
+    Cloud -. "欠费/风控触发工作空间冻结 (:suspend / :unsuspend)" .-> APIGW
 ```
 
 ---
@@ -49,30 +49,17 @@ graph LR
 
 ---
 
-## 3. 对外标准计量与规格定价接口契约（已实现）
+## 3. 对外标准纯物理计量接口契约（已实现）
 
 > **实现要点**：
 > - `UsageRecordSpec.ExternalLabels`（`apis/metering/v1alpha1`）由 `modules/metering` 在采集阶段从工作负载/Pod 标签注解透传写入集群本地 `UsageRecord` CR；
-> - `kp-apiserver` 返回的 `MeteringRecord` 模型严格不含 `unitPrice`/`amount`/`currency`，确保面向 Layer 3 公有云对接的原始流水完全客观纯粹，并附带 `instanceType` 与 `externalLabels`；
-> - `apiserver/pricing.go` 提供的 `/v1/pricing` 以集群 `BillingRule` CR 持久化存储并支持公开云参考价同步（`POST /v1/pricing?action=sync`），专用于计算 `GET /v1/metering` 中的使用情况统计与按规格估算费用（`byInstanceType`），匹配优先级固定为：`规格+资源池` > `规格` > `*+资源池` > `*`。
+> - `UsageRecordReconciler` 校验非负合法性与窗口顺序，通过 `+kubebuilder:subresource:status` 回写 `UsageRecord.status.phase`（`Accepted`/`Invalid`）与 `conditions`；
+> - `kp-apiserver` 返回的 `UsageTotals` 与 `MeteringRecord` 模型严格不含 `unitPrice`/`amount`/`currency`，原样透传 `instanceType`、`resourcePool`、`billingMode` 与 `externalLabels`。
 
 | 接口端点 | 核心参数 | 工程特性 |
 | :--- | :--- | :--- |
-| `GET\|POST /v1/pricing`（含 `?action=sync`）、`GET\|DELETE /v1/pricing/{id}` | `instanceType`、`resourcePool`（可选）、`metric`、`unitPrice`、`currency`、`description` | **规格参考定价管理（持久化于 `BillingRule`）**：任何已认证用户可读取；仅**平台管理员（`platform_admin`）**可创建、修改、删除或同步公开云参考价。 |
-| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | `workspace`、`from`、`to` | **使用情况统计与成本估算**：直接聚合集群本地 `UsageRecord`（`big.Rat` 精确求和）并套用定价规则，返回 `totals[]`、`byInstanceType[]` 与 `clusters[]`。 |
-| `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | `from`、`to`、`metric`、`page_size`、`page_token` | **纯物理流水游标导出（`MeteringPage`）**：严格不含价格/金额字段，附带 `instanceType` 与 `externalLabels`，专供 Layer 3 公有云商业计费系统消费。 |
+| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | `workspace`、`from`、`to` | **纯物理用量聚合统计**：直接聚合集群本地 `UsageRecord`（`big.Rat` 精确求和），返回各维度物理量 `totals[]`、`byInstanceType[]` 与 `clusters[]`（不含金额）。 |
+| `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | `from`、`to`、`metric`、`page_size`、`page_token` | **纯物理流水游标导出（`MeteringPage`）**：严格不含价格/金额字段，附带 `instanceType`、`resourcePool`、`billingMode` 与 `externalLabels`，专供 `kubeport-cloud` 及上层计费系统消费。 |
 | `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`） | `reason`（可选） | 工作空间级保盘冻结原语：写入 `kubeport.scclabs.dev/suspend-reason` 并在 `pkg/tenancy` 强制将 `hard["pods"]` 收紧为 `0`，**完整保留持久化存储配额与用户数据**。 |
 
-> **内部接口边界说明**：外部计费系统与第三方平台统一且仅通过 `kp-apiserver` 暴露的 REST 计量接口消费流水；`UsageRecord` CR 作为集群本地不可变账本供网关聚合与游标导出，建议上层在归档后按窗口清理过期对象以维持 `etcd` 低水位（自动 72h TTL 回收属后续规划增强）。
-
----
-
-## 4. 预付费钱包与订单结算（`WorkspaceWallet`）
-
-计量回答“用了多少”，钱包回答“还能买多少”。两者刻意分开：
-
-- `UsageRecord` 是**后付费**事实流水，由 `modules/metering` 采集，不含余额；
-- `WorkspaceWallet` 是**预付费**额度，由平台管理员充值，供 `ResourcePoolOrder` 扣款，扣款瞬间生成 `WalletTransaction` 并冻结订单报价；
-- 因此 `GET /v1/metering` 的 `byInstanceType[].amount` 是估算成本（统计用途），而钱包余额是可用购买力（结算用途）。二者不互相推导，避免“统计口径”与“账户口径”混用。
-
-钱包状态由 `WalletReconciler` 投影：`spec.balance` 为权威，`status.balance/available/totalCredited/totalDebited/phase/lastTransaction` 为观测值；`phase` 优先级为 `Suspended` > `Empty` > `LowBalance` > `Active`，并维护 `Funded`、`LowBalance`、`Suspended`、`LedgerValid` 条件。`LedgerValid` 用于暴露 `spec.balance` 与流水累加不一致（例如人工直接改 CR），便于审计发现绕过 API 的改动。
+> **商业定价、钱包与发票结算**：已完整拆分并沉淀于独立子项目 [**`kubeport-cloud/`**](../../kubeport-cloud/docs/api-and-reconciliation.md)，由其后台 `ReconcileMetering` 增量去重拉取 `/v1/metering/records` 并对接 PostgreSQL 钱包与定价规则表完成商业结算。

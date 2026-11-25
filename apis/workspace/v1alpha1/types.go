@@ -235,9 +235,24 @@ type ResourcePoolSpec struct {
 	// distributed training and RL weight synchronization.
 	// +optional
 	RDMAEnabled bool `json:"rdmaEnabled,omitempty"`
-	// PricePerGPUHour is the list price used by metering (unit is display currency).
+	// AutoAllocate asks the ResourcePoolReconciler to automatically select and
+	// claim idle whole nodes matching an InstanceType rather than relying solely
+	// on a manual nodeSelector.
 	// +optional
-	PricePerGPUHour string `json:"pricePerGPUHour,omitempty"`
+	AutoAllocate *ResourcePoolAutoAllocate `json:"autoAllocate,omitempty"`
+}
+
+// ResourcePoolAutoAllocate instructs the controller to automatically select and
+// claim idle whole nodes matching InstanceType into this ResourcePool.
+type ResourcePoolAutoAllocate struct {
+	// InstanceType names the whole-node flavor (spec.isResourceSpec=true) used to
+	// match eligible idle nodes.
+	// +kubebuilder:validation:MinLength=1
+	InstanceType string `json:"instanceType"`
+	// NodeCount is the target number of whole nodes to claim.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=256
+	NodeCount int32 `json:"nodeCount"`
 }
 
 // ResourcePoolTaint mirrors a node taint.
@@ -263,6 +278,9 @@ type ResourcePoolStatus struct {
 	HealthyNodes int32 `json:"healthyNodes,omitempty"`
 	// +optional
 	TotalNodes int32 `json:"totalNodes,omitempty"`
+	// AllocatedNodes lists the node names claimed for this pool via spec.autoAllocate.
+	// +optional
+	AllocatedNodes []string `json:"allocatedNodes,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -432,41 +450,10 @@ type InstanceTypeSpec struct {
 	// Toleration carries the pool/bare-metal toleration this flavor requires.
 	// +optional
 	Toleration *InstanceTypeToleration `json:"toleration,omitempty"`
-	// BillingFloorSeconds is the minimum billable duration of a workload.
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	BillingFloorSeconds int32 `json:"billingFloorSeconds,omitempty"`
 	// IsResourceSpec marks the maximum whole-node hardware flavor used by a
 	// ResourcePool as its upper-bound resource specification.
 	// +optional
 	IsResourceSpec bool `json:"isResourceSpec,omitempty"`
-	// ReferencePrice configures an optional reference unit price for internal
-	// usage statistics (/v1/metering). Raw physical metering outbox endpoints
-	// (/v1/metering/records) remain strictly pricing-free.
-	// +optional
-	ReferencePrice *InstanceTypeReferencePrice `json:"referencePrice,omitempty"`
-}
-
-// InstanceTypeReferencePrice stores optional per-spec reference pricing for
-// private-deployment usage statistics and cost estimation.
-type InstanceTypeReferencePrice struct {
-	// Metric is the metered unit (e.g. "gpu-hour", "cpu-hour").
-	// +kubebuilder:validation:Enum=gpu-hour;cpu-hour;cpu-core-hour;memory-gib-hour;storage-gib-hour;network-gib;registry-gib;object-gib;sandbox-second;gateway-hour
-	Metric string `json:"metric"`
-	// UnitPrice is a non-negative decimal string per unit (e.g. "32.00").
-	UnitPrice string `json:"unitPrice"`
-	// Currency is the ISO currency code (defaults to "CNY").
-	// +optional
-	Currency string `json:"currency,omitempty"`
-	// Source identifies the pricing origin (e.g. "volcengine-reference", "manual").
-	// +optional
-	Source string `json:"source,omitempty"`
-	// Description is an optional human-readable note.
-	// +optional
-	Description string `json:"description,omitempty"`
-	// PoolOverrides optionally overrides UnitPrice for specific ResourcePools.
-	// +optional
-	PoolOverrides map[string]string `json:"poolOverrides,omitempty"`
 }
 
 // InstanceTypeToleration mirrors a corev1.Toleration for the flavor.
@@ -497,9 +484,6 @@ func init() {
 		&Queue{}, &QueueList{},
 		&InstanceType{}, &InstanceTypeList{},
 		&SSHKey{}, &SSHKeyList{},
-		&WorkspaceWallet{}, &WorkspaceWalletList{},
-		&WalletTransaction{}, &WalletTransactionList{},
-		&ResourcePoolOrder{}, &ResourcePoolOrderList{},
 	)
 }
 

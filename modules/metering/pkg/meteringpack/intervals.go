@@ -354,8 +354,8 @@ type Subject struct {
 	// empty.
 	Kind string
 	Name string
-	// InstanceType, ResourcePool and BillingMode widen or narrow which
-	// BillingRule the record can match.
+	// InstanceType, ResourcePool and BillingMode are dimension labels attached to
+	// the physical UsageRecord for downstream rating.
 	InstanceType string
 	ResourcePool string
 	BillingMode  string

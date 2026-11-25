@@ -443,3 +443,147 @@ func TestQueueMaterializesResourceFlavorAndSyncsStatusAndSSHKeyDefaults(t *testi
 		t.Fatalf("valid SSHKey defaults/status missing: spec=%+v status=%+v", gotVal.Spec, gotVal.Status)
 	}
 }
+
+func TestAutoAllocateResourcePoolClaimsIdleNodesAndSlices(t *testing.T) {
+	s := workspaceTestScheme(t)
+	g8 := int32(8)
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws-pro"},
+		Spec:       workspacev1alpha1.WorkspaceSpec{DisplayName: "Pro"},
+	}
+	wholeIT := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-h800-8x"},
+		Spec: workspacev1alpha1.InstanceTypeSpec{
+			DisplayName:    "8x H800",
+			CPU:            32,
+			Memory:         "256Gi",
+			GPU:            &g8,
+			GPUType:        "NVIDIA-H800",
+			IsResourceSpec: true,
+		},
+	}
+	mkNode := func(name string) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name,
+				Labels: map[string]string{
+					"nvidia.com/gpu.product": "NVIDIA-H800",
+					wellknown.LabelAutoPool:  "elastic-h800",
+				},
+			},
+			Status: corev1.NodeStatus{
+				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+				Allocatable: corev1.ResourceList{
+					corev1.ResourceCPU:                    resource.MustParse("64"),
+					corev1.ResourceMemory:                 resource.MustParse("512Gi"),
+					corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+				},
+			},
+		}
+	}
+	busyNode := mkNode("node-busy")
+	idleNode1 := mkNode("node-idle-1")
+	idleNode2 := mkNode("node-idle-2")
+	activePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "running-devbox",
+			Namespace: "ws-other",
+			Labels:    map[string]string{wellknown.LabelWorkloadKind: wellknown.WorkloadDevBox},
+		},
+		Spec:   corev1.PodSpec{NodeName: "node-busy"},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "ded-h800"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:           "Dedicated H800",
+			ReservedForWorkspaces: []string{"ws-pro"},
+			AutoAllocate: &workspacev1alpha1.ResourcePoolAutoAllocate{
+				InstanceType: "gpu-h800-8x",
+				NodeCount:    2,
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(pool).
+		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string {
+			p := obj.(*corev1.Pod)
+			if p.Spec.NodeName == "" {
+				return nil
+			}
+			return []string{p.Spec.NodeName}
+		}).
+		WithObjects(ws, wholeIT, busyNode, idleNode1, idleNode2, activePod, pool).
+		Build()
+	r := &ResourcePoolReconciler{Client: c}
+
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: pool.Name}}); err != nil {
+		t.Fatalf("reconcile AutoAllocate pool: %v", err)
+	}
+
+	// P0-1: Workspace.Spec.ResourcePools must NOT be touched.
+	var gotWS workspacev1alpha1.Workspace
+	if err := c.Get(t.Context(), types.NamespacedName{Name: "ws-pro"}, &gotWS); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotWS.Spec.ResourcePools) != 0 {
+		t.Fatalf("AutoAllocate mutated Workspace.Spec.ResourcePools: %v", gotWS.Spec.ResourcePools)
+	}
+
+	var gotPool workspacev1alpha1.ResourcePool
+	if err := c.Get(t.Context(), types.NamespacedName{Name: pool.Name}, &gotPool); err != nil {
+		t.Fatal(err)
+	}
+	if gotPool.Status.Phase != wellknown.PhaseRunning || len(gotPool.Status.AllocatedNodes) != 2 {
+		t.Fatalf("pool status = %+v, want Running with 2 AllocatedNodes", gotPool.Status)
+	}
+	for _, n := range gotPool.Status.AllocatedNodes {
+		if n == "node-busy" {
+			t.Fatalf("AutoAllocate selected busy node %q", n)
+		}
+	}
+
+	// P0-3: Sliced InstanceTypes (1x..8x) must be synthesized and attached to pool.Spec.InstanceTypes.
+	for _, wantIT := range []string{"gpu-h800-1x", "gpu-h800-2x", "gpu-h800-4x", "gpu-h800-8x"} {
+		found := false
+		for _, gotIT := range gotPool.Spec.InstanceTypes {
+			if gotIT == wantIT {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected sliced flavor %q in pool.Spec.InstanceTypes, got %v", wantIT, gotPool.Spec.InstanceTypes)
+		}
+	}
+
+	// Dedicated taint and LabelNodePool applied to idle-1; LabelAutoPool stripped.
+	var n1 corev1.Node
+	if err := c.Get(t.Context(), types.NamespacedName{Name: "node-idle-1"}, &n1); err != nil {
+		t.Fatal(err)
+	}
+	if n1.Labels[wellknown.LabelNodePool] != pool.Name || n1.Labels[wellknown.LabelAutoPool] != "" {
+		t.Fatalf("unexpected labels on claimed node: %v", n1.Labels)
+	}
+	if len(n1.Spec.Taints) != 1 || n1.Spec.Taints[0].Key != wellknown.TaintDedicatedPool {
+		t.Fatalf("expected dedicated taint on claimed node, got %+v", n1.Spec.Taints)
+	}
+
+	// Shrink to 1 node and verify node-idle-2 has both taint and LabelNodePool stripped cleanly.
+	gotPool.Spec.AutoAllocate.NodeCount = 1
+	if err := c.Update(t.Context(), &gotPool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: pool.Name}}); err != nil {
+		t.Fatalf("reconcile shrink pool: %v", err)
+	}
+	var n2 corev1.Node
+	if err := c.Get(t.Context(), types.NamespacedName{Name: "node-idle-2"}, &n2); err != nil {
+		t.Fatal(err)
+	}
+	if n2.Labels[wellknown.LabelNodePool] != "" || len(n2.Spec.Taints) != 0 {
+		t.Fatalf("released node still has pool label or taint: labels=%v taints=%+v", n2.Labels, n2.Spec.Taints)
+	}
+}

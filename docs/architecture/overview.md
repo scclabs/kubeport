@@ -4,26 +4,26 @@
 
 ## 1. 四大第一性原理设计公理
 
-1. **基础设施机制（Mechanism）与公有云商业计费策略（Policy）清晰解耦**
-   - 底层算力底座解决确定性的物理系统问题：多工作空间控制/存储/网络隔离、拓扑感知调度、算存状态解耦、OCI 增量层组装、高并发边缘遥测读取与客观秒级物理资源—时间积分计量；
-   - **私有化参考定价统计与公有云纯物理流水双轨并行**：`InstanceType` CRD 统一承载硬件规格、整机资源规格标记（`spec.isResourceSpec`，供 `ResourcePool` 治理）与可选参考定价（`spec.referencePrice`，Operator 自动探测节点硬件，`/v1/pricing?action=sync` 实时拉取主流公开云定价渠道 Azure Retail Prices / RunPod / SkyPilot + 实时汇率并支持 `--pricing-feed-url` 自定义源及离线回退），专门用于私有化部署下的**使用情况统计与成本估算（`/v1/metering` 中的 `byInstanceType`）**；而面向公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）严格保持零定价、不含 `amount`/`currency`，绝不内置钱包、充值、阶梯折扣、算力券或发票逻辑，并对外提供可供上层风控调用的冻结/恢复执行原语（`:suspend`/`:unsuspend`）。
+1. **基础设施机制（Mechanism）与商业化控制面策略（Policy）彻底分离**
+   - **单集群底座（`kubeport`）**仅解决确定性的物理系统问题：多工作空间控制/存储/网络隔离、`ResourcePool.spec.autoAllocate` 空闲整机自动纳管、拓扑感知调度、算存状态解耦、OCI 增量层组装、高并发边缘遥测读取与客观秒级物理资源—时间积分计量；
+   - **纯物理计量与零商业污染**：`UsageRecord`（`/v1/metering`、`/v1/metering/records`）严格保持零定价、不含 `unitPrice`/`amount`/`currency`，绝不内置钱包、充值、定价规则、用户口令库或包节点订单状态机，仅对外提供可供上层风控调用的冻结/恢复执行原语（`:suspend`/`:unsuspend`）。
 2. **极简无状态单集群三层解耦（零外部数据库 · 零反向隧道 · 零中心瓶颈）**
-   - **单集群开箱即用**：在单个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可同时运行 **11 个自治 Operator（33 个 CRD）** 与**无状态 REST API Server（`kp-apiserver`）**——**零外部 PostgreSQL、零 Redis/Kafka、零 `ManagedCluster` CRD、零反向隧道**；
-   - **状态归属清晰**：Kubernetes APIServer + `*.scclabs.dev/v1alpha1` CRD 是集群内唯一事实源（SSOT）；`kp-apiserver` 通过 Kubernetes Secret（`<state-namespace>/kp-managed-users`）与 `BillingRule` CRD 持久化用户与定价规则，其余仅保留内存离散容量缓存、24h 幂等缓存与签名/内存会话，支持多副本无状态水平扩展；
+   - **单集群开箱即用**：在单个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可同时运行 **11 个自治 Operator（32 个 CRD）** 与**无状态 REST API Server（`kp-apiserver`）**——**零外部 PostgreSQL、零 Redis/Kafka、零用户/定价 Secret/CRD、零反向隧道**；
+   - **状态归属清晰**：Kubernetes APIServer + `*.scclabs.dev/v1alpha1` CRD 是单集群内唯一事实源（SSOT）；`kp-apiserver` 通过 API Key / OIDC / `--accounts-file` 及可选 **Trusted JWKS Bearer JWT**（`--trusted-jwks-url` / `--trusted-jwt-issuer`）无状态验签并发起 K8s RBAC 模拟，仅保留内存离散容量缓存与 24h 幂等缓存；默认内嵌零构建单页 **Cluster & OpenAPI Inspector**（`/` & `/docs`）方便单集群开发与排障。
    - **大带宽数据面直连边缘（旁路 API 网关）**：SSH 终端流、在线推理流量与边缘数据通道由客户端直连集群边缘网关（L7 推理 / `ExtraPorts` 预览可通过 `HTTPGateway` + `GatewayRoute` `/v1/auth/verify` 或 15 分钟 Ed25519 STS JWT + `/.well-known/jwks.json` 鉴权）。
 3. **单一 `Workspace` 隔离原语与物理硬件拓扑保真**
    - **合并原 Tenant/Workspace 为单一 `Workspace`**：`Workspace` 是唯一的租户/项目隔离边界，1:1 映射一个 Kubernetes Namespace、RBAC 成员权限、`spec.network` 网络策略、资源池/存储池白名单与物理配额上限（含 `spec.quota.maxDedicatedGateways`）；同组织跨空间闲置 GPU 借用通过可选字段 `spec.cohort`（映射至 Kueue `ClusterQueue.spec.cohort`）表达，上层商业组织/项目元数据通过 `spec.externalLabels` 透传；
-   - **算存状态正交解耦与硬件拓扑保真**：计算 Pod 是瞬态载体，持久化锚点为系统盘 PVC、并行共享卷（`SharedVolume`）与目录版本资产（`Catalog`）；精确建模节点离散可启动槽位（`Startable`）、同构节点自动合成 `elastic-*` 弹性池、四级 `PriorityClass`（含 `kp-spot-opportunistic` 抢占式混部）、大容量 `/dev/shm`、cgroup v2 `CPUSet` 绑核、统一 `kube-scheduler` 单调度器与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort` 借用 / `PodGroup` 成组准入、[LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片。
+   - **算存状态正交解耦与硬件拓扑保真**：计算 Pod 是瞬态载体，持久化锚点为系统盘 PVC、并行共享卷（`SharedVolume`）与目录版本资产（`Catalog`）；精确建模节点离散可启动槽位（`Startable`）、同构节点自动合成 `elastic-*` 弹性池、`ResourcePool.spec.autoAllocate` 整机独占纳管、四级 `PriorityClass`（含 `kp-spot-opportunistic` 抢占式混部）、大容量 `/dev/shm`、cgroup v2 `CPUSet` 绑核、统一 `kube-scheduler` 单调度器与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort` 借用 / `PodGroup` 成组准入、[LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片。
 4. **单仓零横向耦合与清晰的上下层边界**
    - 源码层通过 `depguard` 与 `test/boundary` 严禁 `modules/*` 间横向 `import`，每个领域仅通过 `apis/` CRD 契约解耦；
-   - **纯粹单集群设计**：KubePort 专注把单集群做到极致简单可靠，不内置多集群联邦控制面或反向隧道，所有对外能力通过统一 `/v1` REST API 交付。
+   - **多集群聚合、商业系统与完整 Web 控制台**：已完全独立至同仓嵌套子项目 [**`kubeport-cloud/`**](../../kubeport-cloud/README.md)，通过标准 REST API 与 60s Ed25519 JWT 委派接入多个单集群 `kp-apiserver`。
 
-### 1.1 底座与上层商业产品两层职责定位
+### 1.1 底座与多集群商业控制面（`kubeport-cloud`）两层职责定位
 
 | 架构层次 | 承载形态 | 核心职责（应该做） | 明确边界（严禁下沉） | 典型使用方 |
 | :--- | :--- | :--- | :--- | :--- |
-| **层 1 · 单集群算力底座与私有化交付（KubePort）** | `charts/kp-cluster`（11 个 Operator + 无状态 `kp-apiserver`） | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络/观测闭环；单一 `Workspace` 隔离、`spec.cohort` Kueue 共享借用与 `:suspend`/`:unsuspend` 保盘冻结；内置用户管理（`/v1/users`）、按规格参考定价（`/v1/pricing`）与用量成本统计（`/v1/metering`）；不透明 `externalLabels` 透传、归一化 `diagnosisCode`、可配置 `--brand-name`/`--cli-binary` 与纯物理 `UsageRecord` Outbox 导出（`/v1/metering/records`） | 严禁内置外部联邦数据库/隧道、多级商业分销组织树、公有云支付钱包、余额、优惠券、发票或复杂计费逻辑 | 内部多团队共享集群、企业私有化部署、垂直 AI 平台、独立算力集群交付 |
-| **层 2 · 商业产品业务层（独立上层系统）** | 独立产品后端与门户（如公司自有 `https://ai.paratera.com` AI 训推平台） | 自身平台主/子账号与组织树、资源池/存储目录级授权、复式账本与按秒精确计费/子账号消费配额、硬件故障自动免单与欠费保盘冻结；仅通过标准 `/v1` REST API 对接 `kp-apiserver` | 不直连底层 `kube-apiserver`、不绕过 REST 契约直接操作 CRD | 公有云产品与业务研发团队（详见 [并行智算云 PRD](../product/paratera-ai-cloud-prd.md) 与 [交互演示](../product/paratera-ai-cloud-demo.html)） |
+| **层 1 · 极简单集群算力底座（主仓库）** | `charts/kp-cluster`（11 个 Operator · 32 CRD + 无状态 `kp-apiserver`） | 零外部数据库开箱即用；11 个自治 Operator 与物理调度/存储/网络闭环；单一 `Workspace` 隔离、`spec.cohort` 共享借用与 `:suspend`/`:unsuspend` 保盘冻结；`ResourcePool.spec.autoAllocate` 空闲整机纳管；Trusted JWKS JWT + `/v1` & `/docs` Inspector；纯物理 `UsageRecord` 导出 | 严禁内置外部数据库/隧道、商业用户/账号管理库、价格表、预付费钱包、付费订单或复杂 React 门户 | 研发自用单集群、AI 算力执行集群、第三方接入底盘 |
+| **层 2 · 多集群商业控制面与控制台（[`kubeport-cloud/`](../../kubeport-cloud/README.md)）** | 独立服务 `kp-cloud`（Huma v2 + PostgreSQL + React Console） | 多集群注册与 `/v1/overview`/`/v1/inventory` 聚合代理、中央 IAM 与 Ed25519 JWKS 60s JWT 签发、工作空间主钱包与子钱包划拨、公开云参考定价同步、按天包节点 `ResourcePoolOrder`（`sellableNodes` 核验与 Transactional Outbox）、增量去重扣费与完整 Web 控制台 | 不私连底层 `kube-apiserver`、不在 PG 中镜像工作负载态，仅经 REST `/v1` 与各单集群交互 | 多集群云平台运营、公有云/商业化团队（见 [PRD](../../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md)） |
 
 ## 2. 单集群极简三层架构拓扑（`charts/kp-cluster` + `api.enabled=true`）
 
@@ -39,11 +39,11 @@ graph TB
 
     subgraph "单集群一体化交付：charts/kp-cluster (零外部 DB · 零反向隧道)"
         direction TB
-        APIGW["无状态 REST API Server：kp-apiserver<br/>• API Key / Password / OIDC 鉴权 (Fail-Closed)<br/>• Per-Caller K8s RBAC 模拟 (Impersonate-User/Group)<br/>• 内存离散容量缓存 (inventory) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 可选内嵌 Web 控制台 (--enable-console)"]
+        APIGW["无状态 REST API Server：kp-apiserver<br/>• API Key / OIDC / Trusted JWKS JWT 鉴权 (Fail-Closed)<br/>• Per-Caller K8s RBAC 模拟 (Impersonate-User/Group)<br/>• 内存离散容量缓存 (inventory) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 内置零构建 Cluster & OpenAPI Inspector (/ & /docs)"]
 
         K8sAPI["集群内部 Kubernetes APIServer + OpenAPI / RBAC / ResourceQuota<br/>(集群唯一事实源 SSOT · 不对外暴露)"]
 
-        subgraph "自治 Operator 执行矩阵 (11 个零耦合模块 · 33 个 CRD)"
+        subgraph "自治 Operator 执行矩阵 (11 个零耦合模块 · 32 个 CRD)"
             CoreOps["kp-operator-core<br/>workspace · storage · image · catalog · gateway · metering"]
             WorkOps["kp-operator-workload<br/>主力: devbox · train · infer | 实验可选: rl · sandbox"]
         end
@@ -87,7 +87,7 @@ graph TB
 
 | 模块分层 | 模块路径 | API Group (`v1alpha1`) | 核心 CRD / 控制面契约 | 定位与成熟度 |
 | :--- | :--- | :--- | :--- | :--- |
-| **无状态 API Server** | `apiserver/` | Google AIP `/v1` & `/api/v1` | 无状态单集群 REST API Server + RBAC 模拟 + Ed25519 STS + 24h 幂等缓存 + 内嵌控制台 | **Core（主力交付）** |
+| **无状态 API Server** | `apiserver/` | Google AIP `/v1` & `/api/v1` | 无状态单集群 REST API Server + Trusted JWKS + RBAC 模拟 + Ed25519 STS + 内置 `/` & `/docs` Inspector | **Core（主力交付）** |
 | **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`（统一覆盖 GPU 与纯 CPU 规格） | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/train` | `train.scclabs.dev` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/infer` | `infer.scclabs.dev` | `InferService` | **Core（当前主力交付）** |
@@ -97,7 +97,7 @@ graph TB
 | **配套底座服务** | `modules/catalog` | `catalog.scclabs.dev` | `Model`、`ModelVersion`、`Dataset`、`DatasetVersion` | **Core（配套底座）** |
 | **配套底座服务** | `modules/gateway` | `gateway.scclabs.dev` | `SSHGateway`、`SSHRoute` + Gateway API 推理网关 + 按需伸缩 `kp-fileagent` | **Core（配套底座）** |
 | **配套底座服务** | `modules/observability` | `o11y.scclabs.dev` | `ObservabilityConfig`、`AlertRule` + 边缘 `kp-o11y-gateway` | **Core（规划设计就绪）** |
-| **配套底座服务** | `modules/metering` | `metering.scclabs.dev` | 单集群 72h `UsageRecord` 精确物理计量账本 + `BillingRule` | **Core（配套底座）** |
+| **配套底座服务** | `modules/metering` | `metering.scclabs.dev` | 单集群纯物理 `UsageRecord` + `UsageRecordStatus` 计量账本（零定价；商业定价与计费归属 `kubeport-cloud/`） | **Core（配套底座）** |
 | **实验前瞻功能** | `modules/rl` | `rl.scclabs.dev` | `RLJob` | **Experimental（提前架构设计）** |
 | **实验前瞻功能** | `modules/sandbox` | `sandbox.scclabs.dev` | `SandboxPool`、`Sandbox`、`SandboxClaim` | **Experimental（提前架构设计）** |
 

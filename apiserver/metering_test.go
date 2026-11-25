@@ -171,18 +171,17 @@ func TestMeteringNonAdminScopingKeysetPaginationAndMultiCurrency(t *testing.T) {
 		t.Fatalf("GET /v1/metering/records without workspace = %d, want 400", st)
 	}
 
-	// Non-admin with explicit workspace hits namespaced path and keeps CNY and USD totals distinct.
+	// Non-admin with explicit workspace hits namespaced path and aggregates physical quantities.
 	var summary usageTotals
 	getJSON(t, srv, "/v1/workspaces/team-a/metering", multiTok, &summary)
 	if sawClusterScoped.Load() != 0 {
 		t.Fatal("non-admin query must scope to workspace namespace, not cluster-wide list")
 	}
-	if len(summary.Totals) != 2 {
-		t.Fatalf("expected 2 totals split by (metric, currency), got %+v", summary.Totals)
+	if len(summary.Totals) != 1 {
+		t.Fatalf("expected 1 physical metric total, got %+v", summary.Totals)
 	}
-	if summary.Totals[0].Currency != "CNY" || summary.Totals[0].Amount != "15" ||
-		summary.Totals[1].Currency != "USD" || summary.Totals[1].Amount != "6" {
-		t.Fatalf("unexpected multi-currency totals: %+v", summary.Totals)
+	if summary.Totals[0].Metric != "gpu-hour" || summary.Totals[0].Quantity != "4" || summary.Totals[0].Records != 3 {
+		t.Fatalf("unexpected physical totals: %+v", summary.Totals)
 	}
 
 	// Malformed page_token rejected with 400.
@@ -244,7 +243,7 @@ func TestClusterMetersScopesNonAdminWorkspaces(t *testing.T) {
 	// must NOT call cluster-wide /usagerecords (which returns 403 here), and must
 	// aggregate across the caller's authorized workspace namespaces.
 	pMulti := &identity.Principal{User: "bob", KeyID: "multi", Workspaces: []string{"team-a", "team-b"}}
-	cm := s.clusterMeters(t.Context(), pMulti, s.cfg.ClusterName, "", nil, nil, nil)
+	cm := s.clusterMeters(t.Context(), pMulti, s.cfg.ClusterName, "", nil, nil)
 	if cm.Error != "" {
 		t.Fatalf("unexpected clusterMeters error: %q", cm.Error)
 	}
@@ -254,7 +253,7 @@ func TestClusterMetersScopesNonAdminWorkspaces(t *testing.T) {
 
 	// Zero-workspace non-admin caller must see zero records without cluster list.
 	pZero := &identity.Principal{User: "eve", KeyID: "empty", Groups: []string{identity.GroupUser}}
-	cmEmpty := s.clusterMeters(t.Context(), pZero, s.cfg.ClusterName, "", nil, nil, nil)
+	cmEmpty := s.clusterMeters(t.Context(), pZero, s.cfg.ClusterName, "", nil, nil)
 	if cmEmpty.Error != "" || cmEmpty.RecordCount != 0 {
 		t.Fatalf("unexpected zero-workspace clusterMeters: %+v", cmEmpty)
 	}

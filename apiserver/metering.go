@@ -60,12 +60,12 @@ type MeteringPage struct {
 	TotalSize     int              `json:"total_size"`
 }
 
-// usageTotals is the usage and cost-statistics answer.
+// usageTotals is the physical usage statistics answer.
 //
 // UsageRecord objects live in the cluster. The API server aggregates the decimal
-// strings with exact rational arithmetic, applies local spec pricing rules
-// (falling back to BillingRule amounts when present), and reports per-spec
-// (`byInstanceType`) and cluster breakdowns alongside the totals.
+// quantities with exact rational arithmetic and reports per-spec
+// (`byInstanceType`) and cluster breakdowns alongside the totals. Pricing and
+// rating live outside the single cluster (for example in kubeport-cloud).
 type usageTotals struct {
 	Workspace      string           `json:"workspace,omitempty"`
 	From           string           `json:"from,omitempty"`
@@ -81,21 +81,15 @@ type usageTotals struct {
 type metricTotal struct {
 	Metric   string `json:"metric"`
 	Quantity string `json:"quantity"`
-	Amount   string `json:"amount,omitempty"`
-	Currency string `json:"currency,omitempty"`
 	Records  int    `json:"records"`
 }
 
-// specUsageTotal aggregates usage and estimated cost by (instanceType,
-// resourcePool, metric) for private-deployment usage statistics.
+// specUsageTotal aggregates physical usage by (instanceType, resourcePool, metric).
 type specUsageTotal struct {
 	InstanceType string `json:"instanceType"`
 	ResourcePool string `json:"resourcePool,omitempty"`
 	Metric       string `json:"metric"`
 	Quantity     string `json:"quantity"`
-	UnitPrice    string `json:"unitPrice,omitempty"`
-	Amount       string `json:"amount,omitempty"`
-	Currency     string `json:"currency,omitempty"`
 	Records      int    `json:"records"`
 }
 
@@ -135,10 +129,9 @@ func (s *Server) metering(w http.ResponseWriter, r *http.Request) {
 }
 
 // clusterMeters reads the cluster's usage records as the caller's identity,
-// following Kubernetes list pagination cursors so no billing records are
-// silently truncated past a single page limit. Spec prices are applied when
-// configured to produce per-spec cost statistics.
-func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time, prices []SpecPriceRecord) clusterMeters {
+// following Kubernetes list pagination cursors so no physical usage records are
+// silently truncated past a single page limit.
+func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time) clusterMeters {
 	out := clusterMeters{
 		Cluster:        cluster,
 		Totals:         []metricTotal{},
@@ -214,29 +207,13 @@ func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, clust
 		qty := asString(spec["quantity"])
 		instType := asString(spec["instanceType"])
 		pool := asString(spec["resourcePool"])
-		unitPrice := asString(spec["unitPrice"])
-		amount := asString(spec["amount"])
-		currency := asString(spec["currency"])
 
-		if matched := matchSpecPrice(prices, instType, pool, metric); matched != nil {
-			unitPrice = matched.UnitPrice
-			amount = multiplyDecimal(qty, matched.UnitPrice)
-			currency = matched.Currency
-		}
-
-		metricKey := metric + "\x00" + currency
-		acc, ok := byMetric[metricKey]
+		acc, ok := byMetric[metric]
 		if !ok {
-			acc = &metricTotal{Metric: metric, Currency: currency}
-			byMetric[metricKey] = acc
+			acc = &metricTotal{Metric: metric}
+			byMetric[metric] = acc
 		}
 		acc.Quantity = addDecimal(acc.Quantity, qty)
-		if amount != "" {
-			acc.Amount = addDecimal(acc.Amount, amount)
-		}
-		if acc.Currency == "" {
-			acc.Currency = currency
-		}
 		acc.Records++
 
 		specLabel := instType
@@ -250,21 +227,10 @@ func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, clust
 				InstanceType: specLabel,
 				ResourcePool: pool,
 				Metric:       metric,
-				UnitPrice:    unitPrice,
-				Currency:     currency,
 			}
 			bySpec[specKey] = sAcc
 		}
 		sAcc.Quantity = addDecimal(sAcc.Quantity, qty)
-		if amount != "" {
-			sAcc.Amount = addDecimal(sAcc.Amount, amount)
-		}
-		if sAcc.UnitPrice == "" {
-			sAcc.UnitPrice = unitPrice
-		}
-		if sAcc.Currency == "" {
-			sAcc.Currency = currency
-		}
 		sAcc.Records++
 		out.RecordCount++
 	}
@@ -272,10 +238,7 @@ func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, clust
 		out.Totals = append(out.Totals, *t)
 	}
 	sort.Slice(out.Totals, func(i, j int) bool {
-		if out.Totals[i].Metric != out.Totals[j].Metric {
-			return out.Totals[i].Metric < out.Totals[j].Metric
-		}
-		return out.Totals[i].Currency < out.Totals[j].Currency
+		return out.Totals[i].Metric < out.Totals[j].Metric
 	})
 	for _, s := range bySpec {
 		out.ByInstanceType = append(out.ByInstanceType, *s)

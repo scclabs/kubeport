@@ -38,21 +38,39 @@ const (
 	MetricGatewayHour UsageMetric = "gateway-hour"
 )
 
-// UsageRecord is one closed usage window for one billable subject.
+// UsageRecord is one closed physical usage window for one metered subject.
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=ur,categories=kubeport
 // +kubebuilder:printcolumn:name="Metric",type=string,JSONPath=`.spec.metric`
 // +kubebuilder:printcolumn:name="Quantity",type=string,JSONPath=`.spec.quantity`
 // +kubebuilder:printcolumn:name="Window",type=string,JSONPath=`.spec.windowStart`
 // +kubebuilder:printcolumn:name="Workspace",type=string,JSONPath=`.spec.workspace`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 type UsageRecord struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec UsageRecordSpec `json:"spec,omitempty"`
+	Spec   UsageRecordSpec   `json:"spec,omitempty"`
+	Status UsageRecordStatus `json:"status,omitempty"`
 }
 
-// UsageRecordSpec is the immutable metering fact.
+// UsageRecordStatus reports validation of a physical UsageRecord.
+type UsageRecordStatus struct {
+	// Phase is Recorded | Invalid.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// Conditions describe validation readiness of the record.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// ObservedGeneration is the last validated generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// UsageRecordSpec is the immutable physical metering fact.
 type UsageRecordSpec struct {
 	// Workspace is the billed tenant.
 	Workspace string `json:"workspace"`
@@ -68,16 +86,6 @@ type UsageRecordSpec struct {
 	// Quantity is the metric amount as a decimal string, e.g. "12.5".
 	// +kubebuilder:validation:Pattern=`^\d+(\.\d+)?$`
 	Quantity string `json:"quantity"`
-	// UnitPrice is the applied unit price at record time (decimal string).
-	// +optional
-	UnitPrice string `json:"unitPrice,omitempty"`
-	// Amount is quantity × the effective price (decimal string).
-	// +optional
-	Amount string `json:"amount,omitempty"`
-	// Currency is the ISO code of Amount.
-	// +kubebuilder:default=CNY
-	// +optional
-	Currency string `json:"currency,omitempty"`
 	// WindowStart / WindowEnd bound the measurement window.
 	WindowStart metav1.Time `json:"windowStart"`
 	// +optional
@@ -106,80 +114,8 @@ type UsageRecordList struct {
 	Items           []UsageRecord `json:"items"`
 }
 
-// BillingRule is the price catalogue entry used to convert usage into cost.
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,shortName=br,categories=kubeport
-// +kubebuilder:printcolumn:name="Metric",type=string,JSONPath=`.spec.metric`
-// +kubebuilder:printcolumn:name="Price",type=string,JSONPath=`.spec.unitPrice`
-// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-type BillingRule struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	Spec   BillingRuleSpec   `json:"spec,omitempty"`
-	Status BillingRuleStatus `json:"status,omitempty"`
-}
-
-// BillingRuleStatus reports validation of a BillingRule entry.
-type BillingRuleStatus struct {
-	// Phase is Ready | Invalid.
-	// +optional
-	Phase string `json:"phase,omitempty"`
-	// Conditions describe validation readiness of the rule.
-	// +listType=map
-	// +listMapKey=type
-	// +optional
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
-	// ObservedGeneration is the last validated generation.
-	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-}
-
-// BillingRuleSpec prices one metric for one pool / instance / billing mode.
-type BillingRuleSpec struct {
-	// Metric is the priced dimension.
-	Metric UsageMetric `json:"metric"`
-	// ResourcePool narrows the rule to one pool (empty = every pool).
-	// +optional
-	ResourcePool string `json:"resourcePool,omitempty"`
-	// InstanceType narrows the rule to one flavor (empty = every flavor).
-	// +optional
-	InstanceType string `json:"instanceType,omitempty"`
-	// BillingMode narrows the rule to one charge model.
-	// +kubebuilder:validation:Enum=subscription;elastic;spot;free
-	// +optional
-	BillingMode string `json:"billingMode,omitempty"`
-	// UnitPrice is the decimal price per unit.
-	// +kubebuilder:validation:Pattern=`^\d+(\.\d+)?$`
-	UnitPrice string `json:"unitPrice"`
-	// Currency is the ISO code.
-	// +kubebuilder:default=CNY
-	// +optional
-	Currency string `json:"currency,omitempty"`
-	// FreeTier is the monthly quantity charged at zero (decimal string).
-	// +kubebuilder:validation:Pattern=`^(\d+(\.\d+)?)?$`
-	// +optional
-	FreeTier string `json:"freeTier,omitempty"`
-	// EffectiveFrom / EffectiveTo bound the rule's validity.
-	// +optional
-	EffectiveFrom *metav1.Time `json:"effectiveFrom,omitempty"`
-	// +optional
-	EffectiveTo *metav1.Time `json:"effectiveTo,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-
-// BillingRuleList contains a list of BillingRule.
-type BillingRuleList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []BillingRule `json:"items"`
-}
-
 func init() {
 	SchemeBuilder.Register(
 		&UsageRecord{}, &UsageRecordList{},
-		&BillingRule{}, &BillingRuleList{},
 	)
 }

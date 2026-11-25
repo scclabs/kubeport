@@ -84,8 +84,7 @@ func TestChartRBACCoversImpersonationGroupsAndSpecSync(t *testing.T) {
 	}
 	apiText := string(apiRaw)
 	for _, want := range []string{
-		`resources: ["instancetypes"]`,
-		`"update"`,
+		`resources: ["resourcepools", "instancetypes"]`,
 		`resources: ["workspaces"]`,
 		`"patch"`,
 		`resources: ["httpgateways", "sshgateways"]`,

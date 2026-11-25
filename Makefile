@@ -66,41 +66,20 @@ vet: ## Run go vet.
 	@cd $(APIS_DIR) && $(GO) vet ./...
 
 .PHONY: build
-build: web ## Build every binary into bin/.
+build: ## Build every binary into bin/.
 	@mkdir -p bin
 	@for b in $(BINARIES); do \
 		echo "building bin/$$b"; \
-		tags=""; \
-		if [ "$$b" = "kp-apiserver" ] && [ -f web/console/dist/index.html ]; then tags="-tags console"; fi; \
-		CGO_ENABLED=0 $(GO) build $(GOFLAGS) $$tags -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b || exit 1; \
+		CGO_ENABLED=0 $(GO) build $(GOFLAGS) -trimpath -ldflags "$(LDFLAGS)" -o bin/$$b ./cmd/$$b || exit 1; \
 	done
 
-# The web/ lockfile is bun.lock, so bun is preferred; npm works too and is what
-# a contributor without bun will have.
-.PHONY: web
-web: ## Build the console bundle into web/dist and sync to web/console/dist (embedded into kp-apiserver).
-	@if command -v bun >/dev/null 2>&1; then \
-		(cd web && bun install --frozen-lockfile && bun run build); \
-	elif command -v npm >/dev/null 2>&1; then \
-		(cd web && npm install --no-package-lock && npm run build); \
-	else \
-		echo "neither bun nor npm found; skipping console build"; \
-		exit 0; \
-	fi
-	@rm -rf web/console/dist && cp -R web/dist web/console/dist
+.PHONY: cloud-build
+cloud-build: ## Build kubeport-cloud binary and console bundle (subproject).
+	$(MAKE) -C kubeport-cloud build
 
-.PHONY: web-dev
-web-dev: ## Run the console dev server against a local kp-apiserver.
-	@cd web && { command -v bun >/dev/null 2>&1 && bun install && bun run dev; } || npm install --no-package-lock && npm run dev
-
-.PHONY: test-web
-test-web: ## Console unit tests (manifest building, name rules); needs bun.
-	@if command -v bun >/dev/null 2>&1; then \
-		(cd web && bun install --frozen-lockfile && bun test); \
-	else \
-		echo "bun not found; skipping console tests"; \
-		exit 0; \
-	fi
+.PHONY: cloud-test
+cloud-test: ## Run kubeport-cloud Go and frontend tests (subproject).
+	$(MAKE) -C kubeport-cloud test
 
 .PHONY: run-apiserver
 run-apiserver: ## Run kp-apiserver locally.

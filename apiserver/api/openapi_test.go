@@ -141,7 +141,7 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		}
 	}
 
-	// Verify /v1 and /api/v1 single-cluster overview, inventory, STS, meteringRecords, users, and pricing.
+	// Verify /v1 and /api/v1 single-cluster overview, inventory, STS, and meteringRecords.
 	for _, p := range []string{
 		"/healthz",
 		"/readyz",
@@ -180,16 +180,6 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		"/api/v1/metering",
 		"/v1/metering/records",
 		"/v1/workspaces/{workspace}/meteringRecords",
-		"/v1/users",
-		"/api/v1/users",
-		"/v1/users/{user}",
-		"/api/v1/users/{user}",
-		"/v1/users/{user}:{action}",
-		"/api/v1/users/{user}:{action}",
-		"/v1/pricing",
-		"/api/v1/pricing",
-		"/v1/pricing/{id}",
-		"/api/v1/pricing/{id}",
 		"/api/v1/volumes/{volume}/fs/{action}",
 		"/v1/workspaces/{workspace}/devboxes/{name}",
 		"/v1/workspaces/{workspace}/devboxes/{name}:{action}",
@@ -202,36 +192,26 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 			t.Errorf("expected path %s missing from OpenAPI", p)
 		}
 	}
-	for _, s := range []string{"SystemOverview", "Inventory", "User", "SpecPrice", "MeteringRecord", "MeteringPage"} {
+	for _, s := range []string{"SystemOverview", "Inventory", "MeteringRecord", "MeteringPage"} {
 		if _, ok := schemas[s]; !ok {
 			t.Errorf("expected schema %s missing from components.schemas", s)
 		}
 	}
 
-	userProps := schemas["User"].(map[string]any)["properties"].(map[string]any)
-	if _, hasPW := userProps["password"]; !hasPW {
-		t.Errorf("User schema missing write-only password property")
-	}
 	principalProps := schemas["Principal"].(map[string]any)["properties"].(map[string]any)
 	if _, hasWSRoles := principalProps["workspaceRoles"]; !hasWSRoles {
 		t.Errorf("Principal schema missing workspaceRoles property")
 	}
-	if _, hasPut := paths["/v1/users/{user}"].(map[string]any)["put"]; !hasPut {
-		t.Errorf("/v1/users/{user} missing PUT method")
-	}
 
-	// Verify InstanceType advertises unified ResourceSpec + referencePrice fields,
-	// and Principal/User omit stale multi-cluster properties.
+	// Verify InstanceType advertises unified physical ResourceSpec fields,
+	// and Principal omits stale multi-cluster properties.
 	itProps := schemas["InstanceType"].(map[string]any)["properties"].(map[string]any)["spec"].(map[string]any)["properties"].(map[string]any)
-	for _, field := range []string{"isResourceSpec", "referencePrice", "displayName", "rdma", "gpuMemoryGiB"} {
+	for _, field := range []string{"isResourceSpec", "displayName", "rdma", "gpuMemoryGiB"} {
 		if _, ok := itProps[field]; !ok {
 			t.Errorf("InstanceType.spec missing %q in OpenAPI schema", field)
 		}
 	}
-	for _, schemaName := range []string{"Principal", "User"} {
-		props := schemas[schemaName].(map[string]any)["properties"].(map[string]any)
-		if _, hasClusters := props["clusters"]; hasClusters {
-			t.Errorf("%s schema must not advertise stale multi-cluster field %q", schemaName, "clusters")
-		}
+	if _, hasClusters := principalProps["clusters"]; hasClusters {
+		t.Errorf("Principal schema must not advertise stale multi-cluster field %q", "clusters")
 	}
 }

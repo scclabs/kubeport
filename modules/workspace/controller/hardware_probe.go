@@ -32,6 +32,7 @@ import (
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
+	"github.com/scclabs/kubeport/pkg/nodealloc"
 )
 
 // NodeHardwareProbeReconciler watches cluster Nodes directly so InstanceType
@@ -148,7 +149,7 @@ func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *co
 		}
 	}
 
-	sliceSpecs := instanceTypesForNode(node)
+	sliceSpecs := nodealloc.InstanceTypesForNode(node)
 	sliceNames := make([]string, 0, len(sliceSpecs))
 	for _, it := range sliceSpecs {
 		sliceNames = append(sliceNames, it.Name)
@@ -236,18 +237,13 @@ func isNodeEligibleForAutoPool(node *corev1.Node, pools []workspacev1alpha1.Reso
 }
 
 func autoElasticPoolIdentity(node *corev1.Node) (poolName, displayName string, rdma bool) {
-	rdma = nodeHasRDMA(node)
-	gpuCount := nodeGPUCount(node)
+	rdma = nodealloc.NodeHasRDMA(node)
+	gpuCount := nodealloc.NodeGPUCount(node)
 	if gpuCount <= 0 {
 		return "elastic-cpu", "公共弹性池 (CPU)", false
 	}
-	gpuModel := firstNodeLabel(node.Labels,
-		"nvidia.com/gpu.product",
-		"gpu.nvidia.com/model",
-		"accelerator",
-		"kubeport.scclabs.dev/gpu-type",
-	)
-	slug := gpuModelSlug(gpuModel)
+	gpuModel := nodealloc.NodeGPUModel(node)
+	slug := nodealloc.GPUSlug(gpuModel)
 	displayModel := gpuModel
 	if displayModel == "" {
 		displayModel = strings.ToUpper(slug)
@@ -258,29 +254,12 @@ func autoElasticPoolIdentity(node *corev1.Node) (poolName, displayName string, r
 	return "elastic-" + slug, fmt.Sprintf("公共弹性池 (%s)", displayModel), false
 }
 
-func nodeHasRDMA(node *corev1.Node) bool {
-	if node == nil {
-		return false
-	}
-	if node.Labels["kubeport.scclabs.dev/rdma"] == "true" || node.Labels["feature.node.kubernetes.io/network-rdma.available"] == "true" {
-		return true
-	}
-	key := corev1.ResourceName(kubeutil.ResourceRDMA)
-	if q, ok := node.Status.Allocatable[key]; ok && q.Value() > 0 {
-		return true
-	}
-	if q, ok := node.Status.Capacity[key]; ok && q.Value() > 0 {
-		return true
-	}
-	return false
-}
-
 // ensureHardwareInstanceTypes probes the given nodes' physical hardware and
 // creates missing sliced InstanceType CRDs (marking the whole-node maximum
 // flavor with IsResourceSpec=true). Existing InstanceTypes are never
 // overwritten so manual administrator adjustments are always preserved.
 func ensureHardwareInstanceTypes(ctx context.Context, c client.Client, nodes []*corev1.Node) error {
-	candidates := synthesizeInstanceTypesFromNodes(nodes)
+	candidates := nodealloc.SynthesizeInstanceTypesFromNodes(nodes)
 	var errs []error
 	for _, it := range candidates {
 		var existing workspacev1alpha1.InstanceType
@@ -301,212 +280,4 @@ func ensureHardwareInstanceTypes(ctx context.Context, c client.Client, nodes []*
 
 func (r *ResourcePoolReconciler) ensureHardwareInstanceTypes(ctx context.Context, nodes []*corev1.Node) error {
 	return ensureHardwareInstanceTypes(ctx, r.Client, nodes)
-}
-
-// synthesizeInstanceTypesFromNodes derives standard sliced InstanceType specs
-// from live node hardware, marking the maximum whole-node flavor as
-// IsResourceSpec=true for ResourcePool governance.
-func synthesizeInstanceTypesFromNodes(nodes []*corev1.Node) []*workspacev1alpha1.InstanceType {
-	if len(nodes) == 0 {
-		return nil
-	}
-	byName := map[string]*workspacev1alpha1.InstanceType{}
-	for _, node := range nodes {
-		for _, it := range instanceTypesForNode(node) {
-			if _, exists := byName[it.Name]; !exists {
-				byName[it.Name] = it
-			}
-		}
-	}
-	out := make([]*workspacev1alpha1.InstanceType, 0, len(byName))
-	for _, it := range byName {
-		out = append(out, it)
-	}
-	slices.SortFunc(out, func(a, b *workspacev1alpha1.InstanceType) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	return out
-}
-
-func nodeResourceQuantity(node *corev1.Node, name corev1.ResourceName) int64 {
-	if q, ok := node.Status.Allocatable[name]; ok && q.Value() > 0 {
-		return q.Value()
-	}
-	if q, ok := node.Status.Capacity[name]; ok && q.Value() > 0 {
-		return q.Value()
-	}
-	return 0
-}
-
-func instanceTypesForNode(node *corev1.Node) []*workspacev1alpha1.InstanceType {
-	if node == nil {
-		return nil
-	}
-	cpuCores := int32(nodeResourceQuantity(node, corev1.ResourceCPU))
-	if cpuCores < 1 {
-		cpuCores = 1
-	}
-	memGiB := int32(nodeResourceQuantity(node, corev1.ResourceMemory) / (1 << 30))
-	if memGiB < 1 {
-		memGiB = 1
-	}
-	gpuCount := nodeGPUCount(node)
-
-	if gpuCount > 0 {
-		gpuModel := firstNodeLabel(node.Labels,
-			"nvidia.com/gpu.product",
-			"gpu.nvidia.com/model",
-			"accelerator",
-			"kubeport.scclabs.dev/gpu-type",
-		)
-		slug := gpuModelSlug(gpuModel)
-		gpuSlices := gpuSliceCounts(gpuCount)
-		out := make([]*workspacev1alpha1.InstanceType, 0, len(gpuSlices))
-		for _, n := range gpuSlices {
-			g := n
-			sliceCPU := max(cpuCores*n/gpuCount, 1)
-			sliceMem := max(memGiB*n/gpuCount, 1)
-			displayModel := gpuModel
-			if displayModel == "" {
-				displayModel = strings.ToUpper(slug)
-			}
-			out = append(out, &workspacev1alpha1.InstanceType{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: fmt.Sprintf("gpu-%s-%dx", slug, n),
-					Annotations: map[string]string{
-						wellknown.AnnotationAutoManaged: "true",
-					},
-				},
-				Spec: workspacev1alpha1.InstanceTypeSpec{
-					DisplayName:    fmt.Sprintf("%d×%s (%dC / %dGi)", n, displayModel, sliceCPU, sliceMem),
-					CPU:            sliceCPU,
-					Memory:         fmt.Sprintf("%dGi", sliceMem),
-					GPU:            &g,
-					GPUType:        gpuModel,
-					IsResourceSpec: n == gpuCount,
-				},
-			})
-		}
-		return out
-	}
-
-	// CPU-only node: synthesize power-of-two slices up to the node's CPU capacity.
-	cpuSlices := cpuSliceCounts(cpuCores)
-	out := make([]*workspacev1alpha1.InstanceType, 0, len(cpuSlices))
-	for _, c := range cpuSlices {
-		sliceMem := max(memGiB*c/cpuCores, 1)
-		out = append(out, &workspacev1alpha1.InstanceType{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: fmt.Sprintf("cpu-%dc%dg", c, sliceMem),
-				Annotations: map[string]string{
-					wellknown.AnnotationAutoManaged: "true",
-				},
-			},
-			Spec: workspacev1alpha1.InstanceTypeSpec{
-				DisplayName:    fmt.Sprintf("CPU %dC / %dGi", c, sliceMem),
-				CPU:            c,
-				Memory:         fmt.Sprintf("%dGi", sliceMem),
-				IsResourceSpec: c == cpuSlices[len(cpuSlices)-1],
-			},
-		})
-	}
-	return out
-}
-
-func gpuSliceCounts(maxGPU int32) []int32 {
-	out := make([]int32, 0, 4)
-	for n := int32(1); n < maxGPU; n *= 2 {
-		out = append(out, n)
-	}
-	out = append(out, maxGPU)
-	return out
-}
-
-func cpuSliceCounts(maxCPU int32) []int32 {
-	presets := []int32{2, 4, 8, 16, 32, 64}
-	out := make([]int32, 0, 4)
-	for _, c := range presets {
-		if c < maxCPU {
-			out = append(out, c)
-		}
-	}
-	if len(out) == 0 || out[len(out)-1] != maxCPU {
-		out = append(out, maxCPU)
-	}
-	return out
-}
-
-func firstNodeLabel(nodeLabels map[string]string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(nodeLabels[k]); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func gpuModelSlug(model string) string {
-	up := strings.ToUpper(strings.TrimSpace(model))
-	switch {
-	case strings.Contains(up, "B300"):
-		return "b300"
-	case strings.Contains(up, "B200"):
-		return "b200"
-	case strings.Contains(up, "H200"):
-		return "h200"
-	case strings.Contains(up, "H100"):
-		return "h100"
-	case strings.Contains(up, "H800"):
-		return "h800"
-	case strings.Contains(up, "H20"):
-		return "h20"
-	case strings.Contains(up, "A100"):
-		return "a100"
-	case strings.Contains(up, "A800"):
-		return "a800"
-	case strings.Contains(up, "L40S"):
-		return "l40s"
-	case strings.Contains(up, "L40"):
-		return "l40"
-	case strings.Contains(up, "L20"):
-		return "l20"
-	case strings.Contains(up, "L4"):
-		return "l4"
-	case strings.Contains(up, "A40"):
-		return "a40"
-	case strings.Contains(up, "V100"):
-		return "v100"
-	case strings.Contains(up, "A10"):
-		return "a10"
-	case strings.Contains(up, "T4"):
-		return "t4"
-	case strings.Contains(up, "5090"):
-		return "5090"
-	case strings.Contains(up, "5080"):
-		return "5080"
-	case strings.Contains(up, "4090"):
-		return "4090"
-	case strings.Contains(up, "3090"):
-		return "3090"
-	case strings.Contains(up, "910B"):
-		return "910b"
-	case strings.Contains(up, "MI300X"):
-		return "mi300x"
-	}
-	if up == "" {
-		return "generic"
-	}
-	var b strings.Builder
-	for _, r := range strings.ToLower(up) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else if b.Len() > 0 && b.String()[b.Len()-1] != '-' {
-			b.WriteByte('-')
-		}
-	}
-	res := strings.Trim(b.String(), "-")
-	if res == "" {
-		return "generic"
-	}
-	return res
 }

@@ -133,11 +133,7 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 		return nil, badRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z")
 	}
 
-	// Load spec pricing once per query (merging InstanceType.spec.referencePrice
-	// with fallback rules) so per-spec cost statistics stay consistent.
-	prices := s.loadEffectiveSpecPrices(ctx)
-
-	views := []clusterMeters{s.clusterMeters(ctx, p, s.cfg.ClusterName, ws, start, end, prices)}
+	views := []clusterMeters{s.clusterMeters(ctx, p, s.cfg.ClusterName, ws, start, end)}
 
 	out := &usageTotals{
 		Workspace:      ws,
@@ -155,20 +151,13 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 			continue
 		}
 		for _, t := range views[i].Totals {
-			metricKey := t.Metric + "\x00" + t.Currency
-			acc, ok := sum[metricKey]
+			acc, ok := sum[t.Metric]
 			if !ok {
-				acc = &metricTotal{Metric: t.Metric, Currency: t.Currency}
-				sum[metricKey] = acc
+				acc = &metricTotal{Metric: t.Metric}
+				sum[t.Metric] = acc
 			}
 			acc.Quantity = addDecimal(acc.Quantity, t.Quantity)
-			if t.Amount != "" {
-				acc.Amount = addDecimal(acc.Amount, t.Amount)
-			}
 			acc.Records += t.Records
-			if acc.Currency == "" {
-				acc.Currency = t.Currency
-			}
 		}
 		for _, sp := range views[i].ByInstanceType {
 			key := sp.InstanceType + "|" + sp.ResourcePool + "|" + sp.Metric
@@ -178,32 +167,18 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 					InstanceType: sp.InstanceType,
 					ResourcePool: sp.ResourcePool,
 					Metric:       sp.Metric,
-					UnitPrice:    sp.UnitPrice,
-					Currency:     sp.Currency,
 				}
 				bySpec[key] = acc
 			}
 			acc.Quantity = addDecimal(acc.Quantity, sp.Quantity)
-			if sp.Amount != "" {
-				acc.Amount = addDecimal(acc.Amount, sp.Amount)
-			}
 			acc.Records += sp.Records
-			if acc.UnitPrice == "" {
-				acc.UnitPrice = sp.UnitPrice
-			}
-			if acc.Currency == "" {
-				acc.Currency = sp.Currency
-			}
 		}
 	}
 	for _, t := range sum {
 		out.Totals = append(out.Totals, *t)
 	}
 	sort.Slice(out.Totals, func(i, j int) bool {
-		if out.Totals[i].Metric != out.Totals[j].Metric {
-			return out.Totals[i].Metric < out.Totals[j].Metric
-		}
-		return out.Totals[i].Currency < out.Totals[j].Currency
+		return out.Totals[i].Metric < out.Totals[j].Metric
 	})
 	for _, sp := range bySpec {
 		out.ByInstanceType = append(out.ByInstanceType, *sp)

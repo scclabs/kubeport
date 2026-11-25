@@ -25,13 +25,17 @@ import (
 )
 
 // EffectivePoolSpec returns a copy of pool.Spec with platform-managed defaults
-// applied, notably appending the dedicated workspace node taint when
+// applied, synthesizing a pool nodeSelector when AutoAllocate is set without an
+// explicit selector, and appending the dedicated workspace node taint when
 // ReservedForWorkspaces and NodeSelector are both non-empty.
 func EffectivePoolSpec(pool *workspacev1alpha1.ResourcePool) *workspacev1alpha1.ResourcePoolSpec {
 	if pool == nil {
 		return nil
 	}
 	out := pool.Spec.DeepCopy()
+	if out.AutoAllocate != nil && len(out.NodeSelector) == 0 {
+		out.NodeSelector = map[string]string{wellknown.LabelNodePool: pool.Name}
+	}
 	if len(out.ReservedForWorkspaces) > 0 && len(out.NodeSelector) > 0 {
 		hasDedicated := false
 		for _, t := range out.Taints {

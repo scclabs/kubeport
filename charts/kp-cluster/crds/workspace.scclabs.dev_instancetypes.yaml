@@ -60,12 +60,6 @@ spec:
             description: InstanceTypeSpec is the resource shape of one selectable
               flavor.
             properties:
-              billingFloorSeconds:
-                description: BillingFloorSeconds is the minimum billable duration
-                  of a workload.
-                format: int32
-                minimum: 0
-                type: integer
               cpu:
                 description: CPU is the requested CPU cores.
                 format: int32
@@ -116,50 +110,6 @@ spec:
                 description: RDMA requests one RDMA device via the rdma/hca extended
                   resource.
                 type: boolean
-              referencePrice:
-                description: |-
-                  ReferencePrice configures an optional reference unit price for internal
-                  usage statistics (/v1/metering). Raw physical metering outbox endpoints
-                  (/v1/metering/records) remain strictly pricing-free.
-                properties:
-                  currency:
-                    description: Currency is the ISO currency code (defaults to "CNY").
-                    type: string
-                  description:
-                    description: Description is an optional human-readable note.
-                    type: string
-                  metric:
-                    description: Metric is the metered unit (e.g. "gpu-hour", "cpu-hour").
-                    enum:
-                    - gpu-hour
-                    - cpu-hour
-                    - cpu-core-hour
-                    - memory-gib-hour
-                    - storage-gib-hour
-                    - network-gib
-                    - registry-gib
-                    - object-gib
-                    - sandbox-second
-                    - gateway-hour
-                    type: string
-                  poolOverrides:
-                    additionalProperties:
-                      type: string
-                    description: PoolOverrides optionally overrides UnitPrice for
-                      specific ResourcePools.
-                    type: object
-                  source:
-                    description: Source identifies the pricing origin (e.g. "volcengine-reference",
-                      "manual").
-                    type: string
-                  unitPrice:
-                    description: UnitPrice is a non-negative decimal string per unit
-                      (e.g. "32.00").
-                    type: string
-                required:
-                - metric
-                - unitPrice
-                type: object
               systemDiskGiB:
                 description: SystemDiskGiB is the persistent system disk size for
                   devboxes.

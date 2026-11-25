@@ -435,16 +435,6 @@ func TestInferRolloutStrategyAndNewPlatformCommands(t *testing.T) {
 	if err := mt.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("metering summary: %v", err)
 	}
-	pr := NewPricingCommand(runAttr)
-	pr.SetArgs([]string{"sync"})
-	if err := pr.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("pricing sync: %v", err)
-	}
-	us := NewUserCommand(runAttr)
-	us.SetArgs([]string{"disable", "carol"})
-	if err := us.ExecuteContext(t.Context()); err != nil {
-		t.Fatalf("user disable: %v", err)
-	}
 
 	agentAttr := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Agent: true, Output: "jsonl"}
 	db := NewDevboxCommand(agentAttr)
@@ -461,8 +451,6 @@ func TestInferRolloutStrategyAndNewPlatformCommands(t *testing.T) {
 	want := []string{
 		"POST /api/v1/networkaccesspolicies/p1:enable",
 		"GET /v1/workspaces/acme/metering",
-		"POST /v1/pricing?action=sync",
-		"POST /v1/users/carol:disable",
 		"GET /api/v1/devboxes/box-1/logs?follow=true&tailLines=200",
 	}
 	if len(calls) != len(want) {

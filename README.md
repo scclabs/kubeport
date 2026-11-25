@@ -1,27 +1,37 @@
 # KubePort — 云原生 AI 算力编排底座（极简无状态单集群架构）
 
-**KubePort** 是一套从计算机系统与大规模分布式调度**第一性原理**构建的云原生 AI 算力基础设施单仓（Modular Monorepo）。`kp-apiserver` 同时面向**私有化部署**（内置 Web 控制台、单一 `Workspace` 多租户治理、用户管理及按规格参考定价使用统计）与**对外 API 交付**（供上层公有云/商业产品无头对接，原始物理计量流水不含商业计费），坚持**极简无状态单集群交付与单一 `Workspace` 隔离模型**：
+**KubePort** 是一套从计算机系统与大规模分布式调度**第一性原理**构建的云原生 AI 算力基础设施底座。主仓库严格聚焦**极简、零外部数据库、开箱即用的单集群算力执行面与无状态 REST API Server（`kp-apiserver`）**：
 
-- **单一部署形态：单集群一体化部署（零外部数据库 · 零反向隧道）**——在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可开箱获得 **11 个零横向耦合的自治 Operator 执行引擎 + 无状态 REST API 服务与内嵌 Web 控制台（`kp-apiserver`）+ 基于 Ed25519 STS 离线验签的直连边缘数据面**；
-- **统一租户/项目原语：单一 `Workspace`**——每个 `Workspace` 对应一个 Kubernetes Namespace、RBAC 成员权限、资源池/存储池白名单、配额上限（含 `spec.quota.maxDedicatedGateways`）、工作空间网络出站与网关访问策略（`spec.network`）、Kueue 借用共享组（`spec.cohort`）以及上层商业元数据透传（`spec.externalLabels`）。
+- **单一部署形态：单集群一体化部署（零外部数据库 · 零反向隧道）**——在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster`（开启 `api.enabled=true`），即可开箱获得 **11 个零横向耦合的自治 Operator（共 32 个 CRD）+ 无状态 REST API Server（`kp-apiserver`）+ 内嵌零构建 Cluster & OpenAPI 3.1 Inspector（`/` & `/docs`）+ 基于 Ed25519 STS 离线验签的直连边缘数据面**；
+- **纯物理原语与声明式整机自动纳管**：单集群底座绝不内置商业钱包、定价表或用户库，专注提供确定性物理能力——包含声明式空闲整机自动纳管原语 **`ResourcePool.spec.autoAllocate`**（零运行中工作负载硬约束、`status.allocatedNodes`）、精确物理计量流水（`UsageRecord`，零单价/金额字段）、单一 **`Workspace`** 租户与网络安全隔离（`spec.network`、`spec.cohort`、`spec.externalLabels`、`:suspend` 保盘冻结），以及可选 **`--trusted-jwks-url` / `--trusted-jwt-issuer`** 外部 JWT 身份委派验签。
 
 ## 核心架构定位与唯一对外集成入口
 
-1. **双场景无状态单集群 API Server + 内嵌控制台（`kp-apiserver`，通过 `charts/kp-cluster` `api.enabled=true` 部署）**
-   - **私有化部署（内置 Web 控制台）**：支持两级平台权限——**平台管理员（`platform_admin`）**统一管理 `Workspace`、用户账号（`/v1/users`）、集群基础设施，并在「管理 → 用量与定价 → 实例规格与定价」统一维护 `InstanceType`（Operator 自动探测节点硬件切分、`isResourceSpec` 整机资源规格标记及主流公开云渠道参考单价一键同步 `/v1/pricing?action=sync`，含 Azure Retail Prices / RunPod / SkyPilot + 实时汇率，并将定价规则持久化至 `BillingRule` CRD）；**普通用户（`user`）**在授权 `Workspace` 内依 `owner`/`admin`/`member`/`viewer` RBAC 使用开发机、训练、推理、沙箱与存储服务，并通过 `/v1/metering` 查看按实例规格汇总的消耗与估算费用（`byInstanceType`）；
-   - **对外提供无头 REST API（供上层公有云产品对接）**：可通过 `--enable-console=false` 关闭控制台，对外暴露 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + OpenAPI 3.1（`GET /v1/openapi.json`）、15 分钟 Ed25519 STS 签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）、不透明业务标签透传（`externalLabels`）以及**不含定价字段的纯物理计量 Outbox（`/v1/metering/records`）**；
-   - **极简零外置依赖**：无需 PostgreSQL、Redis、Kafka、`ManagedCluster` CRD 或反向隧道；专注单集群开箱即用与标准 REST `/v1` 契约。
-2. **自治执行面与直连数据面（`charts/kp-cluster` 11 个模块 Operator）**
-   - 11 个 `*.scclabs.dev/v1alpha1` 模块化 Operator（共 33 个 CRD）负责算存编排与集群内零信任隔离（底层 `kube-apiserver` 不对外暴露）；
+1. **无状态单集群 REST API Server + 内置开发调试控制台（`kp-apiserver`，通过 `charts/kp-cluster` `api.enabled=true` 部署）**
+   - 统一对外暴露 Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON + **OpenAPI 3.1**（`GET /v1/openapi.json`），通过 per-caller `Impersonate-User`/`Impersonate-Group` 将鉴权彻底委托给集群 RBAC；
+   - 默认内嵌零构建单页 **Cluster & OpenAPI 3.1 Inspector**（`GET /` 与 `GET /docs`），供集群工程师在开发调试或私有单集群部署时免安装节点工具直接浏览实时集群库存、切换凭证与调试 `/v1/*` 接口（无头模式可通过 `--enable-console=false` 关闭）；
+   - 支持 API Key / OIDC / `--accounts-file` 以及对接上层控制面的 **Trusted JWKS Bearer JWT**（`--trusted-jwks-url` / `--trusted-jwt-issuer`）+ 15 分钟 Ed25519 STS 签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）和**零定价纯物理计量 Outbox（`/v1/metering` & `/v1/metering/records`）**。
+2. **自治执行面与直连数据面（`charts/kp-cluster` 11 个模块 Operator · 32 个 CRD）**
+   - 11 个 `*.scclabs.dev/v1alpha1` 模块化 Operator 负责算存编排与集群内零信任隔离（底层 `kube-apiserver` 不对外暴露）；
    - SSH、在线推理、流式文件与日志/指标大带宽流量直连集群边缘网关，旁路 API Server 零中转瓶颈。
+
+## 多集群商业控制面与 Web 控制台子项目（[`kubeport-cloud/`](./kubeport-cloud/README.md)）
+
+多集群聚合、完整商业计费系统与完整版 React 管理控制台已彻底解耦并独立沉淀为子项目 **[`kubeport-cloud/`](./kubeport-cloud/README.md)**（独立 Go Module：`github.com/scclabs/kubeport/kubeport-cloud`，基于 `chi/v5` + `Huma v2` + PostgreSQL，仅向下引入本仓库 `apis/` 契约并经 REST 对接单集群 `kp-apiserver`）：
+
+- **统一 IAM 与 Ed25519 JWKS 委派**：集中账号/API Key 管理，签发 60 秒委派 JWT 直通多个单集群 `kp-apiserver`（零反向隧道）；
+- **多集群聚合与透传代理**：集群注册与 `/v1/overview`、`/v1/inventory` 扇出聚合，`X-Kubeport-Cluster` 多集群透传代理；
+- **工作空间内嵌钱包 + 独立资源组采购**：`Workspace` 嵌入式主钱包与成员子钱包划拨（`:transfer`）、公开云行情定价与增量去重扣费、`ResourcePoolOrder` 按天包节点下单（联动单集群 `autoAllocate` 与实时 `sellableNodes` 库存校核）以及完整 **React Web 控制台（[`kubeport-cloud/web`](./kubeport-cloud/web)）**。
+
+> 详见子项目文档：[`kubeport-cloud/README.md`](./kubeport-cloud/README.md) · [`kubeport-cloud/docs/architecture.md`](./kubeport-cloud/docs/architecture.md) · [`kubeport-cloud/docs/api-and-reconciliation.md`](./kubeport-cloud/docs/api-and-reconciliation.md)
 
 ## 模块全景与演进成熟度
 
 | 模块分层 | 包含模块与 API Group (`v1alpha1`) | 核心基础设施原语概述 | 演进阶段 |
 | :--- | :--- | :--- | :--- |
-| **无状态 API Server 与客户端** | • **API Server 与控制台 (`apiserver/` · `/v1` & `/api/v1`)**<br>• **`kp-apiserver` / `web` / `kpctl`** | • 无状态单集群 REST API Server（零外置 DB / 零隧道）、per-caller RBAC 模拟、`/v1/auth/verify` 边缘转发鉴权、Ed25519 STS + `/.well-known/jwks.json`、24h 内存幂等缓存、内嵌 Web 控制台与 `kpctl` / MCP（支持多上下文 `kpctl config` 切换集群） | **当前主力交付 (Core)** |
+| **无状态 API Server 与客户端** | • **API Server (`apiserver/` · `/v1` & `/api/v1`)**<br>• **`kp-apiserver` / `kpctl`** | • 无状态单集群 REST API Server（零外置 DB / 零隧道）、Trusted JWKS JWT + RBAC 模拟、`/v1/auth/verify` 边缘转发鉴权、Ed25519 STS + `/.well-known/jwks.json`、24h 内存幂等缓存、内置零构建 `/` & `/docs` Inspector 与 `kpctl` / MCP | **当前主力交付 (Core)** |
 | **核心计算负载** | • **开发机 (`devbox.scclabs.dev`)**<br>• **训练任务 (`train.scclabs.dev`)**<br>• **推理服务 (`infer.scclabs.dev`)** | • **算存状态正交解耦**：`DevBox` 统一承载 CPU 与 GPU 实例规格，网络块盘持久化环境目录、挂起释放 100% 算力、安全跨节点与跨池改配<br>• **原子协同与快速止损**：`TrainJob` 标准无头服务 FQDN、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/run/plain_pods/) `PodGroup` 精确资源乘积成组准入、8 卡 RDMA 直通、`preemptible` Spot 抢占混部、坏节点排除续训、`TrainJobGroup` 串行/并行实验编排与 `BenchmarkSuite` 阶梯压测<br>• **冷启动保护与分片滚动升级**：`InferService` 30m `StartupProbe` 保护、可选 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片、优雅排空滚动升级（Rollout）与 Cron 定时缩零（`spec.schedule`） | **当前主力交付 (Core)** |
-| **配套底座服务** | • **工作空间 (`workspace.scclabs.dev`)**<br>• **存储管理 (`storage.scclabs.dev`)**<br>• **镜像船坞 (`image.scclabs.dev`)**<br>• **资产目录 (`catalog.scclabs.dev`)**<br>• **对外网关 (`gateway.scclabs.dev`)**<br>• **资源计量 (`metering.scclabs.dev`)** | • 单一 `Workspace` 隔离与 RBAC、`spec.network` 出入站与网关策略、同构硬件自动探测合成 `elastic-*` 池与 4 级 `PriorityClass`、离散节点可启动数 `Startable` 与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `spec.cohort` / LocalQueue 工作守恒队列<br>• 租户子目录隔离并行卷 `SharedVolume`、网络全闪 `CloudDisk`、DevBox 内置 GeeseFS Native Sidecar 直挂 `ObjectMount`、跨空间只读 `PublicData` 与 `kp-fileagent`<br>• 节点预热 `ClusterImage`、[Harbor](https://goharbor.io/) 声明式配额与末位标签级联 GC、五模 `ImageBuild` 与 `Catalog` 资产目录<br>• 共享/专属 `SSHGateway` & `HTTPGateway`、端口映射 `SSHRoute` + `pkg/sshacl` ACL、Gateway API 统一 `GatewayRoute`、`NetworkAccessPolicy`（`CiliumNetworkPolicy` + 元数据 SSRF 防护）；`metering.scclabs.dev` 的 `UsageRecord`/`BillingRule` 精确计量（含 `sandbox-second` 与 `gateway-hour`；外部可观测栈规划见 `docs/design/observability.md`） | **当前主力交付与规划配套 (Core)** |
+| **配套底座服务** | • **工作空间 (`workspace.scclabs.dev`)**<br>• **存储管理 (`storage.scclabs.dev`)**<br>• **镜像船坞 (`image.scclabs.dev`)**<br>• **资产目录 (`catalog.scclabs.dev`)**<br>• **对外网关 (`gateway.scclabs.dev`)**<br>• **资源计量 (`metering.scclabs.dev`)** | • 单一 `Workspace` 隔离与 RBAC、`spec.network` 出入站与网关策略、`ResourcePool.spec.autoAllocate` 空闲整机自动纳管与 `allocatedNodes` 回写、同构硬件探测合成 `elastic-*` 池与 4 级 `PriorityClass`、离散可启动数 `Startable` 与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `spec.cohort` / LocalQueue<br>• 租户子目录隔离并行卷 `SharedVolume`、网络全闪 `CloudDisk`、DevBox 内置 GeeseFS Native Sidecar 直挂 `ObjectMount`、跨空间只读 `PublicData` 与 `kp-fileagent`<br>• 节点预热 `ClusterImage`、[Harbor](https://goharbor.io/) 声明式配额与末位标签级联 GC、五模 `ImageBuild` 与 `Catalog` 资产目录<br>• 共享/专属 `SSHGateway` & `HTTPGateway`、端口映射 `SSHRoute` + `pkg/sshacl` ACL、Gateway API 统一 `GatewayRoute`、`NetworkAccessPolicy`（`CiliumNetworkPolicy` + 元数据 SSRF 防护）；`metering.scclabs.dev` 纯物理 `UsageRecord` 精确计量（含 `sandbox-second` 与 `gateway-hour`） | **当前主力交付与规划配套 (Core)** |
 | **实验前瞻功能** | • **强化学习 (`rl.scclabs.dev`)**<br>• **安全沙箱 (`sandbox.scclabs.dev`)** | • `RLJob`：解耦 Rollout + Sandbox Env + Trainer 三角色池、权重同步契约与抢占式执行（`preemptible`）<br>• `SandboxPool` / `SandboxClaim`：基于 [gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata](https://katacontainers.io/) 的常驻热池、CAS 百毫秒领用与用完即毁隔离 | **实验性提前设计 (Experimental)** |
 
 ## 快速开始

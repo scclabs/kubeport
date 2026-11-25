@@ -55,10 +55,6 @@ func (s *Server) Routes() server.Routes {
 		Metering:          s.MeteringHandler,
 
 		V1MeteringRecords:     s.V1MeteringRecordsHandler,
-		V1Users:               s.V1UsersHandler,
-		V1User:                s.V1UserHandler,
-		V1Pricing:             s.V1PricingHandler,
-		V1PricingItem:         s.V1PricingItemHandler,
 		V1WorkspaceMetering:   s.V1WorkspaceMeteringHandler,
 		V1WorkspaceCollection: s.V1WorkspaceCollectionHandler,
 		V1Collection:          s.V1CollectionHandler,

@@ -114,19 +114,6 @@ const (
 	// AnnotationManagedPoolTaints records the node taints managed per ResourcePool on a Node
 	// so shrinking or deleting a dedicated pool strips only its own taints cleanly.
 	AnnotationManagedPoolTaints = "workspace.scclabs.dev/managed-pool-taints"
-	// AnnotationPoolOrder names the ResourcePoolOrder that bought a generated
-	// ResourcePool. It is the back-reference the order controller uses to
-	// release exactly the pool it created.
-	AnnotationPoolOrder = "workspace.scclabs.dev/pool-order"
-	// AnnotationWalletApplied records the wallet entry IDs already applied and
-	// the balance each produced, as a JSON object. It is written in the same
-	// resourceVersion-checked update as spec.balance, which makes a retried
-	// debit or refund a no-op instead of a double charge.
-	AnnotationWalletApplied = "workspace.scclabs.dev/applied-wallet-entries"
-	// AnnotationOrderRefund freezes the amount a ResourcePoolOrder will refund.
-	// A retry after a crash must repay exactly what the first attempt decided,
-	// not re-price a prorated refund against a later clock.
-	AnnotationOrderRefund = "workspace.scclabs.dev/refund-amount"
 	// AnnotationSuspendReason records why a devbox / service was auto-suspended.
 	AnnotationSuspendReason = "kubeport.scclabs.dev/suspend-reason"
 	// AnnotationTTLExpiresAt holds the RFC3339 deadline enforced by the sandbox TTL reaper.
@@ -208,9 +195,6 @@ const (
 	FinalizerWorkspace = "workspace.scclabs.dev/finalizer"
 	// FinalizerResourcePool strips controller-managed dedicated taints from Nodes on pool deletion.
 	FinalizerResourcePool = "workspace.scclabs.dev/resourcepool-cleanup"
-	// FinalizerResourcePoolOrder releases reserved nodes and refunds before an
-	// order object disappears, so deletion can never strand paid capacity.
-	FinalizerResourcePoolOrder = "workspace.scclabs.dev/resourcepoolorder-cleanup"
 	// FinalizerImageBuild guards remote build execution until the image is committed.
 	FinalizerImageBuild = "image.scclabs.dev/finalizer"
 	// FinalizerStorage guards volume release / snapshot-taking on deletion.

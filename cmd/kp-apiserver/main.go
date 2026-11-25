@@ -46,8 +46,8 @@ func main() {
 		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", "KP_HUB_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
 		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "KP_HUB_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
 		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "KP_HUB_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
-		stateNamespace     = flag.String("state-namespace", envOr("KP_APISERVER_STATE_NAMESPACE", "POD_NAMESPACE", apiserver.DefaultStateNamespace), "Kubernetes namespace used to persist managed-user state Secrets")
-		pricingFeedURL     = flag.String("pricing-feed-url", envOr("KP_APISERVER_PRICING_FEED_URL", "", ""), "optional custom JSON feed URL for market reference pricing sync")
+		trustedJWKSURL     = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", "", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs (e.g. kubeport-cloud)")
+		trustedJWTIssuer   = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", "", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
 		debug              = flag.Bool("debug", false, "enable debug logging")
 	)
 	flag.Parse()
@@ -102,7 +102,6 @@ func main() {
 		ClusterDisplayName: *clusterDisplayName,
 		ClusterRegion:      *clusterRegion,
 		LocalConfig:        cfg,
-		StateNamespace:     *stateNamespace,
 		ListenAddr:         *listenAddr,
 		ConsoleDir:         *consoleDir,
 		DisableConsole:     !*enableConsole,
@@ -114,7 +113,8 @@ func main() {
 		STSSigningKey:      stsSigningKey,
 		BrandName:          *brandName,
 		CLIBinary:          *cliBinary,
-		PricingFeedURL:     *pricingFeedURL,
+		TrustedJWKSURL:     *trustedJWKSURL,
+		TrustedJWTIssuer:   *trustedJWTIssuer,
 	}, log)
 	if err != nil {
 		log.Error("unable to build apiserver", "err", err)

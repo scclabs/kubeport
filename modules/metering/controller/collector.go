@@ -315,13 +315,10 @@ func (c *Collector) settle(
 	// Extending an open record is the only change this collector ever makes
 	// to an existing object. Quantity is strictly monotonic so a transient
 	// disappearance of one pod or a single-pod finalizer settlement can never
-	// lower a number already published. Amount is cleared only when Quantity
-	// actually grows; UnitPrice is kept so the tariff that was in force when
-	// the window opened stays the one the extended window uses.
+	// lower a number already published.
 	patch := live.DeepCopy()
 	if quantityIncreased {
 		patch.Spec.Quantity = quantity
-		patch.Spec.Amount = ""
 	}
 	if windowAdvanced {
 		patch.Spec.WindowEnd = ptrTime(end)
@@ -331,7 +328,6 @@ func (c *Collector) settle(
 	}
 	live.Spec.Quantity = patch.Spec.Quantity
 	live.Spec.WindowEnd = patch.Spec.WindowEnd
-	live.Spec.Amount = patch.Spec.Amount
 	return nil
 }
 

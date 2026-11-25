@@ -130,6 +130,21 @@ func TestEffectivePoolSpecAddsDedicatedTaintAndToleration(t *testing.T) {
 	if len(tols) != 1 || tols[0].Key != wellknown.TaintDedicatedPool || tols[0].Value != "ws-pro-h800" || tols[0].Effect != corev1.TaintEffectNoSchedule {
 		t.Fatalf("expected dedicated toleration from PlacementFor, got %+v", tols)
 	}
+
+	autoPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "auto-pro-h800"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			AutoAllocate:          &workspacev1alpha1.ResourcePoolAutoAllocate{InstanceType: "gpu-h800-8x", NodeCount: 2},
+			ReservedForWorkspaces: []string{"ws-pro"},
+		},
+	}
+	autoEff := EffectivePoolSpec(autoPool)
+	if autoEff.NodeSelector[wellknown.LabelNodePool] != "auto-pro-h800" {
+		t.Fatalf("expected synthesized nodeSelector on AutoAllocate pool, got %+v", autoEff.NodeSelector)
+	}
+	if len(autoEff.Taints) != 1 || autoEff.Taints[0].Key != wellknown.TaintDedicatedPool {
+		t.Fatalf("expected dedicated taint on AutoAllocate pool, got %+v", autoEff.Taints)
+	}
 }
 
 func TestApplyWorkloadQoS(t *testing.T) {

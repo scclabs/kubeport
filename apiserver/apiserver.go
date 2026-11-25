@@ -14,7 +14,7 @@
 
 // Package apiserver implements KubePort's stateless single-cluster REST API
 // gateway, Ed25519 STS token issuer, in-memory capacity cache, and embedded
-// web console host.
+// Cluster & OpenAPI 3.1 Inspector.
 //
 // Two rules shape the design:
 //
@@ -33,13 +33,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/scclabs/kubeport/apiserver/api"
@@ -94,22 +92,20 @@ type Config struct {
 	// LocalConfig is the Kubernetes REST config of the single cluster served
 	// by this gateway. Required.
 	LocalConfig *rest.Config
-	// StateNamespace is the Kubernetes namespace where kp-apiserver persists
-	// cluster-backed state Secrets (such as managed users). Defaults to
-	// "kubeport-system".
-	StateNamespace string
 	// BrandName overrides the platform brand name reported by /v1/version.
 	// Empty defaults to "kubeport".
 	BrandName string
 	// CLIBinary overrides the CLI command name referenced in API error hints.
 	// Empty defaults to "kpctl".
 	CLIBinary string
-	// PricingFeedURL optionally points at an internal/enterprise JSON feed used by
-	// POST /v1/pricing?action=sync ahead of public cloud market channels.
-	PricingFeedURL string
+	// TrustedJWKSURL enables stateless verification of upstream control-plane
+	// Bearer JWTs (for example kubeport-cloud identity delegation).
+	TrustedJWKSURL string
+	// TrustedJWTIssuer constrains accepted delegated JWT `iss` claims when set.
+	TrustedJWTIssuer string
 }
 
-// Server is the running single-cluster REST API gateway and web-console host.
+// Server is the running single-cluster REST API gateway and inspector host.
 type Server struct {
 	cfg      Config
 	log      *slog.Logger
@@ -117,9 +113,6 @@ type Server struct {
 	sts      *sts.Issuer
 	idem     *idempotencyCache
 	loginLim *loginRateLimiter
-	users    *userStore
-	prices   *specPriceStore
-	market   *marketPricingClient
 
 	// localCfg is the cloned base REST config; every user request layers
 	// Impersonate-User/Group on top of a copy.
@@ -175,24 +168,16 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 		localCfg.Burst = 100
 	}
 
-	var users *userStore
-	if k8sClient, err := kubernetes.NewForConfig(localCfg); err == nil {
-		users = newUserStoreWithK8s(k8sClient, cfg.StateNamespace, log)
-	} else {
-		users = newUserStore()
-	}
-	prices := newSpecPriceStore()
-
-	// Fail closed: apiserver/auth refuses to build without a key store unless
-	// the operator said --allow-anonymous out loud.
+	// Fail closed: apiserver/auth refuses to build without an identity store
+	// unless the operator said --allow-anonymous out loud.
 	keys, err := auth.New(&auth.Options{
-		KeysFile:           cfg.KeysFile,
-		AccountsFile:       cfg.AccountsFile,
-		SessionSigningKey:  string(cfg.STSSigningKey),
-		AllowAnonymous:     cfg.AllowAnonymous,
-		OIDC:               cfg.OIDC,
-		AccountLookup:      users.lookupAccount,
-		HasDynamicAccounts: users.hasAny,
+		KeysFile:          cfg.KeysFile,
+		AccountsFile:      cfg.AccountsFile,
+		SessionSigningKey: string(cfg.STSSigningKey),
+		AllowAnonymous:    cfg.AllowAnonymous,
+		OIDC:              cfg.OIDC,
+		TrustedJWKSURL:    cfg.TrustedJWKSURL,
+		TrustedJWTIssuer:  cfg.TrustedJWTIssuer,
 	})
 	if err != nil {
 		return nil, err
@@ -210,9 +195,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 		sts:      stsIssuer,
 		idem:     newIdempotencyCache(),
 		loginLim: newLoginRateLimiter(defaultLoginRateLimit, defaultLoginRateWindow),
-		users:    users,
-		prices:   prices,
-		market:   newMarketPricingClient(cfg.PricingFeedURL),
 		localCfg: localCfg,
 		inv:      inventory.New(),
 		invGen:   map[string]uint64{},
@@ -231,7 +213,7 @@ func authPrincipalFromContext(ctx context.Context) (*identity.Principal, bool) {
 }
 
 // authenticate resolves the caller's principal from the Authorization header,
-// enforcing live managed-user disabled/role state and workspace membership.
+// enriching workspace membership from live Workspace.spec.members.
 func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 	if cached, ok := authPrincipalFromContext(r.Context()); ok {
 		return cached, nil
@@ -239,26 +221,6 @@ func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 	p, err := s.keys.Authenticate(r)
 	if err != nil {
 		return nil, err
-	}
-	if s.users != nil && p != nil {
-		var rec *UserRecord
-		if u, ok := s.users.get(p.QualifiedUser()); ok && u != nil {
-			rec = u
-		} else if p.KeyID == "" && !strings.Contains(p.User, "@") {
-			if u, ok := s.users.get(p.User); ok && u != nil {
-				rec = u
-			}
-		}
-		if rec != nil {
-			if rec.Disabled {
-				return nil, auth.ErrAccountDisabled
-			}
-			cp := *p
-			cp.Groups = deriveUserGroups(rec.Role, rec.Groups)
-			// Managed user workspace access is governed solely by live Workspace.spec.members.
-			cp.Workspaces = nil
-			p = &cp
-		}
 	}
 	return s.enrichPrincipalWorkspaces(r.Context(), p), nil
 }

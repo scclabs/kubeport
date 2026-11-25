@@ -30,26 +30,15 @@ rules:
   - apiGroups: [""]
     resources: ["users", "groups", "serviceaccounts"]
     verbs: ["impersonate"]
-  # Read-only capacity inventory and workspace metadata for
-  # inventory.Cache (/api/v1/inventory) and workspace lookup.
+  # Read-only capacity inventory, flavor specs, and workspace lookup for
+  # inventory.Cache (/api/v1/inventory) and workspace scoping.
   - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["resourcepools"]
+    resources: ["resourcepools", "instancetypes"]
     verbs: ["get", "list", "watch"]
   # Workspace admins can update allowed workspace settings (quotas, suspension, network) via kp-apiserver.
   - apiGroups: ["workspace.scclabs.dev"]
     resources: ["workspaces"]
     verbs: ["get", "list", "watch", "patch", "update"]
-  # Prepaid wallets, their ledger, and paid resource-group orders. The API
-  # server is the only writer on the /v1/workspaces/{ws}/wallet and
-  # /resourcePoolOrders paths; it authorizes the caller before touching these
-  # objects with its own identity.
-  - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["workspacewallets", "wallettransactions", "resourcepoolorders"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
-  # Public cloud market reference price sync on existing Operator-probed InstanceTypes (/v1/pricing?action=sync).
-  - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["instancetypes"]
-    verbs: ["get", "list", "watch", "update", "patch"]
   # Gateway and shared volume lookups used for tenant-filtered listing and authorization in kp-apiserver.
   - apiGroups: ["gateway.scclabs.dev"]
     resources: ["httpgateways", "sshgateways"]
@@ -73,41 +62,6 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ $apiName }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ $apiName }}
-    namespace: {{ .Release.Namespace }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $apiName }}-state
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
-    app.kubernetes.io/component: apiserver
-rules:
-  # Persist managed users across kp-apiserver restarts in Secret kp-managed-users.
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["kp-managed-users"]
-    verbs: ["get", "update"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $apiName }}-state
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
-    app.kubernetes.io/component: apiserver
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $apiName }}-state
 subjects:
   - kind: ServiceAccount
     name: {{ $apiName }}
@@ -153,7 +107,6 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --cluster-name={{ .Values.api.clusterName | default .Release.Name }}
-            - --state-namespace={{ .Release.Namespace }}
             {{- if .Values.api.displayName }}
             - --cluster-display-name={{ .Values.api.displayName }}
             {{- end }}
@@ -168,7 +121,13 @@ spec:
             {{- if .Values.api.accountsSecret }}
             - --accounts-file=/etc/kubeport/accounts/{{ .Values.api.accountsSecretKey }}
             {{- end }}
-            {{- if and (not .Values.api.keysSecret) (not .Values.api.accountsSecret) (not (and $oidc.issuer $oidc.clientId)) }}
+            {{- if .Values.api.trustedJwksUrl }}
+            - --trusted-jwks-url={{ .Values.api.trustedJwksUrl }}
+            {{- end }}
+            {{- if .Values.api.trustedJwtIssuer }}
+            - --trusted-jwt-issuer={{ .Values.api.trustedJwtIssuer }}
+            {{- end }}
+            {{- if and (not .Values.api.keysSecret) (not .Values.api.accountsSecret) (not .Values.api.trustedJwksUrl) (not (and $oidc.issuer $oidc.clientId)) }}
             - --allow-anonymous={{ .Values.api.allowAnonymous }}
             {{- end }}
             {{- if $oidc.issuer }}

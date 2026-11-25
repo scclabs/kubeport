@@ -22,18 +22,15 @@ import (
 )
 
 // Kinds reconciled by this module, in registration order.
-var Kinds = []string{"UsageRecord", "BillingRule"}
+var Kinds = []string{"UsageRecord"}
 
 // Register installs the metering controllers on mgr.
 func Register(mgr ctrl.Manager) error {
 	if err := (&UsageRecordReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("usagerecord controller: %w", err)
 	}
-	if err := (&BillingRuleReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("billingrule controller: %w", err)
-	}
-	// The collector is the producer the rest of the module consumes: without
-	// it there is no UsageRecord to price, so it starts with the reconcilers.
+	// The collector is the producer the rest of the module consumes; it
+	// emits physical UsageRecords for kubeport-cloud or external raters.
 	collector := &Collector{Client: mgr.GetClient()}
 	if err := collector.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("usage collector: %w", err)

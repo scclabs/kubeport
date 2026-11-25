@@ -19,15 +19,15 @@ graph TB
 ## 2. 第一道防线：API 网关鉴权、RBAC 模拟与边缘短效 STS
 
 1. **Fail-Closed 认证与最小权限 RBAC 模拟（`kp-apiserver`）**：
-   - API 网关默认 **Fail-Closed**：未配置 `--keys-file` / `--accounts-file` / OIDC 且未显式开启 `--allow-anonymous` 时拒绝启动；API Key（`kp_sk_...`）经恒定时间 SHA-256 哈希比对，自然人账号支持 bcrypt 口令登录与 OIDC PKCE 单点登录；
-   - **两级平台权限 + 单一权限真相源（Per-Caller Impersonation）**：身份模型仅保留 `PlatformAdmin`（集群平台管理员）与普通用户（按 `Workspace.spec.members` 角色 `owner`/`admin`/`member`/`viewer` 授权）。`kp-apiserver` 仅负责识别调用者身份（`*identity.Principal`），向本集群 `kube-apiserver` 转发请求时依据 `wellKnownUID`（若主体名已包含 `@` 则原样透传，否则拼接 `<user>@<keyID>` 或 `<user>@<workspace>`）设置 `Impersonate-User`，并附带 `Impersonate-Group: kubeport:relay, kp:workspace:<ws>`（仅平台管理员追加 `kp:platform-admin`），由 `modules/workspace` (`pkg/tenancy`) 生成的最小权限 RBAC 裁决具体读写权限。
+   - API 网关默认 **Fail-Closed**：未配置 `--keys-file` / `--accounts-file` / OIDC / `--trusted-jwks-url` 且未显式开启 `--allow-anonymous` 时拒绝启动；支持 API Key（`kp_sk_...` SHA-256 哈希比对）、`--accounts-file` 静态口令、OIDC PKCE 以及由上层 `kubeport-cloud` 经 **Trusted JWKS** 签发的短效 `EdDSA`/`RS256` JWT；
+   - **两级平台权限 + 单一权限真相源（Per-Caller Impersonation）**：身份模型仅保留 `PlatformAdmin`（集群平台管理员）与普通用户（按 `Workspace.spec.members` 角色 `owner`/`admin`/`member`/`viewer` 授权）。`kp-apiserver` 仅负责识别调用者身份（`*identity.Principal`），向本集群 `kube-apiserver` 转发请求时依据 `wellKnownUID` 设置 `Impersonate-User`，并附带 `Impersonate-Group: kubeport:relay, kp:workspace:<ws>`（仅平台管理员追加 `kp:platform-admin`），由 `modules/workspace` (`pkg/tenancy`) 生成的最小权限 RBAC 裁决具体读写权限。
 2. **边缘数据面鉴权（`/v1/auth/verify` 与 15 分钟 Ed25519 STS JWT）**：
    - 浏览器/API 客户端访问 `GatewayRoute`（`AuthModeWorkspaceMember`）暴露的推理服务或 `DevBox` 预览端口时，Envoy `SecurityPolicy` 经 `GET|POST /v1/auth/verify` 向 `kp-apiserver` 执行转发鉴权（校验持有凭证是否有效且具备目标 `workspace` 成员资格）；
    - 客户端接入 STS 保护的数据面通道前，可调用 `POST /v1/sts/token`（兼容别名 `POST /v1/iam:mintScopedToken`）签发 **15 分钟短效 Ed25519 STS JWT**，各边缘网关定期拉取 `GET /.well-known/jwks.json`（兼容 `/v1/.well-known/jwks.json`）完成离线验签。
 3. **底层 `kube-apiserver` 不对外暴露与服务端管理边界守卫**：
    - 算力集群的 Kubernetes API 与 `*.scclabs.dev` CRD **严禁向任何外部业务方或用户开放直接访问**（无 kubeconfig 分发与 `/k8s/*` 透传）；
    - 集群工作负载 Pod 禁用自动挂载控制面特权 Token，**严禁向任何工作空间成员授予直接创建原生 `Pod` / `PV` / `ResourceQuota` / `NetworkPolicy` / `CiliumNetworkPolicy` 的写权限**；
-   - `kp-apiserver` 对管理写操作执行显式服务端边界守卫：`POST /v1/users*` 与 `/v1/pricing*` 写操作以及创建/删除 `Workspace`、读写改写 `ResourcePool` 仅限 `platform_admin`（工作空间 `owner`/`admin` 可调用 `GET /v1/users` 获取脱敏用户列表，并通过 `POST /v1/apply` 经 `sanitizeWorkspaceUpdateForAdmin` 受限更新本空间成员/展示信息，绝不可自提配额、资源池或 `cohort`）；普通成员创建/删除 `SSHKey` 由 `enforceSSHKeyOwner` 锁定只能操作自身身份的公钥。
+   - `kp-apiserver` 对管理写操作执行显式服务端边界守卫：创建/删除 `Workspace`、写/改 `ResourcePool`（含 `autoAllocate`）与写入 `UsageRecord` 仅限 `platform_admin`（工作空间 `owner`/`admin` 可通过 `POST /v1/apply` 经 `sanitizeWorkspaceUpdateForAdmin` 受限更新本空间成员/展示信息，绝不可自提配额、资源池或 `cohort`）；普通成员创建/删除 `SSHKey` 由 `enforceSSHKeyOwner` 锁定只能操作自身身份的公钥；用户管理与商业钱包鉴权则由独立服务 `kubeport-cloud` 在上层统一强制执行。
 
 ## 3. 第二道防线：API 服务端约束、OpenAPI 校验与控制器边界守卫
 

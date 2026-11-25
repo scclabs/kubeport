@@ -38,7 +38,6 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/web/console"
 )
 
 // Routes is every endpoint the API server exposes, as data.
@@ -79,10 +78,6 @@ type Routes struct {
 
 	// Canonical Google AIP /v1 REST routes.
 	V1MeteringRecords     http.HandlerFunc
-	V1Users               http.HandlerFunc
-	V1User                http.HandlerFunc
-	V1Pricing             http.HandlerFunc
-	V1PricingItem         http.HandlerFunc
 	V1WorkspaceMetering   http.HandlerFunc
 	V1WorkspaceCollection http.HandlerFunc
 	V1Collection          http.HandlerFunc
@@ -215,20 +210,6 @@ func (s *Server) router() http.Handler {
 			r.Get("/metering/records", rt.V1MeteringRecords)
 		}
 
-		// User and spec pricing management.
-		if rt.V1Users != nil {
-			r.HandleFunc("/users", rt.V1Users)
-		}
-		if rt.V1User != nil {
-			r.HandleFunc("/users/{user}", rt.V1User)
-		}
-		if rt.V1Pricing != nil {
-			r.HandleFunc("/pricing", rt.V1Pricing)
-		}
-		if rt.V1PricingItem != nil {
-			r.HandleFunc("/pricing/{id}", rt.V1PricingItem)
-		}
-
 		// Workspace-scoped AIP collections and views.
 		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
 		if rt.V1WorkspaceMetering != nil {
@@ -284,18 +265,6 @@ func (s *Server) router() http.Handler {
 		// (ls, cat, put) changes the semantics of the same resource.
 		r.HandleFunc("/volumes/{volume}/fs/{action}", rt.ProxyVolumeFile)
 		r.Get("/metering", rt.Metering)
-		if rt.V1Users != nil {
-			r.HandleFunc("/users", rt.V1Users)
-		}
-		if rt.V1User != nil {
-			r.HandleFunc("/users/{user}", rt.V1User)
-		}
-		if rt.V1Pricing != nil {
-			r.HandleFunc("/pricing", rt.V1Pricing)
-		}
-		if rt.V1PricingItem != nil {
-			r.HandleFunc("/pricing/{id}", rt.V1PricingItem)
-		}
 
 		r.HandleFunc("/{kind}", rt.KindAPI)
 		r.HandleFunc("/{kind}/*", rt.KindAPI)
@@ -385,13 +354,12 @@ func (s *Server) serveConsole(r chi.Router) {
 	if s.routes.DisableConsole {
 		return
 	}
-	// An explicit --console-dir wins so a developer can iterate on the built
-	// bundle without re-linking the binary. Otherwise use the embedded copy,
-	// which is what a release image carries.
+	r.Get("/docs", serveInspectorDoc)
+	r.Get("/docs/", serveInspectorDoc)
+	// An explicit --console-dir wins so a developer can override assets without
+	// re-linking the binary. Otherwise fall back to the built-in zero-build
+	// Cluster & OpenAPI Inspector.
 	files, indexExists := s.consoleSource()
-	if files == nil {
-		return
-	}
 
 	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
 		p := req.URL.Path
@@ -399,38 +367,36 @@ func (s *Server) serveConsole(r chi.Router) {
 			api.WriteErr(w, api.NotFound("no such endpoint: "+p, ""), s.mapError)
 			return
 		}
-		// An asset request that misses must 404 rather than fall through to
-		// index.html: returning HTML for a missing .js file turns a build
-		// mistake into a blank page with no error in the console.
-		if filepath.Ext(p) != "" {
-			if _, err := fs.Stat(files, strings.TrimPrefix(filepath.Clean(p), "/")); err != nil {
-				http.NotFound(w, req)
+		if files != nil && indexExists {
+			// An asset request that misses must 404 rather than fall through to
+			// index.html: returning HTML for a missing .js file turns a build
+			// mistake into a blank page with no error in the console.
+			if filepath.Ext(p) != "" {
+				if _, err := fs.Stat(files, strings.TrimPrefix(filepath.Clean(p), "/")); err != nil {
+					http.NotFound(w, req)
+					return
+				}
+				http.FileServer(http.FS(files)).ServeHTTP(w, req)
 				return
 			}
+			req.URL.Path = "/"
 			http.FileServer(http.FS(files)).ServeHTTP(w, req)
 			return
 		}
-		if !indexExists {
-			api.WriteErr(w, &api.Error{Status: http.StatusNotFound, Code: "NO_CONSOLE",
-				Message: "the console is not built into this apiserver image",
-				Hint:    "build web/ with `npm run build` and the binary with `-tags console`"}, s.mapError)
+		if filepath.Ext(p) != "" && p != "/index.html" {
+			http.NotFound(w, req)
 			return
 		}
-		req.URL.Path = "/"
-		http.FileServer(http.FS(files)).ServeHTTP(w, req)
+		serveInspectorDoc(w, req)
 	})
 }
 
-// consoleSource picks the console to serve: a directory when configured, else
-// the embedded bundle.
+// consoleSource picks the UI directory when configured via --console-dir.
 func (s *Server) consoleSource() (fs.FS, bool) {
 	if s.routes.ConsoleDir != "" {
 		if _, err := os.Stat(filepath.Join(s.routes.ConsoleDir, "index.html")); err == nil {
 			return os.DirFS(s.routes.ConsoleDir), true
 		}
-	}
-	if embedded := console.FS(); embedded != nil {
-		return embedded, true
 	}
 	return nil, false
 }

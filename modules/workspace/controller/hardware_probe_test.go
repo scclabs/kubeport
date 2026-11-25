@@ -28,6 +28,7 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/pkg/nodealloc"
 )
 
 func TestSynthesizeInstanceTypesFromNodesMarksMaxAsResourceSpec(t *testing.T) {
@@ -61,12 +62,6 @@ func TestSynthesizeInstanceTypesFromNodesMarksMaxAsResourceSpec(t *testing.T) {
 			Memory:      "96Gi",
 			GPU:         &g1,
 			GPUType:     "NVIDIA-H20-96GB",
-			ReferencePrice: &workspacev1alpha1.InstanceTypeReferencePrice{
-				Metric:    "gpu-hour",
-				UnitPrice: "29.90",
-				Currency:  "CNY",
-				Source:    "manual",
-			},
 		},
 	}
 
@@ -86,7 +81,7 @@ func TestSynthesizeInstanceTypesFromNodesMarksMaxAsResourceSpec(t *testing.T) {
 	if err := fc.Get(t.Context(), client.ObjectKey{Name: "gpu-h20-1x"}, &got1x); err != nil {
 		t.Fatal(err)
 	}
-	if got1x.Spec.DisplayName != "Custom 1x H20" || got1x.Spec.ReferencePrice == nil || got1x.Spec.ReferencePrice.UnitPrice != "29.90" {
+	if got1x.Spec.DisplayName != "Custom 1x H20" || got1x.Spec.CPU != 12 {
 		t.Fatalf("manual InstanceType was overwritten: %+v", got1x.Spec)
 	}
 
@@ -275,7 +270,7 @@ func TestInstanceTypesUseAllocatableCPUAndMemory(t *testing.T) {
 			},
 		},
 	}
-	its := instanceTypesForNode(node)
+	its := nodealloc.InstanceTypesForNode(node)
 	var maxIT *workspacev1alpha1.InstanceType
 	for _, it := range its {
 		if it.Name == "gpu-h100-8x" {

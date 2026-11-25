@@ -1,11 +1,10 @@
 # KubePort 文档中心导航索引
 
-欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库（全套架构、部署、接口、运维、使用与子模块设计文档）。本项目基于计算机系统与大规模分布式调度的**第一性原理**构建，贯彻**“极简无状态单集群 + 单一 `Workspace` 隔离边界；同时服务私有化部署与上层公有云 API 对接”**的架构原则：
+欢迎查阅 **KubePort** 云原生 AI 算力底座技术文档库。本项目坚持**“极简单集群底座 (`./`) vs. 多集群商业控制面与控制台 (`../kubeport-cloud/`)”**的双层模块化演进原则：
 
-- **层 1 · 单集群底座与私有化交付（`charts/kp-cluster` + `api.enabled=true`）**：在单个 Kubernetes / K3s 算力集群内直接部署 11 个自治 Operator（共 33 个 CRD）与无状态 REST API Server（`kp-apiserver`），**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**即可开箱提供 `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、`/v1/auth/verify` 边缘转发鉴权、单一 `Workspace` 隔离与可选 Kueue `cohort` 资源借用、**用户管理（`/v1/users*`）**、**统一 `InstanceType` 实例规格/资源规格标记/参考定价（`isResourceSpec` + `spec.referencePrice`，Operator 自动探测节点硬件、`/v1/pricing?action=sync` 实时拉取主流公开云定价渠道 Azure Retail Prices / RunPod / SkyPilot + 实时汇率同步参考单价，并持久化为 `BillingRule` CRD）及使用情况成本统计（`/v1/metering`）**、不透明业务标签透传（`externalLabels`）、Workspace 欠费冻结（`:suspend`/`:freeze` 仅清零计算 Pod 保留存储）、标准化故障码（`diagnosisCode`）以及面向公有云的纯物理计量 Outbox 导出（`/v1/metering/records`）；
-- **层 2 · 商业产品业务层（独立于核心底座之外，只通过 `/v1` REST 对接）**：公有云主/子账号与分销组织树、商业钱包计费账单与欠费止损、以及面向公有云终端用户的 AI 训推门户体验，均作为独立上层业务系统按标准 `/v1` REST 契约对接 KubePort 单集群实例；本仓库另附公司基于 `https://ai.paratera.com` 建设自有 **AI 训推平台**的完整 **PRD 与可交互原型演示**供参考；
-- **内部算力执行面**：算力集群内的 Kubernetes Operator 套件与 `*.scclabs.dev/v1alpha1` CRD 作为自治执行引擎，由 `kp-apiserver` 经集群内 per-caller RBAC 模拟统一驱动，**不向用户或上层平台直接暴露底层 `kube-apiserver`**；
-- **计量与统计定价职责清晰**：`kp-apiserver` 提供**规格参考定价管理（`/v1/pricing`）**专门服务私有化场景下的**使用情况统计与成本估算（`/v1/metering`）**；而面向公有云对接的原始物理计量 Outbox 接口（`/v1/metering/records`、`/v1/workspaces/{ws}/meteringRecords`）严格保持零定价、纯物理客观消耗事实，不侵入商业钱包/套餐/发票策略。
+- **层 1 · 单集群底座 (`charts/kp-cluster` + 无状态 `kp-apiserver`，32 个 CRD)**：在单个 Kubernetes / K3s 算力集群内直接部署 11 个自治 Operator 与无状态 REST API Server（`kp-apiserver`），**零外部数据库、零中心联邦库、零反向隧道**即可提供 `/v1` & `/api/v1` REST API（OpenAPI 3.1）、内置零构建 **Cluster & OpenAPI Inspector**（`/` 与 `/docs`，便于单集群接口验证）、Trusted JWKS JWT 委派验签（`--trusted-jwks-url` / `--trusted-jwt-issuer`）、15 分钟 Ed25519 STS（`POST /v1/sts/token` + `/.well-known/jwks.json`）、`/v1/auth/verify` 边缘转发鉴权、单一 `Workspace` 隔离与可选 Kueue `cohort` 资源借用、`ResourcePool.spec.autoAllocate` 空闲整机自动纳管、`externalLabels` 透传、`:suspend` 保盘冻结，以及**零定价、纯物理的 `UsageRecord` 计量 Outbox**（`/v1/metering` & `/v1/metering/records`）；
+- **层 2 · 多集群商业控制面与 Web 控制台（独立子项目 [`kubeport-cloud/`](../kubeport-cloud/README.md)）**：多集群聚合与反向代理、统一账号/API Key/JWKS 身份签发、工作空间内嵌钱包与子钱包划拨、公开云参考定价、按天包节点 `ResourcePoolOrder`（联动单集群 `autoAllocate`）、增量去重扣费与完整 **React Web 控制台**均已独立拆分至 `kubeport-cloud/` 维护，仅通过标准 REST API + 60 秒 JWT 与下层单集群对接（公司自有 **AI 训推平台 PRD 与交互演示**亦归档于 [`kubeport-cloud/docs/product/`](../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md)）；
+- **内部算力执行面**：算力集群内的 Kubernetes Operator 套件与 `*.scclabs.dev/v1alpha1` CRD 作为自治执行引擎，由 `kp-apiserver` 经集群内 per-caller RBAC 模拟统一驱动，**不向用户或上层平台直接暴露底层 `kube-apiserver`**。
 
 ## 1. 按读者角色推荐阅读路线
 
@@ -17,8 +16,8 @@
   1. [多租户零信任安全模型与准入控制设计](./architecture/security-and-admission.md) $\rightarrow$ 2. [生产高可用运维、GPU 节点故障自愈与升级灾备指南](./deployment/production-operations-and-ha.md) $\rightarrow$ 3. [API Server 与客户端设计 (`apiserver` & `kpctl`)](./design/apiserver-and-clients.md)
 - **算法工程师与 AI Agent 开发者**：
   1. [端到端 AI 工作流快速上手](./user-guide/quickstart.md) $\rightarrow$ 2. [工作空间、算力池与队列](./user-guide/workspace-and-resources.md) $\rightarrow$ 3. [交互式开发机 (`DevBox`)](./user-guide/devbox.md) $\rightarrow$ 4. [分布式训练与压测](./user-guide/training.md) $\rightarrow$ 5. [推理服务部署与弹性伸缩](./user-guide/inference.md) $\rightarrow$ 6. [日志检索、GPU/LLM 监控与故障诊断](./user-guide/observability-and-diagnostics.md)
-- **产品经理与上层商业产品方案参考（`ai.paratera.com` AI 训推平台）**：
-  1. [并行智算云（`ai.paratera.com`）AI 训推平台 PRD](./product/paratera-ai-cloud-prd.md) $\rightarrow$ 2. [并行智算云 AI 训推平台可交互演示 (`paratera-ai-cloud-demo.html`)](./product/paratera-ai-cloud-demo.html)
+- **多集群商业控制面与控制台团队（[`kubeport-cloud/`](../kubeport-cloud/README.md)）**：
+  1. [`kubeport-cloud` 架构设计](../kubeport-cloud/docs/architecture.md) $\rightarrow$ 2. [Huma OpenAPI 接口与故障一致性模型](../kubeport-cloud/docs/api-and-reconciliation.md) $\rightarrow$ 3. [并行智算云 AI 训推平台 PRD](../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md) $\rightarrow$ 4. [可交互产品原型](../kubeport-cloud/docs/product/paratera-ai-cloud-demo.html)
 
 ## 2. 总体架构、安全与部署运维指南
 
@@ -51,13 +50,13 @@
 | **核心计算** | [分布式训练与压测设计 (`modules/train`)](./design/train.md) | 标准无头服务 FQDN 协商、Kueue `PodGroup` 成组准入与统一 `kube-scheduler` 混部、单点失败全组秒级止损与 `maxRetries` 整组续训、`TrainJobGroup` 与 `BenchmarkSuite` |
 | **核心计算** | [推理服务设计 (`modules/infer`)](./design/infer.md) | 兼容单机与 LeaderWorkerSet 多机显存分片推理、`StartupProbe` 冷启动保护、`preStop` 排空滚动升级与 Cron 定时缩零（双子服务 Canary / HPA 为保留演进契约） |
 | **配套底座** | [工作空间与算力池化设计 (`modules/workspace`)](./design/workspace.md) | 单一 `Workspace` 合并原 Tenant/Workspace 概念：池选择器防绕过、`spec.network` 与 `maxDedicatedGateways`、本地 `Startable` 投影与基于 `spec.cohort` 的 Kueue `v1beta1` 队列借用 |
-| **配套底座** | [资源组分级治理、弹性自动建池与抢占式混部设计 (`resource-group`)](./design/resource-group.md) | 专属包节点池（强制 `nodeSelector` + 自动独占污点 + 单一权威准入）、同构弹性池自动探测生成（`elastic-*`）、同池抢占式任务（`preemptible` + `kp-spot-opportunistic` + `reclaimWithinCohort`） |
+| **配套底座** | [资源组分级治理、`autoAllocate` 与抢占混部设计 (`resource-group`)](./design/resource-group.md) | 专属包节点池、`ResourcePool.spec.autoAllocate` 空闲整机自动纳管、同构弹性池自动生成（`elastic-*`）、抢占式任务（`kp-spot-opportunistic` + `reclaimWithinCohort`） |
 | **配套底座** | [存储管理设计 (`modules/storage`)](./design/storage.md) | 四类存储 CRD（`SharedVolume`/`CloudDisk`/`ObjectMount`/`PublicData`）建模：动态 PVC + `SubPath` 租户隔离、系统盘解耦及 DevBox GeeseFS Native Sidecar 直挂 |
 | **配套底座** | [镜像船坞与构建设计 (`modules/image`)](./design/image.md) | 主空间统一提交的五模 `ImageBuild`（`BuildKit`/`Snapshot`/`Import`/`Commit`/`BaseImageScript`）、集群级 `ImageRegistry` + 空间级 `ImageRepository`、Harbor 配额与级联 GC、节点预热 `ClusterImage` |
 | **配套底座** | [模型与数据集目录设计 (`modules/catalog`)](./design/catalog.md) | 不可变版本目录与校验字段、公共资产跨空间只读共享、物化条件追踪与防碎片调度 |
 | **配套底座** | [网络与对外服务网关设计 (`modules/gateway`)](./design/gateway-and-network.md) | 共享/专属 `SSHGateway` & `HTTPGateway`、端口映射 `SSHRoute` + `pkg/sshacl` ACL、七层 [Gateway API](https://gateway-api.sigs.k8s.io/) `GatewayRoute`（`/v1/auth/verify`）、`NetworkAccessPolicy` 与静态 `kp-fileagent` |
 | **配套底座** | [可观测性子模块与边缘查询网关设计 (`modules/observability`)](./design/observability.md) | 四维伴随式观测信号、持 15m Ed25519 STS 直连边缘 `kp-o11y-gateway`（离线验签 + AST 强注入命名空间，**规划设计**） |
-| **配套底座** | [资源计量与按规格定价统计设计 (`modules/metering`)](./design/metering.md) | 单集群本地不可变 `UsageRecord` 账本（覆盖 `gpu-hour`/`cpu-hour`/`storage-gib-hour`/`sandbox-second`/`gateway-hour` 与零 `float64`）、`kp-apiserver` 按规格参考定价（`/v1/pricing` 持久化于 `BillingRule`）与成本统计（`/v1/metering`），同时保持公有云原始物理流水零定价 |
-| **API Server 与客户端** | [API Server 与客户端设计 (`apiserver/` & `cli/`)](./design/apiserver-and-clients.md) | **私有化开箱控制台 + 对外 REST API**：无状态单集群 REST API Server（零 DB / 零隧道）、用户管理与规格定价统计、RBAC 模拟、Ed25519 STS、24h 内存幂等缓存、`kpctl`/MCP（多上下文切换） |
+| **配套底座** | [资源计量设计 (`modules/metering`)](./design/metering.md) | 单集群不可变物理 `UsageRecord` + `UsageRecordStatus`（覆盖 `gpu-hour`/`cpu-hour`/`storage-gib-hour`/`sandbox-second`/`gateway-hour` 与零 `float64`，严格零定价；商业定价与扣费由 [`kubeport-cloud`](../kubeport-cloud/README.md) 承担） |
+| **API Server 与客户端** | [API Server 与客户端设计 (`apiserver/` & `cli/`)](./design/apiserver-and-clients.md) | **零库无状态单集群网关 + 内置 Inspector**：Trusted JWKS + API Key/OIDC 认证、RBAC 模拟、Ed25519 STS、24h 内存幂等缓存、内置 `/` & `/docs` Inspector 及 `kpctl`/MCP（完整 React 控制台归属 [`kubeport-cloud`](../kubeport-cloud/README.md)） |
 | **实验前瞻** | [实验性：后训练强化学习架构设计 (`modules/rl`)](./design/experimental-rl.md) | Rollout + Sandbox Env + Trainer 三角色协同、权重同步契约、`preemptible` 抢占式混部与规划中的多角色联合准入防死锁 |
 | **实验前瞻** | [实验性：高密度安全沙箱架构设计 (`modules/sandbox`)](./design/experimental-sandbox.md) | gVisor/Kata 常驻温池、CAS 原子申领与用完即毁、`template-hash` 注解滚动刷新与规划中 `sandbox-agent` 守护演进 |

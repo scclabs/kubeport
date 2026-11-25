@@ -69,8 +69,9 @@ spec:
                 description: DisplayName is the console label.
                 type: string
               egressAllowlist:
-                description: EgressAllowlist is the DNS glob allowlist applied in
-                  egress-allowlist mode.
+                description: |-
+                  EgressAllowlist is the IP CIDR allowlist (and optional FQDN globs noted in
+                  status conditions when NetworkPolicy cannot enforce DNS globs).
                 items:
                   type: string
                 type: array
@@ -202,6 +203,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               observedGeneration:
                 format: int64
                 type: integer

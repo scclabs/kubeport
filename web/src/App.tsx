@@ -125,7 +125,7 @@ export function App({ route }: { route: Route }) {
   const loadTelemetry = useCallback(async () => {
     const [ovRes, poolsRes] = await Promise.allSettled([
       getOverview(),
-      listFull("resourcepools"),
+      listFull("resourcepools", workspace || undefined),
     ]);
     let podsRunning: number | undefined;
     let podsTotal: number | undefined;
@@ -155,7 +155,7 @@ export function App({ route }: { route: Route }) {
       nodes: poolCount !== undefined ? nodes : undefined,
       poolCount,
     });
-  }, []);
+  }, [workspace]);
 
   const load = useCallback(async () => {
     const hadKey = Boolean(storedKey());
@@ -286,9 +286,12 @@ export function App({ route }: { route: Route }) {
 
   const setWorkspace = useCallback(
     (next: string) => {
-      storeWorkspace(next);
-      if (route.view === "resource" || route.view === "overview" || route.view === "metering") {
-        navigate({ ...route, workspace: next || undefined });
+      const trimmed = next.trim();
+      storeWorkspace(trimmed);
+      if (route.view === "workspace") {
+        navigate({ view: "workspace", workspace: trimmed || undefined });
+      } else if (route.view !== "settings") {
+        navigate({ ...route, workspace: trimmed || undefined });
       }
     },
     [route],
@@ -335,14 +338,19 @@ export function App({ route }: { route: Route }) {
           workspaces: verified.workspaces,
           invalid: false,
         });
+        if (resolvedRole !== "platform_admin") {
+          storeWorkspace(verified.workspaces?.[0] ?? "");
+        }
         storeKey(account.token);
         notify(t("auth.switchedToast", { principal: account.principal }), "info");
         if (route.view === "users" && resolvedRole !== "platform_admin") {
           navigate({ view: "overview" });
+        } else if (route.workspace) {
+          navigate({ ...route, workspace: undefined });
         }
       });
     },
-    [route.view, t],
+    [route, t],
   );
 
   const fleet: Fleet = useMemo(
@@ -640,13 +648,7 @@ function Sidebar({
   useEffect(() => setWsDraft(workspace), [workspace]);
 
   const applyWorkspace = (value: string) => {
-    const trimmed = value.trim();
-    setWorkspace(trimmed);
-    if (route.view === "workspace") {
-      navigate({ view: "workspace", workspace: trimmed || undefined });
-    } else if (trimmed) {
-      navigate({ ...route, workspace: trimmed });
-    }
+    setWorkspace(value);
   };
 
   const tabUrl = (tab: string) =>
@@ -806,16 +808,23 @@ function Sidebar({
           <div className="nav-group">
             {renderGroupTitle("compute")}
             <div className="nav-group-items">
-              {computeTabs.map((id) => (
-                <SidebarLink
-                  key={id}
-                  id={id}
-                  label={tRes(id, id)}
-                  hrefUrl={tabUrl(id)}
-                  active={activeTab === id}
-                  collapsed={collapsed}
-                />
-              ))}
+              {computeTabs.map((id) => {
+                const isTrainFamily =
+                  id === "trainjobs" &&
+                  (activeTab === "trainjobs" ||
+                    activeTab === "trainjobgroups" ||
+                    activeTab === "benchmarksuites");
+                return (
+                  <SidebarLink
+                    key={id}
+                    id={id}
+                    label={tRes(id, id)}
+                    hrefUrl={tabUrl(id)}
+                    active={activeTab === id || isTrainFamily}
+                    collapsed={collapsed}
+                  />
+                );
+              })}
             </div>
           </div>
         ) : null}
@@ -878,7 +887,7 @@ function Sidebar({
             {renderGroupTitle("network")}
             <div className="nav-group-items">
               {groupLink("gateway")}
-              {groupLink("ingress")}
+              {groupLink("httpgateway")}
               <SidebarLink
                 id="networkaccesspolicies"
                 label={tRes("networkaccesspolicies", "Network Access Lists")}
@@ -914,7 +923,11 @@ function Sidebar({
               id="metering"
               label={t("nav.metering")}
               hrefUrl={href({ view: "metering", workspace: scopedWs })}
-              active={route.view === "metering" || activeTab === "usagerecords"}
+              active={
+                route.view === "metering" ||
+                activeTab === "usagerecords" ||
+                activeTab === "billingrules"
+              }
               collapsed={collapsed}
             />
             <SidebarLink

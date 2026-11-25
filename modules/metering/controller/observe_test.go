@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	meteringv1alpha1 "github.com/scclabs/kubeport/apis/metering/v1alpha1"
 	sandboxv1alpha1 "github.com/scclabs/kubeport/apis/sandbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -263,5 +264,119 @@ func TestClaimObservation(t *testing.T) {
 		if o := claimObservation(c, sampleTime); !o.Subject.Empty() {
 			t.Fatalf("%s claim billed: %+v", phase, o)
 		}
+	}
+}
+
+func TestDedicatedGatewayObservations(t *testing.T) {
+	// Shared gateways are never billed.
+	sharedHTTP := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", CreationTimestamp: metav1.NewTime(sampleTime.Add(-time.Hour))},
+		Spec:       gatewayv1alpha1.HTTPGatewaySpec{TenancyMode: gatewayv1alpha1.TenancyModeShared, GatewayClassName: "eg"},
+		Status:     gatewayv1alpha1.HTTPGatewayStatus{Phase: wellknown.PhaseRunning},
+	}
+	if o := httpGatewayObservation(sharedHTTP, sampleTime); !o.Subject.Empty() {
+		t.Fatalf("shared HTTPGateway must not be billed: %+v", o)
+	}
+	sharedSSH := &gatewayv1alpha1.SSHGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", CreationTimestamp: metav1.NewTime(sampleTime.Add(-time.Hour))},
+		Spec:       gatewayv1alpha1.SSHGatewaySpec{TenancyMode: gatewayv1alpha1.TenancyModeShared, Host: "ssh.example.com"},
+		Status:     gatewayv1alpha1.SSHGatewayStatus{Phase: wellknown.PhaseRunning},
+	}
+	if o := sshGatewayObservation(sharedSSH, sampleTime); !o.Subject.Empty() {
+		t.Fatalf("shared SSHGateway must not be billed: %+v", o)
+	}
+
+	// Dedicated Running gateways emit gateway-hour records with tier & externalLabels.
+	dedHTTP := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme-http", CreationTimestamp: metav1.NewTime(sampleTime.Add(-2 * time.Hour))},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			TenancyMode:      gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:        "acme",
+			Tier:             "dedicated-http-pro",
+			BillingMode:      wellknown.BillingElastic,
+			GatewayClassName: "eg",
+			ExternalLabels:   map[string]string{"order_id": "ord-123"},
+		},
+		Status: gatewayv1alpha1.HTTPGatewayStatus{Phase: wellknown.PhaseRunning},
+	}
+	ho := httpGatewayObservation(dedHTTP, sampleTime)
+	if ho.Metric != meteringv1alpha1.MetricGatewayHour ||
+		ho.Subject.Workspace != "acme" ||
+		ho.Subject.Kind != "HTTPGateway" ||
+		ho.Subject.InstanceType != "dedicated-http-pro" ||
+		ho.Subject.BillingMode != wellknown.BillingElastic ||
+		ho.Subject.ExternalLabels["order_id"] != "ord-123" ||
+		len(ho.Intervals) != 1 || ho.Intervals[0].Units != 1 {
+		t.Fatalf("unexpected dedicated HTTPGateway observation: %+v", ho)
+	}
+
+	dedSSH := &gatewayv1alpha1.SSHGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme-ssh", CreationTimestamp: metav1.NewTime(sampleTime.Add(-time.Hour))},
+		Spec: gatewayv1alpha1.SSHGatewaySpec{
+			TenancyMode: gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:   "acme",
+			Host:        "ssh.acme.example.com",
+		},
+		Status: gatewayv1alpha1.SSHGatewayStatus{Phase: wellknown.PhaseRunning},
+	}
+	so := sshGatewayObservation(dedSSH, sampleTime)
+	if so.Metric != meteringv1alpha1.MetricGatewayHour ||
+		so.Subject.Workspace != "acme" ||
+		so.Subject.Kind != "SSHGateway" ||
+		so.Subject.InstanceType != "dedicated-ssh" ||
+		so.Subject.BillingMode != wellknown.BillingSubscription {
+		t.Fatalf("unexpected dedicated SSHGateway observation: %+v", so)
+	}
+
+	// Pending dedicated gateway is not billed yet.
+	pendingSSH := dedSSH.DeepCopy()
+	pendingSSH.Status.Phase = wellknown.PhasePending
+	if o := sshGatewayObservation(pendingSSH, sampleTime); !o.Subject.Empty() {
+		t.Fatalf("pending dedicated SSHGateway must not be billed: %+v", o)
+	}
+}
+
+func TestStorageAndGatewayObservationHardening(t *testing.T) {
+	// Projected shared & public PVCs and kubeport-system PVCs must not bill tenants.
+	for _, name := range []string{"kp-sharedvolume-datasets", "kp-publicdata-imagenet"} {
+		pvc := boundPVC("acme", "500Gi")
+		pvc.Name = name
+		if o := storageObservation(pvc, sampleTime); !o.Subject.Empty() {
+			t.Fatalf("projected shared/public PVC %s billed tenant: %+v", name, o)
+		}
+	}
+	sysPVC := boundPVC(wellknown.SystemNamespace, "50Gi")
+	if o := storageObservation(sysPVC, sampleTime); !o.Subject.Empty() {
+		t.Fatalf("kubeport-system PVC must not bill: %+v", o)
+	}
+	spoofPVC := boundPVC("acme", "100Gi")
+	spoofPVC.Namespace = "evil-ns"
+	if o := storageObservation(spoofPVC, sampleTime); !o.Subject.Empty() {
+		t.Fatalf("cross-namespace workspace-labeled PVC must not bill: %+v", o)
+	}
+
+	// Gateway billing starts at Ready/Programmed transition time, not CreationTimestamp.
+	readyAt := sampleTime.Add(-20 * time.Minute)
+	dedHTTP := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "acme-http",
+			CreationTimestamp: metav1.NewTime(sampleTime.Add(-2 * time.Hour)),
+		},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			TenancyMode: gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:   "acme",
+		},
+		Status: gatewayv1alpha1.HTTPGatewayStatus{
+			Phase: wellknown.PhaseRunning,
+			Conditions: []metav1.Condition{{
+				Type:               "Programmed",
+				Status:             metav1.ConditionTrue,
+				LastTransitionTime: metav1.NewTime(readyAt),
+			}},
+		},
+	}
+	ho := httpGatewayObservation(dedHTTP, sampleTime)
+	if len(ho.Intervals) != 1 || !ho.Intervals[0].Start.Equal(readyAt) {
+		t.Fatalf("expected gateway billing start at %s, got %+v", readyAt, ho.Intervals)
 	}
 }

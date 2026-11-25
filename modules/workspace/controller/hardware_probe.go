@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -55,15 +56,20 @@ func (r *NodeHardwareProbeReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err := r.Get(ctx, req.NamespacedName, &node); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	ensurePlatformPriorityClasses(ctx, r.Client)
-	ensureHardwareInstanceTypes(ctx, r.Client, []*corev1.Node{&node})
-	ensureAutoElasticPoolForNode(ctx, r.Client, &node)
+	err := errors.Join(
+		ensurePlatformPriorityClasses(ctx, r.Client),
+		ensureHardwareInstanceTypes(ctx, r.Client, []*corev1.Node{&node}),
+		ensureAutoElasticPoolForNode(ctx, r.Client, &node),
+	)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 
-func ensurePlatformPriorityClasses(ctx context.Context, c client.Client) {
-	if _, _, err := c.Scheme().ObjectKinds(&schedulingv1.PriorityClass{}); err != nil {
-		return
+func ensurePlatformPriorityClasses(ctx context.Context, c client.Client) error {
+	if !c.Scheme().Recognizes(schedulingv1.SchemeGroupVersion.WithKind("PriorityClass")) {
+		return nil
 	}
 	never := corev1.PreemptNever
 	lower := corev1.PreemptLowerPriority
@@ -93,31 +99,41 @@ func ensurePlatformPriorityClasses(ctx context.Context, c client.Client) {
 			Description:      "Opportunistic preemptible priority for Spot batch jobs; yields to all regular workloads and never preempts others.",
 		},
 	}
+	var errs []error
 	for i := range classes {
 		var existing schedulingv1.PriorityClass
 		err := c.Get(ctx, client.ObjectKey{Name: classes[i].Name}, &existing)
-		if err == nil || !apierrors.IsNotFound(err) {
+		if err == nil {
 			continue
 		}
-		_ = c.Create(ctx, &classes[i])
+		if !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("get priorityclass %s: %w", classes[i].Name, err))
+			continue
+		}
+		if err := c.Create(ctx, &classes[i]); err != nil && !apierrors.IsAlreadyExists(err) {
+			errs = append(errs, fmt.Errorf("create priorityclass %s: %w", classes[i].Name, err))
+		}
 	}
+	return errors.Join(errs...)
 }
 
-func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *corev1.Node) {
+func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *corev1.Node) error {
 	if node == nil {
-		return
+		return nil
 	}
 	var pools workspacev1alpha1.ResourcePoolList
 	if err := c.List(ctx, &pools); err != nil {
-		return
+		return fmt.Errorf("list resourcepools: %w", err)
 	}
 	if !isNodeEligibleForAutoPool(node, pools.Items) {
 		if node.Labels[wellknown.LabelAutoPool] != "" {
 			orig := node.DeepCopy()
 			delete(node.Labels, wellknown.LabelAutoPool)
-			_ = c.Patch(ctx, node, client.MergeFrom(orig))
+			if err := c.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
+				return fmt.Errorf("remove auto-pool label from node %s: %w", node.Name, err)
+			}
 		}
-		return
+		return nil
 	}
 
 	poolName, displayName, rdma := autoElasticPoolIdentity(node)
@@ -128,7 +144,7 @@ func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *co
 		}
 		node.Labels[wellknown.LabelAutoPool] = poolName
 		if err := c.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
-			return
+			return fmt.Errorf("label node %s for auto pool %s: %w", node.Name, poolName, err)
 		}
 	}
 
@@ -157,11 +173,16 @@ func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *co
 				InstanceTypes: sliceNames,
 			},
 		}
-		_ = c.Create(ctx, rp)
-		return
+		if err := c.Create(ctx, rp); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create auto resourcepool %s: %w", poolName, err)
+		}
+		return nil
 	}
-	if err != nil || existing.Annotations[wellknown.AnnotationAutoManaged] != "true" {
-		return
+	if err != nil {
+		return fmt.Errorf("get auto resourcepool %s: %w", poolName, err)
+	}
+	if existing.Annotations[wellknown.AnnotationAutoManaged] != "true" {
+		return nil
 	}
 
 	base := existing.DeepCopy()
@@ -173,8 +194,11 @@ func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *co
 		}
 	}
 	if changed {
-		_ = c.Patch(ctx, &existing, client.MergeFrom(base))
+		if err := c.Patch(ctx, &existing, client.MergeFrom(base)); err != nil {
+			return fmt.Errorf("patch auto resourcepool %s: %w", poolName, err)
+		}
 	}
+	return nil
 }
 
 func isNodeEligibleForAutoPool(node *corev1.Node, pools []workspacev1alpha1.ResourcePool) bool {
@@ -255,8 +279,9 @@ func nodeHasRDMA(node *corev1.Node) bool {
 // creates missing sliced InstanceType CRDs (marking the whole-node maximum
 // flavor with IsResourceSpec=true). Existing InstanceTypes are never
 // overwritten so manual administrator adjustments are always preserved.
-func ensureHardwareInstanceTypes(ctx context.Context, c client.Client, nodes []*corev1.Node) {
+func ensureHardwareInstanceTypes(ctx context.Context, c client.Client, nodes []*corev1.Node) error {
 	candidates := synthesizeInstanceTypesFromNodes(nodes)
+	var errs []error
 	for _, it := range candidates {
 		var existing workspacev1alpha1.InstanceType
 		err := c.Get(ctx, client.ObjectKey{Name: it.Name}, &existing)
@@ -264,14 +289,18 @@ func ensureHardwareInstanceTypes(ctx context.Context, c client.Client, nodes []*
 			continue
 		}
 		if !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("get instancetype %s: %w", it.Name, err))
 			continue
 		}
-		_ = c.Create(ctx, it)
+		if err := c.Create(ctx, it); err != nil && !apierrors.IsAlreadyExists(err) {
+			errs = append(errs, fmt.Errorf("create instancetype %s: %w", it.Name, err))
+		}
 	}
+	return errors.Join(errs...)
 }
 
-func (r *ResourcePoolReconciler) ensureHardwareInstanceTypes(ctx context.Context, nodes []*corev1.Node) {
-	ensureHardwareInstanceTypes(ctx, r.Client, nodes)
+func (r *ResourcePoolReconciler) ensureHardwareInstanceTypes(ctx context.Context, nodes []*corev1.Node) error {
+	return ensureHardwareInstanceTypes(ctx, r.Client, nodes)
 }
 
 // synthesizeInstanceTypesFromNodes derives standard sliced InstanceType specs
@@ -293,18 +322,31 @@ func synthesizeInstanceTypesFromNodes(nodes []*corev1.Node) []*workspacev1alpha1
 	for _, it := range byName {
 		out = append(out, it)
 	}
+	slices.SortFunc(out, func(a, b *workspacev1alpha1.InstanceType) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return out
+}
+
+func nodeResourceQuantity(node *corev1.Node, name corev1.ResourceName) int64 {
+	if q, ok := node.Status.Allocatable[name]; ok && q.Value() > 0 {
+		return q.Value()
+	}
+	if q, ok := node.Status.Capacity[name]; ok && q.Value() > 0 {
+		return q.Value()
+	}
+	return 0
 }
 
 func instanceTypesForNode(node *corev1.Node) []*workspacev1alpha1.InstanceType {
 	if node == nil {
 		return nil
 	}
-	cpuCores := int32(node.Status.Capacity.Cpu().Value())
+	cpuCores := int32(nodeResourceQuantity(node, corev1.ResourceCPU))
 	if cpuCores < 1 {
 		cpuCores = 1
 	}
-	memGiB := int32(node.Status.Capacity.Memory().Value() / (1 << 30))
+	memGiB := int32(nodeResourceQuantity(node, corev1.ResourceMemory) / (1 << 30))
 	if memGiB < 1 {
 		memGiB = 1
 	}

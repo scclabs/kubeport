@@ -224,3 +224,48 @@ func TestImageBuildTerminalAndTenantIsolation(t *testing.T) {
 		t.Fatalf("Phase = %q, want Failed", got.Status.Phase)
 	}
 }
+
+func TestImageRepositoryMirrorsPullSecretToBuildNamespaceAndClusterImageDaemonSetReady(t *testing.T) {
+	s := imageTestScheme(t)
+	reg := &imagev1alpha1.ImageRegistry{
+		ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultImageRegistryName},
+		Spec:       imagev1alpha1.ImageRegistrySpec{Host: "harbor.example.com"},
+	}
+	repo := &imagev1alpha1.ImageRepository{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme-repo", Namespace: "acme"},
+		Spec:       imagev1alpha1.ImageRepositorySpec{Workspace: "acme", QuotaGiB: 10},
+	}
+	img := &imagev1alpha1.ClusterImage{
+		ObjectMeta: metav1.ObjectMeta{Name: "cuda12"},
+		Spec: imagev1alpha1.ClusterImageSpec{
+			Image:  "registry.example.com/cuda:12",
+			Warmup: imagev1alpha1.ImageWarmupSpec{Enabled: true},
+		},
+	}
+	ds := buildWarmDaemonSet(img)
+	ds.Status.DesiredNumberScheduled = 3
+	ds.Status.NumberReady = 3
+
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(repo, img).WithObjects(reg, repo, img, ds).Build()
+	rr := &ImageRepositoryReconciler{
+		Client: c,
+		Harbor: &fakeHarbor{user: "robot$acme+puller", pass: "tok-123"},
+	}
+	if _, err := rr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)}); err != nil {
+		t.Fatalf("ImageRepository Reconcile: %v", err)
+	}
+	var buildSec corev1.Secret
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: wellknown.BuildNamespace("acme"), Name: wellknown.ImagePullSecretName}, &buildSec); err != nil {
+		t.Fatalf("expected pull secret mirrored into build namespace: %v", err)
+	}
+
+	cr := &ClusterImageReconciler{Client: c}
+	if _, err := cr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(img)}); err != nil {
+		t.Fatalf("ClusterImage Reconcile: %v", err)
+	}
+	var gotImg imagev1alpha1.ClusterImage
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(img), &gotImg)
+	if gotImg.Status.Phase != wellknown.PhaseRunning || gotImg.Status.WarmNodes != 3 || gotImg.Status.TotalNodes != 3 {
+		t.Fatalf("ClusterImage status = %+v, want Running 3/3 from DaemonSet status", gotImg.Status)
+	}
+}

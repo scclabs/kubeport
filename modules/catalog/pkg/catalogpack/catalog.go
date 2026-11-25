@@ -170,14 +170,18 @@ func ClaimFor(name, namespace, claimName, size, storageClass string) *corev1.Per
 	if err != nil || q.Sign() <= 0 {
 		q = resource.MustParse("100Gi")
 	}
+	labels := map[string]string{
+		"app.kubernetes.io/managed-by":  "kubeport",
+		"kubeport.scclabs.dev/artifact": name,
+	}
+	if namespace != "" && namespace != wellknown.SystemNamespace {
+		labels[wellknown.LabelWorkspace] = namespace
+	}
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      claimName,
 			Namespace: namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by":  "kubeport",
-				"kubeport.scclabs.dev/artifact": name,
-			},
+			Labels:    labels,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},

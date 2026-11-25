@@ -196,7 +196,8 @@ func QuantityInWindow(metric meteringv1alpha1.UsageMetric, obs []Observation, wi
 	case meteringv1alpha1.MetricRegistryGiB, meteringv1alpha1.MetricObjectGiB:
 		return formatRat(new(big.Rat).SetInt64(GaugeInWindow(obs, windowStart, windowEnd))), nil
 	case meteringv1alpha1.MetricGPUHour, meteringv1alpha1.MetricCPUHour,
-		meteringv1alpha1.MetricStorageGiBHour, meteringv1alpha1.MetricSandboxSecond:
+		meteringv1alpha1.MetricStorageGiBHour, meteringv1alpha1.MetricSandboxSecond,
+		meteringv1alpha1.MetricGatewayHour:
 	default:
 		return "", unknownMetric(metric)
 	}

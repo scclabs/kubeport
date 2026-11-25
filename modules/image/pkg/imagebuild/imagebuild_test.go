@@ -46,8 +46,16 @@ func TestProjectNameIsDerivedFromWorkspace(t *testing.T) {
 		t.Fatalf("ProjectName = %q", got)
 	}
 	repo.Spec.Project = "Explicit"
-	if got := ProjectName(repo); got != "explicit" {
-		t.Fatalf("explicit ProjectName = %q", got)
+	if got := ProjectName(repo); got != "acme-ml-explicit" {
+		t.Fatalf("explicit ProjectName = %q, want acme-ml-explicit", got)
+	}
+	// Cross-tenant collision guard: another workspace asking for the same project
+	// name (or even targeting Acme_ML) gets its own workspace prefix.
+	other := &imagev1alpha1.ImageRepository{
+		Spec: imagev1alpha1.ImageRepositorySpec{Workspace: "Other_WS", Project: "acme-ml"},
+	}
+	if got := ProjectName(other); got != "other-ws-acme-ml" {
+		t.Fatalf("cross-tenant ProjectName = %q, want other-ws-acme-ml", got)
 	}
 }
 
@@ -329,5 +337,53 @@ func TestBuildPodMountsRegistryCredential(t *testing.T) {
 	}
 	if dockerConfig != "/var/run/kubeport/dockerconfig" {
 		t.Fatalf("DOCKER_CONFIG = %q, want the mount path", dockerConfig)
+	}
+}
+
+func TestBuildPodMaterializesBaseImageScriptAndInlineContext(t *testing.T) {
+	b := testBuild(imagev1alpha1.BuildModeBaseImageScript)
+	b.Spec.BuildScript = "pip install vllm"
+	cm, err := BuildContextConfigMap(b)
+	if err != nil || cm == nil {
+		t.Fatalf("BuildContextConfigMap(BaseImageScript): err=%v cm=%v", err, cm)
+	}
+	if !strings.Contains(cm.Data["dockerfile"], "FROM pytorch/pytorch:2.5") {
+		t.Fatalf("synthesized Dockerfile missing FROM: %s", cm.Data["dockerfile"])
+	}
+	pod, err := BuildPod(b, BuildSource{})
+	if err != nil {
+		t.Fatalf("BuildPod(BaseImageScript): %v", err)
+	}
+	if len(pod.Spec.Containers[0].Command) == 0 || pod.Spec.Containers[0].Args[0] != "build" {
+		t.Fatalf("unexpected BuildKit command/args: cmd=%v args=%v", pod.Spec.Containers[0].Command, pod.Spec.Containers[0].Args)
+	}
+	if !strings.Contains(pod.Spec.Containers[0].Command[2], "buildctl-daemonless.sh") {
+		t.Fatalf("expected buildctl-daemonless.sh wrapper, got %q", pod.Spec.Containers[0].Command[2])
+	}
+
+	inline := testBuild(imagev1alpha1.BuildModeBuildKit)
+	inline.Spec.BuildContext = &imagev1alpha1.ImageBuildContext{
+		Type: "Inline",
+		InlineFiles: map[string]string{
+			"Dockerfile":    "FROM alpine",
+			"src/helper.py": "print('ok')",
+		},
+	}
+	cm2, err := BuildContextConfigMap(inline)
+	if err != nil || cm2 == nil {
+		t.Fatalf("BuildContextConfigMap(Inline): err=%v cm=%v", err, cm2)
+	}
+	pod2, err := BuildPod(inline, BuildSource{})
+	if err != nil {
+		t.Fatalf("BuildPod(Inline): %v", err)
+	}
+	var mounted bool
+	for _, vm := range pod2.Spec.Containers[0].VolumeMounts {
+		if vm.Name == "inline-context" && vm.MountPath == "/workspace" {
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Fatalf("expected inline-context mounted at /workspace, got %+v", pod2.Spec.Containers[0].VolumeMounts)
 	}
 }

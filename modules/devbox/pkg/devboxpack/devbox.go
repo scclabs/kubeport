@@ -146,6 +146,18 @@ func PodWithObjectMounts(
 	it *workspacev1alpha1.InstanceTypeSpec,
 	objectMounts map[string]*storagev1alpha1.ObjectMount,
 ) *corev1.Pod {
+	return PodWithVolumes(db, pool, it, objectMounts, nil)
+}
+
+// PodWithVolumes builds the devbox pod with validated ObjectMount and
+// SharedVolume policies merged onto user volume mounts.
+func PodWithVolumes(
+	db *devboxv1alpha1.DevBox,
+	pool *workspacev1alpha1.ResourcePoolSpec,
+	it *workspacev1alpha1.InstanceTypeSpec,
+	objectMounts map[string]*storagev1alpha1.ObjectMount,
+	sharedVolumes map[string]*storagev1alpha1.SharedVolume,
+) *corev1.Pod {
 	ns := wellknown.WorkspaceNamespace(db.Spec.Workspace)
 	labels := wellknown.WorkloadLabels(db.Spec.Workspace, db.Spec.ResourcePool, db.Spec.InstanceType, wellknown.WorkloadDevBox)
 	labels["app.kubernetes.io/name"] = "devbox"
@@ -235,7 +247,7 @@ func PodWithObjectMounts(
 
 	for i := range db.Spec.Volumes {
 		name := fmt.Sprintf("user-%d", i)
-		vol, mount := userVolume(name, &db.Spec.Volumes[i])
+		vol, mount := userVolume(name, &db.Spec.Volumes[i], db.Spec.Workspace, sharedVolumes)
 		if vol == nil {
 			continue
 		}
@@ -269,7 +281,10 @@ func PodWithObjectMounts(
 		}
 	}
 
-	ports := []corev1.ContainerPort{kubeutil.HTTPPort("ssh", SSHPort)}
+	var ports []corev1.ContainerPort
+	if db.Spec.SSHEnabled {
+		ports = append(ports, kubeutil.HTTPPort("ssh", SSHPort))
+	}
 	for _, p := range db.Spec.ExtraPorts {
 		ports = append(ports, kubeutil.HTTPPort(fmt.Sprintf("p%d", p), p))
 	}
@@ -322,7 +337,7 @@ func PodWithObjectMounts(
 		EnableShm:             true,
 		Owner:                 db,
 		RestartPolicy:         corev1.RestartPolicyAlways,
-		ShareProcessNamespace: true,
+		ShareProcessNamespace: len(resolvedObjMounts) == 0,
 	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(db.Spec.Workspace)
@@ -330,7 +345,7 @@ func PodWithObjectMounts(
 		pod.Labels[wellknown.LabelQueue] = db.Spec.Queue
 		pod.Labels[wellknown.LabelKueueQueueName] = db.Spec.Queue
 	}
-	kubeutil.ApplyWorkloadQoS(pod, pool, db.Spec.Priority, false)
+	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, db.Spec.Priority, wellknown.PriorityDevBox, false)
 	if db.Spec.EnableContainerBuild {
 		// Rootless BuildKit (rootlesskit + newuidmap) requires user-namespace
 		// syscalls and setuid helpers without privileged host access or host
@@ -372,11 +387,13 @@ func PodSpecHash(pod *corev1.Pod) string {
 	payload := struct {
 		Pool         string         `json:"pool,omitempty"`
 		Queue        string         `json:"queue,omitempty"`
+		BillingMode  string         `json:"billingMode,omitempty"`
 		InstanceType string         `json:"instanceType,omitempty"`
 		Spec         corev1.PodSpec `json:"spec"`
 	}{
 		Pool:         pod.Labels[wellknown.LabelResourcePool],
 		Queue:        pod.Labels[wellknown.LabelKueueQueueName],
+		BillingMode:  pod.Labels[wellknown.LabelBillingMode],
 		InstanceType: pod.Labels[wellknown.LabelInstanceType],
 		Spec:         pod.Spec,
 	}
@@ -385,16 +402,23 @@ func PodSpecHash(pod *corev1.Pod) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// Service builds the ClusterIP service the SSH gateway and port forwards use.
+// Service builds the ClusterIP service the SSH gateway and port forwards use,
+// or returns nil when neither SSH nor ExtraPorts are requested.
 func Service(db *devboxv1alpha1.DevBox) *corev1.Service {
+	var ports []corev1.ServicePort
+	if db.Spec.SSHEnabled {
+		ports = append(ports, kubeutil.ServicePort("ssh", SSHPort))
+	}
+	for _, p := range db.Spec.ExtraPorts {
+		ports = append(ports, kubeutil.ServicePort(fmt.Sprintf("p%d", p), p))
+	}
+	if len(ports) == 0 {
+		return nil
+	}
 	labels := map[string]string{
 		wellknown.LabelWorkspace:               db.Spec.Workspace,
 		"app.kubernetes.io/name":               "devbox",
 		wellknown.LabelWorkloadKind + "-claim": db.Name,
-	}
-	ports := []corev1.ServicePort{kubeutil.ServicePort("ssh", SSHPort)}
-	for _, p := range db.Spec.ExtraPorts {
-		ports = append(ports, kubeutil.ServicePort(fmt.Sprintf("p%d", p), p))
 	}
 	return kubeutil.ServiceFor(PodName(db), wellknown.WorkspaceNamespace(db.Spec.Workspace), labels, ports, db)
 }
@@ -476,7 +500,7 @@ func RequireSuspended(db *devboxv1alpha1.DevBox, now time.Time) bool {
 //
 // Direct object storage mounts (kind=objectMount) are handled separately by
 // GeeseFS native sidecars; cloudDisk is not supported.
-func userVolume(name string, v *devboxv1alpha1.DevBoxVolume) (*corev1.Volume, corev1.VolumeMount) {
+func userVolume(name string, v *devboxv1alpha1.DevBoxVolume, workspace string, sharedVolumes map[string]*storagev1alpha1.SharedVolume) (*corev1.Volume, corev1.VolumeMount) {
 	mountPath := v.MountPath
 	switch v.Kind {
 	case "pvc":
@@ -490,7 +514,21 @@ func userVolume(name string, v *devboxv1alpha1.DevBoxVolume) (*corev1.Volume, co
 			},
 		}
 		return vol, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: v.SubPath, ReadOnly: v.ReadOnly}
-	case "sharedVolume", "publicData":
+	case "sharedVolume":
+		var sv *storagev1alpha1.SharedVolume
+		if sharedVolumes != nil {
+			sv = sharedVolumes[v.Name]
+		}
+		effMount, effSubPath, effRO := kubeutil.EffectiveSharedVolumeMount(sv, workspace, v.Name, mountPath, v.SubPath, v.ReadOnly)
+		claim := "kp-sharedvolume-" + wellknown.SanitizeName(v.Name)
+		vol := &corev1.Volume{
+			Name: name,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: effRO},
+			},
+		}
+		return vol, corev1.VolumeMount{Name: name, MountPath: effMount, SubPath: effSubPath, ReadOnly: effRO}
+	case "publicData":
 		if mountPath == "" {
 			mountPath = "/mnt/" + v.Name
 		}

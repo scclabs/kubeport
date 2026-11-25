@@ -110,9 +110,15 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		return
 	}
 
-	if kind.Kind == "ResourcePool" && r.Method != http.MethodGet && r.Method != http.MethodHead && !c.principal.IsPlatformAdmin() {
-		writeErr(w, api.Forbidden("only platform administrators can manage resource pools", ""))
-		return
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !c.principal.IsPlatformAdmin() {
+		if kind.ClusterScoped {
+			writeErr(w, api.Forbidden("only platform administrators can manage "+kind.Plural, ""))
+			return
+		}
+		if kind.Kind == "Queue" {
+			writeErr(w, api.Forbidden("only platform administrators can manage queues", ""))
+			return
+		}
 	}
 
 	sc, err := s.scope(r.Context(), c.principal, c.cluster, c.workspace)
@@ -131,6 +137,10 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		s.listWorkspacesForMember(w, r, c, kind)
 	case r.Method == http.MethodGet && name != "" && action == "" && kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin():
 		s.getWorkspaceForMember(w, r, c, kind, name)
+	case r.Method == http.MethodGet && name == "" && (kind.Kind == "HTTPGateway" || kind.Kind == "SSHGateway") && !c.principal.IsPlatformAdmin():
+		s.listGatewaysForMember(w, r, c, kind)
+	case r.Method == http.MethodGet && name != "" && action == "" && (kind.Kind == "HTTPGateway" || kind.Kind == "SSHGateway") && !c.principal.IsPlatformAdmin():
+		s.getGatewayForMember(w, r, c, kind, name)
 	case r.Method == http.MethodGet && name == "":
 		s.listKind(w, r, c, kind, target)
 	case r.Method == http.MethodGet && action == "logs":
@@ -145,6 +155,10 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 			writeErr(w, api.Forbidden("resource pool "+name+" is reserved for another workspace", ""))
 			return
 		}
+		if kind.Kind == "SharedVolume" && !canReadSharedVolume(obj, c.principal, c.workspace) {
+			writeErr(w, api.Forbidden("shared volume "+name+" is restricted to other workspaces", ""))
+			return
+		}
 		writeJSON(w, http.StatusOK, obj)
 	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "SandboxClaim":
 		s.execSandbox(w, r, sc, kind, name, ns)
@@ -153,12 +167,28 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 	case r.Method == http.MethodGet && action == "download" && kind.Kind == "SandboxClaim":
 		s.downloadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && (action == "commitImage" || action == "commit") && kind.Kind == "DevBox":
-		s.commitDevBoxImage(w, r, sc, target, name, ns)
+		s.commitDevBoxImage(w, r, sc, target, name, ns, c.workspace)
 	case r.Method == http.MethodPost && action != "":
 		s.actKind(w, r, kind, target, name, action)
 	case r.Method == http.MethodPost:
-		s.createKind(w, r, kind, res, ns)
+		s.createKind(w, r, c, kind, res, ns)
 	case r.Method == http.MethodDelete:
+		if kind.Kind == "SSHKey" && !c.principal.IsPlatformAdmin() && !s.isWorkspaceAdmin(r.Context(), c.workspace, c.principal) {
+			existing, getErr := target.Get(r.Context(), name, metav1.GetOptions{})
+			if apierrors.IsNotFound(getErr) {
+				writeJSON(w, http.StatusOK, map[string]any{"deleted": false, "name": name, "reason": "NotFound"})
+				return
+			}
+			if getErr != nil {
+				writeErr(w, FromAPI(getErr))
+				return
+			}
+			owner, _, _ := unstructured.NestedString(existing.Object, "spec", "owner")
+			if !sshKeyOwnerAllowed(owner, c.principal, c.workspace) {
+				writeErr(w, api.Forbidden("only the SSHKey owner or a workspace admin can delete SSHKey "+name, ""))
+				return
+			}
+		}
 		err := target.Delete(r.Context(), name, metav1.DeleteOptions{})
 		if apierrors.IsNotFound(err) {
 			writeJSON(w, http.StatusOK, map[string]any{"deleted": false, "name": name, "reason": "NotFound"})
@@ -238,6 +268,15 @@ func (s *Server) listKind(w http.ResponseWriter, r *http.Request, c *call, kind 
 		}
 		list.Items = filtered
 	}
+	if kind.Kind == "SharedVolume" && !c.principal.IsPlatformAdmin() {
+		filtered := make([]unstructured.Unstructured, 0, len(list.Items))
+		for i := range list.Items {
+			if canReadSharedVolume(&list.Items[i], c.principal, c.workspace) {
+				filtered = append(filtered, list.Items[i])
+			}
+		}
+		list.Items = filtered
+	}
 	if scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope")); scopeFilter != "" && kind.Kind == "ClusterImage" {
 		filtered := make([]unstructured.Unstructured, 0, len(list.Items))
 		for i := range list.Items {
@@ -298,32 +337,225 @@ func clusterImageMatchesScope(u *unstructured.Unstructured, scope string) bool {
 	return false
 }
 
-func (s *Server) createKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, res dynamic.NamespaceableResourceInterface, ns string) {
+func (s *Server) listGatewaysForMember(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind) {
+	adminDyn, err := s.localDynClient()
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	opts := metav1.ListOptions{LabelSelector: r.URL.Query().Get("labelSelector")}
+	list, err := adminDyn.Resource(kinds.GVR(kind)).List(r.Context(), opts)
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	sharedAllowed, sharedWS := s.gatewaySharePolicy(r.Context(), adminDyn, c.principal, c.workspace)
+	filtered := make([]unstructured.Unstructured, 0, len(list.Items))
+	for i := range list.Items {
+		if canReadGateway(&list.Items[i], c.principal, c.workspace, sharedAllowed, sharedWS) {
+			item := list.Items[i]
+			if kind.Kind == "SSHGateway" {
+				item = *redactSSHGatewayForMember(&item)
+			}
+			filtered = append(filtered, item)
+		}
+	}
+	list.Items = filtered
+	if r.URL.Query().Get("view") == "full" {
+		writeJSON(w, http.StatusOK, list)
+		return
+	}
+	items := make([]any, 0, len(list.Items))
+	for i := range list.Items {
+		items = append(items, projectList(kind, &list.Items[i]))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"kind": kind.Kind, "items": items, "total": len(items)})
+}
+
+func (s *Server) getGatewayForMember(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, name string) {
+	adminDyn, err := s.localDynClient()
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	obj, err := adminDyn.Resource(kinds.GVR(kind)).Get(r.Context(), name, metav1.GetOptions{})
+	if err != nil {
+		writeErr(w, FromAPI(err))
+		return
+	}
+	sharedAllowed, sharedWS := s.gatewaySharePolicy(r.Context(), adminDyn, c.principal, c.workspace)
+	if !canReadGateway(obj, c.principal, c.workspace, sharedAllowed, sharedWS) {
+		writeErr(w, api.Forbidden(kind.Kind+" "+name+" is outside caller scope", ""))
+		return
+	}
+	if kind.Kind == "SSHGateway" {
+		obj = redactSSHGatewayForMember(obj)
+	}
+	writeJSON(w, http.StatusOK, obj)
+}
+
+// gatewaySharePolicy resolves whether Shared gateways are visible to a member
+// based on Workspace.spec.network.gatewayAccessMode ("Dedicated" excludes all
+// Shared gateways for that workspace).
+func (s *Server) gatewaySharePolicy(ctx context.Context, adminDyn dynamic.Interface, p *identity.Principal, scopedWS string) (sharedAllowed bool, sharedWorkspaces map[string]bool) {
+	wsKind, err := kinds.LookupKind("workspace")
+	if err != nil {
+		return true, nil
+	}
+	wsRes := adminDyn.Resource(kinds.GVR(&wsKind))
+	isDedicated := func(ws string) bool {
+		obj, getErr := wsRes.Get(ctx, ws, metav1.GetOptions{})
+		if getErr != nil {
+			// Preserve unit-test mocks that do not stub Workspace objects; fail
+			// closed on unexpected cluster errors.
+			return !apierrors.IsNotFound(getErr)
+		}
+		mode, _, _ := unstructured.NestedString(obj.Object, "spec", "network", "gatewayAccessMode")
+		return strings.EqualFold(strings.TrimSpace(mode), "Dedicated")
+	}
+	if scopedWS != "" {
+		return !isDedicated(scopedWS), nil
+	}
+	if p == nil || len(p.Workspaces) == 0 {
+		return true, nil
+	}
+	sharedWorkspaces = make(map[string]bool, len(p.Workspaces))
+	anyDedicated := false
+	for _, ws := range p.Workspaces {
+		if isDedicated(ws) {
+			anyDedicated = true
+			continue
+		}
+		sharedWorkspaces[ws] = true
+	}
+	if len(sharedWorkspaces) == 0 && anyDedicated {
+		return false, sharedWorkspaces
+	}
+	return true, sharedWorkspaces
+}
+
+func canReadGateway(u *unstructured.Unstructured, p *identity.Principal, scopedWS string, sharedAllowed bool, sharedWorkspaces map[string]bool) bool {
+	if u == nil || p == nil {
+		return false
+	}
+	if p.IsPlatformAdmin() {
+		return true
+	}
+	tenancyMode, _, _ := unstructured.NestedString(u.Object, "spec", "tenancyMode")
+	gwWS, _, _ := unstructured.NestedString(u.Object, "spec", "workspace")
+	if strings.EqualFold(strings.TrimSpace(tenancyMode), "Dedicated") || strings.TrimSpace(gwWS) != "" {
+		if scopedWS != "" {
+			return gwWS == scopedWS
+		}
+		return slices.Contains(p.Workspaces, gwWS)
+	}
+	if !sharedAllowed {
+		return false
+	}
+	allowed, found, err := unstructured.NestedStringSlice(u.Object, "spec", "allowedWorkspaces")
+	if err != nil || !found || len(allowed) == 0 {
+		return true
+	}
+	if scopedWS != "" {
+		return slices.Contains(allowed, scopedWS)
+	}
+	for _, ws := range p.Workspaces {
+		if sharedWorkspaces != nil && !sharedWorkspaces[ws] {
+			continue
+		}
+		if slices.Contains(allowed, ws) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactSSHGatewayForMember(u *unstructured.Unstructured) *unstructured.Unstructured {
+	if u == nil {
+		return nil
+	}
+	cp := u.DeepCopy()
+	unstructured.RemoveNestedField(cp.Object, "spec", "hostKeySecretRef")
+	unstructured.RemoveNestedField(cp.Object, "spec", "authorizedKeysSecretRef")
+	return cp
+}
+
+func canReadSharedVolume(u *unstructured.Unstructured, p *identity.Principal, scopedWS string) bool {
+	if u == nil || p == nil {
+		return false
+	}
+	if p.IsPlatformAdmin() {
+		return true
+	}
+	allowed, found, err := unstructured.NestedStringSlice(u.Object, "spec", "allowedWorkspaces")
+	if err != nil || !found || len(allowed) == 0 {
+		return true
+	}
+	if scopedWS != "" {
+		return slices.Contains(allowed, scopedWS)
+	}
+	for _, ws := range p.Workspaces {
+		if slices.Contains(allowed, ws) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, res dynamic.NamespaceableResourceInterface, ns string) {
 	body, err := readBody(w, r)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	obj, err := decodeObject(body, kind, r.Header.Get(headerIdemKey))
+	idemKey := strings.TrimSpace(r.Header.Get(headerStandardIdemKey))
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(r.Header.Get(headerIdemKey))
+	}
+	obj, err := decodeObject(body, kind, idemKey)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	var target dynamic.ResourceInterface = res
+	targetWS := c.workspace
 	if kind.Namespaced {
 		if ns == "" {
 			writeErr(w, api.BadRequest("namespaced kind "+kind.Kind+" needs a workspace",
 				"set --workspace, KP_WORKSPACE, or run `"+s.cliBinary()+" workspace use <name>`"))
 			return
 		}
+		if targetWS == "" {
+			targetWS = ns
+		}
 		obj.SetNamespace(ns)
 		target = res.Namespace(ns)
 	}
+	if err := sanitizeAndBindManifest(obj, kind, targetWS, c.principal.IsPlatformAdmin(), true); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if kind.Kind == "SSHKey" && !c.principal.IsPlatformAdmin() && !s.isWorkspaceAdmin(r.Context(), targetWS, c.principal) {
+		if err := enforceSSHKeyOwner(obj, c.principal, targetWS); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if createdBy := wellKnownUID(c.principal, targetWS); createdBy != "" {
+		ann := obj.GetAnnotations()
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		if ann[wellknown.AnnotationCreatedBy] == "" {
+			ann[wellknown.AnnotationCreatedBy] = createdBy
+			obj.SetAnnotations(ann)
+		}
+	}
 	created, err := target.Create(r.Context(), obj, metav1.CreateOptions{})
 	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
+		if apierrors.IsAlreadyExists(err) && idemKey != "" {
 			existing, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
-			if getErr == nil {
+			if getErr == nil && existing.GetAnnotations()[wellknown.AnnotationIdempotencyKey] == idemKey {
 				writeJSON(w, http.StatusOK, existing)
 				return
 			}
@@ -361,9 +593,18 @@ func (s *Server) actKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kin
 // exactly what they asked for.
 func actionPatch(r *http.Request, action string) ([]byte, error) {
 	body := map[string]any{}
-	if raw, _ := io.ReadAll(io.LimitReader(r.Body, maxBody)); len(raw) > 0 {
-		if err := json.Unmarshal(raw, &body); err != nil {
-			return nil, api.BadRequest("invalid action body: "+err.Error(), "")
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10+1))
+		if err != nil {
+			return nil, api.BadRequest("read action body: "+err.Error(), "")
+		}
+		if len(raw) > 64<<10 {
+			return nil, &api.Error{Status: http.StatusRequestEntityTooLarge, Code: "PAYLOAD_TOO_LARGE", Message: "action body exceeds 64 KiB"}
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				return nil, api.BadRequest("invalid action body: "+err.Error(), "")
+			}
 		}
 	}
 	spec := map[string]any{}
@@ -541,6 +782,9 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 		obj.SetKind(kind.Kind)
 	}
 	if len(extLabels) > 0 {
+		if err := validateExternalLabels(extLabels); err != nil {
+			return nil, err
+		}
 		obj.SetAnnotations(wellknown.ApplyExternalLabels(obj.GetAnnotations(), extLabels))
 	}
 	if idemKey != "" {
@@ -552,6 +796,124 @@ func decodeObject(raw []byte, kind *kinds.Kind, idemKey string) (*unstructured.U
 		obj.SetAnnotations(ann)
 	}
 	return obj, nil
+}
+
+func sanitizeAndBindManifest(obj *unstructured.Unstructured, kind *kinds.Kind, targetWS string, isPlatformAdmin, stripOwnerFields bool) error {
+	if obj == nil || kind == nil {
+		return nil
+	}
+	delete(obj.Object, "status")
+	if meta, ok := obj.Object["metadata"].(map[string]any); ok {
+		delete(meta, "managedFields")
+		delete(meta, "uid")
+		delete(meta, "creationTimestamp")
+		delete(meta, "generation")
+		delete(meta, "selfLink")
+		if stripOwnerFields || !isPlatformAdmin {
+			delete(meta, "finalizers")
+			delete(meta, "ownerReferences")
+		}
+	}
+	if !isPlatformAdmin {
+		if ann := obj.GetAnnotations(); len(ann) > 0 {
+			delete(ann, wellknown.AnnotationDiagnosisCode)
+			delete(ann, wellknown.AnnotationAutoManaged)
+			if stripOwnerFields {
+				delete(ann, wellknown.AnnotationCreatedBy)
+			}
+			obj.SetAnnotations(ann)
+		}
+	}
+	if ext := wellknown.ExtractExternalLabels(obj.GetAnnotations()); len(ext) > 0 {
+		if err := validateExternalLabels(ext); err != nil {
+			return err
+		}
+	}
+	if kind.Namespaced && targetWS != "" {
+		spec, _ := obj.Object["spec"].(map[string]any)
+		if spec != nil {
+			if rawWS, ok := spec["workspace"].(string); ok && strings.TrimSpace(rawWS) != "" && strings.TrimSpace(rawWS) != targetWS {
+				return api.BadRequest(
+					fmt.Sprintf("spec.workspace %q does not match target workspace %q", rawWS, targetWS),
+					"omit spec.workspace or set it to "+targetWS,
+				)
+			}
+			if kind.Kind == "GatewayRoute" && !isPlatformAdmin {
+				delete(spec, "gatewayNamespace")
+			}
+		}
+	}
+	return nil
+}
+
+func validateExternalLabels(labels map[string]string) error {
+	if len(labels) > 32 {
+		return api.BadRequest("externalLabels exceeds maximum of 32 keys", "")
+	}
+	for k, v := range labels {
+		if k == "" || len(k) > 63 {
+			return api.BadRequest(fmt.Sprintf("invalid externalLabels key %q: must be 1..63 characters", k), "")
+		}
+		for i := 0; i < len(k); i++ {
+			c := k[i]
+			valid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+			if !valid {
+				return api.BadRequest(fmt.Sprintf("invalid externalLabels key %q: allowed characters [A-Za-z0-9_.-]", k), "")
+			}
+		}
+		if len(v) > 256 {
+			return api.BadRequest(fmt.Sprintf("externalLabels[%q] exceeds 256 bytes", k), "")
+		}
+	}
+	return nil
+}
+
+func sshKeyCallerCandidates(p *identity.Principal, ws string) []string {
+	var cands []string
+	add := func(v string) {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v != "" && !slices.Contains(cands, v) {
+			cands = append(cands, v)
+		}
+	}
+	if p != nil {
+		add(p.QualifiedUser())
+		add(wellKnownUID(p, ws))
+		if p.KeyID == "" && !strings.Contains(p.User, "@") {
+			add(p.User)
+		}
+	}
+	return cands
+}
+
+func sshKeyOwnerAllowed(owner string, p *identity.Principal, ws string) bool {
+	owner = strings.ToLower(strings.TrimSpace(owner))
+	if owner == "" {
+		return false
+	}
+	return slices.Contains(sshKeyCallerCandidates(p, ws), owner)
+}
+
+func enforceSSHKeyOwner(obj *unstructured.Unstructured, p *identity.Principal, ws string) error {
+	spec, _ := obj.Object["spec"].(map[string]any)
+	if spec == nil {
+		spec = map[string]any{}
+		obj.Object["spec"] = spec
+	}
+	owner, _ := spec["owner"].(string)
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		uid := wellKnownUID(p, ws)
+		if uid == "" && p != nil {
+			uid = p.QualifiedUser()
+		}
+		spec["owner"] = uid
+		return nil
+	}
+	if !sshKeyOwnerAllowed(owner, p, ws) {
+		return api.Forbidden("non-admin users can only manage SSHKeys owned by their own identity", "")
+	}
+	return nil
 }
 
 func extractExternalLabelsField(v any) map[string]string {

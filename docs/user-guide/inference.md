@@ -1,6 +1,6 @@
 # 用户使用指南（五）：推理服务部署、灰度升级与弹性扩缩容
 
-本指南介绍如何通过 `InferenceService`（内部 `InferService`）将基座模型或训练产出的自定义 Checkpoint 部署为生产级在线推理服务，涵盖单机多副本、跨节点显存分片分布式推理、零副本算力释放与金丝雀流量灰度控制。
+本指南介绍如何通过 `InferService`（REST 集合 `inferservices`）将基座模型或训练产出的自定义 Checkpoint 部署为在线推理服务，涵盖单机多副本、跨节点显存分片分布式推理、零副本算力释放、Cron 定时缩零与基于 `HTTPGateway` / `GatewayRoute` 的七层暴露。
 
 > **接口边界提示**：KubePort 统一通过集群内置的无状态 `kp-apiserver`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接，底层 Kubernetes Operator 与 CRD 不对外裸露。下文声明式配置示例均通过 `kpctl infer deploy -f` 或 `kp-apiserver` `/v1/workspaces/{ws}/inferservices` 接口提交，在线推理大流量则直连集群边缘推理网关。
 
@@ -83,9 +83,9 @@ $ kpctl --workspace team-nlp infer scale qwen25-coder-32b --replicas 4
 $ kpctl --workspace team-nlp infer scale qwen25-coder-32b --replicas 0
 ```
 
-### 3.2 按时间窗定时伸缩（`spec.schedule`）
+### 3.2 按时间窗定时伸缩（`spec.schedule`，控制器内置支持）
 
-针对存在明显昼夜潮汐特征的内部辅助研发或离线批量评测服务，可配置 Cron 规则在非工作时段自动缩容至 `0` 释放物理算力，并在高峰前自动预热拉起：
+针对存在明显昼夜潮汐特征的内部辅助研发或离线批量评测服务，可配置 Cron 规则（标准 5 段表达式）在非工作时段自动缩容至 `0` 释放物理算力，并在高峰前自动预热拉起：
 
 ```yaml
 spec:
@@ -96,9 +96,9 @@ spec:
     scaleDownCron: "0 21 * * 1-5"   # 工作日 21:00 自动缩容至 0 归还 GPU
 ```
 
-### 3.3 基于推理队列瓶颈指标自动扩缩容（`spec.autoscaling`）
+### 3.3 自动扩缩容声明契约（`spec.autoscaling`，字段预留）
 
-支持基于推理引擎真实排队压力指标 `queue-depth`（等待队列深度）、`gpu-cache`（KV-Cache 占用率）或 `qps` 在 `[minReplicas, maxReplicas]` 区间自动弹性调节：
+`InferService.spec.autoscaling` 定义了 `minReplicas`、`maxReplicas`、`metric`（`queue-depth` | `gpu-cache` | `qps`）与 `target` 声明契约（当从 `0` 副本恢复扩容时控制器读取 `minReplicas`；接入 KEDA / 外部指标采集触发器调谐仍在规划集成中，详见 [推理服务设计](../design/infer.md)）：
 
 ```yaml
 spec:
@@ -109,19 +109,30 @@ spec:
     target: "16"
 ```
 
-## 4. 金丝雀（Canary）灰度验证与平滑滚动升级
+## 4. 版本滚动升级（`Rollout`）与七层网关暴露（`GatewayRoute`）
 
-升级推理框架镜像或切换新版模型权重时，可通过 `kpctl infer rollout` 先切入小比例真实流量验证延迟（TTFT / TPOT）与生成质量，再全量放开：
+1. **版本滚动升级**：更新推理镜像/参数时支持声明 `spec.rollout`（`strategy: RollingUpdate`、`drainSeconds`；控制器通过变更 Pod 修订哈希并优雅排空完成单个集群内 `Service` 的平滑替换，当前未实现双 `Service` 加权 Canary 分流）：
 
 ```console
-# 启动金丝雀发布，将 10% 流量路由至新版本实例
-$ kpctl --workspace team-nlp infer rollout qwen25-coder-32b \
-    --image harbor.kubeport.internal/public/vllm-openai:v0.7.3 \
-    --strategy Canary \
-    --canary-percent 10
-
-# 验证指标稳定后推进完成全量滚动替换
 $ kpctl --workspace team-nlp infer rollout qwen25-coder-32b \
     --image harbor.kubeport.internal/public/vllm-openai:v0.7.3 \
     --strategy RollingUpdate
+```
+
+2. **通过 `GatewayRoute` 对外暴露推理端点**：配合管理员预设的共享或专属 `HTTPGateway`，创建 `GatewayRoute` 即可通过 Kubernetes Gateway API 暴露 HTTPS 入口并按需启用 `/v1/auth/verify` 工作空间成员态鉴权或源网段 CIDR 白名单：
+
+```yaml
+apiVersion: gateway.scclabs.dev/v1alpha1
+kind: GatewayRoute
+metadata:
+  name: qwen-api-route
+  namespace: team-nlp
+spec:
+  workspace: team-nlp
+  targetKind: infer
+  targetName: qwen25-coder-32b
+  targetPort: 8000
+  host: qwen.apps.cluster.example.com
+  tlsEnabled: true
+  authMode: workspace-member
 ```

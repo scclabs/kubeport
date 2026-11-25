@@ -107,9 +107,10 @@ the path independently, which reads better in a pipeline.
 }
 
 // nouns groups one `list` under its own noun, with the plural as an alias.
-func nouns(use, alias, short string, list *cobra.Command) *cobra.Command {
+// nouns groups `list`, `get`, or other subcommands under one singular noun.
+func nouns(use, alias, short string, subs ...*cobra.Command) *cobra.Command {
 	c := &cobra.Command{Use: use, Aliases: []string{alias}, Short: short}
-	c.AddCommand(list)
+	c.AddCommand(subs...)
 	return c
 }
 
@@ -424,9 +425,17 @@ func NewCatalogCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		nouns("model", "models", "model families",
-			simpleList(a, "models", "", "List model families")),
+			simpleList(a, "models", "", "List model families"),
+			newWorkloadAction(a, "models", "get")),
+		nouns("modelversion", "modelversions", "model version artifacts",
+			simpleList(a, "modelversions", "", "List model versions"),
+			newWorkloadAction(a, "modelversions", "get")),
 		nouns("dataset", "datasets", "datasets and trajectory corpora",
-			simpleList(a, "datasets", "", "List datasets and RL trajectory corpora")),
+			simpleList(a, "datasets", "", "List datasets and RL trajectory corpora"),
+			newWorkloadAction(a, "datasets", "get")),
+		nouns("datasetversion", "datasetversions", "dataset version snapshots",
+			simpleList(a, "datasetversions", "", "List dataset versions"),
+			newWorkloadAction(a, "datasetversions", "get")),
 	)
 	return c
 }

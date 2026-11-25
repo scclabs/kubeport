@@ -27,6 +27,7 @@ import (
 var listKinds = map[schema.GroupVersionResource]string{
 	gvrByKind[KindInstanceType]: "InstanceTypeList",
 	gvrByKind[KindResourcePool]: "ResourcePoolList",
+	gvrByKind[KindWorkspace]:    "WorkspaceList",
 }
 
 func flavor(name string, gpus int64, gpuType string) *unstructured.Unstructured {

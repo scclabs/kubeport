@@ -23,8 +23,9 @@ import { createKind, type ListResponse, type ProjectedObject } from "../api";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice, Pill } from "../ui";
 import { useI18n } from "../i18n";
+import { notify } from "../toast";
 
-const MODES = ["BuildKit", "Commit", "Import", "Snapshot"] as const;
+const MODES = ["BuildKit", "Commit", "Import", "Snapshot", "BaseImageScript"] as const;
 type Mode = (typeof MODES)[number];
 
 /** Peer registries a build can mirror to, read from the ImageRegistry list. */
@@ -107,6 +108,7 @@ export function Builds({
   const [dockerfile, setDockerfile] = useState("Dockerfile");
   const [base, setBase] = useState("");
   const [sourceRef, setSourceRef] = useState("");
+  const [buildScript, setBuildScript] = useState("");
   const [platform, setPlatform] = useState("");
   const [replicate, setReplicate] = useState<string[]>([]);
   const [formError, setFormError] = useState("");
@@ -116,6 +118,17 @@ export function Builds({
   const create = useMutation(
     (body: Record<string, unknown>) => createKind("imagebuilds", body, workspace),
     () => {
+      notify(
+        zh ? `已提交镜像构建任务 ${target.trim()}` : `Submitted ${mode} build for ${target.trim()}`,
+        "success",
+      );
+      setTarget("");
+      setContextURL("");
+      setBase("");
+      setSourceRef("");
+      setBuildScript("");
+      setPlatform("");
+      setReplicate([]);
       onChanged();
     },
   );
@@ -161,6 +174,14 @@ export function Builds({
       );
       return;
     }
+    if (mode === "BaseImageScript" && (!base.trim() || !buildScript.trim())) {
+      setFormError(
+        zh
+          ? "BaseImageScript 模式需同时填写基础镜像与构建脚本"
+          : "BaseImageScript mode requires both a base image and a build script",
+      );
+      return;
+    }
     setFormError("");
     const spec: Record<string, unknown> = {
       workspace,
@@ -176,6 +197,9 @@ export function Builds({
         gitURL: contextURL.trim(),
         dockerfile: dockerfile.trim() || "Dockerfile",
       };
+    }
+    if (mode === "BaseImageScript" && buildScript.trim()) {
+      spec.buildScript = buildScript.trim();
     }
     if (sourceRef.trim()) {
       spec.sourceRef = sourceRef.trim();
@@ -286,6 +310,35 @@ export function Builds({
               onChange={(ev) => setSourceRef(ev.target.value)}
             />
           </div>
+        ) : null}
+        {mode === "BaseImageScript" ? (
+          <>
+            <div className="field">
+              <label htmlFor="ib-script-base">{zh ? "基础镜像" : "Base image"}</label>
+              <input
+                id="ib-script-base"
+                type="text"
+                value={base}
+                disabled={busy}
+                spellCheck={false}
+                placeholder="pytorch/pytorch:2.4-cuda12.1"
+                onChange={(ev) => setBase(ev.target.value)}
+              />
+            </div>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <label htmlFor="ib-script">{zh ? "构建脚本 (Shell)" : "Build script (Shell)"}</label>
+              <textarea
+                id="ib-script"
+                className="mono"
+                rows={4}
+                value={buildScript}
+                disabled={busy}
+                spellCheck={false}
+                placeholder={"pip install --no-cache-dir vllm==0.6.3\napt-get update && apt-get install -y tmux"}
+                onChange={(ev) => setBuildScript(ev.target.value)}
+              />
+            </div>
+          </>
         ) : null}
         <div className="field">
           <label htmlFor="ib-platform">{zh ? "目标架构" : "Platform"}</label>

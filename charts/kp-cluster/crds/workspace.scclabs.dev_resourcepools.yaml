@@ -108,6 +108,10 @@ spec:
                   description: ResourcePoolTaint mirrors a node taint.
                   properties:
                     effect:
+                      enum:
+                      - NoSchedule
+                      - PreferNoSchedule
+                      - NoExecute
                       type: string
                     key:
                       type: string
@@ -183,6 +187,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               freeGPU:
                 format: int32
                 type: integer

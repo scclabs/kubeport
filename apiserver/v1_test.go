@@ -262,6 +262,35 @@ func TestApplyNamespaceIsolationAndBareJSON(t *testing.T) {
 	if !strings.Contains(string(appliedBody), "idem-apply-1") {
 		t.Fatalf("expected Idempotency-Key annotation in SSA patch body, got %s", appliedBody)
 	}
+
+	req3, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/apply",
+		strings.NewReader(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a","uid":"u-1","resourceVersion":"42","generation":3,"creationTimestamp":"2026-01-01T00:00:00Z","selfLink":"/x","managedFields":[{"manager":"kubectl"}]},"status":{"phase":"Running"},"spec":{"image":"pytorch:24.10"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req3.Header.Set("Authorization", "Bearer "+westSecret)
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body3, _ := io.ReadAll(resp3.Body)
+	_ = resp3.Body.Close()
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("apply with server fields status = %d, body = %s", resp3.StatusCode, body3)
+	}
+	var patched map[string]any
+	if err := json.Unmarshal(appliedBody, &patched); err != nil {
+		t.Fatalf("decode SSA patch body: %v", err)
+	}
+	if _, hasStatus := patched["status"]; hasStatus {
+		t.Fatalf("expected status stripped from SSA patch body, got %v", patched["status"])
+	}
+	metaMap, _ := patched["metadata"].(map[string]any)
+	for _, k := range []string{"managedFields", "resourceVersion", "uid", "generation", "creationTimestamp", "selfLink"} {
+		if _, exists := metaMap[k]; exists {
+			t.Fatalf("expected metadata.%s stripped from SSA patch body, got %v", k, metaMap[k])
+		}
+	}
 }
 
 func TestValidVolumeNameAndBoundedBuffer(t *testing.T) {

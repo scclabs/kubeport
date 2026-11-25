@@ -1,6 +1,6 @@
 # gateway module
 
-**Owner scope:** SSH gateway, L7 Ingress / Gateway API management, and workspace network access policies. Terminates `ssh <devbox>` and routes it to the right devbox pod with the tenant's identity, reconciles `HTTPGateway` and `IngressRoute` onto Kubernetes `Ingress` or `gateway.networking.k8s.io/v1` `Gateway`/`HTTPRoute`, and compiles per-workspace `NetworkAccessPolicy` allowlists/blocklists into Kubernetes `NetworkPolicy` objects.
+**Owner scope:** SSH gateway, L7 Gateway API management, and workspace network access policies. Terminates `ssh <devbox>` and routes it to the right devbox pod with the tenant's identity (preserving client source IPs and enforcing ACLs), reconciles `HTTPGateway` and `GatewayRoute` exclusively onto Kubernetes Gateway API (`gateway.networking.k8s.io/v1` `Gateway`/`HTTPRoute`) plus optional Envoy Gateway `SecurityPolicy` (`gateway.envoyproxy.io/v1alpha1`), and compiles per-workspace `NetworkAccessPolicy` allowlists/blocklists into Cilium `CiliumNetworkPolicy` (preferred when installed) or standard Kubernetes `NetworkPolicy` objects plus gateway client-IP projections.
 
 ## Boundary rules
 
@@ -9,7 +9,7 @@
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
-- Owns the API group `gateway.scclabs.dev/v1alpha1`, kinds: SSHGateway, SSHRoute, HTTPGateway, IngressRoute, NetworkAccessPolicy.
+- Owns the API group `gateway.scclabs.dev/v1alpha1`, kinds: SSHGateway, SSHRoute, HTTPGateway, GatewayRoute, NetworkAccessPolicy.
 - Deepcopy code is generated: never hand-edit `zz_generated.deepcopy.go`.
 
 ## Layout
@@ -23,26 +23,20 @@ modules/gateway/
 
 ## Dependencies
 
-apis/gateway, apis/devbox; Kubernetes `networking.k8s.io/{Ingress,NetworkPolicy}`; optional Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; the tunnel or ingress in front of it
+apis/gateway, apis/workspace (read only: `Workspace.spec.network` and `Workspace.spec.quota.maxDedicatedGateways`), apis/devbox; Kubernetes `networking.k8s.io/v1/NetworkPolicy`; Kubernetes Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; optional `cilium.io/v2/CiliumNetworkPolicy`; optional Envoy Gateway `gateway.envoyproxy.io/v1alpha1/{SecurityPolicy,ClientTrafficPolicy}` (all detected via `RESTMapper`)
 
 ## Contract
 
-- Owns `SSHGateway`, `SSHRoute`, `HTTPGateway`, `IngressRoute`, `NetworkAccessPolicy`.
-- Emits the SSH entry `Service` and its backing pod per gateway, and the
-  resolved host/port an `SSHRoute` reports. `kpctl devbox forward` and the
-  console's terminal both dial that status rather than a Service they compute.
-- Reconciles `HTTPGateway` (`Ingress` or `GatewayAPI` driver) and workspace-scoped
-  `IngressRoute` (`kp-route-<name>` `Ingress` or `HTTPRoute`), detecting Gateway API
-  CRDs via `RESTMapper` so clusters without Gateway API CRDs report `Pending` cleanly.
-- Compiles all active `NetworkAccessPolicy` objects in a workspace namespace into
-  at most two workspace `NetworkPolicy` objects (`kp-ws-netacl-egress`,
-  `kp-ws-netacl-ingress`) with deny-overrides-allow semantics, preserving
-  intra-workspace pod traffic, CoreDNS, and `kubeport-system` control-plane traffic,
-  while excluding sandbox pods (`kubeport.scclabs.dev/workload-kind=sandbox`) on egress.
-- Routing is data, not code: adding a route is a CR, so the gateway holds no
-  per-box configuration and a crash loses nothing.
-- Reads outside its own kinds: the pods a route points at, the Service it owns,
-  and the `Ingress`, `Gateway`, `HTTPRoute`, and `NetworkPolicy` objects it materializes.
+- Owns `SSHGateway`, `SSHRoute`, `HTTPGateway`, `GatewayRoute`, `NetworkAccessPolicy`.
+- Supports **Shared** (multi-tenant cluster default, free) and **Dedicated** (single-workspace billable via `metering` `gateway-hour`, capped by `Workspace.spec.quota.maxDedicatedGateways`) tenancy modes for both `HTTPGateway` and `SSHGateway`.
+- Emits per-gateway SSH entry `Service` (`externalTrafficPolicy: Local` by default; `LoadBalancerSourceRanges` automatically narrowed to workspace ingress allowlist on Dedicated gateways) and `acl.json` ConfigMap (consumed by `pkg/sshacl` with PROXY protocol v1/v2 & hot-reload support), plus per-gateway port allocation and effective client-IP ACLs on `SSHRoute`.
+- Reconciles `HTTPGateway` (`Gateway` + optional Envoy `ClientTrafficPolicy` for `trustedProxyHops`/`proxyProtocol`) and workspace-scoped `GatewayRoute` (`kp-route-<name>` `HTTPRoute` + optional Envoy `SecurityPolicy` for client-IP CIDR ACLs, JWT, and extAuth) exclusively via Kubernetes Gateway API (Kubernetes `Ingress` is not supported). Dedicated `HTTPGateway` restricts `allowedRoutes` strictly to its owning workspace namespace.
+- Compiles `Workspace.spec.network` (`egressMode: AllowAll|Allowlist|Blocklist|DenyAll`, `isolateCrossWorkspace` default `true`, `gatewayAccessMode: Shared|Dedicated`, ingress client-IP CIDRs) merged with active `NetworkAccessPolicy` CRs using a single-policy multi-target model:
+  - L3/L4/L7 Pod plane: prefers `cilium.io/v2/CiliumNetworkPolicy` (default `AllowAll` with bidirectional cross-workspace `egressDeny` + cloud metadata `169.254.169.254/32` guard, native `toFQDNs` + DNS proxy on port 53, port-scoped `egressDeny`/`ingressDeny`, and `DenyAll` air-gapped egress), falling back to standard `NetworkPolicy` with honest degraded conditions.
+  - Preserves intra-workspace pod traffic, CoreDNS, `kubeport-system` KubePort pods, and only authorized `HTTPGateway`/`SSHGateway` peers (Dedicated gateways are isolated to their owning workspace; workspaces in `gatewayAccessMode=Dedicated` exclude Shared gateways).
+  - L7/L4 Gateway plane: projects `Workspace.spec.network` + `NetworkAccessPolicy` ingress CIDRs (intersected with route overrides) onto `GatewayRoute` (`HTTPRoute` + Envoy `SecurityPolicy`) and `SSHRoute`/`SSHGateway` (`acl.json` + Dedicated `LoadBalancerSourceRanges`).
+- Routing is data, not code: adding a route is a CR, so the gateway holds no per-box configuration and a crash loses nothing.
+- Reads outside its own kinds: `Workspace` (`spec.network` & `spec.quota`), the pods a route points at, the `Service`/`ConfigMap` it owns, and the `Gateway`, `HTTPRoute`, `SecurityPolicy`, `ClientTrafficPolicy`, `CiliumNetworkPolicy`, and `NetworkPolicy` objects it materializes.
 
 ## Tests
 

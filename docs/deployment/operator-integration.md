@@ -13,21 +13,22 @@
 
 | 组件类别 | 版本与配置要求 | 基础设施职责说明 |
 | :--- | :--- | :--- |
-| **Kubernetes & Helm** | K8s `v1.28+`（推荐 `v1.31 ~ v1.34`）或轻量单机 K3s；Helm `v3.12+` | 支撑 CRD CEL 校验规则与 `charts/kp-cluster` 安装 |
-| **容器网络 (CNI)** | 推荐 [Cilium](https://docs.cilium.io/en/stable/)（或兼容 `NetworkPolicy` 的 CNI） | 执行工作空间东西向隔离，可选启用 [Cilium BGP](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/) 暴露 SSH 网关 |
-| **加速器插件** | GPU Device Plugin / GPU Operator 及可选 RDMA 插件 | 向节点注册 `nvidia.com/gpu` 与 `rdma/hca`；共享切分池可选配 HAMi 显存隔离插件 |
-| **持久化存储 CSI** | RWO 块存储 CSI + RWX 并行存储 CSI + 可选 [JuiceFS CSI](https://juicefs.com/docs/csi/introduction/) | 分别承载系统盘/`CloudDisk`、`SharedVolume` 并行卷与对象存储本地缓存挂载 |
+| **Kubernetes & Helm** | K8s `v1.28+`（推荐 `v1.31 ~ v1.34`）或轻量单机 K3s；Helm `v3.12+` | 支撑 OpenAPI CRD Schema 校验与 `charts/kp-cluster` 安装 |
+| **容器网络 (CNI)** | 推荐 [Cilium](https://docs.cilium.io/en/stable/)（或兼容 `NetworkPolicy` 的 CNI） | 执行工作空间基准入站策略与 `NetworkAccessPolicy`（在 Cilium 下支持 `CiliumNetworkPolicy` `toFQDNs` 域名过滤、`egressDeny` 与 `169.254.169.254/32` SSRF 阻断）；支持 `LoadBalancer` / `externalTrafficPolicy: Local` 暴露 `SSHGateway` |
+| **L7 网关 (Gateway API)** | Kubernetes Gateway API `v1.1+`（可选 Envoy Gateway `v1.1+`） | 承载 `HTTPGateway` 与 `GatewayRoute`，配合 Envoy `SecurityPolicy` / `ClientTrafficPolicy` 提供源 CIDR 过滤、XFF `trustedProxyHops` 与 `/v1/auth/verify` 转发鉴权 |
+| **加速器插件** | GPU Device Plugin / GPU Operator 及可选 RDMA 插件 | 向节点注册 `nvidia.com/gpu` 与 `rdma/hca`；NodeHardwareProbe 自动探测节点 GPU 规格并生成 `elastic-*` 同构资源池 |
+| **持久化存储 CSI** | RWO 块存储 CSI + RWX 并行存储 CSI + 节点 `/dev/fuse` 设备 | 分别承载系统盘/`CloudDisk`、`SharedVolume` 并行卷；`DevBox` 通过无特权 GeeseFS Native Sidecar 直接挂载 `ObjectMount`（无需 CSI） |
 | **容器镜像仓库** | [Harbor](https://goharbor.io/)（`v2.8+`）或标准 OCI Registry | 托管公共基础镜像与构建产物 |
 
 ### 1.2 统一单调度器混部方案与按需增强组件（`RESTMapper` 自动探测）
 
 为避免**开发机（`DevBox`）、在线推理（`InferService`）与分布式训练（`TrainJob`）**在同一 GPU 池混部时出现双调度器脑裂与节点碎片打散，KubePort 统一采用 **`kube-scheduler` 单调度器 + [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)** 架构（**不再依赖 Volcano**）：
 
-- **[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（推荐生产必装）**：
+- **[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（`kueue.x-k8s.io/v1beta1`，推荐生产必装）**：
   - `Queue` 自动映射为 `ClusterQueue` / `LocalQueue`（配合 `Workspace.spec.cohort` 实现跨空间空闲借用与抢占）；
-  - `DevBox`、`InferService`（含 `LeaderWorkerSet`）与 `TrainJob` 均可通过 `spec.queue` 与 `spec.priority` 统一纳入 Kueue 配额记账与三级优先级抢占（推荐 **`infer > devbox > train`**）；
-  - 多节点 `TrainJob` 自动注入 `kueue.x-k8s.io/pod-group-name` 与 `kueue.x-k8s.io/pod-group-total-count`，配合 Kueue `waitForPodsReady` 与 **TAS（Topology-Aware Scheduling）** 实现全有或全无（All-or-Nothing）成组准入；
-  - 建议在 `kube-scheduler` 中开启 `MostAllocated` 装箱打分（避免 1~2 卡开发机打碎 8 卡整机），并按需配 `scheduler-plugins/Coscheduling` 过渡（待 Kubernetes 原生 Gang Scheduling KEP-4671 / `scheduling.k8s.io` `Workload`+`PodGroup` 从 v1.35/v1.36 Alpha 演进至 Beta/GA 后可无缝切换至原生绑定）。
+  - `DevBox`、`InferService`（含 `LeaderWorkerSet`）、`TrainJob` 与 `BenchmarkSuite` 均可通过 `spec.queue` 与 `spec.priority` 纳入 Kueue 配额记账；平台自动安装四级 `PriorityClass`（`charts/kp-cluster/templates/priorityclasses.yaml` 与 `NodeHardwareProbeReconciler` 维护）：**`kp-infer-high (10000) > kp-devbox (5000) > kp-train (1000) > kp-spot-opportunistic (-1000, preemptionPolicy: Never)`**（`preemptible: true` 作业自动调度到低优抢占队列）；
+  - `NodeHardwareProbeReconciler` 自动发现集群同构 GPU/CPU 节点并合成为 `elastic-*` 弹性 `ResourcePool` 与切分 `InstanceType`；专属池变更由 `ResourcePoolReconciler` 自动向节点同步独占 Taint；
+  - 多节点 `TrainJob` 自动注入 `kueue.x-k8s.io/pod-group-name` 与 `kueue.x-k8s.io/pod-group-total-count`，配合 Kueue `waitForPodsReady` 实现全有或全无（All-or-Nothing）成组准入。
 - **[LeaderWorkerSet (LWS)](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/)**：`InferService` 自动启用跨节点显存分片分布式推理（Kueue 原生纳管）；
 - **[gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata Containers](https://katacontainers.io/)**：启用实验性 `sandbox` 模块时提供内核/虚拟化强隔离。
 
@@ -54,13 +55,12 @@ api:
   keysSecret: "kp-api-keys"
   sts:
     signingKeySecret: "kp-sts-ed25519"
-  ingress:
+  gateway:
     enabled: true
-    className: nginx
+    parentName: default
+    parentNamespace: kubeport-system
+    sectionName: https
     host: kp.cn-north-az1.example.com
-    tls:
-      enabled: true
-      secretName: kp-api-tls
 
 modules:
   workspace: true
@@ -90,5 +90,5 @@ $ helm upgrade --install kubeport ./charts/kp-cluster \
 
 ## 3. 集群运行边界与运维铁律
 
-- **统一鉴权与 RBAC 模拟**：外部业务系统、脚本与研发成员统一通过 `kp-apiserver` REST API 提交资源，由 API Server 完成认证与 per-caller RBAC 模拟（`Impersonate-User`/`Impersonate-Group`），集群 `ValidatingAdmissionWebhook` 与 CEL 兜底校验命名空间、资源池与配额红线；
+- **统一鉴权与 RBAC 模拟**：外部业务系统、脚本与研发成员统一通过 `kp-apiserver` REST API 提交资源，由 API Server 完成认证、服务端边界检查与 per-caller RBAC 模拟（`Impersonate-User`/`Impersonate-Group`），集群控制器校验资源池白名单与配额红线；
 - **严禁分发集群 kubeconfig**：任何场景下都不应向外部业务方或研发用户分发算力集群 kubeconfig。

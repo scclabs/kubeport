@@ -104,6 +104,7 @@ spec:
                 description: IdleShutdownMinutes suspends the box after this much
                   inactivity (0 = never).
                 format: int32
+                minimum: 0
                 type: integer
               image:
                 description: Image is the image reference, typically a ClusterImage
@@ -160,6 +161,7 @@ spec:
               systemDiskGiB:
                 description: SystemDiskGiB is the upper-dir quota. It may only grow.
                 format: int32
+                minimum: 0
                 type: integer
               volumes:
                 description: Volumes mounts shared volumes, direct object storage

@@ -73,6 +73,21 @@ const (
 	// LabelClaim names the SandboxClaim that holds a sandbox, so the sandbox
 	// pod and the claim that bills for it can be joined without a lookup.
 	LabelClaim = "sandbox.scclabs.dev/claim"
+	// LabelGatewayDataPlane marks namespaces hosting L4/L7 gateway data-plane pods
+	// so baseline workspace ingress NetworkPolicies never isolate gateway traffic.
+	LabelGatewayDataPlane = "gateway.scclabs.dev/data-plane"
+	// LabelGatewayTenancy distinguishes shared vs dedicated gateway data-plane pods
+	// ("shared" | "dedicated") for tenant-scoped ingress allowlisting.
+	LabelGatewayTenancy = "gateway.scclabs.dev/tenancy"
+	// LabelGatewayWorkspace binds a dedicated gateway's data-plane pods and objects
+	// to its single owning workspace.
+	LabelGatewayWorkspace = "gateway.scclabs.dev/workspace"
+	// GatewayTenancyShared / GatewayTenancyDedicated are canonical LabelGatewayTenancy values.
+	GatewayTenancyShared    = "shared"
+	GatewayTenancyDedicated = "dedicated"
+	// CloudMetadataCIDR is the standard cloud instance metadata endpoint CIDR blocked
+	// by default in workspace egress policies to prevent SSRF credential theft.
+	CloudMetadataCIDR = "169.254.169.254/32"
 
 	// LabelKueueQueueName binds a workload or pod to a Kueue LocalQueue.
 	LabelKueueQueueName = "kueue.x-k8s.io/queue-name"

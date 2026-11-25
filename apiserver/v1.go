@@ -221,6 +221,7 @@ func (s *Server) withIdempotency(w http.ResponseWriter, r *http.Request, next ht
 	if !ok {
 		return
 	}
+	r = r.WithContext(withAuthPrincipal(r.Context(), p))
 	if r.Header.Get(headerIdemKey) == "" {
 		r.Header.Set(headerIdemKey, idemKey)
 	}

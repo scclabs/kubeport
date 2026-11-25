@@ -31,14 +31,10 @@ import (
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
-// podForKind names the pod whose logs answer a `logs` request.
-//
-// The mapping is deliberately explicit rather than a label convention: the
-// modules own their pod naming, and the API server translating "which pod holds
-// this TrainJob's output" beside the kind table keeps that knowledge in one file.
+// podPrefixForKind names the kinds whose logs can be streamed.
 func podPrefixForKind(kind *kinds.Kind) bool {
 	switch kind.Kind {
-	case "DevBox", "TrainJob", "InferService", "RLJob", "Sandbox", "ImageBuild":
+	case "DevBox", "TrainJob", "InferService", "RLJob", "Sandbox", "SandboxClaim", "ImageBuild":
 		return true
 	default:
 		return false
@@ -52,7 +48,11 @@ func podPrefixForKind(kind *kinds.Kind) bool {
 // single line.
 func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, name, ns string) {
 	if !podPrefixForKind(kind) {
-		writeErr(w, api.BadRequest(kind.Kind+" has no pod logs", "logs are available for DevBox, TrainJob, InferService, RLJob, Sandbox and ImageBuild"))
+		writeErr(w, api.BadRequest(kind.Kind+" has no pod logs", "logs are available for DevBox, TrainJob, InferService, RLJob, Sandbox, SandboxClaim and ImageBuild"))
+		return
+	}
+	if !validVolumeName(name) {
+		writeErr(w, api.BadRequest("invalid resource name "+name, ""))
 		return
 	}
 	q := r.URL.Query()
@@ -60,7 +60,13 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 	follow := q.Get("follow") == "true"
 	tail := int64(200)
 	if v := q.Get("tailLines"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+		n, err := strconv.ParseInt(v, 10, 64)
+		switch {
+		case err != nil || n < 1:
+			tail = 1
+		case n > 10000:
+			tail = 10000
+		default:
 			tail = n
 		}
 	}
@@ -124,46 +130,98 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request, sc *scoped, 
 	}
 }
 
-// resolvePod finds the pod a workload owns.
-//
-// The objects carry a label per kind, so the lookup is a label selector on the
-// owning object's name rather than a parse of the pod name — a rename in a
-// module can never silently break log streaming here.
+// resolvePod finds the pod a workload owns using the module's exact owner labels.
 func (s *Server) resolvePod(r *http.Request, sc *scoped, kind *kinds.Kind, name, ns string) (*corev1.Pod, error) {
 	if ns == "" {
 		return nil, api.BadRequest("logs need a workspace", "pass --workspace so the API server knows which namespace to read")
+	}
+	if kind.Kind == "SandboxClaim" {
+		return s.sandboxPod(r, sc, kind, name, ns)
 	}
 	cs, err := clientsetFor(sc.cfg)
 	if err != nil {
 		return nil, FromAPI(err)
 	}
 
-	// The workload's own pods carry the object name as a label; a running pod
-	// is preferred over a pending one.
-	selector := "app.kubernetes.io/name=" + name
-	if kubeportKind := workloadKindLabel(kind); kubeportKind != "" {
-		selector += "," + wellknown.LabelWorkloadKind + "=" + kubeportKind
-	}
-	pods, err := cs.CoreV1().Pods(ns).List(r.Context(), metav1.ListOptions{LabelSelector: selector})
-	if err == nil && len(pods.Items) > 0 {
-		best := &pods.Items[0]
-		for i := range pods.Items {
-			if pods.Items[i].Status.Phase == corev1.PodRunning {
-				best = &pods.Items[i]
-				break
+	kubeportKind := workloadKindLabel(kind)
+	pickPod := func(items []corev1.Pod) *corev1.Pod {
+		if len(items) == 0 {
+			return nil
+		}
+		best := &items[0]
+		for i := range items {
+			if items[i].Status.Phase == corev1.PodRunning {
+				return &items[i]
 			}
 		}
-		return best, nil
+		return best
 	}
-	// Fall back to the object name itself, which is how a single-pod
-	// workload (devbox, sandbox) is named.
-	pod, getErr := cs.CoreV1().Pods(ns).Get(r.Context(), name, metav1.GetOptions{})
-	if getErr != nil {
-		return nil, &api.Error{Status: http.StatusNotFound, Code: "POD_NOT_FOUND",
-			Message: fmt.Sprintf("no pod carries logs for %s %s yet", kind.Kind, name),
-			Hint:    "wait for the workload to reach Running, then retry"}
+
+	var namespaces []string
+	namespaces = append(namespaces, ns)
+	if kind.Kind == "ImageBuild" {
+		namespaces = append(namespaces, wellknown.BuildNamespace(ns))
 	}
-	return pod, nil
+
+	var selectors []string
+	switch kind.Kind {
+	case "DevBox":
+		selectors = []string{
+			wellknown.LabelWorkloadKind + "-claim=" + name + "," + wellknown.LabelWorkloadKind + "=devbox",
+			"app.kubernetes.io/name=" + name + "," + wellknown.LabelWorkloadKind + "=devbox",
+		}
+	case "TrainJob":
+		selectors = []string{
+			"kubeport.scclabs.dev/job=" + name + "," + wellknown.LabelWorkloadKind + "=train",
+			"app.kubernetes.io/name=" + name + "," + wellknown.LabelWorkloadKind + "=train",
+		}
+	case "InferService":
+		selectors = []string{
+			"kubeport.scclabs.dev/service=" + name + "," + wellknown.LabelWorkloadKind + "=infer",
+			"app.kubernetes.io/name=" + name + "," + wellknown.LabelWorkloadKind + "=infer",
+		}
+	case "RLJob":
+		selectors = []string{
+			"kubeport.scclabs.dev/rl-job=" + name + "," + wellknown.LabelWorkloadKind + "=rl",
+			"app.kubernetes.io/name=" + name + "," + wellknown.LabelWorkloadKind + "=rl",
+		}
+	case "Sandbox":
+		selectors = []string{
+			"sandbox.scclabs.dev/sandbox=" + name,
+			"app.kubernetes.io/name=" + name + "," + wellknown.LabelWorkloadKind + "=sandbox",
+		}
+	case "ImageBuild":
+		selectors = []string{
+			"kubeport.scclabs.dev/build=" + name,
+			wellknown.LabelImageBuildName + "=" + name,
+			"app.kubernetes.io/name=" + name + "," + wellknown.LabelWorkloadKind + "=imagebuild",
+		}
+	}
+
+	for _, targetNS := range namespaces {
+		for _, sel := range selectors {
+			pods, listErr := cs.CoreV1().Pods(targetNS).List(r.Context(), metav1.ListOptions{LabelSelector: sel})
+			if listErr == nil && len(pods.Items) > 0 {
+				return pickPod(pods.Items), nil
+			}
+		}
+	}
+
+	// Only fall back to direct pod lookup when the pod carries the matching
+	// workload-kind label so system pods (e.g. kp-fileagent) cannot be read.
+	podCandidates := []string{name}
+	if kind.Kind == "Sandbox" {
+		podCandidates = append(podCandidates, name+"-sbx")
+	}
+	for _, cand := range podCandidates {
+		pod, getErr := cs.CoreV1().Pods(ns).Get(r.Context(), cand, metav1.GetOptions{})
+		if getErr == nil && (kubeportKind == "" || pod.Labels[wellknown.LabelWorkloadKind] == kubeportKind) {
+			return pod, nil
+		}
+	}
+	return nil, &api.Error{Status: http.StatusNotFound, Code: "POD_NOT_FOUND",
+		Message: fmt.Sprintf("no pod carries logs for %s %s yet", kind.Kind, name),
+		Hint:    "wait for the workload to reach Running, then retry"}
 }
 
 // listPodsFor is used by the overview endpoint to count live pods.

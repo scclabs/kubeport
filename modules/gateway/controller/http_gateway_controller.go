@@ -18,9 +18,10 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"sort"
 	"strings"
+	"time"
 
-	networkingv1 "k8s.io/api/networking/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -35,6 +36,7 @@ import (
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/gateway/pkg/gatewaypack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -42,10 +44,10 @@ import (
 const (
 	condProgrammed        = "Programmed"
 	finalizerHTTPGateway  = "gateway.scclabs.dev/httpgateway-cleanup"
-	finalizerIngressRoute = "gateway.scclabs.dev/ingressroute-cleanup"
+	finalizerGatewayRoute = "gateway.scclabs.dev/gatewayroute-cleanup"
 )
 
-// HTTPGatewayReconciler manages cluster-wide L7 Ingress / Gateway API entry points.
+// HTTPGatewayReconciler manages cluster-wide L7 Kubernetes Gateway API entry points.
 type HTTPGatewayReconciler struct {
 	client.Client
 	RESTMapper meta.RESTMapper
@@ -58,7 +60,9 @@ func (r *HTTPGatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gatewayv1alpha1.HTTPGateway{}).
-		Watches(&gatewayv1alpha1.IngressRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
+		Watches(&gatewayv1alpha1.GatewayRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
+		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
 		Named("httpgateway").
 		Complete(r)
 }
@@ -75,7 +79,7 @@ func (r *HTTPGatewayReconciler) gatewaysForRoute(ctx context.Context, _ client.O
 	return reqs
 }
 
-// Reconcile drives an HTTPGateway to its declared Ingress or Gateway API state.
+// Reconcile drives an HTTPGateway to its declared Kubernetes Gateway API state.
 func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var gw gatewayv1alpha1.HTTPGateway
 	if err := r.Get(ctx, req.NamespacedName, &gw); err != nil {
@@ -87,8 +91,13 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	base := gw.DeepCopy()
 	if err := gatewaypack.ValidateHTTPGateway(&gw); err != nil {
+		if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
+			return ctrl.Result{}, dErr
+		}
 		gw.Status.Phase = phaseInvalid
 		gw.Status.MaterializedObject = ""
+		gw.Status.ClientTrafficPolicyObject = ""
+		gw.Status.EffectiveSourceRanges = nil
 		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: err.Error(), ObservedGeneration: gw.Generation,
@@ -100,66 +109,166 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
 	}
 
+	var effectiveSourceRanges []string
+	if gatewaypack.IsDedicatedHTTPGateway(&gw) {
+		wsName := strings.TrimSpace(gw.Spec.Workspace)
+		var wsObj workspacev1alpha1.Workspace
+		var wsPtr *workspacev1alpha1.Workspace
+		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &wsObj); err == nil {
+			wsPtr = &wsObj
+			if limit := wsObj.Spec.Quota.MaxDedicatedGateways; limit > 0 {
+				exceeded, count, qErr := checkDedicatedGatewayQuota(ctx, r.Client, wsName, "HTTPGateway", gw.Name, limit)
+				if qErr != nil {
+					return ctrl.Result{}, qErr
+				}
+				if exceeded {
+					if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
+						return ctrl.Result{}, dErr
+					}
+					gw.Status.Phase = phaseInvalid
+					gw.Status.MaterializedObject = ""
+					gw.Status.ClientTrafficPolicyObject = ""
+					gw.Status.EffectiveSourceRanges = nil
+					msg := fmt.Sprintf("workspace %q dedicated gateway quota exceeded (%d > maxDedicatedGateways %d)", wsName, count, limit)
+					kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+						Type: condValid, Status: metav1.ConditionFalse, Reason: "QuotaExceeded",
+						Message: msg, ObservedGeneration: gw.Generation,
+					})
+					kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+						Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "QuotaExceeded",
+						Message: msg, ObservedGeneration: gw.Generation,
+					})
+					return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
+				}
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", wsName, err)
+		}
+
+		var wsPolicies gatewayv1alpha1.NetworkAccessPolicyList
+		if err := r.List(ctx, &wsPolicies, client.InNamespace(wellknown.WorkspaceNamespace(wsName))); err != nil {
+			return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies in %s: %w", wsName, err)
+		}
+		if cip, err := gatewaypack.CompileWorkspaceClientIPPolicy(wsPtr, wsPolicies.Items, nil, nil); err == nil && cip != nil {
+			if cip.DenyAll {
+				effectiveSourceRanges = []string{"0.0.0.0/32"}
+			} else {
+				effectiveSourceRanges = cip.AllowCIDRs
+			}
+		}
+	}
 	attached, err := r.countAttachedRoutes(ctx, &gw)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	gw.Status.AttachedRoutes = attached
 
-	kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
-		Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
-		Message: "gateway spec is valid", ObservedGeneration: gw.Generation,
-	})
-
-	if gw.Spec.Driver == gatewaypack.DriverGatewayAPI {
-		if !gatewayAPIInstalled(r.RESTMapper, gatewaypack.GatewayAPIGatewayGVK) {
-			gw.Status.Phase = wellknown.PhasePending
-			gw.Status.MaterializedObject = ""
-			kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
-				Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "GatewayAPINotInstalled",
-				Message:            "gateway.networking.k8s.io/v1 Gateway CRD is not served by this cluster",
-				ObservedGeneration: gw.Generation,
-			})
-			return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
-		}
-		if kubeutil.AddFinalizer(&gw, finalizerHTTPGateway) {
-			if err := r.Patch(ctx, &gw, client.MergeFrom(base)); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add httpgateway finalizer: %w", err)
-			}
-			base = gw.DeepCopy()
-		}
-		desired := gatewaypack.BuildGatewayObject(&gw)
-		if err := applyUnstructured(ctx, r.Client, desired); err != nil {
-			return ctrl.Result{}, err
-		}
-		gw.Status.Phase = wellknown.PhaseRunning
-		gw.Status.MaterializedObject = fmt.Sprintf("Gateway/%s/%s", desired.GetNamespace(), desired.GetName())
+	applyBaseStatus := func() {
+		gw.Status.EffectiveSourceRanges = effectiveSourceRanges
+		gw.Status.AttachedRoutes = attached
 		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
-			Type: condProgrammed, Status: metav1.ConditionTrue, Reason: "Programmed",
-			Message:            fmt.Sprintf("Gateway %s/%s synced (%d attached routes)", desired.GetNamespace(), desired.GetName(), attached),
+			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
+			Message: "gateway spec is valid", ObservedGeneration: gw.Generation,
+		})
+	}
+
+	if !crdInstalled(r.RESTMapper, gatewaypack.GatewayAPIGatewayGVK) {
+		applyBaseStatus()
+		gw.Status.Phase = wellknown.PhasePending
+		gw.Status.MaterializedObject = ""
+		gw.Status.ClientTrafficPolicyObject = ""
+		kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+			Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "GatewayAPINotInstalled",
+			Message:            "gateway.networking.k8s.io/v1 Gateway CRD is not served by this cluster",
 			ObservedGeneration: gw.Generation,
 		})
 		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
 	}
 
-	if className := strings.TrimSpace(gw.Spec.IngressClassName); className != "" {
-		gw.Status.MaterializedObject = "IngressClass/" + className
-	} else {
-		gw.Status.MaterializedObject = "Ingress/" + gw.Name
+	if kubeutil.AddFinalizer(&gw, finalizerHTTPGateway) {
+		if err := r.Patch(ctx, &gw, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add httpgateway finalizer: %w", err)
+		}
+		base = gw.DeepCopy()
 	}
+	applyBaseStatus()
+
+	desired := gatewaypack.BuildGatewayObject(&gw)
+	if err := applyUnstructured(ctx, r.Client, desired); err != nil {
+		if apierrors.IsNotFound(err) {
+			gw.Status.Phase = wellknown.PhasePending
+			gw.Status.MaterializedObject = ""
+			gw.Status.ClientTrafficPolicyObject = ""
+			kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+				Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "NamespaceNotFound",
+				Message:            fmt.Sprintf("target namespace %q does not exist yet", desired.GetNamespace()),
+				ObservedGeneration: gw.Generation,
+			})
+			if statusErr := r.writeStatusIfChanged(ctx, &gw, base); statusErr != nil {
+				return ctrl.Result{}, statusErr
+			}
+			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	ctpName, err := r.syncClientTrafficPolicy(ctx, &gw)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	gw.Status.Phase = wellknown.PhaseRunning
+	gw.Status.MaterializedObject = fmt.Sprintf("Gateway/%s/%s", desired.GetNamespace(), desired.GetName())
+	gw.Status.ClientTrafficPolicyObject = ctpName
 	kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
-		Type: condProgrammed, Status: metav1.ConditionTrue, Reason: "Ready",
-		Message:            fmt.Sprintf("Ingress driver ready (%d attached routes)", attached),
+		Type: condProgrammed, Status: metav1.ConditionTrue, Reason: "Programmed",
+		Message:            fmt.Sprintf("Gateway %s/%s synced (%d attached routes)", desired.GetNamespace(), desired.GetName(), attached),
 		ObservedGeneration: gw.Generation,
 	})
 	return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
 }
 
+func (r *HTTPGatewayReconciler) syncClientTrafficPolicy(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) (string, error) {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoyClientTrafficPolicyGVK) {
+		return "", nil
+	}
+	dialect := gw.Spec.PolicyDialect
+	if dialect == "" {
+		dialect = gatewaypack.DialectAuto
+	}
+	if dialect != gatewaypack.DialectAuto && dialect != gatewaypack.DialectEnvoyGateway {
+		if err := r.deleteClientTrafficPolicyIfExists(ctx, gw); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	desired := gatewaypack.BuildEnvoyClientTrafficPolicy(gw)
+	if desired == nil {
+		if err := r.deleteClientTrafficPolicyIfExists(ctx, gw); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	if err := applyUnstructured(ctx, r.Client, desired); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("ClientTrafficPolicy/%s/%s", desired.GetNamespace(), desired.GetName()), nil
+}
+
+func (r *HTTPGatewayReconciler) deleteClientTrafficPolicyIfExists(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoyClientTrafficPolicyGVK) {
+		return nil
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gatewaypack.EnvoyClientTrafficPolicyGVK)
+	obj.SetNamespace(gatewaypack.HTTPGatewayNamespace(gw))
+	obj.SetName(gatewaypack.ClientTrafficPolicyObjectName(gw))
+	return kubeutil.DeleteIfExists(ctx, r.Client, obj)
+}
+
 func (r *HTTPGatewayReconciler) countAttachedRoutes(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) (int32, error) {
-	var routes gatewayv1alpha1.IngressRouteList
+	var routes gatewayv1alpha1.GatewayRouteList
 	if err := r.List(ctx, &routes); err != nil {
-		return 0, fmt.Errorf("list ingressroutes: %w", err)
+		return 0, fmt.Errorf("list gatewayroutes: %w", err)
 	}
 	var count int32
 	for i := range routes.Items {
@@ -168,15 +277,26 @@ func (r *HTTPGatewayReconciler) countAttachedRoutes(ctx context.Context, gw *gat
 			continue
 		}
 		ref := strings.TrimSpace(rt.Spec.GatewayRef)
-		if ref == gw.Name || (ref == "" && gw.Name == gatewaypack.DefaultHTTPGatewayName) {
+		if ref == gw.Name {
 			count++
+			continue
+		}
+		if ref == "" {
+			if gatewaypack.IsDedicatedHTTPGateway(gw) && strings.TrimSpace(gw.Spec.Workspace) == rt.Spec.Workspace {
+				count++
+			} else if !gatewaypack.IsDedicatedHTTPGateway(gw) && gw.Name == gatewaypack.DefaultHTTPGatewayName {
+				count++
+			}
 		}
 	}
 	return count, nil
 }
 
-func (r *HTTPGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
-	if gatewayAPIInstalled(r.RESTMapper, gatewaypack.GatewayAPIGatewayGVK) {
+func (r *HTTPGatewayReconciler) deleteMaterialized(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
+	if err := r.deleteClientTrafficPolicyIfExists(ctx, gw); err != nil {
+		return err
+	}
+	if crdInstalled(r.RESTMapper, gatewaypack.GatewayAPIGatewayGVK) {
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(gatewaypack.GatewayAPIGatewayGVK)
 		obj.SetNamespace(gatewaypack.HTTPGatewayNamespace(gw))
@@ -184,6 +304,13 @@ func (r *HTTPGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1
 		if err := kubeutil.DeleteIfExists(ctx, r.Client, obj); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (r *HTTPGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1.HTTPGateway) error {
+	if err := r.deleteMaterialized(ctx, gw); err != nil {
+		return err
 	}
 	if kubeutil.HasFinalizer(gw, finalizerHTTPGateway) {
 		base := gw.DeepCopy()
@@ -206,28 +333,43 @@ func (r *HTTPGatewayReconciler) writeStatusIfChanged(ctx context.Context, gw, ba
 	return nil
 }
 
-// IngressRouteReconciler compiles workspace IngressRoutes into Kubernetes
-// Ingress or Gateway API HTTPRoute objects.
-type IngressRouteReconciler struct {
+// GatewayRouteReconciler compiles workspace GatewayRoutes exclusively into
+// Kubernetes Gateway API HTTPRoute objects (plus optional Envoy Gateway
+// SecurityPolicy objects for client-IP ACLs and edge authentication).
+type GatewayRouteReconciler struct {
 	client.Client
 	RESTMapper meta.RESTMapper
 }
 
-// SetupWithManager registers the IngressRoute controller.
-func (r *IngressRouteReconciler) SetupWithManager(mgr ctrl.Manager) error {
+// SetupWithManager registers the GatewayRoute controller.
+func (r *GatewayRouteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.RESTMapper == nil {
 		r.RESTMapper = mgr.GetRESTMapper()
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&gatewayv1alpha1.IngressRoute{}).
-		Owns(&networkingv1.Ingress{}).
+		For(&gatewayv1alpha1.GatewayRoute{}).
 		Watches(&gatewayv1alpha1.HTTPGateway{}, handler.EnqueueRequestsFromMapFunc(r.routesForHTTPGateway)).
-		Named("ingressroute").
+		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.routesForNamespace)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.routesForWorkspace)).
+		Named("gatewayroute").
 		Complete(r)
 }
 
-func (r *IngressRouteReconciler) routesForHTTPGateway(ctx context.Context, _ client.Object) []reconcile.Request {
-	var list gatewayv1alpha1.IngressRouteList
+func (r *GatewayRouteReconciler) routesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	ns := wellknown.WorkspaceNamespace(obj.GetName())
+	var list gatewayv1alpha1.GatewayRouteList
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+func (r *GatewayRouteReconciler) routesForHTTPGateway(ctx context.Context, _ client.Object) []reconcile.Request {
+	var list gatewayv1alpha1.GatewayRouteList
 	if err := r.List(ctx, &list); err != nil {
 		return nil
 	}
@@ -238,9 +380,25 @@ func (r *IngressRouteReconciler) routesForHTTPGateway(ctx context.Context, _ cli
 	return reqs
 }
 
-// Reconcile projects an IngressRoute onto Ingress or HTTPRoute.
-func (r *IngressRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var route gatewayv1alpha1.IngressRoute
+func (r *GatewayRouteReconciler) routesForNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+	ns := obj.GetNamespace()
+	if ns == "" {
+		return nil
+	}
+	var list gatewayv1alpha1.GatewayRouteList
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+// Reconcile projects a GatewayRoute onto a Gateway API HTTPRoute and optional edge SecurityPolicy.
+func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var route gatewayv1alpha1.GatewayRoute
 	if err := r.Get(ctx, req.NamespacedName, &route); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -249,11 +407,21 @@ func (r *IngressRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	base := route.DeepCopy()
-	if kubeutil.AddFinalizer(&route, finalizerIngressRoute) {
+	if kubeutil.AddFinalizer(&route, finalizerGatewayRoute) {
 		if err := r.Patch(ctx, &route, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add ingressroute finalizer: %w", err)
+			return ctrl.Result{}, fmt.Errorf("add gatewayroute finalizer: %w", err)
 		}
 		base = route.DeepCopy()
+	}
+
+	var wsObj workspacev1alpha1.Workspace
+	var wsPtr *workspacev1alpha1.Workspace
+	if wsName := strings.TrimSpace(route.Spec.Workspace); wsName != "" {
+		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &wsObj); err == nil {
+			wsPtr = &wsObj
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", wsName, err)
+		}
 	}
 
 	gw, gwErr := r.resolveGateway(ctx, &route)
@@ -264,8 +432,39 @@ func (r *IngressRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		r.setInvalid(&route, "GatewayNotFound", gwErr.Error())
 		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
 	}
+	if gw == nil {
+		if err := r.deleteMaterialized(ctx, &route); err != nil {
+			return ctrl.Result{}, err
+		}
+		if wsPtr != nil && wsPtr.Spec.Network != nil && wsPtr.Spec.Network.GatewayAccessMode == gatewayv1alpha1.TenancyModeDedicated {
+			r.setInvalid(&route, "DedicatedGatewayRequired", fmt.Sprintf("workspace %q requires a Dedicated HTTPGateway (gatewayAccessMode=Dedicated)", wsPtr.Name))
+			return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
+		}
+		route.Status.Phase = wellknown.PhasePending
+		route.Status.ResolvedHost = ""
+		route.Status.URL = ""
+		route.Status.MaterializedObject = ""
+		route.Status.SecurityPolicyObject = ""
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
+			Message: "route spec is valid", ObservedGeneration: route.Generation,
+		})
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "GatewayPending",
+			Message: "no active HTTPGateway found yet", ObservedGeneration: route.Generation,
+		})
+		if err := r.writeStatusIfChanged(ctx, &route, base); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
 
-	res, err := gatewaypack.ResolveIngressRoute(&route, gw)
+	var wsPolicies gatewayv1alpha1.NetworkAccessPolicyList
+	if err := r.List(ctx, &wsPolicies, client.InNamespace(route.Namespace)); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies in %s: %w", route.Namespace, err)
+	}
+
+	res, err := gatewaypack.ResolveGatewayRouteForWorkspace(&route, gw, wsPtr, wsPolicies.Items)
 	if err != nil {
 		if delErr := r.deleteMaterialized(ctx, &route); delErr != nil {
 			return ctrl.Result{}, delErr
@@ -274,15 +473,22 @@ func (r *IngressRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
 	}
 
+	route.Status.EffectiveClientAllowCIDRs = nil
+	route.Status.EffectiveClientDenyCIDRs = nil
+	if res.ClientIPPolicy != nil {
+		route.Status.EffectiveClientAllowCIDRs = res.ClientIPPolicy.AllowCIDRs
+		route.Status.EffectiveClientDenyCIDRs = res.ClientIPPolicy.DenyCIDRs
+	}
+
 	if route.Spec.Disabled {
 		if err := r.deleteMaterialized(ctx, &route); err != nil {
 			return ctrl.Result{}, err
 		}
 		route.Status.Phase = gatewaypack.PhaseDisabled
-		route.Status.EffectiveDriver = res.Driver
 		route.Status.ResolvedHost = res.Host
 		route.Status.URL = res.URL
 		route.Status.MaterializedObject = ""
+		route.Status.SecurityPolicyObject = ""
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
 			Message: "route spec is valid", ObservedGeneration: route.Generation,
@@ -299,67 +505,89 @@ func (r *IngressRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		Message: "route spec is valid", ObservedGeneration: route.Generation,
 	})
 
-	if res.Driver == gatewaypack.DriverGatewayAPI {
-		if err := r.deleteIngressIfExists(ctx, &route); err != nil {
-			return ctrl.Result{}, err
-		}
-		if !gatewayAPIInstalled(r.RESTMapper, gatewaypack.GatewayAPIHTTPRouteGVK) {
-			route.Status.Phase = wellknown.PhasePending
-			route.Status.EffectiveDriver = gatewaypack.DriverGatewayAPI
-			route.Status.ResolvedHost = res.Host
-			route.Status.URL = res.URL
-			route.Status.MaterializedObject = ""
-			kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
-				Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "GatewayAPINotInstalled",
-				Message:            "gateway.networking.k8s.io/v1 HTTPRoute CRD is not served by this cluster",
-				ObservedGeneration: route.Generation,
-			})
-			return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
-		}
-		desired := gatewaypack.BuildGatewayHTTPRoute(&route, res)
-		if err := controllerutil.SetControllerReference(&route, desired, r.Scheme()); err != nil {
-			return ctrl.Result{}, fmt.Errorf("own httproute: %w", err)
-		}
-		if err := applyUnstructured(ctx, r.Client, desired); err != nil {
-			return ctrl.Result{}, err
-		}
-		route.Status.Phase = wellknown.PhaseRunning
-		route.Status.EffectiveDriver = gatewaypack.DriverGatewayAPI
+	if !crdInstalled(r.RESTMapper, gatewaypack.GatewayAPIHTTPRouteGVK) {
+		route.Status.Phase = wellknown.PhasePending
 		route.Status.ResolvedHost = res.Host
 		route.Status.URL = res.URL
-		route.Status.MaterializedObject = "HTTPRoute/" + desired.GetName()
+		route.Status.MaterializedObject = ""
+		route.Status.SecurityPolicyObject = ""
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
-			Type: condProgrammed, Status: metav1.ConditionTrue, Reason: "Programmed",
-			Message:            fmt.Sprintf("%s -> %s:%d via HTTPRoute/%s", res.URL, res.TargetName, res.TargetPort, desired.GetName()),
+			Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "GatewayAPINotInstalled",
+			Message:            "gateway.networking.k8s.io/v1 HTTPRoute CRD is not served by this cluster",
 			ObservedGeneration: route.Generation,
 		})
 		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
 	}
 
-	if err := r.deleteHTTPRouteIfExists(ctx, &route); err != nil {
-		return ctrl.Result{}, err
-	}
-	desired := gatewaypack.BuildKubernetesIngress(&route, res)
+	desired := gatewaypack.BuildGatewayHTTPRoute(&route, res)
 	if err := controllerutil.SetControllerReference(&route, desired, r.Scheme()); err != nil {
-		return ctrl.Result{}, fmt.Errorf("own ingress: %w", err)
+		return ctrl.Result{}, fmt.Errorf("own httproute: %w", err)
 	}
-	if err := r.ensureIngress(ctx, desired); err != nil {
+	if err := applyUnstructured(ctx, r.Client, desired); err != nil {
 		return ctrl.Result{}, err
 	}
+
+	secPolicyName, err := r.syncEdgeSecurityPolicy(ctx, &route, gw, res)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	route.Status.Phase = wellknown.PhaseRunning
-	route.Status.EffectiveDriver = gatewaypack.DriverIngress
 	route.Status.ResolvedHost = res.Host
 	route.Status.URL = res.URL
-	route.Status.MaterializedObject = "Ingress/" + desired.Name
+	route.Status.MaterializedObject = "HTTPRoute/" + desired.GetName()
+	route.Status.SecurityPolicyObject = secPolicyName
 	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 		Type: condProgrammed, Status: metav1.ConditionTrue, Reason: "Programmed",
-		Message:            fmt.Sprintf("%s -> %s:%d via Ingress/%s", res.URL, res.TargetName, res.TargetPort, desired.Name),
+		Message:            fmt.Sprintf("%s -> %s:%d via HTTPRoute/%s", res.URL, res.TargetName, res.TargetPort, desired.GetName()),
 		ObservedGeneration: route.Generation,
 	})
 	return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
 }
 
-func (r *IngressRouteReconciler) resolveGateway(ctx context.Context, route *gatewayv1alpha1.IngressRoute) (*gatewayv1alpha1.HTTPGateway, error) {
+func (r *GatewayRouteReconciler) syncEdgeSecurityPolicy(
+	ctx context.Context,
+	route *gatewayv1alpha1.GatewayRoute,
+	gw *gatewayv1alpha1.HTTPGateway,
+	res *gatewaypack.ResolvedGatewayRoute,
+) (string, error) {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoySecurityPolicyGVK) {
+		return "", nil
+	}
+	dialect := gatewaypack.DialectAuto
+	if gw != nil && gw.Spec.PolicyDialect != "" {
+		dialect = gw.Spec.PolicyDialect
+	}
+	if dialect != gatewaypack.DialectAuto && dialect != gatewaypack.DialectEnvoyGateway {
+		if err := r.deleteSecurityPolicyIfExists(ctx, route); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	desired := gatewaypack.BuildEnvoySecurityPolicy(route, gw, res)
+	if desired == nil {
+		if err := r.deleteSecurityPolicyIfExists(ctx, route); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	if err := controllerutil.SetControllerReference(route, desired, r.Scheme()); err != nil {
+		return "", fmt.Errorf("own securitypolicy: %w", err)
+	}
+	if err := applyUnstructured(ctx, r.Client, desired); err != nil {
+		return "", err
+	}
+	if crdInstalled(r.RESTMapper, gatewaypack.GatewayAPIReferenceGrantGVK) {
+		if rg := gatewaypack.BuildEnvoyExtAuthReferenceGrant(route, gw, res); rg != nil {
+			if err := applyUnstructured(ctx, r.Client, rg); err != nil {
+				return "", err
+			}
+		}
+	}
+	return "SecurityPolicy/" + desired.GetName(), nil
+}
+
+func (r *GatewayRouteReconciler) resolveGateway(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) (*gatewayv1alpha1.HTTPGateway, error) {
 	ref := strings.TrimSpace(route.Spec.GatewayRef)
 	var gw gatewayv1alpha1.HTTPGateway
 	if ref != "" {
@@ -368,89 +596,131 @@ func (r *IngressRouteReconciler) resolveGateway(ctx context.Context, route *gate
 		}
 		return &gw, nil
 	}
-	err := r.Get(ctx, client.ObjectKey{Name: gatewaypack.DefaultHTTPGatewayName}, &gw)
-	if apierrors.IsNotFound(err) {
-		return nil, nil
+	// When gatewayRef is omitted, prefer an active Dedicated HTTPGateway owned by this workspace.
+	var list gatewayv1alpha1.HTTPGatewayList
+	if err := r.List(ctx, &list); err != nil {
+		return nil, fmt.Errorf("list httpgateways: %w", err)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("get default httpgateway: %w", err)
-	}
-	return &gw, nil
-}
-
-func (r *IngressRouteReconciler) ensureIngress(ctx context.Context, desired *networkingv1.Ingress) error {
-	var cur networkingv1.Ingress
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
-	if apierrors.IsNotFound(err) {
-		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create ingress %s/%s: %w", desired.Namespace, desired.Name, err)
+	sort.Slice(list.Items, func(i, j int) bool { return list.Items[i].Name < list.Items[j].Name })
+	wsName := strings.TrimSpace(route.Spec.Workspace)
+	for i := range list.Items {
+		cand := &list.Items[i]
+		if !cand.DeletionTimestamp.IsZero() {
+			continue
 		}
-		return nil
+		if gatewaypack.IsDedicatedHTTPGateway(cand) && strings.TrimSpace(cand.Spec.Workspace) == wsName {
+			return cand, nil
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("get ingress %s/%s: %w", desired.Namespace, desired.Name, err)
+	for i := range list.Items {
+		cand := &list.Items[i]
+		if !cand.DeletionTimestamp.IsZero() && cand.Name == gatewaypack.DefaultHTTPGatewayName {
+			continue
+		}
+		if cand.Name == gatewaypack.DefaultHTTPGatewayName {
+			return cand, nil
+		}
 	}
-	if apiequality.Semantic.DeepEqual(cur.Spec, desired.Spec) &&
-		maps.Equal(cur.Labels, desired.Labels) &&
-		maps.Equal(cur.Annotations, desired.Annotations) {
-		return nil
-	}
-	cur.Spec = desired.Spec
-	cur.Labels = desired.Labels
-	cur.Annotations = desired.Annotations
-	if err := r.Update(ctx, &cur); err != nil {
-		return fmt.Errorf("update ingress %s/%s: %w", cur.Namespace, cur.Name, err)
-	}
-	return nil
+	return nil, nil
 }
 
-func (r *IngressRouteReconciler) deleteIngressIfExists(ctx context.Context, route *gatewayv1alpha1.IngressRoute) error {
-	return kubeutil.DeleteIfExists(ctx, r.Client, &networkingv1.Ingress{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      gatewaypack.IngressRouteObjectName(route),
-			Namespace: route.Namespace,
-		},
+// checkDedicatedGatewayQuota counts all active Dedicated HTTP and SSH gateways for a workspace
+// in deterministic (CreationTimestamp, Kind, Name) order and reports whether this gateway exceeds limit.
+func checkDedicatedGatewayQuota(ctx context.Context, c client.Client, workspace, kind, name string, limit int32) (exceeded bool, total int32, err error) {
+	type entry struct {
+		ts   int64
+		kind string
+		name string
+	}
+	var entries []entry
+	var httpList gatewayv1alpha1.HTTPGatewayList
+	if err := c.List(ctx, &httpList); err != nil {
+		return false, 0, fmt.Errorf("list httpgateways for quota: %w", err)
+	}
+	for i := range httpList.Items {
+		g := &httpList.Items[i]
+		if g.DeletionTimestamp.IsZero() && gatewaypack.IsDedicatedHTTPGateway(g) && strings.TrimSpace(g.Spec.Workspace) == workspace {
+			entries = append(entries, entry{ts: g.CreationTimestamp.UnixNano(), kind: "HTTPGateway", name: g.Name})
+		}
+	}
+	var sshList gatewayv1alpha1.SSHGatewayList
+	if err := c.List(ctx, &sshList); err != nil {
+		return false, 0, fmt.Errorf("list sshgateways for quota: %w", err)
+	}
+	for i := range sshList.Items {
+		g := &sshList.Items[i]
+		if g.DeletionTimestamp.IsZero() && gatewaypack.IsDedicatedSSHGateway(g) && strings.TrimSpace(g.Spec.Workspace) == workspace {
+			entries = append(entries, entry{ts: g.CreationTimestamp.UnixNano(), kind: "SSHGateway", name: g.Name})
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].ts != entries[j].ts {
+			return entries[i].ts < entries[j].ts
+		}
+		if entries[i].kind != entries[j].kind {
+			return entries[i].kind < entries[j].kind
+		}
+		return entries[i].name < entries[j].name
 	})
+	for idx, e := range entries {
+		if e.kind == kind && e.name == name {
+			return int32(idx+1) > limit, int32(len(entries)), nil
+		}
+	}
+	return int32(len(entries)) > limit, int32(len(entries)), nil
 }
 
-func (r *IngressRouteReconciler) deleteHTTPRouteIfExists(ctx context.Context, route *gatewayv1alpha1.IngressRoute) error {
-	if !gatewayAPIInstalled(r.RESTMapper, gatewaypack.GatewayAPIHTTPRouteGVK) {
+func (r *GatewayRouteReconciler) deleteHTTPRouteIfExists(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {
+	if !crdInstalled(r.RESTMapper, gatewaypack.GatewayAPIHTTPRouteGVK) {
 		return nil
 	}
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(gatewaypack.GatewayAPIHTTPRouteGVK)
 	obj.SetNamespace(route.Namespace)
-	obj.SetName(gatewaypack.IngressRouteObjectName(route))
+	obj.SetName(gatewaypack.GatewayRouteObjectName(route))
 	return kubeutil.DeleteIfExists(ctx, r.Client, obj)
 }
 
-func (r *IngressRouteReconciler) deleteMaterialized(ctx context.Context, route *gatewayv1alpha1.IngressRoute) error {
-	if err := r.deleteIngressIfExists(ctx, route); err != nil {
+func (r *GatewayRouteReconciler) deleteSecurityPolicyIfExists(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoySecurityPolicyGVK) {
+		return nil
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gatewaypack.EnvoySecurityPolicyGVK)
+	obj.SetNamespace(route.Namespace)
+	obj.SetName(gatewaypack.GatewayRouteObjectName(route))
+	return kubeutil.DeleteIfExists(ctx, r.Client, obj)
+}
+
+func (r *GatewayRouteReconciler) deleteMaterialized(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {
+	if err := r.deleteSecurityPolicyIfExists(ctx, route); err != nil {
 		return err
 	}
 	return r.deleteHTTPRouteIfExists(ctx, route)
 }
 
-func (r *IngressRouteReconciler) cleanup(ctx context.Context, route *gatewayv1alpha1.IngressRoute) error {
+func (r *GatewayRouteReconciler) cleanup(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {
 	if err := r.deleteMaterialized(ctx, route); err != nil {
 		return err
 	}
-	if kubeutil.HasFinalizer(route, finalizerIngressRoute) {
+	if kubeutil.HasFinalizer(route, finalizerGatewayRoute) {
 		base := route.DeepCopy()
-		kubeutil.RemoveFinalizer(route, finalizerIngressRoute)
+		kubeutil.RemoveFinalizer(route, finalizerGatewayRoute)
 		if err := r.Patch(ctx, route, client.MergeFrom(base)); err != nil {
-			return fmt.Errorf("remove ingressroute finalizer: %w", err)
+			return fmt.Errorf("remove gatewayroute finalizer: %w", err)
 		}
 	}
 	return nil
 }
 
-func (r *IngressRouteReconciler) setInvalid(route *gatewayv1alpha1.IngressRoute, reason, msg string) {
+func (r *GatewayRouteReconciler) setInvalid(route *gatewayv1alpha1.GatewayRoute, reason, msg string) {
 	route.Status.Phase = phaseInvalid
-	route.Status.EffectiveDriver = ""
 	route.Status.ResolvedHost = ""
 	route.Status.URL = ""
 	route.Status.MaterializedObject = ""
+	route.Status.SecurityPolicyObject = ""
+	route.Status.EffectiveClientAllowCIDRs = nil
+	route.Status.EffectiveClientDenyCIDRs = nil
 	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 		Type: condValid, Status: metav1.ConditionFalse, Reason: reason,
 		Message: msg, ObservedGeneration: route.Generation,
@@ -461,18 +731,18 @@ func (r *IngressRouteReconciler) setInvalid(route *gatewayv1alpha1.IngressRoute,
 	})
 }
 
-func (r *IngressRouteReconciler) writeStatusIfChanged(ctx context.Context, route, base *gatewayv1alpha1.IngressRoute) error {
+func (r *GatewayRouteReconciler) writeStatusIfChanged(ctx context.Context, route, base *gatewayv1alpha1.GatewayRoute) error {
 	route.Status.ObservedGeneration = route.Generation
 	if apiequality.Semantic.DeepEqual(base.Status, route.Status) {
 		return nil
 	}
 	if err := r.Status().Patch(ctx, route, client.MergeFrom(base)); err != nil {
-		return fmt.Errorf("patch ingressroute status: %w", err)
+		return fmt.Errorf("patch gatewayroute status: %w", err)
 	}
 	return nil
 }
 
-func gatewayAPIInstalled(mapper meta.RESTMapper, gvk schema.GroupVersionKind) bool {
+func crdInstalled(mapper meta.RESTMapper, gvk schema.GroupVersionKind) bool {
 	if mapper == nil {
 		return false
 	}

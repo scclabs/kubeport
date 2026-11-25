@@ -86,20 +86,19 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, r.finalize(ctx, &build)
 	}
 	base := build.DeepCopy()
-	if !kubeutil.HasFinalizer(&build, wellknown.FinalizerImageBuild) {
-		kubeutil.AddFinalizer(&build, wellknown.FinalizerImageBuild)
-		if err := r.Patch(ctx, &build, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
-		}
-		return ctrl.Result{RequeueAfter: time.Second}, nil
-	}
-
 	if isTerminal(&build) {
 		return ctrl.Result{}, nil
 	}
 	if build.Spec.Workspace != "" && wellknown.WorkspaceNamespace(build.Spec.Workspace) != build.Namespace {
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "InvalidSpec",
 			fmt.Sprintf("spec.workspace %q does not match namespace %q", build.Spec.Workspace, build.Namespace))
+	}
+	if !kubeutil.HasFinalizer(&build, wellknown.FinalizerImageBuild) {
+		kubeutil.AddFinalizer(&build, wellknown.FinalizerImageBuild)
+		if err := r.Patch(ctx, &build, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+		}
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if build.Status.StartTime != nil && timedOut(&build) {
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "Timeout", "build exceeded spec.timeoutSeconds")
@@ -114,6 +113,9 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.finish(ctx, &build, base, wellknown.PhaseFailed, "InvalidSpec", err.Error())
 	}
 	if err := r.ensureBuildNamespace(ctx, &build); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureBuildContextConfigMap(ctx, &build); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -229,6 +231,30 @@ func (r *ImageBuildReconciler) sourceNode(ctx context.Context, ns string, pvc *c
 	return ""
 }
 
+func (r *ImageBuildReconciler) ensureBuildContextConfigMap(ctx context.Context, build *imagev1alpha1.ImageBuild) error {
+	cm, err := imagebuild.BuildContextConfigMap(build)
+	if err != nil || cm == nil {
+		return err
+	}
+	if cm.Namespace == build.Namespace {
+		if err := controllerutil.SetControllerReference(build, cm, r.Scheme()); err != nil {
+			return fmt.Errorf("own build context configmap: %w", err)
+		}
+	}
+	var cur corev1.ConfigMap
+	err = r.Get(ctx, client.ObjectKeyFromObject(cm), &cur)
+	if apierrors.IsNotFound(err) {
+		if err := r.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create build context configmap: %w", err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get build context configmap: %w", err)
+	}
+	return nil
+}
+
 // ensureBuildNamespace guarantees the namespace a build pod runs in exists.
 //
 // The workspace module owns the tenant's workload namespace; the build
@@ -236,7 +262,11 @@ func (r *ImageBuildReconciler) sourceNode(ctx context.Context, ns string, pvc *c
 // rather than waiting for a module it is forbidden to import.
 func (r *ImageBuildReconciler) ensureBuildNamespace(ctx context.Context, build *imagev1alpha1.ImageBuild) error {
 	ns := imagebuild.BuildPodNamespace(build)
-	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, build.Spec.Workspace, nil); err != nil {
+	ws := build.Spec.Workspace
+	if ws == "" {
+		ws = build.Namespace
+	}
+	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, ws, nil); err != nil {
 		return err
 	}
 	// The build pod names a service account, and Kubernetes refuses to admit a
@@ -247,10 +277,30 @@ func (r *ImageBuildReconciler) ensureBuildNamespace(ctx context.Context, build *
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 		Name:      imagebuild.BuildServiceAccount,
 		Namespace: ns,
-		Labels:    map[string]string{wellknown.LabelWorkspace: build.Spec.Workspace},
+		Labels:    map[string]string{wellknown.LabelWorkspace: ws},
 	}}
 	if err := r.Create(ctx, sa); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create build service account: %w", err)
+	}
+	if ns != build.Namespace {
+		var pullSec corev1.Secret
+		if err := r.Get(ctx, client.ObjectKey{Namespace: build.Namespace, Name: wellknown.ImagePullSecretName}, &pullSec); err == nil {
+			var curBuildSec corev1.Secret
+			if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.ImagePullSecretName}, &curBuildSec); apierrors.IsNotFound(getErr) {
+				mirror := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      wellknown.ImagePullSecretName,
+						Namespace: ns,
+						Labels:    map[string]string{wellknown.LabelWorkspace: ws},
+					},
+					Type: pullSec.Type,
+					Data: pullSec.Data,
+				}
+				if createErr := r.Create(ctx, mirror); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+					return fmt.Errorf("mirror pull secret into %s: %w", ns, createErr)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -331,6 +381,12 @@ func (r *ImageBuildReconciler) finish(ctx context.Context, build, base *imagev1a
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
 		return ctrl.Result{}, err
 	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: imagebuild.BuildContextConfigMapName(build), Namespace: imagebuild.BuildPodNamespace(build),
+	}}
+	if err := kubeutil.DeleteIfExists(ctx, r.Client, cm); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -361,6 +417,12 @@ func (r *ImageBuildReconciler) finalize(ctx context.Context, build *imagev1alpha
 		Name: imagebuild.BuildPodName(build), Namespace: imagebuild.BuildPodNamespace(build),
 	}}
 	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: imagebuild.BuildContextConfigMapName(build), Namespace: imagebuild.BuildPodNamespace(build),
+	}}
+	if err := kubeutil.DeleteIfExists(ctx, r.Client, cm); err != nil {
 		return err
 	}
 	base := build.DeepCopy()

@@ -23,7 +23,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,10 +71,16 @@ const ExecPort int32 = 8080
 // space, and where bootstrap files land.
 const WorkDir = "/workspace"
 
-// RuntimeImage is the image holding /kubeport/bin/sandbox-agent. It is copied
-// into every sandbox by an init container, so a user image needs no
-// cooperation to become exec-able.
-const RuntimeImage = "ghcr.io/scclabs/kubeport/sandbox-runtime:latest"
+// RuntimeImage is the image holding /kubeport/bin/sandbox-agent. It defaults to
+// the published ghcr.io image and can be overridden via KP_SANDBOX_RUNTIME_IMAGE.
+var RuntimeImage = defaultRuntimeImage()
+
+func defaultRuntimeImage() string {
+	if v := strings.TrimSpace(os.Getenv("KP_SANDBOX_RUNTIME_IMAGE")); v != "" {
+		return v
+	}
+	return "ghcr.io/scclabs/kubeport/sandbox-runtime:latest"
+}
 
 // AgentEnvPrefix is the prefix for environment variables passed to the agent.
 const AgentEnvPrefix = "KP_SANDBOX_"
@@ -132,8 +138,12 @@ func PodLabels(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool) 
 	labels["app.kubernetes.io/name"] = "sandbox"
 	labels[LabelPool] = pool.Name
 	labels[LabelSandbox] = sbx.Name
-	if sbx.Status.ClaimRef != "" {
-		labels[LabelClaim] = sbx.Status.ClaimRef
+	claim := sbx.Status.ClaimRef
+	if claim == "" {
+		claim = sbx.Annotations[wellknown.AnnotationClaimRef]
+	}
+	if claim != "" {
+		labels[LabelClaim] = claim
 	}
 	return labels
 }
@@ -186,12 +196,18 @@ func Expired(deadline *metav1.Time, now time.Time) bool {
 // kp-apiserver origin fronted the claim, and kp-apiserver prefixes its own
 // origin when it hands the claim to kpctl.
 func ExecEndpoint(claim *sandboxv1alpha1.SandboxClaim) string {
-	return path.Join("/api/v1/sandboxes", claim.Name, "exec")
+	if claim.Spec.Workspace != "" {
+		return "/v1/workspaces/" + wellknown.WorkspaceNamespace(claim.Spec.Workspace) + "/sandboxclaims/" + claim.Name + ":exec"
+	}
+	return "/api/v1/sandboxclaims/" + claim.Name + ":exec"
 }
 
 // UploadEndpoint is the file upload/download path for a claim.
 func UploadEndpoint(claim *sandboxv1alpha1.SandboxClaim) string {
-	return path.Join("/api/v1/sandboxes", claim.Name, "files")
+	if claim.Spec.Workspace != "" {
+		return "/v1/workspaces/" + wellknown.WorkspaceNamespace(claim.Spec.Workspace) + "/sandboxclaims/" + claim.Name + ":upload"
+	}
+	return "/api/v1/sandboxclaims/" + claim.Name + ":upload"
 }
 
 // TemplateHash returns a deterministic short hash of the SandboxPool fields
@@ -309,6 +325,7 @@ func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool
 	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(sbx.Spec.Workspace)
+	kubeutil.ApplyWorkloadQoS(pod, rp, spec.PriorityClassName, false)
 	pod.Spec.SecurityContext = &corev1.PodSecurityContext{
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}

@@ -18,7 +18,23 @@ spec:
     singular: trainjobgroup
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
+    - jsonPath: .status.succeededJobs
+      name: Succeeded
+      type: integer
+    - jsonPath: .status.failedJobs
+      name: Failed
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: TrainJobGroup is a batch of training jobs, optionally expanded
@@ -72,6 +88,7 @@ spec:
                             intervalSeconds:
                               description: IntervalSeconds is the periodic save cadence.
                               format: int32
+                              minimum: 0
                               type: integer
                             keep:
                               description: Keep is the number of recent checkpoints
@@ -125,6 +142,7 @@ spec:
                         maxRuntimeSeconds:
                           description: MaxRuntimeSeconds hard-stops the job (0 = unlimited).
                           format: int64
+                          minimum: 0
                           type: integer
                         owner:
                           description: Owner is the human account that submitted the
@@ -162,11 +180,12 @@ spec:
                             properties:
                               kind:
                                 description: Kind is sharedVolume | datasetVersion
-                                  | modelVersion | cloudDisk | pvc.
+                                  | modelVersion | publicData | cloudDisk | pvc.
                                 enum:
                                 - sharedVolume
                                 - datasetVersion
                                 - modelVersion
+                                - publicData
                                 - cloudDisk
                                 - pvc
                                 type: string
@@ -306,6 +325,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               failedJobs:
                 format: int32
                 type: integer

@@ -56,6 +56,12 @@ spec:
           spec:
             description: SSHRouteSpec maps one external port to one workload target.
             properties:
+              allowedCIDRs:
+                description: AllowedCIDRs restricts incoming client IPs for this route
+                  (intersected with workspace NetworkAccessPolicy).
+                items:
+                  type: string
+                type: array
               authMode:
                 default: public-key
                 description: AuthMode is public-key | token | none.
@@ -63,6 +69,18 @@ spec:
                 - public-key
                 - token
                 - none
+                type: string
+              deniedCIDRs:
+                description: DeniedCIDRs blocks incoming client IPs for this route
+                  (merged with workspace NetworkAccessPolicy, deny overrides allow).
+                items:
+                  type: string
+                type: array
+              gatewayRef:
+                description: |-
+                  GatewayRef optionally selects a specific SSHGateway (shared or dedicated).
+                  When omitted, prefers an active Dedicated SSHGateway owned by Workspace,
+                  falling back to the cluster Shared SSHGateway.
                 type: string
               hostname:
                 description: Hostname is the requested DNS name on the gateway (HTTP
@@ -80,6 +98,8 @@ spec:
                 description: PublicPort is the externally reachable port allocated
                   by the gateway.
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               targetKind:
                 description: TargetKind is devbox | infer | train | pod | service.
@@ -101,6 +121,8 @@ spec:
                 default: 22
                 description: TargetPort is the container port that receives the traffic.
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               workspace:
                 description: Workspace is the owning tenant.
@@ -169,6 +191,25 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              effectiveClientAllowCIDRs:
+                description: EffectiveClientAllowCIDRs reports the merged client-IP
+                  allowlist enforced at SSHGateway.
+                items:
+                  type: string
+                type: array
+              effectiveClientDenyCIDRs:
+                description: EffectiveClientDenyCIDRs reports the merged client-IP
+                  blocklist enforced at SSHGateway.
+                items:
+                  type: string
+                type: array
+              gatewayName:
+                description: GatewayName reports the resolved SSHGateway serving this
+                  route.
+                type: string
               host:
                 description: Host / Port are the coordinates clients connect to.
                 type: string
@@ -176,6 +217,7 @@ spec:
                 format: int64
                 type: integer
               phase:
+                description: Phase is Running | Pending | Invalid.
                 type: string
               port:
                 format: int32

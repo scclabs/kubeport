@@ -122,3 +122,24 @@ func TestTarNameSanitizesUnsafeChars(t *testing.T) {
 		t.Fatalf("tarName missing .tar suffix: %q", got)
 	}
 }
+
+func TestHandlePutAcceptsPUTAndPOST(t *testing.T) {
+	root := t.TempDir()
+	volRoot := filepath.Join(root, "v")
+	if err := os.MkdirAll(volRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &agent{root: root, volumes: map[string]string{"v": "v"}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /volumes/{volume}/put", a.handlePut)
+	mux.HandleFunc("PUT /volumes/{volume}/put", a.handlePut)
+
+	for _, method := range []string{http.MethodPut, http.MethodPost} {
+		req := httptest.NewRequestWithContext(t.Context(), method, "/volumes/v/put?path=/", strings.NewReader(""))
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code == http.StatusMethodNotAllowed {
+			t.Fatalf("%s /volumes/v/put returned 405 Method Not Allowed", method)
+		}
+	}
+}

@@ -19,7 +19,10 @@
 package trainpack
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
@@ -36,14 +40,28 @@ import (
 // MasterPort is the rendezvous port shared by every framework.
 const MasterPort = 29500
 
+func boundedDNSName(raw string, maxLen int) string {
+	san := wellknown.SanitizeName(raw)
+	if len(san) <= maxLen {
+		return san
+	}
+	sum := sha256.Sum256([]byte(raw))
+	suffix := "-" + hex.EncodeToString(sum[:4])
+	prefixLen := maxLen - len(suffix)
+	if prefixLen < 1 {
+		return suffix[1:min(len(suffix), maxLen+1)]
+	}
+	return strings.TrimRight(san[:prefixLen], "-") + suffix
+}
+
 // MasterServiceName is the headless service providing stable DNS for rank 0.
 func MasterServiceName(job *trainv1alpha1.TrainJob) string {
-	return job.Name + "-master"
+	return boundedDNSName(job.Name+"-master", 63)
 }
 
 // WorkerName is the pod name of one rank.
 func WorkerName(job *trainv1alpha1.TrainJob, rank int32) string {
-	return fmt.Sprintf("%s-%d", job.Name, rank)
+	return boundedDNSName(fmt.Sprintf("%s-%d", job.Name, rank), 63)
 }
 
 // Labels are the selector every worker and the gang share.
@@ -113,6 +131,12 @@ func Worker(job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec,
 // WorkerWithPool builds one rank's pod with ResourcePool placement, headless
 // DNS hostname/subdomain, /dev/shm backing, and SuspectedBadNodes exclusion.
 func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, rank int32) *corev1.Pod {
+	return WorkerWithVolumes(job, pool, it, rank, nil)
+}
+
+// WorkerWithVolumes builds one rank's pod with ResourcePool placement and
+// validated SharedVolume policies merged onto mounts.
+func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, rank int32, sharedVolumes map[string]*storagev1alpha1.SharedVolume) *corev1.Pod {
 	ns := wellknown.WorkspaceNamespace(job.Spec.Workspace)
 	resources := kubeutil.ResourceList(it)
 	if job.Spec.RDMA && it != nil && !it.RDMA {
@@ -123,14 +147,47 @@ func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Resourc
 		volumes []corev1.Volume
 		mounts  []corev1.VolumeMount
 	)
+	mountedPaths := map[string]struct{}{}
+	ckptMounted := false
+	cpVolName := ""
+	if job.Spec.Checkpoint != nil {
+		cpVolName = job.Spec.Checkpoint.Volume
+	}
 	for i, v := range job.Spec.Volumes {
 		name := fmt.Sprintf("user-%d", i)
-		vol, mount := volume(name, v)
+		vol, mount := volume(name, v, job.Spec.Workspace, sharedVolumes)
 		if vol == nil {
 			continue
 		}
 		volumes = append(volumes, *vol)
 		mounts = append(mounts, mount)
+		mountedPaths[mount.MountPath] = struct{}{}
+		if cpVolName != "" && v.Name == cpVolName {
+			ckptMounted = true
+		}
+	}
+	if cp := job.Spec.Checkpoint; cp != nil && cp.Volume != "" && !ckptMounted {
+		var sv *storagev1alpha1.SharedVolume
+		if sharedVolumes != nil {
+			sv = sharedVolumes[cp.Volume]
+		}
+		ckptPath := "/mnt/shared"
+		if cp.Path != "" {
+			if dir := path.Dir(cp.Path); dir != "" && dir != "." && dir != "/" {
+				ckptPath = dir
+			}
+		}
+		if _, exists := mountedPaths[ckptPath]; !exists {
+			effMount, effSubPath, effRO := kubeutil.EffectiveSharedVolumeMount(sv, job.Spec.Workspace, cp.Volume, ckptPath, "", false)
+			claim := "kp-sharedvolume-" + wellknown.SanitizeName(cp.Volume)
+			volumes = append(volumes, corev1.Volume{
+				Name: "checkpoint",
+				VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: effRO},
+				},
+			})
+			mounts = append(mounts, corev1.VolumeMount{Name: "checkpoint", MountPath: effMount, SubPath: effSubPath, ReadOnly: effRO})
+		}
 	}
 
 	nodeSelector, tolerations := kubeutil.PlacementFor(pool, it)
@@ -138,6 +195,13 @@ func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Resourc
 
 	labels := Labels(job)
 	labels["kubeport.scclabs.dev/rank"] = strconv.Itoa(int(rank))
+
+	env := RendezvousEnv(job, rank)
+	env["NNODES"] = strconv.Itoa(int(job.Spec.Workers))
+	env["NODE_RANK"] = strconv.Itoa(int(rank))
+	if it != nil && it.GPU != nil && *it.GPU > 0 {
+		env["NPROC_PER_NODE"] = strconv.Itoa(int(*it.GPU))
+	}
 
 	workerName := WorkerName(job, rank)
 	opts := &kubeutil.PodOptions{
@@ -149,7 +213,7 @@ func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Resourc
 		Image:        job.Spec.Image,
 		Command:      job.Spec.Command,
 		Args:         job.Spec.Args,
-		Env:          RendezvousEnv(job, rank),
+		Env:          env,
 		Resources:    resources,
 		Ports:        Ports(),
 		Volumes:      volumes,
@@ -177,11 +241,15 @@ func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Resourc
 			if pod.Annotations == nil {
 				pod.Annotations = map[string]string{}
 			}
-			pod.Annotations[wellknown.AnnotationKueuePodGroupName] = job.Name
+			pgName := job.Name
+			if job.Status.Attempt > 0 {
+				pgName = fmt.Sprintf("%s-%d", job.Name, job.Status.Attempt)
+			}
+			pod.Annotations[wellknown.AnnotationKueuePodGroupName] = pgName
 			pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount] = strconv.Itoa(int(job.Spec.Workers))
 		}
 	}
-	kubeutil.ApplyWorkloadQoS(pod, pool, job.Spec.Priority, job.Spec.Preemptible)
+	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, job.Spec.Priority, wellknown.PriorityTrain, job.Spec.Preemptible)
 	return pod
 }
 
@@ -231,7 +299,7 @@ func ShouldRun(job *trainv1alpha1.TrainJob) bool {
 // finish, did it die". A job is Running as soon as any worker is up, because a
 // partial start is still consuming the cluster; it is only Succeeded when every
 // worker succeeded.
-func Phase(workers []corev1.Pod) string {
+func Phase(workers []corev1.Pod, wantWorkers ...int32) string {
 	if len(workers) == 0 {
 		return wellknown.PhasePending
 	}
@@ -246,10 +314,14 @@ func Phase(workers []corev1.Pod) string {
 			failed++
 		}
 	}
+	want := len(workers)
+	if len(wantWorkers) > 0 && wantWorkers[0] > 0 {
+		want = int(wantWorkers[0])
+	}
 	switch {
 	case failed > 0:
 		return wellknown.PhaseFailed
-	case succeeded == len(workers):
+	case len(workers) >= want && succeeded >= want:
 		return wellknown.PhaseSucceeded
 	case running > 0 || succeeded > 0:
 		return wellknown.PhaseRunning
@@ -262,16 +334,25 @@ func Phase(workers []corev1.Pod) string {
 func SortedVolumes(v []trainv1alpha1.TrainVolume) []trainv1alpha1.TrainVolume { return v }
 
 // volume maps a declarative mount onto a claim the storage module created.
-func volume(name string, v trainv1alpha1.TrainVolume) (*corev1.Volume, corev1.VolumeMount) {
+func volume(name string, v trainv1alpha1.TrainVolume, workspace string, sharedVolumes map[string]*storagev1alpha1.SharedVolume) (*corev1.Volume, corev1.VolumeMount) {
 	mountPath := v.MountPath
 	if mountPath == "" {
 		mountPath = "/mnt/" + v.Name
 	}
 	var claim string
+	subPath := v.SubPath
+	readOnly := v.ReadOnly
 	switch v.Kind {
 	case "pvc":
 		claim = v.Name
-	case "sharedVolume", "cloudDisk", "datasetVersion", "modelVersion":
+	case "sharedVolume":
+		claim = "kp-sharedvolume-" + wellknown.SanitizeName(v.Name)
+		var sv *storagev1alpha1.SharedVolume
+		if sharedVolumes != nil {
+			sv = sharedVolumes[v.Name]
+		}
+		mountPath, subPath, readOnly = kubeutil.EffectiveSharedVolumeMount(sv, workspace, v.Name, v.MountPath, v.SubPath, v.ReadOnly)
+	case "publicData", "cloudDisk", "datasetVersion", "modelVersion":
 		claim = "kp-" + strings.ToLower(v.Kind) + "-" + wellknown.SanitizeName(v.Name)
 	default:
 		return nil, corev1.VolumeMount{}
@@ -279,10 +360,10 @@ func volume(name string, v trainv1alpha1.TrainVolume) (*corev1.Volume, corev1.Vo
 	vol := &corev1.Volume{
 		Name: name,
 		VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: v.ReadOnly},
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: readOnly},
 		},
 	}
-	return vol, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: v.SubPath, ReadOnly: v.ReadOnly}
+	return vol, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: subPath, ReadOnly: readOnly}
 }
 
 // ExpandSweep returns every parameter combination of a sweep spec.
@@ -317,18 +398,30 @@ func ExpandSweep(sweep *trainv1alpha1.TrainSweepSpec) []map[string]string {
 	return combos
 }
 
-// SweepJobName is the deterministic name of one sweep member.
+// SweepJobName is the deterministic name of one sweep member, hashing the raw
+// parameter assignments so visually similar unsanitized values ("0.001" vs
+// "0-001") cannot collide and bounding length to keep "<job>-master" <= 63 chars.
 func SweepJobName(group, member string, combo map[string]string) string {
 	keys := make([]string, 0, len(combo))
 	for k := range combo {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	var rawBuf strings.Builder
+	rawBuf.WriteString(group)
+	rawBuf.WriteByte('\x00')
+	rawBuf.WriteString(member)
 	suffix := ""
 	for _, k := range keys {
+		rawBuf.WriteByte('\x00')
+		rawBuf.WriteString(k)
+		rawBuf.WriteByte('=')
+		rawBuf.WriteString(combo[k])
 		suffix += "-" + wellknown.SanitizeName(k) + "-" + wellknown.SanitizeName(combo[k])
 	}
-	return wellknown.SanitizeName(group + "-" + member + suffix)
+	sum := sha256.Sum256([]byte(rawBuf.String()))
+	hashSuffix := hex.EncodeToString(sum[:4])
+	return boundedDNSName(group+"-"+member+suffix+"-"+hashSuffix, 55)
 }
 
 // GroupPhase aggregates member job phases.
@@ -351,9 +444,9 @@ func BenchmarkPatterns(pattern string, workers int32) ([]string, error) {
 	case "all-reduce", "nccl-test":
 		return []string{"all_reduce_perf", "-b", "8", "-e", "8G", "-f", "2", "-g", "1", "-n", "100"}, nil
 	case "llama-pretrain":
-		return []string{"torchrun", "--nnodes", strconv.Itoa(int(workers)), "train.py", "--model", "llama-7b", "--steps", "100"}, nil
+		return []string{"torchrun", "--nnodes", strconv.Itoa(int(workers)), "--rdzv_backend=c10d", "--rdzv_endpoint=$(MASTER_ADDR):$(MASTER_PORT)", "train.py", "--model", "llama-7b", "--steps", "100"}, nil
 	case "resnet":
-		return []string{"torchrun", "--nnodes", strconv.Itoa(int(workers)), "train.py", "--model", "resnet50", "--steps", "500"}, nil
+		return []string{"torchrun", "--nnodes", strconv.Itoa(int(workers)), "--rdzv_backend=c10d", "--rdzv_endpoint=$(MASTER_ADDR):$(MASTER_PORT)", "train.py", "--model", "resnet50", "--steps", "500"}, nil
 	case "custom":
 		return nil, nil
 	default:
@@ -361,7 +454,7 @@ func BenchmarkPatterns(pattern string, workers int32) ([]string, error) {
 	}
 }
 
-// BenchmarkJobName names one ladder step.
-func BenchmarkJobName(suite metav1.Object, workers int32) string {
-	return wellknown.SanitizeName(fmt.Sprintf("%s-%d", suite.GetName(), workers))
+// BenchmarkJobName names one ladder step uniquely across duplicate counts.
+func BenchmarkJobName(suite metav1.Object, step int, workers int32) string {
+	return boundedDNSName(fmt.Sprintf("%s-s%d-%d", suite.GetName(), step, workers), 55)
 }

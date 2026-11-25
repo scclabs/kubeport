@@ -15,8 +15,8 @@
 ```mermaid
 graph TD
     subgraph "批量与压测编排上层"
-        TJG["TrainJobGroup (超参网格 / 批量任务组)<br/>maxParallelism 滑动窗口 + Continue/FailFast"]
-        BS["BenchmarkSuite (千卡集群验收向导)<br/>1. nccl-tests 通信矩阵 + 二分法慢卡定位<br/>2. 并行存储并发 Checkpoint 写吞吐<br/>3. 千卡 MFU 线性加速比与功耗稳定性"]
+        TJG["TrainJobGroup (超参网格 / 批量任务组)<br/>mode: Sequential | Parallel + sweep 笛卡尔展开"]
+        BS["BenchmarkSuite (千卡集群阶梯压测)<br/>all-reduce | nccl-test | llama-pretrain | resnet | custom"]
     end
 
     subgraph "核心训练作业编排层 (TrainJobReconciler)"
@@ -43,43 +43,39 @@ apis/train/v1alpha1/
 modules/train/
   AGENTS.md
   pkg/trainpack/
-    train.go                      # 纯函数: MasterService、Worker FQDN、Kueue PodGroup 注解、四协议通信 Env、超参展开与压测模板
-    fault.go                      # 纯函数: ClassifyWorkerFailure(pod, nodeEvents) 区分代码退出码错误与可自愈硬件/抢占异常
-    sweep.go                      # 纯函数: 笛卡尔积超参展开与滑动并发窗口计算
-    benchmark.go                  # 纯函数: 三类千卡压测阶梯模板渲染、结果日志结构化解析与二分法慢节点定位算法
+    train.go                      # 纯函数: MasterService、Worker FQDN、Kueue PodGroup 注解、多协议通信 Env、Preemptible/坏节点排除与超参压测渲染
   controller/
-    trainjob_controller.go        # 整组成组创建、秒级止损清理、坏机上报隔离与 attempt 自愈状态机
-    trainjobgroup_controller.go   # 批量任务组滑动窗口调度与汇总统计
-    benchmarksuite_controller.go  # 阶梯压测顺序编排、二分法隔离子任务派发与验收报告回填
+    register.go                   # 注册三个控制器
+    trainjob_controller.go        # 整组成组创建、止损清理、坏机排除、抢占分类与 attempt 自愈状态机
+    trainjobgroup_controller.go   # 批量任务组 Sequential/Parallel 调度与汇总统计
+    benchmarksuite_controller.go  # 阶梯压测顺序编排与结果汇总
 ```
 
 ## 3. 完整 CRD Schema 字典契约（`train.scclabs.dev/v1alpha1`）
 
-### 3.1 `TrainJobSpec` 与 `TrainJobStatus`
+### 3.1 `TrainJobSpec`、`TrainJobStatus`、`TrainJobGroup` 与 `BenchmarkSuite`
+
+> **契约同步说明**：下表精确对齐当前 `apis/train/v1alpha1/types.go`；原规划中的 `maxParallelism`、`dumpStacks` 与二分法 `culpritNodes[]` 列入第 6 节演进规划。
 
 | 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
 | :--- | :--- | :--- | :--- |
-| `spec.workspace` / `resourcePool` / `queue` | `string` | 必填 | 租户空间、专属/Spot 训练资源池与关联 `Queue`（映射 Kueue `LocalQueue`） |
-| `spec.instanceType` | `string` | 必填 | 单 Worker 实例规格（`gpusPerNode` 自动对齐 `InstanceType.GPU`） |
-| `spec.taskKind` | `string` | `Training\|DataPrep`（默认 `Training`） | 区分 GPU 分布式训练任务与纯 CPU 大规模数据清洗预处理任务 |
-| `spec.framework` | `string` | `Enum=Torchrun;DDP;MPI;Ray` | 分布式启动协议（内置 Megatron / LLaMA-Factory / DeepSeek 快捷预设参数） |
-| `spec.workers` | `int32` | `1`（`Min=1, Max=1024`） | 协同节点总数 |
-| `spec.image` / `command[]` / `args[]` | `string` / `[]string` | 必填 | 训练镜像（准入强制校验 `Scopes` 含 `train` 且 `Inspection.Compatible == true`）与入口命令 |
-| `spec.rdma` | `*bool` | 自动推导（8 卡整机且池开启 RDMA 时默认 `true`） | 自动挂载 `rdma/hca` 设备、`IPC_LOCK` 能力、`ulimit -l unlimited` 与非虚拟网卡自适应配置 |
-| `spec.topologyAffinity` | `string` | `None\|PreferredToR\|RequiredToR`（默认 `PreferredToR`） | 联动 Kueue TAS（Topology-Aware Scheduling）优先将多 Worker 紧凑放置在同一接入交换机（Leaf Switch）下 |
-| `spec.shmSize` | `*Quantity` | 实例请求内存的 `50%` | 大容量 POSIX 共享内存卷，支撑机内 NCCL SHM 通道与多进程 DataLoader |
-| `spec.volumes[]` | `[]WorkloadVolume` | 7 类卷全对称支持 | 统一挂载 `sharedVolume`（代码与 Checkpoint 主盘）、`datasetVersion`、`modelVersion`、`publicData`、`objectMount` 等 |
-| `spec.checkpoint` | `*CheckpointSpec` | 可选 | 声明 `mountPath`、`saveIntervalSteps` 与自动恢复环境变量 `KP_RESUME_FROM_CHECKPOINT` |
-| `spec.maxRetries` | `int32` | `0`（生产推荐 `3`） | 硬件异常、节点掉线或 Spot 抢占时的整组自动容错重启最大次数 |
-| `spec.isolateSuspectedNodes` | `bool` | `true` | 检测到致命硬件故障导致 Worker 崩溃时，是否自动上报并排斥该疑似坏节点参与后续 `attempt` 重试 |
-| `spec.spotRequeuePolicy` | `*SpotRequeueSpec` | 可选 | Spot 模式下支持配置 `maxQueueSeconds`（单次最大排队时长）与 `maxRequeueCount` |
-| `spec.maxRuntimeSeconds` / `suspend` | `int64` / `bool` | 可选 / `false` | 最大运行时长熔断保护与队列准入挂起开关 |
-| `status.phase` | `string` | `Suspended\|Queued\|Pending\|Running\|Restarting\|Succeeded\|Failed` | 七态确定性训练状态机 |
-| `status.attempt` | `int32` | 从 `1` 递增 | 当前运行轮次（注入 Pod 标签 `kubeport.scclabs.dev/attempt` 供容错历史日志按轮次归档检索） |
-| `status.masterAddr` | `string` | `{job}-0.{job}-master.{ns}.svc:29500` | 对齐无头服务的标准可解析主节点通信端点 |
-| `status.activeWorkers` / `readyWorkers` | `int32` | 控制器实时汇总 | 当前存活与已就绪 Worker 计数 |
-| `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 历次容错中识别并自动避开的疑似硬件异常物理节点列表 |
-| `status.attemptHistory[]` | `[]AttemptRecord` | 最多保留最近 10 轮 | 每轮容错历史摘要（起止时间、`exitCode`、故障节点、触发原因与关联日志查询选择器） |
+| `spec.workspace` / `resourcePool` / `queue` | `string` | `workspace`/`resourcePool` 必填；`queue` 可选 | 租户空间、专属/弹性/Spot 训练资源池与关联 `Queue`（映射 Kueue `LocalQueue`） |
+| `spec.instanceType` | `string` | 必填 | 单 Worker 实例规格（`gpusPerNode` 自动对齐 `InstanceType`） |
+| `spec.framework` | `string` | `Enum=PyTorchDDP;Torchrun;MPI;Ray` | 分布式启动协议 |
+| `spec.workers` | `int32` | `1`（`Min=1`） | 协同节点总数 |
+| `spec.image` / `command[]` / `args[]` / `env` | `string` / 数组 / `map` | 必填 `image`/`command` | 训练镜像、入口命令与环境变量 |
+| `spec.rdma` | `bool` | 可选 | 是否开启 RoCE/IB `rdma/hca` 设备直通与 `IPC_LOCK` |
+| `spec.volumes[]` | `[]TrainVolume` | `kind`: `sharedVolume\|datasetVersion\|modelVersion\|publicData\|cloudDisk\|pvc` | 统一挂载共享盘、数据集/模型版本、公共数据、云盘或已有 PVC |
+| `spec.checkpoint` | `*TrainCheckpoint` | 可选（`volume`, `path`, `intervalSeconds`, `keep`） | 周期性 Checkpoint 持久化路径配置 |
+| `spec.maxRetries` | `int32` | `0`（`Min=0`） | Worker 失败后的整组容错重启最大次数 |
+| `spec.maxRuntimeSeconds` / `suspend` | `int64` / `bool` | 可选 / `false` | 最大运行时长硬限制与队列挂起开关 |
+| `spec.priority` / `spec.preemptible` | `string` / `bool` | 可选 | 指定调度 `PriorityClass`；`preemptible: true` 启用 `kp-spot-opportunistic` 与 `spot` 计费归因（被抢占记 `QUOTA_PREEMPTED`，不拉黑健康物理节点） |
+| `status.phase` | `string` | `Pending\|Running\|Succeeded\|Failed\|Suspended` | 五态训练作业生命周期 |
+| `status.attempt` / `workers` / `activeWorkers` | `int32` | 控制器实时汇总 | 当前重启轮次（从 `0` 起递增）、已就绪 Worker 数与活跃 Worker 数 |
+| `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 非抢占失败触发重拉时自动注入硬性 `NodeAffinity (NotIn)` 避开的疑似异常节点 |
+| `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点与最新 Checkpoint 路径 |
+| `TrainJobGroup.spec.mode` | `Enum=Sequential;Parallel` | 默认 `Sequential` | 结合 `jobs[]` 与 `sweep{envKeys,values}` 笛卡尔积批量运行成员作业 |
+| `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds`、`reportVolume` 与 Spot `preemptible` |
 
 ## 4. 核心控制面与数据面机制详解
 
@@ -117,24 +113,14 @@ stateDiagram-v2
   2. 向集群发出标准告警 Event `SuspectedUnhealthyNode` 并可选为节点打上 `kubeport.scclabs.dev/suspected-hardware-fault: PreferNoSchedule` 软隔离污点触发运维巡检诊断。
 - **容错历史日志独立留存**：由于每轮 Worker Pod 均携带精确的 `kubeport.scclabs.dev/attempt: "{attempt}"` 标签，VictoriaLogs 自动持久化归档已销毁旧轮次 Pod 的标准输出日志，用户在 `kp-apiserver` 或 `kpctl train logs <job> --attempt 1 --rank 3` 中可随时调阅任意历史崩溃轮次的遗言栈，互不覆盖。
 
-### 4.3 原地登录 Worker 调试与一键分布式进程栈采集
+### 4.3 后续演进规划（尚未内置于当前控制面）
 
-针对大模型多机训练最棘手的“进程未退出但卡死在集合通信（NCCL Hang）零日志输出”排障场景，协同 `kp-apiserver` 与 `kpctl` 提供两项免侵入原地诊断原语：
-1. **指定 Rank 原地交互调试（`kpctl train exec <job> --worker <rank> -- /bin/bash`）**：经 `kp-apiserver` 鉴权校验操作者具备该 `Workspace` `member+` 权限并签发 15 分钟短效 Ed25519 STS 令牌（且校验目标 Pod 确属该 `TrainingJob`，阻断进入非授权系统容器），经受控边缘通道打开目标 Worker 容器交互式排障 Shell，全程不对外暴露底层 `kube-apiserver`。
-2. **一键全组进程调用栈快照采集（`POST /v1/workspaces/{ws}/trainingJobs/{job}:dumpStacks` / `kpctl train stackdump <job>`）**：并发向所有活跃 Worker 的主训练进程树非破坏性执行 Python/C++ 调用栈采样（优先 `py-spy dump --pid <trainer_pid> --native`，回退读取内核 `/proc/<pid>/stack` 与线程状态），自动按完全相同的调用栈指纹聚类分组（例如直观呈现：`Rank 0..62 卡在 dist.all_reduce，唯独 Rank 63 卡在 dataloader S3 读取`），5 秒内锁定慢节点或死锁代码行！
-
-### 4.4 千卡集群专项验收压测套件（`BenchmarkSuite`）
-
-补齐超算与智算集群交付阶段的自动化硬件验收刚需，内置三大类标准压测模型：
-
-| 压测类别 (`spec.suiteType`) | 底层执行负载与阶梯编排 | 自动化诊断与产出报告 (`status.results[]`) |
-| :--- | :--- | :--- |
-| **1. `NCCLMatrix`（集合通信矩阵与二分法慢卡定位）** | 按 `[1, 2, 4, 8, 16, 32, 64, 128]` 节点阶梯自动编排 `all_reduce_perf` / `alltoall_perf`（`1G–8G` 消息块） | 提取每级峰值总线带宽 `busbw (GB/s)` 与达标率；**当全量（如 128 机）带宽低于基线阈值 `minPassBusBwGBps` 时，自动触发二分法隔离压测（左半 64 机 vs 右半 64 机递归折半），自动定位拖慢全场的异常慢节点或劣化光模块写入 `status.culpritNodes[]`**！ |
-| **2. `ParallelStorageIO`（共享高性能存储极限 Checkpoint 压测）** | 多节点并发对 `SharedVolume` 执行模拟百 GB 分布式 Checkpoint 顺序写/随机读压测（`elbencho` / `fio` Direct I/O，绕过页缓存） | 输出聚合写吞吐（GB/s）、单节点最低吞吐、元数据创建 IOPS 与 P99 写延迟，验证千卡分钟级存盘能力 |
-| **3. `LLMConvergenceBurnIn`（千卡线性加速比 MFU 与满载烤机）** | 基于固定种子标准大模型配置按单机基准与目标满配规模运行固定 Step 烤机训练 | 计算端到端吞吐 `Tokens/s/GPU`、**多机线性扩展效率（Scaling Efficiency %）**、算力有效利用率 **MFU %**，并联动可观测网关校验全程零 GPU 降频与零 ECC/Xid 报错 |
+以下高阶特性已在设计规划中（详见 [PRD 路线图](../product/paratera-ai-cloud-prd.md)），当前 `apiserver/`、`cli/` 与 `modules/train` 尚未提供实现：
+1. **交互式 Rank Shell 与 Hang 调用栈抓取（`:exec` / `:dumpStacks`）**：针对 NCCL Hang 的多 Rank 进程栈并发采集聚类尚未上线，目前可通过 `kpctl train logs <job>` 与集群监控排查。
+2. **`BenchmarkSuite` 自动化二分法慢卡定位（`culpritNodes[]`）与 `TrainJobGroup` 滑动并发窗（`maxParallelism`）**：目前 `BenchmarkSuite` 按 `ladder[]` 顺序逐档跑完所有阶梯、`TrainJobGroup` 支持 `Sequential` / `Parallel` 两种调度模式。
 
 ## 5. 分层验证矩阵
 
-- **L0 纯函数单测**：验证 `{job}-{r}.{job}-master.{ns}.svc` FQDN 与 MPI hostfile 生成、`PodGroup.minResources` 256 卡精确乘积计算、`ClassifyWorkerFailure` 对代码 `SyntaxError (Exit 1)` 与硬件 `Xid` 的准确分流、以及二分法慢节点定位状态机（128 节点中 1 台慢机仅需 $\lceil \log_2 128 \rceil = 7$ 轮折半精准锁定）。
-- **L1 EnvTest 集成测试**：验证单 Worker `Failed` 时其余 $W-1$ 个活跃 Worker 在同一调谐周期被立即删除、验证 `suspectedBadNodes` 自动注入下一轮 `attempt=2` 的 `NodeAntiAffinity`、以及 `TrainJobGroup` `maxParallelism` 滑动窗口限流。
-- **L2 Kind 多节点 E2E**：跑通 2 节点 CPU/模拟 GPU `Torchrun` 握手收敛闭环与阶梯 `BenchmarkSuite` 汇总写回。
+- **L0 纯函数单测**：验证 `{job}-{r}.{job}-master.{ns}.svc` FQDN、`PodGroup` 注解与环境渲染、`trainpack.IsPodPreempted` 抢占识别、以及 `TrainJobGroup` `sweep` 笛卡尔积展开与 `BenchmarkSuite` 阶梯模板。
+- **L1 EnvTest 集成测试**：验证单 Worker 失败后 `attempt` 重试、`suspectedBadNodes` 排除亲和性以及 `QUOTA_PREEMPTED` 诊断写入。
+- **L2 Kind 多节点 E2E**：跑通基础 `TrainJob` 收敛闭环。

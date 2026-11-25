@@ -30,13 +30,16 @@ func TestMergeMapsAlwaysWritable(t *testing.T) {
 		t.Fatalf("wrote HOME into merged map, read back %q", got["HOME"])
 	}
 
-	// The ordinary cases still behave: src wins, and dst is not copied when it
-	// can be written in place.
+	// The ordinary cases still behave: src wins, and neither input map is mutated.
 	dst := map[string]string{"A": "1", "B": "dst"}
-	if merged := MergeMaps(dst, map[string]string{"B": "src"}); merged["B"] != "src" || merged["A"] != "1" {
+	merged := MergeMaps(dst, map[string]string{"B": "src"})
+	if merged["B"] != "src" || merged["A"] != "1" {
 		t.Fatalf("merge = %v, want A=1 B=src", merged)
 	}
-	if merged := MergeMaps(dst, nil); merged["A"] != "1" {
-		t.Fatalf("merge with empty src = %v, want dst unchanged", merged)
+	if dst["B"] != "dst" {
+		t.Fatalf("MergeMaps mutated caller dst map: %v", dst)
+	}
+	if emptyMerged := MergeMaps(dst, nil); emptyMerged["A"] != "1" {
+		t.Fatalf("merge with empty src = %v, want A=1", emptyMerged)
 	}
 }

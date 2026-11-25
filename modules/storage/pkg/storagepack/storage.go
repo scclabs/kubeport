@@ -64,12 +64,20 @@ func DiskClaim(disk *storagev1alpha1.CloudDisk) (*corev1.PersistentVolumeClaim, 
 	if size.Sign() <= 0 {
 		return nil, fmt.Errorf("spec.size must be positive, got %q", disk.Spec.Size)
 	}
+	ws := disk.Spec.Workspace
+	if ws == "" {
+		ws = disk.Namespace
+	}
+	ns := disk.Namespace
+	if ns == "" {
+		ns = wellknown.WorkspaceNamespace(ws)
+	}
 	return &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      DiskClaimName(disk),
-			Namespace: wellknown.WorkspaceNamespace(disk.Spec.Workspace),
+			Namespace: ns,
 			Labels: map[string]string{
-				wellknown.LabelWorkspace:       disk.Spec.Workspace,
+				wellknown.LabelWorkspace:       ws,
 				"app.kubernetes.io/managed-by": "kubeport",
 				"kubeport.scclabs.dev/disk":    disk.Name,
 			},

@@ -96,8 +96,12 @@ var reservedMountPaths = map[string]struct{}{
 	"/workspace":              {},
 	"/var/lib/kubeport":       {},
 	"/var/lib/kubeport/upper": {},
+	ContainerBuildDir:         {},
+	ContainerBuildConfigDir:   {},
 	ObjectMountsBaseDir:       {},
+	"/etc/kubeport":           {},
 	"/etc/kubeport/ssh":       {},
+	"/var/run/secrets":        {},
 	"/root/.docker":           {},
 	"/dev/shm":                {},
 }
@@ -519,6 +523,11 @@ func validateMountPath(p string) (string, error) {
 	cleaned := path.Clean(p)
 	if _, reserved := reservedMountPaths[cleaned]; reserved {
 		return "", fmt.Errorf("path %q conflicts with a reserved devbox mount path", cleaned)
+	}
+	for res := range reservedMountPaths {
+		if cleaned != "/" && strings.HasPrefix(res, cleaned+"/") {
+			return "", fmt.Errorf("path %q shadows reserved devbox mount path %q", cleaned, res)
+		}
 	}
 	if strings.HasPrefix(cleaned, ObjectMountsBaseDir+"/") {
 		return "", fmt.Errorf("path %q is inside the reserved object-mounts staging directory", cleaned)

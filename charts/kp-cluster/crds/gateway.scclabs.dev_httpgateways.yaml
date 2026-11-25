@@ -19,8 +19,14 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.driver
-      name: Driver
+    - jsonPath: .spec.tenancyMode
+      name: Tenancy
+      type: string
+    - jsonPath: .spec.workspace
+      name: Workspace
+      type: string
+    - jsonPath: .spec.gatewayClassName
+      name: Class
       type: string
     - jsonPath: .spec.baseDomain
       name: Domain
@@ -34,8 +40,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: HTTPGateway is a cluster-wide L7 Ingress / Gateway API controller
-          entry point.
+        description: HTTPGateway is a cluster-wide L7 Gateway API controller entry
+          point.
         properties:
           apiVersion:
             description: |-
@@ -56,78 +62,153 @@ spec:
             type: object
           spec:
             description: |-
-              HTTPGatewaySpec declares a cluster-wide L7 HTTP/HTTPS entry point backed by
-              either Kubernetes Ingress or Kubernetes Gateway API (gateway.networking.k8s.io/v1).
+              HTTPGatewaySpec declares a shared or workspace-dedicated L7 HTTP/HTTPS entry point
+              backed exclusively by Kubernetes Gateway API (gateway.networking.k8s.io/v1 Gateway).
             properties:
               allowedWorkspaces:
                 description: |-
-                  AllowedWorkspaces restricts which workspaces may attach IngressRoutes
-                  (empty allows all workspaces).
+                  AllowedWorkspaces restricts which workspaces may attach GatewayRoutes
+                  (empty allows all workspaces on Shared gateways; ignored/restricted to Workspace on Dedicated gateways).
                 items:
                   type: string
                 type: array
               baseDomain:
                 description: |-
-                  BaseDomain is the default base domain used to derive hostnames when an
-                  IngressRoute omits spec.host.
+                  BaseDomain is the default base domain used to derive hostnames when a
+                  GatewayRoute omits spec.host.
                 type: string
+              billingMode:
+                default: subscription
+                description: BillingMode records how a Dedicated gateway is billed
+                  (subscription | elastic | free; defaults to subscription).
+                enum:
+                - subscription
+                - elastic
+                - free
+                type: string
+              dataPlaneNamespace:
+                description: |-
+                  DataPlaneNamespace is the namespace where the Gateway data-plane proxy pods run
+                  (defaults to Namespace). Used by workspace NetworkPolicy baselines so gateway traffic
+                  is never blocked when ingress allowlists are enabled.
+                type: string
+              dataPlanePodSelector:
+                additionalProperties:
+                  type: string
+                description: |-
+                  DataPlanePodSelector matches the Gateway data-plane proxy pods in DataPlaneNamespace
+                  for least-privilege workspace NetworkPolicy ingress allowlisting.
+                type: object
               defaultAnnotations:
                 additionalProperties:
                   type: string
-                description: DefaultAnnotations are merged into every Ingress / HTTPRoute
-                  attached to this gateway.
+                description: DefaultAnnotations are merged into every Gateway API
+                  HTTPRoute attached to this gateway.
                 type: object
               displayName:
                 description: DisplayName is an optional human-readable label shown
                   in the console.
                 type: string
-              driver:
-                default: Ingress
-                description: Driver selects Ingress (networking.k8s.io/v1) or GatewayAPI
-                  (gateway.networking.k8s.io/v1).
-                enum:
-                - Ingress
-                - GatewayAPI
+              externalAuthURL:
+                description: |-
+                  ExternalAuthURL is the kp-apiserver /v1/auth/verify endpoint used for api-key edge auth
+                  (defaults to http://kp-apiserver.kubeport-system.svc:80/v1/auth/verify).
                 type: string
+              externalLabels:
+                additionalProperties:
+                  type: string
+                description: ExternalLabels carries opaque upstream billing/order
+                  metadata echoed into UsageRecords.
+                type: object
               gatewayClassName:
-                description: GatewayClassName selects the GatewayClass when Driver
-                  is GatewayAPI.
+                description: GatewayClassName selects the GatewayClass for the materialized
+                  Gateway API Gateway.
+                minLength: 1
                 type: string
               httpPort:
                 default: 80
                 description: HTTPPort is the HTTP listener port (defaults to 80).
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               httpsPort:
                 default: 443
                 description: HTTPSPort is the HTTPS listener port (defaults to 443).
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
-              ingressClassName:
-                description: IngressClassName selects the IngressClass when Driver
-                  is Ingress.
+              jwksURI:
+                description: |-
+                  JWKSURI is the kp-apiserver JWKS endpoint used for offline sts-jwt verification
+                  (defaults to http://kp-apiserver.kubeport-system.svc:80/.well-known/jwks.json).
                 type: string
               namespace:
                 description: |-
-                  Namespace is the target namespace where a GatewayAPI Gateway is materialized
-                  (defaults to kubeport-system).
+                  Namespace is the target namespace where the Gateway API Gateway is materialized
+                  (defaults to the workspace namespace for Dedicated gateways, or kubeport-system for Shared).
+                type: string
+              policyDialect:
+                default: Auto
+                description: |-
+                  PolicyDialect selects how client-IP ACLs and edge authentication are projected onto
+                  the Gateway data plane: Auto (detect Envoy Gateway SecurityPolicy CRD if present),
+                  EnvoyGateway, Cilium, or Annotations. Defaults to Auto.
+                enum:
+                - Auto
+                - EnvoyGateway
+                - Cilium
+                - Annotations
+                type: string
+              proxyProtocol:
+                description: ProxyProtocol enables PROXY protocol parsing on Envoy
+                  Gateway ClientTrafficPolicy when fronted by an L4 LB.
+                type: boolean
+              tenancyMode:
+                default: Shared
+                description: TenancyMode selects Shared (cluster multi-tenant, default)
+                  or Dedicated (billable, bound to one Workspace).
+                enum:
+                - Shared
+                - Dedicated
+                type: string
+              tier:
+                description: Tier names the gateway capacity/pricing tier reported
+                  to metering for Dedicated gateways (e.g. "dedicated-http").
                 type: string
               tlsSecretRef:
                 description: TLSSecretRef names the default TLS Secret used for HTTPS
-                  termination.
+                  termination on the Gateway listener.
+                type: string
+              trustedProxyHops:
+                description: |-
+                  TrustedProxyHops sets the number of trusted upstream proxies for X-Forwarded-For client-IP
+                  extraction in Envoy Gateway ClientTrafficPolicy (0 uses direct remote address / PROXY protocol).
+                format: int32
+                maximum: 10
+                minimum: 0
+                type: integer
+              workspace:
+                description: Workspace names the single owning workspace when TenancyMode
+                  is Dedicated (must be empty when Shared).
                 type: string
             required:
-            - driver
+            - gatewayClassName
             type: object
           status:
             description: HTTPGatewayStatus reports L7 gateway readiness and attached
               route count.
             properties:
               attachedRoutes:
-                description: AttachedRoutes counts live IngressRoutes referencing
+                description: AttachedRoutes counts live GatewayRoutes referencing
                   this gateway.
                 format: int32
                 type: integer
+              clientTrafficPolicyObject:
+                description: ClientTrafficPolicyObject names the backing Envoy Gateway
+                  ClientTrafficPolicy when materialized.
+                type: string
               conditions:
                 description: Conditions describe gateway readiness and programming
                   state.
@@ -189,9 +270,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              effectiveSourceRanges:
+                description: EffectiveSourceRanges reports workspace ingress CIDR
+                  allowlists projected onto a Dedicated gateway.
+                items:
+                  type: string
+                type: array
               materializedObject:
-                description: MaterializedObject names the backing Kubernetes resource
-                  (e.g. Gateway/kubeport-system/default).
+                description: MaterializedObject names the backing Kubernetes Gateway
+                  resource (e.g. Gateway/kubeport-system/default).
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the last reconciled generation.

@@ -61,6 +61,7 @@ type Routes struct {
 	OpenAPI      http.Handler
 	Whoami       http.HandlerFunc
 	AuthMethods  http.HandlerFunc
+	AuthVerify   http.HandlerFunc
 	Login        http.HandlerFunc
 	Logout       http.HandlerFunc
 	OIDCStart    http.HandlerFunc
@@ -139,6 +140,8 @@ func (s *Server) Serve(addr string) error {
 		Addr:              addr,
 		Handler:           s.mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 	if err := s.http.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -171,7 +174,9 @@ func (s *Server) mount() {
 func (s *Server) router() http.Handler {
 	rt := s.routes
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.Recoverer, middleware.RealIP, s.securityHeaders, s.accessLog)
+	// Do not install chi's unconditional RealIP middleware: trusting spoofable
+	// X-Forwarded-For headers lets unauthenticated callers bypass login IP rate limits.
+	r.Use(middleware.RequestID, middleware.Recoverer, s.securityHeaders, s.accessLog)
 
 	r.Get("/healthz", rt.Health)
 	r.Get("/readyz", rt.Ready)
@@ -193,6 +198,10 @@ func (s *Server) router() http.Handler {
 			r.Post("/iam:mintScopedToken", rt.STSToken)
 		}
 		r.Get("/auth/methods", rt.AuthMethods)
+		if rt.AuthVerify != nil {
+			r.Get("/auth/verify", rt.AuthVerify)
+			r.Post("/auth/verify", rt.AuthVerify)
+		}
 		r.Post("/auth/login", rt.Login)
 		r.Post("/auth/logout", rt.Logout)
 		r.Get("/auth/oidc/start", rt.OIDCStart)
@@ -249,6 +258,10 @@ func (s *Server) router() http.Handler {
 			r.Post("/sts/token", rt.STSToken)
 		}
 		r.Get("/auth/methods", rt.AuthMethods)
+		if rt.AuthVerify != nil {
+			r.Get("/auth/verify", rt.AuthVerify)
+			r.Post("/auth/verify", rt.AuthVerify)
+		}
 		r.Post("/auth/login", rt.Login)
 		r.Post("/auth/logout", rt.Logout)
 		r.Get("/auth/oidc/start", rt.OIDCStart)

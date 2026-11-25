@@ -163,7 +163,6 @@ export function CommandPalette({
     // Role-scoped KubePort CRDs (respecting experimental feature flags and sidebar visibility)
     for (const r of RESOURCES) {
       if (!isSidebarResourceVisible(r, caps)) continue;
-      if (r.id === "trainjobgroups" || r.id === "benchmarksuites") continue;
       if (!isExperimentalResourceEnabled(r.id, experimental)) continue;
       const cat = CATEGORIES.find((c) => c.id === r.category);
       const catTitle = cat ? tCat(cat.id, cat.label) : "Resources";

@@ -16,17 +16,21 @@ package boundary
 
 import (
 	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/scclabs/kubeport/apis/scheme"
 	"github.com/scclabs/kubeport/cli"
 	"github.com/scclabs/kubeport/cli/ui"
+	"github.com/scclabs/kubeport/pkg/schema"
 )
 
 // TestSchemasCoverEveryGroup keeps `kpctl schema` honest as modules land: an
 // agent that cannot introspect a kind will hallucinate its fields.
 func TestSchemasCoverEveryGroup(t *testing.T) {
 	kinds := cli.KnownKinds()
-	if len(kinds) < 30 {
+	if len(kinds) < 33 {
 		t.Fatalf("schema catalog covers only %d kinds: %v", len(kinds), kinds)
 	}
 	for _, kind := range kinds {
@@ -46,6 +50,76 @@ func TestSchemasCoverEveryGroup(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestSpecFieldParity asserts every JSON-tagged field of every <Kind>Spec struct
+// matches pkg/schema's catalog entry 1:1 so OpenAPI, MCP, and `kpctl schema`
+// never silently drop or invent CRD spec fields.
+func TestSpecFieldParity(t *testing.T) {
+	s := scheme.Scheme()
+	seen := map[string]bool{}
+	for gvk, typ := range s.AllKnownTypes() {
+		if typ.Kind() != reflect.Struct {
+			continue
+		}
+		key := strings.ToLower(gvk.Kind)
+		if _, ok := schema.SpecTypes[key]; !ok {
+			continue
+		}
+		seen[key] = true
+		specField, ok := typ.FieldByName("Spec")
+		if !ok {
+			t.Errorf("%s: struct %s has no Spec field", key, typ.Name())
+			continue
+		}
+		want := specJSONFields(specField.Type)
+		entry, ok := schema.Lookup(key)
+		if !ok {
+			t.Errorf("%s: missing from schema.Lookup", key)
+			continue
+		}
+		for field := range want {
+			if _, exists := entry.Spec[field]; !exists {
+				t.Errorf("%s: Go spec field %q missing from pkg/schema", key, field)
+			}
+		}
+		for field := range entry.Spec {
+			if !want[field] {
+				t.Errorf("%s: pkg/schema field %q does not exist on %s", key, field, specField.Type.Name())
+			}
+		}
+	}
+	for key := range schema.SpecTypes {
+		if !seen[key] {
+			t.Errorf("schema.SpecTypes key %q not matched in scheme.AllKnownTypes()", key)
+		}
+	}
+}
+
+func specJSONFields(t reflect.Type) map[string]bool {
+	out := map[string]bool{}
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.PkgPath != "" {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		parts := strings.Split(tag, ",")
+		name := parts[0]
+		if f.Anonymous && (name == "" || (len(parts) > 1 && parts[1] == "inline")) {
+			for k := range specJSONFields(f.Type) {
+				out[k] = true
+			}
+			continue
+		}
+		if name != "" {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 // TestErrorContract pins the machine-mode error shape. AGENTS.md and the

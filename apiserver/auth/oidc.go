@@ -39,6 +39,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -87,7 +88,10 @@ type oidcProvider struct {
 	client  *http.Client
 }
 
-const jwksRefreshCooldown = 30 * time.Second
+const (
+	jwksRefreshCooldown  = 30 * time.Second
+	maxPendingOIDCStates = 4096
+)
 
 type pendingLogin struct {
 	verifier string
@@ -139,6 +143,20 @@ func (o *oidcProvider) Start(now time.Time) (string, error) {
 		if now.After(p.expires) {
 			delete(o.pending, k)
 		}
+	}
+	for len(o.pending) >= maxPendingOIDCStates {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, p := range o.pending {
+			if oldestKey == "" || p.expires.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = p.expires
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(o.pending, oldestKey)
 	}
 	o.pending[state] = pendingLogin{verifier: verifier, expires: now.Add(10 * time.Minute)}
 	o.mu.Unlock()
@@ -401,7 +419,17 @@ func (o *oidcProvider) key(kid string, doc *discovery, now time.Time) (*rsa.Publ
 
 // SessionForOIDC mints a session from verified claims.
 func (st *Store) SessionForOIDC(c *PrincipalClaims) (string, *identity.Principal, time.Time, error) {
-	p := &identity.Principal{User: "", KeyID: "", Groups: c.Groups, Workspaces: c.Workspaces}
+	groups := make([]string, 0, len(c.Groups)+1)
+	for _, g := range c.Groups {
+		if strings.HasPrefix(g, "system:") || strings.HasPrefix(g, "kp:workspace:") {
+			continue
+		}
+		groups = append(groups, g)
+	}
+	if !slices.Contains(groups, identity.GroupPlatformAdmin) && !slices.Contains(groups, identity.GroupUser) {
+		groups = append(groups, identity.GroupUser)
+	}
+	p := &identity.Principal{User: "", KeyID: "", Groups: groups, Workspaces: c.Workspaces}
 	user, tenant, _ := strings.Cut(c.Name, "@")
 	p.User, p.KeyID = user, tenant
 	return st.issueFor(p)

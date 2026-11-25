@@ -19,6 +19,12 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .spec.tenancyMode
+      name: Tenancy
+      type: string
+    - jsonPath: .spec.workspace
+      name: Workspace
+      type: string
     - jsonPath: .spec.host
       name: Host
       type: string
@@ -49,12 +55,35 @@ spec:
           metadata:
             type: object
           spec:
-            description: SSHGatewaySpec declares the cluster's SSH and file-transfer
-              gateway.
+            description: SSHGatewaySpec declares a shared or workspace-dedicated SSH
+              and file-transfer gateway.
             properties:
               authorizedKeysSecretRef:
                 description: AuthorizedKeysSecretRef names the workspace-key broker
                   secret.
+                type: string
+              billingMode:
+                default: subscription
+                description: BillingMode records how a Dedicated gateway is billed
+                  (subscription | elastic | free; defaults to subscription).
+                enum:
+                - subscription
+                - elastic
+                - free
+                type: string
+              externalLabels:
+                additionalProperties:
+                  type: string
+                description: ExternalLabels carries opaque upstream billing/order
+                  metadata echoed into UsageRecords.
+                type: object
+              externalTrafficPolicy:
+                default: Local
+                description: ExternalTrafficPolicy preserves client source IPs when
+                  set to Local (default).
+                enum:
+                - Local
+                - Cluster
                 type: string
               fileTransfer:
                 description: FileTransfer configures the web upload/download service.
@@ -63,16 +92,17 @@ spec:
                     default: true
                     description: Enabled serves the web file manager.
                     type: boolean
-                  ingressAnnotations:
-                    additionalProperties:
-                      type: string
-                    description: IngressAnnotations are applied to the gateway Ingress.
-                    type: object
                   maxUploadSizeMiB:
                     default: 10240
                     description: MaxUploadSizeMiB caps a single upload.
                     format: int32
                     type: integer
+                  routeAnnotations:
+                    additionalProperties:
+                      type: string
+                    description: RouteAnnotations are applied to the file-transfer
+                      Gateway API HTTPRoute.
+                    type: object
                 type: object
               host:
                 description: Host is the externally advertised gateway host.
@@ -84,11 +114,62 @@ spec:
                 default: 22
                 description: ListenPort is the gateway's SSH listen port.
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
+              loadBalancerSourceRanges:
+                description: |-
+                  LoadBalancerSourceRanges sets an optional L3/L4 outer guard on the LoadBalancer Service.
+                  On Dedicated gateways, this is automatically intersected with the owning workspace's ingress allowlist.
+                items:
+                  type: string
+                type: array
+              namespace:
+                description: |-
+                  Namespace is where the SSH gateway Service, Pod, and ACL ConfigMap live
+                  (defaults to the workspace namespace for Dedicated gateways, or kubeport-system for Shared).
+                type: string
+              podSelector:
+                additionalProperties:
+                  type: string
+                description: |-
+                  PodSelector matches the SSH gateway data-plane pods for workspace NetworkPolicy allowlisting
+                  (defaults to app.kubernetes.io/component=ssh-gateway plus tenancy/workspace labels).
+                type: object
               portRange:
                 default: 30000-40000
                 description: PortRange bounds the ports allocated to SSH routes, e.g.
                   "30000-40000".
+                pattern: ^\d+-\d+$
+                type: string
+              proxyProtocol:
+                description: ProxyProtocol enables PROXY protocol v2 client-IP parsing
+                  when behind an external L4 load balancer.
+                type: boolean
+              serviceType:
+                default: LoadBalancer
+                description: ServiceType selects the Kubernetes Service type for the
+                  SSH gateway entry point.
+                enum:
+                - LoadBalancer
+                - NodePort
+                - ClusterIP
+                type: string
+              tenancyMode:
+                default: Shared
+                description: TenancyMode selects Shared (cluster multi-tenant, default)
+                  or Dedicated (billable, bound to one Workspace).
+                enum:
+                - Shared
+                - Dedicated
+                type: string
+              tier:
+                description: Tier names the gateway capacity/pricing tier reported
+                  to metering for Dedicated gateways (e.g. "dedicated-ssh").
+                type: string
+              workspace:
+                description: Workspace names the single owning workspace when TenancyMode
+                  is Dedicated (must be empty when Shared).
                 type: string
             required:
             - host
@@ -96,6 +177,10 @@ spec:
           status:
             description: SSHGatewayStatus reports gateway health.
             properties:
+              aclConfigMap:
+                description: ACLConfigMap names the materialized per-workspace client-IP
+                  ACL ConfigMap.
+                type: string
               activeConnections:
                 format: int32
                 type: integer
@@ -158,10 +243,23 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              effectiveSourceRanges:
+                description: EffectiveSourceRanges reports the L3/L4 LoadBalancerSourceRanges
+                  enforced on the entry Service.
+                items:
+                  type: string
+                type: array
               observedGeneration:
                 format: int64
                 type: integer
               phase:
+                type: string
+              serviceName:
+                description: ServiceName names the materialized SSH entry Service
+                  (namespace/name).
                 type: string
             type: object
         type: object

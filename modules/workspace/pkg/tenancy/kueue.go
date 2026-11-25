@@ -15,6 +15,9 @@
 package tenancy
 
 import (
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -23,17 +26,44 @@ import (
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
-// Kueue group/version and the two kinds the module projects into.
+// Kueue group/version and the kinds the module projects into.
 //
 // The objects are built as unstructured values on purpose: Kueue is an
 // optional dependency installed by the platform chart, and a controller that
 // hard-imported its Go types would refuse to start on a cluster without it.
 var (
+	// ResourceFlavorGVK is kueue.x-k8s.io/v1beta1 ResourceFlavor.
+	ResourceFlavorGVK = schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}
 	// ClusterQueueGVK is kueue.x-k8s.io/v1beta1 ClusterQueue.
 	ClusterQueueGVK = schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}
 	// LocalQueueGVK is kueue.x-k8s.io/v1beta1 LocalQueue.
 	LocalQueueGVK = schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}
 )
+
+// ResourceFlavor projects a ResourcePool (or the default flavor) onto a Kueue
+// ResourceFlavor so ClusterQueue flavors always resolve to a backing object.
+func ResourceFlavor(flavor, poolName string, nodeLabels map[string]string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetGroupVersionKind(ResourceFlavorGVK)
+	obj.SetName(flavor)
+	labels := map[string]string{
+		"app.kubernetes.io/managed-by": "kubeport",
+	}
+	if poolName != "" {
+		labels[wellknown.LabelResourcePool] = poolName
+	}
+	obj.SetLabels(labels)
+	spec := map[string]any{}
+	if len(nodeLabels) > 0 {
+		nl := make(map[string]any, len(nodeLabels))
+		for k, v := range nodeLabels {
+			nl[k] = v
+		}
+		spec["nodeLabels"] = nl
+	}
+	obj.Object["spec"] = spec
+	return obj
+}
 
 // ClusterQueueName is the cluster-scoped queue name derived from a tenant queue.
 func ClusterQueueName(namespace, name string) string {
@@ -142,4 +172,57 @@ func QueueState(suspended bool, admitted, pending int32) string {
 		_ = admitted
 		return "Open"
 	}
+}
+
+// ExtractClusterQueueStatus reads admitted/pending workloads and allocated GPUs
+// from a live Kueue ClusterQueue unstructured status map.
+func ExtractClusterQueueStatus(cq *unstructured.Unstructured) (runningJobs, pendingJobs, admittedGPU int32) {
+	if cq == nil {
+		return 0, 0, 0
+	}
+	if admitted, ok, _ := unstructured.NestedInt64(cq.Object, "status", "admittedWorkloads"); ok && admitted > 0 {
+		runningJobs = int32(admitted)
+	}
+	if pending, ok, _ := unstructured.NestedInt64(cq.Object, "status", "pendingWorkloads"); ok && pending > 0 {
+		pendingJobs = int32(pending)
+	}
+	for _, field := range []string{"flavorsUsage", "flavorsReservation"} {
+		flavors, found, _ := unstructured.NestedSlice(cq.Object, "status", field)
+		if !found || len(flavors) == 0 {
+			continue
+		}
+		var sum int32
+		for _, f := range flavors {
+			fm, ok := f.(map[string]any)
+			if !ok {
+				continue
+			}
+			resources, _, _ := unstructured.NestedSlice(fm, "resources")
+			for _, r := range resources {
+				rm, ok := r.(map[string]any)
+				if !ok || rm["name"] != kubeutil.ResourceNVIDIA {
+					continue
+				}
+				switch v := rm["total"].(type) {
+				case int64:
+					sum += int32(v)
+				case float64:
+					sum += int32(v)
+				case string:
+					if q, err := resource.ParseQuantity(v); err == nil {
+						sum += int32(q.Value())
+					}
+				default:
+					if q, err := resource.ParseQuantity(fmt.Sprint(v)); err == nil {
+						sum += int32(q.Value())
+					}
+				}
+			}
+		}
+		if sum > 0 {
+			admittedGPU = sum
+			break
+		}
+	}
+	return runningJobs, pendingJobs, admittedGPU
 }

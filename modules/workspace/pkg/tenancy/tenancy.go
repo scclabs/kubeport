@@ -23,6 +23,7 @@ import (
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -179,7 +180,7 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 			},
 			rbacv1.PolicyRule{
 				APIGroups: []string{"gateway.scclabs.dev"},
-				Resources: []string{"sshroutes", "ingressroutes"},
+				Resources: []string{"sshroutes", "gatewayroutes"},
 				Verbs:     verbs,
 			},
 			rbacv1.PolicyRule{
@@ -218,7 +219,7 @@ func policyRulesForRole(role string) []rbacv1.PolicyRule {
 			},
 			rbacv1.PolicyRule{
 				APIGroups: []string{"gateway.scclabs.dev"},
-				Resources: []string{"sshroutes", "ingressroutes", "networkaccesspolicies"},
+				Resources: []string{"sshroutes", "gatewayroutes", "networkaccesspolicies"},
 				Verbs:     verbs,
 			},
 			rbacv1.PolicyRule{
@@ -419,6 +420,88 @@ func ResourceQuota(ws *workspacev1alpha1.Workspace, namespace string) *corev1.Re
 			Labels:    NamespaceLabels(ws),
 		},
 		Spec: corev1.ResourceQuotaSpec{Hard: hard},
+	}
+}
+
+// BaselineIngressNetworkPolicyName is the default cross-workspace east-west
+// isolation NetworkPolicy materialized in every tenant namespace.
+const BaselineIngressNetworkPolicyName = "kp-ws-baseline-ingress"
+
+// BaselineIngressNetworkPolicy builds the default workspace ingress isolation
+// NetworkPolicy blocking cross-tenant pod-to-pod access while permitting:
+//  1. Intra-workspace pods
+//  2. kubeport-system control-plane pods (app.kubernetes.io/part-of=kubeport)
+//  3. Dedicated gateway pods explicitly bound to this workspace (gateway.scclabs.dev/workspace=<ws>)
+//  4. Shared gateway data-plane pods (gateway.scclabs.dev/data-plane=true namespace,
+//     excluding other tenants' dedicated gateways) unless spec.network.gatewayAccessMode == "Dedicated".
+//
+// Returns nil when spec.network.isolateCrossWorkspace is explicitly false.
+//
+// Because Kubernetes unions multiple NetworkPolicies, this baseline is a strict
+// subset of gateway module's kp-ws-netacl-ingress and never weakens allowlists.
+func BaselineIngressNetworkPolicy(ws *workspacev1alpha1.Workspace, namespace string) *networkingv1.NetworkPolicy {
+	if ws != nil && ws.Spec.Network != nil && ws.Spec.Network.IsolateCrossWorkspace != nil && !*ws.Spec.Network.IsolateCrossWorkspace {
+		return nil
+	}
+	dedicatedOnly := ws != nil && ws.Spec.Network != nil && ws.Spec.Network.GatewayAccessMode == "Dedicated"
+
+	rules := []networkingv1.NetworkPolicyIngressRule{
+		// Intra-workspace pod-to-pod traffic (e.g. distributed training, service calls).
+		{
+			From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}},
+		},
+		// Control-plane traffic from kubeport-system KubePort components (least privilege).
+		{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{"kubernetes.io/metadata.name": wellknown.SystemNamespace},
+				},
+				PodSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{"app.kubernetes.io/part-of": "kubeport"},
+				},
+			}},
+		},
+	}
+	if ws != nil && ws.Name != "" {
+		// Dedicated gateway pods explicitly bound to this workspace (in any data-plane/system namespace).
+		rules = append(rules, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: &metav1.LabelSelector{},
+				PodSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{wellknown.LabelGatewayWorkspace: ws.Name},
+				},
+			}},
+		})
+	}
+	if !dedicatedOnly {
+		// Shared gateway data-plane namespaces; explicitly exclude other tenants' dedicated gateways.
+		rules = append(rules, networkingv1.NetworkPolicyIngressRule{
+			From: []networkingv1.NetworkPolicyPeer{{
+				NamespaceSelector: &metav1.LabelSelector{
+					MatchLabels: map[string]string{wellknown.LabelGatewayDataPlane: "true"},
+				},
+				PodSelector: &metav1.LabelSelector{
+					MatchExpressions: []metav1.LabelSelectorRequirement{{
+						Key:      wellknown.LabelGatewayTenancy,
+						Operator: metav1.LabelSelectorOpNotIn,
+						Values:   []string{wellknown.GatewayTenancyDedicated},
+					}},
+				},
+			}},
+		})
+	}
+
+	return &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      BaselineIngressNetworkPolicyName,
+			Namespace: namespace,
+			Labels:    NamespaceLabels(ws),
+		},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress:     rules,
+		},
 	}
 }
 

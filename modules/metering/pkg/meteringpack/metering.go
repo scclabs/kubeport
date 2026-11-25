@@ -19,6 +19,7 @@ package meteringpack
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math/big"
 	"sort"
 	"time"
@@ -148,19 +149,37 @@ func WindowKey(workloadKind, workloadName string, metric meteringv1alpha1.UsageM
 
 // RecordName is the full object name of a usage record.
 func RecordName(spec *meteringv1alpha1.UsageRecordSpec) string {
-	return RecordNameFor("", spec.WorkloadKind, spec.WorkloadName, spec.Metric, spec.WindowStart.Time)
+	return recordNameWithVariant("", spec)
 }
 
-// RecordNameForCluster is RecordName widened by the compute cluster.
+// RecordNameForCluster is RecordName widened by the compute cluster (and
+// deterministic variant hash when instanceType/resourcePool/billingMode differ).
 //
 // A record's name must be unique on the cluster that holds it. Two tenants
 // whose workspaces carry the same billable name — every workspace has a
 // "devbox" — and whose windows start in the same hour would otherwise collide,
-// and the second Create would be silently dropped as AlreadyExists. The
-// cluster part makes the name unique where it has to be; kp-apiserver still
-// keys its queries on spec.workspace, not on the name.
+// and the second Create would be silently dropped as AlreadyExists. Multi-pool
+// or resized workloads in the same hour also carry distinct (instanceType,
+// resourcePool, billingMode) tuples and must not collide.
 func RecordNameForCluster(spec *meteringv1alpha1.UsageRecordSpec, cluster string) string {
-	return RecordNameFor(cluster, spec.WorkloadKind, spec.WorkloadName, spec.Metric, spec.WindowStart.Time)
+	return recordNameWithVariant(cluster, spec)
+}
+
+func recordNameWithVariant(cluster string, spec *meteringv1alpha1.UsageRecordSpec) string {
+	if spec == nil {
+		return RecordNameFor(cluster, "", "", "", time.Time{})
+	}
+	if spec.InstanceType == "" && spec.ResourcePool == "" && spec.BillingMode == "" {
+		return RecordNameFor(cluster, spec.WorkloadKind, spec.WorkloadName, spec.Metric, spec.WindowStart.Time)
+	}
+	h := fnv.New32a()
+	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s", spec.InstanceType, spec.ResourcePool, spec.BillingMode)
+	variant := fmt.Sprintf("%08x", h.Sum32())
+	parts := []string{cluster, spec.WorkloadKind, spec.WorkloadName, string(spec.Metric), variant}
+	if spec.WorkloadName == "" {
+		parts = []string{cluster, spec.WorkloadKind, string(spec.Metric), variant}
+	}
+	return fit(parts, spec.WindowStart.Time.UTC().Format(stampLayout))
 }
 
 // CloseWindow bounds an open window at now.
@@ -179,7 +198,7 @@ func CloseWindow(start, now time.Time) (*time.Time, time.Duration) {
 func QuantityFor(metric meteringv1alpha1.UsageMetric, window time.Duration, units int64) (string, error) {
 	switch metric {
 	case meteringv1alpha1.MetricGPUHour, meteringv1alpha1.MetricCPUHour,
-		meteringv1alpha1.MetricStorageGiBHour:
+		meteringv1alpha1.MetricStorageGiBHour, meteringv1alpha1.MetricGatewayHour:
 		return formatRat(new(big.Rat).Mul(
 			new(big.Rat).SetInt64(units),
 			hoursFraction(window),

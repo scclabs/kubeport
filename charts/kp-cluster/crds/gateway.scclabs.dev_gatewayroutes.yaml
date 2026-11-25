@@ -4,23 +4,23 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.19.0
-  name: ingressroutes.gateway.scclabs.dev
+  name: gatewayroutes.gateway.scclabs.dev
 spec:
   group: gateway.scclabs.dev
   names:
     categories:
     - kubeport
-    kind: IngressRoute
-    listKind: IngressRouteList
-    plural: ingressroutes
+    kind: GatewayRoute
+    listKind: GatewayRouteList
+    plural: gatewayroutes
     shortNames:
-    - ingrt
-    singular: ingressroute
+    - gwrt
+    singular: gatewayroute
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .status.effectiveDriver
-      name: Driver
+    - jsonPath: .spec.gatewayRef
+      name: Gateway
       type: string
     - jsonPath: .status.resolvedHost
       name: Host
@@ -34,8 +34,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: IngressRoute exposes a workspace workload via Kubernetes Ingress
-          or Gateway API HTTPRoute.
+        description: GatewayRoute exposes a workspace workload via Kubernetes Gateway
+          API HTTPRoute.
         properties:
           apiVersion:
             description: |-
@@ -56,14 +56,20 @@ spec:
             type: object
           spec:
             description: |-
-              IngressRouteSpec declares a workspace-scoped HTTP/HTTPS route compiled into
-              either a Kubernetes Ingress or a Gateway API HTTPRoute.
+              GatewayRouteSpec declares a workspace-scoped HTTP/HTTPS route compiled
+              exclusively into a Kubernetes Gateway API HTTPRoute (gateway.networking.k8s.io/v1).
             properties:
+              allowedCIDRs:
+                description: AllowedCIDRs restricts incoming client IPs for this route
+                  (intersected with workspace NetworkAccessPolicy).
+                items:
+                  type: string
+                type: array
               annotations:
                 additionalProperties:
                   type: string
                 description: Annotations carries additional annotations applied to
-                  the materialized Ingress or HTTPRoute.
+                  the materialized HTTPRoute.
                 type: object
               authMode:
                 default: none
@@ -74,6 +80,12 @@ spec:
                 - sts-jwt
                 - api-key
                 type: string
+              deniedCIDRs:
+                description: DeniedCIDRs blocks incoming client IPs for this route
+                  (merged with workspace NetworkAccessPolicy, deny overrides allow).
+                items:
+                  type: string
+                type: array
               disabled:
                 description: Disabled suspends routing without deleting this resource.
                 type: boolean
@@ -81,18 +93,9 @@ spec:
                 description: DisplayName is an optional human-readable label shown
                   in the console.
                 type: string
-              driver:
-                default: Auto
-                description: Driver selects Auto (inherit HTTPGateway), Ingress, or
-                  GatewayAPI.
-                enum:
-                - Auto
-                - Ingress
-                - GatewayAPI
-                type: string
               gatewayNamespace:
                 description: GatewayNamespace overrides the parent Gateway namespace
-                  for GatewayAPI routes.
+                  for the materialized HTTPRoute.
                 type: string
               gatewayRef:
                 description: GatewayRef names the cluster HTTPGateway to bind against
@@ -101,10 +104,6 @@ spec:
               host:
                 description: Host is the HTTP hostname; derived from HTTPGateway.spec.baseDomain
                   when omitted.
-                type: string
-              ingressClassName:
-                description: IngressClassName overrides the IngressClass when materialized
-                  as an Ingress.
                 type: string
               path:
                 default: /
@@ -117,6 +116,10 @@ spec:
                 enum:
                 - Prefix
                 - Exact
+                type: string
+              sectionName:
+                description: SectionName optionally binds this HTTPRoute to a specific
+                  Gateway listener (e.g. "https" or "http").
                 type: string
               targetKind:
                 default: infer
@@ -136,14 +139,13 @@ spec:
                 description: TargetPort is the Service port (defaults to 8000 for
                   infer, 8080 otherwise).
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               tlsEnabled:
-                description: TLSEnabled enables HTTPS termination for this route.
+                description: TLSEnabled exposes this route over HTTPS via the parent
+                  Gateway's HTTPS listener.
                 type: boolean
-              tlsSecretName:
-                description: TLSSecretName names the workspace TLS Secret for Ingress
-                  TLS termination.
-                type: string
               workspace:
                 description: Workspace is the owning tenant workspace.
                 minLength: 1
@@ -153,7 +155,8 @@ spec:
             - workspace
             type: object
           status:
-            description: IngressRouteStatus reports route compilation and reachability.
+            description: GatewayRouteStatus reports route compilation, reachability,
+              and edge policy enforcement.
             properties:
               conditions:
                 description: Conditions describe route validation and programming
@@ -216,11 +219,20 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              effectiveDriver:
-                description: EffectiveDriver is the resolved driver (Ingress or GatewayAPI).
-                type: string
+              effectiveClientAllowCIDRs:
+                description: EffectiveClientAllowCIDRs reports the effective client-IP
+                  allowlist enforced on this route.
+                items:
+                  type: string
+                type: array
+              effectiveClientDenyCIDRs:
+                description: EffectiveClientDenyCIDRs reports the effective client-IP
+                  blocklist enforced on this route.
+                items:
+                  type: string
+                type: array
               materializedObject:
-                description: MaterializedObject names the backing Ingress or HTTPRoute
+                description: MaterializedObject names the backing Gateway API HTTPRoute
                   object.
                 type: string
               observedGeneration:
@@ -232,6 +244,10 @@ spec:
                 type: string
               resolvedHost:
                 description: ResolvedHost is the effective hostname bound on the route.
+                type: string
+              securityPolicyObject:
+                description: SecurityPolicyObject names the materialized edge SecurityPolicy
+                  when the gateway dialect supports it.
                 type: string
               url:
                 description: URL is the externally reachable HTTP/HTTPS endpoint.

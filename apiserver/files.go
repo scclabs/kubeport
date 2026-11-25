@@ -22,10 +22,13 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/identity"
+	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
 // fileAgentPath is the cluster API path that reaches the file agent.
@@ -82,7 +85,16 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 	}
 	action := chi.URLParam(r, "action")
 	switch action {
-	case "ls", "cat", "put":
+	case "ls", "cat":
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeErr(w, api.MethodNotAllowed(r.Method))
+			return
+		}
+	case "put":
+		if r.Method != http.MethodPut && r.Method != http.MethodPost {
+			writeErr(w, api.MethodNotAllowed(r.Method))
+			return
+		}
 	default:
 		writeErr(w, api.BadRequest("unknown file action "+action, "use ls, cat or put"))
 		return
@@ -113,6 +125,24 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// If a SharedVolume CRD exists for this volume, enforce allowedWorkspaces and readOnly.
+	if svKind, kErr := kinds.LookupKind("SharedVolume"); kErr == nil {
+		if adminDyn, dErr := s.localDynClient(); dErr == nil {
+			if sv, gErr := adminDyn.Resource(kinds.GVR(&svKind)).Get(r.Context(), volume, metav1.GetOptions{}); gErr == nil {
+				if !canReadSharedVolume(sv, c.principal, c.workspace) {
+					writeErr(w, api.Forbidden("shared volume "+volume+" is restricted to other workspaces", ""))
+					return
+				}
+				if action == "put" {
+					if ro, _, _ := unstructured.NestedBool(sv.Object, "spec", "readOnly"); ro {
+						writeErr(w, api.Forbidden("shared volume "+volume+" is read-only", ""))
+						return
+					}
+				}
+			}
+		}
+	}
+
 	rm, err := s.dial(r.Context(), c.cluster)
 	if err != nil {
 		writeErr(w, &api.Error{Status: http.StatusServiceUnavailable, Code: "CLUSTER_UNAVAILABLE",
@@ -126,6 +156,9 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	impersonateUser := wellKnownUID(c.principal, c.workspace)
+	impersonateGroups := impersonationGroups(c.principal, im)
+
 	// The agent owns body limits. The API server cannot buffer a multi-terabyte
 	// upload to enforce one, so it enforces nothing and the agent decides after
 	// it has read the header and before it writes a byte.
@@ -136,12 +169,12 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 			req.URL.Path = strings.TrimRight(target.Path, "/") + fileAgentPath(c.workspace, volume) + "/" + action
 			req.URL.RawPath = ""
 			stripAuth(req)
-			req.Header.Set(identity.ImpersonateUserHeader, sanitizeIdentity(im.User))
-			for _, g := range im.Groups {
-				req.Header.Add(identity.ImpersonateGroupHeader, g)
+			req.Header.Set(identity.ImpersonateUserHeader, url.PathEscape(impersonateUser))
+			for _, g := range impersonateGroups {
+				req.Header.Add(identity.ImpersonateGroupHeader, url.PathEscape(g))
 			}
 		},
-		Transport: clusterTransport(rm),
+		Transport: s.clusterTransport(rm),
 		// Stream, do not buffer: a 100 TiB download must not become the API
 		// server's heap.
 		FlushInterval: 0,

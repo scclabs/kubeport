@@ -95,6 +95,15 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if extLabels := extractExternalLabelsField(obj.Object["externalLabels"]); len(extLabels) > 0 {
+		if err := validateExternalLabels(extLabels); err != nil {
+			writeErr(w, err)
+			return
+		}
+		obj.SetAnnotations(wellknown.ApplyExternalLabels(obj.GetAnnotations(), extLabels))
+	}
+	delete(obj.Object, "externalLabels")
+
 	ns := obj.GetNamespace()
 	targetWS := c.workspace
 	if kind.Namespaced {
@@ -115,6 +124,11 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := sanitizeAndBindManifest(&obj, kind, targetWS, c.principal.IsPlatformAdmin(), false); err != nil {
+		writeErr(w, err)
+		return
+	}
+
 	sc, err := s.scope(r.Context(), c.principal, c.cluster, targetWS)
 	if err != nil {
 		writeErr(w, FromAPI(err))
@@ -127,41 +141,60 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		target = res.Namespace(ns)
 	}
 
-	if kind.Kind == "ResourcePool" && !c.principal.IsPlatformAdmin() {
-		writeErr(w, api.Forbidden("only platform administrators can manage resource pools", ""))
-		return
+	if !c.principal.IsPlatformAdmin() {
+		switch {
+		case kind.Kind == "Workspace":
+			// Allow workspace owners and admins to update members / profile of an
+			// existing Workspace they administer, while keeping creation and
+			// platform-governed quota/pool fields restricted to platform admins.
+			adminDyn, dErr := s.localDynClient()
+			if dErr != nil {
+				writeErr(w, FromAPI(dErr))
+				return
+			}
+			adminTarget := adminDyn.Resource(kinds.GVR(kind))
+			existing, gErr := adminTarget.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
+			if gErr != nil {
+				writeErr(w, api.Forbidden("only platform administrators or workspace owners/admins can apply Workspace resources", ""))
+				return
+			}
+			wsRole := workspaceMemberRole(existing, c.principal)
+			if !isWorkspaceAdminRole(wsRole) {
+				writeErr(w, api.Forbidden("only platform administrators or workspace owners/admins can update this Workspace", ""))
+				return
+			}
+			if sErr := sanitizeWorkspaceUpdateForAdmin(existing, &obj, wsRole); sErr != nil {
+				writeErr(w, api.Forbidden(sErr.Error(), ""))
+				return
+			}
+			target = adminTarget
+		case kind.ClusterScoped:
+			writeErr(w, api.Forbidden("only platform administrators can manage "+kind.Plural, ""))
+			return
+		case kind.Kind == "Queue":
+			writeErr(w, api.Forbidden("only platform administrators can manage queues", ""))
+			return
+		}
 	}
 
-	if kind.Kind == "Workspace" && !c.principal.IsPlatformAdmin() {
-		// Allow workspace owners and admins to update members / profile of an
-		// existing Workspace they administer, while keeping creation and
-		// platform-governed quota/pool fields restricted to platform admins.
-		adminDyn, dErr := s.localDynClient()
-		if dErr != nil {
-			writeErr(w, FromAPI(dErr))
+	restrictSSHKey := kind.Kind == "SSHKey" && !c.principal.IsPlatformAdmin() && !s.isWorkspaceAdmin(r.Context(), targetWS, c.principal)
+	if restrictSSHKey {
+		if err := enforceSSHKeyOwner(&obj, c.principal, targetWS); err != nil {
+			writeErr(w, err)
 			return
 		}
-		adminTarget := adminDyn.Resource(kinds.GVR(kind))
-		existing, gErr := adminTarget.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
-		if gErr != nil {
-			writeErr(w, api.Forbidden("only platform administrators or workspace owners/admins can apply Workspace resources", ""))
-			return
-		}
-		wsRole := workspaceMemberRole(existing, c.principal)
-		if !isWorkspaceAdminRole(wsRole) {
-			writeErr(w, api.Forbidden("only platform administrators or workspace owners/admins can update this Workspace", ""))
-			return
-		}
-		if sErr := sanitizeWorkspaceUpdateForAdmin(existing, &obj, wsRole); sErr != nil {
-			writeErr(w, api.Forbidden(sErr.Error(), ""))
-			return
-		}
-		target = adminTarget
 	}
 
 	action := "configured"
-	if _, err := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(err) {
+	existing, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
+	if apierrors.IsNotFound(getErr) {
 		action = "created"
+	} else if getErr == nil && restrictSSHKey {
+		existingOwner, _, _ := unstructured.NestedString(existing.Object, "spec", "owner")
+		if !sshKeyOwnerAllowed(existingOwner, c.principal, targetWS) {
+			writeErr(w, api.Forbidden("non-admin users cannot overwrite another user's SSHKey", ""))
+			return
+		}
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get(headerIdemKey))
@@ -175,6 +208,18 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		}
 		ann[wellknown.AnnotationIdempotencyKey] = idemKey
 		obj.SetAnnotations(ann)
+	}
+	// Strip status and server-managed metadata fields before Server-Side Apply so
+	// callers (kpctl apply, web console, external API clients) can re-apply
+	// fetched manifests cleanly without Kubernetes rejecting managedFields/status.
+	delete(obj.Object, "status")
+	if meta, ok := obj.Object["metadata"].(map[string]any); ok {
+		delete(meta, "managedFields")
+		delete(meta, "resourceVersion")
+		delete(meta, "uid")
+		delete(meta, "generation")
+		delete(meta, "creationTimestamp")
+		delete(meta, "selfLink")
 	}
 	payload, err := json.Marshal(obj.Object)
 	if err != nil {

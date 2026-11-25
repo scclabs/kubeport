@@ -154,6 +154,8 @@ spec:
                 default: 8000
                 description: Port is the server port.
                 format: int32
+                maximum: 65535
+                minimum: 1
                 type: integer
               priority:
                 description: |-
@@ -181,23 +183,28 @@ spec:
                     default: 1
                     description: CanaryReplicas is the initial canary size.
                     format: int32
+                    minimum: 0
                     type: integer
                   canaryTrafficPercent:
                     description: CanaryTrafficPercent routes a share of traffic to
                       the canary step.
                     format: int32
+                    maximum: 100
+                    minimum: 0
                     type: integer
                   drainSeconds:
                     default: 10
                     description: DrainSeconds is the preStop sleep duration allowing
                       in-flight SSE/HTTP streams to finish.
                     format: int32
+                    minimum: 0
                     type: integer
                   maxUnavailable:
                     default: 1
                     description: MaxUnavailable bounds how many replicas may go down
                       at once.
                     format: int32
+                    minimum: 0
                     type: integer
                   strategy:
                     default: Canary
@@ -335,6 +342,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               currentRevision:
                 description: CurrentRevision / TargetRevision track an in-flight rollout.
                 type: string

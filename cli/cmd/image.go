@@ -17,6 +17,7 @@ package cmd
 import (
 	"context"
 	"net/url"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -36,6 +37,17 @@ func NewImageCommand(a *ui.Attributes) *cobra.Command {
 		newImageCommit(a),
 		newImageImport(a),
 		newImageInspect(a),
+		nouns("registry", "registries", "cluster container registries",
+			simpleList(a, "imageregistries", "", "List container registries"),
+			newWorkloadAction(a, "imageregistries", "get")),
+		nouns("repository", "repositories", "workspace image repositories",
+			simpleList(a, "imagerepositories", "", "List workspace image repositories"),
+			newWorkloadAction(a, "imagerepositories", "get")),
+		nouns("builds", "imagebuilds", "container image builds",
+			simpleList(a, "imagebuilds", "", "List image builds"),
+			newWorkloadAction(a, "imagebuilds", "get"),
+			newLogsCommand(a, "imagebuilds", "Stream image build logs"),
+			newKindDeleteCommand(a, "imagebuilds", "Delete an image build")),
 	)
 	return c
 }
@@ -82,10 +94,7 @@ func newImageBuild(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			buildName := name
-			if buildName == "" {
-				buildName = randomResourceName("build")
-			}
+			buildName := resourceNameOrGenerated(name, "build", a.IdempotencyKey)
 			body := map[string]any{
 				"name":         buildName,
 				"targetImage":  args0(cmd),
@@ -108,36 +117,45 @@ func newImageBuild(a *ui.Attributes) *cobra.Command {
 
 func newImageCommit(a *ui.Attributes) *cobra.Command {
 	var (
-		name   string
-		target string
+		name     string
+		target   string
+		registry string
 	)
 	c := &cobra.Command{
 		Use:   "commit DEVBOX",
 		Short: "Export a devbox system disk as an image",
 		Args:  cobra.ExactArgs(1),
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
+			target = strings.TrimSpace(target)
+			if target == "" {
+				return &ui.Error{
+					Code:    "BAD_ARGS",
+					Message: "--target is required",
+					Hint:    "pass --target registry/repo:tag",
+				}
+			}
 			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
-			commitName := name
-			if commitName == "" {
-				commitName = randomResourceName("commit")
-			}
 			body := map[string]any{
-				"name":        commitName,
 				"targetImage": target,
-				"mode":        "Snapshot",
-				"sourceRef":   args0(cmd),
 			}
-			if cl.Workspace != "" {
-				body["workspace"] = cl.Workspace
+			if n := strings.TrimSpace(name); n != "" {
+				body["name"] = n
+			} else if strings.TrimSpace(a.IdempotencyKey) != "" {
+				body["name"] = resourceNameOrGenerated("", "commit", a.IdempotencyKey)
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/imagebuilds", body, "snapshot export")
+			if reg := strings.TrimSpace(registry); reg != "" {
+				body["registry"] = reg
+			}
+			path := "/api/v1/devboxes/" + url.PathEscape(args0(cmd)) + ":commitImage"
+			return createAndMaybeWait(a, cmd, cl, path, body, "snapshot export")
 		}),
 	}
 	c.Flags().StringVar(&name, "name", "", "ImageBuild object name (auto-generated when omitted)")
-	c.Flags().StringVar(&target, "target", "", "destination image reference")
+	c.Flags().StringVar(&target, "target", "", "destination image reference (required)")
+	c.Flags().StringVar(&registry, "registry", "", "destination ImageRegistry")
 	return c
 }
 
@@ -155,10 +173,7 @@ func newImageImport(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			importName := name
-			if importName == "" {
-				importName = randomResourceName("import")
-			}
+			importName := resourceNameOrGenerated(name, "import", a.IdempotencyKey)
 			body := map[string]any{
 				"name":        importName,
 				"mode":        "Import",
@@ -216,13 +231,18 @@ func createAndMaybeWait(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Clie
 	}
 	name := objectName(created)
 	self, _ := created["selfURL"].(string)
+	isCommit := strings.Contains(path, ":commit")
 	if self == "" && name != "" {
-		self = path + "/" + url.PathEscape(name)
+		basePath := path
+		if isCommit {
+			basePath = "/api/v1/imagebuilds"
+		}
+		self = basePath + "/" + url.PathEscape(name)
 	}
 	if self == "" {
 		return emit(a, created)
 	}
-	waitUntilTerminalOnly := path == "/api/v1/imagebuilds" || path == "/api/v1/benchmarksuites"
+	waitUntilTerminalOnly := path == "/api/v1/imagebuilds" || path == "/api/v1/benchmarksuites" || isCommit
 	state, err := waitFor(cmd.Context(), a.Timeout.Duration, what+" "+name, func(ctx context.Context) (bool, any, error) {
 		var cur map[string]any
 		if err := cl.Get(ctx, self, &cur); err != nil {

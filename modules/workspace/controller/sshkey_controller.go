@@ -69,6 +69,13 @@ func (r *SSHKeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = "InvalidSpec"
 		cond.Message = "spec.owner is required: name the WorkspaceMember the key belongs to"
+		k.Status.Fingerprint = ""
+		kubeutil.SetCondition(&k.Status.Conditions, &cond)
+		k.Status.ObservedGeneration = k.Generation
+		if err := r.Status().Patch(ctx, &k, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("patch sshkey status: %w", err)
+		}
+		return ctrl.Result{}, nil
 	}
 
 	keyType, blob, comment, err := tenancy.ParseSSHKey(k.Spec.PublicKey)
@@ -77,6 +84,7 @@ func (r *SSHKeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = "InvalidKey"
 		cond.Message = err.Error()
+		k.Status.Fingerprint = ""
 	case k.Spec.Type != "" && k.Spec.Type != keyType:
 		// The declared type is a footgun: it is what the printer column and any
 		// UI shows, so a mismatch must be an error rather than silently
@@ -84,28 +92,29 @@ func (r *SSHKeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = "TypeMismatch"
 		cond.Message = fmt.Sprintf("spec.type is %q but the key body is %q", k.Spec.Type, keyType)
+		k.Status.Fingerprint = ""
 	default:
-		k.Status.Fingerprint = tenancy.Fingerprint(blob)
+		fp := tenancy.Fingerprint(blob)
 		if k.Spec.Type == "" {
 			k.Spec.Type = keyType
 		}
 		if k.Spec.Comment == "" {
 			k.Spec.Comment = comment
 		}
-	}
-	if cond.Status == metav1.ConditionFalse {
-		k.Status.Fingerprint = ""
+		if k.Spec.Type != base.Spec.Type || k.Spec.Comment != base.Spec.Comment {
+			if err := r.Patch(ctx, &k, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("patch sshkey spec: %w", err)
+			}
+			base = k.DeepCopy()
+			cond.ObservedGeneration = k.Generation
+		}
+		k.Status.Fingerprint = fp
 	}
 
 	kubeutil.SetCondition(&k.Status.Conditions, &cond)
 	k.Status.ObservedGeneration = k.Generation
 	if err := r.Status().Patch(ctx, &k, client.MergeFrom(base)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("patch sshkey status: %w", err)
-	}
-	if k.Spec.Type != base.Spec.Type || k.Spec.Comment != base.Spec.Comment {
-		if err := r.Patch(ctx, &k, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("patch sshkey spec: %w", err)
-		}
 	}
 	return ctrl.Result{}, nil
 }

@@ -128,19 +128,68 @@ func (r *PodMeterReconciler) settlePod(ctx context.Context, pod *corev1.Pod) err
 		owned[types.NamespacedName{Namespace: rec.Namespace, Name: rec.Name}] = rec
 	}
 
+	var siblings corev1.PodList
+	if err := r.List(ctx, &siblings, client.InNamespace(pod.Namespace), client.HasLabels{wellknown.LabelWorkspace}); err != nil {
+		return fmt.Errorf("list sibling pods: %w", err)
+	}
+	podsForSubject := make([]*corev1.Pod, 0, len(siblings.Items)+1)
+	seenUID := false
+	hasActiveSibling := false
+	subjectKey := subject.Key()
+	for i := range siblings.Items {
+		s := &siblings.Items[i]
+		sub := podSubject(s)
+		if sub.Key() != subjectKey {
+			continue
+		}
+		if pod.UID != "" && s.UID == pod.UID || (pod.UID == "" && s.Name == pod.Name) {
+			seenUID = true
+			podsForSubject = append(podsForSubject, pod)
+			continue
+		}
+		podsForSubject = append(podsForSubject, s)
+		if s.DeletionTimestamp.IsZero() && s.Status.Phase != corev1.PodSucceeded && s.Status.Phase != corev1.PodFailed {
+			hasActiveSibling = true
+		}
+	}
+	if !seenUID {
+		podsForSubject = append(podsForSubject, pod)
+	}
+
 	for _, metric := range []meteringv1alpha1.UsageMetric{
 		meteringv1alpha1.MetricGPUHour,
 		meteringv1alpha1.MetricCPUHour,
 	} {
-		obs := podObservation(pod, metric, now)
-		if obs.Subject.Empty() || len(obs.Intervals) == 0 {
-			continue
+		var matching []meteringpack.Observation
+		for _, p := range podsForSubject {
+			o := podObservation(p, metric, now)
+			if !o.Subject.Empty() && len(o.Intervals) > 0 {
+				matching = append(matching, o)
+			}
 		}
-		first := obs.Intervals[0].Start
-		end := obs.Intervals[0].End
-		for _, period := range meteringpack.PeriodsBetween(first, end) {
-			if err := c.settle(ctx, cluster, &obs, period, end, owned); err != nil {
-				return err
+		merged := meteringpack.Merge(matching)
+		for i := range merged {
+			obs := &merged[i]
+			first, ok := meteringpack.EarliestStart([]meteringpack.Observation{*obs})
+			if !ok {
+				continue
+			}
+			settleEnd := now
+			if !hasActiveSibling {
+				var maxEnd time.Time
+				for _, iv := range obs.Intervals {
+					if iv.End.After(maxEnd) {
+						maxEnd = iv.End
+					}
+				}
+				if !maxEnd.IsZero() {
+					settleEnd = maxEnd
+				}
+			}
+			for _, period := range meteringpack.PeriodsBetween(first, settleEnd) {
+				if err := c.settle(ctx, cluster, obs, period, settleEnd, owned); err != nil {
+					return err
+				}
 			}
 		}
 	}

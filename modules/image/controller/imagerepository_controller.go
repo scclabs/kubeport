@@ -209,8 +209,15 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{RequeueAfter: requeueRegistry}, r.writeStatus(ctx, &repo, base)
 	}
 
-	project := imagebuild.ProjectName(&repo)
-	ns := wellknown.WorkspaceNamespace(repo.Spec.Workspace)
+	ws := repo.Spec.Workspace
+	if ws == "" {
+		ws = repo.Namespace
+	}
+	repoProj := repo
+	repoProj.Spec.Workspace = ws
+	project := imagebuild.ProjectName(&repoProj)
+	ns := repo.Namespace
+	buildNS := wellknown.BuildNamespace(ws)
 
 	if r.Harbor == nil {
 		// No registry client configured: report the intent instead of failing
@@ -218,7 +225,7 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		// cannot push images.
 		repo.Status.Phase = wellknown.PhasePending
 		repo.Status.PullSecretName = wellknown.ImagePullSecretName
-		repo.Status.RobotAccount = imagebuild.RobotName(repo.Spec.Workspace)
+		repo.Status.RobotAccount = imagebuild.RobotName(ws)
 		kubeutil.SetCondition(&repo.Status.Conditions, &metav1.Condition{
 			Type: condProject, Status: metav1.ConditionFalse, Reason: "HarborNotConfigured",
 			Message:            "project " + project + " will be created when a Harbor client is configured",
@@ -239,7 +246,7 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return r.fail(ctx, &repo, base, condProject, err)
 	}
 
-	robot := imagebuild.RobotName(repo.Spec.Workspace)
+	robot := imagebuild.RobotName(ws)
 	username, password, err := r.Harbor.Robot(ctx, reg.Spec, admin, project, robot)
 	if err != nil {
 		return r.fail(ctx, &repo, base, condCredential, err)
@@ -247,12 +254,13 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	repo.Status.RobotAccount = username
 	repo.Status.PullSecretName = wellknown.ImagePullSecretName
 	desiredSecrets := []*corev1.Secret{
-		imagebuild.PullSecret(&repo, ns, reg.Spec.Host, username, password),
-		imagebuild.PullSecretFromStatus(&repo, ns, reg.Spec.Host, username, password),
+		imagebuild.PullSecret(&repoProj, ns, reg.Spec.Host, username, password),
+		imagebuild.PullSecretFromStatus(&repoProj, ns, reg.Spec.Host, username, password),
 	}
 	if password == "" {
 		// Harbor only returns the robot secret on initial creation; preserve
 		// existing pull secrets rather than clobbering them with an empty token.
+		var pullDockerCfg []byte
 		for _, sec := range desiredSecrets {
 			var cur corev1.Secret
 			if err := r.Get(ctx, client.ObjectKey{Namespace: sec.Namespace, Name: sec.Name}, &cur); err != nil {
@@ -270,10 +278,32 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 				}
 				return r.fail(ctx, &repo, base, condCredential, fmt.Errorf("get existing secret %s: %w", sec.Name, err))
 			}
+			if sec.Name == wellknown.ImagePullSecretName {
+				pullDockerCfg = cur.Data[corev1.DockerConfigJsonKey]
+			}
+		}
+		if len(pullDockerCfg) > 0 && buildNS != "" && buildNS != ns {
+			if _, err := kubeutil.EnsureNamespace(ctx, r.Client, buildNS, ws, nil); err != nil {
+				return r.fail(ctx, &repo, base, condCredential, err)
+			}
+			buildSec := imagebuild.PullSecret(&repoProj, buildNS, reg.Spec.Host, username, "")
+			buildSec.StringData = map[string]string{corev1.DockerConfigJsonKey: string(pullDockerCfg)}
+			if err := r.ensureSecret(ctx, buildSec); err != nil {
+				return r.fail(ctx, &repo, base, condCredential, err)
+			}
 		}
 	} else {
 		for _, sec := range desiredSecrets {
 			if err := r.ensureSecret(ctx, sec); err != nil {
+				return r.fail(ctx, &repo, base, condCredential, err)
+			}
+		}
+		if buildNS != "" && buildNS != ns {
+			if _, err := kubeutil.EnsureNamespace(ctx, r.Client, buildNS, ws, nil); err != nil {
+				return r.fail(ctx, &repo, base, condCredential, err)
+			}
+			buildSec := imagebuild.PullSecret(&repoProj, buildNS, reg.Spec.Host, username, password)
+			if err := r.ensureSecret(ctx, buildSec); err != nil {
 				return r.fail(ctx, &repo, base, condCredential, err)
 			}
 		}

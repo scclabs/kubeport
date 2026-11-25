@@ -38,9 +38,8 @@ export interface RoleCapabilities {
 /** Platform-admin-only cluster infrastructure kinds hidden from regular user sidebars. */
 const PLATFORM_ADMIN_ONLY_NAV = new Set([
   "imageregistries",
-  "sshgateways",
-  "httpgateways",
   "instancetypes",
+  "billingrules",
 ]);
 
 /** Kinds whose sidebar visibility is elevated to dedicated top-level management views. */
@@ -78,14 +77,20 @@ export function canMutateResource(
   if (!def.namespaced) {
     return caps.canManageClusterInfra;
   }
-  if (def.id === "networkaccesspolicies") {
-    if (caps.isPlatformAdmin) {
-      return true;
-    }
-    if (!workspace) {
-      return false;
-    }
-    const wsRole = workspaceRoles?.[workspace]?.toLowerCase();
+  if (def.id === "usagerecords") {
+    return caps.isPlatformAdmin;
+  }
+  if (caps.isPlatformAdmin) {
+    return true;
+  }
+  if (!workspace) {
+    return false;
+  }
+  const wsRole = workspaceRoles?.[workspace]?.toLowerCase();
+  if (wsRole === "viewer") {
+    return false;
+  }
+  if (def.id === "networkaccesspolicies" || def.id === "queues") {
     return wsRole === "owner" || wsRole === "admin";
   }
   return true;

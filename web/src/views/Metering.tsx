@@ -13,12 +13,17 @@ import { useEffect, useMemo, useState } from "react";
 import {
   applyManifest,
   deleteKind,
+  deleteSpecPrice,
   listFull,
+  listSpecPrices,
   syncSpecPrices,
+  upsertSpecPrice,
+  type SpecPrice,
+  type SpecPriceInput,
   type SyncSpecPricesResult,
   usageTotals,
 } from "../api";
-import { getPath } from "../resources/definitions";
+import { getPath, stripServerFields } from "../resources/definitions";
 import { href } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
@@ -35,13 +40,44 @@ import {
   type Tone,
 } from "../ui";
 import { CloseIcon, PlusIcon, RefreshIcon } from "../icons";
-import { useI18n } from "../i18n";
+import { useI18n, type Locale } from "../i18n";
 import { notify } from "../toast";
 
 type RangePreset = "today" | "7d" | "30d" | "mtd" | "custom";
 type MeteringSubTab = "usage" | "pricing";
 
 const SPEC_METRIC_OPTIONS = ["gpu-hour", "cpu-hour"];
+const PRICING_RULE_METRICS = [
+  "gateway-hour",
+  "gpu-hour",
+  "cpu-hour",
+  "storage-gib-hour",
+  "sandbox-second",
+  "registry-gib",
+  "object-gib",
+] as const;
+
+function metricDisplayLabel(locale: Locale, metric: string): string {
+  const zh = locale === "zh";
+  switch (metric) {
+    case "gpu-hour":
+      return zh ? "GPU 卡·时 (gpu-hour)" : "GPU Hours (gpu-hour)";
+    case "cpu-hour":
+      return zh ? "CPU 核·时 (cpu-hour)" : "CPU Core-Hours (cpu-hour)";
+    case "storage-gib-hour":
+      return zh ? "存储容量·时 (storage-gib-hour)" : "Storage GiB·h (storage-gib-hour)";
+    case "gateway-hour":
+      return zh ? "独占网关·时 (gateway-hour)" : "Dedicated Gateway Hours (gateway-hour)";
+    case "sandbox-second":
+      return zh ? "沙箱·秒 (sandbox-second)" : "Sandbox Seconds (sandbox-second)";
+    case "registry-gib":
+      return zh ? "镜像仓库空间 (registry-gib)" : "Registry GiB (registry-gib)";
+    case "object-gib":
+      return zh ? "对象存储空间 (object-gib)" : "Object Storage GiB (object-gib)";
+    default:
+      return metric;
+  }
+}
 
 interface ParsedInstanceSpec {
   raw: Record<string, unknown>;
@@ -197,7 +233,8 @@ function UsageStatsTab({
   fleet: ViewProps["fleet"];
   workspace: string;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
   const [preset, setPreset] = useState<RangePreset>("mtd");
   const [from, setFrom] = useState(startOfMonth);
   const [to, setTo] = useState(() => isoDate(new Date()));
@@ -292,7 +329,7 @@ function UsageStatsTab({
           {window.data.errors?.length ? (
             <Notice
               kind="error"
-              message={t("metering.noRecordsTitle")}
+              message={zh ? "部分计量数据加载失败" : "Failed to load some metering data"}
               hint={window.data.errors.join(" · ")}
             />
           ) : null}
@@ -303,7 +340,7 @@ function UsageStatsTab({
                 <Metric
                   key={m.metric}
                   accent="blue"
-                  label={m.metric}
+                  label={metricDisplayLabel(locale, m.metric)}
                   value={m.quantity}
                   foot={
                     m.amount
@@ -325,7 +362,7 @@ function UsageStatsTab({
               <table className="mac-table">
                 <thead>
                   <tr>
-                    <th>{t("pricing.colSpec")}</th>
+                    <th>{zh ? "实例规格 / 网关档位" : "Spec / Tier"}</th>
                     <th>{t("pricing.colPool")}</th>
                     <th>{t("pricing.colMetric")}</th>
                     <th>{t("metering.colQuantity")}</th>
@@ -352,7 +389,7 @@ function UsageStatsTab({
                         <td className={`mono ${!row.resourcePool ? "cell-zero" : ""}`.trim()}>
                           {row.resourcePool || "-"}
                         </td>
-                        <td className="mono">{row.metric}</td>
+                        <td className="mono">{metricDisplayLabel(locale, row.metric)}</td>
                         <td className="mono">{row.quantity}</td>
                         <td className={`mono ${!row.unitPrice ? "cell-zero" : ""}`.trim()}>
                           {row.unitPrice ? `${row.unitPrice} ${row.currency || "CNY"}` : "-"}
@@ -381,9 +418,14 @@ function InstanceSpecsPricingTab({
   fleet: ViewProps["fleet"];
   clusterReady: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
   const list = useAsync(
     () => (clusterReady ? listFull("instancetypes") : Promise.resolve([])),
+    [clusterReady],
+  );
+  const priceList = useAsync(
+    () => (clusterReady ? listSpecPrices() : Promise.resolve({ items: [], total: 0 })),
     [clusterReady],
   );
 
@@ -391,6 +433,35 @@ function InstanceSpecsPricingTab({
   const [editing, setEditing] = useState<ParsedInstanceSpec | null>(null);
   const [overwrite, setOverwrite] = useState(false);
   const [syncResult, setSyncResult] = useState<SyncSpecPricesResult | null>(null);
+  const [ruleMetric, setRuleMetric] = useState<string>("gateway-hour");
+  const [ruleSpec, setRuleSpec] = useState("dedicated-http");
+  const [rulePool, setRulePool] = useState("");
+  const [rulePrice, setRulePrice] = useState("2.50");
+  const [ruleCurrency, setRuleCurrency] = useState("CNY");
+  const [ruleDesc, setRuleDesc] = useState("");
+
+  const upsertRuleMut = useMutation(
+    async (input: SpecPriceInput) => {
+      const unit = Number(input.unitPrice);
+      if (!Number.isFinite(unit) || unit < 0) {
+        throw new Error(t("pricing.errPriceRequired"));
+      }
+      return upsertSpecPrice(input);
+    },
+    (saved) => {
+      notify(zh ? `已保存定价规则 ${saved.id}` : `Saved pricing rule ${saved.id}`, "success");
+      setRuleDesc("");
+      priceList.reload();
+    },
+  );
+
+  const removeRuleMut = useMutation(
+    (id: string) => deleteSpecPrice(id),
+    (res) => {
+      notify(zh ? `已删除定价规则 ${res.id}` : `Deleted pricing rule ${res.id}`, "info");
+      priceList.reload();
+    },
+  );
 
   const removeMut = useMutation(
     async (name: string) => {
@@ -658,6 +729,185 @@ function InstanceSpecsPricingTab({
         </table>
       </div>
 
+      {/* Service & Dimension Reference Pricing (/v1/pricing): gateway-hour, storage-gib-hour, sandbox-second, fallback rules */}
+      <div className="stack" style={{ gap: 10, marginTop: 8 }}>
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>
+              {zh ? "服务与维度参考定价规则 (/v1/pricing)" : "Service & Dimension Pricing Rules (/v1/pricing)"}
+            </h3>
+            <span className="muted" style={{ fontSize: 12 }}>
+              {zh
+                ? "覆盖独占网关（gateway-hour: dedicated-http / dedicated-ssh）、共享存储（storage-gib-hour）、沙箱（sandbox-second）及通配 * 规则。"
+                : "Configure non-compute pricing rules for dedicated gateways (gateway-hour), storage (storage-gib-hour), sandboxes (sandbox-second), or * fallbacks."}
+            </span>
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="ve-chip-btn"
+              onClick={() => {
+                setRuleMetric("gateway-hour");
+                setRuleSpec("dedicated-http");
+                setRulePrice("2.50");
+              }}
+            >
+              + dedicated-http
+            </button>
+            <button
+              type="button"
+              className="ve-chip-btn"
+              onClick={() => {
+                setRuleMetric("gateway-hour");
+                setRuleSpec("dedicated-ssh");
+                setRulePrice("1.50");
+              }}
+            >
+              + dedicated-ssh
+            </button>
+          </div>
+        </div>
+
+        {upsertRuleMut.error ? <Notice kind="error" message={errorLine(upsertRuleMut.error)} /> : null}
+        {removeRuleMut.error ? <Notice kind="error" message={errorLine(removeRuleMut.error)} /> : null}
+
+        <div className="card" style={{ padding: "12px 14px" }}>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <div className="field" style={{ minWidth: 180 }}>
+              <label>{t("pricing.colMetric")}</label>
+              <select value={ruleMetric} onChange={(ev) => setRuleMetric(ev.target.value)}>
+                {PRICING_RULE_METRICS.map((m) => (
+                  <option key={m} value={m}>
+                    {metricDisplayLabel(locale, m)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field" style={{ minWidth: 160 }}>
+              <label>{zh ? "规格 / 档位 (Tier)" : "Spec / Tier"}</label>
+              <input
+                type="text"
+                className="mono"
+                value={ruleSpec}
+                placeholder="dedicated-http or *"
+                onChange={(ev) => setRuleSpec(ev.target.value)}
+              />
+            </div>
+            <div className="field" style={{ minWidth: 140 }}>
+              <label>{t("pricing.colPool")}</label>
+              <input
+                type="text"
+                className="mono"
+                value={rulePool}
+                placeholder={zh ? "留空 = *" : "empty = *"}
+                onChange={(ev) => setRulePool(ev.target.value)}
+              />
+            </div>
+            <div className="field" style={{ width: 110 }}>
+              <label>{t("pricing.colUnitPrice")}</label>
+              <input
+                type="text"
+                className="mono"
+                value={rulePrice}
+                placeholder="2.50"
+                onChange={(ev) => setRulePrice(ev.target.value)}
+              />
+            </div>
+            <div className="field" style={{ width: 90 }}>
+              <label>{t("pricing.currencyLabel")}</label>
+              <select value={ruleCurrency} onChange={(ev) => setRuleCurrency(ev.target.value)}>
+                <option value="CNY">CNY</option>
+                <option value="USD">USD</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: "1 1 180px" }}>
+              <label>{t("pricing.colDesc")}</label>
+              <input
+                type="text"
+                value={ruleDesc}
+                placeholder={zh ? "可选说明" : "Optional note"}
+                onChange={(ev) => setRuleDesc(ev.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!clusterReady || upsertRuleMut.pending}
+              onClick={() =>
+                upsertRuleMut.run("save pricing rule", {
+                  instanceType: ruleSpec.trim() || "*",
+                  ...(rulePool.trim() ? { resourcePool: rulePool.trim() } : {}),
+                  metric: ruleMetric,
+                  unitPrice: rulePrice.trim(),
+                  currency: ruleCurrency,
+                  ...(ruleDesc.trim() ? { description: ruleDesc.trim() } : {}),
+                })
+              }
+            >
+              {upsertRuleMut.pending ? t("drawer.submitting") : t("common.save")}
+            </button>
+          </div>
+        </div>
+
+        <div className="ve-table-box">
+          <table className="mac-table">
+            <thead>
+              <tr>
+                <th>{zh ? "规格 / 档位" : "Spec / Tier"}</th>
+                <th>{t("pricing.colPool")}</th>
+                <th>{t("pricing.colMetric")}</th>
+                <th>{t("pricing.colUnitPrice")}</th>
+                <th>{t("pricing.colDesc")}</th>
+                <th className="ve-col-actions">{t("common.actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(priceList.data?.items ?? []).length === 0 ? (
+                <tr className="ve-empty-row">
+                  <td colSpan={6} className="ve-empty-cell">
+                    <Empty
+                      flat
+                      title={t("empty.noData")}
+                      tips={[
+                        zh
+                          ? "可在上方添加 gateway-hour（dedicated-http / dedicated-ssh）、storage-gib-hour 等服务维度单价。"
+                          : "Add gateway-hour, storage-gib-hour, or sandbox-second pricing rules above.",
+                      ]}
+                    />
+                  </td>
+                </tr>
+              ) : (
+                (priceList.data?.items ?? []).map((rule: SpecPrice) => (
+                  <tr key={rule.id}>
+                    <td className="mono" style={{ fontWeight: 500 }}>{rule.instanceType}</td>
+                    <td className={`mono ${!rule.resourcePool ? "cell-zero" : ""}`.trim()}>
+                      {rule.resourcePool || "*"}
+                    </td>
+                    <td className="mono">{metricDisplayLabel(locale, rule.metric)}</td>
+                    <td className="mono" style={{ fontWeight: 600 }}>
+                      {rule.unitPrice} {rule.currency || "CNY"}
+                    </td>
+                    <td className="muted">{rule.description || "-"}</td>
+                    <td className="ve-col-actions">
+                      <div className="ve-op-links">
+                        <button
+                          type="button"
+                          className="ve-link-action danger"
+                          disabled={removeRuleMut.pending}
+                          onClick={() => removeRuleMut.run(rule.id, rule.id)}
+                        >
+                          {t("common.delete")}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {creating && clusterReady ? (
         <InstanceSpecDrawer
           initial={editing}
@@ -770,16 +1020,19 @@ function InstanceSpecDrawer({
       }
 
       const manifest: Record<string, unknown> = initial
-        ? {
-            ...initial.raw,
-            apiVersion: "workspace.scclabs.dev/v1alpha1",
-            kind: "InstanceType",
-            metadata: {
-              ...((initial.raw.metadata as Record<string, unknown> | undefined) ?? {}),
-              name: trimmedName,
-            },
-            spec: baseSpec,
-          }
+        ? (() => {
+            const clean = stripServerFields(initial.raw);
+            return {
+              ...clean,
+              apiVersion: "workspace.scclabs.dev/v1alpha1",
+              kind: "InstanceType",
+              metadata: {
+                ...((clean.metadata as Record<string, unknown> | undefined) ?? {}),
+                name: trimmedName,
+              },
+              spec: baseSpec,
+            };
+          })()
         : {
             apiVersion: "workspace.scclabs.dev/v1alpha1",
             kind: "InstanceType",

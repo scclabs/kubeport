@@ -30,9 +30,7 @@ rules:
   - apiGroups: [""]
     resources:
       - pods
-      - pods/exec
       - pods/log
-      - pods/portforward
       - services
       - services/proxy
       - secrets
@@ -86,10 +84,16 @@ rules:
     resources: ["jobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
-    resources: ["ingresses", "networkpolicies"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["gateways", "httproutes", "gatewayclasses"]
+    resources: ["gateways", "httproutes", "gatewayclasses", "referencegrants"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.envoyproxy.io"]
+    resources: ["securitypolicies", "clienttrafficpolicies", "backendtrafficpolicies"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
@@ -105,24 +109,9 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["scheduling.k8s.io"]
     resources: ["priorityclasses"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
-  # Impersonation is how kp-apiserver authorizes: it resolves the caller, then
-  # forwards the request carrying Impersonate-User/Impersonate-Group, and this
-  # cluster's own RBAC decides what that identity may do.
-  #
-  # The impersonation rule itself does not widen what a tenant can reach: what
-  # the impersonated user may touch is decided by that user's own bindings. Two
-  # caveats an operator should know, though. First, `impersonate` on groups
-  # would allow Impersonate-Group: system:masters, which is cluster-admin
-  # through a binding nobody here wrote — kp-apiserver refuses to relay any
-  # group under system: for that reason (pkg/identity.relayableGroups), but the
-  # verb itself is broad. Second, this same service account holds the rules above,
-  # which include secrets, pods/exec and wildcard verbs on every kubeport
-  # group; a compromised operator pod is already cluster-admin. Treat its token
-  # as a root credential and render it only into that pod.
-  - apiGroups: [""]
-    resources: ["users", "groups", "serviceaccounts"]
-    verbs: ["impersonate"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # User impersonation lives exclusively on kp-apiserver's dedicated ClusterRole (apiserver.yaml);
+  # operators never hold impersonate permissions on users, groups, or serviceaccounts.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -178,7 +167,7 @@ rules:
     verbs: ["get", "create"]
   - apiGroups: [""]
     resources: ["services/proxy"]
-    verbs: ["get", "create", "update"]
+    verbs: ["get", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["delete"]
@@ -200,7 +189,7 @@ subjects:
 ---
 # Cluster-scoped read access to shared compute flavors, resource pools, preset
 # images, and shared/public storage metadata for authenticated kubeport:relay users.
-# Sensitive cluster infra (workspaces, imageregistries, sshgateways, billingrules)
+# Sensitive cluster infra (workspaces, imageregistries, httpgateways, sshgateways, billingrules)
 # stays restricted so tenant isolation and admin credentials are never exposed.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -217,9 +206,6 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["storage.scclabs.dev"]
     resources: ["publicdata", "sharedvolumes"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["gateway.scclabs.dev"]
-    resources: ["httpgateways"]
     verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

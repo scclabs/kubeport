@@ -39,6 +39,22 @@ interface WorkloadRow {
   detail: string;
 }
 
+const INACTIVE_PHASES = new Set([
+  "stopped",
+  "paused",
+  "suspended",
+  "succeeded",
+  "completed",
+  "failed",
+  "terminated",
+  "canceled",
+]);
+
+function isWorkloadActive(phase: string): boolean {
+  const p = phase.trim().toLowerCase();
+  return !p || !INACTIVE_PHASES.has(p);
+}
+
 export function OverviewView({ fleet, workspace }: ViewProps) {
   const { t, tRes, locale } = useI18n();
   const cluster = fleet.cluster;
@@ -47,8 +63,8 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   const needsWorkspace = !workspace && !fleet.capabilities.canViewAllScopes;
 
   const pools = useAsync(
-    () => (clusterName ? listFull("resourcepools") : Promise.resolve([])),
-    [clusterName],
+    () => (clusterName ? listFull("resourcepools", scopedWs) : Promise.resolve([])),
+    [clusterName, scopedWs],
   );
   const inventory = useAsync(
     () => (clusterName ? getInventory() : Promise.resolve(undefined)),
@@ -141,7 +157,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
         namespace: m.namespace,
         phase: phaseOf(o) || "Pending",
         createdAt: m.creationTimestamp,
-        detail: `${ready}/${desired} replicas`,
+        detail: `${ready}/${desired} ${locale === "zh" ? "副本" : "replicas"}`,
       });
     }
     return rows.sort((a, b) => {
@@ -149,12 +165,16 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
       const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return tb - ta;
     });
-  }, [workloads.data, tRes]);
+  }, [workloads.data, tRes, locale]);
 
   const devCount = workloads.data?.devboxes.length ?? 0;
   const trainCount = workloads.data?.trainjobs.length ?? 0;
   const inferCount = workloads.data?.inferservices.length ?? 0;
   const totalWorkloads = devCount + trainCount + inferCount;
+  const activeWorkloads = useMemo(
+    () => workloadRows.filter((w) => isWorkloadActive(w.phase)).length,
+    [workloadRows],
+  );
 
   useEffect(() => {
     fleet.shell.setStatusText(
@@ -257,11 +277,11 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
           )}
           <Metric
             label={t("overview.kpiWorkloads")}
-            value={needsWorkspace ? "—" : String(totalWorkloads)}
+            value={needsWorkspace ? "—" : String(activeWorkloads)}
             foot={
               needsWorkspace
                 ? t("cluster.wsRequiredTitle")
-                : `${tRes("devboxes")} ${devCount} · ${tRes("trainjobs")} ${trainCount} · ${tRes("inferservices")} ${inferCount}`
+                : `${tRes("devboxes")} ${devCount} · ${tRes("trainjobs")} ${trainCount} · ${tRes("inferservices")} ${inferCount} (${locale === "zh" ? `共 ${totalWorkloads}` : `${totalWorkloads} total`})`
             }
           />
           <Metric
@@ -421,7 +441,15 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                     {workloadRows.slice(0, 8).map((w) => (
                       <tr key={`${w.tab}:${w.namespace ?? ""}/${w.name}`}>
                         <td>
-                          <a className="ve-table-link" href={tabLink(w.tab)}>
+                          <a
+                            className="ve-table-link"
+                            href={href({
+                              view: "resource",
+                              tab: w.tab,
+                              workspace: w.namespace || scopedWs,
+                              inspect: w.name,
+                            })}
+                          >
                             {w.name}
                           </a>
                           {w.namespace ? <div className="ve-cell-sub mono">{w.namespace}</div> : null}

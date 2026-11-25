@@ -2,7 +2,7 @@
 
 本指南面向**部署 KubePort 云原生 AI 算力底座并将其统一 REST API 对接至内部研发团队、垂直 SaaS 或上层业务平台**的架构师与运维团队。
 
-KubePort 采用**极简无状态单集群一体化部署**，同时面向**私有化部署**与**上层公有云 API 对接**两种场景：在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster` 并开启 `api.enabled=true`，**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**即可开箱获得完整的 11 个自治 Operator（30 个 CRD）、Google AIP `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS（`/.well-known/jwks.json`）及 `kpctl` / MCP 接入：
+KubePort 采用**极简无状态单集群一体化部署**，同时面向**私有化部署**与**上层公有云 API 对接**两种场景：在一个 Kubernetes / K3s 集群中部署 `charts/kp-cluster` 并开启 `api.enabled=true`，**零外部数据库、零 `ManagedCluster` CRD、零反向隧道**即可开箱获得完整的 11 个自治 Operator（33 个 CRD）、Google AIP `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS（`/.well-known/jwks.json`）、`/v1/auth/verify` 边缘转发鉴权及 `kpctl` / MCP 接入：
 - **私有化部署（内置 Web 控制台，`api.enableConsole=true`）**：开箱提供平台管理员（管理 `Workspace`、受管用户 `/v1/users`、规格参考定价 `/v1/pricing` 与集群基础设施）与普通用户两级控制台，以及按规格定价驱动的使用情况统计（`/v1/metering`）；
 - **无头对外 API（Layer 3 公有云对接，`api.enableConsole=false`）**：关闭内置控制台，纯对外暴露 Google AIP `/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS 与零定价纯物理计量 Outbox（`/v1/metering/records`）。
 
@@ -17,15 +17,15 @@ KubePort 采用**极简无状态单集群一体化部署**，同时面向**私�
 | 部署层级 | 核心组件 / Helm Chart | 承载职责 |
 | :--- | :--- | :--- |
 | **无状态 API Server 与控制台** | `charts/kp-cluster` 内置 `api`（运行 `kp-apiserver`） | • 提供 API Key / Password / OIDC 鉴权与 per-caller K8s RBAC 模拟<br>• 暴露 `/v1` & `/api/v1` REST API（OpenAPI 3.1）、15 分钟 Ed25519 STS 签发（`/.well-known/jwks.json`）、内存离散容量缓存与内嵌 Web 控制台<br>• 无外置数据库依赖，配置共享 `api.sts.signingKeySecret` 后即可多副本水平扩展 |
-| **集群自治执行面** | `charts/kp-cluster`（`kp-operator-core` + `kp-operator-workload`，或边缘 K3s `deploymentMode: allInOne`） | • 自治调谐全部 30 个 `*.scclabs.dev` CRD、单一 `Workspace`（含可选 `spec.cohort`）、Kueue `ClusterQueue`/`LocalQueue`（统一覆盖开发机、推理、训练与多机 `PodGroup` 成组准入）与集群本地 `UsageRecord` 精确物理计量<br>• 底层 `kube-apiserver` 不对外部用户暴露 |
-| **直连边缘数据面** | Edge SSH Gateway（`sshpiperd`）+ Gateway API / Envoy + `kp-fileagent` + 独立可观测栈（[DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) + [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) + [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)） | • 本地缓存 `GET /.well-known/jwks.json`（兼容 `/v1/.well-known/jwks.json`）离线验签 15 分钟 STS JWT，**零 API 网关带宽瓶颈**<br>• 承载开发机 SSH 终端、推理高并发流量、流式文件读写及日志/GPU/LLM 指标直连 |
+| **集群自治执行面** | `charts/kp-cluster`（`kp-operator-core` + `kp-operator-workload`，或边缘 K3s `deploymentMode: allInOne`） | • 自治调谐全部 33 个 `*.scclabs.dev` CRD、单一 `Workspace`（含 `spec.network`、`spec.quota.maxDedicatedGateways` 与可选 `spec.cohort`）、Kueue `ClusterQueue`/`LocalQueue`（统一覆盖开发机、推理、训练与多机 `PodGroup` 成组准入）与集群本地 `UsageRecord` 精确物理计量<br>• 底层 `kube-apiserver` 不对外部用户暴露 |
+| **直连边缘数据面** | 共享/专属 `SSHGateway`（端口映射 + `pkg/sshacl`）+ Gateway API `HTTPGateway` / Envoy + 静态 `kp-fileagent` + 独立可观测栈（[DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) + [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) + [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)） | • 通过 `GET\|POST /v1/auth/verify`（工作空间成员态转发鉴权）与 `GET /.well-known/jwks.json`（兼容 `/v1/.well-known/jwks.json`）离线验签 15 分钟 STS JWT，**零 API 网关带宽瓶颈**<br>• 承载开发机 SSH 终端、在线推理与预览、流式文件读写及日志/GPU/LLM 指标直连 |
 
 ### 1.2 准备单集群前置 Secret
 
 在目标算力集群的 `kubeport-system` 命名空间创建：
 1. **API 鉴权密钥（`kp-api-keys`，key：`keys.yaml`）**：配置服务账号或管理员的 API Key SHA-256 哈希（另可按需配置 `api.accountsSecret` 或 `api.oidc`；网关默认 Fail-Closed，未配置任何鉴权且未显式开启 `allowAnonymous` 时拒绝启动）。
 2. **Ed25519 STS 签名密钥（`kp-sts-ed25519`，key：`sts.key`，多副本高可用必填）**：存放 Ed25519 PKCS#8 PEM 私钥，用于签发 15 分钟短效 STS JWT 并通过 `GET /.well-known/jwks.json` 暴露公钥集（单副本测试可留空由网关自动生成临时密钥）。
-3. **Ingress TLS 证书（`kp-api-tls`，可选）**：用于为 API 网关与控制台提供 HTTPS 终止。
+3. **Gateway API TLS 证书（`kp-api-tls`，可选）**：配置在父级 Kubernetes `Gateway` Listener 上，用于为 API Server 与控制台提供 HTTPS 终止。
 
 ### 1.3 一键安装或生产配置 `charts/kp-cluster`
 
@@ -78,13 +78,12 @@ api:
   sts:
     signingKeySecret: "kp-sts-ed25519"
     signingKeySecretKey: "sts.key"
-  ingress:
+  gateway:
     enabled: true
-    className: nginx
+    parentName: default
+    parentNamespace: kubeport-system
+    sectionName: https
     host: kp.bj.example.com
-    tls:
-      enabled: true
-      secretName: kp-api-tls
 ```
 
 ```console
@@ -121,10 +120,11 @@ kpctl --context prod devbox list     # 单次命令切换至 prod 上下文
 
 第三方 SaaS 或自建算力平台只需对接 HTTPS REST 地址与 API Key / OIDC 凭证（实时契约请以运行实例暴露的 `GET /v1/openapi.json` 为准，完整规范见 [全功能 REST API 参考规范](./api-integration-reference.md)）：
 
-- **身份与元数据**：`GET /v1/version`、`GET /v1/kinds`、`GET /v1/openapi.json`、`GET /v1/whoami`、`GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）；
+- **身份、认证与元数据**：`GET /v1/version`、`GET /v1/kinds`、`GET /v1/openapi.json`、`GET /v1/whoami`、`GET /v1/auth/methods`、`POST /v1/auth/login`、`GET\|POST /v1/auth/verify`、`GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`）、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）；
 - **集群概览与离散容量**：`GET /v1/overview`、`GET /v1/inventory`；
-- **工作空间与全量资源编排**：`GET|POST /v1/workspaces`、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、`GET|POST /v1/workspaces/{workspace}/{collection}`、`GET|PATCH|DELETE /v1/workspaces/{workspace}/{collection}/{name}`、`POST /v1/apply` 及状态动作（如 `:stop`、`:resume`、`:resize`、`:scale`、`:rollout`、`:exec`）；
-- **精确计量流水查询**：`GET /v1/metering`、`GET /v1/metering/records`、`GET /v1/workspaces/{workspace}/metering`、`GET /v1/workspaces/{workspace}/meteringRecords`（支持按时间窗过滤与游标分页，原样透传 `externalLabels`）。
+- **用户与参考定价**：`GET\|POST /v1/users`、`GET\|PATCH\|DELETE /v1/users/{user}`、`POST /v1/users/{user}:enable\|:disable\|:resetPassword`、`GET\|POST /v1/pricing`（支持 `?action=sync`）、`GET\|DELETE /v1/pricing/{id}`；
+- **工作空间、网关与全量资源编排**：`GET\|POST /v1/workspaces`、`POST /v1/workspaces/{workspace}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）、`GET\|POST /v1/workspaces/{workspace}/{collection}`、`GET\|DELETE /v1/workspaces/{workspace}/{collection}/{name}`（声明式变更请调用 **`POST /v1/apply`** Server-Side Apply；支持 `sshgateways`/`httpgateways`/`sshroutes`/`gatewayroutes`/`networkaccesspolicies` 及 33 个 CRD 全集合）及状态动作（如 `:stop`、`:resume`、`:resize`、`:scale`、`:rollout`、`:commitImage`、`:exec`、`:enable`、`:disable`）；
+- **精确计量流水查询**：`GET /v1/metering`、`GET /v1/metering/records`、`GET /v1/workspaces/{workspace}/metering`、`GET /v1/workspaces/{workspace}/meteringRecords`（支持按 `from`/`to`/`metric` 过滤与 `page_token` 游标分页，原样透传 `externalLabels`）。
 
 ---
 

@@ -15,10 +15,13 @@
 package controller
 
 import (
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
 	meteringv1alpha1 "github.com/scclabs/kubeport/apis/metering/v1alpha1"
 	sandboxv1alpha1 "github.com/scclabs/kubeport/apis/sandbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
@@ -35,8 +38,10 @@ import (
 var ownerLabels = []string{
 	"kubeport.scclabs.dev/job",     // TrainJob
 	"kubeport.scclabs.dev/service", // InferService
+	"kubeport.scclabs.dev/rl-job",  // RLJob
 	"kubeport.scclabs.dev/build",   // ImageBuild
 	"kubeport.scclabs.dev/disk",    // CloudDisk
+	"sandbox.scclabs.dev/pool",     // SandboxPool / Sandbox
 	// DevBox stamps LabelWorkloadKind + "-claim" with the box's name.
 	wellknown.LabelWorkloadKind + "-claim",
 }
@@ -279,11 +284,23 @@ type workspaceSubject = meteringpack.Subject
 // existed, which also bills retroactively for a collector that was deployed
 // after the claim, instead of leaving a permanent hole.
 func storageObservation(pvc *corev1.PersistentVolumeClaim, now time.Time) meteringpack.Observation {
-	workspace := pvc.Labels[wellknown.LabelWorkspace]
-	if workspace == "" {
-		workspace = pvc.Namespace
+	if pvc == nil || pvc.Status.Phase != corev1.ClaimBound {
+		return meteringpack.Observation{}
 	}
-	if workspace == "" || pvc.Status.Phase != corev1.ClaimBound {
+	// SharedVolume and PublicData project shared backing claims (e.g. 500Ti)
+	// into every workspace namespace; billing each tenant for projected shared
+	// views would multiply-bill shared capacity.
+	if strings.HasPrefix(pvc.Name, "kp-sharedvolume-") || strings.HasPrefix(pvc.Name, "kp-publicdata-") {
+		return meteringpack.Observation{}
+	}
+	if pvc.Namespace == wellknown.SystemNamespace {
+		return meteringpack.Observation{}
+	}
+	workspace := strings.TrimSpace(pvc.Labels[wellknown.LabelWorkspace])
+	if workspace == "" {
+		return meteringpack.Observation{}
+	}
+	if pvc.Namespace != "" && wellknown.WorkspaceNamespace(workspace) != pvc.Namespace {
 		return meteringpack.Observation{}
 	}
 	gib := meteringpack.GiB(pvc.Status.Capacity[corev1.ResourceStorage])
@@ -378,4 +395,130 @@ func claimObservation(claim *sandboxv1alpha1.SandboxClaim, now time.Time) meteri
 			},
 		},
 	}
+}
+
+// httpGatewayObservation turns a Dedicated Running HTTPGateway into a gateway-hour observation.
+// Shared cluster gateways are never billed to individual workspaces.
+func httpGatewayObservation(gw *gatewayv1alpha1.HTTPGateway, now time.Time) meteringpack.Observation {
+	if gw == nil || gw.Spec.TenancyMode != gatewayv1alpha1.TenancyModeDedicated || gw.Spec.Workspace == "" {
+		return meteringpack.Observation{}
+	}
+	if gw.Status.Phase != wellknown.PhaseRunning && gw.DeletionTimestamp == nil {
+		return meteringpack.Observation{}
+	}
+	end := now
+	if gw.DeletionTimestamp != nil && !gw.DeletionTimestamp.IsZero() && !gw.DeletionTimestamp.After(now) {
+		if gw.Status.Phase != wellknown.PhaseRunning {
+			return meteringpack.Observation{}
+		}
+		end = gw.DeletionTimestamp.Time
+	}
+	start := clampStart(gatewayBillableStart(gw.CreationTimestamp.Time, gw.Status.Conditions), end)
+	if !end.After(start) {
+		return meteringpack.Observation{}
+	}
+	tier := gw.Spec.Tier
+	if tier == "" {
+		tier = "dedicated-http"
+	}
+	billingMode := gw.Spec.BillingMode
+	if billingMode == "" {
+		billingMode = wellknown.BillingSubscription
+	}
+	ext := mergeExternalLabels(wellknown.ExtractExternalLabels(gw.Annotations), gw.Spec.ExternalLabels)
+	return meteringpack.Observation{
+		Subject: meteringpack.Subject{
+			Workspace:      gw.Spec.Workspace,
+			Kind:           "HTTPGateway",
+			Name:           gw.Name,
+			InstanceType:   tier,
+			BillingMode:    billingMode,
+			ExternalLabels: ext,
+		},
+		Metric: meteringv1alpha1.MetricGatewayHour,
+		Intervals: []meteringpack.Interval{{
+			Start:      start,
+			End:        end,
+			Units:      1,
+			ResourceID: resourceID(string(gw.UID), "httpgateway", gw.Name),
+		}},
+	}
+}
+
+// sshGatewayObservation turns a Dedicated Running SSHGateway into a gateway-hour observation.
+// Shared cluster gateways are never billed to individual workspaces.
+func sshGatewayObservation(gw *gatewayv1alpha1.SSHGateway, now time.Time) meteringpack.Observation {
+	if gw == nil || gw.Spec.TenancyMode != gatewayv1alpha1.TenancyModeDedicated || gw.Spec.Workspace == "" {
+		return meteringpack.Observation{}
+	}
+	if gw.Status.Phase != wellknown.PhaseRunning && gw.DeletionTimestamp == nil {
+		return meteringpack.Observation{}
+	}
+	end := now
+	if gw.DeletionTimestamp != nil && !gw.DeletionTimestamp.IsZero() && !gw.DeletionTimestamp.After(now) {
+		if gw.Status.Phase != wellknown.PhaseRunning {
+			return meteringpack.Observation{}
+		}
+		end = gw.DeletionTimestamp.Time
+	}
+	start := clampStart(gatewayBillableStart(gw.CreationTimestamp.Time, gw.Status.Conditions), end)
+	if !end.After(start) {
+		return meteringpack.Observation{}
+	}
+	tier := gw.Spec.Tier
+	if tier == "" {
+		tier = "dedicated-ssh"
+	}
+	billingMode := gw.Spec.BillingMode
+	if billingMode == "" {
+		billingMode = wellknown.BillingSubscription
+	}
+	ext := mergeExternalLabels(wellknown.ExtractExternalLabels(gw.Annotations), gw.Spec.ExternalLabels)
+	return meteringpack.Observation{
+		Subject: meteringpack.Subject{
+			Workspace:      gw.Spec.Workspace,
+			Kind:           "SSHGateway",
+			Name:           gw.Name,
+			InstanceType:   tier,
+			BillingMode:    billingMode,
+			ExternalLabels: ext,
+		},
+		Metric: meteringv1alpha1.MetricGatewayHour,
+		Intervals: []meteringpack.Interval{{
+			Start:      start,
+			End:        end,
+			Units:      1,
+			ResourceID: resourceID(string(gw.UID), "sshgateway", gw.Name),
+		}},
+	}
+}
+
+func mergeExternalLabels(base, extra map[string]string) map[string]string {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(base)+len(extra))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+// gatewayBillableStart begins Dedicated gateway billing when the gateway first
+// transitions to Ready/Programmed/GatewayReady instead of retroactively charging
+// unprovisioned Pending time (falling back to creationTime only if no True
+// readiness condition transition timestamp is recorded).
+func gatewayBillableStart(creation time.Time, conds []metav1.Condition) time.Time {
+	for _, wantType := range []string{"Programmed", "GatewayReady", "Ready"} {
+		for i := range conds {
+			c := &conds[i]
+			if c.Type == wantType && c.Status == metav1.ConditionTrue && !c.LastTransitionTime.IsZero() {
+				return c.LastTransitionTime.Time
+			}
+		}
+	}
+	return creation
 }

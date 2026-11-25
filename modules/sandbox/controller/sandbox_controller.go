@@ -76,8 +76,9 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		now = r.Now()
 	}
 	ns := sbx.Namespace
-	if sbx.Spec.Workspace != "" {
-		ns = wellknown.WorkspaceNamespace(sbx.Spec.Workspace)
+	if err := kubeutil.ValidateWorkspaceNamespace(&sbx, sbx.Spec.Workspace); err != nil {
+		r.setState(&sbx, wellknown.PhaseFailed, metav1.ConditionFalse, "InvalidWorkspace", err.Error())
+		return ctrl.Result{}, r.writeStatus(ctx, &sbx, base)
 	}
 
 	if !sbx.DeletionTimestamp.IsZero() {
@@ -131,14 +132,16 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			}
 			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", pool.Spec.ResourcePool, err)
 		}
-		ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: sbx.Spec.Workspace}}
+		var wsPtr *workspacev1alpha1.Workspace
 		if sbx.Spec.Workspace != "" {
 			var fetched workspacev1alpha1.Workspace
 			if err := r.Get(ctx, client.ObjectKey{Name: sbx.Spec.Workspace}, &fetched); err == nil {
-				ws = &fetched
+				wsPtr = &fetched
+			} else if !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, fmt.Errorf("get workspace %s: %w", sbx.Spec.Workspace, err)
 			}
 		}
-		if err := kubeutil.ValidatePoolAccess(ws, &rp, wellknown.WorkloadSandbox); err != nil {
+		if err := kubeutil.ValidatePoolAccess(wsPtr, &rp, wellknown.WorkloadSandbox); err != nil {
 			r.setState(&sbx, wellknown.PhaseFailed, metav1.ConditionFalse, "ResourcePoolDenied", err.Error())
 			return ctrl.Result{RequeueAfter: time.Minute}, r.writeStatus(ctx, &sbx, base)
 		}
@@ -202,7 +205,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 // claimedOrWarm names the phase a ready sandbox reports.
 func claimedOrWarm(sbx *sandboxv1alpha1.Sandbox) string {
-	if sbx.Status.ClaimRef != "" {
+	if sbx.Status.ClaimRef != "" || sbx.Annotations[wellknown.AnnotationClaimRef] != "" {
 		return sandboxpack.PhaseClaimed
 	}
 	return sandboxpack.PhaseWarm
@@ -259,9 +262,13 @@ func (r *SandboxReconciler) ensurePod(ctx context.Context, sbx *sandboxv1alpha1.
 	if it != nil {
 		sizeLimit = it.EphemeralStorage
 	}
+	claimRef := sbx.Status.ClaimRef
+	if claimRef == "" {
+		claimRef = sbx.Annotations[wellknown.AnnotationClaimRef]
+	}
 	shape := &sandboxpack.PodShape{
-		Command:   claimedCommand(ctx, r.Client, ns, sbx.Status.ClaimRef),
-		Env:       claimedEnv(ctx, r.Client, ns, sbx.Status.ClaimRef),
+		Command:   claimedCommand(ctx, r.Client, ns, claimRef),
+		Env:       claimedEnv(ctx, r.Client, ns, claimRef),
 		SizeLimit: sizeLimit,
 	}
 	desired := sandboxpack.PodWithPool(sbx, pool, rp, it, shape)
@@ -313,9 +320,15 @@ func (r *SandboxReconciler) finalize(ctx context.Context, sbx *sandboxv1alpha1.S
 	if !kubeutil.HasFinalizer(sbx, wellknown.FinalizerSandbox) {
 		return nil
 	}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: sandboxpack.PodName(sbx)}}
-	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
-		return err
+	var pod corev1.Pod
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: sandboxpack.PodName(sbx)}, &pod); err == nil {
+		if metav1.IsControlledBy(&pod, sbx) {
+			if err := kubeutil.DeleteIfExists(ctx, r.Client, &pod); err != nil {
+				return err
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get sandbox pod during finalize: %w", err)
 	}
 	base := sbx.DeepCopy()
 	kubeutil.RemoveFinalizer(sbx, wellknown.FinalizerSandbox)

@@ -131,13 +131,15 @@ const MESSAGES = {
   "nav.beta": { zh: "Beta", en: "Beta" },
   "nav.experimental": { zh: "实验性", en: "Experimental" },
   "nav.group.sandboxes": { zh: "AI 沙箱", en: "AI Sandboxes" },
+  "nav.group.training": { zh: "训练任务", en: "Training Jobs" },
+  "nav.group.metering_crds": { zh: "计量与计费", en: "Metering & Billing" },
   "nav.group.images": { zh: "镜像中心", en: "Image Center" },
   "nav.group.models_data": { zh: "模型仓库", en: "Model Repository" },
   "nav.group.datasets": { zh: "数据集", en: "Datasets" },
   "nav.group.storage": { zh: "存储挂载", en: "Storage Mounts" },
   "nav.group.resourcegroups": { zh: "资源组", en: "Resource Groups" },
   "nav.group.gateway": { zh: "SSH 网关", en: "SSH Gateway" },
-  "nav.group.ingress": { zh: "Ingress / 网关", en: "Ingress & Gateway" },
+  "nav.group.httpgateway": { zh: "HTTP 网关", en: "HTTP Gateway" },
 
   // Architecture Layer Badges
   "layer.l1Short": { zh: "单集群", en: "Single-Cluster" },
@@ -593,7 +595,7 @@ const MESSAGES = {
   "ws.deleteBtn": { zh: "删除工作空间", en: "Delete workspace" },
 
   // Cluster / Resource Manager
-  "cluster.newResource": { zh: "创建{label}", en: "Create {kind}" },
+  "cluster.newResource": { zh: "创建{label}", en: "Create {label}" },
   "cluster.searchPlaceholder": { zh: "输入{label}名称以搜索", en: "Enter {label} name to search" },
   "cluster.allWsTag": { zh: "全部工作空间", en: "all workspaces" },
   "cluster.wsRequiredTitle": { zh: "请先选择工作空间", en: "Select a workspace" },
@@ -901,8 +903,9 @@ const RESOURCE_LABELS: Record<string, { zh: string; en: string }> = {
   sshgateways: { zh: "SSH 网关", en: "SSH gateways" },
   sshroutes: { zh: "SSH 路由", en: "SSH routes" },
   httpgateways: { zh: "HTTP 网关", en: "HTTP Gateways" },
-  ingressroutes: { zh: "Ingress 路由", en: "Ingress Routes" },
+  gatewayroutes: { zh: "HTTP 路由", en: "Gateway Routes" },
   networkaccesspolicies: { zh: "网络访问黑白名单", en: "Network Access Lists" },
+  billingrules: { zh: "计费规则", en: "Billing rules" },
   usagerecords: { zh: "用量流水", en: "Usage records" },
 };
 

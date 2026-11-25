@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math/big"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,6 +29,7 @@ import (
 
 	meteringv1alpha1 "github.com/scclabs/kubeport/apis/metering/v1alpha1"
 	"github.com/scclabs/kubeport/modules/metering/pkg/meteringpack"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
 // UsageRecordReconciler prices usage records.
@@ -148,17 +150,43 @@ func (r *BillingRuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile validates the rule. Static validation errors are logged without
-// requeuing so a malformed rule does not spin in an infinite backoff loop; the
-// next spec edit will trigger a fresh reconcile automatically.
+// Reconcile validates the rule and writes Valid condition to status. Static
+// validation errors are recorded in Status without requeuing so a malformed rule
+// does not spin in an infinite backoff loop; the next spec edit will trigger a
+// fresh reconcile automatically.
 func (r *BillingRuleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var rule meteringv1alpha1.BillingRule
 	if err := r.Get(ctx, req.NamespacedName, &rule); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	base := rule.DeepCopy()
 	if err := validateBillingRule(&rule); err != nil {
 		logf.FromContext(ctx).Error(err, "invalid billing rule spec", "rule", rule.Name)
+		rule.Status.Phase = "Invalid"
+		rule.Status.ObservedGeneration = rule.Generation
+		kubeutil.SetCondition(&rule.Status.Conditions, &metav1.Condition{
+			Type:               "Valid",
+			Status:             metav1.ConditionFalse,
+			Reason:             "InvalidSpec",
+			Message:            err.Error(),
+			ObservedGeneration: rule.Generation,
+		})
+		if stErr := r.Status().Patch(ctx, &rule, client.MergeFrom(base)); stErr != nil {
+			return ctrl.Result{}, fmt.Errorf("write invalid billing rule status: %w", stErr)
+		}
 		return ctrl.Result{}, nil
+	}
+	rule.Status.Phase = "Ready"
+	rule.Status.ObservedGeneration = rule.Generation
+	kubeutil.SetCondition(&rule.Status.Conditions, &metav1.Condition{
+		Type:               "Valid",
+		Status:             metav1.ConditionTrue,
+		Reason:             "ValidSpec",
+		Message:            "billing rule spec is valid",
+		ObservedGeneration: rule.Generation,
+	})
+	if stErr := r.Status().Patch(ctx, &rule, client.MergeFrom(base)); stErr != nil {
+		return ctrl.Result{}, fmt.Errorf("write valid billing rule status: %w", stErr)
 	}
 	return ctrl.Result{}, nil
 }

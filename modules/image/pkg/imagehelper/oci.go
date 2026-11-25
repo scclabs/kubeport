@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -308,6 +309,9 @@ func (c *Client) authenticate(ctx context.Context, scope string) error {
 	if err != nil {
 		return err
 	}
+	if err := c.validateTokenRealm(u); err != nil {
+		return err
+	}
 	q := u.Query()
 	q.Set("scope", scope)
 	if svc, ok := params["service"]; ok {
@@ -324,6 +328,10 @@ func (c *Client) authenticate(ctx context.Context, scope string) error {
 		return err
 	}
 	defer func() { _ = tokResp.Body.Close() }()
+	if tokResp.StatusCode < 200 || tokResp.StatusCode > 299 {
+		msg, _ := io.ReadAll(io.LimitReader(tokResp.Body, 512))
+		return fmt.Errorf("registry %s auth token request failed: %s: %s", c.Ref.Registry, tokResp.Status, strings.TrimSpace(string(msg)))
+	}
 	var body struct {
 		Token       string `json:"token"`
 		AccessToken string `json:"access_token"`
@@ -339,6 +347,47 @@ func (c *Client) authenticate(ctx context.Context, scope string) error {
 		return fmt.Errorf("registry %s returned no token", c.Ref.Registry)
 	}
 	return nil
+}
+
+func (c *Client) validateTokenRealm(u *url.URL) error {
+	if u.Scheme != "https" && (u.Scheme != "http" || c.scheme() != "http") {
+		return fmt.Errorf("refusing downgraded or unsupported auth realm scheme %q for registry %s", u.Scheme, c.Ref.Registry)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("registry %s returned auth realm without host", c.Ref.Registry)
+	}
+	if !isTrustedRealmHost(c.Ref.Registry, u.Host) {
+		return fmt.Errorf("refusing to forward credentials to untrusted auth realm %q for registry %s", u.Host, c.Ref.Registry)
+	}
+	return nil
+}
+
+func isTrustedRealmHost(registryHost, realmHost string) bool {
+	if strings.EqualFold(registryHost, realmHost) {
+		return true
+	}
+	regName, regPort := splitHostPortLax(registryHost)
+	realmName, realmPort := splitHostPortLax(realmHost)
+	if strings.EqualFold(regName, realmName) {
+		return regPort == "" || realmPort == "" || regPort == realmPort
+	}
+	lowerReg := strings.ToLower(regName)
+	lowerRealm := strings.ToLower(realmName)
+	if (lowerReg == "registry-1.docker.io" || lowerReg == "index.docker.io" || lowerReg == "docker.io") && lowerRealm == "auth.docker.io" {
+		return true
+	}
+	// Permit subdomains of the same non-IP registry domain (e.g. auth.harbor.example.com).
+	if net.ParseIP(regName) == nil && strings.Contains(lowerReg, ".") && strings.HasSuffix(lowerRealm, "."+lowerReg) {
+		return true
+	}
+	return false
+}
+
+func splitHostPortLax(hostport string) (host, port string) {
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		return h, p
+	}
+	return strings.Trim(hostport, "[]"), ""
 }
 
 // parseChallenge extracts realm and parameters from a WWW-Authenticate header.
@@ -358,13 +407,31 @@ func parseChallenge(h string) (realm string, params map[string]string) {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, contentType string) (*http.Response, error) {
-	return c.doWithHeaders(ctx, method, path, body, contentType, "")
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	return c.doStream(ctx, method, path, r, int64(len(body)), contentType, "")
 }
 
 func (c *Client) doWithHeaders(ctx context.Context, method, path string, body []byte, contentType, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.scheme()+"://"+c.Ref.Registry+path, bytes.NewReader(body))
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	return c.doStream(ctx, method, path, r, int64(len(body)), contentType, accept)
+}
+
+func (c *Client) doStream(ctx context.Context, method, path string, body io.Reader, size int64, contentType, accept string) (*http.Response, error) {
+	if body == nil {
+		body = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.scheme()+"://"+c.Ref.Registry+path, body)
 	if err != nil {
 		return nil, err
+	}
+	if size >= 0 && body != http.NoBody {
+		req.ContentLength = size
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -380,10 +447,30 @@ func (c *Client) doWithHeaders(ctx context.Context, method, path string, body []
 	return c.HTTP.Do(req)
 }
 
-// PushBlob uploads one blob and returns its descriptor.
+// BlobExists checks whether digest is already stored in the target repository.
+func (c *Client) BlobExists(ctx context.Context, digest string) (bool, error) {
+	if err := c.authenticate(ctx, "repository:"+c.Ref.Name()+":pull,push"); err != nil {
+		return false, err
+	}
+	head, err := c.do(ctx, http.MethodHead, "/v2/"+c.Ref.Name()+"/blobs/"+digest, nil, "")
+	if err != nil {
+		return false, err
+	}
+	_ = head.Body.Close()
+	return head.StatusCode == http.StatusOK, nil
+}
+
+// PushBlob uploads one in-memory blob and returns its descriptor.
 func (c *Client) PushBlob(ctx context.Context, mediaType string, body []byte) (Descriptor, error) {
 	d := Digest(body)
-	d.MediaType = mediaType
+	return c.PushBlobReader(ctx, mediaType, d.Digest, d.Size, func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	})
+}
+
+// PushBlobReader streams one blob with known digest and size without loading it into memory.
+func (c *Client) PushBlobReader(ctx context.Context, mediaType, digest string, size int64, openBody func() (io.ReadCloser, error)) (Descriptor, error) {
+	d := Descriptor{MediaType: mediaType, Digest: digest, Size: size}
 	scope := "repository:" + c.Ref.Name() + ":pull,push"
 	if err := c.authenticate(ctx, scope); err != nil {
 		return d, err
@@ -411,10 +498,22 @@ func (c *Client) PushBlob(ctx context.Context, mediaType string, body []byte) (D
 	if err != nil {
 		return d, err
 	}
-	q := u.Query()
+	baseURL := &url.URL{Scheme: c.scheme(), Host: c.Ref.Registry}
+	resolved := baseURL.ResolveReference(u)
+	if !strings.EqualFold(resolved.Host, c.Ref.Registry) {
+		return d, fmt.Errorf("refusing cross-host blob upload Location %q for registry %s", resolved.Host, c.Ref.Registry)
+	}
+	q := resolved.Query()
 	q.Set("digest", d.Digest)
-	u.RawQuery = q.Encode()
-	put, err := c.do(ctx, http.MethodPut, u.RequestURI(), body, "application/octet-stream")
+	resolved.RawQuery = q.Encode()
+
+	body, err := openBody()
+	if err != nil {
+		return d, err
+	}
+	defer func() { _ = body.Close() }()
+
+	put, err := c.doStream(ctx, http.MethodPut, resolved.RequestURI(), body, size, "application/octet-stream", "")
 	if err != nil {
 		return d, err
 	}
@@ -482,20 +581,31 @@ func (c *Client) PullManifest(ctx context.Context, tag string) (Manifest, []byte
 	return m, raw, nil
 }
 
-// GetBlob fetches one blob.
-func (c *Client) GetBlob(ctx context.Context, digest string) ([]byte, error) {
+// OpenBlob streams one blob from the registry without buffering it in memory.
+// Caller must close the returned ReadCloser.
+func (c *Client) OpenBlob(ctx context.Context, digest string) (io.ReadCloser, int64, error) {
 	if err := c.authenticate(ctx, "repository:"+c.Ref.Name()+":pull"); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	resp, err := c.do(ctx, http.MethodGet, "/v2/"+c.Ref.Name()+"/blobs/"+digest, nil, "")
 	if err != nil {
+		return nil, 0, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, 0, fmt.Errorf("get blob %s: %s", digest, resp.Status)
+	}
+	return resp.Body, resp.ContentLength, nil
+}
+
+// GetBlob fetches one blob into memory.
+func (c *Client) GetBlob(ctx context.Context, digest string) ([]byte, error) {
+	rc, _, err := c.OpenBlob(ctx, digest)
+	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("get blob %s: %s", digest, resp.Status)
-	}
-	return io.ReadAll(resp.Body)
+	defer func() { _ = rc.Close() }()
+	return io.ReadAll(rc)
 }
 
 // DiffIDsFromConfig reads rootfs.diff_ids out of a config blob.

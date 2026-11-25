@@ -58,7 +58,8 @@ type SandboxPoolSpec struct {
 	// +kubebuilder:default=egress-allowlist
 	// +optional
 	NetworkMode string `json:"networkMode,omitempty"`
-	// EgressAllowlist is the DNS glob allowlist applied in egress-allowlist mode.
+	// EgressAllowlist is the IP CIDR allowlist (and optional FQDN globs noted in
+	// status conditions when NetworkPolicy cannot enforce DNS globs).
 	// +optional
 	EgressAllowlist []string `json:"egressAllowlist,omitempty"`
 	// ResourcePool is the scheduling pool.
@@ -88,6 +89,8 @@ type SandboxPoolStatus struct {
 	// ClaimsPerSecond is the recent claim throughput.
 	// +optional
 	ClaimsPerSecond string `json:"claimsPerSecond,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -167,6 +170,8 @@ type SandboxStatus struct {
 	// SnapshotImage is the saved state image used for resume.
 	// +optional
 	SnapshotImage string `json:"snapshotImage,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -190,7 +195,7 @@ type SandboxClaimSpec struct {
 	Workspace string `json:"workspace"`
 	// TTLSeconds is the claim lifetime; the claim is released automatically
 	// when it elapses (0 falls back to the pool default).
-	// +kubebuilder:default=1800
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	TTLSeconds int32 `json:"ttlSeconds,omitempty"`
 	// Env overrides the pool environment for this claim.
@@ -232,6 +237,8 @@ type SandboxClaimStatus struct {
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 	// Conditions report why the claim is in its current phase.
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// ObservedGeneration is the last reconciled generation.

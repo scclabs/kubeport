@@ -64,6 +64,7 @@ spec:
                 description: BillingFloorSeconds is the minimum billable duration
                   of a workload.
                 format: int32
+                minimum: 0
                 type: integer
               cpu:
                 description: CPU is the requested CPU cores.
@@ -85,10 +86,12 @@ spec:
               gpu:
                 description: GPU is the number of GPUs in this flavor.
                 format: int32
+                minimum: 0
                 type: integer
               gpuMemoryGiB:
                 description: GPUMemoryGiB is the per-card memory.
                 format: int32
+                minimum: 0
                 type: integer
               gpuType:
                 description: GPUType is the accelerator model, e.g. H800 | A100 |
@@ -127,6 +130,17 @@ spec:
                     type: string
                   metric:
                     description: Metric is the metered unit (e.g. "gpu-hour", "cpu-hour").
+                    enum:
+                    - gpu-hour
+                    - cpu-hour
+                    - cpu-core-hour
+                    - memory-gib-hour
+                    - storage-gib-hour
+                    - network-gib
+                    - registry-gib
+                    - object-gib
+                    - sandbox-second
+                    - gateway-hour
                     type: string
                   poolOverrides:
                     additionalProperties:
@@ -150,16 +164,24 @@ spec:
                 description: SystemDiskGiB is the persistent system disk size for
                   devboxes.
                 format: int32
+                minimum: 0
                 type: integer
               toleration:
                 description: Toleration carries the pool/bare-metal toleration this
                   flavor requires.
                 properties:
                   effect:
+                    enum:
+                    - NoSchedule
+                    - PreferNoSchedule
+                    - NoExecute
                     type: string
                   key:
                     type: string
                   operator:
+                    enum:
+                    - Equal
+                    - Exists
                     type: string
                   value:
                     type: string

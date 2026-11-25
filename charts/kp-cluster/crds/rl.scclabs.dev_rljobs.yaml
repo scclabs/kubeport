@@ -24,7 +24,7 @@ spec:
       type: string
     - jsonPath: .status.step
       name: Step
-      type: string
+      type: integer
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -80,11 +80,13 @@ spec:
                     default: 32
                     description: Concurrency is the simultaneous sandbox claims.
                     format: int32
+                    minimum: 0
                     type: integer
                   maxStepsPerEpisode:
                     default: 16
                     description: MaxStepsPerEpisode bounds tool-call turns.
                     format: int32
+                    minimum: 0
                     type: integer
                   rewardServiceURL:
                     description: RewardServiceURL optionally forwards traces to an
@@ -107,6 +109,7 @@ spec:
               maxRuntimeSeconds:
                 description: MaxRuntimeSeconds hard-stops the job (0 = unlimited).
                 format: int64
+                minimum: 0
                 type: integer
               modelVersion:
                 description: ModelVersion is the initial policy checkpoint.
@@ -128,6 +131,7 @@ spec:
                   gpusPerReplica:
                     description: GPUsPerReplica is used for cross-node tensor parallelism.
                     format: int32
+                    minimum: 0
                     type: integer
                   image:
                     description: Image is the rollout server image (vLLM / SGLang).
@@ -270,6 +274,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               envReady:
                 type: boolean
               lastWeightSyncTime:

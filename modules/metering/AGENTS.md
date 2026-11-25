@@ -16,9 +16,9 @@
 
 ```
 modules/metering/
-  controller/   reconcilers; one file per kind + a Register(manager)
+  controller/   metering_controller.go, pod_meter.go + register.go
     collector.go  the producer: samples the cluster on a ticker into UsageRecords
-    observe.go    cluster object → billable interval (pod, PVC, SandboxClaim)
+    observe.go    cluster object → billable interval (pod, PVC, SandboxClaim, HTTPGateway, SSHGateway)
   pkg/          module-internal helpers (not importable elsewhere by policy)
     meteringpack/ interval arithmetic, windowing, record naming
   AGENTS.md     this file
@@ -45,6 +45,7 @@ The collector reads cluster state generically, because it may not import
 | Pods | `workspace.scclabs.dev/name` + `kubeport.scclabs.dev/workload-kind` labels | gpu-hour, cpu-hour |
 | PVCs | `workspace.scclabs.dev/name` label, `Bound` phase | storage-gib-hour |
 | SandboxClaims | `apis/sandbox` typed list, `spec.workspace` | sandbox-second |
+| Dedicated Gateways | `apis/gateway` typed list (`HTTPGateway`/`SSHGateway` with `tenancyMode=Dedicated`, `phase=Running`) | gateway-hour |
 
 A label convention that changes upstream surfaces here as a mis-attributed
 record, not a compile error. Changing one is a two-module change.
@@ -52,6 +53,7 @@ record, not a compile error. Changing one is a two-module change.
 ## Dependencies
 
 apis/metering, apis/workspace, apis/sandbox (SandboxClaim, read only),
+apis/gateway (HTTPGateway & SSHGateway, read only),
 apis/wellknown; core Pods and PersistentVolumeClaims by label. No metrics-server
 and no Kueue quota: usage is derived from what the objects themselves state, so
 the bill does not depend on a monitoring stack being up.

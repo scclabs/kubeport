@@ -73,19 +73,48 @@ func TestSanitizeWorkspaceUpdateForAdmin(t *testing.T) {
 		map[string]any{"name": "alice", "role": "owner"},
 		map[string]any{"name": "bob", "role": "admin"},
 	})
+	existing.SetAnnotations(map[string]string{
+		"external.kubeport.scclabs.dev/orderId": "ord-123",
+	})
+	existing.SetResourceVersion("42")
+	_ = unstructured.SetNestedField(existing.Object, "Dedicated", "spec", "network", "gatewayAccessMode")
 
-	// Admin invites carol and attempts to inflate resourcePools and quota.
+	// Admin invites carol and attempts to inflate resourcePools, quota, annotations, and gatewayAccessMode.
 	incoming := makeTestWorkspace([]any{
 		map[string]any{"name": "alice", "role": "owner"},
 		map[string]any{"name": "bob", "role": "admin"},
 		map[string]any{"name": "carol", "role": "member"},
 	})
+	incoming.SetAnnotations(map[string]string{
+		"external.kubeport.scclabs.dev/orderId": "forged",
+	})
+	incoming.SetResourceVersion("1")
+	_ = unstructured.SetNestedField(incoming.Object, "Running", "status", "phase")
 	_ = unstructured.SetNestedField(incoming.Object, "Team A Renamed", "spec", "displayName")
 	_ = unstructured.SetNestedSlice(incoming.Object, []any{"gpu-h100-secret"}, "spec", "resourcePools")
 	_ = unstructured.SetNestedField(incoming.Object, int64(999999), "spec", "quota", "maxGPUHoursPerMonth")
+	_ = unstructured.SetNestedField(incoming.Object, "Shared", "spec", "network", "gatewayAccessMode")
+	_ = unstructured.SetNestedField(incoming.Object, "Allowlist", "spec", "network", "egressMode")
 
 	if err := sanitizeWorkspaceUpdateForAdmin(existing, incoming, "admin"); err != nil {
 		t.Fatalf("expected admin member invite to succeed, got %v", err)
+	}
+	if incoming.GetAnnotations()["external.kubeport.scclabs.dev/orderId"] != "ord-123" {
+		t.Fatalf("annotations were forged: %+v", incoming.GetAnnotations())
+	}
+	if incoming.GetResourceVersion() != "42" {
+		t.Fatalf("resourceVersion = %q, want 42", incoming.GetResourceVersion())
+	}
+	if _, hasStatus := incoming.Object["status"]; hasStatus {
+		t.Fatal("status should be stripped from workspace admin update")
+	}
+	gwMode, _, _ := unstructured.NestedString(incoming.Object, "spec", "network", "gatewayAccessMode")
+	if gwMode != "Dedicated" {
+		t.Fatalf("gatewayAccessMode = %q, want Dedicated", gwMode)
+	}
+	egressMode, _, _ := unstructured.NestedString(incoming.Object, "spec", "network", "egressMode")
+	if egressMode != "Allowlist" {
+		t.Fatalf("egressMode = %q, want Allowlist", egressMode)
 	}
 	disp, _, _ := unstructured.NestedString(incoming.Object, "spec", "displayName")
 	if disp != "Team A Renamed" {

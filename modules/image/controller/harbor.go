@@ -45,12 +45,18 @@ func (h *HarborClient) client(spec imagev1alpha1.ImageRegistrySpec, admin *corev
 	return harbor.New(cfg)
 }
 
-// Probe lists a project that is not expected to exist. A 404 proves the API
-// answered and the credential authenticated; anything else is a real fault.
+// Probe verifies Harbor API reachability and credential validity via
+// /api/v2.0/users/current when credentials are configured.
 func (h *HarborClient) Probe(ctx context.Context, spec imagev1alpha1.ImageRegistrySpec, admin *corev1.Secret) error {
 	c, err := h.client(spec, admin)
 	if err != nil {
 		return err
+	}
+	if admin != nil {
+		if err := c.CurrentUser(ctx); err != nil {
+			return fmt.Errorf("harbor probe: %w", err)
+		}
+		return nil
 	}
 	_, err = c.Project(ctx, "kp-reachability-probe")
 	if err != nil && !errors.Is(err, harbor.ErrNotFound) {
@@ -87,7 +93,11 @@ func (h *HarborClient) Robot(ctx context.Context, spec imagev1alpha1.ImageRegist
 	if err != nil {
 		return "", "", err
 	}
-	if existing, err := c.FindRobot(ctx, project, name); err == nil && existing != nil {
+	existing, err := c.FindRobot(ctx, project, name)
+	if err != nil {
+		return "", "", fmt.Errorf("find robot: %w", err)
+	}
+	if existing != nil {
 		return existing.Name, "", nil
 	}
 	created, err := c.CreateRobotAccount(ctx, project, name)

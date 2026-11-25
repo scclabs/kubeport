@@ -120,14 +120,19 @@ func TestNetworkPolicyModes(t *testing.T) {
 
 	pool.Spec.NetworkMode = "egress-open"
 	np = NetworkPolicy(sbx, pool, "ws-demo")
-	if len(np.Spec.Egress) != 1 || len(np.Spec.Egress[0].To) != 0 {
-		t.Fatalf("open mode should be a single allow-all rule, got %+v", np.Spec.Egress)
+	if len(np.Spec.Egress) != 1 || len(np.Spec.Egress[0].To) != 2 ||
+		np.Spec.Egress[0].To[0].IPBlock == nil || len(np.Spec.Egress[0].To[0].IPBlock.Except) != 1 ||
+		np.Spec.Egress[0].To[0].IPBlock.Except[0] != "169.254.169.254/32" {
+		t.Fatalf("open mode must block 169.254.169.254/32 SSRF, got %+v", np.Spec.Egress)
 	}
 
 	pool.Spec.NetworkMode = "egress-allowlist"
 	np = NetworkPolicy(sbx, pool, "ws-demo")
 	if len(np.Spec.Egress) != 2 {
 		t.Fatalf("allowlist mode should add DNS + one CIDR rule, got %d", len(np.Spec.Egress))
+	}
+	if len(np.Spec.Egress[0].Ports) != 2 {
+		t.Fatalf("DNS rule must allow both UDP and TCP 53, got %+v", np.Spec.Egress[0].Ports)
 	}
 	peer := np.Spec.Egress[1].To[0]
 	if peer.IPBlock == nil || peer.IPBlock.CIDR != "10.0.0.0/8" {
@@ -150,8 +155,21 @@ func TestWildcardAllowlistIsOpen(t *testing.T) {
 	pool := testPool()
 	pool.Spec.EgressAllowlist = []string{"*"}
 	np := NetworkPolicy(testSandbox(), pool, "ws-demo")
-	if len(np.Spec.Egress) != 1 || len(np.Spec.Egress[0].To) != 0 {
-		t.Fatalf("wildcard should become allow-all, got %+v", np.Spec.Egress)
+	if len(np.Spec.Egress) != 1 || len(np.Spec.Egress[0].To) != 2 ||
+		np.Spec.Egress[0].To[0].IPBlock == nil || np.Spec.Egress[0].To[0].IPBlock.CIDR != "0.0.0.0/0" ||
+		len(np.Spec.Egress[0].To[0].IPBlock.Except) != 1 {
+		t.Fatalf("wildcard should allow egress except metadata SSRF, got %+v", np.Spec.Egress)
+	}
+
+	claim := &sandboxv1alpha1.SandboxClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-1"},
+		Spec:       sandboxv1alpha1.SandboxClaimSpec{Workspace: "ws-demo"},
+	}
+	if got := ExecEndpoint(claim); got != "/v1/workspaces/ws-demo/sandboxclaims/run-1:exec" {
+		t.Fatalf("ExecEndpoint = %q", got)
+	}
+	if got := UploadEndpoint(claim); got != "/v1/workspaces/ws-demo/sandboxclaims/run-1:upload" {
+		t.Fatalf("UploadEndpoint = %q", got)
 	}
 }
 

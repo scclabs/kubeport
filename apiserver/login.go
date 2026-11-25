@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -122,7 +123,8 @@ type loginResponse struct {
 
 // login exchanges "user@tenant" plus a password for a session token.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	if s.loginLim != nil && !s.loginLim.allow(clientIPKey(r), time.Now()) {
+	now := time.Now()
+	if s.loginLim != nil && !s.loginLim.allow("ip:"+clientIPKey(r), now) {
 		w.Header().Set("Retry-After", "60")
 		writeErr(w, &api.Error{
 			Status:    http.StatusTooManyRequests,
@@ -147,6 +149,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErr(w, api.BadRequest("request body is not JSON", "send {\"user\":\"alice\",\"password\":\"...\"}"))
 		return
+	}
+	if userKey := strings.ToLower(strings.TrimSpace(req.User)); userKey != "" && s.loginLim != nil {
+		if !s.loginLim.allow("user:"+userKey, now) {
+			w.Header().Set("Retry-After", "60")
+			writeErr(w, &api.Error{
+				Status:    http.StatusTooManyRequests,
+				Code:      "RATE_LIMITED",
+				Message:   "too many login attempts for this account; please try again later",
+				Retryable: true,
+			})
+			return
+		}
 	}
 
 	token, p, expires, err := s.keys.Login(req.User, req.Password)

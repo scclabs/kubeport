@@ -61,6 +61,11 @@ spec:
                 type: string
               billingMode:
                 description: BillingMode echoes the workload billing mode.
+                enum:
+                - subscription
+                - elastic
+                - spot
+                - free
                 type: string
               cluster:
                 description: Cluster is the compute cluster that produced the record.
@@ -88,10 +93,12 @@ spec:
                 - registry-gib
                 - object-gib
                 - sandbox-second
+                - gateway-hour
                 type: string
               quantity:
                 description: Quantity is the metric amount as a decimal string, e.g.
                   "12.5".
+                pattern: ^\d+(\.\d+)?$
                 type: string
               resourcePool:
                 type: string

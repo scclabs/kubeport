@@ -14,6 +14,7 @@ import {
   buildApiPayload,
   buildManifest,
   initialFormValues,
+  stripServerFields,
   validateName,
   type FieldDef,
   type ResourceDef,
@@ -332,17 +333,17 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     expect(gwGroup?.category).toBe("network");
     expect(gwGroup?.tabs).toEqual(["sshgateways", "sshroutes", "sshkeys"]);
 
-    const ingGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "ingress");
-    expect(ingGroup).toBeDefined();
-    expect(ingGroup?.category).toBe("network");
-    expect(ingGroup?.tabs).toEqual(["ingressroutes", "httpgateways"]);
+    const gwRouteGroup = RESOURCE_TAB_GROUPS.find((g) => g.id === "httpgateway");
+    expect(gwRouteGroup).toBeDefined();
+    expect(gwRouteGroup?.category).toBe("network");
+    expect(gwRouteGroup?.tabs).toEqual(["gatewayroutes", "httpgateways"]);
 
     for (const id of [
       "sshgateways",
       "sshroutes",
       "sshkeys",
       "httpgateways",
-      "ingressroutes",
+      "gatewayroutes",
       "networkaccesspolicies",
     ]) {
       const def = RESOURCES.find((r) => r.id === id);
@@ -350,21 +351,22 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     }
   });
 
-  it("builds IngressRoute API payloads and hides HTTPGateway from regular users", () => {
-    const def = RESOURCES.find((r) => r.id === "ingressroutes")!;
+  it("builds GatewayRoute API payloads (Gateway API only), shows shared gateway tabs, and hides BillingRule from regular users", () => {
+    expect(RESOURCES.length).toBe(33);
+    const def = RESOURCES.find((r) => r.id === "gatewayroutes")!;
     const values = valuesFor(def);
     values.targetKind = "infer";
     values.targetName = "qwen-serving";
     values.targetPort = "8000";
     values.host = "qwen.apps.example.com";
     values.tlsEnabled = true;
+    values.allowedCIDRs = "203.0.113.0/24";
 
     const { payload, error } = buildApiPayload(def, "qwen-api", WORKSPACE, values);
     expect(error).toBeUndefined();
     expect(payload).toEqual({
       name: "qwen-api",
       workspace: WORKSPACE,
-      driver: "Auto",
       host: "qwen.apps.example.com",
       path: "/",
       pathType: "Prefix",
@@ -373,13 +375,77 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
       targetPort: 8000,
       tlsEnabled: true,
       authMode: "none",
+      allowedCIDRs: ["203.0.113.0/24"],
     });
 
     const adminCaps = getRoleCapabilities({ platformAdmin: true });
     const userCaps = getRoleCapabilities({ platformAdmin: false, workspaces: ["team-a"] });
+    const roles = { "team-a": "admin" };
     expect(isResourceTabVisible("httpgateways", adminCaps)).toBe(true);
-    expect(isResourceTabVisible("httpgateways", userCaps)).toBe(false);
-    expect(isResourceTabVisible("ingressroutes", userCaps)).toBe(true);
+    expect(isResourceTabVisible("httpgateways", userCaps)).toBe(true);
+    expect(isResourceTabVisible("sshgateways", userCaps)).toBe(true);
+    expect(isResourceTabVisible("gatewayroutes", userCaps)).toBe(true);
+    expect(isResourceTabVisible("billingrules", adminCaps)).toBe(true);
+    expect(isResourceTabVisible("billingrules", userCaps)).toBe(false);
+    expect(canMutateResource(RESOURCES.find((r) => r.id === "httpgateways")!, userCaps, "team-a", roles)).toBe(false);
+    expect(canMutateResource(RESOURCES.find((r) => r.id === "sshgateways")!, userCaps, "team-a", roles)).toBe(false);
+  });
+
+  it("builds HTTPGateway and SSHGateway Shared vs Dedicated payloads with showWhen & numeric bounds", () => {
+    const httpDef = RESOURCES.find((r) => r.id === "httpgateways")!;
+    const httpShared = valuesFor(httpDef);
+    httpShared.tenancyMode = "Shared";
+    httpShared.workspace = "team-should-be-omitted";
+    httpShared.tier = "dedicated-should-be-omitted";
+    httpShared.allowedWorkspaces = "team-a, team-b";
+    httpShared.trustedProxyHops = "2";
+    const sharedRes = buildApiPayload(httpDef, "shared-http", "", httpShared);
+    expect(sharedRes.error).toBeUndefined();
+    expect(sharedRes.payload).toMatchObject({
+      name: "shared-http",
+      tenancyMode: "Shared",
+      allowedWorkspaces: ["team-a", "team-b"],
+      trustedProxyHops: 2,
+    });
+    expect(sharedRes.payload?.workspace).toBeUndefined();
+    expect(sharedRes.payload?.tier).toBeUndefined();
+    expect(sharedRes.payload?.billingMode).toBeUndefined();
+
+    const httpDedicatedMissingWs = valuesFor(httpDef);
+    httpDedicatedMissingWs.tenancyMode = "Dedicated";
+    httpDedicatedMissingWs.workspace = "";
+    expect(buildApiPayload(httpDef, "ded-http", "", httpDedicatedMissingWs).error).toContain("Dedicated workspace");
+
+    const httpDedicated = valuesFor(httpDef);
+    httpDedicated.tenancyMode = "Dedicated";
+    httpDedicated.workspace = "team-a";
+    httpDedicated.tier = "dedicated-http";
+    httpDedicated.billingMode = "elastic";
+    httpDedicated.allowedWorkspaces = "team-a";
+    const dedRes = buildApiPayload(httpDef, "ded-http", "", httpDedicated);
+    expect(dedRes.error).toBeUndefined();
+    expect(dedRes.payload).toMatchObject({
+      name: "ded-http",
+      tenancyMode: "Dedicated",
+      workspace: "team-a",
+      tier: "dedicated-http",
+      billingMode: "elastic",
+    });
+    expect(dedRes.payload?.allowedWorkspaces).toBeUndefined();
+
+    const badHops = valuesFor(httpDef);
+    badHops.trustedProxyHops = "11";
+    expect(buildApiPayload(httpDef, "bad-hops", "", badHops).error).toContain("<= 10");
+    badHops.trustedProxyHops = "-1";
+    expect(buildApiPayload(httpDef, "bad-hops", "", badHops).error).toContain(">= 0");
+    badHops.trustedProxyHops = "1.5";
+    expect(buildApiPayload(httpDef, "bad-hops", "", badHops).error).toContain("integer");
+
+    const sshDef = RESOURCES.find((r) => r.id === "sshgateways")!;
+    const sshDedicatedMissing = valuesFor(sshDef);
+    sshDedicatedMissing.tenancyMode = "Dedicated";
+    sshDedicatedMissing.workspace = "";
+    expect(buildApiPayload(sshDef, "ded-ssh", "", sshDedicatedMissing).error).toContain("Dedicated workspace");
   });
 
   it("builds NetworkAccessPolicy API payloads with comma and newline CIDRs", () => {
@@ -387,6 +453,7 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     const values = valuesFor(def);
     values.mode = "Allowlist";
     values.direction = "Both";
+    values.scope = "All";
     values.cidrs = "10.0.0.0/8,\n203.0.113.10";
     values.domains = "pypi.org, *.huggingface.co";
     values.ports = "80, 443";
@@ -399,6 +466,7 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
       workspace: WORKSPACE,
       mode: "Allowlist",
       direction: "Both",
+      scope: "All",
       cidrs: ["10.0.0.0/8", "203.0.113.10"],
       domains: ["pypi.org", "*.huggingface.co"],
       ports: [80, 443],
@@ -406,8 +474,12 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     });
   });
 
-  it("gates NetworkAccessPolicy mutations to platform admins and workspace admins/owners", () => {
+  it("enforces fine-grained RBAC across viewer, member, workspace admin, and platform admin", () => {
     const netDef = RESOURCES.find((r) => r.id === "networkaccesspolicies")!;
+    const queueDef = RESOURCES.find((r) => r.id === "queues")!;
+    const devboxDef = RESOURCES.find((r) => r.id === "devboxes")!;
+    const usageDef = RESOURCES.find((r) => r.id === "usagerecords")!;
+    const billingDef = RESOURCES.find((r) => r.id === "billingrules")!;
     const adminCaps = getRoleCapabilities({ platformAdmin: true });
     const userCaps = getRoleCapabilities({ platformAdmin: false, workspaces: ["team-a", "team-b"] });
     const roles = { "team-a": "admin", "team-b": "member", "team-c": "owner", "team-d": "viewer" };
@@ -418,5 +490,51 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     expect(canMutateResource(netDef, userCaps, "team-b", roles)).toBe(false);
     expect(canMutateResource(netDef, userCaps, "team-d", roles)).toBe(false);
     expect(canMutateResource(netDef, userCaps, "", roles)).toBe(false);
+
+    expect(canMutateResource(queueDef, userCaps, "team-a", roles)).toBe(true);
+    expect(canMutateResource(queueDef, userCaps, "team-c", roles)).toBe(true);
+    expect(canMutateResource(queueDef, userCaps, "team-b", roles)).toBe(false);
+    expect(canMutateResource(queueDef, userCaps, "team-d", roles)).toBe(false);
+
+    expect(canMutateResource(devboxDef, userCaps, "team-b", roles)).toBe(true);
+    expect(canMutateResource(devboxDef, userCaps, "team-d", roles)).toBe(false);
+    expect(canMutateResource(devboxDef, userCaps, "", roles)).toBe(false);
+
+    expect(canMutateResource(usageDef, adminCaps, "team-a", roles)).toBe(true);
+    expect(canMutateResource(usageDef, userCaps, "team-a", roles)).toBe(false);
+    expect(canMutateResource(billingDef, adminCaps)).toBe(true);
+    expect(canMutateResource(billingDef, userCaps, "team-a", roles)).toBe(false);
+  });
+
+  it("strips server-managed status and metadata fields for SSA writes", () => {
+    const cleaned = stripServerFields({
+      apiVersion: "devbox.scclabs.dev/v1alpha1",
+      kind: "DevBox",
+      metadata: {
+        name: "dev-1",
+        namespace: "kp-ws-team-a",
+        labels: { app: "devbox" },
+        annotations: { custom: "v" },
+        managedFields: [{ manager: "kp" }],
+        resourceVersion: "42",
+        uid: "abc-123",
+        generation: 3,
+        creationTimestamp: "2026-01-01T00:00:00Z",
+        selfLink: "/apis/...",
+      },
+      spec: { image: "ubuntu:22.04" },
+      status: { phase: "Running" },
+    });
+    expect(cleaned).toEqual({
+      apiVersion: "devbox.scclabs.dev/v1alpha1",
+      kind: "DevBox",
+      metadata: {
+        name: "dev-1",
+        namespace: "kp-ws-team-a",
+        labels: { app: "devbox" },
+        annotations: { custom: "v" },
+      },
+      spec: { image: "ubuntu:22.04" },
+    });
   });
 });

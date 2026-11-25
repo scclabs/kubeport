@@ -19,7 +19,9 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -52,6 +54,7 @@ const (
 	condRBAC      = "RBACReady"
 	condKeys      = "AuthorizedKeysReady"
 	condQuota     = "QuotaReady"
+	condNetPol    = "NetworkIsolationReady"
 )
 
 // SetupWithManager registers the workspace controller.
@@ -153,6 +156,24 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	r.setCondition(&ws, condQuota, metav1.ConditionTrue, "Applied", "resource quota is current")
 
+	isolated, err := r.ensureBaselineNetworkPolicy(ctx, &ws, ns)
+	if err != nil {
+		r.setCondition(&ws, condNetPol, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
+	}
+	buildIsolated, err := r.ensureBaselineNetworkPolicy(ctx, &ws, buildNS)
+	if err != nil {
+		r.setCondition(&ws, condNetPol, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		_ = r.writeStatus(ctx, &ws, base)
+		return ctrl.Result{}, err
+	}
+	if isolated && buildIsolated {
+		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Applied", "default cross-workspace east-west isolation is active")
+	} else {
+		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Disabled", "cross-workspace isolation explicitly disabled via spec.network.isolateCrossWorkspace")
+	}
+
 	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace) &&
 		kubeutil.IsConditionTrue(ws.Status.Conditions, condRBAC)
 	ws.Status.Phase = tenancy.Phase(&ws, ready)
@@ -162,6 +183,48 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// ensureBaselineNetworkPolicy maintains the default east-west ingress isolation
+// NetworkPolicy inside the tenant namespace, removing it when explicitly disabled.
+func (r *WorkspaceReconciler) ensureBaselineNetworkPolicy(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) (bool, error) {
+	desired := tenancy.BaselineIngressNetworkPolicy(ws, ns)
+	var cur networkingv1.NetworkPolicy
+	key := client.ObjectKey{Namespace: ns, Name: tenancy.BaselineIngressNetworkPolicyName}
+	err := r.Get(ctx, key, &cur)
+	if desired == nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("get baseline networkpolicy %s/%s: %w", ns, tenancy.BaselineIngressNetworkPolicyName, err)
+		}
+		if err := r.Delete(ctx, &cur); err != nil && !apierrors.IsNotFound(err) {
+			return false, fmt.Errorf("delete baseline networkpolicy %s/%s: %w", ns, cur.Name, err)
+		}
+		return false, nil
+	}
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
+			return false, fmt.Errorf("own baseline networkpolicy: %w", err)
+		}
+		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+			return false, fmt.Errorf("create baseline networkpolicy %s/%s: %w", ns, desired.Name, err)
+		}
+	case err != nil:
+		return false, fmt.Errorf("get baseline networkpolicy %s/%s: %w", ns, desired.Name, err)
+	default:
+		if apiequality.Semantic.DeepEqual(cur.Spec, desired.Spec) && apiequality.Semantic.DeepEqual(cur.Labels, desired.Labels) {
+			return true, nil
+		}
+		cur.Spec = desired.Spec
+		cur.Labels = desired.Labels
+		if err := r.Update(ctx, &cur); err != nil {
+			return false, fmt.Errorf("update baseline networkpolicy %s/%s: %w", ns, cur.Name, err)
+		}
+	}
+	return true, nil
 }
 
 // syncNamespaceCohortLabel keeps workspace.scclabs.dev/cohort aligned on the

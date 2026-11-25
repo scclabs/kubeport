@@ -23,7 +23,7 @@ modules/storage/
 
 ## Dependencies
 
-apis/storage; CSI drivers; pkg/crane for cross-region copies
+apis/storage; CSI drivers
 
 ## Contract
 

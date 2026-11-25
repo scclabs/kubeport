@@ -48,10 +48,52 @@ type WorkspaceSpec struct {
 	// persistent storage or metadata.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+	// Network configures workspace-level outbound traffic limits, default
+	// cross-workspace isolation, and gateway client-IP / tenancy mode.
+	// +optional
+	Network *WorkspaceNetworkSpec `json:"network,omitempty"`
 	// ExternalLabels carries opaque upstream CRM / billing / org metadata
 	// echoed verbatim in API and metering responses.
 	// +optional
 	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
+}
+
+// WorkspaceNetworkSpec configures workspace-level outbound access control,
+// default cross-workspace isolation, and gateway client-IP / tenancy mode.
+type WorkspaceNetworkSpec struct {
+	// EgressMode controls outbound traffic from workspace pods:
+	// AllowAll (default: permits external traffic while enforcing cross-workspace & metadata guards),
+	// Allowlist (deny external egress by default; permit only EgressAllowCIDRs / EgressAllowDomains),
+	// Blocklist (permit external egress except EgressDenyCIDRs),
+	// DenyAll (air-gapped: allow intra-workspace pods and CoreDNS only).
+	// +kubebuilder:validation:Enum=AllowAll;Allowlist;Blocklist;DenyAll
+	// +kubebuilder:default=AllowAll
+	// +optional
+	EgressMode string `json:"egressMode,omitempty"`
+	// EgressAllowCIDRs lists outbound IP/CIDR allowlist entries (applied when EgressMode is Allowlist).
+	// +optional
+	EgressAllowCIDRs []string `json:"egressAllowCIDRs,omitempty"`
+	// EgressAllowDomains lists outbound DNS/wildcard patterns (enforced via Cilium toFQDNs when EgressMode is Allowlist).
+	// +optional
+	EgressAllowDomains []string `json:"egressAllowDomains,omitempty"`
+	// EgressDenyCIDRs lists outbound IP/CIDR blocklist entries (deny always overrides allow).
+	// +optional
+	EgressDenyCIDRs []string `json:"egressDenyCIDRs,omitempty"`
+	// IsolateCrossWorkspace blocks east-west traffic between distinct Workspaces (defaults to true when nil).
+	// +optional
+	IsolateCrossWorkspace *bool `json:"isolateCrossWorkspace,omitempty"`
+	// IngressAllowCIDRs restricts external client source IPs reaching this workspace's HTTP and SSH gateways.
+	// +optional
+	IngressAllowCIDRs []string `json:"ingressAllowCIDRs,omitempty"`
+	// IngressDenyCIDRs blocks external client source IPs reaching this workspace's HTTP and SSH gateways (deny overrides allow).
+	// +optional
+	IngressDenyCIDRs []string `json:"ingressDenyCIDRs,omitempty"`
+	// GatewayAccessMode controls whether this workspace accepts Shared gateways (default)
+	// or exclusively its own Dedicated gateways (Dedicated).
+	// +kubebuilder:validation:Enum=Shared;Dedicated
+	// +kubebuilder:default=Shared
+	// +optional
+	GatewayAccessMode string `json:"gatewayAccessMode,omitempty"`
 }
 
 // WorkspaceMember is one person's membership and role in a workspace.
@@ -69,17 +111,25 @@ type WorkspaceMember struct {
 // WorkspaceQuota caps tenant consumption across every pool.
 type WorkspaceQuota struct {
 	// MaxGPUHoursPerMonth is the monthly GPU-hour ceiling (0 means unlimited).
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxGPUHoursPerMonth int32 `json:"maxGPUHoursPerMonth,omitempty"`
 	// MaxStorageGiB caps persistent and shared storage combined.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxStorageGiB int32 `json:"maxStorageGiB,omitempty"`
 	// MaxConcurrentJobs caps simultaneously running workloads.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxConcurrentJobs int32 `json:"maxConcurrentJobs,omitempty"`
 	// MaxSandboxConcurrency caps simultaneously claimed sandboxes.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxSandboxConcurrency int32 `json:"maxSandboxConcurrency,omitempty"`
+	// MaxDedicatedGateways caps dedicated HTTP and SSH gateways billed to this workspace (0 means unlimited, -1 disables).
+	// +kubebuilder:validation:Minimum=-1
+	// +optional
+	MaxDedicatedGateways int32 `json:"maxDedicatedGateways,omitempty"`
 }
 
 // WorkspaceStatus reports the observed state of a tenant project.
@@ -192,8 +242,9 @@ type ResourcePoolSpec struct {
 
 // ResourcePoolTaint mirrors a node taint.
 type ResourcePoolTaint struct {
-	Key    string `json:"key"`
-	Value  string `json:"value,omitempty"`
+	Key   string `json:"key"`
+	Value string `json:"value,omitempty"`
+	// +kubebuilder:validation:Enum=NoSchedule;PreferNoSchedule;NoExecute
 	Effect string `json:"effect"`
 }
 
@@ -212,6 +263,8 @@ type ResourcePoolStatus struct {
 	HealthyNodes int32 `json:"healthyNodes,omitempty"`
 	// +optional
 	TotalNodes int32 `json:"totalNodes,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -229,7 +282,7 @@ type ResourcePoolList struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=queue,categories=kubeport
+// +kubebuilder:resource:shortName=q,categories=kubeport
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.resourcePool`
 // +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.status.state`
 // +kubebuilder:printcolumn:name="Running",type=integer,JSONPath=`.status.runningJobs`
@@ -257,9 +310,11 @@ type QueueSpec struct {
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
 	// NominalQuota is the guaranteed GPU-card count for this tenant's queue.
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=8
 	NominalQuota int32 `json:"nominalQuota"`
 	// BorrowLimit allows bursting into the pool's free capacity.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	BorrowLimit int32 `json:"borrowLimit,omitempty"`
 	// PriorityClass maps to the Kueue WorkloadPriorityClass name.
@@ -282,6 +337,8 @@ type QueueStatus struct {
 	PendingJobs int32 `json:"pendingJobs,omitempty"`
 	// +optional
 	AdmittedGPU int32 `json:"admittedGPU,omitempty"`
+	// +listType=map
+	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
@@ -346,18 +403,21 @@ type InstanceTypeSpec struct {
 	// Kubernetes quantity such as "64Gi".
 	Memory string `json:"memory"`
 	// GPU is the number of GPUs in this flavor.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	GPU *int32 `json:"gpu,omitempty"`
 	// GPUType is the accelerator model, e.g. H800 | A100 | L40S.
 	// +optional
 	GPUType string `json:"gpuType,omitempty"`
 	// GPUMemoryGiB is the per-card memory.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	GPUMemoryGiB int32 `json:"gpuMemoryGiB,omitempty"`
 	// EphemeralStorage is the local scratch disk size, e.g. "2Ti".
 	// +optional
 	EphemeralStorage string `json:"ephemeralStorage,omitempty"`
 	// SystemDiskGiB is the persistent system disk size for devboxes.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	SystemDiskGiB int32 `json:"systemDiskGiB,omitempty"`
 	// CPUSetPinning asks the kubelet for exclusive (static) CPU allocation.
@@ -373,6 +433,7 @@ type InstanceTypeSpec struct {
 	// +optional
 	Toleration *InstanceTypeToleration `json:"toleration,omitempty"`
 	// BillingFloorSeconds is the minimum billable duration of a workload.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
 	BillingFloorSeconds int32 `json:"billingFloorSeconds,omitempty"`
 	// IsResourceSpec marks the maximum whole-node hardware flavor used by a
@@ -390,6 +451,7 @@ type InstanceTypeSpec struct {
 // private-deployment usage statistics and cost estimation.
 type InstanceTypeReferencePrice struct {
 	// Metric is the metered unit (e.g. "gpu-hour", "cpu-hour").
+	// +kubebuilder:validation:Enum=gpu-hour;cpu-hour;cpu-core-hour;memory-gib-hour;storage-gib-hour;network-gib;registry-gib;object-gib;sandbox-second;gateway-hour
 	Metric string `json:"metric"`
 	// UnitPrice is a non-negative decimal string per unit (e.g. "32.00").
 	UnitPrice string `json:"unitPrice"`
@@ -409,10 +471,14 @@ type InstanceTypeReferencePrice struct {
 
 // InstanceTypeToleration mirrors a corev1.Toleration for the flavor.
 type InstanceTypeToleration struct {
-	Key      string `json:"key,omitempty"`
+	Key string `json:"key,omitempty"`
+	// +kubebuilder:validation:Enum=Equal;Exists
+	// +optional
 	Operator string `json:"operator,omitempty"`
 	Value    string `json:"value,omitempty"`
-	Effect   string `json:"effect,omitempty"`
+	// +kubebuilder:validation:Enum=NoSchedule;PreferNoSchedule;NoExecute
+	// +optional
+	Effect string `json:"effect,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -463,7 +529,7 @@ type SSHKeySpec struct {
 	// Type is the key algorithm. It is derived when omitted and validated
 	// against the public key's own prefix, so a mismatch is rejected rather
 	// than silently stored.
-	// +kubebuilder:validation:Enum=ssh-ed25519;ssh-rsa;ecdsa-sha2-nistp256;ecdsa-sha2-nistp384;ecdsa-sha2-nistp521
+	// +kubebuilder:validation:Enum=ssh-ed25519;ssh-rsa;ecdsa-sha2-nistp256;ecdsa-sha2-nistp384;ecdsa-sha2-nistp521;sk-ssh-ed25519@openssh.com;sk-ecdsa-sha2-nistp256@openssh.com
 	// +optional
 	Type string `json:"type,omitempty"`
 	// PublicKey is one authorized_keys line, e.g. "ssh-ed25519 AAAA... user@host".

@@ -16,8 +16,9 @@
 
 ```
 modules/rl/
-  controller/rljob_controller.go  — three role pools, one phase, three conditions
-  pkg/rlpack/                     — pure layer: names, pods, weight-sync contract
+  controller/   rljob_controller.go — three role pools, one phase, three conditions
+                register.go         — registers controller on manager
+  pkg/rlpack/                       — pure layer: names, pods, weight-sync contract
   AGENTS.md     this file
 ```
 
@@ -39,8 +40,9 @@ modules/rl/
 - **Status is sampled, not evented:** RL steps and checkpoints advance inside
   pods, so the reconciler requeues every 20 s and reports three conditions
   (RolloutReady / TrainerReady / EnvironmentReady) rather than one.
-- **Runtime budget:** `spec.maxRuntimeSeconds` stops the job as `Succeeded`
-  (checkpoints are valid); `spec.suspend` pauses it without deleting it.
+- **Runtime budget & QoS:** `spec.maxRuntimeSeconds` stops the job as `Succeeded`
+  (checkpoints are valid); `spec.suspend` pauses it without deleting it; `spec.preemptible`
+  enables Spot `kp-spot-opportunistic` priority via `kubeutil.ApplyWorkloadQoS`.
 
 ## Dependencies
 

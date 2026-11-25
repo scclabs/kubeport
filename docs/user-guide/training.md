@@ -1,6 +1,6 @@
 # 用户使用指南（四）：分布式训练任务、超参任务组与千卡压测
 
-本指南介绍如何在 KubePort 中提交单机与多机同步分布式训练作业（`TrainingJob` / 内部 `TrainJob`）、声明式超参网格实验组（`TrainJobGroup`）以及集群规模交付验收压测套件（`BenchmarkSuite`）。
+本指南介绍如何在 KubePort 中提交单机与多机同步分布式训练作业（`TrainJob`，对应 REST 集合 `trainjobs`）、声明式超参网格实验组（`TrainJobGroup`）以及集群规模交付验收压测套件（`BenchmarkSuite`）。
 
 > **接口边界提示**：KubePort 统一通过集群内置的无状态 `kp-apiserver`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接，底层 Kubernetes Operator 与 CRD 不对外裸露。下文声明式配置示例均通过 `kpctl train submit -f` 或 `kp-apiserver` `/v1/workspaces/{ws}/trainjobs` 接口提交并由控制面自动编排。
 
@@ -60,10 +60,11 @@ spec:
     keep: 5
 ```
 
-### 2.2 Ray 分布式训练（`framework: Ray`）与 MPI 作业（`framework: MPI`）
+### 2.2 Ray 分布式训练（`framework: Ray`）、MPI 作业与 Spot 抢占式任务（`preemptible: true`）
 
 - **`Ray` 模式**：Rank `0` 作为 Ray Head 启动并运行入口脚本，其余节点连接 `${MASTER_ADDR}:6379` 组建专属集群；
-- **`MPI` 模式**：各节点依托无头服务 FQDN `{job}-{0..N-1}.{job}-master.{workspace}.svc` 生成节点列表，由 Rank `0` 发起并行计算。
+- **`MPI` 模式**：各节点依托无头服务 FQDN `{job}-{0..N-1}.{job}-master.{workspace}.svc` 生成节点列表，由 Rank `0` 发起并行计算；
+- **Spot 抢占式执行（`spec.preemptible: true`）**：`TrainJob`、`BenchmarkSuite` 与 `RLJob` 均支持声明 `preemptible: true`，自动使用 `kp-spot-opportunistic` 优先级与 `spot` 计费标签；被高优推理/开发机抢占时归因为 `QUOTA_PREEMPTED`，不会错误拉黑健康物理节点（不计入 `status.suspectedBadNodes`）。
 
 ## 3. 作业运行观测与日志查看
 

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -40,19 +41,34 @@ type syncSpecResultItem struct {
 	Quotes         []MarketQuote `json:"quotes,omitempty"`
 }
 
-// loadEffectiveSpecPrices merges InstanceType.spec.referencePrice (canonical
-// single source of truth on the CRD) with the in-memory s.prices fallback rules
-// (e.g. wildcard "*" storage-gib-hour rules). CRD reference prices win on exact
-// ID collisions.
+// loadEffectiveSpecPrices merges active BillingRule CRDs (base layer),
+// in-memory s.prices overrides/fallbacks (e.g. "*" storage-gib-hour and
+// gateway-hour rules), and InstanceType.spec.referencePrice (canonical single
+// source of truth on the InstanceType CRD).
 func (s *Server) loadEffectiveSpecPrices(ctx context.Context) []SpecPriceRecord {
 	byID := map[string]*SpecPriceRecord{}
+	now := time.Now().UTC()
+
+	dyn, dynErr := s.localDynClient()
+	if dynErr == nil {
+		if bk, bErr := kinds.LookupKind("BillingRule"); bErr == nil {
+			if list, lErr := dyn.Resource(kinds.GVR(&bk)).List(ctx, metav1.ListOptions{}); lErr == nil {
+				for i := range list.Items {
+					if rec := specPriceFromBillingRule(&list.Items[i], now); rec != nil {
+						byID[rec.ID] = rec
+					}
+				}
+			}
+		}
+	}
+
 	fallback := s.prices.list(nil)
 	for i := range fallback {
 		rec := fallback[i]
 		byID[rec.ID] = &rec
 	}
 
-	if dyn, err := s.localDynClient(); err == nil {
+	if dynErr == nil {
 		if k, kErr := kinds.LookupKind("InstanceType"); kErr == nil {
 			if list, lErr := dyn.Resource(kinds.GVR(&k)).List(ctx, metav1.ListOptions{}); lErr == nil {
 				for i := range list.Items {
@@ -72,6 +88,44 @@ func (s *Server) loadEffectiveSpecPrices(ctx context.Context) []SpecPriceRecord 
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func specPriceFromBillingRule(u *unstructured.Unstructured, now time.Time) *SpecPriceRecord {
+	spec, _ := u.Object["spec"].(map[string]any)
+	if len(spec) == 0 {
+		return nil
+	}
+	metric := strings.TrimSpace(asString(spec["metric"]))
+	unitPrice := strings.TrimSpace(asString(spec["unitPrice"]))
+	if metric == "" || unitPrice == "" {
+		return nil
+	}
+	if from, err := asTime(spec["effectiveFrom"]); err == nil && from != nil && now.Before(*from) {
+		return nil
+	}
+	if to, err := asTime(spec["effectiveTo"]); err == nil && to != nil && now.After(*to) {
+		return nil
+	}
+	inst := strings.TrimSpace(asString(spec["instanceType"]))
+	if inst == "" {
+		inst = "*"
+	}
+	pool := strings.TrimSpace(asString(spec["resourcePool"]))
+	currency := strings.ToUpper(strings.TrimSpace(asString(spec["currency"])))
+	if currency == "" {
+		currency = "CNY"
+	}
+	return &SpecPriceRecord{
+		ID:           SpecPriceID(inst, pool, metric),
+		InstanceType: inst,
+		ResourcePool: pool,
+		Metric:       metric,
+		UnitPrice:    unitPrice,
+		Currency:     currency,
+		Description:  "BillingRule/" + u.GetName(),
+		CreatedAt:    u.GetCreationTimestamp().UTC(),
+		UpdatedAt:    u.GetCreationTimestamp().UTC(),
+	}
 }
 
 func specPricesFromInstanceType(u *unstructured.Unstructured) []SpecPriceRecord {
@@ -237,6 +291,9 @@ func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 			"source":      ref.Source,
 			"description": ref.Description,
 		}
+		if curOverrides, hasOverrides, _ := unstructured.NestedMap(existing.Object, "spec", "referencePrice", "poolOverrides"); hasOverrides && len(curOverrides) > 0 {
+			refMap["poolOverrides"] = curOverrides
+		}
 		_ = unstructured.SetNestedMap(existing.Object, refMap, "spec", "referencePrice")
 		action := "updated"
 		var itemErr string
@@ -277,9 +334,10 @@ func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// Ensure baseline wildcard storage fallback rate exists in memory without creating CRDs.
+	// Ensure baseline wildcard storage & dedicated gateway fallback rates exist in memory without creating CRDs.
 	storageID := SpecPriceID("*", "", "storage-gib-hour")
-	if _, exists := s.prices.get(storageID); !exists || req.Overwrite {
+	if !s.prices.has(storageID) || req.Overwrite {
+		exists := s.prices.has(storageID)
 		storagePrice := formatMarketPrice(convertCurrency(0.0012, "CNY", snap.Currency, snap.FXRate))
 		storageDesc := "基准参考价 · 持久化存储卷按量计费（元/GiB·时，可手动调整）"
 		if snap.CustomStorageQuote != nil && snap.CustomStorageQuote.UnitPrice > 0 {
@@ -301,6 +359,37 @@ func (s *Server) syncSpecPrices(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		skipped++
+	}
+
+	gatewayBaselines := []struct {
+		instanceType string
+		cnyPrice     float64
+		desc         string
+	}{
+		{"dedicated-http", 0.50, "基准参考价 · 独享 HTTP 网关按量计费（元/实例·时，可手动调整）"},
+		{"dedicated-ssh", 0.30, "基准参考价 · 独享 SSH 网关按量计费（元/实例·时，可手动调整）"},
+		{"*", 0.50, "基准参考价 · 独享网关通用兜底参考价（元/实例·时，可手动调整）"},
+	}
+	for _, gb := range gatewayBaselines {
+		gwID := SpecPriceID(gb.instanceType, "", "gateway-hour")
+		exists := s.prices.has(gwID)
+		if !exists || req.Overwrite {
+			s.prices.upsert(&SpecPriceRecord{
+				ID:           gwID,
+				InstanceType: gb.instanceType,
+				Metric:       "gateway-hour",
+				UnitPrice:    formatMarketPrice(convertCurrency(gb.cnyPrice, "CNY", snap.Currency, snap.FXRate)),
+				Currency:     snap.Currency,
+				Description:  gb.desc,
+			})
+			if exists {
+				updated++
+			} else {
+				created++
+			}
+		} else {
+			skipped++
+		}
 	}
 
 	items := s.loadEffectiveSpecPrices(ctx)

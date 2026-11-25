@@ -18,7 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// +kubebuilder:validation:Enum=gpu-hour;cpu-hour;storage-gib-hour;registry-gib;object-gib;sandbox-second
+// +kubebuilder:validation:Enum=gpu-hour;cpu-hour;storage-gib-hour;registry-gib;object-gib;sandbox-second;gateway-hour
 type UsageMetric string
 
 const (
@@ -34,6 +34,8 @@ const (
 	MetricObjectGiB UsageMetric = "object-gib"
 	// MetricSandboxSecond records sandbox claim seconds.
 	MetricSandboxSecond UsageMetric = "sandbox-second"
+	// MetricGatewayHour records dedicated HTTP/SSH gateway instance-hours.
+	MetricGatewayHour UsageMetric = "gateway-hour"
 )
 
 // UsageRecord is one closed usage window for one billable subject.
@@ -64,6 +66,7 @@ type UsageRecordSpec struct {
 	// Metric is the billable dimension.
 	Metric UsageMetric `json:"metric"`
 	// Quantity is the metric amount as a decimal string, e.g. "12.5".
+	// +kubebuilder:validation:Pattern=`^\d+(\.\d+)?$`
 	Quantity string `json:"quantity"`
 	// UnitPrice is the applied unit price at record time (decimal string).
 	// +optional
@@ -80,6 +83,7 @@ type UsageRecordSpec struct {
 	// +optional
 	WindowEnd *metav1.Time `json:"windowEnd,omitempty"`
 	// BillingMode echoes the workload billing mode.
+	// +kubebuilder:validation:Enum=subscription;elastic;spot;free
 	// +optional
 	BillingMode string `json:"billingMode,omitempty"`
 	// InstanceType and ResourcePool enable cost breakdowns.
@@ -104,14 +108,32 @@ type UsageRecordList struct {
 
 // BillingRule is the price catalogue entry used to convert usage into cost.
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=br,categories=kubeport
 // +kubebuilder:printcolumn:name="Metric",type=string,JSONPath=`.spec.metric`
 // +kubebuilder:printcolumn:name="Price",type=string,JSONPath=`.spec.unitPrice`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 type BillingRule struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec BillingRuleSpec `json:"spec,omitempty"`
+	Spec   BillingRuleSpec   `json:"spec,omitempty"`
+	Status BillingRuleStatus `json:"status,omitempty"`
+}
+
+// BillingRuleStatus reports validation of a BillingRule entry.
+type BillingRuleStatus struct {
+	// Phase is Ready | Invalid.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// Conditions describe validation readiness of the rule.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// ObservedGeneration is the last validated generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // BillingRuleSpec prices one metric for one pool / instance / billing mode.
@@ -125,15 +147,18 @@ type BillingRuleSpec struct {
 	// +optional
 	InstanceType string `json:"instanceType,omitempty"`
 	// BillingMode narrows the rule to one charge model.
+	// +kubebuilder:validation:Enum=subscription;elastic;spot;free
 	// +optional
 	BillingMode string `json:"billingMode,omitempty"`
 	// UnitPrice is the decimal price per unit.
+	// +kubebuilder:validation:Pattern=`^\d+(\.\d+)?$`
 	UnitPrice string `json:"unitPrice"`
 	// Currency is the ISO code.
 	// +kubebuilder:default=CNY
 	// +optional
 	Currency string `json:"currency,omitempty"`
 	// FreeTier is the monthly quantity charged at zero (decimal string).
+	// +kubebuilder:validation:Pattern=`^(\d+(\.\d+)?)?$`
 	// +optional
 	FreeTier string `json:"freeTier,omitempty"`
 	// EffectiveFrom / EffectiveTo bound the rule's validity.

@@ -151,19 +151,43 @@ func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, clust
 		return out
 	}
 
-	res := sc.dyn.Resource(kinds.GVR(&found)).Namespace("")
-	var items []unstructured.Unstructured
-	cont := ""
-	for {
-		list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
-		if err != nil {
-			out.Error = err.Error()
-			return out
+	var namespaces []string
+	switch {
+	case ws != "":
+		namespaces = []string{wellknown.WorkspaceNamespace(ws)}
+	case p != nil && p.IsPlatformAdmin():
+		namespaces = []string{""}
+	case p != nil:
+		seen := make(map[string]struct{}, len(p.Workspaces))
+		for _, memberWS := range p.Workspaces {
+			memberWS = strings.TrimSpace(memberWS)
+			if memberWS == "" {
+				continue
+			}
+			ns := wellknown.WorkspaceNamespace(memberWS)
+			if _, ok := seen[ns]; ok {
+				continue
+			}
+			seen[ns] = struct{}{}
+			namespaces = append(namespaces, ns)
 		}
-		items = append(items, list.Items...)
-		cont = list.GetContinue()
-		if cont == "" {
-			break
+	}
+
+	var items []unstructured.Unstructured
+	for _, ns := range namespaces {
+		res := sc.dyn.Resource(kinds.GVR(&found)).Namespace(ns)
+		cont := ""
+		for {
+			list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
+			if err != nil {
+				out.Error = err.Error()
+				return out
+			}
+			items = append(items, list.Items...)
+			cont = list.GetContinue()
+			if cont == "" {
+				break
+			}
 		}
 	}
 
@@ -196,10 +220,11 @@ func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, clust
 			currency = matched.Currency
 		}
 
-		acc, ok := byMetric[metric]
+		metricKey := metric + "\x00" + currency
+		acc, ok := byMetric[metricKey]
 		if !ok {
 			acc = &metricTotal{Metric: metric, Currency: currency}
-			byMetric[metric] = acc
+			byMetric[metricKey] = acc
 		}
 		acc.Quantity = addDecimal(acc.Quantity, qty)
 		if amount != "" {
@@ -242,7 +267,12 @@ func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, clust
 	for _, t := range byMetric {
 		out.Totals = append(out.Totals, *t)
 	}
-	sort.Slice(out.Totals, func(i, j int) bool { return out.Totals[i].Metric < out.Totals[j].Metric })
+	sort.Slice(out.Totals, func(i, j int) bool {
+		if out.Totals[i].Metric != out.Totals[j].Metric {
+			return out.Totals[i].Metric < out.Totals[j].Metric
+		}
+		return out.Totals[i].Currency < out.Totals[j].Currency
+	})
 	for _, s := range bySpec {
 		out.ByInstanceType = append(out.ByInstanceType, *s)
 	}
@@ -275,16 +305,30 @@ func asTime(v any) (*time.Time, error) {
 	return &t, nil
 }
 
-// overlaps reports whether [start, end] intersects [from, to].
+// overlaps reports whether half-open interval [start, end) intersects [from, to).
 //
 // An open bound matches everything on that side, so a record with no
-// windowEnd (still open) is counted by every query that reaches it.
+// windowEnd (still open) is counted by every query that reaches it. When from
+// equals to (a point-in-time probe), only records starting at or before that
+// instant and ending strictly after it match.
 func overlaps(start, end, from, to *time.Time) bool {
-	if to != nil && start != nil && start.After(*to) {
-		return false
+	pointQuery := from != nil && to != nil && from.Equal(*to)
+	if to != nil && start != nil {
+		if pointQuery {
+			if start.After(*to) {
+				return false
+			}
+		} else if !start.Before(*to) {
+			return false
+		}
 	}
-	if from != nil && end != nil && end.Before(*from) {
-		return false
+	if from != nil && end != nil {
+		if end.Before(*from) {
+			return false
+		}
+		if end.Equal(*from) && (start == nil || start.Before(*end)) {
+			return false
+		}
 	}
 	return true
 }
@@ -377,6 +421,10 @@ func (s *Server) meteringRecords(w http.ResponseWriter, r *http.Request) {
 	if cluster == "" {
 		cluster = r.Header.Get(api.HeaderCluster)
 	}
+	if !p.IsPlatformAdmin() && ws == "" {
+		writeErr(w, api.BadRequest("workspace is required for a non-admin credential", "pass ?workspace= or X-Kubeport-Workspace"))
+		return
+	}
 	if err := p.Authorize(ws); err != nil {
 		writeErr(w, api.Forbidden(err.Error(), ""))
 		return
@@ -423,11 +471,20 @@ func (s *Server) localMeteringRecords(
 	if ws != "" {
 		ns = wellknown.WorkspaceNamespace(ws)
 	}
+	cursor, err := decodeMeteringCursor(pageToken)
+	if err != nil {
+		return MeteringPage{}, err
+	}
 	res := sc.dyn.Resource(kinds.GVR(&found)).Namespace(ns)
+	listOpts := metav1.ListOptions{Limit: 500}
+	if metric != "" {
+		listOpts.LabelSelector = wellknown.LabelMetric + "=" + metric
+	}
 	var items []unstructured.Unstructured
 	cont := ""
 	for {
-		list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
+		listOpts.Continue = cont
+		list, err := res.List(ctx, listOpts)
 		if err != nil {
 			return MeteringPage{}, FromAPI(err)
 		}
@@ -493,7 +550,7 @@ func (s *Server) localMeteringRecords(
 	})
 
 	total := len(matched)
-	offset := decodeCursorOffset(pageToken)
+	offset := cursor.apply(matched)
 	if offset > total {
 		offset = total
 	}
@@ -507,8 +564,9 @@ func (s *Server) localMeteringRecords(
 		Items:     pageItems,
 		TotalSize: total,
 	}
-	if endIdx < total {
-		page.NextPageToken = encodeCursorOffset(endIdx)
+	if endIdx < total && len(pageItems) > 0 {
+		last := pageItems[len(pageItems)-1]
+		page.NextPageToken = encodeKeysetCursor(last.CreatedAt, last.ID)
 	}
 	return page, nil
 }
@@ -542,25 +600,62 @@ func parsePageSize(raw string, def, maxSize int) int {
 	return n
 }
 
-func encodeCursorOffset(offset int) string {
-	return base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset)))
+type meteringCursor struct {
+	hasOffset bool
+	offset    int
+	hasKeyset bool
+	createdNs int64
+	id        string
 }
 
-func decodeCursorOffset(token string) int {
+func (c meteringCursor) apply(matched []MeteringRecord) int {
+	if c.hasKeyset {
+		for i := range matched {
+			ns := matched[i].CreatedAt.UnixNano()
+			if ns > c.createdNs || (ns == c.createdNs && matched[i].ID > c.id) {
+				return i
+			}
+		}
+		return len(matched)
+	}
+	if c.hasOffset {
+		return c.offset
+	}
+	return 0
+}
+
+func encodeKeysetCursor(createdAt time.Time, id string) string {
+	raw := "c:" + strconv.FormatInt(createdAt.UTC().UnixNano(), 10) + ":" + id
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeMeteringCursor(token string) (meteringCursor, error) {
 	if token == "" {
-		return 0
+		return meteringCursor{}, nil
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
-		return 0
+		return meteringCursor{}, api.BadRequest("invalid page_token", "pass the next_page_token returned by a prior meteringRecords response")
 	}
 	s := string(raw)
-	if len(s) < 3 || s[:2] != "o:" {
-		return 0
+	switch {
+	case strings.HasPrefix(s, "c:"):
+		parts := strings.SplitN(s[2:], ":", 2)
+		if len(parts) != 2 || parts[1] == "" {
+			return meteringCursor{}, api.BadRequest("invalid page_token", "malformed keyset cursor")
+		}
+		ns, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil {
+			return meteringCursor{}, api.BadRequest("invalid page_token", "malformed keyset cursor timestamp")
+		}
+		return meteringCursor{hasKeyset: true, createdNs: ns, id: parts[1]}, nil
+	case strings.HasPrefix(s, "o:"):
+		n, err := strconv.Atoi(s[2:])
+		if err != nil || n < 0 {
+			return meteringCursor{}, api.BadRequest("invalid page_token", "malformed offset cursor")
+		}
+		return meteringCursor{hasOffset: true, offset: n}, nil
+	default:
+		return meteringCursor{}, api.BadRequest("invalid page_token", "unrecognized cursor format")
 	}
-	n, err := strconv.Atoi(s[2:])
-	if err != nil || n < 0 {
-		return 0
-	}
-	return n
 }

@@ -65,8 +65,8 @@ graph TB
 2. **`AlertRule`（Namespaced，租户级告警与 Webhook 订阅）**：
    - 允许租户或上层平台在工作空间内声明针对计算负载的阈值规则（例如：`TrainJob` GPU Tensor 活跃度连续 `30m` 低于 `5%` 疑似通信卡死、`InferService` `TTFT p95` 超过 `2s` 或 `KV-Cache` 超过 `90%`、工作负载发生 `OOMKilled` 或硬件故障重调度）及通知回调 Webhook；
    - **安全编译铁律**：`AlertRuleReconciler` 将其编译为底层 `VMRule` / `PrometheusRule` 时，强制在每条表达式上硬编码覆盖 `namespace="{workspace}"`，从根源阻断构造恶意规则探测其他租户指标。
-3. **工作负载内联可选字段（`spec.telemetry`）**：
-   - 在 `InferService`、`TrainJob`、`RLJob` 上提供可选的 `metricsPort` / `metricsPath` 覆盖与 `tensorboardLogDir` 声明；同时由控制器配合 `NetworkPolicy` 限制引擎 `/metrics` 端口仅允许 `kubeport-system` 与监控命名空间抓取，防止未鉴权指标端点对横向网络暴露。
+3. **工作负载内联可选字段（`spec.telemetry`，*规划中*）**：
+   - 后续规划在 `InferService`、`TrainJob`、`RLJob` 上扩展 `metricsPort` / `metricsPath` 与 `tensorboardLogDir` 声明，并配合策略限制指标端口仅内部采集（当前 `apis/` 中尚未添加 `o11y.scclabs.dev` 与 `spec.telemetry`）。
 
 ### 3.2 第二层：边缘 `kp-o11y-gateway` 双模查询接口（持 15 分钟 Ed25519 STS 直连）
 

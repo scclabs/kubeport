@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -122,6 +123,8 @@ type Server struct {
 	// localCfg is the cloned base REST config; every user request layers
 	// Impersonate-User/Group on top of a copy.
 	localCfg       *rest.Config
+	transportMu    sync.Mutex
+	localTR        http.RoundTripper
 	localVerMu     sync.RWMutex
 	localVer       string
 	localVerProbed bool
@@ -212,9 +215,23 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 	}, nil
 }
 
+type authCtxKey struct{}
+
+func withAuthPrincipal(ctx context.Context, p *identity.Principal) context.Context {
+	return context.WithValue(ctx, authCtxKey{}, p)
+}
+
+func authPrincipalFromContext(ctx context.Context) (*identity.Principal, bool) {
+	p, ok := ctx.Value(authCtxKey{}).(*identity.Principal)
+	return p, ok && p != nil
+}
+
 // authenticate resolves the caller's principal from the Authorization header,
 // enforcing live managed-user disabled/role state and workspace membership.
 func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
+	if cached, ok := authPrincipalFromContext(r.Context()); ok {
+		return cached, nil
+	}
 	p, err := s.keys.Authenticate(r)
 	if err != nil {
 		return nil, err
@@ -223,8 +240,10 @@ func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 		var rec *UserRecord
 		if u, ok := s.users.get(p.QualifiedUser()); ok && u != nil {
 			rec = u
-		} else if u, ok := s.users.get(p.User); ok && u != nil {
-			rec = u
+		} else if p.KeyID == "" && !strings.Contains(p.User, "@") {
+			if u, ok := s.users.get(p.User); ok && u != nil {
+				rec = u
+			}
 		}
 		if rec != nil {
 			if rec.Disabled {

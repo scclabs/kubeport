@@ -68,6 +68,7 @@ spec:
                   intervalSeconds:
                     description: IntervalSeconds is the periodic save cadence.
                     format: int32
+                    minimum: 0
                     type: integer
                   keep:
                     description: Keep is the number of recent checkpoints retained.
@@ -120,6 +121,7 @@ spec:
               maxRuntimeSeconds:
                 description: MaxRuntimeSeconds hard-stops the job (0 = unlimited).
                 format: int64
+                minimum: 0
                 type: integer
               owner:
                 description: Owner is the human account that submitted the job.
@@ -152,11 +154,12 @@ spec:
                   properties:
                     kind:
                       description: Kind is sharedVolume | datasetVersion | modelVersion
-                        | cloudDisk | pvc.
+                        | publicData | cloudDisk | pvc.
                       enum:
                       - sharedVolume
                       - datasetVersion
                       - modelVersion
+                      - publicData
                       - cloudDisk
                       - pvc
                       type: string
@@ -267,6 +270,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               latestCheckpoint:
                 description: LatestCheckpoint is the newest checkpoint path.
                 type: string

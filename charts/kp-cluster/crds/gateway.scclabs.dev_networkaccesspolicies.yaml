@@ -25,6 +25,9 @@ spec:
     - jsonPath: .spec.direction
       name: Direction
       type: string
+    - jsonPath: .status.engine
+      name: Engine
+      type: string
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -57,11 +60,13 @@ spec:
           spec:
             description: |-
               NetworkAccessPolicySpec declares a workspace-scoped network access allowlist
-              or blocklist rule compiled into Kubernetes NetworkPolicy objects.
+              or blocklist rule compiled into CNI policies (CiliumNetworkPolicy when Cilium
+              CRDs are installed, falling back to Kubernetes NetworkPolicy) and projected
+              onto SSHGateway and Gateway API HTTPRoute/SecurityPolicy client-IP ACLs.
             properties:
               cidrs:
                 description: CIDRs lists IP addresses or CIDR ranges enforced via
-                  NetworkPolicy IPBlock.
+                  CNI policy and gateway client-IP ACLs.
                 items:
                   type: string
                 type: array
@@ -86,8 +91,8 @@ spec:
                 type: string
               domains:
                 description: |-
-                  Domains lists DNS names or wildcard patterns (e.g. "*.huggingface.co")
-                  recorded for L7/FQDN gateways. Standard Kubernetes NetworkPolicy enforces CIDRs.
+                  Domains lists DNS names or wildcard patterns (e.g. "*.huggingface.co").
+                  Enforced natively via CiliumNetworkPolicy toFQDNs when Cilium CRDs are present.
                 items:
                   type: string
                 type: array
@@ -100,8 +105,9 @@ spec:
                 - Blocklist
                 type: string
               ports:
-                description: Ports restricts Allowlist rules to the listed destination/target
-                  port numbers.
+                description: |-
+                  Ports restricts rules to the listed destination/target port numbers.
+                  Supported on Allowlist everywhere, and on Blocklist when Cilium is installed.
                 items:
                   format: int32
                   type: integer
@@ -115,6 +121,16 @@ spec:
                 - UDP
                 - All
                 type: string
+              scope:
+                default: All
+                description: |-
+                  Scope controls where Ingress rules are enforced: All (pod CNI + SSH/HTTP gateways),
+                  Pod (pod CNI only), or Gateway (SSH/HTTP gateway client-IP ACLs only). Defaults to All.
+                enum:
+                - All
+                - Pod
+                - Gateway
+                type: string
               workspace:
                 description: Workspace is the owning tenant workspace.
                 minLength: 1
@@ -124,9 +140,15 @@ spec:
             - workspace
             type: object
           status:
-            description: NetworkAccessPolicyStatus reports validation and NetworkPolicy
-              materialization.
+            description: NetworkAccessPolicyStatus reports validation and multi-target
+              policy materialization.
             properties:
+              ciliumPolicies:
+                description: CiliumPolicies names the CiliumNetworkPolicy objects
+                  materialized in the workspace.
+                items:
+                  type: string
+                type: array
               conditions:
                 description: Conditions describe validation and enforcement state.
                 items:
@@ -189,9 +211,24 @@ spec:
                 x-kubernetes-list-type: map
               effectiveCIDRCount:
                 description: EffectiveCIDRCount is the number of validated CIDR rules
-                  enforced by NetworkPolicy.
+                  enforced by the active engine.
                 format: int32
                 type: integer
+              effectiveDomainCount:
+                description: EffectiveDomainCount is the number of domain rules enforced
+                  natively by Cilium toFQDNs.
+                format: int32
+                type: integer
+              enforcedTargets:
+                description: EnforcedTargets lists active enforcement planes (e.g.
+                  cilium, networkpolicy, http-gateway, ssh-gateway).
+                items:
+                  type: string
+                type: array
+              engine:
+                description: 'Engine reports the active CNI enforcement backend: Cilium
+                  | NetworkPolicy.'
+                type: string
               networkPolicies:
                 description: NetworkPolicies names the Kubernetes NetworkPolicy objects
                   materialized in the workspace.
@@ -207,7 +244,7 @@ spec:
                 type: string
               unenforcedDomainCount:
                 description: UnenforcedDomainCount is the number of domain entries
-                  requiring an L7/FQDN CNI.
+                  not enforced (when Cilium is absent).
                 format: int32
                 type: integer
             type: object

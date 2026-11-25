@@ -24,7 +24,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -298,6 +301,9 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}
 		}
 		if job.Status.Attempt < job.Spec.MaxRetries {
+			if err := r.deleteGroupWorkloads(ctx, &job, ns, job.Status.Attempt); err != nil {
+				return ctrl.Result{}, err
+			}
 			if err := r.deleteWorkers(ctx, &job, ns); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -511,8 +517,50 @@ func (r *TrainJobReconciler) deleteNonFailedWorkers(ctx context.Context, job *tr
 		if workers[i].Status.Phase == corev1.PodFailed {
 			continue
 		}
+		// Kueue keeps a pod it admitted in its group until the group's Workload
+		// is deleted. The pod is going away anyway, so drop the finalizer here;
+		// otherwise the sibling counts as active and the group never finishes.
+		base := workers[i].DeepCopy()
+		if controllerutil.RemoveFinalizer(&workers[i], wellknown.FinalizerKueuePod) {
+			if err := r.Patch(ctx, &workers[i], client.MergeFrom(base)); err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+		}
 		if err := kubeutil.DeleteIfExists(ctx, r.Client, &workers[i]); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// kueueGroup is the API group of Kueue's Workload.
+const kueueGroup = "kueue.x-k8s.io"
+
+// deleteGroupWorkloads deletes the Kueue Workloads of this job's pod group for
+// attempts 0..upTo. Kueue releases a group's pods only when the group's
+// Workload is deleted, so this must run before the pods are deleted: otherwise
+// the pods stay Terminating and the Workload keeps its quota. A job without a
+// pod group, or a cluster without Kueue, has no Workload to delete.
+func (r *TrainJobReconciler) deleteGroupWorkloads(ctx context.Context, job *trainv1alpha1.TrainJob, ns string, upTo int32) error {
+	if job.Spec.Workers <= 1 || job.Spec.Queue == "" {
+		return nil
+	}
+	// The mapper resolves the version the apiserver serves, so this follows
+	// the same served-version rule as the workspace module's projection.
+	mapping, err := r.Client.RESTMapper().RESTMapping(schema.GroupKind{Group: kueueGroup, Kind: "Workload"})
+	if meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("resolve Kueue Workload kind: %w", err)
+	}
+	for attempt := int32(0); attempt <= upTo; attempt++ {
+		wl := &unstructured.Unstructured{}
+		wl.SetGroupVersionKind(mapping.GroupVersionKind)
+		wl.SetNamespace(ns)
+		wl.SetName(trainpack.PodGroupName(job, attempt))
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, wl); err != nil {
+			return fmt.Errorf("delete Kueue Workload %s: %w", wl.GetName(), err)
 		}
 	}
 	return nil
@@ -547,6 +595,9 @@ func (r *TrainJobReconciler) listWorkers(ctx context.Context, job *trainv1alpha1
 func (r *TrainJobReconciler) finalize(ctx context.Context, job *trainv1alpha1.TrainJob, ns string) error {
 	if !kubeutil.HasFinalizer(job, wellknown.FinalizerTrainJob) {
 		return nil
+	}
+	if err := r.deleteGroupWorkloads(ctx, job, ns, job.Status.Attempt); err != nil {
+		return err
 	}
 	if err := r.deleteWorkers(ctx, job, ns); err != nil {
 		return err

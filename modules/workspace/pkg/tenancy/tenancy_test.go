@@ -15,6 +15,7 @@
 package tenancy
 
 import (
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -190,20 +191,28 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 			PreemptionPolicy: "Never",
 		},
 	}
-	cq := ClusterQueue(q, "train", "h800")
+	cq := ClusterQueue(VersionsFor("v1beta2").ClusterQueue, q, "train", "h800")
 	if cq.GetName() != "acme-train" {
 		t.Fatalf("name = %q", cq.GetName())
 	}
 	groups, _, _ := unstructured.NestedSlice(cq.Object, "spec", "resourceGroups")
 	covered, _, _ := unstructured.NestedStringSlice(groups[0].(map[string]any), "coveredResources")
-	if len(covered) != 1 || covered[0] != "nvidia.com/gpu" {
-		t.Fatalf("coveredResources = %v, want [nvidia.com/gpu]", covered)
+	if !slices.Equal(covered, []string{"nvidia.com/gpu", "cpu", "memory", "ephemeral-storage"}) {
+		t.Fatalf("coveredResources = %v", covered)
 	}
 	flavors, _, _ := unstructured.NestedSlice(groups[0].(map[string]any), "flavors")
 	res, _, _ := unstructured.NestedSlice(flavors[0].(map[string]any), "resources")
+	if len(res) != len(covered) {
+		t.Fatalf("flavor has %d quotas for %d covered resources", len(res), len(covered))
+	}
 	quota := res[0].(map[string]any)
 	if quota["name"] != "nvidia.com/gpu" || quota["nominalQuota"] != int64(8) || quota["borrowingLimit"] != int64(4) {
 		t.Fatalf("quota = %v", quota)
+	}
+	for _, r := range res[1:] {
+		if rm := r.(map[string]any); rm["borrowingLimit"] != nil {
+			t.Fatalf("uncapped resource %v has a borrowing limit", rm)
+		}
 	}
 	preemption, _, _ := unstructured.NestedString(cq.Object, "spec", "preemption", "withinClusterQueue")
 	if preemption != "Never" {
@@ -220,7 +229,7 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	nsSel, _, _ := unstructured.NestedStringSlice(cq.Object, "spec", "namespaceSelector", "matchLabels", wellknown.LabelWorkspace)
 	_ = nsSel
 
-	cohortCQ := ClusterQueueWithCohort(q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
+	cohortCQ := ClusterQueueWithCohort(VersionsFor("v1beta2").ClusterQueue, q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
 	if got, _, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohort"); got != "kp-cohort-org-a" {
 		t.Fatalf("cohort = %q, want kp-cohort-org-a", got)
 	}

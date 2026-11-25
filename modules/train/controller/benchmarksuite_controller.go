@@ -37,6 +37,9 @@ import (
 // stop scaling". Answering it means running the same job at 8, 64, 256 and
 // 1024 workers, one step at a time, recording each result. The suite is a
 // state machine over the ladder: create step N, wait for it, record, advance.
+// condMeasurement reports whether a ladder step recorded a measurement.
+const condMeasurement = "MeasurementAvailable"
+
 type BenchmarkSuiteReconciler struct {
 	client.Client
 }
@@ -137,14 +140,27 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	switch job.Status.Phase {
 	case wellknown.PhaseSucceeded:
+		// A step passes only when a measurement was recorded. The job
+		// succeeding proves it ran, not that it produced a number.
 		result := trainv1alpha1.BenchmarkResult{
 			Workers:    ladder[step],
 			Throughput: job.Status.LatestCheckpoint,
-			Passed:     true,
+			Passed:     job.Status.LatestCheckpoint != "",
 		}
 		suite.Status.Results = append(suite.Status.Results, result)
 		if result.Throughput != "" {
 			suite.Status.BestThroughput = result.Throughput
+		}
+		if result.Passed {
+			kubeutil.SetCondition(&suite.Status.Conditions, &metav1.Condition{
+				Type: condMeasurement, Status: metav1.ConditionTrue, Reason: "Measured",
+				Message: "step produced a measurement", ObservedGeneration: suite.Generation,
+			})
+		} else {
+			kubeutil.SetCondition(&suite.Status.Conditions, &metav1.Condition{
+				Type: condMeasurement, Status: metav1.ConditionFalse, Reason: "NoMeasurement",
+				Message: "step succeeded but recorded no measurement; no measurement channel exists yet", ObservedGeneration: suite.Generation,
+			})
 		}
 		suite.Status.CurrentStep++
 		suite.Status.Phase = wellknown.PhaseRunning
@@ -154,6 +170,13 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &suite, base)
 	case wellknown.PhaseFailed:
+		// Record the failed step on the transition into Failed only. Its own
+		// status write re-triggers this reconciler, and a failed suite never
+		// advances CurrentStep, so without this guard the same failure would be
+		// appended on every pass.
+		if suite.Status.Phase == wellknown.PhaseFailed {
+			return ctrl.Result{}, nil
+		}
 		suite.Status.Results = append(suite.Status.Results, trainv1alpha1.BenchmarkResult{Workers: ladder[step], Passed: false})
 		suite.Status.Phase = wellknown.PhaseFailed
 		suite.Status.ObservedGeneration = suite.Generation

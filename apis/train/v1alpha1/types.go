@@ -35,9 +35,6 @@ type TrainJobSpec struct {
 	// DisplayName is the console label.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
-	// Owner is the human account that submitted the job.
-	// +optional
-	Owner string `json:"owner,omitempty"`
 	// Framework selects the launcher topology.
 	Framework TrainFramework `json:"framework"`
 	// Image is the training image.
@@ -129,7 +126,7 @@ type TrainCheckpoint struct {
 
 // TrainJobStatus is the job lifecycle and runtime position.
 type TrainJobStatus struct {
-	// Phase is Pending | Running | Succeeded | Failed | Suspended.
+	// Phase is Pending | Running | Succeeded | Failed | Paused.
 	// +optional
 	Phase string `json:"phase,omitempty"`
 	// Workers is the number of workers that reached Ready.
@@ -288,8 +285,10 @@ type BenchmarkSuiteSpec struct {
 	// Ladder lists the worker counts to sweep, e.g. [8, 64, 256, 1024].
 	// +kubebuilder:default={8,64,256}
 	Ladder []int32 `json:"ladder"`
-	// RDMA enables the RDMA fabric during the run.
-	// +kubebuilder:default=true
+	// RDMA enables the RDMA fabric during the run. It defaults to false, like
+	// TrainJob's own rdma: a suite that asks for a fabric the cluster does not
+	// have is unschedulable, and every ladder step then fails instead of
+	// simply running slower.
 	// +optional
 	RDMA bool `json:"rdma,omitempty"`
 	// DurationSeconds bounds each ladder step.
@@ -297,9 +296,6 @@ type BenchmarkSuiteSpec struct {
 	// +kubebuilder:default=600
 	// +optional
 	DurationSeconds int32 `json:"durationSeconds,omitempty"`
-	// ReportVolume receives the raw benchmark output.
-	// +optional
-	ReportVolume string `json:"reportVolume,omitempty"`
 	// Preemptible runs each benchmark ladder step as an opportunistic Spot workload.
 	// +optional
 	Preemptible bool `json:"preemptible,omitempty"`

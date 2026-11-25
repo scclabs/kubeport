@@ -133,5 +133,4 @@ spec:
   ladder: [2, 8, 32, 128]
   rdma: true
   durationSeconds: 600
-  reportVolume: shared-lustre
 ```

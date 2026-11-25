@@ -149,8 +149,12 @@ func TestMultiNodeJobEmitsKueuePodGroupOnDefaultScheduler(t *testing.T) {
 	if pod.Labels[wellknown.LabelQueue] != "acme-train" || pod.Labels[wellknown.LabelKueueQueueName] != "acme-train" {
 		t.Fatalf("queue labels = %v", pod.Labels)
 	}
-	if pod.Annotations[wellknown.AnnotationKueuePodGroupName] != "llama" {
-		t.Fatalf("pod-group-name = %q, want llama", pod.Annotations[wellknown.AnnotationKueuePodGroupName])
+	// Kueue reads pod-group-name from labels; an annotation is silently ignored.
+	if pod.Labels[wellknown.LabelKueuePodGroupName] != "llama" {
+		t.Fatalf("pod-group-name label = %q, want llama", pod.Labels[wellknown.LabelKueuePodGroupName])
+	}
+	if _, ok := pod.Annotations["kueue.x-k8s.io/pod-group-name"]; ok {
+		t.Fatalf("pod-group-name must be a label, found it in annotations: %v", pod.Annotations)
 	}
 	if pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount] != "4" {
 		t.Fatalf("pod-group-total-count = %q, want 4", pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount])
@@ -162,8 +166,8 @@ func TestMultiNodeJobEmitsKueuePodGroupOnDefaultScheduler(t *testing.T) {
 	single := testJob()
 	single.Spec.Workers = 1
 	singlePod := Worker(single, testFlavor(), 0)
-	if _, ok := singlePod.Annotations[wellknown.AnnotationKueuePodGroupName]; ok {
-		t.Fatalf("single-node job should not emit pod-group annotations: %v", singlePod.Annotations)
+	if _, ok := singlePod.Labels[wellknown.LabelKueuePodGroupName]; ok {
+		t.Fatalf("single-node job should not emit a pod-group label: %v", singlePod.Labels)
 	}
 }
 
@@ -257,5 +261,21 @@ func TestPreemptibleWorkerSetsSpotPriorityAndBillingMode(t *testing.T) {
 	}
 	if !IsPodPreempted(disrupted) {
 		t.Fatal("expected DisruptionTarget=True pod to be classified as preempted")
+	}
+}
+
+// Kueue finishes a pod group only when every member is terminal and the group
+// is unretriable. kubeport restarts a gang itself, so group members must be
+// marked unretriable; otherwise a failed gang keeps its quota forever.
+func TestMultiNodeGroupPodsAreUnretriableInGroup(t *testing.T) {
+	job := testJob()
+	pod := Worker(job, testFlavor(), 0)
+	if got := pod.Annotations["kueue.x-k8s.io/retriable-in-group"]; got != "false" {
+		t.Fatalf("retriable-in-group = %q, want false", got)
+	}
+	single := testJob()
+	single.Spec.Workers = 1
+	if _, ok := Worker(single, testFlavor(), 0).Annotations["kueue.x-k8s.io/retriable-in-group"]; ok {
+		t.Fatal("single-node pod must not be marked unretriable in group")
 	}
 }

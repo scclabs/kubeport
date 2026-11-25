@@ -61,7 +61,7 @@ modules/train/
 | :--- | :--- | :--- | :--- |
 | `spec.workspace` / `resourcePool` / `queue` | `string` | `workspace`/`resourcePool` 必填；`queue` 可选 | 租户空间、专属/弹性/Spot 训练资源池与关联 `Queue`（映射 Kueue `LocalQueue`） |
 | `spec.instanceType` | `string` | 必填 | 单 Worker 实例规格（`gpusPerNode` 自动对齐 `InstanceType`） |
-| `spec.framework` | `string` | `Enum=PyTorchDDP;Torchrun;MPI;Ray` | 分布式启动协议 |
+| `spec.framework` | `string` | `Enum=DDP;MPI;Ray;Torchrun` | 分布式启动协议 |
 | `spec.workers` | `int32` | `1`（`Min=1`） | 协同节点总数 |
 | `spec.image` / `command[]` / `args[]` / `env` | `string` / 数组 / `map` | 必填 `image`/`command` | 训练镜像、入口命令与环境变量 |
 | `spec.rdma` | `bool` | 可选 | 是否开启 RoCE/IB `rdma/hca` 设备直通与 `IPC_LOCK` |
@@ -70,12 +70,12 @@ modules/train/
 | `spec.maxRetries` | `int32` | `0`（`Min=0`） | Worker 失败后的整组容错重启最大次数 |
 | `spec.maxRuntimeSeconds` / `suspend` | `int64` / `bool` | 可选 / `false` | 最大运行时长硬限制与队列挂起开关 |
 | `spec.priority` / `spec.preemptible` | `string` / `bool` | 可选 | 指定调度 `PriorityClass`；`preemptible: true` 启用 `kp-spot-opportunistic` 与 `spot` 计费归因（被抢占记 `QUOTA_PREEMPTED`，不拉黑健康物理节点） |
-| `status.phase` | `string` | `Pending\|Running\|Succeeded\|Failed\|Suspended` | 五态训练作业生命周期 |
+| `status.phase` | `string` | `Pending\|Running\|Succeeded\|Failed\|Paused` | 五态训练作业生命周期 |
 | `status.attempt` / `workers` / `activeWorkers` | `int32` | 控制器实时汇总 | 当前重启轮次（从 `0` 起递增）、已就绪 Worker 数与活跃 Worker 数 |
 | `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 非抢占失败触发重拉时自动注入硬性 `NodeAffinity (NotIn)` 避开的疑似异常节点 |
 | `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点与最新 Checkpoint 路径 |
 | `TrainJobGroup.spec.mode` | `Enum=Sequential;Parallel` | 默认 `Sequential` | 结合 `jobs[]` 与 `sweep{envKeys,values}` 笛卡尔积批量运行成员作业 |
-| `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds`、`reportVolume` 与 Spot `preemptible` |
+| `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds` 与 Spot `preemptible` |
 
 ## 4. 核心控制面与数据面机制详解
 
@@ -89,7 +89,7 @@ modules/train/
    - 将宿主机节点上的物理拓扑标签（如 `topology.kubernetes.io/zone`、`kubeport.scclabs.dev/rack`、`kubeport.scclabs.dev/tor-switch`、`kubeport.scclabs.dev/spine-switch`）通过 Downward API / 控制器投影注入容器环境变量 `KP_TOPOLOGY_RACK`、`KP_TOPOLOGY_SWITCH`、`KP_NODE_NAME`；
    - 移除脆弱的硬编码 `NCCL_SOCKET_IFNAME=eth0`，改由 `ResourcePool` 声明带外引导网卡规则或默认注入 `NCCL_SOCKET_IFNAME=^lo,docker,cilium,veth,cali`，兼容裸金属服务器 `bond0` / `eno*` / `ens*` 命名。
 3. **Kueue 成组准入与统一单调度器无缝协同**：
-   - 多节点 `TrainJob`（`workers > 1` 且配置了 `spec.queue`）自动在全部 Worker Pod 上写入 `kueue.x-k8s.io/queue-name`、`kueue.x-k8s.io/pod-group-name: {job}` 与 `kueue.x-k8s.io/pod-group-total-count: {W}`，并保持默认 `kube-scheduler`（不切换 `schedulerName`）；
+   - 多节点 `TrainJob`（`workers > 1` 且配置了 `spec.queue`）自动在全部 Worker Pod 上写入 `kueue.x-k8s.io/queue-name` 与 label `kueue.x-k8s.io/pod-group-name: {job}`，并写入 annotation `kueue.x-k8s.io/pod-group-total-count: {W}`（Kueue 从 label 读取 pod-group-name），并保持默认 `kube-scheduler`（不切换 `schedulerName`）；
    - 当 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 确认租户队列配额（或同 `cohort` 跨空间借用额度）及 TAS 拓扑域容量充足后，一次性放行整个 PodGroup 交由 `kube-scheduler` 绑定节点；配合 `waitForPodsReady` 超时整组回滚机制，避免部分起卡死锁，并确保与同池混部的 `DevBox` 和 `InferService` 共享统一的配额与优先级视图（推荐 `infer > devbox > train`）。
 
 ### 4.2 整组秒级止损、疑似坏机自动上报隔离与容错续训状态机

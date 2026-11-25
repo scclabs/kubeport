@@ -64,6 +64,15 @@ func WorkerName(job *trainv1alpha1.TrainJob, rank int32) string {
 	return boundedDNSName(fmt.Sprintf("%s-%d", job.Name, rank), 63)
 }
 
+// PodGroupName is the Kueue pod-group (and Workload) name of one gang attempt.
+// Each retry is a new gang, so it gets its own name.
+func PodGroupName(job *trainv1alpha1.TrainJob, attempt int32) string {
+	if attempt > 0 {
+		return fmt.Sprintf("%s-%d", job.Name, attempt)
+	}
+	return job.Name
+}
+
 // Labels are the selector every worker and the gang share.
 func Labels(job *trainv1alpha1.TrainJob) map[string]string {
 	out := wellknown.WorkloadLabels(job.Spec.Workspace, job.Spec.ResourcePool, job.Spec.InstanceType, "train")
@@ -241,12 +250,12 @@ func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Reso
 			if pod.Annotations == nil {
 				pod.Annotations = map[string]string{}
 			}
-			pgName := job.Name
-			if job.Status.Attempt > 0 {
-				pgName = fmt.Sprintf("%s-%d", job.Name, job.Status.Attempt)
-			}
-			pod.Annotations[wellknown.AnnotationKueuePodGroupName] = pgName
+			pod.Labels[wellknown.LabelKueuePodGroupName] = PodGroupName(job, job.Status.Attempt)
 			pod.Annotations[wellknown.AnnotationKueuePodGroupTotalCount] = strconv.Itoa(int(job.Spec.Workers))
+			// kubeport restarts a failed gang itself, so Kueue must not retry
+			// individual members: a group with no active pods then finishes and
+			// releases its quota.
+			pod.Annotations[wellknown.AnnotationKueueRetriableInGroup] = wellknown.KueueUnretriable
 		}
 	}
 	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, job.Spec.Priority, wellknown.PriorityTrain, job.Spec.Preemptible)

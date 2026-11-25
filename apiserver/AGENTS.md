@@ -69,6 +69,7 @@ kindapi.go        generic CRUD: serveKind, create, actions-as-merge-patch, fromA
 apply.go          server-side apply (strips status/server metadata; Platform Admin for create & ResourcePool, sanitized workspace admin updates)
 stream.go         pod log resolution and streaming
 exec.go           exec into a sandbox claim, or into one TrainJob rank resolved by job+rank labels
+stackdump.go      :dumpStacks -- concurrent per-rank stack sampling across a TrainJob's workers, grouped by stack
 sandboxxfer.go    tar-over-exec file transfer for sandbox claims (:upload, :download)
 files.go          the volume file relay to the per-workspace kp-fileagent (service proxy)
 remote.go         per-caller scoped dynamic client over local rest.Config

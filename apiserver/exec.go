@@ -154,12 +154,22 @@ func readExecBody(w http.ResponseWriter, r *http.Request) (*execRequest, bool) {
 // JSON view of it: both streams, the command's own exit code, and whether the
 // output had to be cut off at maxExecOutput.
 func (s *Server) runExec(ctx context.Context, sc *scoped, pod *corev1.Pod, container string, command []string) execResponse {
+	return s.runExecTo(ctx, sc, pod, container, command,
+		newBoundedBuffer(maxExecOutput), newBoundedBuffer(maxExecOutput))
+}
+
+// runExecTo is runExec with the two buffers supplied by the caller.
+//
+// The single-rank action caps each stream at maxExecOutput. A fan-out cannot:
+// one call visiting a thousand ranks has to divide a total allowance between
+// them, so :dumpStacks passes smaller buffers and the ceiling here stays a
+// per-stream invariant rather than a promise about a request.
+func (s *Server) runExecTo(ctx context.Context, sc *scoped, pod *corev1.Pod, container string, command []string,
+	stdout, stderr *syncBuffer) execResponse {
 	if container == "" && len(pod.Spec.Containers) > 0 {
 		container = pod.Spec.Containers[0].Name
 	}
 
-	stdout := newBoundedBuffer(maxExecOutput)
-	stderr := newBoundedBuffer(maxExecOutput)
 	runErr := s.streamExec(ctx, sc, pod, container, command,
 		remotecommand.StreamOptions{Stdout: stdout, Stderr: stderr})
 	resp := execResponse{
@@ -245,30 +255,17 @@ func (s *Server) sandboxPod(r *http.Request, sc *scoped, kind *kinds.Kind, claim
 // usable -- exec into a terminated container is a stream that immediately ends,
 // which reads like an empty result rather than like a refusal.
 func (s *Server) trainJobPod(r *http.Request, sc *scoped, kind *kinds.Kind, job, ns string, rank int32) (*corev1.Pod, error) {
+	workers, phase, err := s.trainJobWorkers(r.Context(), sc, kind, job, ns)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRank(job, workers, rank); err != nil {
+		return nil, err
+	}
 	cs, err := clientsetFor(sc.cfg)
 	if err != nil {
 		return nil, FromAPI(err)
 	}
-	res := sc.dyn.Resource(kinds.GVR(kind)).Namespace(ns)
-	obj, err := res.Get(r.Context(), job, metav1.GetOptions{})
-	if err != nil {
-		return nil, FromAPI(err)
-	}
-
-	// Workers is required, but a job that somehow carries a zero is read as
-	// one worker rather than as a job whose only rank is out of range.
-	workers, _ := nestedInt(obj.Object, "spec", "workers")
-	if workers < 1 {
-		workers = 1
-	}
-	// Both ends of the range in one check, because a negative rank is not a
-	// rank either, and this is the only place with the authority to say so.
-	if rank < 0 || int64(rank) >= workers {
-		return nil, &api.Error{Status: http.StatusBadRequest, Code: api.CodeBadRequest,
-			Message: fmt.Sprintf("TrainJob %s has %s; rank %d does not exist", job, pluralWorkers(workers), rank),
-			Hint:    fmt.Sprintf("ranks are 0-based and run from 0 to %d", workers-1)}
-	}
-	phase := nestedString(obj.Object, "status", "phase")
 
 	sel := strings.Join([]string{
 		labelTrainJob + "=" + job,
@@ -289,16 +286,58 @@ func (s *Server) trainJobPod(r *http.Request, sc *scoped, kind *kinds.Kind, job,
 			Message: fmt.Sprintf("rank %d of TrainJob %s is %s, not Running", rank, job, pods.Items[0].Status.Phase),
 			Hint:    "a rank can only be exec'd while its container is running; check `kpctl train get " + job + "`"}
 	}
-	hint := "the rank may not have started yet; `kpctl train get " + job + "` shows the phase"
+	return nil, &api.Error{Status: http.StatusNotFound, Code: "POD_NOT_FOUND",
+		Message: fmt.Sprintf("TrainJob %s has no pod for rank %d in %s", job, rank, ns),
+		Hint:    rankAbsentHint(job, phase)}
+}
+
+// trainJobWorkers reads the job and returns the two facts every rank-addressed
+// action needs before it can talk about a rank at all: how many there are, and
+// what the job is doing.
+//
+// Reading the job first is what makes the failures honest. The rank count turns
+// "a rank that cannot exist" into a refusal against the spec instead of a pod
+// that has not appeared, and the phase is what the no-pod answer is explained
+// with. Both the single-rank :exec and the :dumpStacks fan-out go through here
+// so the two cannot drift on either.
+func (s *Server) trainJobWorkers(ctx context.Context, sc *scoped, kind *kinds.Kind, job, ns string) (workers int64, phase string, err error) {
+	res := sc.dyn.Resource(kinds.GVR(kind)).Namespace(ns)
+	obj, err := res.Get(ctx, job, metav1.GetOptions{})
+	if err != nil {
+		return 0, "", FromAPI(err)
+	}
+	// Workers is required, but a job that somehow carries a zero is read as one
+	// worker rather than as a job whose only rank is out of range.
+	workers, _ = nestedInt(obj.Object, "spec", "workers")
+	if workers < 1 {
+		workers = 1
+	}
+	return workers, nestedString(obj.Object, "status", "phase"), nil
+}
+
+// checkRank refuses a rank the job does not have. Both ends of the range are
+// checked in one place, because a negative rank is not a rank either, and this
+// is the only place with the authority to say so.
+func checkRank(job string, workers int64, rank int32) error {
+	if rank < 0 || int64(rank) >= workers {
+		return &api.Error{Status: http.StatusBadRequest, Code: api.CodeBadRequest,
+			Message: fmt.Sprintf("TrainJob %s has %s; rank %d does not exist", job, pluralWorkers(workers), rank),
+			Hint:    fmt.Sprintf("ranks are 0-based and run from 0 to %d", workers-1)}
+	}
+	return nil
+}
+
+// rankAbsentHint explains a rank that has no running pod, in the job's own terms:
+// either the job is still on its way up, or it is over and there is nothing left
+// to reach. The same 404 means two different things depending on which.
+func rankAbsentHint(job, phase string) string {
 	switch phase {
 	case "", wellknown.PhasePending, wellknown.PhaseStarting, wellknown.PhaseRunning:
 		// The job is on its way up, or up without this rank: it is not there yet.
+		return "the rank may not have started yet; `kpctl train get " + job + "` shows the phase"
 	default:
-		hint = "TrainJob " + job + " is " + phase + ", so its ranks have no running container to exec into"
+		return "TrainJob " + job + " is " + phase + ", so its ranks have no running container to exec into"
 	}
-	return nil, &api.Error{Status: http.StatusNotFound, Code: "POD_NOT_FOUND",
-		Message: fmt.Sprintf("TrainJob %s has no pod for rank %d in %s", job, rank, ns),
-		Hint:    hint}
 }
 
 func pluralWorkers(n int64) string {

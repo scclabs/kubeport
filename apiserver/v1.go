@@ -172,11 +172,15 @@ func (s *Server) v1Collection(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// isStreamingAction reports whether the path tail addresses an action whose
-// body or response must not be buffered through the JSON idempotency cache.
+// isStreamingAction reports whether the path tail addresses an action that the
+// JSON idempotency cache must keep its hands off: :upload and :exec stream
+// bytes in or out, and :dumpStacks answers with what the cluster is doing *now*,
+// which a 24-hour replay of yesterday's hang would misreport.
 func isStreamingAction(tail string) bool {
 	tail = strings.Trim(tail, "/")
-	return strings.HasSuffix(tail, ":upload") || strings.HasSuffix(tail, ":exec")
+	return strings.HasSuffix(tail, ":upload") ||
+		strings.HasSuffix(tail, ":exec") ||
+		strings.HasSuffix(tail, ":dumpStacks")
 }
 
 // responseCapture buffers a small JSON handler response without pulling

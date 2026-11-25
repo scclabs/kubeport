@@ -111,7 +111,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-08** | 自定义任务 | 训练硬件故障自动剔除疑似坏节点并续训 | ✅ **L1 原生直供** | `TrainJob` 控制器已完整实现 `maxRetries` + `status.suspectedBadNodes` + `ExcludeNodesAffinity` 自动重调度续训 |
 | **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` 失败策略 + `spec.maxParallelism` 成员滑窗 + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现 |
 | **A-10** | 自定义任务 | 交换机/机架拓扑感知调度（`MLP_RACK_TOPO_FILE`） | 🔴 **L1 暂未提供** | Layer 1 尚未集成网络拓扑感知插件（如 Volcano NetworkTopology / TAS），无法自动注入机架拓扑文件 |
-| **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | Layer 1 尚无托管 TensorBoard Sidecar/CRD，且 `kp-apiserver` 未实现 `:dumpStacks`（`py-spy` 并发堆栈采集）动作；rank 级 `POST .../trainjobs/{name}:exec` 已提供（单 rank 执行一条命令），缺的是「一次调用并发采集全部 rank 并聚类」这一步 |
+| **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | **这一行的剩余缺口只剩托管 TensorBoard**（Layer 1 尚无 Sidecar/CRD）。Hang 进程栈抓取已提供：`POST .../trainjobs/{name}:dumpStacks` 一次调用并发采集全部 rank 的 `py-spy` 栈（有界并发 + 逐 rank 超时，部分 rank 取不到栈时仍返回 200）并按调用栈聚类分组，rank 级 `POST .../trainjobs/{name}:exec` 对单个 rank 执行任意命令；采样需要镜像自带 `py-spy`，缺失时逐 rank 报错说明而非静默换用其它工具 |
 | **A-12** | 在线服务 | 单机与多机分布式大参数推理部署（LWS） | ✅ **L1 原生直供** | `InferService` CRD 原生支持单机 Deployment 与多机 `LeaderWorkerSet`（`distributed.workers/parallelism/TP/PP/rdma`） |
 | **A-13** | 在线服务 | 手动扩缩容（含缩至 0）、优雅退出与滚动升级 | ✅ **L1 原生直供** | 支持 `POST .../inferservices/{id}:scale`（支持 `replicas=0`）、`:pause`/`:unpause`、`:rollout` 与 `RollingUpdate`（`maxUnavailable` / `drainSeconds`） |
 | **A-14** | 在线服务 | 金丝雀按比例切流 / 弹性伸缩（HPA/KEDA）/ 定时启停 | 🟡 **L1 定时已实现 · 其余预留** | L1 `InferService` 控制器已内置 `Schedule` 5 段 Cron 定时缩零（`inferpack.ShouldScaleDown`）；`Canary` 双后端切流、`Autoscaling` 指标采集（除 `replicas==0` 恢复读 `minReplicas` 外）与 `ManualBatch` 仍为 `types.go` 预留字段 |
@@ -150,7 +150,8 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 - **单任务（`TrainJob`）**：支持 `PyTorch DDP`、`Torchrun`、`MPI`、`Ray`；支持绑定 `resourcePool` + `queue`、开启 IB/RoCE `rdma`、配置 `checkpoint` 与 `maxRetries`；内置「模拟硬件故障自愈」演示按钮，还原 L1 控制器写入 `status.suspectedBadNodes` 并通过 `ExcludeNodesAffinity` 自动全组重启续训的真实行为；
 - **超参实验组（`TrainJobGroup`）**：支持 `Sequential` / `Parallel` 失败策略、`spec.maxParallelism` 成员滑窗并发与 `spec.sweep` 笛卡尔积展开；
 - **集群压测（`BenchmarkSuite`）**：支持 `all-reduce`、`nccl-test`、`llama-pretrain`、`resnet`、`custom` 顺序递增阶梯压测（诚实标注不支持自动二分查找 `:bisect`）；
-- **缺口透明提示**：交换机拓扑感知（`MLP_RACK_TOPO_FILE`）、托管 TensorBoard、Hang 进程栈一键采集（`:dumpStacks`）均标注 🔴 L1 暂未提供，避免虚假承诺。
+- **已补齐的能力**：Hang 进程栈一键采集已提供（`POST .../trainjobs/{name}:dumpStacks` 并发采集 + 聚类，rank 级 `:exec` 单 rank 执行命令）；
+- **缺口透明提示**：交换机拓扑感知（`MLP_RACK_TOPO_FILE`）与托管 TensorBoard 仍标注 🔴 L1 暂未提供，避免虚假承诺。
 
 ### 4.4 在线服务与批量推理（InferService）
 - **在线服务（`InferService`）**：支持单机多卡与跨机 `LeaderWorkerSet`（配置 `workers` / `TP` / `PP` / `rdma`）；支持手动扩缩容至 `0`（`:scale`）、发布门控暂停/恢复（`:pause`/`:unpause`）、滚动升级（`:rollout`，支持 `maxUnavailable` 与优雅退出 `drainSeconds`）；
@@ -236,7 +237,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- | :--- |
 | **P0** | 在线服务 | 落地 `InferService` 的 `Canary` 双 Service 权重切流、`Autoscaling`（HPA/KEDA）与 `Schedule` 定时启停控制器 | **Layer 1** (`modules/infer`) | 激活已有 CRD Schema，打通推理灰度发布与潮汐降本闭环 |
 | **P0** | 开发机 | 实现 `DevBox` 公网/网关自动路由回填（`status.accessURLs` 覆盖 WebIDE/SSH/extraPorts）与按需开放 `CloudDisk` 挂载 | **Layer 1** (`modules/devbox`) | 消除开发机远程接入与个人块盘挂载的最后一公里断点 |
-| **P1** | 自定义任务 | 引入交换机/机架网络拓扑感知调度（注入 `MLP_RACK_TOPO_FILE`）与分布式 Hang 进程栈一键抓取（`:dumpStacks`） | **Layer 1** (`modules/train` + `apiserver`) | 显著提升千卡级大模型训练通信带宽与排障效率 |
+| **P1** | 自定义任务 | 引入交换机/机架网络拓扑感知调度（注入 `MLP_RACK_TOPO_FILE`）与分布式 Hang 进程栈一键抓取（`:dumpStacks`） | **Layer 1** (`modules/train` + `apiserver`) | 显著提升千卡级大模型训练通信带宽与排障效率；其中 `:dumpStacks` 已随当前 `kp-apiserver` 落地（见 A-11），拓扑感知调度仍待提供 |
 | **P1** | 资源组管理 | 新增集群级 `NodeDoctor` 疑似故障节点上报、健康巡检与一键 Cordon/Uncordon API | **Layer 1** (`modules/workspace` + `apiserver`) | 从单任务级坏节点规避升级为集群级主动容错治理 |
 | **P1** | 镜像与队列 | 将 `ImageRepository.spec.retentionDays`/`public` 同步至 Harbor API；将 `Queue.spec.priorityClass` 投影至 Kueue `ClusterQueue` | **Layer 1** (`modules/image`, `modules/workspace`) | 闭合已有 Schema 与底层控制器的最后差异 |
 | **P2** | 批量推理与可观测 | 新增 `BatchInferJob` 离线批量推理 CRD、托管 TensorBoard 组件与在线服务 Profiling Timeline；扩展 `kp-fileagent` 支持 `mkdir`/`rm`/`mv` | **Layer 1** + **Layer 3** | 完整对齐火山引擎 MLP 全链路高级特性 |

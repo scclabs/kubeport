@@ -82,7 +82,7 @@ $ kpctl --workspace team-nlp train logs llama3-70b-pretrain --tail 500
 $ kpctl --workspace team-nlp train stop llama3-70b-pretrain
 ```
 
-### 3.1 进入某个 rank 排查（`kpctl train exec`）
+### 3.1 排查卡住的作业（`kpctl train exec` / `kpctl train dumpstacks`）
 
 作业卡住时日志往往帮不上忙：128 个 rank 的集合通信一 Hang，每个 Pod 上都是同样的安静。`train exec` 把一条命令送进**指定 rank** 的容器，返回 stdout / stderr / 退出码的 JSON，于是「哪个 rank 卡在哪」有了回答：
 
@@ -105,6 +105,27 @@ $ kpctl --workspace team-nlp train exec llama3-70b-pretrain --rank 3 -- ib_write
 - **rank 越界 / 未就绪 / 作业已结束的回答是不同的**：超出 `spec.workers` 是 400（这个 rank 不存在），Pod 在但没 Running 是 409，作业还没起来或已经结束是 404 并在提示里说明原因。
 - **命令自身的失败不是调用失败**：远端 `exitCode` 非 0 时 HTTP 仍是 200，退出码在结果里；每路输出超过 4 MiB 会被截断并把 `truncated` 置真。
 - 权限上没有任何放宽：`:exec` 以你的工作区身份执行，需要 `pods/exec`（工作区 `MEMBER` 及以上按策略已获授权）。
+
+一次进一个 rank 能回答「rank 7 卡在哪」，但回答不了「谁在等谁」。整组一起看要用 `train dumpstacks`：它一次调用取回**每个** rank 的栈，并把栈相同的 rank 折叠成一组 —— 128 rank 的 Hang 于是退化成一两个组加几个落单的 rank：
+
+```console
+# 默认用 py-spy 采样每个 rank，按调用栈把 rank 分组
+$ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain
+
+# 只看几个 rank，每 rank 最多等 20s
+$ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain --ranks 0,7,63 --timeout 20s
+
+# 镜像里没有 py-spy 时自带采样器：命令在每个 rank 里执行，stdout 就是栈
+$ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain -- \
+    sh -c 'gdb -p 1 -batch -ex "thread apply all bt"'
+```
+
+四点要知道：
+
+- **默认采样器是 py-spy，镜像里没有它就会直说**：每个 rank 会以「命令以 127 退出」的形式报告缺少 py-spy，服务端不会替你换一个工具 —— 静默替换会让人以为「栈本来就长这样」。自带采样器用 `-- CMD...`。
+- **分组是服务端做的**：组内是栈相同的 rank，组按规模从小到大排列，因为集合通信 Hang 里少数派通常就是大家等的那个；每个组的栈取组内最小 rank 的原文，不做改写。`--output json` 给出完整文档（`groups` 与逐 rank 的 `ranks`），终端默认渲染成人读的分组视图。
+- **部分 rank 取不到栈不影响其余结果**：某个 rank 超时或命令失败时，它的那一行 `error` 会说明原因，HTTP 仍是 200 —— Hang 的现场本来就可能有一部分 rank 联系不上。默认每 rank 15s，`--timeout` 可调（上限 5m）；并发有上界，`--ranks` 只采指定 rank。
+- **`spec.workers` 超过 1024 的作业要显式 `--ranks`**：一次调用不为千级 rank 各自留缓冲，服务端会直接拒绝并让你点名要哪些 rank。
 
 ## 4. 超参网格搜索实验组（`TrainJobGroup`）
 

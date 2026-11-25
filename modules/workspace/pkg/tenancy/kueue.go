@@ -118,11 +118,27 @@ func ClusterQueueName(namespace, name string) string {
 	return namespace + "-" + name
 }
 
+// uncappedResources are the non-GPU resources every ClusterQueue covers so
+// that workloads requesting them are not rejected as uncovered by Kueue.
+//
+// Kueue has no "unlimited" quota, so each value is a ceiling far above any
+// real node capacity. Kueue admission only gates GPUs (the scarce resource
+// fair-sharing is about); actual CPU, memory and storage are enforced by
+// kube-scheduler against node allocatable.
+var uncappedResources = []struct {
+	name  string
+	quota string
+}{
+	{"cpu", "1000000"},
+	{"memory", "1Ei"},
+	{"ephemeral-storage", "1Ei"},
+}
+
 // ClusterQueue projects a Queue onto a Kueue ClusterQueue.
 //
 // The nominal quota is expressed in GPUs because every kubeport pool is
-// GPU-shaped; CPU and memory follow from the flavor table, and Kueue only
-// needs the scarce resource to make fair-sharing decisions correct.
+// GPU-shaped. CPU, memory and ephemeral storage are covered with uncapped
+// quotas (see uncappedResources), so Kueue does not gate them.
 func ClusterQueue(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, queueName, flavor string) *unstructured.Unstructured {
 	return ClusterQueueWithCohort(gvk, q, queueName, flavor, "", "")
 }
@@ -141,6 +157,12 @@ func ClusterQueueWithCohort(gvk schema.GroupVersionKind, q *workspacev1alpha1.Qu
 	}
 	if q.Spec.BorrowLimit > 0 {
 		quota["borrowingLimit"] = int64(q.Spec.BorrowLimit)
+	}
+	covered := []any{kubeutil.ResourceNVIDIA}
+	resources := []any{quota}
+	for _, u := range uncappedResources {
+		covered = append(covered, u.name)
+		resources = append(resources, map[string]any{"name": u.name, "nominalQuota": u.quota})
 	}
 
 	labels := map[string]string{
@@ -164,8 +186,8 @@ func ClusterQueueWithCohort(gvk schema.GroupVersionKind, q *workspacev1alpha1.Qu
 			"matchLabels": map[string]any{wellknown.LabelWorkspace: q.Spec.Workspace},
 		},
 		"resourceGroups": []any{map[string]any{
-			"coveredResources": []any{kubeutil.ResourceNVIDIA},
-			"flavors":          []any{map[string]any{"name": flavor, "resources": []any{quota}}},
+			"coveredResources": covered,
+			"flavors":          []any{map[string]any{"name": flavor, "resources": resources}},
 		}},
 		"queueingStrategy": "BestEffortFIFO",
 		"preemption": map[string]any{

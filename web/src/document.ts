@@ -50,6 +50,8 @@ export function pageTitle(route: Route): string {
       return "Users · kubeport";
     case "pricing":
       return "Instance Specs & Pricing · kubeport";
+    case "billing":
+      return `${route.workspace ? `${route.workspace} · ` : ""}Wallet & Resource Groups · kubeport`;
     case "settings":
       return "Settings · kubeport";
     case "metering":

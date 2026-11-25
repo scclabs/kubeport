@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -122,7 +123,10 @@ type Server struct {
 
 	// localCfg is the cloned base REST config; every user request layers
 	// Impersonate-User/Group on top of a copy.
-	localCfg       *rest.Config
+	localCfg *rest.Config
+	// localDyn overrides the dynamic client built from localCfg. Tests use it
+	// to point the non-impersonated control-plane reads and writes at a fake.
+	localDyn       dynamic.Interface
 	transportMu    sync.Mutex
 	localTR        http.RoundTripper
 	localVerMu     sync.RWMutex

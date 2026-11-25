@@ -131,6 +131,7 @@ const MESSAGES = {
   "nav.workspaces": { zh: "工作空间", en: "Workspaces" },
   "nav.resourcepools": { zh: "资源组", en: "Resource Groups" },
   "nav.pricing": { zh: "实例规格与定价", en: "Instance Specs & Pricing" },
+  "nav.billing": { zh: "钱包与资源组", en: "Wallet & Resource Groups" },
   "nav.metering": { zh: "用量统计", en: "Usage Statistics" },
   "nav.globalConfig": { zh: "全局配置", en: "Global Config" },
   "nav.adminSection": { zh: "管理", en: "Management" },

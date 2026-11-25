@@ -11,7 +11,7 @@
  */
 
 export interface Route {
-  view: "overview" | "resource" | "users" | "workspace" | "metering" | "pricing" | "settings";
+  view: "overview" | "resource" | "users" | "workspace" | "metering" | "pricing" | "billing" | "settings";
   workspace?: string;
   tab?: string;
   inspect?: string;
@@ -38,15 +38,19 @@ export function parseRoute(hash: string): Route {
         ? { view: "workspace", workspace: decodeURIComponent(second) }
         : { view: "workspace" };
     case "metering":
-    case "billing":
       if (second === "pricing") {
         return { view: "pricing" };
+      }
+      if (second === "billing") {
+        return { view: "billing", workspace: scoped };
       }
       return {
         view: "metering",
         tab: second ? decodeURIComponent(second) : undefined,
         workspace: scoped,
       };
+    case "billing":
+      return { view: "billing", workspace: scoped };
     case "pricing":
       return { view: "pricing" };
     case "settings":
@@ -79,6 +83,8 @@ export function href(route: Route): string {
       return (route.tab ? `#/metering/${encodeURIComponent(route.tab)}` : "#/metering") + scope;
     case "pricing":
       return "#/pricing";
+    case "billing":
+      return "#/billing" + scope;
     case "settings":
       return "#/settings";
     default:

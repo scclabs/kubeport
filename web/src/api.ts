@@ -994,3 +994,207 @@ export function describe(err: unknown): { message: string; hint?: string; code: 
   }
   return { message: String(err), code: "UNKNOWN" };
 }
+
+/* ------------------------------------------------------------------ *
+ * Billing: prepaid wallets and paid resource-group orders.
+ *
+ * Two authorities meet here and the console mirrors the server split:
+ * platform administrators fund a wallet, workspace owners/administrators
+ * spend from the workspace wallet, and a member may spend their own.
+ * ------------------------------------------------------------------ */
+
+/** Money is always an exact decimal string, never a JS number. */
+export type Money = string;
+
+export interface WalletCondition {
+  type: string;
+  status: string;
+  reason?: string;
+  message?: string;
+}
+
+export interface WorkspaceWallet {
+  apiVersion?: string;
+  kind?: string;
+  metadata: { name: string; [k: string]: unknown };
+  spec: {
+    workspace: string;
+    owner?: string;
+    currency?: string;
+    balance?: Money;
+    lowBalanceThreshold?: Money;
+    purchaseLimit?: Money;
+    suspended?: boolean;
+  };
+  status?: {
+    balance?: Money;
+    available?: Money;
+    totalCredited?: Money;
+    totalDebited?: Money;
+    phase?: string;
+    lastTransaction?: string;
+    lastTransactionAt?: string;
+    conditions?: WalletCondition[];
+  };
+}
+
+export interface WalletTransaction {
+  apiVersion?: string;
+  kind?: string;
+  metadata: { name: string; creationTimestamp?: string; [k: string]: unknown };
+  spec: {
+    wallet: string;
+    workspace: string;
+    owner?: string;
+    type: "credit" | "debit" | "refund";
+    amount: Money;
+    currency?: string;
+    balanceBefore?: Money;
+    balanceAfter?: Money;
+    entryID?: string;
+    reason?: string;
+    operator?: string;
+    orderRef?: string;
+  };
+}
+
+export interface PoolOrderQuote {
+  currency: string;
+  metric: string;
+  unitPrice: Money;
+  unitsPerNode: string;
+  hoursPerDay: number;
+  durationDays: number;
+  nodeCount: number;
+  totalPrice: Money;
+  totalHours?: number;
+}
+
+export interface ResourcePoolOrder {
+  apiVersion?: string;
+  kind?: string;
+  metadata: { name: string; creationTimestamp?: string; [k: string]: unknown };
+  spec: {
+    workspace: string;
+    displayName?: string;
+    instanceType: string;
+    nodeCount: number;
+    durationDays: number;
+    payer?: "workspace" | "member";
+    payerName?: string;
+    requestedBy?: string;
+    note?: string;
+    cancelRequested?: boolean;
+    quote?: PoolOrderQuote;
+  };
+  status?: {
+    phase?: string;
+    reason?: string;
+    message?: string;
+    resourcePool?: string;
+    wallet?: string;
+    nodes?: string[];
+    startedAt?: string;
+    expiresAt?: string;
+    chargedAmount?: Money;
+    refundedAmount?: Money;
+    conditions?: WalletCondition[];
+  };
+}
+
+export interface PoolOrderRequest {
+  instanceType: string;
+  nodeCount: number;
+  durationDays: number;
+  payer?: "workspace" | "member";
+  payerName?: string;
+  displayName?: string;
+  note?: string;
+}
+
+export interface PoolOrderQuoteResponse {
+  quote: PoolOrderQuote;
+  currency: string;
+  wallet: string;
+  balance: Money;
+  sufficient: boolean;
+  purchaseLimit?: Money;
+  suspended?: boolean;
+}
+
+/** billingPath builds /v1/workspaces/{ws}/{collection}[:action][/{name}[:action]]. */
+function billingPath(workspace: string, collection: string, name?: string, action?: string): string {
+  const base = `/v1/workspaces/${encodeURIComponent(workspace)}/${collection}`;
+  if (!name) {
+    return action ? `${base}:${action}` : base;
+  }
+  return `${base}/${encodeURIComponent(name)}${action ? `:${action}` : ""}`;
+}
+
+/** getWorkspaceWallet reads one wallet; omit member for the workspace wallet. */
+export function getWorkspaceWallet(workspace: string, member?: string): Promise<WorkspaceWallet> {
+  return request<WorkspaceWallet>(billingPath(workspace, "wallets", member), workspace);
+}
+
+/** listWallets returns the wallets this caller may see in the workspace. */
+export function listWallets(workspace: string): Promise<ListResponse<WorkspaceWallet>> {
+  return request<ListResponse<WorkspaceWallet>>(billingPath(workspace, "wallets"), workspace);
+}
+
+/** listWalletTransactions returns the append-only ledger, newest first. */
+export function listWalletTransactions(workspace: string): Promise<ListResponse<WalletTransaction>> {
+  return request<ListResponse<WalletTransaction>>(billingPath(workspace, "walletTransactions"), workspace);
+}
+
+/**
+ * mutateWallet credits, debits or sets a balance. Platform administrators only;
+ * the server rejects anyone else with 403.
+ */
+export function mutateWallet(
+  workspace: string,
+  action: "credit" | "debit" | "set",
+  body: { amount: Money; reason?: string; member?: string },
+  idempotencyKey?: string,
+): Promise<{ wallet: WorkspaceWallet; transaction?: WalletTransaction; changed?: boolean }> {
+  return requestJSON(billingPath(workspace, "wallet", undefined, action), workspace, {
+    method: "POST",
+    body,
+    idempotencyKey,
+  });
+}
+
+/** quotePoolOrder prices a purchase and reports whether the wallet can pay. */
+export function quotePoolOrder(
+  workspace: string,
+  req: PoolOrderRequest,
+): Promise<PoolOrderQuoteResponse> {
+  return requestJSON(billingPath(workspace, "resourcePoolOrders", undefined, "quote"), workspace, {
+    method: "POST",
+    body: req,
+  });
+}
+
+/** createPoolOrder places the purchase; the server debits and creates the order. */
+export function createPoolOrder(
+  workspace: string,
+  req: PoolOrderRequest,
+  idempotencyKey?: string,
+): Promise<{ order: ResourcePoolOrder; wallet?: WorkspaceWallet }> {
+  return requestJSON(billingPath(workspace, "resourcePoolOrders"), workspace, {
+    method: "POST",
+    body: req,
+    idempotencyKey,
+  });
+}
+
+export function listPoolOrders(workspace: string): Promise<ListResponse<ResourcePoolOrder>> {
+  return request<ListResponse<ResourcePoolOrder>>(billingPath(workspace, "resourcePoolOrders"), workspace);
+}
+
+export function cancelPoolOrder(workspace: string, name: string): Promise<ResourcePoolOrder> {
+  return requestJSON<ResourcePoolOrder>(
+    billingPath(workspace, "resourcePoolOrders", name, "cancel"),
+    workspace,
+    { method: "POST" },
+  );
+}

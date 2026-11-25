@@ -29,6 +29,12 @@ export interface RoleCapabilities {
   canManageUsers: boolean;
   /** Platform Admin: configure per-spec pricing rules for usage statistics. */
   canManagePricing: boolean;
+  /**
+   * Platform Admin: fund or adjust a workspace or member wallet balance.
+   * Spending from a funded wallet is a separate right: workspace owners and
+   * admins spend the workspace wallet, any member spends their own.
+   */
+  canFundWallets: boolean;
   /** Platform Admin: mutate cluster-scoped infrastructure CRDs (pools, flavors, gateways, etc.). */
   canManageClusterInfra: boolean;
   /** Platform Admin: may select "All workspaces" unscoped views. */
@@ -56,6 +62,7 @@ export function getRoleCapabilities(whoami?: Whoami): RoleCapabilities {
     canManageWorkspaces: isPlatformAdmin,
     canManageUsers: isPlatformAdmin,
     canManagePricing: isPlatformAdmin,
+    canFundWallets: isPlatformAdmin,
     canManageClusterInfra: isPlatformAdmin,
     canViewAllScopes: isPlatformAdmin,
   };

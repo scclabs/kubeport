@@ -428,4 +428,8 @@ var SpecTypes = map[string]string{
 	"sshroute":            "SSHRouteSpec",
 	"trainjobgroup":       "TrainJobGroupSpec",
 	"usagerecord":         "UsageRecordSpec",
+
+	"workspacewallet":   "WorkspaceWalletSpec",
+	"wallettransaction": "WalletTransactionSpec",
+	"resourcepoolorder": "ResourcePoolOrderSpec",
 }

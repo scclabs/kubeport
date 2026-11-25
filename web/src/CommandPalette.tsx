@@ -151,6 +151,18 @@ export function CommandPalette({
       });
     }
     out.push({
+      id: "nav:billing",
+      section: t("palette.secNavigate"),
+      title: t("nav.billing"),
+      subtitle:
+        locale === "zh"
+          ? "空间钱包余额、账目流水，以及按小时付费购买资源组"
+          : "Workspace wallet balance, ledger entries, and hourly-paid resource groups",
+      keywords: "billing wallet balance credit debit order resource pool 钱包 余额 充值 购买 资源组 账单",
+      visualId: "billing",
+      run: () => navigate({ view: "billing", workspace: scopedWs }),
+    });
+    out.push({
       id: "nav:settings",
       section: t("palette.secNavigate"),
       title: t("settings.title"),

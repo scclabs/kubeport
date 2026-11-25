@@ -410,6 +410,51 @@ var moreCatalog = map[string]SchemaEntry{
 			"preemptible":     {Type: "boolean", Note: "runs each ladder step as an opportunistic Spot workload"},
 		},
 	},
+	"workspacewallet": {
+		Kind: "WorkspaceWallet", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"workspace":           {Type: "string", Required: true, Note: "owning Workspace; the wallet object shares its name"},
+			"owner":               {Type: "string", Note: "WorkspaceMember.Name for a member wallet; empty for the workspace wallet"},
+			"currency":            {Type: "string", Note: "ISO-4217 code, defaults to CNY"},
+			"balance":             {Type: "string", Note: "prepaid balance as an exact decimal; platform administrators only"},
+			"lowBalanceThreshold": {Type: "string", Note: "raises LowBalance below this amount; empty disables"},
+			"purchaseLimit":       {Type: "string", Note: "caps one ResourcePoolOrder charged to this wallet; empty disables"},
+			"suspended":           {Type: "boolean", Note: "blocks new purchases without changing the balance"},
+		},
+	},
+	"wallettransaction": {
+		Kind: "WalletTransaction", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"wallet":        {Type: "string", Required: true, Note: "WorkspaceWallet object name"},
+			"workspace":     {Type: "string", Required: true},
+			"owner":         {Type: "string", Note: "mirrors WorkspaceWallet.spec.owner"},
+			"type":          {Type: "string", Required: true, Enum: []string{"credit", "debit", "refund"}},
+			"amount":        {Type: "string", Required: true, Note: "positive decimal amount"},
+			"currency":      {Type: "string"},
+			"balanceBefore": {Type: "string"},
+			"balanceAfter":  {Type: "string"},
+			"entryID":       {Type: "string", Note: "idempotency identity; replaying the same entry is a no-op"},
+			"reason":        {Type: "string"},
+			"operator":      {Type: "string", Note: "principal that requested the entry, or system"},
+			"orderRef":      {Type: "string", Note: "ResourcePoolOrder this entry belongs to"},
+		},
+	},
+	"resourcepoolorder": {
+		Kind: "ResourcePoolOrder", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
+		Spec: map[string]FieldDoc{
+			"workspace":       {Type: "string", Required: true, Note: "workspace that will own the reserved pool"},
+			"displayName":     {Type: "string"},
+			"instanceType":    {Type: "string", Required: true, Note: "whole-node flavor (spec.isResourceSpec=true) with a referencePrice"},
+			"nodeCount":       {Type: "integer", Required: true, Note: "1-64 whole nodes"},
+			"durationDays":    {Type: "integer", Required: true, Note: "1-365 days"},
+			"payer":           {Type: "string", Enum: []string{"workspace", "member"}, Note: "wallet charged; defaults to workspace"},
+			"payerName":       {Type: "string", Note: "WorkspaceMember.Name when payer is member"},
+			"requestedBy":     {Type: "string"},
+			"note":            {Type: "string"},
+			"cancelRequested": {Type: "boolean", Note: "asks the controller to release and refund"},
+			"quote":           {Type: "object", Note: "frozen price breakdown; set by the API server, never by the buyer"},
+		},
+	},
 }
 
 func init() {

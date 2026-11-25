@@ -22,7 +22,10 @@ import (
 )
 
 // Kinds reconciled by this module, in registration order.
-var Kinds = []string{"Workspace", "ResourcePool", "Queue", "InstanceType", "SSHKey"}
+var Kinds = []string{
+	"Workspace", "ResourcePool", "Queue", "InstanceType", "SSHKey",
+	"WorkspaceWallet", "WalletTransaction", "ResourcePoolOrder",
+}
 
 // Register installs the workspace controllers on mgr.
 //
@@ -47,6 +50,12 @@ func Register(mgr ctrl.Manager) error {
 	}
 	if err := (&SSHKeyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("sshkey controller: %w", err)
+	}
+	if err := (&WalletReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("workspace wallet controller: %w", err)
+	}
+	if err := (&ResourcePoolOrderReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("resource pool order controller: %w", err)
 	}
 	return nil
 }

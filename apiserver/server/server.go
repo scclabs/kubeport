@@ -272,6 +272,12 @@ func (s *Server) router() http.Handler {
 		r.Get("/inventory", rt.Inventory)
 
 		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
+		// Workspace-scoped collections (wallets, pool orders, and kinds) on the
+		// legacy REST group too, so the console has one path shape.
+		if rt.V1WorkspaceCollection != nil {
+			r.HandleFunc("/workspaces/{workspace}/{collection}", rt.V1WorkspaceCollection)
+			r.HandleFunc("/workspaces/{workspace}/{collection}/*", rt.V1WorkspaceCollection)
+		}
 
 		// Volume file transfer. Named before /{kind} so "volumes" is not
 		// mistaken for a kind, and spelled as a sub-path because the action

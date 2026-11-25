@@ -251,6 +251,8 @@ func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 			}
 			cp := *p
 			cp.Groups = deriveUserGroups(rec.Role, rec.Groups)
+			// Managed user workspace access is governed solely by live Workspace.spec.members.
+			cp.Workspaces = nil
 			p = &cp
 		}
 	}

@@ -401,8 +401,8 @@ export function ResourcePoolCreatePage({
                     </h3>
                     <p className="ve-create-section-sub">
                       {zh
-                        ? "资源组用于纳管整机节点，默认展示「用量与定价」中标记为「资源规格」的整机最大规格。"
-                        : "Resource groups govern whole-node capacity. Whole-node ResourceSpecs from Usage & Pricing are highlighted below."}
+                        ? "资源组用于纳管整机节点，默认展示「资源 → 实例规格与定价」中标记为「资源规格」的整机最大规格。"
+                        : "Resource groups govern whole-node capacity. Whole-node ResourceSpecs from Resources → Instance Specs & Pricing are highlighted below."}
                     </p>
                   </div>
                   {resourceSpecs.length > 0 && specs.length > resourceSpecs.length ? (
@@ -463,8 +463,8 @@ export function ResourcePoolCreatePage({
                     ) : (
                       <div className="ve-empty-inline">
                         {zh
-                          ? "当前集群暂无已探测的资源规格，可前往「管理 → 用量与定价」一键探测硬件，或在下方手动输入规格名。"
-                          : "No probed ResourceSpecs yet. Probe hardware under Usage & Pricing or add a spec name below."}
+                          ? "当前集群暂无已探测的资源规格，可前往「资源 → 实例规格与定价」查看或手动添加规格名。"
+                          : "No probed ResourceSpecs yet. Manage specs under Resources → Instance Specs & Pricing or add a spec name below."}
                       </div>
                     )}
 

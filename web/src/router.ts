@@ -11,7 +11,7 @@
  */
 
 export interface Route {
-  view: "overview" | "resource" | "users" | "workspace" | "metering" | "settings";
+  view: "overview" | "resource" | "users" | "workspace" | "metering" | "pricing" | "settings";
   workspace?: string;
   tab?: string;
   inspect?: string;
@@ -32,20 +32,23 @@ export function parseRoute(hash: string): Route {
     case "overview":
       return { view: "overview", workspace: scoped };
     case "users":
-      return { view: "users", workspace: scoped };
+      return { view: "users" };
     case "workspaces":
       return second
         ? { view: "workspace", workspace: decodeURIComponent(second) }
         : { view: "workspace" };
     case "metering":
     case "billing":
+      if (second === "pricing") {
+        return { view: "pricing" };
+      }
       return {
         view: "metering",
         tab: second ? decodeURIComponent(second) : undefined,
         workspace: scoped,
       };
     case "pricing":
-      return { view: "metering", tab: "pricing", workspace: scoped };
+      return { view: "pricing" };
     case "settings":
       return { view: "settings" };
     default:
@@ -69,11 +72,13 @@ export function href(route: Route): string {
       return `#/${encodeURIComponent(route.tab ?? "devboxes")}${qs ? `?${qs}` : ""}`;
     }
     case "users":
-      return "#/users" + scope;
+      return "#/users";
     case "workspace":
       return route.workspace ? `#/workspaces/${encodeURIComponent(route.workspace)}` : "#/workspaces";
     case "metering":
       return (route.tab ? `#/metering/${encodeURIComponent(route.tab)}` : "#/metering") + scope;
+    case "pricing":
+      return "#/pricing";
     case "settings":
       return "#/settings";
     default:

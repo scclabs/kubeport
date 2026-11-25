@@ -30,8 +30,28 @@ import (
 )
 
 func TestUserManagementRBACAndLiveLogin(t *testing.T) {
-	k8s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	k8s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/workspaces" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "workspace.scclabs.dev/v1alpha1",
+				"kind":       "WorkspaceList",
+				"items": []map[string]any{
+					{
+						"apiVersion": "workspace.scclabs.dev/v1alpha1",
+						"kind":       "Workspace",
+						"metadata":   map[string]any{"name": "acme-ml"},
+						"spec": map[string]any{
+							"displayName": "Acme ML",
+							"members": []map[string]any{
+								{"name": "carol", "role": "member"},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
 	}))
 	defer k8s.Close()
@@ -78,7 +98,7 @@ func TestUserManagementRBACAndLiveLogin(t *testing.T) {
 	if c1.Code != http.StatusCreated || strings.Contains(c1.Body.String(), "passwordHash") || strings.Contains(c1.Body.String(), "alice-password-1") {
 		t.Fatalf("create alice = %d %s", c1.Code, c1.Body.String())
 	}
-	c2 := do(http.MethodPost, "/v1/users", adminTok, `{"username":"carol","displayName":"Carol Dev","role":"user","workspaces":["acme-ml"],"password":"carol-password-1"}`)
+	c2 := do(http.MethodPost, "/v1/users", adminTok, `{"username":"carol","displayName":"Carol Dev","role":"user","password":"carol-password-1"}`)
 	if c2.Code != http.StatusCreated || !strings.Contains(c2.Body.String(), `"acme-ml"`) {
 		t.Fatalf("create carol = %d %s", c2.Code, c2.Body.String())
 	}
@@ -108,13 +128,17 @@ func TestUserManagementRBACAndLiveLogin(t *testing.T) {
 		t.Fatalf("alice whoami = %d %s", who.Code, who.Body.String())
 	}
 
-	// Filtering by workspace returns Carol but not Alice.
+	// Filtering by workspace returns Carol (with live Workspace.spec.members role) but not Alice.
 	listWS := do(http.MethodGet, "/v1/users?workspace=acme-ml", aliceTok, "")
-	if listWS.Code != http.StatusOK || !strings.Contains(listWS.Body.String(), `"carol"`) || strings.Contains(listWS.Body.String(), `"alice"`) {
+	if listWS.Code != http.StatusOK ||
+		!strings.Contains(listWS.Body.String(), `"carol"`) ||
+		!strings.Contains(listWS.Body.String(), `"workspaceRoles":{"acme-ml":"member"}`) ||
+		strings.Contains(listWS.Body.String(), `"alice"`) {
 		t.Fatalf("GET /v1/users?workspace=acme-ml = %d %s", listWS.Code, listWS.Body.String())
 	}
 
-	// Carol logs in as a regular workspace-scoped user and gets 403 on /v1/users and Workspace apply.
+	// Carol logs in as a regular workspace-scoped user, receives acme-ml from Workspace.spec.members,
+	// and gets 403 on /v1/users and Workspace apply.
 	carolLogin := do(http.MethodPost, "/v1/auth/login", "", `{"user":"carol","password":"carol-password-1"}`)
 	if carolLogin.Code != http.StatusOK {
 		t.Fatalf("carol login = %d %s", carolLogin.Code, carolLogin.Body.String())
@@ -123,6 +147,10 @@ func TestUserManagementRBACAndLiveLogin(t *testing.T) {
 		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(carolLogin.Body.Bytes(), &carolOut)
+	carolWho := do(http.MethodGet, "/v1/whoami", carolOut.Token, "")
+	if carolWho.Code != http.StatusOK || !strings.Contains(carolWho.Body.String(), `"acme-ml"`) {
+		t.Fatalf("carol whoami = %d %s", carolWho.Code, carolWho.Body.String())
+	}
 	if r := do(http.MethodGet, "/v1/users", carolOut.Token, ""); r.Code != http.StatusForbidden {
 		t.Fatalf("regular user GET /v1/users = %d, want 403", r.Code)
 	}
@@ -317,5 +345,46 @@ func TestSpecPricingManagementAndUsageCostStatistics(t *testing.T) {
 	delID := SpecPriceID("gpu.h800.8x", "h800-bj", "gpu-hour")
 	if r := do(http.MethodDelete, "/v1/pricing/"+delID, adminTok, ""); r.Code != http.StatusOK {
 		t.Fatalf("DELETE /v1/pricing/%s = %d %s", delID, r.Code, r.Body.String())
+	}
+}
+
+func TestMeteringReturnsEmptyArraysWhenNoRecords(t *testing.T) {
+	k8s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "usagerecords") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "metering.scclabs.dev/v1alpha1",
+				"kind":       "UsageRecordList",
+				"items":      []any{},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+	}))
+	defer k8s.Close()
+
+	userTok := "kp_sk_empty_meter_user_00000000"
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "dev", KeyID: "k-dev", Workspaces: []string{"acme-ml"}}, Hash: identity.HashToken(userTok)},
+	})
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s, err := New(Config{
+		ClusterName: "gpu-single",
+		LocalConfig: &rest.Config{Host: k8s.URL},
+		KeysFile:    keysPath,
+	}, discard)
+	if err != nil {
+		t.Fatalf("New apiserver: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	srv := newTestHTTPServer(t, s)
+	st, raw := getStatus(t, srv, "/v1/workspaces/acme-ml/metering", userTok)
+	if st != http.StatusOK {
+		t.Fatalf("GET empty metering = %d %s", st, raw)
+	}
+	body := string(raw)
+	if !strings.Contains(body, `"totals":[]`) || strings.Contains(body, `"totals":null`) {
+		t.Fatalf("empty metering must serialize totals as [], got: %s", body)
 	}
 }

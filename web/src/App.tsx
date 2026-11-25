@@ -8,7 +8,7 @@
  *   - Full-height right content canvas with zero top-bar chrome overhead.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   APIError,
   getOverview,
@@ -53,7 +53,7 @@ import { ResourceView } from "./views/Resources";
 import { UsersView } from "./views/Users";
 import { WorkspaceView } from "./views/Workspace";
 import { LoginPanel, SettingsView } from "./views/Settings";
-import { MeteringView } from "./views/Metering";
+import { MeteringView, PricingView } from "./views/Metering";
 import {
   RESOURCE_TAB_GROUPS,
   getPath,
@@ -76,6 +76,66 @@ import {
 export type { Fleet, ViewProps } from "./viewprops";
 
 const REFRESH_MS = 30_000;
+
+class ViewErrorBoundary extends Component<
+  {
+    resetKey: string;
+    errorTitle: string;
+    retryLabel: string;
+    homeLabel: string;
+    onGoHome: () => void;
+    children: ReactNode;
+  },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error): { error: Error } {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="pane-scroll">
+          <div className="ve-page-body stack">
+            <Notice
+              kind="error"
+              message={this.props.errorTitle}
+              hint={this.state.error.message}
+            />
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => this.setState({ error: null })}
+              >
+                {this.props.retryLabel}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  this.setState({ error: null });
+                  this.props.onGoHome();
+                }}
+              >
+                {this.props.homeLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export function App({ route }: { route: Route }) {
   const { t, tRole, langMode, locale, setLangMode } = useI18n();
@@ -290,7 +350,7 @@ export function App({ route }: { route: Route }) {
       storeWorkspace(trimmed);
       if (route.view === "workspace") {
         navigate({ view: "workspace", workspace: trimmed || undefined });
-      } else if (route.view !== "settings") {
+      } else if (route.view !== "settings" && route.view !== "users" && route.view !== "pricing") {
         navigate({ ...route, workspace: trimmed || undefined });
       }
     },
@@ -343,7 +403,7 @@ export function App({ route }: { route: Route }) {
         }
         storeKey(account.token);
         notify(t("auth.switchedToast", { principal: account.principal }), "info");
-        if (route.view === "users" && resolvedRole !== "platform_admin") {
+        if ((route.view === "users" || route.view === "pricing") && resolvedRole !== "platform_admin") {
           navigate({ view: "overview" });
         } else if (route.workspace) {
           navigate({ ...route, workspace: undefined });
@@ -482,6 +542,8 @@ export function App({ route }: { route: Route }) {
         return <WorkspaceView {...props} />;
       case "metering":
         return <MeteringView {...props} />;
+      case "pricing":
+        return <PricingView {...props} />;
       case "settings":
         return <SettingsView {...props} />;
       default:
@@ -508,7 +570,17 @@ export function App({ route }: { route: Route }) {
           onSwitchAccount={switchAccount}
           onAddAccount={openAddAccount}
         />
-        <main className="workspace-pane">{renderBody()}</main>
+        <main className="workspace-pane">
+          <ViewErrorBoundary
+            resetKey={`${route.view}:${route.tab ?? ""}:${route.workspace ?? ""}`}
+            errorTitle={t("shell.viewErrorTitle")}
+            retryLabel={t("shell.retry")}
+            homeLabel={t("shell.backOverview")}
+            onGoHome={() => navigate({ view: "overview", workspace: workspace || undefined })}
+          >
+            {renderBody()}
+          </ViewErrorBoundary>
+        </main>
       </div>
       <CommandPalette
         open={paletteOpen}
@@ -877,6 +949,15 @@ function Sidebar({
                 collapsed={collapsed}
               />
               {groupLink("resourcegroups")}
+              {caps.canManagePricing ? (
+                <SidebarLink
+                  id="pricing"
+                  label={t("nav.pricing")}
+                  hrefUrl={href({ view: "pricing" })}
+                  active={route.view === "pricing" || activeTab === "billingrules"}
+                  collapsed={collapsed}
+                />
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -923,11 +1004,7 @@ function Sidebar({
               id="metering"
               label={t("nav.metering")}
               hrefUrl={href({ view: "metering", workspace: scopedWs })}
-              active={
-                route.view === "metering" ||
-                activeTab === "usagerecords" ||
-                activeTab === "billingrules"
-              }
+              active={route.view === "metering" || activeTab === "usagerecords"}
               collapsed={collapsed}
             />
             <SidebarLink

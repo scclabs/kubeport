@@ -103,6 +103,12 @@ const MESSAGES = {
     zh: "正在校验身份凭证并加载集群资源视图",
     en: "Verifying credentials and loading cluster inventory",
   },
+  "shell.viewErrorTitle": {
+    zh: "当前页面渲染异常",
+    en: "Page failed to render",
+  },
+  "shell.retry": { zh: "重试", en: "Retry" },
+  "shell.backOverview": { zh: "返回概览", en: "Back to Overview" },
 
   // Roles
   "role.platform_admin": { zh: "超级管理员", en: "Super Admin" },
@@ -112,8 +118,8 @@ const MESSAGES = {
     en: "Platform-wide authority across workspaces, users, spec pricing, and cluster infrastructure",
   },
   "role.user.desc": {
-    zh: "拥有授权工作空间权限，可管理常规计算、存储、模型与镜像负载",
-    en: "Workspace member: manage workloads, storage, models, and images",
+    zh: "普通平台账号，加入工作空间后可按空间角色管理计算、存储、模型与镜像负载",
+    en: "Regular platform account; manages workloads, storage, models, and images within assigned workspaces",
   },
 
   // Top-level Navigation
@@ -124,7 +130,8 @@ const MESSAGES = {
   "nav.users": { zh: "用户管理", en: "Users" },
   "nav.workspaces": { zh: "工作空间", en: "Workspaces" },
   "nav.resourcepools": { zh: "资源组", en: "Resource Groups" },
-  "nav.metering": { zh: "用量与定价", en: "Usage & Pricing" },
+  "nav.pricing": { zh: "实例规格与定价", en: "Instance Specs & Pricing" },
+  "nav.metering": { zh: "用量统计", en: "Usage Statistics" },
   "nav.globalConfig": { zh: "全局配置", en: "Global Config" },
   "nav.adminSection": { zh: "管理", en: "Management" },
   "nav.workloads": { zh: "负载", en: "Workloads" },
@@ -418,6 +425,7 @@ const MESSAGES = {
 
   // Common actions & filters
   "common.all": { zh: "全部", en: "All" },
+  "common.clusterScope": { zh: "集群范围", en: "Cluster Scope" },
   "common.active": { zh: "运行中", en: "Active" },
   "common.pending": { zh: "等待中", en: "Pending" },
   "common.failed": { zh: "异常", en: "Failed" },
@@ -472,7 +480,7 @@ const MESSAGES = {
   "users.search": { zh: "输入用户名、邮箱或工作空间以搜索", en: "Search username, email, workspace…" },
   "users.colUser": { zh: "用户", en: "User" },
   "users.colRole": { zh: "角色", en: "Role" },
-  "users.colWorkspaces": { zh: "授权工作空间", en: "Workspaces" },
+  "users.colWorkspaces": { zh: "所属工作空间", en: "Workspaces" },
   "users.enableBtn": { zh: "启用", en: "Enable" },
   "users.disableBtn": { zh: "禁用", en: "Disable" },
   "users.resetPasswordBtn": { zh: "重置密码", en: "Reset Password" },
@@ -483,7 +491,11 @@ const MESSAGES = {
     en: "Persists a managed user account with bcrypt-hashed password, active immediately.",
   },
   "users.basicSection": { zh: "基础账号信息", en: "Account Information" },
-  "users.roleSection": { zh: "角色与工作空间授权", en: "Role & Workspace Access" },
+  "users.roleSection": { zh: "平台角色", en: "Platform Role" },
+  "users.workspaceManagedHint": {
+    zh: "普通用户的工作空间归属与空间内角色（所有者 / 管理员 / 成员 / 只读），请在「工作空间 → 成员管理」中配置。",
+    en: "Assign workspaces and per-workspace roles (owner/admin/member/viewer) under Workspaces → Members.",
+  },
   "users.securitySection": { zh: "登录凭证", en: "Credentials" },
   "users.usernameLabel": { zh: "登录账号 (Username)", en: "Username" },
   "users.usernameHint": {
@@ -653,9 +665,14 @@ const MESSAGES = {
   "drawer.conditionsTitle": { zh: "状态条件 (Conditions)", en: "Conditions" },
 
   // Metering & Instance Spec Pricing
-  "metering.title": { zh: "用量与定价", en: "Usage & Pricing" },
+  "metering.title": { zh: "用量统计", en: "Usage Statistics" },
   "metering.tabUsage": { zh: "使用情况统计", en: "Usage Statistics" },
   "metering.tabPricing": { zh: "实例规格与定价", en: "Instance Specs & Pricing" },
+  "pricing.noPermissionTitle": { zh: "需要超级管理员权限", en: "Super Admin access required" },
+  "pricing.noPermissionBody": {
+    zh: "实例规格与定价属于集群范围资源，当前身份（{role}）无权管理，请联系平台超级管理员。",
+    en: "Instance specs and pricing are cluster-scoped resources. Your current role ({role}) cannot manage them.",
+  },
   "metering.today": { zh: "今天", en: "Today" },
   "metering.7d": { zh: "近 7 天", en: "7D" },
   "metering.30d": { zh: "近 30 天", en: "30D" },

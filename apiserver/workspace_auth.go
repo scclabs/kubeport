@@ -172,24 +172,78 @@ func (s *Server) callerIsAnyWorkspaceAdmin(ctx context.Context, p *identity.Prin
 	return false
 }
 
+func collectWorkspaceMemberRoles(ws *unstructured.Unstructured, out map[string]map[string]string) {
+	if ws == nil {
+		return
+	}
+	wsName := ws.GetName()
+	if wsName == "" {
+		return
+	}
+	members, found, err := unstructured.NestedSlice(ws.Object, "spec", "members")
+	if err != nil || !found {
+		return
+	}
+	for _, raw := range members {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(asString(m["name"])))
+		role := strings.ToLower(strings.TrimSpace(asString(m["role"])))
+		if name == "" {
+			continue
+		}
+		if role == "" {
+			role = "member"
+		}
+		if out[name] == nil {
+			out[name] = map[string]string{}
+		}
+		out[name][wsName] = role
+	}
+}
+
+// allWorkspaceMemberRoles returns a map of lowercased member name -> (workspace -> role)
+// derived from live Workspace.spec.members across the cluster.
+func (s *Server) allWorkspaceMemberRoles(ctx context.Context) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	if s.inv != nil && s.inv.Synced(s.cfg.ClusterName) {
+		entries := s.inv.List(s.cfg.ClusterName, inventory.KindWorkspace)
+		for _, e := range entries {
+			collectWorkspaceMemberRoles(&unstructured.Unstructured{Object: e.Object}, out)
+		}
+		return out
+	}
+	if s.localCfg == nil {
+		return out
+	}
+	dyn, err := s.localDynClient()
+	if err != nil {
+		return out
+	}
+	k, err := workspaceGVR()
+	if err != nil {
+		return out
+	}
+	list, err := dyn.Resource(kinds.GVR(&k)).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return out
+	}
+	for i := range list.Items {
+		collectWorkspaceMemberRoles(&list.Items[i], out)
+	}
+	return out
+}
+
 // enrichPrincipalWorkspaces returns a copy of p whose Workspaces list includes
-// live workspaces granted via Workspace.spec.members and the managed userStore,
-// so inviting a user to a second workspace takes effect immediately without
-// requiring re-login or leaving their session pinned to only the initial workspace.
+// live workspaces granted via Workspace.spec.members, so inviting or removing a
+// member in a Workspace takes effect immediately.
 func (s *Server) enrichPrincipalWorkspaces(ctx context.Context, p *identity.Principal) *identity.Principal {
 	if p == nil || p.IsPlatformAdmin() {
 		return p
 	}
 	var extra []string
-	if s.users != nil {
-		if rec, ok := s.users.get(p.QualifiedUser()); ok && rec != nil {
-			extra = append(extra, rec.Workspaces...)
-		} else if p.KeyID == "" && !strings.Contains(p.User, "@") {
-			if rec, ok := s.users.get(p.User); ok && rec != nil {
-				extra = append(extra, rec.Workspaces...)
-			}
-		}
-	}
 	for wsName := range s.callerWorkspaceRoles(ctx, p) {
 		extra = append(extra, wsName)
 	}

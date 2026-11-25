@@ -140,14 +140,14 @@ export function CommandPalette({
       out.push({
         id: "nav:pricing",
         section: t("palette.secNavigate"),
-        title: t("metering.tabPricing"),
+        title: t("nav.pricing"),
         subtitle:
           locale === "zh"
             ? "统一管理集群 InstanceType 实例规格、资源规格标记与参考单价"
             : "Manage cluster InstanceType specs, ResourceSpec flags, and reference pricing",
         keywords: "pricing spec instancetype unit price rate cost 实例规格 定价 单价 资源规格",
         visualId: "pricing",
-        run: () => navigate({ view: "metering", tab: "pricing", workspace: scopedWs }),
+        run: () => navigate({ view: "pricing" }),
       });
     }
     out.push({

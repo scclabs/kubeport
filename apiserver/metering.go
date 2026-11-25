@@ -139,7 +139,11 @@ func (s *Server) metering(w http.ResponseWriter, r *http.Request) {
 // silently truncated past a single page limit. Spec prices are applied when
 // configured to produce per-spec cost statistics.
 func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time, prices []SpecPriceRecord) clusterMeters {
-	out := clusterMeters{Cluster: cluster}
+	out := clusterMeters{
+		Cluster:        cluster,
+		Totals:         []metricTotal{},
+		ByInstanceType: []specUsageTotal{},
+	}
 	sc, err := s.scope(ctx, p, cluster, ws)
 	if err != nil {
 		out.Error = err.Error()

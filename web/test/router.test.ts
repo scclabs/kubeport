@@ -36,16 +36,13 @@ describe("console hash router", () => {
       workspace: "team-a",
     });
     expect(parseRoute("#/metering/pricing?workspace=team-a")).toEqual({
-      view: "metering",
-      tab: "pricing",
-      workspace: "team-a",
+      view: "pricing",
     });
     expect(parseRoute("#/pricing")).toEqual({
-      view: "metering",
-      tab: "pricing",
-      workspace: undefined,
+      view: "pricing",
     });
-    expect(parseRoute("#/users")).toEqual({ view: "users", workspace: undefined });
+    expect(parseRoute("#/users?workspace=team-a")).toEqual({ view: "users" });
+    expect(parseRoute("#/users")).toEqual({ view: "users" });
     expect(parseRoute("#/settings")).toEqual({ view: "settings" });
   });
 
@@ -57,6 +54,7 @@ describe("console hash router", () => {
       "#/trainjobs?workspace=team-a",
     );
     expect(href({ view: "workspace", workspace: "team-a" })).toBe("#/workspaces/team-a");
-    expect(href({ view: "metering", tab: "pricing" })).toBe("#/metering/pricing");
+    expect(href({ view: "pricing" })).toBe("#/pricing");
+    expect(href({ view: "users" })).toBe("#/users");
   });
 });

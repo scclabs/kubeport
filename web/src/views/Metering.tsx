@@ -24,13 +24,12 @@ import {
   usageTotals,
 } from "../api";
 import { getPath, stripServerFields } from "../resources/definitions";
-import { href } from "../router";
+import { href, navigate } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { ViewProps } from "../viewprops";
 import {
   ActionFilterBar,
-  CardSubTabs,
   Empty,
   InlineFilterTabs,
   Metric,
@@ -44,7 +43,6 @@ import { useI18n, type Locale } from "../i18n";
 import { notify } from "../toast";
 
 type RangePreset = "today" | "7d" | "30d" | "mtd" | "custom";
-type MeteringSubTab = "usage" | "pricing";
 
 const SPEC_METRIC_OPTIONS = ["gpu-hour", "cpu-hour"];
 const PRICING_RULE_METRICS = [
@@ -168,31 +166,9 @@ function endOfDay(day: string): string | undefined {
   return new Date(t + 24 * 3600 * 1000).toISOString();
 }
 
-export function MeteringView({ route, fleet, workspace }: ViewProps) {
+export function MeteringView({ fleet, workspace }: ViewProps) {
   const { t } = useI18n();
-  const caps = fleet.capabilities;
-  const canManage = caps.canManagePricing;
-  const subTab: MeteringSubTab = route.tab === "pricing" && canManage ? "pricing" : "usage";
   const clusterReady = Boolean(fleet.cluster ?? fleet.version?.cluster);
-
-  const tabItems = [
-    {
-      id: "usage",
-      label: t("metering.tabUsage"),
-      active: subTab === "usage",
-      hrefUrl: href({ view: "metering", workspace: workspace || undefined }),
-    },
-    ...(canManage
-      ? [
-          {
-            id: "pricing",
-            label: t("metering.tabPricing"),
-            active: subTab === "pricing",
-            hrefUrl: href({ view: "metering", tab: "pricing", workspace: workspace || undefined }),
-          },
-        ]
-      : []),
-  ];
 
   return (
     <div className="pane-scroll">
@@ -215,13 +191,54 @@ export function MeteringView({ route, fleet, workspace }: ViewProps) {
         }
       />
 
-      {tabItems.length > 1 ? <CardSubTabs ariaLabel={t("metering.title")} items={tabItems} /> : null}
+      <UsageStatsTab fleet={fleet} workspace={workspace} />
+    </div>
+  );
+}
 
-      {subTab === "pricing" && canManage ? (
-        <InstanceSpecsPricingTab fleet={fleet} clusterReady={clusterReady} />
-      ) : (
-        <UsageStatsTab fleet={fleet} workspace={workspace} />
-      )}
+export function PricingView({ fleet }: ViewProps) {
+  const { t, tRole } = useI18n();
+  const caps = fleet.capabilities;
+  const clusterReady = Boolean(fleet.cluster ?? fleet.version?.cluster);
+
+  if (!caps.canManagePricing) {
+    return (
+      <div className="pane-scroll">
+        <PageHeader title={t("nav.pricing")} subtitle={t("pricing.noPermissionTitle")} />
+        <div className="ve-page-body stack">
+          <Notice
+            kind="warning"
+            message={t("pricing.noPermissionTitle")}
+            hint={t("pricing.noPermissionBody", { role: tRole(caps.role) })}
+          />
+          <div>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() =>
+                navigate(
+                  fleet.cluster
+                    ? { view: "resource", tab: "devboxes" }
+                    : { view: "overview" },
+                )
+              }
+            >
+              {t("users.backToWorkloads")}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="pane-scroll">
+      <PageHeader
+        title={t("nav.pricing")}
+        badges={<Pill label={t("common.clusterScope")} />}
+      />
+
+      <InstanceSpecsPricingTab fleet={fleet} clusterReady={clusterReady} />
     </div>
   );
 }
@@ -262,14 +279,15 @@ function UsageStatsTab({
     [workspace, from, to],
   );
 
+  const totals = window.data?.totals ?? [];
+  const specRows = window.data?.byInstanceType ?? [];
+
   useEffect(() => {
-    const metricsCount = window.data?.totals.length ?? 0;
+    const metricsCount = totals.length;
     fleet.shell.setStatusText(
       `${t("metering.title")} ${from} → ${to} · ${metricsCount} · ${workspace || t("cluster.allWsTag")}`,
     );
-  }, [from, to, workspace, window.data?.totals.length, fleet.shell, t]);
-
-  const specRows = window.data?.byInstanceType ?? [];
+  }, [from, to, workspace, totals.length, fleet.shell, t]);
 
   return (
     <div className="ve-page-body stack">
@@ -334,9 +352,9 @@ function UsageStatsTab({
             />
           ) : null}
 
-          {window.data.totals.length > 0 ? (
+          {totals.length > 0 ? (
             <div className="grid metrics">
-              {window.data.totals.map((m) => (
+              {totals.map((m) => (
                 <Metric
                   key={m.metric}
                   accent="blue"
@@ -513,7 +531,7 @@ function InstanceSpecsPricingTab({
   }, [list.data]);
 
   useEffect(() => {
-    fleet.shell.setStatusText(`${t("metering.tabPricing")} · ${items.length}`);
+    fleet.shell.setStatusText(`${t("nav.pricing")} · ${items.length}`);
   }, [items.length, fleet.shell, t]);
 
   return (
@@ -1055,7 +1073,7 @@ function InstanceSpecDrawer({
       <div className="drawer" role="dialog" aria-modal="true" onClick={(ev) => ev.stopPropagation()}>
         <div className="drawer-head">
           <div>
-            <div className="eyebrow">{t("metering.tabPricing")}</div>
+            <div className="eyebrow">{t("nav.pricing")}</div>
             <h2>{initial ? t("pricing.editTitle") : t("pricing.createTitle")}</h2>
             <div className="card-meta">{t("pricing.createSub")}</div>
           </div>

@@ -33,121 +33,32 @@ import (
 
 func TestRegularUserWithZeroWorkspacesIsNotPlatformAdmin(t *testing.T) {
 	k8sSrv, _ := newFakeLocalAPIServer(t)
-	s := newStandaloneTestServer(t, k8sSrv.URL)
+	unassignedSecret := "kp_sk_unassigned_regular_user_01"
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "unassigned", KeyID: "u1", Groups: []string{identity.GroupUser}}, Hash: identity.HashToken(unassignedSecret)},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
-
-	// Create a regular user with NO workspaces assigned.
-	st, body := postJSONStatus(t, srv, "/v1/users", testSecret, map[string]any{
-		"username":   "unassigned",
-		"role":       "user",
-		"workspaces": []string{},
-		"password":   "SecurePass123!",
-	})
-	if st != http.StatusCreated {
-		t.Fatalf("create user status = %d, body = %s", st, body)
-	}
-
-	// Log in as that user.
-	st, body = postJSONStatus(t, srv, "/v1/auth/login", "", map[string]any{
-		"user":     "unassigned",
-		"password": "SecurePass123!",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("login status = %d, body = %s", st, body)
-	}
-	var lr struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(body, &lr); err != nil || lr.Token == "" {
-		t.Fatalf("decode login response: %v (%s)", err, body)
-	}
 
 	// Must NOT be classified as platformAdmin.
 	var who struct {
 		PlatformAdmin bool `json:"platformAdmin"`
 	}
-	getJSON(t, srv, "/v1/whoami", lr.Token, &who)
+	getJSON(t, srv, "/v1/whoami", unassignedSecret, &who)
 	if who.PlatformAdmin {
 		t.Fatal("regular user with zero workspaces must NEVER be classified as platformAdmin")
 	}
 
-	// Must be rejected on admin endpoints.
-	if st, _ := getStatus(t, srv, "/v1/users", lr.Token); st != http.StatusForbidden {
-		t.Fatalf("GET /v1/users as unassigned user = %d, want 403", st)
-	}
-	if st, _ := postJSONStatus(t, srv, "/v1/pricing", lr.Token, map[string]any{
-		"instanceType": "gpu-h100",
-		"metric":       "gpu_hours",
-		"unitPrice":    "10.00",
-	}); st != http.StatusForbidden {
-		t.Fatalf("POST /v1/pricing as unassigned user = %d, want 403", st)
-	}
-
 	// Must be rejected when targeting a workspace they do not belong to, and must require workspace for namespaced/metering queries.
-	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", lr.Token); st != http.StatusForbidden {
+	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", unassignedSecret); st != http.StatusForbidden {
 		t.Fatalf("GET /v1/workspaces/team-a/devboxes as unassigned user = %d, want 403", st)
 	}
-	if st, body := getStatus(t, srv, "/api/v1/devboxes", lr.Token); st != http.StatusBadRequest {
+	if st, body := getStatus(t, srv, "/api/v1/devboxes", unassignedSecret); st != http.StatusBadRequest {
 		t.Fatalf("GET /api/v1/devboxes without workspace as unassigned user = %d %s, want 400", st, body)
 	}
-	if st, body := getStatus(t, srv, "/api/v1/metering", lr.Token); st != http.StatusBadRequest {
+	if st, body := getStatus(t, srv, "/api/v1/metering", unassignedSecret); st != http.StatusBadRequest {
 		t.Fatalf("GET /api/v1/metering without workspace as unassigned user = %d %s, want 400", st, body)
-	}
-}
-
-func TestDisablingAndDemotingManagedUserTakesEffectImmediatelyOnActiveSession(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
-	s := newStandaloneTestServer(t, k8sSrv.URL)
-	srv := newTestHTTPServer(t, s)
-
-	// Create a platform_admin user and log them in.
-	st, body := postJSONStatus(t, srv, "/v1/users", testSecret, map[string]any{
-		"username": "ops-admin",
-		"role":     "platform_admin",
-		"password": "AdminPass123!",
-	})
-	if st != http.StatusCreated {
-		t.Fatalf("create ops-admin: %d %s", st, body)
-	}
-	st, body = postJSONStatus(t, srv, "/v1/auth/login", "", map[string]any{
-		"user":     "ops-admin",
-		"password": "AdminPass123!",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("login ops-admin: %d %s", st, body)
-	}
-	var lr struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(body, &lr); err != nil {
-		t.Fatal(err)
-	}
-
-	// Initially allowed on /v1/users.
-	if st, _ := getStatus(t, srv, "/v1/users", lr.Token); st != http.StatusOK {
-		t.Fatalf("admin GET /v1/users = %d, want 200", st)
-	}
-
-	// Demote ops-admin -> user while their session is still active.
-	st, body = postJSONStatus(t, srv, "/v1/users", testSecret, map[string]any{
-		"username":   "ops-admin",
-		"role":       "user",
-		"workspaces": []string{"team-a"},
-	})
-	if st != http.StatusOK {
-		t.Fatalf("demote ops-admin: %d %s", st, body)
-	}
-	if st, _ := getStatus(t, srv, "/v1/users", lr.Token); st != http.StatusForbidden {
-		t.Fatalf("demoted user active session GET /v1/users = %d, want 403", st)
-	}
-
-	// Disable ops-admin while their session is still active.
-	st, body = postJSONStatus(t, srv, "/v1/users/ops-admin:disable", testSecret, map[string]any{})
-	if st != http.StatusOK {
-		t.Fatalf("disable ops-admin: %d %s", st, body)
-	}
-	if st, _ := getStatus(t, srv, "/v1/whoami", lr.Token); st != http.StatusUnauthorized {
-		t.Fatalf("disabled user active session GET /v1/whoami = %d, want 401", st)
 	}
 }
 
@@ -460,17 +371,7 @@ func TestUsernameCollisionGuardWithTenantKeyID(t *testing.T) {
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	// Create local managed platform_admin named bare "alice".
-	st, body := postJSONStatus(t, srv, "/v1/users", testSecret, map[string]any{
-		"username": "alice",
-		"role":     "platform_admin",
-		"password": "AdminPassword123!",
-	})
-	if st != http.StatusCreated {
-		t.Fatalf("create alice = %d %s", st, body)
-	}
-
-	// alice@partner must NOT inherit bare "alice"'s platform_admin role.
+	// alice@partner must NOT inherit alice@all's platform_admin role.
 	var who struct {
 		Principal     string `json:"principal"`
 		PlatformAdmin bool   `json:"platformAdmin"`
@@ -749,7 +650,7 @@ func TestIdempotencyCacheEnforcesByteBudgetAndLoginIgnoresXFF(t *testing.T) {
 	}
 }
 
-func TestInstanceTypeAndBillingRuleAdminOnlyMutation(t *testing.T) {
+func TestInstanceTypeAdminOnlyMutation(t *testing.T) {
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -768,7 +669,7 @@ func TestInstanceTypeAndBillingRuleAdminOnlyMutation(t *testing.T) {
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	srv := newTestHTTPServer(t, s)
 
-	// Non-admin can read InstanceTypes, but cannot create/delete/apply InstanceType or BillingRule.
+	// Non-admin can read InstanceTypes, but cannot create/delete/apply InstanceTypes.
 	if st, _ := getStatus(t, srv, "/api/v1/instancetypes", westSecret); st != http.StatusOK {
 		t.Fatalf("non-admin GET /api/v1/instancetypes = %d, want 200", st)
 	}
@@ -793,14 +694,9 @@ func TestInstanceTypeAndBillingRuleAdminOnlyMutation(t *testing.T) {
 	}); st != http.StatusForbidden {
 		t.Fatalf("non-admin POST /api/v1/apply InstanceType = %d, want 403", st)
 	}
-	if st, _ := postJSONStatus(t, srv, "/api/v1/apply", westSecret, map[string]any{
-		"manifest": "apiVersion: metering.scclabs.dev/v1alpha1\nkind: BillingRule\nmetadata:\n  name: rogue-rule\nspec:\n  metric: gpu-hour\n  unitPrice: \"0\"\n",
-	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /api/v1/apply BillingRule = %d, want 403", st)
-	}
 }
 
-func TestManagedUserWorkspaceAccessRevokedWhenRemovedFromWorkspace(t *testing.T) {
+func TestWorkspaceMemberAccessRevokedWhenRemovedFromWorkspace(t *testing.T) {
 	inWorkspace := true
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -832,41 +728,22 @@ func TestManagedUserWorkspaceAccessRevokedWhenRemovedFromWorkspace(t *testing.T)
 	}))
 	defer k8sSrv.Close()
 
-	s := newStandaloneTestServer(t, k8sSrv.URL)
+	carolSecret := "kp_sk_carol_workspace_secret_01"
+	keysPath := writeTestKeysFile(t, []identity.Key{
+		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
+		{Principal: identity.Principal{User: "carol", Groups: []string{identity.GroupUser}}, Hash: identity.HashToken(carolSecret)},
+	})
+	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
-
-	// Even if a client sends workspaces in POST /v1/users, it is ignored; Workspace.spec.members governs access.
-	st, body := postJSONStatus(t, srv, "/v1/users", testSecret, map[string]any{
-		"username":   "carol",
-		"role":       "user",
-		"workspaces": []string{"team-a"},
-		"password":   "CarolPass123!",
-	})
-	if st != http.StatusCreated {
-		t.Fatalf("create carol = %d %s", st, body)
-	}
-	st, body = postJSONStatus(t, srv, "/v1/auth/login", "", map[string]any{
-		"user":     "carol",
-		"password": "CarolPass123!",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("login carol = %d %s", st, body)
-	}
-	var lr struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(body, &lr); err != nil {
-		t.Fatal(err)
-	}
 
 	var whoBefore struct {
 		Workspaces []string `json:"workspaces"`
 	}
-	getJSON(t, srv, "/v1/whoami", lr.Token, &whoBefore)
+	getJSON(t, srv, "/v1/whoami", carolSecret, &whoBefore)
 	if len(whoBefore.Workspaces) != 1 || whoBefore.Workspaces[0] != "team-a" {
 		t.Fatalf("carol workspaces while in member list = %v, want [team-a]", whoBefore.Workspaces)
 	}
-	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", lr.Token); st != http.StatusOK {
+	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", carolSecret); st != http.StatusOK {
 		t.Fatalf("carol GET team-a devboxes while member = %d, want 200", st)
 	}
 
@@ -875,11 +752,11 @@ func TestManagedUserWorkspaceAccessRevokedWhenRemovedFromWorkspace(t *testing.T)
 	var whoAfter struct {
 		Workspaces []string `json:"workspaces"`
 	}
-	getJSON(t, srv, "/v1/whoami", lr.Token, &whoAfter)
+	getJSON(t, srv, "/v1/whoami", carolSecret, &whoAfter)
 	if len(whoAfter.Workspaces) != 0 {
 		t.Fatalf("carol workspaces after removal = %v, want []", whoAfter.Workspaces)
 	}
-	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", lr.Token); st != http.StatusForbidden {
+	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", carolSecret); st != http.StatusForbidden {
 		t.Fatalf("carol GET team-a devboxes after removal = %d, want 403", st)
 	}
 }

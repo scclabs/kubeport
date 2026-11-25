@@ -1,4 +1,4 @@
-# apiserver — stateless single-cluster REST API server & console host
+# apiserver — stateless single-cluster REST API server & inspector host
 
 `kp-apiserver` serves two complementary scenarios from one stateless
 single-cluster binary and one REST-only HTTP API (`/v1` and `/api/v1`),
@@ -6,17 +6,17 @@ deployed directly inside a compute cluster (`charts/kp-cluster` with
 `api.enabled=true`) with zero external databases, zero API-server CRDs, and
 zero reverse tunnels:
 
-1. **Private / on-premises deployments**: hosts the embedded Web console, unified
-   `Workspace` multi-tenancy, two-tier RBAC user management (`/v1/users` — Platform
-   Admin manages user lifecycle, pricing, workspaces, and cluster infrastructure;
-   workspace admins/owners may read redacted user lists via `GET /v1/users` and update
-   existing workspace members/display fields via `POST /v1/apply`), and per-spec reference
-   pricing (`/v1/pricing` persisted in `BillingRule` CRDs) for usage statistics (`/v1/metering`).
-2. **Headless external API for Layer 3 public-cloud integration** (`--enable-console=false`
-   optional): exposes the canonical Google AIP `/v1` OpenAPI 3.1 contract, short-lived
-   Ed25519 STS tokens, opaque `externalLabels` pass-through, and strictly pricing-free
-   raw physical metering outbox endpoints (`/v1/metering/records`,
-   `/v1/workspaces/{ws}/meteringRecords`).
+1. **Standalone single-cluster engineering & private deployments**: hosts an
+   embedded zero-build Cluster & OpenAPI 3.1 Inspector at `/` and `/docs`
+   (disable with `--enable-console=false`), unified `Workspace` isolation,
+   static API keys / accounts / OIDC, and raw physical metering.
+2. **Managed compute plane behind `kubeport-cloud`**: validates short-lived
+   delegated Bearer JWTs via `--trusted-jwks-url` / `--trusted-jwt-issuer`,
+   issues short-lived Ed25519 STS tokens, passes opaque `externalLabels`
+   through, and exposes cursor-paginated physical usage outbox endpoints
+   (`/v1/metering/records`, `/v1/workspaces/{ws}/meteringRecords`). Users,
+   wallets, pricing rules, paid pool orders, and multi-cluster fan-out live
+   in `./kubeport-cloud/`.
 
 ## Boundary
 
@@ -43,28 +43,21 @@ means.
   the cluster serves it, which is why adding a kind is a change here too.
 - Zero external DB: holds an in-memory inventory informer cache (`inventory`),
   in-memory login sessions (plus optional stateless HMAC-signed session tokens when
-  `--sts-signing-key` / `STSSigningKey` is set), a 24-hour in-memory idempotency cache
-  (`idempotency.go`), and persists managed users in Kubernetes
-  `Secret <state-namespace>/kp-managed-users` (`user_store_k8s.go`) and spec pricing
-  rules in `BillingRule` CRDs (`pricing.go`).
+  `--sts-signing-key` / `STSSigningKey` is set), and a 24-hour in-memory idempotency cache
+  (`idempotency.go`).
 
 ## Shape
 
 ```
 apiserver.go      Config, Server, New, Start, local cluster synthesis, version probe
 idempotency.go    24h in-memory Idempotency-Key cache for POST /v1/*
-auth/             caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login)
+auth/             caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login, Trusted JWKS JWT)
 inventory/        SharedInformer cache for InstanceType + ResourcePool -> per-flavor startable counts
 sts/              Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
-server/           the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and console host (optional via DisableConsole).
+server/           the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and embedded Cluster/OpenAPI Inspector (/, /docs).
                   Owns no state and no handler — apiserver hands it a Routes table built in http_table.go.
 api/              the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
 v1.go             canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token (& /v1/iam:mintScopedToken), and Idempotency-Key middleware
-users.go          managed user CRUD (/v1/users; full CRUD for Platform Admin, redacted GET for workspace admins) + :enable/:disable/:resetPassword
-user_store_k8s.go Kubernetes Secret (<state-namespace>/kp-managed-users) persistence backing users.go
-pricing.go        Platform Admin per-spec reference pricing CRUD (/v1/pricing) backed by BillingRule CRDs + big.Rat decimal matching
-pricing_market.go public cloud reference price feeds (Azure / RunPod / SkyPilot + live FX) for POST /v1/pricing?action=sync
-pricing_probe.go  probes external/market price feed payloads & patches InstanceType.spec.referencePrice
 authmethods.go    public GET /v1/auth/methods handler
 authverify.go     GET|POST /v1/auth/verify edge forward-auth check for GatewayRoute AuthModeWorkspaceMember
 login.go          password login / logout / OIDC start & callback handlers
@@ -79,7 +72,7 @@ exec.go           exec/attach attachment
 sandboxxfer.go    tar-over-exec file transfer for sandbox claims (:upload, :download)
 files.go          the volume file relay to the per-workspace kp-fileagent (service proxy)
 remote.go         per-caller scoped dynamic client over local rest.Config
-metering.go       exact-decimal (math/big.Rat) usage & per-spec cost statistics + pricing-free raw meteringRecords outbox
+metering.go       exact-decimal (math/big.Rat) physical usage aggregations + raw meteringRecords outbox
 queries.go        shared read projections called by /v1 and /api/v1 REST handlers
 serve.go          the build string
 inventory.go      the cache's lifecycle hooks and its two HTTP endpoints

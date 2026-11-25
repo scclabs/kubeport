@@ -66,9 +66,6 @@ var Kinds = []Kind{
 	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"pool", "rp"}},
 	{Name: "sshkey", Kind: "SSHKey", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "sshkeys", Module: "workspace", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"key", "sk"}},
 	{Name: "queue", Kind: "Queue", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "queues", Module: "workspace", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"q"}},
-	{Name: "wallet", Kind: "WorkspaceWallet", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspacewallets", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"wallets"}},
-	{Name: "wallettransaction", Kind: "WalletTransaction", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "wallettransactions", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"wtx", "transaction"}},
-	{Name: "resourcepoolorder", Kind: "ResourcePoolOrder", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepoolorders", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"order", "po"}},
 
 	// Dev machines.
 	{Name: "devbox", Kind: "DevBox", Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes", Module: "devbox", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"db"}},
@@ -116,7 +113,6 @@ var Kinds = []Kind{
 	{Name: "networkaccesspolicy", Kind: "NetworkAccessPolicy", Group: "gateway.scclabs.dev", Version: "v1alpha1", Plural: "networkaccesspolicies", Module: "gateway", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"nap", "netacl", "acl"}},
 
 	// Metering.
-	{Name: "billingrule", Kind: "BillingRule", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "billingrules", Module: "metering", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"br"}},
 	{Name: "usagerecord", Kind: "UsageRecord", Group: "metering.scclabs.dev", Version: "v1alpha1", Plural: "usagerecords", Module: "metering", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"ur"}},
 }
 

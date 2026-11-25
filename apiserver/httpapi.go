@@ -99,7 +99,7 @@ func (s *Server) ProxyVolumeFileHandler(w http.ResponseWriter, r *http.Request) 
 	s.proxyVolumeFile(w, r)
 }
 
-// MeteringHandler is the usage and cost-statistics rollup.
+// MeteringHandler is the physical usage statistics rollup.
 func (s *Server) MeteringHandler(w http.ResponseWriter, r *http.Request) { s.metering(w, r) }
 
 // JWKSHandler publishes the API server's Ed25519 public keys at /.well-known/jwks.json.
@@ -117,27 +117,6 @@ func (s *Server) V1WorkspaceMeteringHandler(w http.ResponseWriter, r *http.Reque
 // GET /v1/workspaces/{workspace}/meteringRecords.
 func (s *Server) V1MeteringRecordsHandler(w http.ResponseWriter, r *http.Request) {
 	s.meteringRecords(w, r)
-}
-
-// V1UsersHandler serves GET/POST /v1/users and /api/v1/users.
-func (s *Server) V1UsersHandler(w http.ResponseWriter, r *http.Request) {
-	s.v1Users(w, r)
-}
-
-// V1UserHandler serves GET/PATCH/DELETE /v1/users/{user} and
-// POST /v1/users/{user}:enable|:disable|:resetPassword.
-func (s *Server) V1UserHandler(w http.ResponseWriter, r *http.Request) {
-	s.v1User(w, r)
-}
-
-// V1PricingHandler serves GET/POST /v1/pricing and /api/v1/pricing.
-func (s *Server) V1PricingHandler(w http.ResponseWriter, r *http.Request) {
-	s.v1Pricing(w, r)
-}
-
-// V1PricingItemHandler serves GET/DELETE /v1/pricing/{id} and /api/v1/pricing/{id}.
-func (s *Server) V1PricingItemHandler(w http.ResponseWriter, r *http.Request) {
-	s.v1PricingItem(w, r)
 }
 
 // V1WorkspaceCollectionHandler serves /v1/workspaces/{workspace}/{collection}[/{name}[:action]].

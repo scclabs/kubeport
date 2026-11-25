@@ -332,112 +332,6 @@ func Build() map[string]any {
 			append([]any{workspacePathParam()}, meteringRecordParams[1:]...),
 			map[string]any{"200": jsonResponse("A page of pure physical metering records.", map[string]any{"$ref": "#/components/schemas/MeteringPage"})}),
 	}
-	paths["/v1/users"] = map[string]any{
-		"get": operation("Users", "v1 list users", "List managed users (Platform Admin only).",
-			[]any{
-				queryParam("workspace", "filter by assigned workspace"),
-				queryParam("role", "filter by platform_admin or user"),
-			},
-			map[string]any{
-				"200": jsonResponse("Managed users visible to the caller.", map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/User"}},
-						"total": map[string]any{"type": "integer"},
-					},
-				}),
-			}),
-		"post": operation("Users", "v1 create user", "Create or update a managed user (Platform Admin only).",
-			[]any{idempotencyKeyParam()},
-			map[string]any{
-				"201": jsonResponse("The created user.", map[string]any{"$ref": "#/components/schemas/User"}),
-				"400": errorResponse("Invalid user payload or weak password."),
-				"403": errorResponse("Platform Admin required."),
-			}, map[string]any{"$ref": "#/components/schemas/User"}),
-	}
-	userItemOps := map[string]any{
-		"get": operation("Users", "v1 get user", "Read one managed user.",
-			[]any{userPathParam()},
-			map[string]any{
-				"200": jsonResponse("The user.", map[string]any{"$ref": "#/components/schemas/User"}),
-				"404": errorResponse("No such user."),
-			}),
-		"patch": operation("Users", "v1 update user", "Update a managed user's profile, role, workspaces, or password.",
-			[]any{userPathParam(), idempotencyKeyParam()},
-			map[string]any{
-				"200": jsonResponse("The updated user.", map[string]any{"$ref": "#/components/schemas/User"}),
-				"403": errorResponse("Platform Admin required."),
-			}, map[string]any{"$ref": "#/components/schemas/User"}),
-		"put": operation("Users", "v1 replace user", "Replace/update a managed user's profile, role, workspaces, or password.",
-			[]any{userPathParam(), idempotencyKeyParam()},
-			map[string]any{
-				"200": jsonResponse("The updated user.", map[string]any{"$ref": "#/components/schemas/User"}),
-				"403": errorResponse("Platform Admin required."),
-			}, map[string]any{"$ref": "#/components/schemas/User"}),
-		"delete": operation("Users", "v1 delete user", "Delete one managed user.",
-			[]any{userPathParam()},
-			map[string]any{
-				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
-			}),
-	}
-	userActionOps := map[string]any{
-		"post": operation("Users", "act on user", "Invoke a user management action (enable, disable, resetPassword).",
-			[]any{
-				userPathParam(),
-				map[string]any{"name": "action", "in": "path", "required": true, "schema": map[string]any{"type": "string", "enum": []string{"enable", "disable", "resetPassword"}}},
-			},
-			map[string]any{
-				"200": jsonResponse("The updated user.", map[string]any{"$ref": "#/components/schemas/User"}),
-				"403": errorResponse("Platform Admin required."),
-			}, optionalBody()),
-	}
-	paths["/api/v1/users"] = paths["/v1/users"]
-	paths["/v1/users/{user}"] = userItemOps
-	paths["/api/v1/users/{user}"] = userItemOps
-	paths["/v1/users/{user}:{action}"] = userActionOps
-	paths["/api/v1/users/{user}:{action}"] = userActionOps
-	paths["/v1/pricing"] = map[string]any{
-		"get": operation("Pricing", "v1 list spec prices", "List configured per-spec reference unit prices used for usage statistics.",
-			[]any{
-				queryParam("instance_type", "filter by InstanceType name or *"),
-				queryParam("resource_pool", "filter by ResourcePool name"),
-				queryParam("metric", "filter by usage metric (e.g. gpu-hour, cpu-hour, storage-gib-hour)"),
-			},
-			map[string]any{
-				"200": jsonResponse("Configured spec prices.", map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/SpecPrice"}},
-						"total": map[string]any{"type": "integer"},
-					},
-				}),
-			}),
-		"post": operation("Pricing", "v1 upsert or sync spec prices", "Create/update a per-spec unit price, or pass ?action=sync to fetch live public cloud market reference prices (Azure Retail Prices / RunPod / SkyPilot + FX, plus optional --pricing-feed-url) and sync onto existing Operator-probed InstanceType CRDs (Platform Admin only).",
-			[]any{
-				idempotencyKeyParam(),
-				queryParam("action", `pass "sync" to fetch live public market reference prices for existing InstanceType CRDs`),
-			},
-			map[string]any{
-				"201": jsonResponse("The saved spec price.", map[string]any{"$ref": "#/components/schemas/SpecPrice"}),
-				"400": errorResponse("Invalid spec price payload."),
-				"403": errorResponse("Platform Admin required."),
-			}, map[string]any{"$ref": "#/components/schemas/SpecPrice"}),
-	}
-	paths["/api/v1/pricing"] = paths["/v1/pricing"]
-	paths["/v1/pricing/{id}"] = map[string]any{
-		"get": operation("Pricing", "v1 get spec price", "Read one spec price rule.",
-			[]any{priceIDPathParam()},
-			map[string]any{
-				"200": jsonResponse("The spec price.", map[string]any{"$ref": "#/components/schemas/SpecPrice"}),
-				"404": errorResponse("No such spec price."),
-			}),
-		"delete": operation("Pricing", "v1 delete spec price", "Delete one spec price rule (Platform Admin only).",
-			[]any{priceIDPathParam()},
-			map[string]any{
-				"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
-			}),
-	}
-	paths["/api/v1/pricing/{id}"] = paths["/v1/pricing/{id}"]
 	volumeFSParams := []any{
 		map[string]any{"name": "volume", "in": "path", "required": true, "schema": map[string]any{"type": "string"}},
 		map[string]any{"name": "action", "in": "path", "required": true, "schema": map[string]any{"type": "string", "enum": []string{"ls", "cat", "put"}}},
@@ -484,11 +378,9 @@ func Build() map[string]any {
 		map[string]string{"name": "System", "description": "local platform overview and startable capacity"},
 		map[string]string{"name": "Auth", "description": "authentication methods, login, logout, OIDC SSO, and ext-authz verification"},
 		map[string]string{"name": "Volumes", "description": "file operations proxied to per-workspace kp-fileagent"},
-		map[string]string{"name": "Metering", "description": "physical usage metering outbox and cost-attributed usage statistics"},
-		map[string]string{"name": "Pricing", "description": "per-spec reference pricing management for usage statistics"},
+		map[string]string{"name": "Metering", "description": "physical usage metering outbox and aggregations"},
 		map[string]string{"name": "Identity", "description": "who the caller is"},
 		map[string]string{"name": "STS", "description": "short-lived Ed25519 data-plane tokens and public JWKS"},
-		map[string]string{"name": "Users", "description": "platform and workspace user account management"},
 	)
 	sort.Slice(tags, func(i, j int) bool { return tags[i]["name"] < tags[j]["name"] })
 
@@ -587,38 +479,6 @@ func componentSchemas() map[string]any {
 						},
 					},
 				},
-			},
-		},
-		"User": map[string]any{
-			"type":     "object",
-			"required": []string{"username"},
-			"properties": map[string]any{
-				"id":          map[string]any{"type": "string"},
-				"username":    map[string]any{"type": "string"},
-				"displayName": map[string]any{"type": "string"},
-				"email":       map[string]any{"type": "string"},
-				"role":        map[string]any{"type": "string", "enum": []string{"platform_admin", "user"}},
-				"workspaces":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"groups":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"password":    map[string]any{"type": "string", "writeOnly": true, "description": "Initial or replacement password on write; never returned in responses."},
-				"disabled":    map[string]any{"type": "boolean"},
-				"createdAt":   map[string]any{"type": "string", "format": "date-time"},
-				"updatedAt":   map[string]any{"type": "string", "format": "date-time"},
-			},
-		},
-		"SpecPrice": map[string]any{
-			"type":     "object",
-			"required": []string{"instanceType", "metric", "unitPrice"},
-			"properties": map[string]any{
-				"id":           map[string]any{"type": "string"},
-				"instanceType": map[string]any{"type": "string", "description": "InstanceType name or * for default"},
-				"resourcePool": map[string]any{"type": "string", "description": "optional ResourcePool narrowing"},
-				"metric":       map[string]any{"type": "string", "enum": []string{"gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second", "gateway-hour"}},
-				"unitPrice":    map[string]any{"type": "string", "description": "non-negative exact decimal unit price"},
-				"currency":     map[string]any{"type": "string", "description": "ISO currency code, default CNY"},
-				"description":  map[string]any{"type": "string"},
-				"createdAt":    map[string]any{"type": "string", "format": "date-time"},
-				"updatedAt":    map[string]any{"type": "string", "format": "date-time"},
 			},
 		},
 		"MeteringRecord": map[string]any{
@@ -796,16 +656,5 @@ func workspacePathParam() map[string]any {
 func idempotencyKeyParam() map[string]any {
 	return map[string]any{"name": "Idempotency-Key", "in": "header", "required": false,
 		"description": "client-generated idempotency token (24h replay/conflict window)",
-		"schema":      map[string]any{"type": "string"}}
-}
-func userPathParam() map[string]any {
-	return map[string]any{"name": "user", "in": "path", "required": true,
-		"description": "managed user ID or username",
-		"schema":      map[string]any{"type": "string"}}
-}
-
-func priceIDPathParam() map[string]any {
-	return map[string]any{"name": "id", "in": "path", "required": true,
-		"description": "spec pricing rule ID",
 		"schema":      map[string]any{"type": "string"}}
 }

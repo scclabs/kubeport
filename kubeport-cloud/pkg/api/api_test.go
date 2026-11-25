@@ -1,0 +1,470 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/auth"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/clusterclient"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/order"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/reconciler"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/store"
+)
+
+type stubCluster struct {
+	name           string
+	region         string
+	jwksURL        string
+	expectedIssuer string
+	publicKey      ed25519.PublicKey
+
+	mu            sync.Mutex
+	sellable      int32
+	appliedPools  map[string]bool
+	lastSub       string
+	lastGroups    []string
+	proxiedPaths  []string
+	deletedPools  []string
+	fetchJWKSOnce sync.Once
+}
+
+func (sc *stubCluster) handler(t *testing.T) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Authenticate bearer token against cloud JWKS on protected routes.
+		authz := strings.TrimSpace(r.Header.Get("Authorization"))
+		if !strings.HasPrefix(authz, "Bearer ") {
+			http.Error(w, `{"code":"UNAUTHENTICATED","message":"missing bearer JWT"}`, http.StatusUnauthorized)
+			return
+		}
+		tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+		sub, groups := sc.verifyJWT(t, tok)
+
+		sc.mu.Lock()
+		sc.lastSub = sub
+		sc.lastGroups = groups
+		sc.proxiedPaths = append(sc.proxiedPaths, r.Method+" "+r.URL.Path)
+		sc.mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/overview":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cluster":   sc.name,
+				"region":    sc.region,
+				"devboxes":  2,
+				"trainjobs": 1,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/resourcepools":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{{
+					"metadata": map[string]any{"name": "shared-h800"},
+					"spec":     map[string]any{"mode": "Shared"},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/inventory":
+			sc.mu.Lock()
+			s := sc.sellable
+			sc.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"availability": []map[string]any{{
+					"pool":      "shared-h800",
+					"flavor":    "gpu-h800-8x",
+					"gpus":      8,
+					"gpuType":   "NVIDIA-H800",
+					"freeGPU":   s * 8,
+					"startable": s,
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/instancetypes/gpu-h800-8x":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": "gpu-h800-8x"},
+				"spec": map[string]any{
+					"displayName":    "8x NVIDIA H800",
+					"isResourceSpec": true,
+					"gpu":            8,
+					"gpuType":        "NVIDIA-H800",
+					"cpu":            96,
+					"memory":         "1024Gi",
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apply":
+			var body struct {
+				Manifest string `json:"manifest"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sc.mu.Lock()
+			if sc.appliedPools == nil {
+				sc.appliedPools = map[string]bool{}
+			}
+			for _, line := range strings.Split(body.Manifest, "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), "name:") {
+					name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "name:"))
+					sc.appliedPools[name] = true
+				}
+			}
+			sc.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/resourcepools/"):
+			name := strings.TrimPrefix(r.URL.Path, "/v1/resourcepools/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": name},
+				"status":   map[string]any{"phase": "Running", "allocatedNodes": []string{"gpu-node-01", "gpu-node-02"}},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/resourcepools/"):
+			name := strings.TrimPrefix(r.URL.Path, "/v1/resourcepools/")
+			sc.mu.Lock()
+			sc.deletedPools = append(sc.deletedPools, name)
+			sc.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"deleted": name})
+		case strings.HasPrefix(r.URL.Path, "/v1/workspaces/") && strings.HasSuffix(r.URL.Path, "/devboxes"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items":   []any{},
+				"cluster": sc.name,
+				"caller":  sub,
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"path": r.URL.Path, "method": r.Method})
+		}
+	})
+}
+
+func (sc *stubCluster) verifyJWT(t *testing.T, tok string) (string, []string) {
+	t.Helper()
+	sc.fetchJWKSOnce.Do(func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, sc.jwksURL, nil)
+		if err != nil {
+			t.Fatalf("build jwks request: %v", err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("fetch jwks: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var doc struct {
+			Keys []struct {
+				Kty string `json:"kty"`
+				Crv string `json:"crv"`
+				Alg string `json:"alg"`
+				X   string `json:"x"`
+			} `json:"keys"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil || len(doc.Keys) == 0 {
+			t.Fatalf("invalid jwks doc: %+v err=%v", doc, err)
+		}
+		rawPub, err := base64.RawURLEncoding.DecodeString(doc.Keys[0].X)
+		if err != nil || len(rawPub) != ed25519.PublicKeySize {
+			t.Fatalf("invalid jwk x: %v", err)
+		}
+		sc.publicKey = ed25519.PublicKey(rawPub)
+	})
+
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		t.Fatalf("expected 3 JWT segments, got %d", len(parts))
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+	signingInput := parts[0] + "." + parts[1]
+	if !ed25519.Verify(sc.publicKey, []byte(signingInput), sig) {
+		t.Fatalf("JWT signature failed verification against cloud JWKS")
+	}
+	payBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode claims: %v", err)
+	}
+	var claims struct {
+		Iss    string   `json:"iss"`
+		Sub    string   `json:"sub"`
+		Groups []string `json:"groups"`
+		Exp    int64    `json:"exp"`
+	}
+	if err := json.Unmarshal(payBytes, &claims); err != nil {
+		t.Fatalf("unmarshal claims: %v", err)
+	}
+	if claims.Iss != sc.expectedIssuer {
+		t.Fatalf("claims.iss = %q, want %q", claims.Iss, sc.expectedIssuer)
+	}
+	if claims.Exp <= time.Now().Unix() {
+		t.Fatalf("JWT expired")
+	}
+	return claims.Sub, claims.Groups
+}
+
+func doReq(t *testing.T, baseURL, token, method, path string, body any, headers map[string]string) (int, []byte) {
+	t.Helper()
+	var r io.Reader = http.NoBody
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, baseURL+path, r)
+	if err != nil {
+		t.Fatalf("new req: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	sessions := auth.NewSessionStore(time.Hour)
+	signer, err := auth.NewSigner("https://cloud.kubeport.test", nil)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	client := clusterclient.New(signer)
+
+	adminHash, _ := auth.HashPassword("admin-secret")
+	if _, err := st.UpsertUser(ctx, auth.User{
+		Username:     "admin",
+		Role:         "platform_admin",
+		PasswordHash: adminHash,
+	}); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+	wutzHash, _ := auth.HashPassword("wutz-secret")
+	if _, err := st.UpsertUser(ctx, auth.User{
+		Username:     "wutz",
+		Role:         "user",
+		Workspaces:   []string{"ws-a"},
+		PasswordHash: wutzHash,
+	}); err != nil {
+		t.Fatalf("seed wutz: %v", err)
+	}
+
+	srv := &Server{
+		Store:    st,
+		Sessions: sessions,
+		Signer:   signer,
+		Client:   client,
+		Version:  "test-1.0",
+	}
+	cloudTS := httptest.NewServer(srv.Handler())
+	defer cloudTS.Close()
+
+	// Create two stub clusters that verify cloud JWTs against cloudTS /.well-known/jwks.json.
+	c1Stub := &stubCluster{name: "bj-1", region: "cn-beijing", jwksURL: cloudTS.URL + "/.well-known/jwks.json", expectedIssuer: "https://cloud.kubeport.test", sellable: 4}
+	c1TS := httptest.NewServer(c1Stub.handler(t))
+	defer c1TS.Close()
+
+	c2Stub := &stubCluster{name: "sh-1", region: "cn-shanghai", jwksURL: cloudTS.URL + "/.well-known/jwks.json", expectedIssuer: "https://cloud.kubeport.test", sellable: 2}
+	c2TS := httptest.NewServer(c2Stub.handler(t))
+	defer c2TS.Close()
+
+	// 1. Verify OpenAPI 3.1 + offline /docs.
+	code, oaRaw := doReq(t, cloudTS.URL, "", http.MethodGet, "/v1/openapi.json", nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(oaRaw), `"openapi":"3.1`) {
+		t.Fatalf("openapi.json status=%d body=%s", code, string(oaRaw))
+	}
+	code, docsRaw := doReq(t, cloudTS.URL, "", http.MethodGet, "/docs", nil, nil)
+	if code != http.StatusOK || strings.Contains(string(docsRaw), "https://") {
+		t.Fatalf("/docs must be self-contained without external CDNs, status=%d", code)
+	}
+
+	// 2. Login as admin and wutz.
+	code, loginRaw := doReq(t, cloudTS.URL, "", http.MethodPost, "/v1/auth/login", map[string]string{"username": "admin", "password": "admin-secret"}, nil)
+	if code != http.StatusOK {
+		t.Fatalf("admin login status=%d body=%s", code, string(loginRaw))
+	}
+	var adminLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginRaw, &adminLogin)
+
+	code, wutzLoginRaw := doReq(t, cloudTS.URL, "", http.MethodPost, "/api/v1/auth/login", map[string]string{"username": "wutz", "password": "wutz-secret"}, nil)
+	if code != http.StatusOK {
+		t.Fatalf("wutz login via /api/v1 status=%d body=%s", code, string(wutzLoginRaw))
+	}
+	var wutzLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(wutzLoginRaw, &wutzLogin)
+
+	// Register both clusters as admin.
+	for _, cl := range []map[string]any{
+		{"name": "bj-1", "apiUrl": c1TS.URL, "region": "cn-beijing"},
+		{"name": "sh-1", "apiUrl": c2TS.URL, "region": "cn-shanghai"},
+	} {
+		cCode, cRaw := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodPost, "/v1/clusters", cl, nil)
+		if cCode != http.StatusOK {
+			t.Fatalf("register cluster %v: status=%d body=%s", cl["name"], cCode, string(cRaw))
+		}
+	}
+
+	// 3. Multi-cluster inventory fan-out as wutz -> sums both clusters & checks JWT delegation.
+	code, invRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/inventory", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("inventory status=%d body=%s", code, string(invRaw))
+	}
+	var inv struct {
+		Items []inventoryItem `json:"items"`
+	}
+	_ = json.Unmarshal(invRaw, &inv)
+	if len(inv.Items) != 2 {
+		t.Fatalf("expected 2 inventory items across 2 clusters, got %+v", inv.Items)
+	}
+	if c1Stub.lastSub != "wutz" {
+		t.Fatalf("stub cluster received JWT sub = %q, want wutz", c1Stub.lastSub)
+	}
+
+	// 4. Reverse proxy via /api/v1/workspaces/ws-a/devboxes targeting sh-1 via header,
+	// plus verify wutz cannot access ws-other (403 PERMISSION_DENIED error envelope).
+	code, pxRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/api/v1/workspaces/ws-a/devboxes", nil, map[string]string{"X-Kubeport-Cluster": "sh-1"})
+	if code != http.StatusOK || !strings.Contains(string(pxRaw), `"cluster":"sh-1"`) {
+		t.Fatalf("proxy /api/v1/workspaces/ws-a/devboxes status=%d body=%s", code, string(pxRaw))
+	}
+	code, denyRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/workspaces/ws-other/wallet", nil, nil)
+	if code != http.StatusForbidden || !strings.Contains(string(denyRaw), `"code":"PERMISSION_DENIED"`) {
+		t.Fatalf("expected 403 PERMISSION_DENIED for ws-other, got %d %s", code, string(denyRaw))
+	}
+
+	// 5. Credit ws-a wallet, transfer sub-wallet to wutz, quote order (with sellableNodes), purchase, reconcile, renew, cancel.
+	code, credRaw := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/wallet:credit", map[string]any{
+		"amount":  "50000.00",
+		"entryId": "topup-1",
+		"reason":  "enterprise prepaid",
+	}, nil)
+	if code != http.StatusOK || !strings.Contains(string(credRaw), `"balance":"50000.00"`) {
+		t.Fatalf("credit status=%d body=%s", code, string(credRaw))
+	}
+
+	code, xferRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/wallet:transfer", map[string]any{
+		"toOwner": "wutz",
+		"amount":  "2000.00",
+		"entryId": "alloc-wutz-1",
+		"reason":  "dev budget",
+	}, nil)
+	if code != http.StatusOK || !strings.Contains(string(xferRaw), `"balance":"48000.00"`) {
+		t.Fatalf("transfer status=%d body=%s", code, string(xferRaw))
+	}
+
+	// Quote 2x gpu-h800-8x on bj-1 for 1 day (8 GPUs x 58 CNY x 24h x 2 = 22272.00 CNY, sellableNodes=4).
+	code, qRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/resourcePoolOrders:quote", map[string]any{
+		"cluster":      "bj-1",
+		"instanceType": "gpu-h800-8x",
+		"nodeCount":    2,
+		"durationDays": 1,
+		"mode":         order.ModeDedicated,
+	}, nil)
+	if code != http.StatusOK {
+		t.Fatalf("quote status=%d body=%s", code, string(qRaw))
+	}
+	var quote order.Quote
+	_ = json.Unmarshal(qRaw, &quote)
+	if quote.TotalPrice != "22272.00" || quote.SellableNodes != 4 || quote.WalletBalance != "48000.00" {
+		t.Fatalf("unexpected quote: %+v", quote)
+	}
+
+	// Asking for 10 nodes (> sellableNodes=4) is rejected cleanly with 409 CONFLICT.
+	code, overRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/resourcePoolOrders", map[string]any{
+		"cluster":      "bj-1",
+		"instanceType": "gpu-h800-8x",
+		"nodeCount":    10,
+		"durationDays": 1,
+	}, nil)
+	if code != http.StatusConflict || !strings.Contains(string(overRaw), `"code":"INSUFFICIENT_SELLABLE_NODES"`) {
+		t.Fatalf("expected 409 INSUFFICIENT_SELLABLE_NODES, got %d %s", code, string(overRaw))
+	}
+
+	// Purchase 2 nodes -> debits 22272.00 -> remaining 25728.00, status Pending -> reconciler provisions on bj-1 -> Active.
+	code, ordRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/resourcePoolOrders", map[string]any{
+		"cluster":      "bj-1",
+		"poolName":     "ws-a-h800-ded",
+		"instanceType": "gpu-h800-8x",
+		"nodeCount":    2,
+		"durationDays": 1,
+		"mode":         order.ModeSharedDevBox,
+		"entryId":      "buy-1",
+	}, nil)
+	if code != http.StatusOK {
+		t.Fatalf("create order status=%d body=%s", code, string(ordRaw))
+	}
+	var created order.Record
+	_ = json.Unmarshal(ordRaw, &created)
+
+	rec := &reconciler.Reconciler{Store: st, Client: client}
+	rec.Step(ctx)
+
+	c1Stub.mu.Lock()
+	applied := c1Stub.appliedPools["ws-a-h800-ded"]
+	c1Stub.mu.Unlock()
+	if !applied {
+		t.Fatalf("expected reconciler to apply AutoAllocate ResourcePool ws-a-h800-ded on bj-1")
+	}
+
+	code, cancelRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/resourcePoolOrders/"+created.ID+":cancel", map[string]any{
+		"reason": "done early",
+	}, nil)
+	if code != http.StatusOK {
+		t.Fatalf("cancel status=%d body=%s", code, string(cancelRaw))
+	}
+	rec.Step(ctx)
+
+	c1Stub.mu.Lock()
+	deleted := len(c1Stub.deletedPools)
+	c1Stub.mu.Unlock()
+	if deleted != 1 {
+		t.Fatalf("expected reconciler to delete released ResourcePool on bj-1, got %v", c1Stub.deletedPools)
+	}
+
+	// 6. Verify PATCH /v1/users/{username}, /v1/overview, and /v1/workspaces/{ws}/metering responses.
+	code, patchRaw := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodPatch, "/v1/users/wutz", map[string]any{
+		"displayName": "Wu TZ",
+	}, nil)
+	if code != http.StatusOK || !strings.Contains(string(patchRaw), `"displayName":"Wu TZ"`) {
+		t.Fatalf("patch user status=%d body=%s", code, string(patchRaw))
+	}
+	code, ovRaw := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodGet, "/v1/overview", nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(ovRaw), `"healthyClusters":2`) || !strings.Contains(string(ovRaw), `"cluster":`) {
+		t.Fatalf("overview status=%d body=%s", code, string(ovRaw))
+	}
+	code, metRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/workspaces/ws-a/metering", nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(metRaw), `"totalAmount":"0.00"`) {
+		t.Fatalf("metering status=%d body=%s", code, string(metRaw))
+	}
+}

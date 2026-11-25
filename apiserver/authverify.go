@@ -52,12 +52,6 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, api.Forbidden("STS token cluster "+claims.Cluster+" does not match "+s.cfg.ClusterName, ""))
 			return
 		}
-		if s.users != nil && claims.Subject != "" {
-			if rec, ok := s.users.get(claims.Subject); ok && rec != nil && rec.Disabled {
-				writeErr(w, api.Unauthenticated(auth.ErrAccountDisabled.Error(), "account is disabled"))
-				return
-			}
-		}
 		if reqWS != "" && claims.Workspace != reqWS {
 			writeErr(w, api.Forbidden("STS token workspace "+claims.Workspace+" does not match "+reqWS, ""))
 			return

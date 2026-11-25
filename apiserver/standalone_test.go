@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -187,7 +188,7 @@ func newFakeLocalAPIServer(t *testing.T) (*httptest.Server, *impersonationSpy) {
 		case "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
 			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList","items":[{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"},"status":{"phase":"Running"}}]}`))
 		case "/apis/metering.scclabs.dev/v1alpha1/usagerecords", "/apis/metering.scclabs.dev/v1alpha1/namespaces/team-a/usagerecords":
-			_, _ = w.Write([]byte(`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecordList","items":[{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u1","namespace":"team-a","creationTimestamp":"2026-11-01T01:00:00Z"},"spec":{"workspace":"team-a","metric":"gpu_hours","quantity":"2.5","amount":"10.00","currency":"USD","windowStart":"2026-11-01T00:00:00Z","windowEnd":"2026-11-01T01:00:00Z"}}]}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecordList","items":[{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u1","namespace":"team-a","creationTimestamp":"2026-11-01T01:00:00Z"},"spec":{"workspace":"team-a","metric":"gpu_hours","quantity":"2.5","windowStart":"2026-11-01T00:00:00Z","windowEnd":"2026-11-01T01:00:00Z"}}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -337,7 +338,7 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 	}
 	var meter usageTotals
 	getJSON(t, srv, "/v1/workspaces/team-a/metering", testSecret, &meter)
-	if len(meter.Totals) != 1 || meter.Totals[0].Quantity != "2.5" || meter.Totals[0].Amount != "10" {
+	if len(meter.Totals) != 1 || meter.Totals[0].Quantity != "2.5" || meter.Totals[0].Records != 1 {
 		t.Fatalf("metering = %+v", meter)
 	}
 	var records MeteringPage
@@ -398,8 +399,24 @@ func TestDisableConsole(t *testing.T) {
 	if st, _ := getStatus(t, srvOff, "/", ""); st != http.StatusNotFound {
 		t.Fatalf("console disabled: GET / status = %d, want 404", st)
 	}
+	if st, _ := getStatus(t, srvOff, "/docs", ""); st != http.StatusNotFound {
+		t.Fatalf("console disabled: GET /docs status = %d, want 404", st)
+	}
 	if st, _ := getStatus(t, srvOff, "/v1/version", ""); st != http.StatusOK {
 		t.Fatalf("console disabled: GET /v1/version status = %d, want 200", st)
+	}
+
+	// Default embedded zero-build Cluster & OpenAPI 3.1 Inspector when ConsoleDir is empty.
+	sInsp := newStandaloneTestServer(t, k8sSrv.URL, func(c *Config) {
+		c.ConsoleDir = ""
+		c.DisableConsole = false
+	})
+	srvInsp := newTestHTTPServer(t, sInsp)
+	if st, body := getStatus(t, srvInsp, "/", ""); st != http.StatusOK || !strings.Contains(string(body), "Single-Cluster API") {
+		t.Fatalf("embedded inspector root: status=%d body_len=%d", st, len(body))
+	}
+	if st, body := getStatus(t, srvInsp, "/docs", ""); st != http.StatusOK || !strings.Contains(string(body), "OpenAPI Explorer") {
+		t.Fatalf("embedded inspector /docs: status=%d body_len=%d", st, len(body))
 	}
 }
 

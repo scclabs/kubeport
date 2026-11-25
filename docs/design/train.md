@@ -115,7 +115,7 @@ stateDiagram-v2
 
 ### 4.3 后续演进规划（尚未内置于当前控制面）
 
-以下高阶特性已在设计规划中（详见 [PRD 路线图](../product/paratera-ai-cloud-prd.md)），当前 `apiserver/`、`cli/` 与 `modules/train` 尚未提供实现：
+以下高阶特性已在设计规划中（详见 [PRD 路线图](../../kubeport-cloud/docs/product/paratera-ai-cloud-prd.md)），当前 `apiserver/`、`cli/` 与 `modules/train` 尚未提供实现：
 1. **交互式 Rank Shell 与 Hang 调用栈抓取（`:exec` / `:dumpStacks`）**：针对 NCCL Hang 的多 Rank 进程栈并发采集聚类尚未上线，目前可通过 `kpctl train logs <job>` 与集群监控排查。
 2. **`BenchmarkSuite` 自动化二分法慢卡定位（`culpritNodes[]`）与 `TrainJobGroup` 滑动并发窗（`maxParallelism`）**：目前 `BenchmarkSuite` 按 `ladder[]` 顺序逐档跑完所有阶梯、`TrainJobGroup` 支持 `Sequential` / `Parallel` 两种调度模式。
 

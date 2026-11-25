@@ -14,7 +14,7 @@
 
 // Package metering implements the metering module.
 //
-// Metering. Samples resource usage into UsageRecords, applies BillingRule pricing, and exposes per-tenant, per-pool spend.
+// Metering. Samples physical resource usage into UsageRecords for single-cluster accounting and downstream billing.
 //
 // The module owns the metering.scclabs.dev/v1alpha1 API group and may
 // import only apis/ and pkg/ — never a sibling module and never apiserver/.

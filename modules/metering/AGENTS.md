@@ -1,6 +1,6 @@
 # metering module
 
-**Owner scope:** Metering. Samples resource usage into UsageRecords, applies BillingRule pricing, and exposes per-tenant, per-pool spend.
+**Owner scope:** Metering. Samples physical resource usage into UsageRecords for single-cluster accounting and downstream billing.
 
 ## Boundary rules
 
@@ -9,7 +9,8 @@
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
-- Owns the API group `metering.scclabs.dev/v1alpha1`, kinds: UsageRecord, BillingRule.
+- Owns the API group `metering.scclabs.dev/v1alpha1`, kind: `UsageRecord`. Pricing rules,
+  rating, wallets, and invoicing live in `kubeport-cloud`.
 - Deepcopy code is generated: never hand-edit `zz_generated.deepcopy.go`.
 
 ## Layout
@@ -27,9 +28,9 @@ modules/metering/
 ## The collector is the only producer
 
 Nothing outside this module writes a UsageRecord, and nothing inside it except
-`controller/collector.go`. The reconcilers price what the collector writes, so a
-collector that stops is not a failed controller — it is a silent gap in every
-bill. `MeteringCollecting` on `Workspace` status is how an operator sees it.
+`controller/collector.go`. `UsageRecordReconciler` validates physical usage records
+and sets `status.phase` (`Recorded` | `Invalid`). `MeteringCollecting` on `Workspace`
+status is how an operator sees collector health.
 
 The windowing rule is documented on `Collector.Sample`: hour-aligned UTC
 periods, one record named for (cluster, kind, subject, metric, period start),
@@ -60,10 +61,10 @@ the bill does not depend on a monitoring stack being up.
 
 ## Contract
 
-- Owns `UsageRecord`, `BillingRule`.
-- Emits `UsageRecord` rows labelled with `WorkloadLabels` and the billing mode,
-  so a row attributes to a workspace, pool and workload kind with no join
-  against the module that created the workload.
+- Owns `UsageRecord`.
+- Emits physical `UsageRecord` rows labelled with `WorkloadLabels` and `billingMode`,
+  so a row attributes to a workspace, pool, flavor and workload kind without pricing logic
+  or joins inside the cluster.
 - Attribution is by label, not by import. What arrives from `apis/` here is the
   label vocabulary and the claim status fields it reads — never another module's
   controller or business logic.

@@ -60,13 +60,15 @@ type Options struct {
 	// OIDC configures single sign-on. A nil OIDC leaves password login and API
 	// keys working and answers the SSO endpoints with a hint.
 	OIDC *OIDCOptions
-	// AccountLookup resolves managed users stored in the API server store (for
-	// password logins created via the /v1/users API). Checked before static
-	// AccountsFile entries so live edits take effect immediately.
-	AccountLookup func(name string) (*Account, bool)
-	// HasDynamicAccounts reports whether any managed users exist in the store
-	// so /auth/methods enables the password form automatically.
-	HasDynamicAccounts func() bool
+	// TrustedJWKSURL validates short-lived Bearer JWTs minted by an upstream
+	// control plane (such as kubeport-cloud).
+	TrustedJWKSURL string
+	// TrustedJWTIssuer requires incoming delegated JWTs to carry this iss claim.
+	TrustedJWTIssuer string
+	// TrustedJWTAudience optionally restricts accepted JWT aud claims.
+	TrustedJWTAudience string
+	// TrustedHTTPClient optionally overrides the HTTP client used to fetch TrustedJWKSURL.
+	TrustedHTTPClient *http.Client
 	// AllowAnonymous admits requests with no token. Only for a private
 	// network or behind an authenticating ingress.
 	AllowAnonymous bool
@@ -80,12 +82,11 @@ const DefaultSessionTTL = 12 * time.Hour
 
 // Store resolves bearer tokens to principals.
 type Store struct {
-	keys          *identity.Store
-	accounts      []Account
-	accountLookup func(name string) (*Account, bool)
-	hasDynamic    func() bool
-	sessions      *sessions
-	oidc          *oidcProvider
+	keys     *identity.Store
+	accounts []Account
+	sessions *sessions
+	oidc     *oidcProvider
+	jwt      *jwksVerifier
 }
 
 // New builds the authenticator, failing closed.
@@ -112,13 +113,23 @@ func New(opts *Options) (*Store, error) {
 		return nil, err
 	}
 	st := &Store{
-		accounts:      accts,
-		accountLookup: opts.AccountLookup,
-		hasDynamic:    opts.HasDynamicAccounts,
-		sessions:      sess,
+		accounts: accts,
+		sessions: sess,
 	}
 	if opts.OIDC != nil {
 		st.oidc = newOIDC(opts.OIDC)
+	}
+	if strings.TrimSpace(opts.TrustedJWKSURL) != "" {
+		jv, err := newJWKSVerifier(TrustedJWTOptions{
+			JWKSURL:    opts.TrustedJWKSURL,
+			Issuer:     opts.TrustedJWTIssuer,
+			Audience:   opts.TrustedJWTAudience,
+			HTTPClient: opts.TrustedHTTPClient,
+		})
+		if err != nil {
+			return nil, err
+		}
+		st.jwt = jv
 	}
 
 	switch {
@@ -129,10 +140,9 @@ func New(opts *Options) (*Store, error) {
 		}
 		st.keys = keys
 		return st, nil
-	case opts.AllowAnonymous || len(accts) > 0 || st.oidc != nil:
-		// Accounts alone are a complete answer: an API server whose only callers are
-		// humans needs no key file, and admitting an unauthenticated token
-		// would defeat the point.
+	case opts.AllowAnonymous || len(accts) > 0 || st.oidc != nil || st.jwt != nil:
+		// Accounts, OIDC, or a trusted JWKS verifier alone are a complete answer:
+		// an API server without static API keys leaves identity to them.
 		keys, _ := identity.NewStore(nil, opts.AllowAnonymous)
 		st.keys = keys
 		return st, nil
@@ -143,9 +153,8 @@ func New(opts *Options) (*Store, error) {
 
 // Authenticate resolves the bearer token in r.
 //
-// A session token (issued by Login) and a long-lived API key are both bearer
-// credentials on the wire; the prefix is what tells them apart, so a key can
-// never be mistaken for a session or the reverse.
+// Session tokens, delegated JWTs, and long-lived API keys are all bearer
+// credentials on the wire; the prefix/format tells them apart safely.
 func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 	if s == nil || s.keys == nil {
 		// Only reachable in tests that construct a Store directly; New never
@@ -159,6 +168,9 @@ func (s *Store) Authenticate(r *http.Request) (*identity.Principal, error) {
 			return nil, identity.ErrUnauthenticated
 		}
 		return p, nil
+	}
+	if s.jwt != nil && strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "kp_") {
+		return s.jwt.Verify(r.Context(), token)
 	}
 	return s.keys.Authenticate(token)
 }
@@ -206,11 +218,7 @@ func (s *Store) Methods() Methods {
 	if s == nil {
 		return Methods{}
 	}
-	password := len(s.accounts) > 0
-	if !password && s.hasDynamic != nil {
-		password = s.hasDynamic()
-	}
-	return Methods{Password: password, OIDC: s.oidc != nil}
+	return Methods{Password: len(s.accounts) > 0, OIDC: s.oidc != nil}
 }
 
 // Bearer extracts a bearer token from the Authorization header.

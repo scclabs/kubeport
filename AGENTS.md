@@ -2,8 +2,9 @@
 
 kubeport is a stateless, single-cluster modular monorepo for cloud-native AI compute: dev machines,
 training, inference, image dock, storage, catalog, metering, RL and high-density sandboxes — plus
-`kp-apiserver`, the stateless single-cluster REST API server & embedded console (zero external database),
-and `kpctl`.
+`kp-apiserver`, the stateless single-cluster REST API server & embedded Cluster/OpenAPI Inspector (zero external database),
+and `kpctl`. Multi-cluster federation, commercial billing/wallets, unified IAM, and the full React Web
+Console live in the independent nested subproject [`kubeport-cloud/`](kubeport-cloud/README.md).
 Module path `github.com/scclabs/kubeport` (Go 1.26; nested `apis` module targets Go 1.25).
 
 ## The one rule that matters
@@ -35,7 +36,7 @@ apiserver/               kp-apiserver: stateless single-cluster semantic REST AP
 cli/                     kpctl (ui = shared types, apiclient = API client, cmd = commands)
 cmd/                     thin entrypoints; they compose modules, nothing else
 charts/kp-cluster/       single Helm chart (operators + optional kp-apiserver API server; CRDs live here and envtest loads them)
-web/                     React console
+kubeport-cloud/          independent multi-cluster commercial control plane & Web Console (own go.mod)
 test/boundary/           architecture tests
 ```
 
@@ -62,7 +63,7 @@ Read a module's own `AGENTS.md` before changing it: that is its local contract.
 - [storage](modules/storage/AGENTS.md) — cloud disks, parallel volumes, object mounts, public data
 - [catalog](modules/catalog/AGENTS.md) — model and dataset versions
 - [gateway](modules/gateway/AGENTS.md) — Shared/Dedicated SSH & HTTP gateways, Gateway API L7 routes, and workspace network policies
-- [metering](modules/metering/AGENTS.md) — usage records and billing rules
+- [metering](modules/metering/AGENTS.md) — pure physical usage records (pricing-free)
 - [devbox](modules/devbox/AGENTS.md) — the AI dev machine, SSH-key injected
 - [train](modules/train/AGENTS.md) — TrainJob, groups, sweeps, benchmarks
 - [infer](modules/infer/AGENTS.md) — InferService and its rollouts

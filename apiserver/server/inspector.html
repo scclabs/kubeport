@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>kubeport — Single-Cluster API &amp; Capacity Inspector</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #121722; --panel-2: #171d2b; --border: #252f45;
+    --fg: #e5e9f0; --muted: #8b95ab; --accent: #56b6c2; --accent-2: #61afef;
+    --ok: #4ec9b0; --warn: #e5c07b; --err: #e06c75;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); font-size: 14px; line-height: 1.5; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); position: sticky; top: 0; z-index: 10; }
+  .brand { font-weight: 700; font-size: 15px; letter-spacing: .2px; color: var(--accent); display: flex; align-items: center; gap: 8px; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); font-family: var(--mono); }
+  .auth-bar { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input, select, textarea, button { font-family: inherit; font-size: 13px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); padding: 6px 10px; }
+  textarea, pre, code { font-family: var(--mono); font-size: 12px; }
+  button { background: var(--panel-2); cursor: pointer; font-weight: 500; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #1d4e5f; border-color: var(--accent); color: #fff; }
+  nav { display: flex; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--panel); overflow-x: auto; }
+  nav button.active { background: #1d4e5f; border-color: var(--accent); color: #fff; }
+  main { padding: 18px 20px; max-width: 1360px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+  .card h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; color: var(--muted); letter-spacing: .4px; }
+  .stat { font-size: 22px; font-weight: 700; font-family: var(--mono); }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .split { display: grid; grid-template-columns: 340px 1fr; gap: 16px; }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+  .list-scroll { max-height: 70vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+  .ep { padding: 8px 10px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .ep:hover, .ep.sel { background: var(--panel-2); }
+  .method { display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700; min-width: 52px; }
+  .GET { color: var(--ok); } .POST { color: var(--accent-2); } .PUT, .PATCH { color: var(--warn); } .DELETE { color: var(--err); }
+  pre { background: #07090d; border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow: auto; max-height: 460px; white-space: pre-wrap; word-break: break-word; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">kubeport <span class="badge" id="cluster-badge">single-cluster</span></div>
+  <div class="auth-bar">
+    <input id="ws" placeholder="workspace (optional)" style="width:150px" />
+    <input id="token" type="password" placeholder="Bearer kp_sk_... or JWT" style="width:260px" />
+    <button onclick="saveAuth(); refreshCurrent()">Connect</button>
+    <span class="badge" id="who-badge">anonymous / not verified</span>
+  </div>
+</header>
+<nav>
+  <button class="active" data-tab="overview" onclick="switchTab('overview', this)">Overview &amp; Capacity</button>
+  <button data-tab="workloads" onclick="switchTab('workloads', this)">Workspaces &amp; Objects</button>
+  <button data-tab="metering" onclick="switchTab('metering', this)">Physical Metering</button>
+  <button data-tab="openapi" onclick="switchTab('openapi', this)">OpenAPI Explorer</button>
+  <button data-tab="apply" onclick="switchTab('apply', this)">Apply Manifest</button>
+</nav>
+<main>
+  <section id="tab-overview">
+    <div class="grid" id="overview-cards"></div>
+    <div class="card">
+      <div class="row"><strong>ResourcePools &amp; Startable Inventory</strong> <button onclick="loadOverview()">Refresh</button></div>
+      <table>
+        <thead><tr><th>Pool</th><th>Flavor</th><th>GPUs</th><th>GPU Type</th><th>Free GPU</th><th>Startable</th></tr></thead>
+        <tbody id="inv-body"><tr><td colspan="6" class="muted">Loading...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-workloads" style="display:none">
+    <div class="card">
+      <div class="row">
+        <strong>Browse Cluster Kinds</strong>
+        <select id="kind-select"></select>
+        <input id="kind-name" placeholder="item name (optional)" />
+        <button class="primary" onclick="fetchKind()">Query</button>
+      </div>
+      <pre id="kind-out">{}</pre>
+    </div>
+  </section>
+
+  <section id="tab-metering" style="display:none">
+    <div class="card">
+      <div class="row">
+        <strong>Physical Usage Summary &amp; Outbox Records</strong>
+        <button class="primary" onclick="loadMetering()">Query /v1/metering &amp; /v1/metering/records</button>
+      </div>
+      <pre id="metering-out">{}</pre>
+    </div>
+  </section>
+
+  <section id="tab-openapi" style="display:none">
+    <div class="split">
+      <div>
+        <div class="row"><input id="ep-filter" placeholder="Filter paths..." style="width:100%" oninput="renderEndpoints()" /></div>
+        <div class="list-scroll" id="ep-list"></div>
+      </div>
+      <div class="card">
+        <div class="row">
+          <select id="req-method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
+          <input id="req-path" value="/v1/version" style="flex:1;font-family:var(--mono)" />
+          <button class="primary" onclick="sendReq()">Send</button>
+        </div>
+        <div class="muted" id="ep-desc" style="margin-bottom:8px"></div>
+        <textarea id="req-body" rows="6" style="width:100%" placeholder='{"key":"value"}'></textarea>
+        <div class="row" style="margin-top:8px"><span class="badge" id="resp-status">ready</span></div>
+        <pre id="resp-body">{}</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-apply" style="display:none">
+    <div class="card">
+      <div class="row">
+        <strong>POST /v1/apply (Server-Side Apply)</strong>
+        <button class="primary" onclick="applyManifest()">Apply</button>
+      </div>
+      <textarea id="apply-body" rows="12" style="width:100%">apiVersion: workspace.scclabs.dev/v1alpha1
+kind: ResourcePool
+metadata:
+  name: dedicated-demo
+spec:
+  displayName: Dedicated Demo Pool
+  reservedForWorkspaces: ["default"]
+  autoAllocate:
+    instanceType: gpu-h800-8x
+    nodeCount: 1</textarea>
+      <pre id="apply-out" style="margin-top:10px">{}</pre>
+    </div>
+  </section>
+</main>
+<script>
+const store = {
+  get token() { return sessionStorage.getItem('kp_token') || ''; },
+  set token(v) { sessionStorage.setItem('kp_token', v); },
+  get ws() { return sessionStorage.getItem('kp_ws') || ''; },
+  set ws(v) { sessionStorage.setItem('kp_ws', v); }
+};
+document.getElementById('token').value = store.token;
+document.getElementById('ws').value = store.ws;
+let endpoints = [];
+
+function saveAuth() {
+  store.token = document.getElementById('token').value.trim();
+  store.ws = document.getElementById('ws').value.trim();
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (store.token) headers['Authorization'] = 'Bearer ' + store.token;
+  if (store.ws) headers['X-Kubeport-Workspace'] = store.ws;
+  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  const text = await r.text();
+  let data = text;
+  try { data = JSON.parse(text); } catch {}
+  return { status: r.status, ok: r.ok, data };
+}
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+async function loadWhoami() {
+  const [ver, who] = await Promise.all([api('/v1/version'), api('/v1/whoami')]);
+  if (ver.ok && ver.data) {
+    document.getElementById('cluster-badge').textContent = (ver.data.brand || 'kubeport') + ' · ' + (ver.data.version || 'dev');
+  }
+  const el = document.getElementById('who-badge');
+  if (who.ok && who.data) {
+    el.textContent = (who.data.principal || who.data.user || 'authenticated') + (who.data.platformAdmin ? ' [admin]' : '');
+  } else {
+    el.textContent = who.status === 401 ? 'auth required' : 'anonymous';
+  }
+}
+
+async function loadOverview() {
+  const [ov, inv] = await Promise.all([api('/v1/overview'), api('/v1/inventory')]);
+  const cards = document.getElementById('overview-cards');
+  if (ov.ok && ov.data && ov.data.cluster) {
+    const c = ov.data.cluster, p = ov.data.pods || {};
+    cards.innerHTML =
+      `<div class="card"><h3>Cluster</h3><div class="stat">${esc(c.name)}</div><div class="muted">${esc(c.displayName || '')} · ${esc(c.kubernetesVersion || '')}</div></div>` +
+      `<div class="card"><h3>Phase</h3><div class="stat">${esc(c.phase)}</div><div class="muted">region: ${esc(c.region || 'local')}</div></div>` +
+      `<div class="card"><h3>Pods</h3><div class="stat">${esc(p.running || 0)} / ${esc(p.total || 0)}</div><div class="muted">running / total</div></div>`;
+  } else {
+    cards.innerHTML = `<div class="card"><h3>Overview</h3><pre>${esc(JSON.stringify(ov.data, null, 2))}</pre></div>`;
+  }
+  const tbody = document.getElementById('inv-body');
+  const rows = (inv.ok && inv.data && inv.data.availability) ? inv.data.availability : [];
+  tbody.innerHTML = rows.length ? rows.map(r =>
+    `<tr><td>${esc(r.pool)}</td><td><code>${esc(r.flavor)}</code></td><td>${esc(r.gpus || 0)}</td><td>${esc(r.gpuType || '-')}</td><td>${esc(r.freeGPU || 0)}</td><td>${esc(r.startable || 0)}</td></tr>`
+  ).join('') : `<tr><td colspan="6" class="muted">${inv.ok ? 'No pools observed yet' : 'Connect to view inventory (HTTP ' + inv.status + ')'}</td></tr>`;
+}
+
+async function loadKinds() {
+  const res = await api('/v1/kinds');
+  const sel = document.getElementById('kind-select');
+  if (res.ok && res.data && res.data.items) {
+    sel.innerHTML = res.data.items.map(k => `<option value="${esc(k.plural)}|${k.namespaced ? '1':'0'}">${esc(k.kind)} (${esc(k.plural)})</option>`).join('');
+  }
+}
+
+async function fetchKind() {
+  const [plural, ns] = document.getElementById('kind-select').value.split('|');
+  const name = document.getElementById('kind-name').value.trim();
+  const ws = store.ws;
+  let path = (ns === '1' && ws) ? `/v1/workspaces/${encodeURIComponent(ws)}/${plural}` : `/v1/${plural}`;
+  if (name) path += '/' + encodeURIComponent(name);
+  const res = await api(path);
+  document.getElementById('kind-out').textContent = JSON.stringify(res, null, 2);
+}
+
+async function loadMetering() {
+  const wsQ = store.ws ? `?workspace=${encodeURIComponent(store.ws)}` : '';
+  const [sum, rec] = await Promise.all([api('/v1/metering' + wsQ), api('/v1/metering/records' + wsQ)]);
+  document.getElementById('metering-out').textContent = JSON.stringify({ summary: sum.data, records: rec.data }, null, 2);
+}
+
+async function loadOpenAPI() {
+  const res = await api('/v1/openapi.json');
+  endpoints = [];
+  if (res.ok && res.data && res.data.paths) {
+    for (const [p, ops] of Object.entries(res.data.paths)) {
+      for (const [m, op] of Object.entries(ops)) {
+        if (!['get','post','put','patch','delete'].includes(m)) continue;
+        endpoints.push({ method: m.toUpperCase(), path: p, summary: op.summary || '', description: op.description || '' });
+      }
+    }
+  }
+  renderEndpoints();
+}
+
+function renderEndpoints() {
+  const q = document.getElementById('ep-filter').value.trim().toLowerCase();
+  const list = document.getElementById('ep-list');
+  const filtered = endpoints.filter(e => !q || e.path.toLowerCase().includes(q) || e.summary.toLowerCase().includes(q));
+  list.innerHTML = filtered.slice(0, 200).map((e, i) =>
+    `<div class="ep" onclick="pickEndpoint(${endpoints.indexOf(e)})"><span class="method ${e.method}">${e.method}</span><code>${esc(e.path)}</code><div class="muted" style="font-size:11px">${esc(e.summary)}</div></div>`
+  ).join('');
+}
+
+function pickEndpoint(i) {
+  const e = endpoints[i]; if (!e) return;
+  document.getElementById('req-method').value = e.method;
+  document.getElementById('req-path').value = e.path.replace('{workspace}', store.ws || 'default');
+  document.getElementById('ep-desc').textContent = e.summary + (e.description ? ' — ' + e.description : '');
+}
+
+async function sendReq() {
+  const method = document.getElementById('req-method').value;
+  const path = document.getElementById('req-path').value.trim();
+  const body = document.getElementById('req-body').value.trim();
+  const opts = { method };
+  if (body && !['GET','HEAD'].includes(method)) opts.body = body;
+  const res = await api(path, opts);
+  document.getElementById('resp-status').textContent = 'HTTP ' + res.status;
+  document.getElementById('resp-body').textContent = typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
+}
+
+async function applyManifest() {
+  const raw = document.getElementById('apply-body').value;
+  const res = await api('/v1/apply', { method: 'POST', headers: { 'Content-Type': 'application/yaml' }, body: JSON.stringify({ manifest: raw }) });
+  document.getElementById('apply-out').textContent = JSON.stringify(res, null, 2);
+}
+
+function switchTab(id, btn) {
+  document.querySelectorAll('main > section').forEach(s => s.style.display = 'none');
+  document.getElementById('tab-' + id).style.display = '';
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+
+function refreshCurrent() { loadWhoami(); loadOverview(); loadKinds(); loadOpenAPI(); }
+refreshCurrent();
+</script>
+</body>
+</html>

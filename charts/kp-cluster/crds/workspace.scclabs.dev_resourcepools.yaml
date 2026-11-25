@@ -54,6 +54,29 @@ spec:
           spec:
             description: ResourcePoolSpec declares pool membership and cost policy.
             properties:
+              autoAllocate:
+                description: |-
+                  AutoAllocate asks the ResourcePoolReconciler to automatically select and
+                  claim idle whole nodes matching an InstanceType rather than relying solely
+                  on a manual nodeSelector.
+                properties:
+                  instanceType:
+                    description: |-
+                      InstanceType names the whole-node flavor (spec.isResourceSpec=true) used to
+                      match eligible idle nodes.
+                    minLength: 1
+                    type: string
+                  nodeCount:
+                    description: NodeCount is the target number of whole nodes to
+                      claim.
+                    format: int32
+                    maximum: 256
+                    minimum: 1
+                    type: integer
+                required:
+                - instanceType
+                - nodeCount
+                type: object
               billingMode:
                 default: subscription
                 description: BillingMode is the default charge model for workloads
@@ -86,10 +109,6 @@ spec:
                   type: string
                 description: NodeSelector selects the nodes in this pool.
                 type: object
-              pricePerGPUHour:
-                description: PricePerGPUHour is the list price used by metering (unit
-                  is display currency).
-                type: string
               rdmaEnabled:
                 description: |-
                   RDMAEnabled marks the pool as having high-speed RDMA fabric for
@@ -131,6 +150,12 @@ spec:
               allocatedGPU:
                 format: int32
                 type: integer
+              allocatedNodes:
+                description: AllocatedNodes lists the node names claimed for this
+                  pool via spec.autoAllocate.
+                items:
+                  type: string
+                type: array
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current

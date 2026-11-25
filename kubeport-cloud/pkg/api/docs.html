@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>kubeport-cloud API Reference</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0f1419;
+      --card: #161d24;
+      --border: #28333f;
+      --fg: #e7eef5;
+      --muted: #8fa1b3;
+      --accent: #3b82f6;
+      --get: #10b981;
+      --post: #f59e0b;
+      --del: #ef4444;
+      --put: #8b5cf6;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --border: #e2e8f0;
+        --fg: #0f172a;
+        --muted: #475569;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
+    header { padding: 18px 24px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+    header h1 { margin: 0; font-size: 18px; }
+    .sub { color: var(--muted); font-size: 13px; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, textarea, select { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-family: var(--mono); font-size: 12px; }
+    button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
+    main { max-width: 1120px; margin: 0 auto; padding: 20px 24px 48px; }
+    .op { background: var(--card); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
+    .op-head { padding: 10px 14px; display: flex; gap: 10px; align-items: center; cursor: pointer; }
+    .method { font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 4px; color: #fff; text-transform: uppercase; min-width: 58px; text-align: center; }
+    .GET { background: var(--get); }
+    .POST { background: var(--post); }
+    .DELETE { background: var(--del); }
+    .PUT, .PATCH { background: var(--put); }
+    .path { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+    .summary { color: var(--muted); font-size: 13px; margin-left: auto; }
+    .op-body { display: none; border-top: 1px solid var(--border); padding: 14px; }
+    .op.open .op-body { display: block; }
+    pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; font-family: var(--mono); font-size: 12px; margin: 8px 0 0; }
+    .links a { color: var(--accent); text-decoration: none; font-size: 13px; margin-right: 14px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>kubeport-cloud Control Plane API (Huma OpenAPI 3.1)</h1>
+      <div class="sub">Multi-cluster commercial billing, IAM &amp; JWKS signer, resource pool orders, and delegated proxy — zero external assets</div>
+    </div>
+    <div class="controls">
+      <input id="token" type="password" placeholder="Bearer kp_sess_... or kp_sk_..." style="width: 240px;" />
+      <input id="filter" type="search" placeholder="Filter endpoints..." style="width: 180px;" />
+      <span class="links">
+        <a href="/v1/openapi.json" target="_blank">openapi.json</a>
+        <a href="/.well-known/jwks.json" target="_blank">jwks.json</a>
+      </span>
+    </div>
+  </header>
+  <main id="app">Loading OpenAPI 3.1 schema…</main>
+  <script>
+    const esc = (s) => String(s || "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    async function boot() {
+      const app = document.getElementById('app');
+      const spec = await (await fetch('/v1/openapi.json')).json();
+      const paths = spec.paths || {};
+      const ops = [];
+      for (const [p, methods] of Object.entries(paths)) {
+        for (const [m, info] of Object.entries(methods)) {
+          if (['get','post','put','patch','delete'].includes(m)) {
+            ops.push({ method: m.toUpperCase(), path: p, info });
+          }
+        }
+      }
+      function render(q) {
+        const needle = (q || '').toLowerCase();
+        const filtered = ops.filter(o => !needle || o.path.toLowerCase().includes(needle) || (o.info.summary||'').toLowerCase().includes(needle));
+        app.innerHTML = filtered.map((o, idx) => `
+          <section class="op" id="op-${idx}">
+            <div class="op-head" onclick="document.getElementById('op-${idx}').classList.toggle('open')">
+              <span class="method ${o.method}">${o.method}</span>
+              <span class="path">${esc(o.path)}</span>
+              <span class="summary">${esc(o.info.summary || o.info.operationId || '')}</span>
+            </div>
+            <div class="op-body">
+              <div class="sub">${esc(o.info.description || '')}</div>
+              <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input id="url-${idx}" value="${esc(o.path)}" style="flex:1;min-width:260px;" />
+                <button onclick="runOp(${idx}, '${o.method}')">Send</button>
+              </div>
+              ${o.method !== 'GET' ? `<textarea id="body-${idx}" rows="4" style="width:100%;margin-top:8px;" placeholder='{}'></textarea>` : ''}
+              <pre id="out-${idx}" style="display:none;"></pre>
+            </div>
+          </section>
+        `).join('') || '<div class="sub">No matching endpoints.</div>';
+      }
+      window.runOp = async (idx, method) => {
+        const path = document.getElementById('url-' + idx).value;
+        const tok = document.getElementById('token').value.trim();
+        const bodyEl = document.getElementById('body-' + idx);
+        const out = document.getElementById('out-' + idx);
+        out.style.display = 'block';
+        out.textContent = 'Requesting…';
+        const headers = {};
+        if (tok) headers['Authorization'] = 'Bearer ' + tok;
+        const opts = { method, headers, credentials: 'same-origin' };
+        if (bodyEl && bodyEl.value.trim()) {
+          headers['Content-Type'] = 'application/json';
+          opts.body = bodyEl.value;
+        }
+        try {
+          const res = await fetch(path, opts);
+          const txt = await res.text();
+          let fmt = txt;
+          try { fmt = JSON.stringify(JSON.parse(txt), null, 2); } catch {}
+          out.textContent = `HTTP ${res.status}\n${fmt}`;
+        } catch (err) {
+          out.textContent = String(err);
+        }
+      };
+      document.getElementById('filter').addEventListener('input', e => render(e.target.value));
+      render('');
+    }
+    boot().catch(err => { document.getElementById('app').textContent = 'Failed to load OpenAPI spec: ' + err; });
+  </script>
+</body>
+</html>

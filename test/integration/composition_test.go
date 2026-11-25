@@ -102,10 +102,6 @@ func TestEveryModuleReconciles(t *testing.T) {
 			Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"}},
 		&workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "default"},
 			Spec: workspacev1alpha1.ResourcePoolSpec{DisplayName: "default"}},
-		// A price list is what makes a UsageRecord priceable; a BillingRule has
-		// no status of its own, so it belongs here rather than in the set below.
-		&meteringv1alpha1.BillingRule{ObjectMeta: metav1.ObjectMeta{Name: "gpu-hour"},
-			Spec: meteringv1alpha1.BillingRuleSpec{Metric: "gpu-hour", UnitPrice: "0.5"}},
 	}
 	for _, obj := range substrate {
 		if err := env.Client.Create(ctx, obj); err != nil {
@@ -220,10 +216,7 @@ func TestEveryModuleReconciles(t *testing.T) {
 		t.Fatalf("no module wrote status within 90s for: %s", strings.Join(labels, ", "))
 	}
 
-	// Metering is the one module whose result is a spec write rather than a
-	// status one: pricing a closed record fills in unitPrice and amount on the
-	// record itself, because a bill is an immutable fact about a window. The
-	// assertion is the same shape — did anything the module owns change.
+	// Metering validates physical usage records and writes status.phase=Recorded.
 	rec := &meteringv1alpha1.UsageRecord{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "train-window"},
 		Spec: meteringv1alpha1.UsageRecordSpec{
@@ -239,13 +232,13 @@ func TestEveryModuleReconciles(t *testing.T) {
 		if err := env.Client.Get(ctx, client.ObjectKeyFromObject(rec), rec); err != nil {
 			t.Fatalf("get usagerecord: %v", err)
 		}
-		if rec.Spec.Amount != "" {
+		if rec.Status.Phase != "" {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if rec.Spec.Amount != "1" {
-		t.Fatalf("usagerecord amount = %q, want 1 (2 gpu-hours at 0.5)", rec.Spec.Amount)
+	if rec.Status.Phase != "Recorded" {
+		t.Fatalf("usagerecord status.phase = %q, want Recorded", rec.Status.Phase)
 	}
 }
 

@@ -384,11 +384,6 @@ func (st *Store) Logout(token string) bool {
 // entries so password resets, role edits, and disabling take effect immediately.
 func (st *Store) find(name string) *Account {
 	norm := strings.ToLower(strings.TrimSpace(name))
-	if st.accountLookup != nil {
-		if acct, ok := st.accountLookup(norm); ok && acct != nil {
-			return acct
-		}
-	}
 	for i := range st.accounts {
 		if strings.EqualFold(st.accounts[i].Name, norm) {
 			return &st.accounts[i]

@@ -208,7 +208,7 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_instancetype_list",
-			Description: "List InstanceType catalog specs (CPU, memory, GPU, RDMA, pricing). Use kp_inventory for live startable counts per pool.",
+			Description: "List InstanceType catalog specs (CPU, memory, GPU, RDMA). Use kp_inventory for live startable counts per pool.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{

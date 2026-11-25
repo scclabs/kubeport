@@ -350,19 +350,20 @@ func TestSettleNeverLowersPublishedQuantity(t *testing.T) {
 	}
 }
 
-func TestUsageRecordReconcilerPricingAndBillingRuleWatch(t *testing.T) {
+func TestUsageRecordReconcilerValidatesPhysicalSpec(t *testing.T) {
 	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	rule := &meteringv1alpha1.BillingRule{
-		ObjectMeta: metav1.ObjectMeta{Name: "gpu-default"},
-		Spec: meteringv1alpha1.BillingRuleSpec{
-			Metric:    meteringv1alpha1.MetricGPUHour,
-			UnitPrice: "10",
-			FreeTier:  "100", // monthly allowance: must NOT be subtracted hourly
-			Currency:  "CNY",
+	bad := &meteringv1alpha1.UsageRecord{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-rec", Namespace: "acme"},
+		Spec: meteringv1alpha1.UsageRecordSpec{
+			Workspace:   "acme",
+			Cluster:     "spoke-a",
+			Metric:      meteringv1alpha1.MetricGPUHour,
+			Quantity:    "-5",
+			WindowStart: metav1.NewTime(start),
 		},
 	}
-	rec := &meteringv1alpha1.UsageRecord{
-		ObjectMeta: metav1.ObjectMeta{Name: "rec-1", Namespace: "acme"},
+	good := &meteringv1alpha1.UsageRecord{
+		ObjectMeta: metav1.ObjectMeta{Name: "good-rec", Namespace: "acme"},
 		Spec: meteringv1alpha1.UsageRecordSpec{
 			Workspace:   "acme",
 			Cluster:     "spoke-a",
@@ -371,97 +372,41 @@ func TestUsageRecordReconcilerPricingAndBillingRuleWatch(t *testing.T) {
 			WindowStart: metav1.NewTime(start),
 		},
 	}
-	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(rule, rec).Build()
-	r := &UsageRecordReconciler{Client: cl}
-
-	// Watch mapper should enqueue the unpriced GPU record for this rule.
-	reqs := r.enqueueUnpricedForRule(context.Background(), rule)
-	if len(reqs) != 1 || reqs[0].Name != "rec-1" || reqs[0].Namespace != "acme" {
-		t.Fatalf("enqueueUnpricedForRule = %+v, want [acme/rec-1]", reqs)
-	}
-
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rec)}); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
-	var got meteringv1alpha1.UsageRecord
-	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(rec), &got); err != nil {
-		t.Fatalf("get priced record: %v", err)
-	}
-	if got.Spec.Amount != "40" || got.Spec.UnitPrice != "10" || got.Spec.Currency != "CNY" {
-		t.Fatalf("priced spec = %+v, want amount=40 unitPrice=10 currency=CNY", got.Spec)
-	}
-
-	// When the collector later extends Quantity and clears Amount (keeping UnitPrice),
-	// re-pricing must preserve the original UnitPrice even if the BillingRule changed.
-	rule.Spec.UnitPrice = "99"
-	if err := cl.Update(context.Background(), rule); err != nil {
-		t.Fatalf("update rule: %v", err)
-	}
-	got.Spec.Quantity = "8"
-	got.Spec.Amount = ""
-	if err := cl.Update(context.Background(), &got); err != nil {
-		t.Fatalf("extend record: %v", err)
-	}
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rec)}); err != nil {
-		t.Fatalf("re-reconcile: %v", err)
-	}
-	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(rec), &got); err != nil {
-		t.Fatalf("get re-priced record: %v", err)
-	}
-	if got.Spec.Amount != "80" || got.Spec.UnitPrice != "10" {
-		t.Fatalf("re-priced spec = %+v, want amount=80 unitPrice=10", got.Spec)
-	}
-}
-
-func TestBillingRuleReconcilerDoesNotRequeueOnInvalidSpec(t *testing.T) {
-	bad := &meteringv1alpha1.BillingRule{
-		ObjectMeta: metav1.ObjectMeta{Name: "bad-rule"},
-		Spec: meteringv1alpha1.BillingRuleSpec{
-			Metric:    meteringv1alpha1.MetricGPUHour,
-			UnitPrice: "-5",
-		},
-	}
-	good := &meteringv1alpha1.BillingRule{
-		ObjectMeta: metav1.ObjectMeta{Name: "good-rule"},
-		Spec: meteringv1alpha1.BillingRuleSpec{
-			Metric:    meteringv1alpha1.MetricGPUHour,
-			UnitPrice: "12.50",
-		},
-	}
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).
 		WithObjects(bad, good).
-		WithStatusSubresource(&meteringv1alpha1.BillingRule{}).
+		WithStatusSubresource(&meteringv1alpha1.UsageRecord{}).
 		Build()
-	r := &BillingRuleReconciler{Client: cl}
+	r := &UsageRecordReconciler{Client: cl}
+
 	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(bad)})
 	if err != nil || res.RequeueAfter != 0 {
-		t.Fatalf("invalid static rule must not requeue in backoff loop: res=%+v err=%v", res, err)
+		t.Fatalf("invalid usage record must not requeue: res=%+v err=%v", res, err)
 	}
-	var gotBad meteringv1alpha1.BillingRule
+	var gotBad meteringv1alpha1.UsageRecord
 	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(bad), &gotBad); err != nil {
-		t.Fatalf("get bad rule: %v", err)
+		t.Fatalf("get bad record: %v", err)
 	}
 	if gotBad.Status.Phase != "Invalid" {
-		t.Fatalf("bad rule phase = %q, want Invalid", gotBad.Status.Phase)
+		t.Fatalf("bad record phase = %q, want Invalid", gotBad.Status.Phase)
 	}
-	cond := meta.FindStatusCondition(gotBad.Status.Conditions, "Valid")
-	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "InvalidSpec" {
-		t.Fatalf("bad rule Valid condition = %+v, want False/InvalidSpec", cond)
+	badCond := meta.FindStatusCondition(gotBad.Status.Conditions, condUsageValid)
+	if badCond == nil || badCond.Status != metav1.ConditionFalse || badCond.Reason != "InvalidSpec" {
+		t.Fatalf("bad record Valid condition = %+v, want False/InvalidSpec", badCond)
 	}
 
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(good)}); err != nil {
-		t.Fatalf("reconcile valid rule: %v", err)
+		t.Fatalf("reconcile valid record: %v", err)
 	}
-	var gotGood meteringv1alpha1.BillingRule
+	var gotGood meteringv1alpha1.UsageRecord
 	if err := cl.Get(context.Background(), client.ObjectKeyFromObject(good), &gotGood); err != nil {
-		t.Fatalf("get good rule: %v", err)
+		t.Fatalf("get good record: %v", err)
 	}
-	if gotGood.Status.Phase != "Ready" {
-		t.Fatalf("good rule phase = %q, want Ready", gotGood.Status.Phase)
+	if gotGood.Status.Phase != "Recorded" {
+		t.Fatalf("good record phase = %q, want Recorded", gotGood.Status.Phase)
 	}
-	goodCond := meta.FindStatusCondition(gotGood.Status.Conditions, "Valid")
-	if goodCond == nil || goodCond.Status != metav1.ConditionTrue || goodCond.Reason != "ValidSpec" {
-		t.Fatalf("good rule Valid condition = %+v, want True/ValidSpec", goodCond)
+	goodCond := meta.FindStatusCondition(gotGood.Status.Conditions, condUsageValid)
+	if goodCond == nil || goodCond.Status != metav1.ConditionTrue || goodCond.Reason != "PhysicalRecorded" {
+		t.Fatalf("good record Valid condition = %+v, want True/PhysicalRecorded", goodCond)
 	}
 }
 

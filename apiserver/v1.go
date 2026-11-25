@@ -147,9 +147,6 @@ func (s *Server) v1WorkspaceCollection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
-		if s.handleBilling(rw, req, ws, collection, tail) {
-			return
-		}
 		s.serveKindByPath(rw, req, collection, tail)
 	})
 }

@@ -46,7 +46,7 @@ Platform Admin (集群管理员：管理 Node / ResourcePool / InstanceType / Wo
 ```
 
 核心治理能力：
-- **两级平台权限 + 四级空间角色**：`Platform Admin`（`platform_admin`）管控物理资源池、实例规格、受管用户（`/v1/users`）、规格参考定价（`/v1/pricing`）与 `Workspace` 生命周期；普通用户（`user`）在授权空间内通过 `Workspace.spec.members[]` 授予 `owner / admin / member / viewer` 四级最小权限 RBAC；
+- **两级平台权限 + 四级空间角色**：`Platform Admin`（`platform_admin`）管控物理资源池（含 `ResourcePool.spec.autoAllocate`）、实例规格与 `Workspace` 生命周期；普通用户（`user`）在授权空间内通过 `Workspace.spec.members[]` 授予 `owner / admin / member / viewer` 四级最小权限 RBAC（统一用户账号与商业钱包已迁移至独立子项目 [`kubeport-cloud/`](../../kubeport-cloud/README.md)）；
 - **可选 Kueue `Cohort` 错峰借用（`spec.cohort`）**：多个同组织或同部门的 `Workspace` 只需配置相同的 `spec.cohort`（如 `"acme-org"`），`QueueReconciler` 便自动将各自投影出的 Kueue `ClusterQueue` 加入 `kp-cohort-{cohort}`，实现跨工作空间空闲 GPU 借用而无需引入额外的父级 CRD；
 - **上层元数据透传（`spec.externalLabels`）与保盘冻结（`spec.suspend`）**：支持通过 `spec.externalLabels` 挂载上层业务系统的客户/部门/订单标识（由计量和列表接口原样透传）；调用 `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）置 `spec.suspend: true` 时，`ResourceQuota` 自动强制 `pods=0`、`Phase=Suspended` 同时保留全部存储 PVC 数据，解冻后无损恢复。
 

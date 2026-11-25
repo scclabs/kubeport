@@ -207,21 +207,19 @@ var catalog = map[string]SchemaEntry{
 	"instancetype": {
 		Kind: "InstanceType", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
-			"displayName":         {Type: "string"},
-			"cpu":                 {Type: "integer", Required: true},
-			"memory":              {Type: "string", Required: true, Note: `quantity such as "64Gi"`},
-			"gpu":                 {Type: "integer", Note: "omit for CPU-only flavors"},
-			"gpuType":             {Type: "string"},
-			"gpuMemoryGiB":        {Type: "integer"},
-			"ephemeralStorage":    {Type: "string", Note: `quantity such as "100Gi"`},
-			"systemDiskGiB":       {Type: "integer"},
-			"cpuSetPinning":       {Type: "boolean"},
-			"rdma":                {Type: "boolean"},
-			"nodeSelector":        {Type: "map[string]string"},
-			"toleration":          {Type: "object"},
-			"billingFloorSeconds": {Type: "integer"},
-			"isResourceSpec":      {Type: "boolean", Note: "true marks whole-node max slices used by ResourcePools"},
-			"referencePrice":      {Type: "object", Note: "{metric, unitPrice, currency, source, description, poolOverrides} for usage cost estimation"},
+			"displayName":      {Type: "string"},
+			"cpu":              {Type: "integer", Required: true},
+			"memory":           {Type: "string", Required: true, Note: `quantity such as "64Gi"`},
+			"gpu":              {Type: "integer", Note: "omit for CPU-only flavors"},
+			"gpuType":          {Type: "string"},
+			"gpuMemoryGiB":     {Type: "integer"},
+			"ephemeralStorage": {Type: "string", Note: `quantity such as "100Gi"`},
+			"systemDiskGiB":    {Type: "integer"},
+			"cpuSetPinning":    {Type: "boolean"},
+			"rdma":             {Type: "boolean"},
+			"nodeSelector":     {Type: "map[string]string"},
+			"toleration":       {Type: "object"},
+			"isResourceSpec":   {Type: "boolean", Note: "true marks whole-node max slices used by ResourcePools"},
 		},
 	},
 	"sshkey": {
@@ -365,7 +363,7 @@ func exampleValue(field string, doc FieldDoc) any {
 			return "100Gi"
 		case "windowStart":
 			return "2026-01-01T00:00:00Z"
-		case "quantity", "unitPrice":
+		case "quantity":
 			return "1.0"
 		case "publicKey":
 			return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@host"
@@ -398,7 +396,6 @@ var SpecTypes = map[string]string{
 	"imagebuild":   "ImageBuildSpec",
 
 	"benchmarksuite":      "BenchmarkSuiteSpec",
-	"billingrule":         "BillingRuleSpec",
 	"clouddisk":           "CloudDiskSpec",
 	"dataset":             "DatasetSpec",
 	"datasetversion":      "DatasetVersionSpec",
@@ -419,8 +416,4 @@ var SpecTypes = map[string]string{
 	"sshroute":            "SSHRouteSpec",
 	"trainjobgroup":       "TrainJobGroupSpec",
 	"usagerecord":         "UsageRecordSpec",
-
-	"workspacewallet":   "WorkspaceWalletSpec",
-	"wallettransaction": "WalletTransactionSpec",
-	"resourcepoolorder": "ResourcePoolOrderSpec",
 }

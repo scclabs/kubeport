@@ -97,10 +97,10 @@ fileagent:
       cpu: "1"
       memory: 1Gi
 
-# Stateless single-cluster REST API server and embedded web console (kp-apiserver).
+# Stateless single-cluster REST API server and embedded Inspector (kp-apiserver).
 # Exposes /v1 and /api/v1 REST endpoints, Ed25519 STS + JWKS, kpctl, and the
-# embedded web console directly against the local Kubernetes API server with
-# zero external database.
+# zero-build Cluster & OpenAPI 3.1 Inspector directly against the local
+# Kubernetes API server with zero external database.
 #
 # Quick single-cluster install:
 #   helm install kp charts/kp-cluster -n kubeport-system --create-namespace \
@@ -120,13 +120,16 @@ api:
   clusterName: ""
   displayName: ""
   region: ""
-  # Set false for a headless API-only deployment (disables the web console).
+  # Set false for a headless API-only deployment (disables the embedded / and /docs inspector).
   enableConsole: true
   # Authentication Secret references.
   keysSecret: ""
   keysSecretKey: keys.yaml
   accountsSecret: ""
   accountsSecretKey: accounts.yaml
+  # Upstream control-plane JWT delegation (e.g. kubeport-cloud JWKS).
+  trustedJwksUrl: ""
+  trustedJwtIssuer: ""
   allowAnonymous: false
   externalURL: ""
   oidc:

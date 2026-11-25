@@ -3,9 +3,9 @@
 本手册面向**将 KubePort 集成至自有 AI 平台、垂直 SaaS 应用、MLOps 流水线、Web 控制台、AI Agent 编排系统或商业算力分销后端的研发与集成团队**，严格对齐 `apiserver/`、`pkg/kinds/kinds.go`、`pkg/schema/schema.go` 与 `apis/*/v1alpha1/types.go` 的实际契约，完整定义 KubePort REST API（`/v1/...`）的全部功能领域接口、通用协议与鉴权体系、核心 JSON 请求/响应报文以及直连边缘数据面规范。
 
 > **接口边界与单集群契约说明**：
-> - **唯一对外对接面**：`kp-apiserver`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）；
-> - 底层算力集群的 Kubernetes Operator、**33 个** CRD（11 个 `*.scclabs.dev/v1alpha1` API Group）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
-> - **开箱即用核心路由（以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`、`/.well-known/jwks.json`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET|POST /v1/auth/verify`（L7 网关转发鉴权）、`GET /v1/overview`、`GET /v1/inventory`、**受管用户管理** `/v1/users*`、**规格参考定价管理** `/v1/pricing*`（含 `?action=sync`）、`/v1/workspaces*`（单一工作空间原语，含 `:suspend`/`:unsuspend`）、**使用情况与成本统计** `/v1/metering` & `/v1/workspaces/{workspace}/metering`（含 `byInstanceType`）、**纯物理计量流水 Outbox** `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、33 个 CRD 集合 `/v1/{collection}` & `/v1/workspaces/{workspace}/{collection}`、声明式 `POST /v1/apply`（Server-Side Apply），以及卷文件转发 `/api/v1/volumes/{volume}/fs/{ls,cat,put}`。
+> - **唯一对外对接面**：`kp-apiserver`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json` 及零构建开发调试 `/` & `/docs` Inspector，不提供 gRPC / ConnectRPC）；
+> - 底层算力集群的 Kubernetes Operator、**32 个** CRD（11 个 `*.scclabs.dev/v1alpha1` API Group）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
+> - **开箱即用核心路由（以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`、`/.well-known/jwks.json`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET|POST /v1/auth/verify`（L7 网关转发鉴权）、`GET /v1/overview`、`GET /v1/inventory`、`/v1/workspaces*`（单一工作空间原语，含 `:suspend`/`:unsuspend`）、**纯物理用量汇总与游标 Outbox** `/v1/metering` & `/v1/workspaces/{workspace}/metering` & `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、32 个 CRD 集合 `/v1/{collection}` & `/v1/workspaces/{workspace}/{collection}`、声明式 `POST /v1/apply`（Server-Side Apply），以及卷文件转发 `/api/v1/volumes/{volume}/fs/{ls,cat,put}`。用户管理、商业钱包、定价与包节点订单见 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)。
 
 ---
 
@@ -16,8 +16,8 @@
 | 约定项 | 实际服务端行为与规范 |
 | :--- | :--- |
 | **传输协议与契约** | 仅提供标准 HTTP/HTTPS `application/json` REST 接口（不提供 gRPC / ConnectRPC），通过 `GET /v1/openapi.json` 暴露唯一机器可读的 **OpenAPI 3.1** 契约（由 `pkg/kinds` 与 `pkg/schema` 自动生成）。 |
-| **资源集合命名（33 个 CRD）** | 均使用小写复数集合名：`workspaces`、`instancetypes`、`resourcepools`、`sshkeys`、`queues`、`devboxes`、`clusterimages`、`imageregistries`、`imagerepositories`、`imagebuilds`、`sharedvolumes`、`publicdata`、`clouddisks`、`objectmounts`、`models`、`modelversions`、`datasets`、`datasetversions`、`trainjobs`、`trainjobgroups`、`benchmarksuites`、`inferservices`、`rljobs`、`sandboxpools`、`sandboxes`、`sandboxclaims`、`sshgateways`、`sshroutes`、`httpgateways`、`gatewayroutes`、`networkaccesspolicies`、`billingrules`、`usagerecords`。 |
-| **HTTP 动词约束（声明式修改统一走 SSA）** | • 所有 CRD 集合 `/v1/{collection}`、`/v1/workspaces/{ws}/{collection}` **仅支持 `GET`、`POST`（创建或 `:action`）、`DELETE`**（对 CRD 路径发送 `PATCH` / `PUT` 返回 `405 METHOD_NOT_ALLOWED`）；<br>• 对已存在 CRD 对象执行字段更新、配额调整或成员变更时，统一通过 **`POST /v1/apply`** 提交 **Server-Side Apply** YAML/JSON（支持 `?dryRun=true`，服务端自动剥离只读 `status` 与受管 `metadata` 字段）；<br>• 例外：受管用户资源 `/v1/users/{user}` 原生支持 `GET|PATCH|PUT|DELETE`。 |
+| **资源集合命名（32 个 CRD）** | 均使用小写复数集合名：`workspaces`、`instancetypes`、`resourcepools`、`sshkeys`、`queues`、`devboxes`、`clusterimages`、`imageregistries`、`imagerepositories`、`imagebuilds`、`sharedvolumes`、`publicdata`、`clouddisks`、`objectmounts`、`models`、`modelversions`、`datasets`、`datasetversions`、`trainjobs`、`trainjobgroups`、`benchmarksuites`、`inferservices`、`rljobs`、`sandboxpools`、`sandboxes`、`sandboxclaims`、`sshgateways`、`sshroutes`、`httpgateways`、`gatewayroutes`、`networkaccesspolicies`、`usagerecords`。 |
+| **HTTP 动词约束（声明式修改统一走 SSA）** | • 所有 CRD 集合 `/v1/{collection}`、`/v1/workspaces/{ws}/{collection}` **仅支持 `GET`、`POST`（创建或 `:action`）、`DELETE`**（对 CRD 路径发送 `PATCH` / `PUT` 返回 `405 METHOD_NOT_ALLOWED`）；<br>• 对已存在 CRD 对象执行字段更新、配额调整或成员变更时，统一通过 **`POST /v1/apply`** 提交 **Server-Side Apply** YAML/JSON（支持 `?dryRun=true`，服务端自动剥离只读 `status` 与受管 `metadata` 字段）。 |
 | **列表查询参数与跨空间列表** | • 通用 CRD 列表仅支持 **`?labelSelector=`**、**`?view=full`**（返回完整清单而非摘要投影）与 `clusterimages` 专用的 **`?scope=devbox|train|infer|rl|sandbox`**；<br>• 跨工作空间全平台查询（由调用方身份 RBAC 过滤）使用 **`GET /v1/{collection}`**（暂不支持 `/v1/workspaces/-/{collection}` 通配路径或 AIP-160 `filter`/`pageSize`）；<br>• 游标分页目前仅用于计量 Outbox **`GET /v1/metering/records`** 与 **`GET /v1/workspaces/{ws}/meteringRecords`**（参数 `from`、`to`、`metric`、`page_size`、`page_token`）。 |
 | **幂等创建（Idempotency）** | `POST /v1/*` 识别标准请求头 **`Idempotency-Key`**（兼容 **`X-Kubeport-Idempotency-Key`**），在内存缓存 `24h` 内对相同方法/路径/Body 的超时重试原样返回首次响应（并发/同 Key 不同 Body 返回 `409 IDEMPOTENCY_CONFLICT`）；对象创建亦写入 `kubeport.scclabs.dev/idempotency-key` 注解。 |
 | **自定义动作 `:action`** | 通用 CRD 动作：`POST /v1/workspaces/{ws}/{collection}/{name}:{action}`：<br>• Merge-Patch 控制类：`:stop`、`:suspend`、`:freeze`、`:start`、`:resume`、`:unsuspend`、`:unfreeze`、`:pause`、`:unpause`、`:scale`、`:rollout`、`:resize`、`:release`、`:enable`、`:disable`；<br>• 专用处理类：`GET .../{name}:logs`（`DevBox`/`TrainJob`/`InferService`/`RLJob`/`Sandbox`/`ImageBuild`）、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）、`POST|GET .../sandboxclaims/{name}:{exec,upload,download}`。 |
@@ -27,7 +27,7 @@
 | 凭证形态 | 适用场景 | 鉴权与验签机制 |
 | :--- | :--- | :--- |
 | **API Key（`kp_sk_...`）** | 第三方 SaaS 后端、CI/CD、AI Agent 自动化调用 | 通过 `Authorization: Bearer kp_sk_...` 接入单集群无状态 `kp-apiserver`，经 SHA-256 恒定时间哈希比对后，以 `Impersonate-User`/`Impersonate-Group` 交由集群 RBAC 授权。 |
-| **用户口令 / OIDC 令牌（`kp_sess_...`）** | Web 控制台、人类工程师 `kpctl auth login` | 支持本地 bcrypt 账号密码登录（`/v1/users` 或 `--accounts-file`）与企业 OIDC PKCE 单点登录，返回 12 小时内存会话令牌（配置 `--sts-signing-key` 时支持无状态签名跨重启验签）。 |
+| **Trusted JWKS JWT / OIDC** | `kubeport-cloud` 多集群透传、SSO | 支持通过 `--trusted-jwks-url` / `--trusted-jwt-issuer` 离线验证上层 `kubeport-cloud` 签发的 `EdDSA`/`RS256` JWT，及 `--accounts-file` / OIDC PKCE 登录，返回 12 小时会话或直接以 `sub`/`groups` 发起 K8s RBAC 模拟。 |
 | **边缘转发鉴权（`/v1/auth/verify`）** | `GatewayRoute`（`authMode: workspace-member`） | Envoy Gateway `SecurityPolicy` (`extAuth`) 将用户会话/Bearer Token 转发至 `GET|POST /v1/auth/verify` 验证凭证有效性及所属 `Workspace` 成员角色。 |
 | **15 分钟 Ed25519 STS JWT** | **直连集群边缘数据面**（推理/预览网关、规划中边缘观测栈） | 调用 `POST /v1/sts/token`（别名 `POST /v1/iam:mintScopedToken`）签发限定单 `workspace` / `resource` / `scope` / `audience` 的短效 JWT；各边缘网关缓存 `GET /.well-known/jwks.json` 离线验签。 |
 
@@ -66,19 +66,16 @@
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
 | `GET /v1/version` | 公开 | 返回构建版本与品牌信息。 |
-| `GET /v1/kinds` | 公开 / 已认证 | 返回已注册的 33 个 CRD 元数据列表（Group、Plural、Scope、Aliases）。 |
-| `GET /v1/openapi.json` | 公开 | 获取基于 `pkg/kinds` 与 `pkg/schema` 自动生成的完整 OpenAPI 3.1 JSON 契约。 |
+| `GET /v1/kinds` | 公开 / 已认证 | 返回已注册的 32 个 CRD 元数据列表（Group、Plural、Scope、Aliases）。 |
+| `GET /v1/openapi.json` | 公开 | 获取基于 `pkg/kinds` 与 `pkg/schema` 自动生成的完整 OpenAPI 3.1 JSON 契约（`/docs` 提供离线调试页面）。 |
 | `GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`） | 公开 | 暴露 Ed25519 STS 公钥集（RFC 8037 OKP JWKS），供边缘网关离线验签。 |
-| `GET /v1/auth/methods` | 公开 | 返回支持的登录方式（`password` / `oidc`）。 |
+| `GET /v1/auth/methods` | 公开 | 返回支持的登录方式（`password` / `oidc` / `jwt`）。 |
 | `POST /v1/auth/login` \| `POST /v1/auth/logout` | 公开 / 已认证 | 口令认证换取 12h 会话令牌或注销会话。 |
 | `GET /v1/auth/oidc/start` \| `GET /v1/auth/oidc/callback` | 公开 | OIDC Authorization Code + PKCE 单点登录跳转与回调。 |
 | `GET\|POST /v1/auth/verify` | 已认证主体 | 边缘网关（如 Envoy `SecurityPolicy`）转发鉴权端点：校验凭证及可选 `workspace` 成员资格（通过返回 `200`，附带身份响应头）。 |
 | `POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`） | 已认证主体 | 签发 15 分钟短效 Ed25519 STS JWT（参数 `workspace`、`kind`、`name`、`uid`、`scope`、`audience`、`ttl_seconds`）。 |
 | `GET /v1/whoami` | 已认证主体 | 查询当前调用主体的身份信息（`principal`/`user`/`keyID`/`platformAdmin`/`workspaces`/`workspaceRoles`/`groups`）。 |
-| `GET /v1/users`（兼容 `/api/v1/users`） | `PLATFORM_ADMIN` 或任意空间管理员 | 平台管理员列出全部受管用户（支持 `?workspace=&role=`）；工作空间 `owner`/`admin` 可读取脱敏用户列表用于团队成员授权。 |
-| `POST /v1/users`、`GET\|PATCH\|PUT\|DELETE /v1/users/{user}` | `PLATFORM_ADMIN` | 创建、查询、更新或删除 Kubernetes `Secret` 持久化的受管用户（绝不返回密码或哈希）。 |
-| `POST /v1/users/{user}:enable\|:disable\|:resetPassword` | `PLATFORM_ADMIN` | 启用/禁用用户账号（禁用后登录返回 `403`）或重置登录密码。 |
-| `POST /v1/apply` | 依目标资源 RBAC | 声明式 Server-Side Apply 入口（支持 `?dryRun=true`），服务端剥离 `status` 与系统受管 `metadata` 字段，支持多文档 YAML/JSON；`Workspace` 创建与 `ResourcePool` 变更限 `PLATFORM_ADMIN`，空间管理员可受限更新本空间成员。 |
+| `POST /v1/apply` | 依目标资源 RBAC | 声明式 Server-Side Apply 入口（支持 `?dryRun=true`），服务端剥离 `status` 与系统受管 `metadata` 字段，支持多文档 YAML/JSON；`Workspace` 创建与 `ResourcePool` 变更限 `PLATFORM_ADMIN`，空间管理员可受限更新本空间成员。用户账号/API Key 集中管理请见 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)。 |
 
 ---
 
@@ -88,12 +85,12 @@
 | :--- | :--- | :--- |
 | `GET /v1/overview` \| `GET /v1/workspaces/{ws}/overview` | 已认证主体 / 成员 | 查询当前集群概览或工作空间资源汇总。 |
 | `GET /v1/inventory` | 已认证主体 | **实时离散容量探测**：按物理节点剩余空闲槽位精确计算各 `resourcePool × instanceType` 的真实可启动实例数（`startable`）。 |
-| `GET\|POST\|DELETE /v1/resourcepools` | 全员读（按权限过滤专属池）/ `PLATFORM_ADMIN` 写 | 管理物理资源池（`Dedicated` / `SharedDevBox`、节点选择器/独占 Taint、`billingMode`: `subscription`/`elastic`/`spot`/`free`、`reservedForWorkspaces`、`rdmaEnabled`；含硬件探测自动生成的 `elastic-*` 池）。 |
-| `GET\|POST\|DELETE /v1/instancetypes` | 全员读 / `PLATFORM_ADMIN` 写 | 管理计算规格（`gpu`、`gpuModel`、`cpu`、`memory`、`ephemeralStorage`、`cpuSetPinning`、`rdma`、`isResourceSpec`、`referencePrice`）。 |
+| `GET\|POST\|DELETE /v1/resourcepools` | 全员读（按权限过滤专属池）/ `PLATFORM_ADMIN` 写 | 管理物理资源池（`Dedicated` / `SharedDevBox`、手动 `nodeSelector` 或 **`autoAllocate: { instanceType, nodeCount }` 空闲整机自动纳管**、专属 Taint、`reservedForWorkspaces`、`rdmaEnabled`；含硬件探测自动生成的 `elastic-*` 池）。 |
+| `GET\|POST\|DELETE /v1/instancetypes` | 全员读 / `PLATFORM_ADMIN` 写 | 管理纯粹物理计算规格（`gpu`、`gpuType`、`cpu`、`memory`、`ephemeralStorage`、`cpuSetPinning`、`rdma`、`isResourceSpec`）。 |
 
 ---
 
-### 2.3 域三：单一工作空间（`Workspace`）、队列、SSH 公钥与双轨计量定价
+### 2.3 域三：单一工作空间（`Workspace`）、队列、SSH 公钥与纯物理计量
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
@@ -101,11 +98,9 @@
 | `POST /v1/workspaces/{ws}:suspend`（`:freeze`）/ `:unsuspend`（`:unfreeze`） | `PLATFORM_ADMIN` | **保盘冻结 / 恢复**：将工作空间 `ResourceQuota` `hard["pods"]` 置为 `"0"` 阻断计算 Pod 创建，保留存储 PVC 与元数据。 |
 | `POST\|GET\|DELETE /v1/workspaces/{ws}/queues` | `WORKSPACE_ADMIN+` 写 / `VIEWER+` 读 | 管理工作空间内映射 Kueue `ClusterQueue`/`LocalQueue` 的 `Queue` CRD。 |
 | `POST\|GET\|DELETE /v1/workspaces/{ws}/sshkeys` | `MEMBER+` 写 / `VIEWER+` 读 | 登记/删除成员 OpenSSH 公钥（非管理员由服务端锁定 `spec.owner == caller`），自动同步至开发机 `authorized_keys`。 |
-| `GET\|POST /v1/pricing`（含 `?action=sync`）、`GET\|DELETE /v1/pricing/{id}` | 全员读 / `PLATFORM_ADMIN` 写 | 管理按 `(instanceType, resourcePool, metric)` 匹配的参考单价（规则持久化至 `BillingRule` CRD）；`POST /v1/pricing?action=sync` 从公开云渠道（Azure/RunPod/SkyPilot + 实时汇率）同步 `InstanceType.spec.referencePrice`。 |
-| `GET\|POST\|DELETE /v1/billingrules` | `PLATFORM_ADMIN` | 直接管理持久化计费规则 CRD `BillingRule`。 |
-| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | 已认证 / `WORKSPACE_VIEWER+` | **使用情况统计与参考估算费用**：基于 `UsageRecord`（`big.Rat` 十进制精确求和）并匹配定价规则，返回 `totals[]`、`byInstanceType[]` 与 `clusters[]`。 |
+| `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | 已认证 / `WORKSPACE_VIEWER+` | **纯物理用量聚合统计**：基于 `UsageRecord`（`big.Rat` 十进制精确求和），返回物理量 `totals[]`、`byInstanceType[]` 与 `clusters[]`（零定价、不含金额）。 |
 | `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | 已认证 / `WORKSPACE_VIEWER+` | **纯物理计量 Outbox**（`MeteringPage`，严格不含价格字段），支持 `?from=&to=&metric=&page_size=&page_token=`；覆盖 `gpu-hour`、`cpu-hour`、`storage-gib-hour`、`sandbox-second` 与 `gateway-hour`。 |
-| `GET /v1/workspaces/{ws}/usagerecords` | `WORKSPACE_VIEWER+` 读 / 系统或管理员写 | 查看空间内原始不可变 `UsageRecord` CRD 明细。 |
+| `GET /v1/workspaces/{ws}/usagerecords` | `WORKSPACE_VIEWER+` 读 / 系统或管理员写 | 查看空间内原始不可变 `UsageRecord` CRD 明细（含 `status.phase`/`conditions`）。 |
 
 ---
 
@@ -204,34 +199,7 @@ Content-Type: application/json
 }
 ```
 
-```http
-POST /v1/users
-Authorization: Bearer <platform_admin_token>
-Content-Type: application/json
-
-{
-  "username": "alice@acme-ai",
-  "displayName": "Alice Zhang",
-  "role": "user",
-  "workspaces": ["team-nlp"],
-  "password": "change-me-strong-pass"
-}
-```
-
-```http
-POST /v1/pricing
-Authorization: Bearer <platform_admin_token>
-Content-Type: application/json
-
-{
-  "instanceType": "gpu-h800-8x",
-  "resourcePool": "h800-rdma",
-  "metric": "gpu-hour",
-  "unitPrice": "24.00",
-  "currency": "CNY",
-  "description": "H800 8x IB reference rate"
-}
-```
+> 商业用户、空间钱包充值、公开云定价与资源组按天订购接口，请参考 [`kubeport-cloud/docs/api-and-reconciliation.md`](../../kubeport-cloud/docs/api-and-reconciliation.md)。
 
 ### 3.2 创建 `DevBox` 与固化镜像（`:commitImage`）
 

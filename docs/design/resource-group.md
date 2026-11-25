@@ -90,7 +90,7 @@ flowchart LR
 3. **非破坏性调谐与并发安全**：
    - 控制器为合规节点打上标签 `kubeport.scclabs.dev/auto-pool=<poolName>`；
    - 若对应 `ResourcePool` 不存在，则自动创建（标记 `annotations["kubeport.scclabs.dev/auto-managed"] = "true"`、`mode: Dedicated`、`billingMode: elastic`、`reservedForWorkspaces: []`、`nodeSelector: {kubeport.scclabs.dev/auto-pool: <poolName>}`、并关联同节点推导出的切片 `instanceTypes`）；
-   - 若已存在且带有 `auto-managed: "true"`，仅增量补充新探测到的同构 `InstanceType`，**保留管理员随后对 `displayName`、`billingMode`、`pricePerGPUHour` 等字段的调整**；若管理员移除了 `auto-managed` 注解，则完全交还管理员控制。
+   - 若已存在且带有 `auto-managed: "true"`，仅增量补充新探测到的同构 `InstanceType`，保留管理员随后对 `displayName` 与配额属性的调整；若管理员移除了 `auto-managed` 注解，则完全交还管理员控制。
 
 ---
 
@@ -114,7 +114,7 @@ Helm Chart（`charts/kp-cluster/templates/priorityclasses.yaml`）与 `NodeHardw
 ### 4.3 工作负载 `preemptible` 与零污点故障恢复
 1. **API 契约**：`TrainJobSpec`、`BenchmarkSuiteSpec` 与 `RLJobSpec` 新增可选布尔字段 `preemptible`。`TrainJobGroup` 通过成员 `TrainJobSpec` 自动支持，`BenchmarkSuiteReconciler` 将其透传给下层阶梯 `TrainJob`。交互式 `DevBox` 与在线 `InferService` 不暴露抢占开关。
 2. **统一 QoS 与计量打标（`kubeutil.ApplyWorkloadQoS`）**：
-   - 当 `preemptible: true` 时：若未显式覆写 `spec.priority`，自动为 Pod 注入 `priorityClassName: kp-spot-opportunistic`；同时将 Pod 标签 `metering.scclabs.dev/billing-mode` 设为 `spot`（而非资源池默认的 `elastic` / `subscription`），确保 `modules/metering` 生成的 `UsageRecord` 准确命中 Spot 折扣 `BillingRule`。
+   - 当 `preemptible: true` 时：若未显式覆写 `spec.priority`，自动为 Pod 注入 `priorityClassName: kp-spot-opportunistic`；同时将 Pod 标签 `metering.scclabs.dev/billing-mode` 设为 `spot`（而非资源池默认的 `elastic` / `subscription`），写入物理 `UsageRecord` 以便上层 `kubeport-cloud` 按 Spot 折扣费率结算。
    - 当 `preemptible: false` 时：保留 `spec.priority`（若为空则保持 `""`，维持原生 `0` 优先级兼容既有工作负载），并继承资源池的 `spec.billingMode` 到 `metering.scclabs.dev/billing-mode` 标签。
 3. **抢占不污染坏机名单（`TrainJobReconciler`）**：
    - `trainpack.IsPodPreempted(pod)` 识别 `Reason == "Preempting" || Reason == "Evicted"` 或 `PodCondition(Type=DisruptionTarget, Status=True)` 的被抢占驱逐 Worker；
@@ -132,45 +132,18 @@ Helm Chart（`charts/kp-cluster/templates/priorityclasses.yaml`）与 `NodeHardw
 
 ---
 
-## 5. 付费自助建资源组：`ResourcePoolOrder` 与预付费钱包
+## 5. 声明式空闲整机自动纳管（`ResourcePool.spec.autoAllocate`）与上层商业订单衔接
 
-### 5.1 为什么不给空间管理员 `ResourcePool` 写权限
-`ResourcePool` 暴露 `spec.nodeSelector`、`spec.taints` 与 `spec.billingMode`。把写权限交给租户等于允许其圈占任意物理机、摘除独占污点或把计费模式改成不计费——这不是权限粒度问题，而是商业边界问题。因此租户侧只拥有**商务选择**：规格、节点数、时长、付款方；节点筛选、打标、建池与计费模式全部由控制器按平台策略执行。
+### 5.1 单集群物理原语与商业订单解耦边界
+`ResourcePool` 直接管控物理机圈定（`nodeSelector`/`taints`）。单集群底座（`modules/workspace`）刻意**不内置商业钱包、支付账本或 `ResourcePoolOrder` CRD**，而是通过声明式字段 **`ResourcePool.spec.autoAllocate`** 与只读投影 **`status.allocatedNodes`** 提供纯净、可幂等调用的空闲整机纳管执行原语；商业包节点下单、报价、钱包扣款与到期/退订编排统一由上层 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md) 完成。
 
-新增三个集群级 CRD（`workspace.scclabs.dev/v1alpha1`）：
+### 5.2 `spec.autoAllocate` 与 `pkg/nodealloc` 安全选机算法
+当管理员或上层控制面创建一个带 `spec.autoAllocate: { instanceType, nodeCount }` 的 `ResourcePool` 时，`ResourcePoolReconciler`（联动 `pkg/nodealloc`）执行严格原子挑选：
+1. **整机候选门槛**：节点必须 `Ready`、未 `Unschedulable`/cordon、非控制面、不带阻塞污点，且 **0 个运行中业务工作负载 Pod 与 0 张已分配 GPU**（绝不挑选已有运行 Pod 的半空节点，避免驱逐现有租户业务）；
+2. **互斥防重入**：跳过带有其他池标签 `kubeport.scclabs.dev/pool` 或已被其他非弹性池纳管的节点；
+3. **同构硬件与规格匹配**：校验节点匹配目标 `InstanceType` 的整机 CPU/Memory/GPU/RDMA 规格；优先保留已归属本池的节点，再从公共共享/未分组节点按序补足至 `nodeCount`；
+4. **安全加标与平滑释放**：
+   - 先给选中节点贴上独占污点，再打上 `kubeport.scclabs.dev/pool=<pool>` 标签（同时剥离 `kubeport.scclabs.dev/auto-pool`），将最终选中的节点名列表回写 `ResourcePool.status.allocatedNodes`；
+   - 当 `ResourcePool` 被删除或缩容释放节点时，控制器**先摘除 `kubeport.scclabs.dev/pool` 标签再清除池托管污点**，让空闲节点干净回流公共弹性池；且控制器**绝不擅自修改 `Workspace.spec.resourcePools`**，`reservedForWorkspaces` 即为唯一权威准入源。
 
-| 对象 | 作用 | 谁可写 |
-| :--- | :--- | :--- |
-| `WorkspaceWallet` | 空间钱包（`spec.owner` 为空）或成员钱包（`spec.owner=<member>`），`spec.balance` 是余额权威 | 仅平台管理员（经 `kp-apiserver`） |
-| `WalletTransaction` | 只追加的审计流水（`credit` / `debit` / `refund`），记录前后余额、操作人、关联订单 | 仅 `kp-apiserver` 与退款控制器 |
-| `ResourcePoolOrder` | 一次付费包节点请求 + 冻结报价 | 空间 owner/admin（空间钱包）或成员本人（个人钱包） |
-
-### 5.2 余额变更的幂等不变量
-- `spec.balance` 与注解 `workspace.scclabs.dev/applied-wallet-entries`（已应用的 entry ID → 结果余额）**在同一次 `resourceVersion` 校验的 update 中写入**。重试的扣款命中注解即返回原结果，不会二次扣费。
-- 金额一律为十进制定点字符串，服务端用 `math/big.Rat` 计算，禁止 `float64`。
-- 每次变更随后写一条 `WalletTransaction`，对象名由 entry ID 决定性派生（`wtx-…`），因此“写流水”本身也可以安全重试。
-- 退款采用**先冻结再入账**：控制器先把退款金额写入订单注解 `workspace.scclabs.dev/refund-amount`，再调用钱包 entry `refund-<order>`；任一环节失败重启后都从冻结值继续，不会重复退款。
-
-### 5.3 下单、交付与释放
-1. `POST /v1/workspaces/{ws}/resourcePoolOrders` 校验：规格必须是 `spec.isResourceSpec=true` 的整机规格且有 `spec.referencePrice`；`nodeCount ∈ [1,64]`、`durationDays ∈ [1,365]`；钱包未 `suspended`，且报价不超过 `spec.purchaseLimit`、不超过可用余额（不足返回 `402 INSUFFICIENT_FUNDS`）。
-2. 通过后按报价扣款，创建订单（`spec.quote` 冻结单价与总价，后续改价不影响已付订单）。订单创建失败则用独立 entry ID `refund-…` 原路退回。
-3. `ResourcePoolOrderReconciler` 选节点：排除 control-plane、`NotReady`、cordon、被手工 `kubeport.scclabs.dev/pool` 钉住的节点、其他订单已占用节点以及带阻断污点的节点；优先复用已带本订单池标签的节点，其余从弹性池补足；随后给节点打 `kubeport.scclabs.dev/pool=<po-…-pool>` 并摘除 `kubeport.scclabs.dev/auto-pool`。
-4. 控制器创建 `ResourcePool`：`mode=Dedicated`、专属污点、`billingMode=subscription`、`reservedForWorkspaces=[ws]`，并附 `workspace.scclabs.dev/pool-order` 注解；同时把池加入 `Workspace.spec.resourcePools`。
-5. 取消：`POST …/resourcePoolOrders/{name}:cancel` 置 `spec.cancelRequested=true`。未开始计时全额退款；已开始按剩余整小时比例退款（向下取整到分）。到期释放不退款。释放只删除自己创建的池（注解匹配），并摘除节点池标签，节点回到弹性池。
-
-### 5.4 接口与授权矩阵
-
-| 接口 | 授权 |
-| :--- | :--- |
-| `GET /v1/workspaces/{ws}/wallet`、`/wallets`、`/wallets/{member}` | 空间成员可读空间钱包；成员钱包仅本人、平台管理员可读 |
-| `GET /v1/workspaces/{ws}/walletTransactions[/{name}]` | 同上，按钱包归属过滤 |
-| `POST /v1/workspaces/{ws}/wallet:credit\|:debit\|:set` | **仅平台管理员**；`set` 以差额写入一条 credit 或 debit，保持流水可解释 |
-| `POST /v1/workspaces/{ws}/resourcePoolOrders:quote` | 任意空间成员 |
-| `GET /v1/workspaces/{ws}/resourcePoolOrders[/{name}]` | 空间管理员可见全部；普通成员仅见自己发起或自己钱包付款的订单 |
-| `POST /v1/workspaces/{ws}/resourcePoolOrders` | 空间 owner/admin（`payer=workspace`）；任意成员（`payer=member`，仅限本人钱包） |
-| `POST /v1/workspaces/{ws}/resourcePoolOrders/{name}:cancel` | 下单人、空间 owner/admin、平台管理员 |
-
-通用对象 API（`/api/v1/workspacewallets` 等）对这三个 kind 一律拒绝写操作并提示改用上述端点，避免绕过授权直接改 `spec.balance`。
-
-### 5.5 测试
-`modules/workspace/controller/billing_controller_test.go`（建池、容量不足全额退款、未开始/已开始取消、到期释放、钱包状态）与 `apiserver/billing_test.go`（充值幂等、透支拒绝、`set` 差额入账、成员钱包可见性、下单与限额、取消、通用 API 拦截）覆盖了上述不变量。
+> 完整的预付费钱包、实时 `sellableNodes` 询价（`:quote`）、Transactional Outbox 建池与失败自动退款设计见：[`kubeport-cloud/docs/api-and-reconciliation.md`](../../kubeport-cloud/docs/api-and-reconciliation.md)。

@@ -100,7 +100,7 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		name, action = name[:i], name[i+1:]
 	}
 	ns := namespaceFor(kind, c, r)
-	if kind.Namespaced && ns == "" && len(c.principal.Workspaces) > 0 {
+	if kind.Namespaced && ns == "" && !c.principal.IsPlatformAdmin() {
 		writeErr(w, &api.Error{
 			Status:  http.StatusBadRequest,
 			Code:    "WORKSPACE_REQUIRED",

@@ -83,9 +83,15 @@ func TestRegularUserWithZeroWorkspacesIsNotPlatformAdmin(t *testing.T) {
 		t.Fatalf("POST /v1/pricing as unassigned user = %d, want 403", st)
 	}
 
-	// Must be rejected when targeting a workspace they do not belong to.
+	// Must be rejected when targeting a workspace they do not belong to, and must require workspace for namespaced/metering queries.
 	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", lr.Token); st != http.StatusForbidden {
 		t.Fatalf("GET /v1/workspaces/team-a/devboxes as unassigned user = %d, want 403", st)
+	}
+	if st, body := getStatus(t, srv, "/api/v1/devboxes", lr.Token); st != http.StatusBadRequest {
+		t.Fatalf("GET /api/v1/devboxes without workspace as unassigned user = %d %s, want 400", st, body)
+	}
+	if st, body := getStatus(t, srv, "/api/v1/metering", lr.Token); st != http.StatusBadRequest {
+		t.Fatalf("GET /api/v1/metering without workspace as unassigned user = %d %s, want 400", st, body)
 	}
 }
 
@@ -740,5 +746,140 @@ func TestIdempotencyCacheEnforcesByteBudgetAndLoginIgnoresXFF(t *testing.T) {
 		if i == 2 && rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("3rd attempt with spoofed X-Forwarded-For = %d, want 429", rec.Code)
 		}
+	}
+}
+
+func TestInstanceTypeAndBillingRuleAdminOnlyMutation(t *testing.T) {
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"WorkspaceList","items":[]}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/instancetypes":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"InstanceTypeList","items":[{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"InstanceType","metadata":{"name":"gpu-1x"},"spec":{"cpu":8,"memory":"32Gi"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer k8sSrv.Close()
+
+	s := newStandaloneTestServer(t, k8sSrv.URL)
+	srv := newTestHTTPServer(t, s)
+
+	// Non-admin can read InstanceTypes, but cannot create/delete/apply InstanceType or BillingRule.
+	if st, _ := getStatus(t, srv, "/api/v1/instancetypes", westSecret); st != http.StatusOK {
+		t.Fatalf("non-admin GET /api/v1/instancetypes = %d, want 200", st)
+	}
+	if st, _ := postJSONStatus(t, srv, "/api/v1/instancetypes", westSecret, map[string]any{
+		"name": "rogue-it",
+		"spec": map[string]any{"cpu": 4, "memory": "16Gi"},
+	}); st != http.StatusForbidden {
+		t.Fatalf("non-admin POST /api/v1/instancetypes = %d, want 403", st)
+	}
+	delReq, _ := http.NewRequestWithContext(t.Context(), http.MethodDelete, srv.URL+"/api/v1/instancetypes/gpu-1x", http.NoBody)
+	delReq.Header.Set("Authorization", "Bearer "+westSecret)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin DELETE /api/v1/instancetypes/gpu-1x = %d, want 403", delResp.StatusCode)
+	}
+	if st, _ := postJSONStatus(t, srv, "/api/v1/apply", westSecret, map[string]any{
+		"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: InstanceType\nmetadata:\n  name: rogue-it\nspec:\n  cpu: 4\n  memory: 16Gi\n",
+	}); st != http.StatusForbidden {
+		t.Fatalf("non-admin POST /api/v1/apply InstanceType = %d, want 403", st)
+	}
+	if st, _ := postJSONStatus(t, srv, "/api/v1/apply", westSecret, map[string]any{
+		"manifest": "apiVersion: metering.scclabs.dev/v1alpha1\nkind: BillingRule\nmetadata:\n  name: rogue-rule\nspec:\n  metric: gpu-hour\n  unitPrice: \"0\"\n",
+	}); st != http.StatusForbidden {
+		t.Fatalf("non-admin POST /api/v1/apply BillingRule = %d, want 403", st)
+	}
+}
+
+func TestManagedUserWorkspaceAccessRevokedWhenRemovedFromWorkspace(t *testing.T) {
+	inWorkspace := true
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces":
+			members := []map[string]any{}
+			if inWorkspace {
+				members = append(members, map[string]any{"name": "carol", "role": "member"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "workspace.scclabs.dev/v1alpha1",
+				"kind":       "WorkspaceList",
+				"items": []map[string]any{
+					{
+						"apiVersion": "workspace.scclabs.dev/v1alpha1",
+						"kind":       "Workspace",
+						"metadata":   map[string]any{"name": "team-a"},
+						"spec":       map[string]any{"displayName": "Team A", "members": members},
+					},
+				},
+			})
+		case "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
+			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList","items":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer k8sSrv.Close()
+
+	s := newStandaloneTestServer(t, k8sSrv.URL)
+	srv := newTestHTTPServer(t, s)
+
+	// Even if a client sends workspaces in POST /v1/users, it is ignored; Workspace.spec.members governs access.
+	st, body := postJSONStatus(t, srv, "/v1/users", testSecret, map[string]any{
+		"username":   "carol",
+		"role":       "user",
+		"workspaces": []string{"team-a"},
+		"password":   "CarolPass123!",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create carol = %d %s", st, body)
+	}
+	st, body = postJSONStatus(t, srv, "/v1/auth/login", "", map[string]any{
+		"user":     "carol",
+		"password": "CarolPass123!",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("login carol = %d %s", st, body)
+	}
+	var lr struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &lr); err != nil {
+		t.Fatal(err)
+	}
+
+	var whoBefore struct {
+		Workspaces []string `json:"workspaces"`
+	}
+	getJSON(t, srv, "/v1/whoami", lr.Token, &whoBefore)
+	if len(whoBefore.Workspaces) != 1 || whoBefore.Workspaces[0] != "team-a" {
+		t.Fatalf("carol workspaces while in member list = %v, want [team-a]", whoBefore.Workspaces)
+	}
+	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", lr.Token); st != http.StatusOK {
+		t.Fatalf("carol GET team-a devboxes while member = %d, want 200", st)
+	}
+
+	// Remove carol from Workspace.spec.members -> immediate revocation.
+	inWorkspace = false
+	var whoAfter struct {
+		Workspaces []string `json:"workspaces"`
+	}
+	getJSON(t, srv, "/v1/whoami", lr.Token, &whoAfter)
+	if len(whoAfter.Workspaces) != 0 {
+		t.Fatalf("carol workspaces after removal = %v, want []", whoAfter.Workspaces)
+	}
+	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", lr.Token); st != http.StatusForbidden {
+		t.Fatalf("carol GET team-a devboxes after removal = %d, want 403", st)
 	}
 }

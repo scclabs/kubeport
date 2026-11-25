@@ -115,6 +115,7 @@ export interface ManagedUser {
   email?: string;
   role: ManagedUserRole | string;
   workspaces?: string[];
+  workspaceRoles?: Record<string, string>;
   groups?: string[];
   disabled?: boolean;
   createdAt?: string;
@@ -126,7 +127,6 @@ export interface ManagedUserInput {
   displayName?: string;
   email?: string;
   role?: ManagedUserRole;
-  workspaces?: string[];
   password?: string;
   disabled?: boolean;
 }

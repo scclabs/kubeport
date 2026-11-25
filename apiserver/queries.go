@@ -140,10 +140,12 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 	views := []clusterMeters{s.clusterMeters(ctx, p, s.cfg.ClusterName, ws, start, end, prices)}
 
 	out := &usageTotals{
-		Workspace: ws,
-		From:      formatTime(start),
-		To:        formatTime(end),
-		Clusters:  views,
+		Workspace:      ws,
+		From:           formatTime(start),
+		To:             formatTime(end),
+		Totals:         []metricTotal{},
+		ByInstanceType: []specUsageTotal{},
+		Clusters:       views,
 	}
 	sum := map[string]*metricTotal{}
 	bySpec := map[string]*specUsageTotal{}

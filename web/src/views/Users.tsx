@@ -15,7 +15,7 @@ import {
   type ManagedUser,
   type ManagedUserRole,
 } from "../api";
-import { navigate } from "../router";
+import { href, navigate } from "../router";
 import { useAsync } from "../useAsync";
 import { errorLine, useMutation } from "../useMutation";
 import type { ViewProps } from "../viewprops";
@@ -38,7 +38,7 @@ import { notify } from "../toast";
 
 type UserFilter = "all" | "active" | "disabled" | "platform_admin" | "user";
 
-export function UsersView({ fleet, workspace }: ViewProps) {
+export function UsersView({ fleet }: ViewProps) {
   const { t, tRole } = useI18n();
   const caps = fleet.capabilities;
 
@@ -72,22 +72,17 @@ export function UsersView({ fleet, workspace }: ViewProps) {
     );
   }
 
-  return <ManagedUsersPanel fleet={fleet} workspace={workspace} />;
+  return <ManagedUsersPanel fleet={fleet} />;
 }
 
 function ManagedUsersPanel({
   fleet,
-  workspace,
 }: {
   fleet: ViewProps["fleet"];
-  workspace: string;
 }) {
   const { t, tRole } = useI18n();
 
-  const list = useAsync(
-    () => listUsers({ workspace: workspace || undefined }),
-    [workspace],
-  );
+  const list = useAsync(() => listUsers(), []);
 
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<ManagedUser | null>(null);
@@ -157,7 +152,7 @@ function ManagedUsersPanel({
 
   useEffect(() => {
     setPage(1);
-  }, [search, filter, workspace]);
+  }, [search, filter]);
 
   const pagedItems = useMemo(() => {
     const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -166,10 +161,8 @@ function ManagedUsersPanel({
   }, [items, page, pageSize]);
 
   useEffect(() => {
-    fleet.shell.setStatusText(
-      `${t("users.title")} · ${items.length}/${allItems.length}${workspace ? ` · ${workspace}` : ""}`,
-    );
-  }, [items.length, allItems.length, workspace, fleet.shell, t]);
+    fleet.shell.setStatusText(`${t("users.title")} · ${items.length}/${allItems.length}`);
+  }, [items.length, allItems.length, fleet.shell, t]);
 
   const filterOptions: Array<{ id: UserFilter; label: string; count?: number }> = [
     { id: "all", label: t("common.all") },
@@ -183,8 +176,6 @@ function ManagedUsersPanel({
     return (
       <UserCreatePage
         initial={editing}
-        fleet={fleet}
-        defaultWorkspace={workspace}
         onCancel={() => {
           setCreating(false);
           setEditing(null);
@@ -202,13 +193,7 @@ function ManagedUsersPanel({
     <div className="pane-scroll">
       <PageHeader
         title={t("users.title")}
-        badges={
-          workspace ? (
-            <Pill label={`${t("shell.workspaceFull")}: ${workspace}`} tone="live" />
-          ) : (
-            <Pill label={t("shell.allWorkspaces", { n: fleet.workspaces.length })} />
-          )
-        }
+        badges={<Pill label={t("common.clusterScope")} />}
       />
 
       <div className="ve-page-body stack">
@@ -322,12 +307,27 @@ function ManagedUsersPanel({
                           <td>
                             <Pill label={tRole(roleKey)} tone={roleTone} />
                           </td>
-                          <td className={`mono ${!(u.workspaces?.length) ? "cell-zero" : ""}`.trim()}>
-                            {u.workspaces && u.workspaces.length > 0
-                              ? u.workspaces.join(", ")
-                              : roleKey === "user"
-                                ? "-"
-                                : t("common.all")}
+                          <td className={!(u.workspaces?.length) && roleKey === "user" ? "cell-zero" : undefined}>
+                            {roleKey === "platform_admin" ? (
+                              <Pill label={t("common.all")} tone="live" />
+                            ) : u.workspaces && u.workspaces.length > 0 ? (
+                              <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                                {u.workspaces.map((ws) => {
+                                  const wsRole = u.workspaceRoles?.[ws];
+                                  return (
+                                    <a
+                                      key={ws}
+                                      className="ve-table-link mono"
+                                      href={href({ view: "workspace", workspace: ws })}
+                                    >
+                                      {wsRole ? `${ws} (${wsRole})` : ws}
+                                    </a>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <span className="mono muted">-</span>
+                            )}
                           </td>
                           <td>
                             <StatusBadge
@@ -417,14 +417,10 @@ function ManagedUsersPanel({
  */
 function UserCreatePage({
   initial,
-  fleet,
-  defaultWorkspace,
   onCancel,
   onSaved,
 }: {
   initial: ManagedUser | null;
-  fleet: ViewProps["fleet"];
-  defaultWorkspace: string;
   onCancel: () => void;
   onSaved: () => void;
 }) {
@@ -436,39 +432,8 @@ function UserCreatePage({
   const [role, setRole] = useState<ManagedUserRole>(
     initial?.role === "platform_admin" ? "platform_admin" : "user",
   );
-  const [selectedWorkspaces, setSelectedWorkspaces] = useState<string[]>(() =>
-    initial?.workspaces
-      ? [...initial.workspaces]
-      : defaultWorkspace
-        ? [defaultWorkspace]
-        : [],
-  );
-  const [customWorkspaces, setCustomWorkspaces] = useState("");
   const [password, setPassword] = useState("");
   const [formError, setFormError] = useState("");
-
-  const availableWorkspaces = useMemo(
-    () =>
-      Array.from(
-        new Set([...fleet.allWorkspaces.map((w) => w.name), ...selectedWorkspaces]),
-      ).filter(Boolean),
-    [fleet.allWorkspaces, selectedWorkspaces],
-  );
-
-  const resolvedWorkspaces = useMemo(() => {
-    if (role === "platform_admin") return [];
-    const extra = customWorkspaces
-      .split(/[,\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return Array.from(new Set([...selectedWorkspaces, ...extra]));
-  }, [role, selectedWorkspaces, customWorkspaces]);
-
-  const toggleWorkspace = (ws: string) => {
-    setSelectedWorkspaces((prev) =>
-      prev.includes(ws) ? prev.filter((item) => item !== ws) : [...prev, ws],
-    );
-  };
 
   const saveMut = useMutation(
     async () => {
@@ -487,7 +452,6 @@ function UserCreatePage({
           displayName: displayName.trim(),
           email: email.trim(),
           role,
-          workspaces: resolvedWorkspaces,
           password: password || undefined,
         });
       }
@@ -496,7 +460,6 @@ function UserCreatePage({
         displayName: displayName.trim() || undefined,
         email: email.trim() || undefined,
         role,
-        workspaces: resolvedWorkspaces,
         password,
       });
     },
@@ -623,42 +586,11 @@ function UserCreatePage({
                         ? t("role.platform_admin.desc")
                         : t("role.user.desc")}
                     </span>
+                    {role === "user" ? (
+                      <span className="field-hint">{t("users.workspaceManagedHint")}</span>
+                    ) : null}
                   </div>
                 </div>
-
-                {role === "user" ? (
-                  <div className="ve-form-row">
-                    <div className="ve-form-label">{t("users.workspacesLabel")}</div>
-                    <div className="ve-form-control stack" style={{ gap: 8 }}>
-                      {availableWorkspaces.length > 0 ? (
-                        <div className="ve-pill-group" style={{ flexWrap: "wrap" }}>
-                          {availableWorkspaces.map((ws) => {
-                            const active = selectedWorkspaces.includes(ws);
-                            return (
-                              <button
-                                key={ws}
-                                type="button"
-                                className={`ve-pill-btn ${active ? "active" : ""}`.trim()}
-                                onClick={() => toggleWorkspace(ws)}
-                              >
-                                <span className="mono">{ws}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <input
-                          type="text"
-                          className="ve-input-wide mono"
-                          placeholder="team-a, team-b"
-                          value={customWorkspaces}
-                          onChange={(ev) => setCustomWorkspaces(ev.target.value)}
-                        />
-                      )}
-                      <span className="field-hint">{t("users.workspacesHint")}</span>
-                    </div>
-                  </div>
-                ) : null}
               </section>
 
               <section className="ve-create-section">
@@ -702,16 +634,6 @@ function UserCreatePage({
           <span className="ve-summary-chip">
             <span className="faint">{t("users.colRole")}:</span>{" "}
             <strong>{tRole(role)}</strong>
-          </span>
-          <span className="ve-summary-chip">
-            <span className="faint">{t("users.colWorkspaces")}:</span>{" "}
-            <strong>
-              {role === "platform_admin"
-                ? t("common.all")
-                : resolvedWorkspaces.length > 0
-                  ? resolvedWorkspaces.join(", ")
-                  : "—"}
-            </strong>
           </span>
         </div>
         <div className="row" style={{ gap: 10 }}>

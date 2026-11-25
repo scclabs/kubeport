@@ -44,10 +44,12 @@ export function pageTitle(route: Route): string {
       const res = route.tab ? RESOURCE_BY_ID[route.tab]?.label : undefined;
       return res ? `${res} · kubeport` : "kubeport";
     }
-    case "users":
-      return "Users · kubeport";
     case "workspace":
       return `${route.workspace ?? "Workspaces"} · kubeport`;
+    case "users":
+      return "Users · kubeport";
+    case "pricing":
+      return "Instance Specs & Pricing · kubeport";
     case "settings":
       return "Settings · kubeport";
     case "metering":

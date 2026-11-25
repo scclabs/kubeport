@@ -130,7 +130,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if ws != "" {
 		podNS = ws
 	}
-	if len(p.Workspaces) == 0 || ws != "" {
+	if p.IsPlatformAdmin() || ws != "" {
 		if sc, err := s.scope(r.Context(), p, s.cfg.ClusterName, ws); err == nil {
 			if ns, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
 				running := 0

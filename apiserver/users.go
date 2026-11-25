@@ -42,17 +42,18 @@ const (
 // UserRecord is one API-server-managed user account. PasswordHash is strictly
 // omitted from JSON responses.
 type UserRecord struct {
-	ID           string    `json:"id"`
-	Username     string    `json:"username"`
-	DisplayName  string    `json:"displayName,omitempty"`
-	Email        string    `json:"email,omitempty"`
-	Role         string    `json:"role"`
-	Workspaces   []string  `json:"workspaces,omitempty"`
-	Groups       []string  `json:"groups,omitempty"`
-	Disabled     bool      `json:"disabled,omitempty"`
-	PasswordHash string    `json:"-"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID             string            `json:"id"`
+	Username       string            `json:"username"`
+	DisplayName    string            `json:"displayName,omitempty"`
+	Email          string            `json:"email,omitempty"`
+	Role           string            `json:"role"`
+	Workspaces     []string          `json:"workspaces,omitempty"`
+	WorkspaceRoles map[string]string `json:"workspaceRoles,omitempty"`
+	Groups         []string          `json:"groups,omitempty"`
+	Disabled       bool              `json:"disabled,omitempty"`
+	PasswordHash   string            `json:"-"`
+	CreatedAt      time.Time         `json:"createdAt"`
+	UpdatedAt      time.Time         `json:"updatedAt"`
 }
 
 // UserFilter narrows managed user listings.
@@ -78,6 +79,12 @@ func cloneUser(u *UserRecord) UserRecord {
 	cp := *u
 	cp.Workspaces = append([]string(nil), u.Workspaces...)
 	cp.Groups = append([]string(nil), u.Groups...)
+	if len(u.WorkspaceRoles) > 0 {
+		cp.WorkspaceRoles = make(map[string]string, len(u.WorkspaceRoles))
+		for k, v := range u.WorkspaceRoles {
+			cp.WorkspaceRoles[k] = v
+		}
+	}
 	return cp
 }
 
@@ -168,6 +175,7 @@ func (s *userStore) delete(id string) {
 
 // lookupAccount adapts the in-memory user store to apiserver/auth's AccountLookup
 // hook so users created via /v1/users can authenticate immediately via login.
+// Workspace permissions are resolved dynamically from Workspace.spec.members.
 func (s *userStore) lookupAccount(name string) (*auth.Account, bool) {
 	u, ok := s.get(name)
 	if !ok || u == nil || u.PasswordHash == "" {
@@ -177,7 +185,6 @@ func (s *userStore) lookupAccount(name string) (*auth.Account, bool) {
 		Name:         u.Username,
 		PasswordHash: u.PasswordHash,
 		Groups:       deriveUserGroups(u.Role, u.Groups),
-		Workspaces:   u.Workspaces,
 		Disabled:     u.Disabled,
 	}, true
 }
@@ -256,6 +263,7 @@ func (s *Server) v1User(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, api.NotFound("user "+userID+" not found", ""))
 			return
 		}
+		s.hydrateUserWorkspaces(rec, s.allWorkspaceMemberRoles(r.Context()))
 		writeJSON(w, http.StatusOK, rec)
 
 	case (r.Method == http.MethodPatch || r.Method == http.MethodPut) && action == "":
@@ -284,17 +292,67 @@ func (s *Server) v1User(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, fullDetails bool) {
 	q := r.URL.Query()
+	wsFilter := strings.TrimSpace(q.Get("workspace"))
 	items := s.users.list(&UserFilter{
-		Workspace: strings.TrimSpace(q.Get("workspace")),
-		Role:      strings.TrimSpace(q.Get("role")),
+		Role: strings.TrimSpace(q.Get("role")),
 	})
-	if !fullDetails {
-		for i := range items {
+	rolesByUser := s.allWorkspaceMemberRoles(r.Context())
+	filtered := make([]UserRecord, 0, len(items))
+	for i := range items {
+		s.hydrateUserWorkspaces(&items[i], rolesByUser)
+		if wsFilter != "" && !slices.Contains(items[i].Workspaces, wsFilter) {
+			continue
+		}
+		if !fullDetails {
 			items[i].Workspaces = nil
+			items[i].WorkspaceRoles = nil
 			items[i].Groups = nil
 		}
+		filtered = append(filtered, items[i])
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": filtered, "total": len(filtered)})
+}
+
+func (s *Server) hydrateUserWorkspaces(rec *UserRecord, rolesByUser map[string]map[string]string) {
+	if rec == nil {
+		return
+	}
+	rec.Workspaces = nil
+	rec.WorkspaceRoles = nil
+	if len(rolesByUser) == 0 {
+		return
+	}
+	merged := map[string]string{}
+	keys := []string{strings.ToLower(strings.TrimSpace(rec.Username))}
+	if id := strings.ToLower(strings.TrimSpace(rec.ID)); id != "" && !slices.Contains(keys, id) {
+		keys = append(keys, id)
+	}
+	for _, k := range keys {
+		for ws, role := range rolesByUser[k] {
+			merged[ws] = role
+		}
+		if k != "" && !strings.Contains(k, "@") {
+			for memberKey, wsMap := range rolesByUser {
+				if prefix, wsSuffix, ok := strings.Cut(memberKey, "@"); ok && prefix == k {
+					if role, match := wsMap[wsSuffix]; match {
+						if _, exists := merged[wsSuffix]; !exists {
+							merged[wsSuffix] = role
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(merged) == 0 {
+		return
+	}
+	wsList := make([]string, 0, len(merged))
+	for ws := range merged {
+		wsList = append(wsList, ws)
+	}
+	sort.Strings(wsList)
+	rec.Workspaces = wsList
+	rec.WorkspaceRoles = merged
 }
 
 func (s *Server) upsertUser(w http.ResponseWriter, r *http.Request, pathUser string) {
@@ -356,9 +414,9 @@ func (s *Server) upsertUser(w http.ResponseWriter, r *http.Request, pathUser str
 		rec.Role = role
 	}
 
-	if req.Workspaces != nil {
-		rec.Workspaces = normalizeStringList(*req.Workspaces)
-	}
+	// Workspace assignments live solely on Workspace.spec.members; clear any
+	// stored user-level list so user records never grant stale workspace access.
+	rec.Workspaces = nil
 	if req.Groups != nil {
 		rec.Groups = normalizeStringList(*req.Groups)
 	}
@@ -383,6 +441,7 @@ func (s *Server) upsertUser(w http.ResponseWriter, r *http.Request, pathUser str
 	rec.Groups = deriveUserGroups(rec.Role, rec.Groups)
 
 	stored := s.users.upsert(&rec)
+	s.hydrateUserWorkspaces(&stored, s.allWorkspaceMemberRoles(r.Context()))
 	status := http.StatusOK
 	if isCreate {
 		status = http.StatusCreated

@@ -193,9 +193,19 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if poolObj != nil {
 		nodeLabels = poolObj.Spec.NodeSelector
 	}
-	rf := tenancy.ResourceFlavor(kv.ResourceFlavor, flavor, q.Spec.ResourcePool, nodeLabels)
-	if _, err := r.applyUnstructured(ctx, rf); err != nil {
-		return ctrl.Result{}, err
+	// A queue naming a pool that does not exist projects no flavor for it. The
+	// flavor would have no node selector, admitting any node, and no owner to
+	// remove it with the pool. It is created once the pool exists.
+	if q.Spec.ResourcePool == "" || poolObj != nil {
+		rf := tenancy.ResourceFlavor(kv.ResourceFlavor, flavor, q.Spec.ResourcePool, nodeLabels)
+		if poolObj != nil {
+			// Every queue on a pool shares this flavor, so the pool owns it: the
+			// garbage collector removes it when the pool is deleted.
+			rf.SetOwnerReferences([]metav1.OwnerReference{kubeutil.OwnerRef(poolObj)})
+		}
+		if _, err := r.applyUnstructured(ctx, rf); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	qProj := q
@@ -251,10 +261,18 @@ func (r *QueueReconciler) applyUnstructured(ctx context.Context, obj *unstructur
 		return nil, fmt.Errorf("get %s %s: %w", obj.GetKind(), obj.GetName(), err)
 	}
 	want, _, _ := unstructured.NestedMap(obj.Object, "spec")
+	// Owners are compared only when the desired object names one, so objects
+	// applied without owners keep whatever owners they already have.
+	ownersMatch := len(obj.GetOwnerReferences()) == 0 ||
+		apiequality.Semantic.DeepEqual(cur.GetOwnerReferences(), obj.GetOwnerReferences())
 	if apiequality.Semantic.DeepEqual(cur.Object["spec"], want) &&
 		maps.Equal(cur.GetLabels(), obj.GetLabels()) &&
-		maps.Equal(cur.GetAnnotations(), obj.GetAnnotations()) {
+		maps.Equal(cur.GetAnnotations(), obj.GetAnnotations()) &&
+		ownersMatch {
 		return &cur, nil
+	}
+	if len(obj.GetOwnerReferences()) > 0 {
+		cur.SetOwnerReferences(obj.GetOwnerReferences())
 	}
 	cur.Object["spec"] = want
 	cur.SetLabels(maps.Clone(obj.GetLabels()))

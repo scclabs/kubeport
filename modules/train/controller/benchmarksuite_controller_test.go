@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -69,5 +70,26 @@ func TestBenchmarkFailedStepRecordedOnce(t *testing.T) {
 	}
 	if got.Status.Phase != wellknown.PhaseFailed {
 		t.Fatalf("phase = %q, want %q", got.Status.Phase, wellknown.PhaseFailed)
+	}
+}
+
+// A succeeded step with no measurement must not be reported as passed: the
+// status would otherwise claim a benchmark result that was never produced.
+func TestBenchmarkUnmeasuredStepIsNotPassed(t *testing.T) {
+	b, suite := benchmarkFixture(t, wellknown.PhaseSucceeded)
+	got := reconcileN(t, b.Build(), client.ObjectKeyFromObject(suite), 3)
+
+	if len(got.Status.Results) != 1 {
+		t.Fatalf("results = %d, want 1", len(got.Status.Results))
+	}
+	if got.Status.Results[0].Passed {
+		t.Fatal("unmeasured step reported passed=true; want false")
+	}
+	if got.Status.BestThroughput != "" {
+		t.Fatalf("bestThroughput = %q for an unmeasured run, want empty", got.Status.BestThroughput)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, condMeasurement)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "NoMeasurement" {
+		t.Fatalf("%s condition = %+v, want False/NoMeasurement", condMeasurement, cond)
 	}
 }

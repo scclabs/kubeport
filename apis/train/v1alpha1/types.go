@@ -280,6 +280,13 @@ type BenchmarkSuiteSpec struct {
 	Image string `json:"image"`
 	// ResourcePool is the scheduling pool.
 	ResourcePool string `json:"resourcePool"`
+	// Queue is the Kueue queue each ladder step's child job absorbs quota from.
+	// Without it a step's workers carry no PodGroup, so a multi-node step is
+	// scheduled rank by rank instead of admitted atomically and its footprint
+	// stays outside queue accounting — on the largest steps that is the whole
+	// cluster. It is optional, like TrainJob's own queue.
+	// +optional
+	Queue string `json:"queue,omitempty"`
 	// InstanceType is the per-worker flavor.
 	InstanceType string `json:"instanceType"`
 	// Ladder lists the worker counts to sweep, e.g. [8, 64, 256, 1024].

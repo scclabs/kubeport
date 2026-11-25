@@ -73,6 +73,77 @@ func TestBenchmarkFailedStepRecordedOnce(t *testing.T) {
 	}
 }
 
+// A suite that names a queue must hand it to every ladder step's child job.
+// Without the forward the child has queue "", so a multi-node step gets no
+// Kueue PodGroup: its ranks are scheduled one by one and its footprint stays
+// outside queue accounting.
+func TestBenchmarkChildInheritsSuiteQueue(t *testing.T) {
+	ns := wellknown.WorkspaceNamespace("acme")
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Name: "bench", Namespace: ns, UID: "suite-uid", Generation: 1},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    "acme",
+			Pattern:      "all-reduce",
+			Image:        "busybox:1.36",
+			ResourcePool: "gpu-sim",
+			Queue:        "team-nlp-high",
+			InstanceType: "sim-gpu8",
+			Ladder:       []int32{2},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(suite).WithStatusSubresource(suite).Build()
+	key := client.ObjectKeyFromObject(suite)
+
+	if _, err := (&BenchmarkSuiteReconciler{Client: c}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	var child trainv1alpha1.TrainJob
+	if err := c.Get(context.Background(), client.ObjectKey{
+		Namespace: ns, Name: trainpack.BenchmarkJobName(suite, 0, 2),
+	}, &child); err != nil {
+		t.Fatalf("get child: %v", err)
+	}
+	if child.Spec.Queue != "team-nlp-high" {
+		t.Fatalf("child spec.queue = %q, want %q", child.Spec.Queue, "team-nlp-high")
+	}
+}
+
+// A suite that names no queue must not have one invented for it: the child
+// stays unqueued, which is what every suite created before this field did.
+func TestBenchmarkChildWithoutSuiteQueueStaysUnqueued(t *testing.T) {
+	ns := wellknown.WorkspaceNamespace("acme")
+	suite := &trainv1alpha1.BenchmarkSuite{
+		ObjectMeta: metav1.ObjectMeta{Name: "bench", Namespace: ns, UID: "suite-uid", Generation: 1},
+		Spec: trainv1alpha1.BenchmarkSuiteSpec{
+			Workspace:    "acme",
+			Pattern:      "all-reduce",
+			Image:        "busybox:1.36",
+			ResourcePool: "gpu-sim",
+			InstanceType: "sim-gpu8",
+			Ladder:       []int32{2},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(suite).WithStatusSubresource(suite).Build()
+	key := client.ObjectKeyFromObject(suite)
+
+	if _, err := (&BenchmarkSuiteReconciler{Client: c}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	var child trainv1alpha1.TrainJob
+	if err := c.Get(context.Background(), client.ObjectKey{
+		Namespace: ns, Name: trainpack.BenchmarkJobName(suite, 0, 2),
+	}, &child); err != nil {
+		t.Fatalf("get child: %v", err)
+	}
+	if child.Spec.Queue != "" {
+		t.Fatalf("child spec.queue = %q for a suite that set none, want empty", child.Spec.Queue)
+	}
+}
+
 // A succeeded step with no measurement must not be reported as passed: the
 // status would otherwise claim a benchmark result that was never produced.
 func TestBenchmarkUnmeasuredStepIsNotPassed(t *testing.T) {

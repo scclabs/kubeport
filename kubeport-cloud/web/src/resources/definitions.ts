@@ -707,6 +707,18 @@ export const RESOURCES: ResourceDef[] = [
         defaultValue: "Sequential",
         options: ["Sequential", "Parallel"],
       },
+      // The window slides on its own, so the form leaves it empty by default:
+      // an absent value is the mode's own window (one at a time for Sequential,
+      // everything at once for Parallel), which is what a group created before
+      // this field existed keeps getting.
+      {
+        path: "maxParallelism",
+        label: "Max parallelism (optional)",
+        type: "number",
+        min: 0,
+        integer: true,
+        placeholder: "0",
+      },
     ],
     // TrainJobGroupMember carries the job template under `trainJob`, not
     // `spec`; the API server rejects the whole group when that key is absent.

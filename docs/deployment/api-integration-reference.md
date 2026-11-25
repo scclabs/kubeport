@@ -158,7 +158,7 @@
 | :--- | :--- | :--- |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/devboxes` | `MEMBER+` 写 / `VIEWER+` 读 | 管理交互式 `DevBox`（支持 CPU/GPU、系统盘与 GeeseFS 对象挂载，**不支持 `cloudDisk`**）；<br>动作：`:logs`、`:stop` / `:suspend`、`:start` / `:resume`、`:resize`、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobs` | `MEMBER+` 写 / `VIEWER+` 读 | 管理分布式 `TrainJob`（`DDP`/`Torchrun`/`MPI`/`Ray`、`preemptible` Spot、`maxRetries` 坏节点排除）；<br>动作：`:logs`、`:stop`、`:suspend`、`:start`、`:resume`。 |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobgroups` | `MEMBER+` 写 / `VIEWER+` 读 | 管理批量超参实验组 `TrainJobGroup`（`Sequential|Parallel`、`sweep`）。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobgroups` | `MEMBER+` 写 / `VIEWER+` 读 | 管理批量超参实验组 `TrainJobGroup`（`Sequential|Parallel` 失败策略、`maxParallelism` 成员滑窗、`sweep` 笛卡尔积）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/benchmarksuites` | `MEMBER+` 写 / `VIEWER+` 读 | 管理千卡压测套件 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom`、`ladder[]`、`preemptible`）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/inferservices` | `MEMBER+` 写 / `VIEWER+` 读 | 管理在线推理 `InferService`（单机或 `LeaderWorkerSet` 多机分片、Cron `schedule` 定时缩零）；<br>动作：`:logs`、`:scale`、`:rollout`、`:pause`、`:unpause`。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/rljobs` | `MEMBER+` 写 / `VIEWER+` 读 | *(实验模块)* 管理三角色 `RLJob`（`rollout` / `environment` / `trainer`、`weightSync`、`preemptible`）；支持 `:logs`、`:stop`、`:suspend`、`:start`。 |

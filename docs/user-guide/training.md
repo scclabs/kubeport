@@ -96,6 +96,7 @@ spec:
   workspace: team-nlp
   displayName: "Qwen 微调超参网格实验 (3×2=6组)"
   mode: Parallel
+  maxParallelism: 2
   sweep:
     envKeys: ["LR", "BATCH_SIZE"]
     values:
@@ -112,6 +113,13 @@ spec:
         workers: 1
         command: ["python", "train_sft.py"]
 ```
+
+`mode` 与 `maxParallelism` 是两件事：
+
+- `mode` 决定**一个成员失败之后，后面的成员还跑不跑**。`Sequential` = 不跑（首个失败即停止创建后续成员），`Parallel` = 照跑（失败记进 `status.failedJobs`，其余成员继续）。
+- `maxParallelism` 决定**同时最多几个成员在飞**。窗口是滑动的：某个成员成功（或 `Parallel` 下失败）就空出槽位，下一个成员随即被创建，不必等整组跑完。上面这份 6 组的网格、窗口 2，就是两路并行推进的流水线。
+
+不填 `maxParallelism` 时行为与以前一致：`Sequential` 一次一个成员，`Parallel` 六个成员一起上。想在 `Sequential` 下三路并发、任一失败就止损，写 `mode: Sequential` + `maxParallelism: 3` 即可 —— 调低窗口不会打断已经在跑的成员，只是不再新开。
 
 ## 5. 集群规模阶梯验收压测（`BenchmarkSuite`）
 

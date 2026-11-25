@@ -214,6 +214,12 @@ func TestTrainKindsRejectWhatTheSchemaDoesNotAllow(t *testing.T) {
 		"workspace": trainWorkspace, "pattern": "nope", "image": "busybox:1.36",
 		"resourcePool": trainPool, "instanceType": trainInstanceType,
 	}
+	// A window of -1 members is not a smaller window, it is a group that can
+	// never start; Minimum=0 is what the API server has to hold.
+	negativeWindow := map[string]any{
+		"workspace": trainWorkspace, "maxParallelism": -1,
+		"jobs": []any{map[string]any{"name": "a", "trainJob": validSpec()}},
+	}
 
 	rejected := []struct {
 		name string
@@ -223,6 +229,8 @@ func TestTrainKindsRejectWhatTheSchemaDoesNotAllow(t *testing.T) {
 		{"TrainJob without a required image", trainJob("no-image", noImage)},
 		{"BenchmarkSuite pattern outside the enum",
 			unstructuredObject(ns, "unknown-pattern", "BenchmarkSuite", unknownPattern)},
+		{"TrainJobGroup with a negative maxParallelism",
+			unstructuredObject(ns, "negative-window", "TrainJobGroup", negativeWindow)},
 	}
 	for _, tc := range rejected {
 		err := env.Client.Create(ctx, tc.obj)

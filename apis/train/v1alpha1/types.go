@@ -200,6 +200,20 @@ type TrainJobList struct {
 	Items           []TrainJob `json:"items"`
 }
 
+// Group modes. Mode decides what one member's failure means for the members
+// that have not started yet; it is not a concurrency limit, which is what
+// MaxParallelism is for. The two are separate axes on purpose: three members at
+// a time with fail-fast, and three at a time that keep racing after a failure,
+// are both answers someone wants.
+const (
+	// GroupModeSequential stops the group at the first failed member: no member
+	// declared after it starts.
+	GroupModeSequential = "Sequential"
+	// GroupModeParallel is best-effort: a failed member is recorded and the rest
+	// of the group still runs.
+	GroupModeParallel = "Parallel"
+)
+
 // TrainJobGroupSpec declares a batch of training jobs run in order or in parallel.
 type TrainJobGroupSpec struct {
 	// Workspace is the owning tenant.
@@ -207,10 +221,21 @@ type TrainJobGroupSpec struct {
 	// DisplayName is the console label.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
-	// Mode is Sequential | Parallel.
+	// Mode is Sequential | Parallel. It decides what a member's failure means
+	// for the members after it, not how many run at once.
 	// +kubebuilder:validation:Enum=Sequential;Parallel
 	// +kubebuilder:default=Sequential
 	Mode string `json:"mode"`
+	// MaxParallelism bounds how many members are in flight at once. The window
+	// slides: a member starts as soon as a slot frees, and a member frees its
+	// slot when it finishes. Omitted or 0 means the mode's own window — one
+	// member at a time for Sequential, the whole group for Parallel — so a
+	// group that does not set it keeps the shape it had before this field
+	// existed. Lowering it under a running group stops new starts; it never
+	// stops a member already running.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxParallelism int32 `json:"maxParallelism,omitempty"`
 	// Jobs are the member jobs created and tracked by the group.
 	Jobs []TrainJobGroupMember `json:"jobs"`
 	// Sweep optionally expands the jobs into a parameter grid.

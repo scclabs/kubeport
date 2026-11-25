@@ -34,7 +34,12 @@ apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, an
   through it, not through environment variables this module also sets.
 - `TrainJobGroup` fans a sweep out into member `TrainJob`s and reads back only
   their status. The two never share a control path, which is why a member can
-  fail without wedging the group.
+  fail without wedging the group. It decides which members should exist —
+  `spec.mode` is the failure policy (Sequential stops at the first failure,
+  Parallel does not) and `spec.maxParallelism` is the in-flight window, with an
+  unset window falling back to the mode's own so existing groups keep their
+  shape. `trainpack.GroupSchedule` is that decision, as a pure function over
+  observed member states; the reconciler only supplies it with the Gets.
 - `BenchmarkSuite` drives the thousand-card stress run and reports one
   `BenchmarkResult` per measured point, which is what makes "千卡压测" a status
   field rather than a log to read. A step that reports no number did not pass,

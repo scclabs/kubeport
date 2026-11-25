@@ -101,8 +101,11 @@ spec:
                   Spot workload.
                 type: boolean
               rdma:
-                default: true
-                description: RDMA enables the RDMA fabric during the run.
+                description: |-
+                  RDMA enables the RDMA fabric during the run. It defaults to false, like
+                  TrainJob's own rdma: a suite that asks for a fabric the cluster does not
+                  have is unschedulable, and every ladder step then fails instead of
+                  simply running slower.
                 type: boolean
               resourcePool:
                 description: ResourcePool is the scheduling pool.

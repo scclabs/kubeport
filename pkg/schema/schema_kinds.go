@@ -404,7 +404,7 @@ var moreCatalog = map[string]SchemaEntry{
 			"resourcePool":    {Type: "string", Required: true},
 			"instanceType":    {Type: "string", Required: true},
 			"ladder":          {Type: "[]integer", Note: "worker counts to sweep, default [8,64,256]"},
-			"rdma":            {Type: "boolean", Note: "defaults to true"},
+			"rdma":            {Type: "boolean", Note: "defaults to false; set it to measure an RDMA fabric"},
 			"durationSeconds": {Type: "integer", Note: "defaults to 600, per ladder step"},
 			"preemptible":     {Type: "boolean", Note: "runs each ladder step as an opportunistic Spot workload"},
 		},

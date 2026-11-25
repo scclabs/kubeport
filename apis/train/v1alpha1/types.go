@@ -285,8 +285,10 @@ type BenchmarkSuiteSpec struct {
 	// Ladder lists the worker counts to sweep, e.g. [8, 64, 256, 1024].
 	// +kubebuilder:default={8,64,256}
 	Ladder []int32 `json:"ladder"`
-	// RDMA enables the RDMA fabric during the run.
-	// +kubebuilder:default=true
+	// RDMA enables the RDMA fabric during the run. It defaults to false, like
+	// TrainJob's own rdma: a suite that asks for a fabric the cluster does not
+	// have is unschedulable, and every ladder step then fails instead of
+	// simply running slower.
 	// +optional
 	RDMA bool `json:"rdma,omitempty"`
 	// DurationSeconds bounds each ladder step.

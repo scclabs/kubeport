@@ -154,6 +154,13 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &suite, base)
 	case wellknown.PhaseFailed:
+		// Record the failed step on the transition into Failed only. Its own
+		// status write re-triggers this reconciler, and a failed suite never
+		// advances CurrentStep, so without this guard the same failure would be
+		// appended on every pass.
+		if suite.Status.Phase == wellknown.PhaseFailed {
+			return ctrl.Result{}, nil
+		}
 		suite.Status.Results = append(suite.Status.Results, trainv1alpha1.BenchmarkResult{Workers: ladder[step], Passed: false})
 		suite.Status.Phase = wellknown.PhaseFailed
 		suite.Status.ObservedGeneration = suite.Generation

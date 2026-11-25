@@ -228,6 +228,22 @@ EOF
 docker build -q --platform "linux/${TARGET_ARCH}" -t "$HELPER_IMAGE" "$TMPHELP" >/dev/null
 rm -rf "$TMPHELP"
 
+DEVBOX_INIT_IMAGE="${DEVBOX_INIT_IMAGE:-${IMAGE_REPO%/*}/kp-devbox-init:${IMAGE_TAG}}"
+require_budget 90 "devbox init build"
+phase "building ${DEVBOX_INIT_IMAGE} from this tree"
+CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" go build -trimpath \
+  -o .e2e/bin/kp-devbox-init ./cmd/kp-devbox-init
+TMPDBI="$(mktemp -d)"
+cp .e2e/bin/kp-devbox-init "$TMPDBI/kp-devbox-init"
+cat > "$TMPDBI/Dockerfile" <<'EOF'
+FROM gcr.io/distroless/static:nonroot
+COPY kp-devbox-init /usr/local/bin/component
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/component"]
+EOF
+docker build -q --platform "linux/${TARGET_ARCH}" -t "$DEVBOX_INIT_IMAGE" "$TMPDBI" >/dev/null
+rm -rf "$TMPDBI"
+
 # The in-cluster registry the snapshot pushes into. Pulled here so a registry
 # failure names itself on this log rather than appearing as an ImagePullBackOff
 # in the middle of the assertion phase.
@@ -247,7 +263,7 @@ if [ "$IMAGE_LOAD" = 1 ]; then
   require_budget 180 "image load"
   phase "loading the operator, helper and fixture images (no registry needed)"
   # No --nodes: on a multi-node cluster this loads every node.
-  if ! kind load docker-image --name "$CLUSTER" "${IMAGE_REPO}:${IMAGE_TAG}" "$FIXTURE_IMAGE" "$HELPER_IMAGE" "$REGISTRY_IMAGE"; then
+  if ! kind load docker-image --name "$CLUSTER" "${IMAGE_REPO}:${IMAGE_TAG}" "$FIXTURE_IMAGE" "$HELPER_IMAGE" "$DEVBOX_INIT_IMAGE" "$REGISTRY_IMAGE"; then
     die "kind load failed; on a vcluster set IMAGE_LOAD=0 (it shares the host runtime)"
   fi
 else

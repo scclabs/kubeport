@@ -252,6 +252,25 @@ const (
 	// DevBoxUpperDirSubPath is the subPath of the persistent system disk that
 	// holds the writable overlay upper directory.
 	DevBoxUpperDirSubPath = "upper"
+	// DevBoxWorkDirSubPath is the subPath of the persistent system disk holding
+	// the OverlayFS workdir (must reside on the same filesystem as upper/).
+	DevBoxWorkDirSubPath = "work"
+	// DevBoxMergedDirSubPath is the subPath where the OverlayFS root is merged
+	// before pivot_root.
+	DevBoxMergedDirSubPath = "merged"
+	// DevBoxMetaDirSubPath is the subPath holding base-image and opaque-dir
+	// metadata shared between devbox init and snapshot image builds.
+	DevBoxMetaDirSubPath = ".meta"
+	// DevBoxWorkspaceSubPath is the subPath of the persistent system disk
+	// mounted at /workspace outside upper/ so user code survives rebases and
+	// does not bloat snapshots.
+	DevBoxWorkspaceSubPath = "workspace"
+	// DevBoxOpaqueIndexFile is the filename inside .meta/ listing directories
+	// with overlay.opaque=y for unprivileged snapshot exports.
+	DevBoxOpaqueIndexFile = "opaque-dirs.json"
+	// DevBoxBaseImageFile is the filename inside .meta/ pinning the base image
+	// ref and digest against which upper/ was created.
+	DevBoxBaseImageFile = "base-image.json"
 	// DevBoxAuthorizedKeysSecret is the workspace secret holding the merged
 	// SSH authorized_keys injected into every devbox instance.
 	DevBoxAuthorizedKeysSecret = "kubeport-ssh-authorized-keys"

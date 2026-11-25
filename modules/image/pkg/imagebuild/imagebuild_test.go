@@ -141,14 +141,17 @@ func TestBuildPodMountsSnapshotSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found bool
+	var found, foundMeta bool
 	for _, m := range pod.Spec.Containers[0].VolumeMounts {
 		if m.MountPath == "/source" {
 			found = m.Name == "build-source" && m.SubPath == "upper"
 		}
+		if m.MountPath == "/source-meta" {
+			foundMeta = m.Name == "build-source" && m.SubPath == wellknown.DevBoxMetaDirSubPath && m.ReadOnly
+		}
 	}
-	if !found {
-		t.Fatalf("snapshot pod must mount the system claim at /source/upper; mounts = %v", pod.Spec.Containers[0].VolumeMounts)
+	if !found || !foundMeta {
+		t.Fatalf("snapshot pod must mount /source (upper) and /source-meta (.meta RO); mounts = %v", pod.Spec.Containers[0].VolumeMounts)
 	}
 	sc := pod.Spec.Containers[0].SecurityContext
 	if sc == nil || (sc.Privileged != nil && *sc.Privileged) {

@@ -18,25 +18,28 @@ import (
 	"testing"
 )
 
-func TestParseDevboxObjectMounts(t *testing.T) {
-	vols, err := parseDevboxObjectMounts([]string{"team-bucket:/mnt/s3:ro", "scratch", "datasets:/mnt/data:rw"})
+func TestParseDevboxVolumes(t *testing.T) {
+	vols, err := parseDevboxVolumes(
+		[]string{"team-pvc:/mnt/pvc:ro", "scratch"},
+		[]string{"team-fs:/mnt/shared:rw"},
+	)
 	if err != nil {
-		t.Fatalf("parseDevboxObjectMounts: %v", err)
+		t.Fatalf("parseDevboxVolumes: %v", err)
 	}
 	if len(vols) != 3 {
 		t.Fatalf("got %d volumes, want 3", len(vols))
 	}
 
-	if vols[0]["kind"] != "objectMount" || vols[0]["name"] != "team-bucket" || vols[0]["mountPath"] != "/mnt/s3" || vols[0]["readOnly"] != true {
+	if vols[0]["kind"] != "pvc" || vols[0]["claimName"] != "team-pvc" || vols[0]["mountPath"] != "/mnt/pvc" || vols[0]["readOnly"] != true {
 		t.Fatalf("vols[0] = %#v", vols[0])
 	}
-	if vols[1]["kind"] != "objectMount" || vols[1]["name"] != "scratch" {
+	if vols[1]["kind"] != "pvc" || vols[1]["claimName"] != "scratch" {
 		t.Fatalf("vols[1] = %#v", vols[1])
 	}
 	if _, hasMount := vols[1]["mountPath"]; hasMount {
 		t.Fatalf("vols[1] should omit mountPath when not given, got %#v", vols[1])
 	}
-	if vols[2]["kind"] != "objectMount" || vols[2]["name"] != "datasets" || vols[2]["mountPath"] != "/mnt/data" {
+	if vols[2]["kind"] != "sharedVolume" || vols[2]["name"] != "team-fs" || vols[2]["mountPath"] != "/mnt/shared" {
 		t.Fatalf("vols[2] = %#v", vols[2])
 	}
 	if _, hasRO := vols[2]["readOnly"]; hasRO {
@@ -44,11 +47,11 @@ func TestParseDevboxObjectMounts(t *testing.T) {
 	}
 }
 
-func TestParseDevboxObjectMountsErrors(t *testing.T) {
+func TestParseDevboxVolumesErrors(t *testing.T) {
 	badMounts := []string{"", "a:b:invalid", "a:b:c:d"}
 	for _, s := range badMounts {
-		if _, err := parseObjectMountFlag(s); err == nil {
-			t.Fatalf("parseObjectMountFlag(%q) expected error", s)
+		if _, err := parseVolumeFlag("--pvc", "pvc", s); err == nil {
+			t.Fatalf("parseVolumeFlag(%q) expected error", s)
 		}
 	}
 }

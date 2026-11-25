@@ -23,7 +23,9 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
@@ -155,6 +158,10 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	r.setCondition(&ws, condQuota, metav1.ConditionTrue, "Applied", "resource quota is current")
+
+	if err := r.syncDevBoxSuspension(ctx, &ws, ns); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	isolated, err := r.ensureBaselineNetworkPolicy(ctx, &ws, ns)
 	if err != nil {
@@ -516,6 +523,45 @@ func (r *WorkspaceReconciler) writeStatus(ctx context.Context, ws, base *workspa
 	ws.Status.ObservedGeneration = ws.Generation
 	if err := r.Status().Patch(ctx, ws, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("patch workspace status: %w", err)
+	}
+	return nil
+}
+
+// syncDevBoxSuspension cascades Workspace.spec.suspend to DevBoxes inside the
+// workspace namespace, tagging them with DiagWorkspaceSuspended so an unsuspend
+// only restores boxes paused by the workspace rather than manually by users.
+func (r *WorkspaceReconciler) syncDevBoxSuspension(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	var list devboxv1alpha1.DevBoxList
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		if meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
+			return nil
+		}
+		return fmt.Errorf("list devboxes in %s: %w", ns, err)
+	}
+	for i := range list.Items {
+		db := &list.Items[i]
+		if !db.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if ws.Spec.Suspend {
+			if db.Spec.Suspend != nil && *db.Spec.Suspend {
+				continue
+			}
+			db.Spec.Suspend = kubeutil.PtrTo(true)
+			kubeutil.ApplyAnnotation(db, wellknown.AnnotationDiagnosisCode, wellknown.DiagWorkspaceSuspended)
+			if err := r.Update(ctx, db); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("suspend devbox %s/%s for workspace suspension: %w", ns, db.Name, err)
+			}
+			continue
+		}
+		if db.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagWorkspaceSuspended {
+			continue
+		}
+		kubeutil.RemoveAnnotation(db, wellknown.AnnotationDiagnosisCode)
+		db.Spec.Suspend = kubeutil.PtrTo(false)
+		if err := r.Update(ctx, db); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("resume devbox %s/%s after workspace unsuspension: %w", ns, db.Name, err)
+		}
 	}
 	return nil
 }

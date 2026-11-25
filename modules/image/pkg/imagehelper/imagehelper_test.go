@@ -125,7 +125,7 @@ func TestLayerFromDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	layer, diffID, err := LayerFromDir(context.Background(), dir, Options{})
+	layer, diffID, err := LayerFromDir(context.Background(), dir, &Options{})
 	if err != nil {
 		t.Fatalf("LayerFromDir: %v", err)
 	}

@@ -56,8 +56,8 @@ spec:
               value: {{ include "kp-cluster.enabledModules" . | quote }}
             - name: KP_IMAGE_HELPER
               value: {{ include "kp-cluster.helperImage" (dict "Values" .Values "Chart" .Chart) | quote }}
-            - name: KP_GEESEFS_IMAGE
-              value: {{ include "kp-cluster.geesefsImage" (dict "Values" .Values "Chart" .Chart) | quote }}
+            - name: KP_DEVBOX_INIT_IMAGE
+              value: {{ include "kp-cluster.devboxInitImage" (dict "Values" .Values "Chart" .Chart) | quote }}
             {{- with .Values.image.plaintextRegistries }}
             - name: KP_PLAINTEXT_REGISTRIES
               value: {{ join "," . | quote }}
@@ -161,8 +161,8 @@ spec:
             - name: KP_IMAGE_HELPER
               value: {{ include "kp-cluster.helperImage" (dict "Values" $.Values "Chart" $.Chart) | quote }}
             {{- if eq $name "workload" }}
-            - name: KP_GEESEFS_IMAGE
-              value: {{ include "kp-cluster.geesefsImage" (dict "Values" $.Values "Chart" $.Chart) | quote }}
+            - name: KP_DEVBOX_INIT_IMAGE
+              value: {{ include "kp-cluster.devboxInitImage" (dict "Values" $.Values "Chart" $.Chart) | quote }}
             {{- end }}
             {{- with $.Values.image.plaintextRegistries }}
             - name: KP_PLAINTEXT_REGISTRIES

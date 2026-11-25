@@ -503,6 +503,10 @@ func BuildPod(build *imagev1alpha1.ImageBuild, source BuildSource) (*corev1.Pod,
 			})
 			pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
 				corev1.VolumeMount{Name: "build-source", MountPath: "/source", SubPath: source.SubPath})
+			if build.Spec.Mode == imagev1alpha1.BuildModeSnapshot {
+				pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts,
+					corev1.VolumeMount{Name: "build-source", MountPath: "/source-meta", SubPath: wellknown.DevBoxMetaDirSubPath, ReadOnly: true})
+			}
 			// Pinned rather than merely preferred: a ReadWriteOnce volume that is
 			// already attached elsewhere cannot be mounted a second time, so a pod
 			// scheduled to the wrong node never starts and never fails on its own.

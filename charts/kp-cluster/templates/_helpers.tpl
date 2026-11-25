@@ -19,12 +19,13 @@ exactly that failure.
 {{- printf "%s/image-helper:%s" .Values.image.registry $tag -}}
 {{- end -}}
 
-{{- define "kp-cluster.geesefsImage" -}}
-{{- if .Values.image.geesefsImage -}}
-{{- .Values.image.geesefsImage -}}
+{{- /* Resolve the kp-devbox-init image used to bootstrap DevBox OverlayFS roots. */ -}}
+{{- define "kp-cluster.devboxInitImage" -}}
+{{- if .Values.image.devboxInitImage -}}
+{{- .Values.image.devboxInitImage -}}
 {{- else -}}
 {{- $tag := .Values.image.tag | default .Chart.AppVersion -}}
-{{- printf "%s/geesefs:%s" .Values.image.registry $tag -}}
+{{- printf "%s/kp-devbox-init:%s" .Values.image.registry $tag -}}
 {{- end -}}
 {{- end -}}
 

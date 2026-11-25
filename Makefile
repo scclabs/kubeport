@@ -48,7 +48,7 @@ LDFLAGS  := -s -w \
 	-X $(MODULE)/pkg/version.BuildDate=$(BUILD_DATE) \
 	-X $(MODULE)/apiserver.Version=$(TAG)
 
-BINARIES := kpctl kp-apiserver kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload image-helper
+BINARIES := kpctl kp-apiserver kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload image-helper kp-devbox-init
 
 .PHONY: all
 all: fmt vet generate manifests build
@@ -223,11 +223,10 @@ $(SETUP_ENVTEST): | $(LOCALBIN)
 
 .PHONY: images
 images: ## Build multi-arch-free local images for every component.
-	@for b in kp-apiserver kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload; do \
+	@for b in kp-apiserver kp-fileagent kp-all-in-one kp-operator-core kp-operator-workload kp-devbox-init; do \
 		docker build --build-arg BIN=$$b --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/$$b:$(TAG) . || exit 1; \
 	done
 	docker build -f Dockerfile.image-helper --build-arg VERSION=$(TAG) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE) -t $(REGISTRY)/image-helper:$(TAG) .
-	docker build -f Dockerfile.geesefs -t $(REGISTRY)/geesefs:$(TAG) .
 
 .PHONY: chart-cluster
 chart-cluster: ## Package the cluster chart.

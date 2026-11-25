@@ -72,10 +72,8 @@ func resolveCommitTarget(req *commitImageRequest) string {
 // commitDevBoxImage handles POST .../devboxes/{name}:commitImage (and :commit),
 // creating a Snapshot-mode ImageBuild for the DevBox's persistent system disk.
 //
-// Unlike spec.enableContainerBuild (which runs rootless BuildKit/nerdctl inside
-// the devbox pod), commit exports the overlay upper directory from a separate
-// unprivileged image-helper pod and works even when enableContainerBuild is
-// false or the devbox is Paused.
+// Commit exports the overlay upper directory from a separate unprivileged
+// image-helper pod and works even when the DevBox is Paused.
 func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *scoped, devboxRes dynamic.ResourceInterface, devboxName, ns, workspace string) {
 	if ns == "" {
 		writeErr(w, api.BadRequest("commitImage needs a workspace",

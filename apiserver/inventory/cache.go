@@ -33,6 +33,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -261,6 +262,13 @@ type FlavorAvailability struct {
 // as int64 into unstructured objects but as float64 into plain maps, and the
 // accessors normalize that.
 func (c *Cache) Availability(cluster string) []FlavorAvailability {
+	return c.AvailabilityForPool(cluster, "")
+}
+
+// AvailabilityForPool joins resource-pool free capacity with instance-type shapes,
+// optionally restricting results to a single ResourcePool when poolName is non-empty.
+func (c *Cache) AvailabilityForPool(cluster, poolName string) []FlavorAvailability {
+	poolName = strings.TrimSpace(poolName)
 	flavors := c.List(cluster, KindInstanceType)
 	pools := c.List(cluster, KindResourcePool)
 
@@ -277,6 +285,9 @@ func (c *Cache) Availability(cluster string) []FlavorAvailability {
 
 	var out []FlavorAvailability
 	for _, p := range pools {
+		if poolName != "" && p.Name != poolName {
+			continue
+		}
 		freeGPU64, _, _ := unstructured.NestedInt64(p.Object, "status", "freeGPU")
 		healthy64, _, _ := unstructured.NestedInt64(p.Object, "status", "healthyNodes")
 		freeGPU, healthy := int32(freeGPU64), int32(healthy64)

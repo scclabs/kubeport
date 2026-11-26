@@ -271,11 +271,19 @@ func (c *Client) GetOverview(ctx context.Context, cluster *store.ClusterRecord, 
 	return out, err
 }
 
-func (c *Client) GetInventory(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal) ([]InventoryAvailability, error) {
+// GetInventory reads per-flavor startable capacity from cluster's /v1/inventory,
+// optionally filtered to a single ResourcePool.
+func (c *Client) GetInventory(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, resourcePool ...string) ([]InventoryAvailability, error) {
+	path := "/v1/inventory"
+	if len(resourcePool) > 0 {
+		if pool := strings.TrimSpace(resourcePool[0]); pool != "" {
+			path += "?resourcePool=" + url.QueryEscape(pool)
+		}
+	}
 	var resp struct {
 		Availability []InventoryAvailability `json:"availability"`
 	}
-	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/inventory", nil, "", &resp)
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, path, nil, "", &resp)
 	return resp.Availability, err
 }
 

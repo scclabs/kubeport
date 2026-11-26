@@ -15,7 +15,9 @@
 package cmd
 
 import (
+	"net/url"
 	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -80,6 +82,7 @@ func newClusterStatus(a *ui.Attributes) *cobra.Command {
 func newClusterCapacity(a *ui.Attributes) *cobra.Command {
 	var gpuType string
 	var minStartable int32
+	var pool string
 	c := &cobra.Command{
 		Use:   "capacity",
 		Short: "Show per-flavor startable capacity for the cluster",
@@ -91,13 +94,21 @@ func newClusterCapacity(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			path := "/v1/inventory"
+			targetPool := strings.TrimSpace(pool)
+			if targetPool != "" {
+				path += "?resourcePool=" + url.QueryEscape(targetPool)
+			}
 			var clusterInv capacityCluster
-			if err := cl.Get(cmd.Context(), "/v1/inventory", &clusterInv); err != nil {
+			if err := cl.Get(cmd.Context(), path, &clusterInv); err != nil {
 				return err
 			}
 
 			rows := make([]capacityRow, 0, len(clusterInv.Availability))
 			for _, av := range clusterInv.Availability {
+				if targetPool != "" && av.Pool != targetPool {
+					continue
+				}
 				if gpuType != "" && av.GPUType != gpuType {
 					continue
 				}
@@ -124,6 +135,7 @@ func newClusterCapacity(a *ui.Attributes) *cobra.Command {
 			return emit(a, map[string]any{"items": rows, "total": len(rows)})
 		}),
 	}
+	c.Flags().StringVar(&pool, "pool", "", "only flavors in this resource pool")
 	c.Flags().StringVar(&gpuType, "gpu-type", "", "only flavors with this accelerator type")
 	c.Flags().Int32Var(&minStartable, "min-startable", 0, "only flavors that can start at least this many")
 	return c

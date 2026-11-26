@@ -48,6 +48,7 @@ type stubCluster struct {
 	lastSub       string
 	lastGroups    []string
 	proxiedPaths  []string
+	invQueries    []string
 	deletedPools  []string
 	fetchJWKSOnce sync.Once
 }
@@ -89,6 +90,7 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/inventory":
 			sc.mu.Lock()
 			s := sc.sellable
+			sc.invQueries = append(sc.invQueries, r.URL.RawQuery)
 			sc.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"availability": []map[string]any{{
@@ -363,6 +365,48 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	}
 	if c1Stub.lastSub != "wutz" {
 		t.Fatalf("stub cluster received JWT sub = %q, want wutz", c1Stub.lastSub)
+	}
+
+	// Verify resourcePool / pool filtering on multi-cluster /v1/inventory.
+	code, invFilteredRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/inventory?resourcePool=shared-h800", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("inventory?resourcePool=shared-h800 status=%d body=%s", code, string(invFilteredRaw))
+	}
+	var invFiltered struct {
+		Items        []inventoryItem `json:"items"`
+		Availability []inventoryItem `json:"availability"`
+	}
+	_ = json.Unmarshal(invFilteredRaw, &invFiltered)
+	if len(invFiltered.Items) != 2 || len(invFiltered.Availability) != 2 {
+		t.Fatalf("expected 2 filtered inventory items, got %s", string(invFilteredRaw))
+	}
+
+	code, invAliasRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/inventory?pool=shared-h800", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("inventory?pool=shared-h800 status=%d body=%s", code, string(invAliasRaw))
+	}
+	var invAlias struct {
+		Items []inventoryItem `json:"items"`
+	}
+	_ = json.Unmarshal(invAliasRaw, &invAlias)
+	if len(invAlias.Items) != 2 {
+		t.Fatalf("expected 2 alias-filtered inventory items, got %s", string(invAliasRaw))
+	}
+
+	code, invNoneRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/inventory?resourcePool=nonexistent", nil, nil)
+	if code != http.StatusOK || !strings.Contains(string(invNoneRaw), `"items":[]`) || !strings.Contains(string(invNoneRaw), `"availability":[]`) {
+		t.Fatalf("expected 200 with empty items/availability for nonexistent pool, got %d %s", code, string(invNoneRaw))
+	}
+
+	if code, conflictRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/inventory?resourcePool=a&pool=b", nil, nil); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for conflicting resourcePool&pool, got %d %s", code, string(conflictRaw))
+	}
+
+	c1Stub.mu.Lock()
+	invQ1 := append([]string(nil), c1Stub.invQueries...)
+	c1Stub.mu.Unlock()
+	if len(invQ1) < 4 || invQ1[1] != "resourcePool=shared-h800" || invQ1[2] != "resourcePool=shared-h800" || invQ1[3] != "resourcePool=nonexistent" {
+		t.Fatalf("expected upstream cluster to receive resourcePool query params, got %v", invQ1)
 	}
 
 	// 4. Reverse proxy via /api/v1/workspaces/ws-a/devboxes targeting sh-1 via header,

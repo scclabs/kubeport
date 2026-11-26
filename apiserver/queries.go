@@ -62,11 +62,11 @@ func kindItems() []kindItem {
 
 // inventoryFor answers this cluster's startable capacity, waiting for the first
 // cache list when cold.
-func (s *Server) inventoryFor(ctx context.Context, name string) inventoryView {
+func (s *Server) inventoryFor(ctx context.Context, name, pool string) inventoryView {
 	if !s.inv.Synced(name) {
 		s.inv.WaitForSync(ctx, name, inventory.WaitTimeout)
 	}
-	return s.inventoryOf(name)
+	return s.inventoryOf(name, pool)
 }
 
 // clusterView is one cluster's row in a workspace overview.

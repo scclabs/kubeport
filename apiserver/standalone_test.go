@@ -445,4 +445,98 @@ func TestDisableConsole(t *testing.T) {
 	}
 }
 
+func TestInventoryResourcePoolFilter(t *testing.T) {
+	k8sSrv, _ := newFakeLocalAPIServer(t)
+	s := newStandaloneTestServer(t, k8sSrv.URL)
+
+	sch := runtime.NewScheme()
+	listKinds := map[schema.GroupVersionResource]string{
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}: "ResourcePoolList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}: "InstanceTypeList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:    "WorkspaceList",
+	}
+	poolGPU := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "ResourcePool",
+			"metadata":   map[string]any{"name": "h100"},
+			"spec":       map[string]any{"displayName": "H100", "instanceTypes": []any{"h100-8"}},
+			"status":     map[string]any{"totalGPU": int64(8), "allocatedGPU": int64(0), "freeGPU": int64(8), "healthyNodes": int64(1), "totalNodes": int64(1)},
+		},
+	}
+	poolCPU := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "ResourcePool",
+			"metadata":   map[string]any{"name": "cpu-aux"},
+			"spec":       map[string]any{"displayName": "CPU", "instanceTypes": []any{"cpu-4c8g"}},
+			"status":     map[string]any{"totalGPU": int64(0), "allocatedGPU": int64(0), "freeGPU": int64(0), "healthyNodes": int64(2), "totalNodes": int64(2)},
+		},
+	}
+	itGPU := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "h100-8"},
+			"spec":       map[string]any{"cpu": int64(64), "memory": "512Gi", "gpu": int64(8), "gpuType": "H100"},
+		},
+	}
+	itCPU := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "workspace.scclabs.dev/v1alpha1",
+			"kind":       "InstanceType",
+			"metadata":   map[string]any{"name": "cpu-4c8g"},
+			"spec":       map[string]any{"cpu": int64(4), "memory": "8Gi"},
+		},
+	}
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(sch, listKinds, poolGPU, poolCPU, itGPU, itCPU)
+	s.inv.Subscribe("gpu-bj-1", 1, dyn)
+	if !s.inv.WaitForSync(t.Context(), "gpu-bj-1", 5*time.Second) {
+		t.Fatalf("inventory cache did not sync")
+	}
+
+	srv := newTestHTTPServer(t, s)
+
+	var all inventoryView
+	getJSON(t, srv, "/v1/inventory", testSecret, &all)
+	if len(all.Availability) != 2 {
+		t.Fatalf("unfiltered inventory = %+v, want 2 entries", all.Availability)
+	}
+
+	var byResourcePool inventoryView
+	getJSON(t, srv, "/v1/inventory?resourcePool=h100", testSecret, &byResourcePool)
+	if len(byResourcePool.Availability) != 1 || byResourcePool.Availability[0].Pool != "h100" || byResourcePool.Availability[0].Flavor != "h100-8" {
+		t.Fatalf("resourcePool=h100 inventory = %+v", byResourcePool)
+	}
+
+	var byAlias inventoryView
+	getJSON(t, srv, "/v1/inventory?pool=cpu-aux", testSecret, &byAlias)
+	if len(byAlias.Availability) != 1 || byAlias.Availability[0].Pool != "cpu-aux" || byAlias.Availability[0].Flavor != "cpu-4c8g" {
+		t.Fatalf("pool=cpu-aux inventory = %+v", byAlias)
+	}
+
+	var bothEqual inventoryView
+	getJSON(t, srv, "/v1/inventory?resourcePool=h100&pool=h100", testSecret, &bothEqual)
+	if len(bothEqual.Availability) != 1 || bothEqual.Availability[0].Pool != "h100" {
+		t.Fatalf("equal resourcePool&pool inventory = %+v", bothEqual)
+	}
+
+	st, conflictBody := getStatus(t, srv, "/v1/inventory?resourcePool=h100&pool=cpu-aux", testSecret)
+	if st != http.StatusBadRequest || !strings.Contains(string(conflictBody), `"code":"BAD_REQUEST"`) {
+		t.Fatalf("conflicting resourcePool&pool = %d %s, want 400 BAD_REQUEST", st, conflictBody)
+	}
+
+	st, missingBody := getStatus(t, srv, "/v1/inventory?resourcePool=missing", testSecret)
+	if st != http.StatusOK || !strings.Contains(string(missingBody), `"availability":[]`) {
+		t.Fatalf("missing pool = %d %s, want 200 with non-null availability:[]", st, missingBody)
+	}
+	var missingView inventoryView
+	if err := json.Unmarshal(missingBody, &missingView); err != nil {
+		t.Fatalf("decode missing pool body: %v", err)
+	}
+	if !missingView.Synced || len(missingView.Availability) != 0 {
+		t.Fatalf("missing pool view = %+v, want synced=true and 0 items", missingView)
+	}
+}
+
 var _ = metav1.Time{}

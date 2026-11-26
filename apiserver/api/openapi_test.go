@@ -191,6 +191,22 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		}
 	}
 
+	invGet := paths["/v1/inventory"].(map[string]any)["get"].(map[string]any)
+	invParams, _ := invGet["parameters"].([]any)
+	var sawResourcePool, sawPool bool
+	for _, p := range invParams {
+		pm, _ := p.(map[string]any)
+		switch pm["name"] {
+		case "resourcePool":
+			sawResourcePool = true
+		case "pool":
+			sawPool = true
+		}
+	}
+	if !sawResourcePool || !sawPool {
+		t.Errorf("/v1/inventory missing resourcePool (%v) or pool (%v) query param", sawResourcePool, sawPool)
+	}
+
 	principalProps := schemas["Principal"].(map[string]any)["properties"].(map[string]any)
 	for _, field := range []string{"user", "keyID"} {
 		if _, ok := principalProps[field]; !ok {

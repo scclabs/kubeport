@@ -16,6 +16,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -303,8 +304,10 @@ type inventoryItem struct {
 }
 
 type inventoryInput struct {
-	Cluster string `query:"cluster"`
-	Header  string `header:"X-Kubeport-Cluster"`
+	Cluster      string `query:"cluster"`
+	Header       string `header:"X-Kubeport-Cluster"`
+	ResourcePool string `query:"resourcePool" doc:"Optional ResourcePool name filter"`
+	Pool         string `query:"pool" doc:"Alias for resourcePool"`
 }
 
 type inventoryOutput struct {
@@ -1000,6 +1003,19 @@ func (s *Server) registerCoreRoutes(api huma.API) {
 		if target == "" {
 			target = strings.TrimSpace(in.Header)
 		}
+		pool := strings.TrimSpace(in.ResourcePool)
+		poolAlias := strings.TrimSpace(in.Pool)
+		if pool != "" && poolAlias != "" && pool != poolAlias {
+			return nil, newAPIError(
+				http.StatusBadRequest,
+				"INVALID_ARGUMENT",
+				fmt.Sprintf("conflicting resourcePool %q and pool %q filters", pool, poolAlias),
+				"pass only one of ?resourcePool=<name> or ?pool=<name>",
+			)
+		}
+		if pool == "" {
+			pool = poolAlias
+		}
 		clusters, err := s.selectClusters(ctx, target)
 		if err != nil {
 			return nil, err
@@ -1011,12 +1027,15 @@ func (s *Server) registerCoreRoutes(api huma.API) {
 			go func(idx int) {
 				defer wg.Done()
 				cl := clusters[idx]
-				avail, invErr := s.Client.GetInventory(ctx, &cl, p)
+				avail, invErr := s.Client.GetInventory(ctx, &cl, p, pool)
 				if invErr != nil {
 					return
 				}
 				rows := make([]inventoryItem, 0, len(avail))
 				for _, a := range avail {
+					if pool != "" && a.Pool != pool {
+						continue
+					}
 					rows = append(rows, inventoryItem{
 						Cluster:   cl.Name,
 						Pool:      a.Pool,

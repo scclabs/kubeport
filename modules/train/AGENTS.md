@@ -34,16 +34,48 @@ apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, an
   through it, not through environment variables this module also sets.
 - `TrainJobGroup` fans a sweep out into member `TrainJob`s and reads back only
   their status. The two never share a control path, which is why a member can
-  fail without wedging the group.
+  fail without wedging the group. It decides which members should exist —
+  `spec.mode` is the failure policy (Sequential stops at the first failure,
+  Parallel does not) and `spec.maxParallelism` is the in-flight window, with an
+  unset window falling back to the mode's own so existing groups keep their
+  shape. `trainpack.GroupSchedule` is that decision, as a pure function over
+  observed member states; the reconciler only supplies it with the Gets.
 - `BenchmarkSuite` drives the thousand-card stress run and reports one
   `BenchmarkResult` per measured point, which is what makes "千卡压测" a status
-  field rather than a log to read.
+  field rather than a log to read. A step that reports no number did not pass,
+  it merely finished: it is recorded with `passed: false`.
+- A step's `scalingEfficiency` is its metric over the first step's, and it is
+  reported **only** for a metric whose scaling law this module owns —
+  `bus-bandwidth`, which nccl-tests already normalises by rank, so 1 means the
+  fabric lost nothing. A metric a payload reported in its own marker is left
+  unset: whether it should stay flat or climb with workers is the payload's to
+  state, and guessing it from the name would publish one field meaning two
+  things. `trainpack.ScalingEfficiency` is the whole rule.
+- The number itself is the one thing this module reads *out of* a log, and it
+  reads it as input. The payload is a third-party binary — nccl-tests, or
+  whatever the image runs — with no status field to write and no API to call, so
+  its own output is the only channel it has. `TrainJobReconciler` reads it on the
+  pass that first computes `Succeeded`, because a terminal job is never
+  reconciled again and a number left behind in a log is a number nobody will
+  ever read: termination message first, then the log tail of up to three ranks in
+  rank order, recorded in `status.metrics`. Two things count as a report —
+  nccl-tests' `Avg bus bandwidth` footer, and `{"metric":{...}}` on its own line
+  for every other payload; `trainpack.MeasureMetric` is the whole parser. "Status,
+  not logs" governs what this module *reports*, not what it may read.
 - Both `TrainJob` and `BenchmarkSuite` honour `spec.preemptible`: `kubeutil.ApplyWorkloadQoS`
   routes preemptible jobs onto `kp-spot-opportunistic` priority with the `spot`
   billing label, and `trainpack.IsPodPreempted` records `QUOTA_PREEMPTED` without
   poisoning `status.suspectedBadNodes` (whereas hardware/runtime failures exclude
   bad nodes via affinity across retries).
-- Reads outside its own kinds: worker pods and the master Service.
+- Reads outside its own kinds: worker pods, the master Service, and worker pod
+  logs (the measurement channel above).
+- Worker pods carry `kubeport.scclabs.dev/job`, `kubeport.scclabs.dev/rank` and
+  `kubeport.scclabs.dev/workload-kind=train`, written in `trainpack`. Those three
+  labels are the addressing contract for anything outside the module that has to
+  find one rank: `kp-apiserver`'s `TrainJob :exec` and `:dumpStacks` resolve
+  their pods with exactly them, so renaming or omitting one breaks the actions
+  rather than only a selector. The labels are also why a rank is addressable
+  without anyone handing out pod names.
 
 ## Tests
 

@@ -15,6 +15,8 @@
 package trainpack
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -238,6 +240,82 @@ func TestGroupPhase(t *testing.T) {
 	}
 }
 
+func TestGroupWindowFallsBackToTheMode(t *testing.T) {
+	cases := []struct {
+		mode        string
+		parallelism int32
+		want        int32
+	}{
+		// Unset: the mode's own window, which is what keeps the field additive.
+		{trainv1alpha1.GroupModeSequential, 0, 1},
+		{trainv1alpha1.GroupModeParallel, 0, 0}, // 0 = unbounded
+		// An explicit bound wins in both modes.
+		{trainv1alpha1.GroupModeSequential, 3, 3},
+		{trainv1alpha1.GroupModeParallel, 3, 3},
+		// The CRD rejects an unknown mode, but the resolver must not hand a
+		// group a window of zero members if one ever reaches it.
+		{"", 0, 1},
+	}
+	for _, tc := range cases {
+		if got := GroupWindow(tc.mode, tc.parallelism); got != tc.want {
+			t.Errorf("GroupWindow(%q, %d) = %d, want %d", tc.mode, tc.parallelism, got, tc.want)
+		}
+	}
+}
+
+// The window slides: a member that finished frees its slot, so the next one
+// starts. This is the whole difference between a window and a phase barrier.
+func TestGroupScheduleSlidesTheWindow(t *testing.T) {
+	missing := GroupMemberState{}
+	running := GroupMemberState{Exists: true, Phase: wellknown.PhaseRunning}
+	succeeded := GroupMemberState{Exists: true, Phase: wellknown.PhaseSucceeded}
+	failed := GroupMemberState{Exists: true, Phase: wellknown.PhaseFailed}
+
+	cases := []struct {
+		name        string
+		mode        string
+		parallelism int32
+		members     []GroupMemberState
+		want        int
+	}{
+		{"window of two fills both slots then stops", trainv1alpha1.GroupModeParallel, 2,
+			[]GroupMemberState{running, running, missing, missing}, 2},
+		{"a finished member frees its slot", trainv1alpha1.GroupModeParallel, 2,
+			[]GroupMemberState{succeeded, running, missing, missing}, 3},
+		{"unbounded creates the whole group", trainv1alpha1.GroupModeParallel, 0,
+			[]GroupMemberState{missing, missing, missing}, 3},
+		// The pre-existing shape: a Sequential group with no window set.
+		{"sequential default runs one at a time", trainv1alpha1.GroupModeSequential, 0,
+			[]GroupMemberState{running, missing, missing}, 1},
+		{"sequential advances after a success", trainv1alpha1.GroupModeSequential, 0,
+			[]GroupMemberState{succeeded, missing, missing}, 2},
+		// Nothing to create: every member in the prefix already exists.
+		{"an empty group schedules nothing", trainv1alpha1.GroupModeParallel, 0, nil, 0},
+		// A window lowered under a running group stops the next start instead of
+		// evicting anyone: the two members in flight stay in flight.
+		{"a lowered window does not evict", trainv1alpha1.GroupModeParallel, 1,
+			[]GroupMemberState{running, running, missing}, 2},
+	}
+	for _, tc := range cases {
+		if got := GroupSchedule(tc.mode, tc.parallelism, tc.members); got != tc.want {
+			t.Errorf("%s: GroupSchedule = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	// Fail-fast is the mode, not the window: three at a time still stops at the
+	// first failure once a member has actually failed.
+	if got := GroupSchedule(trainv1alpha1.GroupModeSequential, 3,
+		[]GroupMemberState{succeeded, failed, running, missing}); got != 2 {
+		t.Errorf("fail-fast with a window of 3 scheduled %d members, want 2 (the failed member and nothing after it)", got)
+	}
+	// The same states under Parallel keep going: best-effort means a failure is
+	// recorded, not fatal.
+	if got := GroupSchedule(trainv1alpha1.GroupModeParallel, 2,
+		[]GroupMemberState{succeeded, failed, running, missing}); got != 4 {
+		t.Errorf("parallel scheduled %d members over a failure, want 4", got)
+	}
+}
+
 func TestPreemptibleWorkerSetsSpotPriorityAndBillingMode(t *testing.T) {
 	job := testJob()
 	job.Spec.Preemptible = true
@@ -277,5 +355,97 @@ func TestMultiNodeGroupPodsAreUnretriableInGroup(t *testing.T) {
 	single.Spec.Workers = 1
 	if _, ok := Worker(single, testFlavor(), 0).Annotations["kueue.x-k8s.io/retriable-in-group"]; ok {
 		t.Fatal("single-node pod must not be marked unretriable in group")
+	}
+}
+
+// A suite that says "custom" is saying the launcher is the caller's, so the
+// caller's argv is what the ladder step runs — command and args both, unchanged.
+func TestBenchmarkLauncherForwardsTheCallersCommand(t *testing.T) {
+	cmd, args, err := BenchmarkLauncher(PatternCustom, 8,
+		[]string{"bash", "-lc"}, []string{"torchrun --nnodes=$WORLD_SIZE train.py"})
+	if err != nil {
+		t.Fatalf("custom launcher: %v", err)
+	}
+	if len(cmd) != 2 || cmd[0] != "bash" || cmd[1] != "-lc" {
+		t.Fatalf("command = %v, want the caller's argv verbatim", cmd)
+	}
+	if len(args) != 1 || args[0] != "torchrun --nnodes=$WORLD_SIZE train.py" {
+		t.Fatalf("args = %v, want the caller's argv verbatim", args)
+	}
+}
+
+// "custom" with no command has nothing to run. It must be refused rather than
+// resolved to something else: a suite that ran a placeholder instead would take
+// the whole ladder to end green without having measured anything.
+func TestBenchmarkLauncherRefusesCustomWithoutCommand(t *testing.T) {
+	if _, _, err := BenchmarkLauncher(PatternCustom, 8, nil, nil); err == nil {
+		t.Fatal("custom with no command resolved to a launcher; want a refusal")
+	}
+	var le *LauncherError
+	if _, _, err := BenchmarkLauncher(PatternCustom, 8, nil, nil); !errors.As(err, &le) {
+		t.Fatalf("err = %v, want a *LauncherError", err)
+	} else if le.Reason != ReasonMissingCommand {
+		t.Fatalf("reason = %q, want %q", le.Reason, ReasonMissingCommand)
+	}
+	// args alone are not a launcher either.
+	if _, _, err := BenchmarkLauncher(PatternCustom, 8, nil, []string{"--steps", "100"}); err == nil {
+		t.Fatal("custom with args but no command resolved to a launcher; want a refusal")
+	}
+}
+
+// A named pattern carries a launcher this module owns. A command beside it
+// cannot be honoured — the ladder step runs the built-in launcher — so it is
+// refused instead of dropped, because dropping it runs some other program and
+// still looks like it had worked.
+func TestBenchmarkLauncherRefusesACommandBesideANamedPattern(t *testing.T) {
+	for _, pattern := range []string{"all-reduce", "nccl-test", "llama-pretrain", "resnet"} {
+		_, _, err := BenchmarkLauncher(pattern, 8, []string{"bash", "-lc"}, nil)
+		if err == nil {
+			t.Fatalf("pattern %q accepted a command; want a refusal", pattern)
+		}
+		var le *LauncherError
+		if !errors.As(err, &le) || le.Reason != ReasonCommandNotAllowed {
+			t.Fatalf("pattern %q err = %v, want %s", pattern, err, ReasonCommandNotAllowed)
+		}
+		// args count too: they would be appended to somebody else's launcher.
+		if _, _, err := BenchmarkLauncher(pattern, 8, nil, []string{"--steps", "100"}); err == nil {
+			t.Fatalf("pattern %q accepted args; want a refusal", pattern)
+		}
+	}
+}
+
+// An unknown pattern is still the pattern's fault, and a command beside it does
+// not change that: the reason names what the caller has to fix.
+func TestBenchmarkLauncherReportsAnUnknownPattern(t *testing.T) {
+	var le *LauncherError
+	_, _, err := BenchmarkLauncher("perf-test", 8, nil, nil)
+	if !errors.As(err, &le) || le.Reason != ReasonInvalidPattern {
+		t.Fatalf("err = %v, want %s", err, ReasonInvalidPattern)
+	}
+}
+
+// A named pattern still resolves to its built-in launcher, sized by the ladder
+// step it is running at.
+func TestBenchmarkLauncherResolvesNamedPatterns(t *testing.T) {
+	cmd, args, err := BenchmarkLauncher("nccl-test", 64, nil, nil)
+	if err != nil {
+		t.Fatalf("nccl-test launcher: %v", err)
+	}
+	if len(cmd) == 0 || cmd[0] != "all_reduce_perf" {
+		t.Fatalf("command = %v, want nccl-test's built-in launcher", cmd)
+	}
+	if len(args) != 0 {
+		t.Fatalf("args = %v for a named pattern, want none", args)
+	}
+	small, _, err := BenchmarkLauncher("llama-pretrain", 8, nil, nil)
+	if err != nil {
+		t.Fatalf("llama-pretrain launcher: %v", err)
+	}
+	large, _, err := BenchmarkLauncher("llama-pretrain", 256, nil, nil)
+	if err != nil {
+		t.Fatalf("llama-pretrain launcher: %v", err)
+	}
+	if strings.Join(small, " ") == strings.Join(large, " ") {
+		t.Fatal("llama-pretrain launcher ignores the ladder step's worker count")
 	}
 }

@@ -433,6 +433,78 @@ func SweepJobName(group, member string, combo map[string]string) string {
 	return boundedDNSName(group+"-"+member+suffix+"-"+hashSuffix, 55)
 }
 
+// GroupMemberState is one group member's observed state, in declaration order.
+type GroupMemberState struct {
+	// Exists is true when the member's TrainJob is already in the cluster.
+	Exists bool
+	// Phase is the member's status.phase. It means something only when Exists.
+	Phase string
+}
+
+// GroupWindow resolves how many members of a group may be in flight at once.
+// A window of 0 means unbounded: the whole group runs at once.
+//
+// An explicit MaxParallelism wins. Left at 0 it falls back to the mode's own
+// window, which is what makes the field additive — a group created before it
+// existed keeps the shape it was created with, one member at a time for
+// Sequential and everything at once for Parallel. An unrecognised mode is
+// treated as Sequential for the same reason the CRD defaults to it.
+func GroupWindow(mode string, maxParallelism int32) int32 {
+	switch {
+	case maxParallelism > 0:
+		return maxParallelism
+	case mode == trainv1alpha1.GroupModeParallel:
+		return 0
+	default:
+		return 1
+	}
+}
+
+// GroupSchedule returns how many leading members may be ensured to exist, out
+// of the members observed in declaration order. The answer is always a prefix:
+// members start in declaration order, so whatever stops the group at index i
+// stops every member after it as well.
+//
+// Two things stop it. A member that failed ends the run in fail-fast mode
+// (Sequential): the members after it do not start, and the failed member itself
+// is left where it is. And the window: a member whose TrainJob does not exist
+// yet may start only while fewer than GroupWindow members are in flight.
+//
+// "In flight" is a member that exists and has not reached a terminal phase.
+// A finished member frees its slot, which is what makes the window slide; under
+// Parallel a failed member frees its slot too, and the rest of the group keeps
+// racing.
+func GroupSchedule(mode string, maxParallelism int32, members []GroupMemberState) int {
+	window := GroupWindow(mode, maxParallelism)
+	var inFlight int32
+	for i := range members {
+		m := members[i]
+		if !m.Exists {
+			if window > 0 && inFlight >= window {
+				return i
+			}
+			inFlight++
+			continue
+		}
+		switch m.Phase {
+		case wellknown.PhaseSucceeded:
+			// Done; its slot is free.
+		case wellknown.PhaseFailed:
+			if mode != trainv1alpha1.GroupModeParallel {
+				return i + 1
+			}
+		default:
+			inFlight++
+			// A window lowered under a running group evicts nobody; it only
+			// stops the next start.
+			if window > 0 && inFlight > window {
+				return i + 1
+			}
+		}
+	}
+	return len(members)
+}
+
 // GroupPhase aggregates member job phases.
 func GroupPhase(members int, succeeded, failed int32) string {
 	switch {
@@ -447,7 +519,66 @@ func GroupPhase(members int, succeeded, failed int32) string {
 	}
 }
 
-// BenchmarkPatterns maps a benchmark pattern to its launcher command.
+// PatternCustom is the benchmark pattern whose launcher the caller supplies.
+// The others name a launcher this module owns.
+const PatternCustom = "custom"
+
+// Condition reasons a suite can fail to resolve its launcher with. They are
+// distinguished because the three faults have three different fixes, and a
+// status that calls all of them InvalidPattern tells the caller nothing.
+const (
+	ReasonInvalidPattern    = "InvalidPattern"
+	ReasonMissingCommand    = "MissingCommand"
+	ReasonCommandNotAllowed = "CommandNotAllowed"
+)
+
+// LauncherError is a launcher-resolution failure with the condition reason that
+// names it.
+type LauncherError struct {
+	Reason  string
+	Message string
+}
+
+func (e *LauncherError) Error() string { return e.Message }
+
+// BenchmarkLauncher resolves a suite's pattern, and the caller's own command
+// when it has one, into the launcher one ladder step runs.
+//
+// A pattern names a launcher this module owns; "custom" means the launcher is
+// the caller's. The two cannot be mixed in either direction, and neither
+// failure is quiet: "custom" with no command has nothing to run, and a command
+// beside a named pattern would be dropped — which runs some other program and
+// still looks like it had worked, the same rule :exec applies to a rank on a
+// sandbox claim. This is the entry point; BenchmarkPatterns is the table it
+// reaches for the named patterns.
+func BenchmarkLauncher(pattern string, workers int32, command, args []string) (cmd, cmdArgs []string, err error) {
+	if pattern == PatternCustom {
+		if len(command) == 0 {
+			return nil, nil, &LauncherError{
+				Reason:  ReasonMissingCommand,
+				Message: `pattern "custom" needs spec.command: a suite with no launcher has nothing to run, and a ladder of nothing measures nothing`,
+			}
+		}
+		return command, args, nil
+	}
+	if len(command) > 0 || len(args) > 0 {
+		return nil, nil, &LauncherError{
+			Reason:  ReasonCommandNotAllowed,
+			Message: fmt.Sprintf("pattern %q carries its own launcher; spec.command and spec.args are for pattern %q only", pattern, PatternCustom),
+		}
+	}
+	cmd, err = BenchmarkPatterns(pattern, workers)
+	if err != nil {
+		return nil, nil, &LauncherError{Reason: ReasonInvalidPattern, Message: err.Error()}
+	}
+	return cmd, nil, nil
+}
+
+// BenchmarkPatterns maps a named benchmark pattern to its launcher command.
+//
+// The custom pattern is not here: its launcher is the caller's, so there is no
+// command this table could return for it, and the empty answer it used to give
+// was the placeholder the suite then ran as if it were a benchmark.
 func BenchmarkPatterns(pattern string, workers int32) ([]string, error) {
 	switch pattern {
 	case "all-reduce", "nccl-test":
@@ -456,8 +587,8 @@ func BenchmarkPatterns(pattern string, workers int32) ([]string, error) {
 		return []string{"torchrun", "--nnodes", strconv.Itoa(int(workers)), "--rdzv_backend=c10d", "--rdzv_endpoint=$(MASTER_ADDR):$(MASTER_PORT)", "train.py", "--model", "llama-7b", "--steps", "100"}, nil
 	case "resnet":
 		return []string{"torchrun", "--nnodes", strconv.Itoa(int(workers)), "--rdzv_backend=c10d", "--rdzv_endpoint=$(MASTER_ADDR):$(MASTER_PORT)", "train.py", "--model", "resnet50", "--steps", "500"}, nil
-	case "custom":
-		return nil, nil
+	case PatternCustom:
+		return nil, fmt.Errorf("pattern %q has no built-in launcher; BenchmarkLauncher is the entry point that knows whose launcher it is", pattern)
 	default:
 		return nil, fmt.Errorf("unsupported benchmark pattern %q", pattern)
 	}

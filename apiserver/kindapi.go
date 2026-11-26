@@ -162,6 +162,10 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		writeJSON(w, http.StatusOK, obj)
 	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "SandboxClaim":
 		s.execSandbox(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "TrainJob":
+		s.execTrainJob(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodPost && action == "dumpStacks" && kind.Kind == "TrainJob":
+		s.dumpStacks(w, r, sc, kind, name, ns, s.rankStackExec(sc))
 	case r.Method == http.MethodPost && action == "upload" && kind.Kind == "SandboxClaim":
 		s.uploadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodGet && action == "download" && kind.Kind == "SandboxClaim":
@@ -673,11 +677,11 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 	case "disable":
 		spec["disabled"] = true
 	case "exec":
-		// SandboxClaim :exec is handled before this switch (apiserver/exec.go); any
-		// other kind has no command surface.
+		// SandboxClaim and TrainJob :exec are handled before this switch
+		// (apiserver/exec.go); any other kind has no command surface.
 		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
-			Message: "exec is only available on a sandbox claim",
-			Hint:    "only sandbox claims can be exec'd; use the SSH gateway for devboxes"}
+			Message: "exec is only available on a sandbox claim or a TrainJob rank",
+			Hint:    "use `kpctl train exec` for a training job rank; use the SSH gateway for devboxes"}
 	case "upload", "download":
 		// Handled before this switch for a sandbox claim (apiserver/sandboxxfer.go).
 		// Any other kind reaching here is a misuse of the patch surface.
@@ -965,7 +969,22 @@ func extractDiagnosisCode(u *unstructured.Unstructured, status map[string]any) s
 	return ""
 }
 
-func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	raw, err := readBodyOptional(w, r)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, api.BadRequest("empty body", "pipe a JSON or YAML manifest on stdin")
+	}
+	return raw, nil
+}
+
+// readBodyOptional is readBody for an action whose body may be absent because
+// the defaults *are* the request -- :dumpStacks collects every rank when asked
+// for nothing. An action that needs arguments keeps using readBody, where an
+// empty body is the mistake it usually is.
+func readBodyOptional(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 	defer func() { _ = r.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
@@ -977,9 +996,6 @@ func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 			Code:    "PAYLOAD_TOO_LARGE",
 			Message: fmt.Sprintf("request body exceeds %d bytes", maxBody),
 		}
-	}
-	if len(raw) == 0 {
-		return nil, api.BadRequest("empty body", "pipe a JSON or YAML manifest on stdin")
 	}
 	return raw, nil
 }

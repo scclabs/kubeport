@@ -707,6 +707,18 @@ export const RESOURCES: ResourceDef[] = [
         defaultValue: "Sequential",
         options: ["Sequential", "Parallel"],
       },
+      // The window slides on its own, so the form leaves it empty by default:
+      // an absent value is the mode's own window (one at a time for Sequential,
+      // everything at once for Parallel), which is what a group created before
+      // this field existed keeps getting.
+      {
+        path: "maxParallelism",
+        label: "Max parallelism (optional)",
+        type: "number",
+        min: 0,
+        integer: true,
+        placeholder: "0",
+      },
     ],
     // TrainJobGroupMember carries the job template under `trainJob`, not
     // `spec`; the API server rejects the whole group when that key is absent.
@@ -894,6 +906,25 @@ export const RESOURCES: ResourceDef[] = [
         options: ["all-reduce", "nccl-test", "llama-pretrain", "resnet", "custom"],
       },
       {
+        // Only "custom" has a launcher of its own; the named patterns carry
+        // theirs. The predicate hides the field *and* keeps it out of the
+        // payload, so a named pattern cannot be sent a command the API server
+        // and the controller both refuse.
+        path: "command",
+        label: "Command (argv)",
+        type: "argv",
+        required: true,
+        showWhen: (v) => v.pattern === "custom",
+        help: 'argv only — no shell. To use WORLD_SIZE / MASTER_ADDR, write ["bash","-lc"] here and the line in args.',
+      },
+      {
+        path: "args",
+        label: "Args (argv, optional)",
+        type: "argv",
+        showWhen: (v) => v.pattern === "custom",
+        placeholder: '--nnodes=$WORLD_SIZE --rdzv_endpoint=$MASTER_ADDR:$MASTER_PORT',
+      },
+      {
         path: "image",
         label: "Image",
         type: "lookup",
@@ -902,6 +933,7 @@ export const RESOURCES: ResourceDef[] = [
         required: true,
       },
       { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
+      { path: "queue", label: "Queue (optional)", type: "lookup", lookup: "queues" },
       { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
       { path: "ladder", label: "Worker ladder (CSV ints)", type: "intcsv", required: true, defaultValue: "1, 2, 4" },
       { path: "durationSeconds", label: "Duration / step (s)", type: "number", defaultValue: 600 },

@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -88,10 +89,20 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	var job trainv1alpha1.TrainJob
 	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &job)
 	if apierrors.IsNotFound(err) {
-		cmd, cmdErr := trainpack.BenchmarkPatterns(suite.Spec.Pattern, ladder[step])
+		cmd, cmdArgs, cmdErr := trainpack.BenchmarkLauncher(suite.Spec.Pattern, ladder[step], suite.Spec.Command, suite.Spec.Args)
 		if cmdErr != nil {
+			// Which fault it is decides what the caller has to change, so the
+			// reason names it rather than reporting every one of them as an
+			// invalid pattern. Nothing is created: a suite with no launcher
+			// cannot measure anything, and a placeholder would take the whole
+			// ladder to say so at the end.
+			reason := trainpack.ReasonInvalidPattern
+			var le *trainpack.LauncherError
+			if errors.As(cmdErr, &le) {
+				reason = le.Reason
+			}
 			kubeutil.SetCondition(&suite.Status.Conditions, &metav1.Condition{
-				Type: condWorkers, Status: metav1.ConditionFalse, Reason: "InvalidPattern",
+				Type: condWorkers, Status: metav1.ConditionFalse, Reason: reason,
 				Message: cmdErr.Error(), ObservedGeneration: suite.Generation,
 			})
 			suite.Status.Phase = wellknown.PhaseFailed
@@ -113,16 +124,15 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				Framework:         trainv1alpha1.FrameworkTorch,
 				Image:             suite.Spec.Image,
 				ResourcePool:      suite.Spec.ResourcePool,
+				Queue:             suite.Spec.Queue,
 				InstanceType:      suite.Spec.InstanceType,
 				Workers:           ladder[step],
 				Command:           cmd,
+				Args:              cmdArgs,
 				RDMA:              suite.Spec.RDMA,
 				MaxRuntimeSeconds: int64(suite.Spec.DurationSeconds) + 300,
 				Preemptible:       suite.Spec.Preemptible,
 			},
-		}
-		if len(cmd) == 0 {
-			desired.Spec.Command = []string{"bash", "-lc", "echo custom benchmark"}
 		}
 		if err := controllerutil.SetControllerReference(&suite, desired, r.Scheme()); err != nil {
 			return ctrl.Result{}, fmt.Errorf("own benchmark job: %w", err)
@@ -142,24 +152,42 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	case wellknown.PhaseSucceeded:
 		// A step passes only when a measurement was recorded. The job
 		// succeeding proves it ran, not that it produced a number.
+		//
+		// The number comes from the step's own TrainJob, which read it out of
+		// the workload's output on the pass that finished the job.
 		result := trainv1alpha1.BenchmarkResult{
-			Workers:    ladder[step],
-			Throughput: job.Status.LatestCheckpoint,
-			Passed:     job.Status.LatestCheckpoint != "",
+			Workers: ladder[step],
+			Metric:  trainpack.ScalingMetric(job.Status.Metrics),
 		}
+		// What makes a step pass is that it produced a number: a benchmark that
+		// produced none did not pass, it merely finished.
+		result.Passed = result.Metric != nil
+		// The ladder's baseline is its first step, which is this very result on
+		// the pass that records that step, so the first step comes out 1 by
+		// construction. Every later step is read against the result already at
+		// index 0, and gets no efficiency at all if that baseline never
+		// reported a number.
+		baseline := result.Metric
+		if len(suite.Status.Results) > 0 {
+			baseline = suite.Status.Results[0].Metric
+		}
+		result.ScalingEfficiency = trainpack.ScalingEfficiency(baseline, result.Metric)
 		suite.Status.Results = append(suite.Status.Results, result)
-		if result.Throughput != "" {
-			suite.Status.BestThroughput = result.Throughput
+		if isBetterResult(&result, suite.Status.BestMetric) {
+			suite.Status.BestMetric = &result
 		}
 		if result.Passed {
 			kubeutil.SetCondition(&suite.Status.Conditions, &metav1.Condition{
 				Type: condMeasurement, Status: metav1.ConditionTrue, Reason: "Measured",
-				Message: "step produced a measurement", ObservedGeneration: suite.Generation,
+				Message: fmt.Sprintf("step %d at %d workers measured %g %s",
+					step, result.Workers, result.Metric.Value, result.Metric.Unit),
+				ObservedGeneration: suite.Generation,
 			})
 		} else {
 			kubeutil.SetCondition(&suite.Status.Conditions, &metav1.Condition{
 				Type: condMeasurement, Status: metav1.ConditionFalse, Reason: "NoMeasurement",
-				Message: "step succeeded but recorded no measurement; no measurement channel exists yet", ObservedGeneration: suite.Generation,
+				Message:            "step succeeded but reported no measurement: the workload printed no result in its output",
+				ObservedGeneration: suite.Generation,
 			})
 		}
 		suite.Status.CurrentStep++
@@ -183,6 +211,20 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.writeStatus(ctx, &suite, base)
 	}
 	return ctrl.Result{RequeueAfter: requeueShort}, nil
+}
+
+// isBetterResult reports whether a step beats the best one recorded so far.
+//
+// A step that measured nothing is never the best one, however fast it looked:
+// the ladder's answer is a number, and a step without one answers nothing.
+func isBetterResult(candidate, best *trainv1alpha1.BenchmarkResult) bool {
+	if candidate.Metric == nil {
+		return false
+	}
+	if best == nil || best.Metric == nil {
+		return true
+	}
+	return candidate.Metric.Value > best.Metric.Value
 }
 
 func (r *BenchmarkSuiteReconciler) writeStatus(ctx context.Context, s, base *trainv1alpha1.BenchmarkSuite) error {

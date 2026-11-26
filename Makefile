@@ -112,7 +112,21 @@ generate: $(CONTROLLER_GEN) ## Generate DeepCopy implementations for every API g
 .PHONY: manifests
 manifests: $(CONTROLLER_GEN) ## Render CRDs into the cluster chart (also the envtest fixture).
 	@mkdir -p $(CRD_DIR) $(RBDIR)
-	@cd $(APIS_DIR) && $(CONTROLLER_GEN) crd paths=./... \
+	@# allowDangerousTypes is on for exactly two fields, both of them quantities
+	@# a reader orders rather than formats. TrainMetric.Value is the number a
+	@# workload reported about itself; controller-gen refuses float64 by default
+	@# because a JSON number's precision varies by language, and it suggests
+	@# serializing as a string instead. For a measured quantity that is the wrong
+	@# trade: a string cannot be ordered, so every consumer — the ladder that picks
+	@# the fastest step, the console, kpctl — would have to parse it and decide what
+	@# to do with a value that is not a number, and the CRD could no longer say the
+	@# field is a measurement at all. BenchmarkResult.ScalingEfficiency is the same
+	@# argument one step on: it is a ratio of two such numbers, so its own shape is
+	@# not a choice — a string would make "0.92" and "0.92" incomparable in exactly
+	@# the way that matters, and nothing downstream could tell a better step from a
+	@# worse one without parsing it back. Keep the flag scoped in this comment: a
+	@# new float elsewhere should have to argue for itself here.
+	@cd $(APIS_DIR) && $(CONTROLLER_GEN) crd:allowDangerousTypes=true paths=./... \
 		output:crd:artifacts:config=$(CURDIR)/$(CRD_DIR)
 	$(CONTROLLER_GEN) rbac:roleName=kubeport-controller \
 		paths=./modules/... paths=./apiserver/... \
@@ -140,21 +154,26 @@ ifeq ($(MOD),)
 	@cd $(APIS_DIR) && $(GO) test ./...
 endif
 
-# INTEGRATION_PKGS is the set of packages whose tests *exist only* under the
-# integration tag: the tagged package list minus the untagged one. Deriving it
-# from `go list` rather than hardcoding a tree means a new module's integration
-# tests are picked up without a Makefile edit, and the guard in the target below
-# fails when the tag compiles to nothing — the exact silent no-op this target
-# used to be.
+# INTEGRATION_PKGS is the set of packages that gain a test *file* under the
+# integration tag. The diff is over files rather than packages for a reason: a
+# package that already has unit tests is listed either way, so a package-level
+# diff reports only the ones whose every test file is tagged — which is how this
+# target came to run nothing but ./test/integration while four modules' envtest
+# suites sat unrun behind it. Deriving it from `go list` rather than hardcoding
+# a tree means a new module's integration tests are picked up without a Makefile
+# edit, and the guard in the target below fails when the tag compiles to nothing
+# — the exact silent no-op this target used to be.
 # ./test/... is in scope because the composition test that boots every module in
 # one manager lives outside modules/ — the boundary rule forbids a module
 # importing its siblings, so the place all eleven are composed has to be here.
 INTEGRATION_SCOPE := ./modules/... ./apiserver/... ./test/...
-PACKAGES_WITH_TESTS = $(GO) list $(if $(1),-tags=$(1)) -f \
-	'{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $(INTEGRATION_SCOPE)
+TEST_FILES = $(GO) list $(if $(1),-tags=$(1)) -f \
+	'{{$$p := .ImportPath}}{{range .TestGoFiles}}{{$$p}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$$p}}/{{.}}{{"\n"}}{{end}}' \
+	$(INTEGRATION_SCOPE)
 INTEGRATION_PKGS = $(shell comm -13 \
-	<( $(call PACKAGES_WITH_TESTS,) | sort -u ) \
-	<( $(call PACKAGES_WITH_TESTS,integration) | sort -u ) 2>/dev/null)
+	<( $(call TEST_FILES,) | sort -u ) \
+	<( $(call TEST_FILES,integration) | sort -u ) 2>/dev/null \
+	| sed 's|/[^/]*\.go$$||' | sort -u)
 
 .PHONY: test-integration
 test-integration: manifests $(SETUP_ENVTEST) ## envtest control-plane tests (-tags=integration).

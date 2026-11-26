@@ -82,6 +82,51 @@ $ kpctl --workspace team-nlp train logs llama3-70b-pretrain --tail 500
 $ kpctl --workspace team-nlp train stop llama3-70b-pretrain
 ```
 
+### 3.1 排查卡住的作业（`kpctl train exec` / `kpctl train dumpstacks`）
+
+作业卡住时日志往往帮不上忙：128 个 rank 的集合通信一 Hang，每个 Pod 上都是同样的安静。`train exec` 把一条命令送进**指定 rank** 的容器，返回 stdout / stderr / 退出码的 JSON，于是「哪个 rank 卡在哪」有了回答：
+
+```console
+# 默认进 rank 0（rendezvous rank）；命令写在 -- 之后
+$ kpctl --workspace team-nlp train exec llama3-70b-pretrain -- nvidia-smi -q -d TEMPERATURE
+
+# 指定 rank：看它此刻的调用栈、对端连接、显存占用
+$ kpctl --workspace team-nlp train exec llama3-70b-pretrain --rank 7 -- \
+    sh -c 'py-spy dump --pid 1 || cat /proc/1/stack'
+
+# 一条命令一个结果，stdout / stderr / exitCode / truncated 分开给
+$ kpctl --workspace team-nlp train exec llama3-70b-pretrain --rank 3 -- ib_write_bw -d mlx5_0
+```
+
+四点要知道：
+
+- **不是 shell，也没有 TTY / stdin**：一次一条命令，输出以 JSON 返回，适合脚本与智能体调用 —— 智能体侧就是 MCP 工具 `kp_train_exec`（参数 `job` / `command` / `rank`）；要交互式会话请走 SSH 网关。
+- **只认作业名 + rank**，`--rank` 是 0 基的、默认 `0`；Pod 由服务端按 `kubeport.scclabs.dev/job` 与 `kubeport.scclabs.dev/rank` 标签解析，所以不存在「指定 Pod」这种用法。
+- **rank 越界 / 未就绪 / 作业已结束的回答是不同的**：超出 `spec.workers` 是 400（这个 rank 不存在），Pod 在但没 Running 是 409，作业还没起来或已经结束是 404 并在提示里说明原因。
+- **命令自身的失败不是调用失败**：远端 `exitCode` 非 0 时 HTTP 仍是 200，退出码在结果里；每路输出超过 4 MiB 会被截断并把 `truncated` 置真。
+- 权限上没有任何放宽：`:exec` 以你的工作区身份执行，需要 `pods/exec`（工作区 `MEMBER` 及以上按策略已获授权）。
+
+一次进一个 rank 能回答「rank 7 卡在哪」，但回答不了「谁在等谁」。整组一起看要用 `train dumpstacks`：它一次调用取回**每个** rank 的栈，并把栈相同的 rank 折叠成一组 —— 128 rank 的 Hang 于是退化成一两个组加几个落单的 rank：
+
+```console
+# 默认用 py-spy 采样每个 rank，按调用栈把 rank 分组
+$ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain
+
+# 只看几个 rank，每 rank 最多等 20s
+$ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain --ranks 0,7,63 --timeout 20s
+
+# 镜像里没有 py-spy 时自带采样器：命令在每个 rank 里执行，stdout 就是栈
+$ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain -- \
+    sh -c 'gdb -p 1 -batch -ex "thread apply all bt"'
+```
+
+四点要知道：
+
+- **默认采样器是 py-spy，镜像里没有它就会直说**：每个 rank 会以「命令以 127 退出」的形式报告缺少 py-spy，服务端不会替你换一个工具 —— 静默替换会让人以为「栈本来就长这样」。自带采样器用 `-- CMD...`。
+- **分组是服务端做的**：组内是栈相同的 rank，组按规模从小到大排列，因为集合通信 Hang 里少数派通常就是大家等的那个；每个组的栈取组内最小 rank 的原文，不做改写。`--output json` 给出完整文档（`groups` 与逐 rank 的 `ranks`），终端默认渲染成人读的分组视图。
+- **部分 rank 取不到栈不影响其余结果**：某个 rank 超时或命令失败时，它的那一行 `error` 会说明原因，HTTP 仍是 200 —— Hang 的现场本来就可能有一部分 rank 联系不上。默认每 rank 15s，`--timeout` 可调（上限 5m）；并发有上界，`--ranks` 只采指定 rank。
+- **`spec.workers` 超过 1024 的作业要显式 `--ranks`**：一次调用不为千级 rank 各自留缓冲，服务端会直接拒绝并让你点名要哪些 rank。
+
 ## 4. 超参网格搜索实验组（`TrainJobGroup`）
 
 对比多维超参数组合时，提交带 `sweep` 网格配置的 `TrainJobGroup`（支持 `Sequential` 顺序执行与 `Parallel` 并行执行两种 `mode`）：
@@ -96,6 +141,7 @@ spec:
   workspace: team-nlp
   displayName: "Qwen 微调超参网格实验 (3×2=6组)"
   mode: Parallel
+  maxParallelism: 2
   sweep:
     envKeys: ["LR", "BATCH_SIZE"]
     values:
@@ -113,6 +159,13 @@ spec:
         command: ["python", "train_sft.py"]
 ```
 
+`mode` 与 `maxParallelism` 是两件事：
+
+- `mode` 决定**一个成员失败之后，后面的成员还跑不跑**。`Sequential` = 不跑（首个失败即停止创建后续成员），`Parallel` = 照跑（失败记进 `status.failedJobs`，其余成员继续）。
+- `maxParallelism` 决定**同时最多几个成员在飞**。窗口是滑动的：某个成员成功（或 `Parallel` 下失败）就空出槽位，下一个成员随即被创建，不必等整组跑完。上面这份 6 组的网格、窗口 2，就是两路并行推进的流水线。
+
+不填 `maxParallelism` 时行为与以前一致：`Sequential` 一次一个成员，`Parallel` 六个成员一起上。想在 `Sequential` 下三路并发、任一失败就止损，写 `mode: Sequential` + `maxParallelism: 3` 即可 —— 调低窗口不会打断已经在跑的成员，只是不再新开。
+
 ## 5. 集群规模阶梯验收压测（`BenchmarkSuite`）
 
 在新计算池投产、硬件维修返场或大作业启动前，通过 `BenchmarkSuite` 按阶梯自动运行集合通信与预训练线性度验收：
@@ -129,8 +182,68 @@ spec:
   pattern: nccl-test
   image: harbor.kubeport.internal/public/nccl-tests:2.23-cuda12.4
   resourcePool: h800-rdma
+  queue: team-nlp-high
   instanceType: gpu-h800-8x
   ladder: [2, 8, 32, 128]
   rdma: true
   durationSeconds: 600
 ```
+
+`queue` 是每个阶梯步派生的子 `TrainJob` 所使用的 Kueue 队列，可选但**强烈建议填写**：不填时阶梯步的 worker 不带 Kueue PodGroup，多机阶梯步会被逐个 rank 调度而不是整体准入 —— 集群容量不足时会出现一半 rank 起来、另一半一直等的情况，而阶梯最后几步（`128` 这类）恰好是占用最大的几步，它们的资源消耗也不会进入队列的公平配额账。填写后每个阶梯步与普通 `TrainJob` 一样按队列整体准入。
+
+### 5.1 数字从哪来：负载自己的输出
+
+阶梯要回答的是「加到多少卡就不线性了」，所以每一步都要有一个可比较的**数值**，而不是一句「跑通了」。这个数值只能由负载自己报出来：镜像里跑的是第三方二进制（`nccl-tests`、`torchrun` 或用户自己的脚本），它没有 CRD 字段可写、也没有 API 可调，输出是它唯一的通道。因此 `TrainJob` 在把作业判为 `Succeeded` 的那一次调谐里读取容器输出并把数字写进 `status.metrics[]`（之后作业进入终态、不再被调谐，这一步没有第二次机会）：
+
+1. 先读容器的 `terminationMessage`（日志被轮转或截断时它仍在），再读日志尾部；
+2. 按 rank 顺序最多读 3 个 worker 的日志，命中即止 —— 1024 卡的作业不会变成 1024 次日志读取；
+3. 从后往前逐行匹配，命中以下任一种即为一次数值上报：
+   - `nccl-tests` 的页脚：`# Avg bus bandwidth    : 190.66` → `{name: bus-bandwidth, value: 190.66, unit: GB/s}`（`all-reduce` / `nccl-test` 两个 pattern 走的就是它，无需额外配置）；
+   - 任意负载都可打印的标记行：`{"metric":{"name":"tokens-per-second","value":1234.5,"unit":"tok/s"}}`（独占一行、必须是带 `metric` 键的 JSON 对象，普通日志行不会被误认）。
+
+没报出数字的步骤记为 `passed: false` 并在 `MeasurementAvailable` 条件上给出原因 —— 它确实跑完了，但没有回答阶梯要问的问题。因此 `pattern: custom` 或自研脚本若想参与阶梯比较，请按上面的标记行打印一行 JSON（启动器怎么写见 §5.3）。
+
+### 5.2 线性度：`scalingEfficiency` 怎么读
+
+每个阶梯步的 `status.results[].scalingEfficiency` 是**该步的数值除以第一步的数值**：`1` 就是基准，越低说明规模扩大后退得越多。例如第一步 `190.66 GB/s`、第二步 `180.25 GB/s`，第二步记 `0.945`。**第一步与自己相比恒为 `1`**；第一步没报出数值时，后面各步都不填 —— 基准都没数，比值无从谈起（先修第一步）。
+
+它只对**平台拥有伸缩律定义**的 metric 填写，目前就是 `bus-bandwidth`：nccl-tests 的 busbw 定义自带 rank 归一（`2(n-1)/n`），含义是「每卡可用的链路带宽」，理想情况下**与卡数无关**，所以一条平线才是健康的网，掉下去就是真实的规模退化。这也是唯一能把它读成「效率」的前提。
+
+负载用 marker 自报的 metric（`tokens-per-second` 之类）**不会**填这个字段，这不是缺口：这类数值理想情况下应当**随卡数增长**，除以基准得到的是加速比而不是效率，同一个字段不能同时表示两种含义。要判断这类负载的线性度，请自行用 `results[].metric` 配合 `workers` 计算（`(v/N) / (v₀/N₀)`）；平台不会替你猜一个负载的伸缩性质。按名字猜正是这个字段拒绝做的事。
+
+### 5.3 用自己的命令压测：`pattern: custom`
+
+`pattern` 说明的是**启动器归谁所有**：`all-reduce`、`nccl-test`、`llama-pretrain`、`resnet` 自带启动器，模块替你决定跑什么；`custom` 表示启动器由你给出，写在同一份 spec 里：
+
+```yaml
+apiVersion: train.scclabs.dev/v1alpha1
+kind: BenchmarkSuite
+metadata:
+  name: llama70b-ladder
+  namespace: team-nlp
+spec:
+  workspace: team-nlp
+  pattern: custom
+  image: harbor.kubeport.internal/team-nlp/megatron-lm:cuda12.4
+  resourcePool: h800-rdma
+  instanceType: gpu-h800-8x
+  ladder: [2, 8, 32]
+  # 启动器归你：argv 形式，容器直接 exec 它，中间没有 shell。
+  # 先起一个 shell，下面的行内容才取得到 $WORLD_SIZE 这类注入变量。
+  command: ["bash", "-lc"]
+  args:
+    - >-
+      torchrun
+      --nnodes="$WORLD_SIZE"
+      --node_rank="$RANK"
+      --nproc_per_node="$NPROC_PER_NODE"
+      --rdzv_backend=c10d
+      --rdzv_endpoint="$MASTER_ADDR:$MASTER_PORT"
+      pretrain_gpt.py --steps 100
+```
+
+三点需要留意：
+
+1. **`command`/`args` 是 argv，不经 shell** —— 与 `TrainJob.spec.command` 完全一致。所以 `$(MASTER_ADDR)`、`$WORLD_SIZE` 这类写法在这里**不会**被展开，除非你自己写上一个 shell：上面用 `["bash","-lc"]` 起 shell、把命令行整行放进 `args`，就是这个用法。反过来说，如果启动器本来就自己读环境变量（`torchrun` 是），也可以直接 `command: ["torchrun", "--nnodes=...", ...]` 而不用 shell —— 两种写法都行，区别只在于「谁来展开这串变量」。`WORLD_SIZE`、`RANK`、`LOCAL_RANK`、`MASTER_ADDR`、`MASTER_PORT`、`NNODES`、`NODE_RANK`、`KP_TRAIN_FRAMEWORK` 由控制器注入（`RANK` / `NODE_RANK` 按 Pod 自己的序号取值），`NPROC_PER_NODE` 在 `instanceType` 带 GPU 时一并注入；每个阶梯步按该步的 worker 数重新计算，所以同一份启动器在第 2 步和第 32 步拿到的 `WORLD_SIZE` 不同。像 `nccl-tests` 这类不读环境变量、纯靠 MPI 启动器传参的二进制，就属于必须自己写 shell 或自己包一层启动脚本的情形。
+2. **`custom` 必须有 `command`**：没有启动器的套件没有任何东西可跑，控制面会在创建**第一个子作业之前**就置 `phase: Failed`，条件写 `MissingCommand`。早失败是有意的 —— 否则整条阶梯跑完、套件变绿，却一个数字都没测到。
+3. **具名 pattern 不接受 `command`/`args`**：它们自带启动器，悄悄丢掉你写的命令会跑起另一个程序却看起来像是成功了，所以控制面对这种组合同样在创建子作业前置 `Failed`，条件写 `CommandNotAllowed`。三种启动器故障用三个不同的 reason 区分（`MissingCommand` / `CommandNotAllowed` / `InvalidPattern`），因为它们各自的修法不同。

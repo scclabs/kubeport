@@ -227,9 +227,23 @@ spec:
                   - trainJob
                   type: object
                 type: array
+              maxParallelism:
+                description: |-
+                  MaxParallelism bounds how many members are in flight at once. The window
+                  slides: a member starts as soon as a slot frees, and a member frees its
+                  slot when it finishes. Omitted or 0 means the mode's own window — one
+                  member at a time for Sequential, the whole group for Parallel — so a
+                  group that does not set it keeps the shape it had before this field
+                  existed. Lowering it under a running group stops new starts; it never
+                  stops a member already running.
+                format: int32
+                minimum: 0
+                type: integer
               mode:
                 default: Sequential
-                description: Mode is Sequential | Parallel.
+                description: |-
+                  Mode is Sequential | Parallel. It decides what a member's failure means
+                  for the members after it, not how many run at once.
                 enum:
                 - Sequential
                 - Parallel

@@ -153,6 +153,19 @@ type TrainJobStatus struct {
 	// LatestCheckpoint is the newest checkpoint path.
 	// +optional
 	LatestCheckpoint string `json:"latestCheckpoint,omitempty"`
+	// Metrics are the numbers the workload reported about itself, read out of
+	// its own output when the run succeeded.
+	//
+	// The payload is a third-party binary — nccl-tests, or whatever the image
+	// runs — so there is no field for it to write and no API for it to call.
+	// Its output is the only channel it has, and this is that channel typed:
+	// a benchmark whose number lives only in a log is a benchmark nobody can
+	// compare. Empty means the run finished without reporting anything, which
+	// is not the same as reporting zero.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Metrics []TrainMetric `json:"metrics,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -187,6 +200,20 @@ type TrainJobList struct {
 	Items           []TrainJob `json:"items"`
 }
 
+// Group modes. Mode decides what one member's failure means for the members
+// that have not started yet; it is not a concurrency limit, which is what
+// MaxParallelism is for. The two are separate axes on purpose: three members at
+// a time with fail-fast, and three at a time that keep racing after a failure,
+// are both answers someone wants.
+const (
+	// GroupModeSequential stops the group at the first failed member: no member
+	// declared after it starts.
+	GroupModeSequential = "Sequential"
+	// GroupModeParallel is best-effort: a failed member is recorded and the rest
+	// of the group still runs.
+	GroupModeParallel = "Parallel"
+)
+
 // TrainJobGroupSpec declares a batch of training jobs run in order or in parallel.
 type TrainJobGroupSpec struct {
 	// Workspace is the owning tenant.
@@ -194,10 +221,21 @@ type TrainJobGroupSpec struct {
 	// DisplayName is the console label.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
-	// Mode is Sequential | Parallel.
+	// Mode is Sequential | Parallel. It decides what a member's failure means
+	// for the members after it, not how many run at once.
 	// +kubebuilder:validation:Enum=Sequential;Parallel
 	// +kubebuilder:default=Sequential
 	Mode string `json:"mode"`
+	// MaxParallelism bounds how many members are in flight at once. The window
+	// slides: a member starts as soon as a slot frees, and a member frees its
+	// slot when it finishes. Omitted or 0 means the mode's own window — one
+	// member at a time for Sequential, the whole group for Parallel — so a
+	// group that does not set it keeps the shape it had before this field
+	// existed. Lowering it under a running group stops new starts; it never
+	// stops a member already running.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxParallelism int32 `json:"maxParallelism,omitempty"`
 	// Jobs are the member jobs created and tracked by the group.
 	Jobs []TrainJobGroupMember `json:"jobs"`
 	// Sweep optionally expands the jobs into a parameter grid.
@@ -276,10 +314,32 @@ type BenchmarkSuiteSpec struct {
 	// Pattern is all-reduce | nccl-test | llama-pretrain | resnet | custom.
 	// +kubebuilder:validation:Enum=all-reduce;nccl-test;llama-pretrain;resnet;custom
 	Pattern string `json:"pattern"`
+	// Command is the launcher for pattern "custom", as argv: the container runs
+	// it directly, with no shell in between, exactly like TrainJob's own
+	// command. It is required for "custom" and refused for the named patterns,
+	// which carry a launcher the module owns — a command that was silently
+	// dropped would run some other program and still look like it had worked.
+	//
+	// The rendezvous is injected as environment (WORLD_SIZE, RANK,
+	// NPROC_PER_NODE, MASTER_ADDR, MASTER_PORT), and reading environment needs a
+	// shell; the argv form states that rather than assuming it, so a launcher
+	// that wants them says so: command ["bash","-lc"] with the line in args.
+	// +optional
+	Command []string `json:"command,omitempty"`
+	// Args are the launcher arguments for pattern "custom".
+	// +optional
+	Args []string `json:"args,omitempty"`
 	// Image is the benchmark image.
 	Image string `json:"image"`
 	// ResourcePool is the scheduling pool.
 	ResourcePool string `json:"resourcePool"`
+	// Queue is the Kueue queue each ladder step's child job absorbs quota from.
+	// Without it a step's workers carry no PodGroup, so a multi-node step is
+	// scheduled rank by rank instead of admitted atomically and its footprint
+	// stays outside queue accounting — on the largest steps that is the whole
+	// cluster. It is optional, like TrainJob's own queue.
+	// +optional
+	Queue string `json:"queue,omitempty"`
 	// InstanceType is the per-worker flavor.
 	InstanceType string `json:"instanceType"`
 	// Ladder lists the worker counts to sweep, e.g. [8, 64, 256, 1024].
@@ -307,8 +367,12 @@ type BenchmarkSuiteStatus struct {
 	Phase string `json:"phase,omitempty"`
 	// +optional
 	CurrentStep int32 `json:"currentStep,omitempty"`
+	// BestMetric is the highest value measured so far, and the workers that
+	// reached it. It is a whole result rather than a bare value because a
+	// number without its worker count and unit answers no question: 312 GB/s
+	// at 8 workers and at 256 are different findings.
 	// +optional
-	BestThroughput string `json:"bestThroughput,omitempty"`
+	BestMetric *BenchmarkResult `json:"bestMetric,omitempty"`
 	// +optional
 	Results []BenchmarkResult `json:"results,omitempty"`
 	// +listType=map
@@ -319,14 +383,57 @@ type BenchmarkSuiteStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
+// Metric names and units a workload reports. They are the wire contract
+// between the payload that measures and every reader of the number, so they
+// live here rather than in a helper.
+const (
+	// MetricBusBandwidth is nccl-tests' average bus bandwidth, the number a
+	// scale-out ladder is actually comparing across worker counts.
+	MetricBusBandwidth = "bus-bandwidth"
+	// UnitGigabytesPerSecond is the unit of MetricBusBandwidth, and of the
+	// `-b/-e`-sized per-message rows nccl-tests prints beside it.
+	UnitGigabytesPerSecond = "GB/s"
+)
+
+// TrainMetric is one number a workload measured about itself.
+//
+// It is a value, not a formatted string, because a formatted string cannot be
+// compared across ladder steps — which is the entire point of a ladder — and
+// because the unit is then unverifiable: "312.45" and "312 TFLOPS/GPU" are the
+// same field today and mean different things.
+type TrainMetric struct {
+	// Name identifies the measurement, e.g. bus-bandwidth.
+	Name string `json:"name"`
+	// Value is the measurement, expressed in Unit.
+	Value float64 `json:"value"`
+	// Unit is the unit Value is expressed in, e.g. GB/s.
+	// +optional
+	Unit string `json:"unit,omitempty"`
+}
+
 // BenchmarkResult is one ladder step's outcome.
 type BenchmarkResult struct {
 	// Workers is the step's worker count.
 	Workers int32 `json:"workers"`
-	// Throughput is the reported metric, e.g. "312 TFLOPS/GPU".
-	Throughput string `json:"throughput,omitempty"`
-	// ScalingEfficiency is the efficiency versus the first step, e.g. "0.92".
-	ScalingEfficiency string `json:"scalingEfficiency,omitempty"`
+	// Metric is what the step measured. It is absent when the step ran and
+	// reported nothing, which is why Passed is false then: a benchmark that
+	// produced no number did not pass, it merely finished.
+	// +optional
+	Metric *TrainMetric `json:"metric,omitempty"`
+	// ScalingEfficiency compares the step's metric with the first ladder step's:
+	// 1 is the baseline, and below it is the loss this ladder exists to find.
+	// It is reported only for a metric whose scaling law the platform owns — bus
+	// bandwidth, which nccl-tests already normalises by rank, so a flat line is
+	// a healthy fabric. A metric a payload reported in its own marker is left
+	// unset, and that is not a gap: whether such a number should stay flat or
+	// climb with workers is the payload's to state, and guessing from its name
+	// would publish a number whose meaning changes with the workload.
+	//
+	// The first step is 1 by construction. A step whose baseline reported no
+	// number has none, because the ladder's baseline is its first step and a
+	// baseline without a number answers nothing.
+	// +optional
+	ScalingEfficiency *float64 `json:"scalingEfficiency,omitempty"`
 	// Passed indicates the step met its correctness/latency gate.
 	Passed bool `json:"passed"`
 }
@@ -336,7 +443,7 @@ type BenchmarkResult struct {
 // +kubebuilder:resource:shortName=bs,categories=kubeport
 // +kubebuilder:printcolumn:name="Pattern",type=string,JSONPath=`.spec.pattern`
 // +kubebuilder:printcolumn:name="Step",type=integer,JSONPath=`.status.currentStep`
-// +kubebuilder:printcolumn:name="Throughput",type=string,JSONPath=`.status.bestThroughput`
+// +kubebuilder:printcolumn:name="Metric",type=number,JSONPath=`.status.bestMetric.metric.value`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 

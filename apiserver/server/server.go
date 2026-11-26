@@ -54,16 +54,11 @@ type Routes struct {
 	STSToken http.HandlerFunc
 
 	// The semantic API's own metadata and identity.
-	Version      http.HandlerFunc
-	ListKinds    http.HandlerFunc
-	OpenAPI      http.Handler
-	Whoami       http.HandlerFunc
-	AuthMethods  http.HandlerFunc
-	AuthVerify   http.HandlerFunc
-	Login        http.HandlerFunc
-	Logout       http.HandlerFunc
-	OIDCStart    http.HandlerFunc
-	OIDCCallback http.HandlerFunc
+	Version    http.HandlerFunc
+	ListKinds  http.HandlerFunc
+	OpenAPI    http.Handler
+	Whoami     http.HandlerFunc
+	AuthVerify http.HandlerFunc
 
 	// Manifest apply and single-cluster views.
 	Apply     http.HandlerFunc
@@ -192,15 +187,10 @@ func (s *Server) router() http.Handler {
 			r.Post("/sts/token", rt.STSToken)
 			r.Post("/iam:mintScopedToken", rt.STSToken)
 		}
-		r.Get("/auth/methods", rt.AuthMethods)
 		if rt.AuthVerify != nil {
 			r.Get("/auth/verify", rt.AuthVerify)
 			r.Post("/auth/verify", rt.AuthVerify)
 		}
-		r.Post("/auth/login", rt.Login)
-		r.Post("/auth/logout", rt.Logout)
-		r.Get("/auth/oidc/start", rt.OIDCStart)
-		r.Get("/auth/oidc/callback", rt.OIDCCallback)
 		r.Post("/apply", rt.Apply)
 
 		r.Get("/overview", rt.Overview)

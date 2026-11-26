@@ -859,42 +859,20 @@ spec:
     </div>
 
     <div class="card mb-12" style="background:var(--bg-subtle)">
-      <div class="card-title" data-i18n="auth.current">Current Session (/v1/whoami)</div>
+      <div class="card-title" data-i18n="auth.current">Current Identity (/v1/whoami)</div>
       <div id="auth-whoami-box" class="muted">Checking...</div>
     </div>
 
-    <div class="card mb-12" style="background:var(--bg-subtle)">
-      <div class="card-title" data-i18n="auth.bearerTitle">Bearer API Key / Session / STS JWT</div>
+    <div class="card" style="background:var(--bg-subtle)">
+      <div class="card-title" data-i18n="auth.bearerTitle">Bearer API Key / Trusted JWT</div>
       <div class="row mb-8">
-        <input id="token" type="password" placeholder="kp_sk_... or kp_sess_... or eyJ..." style="flex:1;font-family:var(--font-mono)" />
+        <input id="token" type="password" placeholder="kp_sk_... or eyJ..." style="flex:1;font-family:var(--font-mono)" />
         <button class="sm" type="button" onclick="toggleTokenVis()" id="token-vis-btn">Show</button>
       </div>
       <div class="row">
         <button class="primary" type="button" onclick="saveAuth(); refreshCurrent(); closeAuthModal()" data-i18n="auth.saveConnect">Save &amp; Connect</button>
-        <button class="sm" type="button" onclick="logoutSession()" data-i18n="auth.logout">Clear / Logout</button>
+        <button class="sm" type="button" onclick="clearToken()" data-i18n="auth.logout">Clear Token</button>
       </div>
-    </div>
-
-    <div class="card mb-12" id="auth-pw-card" style="background:var(--bg-subtle)">
-      <div class="card-title" data-i18n="auth.pwTitle">Password Login (POST /v1/auth/login)</div>
-      <div id="auth-pw-disabled" class="muted" style="display:none;font-size:12px" data-i18n="auth.pwDisabled">Password login is not enabled on this server (--accounts-file not configured).</div>
-      <div id="auth-pw-form">
-        <div class="row mb-8">
-          <input id="login-user" placeholder="alice@acme" style="flex:1" />
-          <input id="login-pass" type="password" placeholder="password" style="flex:1" />
-        </div>
-        <div class="row between">
-          <button class="primary sm" type="button" onclick="doPasswordLogin()" data-i18n="auth.signIn">Sign In</button>
-          <span id="login-msg" class="muted" style="font-size:12px"></span>
-        </div>
-      </div>
-    </div>
-
-    <div class="card" id="auth-oidc-card" style="background:var(--bg-subtle);display:none">
-      <div class="card-title">OIDC Single Sign-On (PKCE)</div>
-      <a href="/v1/auth/oidc/start" style="text-decoration:none">
-        <button class="primary sm" type="button" data-i18n="auth.oidcBtn">Sign in with OIDC Provider</button>
-      </a>
     </div>
   </div>
 </div>
@@ -941,14 +919,10 @@ const I18N = {
     'app.hint': 'Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted. Cluster-scoped kinds (Workspace, InstanceType, ResourcePool, ClusterImage, SharedVolume, Gateways) and Queue require Platform Admin.',
     'app.submit': 'Apply Manifest',
     'auth.title': 'Authentication & Identity',
-    'auth.current': 'Current Session (/v1/whoami)',
-    'auth.bearerTitle': 'Bearer API Key / Session / STS JWT',
+    'auth.current': 'Current Identity (/v1/whoami)',
+    'auth.bearerTitle': 'Bearer API Key / Trusted JWT',
     'auth.saveConnect': 'Save & Connect',
-    'auth.logout': 'Clear / Logout',
-    'auth.pwTitle': 'Password Login (POST /v1/auth/login)',
-    'auth.pwDisabled': 'Password login is not enabled on this server (--accounts-file not configured).',
-    'auth.signIn': 'Sign In',
-    'auth.oidcBtn': 'Sign in with OIDC Provider'
+    'auth.logout': 'Clear Token'
   },
   zh: {
     'hdr.ws': '工作空间',
@@ -976,11 +950,7 @@ const I18N = {
     'auth.current': '当前会话身份 (/v1/whoami)',
     'auth.bearerTitle': 'Bearer API Key / 会话令牌 / STS JWT',
     'auth.saveConnect': '保存并连接',
-    'auth.logout': '清除 / 登出',
-    'auth.pwTitle': '账号密码登录 (POST /v1/auth/login)',
-    'auth.pwDisabled': '当前服务端未启用密码登录（未配置 --accounts-file）。',
-    'auth.signIn': '登录获取令牌',
-    'auth.oidcBtn': '使用 OIDC 单点登录'
+    'auth.logout': '清除令牌'
   }
 };
 
@@ -995,7 +965,6 @@ const state = {
   kinds: [],
   inventoryRows: [],
   whoami: null,
-  authMethods: { password: false, oidc: false },
   methodFilter: 'ALL',
   collapsedGroups: new Set(),
   collapsedTags: new Set(),
@@ -1038,19 +1007,6 @@ function toggleLang() {
   state.lang = state.lang === 'zh' ? 'en' : 'zh';
   store.lang = state.lang;
   applyLang();
-}
-
-function captureOIDCTokenFromHash() {
-  const h = location.hash || '';
-  const qIdx = h.indexOf('token=');
-  if (qIdx >= 0 && h.includes('/settings')) {
-    const params = new URLSearchParams(h.slice(h.indexOf('?') + 1));
-    const tok = params.get('token');
-    if (tok) {
-      store.token = tok;
-      history.replaceState(null, '', location.pathname + '#overview');
-    }
-  }
 }
 
 function uuid4() {
@@ -1168,39 +1124,11 @@ function renderAuthModal() {
       `<div style="font-size:12px" class="soft mt-8"><b>Workspaces:</b> ${esc((w.workspaces || []).join(', ') || (w.platformAdmin ? 'All (admin)' : 'None'))}</div>` +
       (roles ? `<div class="row mt-8">${roles}</div>` : '');
   } else {
-    box.innerHTML = `<span class="pill warn">${tr('Not authenticated (401) — enter an API key or sign in below.', '未认证 (401) — 请在下方粘贴 API Key 或登录。')}</span>`;
-  }
-  const pwOn = !!state.authMethods.password;
-  document.getElementById('auth-pw-disabled').style.display = pwOn ? 'none' : '';
-  document.getElementById('auth-pw-form').style.display = pwOn ? '' : 'none';
-  document.getElementById('auth-oidc-card').style.display = state.authMethods.oidc ? '' : 'none';
-}
-
-async function doPasswordLogin() {
-  const user = document.getElementById('login-user').value.trim();
-  const password = document.getElementById('login-pass').value;
-  const msg = document.getElementById('login-msg');
-  msg.textContent = tr('Signing in...', '正在登录...');
-  const res = await api('/v1/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ user, password })
-  });
-  if (res.ok && res.data && res.data.token) {
-    store.token = res.data.token;
-    document.getElementById('token').value = res.data.token;
-    document.getElementById('login-pass').value = '';
-    msg.textContent = tr('Signed in as ', '已登录: ') + (res.data.principal || user);
-    await refreshCurrent();
-    renderAuthModal();
-  } else {
-    msg.textContent = (res.data && res.data.message) ? res.data.message : ('HTTP ' + res.status);
+    box.innerHTML = `<span class="pill warn">${tr('Not authenticated (401) — enter an API key or delegated JWT below.', '未认证 (401) — 请在下方粘贴 API Key 或受信任 JWT。')}</span>`;
   }
 }
 
-async function logoutSession() {
-  if (store.token) {
-    await api('/v1/auth/logout', { method: 'POST' });
-  }
+async function clearToken() {
   store.token = '';
   document.getElementById('token').value = '';
   await refreshCurrent();
@@ -1208,16 +1136,12 @@ async function logoutSession() {
 }
 
 async function loadWhoami() {
-  const [ver, who, methods] = await Promise.all([
+  const [ver, who] = await Promise.all([
     api('/v1/version'),
-    api('/v1/whoami'),
-    api('/v1/auth/methods')
+    api('/v1/whoami')
   ]);
   if (ver.ok && ver.data) {
     document.getElementById('cluster-badge').textContent = (ver.data.brand || 'kubeport') + ' · ' + (ver.data.cluster || 'local') + ' · ' + (ver.data.version || 'dev');
-  }
-  if (methods.ok && methods.data) {
-    state.authMethods = methods.data;
   }
   const badge = document.getElementById('who-badge');
   const dot = document.getElementById('auth-dot');
@@ -2284,8 +2208,7 @@ function renderGuide() {
       <div class="card">
         <div class="card-title">${zh ? '1. 认证方式与请求头规范' : '1. Authentication & Routing Headers'}</div>
         <ul style="margin:6px 0 0 18px;padding:0;font-size:12.5px" class="soft">
-          <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '通过 --keys-file 配置，适用于 CI、Agent 与脚本。' : 'Configured via --keys-file; ideal for CI, agents, and automation.'}</li>
-          <li><b>Session Token</b> (<code class="inline">kp_sess_...</code>): ${zh ? '通过 POST /v1/auth/login 或 OIDC PKCE 登录签发（12h 有效期）。' : 'Issued by POST /v1/auth/login or OIDC PKCE SSO (12h TTL).'}</li>
+          <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '通过 --keys-file 配置，适用于 CI、Agent、脚本与单集群调试。' : 'Configured via --keys-file; ideal for CI, agents, scripts, and standalone debugging.'}</li>
           <li><b>Trusted Delegated JWT / STS JWT</b>: ${zh ? '支持 --trusted-jwks-url 校验或本机 POST /v1/sts/token 签发 Ed25519 短效令牌。' : 'Supports --trusted-jwks-url verification and local Ed25519 STS tokens.'}</li>
           <li><code class="inline">X-Kubeport-Workspace</code>: ${zh ? '当使用 /v1/{plural} 或 /v1/volumes/... 等未在路径中携带工作空间的路径时选定租户空间。' : 'Selects the tenant workspace when calling header-scoped /v1/{plural} or /v1/volumes/... routes.'}</li>
           <li><code class="inline">Idempotency-Key</code>: ${zh ? '支持 24 小时内存级幂等重放；同 Key 不同载荷返回 409 IDEMPOTENCY_CONFLICT。' : '24h in-memory replay window; reusing a key with a different payload returns 409.'}</li>
@@ -2403,7 +2326,6 @@ function restoreEndpointFromHash() {
 }
 
 function initInitialTab() {
-  captureOIDCTokenFromHash();
   const h = (location.hash || '').replace(/^#/, '');
   const hashTab = h.split('/')[0];
   const validTabs = new Set(['overview', 'openapi', 'workloads', 'metering', 'apply', 'guide']);

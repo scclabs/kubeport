@@ -55,25 +55,9 @@ func (s *Server) ListKindsHandler(w http.ResponseWriter, r *http.Request) { s.li
 // WhoamiHandler reports the caller's server-side identity.
 func (s *Server) WhoamiHandler(w http.ResponseWriter, r *http.Request) { s.whoami(w, r) }
 
-// AuthMethodsHandler lists which sign-in routes exist, without naming an
-// account, a provider or a policy; it is public by design.
-func (s *Server) AuthMethodsHandler(w http.ResponseWriter, r *http.Request) { s.authMethods(w, r) }
-
-// AuthVerifyHandler validates an API key, session token, or STS JWT for edge
+// AuthVerifyHandler validates an API key, trusted JWT, or STS JWT for edge
 // Gateway API ext-authz callbacks.
 func (s *Server) AuthVerifyHandler(w http.ResponseWriter, r *http.Request) { s.authVerify(w, r) }
-
-// LoginHandler mints a session from a password.
-func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) { s.login(w, r) }
-
-// LogoutHandler drops the caller's session.
-func (s *Server) LogoutHandler(w http.ResponseWriter, r *http.Request) { s.logout(w, r) }
-
-// OIDCStartHandler begins authorization code with PKCE.
-func (s *Server) OIDCStartHandler(w http.ResponseWriter, r *http.Request) { s.oidcStart(w, r) }
-
-// OIDCCallbackHandler finishes an SSO login.
-func (s *Server) OIDCCallbackHandler(w http.ResponseWriter, r *http.Request) { s.oidcCallback(w, r) }
 
 // ApplyHandler runs a server-side apply of one manifest.
 func (s *Server) ApplyHandler(w http.ResponseWriter, r *http.Request) {

@@ -64,24 +64,16 @@ type Config struct {
 	// DefaultTimeout bounds a single upstream request with no deadline of
 	// its own.
 	DefaultTimeout time.Duration
-	// KeysFile is the API key store. Empty with AllowAnonymous=false rejects
-	// every request, which is the safe default for a public endpoint.
+	// KeysFile is the API key store. Empty with AllowAnonymous=false and no
+	// TrustedJWKSURL rejects every request, which is the safe default for a public endpoint.
 	KeysFile string
-	// AccountsFile holds password logins ("user@org"). Empty disables
-	// /v1/auth/login while leaving API keys working.
-	AccountsFile string
 	// AllowAnonymous admits requests without a token. Appropriate only on a
 	// private network or behind an authenticating ingress.
 	AllowAnonymous bool
-	// OIDC configures console single sign-on. Nil disables it; API keys and
-	// password logins keep working.
-	OIDC *auth.OIDCOptions
-	// ConsoleURL is where a finished SSO login lands, normally the API server's
-	// external URL.
+	// ConsoleURL is the API server's external URL used as the STS JWT issuer.
 	ConsoleURL string
 	// STSSigningKey is a PKCS#8 Ed25519 private key PEM for data-plane STS
-	// JWT issuance and stateless session signing. Empty generates an ephemeral
-	// key pair at start-up.
+	// JWT issuance. Empty generates an ephemeral key pair at start-up.
 	STSSigningKey []byte
 	// ClusterName is the logical cluster identifier advertised by the gateway.
 	// Empty defaults to "local".
@@ -109,12 +101,11 @@ type Config struct {
 
 // Server is the running single-cluster REST API gateway and inspector host.
 type Server struct {
-	cfg      Config
-	log      *slog.Logger
-	keys     *auth.Store
-	sts      *sts.Issuer
-	idem     *idempotencyCache
-	loginLim *loginRateLimiter
+	cfg  Config
+	log  *slog.Logger
+	keys *auth.Store
+	sts  *sts.Issuer
+	idem *idempotencyCache
 
 	// localCfg is the cloned base REST config; every user request layers
 	// Impersonate-User/Group on top of a copy.
@@ -173,13 +164,10 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 	// Fail closed: apiserver/auth refuses to build without an identity store
 	// unless the operator said --allow-anonymous out loud.
 	keys, err := auth.New(&auth.Options{
-		KeysFile:          cfg.KeysFile,
-		AccountsFile:      cfg.AccountsFile,
-		SessionSigningKey: string(cfg.STSSigningKey),
-		AllowAnonymous:    cfg.AllowAnonymous,
-		OIDC:              cfg.OIDC,
-		TrustedJWKSURL:    cfg.TrustedJWKSURL,
-		TrustedJWTIssuer:  cfg.TrustedJWTIssuer,
+		KeysFile:         cfg.KeysFile,
+		AllowAnonymous:   cfg.AllowAnonymous,
+		TrustedJWKSURL:   cfg.TrustedJWKSURL,
+		TrustedJWTIssuer: cfg.TrustedJWTIssuer,
 	})
 	if err != nil {
 		return nil, err
@@ -196,7 +184,6 @@ func New(cfg Config, log *slog.Logger) (*Server, error) { //nolint:gocritic // s
 		keys:     keys,
 		sts:      stsIssuer,
 		idem:     newIdempotencyCache(),
-		loginLim: newLoginRateLimiter(defaultLoginRateLimit, defaultLoginRateWindow),
 		localCfg: localCfg,
 		inv:      inventory.New(),
 		invGen:   map[string]uint64{},

@@ -213,11 +213,7 @@ func Build() map[string]any {
 		nil, map[string]any{"200": jsonResponse("OpenAPI JSON specification.", map[string]any{"type": "object"})})
 	paths["/v1/openapi.json"] = map[string]any{"get": openAPIOp}
 
-	authMethodsOp := operationWithDesc("Auth", "auth methods", "Advertises whether password or OIDC login is configured (public).",
-		"Public pre-authentication discovery endpoint returning {password: bool, oidc: bool} so UI clients know which sign-in controls to display.",
-		nil, map[string]any{"200": jsonResponse("Supported sign-in methods.", map[string]any{"type": "object"})})
-	paths["/v1/auth/methods"] = map[string]any{"get": authMethodsOp}
-	authVerifyOp := operationWithDesc("Auth", "verify auth", "Edge Gateway API ext-authz callback validating API keys, sessions, or STS JWTs.",
+	authVerifyOp := operationWithDesc("Auth", "verify auth", "Edge Gateway API ext-authz callback validating API keys, trusted JWTs, or STS JWTs.",
 		"Stateless forward-auth endpoint used by Envoy SecurityPolicy / Gateway API routes. Validates Authorization Bearer or X-Api-Key credentials, checks optional workspace membership, and emits identity response headers (X-Kubeport-User, X-Kubeport-Workspace).",
 		[]any{queryParam("workspace", "optional workspace scope override")},
 		map[string]any{
@@ -226,40 +222,6 @@ func Build() map[string]any {
 			"403": errorResponse("Caller is not authorized for the requested workspace."),
 		})
 	paths["/v1/auth/verify"] = map[string]any{"get": authVerifyOp, "post": authVerifyOp}
-	loginBody := map[string]any{
-		"type":     "object",
-		"required": []string{"user", "password"},
-		"properties": map[string]any{
-			"user":     map[string]any{"type": "string", "description": "account login identifier (e.g. alice@acme)"},
-			"password": map[string]any{"type": "string", "description": "plaintext password verified against bcrypt hash in --accounts-file"},
-		},
-		"example": map[string]any{
-			"user":     "alice@acme",
-			"password": "change-me",
-		},
-	}
-	loginOp := operationWithDesc("Auth", "password login", "Exchange a user login and password for a bearer session token.",
-		"Authenticates a user from --accounts-file and issues a 12-hour bearer session token (kp_sess_...). Rate-limited per client IP and account.",
-		nil,
-		map[string]any{
-			"200": jsonResponse("Session token and expiry.", map[string]any{"type": "object"}),
-			"401": errorResponse("Invalid credentials."),
-			"429": errorResponse("Too many login attempts."),
-		}, loginBody)
-	paths["/v1/auth/login"] = map[string]any{"post": loginOp}
-	logoutOp := operationWithDesc("Auth", "logout", "Invalidate the caller's session token.",
-		"Revokes the caller's active bearer session token. Always returns 204 No Content even if the token is already expired or absent.",
-		nil, map[string]any{"204": map[string]any{"description": "Session terminated."}})
-	paths["/v1/auth/logout"] = map[string]any{"post": logoutOp}
-	oidcStartOp := operationWithDesc("Auth", "oidc start", "Redirect the browser to the configured OIDC provider with PKCE.",
-		"Initiates Authorization Code + PKCE login against --oidc-issuer and redirects the browser to the identity provider.",
-		nil, map[string]any{"302": map[string]any{"description": "Redirect to OIDC authorize endpoint."}})
-	paths["/v1/auth/oidc/start"] = map[string]any{"get": oidcStartOp}
-	oidcCallbackOp := operationWithDesc("Auth", "oidc callback", "Complete an OIDC authorization code exchange and redirect back to the console.",
-		"Handles the OIDC authorization callback, exchanges the code with PKCE, issues a kp_sess_... token, and redirects back with the token in the URL fragment.",
-		[]any{queryParam("state", "PKCE state token"), queryParam("code", "authorization code")},
-		map[string]any{"302": map[string]any{"description": "Redirect to console with session token."}})
-	paths["/v1/auth/oidc/callback"] = map[string]any{"get": oidcCallbackOp}
 
 	applyBody := map[string]any{
 		"type":     "object",
@@ -392,7 +354,7 @@ func Build() map[string]any {
 
 	tags = append(tags,
 		map[string]any{"name": "System", "description": "Local platform overview, startable capacity, kind discovery, OpenAPI, and server-side apply.", "x-scope": "Platform"},
-		map[string]any{"name": "Auth", "description": "Authentication methods, password login, logout, OIDC PKCE SSO, and edge ext-authz verification.", "x-scope": "Platform"},
+		map[string]any{"name": "Auth", "description": "Edge ext-authz verification for API keys, trusted delegated JWTs, and STS JWTs.", "x-scope": "Platform"},
 		map[string]any{"name": "Volumes", "description": "File operations proxied to per-workspace kp-fileagent.", "x-scope": "Platform"},
 		map[string]any{"name": "Metering", "description": "Physical usage metering outbox and exact-decimal aggregations.", "x-scope": "Platform"},
 		map[string]any{"name": "Identity", "description": "Caller principal, RBAC groups, and workspace role resolution (/whoami).", "x-scope": "Platform"},
@@ -423,7 +385,7 @@ func Build() map[string]any {
 				"bearer": map[string]any{
 					"type":        "http",
 					"scheme":      "bearer",
-					"description": "An API key (kp_sk_...), a session token (kp_sess_...) from /v1/auth/login, or a trusted delegated JWT.",
+					"description": "An API key (kp_sk_...) or a trusted delegated Bearer JWT.",
 				},
 			},
 			"schemas": componentSchemas(),
@@ -446,7 +408,7 @@ var domainTagGroups = []tagGroupSpec{
 	},
 	{
 		Name:         "Authentication & STS",
-		Description:  "Authentication method discovery, password login, OIDC PKCE SSO, edge forward-auth verification, and Ed25519 STS data-plane token minting.",
+		Description:  "Edge forward-auth verification and Ed25519 STS data-plane token minting.",
 		PlatformTags: []string{"Auth", "STS"},
 	},
 	{

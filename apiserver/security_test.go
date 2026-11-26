@@ -62,27 +62,6 @@ func TestRegularUserWithZeroWorkspacesIsNotPlatformAdmin(t *testing.T) {
 	}
 }
 
-func TestLoginRateLimiterEnforcesLimit(t *testing.T) {
-	lim := newLoginRateLimiter(3, time.Minute)
-	now := time.Now()
-	for i := range 3 {
-		if !lim.allow("10.0.0.1", now) {
-			t.Fatalf("attempt %d should be allowed", i+1)
-		}
-	}
-	if lim.allow("10.0.0.1", now) {
-		t.Fatal("4th attempt within window must be rate limited")
-	}
-	// Different IP is unaffected.
-	if !lim.allow("10.0.0.2", now) {
-		t.Fatal("different IP should be allowed")
-	}
-	// After window elapses, IP is allowed again.
-	if !lim.allow("10.0.0.1", now.Add(time.Minute+time.Second)) {
-		t.Fatal("IP should be allowed after window expires")
-	}
-}
-
 func TestIdempotencyCacheEnforcesBounds(t *testing.T) {
 	c := newIdempotencyCache()
 	now := time.Now()
@@ -623,7 +602,7 @@ func TestStreamLogsAndSandboxPodResolution(t *testing.T) {
 	}
 }
 
-func TestIdempotencyCacheEnforcesByteBudgetAndLoginIgnoresXFF(t *testing.T) {
+func TestIdempotencyCacheEnforcesByteBudget(t *testing.T) {
 	c := newIdempotencyCache()
 	now := time.Now()
 	chunk := make([]byte, maxIdempotencyBodyBytes)
@@ -637,26 +616,6 @@ func TestIdempotencyCacheEnforcesByteBudgetAndLoginIgnoresXFF(t *testing.T) {
 	}
 	if c.totalBytes > maxIdempotencyTotalBytes {
 		t.Fatalf("idempotency totalBytes = %d, exceeds budget %d", c.totalBytes, maxIdempotencyTotalBytes)
-	}
-
-	k8sSrv, _ := newFakeLocalAPIServer(t)
-	s := newStandaloneTestServer(t, k8sSrv.URL)
-	s.loginLim = newLoginRateLimiter(2, time.Minute)
-	handler := server.New(s.Routes(), s.log).Handler()
-
-	// Rotating X-Forwarded-For from the same RemoteAddr must NOT bypass login rate limit.
-	for i := range 3 {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/auth/login", strings.NewReader(`{"user":"nobody","password":"x"}`))
-		req.RemoteAddr = "198.51.100.9:12345"
-		req.Header.Set("X-Forwarded-For", "10.0.0."+strconv.Itoa(i+1))
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if i < 2 && rec.Code == http.StatusTooManyRequests {
-			t.Fatalf("attempt %d rate-limited early", i+1)
-		}
-		if i == 2 && rec.Code != http.StatusTooManyRequests {
-			t.Fatalf("3rd attempt with spoofed X-Forwarded-For = %d, want 429", rec.Code)
-		}
 	}
 }
 

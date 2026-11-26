@@ -22,7 +22,7 @@ import (
 	"github.com/scclabs/kubeport/apiserver/auth"
 )
 
-// authVerify validates a caller's API key, session token, or Ed25519 STS JWT
+// authVerify validates a caller's API key, trusted delegated JWT, or Ed25519 STS JWT
 // for edge Gateway API ext-authz / SecurityPolicy callbacks.
 //
 // Optional workspace authorization is enforced when ?workspace=<ws> or
@@ -42,7 +42,7 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fast path for 3-part Ed25519 STS JWTs minted by /v1/sts/token.
-	if s.sts != nil && strings.Count(token, ".") == 2 && !strings.HasPrefix(token, auth.SessionPrefix) {
+	if s.sts != nil && strings.Count(token, ".") == 2 && !strings.HasPrefix(token, "kp_") {
 		claims, err := s.sts.Verify(token)
 		if err != nil {
 			writeErr(w, api.Unauthenticated("invalid STS token: "+err.Error(), "mint a fresh token via POST /v1/sts/token"))
@@ -77,7 +77,7 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Standard API key or session token path (also honors X-Api-Key by synthesizing Authorization).
+	// Standard API key or trusted JWT path (also honors X-Api-Key by synthesizing Authorization).
 	authReq := r
 	if auth.Bearer(r) == "" && token != "" {
 		authReq = r.Clone(r.Context())
@@ -86,7 +86,7 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.authenticate(authReq)
 	if err != nil {
-		writeErr(w, api.Unauthenticated(err.Error(), "supply a valid API key, session token, or STS JWT"))
+		writeErr(w, api.Unauthenticated(err.Error(), "supply a valid API key, trusted JWT, or STS JWT"))
 		return
 	}
 	if reqWS == "" {

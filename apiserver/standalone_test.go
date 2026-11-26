@@ -131,18 +131,6 @@ func writeTestKeysFile(t *testing.T, keys []identity.Key) string {
 	for i := range keys {
 		k := &keys[i]
 		doc += "  - user: " + k.User + "\n    keyID: " + k.KeyID + "\n    hash: " + k.Hash + "\n"
-		if len(k.Groups) > 0 {
-			doc += "    groups:\n"
-			for _, g := range k.Groups {
-				doc += "      - " + g + "\n"
-			}
-		}
-		if len(k.Workspaces) > 0 {
-			doc += "    workspaces:\n"
-			for _, ws := range k.Workspaces {
-				doc += "      - " + ws + "\n"
-			}
-		}
 	}
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
@@ -185,6 +173,8 @@ func newFakeLocalAPIServer(t *testing.T) (*httptest.Server, *impersonationSpy) {
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
 		case "/api/v1/pods":
 			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"p1"},"status":{"phase":"Running"}},{"metadata":{"name":"p2"},"status":{"phase":"Pending"}}]}`))
+		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"WorkspaceList","items":[{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Workspace","metadata":{"name":"team-a"}}]}`))
 		case "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
 			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList","items":[{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"},"status":{"phase":"Running"}}]}`))
 		case "/apis/metering.scclabs.dev/v1alpha1/usagerecords", "/apis/metering.scclabs.dev/v1alpha1/namespaces/team-a/usagerecords":
@@ -225,7 +215,7 @@ func newStandaloneTestServer(t *testing.T, localURL string, opts ...func(*Config
 	t.Helper()
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "bob", KeyID: "other", Workspaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "other"}, Hash: identity.HashToken(westSecret)},
 	})
 	cfg := Config{
 		ClusterName:        "gpu-bj-1",
@@ -246,11 +236,22 @@ func newStandaloneTestServer(t *testing.T, localURL string, opts ...func(*Config
 	return s
 }
 
-func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
+func TestSingleClusterEndpoints(t *testing.T) {
 	k8sSrv, spy := newFakeLocalAPIServer(t)
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	subscribeCluster(t, s, "gpu-bj-1", "h100-8")
 	srv := newTestHTTPServer(t, s)
+
+	// Anonymous access when AllowAnonymous is enabled exposes cluster resources.
+	sAnon := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) {
+		cfg.KeysFile = ""
+		cfg.AllowAnonymous = true
+	})
+	srvAnon := newTestHTTPServer(t, sAnon)
+	var anonWS struct {
+		Total int `json:"total"`
+	}
+	getJSON(t, srvAnon, "/v1/workspaces", "", &anonWS)
 
 	// 1. /healthz and /v1/version advertise local cluster name.
 	var health map[string]any
@@ -332,7 +333,7 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 		}
 	}
 
-	// 4. Kind requests without X-Kubeport-Cluster route to local cluster with impersonation.
+	// 4. Kind requests without X-Kubeport-Cluster route directly to local cluster without impersonation.
 	var devboxes struct {
 		Kind  string `json:"kind"`
 		Total int    `json:"total"`
@@ -342,11 +343,11 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 		t.Fatalf("devboxes = %+v", devboxes)
 	}
 	user, groups, lastURL := spy.snapshot()
-	if user != "alice@all" {
-		t.Fatalf("Impersonate-User = %q, want alice@all", user)
+	if user != "" || len(groups) != 0 {
+		t.Fatalf("unexpected impersonation headers: user=%q groups=%v", user, groups)
 	}
-	if len(groups) == 0 || lastURL != "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes" {
-		t.Fatalf("unexpected impersonation: groups=%v url=%s", groups, lastURL)
+	if lastURL != "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes" {
+		t.Fatalf("unexpected upstream url=%s", lastURL)
 	}
 
 	// Explicitly addressing a non-existent cluster fails with 404.

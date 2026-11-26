@@ -62,25 +62,12 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.Unauthenticated(err.Error(), ""))
 		return
 	}
-	wsRoles := s.callerWorkspaceRoles(r.Context(), p)
 	out := map[string]any{
-		"user":           p.User,
-		"keyID":          p.KeyID,
-		"principal":      p.QualifiedUser(),
-		"platformAdmin":  p.IsPlatformAdmin(),
-		"groups":         orEmpty(p.Groups),
-		"workspaces":     orEmpty(p.Workspaces),
-		"workspaceRoles": wsRoles,
+		"user":      p.User,
+		"keyID":     p.KeyID,
+		"principal": p.QualifiedUser(),
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// orEmpty keeps a JSON list a list.
-func orEmpty(v []string) []string {
-	if v == nil {
-		return []string{}
-	}
-	return v
 }
 
 // serveKindByPath resolves the kind, splits an optional action off the name and
@@ -106,28 +93,28 @@ func (s *Server) serveKindByPath(w http.ResponseWriter, r *http.Request, kindNam
 
 // overview summarizes the local cluster and pod status for the console landing card.
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.caller(w, r)
-	if !ok {
+	if _, ok := s.caller(w, r); !ok {
 		return
 	}
 	item := s.localClusterItem(r.Context())
 	out := map[string]any{"cluster": item}
-	ws := resolveWorkspace(p, r.Header.Get(api.HeaderWorkspace))
+	ws := strings.TrimSpace(r.Header.Get(api.HeaderWorkspace))
+	if ws == "" {
+		ws = strings.TrimSpace(r.URL.Query().Get("workspace"))
+	}
 	podNS := metav1.NamespaceAll
 	if ws != "" {
 		podNS = ws
 	}
-	if p.IsPlatformAdmin() || ws != "" {
-		if sc, err := s.scope(r.Context(), p, s.cfg.ClusterName, ws); err == nil {
-			if ns, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
-				running := 0
-				for i := range ns {
-					if ns[i].DeletionTimestamp == nil && ns[i].Status.Phase == "Running" {
-						running++
-					}
+	if sc, err := s.scope(r.Context(), s.cfg.ClusterName); err == nil {
+		if ns, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
+			running := 0
+			for i := range ns {
+				if ns[i].DeletionTimestamp == nil && ns[i].Status.Phase == "Running" {
+					running++
 				}
-				out["pods"] = map[string]any{"running": running, "total": len(ns)}
 			}
+			out["pods"] = map[string]any{"running": running, "total": len(ns)}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -135,16 +122,10 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 
 // workspaceOverview counts the workspace's namespaced objects on this cluster.
 func (s *Server) workspaceOverview(w http.ResponseWriter, r *http.Request) {
-	p, err := s.authenticate(r)
-	if err != nil {
-		writeErr(w, api.Unauthenticated(err.Error(), ""))
+	if _, ok := s.caller(w, r); !ok {
 		return
 	}
-	out, err := s.workspaceSummaryOf(r.Context(), p, chi.URLParam(r, "workspace"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
+	out := s.workspaceSummaryOf(r.Context(), chi.URLParam(r, "workspace"))
 	writeJSON(w, http.StatusOK, out)
 }
 

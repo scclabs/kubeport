@@ -63,7 +63,7 @@ flowchart TB
    --trusted-jwks-url https://cloud.example.com/.well-known/jwks.json
    --trusted-jwt-issuer https://cloud.example.com
    ```
-   下游通过 `apiserver/auth/jwt.go` 本地缓存 JWK 公钥集离线验证签名，提取 `sub` 与 `groups` 直接执行 Kubernetes `Impersonate-User` / `Impersonate-Group` 访问本集群 `kube-apiserver`。
+   下游通过 `apiserver/auth/jwt.go` 本地缓存 JWK 公钥集离线验证签名，并在审计与 STS 主体映射中使用 `sub`；多租户 RBAC 授权已在 `kubeport-cloud` 代理层完成，不再依赖单集群 Kubernetes `Impersonate-User` / `Impersonate-Group`。
 
 ---
 

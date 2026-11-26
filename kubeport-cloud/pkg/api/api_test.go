@@ -129,6 +129,11 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 			}
 			sc.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/resourcepools/vip-other":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": "vip-other"},
+				"spec":     map[string]any{"reservedForWorkspaces": []string{"ws-other"}},
+			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/resourcepools/"):
 			name := strings.TrimPrefix(r.URL.Path, "/v1/resourcepools/")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -146,6 +151,14 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 				"items":   []any{},
 				"cluster": sc.name,
 				"caller":  sub,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{"name": "ws-a"},
+					{"name": "ws-other"},
+				},
+				"total": 2,
 			})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{"path": r.URL.Path, "method": r.Method})
@@ -466,5 +479,67 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	code, metRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/workspaces/ws-a/metering", nil, nil)
 	if code != http.StatusOK || !strings.Contains(string(metRaw), `"totalAmount":"0.00"`) {
 		t.Fatalf("metering status=%d body=%s", code, string(metRaw))
+	}
+
+	// 7. Proxy RBAC boundaries: non-admin workspace list filtered, header/query workspace checked, cluster-scoped mutations blocked.
+	code, wsListRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/workspaces", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"})
+	if code != http.StatusOK {
+		t.Fatalf("wutz GET /v1/workspaces status=%d body=%s", code, string(wsListRaw))
+	}
+	var wsFiltered struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(wsListRaw, &wsFiltered)
+	if wsFiltered.Total != 1 || len(wsFiltered.Items) != 1 || wsFiltered.Items[0].Name != "ws-a" {
+		t.Fatalf("expected wutz GET /v1/workspaces filtered to [ws-a], got %s", string(wsListRaw))
+	}
+
+	code, adminWSRaw := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodGet, "/v1/workspaces", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"})
+	if code != http.StatusOK {
+		t.Fatalf("admin GET /v1/workspaces status=%d body=%s", code, string(adminWSRaw))
+	}
+	var adminWS struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(adminWSRaw, &adminWS)
+	if adminWS.Total != 2 {
+		t.Fatalf("expected admin GET /v1/workspaces total=2, got %s", string(adminWSRaw))
+	}
+
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/devboxes?workspace=ws-other", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz query ws-other devboxes = %d, want 403", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/resourcepools", map[string]any{"name": "rogue"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz POST /v1/resourcepools = %d, want 403", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodDelete, "/v1/workspaces/ws-a", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz DELETE /v1/workspaces/ws-a = %d, want 403", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/sts/token", map[string]any{"workspace": "ws-other"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz POST /v1/sts/token ws-other = %d, want 403", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/apply", map[string]any{"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: x\n  namespace: ws-other\n"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz POST /v1/apply ws-other = %d, want 403", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/apply", map[string]any{"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: ResourcePool\nmetadata:\n  name: rogue\n"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz POST /v1/apply ResourcePool = %d, want 403", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/apply", map[string]any{"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: Queue\nmetadata:\n  name: rogue-q\n  namespace: ws-a\n"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz POST /v1/apply Queue = %d, want 403", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/workspaces/ws-a/../ws-other/devboxes", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusBadRequest {
+		t.Fatalf("wutz traversal GET /v1/workspaces/ws-a/../ws-other/devboxes = %d, want 400", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/resourcepools/vip-other", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz GET /v1/resourcepools/vip-other = %d, want 403", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodGet, "/v1/resourcepools/vip-other", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusOK {
+		t.Fatalf("admin GET /v1/resourcepools/vip-other = %d, want 200", cCode)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/sts/token", map[string]any{"workspace": "ws-a"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusOK {
+		t.Fatalf("wutz POST /v1/sts/token ws-a = %d, want 200", cCode)
 	}
 }

@@ -21,11 +21,10 @@ import (
 	"testing"
 )
 
-// TestChartRBACCoversImpersonationGroupsAndSpecSync verifies that the Helm chart
-// binds real Kubernetes RBAC rules for kp:platform-admin, kubeport:relay,
-// services/proxy, and InstanceType create/update on the kp-apiserver service
-// account so real clusters match envtest behavior.
-func TestChartRBACCoversImpersonationGroupsAndSpecSync(t *testing.T) {
+// TestChartRBACMinimalLeastPrivilege verifies that the Helm chart keeps operator
+// and kp-apiserver ClusterRoles least-privilege without Kubernetes RBAC role
+// management or user impersonation (multi-tenant RBAC lives in kubeport-cloud).
+func TestChartRBACMinimalLeastPrivilege(t *testing.T) {
 	root := repoRoot(t)
 
 	rbacPath := filepath.Join(root, "charts", "kp-cluster", "templates", "rbac.yaml")
@@ -34,47 +33,42 @@ func TestChartRBACCoversImpersonationGroupsAndSpecSync(t *testing.T) {
 		t.Fatalf("read %s: %v", rbacPath, err)
 	}
 	rbacText := string(rbacRaw)
-	for _, want := range []string{"kp:platform-admin", "kubeport:relay", "services/proxy"} {
-		if !strings.Contains(rbacText, want) {
-			t.Errorf("%s missing required RBAC grant %q", rbacPath, want)
+	for _, forbidden := range []string{"kp:platform-admin", "kubeport:relay", "rbac.authorization.k8s.io", `"escalate"`, `"bind"`} {
+		// Note: "rbac.authorization.k8s.io" appears in ClusterRole/ClusterRoleBinding apiVersion; check rule apiGroups instead.
+		if forbidden == "rbac.authorization.k8s.io" {
+			if strings.Contains(rbacText, `apiGroups: ["rbac.authorization.k8s.io"]`) {
+				t.Errorf("%s must not grant operator writes on rbac.authorization.k8s.io", rbacPath)
+			}
+			continue
+		}
+		if strings.Contains(rbacText, forbidden) {
+			t.Errorf("%s must not contain %q", rbacPath, forbidden)
 		}
 	}
 
-	// Split YAML documents so each ClusterRole can be inspected independently.
+	// Split YAML documents so the operator ClusterRole can be inspected independently.
 	docs := strings.Split(rbacText, "\n---\n")
-	var operatorDoc, platformAdminDoc, relayReaderDoc string
+	var operatorDoc string
 	for _, doc := range docs {
 		if strings.Contains(doc, "kind: ClusterRoleBinding") {
 			continue
 		}
-		switch {
-		case strings.Contains(doc, "kind: ClusterRole\n") && strings.Contains(doc, "-operator\n"):
+		if strings.Contains(doc, "kind: ClusterRole\n") && strings.Contains(doc, "-operator\n") {
 			operatorDoc = doc
-		case strings.Contains(doc, "kind: ClusterRole\n") && strings.Contains(doc, "-platform-admin\n"):
-			platformAdminDoc = doc
-		case strings.Contains(doc, "kind: ClusterRole\n") && strings.Contains(doc, "-relay-cluster-reader\n"):
-			relayReaderDoc = doc
 		}
 	}
-	if operatorDoc == "" || platformAdminDoc == "" || relayReaderDoc == "" {
-		t.Fatalf("expected operator, platform-admin, and relay-cluster-reader ClusterRoles in %s", rbacPath)
+	if operatorDoc == "" {
+		t.Fatalf("expected operator ClusterRole in %s", rbacPath)
 	}
 	for _, forbidden := range []string{`verbs: ["impersonate"]`, "- pods/exec", "- pods/portforward"} {
 		if strings.Contains(operatorDoc, forbidden) {
 			t.Errorf("operator ClusterRole in %s must not contain %q", rbacPath, forbidden)
 		}
 	}
-	for _, want := range []string{`"backendtrafficpolicies"`, `"delete"`, `"patch"`} {
+	for _, want := range []string{`"backendtrafficpolicies"`, `"resourcequotas"`, `"networkpolicies"`} {
 		if !strings.Contains(rbacText, want) {
 			t.Errorf("%s missing expected RBAC permission token %q", rbacPath, want)
 		}
-	}
-	wantProxyRule := "    resources: [\"services/proxy\"]\n    verbs: [\"get\", \"create\", \"update\", \"patch\", \"delete\"]"
-	if !strings.Contains(platformAdminDoc, wantProxyRule) {
-		t.Errorf("platform-admin ClusterRole in %s must allow patch and delete on services/proxy", rbacPath)
-	}
-	if strings.Contains(relayReaderDoc, `apiGroups: ["gateway.scclabs.dev"]`) {
-		t.Errorf("relay-cluster-reader ClusterRole in %s must not grant direct cluster reads on gateway.scclabs.dev resources", rbacPath)
 	}
 
 	apiPath := filepath.Join(root, "charts", "kp-cluster", "templates", "apiserver.yaml")
@@ -83,12 +77,15 @@ func TestChartRBACCoversImpersonationGroupsAndSpecSync(t *testing.T) {
 		t.Fatalf("read %s: %v", apiPath, err)
 	}
 	apiText := string(apiRaw)
+	if strings.Contains(apiText, `"impersonate"`) {
+		t.Errorf("%s must not grant impersonation verbs", apiPath)
+	}
 	for _, want := range []string{
-		`resources: ["resourcepools", "instancetypes"]`,
-		`resources: ["workspaces"]`,
+		"workspace.scclabs.dev",
+		"devbox.scclabs.dev",
+		`resources: ["pods/exec", "pods/portforward", "pods/attach"]`,
+		`resources: ["services/proxy"]`,
 		`"patch"`,
-		`resources: ["httpgateways", "sshgateways"]`,
-		`resources: ["sharedvolumes"]`,
 	} {
 		if !strings.Contains(apiText, want) {
 			t.Errorf("%s missing required RBAC permission token %q", apiPath, want)

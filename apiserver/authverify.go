@@ -89,31 +89,14 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.Unauthenticated(err.Error(), "supply a valid API key, trusted JWT, or STS JWT"))
 		return
 	}
-	if reqWS == "" {
-		reqWS = resolveWorkspace(p, "")
-	}
-	if !p.IsPlatformAdmin() && reqWS == "" {
-		writeErr(w, api.Forbidden("workspace scope is required", "supply ?workspace=<ws> or a single-workspace credential"))
-		return
-	}
-	if reqWS != "" {
-		if err := p.Authorize(reqWS); err != nil {
-			writeErr(w, api.Forbidden(err.Error(), "caller is not authorized for workspace "+reqWS))
-			return
-		}
-	}
-	role := "user"
-	if p.IsPlatformAdmin() {
-		role = "platform_admin"
-	}
 	w.Header().Set("X-Kubeport-User", p.QualifiedUser())
+	// Always explicitly set (or clear) X-Kubeport-Workspace so an upstream edge proxy
+	// overwrites any client-spoofed header when no workspace was authenticated.
 	w.Header().Set("X-Kubeport-Workspace", reqWS)
-	w.Header().Set("X-Kubeport-Role", role)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"kind":          "credential",
 		"user":          p.QualifiedUser(),
 		"workspace":     reqWS,
-		"role":          role,
 	})
 }

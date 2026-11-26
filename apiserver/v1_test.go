@@ -30,7 +30,7 @@ import (
 func TestV1JWKSEndpointIsPublicAndMatchesSTSIssuer(t *testing.T) {
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "bob", KeyID: "west", Workspaces: []string{"ws-a"}}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "west"}, Hash: identity.HashToken(westSecret)},
 	})
 	s := newStandaloneTestServer(t, "http://127.0.0.1:1", func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
@@ -64,14 +64,10 @@ func TestV1JWKSEndpointIsPublicAndMatchesSTSIssuer(t *testing.T) {
 		t.Fatalf("unauthenticated STS status = %d, want 401", st)
 	}
 
-	// 3. Unknown cluster (404) or out-of-scope workspace (403) is rejected.
+	// 3. Unknown cluster (404) is rejected.
 	st, _ = postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{"cluster": "az2", "workspace": "ws-a"})
 	if st != http.StatusNotFound {
 		t.Fatalf("unknown cluster STS status = %d, want 404", st)
-	}
-	st, _ = postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{"cluster": "gpu-bj-1", "workspace": "ws-b"})
-	if st != http.StatusForbidden {
-		t.Fatalf("out-of-scope workspace STS status = %d, want 403", st)
 	}
 
 	// 4. In-scope request returns a signed Ed25519 JWT verifiable by the issuer.
@@ -172,23 +168,20 @@ func TestV1IdempotencyMiddlewareReplayAndConflict(t *testing.T) {
 	}
 }
 
-func TestSTSMultiScopeAndAutoPin(t *testing.T) {
+func TestSTSMultiScope(t *testing.T) {
 	multiSecret := "secret-multi"
-	singleSecret := "secret-single"
 	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "multi", KeyID: "m1", Workspaces: []string{"ws-a", "ws-b"}}, Hash: identity.HashToken(multiSecret)},
-		{Principal: identity.Principal{User: "single", KeyID: "s1", Workspaces: []string{"ws-a"}}, Hash: identity.HashToken(singleSecret)},
+		{Principal: identity.Principal{User: "multi", KeyID: "m1"}, Hash: identity.HashToken(multiSecret)},
 	})
 	s := newStandaloneTestServer(t, "http://127.0.0.1:1", func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	if st, body := postJSONStatus(t, srv, "/v1/sts/token", multiSecret, map[string]any{}); st != http.StatusBadRequest || !strings.Contains(string(body), "WORKSPACE_REQUIRED") {
-		t.Fatalf("multi-workspace without workspace: status=%d body=%s", st, body)
-	}
-
-	st, body := postJSONStatus(t, srv, "/v1/sts/token", singleSecret, map[string]any{})
+	st, body := postJSONStatus(t, srv, "/v1/sts/token", multiSecret, map[string]any{
+		"workspace": "ws-a",
+		"scope":     "ssh:connect infer:read",
+	})
 	if st != http.StatusOK {
-		t.Fatalf("single-scope auto-pin: status=%d body=%s", st, body)
+		t.Fatalf("STS mint: status=%d body=%s", st, body)
 	}
 	var tokResp sts.TokenResponse
 	if err := json.Unmarshal(body, &tokResp); err != nil {
@@ -199,7 +192,7 @@ func TestSTSMultiScopeAndAutoPin(t *testing.T) {
 		t.Fatalf("verify STS token: %v", err)
 	}
 	if claims.Cluster != "gpu-bj-1" || claims.Workspace != "ws-a" {
-		t.Fatalf("auto-pinned claims = (%q,%q), want (gpu-bj-1,ws-a)", claims.Cluster, claims.Workspace)
+		t.Fatalf("claims = (%q,%q), want (gpu-bj-1,ws-a)", claims.Cluster, claims.Workspace)
 	}
 }
 
@@ -219,7 +212,7 @@ func TestApplyNamespaceIsolationAndBareJSON(t *testing.T) {
 	t.Cleanup(apiSrv.Close)
 
 	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "bob", KeyID: "ws", Workspaces: []string{"team-a"}}, Hash: identity.HashToken(westSecret)},
+		{Principal: identity.Principal{User: "bob", KeyID: "ws"}, Hash: identity.HashToken(westSecret)},
 	})
 	s := newStandaloneTestServer(t, apiSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
@@ -236,8 +229,8 @@ func TestApplyNamespaceIsolationAndBareJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("cross-workspace apply status = %d, want 403", resp.StatusCode)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cross-workspace apply status = %d, want 400", resp.StatusCode)
 	}
 
 	req2, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/apply",

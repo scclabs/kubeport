@@ -12,15 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package identity turns an inbound kp-apiserver request into the Kubernetes
-// identity the Kubernetes API server should evaluate RBAC against.
-//
-// kp-apiserver is a relay, never an identity provider: it authenticates the
-// caller with an API key or OIDC/session token, then impersonates a *narrow*
-// identity whose username encodes the caller and whose groups encode the
-// tenant. That split lets one API server service account proxy requests while
-// Kubernetes RBAC still applies — kp-apiserver cannot widen a caller's rights
-// because Kubernetes RBAC decides.
+// Package identity resolves inbound kp-apiserver credentials (cluster API keys,
+// delegated JWTs, or anonymous dev mode) into a caller Principal for logging, STS
+// subject attribution, and metadata annotations.
 package identity
 
 import (
@@ -28,98 +22,19 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
 
 	"sigs.k8s.io/yaml"
 )
 
-// Well-known group names kp-apiserver always impersonates.
-const (
-	// GroupRelay marks kp-apiserver as the requester so an audit rule can be
-	// written that is stricter than the default.
-	GroupRelay = "kubeport:relay"
-	// GroupAnonymous is assigned when keys are configured but none matched.
-	GroupAnonymous = "system:unauthenticated"
-)
-
-// reservedGroupsPrefix is the prefix Kubernetes itself uses for the groups it
-// assigns: system:masters (cluster-admin by virtue of a built-in binding),
-// system:authenticated, system:serviceaccounts, system:nodes. A principal's
-// Groups come from an operator-written key file or an OIDC claim, and both are
-// external input; relaying one of these verbatim would hand the caller a
-// built-in cluster-admin binding that no tenant RBAC ever intended, so they are
-// dropped before impersonation.
-const (
-	reservedGroupsPrefix         = "system:"
-	reservedWorkspaceGroupPrefix = "kp:workspace:"
-)
-
-// relayableGroups keeps the caller's own groups and drops the ones Kubernetes
-// or KubePort tenant isolation reserves.
-//
-// This is the producer-side fix rather than an RBAC one: the cluster
-// ClusterRole must grant impersonate on groups for the tenant group
-// kp-apiserver derives, so narrowing the server's grant would break every
-// tenant. The escalation is closed where the group list is built instead.
-func relayableGroups(in []string) []string {
-	out := make([]string, 0, len(in))
-	for _, g := range in {
-		if strings.HasPrefix(g, reservedGroupsPrefix) || strings.HasPrefix(g, reservedWorkspaceGroupPrefix) {
-			continue
-		}
-		out = append(out, g)
-	}
-	return out
-}
-
 // Principal is one authenticated caller.
 type Principal struct {
-	// User is the identity a human sees, e.g. "alice@corp". For() qualifies it
-	// with KeyID so two tenants' identically-named humans cannot collide in
-	// audit logs or RoleBindings.
+	// User is the caller identifier, e.g. "alice@corp".
 	User string `json:"user" yaml:"user"`
-	// KeyID is the control-plane grouping a user belongs to, e.g. "acme".
-	// It is what makes the impersonated username unique across workspaces.
+	// KeyID is an optional key tenant/group tag qualified onto User in
+	// QualifiedUser() when User does not already carry "@".
 	KeyID string `json:"keyID,omitempty" yaml:"keyID,omitempty"`
-	// Groups are extra groups the caller belongs to, in addition to the
-	// workspace group kp-apiserver derives from the workspace it targets.
-	Groups []string `json:"groups,omitempty" yaml:"groups,omitempty"`
-	// Workspaces restricts which workspaces the key may act for. Empty means
-	// every workspace: a platform-admin key.
-	Workspaces []string `json:"workspaces,omitempty" yaml:"workspaces,omitempty"`
-}
-
-const (
-	// GroupPlatformAdmin marks a cluster-wide platform administrator.
-	GroupPlatformAdmin = "kp:platform-admin"
-	// GroupUser marks an explicit non-admin user so a regular user with zero
-	// assigned workspaces is never misclassified as an unrestricted platform admin.
-	GroupUser = "kp:user"
-)
-
-// IsPlatformAdmin reports whether the principal holds unrestricted platform-level
-// administrative authority (explicitly via kp:platform-admin, or an unscoped
-// administrative key with no workspace restriction and no kp:user marker).
-func (p *Principal) IsPlatformAdmin() bool {
-	if p == nil {
-		return false
-	}
-	isExplicitUser := false
-	for _, g := range p.Groups {
-		if g == GroupPlatformAdmin {
-			return true
-		}
-		if g == GroupUser {
-			isExplicitUser = true
-		}
-	}
-	if isExplicitUser {
-		return false
-	}
-	return len(p.Workspaces) == 0
 }
 
 // Key is one stored API key. Only a hashed form is ever compared; the plain
@@ -130,19 +45,16 @@ type Key struct {
 	Hash string `json:"hash" yaml:"hash"`
 }
 
-// Store validates bearer tokens.
+// Store validates cluster-level bearer API keys.
 type Store struct {
 	keys []Key
-	// Anonymous allows requests without a token, which is only safe for an
-	// API server on a private network.
+	// Anonymous allows requests without a token, which is only safe for a
+	// loopback or private-network API server.
 	Anonymous bool
 }
 
 // ErrUnauthenticated is returned when no key matches.
 var ErrUnauthenticated = errors.New("identity: invalid or missing API key")
-
-// ErrForbidden is returned when a key may not act for a tenant or cluster.
-var ErrForbidden = errors.New("identity: credential is not authorized for this target")
 
 // NewStore validates the key list once at startup.
 //
@@ -183,7 +95,7 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 	}
 	if token == "" {
 		if s.Anonymous {
-			return &Principal{User: "anonymous", Groups: []string{GroupAnonymous, GroupUser}}, nil
+			return &Principal{User: "anonymous"}, nil
 		}
 		return nil, ErrUnauthenticated
 	}
@@ -198,95 +110,20 @@ func (s *Store) Authenticate(token string) (*Principal, error) {
 	return nil, ErrUnauthenticated
 }
 
-// Authorize checks that the principal may act for the given workspace.
-// Empty workspace means the request does not name one.
-func (p *Principal) Authorize(workspace string) error {
-	if workspace == "" || p.IsPlatformAdmin() {
-		return nil
-	}
-	if len(p.Workspaces) == 0 || !allows(p.Workspaces, workspace) {
-		return ErrForbidden
-	}
-	return nil
-}
-
-func allows(list []string, value string) bool {
-	if len(list) == 0 {
-		return true
-	}
-	for _, item := range list {
-		if item == value || item == "*" {
-			return true
-		}
-	}
-	return false
-}
-
 // HashToken returns the hex SHA-256 of a secret, the only form ever stored.
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 
-// Impersonation is the Kubernetes identity kp-apiserver presents to Kubernetes.
-type Impersonation struct {
-	User   string
-	Groups []string
-}
-
-// Headers renders the identity as Kubernetes impersonation headers.
-//
-// User and group are encoded with the API server's own escaping so a caller
-// cannot smuggle a comma or newline into the header and add a group.
-func (i Impersonation) Headers() http.Header {
-	h := http.Header{}
-	h.Set(ImpersonateUserHeader, url.PathEscape(i.User))
-	for _, g := range i.Groups {
-		h.Add(ImpersonateGroupHeader, url.PathEscape(g))
-	}
-	return h
-}
-
-// Kubernetes impersonation header names. They are redeclared rather than
-// imported so pkg/identity stays usable outside a Kubernetes client process.
-const (
-	ImpersonateUserHeader  = "Impersonate-User"
-	ImpersonateGroupHeader = "Impersonate-Group"
-)
-
-// QualifiedUser is the caller's own login, "{user}@{tenant}".
-//
-// It is the name a WorkspaceMember carries, so it is what attributes a
-// registered SSH key or an audit record to a person. It is derived exactly as
-// For derives the impersonated user, so the two can never disagree.
+// QualifiedUser renders the caller's formatted identifier, "{user}@{keyID}".
 func (p *Principal) QualifiedUser() string {
-	user := p.User
-	if user == "" {
-		user = "anonymous"
+	if p == nil || p.User == "" {
+		return "anonymous"
 	}
+	user := p.User
 	if p.KeyID != "" && !strings.Contains(user, "@") {
 		user += "@" + p.KeyID
 	}
 	return user
-}
-
-// For builds the impersonation identity for a caller acting on a workspace.
-//
-// The tenant group is derived here, server-side, from the workspace the
-// caller asked for — never from a caller-supplied group list. A key that is
-// scoped to specific workspaces is re-checked at the same moment.
-func (p *Principal) For(workspace string) (Impersonation, error) {
-	if err := p.Authorize(workspace); err != nil {
-		return Impersonation{}, err
-	}
-	// "{user}@{tenant}" is the workspace member's own login, which is the name
-	// the tenant RoleBinding binds. Changing it here would make every scoped
-	// request fail Kubernetes RBAC.
-	user := p.QualifiedUser()
-	groups := []string{GroupRelay}
-	groups = append(groups, relayableGroups(p.Groups)...)
-	if workspace != "" {
-		groups = append(groups, "kp:workspace:"+workspace)
-	}
-	return Impersonation{User: user, Groups: groups}, nil
 }

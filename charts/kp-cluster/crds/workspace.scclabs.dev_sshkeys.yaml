@@ -33,13 +33,10 @@ spec:
       openAPIV3Schema:
         description: |-
           SSHKey is a user's public key registered once via kp-apiserver and injected into
-          every workload the user creates in the workspace, without re-uploading it.
+          workloads running in the workspace, without re-uploading it.
 
-          It lives in the workspace group so it shares the tenant's authorization
-          model: the key belongs to a Workspace and its owner names the member
-          (a WorkspaceMember.Name, e.g. "alice@acme"). The workspace module merges
-          every key whose owner is a member into the tenant's authorized_keys secret,
-          which is the same artifact DevBox already mounts.
+          The workspace module aggregates all SSHKey objects in the workspace's
+          namespace into the tenant's authorized_keys secret, which DevBox already mounts.
         properties:
           apiVersion:
             description: |-
@@ -65,8 +62,7 @@ spec:
                 description: Comment is the optional trailing comment, kept for display.
                 type: string
               owner:
-                description: Owner is the WorkspaceMember.Name that owns the key,
-                  e.g. "alice@acme".
+                description: Owner identifies the user or key owner label, e.g. "alice@acme".
                 type: string
               publicKey:
                 description: PublicKey is one authorized_keys line, e.g. "ssh-ed25519

@@ -17,8 +17,6 @@ package apiserver
 import (
 	"context"
 	"fmt"
-	"slices"
-	"strings"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -26,36 +24,26 @@ import (
 	"github.com/scclabs/kubeport/pkg/identity"
 )
 
-// scoped is one caller's authorized handle on the cluster.
-//
-// It is built per request rather than cached: impersonation is part of the
-// client, so a shared client would let one caller's identity leak into the
-// next caller's request. The underlying transport still pools connections, so
-// rebuilding the client per request is cheap.
+// scoped is a direct handle onto the cluster served by kp-apiserver.
 type scoped struct {
 	cluster string
 	dyn     dynamic.Interface
 	cfg     *rest.Config
 }
 
-// scope resolves the caller's identity for a cluster and builds a client that
-// presents it.
-func (s *Server) scope(ctx context.Context, p *identity.Principal, cluster, workspace string) (*scoped, error) {
-	im, err := p.For(workspace)
-	if err != nil {
-		return nil, err
-	}
+// scope resolves the target cluster and builds a dynamic client using
+// kp-apiserver's own service-account configuration (without impersonation).
+func (s *Server) scope(ctx context.Context, cluster string) (*scoped, error) {
 	rm, err := s.dial(ctx, cluster)
 	if err != nil {
 		return nil, err
 	}
 	cfg := rest.CopyConfig(rm.config)
-	cfg.Impersonate = rest.ImpersonationConfig{
-		UserName: wellKnownUID(p, workspace),
-		Groups:   impersonationGroups(p, im),
-	}
 	cfg.UserAgent = "kp-apiserver"
 
+	if s.localDyn != nil {
+		return &scoped{cluster: cluster, dyn: s.localDyn, cfg: cfg}, nil
+	}
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("apiserver: build client for %s: %w", cluster, err)
@@ -63,37 +51,10 @@ func (s *Server) scope(ctx context.Context, p *identity.Principal, cluster, work
 	return &scoped{cluster: cluster, dyn: dyn, cfg: cfg}, nil
 }
 
-func impersonationGroups(p *identity.Principal, im identity.Impersonation) []string {
-	groups := append([]string(nil), im.Groups...)
-	if p != nil && p.IsPlatformAdmin() && !slices.Contains(groups, identity.GroupPlatformAdmin) {
-		groups = append(groups, identity.GroupPlatformAdmin)
-	}
-	return groups
-}
-
-// wellKnownUID renders the impersonated username.
-//
-// It must equal the WorkspaceMember.Name the tenant RoleBinding binds
-// (wellknown.ImpersonationUser), or the cluster's authorizer finds no subject
-// and every scoped request is 403. Members are named "{user}@{tenant}", so a
-// key whose principal is already a global login is used verbatim; anything
-// else is completed with the key's tenant.
-//
-// Kubernetes usernames have no escaping, so the value is restricted to a safe
-// alphabet: a caller's own string is never trusted to be a valid username.
-func wellKnownUID(p *identity.Principal, workspace string) string {
-	user := sanitizeIdentity(p.User)
-	if strings.Contains(user, "@") {
-		return user
-	}
-	tenant := sanitizeIdentity(p.KeyID)
-	if tenant == "" {
-		tenant = sanitizeIdentity(workspace)
-	}
-	if tenant == "" {
-		return user
-	}
-	return user + "@" + tenant
+// callerActor formats the authenticated caller identifier for audit
+// annotations (such as metadata.annotations["kubeport.scclabs.dev/created-by"]).
+func callerActor(p *identity.Principal) string {
+	return sanitizeIdentity(p.QualifiedUser())
 }
 
 func sanitizeIdentity(s string) string {

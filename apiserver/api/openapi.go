@@ -95,7 +95,7 @@ func Build() map[string]any {
 				"Canonical Google AIP list endpoint for "+k.Kind+" ("+scopeLabel+", "+k.Group+"/"+k.Version+"). Defaults to view=summary; pass view=full for complete CRD status and spec payloads, plus kubectl-style labelSelector filtering.",
 				v1ListParams, map[string]any{"200": jsonResponse("A page of objects.", listSchema)}),
 			"post": operationWithDesc(k.Kind, "v1 create "+k.Plural, "Create one "+k.Kind+" via the canonical /v1 REST API. Honors Idempotency-Key (24h replay/conflict).",
-				"Canonical Google AIP create endpoint for "+k.Kind+". Validates workspace authorization, impersonates caller RBAC, accepts full CRD manifests or flat JSON shorthands, and honors Idempotency-Key (returns 409 IDEMPOTENCY_CONFLICT if the same key is reused with a different payload).",
+				"Canonical Google AIP create endpoint for "+k.Kind+". Validates physical workspace isolation bounds, accepts full CRD manifests or flat JSON shorthands, and honors Idempotency-Key (returns 409 IDEMPOTENCY_CONFLICT if the same key is reused with a different payload).",
 				v1PostParams,
 				map[string]any{
 					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
@@ -233,8 +233,8 @@ func Build() map[string]any {
 			"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: demo-box\n  namespace: default\nspec:\n  image: registry.example.com/kubeport/base:latest\n",
 		},
 	}
-	applyOp := operationWithDesc("System", "server-side apply", "Server-side apply one YAML or JSON resource manifest as the caller's impersonated identity.",
-		"Strips status and server-managed metadata fields, enforces workspace & admin RBAC guards, and submits a Kubernetes Server-Side Apply patch (also accepts raw YAML/JSON body directly).",
+	applyOp := operationWithDesc("System", "server-side apply", "Server-side apply one YAML or JSON resource manifest.",
+		"Strips status and server-managed metadata fields, enforces workspace spec binding and pool/volume physical isolation, and submits a Kubernetes Server-Side Apply patch (also accepts raw YAML/JSON body directly).",
 		[]any{queryParam("workspace", "optional workspace override"), idempotencyKeyParam()},
 		map[string]any{
 			"200": jsonResponse("Apply result (created or configured).", map[string]any{"type": "object"}),
@@ -343,12 +343,12 @@ func Build() map[string]any {
 	}
 	paths["/v1/inventory"] = map[string]any{
 		"get": operationWithDesc("System", "v1 startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.",
-			"Reads the SharedInformer inventory cache (InstanceType + ResourcePool) to report real discrete startable instance slots per flavor. Respects workspace pool reservations for non-admins.",
+			"Reads the SharedInformer inventory cache (InstanceType + ResourcePool) to report real discrete startable instance slots per flavor.",
 			nil, map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"$ref": "#/components/schemas/Inventory"})}),
 	}
 	paths["/v1/whoami"] = map[string]any{
-		"get": operationWithDesc("Identity", "v1 who am I", "The caller's server-side identity.",
-			"Resolves the caller's bearer token and Workspace membership into the exact principal, groups, platformAdmin flag, and per-workspace roles used for Kubernetes impersonation.",
+		"get": operationWithDesc("Identity", "v1 who am I", "The caller's authenticated identity.",
+			"Resolves the caller's bearer token into its user, optional keyID, and formatted principal.",
 			nil, map[string]any{"200": jsonResponse("The principal.", map[string]any{"$ref": "#/components/schemas/Principal"})}),
 	}
 
@@ -357,7 +357,7 @@ func Build() map[string]any {
 		map[string]any{"name": "Auth", "description": "Edge ext-authz verification for API keys, trusted delegated JWTs, and STS JWTs.", "x-scope": "Platform"},
 		map[string]any{"name": "Volumes", "description": "File operations proxied to per-workspace kp-fileagent.", "x-scope": "Platform"},
 		map[string]any{"name": "Metering", "description": "Physical usage metering outbox and exact-decimal aggregations.", "x-scope": "Platform"},
-		map[string]any{"name": "Identity", "description": "Caller principal, RBAC groups, and workspace role resolution (/whoami).", "x-scope": "Platform"},
+		map[string]any{"name": "Identity", "description": "Caller principal resolution (/whoami).", "x-scope": "Platform"},
 		map[string]any{"name": "STS", "description": "Short-lived Ed25519 data-plane tokens and public RFC 8037 JWKS.", "x-scope": "Platform"},
 	)
 	sort.Slice(tags, func(i, j int) bool {
@@ -548,7 +548,7 @@ func kindActionDescription(kind string) string {
 	case "SSHGateway", "HTTPGateway", "GatewayRoute", "SSHRoute", "NetworkAccessPolicy":
 		return base + " Supports :enable and :disable."
 	default:
-		return base + " Standard actions apply a declarative spec merge patch under the caller's RBAC identity."
+		return base + " Standard actions apply a declarative spec merge patch against the cluster resource."
 	}
 }
 
@@ -627,13 +627,9 @@ func componentSchemas() map[string]any {
 		"Principal": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"principal":      map[string]any{"type": "string", "description": "user@org, the impersonated identity"},
-				"user":           map[string]any{"type": "string"},
-				"keyID":          map[string]any{"type": "string"},
-				"platformAdmin":  map[string]any{"type": "boolean"},
-				"groups":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"workspaces":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"workspaceRoles": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "effective member roles keyed by workspace name"},
+				"principal": map[string]any{"type": "string", "description": "formatted caller identifier (user or user@keyID)"},
+				"user":      map[string]any{"type": "string"},
+				"keyID":     map[string]any{"type": "string"},
 			},
 		},
 		"SystemOverview": map[string]any{

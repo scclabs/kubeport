@@ -107,8 +107,8 @@ type Server struct {
 	sts  *sts.Issuer
 	idem *idempotencyCache
 
-	// localCfg is the cloned base REST config; every user request layers
-	// Impersonate-User/Group on top of a copy.
+	// localCfg is the cloned base REST config used directly by kp-apiserver's
+	// own service account (no per-user Kubernetes impersonation).
 	localCfg *rest.Config
 	// localDyn overrides the dynamic client built from localCfg. Tests use it
 	// to point the non-impersonated control-plane reads and writes at a fake.
@@ -201,17 +201,12 @@ func authPrincipalFromContext(ctx context.Context) (*identity.Principal, bool) {
 	return p, ok && p != nil
 }
 
-// authenticate resolves the caller's principal from the Authorization header,
-// enriching workspace membership from live Workspace.spec.members.
+// authenticate resolves the caller's principal from the Authorization header.
 func (s *Server) authenticate(r *http.Request) (*identity.Principal, error) {
 	if cached, ok := authPrincipalFromContext(r.Context()); ok {
 		return cached, nil
 	}
-	p, err := s.keys.Authenticate(r)
-	if err != nil {
-		return nil, err
-	}
-	return s.enrichPrincipalWorkspaces(r.Context(), p), nil
+	return s.keys.Authenticate(r)
 }
 
 // Start launches the REST API server and inventory cache, blocking until ctx is cancelled.

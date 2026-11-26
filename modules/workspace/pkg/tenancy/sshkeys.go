@@ -131,27 +131,14 @@ func Fingerprint(blob []byte) string {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
-// KeyLines returns the validated, canonical authorized_keys lines for a workspace:
-// every member's inline keys plus every registered SSHKey whose owner is a member.
+// KeyLines returns the validated, canonical authorized_keys lines for a workspace
+// from all registered SSHKey objects in its namespace.
 //
-// Invalid, weak, or option-bearing keys are dropped before reaching authorized_keys,
-// and removing a member revokes their SSH access at the next reconcile.
-func KeyLines(ws *workspacev1alpha1.Workspace, keys []workspacev1alpha1.SSHKey) []string {
-	members := map[string]bool{}
+// Invalid, weak, or option-bearing keys are dropped before reaching authorized_keys.
+func KeyLines(_ *workspacev1alpha1.Workspace, keys []workspacev1alpha1.SSHKey) []string {
 	var out []string
-	for _, m := range ws.Spec.Members {
-		members[m.Name] = true
-		for _, k := range m.SSHPublicKeys {
-			if norm, err := NormalizeAuthorizedKey(k); err == nil {
-				out = append(out, norm)
-			}
-		}
-	}
 	for i := range keys {
 		k := &keys[i]
-		if !members[k.Spec.Owner] {
-			continue
-		}
 		if norm, err := NormalizeAuthorizedKey(k.Spec.PublicKey); err == nil {
 			out = append(out, norm)
 		}

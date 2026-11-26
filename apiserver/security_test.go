@@ -27,40 +27,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/scclabs/kubeport/apiserver/server"
-	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
-
-func TestRegularUserWithZeroWorkspacesIsNotPlatformAdmin(t *testing.T) {
-	k8sSrv, _ := newFakeLocalAPIServer(t)
-	unassignedSecret := "kp_sk_unassigned_regular_user_01"
-	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "unassigned", KeyID: "u1", Groups: []string{identity.GroupUser}}, Hash: identity.HashToken(unassignedSecret)},
-	})
-	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
-	srv := newTestHTTPServer(t, s)
-
-	// Must NOT be classified as platformAdmin.
-	var who struct {
-		PlatformAdmin bool `json:"platformAdmin"`
-	}
-	getJSON(t, srv, "/v1/whoami", unassignedSecret, &who)
-	if who.PlatformAdmin {
-		t.Fatal("regular user with zero workspaces must NEVER be classified as platformAdmin")
-	}
-
-	// Must be rejected when targeting a workspace they do not belong to, and must require workspace for namespaced/metering queries.
-	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", unassignedSecret); st != http.StatusForbidden {
-		t.Fatalf("GET /v1/workspaces/team-a/devboxes as unassigned user = %d, want 403", st)
-	}
-	if st, body := getStatus(t, srv, "/v1/devboxes", unassignedSecret); st != http.StatusBadRequest {
-		t.Fatalf("GET /v1/devboxes without workspace as unassigned user = %d %s, want 400", st, body)
-	}
-	if st, body := getStatus(t, srv, "/v1/metering", unassignedSecret); st != http.StatusBadRequest {
-		t.Fatalf("GET /v1/metering without workspace as unassigned user = %d %s, want 400", st, body)
-	}
-}
 
 func TestIdempotencyCacheEnforcesBounds(t *testing.T) {
 	c := newIdempotencyCache()
@@ -123,40 +91,46 @@ func TestProxyVolumeFileRejectsWorkspacePathTraversal(t *testing.T) {
 	}
 }
 
-func TestSanitizeWorkspaceUpdatePreservesProtectedMetadata(t *testing.T) {
-	existing := &unstructured.Unstructured{
+func TestSanitizeAndBindManifestStripsServerFields(t *testing.T) {
+	obj := &unstructured.Unstructured{
 		Object: map[string]any{
-			"apiVersion": "workspace.scclabs.dev/v1alpha1",
-			"kind":       "Workspace",
+			"apiVersion": "devbox.scclabs.dev/v1alpha1",
+			"kind":       "DevBox",
 			"metadata": map[string]any{
-				"name":       "team-a",
-				"labels":     map[string]any{"kubeport.scclabs.dev/managed": "true"},
-				"finalizers": []any{"workspace.scclabs.dev/finalizer"},
+				"name":              "box-1",
+				"namespace":         "team-a",
+				"uid":               "u-1",
+				"generation":        int64(3),
+				"resourceVersion":   "42",
+				"creationTimestamp": "2026-01-01T00:00:00Z",
+				"finalizers":        []any{"devbox.scclabs.dev/finalizer"},
 			},
 			"spec": map[string]any{
-				"displayName": "Team A",
-				"members":     []any{map[string]any{"name": "owner-user", "role": "owner"}},
+				"image": "ubuntu:24.04",
 			},
+			"status": map[string]any{"phase": "Running"},
 		},
 	}
-	existing.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "n1", UID: "u1"}})
+	obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "n1", UID: "u1"}})
 
-	incoming := existing.DeepCopy()
-	incoming.SetLabels(map[string]string{"forged": "yes"})
-	incoming.SetFinalizers(nil)
-	incoming.SetOwnerReferences(nil)
+	k, err := kinds.LookupKind("DevBox")
+	if err != nil {
+		t.Fatalf("DevBox kind lookup: %v", err)
+	}
+	if err := sanitizeAndBindManifest(obj, &k, "team-a", true); err != nil {
+		t.Fatalf("sanitizeAndBindManifest: %v", err)
+	}
+	if _, hasStatus := obj.Object["status"]; hasStatus {
+		t.Fatalf("expected status stripped: %+v", obj.Object["status"])
+	}
+	if len(obj.GetFinalizers()) != 0 || len(obj.GetOwnerReferences()) != 0 || obj.GetUID() != "" {
+		t.Fatalf("expected owner/server metadata stripped: %+v", obj.Object["metadata"])
+	}
 
-	if err := sanitizeWorkspaceUpdateForAdmin(existing, incoming, "owner"); err != nil {
-		t.Fatalf("sanitizeWorkspaceUpdateForAdmin: %v", err)
-	}
-	if incoming.GetLabels()["kubeport.scclabs.dev/managed"] != "true" || incoming.GetLabels()["forged"] != "" {
-		t.Fatalf("labels not preserved: %+v", incoming.GetLabels())
-	}
-	if len(incoming.GetFinalizers()) != 1 || incoming.GetFinalizers()[0] != "workspace.scclabs.dev/finalizer" {
-		t.Fatalf("finalizers not preserved: %+v", incoming.GetFinalizers())
-	}
-	if len(incoming.GetOwnerReferences()) != 1 {
-		t.Fatalf("ownerReferences not preserved: %+v", incoming.GetOwnerReferences())
+	mismatch := obj.DeepCopy()
+	mismatch.Object["spec"] = map[string]any{"workspace": "team-b", "image": "ubuntu:24.04"}
+	if err := sanitizeAndBindManifest(mismatch, &k, "team-a", true); err == nil {
+		t.Fatal("expected spec.workspace mismatch error")
 	}
 }
 
@@ -190,96 +164,6 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 	}
 }
 
-func TestResourcePoolAdminMutationAndTenantViewIsolation(t *testing.T) {
-	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/version":
-			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"WorkspaceList","items":[]}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/resourcepools":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePoolList","items":[` +
-				`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"elastic-h800"},"spec":{"displayName":"Elastic H800","billingMode":"elastic"}},` +
-				`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"vip-team-a"},"spec":{"displayName":"Team A Dedicated","billingMode":"subscription","reservedForWorkspaces":["team-a"]}},` +
-				`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"vip-team-b"},"spec":{"displayName":"Team B Dedicated","billingMode":"subscription","reservedForWorkspaces":["team-b"]}}` +
-				`]}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/resourcepools/elastic-h800":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"elastic-h800"},"spec":{"displayName":"Elastic H800","billingMode":"elastic"}}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/resourcepools/vip-team-a":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"vip-team-a"},"spec":{"displayName":"Team A Dedicated","reservedForWorkspaces":["team-a"]}}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/resourcepools/vip-team-b":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"ResourcePool","metadata":{"name":"vip-team-b"},"spec":{"displayName":"Team B Dedicated","reservedForWorkspaces":["team-b"]}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer k8sSrv.Close()
-
-	s := newStandaloneTestServer(t, k8sSrv.URL) // testSecret = alice (platform admin), westSecret = bob (team-a)
-	srv := newTestHTTPServer(t, s)
-
-	// 1. Non-admin cannot create, delete, or apply ResourcePools.
-	if st, _ := postJSONStatus(t, srv, "/v1/resourcepools", westSecret, map[string]any{
-		"name":        "rogue-pool",
-		"displayName": "Rogue",
-	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /v1/resourcepools = %d, want 403", st)
-	}
-	delReq, _ := http.NewRequestWithContext(t.Context(), http.MethodDelete, srv.URL+"/v1/resourcepools/vip-team-a", http.NoBody)
-	delReq.Header.Set("Authorization", "Bearer "+westSecret)
-	delResp, err := http.DefaultClient.Do(delReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = delResp.Body.Close()
-	if delResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("non-admin DELETE /v1/resourcepools = %d, want 403", delResp.StatusCode)
-	}
-	if st, _ := postJSONStatus(t, srv, "/v1/apply", westSecret, map[string]any{
-		"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: ResourcePool\nmetadata:\n  name: rogue-apply\nspec:\n  displayName: Rogue\n",
-	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /v1/apply ResourcePool = %d, want 403", st)
-	}
-
-	// 2. Non-admin list sees shared elastic-h800 and own vip-team-a, never vip-team-b.
-	var bobList struct {
-		Items []struct {
-			Name string `json:"name"`
-		} `json:"items"`
-		Total int `json:"total"`
-	}
-	getJSON(t, srv, "/v1/resourcepools", westSecret, &bobList)
-	if bobList.Total != 2 {
-		t.Fatalf("bob resourcepools total = %d (%+v), want 2", bobList.Total, bobList.Items)
-	}
-	for _, it := range bobList.Items {
-		if it.Name == "vip-team-b" {
-			t.Fatalf("bob should not see team-b dedicated pool: %+v", bobList.Items)
-		}
-	}
-
-	// 3. Single GET returns 200 for shared/own pool and 403 for other workspace's dedicated pool.
-	if st, _ := getStatus(t, srv, "/v1/resourcepools/elastic-h800", westSecret); st != http.StatusOK {
-		t.Fatalf("bob GET shared pool = %d, want 200", st)
-	}
-	if st, _ := getStatus(t, srv, "/v1/resourcepools/vip-team-a", westSecret); st != http.StatusOK {
-		t.Fatalf("bob GET own dedicated pool = %d, want 200", st)
-	}
-	if st, _ := getStatus(t, srv, "/v1/resourcepools/vip-team-b", westSecret); st != http.StatusForbidden {
-		t.Fatalf("bob GET other dedicated pool = %d, want 403", st)
-	}
-
-	// 4. Platform admin still sees all 3 pools.
-	var adminList struct {
-		Total int `json:"total"`
-	}
-	getJSON(t, srv, "/v1/resourcepools", testSecret, &adminList)
-	if adminList.Total != 3 {
-		t.Fatalf("admin resourcepools total = %d, want 3", adminList.Total)
-	}
-}
-
 func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 	k8sSrv, _ := newFakeLocalAPIServer(t)
 	s := newStandaloneTestServer(t, k8sSrv.URL) // testSecret = alice (admin), westSecret = bob (team-a)
@@ -308,12 +192,7 @@ func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 		t.Fatalf("missing identity headers: user=%q ws=%q", resp.Header.Get("X-Kubeport-User"), resp.Header.Get("X-Kubeport-Workspace"))
 	}
 
-	// 3. Wrong workspace returns 403.
-	if st, _ := getStatus(t, srv, "/v1/auth/verify?workspace=team-b", westSecret); st != http.StatusForbidden {
-		t.Fatalf("wrong workspace /v1/auth/verify = %d, want 403", st)
-	}
-
-	// 4. Scoped Ed25519 STS JWT succeeds for its workspace and is rejected for another.
+	// 3. Scoped Ed25519 STS JWT succeeds for its workspace and is rejected for another.
 	st, body := postJSONStatus(t, srv, "/v1/sts/token", westSecret, map[string]any{
 		"workspace": "team-a",
 		"scope":     "infer:read",
@@ -334,9 +213,9 @@ func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 		t.Fatalf("STS JWT /v1/auth/verify team-b = %d, want 403", st)
 	}
 
-	// 5. Missing workspace fails closed for multi-workspace/empty STS or clears X-Kubeport-Workspace.
+	// 4. Missing workspace clears X-Kubeport-Workspace header for API keys.
 	if st, _ := getStatus(t, srv, "/v1/auth/verify", testSecret); st != http.StatusOK {
-		t.Fatalf("admin /v1/auth/verify without workspace = %d, want 200", st)
+		t.Fatalf("/v1/auth/verify without workspace = %d, want 200", st)
 	}
 	reqSpoof, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/auth/verify", http.NoBody)
 	reqSpoof.Header.Set("Authorization", "Bearer "+testSecret)
@@ -346,114 +225,33 @@ func TestAuthVerifyEdgeExtAuthEndpoint(t *testing.T) {
 	}
 	_ = respSpoof.Body.Close()
 	if got := respSpoof.Header.Values("X-Kubeport-Workspace"); len(got) == 0 || got[0] != "" {
-		t.Fatalf("admin /v1/auth/verify without workspace must overwrite X-Kubeport-Workspace header, got %v", got)
+		t.Fatalf("/v1/auth/verify without workspace must overwrite X-Kubeport-Workspace header, got %v", got)
 	}
 }
 
-func TestUsernameCollisionGuardWithTenantKeyID(t *testing.T) {
+func TestPhysicalSharedVolumeAndSpecWorkspaceIsolation(t *testing.T) {
 	k8sSrv, _ := newFakeLocalAPIServer(t)
-	partnerSecret := "kp_sk_partner_alice_secret"
-	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "alice", KeyID: "partner", Workspaces: []string{"team-b"}}, Hash: identity.HashToken(partnerSecret)},
-	})
-	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
-	srv := newTestHTTPServer(t, s)
-
-	// alice@partner must NOT inherit alice@all's platform_admin role.
-	var who struct {
-		Principal     string `json:"principal"`
-		PlatformAdmin bool   `json:"platformAdmin"`
-	}
-	getJSON(t, srv, "/v1/whoami", partnerSecret, &who)
-	if who.Principal != "alice@partner" || who.PlatformAdmin {
-		t.Fatalf("alice@partner escalated via bare username lookup: %+v", who)
-	}
-}
-
-func TestGatewaySharedVolumeInventoryAndSpecWorkspaceIsolation(t *testing.T) {
-	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/version":
-			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
-		case "/apis/gateway.scclabs.dev/v1alpha1/httpgateways":
-			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGatewayList","items":[` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"shared-all"},"spec":{"tenancyMode":"Shared"}},` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"ded-a"},"spec":{"tenancyMode":"Dedicated","workspace":"team-a"}},` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"ded-b"},"spec":{"tenancyMode":"Dedicated","workspace":"team-b"}}` +
-				`]}`))
-		case "/apis/gateway.scclabs.dev/v1alpha1/httpgateways/ded-b":
-			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"ded-b"},"spec":{"tenancyMode":"Dedicated","workspace":"team-b"}}`))
-		case "/apis/gateway.scclabs.dev/v1alpha1/sshgateways":
-			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGatewayList","items":[` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGateway","metadata":{"name":"ssh-ded-a"},"spec":{"tenancyMode":"Dedicated","workspace":"team-a","hostKeySecretRef":"secret-hk"}},` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGateway","metadata":{"name":"ssh-ded-b"},"spec":{"tenancyMode":"Dedicated","workspace":"team-b"}}` +
-				`]}`))
-		case "/apis/storage.scclabs.dev/v1alpha1/sharedvolumes":
-			_, _ = w.Write([]byte(`{"apiVersion":"storage.scclabs.dev/v1alpha1","kind":"SharedVolumeList","items":[` +
-				`{"apiVersion":"storage.scclabs.dev/v1alpha1","kind":"SharedVolume","metadata":{"name":"sv-a"},"spec":{"allowedWorkspaces":["team-a"]}},` +
-				`{"apiVersion":"storage.scclabs.dev/v1alpha1","kind":"SharedVolume","metadata":{"name":"sv-b"},"spec":{"allowedWorkspaces":["team-b"]}}` +
-				`]}`))
-		case "/apis/storage.scclabs.dev/v1alpha1/sharedvolumes/sv-b":
-			_, _ = w.Write([]byte(`{"apiVersion":"storage.scclabs.dev/v1alpha1","kind":"SharedVolume","metadata":{"name":"sv-b"},"spec":{"allowedWorkspaces":["team-b"]}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer k8sSrv.Close()
-
-	// westSecret authenticates as a member of team-a.
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	srv := newTestHTTPServer(t, s)
 
-	// 1. HTTPGateway list & get filter out team-b dedicated gateway.
-	var gwList struct {
-		Items []struct{ Name string } `json:"items"`
+	svRestricted := &unstructured.Unstructured{
+		Object: map[string]any{
+			"spec": map[string]any{
+				"allowedWorkspaces": []any{"team-a"},
+			},
+		},
 	}
-	getJSON(t, srv, "/v1/httpgateways", westSecret, &gwList)
-	if len(gwList.Items) != 2 {
-		t.Fatalf("bob httpgateways = %+v, want 2 (shared-all + ded-a)", gwList.Items)
+	if !workspaceAllowedForSharedVolume(svRestricted, "team-a") {
+		t.Fatal("expected team-a allowed for SharedVolume")
 	}
-	if st, _ := getStatus(t, srv, "/v1/httpgateways/ded-b", westSecret); st != http.StatusForbidden {
-		t.Fatalf("bob GET team-b dedicated httpgateway = %d, want 403", st)
+	if workspaceAllowedForSharedVolume(svRestricted, "team-b") {
+		t.Fatal("expected team-b blocked for SharedVolume restricted to team-a")
 	}
-
-	// 2. SSHGateway list redacts secret refs and excludes team-b.
-	var sshList struct {
-		Items []map[string]any `json:"items"`
-	}
-	getJSON(t, srv, "/v1/sshgateways?view=full", westSecret, &sshList)
-	if len(sshList.Items) != 1 {
-		t.Fatalf("bob sshgateways = %d, want 1", len(sshList.Items))
-	}
-	if spec, _ := sshList.Items[0]["spec"].(map[string]any); spec["hostKeySecretRef"] != nil {
-		t.Fatalf("sshgateway secret ref leaked to tenant: %+v", spec)
+	svOpen := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+	if !workspaceAllowedForSharedVolume(svOpen, "team-b") {
+		t.Fatal("expected unrestricted SharedVolume to allow any workspace")
 	}
 
-	// 3. SharedVolume list & get filter out team-b restricted volumes.
-	var svList struct {
-		Items []struct{ Name string } `json:"items"`
-	}
-	getJSON(t, srv, "/v1/sharedvolumes", westSecret, &svList)
-	if len(svList.Items) != 1 || svList.Items[0].Name != "sv-a" {
-		t.Fatalf("bob sharedvolumes = %+v, want [sv-a]", svList.Items)
-	}
-	if st, _ := getStatus(t, srv, "/v1/sharedvolumes/sv-b", westSecret); st != http.StatusForbidden {
-		t.Fatalf("bob GET sv-b = %d, want 403", st)
-	}
-
-	// 4. Non-admin cannot mutate ClusterScoped kinds or Queues or spoof spec.workspace.
-	if st, _ := postJSONStatus(t, srv, "/v1/httpgateways", westSecret, map[string]any{
-		"name": "rogue-gw", "gatewayClassName": "envoy",
-	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /v1/httpgateways = %d, want 403", st)
-	}
-	if st, _ := postJSONStatus(t, srv, "/v1/workspaces/team-a/queues", westSecret, map[string]any{
-		"name": "rogue-q", "nominalQuota": 1000,
-	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /v1/workspaces/team-a/queues = %d, want 403", st)
-	}
 	if st, _ := postJSONStatus(t, srv, "/v1/workspaces/team-a/devboxes", westSecret, map[string]any{
 		"name": "spoof-box", "workspace": "team-b", "image": "ubuntu",
 	}); st != http.StatusBadRequest {
@@ -463,77 +261,6 @@ func TestGatewaySharedVolumeInventoryAndSpecWorkspaceIsolation(t *testing.T) {
 		"manifest": "apiVersion: devbox.scclabs.dev/v1alpha1\nkind: DevBox\nmetadata:\n  name: spoof-box\n  namespace: team-a\nspec:\n  workspace: team-b\n",
 	}); st != http.StatusBadRequest {
 		t.Fatalf("cross-workspace spec.workspace on apply = %d, want 400", st)
-	}
-
-	// 5. Non-admin member cannot forge SSHKey spec.owner.
-	if st, _ := postJSONStatus(t, srv, "/v1/workspaces/team-a/sshkeys", westSecret, map[string]any{
-		"name":      "backdoor",
-		"owner":     "owner@acme",
-		"publicKey": "ssh-ed25519 AAAA... bob",
-	}); st != http.StatusForbidden {
-		t.Fatalf("spoofed SSHKey spec.owner = %d, want 403", st)
-	}
-}
-
-func TestDedicatedGatewayAccessModeBlocksSharedGateways(t *testing.T) {
-	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/version":
-			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces/team-ded":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Workspace","metadata":{"name":"team-ded"},"spec":{"network":{"gatewayAccessMode":"Dedicated"}}}`))
-		case "/apis/gateway.scclabs.dev/v1alpha1/httpgateways":
-			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGatewayList","items":[` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"shared-all"},"spec":{"tenancyMode":"Shared"}},` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"ded-gw"},"spec":{"tenancyMode":"Dedicated","workspace":"team-ded"}}` +
-				`]}`))
-		case "/apis/gateway.scclabs.dev/v1alpha1/httpgateways/shared-all":
-			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"HTTPGateway","metadata":{"name":"shared-all"},"spec":{"tenancyMode":"Shared"}}`))
-		case "/apis/gateway.scclabs.dev/v1alpha1/sshgateways":
-			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGatewayList","items":[` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGateway","metadata":{"name":"ssh-shared"},"spec":{"tenancyMode":"Shared","allowedWorkspaces":["team-ded"]}},` +
-				`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGateway","metadata":{"name":"ssh-ded"},"spec":{"tenancyMode":"Dedicated","workspace":"team-ded"}}` +
-				`]}`))
-		case "/apis/gateway.scclabs.dev/v1alpha1/sshgateways/ssh-shared":
-			_, _ = w.Write([]byte(`{"apiVersion":"gateway.scclabs.dev/v1alpha1","kind":"SSHGateway","metadata":{"name":"ssh-shared"},"spec":{"tenancyMode":"Shared","allowedWorkspaces":["team-ded"]}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer k8sSrv.Close()
-
-	memberSecret := "member-dedicated-secret-0123456789"
-	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "bob", KeyID: "ded", Workspaces: []string{"team-ded"}}, Hash: identity.HashToken(memberSecret)},
-	})
-	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
-	srv := newTestHTTPServer(t, s)
-
-	var gwList struct {
-		Items []struct {
-			Name string `json:"name"`
-		} `json:"items"`
-	}
-	getJSON(t, srv, "/v1/httpgateways", memberSecret, &gwList)
-	if len(gwList.Items) != 1 || gwList.Items[0].Name != "ded-gw" {
-		t.Fatalf("httpgateways = %+v, want only [ded-gw]", gwList.Items)
-	}
-	if st, _ := getStatus(t, srv, "/v1/httpgateways/shared-all", memberSecret); st != http.StatusForbidden {
-		t.Fatalf("GET shared-all in Dedicated mode = %d, want 403", st)
-	}
-
-	var sshList struct {
-		Items []struct {
-			Name string `json:"name"`
-		} `json:"items"`
-	}
-	getJSON(t, srv, "/v1/sshgateways", memberSecret, &sshList)
-	if len(sshList.Items) != 1 || sshList.Items[0].Name != "ssh-ded" {
-		t.Fatalf("sshgateways = %+v, want only [ssh-ded]", sshList.Items)
-	}
-	if st, _ := getStatus(t, srv, "/v1/sshgateways/ssh-shared", memberSecret); st != http.StatusForbidden {
-		t.Fatalf("GET ssh-shared in Dedicated mode = %d, want 403", st)
 	}
 }
 
@@ -588,7 +315,7 @@ func TestStreamLogsAndSandboxPodResolution(t *testing.T) {
 	}
 
 	// sandboxPod resolves <sandboxName>-sbx.
-	sc, err := s.scope(t.Context(), &identity.Principal{User: "bob", KeyID: "other", Workspaces: []string{"team-a"}}, "gpu-bj-1", "team-a")
+	sc, err := s.scope(t.Context(), "gpu-bj-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,116 +343,5 @@ func TestIdempotencyCacheEnforcesByteBudget(t *testing.T) {
 	}
 	if c.totalBytes > maxIdempotencyTotalBytes {
 		t.Fatalf("idempotency totalBytes = %d, exceeds budget %d", c.totalBytes, maxIdempotencyTotalBytes)
-	}
-}
-
-func TestInstanceTypeAdminOnlyMutation(t *testing.T) {
-	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/version":
-			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"WorkspaceList","items":[]}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/instancetypes":
-			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"InstanceTypeList","items":[{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"InstanceType","metadata":{"name":"gpu-1x"},"spec":{"cpu":8,"memory":"32Gi"}}]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer k8sSrv.Close()
-
-	s := newStandaloneTestServer(t, k8sSrv.URL)
-	srv := newTestHTTPServer(t, s)
-
-	// Non-admin can read InstanceTypes, but cannot create/delete/apply InstanceTypes.
-	if st, _ := getStatus(t, srv, "/v1/instancetypes", westSecret); st != http.StatusOK {
-		t.Fatalf("non-admin GET /v1/instancetypes = %d, want 200", st)
-	}
-	if st, _ := postJSONStatus(t, srv, "/v1/instancetypes", westSecret, map[string]any{
-		"name": "rogue-it",
-		"spec": map[string]any{"cpu": 4, "memory": "16Gi"},
-	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /v1/instancetypes = %d, want 403", st)
-	}
-	delReq, _ := http.NewRequestWithContext(t.Context(), http.MethodDelete, srv.URL+"/v1/instancetypes/gpu-1x", http.NoBody)
-	delReq.Header.Set("Authorization", "Bearer "+westSecret)
-	delResp, err := http.DefaultClient.Do(delReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = delResp.Body.Close()
-	if delResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("non-admin DELETE /v1/instancetypes/gpu-1x = %d, want 403", delResp.StatusCode)
-	}
-	if st, _ := postJSONStatus(t, srv, "/v1/apply", westSecret, map[string]any{
-		"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: InstanceType\nmetadata:\n  name: rogue-it\nspec:\n  cpu: 4\n  memory: 16Gi\n",
-	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /v1/apply InstanceType = %d, want 403", st)
-	}
-}
-
-func TestWorkspaceMemberAccessRevokedWhenRemovedFromWorkspace(t *testing.T) {
-	inWorkspace := true
-	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/version":
-			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
-		case "/apis/workspace.scclabs.dev/v1alpha1/workspaces":
-			members := []map[string]any{}
-			if inWorkspace {
-				members = append(members, map[string]any{"name": "carol", "role": "member"})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"apiVersion": "workspace.scclabs.dev/v1alpha1",
-				"kind":       "WorkspaceList",
-				"items": []map[string]any{
-					{
-						"apiVersion": "workspace.scclabs.dev/v1alpha1",
-						"kind":       "Workspace",
-						"metadata":   map[string]any{"name": "team-a"},
-						"spec":       map[string]any{"displayName": "Team A", "members": members},
-					},
-				},
-			})
-		case "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
-			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBoxList","items":[]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer k8sSrv.Close()
-
-	carolSecret := "kp_sk_carol_workspace_secret_01"
-	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "carol", Groups: []string{identity.GroupUser}}, Hash: identity.HashToken(carolSecret)},
-	})
-	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
-	srv := newTestHTTPServer(t, s)
-
-	var whoBefore struct {
-		Workspaces []string `json:"workspaces"`
-	}
-	getJSON(t, srv, "/v1/whoami", carolSecret, &whoBefore)
-	if len(whoBefore.Workspaces) != 1 || whoBefore.Workspaces[0] != "team-a" {
-		t.Fatalf("carol workspaces while in member list = %v, want [team-a]", whoBefore.Workspaces)
-	}
-	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", carolSecret); st != http.StatusOK {
-		t.Fatalf("carol GET team-a devboxes while member = %d, want 200", st)
-	}
-
-	// Remove carol from Workspace.spec.members -> immediate revocation.
-	inWorkspace = false
-	var whoAfter struct {
-		Workspaces []string `json:"workspaces"`
-	}
-	getJSON(t, srv, "/v1/whoami", carolSecret, &whoAfter)
-	if len(whoAfter.Workspaces) != 0 {
-		t.Fatalf("carol workspaces after removal = %v, want []", whoAfter.Workspaces)
-	}
-	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", carolSecret); st != http.StatusForbidden {
-		t.Fatalf("carol GET team-a devboxes after removal = %d, want 403", st)
 	}
 }

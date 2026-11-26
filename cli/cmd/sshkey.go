@@ -52,10 +52,10 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 	)
 	c := &cobra.Command{
 		Use:   "add [PUBLIC_KEY]",
-		Short: "Register a public key for a workspace member",
+		Short: "Register a public key under a workspace",
 		Long: "Register a public key under the current workspace. Read the key from the argument,\n" +
 			"from -f FILE, or from stdin (typically ~/.ssh/id_ed25519.pub). The key is validated\n" +
-			"before it is stored and your SSH login is the member name it is filed under.",
+			"before it is stored and your caller identity is recorded as spec.owner.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			line, err := readKeyLine(args, keyFile)
@@ -71,7 +71,7 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 					Hint: "pass --workspace, set KP_WORKSPACE, or run `kpctl workspace use <name>`"}
 			}
 			if owner == "" {
-				// The key is opaque, so only kp-apiserver can say whose it is.
+				// The key is opaque, so ask kp-apiserver who the caller is.
 				var me struct {
 					Principal string `json:"principal"`
 				}
@@ -82,7 +82,7 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 			}
 			if owner == "" {
 				return &ui.Error{Code: "NO_OWNER", Message: "cannot tell who owns the key",
-					Hint: "pass --owner, or log in again so kpctl knows your member name"}
+					Hint: "pass --owner, or configure credentials so kpctl knows your principal"}
 			}
 			keyName := name
 			if keyName == "" {
@@ -98,7 +98,7 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 		}),
 	}
 	c.Flags().StringVar(&name, "name", "", "SSHKey resource name (default: derived from owner and key fingerprint)")
-	c.Flags().StringVar(&owner, "owner", "", "WorkspaceMember.Name the key belongs to (default: you)")
+	c.Flags().StringVar(&owner, "owner", "", "key owner label (default: your principal)")
 	c.Flags().StringVarP(&keyFile, "file", "f", "", "read the public key from FILE (- for stdin)")
 	return c
 }

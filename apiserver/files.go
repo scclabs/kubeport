@@ -27,7 +27,6 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -35,14 +34,12 @@ import (
 //
 // The API server does not run a storage server and should not: a parallel
 // filesystem is mounted inside the tenant's cluster, so the process that can
-// read it lives there. The service proxy is how the API server reaches it —
-// the request still arrives impersonated, and cluster RBAC decides whether
-// the caller may reach the service.
-// The agent runs in the caller's workspace namespace, not a shared system one:
+// read it lives there. The service proxy is how kp-apiserver reaches it using
+// its own service-account credentials (`services/proxy` RBAC), after stripping
+// inbound client credentials/impersonation headers.
+// The agent runs in the workspace's namespace, not a shared system one:
 // a SharedVolume is cluster-scoped but its claim is a namespaced PVC, and a
-// pod can only mount what is in its own namespace. Putting the agent in the
-// workspace's namespace is also what makes the isolation real — cluster RBAC
-// decides whether the impersonated caller may reach that service at all.
+// pod can only mount what is in its own namespace.
 func fileAgentPath(workspace, volume string) string {
 	return "/api/v1/namespaces/" + wellknown.WorkspaceNamespace(workspace) + "/services/http:" +
 		wellknown.FileAgentServiceName + ":" + strconv.Itoa(wellknown.FileAgentPort) + "/proxy/volumes/" +
@@ -120,17 +117,12 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.BadRequest("invalid workspace name "+c.workspace, "workspace must be a Kubernetes resource name without path segments"))
 		return
 	}
-	im, err := c.principal.For(c.workspace)
-	if err != nil {
-		writeErr(w, api.Forbidden(err.Error(), ""))
-		return
-	}
 
 	// If a SharedVolume CRD exists for this volume, enforce allowedWorkspaces and readOnly.
 	if svKind, kErr := kinds.LookupKind("SharedVolume"); kErr == nil {
-		if adminDyn, dErr := s.localDynClient(); dErr == nil {
-			if sv, gErr := adminDyn.Resource(kinds.GVR(&svKind)).Get(r.Context(), volume, metav1.GetOptions{}); gErr == nil {
-				if !canReadSharedVolume(sv, c.principal, c.workspace) {
+		if sc, dErr := s.scope(r.Context(), c.cluster); dErr == nil {
+			if sv, gErr := sc.dyn.Resource(kinds.GVR(&svKind)).Get(r.Context(), volume, metav1.GetOptions{}); gErr == nil {
+				if !workspaceAllowedForSharedVolume(sv, c.workspace) {
 					writeErr(w, api.Forbidden("shared volume "+volume+" is restricted to other workspaces", ""))
 					return
 				}
@@ -157,9 +149,6 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	impersonateUser := wellKnownUID(c.principal, c.workspace)
-	impersonateGroups := impersonationGroups(c.principal, im)
-
 	// The agent owns body limits. The API server cannot buffer a multi-terabyte
 	// upload to enforce one, so it enforces nothing and the agent decides after
 	// it has read the header and before it writes a byte.
@@ -170,10 +159,6 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 			req.URL.Path = strings.TrimRight(target.Path, "/") + fileAgentPath(c.workspace, volume) + "/" + action
 			req.URL.RawPath = ""
 			stripAuth(req)
-			req.Header.Set(identity.ImpersonateUserHeader, url.PathEscape(impersonateUser))
-			for _, g := range impersonateGroups {
-				req.Header.Add(identity.ImpersonateGroupHeader, url.PathEscape(g))
-			}
 		},
 		Transport: s.clusterTransport(rm),
 		// Stream, do not buffer: a 100 TiB download must not become the API

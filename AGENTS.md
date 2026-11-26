@@ -70,7 +70,7 @@ Read a module's own `AGENTS.md` before changing it: that is its local contract.
 - [rl](modules/rl/AGENTS.md) — RLJob: rollout + sandbox env + trainer roles
 - [sandbox](modules/sandbox/AGENTS.md) — warm SandboxPools and claims
 
-`apiserver/` is the stateless REST API server (auth, RBAC impersonation, inventory cache, STS, console), not a
+`apiserver/` is the stateless REST API server (cluster-level auth, inventory cache, STS, console), not a
 module. `cmd/` is where composition happens: `kp-operator-core` wires six control-plane modules,
 `kp-operator-workload` five workload modules, `kp-all-in-one` eleven. A module's
 `controller.Register` is its only entry point.

@@ -81,7 +81,11 @@ func TestMeteringNonAdminScopingKeysetPaginationAndMultiCurrency(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/apis/metering.scclabs.dev/v1alpha1/usagerecords" {
 			sawClusterScoped.Inc()
-			http.Error(w, "cluster-wide UsageRecord list forbidden for non-admin", http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "metering.scclabs.dev/v1alpha1",
+				"kind":       "UsageRecordList",
+				"items":      []map[string]any{},
+			})
 			return
 		}
 		if r.URL.Path == "/apis/metering.scclabs.dev/v1alpha1/namespaces/team-a/usagerecords" {
@@ -160,22 +164,22 @@ func TestMeteringNonAdminScopingKeysetPaginationAndMultiCurrency(t *testing.T) {
 	multiTok := "kp_sk_multi_ws_0000000000000000"
 	keysPath := writeTestKeysFile(t, []identity.Key{
 		{Principal: identity.Principal{User: "alice", KeyID: "all"}, Hash: identity.HashToken(testSecret)},
-		{Principal: identity.Principal{User: "dev", KeyID: "k-multi", Workspaces: []string{"team-a", "team-b"}}, Hash: identity.HashToken(multiTok)},
+		{Principal: identity.Principal{User: "dev", KeyID: "k-multi"}, Hash: identity.HashToken(multiTok)},
 	})
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(c *Config) { c.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	// Non-admin with multiple workspaces omitting workspace gets 400 instead of cluster-wide 403.
-	st, _ := getStatus(t, srv, "/v1/metering/records", multiTok)
-	if st != http.StatusBadRequest {
-		t.Fatalf("GET /v1/metering/records without workspace = %d, want 400", st)
-	}
-
-	// Non-admin with explicit workspace hits namespaced path and aggregates physical quantities.
+	// Workspace query hits namespaced path and aggregates physical quantities.
 	var summary usageTotals
 	getJSON(t, srv, "/v1/workspaces/team-a/metering", multiTok, &summary)
 	if sawClusterScoped.Load() != 0 {
-		t.Fatal("non-admin query must scope to workspace namespace, not cluster-wide list")
+		t.Fatal("workspace-scoped query must hit workspace namespace, not cluster-wide list")
+	}
+
+	// Omitting workspace lists metering records cluster-wide (200).
+	st, _ := getStatus(t, srv, "/v1/metering/records", multiTok)
+	if st != http.StatusOK {
+		t.Fatalf("GET /v1/metering/records without workspace = %d, want 200", st)
 	}
 	if len(summary.Totals) != 1 {
 		t.Fatalf("expected 1 physical metric total, got %+v", summary.Totals)
@@ -215,7 +219,10 @@ func TestClusterMetersScopesNonAdminWorkspaces(t *testing.T) {
 		case "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
 		case "/apis/metering.scclabs.dev/v1alpha1/usagerecords":
-			http.Error(w, `{"status":"Failure","message":"forbidden cluster-wide list","code":403}`, http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecordList","items":[` +
+				`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u1","namespace":"team-a"},"spec":{"workspace":"team-a","metric":"gpu-hour","quantity":"2","windowStart":"2026-04-01T00:00:00Z","windowEnd":"2026-04-01T02:00:00Z"}},` +
+				`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u2","namespace":"team-b"},"spec":{"workspace":"team-b","metric":"gpu-hour","quantity":"3","windowStart":"2026-04-01T00:00:00Z","windowEnd":"2026-04-01T03:00:00Z"}}` +
+				`]}`))
 		case "/apis/metering.scclabs.dev/v1alpha1/namespaces/team-a/usagerecords":
 			_, _ = w.Write([]byte(`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecordList","items":[` +
 				`{"apiVersion":"metering.scclabs.dev/v1alpha1","kind":"UsageRecord","metadata":{"name":"u1","namespace":"team-a"},"spec":{"workspace":"team-a","metric":"gpu-hour","quantity":"2","windowStart":"2026-04-01T00:00:00Z","windowEnd":"2026-04-01T02:00:00Z"}}` +
@@ -230,20 +237,17 @@ func TestClusterMetersScopesNonAdminWorkspaces(t *testing.T) {
 	}))
 	defer k8sSrv.Close()
 
-	memberTok := "member-multi-ws-secret-0123456789"
-	zeroWSTok := "member-zero-ws-secret-0123456789"
+	tokA := "tok-alpha-secret-0123456789"
+	tokB := "tok-beta-secret-0123456789"
 	keysPath := writeTestKeysFile(t, []identity.Key{
-		{Principal: identity.Principal{User: "bob", KeyID: "multi", Workspaces: []string{"team-a", "team-b"}}, Hash: identity.HashToken(memberTok)},
-		{Principal: identity.Principal{User: "eve", KeyID: "empty", Workspaces: nil}, Hash: identity.HashToken(zeroWSTok)},
+		{Principal: identity.Principal{User: "bob", KeyID: "alpha"}, Hash: identity.HashToken(tokA)},
+		{Principal: identity.Principal{User: "eve", KeyID: "beta"}, Hash: identity.HashToken(tokB)},
 	})
 	s := newStandaloneTestServer(t, k8sSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	// Direct clusterMeters check with unscoped multi-workspace non-admin caller:
-	// must NOT call cluster-wide /usagerecords (which returns 403 here), and must
-	// aggregate across the caller's authorized workspace namespaces.
-	pMulti := &identity.Principal{User: "bob", KeyID: "multi", Workspaces: []string{"team-a", "team-b"}}
-	cm := s.clusterMeters(t.Context(), pMulti, s.cfg.ClusterName, "", nil, nil)
+	// Unscoped clusterMeters aggregates all UsageRecords across namespaces.
+	cm := s.clusterMeters(t.Context(), s.cfg.ClusterName, "", nil, nil)
 	if cm.Error != "" {
 		t.Fatalf("unexpected clusterMeters error: %q", cm.Error)
 	}
@@ -251,24 +255,20 @@ func TestClusterMetersScopesNonAdminWorkspaces(t *testing.T) {
 		t.Fatalf("unexpected clusterMeters totals/records: totals=%+v recordCount=%d", cm.Totals, cm.RecordCount)
 	}
 
-	// Zero-workspace non-admin caller must see zero records without cluster list.
-	pZero := &identity.Principal{User: "eve", KeyID: "empty", Groups: []string{identity.GroupUser}}
-	cmEmpty := s.clusterMeters(t.Context(), pZero, s.cfg.ClusterName, "", nil, nil)
-	if cmEmpty.Error != "" || cmEmpty.RecordCount != 0 {
-		t.Fatalf("unexpected zero-workspace clusterMeters: %+v", cmEmpty)
-	}
-
-	// Over HTTP, /v1/metering still requires explicit workspace for multi-workspace
-	// non-admin callers (400) and succeeds when workspace is specified (200).
-	if st, _ := getStatus(t, srv, "/v1/metering", memberTok); st != http.StatusBadRequest {
-		t.Fatalf("GET /v1/metering without workspace = %d, want 400", st)
-	}
+	// Over HTTP, /v1/metering?workspace=team-a narrows to team-a while /v1/metering aggregates cluster-wide.
 	var out struct {
 		Totals   []metricTotal   `json:"totals"`
 		Clusters []clusterMeters `json:"clusters"`
 	}
-	getJSON(t, srv, "/v1/metering?workspace=team-a", memberTok, &out)
+	getJSON(t, srv, "/v1/metering?workspace=team-a", tokA, &out)
 	if len(out.Clusters) != 1 || out.Clusters[0].Error != "" || len(out.Totals) != 1 || out.Totals[0].Quantity != "2" || out.Clusters[0].RecordCount != 1 {
 		t.Fatalf("unexpected GET /v1/metering?workspace=team-a: %+v", out)
+	}
+	var allOut struct {
+		Totals []metricTotal `json:"totals"`
+	}
+	getJSON(t, srv, "/v1/metering", tokB, &allOut)
+	if len(allOut.Totals) != 1 || allOut.Totals[0].Quantity != "5" {
+		t.Fatalf("unexpected GET /v1/metering cluster-wide: %+v", allOut)
 	}
 }

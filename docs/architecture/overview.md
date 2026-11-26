@@ -39,9 +39,9 @@ graph TB
 
     subgraph "单集群一体化交付：charts/kp-cluster (零外部 DB · 零反向隧道)"
         direction TB
-        APIGW["无状态 REST API Server：kp-apiserver<br/>• API Key / OIDC / Trusted JWKS JWT 鉴权 (Fail-Closed)<br/>• Per-Caller K8s RBAC 模拟 (Impersonate-User/Group)<br/>• 内存离散容量缓存 (inventory) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 内置零构建 Cluster & OpenAPI Inspector (/ & /docs)"]
+        APIGW["无状态 REST API Server：kp-apiserver<br/>• API Key / Trusted JWKS JWT 集群级 AuthN (Fail-Closed)<br/>• 最小权限 ServiceAccount 直连 (多租户 RBAC 归属 kubeport-cloud)<br/>• 内存离散容量缓存 (inventory) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 内置零构建 Cluster & OpenAPI Inspector (/ & /docs)"]
 
-        K8sAPI["集群内部 Kubernetes APIServer + OpenAPI / RBAC / ResourceQuota<br/>(集群唯一事实源 SSOT · 不对外暴露)"]
+        K8sAPI["集群内部 Kubernetes APIServer + ResourceQuota / NetworkPolicy<br/>(集群物理执行唯一事实源 SSOT · 不对外暴露)"]
 
         subgraph "自治 Operator 执行矩阵 (11 个零耦合模块 · 32 个 CRD)"
             CoreOps["kp-operator-core<br/>workspace · storage · image · catalog · gateway · metering"]
@@ -50,7 +50,7 @@ graph TB
 
         EdgeDP["直连边缘数据面网关 (本地缓存 JWKS / /v1/auth/verify 转发鉴权)<br/>• 共享/专属 SSHGateway (pkg/sshacl) · HTTPGateway + GatewayRoute<br/>• 静态 kp-fileagent (文件流中转) · 规划中边缘观测栈"]
 
-        APIGW -->|"In-Cluster Impersonation"| K8sAPI
+        APIGW -->|"Least-Privilege ServiceAccount"| K8sAPI
         K8sAPI --> CoreOps & WorkOps
     end
 
@@ -65,7 +65,7 @@ graph TB
 
 | 架构边界维度 | `kp-apiserver` 对外 REST API Server（唯一对外对接面） | 底层 K8s Operator / CRD（内部执行面，不对外直连） |
 | :--- | :--- | :--- |
-| **认证与权限收敛** | 统一承担 API Key / Password / OIDC 鉴权，并透传 `Impersonate-User`/`Impersonate-Group` 交由集群 RBAC 裁决 | 调用方不持有任何 kubeconfig 凭据，从根源消除凭证泄露与越权创建裸 Pod/PV 风险 |
+| **认证与权限分层** | `kubeport-cloud` 负责用户/角色与空间级 RBAC 授权；`kp-apiserver` 负责集群级 API Key / Trusted JWKS AuthN 与物理边界校验，以自身 ServiceAccount 执行集群调用 | 调用方不持有任何 kubeconfig 凭据，从根源消除凭证泄露与越权创建裸 Pod/PV 风险 |
 | **语义抽象与版本屏蔽** | 暴露稳定 OpenAPI 3.1 契约、幂等重试（`Idempotency-Key`）、离散可启动容量缓存与统一错误码 | 屏蔽底层 K8s/K3s 版本、Kueue/LWS 调度细节及 CRD 内部演进 |
 | **数据面性能与隔离** | 通过 `POST /v1/sts/token` 签发 15m Ed25519 STS JWT 直连边缘网关，零 API 网关带宽瓶颈 | 避免大带宽日志、终端与推理流量冲击 `kube-apiserver` |
 
@@ -78,7 +78,7 @@ graph TB
 ## 3. 零信任纵深安全防线（详见 [安全与准入控制设计](./security-and-admission.md)）
 
 系统在单集群内独立完整生效四道刚性防线：
-1. **无状态认证、RBAC 模拟与短效 STS 离线验签**：`kp-apiserver` 默认 Fail-Closed 校验 API Key / Password / OIDC 凭据，通过 per-caller `Impersonate-User`/`Impersonate-Group` 将鉴权完全委托给集群 RBAC；数据面边缘网关仅通过本地缓存的 `/.well-known/jwks.json` 离线校验 15 分钟 Ed25519 STS JWT；
+1. **无状态集群认证与短效 STS 离线验签**：`kp-apiserver` 默认 Fail-Closed 校验 API Key / Trusted JWKS JWT 凭据（多租户角色与 workspace 归属由上层 `kubeport-cloud` 在代理层统一强制执行）；数据面边缘网关通过本地缓存的 `/.well-known/jwks.json` 离线校验 15 分钟 Ed25519 STS JWT；
 2. **集群准入控制（Validating Webhook & CEL）与禁裸 Pod 铁律**：集群 `kube-apiserver` 不对用户暴露；内置 Validating Webhook / CEL 强制校验命名空间一致性、资源池白名单、受保护标签防篡改与 `HostNetwork` 整机独占限制，严禁业务主体创建裸 `Pod`/`PV`；
 3. **存储与运行时内核隔离**：并行存储 `SharedVolume` 在集群静态 `PV` 层物理锚定工作空间根路径（杜绝 `SubPath` 绕过），构建容器运行于无特权 Rootless 环境，不可信 Agent 代码关入 [gVisor](https://gvisor.dev/docs/user_guide/quick_start/kubernetes/) / [Kata](https://katacontainers.io/) 虚拟化沙箱；
 4. **东西向网络隔离与观测语法树沙箱**：默认下发拒绝跨空间互访的 `NetworkPolicy`（推荐 [Cilium](https://docs.cilium.io/en/stable/)），并在边缘 `kp-o11y-gateway` 执行 AST 级 `namespace="{ws}"` 强制锁死。
@@ -87,7 +87,7 @@ graph TB
 
 | 模块分层 | 模块路径 | API Group (`v1alpha1`) | 核心 CRD / 控制面契约 | 定位与成熟度 |
 | :--- | :--- | :--- | :--- | :--- |
-| **无状态 API Server** | `apiserver/` | Google AIP `/v1` | 无状态单集群 REST API Server + Trusted JWKS + RBAC 模拟 + Ed25519 STS + 内置 `/` & `/docs` Inspector | **Core（主力交付）** |
+| **无状态 API Server** | `apiserver/` | Google AIP `/v1` | 无状态单集群 REST API Server + Trusted JWKS + 物理隔离守卫 + Ed25519 STS + 内置 `/` & `/docs` Inspector | **Core（主力交付）** |
 | **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`（统一覆盖 GPU 与纯 CPU 规格） | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/train` | `train.scclabs.dev` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/infer` | `infer.scclabs.dev` | `InferService` | **Core（当前主力交付）** |

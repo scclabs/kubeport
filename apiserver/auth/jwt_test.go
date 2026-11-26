@@ -23,8 +23,6 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/scclabs/kubeport/pkg/identity"
 )
 
 func signTestEdDSAJWT(t *testing.T, priv ed25519.PrivateKey, kid string, claims map[string]any) string {
@@ -65,11 +63,9 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 
 	now := time.Now()
 	validTok := signTestEdDSAJWT(t, priv, "cloud-k1", map[string]any{
-		"iss":        "https://cloud.kubeport.dev",
-		"sub":        "alice@acme",
-		"groups":     []string{identity.GroupUser},
-		"workspaces": []string{"team-a"},
-		"exp":        now.Add(time.Minute).Unix(),
+		"iss": "https://cloud.kubeport.dev",
+		"sub": "alice@acme",
+		"exp": now.Add(time.Minute).Unix(),
 	})
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/overview", http.NoBody)
@@ -78,7 +74,7 @@ func TestTrustedJWKSAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Authenticate valid JWT: %v", err)
 	}
-	if p.User != "alice@acme" || len(p.Workspaces) != 1 || p.Workspaces[0] != "team-a" {
+	if p.User != "alice@acme" {
 		t.Fatalf("unexpected principal: %+v", p)
 	}
 

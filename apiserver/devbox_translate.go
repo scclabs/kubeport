@@ -35,7 +35,6 @@ import (
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -45,7 +44,7 @@ import (
 // into the standalone devbox.scclabs.dev/v1alpha1 CRD schema before persistence.
 // Pure standalone manifests without platform fields pass through with minimal
 // workspace/SSH Secret wiring.
-func (s *Server) translateDevBoxManifest(ctx context.Context, targetWS string, p *identity.Principal, obj *unstructured.Unstructured) error {
+func (s *Server) translateDevBoxManifest(ctx context.Context, targetWS string, obj *unstructured.Unstructured) error {
 	if obj == nil {
 		return nil
 	}
@@ -128,11 +127,11 @@ func (s *Server) translateDevBoxManifest(ctx context.Context, targetWS string, p
 		if dyn != nil {
 			return dyn, nil
 		}
-		d, err := s.localDynClient()
+		sc, err := s.scope(ctx, s.cfg.ClusterName)
 		if err != nil {
 			return nil, FromAPI(err)
 		}
-		dyn = d
+		dyn = sc.dyn
 		return dyn, nil
 	}
 
@@ -209,7 +208,7 @@ func (s *Server) translateDevBoxManifest(ctx context.Context, targetWS string, p
 	}
 
 	if rawVols, ok := spec["volumes"].([]any); ok && len(rawVols) > 0 {
-		translatedVols, err := translateDevBoxVolumes(ctx, needDyn, wsName, p, rawVols)
+		translatedVols, err := translateDevBoxVolumes(ctx, needDyn, wsName, rawVols)
 		if err != nil {
 			return err
 		}
@@ -275,7 +274,6 @@ func translateDevBoxVolumes(
 	ctx context.Context,
 	needDyn func() (dynamic.Interface, error),
 	wsName string,
-	p *identity.Principal,
 	rawVols []any,
 ) ([]any, error) {
 	out := make([]any, 0, len(rawVols))
@@ -326,7 +324,7 @@ func translateDevBoxVolumes(
 				}
 				return nil, FromAPI(err)
 			}
-			if !canReadSharedVolume(svUnst, p, wsName) {
+			if !workspaceAllowedForSharedVolume(svUnst, wsName) {
 				return nil, api.Forbidden("shared volume "+name+" is restricted to other workspaces", "")
 			}
 			var sv storagev1alpha1.SharedVolume
@@ -435,11 +433,12 @@ func (s *Server) resizeDevBox(w http.ResponseWriter, r *http.Request, c *call, t
 			wsName = cur.GetNamespace()
 		}
 
-		d, dErr := s.localDynClient()
+		sc, dErr := s.scope(r.Context(), s.cfg.ClusterName)
 		if dErr != nil {
 			writeErr(w, FromAPI(dErr))
 			return
 		}
+		d := sc.dyn
 		var effPool *workspacev1alpha1.ResourcePoolSpec
 		if poolName != "" {
 			var pool workspacev1alpha1.ResourcePool

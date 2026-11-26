@@ -8,9 +8,9 @@
 ## 核心架构定位与唯一对外集成入口
 
 1. **无状态单集群 REST API Server + 内置开发调试控制台（`kp-apiserver`，通过 `charts/kp-cluster` `api.enabled=true` 部署）**
-   - 统一对外暴露 Google AIP `/v1` RESTful JSON + **OpenAPI 3.1**（`GET /v1/openapi.json`），通过 per-caller `Impersonate-User`/`Impersonate-Group` 将鉴权彻底委托给集群 RBAC；
+   - 统一对外暴露 Google AIP `/v1` RESTful JSON + **OpenAPI 3.1**（`GET /v1/openapi.json`），采用集群级无状态 AuthN + 最小权限 ServiceAccount 直连集群，多租户用户角色与 RBAC 鉴权统一上收至 `kubeport-cloud`；
    - 默认内嵌零构建单页 **Cluster & OpenAPI 3.1 Inspector**（`GET /` 与 `GET /docs`），供集群工程师在开发调试或私有单集群部署时免安装节点工具直接浏览实时集群库存、切换凭证与调试 `/v1/*` 接口（无头模式可通过 `--enable-console=false` 关闭）；
-   - 支持 API Key / OIDC / `--accounts-file` 以及对接上层控制面的 **Trusted JWKS Bearer JWT**（`--trusted-jwks-url` / `--trusted-jwt-issuer`）+ 15 分钟 Ed25519 STS 签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）和**零定价纯物理计量 Outbox（`/v1/metering` & `/v1/metering/records`）**。
+   - 支持集群 API Key（`--keys-file`）、Trusted JWKS JWT（`--trusted-jwks-url` / `--trusted-jwt-issuer`）或 `--allow-anonymous` 调试，提供 15 分钟 Ed25519 STS 签发（`POST /v1/sts/token` + `/.well-known/jwks.json`）和**零定价纯物理计量 Outbox（`/v1/metering` & `/v1/metering/records`）**。
 2. **自治执行面与直连数据面（`charts/kp-cluster` 11 个模块 Operator · 32 个 CRD）**
    - 11 个 `*.scclabs.dev/v1alpha1` 模块化 Operator 负责算存编排与集群内零信任隔离（底层 `kube-apiserver` 不对外暴露）；
    - SSH、在线推理、流式文件与日志/指标大带宽流量直连集群边缘网关，旁路 API Server 零中转瓶颈。

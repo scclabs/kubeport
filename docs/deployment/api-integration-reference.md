@@ -17,8 +17,8 @@
 | :--- | :--- |
 | **传输协议与契约** | 仅提供标准 HTTP/HTTPS `application/json` REST 接口（不提供 gRPC / ConnectRPC），通过 `GET /v1/openapi.json` 暴露唯一机器可读的 **OpenAPI 3.1** 契约（由 `pkg/kinds` 与 `pkg/schema` 自动生成）。 |
 | **资源集合命名（32 个 CRD）** | 均使用小写复数集合名：`workspaces`、`instancetypes`、`resourcepools`、`sshkeys`、`queues`、`devboxes`、`clusterimages`、`imageregistries`、`imagerepositories`、`imagebuilds`、`sharedvolumes`、`publicdata`、`clouddisks`、`objectmounts`、`models`、`modelversions`、`datasets`、`datasetversions`、`trainjobs`、`trainjobgroups`、`benchmarksuites`、`inferservices`、`rljobs`、`sandboxpools`、`sandboxes`、`sandboxclaims`、`sshgateways`、`sshroutes`、`httpgateways`、`gatewayroutes`、`networkaccesspolicies`、`usagerecords`。 |
-| **HTTP 动词约束（声明式修改统一走 SSA）** | • 所有 CRD 集合 `/v1/{collection}`、`/v1/workspaces/{ws}/{collection}` **仅支持 `GET`、`POST`（创建或 `:action`）、`DELETE`**（对 CRD 路径发送 `PATCH` / `PUT` 返回 `405 METHOD_NOT_ALLOWED`）；<br>• 对已存在 CRD 对象执行字段更新、配额调整或成员变更时，统一通过 **`POST /v1/apply`** 提交 **Server-Side Apply** YAML/JSON（支持 `?dryRun=true`，服务端自动剥离只读 `status` 与受管 `metadata` 字段）。 |
-| **列表查询参数与跨空间列表** | • 通用 CRD 列表仅支持 **`?labelSelector=`**、**`?view=full`**（返回完整清单而非摘要投影）与 `clusterimages` 专用的 **`?scope=devbox|train|infer|rl|sandbox`**；<br>• 跨工作空间全平台查询（由调用方身份 RBAC 过滤）使用 **`GET /v1/{collection}`**（暂不支持 `/v1/workspaces/-/{collection}` 通配路径或 AIP-160 `filter`/`pageSize`）；<br>• 游标分页目前仅用于计量 Outbox **`GET /v1/metering/records`** 与 **`GET /v1/workspaces/{ws}/meteringRecords`**（参数 `from`、`to`、`metric`、`page_size`、`page_token`）。 |
+| **HTTP 动词约束（声明式修改统一走 SSA）** | • 所有 CRD 集合 `/v1/{collection}`、`/v1/workspaces/{ws}/{collection}` **仅支持 `GET`、`POST`（创建或 `:action`）、`DELETE`**（对 CRD 路径发送 `PATCH` / `PUT` 返回 `405 METHOD_NOT_ALLOWED`）；<br>• 对已存在 CRD 对象执行字段更新、配额调整或网络配置变更时，统一通过 **`POST /v1/apply`** 提交 **Server-Side Apply** YAML/JSON（支持 `?dryRun=true`，服务端自动剥离只读 `status` 与受管 `metadata` 字段）。 |
+| **列表查询参数与跨空间列表** | • 通用 CRD 列表仅支持 **`?labelSelector=`**、**`?view=full`**（返回完整清单而非摘要投影）与 `clusterimages` 专用的 **`?scope=devbox|train|infer|rl|sandbox`**；<br>• 跨工作空间集群级查询使用 **`GET /v1/{collection}`**（由上层 `kubeport-cloud` 按租户视图过滤；暂不支持 `/v1/workspaces/-/{collection}` 通配路径或 AIP-160 `filter`/`pageSize`）；<br>• 游标分页目前仅用于计量 Outbox **`GET /v1/metering/records`** 与 **`GET /v1/workspaces/{ws}/meteringRecords`**（参数 `from`、`to`、`metric`、`page_size`、`page_token`）。 |
 | **幂等创建（Idempotency）** | `POST /v1/*` 识别标准请求头 **`Idempotency-Key`**（兼容 **`X-Kubeport-Idempotency-Key`**），在内存缓存 `24h` 内对相同方法/路径/Body 的超时重试原样返回首次响应（并发/同 Key 不同 Body 返回 `409 IDEMPOTENCY_CONFLICT`）；对象创建亦写入 `kubeport.scclabs.dev/idempotency-key` 注解。 |
 | **自定义动作 `:action`** | 通用 CRD 动作：`POST /v1/workspaces/{ws}/{collection}/{name}:{action}`：<br>• Merge-Patch 控制类：`:stop`、`:suspend`、`:freeze`、`:start`、`:resume`、`:unsuspend`、`:unfreeze`、`:pause`、`:unpause`、`:scale`、`:rollout`、`:resize`、`:release`、`:enable`、`:disable`；<br>• 专用处理类：`GET .../{name}:logs`（`DevBox`/`TrainJob`/`InferService`/`RLJob`/`Sandbox`/`ImageBuild`）、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）、`POST|GET .../sandboxclaims/{name}:{exec,upload,download}`、`POST .../trainjobs/{name}:exec`（请求体 `{"command":[...],"rank":N}`，`rank` 默认 `0`，服务端按 `kubeport.scclabs.dev/job` + `kubeport.scclabs.dev/rank` 标签解析 Pod，返回 `{stdout,stderr,exitCode,truncated}`）、`POST .../trainjobs/{name}:dumpStacks`（请求体 `{"ranks":[...],"timeoutSeconds":N,"container":"...","command":[...]}` 全部可选：默认采集**每个** rank、用内置 `py-spy` 采样器、每 rank 15s 超时；返回 `{job,command,collected,failed,groups:[{stack,ranks}],ranks:[{rank,pod,exitCode,group,error,truncated}]}`，栈相同的 rank 被折成一组且组按规模升序排列；某个 rank 超时或失败只写在它的 `error` 里，HTTP 仍为 200）。 |
 
@@ -26,9 +26,9 @@
 
 | 凭证形态 | 适用场景 | 鉴权与验签机制 |
 | :--- | :--- | :--- |
-| **API Key（`kp_sk_...`）** | 第三方 SaaS 后端、CI/CD、AI Agent 自动化调用 | 通过 `Authorization: Bearer kp_sk_...` 接入单集群无状态 `kp-apiserver`，经 SHA-256 恒定时间哈希比对后，以 `Impersonate-User`/`Impersonate-Group` 交由集群 RBAC 授权。 |
-| **Trusted JWKS JWT / OIDC** | `kubeport-cloud` 多集群透传、SSO | 支持通过 `--trusted-jwks-url` / `--trusted-jwt-issuer` 离线验证上层 `kubeport-cloud` 签发的 `EdDSA`/`RS256` JWT，及 `--accounts-file` / OIDC PKCE 登录，返回 12 小时会话或直接以 `sub`/`groups` 发起 K8s RBAC 模拟。 |
-| **边缘转发鉴权（`/v1/auth/verify`）** | `GatewayRoute`（`authMode: workspace-member`） | Envoy Gateway `SecurityPolicy` (`extAuth`) 将用户会话/Bearer Token 转发至 `GET|POST /v1/auth/verify` 验证凭证有效性及所属 `Workspace` 成员角色。 |
+| **API Key（`kp_sk_...`）** | 集群管理员、CI/CD、AI Agent 自动化直连单集群 | 通过 `Authorization: Bearer kp_sk_...` 接入单集群无状态 `kp-apiserver`，经 SHA-256 恒定时间哈希比对后，以 `kp-apiserver` 自身最小权限 ServiceAccount 直接操作集群。 |
+| **Trusted JWKS JWT** | `kubeport-cloud` 多集群透传（含多租户 RBAC 鉴权） | 上层 `kubeport-cloud` 统一裁决用户/角色/工作空间权限，并签发 60 秒 `EdDSA`/`RS256` JWT；下游 `kp-apiserver` 通过 `--trusted-jwks-url` / `--trusted-jwt-issuer` 离线验签放行。 |
+| **边缘转发鉴权（`/v1/auth/verify`）** | `GatewayRoute`（`authMode: workspace-member`） | Envoy Gateway `SecurityPolicy` (`extAuth`) 将 Bearer Token / API Key 或 STS JWT 转发至 `GET|POST /v1/auth/verify` 验证凭证有效性及可选 `workspace` 作用域。 |
 | **15 分钟 Ed25519 STS JWT** | **直连集群边缘数据面**（推理/预览网关、规划中边缘观测栈） | 调用 `POST /v1/sts/token`（别名 `POST /v1/iam:mintScopedToken`）签发限定单 `workspace` / `resource` / `scope` / `audience` 的短效 JWT；各边缘网关缓存 `GET /.well-known/jwks.json` 离线验签。 |
 
 ### 1.3 统一结构化错误包络（`apiserver/api/api.go`）
@@ -74,8 +74,8 @@
 | `GET /v1/auth/oidc/start` \| `GET /v1/auth/oidc/callback` | 公开 | OIDC Authorization Code + PKCE 单点登录跳转与回调。 |
 | `GET\|POST /v1/auth/verify` | 已认证主体 | 边缘网关（如 Envoy `SecurityPolicy`）转发鉴权端点：校验凭证及可选 `workspace` 成员资格（通过返回 `200`，附带身份响应头）。 |
 | `POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`） | 已认证主体 | 签发 15 分钟短效 Ed25519 STS JWT（参数 `workspace`、`kind`、`name`、`uid`、`scope`、`audience`、`ttl_seconds`）。 |
-| `GET /v1/whoami` | 已认证主体 | 查询当前调用主体的身份信息（`principal`/`user`/`keyID`/`platformAdmin`/`workspaces`/`workspaceRoles`/`groups`）。 |
-| `POST /v1/apply` | 依目标资源 RBAC | 声明式 Server-Side Apply 入口（支持 `?dryRun=true`），服务端剥离 `status` 与系统受管 `metadata` 字段，支持多文档 YAML/JSON；`Workspace` 创建与 `ResourcePool` 变更限 `PLATFORM_ADMIN`，空间管理员可受限更新本空间成员。用户账号/API Key 集中管理请见 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)。 |
+| `GET /v1/whoami` | 已认证主体 | 查询当前调用主体的身份信息（`principal`/`user`/`keyID`）。 |
+| `POST /v1/apply` | 集群写入凭证（上层 RBAC 由 `kubeport-cloud` 裁决） | 声明式 Server-Side Apply 入口（支持 `?dryRun=true`），服务端剥离 `status` 与系统受管 `metadata` 字段，支持多文档 YAML/JSON 并校验目标 `workspace` 物理归属。用户账号/角色与 API Key 集中管理请见 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)。 |
 
 ---
 

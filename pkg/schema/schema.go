@@ -194,7 +194,6 @@ var catalog = map[string]SchemaEntry{
 		Spec: map[string]FieldDoc{
 			"displayName":    {Type: "string", Required: true},
 			"cohort":         {Type: "string", Note: "optional Kueue cohort name shared by peer workspaces for idle GPU borrowing"},
-			"members":        {Type: "[]object"},
 			"resourcePools":  {Type: "[]string"},
 			"quota":          {Type: "object", Note: "{maxGPUHoursPerMonth, maxStorageGiB, maxConcurrentJobs, maxSandboxConcurrency, maxDedicatedGateways}"},
 			"storagePools":   {Type: "[]string"},
@@ -225,7 +224,7 @@ var catalog = map[string]SchemaEntry{
 	"sshkey": {
 		Kind: "SSHKey", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Namespaced",
 		Spec: map[string]FieldDoc{
-			"owner":     {Type: "string", Required: true, Note: "the WorkspaceMember.Name the key belongs to, e.g. alice@acme"},
+			"owner":     {Type: "string", Required: true, Note: "key owner identifier, e.g. alice@acme"},
 			"publicKey": {Type: "string", Required: true, Note: "one authorized_keys line, e.g. \"ssh-ed25519 AAAA... alice@laptop\""},
 			"type":      {Type: "string", Enum: []string{"ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"}, Note: "derived from the key body when omitted"},
 			"comment":   {Type: "string"},

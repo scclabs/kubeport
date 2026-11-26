@@ -44,39 +44,12 @@ rules:
   - apiGroups: ["apps"]
     resources: ["statefulsets", "deployments", "daemonsets", "replicasets", "controllerrevisions"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Tenancy materialization is the one reconciler that writes RBAC and quota
-  # objects rather than kubeport kinds: the Workspace controller creates a
-  # ClusterRole per membership role, binds it into the tenant namespace, and
-  # caps the namespace with a ResourceQuota. Without these rules the reconcile
-  # stops at "clusterroles.rbac.authorization.k8s.io is forbidden" and the
-  # Workspace sits in Pending forever — a failure the envtest suite cannot see,
-  # because envtest's admin kubeconfig bypasses RBAC entirely.
-  #
-  # Scoped to the objects the reconciler actually writes. The ClusterRole rules
-  # it writes are fixed templates from modules/workspace/pkg/tenancy, not user
-  # input, which is the situation `escalate` exists for.
-  #
-  # `escalate` and `bind` are not optional here. Kubernetes refuses a ClusterRole
-  # create that confers anything the creator does not already hold ("is
-  # attempting to grant RBAC permissions not currently held"), and tenancy.go
-  # writes each tenant role as `apiGroups: ["*"], resources: ["*"]` with the
-  # verbs of the membership role. Holding that breadth through a wildcard rule
-  # would hand the operator write access to every resource in the cluster,
-  # including nodes and CRDs, to let it author roles that are only ever bound
-  # inside one namespace. `escalate` grants exactly the ability to define a role
-  # without granting the operator the role's powers, and `bind` is what lets it
-  # then bind that role — both confined to rbac objects.
-  #
-  # Without them only the viewer role materializes: its verbs happen to be the
-  # three the wildcard read below already grants. Every member, admin and owner
-  # ClusterRole fails the grant check, the Workspace never leaves Pending, and
-  # envtest cannot see it because its kubeconfig is cluster-admin.
+  # Operators need cluster-wide read visibility alongside physical isolation writes
+  # (namespaces, ResourceQuotas, NetworkPolicies, queues, workloads); Kubernetes RBAC
+  # tenant roles are intentionally omitted because multi-tenant AuthZ lives in kubeport-cloud.
   - apiGroups: ["*"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["clusterroles", "clusterrolebindings", "rolebindings"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "bind", "escalate"]
   - apiGroups: [""]
     resources: ["resourcequotas"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
@@ -110,8 +83,6 @@ rules:
   - apiGroups: ["scheduling.k8s.io"]
     resources: ["priorityclasses"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # User impersonation lives exclusively on kp-apiserver's dedicated ClusterRole (apiserver.yaml);
-  # operators never hold impersonate permissions on users, groups, or serviceaccounts.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -127,98 +98,3 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "kp-cluster.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
----
-# Platform administrators impersonated by kp-apiserver carry Group kp:platform-admin.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ .Release.Name }}-platform-admin
-  labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
-rules:
-  - apiGroups:
-      - workspace.scclabs.dev
-      - image.scclabs.dev
-      - storage.scclabs.dev
-      - catalog.scclabs.dev
-      - devbox.scclabs.dev
-      - train.scclabs.dev
-      - infer.scclabs.dev
-      - rl.scclabs.dev
-      - sandbox.scclabs.dev
-      - gateway.scclabs.dev
-      - metering.scclabs.dev
-    resources: ["*"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
-  - apiGroups: [""]
-    resources:
-      - pods
-      - pods/log
-      - services
-      - configmaps
-      - persistentvolumeclaims
-      - namespaces
-      - events
-      - resourcequotas
-      - nodes
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["pods/exec", "pods/portforward", "pods/attach"]
-    verbs: ["get", "create"]
-  - apiGroups: [""]
-    resources: ["services/proxy"]
-    verbs: ["get", "create", "update", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["delete"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ .Release.Name }}-platform-admin
-  labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ .Release.Name }}-platform-admin
-subjects:
-  - kind: Group
-    apiGroup: rbac.authorization.k8s.io
-    name: kp:platform-admin
----
-# Cluster-scoped read access to shared compute flavors, resource pools, preset
-# images, and shared/public storage metadata for authenticated kubeport:relay users.
-# Sensitive cluster infra (workspaces, imageregistries, httpgateways, sshgateways, billingrules)
-# stays restricted so tenant isolation and admin credentials are never exposed.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ .Release.Name }}-relay-cluster-reader
-  labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
-rules:
-  - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["instancetypes", "resourcepools"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["image.scclabs.dev"]
-    resources: ["clusterimages"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["storage.scclabs.dev"]
-    resources: ["publicdata", "sharedvolumes"]
-    verbs: ["get", "list", "watch"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ .Release.Name }}-relay-cluster-reader
-  labels:
-    {{- include "kp-cluster.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ .Release.Name }}-relay-cluster-reader
-subjects:
-  - kind: Group
-    apiGroup: rbac.authorization.k8s.io
-    name: kubeport:relay

@@ -1,6 +1,6 @@
 # workspace module
 
-**Owner scope:** Tenancy. A Workspace is the isolation unit: it owns a namespace, a Kueue queue tree, quota and the membership list.
+**Owner scope:** Physical Tenancy. A Workspace is the physical isolation unit: it owns a namespace, a Kueue queue tree, quota, network isolation, and SSH public key aggregation.
 
 ## Boundary rules
 
@@ -29,15 +29,14 @@ which hits `kp-apiserver`) and injected everywhere that person works. The flow i
 1. `SSHKeyReconciler` parses the line (`pkg/tenancy.ParseSSHKey`) and publishes
    `status.fingerprint` in OpenSSH `SHA256:` form plus a `Parsed` condition. A
    key sshd would silently ignore is rejected here, not at login time.
-2. `WorkspaceReconciler.ensureAuthorizedKeys` lists the workspace's SSHKeys and
-   builds `authorized_keys` from `tenancy.KeyLines(ws, keys)`, which merges each
-   member's inline `spec.members[].sshPublicKeys` with every registered key.
+2. `WorkspaceReconciler.ensureAuthorizedKeys` lists all registered `SSHKey`
+   objects in the workspace namespace and builds `authorized_keys` from
+   `tenancy.KeyLines(ws, keys)`.
 
-A key whose `spec.owner` is not (or no longer) a `WorkspaceMember.Name` is
-dropped, so removing a member revokes their SSH access at the next reconcile
-with no second step. The output is the same secret (`DevBoxAuthorizedKeysSecret`)
-DevBox already mounts, which is why the module does not need to know this
-kind exists.
+User and workspace membership/RBAC live in the upstream control plane
+(`kubeport-cloud`); removing a user's SSH access deletes their `SSHKey` CR from
+the workspace namespace, and the next reconcile removes it from
+`DevBoxAuthorizedKeysSecret`, which DevBox already mounts.
 
 ## Dependencies
 
@@ -46,18 +45,14 @@ apis/workspace, apis/devbox (optional cascade of Workspace.spec.suspend to DevBo
 ## Contract
 
 - Owns `Workspace`, `ResourcePool`, `Queue`, `InstanceType` (and its taint and
-  toleration types), `SSHKey`, `WorkspaceMember`, `WorkspaceQuota`.
-- `Workspace` is the single isolation unit (merging former Tenant and Workspace):
+  toleration types), `SSHKey`, `WorkspaceQuota`.
+- `Workspace` is the single physical isolation unit:
   it carries optional `spec.cohort` (materialized into Kueue `ClusterQueue.spec.cohort`
   as `kp-cohort-<cohort>` for cross-workspace idle GPU borrowing) and optional
   `spec.externalLabels` for upstream platform metadata.
 - Emits the workspace namespace, `WorkspaceNamespace(workspace)`. Every namespaced
   object in the platform lives there, and the rest of the tree addresses it
   through that function rather than formatting a name.
-- Emits the rules for `ImpersonationGroup(workspace)` (`kp:workspace:<workspace>`): a
-  ClusterRole and its binding. The API gateway impersonates this group, so these rules
-  are what make an impersonated request authorized inside the cluster — a
-  missing verb here shows up as a 403 from the gateway, not as a failed apply here.
 - Emits a per-workspace `ResourceQuota` (`pods` + `requests.storage`; `spec.quota.maxDedicatedGateways`
   caps dedicated `SSHGateway`/`HTTPGateway` resources and is enforced by `modules/gateway`
   since gateways are cluster-scoped), a default cross-workspace east-west isolation

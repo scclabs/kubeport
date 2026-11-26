@@ -52,7 +52,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -77,7 +76,6 @@ const (
 	fixtureTrainJob     = "e2e-train"
 	fixtureInferService = "e2e-serve"
 	tenantQuotaName     = "kp-tenant-quota"
-	tenantOwnerRoleName = "kp-owner"
 )
 
 // fixtureSnapshotImage is what the snapshot is told to push.
@@ -161,16 +159,6 @@ func TestWorkspaceAndDevBoxReconcile(t *testing.T) {
 	}
 	if pods := quota.Spec.Hard.Pods(); pods.IsZero() {
 		t.Fatalf("tenant resourcequota has no pod cap: %v", quota.Spec.Hard)
-	}
-	var binding rbacv1.RoleBinding
-	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: tenantOwnerRoleName}, &binding); err != nil {
-		t.Fatalf("owner rolebinding: %v", err)
-	}
-	// The subject is the member name verbatim, and a member is "{user}@{tenant}":
-	// that is the string kp-apiserver impersonates, so any other spelling binds a
-	// user no request ever carries.
-	if len(binding.Subjects) != 1 || binding.Subjects[0].Name != "e2e-user@e2e" {
-		t.Fatalf("owner rolebinding subjects = %v, want exactly e2e-user@e2e", binding.Subjects)
 	}
 
 	// 4. Workload: a DevBox reaches Running, which means the operator created

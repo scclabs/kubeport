@@ -25,7 +25,6 @@ import (
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/inventory"
-	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -85,14 +84,10 @@ type workspaceSummary struct {
 	Clusters  []clusterView `json:"clusters"`
 }
 
-func (s *Server) workspaceSummaryOf(ctx context.Context, p *identity.Principal, ws string) (*workspaceSummary, error) {
-	if err := p.Authorize(ws); err != nil {
-		return nil, forbidden(err.Error())
-	}
-
+func (s *Server) workspaceSummaryOf(ctx context.Context, ws string) *workspaceSummary {
 	ns := wellknown.WorkspaceNamespace(ws)
 	view := clusterView{Cluster: s.cfg.ClusterName, Ready: true}
-	sc, err := s.scope(ctx, p, s.cfg.ClusterName, ws)
+	sc, err := s.scope(ctx, s.cfg.ClusterName)
 	if err != nil {
 		view.Error = err.Error()
 	} else {
@@ -109,31 +104,17 @@ func (s *Server) workspaceSummaryOf(ctx context.Context, p *identity.Principal, 
 		}
 		view.Objects = counts
 	}
-	return &workspaceSummary{Workspace: ws, Namespace: ns, Clusters: []clusterView{view}}, nil
-}
-
-// resolveWorkspace pins a key scoped to a single workspace when omitted.
-func resolveWorkspace(p *identity.Principal, named string) string {
-	if named == "" && len(p.Workspaces) == 1 {
-		return p.Workspaces[0]
-	}
-	return named
+	return &workspaceSummary{Workspace: ws, Namespace: ns, Clusters: []clusterView{view}}
 }
 
 // usage sums UsageRecords for one workspace on this cluster.
-func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to string) (*usageTotals, error) {
-	if !p.IsPlatformAdmin() && ws == "" {
-		return nil, badRequest("workspace is required for a non-admin credential", "pass ?workspace= or X-Kubeport-Workspace")
-	}
-	if err := p.Authorize(ws); err != nil {
-		return nil, forbidden(err.Error())
-	}
+func (s *Server) usage(ctx context.Context, ws, from, to string) (*usageTotals, error) {
 	start, end, err := parseWindow(from, to)
 	if err != nil {
 		return nil, badRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z")
 	}
 
-	views := []clusterMeters{s.clusterMeters(ctx, p, s.cfg.ClusterName, ws, start, end)}
+	views := []clusterMeters{s.clusterMeters(ctx, s.cfg.ClusterName, ws, start, end)}
 
 	out := &usageTotals{
 		Workspace:      ws,
@@ -194,7 +175,5 @@ func (s *Server) usage(ctx context.Context, p *identity.Principal, ws, from, to 
 	})
 	return out, nil
 }
-
-func forbidden(message string) *api.Error { return api.Forbidden(message, "") }
 
 func badRequest(message, hint string) *api.Error { return api.BadRequest(message, hint) }

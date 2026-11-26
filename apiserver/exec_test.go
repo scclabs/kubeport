@@ -23,7 +23,6 @@ import (
 	"testing"
 
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -59,7 +58,7 @@ func TestTrainJobPodResolvesByJobAndRankLabels(t *testing.T) {
 	defer k8sSrv.Close()
 
 	s := newStandaloneTestServer(t, k8sSrv.URL)
-	sc, err := s.scope(t.Context(), &identity.Principal{User: "bob", KeyID: "other", Workspaces: []string{"team-a"}}, "gpu-bj-1", "team-a")
+	sc, err := s.scope(t.Context(), "gpu-bj-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +133,7 @@ func TestExecRejectionsHappenBeforeTheCluster(t *testing.T) {
 	defer k8sSrv.Close()
 
 	s := newStandaloneTestServer(t, k8sSrv.URL)
-	sc, err := s.scope(t.Context(), &identity.Principal{User: "bob", KeyID: "other", Workspaces: []string{"team-a"}}, "gpu-bj-1", "team-a")
+	sc, err := s.scope(t.Context(), "gpu-bj-1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -192,20 +192,24 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 	}
 
 	principalProps := schemas["Principal"].(map[string]any)["properties"].(map[string]any)
-	if _, hasWSRoles := principalProps["workspaceRoles"]; !hasWSRoles {
-		t.Errorf("Principal schema missing workspaceRoles property")
+	for _, field := range []string{"user", "keyID"} {
+		if _, ok := principalProps[field]; !ok {
+			t.Errorf("Principal schema missing %q property", field)
+		}
 	}
 
 	// Verify InstanceType advertises unified physical ResourceSpec fields,
-	// and Principal omits stale multi-cluster properties.
+	// and Principal omits stale multi-cluster / RBAC properties.
 	itProps := schemas["InstanceType"].(map[string]any)["properties"].(map[string]any)["spec"].(map[string]any)["properties"].(map[string]any)
 	for _, field := range []string{"isResourceSpec", "displayName", "rdma", "gpuMemoryGiB"} {
 		if _, ok := itProps[field]; !ok {
 			t.Errorf("InstanceType.spec missing %q in OpenAPI schema", field)
 		}
 	}
-	if _, hasClusters := principalProps["clusters"]; hasClusters {
-		t.Errorf("Principal schema must not advertise stale multi-cluster field %q", "clusters")
+	for _, stale := range []string{"clusters", "groups", "workspaces", "workspaceRoles", "platformAdmin"} {
+		if _, hasStale := principalProps[stale]; hasStale {
+			t.Errorf("Principal schema must not advertise stale field %q", stale)
+		}
 	}
 }
 

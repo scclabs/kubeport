@@ -18,9 +18,8 @@
 // It exists because kp-apiserver has no filesystem and should not gain one: shared
 // parallel storage is mounted inside the tenant's namespace by the cluster's
 // CSI driver, and a process that can see it must run there. kp-apiserver reaches
-// this pod through the Kubernetes service proxy, which means the caller still
-// arrives impersonated and Kubernetes RBAC decides whether it may reach this
-// service at all — the agent itself authenticates nobody.
+// this pod through the Kubernetes service proxy after authorizing the caller
+// against SharedVolume constraints — the agent itself authenticates nobody.
 //
 // Each SharedVolume is mounted at its spec.mountPath and registered by name
 // from the Kubernetes API, so a volume added to the cluster becomes listable

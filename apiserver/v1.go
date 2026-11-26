@@ -81,20 +81,6 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 	if body.Workspace == "" {
 		body.Workspace = r.Header.Get(api.HeaderWorkspace)
 	}
-	body.Workspace = resolveWorkspace(p, body.Workspace)
-	if len(p.Workspaces) > 0 && body.Workspace == "" {
-		writeErr(w, &api.Error{
-			Status:  http.StatusBadRequest,
-			Code:    "WORKSPACE_REQUIRED",
-			Message: "workspace is required for a workspace-scoped credential",
-			Hint:    "specify workspace in the request body or X-Kubeport-Workspace header",
-		})
-		return
-	}
-	if err := p.Authorize(body.Workspace); err != nil {
-		writeErr(w, api.Forbidden(err.Error(), "requested workspace exceeds caller scope"))
-		return
-	}
 	if _, err := s.localRemote(body.Cluster); err != nil {
 		writeErr(w, err)
 		return
@@ -260,9 +246,9 @@ func (s *Server) withIdempotency(w http.ResponseWriter, r *http.Request, next ht
 	if cluster == "" {
 		cluster = r.URL.Query().Get("cluster")
 	}
-	ws := resolveWorkspace(p, r.Header.Get(api.HeaderWorkspace))
+	ws := r.Header.Get(api.HeaderWorkspace)
 	if ws == "" {
-		ws = resolveWorkspace(p, r.URL.Query().Get("workspace"))
+		ws = r.URL.Query().Get("workspace")
 	}
 	scope := p.QualifiedUser() + "|" + cluster + "|" + ws + "|" + r.Method + ":" + r.URL.Path
 

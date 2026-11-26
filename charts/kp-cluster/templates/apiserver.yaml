@@ -21,31 +21,43 @@ metadata:
     {{- include "kp-cluster.labels" . | nindent 4 }}
     app.kubernetes.io/component: apiserver
 rules:
-  # Every user request is impersonated onto the cluster's own Workspace RBAC;
-  # this ServiceAccount holds no workload write privileges of its own.
+  # kp-apiserver acts through its own least-privilege ServiceAccount without
+  # Kubernetes user impersonation; multi-tenant RBAC lives in kubeport-cloud.
+  - apiGroups:
+      - workspace.scclabs.dev
+      - image.scclabs.dev
+      - storage.scclabs.dev
+      - catalog.scclabs.dev
+      - devbox.scclabs.dev
+      - train.scclabs.dev
+      - infer.scclabs.dev
+      - rl.scclabs.dev
+      - sandbox.scclabs.dev
+      - gateway.scclabs.dev
+      - metering.scclabs.dev
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
   - apiGroups: [""]
-    resources: ["users", "groups", "serviceaccounts"]
-    verbs: ["impersonate"]
-  # Read-only capacity inventory, flavor specs, and workspace lookup for
-  # inventory.Cache (/v1/inventory) and workspace scoping.
-  - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["resourcepools", "instancetypes"]
+    resources:
+      - pods
+      - pods/log
+      - services
+      - configmaps
+      - persistentvolumeclaims
+      - namespaces
+      - events
+      - resourcequotas
+      - nodes
     verbs: ["get", "list", "watch"]
-  # Workspace admins can update allowed workspace settings (quotas, suspension, network) via kp-apiserver.
-  - apiGroups: ["workspace.scclabs.dev"]
-    resources: ["workspaces"]
-    verbs: ["get", "list", "watch", "patch", "update"]
-  # Gateway and shared volume lookups used for tenant-filtered listing and authorization in kp-apiserver.
-  - apiGroups: ["gateway.scclabs.dev"]
-    resources: ["httpgateways", "sshgateways"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["storage.scclabs.dev"]
-    resources: ["sharedvolumes"]
-    verbs: ["get", "list", "watch"]
-  # Read-only pod and node summary for cluster overview.
   - apiGroups: [""]
-    resources: ["pods", "nodes"]
-    verbs: ["get", "list"]
+    resources: ["pods/exec", "pods/portforward", "pods/attach"]
+    verbs: ["get", "create"]
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

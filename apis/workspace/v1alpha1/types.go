@@ -18,8 +18,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// WorkspaceSpec declares one isolated workspace: the single organizational,
-// RBAC, quota, storage, network, and metering boundary in a cluster.
+// WorkspaceSpec declares one isolated workspace: the single physical isolation,
+// quota, storage, network, and metering boundary in a cluster.
 type WorkspaceSpec struct {
 	// DisplayName is the human readable workspace name shown in the console.
 	DisplayName string `json:"displayName"`
@@ -28,10 +28,6 @@ type WorkspaceSpec struct {
 	// without leaking across unrelated Workspaces.
 	// +optional
 	Cohort string `json:"cohort,omitempty"`
-	// Members are the human accounts ("user" or "user@org") allowed to act
-	// inside the workspace.
-	// +optional
-	Members []WorkspaceMember `json:"members,omitempty"`
 	// ResourcePools lists the resource pools this workspace may draw from.
 	// +optional
 	ResourcePools []string `json:"resourcePools,omitempty"`
@@ -94,18 +90,6 @@ type WorkspaceNetworkSpec struct {
 	// +kubebuilder:default=Shared
 	// +optional
 	GatewayAccessMode string `json:"gatewayAccessMode,omitempty"`
-}
-
-// WorkspaceMember is one person's membership and role in a workspace.
-type WorkspaceMember struct {
-	// Name is the global login identity, e.g. "zhangsan@acme".
-	Name string `json:"name"`
-	// Role is one of owner | admin | member | viewer.
-	// +kubebuilder:validation:Enum=owner;admin;member;viewer
-	Role string `json:"role"`
-	// SSHPublicKeys are injected into authorized_keys of workloads this member creates.
-	// +optional
-	SSHPublicKeys []string `json:"sshPublicKeys,omitempty"`
 }
 
 // WorkspaceQuota caps tenant consumption across every pool.
@@ -488,13 +472,10 @@ func init() {
 }
 
 // SSHKey is a user's public key registered once via kp-apiserver and injected into
-// every workload the user creates in the workspace, without re-uploading it.
+// workloads running in the workspace, without re-uploading it.
 //
-// It lives in the workspace group so it shares the tenant's authorization
-// model: the key belongs to a Workspace and its owner names the member
-// (a WorkspaceMember.Name, e.g. "alice@acme"). The workspace module merges
-// every key whose owner is a member into the tenant's authorized_keys secret,
-// which is the same artifact DevBox already mounts.
+// The workspace module aggregates all SSHKey objects in the workspace's
+// namespace into the tenant's authorized_keys secret, which DevBox already mounts.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=sk,categories=kubeport
@@ -511,7 +492,7 @@ type SSHKey struct {
 
 // SSHKeySpec is the key material and its owner.
 type SSHKeySpec struct {
-	// Owner is the WorkspaceMember.Name that owns the key, e.g. "alice@acme".
+	// Owner identifies the user or key owner label, e.g. "alice@acme".
 	Owner string `json:"owner"`
 	// Type is the key algorithm. It is derived when omitted and validated
 	// against the public key's own prefix, so a mismatch is rejected rather

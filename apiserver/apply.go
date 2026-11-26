@@ -16,6 +16,7 @@ package apiserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -48,7 +49,7 @@ type applyResult struct {
 // apply implements server-side apply.
 //
 // The manifest is decoded to its GVK, resolved against the API server's kind table and
-// written with a Server-Side Apply patch as the caller's impersonated identity.
+// written with a Server-Side Apply patch.
 func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.caller(w, r)
 	if !ok {
@@ -116,26 +117,29 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 			ns = wellknown.WorkspaceNamespace(c.workspace)
 			obj.SetNamespace(ns)
 		} else {
-			if err := c.principal.Authorize(ns); err != nil {
-				writeErr(w, api.Forbidden(err.Error(), "manifest metadata.namespace exceeds caller workspace scope"))
+			if c.workspace != "" && ns != wellknown.WorkspaceNamespace(c.workspace) {
+				writeErr(w, api.BadRequest(
+					fmt.Sprintf("manifest metadata.namespace %q disagrees with workspace %q", ns, c.workspace),
+					"omit X-Kubeport-Workspace or match metadata.namespace",
+				))
 				return
 			}
 			targetWS = ns
 		}
 	}
 
-	if err := sanitizeAndBindManifest(&obj, kind, targetWS, c.principal.IsPlatformAdmin(), false); err != nil {
+	if err := sanitizeAndBindManifest(&obj, kind, targetWS, false); err != nil {
 		writeErr(w, err)
 		return
 	}
 	if kind.Kind == "DevBox" {
-		if err := s.translateDevBoxManifest(r.Context(), targetWS, c.principal, &obj); err != nil {
+		if err := s.translateDevBoxManifest(r.Context(), targetWS, &obj); err != nil {
 			writeErr(w, err)
 			return
 		}
 	}
 
-	sc, err := s.scope(r.Context(), c.principal, c.cluster, targetWS)
+	sc, err := s.scope(r.Context(), c.cluster)
 	if err != nil {
 		writeErr(w, FromAPI(err))
 		return
@@ -147,60 +151,9 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		target = res.Namespace(ns)
 	}
 
-	if !c.principal.IsPlatformAdmin() {
-		switch {
-		case kind.Kind == "Workspace":
-			// Allow workspace owners and admins to update members / profile of an
-			// existing Workspace they administer, while keeping creation and
-			// platform-governed quota/pool fields restricted to platform admins.
-			adminDyn, dErr := s.localDynClient()
-			if dErr != nil {
-				writeErr(w, FromAPI(dErr))
-				return
-			}
-			adminTarget := adminDyn.Resource(kinds.GVR(kind))
-			existing, gErr := adminTarget.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
-			if gErr != nil {
-				writeErr(w, api.Forbidden("only platform administrators or workspace owners/admins can apply Workspace resources", ""))
-				return
-			}
-			wsRole := workspaceMemberRole(existing, c.principal)
-			if !isWorkspaceAdminRole(wsRole) {
-				writeErr(w, api.Forbidden("only platform administrators or workspace owners/admins can update this Workspace", ""))
-				return
-			}
-			if sErr := sanitizeWorkspaceUpdateForAdmin(existing, &obj, wsRole); sErr != nil {
-				writeErr(w, api.Forbidden(sErr.Error(), ""))
-				return
-			}
-			target = adminTarget
-		case kind.ClusterScoped:
-			writeErr(w, api.Forbidden("only platform administrators can manage "+kind.Plural, ""))
-			return
-		case kind.Kind == "Queue":
-			writeErr(w, api.Forbidden("only platform administrators can manage queues", ""))
-			return
-		}
-	}
-
-	restrictSSHKey := kind.Kind == "SSHKey" && !c.principal.IsPlatformAdmin() && !s.isWorkspaceAdmin(r.Context(), targetWS, c.principal)
-	if restrictSSHKey {
-		if err := enforceSSHKeyOwner(&obj, c.principal, targetWS); err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
-
 	action := "configured"
-	existing, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{})
-	if apierrors.IsNotFound(getErr) {
+	if _, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(getErr) {
 		action = "created"
-	} else if getErr == nil && restrictSSHKey {
-		existingOwner, _, _ := unstructured.NestedString(existing.Object, "spec", "owner")
-		if !sshKeyOwnerAllowed(existingOwner, c.principal, targetWS) {
-			writeErr(w, api.Forbidden("non-admin users cannot overwrite another user's SSHKey", ""))
-			return
-		}
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get(headerIdemKey))

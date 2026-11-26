@@ -477,12 +477,7 @@ spec:
 EOF
 
 APISERVER_PORT="${APISERVER_PORT:-18080}"
-# The agent is a named member of the workspace, not an anonymous caller. A claim
-# and a job are creates, and the group binding only grants the viewer verbs: a
-# create is `create`, which belongs to the role the member list assigns. The
-# key's user plus its key id render to `e2e-user@e2e`, which is exactly the
-# member name the fixture's Workspace lists — that is the whole point of the
-# naming contract, and an anonymous principal would be 403 here.
+# Generate a cluster-scoped API key for the E2E agent loop.
 AGENT_KEY="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
 AGENT_HASH="$(printf '%s' "$AGENT_KEY" | python3 -I -c \
   'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"

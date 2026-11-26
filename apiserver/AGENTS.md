@@ -32,12 +32,14 @@ means.
 
 ## Contract
 
-- Zero API-server-owned CRDs: the local cluster is exposed directly (named by
+- Emits zero API-server-owned CRDs: the local cluster is exposed directly (named by
   `--cluster-name`, default `"local"`).
-- Emits, per request, the identity Kubernetes authorizes: `Impersonate-User` and
-  `Impersonate-Group` derived from the caller's `*identity.Principal`. The API
-  server says who is calling and the cluster's RBAC decides what that may do —
-  no verb is checked here, or the platform would grow a second, divergent policy.
+- Authenticates inbound callers at the cluster boundary (API key or Trusted JWKS
+  JWT) and forwards requests to Kubernetes using its own least-privilege
+  ServiceAccount (no user/group impersonation or per-member Kubernetes RBAC;
+  multi-tenant authorization lives in `kubeport-cloud`).
+- Enforces physical workspace isolation (`spec.workspace` binding, server-managed
+  field stripping, `SharedVolume` access/readOnly bounds, `externalLabels` validation).
 - Emits the kind table and the OpenAPI document generated from it. A kind missing
   from the table is invisible to `kpctl schema`, the console and MCP even though
   the cluster serves it, which is why adding a kind is a change here too.
@@ -61,8 +63,8 @@ devbox_commit.go  POST /v1/workspaces/{ws}/devboxes/{name}:commitImage (and :com
 routes.go         cluster/workspace overviews, /whoami, the kind-path adapters
 http_table.go     the endpoint table as data: one named function per URL, handed to server.New
 httpapi.go        handler adapters wired into http_table.go
-kindapi.go        generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI, enforceSSHKeyOwner
-apply.go          server-side apply (strips status/server metadata; Platform Admin for create & ResourcePool, sanitized workspace admin updates)
+kindapi.go        generic CRUD: serveKind, create, actions-as-merge-patch, fromAPI, physical workspace guards
+apply.go          server-side apply (strips status/server metadata and binds target workspace)
 stream.go         pod log resolution and streaming
 exec.go           exec into a sandbox claim, or into one TrainJob rank resolved by job+rank labels
 stackdump.go      :dumpStacks -- concurrent per-rank stack sampling across a TrainJob's workers, grouped by stack
@@ -108,9 +110,8 @@ Two credentials resolve to the same `*identity.Principal`:
 `GET|POST /v1/auth/verify` checks bearer tokens (API key, delegated JWT, or STS JWT)
 and optional `workspace` membership for edge GatewayRoute forward-auth.
 
-`GET /v1/whoami` returns the `principal` string (`user@domain`), which is
-exactly the impersonated Kubernetes user — `kpctl sshkey add` uses it as the
-key owner without asking.
+`GET /v1/whoami` returns the caller's `principal` string (`user@keyID`, or
+`user` when qualified), which `kpctl sshkey add` uses as the default `spec.owner`.
 
 `GET /v1/openapi.json` describes the semantic API in OpenAPI 3.1.
 It is generated from `pkg/kinds` plus `pkg/schema`, never hand-written, so a kind
@@ -128,8 +129,8 @@ Rules that keep it correct:
 
 - **Per-kind informer.** Subscribing two kinds means two informers, each with
   its own store.
-- **Base identity.** Informers authenticate as the API server's base config,
-  never an impersonated caller.
+- **Base identity.** Informers authenticate directly using the API server's
+  ServiceAccount configuration.
 - **Cold is not zero.** An unsynced cluster reports `synced: false`; a caller
   must not read a `0` before the first list as "no capacity".
 - **apiserver may not import `modules/`.** So the cache reads objects as
@@ -140,17 +141,12 @@ path: a stale pod count is worse than a slow one.
 
 ## Identity
 
-1. The caller presents `Authorization: Bearer kp_sk_...`.
-2. `pkg/identity` hashes it and compares in constant time (SHA-256).
-3. The principal is checked against the cluster and workspace it named.
-4. Every upstream request is sent with `Impersonate-User` (`wellKnownUID`:
-   `p.User` verbatim when it already contains `@`, otherwise `<user>@<keyID>`
-   or `<user>@<workspace>`) and `Impersonate-Group: kubeport:relay,
-   kp:workspace:<ws>` (plus `kp:platform-admin` only for platform admins).
-
-The local API server then authorizes that identity against its own RBAC. Never
-add a code path that calls Kubernetes without an impersonated client for a user
-request. `s.scope(...)` exists so that is the only easy way to build one.
+1. The caller presents `Authorization: Bearer kp_sk_...` or a Trusted JWKS JWT.
+2. `pkg/identity` hashes static API keys and compares in constant time (SHA-256),
+   and `apiserver/auth` verifies EdDSA/RS256 JWTs against `--trusted-jwks-url`.
+3. Upstream Kubernetes requests run directly under `kp-apiserver`'s least-privilege
+   ServiceAccount via `s.scope(...)`; multi-tenant RBAC and workspace role enforcement
+   live in `kubeport-cloud`.
 
 ## Adding an endpoint
 
@@ -174,7 +170,7 @@ Codes `kpctl` and agents branch on (`apiserver/api/api.go`): `UNAUTHENTICATED`,
 
 `go test ./apiserver/...` for unit tests. The API server is tested through its
 HTTP surface with fake dynamic clients, because the interesting behavior is
-routing, impersonation, idempotency, and projection, not reconciliation.
+routing, physical isolation guards, idempotency, and projection, not reconciliation.
 
 ### Local hot-reload development
 

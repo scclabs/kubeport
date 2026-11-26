@@ -50,26 +50,9 @@ func DevBoxSystemDiskClaim(devbox string) string {
 	return SanitizeName(devbox) + "-system"
 }
 
-// SSHPrincipal is the Kubernetes identity kp-apiserver impersonates when acting
-// on behalf of a human or agent: "{user}@{tenant}".
+// SSHPrincipal formats the user@tenant identifier for an SSH user.
 func SSHPrincipal(user, tenant string) string {
 	return user + "@" + tenant
-}
-
-// ImpersonationUser returns the Kubernetes user name a workspace member is
-// impersonated as. Roles bind to this name inside the tenant namespace.
-func ImpersonationUser(user string) string {
-	return user
-}
-
-const (
-	// PlatformAdminGroup is the RBAC group for cluster-wide platform administrators.
-	PlatformAdminGroup = "kp:platform-admin"
-)
-
-// ImpersonationGroup is the RBAC group every workspace member belongs to.
-func ImpersonationGroup(workspace string) string {
-	return "kp:workspace:" + workspace
 }
 
 // CohortName returns the Kueue Cohort name derived from a workspace's cohort label.

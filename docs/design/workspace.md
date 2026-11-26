@@ -46,7 +46,7 @@ Platform Admin (集群管理员：管理 Node / ResourcePool / InstanceType / Wo
 ```
 
 核心治理能力：
-- **两级平台权限 + 四级空间角色**：`Platform Admin`（`platform_admin`）管控物理资源池（含 `ResourcePool.spec.autoAllocate`）、实例规格与 `Workspace` 生命周期；普通用户（`user`）在授权空间内通过 `Workspace.spec.members[]` 授予 `owner / admin / member / viewer` 四级最小权限 RBAC（统一用户账号与商业钱包已迁移至独立子项目 [`kubeport-cloud/`](../../kubeport-cloud/README.md)）；
+- **物理隔离与商业控制面解耦**：`kubeport` 集群侧的 `Workspace` 聚焦**纯物理与调度边界**（独立命名空间、资源池准入白名单、`ResourceQuota`、Kueue `Cohort`、基线入站网络隔离及聚合 `SSHKey` 密钥注入）；统一用户角色（`platform_admin`/`user`）、工作空间权限控制与商业钱包已全部收敛至独立控制面 [`kubeport-cloud/`](../../kubeport-cloud/README.md)；
 - **可选 Kueue `Cohort` 错峰借用（`spec.cohort`）**：多个同组织或同部门的 `Workspace` 只需配置相同的 `spec.cohort`（如 `"acme-org"`），`QueueReconciler` 便自动将各自投影出的 Kueue `ClusterQueue` 加入 `kp-cohort-{cohort}`，实现跨工作空间空闲 GPU 借用而无需引入额外的父级 CRD；
 - **上层元数据透传（`spec.externalLabels`）与保盘冻结（`spec.suspend`）**：支持通过 `spec.externalLabels` 挂载上层业务系统的客户/部门/订单标识（由计量和列表接口原样透传）；调用 `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）置 `spec.suspend: true` 时，`ResourceQuota` 自动强制 `pods=0`、`Phase=Suspended` 同时保留全部存储 PVC 数据，解冻后无损恢复。
 
@@ -59,12 +59,12 @@ modules/workspace/
   AGENTS.md
   pkg/
     tenancy/
-      tenancy.go                  # 纯函数渲染: Namespace、RBAC Role/RoleBinding、ResourceQuota、kp-ws-baseline-ingress NetworkPolicy
+      tenancy.go                  # 纯函数渲染: Namespace、ResourceQuota、kp-ws-baseline-ingress NetworkPolicy
       kueue.go                    # 纯函数渲染: kueue.x-k8s.io/v1beta2 ClusterQueue (含 cohort 与 reclaimWithinCohort: Any) + LocalQueue
       sshkeys.go                  # 纯函数: OpenSSH 公钥解析 (ParseSSHKey) 与 authorized_keys 聚合 (KeyLines)
   controller/
     register.go                   # 注册所有控制面 Reconciler
-    workspace_controller.go       # 调谐主空间 {ws}、cohort 标签、RBAC、配额、基准入站网络隔离与 DevBoxAuthorizedKeysSecret
+    workspace_controller.go       # 调谐主空间 {ws}、cohort 标签、配额、基准入站网络隔离与 DevBoxAuthorizedKeysSecret
     resourcepool_controller.go    # 节点独占污点同步 (managed-pool-taints)、池可用性聚合与状态回写
     instancetype_controller.go    # 规格校验与协调
     hardware_probe.go             # NodeHardwareProbeReconciler: 探测节点硬件合成 elastic-* 资源池、InstanceType 与四级 PriorityClass
@@ -92,16 +92,16 @@ modules/workspace/
 | `spec.rdmaEnabled` / `spec.maxIdleShutdownMinutes` | `bool` / `int32` | `false` / 可选 | 是否开启 RDMA 设备与 `IPC_LOCK` 支持；开发机默认/最大闲时自动关机约束 |
 | `status.phase` / `healthyNodes` / `totalGPUs` / `usedGPUs` | 状态字段 | 控制器实时回填 | 池健康状态、节点数与资源使用汇总 |
 
-### 3.2 `Workspace` 成员授权、物理配额与网络策略（`spec.network` / `spec.quota`）
+### 3.2 `Workspace` 物理配额、网络策略与公钥聚合（`spec.network` / `spec.quota`）
 
-- **成员与四级角色（`spec.members[]`）**：每个条目声明 `name`、`role`（`owner | admin | member | viewer`）及可选内联 `sshPublicKeys[]`（由 `kp-apiserver` 按调用方身份做 K8s RBAC Impersonation 校验，底层生成 `ClusterRole` `kp-ws-{ws}-{role}` 与 `{ws}` 命名空间 `RoleBinding`）。**严禁非控制面主体直接创建原生 `Pod`、`PV`、`ResourceQuota`、`NetworkPolicy` 或 `CiliumNetworkPolicy`**。
+- **空间物理配额与硬边界**：**严禁外部主体直接创建原生 `Pod`、`PV`、`ResourceQuota`、`NetworkPolicy` 或 `CiliumNetworkPolicy`**；多租户授权与空间归属校验由 `kubeport-cloud` 在代理层执行。
 - **硬配额控制（`spec.quota`）**：除基础 `maxGPUs`、`maxCPUs`、`maxMemoryGiB`、`maxStorageGiB`、`maxConcurrentJobs`、`monthlyGPUHours` 外，还包含 **`maxDedicatedGateways`**（控制该空间可创建的 billable `Dedicated` `SSHGateway`/`HTTPGateway` 数量上限，由 `modules/gateway` 在集群侧强制校验）。Kubernetes `ResourceQuota` 物化 `pods` 与 `requests.storage`（挂起空间时 `pods` 强制置 `"0"`，存储容量不变）。
 - **工作空间网络配置（`spec.network: WorkspaceNetworkSpec`）**：
   - `egressMode`（`AllowAll` 默认 \| `Allowlist` \| `Blocklist` \| `DenyAll`）：定义本空间出站访问基线；
   - `isolateCrossWorkspace`（默认 `true`）：是否阻断跨工作空间 Pod 东西向互访（入站与出站双向封堵）；
   - `gatewayAccessMode`（`Shared` 默认 \| `Dedicated`）：限定工作空间路由仅绑定共享网关或强制绑定专属网关；
   - `ingressAllowCIDRs` / `ingressDenyCIDRs`、`egressAllowCIDRs` / `egressAllowDomains` / `egressDenyCIDRs`：声明式下发工作空间出入口黑白名单，由 `modules/gateway` 统一编译至 `CiliumNetworkPolicy` / `NetworkPolicy` 及 HTTP/SSH 网关 ACL。
-- **全局 SSH 公钥一次登记处处生效**：成员 `sshPublicKeys` 与独立 `SSHKey` CR 由 `tenancy.KeyLines` 合并写入 `{workspace}/kubeport-ssh-authorized-keys` Secret；成员移出空间时，下一轮调谐原子撤回其 `RoleBinding` 并从聚合公钥 Secret 中剔除其公钥。
+- **全局 SSH 公钥一次登记处处生效**：工作空间内所有有效 `SSHKey` CR 由 `tenancy.KeyLines` 合并去重写入 `{workspace}/kubeport-ssh-authorized-keys` Secret；删除 `SSHKey` 时下一轮调谐自动从聚合公钥 Secret 中剔除。
 
 ### 3.3 基线入站网络隔离（`kp-ws-baseline-ingress`）与多平面协同
 

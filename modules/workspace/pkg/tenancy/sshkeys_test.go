@@ -73,29 +73,33 @@ func TestParseSSHKeyRejectsBadInput(t *testing.T) {
 	}
 }
 
-func TestKeyLinesAddsRegisteredKeysOfMembersOnly(t *testing.T) {
+func TestKeyLinesCollectsAllValidNamespaceSSHKeys(t *testing.T) {
 	ws := testWorkspace()
-	canonical := "ssh-ed25519 " + wire("ssh-ed25519")
-	line := canonical + " lisi@laptop"
+	canonED := "ssh-ed25519 " + wire("ssh-ed25519")
+	canonAlice := "ssh-ed25519 " + base64.StdEncoding.EncodeToString(func() []byte {
+		kt := "ssh-ed25519"
+		b := make([]byte, 4+len(kt)+4+32)
+		binary.BigEndian.PutUint32(b[:4], uint32(len(kt)))
+		copy(b[4:], kt)
+		off := 4 + len(kt)
+		binary.BigEndian.PutUint32(b[off:off+4], 32)
+		copy(b[off+4:], strings.Repeat("\x02", 32))
+		return b
+	}())
 	keys := []workspacev1alpha1.SSHKey{
-		{ObjectMeta: metav1.ObjectMeta{Name: "lisi"}, Spec: workspacev1alpha1.SSHKeySpec{Owner: "lisi", PublicKey: line}},
-		// A key whose owner left the workspace must not be injected: removing
-		// the member is what revokes access.
-		{ObjectMeta: metav1.ObjectMeta{Name: "gone"}, Spec: workspacev1alpha1.SSHKeySpec{Owner: "ghost", PublicKey: "ssh-rsa AAAA ghost"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "lisi"}, Spec: workspacev1alpha1.SSHKeySpec{Owner: "lisi", PublicKey: canonED + " lisi@laptop"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "alice"}, Spec: workspacev1alpha1.SSHKeySpec{Owner: "alice", PublicKey: canonAlice + " alice@laptop"}},
 		// The same key spelled with extra whitespace must not be duplicated.
 		{ObjectMeta: metav1.ObjectMeta{Name: "dup"}, Spec: workspacev1alpha1.SSHKeySpec{Owner: "lisi", PublicKey: "ssh-ed25519   " + wire("ssh-ed25519") + "   lisi@laptop"}},
+		// Invalid keys are dropped silently.
+		{ObjectMeta: metav1.ObjectMeta{Name: "bad"}, Spec: workspacev1alpha1.SSHKeySpec{Owner: "bad", PublicKey: `command="/bin/id" ` + canonED}},
 	}
 	got := KeyLines(ws, keys)
 	if len(got) != 2 {
-		t.Fatalf("KeyLines() = %v, want the inline key plus one registered key", got)
+		t.Fatalf("KeyLines() = %v, want 2 deduplicated valid keys", got)
 	}
-	if got[1] != canonical {
-		t.Fatalf("registered key = %q, want %q", got[1], canonical)
-	}
-	for _, l := range got {
-		if strings.Contains(l, "ghost") {
-			t.Fatalf("a non-member's key was injected: %q", l)
-		}
+	if got[0] != canonED || got[1] != canonAlice {
+		t.Fatalf("KeyLines() = %v, want [%q, %q]", got, canonED, canonAlice)
 	}
 }
 
@@ -105,9 +109,7 @@ func TestAuthorizedKeysSecretCarriesRegisteredKeys(t *testing.T) {
 		{Spec: workspacev1alpha1.SSHKeySpec{Owner: "lisi", PublicKey: canonical + " lisi@laptop"}},
 	})
 	body := sec.StringData["authorized_keys"]
-	for _, want := range []string{testEd25519PubKey, canonical} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("authorized_keys missing %q:\n%s", want, body)
-		}
+	if !strings.Contains(body, canonical) {
+		t.Fatalf("authorized_keys missing %q:\n%s", canonical, body)
 	}
 }

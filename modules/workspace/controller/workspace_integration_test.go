@@ -29,7 +29,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -90,8 +89,8 @@ func eventually(t *testing.T, timeout time.Duration, fn func() error) {
 }
 
 // TestWorkspaceMaterializesTenant is the acceptance test for stage 2
-// workspace provisioning: one Workspace object yields a namespace, a role
-// binding per role, an authorized_keys secret and a status phase.
+// workspace provisioning: one Workspace object yields a namespace, an
+// authorized_keys secret (from SSHKey CRs in that namespace) and a status phase.
 func TestWorkspaceMaterializesTenant(t *testing.T) {
 	env := testenv.Start(t)
 	startManager(t, env)
@@ -102,11 +101,7 @@ func TestWorkspaceMaterializesTenant(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
 		Spec: workspacev1alpha1.WorkspaceSpec{
 			DisplayName: "ACME",
-			Members: []workspacev1alpha1.WorkspaceMember{
-				{Name: "zhangsan", Role: "owner", SSHPublicKeys: []string{testPubKey + " owner-key"}},
-				{Name: "lisi", Role: "member"},
-			},
-			Quota: workspacev1alpha1.WorkspaceQuota{MaxConcurrentJobs: 4},
+			Quota:       workspacev1alpha1.WorkspaceQuota{MaxConcurrentJobs: 4},
 		},
 	}
 	if err := env.Client.Create(ctx, ws); err != nil {
@@ -118,17 +113,16 @@ func TestWorkspaceMaterializesTenant(t *testing.T) {
 		return env.Client.Get(ctx, types.NamespacedName{Name: wellknown.WorkspaceNamespace("acme")}, &ns)
 	})
 
-	eventually(t, 30*time.Second, func() error {
-		var rb rbacv1.RoleBinding
-		err := env.Client.Get(ctx, types.NamespacedName{Namespace: "acme", Name: "kp-owner"}, &rb)
-		if err != nil {
-			return err
-		}
-		if len(rb.Subjects) != 1 || rb.Subjects[0].Name != "zhangsan" {
-			return &subjectError{got: rb.Subjects}
-		}
-		return nil
-	})
+	sk := &workspacev1alpha1.SSHKey{
+		ObjectMeta: metav1.ObjectMeta{Name: "zhangsan-key", Namespace: "acme"},
+		Spec: workspacev1alpha1.SSHKeySpec{
+			Owner:     "zhangsan",
+			PublicKey: testPubKey + " owner-key",
+		},
+	}
+	if err := env.Client.Create(ctx, sk); err != nil {
+		t.Fatalf("create sshkey: %v", err)
+	}
 
 	eventually(t, 30*time.Second, func() error {
 		var sec corev1.Secret
@@ -252,24 +246,14 @@ func TestInstanceTypeValidation(t *testing.T) {
 	})
 }
 
-type subjectError struct{ got []rbacv1.Subject }
 type keysError struct{ got string }
 type phaseError struct{ got string }
 type namespaceError struct{ got string }
 type stillExists struct{}
 
-func (e *subjectError) Error() string   { return "unexpected subjects: " + subjectNames(e.got) }
 func (e *keysError) Error() string      { return "unexpected authorized_keys: " + e.got }
 func (e *phaseError) Error() string     { return "phase = " + e.got }
 func (e *namespaceError) Error() string { return "namespace = " + e.got }
 func (e *stillExists) Error() string    { return "namespace still exists" }
-
-func subjectNames(subjects []rbacv1.Subject) string {
-	out := ""
-	for _, s := range subjects {
-		out += s.Name + " "
-	}
-	return out
-}
 
 func ptr[T any](v T) *T { return &v }

@@ -57,8 +57,8 @@ spec:
             type: object
           spec:
             description: |-
-              WorkspaceSpec declares one isolated workspace: the single organizational,
-              RBAC, quota, storage, network, and metering boundary in a cluster.
+              WorkspaceSpec declares one isolated workspace: the single physical isolation,
+              quota, storage, network, and metering boundary in a cluster.
             properties:
               cohort:
                 description: |-
@@ -81,36 +81,6 @@ spec:
                 description: ImageRegistry selects the workspace Harbor project used
                   for private images.
                 type: string
-              members:
-                description: |-
-                  Members are the human accounts ("user" or "user@org") allowed to act
-                  inside the workspace.
-                items:
-                  description: WorkspaceMember is one person's membership and role
-                    in a workspace.
-                  properties:
-                    name:
-                      description: Name is the global login identity, e.g. "zhangsan@acme".
-                      type: string
-                    role:
-                      description: Role is one of owner | admin | member | viewer.
-                      enum:
-                      - owner
-                      - admin
-                      - member
-                      - viewer
-                      type: string
-                    sshPublicKeys:
-                      description: SSHPublicKeys are injected into authorized_keys
-                        of workloads this member creates.
-                      items:
-                        type: string
-                      type: array
-                  required:
-                  - name
-                  - role
-                  type: object
-                type: array
               network:
                 description: |-
                   Network configures workspace-level outbound traffic limits, default

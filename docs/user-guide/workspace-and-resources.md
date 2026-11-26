@@ -84,6 +84,6 @@ $ kpctl --workspace team-nlp workspace queues
 $ kpctl --workspace team-nlp sshkey add -f ./id_ed25519.pub --name workstation-key
 $ kpctl --workspace team-nlp sshkey list
 
-# 轮换删除单个公钥（若直接从 Workspace.spec.members 移除成员，其名下所有公钥将自动即时失效）
+# 轮换删除单个公钥（删除 `SSHKey` 对象后下一轮调谐自动从 `authorized_keys` Secret 中移除）
 $ kpctl --workspace team-nlp sshkey rm workstation-key
 ```

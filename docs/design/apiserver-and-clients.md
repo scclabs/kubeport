@@ -21,7 +21,7 @@
 
 1. **单集群开箱即用与极简运维**：一套智算集群只需安装 `charts/kp-cluster`（开启 `api.enabled=true`），即可立即获得完整的 `Workspace`、开发机、分布式训练、在线推理、容器镜像、存储、纯物理计量与可观测性 REST API 及内置 `/` & `/docs` 调试台，**零外部数据库、零反向隧道、零多余商业表**。
 2. **统一对外契约与屏蔽异构底层**：对外提供单一标准 RESTful JSON 领域模型（OpenAPI 3.1），彻底隔离底层 Kubernetes CRD 演进、Kueue/LWS 调度器与异构 GPU/RDMA 驱动细节。
-3. **Trusted JWKS 无状态身份委派**：`kp-apiserver` 通过 `--trusted-jwks-url` / `--trusted-jwt-issuer` 离线校验由上层 `kubeport-cloud` 签发的 60 秒 Ed25519/RS256 JWT，将身份映射为本地 K8s `Impersonate-User`/`Impersonate-Group`，彻底消除集中式反向隧道与双份用户表同步问题。
+3. **Trusted JWKS 集群级身份验证**：`kp-apiserver` 通过 `--trusted-jwks-url` / `--trusted-jwt-issuer` 离线校验由上层 `kubeport-cloud` 签发的 60 秒 Ed25519/RS256 JWT，将多租户 RBAC 鉴权彻底收敛至上层控制面，单集群侧消除双份用户/成员同步与模拟开销。
 4. **控制面保护与零瓶颈数据面**：通过内存离散库存缓存（`inventory`）、24 小时内存幂等保护（`idempotency.go`）与边缘 15 分钟 Ed25519 STS 离线验签，避免高频列表与大带宽数据流冲击 `kube-apiserver`。
 
 ### 1.2 单集群三层解耦拓扑
@@ -34,11 +34,11 @@ graph TB
 
     subgraph "单集群一体化部署：charts/kp-cluster (api.enabled=true)"
         subgraph "控制面 API Server：kp-apiserver (多副本无状态)"
-            APIGW["API & Auth Server 层<br/>• API Key / OIDC / Trusted JWKS JWT 认证 (Fail-Closed)<br/>• Per-Caller K8s RBAC Impersonation<br/>• 内存离散容量缓存 (inventory) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 内置零构建 Cluster & OpenAPI Inspector (/ & /docs)"]
+            APIGW["API & Auth Server 层<br/>• API Key / Trusted JWKS JWT 集群级 AuthN (Fail-Closed)<br/>• 最小权限 ServiceAccount 直连集群<br/>• 内存离散容量缓存 (inventory) & 24h 幂等缓存<br/>• 15min Ed25519 STS 签发 & /.well-known/jwks.json<br/>• 内置零构建 Cluster & OpenAPI Inspector (/ & /docs)"]
         end
 
         subgraph "集群内自治执行面 (K8s APIServer + 11 个 Operators / 32 CRDs)"
-            Operators["Kueue (Cohort / LocalQueue / PodGroup) + kube-scheduler<br/>Workspace / Image / Storage / Catalog / Gateway / Metering / DevBox / Train / Infer / RL / Sandbox<br/>RBAC Impersonation + API 边界守卫 + ResourceQuota"]
+            Operators["Kueue (Cohort / LocalQueue / PodGroup) + kube-scheduler<br/>Workspace / Image / Storage / Catalog / Gateway / Metering / DevBox / Train / Infer / RL / Sandbox<br/>物理边界守卫 + ResourceQuota + NetworkPolicy"]
         end
 
         subgraph "直连数据面网关 (JWKS 离线验签 & /v1/auth/verify 转发鉴权)"
@@ -47,7 +47,7 @@ graph TB
     end
 
     Clients -->|"1. 控制面 REST (/v1/*)"| APIGW
-    APIGW -->|"2. In-Cluster Client + RBAC Impersonation"| Operators
+    APIGW -->|"2. In-Cluster ServiceAccount Client"| Operators
     Clients -. "3. 持 15min Ed25519 STS JWT 直连边缘数据面" .-> EdgeDP
     EdgeDP -. "定时缓存 JWKS 公钥" .-> APIGW
 ```
@@ -57,16 +57,15 @@ graph TB
 ## 2. 无状态控制面运行机制
 
 1. **单集群语义控制面（`apiserver/apiserver.go`）**：`kp-apiserver` 直接使用集群内 `InClusterConfig`（或本地 kubeconfig）连接当前唯一算力集群（默认名 `local`，可通过 `--cluster-name` / `api.clusterName` 定制为如 `gpu-bj-1`），通过 `GET /v1/overview` 与 `GET /v1/inventory` 对外提供集群概览与实时离散库存。
-2. **单一 `Workspace` 隔离与两级权限**：
-   - `Workspace` 是唯一的租户/项目隔离原语，支持 `spec.cohort`（映射至 Kueue `ClusterQueue.spec.cohort` 实现跨空间空闲借用）、`spec.externalLabels`（上层元数据透传）与 `spec.suspend`（保盘冻结）；
-   - 平台级角色简化为 **`platform_admin`**（平台管理员，管理 `ResourcePool`、`InstanceType`、`Workspace` 等集群级基础设施）与 **`user`**（普通用户，在所属 `Workspace` 内依 `owner`/`admin`/`member`/`viewer` RBAC 操作工作负载）。
+2. **单一 `Workspace` 物理隔离**：
+   - `Workspace` 是集群内的物理租户与资源配额隔离边界（支持 Namespace、`ResourceQuota`、`BaselineIngressNetworkPolicy`、`spec.cohort` 借用与 `spec.suspend` 保盘冻结），而多租户用户、角色与权限控制统一上收至 [`kubeport-cloud/`](../../kubeport-cloud/README.md)。
 3. **产品无关技术原语**：
    - **可配置品牌与 CLI 提示**：通过 `--brand-name` / `KP_APISERVER_BRAND_NAME` 与 `--cli-binary` / `KP_APISERVER_CLI_BINARY` 定制标识（`GET /v1/version` 返回 `brand` 字段，错误提示自动使用定制 CLI 名称）；
    - **不透明业务标签透传（`externalLabels`）**：创建/更新 `Workspace` 与工作负载时可写入任意 `externalLabels`，在列表、详情及计量流水 `UsageRecord` 中原样透传；
    - **保盘冻结与标准化故障码**：`POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）/ `:unsuspend`（别名 `:unfreeze`）在 `pkg/tenancy` 强制收紧 `hard["pods"]=0` 同时保留存储 PVC；响应自动投影归一化 `diagnosisCode`；
    - **纯物理计量统计学与流水导出**：`GET /v1/metering` 与 `GET /v1/workspaces/{ws}/metering`（及游标分页 **`GET /v1/metering/records`** / **`GET /v1/workspaces/{ws}/meteringRecords`**）均仅汇总集群本地物理 `UsageRecord`（`math/big.Rat` 精确求和），严格不含任何价格、单价或货币字段；商业计费归属上层 `kubeport-cloud`；
-   - **边缘转发鉴权（`/v1/auth/verify`）**：提供 `GET|POST /v1/auth/verify`，供 Envoy `SecurityPolicy` (`extAuth`) 对 `GatewayRoute` 进行身份与工作空间成员校验。
-4. **零信任身份透传（Per-Caller K8s RBAC Impersonation）**：`auth.New` 默认 **Fail-Closed**（未配置鉴权源且未显式 `--allow-anonymous` 时拒绝启动）；每个请求经校验后（含 Trusted JWKS JWT、API Key、`--accounts-file` 或 OIDC）附带 `Impersonate-User` / `Impersonate-Group` 访问本地 `kube-apiserver`，由集群 RBAC 唯一裁决权限。
+   - **边缘转发鉴权（`/v1/auth/verify`）**：提供 `GET|POST /v1/auth/verify`，供 Envoy `SecurityPolicy` (`extAuth`) 对 `GatewayRoute` 校验凭证与可选 `workspace` 作用域。
+4. **Fail-Closed 集群级认证**：`auth.New` 默认 **Fail-Closed**（未配置 `--keys-file` 或 `--trusted-jwks-url` 且未显式 `--allow-anonymous` 时拒绝启动）；通过校验后，由 `kp-apiserver` 使用自身最小权限 ServiceAccount 访问本地 `kube-apiserver`。
 5. **边缘数据面 Ed25519 STS 直连**：`POST /v1/sts/token`（别名 `POST /v1/iam:mintScopedToken`）签发 15 分钟短效 Ed25519 JWT；边缘网关缓存 `GET /.well-known/jwks.json` 离线验签。水平扩容多副本（`api.replicas >= 2`）时只需共享 `api.sts.signingKeySecret`。
 6. **24 小时内存幂等保护（`apiserver/idempotency.go`）**：`POST /v1/*` 识别 **`Idempotency-Key`**（兼容 `X-Kubeport-Idempotency-Key`）请求头，并在对象写入 `kubeport.scclabs.dev/idempotency-key` 注解，保障客户端与 AI Agent 超时重试幂等。
 

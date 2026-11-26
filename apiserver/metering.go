@@ -30,7 +30,6 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/apiserver/api"
-	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -108,9 +107,7 @@ type clusterMeters struct {
 // monthly window and a daily query must both see a record that straddles the
 // boundary.
 func (s *Server) metering(w http.ResponseWriter, r *http.Request) {
-	p, err := s.authenticate(r)
-	if err != nil {
-		writeErr(w, api.Unauthenticated(err.Error(), ""))
+	if _, ok := s.caller(w, r); !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -118,9 +115,8 @@ func (s *Server) metering(w http.ResponseWriter, r *http.Request) {
 	if ws == "" {
 		ws = r.Header.Get(api.HeaderWorkspace)
 	}
-	ws = resolveWorkspace(p, ws)
 
-	out, err := s.usage(r.Context(), p, ws, q.Get("from"), q.Get("to"))
+	out, err := s.usage(r.Context(), ws, q.Get("from"), q.Get("to"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -128,16 +124,16 @@ func (s *Server) metering(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// clusterMeters reads the cluster's usage records as the caller's identity,
+// clusterMeters reads the cluster's usage records,
 // following Kubernetes list pagination cursors so no physical usage records are
 // silently truncated past a single page limit.
-func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, cluster, ws string, from, to *time.Time) clusterMeters {
+func (s *Server) clusterMeters(ctx context.Context, cluster, ws string, from, to *time.Time) clusterMeters {
 	out := clusterMeters{
 		Cluster:        cluster,
 		Totals:         []metricTotal{},
 		ByInstanceType: []specUsageTotal{},
 	}
-	sc, err := s.scope(ctx, p, cluster, ws)
+	sc, err := s.scope(ctx, cluster)
 	if err != nil {
 		out.Error = err.Error()
 		return out
@@ -148,43 +144,24 @@ func (s *Server) clusterMeters(ctx context.Context, p *identity.Principal, clust
 		return out
 	}
 
-	var namespaces []string
-	switch {
-	case ws != "":
-		namespaces = []string{wellknown.WorkspaceNamespace(ws)}
-	case p != nil && p.IsPlatformAdmin():
-		namespaces = []string{""}
-	case p != nil:
-		seen := make(map[string]struct{}, len(p.Workspaces))
-		for _, memberWS := range p.Workspaces {
-			memberWS = strings.TrimSpace(memberWS)
-			if memberWS == "" {
-				continue
-			}
-			ns := wellknown.WorkspaceNamespace(memberWS)
-			if _, ok := seen[ns]; ok {
-				continue
-			}
-			seen[ns] = struct{}{}
-			namespaces = append(namespaces, ns)
-		}
+	ns := ""
+	if ws != "" {
+		ns = wellknown.WorkspaceNamespace(ws)
 	}
 
 	var items []unstructured.Unstructured
-	for _, ns := range namespaces {
-		res := sc.dyn.Resource(kinds.GVR(&found)).Namespace(ns)
-		cont := ""
-		for {
-			list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
-			if err != nil {
-				out.Error = err.Error()
-				return out
-			}
-			items = append(items, list.Items...)
-			cont = list.GetContinue()
-			if cont == "" {
-				break
-			}
+	res := sc.dyn.Resource(kinds.GVR(&found)).Namespace(ns)
+	cont := ""
+	for {
+		list, err := res.List(ctx, metav1.ListOptions{Limit: 500, Continue: cont})
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+		items = append(items, list.Items...)
+		cont = list.GetContinue()
+		if cont == "" {
+			break
 		}
 	}
 
@@ -370,8 +347,7 @@ func trimDecimal(s string) string {
 // pricing, currency, or account balances — so upper-layer billing systems
 // (Layer 3) can pull metering reliably as an idempotent outbox.
 func (s *Server) meteringRecords(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.caller(w, r)
-	if !ok {
+	if _, ok := s.caller(w, r); !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -382,19 +358,10 @@ func (s *Server) meteringRecords(w http.ResponseWriter, r *http.Request) {
 	if ws == "" {
 		ws = r.Header.Get(api.HeaderWorkspace)
 	}
-	ws = resolveWorkspace(p, ws)
 
 	cluster := q.Get("cluster")
 	if cluster == "" {
 		cluster = r.Header.Get(api.HeaderCluster)
-	}
-	if !p.IsPlatformAdmin() && ws == "" {
-		writeErr(w, api.BadRequest("workspace is required for a non-admin credential", "pass ?workspace= or X-Kubeport-Workspace"))
-		return
-	}
-	if err := p.Authorize(ws); err != nil {
-		writeErr(w, api.Forbidden(err.Error(), ""))
-		return
 	}
 
 	from, to, err := parseWindow(q.Get("from"), q.Get("to"))
@@ -410,7 +377,7 @@ func (s *Server) meteringRecords(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.NotFound("cluster "+cluster+" not found", "this gateway serves cluster "+s.cfg.ClusterName))
 		return
 	}
-	page, err := s.localMeteringRecords(r.Context(), p, ws, metric, from, to, pageSize, pageToken)
+	page, err := s.localMeteringRecords(r.Context(), ws, metric, from, to, pageSize, pageToken)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -420,13 +387,12 @@ func (s *Server) meteringRecords(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) localMeteringRecords(
 	ctx context.Context,
-	p *identity.Principal,
 	ws, metric string,
 	from, to *time.Time,
 	pageSize int,
 	pageToken string,
 ) (MeteringPage, error) {
-	sc, err := s.scope(ctx, p, s.cfg.ClusterName, ws)
+	sc, err := s.scope(ctx, s.cfg.ClusterName)
 	if err != nil {
 		return MeteringPage{}, FromAPI(err)
 	}

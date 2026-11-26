@@ -20,7 +20,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -41,12 +40,12 @@ import (
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
-// WorkspaceReconciler materializes a tenant.
+// WorkspaceReconciler materializes a tenant's physical isolation boundary.
 //
-// A Workspace is a promise about isolation: create it and the tenant gets a
-// namespace, the RBAC that lets named people into that namespace and nothing
-// else, an SSH key secret its workloads mount, and a quota object that makes
-// overruns loud. Deleting it takes all of that away again.
+// A Workspace is a promise about physical isolation: create it and the tenant
+// gets a namespace, an authorized_keys secret from its SSHKey objects, a
+// ResourceQuota, and a default east-west isolation NetworkPolicy. Deleting it
+// removes all of those namespaces and owned objects.
 type WorkspaceReconciler struct {
 	client.Client
 }
@@ -54,7 +53,6 @@ type WorkspaceReconciler struct {
 // condition types this reconciler owns.
 const (
 	condNamespace = "NamespaceReady"
-	condRBAC      = "RBACReady"
 	condKeys      = "AuthorizedKeysReady"
 	condQuota     = "QuotaReady"
 	condNetPol    = "NetworkIsolationReady"
@@ -138,13 +136,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
-	if err := r.ensureRBAC(ctx, &ws, ns); err != nil {
-		r.setCondition(&ws, condRBAC, metav1.ConditionFalse, "ApplyFailed", err.Error())
-		_ = r.writeStatus(ctx, &ws, base)
-		return ctrl.Result{}, err
-	}
-	r.setCondition(&ws, condRBAC, metav1.ConditionTrue, "Applied", "role bindings match the member list")
-
 	if err := r.ensureAuthorizedKeys(ctx, &ws, ns); err != nil {
 		r.setCondition(&ws, condKeys, metav1.ConditionFalse, "ApplyFailed", err.Error())
 		_ = r.writeStatus(ctx, &ws, base)
@@ -181,8 +172,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Disabled", "cross-workspace isolation explicitly disabled via spec.network.isolateCrossWorkspace")
 	}
 
-	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace) &&
-		kubeutil.IsConditionTrue(ws.Status.Conditions, condRBAC)
+	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace)
 	ws.Status.Phase = tenancy.Phase(&ws, ready)
 	ws.Status.ObservedGeneration = ws.Generation
 
@@ -257,156 +247,8 @@ func (r *WorkspaceReconciler) syncNamespaceCohortLabel(ctx context.Context, nsNa
 	return r.Patch(ctx, &ns, client.MergeFrom(base))
 }
 
-// ensureRBAC creates one ClusterRole per membership role and binds the
-// members into the namespace.
-func (r *WorkspaceReconciler) ensureRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
-	// The impersonation group is the path every kp-apiserver proxied request
-	// takes, and it is not one of the membership roles, so it is emitted first
-	// and kept outside the loop below.
-	if err := r.ensureGroupRBAC(ctx, ws, ns); err != nil {
-		return err
-	}
-
-	roles := tenancy.Roles(ws)
-	keep := map[string]bool{tenancy.GroupRoleName(ws.Name): true}
-	for _, role := range roles {
-		keep[tenancy.RoleName(ws.Name, role)] = true
-		if err := r.ensureClusterRole(ctx, ws, role); err != nil {
-			return err
-		}
-		if err := r.ensureRoleBinding(ctx, ws, tenancy.RoleBinding(ws, role, ns)); err != nil {
-			return err
-		}
-	}
-
-	// Bindings for roles that no longer have members must go, or a removed
-	// member keeps access after their entry disappears from the spec. The
-	// group binding is in keep, so it survives this sweep.
-	var bindings rbacv1.RoleBindingList
-	if err := r.List(ctx, &bindings, client.InNamespace(ns), client.MatchingLabels{wellknown.LabelWorkspace: ws.Name}); err != nil {
-		return fmt.Errorf("list rolebindings in %s: %w", ns, err)
-	}
-	for i := range bindings.Items {
-		rb := &bindings.Items[i]
-		role := rb.Name
-		if len(role) > 3 && role[:3] == "kp-" {
-			role = role[3:]
-		}
-		if keep[tenancy.RoleName(ws.Name, role)] && len(rb.Subjects) > 0 {
-			continue
-		}
-		if err := r.Delete(ctx, rb); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete stale rolebinding %s/%s: %w", ns, rb.Name, err)
-		}
-	}
-	return nil
-}
-
-func (r *WorkspaceReconciler) ensureClusterRole(ctx context.Context, ws *workspacev1alpha1.Workspace, role string) error {
-	var cr rbacv1.ClusterRole
-	desired := tenancy.ClusterRole(ws, role)
-	err := r.Get(ctx, client.ObjectKey{Name: desired.Name}, &cr)
-	switch {
-	case apierrors.IsNotFound(err):
-		if err := controllerutil.SetControllerReference(ws, desired, r.Scheme()); err != nil {
-			return fmt.Errorf("own clusterrole: %w", err)
-		}
-		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create clusterrole %s: %w", desired.Name, err)
-		}
-	case err != nil:
-		return fmt.Errorf("get clusterrole %s: %w", desired.Name, err)
-	default:
-		cr.Rules = desired.Rules
-		cr.Labels = desired.Labels
-		if err := r.Update(ctx, &cr); err != nil {
-			return fmt.Errorf("update clusterrole %s: %w", cr.Name, err)
-		}
-	}
-	return nil
-}
-
-func (r *WorkspaceReconciler) ensureRoleBinding(ctx context.Context, ws *workspacev1alpha1.Workspace, wantBinding *rbacv1.RoleBinding) error {
-	var rb rbacv1.RoleBinding
-	rbKey := client.ObjectKey{Namespace: wantBinding.Namespace, Name: wantBinding.Name}
-	err := r.Get(ctx, rbKey, &rb)
-	switch {
-	case apierrors.IsNotFound(err):
-		if err := controllerutil.SetControllerReference(ws, wantBinding, r.Scheme()); err != nil {
-			return fmt.Errorf("own rolebinding %s/%s: %w", wantBinding.Namespace, wantBinding.Name, err)
-		}
-		if err := r.Create(ctx, wantBinding); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create rolebinding %s/%s: %w", wantBinding.Namespace, wantBinding.Name, err)
-		}
-	case err != nil:
-		return fmt.Errorf("get rolebinding %s/%s: %w", wantBinding.Namespace, rbKey.Name, err)
-	default:
-		rb.Subjects = wantBinding.Subjects
-		rb.RoleRef = wantBinding.RoleRef
-		rb.Labels = wantBinding.Labels
-		if err := r.Update(ctx, &rb); err != nil {
-			return fmt.Errorf("update rolebinding %s/%s: %w", wantBinding.Namespace, rb.Name, err)
-		}
-	}
-	return nil
-}
-
-// ensureGroupRBAC emits the ClusterRole and binding for the tenant's
-// impersonation group.
-//
-// It is separate from ensureRBAC's role loop because it is not a membership
-// role: no member carries it, and the subject is a Group rather than a list of
-// User names. Without it `kpctl` requests through kp-apiserver get a 403 —
-// the impersonated identity has the group, nothing on Kubernetes RBAC
-// authorizes it, and the per-member bindings next to it match a different
-// subject.
-func (r *WorkspaceReconciler) ensureGroupRBAC(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
-	desiredRole := tenancy.GroupClusterRole(ws)
-	var cr rbacv1.ClusterRole
-	err := r.Get(ctx, client.ObjectKey{Name: desiredRole.Name}, &cr)
-	switch {
-	case apierrors.IsNotFound(err):
-		if err := controllerutil.SetControllerReference(ws, desiredRole, r.Scheme()); err != nil {
-			return fmt.Errorf("own group clusterrole: %w", err)
-		}
-		if err := r.Create(ctx, desiredRole); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create group clusterrole %s: %w", desiredRole.Name, err)
-		}
-	case err != nil:
-		return fmt.Errorf("get group clusterrole %s: %w", desiredRole.Name, err)
-	default:
-		cr.Rules = desiredRole.Rules
-		cr.Labels = desiredRole.Labels
-		if err := r.Update(ctx, &cr); err != nil {
-			return fmt.Errorf("update group clusterrole %s: %w", cr.Name, err)
-		}
-	}
-
-	want := tenancy.GroupRoleBinding(ws, ns)
-	var rb rbacv1.RoleBinding
-	err = r.Get(ctx, client.ObjectKey{Namespace: ns, Name: want.Name}, &rb)
-	switch {
-	case apierrors.IsNotFound(err):
-		if err := controllerutil.SetControllerReference(ws, want, r.Scheme()); err != nil {
-			return fmt.Errorf("own group rolebinding: %w", err)
-		}
-		if err := r.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create group rolebinding %s/%s: %w", ns, want.Name, err)
-		}
-	case err != nil:
-		return fmt.Errorf("get group rolebinding %s/%s: %w", ns, want.Name, err)
-	default:
-		rb.Subjects = want.Subjects
-		rb.RoleRef = want.RoleRef
-		if err := r.Update(ctx, &rb); err != nil {
-			return fmt.Errorf("update group rolebinding %s/%s: %w", ns, rb.Name, err)
-		}
-	}
-	return nil
-}
-
-// ensureAuthorizedKeys keeps the tenant key secret in step with the members'
-// published keys.
+// ensureAuthorizedKeys keeps the tenant key secret in step with all registered
+// SSHKey objects in the workspace namespace.
 func (r *WorkspaceReconciler) ensureAuthorizedKeys(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
 	var keys workspacev1alpha1.SSHKeyList
 	if err := r.List(ctx, &keys, client.InNamespace(ns)); err != nil {

@@ -27,7 +27,6 @@ import (
 	"io"
 	"math/big"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,15 +76,13 @@ type jwtHeader struct {
 }
 
 type trustedClaims struct {
-	Iss        string   `json:"iss"`
-	Sub        string   `json:"sub"`
-	Aud        any      `json:"aud,omitempty"`
-	Exp        int64    `json:"exp"`
-	Nbf        int64    `json:"nbf,omitempty"`
-	Iat        int64    `json:"iat,omitempty"`
-	Jti        string   `json:"jti,omitempty"`
-	Groups     []string `json:"groups,omitempty"`
-	Workspaces []string `json:"workspaces,omitempty"`
+	Iss string `json:"iss"`
+	Sub string `json:"sub"`
+	Aud any    `json:"aud,omitempty"`
+	Exp int64  `json:"exp"`
+	Nbf int64  `json:"nbf,omitempty"`
+	Iat int64  `json:"iat,omitempty"`
+	Jti string `json:"jti,omitempty"`
 }
 
 func newJWKSVerifier(opts TrustedJWTOptions) (*jwksVerifier, error) {
@@ -111,7 +108,7 @@ func newJWKSVerifier(opts TrustedJWTOptions) (*jwksVerifier, error) {
 }
 
 // Verify parses a JWS compact serialization token, validates signature + claims,
-// and projects the upstream caller's Principal into kubeport's impersonation identity.
+// and projects the upstream caller's subject into a caller Principal.
 func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Principal, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -179,27 +176,8 @@ func (v *jwksVerifier) Verify(ctx context.Context, token string) (*identity.Prin
 	if sub == "" {
 		return nil, fmt.Errorf("%w: JWT missing subject", identity.ErrUnauthenticated)
 	}
-	groups := make([]string, 0, len(claims.Groups)+1)
-	for _, g := range claims.Groups {
-		g = strings.TrimSpace(g)
-		if g != "" && !slices.Contains(groups, g) {
-			groups = append(groups, g)
-		}
-	}
-	if len(groups) == 0 {
-		groups = append(groups, identity.GroupUser)
-	}
-	var workspaces []string
-	for _, ws := range claims.Workspaces {
-		ws = strings.TrimSpace(ws)
-		if ws != "" && !slices.Contains(workspaces, ws) {
-			workspaces = append(workspaces, ws)
-		}
-	}
 	return &identity.Principal{
-		User:       sub,
-		Groups:     groups,
-		Workspaces: workspaces,
+		User: sub,
 	}, nil
 }
 

@@ -90,5 +90,5 @@ $ helm upgrade --install kubeport ./charts/kp-cluster \
 
 ## 3. 集群运行边界与运维铁律
 
-- **统一鉴权与 RBAC 模拟**：外部业务系统、脚本与研发成员统一通过 `kp-apiserver` REST API 提交资源，由 API Server 完成认证、服务端边界检查与 per-caller RBAC 模拟（`Impersonate-User`/`Impersonate-Group`），集群控制器校验资源池白名单与配额红线；
+- **统一认证与物理隔离**：外部业务系统、脚本与研发成员统一通过 `kp-apiserver` REST API 提交资源（多租户角色鉴权由上层 `kubeport-cloud` 统一强制执行），由 `kp-apiserver` 完成集群级 AuthN、命名空间与共享存储边界检查，集群控制器校验资源池白名单、网络策略与配额红线；
 - **严禁分发集群 kubeconfig**：任何场景下都不应向外部业务方或研发用户分发算力集群 kubeconfig。

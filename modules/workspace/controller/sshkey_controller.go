@@ -68,7 +68,7 @@ func (r *SSHKeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if k.Spec.Owner == "" {
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = "InvalidSpec"
-		cond.Message = "spec.owner is required: name the WorkspaceMember the key belongs to"
+		cond.Message = "spec.owner is required"
 		k.Status.Fingerprint = ""
 		kubeutil.SetCondition(&k.Status.Conditions, &cond)
 		k.Status.ObservedGeneration = k.Generation

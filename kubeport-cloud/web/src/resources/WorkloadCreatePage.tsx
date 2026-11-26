@@ -273,7 +273,7 @@ export function WorkloadCreatePage({
 
   // Live cluster data
   const scope = targetWs.trim() || workspace || undefined;
-  const defaultCluster = fleet.activeCluster || fleet.clusters?.[0]?.name || fleet.cluster?.name || "";
+  const defaultCluster = fleet.clusters?.[0]?.name || fleet.cluster?.name || "";
   const [targetCluster, setTargetCluster] = useState(defaultCluster);
   const [rawFleetPools, setRawFleetPools] = useState<
     Array<{
@@ -306,7 +306,12 @@ export function WorkloadCreatePage({
         })),
       )
       .catch(async () => {
-        const list = await listFull("resourcepools", scope).catch(() => []);
+        const list = await listFull(
+          "resourcepools",
+          scope,
+          undefined,
+          defaultCluster || undefined,
+        ).catch(() => []);
         return list.map((object) => ({ cluster: defaultCluster, object }));
       })
       .then((items) => {
@@ -1145,6 +1150,11 @@ export function WorkloadCreatePage({
             {zh
               ? "挂载并行共享存储、对象存储或公共数据集至容器目录（对应 API 字段 volumes[]）"
               : "Mount shared volumes, object storage, or datasets into the workload (volumes[])"}
+            {targetCluster
+              ? zh
+                ? ` · 仅列出同集群 (${targetCluster}) 内可挂载存储`
+                : ` · Showing volumes in cluster ${targetCluster}`
+              : ""}
           </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={addVolumeRow}>

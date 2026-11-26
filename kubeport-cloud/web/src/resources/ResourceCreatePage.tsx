@@ -16,6 +16,7 @@ import {
   listFull,
   v1CollectionPath,
   type ApplyResult,
+  type ManagedCluster,
   type ProjectedObject,
 } from "../api";
 import { useI18n } from "../i18n";
@@ -39,10 +40,29 @@ interface LookupOption {
   label: string;
 }
 
+const CLUSTER_LOCAL_ASSET_KINDS = new Set([
+  "clouddisks",
+  "sharedvolumes",
+  "objectmounts",
+  "queues",
+  "httpgateways",
+  "sshgateways",
+  "clusterimages",
+  "imageregistries",
+  "imagerepositories",
+  "imagebuilds",
+  "models",
+  "modelversions",
+  "datasets",
+  "datasetversions",
+]);
+
 export function ResourceCreatePage({
   def,
   workspace,
   workspaces,
+  clusters,
+  initialCluster,
   defaultValues,
   lockedFields,
   onCancel,
@@ -51,16 +71,26 @@ export function ResourceCreatePage({
   def: ResourceDef;
   workspace: string;
   workspaces: string[];
+  clusters?: ManagedCluster[];
+  initialCluster?: string;
   defaultValues?: Record<string, string | boolean>;
   lockedFields?: string[];
   onCancel: () => void;
-  onCreated: (created?: ProjectedObject | ApplyResult) => void;
+  onCreated: (created?: ProjectedObject | ApplyResult, targetCluster?: string) => void;
 }) {
   const { t, tRes, locale } = useI18n();
   const zh = locale === "zh";
   const resTitle = tRes(def.id, def.kind);
+  const clusterOptions = useMemo(() => clusters ?? [], [clusters]);
+  const isMultiClusterWs = def.id === "workspaces" && clusterOptions.length > 1;
   const [name, setName] = useState("");
   const [targetWs, setTargetWs] = useState(() => workspace || workspaces[0] || "");
+  const [targetCluster, setTargetCluster] = useState(
+    () => initialCluster || clusterOptions[0]?.name || "",
+  );
+  const [selectedClusters, setSelectedClusters] = useState<string[]>(() =>
+    initialCluster ? [initialCluster] : clusterOptions.map((c) => c.name),
+  );
   const [values, setValues] = useState<Record<string, string | boolean>>(() => ({
     ...initialFormValues(def),
     ...(defaultValues ?? {}),
@@ -74,13 +104,26 @@ export function ResourceCreatePage({
   useEffect(() => {
     setName("");
     setTargetWs(workspace || workspaces[0] || "");
+    setTargetCluster(initialCluster || clusterOptions[0]?.name || "");
+    setSelectedClusters(initialCluster ? [initialCluster] : clusterOptions.map((c) => c.name));
     setValues({
       ...initialFormValues(def),
       ...(defaultValues ?? {}),
     });
     setFormError("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [def.id, workspace, workspaces, defaultsKey]);
+  }, [def.id, workspace, workspaces, initialCluster, defaultsKey]);
+
+  useEffect(() => {
+    if (!targetCluster && clusterOptions.length > 0) {
+      setTargetCluster(initialCluster || clusterOptions[0].name);
+    }
+    if (def.id === "workspaces" && clusterOptions.length > 1 && selectedClusters.length === 0) {
+      setSelectedClusters(initialCluster ? [initialCluster] : clusterOptions.map((c) => c.name));
+    }
+  }, [clusterOptions, initialCluster, targetCluster, def.id, selectedClusters.length]);
+
+  const effectiveCluster = (isMultiClusterWs ? selectedClusters[0] : targetCluster)?.trim() || undefined;
 
   const neededLookups = useMemo(() => {
     const set = new Set<LookupSource>();
@@ -101,14 +144,19 @@ export function ResourceCreatePage({
     const scope = targetWs || workspace || undefined;
     const wsPromise =
       scope && (neededLookups.includes("httpgateways") || neededLookups.includes("sshgateways"))
-        ? getKind("workspaces", scope).catch(() => null)
+        ? getKind("workspaces", scope, effectiveCluster).catch(() => null)
         : Promise.resolve(null);
     const lookupsPromise = Promise.all(
       neededLookups.map(async (src): Promise<[LookupSource, Array<Record<string, unknown>>]> => {
         try {
           const namespacedLookup =
             src === "sandboxpools" || src === "models" || src === "datasets" || src === "queues";
-          const items = await listFull(src, namespacedLookup ? scope : undefined);
+          const items = await listFull(
+            src,
+            namespacedLookup ? scope : undefined,
+            undefined,
+            effectiveCluster,
+          );
           return [src, items];
         } catch {
           return [src, []];
@@ -162,14 +210,53 @@ export function ResourceCreatePage({
     return () => {
       live = false;
     };
-  }, [neededLookups, targetWs, workspace]);
+  }, [neededLookups, targetWs, workspace, effectiveCluster]);
 
   const submitForm = useMutation(
-    async (payload: { body: Record<string, unknown>; ws?: string }) =>
-      createKind(def.id, payload.body, payload.ws),
-    (created) => {
+    async (payload: { body: Record<string, unknown>; ws?: string; clusters: string[] }) => {
+      if (isMultiClusterWs && payload.clusters.length > 0) {
+        const results = await Promise.allSettled(
+          payload.clusters.map((cl) => createKind(def.id, payload.body, undefined, cl)),
+        );
+        let firstCreated: (ProjectedObject & Record<string, unknown>) | undefined;
+        let firstCluster: string | undefined;
+        const failures: string[] = [];
+        results.forEach((res, idx) => {
+          const cl = payload.clusters[idx];
+          if (res.status === "fulfilled") {
+            if (!firstCreated) {
+              firstCreated = res.value;
+              firstCluster = cl;
+            }
+          } else {
+            failures.push(`${cl}: ${errorLine(res.reason)}`);
+          }
+        });
+        if (!firstCreated) {
+          throw new Error(failures.join(" · ") || "Workspace creation failed");
+        }
+        return { created: firstCreated, targetCluster: firstCluster, failures };
+      }
+      const cl = payload.clusters[0] || undefined;
+      const created = await createKind(def.id, payload.body, payload.ws, cl);
+      return { created, targetCluster: cl, failures: [] as string[] };
+    },
+    (res) => {
+      if (res.failures.length > 0) {
+        setFormError(
+          zh
+            ? `部分集群创建失败：${res.failures.join(" · ")}`
+            : `Failed on some clusters: ${res.failures.join(" · ")}`,
+        );
+        notify(
+          zh ? `已创建于部分集群 (${name.trim()})` : `Partially created ${def.kind} ${name.trim()}`,
+          "info",
+        );
+        onCreated(res.created, res.targetCluster);
+        return;
+      }
       notify(t("drawer.createdToast", { kind: def.kind, name: name.trim() }), "success");
-      onCreated(created);
+      onCreated(res.created, res.targetCluster);
       onCancel();
     },
   );
@@ -183,6 +270,14 @@ export function ResourceCreatePage({
   const handleSubmit = () => {
     setFormError("");
     setNameTouched(true);
+    if (isMultiClusterWs && selectedClusters.length === 0) {
+      setFormError(zh ? "请至少选择一个目标集群。" : "Select at least one target cluster.");
+      return;
+    }
+    if (!isMultiClusterWs && clusterOptions.length > 0 && !targetCluster.trim()) {
+      setFormError(zh ? "请选择目标集群。" : "Target cluster is required.");
+      return;
+    }
     if (def.id === "imagebuilds") {
       const mode = String(values.mode ?? "BuildKit");
       if (mode === "BuildKit" && !String(values["buildContext.gitURL"] ?? "").trim()) {
@@ -216,7 +311,12 @@ export function ResourceCreatePage({
       setFormError(error ?? (zh ? "表单配置无效" : "Invalid form"));
       return;
     }
-    submitForm.run(`created ${name.trim()}`, { body: payload, ws });
+    const targetClusters = isMultiClusterWs
+      ? selectedClusters
+      : targetCluster.trim()
+        ? [targetCluster.trim()]
+        : [];
+    submitForm.run(`created ${name.trim()}`, { body: payload, ws, clusters: targetClusters });
   };
 
   const busy = submitForm.pending;
@@ -359,7 +459,10 @@ export function ResourceCreatePage({
             <span aria-hidden="true">‹</span>
             <span>{t("cluster.newResource", { label: resTitle, kind: def.kind })}</span>
           </button>
-          <span className="ve-endpoint-pill mono">POST {endpointPath}</span>
+          <span className="ve-endpoint-pill mono">
+            POST {endpointPath}
+            {effectiveCluster ? ` · cluster=${effectiveCluster}` : ""}
+          </span>
           {loadingLookups ? (
             <span className="faint" style={{ fontSize: 12 }}>
               {zh ? "正在同步集群选项…" : "Loading cluster options…"}
@@ -385,6 +488,86 @@ export function ResourceCreatePage({
 
           <section className="ve-create-section">
                 <h3 className="ve-create-section-title">{t("drawer.basicInfo")}</h3>
+
+                {clusterOptions.length > 0 ? (
+                  <div className="ve-form-row">
+                    <div className="ve-form-label">
+                      {isMultiClusterWs
+                        ? zh
+                          ? "开通集群"
+                          : "Target Clusters"
+                        : zh
+                          ? "目标集群"
+                          : "Target Cluster"}
+                      <span className="req-star">*</span>
+                    </div>
+                    <div className="ve-form-control">
+                      {isMultiClusterWs ? (
+                        <>
+                          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                            {clusterOptions.map((c) => {
+                              const checked = selectedClusters.includes(c.name);
+                              return (
+                                <button
+                                  key={c.name}
+                                  type="button"
+                                  disabled={busy}
+                                  className={`ve-pill-btn ${checked ? "active" : ""}`.trim()}
+                                  onClick={() =>
+                                    setSelectedClusters((prev) =>
+                                      prev.includes(c.name)
+                                        ? prev.filter((x) => x !== c.name)
+                                        : [...prev, c.name],
+                                    )
+                                  }
+                                >
+                                  <span>
+                                    {c.region ? `[${c.region}] ` : ""}
+                                    {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="field-hint">
+                            {zh
+                              ? "工作空间为全局租户概念，将同时开通至所选集群的 Kubernetes 命名空间。"
+                              : "Workspaces will be provisioned onto every selected cluster."}
+                          </div>
+                        </>
+                      ) : clusterOptions.length > 1 ? (
+                        <select
+                          className="ve-input-wide"
+                          value={targetCluster}
+                          disabled={busy}
+                          onChange={(ev) => setTargetCluster(ev.target.value)}
+                        >
+                          {!targetCluster ? <option value="">{t("drawer.optionSelect")}</option> : null}
+                          {clusterOptions.map((c) => (
+                            <option key={c.name} value={c.name}>
+                              {c.region ? `[${c.region}] ` : ""}
+                              {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="ve-summary-chip mono">
+                          {clusterOptions[0].region ? `[${clusterOptions[0].region}] ` : ""}
+                          {clusterOptions[0].displayName
+                            ? `${clusterOptions[0].displayName} (${clusterOptions[0].name})`
+                            : clusterOptions[0].name}
+                        </span>
+                      )}
+                      {CLUSTER_LOCAL_ASSET_KINDS.has(def.id) ? (
+                        <div className="field-hint">
+                          {zh
+                            ? "该资源创建于所选集群，仅可被同一集群的工作负载引用或挂载。"
+                            : "Created on the selected cluster; only workloads in the same cluster can reference or mount it."}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className="ve-form-row">
                   <div className="ve-form-label">
@@ -468,6 +651,12 @@ export function ResourceCreatePage({
             <strong>{zh ? "作用域：" : "Scope: "}</strong>
             {def.namespaced ? targetWs || "—" : t("cluster.scopeCluster")}
           </span>
+          {(isMultiClusterWs ? selectedClusters.length > 0 : Boolean(effectiveCluster)) ? (
+            <span className="ve-summary-chip mono">
+              <strong>{zh ? "集群：" : "Cluster: "}</strong>
+              {isMultiClusterWs ? selectedClusters.join(", ") : effectiveCluster}
+            </span>
+          ) : null}
         </div>
         <div className="row" style={{ gap: 10 }}>
           <button type="button" className="btn" disabled={busy} onClick={onCancel}>

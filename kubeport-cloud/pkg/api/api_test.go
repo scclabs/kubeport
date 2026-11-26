@@ -166,6 +166,74 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 				"cluster": sc.name,
 				"caller":  sub,
 			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/workspaces/") && strings.HasSuffix(r.URL.Path, "/overview"):
+			ws := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/overview")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"workspace": ws,
+				"namespace": ws,
+				"clusters": []map[string]any{
+					{
+						"cluster": sc.name,
+						"ready":   true,
+						"objects": map[string]any{
+							"devboxes":   2,
+							"clouddisks": 1,
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/devboxes":
+			ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
+			items := []map[string]any{
+				{
+					"metadata": map[string]any{"name": "dev-shared", "namespace": "ws-a"},
+					"spec":     map[string]any{"workspace": "ws-a", "resourcePool": "shared-h800"},
+					"status":   map[string]any{"phase": "Running"},
+				},
+				{
+					"metadata": map[string]any{"name": "dev-" + sc.name, "namespace": "ws-a"},
+					"spec":     map[string]any{"workspace": "ws-a", "resourcePool": "shared-h800"},
+					"status":   map[string]any{"phase": "Pending"},
+				},
+			}
+			if ws == "" || ws == "ws-other" {
+				items = append(items, map[string]any{
+					"metadata": map[string]any{"name": "secret-box", "namespace": "ws-other"},
+					"spec":     map[string]any{"workspace": "ws-other", "resourcePool": "vip-other"},
+					"status":   map[string]any{"phase": "Running"},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": len(items)})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/clouddisks":
+			ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
+			items := []map[string]any{
+				{
+					"metadata": map[string]any{"name": "disk-" + sc.name, "namespace": "ws-a"},
+					"spec":     map[string]any{"workspace": "ws-a", "sizeGiB": 100},
+					"status":   map[string]any{"phase": "Bound"},
+				},
+			}
+			if ws == "" || ws == "ws-other" {
+				items = append(items, map[string]any{
+					"metadata": map[string]any{"name": "disk-other", "namespace": "ws-other"},
+					"spec":     map[string]any{"workspace": "ws-other", "sizeGiB": 200},
+					"status":   map[string]any{"phase": "Bound"},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": len(items)})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/instancetypes":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"metadata": map[string]any{"name": "gpu-h800-8x"},
+						"spec":     map[string]any{"gpu": 8, "cpu": 96, "memory": "1024Gi", "isResourceSpec": true},
+					},
+					{
+						"metadata": map[string]any{"name": "cpu-" + sc.name},
+						"spec":     map[string]any{"cpu": 8, "memory": "32Gi"},
+					},
+				},
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"items": []map[string]any{
@@ -767,5 +835,216 @@ func TestFleetResourcePoolsAndClusterLifecycle(t *testing.T) {
 	code, _ = doReq(t, cloudTS.URL, adminTok, http.MethodDelete, "/v1/clusters/down-1", nil, nil)
 	if code != http.StatusNoContent && code != http.StatusOK {
 		t.Fatalf("delete down-1 status=%d", code)
+	}
+}
+
+func TestMultiClusterFleetKindAndWorkspaceOverview(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	sessions := auth.NewSessionStore(time.Hour)
+	signer, err := auth.NewSigner("https://cloud.kubeport.test", nil)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	client := clusterclient.New(signer)
+
+	adminHash, _ := auth.HashPassword("admin-secret")
+	if _, err := st.UpsertUser(ctx, auth.User{
+		Username:     "admin",
+		Role:         "platform_admin",
+		PasswordHash: adminHash,
+	}); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+	wutzHash, _ := auth.HashPassword("wutz-secret")
+	if _, err := st.UpsertUser(ctx, auth.User{
+		Username:     "wutz",
+		Role:         "user",
+		Workspaces:   []string{"ws-a"},
+		PasswordHash: wutzHash,
+	}); err != nil {
+		t.Fatalf("seed wutz: %v", err)
+	}
+
+	srv := &Server{
+		Store:    st,
+		Sessions: sessions,
+		Signer:   signer,
+		Client:   client,
+		Version:  "test-1.0",
+	}
+	cloudTS := httptest.NewServer(srv.Handler())
+	defer cloudTS.Close()
+
+	c1Stub := &stubCluster{name: "bj-1", region: "cn-beijing", jwksURL: cloudTS.URL + "/.well-known/jwks.json", expectedIssuer: "https://cloud.kubeport.test"}
+	c1TS := httptest.NewServer(c1Stub.handler(t))
+	defer c1TS.Close()
+
+	c2Stub := &stubCluster{name: "sh-1", region: "cn-shanghai", jwksURL: cloudTS.URL + "/.well-known/jwks.json", expectedIssuer: "https://cloud.kubeport.test"}
+	c2TS := httptest.NewServer(c2Stub.handler(t))
+	defer c2TS.Close()
+
+	login := func(u, p string) string {
+		code, raw := doReq(t, cloudTS.URL, "", http.MethodPost, "/v1/auth/login", map[string]string{"username": u, "password": p}, nil)
+		if code != http.StatusOK {
+			t.Fatalf("login %s failed: %d %s", u, code, string(raw))
+		}
+		var out struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(raw, &out)
+		return out.Token
+	}
+	adminTok := login("admin", "admin-secret")
+	wutzTok := login("wutz", "wutz-secret")
+
+	for _, cl := range []map[string]any{
+		{"name": "bj-1", "displayName": "Beijing 1", "apiUrl": c1TS.URL, "region": "cn-beijing"},
+		{"name": "sh-1", "displayName": "Shanghai 1", "apiUrl": c2TS.URL, "region": "cn-shanghai"},
+	} {
+		code, raw := doReq(t, cloudTS.URL, adminTok, http.MethodPost, "/v1/clusters", cl, nil)
+		if code != http.StatusOK {
+			t.Fatalf("register cluster %v: %d %s", cl["name"], code, string(raw))
+		}
+	}
+
+	type fleetResp struct {
+		Items []struct {
+			Cluster string         `json:"cluster"`
+			Region  string         `json:"region"`
+			Object  map[string]any `json:"object"`
+		} `json:"items"`
+		Total  int               `json:"total"`
+		Errors map[string]string `json:"errors"`
+	}
+
+	// 1. Admin gets all DevBoxes across both clusters (3 per cluster = 6), ignoring X-Kubeport-Cluster.
+	code, raw := doReq(t, cloudTS.URL, adminTok, http.MethodGet, "/v1/fleet/devboxes", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"})
+	if code != http.StatusOK {
+		t.Fatalf("admin fleet devboxes status=%d body=%s", code, string(raw))
+	}
+	var adminDevs fleetResp
+	_ = json.Unmarshal(raw, &adminDevs)
+	if adminDevs.Total != 6 || len(adminDevs.Items) != 6 {
+		t.Fatalf("expected 6 devboxes across 2 clusters, got %+v", adminDevs)
+	}
+	if adminDevs.Items[0].Cluster != "bj-1" || adminDevs.Items[3].Cluster != "sh-1" {
+		t.Fatalf("expected deterministic cluster sort (bj-1 then sh-1), got %+v", adminDevs.Items)
+	}
+
+	// 2. Non-admin wutz querying ?workspace=ws-a gets ws-a objects across both clusters (2*2=4).
+	code, raw = doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/devboxes?workspace=ws-a", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("wutz fleet devboxes ws-a status=%d body=%s", code, string(raw))
+	}
+	var wutzDevs fleetResp
+	_ = json.Unmarshal(raw, &wutzDevs)
+	if wutzDevs.Total != 4 || len(wutzDevs.Items) != 4 {
+		t.Fatalf("expected 4 ws-a devboxes across 2 clusters, got %s", string(raw))
+	}
+
+	// 3. Non-admin omitting workspace on namespaced kind gets 400 WORKSPACE_REQUIRED.
+	if cCode, body := doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/devboxes", nil, nil); cCode != http.StatusBadRequest || !strings.Contains(string(body), "WORKSPACE_REQUIRED") {
+		t.Fatalf("wutz fleet devboxes without workspace = %d %s, want 400 WORKSPACE_REQUIRED", cCode, string(body))
+	}
+
+	// 4. Non-admin querying unauthorized workspace gets 403 PERMISSION_DENIED.
+	if cCode, _ := doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/devboxes?workspace=ws-other", nil, nil); cCode != http.StatusForbidden {
+		t.Fatalf("wutz fleet devboxes ws-other = %d, want 403", cCode)
+	}
+
+	// 5. ?cluster=sh-1 narrows fan-out for clouddisks.
+	code, raw = doReq(t, cloudTS.URL, adminTok, http.MethodGet, "/v1/fleet/clouddisks?cluster=sh-1&workspace=ws-a", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("admin fleet clouddisks sh-1 status=%d body=%s", code, string(raw))
+	}
+	var shDisks fleetResp
+	_ = json.Unmarshal(raw, &shDisks)
+	if shDisks.Total != 1 || shDisks.Items[0].Cluster != "sh-1" {
+		t.Fatalf("expected 1 sh-1 clouddisk, got %s", string(raw))
+	}
+
+	// 6. Cluster-scoped kinds (instancetypes, workspaces): non-admin sees allowed items across both clusters.
+	code, raw = doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/instancetypes", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("wutz fleet instancetypes status=%d body=%s", code, string(raw))
+	}
+	var itResp fleetResp
+	_ = json.Unmarshal(raw, &itResp)
+	if itResp.Total != 4 {
+		t.Fatalf("expected 4 instancetypes across 2 clusters, got %s", string(raw))
+	}
+
+	code, raw = doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/workspaces", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("wutz fleet workspaces status=%d body=%s", code, string(raw))
+	}
+	var wsResp fleetResp
+	_ = json.Unmarshal(raw, &wsResp)
+	if wsResp.Total != 2 || wsResp.Items[0].Object["name"] != "ws-a" || wsResp.Items[1].Object["name"] != "ws-a" {
+		t.Fatalf("expected wutz to see only ws-a across both clusters, got %s", string(raw))
+	}
+
+	// 7. Unknown fleet kind returns 400 INVALID_ARGUMENT.
+	if cCode, body := doReq(t, cloudTS.URL, adminTok, http.MethodGet, "/v1/fleet/unknownkind", nil, nil); cCode != http.StatusBadRequest || !strings.Contains(string(body), "INVALID_ARGUMENT") {
+		t.Fatalf("unknown fleet kind = %d %s, want 400 INVALID_ARGUMENT", cCode, string(body))
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, adminTok, http.MethodGet, "/v1/fleet/..%2Fsecrets", nil, nil); cCode == http.StatusOK {
+		t.Fatalf("expected traversal path to be rejected, got 200")
+	}
+
+	// 8. Unreachable cluster reports partial error in errors{} while returning healthy items.
+	deadTS := httptest.NewServer(http.NotFoundHandler())
+	deadURL := deadTS.URL
+	deadTS.Close()
+	if cCode, raw := doReq(t, cloudTS.URL, adminTok, http.MethodPost, "/v1/clusters", map[string]any{
+		"name":   "down-1",
+		"apiUrl": deadURL,
+		"region": "cn-hangzhou",
+	}, nil); cCode != http.StatusOK {
+		t.Fatalf("register down-1 failed: %d %s", cCode, string(raw))
+	}
+	code, raw = doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/devboxes?workspace=ws-a", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("fleet devboxes with down-1 failed: %d %s", code, string(raw))
+	}
+	var partial fleetResp
+	_ = json.Unmarshal(raw, &partial)
+	if partial.Total != 4 || partial.Errors["down-1"] == "" {
+		t.Fatalf("expected 4 healthy devboxes + partial error for down-1, got %s", string(raw))
+	}
+
+	// 9. Multi-cluster workspace overview merges clusters and records down-1 error gracefully.
+	code, raw = doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/workspaces/ws-a/overview", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("wutz workspace overview status=%d body=%s", code, string(raw))
+	}
+	var wsOv struct {
+		Workspace string `json:"workspace"`
+		Clusters  []struct {
+			Cluster string         `json:"cluster"`
+			Ready   bool           `json:"ready"`
+			Objects map[string]any `json:"objects"`
+			Error   string         `json:"error"`
+		} `json:"clusters"`
+	}
+	_ = json.Unmarshal(raw, &wsOv)
+	if wsOv.Workspace != "ws-a" || len(wsOv.Clusters) != 3 {
+		t.Fatalf("expected 3 cluster rows in workspace overview, got %+v", wsOv)
+	}
+	if !wsOv.Clusters[0].Ready || wsOv.Clusters[0].Cluster != "bj-1" || wsOv.Clusters[1].Ready || wsOv.Clusters[1].Cluster != "down-1" || wsOv.Clusters[1].Error == "" || !wsOv.Clusters[2].Ready || wsOv.Clusters[2].Cluster != "sh-1" {
+		t.Fatalf("unexpected workspace overview cluster states: %+v", wsOv.Clusters)
+	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/workspaces/ws-other/overview", nil, nil); cCode != http.StatusForbidden {
+		t.Fatalf("wutz unauthorized workspace overview = %d, want 403", cCode)
+	}
+
+	// 10. OpenAPI 3.1 schema advertises the generalized fleet & workspace overview endpoints.
+	code, oaRaw := doReq(t, cloudTS.URL, "", http.MethodGet, "/v1/openapi.json", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("openapi.json status=%d", code)
+	}
+	if !strings.Contains(string(oaRaw), `"/v1/fleet/{kind}"`) || !strings.Contains(string(oaRaw), `"/v1/workspaces/{workspace}/overview"`) {
+		t.Fatalf("expected openapi schema to include /v1/fleet/{kind} and /v1/workspaces/{workspace}/overview")
 	}
 }

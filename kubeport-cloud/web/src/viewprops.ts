@@ -6,7 +6,7 @@
  * not.
  */
 
-import type { Cluster, ManagedCluster, VersionInfo, Whoami } from "./api";
+import type { Cluster, ClusterOverviewItem, ManagedCluster, VersionInfo, Whoami } from "./api";
 import type { Route } from "./router";
 import type { RoleCapabilities } from "./rbac";
 
@@ -15,6 +15,7 @@ export interface WorkspaceSummary {
   displayName?: string;
   cohort?: string;
   suspended?: boolean;
+  clusters?: string[];
 }
 
 export interface Telemetry {
@@ -39,8 +40,7 @@ export interface ShellControls {
 export interface Fleet {
   cluster?: Cluster;
   clusters?: ManagedCluster[];
-  activeCluster?: string;
-  setActiveCluster?: (cluster: string) => void;
+  overviewClusters?: ClusterOverviewItem[];
   version?: VersionInfo;
   whoami?: Whoami;
   capabilities: RoleCapabilities;

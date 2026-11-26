@@ -13,9 +13,8 @@ import {
   actKind,
   applyManifest,
   deleteKind,
-  fetchFull,
   getWorkspaceWallet,
-  listFull,
+  listFleetKind,
   listUsers,
   listWallets,
   listWalletTransactions,
@@ -110,6 +109,12 @@ export function WorkspaceView({
   );
 }
 
+interface GroupedWorkspace {
+  name: string;
+  instances: Array<{ cluster: string; region?: string; object: Record<string, unknown> }>;
+  primary: Record<string, unknown>;
+}
+
 function WorkspaceIndex({
   fleet,
   onOpen,
@@ -118,11 +123,12 @@ function WorkspaceIndex({
   onOpen: (workspace: string) => void;
 }) {
   const { t, locale } = useI18n();
+  const zh = locale === "zh";
   const caps = fleet.capabilities;
   const clusterReady = Boolean(fleet.cluster);
   const wsDef = RESOURCE_BY_ID["workspaces"]!;
   const list = useAsync(
-    () => (clusterReady ? listFull("workspaces") : Promise.resolve([])),
+    () => (clusterReady ? listFleetKind("workspaces") : Promise.resolve(null)),
     [clusterReady],
   );
   const wallets = useAsync(
@@ -138,8 +144,12 @@ function WorkspaceIndex({
     }
     return map;
   }, [wallets.data]);
+  const [wsClusterFilter, setWsClusterFilter] = useState("");
   const [creating, setCreating] = useState(false);
-  const [inspecting, setInspecting] = useState<Record<string, unknown> | null>(null);
+  const [inspecting, setInspecting] = useState<{
+    object: Record<string, unknown>;
+    cluster?: string;
+  } | null>(null);
   const [search, setSearch] = useState("");
   const [wsFilter, setWsFilter] = useState<WsFilter>("all");
   const [selectedName, setSelectedName] = useState("");
@@ -159,31 +169,70 @@ function WorkspaceIndex({
     }
   };
 
-  const allItems = useMemo(() => {
-    const fetched = list.data ?? [];
+  const allGroups = useMemo<GroupedWorkspace[]>(() => {
+    const fetched = list.data?.items ?? [];
     if (!caps.canManageWorkspaces && fetched.length === 0 && fleet.workspaces.length > 0) {
-      return fleet.workspaces.map((wsName) => ({
-        metadata: { name: wsName },
-        spec: {},
-        status: { phase: "Active" },
-      })) as Array<Record<string, unknown>>;
+      return fleet.workspaces.map((wsName) => {
+        const stub = {
+          metadata: { name: wsName },
+          spec: {},
+          status: { phase: "Active" },
+        } as Record<string, unknown>;
+        return {
+          name: wsName,
+          instances: [],
+          primary: stub,
+        };
+      });
     }
-    return fetched;
+    const byName = new Map<string, GroupedWorkspace>();
+    for (const entry of fetched) {
+      const m = metaOf(entry.object);
+      if (!m.name) continue;
+      let grp = byName.get(m.name);
+      if (!grp) {
+        grp = { name: m.name, instances: [], primary: entry.object };
+        byName.set(m.name, grp);
+      }
+      grp.instances.push({
+        cluster: entry.cluster,
+        region: entry.region,
+        object: entry.object,
+      });
+    }
+    return [...byName.values()]
+      .map((g) => ({
+        ...g,
+        instances: [...g.instances].sort((a, b) => a.cluster.localeCompare(b.cluster)),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }, [list.data, caps.canManageWorkspaces, fleet.workspaces]);
 
   const counts = useMemo(() => {
     let active = 0;
     let suspended = 0;
-    for (const w of allItems) {
-      if (getPath(w, "spec.suspend") === true) suspended++;
+    for (const g of allGroups) {
+      if (wsClusterFilter && !g.instances.some((i) => i.cluster === wsClusterFilter)) continue;
+      const target =
+        (wsClusterFilter
+          ? g.instances.find((i) => i.cluster === wsClusterFilter)?.object
+          : undefined) ?? g.primary;
+      if (getPath(target, "spec.suspend") === true) suspended++;
       else active++;
     }
     return { active, suspended };
-  }, [allItems]);
+  }, [allGroups, wsClusterFilter]);
 
   const items = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allItems.filter((w) => {
+    return allGroups.filter((g) => {
+      if (wsClusterFilter && !g.instances.some((i) => i.cluster === wsClusterFilter)) {
+        return false;
+      }
+      const w =
+        (wsClusterFilter
+          ? g.instances.find((i) => i.cluster === wsClusterFilter)?.object
+          : undefined) ?? g.primary;
       const susp = getPath(w, "spec.suspend") === true;
       if (wsFilter === "active" && susp) return false;
       if (wsFilter === "suspended" && !susp) return false;
@@ -191,17 +240,19 @@ function WorkspaceIndex({
       const m = metaOf(w);
       const disp = String(getPath(w, "spec.displayName") ?? "");
       const cohort = String(getPath(w, "spec.cohort") ?? "");
+      const clusterMatch = g.instances.some((i) => i.cluster.toLowerCase().includes(q));
       return (
         m.name.toLowerCase().includes(q) ||
         disp.toLowerCase().includes(q) ||
-        cohort.toLowerCase().includes(q)
+        cohort.toLowerCase().includes(q) ||
+        clusterMatch
       );
     });
-  }, [allItems, search, wsFilter]);
+  }, [allGroups, wsClusterFilter, search, wsFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [search, wsFilter]);
+  }, [search, wsFilter, wsClusterFilter]);
 
   const pagedItems = useMemo(() => {
     const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -211,9 +262,9 @@ function WorkspaceIndex({
 
   useEffect(() => {
     fleet.shell.setStatusText(
-      `${t("ws.title")} · ${items.length}/${allItems.length}`,
+      `${t("ws.title")} · ${items.length}/${allGroups.length}`,
     );
-  }, [items.length, allItems.length, fleet.shell, t]);
+  }, [items.length, allGroups.length, fleet.shell, t]);
 
   if (creating && caps.canManageWorkspaces && clusterReady) {
     return (
@@ -221,6 +272,8 @@ function WorkspaceIndex({
         def={wsDef}
         workspace=""
         workspaces={fleet.workspaces}
+        clusters={fleet.clusters ?? []}
+        initialCluster={wsClusterFilter || undefined}
         onCancel={() => setCreating(false)}
         onCreated={changed}
       />
@@ -231,8 +284,9 @@ function WorkspaceIndex({
     return (
       <ResourceDetailPage
         def={wsDef}
-        object={inspecting}
+        object={inspecting.object}
         workspace=""
+        cluster={inspecting.cluster}
         readOnly={!caps.canManageWorkspaces}
         onBack={() => setInspecting(null)}
         onChanged={changed}
@@ -240,11 +294,29 @@ function WorkspaceIndex({
     );
   }
 
+  const showClusterCol =
+    (fleet.clusters?.length ?? 0) > 0 || allGroups.some((g) => g.instances.length > 0);
+  const fleetErrors = list.data?.errors;
+
   return (
     <div className="pane-scroll">
       <PageHeader title={t("ws.title")} />
 
       <div className="ve-page-body">
+        {fleetErrors && Object.keys(fleetErrors).length > 0 ? (
+          <Notice
+            kind="warning"
+            message={
+              zh
+                ? `部分集群暂不可达：${Object.keys(fleetErrors).join(", ")}`
+                : `Some clusters failed to respond: ${Object.keys(fleetErrors).join(", ")}`
+            }
+            hint={Object.entries(fleetErrors)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join(" · ")}
+          />
+        ) : null}
+
         <ActionFilterBar
           left={
             <>
@@ -271,12 +343,33 @@ function WorkspaceIndex({
             </>
           }
           right={
-            <CompositeSearch
-              value={search}
-              onChange={setSearch}
-              placeholder={t("ws.search")}
-              ariaLabel={t("ws.search")}
-            />
+            <div className="row" style={{ gap: 8 }}>
+              {(fleet.clusters?.length ?? 0) > 1 || Boolean(wsClusterFilter) ? (
+                <select
+                  aria-label={zh ? "筛选集群" : "Filter cluster"}
+                  value={wsClusterFilter}
+                  onChange={(e) => setWsClusterFilter(e.target.value)}
+                >
+                  <option value="">
+                    {zh
+                      ? `全部集群 (${fleet.clusters?.length ?? 0})`
+                      : `All Clusters (${fleet.clusters?.length ?? 0})`}
+                  </option>
+                  {(fleet.clusters ?? []).map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.region ? `[${c.region}] ` : ""}
+                      {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <CompositeSearch
+                value={search}
+                onChange={setSearch}
+                placeholder={t("ws.search")}
+                ariaLabel={t("ws.search")}
+              />
+            </div>
           }
           onRefresh={clusterReady ? () => list.reload() : undefined}
           refreshing={list.pending}
@@ -327,6 +420,7 @@ function WorkspaceIndex({
                   <tr>
                     <th>{t("common.name")}</th>
                     <th>{t("common.status")}</th>
+                    {showClusterCol ? <th>{zh ? "所属集群" : "Clusters"}</th> : null}
                     <th>{locale === "zh" ? "钱包余额" : "Wallet"}</th>
                     <th>{t("ws.colTenant")}</th>
                     <th>{t("ws.colPools")}</th>
@@ -338,7 +432,7 @@ function WorkspaceIndex({
                 <tbody>
                   {list.pending && !list.data ? (
                     <tr>
-                      <td colSpan={8} style={{ padding: "28px 24px" }}>
+                      <td colSpan={showClusterCol ? 9 : 8} style={{ padding: "28px 24px" }}>
                         <div className="stack">
                           <div className="skeleton" style={{ width: "35%" }} />
                           <div className="skeleton" style={{ width: "60%" }} />
@@ -347,12 +441,12 @@ function WorkspaceIndex({
                     </tr>
                   ) : pagedItems.length === 0 ? (
                     <tr className="ve-empty-row">
-                      <td colSpan={8} className="ve-empty-cell">
+                      <td colSpan={showClusterCol ? 9 : 8} className="ve-empty-cell">
                         <Empty
                           flat
                           title={t("empty.noData")}
                           tips={
-                            allItems.length > 0
+                            allGroups.length > 0
                               ? [
                                   <span key="clear">
                                     {t("empty.tipSwitchAll")}{" "}
@@ -362,6 +456,7 @@ function WorkspaceIndex({
                                       onClick={() => {
                                         setSearch("");
                                         setWsFilter("all");
+                                        setWsClusterFilter("");
                                       }}
                                     >
                                       {t("common.clear")}
@@ -378,7 +473,12 @@ function WorkspaceIndex({
                       </td>
                     </tr>
                   ) : (
-                    pagedItems.map((w) => {
+                    pagedItems.map((g) => {
+                      const pickedInst =
+                        (wsClusterFilter
+                          ? g.instances.find((i) => i.cluster === wsClusterFilter)
+                          : undefined) ?? g.instances[0];
+                      const w = pickedInst?.object ?? g.primary;
                       const m = metaOf(w);
                       const phase = phaseOf(w) || "Active";
                       const dispRaw = String(getPath(w, "spec.displayName") ?? "");
@@ -414,6 +514,19 @@ function WorkspaceIndex({
                           <td>
                             <StatusBadge phase={suspended ? "Suspended" : phase} />
                           </td>
+                          {showClusterCol ? (
+                            <td>
+                              {g.instances.length > 0 ? (
+                                <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                                  {g.instances.map((inst) => (
+                                    <Pill key={inst.cluster} label={inst.cluster} tone="live" />
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="cell-zero">—</span>
+                              )}
+                            </td>
+                          ) : null}
                           <td className="mono">
                             {wsWallet ? (
                               <span style={{ color: wsWallet.suspended ? "var(--danger-deep, #f53f3f)" : undefined }}>
@@ -442,11 +555,16 @@ function WorkspaceIndex({
                               >
                                 {t("common.open")}
                               </button>
-                              {caps.canManageWorkspaces ? (
+                              {caps.canManageWorkspaces && pickedInst ? (
                                 <button
                                   type="button"
                                   className="ve-link-action"
-                                  onClick={() => setInspecting(w)}
+                                  onClick={() =>
+                                    setInspecting({
+                                      object: pickedInst.object,
+                                      cluster: pickedInst.cluster,
+                                    })
+                                  }
                                 >
                                   {t("common.manage")}
                                 </button>
@@ -562,22 +680,41 @@ function WorkspaceDetail({
   const clusterReady = Boolean(fleet.cluster);
 
   const [version, setVersion] = useState(0);
-  const doc = useAsync(async (): Promise<WorkspaceDoc | undefined> => {
+  const [selectedCluster, setSelectedCluster] = useState("");
+  const fleetDocs = useAsync(async () => {
     void version;
-    if (!clusterReady) return undefined;
-    try {
-      const manifest = await fetchFull("workspaces", workspace, workspace);
-      return { cluster: fleet.cluster?.name ?? "", manifest, spec: (manifest.spec ?? {}) as WorkspaceSpec };
-    } catch {
-      return undefined;
-    }
+    if (!clusterReady) return [];
+    const res = await listFleetKind("workspaces", { workspace });
+    return (res.items ?? []).filter((it) => metaOf(it.object).name === workspace);
   }, [clusterReady, workspace, version]);
+
+  const clusterEntries = useMemo(() => fleetDocs.data ?? [], [fleetDocs.data]);
+  const activeEntry = useMemo(
+    () => clusterEntries.find((e) => e.cluster === selectedCluster) ?? clusterEntries[0],
+    [clusterEntries, selectedCluster],
+  );
+  const activeClusterName =
+    activeEntry?.cluster || selectedCluster || fleet.clusters?.[0]?.name || "";
+
+  const docData = useMemo<WorkspaceDoc | undefined>(() => {
+    if (!activeEntry) return undefined;
+    return {
+      cluster: activeEntry.cluster,
+      manifest: activeEntry.object,
+      spec: (activeEntry.object.spec ?? {}) as WorkspaceSpec,
+    };
+  }, [activeEntry]);
+  const doc = {
+    data: docData,
+    pending: fleetDocs.pending,
+    error: fleetDocs.error,
+  };
 
   const [detailTab, setDetailTab] = useState<"members" | "wallet">("members");
   const wsWallet = useAsync(() => getWorkspaceWallet(workspace), [workspace, version]);
   const wsWallets = useAsync(() => listWallets(workspace), [workspace, version]);
 
-  const members = doc.data?.spec.members ?? [];
+  const members = useMemo(() => doc.data?.spec.members ?? [], [doc.data]);
   const myRole = useMemo(
     () => resolveCallerMemberRole(members, fleet, workspace),
     [members, fleet, workspace],
@@ -662,7 +799,7 @@ function WorkspaceDetail({
 
   const save = useMutation(
     async (manifest: Record<string, unknown>) =>
-      applyManifest(manifest, workspace),
+      applyManifest(manifest, workspace, activeClusterName || undefined),
     () => {
       setVersion((v) => v + 1);
       onUpdated();
@@ -671,7 +808,14 @@ function WorkspaceDetail({
 
   const toggleSuspend = useMutation(
     async (suspend: boolean) =>
-      actKind("workspaces", workspace, suspend ? "suspend" : "resume", {}),
+      actKind(
+        "workspaces",
+        workspace,
+        suspend ? "suspend" : "resume",
+        {},
+        undefined,
+        activeClusterName || undefined,
+      ),
     () => {
       setVersion((v) => v + 1);
       onUpdated();
@@ -679,7 +823,7 @@ function WorkspaceDetail({
   );
 
   const delWs = useMutation(
-    async () => deleteKind("workspaces", workspace),
+    async () => deleteKind("workspaces", workspace, undefined, activeClusterName || undefined),
     () => {
       onDeleted();
     },
@@ -890,13 +1034,17 @@ function WorkspaceDetail({
     );
   };
 
-  const clusterOverview = overview.data?.clusters?.[0];
-  const objectEntries = useMemo(
-    () =>
-      Object.entries(clusterOverview?.objects ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    [clusterOverview],
-  );
-  const totalObjects = objectEntries.reduce((sum, [, n]) => sum + n, 0);
+  const { objectEntries, totalObjects } = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const clOv of overview.data?.clusters ?? []) {
+      for (const [kind, n] of Object.entries(clOv.objects ?? {})) {
+        totals.set(kind, (totals.get(kind) ?? 0) + (Number(n) || 0));
+      }
+    }
+    const entries = [...totals.entries()].sort(([a], [b]) => a.localeCompare(b));
+    const sum = entries.reduce((acc, [, n]) => acc + n, 0);
+    return { objectEntries: entries, totalObjects: sum };
+  }, [overview.data]);
   const poolCount = spec?.resourcePools?.length ?? 0;
   const adminCount = members.filter((m) => m.role === "owner" || m.role === "admin").length;
   const quotaSummary = [
@@ -926,6 +1074,13 @@ function WorkspaceDetail({
           <>
             <Pill label={workspace} />
             <StatusBadge phase={spec?.suspend ? "Suspended" : "Active"} />
+            {clusterEntries.map((e) => (
+              <Pill
+                key={e.cluster}
+                label={e.cluster}
+                tone={e.cluster === activeClusterName ? "live" : ""}
+              />
+            ))}
             {myRole ? <Pill label={roleLabel(myRole)} tone={myRole === "owner" || myRole === "admin" ? "live" : ""} /> : null}
           </>
         }
@@ -1052,6 +1207,30 @@ function WorkspaceDetail({
             { id: "wallet", label: zh ? "空间钱包与账目流水" : "Wallet & Ledger" },
           ]}
         />
+
+        {detailTab === "members" && clusterEntries.length > 1 ? (
+          <div className="card" style={{ padding: "10px 14px" }}>
+            <div className="row" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <span className="muted" style={{ fontSize: 13 }}>
+                {zh
+                  ? `当前编辑集群（该工作空间已开通 ${clusterEntries.length} 个集群）：`
+                  : `Editing cluster policy (${clusterEntries.length} provisioned clusters):`}
+              </span>
+              <select
+                aria-label={zh ? "当前编辑集群" : "Cluster policy"}
+                value={activeClusterName}
+                onChange={(ev) => setSelectedCluster(ev.target.value)}
+              >
+                {clusterEntries.map((e) => (
+                  <option key={e.cluster} value={e.cluster}>
+                    {e.region ? `[${e.region}] ` : ""}
+                    {e.clusterDisplayName ? `${e.clusterDisplayName} (${e.cluster})` : e.cluster}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : null}
 
         {detailTab === "wallet" ? (
           <WorkspaceWalletSection

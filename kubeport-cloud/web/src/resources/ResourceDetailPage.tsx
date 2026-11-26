@@ -51,7 +51,7 @@ export function ResourceDetailPage({
   readOnly?: boolean;
   onBack: () => void;
   onChanged: () => void;
-  onOpenSandboxDebug?: (name: string, ns: string) => void;
+  onOpenSandboxDebug?: (name: string, ns: string, cluster?: string) => void;
 }) {
   const { t, tRes, locale } = useI18n();
   const zh = locale === "zh";
@@ -238,7 +238,7 @@ export function ResourceDetailPage({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => onOpenSandboxDebug(name, ns)}
+              onClick={() => onOpenSandboxDebug(name, ns, cluster)}
             >
               {t("common.debug")}
             </button>
@@ -338,6 +338,7 @@ export function ResourceDetailPage({
                   <ActionForm
                     modal={activeModal}
                     obj={obj}
+                    cluster={cluster}
                     busy={runAction.pending}
                     onCancel={() => setActiveModal(null)}
                     onSubmit={(verb, body, label) => runAction.run(label, { verb, body })}
@@ -1029,7 +1030,7 @@ export function ResourceDetailPage({
             </>
           ) : tab === "logs" ? (
             <section className="ve-create-section">
-              <LogsPanel kind={def.id} name={name} workspace={ns} />
+              <LogsPanel kind={def.id} name={name} workspace={ns} cluster={cluster} />
             </section>
           ) : (
             <section className="ve-create-section">

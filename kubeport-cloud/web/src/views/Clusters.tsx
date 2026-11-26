@@ -58,8 +58,8 @@ export function ClustersView({ fleet }: ViewProps) {
             message={zh ? "当前账号无权管理下游集群注册。" : "Your account cannot manage cluster registrations."}
             hint={
               zh
-                ? `当前身份为「${tRole(caps.role)}」，如需切换集群请在资源组页面按集群筛选。`
-                : `Current role is "${tRole(caps.role)}". Switch or filter clusters in Resource Groups.`
+                ? `当前身份为「${tRole(caps.role)}」，如需查看或筛选各集群资源，请前往资源组或资源列表页。`
+                : `Current role is "${tRole(caps.role)}". Browse and filter clusters in Resource Groups or resource lists.`
             }
           />
           <div>
@@ -356,7 +356,6 @@ function ManagedClustersPanel({ fleet }: { fleet: ViewProps["fleet"] }) {
                       const k8sVer = ov?.overview?.cluster?.kubernetesVersion;
                       const pods = ov?.overview?.pods;
                       const ps = poolsByCluster.get(c.name);
-                      const isActive = fleet.activeCluster === c.name;
                       const statusPhase = !c.enabled
                         ? "Suspended"
                         : ov?.reachable
@@ -394,7 +393,6 @@ function ManagedClustersPanel({ fleet }: { fleet: ViewProps["fleet"] }) {
                                 >
                                   <CopyIcon />
                                 </button>
-                                {isActive ? <Pill label={zh ? "当前默认" : "Default"} tone="live" /> : null}
                               </div>
                               <div className="ve-cell-sub mono">
                                 {c.name} · {c.apiUrl}

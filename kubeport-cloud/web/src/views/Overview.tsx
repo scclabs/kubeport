@@ -9,7 +9,8 @@
 import { useEffect, useMemo } from "react";
 import {
   getInventory,
-  listFull,
+  listFleetKind,
+  listFleetResourcePools,
   type FlavorAvailability,
 } from "../api";
 import { href } from "../router";
@@ -32,6 +33,7 @@ import { getPath, metaOf, phaseOf, poolMetrics } from "../resources/definitions"
 interface WorkloadRow {
   tab: "devboxes" | "trainjobs" | "inferservices";
   kindLabel: string;
+  cluster: string;
   name: string;
   namespace?: string;
   phase: string;
@@ -63,7 +65,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   const needsWorkspace = !workspace && !fleet.capabilities.canViewAllScopes;
 
   const pools = useAsync(
-    () => (clusterName ? listFull("resourcepools", scopedWs) : Promise.resolve([])),
+    () => (clusterName ? listFleetResourcePools({ workspace: scopedWs }) : Promise.resolve(null)),
     [clusterName, scopedWs],
   );
   const inventory = useAsync(
@@ -75,18 +77,19 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
       return { devboxes: [], trainjobs: [], inferservices: [] };
     }
     const [devRes, trainRes, inferRes] = await Promise.allSettled([
-      listFull("devboxes", scopedWs),
-      listFull("trainjobs", scopedWs),
-      listFull("inferservices", scopedWs),
+      listFleetKind("devboxes", { workspace: scopedWs }),
+      listFleetKind("trainjobs", { workspace: scopedWs }),
+      listFleetKind("inferservices", { workspace: scopedWs }),
     ]);
     return {
-      devboxes: devRes.status === "fulfilled" ? devRes.value : [],
-      trainjobs: trainRes.status === "fulfilled" ? trainRes.value : [],
-      inferservices: inferRes.status === "fulfilled" ? inferRes.value : [],
+      devboxes: devRes.status === "fulfilled" ? devRes.value.items ?? [] : [],
+      trainjobs: trainRes.status === "fulfilled" ? trainRes.value.items ?? [] : [],
+      inferservices: inferRes.status === "fulfilled" ? inferRes.value.items ?? [] : [],
     };
   }, [clusterName, scopedWs, needsWorkspace]);
 
-  const poolList = pools.data ?? [];
+  const poolEntries = useMemo(() => pools.data?.items ?? [], [pools.data]);
+  const poolList = useMemo(() => poolEntries.map((it) => it.object), [poolEntries]);
   const availability = inventory.data?.availability ?? [];
 
   const poolStats = useMemo(() => {
@@ -107,9 +110,15 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
   const flavorByPool = useMemo(() => {
     const map = new Map<string, FlavorAvailability[]>();
     for (const item of availability) {
-      const list = map.get(item.pool) ?? [];
+      const key = item.cluster ? `${item.cluster}/${item.pool}` : item.pool;
+      const list = map.get(key) ?? [];
       list.push(item);
-      map.set(item.pool, list);
+      map.set(key, list);
+      if (item.cluster) {
+        const plain = map.get(item.pool) ?? [];
+        plain.push(item);
+        map.set(item.pool, plain);
+      }
     }
     return map;
   }, [availability]);
@@ -118,11 +127,13 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
     const data = workloads.data;
     if (!data) return [];
     const rows: WorkloadRow[] = [];
-    for (const o of data.devboxes) {
+    for (const entry of data.devboxes) {
+      const o = entry.object;
       const m = metaOf(o);
       rows.push({
         tab: "devboxes",
         kindLabel: tRes("devboxes", "DevBox"),
+        cluster: entry.cluster,
         name: m.name,
         namespace: m.namespace,
         phase: phaseOf(o) || "Pending",
@@ -132,11 +143,13 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
           .join(" · "),
       });
     }
-    for (const o of data.trainjobs) {
+    for (const entry of data.trainjobs) {
+      const o = entry.object;
       const m = metaOf(o);
       rows.push({
         tab: "trainjobs",
         kindLabel: tRes("trainjobs", "TrainJob"),
+        cluster: entry.cluster,
         name: m.name,
         namespace: m.namespace,
         phase: phaseOf(o) || "Pending",
@@ -146,13 +159,15 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
           .join(" · "),
       });
     }
-    for (const o of data.inferservices) {
+    for (const entry of data.inferservices) {
+      const o = entry.object;
       const m = metaOf(o);
       const ready = Number(getPath(o, "status.readyReplicas") ?? 0);
       const desired = Number(getPath(o, "spec.replicas") ?? 0);
       rows.push({
         tab: "inferservices",
         kindLabel: tRes("inferservices", "InferService"),
+        cluster: entry.cluster,
         name: m.name,
         namespace: m.namespace,
         phase: phaseOf(o) || "Pending",
@@ -218,13 +233,28 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
 
   const { telemetry } = fleet;
 
+  const clusterCount = fleet.clusters?.length ?? 0;
+  const onlineClusters = (fleet.overviewClusters ?? []).filter((c) => c.reachable).length;
+  const showClusterCol = clusterCount > 0 || workloadRows.some((w) => Boolean(w.cluster));
+
   return (
     <div className="pane-scroll">
       <PageHeader
         title={t("nav.overviewL1")}
         badges={
           <>
-            {cluster ? <ClusterPill cluster={cluster} /> : null}
+            {clusterCount > 1 ? (
+              <Pill
+                label={
+                  locale === "zh"
+                    ? `${onlineClusters || clusterCount}/${clusterCount} 集群在线`
+                    : `${onlineClusters || clusterCount}/${clusterCount} clusters online`
+                }
+                tone={(onlineClusters || clusterCount) > 0 ? "live" : "degraded"}
+              />
+            ) : cluster ? (
+              <ClusterPill cluster={cluster} />
+            ) : null}
             <Pill label={workspace || t("shell.allWorkspacesPlaceholder")} />
           </>
         }
@@ -334,11 +364,12 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                   <div className="skeleton" style={{ width: "45%" }} />
                   <div className="skeleton" style={{ width: "70%" }} />
                 </div>
-              ) : poolList.length === 0 ? (
+              ) : poolEntries.length === 0 ? (
                 <div className="mlp-soft-empty">{t("overview.noPoolsBody")}</div>
               ) : (
                 <div className="mlp-pool-list">
-                  {poolList.map((p) => {
+                  {poolEntries.map((entry) => {
+                    const p = entry.object;
                     const m = metaOf(p);
                     const pm = poolMetrics(p);
                     const disp = String(getPath(p, "spec.displayName") ?? m.name);
@@ -355,14 +386,18 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                             .map(([k, v]) => [k, Number(v ?? 0)] as [string, number])
                             .filter(([, n]) => n > 0)
                         : [];
-                    const invSlots = (flavorByPool.get(m.name) ?? []).filter((f) => f.startable > 0);
+                    const invSlots = (
+                      (entry.cluster ? flavorByPool.get(`${entry.cluster}/${m.name}`) : undefined) ??
+                      flavorByPool.get(m.name) ??
+                      []
+                    ).filter((f) => f.startable > 0);
                     const slotChips =
                       crdSlots.length > 0
                         ? crdSlots.map(([flavor, count]) => ({ flavor, count }))
                         : invSlots.map((f) => ({ flavor: f.flavor, count: f.startable }));
 
                     return (
-                      <div key={m.name} className="mlp-pool-item">
+                      <div key={`${entry.cluster}/${m.name}`} className="mlp-pool-item">
                         <div className="spread">
                           <div>
                             <span className="mlp-pool-name">{disp}</span>
@@ -371,6 +406,12 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                             </span>
                           </div>
                           <div className="row" style={{ gap: 4 }}>
+                            {entry.cluster ? (
+                              <Pill
+                                label={entry.region ? `${entry.region} · ${entry.cluster}` : entry.cluster}
+                                tone="live"
+                              />
+                            ) : null}
                             {mode ? <Pill label={mode} /> : null}
                             {rdma ? <Pill label="RDMA" /> : null}
                           </div>
@@ -432,6 +473,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                     <tr>
                       <th>{t("common.name")}</th>
                       <th>{locale === "zh" ? "类型" : "Type"}</th>
+                      {showClusterCol ? <th>{locale === "zh" ? "所属集群" : "Cluster"}</th> : null}
                       <th>{locale === "zh" ? "规格" : "Spec"}</th>
                       <th>{t("common.status")}</th>
                       <th>{t("common.age")}</th>
@@ -439,7 +481,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                   </thead>
                   <tbody>
                     {workloadRows.slice(0, 8).map((w) => (
-                      <tr key={`${w.tab}:${w.namespace ?? ""}/${w.name}`}>
+                      <tr key={`${w.tab}:${w.cluster}:${w.namespace ?? ""}/${w.name}`}>
                         <td>
                           <a
                             className="ve-table-link"
@@ -447,6 +489,7 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                               view: "resource",
                               tab: w.tab,
                               workspace: w.namespace || scopedWs,
+                              cluster: w.cluster || undefined,
                               inspect: w.name,
                             })}
                           >
@@ -455,6 +498,9 @@ export function OverviewView({ fleet, workspace }: ViewProps) {
                           {w.namespace ? <div className="ve-cell-sub mono">{w.namespace}</div> : null}
                         </td>
                         <td className="muted">{w.kindLabel}</td>
+                        {showClusterCol ? (
+                          <td className="mono">{w.cluster || "—"}</td>
+                        ) : null}
                         <td className={`mono ${!w.detail ? "cell-zero" : ""}`.trim()}>
                           {w.detail || "-"}
                         </td>

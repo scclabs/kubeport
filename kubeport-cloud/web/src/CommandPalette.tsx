@@ -207,32 +207,6 @@ export function CommandPalette({
       });
     }
 
-    // Cluster quick switchers (multi-cluster mode)
-    if ((fleet.clusters?.length ?? 0) > 1 && fleet.setActiveCluster) {
-      for (const cl of fleet.clusters ?? []) {
-        if (cl.name === fleet.activeCluster) continue;
-        const label = cl.displayName ? `${cl.displayName} (${cl.name})` : cl.name;
-        out.push({
-          id: `cluster:${cl.name}`,
-          section: t("palette.secWorkspace"),
-          title:
-            locale === "zh"
-              ? `切换默认集群：${label}`
-              : `Switch cluster: ${label}`,
-          subtitle: cl.region ? `${cl.region} · ${cl.apiUrl}` : cl.apiUrl,
-          keywords: `cluster region ${cl.name} ${cl.displayName ?? ""} ${cl.region ?? ""} 集群 切换`,
-          visualId: "clusters",
-          run: () => {
-            fleet.setActiveCluster?.(cl.name);
-            notify(
-              locale === "zh" ? `已切换默认集群至 ${label}` : `Switched cluster to ${label}`,
-              "info",
-            );
-          },
-        });
-      }
-    }
-
     // Workspace quick scope switchers
     if (fleet.workspaces.length > 0) {
       if (caps.canViewAllScopes && workspace) {

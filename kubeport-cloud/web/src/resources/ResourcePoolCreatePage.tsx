@@ -68,7 +68,7 @@ export function ResourcePoolCreatePage({
 
   const clusterOptions = fleet.clusters ?? [];
   const [targetCluster, setTargetCluster] = useState(
-    () => initialCluster || fleet.activeCluster || clusterOptions[0]?.name || fleet.cluster?.name || "",
+    () => initialCluster || clusterOptions[0]?.name || fleet.cluster?.name || "",
   );
   const [clusterWorkspaces, setClusterWorkspaces] = useState<string[]>(() => fleet.workspaces);
   const prevClusterRef = useRef(targetCluster);

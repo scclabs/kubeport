@@ -89,6 +89,19 @@ apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, an
   rather than only a selector. The labels are also why a rank is addressable
   without anyone handing out pod names.
 
+- Submission bounds are enforced by the CRD at create, not by the reconciler:
+  `workers` ≤ 4096, `ladder` ≤ 32 steps of 1..4096, sweep `envKeys` ≤ 8, each
+  swept key ≤ 64 values and ≤ 8 keys, group `jobs` ≤ 256. The per-key value
+  bound is a CEL rule because controller-gen drops `items:` markers on map
+  values. Within those bounds the group still fails with `SweepTooLarge` when
+  the grid's total member count exceeds 256, decided by `trainpack.SweepSize`
+  before anything is expanded, and with `InvalidSweep` on a repeated env key.
+- `TrainJobGroup` and `BenchmarkSuite` record a child create the API server
+  refuses as the `ChildCreateFailed` condition (`Reason: CreateFailed`, message
+  = the API server's text), then return the error so the reconcile backs off.
+  The condition goes `False` on the next pass that creates its children. It is
+  the only place a refused child is visible; the operator log is not a contract.
+
 ## Tests
 
 - Unit tests next to the code: `go test ./modules/train/...`.

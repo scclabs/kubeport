@@ -79,7 +79,7 @@ var catalog = map[string]SchemaEntry{
 			"queue":                         {Type: "string", Note: "optional Kueue LocalQueue (multi-node jobs emit Kueue PodGroup annotations)"},
 			"instanceType":                  {Type: "string", Required: true},
 			"priority":                      {Type: "string", Note: "optional PriorityClassName (typically infer > devbox > train)"},
-			"workers":                       {Type: "integer", Required: true, Note: "defaults to 1"},
+			"workers":                       {Type: "integer", Required: true, Note: "defaults to 1; 1..4096, larger values are refused at create"},
 			"command":                       {Type: "[]string", Required: true},
 			"args":                          {Type: "[]string"},
 			"env":                           {Type: "map[string]string"},

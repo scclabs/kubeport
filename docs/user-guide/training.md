@@ -8,16 +8,19 @@
 
 1. **运行环境静态封包，禁止训练期动态联网装包**：百台 Worker 节点同时在线拉取依赖极易因单点网络超时拖垮整组作业。所有依赖应先在 `DevBox` 验证并通过 `ImageBuild` 固化为不可变镜像。
 2. **核验镜像架构与非阻塞 `Entrypoint`**：确认镜像架构与目标资源池一致，且未写死常驻阻塞 `ENTRYPOINT`。
-3. **实现幂等 Checkpoint 刷盘与自动续训**：长周期任务务必配置 `spec.checkpoint` 指向共享并行卷（训练代码直接读取 `KP_CHECKPOINT_PATH`），并设置合理的整组容错重启次数 `spec.maxRetries`，在底层自动隔离坏卡节点重建通信组时自动续训。
+3. **实现幂等 Checkpoint 刷盘，并让训练代码自己续训**：长周期任务务必配置 `spec.checkpoint` 指向共享并行卷，并设置合理的整组容错重启次数 `spec.maxRetries`。分工是明确的：**平台**负责整组重拉、避开疑似坏节点，并把同一个 `KP_CHECKPOINT_PATH` 带到每一轮；**你的训练代码**负责定期写 checkpoint、启动时从该目录恢复（平台不理解 checkpoint 的格式，也不知道训练到了第几步）。两点注意：① `checkpoint.path` 的默认值 `/mnt/shared/checkpoints` 不含作业名，同一共享卷上的多个作业务必各自指定含作业名的路径，否则恢复时可能读到别的作业的 checkpoint；② `intervalSeconds` 只是传给训练代码的提示，平台不强制，`keep` 目前没有任何效果。
 4. **单节点冒烟后再放量扩展**：先以 `workers: 1` 核验数据吞吐、单卡显存峰值与梯度计算正常，再横向放大节点规模（平台已默认自动为每个训练容器挂载 `50%` 请求内存大小的内存型共享内存卷，满足多进程 `DataLoader` 与 NCCL 机内通信需求）。
 
 ## 2. 主流分布式训练框架提交范式（`TrainJob`）
 
 控制器自动为所有 Worker Pod（`{job}-0` 至 `{job}-{N-1}`）配置无头服务域名与标准分布式协商环境变量：
 - `MASTER_ADDR`：指向 Rank 0 节点的标准无头服务域名 `{job}-0.{job}-master.{workspace}.svc`；
-- `MASTER_PORT`：默认 `29500`；
+- `MASTER_PORT`：固定 `29500`（`HostNetwork` 下同一节点上的两个多机 RDMA 作业会争用此端口）；
 - `WORLD_SIZE`：总节点数 `spec.workers`；
-- `RANK`：当前节点全局序号 `0 .. WORLD_SIZE-1`；
+- `RANK` / `NODE_RANK`：当前**节点**序号 `0 .. WORLD_SIZE-1`；`NNODES` 与 `WORLD_SIZE` 同值；`LOCAL_RANK` 恒为 `0`；
+- `NPROC_PER_NODE`：仅当 `instanceType` 声明了 GPU 时注入，值为 GPU 数；
+- `NCCL_SOCKET_IFNAME`：默认 `eth0`（你在 `spec.env` 里设置了则以你的为准）。开启 `rdma` 且多机时作业使用 `HostNetwork`，看到的是宿主机网卡，裸金属上网卡可能叫 `bond0` / `eno*` / `ens*`，请在 `spec.env` 里显式设置；
+- 注意 `WORLD_SIZE` 是**节点数**而不是总进程数：每节点起几个进程由启动器决定，所以多卡节点请用 `torchrun --nnodes=$(WORLD_SIZE) --nproc_per_node=$(NPROC_PER_NODE)` 这类启动器，而不是把 `WORLD_SIZE` 当总 rank 数直接喂给 `python train.py`；
 - 当在整机独占资源池开启 `rdma: true` 且 `workers > 1` 时，自动启用 `HostNetwork`、申请 `rdma/hca` 设备并配置 RDMA 通信参数。
 
 ### 2.1 PyTorch DDP / FSDP / Megatron-LM（`framework: Torchrun` 或 `DDP`）
@@ -56,14 +59,14 @@ spec:
       readOnly: true
   checkpoint:
     volume: shared-lustre
+    path: /mnt/shared/checkpoints/llama3-70b-pretrain   # 含作业名，避免与同卷其它作业串用
     intervalSeconds: 3600
-    keep: 5
 ```
 
 ### 2.2 Ray 分布式训练（`framework: Ray`）、MPI 作业与 Spot 抢占式任务（`preemptible: true`）
 
-- **`Ray` 模式**：Rank `0` 作为 Ray Head 启动并运行入口脚本，其余节点连接 `${MASTER_ADDR}:6379` 组建专属集群；
-- **`MPI` 模式**：各节点依托无头服务 FQDN `{job}-{0..N-1}.{job}-master.{workspace}.svc` 生成节点列表，由 Rank `0` 发起并行计算；
+- **`Ray`**：平台**不会**替你启动 Ray head，`framework: Ray` 只是一个标签（写入 `KP_TRAIN_FRAMEWORK`）。你需要在自己的启动命令里按 `$RANK` 分支：rank `0` 执行 `ray start --head --port=6379` 并运行 driver，其余 rank 执行 `ray start --address="$MASTER_ADDR:6379" --block`。要自己处理的一点：driver 结束后 worker 需要退出，否则 worker Pod 不会结束、作业无法进入 `Succeeded`。这是一个做法示意，未经平台 e2e 验证。
+- **`MPI`**：平台提供每个 rank 的稳定 FQDN（`{job}-{0..N-1}.{job}-master.{workspace}.svc`），但**不会**生成 `hostfile`，也不提供容器内 sshd 与密钥。需要 `mpirun` 的作业，请在镜像里自带 sshd 与免密配置，并自己写 hostfile；能用 `torchrun` / NCCL 直接完成的场景不必走 MPI。
 - **Spot 抢占式执行（`spec.preemptible: true`）**：`TrainJob`、`BenchmarkSuite` 与 `RLJob` 均支持声明 `preemptible: true`，自动使用 `kp-spot-opportunistic` 优先级与 `spot` 计费标签；被高优推理/开发机抢占时归因为 `QUOTA_PREEMPTED`，不会错误拉黑健康物理节点（不计入 `status.suspectedBadNodes`）。
 
 ## 3. 作业运行观测与日志查看
@@ -127,6 +130,13 @@ $ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain -- \
 - **部分 rank 取不到栈不影响其余结果**：某个 rank 超时或命令失败时，它的那一行 `error` 会说明原因，HTTP 仍是 200 —— Hang 的现场本来就可能有一部分 rank 联系不上。默认每 rank 15s，`--timeout` 可调（上限 5m）；并发有上界，`--ranks` 只采指定 rank。
 - **`spec.workers` 超过 1024 的作业要显式 `--ranks`**：一次调用不为千级 rank 各自留缓冲，服务端会直接拒绝并让你点名要哪些 rank。
 
+### 3.2 已知限制
+
+- **排队中的作业显示 `Starting`**：配了 `queue` 的多机作业在 Kueue 放行之前，Worker Pod 已创建但处于 `SchedulingGated`，`phase` 显示 `Starting`、condition 为 `0/N workers running`；「为什么没被放行」（例如请求超过队列容量的 `ExceedsMaxQuota`）只在 Kueue `Workload` 上，用 `kubectl -n <workspace> get workload` 和 `describe workload` 查看。
+- **`kpctl train logs` 只读当前存活的那个 Pod**：重试过的作业看不到前几轮的日志，也不能选 rank。
+- **被抢占也算一次重试**：`maxRetries: 0`（默认）的 Spot 作业被抢占一次就会 `Failed`；要容忍抢占请调高 `maxRetries`。
+- **`workers` 暂无上限校验**：请自行确认节点数在队列与资源池容量之内。
+
 ## 4. 超参网格搜索实验组（`TrainJobGroup`）
 
 对比多维超参数组合时，提交带 `sweep` 网格配置的 `TrainJobGroup`（支持 `Sequential` 顺序执行与 `Parallel` 并行执行两种 `mode`）：
@@ -189,6 +199,8 @@ spec:
   durationSeconds: 600
 ```
 
+> **内建 `all-reduce` / `nccl-test` 的多机行为尚未在真实 GPU 上验证。** 这两个 pattern 在每个 Pod 里直接运行 `all_reduce_perf`，不带 `mpirun`，也没有 nccl-tests 非 MPI 多进程启动所需的 `NCCL_COMM_ID` 等变量，所以多机阶梯步测到的是不是跨节点集合通信，目前没有证据。需要确定性多机结果时，请用 §5.3 的 `pattern: custom` 自带启动器。
+
 `queue` 是每个阶梯步派生的子 `TrainJob` 所使用的 Kueue 队列，可选但**强烈建议填写**：不填时阶梯步的 worker 不带 Kueue PodGroup，多机阶梯步会被逐个 rank 调度而不是整体准入 —— 集群容量不足时会出现一半 rank 起来、另一半一直等的情况，而阶梯最后几步（`128` 这类）恰好是占用最大的几步，它们的资源消耗也不会进入队列的公平配额账。填写后每个阶梯步与普通 `TrainJob` 一样按队列整体准入。
 
 ### 5.1 数字从哪来：负载自己的输出
@@ -244,6 +256,6 @@ spec:
 
 三点需要留意：
 
-1. **`command`/`args` 是 argv，不经 shell** —— 与 `TrainJob.spec.command` 完全一致。所以 `$(MASTER_ADDR)`、`$WORLD_SIZE` 这类写法在这里**不会**被展开，除非你自己写上一个 shell：上面用 `["bash","-lc"]` 起 shell、把命令行整行放进 `args`，就是这个用法。反过来说，如果启动器本来就自己读环境变量（`torchrun` 是），也可以直接 `command: ["torchrun", "--nnodes=...", ...]` 而不用 shell —— 两种写法都行，区别只在于「谁来展开这串变量」。`WORLD_SIZE`、`RANK`、`LOCAL_RANK`、`MASTER_ADDR`、`MASTER_PORT`、`NNODES`、`NODE_RANK`、`KP_TRAIN_FRAMEWORK` 由控制器注入（`RANK` / `NODE_RANK` 按 Pod 自己的序号取值），`NPROC_PER_NODE` 在 `instanceType` 带 GPU 时一并注入；每个阶梯步按该步的 worker 数重新计算，所以同一份启动器在第 2 步和第 32 步拿到的 `WORLD_SIZE` 不同。像 `nccl-tests` 这类不读环境变量、纯靠 MPI 启动器传参的二进制，就属于必须自己写 shell 或自己包一层启动脚本的情形。
+1. **`command`/`args` 是 argv，不经 shell** —— 与 `TrainJob.spec.command` 完全一致。变量怎么展开取决于写法：`$(MASTER_ADDR)`（带圆括号）由 **kubelet** 用容器环境变量在启动前展开，不需要 shell；`$WORLD_SIZE` / `${WORLD_SIZE}`（不带圆括号）**不会**被展开，除非你自己起一个 shell —— 上面用 `["bash","-lc"]` 起 shell、把命令行整行放进 `args`，就是这个用法。引用了未定义的变量时 `$(X)` 原样保留；要传字面量 `$(X)` 写 `$$(X)`。如果启动器本来就自己读环境变量（`torchrun` 是），也可以直接 `command: ["torchrun", "--nnodes=$(WORLD_SIZE)", ...]` 而不用 shell。`WORLD_SIZE`、`RANK`、`LOCAL_RANK`、`MASTER_ADDR`、`MASTER_PORT`、`NNODES`、`NODE_RANK`、`KP_TRAIN_FRAMEWORK` 由控制器注入（`RANK` / `NODE_RANK` 按 Pod 自己的序号取值），`NPROC_PER_NODE` 在 `instanceType` 带 GPU 时一并注入；每个阶梯步按该步的 worker 数重新计算，所以同一份启动器在第 2 步和第 32 步拿到的 `WORLD_SIZE` 不同。像 `nccl-tests` 这类不读环境变量、纯靠 MPI 启动器传参的二进制，就属于必须自己写 shell 或自己包一层启动脚本的情形。
 2. **`custom` 必须有 `command`**：没有启动器的套件没有任何东西可跑，控制面会在创建**第一个子作业之前**就置 `phase: Failed`，条件写 `MissingCommand`。早失败是有意的 —— 否则整条阶梯跑完、套件变绿，却一个数字都没测到。
 3. **具名 pattern 不接受 `command`/`args`**：它们自带启动器，悄悄丢掉你写的命令会跑起另一个程序却看起来像是成功了，所以控制面对这种组合同样在创建子作业前置 `Failed`，条件写 `CommandNotAllowed`。三种启动器故障用三个不同的 reason 区分（`MissingCommand` / `CommandNotAllowed` / `InvalidPattern`），因为它们各自的修法不同。

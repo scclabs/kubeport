@@ -77,7 +77,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
     │   └── 1. 概览（核心资源统计 · 火山 MLP 四步快捷流 · 离散可启动库存概览 · 工作空间配额）
     ├── 【开发与训练】
     │   ├── 2. 开发机（DevBox 列表 · 详情抽屉 · SSH/Jupyter 接入 · 跨池改配 · 快照转镜像 · 独立创建向导）
-    │   └── 3. 自定义任务（单任务 TrainJob + 坏节点自动续训 | 超参实验组 TrainJobGroup | 基准压测 BenchmarkSuite）
+    │   └── 3. 自定义任务（单任务 TrainJob + 坏节点自动排除与整组重拉 | 超参实验组 TrainJobGroup | 基准压测 BenchmarkSuite）
     ├── 【模型部署】
     │   └── 4. 在线服务与推理（在线服务 InferService · LWS 多机推理 · 扩缩容/暂停/滚动升级 | 批量推理 [🔴 L1 缺口占位]）
     ├── 【资产与数据】
@@ -107,9 +107,9 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
 | **A-04** | 开发机 | 闲置自动关机 & 队列级默认关机规则 | 🔷 **L3 组合编排** | L1 `DevBox` 已支持 `spec.idleShutdownMinutes` 与可选 `spec.queue`（Kueue `LocalQueue` 配额记账），但按队列统一注入默认闲置关机策略仍由 L3 在创建时自动写入 `spec.idleShutdownMinutes` |
 | **A-05** | 开发机 | SSH / WebIDE / 自定义端口公网接入 | 🟡 **L1 Schema 预留** | L1 `DevBox` 的 `extraPorts` 仅暴露 Pod/ClusterIP 端口，`spec.sshPublicKeys` 与 `status.accessURLs` 未自动生成公网 Ingress/SSHRoute；需依赖外部网关或 L1 补齐接入层 |
 | **A-06** | 开发机 | 开发机直挂云盘（CloudDisk） | 🔴 **L1 暂未提供** | `modules/devbox` (`devboxpack`) **源码显式禁止 `cloudDisk` 挂载**（仅允许 `SharedVolume` / `ObjectMount` / `PublicData` / `PVC`），Demo 与向导中已诚实置灰并提示 |
-| **A-07** | 自定义任务 | 单机/多机分布式训练（DDP / Torchrun / MPI / Ray） | ✅ **L1 原生直供** | `TrainJob` CRD 原生支持 4 种框架、Kueue `PodGroup` 成组准入（统一 `kube-scheduler` 单调度器混部）、IB/RoCE `rdma` 与 `checkpoint` 配置 |
-| **A-08** | 自定义任务 | 训练硬件故障自动剔除疑似坏节点并续训 | ✅ **L1 原生直供** | `TrainJob` 控制器已完整实现 `maxRetries` + `status.suspectedBadNodes` + `ExcludeNodesAffinity` 自动重调度续训 |
-| **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` 失败策略 + `spec.maxParallelism` 成员滑窗 + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现；`custom` 由调用方以 `spec.command`/`spec.args` 提供 argv 启动器（缺命令即 `Failed/MissingCommand`，与内建 pattern 混用即 `Failed/CommandNotAllowed`） |
+| **A-07** | 自定义任务 | 单机/多机分布式训练（DDP / Torchrun / MPI / Ray） | ✅ **L1 原生直供** | `TrainJob` 提供多机**会合契约**（headless Service + 稳定主机名 + `MASTER_ADDR` / `WORLD_SIZE` / `RANK` 等环境变量），`torchrun` / DDP 直接可用；`framework`（DDP / Torchrun / MPI / Ray）目前是**标签**，不改变 Pod 形状，Ray head 与 MPI hostfile / sshd 由用户启动器自备，平台不编排。另有 Kueue `PodGroup` 成组准入（统一 `kube-scheduler` 单调度器混部）、IB/RoCE `rdma` 与 `checkpoint` 卷挂载 |
+| **A-08** | 自定义任务 | 训练硬件故障自动剔除疑似坏节点并续训 | ✅ **L1 原生直供（范围见右）** | `TrainJob` 控制器实现 `maxRetries` 整组重拉 + `status.suspectedBadNodes` + `ExcludeNodesAffinity` 换机重调度；「疑似」的判据只有一次非抢占的 Worker 失败（不读 DCGM / Xid / ECC，见 A-22）。**平台负责重拉并带上同一个 `KP_CHECKPOINT_PATH`，从哪个 step 续训由训练代码读取 checkpoint 决定**；被抢占同样消耗一次 `maxRetries` |
+| **A-09** | 自定义任务 | 批量超参网格搜索 & 集群基准阶梯压测 | ✅ **L1 原生直供** | `TrainJobGroup`（`Sequential`/`Parallel` 失败策略 + `spec.maxParallelism` 成员滑窗 + `spec.sweep` 笛卡尔积）与 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom` 顺序阶梯）均已实现；`custom` 由调用方以 `spec.command`/`spec.args` 提供 argv 启动器（缺命令即 `Failed/MissingCommand`，与内建 pattern 混用即 `Failed/CommandNotAllowed`）。**注意**：内建 `all-reduce` / `nccl-test` 的多机步没有 `mpirun` 或 nccl-tests 非 MPI 多进程引导，其跨节点集合通信行为尚未在真实 GPU 上验证，需要确定性多机结果时请用 `custom` 自带启动器 |
 | **A-10** | 自定义任务 | 交换机/机架拓扑感知调度（`MLP_RACK_TOPO_FILE`） | 🔴 **L1 暂未提供** | Layer 1 尚未集成网络拓扑感知插件（如 Volcano NetworkTopology / TAS），无法自动注入机架拓扑文件 |
 | **A-11** | 自定义任务 | 托管 TensorBoard / 分布式 Hang 进程栈一键抓取 | 🔴 **L1 暂未提供** | **这一行的剩余缺口只剩托管 TensorBoard**（Layer 1 尚无 Sidecar/CRD）。Hang 进程栈抓取已提供：`POST .../trainjobs/{name}:dumpStacks` 一次调用并发采集全部 rank 的 `py-spy` 栈（有界并发 + 逐 rank 超时，部分 rank 取不到栈时仍返回 200）并按调用栈聚类分组，rank 级 `POST .../trainjobs/{name}:exec` 对单个 rank 执行任意命令；采样需要镜像自带 `py-spy`，缺失时逐 rank 报错说明而非静默换用其它工具 |
 | **A-12** | 在线服务 | 单机与多机分布式大参数推理部署（LWS） | ✅ **L1 原生直供** | `InferService` CRD 原生支持单机 Deployment 与多机 `LeaderWorkerSet`（`distributed.workers/parallelism/TP/PP/rdma`） |
@@ -147,7 +147,7 @@ https://ai.paratera.com（并行智算云 · AI 训推平台 · 对齐火山引�
   - 自定义端口（`extraPorts`）明确标注当前仅开放集群内端口，公网 HTTPS/SSH 路由需接入网关支持（🟡 Schema 预留）。
 
 ### 4.3 自定义任务（TrainJob / TrainJobGroup / BenchmarkSuite）
-- **单任务（`TrainJob`）**：支持 `PyTorch DDP`、`Torchrun`、`MPI`、`Ray`；支持绑定 `resourcePool` + `queue`、开启 IB/RoCE `rdma`、配置 `checkpoint` 与 `maxRetries`；内置「模拟硬件故障自愈」演示按钮，还原 L1 控制器写入 `status.suspectedBadNodes` 并通过 `ExcludeNodesAffinity` 自动全组重启续训的真实行为；
+- **单任务（`TrainJob`）**：`framework` 可选 `PyTorch DDP`、`Torchrun`、`MPI`、`Ray`，但它是标签，真正的启动方式由 `command` / `args` 决定（`torchrun` 直接可用；Ray head、MPI hostfile / sshd 需用户自备）；支持绑定 `resourcePool` + `queue`、开启 IB/RoCE `rdma`、配置 `checkpoint` 与 `maxRetries`；内置「模拟硬件故障自愈」演示按钮，还原 L1 控制器写入 `status.suspectedBadNodes` 并通过 `ExcludeNodesAffinity` 自动整组重启的真实行为（续训由训练代码读取 checkpoint 完成）；
 - **超参实验组（`TrainJobGroup`）**：支持 `Sequential` / `Parallel` 失败策略、`spec.maxParallelism` 成员滑窗并发与 `spec.sweep` 笛卡尔积展开；
 - **集群压测（`BenchmarkSuite`）**：支持 `all-reduce`、`nccl-test`、`llama-pretrain`、`resnet`、`custom` 顺序递增阶梯压测（诚实标注不支持自动二分查找 `:bisect`）；`custom` 的启动器由调用方提供（`spec.command`/`spec.args`，argv 形式、不经 shell），套件在创建任何子作业之前就校验并在缺失/错配时置 `Failed`，因此「跑完全程却什么都没测」不会被报成成功；
 - **已补齐的能力**：Hang 进程栈一键采集已提供（`POST .../trainjobs/{name}:dumpStacks` 并发采集 + 聚类，rank 级 `:exec` 单 rank 执行命令）；

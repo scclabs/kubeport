@@ -15,11 +15,14 @@
 package apiserver
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/inventory"
 )
 
@@ -49,17 +52,31 @@ type inventoryView struct {
 	Availability []inventory.FlavorAvailability `json:"availability"`
 }
 
-// inventoryList returns the cached startable capacity of this cluster.
+// inventoryList returns the cached startable capacity of this cluster,
+// optionally filtered by ?resourcePool= (or alias ?pool=).
 func (s *Server) inventoryList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.caller(w, r); !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.inventoryFor(r.Context(), s.cfg.ClusterName))
+	q := r.URL.Query()
+	pool := strings.TrimSpace(q.Get("resourcePool"))
+	alias := strings.TrimSpace(q.Get("pool"))
+	if pool != "" && alias != "" && pool != alias {
+		writeErr(w, api.BadRequest(
+			fmt.Sprintf("conflicting resourcePool %q and pool %q filters", pool, alias),
+			"pass only one of ?resourcePool=<name> or ?pool=<name>",
+		))
+		return
+	}
+	if pool == "" {
+		pool = alias
+	}
+	writeJSON(w, http.StatusOK, s.inventoryFor(r.Context(), s.cfg.ClusterName, pool))
 }
 
-func (s *Server) inventoryOf(name string) inventoryView {
+func (s *Server) inventoryOf(name, pool string) inventoryView {
 	synced, err := s.inv.Status(name)
-	view := inventoryView{Cluster: name, Synced: synced, Availability: s.inv.Availability(name)}
+	view := inventoryView{Cluster: name, Synced: synced, Availability: s.inv.AvailabilityForPool(name, pool)}
 	if view.Availability == nil {
 		view.Availability = []inventory.FlavorAvailability{}
 	}

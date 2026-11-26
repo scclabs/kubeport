@@ -568,3 +568,44 @@ func TestInferExtendedLifecycleCLICommands(t *testing.T) {
 		}
 	}
 }
+
+func TestClusterCapacityPoolFlag(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"cluster":"local","synced":true,"availability":[{"pool":"h100","flavor":"gpu-h100-8x","gpus":8,"gpuType":"H100","freeGPU":8,"startable":1},{"pool":"cpu-aux","flavor":"cpu-4c8g","freeGPU":0,"startable":2}]}`)
+	}))
+	defer srv.Close()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevStdout := os.Stdout
+	os.Stdout = w
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Output: "json"}
+	cmd := NewClusterCommand(a)
+	cmd.SetArgs([]string{"capacity", "--pool", "h100"})
+	execErr := cmd.ExecuteContext(t.Context())
+	os.Stdout = prevStdout
+	_ = w.Close()
+	outBytes, readErr := io.ReadAll(r)
+	_ = r.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if execErr != nil {
+		t.Fatalf("cluster capacity --pool h100: %v", execErr)
+	}
+	outStr := string(outBytes)
+	if len(seen) != 1 || seen[0] != "GET /v1/inventory?resourcePool=h100" {
+		t.Fatalf("calls = %+v, want [GET /v1/inventory?resourcePool=h100]", seen)
+	}
+	if !strings.Contains(outStr, `"pool": "h100"`) && !strings.Contains(outStr, `"pool":"h100"`) {
+		t.Fatalf("expected h100 in output, got %s", outStr)
+	}
+	if strings.Contains(outStr, "cpu-aux") {
+		t.Fatalf("unexpected cpu-aux in filtered output: %s", outStr)
+	}
+}

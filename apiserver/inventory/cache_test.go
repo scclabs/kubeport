@@ -127,6 +127,37 @@ func TestAvailabilityDividesFreeGPUByFlavorShape(t *testing.T) {
 	}
 }
 
+func TestAvailabilityForPool(t *testing.T) {
+	c := New()
+	defer c.Close()
+	subscribeAndWait(t, c, "east",
+		flavor("a100", 8, "nvidia"),
+		flavor("2c4g", 0, ""),
+		pool("pool-a", 16, 2, "a100"),
+		pool("pool-b", 0, 3, "2c4g"),
+	)
+
+	all := c.AvailabilityForPool("east", "")
+	if len(all) != 2 {
+		t.Fatalf("unfiltered AvailabilityForPool = %+v, want 2 rows", all)
+	}
+
+	onlyA := c.AvailabilityForPool("east", "pool-a")
+	if len(onlyA) != 1 || onlyA[0].Pool != "pool-a" || onlyA[0].Flavor != "a100" || onlyA[0].Startable != 2 {
+		t.Fatalf("pool-a AvailabilityForPool = %+v", onlyA)
+	}
+
+	onlyB := c.AvailabilityForPool("east", " pool-b ")
+	if len(onlyB) != 1 || onlyB[0].Pool != "pool-b" || onlyB[0].Flavor != "2c4g" || onlyB[0].Startable != 3 {
+		t.Fatalf("pool-b AvailabilityForPool = %+v", onlyB)
+	}
+
+	none := c.AvailabilityForPool("east", "missing")
+	if len(none) != 0 {
+		t.Fatalf("missing pool AvailabilityForPool = %+v, want empty", none)
+	}
+}
+
 func TestAvailabilityIgnoresUnknownFlavor(t *testing.T) {
 	c := New()
 	defer c.Close()

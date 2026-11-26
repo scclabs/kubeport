@@ -886,9 +886,13 @@ export function sandboxExecURL(claim: string, workspace?: string): string {
   return `${scheme}//${window.location.host}${path}${query}`;
 }
 
-/** getInventory reads per-flavor startable capacity for the cluster. */
-export function getInventory(): Promise<ClusterInventoryView> {
-  return request<ClusterInventoryView>("/api/v1/inventory");
+/** getInventory reads per-flavor startable capacity for the cluster, optionally filtered by resourcePool. */
+export function getInventory(params?: { resourcePool?: string }): Promise<ClusterInventoryView> {
+  const q = new URLSearchParams();
+  const pool = params?.resourcePool?.trim();
+  if (pool) q.set("resourcePool", pool);
+  const query = q.toString();
+  return request<ClusterInventoryView>(`/api/v1/inventory${query ? `?${query}` : ""}`);
 }
 
 /** listUsers lists managed users visible to the current Platform Admin. */

@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -213,8 +214,13 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_inventory",
-			Description: "List live startable counts per ResourcePool and InstanceType from the cluster inventory cache.",
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			Description: "List live startable counts per ResourcePool and InstanceType from the cluster inventory cache, optionally filtered by resourcePool.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"resourcePool": map[string]any{"type": "string", "description": "optional ResourcePool name filter"},
+				},
+			},
 		},
 		{
 			Name:        "kp_devbox_create",
@@ -612,7 +618,15 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 	case "kp_instancetype_list":
 		err = client.Get(ctx, "/v1/instancetypes", &out)
 	case "kp_inventory":
-		err = client.Get(ctx, "/v1/inventory", &out)
+		path := "/v1/inventory"
+		pool := strings.TrimSpace(str("resourcePool"))
+		if pool == "" {
+			pool = strings.TrimSpace(str("pool"))
+		}
+		if pool != "" {
+			path += "?resourcePool=" + url.QueryEscape(pool)
+		}
+		err = client.Get(ctx, path, &out)
 	case "kp_devbox_create":
 		// Only the documented fields enter the body. Posting the whole
 		// arguments object smuggled `cluster` and `workspace` in as spec

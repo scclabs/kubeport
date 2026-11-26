@@ -578,6 +578,7 @@ func TestMCPNewToolsAndCallToolErrorResult(t *testing.T) {
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_apply","arguments":{"manifest":"kind: DevBox"}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_sandbox_release","arguments":{"claim":"c1"}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kp_delete","arguments":{"kind":"devbox","name":"box-1"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kp_inventory","arguments":{"resourcePool":"h100"}}}`,
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
@@ -595,6 +596,7 @@ func TestMCPNewToolsAndCallToolErrorResult(t *testing.T) {
 		{http.MethodPost, "/v1/apply"},
 		{http.MethodPost, "/v1/sandboxclaims/c1:release"},
 		{http.MethodDelete, "/v1/devboxes/box-1"},
+		{http.MethodGet, "/v1/inventory?resourcePool=h100"},
 	}
 	if len(seen) != len(want) {
 		t.Fatalf("seen = %+v, want %d calls", seen, len(want))

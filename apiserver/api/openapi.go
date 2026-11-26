@@ -356,8 +356,12 @@ func Build() map[string]any {
 	}
 	paths["/v1/inventory"] = map[string]any{
 		"get": operationWithDesc("System", "v1 startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.",
-			"Reads the SharedInformer inventory cache (InstanceType + ResourcePool) to report real discrete startable instance slots per flavor.",
-			nil, map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"$ref": "#/components/schemas/Inventory"})}),
+			"Reads the SharedInformer inventory cache (InstanceType + ResourcePool) to report real discrete startable instance slots per flavor, optionally filtered by ?resourcePool= (alias ?pool=).",
+			[]any{
+				queryParam("resourcePool", "optional ResourcePool name filter"),
+				queryParam("pool", "alias for resourcePool"),
+			},
+			map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"$ref": "#/components/schemas/Inventory"})}),
 	}
 	paths["/v1/whoami"] = map[string]any{
 		"get": operationWithDesc("Identity", "v1 who am I", "The caller's authenticated identity.",

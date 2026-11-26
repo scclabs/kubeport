@@ -134,7 +134,6 @@ $ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain -- \
 
 - **`kpctl train logs` 只读当前存活的那个 Pod**：重试过的作业看不到前几轮的日志，也不能选 rank。
 - **被抢占也算一次重试**：`maxRetries: 0`（默认）的 Spot 作业被抢占一次就会 `Failed`；要容忍抢占请调高 `maxRetries`。
-- **`workers` 暂无上限校验**：请自行确认节点数在队列与资源池容量之内。
 
 ## 4. 超参网格搜索实验组（`TrainJobGroup`）
 

@@ -104,7 +104,10 @@ spec:
                   256, 1024].
                 items:
                   format: int32
+                  maximum: 4096
+                  minimum: 1
                   type: integer
+                maxItems: 32
                 type: array
               pattern:
                 description: Pattern is all-reduce | nccl-test | llama-pretrain |

@@ -182,6 +182,7 @@ spec:
                 description: Workers is the worker count; one worker means single-node
                   training.
                 format: int32
+                maximum: 4096
                 minimum: 1
                 type: integer
               workspace:

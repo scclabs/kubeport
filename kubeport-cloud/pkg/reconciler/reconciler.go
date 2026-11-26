@@ -28,6 +28,7 @@ import (
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/clusterclient"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/order"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/store"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/wallet"
 )
 
 const (
@@ -37,10 +38,11 @@ const (
 
 // Reconciler drives background eventual consistency between PostgreSQL/Store and clusters.
 type Reconciler struct {
-	Store  store.Store
-	Client *clusterclient.Client
-	Log    *slog.Logger
-	Now    func() time.Time
+	Store           store.Store
+	Client          *clusterclient.Client
+	Log             *slog.Logger
+	Now             func() time.Time
+	OnWalletSettled func(workspace, owner string)
 }
 
 func (r *Reconciler) now() time.Time {
@@ -82,6 +84,9 @@ func (r *Reconciler) Step(ctx context.Context) {
 	}
 	if err := r.ReconcileOrders(ctx); err != nil {
 		r.log().Warn("cloud reconciler orders pass", "err", err)
+	}
+	if err := r.ReconcileAITokenBilling(ctx); err != nil {
+		r.log().Warn("cloud reconciler ai token billing pass", "err", err)
 	}
 	if err := r.ReconcileSuspensions(ctx); err != nil {
 		r.log().Warn("cloud reconciler suspensions pass", "err", err)
@@ -293,6 +298,51 @@ func (r *Reconciler) ReconcileMetering(ctx context.Context) error {
 				break
 			}
 			pageToken = page.NextPageToken
+		}
+	}
+	return nil
+}
+
+// ReconcileAITokenBilling settles pending AI token usage batches into workspace wallets,
+// invalidates cached wallet balances, and queues workspace suspension if a main wallet hits zero.
+func (r *Reconciler) ReconcileAITokenBilling(ctx context.Context) error {
+	settlements, err := r.Store.SettlePendingTokenUsage(ctx, false, r.now())
+	if err != nil {
+		return err
+	}
+	for _, st := range settlements {
+		if r.OnWalletSettled != nil {
+			r.OnWalletSettled(st.Workspace, st.WalletOwner)
+		}
+		if st.WalletOwner != "" {
+			continue
+		}
+		w, err := r.Store.GetWallet(ctx, st.Workspace, "")
+		if err != nil {
+			continue
+		}
+		bal, parseErr := wallet.Parse(w.Balance)
+		if parseErr != nil {
+			continue
+		}
+		if bal.Sign() > 0 && !w.Suspended {
+			continue
+		}
+		clusters, err := r.Store.ListClusters(ctx)
+		if err != nil {
+			continue
+		}
+		for _, cl := range clusters {
+			if !cl.Enabled {
+				continue
+			}
+			_ = r.Store.UpsertWorkspaceSuspension(ctx, store.WorkspaceSuspension{
+				Workspace: st.Workspace,
+				Cluster:   cl.Name,
+				Suspended: true,
+				Reason:    "insufficient wallet balance after AI token settlement",
+				Synced:    false,
+			})
 		}
 	}
 	return nil

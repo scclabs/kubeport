@@ -137,6 +137,18 @@ export function CommandPalette({
         }),
     });
     out.push({
+      id: "nav:aigateway",
+      section: t("palette.secNavigate"),
+      title: t("nav.aigateway"),
+      subtitle:
+        locale === "zh"
+          ? "管理 OpenAI 模型路由、kp_ai_ 密钥与 Token 账单结算"
+          : "Manage OpenAI model routing, AI API keys, and token usage",
+      keywords: "ai gateway openai llm token model key 网关 模型 密钥",
+      visualId: "aigateway",
+      run: () => navigate({ view: "aigateway", workspace: scopedWs }),
+    });
+    out.push({
       id: "nav:metering",
       section: t("palette.secNavigate"),
       title: t("nav.metering"),

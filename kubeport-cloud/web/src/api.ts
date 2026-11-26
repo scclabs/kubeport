@@ -1379,3 +1379,251 @@ export function cancelPoolOrder(
     },
   );
 }
+
+// --- AI Gateway & Token Billing API -----------------------------------------
+
+export interface AIModelBackend {
+  id: string;
+  provider?: string;
+  baseUrl: string;
+  cluster?: string;
+  namespace?: string;
+  serviceName?: string;
+  upstreamModel?: string;
+  apiKey?: string;
+  hasApiKey?: boolean;
+  weight?: number;
+  priority?: number;
+  enabled: boolean;
+}
+
+export interface AIModelRecord {
+  name: string;
+  displayName?: string;
+  ownerWorkspace?: string;
+  billingMode: "token" | "dedicated" | "free" | string;
+  routingStrategy: "weighted" | "priority" | "least-latency" | string;
+  backends: AIModelBackend[];
+  inputPricePer1M?: string;
+  cachedInputPricePer1M?: string;
+  outputPricePer1M?: string;
+  reasoningPricePer1M?: string;
+  currency: string;
+  maxContextTokens?: number;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AIAPIKeyRecord {
+  keyId: string;
+  name?: string;
+  prefix: string;
+  workspace: string;
+  walletOwner?: string;
+  createdBy?: string;
+  allowedModels?: string[];
+  rpmLimit?: number;
+  tpmLimit?: number;
+  monthlyBudget?: string;
+  expiresAt?: string;
+  revoked?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreatedAIAPIKey extends AIAPIKeyRecord {
+  token: string;
+}
+
+export interface AITokenUsageRecord {
+  requestId: string;
+  workspace: string;
+  walletOwner?: string;
+  keyId?: string;
+  model: string;
+  backendId?: string;
+  cluster?: string;
+  billingMode: string;
+  endpoint?: string;
+  stream?: boolean;
+  promptTokens: number;
+  cachedInputTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  estimated?: boolean;
+  costAmount: string;
+  currency: string;
+  statusCode: number;
+  latencyMs: number;
+  ttftMs?: number;
+  settlementBatchId?: string;
+  createdAt: string;
+}
+
+export interface AITokenSettlement {
+  batchId: string;
+  workspace: string;
+  walletOwner?: string;
+  currency: string;
+  requestCount: number;
+  promptTokens: number;
+  cachedInputTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  amount: string;
+  walletTxId?: string;
+  settledAt: string;
+}
+
+export interface AIUsageSummary {
+  totalRequests: number;
+  promptTokens: number;
+  cachedInputTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  totalCost: string;
+  currency: string;
+}
+
+export interface AIUsageResponse {
+  workspace?: string;
+  summary: AIUsageSummary;
+  items: AITokenUsageRecord[];
+  settlements?: AITokenSettlement[];
+  total: number;
+}
+
+export function listAIModels(
+  workspace?: string,
+  enabledOnly?: boolean,
+): Promise<ListResponse<AIModelRecord>> {
+  const qp = new URLSearchParams();
+  if (workspace) qp.set("workspace", workspace);
+  if (enabledOnly) qp.set("enabledOnly", "true");
+  const qs = qp.toString();
+  return request<ListResponse<AIModelRecord>>(`/api/v1/ai/models${qs ? `?${qs}` : ""}`, workspace);
+}
+
+export function upsertAIModel(body: {
+  name: string;
+  displayName?: string;
+  ownerWorkspace?: string;
+  billingMode?: string;
+  routingStrategy?: string;
+  backends: AIModelBackend[];
+  inputPricePer1M?: string;
+  cachedInputPricePer1M?: string;
+  outputPricePer1M?: string;
+  reasoningPricePer1M?: string;
+  currency?: string;
+  maxContextTokens?: number;
+  enabled?: boolean;
+}): Promise<AIModelRecord> {
+  return requestJSON<AIModelRecord>("/api/v1/ai/models", body.ownerWorkspace, {
+    method: "POST",
+    body,
+  });
+}
+
+export function deleteAIModel(name: string): Promise<{ deleted: boolean; name: string }> {
+  return requestJSON<{ deleted: boolean; name: string }>(
+    `/api/v1/ai/models/${encodeURIComponent(name)}`,
+    undefined,
+    { method: "DELETE" },
+  );
+}
+
+export function listWorkspaceAIKeys(workspace: string): Promise<ListResponse<AIAPIKeyRecord>> {
+  return request<ListResponse<AIAPIKeyRecord>>(billingPath(workspace, "ai/keys"), workspace);
+}
+
+export function createWorkspaceAIKey(
+  workspace: string,
+  body: {
+    name?: string;
+    walletOwner?: string;
+    allowedModels?: string[];
+    rpmLimit?: number;
+    tpmLimit?: number;
+    monthlyBudget?: string;
+    expiresAt?: string;
+  },
+): Promise<CreatedAIAPIKey> {
+  return requestJSON<CreatedAIAPIKey>(billingPath(workspace, "ai/keys"), workspace, {
+    method: "POST",
+    body,
+  });
+}
+
+export function revokeWorkspaceAIKey(
+  workspace: string,
+  keyId: string,
+): Promise<{ revoked: boolean; workspace: string; keyId: string }> {
+  return requestJSON<{ revoked: boolean; workspace: string; keyId: string }>(
+    billingPath(workspace, `ai/keys/${encodeURIComponent(keyId)}:revoke`),
+    workspace,
+    { method: "POST" },
+  );
+}
+
+function buildUsageQuery(params?: {
+  workspace?: string;
+  walletOwner?: string;
+  keyId?: string;
+  model?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+}): string {
+  if (!params) return "";
+  const qp = new URLSearchParams();
+  if (params.workspace) qp.set("workspace", params.workspace);
+  if (params.walletOwner) qp.set("walletOwner", params.walletOwner);
+  if (params.keyId) qp.set("keyId", params.keyId);
+  if (params.model) qp.set("model", params.model);
+  if (params.from) qp.set("from", params.from);
+  if (params.to) qp.set("to", params.to);
+  if (params.limit && params.limit > 0) qp.set("limit", String(params.limit));
+  const qs = qp.toString();
+  return qs ? `?${qs}` : "";
+}
+
+export function getWorkspaceAIUsage(
+  workspace: string,
+  params?: { walletOwner?: string; keyId?: string; model?: string; from?: string; to?: string; limit?: number },
+): Promise<AIUsageResponse> {
+  const { ...rest } = params ?? {};
+  return request<AIUsageResponse>(
+    billingPath(workspace, `ai/usage${buildUsageQuery(rest)}`),
+    workspace,
+  );
+}
+
+export function listGlobalAIUsage(params?: {
+  workspace?: string;
+  walletOwner?: string;
+  keyId?: string;
+  model?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+}): Promise<AIUsageResponse> {
+  return request<AIUsageResponse>(`/api/v1/ai/usage${buildUsageQuery(params)}`);
+}
+
+export function settleAIBilling(
+  force = true,
+): Promise<{ settlements: AITokenSettlement[]; total: number }> {
+  return requestJSON<{ settlements: AITokenSettlement[]; total: number }>(
+    "/api/v1/ai/billing:settle",
+    undefined,
+    {
+      method: "POST",
+      body: { force },
+    },
+  );
+}

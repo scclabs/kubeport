@@ -466,6 +466,9 @@ func ResolveGatewayRouteWithInfer(
 	if err != nil {
 		return nil, err
 	}
+	if err := ValidateAIGatewayRoute(route); err != nil {
+		return nil, err
+	}
 
 	return &ResolvedGatewayRoute{
 		GatewayName:      gatewayName,
@@ -1026,10 +1029,18 @@ func BuildEnvoyBackendTrafficPolicy(
 	_ *gatewayv1alpha1.HTTPGateway,
 	res *ResolvedGatewayRoute,
 ) *unstructured.Unstructured {
-	if route == nil || res == nil || res.TrafficPolicy == nil {
+	if route == nil || res == nil {
 		return nil
 	}
+	var aiTRL *gatewayv1alpha1.GatewayTokenRateLimitSpec
+	if AIGatewayEnabled(route) {
+		aiTRL = route.Spec.AIGateway.TokenRateLimit
+	}
+	hasAITRL := aiTRL != nil && (aiTRL.TokensPerMinute > 0 || aiTRL.RequestsPerMinute > 0)
 	tp := res.TrafficPolicy
+	if tp == nil && !hasAITRL {
+		return nil
+	}
 	spec := map[string]any{
 		"targetRefs": []any{
 			map[string]any{
@@ -1041,7 +1052,7 @@ func BuildEnvoyBackendTrafficPolicy(
 	}
 
 	hasPolicy := false
-	if tp.RateLimit != nil {
+	if tp != nil && tp.RateLimit != nil {
 		hasPolicy = true
 		rule := map[string]any{
 			"limit": map[string]any{
@@ -1065,82 +1076,152 @@ func BuildEnvoyBackendTrafficPolicy(
 				"rules": []any{rule},
 			},
 		}
-	}
-	if cb := tp.CircuitBreaker; cb != nil {
-		cbSpec := map[string]any{}
-		if cb.MaxConnections > 0 {
-			cbSpec["maxConnections"] = int64(cb.MaxConnections)
+	} else if hasAITRL {
+		var rules []any
+		if aiTRL.RequestsPerMinute > 0 {
+			rules = append(rules, map[string]any{
+				"limit": map[string]any{
+					"requests": aiTRL.RequestsPerMinute,
+					"unit":     "Minute",
+				},
+			})
 		}
-		if cb.MaxPendingRequests > 0 {
-			cbSpec["maxPendingRequests"] = int64(cb.MaxPendingRequests)
+		if aiTRL.TokensPerMinute > 0 {
+			rules = append(rules, map[string]any{
+				"clientSelectors": []any{
+					map[string]any{
+						"headers": []any{
+							map[string]any{
+								"name": "x-ai-eg-model",
+								"type": "Present",
+							},
+						},
+					},
+				},
+				"limit": map[string]any{
+					"requests": aiTRL.TokensPerMinute,
+					"unit":     "Minute",
+				},
+				"cost": map[string]any{
+					"request": map[string]any{
+						"from":   "Number",
+						"number": int64(0),
+					},
+					"response": map[string]any{
+						"from": "Metadata",
+						"metadata": map[string]any{
+							"namespace": "io.envoy.ai_gateway",
+							"key":       "llm_weighted_token",
+						},
+					},
+				},
+			})
 		}
-		if cb.MaxParallelRequests > 0 {
-			cbSpec["maxParallelRequests"] = int64(cb.MaxParallelRequests)
-		}
-		if cb.MaxRetries > 0 {
-			cbSpec["maxRetries"] = int64(cb.MaxRetries)
-		}
-		if len(cbSpec) > 0 {
+		if len(rules) > 0 {
 			hasPolicy = true
-			spec["circuitBreaker"] = cbSpec
-		}
-	}
-	if rt := tp.Retry; rt != nil {
-		hasPolicy = true
-		retrySpec := map[string]any{}
-		if rt.NumRetries > 0 {
-			retrySpec["numRetries"] = int64(rt.NumRetries)
-		}
-		if len(rt.RetryOn) > 0 {
-			retryOn := make([]any, 0, len(rt.RetryOn))
-			for _, v := range rt.RetryOn {
-				retryOn = append(retryOn, v)
-			}
-			retrySpec["retryOn"] = map[string]any{"triggers": retryOn}
-		}
-		if rt.PerRetryTimeoutSeconds > 0 {
-			retrySpec["perRetry"] = map[string]any{
-				"timeout": fmt.Sprintf("%ds", rt.PerRetryTimeoutSeconds),
+			spec["rateLimit"] = map[string]any{
+				"type": "Local",
+				"local": map[string]any{
+					"rules": rules,
+				},
 			}
 		}
-		spec["retry"] = retrySpec
-	}
-	if tp.LoadBalancer != "" {
-		hasPolicy = true
-		spec["loadBalancer"] = map[string]any{
-			"type": tp.LoadBalancer,
+		// Keep SSE LLM streams open when token rate limiting is active unless caller overrode timeouts.
+		if tp == nil || (!tp.DisableTimeout && tp.TimeoutSeconds == 0) {
+			hasPolicy = true
+			spec["timeout"] = map[string]any{
+				"http": map[string]any{
+					"requestTimeout": "0s",
+				},
+			}
 		}
 	}
-	if tp.DisableTimeout || tp.TimeoutSeconds > 0 || tp.IdleTimeoutSeconds > 0 {
-		hasPolicy = true
-		httpTimeout := map[string]any{}
-		if tp.DisableTimeout {
-			httpTimeout["requestTimeout"] = "0s"
-		} else if tp.TimeoutSeconds > 0 {
-			httpTimeout["requestTimeout"] = fmt.Sprintf("%ds", tp.TimeoutSeconds)
+	if tp != nil {
+		if cb := tp.CircuitBreaker; cb != nil {
+			cbSpec := map[string]any{}
+			if cb.MaxConnections > 0 {
+				cbSpec["maxConnections"] = int64(cb.MaxConnections)
+			}
+			if cb.MaxPendingRequests > 0 {
+				cbSpec["maxPendingRequests"] = int64(cb.MaxPendingRequests)
+			}
+			if cb.MaxParallelRequests > 0 {
+				cbSpec["maxParallelRequests"] = int64(cb.MaxParallelRequests)
+			}
+			if cb.MaxRetries > 0 {
+				cbSpec["maxRetries"] = int64(cb.MaxRetries)
+			}
+			if len(cbSpec) > 0 {
+				hasPolicy = true
+				spec["circuitBreaker"] = cbSpec
+			}
 		}
-		if tp.IdleTimeoutSeconds > 0 {
-			httpTimeout["connectionIdleTimeout"] = fmt.Sprintf("%ds", tp.IdleTimeoutSeconds)
+		if rt := tp.Retry; rt != nil {
+			hasPolicy = true
+			retrySpec := map[string]any{}
+			if rt.NumRetries > 0 {
+				retrySpec["numRetries"] = int64(rt.NumRetries)
+			}
+			if len(rt.RetryOn) > 0 {
+				retryOn := make([]any, 0, len(rt.RetryOn))
+				for _, v := range rt.RetryOn {
+					retryOn = append(retryOn, v)
+				}
+				retrySpec["retryOn"] = map[string]any{"triggers": retryOn}
+			}
+			if rt.PerRetryTimeoutSeconds > 0 {
+				retrySpec["perRetry"] = map[string]any{
+					"timeout": fmt.Sprintf("%ds", rt.PerRetryTimeoutSeconds),
+				}
+			}
+			spec["retry"] = retrySpec
 		}
-		spec["timeout"] = map[string]any{"http": httpTimeout}
+		if tp.LoadBalancer != "" {
+			hasPolicy = true
+			spec["loadBalancer"] = map[string]any{
+				"type": tp.LoadBalancer,
+			}
+		}
+		if tp.DisableTimeout || tp.TimeoutSeconds > 0 || tp.IdleTimeoutSeconds > 0 {
+			hasPolicy = true
+			httpTimeout := map[string]any{}
+			if tp.DisableTimeout {
+				httpTimeout["requestTimeout"] = "0s"
+			} else if tp.TimeoutSeconds > 0 {
+				httpTimeout["requestTimeout"] = fmt.Sprintf("%ds", tp.TimeoutSeconds)
+			}
+			if tp.IdleTimeoutSeconds > 0 {
+				httpTimeout["connectionIdleTimeout"] = fmt.Sprintf("%ds", tp.IdleTimeoutSeconds)
+			}
+			spec["timeout"] = map[string]any{"http": httpTimeout}
+		}
 	}
 	if !hasPolicy {
 		return nil
 	}
 
+	annotations := map[string]any{}
+	if hasAITRL && aiTRL.TokensPerMinute > 0 {
+		annotations["gateway.scclabs.dev/ai-tokens-per-minute"] = strconv.FormatInt(aiTRL.TokensPerMinute, 10)
+	}
+	meta := map[string]any{
+		"name":      GatewayRouteObjectName(route),
+		"namespace": route.Namespace,
+		"labels": map[string]any{
+			wellknown.LabelWorkspace:       route.Spec.Workspace,
+			"app.kubernetes.io/managed-by": "kubeport",
+			"app.kubernetes.io/part-of":    "kubeport",
+			LabelGatewayRoute:              route.Name,
+		},
+	}
+	if len(annotations) > 0 {
+		meta["annotations"] = annotations
+	}
+
 	obj := &unstructured.Unstructured{
 		Object: map[string]any{
-			"metadata": map[string]any{
-				"name":      GatewayRouteObjectName(route),
-				"namespace": route.Namespace,
-				"labels": map[string]any{
-					wellknown.LabelWorkspace:       route.Spec.Workspace,
-					"app.kubernetes.io/managed-by": "kubeport",
-					"app.kubernetes.io/part-of":    "kubeport",
-					LabelGatewayRoute:              route.Name,
-				},
-			},
-			"spec": spec,
+			"metadata": meta,
+			"spec":     spec,
 		},
 	}
 	obj.SetGroupVersionKind(EnvoyBackendTrafficPolicyGVK)

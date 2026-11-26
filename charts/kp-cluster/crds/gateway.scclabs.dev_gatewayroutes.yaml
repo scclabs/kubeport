@@ -59,6 +59,124 @@ spec:
               GatewayRouteSpec declares a workspace-scoped HTTP/HTTPS route compiled
               exclusively into a Kubernetes Gateway API HTTPRoute (gateway.networking.k8s.io/v1).
             properties:
+              aiGateway:
+                description: |-
+                  AIGateway enables optional Envoy AI Gateway (aigateway.envoyproxy.io) model routing
+                  and token rate-limiting when Envoy AI Gateway CRDs are installed, degrading gracefully
+                  to standard HTTPRoute otherwise.
+                properties:
+                  enabled:
+                    description: Enabled activates AIGatewayRoute + AIServiceBackend
+                      reconciliation when CRDs exist.
+                    type: boolean
+                  modelName:
+                    description: ModelName sets the default model identifier matched
+                      on x-ai-eg-model when Models is empty.
+                    type: string
+                  models:
+                    description: Models defines explicit per-model weighted/prioritized
+                      AI backend routing rules.
+                    items:
+                      description: GatewayAIModelRule maps one logical model name
+                        onto prioritized/weighted backends.
+                      properties:
+                        backends:
+                          description: Backends lists weighted/prioritized backends
+                            serving this model.
+                          items:
+                            description: GatewayAIModelBackend references one Service
+                              or InferencePool backing an AI model rule.
+                            properties:
+                              kind:
+                                default: Service
+                                description: Kind selects Service | InferencePool
+                                  (defaults to Service).
+                                enum:
+                                - Service
+                                - InferencePool
+                                type: string
+                              name:
+                                description: Name is the backend Service or InferencePool
+                                  name in the workspace namespace.
+                                minLength: 1
+                                type: string
+                              port:
+                                description: Port is the backend Service port (defaults
+                                  to route targetPort when Kind is Service).
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              priority:
+                                description: Priority sets failover tier order (0
+                                  is highest priority).
+                                format: int32
+                                minimum: 0
+                                type: integer
+                              weight:
+                                description: Weight assigns traffic share within the
+                                  same priority tier.
+                                format: int32
+                                maximum: 1000
+                                minimum: 0
+                                type: integer
+                            required:
+                            - name
+                            type: object
+                          minItems: 1
+                          type: array
+                        modelName:
+                          description: ModelName is the external OpenAI/Anthropic
+                            model name matched via x-ai-eg-model.
+                          minLength: 1
+                          type: string
+                      required:
+                      - backends
+                      - modelName
+                      type: object
+                    type: array
+                  schema:
+                    default: OpenAI
+                    description: Schema selects OpenAI | Anthropic upstream API dialect
+                      (defaults to OpenAI).
+                    enum:
+                    - OpenAI
+                    - Anthropic
+                    type: string
+                  tokenRateLimit:
+                    description: TokenRateLimit configures token-per-minute / request-per-minute
+                      limits on BackendTrafficPolicy.
+                    properties:
+                      completionTokenWeight:
+                        description: CompletionTokenWeight scales output/completion
+                          tokens in Envoy AI Gateway token cost calculation (defaults
+                          to 1).
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      promptTokenWeight:
+                        description: PromptTokenWeight scales input/prompt tokens
+                          in Envoy AI Gateway token cost calculation (defaults to
+                          1).
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      requestsPerMinute:
+                        description: RequestsPerMinute caps LLM HTTP requests per
+                          minute per client/key.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      tokensPerMinute:
+                        description: TokensPerMinute caps weighted LLM tokens per
+                          minute per client/key.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                    type: object
+                required:
+                - enabled
+                type: object
               allowedCIDRs:
                 description: AllowedCIDRs restricts incoming client IPs for this route
                   (intersected with workspace NetworkAccessPolicy).
@@ -352,6 +470,14 @@ spec:
                 items:
                   type: string
                 type: array
+              aiGatewayMode:
+                description: AIGatewayMode reports envoy-ai-gateway | standard-fallback
+                  when spec.aiGateway.enabled is true.
+                type: string
+              aiGatewayRouteObject:
+                description: AIGatewayRouteObject names the materialized Envoy AIGatewayRoute
+                  when enabled and supported.
+                type: string
               conditions:
                 description: Conditions describe route validation and programming
                   state.

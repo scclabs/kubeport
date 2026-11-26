@@ -134,6 +134,7 @@ const MESSAGES = {
   "nav.pricing": { zh: "实例规格与定价", en: "Instance Specs & Pricing" },
   "nav.billing": { zh: "钱包与资源组", en: "Wallet & Resource Groups" },
   "nav.metering": { zh: "用量统计", en: "Usage Statistics" },
+  "nav.aigateway": { zh: "AI 网关", en: "AI Gateway" },
   "nav.globalConfig": { zh: "全局配置", en: "Global Config" },
   "nav.adminSection": { zh: "管理", en: "Management" },
   "nav.workloads": { zh: "负载", en: "Workloads" },

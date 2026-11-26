@@ -597,9 +597,91 @@ type GatewayRouteSpec struct {
 	// (rate limiting, circuit breaking, retry, load balancer algorithm, SSE streaming timeouts).
 	// +optional
 	TrafficPolicy *GatewayTrafficPolicySpec `json:"trafficPolicy,omitempty"`
+	// AIGateway enables optional Envoy AI Gateway (aigateway.envoyproxy.io) model routing
+	// and token rate-limiting when Envoy AI Gateway CRDs are installed, degrading gracefully
+	// to standard HTTPRoute otherwise.
+	// +optional
+	AIGateway *GatewayAIRouteSpec `json:"aiGateway,omitempty"`
 	// Disabled suspends routing without deleting this resource.
 	// +optional
 	Disabled bool `json:"disabled,omitempty"`
+}
+
+// GatewayAIRouteSpec configures optional Envoy AI Gateway (AIGatewayRoute / AIServiceBackend)
+// projection for multi-model routing, weights/priority failover, and token-aware rate limits.
+type GatewayAIRouteSpec struct {
+	// Enabled activates AIGatewayRoute + AIServiceBackend reconciliation when CRDs exist.
+	Enabled bool `json:"enabled"`
+	// ModelName sets the default model identifier matched on x-ai-eg-model when Models is empty.
+	// +optional
+	ModelName string `json:"modelName,omitempty"`
+	// Schema selects OpenAI | Anthropic upstream API dialect (defaults to OpenAI).
+	// +kubebuilder:validation:Enum=OpenAI;Anthropic
+	// +kubebuilder:default=OpenAI
+	// +optional
+	Schema string `json:"schema,omitempty"`
+	// TokenRateLimit configures token-per-minute / request-per-minute limits on BackendTrafficPolicy.
+	// +optional
+	TokenRateLimit *GatewayTokenRateLimitSpec `json:"tokenRateLimit,omitempty"`
+	// Models defines explicit per-model weighted/prioritized AI backend routing rules.
+	// +optional
+	Models []GatewayAIModelRule `json:"models,omitempty"`
+}
+
+// GatewayTokenRateLimitSpec configures token- and request-level rate limits for AI Gateway routes.
+type GatewayTokenRateLimitSpec struct {
+	// TokensPerMinute caps weighted LLM tokens per minute per client/key.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	TokensPerMinute int64 `json:"tokensPerMinute,omitempty"`
+	// RequestsPerMinute caps LLM HTTP requests per minute per client/key.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	RequestsPerMinute int64 `json:"requestsPerMinute,omitempty"`
+	// PromptTokenWeight scales input/prompt tokens in Envoy AI Gateway token cost calculation (defaults to 1).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	PromptTokenWeight int32 `json:"promptTokenWeight,omitempty"`
+	// CompletionTokenWeight scales output/completion tokens in Envoy AI Gateway token cost calculation (defaults to 1).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	CompletionTokenWeight int32 `json:"completionTokenWeight,omitempty"`
+}
+
+// GatewayAIModelRule maps one logical model name onto prioritized/weighted backends.
+type GatewayAIModelRule struct {
+	// ModelName is the external OpenAI/Anthropic model name matched via x-ai-eg-model.
+	// +kubebuilder:validation:MinLength=1
+	ModelName string `json:"modelName"`
+	// Backends lists weighted/prioritized backends serving this model.
+	// +kubebuilder:validation:MinItems=1
+	Backends []GatewayAIModelBackend `json:"backends"`
+}
+
+// GatewayAIModelBackend references one Service or InferencePool backing an AI model rule.
+type GatewayAIModelBackend struct {
+	// Name is the backend Service or InferencePool name in the workspace namespace.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Port is the backend Service port (defaults to route targetPort when Kind is Service).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	Port int32 `json:"port,omitempty"`
+	// Weight assigns traffic share within the same priority tier.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1000
+	// +optional
+	Weight *int32 `json:"weight,omitempty"`
+	// Kind selects Service | InferencePool (defaults to Service).
+	// +kubebuilder:validation:Enum=Service;InferencePool
+	// +kubebuilder:default=Service
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// Priority sets failover tier order (0 is highest priority).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Priority int32 `json:"priority,omitempty"`
 }
 
 // GatewayRouteBackend declares a single weighted or header-matched HTTPRoute backendRef.
@@ -752,6 +834,12 @@ type GatewayRouteStatus struct {
 	// TrafficPolicyObject names the materialized BackendTrafficPolicy when configured and supported.
 	// +optional
 	TrafficPolicyObject string `json:"trafficPolicyObject,omitempty"`
+	// AIGatewayRouteObject names the materialized Envoy AIGatewayRoute when enabled and supported.
+	// +optional
+	AIGatewayRouteObject string `json:"aiGatewayRouteObject,omitempty"`
+	// AIGatewayMode reports envoy-ai-gateway | standard-fallback when spec.aiGateway.enabled is true.
+	// +optional
+	AIGatewayMode string `json:"aiGatewayMode,omitempty"`
 	// ActiveBackends lists active backend target summaries rendered into HTTPRoute.
 	// +optional
 	ActiveBackends []string `json:"activeBackends,omitempty"`

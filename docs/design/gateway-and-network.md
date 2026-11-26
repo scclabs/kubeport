@@ -96,6 +96,16 @@ KubePort 全面放弃传统 Kubernetes `networking.k8s.io/v1` `Ingress`，统一
    - `SSHRouteReconciler` 支持 `spec.gatewayRef`（未填时优先自动绑定工作空间独占 SSH 网关，否则回落共享网关），并写入 `status.gatewayName` 与 `status.effectiveClient*CIDRs`；
    - `pkg/sshacl` 提供支持 PROXY protocol v1/v2 解析与原子热加载 `acl.json` 的连接级/路由级源 IP 门禁执行库。
 
+### 3.3 AI Gateway 模型路由与 Token 级限流扩展（`GatewayRoute.spec.aiGateway`）
+
+在保持根仓库零新增 CRD 的前提下，`GatewayRoute.spec.aiGateway` 为单一 `InferService` 或同一集群内的多后端 LLM 模型提供七层 AI 语义路由与 Token 级流控：
+
+- **双模式自适应（`RESTMapper` 自动探测）**：
+  - 当集群安装了 [Envoy AI Gateway](https://aigateway.envoyproxy.io/) CRD（`aigateway.envoyproxy.io/v1alpha1/{AIGatewayRoute,AIServiceBackend}`）时，`GatewayRouteReconciler` 自动生成/维护 `AIServiceBackend` 与 `AIGatewayRoute`（支持多模型规则与加权/优先级后端、Prompt Cache / LLM Schema 适配），并在 `status.aiGatewayMode` 回写 `envoy-ai-gateway`；
+  - 若集群仅安装标准 Kubernetes Gateway API / Envoy Gateway（无 Envoy AI Gateway CRD），控制器优雅降级渲染标准 `HTTPRoute` + `BackendTrafficPolicy`（`status.aiGatewayMode: standard-fallback`，条件记录 `AIGatewayReady`），确保无侵入升级。
+- **Token 级流控**：`spec.aiGateway.tokenRateLimit` 编译为 `BackendTrafficPolicy` 的 RPM（按请求计数）与 TPM（基于 `x-ai-token-cost` Token Cost 规则 + `0s` 流式长连接超时）策略。
+- **物理计量 vs 商业 Token 计费边界**：集群内部 `modules/metering` 的 `UsageRecord` CRD **仅保留低频物理资源切片（如 `gpu-hour`、`gateway-hour`）**，严禁高频按请求写 etcd；商业高频按 Token 计价、OpenAI `/ai/v1/*` 统一数据面、`kp_ai_*` 密钥预算以及与钱包的批结算全部收敛于 [`kubeport-cloud/`](../../kubeport-cloud/docs/ai-gateway.md)。
+
 ## 4. 在线文件传输引擎（`cmd/kp-fileagent` & `pkg/volumeio`）
 
 1. **部署形态（静态常驻 Pod）**：

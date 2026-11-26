@@ -57,6 +57,16 @@ describe("console hash router", () => {
     });
     expect(parseRoute("#/users?workspace=team-a")).toEqual({ view: "users" });
     expect(parseRoute("#/users")).toEqual({ view: "users" });
+    expect(parseRoute("#/aigateway")).toEqual({
+      view: "aigateway",
+      tab: undefined,
+      workspace: undefined,
+    });
+    expect(parseRoute("#/aigateway/keys?workspace=team-a")).toEqual({
+      view: "aigateway",
+      tab: "keys",
+      workspace: "team-a",
+    });
     expect(parseRoute("#/settings")).toEqual({ view: "settings" });
   });
 
@@ -73,6 +83,9 @@ describe("console hash router", () => {
     expect(href({ view: "clusters" })).toBe("#/clusters");
     expect(href({ view: "workspace", workspace: "team-a" })).toBe("#/workspaces/team-a");
     expect(href({ view: "pricing" })).toBe("#/pricing");
+    expect(href({ view: "aigateway", tab: "usage", workspace: "team-a" })).toBe(
+      "#/aigateway/usage?workspace=team-a",
+    );
     expect(href({ view: "users" })).toBe("#/users");
     expect(parseRoute("#/billing?workspace=team-a")).toEqual({
       view: "workspace",

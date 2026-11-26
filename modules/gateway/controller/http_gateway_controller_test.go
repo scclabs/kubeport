@@ -442,3 +442,115 @@ func TestGatewayRouteAutoCanaryGAIEAndBackendTrafficPolicy(t *testing.T) {
 		t.Fatalf("expected graceful degradation to Service/qwen:8000, got %v", gotRT.Status.ActiveBackends)
 	}
 }
+
+func TestGatewayRouteEnvoyAIGatewayProjectionFallbackAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	s := httpGatewayTestScheme(t)
+
+	gvs := []schema.GroupVersion{
+		{Group: "gateway.networking.k8s.io", Version: "v1"},
+		{Group: "gateway.envoyproxy.io", Version: "v1alpha1"},
+		{Group: "inference.networking.k8s.io", Version: "v1"},
+		{Group: "aigateway.envoyproxy.io", Version: "v1alpha1"},
+	}
+	mapperWithAI := meta.NewDefaultRESTMapper(gvs)
+	mapperWithAI.Add(gatewaypack.GatewayAPIGatewayGVK, meta.RESTScopeNamespace)
+	mapperWithAI.Add(gatewaypack.GatewayAPIHTTPRouteGVK, meta.RESTScopeNamespace)
+	mapperWithAI.Add(gatewaypack.EnvoySecurityPolicyGVK, meta.RESTScopeNamespace)
+	mapperWithAI.Add(gatewaypack.EnvoyBackendTrafficPolicyGVK, meta.RESTScopeNamespace)
+	mapperWithAI.Add(gatewaypack.GAIEInferencePoolV1GVK, meta.RESTScopeNamespace)
+	mapperWithAI.Add(gatewaypack.EnvoyAIGatewayRouteGVK, meta.RESTScopeNamespace)
+	mapperWithAI.Add(gatewaypack.EnvoyAIServiceBackendGVK, meta.RESTScopeNamespace)
+
+	w100 := int32(100)
+	gw := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", Generation: 1},
+		Spec:       gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "eg", BaseDomain: "apps.example.com"},
+	}
+	rt := &gatewayv1alpha1.GatewayRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "llm-gw", Namespace: "team-a", Generation: 1},
+		Spec: gatewayv1alpha1.GatewayRouteSpec{
+			Workspace:  "team-a",
+			TargetKind: "infer",
+			TargetName: "qwen",
+			AIGateway: &gatewayv1alpha1.GatewayAIRouteSpec{
+				Enabled: true,
+				TokenRateLimit: &gatewayv1alpha1.GatewayTokenRateLimitSpec{
+					TokensPerMinute:   50000,
+					RequestsPerMinute: 60,
+				},
+				Models: []gatewayv1alpha1.GatewayAIModelRule{
+					{
+						ModelName: "qwen-72b",
+						Backends: []gatewayv1alpha1.GatewayAIModelBackend{
+							{Name: "qwen-pool", Kind: "InferencePool", Weight: &w100, Priority: 0},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithRESTMapper(mapperWithAI).
+		WithObjects(gw, rt).
+		WithStatusSubresource(gw, rt).
+		Build()
+
+	recAI := &GatewayRouteReconciler{Client: c, RESTMapper: mapperWithAI}
+	if _, err := recAI.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatalf("Reconcile Envoy AI Gateway route: %v", err)
+	}
+
+	var gotRT gatewayv1alpha1.GatewayRoute
+	_ = c.Get(ctx, client.ObjectKeyFromObject(rt), &gotRT)
+	if gotRT.Status.AIGatewayMode != gatewaypack.AIGatewayModeEnvoy || gotRT.Status.AIGatewayRouteObject != "AIGatewayRoute/kp-ai-llm-gw" {
+		t.Fatalf("unexpected AI Gateway status: %+v", gotRT.Status)
+	}
+	cond := meta.FindStatusCondition(gotRT.Status.Conditions, condAIGatewayReady)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Fatalf("expected AIGatewayReady=True, got %+v", cond)
+	}
+	var aiObj, aibObj unstructured.Unstructured
+	aiObj.SetGroupVersionKind(gatewaypack.EnvoyAIGatewayRouteGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-ai-llm-gw"}, &aiObj); err != nil {
+		t.Fatalf("expected AIGatewayRoute materialized: %v", err)
+	}
+	aibObj.SetGroupVersionKind(gatewaypack.EnvoyAIServiceBackendGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-aib-llm-gw-0"}, &aibObj); err != nil {
+		t.Fatalf("expected AIServiceBackend materialized: %v", err)
+	}
+
+	// Disable AI Gateway -> prunes AIGatewayRoute + AIServiceBackend objects.
+	_ = c.Get(ctx, client.ObjectKeyFromObject(rt), rt)
+	rt.Spec.AIGateway.Enabled = false
+	_ = c.Update(ctx, rt)
+	if _, err := recAI.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatalf("Reconcile disabled AI Gateway: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(rt), &gotRT)
+	if gotRT.Status.AIGatewayMode != "" || gotRT.Status.AIGatewayRouteObject != "" {
+		t.Fatalf("expected AI Gateway fields cleared on disable, got %+v", gotRT.Status)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-ai-llm-gw"}, &aiObj); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected AIGatewayRoute deleted on disable, got %v", err)
+	}
+
+	// Re-enable without Envoy AI Gateway CRDs installed -> graceful standard-fallback.
+	_ = c.Get(ctx, client.ObjectKeyFromObject(rt), rt)
+	rt.Spec.AIGateway.Enabled = true
+	_ = c.Update(ctx, rt)
+	recFallback := &GatewayRouteReconciler{Client: c, RESTMapper: gatewayAPIMapper(true, true)}
+	if _, err := recFallback.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatalf("Reconcile fallback AI Gateway: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(rt), &gotRT)
+	if gotRT.Status.Phase != wellknown.PhaseRunning || gotRT.Status.AIGatewayMode != gatewaypack.AIGatewayModeFallback {
+		t.Fatalf("expected Running with standard-fallback mode, got %+v", gotRT.Status)
+	}
+	condFallback := meta.FindStatusCondition(gotRT.Status.Conditions, condAIGatewayReady)
+	if condFallback == nil || condFallback.Status != metav1.ConditionFalse || condFallback.Reason != "EnvoyAIGatewayNotInstalled" {
+		t.Fatalf("expected AIGatewayReady=False EnvoyAIGatewayNotInstalled, got %+v", condFallback)
+	}
+}

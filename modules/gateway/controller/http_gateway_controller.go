@@ -45,6 +45,7 @@ import (
 
 const (
 	condProgrammed        = "Programmed"
+	condAIGatewayReady    = "AIGatewayReady"
 	finalizerHTTPGateway  = "gateway.scclabs.dev/httpgateway-cleanup"
 	finalizerGatewayRoute = "gateway.scclabs.dev/gatewayroute-cleanup"
 )
@@ -468,6 +469,9 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		route.Status.URL = ""
 		route.Status.MaterializedObject = ""
 		route.Status.SecurityPolicyObject = ""
+		route.Status.TrafficPolicyObject = ""
+		route.Status.AIGatewayRouteObject = ""
+		route.Status.AIGatewayMode = ""
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
 			Message: "route spec is valid", ObservedGeneration: route.Generation,
@@ -518,6 +522,8 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		route.Status.MaterializedObject = ""
 		route.Status.SecurityPolicyObject = ""
 		route.Status.TrafficPolicyObject = ""
+		route.Status.AIGatewayRouteObject = ""
+		route.Status.AIGatewayMode = ""
 		route.Status.ActiveBackends = nil
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
@@ -565,6 +571,10 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	aiRouteName, aiMode, err := r.syncAIGateway(ctx, &route, gw, res)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 
 	route.Status.Phase = wellknown.PhaseRunning
 	route.Status.ResolvedHost = res.Host
@@ -572,6 +582,8 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	route.Status.MaterializedObject = "HTTPRoute/" + desired.GetName()
 	route.Status.SecurityPolicyObject = secPolicyName
 	route.Status.TrafficPolicyObject = trafficPolicyName
+	route.Status.AIGatewayRouteObject = aiRouteName
+	route.Status.AIGatewayMode = aiMode
 	route.Status.ActiveBackends = res.ActiveBackends
 	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 		Type: condProgrammed, Status: metav1.ConditionTrue, Reason: "Programmed",
@@ -811,7 +823,105 @@ func (r *GatewayRouteReconciler) deleteBackendTrafficPolicyIfExists(ctx context.
 	return kubeutil.DeleteIfExists(ctx, r.Client, obj)
 }
 
+func (r *GatewayRouteReconciler) syncAIGateway(
+	ctx context.Context,
+	route *gatewayv1alpha1.GatewayRoute,
+	gw *gatewayv1alpha1.HTTPGateway,
+	res *gatewaypack.ResolvedGatewayRoute,
+) (routeObj, mode string, err error) {
+	if !gatewaypack.AIGatewayEnabled(route) {
+		if err := r.deleteAIGatewayResourcesIfExists(ctx, route); err != nil {
+			return "", "", err
+		}
+		meta.RemoveStatusCondition(&route.Status.Conditions, condAIGatewayReady)
+		return "", "", nil
+	}
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoyAIGatewayRouteGVK) || !crdInstalled(r.RESTMapper, gatewaypack.EnvoyAIServiceBackendGVK) {
+		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+			Type:               condAIGatewayReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             "EnvoyAIGatewayNotInstalled",
+			Message:            "aigateway.envoyproxy.io CRDs not installed; serving via standard HTTPRoute fallback",
+			ObservedGeneration: route.Generation,
+		})
+		return "", gatewaypack.AIGatewayModeFallback, nil
+	}
+
+	backends := gatewaypack.BuildEnvoyAIServiceBackends(route, gw, res)
+	keepBackends := make(map[string]struct{}, len(backends))
+	for _, b := range backends {
+		keepBackends[b.GetName()] = struct{}{}
+		if err := controllerutil.SetControllerReference(route, b, r.Scheme()); err != nil {
+			return "", "", fmt.Errorf("own aiservicebackend: %w", err)
+		}
+		if err := applyUnstructured(ctx, r.Client, b); err != nil {
+			return "", "", err
+		}
+	}
+	if err := r.pruneAIServiceBackends(ctx, route, keepBackends); err != nil {
+		return "", "", err
+	}
+
+	aiRoute := gatewaypack.BuildEnvoyAIGatewayRoute(route, gw, res)
+	if err := controllerutil.SetControllerReference(route, aiRoute, r.Scheme()); err != nil {
+		return "", "", fmt.Errorf("own aigatewayroute: %w", err)
+	}
+	if err := applyUnstructured(ctx, r.Client, aiRoute); err != nil {
+		return "", "", err
+	}
+
+	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
+		Type:               condAIGatewayReady,
+		Status:             metav1.ConditionTrue,
+		Reason:             "Programmed",
+		Message:            fmt.Sprintf("AIGatewayRoute/%s programmed with %d backends", aiRoute.GetName(), len(backends)),
+		ObservedGeneration: route.Generation,
+	})
+	return "AIGatewayRoute/" + aiRoute.GetName(), gatewaypack.AIGatewayModeEnvoy, nil
+}
+
+func (r *GatewayRouteReconciler) pruneAIServiceBackends(ctx context.Context, route *gatewayv1alpha1.GatewayRoute, keep map[string]struct{}) error {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoyAIServiceBackendGVK) {
+		return nil
+	}
+	var list unstructured.UnstructuredList
+	list.SetGroupVersionKind(schema.GroupVersionKind{
+		Group:   gatewaypack.EnvoyAIServiceBackendGVK.Group,
+		Version: gatewaypack.EnvoyAIServiceBackendGVK.Version,
+		Kind:    "AIServiceBackendList",
+	})
+	if err := r.List(ctx, &list, client.InNamespace(route.Namespace), client.MatchingLabels{gatewaypack.LabelAIServiceBackend: route.Name}); err != nil {
+		return err
+	}
+	for i := range list.Items {
+		item := &list.Items[i]
+		if _, ok := keep[item.GetName()]; ok {
+			continue
+		}
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *GatewayRouteReconciler) deleteAIGatewayResourcesIfExists(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {
+	if crdInstalled(r.RESTMapper, gatewaypack.EnvoyAIGatewayRouteGVK) {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(gatewaypack.EnvoyAIGatewayRouteGVK)
+		obj.SetNamespace(route.Namespace)
+		obj.SetName(gatewaypack.AIGatewayRouteObjectName(route))
+		if err := kubeutil.DeleteIfExists(ctx, r.Client, obj); err != nil {
+			return err
+		}
+	}
+	return r.pruneAIServiceBackends(ctx, route, nil)
+}
+
 func (r *GatewayRouteReconciler) deleteMaterialized(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {
+	if err := r.deleteAIGatewayResourcesIfExists(ctx, route); err != nil {
+		return err
+	}
 	if err := r.deleteSecurityPolicyIfExists(ctx, route); err != nil {
 		return err
 	}
@@ -842,6 +952,8 @@ func (r *GatewayRouteReconciler) setInvalid(route *gatewayv1alpha1.GatewayRoute,
 	route.Status.MaterializedObject = ""
 	route.Status.SecurityPolicyObject = ""
 	route.Status.TrafficPolicyObject = ""
+	route.Status.AIGatewayRouteObject = ""
+	route.Status.AIGatewayMode = ""
 	route.Status.ActiveBackends = nil
 	route.Status.EffectiveClientAllowCIDRs = nil
 	route.Status.EffectiveClientDenyCIDRs = nil

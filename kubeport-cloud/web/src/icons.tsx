@@ -145,6 +145,8 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
     case "gatewayroutes":
     case "httpgateways":
       return { color: "indigo", glyph: <RouteSplitGlyph /> };
+    case "aigateway":
+      return { color: "purple", glyph: <RouteSplitGlyph /> };
     case "settings":
       return { color: "gray", glyph: <HexGearGlyph /> };
     default:

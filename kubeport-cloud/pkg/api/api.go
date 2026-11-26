@@ -30,6 +30,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/aigateway"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/auth"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/clusterclient"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/pricing"
@@ -141,6 +142,7 @@ type Server struct {
 	Signer         *auth.Signer
 	Client         *clusterclient.Client
 	Market         *pricing.MarketClient
+	AIGateway      *aigateway.Gateway
 	DefaultCluster string
 	Version        string
 	ConsoleFS      fs.FS
@@ -210,10 +212,16 @@ func (s *Server) Handler() http.Handler {
 		},
 	}
 
+	if s.AIGateway == nil {
+		s.AIGateway = aigateway.New(s.Store)
+	}
+
 	humaAPI := humachi.New(r, cfg)
 	s.registerCoreRoutes(humaAPI)
 	s.registerBillingRoutes(humaAPI)
+	s.registerAIGatewayRoutes(humaAPI)
 
+	r.Mount("/ai/v1", s.AIGateway.Handler())
 	r.Handle("/v1/*", s.proxyHandler())
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasPrefix(req.URL.Path, "/v1/") || req.URL.Path == "/v1" {
@@ -232,10 +240,17 @@ func (s *Server) Handler() http.Handler {
 		})
 	})
 
-	// Normalize /api/v1/* -> /v1/* so both CLI/SDK (/v1/*) and Web Console (/api/v1/*)
-	// exercise the exact same Huma operations and cluster proxy handlers.
+	// Normalize /api/v1/* -> /v1/* and /api/ai/v1/* -> /ai/v1/* so both CLI/SDK and Web Console
+	// exercise the exact same handlers.
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/api/v1" || strings.HasPrefix(req.URL.Path, "/api/v1/") {
+			cloned := req.Clone(req.Context())
+			cloned.URL.Path = strings.TrimPrefix(req.URL.Path, "/api")
+			if cloned.URL.RawPath != "" {
+				cloned.URL.RawPath = strings.TrimPrefix(cloned.URL.RawPath, "/api")
+			}
+			req = cloned
+		} else if req.URL.Path == "/api/ai/v1" || strings.HasPrefix(req.URL.Path, "/api/ai/v1/") {
 			cloned := req.Clone(req.Context())
 			cloned.URL.Path = strings.TrimPrefix(req.URL.Path, "/api")
 			if cloned.URL.RawPath != "" {
@@ -258,7 +273,7 @@ func (s *Server) corsAndHeaders(next http.Handler) http.Handler {
 		if origin := req.Header.Get("Origin"); origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Kubeport-Cluster")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Kubeport-Cluster, X-Kubeport-Workspace, X-Api-Key")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if req.Method == http.MethodOptions {

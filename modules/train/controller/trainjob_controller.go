@@ -464,9 +464,9 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			job.Status.CompletionTime = &t
 		}
 	}
-	if cp := job.Spec.Checkpoint; cp != nil && cp.Path != "" &&
+	if trainpack.CheckpointPath(&job) != "" &&
 		(job.Status.Phase == wellknown.PhaseRunning || job.Status.Phase == wellknown.PhaseSucceeded) {
-		job.Status.LatestCheckpoint = cp.Path
+		job.Status.LatestCheckpoint = trainpack.CheckpointPath(&job)
 	}
 
 	if gang := r.gangCondition(ctx, &job, workers); gang != nil {

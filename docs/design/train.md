@@ -66,14 +66,14 @@ modules/train/
 | `spec.image` / `command[]` / `args[]` / `env` | `string` / 数组 / `map` | 必填 `image`/`command` | 训练镜像、入口命令与环境变量 |
 | `spec.rdma` | `bool` | 可选 | 是否请求 RoCE/IB 扩展资源 `rdma/hca`（网卡设备直通）。内存页锁定（`IPC_LOCK`）**不在本模块的 Pod 模板里**，由集群侧 RDMA 运行时 / 设备插件配置决定；本字段只承诺它自己能做的那件事 |
 | `spec.volumes[]` | `[]TrainVolume` | `kind`: `sharedVolume\|datasetVersion\|modelVersion\|publicData\|cloudDisk\|pvc` | 统一挂载共享盘、数据集/模型版本、公共数据、云盘或已有 PVC |
-| `spec.checkpoint` | `*TrainCheckpoint` | 可选（`volume`, `path`, `intervalSeconds`, `keep`） | 把共享卷挂进每个 Worker，并注入 `KP_CHECKPOINT_VOLUME` / `KP_CHECKPOINT_PATH` / `KP_CHECKPOINT_INTERVAL`；**写与恢复都由训练代码完成**。`intervalSeconds` 只是传给训练代码的提示，平台不校验、不强制；`keep` **当前无任何代码读取**（死字段，计划删除，见 §4.5）。`path` 默认值 `/mnt/shared/checkpoints` **不含作业名**：同一共享卷上两个作业使用默认路径会写进同一目录，请显式给出含作业名的路径 |
+| `spec.checkpoint` | `*TrainCheckpoint` | 可选（`volume`, `path`, `intervalSeconds`） | 把共享卷挂进每个 Worker，并注入 `KP_CHECKPOINT_VOLUME` / `KP_CHECKPOINT_PATH` / `KP_CHECKPOINT_INTERVAL`；**写与恢复都由训练代码完成**。`intervalSeconds` 只是传给训练代码的提示，平台不校验、不强制。`path` 留空时默认为 `/mnt/shared/checkpoints/<作业名>`，同一共享卷上的作业互不串用；显式给出的 `path` 原样使用。挂载的是 `path` 的父目录（留空时即 `/mnt/shared/checkpoints`）。平台不做 checkpoint 清理或保留策略 |
 | `spec.maxRetries` | `int32` | `0`（`Min=0`） | Worker 失败后的整组容错重启最大次数 |
 | `spec.maxRuntimeSeconds` / `suspend` | `int64` / `bool` | 可选 / `false` | 最大运行时长硬限制与队列挂起开关 |
 | `spec.priority` / `spec.preemptible` | `string` / `bool` | 可选 | 指定调度 `PriorityClass`；`preemptible: true` 启用 `kp-spot-opportunistic` 与 `spot` 计费归因（被抢占记 `QUOTA_PREEMPTED`，不拉黑健康物理节点） |
 | `status.phase` | `string` | `Pending\|Starting\|Running\|Paused\|Succeeded\|Failed` | 六态训练作业生命周期（`Starting` = Worker Pod 已创建但尚无 Running，见 §4.2） |
 | `status.attempt` / `workers` / `activeWorkers` | `int32` | 控制器实时汇总 | 当前重启轮次（从 `0` 起递增）、期望 Worker 数（**当前恒等于 `spec.workers`**，不是已就绪数）与正在运行的 Worker 数；判断就绪进度请看 `activeWorkers` |
 | `status.suspectedBadNodes[]` | `[]string` | 控制器自动记录 | 非抢占失败触发重拉时自动注入硬性 `NodeAffinity (NotIn)` 避开的疑似异常节点 |
-| `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点；`latestCheckpoint` **回显 `spec.checkpoint.path`**（作业运行或成功后），并不是平台发现的「最新」checkpoint |
+| `status.masterAddr` / `latestCheckpoint` | `string` | 控制器实时回填 | `{job}-0.{job}-master.{ns}.svc:29500` 主节点端点；`latestCheckpoint` **回显生效的 checkpoint 目录**（显式 `path`，或留空时的 `/mnt/shared/checkpoints/<作业名>`；作业运行或成功后写入），并不是平台发现的「最新」checkpoint |
 | `TrainJobGroup.spec.mode` | `Enum=Sequential;Parallel` | 默认 `Sequential` | 结合 `jobs[]` 与 `sweep{envKeys,values}` 笛卡尔积批量运行成员作业。`mode` 回答的是「一个成员失败对**后续**成员意味着什么」，不是并发数：`Sequential` 在首个失败成员处停下（其后的成员不再创建），`Parallel` 记录失败但其余成员继续跑（见 §4.3） |
 | `TrainJobGroup.spec.maxParallelism` | `int32` | `0`（`Min=0`），缺省即该 mode 自己的窗口 | **在飞成员数**上限，滑窗推进：成员一次终结（成功，或 `Parallel` 下的失败）即释放槽位，下一位成员随即创建 —— 不是阶段屏障，不等整组跑完。`0`/缺省时 `Sequential` 取 `1`、`Parallel` 取不限，所以不设该字段的既有对象形状不变。调低窗口只停止新启动，不打断已在运行的成员（见 §4.3） |
 | `BenchmarkSuite.spec` | `pattern` + `ladder[]` + `preemptible` | `pattern`: `all-reduce\|nccl-test\|llama-pretrain\|resnet\|custom` | 按 `ladder[]`（默认 `[8,64,256]`）顺序压测，支持 `rdma`、`durationSeconds`、Spot `preemptible`，以及可选 `queue`（下发给每个阶梯步的子 `TrainJob`，使其按 Kueue 队列整体准入并计入配额） |
@@ -199,13 +199,12 @@ flowchart TD
 
 ### 4.5 后续演进规划（尚未内置于当前控制面）
 
-下面六项在当前 `apiserver/`、`cli/` 与 `modules/train` 中都没有实现（第 4 至第 6 项是对已有行为的收敛，见各项），但它们的来历并不相同，不要按同一句话读：第 2 项对应 A-22（🔴 L1 暂未提供），但 A-22 只覆盖「面向用户的集群级上报与隔离」，Event 与污点仍是本设计自己的意图。第 1、3 项**没有** PRD 行 —— PRD §4.3 反而写明「诚实标注不支持自动二分查找 `:bisect`」。PRD 路线图里与本文相关的那一项（A-11，P1，`Layer 1`）已在 §4.4 落地。第 4 至第 6 项来自代码与文档的对照审核，没有 PRD 行。
+下面五项在当前 `apiserver/`、`cli/` 与 `modules/train` 中都没有实现（第 4 项是对已有行为的收敛，见各项），但它们的来历并不相同，不要按同一句话读：第 2 项对应 A-22（🔴 L1 暂未提供），但 A-22 只覆盖「面向用户的集群级上报与隔离」，Event 与污点仍是本设计自己的意图。第 1、3 项**没有** PRD 行 —— PRD §4.3 反而写明「诚实标注不支持自动二分查找 `:bisect`」。PRD 路线图里与本文相关的那一项（A-11，P1，`Layer 1`）已在 §4.4 落地。第 4 项来自代码与文档的对照审核，没有 PRD 行。
 1. **`BenchmarkSuite` 自动化二分法慢卡定位（`culpritNodes[]`）**：二分的判据目前不成立，所以这一项不是「补一个字段」—— 集合通信里每个 rank 报出的耗时是同一个值（慢的那个是原因，但不体现在它自己的数字里），因此「哪一半慢」只能靠**等 N 的互斥子集对比**（同一尺寸下比较两组节点，把 N 依赖抵消掉）来判定，而这要求一个今天不存在的能力：让基准跑在**指定节点集**上。`BenchmarkSuite` 只有 `ladder[]` 尺寸、没有节点选择面，`suspectedBadNodes` 只能排除，且「租户能否指定节点集」本身是个策略问题。先要有「按节点本地化的证据 + 节点选择面」，二分才谈得上；PRD §4.3 也据此明确标注不支持自动二分查找 `:bisect`。
 2. **硬件故障信号接入、`SuspectedUnhealthyNode` Event 与节点软隔离污点**：即 §4.2 曾以现在时描述、实际未实现的那两条 —— 读取 DCGM / Node Problem Detector 的节点事件（`Xid 31/48/79/94/95`、不可纠正 ECC DBE、NVLink 掉线、RDMA 链路 Down）作为「坏机」判据，向集群发出告警 Event，并可选给节点打 `kubeport.scclabs.dev/suspected-hardware-fault: PreferNoSchedule` 污点。当前 `modules/train` 连 Event Recorder 都没有，判据只有一次非抢占的 Worker 失败（见 §4.2）；节点级的上报、巡检与隔离在 PRD 中标注为 L1 暂未提供（A-22），且节点污点需要一个回收协议与唯一写入方 —— 目前只有 `modules/workspace` 的 ResourcePool 控制器写节点污点，并用 `AnnotationManagedPoolTaints` 记账以便池子删除时摘除。
 3. **按轮次 / rank 回看历史日志**（`kpctl train logs --attempt N --rank R`）：接口形状还到不了这一步 —— `kp-apiserver` 的 `:logs` 只接受 `container` / `follow` / `tailLines`，并自行挑选一个 Pod（第一个 Running 的，否则列表第一个）；`kpctl` 也只暴露 `--follow` / `--tail`。注意这与 §4.4 的 `:exec` / `:dumpStacks` 不是同一件事：那两个动作都能对**活着的** rank 采集（所以 `--rank` / `--ranks` 在那里已经可用），回看**已结束**轮次的日志仍缺 attempt 维度的标记与日志后端按 Pod 生命周期的索引。
-4. **checkpoint 契约收敛**：删除无人读取的 `spec.checkpoint.keep`（先例：#119 删除 `owner` / `reportVolume`）；去掉 `path` 的 CRD 默认值，改由控制器在用户未填时默认到含作业名的目录，避免同一共享卷上的作业串用 checkpoint；`status.latestCheckpoint` 的字段注释改成「配置的路径」。恢复逻辑**不**进平台：它只能由理解自己 checkpoint 格式的训练代码完成。
-5. **`BenchmarkSuite` 内建 `all-reduce` / `nccl-test` 的多机行为需真机验证**：它在每个 Pod 里直接运行 `all_reduce_perf -g 1`，没有 `mpirun`，也没有注入 nccl-tests 非 MPI 多进程启动所需的 `NCCL_COMM_ID` / `NCCL_TESTS_COMM_NRANKS` / `NCCL_TESTS_COMM_RANK`（按 nccl-tests README，没有这些时它只是单进程运行）。因此多机阶梯步测到的是不是跨节点集合通信**尚未证实**；现有 `bus-bandwidth` 的端到端证据用的是模拟二进制，只证明了读数通道，没有证明通信本身。在真实 GPU 上验证之前，需要确定性多机结果的压测请用 `pattern: custom` 自带启动器。
-6. **机架 / 交换机拓扑注入**：把节点上的拓扑标签投影成 `KP_TOPOLOGY_RACK` / `KP_TOPOLOGY_SWITCH`、并让 `NCCL_SOCKET_IFNAME` 由 `ResourcePool` 声明或默认 `^lo,docker,cilium,veth,cali`。这两条曾写在 §4.1 里，但从未实现；对应 PRD A-10（🔴）。Ray head / MPI hostfile 的自动编排**不在**演进范围内（§1 第 2 条）。
+4. **`BenchmarkSuite` 内建 `all-reduce` / `nccl-test` 的多机行为需真机验证**：它在每个 Pod 里直接运行 `all_reduce_perf -g 1`，没有 `mpirun`，也没有注入 nccl-tests 非 MPI 多进程启动所需的 `NCCL_COMM_ID` / `NCCL_TESTS_COMM_NRANKS` / `NCCL_TESTS_COMM_RANK`（按 nccl-tests README，没有这些时它只是单进程运行）。因此多机阶梯步测到的是不是跨节点集合通信**尚未证实**；现有 `bus-bandwidth` 的端到端证据用的是模拟二进制，只证明了读数通道，没有证明通信本身。在真实 GPU 上验证之前，需要确定性多机结果的压测请用 `pattern: custom` 自带启动器。
+5. **机架 / 交换机拓扑注入**：把节点上的拓扑标签投影成 `KP_TOPOLOGY_RACK` / `KP_TOPOLOGY_SWITCH`、并让 `NCCL_SOCKET_IFNAME` 由 `ResourcePool` 声明或默认 `^lo,docker,cilium,veth,cali`。这两条曾写在 §4.1 里，但从未实现；对应 PRD A-10（🔴）。Ray head / MPI hostfile 的自动编排**不在**演进范围内（§1 第 2 条）。
 
 ## 5. 分层验证矩阵
 

@@ -70,13 +70,11 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
-                  keep:
-                    description: Keep is the number of recent checkpoints retained.
-                    format: int32
-                    type: integer
                   path:
-                    default: /mnt/shared/checkpoints
-                    description: Path is the directory inside that volume.
+                    description: |-
+                      Path is the directory inside that volume. When empty the controller uses
+                      /mnt/shared/checkpoints/<job name>, so two jobs on one volume never share
+                      a checkpoint directory by accident.
                     type: string
                   volume:
                     description: Volume is the shared volume receiving checkpoints.
@@ -289,7 +287,11 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               latestCheckpoint:
-                description: LatestCheckpoint is the newest checkpoint path.
+                description: |-
+                  LatestCheckpoint is the checkpoint path the job was configured to write
+                  to (the effective spec.checkpoint.path), set once the job is Running or
+                  Succeeded. It is not a discovered "newest" checkpoint: the platform never
+                  reads checkpoint contents.
                 type: string
               masterAddr:
                 description: MasterAddr is the rendezvous address for the launcher.

@@ -36,6 +36,7 @@ import { Notice, Pill } from "../ui";
 import { errorLine, useMutation } from "../useMutation";
 import type { Fleet } from "../viewprops";
 import {
+  buildCheckpointSpec,
   getPath,
   metaOf,
   parseArgv,
@@ -246,9 +247,8 @@ export function WorkloadCreatePage({
   const [maxRuntimeSeconds, setMaxRuntimeSeconds] = useState("");
   const [ckptEnabled, setCkptEnabled] = useState(false);
   const [ckptVolume, setCkptVolume] = useState("");
-  const [ckptPath, setCkptPath] = useState("/mnt/shared/checkpoints");
+  const [ckptPath, setCkptPath] = useState("");
   const [ckptInterval, setCkptInterval] = useState("1800");
-  const [ckptKeep, setCkptKeep] = useState("3");
 
   // InferService specific
   const [model, setModel] = useState("");
@@ -669,13 +669,9 @@ export function WorkloadCreatePage({
       if (Number.isInteger(retries) && retries > 0) payload.maxRetries = retries;
       const maxRun = Number(maxRuntimeSeconds);
       if (Number.isInteger(maxRun) && maxRun > 0) payload.maxRuntimeSeconds = maxRun;
-      if (ckptEnabled && ckptVolume.trim()) {
-        payload.checkpoint = {
-          volume: ckptVolume.trim(),
-          ...(ckptPath.trim() ? { path: ckptPath.trim() } : {}),
-          ...(Number(ckptInterval) > 0 ? { intervalSeconds: Number(ckptInterval) } : {}),
-          ...(Number(ckptKeep) > 0 ? { keep: Number(ckptKeep) } : {}),
-        };
+      if (ckptEnabled) {
+        const checkpoint = buildCheckpointSpec(ckptVolume, ckptPath, ckptInterval);
+        if (checkpoint) payload.checkpoint = checkpoint;
       }
     } else if (kindId === "inferservices") {
       if (model.trim()) payload.model = model.trim();
@@ -1737,7 +1733,7 @@ export function WorkloadCreatePage({
                               className="ve-link-action"
                               onClick={() =>
                                 setCommandText(
-                                  "torchrun --nnodes=$WORLD_SIZE --nproc_per_node=8 train.py --ckpt /mnt/shared/checkpoints",
+                                  "torchrun --nnodes=$WORLD_SIZE --nproc_per_node=8 train.py --ckpt $KP_CHECKPOINT_PATH",
                                 )
                               }
                             >
@@ -1908,13 +1904,18 @@ export function WorkloadCreatePage({
                         </div>
                       </div>
                       <div className="ve-form-row">
-                        <div className="ve-form-label">{zh ? "保存路径 / 周期 / 保留数" : "Path / Cadence"}</div>
+                        <div className="ve-form-label">{zh ? "保存路径 / 周期" : "Path / Cadence"}</div>
                         <div className="ve-form-control row" style={{ gap: 8, flexWrap: "wrap" }}>
                           <input
                             type="text"
                             className="mono"
                             style={{ width: 260 }}
                             value={ckptPath}
+                            placeholder={
+                              zh
+                                ? "留空：/mnt/shared/checkpoints/<作业名>"
+                                : "Empty: /mnt/shared/checkpoints/<job name>"
+                            }
                             onChange={(e) => setCkptPath(e.target.value)}
                           />
                           <input
@@ -1925,14 +1926,6 @@ export function WorkloadCreatePage({
                             onChange={(e) => setCkptInterval(e.target.value)}
                           />
                           <span className="faint">{zh ? "秒" : "s"}</span>
-                          <input
-                            type="number"
-                            style={{ width: 80 }}
-                            value={ckptKeep}
-                            title={zh ? "保留份数" : "Keep count"}
-                            onChange={(e) => setCkptKeep(e.target.value)}
-                          />
-                          <span className="faint">{zh ? "份" : "keep"}</span>
                         </div>
                       </div>
                     </>

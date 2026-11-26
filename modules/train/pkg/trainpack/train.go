@@ -88,6 +88,26 @@ func MasterAddr(job *trainv1alpha1.TrainJob) string {
 	return fmt.Sprintf("%s.%s.%s.svc:%d", WorkerName(job, 0), MasterServiceName(job), wellknown.WorkspaceNamespace(job.Spec.Workspace), MasterPort)
 }
 
+// DefaultCheckpointRoot is the directory a job's checkpoint lands in when the
+// spec leaves path empty; the job name is appended so two jobs on one shared
+// volume get distinct directories.
+const DefaultCheckpointRoot = "/mnt/shared/checkpoints"
+
+// CheckpointPath is the one place the effective checkpoint directory is
+// decided. KP_CHECKPOINT_PATH, the mount point derived from it, and
+// status.latestCheckpoint all call it, so they cannot disagree. It returns ""
+// only when spec.checkpoint is unset.
+func CheckpointPath(job *trainv1alpha1.TrainJob) string {
+	cp := job.Spec.Checkpoint
+	if cp == nil {
+		return ""
+	}
+	if cp.Path != "" {
+		return cp.Path
+	}
+	return path.Join(DefaultCheckpointRoot, job.Name)
+}
+
 // RendezvousEnv is the framework-agnostic distributed environment.
 //
 // All four frameworks read world size and rank from environment in kubeport;
@@ -118,9 +138,7 @@ func RendezvousEnv(job *trainv1alpha1.TrainJob, rank int32) map[string]string {
 	}
 	if cp := job.Spec.Checkpoint; cp != nil {
 		env["KP_CHECKPOINT_VOLUME"] = cp.Volume
-		if cp.Path != "" {
-			env["KP_CHECKPOINT_PATH"] = cp.Path
-		}
+		env["KP_CHECKPOINT_PATH"] = CheckpointPath(job)
 		if cp.IntervalSeconds > 0 {
 			env["KP_CHECKPOINT_INTERVAL"] = strconv.Itoa(int(cp.IntervalSeconds))
 		}
@@ -182,10 +200,8 @@ func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Reso
 			sv = sharedVolumes[cp.Volume]
 		}
 		ckptPath := "/mnt/shared"
-		if cp.Path != "" {
-			if dir := path.Dir(cp.Path); dir != "" && dir != "." && dir != "/" {
-				ckptPath = dir
-			}
+		if dir := path.Dir(CheckpointPath(job)); dir != "" && dir != "." && dir != "/" {
+			ckptPath = dir
 		}
 		if _, exists := mountedPaths[ckptPath]; !exists {
 			effMount, effSubPath, effRO := kubeutil.EffectiveSharedVolumeMount(sv, job.Spec.Workspace, cp.Volume, ckptPath, "", false)

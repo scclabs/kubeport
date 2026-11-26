@@ -75,10 +75,11 @@ apis/train, apis/workspace; Kueue (LocalQueue, PodGroup label and annotation, an
 - `WORLD_SIZE` is the **node count** (`spec.workers`), not a process count. Examples,
   the built-in launchers and the user guide all depend on `--nnodes=$(WORLD_SIZE)`.
 - Checkpointing is a **contract, not logic**: this module mounts the volume, carries
-  the same `KP_CHECKPOINT_PATH` into every retry attempt and echoes the configured
-  path as `status.latestCheckpoint`. Writing and resuming belong to the training
-  code, which is the only party that understands its own checkpoint format.
-  `checkpoint.keep` is read by nothing (scheduled for removal).
+  the same `KP_CHECKPOINT_PATH` into every retry attempt and echoes the effective
+  path as `status.latestCheckpoint`. `trainpack.CheckpointPath` is the one place
+  that path is decided (an empty `path` becomes `/mnt/shared/checkpoints/<job>`).
+  Writing and resuming belong to the training code, which is the only party that
+  understands its own checkpoint format.
 - Reads outside its own kinds: worker pods, the master Service, and worker pod
   logs (the measurement channel above).
 - Worker pods carry `kubeport.scclabs.dev/job`, `kubeport.scclabs.dev/rank` and

@@ -1921,6 +1921,27 @@ export function findResource(id?: string): ResourceDef {
   return RESOURCES[0] as ResourceDef;
 }
 
+/**
+ * The `checkpoint` block a TrainJob create sends, or undefined without a volume.
+ * `path` is sent only when the operator typed one: an empty path lets the server
+ * default to /mnt/shared/checkpoints/<job name>, so two jobs on one volume never
+ * share a directory. There is no `keep`; the platform never reads it.
+ */
+export function buildCheckpointSpec(
+  volume: string,
+  path: string,
+  intervalSeconds: string,
+): Record<string, unknown> | undefined {
+  const vol = volume.trim();
+  if (!vol) return undefined;
+  const interval = Number(intervalSeconds);
+  return {
+    volume: vol,
+    ...(path.trim() ? { path: path.trim() } : {}),
+    ...(interval > 0 ? { intervalSeconds: interval } : {}),
+  };
+}
+
 /** Parse a command string into argv tokens respecting basic quotes. */
 export function parseArgv(raw: string): string[] {
   const out: string[] = [];

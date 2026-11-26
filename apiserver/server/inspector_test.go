@@ -75,6 +75,12 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if !strings.Contains(body, "Single-Cluster API") || !strings.Contains(body, "OpenAPI Explorer") {
 			t.Fatalf("GET %s missing expected inspector titles", p)
 		}
+		if !strings.Contains(body, `id="ws-picker"`) || !strings.Contains(body, `id="ws-menu"`) {
+			t.Fatalf("GET %s missing custom workspace picker markup", p)
+		}
+		if strings.Contains(body, `<datalist id="ws-datalist">`) {
+			t.Fatalf("GET %s must not use native ws-datalist", p)
+		}
 	}
 
 	if code, _, _ := doGet(t, h, "/__dev/inspector-meta"); code != http.StatusNotFound {

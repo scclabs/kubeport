@@ -14,6 +14,7 @@
     --transition: 150ms cubic-bezier(.2,.8,.2,1);
   }
   [data-theme="dark"] {
+    color-scheme: dark;
     --bg: #090d14;
     --bg-subtle: #0d121c;
     --panel: #111723;
@@ -45,6 +46,7 @@
     --j-null: #94a3b8;
   }
   [data-theme="light"] {
+    color-scheme: light;
     --bg: #f4f7fb;
     --bg-subtle: #eef2f8;
     --panel: #ffffff;
@@ -174,15 +176,21 @@
     gap: 8px;
   }
   .ws-wrap {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     background: var(--bg-subtle);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    padding: 0 8px;
+    padding: 0 4px 0 8px;
+    transition: border-color var(--transition);
   }
-  .ws-wrap span { font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; }
+  .ws-wrap:focus-within,
+  .ws-wrap.open {
+    border-color: var(--accent);
+  }
+  .ws-wrap span { font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; user-select: none; }
   .ws-wrap input {
     border: 0;
     background: transparent;
@@ -190,8 +198,130 @@
     width: 132px;
     font-family: var(--font-mono);
     font-size: 12px;
+    color: var(--fg);
   }
   .ws-wrap input:focus { outline: none; }
+  .ws-icon-btn {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 2px 5px;
+    font-size: 11px;
+    line-height: 1;
+    border-radius: 4px;
+  }
+  .ws-icon-btn:hover {
+    background: var(--panel-2);
+    color: var(--fg);
+  }
+  .ws-caret {
+    transition: transform var(--transition);
+  }
+  .ws-wrap.open .ws-caret {
+    transform: rotate(180deg);
+    color: var(--accent);
+  }
+  .ws-menu {
+    display: none;
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 240px;
+    max-width: 320px;
+    max-height: 280px;
+    overflow-y: auto;
+    z-index: 80;
+    background: var(--panel);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 4px;
+  }
+  .ws-wrap.open .ws-menu {
+    display: block;
+  }
+  .ws-menu-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 4px;
+  }
+  .ws-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-soft);
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-family: var(--font-sans);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .ws-opt:hover,
+  .ws-opt.active-idx {
+    background: var(--panel-2);
+    border-color: var(--border);
+    color: var(--fg);
+  }
+  .ws-opt.selected {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .ws-opt-name {
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ws-opt-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .ws-phase {
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 99px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--muted);
+  }
+  .ws-phase.ok {
+    background: var(--ok-soft);
+    border-color: rgba(52, 211, 153, 0.35);
+    color: var(--ok);
+  }
+  .ws-phase.warn {
+    background: var(--warn-soft);
+    border-color: rgba(251, 191, 36, 0.35);
+    color: var(--warn);
+  }
+  .ws-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 2px;
+  }
+  .ws-menu-empty {
+    padding: 8px 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
 
   nav.tabs {
     display: flex;
@@ -641,10 +771,12 @@
       <span class="pill dev-pill" id="dev-badge" title="Live reload active via --inspector-file"><span class="dot"></span><span id="dev-badge-text">DEV · Live Reload</span></span>
     </div>
     <div class="header-controls">
-      <div class="ws-wrap" title="Active tenant workspace (X-Kubeport-Workspace)">
+      <div class="ws-wrap" id="ws-picker" title="Active workspace (X-Kubeport-Workspace)">
         <span data-i18n="hdr.ws">WS</span>
-        <input id="ws" list="ws-datalist" placeholder="default" autocomplete="off" />
-        <datalist id="ws-datalist"></datalist>
+        <input id="ws" placeholder="All workspaces" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="ws-menu" aria-autocomplete="list" />
+        <button type="button" class="ws-icon-btn" id="ws-clear" title="Clear workspace" style="display:none" onclick="selectWorkspace('')">✕</button>
+        <button type="button" class="ws-icon-btn ws-caret" id="ws-toggle" title="Select workspace" onclick="toggleWorkspaceMenu(event)">▾</button>
+        <div class="ws-menu" id="ws-menu" role="listbox"></div>
       </div>
       <button id="auth-pill" type="button" onclick="openAuthModal()">
         <span class="dot" id="auth-dot" style="color:var(--warn)"></span>
@@ -774,7 +906,7 @@
         </div>
       </div>
       <div class="row">
-        <input id="met-ws" placeholder="workspace (optional for admin)" style="width:170px" />
+        <input id="met-ws" placeholder="workspace (optional)" style="width:170px" />
         <input id="met-metric" placeholder="metric (e.g. gpu-hour)" style="width:165px" />
         <input id="met-from" placeholder="from (RFC3339)" style="width:205px;font-family:var(--font-mono)" />
         <input id="met-to" placeholder="to (RFC3339)" style="width:205px;font-family:var(--font-mono)" />
@@ -825,7 +957,7 @@
         </div>
       </div>
       <div class="callout mb-12" data-i18n="app.hint">
-        Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted. Cluster-scoped kinds (Workspace, InstanceType, ResourcePool, ClusterImage, SharedVolume, Gateways) and Queue require Platform Admin.
+        Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted.
       </div>
       <textarea id="apply-body" rows="14" style="width:100%" onkeydown="handleYamlTab(event)">apiVersion: workspace.scclabs.dev/v1alpha1
 kind: ResourcePool
@@ -916,7 +1048,7 @@ const I18N = {
     'met.clickQuery': 'Click Query to load metering usage and records.',
     'met.rawJson': 'Raw JSON Response',
     'app.sub': 'Strips status & server metadata fields, then applies YAML/JSON directly to the cluster.',
-    'app.hint': 'Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted. Cluster-scoped kinds (Workspace, InstanceType, ResourcePool, ClusterImage, SharedVolume, Gateways) and Queue require Platform Admin.',
+    'app.hint': 'Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted.',
     'app.submit': 'Apply Manifest',
     'auth.title': 'Authentication & Identity',
     'auth.current': 'Current Identity (/v1/whoami)',
@@ -943,12 +1075,12 @@ const I18N = {
     'met.nextPage': '下一页',
     'met.clickQuery': '点击「查询」加载物理用量与 Outbox 明细。',
     'met.rawJson': '原始 JSON 响应',
-    'app.sub': '自动剥离 status 与服务端元数据字段，并以调用方 RBAC 模拟身份执行 Server-Side Apply。',
-    'app.hint': '若未填写 metadata.namespace，命名空间级资源会自动绑定到当前顶部选择的 Workspace。集群级资源（Workspace、InstanceType、ResourcePool、ClusterImage、SharedVolume、Gateways）及 Queue 需要平台管理员权限。',
+    'app.sub': '自动剥离 status 与服务端元数据字段，直接向集群执行 Server-Side Apply。',
+    'app.hint': '若未填写 metadata.namespace，命名空间级资源会自动绑定到当前顶部选择的 Workspace。',
     'app.submit': '提交 Apply',
     'auth.title': '认证凭证与当前身份',
     'auth.current': '当前会话身份 (/v1/whoami)',
-    'auth.bearerTitle': 'Bearer API Key / 会话令牌 / STS JWT',
+    'auth.bearerTitle': 'Bearer API Key / 受信任 JWT',
     'auth.saveConnect': '保存并连接',
     'auth.logout': '清除令牌'
   }
@@ -965,6 +1097,11 @@ const state = {
   kinds: [],
   inventoryRows: [],
   whoami: null,
+  workspaces: [],
+  wsLoadError: null,
+  wsMenuOpen: false,
+  wsFilterActive: false,
+  wsHighlightIdx: -1,
   methodFilter: 'ALL',
   collapsedGroups: new Set(),
   collapsedTags: new Set(),
@@ -1000,6 +1137,8 @@ function applyLang() {
   });
   document.getElementById('lang-btn').textContent = state.lang === 'zh' ? 'EN' : '中文';
   applyTheme();
+  syncWorkspaceControls();
+  renderWorkspaceMenu();
   renderGuide();
   if (state.selectedEpId) renderEndpointDetail();
 }
@@ -1063,12 +1202,165 @@ function saveAuth() {
   store.ws = document.getElementById('ws').value.trim();
 }
 
-function handleWorkspaceChange() {
-  store.ws = document.getElementById('ws').value.trim();
+function syncWorkspaceControls() {
+  const wsEl = document.getElementById('ws');
+  const clearBtn = document.getElementById('ws-clear');
+  if (wsEl) {
+    if (document.activeElement !== wsEl || !state.wsFilterActive) {
+      wsEl.value = store.ws;
+    }
+    wsEl.placeholder = tr('All workspaces', '全部工作空间');
+    wsEl.setAttribute('aria-expanded', state.wsMenuOpen ? 'true' : 'false');
+  }
+  if (clearBtn) {
+    clearBtn.style.display = store.ws ? '' : 'none';
+    clearBtn.title = tr('Clear workspace', '清除工作空间筛选');
+  }
   const metWs = document.getElementById('met-ws');
   if (metWs && !metWs.value.trim()) metWs.placeholder = store.ws || 'workspace (optional)';
+}
+
+function getWorkspaceMenuEntries() {
+  const wsEl = document.getElementById('ws');
+  const typed = wsEl ? wsEl.value.trim() : '';
+  const query = state.wsFilterActive ? typed.toLowerCase() : '';
+  const entries = [];
+  if (!query) {
+    entries.push({
+      value: '',
+      label: tr('All workspaces', '全部工作空间'),
+      meta: tr('All', '全部'),
+      all: true
+    });
+  }
+  for (const w of state.workspaces) {
+    if (query && !w.name.toLowerCase().includes(query) && !(w.displayName || '').toLowerCase().includes(query)) {
+      continue;
+    }
+    entries.push({
+      value: w.name,
+      label: w.name,
+      phase: w.phase,
+      displayName: w.displayName
+    });
+  }
+  if (query && typed && !state.workspaces.some(w => w.name === typed)) {
+    entries.push({
+      value: typed,
+      label: typed,
+      custom: true
+    });
+  }
+  return entries;
+}
+
+function renderWorkspaceMenu() {
+  const menu = document.getElementById('ws-menu');
+  if (!menu) return;
+  const entries = getWorkspaceMenuEntries();
+  if (state.wsHighlightIdx >= entries.length) state.wsHighlightIdx = entries.length - 1;
+
+  const headStatus = state.wsLoadError
+    ? `HTTP ${esc(state.wsLoadError)}`
+    : `${esc(state.workspaces.length)}`;
+
+  let html = `<div class="ws-menu-head"><span>${tr('Workspaces', '工作空间')}</span><span>${headStatus}</span></div>`;
+  html += entries.map((entry, idx) => {
+    const isSel = entry.value === store.ws;
+    const isHi = idx === state.wsHighlightIdx;
+    const cls = ['ws-opt', isSel ? 'selected' : '', isHi ? 'active-idx' : ''].filter(Boolean).join(' ');
+    let meta = '';
+    if (entry.all) {
+      meta = `<span class="ws-phase">${esc(entry.meta)}</span>`;
+    } else if (entry.custom) {
+      meta = `<span class="ws-phase">${tr('Use value', '手动输入')}</span>`;
+    } else if (entry.phase) {
+      const pCls = entry.phase === 'Running' ? 'ok' : ((entry.phase === 'Suspended' || entry.phase === 'Pending') ? 'warn' : '');
+      meta = `<span class="ws-phase ${pCls}">${esc(entry.phase)}</span>`;
+    }
+    if (isSel) meta += `<span>✓</span>`;
+    const titleAttr = entry.displayName ? ` title="${esc(entry.displayName)}"` : '';
+    const divider = (entry.all && entries.length > 1) ? `<div class="ws-divider"></div>` : '';
+    const labelText = entry.all
+      ? `<span>${esc(entry.label)}</span>`
+      : `<span class="ws-opt-name">${esc(entry.label)}</span>`;
+    return `<button type="button" class="${cls}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-ws-pick="${esc(entry.value)}"${titleAttr}>${labelText}<span class="ws-opt-meta">${meta}</span></button>${divider}`;
+  }).join('');
+
+  if (state.wsLoadError === 401) {
+    html += `<div class="ws-menu-empty">${tr('Sign in to load workspaces from cluster.', '请先认证后再加载集群工作空间列表。')}</div>`;
+  } else if (state.wsLoadError) {
+    html += `<div class="ws-menu-empty">${tr('Failed to load workspaces', '加载工作空间失败')} (HTTP ${esc(state.wsLoadError)})</div>`;
+  } else if (!state.workspaces.length) {
+    html += `<div class="ws-menu-empty">${tr('No workspaces found in cluster.', '集群中暂无工作空间。')}</div>`;
+  } else if (state.wsFilterActive && !entries.some(e => !e.custom)) {
+    html += `<div class="ws-menu-empty">${tr('No matching workspace.', '无匹配工作空间。')}</div>`;
+  }
+  menu.innerHTML = html;
+}
+
+function openWorkspaceMenu(filterMode = false) {
+  state.wsMenuOpen = true;
+  state.wsFilterActive = !!filterMode;
+  state.wsHighlightIdx = -1;
+  const picker = document.getElementById('ws-picker');
+  const wsEl = document.getElementById('ws');
+  if (picker) picker.classList.add('open');
+  if (wsEl) wsEl.setAttribute('aria-expanded', 'true');
+  renderWorkspaceMenu();
+}
+
+function closeWorkspaceMenu(commitTyped = false) {
+  if (!state.wsMenuOpen && !commitTyped) return;
+  const wsEl = document.getElementById('ws');
+  const typed = wsEl ? wsEl.value.trim() : store.ws;
+  state.wsMenuOpen = false;
+  state.wsFilterActive = false;
+  state.wsHighlightIdx = -1;
+  const picker = document.getElementById('ws-picker');
+  if (picker) picker.classList.remove('open');
+  if (wsEl) wsEl.setAttribute('aria-expanded', 'false');
+  if (commitTyped && typed !== store.ws) {
+    handleWorkspaceChange();
+  } else {
+    syncWorkspaceControls();
+  }
+}
+
+function toggleWorkspaceMenu(ev) {
+  if (ev) ev.stopPropagation();
+  if (state.wsMenuOpen) {
+    closeWorkspaceMenu(false);
+    return;
+  }
+  openWorkspaceMenu(false);
+  const wsEl = document.getElementById('ws');
+  if (wsEl) wsEl.focus();
+}
+
+function selectWorkspace(val) {
+  const wsEl = document.getElementById('ws');
+  if (wsEl) wsEl.value = val;
+  state.wsMenuOpen = false;
+  state.wsFilterActive = false;
+  state.wsHighlightIdx = -1;
+  const picker = document.getElementById('ws-picker');
+  if (picker) picker.classList.remove('open');
+  handleWorkspaceChange();
+}
+
+function handleWorkspaceChange() {
+  const wsEl = document.getElementById('ws');
+  store.ws = wsEl ? wsEl.value.trim() : '';
+  syncWorkspaceControls();
+  renderWorkspaceMenu();
   loadOverview();
+  renderGuide();
   if (state.selectedEpId) renderEndpointDetail();
+  const wkTab = document.getElementById('tab-workloads');
+  if (wkTab && wkTab.style.display !== 'none') fetchKind();
+  const metTab = document.getElementById('tab-metering');
+  if (metTab && metTab.style.display !== 'none') loadMetering('');
 }
 
 async function api(path, opts = {}) {
@@ -1141,7 +1433,6 @@ async function loadWhoami() {
   }
   const badge = document.getElementById('who-badge');
   const dot = document.getElementById('auth-dot');
-  const dl = document.getElementById('ws-datalist');
   if (who.ok && who.data) {
     state.whoami = who.data;
     badge.textContent = who.data.principal || who.data.user || 'authenticated';
@@ -1152,13 +1443,25 @@ async function loadWhoami() {
     dot.style.color = 'var(--warn)';
   }
   if (wsList.ok && wsList.data && Array.isArray(wsList.data.items)) {
-    const wss = wsList.data.items.map(item => item.name).filter(Boolean);
-    dl.innerHTML = wss.map(w => `<option value="${esc(w)}"></option>`).join('');
-    if (!store.ws && wss.length === 1) {
-      store.ws = wss[0];
-      document.getElementById('ws').value = wss[0];
+    state.wsLoadError = null;
+    state.workspaces = wsList.data.items
+      .filter(item => item && item.name)
+      .map(item => ({
+        name: item.name,
+        phase: item.phase || (item.status && item.status.phase) || '',
+        displayName: item.displayName || (item.spec && item.spec.displayName) || ''
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (!store.ws && state.workspaces.length === 1) {
+      store.ws = state.workspaces[0].name;
     }
+  } else {
+    state.workspaces = [];
+    state.wsLoadError = wsList.status || 'ERR';
   }
+  syncWorkspaceControls();
+  renderWorkspaceMenu();
+  if (state.selectedEpId) renderEndpointDetail();
 }
 
 /* Overview & Inventory */
@@ -1481,7 +1784,7 @@ function isPublicEndpoint(path) {
 }
 
 function defaultParamValue(p, tag) {
-  if (p.name === 'workspace') return store.ws || 'default';
+  if (p.name === 'workspace') return store.ws || (state.workspaces[0] && state.workspaces[0].name) || 'default';
   if (p.name === 'X-Kubeport-Workspace') return store.ws || '';
   if (p.name === 'name') return 'demo-' + tag.toLowerCase();
   if (p.name === 'action') return actionsForTag(tag)[0] || 'stop';
@@ -1499,16 +1802,12 @@ function renderEndpointDetail() {
   const meta = state.tagMeta[ep.tag] || {};
   const scope = meta['x-scope'] || '';
   const hasIdem = ep.parameters.some(p => p.name === 'Idempotency-Key');
-  const isClusterAdminWrite = scope === 'Cluster-scoped' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(ep.method);
 
   const badges = [];
   if (isPublicEndpoint(ep.path)) badges.push(`<span class="pill ok">${tr('Public (No Auth)', '公开接口（无需鉴权）')}</span>`);
   else badges.push(`<span class="pill accent">Bearer Auth</span>`);
   if (scope) badges.push(`<span class="pill">${esc(scope)}</span>`);
   if (hasIdem) badges.push(`<span class="pill purple">Idempotency-Key (24h)</span>`);
-  if (isClusterAdminWrite || (ep.tag === 'Queue' && ep.method !== 'GET')) {
-    badges.push(`<span class="pill warn">${tr('Platform Admin Required', '需平台管理员权限')}</span>`);
-  }
 
   const pane = document.getElementById('ep-detail');
   pane.innerHTML = `
@@ -1592,6 +1891,10 @@ function renderDetailSubtab() {
         const acts = actionsForTag(ep.tag);
         inputHtml += `<div class="row mt-8" style="gap:4px">${acts.map(a =>
           `<button type="button" class="xs ghost" data-act-idx="${idx}" data-act-name="${esc(a)}">:${esc(a)}</button>`
+        ).join('')}</div>`;
+      } else if ((p.name === 'workspace' || p.name === 'X-Kubeport-Workspace') && state.workspaces.length) {
+        inputHtml += `<div class="row mt-8" style="gap:4px">${state.workspaces.map(w =>
+          `<button type="button" class="xs ghost" data-ws-param-idx="${idx}" data-ws-param-val="${esc(w.name)}">${esc(w.name)}</button>`
         ).join('')}</div>`;
       }
       return `<div>
@@ -2332,6 +2635,18 @@ function initInitialTab() {
 
 /* Delegated UI actions */
 document.addEventListener('click', e => {
+  const wsPick = e.target.closest('[data-ws-pick]');
+  if (wsPick) { selectWorkspace(wsPick.getAttribute('data-ws-pick')); return; }
+  if (state.wsMenuOpen && !e.target.closest('#ws-picker')) { closeWorkspaceMenu(true); }
+  const wsParamBtn = e.target.closest('[data-ws-param-idx]');
+  if (wsParamBtn) {
+    const inp = document.querySelector(`.ep-param-in[data-p-idx="${wsParamBtn.getAttribute('data-ws-param-idx')}"]`);
+    if (inp) {
+      inp.value = wsParamBtn.getAttribute('data-ws-param-val') || '';
+      updateResolvedPreview();
+    }
+    return;
+  }
   const copyBtn = e.target.closest('[data-copy-text]');
   if (copyBtn) { copyText(copyBtn.getAttribute('data-copy-text'), copyBtn); return; }
   const actBtn = e.target.closest('[data-act-idx]');
@@ -2385,9 +2700,50 @@ function startDevLiveReload() {
 
 /* Boot */
 document.getElementById('token').value = store.token;
-document.getElementById('ws').value = store.ws;
-document.getElementById('ws').addEventListener('change', handleWorkspaceChange);
-document.getElementById('ws').addEventListener('keydown', e => { if (e.key === 'Enter') handleWorkspaceChange(); });
+syncWorkspaceControls();
+renderWorkspaceMenu();
+
+const wsInput = document.getElementById('ws');
+const wsMenu = document.getElementById('ws-menu');
+if (wsMenu) {
+  wsMenu.addEventListener('mousedown', e => e.preventDefault());
+}
+if (wsInput) {
+  wsInput.addEventListener('focus', () => openWorkspaceMenu(false));
+  wsInput.addEventListener('click', () => {
+    if (!state.wsMenuOpen) openWorkspaceMenu(false);
+  });
+  wsInput.addEventListener('input', () => openWorkspaceMenu(true));
+  wsInput.addEventListener('keydown', e => {
+    const entries = getWorkspaceMenuEntries();
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!state.wsMenuOpen) openWorkspaceMenu(false);
+      else if (entries.length) {
+        state.wsHighlightIdx = (state.wsHighlightIdx + 1) % entries.length;
+        renderWorkspaceMenu();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!state.wsMenuOpen) openWorkspaceMenu(false);
+      else if (entries.length) {
+        state.wsHighlightIdx = state.wsHighlightIdx <= 0 ? entries.length - 1 : state.wsHighlightIdx - 1;
+        renderWorkspaceMenu();
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (state.wsMenuOpen && state.wsHighlightIdx >= 0 && entries[state.wsHighlightIdx]) {
+        selectWorkspace(entries[state.wsHighlightIdx].value);
+      } else {
+        selectWorkspace(wsInput.value.trim());
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeWorkspaceMenu(false);
+      wsInput.blur();
+    }
+  });
+}
 
 async function refreshCurrent() {
   await loadWhoami();

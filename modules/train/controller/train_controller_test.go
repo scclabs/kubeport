@@ -775,3 +775,142 @@ func TestTrainJobPreemptionDoesNotExhaustMaxRetries(t *testing.T) {
 		t.Fatalf("healthy preempted node poisoned SuspectedBadNodes: %+v", got.Status.SuspectedBadNodes)
 	}
 }
+
+// A job that was preempted once and then runs to completion must not keep the
+// QUOTA_PREEMPTED diagnosis: console and agents read that annotation as "this
+// job is currently in trouble".
+func TestTrainJobSucceededClearsPreemptionDiagnosis(t *testing.T) {
+	scheme := testScheme(t)
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	job := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "recovered-job",
+			Namespace:  "acme",
+			UID:        types.UID("uid-recovered-job"),
+			Finalizers: []string{wellknown.FinalizerTrainJob},
+			Annotations: map[string]string{
+				wellknown.AnnotationDiagnosisCode: wellknown.DiagQuotaPreempted,
+			},
+		},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:    "acme",
+			Framework:    trainv1alpha1.FrameworkTorch,
+			Image:        "pytorch:latest",
+			ResourcePool: "elastic-h800",
+			InstanceType: "1xh800",
+			Workers:      1,
+			MaxRetries:   2,
+			Preemptible:  true,
+		},
+		Status: trainv1alpha1.TrainJobStatus{
+			Phase:           wellknown.PhaseRunning,
+			Attempt:         1,
+			PreemptionCount: 1,
+		},
+	}
+	donePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "recovered-job-0",
+			Namespace:       "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "recovered-job"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(job)},
+		},
+		Spec:   corev1.PodSpec{NodeName: "healthy-gpu-node-2"},
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	pool := &workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "elastic-h800"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, pool, job, donePod).WithStatusSubresource(job).Build()
+	r := &TrainJobReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	var got trainv1alpha1.TrainJob
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(job), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseSucceeded {
+		t.Fatalf("phase = %q, want %q", got.Status.Phase, wellknown.PhaseSucceeded)
+	}
+	if v, ok := got.Annotations[wellknown.AnnotationDiagnosisCode]; ok {
+		t.Fatalf("succeeded job still carries diagnosis code %q", v)
+	}
+}
+
+// A job that ends Failed keeps QUOTA_PREEMPTED: the preemption is the reason
+// the terminal state reads the way it does, and clearing it would hide that.
+func TestTrainJobFailedTerminalKeepsPreemptionDiagnosis(t *testing.T) {
+	scheme := testScheme(t)
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	job := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "dead-job",
+			Namespace:  "acme",
+			UID:        types.UID("uid-dead-job"),
+			Finalizers: []string{wellknown.FinalizerTrainJob},
+		},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:    "acme",
+			Framework:    trainv1alpha1.FrameworkTorch,
+			Image:        "pytorch:latest",
+			ResourcePool: "elastic-h800",
+			InstanceType: "1xh800",
+			Workers:      2,
+			MaxRetries:   0,
+			Preemptible:  true,
+		},
+		Status: trainv1alpha1.TrainJobStatus{
+			Phase:   wellknown.PhaseRunning,
+			Attempt: 1,
+		},
+	}
+	preemptedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "dead-job-0",
+			Namespace:       "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "dead-job"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(job)},
+		},
+		Spec:   corev1.PodSpec{NodeName: "healthy-gpu-node-3"},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Preempting"},
+	}
+	crashedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "dead-job-1",
+			Namespace:       "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "dead-job"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(job)},
+		},
+		Spec:   corev1.PodSpec{NodeName: "bad-gpu-node-9"},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Error"},
+	}
+
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	pool := &workspacev1alpha1.ResourcePool{ObjectMeta: metav1.ObjectMeta{Name: "elastic-h800"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, pool, job, preemptedPod, crashedPod).WithStatusSubresource(job).Build()
+	r := &TrainJobReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	var got trainv1alpha1.TrainJob
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(job), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("phase = %q, want %q", got.Status.Phase, wellknown.PhaseFailed)
+	}
+	if got.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagQuotaPreempted {
+		t.Fatalf("failed terminal job diagnosis = %q, want %q", got.Annotations[wellknown.AnnotationDiagnosisCode], wellknown.DiagQuotaPreempted)
+	}
+}

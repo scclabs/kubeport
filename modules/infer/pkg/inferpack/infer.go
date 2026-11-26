@@ -819,26 +819,21 @@ func ShouldScaleDown(sched *inferv1alpha1.InferScheduleSpec, now time.Time) bool
 	if sched == nil || strings.TrimSpace(sched.ScaleDownCron) == "" || strings.TrimSpace(sched.ScaleUpCron) == "" {
 		return false
 	}
-	down, ok := parseCron(sched.ScaleDownCron)
+	down, ok := kubeutil.ParseCron(sched.ScaleDownCron)
 	if !ok {
 		return false
 	}
-	up, ok := parseCron(sched.ScaleUpCron)
+	up, ok := kubeutil.ParseCron(sched.ScaleUpCron)
 	if !ok {
 		return false
 	}
-	loc := time.UTC
-	if sched.Timezone != "" {
-		if loaded, err := time.LoadLocation(sched.Timezone); err == nil {
-			loc = loaded
-		}
-	}
+	loc := kubeutil.LoadTimezone(sched.Timezone, time.UTC)
 	cur := now.In(loc).Truncate(time.Minute)
 	const maxLookbackMinutes = 7 * 24 * 60
 	for offset := 0; offset <= maxLookbackMinutes; offset++ {
 		t := cur.Add(-time.Duration(offset) * time.Minute)
-		downHit := down.matches(t)
-		upHit := up.matches(t)
+		downHit := down.Matches(t)
+		upHit := up.Matches(t)
 		if downHit && !upHit {
 			return true
 		}
@@ -847,93 +842,6 @@ func ShouldScaleDown(sched *inferv1alpha1.InferScheduleSpec, now time.Time) bool
 		}
 	}
 	return false
-}
-
-type cronExpr struct {
-	min   map[int]bool
-	hour  map[int]bool
-	dom   map[int]bool
-	month map[int]bool
-	dow   map[int]bool
-}
-
-func (c cronExpr) matches(t time.Time) bool {
-	return c.min[t.Minute()] &&
-		c.hour[t.Hour()] &&
-		c.dom[t.Day()] &&
-		c.month[int(t.Month())] &&
-		c.dow[int(t.Weekday())]
-}
-
-func parseCron(expr string) (cronExpr, bool) {
-	fields := strings.Fields(expr)
-	if len(fields) != 5 {
-		return cronExpr{}, false
-	}
-	minSet, ok := parseCronField(fields[0], 0, 59, false)
-	if !ok {
-		return cronExpr{}, false
-	}
-	hourSet, ok := parseCronField(fields[1], 0, 23, false)
-	if !ok {
-		return cronExpr{}, false
-	}
-	domSet, ok := parseCronField(fields[2], 1, 31, false)
-	if !ok {
-		return cronExpr{}, false
-	}
-	monthSet, ok := parseCronField(fields[3], 1, 12, false)
-	if !ok {
-		return cronExpr{}, false
-	}
-	dowSet, ok := parseCronField(fields[4], 0, 6, true)
-	if !ok {
-		return cronExpr{}, false
-	}
-	return cronExpr{min: minSet, hour: hourSet, dom: domSet, month: monthSet, dow: dowSet}, true
-}
-
-func parseCronField(field string, minVal, maxVal int, isDOW bool) (map[int]bool, bool) {
-	out := make(map[int]bool)
-	for _, part := range strings.Split(field, ",") {
-		base, stepStr, hasStep := strings.Cut(part, "/")
-		step := 1
-		if hasStep {
-			n, err := strconv.Atoi(stepStr)
-			if err != nil || n <= 0 {
-				return nil, false
-			}
-			step = n
-		}
-		start, end := minVal, maxVal
-		if base != "*" {
-			if aStr, bStr, isRange := strings.Cut(base, "-"); isRange {
-				a, errA := strconv.Atoi(aStr)
-				b, errB := strconv.Atoi(bStr)
-				if errA != nil || errB != nil || a > b {
-					return nil, false
-				}
-				start, end = a, b
-			} else {
-				v, err := strconv.Atoi(base)
-				if err != nil {
-					return nil, false
-				}
-				start, end = v, v
-			}
-		}
-		for v := start; v <= end; v += step {
-			val := v
-			if isDOW && val == 7 {
-				val = 0
-			}
-			if val < minVal || val > maxVal {
-				return nil, false
-			}
-			out[val] = true
-		}
-	}
-	return out, len(out) > 0
 }
 
 // Phase projects replica readiness onto the serving lifecycle.

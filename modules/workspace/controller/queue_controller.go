@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -71,10 +72,12 @@ func (r *QueueReconciler) queuesForPool(ctx context.Context, obj client.Object) 
 	if err := r.List(ctx, &list); err != nil {
 		return nil
 	}
+	name := obj.GetName()
 	reqs := make([]reconcile.Request, 0)
 	for i := range list.Items {
-		if list.Items[i].Spec.ResourcePool == obj.GetName() {
-			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		q := &list.Items[i]
+		if q.Spec.ResourcePool == name || slices.Contains(q.Spec.FallbackPools, name) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(q)})
 		}
 	}
 	return reqs
@@ -163,11 +166,55 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 	}
 
-	var poolObj *workspacev1alpha1.ResourcePool
-	if q.Spec.ResourcePool != "" {
-		var pool workspacev1alpha1.ResourcePool
-		if err := r.Get(ctx, client.ObjectKey{Name: q.Spec.ResourcePool}, &pool); err == nil {
-			poolObj = &pool
+	poolNames := queuePoolOrder(&q)
+	var (
+		flavors      []tenancy.FlavorQuota
+		hasTidal     bool
+		anyAccepting bool
+		anyDraining  bool
+	)
+
+	if q.Spec.ResourcePool == "" {
+		rf := tenancy.ResourceFlavor(kv.ResourceFlavor, "default", "", nil)
+		if _, err := r.applyUnstructured(ctx, rf); err != nil {
+			return ctrl.Result{}, err
+		}
+		nom := q.Spec.NominalQuota
+		if nom <= 0 {
+			nom = 1
+		}
+		flavors = append(flavors, tenancy.FlavorQuota{
+			Name:        "default",
+			NominalGPU:  nom,
+			BorrowLimit: q.Spec.BorrowLimit,
+		})
+		anyAccepting = true
+	} else {
+		for _, poolName := range poolNames {
+			var pool workspacev1alpha1.ResourcePool
+			err := r.Get(ctx, client.ObjectKey{Name: poolName}, &pool)
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					// Preserve legacy behavior when the sole primary pool does not exist yet:
+					// do not synthesize an unowned ResourceFlavor, but still project the ClusterQueue
+					// referencing poolName when no fallback pools exist.
+					if poolName == q.Spec.ResourcePool && len(q.Spec.FallbackPools) == 0 {
+						nom := q.Spec.NominalQuota
+						if nom <= 0 {
+							nom = 1
+						}
+						flavors = append(flavors, tenancy.FlavorQuota{
+							Name:        poolName,
+							NominalGPU:  nom,
+							BorrowLimit: q.Spec.BorrowLimit,
+						})
+						anyAccepting = true
+					}
+					continue
+				}
+				return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", poolName, err)
+			}
+
 			if vErr := kubeutil.ValidatePoolAccess(wsPtr, &pool, ""); vErr != nil {
 				q.Status.State = "Invalid"
 				kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
@@ -180,31 +227,76 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 				q.Status.ObservedGeneration = q.Generation
 				return ctrl.Result{}, r.writeStatus(ctx, &q, base)
 			}
-		} else if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("get resourcepool %s: %w", q.Spec.ResourcePool, err)
+
+			eff := kubeutil.EffectivePoolSpec(&pool)
+			rf := tenancy.ResourceFlavorWithTaints(kv.ResourceFlavor, poolName, poolName, eff.NodeSelector, eff.Taints)
+			// Every queue on a pool shares this flavor, so the pool owns it: the
+			// garbage collector removes it when the pool is deleted.
+			rf.SetOwnerReferences([]metav1.OwnerReference{kubeutil.OwnerRef(&pool)})
+			if _, err := r.applyUnstructured(ctx, rf); err != nil {
+				return ctrl.Result{}, err
+			}
+
+			isTidal := kubeutil.IsTidalPool(&pool)
+			accepting := kubeutil.IsPoolAcceptingNewWorkloads(&pool)
+			if isTidal {
+				hasTidal = true
+			}
+			if accepting {
+				anyAccepting = true
+			}
+			if isTidal && kubeutil.PoolAvailabilityState(&pool) == workspacev1alpha1.ResourcePoolAvailabilityStateDraining {
+				anyDraining = true
+			}
+
+			var nom int32
+			switch {
+			case isTidal && !accepting:
+				nom = 0
+			case q.Spec.QuotaMode == workspacev1alpha1.QueueQuotaModeDynamicPool:
+				avail := pool.Status.SchedulableGPU
+				if q.Spec.NominalQuota > 0 && q.Spec.NominalQuota < avail {
+					nom = q.Spec.NominalQuota
+				} else {
+					nom = avail
+				}
+			default:
+				nom = q.Spec.NominalQuota
+				if nom <= 0 && !isTidal {
+					nom = 1
+				}
+			}
+			flavors = append(flavors, tenancy.FlavorQuota{
+				Name:        poolName,
+				NominalGPU:  nom,
+				BorrowLimit: q.Spec.BorrowLimit,
+			})
 		}
 	}
 
-	flavor := "default"
-	if q.Spec.ResourcePool != "" {
-		flavor = q.Spec.ResourcePool
-	}
-	var nodeLabels map[string]string
-	if poolObj != nil {
-		nodeLabels = poolObj.Spec.NodeSelector
-	}
-	// A queue naming a pool that does not exist projects no flavor for it. The
-	// flavor would have no node selector, admitting any node, and no owner to
-	// remove it with the pool. It is created once the pool exists.
-	if q.Spec.ResourcePool == "" || poolObj != nil {
-		rf := tenancy.ResourceFlavor(kv.ResourceFlavor, flavor, q.Spec.ResourcePool, nodeLabels)
-		if poolObj != nil {
-			// Every queue on a pool shares this flavor, so the pool owns it: the
-			// garbage collector removes it when the pool is deleted.
-			rf.SetOwnerReferences([]metav1.OwnerReference{kubeutil.OwnerRef(poolObj)})
+	if len(flavors) == 0 {
+		// All named pools are currently missing; keep a placeholder primary flavor without
+		// creating an unowned ResourceFlavor until a backing pool exists.
+		nom := q.Spec.NominalQuota
+		if nom <= 0 {
+			nom = 1
 		}
-		if _, err := r.applyUnstructured(ctx, rf); err != nil {
-			return ctrl.Result{}, err
+		flavors = append(flavors, tenancy.FlavorQuota{
+			Name:        q.Spec.ResourcePool,
+			NominalGPU:  nom,
+			BorrowLimit: q.Spec.BorrowLimit,
+		})
+	}
+
+	stopPolicy := ""
+	if hasTidal {
+		switch {
+		case anyAccepting:
+			stopPolicy = "None"
+		case anyDraining:
+			stopPolicy = "HoldAndDrain"
+		default:
+			stopPolicy = "Hold"
 		}
 	}
 
@@ -212,7 +304,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if qProj.Spec.Workspace == "" {
 		qProj.Spec.Workspace = wsName
 	}
-	cq := tenancy.ClusterQueueWithCohort(kv.ClusterQueue, &qProj, q.Name, flavor, cohort, cohortLabel)
+	cq := tenancy.ClusterQueueWithOptions(kv.ClusterQueue, &qProj, q.Name, cohort, cohortLabel, flavors, stopPolicy)
 	liveCQ, err := r.applyUnstructured(ctx, cq)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -227,16 +319,46 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	q.Status.RunningJobs = runningJobs
 	q.Status.PendingJobs = pendingJobs
 	q.Status.AdmittedGPU = admittedGPU
-	q.Status.State = tenancy.QueueState(suspended, admittedGPU, pendingJobs)
+	q.Status.State = tenancy.QueueStateWithStopPolicy(suspended, stopPolicy, admittedGPU, pendingJobs)
 	q.Status.ObservedGeneration = q.Generation
+	condReason := "Applied"
+	switch stopPolicy {
+	case "HoldAndDrain":
+		condReason = "TidalDraining"
+	case "Hold":
+		condReason = "TidalHold"
+	}
 	kubeutil.SetCondition(&q.Status.Conditions, &metav1.Condition{
 		Type:               condProjected,
 		Status:             metav1.ConditionTrue,
-		Reason:             "Applied",
+		Reason:             condReason,
 		Message:            fmt.Sprintf("ClusterQueue %s and LocalQueue %s/%s are current", cq.GetName(), lq.GetNamespace(), lq.GetName()),
 		ObservedGeneration: q.Generation,
 	})
 	return ctrl.Result{}, r.writeStatus(ctx, &q, base)
+}
+
+func queuePoolOrder(q *workspacev1alpha1.Queue) []string {
+	if q == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, dup := seen[name]; dup {
+			return
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	add(q.Spec.ResourcePool)
+	for _, fb := range q.Spec.FallbackPools {
+		add(fb)
+	}
+	return out
 }
 
 // applyUnstructured creates or updates the spec/metadata of an unstructured object

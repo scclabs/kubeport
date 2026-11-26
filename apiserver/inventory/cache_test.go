@@ -238,3 +238,54 @@ func namesOf(entries []Entry) []string {
 	}
 	return out
 }
+
+func TestAvailabilityRespectsTidalStateAndSchedulableNodes(t *testing.T) {
+	c := New()
+	defer c.Close()
+
+	tidalPool := func(name, state string, freeGPU, healthy, schedNodes int64, flavors ...string) *unstructured.Unstructured {
+		u := pool(name, freeGPU, healthy, flavors...)
+		_ = unstructured.SetNestedField(u.Object, "Tidal", "spec", "availability", "kind")
+		_ = unstructured.SetNestedField(u.Object, state, "status", "availabilityState")
+		_ = unstructured.SetNestedField(u.Object, "2026-11-27T07:30:00+08:00", "status", "nextTransitionAt")
+		_ = unstructured.SetNestedField(u.Object, schedNodes, "status", "schedulableNodes")
+		return u
+	}
+
+	subscribeAndWait(t, c, "east",
+		flavor("h800", 8, "nvidia"),
+		flavor("2c4g", 0, ""),
+		// Online: 4 healthy nodes total, only 1 warmed & schedulable (8 GPUs free).
+		tidalPool("tidal-online", "Online", 8, 4, 1, "h800", "2c4g"),
+		tidalPool("tidal-predrain", "PreDrain", 16, 4, 0, "h800", "2c4g"),
+		tidalPool("tidal-draining", "Draining", 8, 2, 0, "h800", "2c4g"),
+		tidalPool("tidal-offline", "Offline", 0, 0, 0, "h800", "2c4g"),
+	)
+
+	online := c.AvailabilityForPool("east", "tidal-online")
+	if len(online) != 2 {
+		t.Fatalf("tidal-online rows = %+v", online)
+	}
+	byFlavor := map[string]FlavorAvailability{}
+	for _, row := range online {
+		byFlavor[row.Flavor] = row
+		if row.AvailabilityKind != "Tidal" || row.AvailabilityState != "Online" || row.NextTransitionAt == "" {
+			t.Fatalf("missing tidal metadata on %+v", row)
+		}
+	}
+	if byFlavor["h800"].Startable != 1 || byFlavor["h800"].FreeGPU != 8 {
+		t.Fatalf("tidal-online h800 = %+v", byFlavor["h800"])
+	}
+	if byFlavor["2c4g"].Startable != 1 {
+		t.Fatalf("tidal-online 2c4g should use schedulableNodes=1 rather than healthyNodes=4, got %d", byFlavor["2c4g"].Startable)
+	}
+
+	for _, closedPool := range []string{"tidal-predrain", "tidal-draining", "tidal-offline"} {
+		rows := c.AvailabilityForPool("east", closedPool)
+		for _, r := range rows {
+			if r.FreeGPU != 0 || r.Startable != 0 {
+				t.Fatalf("%s (%s) leaked non-zero capacity: %+v", closedPool, r.AvailabilityState, r)
+			}
+		}
+	}
+}

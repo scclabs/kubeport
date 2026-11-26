@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/auth"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/order"
@@ -79,12 +80,15 @@ type MeteringPage struct {
 
 // InventoryAvailability mirrors one item in kp-apiserver's /v1/inventory response.
 type InventoryAvailability struct {
-	Pool      string `json:"pool"`
-	Flavor    string `json:"flavor"`
-	GPUs      int32  `json:"gpus"`
-	GPUType   string `json:"gpuType"`
-	FreeGPU   int32  `json:"freeGPU"`
-	Startable int32  `json:"startable"`
+	Pool              string `json:"pool"`
+	Flavor            string `json:"flavor"`
+	GPUs              int32  `json:"gpus"`
+	GPUType           string `json:"gpuType"`
+	FreeGPU           int32  `json:"freeGPU"`
+	Startable         int32  `json:"startable"`
+	AvailabilityKind  string `json:"availabilityKind,omitempty"`
+	AvailabilityState string `json:"availabilityState,omitempty"`
+	NextTransitionAt  string `json:"nextTransitionAt,omitempty"`
 }
 
 // Client talks to single-cluster kp-apiserver endpoints with delegated JWTs.
@@ -309,6 +313,28 @@ func (c *Client) ListResourcePools(ctx context.Context, cluster *store.ClusterRe
 	return resp.Items, err
 }
 
+// poolIsSellable reports whether nodes in rp may be allocated for dedicated
+// commercial orders. Reserved, Spot, explicitly opted-out, and Tidal pools
+// (unless AllowAutoAllocate is explicitly true) are excluded.
+func poolIsSellable(rp *workspacev1alpha1.ResourcePool) bool {
+	if rp == nil || len(rp.Spec.ReservedForWorkspaces) > 0 {
+		return false
+	}
+	if rp.Spec.BillingMode == wellknown.BillingSpot {
+		return false
+	}
+	if rp.Spec.Availability != nil {
+		if rp.Spec.Availability.AllowAutoAllocate != nil && !*rp.Spec.Availability.AllowAutoAllocate {
+			return false
+		}
+		if rp.Spec.Availability.Kind == workspacev1alpha1.ResourcePoolAvailabilityTidal &&
+			(rp.Spec.Availability.AllowAutoAllocate == nil || !*rp.Spec.Availability.AllowAutoAllocate) {
+			return false
+		}
+	}
+	return true
+}
+
 // CountSellableNodes estimates whole-node idle capacity on cluster for flavorName
 // by inspecting public/unreserved pools and live /v1/inventory startable counts.
 func (c *Client) CountSellableNodes(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, flavorName string) (int32, error) {
@@ -319,7 +345,7 @@ func (c *Client) CountSellableNodes(ctx context.Context, cluster *store.ClusterR
 	publicPool := map[string]bool{}
 	for i := range pools {
 		rp := &pools[i]
-		if len(rp.Spec.ReservedForWorkspaces) == 0 {
+		if poolIsSellable(rp) {
 			publicPool[rp.Name] = true
 		}
 	}

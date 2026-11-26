@@ -22,12 +22,16 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,10 +51,25 @@ import (
 // taint isolation for dedicated workspace pools.
 type ResourcePoolReconciler struct {
 	client.Client
+	// Now is injectable for deterministic tidal schedule tests.
+	Now func() time.Time
 }
 
-// condCapacity is the condition describing node inventory health.
-const condCapacity = "CapacityObserved"
+const (
+	// condCapacity is the condition describing node inventory health.
+	condCapacity = "CapacityObserved"
+	// condTidalWindow reports whether a Tidal pool is currently open for scheduling.
+	condTidalWindow = "TidalWindowOpen"
+	// condPoolDrained reports whether a Tidal pool is completely drained for node handoff.
+	condPoolDrained = "PoolDrained"
+)
+
+func (r *ResourcePoolReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
 
 // SetupWithManager registers the pool controller plus node and pod watches.
 func (r *ResourcePoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -168,21 +187,27 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if err := r.releasePoolOwnership(ctx, &pool, &base); err != nil {
 			return ctrl.Result{}, err
 		}
-		pool.Status.Phase = "Invalid"
-		pool.Status.TotalNodes = 0
-		pool.Status.HealthyNodes = 0
-		pool.Status.TotalGPU = 0
-		pool.Status.AllocatedGPU = 0
-		pool.Status.FreeGPU = 0
-		pool.Status.AllocatedNodes = nil
-		pool.Status.ObservedGeneration = pool.Generation
-		kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
-			Type:               condCapacity,
-			Status:             metav1.ConditionFalse,
-			Reason:             "SelectorRequired",
-			Message:            "nodeSelector or autoAllocate is required when reservedForWorkspaces is set",
-			ObservedGeneration: pool.Generation,
-		})
+		clearInvalidPoolStatus(&pool, "SelectorRequired", "nodeSelector or autoAllocate is required when reservedForWorkspaces is set")
+		if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
+		}
+		return ctrl.Result{}, nil
+	}
+	if kubeutil.IsTidalPool(&pool) && len(pool.Spec.NodeSelector) == 0 {
+		if err := r.releasePoolOwnership(ctx, &pool, &base); err != nil {
+			return ctrl.Result{}, err
+		}
+		clearInvalidPoolStatus(&pool, "SelectorRequired", "nodeSelector is required for Tidal ResourcePool")
+		if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
+		}
+		return ctrl.Result{}, nil
+	}
+	if kubeutil.IsTidalPool(&pool) && pool.Spec.AutoAllocate != nil && !kubeutil.PoolAllowsAutoAllocate(&pool) {
+		if err := r.releasePoolOwnership(ctx, &pool, &base); err != nil {
+			return ctrl.Result{}, err
+		}
+		clearInvalidPoolStatus(&pool, "AutoAllocateDisallowed", "autoAllocate is disallowed on Tidal ResourcePool unless availability.allowAutoAllocate is true")
 		if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
 		}
@@ -233,7 +258,63 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	eff := kubeutil.EffectivePoolSpec(&pool)
-	hasManagedTaints := len(eff.NodeSelector) > 0 && len(eff.Taints) > 0
+	isTidal := kubeutil.IsTidalPool(&pool)
+	sel := labels.SelectorFromSet(eff.NodeSelector)
+
+	var nodes corev1.NodeList
+	if err := r.List(ctx, &nodes); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list nodes: %w", err)
+	}
+
+	matchedNodes := make([]*corev1.Node, 0, len(nodes.Items))
+	matchedSet := make(map[string]bool)
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		if !sel.Matches(labels.Set(node.Labels)) {
+			continue
+		}
+		matchedNodes = append(matchedNodes, node)
+		matchedSet[node.Name] = true
+	}
+
+	var activeDrainingCount int32
+	if isTidal && len(matchedSet) > 0 {
+		cnt, err := r.countDrainingWorkloads(ctx, matchedSet)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		activeDrainingCount = cnt
+	}
+
+	eval := kubeutil.EvaluateTidalAvailability(pool.Spec.Availability, r.now(), int32(len(matchedNodes)), activeDrainingCount)
+
+	if isTidal && eval.WindowOpen {
+		for _, node := range matchedNodes {
+			if nodealloc.NodeHasTaintKey(node, wellknown.TaintTidalDraining) {
+				if err := r.stripTaintKeyFromNode(ctx, node, wellknown.TaintTidalDraining); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			if nodealloc.NodeHasTaintKey(node, wellknown.TaintNodeWarming) && nodealloc.NodeWarmingReady(node, &pool) {
+				if err := r.stripTaintKeyFromNode(ctx, node, wellknown.TaintNodeWarming); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+		}
+	}
+
+	wantTaints := append([]workspacev1alpha1.ResourcePoolTaint(nil), eff.Taints...)
+	if isTidal && (eval.State == workspacev1alpha1.ResourcePoolAvailabilityStatePreDrain ||
+		eval.State == workspacev1alpha1.ResourcePoolAvailabilityStateDraining ||
+		eval.State == workspacev1alpha1.ResourcePoolAvailabilityStateDrained) {
+		wantTaints = append(wantTaints, workspacev1alpha1.ResourcePoolTaint{
+			Key:    wellknown.TaintTidalDraining,
+			Value:  pool.Name,
+			Effect: string(corev1.TaintEffectNoSchedule),
+		})
+	}
+
+	hasManagedTaints := len(eff.NodeSelector) > 0 && (len(wantTaints) > 0 || isTidal)
 	if hasManagedTaints && kubeutil.AddFinalizer(&pool, wellknown.FinalizerResourcePool) {
 		if err := r.Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add resourcepool finalizer: %w", err)
@@ -241,14 +322,8 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		base = pool.DeepCopy()
 	}
 
-	var nodes corev1.NodeList
-	if err := r.List(ctx, &nodes); err != nil {
-		return ctrl.Result{}, fmt.Errorf("list nodes: %w", err)
-	}
-	sel := labels.SelectorFromSet(eff.NodeSelector)
-
 	if len(eff.NodeSelector) > 0 {
-		if err := r.syncNodeTaintsAndLabels(ctx, &pool, eff.Taints, sel, nodes.Items); err != nil {
+		if err := r.syncNodeTaintsAndLabels(ctx, &pool, wantTaints, sel, nodes.Items); err != nil {
 			return ctrl.Result{}, err
 		}
 	} else if kubeutil.HasFinalizer(&pool, wellknown.FinalizerResourcePool) {
@@ -257,14 +332,9 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	var total, healthy, totalGPU, schedulableGPU, allocated int32
-	matchedNodes := make([]*corev1.Node, 0, len(nodes.Items))
-	for i := range nodes.Items {
-		node := &nodes.Items[i]
-		if !sel.Matches(labels.Set(node.Labels)) {
-			continue
-		}
-		matchedNodes = append(matchedNodes, node)
+	var total, healthy, totalGPU, schedulableNodes, schedulableGPU, schedulableFreeGPU, allocated int32
+	var hasWarmingNodes bool
+	for _, node := range matchedNodes {
 		total++
 		ready := nodealloc.NodeReady(node)
 		if ready {
@@ -274,9 +344,16 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		totalGPU += gpu
 		nodeAllocated := allocatedGPUOnNode(ctx, r.Client, node)
 		allocated += nodeAllocated
-		if ready && !node.Spec.Unschedulable {
+		warming := nodealloc.NodeHasTaintKey(node, wellknown.TaintNodeWarming)
+		draining := nodealloc.NodeHasTaintKey(node, wellknown.TaintTidalDraining)
+		if warming {
+			hasWarmingNodes = true
+		}
+		if ready && !node.Spec.Unschedulable && !warming && !draining {
+			schedulableNodes++
+			schedulableGPU += gpu
 			if avail := gpu - nodeAllocated; avail > 0 {
-				schedulableGPU += avail
+				schedulableFreeGPU += avail
 			}
 		}
 	}
@@ -290,8 +367,13 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	free := schedulableGPU
+	free := schedulableFreeGPU
 	if free < 0 {
+		free = 0
+	}
+	if isTidal && !eval.WindowOpen {
+		schedulableNodes = 0
+		schedulableGPU = 0
 		free = 0
 	}
 	pool.Status.TotalNodes = total
@@ -300,14 +382,20 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	pool.Status.AllocatedGPU = allocated
 	pool.Status.FreeGPU = free
 	pool.Status.AllocatedNodes = allocatedNames
+	pool.Status.SchedulableNodes = schedulableNodes
+	pool.Status.SchedulableGPU = schedulableGPU
+	pool.Status.DrainingWorkloads = activeDrainingCount
 	pool.Status.ObservedGeneration = pool.Generation
 
 	var capErr *nodealloc.CapacityError
-	if errors.As(allocErr, &capErr) {
+	switch {
+	case errors.As(allocErr, &capErr):
 		pool.Status.Phase = wellknown.PhasePending
 		if total > 0 {
 			pool.Status.Phase = "Degraded"
 		}
+		pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOnline
+		pool.Status.NextTransitionAt = nil
 		kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
 			Type:               condCapacity,
 			Status:             metav1.ConditionFalse,
@@ -315,7 +403,90 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			Message:            allocErr.Error(),
 			ObservedGeneration: pool.Generation,
 		})
-	} else {
+	case isTidal:
+		pool.Status.AvailabilityState = eval.State
+		if eval.NextTransitionAt != nil {
+			nt := metav1.NewTime(*eval.NextTransitionAt)
+			pool.Status.NextTransitionAt = &nt
+		} else {
+			pool.Status.NextTransitionAt = nil
+		}
+		switch eval.State {
+		case workspacev1alpha1.ResourcePoolAvailabilityStateOnline:
+			pool.Status.Phase = wellknown.PhaseRunning
+			if healthy < total || schedulableNodes == 0 {
+				pool.Status.Phase = "Degraded"
+			}
+			kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+				Type:               condCapacity,
+				Status:             metav1.ConditionTrue,
+				Reason:             "Observed",
+				Message:            fmt.Sprintf("%d nodes (%d schedulable), %d GPUs (%d free)", total, schedulableNodes, totalGPU, free),
+				ObservedGeneration: pool.Generation,
+			})
+		case workspacev1alpha1.ResourcePoolAvailabilityStatePreDrain, workspacev1alpha1.ResourcePoolAvailabilityStateDraining:
+			pool.Status.Phase = wellknown.PhaseDraining
+			kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+				Type:               condCapacity,
+				Status:             metav1.ConditionTrue,
+				Reason:             "TidalDraining",
+				Message:            eval.Message,
+				ObservedGeneration: pool.Generation,
+			})
+		case workspacev1alpha1.ResourcePoolAvailabilityStateDrained:
+			pool.Status.Phase = wellknown.PhaseDraining
+			kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+				Type:               condCapacity,
+				Status:             metav1.ConditionTrue,
+				Reason:             "PoolDrained",
+				Message:            eval.Message,
+				ObservedGeneration: pool.Generation,
+			})
+		default:
+			pool.Status.Phase = wellknown.PhaseOffline
+			kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+				Type:               condCapacity,
+				Status:             metav1.ConditionTrue,
+				Reason:             "TidalOffline",
+				Message:            eval.Message,
+				ObservedGeneration: pool.Generation,
+			})
+		}
+
+		winStatus := metav1.ConditionFalse
+		if eval.WindowOpen {
+			winStatus = metav1.ConditionTrue
+		}
+		kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+			Type:               condTidalWindow,
+			Status:             winStatus,
+			Reason:             eval.Reason,
+			Message:            eval.Message,
+			ObservedGeneration: pool.Generation,
+		})
+
+		drainedReady := eval.Drained && !eval.WindowOpen
+		drainedStatus := metav1.ConditionFalse
+		drainedReason := "WorkloadsActive"
+		switch {
+		case drainedReady:
+			drainedStatus = metav1.ConditionTrue
+			drainedReason = "Drained"
+		case eval.WindowOpen:
+			drainedReason = "WindowOpen"
+		}
+		kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+			Type:               condPoolDrained,
+			Status:             drainedStatus,
+			Reason:             drainedReason,
+			Message:            eval.Message,
+			ObservedGeneration: pool.Generation,
+		})
+	default:
+		pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOnline
+		pool.Status.NextTransitionAt = nil
+		kubeutil.RemoveCondition(&pool.Status.Conditions, condTidalWindow)
+		kubeutil.RemoveCondition(&pool.Status.Conditions, condPoolDrained)
 		pool.Status.Phase = wellknown.PhaseRunning
 		if healthy < total {
 			pool.Status.Phase = "Degraded"
@@ -340,6 +511,11 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		kubeutil.RemoveFinalizer(&pool, wellknown.FinalizerResourcePool)
 		if err := r.Patch(ctx, &pool, client.MergeFrom(metaBase)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("remove resourcepool finalizer: %w", err)
+		}
+	}
+	if isTidal {
+		if requeue := tidalRequeueInterval(eval, r.now(), hasWarmingNodes); requeue > 0 {
+			return ctrl.Result{RequeueAfter: requeue}, nil
 		}
 	}
 	return ctrl.Result{}, nil
@@ -753,27 +929,151 @@ func sameTaint(a corev1.Taint, b workspacev1alpha1.ResourcePoolTaint) bool {
 func allocatedGPUOnNode(ctx context.Context, c client.Client, node *corev1.Node) int32 {
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods, client.MatchingFields{"spec.nodeName": node.Name}); err != nil {
-		return 0
+		if listErr := c.List(ctx, &pods); listErr != nil {
+			return 0
+		}
 	}
-	key := corev1.ResourceName(kubeutil.ResourceNVIDIA)
 	var sum int32
 	for i := range pods.Items {
 		p := &pods.Items[i]
+		if p.Spec.NodeName != node.Name {
+			continue
+		}
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		var podReq int32
-		for j := range p.Spec.Containers {
-			q := p.Spec.Containers[j].Resources.Requests[key]
-			podReq += int32(q.Value())
-		}
-		for j := range p.Spec.InitContainers {
-			q := p.Spec.InitContainers[j].Resources.Requests[key]
-			if v := int32(q.Value()); v > podReq {
-				podReq = v
-			}
-		}
-		sum += podReq
+		sum += podGPURequests(p)
 	}
 	return sum
+}
+
+func podGPURequests(p *corev1.Pod) int32 {
+	key := corev1.ResourceName(kubeutil.ResourceNVIDIA)
+	var podReq int32
+	for j := range p.Spec.Containers {
+		q := p.Spec.Containers[j].Resources.Requests[key]
+		podReq += int32(q.Value())
+	}
+	for j := range p.Spec.InitContainers {
+		q := p.Spec.InitContainers[j].Resources.Requests[key]
+		if v := int32(q.Value()); v > podReq {
+			podReq = v
+		}
+	}
+	return podReq
+}
+
+func (r *ResourcePoolReconciler) countDrainingWorkloads(ctx context.Context, matchedNodes map[string]bool) (int32, error) {
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods); err != nil {
+		return 0, fmt.Errorf("list pods for tidal drain check: %w", err)
+	}
+	var count int32
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Spec.NodeName == "" || !matchedNodes[p.Spec.NodeName] {
+			continue
+		}
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if p.Labels[wellknown.LabelWorkloadKind] != "" ||
+			p.Labels[wellknown.LabelWorkspace] != "" ||
+			podGPURequests(p) > 0 {
+			count++
+		}
+	}
+	if r.Scheme() != nil && r.Scheme().Recognizes(storagev1.SchemeGroupVersion.WithKind("VolumeAttachment")) {
+		var vas storagev1.VolumeAttachmentList
+		err := r.List(ctx, &vas)
+		if err == nil {
+			for i := range vas.Items {
+				va := &vas.Items[i]
+				if va.Status.Attached && matchedNodes[va.Spec.NodeName] {
+					count++
+				}
+			}
+		} else if !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+			return 0, fmt.Errorf("list volumeattachments for tidal drain check: %w", err)
+		}
+	}
+	return count, nil
+}
+
+func (r *ResourcePoolReconciler) stripTaintKeyFromNode(ctx context.Context, node *corev1.Node, key string) error {
+	if !nodealloc.NodeHasTaintKey(node, key) {
+		return nil
+	}
+	orig := node.DeepCopy()
+	kept := make([]corev1.Taint, 0, len(node.Spec.Taints))
+	for _, t := range node.Spec.Taints {
+		if t.Key == key {
+			continue
+		}
+		kept = append(kept, t)
+	}
+	node.Spec.Taints = kept
+	if !equality.Semantic.DeepEqual(orig, node) {
+		if err := r.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
+			return fmt.Errorf("strip taint %s from node %s: %w", key, node.Name, err)
+		}
+	}
+	return nil
+}
+
+func clearInvalidPoolStatus(pool *workspacev1alpha1.ResourcePool, reason, msg string) {
+	pool.Status.Phase = "Invalid"
+	pool.Status.TotalNodes = 0
+	pool.Status.HealthyNodes = 0
+	pool.Status.TotalGPU = 0
+	pool.Status.AllocatedGPU = 0
+	pool.Status.FreeGPU = 0
+	pool.Status.AllocatedNodes = nil
+	pool.Status.SchedulableNodes = 0
+	pool.Status.SchedulableGPU = 0
+	pool.Status.DrainingWorkloads = 0
+	pool.Status.NextTransitionAt = nil
+	if kubeutil.IsTidalPool(pool) {
+		pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOffline
+	}
+	pool.Status.ObservedGeneration = pool.Generation
+	kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
+		Type:               condCapacity,
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		Message:            msg,
+		ObservedGeneration: pool.Generation,
+	})
+}
+
+func tidalRequeueInterval(eval kubeutil.TidalEvaluation, now time.Time, hasWarmingNodes bool) time.Duration {
+	if eval.State == workspacev1alpha1.ResourcePoolAvailabilityStateDraining {
+		return 5 * time.Second
+	}
+	var best time.Duration
+	consider := func(d time.Duration) {
+		if d <= 0 {
+			return
+		}
+		if best == 0 || d < best {
+			best = d
+		}
+	}
+	if eval.State == workspacev1alpha1.ResourcePoolAvailabilityStatePreDrain {
+		consider(10 * time.Second)
+	}
+	if hasWarmingNodes && eval.WindowOpen {
+		consider(10 * time.Second)
+	}
+	if eval.NextTransitionAt != nil {
+		until := eval.NextTransitionAt.Sub(now)
+		if until < time.Second {
+			until = time.Second
+		}
+		if until > 30*time.Second {
+			until = 30 * time.Second
+		}
+		consider(until)
+	}
+	return best
 }

@@ -80,6 +80,17 @@ type RLJobSpec struct {
 	// spot billing attribution.
 	// +optional
 	Preemptible bool `json:"preemptible,omitempty"`
+	// Queue is the optional Kueue LocalQueue absorbing this RL job's quota.
+	// +optional
+	Queue string `json:"queue,omitempty"`
+	// MaxRetries restarts the job after non-preemption failures (0 = no automatic failure retry).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxRetries int32 `json:"maxRetries,omitempty"`
+	// TerminationGracePeriodSeconds overrides the graceful shutdown window on role pods.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
 }
 
 // RLRolloutRoleSpec is the inference generation pool.
@@ -149,9 +160,21 @@ type RLTrainerRoleSpec struct {
 
 // RLJobStatus tracks the synchronized role lifecycle.
 type RLJobStatus struct {
-	// Phase is Pending | Running | Succeeded | Failed | Suspended.
+	// Phase is Pending | Running | Succeeded | Failed | Paused | Suspended.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// PreemptionCount tracks quota-preemption restarts separately from failure retries.
+	// +optional
+	PreemptionCount int32 `json:"preemptionCount,omitempty"`
+	// TidalPauseCount tracks graceful day-night tidal pool pause cycles separately from failure retries.
+	// +optional
+	TidalPauseCount int32 `json:"tidalPauseCount,omitempty"`
+	// ActiveRunningSeconds accumulates active Running time across tidal pauses for MaxRuntimeSeconds.
+	// +optional
+	ActiveRunningSeconds int64 `json:"activeRunningSeconds,omitempty"`
+	// ActiveWindowStart marks the start of the current uninterrupted Running window.
+	// +optional
+	ActiveWindowStart *metav1.Time `json:"activeWindowStart,omitempty"`
 	// Step is the current optimization step.
 	// +optional
 	Step int64 `json:"step,omitempty"`

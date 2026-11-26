@@ -144,6 +144,13 @@ spec:
               suspend:
                 description: Suspend pauses the job's pods while keeping queue position.
                 type: boolean
+              terminationGracePeriodSeconds:
+                description: |-
+                  TerminationGracePeriodSeconds overrides the worker pod graceful shutdown
+                  window (defaults to the tidal pool's gracePeriodSeconds when on a Tidal pool).
+                format: int64
+                minimum: 0
+                type: integer
               volumes:
                 description: Volumes mounts shared volumes, datasets and model versions.
                 items:
@@ -199,6 +206,16 @@ spec:
           status:
             description: TrainJobStatus is the job lifecycle and runtime position.
             properties:
+              activeRunningSeconds:
+                description: ActiveRunningSeconds accumulates active Running time
+                  across tidal pauses for MaxRuntimeSeconds.
+                format: int64
+                type: integer
+              activeWindowStart:
+                description: ActiveWindowStart marks the start of the current uninterrupted
+                  Running window.
+                format: date-time
+                type: string
               activeWorkers:
                 description: ActiveWorkers is the number of workers currently running.
                 format: int32
@@ -319,6 +336,11 @@ spec:
               phase:
                 description: Phase is Pending | Running | Succeeded | Failed | Paused.
                 type: string
+              preemptionCount:
+                description: PreemptionCount tracks quota-preemption restarts separately
+                  from failure retries.
+                format: int32
+                type: integer
               startTime:
                 description: StartTime / CompletionTime bound the run.
                 format: date-time
@@ -330,6 +352,11 @@ spec:
                 items:
                   type: string
                 type: array
+              tidalPauseCount:
+                description: TidalPauseCount tracks graceful day-night tidal pool
+                  pause cycles separately from failure retries.
+                format: int32
+                type: integer
               workers:
                 description: Workers is the number of workers that reached Ready.
                 format: int32

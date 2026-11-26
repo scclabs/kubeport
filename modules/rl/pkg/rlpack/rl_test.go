@@ -23,6 +23,7 @@ import (
 	rlv1alpha1 "github.com/scclabs/kubeport/apis/rl/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
 func testJob() *rlv1alpha1.RLJob {
@@ -232,5 +233,52 @@ func TestPreemptibleRLJobSetsSpotPriorityAndBillingMode(t *testing.T) {
 		if pod.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
 			t.Fatalf("%s billing-mode = %q, want %q", name, pod.Labels[wellknown.LabelBillingMode], wellknown.BillingSpot)
 		}
+	}
+}
+
+func TestRLPodsPropagateQueueAndTidalGracePeriod(t *testing.T) {
+	job := testJob()
+	job.Spec.Queue = "q-rl"
+	tidalPool := &workspacev1alpha1.ResourcePoolSpec{
+		BillingMode: wellknown.BillingElastic,
+		Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+			Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+		},
+	}
+
+	rollout, err := RolloutPodWithPool(job, tidalPool, testFlavor(false), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trainer, err := TrainerPodWithPool(job, tidalPool, testFlavor(false), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, pod := range map[string]*corev1.Pod{"rollout": rollout, "trainer": trainer} {
+		if pod.Labels[wellknown.LabelQueue] != "q-rl" || pod.Labels[wellknown.LabelKueueQueueName] != "q-rl" {
+			t.Fatalf("%s queue labels missing: %+v", name, pod.Labels)
+		}
+		if pod.Spec.PriorityClassName != wellknown.PriorityTrain {
+			t.Fatalf("%s PriorityClassName = %q, want %q", name, pod.Spec.PriorityClassName, wellknown.PriorityTrain)
+		}
+		if pod.Spec.TerminationGracePeriodSeconds == nil || *pod.Spec.TerminationGracePeriodSeconds != kubeutil.DefaultTidalGracePeriodSeconds {
+			t.Fatalf("%s TerminationGracePeriodSeconds = %v, want %d", name, pod.Spec.TerminationGracePeriodSeconds, kubeutil.DefaultTidalGracePeriodSeconds)
+		}
+		if envOf(pod)["KP_PREEMPTION_GRACE_SECONDS"] != "900" {
+			t.Fatalf("%s KP_PREEMPTION_GRACE_SECONDS = %q, want 900", name, envOf(pod)["KP_PREEMPTION_GRACE_SECONDS"])
+		}
+	}
+
+	explicit := int64(240)
+	job.Spec.TerminationGracePeriodSeconds = &explicit
+	trainerOverride, err := TrainerPodWithPool(job, tidalPool, testFlavor(false), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trainerOverride.Spec.TerminationGracePeriodSeconds == nil || *trainerOverride.Spec.TerminationGracePeriodSeconds != 240 {
+		t.Fatalf("override grace = %v, want 240", trainerOverride.Spec.TerminationGracePeriodSeconds)
+	}
+	if envOf(trainerOverride)["KP_PREEMPTION_GRACE_SECONDS"] != "240" {
+		t.Fatalf("override KP_PREEMPTION_GRACE_SECONDS = %q, want 240", envOf(trainerOverride)["KP_PREEMPTION_GRACE_SECONDS"])
 	}
 }

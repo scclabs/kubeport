@@ -25,6 +25,7 @@ import (
 	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
 func testJob() *trainv1alpha1.TrainJob {
@@ -447,5 +448,67 @@ func TestBenchmarkLauncherResolvesNamedPatterns(t *testing.T) {
 	}
 	if strings.Join(small, " ") == strings.Join(large, " ") {
 		t.Fatal("llama-pretrain launcher ignores the ladder step's worker count")
+	}
+}
+
+func TestTidalWorkerPreservesAlwaysOnPriorityAndDefaultGrace(t *testing.T) {
+	tidalPool := &workspacev1alpha1.ResourcePoolSpec{
+		BillingMode: wellknown.BillingElastic,
+		Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+			Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+		},
+	}
+
+	job := testJob()
+	job.Spec.Preemptible = false
+	pod := WorkerWithPool(job, tidalPool, testFlavor(), 0)
+	if pod.Spec.PriorityClassName != wellknown.PriorityTrain {
+		t.Fatalf("tidal non-preemptible PriorityClassName = %q, want %q", pod.Spec.PriorityClassName, wellknown.PriorityTrain)
+	}
+	if pod.Labels[wellknown.LabelBillingMode] != wellknown.BillingElastic {
+		t.Fatalf("tidal billing-mode = %q, want %q", pod.Labels[wellknown.LabelBillingMode], wellknown.BillingElastic)
+	}
+	if pod.Spec.TerminationGracePeriodSeconds == nil || *pod.Spec.TerminationGracePeriodSeconds != kubeutil.DefaultTidalGracePeriodSeconds {
+		t.Fatalf("TerminationGracePeriodSeconds = %v, want %d", pod.Spec.TerminationGracePeriodSeconds, kubeutil.DefaultTidalGracePeriodSeconds)
+	}
+	var graceEnv string
+	for _, e := range pod.Spec.Containers[0].Env {
+		if e.Name == "KP_PREEMPTION_GRACE_SECONDS" {
+			graceEnv = e.Value
+		}
+	}
+	if graceEnv != "900" {
+		t.Fatalf("KP_PREEMPTION_GRACE_SECONDS = %q, want 900", graceEnv)
+	}
+
+	// Explicit grace override applies and updates env var.
+	explicitGrace := int64(300)
+	job.Spec.TerminationGracePeriodSeconds = &explicitGrace
+	podOverride := WorkerWithPool(job, tidalPool, testFlavor(), 0)
+	if podOverride.Spec.TerminationGracePeriodSeconds == nil || *podOverride.Spec.TerminationGracePeriodSeconds != 300 {
+		t.Fatalf("override TerminationGracePeriodSeconds = %v, want 300", podOverride.Spec.TerminationGracePeriodSeconds)
+	}
+	graceEnv = ""
+	for _, e := range podOverride.Spec.Containers[0].Env {
+		if e.Name == "KP_PREEMPTION_GRACE_SECONDS" {
+			graceEnv = e.Value
+		}
+	}
+	if graceEnv != "300" {
+		t.Fatalf("override KP_PREEMPTION_GRACE_SECONDS = %q, want 300", graceEnv)
+	}
+
+	// Preemptible (Spot) job inside a Tidal pool still gets spot priority & keeps default tidal grace.
+	jobSpot := testJob()
+	jobSpot.Spec.Preemptible = true
+	podSpot := WorkerWithPool(jobSpot, tidalPool, testFlavor(), 0)
+	if podSpot.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+		t.Fatalf("spot-in-tidal PriorityClassName = %q, want %q", podSpot.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
+	}
+	if podSpot.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
+		t.Fatalf("spot-in-tidal billing-mode = %q, want %q", podSpot.Labels[wellknown.LabelBillingMode], wellknown.BillingSpot)
+	}
+	if podSpot.Spec.TerminationGracePeriodSeconds == nil || *podSpot.Spec.TerminationGracePeriodSeconds != kubeutil.DefaultTidalGracePeriodSeconds {
+		t.Fatalf("spot-in-tidal grace = %v, want %d", podSpot.Spec.TerminationGracePeriodSeconds, kubeutil.DefaultTidalGracePeriodSeconds)
 	}
 }

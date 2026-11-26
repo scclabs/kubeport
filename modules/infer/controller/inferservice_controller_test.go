@@ -570,3 +570,120 @@ func TestInferAutoscalerLLMRoutingModelObjectMountIsolationAndDisagg(t *testing.
 		t.Fatalf("expected decode pod: %v", err)
 	}
 }
+
+func TestInferServiceTidalPoolAccessAndScaleDown(t *testing.T) {
+	scheme := testScheme(t)
+	ctx := context.Background()
+	mapper := meta.NewDefaultRESTMapper(nil)
+
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-infer"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			BillingMode: wellknown.BillingElastic,
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+			},
+		},
+		Status: workspacev1alpha1.ResourcePoolStatus{
+			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateOnline,
+		},
+	}
+
+	// 1. Non-preemptible InferService on Tidal pool must be rejected (ResourcePoolDenied).
+	strictSvc := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "strict-infer", Namespace: "acme", UID: types.UID("uid-strict"), Generation: 1},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:    "acme",
+			Image:        "vllm:0.7",
+			ResourcePool: "tidal-infer",
+			InstanceType: "1xh800",
+			Replicas:     1,
+		},
+	}
+
+	// 2. AllowPreemptible=true InferService on Online Tidal pool reconciles normally and scales to 0 on PreDrain/Draining.
+	spotSvc := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-svc", Namespace: "acme", UID: types.UID("uid-tidal-svc"), Generation: 1},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:        "acme",
+			Image:            "vllm:0.7",
+			ResourcePool:     "tidal-infer",
+			InstanceType:     "1xh800",
+			Replicas:         1,
+			AllowPreemptible: true,
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).
+		WithObjects(ws, it, pool, strictSvc, spotSvc).
+		WithStatusSubresource(pool, strictSvc, spotSvc, &corev1.Pod{}).Build()
+	r := &InferServiceReconciler{Client: c, RESTMapper: mapper}
+
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(strictSvc)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotStrict inferv1alpha1.InferService
+	_ = c.Get(ctx, client.ObjectKeyFromObject(strictSvc), &gotStrict)
+	if gotStrict.Status.Phase != wellknown.PhasePending || len(gotStrict.Status.Conditions) == 0 ||
+		gotStrict.Status.Conditions[0].Reason != "ResourcePoolDenied" {
+		t.Fatalf("strict InferService on tidal pool should be denied, got status=%+v", gotStrict.Status)
+	}
+
+	reqSpot := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(spotSvc)}
+	if _, err := r.Reconcile(ctx, reqSpot); err != nil {
+		t.Fatal(err)
+	}
+	var gotSpot inferv1alpha1.InferService
+	_ = c.Get(ctx, client.ObjectKeyFromObject(spotSvc), &gotSpot)
+	if gotSpot.Status.ScaledDown {
+		t.Fatalf("Online tidal pool should not scale down InferService: %+v", gotSpot.Status)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "tidal-svc-0"}, &corev1.Pod{}); err != nil {
+		t.Fatalf("expected tidal InferService replica pod: %v", err)
+	}
+
+	// Flip pool to PreDrain -> scales down to 0, deletes replica pod, sets DiagTidalReclaimed.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(pool), pool); err != nil {
+		t.Fatal(err)
+	}
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStatePreDrain
+	if err := c.Status().Update(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, reqSpot); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(spotSvc), &gotSpot)
+	if !gotSpot.Status.ScaledDown || gotSpot.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagTidalReclaimed {
+		t.Fatalf("PreDrain should scale down + annotate DiagTidalReclaimed, got status=%+v annotations=%+v", gotSpot.Status, gotSpot.Annotations)
+	}
+	var pods corev1.PodList
+	_ = c.List(ctx, &pods, client.InNamespace("acme"), client.MatchingLabels{wellknown.LabelInferService: "tidal-svc"})
+	if len(pods.Items) != 0 {
+		t.Fatalf("expected 0 pods during PreDrain scale-down, got %d", len(pods.Items))
+	}
+
+	// Return pool to Online -> clears DiagTidalReclaimed and restores replica pod.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(pool), pool); err != nil {
+		t.Fatal(err)
+	}
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOnline
+	if err := c.Status().Update(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, reqSpot); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(spotSvc), &gotSpot)
+	if gotSpot.Status.ScaledDown || gotSpot.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+		t.Fatalf("Online return should clear scaleDown and DiagTidalReclaimed, got status=%+v annotations=%+v", gotSpot.Status, gotSpot.Annotations)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "tidal-svc-0"}, &corev1.Pod{}); err != nil {
+		t.Fatalf("expected tidal InferService replica pod restored on Online: %v", err)
+	}
+}

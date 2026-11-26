@@ -258,3 +258,161 @@ func TestRLJobLifecycleCompletionSuspendResumeAndReportErrorRequeue(t *testing.T
 		t.Fatalf("failed RLJob must release SandboxClaim, got err=%v", err)
 	}
 }
+
+func TestRLJobTidalDrainClaimReleaseAndPreemptionRestart(t *testing.T) {
+	scheme := testScheme(t)
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "a100"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-rl"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			BillingMode: wellknown.BillingElastic,
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+			},
+		},
+		Status: workspacev1alpha1.ResourcePoolStatus{
+			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateOnline,
+		},
+	}
+	job := &rlv1alpha1.RLJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "grpo-tidal",
+			Namespace:  "acme",
+			UID:        types.UID("uid-grpo-tidal"),
+			Finalizers: []string{wellknown.FinalizerRL},
+		},
+		Spec: rlv1alpha1.RLJobSpec{
+			Workspace: "acme", Framework: rlv1alpha1.FrameworkVerl, Algorithm: rlv1alpha1.AlgorithmGRPO,
+			Queue:             "q-rl",
+			MaxRuntimeSeconds: 7200,
+			Rollout:           rlv1alpha1.RLRolloutRoleSpec{Image: "vllm:latest", InstanceType: "a100", ResourcePool: "tidal-rl", Replicas: 1},
+			Trainer:           rlv1alpha1.RLTrainerRoleSpec{Image: "verl:latest", InstanceType: "a100", ResourcePool: "tidal-rl", Nodes: 1},
+			Environment:       &rlv1alpha1.RLEnvRoleSpec{SandboxPool: "eval"},
+		},
+	}
+
+	now := time.Date(2026, 11, 26, 21, 0, 0, 0, time.UTC)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, it, pool, job).
+		WithStatusSubresource(pool, job, &sandboxv1alpha1.SandboxClaim{}, &corev1.Pod{}).Build()
+	r := &RLJobReconciler{Client: c, Now: func() time.Time { return now }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}
+
+	// 1. Online window creates rollout pod, trainer pod (with 900s grace & queue labels), and SandboxClaim.
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	var claim sandboxv1alpha1.SandboxClaim
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.EnvClaimName(job)}, &claim); err != nil {
+		t.Fatalf("expected SandboxClaim created: %v", err)
+	}
+	claim.Status.Phase = "Bound"
+	if err := c.Status().Update(context.Background(), &claim); err != nil {
+		t.Fatalf("update claim status: %v", err)
+	}
+
+	var rolloutPod, trainerPod corev1.Pod
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.RolloutPodName(job, 0)}, &rolloutPod); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.TrainerPodName(job, 0)}, &trainerPod); err != nil {
+		t.Fatal(err)
+	}
+	if trainerPod.Spec.TerminationGracePeriodSeconds == nil || *trainerPod.Spec.TerminationGracePeriodSeconds != 900 {
+		t.Fatalf("tidal trainer grace = %v, want 900", trainerPod.Spec.TerminationGracePeriodSeconds)
+	}
+	for _, p := range []*corev1.Pod{&rolloutPod, &trainerPod} {
+		p.Status.Phase = corev1.PodRunning
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		if err := c.Status().Update(context.Background(), p); err != nil {
+			t.Fatalf("update pod %s status: %v", p.Name, err)
+		}
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Pool enters Draining 1h later -> tears down pods + releases SandboxClaim, pauses cleanly.
+	now = now.Add(time.Hour)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pool), pool); err != nil {
+		t.Fatal(err)
+	}
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateDraining
+	if err := c.Status().Update(context.Background(), pool); err != nil {
+		t.Fatalf("update pool Draining: %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	var got rlv1alpha1.RLJob
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(job), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhasePaused ||
+		got.Status.TidalPauseCount != 1 ||
+		got.Status.ActiveRunningSeconds != 3600 ||
+		got.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagTidalReclaimed {
+		t.Fatalf("after tidal drain got status=%+v annotations=%+v", got.Status, got.Annotations)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.EnvClaimName(job)}, &claim); !apierrors.IsNotFound(err) {
+		t.Fatalf("tidal drain must release SandboxClaim, err=%v", err)
+	}
+
+	// 3. Re-reconcile during Offline must not double-count pause, then Online 13h later auto-resumes.
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pool), pool); err != nil {
+		t.Fatal(err)
+	}
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOffline
+	if err := c.Status().Update(context.Background(), pool); err != nil {
+		t.Fatalf("update pool Offline: %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(job), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.TidalPauseCount != 1 {
+		t.Fatalf("offline double-counted TidalPauseCount=%d", got.Status.TidalPauseCount)
+	}
+
+	now = now.Add(13 * time.Hour)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pool), pool); err != nil {
+		t.Fatal(err)
+	}
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOnline
+	if err := c.Status().Update(context.Background(), pool); err != nil {
+		t.Fatalf("update pool Online: %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(job), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+		t.Fatal("DiagTidalReclaimed must clear when tidal window returns Online")
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "acme", Name: rlpack.TrainerPodName(job, 0)}, &trainerPod); err != nil {
+		t.Fatalf("trainer pod not recreated on tidal resume: %v", err)
+	}
+
+	// 4. Quota preemption of trainer pod with MaxRetries=0 restarts cleanly via PreemptionCount.
+	trainerPod.Status.Phase = corev1.PodFailed
+	trainerPod.Status.Reason = "Preempting"
+	if err := c.Status().Update(context.Background(), &trainerPod); err != nil {
+		t.Fatalf("update trainerPod Preempting: %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(job), &got)
+	if got.Status.Phase != wellknown.PhasePending ||
+		got.Status.PreemptionCount != 1 ||
+		got.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagQuotaPreempted {
+		t.Fatalf("preemption restart failed: status=%+v annotations=%+v", got.Status, got.Annotations)
+	}
+}

@@ -55,8 +55,18 @@ const (
 	LabelNodePool = "kubeport.scclabs.dev/pool"
 	// LabelAutoPool marks a physical Node grouped into an auto-managed homogeneous elastic ResourcePool.
 	LabelAutoPool = "kubeport.scclabs.dev/auto-pool"
+	// LabelNodeLifecycle classifies physical node availability (e.g. "tidal").
+	LabelNodeLifecycle = "kubeport.scclabs.dev/node-lifecycle"
+	// NodeLifecycleTidal marks nodes managed by a day-night tidal ResourcePool.
+	NodeLifecycleTidal = "tidal"
 	// TaintDedicatedPool is the node taint key enforced on workspace-dedicated ResourcePools.
 	TaintDedicatedPool = "workspace.scclabs.dev/dedicated"
+	// TaintTidalPool is the node taint key isolating tidal ResourcePool nodes from non-tidal workloads.
+	TaintTidalPool = "workspace.scclabs.dev/tidal"
+	// TaintTidalDraining marks tidal nodes entering PreDrain/Draining to block new scheduling.
+	TaintTidalDraining = "workspace.scclabs.dev/tidal-draining"
+	// TaintNodeWarming holds newly returned tidal nodes until readiness and hardware probes pass.
+	TaintNodeWarming = "kubeport.scclabs.dev/node-warming"
 	// LabelQueue selects the target queue inside a resource pool.
 	LabelQueue = "workspace.scclabs.dev/queue"
 	// LabelInstanceType records the selected compute instance type.
@@ -205,6 +215,7 @@ const (
 	DiagNCCLTimeout                = "NCCL_TIMEOUT"
 	DiagRDMADeviceError            = "RDMA_DEVICE_ERROR"
 	DiagQuotaPreempted             = "QUOTA_PREEMPTED"
+	DiagTidalReclaimed             = "TIDAL_RECLAIMED"
 	DiagNodeGPUFault               = "NODE_GPU_HARDWARE_FAULT"
 	DiagWorkspaceSuspended         = "WORKSPACE_SUSPENDED"
 	DiagLiveCommitRequiresSnapshot = "LIVE_COMMIT_REQUIRES_SNAPSHOT"
@@ -321,4 +332,6 @@ const (
 	PhaseSucceeded Phase = "Succeeded"
 	PhaseFailed    Phase = "Failed"
 	PhaseDeleting  Phase = "Deleting"
+	PhaseDraining  Phase = "Draining"
+	PhaseOffline   Phase = "Offline"
 )

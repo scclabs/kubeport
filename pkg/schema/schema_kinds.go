@@ -311,6 +311,7 @@ var moreCatalog = map[string]SchemaEntry{
 			"reservedForWorkspaces": {Type: "[]string"},
 			"rdmaEnabled":           {Type: "boolean"},
 			"autoAllocate":          {Type: "object", Note: "{instanceType, nodeCount}: claim idle whole nodes matching flavor"},
+			"availability":          {Type: "object", Note: "{kind (AlwaysOn|Tidal), desiredState, timezone, onlineCron, drainStartCron, offlineCron, preDrainSeconds, gracePeriodSeconds, allowAutoAllocate, allowedWorkloads}"},
 		},
 	},
 	"queue": {
@@ -323,6 +324,8 @@ var moreCatalog = map[string]SchemaEntry{
 			"borrowLimit":      {Type: "integer"},
 			"priorityClass":    {Type: "string"},
 			"preemptionPolicy": {Type: "string", Enum: []string{"Never", "LowerPriority", "LowerOrEqualPriority"}},
+			"quotaMode":        {Type: "string", Enum: []string{"Static", "DynamicPool"}, Note: "DynamicPool tracks the backing ResourcePool's live schedulableGPU"},
+			"fallbackPools":    {Type: "[]string", Note: "ordered secondary ResourcePools for multi-flavor overflow scheduling"},
 		},
 	},
 	"sandbox": {

@@ -285,3 +285,56 @@ func TestInstanceTypesUseAllocatableCPUAndMemory(t *testing.T) {
 		t.Fatalf("whole-node spec = %dC/%s, want Allocatable 48C/400Gi", maxIT.Spec.CPU, maxIT.Spec.Memory)
 	}
 }
+
+func TestNodeHardwareProbeSkipsTidalNodes(t *testing.T) {
+	s := workspaceTestScheme(t)
+	if err := schedulingv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	tidalByLifecycle := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "tidal-01",
+			Labels: map[string]string{
+				"nvidia.com/gpu.product":     "NVIDIA-H800",
+				"kubeport.scclabs.dev/rdma":  "true",
+				wellknown.LabelNodeLifecycle: wellknown.NodeLifecycleTidal,
+			},
+		},
+		Status: corev1.NodeStatus{
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("128"),
+				corev1.ResourceMemory:                 resource.MustParse("1024Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+		},
+	}
+	tidalByPool := tidalByLifecycle.DeepCopy()
+	tidalByPool.Name = "tidal-02"
+	tidalByPool.Labels = map[string]string{
+		"nvidia.com/gpu.product": "NVIDIA-H800",
+		wellknown.LabelNodePool:  "tidal-h800-rdma",
+	}
+
+	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(tidalByLifecycle, tidalByPool).Build()
+	r := &NodeHardwareProbeReconciler{Client: fc}
+	for _, n := range []*corev1.Node{tidalByLifecycle, tidalByPool} {
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: n.Name}}); err != nil {
+			t.Fatalf("Reconcile %s: %v", n.Name, err)
+		}
+	}
+
+	var pools workspacev1alpha1.ResourcePoolList
+	if err := fc.List(t.Context(), &pools); err != nil {
+		t.Fatal(err)
+	}
+	if len(pools.Items) != 0 {
+		t.Fatalf("expected 0 auto elastic pools for tidal nodes, got %+v", pools.Items)
+	}
+	for _, name := range []string{"tidal-01", "tidal-02"} {
+		var got corev1.Node
+		_ = fc.Get(t.Context(), client.ObjectKey{Name: name}, &got)
+		if got.Labels[wellknown.LabelAutoPool] != "" {
+			t.Fatalf("tidal node %s must not receive auto-pool label, got %v", name, got.Labels)
+		}
+	}
+}

@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -208,13 +209,63 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err != nil {
 		return r.reportError(ctx, &job, base, condTrainer, err)
 	}
-	rolloutPool, err := r.pool(ctx, job.Spec.Rollout.ResourcePool, wsPtr, job.Spec.Rollout.InstanceType)
+	rolloutPoolObj, rolloutPool, err := r.pool(ctx, job.Spec.Rollout.ResourcePool, wsPtr, job.Spec.Rollout.InstanceType)
 	if err != nil {
 		return r.reportError(ctx, &job, base, condRollout, err)
 	}
-	trainerPool, err := r.pool(ctx, job.Spec.Trainer.ResourcePool, wsPtr, job.Spec.Trainer.InstanceType)
+	trainerPoolObj, trainerPool, err := r.pool(ctx, job.Spec.Trainer.ResourcePool, wsPtr, job.Spec.Trainer.InstanceType)
 	if err != nil {
 		return r.reportError(ctx, &job, base, condTrainer, err)
+	}
+
+	if allPoolsAccepting(rolloutPoolObj, trainerPoolObj) &&
+		job.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+		if err := r.clearDiagnosisCode(ctx, &job, &base, wellknown.DiagTidalReclaimed); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	rolloutPods, err := r.rolePods(ctx, &job, ns, rlpack.RoleRollout)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	trainerPods, err := r.rolePods(ctx, &job, ns, rlpack.RoleTrainer)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	for i := range rolloutPods {
+		if !rolloutPods[i].DeletionTimestamp.IsZero() {
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
+	}
+	for i := range trainerPods {
+		if !trainerPods[i].DeletionTimestamp.IsZero() {
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
+	}
+
+	hasActivePods := len(rolloutPods) > 0 || len(trainerPods) > 0
+	if drainingPool := firstDrainingPool(rolloutPoolObj, trainerPoolObj); drainingPool != nil {
+		if hasActivePods || (job.Status.Phase == wellknown.PhaseRunning && job.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagTidalReclaimed) {
+			return ctrl.Result{RequeueAfter: RequeueRL}, r.pauseForTidal(ctx, &job, base, ns,
+				"tidal pool "+drainingPool.Name+" entered "+string(drainingPool.Status.AvailabilityState)+"; RL roles paused cleanly for reclaim")
+		}
+		if job.Status.Phase == wellknown.PhasePaused && job.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+			return ctrl.Result{}, nil
+		}
+		job.Status.Phase = wellknown.PhasePending
+		r.setCondition(&job, condTrainer, metav1.ConditionFalse, "TidalWindowClosed",
+			"tidal pool "+drainingPool.Name+" is "+string(drainingPool.Status.AvailabilityState)+"; waiting for next online window")
+		return ctrl.Result{RequeueAfter: RequeueRL}, r.writeStatus(ctx, &job, base)
+	}
+	if preDrainPool := firstNonAcceptingPool(rolloutPoolObj, trainerPoolObj); preDrainPool != nil && !hasActivePods {
+		if job.Status.Phase == wellknown.PhasePaused && job.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+			return ctrl.Result{}, nil
+		}
+		job.Status.Phase = wellknown.PhasePending
+		r.setCondition(&job, condTrainer, metav1.ConditionFalse, "TidalPreDrain",
+			"tidal pool "+preDrainPool.Name+" is in pre-drain window; holding new RL job until next online window")
+		return ctrl.Result{RequeueAfter: RequeueRL}, r.writeStatus(ctx, &job, base)
 	}
 
 	var sharedVolumes map[string]*storagev1alpha1.SharedVolume
@@ -243,6 +294,37 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 
+	if job.Status.Phase == wellknown.PhaseFailed {
+		requeued, err := r.handleRoleFailure(ctx, &job, base, ns)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if requeued {
+			return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
+		}
+	}
+
+	now := r.now()
+	switch job.Status.Phase {
+	case wellknown.PhaseRunning:
+		if err := r.clearDiagnosisCode(ctx, &job, &base, wellknown.DiagQuotaPreempted); err != nil {
+			return ctrl.Result{}, err
+		}
+		if job.Status.ActiveWindowStart == nil {
+			t := metav1.NewTime(now)
+			job.Status.ActiveWindowStart = &t
+		}
+	case wellknown.PhaseSucceeded:
+		if err := r.clearDiagnosisCode(ctx, &job, &base, wellknown.DiagQuotaPreempted); err != nil {
+			return ctrl.Result{}, err
+		}
+		flushRLActiveRuntime(&job, now)
+	case wellknown.PhaseFailed:
+		flushRLActiveRuntime(&job, now)
+	default:
+		flushRLActiveRuntime(&job, now)
+	}
+
 	// Tear down all role pods and release the sandbox claim upon Succeeded OR
 	// Failed so neither completion nor crashes leak GPUs or warm slots.
 	if job.Status.Phase == wellknown.PhaseSucceeded || job.Status.Phase == wellknown.PhaseFailed {
@@ -266,9 +348,15 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	// A job that ran out of time is stopped, not failed: the checkpoints it
 	// wrote are still valid, and the next job resumes from them.
-	if job.Spec.MaxRuntimeSeconds > 0 && job.Status.Phase == wellknown.PhaseRunning && job.CreationTimestamp.Add(time.Duration(job.Spec.MaxRuntimeSeconds)*time.Second).Before(r.now()) {
-		ctrl.LoggerFrom(ctx).Info("rl job exceeded maxRuntimeSeconds", "job", job.Name)
-		return ctrl.Result{}, r.stop(ctx, &job, ns)
+	if job.Spec.MaxRuntimeSeconds > 0 && job.Status.Phase == wellknown.PhaseRunning {
+		used := activeRLRuntimeSeconds(&job, r.now())
+		if job.Status.ActiveWindowStart == nil && job.Status.ActiveRunningSeconds == 0 {
+			used = int64(r.now().Sub(job.CreationTimestamp.Time).Seconds())
+		}
+		if used > job.Spec.MaxRuntimeSeconds {
+			ctrl.LoggerFrom(ctx).Info("rl job exceeded maxRuntimeSeconds", "job", job.Name)
+			return ctrl.Result{}, r.stop(ctx, &job, ns)
+		}
 	}
 	return ctrl.Result{RequeueAfter: RequeueRL}, nil
 }
@@ -289,21 +377,21 @@ func (r *RLJobReconciler) flavor(ctx context.Context, name string) (*workspacev1
 }
 
 // pool loads and validates a ResourcePool when specified by an RL role.
-func (r *RLJobReconciler) pool(ctx context.Context, name string, ws *workspacev1alpha1.Workspace, _ string) (*workspacev1alpha1.ResourcePoolSpec, error) {
+func (r *RLJobReconciler) pool(ctx context.Context, name string, ws *workspacev1alpha1.Workspace, _ string) (*workspacev1alpha1.ResourcePool, *workspacev1alpha1.ResourcePoolSpec, error) {
 	if name == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var rp workspacev1alpha1.ResourcePool
 	if err := r.Get(ctx, client.ObjectKey{Name: name}, &rp); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("resource pool %s does not exist", name)
+			return nil, nil, fmt.Errorf("resource pool %s does not exist", name)
 		}
-		return nil, fmt.Errorf("get resourcepool %s: %w", name, err)
+		return nil, nil, fmt.Errorf("get resourcepool %s: %w", name, err)
 	}
 	if err := kubeutil.ValidatePoolAccess(ws, &rp, wellknown.WorkloadRL); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return kubeutil.EffectivePoolSpec(&rp), nil
+	return &rp, kubeutil.EffectivePoolSpec(&rp), nil
 }
 
 // ensureRollout creates the rollout service and every replica pod.
@@ -564,12 +652,177 @@ func (r *RLJobReconciler) suspend(ctx context.Context, job, base *rlv1alpha1.RLJ
 	if err := r.teardown(ctx, job, ns); err != nil {
 		return err
 	}
+	flushRLActiveRuntime(job, r.now())
 	job.Status.Phase = wellknown.PhasePaused
 	job.Status.RolloutReady = false
 	job.Status.TrainerReady = false
 	job.Status.EnvReady = false
 	r.setCondition(job, condSuspended, metav1.ConditionTrue, "UserRequested", "spec.suspend is true")
 	return r.writeStatus(ctx, job, base)
+}
+
+func (r *RLJobReconciler) pauseForTidal(ctx context.Context, job, base *rlv1alpha1.RLJob, ns, msg string) error {
+	if err := r.setDiagnosisCode(ctx, job, &base, wellknown.DiagTidalReclaimed); err != nil {
+		return err
+	}
+	if err := r.teardown(ctx, job, ns); err != nil {
+		return err
+	}
+	flushRLActiveRuntime(job, r.now())
+	job.Status.TidalPauseCount++
+	job.Status.Phase = wellknown.PhasePaused
+	job.Status.RolloutReady = false
+	job.Status.TrainerReady = false
+	job.Status.EnvReady = false
+	r.setCondition(job, condRollout, metav1.ConditionFalse, wellknown.DiagTidalReclaimed, msg)
+	r.setCondition(job, condTrainer, metav1.ConditionFalse, wellknown.DiagTidalReclaimed, msg)
+	r.setCondition(job, condSuspended, metav1.ConditionTrue, wellknown.DiagTidalReclaimed, msg)
+	return r.writeStatus(ctx, job, base)
+}
+
+func (r *RLJobReconciler) handleRoleFailure(ctx context.Context, job, base *rlv1alpha1.RLJob, ns string) (bool, error) {
+	rollout, err := r.rolePods(ctx, job, ns, rlpack.RoleRollout)
+	if err != nil {
+		return false, err
+	}
+	trainers, err := r.rolePods(ctx, job, ns, rlpack.RoleTrainer)
+	if err != nil {
+		return false, err
+	}
+	var preempted, nonPreemptedFailure bool
+	for _, list := range [][]corev1.Pod{rollout, trainers} {
+		for i := range list {
+			if list[i].Status.Phase != corev1.PodFailed {
+				continue
+			}
+			if kubeutil.IsPodPreempted(&list[i]) {
+				preempted = true
+			} else {
+				nonPreemptedFailure = true
+			}
+		}
+	}
+	preemptedOnly := preempted && !nonPreemptedFailure
+	failureRetries := 0
+	if job.Status.Metrics != nil && job.Status.Metrics["failureRetries"] != "" {
+		if n, convErr := strconv.Atoi(job.Status.Metrics["failureRetries"]); convErr == nil {
+			failureRetries = n
+		}
+	}
+	if !preemptedOnly && (!nonPreemptedFailure || int32(failureRetries) >= job.Spec.MaxRetries) {
+		return false, nil
+	}
+	if preemptedOnly {
+		if err := r.setDiagnosisCode(ctx, job, &base, wellknown.DiagQuotaPreempted); err != nil {
+			return false, err
+		}
+	}
+	if err := r.teardown(ctx, job, ns); err != nil {
+		return false, err
+	}
+	flushRLActiveRuntime(job, r.now())
+	job.Status.RolloutReady = false
+	job.Status.TrainerReady = false
+	job.Status.EnvReady = false
+	job.Status.Phase = wellknown.PhasePending
+	reason := "Retrying"
+	var msg string
+	if preemptedOnly {
+		job.Status.PreemptionCount++
+		reason = wellknown.DiagQuotaPreempted
+		msg = fmt.Sprintf("role pod preempted; restarting without consuming failure budget (preemptions=%d)", job.Status.PreemptionCount)
+	} else {
+		failureRetries++
+		job.Status.Metrics = kubeutil.MergeMaps(job.Status.Metrics, map[string]string{
+			"failureRetries": strconv.Itoa(failureRetries),
+		})
+		msg = fmt.Sprintf("role failed; retrying attempt %d/%d", failureRetries, job.Spec.MaxRetries)
+	}
+	r.setCondition(job, condTrainer, metav1.ConditionFalse, reason, msg)
+	return true, r.writeStatus(ctx, job, base)
+}
+
+func allPoolsAccepting(pools ...*workspacev1alpha1.ResourcePool) bool {
+	for _, p := range pools {
+		if p != nil && !kubeutil.IsPoolAcceptingNewWorkloads(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func firstDrainingPool(pools ...*workspacev1alpha1.ResourcePool) *workspacev1alpha1.ResourcePool {
+	for _, p := range pools {
+		if p != nil && kubeutil.IsPoolDrainingOrOffline(p) {
+			return p
+		}
+	}
+	return nil
+}
+
+func firstNonAcceptingPool(pools ...*workspacev1alpha1.ResourcePool) *workspacev1alpha1.ResourcePool {
+	for _, p := range pools {
+		if p != nil && !kubeutil.IsPoolAcceptingNewWorkloads(p) {
+			return p
+		}
+	}
+	return nil
+}
+
+func (r *RLJobReconciler) setDiagnosisCode(ctx context.Context, job *rlv1alpha1.RLJob, base **rlv1alpha1.RLJob, code string) error {
+	if job.Annotations[wellknown.AnnotationDiagnosisCode] == code {
+		return nil
+	}
+	patchObj := (*base).DeepCopy()
+	if !kubeutil.ApplyAnnotation(patchObj, wellknown.AnnotationDiagnosisCode, code) {
+		return nil
+	}
+	if err := r.Patch(ctx, patchObj, client.MergeFrom(*base)); err != nil {
+		return fmt.Errorf("annotate rljob %s: %w", code, err)
+	}
+	job.Annotations = patchObj.Annotations
+	job.ResourceVersion = patchObj.ResourceVersion
+	(*base).Annotations = patchObj.Annotations
+	(*base).ResourceVersion = patchObj.ResourceVersion
+	return nil
+}
+
+func (r *RLJobReconciler) clearDiagnosisCode(ctx context.Context, job *rlv1alpha1.RLJob, base **rlv1alpha1.RLJob, code string) error {
+	if job.Annotations[wellknown.AnnotationDiagnosisCode] != code {
+		return nil
+	}
+	patchObj := (*base).DeepCopy()
+	if !kubeutil.RemoveAnnotation(patchObj, wellknown.AnnotationDiagnosisCode) {
+		return nil
+	}
+	if err := r.Patch(ctx, patchObj, client.MergeFrom(*base)); err != nil {
+		return fmt.Errorf("clear rljob %s annotation: %w", code, err)
+	}
+	job.Annotations = patchObj.Annotations
+	job.ResourceVersion = patchObj.ResourceVersion
+	(*base).Annotations = patchObj.Annotations
+	(*base).ResourceVersion = patchObj.ResourceVersion
+	return nil
+}
+
+func flushRLActiveRuntime(job *rlv1alpha1.RLJob, now time.Time) {
+	if job.Status.ActiveWindowStart == nil {
+		return
+	}
+	if d := int64(now.Sub(job.Status.ActiveWindowStart.Time).Seconds()); d > 0 {
+		job.Status.ActiveRunningSeconds += d
+	}
+	job.Status.ActiveWindowStart = nil
+}
+
+func activeRLRuntimeSeconds(job *rlv1alpha1.RLJob, now time.Time) int64 {
+	total := job.Status.ActiveRunningSeconds
+	if job.Status.ActiveWindowStart != nil {
+		if d := int64(now.Sub(job.Status.ActiveWindowStart.Time).Seconds()); d > 0 {
+			total += d
+		}
+	}
+	return total
 }
 
 func (r *RLJobReconciler) teardown(ctx context.Context, job *rlv1alpha1.RLJob, ns string) error {
@@ -588,6 +841,7 @@ func (r *RLJobReconciler) stop(ctx context.Context, job *rlv1alpha1.RLJob, ns st
 		return err
 	}
 	base := job.DeepCopy()
+	flushRLActiveRuntime(job, r.now())
 	job.Status.Phase = wellknown.PhaseSucceeded
 	job.Status.RolloutReady = false
 	job.Status.TrainerReady = false

@@ -17,9 +17,11 @@ package controller
 import (
 	"context"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,6 +51,9 @@ func workspaceTestScheme(t *testing.T) *runtime.Scheme {
 	}
 	if err := workspacev1alpha1.AddToScheme(s); err != nil {
 		t.Fatalf("workspacev1alpha1 AddToScheme: %v", err)
+	}
+	if err := storagev1.AddToScheme(s); err != nil {
+		t.Fatalf("storagev1 AddToScheme: %v", err)
 	}
 	return s
 }
@@ -97,7 +102,7 @@ func TestResourcePoolAllocatableAndSchedulableGPU(t *testing.T) {
 
 	c := fake.NewClientBuilder().
 		WithScheme(s).
-		WithStatusSubresource(pool).
+		WithStatusSubresource(pool, &storagev1.VolumeAttachment{}).
 		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string {
 			p := obj.(*corev1.Pod)
 			if p.Spec.NodeName == "" {
@@ -508,7 +513,7 @@ func TestAutoAllocateResourcePoolClaimsIdleNodesAndSlices(t *testing.T) {
 
 	c := fake.NewClientBuilder().
 		WithScheme(s).
-		WithStatusSubresource(pool).
+		WithStatusSubresource(pool, &storagev1.VolumeAttachment{}).
 		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string {
 			p := obj.(*corev1.Pod)
 			if p.Spec.NodeName == "" {
@@ -642,5 +647,393 @@ func TestWorkspaceSyncDevBoxSuspension(t *testing.T) {
 	}
 	if gotUser.Spec.Suspend == nil || !*gotUser.Spec.Suspend {
 		t.Fatalf("user-paused box must stay suspended, got %+v", gotUser.Spec.Suspend)
+	}
+}
+
+func TestTidalResourcePoolDailyLifecycleWarmingAndVolumeAttachment(t *testing.T) {
+	s := workspaceTestScheme(t)
+	sh, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Validation: missing nodeSelector or disallowed autoAllocate are rejected as Invalid.
+	badNoSel := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-bad-sel"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName: "Bad Tidal",
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+			},
+		},
+	}
+	badAutoAlloc := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-bad-alloc"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:  "Bad AutoAlloc Tidal",
+			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-bad-alloc"},
+			AutoAllocate: &workspacev1alpha1.ResourcePoolAutoAllocate{InstanceType: "gpu-h800-8x", NodeCount: 1},
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+			},
+		},
+	}
+	cVal := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(badNoSel, badAutoAlloc).WithObjects(badNoSel, badAutoAlloc).Build()
+	rVal := &ResourcePoolReconciler{Client: cVal}
+	for _, tc := range []struct {
+		name   string
+		reason string
+	}{
+		{badNoSel.Name, "SelectorRequired"},
+		{badAutoAlloc.Name, "AutoAllocateDisallowed"},
+	} {
+		if _, err := rVal.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: tc.name}}); err != nil {
+			t.Fatalf("Reconcile %s: %v", tc.name, err)
+		}
+		var got workspacev1alpha1.ResourcePool
+		_ = cVal.Get(t.Context(), client.ObjectKey{Name: tc.name}, &got)
+		if got.Status.Phase != "Invalid" {
+			t.Fatalf("%s phase = %q, want Invalid", tc.name, got.Status.Phase)
+		}
+		cond := meta.FindStatusCondition(got.Status.Conditions, condCapacity)
+		if cond == nil || cond.Reason != tc.reason {
+			t.Fatalf("%s cond = %+v, want reason %s", tc.name, cond, tc.reason)
+		}
+	}
+
+	// 2. Full day-night lifecycle.
+	preDrain := int32(600)
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800-rdma"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:  "Tidal H800 RDMA",
+			BillingMode:  wellknown.BillingElastic,
+			RDMAEnabled:  true,
+			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-h800-rdma"},
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind:            workspacev1alpha1.ResourcePoolAvailabilityTidal,
+				DesiredState:    workspacev1alpha1.ResourcePoolDesiredAuto,
+				Timezone:        "Asia/Shanghai",
+				OnlineCron:      "0 21 * * *",
+				DrainStartCron:  "30 7 * * *",
+				OfflineCron:     "0 8 * * *",
+				PreDrainSeconds: &preDrain,
+			},
+		},
+	}
+	mkTidalNode := func(name string, rdma bool) *corev1.Node {
+		labels := map[string]string{
+			wellknown.LabelNodePool:      "tidal-h800-rdma",
+			wellknown.LabelNodeLifecycle: wellknown.NodeLifecycleTidal,
+			"nvidia.com/gpu.product":     "NVIDIA-H800",
+		}
+		if rdma {
+			labels["kubeport.scclabs.dev/rdma"] = "true"
+		}
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+			Spec: corev1.NodeSpec{
+				Taints: []corev1.Taint{
+					{Key: wellknown.TaintTidalPool, Value: "tidal-h800-rdma", Effect: corev1.TaintEffectNoSchedule},
+					{Key: wellknown.TaintNodeWarming, Value: "true", Effect: corev1.TaintEffectNoSchedule},
+				},
+			},
+			Status: corev1.NodeStatus{
+				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+				Allocatable: corev1.ResourceList{
+					corev1.ResourceCPU:                    resource.MustParse("64"),
+					corev1.ResourceMemory:                 resource.MustParse("512Gi"),
+					corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+				},
+			},
+		}
+	}
+	nReady := mkTidalNode("tidal-n1", true)
+	nUnwarmed := mkTidalNode("tidal-n2", false)
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "train-worker-0",
+			Namespace: "acme",
+			Labels:    map[string]string{wellknown.LabelWorkloadKind: wellknown.WorkloadTrain},
+		},
+		Spec:   corev1.PodSpec{NodeName: "tidal-n1"},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	pvName := "pv-rwo-1"
+	va := &storagev1.VolumeAttachment{
+		ObjectMeta: metav1.ObjectMeta{Name: "va-1"},
+		Spec: storagev1.VolumeAttachmentSpec{
+			NodeName: "tidal-n1",
+			Source:   storagev1.VolumeAttachmentSource{PersistentVolumeName: &pvName},
+		},
+		Status: storagev1.VolumeAttachmentStatus{Attached: true},
+	}
+
+	now := time.Date(2026, 11, 26, 21, 5, 0, 0, sh)
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(pool, &storagev1.VolumeAttachment{}).
+		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string {
+			p := obj.(*corev1.Pod)
+			if p.Spec.NodeName == "" {
+				return nil
+			}
+			return []string{p.Spec.NodeName}
+		}).
+		WithObjects(pool, nReady, nUnwarmed, pod, va).
+		Build()
+	r := &ResourcePoolReconciler{Client: c, Now: func() time.Time { return now }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)}
+
+	// 21:05 -> Online: n1 warming taint stripped, n2 keeps warming taint until RDMA is ready.
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile 21:05: %v", err)
+	}
+	var gotPool workspacev1alpha1.ResourcePool
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(pool), &gotPool)
+	if gotPool.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateOnline ||
+		gotPool.Status.Phase != wellknown.PhaseRunning ||
+		gotPool.Status.SchedulableNodes != 1 ||
+		gotPool.Status.SchedulableGPU != 8 ||
+		!kubeutil.IsConditionTrue(gotPool.Status.Conditions, condTidalWindow) ||
+		kubeutil.IsConditionTrue(gotPool.Status.Conditions, condPoolDrained) {
+		t.Fatalf("21:05 pool status = %+v conds=%+v", gotPool.Status, gotPool.Status.Conditions)
+	}
+	var gotN1, gotN2 corev1.Node
+	_ = c.Get(t.Context(), client.ObjectKey{Name: "tidal-n1"}, &gotN1)
+	_ = c.Get(t.Context(), client.ObjectKey{Name: "tidal-n2"}, &gotN2)
+	if nodeHasTaint(gotN1.Spec.Taints, wellknown.TaintNodeWarming) {
+		t.Fatalf("n1 should have warming taint removed once ready: %+v", gotN1.Spec.Taints)
+	}
+	if !nodeHasTaint(gotN2.Spec.Taints, wellknown.TaintNodeWarming) {
+		t.Fatalf("n2 without RDMA must keep warming taint: %+v", gotN2.Spec.Taints)
+	}
+
+	// 07:35 -> PreDrain: adds TaintTidalDraining and zeroes schedulable capacity.
+	now = time.Date(2026, 11, 27, 7, 35, 0, 0, sh)
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile 07:35: %v", err)
+	}
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(pool), &gotPool)
+	if gotPool.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStatePreDrain ||
+		gotPool.Status.Phase != wellknown.PhaseDraining ||
+		gotPool.Status.SchedulableGPU != 0 ||
+		gotPool.Status.FreeGPU != 0 ||
+		kubeutil.IsConditionTrue(gotPool.Status.Conditions, condTidalWindow) ||
+		kubeutil.IsConditionTrue(gotPool.Status.Conditions, condPoolDrained) {
+		t.Fatalf("07:35 PreDrain status = %+v conds=%+v", gotPool.Status, gotPool.Status.Conditions)
+	}
+	_ = c.Get(t.Context(), client.ObjectKey{Name: "tidal-n1"}, &gotN1)
+	if !nodeHasTaint(gotN1.Spec.Taints, wellknown.TaintTidalDraining) {
+		t.Fatalf("n1 should carry draining taint during PreDrain: %+v", gotN1.Spec.Taints)
+	}
+
+	// 07:45 -> Draining: 1 active pod + 1 attached VA => DrainingWorkloads=2, PoolDrained=False.
+	now = time.Date(2026, 11, 27, 7, 45, 0, 0, sh)
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile 07:45 active: %v", err)
+	}
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(pool), &gotPool)
+	if gotPool.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateDraining ||
+		gotPool.Status.DrainingWorkloads != 2 ||
+		kubeutil.IsConditionTrue(gotPool.Status.Conditions, condPoolDrained) {
+		t.Fatalf("07:45 draining status = %+v conds=%+v", gotPool.Status, gotPool.Status.Conditions)
+	}
+
+	// Pod finishes, VA still attached -> still Draining.
+	_ = c.Delete(t.Context(), pod)
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile pod deleted: %v", err)
+	}
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(pool), &gotPool)
+	if gotPool.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateDraining ||
+		gotPool.Status.DrainingWorkloads != 1 ||
+		kubeutil.IsConditionTrue(gotPool.Status.Conditions, condPoolDrained) {
+		t.Fatalf("after pod delete with VA attached status = %+v", gotPool.Status)
+	}
+
+	// VA detaches -> Drained (PoolDrained=True).
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(va), va); err != nil {
+		t.Fatalf("get va: %v", err)
+	}
+	va.Status.Attached = false
+	if err := c.Status().Update(t.Context(), va); err != nil {
+		t.Fatalf("update va status: %v", err)
+	}
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile VA detached: %v", err)
+	}
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(pool), &gotPool)
+	if gotPool.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateDrained ||
+		gotPool.Status.DrainingWorkloads != 0 ||
+		!kubeutil.IsConditionTrue(gotPool.Status.Conditions, condPoolDrained) {
+		t.Fatalf("after VA detach status = %+v conds=%+v", gotPool.Status, gotPool.Status.Conditions)
+	}
+
+	// 08:05 Nodes removed -> Phase=Offline, AvailabilityState=Offline.
+	now = time.Date(2026, 11, 27, 8, 5, 0, 0, sh)
+	_ = c.Delete(t.Context(), nReady)
+	_ = c.Delete(t.Context(), nUnwarmed)
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile offline: %v", err)
+	}
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(pool), &gotPool)
+	if gotPool.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateOffline ||
+		gotPool.Status.Phase != wellknown.PhaseOffline ||
+		!kubeutil.IsConditionTrue(gotPool.Status.Conditions, condPoolDrained) {
+		t.Fatalf("offline status = %+v", gotPool.Status)
+	}
+
+	// 21:05 Next night: node rejoins with RDMA -> Online, draining taint cleared.
+	now = time.Date(2026, 11, 27, 21, 5, 0, 0, sh)
+	rejoined := mkTidalNode("tidal-n1", true)
+	rejoined.Spec.Taints = append(rejoined.Spec.Taints, corev1.Taint{
+		Key: wellknown.TaintTidalDraining, Value: "tidal-h800-rdma", Effect: corev1.TaintEffectNoSchedule,
+	})
+	_ = c.Create(t.Context(), rejoined)
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Reconcile rejoin: %v", err)
+	}
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(pool), &gotPool)
+	if gotPool.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateOnline ||
+		gotPool.Status.SchedulableGPU != 8 {
+		t.Fatalf("rejoin status = %+v", gotPool.Status)
+	}
+	_ = c.Get(t.Context(), client.ObjectKey{Name: "tidal-n1"}, &gotN1)
+	if nodeHasTaint(gotN1.Spec.Taints, wellknown.TaintTidalDraining) || nodeHasTaint(gotN1.Spec.Taints, wellknown.TaintNodeWarming) {
+		t.Fatalf("rejoined node should have warming/draining taints stripped, got %+v", gotN1.Spec.Taints)
+	}
+}
+
+func nodeHasTaint(taints []corev1.Taint, key string) bool {
+	for _, t := range taints {
+		if t.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func TestQueueDynamicPoolAndMultiFlavorTidalSync(t *testing.T) {
+	s := workspaceTestScheme(t)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
+	mapper.Add(tenancy.VersionsFor("v1beta2").ResourceFlavor, meta.RESTScopeRoot)
+	mapper.Add(tenancy.VersionsFor("v1beta2").ClusterQueue, meta.RESTScopeRoot)
+	mapper.Add(tenancy.VersionsFor("v1beta2").LocalQueue, meta.RESTScopeNamespace)
+
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	tidalPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800", UID: types.UID("uid-tidal")},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-h800"},
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+			},
+		},
+		Status: workspacev1alpha1.ResourcePoolStatus{
+			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateOnline,
+			SchedulableGPU:    16,
+		},
+	}
+	residentPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "elastic-h800", UID: types.UID("uid-elastic")},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			NodeSelector: map[string]string{wellknown.LabelAutoPool: "elastic-h800"},
+			BillingMode:  wellknown.BillingElastic,
+		},
+		Status: workspacev1alpha1.ResourcePoolStatus{
+			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateOnline,
+			SchedulableGPU:    8,
+		},
+	}
+	qDyn := &workspacev1alpha1.Queue{
+		ObjectMeta: metav1.ObjectMeta{Name: "q-tidal", Namespace: "acme"},
+		Spec: workspacev1alpha1.QueueSpec{
+			Workspace:    "acme",
+			ResourcePool: "tidal-h800",
+			NominalQuota: 0,
+			QuotaMode:    workspacev1alpha1.QueueQuotaModeDynamicPool,
+		},
+	}
+	qMulti := &workspacev1alpha1.Queue{
+		ObjectMeta: metav1.ObjectMeta{Name: "q-overflow", Namespace: "acme"},
+		Spec: workspacev1alpha1.QueueSpec{
+			Workspace:     "acme",
+			ResourcePool:  "tidal-h800",
+			FallbackPools: []string{"elastic-h800"},
+			NominalQuota:  12,
+			QuotaMode:     workspacev1alpha1.QueueQuotaModeDynamicPool,
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(qDyn, qMulti, tidalPool, residentPool).
+		WithObjects(ws, tidalPool, residentPool, qDyn, qMulti).Build()
+	r := &QueueReconciler{Client: c, RESTMapper: mapper}
+
+	// Online: qDyn gets 16 GPUs, stopPolicy=None; ResourceFlavor carries TaintTidalPool.
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(qDyn)}); err != nil {
+		t.Fatalf("Reconcile qDyn online: %v", err)
+	}
+	var rf unstructured.Unstructured
+	rf.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ResourceFlavor)
+	if err := c.Get(t.Context(), client.ObjectKey{Name: "tidal-h800"}, &rf); err != nil {
+		t.Fatalf("get ResourceFlavor: %v", err)
+	}
+	taints, found, _ := unstructured.NestedSlice(rf.Object, "spec", "nodeTaints")
+	if !found || len(taints) != 1 {
+		t.Fatalf("expected tidal nodeTaints on ResourceFlavor, got %+v", rf.Object["spec"])
+	}
+	var cqDyn unstructured.Unstructured
+	cqDyn.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ClusterQueue)
+	_ = c.Get(t.Context(), client.ObjectKey{Name: "acme-q-tidal"}, &cqDyn)
+	if sp, _, _ := unstructured.NestedString(cqDyn.Object, "spec", "stopPolicy"); sp != "None" {
+		t.Fatalf("online stopPolicy = %q, want None", sp)
+	}
+	groups, _, _ := unstructured.NestedSlice(cqDyn.Object, "spec", "resourceGroups")
+	flavors, _, _ := unstructured.NestedSlice(groups[0].(map[string]any), "flavors")
+	nomQuota := flavors[0].(map[string]any)["resources"].([]any)[0].(map[string]any)["nominalQuota"]
+	if nomQuota != int64(16) {
+		t.Fatalf("qDyn online nominalQuota = %v, want 16", nomQuota)
+	}
+
+	// Transition tidalPool to Draining: qDyn gets nominalQuota=0 and stopPolicy=HoldAndDrain;
+	// qMulti gets tidal=0, elastic=8, stopPolicy=None so overflow jobs still run on resident pool.
+	tidalPool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateDraining
+	tidalPool.Status.SchedulableGPU = 0
+	_ = c.Status().Update(t.Context(), tidalPool)
+
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(qDyn)}); err != nil {
+		t.Fatalf("Reconcile qDyn draining: %v", err)
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(qMulti)}); err != nil {
+		t.Fatalf("Reconcile qMulti draining: %v", err)
+	}
+
+	_ = c.Get(t.Context(), client.ObjectKey{Name: "acme-q-tidal"}, &cqDyn)
+	if sp, _, _ := unstructured.NestedString(cqDyn.Object, "spec", "stopPolicy"); sp != "HoldAndDrain" {
+		t.Fatalf("draining stopPolicy = %q, want HoldAndDrain", sp)
+	}
+	var gotQDyn workspacev1alpha1.Queue
+	_ = c.Get(t.Context(), client.ObjectKeyFromObject(qDyn), &gotQDyn)
+	if gotQDyn.Status.State != "Suspended" {
+		t.Fatalf("draining qDyn state = %q, want Suspended", gotQDyn.Status.State)
+	}
+
+	var cqMulti unstructured.Unstructured
+	cqMulti.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ClusterQueue)
+	_ = c.Get(t.Context(), client.ObjectKey{Name: "acme-q-overflow"}, &cqMulti)
+	if sp, _, _ := unstructured.NestedString(cqMulti.Object, "spec", "stopPolicy"); sp != "None" {
+		t.Fatalf("multi-flavor stopPolicy with active fallback = %q, want None", sp)
+	}
+	mGroups, _, _ := unstructured.NestedSlice(cqMulti.Object, "spec", "resourceGroups")
+	mFlavors, _, _ := unstructured.NestedSlice(mGroups[0].(map[string]any), "flavors")
+	if len(mFlavors) != 2 {
+		t.Fatalf("multi-flavor len = %d, want 2", len(mFlavors))
+	}
+	tQuota := mFlavors[0].(map[string]any)["resources"].([]any)[0].(map[string]any)["nominalQuota"]
+	eQuota := mFlavors[1].(map[string]any)["resources"].([]any)[0].(map[string]any)["nominalQuota"]
+	if tQuota != int64(0) || eQuota != int64(8) {
+		t.Fatalf("multi-flavor quotas = (%v, %v), want (0, 8)", tQuota, eQuota)
 	}
 }

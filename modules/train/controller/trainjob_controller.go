@@ -58,6 +58,15 @@ type TrainJobReconciler struct {
 	// Logs reads a worker pod's container log. It is injected so the controller
 	// does not need the REST config and so tests can fake a workload's output.
 	Logs PodLogReader
+	// Now returns the current clock; defaults to timeNow when nil.
+	Now func() time.Time
+}
+
+func (r *TrainJobReconciler) now() time.Time {
+	if r != nil && r.Now != nil {
+		return r.Now()
+	}
+	return timeNow()
 }
 
 // PodLogReader reads a pod container's log tail.
@@ -74,9 +83,6 @@ const measureAttempts = 3
 
 // timeNow is time.Now behind a variable for tests.
 func timeNow() time.Time { return time.Now() }
-
-// runtimeDuration converts seconds to a Duration.
-func runtimeDuration(seconds int64) time.Duration { return time.Duration(seconds) * time.Second }
 
 // boolCond maps a boolean onto a condition status.
 func boolCond(ok bool) metav1.ConditionStatus {
@@ -222,7 +228,10 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, fmt.Errorf("get instancetype %s: %w", job.Spec.InstanceType, err)
 	}
 
-	var poolSpec *workspacev1alpha1.ResourcePoolSpec
+	var (
+		poolObj  *workspacev1alpha1.ResourcePool
+		poolSpec *workspacev1alpha1.ResourcePoolSpec
+	)
 	if job.Spec.ResourcePool != "" {
 		var pool workspacev1alpha1.ResourcePool
 		if err := r.Get(ctx, client.ObjectKey{Name: job.Spec.ResourcePool}, &pool); err != nil {
@@ -237,6 +246,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			r.setState(&job, wellknown.PhasePending, "ResourcePoolDenied", vErr.Error())
 			return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
 		}
+		poolObj = &pool
 		poolSpec = kubeutil.EffectivePoolSpec(&pool)
 	}
 
@@ -244,6 +254,13 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.suspend(ctx, &job, base, ns)
 	}
 	kubeutil.RemoveCondition(&job.Status.Conditions, condSuspended)
+
+	if poolObj != nil && kubeutil.IsPoolAcceptingNewWorkloads(poolObj) &&
+		job.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+		if err := r.clearDiagnosisCode(ctx, &job, &base, wellknown.DiagTidalReclaimed); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	sharedVolumes, volErr := r.resolveSharedVolumes(ctx, &job)
 	if volErr != nil {
@@ -267,6 +284,27 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	if poolObj != nil && kubeutil.IsPoolDrainingOrOffline(poolObj) {
+		if len(existingWorkers) > 0 || (job.Status.Phase == wellknown.PhaseRunning && job.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagTidalReclaimed) {
+			return ctrl.Result{RequeueAfter: requeueShort}, r.pauseForTidal(ctx, &job, base, ns,
+				"tidal pool "+poolObj.Name+" entered "+string(poolObj.Status.AvailabilityState)+"; workers paused cleanly for reclaim")
+		}
+		if job.Status.Phase == wellknown.PhasePaused && job.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+			return ctrl.Result{}, nil
+		}
+		r.setState(&job, wellknown.PhasePending, "TidalWindowClosed",
+			"tidal pool "+poolObj.Name+" is "+string(poolObj.Status.AvailabilityState)+"; waiting for next online window")
+		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
+	}
+	if poolObj != nil && !kubeutil.IsPoolAcceptingNewWorkloads(poolObj) && len(existingWorkers) == 0 {
+		if job.Status.Phase == wellknown.PhasePaused && job.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+			return ctrl.Result{}, nil
+		}
+		r.setState(&job, wellknown.PhasePending, "TidalPreDrain",
+			"tidal pool "+poolObj.Name+" is in pre-drain window; holding new job until next online window")
+		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
+	}
+
 	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, sharedVolumes, ns); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -287,12 +325,15 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	job.Status.ActiveWorkers = active
 
-	var preempted bool
+	var (
+		preempted           bool
+		nonPreemptedFailure bool
+	)
 	if phase == wellknown.PhaseFailed {
 		// Record failed worker nodes for bad-node exclusion and tear down all
 		// surviving workers so partial gangs never leak GPUs. Preempted pods
 		// indicate healthy nodes reclaimed by higher-priority work, so they
-		// must never poison SuspectedBadNodes.
+		// must never poison SuspectedBadNodes or exhaust MaxRetries.
 		for i := range workers {
 			if workers[i].Status.Phase != corev1.PodFailed {
 				continue
@@ -301,37 +342,38 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				preempted = true
 				continue
 			}
+			nonPreemptedFailure = true
 			if workers[i].Spec.NodeName != "" {
 				job.Status.SuspectedBadNodes = appendUnique(job.Status.SuspectedBadNodes, workers[i].Spec.NodeName)
 			}
 		}
 		if preempted {
-			if job.Annotations == nil {
-				job.Annotations = map[string]string{}
-			}
-			if job.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagQuotaPreempted {
-				job.Annotations[wellknown.AnnotationDiagnosisCode] = wellknown.DiagQuotaPreempted
-				if err := r.Patch(ctx, &job, client.MergeFrom(base)); err != nil {
-					return ctrl.Result{}, fmt.Errorf("annotate preempted trainjob: %w", err)
-				}
-				base = job.DeepCopy()
+			if err := r.setDiagnosisCode(ctx, &job, &base, wellknown.DiagQuotaPreempted); err != nil {
+				return ctrl.Result{}, err
 			}
 		}
-		if job.Status.Attempt < job.Spec.MaxRetries {
+		preemptedOnly := preempted && !nonPreemptedFailure
+		failureAttempts := max(job.Status.Attempt-job.Status.PreemptionCount-job.Status.TidalPauseCount, 0)
+		if preemptedOnly || failureAttempts < job.Spec.MaxRetries {
 			if err := r.deleteGroupWorkloads(ctx, &job, ns, job.Status.Attempt); err != nil {
 				return ctrl.Result{}, err
 			}
 			if err := r.deleteWorkers(ctx, &job, ns); err != nil {
 				return ctrl.Result{}, err
 			}
+			if preemptedOnly {
+				job.Status.PreemptionCount++
+			}
+			flushActiveRuntime(&job, r.now())
 			job.Status.Attempt++
 			job.Status.Phase = wellknown.PhasePending
 			job.Status.ActiveWorkers = 0
 			reason := "Retrying"
-			msg := fmt.Sprintf("worker failed; retrying attempt %d/%d", job.Status.Attempt, job.Spec.MaxRetries)
-			if preempted {
+			currentFailAttempts := max(job.Status.Attempt-job.Status.PreemptionCount-job.Status.TidalPauseCount, 0)
+			msg := fmt.Sprintf("worker failed; retrying attempt %d/%d", currentFailAttempts, job.Spec.MaxRetries)
+			if preemptedOnly {
 				reason = wellknown.DiagQuotaPreempted
-				msg = fmt.Sprintf("worker preempted; retrying attempt %d/%d", job.Status.Attempt, job.Spec.MaxRetries)
+				msg = fmt.Sprintf("worker preempted; restarting without consuming failure budget (preemptions=%d)", job.Status.PreemptionCount)
 			}
 			kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
 				Type: condWorkers, Status: metav1.ConditionFalse,
@@ -352,15 +394,29 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	job.Status.Phase = phase
+	now := r.now()
 	switch job.Status.Phase {
+	case wellknown.PhasePending:
+		flushActiveRuntime(&job, now)
 	case wellknown.PhaseRunning:
+		if err := r.clearDiagnosisCode(ctx, &job, &base, wellknown.DiagQuotaPreempted); err != nil {
+			return ctrl.Result{}, err
+		}
 		if job.Status.StartTime == nil {
-			t := metav1.Now()
+			t := metav1.NewTime(now)
 			job.Status.StartTime = &t
 		}
+		if job.Status.ActiveWindowStart == nil {
+			t := metav1.NewTime(now)
+			job.Status.ActiveWindowStart = &t
+		}
 	case wellknown.PhaseSucceeded:
+		if err := r.clearDiagnosisCode(ctx, &job, &base, wellknown.DiagQuotaPreempted); err != nil {
+			return ctrl.Result{}, err
+		}
+		flushActiveRuntime(&job, now)
 		if job.Status.CompletionTime == nil {
-			t := metav1.Now()
+			t := metav1.NewTime(now)
 			job.Status.CompletionTime = &t
 		}
 		// The numbers this run measured have to be read on the pass that first
@@ -371,8 +427,9 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			job.Status.Metrics = r.measure(ctx, workers)
 		}
 	case wellknown.PhaseFailed:
+		flushActiveRuntime(&job, now)
 		if job.Status.CompletionTime == nil {
-			t := metav1.Now()
+			t := metav1.NewTime(now)
 			job.Status.CompletionTime = &t
 		}
 	}
@@ -403,9 +460,12 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if isTerminal(job.Status.Phase) {
 		return ctrl.Result{}, nil
 	}
-	if job.Spec.MaxRuntimeSeconds > 0 && job.Status.StartTime != nil {
-		deadline := job.Status.StartTime.Add(runtimeDuration(job.Spec.MaxRuntimeSeconds))
-		if timeNow().After(deadline) {
+	if job.Spec.MaxRuntimeSeconds > 0 && job.Status.Phase == wellknown.PhaseRunning {
+		used := activeRuntimeSeconds(&job, r.now())
+		if job.Status.ActiveWindowStart == nil && job.Status.ActiveRunningSeconds == 0 && job.Status.StartTime != nil {
+			used = int64(r.now().Sub(job.Status.StartTime.Time).Seconds())
+		}
+		if used > job.Spec.MaxRuntimeSeconds {
 			ctrl.LoggerFrom(ctx).Info("training job exceeded maxRuntimeSeconds", "job", job.Name)
 			return ctrl.Result{}, r.stop(ctx, &job, ns, "MaxRuntimeExceeded")
 		}
@@ -488,13 +548,21 @@ func appendUnique(items []string, val string) []string {
 	return append(items, val)
 }
 
-// suspend deletes the workers but keeps the job object and queue position.
+// suspend deletes the Kueue group workloads and worker pods while keeping the job object and queue position.
 func (r *TrainJobReconciler) suspend(ctx context.Context, job, base *trainv1alpha1.TrainJob, ns string) error {
+	if err := r.deleteGroupWorkloads(ctx, job, ns, job.Status.Attempt); err != nil {
+		return err
+	}
 	if err := r.deleteWorkers(ctx, job, ns); err != nil {
 		return err
 	}
+	flushActiveRuntime(job, r.now())
 	job.Status.Phase = wellknown.PhasePaused
 	job.Status.ActiveWorkers = 0
+	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
+		Type: condWorkers, Status: metav1.ConditionFalse,
+		Reason: "Suspended", Message: "workers removed while job is suspended", ObservedGeneration: job.Generation,
+	})
 	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
 		Type: condSuspended, Status: metav1.ConditionTrue, Reason: "Suspended",
 		Message: "spec.suspend is set; workers are removed", ObservedGeneration: job.Generation,
@@ -502,14 +570,103 @@ func (r *TrainJobReconciler) suspend(ctx context.Context, job, base *trainv1alph
 	return r.writeStatus(ctx, job, base)
 }
 
-// stop is the max-runtime kill.
-func (r *TrainJobReconciler) stop(ctx context.Context, job *trainv1alpha1.TrainJob, ns, reason string) error {
-	base := job.DeepCopy()
+// pauseForTidal gracefully tears down workloads/pods for tidal reclamation
+// without burning MaxRetries or poisoning SuspectedBadNodes.
+func (r *TrainJobReconciler) pauseForTidal(ctx context.Context, job, base *trainv1alpha1.TrainJob, ns, msg string) error {
+	if err := r.setDiagnosisCode(ctx, job, &base, wellknown.DiagTidalReclaimed); err != nil {
+		return err
+	}
+	if err := r.deleteGroupWorkloads(ctx, job, ns, job.Status.Attempt); err != nil {
+		return err
+	}
 	if err := r.deleteWorkers(ctx, job, ns); err != nil {
 		return err
 	}
+	flushActiveRuntime(job, r.now())
+	job.Status.TidalPauseCount++
+	job.Status.Attempt++
+	job.Status.Phase = wellknown.PhasePaused
+	job.Status.ActiveWorkers = 0
+	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
+		Type: condWorkers, Status: metav1.ConditionFalse,
+		Reason: wellknown.DiagTidalReclaimed, Message: msg, ObservedGeneration: job.Generation,
+	})
+	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
+		Type: condSuspended, Status: metav1.ConditionTrue,
+		Reason: wellknown.DiagTidalReclaimed, Message: msg, ObservedGeneration: job.Generation,
+	})
+	return r.writeStatus(ctx, job, base)
+}
+
+func (r *TrainJobReconciler) setDiagnosisCode(ctx context.Context, job *trainv1alpha1.TrainJob, base **trainv1alpha1.TrainJob, code string) error {
+	if job.Annotations[wellknown.AnnotationDiagnosisCode] == code {
+		return nil
+	}
+	patchObj := (*base).DeepCopy()
+	if !kubeutil.ApplyAnnotation(patchObj, wellknown.AnnotationDiagnosisCode, code) {
+		return nil
+	}
+	if err := r.Patch(ctx, patchObj, client.MergeFrom(*base)); err != nil {
+		return fmt.Errorf("annotate trainjob %s: %w", code, err)
+	}
+	job.Annotations = patchObj.Annotations
+	job.ResourceVersion = patchObj.ResourceVersion
+	(*base).Annotations = patchObj.Annotations
+	(*base).ResourceVersion = patchObj.ResourceVersion
+	return nil
+}
+
+func (r *TrainJobReconciler) clearDiagnosisCode(ctx context.Context, job *trainv1alpha1.TrainJob, base **trainv1alpha1.TrainJob, code string) error {
+	if job.Annotations[wellknown.AnnotationDiagnosisCode] != code {
+		return nil
+	}
+	patchObj := (*base).DeepCopy()
+	if !kubeutil.RemoveAnnotation(patchObj, wellknown.AnnotationDiagnosisCode) {
+		return nil
+	}
+	if err := r.Patch(ctx, patchObj, client.MergeFrom(*base)); err != nil {
+		return fmt.Errorf("clear trainjob %s annotation: %w", code, err)
+	}
+	job.Annotations = patchObj.Annotations
+	job.ResourceVersion = patchObj.ResourceVersion
+	(*base).Annotations = patchObj.Annotations
+	(*base).ResourceVersion = patchObj.ResourceVersion
+	return nil
+}
+
+func flushActiveRuntime(job *trainv1alpha1.TrainJob, now time.Time) {
+	if job.Status.ActiveWindowStart == nil {
+		return
+	}
+	if d := int64(now.Sub(job.Status.ActiveWindowStart.Time).Seconds()); d > 0 {
+		job.Status.ActiveRunningSeconds += d
+	}
+	job.Status.ActiveWindowStart = nil
+}
+
+func activeRuntimeSeconds(job *trainv1alpha1.TrainJob, now time.Time) int64 {
+	total := job.Status.ActiveRunningSeconds
+	if job.Status.ActiveWindowStart != nil {
+		if d := int64(now.Sub(job.Status.ActiveWindowStart.Time).Seconds()); d > 0 {
+			total += d
+		}
+	}
+	return total
+}
+
+// stop is the max-runtime kill.
+func (r *TrainJobReconciler) stop(ctx context.Context, job *trainv1alpha1.TrainJob, ns, reason string) error {
+	base := job.DeepCopy()
+	if err := r.deleteGroupWorkloads(ctx, job, ns, job.Status.Attempt); err != nil {
+		return err
+	}
+	if err := r.deleteWorkers(ctx, job, ns); err != nil {
+		return err
+	}
+	flushActiveRuntime(job, r.now())
 	job.Status.Phase = wellknown.PhaseFailed
-	now := metav1.Now()
+	job.Status.ActiveWorkers = 0
+	now := metav1.NewTime(r.now())
 	job.Status.CompletionTime = &now
 	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
 		Type: condComplete, Status: metav1.ConditionFalse, Reason: reason,

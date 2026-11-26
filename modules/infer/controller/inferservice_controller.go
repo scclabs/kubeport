@@ -207,7 +207,10 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, fmt.Errorf("get instancetype: %w", err)
 	}
 
-	var poolSpec *workspacev1alpha1.ResourcePoolSpec
+	var (
+		poolObj  *workspacev1alpha1.ResourcePool
+		poolSpec *workspacev1alpha1.ResourcePoolSpec
+	)
 	if svc.Spec.ResourcePool != "" {
 		var pool workspacev1alpha1.ResourcePool
 		if err := r.Get(ctx, client.ObjectKey{Name: svc.Spec.ResourcePool}, &pool); err != nil {
@@ -229,6 +232,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			})
 			return ctrl.Result{RequeueAfter: requeueInfer}, r.writeStatus(ctx, &svc, base)
 		}
+		poolObj = &pool
 		poolSpec = kubeutil.EffectivePoolSpec(&pool)
 	}
 
@@ -271,17 +275,27 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	wsSuspended := wsPtr != nil && wsPtr.Spec.Suspend
-	if wsSuspended {
+	tidalScaledDown := poolObj != nil && !kubeutil.IsPoolAcceptingNewWorkloads(poolObj)
+	switch {
+	case wsSuspended:
 		if kubeutil.ApplyAnnotation(&svc, wellknown.AnnotationDiagnosisCode, wellknown.DiagWorkspaceSuspended) {
 			if err := r.Patch(ctx, &svc, client.MergeFrom(base)); err != nil {
 				return ctrl.Result{}, fmt.Errorf("mark inferservice workspace-suspended: %w", err)
 			}
 			base = svc.DeepCopy()
 		}
-	} else if svc.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagWorkspaceSuspended {
+	case tidalScaledDown:
+		if kubeutil.ApplyAnnotation(&svc, wellknown.AnnotationDiagnosisCode, wellknown.DiagTidalReclaimed) {
+			if err := r.Patch(ctx, &svc, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("mark inferservice tidal-reclaimed: %w", err)
+			}
+			base = svc.DeepCopy()
+		}
+	case svc.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagWorkspaceSuspended ||
+		svc.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed:
 		if kubeutil.RemoveAnnotation(&svc, wellknown.AnnotationDiagnosisCode) {
 			if err := r.Patch(ctx, &svc, client.MergeFrom(base)); err != nil {
-				return ctrl.Result{}, fmt.Errorf("clear inferservice workspace-suspended annotation: %w", err)
+				return ctrl.Result{}, fmt.Errorf("clear inferservice suspension diagnosis annotation: %w", err)
 			}
 			base = svc.DeepCopy()
 		}
@@ -293,7 +307,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	svc.Status.AutoscalerBackend = autoscalerBackend
 
-	scaledDown := wsSuspended
+	scaledDown := wsSuspended || tidalScaledDown
 	if !scaledDown && (autoscalerBackend != inferpack.AutoscalerBackendKEDA || svc.Spec.Schedule == nil) {
 		scaledDown = inferpack.ShouldScaleDown(svc.Spec.Schedule, time.Now())
 	}

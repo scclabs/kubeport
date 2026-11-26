@@ -586,9 +586,150 @@ type GatewayRouteSpec struct {
 	// Annotations carries additional annotations applied to the materialized HTTPRoute.
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// Backends declares weighted and/or header-matched backend targets (e.g. A/B testing
+	// or explicit multi-backend splits), overriding automatic single-target selection.
+	// +optional
+	Backends []GatewayRouteBackend `json:"backends,omitempty"`
+	// Mirror configures shadow traffic mirroring via Gateway API RequestMirror filters.
+	// +optional
+	Mirror *GatewayRouteMirrorSpec `json:"mirror,omitempty"`
+	// TrafficPolicy configures Envoy Gateway BackendTrafficPolicy / Gateway API timeouts
+	// (rate limiting, circuit breaking, retry, load balancer algorithm, SSE streaming timeouts).
+	// +optional
+	TrafficPolicy *GatewayTrafficPolicySpec `json:"trafficPolicy,omitempty"`
 	// Disabled suspends routing without deleting this resource.
 	// +optional
 	Disabled bool `json:"disabled,omitempty"`
+}
+
+// GatewayRouteBackend declares a single weighted or header-matched HTTPRoute backendRef.
+type GatewayRouteBackend struct {
+	// Name is the backend Service or InferencePool name in the workspace namespace.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Port is the backend Service port (required when kind is Service; defaults to route targetPort).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	Port int32 `json:"port,omitempty"`
+	// Weight assigns traffic share for split routing.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1000
+	// +optional
+	Weight *int32 `json:"weight,omitempty"`
+	// Kind selects Service | InferencePool (defaults to Service).
+	// +kubebuilder:validation:Enum=Service;InferencePool
+	// +kubebuilder:default=Service
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// Headers restricts requests routed to this backend via Gateway API header matches (A/B routing).
+	// +optional
+	Headers []GatewayHeaderMatch `json:"headers,omitempty"`
+}
+
+// GatewayHeaderMatch declares an HTTP header match predicate for A/B or canary routing.
+type GatewayHeaderMatch struct {
+	// Name is the HTTP header name.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Value is the header value to match.
+	Value string `json:"value"`
+	// Type selects Exact | RegularExpression (defaults to Exact).
+	// +kubebuilder:validation:Enum=Exact;RegularExpression
+	// +kubebuilder:default=Exact
+	// +optional
+	Type string `json:"type,omitempty"`
+}
+
+// GatewayRouteMirrorSpec mirrors a percentage of requests to a shadow backend.
+type GatewayRouteMirrorSpec struct {
+	// TargetName is the shadow Service name in the workspace namespace.
+	// +kubebuilder:validation:MinLength=1
+	TargetName string `json:"targetName"`
+	// TargetPort is the shadow Service port (defaults to route targetPort).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	TargetPort int32 `json:"targetPort,omitempty"`
+	// FractionPercent configures percentage of requests mirrored (0-100, default 100 when omitted).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	FractionPercent int32 `json:"fractionPercent,omitempty"`
+}
+
+// GatewayTrafficPolicySpec configures edge L7 traffic governance on a GatewayRoute.
+type GatewayTrafficPolicySpec struct {
+	// RateLimit limits incoming requests on this route via Envoy BackendTrafficPolicy.
+	// +optional
+	RateLimit *GatewayRateLimitSpec `json:"rateLimit,omitempty"`
+	// CircuitBreaker caps upstream connection/request concurrency via Envoy BackendTrafficPolicy.
+	// +optional
+	CircuitBreaker *GatewayCircuitBreakerSpec `json:"circuitBreaker,omitempty"`
+	// Retry configures upstream retry behavior.
+	// +optional
+	Retry *GatewayRetrySpec `json:"retry,omitempty"`
+	// LoadBalancer selects RoundRobin | LeastRequest | Random | ConsistentHash.
+	// +kubebuilder:validation:Enum=RoundRobin;LeastRequest;Random;ConsistentHash
+	// +optional
+	LoadBalancer string `json:"loadBalancer,omitempty"`
+	// TimeoutSeconds sets the HTTP request timeout on the HTTPRoute / BackendTrafficPolicy.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
+	// DisableTimeout sets HTTPRoute timeouts.request to "0s" for long-lived SSE/LLM streams.
+	// +optional
+	DisableTimeout bool `json:"disableTimeout,omitempty"`
+	// IdleTimeoutSeconds configures upstream connection idle timeout in BackendTrafficPolicy.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	IdleTimeoutSeconds int32 `json:"idleTimeoutSeconds,omitempty"`
+}
+
+// GatewayRateLimitSpec declares local token-bucket rate limits.
+type GatewayRateLimitSpec struct {
+	// Requests is the request quota per Unit window.
+	// +kubebuilder:validation:Minimum=1
+	Requests int64 `json:"requests"`
+	// Unit is Second | Minute | Hour (defaults to Minute).
+	// +kubebuilder:validation:Enum=Second;Minute;Hour
+	// +kubebuilder:default=Minute
+	// +optional
+	Unit string `json:"unit,omitempty"`
+	// PerClientIP partitions the rate-limit bucket per client source IP.
+	// +optional
+	PerClientIP bool `json:"perClientIP,omitempty"`
+}
+
+// GatewayCircuitBreakerSpec bounds upstream connection and request fan-out.
+type GatewayCircuitBreakerSpec struct {
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxConnections int32 `json:"maxConnections,omitempty"`
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxPendingRequests int32 `json:"maxPendingRequests,omitempty"`
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxParallelRequests int32 `json:"maxParallelRequests,omitempty"`
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxRetries int32 `json:"maxRetries,omitempty"`
+}
+
+// GatewayRetrySpec configures automated request retries.
+type GatewayRetrySpec struct {
+	// NumRetries is the retry count (defaults to 2 when retry block is specified).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	NumRetries int32 `json:"numRetries,omitempty"`
+	// RetryOn lists triggers such as 5xx, reset, connect-failure, retriable-4xx.
+	// +optional
+	RetryOn []string `json:"retryOn,omitempty"`
+	// PerRetryTimeoutSeconds bounds each retry attempt.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	PerRetryTimeoutSeconds int32 `json:"perRetryTimeoutSeconds,omitempty"`
 }
 
 // GatewayRouteStatus reports route compilation, reachability, and edge policy enforcement.
@@ -608,6 +749,12 @@ type GatewayRouteStatus struct {
 	// SecurityPolicyObject names the materialized edge SecurityPolicy when the gateway dialect supports it.
 	// +optional
 	SecurityPolicyObject string `json:"securityPolicyObject,omitempty"`
+	// TrafficPolicyObject names the materialized BackendTrafficPolicy when configured and supported.
+	// +optional
+	TrafficPolicyObject string `json:"trafficPolicyObject,omitempty"`
+	// ActiveBackends lists active backend target summaries rendered into HTTPRoute.
+	// +optional
+	ActiveBackends []string `json:"activeBackends,omitempty"`
 	// EffectiveClientAllowCIDRs reports the effective client-IP allowlist enforced on this route.
 	// +optional
 	EffectiveClientAllowCIDRs []string `json:"effectiveClientAllowCIDRs,omitempty"`

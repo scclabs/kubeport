@@ -96,27 +96,46 @@ spec:
     scaleDownCron: "0 21 * * 1-5"   # 工作日 21:00 自动缩容至 0 归还 GPU
 ```
 
-### 3.3 自动扩缩容声明契约（`spec.autoscaling`，字段预留）
+### 3.3 自动扩缩容与 llm-d / Canary / 实例运维（KEDA、HPA、GAIE、Exec/Isolate/Recreate）
 
-`InferService.spec.autoscaling` 定义了 `minReplicas`、`maxReplicas`、`metric`（`queue-depth` | `gpu-cache` | `qps`）与 `target` 声明契约（当从 `0` 副本恢复扩容时控制器读取 `minReplicas`；接入 KEDA / 外部指标采集触发器调谐仍在规划集成中，详见 [推理服务设计](../design/infer.md)）：
+`InferService.spec.autoscaling` 自动编排 KEDA `ScaledObject`（支持 `queue-depth`、`gpu-cache`、`qps`、`custom` 及内置 KEDA Cron 协同）并在仅需 `cpu`/`memory` 且未安装 KEDA 时自动回退原生 `HorizontalPodAutoscaler`：
 
 ```yaml
 spec:
+  allowPreemptible: false
+  llmRouting:
+    enabled: true
+    prefixCacheAware: true
+    kvCacheAware: true
   autoscaling:
     minReplicas: 1
     maxReplicas: 8
+    backend: auto
     metric: queue-depth
     target: "16"
 ```
 
-## 4. 版本滚动升级（`Rollout`）与七层网关暴露（`GatewayRoute`）
+## 4. 版本灰度/分批发布（`Rollout`）、实例运维与七层网关暴露（`GatewayRoute`）
 
-1. **版本滚动升级**：更新推理镜像/参数时支持声明 `spec.rollout`（`strategy: RollingUpdate`、`drainSeconds`；控制器通过变更 Pod 修订哈希并优雅排空完成单个集群内 `Service` 的平滑替换，当前未实现双 `Service` 加权 Canary 分流）：
+1. **灰度升级、ManualBatch 与秒级回滚**：支持 `RollingUpdate`、双 Service 权重切分 `Canary`（配合 `GatewayRoute` 自动流量切分）及自动暂停 `ManualBatch`：
 
 ```console
 $ kpctl --workspace team-nlp infer rollout qwen25-coder-32b \
     --image harbor.kubeport.internal/public/vllm-openai:v0.7.3 \
-    --strategy RollingUpdate
+    --strategy Canary --canary-percent 20
+$ kpctl --workspace team-nlp infer promote qwen25-coder-32b
+$ kpctl --workspace team-nlp infer rollback qwen25-coder-32b
+```
+
+2. **单实例排查、隔离摘流与重建**：
+
+```console
+$ kpctl --workspace team-nlp infer instances qwen25-coder-32b
+$ kpctl --workspace team-nlp infer logs qwen25-coder-32b --canary --tail 100
+$ kpctl --workspace team-nlp infer exec qwen25-coder-32b --replica 0 -- nvidia-smi
+$ kpctl --workspace team-nlp infer isolate qwen25-coder-32b --pod qwen25-coder-32b-0
+$ kpctl --workspace team-nlp infer unisolate qwen25-coder-32b --pod qwen25-coder-32b-0
+$ kpctl --workspace team-nlp infer recreate qwen25-coder-32b --pod qwen25-coder-32b-0
 ```
 
 2. **通过 `GatewayRoute` 对外暴露推理端点**：配合管理员预设的共享或专属 `HTTPGateway`，创建 `GatewayRoute` 即可通过 Kubernetes Gateway API 暴露 HTTPS 入口并按需启用 `/v1/auth/verify` 工作空间成员态鉴权或源网段 CIDR 白名单：

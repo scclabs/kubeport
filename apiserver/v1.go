@@ -175,7 +175,8 @@ func isStreamingAction(tail string) bool {
 	tail = strings.Trim(tail, "/")
 	return strings.HasSuffix(tail, ":upload") ||
 		strings.HasSuffix(tail, ":exec") ||
-		strings.HasSuffix(tail, ":dumpStacks")
+		strings.HasSuffix(tail, ":dumpStacks") ||
+		strings.HasSuffix(tail, ":recreateInstance")
 }
 
 // responseCapture buffers a small JSON handler response without pulling

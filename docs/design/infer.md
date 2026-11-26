@@ -31,48 +31,45 @@ apis/infer/v1alpha1/
 modules/infer/
   AGENTS.md
   pkg/inferpack/
-    infer.go                      # 纯函数: Pod/Service/LeaderWorkerSet 渲染、PodRevisionHash、ShouldScaleDown Cron 求值器与排空参数
+    infer.go                      # 纯函数: Pod/Service/Dual-Canary Service/LeaderWorkerSet/P&D Sidecar 渲染与 PodRevisionHash
+    objectmount.go                # GeeseFS Native Sidecar 对象存储挂载校验与编排
+    rollout.go                    # ControllerRevision 快照、历史裁剪与 Canary/ManualBatch 辅助
+    autoscaling.go                # KEDA ScaledObject (含 Cron 融合触发器) 与 HPA 回退构建
+    llmd.go                       # GAIE InferencePool (v1/v1alpha2) 与 EPP Deployment/Service 构建
   controller/
     register.go                   # 注册 InferServiceReconciler
-    inferservice_controller.go    # 编排单机 Pod / LeaderWorkerSet、Revision 滚动替换、定时缩零与状态汇总
+    inferservice_controller.go    # 统一编排 Pod/LWS/Canary/ManualBatch/P&D、Revision/Rollback、KEDA/HPA、GAIE/EPP 与声明式隔离
 ```
 
 ## 3. 完整 CRD Schema 字典契约（`infer.scclabs.dev/v1alpha1`）
 
 | 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
 | :--- | :--- | :--- | :--- |
-| `spec.workspace` / `resourcePool` / `queue` / `priority` | `string` | `workspace`/`resourcePool` 必填 | 所属工作空间、推理资源池、Kueue `LocalQueue` 及优先级类名（如 `kp-infer-high`） |
-| `spec.instanceType` | `string` | 必填 | 单副本（或 LWS 单节点）硬件规格 |
-| `spec.image` / `args[]` / `env` | `string` / 数组 / `map` | `image` 必填 | 推理镜像（vLLM / SGLang / Triton 等）与启动参数 |
-| `spec.model` / `spec.modelVersion` / `spec.volumes[]` | `string` / `[]InferVolume` | 可选（`modelVersion\|sharedVolume\|cloudDisk\|pvc\|objectMount`） | 指定目录模型版本或持久化卷挂载 |
-| `spec.replicas` | `int32` | `1`（`Min=0`） | 期望服务实例数（**支持显式设为 `0` 彻底释放全部 GPU**） |
-| `spec.port` / `spec.servePath` | `int32` / `string` | `8000` / `"/health"` | 服务 HTTP 端口与健康/就绪探针路径 |
-| `spec.distributed` | `*DistributedInferenceSpec` | 可选 | 跨节点分布式单副本：`workers`（每副本 Worker 数，总节点数 = `workers+1`）、`parallelism`（`tensor\|pipeline\|expert\|data`）、`tensorParallelSize`、`pipelineParallelSize`、`rdma` |
-| `spec.rollout` / `spec.paused` | `*InferRolloutSpec` / `bool` | 可选 / `false` | 声明 `strategy`（`RollingUpdate\|Canary\|ManualBatch`）、`maxUnavailable`（默认 `1`）、`drainSeconds`（默认 `10`）、`canaryReplicas`/`canaryTrafficPercent`；`paused` 暂停滚动 |
-| `spec.schedule` | `*InferScheduleSpec` | 可选 | `timezone`（默认 `Asia/Shanghai`）、`scaleUpCron`、`scaleDownCron`（**控制器已内置 5 段 Cron 求值并更新 `status.scaledDown`**） |
-| `spec.autoscaling` | `*InferAutoscalingSpec` | 可选（**HPA/KEDA 接入为预留契约**） | `minReplicas`、`maxReplicas`、`metric`（`qps\|gpu-cache\|queue-depth\|custom`）、`target`（当 `replicas==0` 触发恢复时读取 `minReplicas`） |
-| `status.phase` / `status.url` | `string` | 控制器实时回填 | `Deploying\|Running\|Degraded\|Stopped\|Failed`；`status.url` 为集群内 Service 端点 |
-| `status.readyReplicas` / `totalReplicas` / `updatedReplicas` | `int32` | 控制器实时回填 | 就绪、总数与已更新至 `targetRevision` 的副本数 |
-| `status.currentRevision` / `targetRevision` / `scaledDown` | `string` / `bool` | 控制器实时回填 | 版本摘要哈希追踪与定时缩零标记 |
+| `spec.command` / `args[]` / `env` | 数组 / 数组 / `map` | `image` 必填 | 容器入口 `command`、服务器参数与环境变量 |
+| `spec.port` / `ports[]` / `servePath` / `probes` | `int32` / `[]InferPort` / `string` / `*InferProbesSpec` | `8000` / `"/health"` | 主端口、多端口（`metrics=true` 自动注入 Prometheus 抓取注解）与自定义 `Startup`/`Readiness`/`Liveness` 探针 |
+| `spec.allowPreemptible` / `isolatedPods[]` | `bool` / `[]string` | `false` / 可选 | 允许调度到 Spot 资源池；声明式摘流隔离（`serving=false`）且不触发 Pod 重启 |
+| `spec.model` / `spec.modelVersion` / `spec.volumes[]` | `string` / `[]InferVolume` | 可选（`modelVersion\|sharedVolume\|cloudDisk\|pvc\|objectMount`） | `spec.model` 自动解析 `Model.status.latestVersion`；`objectMount` 通过 GeeseFS Native Sidecar 挂载 |
+| `spec.replicas` | `int32` | `1`（`Min=0`） | 期望服务实例数（支持 `/scale` 子资源与显式设为 `0` 释放全部 GPU） |
+| `spec.distributed` | `*DistributedInferenceSpec` | 可选 | `mode`（`standard\|disaggregated\|wide-ep`）、`workers`、`parallelism`、P/D 分离角色（`prefill`/`decode` + NIXL/Mooncake/LMCache `routing-sidecar`）、`expertParallelSize`/`dataParallelSize` |
+| `spec.llmRouting` | `*InferLLMRoutingSpec` | 可选 | 启用基于 GAIE `InferencePool` + per-service `EPP` 的前缀缓存与 KV-Cache 感知路由（缺失 CRD 时平滑降级） |
+| `spec.rollout` / `spec.paused` | `*InferRolloutSpec` / `bool` | 可选 / `false` | `RollingUpdate\|Canary\|ManualBatch`、`maxUnavailable`、`drainSeconds`、`canaryReplicas`/`canaryTrafficPercent`、`revisionHistoryLimit`、`batchSize` |
+| `spec.schedule` | `*InferScheduleSpec` | 可选 | `timezone`（默认 `Asia/Shanghai`）、`scaleUpCron`、`scaleDownCron`（无 KEDA 时控制器内置求值；启用 KEDA 时自动融合为 KEDA `cron` 触发器） |
+| `spec.autoscaling` | `*InferAutoscalingSpec` | 可选 | `minReplicas`、`maxReplicas`、`metric`（`qps\|gpu-cache\|queue-depth\|cpu\|memory\|custom`）、`backend`（`auto\|keda\|hpa`）及稳定窗配置 |
+| `status.phase` / `url` / `selector` | `string` | 控制器实时回填 | `Deploying\|Running\|Degraded\|Stopped\|Paused\|Failed`、Service 端点及 `/scale` 选择器 |
+| `status.rolloutState` / `revisions[]` / `stableService` / `canaryService` | 结构体 / 数组 | 控制器实时回填 | `Idle\|Canary\|Rolling\|Paused`、`ControllerRevision` 历史列表及双 `Service` 切分端点 |
+| `status.autoscalerBackend` / `inferencePoolName` / `eppServiceName` | `string` | 控制器实时回填 | 当前激活弹性后端（`keda\|hpa\|unavailable`）与可选 GAIE/EPP 对象引用 |
 
-## 4. 核心控制面与数据面机制详解
+## 4. 核心控制面与数据面机制详解（统一控制面 + 标准 / llm-d 双轨数据面）
 
-### 4.1 渐进式升级与对外访问暴露（与 `modules/gateway` 解耦）
-
-1. **单 `Service` 修订哈希滚动更新与 `drainSeconds` 优雅排空**：
-   - `InferServiceReconciler` 根据规格计算 `PodRevisionHash` 写入 `status.targetRevision`，通过变更/重建单副本 Pod 完成升级，配合 `maxUnavailable` 与 `spec.paused` 控制节流与暂停，并保留 `preStop` 等待 `drainSeconds` 避免截断活跃 SSE 流；
-   - **当前边界**：控制器维护单个同名 `ClusterIP` `Service`（`status.url`），尚未分拆 `{svc}-stable` / `{svc}-canary` 双后端，亦未内置 `:clone` / `recreateInstances`。
-2. **外部七层暴露通过独立 `GatewayRoute` 组合完成**：
-   - 依据单仓隔离边界，`modules/infer` 不直接生成 `HTTPRoute`；对外 HTTPS 访问、`/v1/auth/verify` 鉴权与源 IP CIDR 白名单统一通过创建 `gateway.scclabs.dev/v1alpha1` `GatewayRoute`（`targetKind: infer`, `targetName: <svc>`）交由 `modules/gateway` 调谐。
-
-### 4.2 跨节点 [LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 自适应回退与 Cron 定时缩零
-
-1. **LWS 与单机 Pod 自适应回退（`inferservice_controller.go`）**：
-   - 当配置 `spec.distributed != nil` 时，若集群已安装 `leaderworkerset.x-k8s.io/v1` `LeaderWorkerSet` CRD，控制器创建对应 `LeaderWorkerSet`（`workers + 1` 节点协同）；
-   - **当集群未安装 LWS CRD 时，控制器不会报错卡死在 `Pending`，而是优雅回退为按单机 Replica Pod 模式运行**（`modules/infer/AGENTS.md` 约定：仅失去跨节点分片，不会阻断服务整体部署），待 LWS 可用后再自动纳管。
-2. **定时缩零（`inferpack.ShouldScaleDown`）与预留扩缩容规划**：
-   - **定时缩零已实现**：控制器内置标准 5 段 Cron 求值器（解析 `spec.schedule.scaleDownCron` / `scaleUpCron` 与 `timezone`），在低谷时段自动将有效副本置 `0` 并设置 `status.scaledDown: true`，并在唤醒窗恢复副本；
-   - **未来演进规划**：接入 `kp-o11y-gateway` 驱动的 HPA/KEDA `spec.autoscaling` 闭环指标扩缩容、`{svc}-stable`/`{svc}-canary` 双 Service 加权流量切分以及 `llm-d` P/D 分离调度将在后续迭代中完善。
+1. **双 Service Canary、ManualBatch 与 ControllerRevision 回滚**：
+   - 活跃 `Canary` 阶段同时维护 `{svc}-stable` 与 `{svc}-canary` 双 `ClusterIP` Service，保持存量副本稳定并通过 `:promote` 全量晋级或 `:rollback`（回退 `ControllerRevision` 快照）恢复；
+   - `ManualBatch` 按 `batchSize` 推进每批升级后自动将 `spec.paused` 置 `true`，由运维调用 `:unpause` 或 `:promote` 放行下一批；
+   - `GatewayRouteReconciler` 监听 `InferService`（仅通过 `apis/infer`，零跨模块代码耦合），自动将 `GatewayRoute` 投影为按权重切分的 `HTTPRoute`、`InferencePool` backendRef、流量镜像及 Envoy `BackendTrafficPolicy`。
+2. **可选 `llm-d` / GAIE 语义路由与 P/D 分离双轨**：
+   - 未启用 `llmRouting` 且 `distributed.mode=standard` 时，运行标准 Kubernetes `Pod` / `LeaderWorkerSet` + `Service`，**零第三方强依赖**；
+   - 启用 `spec.llmRouting` 且集群存在 GAIE CRD 时，自动创建每服务独立 `EPP Deployment/Service` 与 `InferencePool`；在 `distributed.mode=disaggregated` 下，为 `prefill` 与 `decode` 独立编排副本与异构硬件规格，并为 Decode Pod 自动注入 `llm-d-routing-sidecar`；缺失对应 CRD 时在 Status Condition 诚实上报降级原因并保持标准 `Service` 持续可用。
+3. **KEDA / HPA 指标弹性与 Scheduled Scale-to-Zero 协同**：
+   - `qps`/`gpu-cache`/`queue-depth`/`custom` 优先编排 `keda.sh/v1alpha1 ScaledObject`，并将 `spec.schedule` 编译为同对象内的 KEDA `cron` 触发器以消除调度冲突；`cpu`/`memory` 在缺失 KEDA 时自动回退原生 `autoscaling/v2 HorizontalPodAutoscaler`。
 
 ## 5. 分层验证矩阵
 

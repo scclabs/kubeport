@@ -342,6 +342,90 @@ func MCPTools() []Tool {
 			},
 		},
 		{
+			Name:        "kp_infer_instances",
+			Description: "List active serving pods and isolation/rollout metadata for an InferService.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"service":   map[string]any{"type": "string"},
+					"workspace": map[string]any{"type": "string"},
+				},
+				"required": []string{"service"},
+			},
+		},
+		{
+			Name:        "kp_infer_exec",
+			Description: "Run one command inside an InferService serving pod and return stdout, stderr, and exitCode.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"service":   map[string]any{"type": "string"},
+					"command":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"pod":       map[string]any{"type": "string"},
+					"replica":   map[string]any{"type": "integer"},
+					"role":      map[string]any{"type": "string"},
+					"canary":    map[string]any{"type": "boolean"},
+					"container": map[string]any{"type": "string"},
+					"workspace": map[string]any{"type": "string"},
+				},
+				"required": []string{"service", "command"},
+			},
+		},
+		{
+			Name:        "kp_infer_promote",
+			Description: "Promote a staged Canary or ManualBatch rollout on an InferService.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"service":   map[string]any{"type": "string"},
+					"revision":  map[string]any{"type": "string"},
+					"workspace": map[string]any{"type": "string"},
+				},
+				"required": []string{"service"},
+			},
+		},
+		{
+			Name:        "kp_infer_rollback",
+			Description: "Rollback an InferService to a prior ControllerRevision (or 'previous').",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"service":   map[string]any{"type": "string"},
+					"revision":  map[string]any{"type": "string"},
+					"workspace": map[string]any{"type": "string"},
+				},
+				"required": []string{"service"},
+			},
+		},
+		{
+			Name:        "kp_infer_isolate",
+			Description: "Cordon (isolated=true) or restore (isolated=false) one serving pod in an InferService without restarting it.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"service":   map[string]any{"type": "string"},
+					"pod":       map[string]any{"type": "string"},
+					"isolated":  map[string]any{"type": "boolean", "default": true},
+					"workspace": map[string]any{"type": "string"},
+				},
+				"required": []string{"service", "pod"},
+			},
+		},
+		{
+			Name:        "kp_infer_recreate",
+			Description: "Delete and recreate one unhealthy or stuck InferService pod by pod name or replica index.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"service":   map[string]any{"type": "string"},
+					"pod":       map[string]any{"type": "string"},
+					"replica":   map[string]any{"type": "integer"},
+					"workspace": map[string]any{"type": "string"},
+				},
+				"required": []string{"service"},
+			},
+		},
+		{
 			Name:        "kp_logs",
 			Description: "Fetch recent logs for a workload or build (devbox, trainjob, inferservice, rljob, sandbox, sandboxclaim, imagebuild).",
 			InputSchema: map[string]any{
@@ -350,6 +434,11 @@ func MCPTools() []Tool {
 					"kind":      map[string]any{"type": "string", "enum": []string{"devbox", "trainjob", "inferservice", "rljob", "sandbox", "sandboxclaim", "imagebuild"}},
 					"name":      map[string]any{"type": "string"},
 					"tailLines": map[string]any{"type": "integer", "default": 200},
+					"pod":       map[string]any{"type": "string", "description": "optional pod selector (for inferservice)"},
+					"replica":   map[string]any{"type": "integer", "description": "optional replica index (for inferservice)"},
+					"role":      map[string]any{"type": "string", "description": "optional P/D role (for inferservice)"},
+					"canary":    map[string]any{"type": "boolean", "description": "optional canary filter (for inferservice)"},
+					"container": map[string]any{"type": "string"},
 					"workspace": map[string]any{"type": "string"},
 				},
 				"required": []string{"kind", "name"},
@@ -668,6 +757,72 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: kErr.Error()}
 		}
 		err = client.Delete(ctx, "/v1/"+k.Plural+"/"+url.PathEscape(resName), &out)
+	case "kp_infer_instances":
+		svc := str("service")
+		if svc == "" {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		}
+		err = client.Get(ctx, "/v1/inferservices/"+url.PathEscape(svc)+"/instances", &out)
+	case "kp_infer_exec":
+		svc := str("service")
+		if svc == "" {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		}
+		body := map[string]any{"command": obj("command")}
+		for _, k := range []string{"pod", "replica", "role", "canary", "container"} {
+			if v := obj(k); v != nil {
+				body[k] = v
+			}
+		}
+		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":exec", body, &out)
+	case "kp_infer_promote":
+		svc := str("service")
+		if svc == "" {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		}
+		body := map[string]any{}
+		if rev := str("revision"); rev != "" {
+			body["revision"] = rev
+		}
+		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":promote", body, &out)
+	case "kp_infer_rollback":
+		svc := str("service")
+		if svc == "" {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		}
+		body := map[string]any{}
+		if rev := str("revision"); rev != "" {
+			body["revision"] = rev
+		}
+		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":rollback", body, &out)
+	case "kp_infer_isolate":
+		svc := str("service")
+		pod := str("pod")
+		if svc == "" || pod == "" {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service and pod are required"}
+		}
+		isolated := true
+		if rawIso, ok := obj("isolated").(bool); ok {
+			isolated = rawIso
+		}
+		action := "isolateInstance"
+		if !isolated {
+			action = "unisolateInstance"
+		}
+		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":"+action, map[string]any{"pod": pod}, &out)
+	case "kp_infer_recreate":
+		svc := str("service")
+		if svc == "" {
+			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "service is required"}
+		}
+		body := map[string]any{}
+		if p := str("pod"); p != "" {
+			body["pod"] = p
+		}
+		if rep := obj("replica"); rep != nil {
+			body["replica"] = rep
+		}
+		err = client.Post(ctx, "/v1/inferservices/"+url.PathEscape(svc)+":recreateInstance", body, &out)
 	case "kp_logs":
 		kind := str("kind")
 		resName := str("name")
@@ -684,6 +839,17 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 			q.Set("tailLines", strconv.Itoa(tail))
 		} else {
 			q.Set("tailLines", "200")
+		}
+		for _, k := range []string{"pod", "role", "container"} {
+			if s := str(k); s != "" {
+				q.Set(k, s)
+			}
+		}
+		if rep := obj("replica"); rep != nil {
+			q.Set("replica", fmt.Sprint(rep))
+		}
+		if canary, ok := obj("canary").(bool); ok && canary {
+			q.Set("canary", "true")
 		}
 		path := fmt.Sprintf("/v1/%s/%s/logs?%s", url.PathEscape(plural), url.PathEscape(resName), q.Encode())
 		resp, streamErr := client.Stream(ctx, http.MethodGet, path, nil, "")

@@ -22,11 +22,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -86,11 +88,31 @@ func ServiceName(svc *inferv1alpha1.InferService) string {
 	return svc.Name
 }
 
+// StableServiceName is the ClusterIP service backing stable-track pods during canary rollouts.
+func StableServiceName(svc *inferv1alpha1.InferService) string {
+	return svc.Name + "-stable"
+}
+
+// CanaryServiceName is the ClusterIP service backing canary-track pods during canary rollouts.
+func CanaryServiceName(svc *inferv1alpha1.InferService) string {
+	return svc.Name + "-canary"
+}
+
+// DisaggregatedMode reports whether P/D disaggregated serving is enabled on svc.
+func DisaggregatedMode(svc *inferv1alpha1.InferService) bool {
+	return svc != nil && svc.Spec.Distributed != nil && svc.Spec.Distributed.Mode == "disaggregated"
+}
+
+// WideEPMode reports whether wide Expert/Data parallelism is configured on svc.
+func WideEPMode(svc *inferv1alpha1.InferService) bool {
+	return svc != nil && svc.Spec.Distributed != nil && svc.Spec.Distributed.Mode == "wide-ep"
+}
+
 // Labels are the selector every replica pod carries.
 func Labels(svc *inferv1alpha1.InferService) map[string]string {
 	out := wellknown.WorkloadLabels(svc.Spec.Workspace, svc.Spec.ResourcePool, svc.Spec.InstanceType, wellknown.WorkloadInfer)
 	out["app.kubernetes.io/name"] = "inferservice"
-	out["kubeport.scclabs.dev/service"] = svc.Name
+	out[wellknown.LabelInferService] = svc.Name
 	return out
 }
 
@@ -108,20 +130,96 @@ func Replicas(svc *inferv1alpha1.InferService, scaledDown bool) int32 {
 	return svc.Spec.Replicas
 }
 
+// EffectivePorts returns container ports starting with the primary serving port
+// followed by any distinct extra ports declared in spec.ports.
+func EffectivePorts(svc *inferv1alpha1.InferService) []corev1.ContainerPort {
+	primary := Port(svc)
+	out := []corev1.ContainerPort{kubeutil.HTTPPort("http", primary)}
+	seenNum := map[int32]bool{primary: true}
+	seenName := map[string]bool{"http": true}
+	for _, p := range svc.Spec.Ports {
+		if p.Port <= 0 || seenNum[p.Port] {
+			continue
+		}
+		name := strings.TrimSpace(p.Name)
+		if name == "" || seenName[name] {
+			name = "port-" + strconv.Itoa(int(p.Port))
+		}
+		proto := corev1.ProtocolTCP
+		if strings.EqualFold(p.Protocol, string(corev1.ProtocolUDP)) {
+			proto = corev1.ProtocolUDP
+		}
+		seenNum[p.Port] = true
+		seenName[name] = true
+		out = append(out, corev1.ContainerPort{Name: name, ContainerPort: p.Port, Protocol: proto})
+	}
+	return out
+}
+
+// ServicePorts returns ServicePorts mirroring EffectivePorts.
+func ServicePorts(svc *inferv1alpha1.InferService) []corev1.ServicePort {
+	cPorts := EffectivePorts(svc)
+	out := make([]corev1.ServicePort, 0, len(cPorts))
+	for _, cp := range cPorts {
+		sp := kubeutil.ServicePort(cp.Name, cp.ContainerPort)
+		sp.Protocol = cp.Protocol
+		out = append(out, sp)
+	}
+	return out
+}
+
+// MetricsAnnotations returns Prometheus scrape annotations when any entry in
+// spec.ports sets metrics=true.
+func MetricsAnnotations(svc *inferv1alpha1.InferService) map[string]string {
+	for _, p := range svc.Spec.Ports {
+		if !p.Metrics || p.Port <= 0 {
+			continue
+		}
+		mPath := strings.TrimSpace(p.MetricsPath)
+		if mPath == "" {
+			mPath = "/metrics"
+		}
+		return map[string]string{
+			"prometheus.io/scrape": "true",
+			"prometheus.io/port":   strconv.Itoa(int(p.Port)),
+			"prometheus.io/path":   mPath,
+		}
+	}
+	return nil
+}
+
 // ServerEnv is the model server environment.
 func ServerEnv(svc *inferv1alpha1.InferService) map[string]string {
+	return serverEnvWithOptions(svc, svc.Spec.ModelVersion, "", nil)
+}
+
+func serverEnvWithOptions(svc *inferv1alpha1.InferService, resolvedModelVersion, role string, roleSpec *inferv1alpha1.InferDisaggRoleSpec) map[string]string {
 	env := kubeutil.CopyMap(svc.Spec.Env)
 	if env == nil {
 		env = map[string]string{}
 	}
+	if roleSpec != nil {
+		for k, v := range roleSpec.Env {
+			env[k] = v
+		}
+	}
 	if svc.Spec.Model != "" {
 		env["KP_MODEL"] = svc.Spec.Model
 	}
-	if svc.Spec.ModelVersion != "" {
-		env["KP_MODEL_VERSION"] = svc.Spec.ModelVersion
+	mv := resolvedModelVersion
+	if mv == "" {
+		mv = svc.Spec.ModelVersion
+	}
+	if mv != "" {
+		env["KP_MODEL_VERSION"] = mv
 	}
 	env["KP_PORT"] = strconv.Itoa(int(Port(svc)))
 	if d := svc.Spec.Distributed; d != nil {
+		mode := d.Mode
+		if mode == "" {
+			mode = "standard"
+		}
+		env["KP_DISTRIBUTED_MODE"] = mode
 		env["KP_PARALLELISM"] = d.Parallelism
 		if d.TensorParallelSize > 0 {
 			env["KP_TENSOR_PARALLEL_SIZE"] = strconv.Itoa(int(d.TensorParallelSize))
@@ -129,9 +227,54 @@ func ServerEnv(svc *inferv1alpha1.InferService) map[string]string {
 		if d.PipelineParallelSize > 0 {
 			env["KP_PIPELINE_PARALLEL_SIZE"] = strconv.Itoa(int(d.PipelineParallelSize))
 		}
-		env["KP_WORKERS"] = strconv.Itoa(int(d.Workers))
+		if d.ExpertParallelSize > 0 {
+			env["KP_EXPERT_PARALLEL_SIZE"] = strconv.Itoa(int(d.ExpertParallelSize))
+		}
+		if d.DataParallelSize > 0 {
+			env["KP_DATA_PARALLEL_SIZE"] = strconv.Itoa(int(d.DataParallelSize))
+		}
+		workers := d.Workers
+		if roleSpec != nil {
+			workers = roleSpec.Workers
+			if roleSpec.TensorParallelSize > 0 {
+				env["KP_TENSOR_PARALLEL_SIZE"] = strconv.Itoa(int(roleSpec.TensorParallelSize))
+			}
+			if roleSpec.PipelineParallelSize > 0 {
+				env["KP_PIPELINE_PARALLEL_SIZE"] = strconv.Itoa(int(roleSpec.PipelineParallelSize))
+			}
+		}
+		env["KP_WORKERS"] = strconv.Itoa(int(workers))
+		if kv := d.KVTransfer; kv != nil {
+			backend := kv.Backend
+			if backend == "" {
+				backend = "nixl"
+			}
+			env["KP_KV_TRANSFER_BACKEND"] = backend
+			for k, v := range kv.ExtraEnv {
+				env[k] = v
+			}
+		}
+	}
+	if role != "" {
+		env["KP_DISAGG_ROLE"] = role
 	}
 	return env
+}
+
+// PodBuildOptions customizes Pod construction for canary, P/D disaggregation,
+// resolved catalog ModelVersion, and GeeseFS ObjectMounts.
+type PodBuildOptions struct {
+	Pool                 *workspacev1alpha1.ResourcePoolSpec
+	InstanceType         *workspacev1alpha1.InstanceTypeSpec
+	Replica              int32
+	Revision             string
+	Track                string
+	Role                 string
+	PodName              string
+	RoleSpec             *inferv1alpha1.InferDisaggRoleSpec
+	SharedVolumes        map[string]*storagev1alpha1.SharedVolume
+	ObjectMounts         []ResolvedObjectMount
+	ResolvedModelVersion string
 }
 
 // Pod builds one serving replica pod without ResourcePool placement overrides.
@@ -148,21 +291,48 @@ func PodWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Resour
 // PodWithVolumes builds one serving replica pod with ResourcePool placement
 // and validated SharedVolume policies merged onto mounts.
 func PodWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, replica int32, revision string, sharedVolumes map[string]*storagev1alpha1.SharedVolume) *corev1.Pod {
+	return PodWithOptions(svc, &PodBuildOptions{
+		Pool:          pool,
+		InstanceType:  it,
+		Replica:       replica,
+		Revision:      revision,
+		SharedVolumes: sharedVolumes,
+	})
+}
+
+// PodWithOptions builds one serving replica pod applying full container/storage/
+// canary/P/D options.
+func PodWithOptions(svc *inferv1alpha1.InferService, opts *PodBuildOptions) *corev1.Pod {
+	if opts == nil {
+		opts = &PodBuildOptions{}
+	}
 	ns := wellknown.WorkspaceNamespace(svc.Spec.Workspace)
+	track := opts.Track
+	if track == "" {
+		track = "stable"
+	}
+
 	labels := Labels(svc)
-	labels["kubeport.scclabs.dev/replica"] = strconv.Itoa(int(replica))
-	if revision != "" {
-		labels["kubeport.scclabs.dev/revision"] = revision
+	labels[wellknown.LabelInferReplica] = strconv.Itoa(int(opts.Replica))
+	labels[wellknown.LabelInferServing] = "true"
+	labels[wellknown.LabelInferTrack] = track
+	if opts.Revision != "" {
+		labels[wellknown.LabelInferRevision] = opts.Revision
+	}
+	if opts.Role != "" {
+		labels[wellknown.LabelInferRole] = opts.Role
 	}
 
 	var (
 		volumes []corev1.Volume
 		mounts  []corev1.VolumeMount
 	)
-	if svc.Spec.ModelVersion != "" {
-		// The model module materializes a ModelVersion as a claim named after
-		// it; the serving pod only needs to mount that claim.
-		claim := "kp-modelversion-" + wellknown.SanitizeName(svc.Spec.ModelVersion)
+	modelVer := opts.ResolvedModelVersion
+	if modelVer == "" {
+		modelVer = svc.Spec.ModelVersion
+	}
+	if modelVer != "" {
+		claim := "kp-modelversion-" + wellknown.SanitizeName(modelVer)
 		volumes = append(volumes, corev1.Volume{
 			Name: "model",
 			VolumeSource: corev1.VolumeSource{
@@ -172,6 +342,9 @@ func PodWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Res
 		mounts = append(mounts, corev1.VolumeMount{Name: "model", MountPath: "/mnt/models", ReadOnly: true})
 	}
 	for i, v := range svc.Spec.Volumes {
+		if v.Kind == "objectMount" {
+			continue
+		}
 		name := "user-" + strconv.Itoa(i)
 		mountPath := v.MountPath
 		if mountPath == "" {
@@ -186,8 +359,8 @@ func PodWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Res
 		case "sharedVolume":
 			claim = "kp-sharedvolume-" + wellknown.SanitizeName(v.Name)
 			var sv *storagev1alpha1.SharedVolume
-			if sharedVolumes != nil {
-				sv = sharedVolumes[v.Name]
+			if opts.SharedVolumes != nil {
+				sv = opts.SharedVolumes[v.Name]
 			}
 			mountPath, subPath, readOnly = kubeutil.EffectiveSharedVolumeMount(sv, svc.Spec.Workspace, v.Name, v.MountPath, v.SubPath, v.ReadOnly)
 		default:
@@ -202,23 +375,45 @@ func PodWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Res
 		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: mountPath, SubPath: subPath, ReadOnly: readOnly})
 	}
 
-	resources := kubeutil.ResourceList(it)
-	if d := svc.Spec.Distributed; d != nil && d.RDMA {
+	resources := kubeutil.ResourceList(opts.InstanceType)
+	needRDMA := svc.Spec.Distributed != nil && svc.Spec.Distributed.RDMA
+	if opts.RoleSpec != nil && opts.RoleSpec.RDMA {
+		needRDMA = true
+	}
+	if needRDMA {
 		resources[corev1.ResourceName(kubeutil.ResourceRDMA)] = kubeutil.MustQuantity("1")
 	}
 
-	nodeSelector, tolerations := kubeutil.PlacementFor(pool, it)
+	nodeSelector, tolerations := kubeutil.PlacementFor(opts.Pool, opts.InstanceType)
 
-	name := svc.Name + "-" + strconv.Itoa(int(replica))
-	opts := &kubeutil.PodOptions{
-		Name:          name,
+	podName := opts.PodName
+	if podName == "" {
+		switch {
+		case opts.Role != "":
+			podName = svc.Name + "-" + opts.Role + "-" + strconv.Itoa(int(opts.Replica))
+		case track == "canary":
+			podName = svc.Name + "-canary-" + strconv.Itoa(int(opts.Replica))
+		default:
+			podName = svc.Name + "-" + strconv.Itoa(int(opts.Replica))
+		}
+	}
+
+	args := slices.Clone(svc.Spec.Args)
+	if opts.RoleSpec != nil && len(opts.RoleSpec.Args) > 0 {
+		args = slices.Clone(opts.RoleSpec.Args)
+	}
+
+	podOpts := &kubeutil.PodOptions{
+		Name:          podName,
 		Namespace:     ns,
 		Labels:        labels,
+		Annotations:   MetricsAnnotations(svc),
 		Image:         svc.Spec.Image,
-		Args:          svc.Spec.Args,
-		Env:           ServerEnv(svc),
+		Command:       slices.Clone(svc.Spec.Command),
+		Args:          args,
+		Env:           serverEnvWithOptions(svc, modelVer, opts.Role, opts.RoleSpec),
 		Resources:     resources,
-		Ports:         []corev1.ContainerPort{kubeutil.HTTPPort("http", Port(svc))},
+		Ports:         EffectivePorts(svc),
 		Volumes:       volumes,
 		Mounts:        mounts,
 		NodeSelector:  nodeSelector,
@@ -227,30 +422,15 @@ func PodWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Res
 		EnableShm:     true,
 		RestartPolicy: corev1.RestartPolicyAlways,
 	}
-	pod := kubeutil.Pod(opts)
+	pod := kubeutil.Pod(podOpts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(svc.Spec.Workspace)
 	if svc.Spec.Queue != "" {
 		pod.Labels[wellknown.LabelQueue] = svc.Spec.Queue
 		pod.Labels[wellknown.LabelKueueQueueName] = svc.Spec.Queue
 	}
-	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, svc.Spec.Priority, wellknown.PriorityInferHigh, false)
-	probeHandler := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: ServePath(svc), Port: intstrFromInt(Port(svc))}}
-	pod.Spec.Containers[0].StartupProbe = &corev1.Probe{
-		ProbeHandler:        probeHandler,
-		InitialDelaySeconds: 1,
-		PeriodSeconds:       5,
-		FailureThreshold:    360, // 30m budget for large model weight loading
-	}
-	pod.Spec.Containers[0].ReadinessProbe = &corev1.Probe{
-		ProbeHandler:     probeHandler,
-		PeriodSeconds:    10,
-		FailureThreshold: 3,
-	}
-	pod.Spec.Containers[0].LivenessProbe = &corev1.Probe{
-		ProbeHandler:     probeHandler,
-		PeriodSeconds:    30,
-		FailureThreshold: 3,
-	}
+	kubeutil.ApplyWorkloadQoSWithDefault(pod, opts.Pool, svc.Spec.Priority, wellknown.PriorityInferHigh, svc.Spec.AllowPreemptible)
+	applyProbes(pod, svc)
+
 	drain := DrainSeconds(svc)
 	pod.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{
 		PreStop: &corev1.LifecycleHandler{
@@ -264,25 +444,182 @@ func PodWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.Res
 		grace = 120
 	}
 	pod.Spec.TerminationGracePeriodSeconds = &grace
+
+	if len(opts.ObjectMounts) > 0 {
+		ApplyObjectMounts(pod, opts.ObjectMounts)
+	}
+	if opts.Role == "decode" {
+		attachRoutingSidecar(pod, svc)
+	}
 	return pod
+}
+
+func applyProbes(pod *corev1.Pod, svc *inferv1alpha1.InferService) {
+	defPort := Port(svc)
+	defPath := ServePath(svc)
+	var pSpec *inferv1alpha1.InferProbesSpec
+	if svc.Spec.Probes != nil {
+		pSpec = svc.Spec.Probes
+	}
+
+	var startupCfg, readyCfg, liveCfg *inferv1alpha1.InferProbeSpec
+	if pSpec != nil {
+		startupCfg = pSpec.Startup
+		readyCfg = pSpec.Readiness
+		liveCfg = pSpec.Liveness
+	}
+
+	pod.Spec.Containers[0].StartupProbe = buildProbe(startupCfg, defPort, defPath, 1, 5, 360)
+	pod.Spec.Containers[0].ReadinessProbe = buildProbe(readyCfg, defPort, defPath, 0, 10, 3)
+	pod.Spec.Containers[0].LivenessProbe = buildProbe(liveCfg, defPort, defPath, 0, 30, 3)
+}
+
+func buildProbe(spec *inferv1alpha1.InferProbeSpec, defPort int32, defPath string, defInit, defPeriod, defFail int32) *corev1.Probe {
+	if spec != nil && spec.Disabled {
+		return nil
+	}
+	port := defPort
+	path := defPath
+	initDelay := defInit
+	period := defPeriod
+	failThresh := defFail
+	var timeout, successThresh int32
+
+	if spec != nil {
+		if spec.Port > 0 {
+			port = spec.Port
+		}
+		if spec.Path != "" {
+			path = spec.Path
+		}
+		if spec.InitialDelaySeconds > 0 {
+			initDelay = spec.InitialDelaySeconds
+		}
+		if spec.PeriodSeconds > 0 {
+			period = spec.PeriodSeconds
+		}
+		if spec.FailureThreshold > 0 {
+			failThresh = spec.FailureThreshold
+		}
+		timeout = spec.TimeoutSeconds
+		successThresh = spec.SuccessThreshold
+	}
+
+	var handler corev1.ProbeHandler
+	switch {
+	case spec != nil && len(spec.Exec) > 0:
+		handler = corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: slices.Clone(spec.Exec)}}
+	case spec != nil && spec.TCPSocket:
+		handler = corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstrFromInt(port)}}
+	default:
+		handler = corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstrFromInt(port)}}
+	}
+
+	return &corev1.Probe{
+		ProbeHandler:        handler,
+		InitialDelaySeconds: initDelay,
+		PeriodSeconds:       period,
+		TimeoutSeconds:      timeout,
+		FailureThreshold:    failThresh,
+		SuccessThreshold:    successThresh,
+	}
+}
+
+func attachRoutingSidecar(pod *corev1.Pod, svc *inferv1alpha1.InferService) {
+	if pod == nil || svc == nil || svc.Spec.Distributed == nil {
+		return
+	}
+	img := DefaultRoutingSidecarImage
+	enginePort := int32(8200)
+	backend := "nixl"
+	if kv := svc.Spec.Distributed.KVTransfer; kv != nil {
+		if strings.TrimSpace(kv.SidecarImage) != "" {
+			img = strings.TrimSpace(kv.SidecarImage)
+		}
+		if kv.EnginePort > 0 {
+			enginePort = kv.EnginePort
+		}
+		if kv.Backend != "" {
+			backend = kv.Backend
+		}
+	}
+	restartAlways := corev1.ContainerRestartPolicyAlways
+	pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{
+		Name:            "routing-sidecar",
+		Image:           img,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		RestartPolicy:   &restartAlways,
+		Args: []string{
+			"--port=" + strconv.Itoa(int(Port(svc))),
+			"--vllm-port=" + strconv.Itoa(int(enginePort)),
+			"--kv-connector=" + backend,
+		},
+		Ports: []corev1.ContainerPort{
+			{Name: "proxy", ContainerPort: Port(svc), Protocol: corev1.ProtocolTCP},
+		},
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("100m"),
+				corev1.ResourceMemory: resource.MustParse("128Mi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("500m"),
+				corev1.ResourceMemory: resource.MustParse("512Mi"),
+			},
+		},
+	})
 }
 
 // PodRevisionHash returns a deterministic short digest of the pod-affecting
 // fields of an InferService, its ResourcePool, and its InstanceType.
 //
-// Scaling replicas, toggling paused, or adjusting autoscaling / rollout
-// thresholds leaves this hash unchanged so healthy GPU pods are not needlessly
-// restarted.
+// Scaling replicas, toggling paused, isolating pods, or adjusting autoscaling /
+// rollout / schedule / llmRouting settings leaves this hash unchanged so healthy
+// GPU pods are not needlessly restarted.
 func PodRevisionHash(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec) string {
-	pod := PodWithPool(svc, pool, it, 0, "")
+	return PodRevisionHashWithOptions(svc, pool, it, nil, nil, "")
+}
+
+// PodRevisionHashWithOptions computes the template revision digest including
+// resolved SharedVolumes, GeeseFS ObjectMounts, and catalog ModelVersion.
+func PodRevisionHashWithOptions(
+	svc *inferv1alpha1.InferService,
+	pool *workspacev1alpha1.ResourcePoolSpec,
+	it *workspacev1alpha1.InstanceTypeSpec,
+	sharedVolumes map[string]*storagev1alpha1.SharedVolume,
+	objectMounts []ResolvedObjectMount,
+	resolvedModelVersion string,
+) string {
+	norm := svc.DeepCopy()
+	norm.Spec.Replicas = 1
+	norm.Spec.Autoscaling = nil
+	norm.Spec.Schedule = nil
+	norm.Spec.Rollout = nil
+	norm.Spec.Paused = false
+	norm.Spec.LLMRouting = nil
+	norm.Spec.IsolatedPods = nil
+	norm.Spec.DisplayName = ""
+
+	pod := PodWithOptions(norm, &PodBuildOptions{
+		Pool:                 pool,
+		InstanceType:         it,
+		Replica:              0,
+		SharedVolumes:        sharedVolumes,
+		ObjectMounts:         objectMounts,
+		ResolvedModelVersion: resolvedModelVersion,
+	})
 	payload := struct {
-		Queue       string         `json:"queue,omitempty"`
-		BillingMode string         `json:"billingMode,omitempty"`
-		Spec        corev1.PodSpec `json:"spec"`
+		Queue        string            `json:"queue,omitempty"`
+		BillingMode  string            `json:"billingMode,omitempty"`
+		ModelVersion string            `json:"modelVersion,omitempty"`
+		Annotations  map[string]string `json:"annotations,omitempty"`
+		Spec         corev1.PodSpec    `json:"spec"`
 	}{
-		Queue:       pod.Labels[wellknown.LabelKueueQueueName],
-		BillingMode: pod.Labels[wellknown.LabelBillingMode],
-		Spec:        pod.Spec,
+		Queue:        pod.Labels[wellknown.LabelKueueQueueName],
+		BillingMode:  pod.Labels[wellknown.LabelBillingMode],
+		ModelVersion: resolvedModelVersion,
+		Annotations:  pod.Annotations,
+		Spec:         pod.Spec,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
@@ -294,17 +631,48 @@ func Service(svc *inferv1alpha1.InferService) *corev1.Service {
 	return ServiceFor(svc, false)
 }
 
-// ServiceFor builds the serving ClusterIP service. When lwsManaged is true,
-// the selector restricts traffic to LWS leader pods (worker-index "0") so
-// requests are never routed to headless tensor/pipeline worker pods.
+// ServiceFor builds the primary serving ClusterIP service selecting healthy
+// serving=true pods (LWS leader index "0" when lwsManaged, decode role when
+// disaggregated).
 func ServiceFor(svc *inferv1alpha1.InferService, lwsManaged bool) *corev1.Service {
 	labels := Labels(svc)
 	selector := kubeutil.CopyMap(labels)
+	selector[wellknown.LabelInferServing] = "true"
 	if lwsManaged {
 		selector[LabelLWSWorkerIndex] = "0"
 	}
-	ports := []corev1.ServicePort{kubeutil.ServicePort("http", Port(svc))}
+	if DisaggregatedMode(svc) {
+		selector[wellknown.LabelInferRole] = "decode"
+	}
+	ports := ServicePorts(svc)
 	out := kubeutil.ServiceFor(ServiceName(svc), wellknown.WorkspaceNamespace(svc.Spec.Workspace), labels, ports, svc)
+	out.Spec.Selector = selector
+	return out
+}
+
+// StableServiceFor builds the stable-track ClusterIP service used during Canary rollouts.
+func StableServiceFor(svc *inferv1alpha1.InferService, lwsManaged bool) *corev1.Service {
+	return trackServiceFor(svc, StableServiceName(svc), "stable", lwsManaged)
+}
+
+// CanaryServiceFor builds the canary-track ClusterIP service used during Canary rollouts.
+func CanaryServiceFor(svc *inferv1alpha1.InferService, lwsManaged bool) *corev1.Service {
+	return trackServiceFor(svc, CanaryServiceName(svc), "canary", lwsManaged)
+}
+
+func trackServiceFor(svc *inferv1alpha1.InferService, name, track string, lwsManaged bool) *corev1.Service {
+	labels := Labels(svc)
+	labels[wellknown.LabelInferTrack] = track
+	selector := kubeutil.CopyMap(labels)
+	selector[wellknown.LabelInferServing] = "true"
+	if lwsManaged {
+		selector[LabelLWSWorkerIndex] = "0"
+	}
+	if DisaggregatedMode(svc) {
+		selector[wellknown.LabelInferRole] = "decode"
+	}
+	ports := ServicePorts(svc)
+	out := kubeutil.ServiceFor(name, wellknown.WorkspaceNamespace(svc.Spec.Workspace), labels, ports, svc)
 	out.Spec.Selector = selector
 	return out
 }
@@ -320,26 +688,54 @@ func LeaderWorkerSet(svc *inferv1alpha1.InferService) *unstructured.Unstructured
 }
 
 // LeaderWorkerSetWithPool projects multi-node serving onto LWS using the full
-// serving PodSpec (GPU resources, RDMA, model/user PVC mounts, /dev/shm,
-// environment, probes, preStop drain, placement, and imagePullSecrets).
-//
-// One leader plus N workers per replica, with the tensor/pipeline parallel
-// degree as environment. LWS is the upstream answer to "one logical model
-// sharded across pods", so the platform does not reimplement it.
+// serving PodSpec.
 func LeaderWorkerSetWithPool(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, scaledDown bool, revision string) *unstructured.Unstructured {
 	return LeaderWorkerSetWithVolumes(svc, pool, it, scaledDown, revision, nil)
 }
 
 // LeaderWorkerSetWithVolumes projects multi-node serving onto LWS with
-// validated SharedVolume policies applied to mounts. Headless worker containers
-// have leader HTTP probes and serving ports stripped so LWS workers do not fail
-// HTTP health checks.
+// validated SharedVolume policies applied to mounts.
 func LeaderWorkerSetWithVolumes(svc *inferv1alpha1.InferService, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, scaledDown bool, revision string, sharedVolumes map[string]*storagev1alpha1.SharedVolume) *unstructured.Unstructured {
+	return LeaderWorkerSetWithOptions(svc, &PodBuildOptions{
+		Pool:          pool,
+		InstanceType:  it,
+		Revision:      revision,
+		SharedVolumes: sharedVolumes,
+	}, scaledDown)
+}
+
+// LeaderWorkerSetWithOptions projects standard/wide-ep multi-node serving onto LWS.
+// Disaggregated mode uses DisaggregatedLWS per role instead.
+func LeaderWorkerSetWithOptions(svc *inferv1alpha1.InferService, opts *PodBuildOptions, scaledDown bool) *unstructured.Unstructured {
 	d := svc.Spec.Distributed
-	if d == nil {
+	if d == nil || DisaggregatedMode(svc) || d.Workers <= 0 {
 		return nil
 	}
-	pod := PodWithVolumes(svc, pool, it, 0, revision, sharedVolumes)
+	return buildLWSObject(svc, svc.Name, d.Workers, Replicas(svc, scaledDown), opts)
+}
+
+// DisaggregatedLWS builds a role-scoped LeaderWorkerSet when roleSpec.Workers > 0
+// in disaggregated P/D mode.
+func DisaggregatedLWS(svc *inferv1alpha1.InferService, role string, roleSpec *inferv1alpha1.InferDisaggRoleSpec, opts *PodBuildOptions, desiredReplicas int32) *unstructured.Unstructured {
+	if svc == nil || roleSpec == nil || roleSpec.Workers <= 0 {
+		return nil
+	}
+	roleOpts := &PodBuildOptions{}
+	if opts != nil {
+		*roleOpts = *opts
+	}
+	roleOpts.Role = role
+	roleOpts.RoleSpec = roleSpec
+	return buildLWSObject(svc, svc.Name+"-"+role, roleSpec.Workers, desiredReplicas, roleOpts)
+}
+
+func buildLWSObject(svc *inferv1alpha1.InferService, lwsName string, workers, replicas int32, opts *PodBuildOptions) *unstructured.Unstructured {
+	if opts == nil {
+		opts = &PodBuildOptions{}
+	}
+	buildOpts := *opts
+	buildOpts.Replica = 0
+	pod := PodWithOptions(svc, &buildOpts)
 	podSpec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&pod.Spec)
 	workerPod := pod.DeepCopy()
 	for i := range workerPod.Spec.Containers {
@@ -351,47 +747,69 @@ func LeaderWorkerSetWithVolumes(svc *inferv1alpha1.InferService, pool *workspace
 	workerSpec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&workerPod.Spec)
 
 	tplLabels := Labels(svc)
+	tplLabels[wellknown.LabelInferServing] = "true"
+	tplLabels[wellknown.LabelInferTrack] = "stable"
+	if opts.Role != "" {
+		tplLabels[wellknown.LabelInferRole] = opts.Role
+	}
 	if bm := pod.Labels[wellknown.LabelBillingMode]; bm != "" {
 		tplLabels[wellknown.LabelBillingMode] = bm
 	}
-	if revision != "" {
-		tplLabels["kubeport.scclabs.dev/revision"] = revision
+	if opts.Revision != "" {
+		tplLabels[wellknown.LabelInferRevision] = opts.Revision
 	}
 
 	lwsLabels := Labels(svc)
+	if opts.Role != "" {
+		lwsLabels[wellknown.LabelInferRole] = opts.Role
+	}
 	if svc.Spec.Queue != "" {
-		// Kueue natively manages LeaderWorkerSet workloads via the top-level
-		// queue-name label on the LWS object.
 		lwsLabels[wellknown.LabelQueue] = svc.Spec.Queue
 		lwsLabels[wellknown.LabelKueueQueueName] = svc.Spec.Queue
 	}
 
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(LeaderWorkerSetGVK)
-	obj.SetName(svc.Name)
+	obj.SetName(lwsName)
 	obj.SetNamespace(wellknown.WorkspaceNamespace(svc.Spec.Workspace))
 	obj.SetLabels(lwsLabels)
-	if revision != "" {
-		obj.SetAnnotations(map[string]string{wellknown.AnnotationPodSpecHash: revision})
+	if opts.Revision != "" {
+		obj.SetAnnotations(map[string]string{wellknown.AnnotationPodSpecHash: opts.Revision})
 	}
 
+	leaderMeta := map[string]any{"labels": toAnyMap(tplLabels)}
+	if len(pod.Annotations) > 0 {
+		leaderMeta["annotations"] = toAnyMap(pod.Annotations)
+	}
 	leaderTemplate := map[string]any{
-		"metadata": map[string]any{"labels": toAnyMap(tplLabels)},
+		"metadata": leaderMeta,
 		"spec":     podSpec,
 	}
 	workerTemplate := map[string]any{
 		"metadata": map[string]any{"labels": toAnyMap(tplLabels)},
 		"spec":     workerSpec,
 	}
-	obj.Object["spec"] = map[string]any{
-		"replicas": int64(Replicas(svc, scaledDown)),
+
+	maxUnavail := int32(1)
+	if svc.Spec.Rollout != nil && svc.Spec.Rollout.MaxUnavailable > 0 {
+		maxUnavail = svc.Spec.Rollout.MaxUnavailable
+	}
+	specMap := map[string]any{
+		"replicas": int64(replicas),
+		"rolloutStrategy": map[string]any{
+			"type": "RollingUpdate",
+			"rollingUpdateConfiguration": map[string]any{
+				"maxUnavailable": int64(maxUnavail),
+			},
+		},
 		"leaderWorkerTemplate": map[string]any{
-			"size":           int64(d.Workers + 1),
+			"size":           int64(workers + 1),
 			"restartPolicy":  "RecreateGroupOnPodRestart",
 			"leaderTemplate": leaderTemplate,
 			"workerTemplate": workerTemplate,
 		},
 	}
+	obj.Object["spec"] = specMap
 	return obj
 }
 

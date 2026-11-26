@@ -623,3 +623,55 @@ func TestMCPNewToolsAndCallToolErrorResult(t *testing.T) {
 		t.Fatalf("expected MCP CallToolResult isError=true with NOT_FOUND, got: %s", responses[2])
 	}
 }
+
+func TestMCPInferLifecycleTools(t *testing.T) {
+	var seen []recorded
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, recorded{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
+		if strings.Contains(r.URL.Path, "/logs") {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "ok\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	in := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_infer_instances","arguments":{"service":"qwen"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kp_infer_exec","arguments":{"service":"qwen","replica":1,"command":["nvidia-smi"]}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kp_infer_promote","arguments":{"service":"qwen","revision":"rev-2"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kp_infer_rollback","arguments":{"service":"qwen"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kp_infer_isolate","arguments":{"service":"qwen","pod":"qwen-0","isolated":false}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kp_infer_recreate","arguments":{"service":"qwen","pod":"qwen-0"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kp_logs","arguments":{"kind":"inferservice","name":"qwen","canary":true,"tailLines":20}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme"}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+
+	want := []struct{ method, path string }{
+		{http.MethodGet, "/v1/inferservices/qwen/instances"},
+		{http.MethodPost, "/v1/inferservices/qwen:exec"},
+		{http.MethodPost, "/v1/inferservices/qwen:promote"},
+		{http.MethodPost, "/v1/inferservices/qwen:rollback"},
+		{http.MethodPost, "/v1/inferservices/qwen:unisolateInstance"},
+		{http.MethodPost, "/v1/inferservices/qwen:recreateInstance"},
+		{http.MethodGet, "/v1/inferservices/qwen/logs?canary=true&tailLines=20"},
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("seen = %+v, want %d calls", seen, len(want))
+	}
+	for i, w := range want {
+		if seen[i].Method != w.method || seen[i].Path != w.path {
+			t.Fatalf("call %d = %s %s, want %s %s", i, seen[i].Method, seen[i].Path, w.method, w.path)
+		}
+	}
+}

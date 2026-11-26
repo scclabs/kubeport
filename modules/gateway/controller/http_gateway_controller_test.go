@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
+	inferv1alpha1 "github.com/scclabs/kubeport/apis/infer/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/gateway/pkg/gatewaypack"
@@ -40,7 +41,7 @@ import (
 func httpGatewayTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1alpha1.AddToScheme, workspacev1alpha1.AddToScheme} {
+	for _, fn := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1alpha1.AddToScheme, inferv1alpha1.AddToScheme, workspacev1alpha1.AddToScheme} {
 		if err := fn(s); err != nil {
 			t.Fatalf("AddToScheme: %v", err)
 		}
@@ -61,6 +62,7 @@ func gatewayAPIMapper(installed, envoySecPolicy bool) meta.RESTMapper {
 	if envoySecPolicy {
 		mapper.Add(gatewaypack.EnvoySecurityPolicyGVK, meta.RESTScopeNamespace)
 		mapper.Add(gatewaypack.EnvoyClientTrafficPolicyGVK, meta.RESTScopeNamespace)
+		mapper.Add(gatewaypack.EnvoyBackendTrafficPolicyGVK, meta.RESTScopeNamespace)
 	}
 	return mapper
 }
@@ -344,5 +346,99 @@ func TestGatewayRoutePendingWithoutGatewayAndGatewayTeardown(t *testing.T) {
 	}
 	if gotRT.Status.Phase != wellknown.PhasePending || gotRT.Status.MaterializedObject != "" {
 		t.Fatalf("expected Pending route without gateway, got %+v", gotRT.Status)
+	}
+}
+
+func TestGatewayRouteAutoCanaryGAIEAndBackendTrafficPolicy(t *testing.T) {
+	ctx := context.Background()
+	s := httpGatewayTestScheme(t)
+
+	gvs := []schema.GroupVersion{
+		{Group: "gateway.networking.k8s.io", Version: "v1"},
+		{Group: "gateway.envoyproxy.io", Version: "v1alpha1"},
+		{Group: "inference.networking.k8s.io", Version: "v1"},
+	}
+	mapperWithGAIE := meta.NewDefaultRESTMapper(gvs)
+	mapperWithGAIE.Add(gatewaypack.GatewayAPIGatewayGVK, meta.RESTScopeNamespace)
+	mapperWithGAIE.Add(gatewaypack.GatewayAPIHTTPRouteGVK, meta.RESTScopeNamespace)
+	mapperWithGAIE.Add(gatewaypack.EnvoySecurityPolicyGVK, meta.RESTScopeNamespace)
+	mapperWithGAIE.Add(gatewaypack.EnvoyBackendTrafficPolicyGVK, meta.RESTScopeNamespace)
+	mapperWithGAIE.Add(gatewaypack.GAIEInferencePoolV1GVK, meta.RESTScopeNamespace)
+
+	gw := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", Generation: 1},
+		Spec:       gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "eg", BaseDomain: "apps.example.com"},
+	}
+	isvc := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "team-a"},
+		Spec:       inferv1alpha1.InferServiceSpec{Workspace: "team-a", Image: "vllm:0.7", InstanceType: "1xh800", Replicas: 2},
+		Status: inferv1alpha1.InferServiceStatus{
+			RolloutState:         "Canary",
+			StableService:        "qwen-stable",
+			CanaryService:        "qwen-canary",
+			CanaryTrafficPercent: 30,
+		},
+	}
+	rt := &gatewayv1alpha1.GatewayRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen-route", Namespace: "team-a", Generation: 1},
+		Spec: gatewayv1alpha1.GatewayRouteSpec{
+			Workspace:  "team-a",
+			TargetKind: "infer",
+			TargetName: "qwen",
+			TrafficPolicy: &gatewayv1alpha1.GatewayTrafficPolicySpec{
+				DisableTimeout: true,
+				RateLimit:      &gatewayv1alpha1.GatewayRateLimitSpec{Requests: 60, Unit: "Minute"},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithRESTMapper(mapperWithGAIE).
+		WithObjects(gw, isvc, rt).
+		WithStatusSubresource(gw, isvc, rt).
+		Build()
+
+	rec := &GatewayRouteReconciler{Client: c, RESTMapper: mapperWithGAIE}
+	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatalf("Reconcile canary route: %v", err)
+	}
+
+	var gotRT gatewayv1alpha1.GatewayRoute
+	_ = c.Get(ctx, client.ObjectKeyFromObject(rt), &gotRT)
+	if gotRT.Status.TrafficPolicyObject != "BackendTrafficPolicy/kp-route-qwen-route" ||
+		!slices.Equal(gotRT.Status.ActiveBackends, []string{"Service/qwen-stable:8000(70%)", "Service/qwen-canary:8000(30%)"}) {
+		t.Fatalf("unexpected canary route status: %+v", gotRT.Status)
+	}
+	var btp unstructured.Unstructured
+	btp.SetGroupVersionKind(gatewaypack.EnvoyBackendTrafficPolicyGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "kp-route-qwen-route"}, &btp); err != nil {
+		t.Fatalf("expected BackendTrafficPolicy: %v", err)
+	}
+
+	// Switch InferService to steady state with GAIE InferencePool -> routes to InferencePool.
+	_ = c.Get(ctx, client.ObjectKeyFromObject(isvc), isvc)
+	isvc.Status.RolloutState = "Idle"
+	isvc.Status.StableService = ""
+	isvc.Status.CanaryService = ""
+	isvc.Status.InferencePoolName = "qwen-pool"
+	_ = c.Status().Update(ctx, isvc)
+
+	if _, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatalf("Reconcile GAIE route: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(rt), &gotRT)
+	if !slices.Equal(gotRT.Status.ActiveBackends, []string{"InferencePool/qwen-pool"}) {
+		t.Fatalf("expected InferencePool activeBackend, got %v", gotRT.Status.ActiveBackends)
+	}
+
+	// Without GAIE CRD installed -> gracefully degrades to standard Service/qwen:8000.
+	recNoGAIE := &GatewayRouteReconciler{Client: c, RESTMapper: gatewayAPIMapper(true, true)}
+	if _, err := recNoGAIE.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rt)}); err != nil {
+		t.Fatalf("Reconcile degraded GAIE route: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(rt), &gotRT)
+	if !slices.Equal(gotRT.Status.ActiveBackends, []string{"Service/qwen:8000"}) {
+		t.Fatalf("expected graceful degradation to Service/qwen:8000, got %v", gotRT.Status.ActiveBackends)
 	}
 }

@@ -63,6 +63,7 @@ var CoreGroupVersions = []func(*runtime.Scheme) error{
 	catalogv1alpha1.AddToScheme,
 	meteringv1alpha1.AddToScheme,
 	gatewayv1alpha1.AddToScheme,
+	inferv1alpha1.AddToScheme,
 	devboxv1alpha1.AddToScheme,
 	sandboxv1alpha1.AddToScheme,
 }

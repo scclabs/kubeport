@@ -80,6 +80,71 @@ spec:
                 - sts-jwt
                 - api-key
                 type: string
+              backends:
+                description: |-
+                  Backends declares weighted and/or header-matched backend targets (e.g. A/B testing
+                  or explicit multi-backend splits), overriding automatic single-target selection.
+                items:
+                  description: GatewayRouteBackend declares a single weighted or header-matched
+                    HTTPRoute backendRef.
+                  properties:
+                    headers:
+                      description: Headers restricts requests routed to this backend
+                        via Gateway API header matches (A/B routing).
+                      items:
+                        description: GatewayHeaderMatch declares an HTTP header match
+                          predicate for A/B or canary routing.
+                        properties:
+                          name:
+                            description: Name is the HTTP header name.
+                            minLength: 1
+                            type: string
+                          type:
+                            default: Exact
+                            description: Type selects Exact | RegularExpression (defaults
+                              to Exact).
+                            enum:
+                            - Exact
+                            - RegularExpression
+                            type: string
+                          value:
+                            description: Value is the header value to match.
+                            type: string
+                        required:
+                        - name
+                        - value
+                        type: object
+                      type: array
+                    kind:
+                      default: Service
+                      description: Kind selects Service | InferencePool (defaults
+                        to Service).
+                      enum:
+                      - Service
+                      - InferencePool
+                      type: string
+                    name:
+                      description: Name is the backend Service or InferencePool name
+                        in the workspace namespace.
+                      minLength: 1
+                      type: string
+                    port:
+                      description: Port is the backend Service port (required when
+                        kind is Service; defaults to route targetPort).
+                      format: int32
+                      maximum: 65535
+                      minimum: 1
+                      type: integer
+                    weight:
+                      description: Weight assigns traffic share for split routing.
+                      format: int32
+                      maximum: 1000
+                      minimum: 0
+                      type: integer
+                  required:
+                  - name
+                  type: object
+                type: array
               deniedCIDRs:
                 description: DeniedCIDRs blocks incoming client IPs for this route
                   (merged with workspace NetworkAccessPolicy, deny overrides allow).
@@ -105,6 +170,32 @@ spec:
                 description: Host is the HTTP hostname; derived from HTTPGateway.spec.baseDomain
                   when omitted.
                 type: string
+              mirror:
+                description: Mirror configures shadow traffic mirroring via Gateway
+                  API RequestMirror filters.
+                properties:
+                  fractionPercent:
+                    description: FractionPercent configures percentage of requests
+                      mirrored (0-100, default 100 when omitted).
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  targetName:
+                    description: TargetName is the shadow Service name in the workspace
+                      namespace.
+                    minLength: 1
+                    type: string
+                  targetPort:
+                    description: TargetPort is the shadow Service port (defaults to
+                      route targetPort).
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - targetName
+                type: object
               path:
                 default: /
                 description: Path is the HTTP match path (defaults to "/").
@@ -146,6 +237,103 @@ spec:
                 description: TLSEnabled exposes this route over HTTPS via the parent
                   Gateway's HTTPS listener.
                 type: boolean
+              trafficPolicy:
+                description: |-
+                  TrafficPolicy configures Envoy Gateway BackendTrafficPolicy / Gateway API timeouts
+                  (rate limiting, circuit breaking, retry, load balancer algorithm, SSE streaming timeouts).
+                properties:
+                  circuitBreaker:
+                    description: CircuitBreaker caps upstream connection/request concurrency
+                      via Envoy BackendTrafficPolicy.
+                    properties:
+                      maxConnections:
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      maxParallelRequests:
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      maxPendingRequests:
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      maxRetries:
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    type: object
+                  disableTimeout:
+                    description: DisableTimeout sets HTTPRoute timeouts.request to
+                      "0s" for long-lived SSE/LLM streams.
+                    type: boolean
+                  idleTimeoutSeconds:
+                    description: IdleTimeoutSeconds configures upstream connection
+                      idle timeout in BackendTrafficPolicy.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  loadBalancer:
+                    description: LoadBalancer selects RoundRobin | LeastRequest |
+                      Random | ConsistentHash.
+                    enum:
+                    - RoundRobin
+                    - LeastRequest
+                    - Random
+                    - ConsistentHash
+                    type: string
+                  rateLimit:
+                    description: RateLimit limits incoming requests on this route
+                      via Envoy BackendTrafficPolicy.
+                    properties:
+                      perClientIP:
+                        description: PerClientIP partitions the rate-limit bucket
+                          per client source IP.
+                        type: boolean
+                      requests:
+                        description: Requests is the request quota per Unit window.
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      unit:
+                        default: Minute
+                        description: Unit is Second | Minute | Hour (defaults to Minute).
+                        enum:
+                        - Second
+                        - Minute
+                        - Hour
+                        type: string
+                    required:
+                    - requests
+                    type: object
+                  retry:
+                    description: Retry configures upstream retry behavior.
+                    properties:
+                      numRetries:
+                        description: NumRetries is the retry count (defaults to 2
+                          when retry block is specified).
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      perRetryTimeoutSeconds:
+                        description: PerRetryTimeoutSeconds bounds each retry attempt.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      retryOn:
+                        description: RetryOn lists triggers such as 5xx, reset, connect-failure,
+                          retriable-4xx.
+                        items:
+                          type: string
+                        type: array
+                    type: object
+                  timeoutSeconds:
+                    description: TimeoutSeconds sets the HTTP request timeout on the
+                      HTTPRoute / BackendTrafficPolicy.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                type: object
               workspace:
                 description: Workspace is the owning tenant workspace.
                 minLength: 1
@@ -158,6 +346,12 @@ spec:
             description: GatewayRouteStatus reports route compilation, reachability,
               and edge policy enforcement.
             properties:
+              activeBackends:
+                description: ActiveBackends lists active backend target summaries
+                  rendered into HTTPRoute.
+                items:
+                  type: string
+                type: array
               conditions:
                 description: Conditions describe route validation and programming
                   state.
@@ -248,6 +442,10 @@ spec:
               securityPolicyObject:
                 description: SecurityPolicyObject names the materialized edge SecurityPolicy
                   when the gateway dialect supports it.
+                type: string
+              trafficPolicyObject:
+                description: TrafficPolicyObject names the materialized BackendTrafficPolicy
+                  when configured and supported.
                 type: string
               url:
                 description: URL is the externally reachable HTTP/HTTPS endpoint.

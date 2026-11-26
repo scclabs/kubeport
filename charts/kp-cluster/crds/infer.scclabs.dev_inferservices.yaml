@@ -56,6 +56,10 @@ spec:
           spec:
             description: InferServiceSpec declares a model serving deployment.
             properties:
+              allowPreemptible:
+                description: AllowPreemptible opts this InferService into Spot/preemptible
+                  resource pools.
+                type: boolean
               args:
                 description: Args are server arguments, e.g. --max-model-len 32768.
                 items:
@@ -64,21 +68,63 @@ spec:
               autoscaling:
                 description: Autoscaling optionally scales replicas on load.
                 properties:
+                  backend:
+                    default: auto
+                    description: Backend selects auto | keda | hpa (defaults to auto).
+                    enum:
+                    - auto
+                    - keda
+                    - hpa
+                    type: string
+                  cooldownSeconds:
+                    description: CooldownSeconds sets the KEDA scale-to-zero / cooldown
+                      period.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  customQuery:
+                    description: CustomQuery sets the PromQL query when metric=custom.
+                    type: string
                   maxReplicas:
                     format: int32
                     minimum: 1
                     type: integer
                   metric:
                     default: queue-depth
-                    description: Metric is qps | gpu-cache | queue-depth | custom.
+                    description: Metric is qps | gpu-cache | queue-depth | cpu | memory
+                      | custom.
                     enum:
                     - qps
                     - gpu-cache
                     - queue-depth
+                    - cpu
+                    - memory
                     - custom
                     type: string
                   minReplicas:
                     description: MinReplicas / MaxReplicas bound the replica range.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  pollingIntervalSeconds:
+                    description: PollingIntervalSeconds sets how often KEDA polls
+                      metrics.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  prometheusAddress:
+                    description: PrometheusAddress overrides the Prometheus server
+                      URL used by KEDA triggers.
+                    type: string
+                  scaleDownStabilizationSeconds:
+                    description: ScaleDownStabilizationSeconds configures HPA behavior
+                      stabilization window on scale-down.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  scaleUpStabilizationSeconds:
+                    description: ScaleUpStabilizationSeconds configures HPA behavior
+                      stabilization window on scale-up.
                     format: int32
                     minimum: 0
                     type: integer
@@ -89,6 +135,11 @@ spec:
                 - maxReplicas
                 - minReplicas
                 type: object
+              command:
+                description: Command overrides the container image entrypoint.
+                items:
+                  type: string
+                type: array
               displayName:
                 description: DisplayName is the console label.
                 type: string
@@ -97,6 +148,106 @@ spec:
                   Distributed enables cross-node tensor/pipeline parallelism through
                   LeaderWorkerSet (one leader plus N workers per replica).
                 properties:
+                  dataParallelSize:
+                    description: DataParallelSize is the DP degree for wide-ep MoE
+                      serving.
+                    format: int32
+                    type: integer
+                  decode:
+                    description: Decode defines the decode pool in disaggregated P/D
+                      mode.
+                    properties:
+                      args:
+                        description: Args overrides server args for this role when
+                          non-empty.
+                        items:
+                          type: string
+                        type: array
+                      env:
+                        additionalProperties:
+                          type: string
+                        description: Env merges role-specific environment variables.
+                        type: object
+                      instanceType:
+                        description: InstanceType optionally overrides spec.instanceType
+                          for heterogeneous P/D hardware.
+                        type: string
+                      pipelineParallelSize:
+                        description: PipelineParallelSize overrides PP degree for
+                          this role.
+                        format: int32
+                        type: integer
+                      rdma:
+                        description: RDMA requests RDMA for this role (or inherits
+                          distributed.rdma).
+                        type: boolean
+                      replicas:
+                        default: 1
+                        description: Replicas is the replica count for this role.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      resourcePool:
+                        description: ResourcePool optionally overrides spec.resourcePool
+                          for this role.
+                        type: string
+                      tensorParallelSize:
+                        description: TensorParallelSize overrides TP degree for this
+                          role.
+                        format: int32
+                        type: integer
+                      workers:
+                        description: Workers is additional LWS worker pods per role
+                          replica (0 means single-pod replica).
+                        format: int32
+                        minimum: 0
+                        type: integer
+                    type: object
+                  expertParallelSize:
+                    description: ExpertParallelSize is the EP degree for wide-ep MoE
+                      serving.
+                    format: int32
+                    type: integer
+                  kvTransfer:
+                    description: KVTransfer configures P/D KV-cache transfer and the
+                      decode routing sidecar.
+                    properties:
+                      backend:
+                        default: nixl
+                        description: Backend is nixl | mooncake | lmcache (defaults
+                          to nixl).
+                        enum:
+                        - nixl
+                        - mooncake
+                        - lmcache
+                        type: string
+                      enginePort:
+                        description: EnginePort is the local inference engine port
+                          behind the decode routing sidecar (defaults to 8200).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      extraEnv:
+                        additionalProperties:
+                          type: string
+                        description: ExtraEnv injects backend-specific environment
+                          variables into both prefill and decode pods.
+                        type: object
+                      sidecarImage:
+                        description: SidecarImage overrides the routing sidecar image
+                          attached to decode pods.
+                        type: string
+                    type: object
+                  mode:
+                    default: standard
+                    description: Mode is standard | disaggregated | wide-ep (defaults
+                      to standard).
+                    enum:
+                    - standard
+                    - disaggregated
+                    - wide-ep
+                    type: string
                   parallelism:
                     default: tensor
                     description: Parallelism selects tensor | pipeline | expert |
@@ -111,6 +262,56 @@ spec:
                     description: PipelineParallelSize is the PP degree.
                     format: int32
                     type: integer
+                  prefill:
+                    description: Prefill defines the prefill pool in disaggregated
+                      P/D mode.
+                    properties:
+                      args:
+                        description: Args overrides server args for this role when
+                          non-empty.
+                        items:
+                          type: string
+                        type: array
+                      env:
+                        additionalProperties:
+                          type: string
+                        description: Env merges role-specific environment variables.
+                        type: object
+                      instanceType:
+                        description: InstanceType optionally overrides spec.instanceType
+                          for heterogeneous P/D hardware.
+                        type: string
+                      pipelineParallelSize:
+                        description: PipelineParallelSize overrides PP degree for
+                          this role.
+                        format: int32
+                        type: integer
+                      rdma:
+                        description: RDMA requests RDMA for this role (or inherits
+                          distributed.rdma).
+                        type: boolean
+                      replicas:
+                        default: 1
+                        description: Replicas is the replica count for this role.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      resourcePool:
+                        description: ResourcePool optionally overrides spec.resourcePool
+                          for this role.
+                        type: string
+                      tensorParallelSize:
+                        description: TensorParallelSize overrides TP degree for this
+                          role.
+                        format: int32
+                        type: integer
+                      workers:
+                        description: Workers is additional LWS worker pods per role
+                          replica (0 means single-pod replica).
+                        format: int32
+                        minimum: 0
+                        type: integer
+                    type: object
                   rdma:
                     description: RDMA requests RDMA devices for KV-cache transfer.
                     type: boolean
@@ -123,7 +324,7 @@ spec:
                     description: Workers is the number of workers per replica (LeaderWorkerSet
                       size - 1).
                     format: int32
-                    minimum: 1
+                    minimum: 0
                     type: integer
                 required:
                 - workers
@@ -140,6 +341,57 @@ spec:
               instanceType:
                 description: InstanceType is the serving flavor (one replica per instance).
                 type: string
+              isolatedPods:
+                description: |-
+                  IsolatedPods lists pod names temporarily cordoned out of serving Services
+                  (serving=false) without restarting pods; managed via :isolateInstance / :unisolateInstance.
+                items:
+                  type: string
+                type: array
+              llmRouting:
+                description: LLMRouting enables optional LLM-aware semantic routing
+                  via GAIE InferencePool + EPP.
+                properties:
+                  enabled:
+                    description: Enabled activates InferencePool + EPP reconciliation
+                      when GAIE CRDs exist.
+                    type: boolean
+                  eppImage:
+                    description: EPPImage overrides the default llm-d / GAIE Endpoint
+                      Picker container image.
+                    type: string
+                  kvCacheAware:
+                    description: KVCacheAware enables KV-cache utilization weighting
+                      on EPP.
+                    type: boolean
+                  maxLoRAs:
+                    description: MaxLoRAs configures max LoRA adapters considered
+                      by prefix/LoRA-aware EPP.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  modelName:
+                    description: ModelName sets the logical model name advertised
+                      to EPP (defaults to spec.model or service name).
+                    type: string
+                  prefixCacheAware:
+                    description: PrefixCacheAware enables prefix-cache affinity hints
+                      on EPP.
+                    type: boolean
+                  queueAware:
+                    description: QueueAware enables waiting-queue depth awareness
+                      on EPP.
+                    type: boolean
+                  targetPort:
+                    description: TargetPort overrides the backend pod port tracked
+                      by InferencePool (defaults to spec.port).
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - enabled
+                type: object
               model:
                 description: Model is the catalogue model version mounted at /mnt/models.
                 type: string
@@ -152,16 +404,217 @@ spec:
                 type: boolean
               port:
                 default: 8000
-                description: Port is the server port.
+                description: Port is the primary serving port.
                 format: int32
                 maximum: 65535
                 minimum: 1
                 type: integer
+              ports:
+                description: |-
+                  Ports declares additional container/service ports (and optional Prometheus
+                  scrape annotations when a port has metrics=true).
+                items:
+                  description: InferPort declares an additional serving or metrics
+                    port on the container and Service.
+                  properties:
+                    metrics:
+                      description: Metrics marks this port as the Prometheus scrape
+                        endpoint.
+                      type: boolean
+                    metricsPath:
+                      description: MetricsPath sets the Prometheus scrape path (defaults
+                        to "/metrics").
+                      type: string
+                    name:
+                      description: Name is the port name (unique within the pod/service).
+                      minLength: 1
+                      type: string
+                    port:
+                      description: Port is the TCP/UDP port number.
+                      format: int32
+                      maximum: 65535
+                      minimum: 1
+                      type: integer
+                    protocol:
+                      default: TCP
+                      description: Protocol is TCP | UDP (defaults to TCP).
+                      enum:
+                      - TCP
+                      - UDP
+                      type: string
+                  required:
+                  - name
+                  - port
+                  type: object
+                type: array
               priority:
                 description: |-
                   Priority is the optional Kubernetes PriorityClassName for mixed-workload
                   preemption ordering (typically infer > devbox > train).
                 type: string
+              probes:
+                description: Probes customizes startup, readiness, and liveness probes.
+                properties:
+                  liveness:
+                    description: Liveness overrides the default liveness probe.
+                    properties:
+                      disabled:
+                        description: Disabled omits this probe when true.
+                        type: boolean
+                      exec:
+                        description: Exec runs a command instead of HTTPGet when non-empty.
+                        items:
+                          type: string
+                        type: array
+                      failureThreshold:
+                        description: FailureThreshold sets consecutive failures before
+                          unhealthy.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      initialDelaySeconds:
+                        description: InitialDelaySeconds delays the first probe execution.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      path:
+                        description: Path is the HTTPGet path (defaults to spec.servePath).
+                        type: string
+                      periodSeconds:
+                        description: PeriodSeconds sets the probe interval.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      port:
+                        description: Port overrides the probe target port (defaults
+                          to spec.port).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      successThreshold:
+                        description: SuccessThreshold sets consecutive successes before
+                          healthy.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      tcpSocket:
+                        description: TCPSocket probes a TCP port instead of HTTPGet
+                          when true.
+                        type: boolean
+                      timeoutSeconds:
+                        description: TimeoutSeconds sets the probe timeout.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    type: object
+                  readiness:
+                    description: Readiness overrides the default readiness probe.
+                    properties:
+                      disabled:
+                        description: Disabled omits this probe when true.
+                        type: boolean
+                      exec:
+                        description: Exec runs a command instead of HTTPGet when non-empty.
+                        items:
+                          type: string
+                        type: array
+                      failureThreshold:
+                        description: FailureThreshold sets consecutive failures before
+                          unhealthy.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      initialDelaySeconds:
+                        description: InitialDelaySeconds delays the first probe execution.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      path:
+                        description: Path is the HTTPGet path (defaults to spec.servePath).
+                        type: string
+                      periodSeconds:
+                        description: PeriodSeconds sets the probe interval.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      port:
+                        description: Port overrides the probe target port (defaults
+                          to spec.port).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      successThreshold:
+                        description: SuccessThreshold sets consecutive successes before
+                          healthy.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      tcpSocket:
+                        description: TCPSocket probes a TCP port instead of HTTPGet
+                          when true.
+                        type: boolean
+                      timeoutSeconds:
+                        description: TimeoutSeconds sets the probe timeout.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    type: object
+                  startup:
+                    description: Startup overrides the default cold-load startup probe.
+                    properties:
+                      disabled:
+                        description: Disabled omits this probe when true.
+                        type: boolean
+                      exec:
+                        description: Exec runs a command instead of HTTPGet when non-empty.
+                        items:
+                          type: string
+                        type: array
+                      failureThreshold:
+                        description: FailureThreshold sets consecutive failures before
+                          unhealthy.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      initialDelaySeconds:
+                        description: InitialDelaySeconds delays the first probe execution.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      path:
+                        description: Path is the HTTPGet path (defaults to spec.servePath).
+                        type: string
+                      periodSeconds:
+                        description: PeriodSeconds sets the probe interval.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      port:
+                        description: Port overrides the probe target port (defaults
+                          to spec.port).
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      successThreshold:
+                        description: SuccessThreshold sets consecutive successes before
+                          healthy.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      tcpSocket:
+                        description: TCPSocket probes a TCP port instead of HTTPGet
+                          when true.
+                        type: boolean
+                      timeoutSeconds:
+                        description: TimeoutSeconds sets the probe timeout.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    type: object
+                type: object
               queue:
                 description: |-
                   Queue is the optional Kueue LocalQueue absorbing this service's quota
@@ -179,6 +632,12 @@ spec:
               rollout:
                 description: Rollout controls canary / batch upgrades.
                 properties:
+                  batchSize:
+                    description: BatchSize bounds replicas updated per ManualBatch
+                      step before pausing (defaults to maxUnavailable or 1).
+                    format: int32
+                    minimum: 0
+                    type: integer
                   canaryReplicas:
                     default: 1
                     description: CanaryReplicas is the initial canary size.
@@ -205,6 +664,12 @@ spec:
                       at once.
                     format: int32
                     minimum: 0
+                    type: integer
+                  revisionHistoryLimit:
+                    description: RevisionHistoryLimit bounds retained ControllerRevisions
+                      (defaults to 10).
+                    format: int32
+                    minimum: 1
                     type: integer
                   strategy:
                     default: Canary
@@ -235,7 +700,7 @@ spec:
                 type: object
               servePath:
                 default: /health
-                description: ServePath is the health/ready HTTP path.
+                description: ServePath is the default HTTP health/ready path.
                 type: string
               sshPublicKeys:
                 description: SSHPublicKeys injects debugging access into the leader.
@@ -286,6 +751,22 @@ spec:
           status:
             description: InferServiceStatus is the serving lifecycle and endpoints.
             properties:
+              autoscalerBackend:
+                description: AutoscalerBackend reports keda | hpa | unavailable.
+                type: string
+              canaryReadyReplicas:
+                format: int32
+                type: integer
+              canaryReplicas:
+                description: CanaryReplicas / CanaryReadyReplicas / CanaryTrafficPercent
+                  report active canary capacity.
+                format: int32
+                type: integer
+              canaryService:
+                type: string
+              canaryTrafficPercent:
+                format: int32
+                type: integer
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -348,19 +829,85 @@ spec:
               currentRevision:
                 description: CurrentRevision / TargetRevision track an in-flight rollout.
                 type: string
+              decodeReadyReplicas:
+                format: int32
+                type: integer
+              eppServiceName:
+                type: string
+              inferencePoolName:
+                description: InferencePoolName / EPPServiceName report GAIE llm-d
+                  objects when enabled.
+                type: string
+              isolatedReplicas:
+                description: IsolatedReplicas counts pods currently marked serving=false
+                  via isolatedPods.
+                format: int32
+                type: integer
               observedGeneration:
                 format: int64
                 type: integer
               phase:
-                description: Phase is Deploying | Running | Degraded | Stopped | Failed.
+                description: Phase is Deploying | Running | Degraded | Stopped | Failed
+                  | Paused.
                 type: string
+              prefillReadyReplicas:
+                description: PrefillReadyReplicas / DecodeReadyReplicas report disaggregated
+                  P/D pool readiness.
+                format: int32
+                type: integer
               readyReplicas:
                 format: int32
                 type: integer
+              resolvedModelVersion:
+                description: ResolvedModelVersion records the ModelVersion auto-resolved
+                  from spec.model.
+                type: string
+              revisions:
+                description: Revisions lists retained ControllerRevision snapshots
+                  newest first.
+                items:
+                  description: InferRevisionSummary records one ControllerRevision
+                    snapshot retained in status.
+                  properties:
+                    createdAt:
+                      description: CreatedAt is when this revision was first recorded.
+                      format: date-time
+                      type: string
+                    image:
+                      description: Image is the model server image captured in this
+                        revision.
+                      type: string
+                    modelVersion:
+                      description: ModelVersion is the resolved model version captured
+                        in this revision.
+                      type: string
+                    number:
+                      description: Number is the monotonic ControllerRevision number.
+                      format: int64
+                      type: integer
+                    revision:
+                      description: Revision is the pod-spec hash key for this revision.
+                      type: string
+                  required:
+                  - number
+                  - revision
+                  type: object
+                type: array
+              rolloutState:
+                description: RolloutState reports Idle | Canary | Rolling | Paused.
+                type: string
               scaledDown:
                 description: ScaledDown reports that schedule-driven scale-to-zero
                   is active.
                 type: boolean
+              selector:
+                description: Selector is the label selector string advertised to /scale
+                  subresource clients.
+                type: string
+              stableService:
+                description: StableService / CanaryService name the split Services
+                  when Canary rollout is active.
+                type: string
               targetRevision:
                 type: string
               totalReplicas:
@@ -377,4 +924,8 @@ spec:
     served: true
     storage: true
     subresources:
+      scale:
+        labelSelectorPath: .status.selector
+        specReplicasPath: .spec.replicas
+        statusReplicasPath: .status.readyReplicas
       status: {}

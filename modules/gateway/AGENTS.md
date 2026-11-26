@@ -23,11 +23,13 @@ modules/gateway/
 
 ## Dependencies
 
-apis/gateway, apis/workspace (read only: `Workspace.spec.network` and `Workspace.spec.quota.maxDedicatedGateways`), apis/devbox; Kubernetes `networking.k8s.io/v1/NetworkPolicy`; Kubernetes Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; optional `cilium.io/v2/CiliumNetworkPolicy`; optional Envoy Gateway `gateway.envoyproxy.io/v1alpha1/{SecurityPolicy,ClientTrafficPolicy}` (all detected via `RESTMapper`)
+apis/gateway, apis/workspace (read only: `Workspace.spec.network` and `Workspace.spec.quota.maxDedicatedGateways`), apis/devbox, apis/infer (read/watch `InferService` canary/GAIE status only); Kubernetes `networking.k8s.io/v1/NetworkPolicy`; Kubernetes Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; optional `cilium.io/v2/CiliumNetworkPolicy`; optional Envoy Gateway `gateway.envoyproxy.io/v1alpha1/{SecurityPolicy,ClientTrafficPolicy,BackendTrafficPolicy}`; optional GAIE `InferencePool` (`inference.networking.k8s.io/v1` | `inference.networking.x-k8s.io/v1alpha2`) (all detected via `RESTMapper`)
 
 ## Contract
 
 - Owns `SSHGateway`, `SSHRoute`, `HTTPGateway`, `GatewayRoute`, `NetworkAccessPolicy`.
+- Watches `InferService` for automatic Canary dual-Service weighted splitting (`{svc}-stable` / `{svc}-canary`) and optional GAIE `InferencePool` `backendRefs` when GAIE CRDs exist (gracefully falling back to standard `Service` otherwise).
+- Supports explicit multi-`backends[]` (weighted split & HTTP header A/B matching), `mirror` (`RequestMirror` shadow traffic), and `trafficPolicy` (rate limit, circuit breaker, retry, LB algorithm, SSE long request timeout -> Envoy `BackendTrafficPolicy` + Gateway API `timeouts`).
 - Supports **Shared** (multi-tenant cluster default, free) and **Dedicated** (single-workspace billable via `metering` `gateway-hour`, capped by `Workspace.spec.quota.maxDedicatedGateways`) tenancy modes for both `HTTPGateway` and `SSHGateway`.
 - Emits per-gateway SSH entry `Service` (`externalTrafficPolicy: Local` by default; `LoadBalancerSourceRanges` automatically narrowed to workspace ingress allowlist on Dedicated gateways) and `acl.json` ConfigMap (consumed by `pkg/sshacl` with PROXY protocol v1/v2 & hot-reload support), plus per-gateway port allocation and effective client-IP ACLs on `SSHRoute`.
 - Reconciles `HTTPGateway` (`Gateway` + optional Envoy `ClientTrafficPolicy` for `trustedProxyHops`/`proxyProtocol`) and workspace-scoped `GatewayRoute` (`kp-route-<name>` `HTTPRoute` + optional Envoy `SecurityPolicy` for client-IP CIDR ACLs, JWT, and extAuth) exclusively via Kubernetes Gateway API (Kubernetes `Ingress` is not supported). Dedicated `HTTPGateway` restricts `allowedRoutes` strictly to its owning workspace namespace.

@@ -52,6 +52,11 @@ type execRequest struct {
 	// a rank there is refused rather than ignored: dropping it silently would
 	// run the command somewhere and look like it had worked.
 	Rank int32 `json:"rank,omitempty"`
+	// Pod / Replica / Role / Canary target one InferService serving instance.
+	Pod     string `json:"pod,omitempty"`
+	Replica *int32 `json:"replica,omitempty"`
+	Role    string `json:"role,omitempty"`
+	Canary  bool   `json:"canary,omitempty"`
 }
 
 // maxExecOutput caps buffered stdout/stderr per exec call so a chatty sandbox

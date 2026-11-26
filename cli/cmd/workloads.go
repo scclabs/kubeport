@@ -220,19 +220,285 @@ func newBenchmark(a *ui.Attributes) *cobra.Command {
 func NewInferCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "infer",
-		Short: "Model serving: deploy, scale, staged rollout and logs",
+		Short: "Model serving: deploy, scale, staged rollout, instance ops, and logs",
 	}
 	c.AddCommand(
 		newInferDeploy(a),
 		simpleList(a, "inferservices", "", "List inference services with replicas and URL"),
 		newWorkloadAction(a, "inferservices", "get"),
+		newInferInstances(a),
 		newInferScale(a),
 		newInferRollout(a),
+		newInferPromote(a),
+		newInferRollback(a),
 		newWorkloadAction(a, "inferservices", "pause"),
 		newWorkloadAction(a, "inferservices", "unpause"),
-		newLogsCommand(a, "inferservices", "Stream inference service logs"),
+		newInferExec(a),
+		newInferRecreate(a),
+		newInferIsolate(a, true),
+		newInferIsolate(a, false),
+		newInferLogs(a),
 		newKindDeleteCommand(a, "inferservices", "Delete an inference service"),
 	)
+	return c
+}
+
+func newInferInstances(a *ui.Attributes) *cobra.Command {
+	return &cobra.Command{
+		Use:   "instances NAME",
+		Short: "List serving pods and isolation/rollout status for an inference service",
+		Args:  cobra.ExactArgs(1),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			var out any
+			if err := cl.Get(cmd.Context(), "/v1/inferservices/"+url.PathEscape(args[0])+"/instances", &out); err != nil {
+				return err
+			}
+			return emit(a, out)
+		}),
+	}
+}
+
+func newInferPromote(a *ui.Attributes) *cobra.Command {
+	var revision string
+	c := &cobra.Command{
+		Use:   "promote NAME",
+		Short: "Promote a Canary or ManualBatch rollout to completion",
+		Args:  cobra.ExactArgs(1),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if revision != "" {
+				body["revision"] = revision
+			}
+			var out any
+			if err := cl.Post(cmd.Context(), "/v1/inferservices/"+url.PathEscape(args[0])+":promote", body, &out); err != nil {
+				return err
+			}
+			return emit(a, out)
+		}),
+	}
+	c.Flags().StringVar(&revision, "revision", "", "target revision hash or '*' (default: active targetRevision)")
+	return c
+}
+
+func newInferRollback(a *ui.Attributes) *cobra.Command {
+	var revision string
+	c := &cobra.Command{
+		Use:   "rollback NAME",
+		Short: "Rollback an InferService to a prior ControllerRevision",
+		Args:  cobra.ExactArgs(1),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if revision != "" {
+				body["revision"] = revision
+			}
+			var out any
+			if err := cl.Post(cmd.Context(), "/v1/inferservices/"+url.PathEscape(args[0])+":rollback", body, &out); err != nil {
+				return err
+			}
+			return emit(a, out)
+		}),
+	}
+	c.Flags().StringVar(&revision, "revision", "", "target revision hash, ControllerRevision number, or 'previous' (default: previous)")
+	return c
+}
+
+func newInferExec(a *ui.Attributes) *cobra.Command {
+	var (
+		pod       string
+		replica   int32
+		role      string
+		canary    bool
+		container string
+	)
+	c := &cobra.Command{
+		Use:   "exec NAME -- COMMAND...",
+		Short: "Execute one non-interactive command inside a serving pod of an InferService",
+		Args:  cobra.MinimumNArgs(2),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"command": args[1:]}
+			if pod != "" {
+				body["pod"] = pod
+			}
+			if cmd.Flags().Changed("replica") {
+				body["replica"] = replica
+			}
+			if role != "" {
+				body["role"] = role
+			}
+			if canary {
+				body["canary"] = true
+			}
+			if container != "" {
+				body["container"] = container
+			}
+			var out any
+			if err := cl.Post(cmd.Context(), "/v1/inferservices/"+url.PathEscape(args[0])+":exec", body, &out); err != nil {
+				return err
+			}
+			return emit(a, out)
+		}),
+	}
+	c.Flags().StringVar(&pod, "pod", "", "target serving pod name")
+	c.Flags().Int32Var(&replica, "replica", 0, "0-based replica index")
+	c.Flags().StringVar(&role, "role", "", "disaggregated role (prefill | decode)")
+	c.Flags().BoolVar(&canary, "canary", false, "select canary track pod")
+	c.Flags().StringVar(&container, "container", "", "target container name (default: primary)")
+	return c
+}
+
+func newInferRecreate(a *ui.Attributes) *cobra.Command {
+	var (
+		pod     string
+		replica int32
+	)
+	c := &cobra.Command{
+		Use:   "recreate NAME",
+		Short: "Delete and recreate one unhealthy or stuck InferService pod",
+		Args:  cobra.ExactArgs(1),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			if pod == "" && !cmd.Flags().Changed("replica") {
+				return &ui.Error{Code: "BAD_ARGS", Message: "recreate requires --pod or --replica", Hint: "run `kpctl infer instances " + args[0] + "` to pick a pod"}
+			}
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if pod != "" {
+				body["pod"] = pod
+			}
+			if cmd.Flags().Changed("replica") {
+				body["replica"] = replica
+			}
+			var out any
+			if err := cl.Post(cmd.Context(), "/v1/inferservices/"+url.PathEscape(args[0])+":recreateInstance", body, &out); err != nil {
+				return err
+			}
+			return emit(a, out)
+		}),
+	}
+	c.Flags().StringVar(&pod, "pod", "", "target serving pod name")
+	c.Flags().Int32Var(&replica, "replica", 0, "0-based replica index")
+	return c
+}
+
+func newInferIsolate(a *ui.Attributes, isolate bool) *cobra.Command {
+	verb := "isolate"
+	short := "Take one serving pod out of endpoint rotation without restarting it"
+	action := "isolateInstance"
+	if !isolate {
+		verb = "unisolate"
+		short = "Return an isolated serving pod back into endpoint rotation"
+		action = "unisolateInstance"
+	}
+	var pod string
+	c := &cobra.Command{
+		Use:   verb + " NAME",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(pod) == "" {
+				return &ui.Error{Code: "BAD_ARGS", Message: verb + " requires --pod", Hint: "run `kpctl infer instances " + args[0] + "` to inspect pods"}
+			}
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			var out any
+			if err := cl.Post(cmd.Context(), "/v1/inferservices/"+url.PathEscape(args[0])+":"+action, map[string]any{"pod": pod}, &out); err != nil {
+				return err
+			}
+			return emit(a, out)
+		}),
+	}
+	c.Flags().StringVar(&pod, "pod", "", "target serving pod name")
+	return c
+}
+
+func newInferLogs(a *ui.Attributes) *cobra.Command {
+	var (
+		follow    bool
+		tailLines int64
+		pod       string
+		replica   int32
+		role      string
+		canary    bool
+		container string
+		previous  bool
+	)
+	c := &cobra.Command{
+		Use:   "logs NAME",
+		Short: "Stream inference service logs with optional pod/replica/role/canary filters",
+		Args:  cobra.ExactArgs(1),
+		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
+			cl, err := apiclient.NewClient(a)
+			if err != nil {
+				return err
+			}
+			q := url.Values{}
+			if follow {
+				q.Set("follow", "true")
+			}
+			if tailLines > 0 {
+				q.Set("tailLines", strconv.FormatInt(tailLines, 10))
+			}
+			if pod != "" {
+				q.Set("pod", pod)
+			}
+			if cmd.Flags().Changed("replica") {
+				q.Set("replica", strconv.FormatInt(int64(replica), 10))
+			}
+			if role != "" {
+				q.Set("role", role)
+			}
+			if canary {
+				q.Set("canary", "true")
+			}
+			if container != "" {
+				q.Set("container", container)
+			}
+			if previous {
+				q.Set("previous", "true")
+			}
+			path := "/v1/inferservices/" + url.PathEscape(args[0]) + "/logs"
+			if encoded := q.Encode(); encoded != "" {
+				path += "?" + encoded
+			}
+			resp, err := cl.Stream(cmd.Context(), "GET", path, nil, "")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if _, copyErr := io.Copy(cmd.OutOrStdout(), resp.Body); copyErr != nil {
+				return &ui.Error{Code: "READ_FAILED", Message: copyErr.Error(), Retryable: true}
+			}
+			return nil
+		}),
+	}
+	c.Flags().BoolVarP(&follow, "follow", "f", false, "follow the stream")
+	c.Flags().Int64Var(&tailLines, "tail", 200, "number of recent log lines to show")
+	c.Flags().StringVar(&pod, "pod", "", "target pod name")
+	c.Flags().Int32Var(&replica, "replica", 0, "target 0-based replica index")
+	c.Flags().StringVar(&role, "role", "", "disaggregated P/D role (prefill | decode)")
+	c.Flags().BoolVar(&canary, "canary", false, "select canary track pod")
+	c.Flags().StringVar(&container, "container", "", "target container name")
+	c.Flags().BoolVar(&previous, "previous", false, "show previous terminated container logs")
 	return c
 }
 

@@ -122,6 +122,10 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		s.listKind(w, r, c, kind, target)
 	case r.Method == http.MethodGet && action == "logs":
 		s.streamLogs(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodGet && action == "instances" && kind.Kind == "InferService":
+		s.listInferInstances(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodGet && action == "instances":
+		writeErr(w, api.BadRequest("/instances is only available on InferService", ""))
 	case r.Method == http.MethodGet:
 		obj, err := target.Get(r.Context(), name, metav1.GetOptions{})
 		if err != nil {
@@ -133,8 +137,20 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		s.execSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "TrainJob":
 		s.execTrainJob(w, r, sc, kind, name, ns)
+	case r.Method == http.MethodPost && action == "exec" && kind.Kind == "InferService":
+		s.execInferService(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && action == "dumpStacks" && kind.Kind == "TrainJob":
 		s.dumpStacks(w, r, sc, kind, name, ns, s.rankStackExec(sc))
+	case r.Method == http.MethodPost && action == "recreateInstance" && kind.Kind == "InferService":
+		s.recreateInferInstance(w, r, sc, target, kind, name, ns)
+	case r.Method == http.MethodPost && action == "isolateInstance" && kind.Kind == "InferService":
+		s.setInferInstanceIsolation(w, r, sc, target, kind, name, ns, true)
+	case r.Method == http.MethodPost && action == "unisolateInstance" && kind.Kind == "InferService":
+		s.setInferInstanceIsolation(w, r, sc, target, kind, name, ns, false)
+	case r.Method == http.MethodPost && action == "promote" && kind.Kind == "InferService":
+		s.promoteInferService(w, r, target, name, ns)
+	case r.Method == http.MethodPost && action == "rollback" && kind.Kind == "InferService":
+		s.rollbackInferService(w, r, target, name, ns)
 	case r.Method == http.MethodPost && action == "upload" && kind.Kind == "SandboxClaim":
 		s.uploadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodGet && action == "download" && kind.Kind == "SandboxClaim":
@@ -381,11 +397,13 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 	case "disable":
 		spec["disabled"] = true
 	case "exec":
-		// SandboxClaim and TrainJob :exec are handled before this switch
-		// (apiserver/exec.go); any other kind has no command surface.
 		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
-			Message: "exec is only available on a sandbox claim or a TrainJob rank",
-			Hint:    "use `kpctl train exec` for a training job rank; use the SSH gateway for devboxes"}
+			Message: "exec is only available on a sandbox claim, a TrainJob rank, or an InferService instance",
+			Hint:    "use `kpctl train exec`, `kpctl infer exec`, or `kpctl sandbox exec`"}
+	case "recreateInstance", "isolateInstance", "unisolateInstance", "promote", "rollback":
+		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
+			Message: ":" + action + " is only available on an InferService",
+			Hint:    "use `kpctl infer " + action + "`"}
 	case "upload", "download":
 		// Handled before this switch for a sandbox claim (apiserver/sandboxxfer.go).
 		// Any other kind reaching here is a misuse of the patch surface.

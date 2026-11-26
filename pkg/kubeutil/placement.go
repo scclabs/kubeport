@@ -103,7 +103,7 @@ func PlacementFor(pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha
 
 // ValidatePoolAccess enforces workspace-to-pool allowlists and pool mode
 // constraints (e.g. SharedDevBox pools only admit DevBox workloads, and spot
-// node pools reject online InferService workloads).
+// node pools reject online InferService workloads unless allowPreemptible is set).
 //
 // ResourcePool.Spec.ReservedForWorkspaces is the single authoritative owner
 // grant for dedicated pools: a workspace listed there is authorized without
@@ -111,6 +111,13 @@ func PlacementFor(pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha
 // (empty ReservedForWorkspaces), a non-empty Workspace.Spec.ResourcePools acts
 // as an allowlist restricting which shared pools the workspace may consume.
 func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1.ResourcePool, workloadKind string) error {
+	return ValidatePoolAccessWithOptions(ws, pool, workloadKind, false)
+}
+
+// ValidatePoolAccessWithOptions enforces workspace-to-pool allowlists, pool mode
+// constraints, and optional spot billing opt-in (allowSpot=true permits
+// InferService workloads with spec.allowPreemptible=true on spot pools).
+func ValidatePoolAccessWithOptions(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1.ResourcePool, workloadKind string, allowSpot bool) error {
 	if pool == nil {
 		return nil
 	}
@@ -132,7 +139,7 @@ func ValidatePoolAccess(ws *workspacev1alpha1.Workspace, pool *workspacev1alpha1
 		if pool.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox && workloadKind != wellknown.WorkloadDevBox {
 			return fmt.Errorf("resource pool %q is in SharedDevBox mode and rejects %s workloads", pool.Name, workloadKind)
 		}
-		if pool.Spec.BillingMode == wellknown.BillingSpot && workloadKind == wellknown.WorkloadInfer {
+		if pool.Spec.BillingMode == wellknown.BillingSpot && workloadKind == wellknown.WorkloadInfer && !allowSpot {
 			return fmt.Errorf("resource pool %q uses spot billing and rejects %s workloads", pool.Name, workloadKind)
 		}
 	}

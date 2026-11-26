@@ -85,8 +85,8 @@ func (s *Server) serveKindByPath(w http.ResponseWriter, r *http.Request, kindNam
 	}
 
 	tail = strings.Trim(tail, "/")
-	if name, action, ok := strings.Cut(tail, "/"); ok && action == "logs" {
-		tail = name + ":logs"
+	if name, action, ok := strings.Cut(tail, "/"); ok && (action == "logs" || action == "instances") {
+		tail = name + ":" + action
 	}
 	s.serveKind(w, r, c, &found, tail)
 }

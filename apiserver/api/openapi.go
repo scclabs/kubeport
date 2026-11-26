@@ -141,6 +141,19 @@ func Build() map[string]any {
 				queryParam("previous", `"true" for previous terminated container logs`),
 			}
 			v1LogParams := append(append([]any(nil), v1ItemParams...), logParams...)
+			if k.Kind == "InferService" {
+				v1LogParams = append(v1LogParams,
+					queryParam("pod", "filter to a specific InferService pod name"),
+					queryParam("replica", "filter to a 0-based replica index"),
+					queryParam("role", "filter disaggregated P/D role (prefill | decode)"),
+					queryParam("canary", `"true" to select canary-track pod logs`),
+				)
+				paths[v1Base+"/{name}/instances"] = map[string]any{
+					"get": operationWithDesc(k.Kind, "v1 list instances for "+k.Plural, "List serving pods and isolation/rollout metadata for one InferService.",
+						"Lists active serving pods owned by this InferService along with phase, readiness, serving/isolated state, revision, track, role, restarts, node, and podIP.",
+						v1ItemParams, map[string]any{"200": jsonResponse("Serving instance list.", map[string]any{"type": "object"})}),
+				}
+			}
 			logResp := map[string]any{"200": map[string]any{"description": "Plain-text pod log stream.", "content": map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}}}}
 			paths[v1Base+"/{name}/logs"] = map[string]any{
 				"get": operationWithDesc(k.Kind, "v1 stream logs for "+k.Plural, "Stream pod logs for one "+k.Kind+" via /v1.",
@@ -538,7 +551,7 @@ func kindActionDescription(kind string) string {
 	case "SandboxClaim":
 		return base + " Supports :exec ({\"command\":[\"sh\",\"-c\",\"...\"]}), :upload (tar stream), :download (GET ?path=...), and :release."
 	case "InferService":
-		return base + " Supports :scale ({\"replicas\":N}), :rollout ({\"image\":\"...\"}), :pause, and :unpause."
+		return base + " Supports :scale, :rollout, :pause, :unpause, :promote, :rollback, :exec, :recreateInstance, :isolateInstance, and :unisolateInstance."
 	case "TrainJob":
 		return base + " Supports :stop/:suspend/:freeze, :start/:resume/:unsuspend/:unfreeze (optional {\"reason\":\"...\"}), :exec ({\"rank\":0,\"command\":[\"...\"]}), and :dumpStacks ({\"ranks\":[0],\"timeoutSeconds\":15})."
 	case "TrainJobGroup", "RLJob":
@@ -560,7 +573,7 @@ func actionParamForKind(kind string) map[string]any {
 	case "SandboxClaim":
 		desc = "SandboxClaim action: exec, upload, download, release"
 	case "InferService":
-		desc = "InferService action: scale, rollout, pause, unpause, stop, start, suspend, resume"
+		desc = "InferService action: scale, rollout, pause, unpause, promote, rollback, exec, recreateInstance, isolateInstance, unisolateInstance, stop, start, suspend, resume"
 	case "TrainJob":
 		desc = "TrainJob action: stop, suspend, freeze, start, resume, unsuspend, unfreeze, exec, dumpStacks"
 	}
@@ -590,6 +603,13 @@ func actionBodySchema(kind string) map[string]any {
 		props["image"] = map[string]any{"type": "string", "description": "new serving container image (for :rollout)"}
 		props["strategy"] = map[string]any{"type": "string", "description": "optional rollout strategy (for :rollout)"}
 		props["canaryTrafficPercent"] = map[string]any{"type": "integer", "description": "optional canary weight percent (for :rollout)"}
+		props["revision"] = map[string]any{"type": "string", "description": "target revision hash or number (for :promote or :rollback)"}
+		props["pod"] = map[string]any{"type": "string", "description": "target serving pod name (for :exec, :recreateInstance, :isolateInstance, :unisolateInstance)"}
+		props["replica"] = map[string]any{"type": "integer", "description": "0-based replica index (for :exec or :recreateInstance)"}
+		props["role"] = map[string]any{"type": "string", "description": "disaggregated P/D role prefill | decode (for :exec)"}
+		props["canary"] = map[string]any{"type": "boolean", "description": "target canary track pod (for :exec)"}
+		props["command"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "command argv to execute (for :exec)"}
+		props["container"] = map[string]any{"type": "string", "description": "optional target container name (for :exec)"}
 		example = map[string]any{"replicas": 2}
 	case "SandboxClaim":
 		props["command"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "command argv to execute (for :exec)"}

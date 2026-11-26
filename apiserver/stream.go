@@ -176,6 +176,24 @@ func (s *Server) resolvePod(r *http.Request, sc *scoped, kind *kinds.Kind, name,
 			"app.kubernetes.io/name=" + name + "," + wellknown.LabelWorkloadKind + "=train",
 		}
 	case "InferService":
+		q := r.URL.Query()
+		if q.Get("pod") != "" || q.Has("replica") || q.Get("role") != "" || q.Get("canary") == "true" {
+			var repPtr *int32
+			if q.Has("replica") {
+				n, convErr := strconv.ParseInt(q.Get("replica"), 10, 32)
+				if convErr != nil || n < 0 {
+					return nil, api.BadRequest("invalid replica query parameter", "replica must be a non-negative integer")
+				}
+				v := int32(n)
+				repPtr = &v
+			}
+			return s.resolveInferPod(r.Context(), sc, kind, name, ns, inferPodSelector{
+				Pod:     q.Get("pod"),
+				Replica: repPtr,
+				Role:    q.Get("role"),
+				Canary:  q.Get("canary") == "true",
+			}, false)
+		}
 		selectors = []string{
 			"kubeport.scclabs.dev/service=" + name + "," + wellknown.LabelWorkloadKind + "=infer",
 			"app.kubernetes.io/name=" + name + "," + wellknown.LabelWorkloadKind + "=infer",

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,10 +33,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	catalogv1alpha1 "github.com/scclabs/kubeport/apis/catalog/v1alpha1"
 	inferv1alpha1 "github.com/scclabs/kubeport/apis/infer/v1alpha1"
 	apischeme "github.com/scclabs/kubeport/apis/scheme"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
+	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/infer/pkg/inferpack"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
@@ -281,5 +287,286 @@ func TestInferUnreadyRolloutRollbackNotDeadlockedAndTenantIsolation(t *testing.T
 	_ = c.Get(context.Background(), client.ObjectKeyFromObject(spoof), &gotSpoof)
 	if gotSpoof.Status.Phase != "Failed" {
 		t.Fatalf("spoof status phase = %q, want Failed", gotSpoof.Status.Phase)
+	}
+}
+
+func markPodReady(ctx context.Context, c client.Client, name string) {
+	var p corev1.Pod
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: name}, &p); err != nil {
+		return
+	}
+	p.Status.Phase = corev1.PodRunning
+	p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	_ = c.Status().Update(ctx, &p)
+}
+
+func TestInferCanaryDualServiceRolloutAndPromote(t *testing.T) {
+	scheme := testScheme(t)
+	ctx := context.Background()
+	it := &workspacev1alpha1.InstanceType{ObjectMeta: metav1.ObjectMeta{Name: "1xh800"}, Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"}}
+	svc := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "acme", UID: types.UID("uid-canary"), Generation: 1},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:    "acme",
+			Image:        "vllm:v1",
+			InstanceType: "1xh800",
+			Replicas:     2,
+			Rollout:      &inferv1alpha1.InferRolloutSpec{Strategy: "Canary", CanaryReplicas: 1, CanaryTrafficPercent: 20},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, svc).WithStatusSubresource(svc, &corev1.Pod{}).Build()
+	r := &InferServiceReconciler{Client: c}
+
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile #1: %v", err)
+	}
+	markPodReady(ctx, c, "llm-0")
+	markPodReady(ctx, c, "llm-1")
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile #2: %v", err)
+	}
+
+	var got inferv1alpha1.InferService
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	rev1 := got.Status.CurrentRevision
+	if got.Status.Phase != wellknown.PhaseRunning || len(got.Status.Revisions) != 1 {
+		t.Fatalf("expected Running + 1 revision, got phase=%q revs=%d", got.Status.Phase, len(got.Status.Revisions))
+	}
+
+	// Trigger v2 rollout -> enters Canary with dual Services while keeping stable v1 pods running.
+	got.Spec.Image = "vllm:v2"
+	got.Generation = 2
+	if err := c.Update(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile canary start: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	if got.Status.RolloutState != inferpack.RolloutStateCanary || got.Status.StableService != "llm-stable" || got.Status.CanaryService != "llm-canary" {
+		t.Fatalf("expected active Canary dual services, got %+v", got.Status)
+	}
+	if got.Status.CurrentRevision != rev1 || got.Status.TargetRevision == rev1 || len(got.Status.Revisions) != 2 {
+		t.Fatalf("expected Current=%q Target!=rev1 and 2 revisions, got cur=%q tgt=%q len=%d", rev1, got.Status.CurrentRevision, got.Status.TargetRevision, len(got.Status.Revisions))
+	}
+	var canaryPod corev1.Pod
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "llm-canary-0"}, &canaryPod); err != nil {
+		t.Fatalf("expected canary pod llm-canary-0: %v", err)
+	}
+	var canarySvc corev1.Service
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "llm-canary"}, &canarySvc); err != nil {
+		t.Fatalf("expected canary Service: %v", err)
+	}
+
+	// Promote -> clears canary pod + dual services and updates stable pods across bounded steps.
+	targetRev := got.Status.TargetRevision
+	got.Annotations = map[string]string{wellknown.AnnotationInferPromoteRevision: targetRev}
+	if err := c.Update(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	for range 6 {
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+			t.Fatalf("Reconcile promote: %v", err)
+		}
+		markPodReady(ctx, c, "llm-0")
+		markPodReady(ctx, c, "llm-1")
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	if got.Status.CurrentRevision != targetRev || got.Status.RolloutState != inferpack.RolloutStateIdle {
+		t.Fatalf("expected promote completion cur=%q target=%q state=%q", got.Status.CurrentRevision, targetRev, got.Status.RolloutState)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "llm-canary"}, &corev1.Service{}); err == nil {
+		t.Fatal("canary service should be deleted after promote")
+	}
+}
+
+func TestInferManualBatchAutoPauseRevisionPruneAndRollback(t *testing.T) {
+	scheme := testScheme(t)
+	ctx := context.Background()
+	limit := int32(2)
+	it := &workspacev1alpha1.InstanceType{ObjectMeta: metav1.ObjectMeta{Name: "1xh800"}, Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"}}
+	svc := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "mb", Namespace: "acme", UID: types.UID("uid-mb"), Generation: 1},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:    "acme",
+			Image:        "vllm:v1",
+			InstanceType: "1xh800",
+			Replicas:     2,
+			Rollout:      &inferv1alpha1.InferRolloutSpec{Strategy: "ManualBatch", BatchSize: 1, RevisionHistoryLimit: &limit},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, svc).WithStatusSubresource(svc, &corev1.Pod{}).Build()
+	r := &InferServiceReconciler{Client: c}
+
+	_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)})
+	markPodReady(ctx, c, "mb-0")
+	markPodReady(ctx, c, "mb-1")
+	_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)})
+
+	// Bump image -> ManualBatch deletes 1 pod and auto-pauses before updating mb-1.
+	var got inferv1alpha1.InferService
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	got.Spec.Image = "vllm:v2"
+	got.Generation = 2
+	_ = c.Update(ctx, &got)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile batch 1: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	if !got.Spec.Paused || got.Status.RolloutState != inferpack.RolloutStatePaused {
+		t.Fatalf("expected ManualBatch auto-pause, got paused=%v state=%q", got.Spec.Paused, got.Status.RolloutState)
+	}
+
+	// Update image again to test pruning (limit=2) and rollback to "previous".
+	got.Spec.Image = "vllm:v3"
+	got.Spec.Paused = false
+	got.Generation = 3
+	_ = c.Update(ctx, &got)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile v3: %v", err)
+	}
+	var revs appsv1.ControllerRevisionList
+	_ = c.List(ctx, &revs, client.InNamespace("acme"))
+	if len(revs.Items) > 2 {
+		t.Fatalf("expected ControllerRevisions pruned to <= 2, got %d", len(revs.Items))
+	}
+
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	got.Annotations = map[string]string{wellknown.AnnotationInferRollbackTo: "previous"}
+	_ = c.Update(ctx, &got)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile rollback: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	if got.Spec.Image == "vllm:v3" {
+		t.Fatalf("expected rollback to restore earlier image, still %q", got.Spec.Image)
+	}
+	if _, ok := got.Annotations[wellknown.AnnotationInferRollbackTo]; ok {
+		t.Fatal("rollback annotation should be cleared")
+	}
+}
+
+func TestInferAutoscalerLLMRoutingModelObjectMountIsolationAndDisagg(t *testing.T) {
+	scheme := testScheme(t)
+	ctx := context.Background()
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{
+		inferpack.KEDAScaledObjectGVK.GroupVersion(),
+		inferpack.InferencePoolV1GVK.GroupVersion(),
+	})
+	mapper.Add(inferpack.KEDAScaledObjectGVK, meta.RESTScopeNamespace)
+	mapper.Add(inferpack.InferencePoolV1GVK, meta.RESTScopeNamespace)
+
+	it := &workspacev1alpha1.InstanceType{ObjectMeta: metav1.ObjectMeta{Name: "1xh800"}, Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"}}
+	model := &catalogv1alpha1.Model{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "acme"},
+		Spec:       catalogv1alpha1.ModelSpec{DisplayName: "Qwen2.5-72B", Workspace: "acme"},
+		Status:     catalogv1alpha1.ModelStatus{LatestVersion: "qwen-v2"},
+	}
+	om := &storagev1alpha1.ObjectMount{
+		ObjectMeta: metav1.ObjectMeta{Name: "weights-om", Namespace: "acme"},
+		Spec:       storagev1alpha1.ObjectMountSpec{Workspace: "acme", Type: "s3", Endpoint: "s3.local", Bucket: "weights"},
+	}
+	svc := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen-svc", Namespace: "acme", UID: types.UID("uid-all"), Generation: 1},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:    "acme",
+			Image:        "vllm:0.7",
+			Model:        "qwen",
+			InstanceType: "1xh800",
+			Replicas:     1,
+			Autoscaling:  &inferv1alpha1.InferAutoscalingSpec{MinReplicas: 1, MaxReplicas: 4, Metric: "qps", Target: "5"},
+			Schedule:     &inferv1alpha1.InferScheduleSpec{ScaleUpCron: "0 8 * * *", ScaleDownCron: "0 20 * * *"},
+			LLMRouting:   &inferv1alpha1.InferLLMRoutingSpec{Enabled: true, PrefixCacheAware: true},
+			Volumes:      []inferv1alpha1.InferVolume{{Kind: "objectMount", Name: "weights-om", MountPath: "/mnt/weights"}},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).
+		WithObjects(it, model, om, svc).WithStatusSubresource(svc, model, &corev1.Pod{}).Build()
+	r := &InferServiceReconciler{Client: c, RESTMapper: mapper}
+
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile #1 (KEDA+GAIE present): %v", err)
+	}
+	var got inferv1alpha1.InferService
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	if got.Status.ResolvedModelVersion != "qwen-v2" {
+		t.Fatalf("expected auto-resolved ModelVersion qwen-v2, got %q", got.Status.ResolvedModelVersion)
+	}
+	if got.Status.AutoscalerBackend != inferpack.AutoscalerBackendKEDA || got.Status.InferencePoolName != "qwen-svc-pool" {
+		t.Fatalf("unexpected KEDA/GAIE status: %+v", got.Status)
+	}
+
+	var so unstructured.Unstructured
+	so.SetGroupVersionKind(inferpack.KEDAScaledObjectGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc"}, &so); err != nil {
+		t.Fatalf("expected KEDA ScaledObject: %v", err)
+	}
+	var pool unstructured.Unstructured
+	pool.SetGroupVersionKind(inferpack.InferencePoolV1GVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc-pool"}, &pool); err != nil {
+		t.Fatalf("expected InferencePool: %v", err)
+	}
+
+	// Mark pod ready, then isolate it declaratively without changing PodRevisionHash.
+	markPodReady(ctx, c, "qwen-svc-0")
+	revBefore := got.Status.CurrentRevision
+	got.Spec.IsolatedPods = []string{"qwen-svc-0"}
+	_ = c.Update(ctx, &got)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile isolate: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	if got.Status.CurrentRevision != revBefore || got.Status.IsolatedReplicas != 1 || got.Status.ReadyReplicas != 0 {
+		t.Fatalf("isolation failure: rev=%q->%q iso=%d ready=%d", revBefore, got.Status.CurrentRevision, got.Status.IsolatedReplicas, got.Status.ReadyReplicas)
+	}
+	var pod0 corev1.Pod
+	_ = c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc-0"}, &pod0)
+	if pod0.Labels[wellknown.LabelInferServing] != "false" || pod0.Labels[wellknown.LabelInferIsolated] != "true" {
+		t.Fatalf("pod labels after isolation = %v", pod0.Labels)
+	}
+	if len(pod0.Spec.InitContainers) != 1 || !strings.HasPrefix(pod0.Spec.InitContainers[0].Name, "geesefs-") {
+		t.Fatalf("expected GeeseFS sidecar on pod: %+v", pod0.Spec.InitContainers)
+	}
+
+	// Graceful degradation when KEDA + GAIE absent, cpu metric -> HPA fallback.
+	emptyMapper := meta.NewDefaultRESTMapper(nil)
+	rNoCRD := &InferServiceReconciler{Client: c, RESTMapper: emptyMapper}
+	got.Spec.Autoscaling.Metric = "cpu"
+	got.Spec.Autoscaling.Target = "70"
+	got.Spec.IsolatedPods = nil
+	_ = c.Update(ctx, &got)
+	if _, err := rNoCRD.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile degraded fallback: %v", err)
+	}
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	if got.Status.AutoscalerBackend != inferpack.AutoscalerBackendHPA || got.Status.InferencePoolName != "" ||
+		kubeutil.IsConditionTrue(got.Status.Conditions, condLLMRouting) {
+		t.Fatalf("expected HPA fallback + degraded LLMRoutingReady=False, got %+v", got.Status)
+	}
+	var hpa autoscalingv2.HorizontalPodAutoscaler
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc"}, &hpa); err != nil {
+		t.Fatalf("expected HPA fallback object: %v", err)
+	}
+
+	// Disaggregated P/D mode reconciliation.
+	got.Spec.LLMRouting = nil
+	got.Spec.Distributed = &inferv1alpha1.DistributedInferenceSpec{
+		Mode:    "disaggregated",
+		Prefill: &inferv1alpha1.InferDisaggRoleSpec{Replicas: 1},
+		Decode:  &inferv1alpha1.InferDisaggRoleSpec{Replicas: 1},
+	}
+	_ = c.Update(ctx, &got)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile disaggregated: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc-prefill-0"}, &corev1.Pod{}); err != nil {
+		t.Fatalf("expected prefill pod: %v", err)
+	}
+	var decodePod corev1.Pod
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc-decode-0"}, &decodePod); err != nil {
+		t.Fatalf("expected decode pod: %v", err)
 	}
 }

@@ -354,3 +354,98 @@ func TestHTTPGatewayHardening(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPRouteTrafficSplitHeaderMirrorGAIEAndBackendTrafficPolicy(t *testing.T) {
+	gw := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec:       gatewayv1alpha1.HTTPGatewaySpec{GatewayClassName: "eg", BaseDomain: "apps.example.com"},
+	}
+
+	// 1. Auto Canary dual-Service split.
+	canaryRoute := &gatewayv1alpha1.GatewayRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "team-a"},
+		Spec:       gatewayv1alpha1.GatewayRouteSpec{Workspace: "team-a", TargetKind: "infer", TargetName: "llm"},
+	}
+	resCanary, err := ResolveGatewayRouteWithInfer(canaryRoute, gw, nil, nil, &InferRouteTarget{
+		CanaryActive:  true,
+		StableService: "llm-stable",
+		CanaryService: "llm-canary",
+		CanaryWeight:  25,
+	})
+	if err != nil {
+		t.Fatalf("Resolve canary: %v", err)
+	}
+	hrCanary := BuildGatewayHTTPRoute(canaryRoute, resCanary)
+	rules, _, _ := unstructured.NestedSlice(hrCanary.Object, "spec", "rules")
+	refs := rules[0].(map[string]any)["backendRefs"].([]any)
+	if len(refs) != 2 ||
+		refs[0].(map[string]any)["name"] != "llm-stable" || refs[0].(map[string]any)["weight"] != int64(75) ||
+		refs[1].(map[string]any)["name"] != "llm-canary" || refs[1].(map[string]any)["weight"] != int64(25) {
+		t.Fatalf("unexpected canary backendRefs: %+v", refs)
+	}
+
+	// 2. GAIE InferencePool backendRef.
+	resPool, err := ResolveGatewayRouteWithInfer(canaryRoute, gw, nil, nil, &InferRouteTarget{
+		InferencePoolName:  "llm-pool",
+		InferencePoolGroup: GAIEInferencePoolV1GVK.Group,
+	})
+	if err != nil {
+		t.Fatalf("Resolve GAIE: %v", err)
+	}
+	hrPool := BuildGatewayHTTPRoute(canaryRoute, resPool)
+	rulesPool, _, _ := unstructured.NestedSlice(hrPool.Object, "spec", "rules")
+	refPool := rulesPool[0].(map[string]any)["backendRefs"].([]any)[0].(map[string]any)
+	if refPool["kind"] != "InferencePool" || refPool["name"] != "llm-pool" {
+		t.Fatalf("unexpected InferencePool backendRef: %+v", refPool)
+	}
+
+	// 3. Explicit multi-backend + A/B header match + RequestMirror + BackendTrafficPolicy + SSE DisableTimeout.
+	w90, w10 := int32(90), int32(10)
+	govRoute := &gatewayv1alpha1.GatewayRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "ab", Namespace: "team-a"},
+		Spec: gatewayv1alpha1.GatewayRouteSpec{
+			Workspace:  "team-a",
+			TargetKind: "infer",
+			TargetName: "llm",
+			Backends: []gatewayv1alpha1.GatewayRouteBackend{
+				{Name: "llm-b", Port: 8000, Headers: []gatewayv1alpha1.GatewayHeaderMatch{{Name: "X-Cohort", Value: "beta"}}},
+				{Name: "llm-a", Port: 8000, Weight: &w90},
+				{Name: "llm-b", Port: 8000, Weight: &w10},
+			},
+			Mirror: &gatewayv1alpha1.GatewayRouteMirrorSpec{TargetName: "llm-shadow", TargetPort: 8000, FractionPercent: 10},
+			TrafficPolicy: &gatewayv1alpha1.GatewayTrafficPolicySpec{
+				RateLimit:      &gatewayv1alpha1.GatewayRateLimitSpec{Requests: 100, Unit: "Minute", PerClientIP: true},
+				CircuitBreaker: &gatewayv1alpha1.GatewayCircuitBreakerSpec{MaxConnections: 2048},
+				Retry:          &gatewayv1alpha1.GatewayRetrySpec{NumRetries: 2, RetryOn: []string{"5xx"}, PerRetryTimeoutSeconds: 5},
+				LoadBalancer:   "LeastRequest",
+				DisableTimeout: true,
+			},
+		},
+	}
+	resGov, err := ResolveGatewayRouteWithInfer(govRoute, gw, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Resolve governed route: %v", err)
+	}
+	hrGov := BuildGatewayHTTPRoute(govRoute, resGov)
+	govRules, _, _ := unstructured.NestedSlice(hrGov.Object, "spec", "rules")
+	if len(govRules) != 2 {
+		t.Fatalf("expected header rule + default rule, got %d", len(govRules))
+	}
+	headerRule := govRules[0].(map[string]any)
+	if headerRule["timeouts"].(map[string]any)["request"] != "0s" {
+		t.Fatalf("expected SSE 0s request timeout: %+v", headerRule["timeouts"])
+	}
+	if len(headerRule["filters"].([]any)) != 1 || headerRule["filters"].([]any)[0].(map[string]any)["type"] != "RequestMirror" {
+		t.Fatalf("expected RequestMirror filter: %+v", headerRule["filters"])
+	}
+
+	btp := BuildEnvoyBackendTrafficPolicy(govRoute, gw, resGov)
+	if btp == nil || btp.GroupVersionKind() != EnvoyBackendTrafficPolicyGVK {
+		t.Fatalf("expected BackendTrafficPolicy, got %+v", btp)
+	}
+	lbType, _, _ := unstructured.NestedString(btp.Object, "spec", "loadBalancer", "type")
+	reqTimeout, _, _ := unstructured.NestedString(btp.Object, "spec", "timeout", "http", "requestTimeout")
+	if lbType != "LeastRequest" || reqTimeout != "0s" {
+		t.Fatalf("unexpected BackendTrafficPolicy lb=%q timeout=%q", lbType, reqTimeout)
+	}
+}

@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	gatewayv1alpha1 "github.com/scclabs/kubeport/apis/gateway/v1alpha1"
+	inferv1alpha1 "github.com/scclabs/kubeport/apis/infer/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/gateway/pkg/gatewaypack"
@@ -351,8 +353,29 @@ func (r *GatewayRouteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&gatewayv1alpha1.HTTPGateway{}, handler.EnqueueRequestsFromMapFunc(r.routesForHTTPGateway)).
 		Watches(&gatewayv1alpha1.NetworkAccessPolicy{}, handler.EnqueueRequestsFromMapFunc(r.routesForNamespace)).
 		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.routesForWorkspace)).
+		Watches(&inferv1alpha1.InferService{}, handler.EnqueueRequestsFromMapFunc(r.routesForInferService)).
 		Named("gatewayroute").
 		Complete(r)
+}
+
+func (r *GatewayRouteReconciler) routesForInferService(ctx context.Context, obj client.Object) []reconcile.Request {
+	ns := obj.GetNamespace()
+	if ns == "" {
+		return nil
+	}
+	var list gatewayv1alpha1.GatewayRouteList
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		rt := &list.Items[i]
+		kind := rt.Spec.TargetKind
+		if (kind == "" || kind == "infer") && rt.Spec.TargetName == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(rt)})
+		}
+	}
+	return reqs
 }
 
 func (r *GatewayRouteReconciler) routesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -464,7 +487,12 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, fmt.Errorf("list networkaccesspolicies in %s: %w", route.Namespace, err)
 	}
 
-	res, err := gatewaypack.ResolveGatewayRouteForWorkspace(&route, gw, wsPtr, wsPolicies.Items)
+	inferTarget, err := r.resolveInferRouteTarget(ctx, &route)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	res, err := gatewaypack.ResolveGatewayRouteWithInfer(&route, gw, wsPtr, wsPolicies.Items, inferTarget)
 	if err != nil {
 		if delErr := r.deleteMaterialized(ctx, &route); delErr != nil {
 			return ctrl.Result{}, delErr
@@ -489,6 +517,8 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		route.Status.URL = res.URL
 		route.Status.MaterializedObject = ""
 		route.Status.SecurityPolicyObject = ""
+		route.Status.TrafficPolicyObject = ""
+		route.Status.ActiveBackends = nil
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionTrue, Reason: "Validated",
 			Message: "route spec is valid", ObservedGeneration: route.Generation,
@@ -531,18 +561,96 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	trafficPolicyName, err := r.syncBackendTrafficPolicy(ctx, &route, gw, res)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 
 	route.Status.Phase = wellknown.PhaseRunning
 	route.Status.ResolvedHost = res.Host
 	route.Status.URL = res.URL
 	route.Status.MaterializedObject = "HTTPRoute/" + desired.GetName()
 	route.Status.SecurityPolicyObject = secPolicyName
+	route.Status.TrafficPolicyObject = trafficPolicyName
+	route.Status.ActiveBackends = res.ActiveBackends
 	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 		Type: condProgrammed, Status: metav1.ConditionTrue, Reason: "Programmed",
-		Message:            fmt.Sprintf("%s -> %s:%d via HTTPRoute/%s", res.URL, res.TargetName, res.TargetPort, desired.GetName()),
+		Message:            fmt.Sprintf("%s -> %s via HTTPRoute/%s", res.URL, strings.Join(res.ActiveBackends, ","), desired.GetName()),
 		ObservedGeneration: route.Generation,
 	})
 	return ctrl.Result{}, r.writeStatusIfChanged(ctx, &route, base)
+}
+
+func (r *GatewayRouteReconciler) resolveInferRouteTarget(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) (*gatewaypack.InferRouteTarget, error) {
+	if route == nil || len(route.Spec.Backends) > 0 {
+		return nil, nil
+	}
+	tk := route.Spec.TargetKind
+	if tk != "" && tk != "infer" {
+		return nil, nil
+	}
+	var isvc inferv1alpha1.InferService
+	err := r.Get(ctx, client.ObjectKey{Namespace: route.Namespace, Name: route.Spec.TargetName}, &isvc)
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get target inferservice %s: %w", route.Spec.TargetName, err)
+	}
+	target := &gatewaypack.InferRouteTarget{}
+	if isvc.Status.RolloutState == "Canary" && isvc.Status.StableService != "" && isvc.Status.CanaryService != "" {
+		target.CanaryActive = true
+		target.StableService = isvc.Status.StableService
+		target.CanaryService = isvc.Status.CanaryService
+		target.CanaryWeight = isvc.Status.CanaryTrafficPercent
+		return target, nil
+	}
+	if isvc.Status.InferencePoolName != "" {
+		switch {
+		case crdInstalled(r.RESTMapper, gatewaypack.GAIEInferencePoolV1GVK):
+			target.InferencePoolName = isvc.Status.InferencePoolName
+			target.InferencePoolGroup = gatewaypack.GAIEInferencePoolV1GVK.Group
+		case crdInstalled(r.RESTMapper, gatewaypack.GAIEInferencePoolV1Alpha2GVK):
+			target.InferencePoolName = isvc.Status.InferencePoolName
+			target.InferencePoolGroup = gatewaypack.GAIEInferencePoolV1Alpha2GVK.Group
+		}
+	}
+	return target, nil
+}
+
+func (r *GatewayRouteReconciler) syncBackendTrafficPolicy(
+	ctx context.Context,
+	route *gatewayv1alpha1.GatewayRoute,
+	gw *gatewayv1alpha1.HTTPGateway,
+	res *gatewaypack.ResolvedGatewayRoute,
+) (string, error) {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoyBackendTrafficPolicyGVK) {
+		return "", nil
+	}
+	dialect := gatewaypack.DialectAuto
+	if gw != nil && gw.Spec.PolicyDialect != "" {
+		dialect = gw.Spec.PolicyDialect
+	}
+	if dialect != gatewaypack.DialectAuto && dialect != gatewaypack.DialectEnvoyGateway {
+		if err := r.deleteBackendTrafficPolicyIfExists(ctx, route); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	desired := gatewaypack.BuildEnvoyBackendTrafficPolicy(route, gw, res)
+	if desired == nil {
+		if err := r.deleteBackendTrafficPolicyIfExists(ctx, route); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	if err := controllerutil.SetControllerReference(route, desired, r.Scheme()); err != nil {
+		return "", fmt.Errorf("own backendtrafficpolicy: %w", err)
+	}
+	if err := applyUnstructured(ctx, r.Client, desired); err != nil {
+		return "", err
+	}
+	return "BackendTrafficPolicy/" + desired.GetName(), nil
 }
 
 func (r *GatewayRouteReconciler) syncEdgeSecurityPolicy(
@@ -692,8 +800,22 @@ func (r *GatewayRouteReconciler) deleteSecurityPolicyIfExists(ctx context.Contex
 	return kubeutil.DeleteIfExists(ctx, r.Client, obj)
 }
 
+func (r *GatewayRouteReconciler) deleteBackendTrafficPolicyIfExists(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {
+	if !crdInstalled(r.RESTMapper, gatewaypack.EnvoyBackendTrafficPolicyGVK) {
+		return nil
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gatewaypack.EnvoyBackendTrafficPolicyGVK)
+	obj.SetNamespace(route.Namespace)
+	obj.SetName(gatewaypack.GatewayRouteObjectName(route))
+	return kubeutil.DeleteIfExists(ctx, r.Client, obj)
+}
+
 func (r *GatewayRouteReconciler) deleteMaterialized(ctx context.Context, route *gatewayv1alpha1.GatewayRoute) error {
 	if err := r.deleteSecurityPolicyIfExists(ctx, route); err != nil {
+		return err
+	}
+	if err := r.deleteBackendTrafficPolicyIfExists(ctx, route); err != nil {
 		return err
 	}
 	return r.deleteHTTPRouteIfExists(ctx, route)
@@ -719,6 +841,8 @@ func (r *GatewayRouteReconciler) setInvalid(route *gatewayv1alpha1.GatewayRoute,
 	route.Status.URL = ""
 	route.Status.MaterializedObject = ""
 	route.Status.SecurityPolicyObject = ""
+	route.Status.TrafficPolicyObject = ""
+	route.Status.ActiveBackends = nil
 	route.Status.EffectiveClientAllowCIDRs = nil
 	route.Status.EffectiveClientDenyCIDRs = nil
 	kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{

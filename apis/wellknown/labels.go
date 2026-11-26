@@ -64,6 +64,20 @@ const (
 	// LabelWorkloadKind classifies the workload: devbox | train |
 	// infer | rl | sandbox | imagebuild.
 	LabelWorkloadKind = "kubeport.scclabs.dev/workload-kind"
+	// LabelInferService identifies pods and revisions belonging to an InferService.
+	LabelInferService = "kubeport.scclabs.dev/service"
+	// LabelInferReplica records the 0-based replica index on standalone infer pods.
+	LabelInferReplica = "kubeport.scclabs.dev/replica"
+	// LabelInferRevision records the pod-spec revision hash on infer pods and revisions.
+	LabelInferRevision = "kubeport.scclabs.dev/revision"
+	// LabelInferServing gates Service and InferencePool endpoint selection ("true" | "false").
+	LabelInferServing = "kubeport.scclabs.dev/serving"
+	// LabelInferIsolated marks an infer pod manually cordoned out of serving traffic ("true").
+	LabelInferIsolated = "kubeport.scclabs.dev/isolated"
+	// LabelInferTrack distinguishes stable vs canary serving pods ("stable" | "canary").
+	LabelInferTrack = "kubeport.scclabs.dev/track"
+	// LabelInferRole distinguishes prefill vs decode pods in disaggregated serving ("prefill" | "decode").
+	LabelInferRole = "kubeport.scclabs.dev/role"
 	// LabelBillingMode records how the workload is billed: subscription |
 	// elastic | spot | free.
 	LabelBillingMode = "metering.scclabs.dev/billing-mode"
@@ -151,6 +165,12 @@ const (
 	// AnnotationPodSpecHash records the deterministic digest of a controller's
 	// desired PodSpec so running pods can be safely replaced on resize/spec change.
 	AnnotationPodSpecHash = "kubeport.scclabs.dev/pod-spec-hash"
+	// AnnotationInferPromoteRevision is set by :promote to advance a paused or
+	// canary InferService rollout to the named revision ("*" means current target).
+	AnnotationInferPromoteRevision = "infer.scclabs.dev/promote-revision"
+	// AnnotationInferRollbackTo is set by :rollback to restore an InferService to
+	// a prior ControllerRevision (revision hash, revision number, or "previous").
+	AnnotationInferRollbackTo = "infer.scclabs.dev/rollback-to"
 	// AnnotationTemplateHash records the digest of a SandboxPool template so idle
 	// warm sandboxes are rolled when the pool image or settings change.
 	AnnotationTemplateHash = "sandbox.scclabs.dev/template-hash"

@@ -64,6 +64,12 @@ var (
 	EnvoySecurityPolicyGVK = schema.GroupVersionKind{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Kind: "SecurityPolicy"}
 	// EnvoyClientTrafficPolicyGVK is the Envoy Gateway ClientTrafficPolicy resource detected via RESTMapper.
 	EnvoyClientTrafficPolicyGVK = schema.GroupVersionKind{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Kind: "ClientTrafficPolicy"}
+	// EnvoyBackendTrafficPolicyGVK is the Envoy Gateway BackendTrafficPolicy resource detected via RESTMapper.
+	EnvoyBackendTrafficPolicyGVK = schema.GroupVersionKind{Group: "gateway.envoyproxy.io", Version: "v1alpha1", Kind: "BackendTrafficPolicy"}
+	// GAIEInferencePoolV1GVK is the Gateway API Inference Extension v1 InferencePool resource.
+	GAIEInferencePoolV1GVK = schema.GroupVersionKind{Group: "inference.networking.k8s.io", Version: "v1", Kind: "InferencePool"}
+	// GAIEInferencePoolV1Alpha2GVK is the Gateway API Inference Extension v1alpha2 InferencePool resource.
+	GAIEInferencePoolV1Alpha2GVK = schema.GroupVersionKind{Group: "inference.networking.x-k8s.io", Version: "v1alpha2", Kind: "InferencePool"}
 	// GatewayAPIReferenceGrantGVK is the Kubernetes Gateway API ReferenceGrant resource for cross-namespace backendRefs.
 	GatewayAPIReferenceGrantGVK = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1beta1", Kind: "ReferenceGrant"}
 )
@@ -86,8 +92,19 @@ func ResolveDefaultJWKSURI() string {
 	return DefaultJWKSURI
 }
 
+// InferRouteTarget supplies dynamic InferService canary split or GAIE
+// InferencePool routing discovered by the GatewayRoute controller.
+type InferRouteTarget struct {
+	CanaryActive       bool
+	StableService      string
+	CanaryService      string
+	CanaryWeight       int32
+	InferencePoolName  string
+	InferencePoolGroup string
+}
+
 // ResolvedGatewayRoute holds validated and defaulted parameters for materializing
-// a Kubernetes Gateway API HTTPRoute and its optional edge SecurityPolicy.
+// a Kubernetes Gateway API HTTPRoute, SecurityPolicy, and BackendTrafficPolicy.
 type ResolvedGatewayRoute struct {
 	GatewayName      string
 	GatewayNamespace string
@@ -103,6 +120,11 @@ type ResolvedGatewayRoute struct {
 	ClientIPPolicy   *ClientIPPolicy
 	Annotations      map[string]string
 	URL              string
+	Backends         []gatewayv1alpha1.GatewayRouteBackend
+	Mirror           *gatewayv1alpha1.GatewayRouteMirrorSpec
+	TrafficPolicy    *gatewayv1alpha1.GatewayTrafficPolicySpec
+	InferTarget      *InferRouteTarget
+	ActiveBackends   []string
 }
 
 // IsDedicatedHTTPGateway reports whether gw is a billable single-workspace gateway.
@@ -243,13 +265,25 @@ func ResolveGatewayRoute(
 }
 
 // ResolveGatewayRouteForWorkspace validates a GatewayRoute against its parent HTTPGateway,
-// owning Workspace (enforcing Dedicated gateway isolation and Workspace.spec.network ingress CIDRs),
-// and workspace NetworkAccessPolicies.
+// owning Workspace, and workspace NetworkAccessPolicies.
 func ResolveGatewayRouteForWorkspace(
 	route *gatewayv1alpha1.GatewayRoute,
 	gw *gatewayv1alpha1.HTTPGateway,
 	wsObj *workspacev1alpha1.Workspace,
 	wsPolicies []gatewayv1alpha1.NetworkAccessPolicy,
+) (*ResolvedGatewayRoute, error) {
+	return ResolveGatewayRouteWithInfer(route, gw, wsObj, wsPolicies, nil)
+}
+
+// ResolveGatewayRouteWithInfer validates a GatewayRoute against its parent HTTPGateway,
+// owning Workspace, workspace NetworkAccessPolicies, and optional InferService
+// canary/GAIE routing metadata.
+func ResolveGatewayRouteWithInfer(
+	route *gatewayv1alpha1.GatewayRoute,
+	gw *gatewayv1alpha1.HTTPGateway,
+	wsObj *workspacev1alpha1.Workspace,
+	wsPolicies []gatewayv1alpha1.NetworkAccessPolicy,
+	inferTarget *InferRouteTarget,
 ) (*ResolvedGatewayRoute, error) {
 	if route == nil {
 		return nil, fmt.Errorf("gatewayroute is nil")
@@ -420,6 +454,19 @@ func ResolveGatewayRouteForWorkspace(
 		endpointURL += path
 	}
 
+	backends, activeBackends, err := validateRouteBackends(route.Spec.Backends, targetName, targetPort, inferTarget)
+	if err != nil {
+		return nil, err
+	}
+	mirror, err := validateRouteMirror(route.Spec.Mirror, targetPort)
+	if err != nil {
+		return nil, err
+	}
+	trafficPolicy, err := validateTrafficPolicy(route.Spec.TrafficPolicy)
+	if err != nil {
+		return nil, err
+	}
+
 	return &ResolvedGatewayRoute{
 		GatewayName:      gatewayName,
 		GatewayNamespace: gatewayNamespace,
@@ -435,7 +482,171 @@ func ResolveGatewayRouteForWorkspace(
 		ClientIPPolicy:   clientIP,
 		Annotations:      annotations,
 		URL:              endpointURL,
+		Backends:         backends,
+		Mirror:           mirror,
+		TrafficPolicy:    trafficPolicy,
+		InferTarget:      inferTarget,
+		ActiveBackends:   activeBackends,
 	}, nil
+}
+
+func validateRouteBackends(
+	raw []gatewayv1alpha1.GatewayRouteBackend,
+	targetName string,
+	defaultPort int32,
+	inferTarget *InferRouteTarget,
+) ([]gatewayv1alpha1.GatewayRouteBackend, []string, error) {
+	if len(raw) == 0 {
+		switch {
+		case inferTarget != nil && inferTarget.CanaryActive && inferTarget.StableService != "" && inferTarget.CanaryService != "":
+			wCanary := inferTarget.CanaryWeight
+			if wCanary < 0 {
+				wCanary = 0
+			} else if wCanary > 100 {
+				wCanary = 100
+			}
+			wStable := 100 - wCanary
+			return nil, []string{
+				fmt.Sprintf("Service/%s:%d(%d%%)", inferTarget.StableService, defaultPort, wStable),
+				fmt.Sprintf("Service/%s:%d(%d%%)", inferTarget.CanaryService, defaultPort, wCanary),
+			}, nil
+		case inferTarget != nil && inferTarget.InferencePoolName != "":
+			return nil, []string{"InferencePool/" + inferTarget.InferencePoolName}, nil
+		default:
+			return nil, []string{fmt.Sprintf("Service/%s:%d", targetName, defaultPort)}, nil
+		}
+	}
+
+	out := make([]gatewayv1alpha1.GatewayRouteBackend, 0, len(raw))
+	active := make([]string, 0, len(raw))
+	for i, b := range raw {
+		name := strings.TrimSpace(b.Name)
+		if name == "" {
+			return nil, nil, fmt.Errorf("spec.backends[%d].name is required", i)
+		}
+		kind := b.Kind
+		if kind == "" {
+			kind = "Service"
+		}
+		switch kind {
+		case "Service", "InferencePool":
+		default:
+			return nil, nil, fmt.Errorf("spec.backends[%d].kind %q must be Service or InferencePool", i, b.Kind)
+		}
+		port := b.Port
+		if kind == "Service" {
+			if port == 0 {
+				port = defaultPort
+			}
+			if port < 1 || port > 65535 {
+				return nil, nil, fmt.Errorf("spec.backends[%d].port %d out of range 1-65535", i, port)
+			}
+		}
+		if b.Weight != nil && (*b.Weight < 0 || *b.Weight > 1000) {
+			return nil, nil, fmt.Errorf("spec.backends[%d].weight %d out of range 0-1000", i, *b.Weight)
+		}
+		headers := make([]gatewayv1alpha1.GatewayHeaderMatch, 0, len(b.Headers))
+		for j, h := range b.Headers {
+			hName := strings.TrimSpace(h.Name)
+			if hName == "" {
+				return nil, nil, fmt.Errorf("spec.backends[%d].headers[%d].name is required", i, j)
+			}
+			hType := h.Type
+			if hType == "" {
+				hType = "Exact"
+			}
+			switch hType {
+			case "Exact", "RegularExpression":
+			default:
+				return nil, nil, fmt.Errorf("spec.backends[%d].headers[%d].type %q must be Exact or RegularExpression", i, j, h.Type)
+			}
+			headers = append(headers, gatewayv1alpha1.GatewayHeaderMatch{Name: hName, Value: h.Value, Type: hType})
+		}
+		nb := gatewayv1alpha1.GatewayRouteBackend{
+			Name:    name,
+			Port:    port,
+			Weight:  b.Weight,
+			Kind:    kind,
+			Headers: headers,
+		}
+		out = append(out, nb)
+		desc := kind + "/" + name
+		if kind == "Service" {
+			desc += ":" + strconv.Itoa(int(port))
+		}
+		if b.Weight != nil {
+			desc += fmt.Sprintf("(w=%d)", *b.Weight)
+		}
+		active = append(active, desc)
+	}
+	return out, active, nil
+}
+
+func validateRouteMirror(m *gatewayv1alpha1.GatewayRouteMirrorSpec, defaultPort int32) (*gatewayv1alpha1.GatewayRouteMirrorSpec, error) {
+	if m == nil {
+		return nil, nil
+	}
+	target := strings.TrimSpace(m.TargetName)
+	if target == "" {
+		return nil, fmt.Errorf("spec.mirror.targetName is required")
+	}
+	port := m.TargetPort
+	if port == 0 {
+		port = defaultPort
+	}
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("spec.mirror.targetPort %d out of range 1-65535", port)
+	}
+	if m.FractionPercent < 0 || m.FractionPercent > 100 {
+		return nil, fmt.Errorf("spec.mirror.fractionPercent %d out of range 0-100", m.FractionPercent)
+	}
+	return &gatewayv1alpha1.GatewayRouteMirrorSpec{
+		TargetName:      target,
+		TargetPort:      port,
+		FractionPercent: m.FractionPercent,
+	}, nil
+}
+
+func validateTrafficPolicy(tp *gatewayv1alpha1.GatewayTrafficPolicySpec) (*gatewayv1alpha1.GatewayTrafficPolicySpec, error) {
+	if tp == nil {
+		return nil, nil
+	}
+	out := tp.DeepCopy()
+	if out.RateLimit != nil {
+		if out.RateLimit.Requests < 1 {
+			return nil, fmt.Errorf("spec.trafficPolicy.rateLimit.requests must be >= 1")
+		}
+		if out.RateLimit.Unit == "" {
+			out.RateLimit.Unit = "Minute"
+		}
+		switch out.RateLimit.Unit {
+		case "Second", "Minute", "Hour":
+		default:
+			return nil, fmt.Errorf("spec.trafficPolicy.rateLimit.unit %q must be Second, Minute, or Hour", out.RateLimit.Unit)
+		}
+	}
+	if out.CircuitBreaker != nil {
+		cb := out.CircuitBreaker
+		if cb.MaxConnections < 0 || cb.MaxPendingRequests < 0 || cb.MaxParallelRequests < 0 || cb.MaxRetries < 0 {
+			return nil, fmt.Errorf("spec.trafficPolicy.circuitBreaker counts must be non-negative")
+		}
+	}
+	if out.Retry != nil {
+		if out.Retry.NumRetries < 0 || out.Retry.PerRetryTimeoutSeconds < 0 {
+			return nil, fmt.Errorf("spec.trafficPolicy.retry fields must be non-negative")
+		}
+	}
+	if out.LoadBalancer != "" {
+		switch out.LoadBalancer {
+		case "RoundRobin", "LeastRequest", "Random", "ConsistentHash":
+		default:
+			return nil, fmt.Errorf("spec.trafficPolicy.loadBalancer %q must be RoundRobin, LeastRequest, Random, or ConsistentHash", out.LoadBalancer)
+		}
+	}
+	if out.TimeoutSeconds < 0 || out.IdleTimeoutSeconds < 0 {
+		return nil, fmt.Errorf("spec.trafficPolicy timeouts must be non-negative")
+	}
+	return out, nil
 }
 
 // BuildGatewayObject renders a gateway.networking.k8s.io/v1 Gateway object from HTTPGateway.
@@ -647,34 +858,292 @@ func BuildGatewayHTTPRoute(route *gatewayv1alpha1.GatewayRoute, res *ResolvedGat
 		parentRef["sectionName"] = res.SectionName
 	}
 
+	rules := buildHTTPRouteRules(gwPathType, res)
+
 	obj := &unstructured.Unstructured{
 		Object: map[string]any{
 			"metadata": meta,
 			"spec": map[string]any{
 				"parentRefs": []any{parentRef},
 				"hostnames":  []any{res.Host},
-				"rules": []any{
-					map[string]any{
-						"matches": []any{
-							map[string]any{
-								"path": map[string]any{
-									"type":  gwPathType,
-									"value": res.Path,
-								},
-							},
-						},
-						"backendRefs": []any{
-							map[string]any{
-								"name": res.TargetName,
-								"port": int64(res.TargetPort),
-							},
-						},
-					},
-				},
+				"rules":      rules,
 			},
 		},
 	}
 	obj.SetGroupVersionKind(GatewayAPIHTTPRouteGVK)
+	return obj
+}
+
+func buildHTTPRouteRules(gwPathType string, res *ResolvedGatewayRoute) []any {
+	basePathMatch := map[string]any{
+		"path": map[string]any{
+			"type":  gwPathType,
+			"value": res.Path,
+		},
+	}
+	var mirrorFilters []any
+	if res.Mirror != nil {
+		reqMirror := map[string]any{
+			"backendRef": map[string]any{
+				"name": res.Mirror.TargetName,
+				"port": int64(res.Mirror.TargetPort),
+			},
+		}
+		if res.Mirror.FractionPercent > 0 && res.Mirror.FractionPercent < 100 {
+			reqMirror["fraction"] = map[string]any{
+				"numerator":   int64(res.Mirror.FractionPercent),
+				"denominator": int64(100),
+			}
+		}
+		mirrorFilters = []any{
+			map[string]any{
+				"type":          "RequestMirror",
+				"requestMirror": reqMirror,
+			},
+		}
+	}
+	var timeouts map[string]any
+	if res.TrafficPolicy != nil {
+		if res.TrafficPolicy.DisableTimeout {
+			timeouts = map[string]any{"request": "0s"}
+		} else if res.TrafficPolicy.TimeoutSeconds > 0 {
+			timeouts = map[string]any{"request": fmt.Sprintf("%ds", res.TrafficPolicy.TimeoutSeconds)}
+		}
+	}
+
+	makeRule := func(matches []any, backendRefs []any) map[string]any {
+		rule := map[string]any{
+			"matches":     matches,
+			"backendRefs": backendRefs,
+		}
+		if len(mirrorFilters) > 0 {
+			rule["filters"] = mirrorFilters
+		}
+		if len(timeouts) > 0 {
+			rule["timeouts"] = timeouts
+		}
+		return rule
+	}
+
+	if len(res.Backends) > 0 {
+		var rules []any
+		var defaultRefs []any
+		for _, b := range res.Backends {
+			ref := renderBackendRef(b)
+			if len(b.Headers) > 0 {
+				hm := make([]any, 0, len(b.Headers))
+				for _, h := range b.Headers {
+					hm = append(hm, map[string]any{
+						"name":  h.Name,
+						"type":  h.Type,
+						"value": h.Value,
+					})
+				}
+				match := map[string]any{
+					"path": map[string]any{
+						"type":  gwPathType,
+						"value": res.Path,
+					},
+					"headers": hm,
+				}
+				rules = append(rules, makeRule([]any{match}, []any{ref}))
+			} else {
+				defaultRefs = append(defaultRefs, ref)
+			}
+		}
+		if len(defaultRefs) > 0 {
+			rules = append(rules, makeRule([]any{basePathMatch}, defaultRefs))
+		}
+		return rules
+	}
+
+	var defaultRefs []any
+	switch {
+	case res.InferTarget != nil && res.InferTarget.CanaryActive &&
+		res.InferTarget.StableService != "" && res.InferTarget.CanaryService != "":
+		wCanary := res.InferTarget.CanaryWeight
+		if wCanary < 0 {
+			wCanary = 0
+		} else if wCanary > 100 {
+			wCanary = 100
+		}
+		wStable := 100 - wCanary
+		defaultRefs = []any{
+			map[string]any{
+				"name":   res.InferTarget.StableService,
+				"port":   int64(res.TargetPort),
+				"weight": int64(wStable),
+			},
+			map[string]any{
+				"name":   res.InferTarget.CanaryService,
+				"port":   int64(res.TargetPort),
+				"weight": int64(wCanary),
+			},
+		}
+	case res.InferTarget != nil && res.InferTarget.InferencePoolName != "":
+		grp := res.InferTarget.InferencePoolGroup
+		if grp == "" {
+			grp = GAIEInferencePoolV1GVK.Group
+		}
+		defaultRefs = []any{
+			map[string]any{
+				"group": grp,
+				"kind":  "InferencePool",
+				"name":  res.InferTarget.InferencePoolName,
+			},
+		}
+	default:
+		defaultRefs = []any{
+			map[string]any{
+				"name": res.TargetName,
+				"port": int64(res.TargetPort),
+			},
+		}
+	}
+	return []any{makeRule([]any{basePathMatch}, defaultRefs)}
+}
+
+func renderBackendRef(b gatewayv1alpha1.GatewayRouteBackend) map[string]any {
+	ref := map[string]any{
+		"name": b.Name,
+	}
+	if b.Kind == "InferencePool" {
+		ref["group"] = GAIEInferencePoolV1GVK.Group
+		ref["kind"] = "InferencePool"
+	} else {
+		ref["port"] = int64(b.Port)
+	}
+	if b.Weight != nil {
+		ref["weight"] = int64(*b.Weight)
+	}
+	return ref
+}
+
+// BuildEnvoyBackendTrafficPolicy renders a gateway.envoyproxy.io/v1alpha1 BackendTrafficPolicy
+// enforcing rate limits, circuit breaking, retries, load balancing, and streaming timeouts on HTTPRoute.
+func BuildEnvoyBackendTrafficPolicy(
+	route *gatewayv1alpha1.GatewayRoute,
+	_ *gatewayv1alpha1.HTTPGateway,
+	res *ResolvedGatewayRoute,
+) *unstructured.Unstructured {
+	if route == nil || res == nil || res.TrafficPolicy == nil {
+		return nil
+	}
+	tp := res.TrafficPolicy
+	spec := map[string]any{
+		"targetRefs": []any{
+			map[string]any{
+				"group": "gateway.networking.k8s.io",
+				"kind":  "HTTPRoute",
+				"name":  GatewayRouteObjectName(route),
+			},
+		},
+	}
+
+	hasPolicy := false
+	if tp.RateLimit != nil {
+		hasPolicy = true
+		rule := map[string]any{
+			"limit": map[string]any{
+				"requests": tp.RateLimit.Requests,
+				"unit":     tp.RateLimit.Unit,
+			},
+		}
+		if tp.RateLimit.PerClientIP {
+			rule["clientSelectors"] = []any{
+				map[string]any{
+					"sourceCIDR": map[string]any{
+						"type":  "Distinct",
+						"value": "0.0.0.0/0",
+					},
+				},
+			}
+		}
+		spec["rateLimit"] = map[string]any{
+			"type": "Local",
+			"local": map[string]any{
+				"rules": []any{rule},
+			},
+		}
+	}
+	if cb := tp.CircuitBreaker; cb != nil {
+		cbSpec := map[string]any{}
+		if cb.MaxConnections > 0 {
+			cbSpec["maxConnections"] = int64(cb.MaxConnections)
+		}
+		if cb.MaxPendingRequests > 0 {
+			cbSpec["maxPendingRequests"] = int64(cb.MaxPendingRequests)
+		}
+		if cb.MaxParallelRequests > 0 {
+			cbSpec["maxParallelRequests"] = int64(cb.MaxParallelRequests)
+		}
+		if cb.MaxRetries > 0 {
+			cbSpec["maxRetries"] = int64(cb.MaxRetries)
+		}
+		if len(cbSpec) > 0 {
+			hasPolicy = true
+			spec["circuitBreaker"] = cbSpec
+		}
+	}
+	if rt := tp.Retry; rt != nil {
+		hasPolicy = true
+		retrySpec := map[string]any{}
+		if rt.NumRetries > 0 {
+			retrySpec["numRetries"] = int64(rt.NumRetries)
+		}
+		if len(rt.RetryOn) > 0 {
+			retryOn := make([]any, 0, len(rt.RetryOn))
+			for _, v := range rt.RetryOn {
+				retryOn = append(retryOn, v)
+			}
+			retrySpec["retryOn"] = map[string]any{"triggers": retryOn}
+		}
+		if rt.PerRetryTimeoutSeconds > 0 {
+			retrySpec["perRetry"] = map[string]any{
+				"timeout": fmt.Sprintf("%ds", rt.PerRetryTimeoutSeconds),
+			}
+		}
+		spec["retry"] = retrySpec
+	}
+	if tp.LoadBalancer != "" {
+		hasPolicy = true
+		spec["loadBalancer"] = map[string]any{
+			"type": tp.LoadBalancer,
+		}
+	}
+	if tp.DisableTimeout || tp.TimeoutSeconds > 0 || tp.IdleTimeoutSeconds > 0 {
+		hasPolicy = true
+		httpTimeout := map[string]any{}
+		if tp.DisableTimeout {
+			httpTimeout["requestTimeout"] = "0s"
+		} else if tp.TimeoutSeconds > 0 {
+			httpTimeout["requestTimeout"] = fmt.Sprintf("%ds", tp.TimeoutSeconds)
+		}
+		if tp.IdleTimeoutSeconds > 0 {
+			httpTimeout["connectionIdleTimeout"] = fmt.Sprintf("%ds", tp.IdleTimeoutSeconds)
+		}
+		spec["timeout"] = map[string]any{"http": httpTimeout}
+	}
+	if !hasPolicy {
+		return nil
+	}
+
+	obj := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				"name":      GatewayRouteObjectName(route),
+				"namespace": route.Namespace,
+				"labels": map[string]any{
+					wellknown.LabelWorkspace:       route.Spec.Workspace,
+					"app.kubernetes.io/managed-by": "kubeport",
+					"app.kubernetes.io/part-of":    "kubeport",
+					LabelGatewayRoute:              route.Name,
+				},
+			},
+			"spec": spec,
+		},
+	}
+	obj.SetGroupVersionKind(EnvoyBackendTrafficPolicyGVK)
 	return obj
 }
 

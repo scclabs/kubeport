@@ -174,6 +174,9 @@ var moreCatalog = map[string]SchemaEntry{
 			"allowedCIDRs":     {Type: "[]string", Note: "client-IP allowlist intersected with workspace NetworkAccessPolicy"},
 			"deniedCIDRs":      {Type: "[]string", Note: "client-IP blocklist merged with workspace NetworkAccessPolicy"},
 			"annotations":      {Type: "map[string]string"},
+			"backends":         {Type: "[]object", Note: "weighted or header-matched Service/InferencePool backends"},
+			"mirror":           {Type: "object", Note: "shadow RequestMirror target and fractionPercent"},
+			"trafficPolicy":    {Type: "object", Note: "rateLimit, circuitBreaker, retry, loadBalancer, and SSE timeout policy"},
 			"disabled":         {Type: "boolean"},
 		},
 		Example: map[string]any{

@@ -26,7 +26,10 @@ var Kinds = []string{"InferService"}
 
 // Register installs the inference controllers on mgr.
 func Register(mgr ctrl.Manager) error {
-	if err := (&InferServiceReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&InferServiceReconciler{
+		Client:     mgr.GetClient(),
+		RESTMapper: mgr.GetRESTMapper(),
+	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("inferservice controller: %w", err)
 	}
 	return nil

@@ -103,6 +103,9 @@ func TestValidatePoolAccess(t *testing.T) {
 	if err := ValidatePoolAccess(openWS, spotPool, wellknown.WorkloadInfer); err == nil {
 		t.Fatal("infer workload on spot-billed node pool must be rejected")
 	}
+	if err := ValidatePoolAccessWithOptions(openWS, spotPool, wellknown.WorkloadInfer, true); err != nil {
+		t.Fatalf("infer workload with allowPreemptible=true on spot pool should be allowed: %v", err)
+	}
 	if err := ValidatePoolAccess(openWS, spotPool, wellknown.WorkloadTrain); err != nil {
 		t.Fatalf("train workload on spot-billed node pool should be allowed: %v", err)
 	}

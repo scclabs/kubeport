@@ -516,3 +516,55 @@ func TestInferRolloutStrategyAndNewPlatformCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestInferExtendedLifecycleCLICommands(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/logs") {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "ok\n")
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	runAttr := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
+	for _, argv := range [][]string{
+		{"instances", "qwen"},
+		{"promote", "qwen", "--revision", "rev-2"},
+		{"rollback", "qwen", "--revision", "rev-1"},
+		{"exec", "qwen", "--replica", "1", "--", "nvidia-smi"},
+		{"recreate", "qwen", "--pod", "qwen-0"},
+		{"isolate", "qwen", "--pod", "qwen-0"},
+		{"unisolate", "qwen", "--pod", "qwen-0"},
+		{"logs", "qwen", "--canary", "--tail", "50"},
+	} {
+		cmd := NewInferCommand(runAttr)
+		cmd.SetArgs(argv)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatalf("infer %v: %v", argv, err)
+		}
+	}
+
+	want := []string{
+		"GET /v1/inferservices/qwen/instances",
+		"POST /v1/inferservices/qwen:promote",
+		"POST /v1/inferservices/qwen:rollback",
+		"POST /v1/inferservices/qwen:exec",
+		"POST /v1/inferservices/qwen:recreateInstance",
+		"POST /v1/inferservices/qwen:isolateInstance",
+		"POST /v1/inferservices/qwen:unisolateInstance",
+		"GET /v1/inferservices/qwen/logs?canary=true&tailLines=50",
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %+v, want %+v", calls, want)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Fatalf("call[%d] = %q, want %q", i, calls[i], want[i])
+		}
+	}
+}

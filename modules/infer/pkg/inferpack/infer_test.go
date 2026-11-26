@@ -15,6 +15,7 @@
 package inferpack
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -246,5 +247,59 @@ func TestInferPodAndLWSWireKueueQueueAndPriorityOnDefaultScheduler(t *testing.T)
 	}
 	if ShouldScaleDown(sched, time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)) {
 		t.Fatal("expected ShouldScaleDown=false at 10:00 UTC outside 20:00..08:00 window")
+	}
+}
+
+func TestContainerParityPortsProbesPreemptibleAndRevisionStability(t *testing.T) {
+	svc := testService()
+	svc.Spec.Command = []string{"python3", "-m", "vllm.entrypoints.openai.api_server"}
+	svc.Spec.Ports = []inferv1alpha1.InferPort{
+		{Name: "metrics", Port: 9090, Protocol: "TCP", Metrics: true, MetricsPath: "/metrics"},
+	}
+	svc.Spec.Probes = &inferv1alpha1.InferProbesSpec{
+		Readiness: &inferv1alpha1.InferProbeSpec{Path: "/ready", PeriodSeconds: 5},
+		Liveness:  &inferv1alpha1.InferProbeSpec{Disabled: true},
+	}
+	svc.Spec.AllowPreemptible = true
+
+	pool := &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingSpot}
+	h1 := PodRevisionHash(svc, pool, testFlavor())
+
+	pod := PodWithPool(svc, pool, testFlavor(), 0, h1)
+	if !slices.Equal(pod.Spec.Containers[0].Command, svc.Spec.Command) {
+		t.Fatalf("command = %v", pod.Spec.Containers[0].Command)
+	}
+	if len(pod.Spec.Containers[0].Ports) != 2 || pod.Spec.Containers[0].Ports[1].ContainerPort != 9090 {
+		t.Fatalf("ports = %+v", pod.Spec.Containers[0].Ports)
+	}
+	if pod.Annotations["prometheus.io/scrape"] != "true" || pod.Annotations["prometheus.io/port"] != "9090" {
+		t.Fatalf("prometheus annotations = %v", pod.Annotations)
+	}
+	if pod.Spec.Containers[0].ReadinessProbe.HTTPGet.Path != "/ready" || pod.Spec.Containers[0].LivenessProbe != nil {
+		t.Fatalf("probes = ready:%+v live:%+v", pod.Spec.Containers[0].ReadinessProbe, pod.Spec.Containers[0].LivenessProbe)
+	}
+	if pod.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot || pod.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+		t.Fatalf("allowPreemptible QoS = %v / %q", pod.Labels, pod.Spec.PriorityClassName)
+	}
+
+	// Non-pod fields (isolatedPods, llmRouting, schedule, rollout, paused) must not change PodRevisionHash.
+	svc2 := svc.DeepCopy()
+	svc2.Spec.Replicas = 9
+	svc2.Spec.Paused = true
+	svc2.Spec.IsolatedPods = []string{"qwen-0"}
+	svc2.Spec.LLMRouting = &inferv1alpha1.InferLLMRoutingSpec{Enabled: true}
+	svc2.Spec.Autoscaling = &inferv1alpha1.InferAutoscalingSpec{MinReplicas: 1, MaxReplicas: 5}
+	h2 := PodRevisionHash(svc2, pool, testFlavor())
+	if h1 != h2 {
+		t.Fatalf("non-pod spec changes mutated revision hash: %q != %q", h1, h2)
+	}
+
+	// Dual canary services carry track + serving selectors.
+	stableSvc := StableServiceFor(svc, false)
+	canarySvc := CanaryServiceFor(svc, false)
+	if stableSvc.Spec.Selector[wellknown.LabelInferTrack] != "stable" ||
+		canarySvc.Spec.Selector[wellknown.LabelInferTrack] != "canary" ||
+		canarySvc.Spec.Selector[wellknown.LabelInferServing] != "true" {
+		t.Fatalf("canary service selectors invalid: stable=%v canary=%v", stableSvc.Spec.Selector, canarySvc.Spec.Selector)
 	}
 }

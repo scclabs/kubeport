@@ -1,6 +1,6 @@
 # infer module
 
-**Owner scope:** Inference. Reconciles `InferService` on standalone Pods or `LeaderWorkerSet`, with revision-hash rolling rollout and cron schedule scale-to-zero (`autoscaling` / weighted `Canary` schema fields reserved).
+**Owner scope:** Inference. Reconciles `InferService` on standalone Pods or `LeaderWorkerSet`, with `ControllerRevision`-backed staged rollouts (`RollingUpdate`, dual-Service `Canary`, `ManualBatch`), `:promote`/`:rollback`, declarative Pod isolation (`spec.isolatedPods`), KEDA/HPA autoscaling + Cron scale-to-zero, GeeseFS native-sidecar `objectMount`, `Catalog Model` version auto-resolution, and optional `llm-d` GAIE `InferencePool` + EPP + Prefill/Decode disaggregation.
 
 ## Boundary rules
 
@@ -23,21 +23,16 @@ modules/infer/
 
 ## Dependencies
 
-apis/infer, apis/storage, apis/workspace; LeaderWorkerSet (optional CRD)
+apis/infer, apis/catalog, apis/storage, apis/workspace; optional CRDs via `RESTMapper`: LeaderWorkerSet (`leaderworkerset.x-k8s.io/v1`), KEDA ScaledObject (`keda.sh/v1alpha1`), GAIE InferencePool (`inference.networking.k8s.io/v1` | `inference.networking.x-k8s.io/v1alpha2`)
 
 ## Contract
 
 - Owns `InferService`, `InferVolume`.
-- Emits the serving pod(s), its `Service`, and `status.url`. Clients, the gateway
-  and the console all read that field; nothing else formats an endpoint.
-- Evaluates `spec.schedule` (`scaleDownCron` / `scaleUpCron` / `timezone`) via
-  `inferpack.ShouldScaleDown` to toggle scheduled zero-replica scaling. (`spec.autoscaling`
-  `minReplicas` is honoured when scaling from 0, while external HPA/KEDA integration and
-  weighted dual-Service `Canary` traffic splitting remain schema-reserved.)
-- Emits a `LeaderWorkerSet` when that CRD is installed, so one model can be
-  sharded across nodes. Absent the CRD the same spec serves from standalone
-  pods and loses only the cross-node sharding — never serving as a whole.
-- Reads outside its own kinds: pods (ready count) and the Service it owns.
+- Emits serving pods (`Pod` or `LeaderWorkerSet`), `ControllerRevision` snapshots, `Service` (plus `{svc}-stable` / `{svc}-canary` during active Canary rollouts), optional KEDA `ScaledObject` or `autoscaling/v2` `HorizontalPodAutoscaler`, and optional GAIE `InferencePool` + EPP `Deployment`/`Service`.
+- Supports `/scale` subresource, `command`, multi-`ports` (with Prometheus scrape annotations), customizable `probes`, `allowPreemptible` (Spot opt-in), `spec.model` auto-resolution to `Model.status.latestVersion`, GeeseFS sidecars (`objectMount`), and declarative `spec.isolatedPods` (`kubeport.scclabs.dev/serving=false`).
+- Evaluates `spec.schedule` (`scaleDownCron` / `scaleUpCron` / `timezone`) via `inferpack.ShouldScaleDown` (or via KEDA `cron` trigger when KEDA owns autoscaling).
+- Supports `distributed.mode`: `standard` | `disaggregated` (Prefill/Decode pools + `llm-d` routing sidecar) | `wide-ep` (`ExpertParallelSize`/`DataParallelSize`).
+- Gracefully degrades on standard Pod/Service if optional LWS, KEDA, or GAIE CRDs are absent.
 
 ## Tests
 

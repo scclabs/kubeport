@@ -18,8 +18,8 @@
  * is not asked to invent a Kubernetes name for "build this image".
  */
 
-import { useState } from "react";
-import { createKind, type ListResponse, type ProjectedObject } from "../api";
+import { useEffect, useState } from "react";
+import { createKind, type FleetItem, type ListResponse, type ManagedCluster, type ProjectedObject } from "../api";
 import { errorLine, useMutation } from "../useMutation";
 import { Notice, Pill } from "../ui";
 import { useI18n } from "../i18n";
@@ -90,18 +90,35 @@ function validImage(value: string): boolean {
 /** Builds is the submit form above the image-builds table. */
 export function Builds({
   workspace,
+  clusters,
+  initialCluster,
+  fleetRegistries,
   registries,
   list,
   onChanged,
 }: {
   workspace: string;
+  clusters?: ManagedCluster[];
+  initialCluster?: string;
+  fleetRegistries?: FleetItem[];
   /** Full ImageRegistry objects, for the mirror-to picker. */
-  registries: Array<Record<string, unknown>> | undefined;
+  registries?: Array<Record<string, unknown>>;
   list: ListResponse<ProjectedObject> | undefined;
   onChanged: () => void;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
+  const clusterOptions = clusters ?? [];
+  const [targetCluster, setTargetCluster] = useState(
+    () => initialCluster || clusterOptions[0]?.name || "",
+  );
+  useEffect(() => {
+    if (initialCluster) {
+      setTargetCluster(initialCluster);
+    } else if (!targetCluster && clusterOptions.length > 0) {
+      setTargetCluster(clusterOptions[0].name);
+    }
+  }, [initialCluster, clusterOptions, targetCluster]);
   const [mode, setMode] = useState<Mode>("BuildKit");
   const [target, setTarget] = useState("");
   const [contextURL, setContextURL] = useState("");
@@ -113,10 +130,16 @@ export function Builds({
   const [replicate, setReplicate] = useState<string[]>([]);
   const [formError, setFormError] = useState("");
 
-  const peers = peersOf(registries);
+  const scopedRegistries = fleetRegistries
+    ? fleetRegistries
+        .filter((it) => !targetCluster || it.cluster === targetCluster)
+        .map((it) => it.object)
+    : registries;
+  const peers = peersOf(scopedRegistries);
 
   const create = useMutation(
-    (body: Record<string, unknown>) => createKind("imagebuilds", body, workspace),
+    (body: Record<string, unknown>) =>
+      createKind("imagebuilds", body, workspace, targetCluster || undefined),
     () => {
       notify(
         zh ? `已提交镜像构建任务 ${target.trim()}` : `Submitted ${mode} build for ${target.trim()}`,
@@ -231,6 +254,27 @@ export function Builds({
         </div>
       </div>
       <div className="form-grid">
+        {clusterOptions.length > 1 ? (
+          <div className="field">
+            <label htmlFor="ib-cluster">{zh ? "目标集群" : "Target cluster"}</label>
+            <select
+              id="ib-cluster"
+              value={targetCluster}
+              disabled={busy}
+              onChange={(ev) => {
+                setTargetCluster(ev.target.value);
+                setReplicate([]);
+              }}
+            >
+              {clusterOptions.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.region ? `[${c.region}] ` : ""}
+                  {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         <div className="field">
           <label htmlFor="ib-target">{zh ? "目标镜像地址" : "Target image"}</label>
           <input
@@ -421,11 +465,13 @@ export function Builds({
  */
 export function SyncAction({
   workspace,
+  cluster,
   targetImage,
   peers,
   onChanged,
 }: {
   workspace: string;
+  cluster?: string;
   /** The built image reference to copy. */
   targetImage: string;
   peers: RegistryPeer[];
@@ -452,6 +498,7 @@ export function SyncAction({
           },
         },
         workspace,
+        cluster,
       );
     },
     () => onChanged(),

@@ -18,7 +18,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { sandboxExecURL } from "./api";
+import { sandboxExecURL, type ManagedCluster } from "./api";
 import { Notice, Pill } from "./ui";
 import { CloseIcon } from "./icons";
 import { useI18n } from "./i18n";
@@ -28,7 +28,7 @@ const HANDSHAKE_TIMEOUT_MS = 6_000;
 
 type Phase = "idle" | "connecting" | "open" | "unavailable";
 
-function useTerminal(claim: string, workspace: string, attempt: number) {
+function useTerminal(claim: string, workspace: string, cluster: string, attempt: number) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [detail, setDetail] = useState<string>("");
   const socket = useRef<WebSocket | null>(null);
@@ -40,7 +40,7 @@ function useTerminal(claim: string, workspace: string, attempt: number) {
       return;
     }
 
-    const url = sandboxExecURL(name, workspace || undefined);
+    const url = sandboxExecURL(name, workspace || undefined, cluster || undefined);
     let closed = false;
     let opened = false;
     setPhase("connecting");
@@ -103,7 +103,7 @@ function useTerminal(claim: string, workspace: string, attempt: number) {
       ws.close();
       socket.current = null;
     };
-  }, [claim, workspace, attempt]);
+  }, [claim, workspace, cluster, attempt]);
 
   const close = () => {
     socket.current?.close();
@@ -119,15 +119,24 @@ export interface TerminalDrawerProps {
   open: boolean;
   onClose: () => void;
   workspace: string;
+  clusters?: ManagedCluster[];
 }
 
-export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps) {
+export function TerminalDrawer({ open, onClose, workspace, clusters }: TerminalDrawerProps) {
   const { locale, t } = useI18n();
   const zh = locale === "zh";
+  const clusterOptions = clusters ?? [];
   const [claim, setClaim] = useState("");
   const [connectTo, setConnectTo] = useState("");
+  const [targetCluster, setTargetCluster] = useState(() => clusterOptions[0]?.name || "");
   const [attempt, setAttempt] = useState(0);
-  const { phase, detail, close } = useTerminal(connectTo, workspace, attempt);
+  useEffect(() => {
+    if (!targetCluster && clusterOptions.length > 0) {
+      setTargetCluster(clusterOptions[0].name);
+    }
+  }, [clusterOptions, targetCluster]);
+  const effectiveCluster = targetCluster || clusterOptions[0]?.name || "";
+  const { phase, detail, close } = useTerminal(connectTo, workspace, effectiveCluster, attempt);
 
   // Closing the drawer must also drop the socket: an operator who shuts the
   // panel expects the connection to be gone, not detached in a background tab.
@@ -168,7 +177,9 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
     return null;
   }
 
-  const url = connectTo ? sandboxExecURL(connectTo, workspace || undefined) : "";
+  const url = connectTo
+    ? sandboxExecURL(connectTo, workspace || undefined, effectiveCluster || undefined)
+    : "";
 
   const dial = () => {
     const name = claim.trim();
@@ -213,6 +224,24 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
         </header>
 
         <div className="drawer-body">
+          {clusterOptions.length > 1 ? (
+            <div className="field">
+              <label htmlFor="terminal-cluster">{zh ? "目标集群" : "Target cluster"}</label>
+              <select
+                id="terminal-cluster"
+                value={effectiveCluster}
+                disabled={phase === "connecting"}
+                onChange={(ev) => setTargetCluster(ev.target.value)}
+              >
+                {clusterOptions.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.region ? `[${c.region}] ` : ""}
+                    {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <div className="field">
             <label htmlFor="terminal-claim">{zh ? "沙箱申请名称 (SandboxClaim)" : "Sandbox claim"}</label>
             <div className="row">
@@ -238,8 +267,8 @@ export function TerminalDrawer({ open, onClose, workspace }: TerminalDrawerProps
             </div>
             <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
               {zh
-                ? `工作空间：${workspace || "—（集群默认）"} · 实例须存在于当前所选集群`
-                : `workspace ${workspace || "— (cluster default)"} · the claim must exist on the cluster you are viewing`}
+                ? `工作空间：${workspace || "—（集群默认）"}${effectiveCluster ? ` · 目标集群：${effectiveCluster}` : ""}`
+                : `workspace ${workspace || "— (cluster default)"}${effectiveCluster ? ` · cluster ${effectiveCluster}` : ""}`}
             </p>
           </div>
 

@@ -14,18 +14,17 @@ import {
   getOverview,
   isSession,
   listClusters,
+  listFleetKind,
+  listFleetResourcePools,
   logout,
   serverVersion,
-  listFull,
-  storeCluster,
-  storedCluster,
   storeKey,
   storedKey,
-  subscribeCluster,
   subscribeKey,
   verifyToken,
   whoami as fetchWhoami,
   type Cluster,
+  type ClusterOverviewItem,
   type ManagedCluster,
   type VersionInfo,
   type Whoami,
@@ -147,7 +146,7 @@ export function App({ route }: { route: Route }) {
   const { t, tRole, langMode, locale, setLangMode } = useI18n();
   const [cluster, setCluster] = useState<Cluster | undefined>(undefined);
   const [clusters, setClusters] = useState<ManagedCluster[]>([]);
-  const [activeCluster, setActiveClusterState] = useState<string>(() => storedCluster());
+  const [overviewClusters, setOverviewClusters] = useState<ClusterOverviewItem[]>([]);
   const [version, setVersion] = useState<VersionInfo | undefined>(undefined);
   const [identity, setIdentity] = useState<Whoami | undefined>(undefined);
   const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -193,7 +192,7 @@ export function App({ route }: { route: Route }) {
   const loadTelemetry = useCallback(async () => {
     const [ovRes, poolsRes] = await Promise.allSettled([
       getOverview(),
-      listFull("resourcepools", workspace || undefined),
+      listFleetResourcePools({ workspace: workspace || undefined }),
     ]);
     let podsRunning: number | undefined;
     let podsTotal: number | undefined;
@@ -206,7 +205,7 @@ export function App({ route }: { route: Route }) {
     let nodes = 0;
     let poolCount: number | undefined;
     if (poolsRes.status === "fulfilled") {
-      const pools = poolsRes.value ?? [];
+      const pools = (poolsRes.value.items ?? []).map((it) => it.object);
       poolCount = pools.length;
       for (const p of pools) {
         const pm = poolMetrics(p);
@@ -257,36 +256,68 @@ export function App({ route }: { route: Route }) {
       if (overviewRes.status === "fulfilled") {
         const currentCluster = overviewRes.value.cluster;
         setCluster(currentCluster);
+        setOverviewClusters(overviewRes.value.clusters ?? []);
         setError(undefined);
         setAuthRejected(false);
 
-        const [wsRes, clRes] = await Promise.allSettled([listFull("workspaces"), listClusters()]);
+        const [wsRes, clRes] = await Promise.allSettled([
+          listFleetKind("workspaces"),
+          listClusters(),
+        ]);
         if (clRes.status === "fulfilled") {
           const clItems = (clRes.value.items ?? []).filter((c) => c.enabled !== false);
           setClusters(clItems);
-          const cur = storedCluster();
-          if (clItems.length > 0 && (!cur || !clItems.some((c) => c.name === cur))) {
-            storeCluster(clItems[0].name);
-          }
         }
 
         let wsList: WorkspaceSummary[] = [];
         if (wsRes.status === "fulfilled") {
-          wsList = (wsRes.value ?? [])
-            .map((obj) => {
-              const name = String(getPath(obj, "metadata.name") ?? "");
-              if (!name) return null;
-              const displayName = getPath(obj, "spec.displayName");
-              const cohort = getPath(obj, "spec.cohort");
-              const suspended = Boolean(getPath(obj, "spec.suspend"));
-              return {
+          const byName = new Map<
+            string,
+            {
+              name: string;
+              displayName?: string;
+              cohort?: string;
+              allSuspended: boolean;
+              clusters: Set<string>;
+            }
+          >();
+          for (const entry of wsRes.value.items ?? []) {
+            const obj = entry.object;
+            const name = String(getPath(obj, "metadata.name") ?? "");
+            if (!name) continue;
+            const displayName = getPath(obj, "spec.displayName");
+            const cohort = getPath(obj, "spec.cohort");
+            const suspended = Boolean(getPath(obj, "spec.suspend"));
+            const cur = byName.get(name);
+            if (!cur) {
+              byName.set(name, {
                 name,
                 displayName: typeof displayName === "string" ? displayName : undefined,
                 cohort: typeof cohort === "string" ? cohort : undefined,
-                suspended,
-              } as WorkspaceSummary;
-            })
-            .filter((w): w is WorkspaceSummary => w !== null)
+                allSuspended: suspended,
+                clusters: new Set(entry.cluster ? [entry.cluster] : []),
+              });
+            } else {
+              if (!cur.displayName && typeof displayName === "string") {
+                cur.displayName = displayName;
+              }
+              if (!cur.cohort && typeof cohort === "string") {
+                cur.cohort = cohort;
+              }
+              cur.allSuspended = cur.allSuspended && suspended;
+              if (entry.cluster) {
+                cur.clusters.add(entry.cluster);
+              }
+            }
+          }
+          wsList = [...byName.values()]
+            .map((w) => ({
+              name: w.name,
+              displayName: w.displayName,
+              cohort: w.cohort,
+              suspended: w.allSuspended,
+              clusters: [...w.clusters].sort(),
+            }))
             .sort((a, b) => a.name.localeCompare(b.name));
         } else {
           const scoped = who?.workspaces ?? [];
@@ -300,6 +331,7 @@ export function App({ route }: { route: Route }) {
         const err = overviewRes.reason;
         if (err instanceof APIError && err.status === 401) {
           setCluster(undefined);
+          setOverviewClusters([]);
           setAuthRejected(hadKey);
           if (hadKey && activeToken) {
             markAccountInvalid(activeToken);
@@ -321,13 +353,8 @@ export function App({ route }: { route: Route }) {
       setHasKey(Boolean(storedKey()));
       void load();
     });
-    const unsubCluster = subscribeCluster(() => {
-      setActiveClusterState(storedCluster());
-      void load();
-    });
     return () => {
       unsubKey();
-      unsubCluster();
     };
   }, [load]);
 
@@ -442,16 +469,11 @@ export function App({ route }: { route: Route }) {
     [route, t],
   );
 
-  const setActiveCluster = useCallback((next: string) => {
-    storeCluster(next);
-  }, []);
-
   const fleet: Fleet = useMemo(
     () => ({
       cluster,
       clusters,
-      activeCluster,
-      setActiveCluster,
+      overviewClusters,
       version,
       whoami: identity,
       capabilities,
@@ -481,8 +503,7 @@ export function App({ route }: { route: Route }) {
     [
       cluster,
       clusters,
-      activeCluster,
-      setActiveCluster,
+      overviewClusters,
       version,
       identity,
       capabilities,
@@ -646,6 +667,7 @@ export function App({ route }: { route: Route }) {
         open={terminalOpen}
         onClose={() => setTerminalOpen(false)}
         workspace={workspace}
+        clusters={clusters}
       />
       <ToastHost />
     </div>
@@ -753,7 +775,13 @@ function Sidebar({
   const scopedWs = workspace || undefined;
   const brandName = fleet.version?.brand?.trim() || "KubePort";
   const soleCluster = fleet.cluster;
-  const clusterDisplay = soleCluster?.displayName || soleCluster?.name || fleet.version?.cluster;
+  const clusterCount = fleet.clusters?.length ?? 0;
+  const clusterDisplay =
+    clusterCount > 1
+      ? locale === "zh"
+        ? `${clusterCount} 个集群`
+        : `${clusterCount} clusters`
+      : soleCluster?.displayName || soleCluster?.name || fleet.version?.cluster;
   const principal = fleet.whoami?.user || fleet.whoami?.principal || "";
   const avatarChar = (principal.charAt(0) || brandName.charAt(0) || "K").toUpperCase();
 
@@ -857,24 +885,7 @@ function Sidebar({
             <ScopeDiamondIcon />
           </button>
         ) : (
-          <div className="stack" style={{ gap: 6 }}>
-            {fleet.clusters && fleet.clusters.length > 0 && fleet.setActiveCluster ? (
-              <label className="sidebar-ws-box" title="Cluster">
-                <select
-                  aria-label="Cluster"
-                  value={fleet.activeCluster || fleet.clusters[0]?.name || ""}
-                  onChange={(ev) => fleet.setActiveCluster?.(ev.target.value)}
-                >
-                  {fleet.clusters.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.region ? `[${c.region}] ` : ""}
-                      {c.displayName ? `${c.displayName} (${c.name})` : c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-            <label className="sidebar-ws-box" title={t("shell.workspaceFull")}>
+          <label className="sidebar-ws-box" title={t("shell.workspaceFull")}>
             <span className="sidebar-ws-icon">
               <ScopeDiamondIcon />
             </span>
@@ -920,7 +931,6 @@ function Sidebar({
               <span className="sidebar-ws-empty muted">{t("shell.noWorkspacesAvailable")}</span>
             )}
           </label>
-          </div>
         )}
       </div>
 

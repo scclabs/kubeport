@@ -40,6 +40,20 @@ describe("console hash router", () => {
       cluster: "bj-1",
       action: "create",
     });
+    expect(parseRoute("#/devboxes?workspace=team-a&name=dev-1&cluster=sh-1")).toEqual({
+      view: "resource",
+      tab: "devboxes",
+      workspace: "team-a",
+      inspect: "dev-1",
+      cluster: "sh-1",
+    });
+    expect(parseRoute("#/clouddisks?cluster=bj-1&action=create")).toEqual({
+      view: "resource",
+      tab: "clouddisks",
+      workspace: undefined,
+      cluster: "bj-1",
+      action: "create",
+    });
   });
 
   it("parses workspace, clusters, metering, users, and settings routes", () => {
@@ -70,6 +84,9 @@ describe("console hash router", () => {
     expect(href({ view: "resource", tab: "resourcepools", cluster: "bj-1", action: "create" })).toBe(
       "#/resourcepools?cluster=bj-1&action=create",
     );
+    expect(
+      href({ view: "resource", tab: "devboxes", workspace: "team-a", inspect: "dev-1", cluster: "sh-1" }),
+    ).toBe("#/devboxes?workspace=team-a&name=dev-1&cluster=sh-1");
     expect(href({ view: "clusters" })).toBe("#/clusters");
     expect(href({ view: "workspace", workspace: "team-a" })).toBe("#/workspaces/team-a");
     expect(href({ view: "pricing" })).toBe("#/pricing");

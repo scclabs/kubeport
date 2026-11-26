@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -323,18 +324,45 @@ type fleetResourcePoolsInput struct {
 	Workspace string `query:"workspace" doc:"Optional workspace scope filter"`
 }
 
-type fleetResourcePoolItem struct {
+type fleetKindInput struct {
+	Kind      string `path:"kind" doc:"Resource collection kind (e.g. devboxes, clouddisks, workspaces)"`
+	Cluster   string `query:"cluster" doc:"Optional single-cluster filter; omit to fan out across all enabled clusters"`
+	Workspace string `query:"workspace" doc:"Optional workspace scope filter (required for non-admins on namespaced kinds)"`
+	Scope     string `query:"scope" doc:"Optional resource-specific scope filter (e.g. ClusterImage scope)"`
+}
+
+type fleetObjectItem struct {
 	Cluster            string         `json:"cluster"`
 	ClusterDisplayName string         `json:"clusterDisplayName,omitempty"`
 	Region             string         `json:"region,omitempty"`
 	Object             map[string]any `json:"object"`
 }
 
-type fleetResourcePoolsOutput struct {
+type fleetListOutput struct {
 	Body struct {
-		Items  []fleetResourcePoolItem `json:"items"`
-		Total  int                     `json:"total"`
-		Errors map[string]string       `json:"errors,omitempty"`
+		Items  []fleetObjectItem `json:"items"`
+		Total  int               `json:"total"`
+		Errors map[string]string `json:"errors,omitempty"`
+	}
+}
+
+type workspaceOverviewInput struct {
+	Workspace string `path:"workspace" doc:"Workspace name"`
+	Cluster   string `query:"cluster" doc:"Optional cluster filter"`
+}
+
+type workspaceOverviewCluster struct {
+	Cluster string         `json:"cluster"`
+	Ready   bool           `json:"ready"`
+	Objects map[string]any `json:"objects,omitempty"`
+	Error   string         `json:"error,omitempty"`
+}
+
+type workspaceOverviewOutput struct {
+	Body struct {
+		Workspace string                     `json:"workspace"`
+		Namespace string                     `json:"namespace"`
+		Clusters  []workspaceOverviewCluster `json:"clusters"`
 	}
 }
 
@@ -1088,88 +1116,323 @@ func (s *Server) registerCoreRoutes(api huma.API) {
 		Path:        "/v1/fleet/resourcepools",
 		Summary:     "Fan out ResourcePool lists across enabled clusters with tenant/workspace filtering",
 		Tags:        []string{"Clusters"},
-	}, func(ctx context.Context, in *fleetResourcePoolsInput) (*fleetResourcePoolsOutput, error) {
+	}, func(ctx context.Context, in *fleetResourcePoolsInput) (*fleetListOutput, error) {
+		p, err := requireAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.listFleetKind(ctx, p, "resourcepools", in.Cluster, in.Workspace, "")
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "multiClusterListKind",
+		Method:      http.MethodGet,
+		Path:        "/v1/fleet/{kind}",
+		Summary:     "Fan out any supported KubePort collection across enabled clusters",
+		Tags:        []string{"Clusters"},
+	}, func(ctx context.Context, in *fleetKindInput) (*fleetListOutput, error) {
+		p, err := requireAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.listFleetKind(ctx, p, in.Kind, in.Cluster, in.Workspace, in.Scope)
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "multiClusterWorkspaceOverview",
+		Method:      http.MethodGet,
+		Path:        "/v1/workspaces/{workspace}/overview",
+		Summary:     "Aggregate workspace object counts across enabled clusters",
+		Tags:        []string{"Clusters"},
+	}, func(ctx context.Context, in *workspaceOverviewInput) (*workspaceOverviewOutput, error) {
 		p, err := requireAuth(ctx)
 		if err != nil {
 			return nil, err
 		}
 		ws := strings.TrimSpace(in.Workspace)
-		if ws != "" {
-			if err := p.Authorize(ws); err != nil {
-				return nil, newAPIError(http.StatusForbidden, "PERMISSION_DENIED", err.Error(), "")
-			}
+		if ws == "" || strings.Contains(ws, "..") || strings.Contains(ws, "/") {
+			return nil, newAPIError(http.StatusBadRequest, "INVALID_ARGUMENT", "invalid workspace name", "")
+		}
+		if err := p.Authorize(ws); err != nil {
+			return nil, newAPIError(http.StatusForbidden, "PERMISSION_DENIED", err.Error(), "")
 		}
 		clusters, err := s.selectClusters(ctx, strings.TrimSpace(in.Cluster))
 		if err != nil {
 			return nil, err
 		}
 
-		type clusterPoolsResult struct {
-			cluster store.ClusterRecord
-			items   []map[string]any
-			err     error
+		type wsOvRes struct {
+			cluster string
+			ns      string
+			view    workspaceOverviewCluster
 		}
-		results := make([]clusterPoolsResult, len(clusters))
+		results := make([]wsOvRes, len(clusters))
 		var wg sync.WaitGroup
 		for i := range clusters {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
 				cl := clusters[idx]
-				raw, listErr := s.Client.ListResourcePoolsRaw(ctx, &cl, p)
-				results[idx] = clusterPoolsResult{
-					cluster: cl,
-					items:   raw,
-					err:     listErr,
+				ov, ovErr := s.Client.GetWorkspaceOverview(ctx, &cl, p, ws)
+				if ovErr != nil {
+					results[idx] = wsOvRes{
+						cluster: cl.Name,
+						view: workspaceOverviewCluster{
+							Cluster: cl.Name,
+							Ready:   false,
+							Error:   ovErr.Error(),
+						},
+					}
+					return
+				}
+				ns, _ := ov["namespace"].(string)
+				view := workspaceOverviewCluster{
+					Cluster: cl.Name,
+					Ready:   true,
+				}
+				if clList, ok := ov["clusters"].([]any); ok && len(clList) > 0 {
+					if first, ok := clList[0].(map[string]any); ok {
+						if rdy, ok := first["ready"].(bool); ok {
+							view.Ready = rdy
+						}
+						if objs, ok := first["objects"].(map[string]any); ok {
+							view.Objects = objs
+						}
+						if errMsg, _ := first["error"].(string); errMsg != "" {
+							view.Error = errMsg
+						}
+					}
+				} else if objs, ok := ov["objects"].(map[string]any); ok {
+					view.Objects = objs
+				}
+				results[idx] = wsOvRes{
+					cluster: cl.Name,
+					ns:      strings.TrimSpace(ns),
+					view:    view,
 				}
 			}(i)
 		}
 		wg.Wait()
 
-		items := []fleetResourcePoolItem{}
-		errs := map[string]string{}
-		for _, res := range results {
-			if res.err != nil {
-				errs[res.cluster.Name] = res.err.Error()
+		out := &workspaceOverviewOutput{}
+		out.Body.Workspace = ws
+		out.Body.Namespace = ws
+		views := make([]workspaceOverviewCluster, 0, len(results))
+		for _, r := range results {
+			if r.ns != "" && out.Body.Namespace == ws {
+				out.Body.Namespace = r.ns
+			}
+			views = append(views, r.view)
+		}
+		slices.SortFunc(views, func(a, b workspaceOverviewCluster) int {
+			return strings.Compare(a.Cluster, b.Cluster)
+		})
+		out.Body.Clusters = views
+		return out, nil
+	})
+}
+
+var fleetAllowedKinds = map[string]bool{
+	"workspaces":            true,
+	"resourcepools":         true,
+	"instancetypes":         true,
+	"queues":                true,
+	"sshkeys":               true,
+	"devboxes":              true,
+	"trainjobs":             true,
+	"trainjobgroups":        true,
+	"inferservices":         true,
+	"rljobs":                true,
+	"benchmarksuites":       true,
+	"sandboxpools":          true,
+	"sandboxclaims":         true,
+	"sandboxes":             true,
+	"clusterimages":         true,
+	"imageregistries":       true,
+	"imagerepositories":     true,
+	"imagebuilds":           true,
+	"sharedvolumes":         true,
+	"clouddisks":            true,
+	"objectmounts":          true,
+	"publicdata":            true,
+	"models":                true,
+	"modelversions":         true,
+	"datasets":              true,
+	"datasetversions":       true,
+	"sshgateways":           true,
+	"sshroutes":             true,
+	"httpgateways":          true,
+	"gatewayroutes":         true,
+	"networkaccesspolicies": true,
+	"usagerecords":          true,
+	"usagepolicies":         true,
+}
+
+var fleetClusterScopedKinds = map[string]bool{
+	"workspaces":      true,
+	"resourcepools":   true,
+	"instancetypes":   true,
+	"httpgateways":    true,
+	"sshgateways":     true,
+	"imageregistries": true,
+	"clusterimages":   true,
+	"sharedvolumes":   true,
+	"publicdata":      true,
+	"usagepolicies":   true,
+}
+
+func (s *Server) listFleetKind(ctx context.Context, p *auth.Principal, kind, clusterFilter, workspace, scope string) (*fleetListOutput, error) {
+	kind = strings.TrimSpace(kind)
+	if !fleetAllowedKinds[kind] {
+		return nil, newAPIError(
+			http.StatusBadRequest,
+			"INVALID_ARGUMENT",
+			fmt.Sprintf("unsupported fleet resource kind %q", kind),
+			"pass a valid KubePort collection name such as devboxes, resourcepools, or workspaces",
+		)
+	}
+	ws := strings.TrimSpace(workspace)
+	if ws != "" {
+		if err := p.Authorize(ws); err != nil {
+			return nil, newAPIError(http.StatusForbidden, "PERMISSION_DENIED", err.Error(), "")
+		}
+	}
+	isClusterScoped := fleetClusterScopedKinds[kind]
+	if !isClusterScoped && !p.PlatformAdmin && ws == "" {
+		return nil, newAPIError(
+			http.StatusBadRequest,
+			"WORKSPACE_REQUIRED",
+			"workspace is required for non-admin fleet queries on namespaced kinds",
+			"pass ?workspace=<ws>",
+		)
+	}
+	clusters, err := s.selectClusters(ctx, strings.TrimSpace(clusterFilter))
+	if err != nil {
+		return nil, err
+	}
+
+	extra := url.Values{}
+	if sc := strings.TrimSpace(scope); sc != "" {
+		extra.Set("scope", sc)
+	}
+	queryWS := ""
+	if !isClusterScoped {
+		queryWS = ws
+	}
+
+	type clusterItemsResult struct {
+		cluster store.ClusterRecord
+		items   []map[string]any
+		err     error
+	}
+	results := make([]clusterItemsResult, len(clusters))
+	var wg sync.WaitGroup
+	for i := range clusters {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			cl := clusters[idx]
+			raw, listErr := s.Client.ListCollectionRaw(ctx, &cl, p, kind, queryWS, extra)
+			results[idx] = clusterItemsResult{
+				cluster: cl,
+				items:   raw,
+				err:     listErr,
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	collectionPath := "/v1/" + kind
+	items := []fleetObjectItem{}
+	errs := map[string]string{}
+	for _, res := range results {
+		if res.err != nil {
+			errs[res.cluster.Name] = res.err.Error()
+			continue
+		}
+		for _, obj := range res.items {
+			if obj == nil {
 				continue
 			}
-			for _, obj := range res.items {
-				if obj == nil {
-					continue
-				}
-				if !p.PlatformAdmin && !itemVisibleToPrincipal(p, "/v1/resourcepools", obj) {
-					continue
-				}
-				if ws != "" {
-					spec, _ := obj["spec"].(map[string]any)
-					if reserved := stringSliceField(spec, "reservedForWorkspaces"); len(reserved) > 0 && !slices.Contains(reserved, ws) {
+			if !p.PlatformAdmin {
+				if isClusterScoped {
+					if !itemVisibleToPrincipal(p, collectionPath, obj) {
+						continue
+					}
+				} else if ns := itemNamespace(obj); ns != "" {
+					if err := p.Authorize(ns); err != nil {
 						continue
 					}
 				}
-				items = append(items, fleetResourcePoolItem{
-					Cluster:            res.cluster.Name,
-					ClusterDisplayName: res.cluster.DisplayName,
-					Region:             res.cluster.Region,
-					Object:             obj,
-				})
 			}
-		}
-
-		slices.SortFunc(items, func(a, b fleetResourcePoolItem) int {
-			if a.Cluster != b.Cluster {
-				return strings.Compare(a.Cluster, b.Cluster)
+			if ws != "" && isClusterScoped && !workspaceFilterAllows(kind, ws, obj) {
+				continue
 			}
-			return strings.Compare(itemName(a.Object), itemName(b.Object))
-		})
-
-		out := &fleetResourcePoolsOutput{}
-		out.Body.Items = items
-		out.Body.Total = len(items)
-		if len(errs) > 0 {
-			out.Body.Errors = errs
+			items = append(items, fleetObjectItem{
+				Cluster:            res.cluster.Name,
+				ClusterDisplayName: res.cluster.DisplayName,
+				Region:             res.cluster.Region,
+				Object:             obj,
+			})
 		}
-		return out, nil
+	}
+
+	slices.SortFunc(items, func(a, b fleetObjectItem) int {
+		if a.Cluster != b.Cluster {
+			return strings.Compare(a.Cluster, b.Cluster)
+		}
+		if na, nb := itemNamespace(a.Object), itemNamespace(b.Object); na != nb {
+			return strings.Compare(na, nb)
+		}
+		return strings.Compare(itemName(a.Object), itemName(b.Object))
 	})
+
+	out := &fleetListOutput{}
+	out.Body.Items = items
+	out.Body.Total = len(items)
+	if len(errs) > 0 {
+		out.Body.Errors = errs
+	}
+	return out, nil
+}
+
+func itemNamespace(item map[string]any) string {
+	if ns, _ := item["namespace"].(string); ns != "" {
+		return ns
+	}
+	if meta, ok := item["metadata"].(map[string]any); ok {
+		if ns, _ := meta["namespace"].(string); ns != "" {
+			return ns
+		}
+	}
+	return ""
+}
+
+func workspaceFilterAllows(kind, ws string, obj map[string]any) bool {
+	if kind == "workspaces" {
+		return itemName(obj) == ws
+	}
+	spec, _ := obj["spec"].(map[string]any)
+	if spec == nil {
+		return true
+	}
+	switch kind {
+	case "resourcepools":
+		reserved := stringSliceField(spec, "reservedForWorkspaces")
+		return len(reserved) == 0 || slices.Contains(reserved, ws)
+	case "sharedvolumes":
+		allowed := stringSliceField(spec, "allowedWorkspaces")
+		return len(allowed) == 0 || slices.Contains(allowed, ws)
+	case "httpgateways", "sshgateways":
+		if mode, _ := spec["tenancyMode"].(string); strings.EqualFold(mode, "Dedicated") {
+			gwWS, _ := spec["workspace"].(string)
+			return gwWS == ws
+		}
+		allowed := stringSliceField(spec, "allowedWorkspaces")
+		return len(allowed) == 0 || slices.Contains(allowed, ws)
+	default:
+		return true
+	}
 }
 
 func (s *Server) selectClusters(ctx context.Context, filter string) ([]store.ClusterRecord, error) {

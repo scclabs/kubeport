@@ -275,6 +275,13 @@ func (c *Client) GetOverview(ctx context.Context, cluster *store.ClusterRecord, 
 	return out, err
 }
 
+// GetWorkspaceOverview reads /v1/workspaces/{workspace}/overview from a single cluster.
+func (c *Client) GetWorkspaceOverview(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, workspace string) (map[string]any, error) {
+	var out map[string]any
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/workspaces/"+url.PathEscape(workspace)+"/overview", nil, "", &out)
+	return out, err
+}
+
 // GetInventory reads per-flavor startable capacity from cluster's /v1/inventory,
 // optionally filtered to a single ResourcePool.
 func (c *Client) GetInventory(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, resourcePool ...string) ([]InventoryAvailability, error) {
@@ -313,14 +320,36 @@ func (c *Client) ListResourcePools(ctx context.Context, cluster *store.ClusterRe
 	return resp.Items, err
 }
 
-// ListResourcePoolsRaw fetches full unstructured ResourcePool manifests from cluster
-// via /v1/resourcepools?view=full, preserving all spec and status fields for UI rendering.
-func (c *Client) ListResourcePoolsRaw(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal) ([]map[string]any, error) {
+// ListCollectionRaw fetches full unstructured manifests of kind from cluster via
+// /v1/{kind}?view=full, optionally scoped to workspace and extra query parameters.
+func (c *Client) ListCollectionRaw(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, kind, workspace string, extraQuery url.Values) ([]map[string]any, error) {
+	q := url.Values{}
+	q.Set("view", "full")
+	if ws := strings.TrimSpace(workspace); ws != "" {
+		q.Set("workspace", ws)
+	}
+	for k, vals := range extraQuery {
+		if k == "view" || k == "workspace" {
+			continue
+		}
+		for _, v := range vals {
+			if strings.TrimSpace(v) != "" {
+				q.Add(k, v)
+			}
+		}
+	}
 	var resp struct {
 		Items []map[string]any `json:"items"`
 	}
-	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/resourcepools?view=full", nil, "", &resp)
+	path := "/v1/" + url.PathEscape(kind) + "?" + q.Encode()
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, path, nil, "", &resp)
 	return resp.Items, err
+}
+
+// ListResourcePoolsRaw fetches full unstructured ResourcePool manifests from cluster
+// via /v1/resourcepools?view=full, preserving all spec and status fields for UI rendering.
+func (c *Client) ListResourcePoolsRaw(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal) ([]map[string]any, error) {
+	return c.ListCollectionRaw(ctx, cluster, p, "resourcepools", "", nil)
 }
 
 // poolIsSellable reports whether nodes in rp may be allocated for dedicated

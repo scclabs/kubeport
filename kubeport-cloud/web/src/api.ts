@@ -233,37 +233,6 @@ const KEY_STORAGE = "kp.apiKey";
 /** API_KEY_EVENT fires after storeKey, so every open view reloads together. */
 export const API_KEY_EVENT = "kp:api-key-changed";
 
-const CLUSTER_STORAGE = "kp.cluster";
-/** CLUSTER_EVENT fires after storeCluster, switching target cluster across views. */
-export const CLUSTER_EVENT = "kp:cluster-changed";
-
-export function storedCluster(): string {
-  try {
-    return localStorage.getItem(CLUSTER_STORAGE) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-export function storeCluster(cluster: string): void {
-  try {
-    const trimmed = cluster.trim();
-    if (trimmed) {
-      localStorage.setItem(CLUSTER_STORAGE, trimmed);
-    } else {
-      localStorage.removeItem(CLUSTER_STORAGE);
-    }
-  } catch {
-    /* storage unavailable */
-  }
-  window.dispatchEvent(new CustomEvent(CLUSTER_EVENT));
-}
-
-export function subscribeCluster(fn: () => void): () => void {
-  window.addEventListener(CLUSTER_EVENT, fn);
-  return () => window.removeEventListener(CLUSTER_EVENT, fn);
-}
-
 export interface ManagedCluster {
   name: string;
   displayName?: string;
@@ -314,7 +283,7 @@ async function requestJSON<T>(
   if (key) {
     headers.Authorization = `Bearer ${key}`;
   }
-  const activeCluster = init.cluster ?? storedCluster();
+  const activeCluster = init.cluster?.trim();
   if (activeCluster) {
     headers["X-Kubeport-Cluster"] = activeCluster;
   }
@@ -498,10 +467,12 @@ export function execSandbox(
   command: string[],
   workspace?: string,
   container?: string,
+  cluster?: string,
 ): Promise<ExecResult> {
   return requestJSON<ExecResult>(`${kindPath("sandboxclaims", claim)}:exec`, workspace, {
     method: "POST",
     body: container ? { command, container } : { command },
+    ...(cluster?.trim() ? { cluster: cluster.trim() } : {}),
   });
 }
 
@@ -515,11 +486,16 @@ export function execSandbox(
 export function releaseSandboxClaim(
   claim: string,
   workspace?: string,
+  cluster?: string,
 ): Promise<Record<string, unknown>> {
   return requestJSON<Record<string, unknown>>(
     `${kindPath("sandboxclaims", claim)}:release`,
     workspace,
-    { method: "POST", body: {} },
+    {
+      method: "POST",
+      body: {},
+      ...(cluster?.trim() ? { cluster: cluster.trim() } : {}),
+    },
   );
 }
 
@@ -592,7 +568,7 @@ export async function fetchLogs(
   kind: string,
   name: string,
   workspace: string,
-  opts: { container?: string; tailLines?: number; previous?: boolean } = {},
+  opts: { container?: string; tailLines?: number; previous?: boolean; cluster?: string } = {},
 ): Promise<LogsResult> {
   const q = new URLSearchParams();
   if (workspace) {
@@ -612,9 +588,9 @@ export async function fetchLogs(
   if (key) {
     headers.Authorization = `Bearer ${key}`;
   }
-  const activeCluster = storedCluster();
-  if (activeCluster) {
-    headers["X-Kubeport-Cluster"] = activeCluster;
+  const targetCluster = opts.cluster?.trim();
+  if (targetCluster) {
+    headers["X-Kubeport-Cluster"] = targetCluster;
   }
   if (workspace) {
     headers["X-Kubeport-Workspace"] = workspace;
@@ -864,9 +840,14 @@ export function listKind(
   );
 }
 
-/** workspaceOverview is the object counts for one workspace. */
-export function workspaceOverview(workspace: string): Promise<WorkspaceOverview> {
-  return request<WorkspaceOverview>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/overview`);
+/** workspaceOverview is the object counts for one workspace across clusters (or one cluster). */
+export function workspaceOverview(workspace: string, cluster?: string): Promise<WorkspaceOverview> {
+  const qs = cluster?.trim() ? `?cluster=${encodeURIComponent(cluster.trim())}` : "";
+  return request<WorkspaceOverview>(
+    `/api/v1/workspaces/${encodeURIComponent(workspace)}/overview${qs}`,
+    undefined,
+    cluster,
+  );
 }
 
 /**
@@ -914,11 +895,14 @@ export function usageTotals(workspace: string, from?: string, to?: string): Prom
  * with an explicit "use kpctl exec" hint — so the caller treats a failed
  * handshake as the expected state and says so, rather than reconnecting.
  */
-export function sandboxExecURL(claim: string, workspace?: string): string {
+export function sandboxExecURL(claim: string, workspace?: string, cluster?: string): string {
   const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
   const path = `/api/v1/sandboxclaims/${encodeURIComponent(claim)}:exec`;
-  const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
-  return `${scheme}//${window.location.host}${path}${query}`;
+  const q = new URLSearchParams();
+  if (workspace) q.set("workspace", workspace);
+  if (cluster?.trim()) q.set("cluster", cluster.trim());
+  const query = q.toString();
+  return `${scheme}//${window.location.host}${path}${query ? `?${query}` : ""}`;
 }
 
 /** getInventory reads per-flavor startable capacity for the cluster, optionally filtered by resourcePool or cluster. */
@@ -939,17 +923,40 @@ export function getInventory(params?: {
   );
 }
 
-export interface FleetResourcePoolItem {
+export interface FleetItem {
   cluster: string;
   clusterDisplayName?: string;
   region?: string;
   object: Record<string, unknown>;
 }
 
-export interface FleetResourcePoolsResponse {
-  items: FleetResourcePoolItem[];
+export interface FleetListResponse {
+  items: FleetItem[];
   total: number;
   errors?: Record<string, string>;
+}
+
+export type FleetResourcePoolItem = FleetItem;
+export type FleetResourcePoolsResponse = FleetListResponse;
+
+/** listFleetKind fans out any KubePort collection across all enabled clusters (or one cluster). */
+export function listFleetKind(
+  kind: string,
+  params?: {
+    cluster?: string;
+    workspace?: string;
+    scope?: string;
+  },
+): Promise<FleetListResponse> {
+  const q = new URLSearchParams();
+  if (params?.cluster?.trim()) q.set("cluster", params.cluster.trim());
+  if (params?.workspace?.trim()) q.set("workspace", params.workspace.trim());
+  if (params?.scope?.trim()) q.set("scope", params.scope.trim());
+  const qs = q.toString();
+  return requestJSON<FleetListResponse>(
+    `/api/v1/fleet/${encodeURIComponent(kind)}${qs ? `?${qs}` : ""}`,
+    params?.workspace,
+  );
 }
 
 /** listFleetResourcePools fans out ResourcePool lists across all enabled clusters (or one cluster). */
@@ -964,7 +971,6 @@ export function listFleetResourcePools(params?: {
   return requestJSON<FleetResourcePoolsResponse>(
     `/api/v1/fleet/resourcepools${qs ? `?${qs}` : ""}`,
     params?.workspace,
-    { cluster: "" },
   );
 }
 

@@ -17,12 +17,14 @@ import { getPath, metaOf, type ActionModalKind } from "./definitions";
 export function ActionForm({
   modal,
   obj,
+  cluster,
   busy,
   onCancel,
   onSubmit,
 }: {
   modal: ActionModalKind;
   obj: Record<string, unknown>;
+  cluster?: string;
   busy: boolean;
   onCancel: () => void;
   onSubmit: (verb: string, body: Record<string, unknown>, label: string) => void;
@@ -41,12 +43,12 @@ export function ActionForm({
   const [err, setErr] = useState("");
 
   const flavors = useAsync(
-    () => (modal === "resize" ? listFull("instancetypes") : Promise.resolve([])),
-    [modal],
+    () => (modal === "resize" ? listFull("instancetypes", undefined, undefined, cluster) : Promise.resolve([])),
+    [modal, cluster],
   );
   const pools = useAsync(
-    () => (modal === "resize" ? listFull("resourcepools") : Promise.resolve([])),
-    [modal],
+    () => (modal === "resize" ? listFull("resourcepools", undefined, undefined, cluster) : Promise.resolve([])),
+    [modal, cluster],
   );
 
   const submit = () => {
@@ -279,10 +281,12 @@ export function LogsPanel({
   kind,
   name,
   workspace,
+  cluster,
 }: {
   kind: string;
   name: string;
   workspace: string;
+  cluster?: string;
 }) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
@@ -299,8 +303,9 @@ export function LogsPanel({
         tailLines,
         container: container.trim() || undefined,
         previous,
+        cluster,
       }),
-    [kind, name, workspace, tailLines, container, previous],
+    [kind, name, workspace, tailLines, container, previous, cluster],
   );
 
   const state = useAsync(load, [load]);

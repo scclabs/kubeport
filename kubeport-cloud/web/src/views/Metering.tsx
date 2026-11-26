@@ -14,10 +14,11 @@ import {
   applyManifest,
   deleteKind,
   deleteSpecPrice,
-  listFull,
+  listFleetKind,
   listSpecPrices,
   syncSpecPrices,
   upsertSpecPrice,
+  type ManagedCluster,
   type SpecPrice,
   type SpecPriceInput,
   type SyncSpecPricesResult,
@@ -78,6 +79,8 @@ function metricDisplayLabel(locale: Locale, metric: string): string {
 }
 
 interface ParsedInstanceSpec {
+  cluster?: string;
+  region?: string;
   raw: Record<string, unknown>;
   name: string;
   displayName: string;
@@ -97,6 +100,7 @@ interface ParsedInstanceSpec {
 function parseInstanceSpec(
   obj: Record<string, unknown>,
   priceBySpec?: Map<string, SpecPrice>,
+  clusterMeta?: { cluster?: string; region?: string },
 ): ParsedInstanceSpec {
   const name = String(getPath(obj, "metadata.name") ?? "");
   const displayName = String(getPath(obj, "spec.displayName") ?? "");
@@ -114,13 +118,16 @@ function parseInstanceSpec(
         "kubeport.scclabs.dev/auto-managed"
       ] ?? "",
     ) === "true";
-  const rule = priceBySpec?.get(name);
+  const cl = clusterMeta?.cluster;
+  const rule = (cl ? priceBySpec?.get(`${cl}:${name}`) : undefined) ?? priceBySpec?.get(name);
   const refMetric = rule?.metric || (gpu > 0 ? "gpu-hour" : "cpu-hour");
   const refUnitPrice = (rule?.unitPrice ?? "").trim();
   const refCurrency = (rule?.currency ?? "CNY").trim() || "CNY";
   const refSource = rule ? "manual" : "";
   const refDescription = (rule?.description ?? "").trim();
   return {
+    cluster: cl,
+    region: clusterMeta?.region,
     raw: obj,
     name,
     displayName,
@@ -441,9 +448,13 @@ function InstanceSpecsPricingTab({
 }) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
+  const [specClusterFilter, setSpecClusterFilter] = useState("");
   const list = useAsync(
-    () => (clusterReady ? listFull("instancetypes") : Promise.resolve([])),
-    [clusterReady],
+    () =>
+      clusterReady
+        ? listFleetKind("instancetypes", { cluster: specClusterFilter || undefined })
+        : Promise.resolve(null),
+    [clusterReady, specClusterFilter],
   );
   const priceList = useAsync(
     () => (clusterReady ? listSpecPrices() : Promise.resolve({ items: [], total: 0 })),
@@ -485,10 +496,10 @@ function InstanceSpecsPricingTab({
   );
 
   const removeMut = useMutation(
-    async (name: string) => {
+    async (req: { name: string; cluster?: string }) => {
       if (!clusterReady) throw new Error("cluster is not ready");
-      await deleteKind("instancetypes", name);
-      return name;
+      await deleteKind("instancetypes", req.name, undefined, req.cluster || undefined);
+      return req.name;
     },
     (name) => {
       notify(t("pricing.deletedToast", { id: name }), "info");
@@ -527,20 +538,33 @@ function InstanceSpecsPricingTab({
   const items = useMemo(() => {
     const priceBySpec = new Map<string, SpecPrice>();
     for (const r of priceList.data?.items ?? []) {
-      if (r.instanceType && (!priceBySpec.has(r.instanceType) || !r.resourcePool)) {
+      if (!r.instanceType || r.resourcePool) continue;
+      if (r.cluster) {
+        priceBySpec.set(`${r.cluster}:${r.instanceType}`, r);
+      } else {
         priceBySpec.set(r.instanceType, r);
       }
     }
-    const parsed = (list.data ?? [])
-      .map((obj) => parseInstanceSpec(obj, priceBySpec))
+    const parsed = (list.data?.items ?? [])
+      .map((entry) =>
+        parseInstanceSpec(entry.object, priceBySpec, {
+          cluster: entry.cluster,
+          region: entry.region,
+        }),
+      )
       .filter((s) => s.name);
     parsed.sort((a, b) => {
       if (a.gpu !== b.gpu) return b.gpu - a.gpu;
       if (a.cpu !== b.cpu) return b.cpu - a.cpu;
-      return a.name.localeCompare(b.name);
+      const cmpName = a.name.localeCompare(b.name);
+      return cmpName !== 0 ? cmpName : (a.cluster ?? "").localeCompare(b.cluster ?? "");
     });
     return parsed;
   }, [list.data, priceList.data]);
+
+  const showClusterCol =
+    (fleet.clusters?.length ?? 0) > 0 || items.some((s) => Boolean(s.cluster));
+  const fleetErrors = list.data?.errors;
 
   useEffect(() => {
     fleet.shell.setStatusText(`${t("nav.pricing")} · ${items.length}`);
@@ -550,6 +574,19 @@ function InstanceSpecsPricingTab({
     <div className="ve-page-body stack">
       <Notice kind="info" message={t("pricing.hint")} />
 
+      {fleetErrors && Object.keys(fleetErrors).length > 0 ? (
+        <Notice
+          kind="warning"
+          message={
+            zh
+              ? `部分集群暂不可达：${Object.keys(fleetErrors).join(", ")}`
+              : `Some clusters failed to respond: ${Object.keys(fleetErrors).join(", ")}`
+          }
+          hint={Object.entries(fleetErrors)
+            .map(([k, v]) => `${k}: ${v}`)
+            .join(" · ")}
+        />
+      ) : null}
       {removeMut.error ? <Notice kind="error" message={errorLine(removeMut.error)} /> : null}
       {syncMut.error ? <Notice kind="error" message={errorLine(syncMut.error)} /> : null}
       {list.error ? (
@@ -594,6 +631,27 @@ function InstanceSpecsPricingTab({
               <span>{t("pricing.overwriteLabel")}</span>
             </label>
           </div>
+        }
+        right={
+          (fleet.clusters?.length ?? 0) > 1 || Boolean(specClusterFilter) ? (
+            <select
+              aria-label={zh ? "筛选集群" : "Filter cluster"}
+              value={specClusterFilter}
+              onChange={(ev) => setSpecClusterFilter(ev.target.value)}
+            >
+              <option value="">
+                {zh
+                  ? `全部集群 (${fleet.clusters?.length ?? 0})`
+                  : `All Clusters (${fleet.clusters?.length ?? 0})`}
+              </option>
+              {(fleet.clusters ?? []).map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.region ? `[${c.region}] ` : ""}
+                  {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                </option>
+              ))}
+            </select>
+          ) : undefined
         }
         onRefresh={() => list.reload()}
         refreshing={list.pending}
@@ -645,6 +703,7 @@ function InstanceSpecsPricingTab({
           <thead>
             <tr>
               <th>{t("pricing.colSpec")}</th>
+              {showClusterCol ? <th>{zh ? "所属集群" : "Cluster"}</th> : null}
               <th>{t("pricing.colHardware")}</th>
               <th>{t("pricing.colMetric")}</th>
               <th>{t("pricing.colUnitPrice")}</th>
@@ -656,13 +715,13 @@ function InstanceSpecsPricingTab({
           <tbody>
             {list.pending && !list.data ? (
               <tr>
-                <td colSpan={7} style={{ padding: "28px 24px" }}>
+                <td colSpan={showClusterCol ? 8 : 7} style={{ padding: "28px 24px" }}>
                   <div className="skeleton" style={{ width: "55%" }} />
                 </td>
               </tr>
             ) : items.length === 0 ? (
               <tr className="ve-empty-row">
-                <td colSpan={7} className="ve-empty-cell">
+                <td colSpan={showClusterCol ? 8 : 7} className="ve-empty-cell">
                   <Empty
                     flat
                     title={t("empty.noData")}
@@ -678,7 +737,7 @@ function InstanceSpecsPricingTab({
                     ? `${spec.gpu}× ${spec.gpuType || "GPU"} · ${spec.cpu}C ${spec.memory || "-"}`
                     : `CPU ${spec.cpu}C ${spec.memory || "-"}`;
                 return (
-                  <tr key={spec.name}>
+                  <tr key={`${spec.cluster ?? ""}/${spec.name}`}>
                     <td>
                       <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                         <span className="mono" style={{ fontWeight: 600 }}>
@@ -697,6 +756,9 @@ function InstanceSpecsPricingTab({
                         </div>
                       ) : null}
                     </td>
+                    {showClusterCol ? (
+                      <td className="mono">{spec.cluster || "-"}</td>
+                    ) : null}
                     <td className="mono">{hwLabel}</td>
                     <td className="mono">{spec.refMetric}</td>
                     <td className={`mono ${!spec.refUnitPrice ? "cell-zero" : ""}`.trim()} style={{ fontWeight: spec.refUnitPrice ? 600 : undefined }}>
@@ -745,7 +807,7 @@ function InstanceSpecsPricingTab({
                           disabled={removeMut.pending}
                           onClick={() => {
                             if (window.confirm(t("pricing.confirmDelete", { id: spec.name }))) {
-                              removeMut.run(spec.name, spec.name);
+                              removeMut.run(spec.name, { name: spec.name, cluster: spec.cluster });
                             }
                           }}
                         >
@@ -943,6 +1005,10 @@ function InstanceSpecsPricingTab({
       {creating && clusterReady ? (
         <InstanceSpecDrawer
           initial={editing}
+          clusters={fleet.clusters ?? []}
+          initialCluster={
+            editing?.cluster || specClusterFilter || fleet.clusters?.[0]?.name || ""
+          }
           onClose={() => {
             setCreating(false);
             setEditing(null);
@@ -978,14 +1044,23 @@ function SourcePill({ source }: { source: string }) {
 
 function InstanceSpecDrawer({
   initial,
+  clusters,
+  initialCluster,
   onClose,
   onSaved,
 }: {
   initial: ParsedInstanceSpec | null;
+  clusters?: ManagedCluster[];
+  initialCluster?: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const zh = locale === "zh";
+  const clusterOptions = clusters ?? [];
+  const [targetCluster, setTargetCluster] = useState(
+    () => initial?.cluster || initialCluster || clusterOptions[0]?.name || "",
+  );
   const [name, setName] = useState(initial?.name ?? "");
   const [displayName, setDisplayName] = useState(initial?.displayName ?? "");
   const [cpu, setCpu] = useState(String(initial?.cpu ?? 8));
@@ -1059,7 +1134,7 @@ function InstanceSpecDrawer({
             spec: baseSpec,
           };
 
-      await applyManifest(manifest);
+      await applyManifest(manifest, undefined, targetCluster.trim() || undefined);
       if (trimmedPrice !== "") {
         await upsertSpecPrice({
           instanceType: trimmedName,
@@ -1094,6 +1169,29 @@ function InstanceSpecDrawer({
 
         <div className="drawer-body">
           {saveMut.error ? <Notice kind="error" message={errorLine(saveMut.error)} /> : null}
+
+          {clusterOptions.length > 0 ? (
+            <div className="field">
+              <label>{zh ? "目标集群" : "Target cluster"}</label>
+              {initial || clusterOptions.length <= 1 ? (
+                <div>
+                  <Pill label={targetCluster || clusterOptions[0].name} tone="live" />
+                </div>
+              ) : (
+                <select
+                  value={targetCluster}
+                  onChange={(ev) => setTargetCluster(ev.target.value)}
+                >
+                  {clusterOptions.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.region ? `[${c.region}] ` : ""}
+                      {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          ) : null}
 
           <div className="form-grid">
             <div className="field">

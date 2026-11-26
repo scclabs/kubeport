@@ -8,14 +8,14 @@
  *     Volcengine MLP `/globalConfig`.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   authMethods,
   createKind,
   deleteKind,
   describe,
   isSession,
-  listFull,
+  listFleetKind,
   login,
   logout,
   ssoURL,
@@ -959,6 +959,8 @@ function APIKeyCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
 }
 
 interface RemoteSSHKey {
+  cluster: string;
+  region?: string;
   name: string;
   owner: string;
   type: string;
@@ -978,6 +980,7 @@ function SSHKeyCard({
 }) {
   const { t, locale } = useI18n();
   const zh = locale === "zh";
+  const clusterOptions = useMemo(() => fleet.clusters ?? [], [fleet.clusters]);
   const clusterReady = Boolean(fleet.cluster && workspace);
   const wsRole = workspace ? fleet.whoami?.workspaceRoles?.[workspace]?.toLowerCase() : undefined;
   const canEditRemote =
@@ -988,8 +991,19 @@ function SSHKeyCard({
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [targetCluster, setTargetCluster] = useState<string>(() =>
+    clusterOptions.length > 1 ? "__all__" : clusterOptions[0]?.name || "",
+  );
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (clusterOptions.length > 1 && !targetCluster) {
+      setTargetCluster("__all__");
+    } else if (clusterOptions.length === 1 && (!targetCluster || targetCluster === "__all__")) {
+      setTargetCluster(clusterOptions[0].name);
+    }
+  }, [clusterOptions, targetCluster]);
 
   useEffect(() => {
     const sync = (ev: StorageEvent) => {
@@ -1009,12 +1023,15 @@ function SSHKeyCard({
     }
     let live = true;
     setLoadingRemote(true);
-    listFull("sshkeys", workspace)
-      .then((items) => {
+    listFleetKind("sshkeys", { workspace })
+      .then((res) => {
         if (!live) return;
-        const parsed: RemoteSSHKey[] = items.map((item) => {
+        const parsed: RemoteSSHKey[] = (res.items ?? []).map((entry) => {
+          const item = entry.object;
           const m = metaOf(item);
           return {
+            cluster: entry.cluster,
+            region: entry.region,
             name: m.name,
             owner: String(getPath(item, "spec.owner") ?? ""),
             type: String(getPath(item, "spec.type") ?? ""),
@@ -1070,15 +1087,38 @@ function SSHKeyCard({
           ? { owner: fleet.whoami?.user || fleet.whoami?.principal || "admin" }
           : {}),
       };
+      const targets =
+        targetCluster === "__all__" && clusterOptions.length > 0
+          ? clusterOptions.map((c) => c.name)
+          : targetCluster && targetCluster !== "__all__"
+            ? [targetCluster]
+            : [""];
       setBusy(true);
       try {
-        await createKind("sshkeys", payload, workspace);
-        setDraft("");
-        setRefreshTick((n) => n + 1);
-        notify(
-          zh ? `已创建 SSH 公钥 ${crName}` : `Created SSH key ${crName}`,
-          "success",
+        const results = await Promise.allSettled(
+          targets.map((cl) => createKind("sshkeys", payload, workspace, cl || undefined)),
         );
+        const errs: string[] = [];
+        let okCount = 0;
+        results.forEach((res, idx) => {
+          if (res.status === "fulfilled") {
+            okCount++;
+          } else {
+            const label = targets[idx] || "default";
+            errs.push(`${label}: ${res.reason instanceof Error ? res.reason.message : String(res.reason)}`);
+          }
+        });
+        if (okCount > 0) {
+          setDraft("");
+          setRefreshTick((n) => n + 1);
+          notify(
+            zh ? `已创建 SSH 公钥 ${crName}` : `Created SSH key ${crName}`,
+            errs.length > 0 ? "info" : "success",
+          );
+        }
+        if (errs.length > 0) {
+          setError(errs.join(" · "));
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -1093,12 +1133,12 @@ function SSHKeyCard({
     setDraft("");
   };
 
-  const removeRemote = async (crName: string) => {
+  const removeRemote = async (crName: string, cluster?: string) => {
     if (!workspace) return;
     setError("");
     setBusy(true);
     try {
-      await deleteKind("sshkeys", crName, workspace);
+      await deleteKind("sshkeys", crName, workspace, cluster || undefined);
       setRefreshTick((n) => n + 1);
       notify(
         zh ? `已移除 SSH 公钥 ${crName}` : `Removed SSH key ${crName}`,
@@ -1144,6 +1184,29 @@ function SSHKeyCard({
         }
       />
       <div className="ve-config-card-body stack" style={{ gap: 12 }}>
+        {clusterReady && clusterOptions.length > 1 ? (
+          <div className="field">
+            <label htmlFor="ssh-cluster">{zh ? "下发目标集群" : "Target cluster"}</label>
+            <select
+              id="ssh-cluster"
+              value={targetCluster}
+              disabled={busy || !canEditRemote}
+              onChange={(ev) => setTargetCluster(ev.target.value)}
+            >
+              <option value="__all__">
+                {zh
+                  ? `全部启用集群 (${clusterOptions.length})`
+                  : `All enabled clusters (${clusterOptions.length})`}
+              </option>
+              {clusterOptions.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.region ? `[${c.region}] ` : ""}
+                  {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         <div className="field">
           <label htmlFor="ssh-key">{t("settings.sshAddLabel")}</label>
           <input
@@ -1179,6 +1242,7 @@ function SSHKeyCard({
                   <thead>
                     <tr>
                       <th>{t("common.name")}</th>
+                      <th>{zh ? "所属集群" : "Cluster"}</th>
                       <th>{zh ? "所属账号" : "Owner"}</th>
                       <th>{zh ? "公钥" : "SSH Key"}</th>
                       <th className="ve-col-actions">{t("common.actions")}</th>
@@ -1190,8 +1254,9 @@ function SSHKeyCard({
                       const parts = pub.split(/\s+/);
                       const algo = item.type || parts[0] || "ssh";
                       return (
-                        <tr key={item.name}>
+                        <tr key={`${item.cluster}/${item.name}`}>
                           <td className="mono">{item.name}</td>
+                          <td className="mono">{item.cluster || "—"}</td>
                           <td className="mono">{item.owner || "—"}</td>
                           <td className="mono">
                             {algo} …{pub.slice(-24)}
@@ -1203,7 +1268,7 @@ function SSHKeyCard({
                               className="ve-link-action danger"
                               disabled={busy || !canEditRemote}
                               onClick={() => {
-                                void removeRemote(item.name);
+                                void removeRemote(item.name, item.cluster);
                               }}
                             >
                               {t("settings.sshRemoveBtn")}

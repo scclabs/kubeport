@@ -49,6 +49,7 @@ type TrainJobSpec struct {
 	// Workers is the worker count; one worker means single-node training.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4096
 	Workers int32 `json:"workers"`
 	// Command is the launcher command line.
 	Command []string `json:"command"`
@@ -254,6 +255,7 @@ type TrainJobGroupSpec struct {
 	// +optional
 	MaxParallelism int32 `json:"maxParallelism,omitempty"`
 	// Jobs are the member jobs created and tracked by the group.
+	// +kubebuilder:validation:MaxItems=256
 	Jobs []TrainJobGroupMember `json:"jobs"`
 	// Sweep optionally expands the jobs into a parameter grid.
 	// +optional
@@ -268,11 +270,19 @@ type TrainJobGroupMember struct {
 	TrainJob TrainJobSpec `json:"trainJob"`
 }
 
+// controller-gen cannot put maxItems on a map's value schema, so the per-key
+// bound on Values is a CEL rule: an items: or additionalProperties: marker is
+// accepted and silently dropped. This note sits apart from the type's doc
+// comment on purpose, so it stays out of the CRD description.
+
 // TrainSweepSpec expands a group over a parameter grid.
 type TrainSweepSpec struct {
 	// EnvKeys are the environment keys swept; jobs are the Cartesian product.
+	// +kubebuilder:validation:MaxItems=8
 	EnvKeys []string `json:"envKeys"`
 	// Values maps each key to the candidate values.
+	// +kubebuilder:validation:MaxProperties=8
+	// +kubebuilder:validation:XValidation:rule="self.all(k, size(self[k]) <= 64)",message="each sweep key takes at most 64 values"
 	Values map[string][]string `json:"values"`
 }
 
@@ -361,6 +371,9 @@ type BenchmarkSuiteSpec struct {
 	InstanceType string `json:"instanceType"`
 	// Ladder lists the worker counts to sweep, e.g. [8, 64, 256, 1024].
 	// +kubebuilder:default={8,64,256}
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Minimum=1
+	// +kubebuilder:validation:items:Maximum=4096
 	Ladder []int32 `json:"ladder"`
 	// RDMA enables the RDMA fabric during the run. It defaults to false, like
 	// TrainJob's own rdma: a suite that asks for a fabric the cluster does not

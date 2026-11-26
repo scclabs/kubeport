@@ -215,6 +215,7 @@ spec:
                           description: Workers is the worker count; one worker means
                             single-node training.
                           format: int32
+                          maximum: 4096
                           minimum: 1
                           type: integer
                         workspace:
@@ -233,6 +234,7 @@ spec:
                   - name
                   - trainJob
                   type: object
+                maxItems: 256
                 type: array
               maxParallelism:
                 description: |-
@@ -263,6 +265,7 @@ spec:
                       the Cartesian product.
                     items:
                       type: string
+                    maxItems: 8
                     type: array
                   values:
                     additionalProperties:
@@ -270,7 +273,11 @@ spec:
                         type: string
                       type: array
                     description: Values maps each key to the candidate values.
+                    maxProperties: 8
                     type: object
+                    x-kubernetes-validations:
+                    - message: each sweep key takes at most 64 values
+                      rule: self.all(k, size(self[k]) <= 64)
                 required:
                 - envKeys
                 - values

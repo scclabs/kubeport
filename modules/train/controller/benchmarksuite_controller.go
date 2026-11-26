@@ -21,6 +21,7 @@ import (
 	"sort"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -138,7 +139,17 @@ func (r *BenchmarkSuiteReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, fmt.Errorf("own benchmark job: %w", err)
 		}
 		if err := r.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
-			return ctrl.Result{}, fmt.Errorf("create benchmark job: %w", err)
+			// Recorded before the error is returned, so a refused step is
+			// visible in the suite's status while the reconcile backs off.
+			createErr := fmt.Errorf("create benchmark job: %w", err)
+			kubeutil.SetCondition(&suite.Status.Conditions, childCreateFailed(suite.Generation, createErr))
+			if serr := r.writeStatus(ctx, &suite, base); serr != nil {
+				return ctrl.Result{}, fmt.Errorf("%w; and recording it: %w", createErr, serr)
+			}
+			return ctrl.Result{}, createErr
+		}
+		if meta.FindStatusCondition(suite.Status.Conditions, condChildCreate) != nil {
+			kubeutil.SetCondition(&suite.Status.Conditions, childCreateCleared(suite.Generation))
 		}
 		suite.Status.Phase = wellknown.PhaseRunning
 		suite.Status.ObservedGeneration = suite.Generation

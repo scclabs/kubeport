@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -56,6 +57,11 @@ func (r *TrainJobGroupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
+// maxSweepJobs caps how many member jobs one group may expand to. It bounds
+// the work a single reconcile can ask of the API server; raising it is a
+// behaviour change, not a tuning knob.
+const maxSweepJobs = 256
+
 // Reconcile materializes the member jobs and aggregates their phases.
 func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var g trainv1alpha1.TrainJobGroup
@@ -84,6 +90,29 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 				return ctrl.Result{}, r.writeStatus(ctx, &g, base)
 			}
 		}
+		if k, dup := trainpack.DuplicateSweepKey(g.Spec.Sweep); dup {
+			kubeutil.SetCondition(&g.Status.Conditions, &metav1.Condition{
+				Type: condWorkers, Status: metav1.ConditionFalse, Reason: "InvalidSweep",
+				Message: fmt.Sprintf("sweep key %q is listed more than once", k), ObservedGeneration: g.Generation,
+			})
+			g.Status.Phase = wellknown.PhaseFailed
+			return ctrl.Result{}, r.writeStatus(ctx, &g, base)
+		}
+	}
+
+	// The size is decided before anything is expanded: a grid of a billion
+	// combinations must be refused, not materialised first and counted after.
+	if n, over := trainpack.SweepSize(g.Spec.Sweep, len(g.Spec.Jobs)); over || n > maxSweepJobs {
+		msg := fmt.Sprintf("expanded sweep has %d jobs (max %d)", n, maxSweepJobs)
+		if over {
+			msg = fmt.Sprintf("expanded sweep has more jobs than fit in an int (max %d)", maxSweepJobs)
+		}
+		kubeutil.SetCondition(&g.Status.Conditions, &metav1.Condition{
+			Type: condWorkers, Status: metav1.ConditionFalse, Reason: "SweepTooLarge",
+			Message: msg, ObservedGeneration: g.Generation,
+		})
+		g.Status.Phase = wellknown.PhaseFailed
+		return ctrl.Result{}, r.writeStatus(ctx, &g, base)
 	}
 
 	members, err := r.expand(&g)
@@ -93,15 +122,6 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			Message: err.Error(), ObservedGeneration: g.Generation,
 		})
 		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &g, base)
-	}
-	const maxSweepJobs = 256
-	if len(members) > maxSweepJobs {
-		kubeutil.SetCondition(&g.Status.Conditions, &metav1.Condition{
-			Type: condWorkers, Status: metav1.ConditionFalse, Reason: "SweepTooLarge",
-			Message: fmt.Sprintf("expanded sweep has %d jobs (max %d)", len(members), maxSweepJobs), ObservedGeneration: g.Generation,
-		})
-		g.Status.Phase = wellknown.PhaseFailed
-		return ctrl.Result{}, r.writeStatus(ctx, &g, base)
 	}
 
 	// Which members may exist is a pure decision (trainpack.GroupSchedule);
@@ -124,8 +144,17 @@ func (r *TrainJobGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			continue
 		}
 		if err := r.Create(ctx, members[i]); err != nil && !apierrors.IsAlreadyExists(err) {
-			return ctrl.Result{}, fmt.Errorf("create member job %s: %w", members[i].Name, err)
+			// The refusal goes into the group's status before the error is
+			// returned, so the failure is visible while controller-runtime
+			// backs off, not only in the operator log.
+			return ctrl.Result{}, r.recordChildCreateFailure(ctx, &g, base,
+				fmt.Errorf("create member job %s: %w", members[i].Name, err))
 		}
+	}
+	// Every create this pass either succeeded or was already there, so a
+	// failure recorded by an earlier pass no longer describes the group.
+	if meta.FindStatusCondition(g.Status.Conditions, condChildCreate) != nil {
+		kubeutil.SetCondition(&g.Status.Conditions, childCreateCleared(g.Generation))
 	}
 
 	var list trainv1alpha1.TrainJobList
@@ -227,4 +256,16 @@ func (r *TrainJobGroupReconciler) writeStatus(ctx context.Context, g, base *trai
 		return fmt.Errorf("patch trainjobgroup status: %w", err)
 	}
 	return nil
+}
+
+// recordChildCreateFailure writes a refused member create into the group's
+// status and hands the error back, so the reconcile is retried with backoff.
+// It returns the create's failure, with the status write's failure attached
+// when that also failed, since the status is what the user reads.
+func (r *TrainJobGroupReconciler) recordChildCreateFailure(ctx context.Context, g, base *trainv1alpha1.TrainJobGroup, createErr error) error {
+	kubeutil.SetCondition(&g.Status.Conditions, childCreateFailed(g.Generation, createErr))
+	if err := r.writeStatus(ctx, g, base); err != nil {
+		return fmt.Errorf("%w; and recording it: %w", createErr, err)
+	}
+	return createErr
 }

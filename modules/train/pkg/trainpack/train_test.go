@@ -16,6 +16,7 @@ package trainpack
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -565,3 +566,90 @@ func TestGatedRequiresSchedulingGateReason(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// SweepSize is the grid ExpandSweep would build, counted without building it.
+// The CRD bounds a sweep to 8 keys of 64 values, but this function is also the
+// last line for anything the CRD lets through, so it is measured past that
+// bound too: 12 keys of 10 values is 10^12 members and must be counted, not
+// materialised.
+func TestSweepSizeCountsTheGridWithoutBuildingIt(t *testing.T) {
+	sweep := &trainv1alpha1.TrainSweepSpec{Values: map[string][]string{}}
+	for i := range 12 {
+		k := string(rune('a' + i))
+		sweep.EnvKeys = append(sweep.EnvKeys, k)
+		sweep.Values[k] = []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
+	}
+	n, over := SweepSize(sweep, 1)
+	if over || n != 1_000_000_000_000 {
+		t.Fatalf("SweepSize(12x10, 1 job) = %d, over=%v; want 10^12, not over", n, over)
+	}
+	if n, over := SweepSize(sweep, 3); over || n != 3_000_000_000_000 {
+		t.Fatalf("SweepSize(12x10, 3 jobs) = %d, over=%v; want 3*10^12", n, over)
+	}
+
+	// A small sweep agrees with the grid ExpandSweep really builds.
+	small := &trainv1alpha1.TrainSweepSpec{
+		EnvKeys: []string{"LR", "BS"},
+		Values:  map[string][]string{"LR": {"1e-4", "1e-5"}, "BS": {"32", "64", "128"}},
+	}
+	if n, _ := SweepSize(small, 2); n != 2*len(ExpandSweep(small)) || n != 12 {
+		t.Fatalf("SweepSize(2x3 grid, 2 jobs) = %d, want 12 and equal to ExpandSweep", n)
+	}
+}
+
+// Thirty keys of ten values overflow int64. The count must saturate at the
+// top of the range and say so; a wrapped product could come back small enough
+// to pass a cap and admit a grid nobody can materialise.
+func TestSweepSizeSaturatesInsteadOfWrapping(t *testing.T) {
+	sweep := &trainv1alpha1.TrainSweepSpec{Values: map[string][]string{}}
+	for i := range 30 {
+		k := string(rune('a' + i))
+		sweep.EnvKeys = append(sweep.EnvKeys, k)
+		sweep.Values[k] = []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
+	}
+	n, over := SweepSize(sweep, 1)
+	if !over || n != math.MaxInt {
+		t.Fatalf("SweepSize(30x10) = %d, over=%v; want MaxInt, over", n, over)
+	}
+
+	// The job count alone can overflow when the grid is a single key: a
+	// wrapped 2*(MaxInt/2+1) is negative, and would sail past any cap.
+	two := &trainv1alpha1.TrainSweepSpec{EnvKeys: []string{"K"}, Values: map[string][]string{"K": {"x", "y"}}}
+	if n, over := SweepSize(two, math.MaxInt/2+1); !over || n != math.MaxInt {
+		t.Fatalf("SweepSize(2 values, MaxInt/2+1 jobs) = %d, over=%v; want saturated", n, over)
+	}
+	if n, over := SweepSize(nil, 256); over || n != 256 {
+		t.Fatalf("SweepSize(nil, 256) = %d, over=%v; want 256", n, over)
+	}
+}
+
+// A key with no values is skipped, as ExpandSweep skips it: it does not turn
+// the whole grid into zero members.
+func TestSweepSizeSkipsAKeyWithNoValues(t *testing.T) {
+	sweep := &trainv1alpha1.TrainSweepSpec{
+		EnvKeys: []string{"LR", "EMPTY"},
+		Values:  map[string][]string{"LR": {"1", "2", "3"}, "EMPTY": nil},
+	}
+	if n, over := SweepSize(sweep, 1); over || n != 3 {
+		t.Fatalf("SweepSize with an empty key = %d, over=%v; want 3", n, over)
+	}
+}
+
+// A key listed twice would be multiplied into the grid twice; the helper names
+// the repeat so the group can refuse it with the key in the message.
+func TestDuplicateSweepKeyFindsARepeatedKey(t *testing.T) {
+	dup := &trainv1alpha1.TrainSweepSpec{
+		EnvKeys: []string{"LR", "BS", "LR"},
+		Values:  map[string][]string{"LR": {"1"}, "BS": {"2"}},
+	}
+	if key, ok := DuplicateSweepKey(dup); !ok || key != "LR" {
+		t.Fatalf("DuplicateSweepKey = %q, %v; want LR, true", key, ok)
+	}
+	distinct := &trainv1alpha1.TrainSweepSpec{EnvKeys: []string{"LR", "BS"}, Values: dup.Values}
+	if _, ok := DuplicateSweepKey(distinct); ok {
+		t.Fatal("DuplicateSweepKey reported a repeat in distinct keys")
+	}
+	if _, ok := DuplicateSweepKey(nil); ok {
+		t.Fatal("DuplicateSweepKey reported a repeat for no sweep")
+	}
+}

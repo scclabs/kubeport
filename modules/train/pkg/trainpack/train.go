@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"path"
 	"sort"
 	"strconv"
@@ -431,6 +432,51 @@ func ExpandSweep(sweep *trainv1alpha1.TrainSweepSpec) []map[string]string {
 		combos = next
 	}
 	return combos
+}
+
+// SweepSize is how many member jobs a group of jobs expands to under sweep: the
+// job count times the value count of every swept key, the grid ExpandSweep
+// would build. It is computed without building the grid, so a group can be
+// refused before a single combination is materialised.
+//
+// The product saturates rather than wrapping. When it would exceed what an int
+// holds, SweepSize returns math.MaxInt and over=true; a wrapped product could
+// land back under any cap and admit a grid of a billion jobs.
+func SweepSize(sweep *trainv1alpha1.TrainSweepSpec, jobs int) (n int, over bool) {
+	n = jobs
+	if sweep == nil {
+		return n, false
+	}
+	for _, k := range sweep.EnvKeys {
+		factor := len(sweep.Values[k])
+		if factor == 0 {
+			// ExpandSweep skips a key with no values, so it does not shrink
+			// the grid to nothing; mirror that rather than multiply by zero.
+			continue
+		}
+		if n > math.MaxInt/factor {
+			return math.MaxInt, true
+		}
+		n *= factor
+	}
+	return n, false
+}
+
+// DuplicateSweepKey returns the first environment key listed twice in a sweep.
+// ExpandSweep multiplies a repeated key into the grid once per listing, so a
+// spec that repeats one is refused rather than expanded into the wrong grid.
+func DuplicateSweepKey(sweep *trainv1alpha1.TrainSweepSpec) (string, bool) {
+	if sweep == nil {
+		return "", false
+	}
+	seen := make(map[string]struct{}, len(sweep.EnvKeys))
+	for _, k := range sweep.EnvKeys {
+		if _, dup := seen[k]; dup {
+			return k, true
+		}
+		seen[k] = struct{}{}
+	}
+	return "", false
 }
 
 // SweepJobName is the deterministic name of one sweep member, hashing the raw

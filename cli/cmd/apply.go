@@ -109,7 +109,7 @@ func newManifestSubmit(a *ui.Attributes, command, kind, short string) *cobra.Com
 			if err != nil {
 				return err
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/"+command+"jobs", body, kind)
+			return createAndMaybeWait(a, cmd, cl, "/v1/"+command+"jobs", body, kind)
 		}),
 	}
 	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
@@ -139,7 +139,7 @@ func NewApplyCommand(a *ui.Attributes) *cobra.Command {
 			var out any
 			// Idempotency-Key is sent via X-Kubeport-Idempotency-Key by apiclient.Client.
 			body := map[string]any{"manifest": string(raw)}
-			if err := cl.Post(cmd.Context(), "/api/v1/apply", body, &out); err != nil {
+			if err := cl.Post(cmd.Context(), "/v1/apply", body, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -175,7 +175,7 @@ func NewGetCommand(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			path := "/api/v1/" + url.PathEscape(args[0])
+			path := "/v1/" + url.PathEscape(args[0])
 			if len(args) == 2 {
 				path += "/" + url.PathEscape(args[1])
 			}

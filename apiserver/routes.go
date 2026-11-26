@@ -83,25 +83,12 @@ func orEmpty(v []string) []string {
 	return v
 }
 
-// handleKindAPI routes /{kind}[/{name}] against the local cluster.
-func (s *Server) handleKindAPI(w http.ResponseWriter, r *http.Request) {
-	tail := chi.URLParam(r, "*")
-	kindName := chi.URLParam(r, "kind")
-	if isStreamingAction(tail) {
-		s.serveKindByPath(w, r, kindName, tail)
-		return
-	}
-	s.withIdempotency(w, r, func(rw http.ResponseWriter, req *http.Request) {
-		s.serveKindByPath(rw, req, kindName, tail)
-	})
-}
-
 // serveKindByPath resolves the kind, splits an optional action off the name and
 // hands off to serveKind.
 func (s *Server) serveKindByPath(w http.ResponseWriter, r *http.Request, kindName, tail string) {
 	found, err := kinds.LookupKind(kindName)
 	if err != nil {
-		writeErr(w, api.BadRequest(err.Error(), "GET /api/v1/kinds lists every addressable kind"))
+		writeErr(w, api.BadRequest(err.Error(), "GET /v1/kinds lists every addressable kind"))
 		return
 	}
 	c, err := s.resolveCall(r)

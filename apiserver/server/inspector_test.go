@@ -59,9 +59,9 @@ func baseTestRoutes() Routes {
 		Metering:              okHandler,
 		V1MeteringRecords:     okHandler,
 		V1WorkspaceMetering:   okHandler,
+		V1WorkspaceVolumeFile: okHandler,
 		V1WorkspaceCollection: okHandler,
 		V1Collection:          okHandler,
-		KindAPI:               okHandler,
 	}
 }
 
@@ -187,6 +187,30 @@ func TestInspectorMissingFileAndDisableConsole(t *testing.T) {
 	for _, p := range []string{"/", "/docs", "/__dev/inspector-meta"} {
 		if code, _, _ := doGet(t, hOff, p); code != http.StatusNotFound {
 			t.Fatalf("DisableConsole GET %s = %d, want 404", p, code)
+		}
+	}
+
+	// Legacy /api/v1 routes must return structured JSON 404 across methods,
+	// even when DisableConsole is true.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/version"},
+		{http.MethodPost, "/api/v1/apply"},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, http.NoBody)
+		rec := httptest.NewRecorder()
+		hOff.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s = %d, want 404", tc.method, tc.path, rec.Code)
+		}
+		var errBody map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("%s %s decode error JSON: %v (%s)", tc.method, tc.path, err, rec.Body.String())
+		}
+		if errBody["code"] != "NOT_FOUND" {
+			t.Fatalf("%s %s code = %v, want NOT_FOUND", tc.method, tc.path, errBody["code"])
 		}
 	}
 }

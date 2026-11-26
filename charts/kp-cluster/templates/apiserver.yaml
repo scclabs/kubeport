@@ -31,7 +31,7 @@ rules:
     resources: ["users", "groups", "serviceaccounts"]
     verbs: ["impersonate"]
   # Read-only capacity inventory, flavor specs, and workspace lookup for
-  # inventory.Cache (/api/v1/inventory) and workspace scoping.
+  # inventory.Cache (/v1/inventory) and workspace scoping.
   - apiGroups: ["workspace.scclabs.dev"]
     resources: ["resourcepools", "instancetypes"]
     verbs: ["get", "list", "watch"]

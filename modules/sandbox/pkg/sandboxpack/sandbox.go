@@ -199,7 +199,7 @@ func ExecEndpoint(claim *sandboxv1alpha1.SandboxClaim) string {
 	if claim.Spec.Workspace != "" {
 		return "/v1/workspaces/" + wellknown.WorkspaceNamespace(claim.Spec.Workspace) + "/sandboxclaims/" + claim.Name + ":exec"
 	}
-	return "/api/v1/sandboxclaims/" + claim.Name + ":exec"
+	return "/v1/sandboxclaims/" + claim.Name + ":exec"
 }
 
 // UploadEndpoint is the file upload/download path for a claim.
@@ -207,7 +207,7 @@ func UploadEndpoint(claim *sandboxv1alpha1.SandboxClaim) string {
 	if claim.Spec.Workspace != "" {
 		return "/v1/workspaces/" + wellknown.WorkspaceNamespace(claim.Spec.Workspace) + "/sandboxclaims/" + claim.Name + ":upload"
 	}
-	return "/api/v1/sandboxclaims/" + claim.Name + ":upload"
+	return "/v1/sandboxclaims/" + claim.Name + ":upload"
 }
 
 // TemplateHash returns a deterministic short hash of the SandboxPool fields

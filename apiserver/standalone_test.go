@@ -264,12 +264,12 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 		t.Fatalf("version = %+v", ver)
 	}
 
-	// 2. /v1/overview and /api/v1/overview return local cluster + discovered k8s version + pod counts.
+	// 2. /v1/overview returns local cluster + discovered k8s version + pod counts.
 	var overview struct {
 		Cluster ListItem       `json:"cluster"`
 		Pods    map[string]int `json:"pods"`
 	}
-	getJSON(t, srv, "/api/v1/overview", testSecret, &overview)
+	getJSON(t, srv, "/v1/overview", testSecret, &overview)
 	cl := overview.Cluster
 	if cl.Name != "gpu-bj-1" || cl.DisplayName != "Beijing GPU" || cl.Region != "cn-north" || !cl.Ready {
 		t.Fatalf("unexpected local cluster overview: %+v", cl)
@@ -288,18 +288,47 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 		t.Fatalf("v1 overview = %+v", v1Overview)
 	}
 
-	// Legacy /clusters/* HTTP routes are removed.
+	// Legacy /clusters/* and /api/v1/* HTTP routes are removed.
 	for _, removed := range []string{
-		"/api/v1/clusters",
-		"/api/v1/clusters/gpu-bj-1",
-		"/api/v1/clusters/gpu-bj-1/overview",
-		"/api/v1/clusters/gpu-bj-1/inventory",
-		"/api/v1/clusters/gpu-bj-1/kinds/devboxes",
 		"/v1/clusters",
 		"/v1/clusters/gpu-bj-1/overview",
 	} {
 		if st, _ := getStatus(t, srv, removed, testSecret); st != http.StatusNotFound && st != http.StatusBadRequest {
 			t.Fatalf("removed cluster path %s returned status %d, want 404/400", removed, st)
+		}
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/overview", ""},
+		{http.MethodGet, "/api/v1/devboxes", ""},
+		{http.MethodPost, "/api/v1/apply", `{}`},
+		{http.MethodDelete, "/api/v1/devboxes/box-1", ""},
+		{http.MethodGet, "/api/v1/volumes/data/fs/ls?path=/", ""},
+		{http.MethodGet, "/api/v1/clusters", ""},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, srv.URL+tc.path, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+testSecret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("legacy %s %s = %d %s, want 404", tc.method, tc.path, resp.StatusCode, raw)
+		}
+		var errBody map[string]any
+		if err := json.Unmarshal(raw, &errBody); err != nil {
+			t.Fatalf("legacy %s %s invalid JSON: %v (%s)", tc.method, tc.path, err, raw)
+		}
+		if errBody["code"] != "NOT_FOUND" {
+			t.Fatalf("legacy %s %s code = %v, want NOT_FOUND", tc.method, tc.path, errBody["code"])
 		}
 	}
 
@@ -325,12 +354,7 @@ func TestSingleClusterEndpointsAndImpersonation(t *testing.T) {
 		t.Fatalf("wrong cluster kind query status = %d, want 404", st)
 	}
 
-	// 5. Inventory and metering work directly against single-cluster /inventory routes.
-	var inv inventoryView
-	getJSON(t, srv, "/api/v1/inventory", testSecret, &inv)
-	if !inv.Synced || onlyFlavor(t, inv) != "h100-8" {
-		t.Fatalf("api inventory = %+v", inv)
-	}
+	// 5. Inventory and metering work directly against single-cluster /v1/inventory routes.
 	var v1Inv inventoryView
 	getJSON(t, srv, "/v1/inventory", testSecret, &v1Inv)
 	if !v1Inv.Synced || onlyFlavor(t, v1Inv) != "h100-8" {

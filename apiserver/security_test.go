@@ -54,11 +54,11 @@ func TestRegularUserWithZeroWorkspacesIsNotPlatformAdmin(t *testing.T) {
 	if st, _ := getStatus(t, srv, "/v1/workspaces/team-a/devboxes", unassignedSecret); st != http.StatusForbidden {
 		t.Fatalf("GET /v1/workspaces/team-a/devboxes as unassigned user = %d, want 403", st)
 	}
-	if st, body := getStatus(t, srv, "/api/v1/devboxes", unassignedSecret); st != http.StatusBadRequest {
-		t.Fatalf("GET /api/v1/devboxes without workspace as unassigned user = %d %s, want 400", st, body)
+	if st, body := getStatus(t, srv, "/v1/devboxes", unassignedSecret); st != http.StatusBadRequest {
+		t.Fatalf("GET /v1/devboxes without workspace as unassigned user = %d %s, want 400", st, body)
 	}
-	if st, body := getStatus(t, srv, "/api/v1/metering", unassignedSecret); st != http.StatusBadRequest {
-		t.Fatalf("GET /api/v1/metering without workspace as unassigned user = %d %s, want 400", st, body)
+	if st, body := getStatus(t, srv, "/v1/metering", unassignedSecret); st != http.StatusBadRequest {
+		t.Fatalf("GET /v1/metering without workspace as unassigned user = %d %s, want 400", st, body)
 	}
 }
 
@@ -117,20 +117,30 @@ func TestProxyVolumeFileRejectsWorkspacePathTraversal(t *testing.T) {
 	s := newStandaloneTestServer(t, k8sSrv.URL)
 	srv := newTestHTTPServer(t, s)
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/api/v1/volumes/data/fs/ls?path=/", http.NoBody)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+testSecret)
-	req.Header.Set("X-Kubeport-Workspace", "../../secrets")
+	for _, tc := range []struct {
+		url       string
+		workspace string
+	}{
+		{srv.URL + "/v1/volumes/data/fs/ls?path=/", "../../secrets"},
+		{srv.URL + "/v1/workspaces/bad..ws/volumes/data/fs/ls?path=/", ""},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+testSecret)
+		if tc.workspace != "" {
+			req.Header.Set("X-Kubeport-Workspace", tc.workspace)
+		}
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("path traversal workspace status = %d, want 400", resp.StatusCode)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s path traversal workspace status = %d, want 400", tc.url, resp.StatusCode)
+		}
 	}
 }
 
@@ -247,10 +257,10 @@ func TestResourcePoolAdminMutationAndTenantViewIsolation(t *testing.T) {
 	if delResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("non-admin DELETE /v1/resourcepools = %d, want 403", delResp.StatusCode)
 	}
-	if st, _ := postJSONStatus(t, srv, "/api/v1/apply", westSecret, map[string]any{
+	if st, _ := postJSONStatus(t, srv, "/v1/apply", westSecret, map[string]any{
 		"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: ResourcePool\nmetadata:\n  name: rogue-apply\nspec:\n  displayName: Rogue\n",
 	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /api/v1/apply ResourcePool = %d, want 403", st)
+		t.Fatalf("non-admin POST /v1/apply ResourcePool = %d, want 403", st)
 	}
 
 	// 2. Non-admin list sees shared elastic-h800 and own vip-team-a, never vip-team-b.
@@ -670,16 +680,16 @@ func TestInstanceTypeAdminOnlyMutation(t *testing.T) {
 	srv := newTestHTTPServer(t, s)
 
 	// Non-admin can read InstanceTypes, but cannot create/delete/apply InstanceTypes.
-	if st, _ := getStatus(t, srv, "/api/v1/instancetypes", westSecret); st != http.StatusOK {
-		t.Fatalf("non-admin GET /api/v1/instancetypes = %d, want 200", st)
+	if st, _ := getStatus(t, srv, "/v1/instancetypes", westSecret); st != http.StatusOK {
+		t.Fatalf("non-admin GET /v1/instancetypes = %d, want 200", st)
 	}
-	if st, _ := postJSONStatus(t, srv, "/api/v1/instancetypes", westSecret, map[string]any{
+	if st, _ := postJSONStatus(t, srv, "/v1/instancetypes", westSecret, map[string]any{
 		"name": "rogue-it",
 		"spec": map[string]any{"cpu": 4, "memory": "16Gi"},
 	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /api/v1/instancetypes = %d, want 403", st)
+		t.Fatalf("non-admin POST /v1/instancetypes = %d, want 403", st)
 	}
-	delReq, _ := http.NewRequestWithContext(t.Context(), http.MethodDelete, srv.URL+"/api/v1/instancetypes/gpu-1x", http.NoBody)
+	delReq, _ := http.NewRequestWithContext(t.Context(), http.MethodDelete, srv.URL+"/v1/instancetypes/gpu-1x", http.NoBody)
 	delReq.Header.Set("Authorization", "Bearer "+westSecret)
 	delResp, err := http.DefaultClient.Do(delReq)
 	if err != nil {
@@ -687,12 +697,12 @@ func TestInstanceTypeAdminOnlyMutation(t *testing.T) {
 	}
 	_ = delResp.Body.Close()
 	if delResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("non-admin DELETE /api/v1/instancetypes/gpu-1x = %d, want 403", delResp.StatusCode)
+		t.Fatalf("non-admin DELETE /v1/instancetypes/gpu-1x = %d, want 403", delResp.StatusCode)
 	}
-	if st, _ := postJSONStatus(t, srv, "/api/v1/apply", westSecret, map[string]any{
+	if st, _ := postJSONStatus(t, srv, "/v1/apply", westSecret, map[string]any{
 		"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: InstanceType\nmetadata:\n  name: rogue-it\nspec:\n  cpu: 4\n  memory: 16Gi\n",
 	}); st != http.StatusForbidden {
-		t.Fatalf("non-admin POST /api/v1/apply InstanceType = %d, want 403", st)
+		t.Fatalf("non-admin POST /v1/apply InstanceType = %d, want 403", st)
 	}
 }
 

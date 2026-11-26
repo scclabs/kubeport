@@ -64,7 +64,7 @@ func newImageList(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			path := "/api/v1/clusterimages"
+			path := "/v1/clusterimages"
 			if scope != "" {
 				path += "?scope=" + url.QueryEscape(scope)
 			}
@@ -105,7 +105,7 @@ func newImageBuild(a *ui.Attributes) *cobra.Command {
 			if cl.Workspace != "" {
 				body["workspace"] = cl.Workspace
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/imagebuilds", body, "image build")
+			return createAndMaybeWait(a, cmd, cl, "/v1/imagebuilds", body, "image build")
 		}),
 	}
 	c.Flags().StringVar(&name, "name", "", "ImageBuild object name (auto-generated when omitted)")
@@ -149,7 +149,7 @@ func newImageCommit(a *ui.Attributes) *cobra.Command {
 			if reg := strings.TrimSpace(registry); reg != "" {
 				body["registry"] = reg
 			}
-			path := "/api/v1/devboxes/" + url.PathEscape(args0(cmd)) + ":commitImage"
+			path := "/v1/devboxes/" + url.PathEscape(args0(cmd)) + ":commitImage"
 			return createAndMaybeWait(a, cmd, cl, path, body, "snapshot export")
 		}),
 	}
@@ -184,7 +184,7 @@ func newImageImport(a *ui.Attributes) *cobra.Command {
 			if cl.Workspace != "" {
 				body["workspace"] = cl.Workspace
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/imagebuilds", body, "image import")
+			return createAndMaybeWait(a, cmd, cl, "/v1/imagebuilds", body, "image import")
 		}),
 	}
 	c.Flags().StringVar(&name, "name", "", "ImageBuild object name (auto-generated when omitted)")
@@ -203,7 +203,7 @@ func newImageInspect(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/clusterimages/"+url.PathEscape(args0(cmd)), &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/clusterimages/"+url.PathEscape(args0(cmd)), &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -235,14 +235,14 @@ func createAndMaybeWait(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Clie
 	if self == "" && name != "" {
 		basePath := path
 		if isCommit {
-			basePath = "/api/v1/imagebuilds"
+			basePath = "/v1/imagebuilds"
 		}
 		self = basePath + "/" + url.PathEscape(name)
 	}
 	if self == "" {
 		return emit(a, created)
 	}
-	waitUntilTerminalOnly := path == "/api/v1/imagebuilds" || path == "/api/v1/benchmarksuites" || isCommit
+	waitUntilTerminalOnly := path == "/v1/imagebuilds" || path == "/v1/benchmarksuites" || isCommit
 	state, err := waitFor(cmd.Context(), a.Timeout.Duration, what+" "+name, func(ctx context.Context) (bool, any, error) {
 		var cur map[string]any
 		if err := cl.Get(ctx, self, &cur); err != nil {

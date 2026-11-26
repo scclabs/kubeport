@@ -77,7 +77,7 @@ command aimed at one rank can say which rank is stuck and on what.`,
 			}
 			var out any
 			body := map[string]any{"command": args[1:], "rank": rank}
-			if err := cl.Post(cmd.Context(), "/api/v1/trainjobs/"+url.PathEscape(args[0])+":exec", body, &out); err != nil {
+			if err := cl.Post(cmd.Context(), "/v1/trainjobs/"+url.PathEscape(args[0])+":exec", body, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -107,7 +107,7 @@ func newTrainGroupCommand(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/trainjobgroups", body, "train job group")
+			return createAndMaybeWait(a, cmd, cl, "/v1/trainjobgroups", body, "train job group")
 		}),
 	}
 	submit.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
@@ -135,7 +135,7 @@ func newTrainSubmit(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/trainjobs", body, "train job")
+			return createAndMaybeWait(a, cmd, cl, "/v1/trainjobs", body, "train job")
 		}),
 	}
 	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
@@ -166,7 +166,7 @@ func newWorkloadAction(a *ui.Attributes, plural, verb string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			base := "/api/v1/" + plural + "/" + url.PathEscape(args[0])
+			base := "/v1/" + plural + "/" + url.PathEscape(args[0])
 			var out any
 			switch verb {
 			case "stop", "pause", "unpause", "enable", "disable":
@@ -204,7 +204,7 @@ func newBenchmark(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/benchmarksuites", body, "benchmark")
+			return createAndMaybeWait(a, cmd, cl, "/v1/benchmarksuites", body, "benchmark")
 		}),
 	}
 	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
@@ -251,7 +251,7 @@ func newInferDeploy(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/inferservices", body, "inference service")
+			return createAndMaybeWait(a, cmd, cl, "/v1/inferservices", body, "inference service")
 		}),
 	}
 	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
@@ -271,7 +271,7 @@ func newInferScale(a *ui.Attributes) *cobra.Command {
 			}
 			var out any
 			body := map[string]any{"replicas": replicas}
-			if err := cl.Post(cmd.Context(), "/api/v1/inferservices/"+url.PathEscape(args[0])+":scale", body, &out); err != nil {
+			if err := cl.Post(cmd.Context(), "/v1/inferservices/"+url.PathEscape(args[0])+":scale", body, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -295,7 +295,7 @@ func newInferRollout(a *ui.Attributes) *cobra.Command {
 			}
 			var out any
 			body := map[string]any{"image": image, "strategy": strategy, "canaryTrafficPercent": percent}
-			if err := cl.Post(cmd.Context(), "/api/v1/inferservices/"+url.PathEscape(args[0])+":rollout", body, &out); err != nil {
+			if err := cl.Post(cmd.Context(), "/v1/inferservices/"+url.PathEscape(args[0])+":rollout", body, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -374,7 +374,7 @@ func newSandboxClaim(a *ui.Attributes) *cobra.Command {
 			if cl.Workspace != "" {
 				body["workspace"] = cl.Workspace
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/sandboxclaims", body, "sandbox claim")
+			return createAndMaybeWait(a, cmd, cl, "/v1/sandboxclaims", body, "sandbox claim")
 		}),
 	}
 	c.Flags().StringVar(&name, "name", "", "claim object name (auto-generated when omitted)")
@@ -414,7 +414,7 @@ func newSandboxExec(a *ui.Attributes) *cobra.Command {
 			}
 			var out any
 			body := map[string]any{"command": args[1:]}
-			if err := cl.Post(cmd.Context(), "/api/v1/sandboxclaims/"+url.PathEscape(args[0])+":exec", body, &out); err != nil {
+			if err := cl.Post(cmd.Context(), "/v1/sandboxclaims/"+url.PathEscape(args[0])+":exec", body, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -475,7 +475,7 @@ func newSandboxRelease(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Post(cmd.Context(), "/api/v1/sandboxclaims/"+url.PathEscape(args[0])+":release", nil, &out); err != nil {
+			if err := cl.Post(cmd.Context(), "/v1/sandboxclaims/"+url.PathEscape(args[0])+":release", nil, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -564,7 +564,7 @@ not fail the call -- the ranks that did answer are the point.`,
 				body["timeoutSeconds"] = int32(timeout.Seconds())
 			}
 			var out stackDump
-			if err := cl.Post(cmd.Context(), "/api/v1/trainjobs/"+url.PathEscape(args[0])+":dumpStacks", body, &out); err != nil {
+			if err := cl.Post(cmd.Context(), "/v1/trainjobs/"+url.PathEscape(args[0])+":dumpStacks", body, &out); err != nil {
 				return err
 			}
 			if a.Output == "table" {

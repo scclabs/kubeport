@@ -3,9 +3,9 @@
 本手册面向**将 KubePort 集成至自有 AI 平台、垂直 SaaS 应用、MLOps 流水线、Web 控制台、AI Agent 编排系统或商业算力分销后端的研发与集成团队**，严格对齐 `apiserver/`、`pkg/kinds/kinds.go`、`pkg/schema/schema.go` 与 `apis/*/v1alpha1/types.go` 的实际契约，完整定义 KubePort REST API（`/v1/...`）的全部功能领域接口、通用协议与鉴权体系、核心 JSON 请求/响应报文以及直连边缘数据面规范。
 
 > **接口边界与单集群契约说明**：
-> - **唯一对外对接面**：`kp-apiserver`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1`（及兼容 `/api/v1`）HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json` 及零构建开发调试 `/` & `/docs` Inspector，不提供 gRPC / ConnectRPC）；
+> - **唯一对外对接面**：`kp-apiserver`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1` HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json` 及零构建开发调试 `/` & `/docs` Inspector，不提供 gRPC / ConnectRPC）；
 > - 底层算力集群的 Kubernetes Operator、**32 个** CRD（11 个 `*.scclabs.dev/v1alpha1` API Group）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
-> - **开箱即用核心路由（以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`、`/.well-known/jwks.json`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET|POST /v1/auth/verify`（L7 网关转发鉴权）、`GET /v1/overview`、`GET /v1/inventory`、`/v1/workspaces*`（单一工作空间原语，含 `:suspend`/`:unsuspend`）、**纯物理用量汇总与游标 Outbox** `/v1/metering` & `/v1/workspaces/{workspace}/metering` & `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、32 个 CRD 集合 `/v1/{collection}` & `/v1/workspaces/{workspace}/{collection}`、声明式 `POST /v1/apply`（Server-Side Apply），以及卷文件转发 `/api/v1/volumes/{volume}/fs/{ls,cat,put}`。用户管理、商业钱包、定价与包节点订单见 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)。
+> - **开箱即用核心路由（以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`、`/.well-known/jwks.json`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET|POST /v1/auth/verify`（L7 网关转发鉴权）、`GET /v1/overview`、`GET /v1/inventory`、`/v1/workspaces*`（单一工作空间原语，含 `:suspend`/`:unsuspend`）、**纯物理用量汇总与游标 Outbox** `/v1/metering` & `/v1/workspaces/{workspace}/metering` & `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、32 个 CRD 集合 `/v1/{collection}` & `/v1/workspaces/{workspace}/{collection}`、声明式 `POST /v1/apply`（Server-Side Apply），以及卷文件转发 `/v1/workspaces/{workspace}/volumes/{volume}/fs/{ls,cat,put}`（及 `/v1/volumes/{volume}/fs/{ls,cat,put}`）。用户管理、商业钱包、定价与包节点订单见 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)。
 
 ---
 
@@ -124,9 +124,9 @@
 | `GET\|POST\|DELETE /v1/publicdata` | 集群读 / `PLATFORM_ADMIN` 写 | 管理全局只读公共数据集。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/clouddisks` | `MEMBER+` 写 / `VIEWER+` 读 | 管理独占 RWO 块盘（`spec.size`、`storageClassName`、`deleteWithOwner`；非 `DevBox` 负载挂载使用）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/objectmounts` | `MEMBER+` 写 / `VIEWER+` 读 | 管理对象存储声明（`type`、`endpoint`、`bucket`、`prefix`、`region`、`credentialSecretRef`、`cacheSizeGiB`、`memoryLimitMB`），由 `DevBox` 通过无特权 GeeseFS Native Sidecar 直接挂载。 |
-| `GET /api/v1/volumes/{volume}/fs/ls` | `WORKSPACE_VIEWER+` | 通过工作空间 `kp-fileagent` 浏览共享卷/云盘目录（`?workspace={ws}&path=/...`）。 |
-| `GET /api/v1/volumes/{volume}/fs/cat` | `WORKSPACE_VIEWER+` | 从 `kp-fileagent` 流式读取单文件或打包 Tar 下载（`?workspace={ws}&path=/...`）。 |
-| `PUT\|POST /api/v1/volumes/{volume}/fs/put` | `WORKSPACE_MEMBER+` | 向 `kp-fileagent` 流式上传文件或在线解压（`?workspace={ws}&path=/...&overwrite=true`），受 `pkg/volumeio` 路径穿越与压缩炸弹防护约束。 |
+| `GET /v1/workspaces/{ws}/volumes/{volume}/fs/ls`（或 `/v1/volumes/{volume}/fs/ls`） | `WORKSPACE_VIEWER+` | 通过工作空间 `kp-fileagent` 浏览共享卷/云盘目录（`?path=/...`，平面路径需 `?workspace={ws}` 或 `X-Kubeport-Workspace`）。 |
+| `GET /v1/workspaces/{ws}/volumes/{volume}/fs/cat`（或 `/v1/volumes/{volume}/fs/cat`） | `WORKSPACE_VIEWER+` | 从 `kp-fileagent` 流式读取单文件或打包 Tar 下载（`?path=/...`）。 |
+| `PUT\|POST /v1/workspaces/{ws}/volumes/{volume}/fs/put`（或 `/v1/volumes/{volume}/fs/put`） | `WORKSPACE_MEMBER+` | 向 `kp-fileagent` 流式上传文件或在线解压（`?path=/...&overwrite=true`），受 `pkg/volumeio` 路径穿越与压缩炸弹防护约束。 |
 
 ---
 
@@ -395,6 +395,6 @@ Content-Type: application/json
 | :--- | :--- | :--- |
 | **SSH 网关（`SSHGateway` + `SSHRoute`）** | 共享或工作空间独占网关服务（端口池映射），通过 `pkg/sshacl`（`acl.json`）在连接层执行源 IP 门禁 | 支持 `externalTrafficPolicy: Local`、`PROXY protocol v1/v2` 与独占 `loadBalancerSourceRanges`；`SSHKey` 自动同步至开发机 `authorized_keys`。 |
 | **L7 HTTP/HTTPS 网关（`HTTPGateway` + `GatewayRoute`）** | Kubernetes Gateway API（`Gateway` / `HTTPRoute`）+ 可选 Envoy Gateway `SecurityPolicy`/`ClientTrafficPolicy` | 支持 `authMode: none \| workspace-member \| sts-jwt`（经 `/v1/auth/verify` 或离线 JWKS）、源 IP CIDR ACL 与 `trustedProxyHops`。 |
-| **文件代理（`kp-fileagent`）** | 常驻静态 Deployment（`replicas: 1`，`charts/kp-cluster/templates/fileagent.yaml`），经 `/api/v1/volumes/{vol}/fs/{ls,cat,put}` 代理 | 内部暴露 `/volumes/{volume}/{ls,cat,put}`（`POST` / `PUT`），由 `pkg/volumeio` 实施路径穿越、符号链接逃逸与大小上限检查。 |
+| **文件代理（`kp-fileagent`）** | 常驻静态 Deployment（`replicas: 1`，`charts/kp-cluster/templates/fileagent.yaml`），经 `/v1/workspaces/{ws}/volumes/{vol}/fs/{ls,cat,put}`（及 `/v1/volumes/{vol}/fs/{ls,cat,put}`）代理 | 内部暴露 `/volumes/{volume}/{ls,cat,put}`（`POST` / `PUT`），由 `pkg/volumeio` 实施路径穿越、符号链接逃逸与大小上限检查。 |
 | **安全沙箱执行（`SandboxClaim`）** | `POST .../sandboxclaims/{claim}:exec\|:upload`、`GET ...:download` | CAS 领用温池内 gVisor/Kata 容器执行不可信命令与文件传输，用完即销毁。 |
 | **可观测边缘网关（`kp-o11y-gateway` · *规划中*）** | 独立设计规范，参见 [可观测性子模块设计](../design/observability.md) | 规划以 15m Ed25519 STS JWT 直连 Prometheus/VictoriaLogs，AST 注入 `namespace="ws"` 隔离（当前日志由 `GET .../{name}:logs` 提供实时 Kubelet 流）。 |

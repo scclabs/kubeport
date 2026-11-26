@@ -51,7 +51,7 @@ func TestDecodeObjectLiftsTopLevelNameWithSpec(t *testing.T) {
 }
 
 func TestActionPatchRolloutIncludesStrategyAndCanary(t *testing.T) {
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/inferservices/svc:rollout",
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/inferservices/svc:rollout",
 		strings.NewReader(`{"image":"vllm:v2","strategy":"Canary","canaryTrafficPercent":25}`))
 	patchBytes, err := actionPatch(req, "rollout")
 	if err != nil {
@@ -78,7 +78,7 @@ func TestActionPatchRolloutIncludesStrategyAndCanary(t *testing.T) {
 }
 
 func TestActionPatchResizeIsNotAPatchForNonDevBox(t *testing.T) {
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/trainjobs/job-1:resize",
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/trainjobs/job-1:resize",
 		strings.NewReader(`{"instanceType":"cpu-2c4g"}`))
 	if _, err := actionPatch(req, "resize"); err == nil {
 		t.Fatal("expected NOT_A_PATCH error when :resize reaches actionPatch directly")
@@ -108,7 +108,7 @@ func TestClusterImageMatchesScope(t *testing.T) {
 
 func TestResolveCallQueryParamFallback(t *testing.T) {
 	s := newStandaloneTestServer(t, "http://127.0.0.1:6443")
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/devboxes?cluster=gpu-bj-1&workspace=team-alpha", http.NoBody)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devboxes?cluster=gpu-bj-1&workspace=team-alpha", http.NoBody)
 	req.Header.Set("Authorization", "Bearer "+testSecret)
 	c, err := s.resolveCall(req)
 	if err != nil {
@@ -122,7 +122,7 @@ func TestResolveCallQueryParamFallback(t *testing.T) {
 	}
 
 	// Headers take precedence over query parameters.
-	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/devboxes?cluster=other&workspace=team-alpha", http.NoBody)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/devboxes?cluster=other&workspace=team-alpha", http.NoBody)
 	req2.Header.Set("Authorization", "Bearer "+testSecret)
 	req2.Header.Set(api.HeaderCluster, "gpu-bj-1")
 	req2.Header.Set(api.HeaderWorkspace, "team-beta")
@@ -188,7 +188,7 @@ func TestResolveCommitTargetAndActionGuard(t *testing.T) {
 		})
 	}
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/trainjobs/job:commitImage", strings.NewReader(`{}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/trainjobs/job:commitImage", strings.NewReader(`{}`))
 	if _, err := actionPatch(req, "commitImage"); err == nil {
 		t.Fatal("expected NOT_A_PATCH error when :commitImage reaches actionPatch for non-DevBox")
 	}

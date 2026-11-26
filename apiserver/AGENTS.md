@@ -1,7 +1,7 @@
 # apiserver — stateless single-cluster REST API server & inspector host
 
 `kp-apiserver` serves two complementary scenarios from one stateless
-single-cluster binary and one REST-only HTTP API (`/v1` and `/api/v1`),
+single-cluster binary and one REST-only HTTP API (`/v1`),
 deployed directly inside a compute cluster (`charts/kp-cluster` with
 `api.enabled=true`) with zero external databases, zero API-server CRDs, and
 zero reverse tunnels:
@@ -54,7 +54,7 @@ idempotency.go    24h in-memory Idempotency-Key cache for POST /v1/*
 auth/             caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login, Trusted JWKS JWT)
 inventory/        SharedInformer cache for InstanceType + ResourcePool -> per-flavor startable counts
 sts/              Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
-server/           the wire layer: REST-only route table (/v1, /api/v1, /.well-known/jwks.json), middleware chain, and embedded Cluster/OpenAPI Inspector (/, /docs).
+server/           the wire layer: REST-only route table (/v1, /.well-known/jwks.json), middleware chain, and embedded Cluster/OpenAPI Inspector (/, /docs).
                   Owns no state and no handler — apiserver hands it a Routes table built in http_table.go.
 api/              the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
 v1.go             canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token (& /v1/iam:mintScopedToken), and Idempotency-Key middleware
@@ -74,7 +74,7 @@ sandboxxfer.go    tar-over-exec file transfer for sandbox claims (:upload, :down
 files.go          the volume file relay to the per-workspace kp-fileagent (service proxy)
 remote.go         per-caller scoped dynamic client over local rest.Config
 metering.go       exact-decimal (math/big.Rat) physical usage aggregations + raw meteringRecords outbox
-queries.go        shared read projections called by /v1 and /api/v1 REST handlers
+queries.go        shared read projections called by /v1 REST handlers
 serve.go          the build string
 inventory.go      the cache's lifecycle hooks and its two HTTP endpoints
 ```
@@ -83,7 +83,7 @@ inventory.go      the cache's lifecycle hooks and its two HTTP endpoints
 
 External callers (`kpctl`, console, third-party SaaS platforms, CI) integrate
 exclusively with `kp-apiserver` over HTTP/JSON REST (`/v1/...` canonical Google
-AIP REST API and `/api/v1/...` console/CLI compatibility routes).
+AIP REST API).
 
 - **No ConnectRPC / gRPC / Protobuf**: external RPC protocols are intentionally
   absent so there is only one wire contract to maintain and document.
@@ -93,8 +93,8 @@ AIP REST API and `/api/v1/...` console/CLI compatibility routes).
 - **Data-plane STS direct access**: `POST /v1/sts/token` mints short-lived
   Ed25519 JWTs strictly bounded to the caller's authorized cluster/workspace;
   edge gateways verify them offline against `GET /.well-known/jwks.json`.
-- **Single read projection**: shared queries live in `queries.go` so `/v1` and
-  `/api/v1` never answer the same question differently.
+- **Single read projection**: shared queries live in `queries.go` so handlers
+  never answer the same question differently.
 
 ## Authentication
 
@@ -107,16 +107,16 @@ Two credentials resolve to the same `*identity.Principal`:
 | Credential | Where it lives | Lifetime | Who uses it |
 | --- | --- | --- | --- |
 | API key `kp_sk_…` | the operator's keys file | until rotated | agents, CI, scripts |
-| Session `kp_sess_…` | minted by `POST /v1/auth/login` (or `/api/v1/auth/login`) or an SSO callback | 12 h (in-memory, or stateless signed when `STSSigningKey` is set) | people, via the console or `kpctl auth login --user` |
+| Session `kp_sess_…` | minted by `POST /v1/auth/login` or an SSO callback | 12 h (in-memory, or stateless signed when `STSSigningKey` is set) | people, via the console or `kpctl auth login --user` |
 
 In-memory sessions ensure a stolen disk holds no live credential; when `STSSigningKey` is
 configured, signed session tokens also remain verifiable across API server restarts.
 Accounts live in `--accounts-file` as bcrypt hashes; `kpctl account hash`
 produces the stanza without the plaintext touching argv or history.
 
-`GET /v1/auth/methods` (`/api/v1/auth/methods`) is public and answers `{password, oidc}` so
+`GET /v1/auth/methods` is public and answers `{password, oidc}` so
 the console can render a sign-in form before anyone has a credential. `GET|POST /v1/auth/verify`
-(`/api/v1/auth/verify`) checks bearer tokens and optional `workspace` membership for edge
+checks bearer tokens and optional `workspace` membership for edge
 GatewayRoute forward-auth.
 
 ### SSO
@@ -124,13 +124,13 @@ GatewayRoute forward-auth.
 `--oidc-issuer` + `--oidc-client-id` + `--external-url` enable authorization
 code with PKCE (`apiserver/auth/oidc.go`, stdlib only). `--external-url` is required
 because the finished login redirects back to the console. The provider must
-register `<external-url>/v1/auth/oidc/callback` (or `/api/v1/auth/oidc/callback`).
+register `<external-url>/v1/auth/oidc/callback`.
 
-`GET /v1/whoami` (`/api/v1/whoami`) returns the `principal` string (`user@domain`), which is
+`GET /v1/whoami` returns the `principal` string (`user@domain`), which is
 exactly the impersonated Kubernetes user — `kpctl sshkey add` uses it as the
 key owner without asking.
 
-`GET /v1/openapi.json` (`/api/v1/openapi.json`) describes the semantic API in OpenAPI 3.1.
+`GET /v1/openapi.json` describes the semantic API in OpenAPI 3.1.
 It is generated from `pkg/kinds` plus `pkg/schema`, never hand-written, so a kind
 added to the table appears in the document with no second edit. The same
 catalog backs `kpctl schema` and the MCP tool descriptions — one copy, three
@@ -139,7 +139,7 @@ readers.
 ## Inventory cache
 
 `inventory` holds the two *inventory* kinds (`InstanceType`,
-`ResourcePool`) for the local cluster, so `/v1/inventory` (`/api/v1/inventory`) and
+`ResourcePool`) for the local cluster, so `/v1/inventory` and
 `kpctl cluster capacity` answer "what can start right now" from memory.
 
 Rules that keep it correct:

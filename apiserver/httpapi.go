@@ -119,6 +119,12 @@ func (s *Server) V1MeteringRecordsHandler(w http.ResponseWriter, r *http.Request
 	s.meteringRecords(w, r)
 }
 
+// V1WorkspaceVolumeFileHandler relays a workspace-scoped volume file
+// operation to the workspace's kp-fileagent.
+func (s *Server) V1WorkspaceVolumeFileHandler(w http.ResponseWriter, r *http.Request) {
+	s.v1WorkspaceVolumeFile(w, r)
+}
+
 // V1WorkspaceCollectionHandler serves /v1/workspaces/{workspace}/{collection}[/{name}[:action]].
 func (s *Server) V1WorkspaceCollectionHandler(w http.ResponseWriter, r *http.Request) {
 	s.v1WorkspaceCollection(w, r)
@@ -127,9 +133,4 @@ func (s *Server) V1WorkspaceCollectionHandler(w http.ResponseWriter, r *http.Req
 // V1CollectionHandler serves /v1/{collection}[/{name}[:action]].
 func (s *Server) V1CollectionHandler(w http.ResponseWriter, r *http.Request) {
 	s.v1Collection(w, r)
-}
-
-// KindAPIHandler routes /{kind}[/{name}] against the local cluster.
-func (s *Server) KindAPIHandler(w http.ResponseWriter, r *http.Request) {
-	s.handleKindAPI(w, r)
 }

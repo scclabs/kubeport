@@ -129,6 +129,15 @@ func (s *Server) v1WorkspaceMetering(w http.ResponseWriter, r *http.Request) {
 	s.metering(w, r)
 }
 
+// v1WorkspaceVolumeFile answers /v1/workspaces/{workspace}/volumes/{volume}/fs/{action}.
+func (s *Server) v1WorkspaceVolumeFile(w http.ResponseWriter, r *http.Request) {
+	ws := chi.URLParam(r, "workspace")
+	if ws != "" {
+		r.Header.Set(api.HeaderWorkspace, ws)
+	}
+	s.proxyVolumeFile(w, r)
+}
+
 // v1WorkspaceCollection serves canonical Google AIP workspace-scoped REST paths:
 //
 //	/v1/workspaces/{workspace}/{collection}[/{name}[:action]]

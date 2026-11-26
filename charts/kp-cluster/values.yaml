@@ -98,7 +98,7 @@ fileagent:
       memory: 1Gi
 
 # Stateless single-cluster REST API server and embedded Inspector (kp-apiserver).
-# Exposes /v1 and /api/v1 REST endpoints, Ed25519 STS + JWKS, kpctl, and the
+# Exposes /v1 REST endpoints, Ed25519 STS + JWKS, kpctl, and the
 # zero-build Cluster & OpenAPI 3.1 Inspector directly against the local
 # Kubernetes API server with zero external database.
 #
@@ -115,7 +115,7 @@ api:
   # scaling api.replicas > 1.
   replicas: 1
   listenAddr: ":8080"
-  # Logical cluster name reported by /v1/version and /api/v1/clusters.
+  # Logical cluster name reported by /v1/version.
   # Empty defaults to .Release.Name.
   clusterName: ""
   displayName: ""

@@ -84,7 +84,7 @@ func newWorkspaceList(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/workspaces", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/workspaces", &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -110,7 +110,7 @@ func newWorkspaceOverview(a *ui.Attributes) *cobra.Command {
 				return &ui.Error{Code: "NO_WORKSPACE", Message: "no workspace selected", Hint: "pass WORKSPACE, use --workspace, or set KP_WORKSPACE"}
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(ws)+"/overview", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/workspaces/"+url.PathEscape(ws)+"/overview", &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -140,7 +140,7 @@ func newWorkspaceQuota(a *ui.Attributes) *cobra.Command {
 				}
 			}
 			var obj map[string]any
-			if err := cl.Get(cmd.Context(), "/api/v1/workspaces/"+url.PathEscape(ws), &obj); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/workspaces/"+url.PathEscape(ws), &obj); err != nil {
 				return err
 			}
 			out := map[string]any{"workspace": ws}
@@ -170,7 +170,7 @@ func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/"+map[string]string{"pools": "resourcepools", "queues": "queues"}[which], &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/"+map[string]string{"pools": "resourcepools", "queues": "queues"}[which], &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -189,7 +189,7 @@ func newInstanceTypeList(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/instancetypes", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/instancetypes", &out); err != nil {
 				return err
 			}
 			return emit(a, out)

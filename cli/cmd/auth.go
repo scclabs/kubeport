@@ -221,7 +221,7 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 						Principal  string   `json:"principal"`
 						Workspaces []string `json:"workspaces"`
 					}
-					if err := cl.Get(c.Context(), "/api/v1/whoami", &me); err == nil {
+					if err := cl.Get(c.Context(), "/v1/whoami", &me); err == nil {
 						out["principal"] = me.Principal
 						out["user"] = me.User
 					} else {

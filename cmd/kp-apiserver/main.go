@@ -93,7 +93,7 @@ func main() {
 			Issuer:       *oidcIssuer,
 			ClientID:     *oidcClientID,
 			ClientSecret: *oidcSecret,
-			RedirectURL:  base + "/api/v1/auth/oidc/callback",
+			RedirectURL:  base + "/v1/auth/oidc/callback",
 			ConsoleURL:   base,
 		}
 	}

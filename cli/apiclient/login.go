@@ -38,7 +38,7 @@ type Session struct {
 func Login(ctx context.Context, serverURL, user, password string) (*Session, error) {
 	c := &Client{ServerURL: strings.TrimRight(serverURL, "/"), http: &http.Client{Timeout: 60 * time.Second}}
 	var sess Session
-	if err := c.Do(ctx, http.MethodPost, "/api/v1/auth/login",
+	if err := c.Do(ctx, http.MethodPost, "/v1/auth/login",
 		map[string]string{"user": user, "password": password}, &sess); err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func Login(ctx context.Context, serverURL, user, password string) (*Session, err
 // way.
 func Logout(ctx context.Context, serverURL, token string) error {
 	c := &Client{ServerURL: strings.TrimRight(serverURL, "/"), APIKey: token, http: &http.Client{Timeout: 30 * time.Second}}
-	err := c.Do(ctx, http.MethodPost, "/api/v1/auth/logout", nil, nil)
+	err := c.Do(ctx, http.MethodPost, "/v1/auth/logout", nil, nil)
 	if err != nil {
 		// Surfacing "not a session" would turn logging out of a key-based
 		// config into a failure; the caller only wants the credential gone.

@@ -75,7 +75,7 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 				var me struct {
 					Principal string `json:"principal"`
 				}
-				if err := cl.Get(cmd.Context(), "/api/v1/whoami", &me); err != nil {
+				if err := cl.Get(cmd.Context(), "/v1/whoami", &me); err != nil {
 					return err
 				}
 				owner = me.Principal
@@ -94,7 +94,7 @@ func newSSHKeyAdd(a *ui.Attributes) *cobra.Command {
 				"owner":     owner,
 				"publicKey": line,
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/sshkeys", body, "ssh key")
+			return createAndMaybeWait(a, cmd, cl, "/v1/sshkeys", body, "ssh key")
 		}),
 	}
 	c.Flags().StringVar(&name, "name", "", "SSHKey resource name (default: derived from owner and key fingerprint)")
@@ -172,7 +172,7 @@ func newSSHKeyList(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/sshkeys", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/sshkeys", &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -191,7 +191,7 @@ func newSSHKeyRemove(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			path := fmt.Sprintf("/api/v1/sshkeys/%s", url.PathEscape(args[0]))
+			path := fmt.Sprintf("/v1/sshkeys/%s", url.PathEscape(args[0]))
 			if err := cl.Delete(cmd.Context(), path, &out); err != nil {
 				return err
 			}

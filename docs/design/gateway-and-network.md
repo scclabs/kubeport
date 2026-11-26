@@ -21,7 +21,7 @@ graph TD
     subgraph "集群南北向边缘网关层 (kubeport-system 或专属空间)"
         SSHGW["SSHGateway (Shared / Dedicated)<br/>端口池代理 · pkg/sshacl (acl.json + PROXY Protocol v1/v2)"]
         HTTPGW["HTTPGateway (Kubernetes Gateway API)<br/>TLS 终止 · SecurityPolicy / ClientTrafficPolicy"]
-        APIRelay["kp-apiserver 文件代理<br/>(/api/v1/volumes/{vol}/fs/{ls,cat,put})"]
+        APIRelay["kp-apiserver 文件代理<br/>(/v1/workspaces/{ws}/volumes/{vol}/fs/{ls,cat,put})"]
     end
 
     subgraph "租户隔离命名空间 ({workspace})"
@@ -99,7 +99,7 @@ KubePort 全面放弃传统 Kubernetes `networking.k8s.io/v1` `Ingress`，统一
 ## 4. 在线文件传输引擎（`cmd/kp-fileagent` & `pkg/volumeio`）
 
 1. **部署形态（静态常驻 Pod）**：
-   - 按 `charts/kp-cluster/templates/fileagent.yaml` 部署静态 `replicas: 1` `kp-fileagent` Deployment（挂载获准访问的卷路径），由 `kp-apiserver` 的 `/api/v1/volumes/{volume}/fs/{ls,cat,put}` 安全代理请求直达集群内 `kp-fileagent:8080`；
+   - 按 `charts/kp-cluster/templates/fileagent.yaml` 部署静态 `replicas: 1` `kp-fileagent` Deployment（挂载获准访问的卷路径），由 `kp-apiserver` 的 `/v1/workspaces/{ws}/volumes/{volume}/fs/{ls,cat,put}`（及 `/v1/volumes/{volume}/fs/{ls,cat,put}`）安全代理请求直达集群内 `kp-fileagent:8080`；
    - *演进规划*：基于空闲检测的 30 分钟缩零与按需唤醒属后续容量优化项。
 2. **协议端点与 `pkg/volumeio` 安全边界（对齐 `cmd/kp-fileagent/main.go`）**：
    - `GET /volumes`：列出文件代理已挂载的卷名列表；

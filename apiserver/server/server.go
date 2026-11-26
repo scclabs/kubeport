@@ -13,9 +13,8 @@
 // limitations under the License.
 
 // Package server is the API server's wire layer: one REST-only HTTP gateway
-// carrying the canonical /v1 Google AIP REST API, the /api/v1 console/CLI REST
-// API, the /.well-known/jwks.json endpoint, log/exec/transfer streams, and the
-// web console.
+// carrying the canonical /v1 Google AIP REST API, the /.well-known/jwks.json
+// endpoint, log/exec/transfer streams, and the web console.
 //
 // External integrations talk strictly to this REST gateway; ConnectRPC/gRPC
 // and raw Kubernetes API passthrough (/k8s/clusters/*) are intentionally not
@@ -79,11 +78,9 @@ type Routes struct {
 	// Canonical Google AIP /v1 REST routes.
 	V1MeteringRecords     http.HandlerFunc
 	V1WorkspaceMetering   http.HandlerFunc
+	V1WorkspaceVolumeFile http.HandlerFunc
 	V1WorkspaceCollection http.HandlerFunc
 	V1Collection          http.HandlerFunc
-
-	// Direct kind addressing under /api/v1.
-	KindAPI http.HandlerFunc
 
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
 	// embedded one, which is what a release image carries.
@@ -168,7 +165,6 @@ func (s *Server) mount() {
 //	/healthz, /readyz                          liveness and readiness
 //	/.well-known/jwks.json                     Ed25519 OKP JWKS for STS verification
 //	/v1/...                                    canonical Google AIP REST API
-//	/api/v1/...                                CLI / web console REST API
 //	/                                          embedded web console
 func (s *Server) router() http.Handler {
 	rt := s.routes
@@ -214,6 +210,13 @@ func (s *Server) router() http.Handler {
 			r.Get("/metering/records", rt.V1MeteringRecords)
 		}
 
+		// Volume file transfer. Named before /{collection} so "volumes" is not
+		// mistaken for a kind, and spelled as a sub-path because the action
+		// (ls, cat, put) changes the semantics of the same resource.
+		if rt.ProxyVolumeFile != nil {
+			r.HandleFunc("/volumes/{volume}/fs/{action}", rt.ProxyVolumeFile)
+		}
+
 		// Workspace-scoped AIP collections and views.
 		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
 		if rt.V1WorkspaceMetering != nil {
@@ -221,6 +224,9 @@ func (s *Server) router() http.Handler {
 		}
 		if rt.V1MeteringRecords != nil {
 			r.Get("/workspaces/{workspace}/meteringRecords", rt.V1MeteringRecords)
+		}
+		if rt.V1WorkspaceVolumeFile != nil {
+			r.HandleFunc("/workspaces/{workspace}/volumes/{volume}/fs/{action}", rt.V1WorkspaceVolumeFile)
 		}
 		if rt.V1WorkspaceCollection != nil {
 			r.HandleFunc("/workspaces/{workspace}/{collection}", rt.V1WorkspaceCollection)
@@ -233,46 +239,13 @@ func (s *Server) router() http.Handler {
 		}
 	})
 
-	// Legacy/CLI/console REST API (/api/v1) — strictly REST, no ConnectRPC.
-	r.Route("/api/v1", func(r chi.Router) {
-		r.Get("/version", rt.Version)
-		r.Get("/kinds", rt.ListKinds)
-		r.Method(http.MethodGet, "/openapi.json", rt.OpenAPI)
-		r.Get("/whoami", rt.Whoami)
-		if rt.STSToken != nil {
-			r.Post("/sts/token", rt.STSToken)
-		}
-		r.Get("/auth/methods", rt.AuthMethods)
-		if rt.AuthVerify != nil {
-			r.Get("/auth/verify", rt.AuthVerify)
-			r.Post("/auth/verify", rt.AuthVerify)
-		}
-		r.Post("/auth/login", rt.Login)
-		r.Post("/auth/logout", rt.Logout)
-		r.Get("/auth/oidc/start", rt.OIDCStart)
-		r.Get("/auth/oidc/callback", rt.OIDCCallback)
-		r.Post("/apply", rt.Apply)
-
-		r.Get("/overview", rt.Overview)
-		r.Get("/inventory", rt.Inventory)
-
-		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
-		// Workspace-scoped collections (wallets, pool orders, and kinds) on the
-		// legacy REST group too, so the console has one path shape.
-		if rt.V1WorkspaceCollection != nil {
-			r.HandleFunc("/workspaces/{workspace}/{collection}", rt.V1WorkspaceCollection)
-			r.HandleFunc("/workspaces/{workspace}/{collection}/*", rt.V1WorkspaceCollection)
-		}
-
-		// Volume file transfer. Named before /{kind} so "volumes" is not
-		// mistaken for a kind, and spelled as a sub-path because the action
-		// (ls, cat, put) changes the semantics of the same resource.
-		r.HandleFunc("/volumes/{volume}/fs/{action}", rt.ProxyVolumeFile)
-		r.Get("/metering", rt.Metering)
-
-		r.HandleFunc("/{kind}", rt.KindAPI)
-		r.HandleFunc("/{kind}/*", rt.KindAPI)
-	})
+	// Legacy /api/v1 routes were removed; always return structured JSON 404
+	// across every HTTP method even when the console is disabled.
+	legacyRemoved := func(w http.ResponseWriter, req *http.Request) {
+		api.WriteErr(w, api.NotFound("no such endpoint: "+req.URL.Path, "legacy /api/v1 routes were removed; use /v1/..."), s.mapError)
+	}
+	r.HandleFunc("/api", legacyRemoved)
+	r.HandleFunc("/api/*", legacyRemoved)
 
 	s.serveConsole(r)
 

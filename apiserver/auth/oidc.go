@@ -59,7 +59,7 @@ type OIDCOptions struct {
 	ClientSecret string
 	// RedirectURL is where the provider sends the browser back; it must be
 	// registered with the provider and usually ends at
-	// /api/v1/auth/oidc/callback on the API server's external URL.
+	// /v1/auth/oidc/callback on the API server's external URL.
 	RedirectURL string
 	// ConsoleURL is where a finished login lands. The session token is passed
 	// in the fragment, which the browser does not send to any server.

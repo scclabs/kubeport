@@ -43,7 +43,8 @@ const (
 )
 
 // execRequest is the body of the exec actions: POST
-// /api/v1/sandboxclaims/{claim}:exec and POST /api/v1/trainjobs/{job}:exec.
+// /v1/workspaces/{ws}/sandboxclaims/{claim}:exec and POST
+// /v1/workspaces/{ws}/trainjobs/{job}:exec.
 type execRequest struct {
 	Command   []string `json:"command"`
 	Container string   `json:"container,omitempty"`

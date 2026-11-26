@@ -54,14 +54,14 @@ graph TB
         K8sAPI --> CoreOps & WorkOps
     end
 
-    ThirdParty & WebCLI -->|"1. 控制面 REST (/v1/* & /api/v1/*)"| APIGW
+    ThirdParty & WebCLI -->|"1. 控制面 REST (/v1/*)"| APIGW
     ThirdParty & WebCLI -. "2. 持 15min Ed25519 STS JWT 直连边缘数据面" .-> EdgeDP
     EdgeDP -. "定时拉取公钥" .-> APIGW
 ```
 
 ### 2.1 接口边界铁律：统一通过 REST API 网关对接，底层 `kube-apiserver` 不对外暴露
 
-> **对外契约唯一性声明**：`kp-apiserver` 暴露的 **Google AIP `/v1`（及兼容 `/api/v1`）RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）与边缘 STS 数据面是平台**唯一对外对接面**（详见 [全功能 REST API 参考规范](../deployment/api-integration-reference.md)）。底层 Kubernetes Operator 与 `*.scclabs.dev/v1alpha1` CRD 属于**集群内部执行引擎**，不向业务方或用户直接开放 `kube-apiserver` 连接。
+> **对外契约唯一性声明**：`kp-apiserver` 暴露的 **Google AIP `/v1` RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json`，不提供 gRPC / ConnectRPC）与边缘 STS 数据面是平台**唯一对外对接面**（详见 [全功能 REST API 参考规范](../deployment/api-integration-reference.md)）。底层 Kubernetes Operator 与 `*.scclabs.dev/v1alpha1` CRD 属于**集群内部执行引擎**，不向业务方或用户直接开放 `kube-apiserver` 连接。
 
 | 架构边界维度 | `kp-apiserver` 对外 REST API Server（唯一对外对接面） | 底层 K8s Operator / CRD（内部执行面，不对外直连） |
 | :--- | :--- | :--- |
@@ -87,7 +87,7 @@ graph TB
 
 | 模块分层 | 模块路径 | API Group (`v1alpha1`) | 核心 CRD / 控制面契约 | 定位与成熟度 |
 | :--- | :--- | :--- | :--- | :--- |
-| **无状态 API Server** | `apiserver/` | Google AIP `/v1` & `/api/v1` | 无状态单集群 REST API Server + Trusted JWKS + RBAC 模拟 + Ed25519 STS + 内置 `/` & `/docs` Inspector | **Core（主力交付）** |
+| **无状态 API Server** | `apiserver/` | Google AIP `/v1` | 无状态单集群 REST API Server + Trusted JWKS + RBAC 模拟 + Ed25519 STS + 内置 `/` & `/docs` Inspector | **Core（主力交付）** |
 | **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`（统一覆盖 GPU 与纯 CPU 规格） | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/train` | `train.scclabs.dev` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/infer` | `infer.scclabs.dev` | `InferService` | **Core（当前主力交付）** |

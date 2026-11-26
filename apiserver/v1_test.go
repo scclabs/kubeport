@@ -224,7 +224,7 @@ func TestApplyNamespaceIsolationAndBareJSON(t *testing.T) {
 	s := newStandaloneTestServer(t, apiSrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
 	srv := newTestHTTPServer(t, s)
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/api/v1/apply",
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/apply",
 		strings.NewReader(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-b"}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestApplyNamespaceIsolationAndBareJSON(t *testing.T) {
 		t.Fatalf("cross-workspace apply status = %d, want 403", resp.StatusCode)
 	}
 
-	req2, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/api/v1/apply",
+	req2, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/apply",
 		strings.NewReader(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +318,7 @@ func TestRPCRemovedAndK8sProxyRemoved(t *testing.T) {
 	s := newStandaloneTestServer(t, "http://127.0.0.1:1")
 	srv := newTestHTTPServer(t, s)
 
-	st, _ := postJSONStatus(t, srv, "/api/v1/rpc/kubeport.v1.ClusterService/List", testSecret, map[string]any{})
+	st, _ := postJSONStatus(t, srv, "/v1/rpc/kubeport.v1.ClusterService/List", testSecret, map[string]any{})
 	if st == http.StatusOK {
 		t.Fatalf("ConnectRPC endpoint unexpectedly answered 200")
 	}

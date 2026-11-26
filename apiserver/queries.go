@@ -14,7 +14,7 @@
 
 package apiserver
 
-// Shared read projections for the REST API (/v1 and /api/v1).
+// Shared read projections for the REST API (/v1).
 
 import (
 	"context"

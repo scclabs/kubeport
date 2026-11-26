@@ -62,7 +62,7 @@ func sandboxUpload(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, c
 	}()
 
 	resp, err := cl.Stream(cmd.Context(), http.MethodPost,
-		"/api/v1/sandboxclaims/"+claim+":upload?path="+url.QueryEscape(remote), pr, "application/x-tar")
+		"/v1/sandboxclaims/"+claim+":upload?path="+url.QueryEscape(remote), pr, "application/x-tar")
 	// The writer finishes or fails before the response arrives — kp-apiserver has
 	// read the whole tar by the time it can answer — so this wait is not racy.
 	// A local read failure is handed to the pipe as well, so kp-apiserver stops
@@ -118,7 +118,7 @@ func sandboxDownload(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client,
 	}
 
 	resp, err := cl.Stream(cmd.Context(), http.MethodGet,
-		"/api/v1/sandboxclaims/"+claim+":download?path="+url.QueryEscape(remote), nil, "")
+		"/v1/sandboxclaims/"+claim+":download?path="+url.QueryEscape(remote), nil, "")
 	if err != nil {
 		return err
 	}

@@ -45,7 +45,7 @@ func newClusterList(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/overview", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/overview", &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -64,7 +64,7 @@ func newClusterStatus(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/overview", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/overview", &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -92,7 +92,7 @@ func newClusterCapacity(a *ui.Attributes) *cobra.Command {
 				return err
 			}
 			var clusterInv capacityCluster
-			if err := cl.Get(cmd.Context(), "/api/v1/inventory", &clusterInv); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/inventory", &clusterInv); err != nil {
 				return err
 			}
 

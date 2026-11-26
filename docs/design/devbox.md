@@ -93,7 +93,7 @@ modules/devbox/
 1. **规格模型完全等价**：在 `InstanceTypeSpec` 与 `kubeutil.ResourceList` 中，`gpu` 省略与 `gpu: 0` 语义完全一致（均不申请 `nvidia.com/gpu`），因此统一归口为 **CPU `InstanceType`**（如 `cpu-2c4g`、`cpu-8c32g`），不再将 `AICoder` 拆分为独立 CRD，消除控制面双轨维护与功能漂移。
 2. **调度落点由 `ResourcePool` 决定（推荐纯 CPU 池 + 跨池 `resize`）**：
    - 将非 GPU 阶段留在 GPU 池内开 `0` 卡容器会占用 GPU 宿主机 CPU/内存，易造成多卡训练作业的资源碎片；
-   - 因此推荐为纯 CPU 规格配置独立纯 CPU 辅助资源池（如 `cpu-aux` / `free`），并在 `POST /api/v1/devboxes/{name}:resize`（`kpctl devbox resize --pool <pool> --instance-type <flavor>`）中支持**同步变更 `spec.resourcePool` 与 `spec.instanceType`**。只要系统盘网络块存储在同可用区跨 CPU/GPU 节点互通，即可实现 CPU 轻量工作台 ↔ GPU 开发机的一键无损迁移。
+   - 因此推荐为纯 CPU 规格配置独立纯 CPU 辅助资源池（如 `cpu-aux` / `free`），并在 `POST /v1/devboxes/{name}:resize`（`kpctl devbox resize --pool <pool> --instance-type <flavor>`）中支持**同步变更 `spec.resourcePool` 与 `spec.instanceType`**。只要系统盘网络块存储在同可用区跨 CPU/GPU 节点互通，即可实现 CPU 轻量工作台 ↔ GPU 开发机的一键无损迁移。
 3. **零 GPU 显式隔离兜底**：当 `kubeutil.GPUs(it) == 0` 时，`devboxpack.PodWithPool` 自动注入 `NVIDIA_VISIBLE_DEVICES=void`（除非用户在 `spec.env` 中显式覆盖），确保即便在共享 GPU 节点池允许运行 0 卡实例时也绝不误暴露宿主机 GPU。
 4. **轻量工具箱与快捷入口上移至预设层**：原 `AICoder` 所需的工具箱镜像（预装 `rsync`/`huggingface-cli`/`modelscope`/`crane`/`kpctl`）作为标准 `ClusterImage`（`scopes: [devbox]`）提供；Web IDE/终端端口经 `extraPorts` 暴露；控制台顶栏快捷终端与免费池单人数量限制作为 Console 预设与池级配额策略实现，无需独立 CRD。
 

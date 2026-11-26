@@ -36,7 +36,11 @@ func TestEveryKindIsDocumented(t *testing.T) {
 	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
 	for i := range kinds.Kinds {
 		k := &kinds.Kinds[i]
-		for _, p := range []string{"/api/v1/" + k.Plural, "/api/v1/" + k.Plural + "/{name}"} {
+		v1Base := "/v1/" + k.Plural
+		if k.Namespaced {
+			v1Base = "/v1/workspaces/{workspace}/" + k.Plural
+		}
+		for _, p := range []string{v1Base, v1Base + "/{name}"} {
 			if _, ok := paths[p]; !ok {
 				t.Fatalf("%s is missing from the document", p)
 			}
@@ -51,7 +55,7 @@ func TestEveryKindIsDocumented(t *testing.T) {
 // a non-marshalable value would build fine and fail only in production.
 func TestHandlerSerializes(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler()(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/openapi.json", http.NoBody))
+	Handler()(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/openapi.json", http.NoBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -96,21 +100,26 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 			}
 		}
 
+		v1Base := "/v1/" + k.Plural
+		if k.Namespaced {
+			v1Base = "/v1/workspaces/{workspace}/" + k.Plural
+		}
+
 		// Item path must NOT advertise unimplemented PATCH.
-		itemOps := paths["/api/v1/"+k.Plural+"/{name}"].(map[string]any)
+		itemOps := paths[v1Base+"/{name}"].(map[string]any)
 		if _, hasPatch := itemOps["patch"]; hasPatch {
-			t.Errorf("/api/v1/%s/{name} advertises unimplemented patch operation", k.Plural)
+			t.Errorf("%s/{name} advertises unimplemented patch operation", v1Base)
 		}
 
 		// List path must advertise labelSelector and view (not fieldSelector).
-		listGet := paths["/api/v1/"+k.Plural].(map[string]any)["get"].(map[string]any)
+		listGet := paths[v1Base].(map[string]any)["get"].(map[string]any)
 		params := listGet["parameters"].([]any)
 		var sawLabel, sawView bool
 		for _, p := range params {
 			pm := p.(map[string]any)
 			switch pm["name"] {
 			case "fieldSelector":
-				t.Errorf("/api/v1/%s still advertises fieldSelector instead of labelSelector", k.Plural)
+				t.Errorf("%s still advertises fieldSelector instead of labelSelector", v1Base)
 			case "labelSelector":
 				sawLabel = true
 			case "view":
@@ -118,12 +127,15 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 			}
 		}
 		if !sawLabel || !sawView {
-			t.Errorf("/api/v1/%s missing labelSelector (%v) or view (%v) query param", k.Plural, sawLabel, sawView)
+			t.Errorf("%s missing labelSelector (%v) or view (%v) query param", v1Base, sawLabel, sawView)
 		}
 	}
 
-	// Ensure single-cluster routes omit /clusters path prefixes and cluster parameters.
+	// Ensure legacy /api/v1 paths and multi-cluster /clusters prefixes are absent.
 	for pathStr, rawMethods := range paths {
+		if strings.HasPrefix(pathStr, "/api/v1") {
+			t.Errorf("OpenAPI path %q must not advertise removed legacy /api/v1 routes", pathStr)
+		}
 		if strings.Contains(pathStr, "/clusters") {
 			t.Errorf("OpenAPI path %q must not include /clusters in single-cluster architecture", pathStr)
 		}
@@ -141,50 +153,36 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		}
 	}
 
-	// Verify /v1 and /api/v1 single-cluster overview, inventory, STS, and meteringRecords.
+	// Verify /v1 single-cluster overview, inventory, STS, volumes, and meteringRecords.
 	for _, p := range []string{
 		"/healthz",
 		"/readyz",
 		"/v1/version",
-		"/api/v1/version",
 		"/v1/kinds",
-		"/api/v1/kinds",
 		"/v1/openapi.json",
-		"/api/v1/openapi.json",
 		"/.well-known/jwks.json",
 		"/v1/.well-known/jwks.json",
 		"/v1/auth/methods",
-		"/api/v1/auth/methods",
 		"/v1/auth/verify",
-		"/api/v1/auth/verify",
 		"/v1/auth/login",
-		"/api/v1/auth/login",
 		"/v1/auth/logout",
-		"/api/v1/auth/logout",
 		"/v1/auth/oidc/start",
-		"/api/v1/auth/oidc/start",
 		"/v1/auth/oidc/callback",
-		"/api/v1/auth/oidc/callback",
 		"/v1/apply",
-		"/api/v1/apply",
 		"/v1/overview",
-		"/api/v1/overview",
 		"/v1/workspaces/{workspace}/overview",
-		"/api/v1/workspaces/{workspace}/overview",
 		"/v1/inventory",
-		"/api/v1/inventory",
 		"/v1/sts/token",
-		"/api/v1/sts/token",
 		"/v1/iam:mintScopedToken",
 		"/v1/metering",
-		"/api/v1/metering",
+		"/v1/workspaces/{workspace}/metering",
 		"/v1/metering/records",
 		"/v1/workspaces/{workspace}/meteringRecords",
-		"/api/v1/volumes/{volume}/fs/{action}",
+		"/v1/volumes/{volume}/fs/{action}",
+		"/v1/workspaces/{workspace}/volumes/{volume}/fs/{action}",
 		"/v1/workspaces/{workspace}/devboxes/{name}",
 		"/v1/workspaces/{workspace}/devboxes/{name}:{action}",
 		"/v1/workspaces/{workspace}/devboxes/{name}/logs",
-		"/api/v1/devboxes/{name}/logs",
 		"/v1/clusterimages/{name}",
 		"/v1/clusterimages/{name}:{action}",
 	} {

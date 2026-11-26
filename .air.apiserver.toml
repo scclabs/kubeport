@@ -1,0 +1,34 @@
+root = "."
+tmp_dir = "bin/air"
+
+[build]
+  cmd = "go build -o ./bin/air/kp-apiserver ./cmd/kp-apiserver"
+  bin = "./bin/air/kp-apiserver"
+  delay = 300
+  include_dir = ["cmd/kp-apiserver", "apiserver", "apis", "pkg", "cli/ui"]
+  include_ext = ["go"]
+  exclude_dir = ["bin", "dist", "charts", "docs", "hack", "kubeport-cloud", "modules", "test", "tmp", "vendor"]
+  exclude_regex = ["_test\\.go$"]
+  exclude_unchanged = false
+  follow_symlink = false
+  send_interrupt = true
+  kill_delay = "2s"
+  stop_on_error = true
+  log = "build-errors.log"
+
+[color]
+  build = "yellow"
+  main = "magenta"
+  runner = "green"
+  watcher = "cyan"
+
+[log]
+  main_only = false
+  time = true
+
+[misc]
+  clean_on_exit = true
+
+[screen]
+  clear_on_rebuild = false
+  keep_scroll = true

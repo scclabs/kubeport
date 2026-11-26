@@ -215,3 +215,49 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 		t.Errorf("Principal schema must not advertise stale multi-cluster field %q", "clusters")
 	}
 }
+
+func TestOpenAPITagGroupsAndExamples(t *testing.T) {
+	doc := Build()
+
+	rawGroups, ok := doc["x-tagGroups"].([]map[string]any)
+	if !ok || len(rawGroups) == 0 {
+		t.Fatalf("x-tagGroups missing or empty: %T", doc["x-tagGroups"])
+	}
+	groupedTags := map[string]bool{}
+	for _, g := range rawGroups {
+		name, _ := g["name"].(string)
+		if name == "" {
+			t.Fatalf("x-tagGroups entry has empty name: %+v", g)
+		}
+		tagList, _ := g["tags"].([]string)
+		if len(tagList) == 0 {
+			t.Fatalf("x-tagGroups entry %q has empty tags list", name)
+		}
+		for _, tag := range tagList {
+			groupedTags[tag] = true
+		}
+	}
+
+	rawTags, ok := doc["tags"].([]map[string]any)
+	if !ok || len(rawTags) == 0 {
+		t.Fatalf("tags missing or empty: %T", doc["tags"])
+	}
+	for _, tagObj := range rawTags {
+		name, _ := tagObj["name"].(string)
+		if !groupedTags[name] {
+			t.Errorf("tag %q is missing from x-tagGroups", name)
+		}
+	}
+
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	for i := range kinds.Kinds {
+		k := &kinds.Kinds[i]
+		ks, ok := schemas[k.Kind].(map[string]any)
+		if !ok {
+			t.Fatalf("%s schema missing", k.Kind)
+		}
+		if ks["example"] == nil {
+			t.Errorf("%s schema missing example", k.Kind)
+		}
+	}
+}

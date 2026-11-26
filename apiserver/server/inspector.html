@@ -1,127 +1,838 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-dev-reload="0" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>kubeport — Single-Cluster API &amp; Capacity Inspector</title>
 <style>
   :root {
-    --bg: #0b0e14; --panel: #121722; --panel-2: #171d2b; --border: #252f45;
-    --fg: #e5e9f0; --muted: #8b95ab; --accent: #56b6c2; --accent-2: #61afef;
-    --ok: #4ec9b0; --warn: #e5c07b; --err: #e06c75;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --radius-sm: 6px;
+    --radius: 10px;
+    --radius-lg: 14px;
+    --transition: 150ms cubic-bezier(.2,.8,.2,1);
   }
+  [data-theme="dark"] {
+    --bg: #090d14;
+    --bg-subtle: #0d121c;
+    --panel: #111723;
+    --panel-2: #161f2f;
+    --panel-hover: #1c273b;
+    --border: #232f45;
+    --border-strong: #324362;
+    --fg: #e6edf7;
+    --fg-soft: #b8c4d9;
+    --muted: #7f8ea8;
+    --accent: #38bdf8;
+    --accent-2: #2dd4bf;
+    --accent-soft: rgba(56, 189, 248, 0.12);
+    --accent-border: rgba(56, 189, 248, 0.35);
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --err: #f87171;
+    --err-soft: rgba(248, 113, 113, 0.14);
+    --purple: #a78bfa;
+    --purple-soft: rgba(167, 139, 250, 0.14);
+    --code-bg: #06090f;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --j-key: #7dd3fc;
+    --j-str: #86efac;
+    --j-num: #fcd34d;
+    --j-bool: #c4b5fd;
+    --j-null: #94a3b8;
+  }
+  [data-theme="light"] {
+    --bg: #f4f7fb;
+    --bg-subtle: #eef2f8;
+    --panel: #ffffff;
+    --panel-2: #f8fafc;
+    --panel-hover: #edf2f7;
+    --border: #dbe3ef;
+    --border-strong: #c0cde0;
+    --fg: #0f172a;
+    --fg-soft: #334155;
+    --muted: #64748b;
+    --accent: #0284c7;
+    --accent-2: #0d9488;
+    --accent-soft: rgba(2, 132, 199, 0.10);
+    --accent-border: rgba(2, 132, 199, 0.35);
+    --ok: #059669;
+    --ok-soft: rgba(5, 150, 105, 0.11);
+    --warn: #d97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --err: #dc2626;
+    --err-soft: rgba(220, 38, 38, 0.11);
+    --purple: #7c3aed;
+    --purple-soft: rgba(124, 58, 237, 0.10);
+    --code-bg: #f8fafc;
+    --shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+    --j-key: #0369a1;
+    --j-str: #15803d;
+    --j-num: #b45309;
+    --j-bool: #6d28d9;
+    --j-null: #64748b;
+  }
+
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); font-size: 14px; line-height: 1.5; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); position: sticky; top: 0; z-index: 10; }
-  .brand { font-weight: 700; font-size: 15px; letter-spacing: .2px; color: var(--accent); display: flex; align-items: center; gap: 8px; }
-  .badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); font-family: var(--mono); }
-  .auth-bar { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  input, select, textarea, button { font-family: inherit; font-size: 13px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); padding: 6px 10px; }
-  textarea, pre, code { font-family: var(--mono); font-size: 12px; }
-  button { background: var(--panel-2); cursor: pointer; font-weight: 500; }
-  button:hover { border-color: var(--accent); }
-  button.primary { background: #1d4e5f; border-color: var(--accent); color: #fff; }
-  nav { display: flex; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--panel); overflow-x: auto; }
-  nav button.active { background: #1d4e5f; border-color: var(--accent); color: #fff; }
-  main { padding: 18px 20px; max-width: 1360px; margin: 0 auto; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
-  .card h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; color: var(--muted); letter-spacing: .4px; }
-  .stat { font-size: 22px; font-weight: 700; font-family: var(--mono); }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; }
-  .split { display: grid; grid-template-columns: 340px 1fr; gap: 16px; }
-  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
-  .list-scroll { max-height: 70vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
-  .ep { padding: 8px 10px; border-bottom: 1px solid var(--border); cursor: pointer; }
-  .ep:hover, .ep.sel { background: var(--panel-2); }
-  .method { display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700; min-width: 52px; }
-  .GET { color: var(--ok); } .POST { color: var(--accent-2); } .PUT, .PATCH { color: var(--warn); } .DELETE { color: var(--err); }
-  pre { background: #07090d; border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow: auto; max-height: 460px; white-space: pre-wrap; word-break: break-word; }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 13.5px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+  /* Header & Nav */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(10px);
+  }
+  .header-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+    color: var(--fg);
+  }
+  .brand svg { color: var(--accent); flex-shrink: 0; }
+  .brand-sub {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--fg-soft);
+    font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+  .pill.ok { background: var(--ok-soft); border-color: rgba(52, 211, 153, 0.35); color: var(--ok); }
+  .pill.warn { background: var(--warn-soft); border-color: rgba(251, 191, 36, 0.35); color: var(--warn); }
+  .pill.err { background: var(--err-soft); border-color: rgba(248, 113, 113, 0.35); color: var(--err); }
+  .pill.accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+  .pill.purple { background: var(--purple-soft); border-color: rgba(167, 139, 250, 0.35); color: var(--purple); }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    display: inline-block;
+  }
+  .dev-pill { display: none; }
+  html[data-dev-reload="1"] .dev-pill {
+    display: inline-flex;
+    background: var(--ok-soft);
+    border-color: rgba(52, 211, 153, 0.4);
+    color: var(--ok);
+  }
+  html[data-dev-reload="1"] .dev-pill .dot { animation: pulse 1.8s infinite; }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.8); }
+  }
+
+  .header-controls {
+    margin-left: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .ws-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0 8px;
+  }
+  .ws-wrap span { font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; }
+  .ws-wrap input {
+    border: 0;
+    background: transparent;
+    padding: 5px 2px;
+    width: 132px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+  .ws-wrap input:focus { outline: none; }
+
+  nav.tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 20px;
+    overflow-x: auto;
+    background: var(--panel);
+  }
+  nav.tabs button {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    transition: all var(--transition);
+  }
+  nav.tabs button:hover {
+    color: var(--fg);
+    background: var(--panel-2);
+  }
+  nav.tabs button.active {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    font-weight: 600;
+  }
+
+  /* Controls & Inputs */
+  input, select, textarea, button {
+    font-family: inherit;
+    font-size: 13px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--fg);
+    padding: 6px 10px;
+    transition: border-color var(--transition), background var(--transition);
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  textarea, pre, code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+  button {
+    background: var(--panel-2);
+    cursor: pointer;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  button:hover { border-color: var(--border-strong); background: var(--panel-hover); }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #04131c;
+    font-weight: 600;
+  }
+  [data-theme="light"] button.primary { color: #ffffff; }
+  button.primary:hover { filter: brightness(1.08); }
+  button.ghost { background: transparent; border-color: var(--border); }
+  button.sm { padding: 4px 8px; font-size: 12px; }
+  button.xs { padding: 2px 7px; font-size: 11px; }
+
+  /* Layout */
+  main {
+    max-width: 1520px;
+    margin: 0 auto;
+    padding: 18px 20px 36px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+    margin-bottom: 16px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  .card-title {
+    margin: 0 0 8px;
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .stat {
+    font-size: 23px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .between { justify-content: space-between; }
   .muted { color: var(--muted); }
+  .soft { color: var(--fg-soft); }
+  .mb-8 { margin-bottom: 8px; }
+  .mb-12 { margin-bottom: 12px; }
+  .mb-16 { margin-bottom: 16px; }
+  .mt-8 { margin-top: 8px; }
+  .mt-12 { margin-top: 12px; }
+
+  /* Tables & Code */
+  table { width: 100%; border-collapse: collapse; }
+  th, td {
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12.5px;
+    vertical-align: top;
+  }
+  th {
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--panel-2);
+  }
+  tbody tr:hover { background: var(--panel-hover); }
+  pre {
+    margin: 0;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+    overflow: auto;
+    max-height: 460px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.5;
+  }
+  code.inline {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 11.5px;
+  }
+  .j-key { color: var(--j-key); }
+  .j-str { color: var(--j-str); }
+  .j-num { color: var(--j-num); }
+  .j-bool { color: var(--j-bool); }
+  .j-null { color: var(--j-null); }
+
+  /* Method Pills */
+  .m-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    min-width: 48px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+  .m-GET { background: var(--ok-soft); color: var(--ok); }
+  .m-POST { background: var(--accent-soft); color: var(--accent); }
+  .m-PUT, .m-PATCH { background: var(--warn-soft); color: var(--warn); }
+  .m-DELETE { background: var(--err-soft); color: var(--err); }
+
+  /* OpenAPI Split Layout */
+  .openapi-layout {
+    display: grid;
+    grid-template-columns: 370px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 1020px) {
+    .openapi-layout { grid-template-columns: 1fr; }
+  }
+  .sidebar {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    position: sticky;
+    top: 104px;
+  }
+  @media (max-width: 1020px) { .sidebar { position: static; } }
+  .sidebar-head {
+    padding: 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel-2);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .search-box { position: relative; display: flex; align-items: center; }
+  .search-box input { width: 100%; padding-right: 46px; background: var(--bg); }
+  .search-kbd {
+    position: absolute;
+    right: 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 5px;
+    pointer-events: none;
+  }
+  .segmented {
+    display: flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+    gap: 2px;
+  }
+  .segmented button {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    padding: 4px 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    border-radius: 4px;
+  }
+  .segmented button.active {
+    background: var(--panel-2);
+    color: var(--accent);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+  .method-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .chip {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--muted);
+    padding: 2px 7px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    cursor: pointer;
+  }
+  .chip.active {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .tree-scroll {
+    max-height: calc(100vh - 285px);
+    min-height: 360px;
+    overflow-y: auto;
+  }
+  .grp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--fg);
+    user-select: none;
+  }
+  .grp-head:hover { background: var(--panel-hover); }
+  .tag-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 12px 6px 20px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg-soft);
+    user-select: none;
+  }
+  .tag-head:hover { background: var(--panel-hover); }
+  .scope-mini {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .ep-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 7px 12px 7px 26px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    transition: background var(--transition);
+  }
+  .ep-item:hover { background: var(--panel-hover); }
+  .ep-item.sel {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .ep-item-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .ep-path {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg);
+  }
+  .ep-sum {
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Detail Pane */
+  .detail-pane { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  .path-hero {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 600;
+    word-break: break-all;
+  }
+  .path-param { color: var(--warn); font-weight: 700; }
+  .subtabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+  .subtabs button {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    padding: 5px 11px;
+    font-size: 12.5px;
+  }
+  .subtabs button.active {
+    background: var(--panel-2);
+    border-color: var(--border-strong);
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .callout {
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--fg-soft);
+    font-size: 12.5px;
+  }
+  .callout.warn { border-color: rgba(251, 191, 36, 0.35); background: var(--warn-soft); }
+  .callout.ok { border-color: rgba(52, 211, 153, 0.35); background: var(--ok-soft); }
+  .param-grid {
+    display: grid;
+    grid-template-columns: 190px 1fr;
+    gap: 10px 14px;
+    align-items: start;
+  }
+  @media (max-width: 720px) { .param-grid { grid-template-columns: 1fr; } }
+
+  /* Progress Bar */
+  .bar-track {
+    width: 74px;
+    height: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    overflow: hidden;
+    display: inline-block;
+    vertical-align: middle;
+  }
+  .bar-fill { height: 100%; background: var(--ok); }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(2, 6, 14, 0.68);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 100%;
+    max-width: 580px;
+    max-height: 90vh;
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    padding: 20px;
+    box-shadow: var(--shadow);
+  }
+  .guide-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 14px;
+  }
+  details summary { cursor: pointer; font-weight: 600; color: var(--fg-soft); }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">kubeport <span class="badge" id="cluster-badge">single-cluster</span></div>
-  <div class="auth-bar">
-    <input id="ws" placeholder="workspace (optional)" style="width:150px" />
-    <input id="token" type="password" placeholder="Bearer kp_sk_... or JWT" style="width:260px" />
-    <button onclick="saveAuth(); refreshCurrent()">Connect</button>
-    <span class="badge" id="who-badge">anonymous / not verified</span>
+<header class="topbar">
+  <div class="header-row">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"></path>
+        <path d="M12 22V12"></path>
+        <path d="m21 7-9 5-9-5"></path>
+      </svg>
+      <span>kubeport</span>
+      <span class="brand-sub">Single-Cluster API</span>
+      <span class="pill" id="cluster-badge">local · dev</span>
+      <span class="pill dev-pill" id="dev-badge" title="Live reload active via --inspector-file"><span class="dot"></span><span id="dev-badge-text">DEV · Live Reload</span></span>
+    </div>
+    <div class="header-controls">
+      <div class="ws-wrap" title="Active tenant workspace (X-Kubeport-Workspace)">
+        <span data-i18n="hdr.ws">WS</span>
+        <input id="ws" list="ws-datalist" placeholder="default" autocomplete="off" />
+        <datalist id="ws-datalist"></datalist>
+      </div>
+      <button id="auth-pill" type="button" onclick="openAuthModal()">
+        <span class="dot" id="auth-dot" style="color:var(--warn)"></span>
+        <span id="who-badge">anonymous / not verified</span>
+      </button>
+      <button id="lang-btn" class="sm" type="button" onclick="toggleLang()">中文</button>
+      <button id="theme-btn" class="sm" type="button" onclick="toggleTheme()">Light</button>
+    </div>
   </div>
+  <nav class="tabs" id="main-nav">
+    <button data-tab="overview" onclick="switchTab('overview', this)">Overview &amp; Capacity</button>
+    <button data-tab="openapi" onclick="switchTab('openapi', this)">OpenAPI Explorer</button>
+    <button data-tab="workloads" onclick="switchTab('workloads', this)">Resources &amp; Schemas</button>
+    <button data-tab="metering" onclick="switchTab('metering', this)">Physical Metering</button>
+    <button data-tab="apply" onclick="switchTab('apply', this)">Apply Manifest</button>
+    <button data-tab="guide" onclick="switchTab('guide', this)">Help &amp; Guide</button>
+  </nav>
 </header>
-<nav>
-  <button class="active" data-tab="overview" onclick="switchTab('overview', this)">Overview &amp; Capacity</button>
-  <button data-tab="workloads" onclick="switchTab('workloads', this)">Workspaces &amp; Objects</button>
-  <button data-tab="metering" onclick="switchTab('metering', this)">Physical Metering</button>
-  <button data-tab="openapi" onclick="switchTab('openapi', this)">OpenAPI Explorer</button>
-  <button data-tab="apply" onclick="switchTab('apply', this)">Apply Manifest</button>
-</nav>
+
 <main>
-  <section id="tab-overview">
+  <!-- Tab 1: Overview & Capacity -->
+  <section id="tab-overview" style="display:none">
+    <div id="overview-auth-hint" class="callout warn mb-16" style="display:none"></div>
     <div class="grid" id="overview-cards"></div>
     <div class="card">
-      <div class="row"><strong>ResourcePools &amp; Startable Inventory</strong> <button onclick="loadOverview()">Refresh</button></div>
-      <table>
-        <thead><tr><th>Pool</th><th>Flavor</th><th>GPUs</th><th>GPU Type</th><th>Free GPU</th><th>Startable</th></tr></thead>
-        <tbody id="inv-body"><tr><td colspan="6" class="muted">Loading...</td></tr></tbody>
-      </table>
+      <div class="row between mb-12">
+        <div>
+          <strong data-i18n="ov.invTitle">ResourcePools &amp; Startable Inventory</strong>
+          <div class="muted" style="font-size:12px" data-i18n="ov.invSub">Real discrete startable instance slots from the SharedInformer inventory cache (GET /v1/inventory).</div>
+        </div>
+        <div class="row">
+          <input id="inv-filter" placeholder="Filter pool, flavor, GPU..." oninput="renderInventory()" style="width:210px" />
+          <button onclick="loadOverview()" data-i18n="btn.refresh">Refresh</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="ov.colPool">Pool</th>
+              <th data-i18n="ov.colFlavor">Flavor</th>
+              <th data-i18n="ov.colGpus">GPUs</th>
+              <th data-i18n="ov.colType">GPU Type</th>
+              <th data-i18n="ov.colFree">Free GPU</th>
+              <th data-i18n="ov.colStartable">Startable</th>
+            </tr>
+          </thead>
+          <tbody id="inv-body"><tr><td colspan="6" class="muted">Loading...</td></tr></tbody>
+        </table>
+      </div>
     </div>
   </section>
 
-  <section id="tab-workloads" style="display:none">
-    <div class="card">
-      <div class="row">
-        <strong>Browse Cluster Kinds</strong>
-        <select id="kind-select"></select>
-        <input id="kind-name" placeholder="item name (optional)" />
-        <button class="primary" onclick="fetchKind()">Query</button>
+  <!-- Tab 2: OpenAPI Explorer -->
+  <section id="tab-openapi" style="display:none">
+    <div class="openapi-layout">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="search-box">
+            <input id="ep-filter" placeholder="Search path, kind, summary... ( / )" oninput="renderEndpoints()" />
+            <span class="search-kbd">/</span>
+          </div>
+          <div class="segmented" id="prefix-seg">
+            <button type="button" class="active" data-prefix="/v1" onclick="setPrefixFilter('/v1', this)">/v1 (AIP)</button>
+            <button type="button" data-prefix="/api/v1" onclick="setPrefixFilter('/api/v1', this)">/api/v1</button>
+            <button type="button" data-prefix="all" onclick="setPrefixFilter('all', this)">All</button>
+          </div>
+          <div class="method-chips" id="method-chips"></div>
+          <div class="row between" style="font-size:11.5px">
+            <span class="muted" id="ep-count">0 endpoints</span>
+            <div class="row" style="gap:4px">
+              <button type="button" class="xs ghost" onclick="toggleAllGroups(true)" data-i18n="oa.expand">Expand</button>
+              <button type="button" class="xs ghost" onclick="toggleAllGroups(false)" data-i18n="oa.collapse">Collapse</button>
+            </div>
+          </div>
+        </div>
+        <div class="tree-scroll" id="ep-tree"></div>
+      </aside>
+
+      <div class="detail-pane" id="ep-detail">
+        <div class="card">
+          <div class="muted" data-i18n="oa.selectPrompt">Select an endpoint from the categorized tree on the left to inspect its schema, parameters, snippets, and execute live requests.</div>
+        </div>
       </div>
+    </div>
+  </section>
+
+  <!-- Tab 3: Resources & Schemas -->
+  <section id="tab-workloads" style="display:none">
+    <div class="card mb-16">
+      <div class="row between mb-12">
+        <div class="row">
+          <strong data-i18n="res.title">Browse Cluster Resources &amp; CRD Schemas</strong>
+          <div class="segmented">
+            <button type="button" class="active" id="res-mode-live" onclick="setResourceMode('live')" data-i18n="res.modeLive">Live Objects</button>
+            <button type="button" id="res-mode-schema" onclick="setResourceMode('schema')" data-i18n="res.modeSchema">CRD Schema</button>
+          </div>
+        </div>
+        <div id="kind-meta-badges" class="row"></div>
+      </div>
+      <div class="row">
+        <select id="kind-select" onchange="onKindChange()" style="min-width:250px"></select>
+        <select id="kind-view" style="width:140px">
+          <option value="summary">view=summary</option>
+          <option value="full">view=full</option>
+        </select>
+        <input id="kind-label" placeholder="labelSelector (e.g. app=train)" style="width:200px" />
+        <input id="kind-name" placeholder="item name (optional)" style="width:180px" />
+        <button class="primary" onclick="fetchKind()" data-i18n="btn.query">Query</button>
+      </div>
+    </div>
+    <div id="res-live-panel" class="card">
+      <div id="kind-table-wrap" class="mb-12" style="overflow-x:auto"></div>
       <pre id="kind-out">{}</pre>
     </div>
+    <div id="res-schema-panel" class="card" style="display:none"></div>
   </section>
 
+  <!-- Tab 4: Physical Metering -->
   <section id="tab-metering" style="display:none">
-    <div class="card">
-      <div class="row">
-        <strong>Physical Usage Summary &amp; Outbox Records</strong>
-        <button class="primary" onclick="loadMetering()">Query /v1/metering &amp; /v1/metering/records</button>
-      </div>
-      <pre id="metering-out">{}</pre>
-    </div>
-  </section>
-
-  <section id="tab-openapi" style="display:none">
-    <div class="split">
-      <div>
-        <div class="row"><input id="ep-filter" placeholder="Filter paths..." style="width:100%" oninput="renderEndpoints()" /></div>
-        <div class="list-scroll" id="ep-list"></div>
-      </div>
-      <div class="card">
-        <div class="row">
-          <select id="req-method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
-          <input id="req-path" value="/v1/version" style="flex:1;font-family:var(--mono)" />
-          <button class="primary" onclick="sendReq()">Send</button>
+    <div class="card mb-16">
+      <div class="row between mb-12">
+        <div>
+          <strong data-i18n="met.title">Physical Usage Summary &amp; Outbox Records</strong>
+          <div class="muted" style="font-size:12px" data-i18n="met.sub">Exact-decimal physical usage totals (/v1/metering) and cursor-paginated outbox records (/v1/metering/records). Pricing-free.</div>
         </div>
-        <div class="muted" id="ep-desc" style="margin-bottom:8px"></div>
-        <textarea id="req-body" rows="6" style="width:100%" placeholder='{"key":"value"}'></textarea>
-        <div class="row" style="margin-top:8px"><span class="badge" id="resp-status">ready</span></div>
-        <pre id="resp-body">{}</pre>
+        <div class="row" style="gap:5px">
+          <button class="xs ghost" onclick="setMeterRange(24)">24h</button>
+          <button class="xs ghost" onclick="setMeterRange(24*7)">7d</button>
+          <button class="xs ghost" onclick="setMeterRange(24*30)">30d</button>
+          <button class="xs ghost" onclick="setMeterRange(0)" data-i18n="btn.clear">Clear</button>
+        </div>
+      </div>
+      <div class="row">
+        <input id="met-ws" placeholder="workspace (optional for admin)" style="width:170px" />
+        <input id="met-metric" placeholder="metric (e.g. gpu-hour)" style="width:165px" />
+        <input id="met-from" placeholder="from (RFC3339)" style="width:205px;font-family:var(--font-mono)" />
+        <input id="met-to" placeholder="to (RFC3339)" style="width:205px;font-family:var(--font-mono)" />
+        <select id="met-size" style="width:110px">
+          <option value="25">25 / page</option>
+          <option value="100" selected>100 / page</option>
+          <option value="500">500 / page</option>
+        </select>
+        <button class="primary" onclick="loadMetering('')" data-i18n="btn.query">Query</button>
       </div>
     </div>
+    <div class="grid" id="met-summary-cards"></div>
+    <div class="card mb-16" id="met-spec-card" style="display:none">
+      <div class="card-title" data-i18n="met.bySpec">Usage by InstanceType &amp; ResourcePool</div>
+      <div style="overflow-x:auto" id="met-spec-wrap"></div>
+    </div>
+    <div class="card mb-16">
+      <div class="row between mb-12">
+        <strong data-i18n="met.recordsTitle">Outbox Records</strong>
+        <div class="row">
+          <span class="pill" id="met-page-info">0 records</span>
+          <button class="sm" id="met-next-btn" onclick="loadMeteringNext()" style="display:none" data-i18n="met.nextPage">Next Page</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto" id="met-records-wrap">
+        <div class="muted" data-i18n="met.clickQuery">Click Query to load metering usage and records.</div>
+      </div>
+    </div>
+    <details class="card">
+      <summary data-i18n="met.rawJson">Raw JSON Response</summary>
+      <pre id="metering-out" class="mt-12">{}</pre>
+    </details>
   </section>
 
+  <!-- Tab 5: Apply Manifest -->
   <section id="tab-apply" style="display:none">
     <div class="card">
-      <div class="row">
-        <strong>POST /v1/apply (Server-Side Apply)</strong>
-        <button class="primary" onclick="applyManifest()">Apply</button>
+      <div class="row between mb-12">
+        <div>
+          <strong>POST /v1/apply (Server-Side Apply)</strong>
+          <div class="muted" style="font-size:12px" data-i18n="app.sub">Strips status &amp; server metadata fields, then applies YAML/JSON under your impersonated identity.</div>
+        </div>
+        <div class="row">
+          <select id="apply-tpl" onchange="pickApplyTemplate()" style="min-width:220px"></select>
+          <input id="apply-idem" placeholder="Idempotency-Key (optional)" style="width:210px;font-family:var(--font-mono)" />
+          <button class="sm" type="button" onclick="genApplyIdem()" title="Generate UUID">UUID</button>
+          <button class="primary" onclick="applyManifest()" data-i18n="app.submit">Apply Manifest</button>
+        </div>
       </div>
-      <textarea id="apply-body" rows="12" style="width:100%">apiVersion: workspace.scclabs.dev/v1alpha1
+      <div class="callout mb-12" data-i18n="app.hint">
+        Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted. Cluster-scoped kinds (Workspace, InstanceType, ResourcePool, ClusterImage, SharedVolume, Gateways) and Queue require Platform Admin.
+      </div>
+      <textarea id="apply-body" rows="14" style="width:100%" onkeydown="handleYamlTab(event)">apiVersion: workspace.scclabs.dev/v1alpha1
 kind: ResourcePool
 metadata:
   name: dedicated-demo
@@ -131,152 +842,1702 @@ spec:
   autoAllocate:
     instanceType: gpu-h800-8x
     nodeCount: 1</textarea>
-      <pre id="apply-out" style="margin-top:10px">{}</pre>
+      <div class="row between mt-12 mb-8">
+        <span class="pill" id="apply-status">ready</span>
+      </div>
+      <pre id="apply-out">{}</pre>
     </div>
   </section>
+
+  <!-- Tab 6: Help & Guide -->
+  <section id="tab-guide" style="display:none">
+    <div id="guide-content"></div>
+  </section>
 </main>
+
+<!-- Auth Modal -->
+<div class="modal-backdrop" id="auth-modal" onclick="if(event.target===this)closeAuthModal()">
+  <div class="modal-card">
+    <div class="row between mb-12">
+      <strong style="font-size:15px" data-i18n="auth.title">Authentication &amp; Identity</strong>
+      <button class="sm" type="button" onclick="closeAuthModal()">✕</button>
+    </div>
+
+    <div class="card mb-12" style="background:var(--bg-subtle)">
+      <div class="card-title" data-i18n="auth.current">Current Session (/v1/whoami)</div>
+      <div id="auth-whoami-box" class="muted">Checking...</div>
+    </div>
+
+    <div class="card mb-12" style="background:var(--bg-subtle)">
+      <div class="card-title" data-i18n="auth.bearerTitle">Bearer API Key / Session / STS JWT</div>
+      <div class="row mb-8">
+        <input id="token" type="password" placeholder="kp_sk_... or kp_sess_... or eyJ..." style="flex:1;font-family:var(--font-mono)" />
+        <button class="sm" type="button" onclick="toggleTokenVis()" id="token-vis-btn">Show</button>
+      </div>
+      <div class="row">
+        <button class="primary" type="button" onclick="saveAuth(); refreshCurrent(); closeAuthModal()" data-i18n="auth.saveConnect">Save &amp; Connect</button>
+        <button class="sm" type="button" onclick="logoutSession()" data-i18n="auth.logout">Clear / Logout</button>
+      </div>
+    </div>
+
+    <div class="card mb-12" id="auth-pw-card" style="background:var(--bg-subtle)">
+      <div class="card-title" data-i18n="auth.pwTitle">Password Login (POST /v1/auth/login)</div>
+      <div id="auth-pw-disabled" class="muted" style="display:none;font-size:12px" data-i18n="auth.pwDisabled">Password login is not enabled on this server (--accounts-file not configured).</div>
+      <div id="auth-pw-form">
+        <div class="row mb-8">
+          <input id="login-user" placeholder="alice@acme" style="flex:1" />
+          <input id="login-pass" type="password" placeholder="password" style="flex:1" />
+        </div>
+        <div class="row between">
+          <button class="primary sm" type="button" onclick="doPasswordLogin()" data-i18n="auth.signIn">Sign In</button>
+          <span id="login-msg" class="muted" style="font-size:12px"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="auth-oidc-card" style="background:var(--bg-subtle);display:none">
+      <div class="card-title">OIDC Single Sign-On (PKCE)</div>
+      <a href="/v1/auth/oidc/start" style="text-decoration:none">
+        <button class="primary sm" type="button" data-i18n="auth.oidcBtn">Sign in with OIDC Provider</button>
+      </a>
+    </div>
+  </div>
+</div>
+
 <script>
 const store = {
-  get token() { return sessionStorage.getItem('kp_token') || ''; },
-  set token(v) { sessionStorage.setItem('kp_token', v); },
-  get ws() { return sessionStorage.getItem('kp_ws') || ''; },
-  set ws(v) { sessionStorage.setItem('kp_ws', v); }
+  get token() { try { return sessionStorage.getItem('kp_token') || ''; } catch { return ''; } },
+  set token(v) { try { sessionStorage.setItem('kp_token', v); } catch {} },
+  get ws() { try { return sessionStorage.getItem('kp_ws') || ''; } catch { return ''; } },
+  set ws(v) { try { sessionStorage.setItem('kp_ws', v); } catch {} },
+  get theme() { try { return localStorage.getItem('kp_theme') || 'dark'; } catch { return 'dark'; } },
+  set theme(v) { try { localStorage.setItem('kp_theme', v); } catch {} },
+  get lang() {
+    try {
+      const saved = localStorage.getItem('kp_lang');
+      if (saved === 'en' || saved === 'zh') return saved;
+    } catch {}
+    return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  },
+  set lang(v) { try { localStorage.setItem('kp_lang', v); } catch {} }
 };
-document.getElementById('token').value = store.token;
-document.getElementById('ws').value = store.ws;
-let endpoints = [];
+
+const I18N = {
+  en: {
+    'hdr.ws': 'WS',
+    'btn.refresh': 'Refresh',
+    'btn.query': 'Query',
+    'btn.clear': 'Clear',
+    'ov.invTitle': 'ResourcePools & Startable Inventory',
+    'ov.invSub': 'Real discrete startable instance slots from the SharedInformer inventory cache (GET /v1/inventory).',
+    'ov.colPool': 'Pool', 'ov.colFlavor': 'Flavor', 'ov.colGpus': 'GPUs', 'ov.colType': 'GPU Type', 'ov.colFree': 'Free GPU', 'ov.colStartable': 'Startable',
+    'oa.expand': 'Expand', 'oa.collapse': 'Collapse',
+    'oa.selectPrompt': 'Select an endpoint from the categorized tree on the left to inspect its schema, parameters, snippets, and execute live requests.',
+    'res.title': 'Browse Cluster Resources & CRD Schemas',
+    'res.modeLive': 'Live Objects', 'res.modeSchema': 'CRD Schema',
+    'met.title': 'Physical Usage Summary & Outbox Records',
+    'met.sub': 'Exact-decimal physical usage totals (/v1/metering) and cursor-paginated outbox records (/v1/metering/records). Pricing-free.',
+    'met.bySpec': 'Usage by InstanceType & ResourcePool',
+    'met.recordsTitle': 'Outbox Records',
+    'met.nextPage': 'Next Page',
+    'met.clickQuery': 'Click Query to load metering usage and records.',
+    'met.rawJson': 'Raw JSON Response',
+    'app.sub': 'Strips status & server metadata fields, then applies YAML/JSON under your impersonated identity.',
+    'app.hint': 'Namespaced resources automatically bind to the active header workspace if metadata.namespace is omitted. Cluster-scoped kinds (Workspace, InstanceType, ResourcePool, ClusterImage, SharedVolume, Gateways) and Queue require Platform Admin.',
+    'app.submit': 'Apply Manifest',
+    'auth.title': 'Authentication & Identity',
+    'auth.current': 'Current Session (/v1/whoami)',
+    'auth.bearerTitle': 'Bearer API Key / Session / STS JWT',
+    'auth.saveConnect': 'Save & Connect',
+    'auth.logout': 'Clear / Logout',
+    'auth.pwTitle': 'Password Login (POST /v1/auth/login)',
+    'auth.pwDisabled': 'Password login is not enabled on this server (--accounts-file not configured).',
+    'auth.signIn': 'Sign In',
+    'auth.oidcBtn': 'Sign in with OIDC Provider'
+  },
+  zh: {
+    'hdr.ws': '工作空间',
+    'btn.refresh': '刷新',
+    'btn.query': '查询',
+    'btn.clear': '清空',
+    'ov.invTitle': '资源池与实时可启动库存 (ResourcePools & Inventory)',
+    'ov.invSub': '来自 SharedInformer 内存缓存的离散可启动实例槽位（GET /v1/inventory）。',
+    'ov.colPool': '资源池', 'ov.colFlavor': '实例规格', 'ov.colGpus': '总 GPU', 'ov.colType': 'GPU 型号', 'ov.colFree': '空闲 GPU', 'ov.colStartable': '可启动槽位',
+    'oa.expand': '全部展开', 'oa.collapse': '全部折叠',
+    'oa.selectPrompt': '从左侧分类目录中选择任意 API 接口，即可查看参数/字段模型、生成 curl 与 kpctl 示例并发起实时调试请求。',
+    'res.title': '集群资源浏览与 CRD 模型参考',
+    'res.modeLive': '实时对象', 'res.modeSchema': 'CRD 字段模型',
+    'met.title': '物理用量汇总与 Outbox 明细记录',
+    'met.sub': '基于高精度十进制聚合的纯物理用量（/v1/metering）与游标分页原始记录（/v1/metering/records），无计费字段。',
+    'met.bySpec': '按实例规格与资源池汇总',
+    'met.recordsTitle': 'Outbox 原始记录',
+    'met.nextPage': '下一页',
+    'met.clickQuery': '点击「查询」加载物理用量与 Outbox 明细。',
+    'met.rawJson': '原始 JSON 响应',
+    'app.sub': '自动剥离 status 与服务端元数据字段，并以调用方 RBAC 模拟身份执行 Server-Side Apply。',
+    'app.hint': '若未填写 metadata.namespace，命名空间级资源会自动绑定到当前顶部选择的 Workspace。集群级资源（Workspace、InstanceType、ResourcePool、ClusterImage、SharedVolume、Gateways）及 Queue 需要平台管理员权限。',
+    'app.submit': '提交 Apply',
+    'auth.title': '认证凭证与当前身份',
+    'auth.current': '当前会话身份 (/v1/whoami)',
+    'auth.bearerTitle': 'Bearer API Key / 会话令牌 / STS JWT',
+    'auth.saveConnect': '保存并连接',
+    'auth.logout': '清除 / 登出',
+    'auth.pwTitle': '账号密码登录 (POST /v1/auth/login)',
+    'auth.pwDisabled': '当前服务端未启用密码登录（未配置 --accounts-file）。',
+    'auth.signIn': '登录获取令牌',
+    'auth.oidcBtn': '使用 OIDC 单点登录'
+  }
+};
+
+const state = {
+  lang: store.lang,
+  theme: store.theme,
+  openapi: null,
+  endpoints: [],
+  epById: new Map(),
+  groups: [],
+  tagMeta: {},
+  kinds: [],
+  inventoryRows: [],
+  whoami: null,
+  authMethods: { password: false, oidc: false },
+  prefix: '/v1',
+  methodFilter: 'ALL',
+  collapsedGroups: new Set(),
+  collapsedTags: new Set(),
+  selectedEpId: null,
+  detailTab: 'try',
+  epResponses: new Map(),
+  maskTokenInCurl: true,
+  resourceMode: 'live',
+  meteringNextToken: ''
+};
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+
+function tr(en, zh) { return state.lang === 'zh' ? zh : en; }
+
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme;
+  document.getElementById('theme-btn').textContent = state.theme === 'dark' ? (state.lang === 'zh' ? '浅色' : 'Light') : (state.lang === 'zh' ? '深色' : 'Dark');
+}
+function toggleTheme() {
+  state.theme = state.theme === 'dark' ? 'light' : 'dark';
+  store.theme = state.theme;
+  applyTheme();
+}
+
+function applyLang() {
+  const dict = I18N[state.lang] || I18N.en;
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    if (dict[k]) el.textContent = dict[k];
+  });
+  document.getElementById('lang-btn').textContent = state.lang === 'zh' ? 'EN' : '中文';
+  applyTheme();
+  renderGuide();
+  if (state.selectedEpId) renderEndpointDetail();
+}
+function toggleLang() {
+  state.lang = state.lang === 'zh' ? 'en' : 'zh';
+  store.lang = state.lang;
+  applyLang();
+}
+
+function captureOIDCTokenFromHash() {
+  const h = location.hash || '';
+  const qIdx = h.indexOf('token=');
+  if (qIdx >= 0 && h.includes('/settings')) {
+    const params = new URLSearchParams(h.slice(h.indexOf('?') + 1));
+    const tok = params.get('token');
+    if (tok) {
+      store.token = tok;
+      history.replaceState(null, '', location.pathname + '#overview');
+    }
+  }
+}
+
+function uuid4() {
+  if (crypto && crypto.randomUUID) return crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = (Math.random() * 16) | 0;
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+function highlightJSON(val) {
+  const raw = typeof val === 'string' ? val : JSON.stringify(val, null, 2);
+  return esc(raw).replace(/(&quot;(?:\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\&]|&(?!quot;))*&quot;(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, (m, _g1, isKey) => {
+    let cls = 'j-num';
+    if (m.startsWith('&quot;')) cls = isKey ? 'j-key' : 'j-str';
+    else if (m === 'true' || m === 'false') cls = 'j-bool';
+    else if (m === 'null') cls = 'j-null';
+    return `<span class="${cls}">${m}</span>`;
+  });
+}
+
+function toYAML(val, indent = 0) {
+  const pad = '  '.repeat(indent);
+  if (val === null || val === undefined) return 'null';
+  if (typeof val === 'boolean' || typeof val === 'number') return String(val);
+  if (typeof val === 'string') {
+    if (val === '' || /[:#\n\[\]{}&*!|>'"%@`]/.test(val) || /^\s|\s$/.test(val) || /^(true|false|null|\d+)$/i.test(val)) {
+      return JSON.stringify(val);
+    }
+    return val;
+  }
+  if (Array.isArray(val)) {
+    if (!val.length) return '[]';
+    return val.map(item => {
+      if (item && typeof item === 'object') {
+        const inner = toYAML(item, indent + 1);
+        return pad + '- ' + inner.trimStart();
+      }
+      return pad + '- ' + toYAML(item, 0);
+    }).join('\n');
+  }
+  const entries = Object.entries(val);
+  if (!entries.length) return '{}';
+  return entries.map(([k, v]) => {
+    if (v && typeof v === 'object' && (!Array.isArray(v) ? Object.keys(v).length > 0 : v.length > 0)) {
+      return `${pad}${k}:\n${toYAML(v, indent + 1)}`;
+    }
+    return `${pad}${k}: ${toYAML(v, 0)}`;
+  }).join('\n');
+}
 
 function saveAuth() {
   store.token = document.getElementById('token').value.trim();
   store.ws = document.getElementById('ws').value.trim();
 }
 
+function handleWorkspaceChange() {
+  store.ws = document.getElementById('ws').value.trim();
+  const metWs = document.getElementById('met-ws');
+  if (metWs && !metWs.value.trim()) metWs.placeholder = store.ws || 'workspace (optional)';
+  loadOverview();
+  if (state.selectedEpId) renderEndpointDetail();
+}
+
 async function api(path, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
   if (store.token) headers['Authorization'] = 'Bearer ' + store.token;
-  if (store.ws) headers['X-Kubeport-Workspace'] = store.ws;
+  if (store.ws && !headers['X-Kubeport-Workspace']) headers['X-Kubeport-Workspace'] = store.ws;
   if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const t0 = performance.now();
   const r = await fetch(path, Object.assign({}, opts, { headers }));
+  const ms = Math.round(performance.now() - t0);
   const text = await r.text();
   let data = text;
   try { data = JSON.parse(text); } catch {}
-  return { status: r.status, ok: r.ok, data };
+  return { status: r.status, statusText: r.statusText, ok: r.ok, data, raw: text, ms, headers: r.headers };
 }
 
-function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = tr('Copied!', '已复制');
+      setTimeout(() => { btn.textContent = prev; }, 1200);
+    }
+  } catch {}
+}
+
+/* Auth Modal & Whoami */
+function openAuthModal() {
+  document.getElementById('auth-modal').classList.add('open');
+  renderAuthModal();
+}
+function closeAuthModal() {
+  document.getElementById('auth-modal').classList.remove('open');
+}
+function toggleTokenVis() {
+  const el = document.getElementById('token');
+  const btn = document.getElementById('token-vis-btn');
+  el.type = el.type === 'password' ? 'text' : 'password';
+  btn.textContent = el.type === 'password' ? 'Show' : 'Hide';
+}
+
+function renderAuthModal() {
+  const box = document.getElementById('auth-whoami-box');
+  if (state.whoami) {
+    const w = state.whoami;
+    const roles = Object.entries(w.workspaceRoles || {}).map(([k, v]) => `<span class="pill">${esc(k)}: ${esc(v)}</span>`).join(' ');
+    box.innerHTML =
+      `<div class="row mb-8"><span class="pill ok">${esc(w.principal || w.user || 'authenticated')}</span>` +
+      (w.platformAdmin ? `<span class="pill purple">platformAdmin</span>` : '') +
+      (w.keyID ? `<span class="pill">keyID: ${esc(w.keyID)}</span>` : '') + `</div>` +
+      `<div style="font-size:12px" class="soft"><b>Groups:</b> ${esc((w.groups || []).join(', ') || '-')}</div>` +
+      `<div style="font-size:12px" class="soft mt-8"><b>Workspaces:</b> ${esc((w.workspaces || []).join(', ') || (w.platformAdmin ? 'All (admin)' : 'None'))}</div>` +
+      (roles ? `<div class="row mt-8">${roles}</div>` : '');
+  } else {
+    box.innerHTML = `<span class="pill warn">${tr('Not authenticated (401) — enter an API key or sign in below.', '未认证 (401) — 请在下方粘贴 API Key 或登录。')}</span>`;
+  }
+  const pwOn = !!state.authMethods.password;
+  document.getElementById('auth-pw-disabled').style.display = pwOn ? 'none' : '';
+  document.getElementById('auth-pw-form').style.display = pwOn ? '' : 'none';
+  document.getElementById('auth-oidc-card').style.display = state.authMethods.oidc ? '' : 'none';
+}
+
+async function doPasswordLogin() {
+  const user = document.getElementById('login-user').value.trim();
+  const password = document.getElementById('login-pass').value;
+  const msg = document.getElementById('login-msg');
+  msg.textContent = tr('Signing in...', '正在登录...');
+  const res = await api('/v1/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ user, password })
+  });
+  if (res.ok && res.data && res.data.token) {
+    store.token = res.data.token;
+    document.getElementById('token').value = res.data.token;
+    document.getElementById('login-pass').value = '';
+    msg.textContent = tr('Signed in as ', '已登录: ') + (res.data.principal || user);
+    await refreshCurrent();
+    renderAuthModal();
+  } else {
+    msg.textContent = (res.data && res.data.message) ? res.data.message : ('HTTP ' + res.status);
+  }
+}
+
+async function logoutSession() {
+  if (store.token) {
+    await api('/v1/auth/logout', { method: 'POST' });
+  }
+  store.token = '';
+  document.getElementById('token').value = '';
+  await refreshCurrent();
+  renderAuthModal();
+}
 
 async function loadWhoami() {
-  const [ver, who] = await Promise.all([api('/v1/version'), api('/v1/whoami')]);
+  const [ver, who, methods] = await Promise.all([
+    api('/v1/version'),
+    api('/v1/whoami'),
+    api('/v1/auth/methods')
+  ]);
   if (ver.ok && ver.data) {
-    document.getElementById('cluster-badge').textContent = (ver.data.brand || 'kubeport') + ' · ' + (ver.data.version || 'dev');
+    document.getElementById('cluster-badge').textContent = (ver.data.brand || 'kubeport') + ' · ' + (ver.data.cluster || 'local') + ' · ' + (ver.data.version || 'dev');
   }
-  const el = document.getElementById('who-badge');
+  if (methods.ok && methods.data) {
+    state.authMethods = methods.data;
+  }
+  const badge = document.getElementById('who-badge');
+  const dot = document.getElementById('auth-dot');
+  const dl = document.getElementById('ws-datalist');
   if (who.ok && who.data) {
-    el.textContent = (who.data.principal || who.data.user || 'authenticated') + (who.data.platformAdmin ? ' [admin]' : '');
+    state.whoami = who.data;
+    badge.textContent = (who.data.principal || who.data.user || 'authenticated') + (who.data.platformAdmin ? ' [admin]' : '');
+    dot.style.color = 'var(--ok)';
+    const wss = who.data.workspaces || [];
+    dl.innerHTML = wss.map(w => `<option value="${esc(w)}"></option>`).join('');
+    if (!store.ws && wss.length === 1) {
+      store.ws = wss[0];
+      document.getElementById('ws').value = wss[0];
+    }
   } else {
-    el.textContent = who.status === 401 ? 'auth required' : 'anonymous';
+    state.whoami = null;
+    badge.textContent = who.status === 401 ? tr('auth required (click to sign in)', '需要认证（点击登录）') : 'anonymous';
+    dot.style.color = 'var(--warn)';
   }
 }
 
+/* Overview & Inventory */
 async function loadOverview() {
   const [ov, inv] = await Promise.all([api('/v1/overview'), api('/v1/inventory')]);
+  const hint = document.getElementById('overview-auth-hint');
+  if (ov.status === 401 || inv.status === 401) {
+    hint.style.display = '';
+    hint.innerHTML = `<div class="row between"><span>${tr('Cluster overview and inventory require authentication. Click "Auth" in the top bar or configure --allow-anonymous for local dev.', '查看集群概览与库存需要认证。请点击右上角登录按钮输入凭证，或在本地开发时开启 --allow-anonymous。')}</span><button class="sm primary" onclick="openAuthModal()">${tr('Sign In / API Key', '登录 / 输入凭证')}</button></div>`;
+  } else {
+    hint.style.display = 'none';
+  }
+
+  state.inventoryRows = (inv.ok && inv.data && Array.isArray(inv.data.availability)) ? inv.data.availability : [];
+  const totalFreeGPU = state.inventoryRows.reduce((s, r) => s + (r.freeGPU || 0), 0);
+  const totalStartable = state.inventoryRows.reduce((s, r) => s + (r.startable || 0), 0);
+
   const cards = document.getElementById('overview-cards');
   if (ov.ok && ov.data && ov.data.cluster) {
-    const c = ov.data.cluster, p = ov.data.pods || {};
+    const c = ov.data.cluster, p = ov.data.pods;
     cards.innerHTML =
-      `<div class="card"><h3>Cluster</h3><div class="stat">${esc(c.name)}</div><div class="muted">${esc(c.displayName || '')} · ${esc(c.kubernetesVersion || '')}</div></div>` +
-      `<div class="card"><h3>Phase</h3><div class="stat">${esc(c.phase)}</div><div class="muted">region: ${esc(c.region || 'local')}</div></div>` +
-      `<div class="card"><h3>Pods</h3><div class="stat">${esc(p.running || 0)} / ${esc(p.total || 0)}</div><div class="muted">running / total</div></div>`;
+      `<div class="card"><div class="card-title">${tr('Cluster', '集群')}</div><div class="stat">${esc(c.name)}</div><div class="muted">${esc(c.displayName || c.name)} · ${esc(c.kubernetesVersion || 'k8s')}</div></div>` +
+      `<div class="card"><div class="card-title">${tr('Phase & Region', '状态与区域')}</div><div class="stat" style="color:${c.ready ? 'var(--ok)' : 'var(--warn)'}">${esc(c.phase)}</div><div class="muted">region: ${esc(c.region || 'local')}</div></div>` +
+      `<div class="card"><div class="card-title">${tr('Running Pods', '运行中 Pod')}</div><div class="stat">${p ? `${esc(p.running || 0)} / ${esc(p.total || 0)}` : '—'}</div><div class="muted">${p ? tr('running / total', '运行中 / 总数') : tr('Select a workspace to view pods', '选择 Workspace 查看 Pod 数')}</div></div>` +
+      `<div class="card"><div class="card-title">${tr('Free GPU / Startable', '空闲 GPU / 可启动槽位')}</div><div class="stat">${esc(totalFreeGPU)} <span class="muted" style="font-size:15px">/ ${esc(totalStartable)}</span></div><div class="muted">${inv.ok && inv.data ? (inv.data.synced ? tr('inventory cache synced', '库存缓存已同步') : tr('inventory syncing...', '库存缓存同步中...')) : 'HTTP ' + inv.status}</div></div>`;
   } else {
-    cards.innerHTML = `<div class="card"><h3>Overview</h3><pre>${esc(JSON.stringify(ov.data, null, 2))}</pre></div>`;
+    cards.innerHTML = `<div class="card"><div class="card-title">${tr('Overview', '集群概览')}</div><pre>${highlightJSON(ov.data)}</pre></div>`;
   }
+  renderInventory(inv);
+}
+
+function renderInventory(invRes) {
+  const q = (document.getElementById('inv-filter').value || '').trim().toLowerCase();
   const tbody = document.getElementById('inv-body');
-  const rows = (inv.ok && inv.data && inv.data.availability) ? inv.data.availability : [];
-  tbody.innerHTML = rows.length ? rows.map(r =>
-    `<tr><td>${esc(r.pool)}</td><td><code>${esc(r.flavor)}</code></td><td>${esc(r.gpus || 0)}</td><td>${esc(r.gpuType || '-')}</td><td>${esc(r.freeGPU || 0)}</td><td>${esc(r.startable || 0)}</td></tr>`
-  ).join('') : `<tr><td colspan="6" class="muted">${inv.ok ? 'No pools observed yet' : 'Connect to view inventory (HTTP ' + inv.status + ')'}</td></tr>`;
-}
-
-async function loadKinds() {
-  const res = await api('/v1/kinds');
-  const sel = document.getElementById('kind-select');
-  if (res.ok && res.data && res.data.items) {
-    sel.innerHTML = res.data.items.map(k => `<option value="${esc(k.plural)}|${k.namespaced ? '1':'0'}">${esc(k.kind)} (${esc(k.plural)})</option>`).join('');
+  const rows = state.inventoryRows.filter(r =>
+    !q || (r.pool || '').toLowerCase().includes(q) || (r.flavor || '').toLowerCase().includes(q) || (r.gpuType || '').toLowerCase().includes(q)
+  );
+  if (rows.length) {
+    tbody.innerHTML = rows.map(r => {
+      const total = r.gpus || 0;
+      const free = r.freeGPU || 0;
+      const pct = total > 0 ? Math.min(100, Math.round((free / total) * 100)) : 0;
+      return `<tr>
+        <td><b>${esc(r.pool)}</b></td>
+        <td><code class="inline">${esc(r.flavor)}</code></td>
+        <td>${esc(total)}</td>
+        <td>${esc(r.gpuType || '-')}</td>
+        <td><span class="row" style="gap:8px"><span style="font-family:var(--font-mono);min-width:24px">${esc(free)}</span><span class="bar-track"><span class="bar-fill" style="width:${pct}%"></span></span></span></td>
+        <td><span class="pill ${r.startable > 0 ? 'ok' : ''}">${esc(r.startable || 0)}</span></td>
+      </tr>`;
+    }).join('');
+  } else {
+    const msg = state.inventoryRows.length ? tr('No matching pools.', '无匹配的资源池或规格。')
+      : (invRes && !invRes.ok ? tr('Connect / sign in to view cluster inventory (HTTP ', '请先认证后查看库存 (HTTP ') + invRes.status + ')' : tr('No pools observed in cluster yet.', '集群中暂无 ResourcePool。'));
+    tbody.innerHTML = `<tr><td colspan="6" class="muted">${esc(msg)}</td></tr>`;
   }
 }
 
-async function fetchKind() {
-  const [plural, ns] = document.getElementById('kind-select').value.split('|');
-  const name = document.getElementById('kind-name').value.trim();
-  const ws = store.ws;
-  let path = (ns === '1' && ws) ? `/v1/workspaces/${encodeURIComponent(ws)}/${plural}` : `/v1/${plural}`;
-  if (name) path += '/' + encodeURIComponent(name);
-  const res = await api(path);
-  document.getElementById('kind-out').textContent = JSON.stringify(res, null, 2);
-}
-
-async function loadMetering() {
-  const wsQ = store.ws ? `?workspace=${encodeURIComponent(store.ws)}` : '';
-  const [sum, rec] = await Promise.all([api('/v1/metering' + wsQ), api('/v1/metering/records' + wsQ)]);
-  document.getElementById('metering-out').textContent = JSON.stringify({ summary: sum.data, records: rec.data }, null, 2);
-}
-
+/* OpenAPI Parsing, Categorized Tree & Interactive Try-It-Out */
 async function loadOpenAPI() {
   const res = await api('/v1/openapi.json');
-  endpoints = [];
-  if (res.ok && res.data && res.data.paths) {
-    for (const [p, ops] of Object.entries(res.data.paths)) {
-      for (const [m, op] of Object.entries(ops)) {
-        if (!['get','post','put','patch','delete'].includes(m)) continue;
-        endpoints.push({ method: m.toUpperCase(), path: p, summary: op.summary || '', description: op.description || '' });
-      }
+  if (!res.ok || !res.data || !res.data.paths) return;
+  state.openapi = res.data;
+  state.endpoints = [];
+  state.epById.clear();
+  state.tagMeta = {};
+
+  for (const t of (res.data.tags || [])) {
+    state.tagMeta[t.name] = t;
+  }
+
+  const tagToGroup = {};
+  state.groups = (res.data['x-tagGroups'] || []).map(g => {
+    for (const tn of (g.tags || [])) tagToGroup[tn] = g.name;
+    return g;
+  });
+
+  const verbs = ['get', 'post', 'put', 'patch', 'delete'];
+  for (const [p, ops] of Object.entries(res.data.paths)) {
+    for (const m of verbs) {
+      const op = ops[m];
+      if (!op) continue;
+      const method = m.toUpperCase();
+      const tag = (op.tags && op.tags[0]) || 'Other';
+      const groupName = tagToGroup[tag] || 'Other Resources';
+      const prefix = p.startsWith('/api/v1/') ? '/api/v1' : (p.startsWith('/v1/') ? '/v1' : '/');
+      const id = method + ' ' + p;
+      const ep = {
+        id, method, path: p, prefix, tag, groupName,
+        summary: op.summary || '',
+        description: op.description || '',
+        operationId: op.operationId || '',
+        parameters: op.parameters || [],
+        requestBody: op.requestBody || null,
+        responses: op.responses || {},
+        op
+      };
+      state.endpoints.push(ep);
+      state.epById.set(id, ep);
     }
+  }
+
+  // Ensure any ungrouped tags still appear.
+  const knownGroupNames = new Set(state.groups.map(g => g.name));
+  const extraTags = new Set();
+  for (const ep of state.endpoints) {
+    if (!knownGroupNames.has(ep.groupName)) extraTags.add(ep.tag);
+  }
+  if (extraTags.size) {
+    state.groups.push({ name: 'Other Resources', description: 'Additional endpoints', tags: Array.from(extraTags) });
+  }
+
+  populateApplyTemplates();
+  renderEndpoints();
+  restoreEndpointFromHash();
+}
+
+function setPrefixFilter(prefix, btn) {
+  state.prefix = prefix;
+  document.querySelectorAll('#prefix-seg button').forEach(b => b.classList.toggle('active', b === btn));
+  renderEndpoints();
+}
+
+function setMethodFilter(method) {
+  state.methodFilter = method;
+  renderEndpoints();
+}
+
+function toggleAllGroups(expand) {
+  if (expand) {
+    state.collapsedGroups.clear();
+    state.collapsedTags.clear();
+  } else {
+    state.groups.forEach(g => state.collapsedGroups.add(g.name));
   }
   renderEndpoints();
 }
 
+function matchesPrefix(ep) {
+  if (state.prefix === 'all') return true;
+  if (state.prefix === '/v1') return ep.prefix === '/v1' || ep.prefix === '/';
+  return ep.prefix === state.prefix;
+}
+
 function renderEndpoints() {
-  const q = document.getElementById('ep-filter').value.trim().toLowerCase();
-  const list = document.getElementById('ep-list');
-  const filtered = endpoints.filter(e => !q || e.path.toLowerCase().includes(q) || e.summary.toLowerCase().includes(q));
-  list.innerHTML = filtered.slice(0, 200).map((e, i) =>
-    `<div class="ep" onclick="pickEndpoint(${endpoints.indexOf(e)})"><span class="method ${e.method}">${e.method}</span><code>${esc(e.path)}</code><div class="muted" style="font-size:11px">${esc(e.summary)}</div></div>`
+  const q = (document.getElementById('ep-filter').value || '').trim().toLowerCase();
+  const baseFiltered = state.endpoints.filter(ep => {
+    if (!matchesPrefix(ep)) return false;
+    if (!q) return true;
+    const meta = state.tagMeta[ep.tag] || {};
+    const aliases = (meta['x-aliases'] || []).join(' ').toLowerCase();
+    return ep.path.toLowerCase().includes(q)
+      || ep.summary.toLowerCase().includes(q)
+      || ep.description.toLowerCase().includes(q)
+      || ep.tag.toLowerCase().includes(q)
+      || ep.groupName.toLowerCase().includes(q)
+      || aliases.includes(q);
+  });
+
+  // Render method chips with counts.
+  const counts = { ALL: baseFiltered.length, GET: 0, POST: 0, PUT: 0, DELETE: 0 };
+  baseFiltered.forEach(e => {
+    const m = e.method === 'PATCH' ? 'PUT' : e.method;
+    counts[m] = (counts[m] || 0) + 1;
+  });
+  document.getElementById('method-chips').innerHTML = ['ALL', 'GET', 'POST', 'PUT', 'DELETE'].map(m =>
+    `<button type="button" class="chip ${state.methodFilter === m ? 'active' : ''}" data-method="${m}">${m} <span class="muted">${counts[m] || 0}</span></button>`
   ).join('');
+
+  const visible = baseFiltered.filter(ep => {
+    if (state.methodFilter === 'ALL') return true;
+    if (state.methodFilter === 'PUT') return ep.method === 'PUT' || ep.method === 'PATCH';
+    return ep.method === state.methodFilter;
+  });
+
+  document.getElementById('ep-count').textContent = `${visible.length} / ${state.endpoints.length} ${tr('endpoints', '个接口')}`;
+
+  // Group visible endpoints into Group -> Tag -> Endpoints
+  const byTag = new Map();
+  visible.forEach(ep => {
+    if (!byTag.has(ep.tag)) byTag.set(ep.tag, []);
+    byTag.get(ep.tag).push(ep);
+  });
+
+  const orderWeight = ep => {
+    if (ep.path.endsWith(':{action}')) return 4;
+    if (ep.path.endsWith('/logs')) return 5;
+    if (ep.path.endsWith('/{name}')) return 3;
+    return ep.method === 'GET' ? 1 : 2;
+  };
+  for (const list of byTag.values()) {
+    list.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : orderWeight(a) - orderWeight(b) || a.path.localeCompare(b.path)));
+  }
+
+  const autoExpand = q.length > 0;
+  let html = '';
+  for (const grp of state.groups) {
+    const activeTags = (grp.tags || []).filter(t => byTag.has(t));
+    if (!activeTags.length) continue;
+    const grpTotal = activeTags.reduce((s, t) => s + byTag.get(t).length, 0);
+    const grpCollapsed = !autoExpand && state.collapsedGroups.has(grp.name);
+    html += `<div class="grp-head" data-toggle-group="${esc(grp.name)}">
+      <span>${grpCollapsed ? '▸' : '▾'} ${esc(grp.name)}</span>
+      <span class="scope-mini">${grpTotal}</span>
+    </div>`;
+    if (grpCollapsed) continue;
+
+    for (const tagName of activeTags) {
+      const eps = byTag.get(tagName);
+      const meta = state.tagMeta[tagName] || {};
+      const scope = meta['x-scope'] || '';
+      const shortScope = scope === 'Workspace-scoped' ? 'NS' : (scope === 'Cluster-scoped' ? 'Cluster' : scope);
+      const tagCollapsed = !autoExpand && state.collapsedTags.has(tagName);
+      html += `<div class="tag-head" data-toggle-tag="${esc(tagName)}">
+        <span>${tagCollapsed ? '▸' : '▾'} ${esc(tagName)}</span>
+        <span class="row" style="gap:5px">${shortScope ? `<span class="scope-mini">${esc(shortScope)}</span>` : ''}<span class="muted" style="font-size:11px">${eps.length}</span></span>
+      </div>`;
+      if (tagCollapsed) continue;
+
+      for (const ep of eps) {
+        const sel = state.selectedEpId === ep.id ? 'sel' : '';
+        const dispPath = ep.path.replace('/v1/workspaces/{workspace}/', '/v1/ws/{ws}/');
+        html += `<div class="ep-item ${sel}" data-ep-id="${esc(ep.id)}">
+          <div class="ep-item-top">
+            <span class="m-badge m-${ep.method}">${ep.method}</span>
+            <span class="ep-path" title="${esc(ep.path)}">${esc(dispPath)}</span>
+          </div>
+          <div class="ep-sum">${esc(ep.summary)}</div>
+        </div>`;
+      }
+    }
+  }
+
+  const tree = document.getElementById('ep-tree');
+  tree.innerHTML = html || `<div class="muted" style="padding:16px">${tr('No endpoints match current filter.', '没有匹配的接口。')}</div>`;
+
+  if (!state.selectedEpId && visible.length) {
+    selectEndpoint(visible[0].id, false);
+  }
 }
 
-function pickEndpoint(i) {
-  const e = endpoints[i]; if (!e) return;
-  document.getElementById('req-method').value = e.method;
-  document.getElementById('req-path').value = e.path.replace('{workspace}', store.ws || 'default');
-  document.getElementById('ep-desc').textContent = e.summary + (e.description ? ' — ' + e.description : '');
+document.getElementById('method-chips').addEventListener('click', e => {
+  const btn = e.target.closest('[data-method]');
+  if (btn) setMethodFilter(btn.getAttribute('data-method'));
+});
+
+document.getElementById('ep-tree').addEventListener('click', e => {
+  const grp = e.target.closest('[data-toggle-group]');
+  if (grp) {
+    const name = grp.getAttribute('data-toggle-group');
+    if (state.collapsedGroups.has(name)) state.collapsedGroups.delete(name);
+    else state.collapsedGroups.add(name);
+    renderEndpoints();
+    return;
+  }
+  const tag = e.target.closest('[data-toggle-tag]');
+  if (tag) {
+    const name = tag.getAttribute('data-toggle-tag');
+    if (state.collapsedTags.has(name)) state.collapsedTags.delete(name);
+    else state.collapsedTags.add(name);
+    renderEndpoints();
+    return;
+  }
+  const epEl = e.target.closest('[data-ep-id]');
+  if (epEl) {
+    selectEndpoint(epEl.getAttribute('data-ep-id'), true);
+  }
+});
+
+function selectEndpoint(id, updateHash = true) {
+  const ep = state.epById.get(id);
+  if (!ep) return;
+  state.selectedEpId = id;
+  if (updateHash) {
+    location.hash = `#openapi/${ep.method}/${encodeURIComponent(ep.path)}`;
+  }
+  renderEndpoints();
+  renderEndpointDetail();
 }
 
-async function sendReq() {
-  const method = document.getElementById('req-method').value;
-  const path = document.getElementById('req-path').value.trim();
-  const body = document.getElementById('req-body').value.trim();
-  const opts = { method };
-  if (body && !['GET','HEAD'].includes(method)) opts.body = body;
-  const res = await api(path, opts);
-  document.getElementById('resp-status').textContent = 'HTTP ' + res.status;
-  document.getElementById('resp-body').textContent = typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
+function resolveRef(schema, seen = new Set()) {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (schema.$ref && state.openapi && state.openapi.components && state.openapi.components.schemas) {
+    const name = schema.$ref.replace('#/components/schemas/', '');
+    if (seen.has(name)) return { type: 'object', description: 'circular ref: ' + name };
+    const nextSeen = new Set(seen);
+    nextSeen.add(name);
+    const target = state.openapi.components.schemas[name];
+    if (target) return Object.assign({ _schemaName: name }, resolveRef(target, nextSeen));
+  }
+  return schema;
+}
+
+function exampleFromSchema(schema, seen = new Set()) {
+  if (!schema) return null;
+  const resolved = resolveRef(schema, seen);
+  if (resolved.example !== undefined) return resolved.example;
+  if (resolved.enum && resolved.enum.length) return resolved.enum[0];
+  if (resolved.type === 'array') {
+    const item = exampleFromSchema(resolved.items, seen);
+    return item !== null ? [item] : [];
+  }
+  if (resolved.type === 'object' || resolved.properties) {
+    const out = {};
+    for (const [k, v] of Object.entries(resolved.properties || {})) {
+      const ex = exampleFromSchema(v, seen);
+      if (ex !== null) out[k] = ex;
+    }
+    return out;
+  }
+  if (resolved.type === 'integer' || resolved.type === 'number') return 1;
+  if (resolved.type === 'boolean') return false;
+  if (resolved.type === 'string') return 'string';
+  return {};
+}
+
+function actionsForTag(tag) {
+  switch (tag) {
+    case 'DevBox': return ['stop', 'start', 'suspend', 'resume', 'resize', 'commitImage'];
+    case 'InferService': return ['scale', 'rollout', 'pause', 'unpause', 'stop', 'start'];
+    case 'SandboxClaim': return ['exec', 'release', 'download', 'upload'];
+    case 'TrainJob': case 'TrainJobGroup': case 'RLJob': return ['stop', 'start', 'suspend', 'resume'];
+    case 'Workspace': return ['suspend', 'resume'];
+    case 'SSHGateway': case 'HTTPGateway': case 'GatewayRoute': case 'SSHRoute': case 'NetworkAccessPolicy': return ['enable', 'disable'];
+    default: return ['stop', 'start'];
+  }
+}
+
+function isPublicEndpoint(path) {
+  return path === '/healthz' || path === '/readyz' || path.endsWith('/.well-known/jwks.json')
+    || path.endsWith('/version') || path.endsWith('/auth/methods')
+    || path.endsWith('/auth/login') || path.includes('/auth/oidc/');
+}
+
+function findTwinEndpoint(ep) {
+  if (ep.prefix === '/v1') {
+    const meta = state.tagMeta[ep.tag] || {};
+    const plural = meta['x-plural'];
+    if (plural && ep.path.includes('/workspaces/{workspace}/' + plural)) {
+      const twinPath = ep.path.replace('/v1/workspaces/{workspace}/' + plural, '/api/v1/' + plural);
+      return state.epById.get(ep.method + ' ' + twinPath) || null;
+    }
+    const twinPath = ep.path.replace(/^\/v1\//, '/api/v1/');
+    return state.epById.get(ep.method + ' ' + twinPath) || null;
+  }
+  if (ep.prefix === '/api/v1') {
+    const meta = state.tagMeta[ep.tag] || {};
+    const plural = meta['x-plural'];
+    if (plural && meta['x-scope'] === 'Workspace-scoped' && ep.path.startsWith('/api/v1/' + plural)) {
+      const twinPath = ep.path.replace('/api/v1/' + plural, '/v1/workspaces/{workspace}/' + plural);
+      return state.epById.get(ep.method + ' ' + twinPath) || null;
+    }
+    const twinPath = ep.path.replace(/^\/api\/v1\//, '/v1/');
+    return state.epById.get(ep.method + ' ' + twinPath) || null;
+  }
+  return null;
+}
+
+function defaultParamValue(p, tag) {
+  if (p.name === 'workspace') return store.ws || 'default';
+  if (p.name === 'X-Kubeport-Workspace') return store.ws || '';
+  if (p.name === 'name') return 'demo-' + tag.toLowerCase();
+  if (p.name === 'action') return actionsForTag(tag)[0] || 'stop';
+  if (p.name === 'volume') return 'shared-data';
+  return '';
+}
+
+function formatPathHighlighted(p) {
+  return esc(p).replace(/\{([^}]+)\}/g, '<span class="path-param">{$1}</span>');
+}
+
+function renderEndpointDetail() {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep) return;
+  const meta = state.tagMeta[ep.tag] || {};
+  const scope = meta['x-scope'] || '';
+  const twin = findTwinEndpoint(ep);
+  const hasIdem = ep.parameters.some(p => p.name === 'Idempotency-Key');
+  const isClusterAdminWrite = scope === 'Cluster-scoped' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(ep.method);
+
+  const badges = [];
+  if (isPublicEndpoint(ep.path)) badges.push(`<span class="pill ok">${tr('Public (No Auth)', '公开接口（无需鉴权）')}</span>`);
+  else badges.push(`<span class="pill accent">Bearer Auth</span>`);
+  if (scope) badges.push(`<span class="pill">${esc(scope)}</span>`);
+  if (hasIdem) badges.push(`<span class="pill purple">Idempotency-Key (24h)</span>`);
+  if (isClusterAdminWrite || (ep.tag === 'Queue' && ep.method !== 'GET')) {
+    badges.push(`<span class="pill warn">${tr('Platform Admin Required', '需平台管理员权限')}</span>`);
+  }
+
+  const pane = document.getElementById('ep-detail');
+  pane.innerHTML = `
+    <div class="card">
+      <div class="row between mb-8">
+        <div class="row" style="font-size:12px">
+          <span class="muted">${esc(ep.groupName)}</span>
+          <span class="muted">›</span>
+          <b>${esc(ep.tag)}</b>
+          ${meta['x-group'] ? `<code class="inline">${esc(meta['x-group'])}</code>` : ''}
+          ${ep.operationId ? `<span class="muted">· ${esc(ep.operationId)}</span>` : ''}
+        </div>
+        <div class="row">
+          ${twin ? `<button type="button" class="xs" data-twin-id="${esc(twin.id)}">${tr('Switch to ', '切换至 ')}${esc(twin.prefix)}</button>` : ''}
+          <button type="button" class="xs" data-copy-text="${esc(ep.path)}">${tr('Copy Path', '复制路径')}</button>
+        </div>
+      </div>
+
+      <div class="row mb-12" style="gap:10px">
+        <span class="m-badge m-${ep.method}" style="font-size:12px;padding:4px 9px">${ep.method}</span>
+        <span class="path-hero">${formatPathHighlighted(ep.path)}</span>
+      </div>
+
+      <div class="row mb-12">${badges.join('')}</div>
+      <div style="font-weight:600;margin-bottom:4px">${esc(ep.summary)}</div>
+      ${ep.description ? `<div class="soft" style="font-size:12.5px">${esc(ep.description)}</div>` : ''}
+      ${(meta['x-aliases'] && meta['x-aliases'].length) ? `<div class="muted mt-8" style="font-size:11.5px">CLI aliases: ${meta['x-aliases'].map(a => `<code class="inline">${esc(a)}</code>`).join(' ')}</div>` : ''}
+    </div>
+
+    <div class="card">
+      <div class="subtabs">
+        <button type="button" class="${state.detailTab === 'try' ? 'active' : ''}" onclick="setDetailTab('try')">${tr('Try It & Parameters', '在线调试与参数')}</button>
+        <button type="button" class="${state.detailTab === 'schema' ? 'active' : ''}" onclick="setDetailTab('schema')">${tr('Schema & Responses', '字段模型与响应')}</button>
+        <button type="button" class="${state.detailTab === 'snippets' ? 'active' : ''}" onclick="setDetailTab('snippets')">${tr('Snippets (curl / kpctl)', '代码示例 (curl / kpctl)')}</button>
+      </div>
+      <div id="ep-subtab-body"></div>
+    </div>
+  `;
+
+  renderDetailSubtab();
+}
+
+function switchToTwin(id) {
+  const twin = state.epById.get(id);
+  if (!twin) return;
+  if (state.prefix !== 'all' && state.prefix !== twin.prefix) {
+    state.prefix = twin.prefix;
+    document.querySelectorAll('#prefix-seg button').forEach(b => b.classList.toggle('active', b.getAttribute('data-prefix') === twin.prefix));
+  }
+  selectEndpoint(id, true);
+}
+
+function setDetailTab(tab) {
+  state.detailTab = tab;
+  renderEndpointDetail();
+}
+
+function renderDetailSubtab() {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep) return;
+  const host = document.getElementById('ep-subtab-body');
+
+  if (state.detailTab === 'try') {
+    const paramsHtml = ep.parameters.length ? ep.parameters.map((p, idx) => {
+      const defVal = defaultParamValue(p, ep.tag);
+      const enums = (p.schema && p.schema.enum) ? p.schema.enum : null;
+      let inputHtml = '';
+      if (enums && enums.length) {
+        inputHtml = `<select class="ep-param-in" data-p-idx="${idx}" oninput="updateResolvedPreview()">
+          <option value="">(unset)</option>
+          ${enums.map(v => `<option value="${esc(v)}" ${defVal === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+        </select>`;
+      } else if (p.name === 'view') {
+        inputHtml = `<select class="ep-param-in" data-p-idx="${idx}" onchange="updateResolvedPreview()">
+          <option value="">summary (default)</option>
+          <option value="summary">summary</option>
+          <option value="full">full</option>
+        </select>`;
+      } else if (p.name === 'scope' && ep.tag === 'ClusterImage') {
+        inputHtml = `<select class="ep-param-in" data-p-idx="${idx}" onchange="updateResolvedPreview()">
+          <option value="">All scopes</option>
+          <option value="Public">Public</option>
+          <option value="Workspace">Workspace</option>
+        </select>`;
+      } else {
+        inputHtml = `<div class="row" style="gap:6px">
+          <input class="ep-param-in" data-p-idx="${idx}" value="${esc(defVal)}" placeholder="${esc(p.name)}" oninput="updateResolvedPreview()" style="flex:1;font-family:var(--font-mono)" />
+          ${p.name === 'Idempotency-Key' ? `<button type="button" class="xs" onclick="fillParamUUID(${idx})">UUID</button>` : ''}
+        </div>`;
+      }
+      if (p.name === 'action') {
+        const acts = actionsForTag(ep.tag);
+        inputHtml += `<div class="row mt-8" style="gap:4px">${acts.map(a =>
+          `<button type="button" class="xs ghost" data-act-idx="${idx}" data-act-name="${esc(a)}">:${esc(a)}</button>`
+        ).join('')}</div>`;
+      }
+      return `<div>
+        <div class="row" style="gap:5px">
+          <code class="inline">${esc(p.name)}</code>
+          <span class="scope-mini">${esc(p.in)}</span>
+          ${p.required ? `<span style="color:var(--err);font-size:11px;font-weight:700">*</span>` : ''}
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px">${esc(p.description || '')}</div>
+      </div><div>${inputHtml}</div>`;
+    }).join('') : `<div class="muted">${tr('This endpoint takes no path, query, or header parameters.', '此接口无需路径、查询或请求头参数。')}</div>`;
+
+    const hasBody = !!ep.requestBody || ['POST', 'PUT', 'PATCH'].includes(ep.method);
+    const jsonSchema = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'] && ep.requestBody.content['application/json'].schema;
+    const defaultBody = jsonSchema ? JSON.stringify(exampleFromSchema(jsonSchema), null, 2) : '';
+    const lastResp = state.epResponses.get(ep.id);
+
+    host.innerHTML = `
+      <div class="mb-16">
+        <div class="card-title">${tr('Parameters', '请求参数')}</div>
+        <div class="param-grid">${paramsHtml}</div>
+      </div>
+      ${hasBody ? `
+      <div class="mb-16">
+        <div class="row between mb-8">
+          <span class="card-title" style="margin:0">${tr('Request Body (JSON)', '请求体 (JSON)')} ${ep.requestBody && ep.requestBody.required ? '<span style="color:var(--err)">*</span>' : `<span class="muted">(${tr('optional', '可选')})</span>`}</span>
+          <div class="row" style="gap:5px">
+            <button type="button" class="xs" onclick="fillBodyExample()">${tr('Fill Example', '填充示例')}</button>
+            <button type="button" class="xs" onclick="formatTryBody()">${tr('Format', '格式化')}</button>
+            <button type="button" class="xs" onclick="document.getElementById('ep-try-body').value=''">${tr('Clear', '清空')}</button>
+          </div>
+        </div>
+        <textarea id="ep-try-body" rows="8" style="width:100%" placeholder="{}" onkeydown="if((event.metaKey||event.ctrlKey)&&event.key==='Enter')executeTry()">${esc(defaultBody)}</textarea>
+      </div>` : ''}
+
+      <div class="row mb-12" style="background:var(--bg-subtle);padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-sm)">
+        <span class="m-badge m-${ep.method}">${ep.method}</span>
+        <code id="ep-resolved-url" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></code>
+        <button type="button" class="primary" onclick="executeTry()">${tr('Send Request', '发送请求')}</button>
+      </div>
+
+      <div id="ep-resp-wrap">
+        ${lastResp ? renderTryResponseHTML(lastResp) : `<div class="muted" style="font-size:12px">${tr('Click Send Request (or press Cmd/Ctrl+Enter) to execute against kp-apiserver.', '点击发送请求（或按 Cmd/Ctrl+Enter）直接向 kp-apiserver 发起调用。')}</div>`}
+      </div>
+    `;
+    updateResolvedPreview();
+    return;
+  }
+
+  if (state.detailTab === 'schema') {
+    const reqSchema = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'] && ep.requestBody.content['application/json'].schema;
+    let out = '';
+    if (reqSchema) {
+      out += `<div class="mb-16">
+        <div class="card-title">${tr('Request Body Schema', '请求体模型 (Request Body)')}</div>
+        ${renderSchemaTable(reqSchema)}
+      </div>`;
+    }
+    out += `<div class="card-title">${tr('Responses', '响应状态与结构')}</div>`;
+    for (const [code, resp] of Object.entries(ep.responses)) {
+      const cls = code.startsWith('2') ? 'ok' : (code.startsWith('3') ? 'accent' : 'err');
+      const rSchema = resp.content && resp.content['application/json'] && resp.content['application/json'].schema;
+      const mediaTypes = resp.content ? Object.keys(resp.content).join(', ') : 'none';
+      out += `<div class="card mb-12" style="background:var(--bg-subtle);padding:12px">
+        <div class="row between mb-8">
+          <div class="row"><span class="pill ${cls}">HTTP ${esc(code)}</span><span>${esc(resp.description || '')}</span></div>
+          <span class="muted" style="font-size:11px;font-family:var(--font-mono)">${esc(mediaTypes)}</span>
+        </div>
+        ${rSchema ? renderSchemaTable(rSchema) : ''}
+      </div>`;
+    }
+    host.innerHTML = out;
+    return;
+  }
+
+  if (state.detailTab === 'snippets') {
+    const { url, headers, body } = buildResolvedRequest();
+    const fullURL = location.origin + url;
+    const tokenDisplay = store.token ? (state.maskTokenInCurl ? '<YOUR_TOKEN>' : store.token) : '<YOUR_TOKEN>';
+    const curlLines = [`curl -X ${ep.method} "${fullURL}"`];
+    if (!isPublicEndpoint(ep.path)) {
+      curlLines.push(`  -H "Authorization: Bearer ${tokenDisplay}"`);
+    }
+    for (const [k, v] of Object.entries(headers)) {
+      curlLines.push(`  -H "${k}: ${v}"`);
+    }
+    if (body) {
+      curlLines.push(`  -H "Content-Type: application/json"`);
+      curlLines.push(`  -d '${body.replace(/'/g, "'\\''")}'`);
+    }
+    const curlCmd = curlLines.join(' \\\n');
+    const kpctlCmd = buildKpctlSnippet(ep);
+
+    host.innerHTML = `
+      <div class="mb-16">
+        <div class="row between mb-8">
+          <span class="card-title" style="margin:0">curl</span>
+          <div class="row">
+            ${store.token ? `<button type="button" class="xs" onclick="state.maskTokenInCurl=!state.maskTokenInCurl;renderDetailSubtab()">${state.maskTokenInCurl ? tr('Reveal Token', '显示 Token') : tr('Mask Token', '隐藏 Token')}</button>` : ''}
+            <button type="button" class="xs primary" onclick="copyText(document.getElementById('snip-curl').textContent, this)">${tr('Copy', '复制')}</button>
+          </div>
+        </div>
+        <pre id="snip-curl">${esc(curlCmd)}</pre>
+      </div>
+      <div>
+        <div class="row between mb-8">
+          <span class="card-title" style="margin:0">kpctl CLI</span>
+          <button type="button" class="xs primary" onclick="copyText(document.getElementById('snip-kpctl').textContent, this)">${tr('Copy', '复制')}</button>
+        </div>
+        <pre id="snip-kpctl">${esc(kpctlCmd)}</pre>
+      </div>
+    `;
+  }
+}
+
+function renderSchemaTable(rawSchema) {
+  const resolved = resolveRef(rawSchema);
+  if (!resolved) return '';
+  if (resolved.properties) {
+    const reqSet = new Set(resolved.required || []);
+    const rows = [];
+    const pushProps = (obj, prefix, depth) => {
+      const rObj = resolveRef(obj);
+      const rSet = new Set(rObj.required || []);
+      for (const [k, v] of Object.entries(rObj.properties || {})) {
+        const rv = resolveRef(v);
+        const fullKey = prefix ? `${prefix}.${k}` : k;
+        const typeStr = rv.type === 'array' ? `[]${(rv.items && rv.items.type) || 'object'}` : (rv.type || (rv._schemaName || 'any'));
+        rows.push({
+          name: fullKey,
+          type: typeStr,
+          req: rSet.has(k),
+          enums: rv.enum || (rv.items && rv.items.enum) || null,
+          desc: rv.description || ''
+        });
+        if (depth < 1 && rv.properties && (k === 'spec' || k === 'metadata' || k === 'cluster')) {
+          pushProps(rv, fullKey, depth + 1);
+        }
+      }
+    };
+    pushProps(resolved, '', 0);
+    if (!rows.length) return `<pre>${highlightJSON(resolved)}</pre>`;
+    return `<div style="overflow-x:auto"><table>
+      <thead><tr><th>Field</th><th>Type</th><th>Req</th><th>Description / Enum</th></tr></thead>
+      <tbody>${rows.map(r => `<tr>
+        <td><code class="inline">${esc(r.name)}</code></td>
+        <td><span style="font-family:var(--font-mono);font-size:11.5px;color:var(--accent)">${esc(r.type)}</span></td>
+        <td>${r.req ? `<span class="pill err" style="padding:1px 6px">yes</span>` : `<span class="muted">no</span>`}</td>
+        <td>${esc(r.desc)} ${r.enums ? `<div class="row mt-8" style="gap:4px">${r.enums.map(e => `<code class="inline">${esc(e)}</code>`).join('')}</div>` : ''}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>`;
+  }
+  return `<pre>${highlightJSON(resolved)}</pre>`;
+}
+
+function buildKpctlSnippet(ep) {
+  const meta = state.tagMeta[ep.tag] || {};
+  const kindSingular = (meta['x-plural'] || ep.tag.toLowerCase()).replace(/s$/, '');
+  const wsFlag = meta['x-scope'] === 'Workspace-scoped' ? ` -w ${store.ws || 'default'}` : '';
+  if (ep.tag === 'System') {
+    if (ep.path.includes('inventory')) return 'kpctl cluster capacity';
+    if (ep.path.includes('overview')) return 'kpctl status';
+    if (ep.path.includes('apply')) return 'kpctl apply -f manifest.yaml';
+    if (ep.path.includes('kinds')) return 'kpctl schema --list';
+    return 'kpctl version';
+  }
+  if (ep.tag === 'Auth' || ep.tag === 'Identity') return 'kpctl auth whoami';
+  if (ep.tag === 'Metering') return 'kpctl metering' + wsFlag;
+  if (ep.path.endsWith('/logs')) return `kpctl logs ${kindSingular} <name>${wsFlag} -f`;
+  if (ep.path.endsWith(':{action}')) return `kpctl ${kindSingular} <action> <name>${wsFlag}`;
+  if (ep.method === 'POST') return `kpctl apply -f ${kindSingular}.yaml${wsFlag}\n# inspect schema:\nkpctl schema ${kindSingular} --example`;
+  if (ep.method === 'DELETE') return `kpctl delete ${kindSingular} <name>${wsFlag}`;
+  if (ep.path.endsWith('/{name}')) return `kpctl get ${kindSingular} <name>${wsFlag} -o yaml`;
+  return `kpctl get ${meta['x-plural'] || kindSingular}${wsFlag}`;
+}
+
+function fillParamUUID(idx) {
+  const inp = document.querySelector(`.ep-param-in[data-p-idx="${idx}"]`);
+  if (inp) { inp.value = uuid4(); updateResolvedPreview(); }
+}
+
+function pickActionChip(idx, action) {
+  const inp = document.querySelector(`.ep-param-in[data-p-idx="${idx}"]`);
+  if (inp) { inp.value = action; updateResolvedPreview(); }
+  const bodyEl = document.getElementById('ep-try-body');
+  if (bodyEl) {
+    const presets = {
+      stop: { reason: 'paused by operator' },
+      suspend: { reason: 'idle suspend' },
+      freeze: { reason: 'maintenance' },
+      start: {}, resume: {}, unsuspend: {}, unfreeze: {}, pause: {}, unpause: {}, release: {}, enable: {}, disable: {},
+      scale: { replicas: 2 },
+      rollout: { image: 'registry.example.com/kubeport/vllm:latest', strategy: 'RollingUpdate' },
+      resize: { instanceType: 'gpu-a100-1x' },
+      commitImage: { targetImage: 'registry.example.com/kubeport/devbox-snapshot:v1' },
+      exec: { command: ['sh', '-c', 'uname -a'] }
+    };
+    if (presets[action] !== undefined) {
+      bodyEl.value = JSON.stringify(presets[action], null, 2);
+    }
+  }
+}
+
+function fillBodyExample() {
+  const ep = state.epById.get(state.selectedEpId);
+  const el = document.getElementById('ep-try-body');
+  if (!ep || !el) return;
+  const schema = ep.requestBody && ep.requestBody.content && ep.requestBody.content['application/json'] && ep.requestBody.content['application/json'].schema;
+  if (schema) el.value = JSON.stringify(exampleFromSchema(schema), null, 2);
+}
+
+function formatTryBody() {
+  const el = document.getElementById('ep-try-body');
+  if (!el || !el.value.trim()) return;
+  try { el.value = JSON.stringify(JSON.parse(el.value), null, 2); } catch {}
+}
+
+function buildResolvedRequest() {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep) return { url: '/', headers: {}, body: '' };
+  let urlPath = ep.path;
+  const query = new URLSearchParams();
+  const headers = {};
+  const inputs = document.querySelectorAll('.ep-param-in');
+
+  if (inputs.length) {
+    inputs.forEach(inp => {
+      const idx = Number(inp.getAttribute('data-p-idx'));
+      const p = ep.parameters[idx];
+      if (!p) return;
+      const val = inp.value.trim();
+      if (p.in === 'path') {
+        urlPath = urlPath.replace('{' + p.name + '}', encodeURIComponent(val || ('{' + p.name + '}')));
+      } else if (p.in === 'query' && val !== '') {
+        query.set(p.name, val);
+      } else if (p.in === 'header' && val !== '') {
+        headers[p.name] = val;
+      }
+    });
+  } else {
+    ep.parameters.forEach(p => {
+      if (p.in === 'path') {
+        urlPath = urlPath.replace('{' + p.name + '}', encodeURIComponent(defaultParamValue(p, ep.tag) || ('{' + p.name + '}')));
+      }
+    });
+  }
+
+  if (store.ws && !headers['X-Kubeport-Workspace']) {
+    headers['X-Kubeport-Workspace'] = store.ws;
+  }
+  const qStr = query.toString();
+  const url = qStr ? `${urlPath}?${qStr}` : urlPath;
+  const bodyEl = document.getElementById('ep-try-body');
+  const body = bodyEl ? bodyEl.value.trim() : '';
+  return { url, headers, body };
+}
+
+function updateResolvedPreview() {
+  const el = document.getElementById('ep-resolved-url');
+  if (!el) return;
+  el.textContent = buildResolvedRequest().url;
+}
+
+function renderTryResponseHTML(res) {
+  const cls = res.ok ? 'ok' : (res.status >= 400 && res.status < 500 ? 'warn' : 'err');
+  const replayed = res.headers && res.headers.get('X-Idempotency-Replayed') === 'true';
+  const formatted = typeof res.data === 'string' ? esc(res.data) : highlightJSON(res.data);
+  return `
+    <div class="row between mb-8">
+      <div class="row">
+        <span class="pill ${cls}">HTTP ${res.status} ${esc(res.statusText || '')}</span>
+        <span class="pill">${res.ms} ms</span>
+        <span class="pill">${(res.raw || '').length} B</span>
+        ${replayed ? `<span class="pill purple">X-Idempotency-Replayed: true</span>` : ''}
+      </div>
+      <button type="button" class="xs" onclick="copyText(document.getElementById('ep-resp-pre').textContent, this)">${tr('Copy', '复制')}</button>
+    </div>
+    <pre id="ep-resp-pre">${formatted}</pre>
+  `;
+}
+
+async function executeTry() {
+  const ep = state.epById.get(state.selectedEpId);
+  if (!ep) return;
+  const { url, headers, body } = buildResolvedRequest();
+  const opts = { method: ep.method, headers };
+  if (body && !['GET', 'HEAD'].includes(ep.method)) opts.body = body;
+  const wrap = document.getElementById('ep-resp-wrap');
+  wrap.innerHTML = `<div class="muted">${tr('Sending request...', '请求发送中...')}</div>`;
+  try {
+    const res = await api(url, opts);
+    state.epResponses.set(ep.id, res);
+    wrap.innerHTML = renderTryResponseHTML(res);
+  } catch (err) {
+    wrap.innerHTML = `<div class="callout warn">${esc(err.message || String(err))}</div>`;
+  }
+}
+
+/* Resources & Schemas Tab */
+async function loadKinds() {
+  const res = await api('/v1/kinds');
+  const sel = document.getElementById('kind-select');
+  if (res.ok && res.data && Array.isArray(res.data.items)) {
+    state.kinds = res.data.items;
+  } else if (state.openapi && state.openapi.tags) {
+    // Fallback from OpenAPI tags if unauthenticated on /v1/kinds
+    state.kinds = state.openapi.tags.filter(t => t['x-plural']).map(t => ({
+      name: t.name.toLowerCase(),
+      kind: t.name,
+      group: (t['x-group'] || '').split('/')[0] || '',
+      version: (t['x-group'] || '').split('/')[1] || 'v1alpha1',
+      plural: t['x-plural'],
+      namespaced: t['x-scope'] === 'Workspace-scoped',
+      clusterScoped: t['x-scope'] === 'Cluster-scoped',
+      aliases: t['x-aliases'] || []
+    }));
+  }
+
+  // Group kinds by x-tagGroups
+  const kindMap = new Map(state.kinds.map(k => [k.kind, k]));
+  let optionsHtml = '';
+  const used = new Set();
+  for (const grp of state.groups) {
+    const matched = (grp.tags || []).map(t => kindMap.get(t)).filter(Boolean);
+    if (!matched.length) continue;
+    optionsHtml += `<optgroup label="${esc(grp.name)}">` + matched.map(k => {
+      used.add(k.kind);
+      return `<option value="${esc(k.kind)}">${esc(k.kind)} (${esc(k.plural)} · ${k.namespaced ? 'NS' : 'Cluster'})</option>`;
+    }).join('') + `</optgroup>`;
+  }
+  const rest = state.kinds.filter(k => !used.has(k.kind));
+  if (rest.length) {
+    optionsHtml += rest.map(k => `<option value="${esc(k.kind)}">${esc(k.kind)} (${esc(k.plural)})</option>`).join('');
+  }
+  sel.innerHTML = optionsHtml || '<option value="">Connect to load kinds</option>';
+  onKindChange();
+}
+
+function currentKindObj() {
+  const kindName = document.getElementById('kind-select').value;
+  return state.kinds.find(k => k.kind === kindName) || null;
+}
+
+function onKindChange() {
+  const k = currentKindObj();
+  const badges = document.getElementById('kind-meta-badges');
+  if (!k) { badges.innerHTML = ''; return; }
+  badges.innerHTML =
+    `<span class="pill">${esc(k.group)}/${esc(k.version)}</span>` +
+    `<span class="pill ${k.namespaced ? 'accent' : 'purple'}">${k.namespaced ? 'Namespaced' : 'Cluster-scoped'}</span>` +
+    (k.aliases && k.aliases.length ? `<span class="pill">aliases: ${esc(k.aliases.join(', '))}</span>` : '');
+  if (state.resourceMode === 'schema') renderKindSchemaPanel();
+}
+
+function setResourceMode(mode) {
+  state.resourceMode = mode;
+  document.getElementById('res-mode-live').classList.toggle('active', mode === 'live');
+  document.getElementById('res-mode-schema').classList.toggle('active', mode === 'schema');
+  document.getElementById('res-live-panel').style.display = mode === 'live' ? '' : 'none';
+  document.getElementById('res-schema-panel').style.display = mode === 'schema' ? '' : 'none';
+  if (mode === 'schema') renderKindSchemaPanel();
+}
+
+function renderKindSchemaPanel() {
+  const k = currentKindObj();
+  const panel = document.getElementById('res-schema-panel');
+  if (!k || !state.openapi || !state.openapi.components || !state.openapi.components.schemas) {
+    panel.innerHTML = `<div class="muted">${tr('OpenAPI schema not loaded yet.', 'OpenAPI 模型尚未加载。')}</div>`;
+    return;
+  }
+  const s = state.openapi.components.schemas[k.kind];
+  if (!s) {
+    panel.innerHTML = `<div class="muted">No schema found for ${esc(k.kind)}.</div>`;
+    return;
+  }
+  const spec = (s.properties && s.properties.spec) || {};
+  const yamlEx = s.example ? toYAML(s.example) : '';
+  panel.innerHTML = `
+    <div class="row between mb-12">
+      <div><strong>${esc(k.kind)}</strong> <span class="muted">(${esc(k.group)}/${esc(k.version)})</span></div>
+      ${yamlEx ? `<button type="button" class="sm primary" data-apply-kind="${esc(k.kind)}">${tr('Open in Apply Manifest', '在 Apply 页面打开')}</button>` : ''}
+    </div>
+    <div class="mb-16">${renderSchemaTable(spec)}</div>
+    ${yamlEx ? `<div class="card-title">Example YAML</div><pre>${esc(yamlEx)}</pre>` : ''}
+  `;
+}
+
+function openExampleInApply(kindName) {
+  const s = state.openapi && state.openapi.components && state.openapi.components.schemas && state.openapi.components.schemas[kindName];
+  if (s && s.example) {
+    document.getElementById('apply-body').value = toYAML(s.example);
+    const tpl = document.getElementById('apply-tpl');
+    if (tpl) tpl.value = kindName;
+    switchTab('apply', document.querySelector('nav.tabs button[data-tab="apply"]'));
+  }
+}
+
+async function fetchKind() {
+  const k = currentKindObj();
+  if (!k) return;
+  setResourceMode('live');
+  const name = document.getElementById('kind-name').value.trim();
+  const view = document.getElementById('kind-view').value;
+  const label = document.getElementById('kind-label').value.trim();
+  const ws = store.ws;
+  let path = (k.namespaced && ws) ? `/v1/workspaces/${encodeURIComponent(ws)}/${k.plural}` : `/v1/${k.plural}`;
+  if (name) path += '/' + encodeURIComponent(name);
+  const q = new URLSearchParams();
+  if (!name && view) q.set('view', view);
+  if (!name && label) q.set('labelSelector', label);
+  const qs = q.toString();
+  const res = await api(qs ? `${path}?${qs}` : path);
+
+  const tblWrap = document.getElementById('kind-table-wrap');
+  if (res.ok && res.data && Array.isArray(res.data.items)) {
+    const items = res.data.items;
+    if (items.length) {
+      tblWrap.innerHTML = `<table>
+        <thead><tr><th>Name</th><th>Namespace / Workspace</th><th>Phase / Status</th><th>Summary</th><th></th></tr></thead>
+        <tbody>${items.map(it => {
+          const itemName = it.name || (it.metadata && it.metadata.name) || '-';
+          const itemNS = it.workspace || it.namespace || (it.metadata && it.metadata.namespace) || '-';
+          const phase = it.phase || (it.status && it.status.phase) || (it.ready !== undefined ? (it.ready ? 'Ready' : 'NotReady') : '-');
+          const sum = it.displayName || (it.spec && it.spec.displayName) || (it.spec && it.spec.image) || '';
+          return `<tr>
+            <td><code class="inline">${esc(itemName)}</code></td>
+            <td>${esc(itemNS)}</td>
+            <td><span class="pill ${phase === 'Running' || phase === 'Ready' ? 'ok' : ''}">${esc(phase)}</span></td>
+            <td class="muted">${esc(sum)}</td>
+            <td><button type="button" class="xs" data-inspect-name="${esc(itemName)}">${tr('Inspect', '查看')}</button></td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table>`;
+    } else {
+      tblWrap.innerHTML = `<div class="muted">${tr('0 items found.', '未找到资源对象。')}</div>`;
+    }
+  } else {
+    tblWrap.innerHTML = '';
+  }
+  document.getElementById('kind-out').innerHTML = highlightJSON(res.data);
+}
+
+function inspectKindItem(name) {
+  document.getElementById('kind-name').value = name;
+  fetchKind();
+}
+
+/* Metering Tab */
+function setMeterRange(hours) {
+  const fromEl = document.getElementById('met-from');
+  const toEl = document.getElementById('met-to');
+  if (!hours) { fromEl.value = ''; toEl.value = ''; return; }
+  const now = new Date();
+  const start = new Date(now.getTime() - hours * 3600 * 1000);
+  fromEl.value = start.toISOString();
+  toEl.value = now.toISOString();
+}
+
+async function loadMetering(pageToken = '') {
+  const ws = document.getElementById('met-ws').value.trim() || store.ws;
+  const metric = document.getElementById('met-metric').value.trim();
+  const from = document.getElementById('met-from').value.trim();
+  const to = document.getElementById('met-to').value.trim();
+  const size = document.getElementById('met-size').value;
+
+  const qSum = new URLSearchParams();
+  if (ws) qSum.set('workspace', ws);
+  if (from) qSum.set('from', from);
+  if (to) qSum.set('to', to);
+
+  const qRec = new URLSearchParams(qSum);
+  if (metric) qRec.set('metric', metric);
+  if (size) qRec.set('page_size', size);
+  if (pageToken) qRec.set('page_token', pageToken);
+
+  const sumPath = '/v1/metering' + (qSum.toString() ? '?' + qSum.toString() : '');
+  const recPath = '/v1/metering/records' + (qRec.toString() ? '?' + qRec.toString() : '');
+
+  const [sum, rec] = await Promise.all([api(sumPath), api(recPath)]);
+  document.getElementById('metering-out').innerHTML = highlightJSON({ summary: sum.data, records: rec.data });
+
+  const sumCards = document.getElementById('met-summary-cards');
+  const totals = (sum.ok && sum.data && sum.data.totals) ? sum.data.totals : [];
+  if (totals.length) {
+    sumCards.innerHTML = totals.map(t =>
+      `<div class="card"><div class="card-title">${esc(t.metric)}</div><div class="stat">${esc(t.quantity)}</div><div class="muted">${esc(t.records)} ${tr('records', '条记录')}</div></div>`
+    ).join('');
+  } else {
+    sumCards.innerHTML = `<div class="card"><div class="card-title">${tr('Summary Totals', '用量总览')}</div><div class="muted">${sum.ok ? tr('No usage totals in window.', '当前窗口内暂无用量汇总。') : ('HTTP ' + sum.status + ': ' + esc((sum.data && sum.data.message) || ''))}</div></div>`;
+  }
+
+  const bySpec = (sum.ok && sum.data && sum.data.byInstanceType) ? sum.data.byInstanceType : [];
+  const specCard = document.getElementById('met-spec-card');
+  if (bySpec.length) {
+    specCard.style.display = '';
+    document.getElementById('met-spec-wrap').innerHTML = `<table>
+      <thead><tr><th>InstanceType</th><th>ResourcePool</th><th>Metric</th><th>Quantity</th><th>Records</th></tr></thead>
+      <tbody>${bySpec.map(s => `<tr><td><code class="inline">${esc(s.instanceType || '-')}</code></td><td>${esc(s.resourcePool || '-')}</td><td>${esc(s.metric)}</td><td><b>${esc(s.quantity)}</b></td><td>${esc(s.records)}</td></tr>`).join('')}</tbody>
+    </table>`;
+  } else {
+    specCard.style.display = 'none';
+  }
+
+  const items = (rec.ok && rec.data && rec.data.items) ? rec.data.items : [];
+  state.meteringNextToken = (rec.ok && rec.data && rec.data.next_page_token) || '';
+  document.getElementById('met-next-btn').style.display = state.meteringNextToken ? '' : 'none';
+  document.getElementById('met-page-info').textContent = `${items.length} / ${(rec.data && rec.data.total_size) || items.length} ${tr('records', '条')}`;
+
+  const recWrap = document.getElementById('met-records-wrap');
+  if (items.length) {
+    recWrap.innerHTML = `<table>
+      <thead><tr><th>Workspace</th><th>Workload</th><th>InstanceType</th><th>Metric</th><th>Quantity</th><th>Window</th><th>External Labels</th></tr></thead>
+      <tbody>${items.map(it => {
+        const lbls = Object.entries(it.externalLabels || {}).map(([k, v]) => `<span class="scope-mini">${esc(k)}=${esc(v)}</span>`).join(' ');
+        return `<tr>
+          <td>${esc(it.workspace)}</td>
+          <td>${esc(it.workloadKind || '-')} <code class="inline">${esc((it.workloadUid || it.id || '').slice(0, 12))}</code></td>
+          <td><code class="inline">${esc(it.instanceType || '-')}</code></td>
+          <td>${esc(it.metric)}</td>
+          <td><b>${esc(it.quantity)}</b></td>
+          <td class="muted" style="font-size:11px;font-family:var(--font-mono)">${esc(it.windowStart || '')} → ${esc(it.windowEnd || '')}</td>
+          <td>${lbls || '<span class="muted">-</span>'}</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table>`;
+  } else {
+    recWrap.innerHTML = `<div class="muted">${rec.ok ? tr('No metering records found.', '暂无原始计量记录。') : ('HTTP ' + rec.status)}</div>`;
+  }
+}
+
+function loadMeteringNext() {
+  if (state.meteringNextToken) loadMetering(state.meteringNextToken);
+}
+
+/* Apply Tab */
+function populateApplyTemplates() {
+  const sel = document.getElementById('apply-tpl');
+  if (!sel || !state.openapi || !state.openapi.components || !state.openapi.components.schemas) return;
+  const schemas = state.openapi.components.schemas;
+  let html = `<option value="">${tr('-- Pick a CRD Template --', '-- 选择资源 YAML 模板 --')}</option>`;
+  for (const grp of state.groups) {
+    const opts = (grp.tags || []).filter(t => schemas[t] && schemas[t].example).map(t => `<option value="${esc(t)}">${esc(t)}</option>`);
+    if (opts.length) html += `<optgroup label="${esc(grp.name)}">${opts.join('')}</optgroup>`;
+  }
+  sel.innerHTML = html;
+}
+
+function pickApplyTemplate() {
+  const kindName = document.getElementById('apply-tpl').value;
+  if (!kindName || !state.openapi) return;
+  const s = state.openapi.components.schemas[kindName];
+  if (s && s.example) {
+    const ex = JSON.parse(JSON.stringify(s.example));
+    if (store.ws) {
+      if (ex.metadata && ex.metadata.namespace) ex.metadata.namespace = store.ws;
+      if (ex.spec && typeof ex.spec.workspace === 'string') ex.spec.workspace = store.ws;
+    }
+    document.getElementById('apply-body').value = toYAML(ex);
+  }
+}
+
+function genApplyIdem() {
+  document.getElementById('apply-idem').value = uuid4();
+}
+
+function handleYamlTab(e) {
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const ta = e.target;
+    const start = ta.selectionStart;
+    ta.value = ta.value.substring(0, start) + '  ' + ta.value.substring(ta.selectionEnd);
+    ta.selectionStart = ta.selectionEnd = start + 2;
+  }
 }
 
 async function applyManifest() {
   const raw = document.getElementById('apply-body').value;
-  const res = await api('/v1/apply', { method: 'POST', headers: { 'Content-Type': 'application/yaml' }, body: JSON.stringify({ manifest: raw }) });
-  document.getElementById('apply-out').textContent = JSON.stringify(res, null, 2);
+  const idem = document.getElementById('apply-idem').value.trim();
+  const headers = { 'Content-Type': 'application/json' };
+  if (idem) headers['Idempotency-Key'] = idem;
+  const res = await api('/v1/apply', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ manifest: raw })
+  });
+  const stEl = document.getElementById('apply-status');
+  stEl.textContent = `HTTP ${res.status} (${res.ms} ms)`;
+  stEl.className = 'pill ' + (res.ok ? 'ok' : 'err');
+  document.getElementById('apply-out').innerHTML = highlightJSON(res.data);
 }
 
-function switchTab(id, btn) {
-  document.querySelectorAll('main > section').forEach(s => s.style.display = 'none');
-  document.getElementById('tab-' + id).style.display = '';
-  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
+/* Help & Guide Tab */
+function renderGuide() {
+  const zh = state.lang === 'zh';
+  const origin = location.origin;
+  const ws = store.ws || 'default';
+  const recipe1 = `curl -s "${origin}/v1/inventory" -H "Authorization: Bearer <TOKEN>"\ncurl -s "${origin}/v1/workspaces/${ws}/devboxes" -H "Authorization: Bearer <TOKEN>"`;
+  const recipe2 = `curl -s -X POST "${origin}/v1/workspaces/${ws}/devboxes" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Idempotency-Key: $(uuidgen)" \\\n  -H "Content-Type: application/json" \\\n  -d '{"name":"my-box","image":"registry.example.com/kubeport/pytorch:latest"}'`;
+  const recipe3 = `curl -s -X POST "${origin}/v1/sts/token" \\\n  -H "Authorization: Bearer <TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"workspace":"${ws}","audience":"ssh-gateway","scope":"ssh:connect","ttl_seconds":900}'`;
+  const devCmd = `# Full Go + UI hot reload (auto-rebuilds Go and live-reloads inspector.html):\nmake dev-apiserver\n\n# Or custom flags:\nmake dev-apiserver DEV_APISERVER_ARGS="--keys-file=./keys.yaml --debug --listen-addr=127.0.0.1:8080"\n\n# UI-only zero-restart reload:\ngo run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html --allow-anonymous`;
+
+  document.getElementById('guide-content').innerHTML = `
+    <div class="callout mb-16">
+      <b>${zh ? 'kubeport kp-apiserver 开发者指南' : 'kubeport kp-apiserver Developer Handbook'}</b> —
+      ${zh
+        ? '无状态单集群 REST 控制面网关。所有外部客户端（kpctl、Web Console、第三方 SaaS、Agent）均严格通过 /v1 与 /api/v1 REST 接口交互，底层 Kubernetes APIServer 与 Operator 不对外暴露。'
+        : 'Stateless single-cluster REST control plane gateway. External clients (kpctl, Web Console, SaaS, AI Agents) interact strictly via /v1 & /api/v1 REST endpoints; Kubernetes API servers and operators are never exposed externally.'}
+    </div>
+
+    <div class="guide-grid mb-16">
+      <div class="card">
+        <div class="card-title">${zh ? '1. 认证方式与请求头规范' : '1. Authentication & Routing Headers'}</div>
+        <ul style="margin:6px 0 0 18px;padding:0;font-size:12.5px" class="soft">
+          <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '通过 --keys-file 配置，适用于 CI、Agent 与脚本。' : 'Configured via --keys-file; ideal for CI, agents, and automation.'}</li>
+          <li><b>Session Token</b> (<code class="inline">kp_sess_...</code>): ${zh ? '通过 POST /v1/auth/login 或 OIDC PKCE 登录签发（12h 有效期）。' : 'Issued by POST /v1/auth/login or OIDC PKCE SSO (12h TTL).'}</li>
+          <li><b>Trusted Delegated JWT / STS JWT</b>: ${zh ? '支持 --trusted-jwks-url 校验或本机 POST /v1/sts/token 签发 Ed25519 短效令牌。' : 'Supports --trusted-jwks-url verification and local Ed25519 STS tokens.'}</li>
+          <li><code class="inline">X-Kubeport-Workspace</code>: ${zh ? '用于 /api/v1 路径或未在路径中指定工作空间时选定租户空间。' : 'Selects the tenant workspace for /api/v1 routes or cluster-wide queries.'}</li>
+          <li><code class="inline">Idempotency-Key</code>: ${zh ? '支持 24 小时内存级幂等重放；同 Key 不同载荷返回 409 IDEMPOTENCY_CONFLICT。' : '24h in-memory replay window; reusing a key with a different payload returns 409.'}</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-title">${zh ? '2. /v1 (Google AIP) 与 /api/v1 对比' : '2. /v1 (Canonical AIP) vs /api/v1'}</div>
+        <table>
+          <thead><tr><th>${zh ? '能力' : 'Operation'}</th><th>/v1 (AIP)</th><th>/api/v1</th></tr></thead>
+          <tbody>
+            <tr><td>${zh ? '命名空间集合' : 'Namespaced'}</td><td><code class="inline">/v1/workspaces/{ws}/{plural}</code></td><td><code class="inline">/api/v1/{plural}?workspace=</code></td></tr>
+            <tr><td>${zh ? '集群级集合' : 'Cluster-scoped'}</td><td><code class="inline">/v1/{plural}</code></td><td><code class="inline">/api/v1/{plural}</code></td></tr>
+            <tr><td>${zh ? '动作调用' : 'Custom Action'}</td><td><code class="inline">POST .../name:{action}</code></td><td><code class="inline">POST .../name:{action}</code></td></tr>
+            <tr><td>${zh ? 'Pod 日志流' : 'Log Stream'}</td><td><code class="inline">GET .../name/logs?follow=true</code></td><td><code class="inline">GET .../name/logs?follow=true</code></td></tr>
+            <tr><td>${zh ? '列表过滤参数' : 'Query Params'}</td><td colspan="2"><code class="inline">view=summary|full</code> · <code class="inline">labelSelector=k=v</code> · <code class="inline">scope=Public|Workspace</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-16">
+      <div class="card-title">${zh ? '3. 标准资源动作矩阵 (:{action})' : '3. Standard Action Verbs (:{action})'}</div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Action</th><th>${zh ? '适用资源' : 'Target Kinds'}</th><th>${zh ? '请求体示例 (JSON)' : 'JSON Payload Example'}</th><th>${zh ? '语义说明' : 'Behavior'}</th></tr></thead>
+          <tbody>
+            <tr><td><code class="inline">:stop / :suspend / :freeze</code></td><td>DevBox, TrainJob, TrainJobGroup, RLJob, Workspace</td><td><code class="inline">{"reason":"maintenance"}</code></td><td class="soft">${zh ? '设置 spec.suspend=true 并记录暂停原因，释放算力但保留持久化数据。' : 'Sets spec.suspend=true and records suspend reason; preserves persistent disks.'}</td></tr>
+            <tr><td><code class="inline">:start / :resume / :unsuspend</code></td><td>DevBox, TrainJob, TrainJobGroup, RLJob, Workspace</td><td><code class="inline">{}</code></td><td class="soft">${zh ? '清除暂停原因并恢复 spec.suspend=false。' : 'Clears suspend reason and sets spec.suspend=false.'}</td></tr>
+            <tr><td><code class="inline">:resize</code></td><td>DevBox</td><td><code class="inline">{"instanceType":"a100-1"}</code></td><td class="soft">${zh ? '调整开发机计算规格或资源配置。' : 'Resizes DevBox instanceType, resources, or scheduling.'}</td></tr>
+            <tr><td><code class="inline">:commitImage / :commit</code></td><td>DevBox</td><td><code class="inline">{"targetImage":"reg/ns/img:v1"}</code></td><td class="soft">${zh ? '创建 Snapshot ImageBuild，将容器根文件系统固化为新镜像。' : 'Creates a Snapshot ImageBuild CRD from the running DevBox.'}</td></tr>
+            <tr><td><code class="inline">:scale / :rollout / :pause / :unpause</code></td><td>InferService</td><td><code class="inline">{"replicas":3} / {"image":"..."}</code></td><td class="soft">${zh ? '扩缩容副本数、触发镜像滚动发布或暂停服务。' : 'Scales replicas, rolls out a new image, or toggles spec.paused.'}</td></tr>
+            <tr><td><code class="inline">:exec / :upload / :download / :release</code></td><td>SandboxClaim</td><td><code class="inline">{"command":["python3","-V"]}</code></td><td class="soft">${zh ? '沙箱内命令执行、tar 文件上传下载与归还沙箱池。' : 'Runs pod exec, streams tar upload/download (?path=), or releases sandbox.'}</td></tr>
+            <tr><td><code class="inline">:enable / :disable</code></td><td>Gateways, Routes, NetworkAccessPolicy</td><td><code class="inline">{}</code></td><td class="soft">${zh ? '切换 spec.disabled 开关控制网关与路由放行。' : 'Toggles spec.disabled on gateway and network policy resources.'}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="guide-grid mb-16">
+      <div class="card">
+        <div class="card-title">${zh ? '4. 结构化错误码表' : '4. Structured Error Vocabulary'}</div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>Code</th><th>HTTP</th><th>${zh ? '含义与排查建议' : 'Meaning & Hint'}</th></tr></thead>
+            <tbody>
+              <tr><td><code class="inline">UNAUTHENTICATED</code></td><td>401</td><td class="soft">${zh ? '缺少或无效 Bearer Token，请检查凭证或执行 kpctl auth login。' : 'Missing/invalid token; pass Bearer kp_sk_... or login.'}</td></tr>
+              <tr><td><code class="inline">FORBIDDEN</code></td><td>403</td><td class="soft">${zh ? 'RBAC 权限不足、跨工作空间越权或普通成员尝试修改集群级资源。' : 'Workspace scope exceeded, RBAC denied, or Platform Admin required.'}</td></tr>
+              <tr><td><code class="inline">WORKSPACE_REQUIRED</code></td><td>400</td><td class="soft">${zh ? '多空间凭证访问命名空间资源时未指定 Workspace。' : 'Specify workspace via path, ?workspace=, or X-Kubeport-Workspace.'}</td></tr>
+              <tr><td><code class="inline">IDEMPOTENCY_CONFLICT</code></td><td>409</td><td class="soft">${zh ? '同一 Idempotency-Key 携带了不同的请求体。' : 'Same Idempotency-Key reused with a different request payload.'}</td></tr>
+              <tr><td><code class="inline">NOT_FOUND / ALREADY_EXISTS</code></td><td>404 / 409</td><td class="soft">${zh ? '资源或集群名称不存在，或同名资源已存在。' : 'Resource missing or conflicting object already exists.'}</td></tr>
+              <tr><td><code class="inline">RATE_LIMITED</code></td><td>429</td><td class="soft">${zh ? '登录尝试过于频繁，请按 Retry-After 头等待。' : 'Login rate limit exceeded; retry after backoff.'}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">${zh ? '5. 常用 curl 调用示例' : '5. Quick curl Recipes'}</div>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '查询可启动库存与开发机列表' : 'Inventory & DevBoxes'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r1').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <pre id="g-r1" class="mb-12">${esc(recipe1)}</pre>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '幂等创建 DevBox' : 'Idempotent DevBox Create'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r2').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <pre id="g-r2" class="mb-12">${esc(recipe2)}</pre>
+        <div class="row between mb-8"><span class="soft" style="font-size:12px">${zh ? '签发数据面短效 STS JWT' : 'Mint Data-Plane STS JWT'}</span><button type="button" class="xs" onclick="copyText(document.getElementById('g-r3').textContent, this)">${tr('Copy', '复制')}</button></div>
+        <pre id="g-r3">${esc(recipe3)}</pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row between mb-8">
+        <span class="card-title" style="margin:0">${zh ? '6. 本地双层热加载开发指南 (Go + HTML)' : '6. Local Hot-Reload Dev Workflow (Go + HTML)'}</span>
+        <button type="button" class="xs" onclick="copyText(document.getElementById('g-dev').textContent, this)">${tr('Copy', '复制')}</button>
+      </div>
+      <div class="soft mb-8" style="font-size:12.5px">
+        ${zh
+          ? '仓库内置 .air.apiserver.toml 与 --inspector-file 机制：修改 Go 代码自动增量编译重启；修改 apiserver/server/inspector.html 无需重编 Go，浏览器 1 秒内自动刷新生效。'
+          : 'The repo includes .air.apiserver.toml and --inspector-file: Go edits trigger fast air rebuilds, while edits to apiserver/server/inspector.html reload directly from disk and auto-refresh open browser tabs without recompiling Go.'}
+      </div>
+      <pre id="g-dev">${esc(devCmd)}</pre>
+    </div>
+  `;
 }
 
-function refreshCurrent() { loadWhoami(); loadOverview(); loadKinds(); loadOpenAPI(); }
+/* Tab & Hash Navigation */
+function switchTab(id, btn, syncHash = true) {
+  document.querySelectorAll('main > section').forEach(s => { s.style.display = 'none'; });
+  const target = document.getElementById('tab-' + id);
+  if (target) target.style.display = '';
+  document.querySelectorAll('#main-nav button').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === id));
+  if (syncHash) {
+    if (id === 'openapi' && state.selectedEpId) {
+      const ep = state.epById.get(state.selectedEpId);
+      if (ep) location.hash = `#openapi/${ep.method}/${encodeURIComponent(ep.path)}`;
+      else location.hash = '#openapi';
+    } else {
+      location.hash = '#' + id;
+    }
+  }
+}
+
+function restoreEndpointFromHash() {
+  const h = location.hash || '';
+  if (!h.startsWith('#openapi/')) return;
+  const parts = h.slice('#openapi/'.length).split('/');
+  if (parts.length < 2) return;
+  const method = parts[0].toUpperCase();
+  const epPath = decodeURIComponent(parts.slice(1).join('/'));
+  const id = method + ' ' + epPath;
+  const ep = state.epById.get(id);
+  if (ep) {
+    if (state.prefix !== 'all' && state.prefix !== ep.prefix && !(state.prefix === '/v1' && ep.prefix === '/')) {
+      state.prefix = ep.prefix === '/' ? 'all' : ep.prefix;
+      document.querySelectorAll('#prefix-seg button').forEach(b => b.classList.toggle('active', b.getAttribute('data-prefix') === state.prefix));
+    }
+    selectEndpoint(id, false);
+  }
+}
+
+function initInitialTab() {
+  captureOIDCTokenFromHash();
+  const h = (location.hash || '').replace(/^#/, '');
+  const hashTab = h.split('/')[0];
+  const validTabs = new Set(['overview', 'openapi', 'workloads', 'metering', 'apply', 'guide']);
+  let initial = validTabs.has(hashTab) ? hashTab : (location.pathname.startsWith('/docs') ? 'openapi' : 'overview');
+  switchTab(initial, document.querySelector(`#main-nav button[data-tab="${initial}"]`), false);
+}
+
+/* Delegated UI actions */
+document.addEventListener('click', e => {
+  const twinBtn = e.target.closest('[data-twin-id]');
+  if (twinBtn) { switchToTwin(twinBtn.getAttribute('data-twin-id')); return; }
+  const copyBtn = e.target.closest('[data-copy-text]');
+  if (copyBtn) { copyText(copyBtn.getAttribute('data-copy-text'), copyBtn); return; }
+  const actBtn = e.target.closest('[data-act-idx]');
+  if (actBtn) { pickActionChip(Number(actBtn.getAttribute('data-act-idx')), actBtn.getAttribute('data-act-name')); return; }
+  const applyBtn = e.target.closest('[data-apply-kind]');
+  if (applyBtn) { openExampleInApply(applyBtn.getAttribute('data-apply-kind')); return; }
+  const inspBtn = e.target.closest('[data-inspect-name]');
+  if (inspBtn) { inspectKindItem(inspBtn.getAttribute('data-inspect-name')); }
+});
+
+/* Global Keyboard Shortcuts */
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement && document.activeElement.tagName) || '')) {
+    const openapiActive = document.getElementById('tab-openapi').style.display !== 'none';
+    if (openapiActive) {
+      e.preventDefault();
+      document.getElementById('ep-filter').focus();
+    }
+  } else if (e.key === 'Escape') {
+    closeAuthModal();
+  }
+});
+
+/* Dev Live-Reload Poller (only active when --inspector-file sets data-dev-reload="1") */
+function startDevLiveReload() {
+  if (document.documentElement.dataset.devReload !== '1') return;
+  let bootId = null;
+  let mtime = null;
+  let lost = false;
+  const badge = document.getElementById('dev-badge-text');
+  setInterval(async () => {
+    try {
+      const r = await fetch('/__dev/inspector-meta', { cache: 'no-store' });
+      if (!r.ok) return;
+      const meta = await r.json();
+      if (bootId === null) {
+        bootId = meta.bootId;
+        mtime = meta.mtime;
+        return;
+      }
+      if (lost || (meta.bootId && meta.bootId !== bootId) || (meta.mtime && meta.mtime !== mtime)) {
+        if (badge) badge.textContent = 'DEV · Reloading...';
+        location.reload();
+      }
+    } catch {
+      lost = true;
+      if (badge) badge.textContent = 'DEV · Rebuilding...';
+    }
+  }, 1000);
+}
+
+/* Boot */
+document.getElementById('token').value = store.token;
+document.getElementById('ws').value = store.ws;
+document.getElementById('ws').addEventListener('change', handleWorkspaceChange);
+document.getElementById('ws').addEventListener('keydown', e => { if (e.key === 'Enter') handleWorkspaceChange(); });
+
+async function refreshCurrent() {
+  await loadWhoami();
+  await loadOpenAPI();
+  await Promise.all([loadOverview(), loadKinds()]);
+}
+
+applyLang();
+initInitialTab();
 refreshCurrent();
+startDevLiveReload();
 </script>
 </body>
 </html>

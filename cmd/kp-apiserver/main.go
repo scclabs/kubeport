@@ -36,6 +36,7 @@ func main() {
 		enableConsole      = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", "KP_HUB_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
 		listenAddr         = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", "KP_HUB_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
 		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", "KP_HUB_CONSOLE_DIR", ""), "built web/ directory (empty uses embedded console unless --enable-console=false)")
+		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", "", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
 		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", "KP_HUB_KEYS_FILE", ""), "API key store (YAML)")
 		accountsFile       = flag.String("accounts-file", envOr("KP_APISERVER_ACCOUNTS_FILE", "KP_HUB_ACCOUNTS_FILE", ""), "password login accounts (YAML, bcrypt hashes)")
 		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", "KP_HUB_EXTERNAL_URL", ""), "public base URL of this API server (SSO redirects back here)")
@@ -104,6 +105,7 @@ func main() {
 		LocalConfig:        cfg,
 		ListenAddr:         *listenAddr,
 		ConsoleDir:         *consoleDir,
+		InspectorFile:      *inspectorFile,
 		DisableConsole:     !*enableConsole,
 		KeysFile:           *keysFile,
 		AccountsFile:       *accountsFile,

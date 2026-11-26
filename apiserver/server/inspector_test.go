@@ -1,0 +1,192 @@
+// Copyright 2026 The scclabs Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package server
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func doGet(t *testing.T, handler http.Handler, path string) (code int, hdr http.Header, body string) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec.Code, rec.Header(), rec.Body.String()
+}
+
+func baseTestRoutes() Routes {
+	okHandler := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}
+	return Routes{
+		Health:                okHandler,
+		Ready:                 okHandler,
+		Version:               okHandler,
+		ListKinds:             okHandler,
+		OpenAPI:               http.HandlerFunc(okHandler),
+		Whoami:                okHandler,
+		AuthMethods:           okHandler,
+		Login:                 okHandler,
+		Logout:                okHandler,
+		OIDCStart:             okHandler,
+		OIDCCallback:          okHandler,
+		Apply:                 okHandler,
+		Overview:              okHandler,
+		Inventory:             okHandler,
+		WorkspaceOverview:     okHandler,
+		ProxyVolumeFile:       okHandler,
+		Metering:              okHandler,
+		V1MeteringRecords:     okHandler,
+		V1WorkspaceMetering:   okHandler,
+		V1WorkspaceCollection: okHandler,
+		V1Collection:          okHandler,
+		KindAPI:               okHandler,
+	}
+}
+
+func TestInspectorEmbeddedMode(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := New(baseTestRoutes(), discard).Handler()
+
+	for _, p := range []string{"/", "/docs", "/docs/"} {
+		code, _, body := doGet(t, h, p)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", p, code)
+		}
+		if !strings.Contains(body, `data-dev-reload="0"`) {
+			t.Fatalf("GET %s missing data-dev-reload=\"0\"", p)
+		}
+		if !strings.Contains(body, "Single-Cluster API") || !strings.Contains(body, "OpenAPI Explorer") {
+			t.Fatalf("GET %s missing expected inspector titles", p)
+		}
+	}
+
+	if code, _, _ := doGet(t, h, "/__dev/inspector-meta"); code != http.StatusNotFound {
+		t.Fatalf("GET /__dev/inspector-meta in embedded mode = %d, want 404", code)
+	}
+}
+
+func TestInspectorLiveDiskHotReload(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "inspector.html")
+	initial := `<!doctype html><html lang="en" data-dev-reload="0"><body>Single-Cluster API OpenAPI Explorer v1</body></html>`
+	if err := os.WriteFile(file, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(file, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := baseTestRoutes()
+	rt.InspectorFile = file
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := New(rt, discard).Handler()
+
+	code, hdr, body := doGet(t, h, "/docs")
+	if code != http.StatusOK {
+		t.Fatalf("GET /docs = %d, want 200", code)
+	}
+	if got := hdr.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	if !strings.Contains(body, `data-dev-reload="1"`) {
+		t.Fatalf("GET /docs missing data-dev-reload=\"1\": %s", body)
+	}
+	if !strings.Contains(body, "v1") {
+		t.Fatalf("GET /docs missing initial content")
+	}
+
+	code, hdr, metaBody := doGet(t, h, "/__dev/inspector-meta")
+	if code != http.StatusOK {
+		t.Fatalf("GET /__dev/inspector-meta = %d, want 200", code)
+	}
+	if got := hdr.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("meta Cache-Control = %q, want no-store", got)
+	}
+	var meta1 struct {
+		BootID string `json:"bootId"`
+		MTime  int64  `json:"mtime"`
+		File   string `json:"file"`
+	}
+	if err := json.Unmarshal([]byte(metaBody), &meta1); err != nil {
+		t.Fatalf("decode meta: %v (%s)", err, metaBody)
+	}
+	if meta1.BootID == "" || meta1.MTime <= 0 || meta1.File != "inspector.html" {
+		t.Fatalf("unexpected meta1: %+v", meta1)
+	}
+
+	// Modify file on disk and advance mtime without recreating Server.
+	updated := `<!doctype html><html lang="en" data-dev-reload="0"><body>Single-Cluster API OpenAPI Explorer v2-edited</body></html>`
+	if err := os.WriteFile(file, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t2 := t1.Add(5 * time.Second)
+	if err := os.Chtimes(file, t2, t2); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range []string{"/docs", "/"} {
+		code, _, body = doGet(t, h, p)
+		if code != http.StatusOK || !strings.Contains(body, "v2-edited") {
+			t.Fatalf("GET %s after edit = %d %q, want updated content", p, code, body)
+		}
+	}
+
+	_, _, metaBody2 := doGet(t, h, "/__dev/inspector-meta")
+	var meta2 struct {
+		BootID string `json:"bootId"`
+		MTime  int64  `json:"mtime"`
+	}
+	if err := json.Unmarshal([]byte(metaBody2), &meta2); err != nil {
+		t.Fatalf("decode meta2: %v", err)
+	}
+	if meta2.MTime == meta1.MTime {
+		t.Fatalf("mtime did not advance: %d -> %d", meta1.MTime, meta2.MTime)
+	}
+	if meta2.BootID != meta1.BootID {
+		t.Fatalf("bootId changed without restart: %s -> %s", meta1.BootID, meta2.BootID)
+	}
+}
+
+func TestInspectorMissingFileAndDisableConsole(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	rtMissing := baseTestRoutes()
+	rtMissing.InspectorFile = filepath.Join(t.TempDir(), "does-not-exist.html")
+	hMissing := New(rtMissing, discard).Handler()
+	if code, _, body := doGet(t, hMissing, "/docs"); code != http.StatusInternalServerError || !strings.Contains(body, "--inspector-file") {
+		t.Fatalf("missing inspector file: code=%d body=%q, want 500 with hint", code, body)
+	}
+
+	rtOff := baseTestRoutes()
+	rtOff.InspectorFile = filepath.Join(t.TempDir(), "inspector.html")
+	rtOff.DisableConsole = true
+	hOff := New(rtOff, discard).Handler()
+	for _, p := range []string{"/", "/docs", "/__dev/inspector-meta"} {
+		if code, _, _ := doGet(t, hOff, p); code != http.StatusNotFound {
+			t.Fatalf("DisableConsole GET %s = %d, want 404", p, code)
+		}
+	}
+}

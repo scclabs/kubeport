@@ -26,8 +26,12 @@ GOLANGCI_LINT    ?= golangci-lint
 ENVTEST_K8S      ?= 1.34.1
 LOCALBIN         := $(CURDIR)/bin
 SETUP_ENVTEST    := $(LOCALBIN)/setup-envtest
+AIR              ?= $(shell command -v air 2>/dev/null || echo $(LOCALBIN)/air)
+AIR_VERSION      ?= latest
 CONTROLLER_TOOLS_VERSION := v0.19.0
 GOLANGCI_LINT_VERSION    := v2.13.1
+APISERVER_ARGS     ?=
+DEV_APISERVER_ARGS ?= --allow-anonymous --debug --listen-addr=127.0.0.1:8080
 
 CRD_DIR   := charts/kp-cluster/crds
 RBDIR     := charts/kp-cluster/rbac
@@ -83,7 +87,12 @@ cloud-test: ## Run kubeport-cloud Go and frontend tests (subproject).
 
 .PHONY: run-apiserver
 run-apiserver: ## Run kp-apiserver locally.
-	$(GO) run ./cmd/kp-apiserver
+	$(GO) run ./cmd/kp-apiserver $(APISERVER_ARGS)
+
+.PHONY: dev-apiserver
+dev-apiserver: | $(LOCALBIN) ## Run kp-apiserver with Go + inspector.html hot reload (loopback dev mode).
+	@if [ ! -x "$(AIR)" ]; then $(MAKE) $(LOCALBIN)/air; fi
+	KP_APISERVER_INSPECTOR_FILE=apiserver/server/inspector.html $(AIR) -c .air.apiserver.toml -- $(DEV_APISERVER_ARGS)
 
 .PHONY: run-kpctl
 run-kpctl: ## Run kpctl locally.
@@ -216,6 +225,9 @@ $(CONTROLLER_GEN): | $(LOCALBIN)
 
 $(SETUP_ENVTEST): | $(LOCALBIN)
 	@GOBIN=$(LOCALBIN) $(GO) install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+
+$(LOCALBIN)/air: | $(LOCALBIN)
+	@GOBIN=$(LOCALBIN) $(GO) install github.com/air-verse/air@$(AIR_VERSION)
 
 ##@ Packaging
 

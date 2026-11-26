@@ -56,6 +56,8 @@ type Config struct {
 	ListenAddr string
 	// ConsoleDir points at the built web/ assets; empty uses the embedded bundle.
 	ConsoleDir string
+	// InspectorFile points at an inspector.html file on disk for dev live-reload.
+	InspectorFile string
 	// DisableConsole disables serving the web console (including the embedded
 	// bundle), exposing only the REST API.
 	DisableConsole bool
@@ -241,7 +243,11 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}()
 
-	s.log.Info("apiserver: listening", "cluster", s.cfg.ClusterName, "addr", s.cfg.ListenAddr, "console", !s.cfg.DisableConsole)
+	if s.cfg.InspectorFile != "" {
+		s.log.Info("apiserver: listening", "cluster", s.cfg.ClusterName, "addr", s.cfg.ListenAddr, "console", !s.cfg.DisableConsole, "inspectorFile", s.cfg.InspectorFile)
+	} else {
+		s.log.Info("apiserver: listening", "cluster", s.cfg.ClusterName, "addr", s.cfg.ListenAddr, "console", !s.cfg.DisableConsole)
+	}
 	return gateway.Serve(s.cfg.ListenAddr)
 }
 

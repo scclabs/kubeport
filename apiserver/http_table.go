@@ -62,6 +62,7 @@ func (s *Server) Routes() server.Routes {
 		KindAPI: s.KindAPIHandler,
 
 		ConsoleDir:     s.cfg.ConsoleDir,
+		InspectorFile:  s.cfg.InspectorFile,
 		DisableConsole: s.cfg.DisableConsole,
 		MapError:       FromAPI,
 	}

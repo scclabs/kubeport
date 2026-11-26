@@ -193,3 +193,16 @@ Codes `kpctl` and agents branch on (`apiserver/api/api.go`): `UNAUTHENTICATED`,
 `go test ./apiserver/...` for unit tests. The API server is tested through its
 HTTP surface with fake dynamic clients, because the interesting behavior is
 routing, impersonation, idempotency, and projection, not reconciliation.
+
+### Local hot-reload development
+
+Two-layer live reload keeps both Go handlers and the embedded Inspector UI fast to iterate on:
+
+1. **Full Go + UI hot reload (`make dev-apiserver`)**:
+   - Uses [`.air.apiserver.toml`](../.air.apiserver.toml) to watch Go source under `cmd/kp-apiserver`, `apiserver`, `apis`, `pkg`, and `cli/ui` (rebuilding `./bin/air/kp-apiserver` and gracefully restarting on save).
+   - Passes `KP_APISERVER_INSPECTOR_FILE=apiserver/server/inspector.html` so edits to `inspector.html` take effect immediately on reload without waiting for a Go recompile or dropping in-memory state.
+   - Enables `/__dev/inspector-meta` so open `/` or `/docs` browser tabs auto-refresh when either `inspector.html` changes or the `air` process restarts.
+   - Override flags via `DEV_APISERVER_ARGS`, for example:
+     `make dev-apiserver DEV_APISERVER_ARGS="--keys-file=./keys.yaml --debug --listen-addr=127.0.0.1:8080"`
+2. **UI-only zero-restart reload**:
+   - Run `go run ./cmd/kp-apiserver --inspector-file=apiserver/server/inspector.html ...` to serve and live-reload `inspector.html` directly from disk.

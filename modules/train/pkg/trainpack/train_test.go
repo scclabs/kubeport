@@ -449,3 +449,56 @@ func TestBenchmarkLauncherResolvesNamedPatterns(t *testing.T) {
 		t.Fatal("llama-pretrain launcher ignores the ladder step's worker count")
 	}
 }
+
+// gatedPod is a pod Kueue has not admitted yet: it exists, but a scheduling
+// gate keeps the scheduler from placing it.
+func gatedPod() corev1.Pod {
+	return corev1.Pod{Status: corev1.PodStatus{
+		Phase: corev1.PodPending,
+		Conditions: []corev1.PodCondition{{
+			Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+			Reason: corev1.PodReasonSchedulingGated,
+		}},
+	}}
+}
+
+// A queued job whose pods are all gated is waiting for admission, not starting:
+// no worker is consuming the cluster yet.
+func TestPhaseHoldsFullyGatedJobPending(t *testing.T) {
+	if got := Phase([]corev1.Pod{gatedPod(), gatedPod()}, 2); got != wellknown.PhasePending {
+		t.Fatalf("all gated: Phase = %q, want %q", got, wellknown.PhasePending)
+	}
+}
+
+// Only a fully gated job is Pending. One released pod means the gang was
+// admitted and the job is starting, so the gate must not hold the phase back.
+func TestPhaseStartsOnceAnyPodIsReleased(t *testing.T) {
+	released := corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodPending}}
+	if got := Phase([]corev1.Pod{gatedPod(), released}, 2); got != wellknown.PhaseStarting {
+		t.Fatalf("mixed gated/released: Phase = %q, want %q", got, wellknown.PhaseStarting)
+	}
+}
+
+// A gated pod that is also running cannot exist, but if status ever reports
+// it, the running signal wins over the gate.
+func TestPhaseRunningWinsOverGate(t *testing.T) {
+	running := gatedPod()
+	running.Status.Phase = corev1.PodRunning
+	if got := Phase([]corev1.Pod{running}, 1); got != wellknown.PhaseRunning {
+		t.Fatalf("Phase = %q, want %q", got, wellknown.PhaseRunning)
+	}
+}
+
+func TestGatedRequiresSchedulingGateReason(t *testing.T) {
+	unschedulable := corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{
+		Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
+	}}}}
+	if Gated(&unschedulable) {
+		t.Fatal("an Unschedulable pod is not admission-gated")
+	}
+	if !Gated(ptr(gatedPod())) {
+		t.Fatal("a SchedulingGated pod must be reported as gated")
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

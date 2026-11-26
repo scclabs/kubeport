@@ -132,7 +132,6 @@ $ kpctl --workspace team-nlp train dumpstacks llama3-70b-pretrain -- \
 
 ### 3.2 已知限制
 
-- **排队中的作业显示 `Starting`**：配了 `queue` 的多机作业在 Kueue 放行之前，Worker Pod 已创建但处于 `SchedulingGated`，`phase` 显示 `Starting`、condition 为 `0/N workers running`；「为什么没被放行」（例如请求超过队列容量的 `ExceedsMaxQuota`）只在 Kueue `Workload` 上，用 `kubectl -n <workspace> get workload` 和 `describe workload` 查看。
 - **`kpctl train logs` 只读当前存活的那个 Pod**：重试过的作业看不到前几轮的日志，也不能选 rank。
 - **被抢占也算一次重试**：`maxRetries: 0`（默认）的 Spot 作业被抢占一次就会 `Failed`；要容忍抢占请调高 `maxRetries`。
 - **`workers` 暂无上限校验**：请自行确认节点数在队列与资源池容量之内。

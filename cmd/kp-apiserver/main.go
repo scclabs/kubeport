@@ -25,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/scclabs/kubeport/apiserver"
-	"github.com/scclabs/kubeport/apiserver/auth"
 )
 
 func main() {
@@ -38,11 +37,7 @@ func main() {
 		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", "KP_HUB_CONSOLE_DIR", ""), "built web/ directory (empty uses embedded console unless --enable-console=false)")
 		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", "", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
 		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", "KP_HUB_KEYS_FILE", ""), "API key store (YAML)")
-		accountsFile       = flag.String("accounts-file", envOr("KP_APISERVER_ACCOUNTS_FILE", "KP_HUB_ACCOUNTS_FILE", ""), "password login accounts (YAML, bcrypt hashes)")
-		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", "KP_HUB_EXTERNAL_URL", ""), "public base URL of this API server (SSO redirects back here)")
-		oidcIssuer         = flag.String("oidc-issuer", envOr("KP_APISERVER_OIDC_ISSUER", "KP_HUB_OIDC_ISSUER", ""), "OIDC issuer URL (enables SSO)")
-		oidcClientID       = flag.String("oidc-client-id", envOr("KP_APISERVER_OIDC_CLIENT_ID", "KP_HUB_OIDC_CLIENT_ID", ""), "OIDC client id")
-		oidcSecret         = flag.String("oidc-client-secret", envOr("KP_APISERVER_OIDC_CLIENT_SECRET", "KP_HUB_OIDC_CLIENT_SECRET", ""), "OIDC client secret")
+		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", "KP_HUB_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
 		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", "KP_HUB_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
 		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", "KP_HUB_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
 		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "KP_HUB_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
@@ -78,26 +73,6 @@ func main() {
 		}
 	}
 
-	var oidc *auth.OIDCOptions
-	if *oidcIssuer != "" {
-		if *oidcClientID == "" {
-			log.Error("--oidc-issuer needs --oidc-client-id")
-			os.Exit(1)
-		}
-		base := strings.TrimRight(strings.TrimSpace(*externalURL), "/")
-		if base == "" {
-			log.Error("--oidc-issuer needs --external-url so the OIDC callback URL is absolute")
-			os.Exit(1)
-		}
-		oidc = &auth.OIDCOptions{
-			Issuer:       *oidcIssuer,
-			ClientID:     *oidcClientID,
-			ClientSecret: *oidcSecret,
-			RedirectURL:  base + "/v1/auth/oidc/callback",
-			ConsoleURL:   base,
-		}
-	}
-
 	s, err := apiserver.New(apiserver.Config{
 		ClusterName:        *clusterName,
 		ClusterDisplayName: *clusterDisplayName,
@@ -108,9 +83,7 @@ func main() {
 		InspectorFile:      *inspectorFile,
 		DisableConsole:     !*enableConsole,
 		KeysFile:           *keysFile,
-		AccountsFile:       *accountsFile,
 		ConsoleURL:         *externalURL,
-		OIDC:               oidc,
 		AllowAnonymous:     *anon,
 		STSSigningKey:      stsSigningKey,
 		BrandName:          *brandName,

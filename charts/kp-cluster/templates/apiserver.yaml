@@ -4,10 +4,6 @@ Licensed under the Apache License, Version 2.0 (the "License");
 */ -}}
 {{- if .Values.api.enabled }}
 {{- $apiName := printf "%s-kp-apiserver" .Release.Name | trunc 63 | trimSuffix "-" }}
-{{- $oidc := dict "issuer" "" "clientId" "" }}
-{{- if and (hasKey .Values.api "oidc") (kindIs "map" .Values.api.oidc) }}
-{{- $oidc = .Values.api.oidc }}
-{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -118,44 +114,20 @@ spec:
             {{- if .Values.api.keysSecret }}
             - --keys-file=/etc/kubeport/keys/{{ .Values.api.keysSecretKey }}
             {{- end }}
-            {{- if .Values.api.accountsSecret }}
-            - --accounts-file=/etc/kubeport/accounts/{{ .Values.api.accountsSecretKey }}
-            {{- end }}
             {{- if .Values.api.trustedJwksUrl }}
             - --trusted-jwks-url={{ .Values.api.trustedJwksUrl }}
             {{- end }}
             {{- if .Values.api.trustedJwtIssuer }}
             - --trusted-jwt-issuer={{ .Values.api.trustedJwtIssuer }}
             {{- end }}
-            {{- if and (not .Values.api.keysSecret) (not .Values.api.accountsSecret) (not .Values.api.trustedJwksUrl) (not (and $oidc.issuer $oidc.clientId)) }}
+            {{- if and (not .Values.api.keysSecret) (not .Values.api.trustedJwksUrl) }}
             - --allow-anonymous={{ .Values.api.allowAnonymous }}
             {{- end }}
-            {{- if $oidc.issuer }}
-            {{- if not $oidc.clientId }}
-            {{- fail "api.oidc.issuer needs api.oidc.clientId" }}
-            {{- end }}
-            {{- if not .Values.api.externalURL }}
-            {{- fail "api.oidc needs api.externalURL: the provider redirects the browser back to it" }}
-            {{- end }}
-            - --oidc-issuer={{ $oidc.issuer }}
-            - --oidc-client-id={{ $oidc.clientId }}
-            {{- end }}
-          {{- if or .Values.api.externalURL $oidc.issuer (and .Values.api.sts .Values.api.sts.signingKeySecret) }}
+          {{- if or .Values.api.externalURL (and .Values.api.sts .Values.api.sts.signingKeySecret) }}
           env:
             {{- if .Values.api.externalURL }}
             - name: KP_APISERVER_EXTERNAL_URL
               value: {{ .Values.api.externalURL | quote }}
-            {{- end }}
-            {{- if $oidc.issuer }}
-            - name: KP_APISERVER_OIDC_CLIENT_SECRET
-              {{- if $oidc.clientSecretSecret }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $oidc.clientSecretSecret }}
-                  key: {{ $oidc.clientSecretKey | default "clientSecret" }}
-              {{- else }}
-              value: {{ $oidc.clientSecret | default "" | quote }}
-              {{- end }}
             {{- end }}
             {{- if and .Values.api.sts .Values.api.sts.signingKeySecret }}
             - name: KP_APISERVER_STS_SIGNING_KEY
@@ -165,18 +137,11 @@ spec:
                   key: {{ .Values.api.sts.signingKeySecretKey | default "sts.key" }}
             {{- end }}
           {{- end }}
-          {{- if or .Values.api.keysSecret .Values.api.accountsSecret }}
+          {{- if .Values.api.keysSecret }}
           volumeMounts:
-            {{- if .Values.api.keysSecret }}
             - name: api-keys
               mountPath: /etc/kubeport/keys
               readOnly: true
-            {{- end }}
-            {{- if .Values.api.accountsSecret }}
-            - name: api-accounts
-              mountPath: /etc/kubeport/accounts
-              readOnly: true
-            {{- end }}
           {{- end }}
           {{- $apiPort := ((.Values.api.listenAddr | default ":8080" | toString | splitList ":" | last) | default "8080") | int }}
           ports:
@@ -195,20 +160,12 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-      {{- if or .Values.api.keysSecret .Values.api.accountsSecret }}
+      {{- if .Values.api.keysSecret }}
       volumes:
-        {{- if .Values.api.keysSecret }}
         - name: api-keys
           secret:
             secretName: {{ .Values.api.keysSecret }}
             optional: false
-        {{- end }}
-        {{- if .Values.api.accountsSecret }}
-        - name: api-accounts
-          secret:
-            secretName: {{ .Values.api.accountsSecret }}
-            optional: false
-        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

@@ -9,7 +9,7 @@ zero reverse tunnels:
 1. **Standalone single-cluster engineering & private deployments**: hosts an
    embedded zero-build Cluster & OpenAPI 3.1 Inspector at `/` and `/docs`
    (disable with `--enable-console=false`), unified `Workspace` isolation,
-   static API keys / accounts / OIDC, and raw physical metering.
+   static API keys / Trusted JWKS JWTs, and raw physical metering.
 2. **Managed compute plane behind `kubeport-cloud`**: validates short-lived
    delegated Bearer JWTs via `--trusted-jwks-url` / `--trusted-jwt-issuer`,
    issues short-lived Ed25519 STS tokens, passes opaque `externalLabels`
@@ -41,26 +41,22 @@ means.
 - Emits the kind table and the OpenAPI document generated from it. A kind missing
   from the table is invisible to `kpctl schema`, the console and MCP even though
   the cluster serves it, which is why adding a kind is a change here too.
-- Zero external DB: holds an in-memory inventory informer cache (`inventory`),
-  in-memory login sessions (plus optional stateless HMAC-signed session tokens when
-  `--sts-signing-key` / `STSSigningKey` is set), and a 24-hour in-memory idempotency cache
-  (`idempotency.go`).
+- Zero external DB: holds an in-memory inventory informer cache (`inventory`)
+  and a 24-hour in-memory idempotency cache (`idempotency.go`).
 
 ## Shape
 
 ```
 apiserver.go      Config, Server, New, Start, local cluster synthesis, version probe
 idempotency.go    24h in-memory Idempotency-Key cache for POST /v1/*
-auth/             caller authentication: bearer token -> *identity.Principal (API key, OIDC, password login, Trusted JWKS JWT)
+auth/             caller authentication: bearer token -> *identity.Principal (API key, Trusted JWKS JWT)
 inventory/        SharedInformer cache for InstanceType + ResourcePool -> per-flavor startable counts
 sts/              Ed25519 (EdDSA) data-plane STS JWT issuer/verifier and RFC 8037 OKP JWKS
 server/           the wire layer: REST-only route table (/v1, /.well-known/jwks.json), middleware chain, and embedded Cluster/OpenAPI Inspector (/, /docs).
                   Owns no state and no handler — apiserver hands it a Routes table built in http_table.go.
 api/              the HTTP contract: structured errors + codes, response writers, and OpenAPI 3.1 generated from the kind table
 v1.go             canonical Google AIP /v1 REST handlers, /.well-known/jwks.json, POST /v1/sts/token (& /v1/iam:mintScopedToken), and Idempotency-Key middleware
-authmethods.go    public GET /v1/auth/methods handler
 authverify.go     GET|POST /v1/auth/verify edge forward-auth check for GatewayRoute AuthModeWorkspaceMember
-login.go          password login / logout / OIDC start & callback handlers
 devbox_commit.go  POST /v1/workspaces/{ws}/devboxes/{name}:commitImage (and :commit) -> ImageBuild CR
 routes.go         cluster/workspace overviews, /whoami, the kind-path adapters
 http_table.go     the endpoint table as data: one named function per URL, handed to server.New
@@ -98,33 +94,19 @@ AIP REST API).
 
 ## Authentication
 
-`auth.New` **fails closed**: with no `--keys-file` and no explicit
-`--allow-anonymous`, building the API server returns an error instead of
+`auth.New` **fails closed**: with no `--keys-file`, no `--trusted-jwks-url`, and no
+explicit `--allow-anonymous`, building the API server returns an error instead of
 serving every caller as an unrestricted anonymous principal.
 
 Two credentials resolve to the same `*identity.Principal`:
 
 | Credential | Where it lives | Lifetime | Who uses it |
 | --- | --- | --- | --- |
-| API key `kp_sk_…` | the operator's keys file | until rotated | agents, CI, scripts |
-| Session `kp_sess_…` | minted by `POST /v1/auth/login` or an SSO callback | 12 h (in-memory, or stateless signed when `STSSigningKey` is set) | people, via the console or `kpctl auth login --user` |
+| API key `kp_sk_…` | the operator's keys file (`--keys-file`) | until rotated | agents, CI, scripts, standalone debugging |
+| Delegated JWT (`EdDSA`/`RS256`) | verified statelessly via `--trusted-jwks-url` | short-lived (minted by upstream IdP / `kubeport-cloud`) | upstream control planes, human users via `kubeport-cloud` |
 
-In-memory sessions ensure a stolen disk holds no live credential; when `STSSigningKey` is
-configured, signed session tokens also remain verifiable across API server restarts.
-Accounts live in `--accounts-file` as bcrypt hashes; `kpctl account hash`
-produces the stanza without the plaintext touching argv or history.
-
-`GET /v1/auth/methods` is public and answers `{password, oidc}` so
-the console can render a sign-in form before anyone has a credential. `GET|POST /v1/auth/verify`
-checks bearer tokens and optional `workspace` membership for edge
-GatewayRoute forward-auth.
-
-### SSO
-
-`--oidc-issuer` + `--oidc-client-id` + `--external-url` enable authorization
-code with PKCE (`apiserver/auth/oidc.go`, stdlib only). `--external-url` is required
-because the finished login redirects back to the console. The provider must
-register `<external-url>/v1/auth/oidc/callback`.
+`GET|POST /v1/auth/verify` checks bearer tokens (API key, delegated JWT, or STS JWT)
+and optional `workspace` membership for edge GatewayRoute forward-auth.
 
 `GET /v1/whoami` returns the `principal` string (`user@domain`), which is
 exactly the impersonated Kubernetes user — `kpctl sshkey add` uses it as the

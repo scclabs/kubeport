@@ -101,7 +101,7 @@ type clusterMeters struct {
 	RecordCount    int              `json:"recordCount"`
 }
 
-// metering answers GET /api/v1/metering and GET /v1/workspaces/{ws}/metering.
+// metering answers GET /v1/metering and GET /v1/workspaces/{ws}/metering.
 //
 // Query: workspace (or the X-Kubeport-Workspace header), from and to as
 // RFC3339 timestamps. Records are selected by window overlap, because a

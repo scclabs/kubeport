@@ -60,7 +60,7 @@ func accountStore(t *testing.T, ttl time.Duration) *Store {
 }
 
 func requestWithToken(token string) *http.Request {
-	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/kinds", http.NoBody)
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/kinds", http.NoBody)
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}

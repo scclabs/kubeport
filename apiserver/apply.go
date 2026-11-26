@@ -86,7 +86,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	found, err := kinds.LookupKind(obj.GetKind())
 	if err != nil {
-		writeErr(w, api.BadRequest(err.Error(), "GET /api/v1/kinds lists every addressable kind"))
+		writeErr(w, api.BadRequest(err.Error(), "GET /v1/kinds lists every addressable kind"))
 		return
 	}
 	kind := &found

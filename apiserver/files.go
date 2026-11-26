@@ -69,11 +69,12 @@ func validVolumeName(name string) bool {
 	return !strings.Contains(name, "..")
 }
 
-// proxyVolumeFile serves /api/v1/volumes/{volume}/fs/{action}.
+// proxyVolumeFile serves /v1/volumes/{volume}/fs/{action} and
+// /v1/workspaces/{workspace}/volumes/{volume}/fs/{action}.
 //
-//	GET  /api/v1/volumes/{v}/fs/ls?path=/      list one directory
-//	GET  /api/v1/volumes/{v}/fs/cat?path=/f    stream one file or subtree as tar
-//	PUT  /api/v1/volumes/{v}/fs/put?path=/d    extract a tar body into a directory
+//	GET  /v1/volumes/{v}/fs/ls?path=/      list one directory
+//	GET  /v1/volumes/{v}/fs/cat?path=/f    stream one file or subtree as tar
+//	PUT  /v1/volumes/{v}/fs/put?path=/d    extract a tar body into a directory
 //
 // All three are the same relay with a different method and query string; the
 // agent decides what an action means, so file transfer is implemented once.

@@ -105,10 +105,10 @@ func TestImageCommandsUseClusterImagesAndWaitReadsStatusPhase(t *testing.T) {
 		paths = append(paths, r.Method+" "+r.URL.RequestURI())
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/imagebuilds":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/imagebuilds":
 			_ = json.NewDecoder(r.Body).Decode(&postBody)
 			_, _ = io.WriteString(w, `{"metadata":{"name":"b1"},"status":{"phase":"Pending"}}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/imagebuilds/b1":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/imagebuilds/b1":
 			if polls.Add(1) >= 1 {
 				_, _ = io.WriteString(w, `{"metadata":{"name":"b1"},"status":{"phase":"Succeeded"}}`)
 				return
@@ -148,11 +148,11 @@ func TestImageCommandsUseClusterImagesAndWaitReadsStatusPhase(t *testing.T) {
 		t.Fatalf("image build --wait: %v", err)
 	}
 
-	if paths[0] != "GET /api/v1/clusterimages?scope=devbox" {
-		t.Fatalf("image list path = %q, want GET /api/v1/clusterimages?scope=devbox", paths[0])
+	if paths[0] != "GET /v1/clusterimages?scope=devbox" {
+		t.Fatalf("image list path = %q, want GET /v1/clusterimages?scope=devbox", paths[0])
 	}
-	if paths[1] != "GET /api/v1/clusterimages/pytorch-2.4" {
-		t.Fatalf("image inspect path = %q, want GET /api/v1/clusterimages/pytorch-2.4", paths[1])
+	if paths[1] != "GET /v1/clusterimages/pytorch-2.4" {
+		t.Fatalf("image inspect path = %q, want GET /v1/clusterimages/pytorch-2.4", paths[1])
 	}
 	if _, leaked := postBody["idempotencyKey"]; leaked {
 		t.Fatalf("idempotencyKey must not be injected into request body: %+v", postBody)
@@ -199,7 +199,7 @@ func TestWorkspaceQuotaQueuesAndUse(t *testing.T) {
 		t.Fatalf("workspace queues: %v", err)
 	}
 
-	if len(paths) != 2 || paths[0] != "GET /api/v1/workspaces/acme" || paths[1] != "GET /api/v1/queues" {
+	if len(paths) != 2 || paths[0] != "GET /v1/workspaces/acme" || paths[1] != "GET /v1/queues" {
 		t.Fatalf("unexpected workspace paths: %+v", paths)
 	}
 }
@@ -290,11 +290,11 @@ func TestDevBoxDeleteLogsAndTrainGet(t *testing.T) {
 	}
 
 	want := []string{
-		"DELETE /api/v1/devboxes/box-1",
-		"GET /api/v1/devboxes/box-1/logs?tailLines=25",
-		"GET /api/v1/trainjobs/job-1",
-		"POST /api/v1/trainjobs/job-1:exec",
-		"POST /api/v1/trainjobs/job-1:dumpStacks",
+		"DELETE /v1/devboxes/box-1",
+		"GET /v1/devboxes/box-1/logs?tailLines=25",
+		"GET /v1/trainjobs/job-1",
+		"POST /v1/trainjobs/job-1:exec",
+		"POST /v1/trainjobs/job-1:dumpStacks",
 	}
 	if len(paths) != len(want) {
 		t.Fatalf("paths = %+v, want %+v", paths, want)
@@ -312,10 +312,10 @@ func TestSSHKeyAddAndClusterStatusSingleCluster(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sshkeys":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sshkeys":
 			_ = json.NewDecoder(r.Body).Decode(&sshBody)
 			_, _ = io.WriteString(w, `{"metadata":{"name":"alice-1234"}}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/overview":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/overview":
 			clusterPaths = append(clusterPaths, r.URL.Path)
 			_, _ = io.WriteString(w, `{"cluster":{"name":"local","ready":true}}`)
 		default:
@@ -342,7 +342,7 @@ func TestSSHKeyAddAndClusterStatusSingleCluster(t *testing.T) {
 	if err := clCmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("cluster status single-cluster fallback: %v", err)
 	}
-	if len(clusterPaths) != 1 || clusterPaths[0] != "/api/v1/overview" {
+	if len(clusterPaths) != 1 || clusterPaths[0] != "/v1/overview" {
 		t.Fatalf("unexpected cluster status paths: %+v", clusterPaths)
 	}
 }
@@ -441,8 +441,8 @@ func TestIdempotencyKeyDeterministicNamingAndCommitRoute(t *testing.T) {
 	if err := commitCmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatalf("image commit: %v", err)
 	}
-	if seen[2].method != http.MethodPost || seen[2].path != "/api/v1/devboxes/box-1:commitImage" {
-		t.Fatalf("image commit = %s %s, want POST /api/v1/devboxes/box-1:commitImage", seen[2].method, seen[2].path)
+	if seen[2].method != http.MethodPost || seen[2].path != "/v1/devboxes/box-1:commitImage" {
+		t.Fatalf("image commit = %s %s, want POST /v1/devboxes/box-1:commitImage", seen[2].method, seen[2].path)
 	}
 
 	// Missing --target must fail client-side with BAD_ARGS.
@@ -503,9 +503,9 @@ func TestInferRolloutStrategyAndNewPlatformCommands(t *testing.T) {
 	}
 
 	want := []string{
-		"POST /api/v1/networkaccesspolicies/p1:enable",
+		"POST /v1/networkaccesspolicies/p1:enable",
 		"GET /v1/workspaces/acme/metering",
-		"GET /api/v1/devboxes/box-1/logs?follow=true&tailLines=200",
+		"GET /v1/devboxes/box-1/logs?follow=true&tailLines=200",
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("calls = %+v, want %+v", calls, want)

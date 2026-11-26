@@ -68,7 +68,7 @@ type Config struct {
 	// every request, which is the safe default for a public endpoint.
 	KeysFile string
 	// AccountsFile holds password logins ("user@org"). Empty disables
-	// /api/v1/auth/login while leaving API keys working.
+	// /v1/auth/login while leaving API keys working.
 	AccountsFile string
 	// AllowAnonymous admits requests without a token. Appropriate only on a
 	// private network or behind an authenticating ingress.

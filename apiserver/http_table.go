@@ -56,10 +56,9 @@ func (s *Server) Routes() server.Routes {
 
 		V1MeteringRecords:     s.V1MeteringRecordsHandler,
 		V1WorkspaceMetering:   s.V1WorkspaceMeteringHandler,
+		V1WorkspaceVolumeFile: s.V1WorkspaceVolumeFileHandler,
 		V1WorkspaceCollection: s.V1WorkspaceCollectionHandler,
 		V1Collection:          s.V1CollectionHandler,
-
-		KindAPI: s.KindAPIHandler,
 
 		ConsoleDir:     s.cfg.ConsoleDir,
 		InspectorFile:  s.cfg.InspectorFile,

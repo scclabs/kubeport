@@ -519,11 +519,11 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 	var out any
 	switch name {
 	case "kp_cluster_list":
-		err = client.Get(ctx, "/api/v1/overview", &out)
+		err = client.Get(ctx, "/v1/overview", &out)
 	case "kp_instancetype_list":
-		err = client.Get(ctx, "/api/v1/instancetypes", &out)
+		err = client.Get(ctx, "/v1/instancetypes", &out)
 	case "kp_inventory":
-		err = client.Get(ctx, "/api/v1/inventory", &out)
+		err = client.Get(ctx, "/v1/inventory", &out)
 	case "kp_devbox_create":
 		// Only the documented fields enter the body. Posting the whole
 		// arguments object smuggled `cluster` and `workspace` in as spec
@@ -534,7 +534,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 				body[k] = v
 			}
 		}
-		err = client.Post(ctx, "/api/v1/devboxes", createBody("devbox", body, client.Workspace), &out)
+		err = client.Post(ctx, "/v1/devboxes", createBody("devbox", body, client.Workspace), &out)
 	case "kp_image_build":
 		body := map[string]any{}
 		for _, k := range []string{"name", "mode", "targetImage", "baseImage", "buildScript", "buildContext", "sourceRef", "registry", "instanceType", "platform", "timeoutSeconds", "replicateTo"} {
@@ -562,9 +562,9 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 				body["buildContext"] = bc
 			}
 		}
-		err = client.Post(ctx, "/api/v1/imagebuilds", createBody("build", body, client.Workspace), &out)
+		err = client.Post(ctx, "/v1/imagebuilds", createBody("build", body, client.Workspace), &out)
 	case "kp_train_submit":
-		err = client.Post(ctx, "/api/v1/trainjobs",
+		err = client.Post(ctx, "/v1/trainjobs",
 			createBody("train", specBody(obj("spec")), client.Workspace), &out)
 	case "kp_train_exec":
 		job := str("job")
@@ -578,7 +578,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		if rank := obj("rank"); rank != nil {
 			body["rank"] = rank
 		}
-		err = client.Post(ctx, "/api/v1/trainjobs/"+url.PathEscape(job)+":exec", body, &out)
+		err = client.Post(ctx, "/v1/trainjobs/"+url.PathEscape(job)+":exec", body, &out)
 	case "kp_train_dump_stacks":
 		job := str("job")
 		if job == "" {
@@ -593,9 +593,9 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 				body[k] = v
 			}
 		}
-		err = client.Post(ctx, "/api/v1/trainjobs/"+url.PathEscape(job)+":dumpStacks", body, &out)
+		err = client.Post(ctx, "/v1/trainjobs/"+url.PathEscape(job)+":dumpStacks", body, &out)
 	case "kp_rl_submit":
-		err = client.Post(ctx, "/api/v1/rljobs",
+		err = client.Post(ctx, "/v1/rljobs",
 			createBody("rl", specBody(obj("spec")), client.Workspace), &out)
 	case "kp_sandbox_claim":
 		body := map[string]any{"pool": str("pool")}
@@ -607,20 +607,20 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		if n := str("name"); n != "" {
 			body["name"] = n
 		}
-		err = client.Post(ctx, "/api/v1/sandboxclaims", createBody("claim", body, client.Workspace), &out)
+		err = client.Post(ctx, "/v1/sandboxclaims", createBody("claim", body, client.Workspace), &out)
 	case "kp_sandbox_exec":
 		claim := str("claim")
 		if claim == "" {
 			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "claim is required"}
 		}
-		path := "/api/v1/sandboxclaims/" + url.PathEscape(claim) + ":exec"
+		path := "/v1/sandboxclaims/" + url.PathEscape(claim) + ":exec"
 		err = client.Post(ctx, path, map[string]any{"command": obj("command")}, &out)
 	case "kp_sandbox_release":
 		claim := str("claim")
 		if claim == "" {
 			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "claim is required"}
 		}
-		path := "/api/v1/sandboxclaims/" + url.PathEscape(claim) + ":release"
+		path := "/v1/sandboxclaims/" + url.PathEscape(claim) + ":release"
 		err = client.Post(ctx, path, nil, &out)
 	case "kp_list":
 		kindStr := str("kind")
@@ -635,7 +635,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		if view := str("view"); view != "" {
 			q.Set("view", view)
 		}
-		path := "/api/v1/" + k.Plural
+		path := "/v1/" + k.Plural
 		if enc := q.Encode(); enc != "" {
 			path += "?" + enc
 		}
@@ -650,13 +650,13 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		if kErr != nil {
 			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: kErr.Error()}
 		}
-		err = client.Get(ctx, "/api/v1/"+k.Plural+"/"+url.PathEscape(resName), &out)
+		err = client.Get(ctx, "/v1/"+k.Plural+"/"+url.PathEscape(resName), &out)
 	case "kp_apply":
 		manifest := str("manifest")
 		if manifest == "" {
 			return nil, &ui.Error{Code: "INVALID_PARAMS", Message: "manifest is required"}
 		}
-		err = client.Post(ctx, "/api/v1/apply", map[string]any{"manifest": manifest}, &out)
+		err = client.Post(ctx, "/v1/apply", map[string]any{"manifest": manifest}, &out)
 	case "kp_delete":
 		kindStr := str("kind")
 		resName := str("name")
@@ -667,7 +667,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		if kErr != nil {
 			return nil, &ui.Error{Code: "UNKNOWN_KIND", Message: kErr.Error()}
 		}
-		err = client.Delete(ctx, "/api/v1/"+k.Plural+"/"+url.PathEscape(resName), &out)
+		err = client.Delete(ctx, "/v1/"+k.Plural+"/"+url.PathEscape(resName), &out)
 	case "kp_logs":
 		kind := str("kind")
 		resName := str("name")
@@ -685,7 +685,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		} else {
 			q.Set("tailLines", "200")
 		}
-		path := fmt.Sprintf("/api/v1/%s/%s/logs?%s", url.PathEscape(plural), url.PathEscape(resName), q.Encode())
+		path := fmt.Sprintf("/v1/%s/%s/logs?%s", url.PathEscape(plural), url.PathEscape(resName), q.Encode())
 		resp, streamErr := client.Stream(ctx, http.MethodGet, path, nil, "")
 		if streamErr != nil {
 			return nil, streamErr

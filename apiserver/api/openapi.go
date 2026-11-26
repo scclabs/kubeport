@@ -54,26 +54,16 @@ func Build() map[string]any {
 
 	for i := range kinds.Kinds {
 		k := &kinds.Kinds[i]
-		name := "/api/v1/" + k.Plural
 		v1Base := "/v1/" + k.Plural
 		if k.Namespaced {
 			v1Base = "/v1/workspaces/{workspace}/" + k.Plural
 		}
 		ref := "#/components/schemas/" + k.Kind
-		namespaced := k.Namespaced
 		scopeLabel := "Cluster-scoped"
-		if namespaced {
+		if k.Namespaced {
 			scopeLabel = "Workspace-scoped"
 		}
 
-		apiListParams := []any{
-			queryParam("workspace", "read from this tenant workspace only"),
-			queryParam("labelSelector", "label selector, as in kubectl"),
-			queryParam("view", `response view: "summary" (default) or "full"`),
-		}
-		if k.Kind == "ClusterImage" {
-			apiListParams = append(apiListParams, queryParam("scope", `filter visibility scope ("Public" or "Workspace")`))
-		}
 		listSchema := map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -81,46 +71,6 @@ func Build() map[string]any {
 				"total": map[string]any{"type": "integer"},
 			},
 		}
-		paths[name] = map[string]any{
-			"get": operationWithDesc(k.Kind, "list "+k.Plural, "List "+k.Plural+".",
-				"List "+k.Kind+" resources ("+scopeLabel+", "+k.Group+"/"+k.Version+") under /api/v1. Supports view=summary (compact list projection, default) or view=full (raw Kubernetes CRD objects), plus kubectl-style labelSelector filtering.",
-				apiListParams, map[string]any{"200": jsonResponse("A page of objects.", listSchema)}),
-			"post": operationWithDesc(k.Kind, "create "+k.Plural, "Create one "+k.Kind+". Honors Idempotency-Key and kubeport.scclabs.dev/idempotency-key.",
-				"Create a "+k.Kind+" under the caller's RBAC-impersonated identity. Accepts either a full CRD envelope (apiVersion/kind/metadata/spec) or a flat JSON shorthand with \"name\" and spec fields. Honors Idempotency-Key for 24h safe retries.",
-				[]any{workspaceParam(namespaced), idempotencyKeyParam()},
-				map[string]any{
-					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
-					"409": errorResponse("An object of that name already exists."),
-				}, bodyRef(&k.Kind)),
-		}
-		paths[name+"/{name}"] = map[string]any{
-			"get": operationWithDesc(k.Kind, "get "+k.Plural, "Read one "+k.Kind+".",
-				"Fetch a single "+k.Kind+" object by metadata.name under the caller's impersonated Kubernetes RBAC scope.",
-				[]any{nameParam(), workspaceParam(namespaced)},
-				map[string]any{"200": jsonResponse("The object.", map[string]any{"$ref": ref}),
-					"404": errorResponse("No such object.")}),
-			"delete": operationWithDesc(k.Kind, "delete "+k.Plural, "Delete one "+k.Kind+".",
-				"Delete a "+k.Kind+" object by metadata.name. Returns deleted=false with reason=NotFound when the resource is already absent.",
-				[]any{nameParam(), workspaceParam(namespaced)},
-				map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
-					"404": errorResponse("No such object.")}),
-		}
-		actionItemOps := map[string]any{
-			"post": actionOperation(k.Kind, "act on "+k.Plural,
-				"Invoke a named action on one "+k.Kind+".",
-				kindActionDescription(k.Kind),
-				[]any{nameParam(), workspaceParam(namespaced), actionParamForKind(k.Kind)},
-				map[string]any{"200": jsonResponse("The object or action result.", map[string]any{"$ref": ref}),
-					"404": errorResponse("No such object.")}, actionBodySchema(k.Kind)),
-		}
-		if k.Kind == "SandboxClaim" {
-			actionItemOps["get"] = operationWithDesc(k.Kind, "download from "+k.Plural,
-				"Download a tar archive from a SandboxClaim pod via :download action.",
-				"Stream a tar archive from the container filesystem of the Sandbox bound to this SandboxClaim. Set {action} to \"download\" and pass ?path=/path/inside/sandbox.",
-				[]any{nameParam(), workspaceParam(namespaced), actionParamForKind(k.Kind), queryParam("path", "container source path")},
-				map[string]any{"200": map[string]any{"description": "Tar stream.", "content": map[string]any{"application/x-tar": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}}})
-		}
-		paths[name+"/{name}:{action}"] = actionItemOps
 
 		v1ListParams := make([]any, 0, 4)
 		v1ItemParams := make([]any, 0, 3)
@@ -142,10 +92,10 @@ func Build() map[string]any {
 
 		paths[v1Base] = map[string]any{
 			"get": operationWithDesc(k.Kind, "v1 list "+k.Plural, "List "+k.Plural+" via the canonical /v1 REST API.",
-				"Canonical Google AIP list endpoint for "+k.Kind+" ("+scopeLabel+"). Defaults to view=summary; pass view=full for complete CRD status and spec payloads.",
+				"Canonical Google AIP list endpoint for "+k.Kind+" ("+scopeLabel+", "+k.Group+"/"+k.Version+"). Defaults to view=summary; pass view=full for complete CRD status and spec payloads, plus kubectl-style labelSelector filtering.",
 				v1ListParams, map[string]any{"200": jsonResponse("A page of objects.", listSchema)}),
 			"post": operationWithDesc(k.Kind, "v1 create "+k.Plural, "Create one "+k.Kind+" via the canonical /v1 REST API. Honors Idempotency-Key (24h replay/conflict).",
-				"Canonical Google AIP create endpoint for "+k.Kind+". Validates workspace authorization, impersonates caller RBAC, and honors Idempotency-Key (returns 409 IDEMPOTENCY_CONFLICT if the same key is reused with a different payload).",
+				"Canonical Google AIP create endpoint for "+k.Kind+". Validates workspace authorization, impersonates caller RBAC, accepts full CRD manifests or flat JSON shorthands, and honors Idempotency-Key (returns 409 IDEMPOTENCY_CONFLICT if the same key is reused with a different payload).",
 				v1PostParams,
 				map[string]any{
 					"201": jsonResponse("The created object.", map[string]any{"$ref": ref}),
@@ -159,7 +109,7 @@ func Build() map[string]any {
 				map[string]any{"200": jsonResponse("The object.", map[string]any{"$ref": ref}),
 					"404": errorResponse("No such object.")}),
 			"delete": operationWithDesc(k.Kind, "v1 delete "+k.Plural, "Delete one "+k.Kind+" via the canonical /v1 REST API.",
-				"Delete one "+k.Kind+" object by metadata.name via the canonical /v1 AIP endpoint.",
+				"Delete one "+k.Kind+" object by metadata.name via the canonical /v1 AIP endpoint. Returns deleted=false with reason=NotFound when already absent.",
 				v1ItemParams,
 				map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
 					"404": errorResponse("No such object.")}),
@@ -176,7 +126,7 @@ func Build() map[string]any {
 		if k.Kind == "SandboxClaim" {
 			v1ActionOps["get"] = operationWithDesc(k.Kind, "v1 download from "+k.Plural,
 				"Download a tar archive from a SandboxClaim pod via :download action.",
-				"Stream a tar archive from the container filesystem of the Sandbox bound to this SandboxClaim via /v1.",
+				"Stream a tar archive from the container filesystem of the Sandbox bound to this SandboxClaim via /v1. Set {action} to \"download\" and pass ?path=/path/inside/sandbox.",
 				append(append([]any(nil), v1ItemParams...), actionParamForKind(k.Kind), queryParam("path", "container source path")),
 				map[string]any{"200": map[string]any{"description": "Tar stream.", "content": map[string]any{"application/x-tar": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}}})
 		}
@@ -190,17 +140,11 @@ func Build() map[string]any {
 				queryParam("tailLines", "trailing lines to return (1-10000, default 200)"),
 				queryParam("previous", `"true" for previous terminated container logs`),
 			}
-			apiLogParams := append([]any{nameParam(), workspaceParam(namespaced)}, logParams...)
 			v1LogParams := append(append([]any(nil), v1ItemParams...), logParams...)
 			logResp := map[string]any{"200": map[string]any{"description": "Plain-text pod log stream.", "content": map[string]any{"text/plain": map[string]any{"schema": map[string]any{"type": "string"}}}}}
-			paths[name+"/{name}/logs"] = map[string]any{
-				"get": operationWithDesc(k.Kind, "stream logs for "+k.Plural, "Stream pod logs for one "+k.Kind+".",
-					"Stream stdout/stderr logs from the primary workload pod of this "+k.Kind+". Use follow=true for chunked live streaming and tailLines to bound initial history.",
-					apiLogParams, logResp),
-			}
 			paths[v1Base+"/{name}/logs"] = map[string]any{
 				"get": operationWithDesc(k.Kind, "v1 stream logs for "+k.Plural, "Stream pod logs for one "+k.Kind+" via /v1.",
-					"Canonical /v1 endpoint to stream stdout/stderr logs from the primary workload pod of this "+k.Kind+".",
+					"Canonical /v1 endpoint to stream stdout/stderr logs from the primary workload pod of this "+k.Kind+". Use follow=true for chunked live streaming and tailLines to bound initial history.",
 					v1LogParams, logResp),
 			}
 		}
@@ -260,23 +204,19 @@ func Build() map[string]any {
 		"Public endpoint returning version, brand name, and logical cluster identifier so kpctl and the UI inspector match the server.",
 		nil, map[string]any{"200": jsonResponse("Version metadata.", map[string]any{"type": "object"})})
 	paths["/v1/version"] = map[string]any{"get": versionOp}
-	paths["/api/v1/version"] = map[string]any{"get": versionOp}
 	kindsOp := operationWithDesc("System", "list kinds", "List every addressable resource kind supported by kp-apiserver.",
 		"Returns the authoritative registry of addressable CRDs (name, kind, group, version, plural, scope, aliases) without requiring raw K8s discovery.",
 		nil, map[string]any{"200": jsonResponse("Kind metadata list.", map[string]any{"type": "object"})})
 	paths["/v1/kinds"] = map[string]any{"get": kindsOp}
-	paths["/api/v1/kinds"] = map[string]any{"get": kindsOp}
 	openAPIOp := operationWithDesc("System", "openapi schema", "OpenAPI 3.1 document describing every endpoint and CRD schema.",
 		"Generates the live OpenAPI 3.1 specification (with JSON Schema 2020-12 definitions and x-tagGroups) directly from pkg/kinds and pkg/schema.",
 		nil, map[string]any{"200": jsonResponse("OpenAPI JSON specification.", map[string]any{"type": "object"})})
 	paths["/v1/openapi.json"] = map[string]any{"get": openAPIOp}
-	paths["/api/v1/openapi.json"] = map[string]any{"get": openAPIOp}
 
 	authMethodsOp := operationWithDesc("Auth", "auth methods", "Advertises whether password or OIDC login is configured (public).",
 		"Public pre-authentication discovery endpoint returning {password: bool, oidc: bool} so UI clients know which sign-in controls to display.",
 		nil, map[string]any{"200": jsonResponse("Supported sign-in methods.", map[string]any{"type": "object"})})
 	paths["/v1/auth/methods"] = map[string]any{"get": authMethodsOp}
-	paths["/api/v1/auth/methods"] = map[string]any{"get": authMethodsOp}
 	authVerifyOp := operationWithDesc("Auth", "verify auth", "Edge Gateway API ext-authz callback validating API keys, sessions, or STS JWTs.",
 		"Stateless forward-auth endpoint used by Envoy SecurityPolicy / Gateway API routes. Validates Authorization Bearer or X-Api-Key credentials, checks optional workspace membership, and emits identity response headers (X-Kubeport-User, X-Kubeport-Workspace).",
 		[]any{queryParam("workspace", "optional workspace scope override")},
@@ -286,7 +226,6 @@ func Build() map[string]any {
 			"403": errorResponse("Caller is not authorized for the requested workspace."),
 		})
 	paths["/v1/auth/verify"] = map[string]any{"get": authVerifyOp, "post": authVerifyOp}
-	paths["/api/v1/auth/verify"] = map[string]any{"get": authVerifyOp, "post": authVerifyOp}
 	loginBody := map[string]any{
 		"type":     "object",
 		"required": []string{"user", "password"},
@@ -308,23 +247,19 @@ func Build() map[string]any {
 			"429": errorResponse("Too many login attempts."),
 		}, loginBody)
 	paths["/v1/auth/login"] = map[string]any{"post": loginOp}
-	paths["/api/v1/auth/login"] = map[string]any{"post": loginOp}
 	logoutOp := operationWithDesc("Auth", "logout", "Invalidate the caller's session token.",
 		"Revokes the caller's active bearer session token. Always returns 204 No Content even if the token is already expired or absent.",
 		nil, map[string]any{"204": map[string]any{"description": "Session terminated."}})
 	paths["/v1/auth/logout"] = map[string]any{"post": logoutOp}
-	paths["/api/v1/auth/logout"] = map[string]any{"post": logoutOp}
 	oidcStartOp := operationWithDesc("Auth", "oidc start", "Redirect the browser to the configured OIDC provider with PKCE.",
 		"Initiates Authorization Code + PKCE login against --oidc-issuer and redirects the browser to the identity provider.",
 		nil, map[string]any{"302": map[string]any{"description": "Redirect to OIDC authorize endpoint."}})
 	paths["/v1/auth/oidc/start"] = map[string]any{"get": oidcStartOp}
-	paths["/api/v1/auth/oidc/start"] = map[string]any{"get": oidcStartOp}
 	oidcCallbackOp := operationWithDesc("Auth", "oidc callback", "Complete an OIDC authorization code exchange and redirect back to the console.",
 		"Handles the OIDC authorization callback, exchanges the code with PKCE, issues a kp_sess_... token, and redirects back with the token in the URL fragment.",
 		[]any{queryParam("state", "PKCE state token"), queryParam("code", "authorization code")},
 		map[string]any{"302": map[string]any{"description": "Redirect to console with session token."}})
 	paths["/v1/auth/oidc/callback"] = map[string]any{"get": oidcCallbackOp}
-	paths["/api/v1/auth/oidc/callback"] = map[string]any{"get": oidcCallbackOp}
 
 	applyBody := map[string]any{
 		"type":     "object",
@@ -344,14 +279,12 @@ func Build() map[string]any {
 			"400": errorResponse("Invalid manifest."),
 		}, applyBody)
 	paths["/v1/apply"] = map[string]any{"post": applyOp}
-	paths["/api/v1/apply"] = map[string]any{"post": applyOp}
 
 	wsOverviewOp := operationWithDesc("System", "workspace overview", "Read quota and per-kind object counts for one workspace.",
 		"Aggregates live object counts across all namespaced kubeport kinds inside the target workspace namespace.",
 		[]any{workspacePathParam()},
 		map[string]any{"200": jsonResponse("Workspace overview.", map[string]any{"type": "object"})})
 	paths["/v1/workspaces/{workspace}/overview"] = map[string]any{"get": wsOverviewOp}
-	paths["/api/v1/workspaces/{workspace}/overview"] = map[string]any{"get": wsOverviewOp}
 
 	stsOp := operationWithDesc("STS", "issue sts token", "Mint a short-lived Ed25519 JWT bounded to the caller's workspace.",
 		"Issues an EdDSA (Ed25519) JWT scoped to one workspace/cluster and audience for direct data-plane connections (SSH gateway, inference UI, observability gateway).",
@@ -361,7 +294,6 @@ func Build() map[string]any {
 			"403": errorResponse("Requested workspace exceeds caller scope."),
 		}, stsTokenBody)
 	paths["/v1/sts/token"] = map[string]any{"post": stsOp}
-	paths["/api/v1/sts/token"] = map[string]any{"post": stsOp}
 	paths["/v1/iam:mintScopedToken"] = map[string]any{
 		"post": operationWithDesc("STS", "mint scoped token", "Mint a short-lived Ed25519 JWT bounded to the caller's workspace (AIP alias for /v1/sts/token).",
 			"Canonical Google AIP custom method alias for /v1/sts/token.",
@@ -376,7 +308,6 @@ func Build() map[string]any {
 		[]any{queryParam("workspace", "filter by workspace"), queryParam("from", "RFC3339 window start"), queryParam("to", "RFC3339 window end")},
 		map[string]any{"200": jsonResponse("Totals and cluster split.", map[string]any{"type": "object"})})
 	paths["/v1/metering"] = map[string]any{"get": meteringOp}
-	paths["/api/v1/metering"] = map[string]any{"get": meteringOp}
 	paths["/v1/workspaces/{workspace}/metering"] = map[string]any{
 		"get": operationWithDesc("Metering", "v1 workspace metering", "Exact-decimal usage totals for one workspace.",
 			"Aggregates exact-decimal physical usage totals scoped to the path workspace.",
@@ -409,9 +340,9 @@ func Build() map[string]any {
 		workspaceParam(false),
 		queryParam("path", "target path inside the SharedVolume"),
 	}
-	paths["/api/v1/volumes/{volume}/fs/{action}"] = map[string]any{
+	paths["/v1/volumes/{volume}/fs/{action}"] = map[string]any{
 		"get": operationWithDesc("Volumes", "list or read volume files", "Relay ls or cat against the workspace's kp-fileagent service.",
-			"Proxies directory listings (action=ls) or file/tar reads (action=cat) inside a SharedVolume via the workspace kp-fileagent pod.",
+			"Proxies directory listings (action=ls) or file/tar reads (action=cat) inside a SharedVolume via the workspace kp-fileagent pod. Select workspace via X-Kubeport-Workspace header or ?workspace=.",
 			volumeFSParams,
 			map[string]any{"200": jsonResponse("Directory listing or file tar stream.", map[string]any{"type": "object"})}),
 		"put": operationWithDesc("Volumes", "upload archive into volume", "Extract a tar archive into a SharedVolume directory via kp-fileagent.",
@@ -421,6 +352,26 @@ func Build() map[string]any {
 		"post": operationWithDesc("Volumes", "upload archive into volume (POST)", "Extract a tar archive into a SharedVolume directory via kp-fileagent.",
 			"POST alias for uploading/extracting a tar archive into a SharedVolume directory via kp-fileagent.",
 			volumeFSParams,
+			map[string]any{"200": jsonResponse("Upload status.", map[string]any{"type": "object"})}),
+	}
+	v1VolumeFSParams := []any{
+		workspacePathParam(),
+		map[string]any{"name": "volume", "in": "path", "required": true, "schema": map[string]any{"type": "string"}},
+		map[string]any{"name": "action", "in": "path", "required": true, "schema": map[string]any{"type": "string", "enum": []string{"ls", "cat", "put"}}},
+		queryParam("path", "target path inside the SharedVolume"),
+	}
+	paths["/v1/workspaces/{workspace}/volumes/{volume}/fs/{action}"] = map[string]any{
+		"get": operationWithDesc("Volumes", "v1 list or read workspace volume files", "Relay ls or cat against the workspace's kp-fileagent service.",
+			"Canonical workspace-scoped AIP endpoint proxying directory listings (action=ls) or file/tar reads (action=cat) inside a SharedVolume via kp-fileagent.",
+			v1VolumeFSParams,
+			map[string]any{"200": jsonResponse("Directory listing or file tar stream.", map[string]any{"type": "object"})}),
+		"put": operationWithDesc("Volumes", "v1 upload archive into workspace volume", "Extract a tar archive into a workspace SharedVolume directory via kp-fileagent.",
+			"Canonical workspace-scoped AIP endpoint streaming a tar archive body into a SharedVolume directory via kp-fileagent (action=put).",
+			v1VolumeFSParams,
+			map[string]any{"200": jsonResponse("Upload status.", map[string]any{"type": "object"})}),
+		"post": operationWithDesc("Volumes", "v1 upload archive into workspace volume (POST)", "Extract a tar archive into a workspace SharedVolume directory via kp-fileagent.",
+			"POST alias for uploading/extracting a tar archive into a workspace SharedVolume directory via kp-fileagent.",
+			v1VolumeFSParams,
 			map[string]any{"200": jsonResponse("Upload status.", map[string]any{"type": "object"})}),
 	}
 	paths["/v1/overview"] = map[string]any{
@@ -436,21 +387,6 @@ func Build() map[string]any {
 	paths["/v1/whoami"] = map[string]any{
 		"get": operationWithDesc("Identity", "v1 who am I", "The caller's server-side identity.",
 			"Resolves the caller's bearer token and Workspace membership into the exact principal, groups, platformAdmin flag, and per-workspace roles used for Kubernetes impersonation.",
-			nil, map[string]any{"200": jsonResponse("The principal.", map[string]any{"$ref": "#/components/schemas/Principal"})}),
-	}
-	paths["/api/v1/overview"] = map[string]any{
-		"get": operationWithDesc("System", "get overview", "Single-cluster platform overview, local cluster health, and running pod counts.",
-			"Legacy /api/v1 alias of /v1/overview.",
-			nil, map[string]any{"200": jsonResponse("System overview.", map[string]any{"$ref": "#/components/schemas/SystemOverview"})}),
-	}
-	paths["/api/v1/inventory"] = map[string]any{
-		"get": operationWithDesc("System", "startable capacity", "Per-flavor startable counts, from the in-memory inventory cache.",
-			"Legacy /api/v1 alias of /v1/inventory.",
-			nil, map[string]any{"200": jsonResponse("Capacity per flavor.", map[string]any{"$ref": "#/components/schemas/Inventory"})}),
-	}
-	paths["/api/v1/whoami"] = map[string]any{
-		"get": operationWithDesc("Identity", "who am I", "The caller's server-side identity, exactly as impersonated against the cluster.",
-			"Legacy /api/v1 alias of /v1/whoami.",
 			nil, map[string]any{"200": jsonResponse("The principal.", map[string]any{"$ref": "#/components/schemas/Principal"})}),
 	}
 
@@ -641,7 +577,9 @@ func kindActionDescription(kind string) string {
 		return base + " Supports :exec ({\"command\":[\"sh\",\"-c\",\"...\"]}), :upload (tar stream), :download (GET ?path=...), and :release."
 	case "InferService":
 		return base + " Supports :scale ({\"replicas\":N}), :rollout ({\"image\":\"...\"}), :pause, and :unpause."
-	case "TrainJob", "TrainJobGroup", "RLJob":
+	case "TrainJob":
+		return base + " Supports :stop/:suspend/:freeze, :start/:resume/:unsuspend/:unfreeze (optional {\"reason\":\"...\"}), :exec ({\"rank\":0,\"command\":[\"...\"]}), and :dumpStacks ({\"ranks\":[0],\"timeoutSeconds\":15})."
+	case "TrainJobGroup", "RLJob":
 		return base + " Supports :stop/:suspend/:freeze and :start/:resume/:unsuspend/:unfreeze (optional {\"reason\":\"...\"})."
 	case "Workspace":
 		return base + " Supports :suspend/:freeze and :resume/:unsuspend/:unfreeze to freeze or restore workspace workloads."
@@ -661,6 +599,8 @@ func actionParamForKind(kind string) map[string]any {
 		desc = "SandboxClaim action: exec, upload, download, release"
 	case "InferService":
 		desc = "InferService action: scale, rollout, pause, unpause, stop, start, suspend, resume"
+	case "TrainJob":
+		desc = "TrainJob action: stop, suspend, freeze, start, resume, unsuspend, unfreeze, exec, dumpStacks"
 	}
 	return map[string]any{
 		"name":        "action",
@@ -693,6 +633,13 @@ func actionBodySchema(kind string) map[string]any {
 		props["command"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "command argv to execute (for :exec)"}
 		props["container"] = map[string]any{"type": "string", "description": "optional target container name (for :exec)"}
 		example = map[string]any{"command": []string{"python3", "-c", "print('ok')"}}
+	case "TrainJob":
+		props["command"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "command argv to execute (for :exec or custom :dumpStacks)"}
+		props["container"] = map[string]any{"type": "string", "description": "optional target container name (for :exec or :dumpStacks)"}
+		props["rank"] = map[string]any{"type": "integer", "description": "0-based worker rank (for :exec)"}
+		props["ranks"] = map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "worker ranks to dump (empty means all ranks, for :dumpStacks)"}
+		props["timeoutSeconds"] = map[string]any{"type": "integer", "description": "per-rank timeout seconds (for :dumpStacks)"}
+		example = map[string]any{"timeoutSeconds": 15}
 	default:
 		example = map[string]any{}
 	}
@@ -812,7 +759,7 @@ func componentSchemas() map[string]any {
 			"apiVersion": map[string]any{"type": "string"},
 			"kind":       map[string]any{"type": "string"},
 			"metadata":   map[string]any{"$ref": "#/components/schemas/ObjectMeta"},
-			"spec":       map[string]any{"type": "object", "description": "see /api/v1/kinds and `kpctl schema " + k.Name + "`"},
+			"spec":       map[string]any{"type": "object", "description": "see /v1/kinds and `kpctl schema " + k.Name + "`"},
 			"status":     map[string]any{"type": "object"},
 		}
 		required := []string{"metadata"}

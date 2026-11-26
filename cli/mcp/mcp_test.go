@@ -49,11 +49,11 @@ func TestSandboxClaimAndGRPOSubmitOverStdio(t *testing.T) {
 		}
 		seen = append(seen, recorded{Method: r.Method, Path: r.URL.Path, Body: body})
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/rljobs" {
+		if r.URL.Path == "/v1/rljobs" {
 			fmt.Fprint(w, `{"name":"grpo-1","phase":"Pending"}`)
 			return
 		}
-		fmt.Fprint(w, `{"name":"claim-1","endpoint":"https://api.example/api/v1/sandboxclaims/claim-1:exec"}`)
+		fmt.Fprint(w, `{"name":"claim-1","endpoint":"https://api.example/v1/sandboxclaims/claim-1:exec"}`)
 	}))
 	defer srv.Close()
 
@@ -98,9 +98,9 @@ func TestSandboxClaimAndGRPOSubmitOverStdio(t *testing.T) {
 	}
 
 	want := []struct{ method, path string }{
-		{http.MethodPost, "/api/v1/sandboxclaims"},
-		{http.MethodPost, "/api/v1/sandboxclaims/claim-1:exec"},
-		{http.MethodPost, "/api/v1/rljobs"},
+		{http.MethodPost, "/v1/sandboxclaims"},
+		{http.MethodPost, "/v1/sandboxclaims/claim-1:exec"},
+		{http.MethodPost, "/v1/rljobs"},
 	}
 	if len(seen) != len(want) {
 		t.Fatalf("%d hub calls, want %d: %+v", len(seen), len(want), seen)
@@ -159,14 +159,14 @@ func TestSandboxClaimAndGRPOSubmitOverStdio(t *testing.T) {
 	// kind table catches the drift a rename would otherwise hide: MCP would
 	// keep posting to a plural the hub no longer serves.
 	for kindName, path := range map[string]string{
-		"sandboxclaim": "/api/v1/sandboxclaims",
-		"rljob":        "/api/v1/rljobs",
+		"sandboxclaim": "/v1/sandboxclaims",
+		"rljob":        "/v1/rljobs",
 	} {
 		entry, err := kinds.LookupKind(kindName)
 		if err != nil {
 			t.Fatalf("kind %q is not in the hub's kind table: %v", kindName, err)
 		}
-		if got := "/api/v1/" + entry.Plural; got != path {
+		if got := "/v1/" + entry.Plural; got != path {
 			t.Fatalf("kpctl mcp posts %s but the kind table serves %s", path, got)
 		}
 	}
@@ -221,7 +221,7 @@ func TestTrainExecAddressesAJobAndRankOverStdio(t *testing.T) {
 	// The path names the job, not a pod: the server owns the label lookup, so a
 	// rank that moved to a new pod never has to reach the caller.
 	for i, r := range seen {
-		if r.Method != http.MethodPost || r.Path != "/api/v1/trainjobs/llama3-70b-pretrain:exec" {
+		if r.Method != http.MethodPost || r.Path != "/v1/trainjobs/llama3-70b-pretrain:exec" {
 			t.Fatalf("call %d = %s %s, want POST to the trainjobs exec action", i, r.Method, r.Path)
 		}
 	}
@@ -251,8 +251,8 @@ func TestTrainExecAddressesAJobAndRankOverStdio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("kind trainjob is not in the hub's kind table: %v", err)
 	}
-	if got := "/api/v1/" + entry.Plural; got != "/api/v1/trainjobs" {
-		t.Fatalf("kpctl mcp posts /api/v1/trainjobs but the kind table serves %s", got)
+	if got := "/v1/" + entry.Plural; got != "/v1/trainjobs" {
+		t.Fatalf("kpctl mcp posts /v1/trainjobs but the kind table serves %s", got)
 	}
 }
 
@@ -305,7 +305,7 @@ func TestTrainDumpStacksFansOutOverStdio(t *testing.T) {
 		t.Fatalf("%d hub calls, want 2: %+v", len(seen), seen)
 	}
 	for i, r := range seen {
-		if r.Method != http.MethodPost || r.Path != "/api/v1/trainjobs/llama3-70b-pretrain:dumpStacks" {
+		if r.Method != http.MethodPost || r.Path != "/v1/trainjobs/llama3-70b-pretrain:dumpStacks" {
 			t.Fatalf("call %d = %s %s, want POST to the trainjobs dumpStacks action", i, r.Method, r.Path)
 		}
 	}
@@ -484,11 +484,11 @@ func TestMCPLogsImageBuildInventoryAndEnvWorkspace(t *testing.T) {
 	if len(seen) != 3 {
 		t.Fatalf("expected 3 API calls, got %d: %+v", len(seen), seen)
 	}
-	if seen[0].Path != "/api/v1/instancetypes" {
-		t.Fatalf("kp_instancetype_list hit %q, want /api/v1/instancetypes", seen[0].Path)
+	if seen[0].Path != "/v1/instancetypes" {
+		t.Fatalf("kp_instancetype_list hit %q, want /v1/instancetypes", seen[0].Path)
 	}
-	if seen[1].Path != "/api/v1/imagebuilds" {
-		t.Fatalf("kp_image_build hit %q, want /api/v1/imagebuilds", seen[1].Path)
+	if seen[1].Path != "/v1/imagebuilds" {
+		t.Fatalf("kp_image_build hit %q, want /v1/imagebuilds", seen[1].Path)
 	}
 	var buildBody map[string]any
 	if err := json.Unmarshal(seen[1].Body, &buildBody); err != nil {
@@ -501,8 +501,8 @@ func TestMCPLogsImageBuildInventoryAndEnvWorkspace(t *testing.T) {
 	if bc["gitURL"] != "https://git.example/repo.git" || bc["dockerfile"] != "Dockerfile.gpu" {
 		t.Fatalf("unexpected buildContext: %v", bc)
 	}
-	if seen[2].Path != "/api/v1/devboxes/box-1/logs?tailLines=50" {
-		t.Fatalf("kp_logs hit %q, want /api/v1/devboxes/box-1/logs?tailLines=50", seen[2].Path)
+	if seen[2].Path != "/v1/devboxes/box-1/logs?tailLines=50" {
+		t.Fatalf("kp_logs hit %q, want /v1/devboxes/box-1/logs?tailLines=50", seen[2].Path)
 	}
 	responses := decodeResponses(t, out.String())
 	if !strings.Contains(responses[2], `line1\\nline2\\n`) {
@@ -528,7 +528,7 @@ func TestMCPDevBoxCreateStandardFields(t *testing.T) {
 	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
-	if len(seen) != 1 || seen[0].Path != "/api/v1/devboxes" {
+	if len(seen) != 1 || seen[0].Path != "/v1/devboxes" {
 		t.Fatalf("unexpected calls: %+v", seen)
 	}
 	var payload map[string]any
@@ -546,7 +546,7 @@ func TestMCPNewToolsAndCallToolErrorResult(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		seen = append(seen, recorded{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/devboxes/missing" {
+		if r.URL.Path == "/v1/devboxes/missing" {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"code":"NOT_FOUND","message":"no such devbox","retryable":false}`)
 			return
@@ -589,12 +589,12 @@ func TestMCPNewToolsAndCallToolErrorResult(t *testing.T) {
 	}
 
 	want := []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/inventory"},
-		{http.MethodGet, "/api/v1/trainjobs?labelSelector=team%3Da"},
-		{http.MethodGet, "/api/v1/devboxes/missing"},
-		{http.MethodPost, "/api/v1/apply"},
-		{http.MethodPost, "/api/v1/sandboxclaims/c1:release"},
-		{http.MethodDelete, "/api/v1/devboxes/box-1"},
+		{http.MethodGet, "/v1/inventory"},
+		{http.MethodGet, "/v1/trainjobs?labelSelector=team%3Da"},
+		{http.MethodGet, "/v1/devboxes/missing"},
+		{http.MethodPost, "/v1/apply"},
+		{http.MethodPost, "/v1/sandboxclaims/c1:release"},
+		{http.MethodDelete, "/v1/devboxes/box-1"},
 	}
 	if len(seen) != len(want) {
 		t.Fatalf("seen = %+v, want %d calls", seen, len(want))

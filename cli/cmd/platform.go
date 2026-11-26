@@ -35,7 +35,7 @@ func newKindDeleteCommand(a *ui.Attributes, plural, short string) *cobra.Command
 				return err
 			}
 			var out any
-			if err := cl.Delete(cmd.Context(), "/api/v1/"+plural+"/"+url.PathEscape(args[0]), &out); err != nil {
+			if err := cl.Delete(cmd.Context(), "/v1/"+plural+"/"+url.PathEscape(args[0]), &out); err != nil {
 				return err
 			}
 			return emit(a, out)

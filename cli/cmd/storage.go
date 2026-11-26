@@ -98,7 +98,7 @@ the path independently, which reads better in a pipeline.
 			q.Set("path", src.path)
 			var out any
 			if err := cl.Get(cmd.Context(),
-				"/api/v1/volumes/"+url.PathEscape(src.volume)+"/fs/ls?"+q.Encode(), &out); err != nil {
+				"/v1/volumes/"+url.PathEscape(src.volume)+"/fs/ls?"+q.Encode(), &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -126,7 +126,7 @@ func simpleList(a *ui.Attributes, noun, _, desc string) *cobra.Command {
 				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/api/v1/"+noun, &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/"+noun, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
@@ -259,7 +259,7 @@ func downloadFile(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, sr
 	q := url.Values{}
 	q.Set("path", src.path)
 	resp, err := cl.Stream(cmd.Context(), http.MethodGet,
-		"/api/v1/volumes/"+url.PathEscape(src.volume)+"/fs/cat?"+q.Encode(), nil, "")
+		"/v1/volumes/"+url.PathEscape(src.volume)+"/fs/cat?"+q.Encode(), nil, "")
 	if err != nil {
 		return err
 	}
@@ -315,7 +315,7 @@ func uploadFile(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, loca
 	q.Set("path", destDir(dstPath))
 	q.Set("overwrite", strconv.FormatBool(force))
 	resp, err := cl.Stream(cmd.Context(), http.MethodPut,
-		"/api/v1/volumes/"+url.PathEscape(dst.volume)+"/fs/put?"+q.Encode(), pr, "application/x-tar")
+		"/v1/volumes/"+url.PathEscape(dst.volume)+"/fs/put?"+q.Encode(), pr, "application/x-tar")
 	if err != nil {
 		_ = pr.CloseWithError(err)
 		return err

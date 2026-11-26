@@ -707,11 +707,6 @@
             <input id="ep-filter" placeholder="Search path, kind, summary... ( / )" oninput="renderEndpoints()" />
             <span class="search-kbd">/</span>
           </div>
-          <div class="segmented" id="prefix-seg">
-            <button type="button" class="active" data-prefix="/v1" onclick="setPrefixFilter('/v1', this)">/v1 (AIP)</button>
-            <button type="button" data-prefix="/api/v1" onclick="setPrefixFilter('/api/v1', this)">/api/v1</button>
-            <button type="button" data-prefix="all" onclick="setPrefixFilter('all', this)">All</button>
-          </div>
           <div class="method-chips" id="method-chips"></div>
           <div class="row between" style="font-size:11.5px">
             <span class="muted" id="ep-count">0 endpoints</span>
@@ -1001,7 +996,6 @@ const state = {
   inventoryRows: [],
   whoami: null,
   authMethods: { password: false, oidc: false },
-  prefix: '/v1',
   methodFilter: 'ALL',
   collapsedGroups: new Set(),
   collapsedTags: new Set(),
@@ -1328,10 +1322,9 @@ async function loadOpenAPI() {
       const method = m.toUpperCase();
       const tag = (op.tags && op.tags[0]) || 'Other';
       const groupName = tagToGroup[tag] || 'Other Resources';
-      const prefix = p.startsWith('/api/v1/') ? '/api/v1' : (p.startsWith('/v1/') ? '/v1' : '/');
       const id = method + ' ' + p;
       const ep = {
-        id, method, path: p, prefix, tag, groupName,
+        id, method, path: p, tag, groupName,
         summary: op.summary || '',
         description: op.description || '',
         operationId: op.operationId || '',
@@ -1360,12 +1353,6 @@ async function loadOpenAPI() {
   restoreEndpointFromHash();
 }
 
-function setPrefixFilter(prefix, btn) {
-  state.prefix = prefix;
-  document.querySelectorAll('#prefix-seg button').forEach(b => b.classList.toggle('active', b === btn));
-  renderEndpoints();
-}
-
 function setMethodFilter(method) {
   state.methodFilter = method;
   renderEndpoints();
@@ -1381,16 +1368,9 @@ function toggleAllGroups(expand) {
   renderEndpoints();
 }
 
-function matchesPrefix(ep) {
-  if (state.prefix === 'all') return true;
-  if (state.prefix === '/v1') return ep.prefix === '/v1' || ep.prefix === '/';
-  return ep.prefix === state.prefix;
-}
-
 function renderEndpoints() {
   const q = (document.getElementById('ep-filter').value || '').trim().toLowerCase();
   const baseFiltered = state.endpoints.filter(ep => {
-    if (!matchesPrefix(ep)) return false;
     if (!q) return true;
     const meta = state.tagMeta[ep.tag] || {};
     const aliases = (meta['x-aliases'] || []).join(' ').toLowerCase();
@@ -1564,7 +1544,8 @@ function actionsForTag(tag) {
     case 'DevBox': return ['stop', 'start', 'suspend', 'resume', 'resize', 'commitImage'];
     case 'InferService': return ['scale', 'rollout', 'pause', 'unpause', 'stop', 'start'];
     case 'SandboxClaim': return ['exec', 'release', 'download', 'upload'];
-    case 'TrainJob': case 'TrainJobGroup': case 'RLJob': return ['stop', 'start', 'suspend', 'resume'];
+    case 'TrainJob': return ['stop', 'start', 'suspend', 'resume', 'exec', 'dumpStacks'];
+    case 'TrainJobGroup': case 'RLJob': return ['stop', 'start', 'suspend', 'resume'];
     case 'Workspace': return ['suspend', 'resume'];
     case 'SSHGateway': case 'HTTPGateway': case 'GatewayRoute': case 'SSHRoute': case 'NetworkAccessPolicy': return ['enable', 'disable'];
     default: return ['stop', 'start'];
@@ -1575,30 +1556,6 @@ function isPublicEndpoint(path) {
   return path === '/healthz' || path === '/readyz' || path.endsWith('/.well-known/jwks.json')
     || path.endsWith('/version') || path.endsWith('/auth/methods')
     || path.endsWith('/auth/login') || path.includes('/auth/oidc/');
-}
-
-function findTwinEndpoint(ep) {
-  if (ep.prefix === '/v1') {
-    const meta = state.tagMeta[ep.tag] || {};
-    const plural = meta['x-plural'];
-    if (plural && ep.path.includes('/workspaces/{workspace}/' + plural)) {
-      const twinPath = ep.path.replace('/v1/workspaces/{workspace}/' + plural, '/api/v1/' + plural);
-      return state.epById.get(ep.method + ' ' + twinPath) || null;
-    }
-    const twinPath = ep.path.replace(/^\/v1\//, '/api/v1/');
-    return state.epById.get(ep.method + ' ' + twinPath) || null;
-  }
-  if (ep.prefix === '/api/v1') {
-    const meta = state.tagMeta[ep.tag] || {};
-    const plural = meta['x-plural'];
-    if (plural && meta['x-scope'] === 'Workspace-scoped' && ep.path.startsWith('/api/v1/' + plural)) {
-      const twinPath = ep.path.replace('/api/v1/' + plural, '/v1/workspaces/{workspace}/' + plural);
-      return state.epById.get(ep.method + ' ' + twinPath) || null;
-    }
-    const twinPath = ep.path.replace(/^\/api\/v1\//, '/v1/');
-    return state.epById.get(ep.method + ' ' + twinPath) || null;
-  }
-  return null;
 }
 
 function defaultParamValue(p, tag) {
@@ -1619,7 +1576,6 @@ function renderEndpointDetail() {
   if (!ep) return;
   const meta = state.tagMeta[ep.tag] || {};
   const scope = meta['x-scope'] || '';
-  const twin = findTwinEndpoint(ep);
   const hasIdem = ep.parameters.some(p => p.name === 'Idempotency-Key');
   const isClusterAdminWrite = scope === 'Cluster-scoped' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(ep.method);
 
@@ -1644,7 +1600,6 @@ function renderEndpointDetail() {
           ${ep.operationId ? `<span class="muted">· ${esc(ep.operationId)}</span>` : ''}
         </div>
         <div class="row">
-          ${twin ? `<button type="button" class="xs" data-twin-id="${esc(twin.id)}">${tr('Switch to ', '切换至 ')}${esc(twin.prefix)}</button>` : ''}
           <button type="button" class="xs" data-copy-text="${esc(ep.path)}">${tr('Copy Path', '复制路径')}</button>
         </div>
       </div>
@@ -1671,16 +1626,6 @@ function renderEndpointDetail() {
   `;
 
   renderDetailSubtab();
-}
-
-function switchToTwin(id) {
-  const twin = state.epById.get(id);
-  if (!twin) return;
-  if (state.prefix !== 'all' && state.prefix !== twin.prefix) {
-    state.prefix = twin.prefix;
-    document.querySelectorAll('#prefix-seg button').forEach(b => b.classList.toggle('active', b.getAttribute('data-prefix') === twin.prefix));
-  }
-  selectEndpoint(id, true);
 }
 
 function setDetailTab(tab) {
@@ -1920,7 +1865,8 @@ function pickActionChip(idx, action) {
       rollout: { image: 'registry.example.com/kubeport/vllm:latest', strategy: 'RollingUpdate' },
       resize: { instanceType: 'gpu-a100-1x' },
       commitImage: { targetImage: 'registry.example.com/kubeport/devbox-snapshot:v1' },
-      exec: { command: ['sh', '-c', 'uname -a'] }
+      exec: { rank: 0, command: ['nvidia-smi'] },
+      dumpStacks: { timeoutSeconds: 15 }
     };
     if (presets[action] !== undefined) {
       bodyEl.value = JSON.stringify(presets[action], null, 2);
@@ -2330,8 +2276,8 @@ function renderGuide() {
     <div class="callout mb-16">
       <b>${zh ? 'kubeport kp-apiserver 开发者指南' : 'kubeport kp-apiserver Developer Handbook'}</b> —
       ${zh
-        ? '无状态单集群 REST 控制面网关。所有外部客户端（kpctl、Web Console、第三方 SaaS、Agent）均严格通过 /v1 与 /api/v1 REST 接口交互，底层 Kubernetes APIServer 与 Operator 不对外暴露。'
-        : 'Stateless single-cluster REST control plane gateway. External clients (kpctl, Web Console, SaaS, AI Agents) interact strictly via /v1 & /api/v1 REST endpoints; Kubernetes API servers and operators are never exposed externally.'}
+        ? '无状态单集群 REST 控制面网关。所有外部客户端（kpctl、Web Console、第三方 SaaS、Agent）均严格通过规范的 /v1 REST 接口交互，底层 Kubernetes APIServer 与 Operator 不对外暴露。'
+        : 'Stateless single-cluster REST control plane gateway. External clients (kpctl, Web Console, SaaS, AI Agents) interact strictly via canonical /v1 REST endpoints; Kubernetes API servers and operators are never exposed externally.'}
     </div>
 
     <div class="guide-grid mb-16">
@@ -2341,21 +2287,23 @@ function renderGuide() {
           <li><b>API Key</b> (<code class="inline">kp_sk_...</code>): ${zh ? '通过 --keys-file 配置，适用于 CI、Agent 与脚本。' : 'Configured via --keys-file; ideal for CI, agents, and automation.'}</li>
           <li><b>Session Token</b> (<code class="inline">kp_sess_...</code>): ${zh ? '通过 POST /v1/auth/login 或 OIDC PKCE 登录签发（12h 有效期）。' : 'Issued by POST /v1/auth/login or OIDC PKCE SSO (12h TTL).'}</li>
           <li><b>Trusted Delegated JWT / STS JWT</b>: ${zh ? '支持 --trusted-jwks-url 校验或本机 POST /v1/sts/token 签发 Ed25519 短效令牌。' : 'Supports --trusted-jwks-url verification and local Ed25519 STS tokens.'}</li>
-          <li><code class="inline">X-Kubeport-Workspace</code>: ${zh ? '用于 /api/v1 路径或未在路径中指定工作空间时选定租户空间。' : 'Selects the tenant workspace for /api/v1 routes or cluster-wide queries.'}</li>
+          <li><code class="inline">X-Kubeport-Workspace</code>: ${zh ? '当使用 /v1/{plural} 或 /v1/volumes/... 等未在路径中携带工作空间的路径时选定租户空间。' : 'Selects the tenant workspace when calling header-scoped /v1/{plural} or /v1/volumes/... routes.'}</li>
           <li><code class="inline">Idempotency-Key</code>: ${zh ? '支持 24 小时内存级幂等重放；同 Key 不同载荷返回 409 IDEMPOTENCY_CONFLICT。' : '24h in-memory replay window; reusing a key with a different payload returns 409.'}</li>
         </ul>
       </div>
 
       <div class="card">
-        <div class="card-title">${zh ? '2. /v1 (Google AIP) 与 /api/v1 对比' : '2. /v1 (Canonical AIP) vs /api/v1'}</div>
+        <div class="card-title">${zh ? '2. 规范 /v1 (Google AIP) 路由约定' : '2. Canonical /v1 (Google AIP) Routing Conventions'}</div>
         <table>
-          <thead><tr><th>${zh ? '能力' : 'Operation'}</th><th>/v1 (AIP)</th><th>/api/v1</th></tr></thead>
+          <thead><tr><th>${zh ? '能力' : 'Operation'}</th><th>${zh ? '规范路径' : 'Canonical Path'}</th></tr></thead>
           <tbody>
-            <tr><td>${zh ? '命名空间集合' : 'Namespaced'}</td><td><code class="inline">/v1/workspaces/{ws}/{plural}</code></td><td><code class="inline">/api/v1/{plural}?workspace=</code></td></tr>
-            <tr><td>${zh ? '集群级集合' : 'Cluster-scoped'}</td><td><code class="inline">/v1/{plural}</code></td><td><code class="inline">/api/v1/{plural}</code></td></tr>
-            <tr><td>${zh ? '动作调用' : 'Custom Action'}</td><td><code class="inline">POST .../name:{action}</code></td><td><code class="inline">POST .../name:{action}</code></td></tr>
-            <tr><td>${zh ? 'Pod 日志流' : 'Log Stream'}</td><td><code class="inline">GET .../name/logs?follow=true</code></td><td><code class="inline">GET .../name/logs?follow=true</code></td></tr>
-            <tr><td>${zh ? '列表过滤参数' : 'Query Params'}</td><td colspan="2"><code class="inline">view=summary|full</code> · <code class="inline">labelSelector=k=v</code> · <code class="inline">scope=Public|Workspace</code></td></tr>
+            <tr><td>${zh ? '命名空间集合' : 'Namespaced'}</td><td><code class="inline">/v1/workspaces/{ws}/{plural}</code></td></tr>
+            <tr><td>${zh ? 'Header 作用域集合' : 'Header-scoped'}</td><td><code class="inline">/v1/{plural}</code> + <code class="inline">X-Kubeport-Workspace</code></td></tr>
+            <tr><td>${zh ? '集群级集合' : 'Cluster-scoped'}</td><td><code class="inline">/v1/{plural}</code></td></tr>
+            <tr><td>${zh ? '动作调用' : 'Custom Action'}</td><td><code class="inline">POST /v1/.../{name}:{action}</code></td></tr>
+            <tr><td>${zh ? 'Pod 日志流' : 'Log Stream'}</td><td><code class="inline">GET /v1/.../{name}/logs?follow=true</code></td></tr>
+            <tr><td>${zh ? '共享卷文件代理' : 'Volume Files'}</td><td><code class="inline">/v1/volumes/{vol}/fs/{ls,cat,put}</code> · <code class="inline">/v1/workspaces/{ws}/volumes/{vol}/fs/{action}</code></td></tr>
+            <tr><td>${zh ? '列表过滤参数' : 'Query Params'}</td><td><code class="inline">view=summary|full</code> · <code class="inline">labelSelector=k=v</code> · <code class="inline">scope=Public|Workspace</code></td></tr>
           </tbody>
         </table>
       </div>
@@ -2450,10 +2398,6 @@ function restoreEndpointFromHash() {
   const id = method + ' ' + epPath;
   const ep = state.epById.get(id);
   if (ep) {
-    if (state.prefix !== 'all' && state.prefix !== ep.prefix && !(state.prefix === '/v1' && ep.prefix === '/')) {
-      state.prefix = ep.prefix === '/' ? 'all' : ep.prefix;
-      document.querySelectorAll('#prefix-seg button').forEach(b => b.classList.toggle('active', b.getAttribute('data-prefix') === state.prefix));
-    }
     selectEndpoint(id, false);
   }
 }
@@ -2469,8 +2413,6 @@ function initInitialTab() {
 
 /* Delegated UI actions */
 document.addEventListener('click', e => {
-  const twinBtn = e.target.closest('[data-twin-id]');
-  if (twinBtn) { switchToTwin(twinBtn.getAttribute('data-twin-id')); return; }
   const copyBtn = e.target.closest('[data-copy-text]');
   if (copyBtn) { copyText(copyBtn.getAttribute('data-copy-text'), copyBtn); return; }
   const actBtn = e.target.closest('[data-act-idx]');

@@ -98,7 +98,7 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 			if len(volumes) > 0 {
 				body["volumes"] = volumes
 			}
-			return createAndMaybeWait(a, cmd, cl, "/api/v1/devboxes", body, "devbox")
+			return createAndMaybeWait(a, cmd, cl, "/v1/devboxes", body, "devbox")
 		}),
 	}
 	c.Flags().StringVar(&image, "image", "", "image reference (required)")
@@ -178,7 +178,7 @@ func newDevboxLifecycle(a *ui.Attributes, verb string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			path := "/api/v1/devboxes/" + url.PathEscape(args[0])
+			path := "/v1/devboxes/" + url.PathEscape(args[0])
 			var out any
 			if verb == "delete" {
 				if err := cl.Delete(cmd.Context(), path, &out); err != nil {
@@ -222,7 +222,7 @@ func newDevboxResize(a *ui.Attributes) *cobra.Command {
 			if pool != "" {
 				body["resourcePool"] = pool
 			}
-			path := "/api/v1/devboxes/" + url.PathEscape(args[0]) + ":resize"
+			path := "/v1/devboxes/" + url.PathEscape(args[0]) + ":resize"
 			if err := cl.Post(cmd.Context(), path, body, &out); err != nil {
 				return err
 			}
@@ -253,7 +253,7 @@ func newDevboxSSH(a *ui.Attributes) *cobra.Command {
 					SSHPort int32  `json:"sshPort"`
 				} `json:"status"`
 			}
-			if err := cl.Get(cmd.Context(), "/api/v1/devboxes/"+url.PathEscape(args[0]), &info); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/devboxes/"+url.PathEscape(args[0]), &info); err != nil {
 				return err
 			}
 			host := info.Status.SSHHost
@@ -310,7 +310,7 @@ func newDevboxLogs(a *ui.Attributes) *cobra.Command {
 	return newLogsCommand(a, "devboxes", "Stream devbox logs")
 }
 
-// newLogsCommand streams plain-text logs from /api/v1/{plural}/{name}/logs.
+// newLogsCommand streams plain-text logs from /v1/{plural}/{name}/logs.
 func newLogsCommand(a *ui.Attributes, plural, short string) *cobra.Command {
 	var (
 		follow    bool
@@ -332,7 +332,7 @@ func newLogsCommand(a *ui.Attributes, plural, short string) *cobra.Command {
 			if tailLines > 0 {
 				q.Set("tailLines", strconv.FormatInt(tailLines, 10))
 			}
-			path := "/api/v1/" + plural + "/" + url.PathEscape(args[0]) + "/logs"
+			path := "/v1/" + plural + "/" + url.PathEscape(args[0]) + "/logs"
 			if encoded := q.Encode(); encoded != "" {
 				path += "?" + encoded
 			}

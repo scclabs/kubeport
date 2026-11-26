@@ -141,7 +141,7 @@ func TestMultiContextRouting(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
-			case "/api/v1/overview":
+			case "/v1/overview":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"cluster": map[string]any{"name": clusterName, "ready": true},
 				})

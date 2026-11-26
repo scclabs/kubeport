@@ -105,7 +105,7 @@ func (f *fakeProvider) store(t *testing.T) *Store {
 	st, err := New(&Options{OIDC: &OIDCOptions{
 		Issuer:      f.srv.URL,
 		ClientID:    testClientID,
-		RedirectURL: "http://apiserver.test/api/v1/auth/oidc/callback",
+		RedirectURL: "http://apiserver.test/v1/auth/oidc/callback",
 	}})
 	if err != nil {
 		t.Fatalf("build store: %v", err)

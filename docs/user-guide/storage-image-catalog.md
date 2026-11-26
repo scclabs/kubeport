@@ -41,7 +41,7 @@ spec:
 
 ### 1.2 免启动计算实例流式传输共享卷文件
 
-无需拉起任何开发机，直接通过 `kpctl storage`（通过集群常驻静态 `kp-fileagent` Deployment 与 `/api/v1/volumes/{vol}/fs/*` 流式读写）浏览、上传代码目录树或取回训练产物：
+无需拉起任何开发机，直接通过 `kpctl storage`（通过集群常驻静态 `kp-fileagent` Deployment 与 `/v1/workspaces/{ws}/volumes/{vol}/fs/*` 流式读写）浏览、上传代码目录树或取回训练产物：
 
 ```console
 $ kpctl --workspace team-nlp storage volume list

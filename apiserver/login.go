@@ -101,7 +101,7 @@ func clientIPKey(r *http.Request) string {
 	return "unknown"
 }
 
-// loginRequest is the body of POST /api/v1/auth/login.
+// loginRequest is the body of POST /v1/auth/login.
 type loginRequest struct {
 	// User is the full login, "alice@acme".
 	User string `json:"user"`

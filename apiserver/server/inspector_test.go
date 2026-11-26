@@ -78,8 +78,14 @@ func TestInspectorEmbeddedMode(t *testing.T) {
 		if !strings.Contains(body, `id="ws-picker"`) || !strings.Contains(body, `id="ws-menu"`) {
 			t.Fatalf("GET %s missing custom workspace picker markup", p)
 		}
+		if !strings.Contains(body, `id="cmd-palette"`) || !strings.Contains(body, `id="toast-host"`) {
+			t.Fatalf("GET %s missing command palette or toast container", p)
+		}
 		if strings.Contains(body, `<datalist id="ws-datalist">`) {
 			t.Fatalf("GET %s must not use native ws-datalist", p)
+		}
+		if strings.Contains(body, `<script src="https://`) || strings.Contains(body, `<link rel="stylesheet" href="https://`) {
+			t.Fatalf("GET %s must remain self-contained without external CDNs", p)
 		}
 	}
 

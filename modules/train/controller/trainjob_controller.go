@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -60,6 +61,15 @@ type TrainJobReconciler struct {
 	Logs PodLogReader
 	// Now returns the current clock; defaults to timeNow when nil.
 	Now func() time.Time
+	// Recorder emits a TrainJob Event on each state transition. Nil-safe: a
+	// reconciler built without one (tests, or a caller that does not care) simply
+	// records nothing.
+	Recorder record.EventRecorder
+	// APIReader reads the job's current status straight from the API server.
+	// Transition Events are decided from the previous status, and the informer
+	// cache can still show the status from before the last write, which would
+	// make one transition emit twice. Nil falls back to the reconcile's own copy.
+	APIReader client.Reader
 }
 
 func (r *TrainJobReconciler) now() time.Time {
@@ -68,6 +78,16 @@ func (r *TrainJobReconciler) now() time.Time {
 	}
 	return timeNow()
 }
+
+// Event reasons on a TrainJob. Each is emitted on a transition, never on a
+// steady state, so a reconciler that runs again without change emits nothing.
+const (
+	EventWaitingForAdmission = "WaitingForAdmission"
+	EventAdmitted            = "Admitted"
+	EventRetrying            = "Retrying"
+	EventQuotaPreempted      = "QuotaPreempted"
+	EventBadNodeExcluded     = "BadNodeExcluded"
+)
 
 // PodLogReader reads a pod container's log tail.
 type PodLogReader func(ctx context.Context, namespace, pod, container string) (string, error)
@@ -344,12 +364,22 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}
 			nonPreemptedFailure = true
 			if workers[i].Spec.NodeName != "" {
+				before := len(job.Status.SuspectedBadNodes)
 				job.Status.SuspectedBadNodes = appendUnique(job.Status.SuspectedBadNodes, workers[i].Spec.NodeName)
+				if len(job.Status.SuspectedBadNodes) > before {
+					r.emit(&job, corev1.EventTypeWarning, EventBadNodeExcluded,
+						fmt.Sprintf("node %s failed a worker; excluded from the next attempt", workers[i].Spec.NodeName))
+				}
 			}
 		}
 		if preempted {
+			wasPreempted := job.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagQuotaPreempted
 			if err := r.setDiagnosisCode(ctx, &job, &base, wellknown.DiagQuotaPreempted); err != nil {
 				return ctrl.Result{}, err
+			}
+			if !wasPreempted {
+				r.emit(&job, corev1.EventTypeNormal, EventQuotaPreempted,
+					"worker preempted by higher-priority work; its node is not excluded")
 			}
 		}
 		preemptedOnly := preempted && !nonPreemptedFailure
@@ -381,6 +411,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				Message:            msg,
 				ObservedGeneration: job.Generation,
 			})
+			r.emit(&job, corev1.EventTypeNormal, EventRetrying, msg)
 			if err := r.writeStatus(ctx, &job, base); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -438,6 +469,10 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		job.Status.LatestCheckpoint = cp.Path
 	}
 
+	if gang := r.gangCondition(ctx, &job, workers); gang != nil {
+		r.noteGang(ctx, &job, base, gang)
+		kubeutil.SetCondition(&job.Status.Conditions, gang)
+	}
 	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
 		Type: condWorkers, Status: boolCond(job.Status.Phase == wellknown.PhaseRunning),
 		Reason: "Observed", Message: fmt.Sprintf("%d/%d workers running", active, job.Spec.Workers),
@@ -560,13 +595,16 @@ func (r *TrainJobReconciler) suspend(ctx context.Context, job, base *trainv1alph
 	job.Status.Phase = wellknown.PhasePaused
 	job.Status.ActiveWorkers = 0
 	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
-		Type: condWorkers, Status: metav1.ConditionFalse,
-		Reason: "Suspended", Message: "workers removed while job is suspended", ObservedGeneration: job.Generation,
-	})
-	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
 		Type: condSuspended, Status: metav1.ConditionTrue, Reason: "Suspended",
 		Message: "spec.suspend is set; workers are removed", ObservedGeneration: job.Generation,
 	})
+	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
+		Type: condWorkers, Status: metav1.ConditionFalse, Reason: "Suspended",
+		Message: "spec.suspend is set; no workers are running", ObservedGeneration: job.Generation,
+	})
+	// No pods means no pod group to have been admitted; a stale Admitted
+	// condition would describe a group that no longer exists.
+	kubeutil.RemoveCondition(&job.Status.Conditions, condGang)
 	return r.writeStatus(ctx, job, base)
 }
 
@@ -595,6 +633,7 @@ func (r *TrainJobReconciler) pauseForTidal(ctx context.Context, job, base *train
 		Type: condSuspended, Status: metav1.ConditionTrue,
 		Reason: wellknown.DiagTidalReclaimed, Message: msg, ObservedGeneration: job.Generation,
 	})
+	kubeutil.RemoveCondition(&job.Status.Conditions, condGang)
 	return r.writeStatus(ctx, job, base)
 }
 
@@ -726,18 +765,13 @@ func (r *TrainJobReconciler) deleteGroupWorkloads(ctx context.Context, job *trai
 	if job.Spec.Workers <= 1 || job.Spec.Queue == "" {
 		return nil
 	}
-	// The mapper resolves the version the apiserver serves, so this follows
-	// the same served-version rule as the workspace module's projection.
-	mapping, err := r.Client.RESTMapper().RESTMapping(schema.GroupKind{Group: kueueGroup, Kind: "Workload"})
-	if meta.IsNoMatchError(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("resolve Kueue Workload kind: %w", err)
+	gvk, found, err := r.workloadGVK()
+	if err != nil || !found {
+		return err
 	}
 	for attempt := int32(0); attempt <= upTo; attempt++ {
 		wl := &unstructured.Unstructured{}
-		wl.SetGroupVersionKind(mapping.GroupVersionKind)
+		wl.SetGroupVersionKind(gvk)
 		wl.SetNamespace(ns)
 		wl.SetName(trainpack.PodGroupName(job, attempt))
 		if err := kubeutil.DeleteIfExists(ctx, r.Client, wl); err != nil {
@@ -745,6 +779,92 @@ func (r *TrainJobReconciler) deleteGroupWorkloads(ctx context.Context, job *trai
 		}
 	}
 	return nil
+}
+
+// workloadGVK resolves the Kueue Workload kind the apiserver serves. found is
+// false on a cluster without Kueue, which has no Workload to read or delete.
+func (r *TrainJobReconciler) workloadGVK() (gvk schema.GroupVersionKind, found bool, err error) {
+	// The mapper resolves the version the apiserver serves, so this follows
+	// the same served-version rule as the workspace module's projection.
+	mapping, err := r.Client.RESTMapper().RESTMapping(schema.GroupKind{Group: kueueGroup, Kind: "Workload"})
+	if meta.IsNoMatchError(err) {
+		return schema.GroupVersionKind{}, false, nil
+	}
+	if err != nil {
+		return schema.GroupVersionKind{}, false, fmt.Errorf("resolve Kueue Workload kind: %w", err)
+	}
+	return mapping.GroupVersionKind, true, nil
+}
+
+// gangWaitingFallback is the admission message when Kueue's Workload cannot be
+// read; the condition still has to say what is happening.
+const gangWaitingFallback = "waiting for Kueue to admit the pod group"
+
+// gangCondition is the GangAdmitted condition for a multi-node queued job, or
+// nil when the job is not a pod group. Kueue admits a group atomically, so the
+// group is either fully gated (waiting) or released (admitted). A single-worker
+// job has no pod group: its pod is gated under its own Workload, which the
+// Phase already reports as Pending.
+func (r *TrainJobReconciler) gangCondition(ctx context.Context, job *trainv1alpha1.TrainJob, workers []corev1.Pod) *metav1.Condition {
+	if job.Spec.Queue == "" || job.Spec.Workers <= 1 || len(workers) == 0 {
+		return nil
+	}
+	gated := 0
+	for i := range workers {
+		if trainpack.Gated(&workers[i]) {
+			gated++
+		}
+	}
+	if gated > 0 && gated < len(workers) {
+		// Kueue lifts the gates one pod at a time. A mixed group is a transition
+		// in progress, not a decision: keep the condition as it was, so the
+		// admission does not flap between Waiting and Admitted and emit twice.
+		return nil
+	}
+	if gated == len(workers) {
+		return &metav1.Condition{
+			Type: condGang, Status: metav1.ConditionFalse, Reason: "WaitingForAdmission",
+			Message:            r.admissionMessage(ctx, job),
+			ObservedGeneration: job.Generation,
+		}
+	}
+	return &metav1.Condition{
+		Type: condGang, Status: metav1.ConditionTrue, Reason: "Admitted",
+		Message:            "pod group admitted by Kueue",
+		ObservedGeneration: job.Generation,
+	}
+}
+
+// admissionMessage quotes why Kueue has not reserved quota for the current
+// attempt's pod group, taken from the Workload's QuotaReserved condition.
+func (r *TrainJobReconciler) admissionMessage(ctx context.Context, job *trainv1alpha1.TrainJob) string {
+	gvk, found, err := r.workloadGVK()
+	if err != nil || !found {
+		return gangWaitingFallback
+	}
+	wl := &unstructured.Unstructured{}
+	wl.SetGroupVersionKind(gvk)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: job.Namespace, Name: trainpack.PodGroupName(job, job.Status.Attempt)}, wl); err != nil {
+		return gangWaitingFallback
+	}
+	conds, _, _ := unstructured.NestedSlice(wl.Object, "status", "conditions")
+	for _, raw := range conds {
+		c, ok := raw.(map[string]any)
+		if !ok || c["type"] != "QuotaReserved" || c["status"] != string(metav1.ConditionFalse) {
+			continue
+		}
+		reason, _ := c["reason"].(string)
+		msg, _ := c["message"].(string)
+		switch {
+		case reason != "" && msg != "":
+			return reason + ": " + msg
+		case msg != "":
+			return msg
+		case reason != "":
+			return reason
+		}
+	}
+	return gangWaitingFallback
 }
 
 // listWorkers returns the job's worker pods in numeric rank order.
@@ -875,6 +995,36 @@ func (r *TrainJobReconciler) setState(job *trainv1alpha1.TrainJob, phase, reason
 	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
 		Type: condWorkers, Status: metav1.ConditionFalse, Reason: reason, Message: msg, ObservedGeneration: job.Generation,
 	})
+}
+
+// noteGang emits an Event when the admission state changes. A change in the
+// message alone is not a transition and emits nothing.
+func (r *TrainJobReconciler) noteGang(ctx context.Context, job, base *trainv1alpha1.TrainJob, gang *metav1.Condition) {
+	prevConds := base.Status.Conditions
+	if r.APIReader != nil {
+		var fresh trainv1alpha1.TrainJob
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(job), &fresh); err == nil {
+			prevConds = fresh.Status.Conditions
+		}
+	}
+	prev := meta.FindStatusCondition(prevConds, condGang)
+	if prev != nil && prev.Status == gang.Status && prev.Reason == gang.Reason {
+		return
+	}
+	switch gang.Reason {
+	case "WaitingForAdmission":
+		r.emit(job, corev1.EventTypeNormal, EventWaitingForAdmission, gang.Message)
+	case "Admitted":
+		r.emit(job, corev1.EventTypeNormal, EventAdmitted, gang.Message)
+	}
+}
+
+// emit records an Event on the job if a recorder was injected.
+func (r *TrainJobReconciler) emit(job *trainv1alpha1.TrainJob, eventType, reason, msg string) {
+	if r.Recorder == nil {
+		return
+	}
+	r.Recorder.Event(job, eventType, reason, msg)
 }
 
 func (r *TrainJobReconciler) writeStatus(ctx context.Context, job, base *trainv1alpha1.TrainJob) error {

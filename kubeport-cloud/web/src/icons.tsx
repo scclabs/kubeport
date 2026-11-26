@@ -113,6 +113,8 @@ export function resourceVisual(id: string): { color: BadgeColor; glyph: ReactNod
       return { color: "indigo", glyph: <OrgGlyph /> };
     case "users":
       return { color: "blue", glyph: <UsersGlyph /> };
+    case "clusters":
+      return { color: "indigo", glyph: <ClusterNodesGlyph /> };
     case "pricing":
       return { color: "amber", glyph: <PriceTagGlyph /> };
     case "billing":
@@ -854,6 +856,18 @@ function RouteSplitGlyph() {
         strokeWidth="1.4"
         strokeLinecap="round"
       />
+    </svg>
+  );
+}
+
+function ClusterNodesGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+      <rect x="2" y="2.2" width="12" height="4.4" rx="1.1" stroke="currentColor" strokeWidth="1.4" />
+      <rect x="2" y="9.4" width="12" height="4.4" rx="1.1" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="4.5" cy="4.4" r="0.8" fill="currentColor" />
+      <circle cx="4.5" cy="11.6" r="0.8" fill="currentColor" />
+      <path d="M7.5 4.4h4M7.5 11.6h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     </svg>
   );
 }

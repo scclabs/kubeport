@@ -82,10 +82,22 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/resourcepools":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"items": []map[string]any{{
-					"metadata": map[string]any{"name": "shared-h800"},
-					"spec":     map[string]any{"mode": "Shared"},
-				}},
+				"items": []map[string]any{
+					{
+						"metadata": map[string]any{"name": "shared-h800"},
+						"spec":     map[string]any{"mode": "Dedicated", "billingMode": "elastic"},
+						"status":   map[string]any{"phase": "Running"},
+					},
+					{
+						"metadata": map[string]any{"name": "vip-other"},
+						"spec": map[string]any{
+							"mode":                  "Dedicated",
+							"billingMode":           "subscription",
+							"reservedForWorkspaces": []string{"ws-other"},
+						},
+						"status": map[string]any{"phase": "Running"},
+					},
+				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/inventory":
 			sc.mu.Lock()
@@ -585,5 +597,175 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	}
 	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/sts/token", map[string]any{"workspace": "ws-a"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusOK {
 		t.Fatalf("wutz POST /v1/sts/token ws-a = %d, want 200", cCode)
+	}
+}
+
+func TestFleetResourcePoolsAndClusterLifecycle(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	sessions := auth.NewSessionStore(time.Hour)
+	signer, err := auth.NewSigner("https://cloud.kubeport.test", nil)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	client := clusterclient.New(signer)
+
+	adminHash, _ := auth.HashPassword("admin-secret")
+	if _, err := st.UpsertUser(ctx, auth.User{
+		Username:     "admin",
+		Role:         "platform_admin",
+		PasswordHash: adminHash,
+	}); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+	wutzHash, _ := auth.HashPassword("wutz-secret")
+	if _, err := st.UpsertUser(ctx, auth.User{
+		Username:     "wutz",
+		Role:         "user",
+		Workspaces:   []string{"ws-a"},
+		PasswordHash: wutzHash,
+	}); err != nil {
+		t.Fatalf("seed wutz: %v", err)
+	}
+
+	srv := &Server{
+		Store:    st,
+		Sessions: sessions,
+		Signer:   signer,
+		Client:   client,
+		Version:  "test-1.0",
+	}
+	cloudTS := httptest.NewServer(srv.Handler())
+	defer cloudTS.Close()
+
+	c1Stub := &stubCluster{name: "bj-1", region: "cn-beijing", jwksURL: cloudTS.URL + "/.well-known/jwks.json", expectedIssuer: "https://cloud.kubeport.test", sellable: 2}
+	c1TS := httptest.NewServer(c1Stub.handler(t))
+	defer c1TS.Close()
+
+	c2Stub := &stubCluster{name: "sh-1", region: "cn-shanghai", jwksURL: cloudTS.URL + "/.well-known/jwks.json", expectedIssuer: "https://cloud.kubeport.test", sellable: 1}
+	c2TS := httptest.NewServer(c2Stub.handler(t))
+	defer c2TS.Close()
+
+	login := func(u, p string) string {
+		code, raw := doReq(t, cloudTS.URL, "", http.MethodPost, "/v1/auth/login", map[string]string{"username": u, "password": p}, nil)
+		if code != http.StatusOK {
+			t.Fatalf("login %s failed: %d %s", u, code, string(raw))
+		}
+		var out struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(raw, &out)
+		return out.Token
+	}
+	adminTok := login("admin", "admin-secret")
+	wutzTok := login("wutz", "wutz-secret")
+
+	for _, cl := range []map[string]any{
+		{"name": "bj-1", "displayName": "Beijing 1", "apiUrl": c1TS.URL, "region": "cn-beijing"},
+		{"name": "sh-1", "displayName": "Shanghai 1", "apiUrl": c2TS.URL, "region": "cn-shanghai"},
+	} {
+		code, raw := doReq(t, cloudTS.URL, adminTok, http.MethodPost, "/v1/clusters", cl, nil)
+		if code != http.StatusOK {
+			t.Fatalf("register cluster %v: %d %s", cl["name"], code, string(raw))
+		}
+	}
+
+	type fleetResp struct {
+		Items []struct {
+			Cluster string         `json:"cluster"`
+			Region  string         `json:"region"`
+			Object  map[string]any `json:"object"`
+		} `json:"items"`
+		Total  int               `json:"total"`
+		Errors map[string]string `json:"errors"`
+	}
+
+	// 1. Admin gets all pools across bj-1 and sh-1 (2 pools * 2 clusters = 4).
+	code, raw := doReq(t, cloudTS.URL, adminTok, http.MethodGet, "/v1/fleet/resourcepools", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("admin fleet resourcepools status=%d body=%s", code, string(raw))
+	}
+	var adminPools fleetResp
+	_ = json.Unmarshal(raw, &adminPools)
+	if adminPools.Total != 4 || len(adminPools.Items) != 4 {
+		t.Fatalf("expected 4 pools for admin across 2 clusters, got %+v", adminPools)
+	}
+
+	// 2. Non-admin user wutz (only ws-a) sees only shared-h800 across both clusters; vip-other is hidden.
+	code, raw = doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/resourcepools", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"})
+	if code != http.StatusOK {
+		t.Fatalf("wutz fleet resourcepools status=%d body=%s", code, string(raw))
+	}
+	var wutzPools fleetResp
+	_ = json.Unmarshal(raw, &wutzPools)
+	if wutzPools.Total != 2 || len(wutzPools.Items) != 2 {
+		t.Fatalf("expected 2 visible pools for wutz (ignoring X-Kubeport-Cluster header), got %s", string(raw))
+	}
+
+	// 3. Explicit ?cluster=bj-1 narrows fan-out to bj-1 only.
+	code, raw = doReq(t, cloudTS.URL, adminTok, http.MethodGet, "/v1/fleet/resourcepools?cluster=bj-1", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("admin fleet resourcepools?cluster=bj-1 status=%d body=%s", code, string(raw))
+	}
+	var bjPools fleetResp
+	_ = json.Unmarshal(raw, &bjPools)
+	if bjPools.Total != 2 || bjPools.Items[0].Cluster != "bj-1" || bjPools.Items[1].Cluster != "bj-1" {
+		t.Fatalf("expected 2 bj-1 pools, got %s", string(raw))
+	}
+
+	// 4. Unauthorized ?workspace=ws-other returns 403 PERMISSION_DENIED.
+	code, _ = doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/resourcepools?workspace=ws-other", nil, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthorized workspace, got %d", code)
+	}
+
+	// 5. Unreachable cluster reports partial error without failing healthy clusters; disable & delete clean up.
+	deadTS := httptest.NewServer(http.NotFoundHandler())
+	deadURL := deadTS.URL
+	deadTS.Close()
+
+	code, raw = doReq(t, cloudTS.URL, adminTok, http.MethodPost, "/v1/clusters", map[string]any{
+		"name":   "down-1",
+		"apiUrl": deadURL,
+		"region": "cn-hangzhou",
+	}, nil)
+	if code != http.StatusOK {
+		t.Fatalf("register down-1 status=%d body=%s", code, string(raw))
+	}
+
+	code, raw = doReq(t, cloudTS.URL, adminTok, http.MethodGet, "/v1/fleet/resourcepools", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("fleet resourcepools with down-1 status=%d body=%s", code, string(raw))
+	}
+	var partialPools fleetResp
+	_ = json.Unmarshal(raw, &partialPools)
+	if partialPools.Total != 4 || partialPools.Errors["down-1"] == "" {
+		t.Fatalf("expected 4 healthy pools and partial error for down-1, got %+v", partialPools)
+	}
+
+	// Disable down-1 -> excluded from fan-out.
+	code, raw = doReq(t, cloudTS.URL, adminTok, http.MethodPost, "/v1/clusters", map[string]any{
+		"name":    "down-1",
+		"apiUrl":  deadURL,
+		"region":  "cn-hangzhou",
+		"enabled": false,
+	}, nil)
+	if code != http.StatusOK {
+		t.Fatalf("disable down-1 status=%d body=%s", code, string(raw))
+	}
+	code, raw = doReq(t, cloudTS.URL, adminTok, http.MethodGet, "/v1/fleet/resourcepools", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("fleet resourcepools after disabling down-1 status=%d body=%s", code, string(raw))
+	}
+	var afterDisable fleetResp
+	_ = json.Unmarshal(raw, &afterDisable)
+	if afterDisable.Total != 4 || len(afterDisable.Errors) != 0 {
+		t.Fatalf("expected no errors after disabling down-1, got %+v", afterDisable)
+	}
+
+	// Delete down-1.
+	code, _ = doReq(t, cloudTS.URL, adminTok, http.MethodDelete, "/v1/clusters/down-1", nil, nil)
+	if code != http.StatusNoContent && code != http.StatusOK {
+		t.Fatalf("delete down-1 status=%d", code)
 	}
 }

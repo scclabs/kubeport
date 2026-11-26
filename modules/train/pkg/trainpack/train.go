@@ -328,9 +328,41 @@ func Phase(workers []corev1.Pod, wantWorkers ...int32) string {
 		return wellknown.PhaseSucceeded
 	case running > 0 || succeeded > 0:
 		return wellknown.PhaseRunning
+	case allGated(workers):
+		// Every worker is still held by an admission gate, so nothing is
+		// consuming the cluster yet: the job is waiting in the queue, not
+		// starting. This is read from the pod's own PodScheduled condition, so
+		// it holds whichever controller applied the gate.
+		return wellknown.PhasePending
 	default:
 		return wellknown.PhaseStarting
 	}
+}
+
+// Gated reports whether an admission gate still holds the pod: the scheduler
+// has not looked at it because a SchedulingGate is set. Kueue sets these gates
+// on pods it manages and removes them on admission.
+func Gated(p *corev1.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse &&
+			c.Reason == corev1.PodReasonSchedulingGated {
+			return true
+		}
+	}
+	return false
+}
+
+// allGated reports whether there is at least one pod and every pod is gated.
+func allGated(workers []corev1.Pod) bool {
+	if len(workers) == 0 {
+		return false
+	}
+	for i := range workers {
+		if !Gated(&workers[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // SortedVolumes returns the volumes in declaration order (already stable).

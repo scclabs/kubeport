@@ -318,6 +318,26 @@ type inventoryOutput struct {
 	}
 }
 
+type fleetResourcePoolsInput struct {
+	Cluster   string `query:"cluster" doc:"Optional single-cluster filter; omit to fan out across all enabled clusters"`
+	Workspace string `query:"workspace" doc:"Optional workspace scope filter"`
+}
+
+type fleetResourcePoolItem struct {
+	Cluster            string         `json:"cluster"`
+	ClusterDisplayName string         `json:"clusterDisplayName,omitempty"`
+	Region             string         `json:"region,omitempty"`
+	Object             map[string]any `json:"object"`
+}
+
+type fleetResourcePoolsOutput struct {
+	Body struct {
+		Items  []fleetResourcePoolItem `json:"items"`
+		Total  int                     `json:"total"`
+		Errors map[string]string       `json:"errors,omitempty"`
+	}
+}
+
 func (s *Server) registerCoreRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "getVersion",
@@ -1059,6 +1079,95 @@ func (s *Server) registerCoreRoutes(api huma.API) {
 		out.Body.Cluster = target
 		out.Body.Items = merged
 		out.Body.Availability = merged
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "multiClusterResourcePools",
+		Method:      http.MethodGet,
+		Path:        "/v1/fleet/resourcepools",
+		Summary:     "Fan out ResourcePool lists across enabled clusters with tenant/workspace filtering",
+		Tags:        []string{"Clusters"},
+	}, func(ctx context.Context, in *fleetResourcePoolsInput) (*fleetResourcePoolsOutput, error) {
+		p, err := requireAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ws := strings.TrimSpace(in.Workspace)
+		if ws != "" {
+			if err := p.Authorize(ws); err != nil {
+				return nil, newAPIError(http.StatusForbidden, "PERMISSION_DENIED", err.Error(), "")
+			}
+		}
+		clusters, err := s.selectClusters(ctx, strings.TrimSpace(in.Cluster))
+		if err != nil {
+			return nil, err
+		}
+
+		type clusterPoolsResult struct {
+			cluster store.ClusterRecord
+			items   []map[string]any
+			err     error
+		}
+		results := make([]clusterPoolsResult, len(clusters))
+		var wg sync.WaitGroup
+		for i := range clusters {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				cl := clusters[idx]
+				raw, listErr := s.Client.ListResourcePoolsRaw(ctx, &cl, p)
+				results[idx] = clusterPoolsResult{
+					cluster: cl,
+					items:   raw,
+					err:     listErr,
+				}
+			}(i)
+		}
+		wg.Wait()
+
+		items := []fleetResourcePoolItem{}
+		errs := map[string]string{}
+		for _, res := range results {
+			if res.err != nil {
+				errs[res.cluster.Name] = res.err.Error()
+				continue
+			}
+			for _, obj := range res.items {
+				if obj == nil {
+					continue
+				}
+				if !p.PlatformAdmin && !itemVisibleToPrincipal(p, "/v1/resourcepools", obj) {
+					continue
+				}
+				if ws != "" {
+					spec, _ := obj["spec"].(map[string]any)
+					if reserved := stringSliceField(spec, "reservedForWorkspaces"); len(reserved) > 0 && !slices.Contains(reserved, ws) {
+						continue
+					}
+				}
+				items = append(items, fleetResourcePoolItem{
+					Cluster:            res.cluster.Name,
+					ClusterDisplayName: res.cluster.DisplayName,
+					Region:             res.cluster.Region,
+					Object:             obj,
+				})
+			}
+		}
+
+		slices.SortFunc(items, func(a, b fleetResourcePoolItem) int {
+			if a.Cluster != b.Cluster {
+				return strings.Compare(a.Cluster, b.Cluster)
+			}
+			return strings.Compare(itemName(a.Object), itemName(b.Object))
+		})
+
+		out := &fleetResourcePoolsOutput{}
+		out.Body.Items = items
+		out.Body.Total = len(items)
+		if len(errs) > 0 {
+			out.Body.Errors = errs
+		}
 		return out, nil
 	})
 }

@@ -35,7 +35,8 @@ func Register(mgr ctrl.Manager) error {
 	if err != nil {
 		return fmt.Errorf("worker log reader: %w", err)
 	}
-	if err := (&TrainJobReconciler{Client: mgr.GetClient(), Logs: podLogTail(clientset)}).SetupWithManager(mgr); err != nil {
+	recorder := mgr.GetEventRecorderFor("trainjob-controller")
+	if err := (&TrainJobReconciler{Client: mgr.GetClient(), Logs: podLogTail(clientset), Recorder: recorder, APIReader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("trainjob controller: %w", err)
 	}
 	if err := (&TrainJobGroupReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {

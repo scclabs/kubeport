@@ -12,7 +12,7 @@
  *   - Sticky bottom footer with live configuration summary + Cancel / Create.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createKind, listFull, listSpecPrices, v1CollectionPath, type ProjectedObject } from "../api";
 import { useI18n } from "../i18n";
 import { notify } from "../toast";
@@ -54,15 +54,24 @@ const BILLING_MODES = [
 
 export function ResourcePoolCreatePage({
   fleet,
+  initialCluster,
   onCancel,
   onCreated,
 }: {
   fleet: Fleet;
+  initialCluster?: string;
   onCancel: () => void;
-  onCreated: (created?: ProjectedObject & Record<string, unknown>) => void;
+  onCreated: (created?: ProjectedObject & Record<string, unknown>, targetCluster?: string) => void;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
+
+  const clusterOptions = fleet.clusters ?? [];
+  const [targetCluster, setTargetCluster] = useState(
+    () => initialCluster || fleet.activeCluster || clusterOptions[0]?.name || fleet.cluster?.name || "",
+  );
+  const [clusterWorkspaces, setClusterWorkspaces] = useState<string[]>(() => fleet.workspaces);
+  const prevClusterRef = useRef(targetCluster);
 
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
@@ -91,17 +100,36 @@ export function ResourcePoolCreatePage({
 
   useEffect(() => {
     let live = true;
+    if (prevClusterRef.current !== targetCluster) {
+      prevClusterRef.current = targetCluster;
+      setSelectedSpecs([]);
+      setAutoFlavor("");
+      setReservedWorkspaces([]);
+    }
     setLoadingSpecs(true);
-    Promise.all([listFull("instancetypes"), listSpecPrices().catch(() => ({ items: [], total: 0 }))])
-      .then(([list, prices]) => {
+    const cl = targetCluster.trim() || undefined;
+    Promise.all([
+      listFull("instancetypes", undefined, undefined, cl),
+      listSpecPrices().catch(() => ({ items: [], total: 0 })),
+      listFull("workspaces", undefined, undefined, cl).catch(() => []),
+    ])
+      .then(([list, prices, wsObjs]) => {
         if (!live) return;
-        const priceByFlavor = new Map<string, { unitPrice: string; currency: string; metric: string }>();
+        const priceByFlavor = new Map<
+          string,
+          { unitPrice: string; currency: string; metric: string; specific: boolean }
+        >();
         for (const r of prices.items ?? []) {
-          if (r.instanceType && !priceByFlavor.has(r.instanceType)) {
+          if (!r.instanceType) continue;
+          if (r.cluster && cl && r.cluster !== cl) continue;
+          const isSpecific = Boolean(r.cluster && cl && r.cluster === cl);
+          const cur = priceByFlavor.get(r.instanceType);
+          if (!cur || (isSpecific && !cur.specific)) {
             priceByFlavor.set(r.instanceType, {
               unitPrice: r.unitPrice,
               currency: r.currency || "CNY",
               metric: r.metric,
+              specific: isSpecific,
             });
           }
         }
@@ -132,10 +160,19 @@ export function ResourcePoolCreatePage({
           });
         setSpecs(parsed);
         const firstWhole = parsed.find((s) => s.isResourceSpec)?.name ?? parsed[0]?.name ?? "";
-        setAutoFlavor((cur) => cur || firstWhole);
+        setAutoFlavor((cur) => (cur && parsed.some((s) => s.name === cur) ? cur : firstWhole));
+
+        const parsedWS = wsObjs
+          .map((w) => metaOf(w).name)
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b));
+        setClusterWorkspaces(parsedWS.length > 0 ? parsedWS : fleet.workspaces);
       })
       .catch(() => {
-        if (live) setSpecs([]);
+        if (live) {
+          setSpecs([]);
+          setClusterWorkspaces(fleet.workspaces);
+        }
       })
       .finally(() => {
         if (live) setLoadingSpecs(false);
@@ -143,7 +180,7 @@ export function ResourcePoolCreatePage({
     return () => {
       live = false;
     };
-  }, []);
+  }, [targetCluster, fleet.workspaces]);
 
   const resourceSpecs = useMemo(() => specs.filter((s) => s.isResourceSpec), [specs]);
   const visibleSpecs = useMemo(() => {
@@ -217,13 +254,16 @@ export function ResourcePoolCreatePage({
   };
 
   const submitMutation = useMutation(
-    async (payload: Record<string, unknown>) => createKind("resourcepools", payload),
-    (created) => {
+    async (req: { payload: Record<string, unknown>; cluster?: string }) =>
+      createKind("resourcepools", req.payload, undefined, req.cluster),
+    (created, req) => {
       notify(
-        zh ? `已创建资源组 ${name.trim() || created.name}` : `Created ResourcePool ${name.trim() || created.name}`,
+        zh
+          ? `已在 ${req.cluster || "当前集群"} 创建资源组 ${name.trim() || created.name}`
+          : `Created ResourcePool ${name.trim() || created.name}${req.cluster ? ` on ${req.cluster}` : ""}`,
         "success",
       );
-      onCreated(created);
+      onCreated(created, req.cluster);
       onCancel();
     },
   );
@@ -231,6 +271,10 @@ export function ResourcePoolCreatePage({
   const handleSubmit = () => {
     setFormError("");
     setNameTouched(true);
+    if (clusterOptions.length > 0 && !targetCluster.trim()) {
+      setFormError(zh ? "请选择目标集群。" : "Target cluster is required.");
+      return;
+    }
     const err = validateName(name);
     if (err) {
       setFormError(err);
@@ -265,7 +309,11 @@ export function ResourcePoolCreatePage({
         return;
       }
     }
-    submitMutation.run(`create resourcepool ${name.trim()}`, buildPayload());
+    const cl = targetCluster.trim() || undefined;
+    submitMutation.run(`create resourcepool ${name.trim()}`, {
+      payload: buildPayload(),
+      cluster: cl,
+    });
   };
 
   const endpointPath = v1CollectionPath("resourcepools");
@@ -281,7 +329,10 @@ export function ResourcePoolCreatePage({
             <span aria-hidden="true">‹</span>
             <span>{zh ? "创建资源组" : "Create Resource Group"}</span>
           </button>
-          <span className="ve-endpoint-pill mono">POST {endpointPath}</span>
+          <span className="ve-endpoint-pill mono">
+            POST {endpointPath}
+            {targetCluster ? ` · cluster=${targetCluster}` : ""}
+          </span>
           {loadingSpecs ? (
             <span className="faint" style={{ fontSize: 12 }}>
               {zh ? "正在加载集群资源规格…" : "Loading cluster resource specs…"}
@@ -300,6 +351,43 @@ export function ResourcePoolCreatePage({
           {/* Section 1: Basic Information */}
           <section className="ve-create-section">
                 <h3 className="ve-create-section-title">{zh ? "基础信息" : "Basic Information"}</h3>
+
+                <div className="ve-form-row">
+                  <div className="ve-form-label">
+                    {zh ? "目标集群" : "Target Cluster"}
+                    <span className="req-star">*</span>
+                  </div>
+                  <div className="ve-form-control">
+                    {clusterOptions.length > 0 ? (
+                      <select
+                        className="ve-input-wide"
+                        value={targetCluster}
+                        disabled={submitMutation.pending}
+                        onChange={(e) => setTargetCluster(e.target.value)}
+                      >
+                        {clusterOptions.map((c) => (
+                          <option key={c.name} value={c.name}>
+                            {c.region ? `[${c.region}] ` : ""}
+                            {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        className="ve-input-md mono"
+                        value={targetCluster}
+                        disabled
+                        placeholder="local"
+                      />
+                    )}
+                    <div className="field-hint">
+                      {zh
+                        ? "切换目标集群会同步刷新该集群的整机规格、参考定价与工作空间清单，不影响左侧全局默认集群。"
+                        : "Switching target cluster loads that cluster's flavors, pricing, and workspaces without changing the sidebar default."}
+                    </div>
+                  </div>
+                </div>
 
                 <div className="ve-form-row">
                   <div className="ve-form-label">
@@ -832,9 +920,9 @@ export function ResourcePoolCreatePage({
 
                     {wsScope === "selected" ? (
                       <div style={{ marginTop: 10 }}>
-                        {fleet.workspaces.length > 0 ? (
+                        {clusterWorkspaces.length > 0 ? (
                           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                            {fleet.workspaces.map((ws) => {
+                            {clusterWorkspaces.map((ws) => {
                               const picked = reservedWorkspaces.includes(ws);
                               return (
                                 <button
@@ -851,7 +939,7 @@ export function ResourcePoolCreatePage({
                           </div>
                         ) : (
                           <div className="muted" style={{ fontSize: 12 }}>
-                            {zh ? "当前暂无可选工作空间。" : "No workspaces available."}
+                            {zh ? "目标集群暂无可选工作空间。" : "No workspaces available on target cluster."}
                           </div>
                         )}
                       </div>
@@ -864,6 +952,12 @@ export function ResourcePoolCreatePage({
 
       <footer className="ve-create-footer">
         <div className="ve-create-summary">
+          {targetCluster ? (
+            <span className="ve-summary-chip">
+              <strong>{zh ? "集群：" : "Cluster: "}</strong>
+              <span className="mono">{targetCluster}</span>
+            </span>
+          ) : null}
           <span className="ve-summary-chip">
             <strong>{zh ? "模式：" : "Mode: "}</strong>
             {poolMode}

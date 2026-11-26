@@ -24,6 +24,7 @@ import {
   createKind,
   getInventory,
   getKind,
+  listFleetResourcePools,
   listFull,
   v1CollectionPath,
   type FlavorAvailability,
@@ -31,7 +32,7 @@ import {
 } from "../api";
 import { useI18n } from "../i18n";
 import { notify } from "../toast";
-import { Notice } from "../ui";
+import { Notice, Pill } from "../ui";
 import { errorLine, useMutation } from "../useMutation";
 import type { Fleet } from "../viewprops";
 import {
@@ -71,6 +72,9 @@ interface PoolItem {
   freeGPU: number;
   totalGPU: number;
   allowedFlavors: string[];
+  cluster?: string;
+  region?: string;
+  clusterDisplayName?: string;
 }
 
 interface FlavorItem {
@@ -191,7 +195,7 @@ export function WorkloadCreatePage({
   workspace: string;
   fleet: Fleet;
   onCancel: () => void;
-  onCreated: (created?: ProjectedObject & Record<string, unknown>) => void;
+  onCreated: (created?: ProjectedObject & Record<string, unknown>, targetCluster?: string) => void;
 }) {
   const { locale } = useI18n();
   const zh = locale === "zh";
@@ -268,7 +272,18 @@ export function WorkloadCreatePage({
   const [autoscaleTarget, setAutoscaleTarget] = useState("10");
 
   // Live cluster data
-  const [pools, setPools] = useState<PoolItem[]>([]);
+  const scope = targetWs.trim() || workspace || undefined;
+  const defaultCluster = fleet.activeCluster || fleet.clusters?.[0]?.name || fleet.cluster?.name || "";
+  const [targetCluster, setTargetCluster] = useState(defaultCluster);
+  const [rawFleetPools, setRawFleetPools] = useState<
+    Array<{
+      cluster: string;
+      region?: string;
+      clusterDisplayName?: string;
+      object: Record<string, unknown>;
+    }>
+  >([]);
+  const [wsAllowedPools, setWsAllowedPools] = useState<string[]>([]);
   const [flavors, setFlavors] = useState<FlavorItem[]>([]);
   const [inventory, setInventory] = useState<FlavorAvailability[]>([]);
   const [queues, setQueues] = useState<string[]>([]);
@@ -281,31 +296,134 @@ export function WorkloadCreatePage({
 
   useEffect(() => {
     let live = true;
+    listFleetResourcePools({ workspace: scope })
+      .then((res) =>
+        (res.items ?? []).map((it) => ({
+          cluster: it.cluster,
+          region: it.region,
+          clusterDisplayName: it.clusterDisplayName,
+          object: it.object,
+        })),
+      )
+      .catch(async () => {
+        const list = await listFull("resourcepools", scope).catch(() => []);
+        return list.map((object) => ({ cluster: defaultCluster, object }));
+      })
+      .then((items) => {
+        if (live) {
+          setRawFleetPools(items);
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [kindId, scope, defaultCluster]);
+
+  const pools: PoolItem[] = useMemo(() => {
+    return rawFleetPools
+      .filter((entry) => {
+        const p = entry.object;
+        const m = metaOf(p);
+        const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
+        if (reserved.length > 0 && scope && !reserved.includes(scope)) return false;
+        if (entry.cluster === targetCluster && wsAllowedPools.length > 0 && !wsAllowedPools.includes(m.name)) {
+          return false;
+        }
+        const modeLabel = asString(getPath(p, "spec.mode")) || "Dedicated";
+        if (modeLabel === "SharedDevBox" && kindId !== "devboxes") return false;
+        const billing = asString(getPath(p, "spec.billingMode")) || "subscription";
+        if (billing === "spot" && kindId === "inferservices") return false;
+        return true;
+      })
+      .map((entry) => {
+        const p = entry.object;
+        const m = metaOf(p);
+        const pm = poolMetrics(p);
+        const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
+        const billing = asString(getPath(p, "spec.billingMode")) || "subscription";
+        const modeLabel = asString(getPath(p, "spec.mode")) || "Dedicated";
+        const scopeTag =
+          reserved.length > 0 ? (zh ? "专属" : "Dedicated") : zh ? "公共" : "Shared";
+        const billingTag =
+          billing === "elastic"
+            ? zh
+              ? "弹性"
+              : "Elastic"
+            : billing === "spot"
+              ? "Spot"
+              : billing === "free"
+                ? zh
+                  ? "免费"
+                  : "Free"
+                : zh
+                  ? "包节点"
+                  : "Subscription";
+        const poolType =
+          modeLabel === "SharedDevBox"
+            ? `${scopeTag} · SharedDevBox`
+            : `${scopeTag} · ${billingTag}`;
+        return {
+          name: m.name,
+          displayName: asString(getPath(p, "spec.displayName")) || m.name,
+          poolType,
+          freeGPU: pm.freeGPU,
+          totalGPU: pm.totalGPU,
+          allowedFlavors: asStringArray(getPath(p, "spec.instanceTypes")),
+          cluster: entry.cluster || undefined,
+          region: entry.region || undefined,
+          clusterDisplayName: entry.clusterDisplayName || undefined,
+        };
+      });
+  }, [rawFleetPools, scope, targetCluster, wsAllowedPools, kindId, zh]);
+
+  useEffect(() => {
+    if (pools.length === 0) return;
+    const match = pools.find(
+      (p) => p.name === resourcePool && (!targetCluster || !p.cluster || p.cluster === targetCluster),
+    );
+    if (!match) {
+      const samePool = pools.find((p) => p.name === resourcePool);
+      const picked = samePool ?? pools[0];
+      setResourcePool(picked.name);
+      if (picked.cluster && picked.cluster !== targetCluster) {
+        setTargetCluster(picked.cluster);
+      }
+    }
+  }, [pools, resourcePool, targetCluster]);
+
+  const distinctPoolClusters = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of pools) {
+      if (p.cluster) s.add(p.cluster);
+    }
+    return s.size;
+  }, [pools]);
+
+  useEffect(() => {
+    let live = true;
     setLoadingLookups(true);
-    const scope = targetWs.trim() || workspace || undefined;
     const imgScope = defaultScopeFor(kindId);
+    const cl = targetCluster.trim() || undefined;
 
     const safe = <T,>(p: Promise<T>, fallback: T): Promise<T> => p.catch(() => fallback);
 
     Promise.all([
-      safe(listFull("resourcepools", scope), []),
-      scope ? safe(getKind("workspaces", scope), null) : Promise.resolve(null),
-      safe(listFull("imageregistries"), []),
-      safe(listFull("instancetypes"), []),
-      safe(getInventory(), { cluster: "", synced: false, availability: [] }),
-      safe(listFull("queues", scope), []),
-      safe(listFull("clusterimages", undefined, { scope: imgScope }), []),
-      safe(listFull("imagerepositories", scope), []),
-      safe(listFull("sharedvolumes", scope), []),
-      safe(listFull("objectmounts", scope), []),
-      safe(listFull("publicdata"), []),
-      safe(listFull("clouddisks", scope), []),
-      kindId !== "devboxes" ? safe(listFull("models", scope), []) : Promise.resolve([]),
-      kindId !== "devboxes" ? safe(listFull("modelversions", scope), []) : Promise.resolve([]),
-      kindId === "trainjobs" ? safe(listFull("datasetversions", scope), []) : Promise.resolve([]),
+      scope ? safe(getKind("workspaces", scope, cl), null) : Promise.resolve(null),
+      safe(listFull("imageregistries", undefined, undefined, cl), []),
+      safe(listFull("instancetypes", undefined, undefined, cl), []),
+      safe(getInventory({ cluster: cl }), { cluster: "", synced: false, availability: [] }),
+      safe(listFull("queues", scope, undefined, cl), []),
+      safe(listFull("clusterimages", undefined, { scope: imgScope }, cl), []),
+      safe(listFull("imagerepositories", scope, undefined, cl), []),
+      safe(listFull("sharedvolumes", scope, undefined, cl), []),
+      safe(listFull("objectmounts", scope, undefined, cl), []),
+      safe(listFull("publicdata", undefined, undefined, cl), []),
+      safe(listFull("clouddisks", scope, undefined, cl), []),
+      kindId !== "devboxes" ? safe(listFull("models", scope, undefined, cl), []) : Promise.resolve([]),
+      kindId !== "devboxes" ? safe(listFull("modelversions", scope, undefined, cl), []) : Promise.resolve([]),
+      kindId === "trainjobs" ? safe(listFull("datasetversions", scope, undefined, cl), []) : Promise.resolve([]),
     ]).then(
       ([
-        rawPools,
         wsObj,
         rawRegistries,
         rawFlavors,
@@ -323,55 +441,7 @@ export function WorkloadCreatePage({
       ]) => {
         if (!live) return;
 
-        const wsAllowedPools = wsObj ? asStringArray(getPath(wsObj, "spec.resourcePools")) : [];
-
-        const parsedPools: PoolItem[] = rawPools
-          .filter((p) => {
-            const m = metaOf(p);
-            const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
-            if (reserved.length > 0 && scope && !reserved.includes(scope)) return false;
-            if (wsAllowedPools.length > 0 && !wsAllowedPools.includes(m.name)) return false;
-            const modeLabel = asString(getPath(p, "spec.mode")) || "Dedicated";
-            if (modeLabel === "SharedDevBox" && kindId !== "devboxes") return false;
-            const billing = asString(getPath(p, "spec.billingMode")) || "subscription";
-            if (billing === "spot" && kindId === "inferservices") return false;
-            return true;
-          })
-          .map((p) => {
-            const m = metaOf(p);
-            const pm = poolMetrics(p);
-            const reserved = asStringArray(getPath(p, "spec.reservedForWorkspaces"));
-            const billing = asString(getPath(p, "spec.billingMode")) || "subscription";
-            const modeLabel = asString(getPath(p, "spec.mode")) || "Dedicated";
-            const scopeTag =
-              reserved.length > 0 ? (zh ? "专属" : "Dedicated") : zh ? "公共" : "Shared";
-            const billingTag =
-              billing === "elastic"
-                ? zh
-                  ? "弹性"
-                  : "Elastic"
-                : billing === "spot"
-                  ? "Spot"
-                  : billing === "free"
-                    ? zh
-                      ? "免费"
-                      : "Free"
-                    : zh
-                      ? "包节点"
-                      : "Subscription";
-            const poolType =
-              modeLabel === "SharedDevBox"
-                ? `${scopeTag} · SharedDevBox`
-                : `${scopeTag} · ${billingTag}`;
-            return {
-              name: m.name,
-              displayName: asString(getPath(p, "spec.displayName")) || m.name,
-              poolType,
-              freeGPU: pm.freeGPU,
-              totalGPU: pm.totalGPU,
-              allowedFlavors: asStringArray(getPath(p, "spec.instanceTypes")),
-            };
-          });
+        setWsAllowedPools(wsObj ? asStringArray(getPath(wsObj, "spec.resourcePools")) : []);
 
         const parsedFlavors: FlavorItem[] = rawFlavors.map((f) => {
           const m = metaOf(f);
@@ -430,10 +500,11 @@ export function WorkloadCreatePage({
           };
         });
 
-        setPools(parsedPools);
+        const nextQueues = rawQueues.map((q) => metaOf(q).name).filter(Boolean);
         setFlavors(parsedFlavors);
         setInventory(invResp.availability ?? []);
-        setQueues(rawQueues.map((q) => metaOf(q).name).filter(Boolean));
+        setQueues(nextQueues);
+        setQueue((prev) => (prev && nextQueues.includes(prev) ? prev : ""));
         setPresetImages(parsedPresets);
         setCustomImages(parsedCustom);
         setModels(rawModels.map((mo) => metaOf(mo).name).filter(Boolean));
@@ -452,11 +523,9 @@ export function WorkloadCreatePage({
           datasetversions: rawDatasetVers.map((x) => metaOf(x).name).filter(Boolean),
         });
 
-        // Apply smart defaults if user hasn't picked yet (or previous pool is not accessible to workspace)
-        setResourcePool((prev) =>
-          prev && parsedPools.some((p) => p.name === prev) ? prev : parsedPools[0]?.name || "",
+        setInstanceType((prev) =>
+          prev && parsedFlavors.some((f) => f.name === prev) ? prev : parsedFlavors[0]?.name || "",
         );
-        setInstanceType((prev) => prev || parsedFlavors[0]?.name || "");
         setImage((prev) => prev || parsedPresets[0]?.image || "");
         setCkptVolume((prev) => prev || metaOf(rawShared[0] ?? {}).name || "");
         setLoadingLookups(false);
@@ -466,7 +535,7 @@ export function WorkloadCreatePage({
     return () => {
       live = false;
     };
-  }, [kindId, targetWs, workspace]);
+  }, [kindId, scope, targetCluster]);
 
   // Inventory lookup map keyed by `${pool}:${flavor}`
   const inventoryMap = useMemo(() => {
@@ -645,15 +714,15 @@ export function WorkloadCreatePage({
   };
 
   const submitMutation = useMutation(
-    async (req: { body: Record<string, unknown>; ws: string }) =>
-      createKind(def.id, req.body, req.ws),
-    (created) => {
+    async (req: { body: Record<string, unknown>; ws: string; cluster?: string }) =>
+      createKind(def.id, req.body, req.ws, req.cluster),
+    (created, req) => {
       const createdName = metaOf(created).name || created.name || name.trim() || def.kind;
       notify(
         zh ? `已创建 ${titleLabel} ${createdName}` : `Created ${def.kind} ${createdName}`,
         "success",
       );
-      onCreated(created);
+      onCreated(created, req.cluster);
       onCancel();
     },
   );
@@ -666,7 +735,11 @@ export function WorkloadCreatePage({
       setFormError(error ?? "Invalid configuration");
       return;
     }
-    submitMutation.run(`created ${String(payload.name)}`, { body: payload, ws: targetWs.trim() });
+    submitMutation.run(`created ${String(payload.name)}`, {
+      body: payload,
+      ws: targetWs.trim(),
+      cluster: targetCluster.trim() || undefined,
+    });
   };
 
   const titleLabel =
@@ -737,6 +810,7 @@ export function WorkloadCreatePage({
   const selectedFlavorObj = flavors.find((f) => f.name === instanceType);
   const summaryItems = useMemo(() => {
     const items: Array<{ label: string; value: string }> = [];
+    if (targetCluster) items.push({ label: zh ? "集群" : "Cluster", value: targetCluster });
     if (targetWs) items.push({ label: zh ? "工作空间" : "Workspace", value: targetWs });
     if (resourcePool) items.push({ label: zh ? "资源池" : "Pool", value: resourcePool });
     if (instanceType) {
@@ -782,6 +856,7 @@ export function WorkloadCreatePage({
     replicas,
     port,
     volumes,
+    targetCluster,
     zh,
   ]);
 
@@ -919,20 +994,35 @@ export function WorkloadCreatePage({
         <div className="ve-form-control">
           {pools.length > 0 ? (
             <div className="ve-pill-group">
-              {pools.map((p) => (
-                <button
-                  key={p.name}
-                  type="button"
-                  className={`ve-pill-btn ${resourcePool === p.name ? "active" : ""}`.trim()}
-                  onClick={() => setResourcePool(p.name)}
-                >
-                  <span>{p.displayName}</span>
-                  <span className="ve-pill-meta">
-                    {p.poolType}
-                    {p.totalGPU > 0 ? ` · ${zh ? "空闲" : "free"} ${p.freeGPU}/${p.totalGPU} GPU` : ""}
-                  </span>
-                </button>
-              ))}
+              {pools.map((p) => {
+                const isSelected =
+                  resourcePool === p.name &&
+                  (!p.cluster || !targetCluster || p.cluster === targetCluster);
+                const clPrefix =
+                  p.cluster && (distinctPoolClusters > 1 || p.region)
+                    ? `${p.region ? `${p.region} · ` : ""}${p.cluster} · `
+                    : "";
+                return (
+                  <button
+                    key={`${p.cluster ?? ""}:${p.name}`}
+                    type="button"
+                    className={`ve-pill-btn ${isSelected ? "active" : ""}`.trim()}
+                    onClick={() => {
+                      setResourcePool(p.name);
+                      if (p.cluster && p.cluster !== targetCluster) {
+                        setTargetCluster(p.cluster);
+                      }
+                    }}
+                  >
+                    <span>{p.displayName}</span>
+                    <span className="ve-pill-meta">
+                      {clPrefix}
+                      {p.poolType}
+                      {p.totalGPU > 0 ? ` · ${zh ? "空闲" : "free"} ${p.freeGPU}/${p.totalGPU} GPU` : ""}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <input
@@ -944,6 +1034,11 @@ export function WorkloadCreatePage({
               onChange={(e) => setResourcePool(e.target.value)}
             />
           )}
+          {targetCluster ? (
+            <div className="row" style={{ gap: 6, marginTop: 6 }}>
+              <Pill label={`${zh ? "目标集群" : "Target Cluster"}: ${targetCluster}`} tone="live" />
+            </div>
+          ) : null}
           {kindId === "devboxes" ? (
             <div className="field-hint">
               {zh
@@ -1371,7 +1466,10 @@ export function WorkloadCreatePage({
             <span aria-hidden="true">‹</span>
             <span>{titleLabel}</span>
           </button>
-          <span className="ve-endpoint-pill mono">POST {endpointPath}</span>
+          <span className="ve-endpoint-pill mono">
+            POST {endpointPath}
+            {targetCluster ? ` · cluster=${targetCluster}` : ""}
+          </span>
           {loadingLookups ? (
             <span className="faint" style={{ fontSize: 12 }}>
               {zh ? "正在同步集群资源与库存…" : "Loading cluster inventory…"}

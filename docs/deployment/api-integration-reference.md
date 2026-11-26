@@ -267,7 +267,7 @@ Content-Type: application/json
     { "kind": "sharedVolume", "name": "shared-lustre", "mountPath": "/workspace/shared" },
     { "kind": "datasetVersion", "name": "alpaca-zh-v2", "mountPath": "/data", "readOnly": true }
   ],
-  "checkpoint": { "volume": "shared-lustre", "path": "/checkpoints", "intervalSeconds": 1800, "keep": 3 },
+  "checkpoint": { "volume": "shared-lustre", "path": "/mnt/shared/checkpoints/qwen3-sft-01", "intervalSeconds": 1800 },
   "externalLabels": { "orderId": "ord_99201" }
 }
 ```

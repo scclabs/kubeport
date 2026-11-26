@@ -12,6 +12,7 @@ import {
   RESOURCES,
   RESOURCE_TAB_GROUPS,
   buildApiPayload,
+  buildCheckpointSpec,
   buildManifest,
   initialFormValues,
   stripServerFields,
@@ -597,5 +598,43 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
       },
       spec: { image: "ubuntu:22.04" },
     });
+  });
+});
+
+// TrainJob checkpoint contract (WP3). The server owns the default path and
+// the console must not send a stale one; `keep` is not a field at all.
+describe("TrainJob checkpoint payload", () => {
+  it("sends no path when the operator leaves it empty, so the server names it after the job", () => {
+    expect(buildCheckpointSpec("shared-vol", "", "1800")).toEqual({
+      volume: "shared-vol",
+      intervalSeconds: 1800,
+    });
+    expect(buildCheckpointSpec("shared-vol", "   ", "1800")).toEqual({
+      volume: "shared-vol",
+      intervalSeconds: 1800,
+    });
+  });
+
+  it("never sends the old shared default path", () => {
+    const spec = buildCheckpointSpec("shared-vol", "", "1800");
+    expect(JSON.stringify(spec)).not.toContain("/mnt/shared/checkpoints\"");
+  });
+
+  it("passes through an explicit path, trimmed", () => {
+    expect(buildCheckpointSpec("shared-vol", "  /mnt/shared/ckpt/llama  ", "600")).toEqual({
+      volume: "shared-vol",
+      path: "/mnt/shared/ckpt/llama",
+      intervalSeconds: 600,
+    });
+  });
+
+  it("omits keep entirely and drops a non-positive interval", () => {
+    const spec = buildCheckpointSpec("shared-vol", "", "0");
+    expect(spec).toEqual({ volume: "shared-vol" });
+    expect(spec).not.toHaveProperty("keep");
+  });
+
+  it("returns nothing without a volume", () => {
+    expect(buildCheckpointSpec("  ", "/mnt/shared/x", "1800")).toBeUndefined();
   });
 });

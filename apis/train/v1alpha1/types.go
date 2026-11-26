@@ -117,17 +117,15 @@ type TrainVolume struct {
 type TrainCheckpoint struct {
 	// Volume is the shared volume receiving checkpoints.
 	Volume string `json:"volume"`
-	// Path is the directory inside that volume.
-	// +kubebuilder:default=/mnt/shared/checkpoints
+	// Path is the directory inside that volume. When empty the controller uses
+	// /mnt/shared/checkpoints/<job name>, so two jobs on one volume never share
+	// a checkpoint directory by accident.
 	// +optional
 	Path string `json:"path,omitempty"`
 	// IntervalSeconds is the periodic save cadence.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	IntervalSeconds int32 `json:"intervalSeconds,omitempty"`
-	// Keep is the number of recent checkpoints retained.
-	// +optional
-	Keep int32 `json:"keep,omitempty"`
 }
 
 // TrainJobStatus is the job lifecycle and runtime position.
@@ -168,7 +166,10 @@ type TrainJobStatus struct {
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 	// +optional
 	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
-	// LatestCheckpoint is the newest checkpoint path.
+	// LatestCheckpoint is the checkpoint path the job was configured to write
+	// to (the effective spec.checkpoint.path), set once the job is Running or
+	// Succeeded. It is not a discovered "newest" checkpoint: the platform never
+	// reads checkpoint contents.
 	// +optional
 	LatestCheckpoint string `json:"latestCheckpoint,omitempty"`
 	// Metrics are the numbers the workload reported about itself, read out of

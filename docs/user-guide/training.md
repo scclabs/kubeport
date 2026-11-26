@@ -8,7 +8,7 @@
 
 1. **运行环境静态封包，禁止训练期动态联网装包**：百台 Worker 节点同时在线拉取依赖极易因单点网络超时拖垮整组作业。所有依赖应先在 `DevBox` 验证并通过 `ImageBuild` 固化为不可变镜像。
 2. **核验镜像架构与非阻塞 `Entrypoint`**：确认镜像架构与目标资源池一致，且未写死常驻阻塞 `ENTRYPOINT`。
-3. **实现幂等 Checkpoint 刷盘，并让训练代码自己续训**：长周期任务务必配置 `spec.checkpoint` 指向共享并行卷，并设置合理的整组容错重启次数 `spec.maxRetries`。分工是明确的：**平台**负责整组重拉、避开疑似坏节点，并把同一个 `KP_CHECKPOINT_PATH` 带到每一轮；**你的训练代码**负责定期写 checkpoint、启动时从该目录恢复（平台不理解 checkpoint 的格式，也不知道训练到了第几步）。两点注意：① `checkpoint.path` 的默认值 `/mnt/shared/checkpoints` 不含作业名，同一共享卷上的多个作业务必各自指定含作业名的路径，否则恢复时可能读到别的作业的 checkpoint；② `intervalSeconds` 只是传给训练代码的提示，平台不强制，`keep` 目前没有任何效果。
+3. **实现幂等 Checkpoint 刷盘，并让训练代码自己续训**：长周期任务务必配置 `spec.checkpoint` 指向共享并行卷，并设置合理的整组容错重启次数 `spec.maxRetries`。分工是明确的：**平台**负责整组重拉、避开疑似坏节点，并把同一个 `KP_CHECKPOINT_PATH` 带到每一轮；**你的训练代码**负责定期写 checkpoint、启动时从该目录恢复（平台不理解 checkpoint 的格式，也不知道训练到了第几步）。两点注意：① `checkpoint.path` 留空时默认为 `/mnt/shared/checkpoints/<作业名>`，同一共享卷上的作业各自一个目录；显式指定 `path` 时请自行保证它不与其它作业重叠；② `intervalSeconds` 只是传给训练代码的提示，平台不强制。
 4. **单节点冒烟后再放量扩展**：先以 `workers: 1` 核验数据吞吐、单卡显存峰值与梯度计算正常，再横向放大节点规模（平台已默认自动为每个训练容器挂载 `50%` 请求内存大小的内存型共享内存卷，满足多进程 `DataLoader` 与 NCCL 机内通信需求）。
 
 ## 2. 主流分布式训练框架提交范式（`TrainJob`）

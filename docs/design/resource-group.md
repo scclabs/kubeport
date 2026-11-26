@@ -1,7 +1,7 @@
 # 资源组分级治理、弹性自动建池与抢占式混部设计
 
 - **所属模块**：`modules/workspace`（物理供给与排队层）、`pkg/kubeutil`（调度注入与准入契约）、`modules/train` / `modules/rl` / `modules/devbox` / `modules/infer`（工作负载执行层）、`apiserver/`（API 鉴权与租户视图隔离）
-- **核心设计原则**：**用资源组（`ResourcePool`）表达物理节点的归属与硬件同构边界，用队列（`Queue` + Kueue `Cohort`）表达配额保障与闲时借用，用工作负载 QoS 选项（`preemptible` + `PriorityClass` + `BillingMode`）表达调度优先级与计费模式。** 绝不把“物理节点归属”和“任务可抢占性”两个正交维度揉进同一个资源组概念。
+- **核心设计原则**：**用资源组（`ResourcePool`）表达物理节点的归属、硬件同构边界与基础设施生命周期（`AlwaysOn` vs `Tidal`，详见[潮汐资源池设计](./tidal-resource-pool.md)），用队列（`Queue` + Kueue `Cohort` + `QuotaMode`）表达配额保障与闲时借用，用工作负载 QoS 选项（`preemptible` + `PriorityClass` + `BillingMode`）表达调度优先级与计费模式。** 绝不把“物理节点归属/生命周期”和“任务可抢占性”正交维度揉进同一个概念。
 
 ---
 

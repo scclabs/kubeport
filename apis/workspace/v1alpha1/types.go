@@ -224,6 +224,85 @@ type ResourcePoolSpec struct {
 	// on a manual nodeSelector.
 	// +optional
 	AutoAllocate *ResourcePoolAutoAllocate `json:"autoAllocate,omitempty"`
+	// Availability declares node lifecycle and day-night tidal scheduling windows
+	// independently from billingMode and workload preemptibility.
+	// +optional
+	Availability *ResourcePoolAvailabilitySpec `json:"availability,omitempty"`
+}
+
+// ResourcePoolAvailabilityKind classifies the physical node lifecycle SLA of a ResourcePool.
+// +kubebuilder:validation:Enum=AlwaysOn;Tidal
+type ResourcePoolAvailabilityKind string
+
+const (
+	// ResourcePoolAvailabilityAlwaysOn marks a 24x7 resident physical pool.
+	ResourcePoolAvailabilityAlwaysOn ResourcePoolAvailabilityKind = "AlwaysOn"
+	// ResourcePoolAvailabilityTidal marks a pool whose nodes leave on a recurring schedule or external command.
+	ResourcePoolAvailabilityTidal ResourcePoolAvailabilityKind = "Tidal"
+)
+
+// ResourcePoolDesiredState allows external cross-cluster orchestrators to override cron windows.
+// +kubebuilder:validation:Enum=Auto;Online;Drain;Offline
+type ResourcePoolDesiredState string
+
+const (
+	ResourcePoolDesiredAuto    ResourcePoolDesiredState = "Auto"
+	ResourcePoolDesiredOnline  ResourcePoolDesiredState = "Online"
+	ResourcePoolDesiredDrain   ResourcePoolDesiredState = "Drain"
+	ResourcePoolDesiredOffline ResourcePoolDesiredState = "Offline"
+)
+
+// ResourcePoolAvailabilityState reports the reconciled operational window of a ResourcePool.
+// +kubebuilder:validation:Enum=Online;PreDrain;Draining;Drained;Offline
+type ResourcePoolAvailabilityState string
+
+const (
+	ResourcePoolAvailabilityStateOnline   ResourcePoolAvailabilityState = "Online"
+	ResourcePoolAvailabilityStatePreDrain ResourcePoolAvailabilityState = "PreDrain"
+	ResourcePoolAvailabilityStateDraining ResourcePoolAvailabilityState = "Draining"
+	ResourcePoolAvailabilityStateDrained  ResourcePoolAvailabilityState = "Drained"
+	ResourcePoolAvailabilityStateOffline  ResourcePoolAvailabilityState = "Offline"
+)
+
+// ResourcePoolAvailabilitySpec declares tidal schedules, pre-drain windows, and admission policy.
+type ResourcePoolAvailabilitySpec struct {
+	// Kind selects AlwaysOn (default) or Tidal.
+	// +kubebuilder:validation:Enum=AlwaysOn;Tidal
+	// +kubebuilder:default=AlwaysOn
+	// +optional
+	Kind ResourcePoolAvailabilityKind `json:"kind,omitempty"`
+	// DesiredState selects Auto (cron-driven) or an explicit Online | Drain | Offline override.
+	// +kubebuilder:validation:Enum=Auto;Online;Drain;Offline
+	// +kubebuilder:default=Auto
+	// +optional
+	DesiredState ResourcePoolDesiredState `json:"desiredState,omitempty"`
+	// Timezone is an IANA timezone name applied to Cron windows (defaults to Asia/Shanghai).
+	// +kubebuilder:default=Asia/Shanghai
+	// +optional
+	Timezone string `json:"timezone,omitempty"`
+	// OnlineCron opens the tidal pool window (e.g. "0 21 * * *").
+	// +optional
+	OnlineCron string `json:"onlineCron,omitempty"`
+	// DrainStartCron starts the pre-drain / drain sequence (e.g. "30 7 * * *").
+	// +optional
+	DrainStartCron string `json:"drainStartCron,omitempty"`
+	// OfflineCron marks the target node handoff deadline (e.g. "0 8 * * *").
+	// +optional
+	OfflineCron string `json:"offlineCron,omitempty"`
+	// PreDrainSeconds holds new workloads without evicting running ones after drainStartCron.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	PreDrainSeconds *int32 `json:"preDrainSeconds,omitempty"`
+	// GracePeriodSeconds sets the default SIGTERM checkpoint window injected into tidal workloads.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	GracePeriodSeconds *int32 `json:"gracePeriodSeconds,omitempty"`
+	// AllowAutoAllocate overrides whether reserved whole-node autoAllocate may claim nodes from this pool.
+	// +optional
+	AllowAutoAllocate *bool `json:"allowAutoAllocate,omitempty"`
+	// AllowedWorkloads restricts workload kinds admitted on this pool (defaults to train/rl on Tidal pools).
+	// +optional
+	AllowedWorkloads []string `json:"allowedWorkloads,omitempty"`
 }
 
 // ResourcePoolAutoAllocate instructs the controller to automatically select and
@@ -265,6 +344,21 @@ type ResourcePoolStatus struct {
 	// AllocatedNodes lists the node names claimed for this pool via spec.autoAllocate.
 	// +optional
 	AllocatedNodes []string `json:"allocatedNodes,omitempty"`
+	// AvailabilityState reports Online | PreDrain | Draining | Drained | Offline.
+	// +optional
+	AvailabilityState ResourcePoolAvailabilityState `json:"availabilityState,omitempty"`
+	// SchedulableNodes counts Ready, uncordoned nodes without warming or draining taints.
+	// +optional
+	SchedulableNodes int32 `json:"schedulableNodes,omitempty"`
+	// SchedulableGPU counts allocatable GPUs on currently schedulable nodes.
+	// +optional
+	SchedulableGPU int32 `json:"schedulableGPU,omitempty"`
+	// DrainingWorkloads counts active workload pods or VolumeAttachments blocking handoff.
+	// +optional
+	DrainingWorkloads int32 `json:"drainingWorkloads,omitempty"`
+	// NextTransitionAt reports the next cron-scheduled availability transition timestamp.
+	// +optional
+	NextTransitionAt *metav1.Time `json:"nextTransitionAt,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -300,6 +394,17 @@ type Queue struct {
 	Status QueueStatus `json:"status,omitempty"`
 }
 
+// QueueQuotaMode controls how a Queue projects its ClusterQueue nominalQuota.
+// +kubebuilder:validation:Enum=Static;DynamicPool
+type QueueQuotaMode string
+
+const (
+	// QueueQuotaModeStatic uses spec.nominalQuota verbatim.
+	QueueQuotaModeStatic QueueQuotaMode = "Static"
+	// QueueQuotaModeDynamicPool tracks the pool's live status.schedulableGPU (clamped by nominalQuota when > 0).
+	QueueQuotaModeDynamicPool QueueQuotaMode = "DynamicPool"
+)
+
 // QueueSpec declares a queue's owning tenant, pool and nominal quota.
 type QueueSpec struct {
 	// Workspace is the owning tenant (namespace mirror).
@@ -326,6 +431,14 @@ type QueueSpec struct {
 	// +kubebuilder:validation:Enum=Never;LowerPriority;LowerOrEqualPriority
 	// +kubebuilder:default=LowerPriority
 	PreemptionPolicy string `json:"preemptionPolicy,omitempty"`
+	// QuotaMode selects Static (default) or DynamicPool (syncs live schedulableGPU from the pool).
+	// +kubebuilder:validation:Enum=Static;DynamicPool
+	// +kubebuilder:default=Static
+	// +optional
+	QuotaMode QueueQuotaMode `json:"quotaMode,omitempty"`
+	// FallbackPools lists ordered secondary ResourcePools for multi-flavor overflow scheduling.
+	// +optional
+	FallbackPools []string `json:"fallbackPools,omitempty"`
 }
 
 // QueueStatus reflects the underlying Kueue ClusterQueue state.

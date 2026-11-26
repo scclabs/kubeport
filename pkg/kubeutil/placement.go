@@ -26,8 +26,8 @@ import (
 
 // EffectivePoolSpec returns a copy of pool.Spec with platform-managed defaults
 // applied, synthesizing a pool nodeSelector when AutoAllocate is set without an
-// explicit selector, and appending the dedicated workspace node taint when
-// ReservedForWorkspaces and NodeSelector are both non-empty.
+// explicit selector, and appending the dedicated/tidal workspace node taint when
+// NodeSelector is non-empty.
 func EffectivePoolSpec(pool *workspacev1alpha1.ResourcePool) *workspacev1alpha1.ResourcePoolSpec {
 	if pool == nil {
 		return nil
@@ -37,22 +37,25 @@ func EffectivePoolSpec(pool *workspacev1alpha1.ResourcePool) *workspacev1alpha1.
 		out.NodeSelector = map[string]string{wellknown.LabelNodePool: pool.Name}
 	}
 	if len(out.ReservedForWorkspaces) > 0 && len(out.NodeSelector) > 0 {
-		hasDedicated := false
-		for _, t := range out.Taints {
-			if t.Key == wellknown.TaintDedicatedPool && t.Value == pool.Name {
-				hasDedicated = true
-				break
-			}
-		}
-		if !hasDedicated {
-			out.Taints = append(out.Taints, workspacev1alpha1.ResourcePoolTaint{
-				Key:    wellknown.TaintDedicatedPool,
-				Value:  pool.Name,
-				Effect: string(corev1.TaintEffectNoSchedule),
-			})
-		}
+		out.Taints = appendPoolTaintIfMissing(out.Taints, wellknown.TaintDedicatedPool, pool.Name)
+	}
+	if IsTidalPoolSpec(out) && len(out.NodeSelector) > 0 {
+		out.Taints = appendPoolTaintIfMissing(out.Taints, wellknown.TaintTidalPool, pool.Name)
 	}
 	return out
+}
+
+func appendPoolTaintIfMissing(taints []workspacev1alpha1.ResourcePoolTaint, key, value string) []workspacev1alpha1.ResourcePoolTaint {
+	for _, t := range taints {
+		if t.Key == key && t.Value == value {
+			return taints
+		}
+	}
+	return append(taints, workspacev1alpha1.ResourcePoolTaint{
+		Key:    key,
+		Value:  value,
+		Effect: string(corev1.TaintEffectNoSchedule),
+	})
 }
 
 // PlacementFor merges a ResourcePool's scheduling constraints with an
@@ -138,6 +141,27 @@ func ValidatePoolAccessWithOptions(ws *workspacev1alpha1.Workspace, pool *worksp
 	if workloadKind != "" {
 		if pool.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox && workloadKind != wellknown.WorkloadDevBox {
 			return fmt.Errorf("resource pool %q is in SharedDevBox mode and rejects %s workloads", pool.Name, workloadKind)
+		}
+		if IsTidalPool(pool) {
+			allowed := pool.Spec.Availability.AllowedWorkloads
+			if len(allowed) > 0 {
+				if !slices.Contains(allowed, workloadKind) {
+					return fmt.Errorf("tidal resource pool %q only admits %v workloads, not %s", pool.Name, allowed, workloadKind)
+				}
+				if workloadKind == wellknown.WorkloadInfer && !allowSpot {
+					return fmt.Errorf("tidal resource pool %q requires allowPreemptible=true for %s workloads", pool.Name, workloadKind)
+				}
+			} else {
+				switch workloadKind {
+				case wellknown.WorkloadTrain, wellknown.WorkloadRL:
+				case wellknown.WorkloadInfer:
+					if !allowSpot {
+						return fmt.Errorf("tidal resource pool %q rejects non-preemptible %s workloads (set allowPreemptible=true)", pool.Name, workloadKind)
+					}
+				default:
+					return fmt.Errorf("tidal resource pool %q rejects %s workloads (only train, rl, or preemptible infer allowed)", pool.Name, workloadKind)
+				}
+			}
 		}
 		if pool.Spec.BillingMode == wellknown.BillingSpot && workloadKind == wellknown.WorkloadInfer && !allowSpot {
 			return fmt.Errorf("resource pool %q uses spot billing and rejects %s workloads", pool.Name, workloadKind)

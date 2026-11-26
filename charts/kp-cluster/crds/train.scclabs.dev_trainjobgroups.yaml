@@ -167,6 +167,13 @@ spec:
                           description: Suspend pauses the job's pods while keeping
                             queue position.
                           type: boolean
+                        terminationGracePeriodSeconds:
+                          description: |-
+                            TerminationGracePeriodSeconds overrides the worker pod graceful shutdown
+                            window (defaults to the tidal pool's gracePeriodSeconds when on a Tidal pool).
+                          format: int64
+                          minimum: 0
+                          type: integer
                         volumes:
                           description: Volumes mounts shared volumes, datasets and
                             model versions.

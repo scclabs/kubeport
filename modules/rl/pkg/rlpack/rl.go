@@ -271,9 +271,17 @@ func RolloutPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	if err != nil {
 		return nil, err
 	}
+	grace := kubeutil.EffectiveTerminationGracePeriod(job.Spec.TerminationGracePeriodSeconds, pool)
+	if grace != nil && *grace > 0 {
+		env["KP_PREEMPTION_GRACE_SECONDS"] = strconv.FormatInt(*grace, 10)
+	}
 	volumes, mounts := SharedVolumesWithPolicy(job, sharedVolumes)
 	labels := Labels(job, RoleRollout)
 	labels["statefulset.kubernetes.io/pod-name"] = RolloutPodName(job, i)
+	if job.Spec.Queue != "" {
+		labels[wellknown.LabelQueue] = job.Spec.Queue
+		labels[wellknown.LabelKueueQueueName] = job.Spec.Queue
+	}
 	if job.Spec.Rollout.ResourcePool != "" {
 		labels[wellknown.LabelResourcePool] = job.Spec.Rollout.ResourcePool
 	}
@@ -289,20 +297,21 @@ func RolloutPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	}
 
 	pod := kubeutil.Pod(&kubeutil.PodOptions{
-		Name:         RolloutPodName(job, i),
-		Namespace:    wellknown.WorkspaceNamespace(job.Spec.Workspace),
-		Labels:       labels,
-		Image:        job.Spec.Rollout.Image,
-		Args:         job.Spec.Rollout.Args,
-		Env:          env,
-		Resources:    rolloutResources(job, it),
-		Ports:        []corev1.ContainerPort{kubeutil.HTTPPort("http", RolloutPort)},
-		Volumes:      volumes,
-		Mounts:       mounts,
-		NodeSelector: selector,
-		Tolerations:  tols,
-		EnableShm:    true,
-		ShmSizeLimit: shmLimit,
+		Name:                          RolloutPodName(job, i),
+		Namespace:                     wellknown.WorkspaceNamespace(job.Spec.Workspace),
+		Labels:                        labels,
+		Image:                         job.Spec.Rollout.Image,
+		Args:                          job.Spec.Rollout.Args,
+		Env:                           env,
+		Resources:                     rolloutResources(job, it),
+		Ports:                         []corev1.ContainerPort{kubeutil.HTTPPort("http", RolloutPort)},
+		Volumes:                       volumes,
+		Mounts:                        mounts,
+		NodeSelector:                  selector,
+		Tolerations:                   tols,
+		TerminationGracePeriodSeconds: grace,
+		EnableShm:                     true,
+		ShmSizeLimit:                  shmLimit,
 		// A rollout pod is a service, not a one-shot job: it must come back
 		// after a node drain without the trainer noticing.
 		RestartPolicy: corev1.RestartPolicyAlways,
@@ -331,6 +340,10 @@ func TrainerPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	if err != nil {
 		return nil, err
 	}
+	grace := kubeutil.EffectiveTerminationGracePeriod(job.Spec.TerminationGracePeriodSeconds, pool)
+	if grace != nil && *grace > 0 {
+		env["KP_PREEMPTION_GRACE_SECONDS"] = strconv.FormatInt(*grace, 10)
+	}
 	ns := wellknown.WorkspaceNamespace(job.Spec.Workspace)
 	trainerSvc := TrainerServiceName(job)
 	env["KP_RL_TRAINER_NODES"] = strconv.Itoa(int(TrainerNodes(job)))
@@ -349,6 +362,10 @@ func TrainerPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 		command = nil
 	}
 	labels := Labels(job, RoleTrainer)
+	if job.Spec.Queue != "" {
+		labels[wellknown.LabelQueue] = job.Spec.Queue
+		labels[wellknown.LabelKueueQueueName] = job.Spec.Queue
+	}
 	if job.Spec.Trainer.ResourcePool != "" {
 		labels[wellknown.LabelResourcePool] = job.Spec.Trainer.ResourcePool
 	}
@@ -364,23 +381,24 @@ func TrainerPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	}
 
 	pod := kubeutil.Pod(&kubeutil.PodOptions{
-		Name:         TrainerPodName(job, i),
-		Namespace:    ns,
-		Labels:       labels,
-		Image:        job.Spec.Trainer.Image,
-		Command:      command,
-		Args:         job.Spec.Trainer.Args,
-		Env:          env,
-		Resources:    kubeutil.ResourceList(it),
-		Ports:        []corev1.ContainerPort{kubeutil.HTTPPort("metrics", TrainerPort)},
-		Volumes:      volumes,
-		Mounts:       mounts,
-		NodeSelector: selector,
-		Tolerations:  tols,
-		Hostname:     TrainerPodName(job, i),
-		Subdomain:    trainerSvc,
-		EnableShm:    true,
-		ShmSizeLimit: shmLimit,
+		Name:                          TrainerPodName(job, i),
+		Namespace:                     ns,
+		Labels:                        labels,
+		Image:                         job.Spec.Trainer.Image,
+		Command:                       command,
+		Args:                          job.Spec.Trainer.Args,
+		Env:                           env,
+		Resources:                     kubeutil.ResourceList(it),
+		Ports:                         []corev1.ContainerPort{kubeutil.HTTPPort("metrics", TrainerPort)},
+		Volumes:                       volumes,
+		Mounts:                        mounts,
+		NodeSelector:                  selector,
+		Tolerations:                   tols,
+		Hostname:                      TrainerPodName(job, i),
+		Subdomain:                     trainerSvc,
+		TerminationGracePeriodSeconds: grace,
+		EnableShm:                     true,
+		ShmSizeLimit:                  shmLimit,
 		// Multi-node NCCL and RDMA need the host network, exactly as the
 		// train module's workers do.
 		HostNetwork:   job.Spec.Trainer.Nodes > 1,

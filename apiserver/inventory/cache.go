@@ -242,13 +242,16 @@ func (c *Cache) List(cluster string, kind Kind) []Entry {
 // FlavorAvailability is the per-flavor "how many more can start here" answer
 // the console's capacity board and `kpctl workspace capacity` display.
 type FlavorAvailability struct {
-	Cluster   string `json:"cluster"`
-	Pool      string `json:"pool"`
-	Flavor    string `json:"flavor"`
-	GPUs      int32  `json:"gpus,omitempty"`
-	GPUType   string `json:"gpuType,omitempty"`
-	FreeGPU   int32  `json:"freeGPU"`
-	Startable int32  `json:"startable"`
+	Cluster           string `json:"cluster"`
+	Pool              string `json:"pool"`
+	Flavor            string `json:"flavor"`
+	GPUs              int32  `json:"gpus,omitempty"`
+	GPUType           string `json:"gpuType,omitempty"`
+	FreeGPU           int32  `json:"freeGPU"`
+	Startable         int32  `json:"startable"`
+	AvailabilityKind  string `json:"availabilityKind,omitempty"`
+	AvailabilityState string `json:"availabilityState,omitempty"`
+	NextTransitionAt  string `json:"nextTransitionAt,omitempty"`
 }
 
 // Availability joins resource-pool free capacity with instance-type shapes.
@@ -290,9 +293,21 @@ func (c *Cache) AvailabilityForPool(cluster, poolName string) []FlavorAvailabili
 		}
 		freeGPU64, _, _ := unstructured.NestedInt64(p.Object, "status", "freeGPU")
 		healthy64, _, _ := unstructured.NestedInt64(p.Object, "status", "healthyNodes")
+		schedNodes64, hasSched, _ := unstructured.NestedInt64(p.Object, "status", "schedulableNodes")
+		availKind, _, _ := unstructured.NestedString(p.Object, "spec", "availability", "kind")
+		availState, _, _ := unstructured.NestedString(p.Object, "status", "availabilityState")
+		nextTransition, _, _ := unstructured.NestedString(p.Object, "status", "nextTransitionAt")
+
 		freeGPU, healthy := int32(freeGPU64), int32(healthy64)
+		if hasSched {
+			healthy = int32(schedNodes64)
+		}
 		if freeGPU < 0 {
 			freeGPU = 0
+		}
+		if availKind == "Tidal" && availState != "" && availState != "Online" {
+			freeGPU = 0
+			healthy = 0
 		}
 
 		list, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "instanceTypes")
@@ -304,6 +319,7 @@ func (c *Cache) AvailabilityForPool(cluster, poolName string) []FlavorAvailabili
 			entry := FlavorAvailability{
 				Cluster: cluster, Pool: p.Name, Flavor: name,
 				GPUs: fi.gpus, GPUType: fi.gpuType, FreeGPU: freeGPU,
+				AvailabilityKind: availKind, AvailabilityState: availState, NextTransitionAt: nextTransition,
 			}
 			switch {
 			case !known:

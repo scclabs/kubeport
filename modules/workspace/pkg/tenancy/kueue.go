@@ -91,6 +91,13 @@ func served(mapper meta.RESTMapper, gvk schema.GroupVersionKind) bool {
 // ResourceFlavor projects a ResourcePool (or the default flavor) onto a Kueue
 // ResourceFlavor so ClusterQueue flavors always resolve to a backing object.
 func ResourceFlavor(gvk schema.GroupVersionKind, flavor, poolName string, nodeLabels map[string]string) *unstructured.Unstructured {
+	return ResourceFlavorWithTaints(gvk, flavor, poolName, nodeLabels, nil)
+}
+
+// ResourceFlavorWithTaints projects a ResourcePool onto a Kueue ResourceFlavor,
+// including both spec.nodeLabels and spec.nodeTaints so Kueue admission matches
+// physical pool taints (dedicated / tidal).
+func ResourceFlavorWithTaints(gvk schema.GroupVersionKind, flavor, poolName string, nodeLabels map[string]string, taints []workspacev1alpha1.ResourcePoolTaint) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(gvk)
 	obj.SetName(flavor)
@@ -109,8 +116,33 @@ func ResourceFlavor(gvk schema.GroupVersionKind, flavor, poolName string, nodeLa
 		}
 		spec["nodeLabels"] = nl
 	}
+	if len(taints) > 0 {
+		nt := make([]any, 0, len(taints))
+		for _, t := range taints {
+			eff := t.Effect
+			if eff == "" {
+				eff = "NoSchedule"
+			}
+			entry := map[string]any{
+				"key":    t.Key,
+				"effect": eff,
+			}
+			if t.Value != "" {
+				entry["value"] = t.Value
+			}
+			nt = append(nt, entry)
+		}
+		spec["nodeTaints"] = nt
+	}
 	obj.Object["spec"] = spec
 	return obj
+}
+
+// FlavorQuota declares one ordered ResourceFlavor quota entry inside a projected ClusterQueue.
+type FlavorQuota struct {
+	Name        string
+	NominalGPU  int32
+	BorrowLimit int32
 }
 
 // ClusterQueueName is the cluster-scoped queue name derived from a tenant queue.
@@ -151,18 +183,48 @@ func ClusterQueueWithCohort(gvk schema.GroupVersionKind, q *workspacev1alpha1.Qu
 	if nominal <= 0 {
 		nominal = 1
 	}
-	quota := map[string]any{
-		"name":         kubeutil.ResourceNVIDIA,
-		"nominalQuota": int64(nominal),
-	}
-	if q.Spec.BorrowLimit > 0 {
-		quota["borrowingLimit"] = int64(q.Spec.BorrowLimit)
-	}
+	return ClusterQueueWithOptions(gvk, q, queueName, cohort, cohortLabel, []FlavorQuota{{
+		Name:        flavor,
+		NominalGPU:  nominal,
+		BorrowLimit: q.Spec.BorrowLimit,
+	}}, "")
+}
+
+// ClusterQueueWithOptions projects a Queue onto a Kueue ClusterQueue with
+// ordered multi-flavor overflow support, dynamic nominal quotas (including 0),
+// and Kueue stopPolicy ("None" | "Hold" | "HoldAndDrain").
+func ClusterQueueWithOptions(
+	gvk schema.GroupVersionKind,
+	q *workspacev1alpha1.Queue,
+	queueName, cohort, cohortLabel string,
+	flavors []FlavorQuota,
+	stopPolicy string,
+) *unstructured.Unstructured {
 	covered := []any{kubeutil.ResourceNVIDIA}
-	resources := []any{quota}
 	for _, u := range uncappedResources {
 		covered = append(covered, u.name)
-		resources = append(resources, map[string]any{"name": u.name, "nominalQuota": u.quota})
+	}
+	flavorObjs := make([]any, 0, len(flavors))
+	for _, fq := range flavors {
+		nom := fq.NominalGPU
+		if nom < 0 {
+			nom = 0
+		}
+		gpuQuota := map[string]any{
+			"name":         kubeutil.ResourceNVIDIA,
+			"nominalQuota": int64(nom),
+		}
+		if fq.BorrowLimit > 0 {
+			gpuQuota["borrowingLimit"] = int64(fq.BorrowLimit)
+		}
+		resources := []any{gpuQuota}
+		for _, u := range uncappedResources {
+			resources = append(resources, map[string]any{"name": u.name, "nominalQuota": u.quota})
+		}
+		flavorObjs = append(flavorObjs, map[string]any{
+			"name":      fq.Name,
+			"resources": resources,
+		})
 	}
 
 	labels := map[string]string{
@@ -187,7 +249,7 @@ func ClusterQueueWithCohort(gvk schema.GroupVersionKind, q *workspacev1alpha1.Qu
 		},
 		"resourceGroups": []any{map[string]any{
 			"coveredResources": covered,
-			"flavors":          []any{map[string]any{"name": flavor, "resources": resources}},
+			"flavors":          flavorObjs,
 		}},
 		"queueingStrategy": "BestEffortFIFO",
 		"preemption": map[string]any{
@@ -200,6 +262,9 @@ func ClusterQueueWithCohort(gvk schema.GroupVersionKind, q *workspacev1alpha1.Qu
 	}
 	if cohort != "" {
 		spec["cohort"] = cohort
+	}
+	if stopPolicy != "" {
+		spec["stopPolicy"] = stopPolicy
 	}
 	obj.Object["spec"] = spec
 	return obj
@@ -242,6 +307,14 @@ func QueueState(suspended bool, admitted, pending int32) string {
 		_ = admitted
 		return "Open"
 	}
+}
+
+// QueueStateWithStopPolicy projects ClusterQueue admission and tidal hold state onto Queue.status.state.
+func QueueStateWithStopPolicy(suspended bool, stopPolicy string, admitted, pending int32) string {
+	if stopPolicy == "Hold" || stopPolicy == "HoldAndDrain" {
+		return "Suspended"
+	}
+	return QueueState(suspended, admitted, pending)
 }
 
 // ExtractClusterQueueStatus reads admitted/pending workloads and allocated GPUs

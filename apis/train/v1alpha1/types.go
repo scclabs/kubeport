@@ -87,6 +87,11 @@ type TrainJobSpec struct {
 	// spot billing attribution.
 	// +optional
 	Preemptible bool `json:"preemptible,omitempty"`
+	// TerminationGracePeriodSeconds overrides the worker pod graceful shutdown
+	// window (defaults to the tidal pool's gracePeriodSeconds when on a Tidal pool).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
 }
 
 // TrainVolume mounts storage into training workers.
@@ -138,6 +143,18 @@ type TrainJobStatus struct {
 	// Attempt counts how many retry attempts have been launched (0 = initial run).
 	// +optional
 	Attempt int32 `json:"attempt,omitempty"`
+	// PreemptionCount tracks quota-preemption restarts separately from failure retries.
+	// +optional
+	PreemptionCount int32 `json:"preemptionCount,omitempty"`
+	// TidalPauseCount tracks graceful day-night tidal pool pause cycles separately from failure retries.
+	// +optional
+	TidalPauseCount int32 `json:"tidalPauseCount,omitempty"`
+	// ActiveRunningSeconds accumulates active Running time across tidal pauses for MaxRuntimeSeconds.
+	// +optional
+	ActiveRunningSeconds int64 `json:"activeRunningSeconds,omitempty"`
+	// ActiveWindowStart marks the start of the current uninterrupted Running window.
+	// +optional
+	ActiveWindowStart *metav1.Time `json:"activeWindowStart,omitempty"`
 	// SuspectedBadNodes lists nodes where a worker failed; subsequent retry
 	// attempts exclude these nodes via node anti-affinity.
 	// +optional

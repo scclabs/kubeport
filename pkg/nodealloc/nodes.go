@@ -169,7 +169,10 @@ func NodeIdleForAllocation(
 	if _, ok := node.Labels["node-role.kubernetes.io/master"]; ok {
 		return false
 	}
-	if node.Labels[wellknown.LabelNodePool] != "" || node.Labels[wellknown.TaintDedicatedPool] != "" {
+	if node.Labels[wellknown.LabelNodePool] != "" ||
+		node.Labels[wellknown.TaintDedicatedPool] != "" ||
+		node.Labels[wellknown.TaintTidalPool] != "" ||
+		node.Labels[wellknown.LabelNodeLifecycle] == wellknown.NodeLifecycleTidal {
 		return false
 	}
 	if busy[node.Name] {
@@ -205,17 +208,61 @@ func hasBlockingTaint(node *corev1.Node) bool {
 func inManualOrDedicatedPool(node *corev1.Node, pools []workspacev1alpha1.ResourcePool) bool {
 	for i := range pools {
 		pool := &pools[i]
-		if pool.Annotations[wellknown.AnnotationAutoManaged] == "true" {
-			continue
-		}
 		if len(pool.Spec.NodeSelector) == 0 {
 			continue
 		}
-		if labels.SelectorFromSet(pool.Spec.NodeSelector).Matches(labels.Set(node.Labels)) {
+		if !labels.SelectorFromSet(pool.Spec.NodeSelector).Matches(labels.Set(node.Labels)) {
+			continue
+		}
+		if pool.Annotations[wellknown.AnnotationAutoManaged] != "true" {
+			return true
+		}
+		if poolBlocksAutoAllocate(pool) {
 			return true
 		}
 	}
 	return false
+}
+
+func poolBlocksAutoAllocate(pool *workspacev1alpha1.ResourcePool) bool {
+	if pool == nil {
+		return false
+	}
+	if pool.Spec.Availability != nil && pool.Spec.Availability.AllowAutoAllocate != nil {
+		return !*pool.Spec.Availability.AllowAutoAllocate
+	}
+	if pool.Spec.Availability != nil && pool.Spec.Availability.Kind == workspacev1alpha1.ResourcePoolAvailabilityTidal {
+		return true
+	}
+	return pool.Spec.BillingMode == wellknown.BillingSpot
+}
+
+// NodeHasTaintKey reports whether node currently carries a taint with key.
+func NodeHasTaintKey(node *corev1.Node, key string) bool {
+	if node == nil || key == "" {
+		return false
+	}
+	for _, t := range node.Spec.Taints {
+		if t.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// NodeWarmingReady reports whether a newly joined node has passed readiness
+// and hardware capability checks (GPU device plugin & RDMA HCA when required).
+func NodeWarmingReady(node *corev1.Node, pool *workspacev1alpha1.ResourcePool) bool {
+	if !NodeReady(node) || node.Spec.Unschedulable {
+		return false
+	}
+	if pool != nil && pool.Spec.RDMAEnabled && !NodeHasRDMA(node) {
+		return false
+	}
+	if (NodeGPUModel(node) != "" || node.Labels["gpu.nvidia.com/class"] != "") && NodeGPUCount(node) <= 0 {
+		return false
+	}
+	return true
 }
 
 func nodeFitsFlavor(node *corev1.Node, it *workspacev1alpha1.InstanceType) bool {

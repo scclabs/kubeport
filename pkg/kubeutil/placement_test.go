@@ -109,6 +109,45 @@ func TestValidatePoolAccess(t *testing.T) {
 	if err := ValidatePoolAccess(openWS, spotPool, wellknown.WorkloadTrain); err != nil {
 		t.Fatalf("train workload on spot-billed node pool should be allowed: %v", err)
 	}
+
+	tidalPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800-rdma"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-h800-rdma"},
+			BillingMode:  wellknown.BillingElastic,
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+			},
+		},
+	}
+	if err := ValidatePoolAccess(openWS, tidalPool, wellknown.WorkloadDevBox); err == nil {
+		t.Fatal("devbox on default tidal pool must be rejected")
+	}
+	if err := ValidatePoolAccess(openWS, tidalPool, wellknown.WorkloadSandbox); err == nil {
+		t.Fatal("sandbox on default tidal pool must be rejected")
+	}
+	if err := ValidatePoolAccess(openWS, tidalPool, wellknown.WorkloadInfer); err == nil {
+		t.Fatal("non-preemptible infer on tidal pool must be rejected")
+	}
+	if err := ValidatePoolAccessWithOptions(openWS, tidalPool, wellknown.WorkloadInfer, true); err != nil {
+		t.Fatalf("preemptible infer on tidal pool should be allowed: %v", err)
+	}
+	if err := ValidatePoolAccess(openWS, tidalPool, wellknown.WorkloadTrain); err != nil {
+		t.Fatalf("train on tidal pool should be allowed: %v", err)
+	}
+	if err := ValidatePoolAccess(openWS, tidalPool, wellknown.WorkloadRL); err != nil {
+		t.Fatalf("rl on tidal pool should be allowed: %v", err)
+	}
+
+	// Custom allowedWorkloads list is respected.
+	tidalCustom := tidalPool.DeepCopy()
+	tidalCustom.Spec.Availability.AllowedWorkloads = []string{wellknown.WorkloadDevBox, wellknown.WorkloadTrain}
+	if err := ValidatePoolAccess(openWS, tidalCustom, wellknown.WorkloadDevBox); err != nil {
+		t.Fatalf("explicitly allowed devbox on custom tidal pool should pass: %v", err)
+	}
+	if err := ValidatePoolAccess(openWS, tidalCustom, wellknown.WorkloadRL); err == nil {
+		t.Fatal("rl not in custom allowedWorkloads must be rejected")
+	}
 }
 
 func TestEffectivePoolSpecAddsDedicatedTaintAndToleration(t *testing.T) {
@@ -147,6 +186,67 @@ func TestEffectivePoolSpecAddsDedicatedTaintAndToleration(t *testing.T) {
 	}
 	if len(autoEff.Taints) != 1 || autoEff.Taints[0].Key != wellknown.TaintDedicatedPool {
 		t.Fatalf("expected dedicated taint on AutoAllocate pool, got %+v", autoEff.Taints)
+	}
+
+	tidalPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800-rdma"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-h800-rdma"},
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+			},
+		},
+	}
+	tidalEff := EffectivePoolSpec(tidalPool)
+	if len(tidalEff.Taints) != 1 || tidalEff.Taints[0].Key != wellknown.TaintTidalPool || tidalEff.Taints[0].Value != "tidal-h800-rdma" {
+		t.Fatalf("expected tidal taint on Tidal pool, got %+v", tidalEff.Taints)
+	}
+	_, tidalTols := PlacementFor(tidalEff, nil)
+	if len(tidalTols) != 1 || tidalTols[0].Key != wellknown.TaintTidalPool || tidalTols[0].Value != "tidal-h800-rdma" {
+		t.Fatalf("expected tidal toleration from PlacementFor, got %+v", tidalTols)
+	}
+}
+
+func TestApplyWorkloadQoSOrthogonalWithTidalPool(t *testing.T) {
+	residentPool := &workspacev1alpha1.ResourcePoolSpec{
+		BillingMode: wellknown.BillingElastic,
+		Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+			Kind: workspacev1alpha1.ResourcePoolAvailabilityAlwaysOn,
+		},
+	}
+	tidalPool := &workspacev1alpha1.ResourcePoolSpec{
+		BillingMode: wellknown.BillingElastic,
+		Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+			Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+		},
+	}
+
+	// 1. AlwaysOn + preemptible=false -> kp-train + elastic
+	p1 := &corev1.Pod{}
+	ApplyWorkloadQoSWithDefault(p1, residentPool, "", wellknown.PriorityTrain, false)
+	if p1.Spec.PriorityClassName != wellknown.PriorityTrain || p1.Labels[wellknown.LabelBillingMode] != wellknown.BillingElastic {
+		t.Fatalf("AlwaysOn non-preemptible = priority:%q labels:%v", p1.Spec.PriorityClassName, p1.Labels)
+	}
+
+	// 2. AlwaysOn + preemptible=true -> kp-spot-opportunistic + spot
+	p2 := &corev1.Pod{}
+	ApplyWorkloadQoSWithDefault(p2, residentPool, "", wellknown.PriorityTrain, true)
+	if p2.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic || p2.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
+		t.Fatalf("AlwaysOn spot = priority:%q labels:%v", p2.Spec.PriorityClassName, p2.Labels)
+	}
+
+	// 3. Tidal + preemptible=false -> kp-train + elastic (NOT collapsed into spot priority!)
+	p3 := &corev1.Pod{}
+	ApplyWorkloadQoSWithDefault(p3, tidalPool, "", wellknown.PriorityTrain, false)
+	if p3.Spec.PriorityClassName != wellknown.PriorityTrain || p3.Labels[wellknown.LabelBillingMode] != wellknown.BillingElastic {
+		t.Fatalf("Tidal non-preemptible = priority:%q labels:%v", p3.Spec.PriorityClassName, p3.Labels)
+	}
+
+	// 4. Tidal + preemptible=true -> kp-spot-opportunistic + spot
+	p4 := &corev1.Pod{}
+	ApplyWorkloadQoSWithDefault(p4, tidalPool, "", wellknown.PriorityTrain, true)
+	if p4.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic || p4.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
+		t.Fatalf("Tidal spot = priority:%q labels:%v", p4.Spec.PriorityClassName, p4.Labels)
 	}
 }
 

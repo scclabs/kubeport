@@ -30,6 +30,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -256,4 +258,130 @@ func (e *phaseError) Error() string     { return "phase = " + e.got }
 func (e *namespaceError) Error() string { return "namespace = " + e.got }
 func (e *stillExists) Error() string    { return "namespace still exists" }
 
+type statusError struct{ msg string }
+
+func (e *statusError) Error() string { return e.msg }
+
 func ptr[T any](v T) *T { return &v }
+
+// TestTidalResourcePoolLifecycleEnvtest verifies Tidal ResourcePool CRD schema
+// validation, warming taint clearance, drain transition with PoolDrained condition,
+// and Offline phase convergence against a real kube-apiserver.
+func TestTidalResourcePoolLifecycleEnvtest(t *testing.T) {
+	env := testenv.Start(t)
+	startManager(t, env)
+	ctx := context.Background()
+
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "tidal-envtest-node-1",
+			Labels: map[string]string{
+				wellknown.LabelNodePool:      "tidal-envtest",
+				wellknown.LabelNodeLifecycle: wellknown.NodeLifecycleTidal,
+				"nvidia.com/gpu.product":     "NVIDIA-H800",
+				"kubeport.scclabs.dev/rdma":  "true",
+			},
+		},
+		Spec: corev1.NodeSpec{
+			Taints: []corev1.Taint{
+				{Key: wellknown.TaintTidalPool, Value: "tidal-envtest", Effect: corev1.TaintEffectNoSchedule},
+				{Key: wellknown.TaintNodeWarming, Value: "true", Effect: corev1.TaintEffectNoSchedule},
+			},
+		},
+	}
+	if err := env.Client.Create(ctx, node); err != nil {
+		t.Fatalf("create tidal node: %v", err)
+	}
+	node.Status = corev1.NodeStatus{
+		Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		Capacity: corev1.ResourceList{
+			corev1.ResourceCPU:                    resource.MustParse("64"),
+			corev1.ResourceMemory:                 resource.MustParse("512Gi"),
+			corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+		},
+		Allocatable: corev1.ResourceList{
+			corev1.ResourceCPU:                    resource.MustParse("64"),
+			corev1.ResourceMemory:                 resource.MustParse("512Gi"),
+			corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+		},
+	}
+	if err := env.Client.Status().Update(ctx, node); err != nil {
+		t.Fatalf("update tidal node status: %v", err)
+	}
+
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-envtest"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:  "Envtest Tidal H800",
+			BillingMode:  wellknown.BillingElastic,
+			RDMAEnabled:  true,
+			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-envtest"},
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind:         workspacev1alpha1.ResourcePoolAvailabilityTidal,
+				DesiredState: workspacev1alpha1.ResourcePoolDesiredOnline,
+			},
+		},
+	}
+	if err := env.Client.Create(ctx, pool); err != nil {
+		t.Fatalf("create tidal pool: %v", err)
+	}
+
+	eventually(t, 30*time.Second, func() error {
+		var got workspacev1alpha1.ResourcePool
+		if err := env.Client.Get(ctx, types.NamespacedName{Name: "tidal-envtest"}, &got); err != nil {
+			return err
+		}
+		if got.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateOnline || got.Status.SchedulableGPU != 8 {
+			return &statusError{msg: "pool not online with 8 schedulable GPUs yet"}
+		}
+		if !meta.IsStatusConditionTrue(got.Status.Conditions, "TidalWindowOpen") {
+			return &statusError{msg: "TidalWindowOpen not True"}
+		}
+		return nil
+	})
+
+	// Switch desiredState to Drain and verify PoolDrained=True and draining taint applied.
+	var live workspacev1alpha1.ResourcePool
+	if err := env.Client.Get(ctx, types.NamespacedName{Name: "tidal-envtest"}, &live); err != nil {
+		t.Fatal(err)
+	}
+	live.Spec.Availability.DesiredState = workspacev1alpha1.ResourcePoolDesiredDrain
+	if err := env.Client.Update(ctx, &live); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 30*time.Second, func() error {
+		var got workspacev1alpha1.ResourcePool
+		if err := env.Client.Get(ctx, types.NamespacedName{Name: "tidal-envtest"}, &got); err != nil {
+			return err
+		}
+		if got.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateDrained ||
+			!meta.IsStatusConditionTrue(got.Status.Conditions, "PoolDrained") {
+			return &statusError{msg: "pool not drained yet"}
+		}
+		var n corev1.Node
+		if err := env.Client.Get(ctx, types.NamespacedName{Name: "tidal-envtest-node-1"}, &n); err != nil {
+			return err
+		}
+		for _, taint := range n.Spec.Taints {
+			if taint.Key == wellknown.TaintTidalDraining {
+				return nil
+			}
+		}
+		return &statusError{msg: "draining taint not yet applied on node"}
+	})
+
+	// Delete the node -> pool transitions to Phase=Offline without Degraded/Pending alarm.
+	if err := env.Client.Delete(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 30*time.Second, func() error {
+		var got workspacev1alpha1.ResourcePool
+		if err := env.Client.Get(ctx, types.NamespacedName{Name: "tidal-envtest"}, &got); err != nil {
+			return err
+		}
+		if got.Status.Phase != wellknown.PhaseOffline || got.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateOffline {
+			return &statusError{msg: "pool phase/state not Offline yet: " + got.Status.Phase}
+		}
+		return nil
+	})
+}

@@ -21,8 +21,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -33,6 +36,7 @@ import (
 	trainv1alpha1 "github.com/scclabs/kubeport/apis/train/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/train/pkg/trainpack"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
@@ -453,5 +457,321 @@ func TestTrainJobTenantIsolationFailedLogRetentionAndRankOrder(t *testing.T) {
 	}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pRunning), &corev1.Pod{}); err == nil {
 		t.Fatal("surviving Running pod should be deleted on job failure")
+	}
+}
+
+func TestTrainJobSuspendDeletesKueueWorkloadAndPauses(t *testing.T) {
+	scheme := testScheme(t)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: kueueGroup, Version: "v1beta2"}})
+	mapper.Add(schema.GroupVersionKind{Group: kueueGroup, Version: "v1beta2", Kind: "Workload"}, meta.RESTScopeNamespace)
+
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	job := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "suspend-wl-job",
+			Namespace:  "acme",
+			UID:        types.UID("uid-suspend-wl"),
+			Finalizers: []string{wellknown.FinalizerTrainJob},
+		},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:    "acme",
+			Framework:    trainv1alpha1.FrameworkTorch,
+			Image:        "pytorch:latest",
+			InstanceType: "1xh800",
+			Queue:        "q-team",
+			Workers:      2,
+			Suspend:      true,
+		},
+		Status: trainv1alpha1.TrainJobStatus{
+			Attempt: 1,
+		},
+	}
+	wl := &unstructured.Unstructured{}
+	wl.SetGroupVersionKind(schema.GroupVersionKind{Group: kueueGroup, Version: "v1beta2", Kind: "Workload"})
+	wl.SetNamespace("acme")
+	wl.SetName(trainpack.PodGroupName(job, 1))
+
+	p0 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "suspend-wl-job-0", Namespace: "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "suspend-wl-job"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(job)},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithRESTMapper(mapper).
+		WithObjects(it, job, wl, p0).
+		WithStatusSubresource(job).
+		Build()
+	r := &TrainJobReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}); err != nil {
+		t.Fatal(err)
+	}
+	var got trainv1alpha1.TrainJob
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(job), &got)
+	if got.Status.Phase != wellknown.PhasePaused {
+		t.Fatalf("Phase = %q, want Paused", got.Status.Phase)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(wl), &unstructured.Unstructured{}); err == nil {
+		t.Fatal("suspend must delete Kueue group Workload to release quota")
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(p0), &corev1.Pod{}); err == nil {
+		t.Fatal("suspend must delete worker pods")
+	}
+}
+
+func TestTrainJobTidalLifecyclePreDrainPauseAutoResumeAndActiveRuntime(t *testing.T) {
+	scheme := testScheme(t)
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: kueueGroup, Version: "v1beta2"}})
+	mapper.Add(schema.GroupVersionKind{Group: kueueGroup, Version: "v1beta2", Kind: "Workload"}, meta.RESTScopeNamespace)
+
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			BillingMode: wellknown.BillingElastic,
+			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+			},
+		},
+		Status: workspacev1alpha1.ResourcePoolStatus{
+			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateOnline,
+		},
+	}
+	runningJob := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "tidal-train",
+			Namespace:  "acme",
+			UID:        types.UID("uid-tidal-train"),
+			Finalizers: []string{wellknown.FinalizerTrainJob},
+		},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:         "acme",
+			Framework:         trainv1alpha1.FrameworkTorch,
+			Image:             "pytorch:latest",
+			ResourcePool:      "tidal-h800",
+			InstanceType:      "1xh800",
+			Queue:             "q-tidal",
+			Workers:           2,
+			MaxRetries:        0, // tidal pauses must succeed even when MaxRetries == 0
+			MaxRuntimeSeconds: 7200,
+			Checkpoint:        &trainv1alpha1.TrainCheckpoint{Path: "/mnt/shared/ckpt"},
+		},
+	}
+	newJob := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "tidal-queued",
+			Namespace:  "acme",
+			UID:        types.UID("uid-tidal-queued"),
+			Finalizers: []string{wellknown.FinalizerTrainJob},
+		},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:    "acme",
+			Framework:    trainv1alpha1.FrameworkTorch,
+			Image:        "pytorch:latest",
+			ResourcePool: "tidal-h800",
+			InstanceType: "1xh800",
+			Workers:      1,
+		},
+	}
+
+	now := time.Date(2026, 11, 26, 21, 0, 0, 0, time.UTC)
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithRESTMapper(mapper).
+		WithObjects(ws, it, pool, runningJob, newJob).
+		WithStatusSubresource(pool, runningJob, newJob).
+		Build()
+	r := &TrainJobReconciler{Client: c, Now: func() time.Time { return now }}
+	reqRunning := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(runningJob)}
+	reqNew := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(newJob)}
+
+	// 1. Online window (21:00): runningJob spawns workers with 900s grace; mark Running at 22:00.
+	if _, err := r.Reconcile(context.Background(), reqRunning); err != nil {
+		t.Fatal(err)
+	}
+	workers, err := r.listWorkers(context.Background(), runningJob, "acme")
+	if err != nil || len(workers) != 2 {
+		t.Fatalf("expected 2 workers, got len=%d err=%v", len(workers), err)
+	}
+	if workers[0].Spec.TerminationGracePeriodSeconds == nil || *workers[0].Spec.TerminationGracePeriodSeconds != 900 {
+		t.Fatalf("tidal worker grace = %v, want 900", workers[0].Spec.TerminationGracePeriodSeconds)
+	}
+	now = now.Add(time.Hour) // 22:00
+	for i := range workers {
+		workers[i].Status.Phase = corev1.PodRunning
+		_ = c.Status().Update(context.Background(), &workers[i])
+	}
+	if _, err := r.Reconcile(context.Background(), reqRunning); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. PreDrain (23:00 -> active 3600s): existing job keeps running, new job is held as TidalPreDrain.
+	now = now.Add(time.Hour) // 23:00
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(pool), pool)
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStatePreDrain
+	_ = c.Status().Update(context.Background(), pool)
+
+	if _, err := r.Reconcile(context.Background(), reqRunning); err != nil {
+		t.Fatal(err)
+	}
+	var gotRunning trainv1alpha1.TrainJob
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(runningJob), &gotRunning)
+	if gotRunning.Status.Phase != wellknown.PhaseRunning {
+		t.Fatalf("existing job must keep running during PreDrain, got %s", gotRunning.Status.Phase)
+	}
+	if _, err := r.Reconcile(context.Background(), reqNew); err != nil {
+		t.Fatal(err)
+	}
+	var gotNew trainv1alpha1.TrainJob
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(newJob), &gotNew)
+	if gotNew.Status.Phase != wellknown.PhasePending {
+		t.Fatalf("new job in PreDrain must stay Pending, got %s", gotNew.Status.Phase)
+	}
+	if newWorkers, _ := r.listWorkers(context.Background(), newJob, "acme"); len(newWorkers) != 0 {
+		t.Fatalf("new job in PreDrain must not spawn pods, got %d", len(newWorkers))
+	}
+
+	// 3. Draining (23:30 -> active +1800 = 5400s): create attempt-0 Kueue Workload, flip pool Draining.
+	now = now.Add(30 * time.Minute) // 23:30
+	wl0 := &unstructured.Unstructured{}
+	wl0.SetGroupVersionKind(schema.GroupVersionKind{Group: kueueGroup, Version: "v1beta2", Kind: "Workload"})
+	wl0.SetNamespace("acme")
+	wl0.SetName(trainpack.PodGroupName(&gotRunning, 0))
+	_ = c.Create(context.Background(), wl0)
+
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(pool), pool)
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateDraining
+	_ = c.Status().Update(context.Background(), pool)
+
+	if _, err := r.Reconcile(context.Background(), reqRunning); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(runningJob), &gotRunning)
+	if gotRunning.Status.Phase != wellknown.PhasePaused ||
+		gotRunning.Status.TidalPauseCount != 1 ||
+		gotRunning.Status.Attempt != 1 ||
+		gotRunning.Status.ActiveRunningSeconds != 5400 ||
+		gotRunning.Status.ActiveWindowStart != nil ||
+		gotRunning.Annotations[wellknown.AnnotationDiagnosisCode] != wellknown.DiagTidalReclaimed ||
+		len(gotRunning.Status.SuspectedBadNodes) != 0 {
+		t.Fatalf("after tidal pause got status=%+v annotations=%+v", gotRunning.Status, gotRunning.Annotations)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(wl0), &unstructured.Unstructured{}); err == nil {
+		t.Fatal("tidal pause must delete attempt-0 Kueue Workload")
+	}
+
+	// Re-reconcile during Offline must not double-count TidalPauseCount or Attempt.
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(pool), pool)
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOffline
+	_ = c.Status().Update(context.Background(), pool)
+	if _, err := r.Reconcile(context.Background(), reqRunning); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(runningJob), &gotRunning)
+	if gotRunning.Status.TidalPauseCount != 1 || gotRunning.Status.Attempt != 1 {
+		t.Fatalf("offline reconcile double-counted pause: %+v", gotRunning.Status)
+	}
+
+	// 4. Online returns 13 hours later (wall time far > MaxRuntimeSeconds=7200, active=5400 < 7200).
+	now = now.Add(13 * time.Hour)
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(pool), pool)
+	pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOnline
+	_ = c.Status().Update(context.Background(), pool)
+
+	if _, err := r.Reconcile(context.Background(), reqRunning); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(runningJob), &gotRunning)
+	if gotRunning.Status.Phase == wellknown.PhaseFailed {
+		t.Fatalf("paused daytime duration must not trip MaxRuntimeSeconds: %+v", gotRunning.Status)
+	}
+	if gotRunning.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagTidalReclaimed {
+		t.Fatal("DiagTidalReclaimed must clear when tidal window reopens")
+	}
+	if wAfter, _ := r.listWorkers(context.Background(), runningJob, "acme"); len(wAfter) != 2 {
+		t.Fatalf("resumed job must respawn 2 workers, got %d", len(wAfter))
+	} else {
+		for i := range wAfter {
+			wAfter[i].Status.Phase = corev1.PodRunning
+			_ = c.Status().Update(context.Background(), &wAfter[i])
+		}
+	}
+	// Mark Running to open next active runtime window, then advance 35 minutes (5400 + 2100 = 7500s > 7200s).
+	if _, err := r.Reconcile(context.Background(), reqRunning); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(35 * time.Minute)
+	if _, err := r.Reconcile(context.Background(), reqRunning); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(runningJob), &gotRunning)
+	if gotRunning.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("expected MaxRuntimeExceeded after 7500s active runtime, got phase=%s", gotRunning.Status.Phase)
+	}
+}
+
+func TestTrainJobPreemptionDoesNotExhaustMaxRetries(t *testing.T) {
+	scheme := testScheme(t)
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi"},
+	}
+	job := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "spot-zero-retries",
+			Namespace:  "acme",
+			UID:        types.UID("uid-spot-zero"),
+			Finalizers: []string{wellknown.FinalizerTrainJob},
+		},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:    "acme",
+			Framework:    trainv1alpha1.FrameworkTorch,
+			Image:        "pytorch:latest",
+			InstanceType: "1xh800",
+			Workers:      1,
+			Preemptible:  true,
+			MaxRetries:   0,
+		},
+	}
+	preemptedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "spot-zero-retries-0",
+			Namespace:       "acme",
+			Labels:          map[string]string{"kubeport.scclabs.dev/job": "spot-zero-retries"},
+			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(job)},
+		},
+		Spec: corev1.PodSpec{NodeName: "healthy-node-9"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			Conditions: []corev1.PodCondition{
+				{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, job, preemptedPod).WithStatusSubresource(job).Build()
+	r := &TrainJobReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}); err != nil {
+		t.Fatal(err)
+	}
+	var got trainv1alpha1.TrainJob
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(job), &got)
+	if got.Status.Phase != wellknown.PhasePending || got.Status.PreemptionCount != 1 || got.Status.Attempt != 1 {
+		t.Fatalf("quota preemption with MaxRetries=0 should restart, got %+v", got.Status)
+	}
+	if len(got.Status.SuspectedBadNodes) != 0 {
+		t.Fatalf("healthy preempted node poisoned SuspectedBadNodes: %+v", got.Status.SuspectedBadNodes)
 	}
 }

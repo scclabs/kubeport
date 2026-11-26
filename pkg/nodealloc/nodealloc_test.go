@@ -128,3 +128,67 @@ func TestCPUOnlyFlavorNeverSelectsGPUNode(t *testing.T) {
 		t.Fatalf("CPU-only flavor matched %d GPU node(s), want 0", avail)
 	}
 }
+
+func TestSelectIdleNodesExcludesTidalNodesAndSpotPools(t *testing.T) {
+	tidalByLifecycle := h800Node("tidal-lifecycle", map[string]string{wellknown.LabelNodeLifecycle: wellknown.NodeLifecycleTidal})
+	tidalByPool := h800Node("tidal-pool-node", map[string]string{"rack": "tidal-1"})
+	spotNode := h800Node("spot-node", map[string]string{"tier": "cloud-spot"})
+	residentNode := h800Node("resident-node", map[string]string{wellknown.LabelAutoPool: "elastic-h800"})
+
+	pools := []workspacev1alpha1.ResourcePool{
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "tidal-h800",
+				Annotations: map[string]string{wellknown.AnnotationAutoManaged: "true"},
+			},
+			Spec: workspacev1alpha1.ResourcePoolSpec{
+				NodeSelector: map[string]string{"rack": "tidal-1"},
+				Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
+					Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "cloud-spot",
+				Annotations: map[string]string{wellknown.AnnotationAutoManaged: "true"},
+			},
+			Spec: workspacev1alpha1.ResourcePoolSpec{
+				NodeSelector: map[string]string{"tier": "cloud-spot"},
+				BillingMode:  wellknown.BillingSpot,
+			},
+		},
+	}
+
+	got, err := SelectIdleNodes([]corev1.Node{tidalByLifecycle, tidalByPool, spotNode, residentNode}, nil, pools, h800Flavor(), 1)
+	if err != nil {
+		t.Fatalf("SelectIdleNodes: %v", err)
+	}
+	if len(got) != 1 || got[0] != "resident-node" {
+		t.Fatalf("selected = %v, want only [resident-node]", got)
+	}
+	if avail := CountIdleNodes([]corev1.Node{tidalByLifecycle, tidalByPool, spotNode, residentNode}, nil, pools, h800Flavor()); avail != 1 {
+		t.Fatalf("CountIdleNodes = %d, want 1", avail)
+	}
+}
+
+func TestNodeWarmingReadyChecksGPUAndRDMA(t *testing.T) {
+	rdmaPool := &workspacev1alpha1.ResourcePool{
+		Spec: workspacev1alpha1.ResourcePoolSpec{RDMAEnabled: true},
+	}
+	n := h800Node("warm-1", nil)
+	if NodeWarmingReady(&n, rdmaPool) {
+		t.Fatal("expected NodeWarmingReady=false before RDMA is advertised")
+	}
+	n.Labels["kubeport.scclabs.dev/rdma"] = "true"
+	if !NodeWarmingReady(&n, rdmaPool) {
+		t.Fatal("expected NodeWarmingReady=true once Ready, GPU, and RDMA are present")
+	}
+	n.Status.Allocatable[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse("0")
+	if n.Status.Capacity != nil {
+		n.Status.Capacity[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse("0")
+	}
+	if NodeWarmingReady(&n, rdmaPool) {
+		t.Fatal("expected NodeWarmingReady=false while GPU device plugin reports 0 GPUs")
+	}
+}

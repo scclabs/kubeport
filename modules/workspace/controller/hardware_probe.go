@@ -212,7 +212,10 @@ func isNodeEligibleForAutoPool(node *corev1.Node, pools []workspacev1alpha1.Reso
 	if _, ok := node.Labels["node-role.kubernetes.io/master"]; ok {
 		return false
 	}
-	if node.Labels[wellknown.LabelNodePool] != "" || node.Labels[wellknown.TaintDedicatedPool] != "" {
+	if node.Labels[wellknown.LabelNodePool] != "" ||
+		node.Labels[wellknown.TaintDedicatedPool] != "" ||
+		node.Labels[wellknown.TaintTidalPool] != "" ||
+		node.Labels[wellknown.LabelNodeLifecycle] == wellknown.NodeLifecycleTidal {
 		return false
 	}
 	for _, t := range node.Spec.Taints {

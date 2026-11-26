@@ -77,6 +77,78 @@ spec:
                 - instanceType
                 - nodeCount
                 type: object
+              availability:
+                description: |-
+                  Availability declares node lifecycle and day-night tidal scheduling windows
+                  independently from billingMode and workload preemptibility.
+                properties:
+                  allowAutoAllocate:
+                    description: AllowAutoAllocate overrides whether reserved whole-node
+                      autoAllocate may claim nodes from this pool.
+                    type: boolean
+                  allowedWorkloads:
+                    description: AllowedWorkloads restricts workload kinds admitted
+                      on this pool (defaults to train/rl on Tidal pools).
+                    items:
+                      type: string
+                    type: array
+                  desiredState:
+                    allOf:
+                    - enum:
+                      - Auto
+                      - Online
+                      - Drain
+                      - Offline
+                    - enum:
+                      - Auto
+                      - Online
+                      - Drain
+                      - Offline
+                    default: Auto
+                    description: DesiredState selects Auto (cron-driven) or an explicit
+                      Online | Drain | Offline override.
+                    type: string
+                  drainStartCron:
+                    description: DrainStartCron starts the pre-drain / drain sequence
+                      (e.g. "30 7 * * *").
+                    type: string
+                  gracePeriodSeconds:
+                    description: GracePeriodSeconds sets the default SIGTERM checkpoint
+                      window injected into tidal workloads.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  kind:
+                    allOf:
+                    - enum:
+                      - AlwaysOn
+                      - Tidal
+                    - enum:
+                      - AlwaysOn
+                      - Tidal
+                    default: AlwaysOn
+                    description: Kind selects AlwaysOn (default) or Tidal.
+                    type: string
+                  offlineCron:
+                    description: OfflineCron marks the target node handoff deadline
+                      (e.g. "0 8 * * *").
+                    type: string
+                  onlineCron:
+                    description: OnlineCron opens the tidal pool window (e.g. "0 21
+                      * * *").
+                    type: string
+                  preDrainSeconds:
+                    description: PreDrainSeconds holds new workloads without evicting
+                      running ones after drainStartCron.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  timezone:
+                    default: Asia/Shanghai
+                    description: Timezone is an IANA timezone name applied to Cron
+                      windows (defaults to Asia/Shanghai).
+                    type: string
+                type: object
               billingMode:
                 default: subscription
                 description: BillingMode is the default charge model for workloads
@@ -156,6 +228,16 @@ spec:
                 items:
                   type: string
                 type: array
+              availabilityState:
+                description: AvailabilityState reports Online | PreDrain | Draining
+                  | Drained | Offline.
+                enum:
+                - Online
+                - PreDrain
+                - Draining
+                - Drained
+                - Offline
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -215,6 +297,11 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              drainingWorkloads:
+                description: DrainingWorkloads counts active workload pods or VolumeAttachments
+                  blocking handoff.
+                format: int32
+                type: integer
               freeGPU:
                 format: int32
                 type: integer
@@ -222,11 +309,26 @@ spec:
                 description: HealthyNodes and TotalNodes report node readiness.
                 format: int32
                 type: integer
+              nextTransitionAt:
+                description: NextTransitionAt reports the next cron-scheduled availability
+                  transition timestamp.
+                format: date-time
+                type: string
               observedGeneration:
                 format: int64
                 type: integer
               phase:
                 type: string
+              schedulableGPU:
+                description: SchedulableGPU counts allocatable GPUs on currently schedulable
+                  nodes.
+                format: int32
+                type: integer
+              schedulableNodes:
+                description: SchedulableNodes counts Ready, uncordoned nodes without
+                  warming or draining taints.
+                format: int32
+                type: integer
               totalGPU:
                 format: int32
                 type: integer

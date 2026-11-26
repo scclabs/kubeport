@@ -209,3 +209,51 @@ func TestBaselineIngressNetworkPolicyModes(t *testing.T) {
 		t.Fatalf("expected nil baseline networkpolicy when isolateCrossWorkspace=false, got %+v", got)
 	}
 }
+
+func TestResourceFlavorWithTaintsAndClusterQueueMultiFlavorStopPolicy(t *testing.T) {
+	v := VersionsFor("v1beta2")
+	rf := ResourceFlavorWithTaints(v.ResourceFlavor, "tidal-h800", "tidal-h800",
+		map[string]string{wellknown.LabelNodePool: "tidal-h800"},
+		[]workspacev1alpha1.ResourcePoolTaint{{Key: wellknown.TaintTidalPool, Value: "tidal-h800", Effect: "NoSchedule"}},
+	)
+	nodeTaints, found, _ := unstructured.NestedSlice(rf.Object, "spec", "nodeTaints")
+	if !found || len(nodeTaints) != 1 {
+		t.Fatalf("expected spec.nodeTaints on ResourceFlavor, got %+v", rf.Object["spec"])
+	}
+	t0 := nodeTaints[0].(map[string]any)
+	if t0["key"] != wellknown.TaintTidalPool || t0["value"] != "tidal-h800" || t0["effect"] != "NoSchedule" {
+		t.Fatalf("unexpected nodeTaint entry: %+v", t0)
+	}
+
+	q := &workspacev1alpha1.Queue{
+		ObjectMeta: metav1.ObjectMeta{Name: "spot-overflow", Namespace: "acme"},
+		Spec: workspacev1alpha1.QueueSpec{
+			Workspace:     "acme",
+			ResourcePool:  "tidal-h800",
+			FallbackPools: []string{"elastic-h800"},
+			QuotaMode:     workspacev1alpha1.QueueQuotaModeDynamicPool,
+		},
+	}
+	cq := ClusterQueueWithOptions(v.ClusterQueue, q, "spot-overflow", "kp-cohort-org", "org", []FlavorQuota{
+		{Name: "tidal-h800", NominalGPU: 0, BorrowLimit: 16},
+		{Name: "elastic-h800", NominalGPU: 8, BorrowLimit: 16},
+	}, "None")
+	stopPolicy, _, _ := unstructured.NestedString(cq.Object, "spec", "stopPolicy")
+	if stopPolicy != "None" {
+		t.Fatalf("stopPolicy = %q, want None", stopPolicy)
+	}
+	groups, _, _ := unstructured.NestedSlice(cq.Object, "spec", "resourceGroups")
+	flavors, _, _ := unstructured.NestedSlice(groups[0].(map[string]any), "flavors")
+	if len(flavors) != 2 {
+		t.Fatalf("flavors len = %d, want 2", len(flavors))
+	}
+	f0 := flavors[0].(map[string]any)
+	f1 := flavors[1].(map[string]any)
+	if f0["name"] != "tidal-h800" || f1["name"] != "elastic-h800" {
+		t.Fatalf("flavor order = [%v, %v], want [tidal-h800, elastic-h800]", f0["name"], f1["name"])
+	}
+	f0Res := f0["resources"].([]any)[0].(map[string]any)
+	if f0Res["nominalQuota"] != int64(0) {
+		t.Fatalf("drained tidal nominalQuota = %v, want 0", f0Res["nominalQuota"])
+	}
+}

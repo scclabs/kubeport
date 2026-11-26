@@ -67,6 +67,12 @@ spec:
               displayName:
                 description: DisplayName is the console label.
                 type: string
+              fallbackPools:
+                description: FallbackPools lists ordered secondary ResourcePools for
+                  multi-flavor overflow scheduling.
+                items:
+                  type: string
+                type: array
               nominalQuota:
                 default: 8
                 description: NominalQuota is the guaranteed GPU-card count for this
@@ -85,6 +91,18 @@ spec:
               priorityClass:
                 description: PriorityClass maps to the Kueue WorkloadPriorityClass
                   name.
+                type: string
+              quotaMode:
+                allOf:
+                - enum:
+                  - Static
+                  - DynamicPool
+                - enum:
+                  - Static
+                  - DynamicPool
+                default: Static
+                description: QuotaMode selects Static (default) or DynamicPool (syncs
+                  live schedulableGPU from the pool).
                 type: string
               resourcePool:
                 description: ResourcePool is the pool this queue borrows from.

@@ -386,6 +386,24 @@ func PodTerminated(p *corev1.Pod) bool {
 	return p != nil && (p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed)
 }
 
+// IsPodPreempted reports whether a pod failed or was terminated due to quota
+// preemption or cluster disruption rather than an application/node fault.
+func IsPodPreempted(p *corev1.Pod) bool {
+	if p == nil {
+		return false
+	}
+	if p.Status.Reason == "Preempting" || p.Status.Reason == "Evicted" {
+		return true
+	}
+	for i := range p.Status.Conditions {
+		c := &p.Status.Conditions[i]
+		if c.Type == corev1.DisruptionTarget && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
 // ContainerExitCode returns the exit code of the "main" container.
 func ContainerExitCode(p *corev1.Pod) int32 {
 	if p == nil {

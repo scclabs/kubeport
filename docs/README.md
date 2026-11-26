@@ -51,6 +51,7 @@
 | **核心计算** | [推理服务设计 (`modules/infer`)](./design/infer.md) | 兼容单机与 LeaderWorkerSet 多机显存分片推理、`StartupProbe` 冷启动保护、`preStop` 排空滚动升级与 Cron 定时缩零（双子服务 Canary / HPA 为保留演进契约） |
 | **配套底座** | [工作空间与算力池化设计 (`modules/workspace`)](./design/workspace.md) | 单一 `Workspace` 合并原 Tenant/Workspace 概念：池选择器防绕过、`spec.network` 与 `maxDedicatedGateways`、本地 `Startable` 投影与基于 `spec.cohort` 的 Kueue `v1beta1` 队列借用 |
 | **配套底座** | [资源组分级治理、`autoAllocate` 与抢占混部设计 (`resource-group`)](./design/resource-group.md) | 专属包节点池、`ResourcePool.spec.autoAllocate` 空闲整机自动纳管、同构弹性池自动生成（`elastic-*`）、抢占式任务（`kp-spot-opportunistic` + `reclaimWithinCohort`） |
+| **配套底座** | [潮汐资源池与昼夜跨集群调度设计 (`tidal-resource-pool`)](./design/tidal-resource-pool.md) | 早出晚归节点物理隔离（`Availability: Tidal`）、`PreDrain`/`Draining`/`PoolDrained` 状态机、Kueue 动态配额与 Multi-Flavor 溢出、`TrainJob`/`RLJob` 优雅存盘暂停与自动续训，以及与常规 Spot 的三维正交模型 |
 | **配套底座** | [存储管理设计 (`modules/storage`)](./design/storage.md) | 四类存储 CRD（`SharedVolume`/`CloudDisk`/`ObjectMount`/`PublicData`）建模：动态 PVC + `SubPath` 租户隔离、系统盘解耦及 DevBox GeeseFS Native Sidecar 直挂 |
 | **配套底座** | [镜像船坞与构建设计 (`modules/image`)](./design/image.md) | 主空间统一提交的五模 `ImageBuild`（`BuildKit`/`Snapshot`/`Import`/`Commit`/`BaseImageScript`）、集群级 `ImageRegistry` + 空间级 `ImageRepository`、Harbor 配额与级联 GC、节点预热 `ClusterImage` |
 | **配套底座** | [模型与数据集目录设计 (`modules/catalog`)](./design/catalog.md) | 不可变版本目录与校验字段、公共资产跨空间只读共享、物化条件追踪与防碎片调度 |

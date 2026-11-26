@@ -205,32 +205,38 @@ func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Reso
 	labels := Labels(job)
 	labels["kubeport.scclabs.dev/rank"] = strconv.Itoa(int(rank))
 
+	grace := kubeutil.EffectiveTerminationGracePeriod(job.Spec.TerminationGracePeriodSeconds, pool)
+
 	env := RendezvousEnv(job, rank)
 	env["NNODES"] = strconv.Itoa(int(job.Spec.Workers))
 	env["NODE_RANK"] = strconv.Itoa(int(rank))
 	if it != nil && it.GPU != nil && *it.GPU > 0 {
 		env["NPROC_PER_NODE"] = strconv.Itoa(int(*it.GPU))
 	}
+	if grace != nil && *grace > 0 {
+		env["KP_PREEMPTION_GRACE_SECONDS"] = strconv.FormatInt(*grace, 10)
+	}
 
 	workerName := WorkerName(job, rank)
 	opts := &kubeutil.PodOptions{
-		Name:         workerName,
-		Namespace:    ns,
-		Hostname:     workerName,
-		Subdomain:    MasterServiceName(job),
-		Labels:       labels,
-		Image:        job.Spec.Image,
-		Command:      job.Spec.Command,
-		Args:         job.Spec.Args,
-		Env:          env,
-		Resources:    resources,
-		Ports:        Ports(),
-		Volumes:      volumes,
-		Mounts:       mounts,
-		NodeSelector: nodeSelector,
-		Tolerations:  tolerations,
-		Affinity:     affinity,
-		Owner:        job,
+		Name:                          workerName,
+		Namespace:                     ns,
+		Hostname:                      workerName,
+		Subdomain:                     MasterServiceName(job),
+		Labels:                        labels,
+		Image:                         job.Spec.Image,
+		Command:                       job.Spec.Command,
+		Args:                          job.Spec.Args,
+		Env:                           env,
+		Resources:                     resources,
+		Ports:                         Ports(),
+		Volumes:                       volumes,
+		Mounts:                        mounts,
+		NodeSelector:                  nodeSelector,
+		Tolerations:                   tolerations,
+		Affinity:                      affinity,
+		TerminationGracePeriodSeconds: grace,
+		Owner:                         job,
 		// Multi-node collectives need the host network for RDMA and for NCCL
 		// to see the same interface names on every host.
 		HostNetwork:   job.Spec.RDMA && job.Spec.Workers > 1,
@@ -265,19 +271,7 @@ func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Reso
 // IsPodPreempted reports whether a worker pod failed or terminated because of
 // preemption or quota reclamation rather than a node hardware fault.
 func IsPodPreempted(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-	if pod.Status.Reason == "Preempting" || pod.Status.Reason == "Evicted" {
-		return true
-	}
-	for i := range pod.Status.Conditions {
-		c := &pod.Status.Conditions[i]
-		if c.Type == corev1.DisruptionTarget && c.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
+	return kubeutil.IsPodPreempted(pod)
 }
 
 // MasterService is the headless service that gives rank 0 stable DNS.

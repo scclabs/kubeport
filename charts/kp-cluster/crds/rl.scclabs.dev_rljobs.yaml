@@ -106,6 +106,12 @@ spec:
                 - openrlhf
                 - custom-ray
                 type: string
+              maxRetries:
+                description: MaxRetries restarts the job after non-preemption failures
+                  (0 = no automatic failure retry).
+                format: int32
+                minimum: 0
+                type: integer
               maxRuntimeSeconds:
                 description: MaxRuntimeSeconds hard-stops the job (0 = unlimited).
                 format: int64
@@ -120,6 +126,10 @@ spec:
                   elastic or borrowable pools using kp-spot-opportunistic priority and
                   spot billing attribution.
                 type: boolean
+              queue:
+                description: Queue is the optional Kueue LocalQueue absorbing this
+                  RL job's quota.
+                type: string
               rollout:
                 description: Rollout is the sampling / generation role pool.
                 properties:
@@ -162,6 +172,12 @@ spec:
               suspend:
                 description: Suspend pauses the job while keeping queue position.
                 type: boolean
+              terminationGracePeriodSeconds:
+                description: TerminationGracePeriodSeconds overrides the graceful
+                  shutdown window on role pods.
+                format: int64
+                minimum: 0
+                type: integer
               trainer:
                 description: Trainer is the policy-update role pool.
                 properties:
@@ -218,6 +234,16 @@ spec:
           status:
             description: RLJobStatus tracks the synchronized role lifecycle.
             properties:
+              activeRunningSeconds:
+                description: ActiveRunningSeconds accumulates active Running time
+                  across tidal pauses for MaxRuntimeSeconds.
+                format: int64
+                type: integer
+              activeWindowStart:
+                description: ActiveWindowStart marks the start of the current uninterrupted
+                  Running window.
+                format: date-time
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -297,14 +323,25 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Phase is Pending | Running | Succeeded | Failed | Suspended.
+                description: Phase is Pending | Running | Succeeded | Failed | Paused
+                  | Suspended.
                 type: string
+              preemptionCount:
+                description: PreemptionCount tracks quota-preemption restarts separately
+                  from failure retries.
+                format: int32
+                type: integer
               rolloutReady:
                 description: RolloutReady / TrainerReady / EnvReady report role readiness.
                 type: boolean
               step:
                 description: Step is the current optimization step.
                 format: int64
+                type: integer
+              tidalPauseCount:
+                description: TidalPauseCount tracks graceful day-night tidal pool
+                  pause cycles separately from failure retries.
+                format: int32
                 type: integer
               totalSteps:
                 description: TotalSteps is the planned step count.

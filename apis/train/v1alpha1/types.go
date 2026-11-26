@@ -133,7 +133,8 @@ type TrainJobStatus struct {
 	// Phase is Pending | Running | Succeeded | Failed | Paused.
 	// +optional
 	Phase string `json:"phase,omitempty"`
-	// Workers is the number of workers that reached Ready.
+	// Workers is the desired worker count, copied from spec.workers. It is not a
+	// readiness count; ActiveWorkers is the number of workers currently running.
 	// +optional
 	Workers int32 `json:"workers,omitempty"`
 	// ActiveWorkers is the number of workers currently running.

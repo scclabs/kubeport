@@ -361,7 +361,9 @@ spec:
                 format: int32
                 type: integer
               workers:
-                description: Workers is the number of workers that reached Ready.
+                description: |-
+                  Workers is the desired worker count, copied from spec.workers. It is not a
+                  readiness count; ActiveWorkers is the number of workers currently running.
                 format: int32
                 type: integer
             type: object

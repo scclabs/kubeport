@@ -32,7 +32,7 @@ $ helm upgrade kubeport ./charts/kp-cluster -n kubeport-system -f values-prod.ya
 graph LR
     Detect["1. 节点硬件异常检测<br/>DCGM Exporter / NPD 捕获<br/>Xid 48/79/94 · DBE ECC · IB Down"] --> Taint["2. 自动封锁与隔离污点<br/>Cordon 节点并打上<br/>scclabs.dev/gpu-unhealthy:NoSchedule"]
     Taint --> Attribute["3. 故障归因记录<br/>kp-o11y-gateway 关联受影响负载<br/>生成 NODE_GPU_HARDWARE_FAULT 事件"]
-    Attribute --> Heal["4. 工作负载分级自愈<br/>• TrainJob: 全组止损 + 新健康节点续训<br/>• InferService: 自动剔除异常副本补新卡"]
+    Attribute --> Heal["4. 工作负载分级自愈<br/>• TrainJob: 全组止损 + 避开疑似坏节点整组重拉（训练代码从 checkpoint 续训）<br/>• InferService: 自动剔除异常副本补新卡"]
 ```
 
 1. **硬件故障信号源**：通过 [NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html) 与 Node Problem Detector 实时监测致命硬件指标（不可恢复双比特 ECC 错误 `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL > 0`、致命 Xid 码 `31/43/48/63/64/74/79/94/95`、NVLink 链路断开、RoCE/IB 网卡链路 Down）。

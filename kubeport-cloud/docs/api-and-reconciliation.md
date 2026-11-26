@@ -24,6 +24,7 @@
 | `GET\|POST /v1/keys`、`DELETE /v1/keys/{keyId}` | 已认证 | 签发与吊销长期程序化 API Key（`kp_sk_*`） |
 | `GET\|POST /v1/clusters`、`GET\|DELETE /v1/clusters/{name}` | 读全员 / 写 `platform_admin` | 注册下游单集群 `kp-apiserver` 端点、区域与 CA 证书 |
 | `GET /v1/overview` / `GET /v1/inventory` | 已认证 | 并行扇出多集群实时概览与 GPU/CPU 空闲库存汇总（支持 `?cluster=` / `X-Kubeport-Cluster` 与 `?resourcePool=` / `?pool=` 过滤） |
+| `GET /v1/fleet/resourcepools` | 已认证 | 并行扇出多集群全量 `ResourcePool`（自动过滤租户可见性并附带 `cluster`/`region`，支持 `?cluster=` 与 `?workspace=` 过滤） |
 
 ### 1.2 工作空间钱包、定价与独立资源组订单
 

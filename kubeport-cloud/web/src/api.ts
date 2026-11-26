@@ -77,15 +77,31 @@ export interface WorkspaceOverview {
 
 export type SystemOverview = ClusterOverview;
 
+export interface ClusterOverviewItem {
+  cluster: string;
+  region?: string;
+  reachable: boolean;
+  error?: string;
+  overview?: {
+    cluster?: Cluster;
+    pods?: { running: number; total: number };
+  };
+}
+
 export interface ClusterOverview {
   cluster: Cluster;
   pods?: { running: number; total: number };
+  totalClusters?: number;
+  healthyClusters?: number;
+  clusters?: ClusterOverviewItem[];
 }
 
 export interface VersionInfo {
   version: string;
   brand?: string;
   cluster?: string;
+  issuer?: string;
+  jwksUrl?: string;
 }
 
 export interface FlavorAvailability {
@@ -135,7 +151,9 @@ export interface ManagedUserInput {
 export interface SpecPrice {
   id: string;
   instanceType: string;
+  cluster?: string;
   resourcePool?: string;
+  billingMode?: string;
   metric: string;
   unitPrice: string;
   currency: string;
@@ -251,6 +269,7 @@ export interface ManagedCluster {
   displayName?: string;
   apiUrl: string;
   region?: string;
+  caPem?: string;
   enabled: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -336,8 +355,8 @@ async function requestJSON<T>(
 // Every read below goes through requestJSON with the default GET, so there is
 // exactly one place that attaches the bearer token, the workspace header and
 // the structured error. Writes use the same function with a method and body.
-function request<T>(path: string, workspace?: string): Promise<T> {
-  return requestJSON<T>(path, workspace);
+function request<T>(path: string, workspace?: string, cluster?: string): Promise<T> {
+  return requestJSON<T>(path, workspace, cluster !== undefined ? { cluster } : {});
 }
 
 /** newIdempotencyKey is what a create sends when the caller has no stable id. */
@@ -376,6 +395,7 @@ export function createKind(
   kind: string,
   payload: Record<string, unknown>,
   workspace?: string,
+  cluster?: string,
 ): Promise<ProjectedObject & Record<string, unknown>> {
   return requestJSON<ProjectedObject & Record<string, unknown>>(
     v1CollectionPath(kind, workspace),
@@ -384,6 +404,7 @@ export function createKind(
       method: "POST",
       body: payload,
       idempotencyKey: newIdempotencyKey(),
+      ...(cluster !== undefined ? { cluster } : {}),
     },
   );
 }
@@ -400,12 +421,13 @@ export function deleteKind(
   kind: string,
   name: string,
   workspace?: string,
+  cluster?: string,
 ): Promise<DeleteResult> {
   const path = kindPath(kind, name);
   return requestJSON<DeleteResult>(
     workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
     workspace,
-    { method: "DELETE" },
+    { method: "DELETE", ...(cluster !== undefined ? { cluster } : {}) },
   );
 }
 
@@ -446,10 +468,12 @@ function cleanForApply(manifest: Record<string, unknown>): Record<string, unknow
 export function applyManifest(
   manifest: Record<string, unknown>,
   workspace?: string,
+  cluster?: string,
 ): Promise<ApplyResult> {
   return requestJSON<ApplyResult>("/api/v1/apply", workspace, {
     method: "POST",
     body: { manifest: JSON.stringify(cleanForApply(manifest)) },
+    ...(cluster !== undefined ? { cluster } : {}),
   });
 }
 
@@ -510,6 +534,7 @@ export function listFull(
   kind: string,
   workspace?: string,
   extraParams?: Record<string, string>,
+  cluster?: string,
 ): Promise<Array<Record<string, unknown>>> {
   const q = new URLSearchParams({ view: "full" });
   if (workspace) {
@@ -525,6 +550,7 @@ export function listFull(
   return requestJSON<{ items: Array<Record<string, unknown>> }>(
     `${kindPath(kind)}?${q.toString()}`,
     workspace,
+    cluster !== undefined ? { cluster } : {},
   ).then((list) => list.items ?? []);
 }
 
@@ -540,12 +566,13 @@ export function actKind(
   action: string,
   body: Record<string, unknown> = {},
   workspace?: string,
+  cluster?: string,
 ): Promise<Record<string, unknown>> {
   const path = `${kindPath(kind, name)}:${encodeURIComponent(action)}`;
   return requestJSON<Record<string, unknown>>(
     workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
     workspace,
-    { method: "POST", body },
+    { method: "POST", body, ...(cluster !== undefined ? { cluster } : {}) },
   );
 }
 
@@ -623,8 +650,9 @@ export function fetchFull(
   kind: string,
   name: string,
   workspace?: string,
+  cluster?: string,
 ): Promise<Record<string, unknown>> {
-  return listFull(kind, workspace).then((items) => {
+  return listFull(kind, workspace, undefined, cluster).then((items) => {
     const found = items.find((item) => {
       const meta = item.metadata as { name?: string } | undefined;
       return meta?.name === name;
@@ -815,6 +843,11 @@ export function getOverview(): Promise<ClusterOverview> {
   return request<ClusterOverview>("/api/v1/overview");
 }
 
+/** getFleetOverview fans out `/api/v1/overview` across all enabled clusters regardless of active sidebar cluster. */
+export function getFleetOverview(): Promise<ClusterOverview> {
+  return requestJSON<ClusterOverview>("/api/v1/overview", undefined, { cluster: "" });
+}
+
 /**
  * listKind reads one kind projection.
  * When `workspace` is set the server also accepts `?workspace=`, which is what
@@ -843,11 +876,13 @@ export function getKind(
   kind: string,
   name: string,
   workspace?: string,
+  cluster?: string,
 ): Promise<Record<string, unknown>> {
   const path = kindPath(kind, name);
   return request<Record<string, unknown>>(
     workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
     workspace,
+    cluster,
   );
 }
 
@@ -886,13 +921,51 @@ export function sandboxExecURL(claim: string, workspace?: string): string {
   return `${scheme}//${window.location.host}${path}${query}`;
 }
 
-/** getInventory reads per-flavor startable capacity for the cluster, optionally filtered by resourcePool. */
-export function getInventory(params?: { resourcePool?: string }): Promise<ClusterInventoryView> {
+/** getInventory reads per-flavor startable capacity for the cluster, optionally filtered by resourcePool or cluster. */
+export function getInventory(params?: {
+  resourcePool?: string;
+  cluster?: string;
+}): Promise<ClusterInventoryView> {
   const q = new URLSearchParams();
   const pool = params?.resourcePool?.trim();
   if (pool) q.set("resourcePool", pool);
+  const cl = params?.cluster?.trim();
+  if (cl) q.set("cluster", cl);
   const query = q.toString();
-  return request<ClusterInventoryView>(`/api/v1/inventory${query ? `?${query}` : ""}`);
+  return requestJSON<ClusterInventoryView>(
+    `/api/v1/inventory${query ? `?${query}` : ""}`,
+    undefined,
+    params?.cluster !== undefined ? { cluster: params.cluster } : {},
+  );
+}
+
+export interface FleetResourcePoolItem {
+  cluster: string;
+  clusterDisplayName?: string;
+  region?: string;
+  object: Record<string, unknown>;
+}
+
+export interface FleetResourcePoolsResponse {
+  items: FleetResourcePoolItem[];
+  total: number;
+  errors?: Record<string, string>;
+}
+
+/** listFleetResourcePools fans out ResourcePool lists across all enabled clusters (or one cluster). */
+export function listFleetResourcePools(params?: {
+  cluster?: string;
+  workspace?: string;
+}): Promise<FleetResourcePoolsResponse> {
+  const q = new URLSearchParams();
+  if (params?.cluster?.trim()) q.set("cluster", params.cluster.trim());
+  if (params?.workspace?.trim()) q.set("workspace", params.workspace.trim());
+  const qs = q.toString();
+  return requestJSON<FleetResourcePoolsResponse>(
+    `/api/v1/fleet/resourcepools${qs ? `?${qs}` : ""}`,
+    params?.workspace,
+    { cluster: "" },
+  );
 }
 
 /** listUsers lists managed users visible to the current Platform Admin. */
@@ -976,8 +1049,19 @@ export function deleteCluster(name: string): Promise<void> {
 }
 
 /** listSpecPrices lists configured per-spec reference prices used for usage cost statistics. */
-export function listSpecPrices(): Promise<ListResponse<SpecPrice>> {
-  return request<ListResponse<SpecPrice>>("/api/v1/pricing");
+export function listSpecPrices(params?: {
+  metric?: string;
+  cluster?: string;
+  resourcePool?: string;
+  instanceType?: string;
+}): Promise<ListResponse<SpecPrice>> {
+  const q = new URLSearchParams();
+  if (params?.metric) q.set("metric", params.metric);
+  if (params?.cluster) q.set("cluster", params.cluster);
+  if (params?.resourcePool) q.set("resourcePool", params.resourcePool);
+  if (params?.instanceType) q.set("instanceType", params.instanceType);
+  const qs = q.toString();
+  return request<ListResponse<SpecPrice>>(`/api/v1/pricing${qs ? `?${qs}` : ""}`);
 }
 
 /** upsertSpecPrice creates or updates a spec price entry (Platform Admin only). */

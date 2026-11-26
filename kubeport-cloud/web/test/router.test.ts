@@ -27,9 +27,23 @@ describe("console hash router", () => {
       tab: "resourcepools",
       workspace: undefined,
     });
+    expect(parseRoute("#/resourcepools?cluster=bj-1")).toEqual({
+      view: "resource",
+      tab: "resourcepools",
+      workspace: undefined,
+      cluster: "bj-1",
+    });
+    expect(parseRoute("#/resourcepools?cluster=bj-1&action=create&workspace=team-a")).toEqual({
+      view: "resource",
+      tab: "resourcepools",
+      workspace: "team-a",
+      cluster: "bj-1",
+      action: "create",
+    });
   });
 
-  it("parses workspace, metering, users, and settings routes", () => {
+  it("parses workspace, clusters, metering, users, and settings routes", () => {
+    expect(parseRoute("#/clusters")).toEqual({ view: "clusters" });
     expect(parseRoute("#/workspaces")).toEqual({ view: "workspace" });
     expect(parseRoute("#/workspaces/team-a")).toEqual({
       view: "workspace",
@@ -46,13 +60,17 @@ describe("console hash router", () => {
     expect(parseRoute("#/settings")).toEqual({ view: "settings" });
   });
 
-  it("formats hrefs without any cluster prefix", () => {
+  it("formats hrefs cleanly with optional cluster and action params", () => {
     expect(href({ view: "overview" })).toBe("#/");
     expect(href({ view: "overview", workspace: "team a" })).toBe("#/?workspace=team%20a");
     expect(href({ view: "resource", tab: "devboxes" })).toBe("#/devboxes");
     expect(href({ view: "resource", tab: "trainjobs", workspace: "team-a" })).toBe(
       "#/trainjobs?workspace=team-a",
     );
+    expect(href({ view: "resource", tab: "resourcepools", cluster: "bj-1", action: "create" })).toBe(
+      "#/resourcepools?cluster=bj-1&action=create",
+    );
+    expect(href({ view: "clusters" })).toBe("#/clusters");
     expect(href({ view: "workspace", workspace: "team-a" })).toBe("#/workspaces/team-a");
     expect(href({ view: "pricing" })).toBe("#/pricing");
     expect(href({ view: "users" })).toBe("#/users");

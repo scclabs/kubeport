@@ -37,6 +37,7 @@ export function ResourceDetailPage({
   object: initialObject,
   initialTab = "overview",
   workspace,
+  cluster,
   readOnly = false,
   onBack,
   onChanged,
@@ -46,6 +47,7 @@ export function ResourceDetailPage({
   object: Record<string, unknown>;
   initialTab?: DetailTab;
   workspace: string;
+  cluster?: string;
   readOnly?: boolean;
   onBack: () => void;
   onChanged: () => void;
@@ -67,8 +69,8 @@ export function ResourceDetailPage({
   const [jsonError, setJsonError] = useState("");
 
   const live = useAsync(
-    () => getKind(def.id, name, ns || undefined),
-    [def.id, name, ns],
+    () => getKind(def.id, name, ns || undefined, cluster),
+    [def.id, name, ns, cluster],
   );
   const obj = live.data ?? initialObject;
   const phase = phaseOf(obj);
@@ -85,7 +87,7 @@ export function ResourceDetailPage({
 
   const runAction = useMutation(
     async (req: { verb: string; body?: Record<string, unknown> }) =>
-      actKind(def.id, name, req.verb, req.body ?? {}, ns || undefined),
+      actKind(def.id, name, req.verb, req.body ?? {}, ns || undefined, cluster),
     () => {
       notify(zh ? `已执行操作 (${name})` : `Action applied to ${def.kind} ${name}`, "success");
       setActiveModal(null);
@@ -95,7 +97,7 @@ export function ResourceDetailPage({
   );
 
   const saveEdit = useMutation(
-    async (doc: Record<string, unknown>) => applyManifest(doc, ns || undefined),
+    async (doc: Record<string, unknown>) => applyManifest(doc, ns || undefined, cluster),
     () => {
       notify(zh ? `已保存 ${name}` : `Saved ${def.kind} ${name}`, "success");
       setJsonDirty(false);
@@ -105,7 +107,7 @@ export function ResourceDetailPage({
   );
 
   const remove = useMutation(
-    () => deleteKind(def.id, name, ns || undefined),
+    () => deleteKind(def.id, name, ns || undefined, cluster),
     () => {
       notify(zh ? `已删除 ${name}` : `Deleted ${def.kind} ${name}`, "info");
       onChanged();
@@ -208,6 +210,7 @@ export function ResourceDetailPage({
             <CopyIcon />
           </button>
           {phase ? <StatusBadge phase={phase} /> : null}
+          {cluster ? <Pill label={cluster} tone="live" /> : null}
         </div>
 
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -373,6 +376,12 @@ export function ResourceDetailPage({
                     <span className="ve-detail-kv-label">{t("common.namespace")}</span>
                     <span className="ve-detail-kv-value mono">{ns || t("cluster.scopeCluster")}</span>
                   </div>
+                  {cluster ? (
+                    <div className="ve-detail-kv-item">
+                      <span className="ve-detail-kv-label">{zh ? "所属集群" : "Cluster"}</span>
+                      <span className="ve-detail-kv-value mono">{cluster}</span>
+                    </div>
+                  ) : null}
                   <div className="ve-detail-kv-item">
                     <span className="ve-detail-kv-label">{t("common.age")}</span>
                     <span className="ve-detail-kv-value mono" title={meta.creationTimestamp ?? ""}>

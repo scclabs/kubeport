@@ -55,6 +55,7 @@ import { Notice } from "./ui";
 import type { Fleet, Telemetry, WorkspaceSummary } from "./viewprops";
 import { OverviewView } from "./views/Overview";
 import { ResourceView } from "./views/Resources";
+import { ClustersView } from "./views/Clusters";
 import { UsersView } from "./views/Users";
 import { WorkspaceView } from "./views/Workspace";
 import { LoginPanel, SettingsView } from "./views/Settings";
@@ -370,7 +371,12 @@ export function App({ route }: { route: Route }) {
       storeWorkspace(trimmed);
       if (route.view === "workspace") {
         navigate({ view: "workspace", workspace: trimmed || undefined });
-      } else if (route.view !== "settings" && route.view !== "users" && route.view !== "pricing") {
+      } else if (
+        route.view !== "settings" &&
+        route.view !== "users" &&
+        route.view !== "clusters" &&
+        route.view !== "pricing"
+      ) {
         navigate({ ...route, workspace: trimmed || undefined });
       }
     },
@@ -423,7 +429,10 @@ export function App({ route }: { route: Route }) {
         }
         storeKey(account.token);
         notify(t("auth.switchedToast", { principal: account.principal }), "info");
-        if ((route.view === "users" || route.view === "pricing") && resolvedRole !== "platform_admin") {
+        if (
+          (route.view === "users" || route.view === "clusters" || route.view === "pricing") &&
+          resolvedRole !== "platform_admin"
+        ) {
           navigate({ view: "overview" });
         } else if (route.workspace) {
           navigate({ ...route, workspace: undefined });
@@ -566,6 +575,8 @@ export function App({ route }: { route: Route }) {
     switch (route.view) {
       case "resource":
         return <ResourceView {...props} />;
+      case "clusters":
+        return <ClustersView {...props} />;
       case "users":
         return <UsersView {...props} />;
       case "workspace":
@@ -856,6 +867,7 @@ function Sidebar({
                 >
                   {fleet.clusters.map((c) => (
                     <option key={c.name} value={c.name}>
+                      {c.region ? `[${c.region}] ` : ""}
                       {c.displayName ? `${c.displayName} (${c.name})` : c.name}
                     </option>
                   ))}
@@ -1038,6 +1050,15 @@ function Sidebar({
               active={route.view === "workspace" || activeTab === "workspaces"}
               collapsed={collapsed}
             />
+            {caps.canManageClusters ? (
+              <SidebarLink
+                id="clusters"
+                label={t("nav.clusters")}
+                hrefUrl={href({ view: "clusters" })}
+                active={route.view === "clusters"}
+                collapsed={collapsed}
+              />
+            ) : null}
             {caps.canManageUsers ? (
               <SidebarLink
                 id="users"

@@ -11,10 +11,12 @@
  */
 
 export interface Route {
-  view: "overview" | "resource" | "users" | "workspace" | "metering" | "pricing" | "settings";
+  view: "overview" | "resource" | "clusters" | "users" | "workspace" | "metering" | "pricing" | "settings";
   workspace?: string;
   tab?: string;
   inspect?: string;
+  cluster?: string;
+  action?: string;
 }
 
 export function parseRoute(hash: string): Route {
@@ -26,11 +28,15 @@ export function parseRoute(hash: string): Route {
   const params = new URLSearchParams(query);
   const scoped = params.get("workspace") || undefined;
   const inspect = params.get("name") || undefined;
+  const cluster = params.get("cluster") || undefined;
+  const action = params.get("action") || undefined;
 
   switch (head) {
     case "":
     case "overview":
       return { view: "overview", workspace: scoped };
+    case "clusters":
+      return { view: "clusters" };
     case "users":
       return { view: "users" };
     case "workspaces":
@@ -61,6 +67,8 @@ export function parseRoute(hash: string): Route {
         tab: decodeURIComponent(head),
         workspace: scoped,
         ...(inspect ? { inspect } : {}),
+        ...(cluster ? { cluster } : {}),
+        ...(action ? { action } : {}),
       };
   }
 }
@@ -72,9 +80,13 @@ export function href(route: Route): string {
       const qp = new URLSearchParams();
       if (route.workspace) qp.set("workspace", route.workspace);
       if (route.inspect) qp.set("name", route.inspect);
+      if (route.cluster) qp.set("cluster", route.cluster);
+      if (route.action) qp.set("action", route.action);
       const qs = qp.toString();
       return `#/${encodeURIComponent(route.tab ?? "devboxes")}${qs ? `?${qs}` : ""}`;
     }
+    case "clusters":
+      return "#/clusters";
     case "users":
       return "#/users";
     case "workspace":

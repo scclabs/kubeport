@@ -309,6 +309,16 @@ func (c *Client) ListResourcePools(ctx context.Context, cluster *store.ClusterRe
 	return resp.Items, err
 }
 
+// ListResourcePoolsRaw fetches full unstructured ResourcePool manifests from cluster
+// via /v1/resourcepools?view=full, preserving all spec and status fields for UI rendering.
+func (c *Client) ListResourcePoolsRaw(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal) ([]map[string]any, error) {
+	var resp struct {
+		Items []map[string]any `json:"items"`
+	}
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/resourcepools?view=full", nil, "", &resp)
+	return resp.Items, err
+}
+
 // CountSellableNodes estimates whole-node idle capacity on cluster for flavorName
 // by inspecting public/unreserved pools and live /v1/inventory startable counts.
 func (c *Client) CountSellableNodes(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, flavorName string) (int32, error) {

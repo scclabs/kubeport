@@ -183,3 +183,89 @@ CREATE TABLE IF NOT EXISTS workspace_suspensions (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (workspace, cluster)
 );
+
+CREATE TABLE IF NOT EXISTS ai_models (
+    name TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL DEFAULT '',
+    owner_workspace TEXT NOT NULL DEFAULT '',
+    billing_mode TEXT NOT NULL DEFAULT 'token',
+    routing_strategy TEXT NOT NULL DEFAULT 'weighted',
+    backends_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    input_price_per_1m NUMERIC(18,6) NOT NULL DEFAULT 0,
+    cached_input_price_per_1m NUMERIC(18,6) NOT NULL DEFAULT 0,
+    output_price_per_1m NUMERIC(18,6) NOT NULL DEFAULT 0,
+    reasoning_price_per_1m NUMERIC(18,6) NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    max_context_tokens INTEGER NOT NULL DEFAULT 0,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ai_api_keys (
+    key_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    prefix TEXT NOT NULL DEFAULT '',
+    token_hash TEXT UNIQUE NOT NULL,
+    workspace TEXT NOT NULL,
+    wallet_owner TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    allowed_models_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    rpm_limit BIGINT NOT NULL DEFAULT 0,
+    tpm_limit BIGINT NOT NULL DEFAULT 0,
+    monthly_budget NUMERIC(18,4),
+    expires_at TIMESTAMPTZ,
+    revoked BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_api_keys_ws ON ai_api_keys (workspace, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_token_usage (
+    request_id TEXT PRIMARY KEY,
+    workspace TEXT NOT NULL,
+    wallet_owner TEXT NOT NULL DEFAULT '',
+    key_id TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL,
+    backend_id TEXT NOT NULL DEFAULT '',
+    cluster TEXT NOT NULL DEFAULT '',
+    billing_mode TEXT NOT NULL DEFAULT 'token',
+    endpoint TEXT NOT NULL DEFAULT '',
+    stream BOOLEAN NOT NULL DEFAULT FALSE,
+    prompt_tokens BIGINT NOT NULL DEFAULT 0,
+    cached_input_tokens BIGINT NOT NULL DEFAULT 0,
+    completion_tokens BIGINT NOT NULL DEFAULT 0,
+    reasoning_tokens BIGINT NOT NULL DEFAULT 0,
+    total_tokens BIGINT NOT NULL DEFAULT 0,
+    estimated BOOLEAN NOT NULL DEFAULT FALSE,
+    cost_amount NUMERIC(18,6) NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    status_code INTEGER NOT NULL DEFAULT 200,
+    latency_ms BIGINT NOT NULL DEFAULT 0,
+    ttft_ms BIGINT NOT NULL DEFAULT 0,
+    settlement_batch_id TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_token_usage_ws_created ON ai_token_usage (workspace, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_token_usage_key_created ON ai_token_usage (key_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_token_usage_unsettled ON ai_token_usage (settlement_batch_id, created_at);
+
+CREATE TABLE IF NOT EXISTS ai_token_settlements (
+    batch_id TEXT PRIMARY KEY,
+    workspace TEXT NOT NULL,
+    wallet_owner TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    request_count INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens BIGINT NOT NULL DEFAULT 0,
+    cached_input_tokens BIGINT NOT NULL DEFAULT 0,
+    completion_tokens BIGINT NOT NULL DEFAULT 0,
+    reasoning_tokens BIGINT NOT NULL DEFAULT 0,
+    total_tokens BIGINT NOT NULL DEFAULT 0,
+    amount NUMERIC(18,4) NOT NULL DEFAULT 0,
+    wallet_tx_id TEXT NOT NULL DEFAULT '',
+    settled_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_token_settlements_ws ON ai_token_settlements (workspace, settled_at DESC);

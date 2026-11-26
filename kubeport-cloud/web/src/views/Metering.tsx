@@ -54,6 +54,10 @@ const PRICING_RULE_METRICS = [
   "sandbox-second",
   "registry-gib",
   "object-gib",
+  "ai-input-token-1m",
+  "ai-cached-input-token-1m",
+  "ai-output-token-1m",
+  "ai-reasoning-token-1m",
 ] as const;
 
 function metricDisplayLabel(locale: Locale, metric: string): string {
@@ -73,6 +77,16 @@ function metricDisplayLabel(locale: Locale, metric: string): string {
       return zh ? "镜像仓库空间 (registry-gib)" : "Registry GiB (registry-gib)";
     case "object-gib":
       return zh ? "对象存储空间 (object-gib)" : "Object Storage GiB (object-gib)";
+    case "ai-input-token-1m":
+      return zh ? "AI 输入 Token / 百万 (ai-input-token-1m)" : "AI Input / 1M Tokens (ai-input-token-1m)";
+    case "ai-cached-input-token-1m":
+      return zh
+        ? "AI 缓存命中输入 / 百万 (ai-cached-input-token-1m)"
+        : "AI Cached Input / 1M Tokens (ai-cached-input-token-1m)";
+    case "ai-output-token-1m":
+      return zh ? "AI 输出 Token / 百万 (ai-output-token-1m)" : "AI Output / 1M Tokens (ai-output-token-1m)";
+    case "ai-reasoning-token-1m":
+      return zh ? "AI 推理 Token / 百万 (ai-reasoning-token-1m)" : "AI Reasoning / 1M Tokens (ai-reasoning-token-1m)";
     default:
       return metric;
   }

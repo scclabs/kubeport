@@ -177,6 +177,7 @@ var moreCatalog = map[string]SchemaEntry{
 			"backends":         {Type: "[]object", Note: "weighted or header-matched Service/InferencePool backends"},
 			"mirror":           {Type: "object", Note: "shadow RequestMirror target and fractionPercent"},
 			"trafficPolicy":    {Type: "object", Note: "rateLimit, circuitBreaker, retry, loadBalancer, and SSE timeout policy"},
+			"aiGateway":        {Type: "object", Note: "optional Envoy AI Gateway model routing and token rate-limiting (AIGatewayRoute)"},
 			"disabled":         {Type: "boolean"},
 		},
 		Example: map[string]any{

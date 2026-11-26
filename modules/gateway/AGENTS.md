@@ -23,7 +23,7 @@ modules/gateway/
 
 ## Dependencies
 
-apis/gateway, apis/workspace (read only: `Workspace.spec.network` and `Workspace.spec.quota.maxDedicatedGateways`), apis/devbox, apis/infer (read/watch `InferService` canary/GAIE status only); Kubernetes `networking.k8s.io/v1/NetworkPolicy`; Kubernetes Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; optional `cilium.io/v2/CiliumNetworkPolicy`; optional Envoy Gateway `gateway.envoyproxy.io/v1alpha1/{SecurityPolicy,ClientTrafficPolicy,BackendTrafficPolicy}`; optional GAIE `InferencePool` (`inference.networking.k8s.io/v1` | `inference.networking.x-k8s.io/v1alpha2`) (all detected via `RESTMapper`)
+apis/gateway, apis/workspace (read only: `Workspace.spec.network` and `Workspace.spec.quota.maxDedicatedGateways`), apis/devbox, apis/infer (read/watch `InferService` canary/GAIE status only); Kubernetes `networking.k8s.io/v1/NetworkPolicy`; Kubernetes Gateway API `gateway.networking.k8s.io/v1/{Gateway,HTTPRoute}`; optional `cilium.io/v2/CiliumNetworkPolicy`; optional Envoy Gateway `gateway.envoyproxy.io/v1alpha1/{SecurityPolicy,ClientTrafficPolicy,BackendTrafficPolicy}`; optional Envoy AI Gateway `aigateway.envoyproxy.io/v1alpha1/{AIGatewayRoute,AIServiceBackend}`; optional GAIE `InferencePool` (`inference.networking.k8s.io/v1` | `inference.networking.x-k8s.io/v1alpha2`) (all detected via `RESTMapper`)
 
 ## Contract
 

@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/aigateway"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/api"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/auth"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/clusterclient"
@@ -125,11 +126,15 @@ func main() {
 		log.Info("registered bootstrap cluster", "cluster", *bootstrapCluster, "apiUrl", *bootstrapAPIURL)
 	}
 
+	gw := aigateway.New(st)
+	go gw.Start(ctx)
+
 	client := clusterclient.New(signer)
 	rec := &reconciler.Reconciler{
-		Store:  st,
-		Client: client,
-		Log:    log,
+		Store:           st,
+		Client:          client,
+		Log:             log,
+		OnWalletSettled: gw.InvalidateWalletCache,
 	}
 	go rec.Start(ctx, *reconcileInterval)
 
@@ -139,6 +144,7 @@ func main() {
 		Signer:         signer,
 		Client:         client,
 		Market:         pricing.NewMarketClient(*pricingFeedURL),
+		AIGateway:      gw,
 		DefaultCluster: *defaultCluster,
 		Version:        *version,
 	}
@@ -167,6 +173,9 @@ func main() {
 		log.Error("http server stopped", "err", err)
 		os.Exit(1)
 	}
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = gw.Flush(flushCtx)
+	flushCancel()
 }
 
 func envOr(k, fallback string) string {

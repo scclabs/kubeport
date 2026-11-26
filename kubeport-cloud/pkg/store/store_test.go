@@ -80,3 +80,101 @@ func TestMemoryStoreTransactionalWalletOrderAndMetering(t *testing.T) {
 		t.Fatalf("wallet after metering = %s, want 728.00", w.Balance)
 	}
 }
+
+func TestMemoryStoreAITokenUsageAccumulationAndSettlement(t *testing.T) {
+	ctx := t.Context()
+	st := NewMemoryStore()
+	if _, _, _, err := st.ApplyWalletEntry(ctx, ApplyWalletInput{
+		Workspace: "team-a", Currency: "CNY", Type: "credit", Amount: "10.00", EntryID: "topup-ai-main", Operator: "admin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.TransferWallet(ctx, "team-a", "alice", "2.00", "xfer-alice", "lead", "subbudget"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	// Record 4 micro-cost requests ($0.001 each = 0.004 < 0.01 threshold) + idempotent replay.
+	var micro []AITokenUsageRecord
+	for i := range 4 {
+		micro = append(micro, AITokenUsageRecord{
+			RequestID:   "req-micro-" + string(rune('a'+i)),
+			Workspace:   "team-a",
+			WalletOwner: "alice",
+			KeyID:       "k-alice",
+			Model:       "qwen-72b",
+			BillingMode: AIBillingModeToken,
+			TotalTokens: 1000,
+			CostAmount:  "0.001000",
+			Currency:    "CNY",
+			CreatedAt:   now,
+		})
+	}
+	ins, err := st.RecordAITokenUsageBatch(ctx, micro)
+	if err != nil || ins != 4 {
+		t.Fatalf("first insert = %d, err=%v", ins, err)
+	}
+	// Replay must insert 0 duplicates.
+	dupIns, err := st.RecordAITokenUsageBatch(ctx, micro)
+	if err != nil || dupIns != 0 {
+		t.Fatalf("duplicate batch insert = %d, err=%v", dupIns, err)
+	}
+
+	// Non-forced settlement skips sub-cent accumulation (0.004000 rounds to 0.00).
+	settled, err := st.SettlePendingTokenUsage(ctx, false, now)
+	if err != nil || len(settled) != 0 {
+		t.Fatalf("expected sub-cent defer, got settled=%+v err=%v", settled, err)
+	}
+
+	// Add 6 more micro-requests -> total 0.010000 -> settles 0.01 against alice's sub-wallet.
+	var more []AITokenUsageRecord
+	for i := range 6 {
+		more = append(more, AITokenUsageRecord{
+			RequestID:   "req-micro2-" + string(rune('a'+i)),
+			Workspace:   "team-a",
+			WalletOwner: "alice",
+			KeyID:       "k-alice",
+			Model:       "qwen-72b",
+			BillingMode: AIBillingModeToken,
+			TotalTokens: 1000,
+			CostAmount:  "0.001000",
+			Currency:    "CNY",
+			CreatedAt:   now.Add(time.Second),
+		})
+	}
+	if _, err := st.RecordAITokenUsageBatch(ctx, more); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also add a dedicated zero-cost usage row -> settles as free without wallet debit.
+	if _, err := st.RecordAITokenUsageBatch(ctx, []AITokenUsageRecord{{
+		RequestID:   "req-dedicated-1",
+		Workspace:   "team-a",
+		KeyID:       "k-team",
+		Model:       "qwen-dedicated",
+		BillingMode: AIBillingModeDedicated,
+		TotalTokens: 5000,
+		CostAmount:  "0.000000",
+		Currency:    "CNY",
+		CreatedAt:   now,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	settled, err = st.SettlePendingTokenUsage(ctx, false, now.Add(2*time.Second))
+	if err != nil || len(settled) != 2 {
+		t.Fatalf("expected 2 settlements (dedicated + alice paid), got %+v err=%v", settled, err)
+	}
+	aliceW, _ := st.GetWallet(ctx, "team-a", "alice")
+	if aliceW.Balance != "1.99" {
+		t.Fatalf("alice sub-wallet after 10*0.001 settlement = %s, want 1.99", aliceW.Balance)
+	}
+	mainW, _ := st.GetWallet(ctx, "team-a", "")
+	if mainW.Balance != "8.00" {
+		t.Fatalf("main wallet must stay 8.00, got %s", mainW.Balance)
+	}
+	spend, err := st.SumAIKeySpendSince(ctx, "k-alice", now.Add(-time.Minute))
+	if err != nil || spend != "0.010000" {
+		t.Fatalf("SumAIKeySpendSince = %q, err=%v", spend, err)
+	}
+}

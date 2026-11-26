@@ -247,4 +247,22 @@ type Store interface {
 	UpsertWorkspaceSuspension(ctx context.Context, s WorkspaceSuspension) error
 	MarkSuspensionSynced(ctx context.Context, workspace, cluster string, suspended bool) error
 	MarkSuspensionError(ctx context.Context, workspace, cluster, errMsg string) error
+
+	// AI Gateway models, keys, token metering, and async settlements.
+	UpsertAIModel(ctx context.Context, m AIModelRecord) (*AIModelRecord, error)
+	GetAIModel(ctx context.Context, name string) (*AIModelRecord, error)
+	ListAIModels(ctx context.Context, ownerWorkspace string, enabledOnly bool) ([]AIModelRecord, error)
+	DeleteAIModel(ctx context.Context, name string) error
+
+	CreateAIAPIKey(ctx context.Context, k AIAPIKeyRecord) error
+	LookupAIAPIKeyByHash(ctx context.Context, tokenHash string) (*AIAPIKeyRecord, error)
+	GetAIAPIKey(ctx context.Context, workspace, keyID string) (*AIAPIKeyRecord, error)
+	ListAIAPIKeys(ctx context.Context, workspace string) ([]AIAPIKeyRecord, error)
+	RevokeAIAPIKey(ctx context.Context, workspace, keyID string) error
+
+	RecordAITokenUsageBatch(ctx context.Context, recs []AITokenUsageRecord) (int, error)
+	ListAITokenUsage(ctx context.Context, filter AITokenUsageFilter) ([]AITokenUsageRecord, error)
+	SumAIKeySpendSince(ctx context.Context, keyID string, since time.Time) (string, error)
+	SettlePendingTokenUsage(ctx context.Context, force bool, now time.Time) ([]AITokenSettlement, error)
+	ListAITokenSettlements(ctx context.Context, workspace string, limit int) ([]AITokenSettlement, error)
 }

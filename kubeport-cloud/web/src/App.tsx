@@ -59,6 +59,7 @@ import { UsersView } from "./views/Users";
 import { WorkspaceView } from "./views/Workspace";
 import { LoginPanel, SettingsView } from "./views/Settings";
 import { MeteringView, PricingView } from "./views/Metering";
+import { AIGatewayView } from "./views/AIGateway";
 import {
   RESOURCE_TAB_GROUPS,
   getPath,
@@ -606,6 +607,8 @@ export function App({ route }: { route: Route }) {
         return <MeteringView {...props} />;
       case "pricing":
         return <PricingView {...props} />;
+      case "aigateway":
+        return <AIGatewayView {...props} />;
       case "settings":
         return <SettingsView {...props} />;
       default:
@@ -1078,6 +1081,13 @@ function Sidebar({
                 collapsed={collapsed}
               />
             ) : null}
+            <SidebarLink
+              id="aigateway"
+              label={t("nav.aigateway")}
+              hrefUrl={href({ view: "aigateway", workspace: scopedWs })}
+              active={route.view === "aigateway"}
+              collapsed={collapsed}
+            />
             <SidebarLink
               id="metering"
               label={t("nav.metering")}

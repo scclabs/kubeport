@@ -48,3 +48,7 @@ make fmt vet test-go   # Go module formatting, vetting, and unit/E2E API tests
 make test-web          # TypeScript check (`tsc --noEmit`) + `bun test` in web/
 make build             # Builds web/dist and bin/kp-cloud
 ```
+
+## AI Gateway & Token Billing
+
+See [`docs/ai-gateway.md`](docs/ai-gateway.md) for the embedded OpenAI-compatible `/ai/v1/*` data plane, `kp_ai_*` API keys, exact rational Token rating, and async wallet settlement. Commercial Token records and per-request billing always stay in `kubeport-cloud` (PostgreSQL), never in Kubernetes `UsageRecord` CRDs (`modules/metering`).

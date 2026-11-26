@@ -388,6 +388,7 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 			if in.Body.Owner == "" {
 				s.syncWorkspaceWalletSuspension(ctx, in.Workspace, w)
 			}
+			s.aiGateway().InvalidateWalletCache(in.Workspace, strings.TrimSpace(in.Body.Owner))
 			out := &walletMutationOutput{}
 			out.Body.Wallet = *w
 			out.Body.Transaction = tx
@@ -412,6 +413,8 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapStoreError(err)
 		}
+		s.aiGateway().InvalidateWalletCache(in.Workspace, "")
+		s.aiGateway().InvalidateWalletCache(in.Workspace, strings.TrimSpace(in.Body.ToOwner))
 		out := &walletTransferOutput{}
 		out.Body.From = *from
 		out.Body.To = *to

@@ -33,24 +33,29 @@ import (
 // MemoryStore is a mutex-serialized transactional Store used for zero-DB dev runs
 // and deterministic unit/integration tests.
 type MemoryStore struct {
-	mu          sync.Mutex
-	clusters    map[string]ClusterRecord
-	users       map[string]auth.User
-	keys        map[string]auth.APIKey // keyed by TokenHash
-	keysByID    map[string]string      // keyID -> TokenHash
-	wallets     map[string]WalletRecord
-	txns        []WalletTransaction
-	txByEntry   map[string]WalletTransaction
-	rules       map[string]pricing.Rule
-	orders      map[string]order.Record
-	outbox      []OutboxEvent
-	outboxKeys  map[string]struct{}
-	nextOutbox  int64
-	cursors     map[string]MeteringCursor
-	usage       map[string]RawUsageRecord // cluster + "\x00" + recordID
-	charges     map[string]BillingCharge  // chargeKey
-	suspensions map[string]WorkspaceSuspension
-	nextSeq     int64
+	mu            sync.Mutex
+	clusters      map[string]ClusterRecord
+	users         map[string]auth.User
+	keys          map[string]auth.APIKey // keyed by TokenHash
+	keysByID      map[string]string      // keyID -> TokenHash
+	wallets       map[string]WalletRecord
+	txns          []WalletTransaction
+	txByEntry     map[string]WalletTransaction
+	rules         map[string]pricing.Rule
+	orders        map[string]order.Record
+	outbox        []OutboxEvent
+	outboxKeys    map[string]struct{}
+	nextOutbox    int64
+	cursors       map[string]MeteringCursor
+	usage         map[string]RawUsageRecord // cluster + "\x00" + recordID
+	charges       map[string]BillingCharge  // chargeKey
+	suspensions   map[string]WorkspaceSuspension
+	aiModels      map[string]AIModelRecord
+	aiKeys        map[string]AIAPIKeyRecord // keyed by TokenHash
+	aiKeysByID    map[string]string         // keyID -> TokenHash
+	aiUsage       map[string]AITokenUsageRecord
+	aiSettlements []AITokenSettlement
+	nextSeq       int64
 }
 
 // NewMemoryStore initializes an empty transactional in-memory Store.
@@ -70,6 +75,10 @@ func NewMemoryStore() *MemoryStore {
 		usage:       map[string]RawUsageRecord{},
 		charges:     map[string]BillingCharge{},
 		suspensions: map[string]WorkspaceSuspension{},
+		aiModels:    map[string]AIModelRecord{},
+		aiKeys:      map[string]AIAPIKeyRecord{},
+		aiKeysByID:  map[string]string{},
+		aiUsage:     map[string]AITokenUsageRecord{},
 		nextSeq:     1,
 	}
 }

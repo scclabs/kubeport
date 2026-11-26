@@ -84,3 +84,4 @@ make vet test build
 - [Huma OpenAPI 接口与故障自愈/计费一致性模型 (`docs/api-and-reconciliation.md`)](./docs/api-and-reconciliation.md)
 - [子项目研发约束 (`AGENTS.md`)](./AGENTS.md)
 - [并行智算云产品 PRD (`docs/product/paratera-ai-cloud-prd.md`)](./docs/product/paratera-ai-cloud-prd.md)
+- [AI Gateway 与按 Token 计费结算设计 (`docs/ai-gateway.md`)](docs/ai-gateway.md)

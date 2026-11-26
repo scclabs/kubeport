@@ -128,6 +128,7 @@ const MESSAGES = {
   "nav.overviewShort": { zh: "总览", en: "Overview" },
   "nav.productTitle": { zh: "机器学习平台", en: "ML Platform" },
   "nav.users": { zh: "用户管理", en: "Users" },
+  "nav.clusters": { zh: "集群管理", en: "Clusters" },
   "nav.workspaces": { zh: "工作空间", en: "Workspaces" },
   "nav.resourcepools": { zh: "资源组", en: "Resource Groups" },
   "nav.pricing": { zh: "实例规格与定价", en: "Instance Specs & Pricing" },

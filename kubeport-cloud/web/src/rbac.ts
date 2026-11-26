@@ -27,6 +27,8 @@ export interface RoleCapabilities {
   canManageWorkspaces: boolean;
   /** Platform Admin: manage user accounts, roles, and workspace assignments. */
   canManageUsers: boolean;
+  /** Platform Admin: register, configure, enable/disable, and delete managed clusters. */
+  canManageClusters: boolean;
   /** Platform Admin: configure per-spec pricing rules for usage statistics. */
   canManagePricing: boolean;
   /**
@@ -60,6 +62,7 @@ export function getRoleCapabilities(whoami?: Whoami): RoleCapabilities {
     isRegularUser: role === "user",
     canManageWorkspaces: isPlatformAdmin,
     canManageUsers: isPlatformAdmin,
+    canManageClusters: isPlatformAdmin,
     canManagePricing: isPlatformAdmin,
     canFundWallets: isPlatformAdmin,
     canManageClusterInfra: isPlatformAdmin,

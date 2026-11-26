@@ -18,6 +18,7 @@ import {
   describe,
   execSandbox,
   fetchFull,
+  listFleetResourcePools,
   listFull,
   listPoolOrders,
   listSpecPrices,
@@ -30,6 +31,7 @@ import {
   type PoolOrderRequest,
   type ProjectedObject,
   type ResourcePoolOrder,
+  type SpecPrice,
 } from "../api";
 import { href, navigate } from "../router";
 import { useAsync } from "../useAsync";
@@ -100,30 +102,59 @@ export function ResourceView({ route, fleet, workspace }: ViewProps) {
       key={def.id}
       def={def}
       inspectName={route.inspect}
+      routeCluster={route.cluster}
+      routeAction={route.action}
       workspace={workspace}
       fleet={fleet}
     />
   );
 }
 
+interface PoolClusterMeta {
+  cluster: string;
+  region?: string;
+  displayName?: string;
+}
+
 function ResourceManager({
   def,
   inspectName,
+  routeCluster,
+  routeAction,
   workspace,
   fleet,
 }: {
   def: ResourceDef;
   inspectName?: string;
+  routeCluster?: string;
+  routeAction?: string;
   workspace: string;
   fleet: Fleet;
 }) {
   const { t, tRes, locale } = useI18n();
+  const zh = locale === "zh";
+  const isPoolView = def.id === "resourcepools";
   const canMutate = canMutateResource(def, fleet.capabilities, workspace, fleet.whoami?.workspaceRoles);
   const needsWorkspace = def.namespaced && !workspace && !fleet.capabilities.canViewAllScopes;
   const scope = def.namespaced ? workspace || undefined : undefined;
+
+  const [poolClusterFilter, setPoolClusterFilter] = useState<string>(() =>
+    isPoolView ? (routeCluster ?? "") : "",
+  );
+
   const full = useAsync(
-    () => (needsWorkspace ? Promise.resolve([]) : listFull(def.id, scope)),
-    [def.id, scope, needsWorkspace],
+    () => (needsWorkspace || isPoolView ? Promise.resolve([]) : listFull(def.id, scope)),
+    [def.id, scope, needsWorkspace, isPoolView],
+  );
+  const fleetPools = useAsync(
+    () =>
+      isPoolView
+        ? listFleetResourcePools({
+            cluster: poolClusterFilter || undefined,
+            workspace: scope,
+          })
+        : Promise.resolve(null),
+    [isPoolView, poolClusterFilter, scope],
   );
   const registries = useAsync(
     () => (def.id === "imagebuilds" ? listFull("imageregistries") : Promise.resolve([])),
@@ -131,28 +162,31 @@ function ResourceManager({
   );
   const poolOrders = useAsync(
     () =>
-      def.id === "resourcepools" && workspace
+      isPoolView && workspace
         ? listPoolOrders(workspace).catch(() => ({ items: [] as ResourcePoolOrder[], total: 0 }))
         : Promise.resolve({ items: [] as ResourcePoolOrder[], total: 0 }),
-    [def.id, workspace],
+    [isPoolView, workspace],
   );
   const flavors = useAsync(
-    () => (def.id === "resourcepools" ? listFull("instancetypes").catch(() => []) : Promise.resolve([])),
-    [def.id],
+    () => (isPoolView ? listFull("instancetypes").catch(() => []) : Promise.resolve([])),
+    [isPoolView],
   );
   const specPrices = useAsync(
     () =>
-      def.id === "resourcepools"
-        ? listSpecPrices().catch(() => ({ items: [], total: 0 }))
-        : Promise.resolve({ items: [], total: 0 }),
-    [def.id],
+      isPoolView
+        ? listSpecPrices().catch(() => ({ items: [] as SpecPrice[], total: 0 }))
+        : Promise.resolve({ items: [] as SpecPrice[], total: 0 }),
+    [isPoolView],
   );
 
   const [purchaseOpen, setPurchaseOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(
+    () => isPoolView && routeAction === "create" && canMutate,
+  );
   const [inspecting, setInspecting] = useState<{
     object: Record<string, unknown>;
     tab: "overview" | "edit" | "logs";
+    cluster?: string;
   } | null>(null);
   const [debugging, setDebugging] = useState<{ name: string; ns: string } | null>(null);
   const [filter, setFilter] = useState("");
@@ -163,15 +197,29 @@ function ResourceManager({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
+  useEffect(() => {
+    if (isPoolView && routeCluster !== undefined) {
+      setPoolClusterFilter(routeCluster);
+    }
+  }, [isPoolView, routeCluster]);
+
+  useEffect(() => {
+    if (isPoolView && routeAction === "create" && canMutate) {
+      setCreating(true);
+    }
+  }, [isPoolView, routeAction, canMutate]);
+
   const changed = () => {
-    full.reload();
+    if (isPoolView) {
+      fleetPools.reload();
+      poolOrders.reload();
+    } else {
+      full.reload();
+    }
     if (def.id === "imagebuilds") {
       registries.reload();
     }
-    if (def.id === "resourcepools") {
-      poolOrders.reload();
-    }
-    if (def.id === "workspaces" || def.id === "resourcepools") {
+    if (def.id === "workspaces" || isPoolView) {
       fleet.reload();
     }
   };
@@ -179,10 +227,11 @@ function ResourceManager({
   useEffect(() => {
     if (!inspectName || needsWorkspace) return;
     let live = true;
-    void fetchFull(def.id, inspectName, def.namespaced ? workspace || undefined : undefined)
+    const cl = isPoolView ? routeCluster || undefined : undefined;
+    void fetchFull(def.id, inspectName, def.namespaced ? workspace || undefined : undefined, cl)
       .then((object) => {
         if (live) {
-          setInspecting({ object, tab: "overview" });
+          setInspecting({ object, tab: "overview", cluster: cl });
         }
       })
       .catch(() => {
@@ -191,10 +240,33 @@ function ResourceManager({
     return () => {
       live = false;
     };
-  }, [def.id, def.namespaced, inspectName, workspace, needsWorkspace]);
+  }, [def.id, def.namespaced, inspectName, workspace, needsWorkspace, isPoolView, routeCluster]);
 
   const peers = def.id === "imagebuilds" ? peersOf(registries.data) : [];
-  const allItems = full.data ?? [];
+
+  const poolClusterLookup = useMemo(() => {
+    const m = new WeakMap<Record<string, unknown>, PoolClusterMeta>();
+    for (const item of fleetPools.data?.items ?? []) {
+      m.set(item.object, {
+        cluster: item.cluster,
+        region: item.region,
+        displayName: item.clusterDisplayName,
+      });
+    }
+    return m;
+  }, [fleetPools.data]);
+
+  const allItems = useMemo(
+    () =>
+      isPoolView
+        ? (fleetPools.data?.items ?? []).map((it) => it.object)
+        : (full.data ?? []),
+    [isPoolView, fleetPools.data, full.data],
+  );
+  const listPending = isPoolView ? fleetPools.pending && !fleetPools.data : full.pending && !full.data;
+  const listRefreshing = isPoolView ? fleetPools.pending : full.pending;
+  const listError = isPoolView ? fleetPools.error : full.error;
+  const fleetErrors = isPoolView ? fleetPools.data?.errors : undefined;
 
   const phaseCounts = useMemo(() => {
     let active = 0;
@@ -220,10 +292,13 @@ function ResourceManager({
       }
       const m = metaOf(item);
       const p = phaseOf(item);
+      const cm = poolClusterLookup.get(item);
       if (
         m.name.toLowerCase().includes(q) ||
         (m.namespace ?? "").toLowerCase().includes(q) ||
-        p.toLowerCase().includes(q)
+        p.toLowerCase().includes(q) ||
+        (cm?.cluster ?? "").toLowerCase().includes(q) ||
+        (cm?.region ?? "").toLowerCase().includes(q)
       ) {
         return true;
       }
@@ -234,6 +309,11 @@ function ResourceManager({
     return [...filtered].sort((a, b) => {
       const ma = metaOf(a);
       const mb = metaOf(b);
+      if (sortCol === "cluster") {
+        const ca = poolClusterLookup.get(a)?.cluster ?? "";
+        const cb = poolClusterLookup.get(b)?.cluster ?? "";
+        return ca.localeCompare(cb) * dir;
+      }
       if (sortCol === "name") {
         return ma.name.localeCompare(mb.name) * dir;
       }
@@ -254,12 +334,12 @@ function ResourceManager({
       }
       return 0;
     });
-  }, [allItems, filter, phaseFilter, sortCol, sortDir, def.columns]);
+  }, [allItems, filter, phaseFilter, sortCol, sortDir, def.columns, poolClusterLookup]);
 
   // Reset to page 1 when search or status filter changes
   useEffect(() => {
     setPage(1);
-  }, [filter, phaseFilter]);
+  }, [filter, phaseFilter, poolClusterFilter]);
 
   const pagedItems = useMemo(() => {
     const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -267,11 +347,17 @@ function ResourceManager({
     return items.slice((safe - 1) * pageSize, safe * pageSize);
   }, [items, page, pageSize]);
 
-  const scopeLabel = def.namespaced
-    ? workspace
-      ? t("cluster.scopeWs", { ws: workspace })
-      : t("cluster.scopeAll")
-    : t("cluster.scopeCluster");
+  const scopeLabel = isPoolView
+    ? poolClusterFilter
+      ? `${zh ? "集群" : "Cluster"}: ${poolClusterFilter}`
+      : zh
+        ? `多集群汇总 (${fleet.clusters?.length ?? 1})`
+        : `All Clusters (${fleet.clusters?.length ?? 1})`
+    : def.namespaced
+      ? workspace
+        ? t("cluster.scopeWs", { ws: workspace })
+        : t("cluster.scopeAll")
+      : t("cluster.scopeCluster");
 
   const resTitle = tRes(def.id, def.label);
   const tabGroup = findTabGroupForResource(def.id);
@@ -300,7 +386,8 @@ function ResourceManager({
         ev.preventDefault();
         const keys = pagedItems.map((o) => {
           const m = metaOf(o);
-          return `${m.namespace ?? ""}/${m.name}`;
+          const cm = poolClusterLookup.get(o)?.cluster ?? "";
+          return `${cm}/${m.namespace ?? ""}/${m.name}`;
         });
         const curIdx = keys.indexOf(selectedKey);
         const nextIdx =
@@ -315,17 +402,22 @@ function ResourceManager({
       } else if (ev.key === "Enter" && selectedKey) {
         const picked = pagedItems.find((o) => {
           const m = metaOf(o);
-          return `${m.namespace ?? ""}/${m.name}` === selectedKey;
+          const cm = poolClusterLookup.get(o)?.cluster ?? "";
+          return `${cm}/${m.namespace ?? ""}/${m.name}` === selectedKey;
         });
         if (picked) {
           ev.preventDefault();
-          setInspecting({ object: picked, tab: "overview" });
+          setInspecting({
+            object: picked,
+            tab: "overview",
+            cluster: poolClusterLookup.get(picked)?.cluster,
+          });
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [creating, inspecting, debugging, pagedItems, selectedKey]);
+  }, [creating, inspecting, debugging, pagedItems, selectedKey, poolClusterLookup]);
 
   const toggleSort = (colId: string) => {
     if (sortCol === colId) {
@@ -337,7 +429,7 @@ function ResourceManager({
   };
 
   const hasInsetPanel =
-    (def.id === "resourcepools" && (full.data?.length ?? 0) > 0) ||
+    (isPoolView && allItems.length > 0) ||
     (def.id === "sandboxpools" && (full.data?.length ?? 0) > 0) ||
     (def.id === "rljobs" && (full.data?.length ?? 0) > 0) ||
     (def.id === "benchmarksuites" && (full.data?.length ?? 0) > 0) ||
@@ -346,7 +438,22 @@ function ResourceManager({
 
   const cliListCmd = `kpctl get ${def.id}${def.namespaced && workspace ? ` -w ${workspace}` : ""}`;
 
-  const handleCreated = (created?: (ProjectedObject & Record<string, unknown>) | { name?: string }) => {
+  const closeCreate = () => {
+    setCreating(false);
+    if (routeAction) {
+      navigate({
+        view: "resource",
+        tab: def.id,
+        workspace: workspace || undefined,
+        ...(poolClusterFilter ? { cluster: poolClusterFilter } : {}),
+      });
+    }
+  };
+
+  const handleCreated = (
+    created?: (ProjectedObject & Record<string, unknown>) | { name?: string },
+    targetCluster?: string,
+  ) => {
     changed();
     // Select the object the server named and open its detail view, the
     // way the MLP console does after a create. createKind returns the full
@@ -355,9 +462,16 @@ function ResourceManager({
     const createdName = (obj ? metaOf(obj).name : "") || created?.name;
     const createdNs = (obj ? metaOf(obj).namespace : "") || (def.namespaced ? workspace : undefined);
     if (createdName) {
-      setSelectedKey(`${createdNs ?? ""}/${createdName}`);
-      void fetchFull(def.id, createdName, def.namespaced ? createdNs || workspace : undefined)
-        .then((object) => setInspecting({ object, tab: "overview" }))
+      setSelectedKey(`${targetCluster ?? ""}/${createdNs ?? ""}/${createdName}`);
+      void fetchFull(
+        def.id,
+        createdName,
+        def.namespaced ? createdNs || workspace : undefined,
+        targetCluster,
+      )
+        .then((object) =>
+          setInspecting({ object, tab: "overview", cluster: targetCluster }),
+        )
         .catch(() => {
           // The list refresh above already shows the new row; a failed
           // read must not block the successful create.
@@ -365,11 +479,12 @@ function ResourceManager({
     }
   };
 
-  if (creating && canMutate && def.id === "resourcepools") {
+  if (creating && canMutate && isPoolView) {
     return (
       <ResourcePoolCreatePage
         fleet={fleet}
-        onCancel={() => setCreating(false)}
+        initialCluster={poolClusterFilter || routeCluster || fleet.activeCluster}
+        onCancel={closeCreate}
         onCreated={handleCreated}
       />
     );
@@ -381,7 +496,7 @@ function ResourceManager({
         def={def}
         workspace={workspace}
         fleet={fleet}
-        onCancel={() => setCreating(false)}
+        onCancel={closeCreate}
         onCreated={handleCreated}
       />
     );
@@ -393,7 +508,7 @@ function ResourceManager({
         def={def}
         workspace={workspace}
         workspaces={fleet.workspaces}
-        onCancel={() => setCreating(false)}
+        onCancel={closeCreate}
         onCreated={handleCreated}
       />
     );
@@ -416,11 +531,17 @@ function ResourceManager({
           object={inspecting.object}
           initialTab={inspecting.tab}
           workspace={workspace}
+          cluster={inspecting.cluster}
           readOnly={!inspectCanMutate}
           onBack={() => {
             setInspecting(null);
             if (inspectName) {
-              navigate({ view: "resource", tab: def.id, workspace: workspace || undefined });
+              navigate({
+                view: "resource",
+                tab: def.id,
+                workspace: workspace || undefined,
+                ...(poolClusterFilter ? { cluster: poolClusterFilter } : {}),
+              });
             }
           }}
           onChanged={changed}
@@ -474,155 +595,212 @@ function ResourceManager({
         />
       ) : null}
 
-      <div className="ve-page-body">
-        {needsWorkspace ? (
-          <Empty
-            title={t("cluster.wsRequiredTitle")}
-            tips={[t("cluster.wsRequiredBody")]}
-          />
-        ) : (
-          <>
-            {hasInsetPanel ? (
-              <div className="ve-inset-block">
-                {def.id === "resourcepools" ? <ResourcePoolPanel full={full.data} /> : null}
-                {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
-                {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
-                {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
-                {def.id === "networkaccesspolicies" ? (
-                  <NetworkAccessPanel full={full.data} workspace={workspace} />
-                ) : null}
-                {def.id === "imagebuilds" && canMutate ? (
-                  <Builds
-                    workspace={workspace}
-                    registries={registries.data}
-                    list={
-                      full.data
-                        ? {
-                            total: full.data.length,
-                            items: full.data.map((o) => ({
-                              kind: "ImageBuild",
-                              name: metaOf(o).name,
-                              namespace: metaOf(o).namespace,
-                              phase: phaseOf(o),
-                              createdAt: metaOf(o).creationTimestamp,
-                            })),
-                          }
-                        : undefined
-                    }
-                    onChanged={changed}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-
-            <ActionFilterBar
-              left={
-                <>
-                  {canMutate ? (
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={() => setCreating(true)}
-                    >
-                      <PlusIcon />
-                      <span>
-                        {t("cluster.newResource", { label: resTitle, kind: def.kind })}
-                      </span>
-                    </button>
-                  ) : (
-                    <Pill label={t("common.readOnly")} />
-                  )}
-                  {def.id === "resourcepools" && workspace ? (
-                    <button
-                      type="button"
-                      className={canMutate ? "btn outline-primary" : "btn primary"}
-                      onClick={() => setPurchaseOpen(true)}
-                    >
-                      <PlusIcon />
-                      <span>{locale === "zh" ? "购买独占资源组" : "Purchase Resource Group"}</span>
-                    </button>
-                  ) : null}
-                  <InlineFilterTabs<PhaseFilter>
-                    value={phaseFilter}
-                    onChange={setPhaseFilter}
-                    ariaLabel={t("common.status")}
-                    options={[
-                      { id: "all", label: t("common.all") },
-                      { id: "active", label: t("common.active"), count: phaseCounts.active },
-                      { id: "pending", label: t("common.pending"), count: phaseCounts.pending },
-                      { id: "failed", label: t("common.failed"), count: phaseCounts.failed },
-                    ]}
-                  />
-                </>
-              }
-              right={
-                <CompositeSearch
-                  value={filter}
-                  onChange={setFilter}
-                  placeholder={t("cluster.searchPlaceholder", { label: resTitle })}
-                  ariaLabel={t("cluster.searchPlaceholder", { label: resTitle })}
+        <div className="ve-page-body">
+          {needsWorkspace ? (
+            <Empty
+              title={t("cluster.wsRequiredTitle")}
+              tips={[t("cluster.wsRequiredBody")]}
+            />
+          ) : (
+            <>
+              {fleetErrors && Object.keys(fleetErrors).length > 0 ? (
+                <Notice
+                  kind="warning"
+                  message={
+                    zh
+                      ? `部分集群暂不可达：${Object.keys(fleetErrors).join(", ")}`
+                      : `Some clusters failed to respond: ${Object.keys(fleetErrors).join(", ")}`
+                  }
+                  hint={Object.entries(fleetErrors)
+                    .map(([k, v]) => `${k}: ${v}`)
+                    .join(" · ")}
                 />
-              }
-              onRefresh={() => full.reload()}
-              refreshing={full.pending}
-            />
+              ) : null}
 
-            <ResourceTable
-              def={def}
-              workspace={workspace}
-              canMutate={canMutate}
-              capabilities={fleet.capabilities}
-              workspaceRoles={fleet.whoami?.workspaceRoles}
-              pending={full.pending && !full.data}
-              error={full.error}
-              items={pagedItems}
-              filteredTotal={items.length}
-              totalCount={allItems.length}
-              page={page}
-              pageSize={pageSize}
-              onPageChange={setPage}
-              onPageSizeChange={setPageSize}
-              peers={peers}
-              selectedKey={selectedKey}
-              sortCol={sortCol}
-              sortDir={sortDir}
-              onSort={toggleSort}
-              onSelect={setSelectedKey}
-              onInspect={(object, tab) => setInspecting({ object, tab })}
-              onDebug={(name, ns) => setDebugging({ name, ns })}
-              onChanged={changed}
-              onCreate={() => setCreating(true)}
-              onClearFilters={() => {
-                setFilter("");
-                setPhaseFilter("all");
-              }}
-            />
+              {hasInsetPanel ? (
+                <div className="ve-inset-block">
+                  {isPoolView ? (
+                    <ResourcePoolPanel
+                      full={allItems}
+                      clusterMetaOf={(o) => poolClusterLookup.get(o)}
+                    />
+                  ) : null}
+                  {def.id === "sandboxpools" ? <PoolPanel full={full.data} /> : null}
+                  {def.id === "rljobs" ? <RoleTopology full={full.data} /> : null}
+                  {def.id === "benchmarksuites" ? <LadderPanel full={full.data} /> : null}
+                  {def.id === "networkaccesspolicies" ? (
+                    <NetworkAccessPanel full={full.data} workspace={workspace} />
+                  ) : null}
+                  {def.id === "imagebuilds" && canMutate ? (
+                    <Builds
+                      workspace={workspace}
+                      registries={registries.data}
+                      list={
+                        full.data
+                          ? {
+                              total: full.data.length,
+                              items: full.data.map((o) => ({
+                                kind: "ImageBuild",
+                                name: metaOf(o).name,
+                                namespace: metaOf(o).namespace,
+                                phase: phaseOf(o),
+                                createdAt: metaOf(o).creationTimestamp,
+                              })),
+                            }
+                          : undefined
+                      }
+                      onChanged={changed}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
 
-            {def.id === "resourcepools" && workspace ? (
-              <ResourcePoolOrdersSection
-                workspace={workspace}
-                orders={poolOrders.data?.items ?? []}
-                pending={poolOrders.pending}
-                onChanged={changed}
+              <ActionFilterBar
+                left={
+                  <>
+                    {canMutate ? (
+                      <button
+                        type="button"
+                        className="btn primary"
+                        onClick={() => setCreating(true)}
+                      >
+                        <PlusIcon />
+                        <span>
+                          {t("cluster.newResource", { label: resTitle, kind: def.kind })}
+                        </span>
+                      </button>
+                    ) : (
+                      <Pill label={t("common.readOnly")} />
+                    )}
+                    {isPoolView && workspace ? (
+                      <button
+                        type="button"
+                        className={canMutate ? "btn outline-primary" : "btn primary"}
+                        onClick={() => setPurchaseOpen(true)}
+                      >
+                        <PlusIcon />
+                        <span>{locale === "zh" ? "购买独占资源组" : "Purchase Resource Group"}</span>
+                      </button>
+                    ) : null}
+                    {isPoolView && fleet.capabilities.canManageClusters ? (
+                      <a className="btn" href={href({ view: "clusters" })}>
+                        {zh ? "集群管理" : "Manage Clusters"}
+                      </a>
+                    ) : null}
+                    <InlineFilterTabs<PhaseFilter>
+                      value={phaseFilter}
+                      onChange={setPhaseFilter}
+                      ariaLabel={t("common.status")}
+                      options={[
+                        { id: "all", label: t("common.all") },
+                        { id: "active", label: t("common.active"), count: phaseCounts.active },
+                        { id: "pending", label: t("common.pending"), count: phaseCounts.pending },
+                        { id: "failed", label: t("common.failed"), count: phaseCounts.failed },
+                      ]}
+                    />
+                  </>
+                }
+                right={
+                  <div className="row" style={{ gap: 8 }}>
+                    {isPoolView && (fleet.clusters?.length ?? 0) > 0 ? (
+                      <select
+                        aria-label={zh ? "筛选集群" : "Filter cluster"}
+                        value={poolClusterFilter}
+                        onChange={(e) => setPoolClusterFilter(e.target.value)}
+                      >
+                        <option value="">
+                          {zh
+                            ? `全部集群 (${fleet.clusters?.length ?? 0})`
+                            : `All Clusters (${fleet.clusters?.length ?? 0})`}
+                        </option>
+                        {(fleet.clusters ?? []).map((c) => (
+                          <option key={c.name} value={c.name}>
+                            {c.region ? `[${c.region}] ` : ""}
+                            {c.displayName ? `${c.displayName} (${c.name})` : c.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                    <CompositeSearch
+                      value={filter}
+                      onChange={setFilter}
+                      placeholder={t("cluster.searchPlaceholder", { label: resTitle })}
+                      ariaLabel={t("cluster.searchPlaceholder", { label: resTitle })}
+                    />
+                  </div>
+                }
+                onRefresh={() => (isPoolView ? fleetPools.reload() : full.reload())}
+                refreshing={listRefreshing}
               />
-            ) : null}
-          </>
-        )}
-      </div>
 
-      {purchaseOpen && def.id === "resourcepools" && workspace ? (
-        <PurchasePoolOrderDrawer
-          workspace={workspace}
-          fleet={fleet}
-          flavors={flavors.data ?? []}
-          prices={specPrices.data?.items ?? []}
-          onClose={() => setPurchaseOpen(false)}
-          onDone={() => {
-            setPurchaseOpen(false);
-            changed();
-          }}
-        />
-      ) : null}
+              <ResourceTable
+                def={def}
+                workspace={workspace}
+                canMutate={canMutate}
+                capabilities={fleet.capabilities}
+                workspaceRoles={fleet.whoami?.workspaceRoles}
+                showClusterColumn={isPoolView}
+                clusterMetaOf={(o) => poolClusterLookup.get(o)}
+                pending={listPending}
+                error={listError}
+                items={pagedItems}
+                filteredTotal={items.length}
+                totalCount={allItems.length}
+                page={page}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                peers={peers}
+                selectedKey={selectedKey}
+                sortCol={sortCol}
+                sortDir={sortDir}
+                onSort={toggleSort}
+                onSelect={setSelectedKey}
+                onInspect={(object, tab) =>
+                  setInspecting({
+                    object,
+                    tab,
+                    cluster: poolClusterLookup.get(object)?.cluster,
+                  })
+                }
+                onDebug={(name, ns) => setDebugging({ name, ns })}
+                onChanged={changed}
+                onCreate={() => setCreating(true)}
+                onClearFilters={() => {
+                  setFilter("");
+                  setPhaseFilter("all");
+                  if (isPoolView) setPoolClusterFilter("");
+                }}
+              />
+
+              {isPoolView && workspace ? (
+                <ResourcePoolOrdersSection
+                  workspace={workspace}
+                  orders={(poolOrders.data?.items ?? []).filter(
+                    (ord) => !poolClusterFilter || ord.cluster === poolClusterFilter,
+                  )}
+                  pending={poolOrders.pending}
+                  onChanged={changed}
+                />
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {purchaseOpen && isPoolView && workspace ? (
+          <PurchasePoolOrderDrawer
+            workspace={workspace}
+            fleet={fleet}
+            initialCluster={poolClusterFilter || fleet.activeCluster}
+            flavors={flavors.data ?? []}
+            prices={specPrices.data?.items ?? []}
+            onClose={() => setPurchaseOpen(false)}
+            onDone={() => {
+              setPurchaseOpen(false);
+              changed();
+            }}
+          />
+        ) : null}
 
       {debugging && canMutate ? (
         <SandboxDrawer
@@ -670,6 +848,8 @@ function ResourceTable({
   canMutate,
   capabilities,
   workspaceRoles,
+  showClusterColumn = false,
+  clusterMetaOf,
   pending,
   error,
   items,
@@ -696,6 +876,8 @@ function ResourceTable({
   canMutate: boolean;
   capabilities: Fleet["capabilities"];
   workspaceRoles?: Record<string, string>;
+  showClusterColumn?: boolean;
+  clusterMetaOf?: (obj: Record<string, unknown>) => PoolClusterMeta | undefined;
   pending: boolean;
   error: { code: string; message: string; hint?: string } | undefined;
   items: Array<Record<string, unknown>>;
@@ -720,7 +902,7 @@ function ResourceTable({
   const { t, tRes, locale } = useI18n();
   const zh = locale === "zh";
   const resTitle = tRes(def.id, def.label);
-  const colSpan = 3 + (def.namespaced ? 1 : 0) + def.columns.length;
+  const colSpan = 3 + (def.namespaced ? 1 : 0) + (showClusterColumn ? 1 : 0) + def.columns.length;
 
   if (error) {
     return (
@@ -760,6 +942,15 @@ function ResourceTable({
                 sortDir={sortDir}
                 onSort={onSort}
               />
+              {showClusterColumn ? (
+                <SortHeader
+                  id="cluster"
+                  label={zh ? "所属集群" : "Cluster"}
+                  sortCol={sortCol}
+                  sortDir={sortDir}
+                  onSort={onSort}
+                />
+              ) : null}
               {def.namespaced ? (
                 <SortHeader
                   id="namespace"
@@ -834,7 +1025,8 @@ function ResourceTable({
             ) : (
               items.map((o) => {
                 const m = metaOf(o);
-                const rowKey = `${m.namespace ?? ""}/${m.name}`;
+                const cm = clusterMetaOf?.(o);
+                const rowKey = `${cm?.cluster ?? ""}/${m.namespace ?? ""}/${m.name}`;
                 const phase = phaseOf(o);
                 const dispRaw = getPath(o, "spec.displayName");
                 const disp =
@@ -898,6 +1090,18 @@ function ResourceTable({
                         <span className="cell-zero">-</span>
                       )}
                     </td>
+                    {showClusterColumn ? (
+                      <td>
+                        {cm?.cluster ? (
+                          <div className="ve-name-stack">
+                            <span className="mono">{cm.cluster}</span>
+                            {cm.region ? <div className="ve-cell-sub mono">{cm.region}</div> : null}
+                          </div>
+                        ) : (
+                          <span className="cell-zero">-</span>
+                        )}
+                      </td>
+                    ) : null}
                     {def.namespaced ? (
                       <td className={`mono ${m.namespace ? "muted" : "cell-zero"}`.trim()}>
                         {m.namespace || "-"}
@@ -984,7 +1188,13 @@ function ResourceTable({
 }
 
 /** GPU, node capacity, and discrete startable flavor strip above the ResourcePools table. */
-function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | undefined }) {
+function ResourcePoolPanel({
+  full,
+  clusterMetaOf,
+}: {
+  full: Array<Record<string, unknown>> | undefined;
+  clusterMetaOf?: (obj: Record<string, unknown>) => PoolClusterMeta | undefined;
+}) {
   const { locale } = useI18n();
   const pools = full ?? [];
   if (pools.length === 0) {
@@ -994,6 +1204,7 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
     <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
       {pools.map((p) => {
         const m = metaOf(p);
+        const cm = clusterMetaOf?.(p);
         const pm = poolMetrics(p);
         const disp = String(getPath(p, "spec.displayName") ?? m.name);
         const mode = String(getPath(p, "spec.mode") ?? "");
@@ -1010,10 +1221,11 @@ function ResourcePoolPanel({ full }: { full: Array<Record<string, unknown>> | un
                 .filter(([, n]) => n > 0)
             : [];
         return (
-          <div key={m.name} className="card" style={{ padding: "12px 14px" }}>
+          <div key={`${cm?.cluster ?? ""}/${m.name}`} className="card" style={{ padding: "12px 14px" }}>
             <div className="spread" style={{ marginBottom: 4 }}>
               <span style={{ fontWeight: 600, color: "var(--ink)" }}>{disp}</span>
-              <div className="row" style={{ gap: 4 }}>
+              <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                {cm?.cluster ? <Pill label={cm.region ? `${cm.region} · ${cm.cluster}` : cm.cluster} tone="live" /> : null}
                 {mode ? <Pill label={mode} /> : null}
                 {rdma ? <Pill label="RDMA" tone="ready" /> : null}
                 <span className="mono muted" style={{ fontSize: 11 }}>
@@ -1808,6 +2020,7 @@ function PoolOrderRow({
 function PurchasePoolOrderDrawer({
   workspace,
   fleet,
+  initialCluster,
   flavors,
   prices,
   onClose,
@@ -1815,8 +2028,9 @@ function PurchasePoolOrderDrawer({
 }: {
   workspace: string;
   fleet: Fleet;
+  initialCluster?: string;
   flavors: Array<Record<string, unknown>>;
-  prices: Array<{ instanceType: string; unitPrice: string; currency: string }>;
+  prices: SpecPrice[];
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -1824,21 +2038,52 @@ function PurchasePoolOrderDrawer({
   const zh = locale === "zh";
   const clusterOptions = fleet.clusters ?? [];
   const [cluster, setCluster] = useState(
-    fleet.activeCluster || clusterOptions[0]?.name || fleet.cluster?.name || "",
+    initialCluster || fleet.activeCluster || clusterOptions[0]?.name || fleet.cluster?.name || "",
   );
   const [mode, setMode] = useState<"Dedicated" | "SharedDevBox">("Dedicated");
+  const [drawerFlavors, setDrawerFlavors] = useState<Array<Record<string, unknown>>>(flavors);
+  const [drawerPrices, setDrawerPrices] = useState<SpecPrice[]>(prices);
+  const [loadingFlavors, setLoadingFlavors] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    setLoadingFlavors(true);
+    Promise.all([
+      listFull("instancetypes", undefined, undefined, cluster || undefined).catch(() => []),
+      listSpecPrices().catch(() => ({ items: [] as SpecPrice[], total: 0 })),
+    ])
+      .then(([fl, pr]) => {
+        if (!live) return;
+        setDrawerFlavors(fl);
+        setDrawerPrices(pr.items ?? []);
+      })
+      .finally(() => {
+        if (live) setLoadingFlavors(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [cluster]);
+
   const wholeNodeFlavors = useMemo(
     () =>
-      flavors
+      drawerFlavors
         .filter((f) => getPath(f, "spec.isResourceSpec") === true)
-        .map((f) => ({
-          name: String(getPath(f, "metadata.name") ?? ""),
-          displayName: String(getPath(f, "spec.displayName") ?? getPath(f, "metadata.name") ?? ""),
-          price: prices.find((p) => p.instanceType === String(getPath(f, "metadata.name") ?? "")),
-        }))
+        .map((f) => {
+          const fname = String(getPath(f, "metadata.name") ?? "");
+          const matching = drawerPrices.filter(
+            (p) => p.instanceType === fname && (!p.cluster || !cluster || p.cluster === cluster),
+          );
+          const picked = matching.find((p) => p.cluster && p.cluster === cluster) ?? matching[0];
+          return {
+            name: fname,
+            displayName: String(getPath(f, "spec.displayName") ?? fname),
+            price: picked,
+          };
+        })
         .filter((x) => Boolean(x.name))
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [flavors, prices],
+    [drawerFlavors, drawerPrices, cluster],
   );
   const [instanceType, setInstanceType] = useState(wholeNodeFlavors[0]?.name ?? "");
   const [nodeCount, setNodeCount] = useState(1);
@@ -1849,7 +2094,11 @@ function PurchasePoolOrderDrawer({
   const [quoting, setQuoting] = useState(false);
 
   useEffect(() => {
-    if (!instanceType && wholeNodeFlavors.length > 0) {
+    if (wholeNodeFlavors.length === 0) {
+      if (instanceType) setInstanceType("");
+      return;
+    }
+    if (!instanceType || !wholeNodeFlavors.some((x) => x.name === instanceType)) {
       setInstanceType(wholeNodeFlavors[0].name);
     }
   }, [instanceType, wholeNodeFlavors]);
@@ -1939,13 +2188,26 @@ function PurchasePoolOrderDrawer({
           </label>
 
           <label className="field">
-            <span>{zh ? "整机资源规格 (isResourceSpec=true)" : "Whole-Node Flavor"}</span>
-            <select value={instanceType} onChange={(e) => setInstanceType(e.target.value)}>
-              {wholeNodeFlavors.map((o) => (
-                <option key={o.name} value={o.name}>
-                  {o.displayName} ({o.name}) {o.price ? `· ${o.price.unitPrice} ${o.price.currency}` : ""}
+            <span>
+              {zh ? "整机资源规格 (isResourceSpec=true)" : "Whole-Node Flavor"}
+              {loadingFlavors ? (zh ? " · 加载中…" : " · loading…") : ""}
+            </span>
+            <select
+              value={instanceType}
+              disabled={loadingFlavors || wholeNodeFlavors.length === 0}
+              onChange={(e) => setInstanceType(e.target.value)}
+            >
+              {wholeNodeFlavors.length === 0 ? (
+                <option value="">
+                  {zh ? "该集群暂无整机规格" : "No whole-node flavors on cluster"}
                 </option>
-              ))}
+              ) : (
+                wholeNodeFlavors.map((o) => (
+                  <option key={o.name} value={o.name}>
+                    {o.displayName} ({o.name}) {o.price ? `· ${o.price.unitPrice} ${o.price.currency}` : ""}
+                  </option>
+                ))
+              )}
             </select>
           </label>
 

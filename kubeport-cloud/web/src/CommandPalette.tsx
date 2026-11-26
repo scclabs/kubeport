@@ -93,6 +93,20 @@ export function CommandPalette({
         run: () => navigate({ view: "users" }),
       });
     }
+    if (caps.canManageClusters) {
+      out.push({
+        id: "nav:clusters",
+        section: t("palette.secNavigate"),
+        title: t("nav.clusters"),
+        subtitle:
+          locale === "zh"
+            ? "接入与治理下游 KubePort 单集群、地域与健康状态"
+            : "Register and monitor downstream KubePort clusters & regions",
+        keywords: "clusters region jwks apiserver multi-cluster 集群 多集群 地域",
+        visualId: "clusters",
+        run: () => navigate({ view: "clusters" }),
+      });
+    }
     out.push({
       id: "nav:workspaces",
       section: t("palette.secNavigate"),
@@ -191,6 +205,32 @@ export function CommandPalette({
             workspace: scopedWs,
           }),
       });
+    }
+
+    // Cluster quick switchers (multi-cluster mode)
+    if ((fleet.clusters?.length ?? 0) > 1 && fleet.setActiveCluster) {
+      for (const cl of fleet.clusters ?? []) {
+        if (cl.name === fleet.activeCluster) continue;
+        const label = cl.displayName ? `${cl.displayName} (${cl.name})` : cl.name;
+        out.push({
+          id: `cluster:${cl.name}`,
+          section: t("palette.secWorkspace"),
+          title:
+            locale === "zh"
+              ? `切换默认集群：${label}`
+              : `Switch cluster: ${label}`,
+          subtitle: cl.region ? `${cl.region} · ${cl.apiUrl}` : cl.apiUrl,
+          keywords: `cluster region ${cl.name} ${cl.displayName ?? ""} ${cl.region ?? ""} 集群 切换`,
+          visualId: "clusters",
+          run: () => {
+            fleet.setActiveCluster?.(cl.name);
+            notify(
+              locale === "zh" ? `已切换默认集群至 ${label}` : `Switched cluster to ${label}`,
+              "info",
+            );
+          },
+        });
+      }
     }
 
     // Workspace quick scope switchers

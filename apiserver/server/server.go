@@ -88,6 +88,10 @@ type Routes struct {
 	// ConsoleDir points at a built web/ bundle on disk; empty means the
 	// embedded one, which is what a release image carries.
 	ConsoleDir string
+	// InspectorFile points at an inspector.html file on disk; when set, /docs
+	// (and / fallback when ConsoleDir is empty) reads it live on every request
+	// for zero-restart UI hot-reload during development.
+	InspectorFile string
 	// DisableConsole turns off the web console (including the embedded bundle)
 	// so kp-apiserver can run as a headless REST API gateway.
 	DisableConsole bool
@@ -354,8 +358,11 @@ func (s *Server) serveConsole(r chi.Router) {
 	if s.routes.DisableConsole {
 		return
 	}
-	r.Get("/docs", serveInspectorDoc)
-	r.Get("/docs/", serveInspectorDoc)
+	r.Get("/docs", s.serveInspectorDoc)
+	r.Get("/docs/", s.serveInspectorDoc)
+	if s.routes.InspectorFile != "" {
+		r.Get("/__dev/inspector-meta", s.serveInspectorDevMeta)
+	}
 	// An explicit --console-dir wins so a developer can override assets without
 	// re-linking the binary. Otherwise fall back to the built-in zero-build
 	// Cluster & OpenAPI Inspector.
@@ -365,6 +372,10 @@ func (s *Server) serveConsole(r chi.Router) {
 		p := req.URL.Path
 		if strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/k8s/") {
 			api.WriteErr(w, api.NotFound("no such endpoint: "+p, ""), s.mapError)
+			return
+		}
+		if strings.HasPrefix(p, "/__dev/") {
+			http.NotFound(w, req)
 			return
 		}
 		if files != nil && indexExists {
@@ -387,7 +398,7 @@ func (s *Server) serveConsole(r chi.Router) {
 			http.NotFound(w, req)
 			return
 		}
-		serveInspectorDoc(w, req)
+		s.serveInspectorDoc(w, req)
 	})
 }
 

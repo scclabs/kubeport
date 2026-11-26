@@ -15,15 +15,59 @@
 package server
 
 import (
+	"bytes"
 	_ "embed"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/scclabs/kubeport/apiserver/api"
 )
 
 //go:embed inspector.html
 var embeddedInspectorHTML []byte
 
-func serveInspectorDoc(w http.ResponseWriter, _ *http.Request) {
+var inspectorBootID = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+func (s *Server) serveInspectorDoc(w http.ResponseWriter, _ *http.Request) {
+	if s.routes.InspectorFile != "" {
+		w.Header().Set("Cache-Control", "no-store")
+		raw, err := os.ReadFile(s.routes.InspectorFile) // #nosec G304 -- operator-supplied dev flag
+		if err != nil {
+			s.log.Error("apiserver: read inspector file", "file", s.routes.InspectorFile, "err", err)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("failed to read --inspector-file: " + err.Error()))
+			return
+		}
+		raw = bytes.Replace(raw, []byte(`data-dev-reload="0"`), []byte(`data-dev-reload="1"`), 1)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(embeddedInspectorHTML)
+}
+
+func (s *Server) serveInspectorDevMeta(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	info, err := os.Stat(s.routes.InspectorFile)
+	if err != nil {
+		api.WriteJSON(w, http.StatusOK, map[string]any{
+			"bootId": inspectorBootID,
+			"mtime":  int64(0),
+			"file":   filepath.Base(s.routes.InspectorFile),
+			"error":  err.Error(),
+		})
+		return
+	}
+	api.WriteJSON(w, http.StatusOK, map[string]any{
+		"bootId": inspectorBootID,
+		"mtime":  info.ModTime().UnixNano(),
+		"file":   filepath.Base(s.routes.InspectorFile),
+	})
 }

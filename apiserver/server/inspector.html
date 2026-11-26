@@ -1890,12 +1890,13 @@ function handleWorkspaceChange() {
 }
 
 async function api(path, opts = {}) {
-  const headers = Object.assign({}, opts.headers || {});
+  const { omitDefaultWorkspace, ...fetchOpts } = opts;
+  const headers = Object.assign({}, fetchOpts.headers || {});
   if (store.token) headers['Authorization'] = 'Bearer ' + store.token;
-  if (store.ws && !headers['X-Kubeport-Workspace']) headers['X-Kubeport-Workspace'] = store.ws;
-  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  if (store.ws && !omitDefaultWorkspace && !headers['X-Kubeport-Workspace']) headers['X-Kubeport-Workspace'] = store.ws;
+  if (fetchOpts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
   const t0 = performance.now();
-  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  const r = await fetch(path, Object.assign({}, fetchOpts, { headers }));
   const ms = Math.round(performance.now() - t0);
   const text = await r.text();
   let data = text;
@@ -2777,6 +2778,13 @@ function formatTryBody() {
   }
 }
 
+function acceptsWorkspaceHeader(ep) {
+  if (!ep || ep.path.includes('{workspace}')) return false;
+  if ((ep.parameters || []).some(p => p.in === 'header' && p.name === 'X-Kubeport-Workspace')) return true;
+  return ep.path === '/v1/apply' || ep.path === '/v1/overview' || ep.path === '/v1/auth/verify'
+    || ep.path === '/v1/metering' || ep.path === '/v1/metering/records';
+}
+
 function buildResolvedRequest() {
   const ep = state.epById.get(state.selectedEpId);
   if (!ep) return { url: '/', headers: {}, body: '' };
@@ -2807,7 +2815,8 @@ function buildResolvedRequest() {
     });
   }
 
-  if (store.ws && !headers['X-Kubeport-Workspace']) {
+  const hasWsHeaderInput = inputs.length > 0 && (ep.parameters || []).some(p => p.in === 'header' && p.name === 'X-Kubeport-Workspace');
+  if (store.ws && !headers['X-Kubeport-Workspace'] && !hasWsHeaderInput && !query.has('workspace') && acceptsWorkspaceHeader(ep)) {
     headers['X-Kubeport-Workspace'] = store.ws;
   }
   const qStr = query.toString();
@@ -2871,7 +2880,7 @@ async function executeTry() {
   const ep = state.epById.get(state.selectedEpId);
   if (!ep) return;
   const { url, headers, body } = buildResolvedRequest();
-  const opts = { method: ep.method, headers };
+  const opts = { method: ep.method, headers, omitDefaultWorkspace: true };
   if (body && !['GET', 'HEAD'].includes(ep.method)) opts.body = body;
   const wrap = document.getElementById('ep-resp-wrap');
   const sendBtn = document.getElementById('ep-send-btn');

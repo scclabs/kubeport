@@ -37,35 +37,50 @@ func TestOutboxNetworkRetryIdempotencyAndSuccess(t *testing.T) {
 		mu       sync.Mutex
 		attempts int
 		idemKeys []string
-		applied  bool
+		gpus     = int32(8)
+		wsObj    = workspacev1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: "team-a"},
+			Status:     workspacev1alpha1.WorkspaceStatus{Phase: "Running"},
+		}
 	)
 	clusterSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/apply":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/instancetypes/gpu-h800-8x":
+			_ = json.NewEncoder(w).Encode(workspacev1alpha1.InstanceType{
+				ObjectMeta: metav1.ObjectMeta{Name: "gpu-h800-8x"},
+				Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 64, Memory: "512Gi", GPU: &gpus, GPUType: "NVIDIA-H800", RDMA: true},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/team-a":
+			_ = json.NewEncoder(w).Encode(wsObj)
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/workspaces/team-a":
 			attempts++
 			idemKeys = append(idemKeys, r.Header.Get("Idempotency-Key"))
 			if attempts == 1 {
 				http.Error(w, `{"code":"CLUSTER_BUSY","message":"transient 503"}`, http.StatusServiceUnavailable)
 				return
 			}
-			applied = true
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/resourcepools/kp-ord-net":
-			if !applied {
-				http.NotFound(w, r)
-				return
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if md, ok := body["metadata"].(map[string]any); ok {
+				if annos, ok := md["annotations"].(map[string]any); ok {
+					if wsObj.Annotations == nil {
+						wsObj.Annotations = map[string]string{}
+					}
+					for k, v := range annos {
+						if s, ok := v.(string); ok {
+							wsObj.Annotations[k] = s
+						}
+					}
+				}
 			}
-			_ = json.NewEncoder(w).Encode(workspacev1alpha1.ResourcePool{
-				ObjectMeta: metav1.ObjectMeta{Name: "kp-ord-net"},
-				Status: workspacev1alpha1.ResourcePoolStatus{
-					Phase:          "Running",
-					AllocatedNodes: []string{"gpu-node-1"},
-				},
-			})
+			if spec, ok := body["spec"].(map[string]any); ok {
+				rawQ, _ := json.Marshal(spec["computeQuotas"])
+				_ = json.Unmarshal(rawQ, &wsObj.Spec.ComputeQuotas)
+			}
+			_ = json.NewEncoder(w).Encode(wsObj)
 		default:
 			http.NotFound(w, r)
 		}
@@ -109,8 +124,11 @@ func TestOutboxNetworkRetryIdempotencyAndSuccess(t *testing.T) {
 	now = now.Add(10 * time.Second)
 	rec.Step(ctx)
 	ord, _ = st.GetPoolOrder(ctx, "team-a", "ord-net")
-	if ord.Phase != order.PhaseActive || len(ord.AllocatedNodes) != 1 || ord.AllocatedNodes[0] != "gpu-node-1" {
-		t.Fatalf("after retry order = %+v, want Active with gpu-node-1", ord)
+	if ord.Phase != order.PhaseActive {
+		t.Fatalf("after retry order = %+v, want Active", ord)
+	}
+	if len(wsObj.Spec.ComputeQuotas) != 1 || wsObj.Spec.ComputeQuotas[0].GuaranteedGPUs != 8 {
+		t.Fatalf("expected team-a computeQuotas to have 8 guaranteed GPUs, got %+v", wsObj.Spec.ComputeQuotas)
 	}
 	if len(idemKeys) != 2 || idemKeys[0] == "" || idemKeys[0] != idemKeys[1] {
 		t.Fatalf("expected identical non-empty Idempotency-Key across retry, got %v", idemKeys)
@@ -118,28 +136,53 @@ func TestOutboxNetworkRetryIdempotencyAndSuccess(t *testing.T) {
 }
 
 func TestInsufficientCapacityRefundsAndReleasesPool(t *testing.T) {
-	deleted := false
+	released := false
+	gpus := int32(8)
+	wsObj := workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a"},
+		Status: workspacev1alpha1.WorkspaceStatus{
+			Phase: "Pending",
+			Conditions: []metav1.Condition{{
+				Type:    "QuotaReady",
+				Status:  metav1.ConditionFalse,
+				Reason:  "InsufficientCapacity",
+				Message: "only 0 idle GPUs available, need 16",
+			}},
+		},
+	}
 	clusterSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/apply":
-			_, _ = w.Write([]byte(`{}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/resourcepools/kp-ord-cap":
-			_ = json.NewEncoder(w).Encode(workspacev1alpha1.ResourcePool{
-				ObjectMeta: metav1.ObjectMeta{Name: "kp-ord-cap"},
-				Status: workspacev1alpha1.ResourcePoolStatus{
-					Phase: "Pending",
-					Conditions: []metav1.Condition{{
-						Type:    "CapacityObserved",
-						Status:  metav1.ConditionFalse,
-						Reason:  "InsufficientCapacity",
-						Message: "only 0 idle nodes match gpu-h800-8x, need 2",
-					}},
-				},
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/instancetypes/gpu-h800-8x":
+			_ = json.NewEncoder(w).Encode(workspacev1alpha1.InstanceType{
+				ObjectMeta: metav1.ObjectMeta{Name: "gpu-h800-8x"},
+				Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 64, Memory: "512Gi", GPU: &gpus, GPUType: "NVIDIA-H800"},
 			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/resourcepools/kp-ord-cap":
-			deleted = true
-			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/team-a":
+			_ = json.NewEncoder(w).Encode(wsObj)
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/workspaces/team-a":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if md, ok := body["metadata"].(map[string]any); ok {
+				if annos, ok := md["annotations"].(map[string]any); ok {
+					if wsObj.Annotations == nil {
+						wsObj.Annotations = map[string]string{}
+					}
+					for k, v := range annos {
+						if v == nil {
+							delete(wsObj.Annotations, k)
+							released = true
+						} else if s, ok := v.(string); ok {
+							wsObj.Annotations[k] = s
+						}
+					}
+				}
+			}
+			if spec, ok := body["spec"].(map[string]any); ok {
+				rawQ, _ := json.Marshal(spec["computeQuotas"])
+				_ = json.Unmarshal(rawQ, &wsObj.Spec.ComputeQuotas)
+			}
+			_ = json.NewEncoder(w).Encode(wsObj)
 		default:
 			http.NotFound(w, r)
 		}
@@ -174,8 +217,8 @@ func TestInsufficientCapacityRefundsAndReleasesPool(t *testing.T) {
 	if w.Balance != "400.00" {
 		t.Fatalf("wallet balance after auto-refund = %s, want 400.00", w.Balance)
 	}
-	if !deleted {
-		t.Fatal("expected release outbox event to delete ResourcePool on cluster")
+	if !released || len(wsObj.Spec.ComputeQuotas) != 0 {
+		t.Fatalf("expected release outbox event to roll back workspace computeQuotas, got %+v (released=%v)", wsObj.Spec.ComputeQuotas, released)
 	}
 }
 

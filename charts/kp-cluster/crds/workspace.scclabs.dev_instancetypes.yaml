@@ -91,11 +91,6 @@ spec:
                 description: GPUType is the accelerator model, e.g. H800 | A100 |
                   L40S.
                 type: string
-              isResourceSpec:
-                description: |-
-                  IsResourceSpec marks the maximum whole-node hardware flavor used by a
-                  ResourcePool as its upper-bound resource specification.
-                type: boolean
               memory:
                 description: |-
                   Memory is the requested memory, either a plain byte count or a

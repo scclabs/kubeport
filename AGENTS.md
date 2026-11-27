@@ -113,8 +113,8 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
   tenancy/project boundary: it owns a namespace, RBAC members, resource/storage pool
   allowlists, quota ceilings (`maxStorageGiB`, `maxPods`, `maxDedicatedGateways`), workspace
   network policy (`spec.network`: `egressMode`, `isolateCrossWorkspace`, `gatewayAccessMode`),
-  optional Kueue borrowing cohort (`spec.cohort`, defaulting to `root-gpu-pool`), and
-  cohort-managed queues (`spec.managedQueues`, `status.effectiveCohort`, `status.managedQueues`).
+  logical GPU quotas (`spec.computeQuotas`, `spec.spotQuota`), and Kueue-projected queues
+  (`"ondemand"`, `"spot"`, plus optional `spec.subQueues`, reflected in `status.queues`).
   Every namespaced object lives in its namespace. Use
   `apis/wellknown` helpers (`WorkspaceNamespace`, `WorkloadLabels`) rather than
   formatting names by hand.

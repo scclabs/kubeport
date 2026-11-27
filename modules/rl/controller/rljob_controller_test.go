@@ -269,7 +269,7 @@ func TestRLJobTidalDrainClaimReleaseAndPreemptionRestart(t *testing.T) {
 	pool := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "tidal-rl"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			BillingMode: wellknown.BillingElastic,
+			Provisioning: wellknown.ProvisioningTidal,
 			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
 			},

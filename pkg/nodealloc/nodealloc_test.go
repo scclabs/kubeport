@@ -49,7 +49,7 @@ func h800Flavor() *workspacev1alpha1.InstanceType {
 	return &workspacev1alpha1.InstanceType{
 		ObjectMeta: metav1.ObjectMeta{Name: "gpu-h800-8x"},
 		Spec: workspacev1alpha1.InstanceTypeSpec{
-			CPU: 32, Memory: "256Gi", GPU: &g, GPUType: "NVIDIA-H800", IsResourceSpec: true,
+			CPU: 32, Memory: "256Gi", GPU: &g, GPUType: "NVIDIA-H800",
 		},
 	}
 }
@@ -122,7 +122,7 @@ func TestCPUOnlyFlavorNeverSelectsGPUNode(t *testing.T) {
 	nodes := []corev1.Node{h800Node("n-gpu", nil)}
 	cpuIT := &workspacev1alpha1.InstanceType{
 		ObjectMeta: metav1.ObjectMeta{Name: "cpu-32c64g"},
-		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 16, Memory: "64Gi", IsResourceSpec: true},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 16, Memory: "64Gi"},
 	}
 	if avail := CountIdleNodes(nodes, nil, nil, cpuIT); avail != 0 {
 		t.Fatalf("CPU-only flavor matched %d GPU node(s), want 0", avail)
@@ -155,7 +155,7 @@ func TestSelectIdleNodesExcludesTidalNodesAndSpotPools(t *testing.T) {
 			},
 			Spec: workspacev1alpha1.ResourcePoolSpec{
 				NodeSelector: map[string]string{"tier": "cloud-spot"},
-				BillingMode:  wellknown.BillingSpot,
+				Provisioning: wellknown.ProvisioningIaaSSpot,
 			},
 		},
 	}
@@ -199,10 +199,10 @@ func TestInstanceTypesForNodeRDMAAwareNamingAndFlag(t *testing.T) {
 	if len(rdmaITs) != 4 {
 		t.Fatalf("expected 4 RDMA slices (1,2,4,8), got %d", len(rdmaITs))
 	}
-	if rdmaITs[0].Name != "gpu-h800-rdma-1x" || !rdmaITs[0].Spec.RDMA || rdmaITs[0].Spec.IsResourceSpec {
+	if rdmaITs[0].Name != "gpu-h800-rdma-1x" || !rdmaITs[0].Spec.RDMA {
 		t.Fatalf("unexpected RDMA 1x slice: %+v %+v", rdmaITs[0].Name, rdmaITs[0].Spec)
 	}
-	if rdmaITs[3].Name != "gpu-h800-rdma-8x" || !rdmaITs[3].Spec.RDMA || !rdmaITs[3].Spec.IsResourceSpec {
+	if rdmaITs[3].Name != "gpu-h800-rdma-8x" || !rdmaITs[3].Spec.RDMA {
 		t.Fatalf("unexpected RDMA 8x slice: %+v %+v", rdmaITs[3].Name, rdmaITs[3].Spec)
 	}
 
@@ -214,7 +214,7 @@ func TestInstanceTypesForNodeRDMAAwareNamingAndFlag(t *testing.T) {
 	if plainITs[0].Name != "gpu-h800-1x" || plainITs[0].Spec.RDMA {
 		t.Fatalf("unexpected non-RDMA 1x slice: %+v %+v", plainITs[0].Name, plainITs[0].Spec)
 	}
-	if plainITs[3].Name != "gpu-h800-8x" || plainITs[3].Spec.RDMA || !plainITs[3].Spec.IsResourceSpec {
+	if plainITs[3].Name != "gpu-h800-8x" || plainITs[3].Spec.RDMA {
 		t.Fatalf("unexpected non-RDMA 8x slice: %+v %+v", plainITs[3].Name, plainITs[3].Spec)
 	}
 }

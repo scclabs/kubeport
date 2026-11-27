@@ -262,7 +262,7 @@ func TestContainerParityPortsProbesPreemptibleAndRevisionStability(t *testing.T)
 	}
 	svc.Spec.AllowPreemptible = true
 
-	pool := &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingSpot}
+	pool := &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningIaaSSpot}
 	h1 := PodRevisionHash(svc, pool, testFlavor())
 
 	pod := PodWithPool(svc, pool, testFlavor(), 0, h1)

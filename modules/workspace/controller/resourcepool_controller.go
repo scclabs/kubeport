@@ -17,9 +17,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -27,7 +25,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -47,13 +44,14 @@ import (
 	"github.com/scclabs/kubeport/pkg/nodealloc"
 )
 
-// ResourcePoolReconciler projects real node capacity into pool status,
-// handles declarative spec.autoAllocate idle-node claims, and enforces physical
-// taint isolation for dedicated workspace pools.
+// ResourcePoolReconciler projects real node capacity and hardware instance types
+// into pool status and manages Tidal availability windows and pool node taints.
 type ResourcePoolReconciler struct {
 	client.Client
 	// Now is injectable for deterministic tidal schedule tests.
 	Now func() time.Time
+	// DefaultHotSpareNodes configures cluster default N+1 hot-spare buffer for on-demand pools.
+	DefaultHotSpareNodes int32
 }
 
 const (
@@ -101,46 +99,23 @@ func (r *ResourcePoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// poolsForPod enqueues every pool affected by the pod's node, plus any
-// AutoAllocate pool still short of its requested nodeCount.
+// poolsForPod enqueues every pool affected by the pod's node.
 func (r *ResourcePoolReconciler) poolsForPod(ctx context.Context, obj client.Object) []reconcile.Request {
 	pod, ok := obj.(*corev1.Pod)
-	if !ok {
+	if !ok || pod.Spec.NodeName == "" {
 		return nil
 	}
-	seen := map[string]struct{}{}
-	var out []reconcile.Request
-	add := func(name string) {
-		if _, dup := seen[name]; dup {
-			return
-		}
-		seen[name] = struct{}{}
-		out = append(out, reconcile.Request{NamespacedName: client.ObjectKey{Name: name}})
+	var node corev1.Node
+	if err := r.Get(ctx, client.ObjectKey{Name: pod.Spec.NodeName}, &node); err != nil {
+		return nil
 	}
-	if pod.Spec.NodeName != "" {
-		var node corev1.Node
-		if err := r.Get(ctx, client.ObjectKey{Name: pod.Spec.NodeName}, &node); err == nil {
-			for _, req := range r.poolsForNode(ctx, &node) {
-				add(req.Name)
-			}
-		}
-	}
-	var pools workspacev1alpha1.ResourcePoolList
-	if err := r.List(ctx, &pools); err == nil {
-		for i := range pools.Items {
-			p := &pools.Items[i]
-			if p.Spec.AutoAllocate != nil && int32(len(p.Status.AllocatedNodes)) < p.Spec.AutoAllocate.NodeCount {
-				add(p.Name)
-			}
-		}
-	}
+	out := r.poolsForNode(ctx, &node)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
 // poolsForNode enqueues every pool whose effective selector matches node, whose
-// managed taints or allocated-node ownership reference node, or that is an
-// auto-managed / under-provisioned pool.
+// managed taints or labels reference node, or that is auto-managed.
 func (r *ResourcePoolReconciler) poolsForNode(ctx context.Context, obj client.Object) []reconcile.Request {
 	node, ok := obj.(*corev1.Node)
 	if !ok {
@@ -158,10 +133,8 @@ func (r *ResourcePoolReconciler) poolsForNode(ctx context.Context, obj client.Ob
 		sel := labels.SelectorFromSet(eff.NodeSelector)
 		_, ownsTaint := managed[p.Name]
 		ownsLabel := node.Labels[wellknown.LabelNodePool] == p.Name
-		allocated := slices.Contains(p.Status.AllocatedNodes, node.Name)
 		autoShrink := p.Annotations[wellknown.AnnotationAutoManaged] == "true" && p.Status.TotalNodes > 0
-		pendingAutoAlloc := p.Spec.AutoAllocate != nil && int32(len(p.Status.AllocatedNodes)) < p.Spec.AutoAllocate.NodeCount
-		if sel.Matches(labels.Set(node.Labels)) || ownsTaint || ownsLabel || allocated || autoShrink || pendingAutoAlloc {
+		if sel.Matches(labels.Set(node.Labels)) || ownsTaint || ownsLabel || autoShrink {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKey{Name: p.Name}})
 		}
 	}
@@ -169,8 +142,8 @@ func (r *ResourcePoolReconciler) poolsForNode(ctx context.Context, obj client.Ob
 	return out
 }
 
-// Reconcile enforces dedicated pool isolation, runs AutoAllocate idle-node claims
-// when requested, and recomputes pool capacity from matching nodes.
+// Reconcile enforces pool taints / Tidal availability windows and recomputes pool
+// capacity from matching nodes.
 func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var pool workspacev1alpha1.ResourcePool
 	if err := r.Get(ctx, req.NamespacedName, &pool); err != nil {
@@ -182,18 +155,6 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, r.cleanup(ctx, &pool, base)
 	}
 
-	// Dedicated workspace pools must declare a non-empty nodeSelector or autoAllocate
-	// so they never accidentally claim and taint the entire cluster.
-	if len(pool.Spec.ReservedForWorkspaces) > 0 && len(pool.Spec.NodeSelector) == 0 && pool.Spec.AutoAllocate == nil {
-		if err := r.releasePoolOwnership(ctx, &pool, &base); err != nil {
-			return ctrl.Result{}, err
-		}
-		clearInvalidPoolStatus(&pool, "SelectorRequired", "nodeSelector or autoAllocate is required when reservedForWorkspaces is set")
-		if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
-		}
-		return ctrl.Result{}, nil
-	}
 	if kubeutil.IsTidalPool(&pool) && len(pool.Spec.NodeSelector) == 0 {
 		if err := r.releasePoolOwnership(ctx, &pool, &base); err != nil {
 			return ctrl.Result{}, err
@@ -203,59 +164,6 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
 		}
 		return ctrl.Result{}, nil
-	}
-	if kubeutil.IsTidalPool(&pool) && pool.Spec.AutoAllocate != nil && !kubeutil.PoolAllowsAutoAllocate(&pool) {
-		if err := r.releasePoolOwnership(ctx, &pool, &base); err != nil {
-			return ctrl.Result{}, err
-		}
-		clearInvalidPoolStatus(&pool, "AutoAllocateDisallowed", "autoAllocate is disallowed on Tidal ResourcePool unless availability.allowAutoAllocate is true")
-		if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
-		}
-		return ctrl.Result{}, nil
-	}
-
-	var allocErr error
-	var invalidAllocMsg string
-	var allocatedNames []string
-	if pool.Spec.AutoAllocate != nil {
-		allocatedNames, invalidAllocMsg, allocErr = r.reconcileAutoAllocate(ctx, &pool)
-		if invalidAllocMsg != "" {
-			if err := r.releasePoolOwnership(ctx, &pool, &base); err != nil {
-				return ctrl.Result{}, err
-			}
-			pool.Status.Phase = "Invalid"
-			pool.Status.TotalNodes = 0
-			pool.Status.HealthyNodes = 0
-			pool.Status.TotalGPU = 0
-			pool.Status.AllocatedGPU = 0
-			pool.Status.FreeGPU = 0
-			pool.Status.AllocatedNodes = nil
-			pool.Status.ObservedGeneration = pool.Generation
-			kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
-				Type:               condCapacity,
-				Status:             metav1.ConditionFalse,
-				Reason:             "InvalidAutoAllocate",
-				Message:            invalidAllocMsg,
-				ObservedGeneration: pool.Generation,
-			})
-			if err := r.Status().Patch(ctx, &pool, client.MergeFrom(base)); err != nil {
-				return ctrl.Result{}, fmt.Errorf("patch resourcepool status: %w", err)
-			}
-			return ctrl.Result{}, nil
-		}
-		var capErr *nodealloc.CapacityError
-		if allocErr != nil && !errors.As(allocErr, &capErr) {
-			return ctrl.Result{}, allocErr
-		}
-	} else if len(pool.Status.AllocatedNodes) > 0 {
-		// If AutoAllocate was removed cleanly, release any previous auto-allocated node labels.
-		if err := r.cleanupPoolTaints(ctx, pool.Name); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.cleanupAutoAllocatedLabels(ctx, pool.Name); err != nil {
-			return ctrl.Result{}, err
-		}
 	}
 
 	eff := kubeutil.EffectivePoolSpec(&pool)
@@ -349,7 +257,7 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	isOnDemandPool := capacity.EffectivePoolProvisioning(&pool) == wellknown.ProvisioningOnDemand
-	var total, healthy, totalGPU, schedulableNodes, schedulableGPU, schedulableFreeGPU, reclaimableSpotGPU, allocated int32
+	var total, healthy, totalGPU, maxGPUPerNode, schedulableNodes, schedulableGPU, schedulableFreeGPU, reclaimableSpotGPU, allocated int32
 	var nodeSlots []workspacev1alpha1.ResourcePoolNodeSlot
 	var hasWarmingNodes bool
 	for _, node := range matchedNodes {
@@ -360,6 +268,9 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 		gpu := nodealloc.NodeGPUCount(node)
 		totalGPU += gpu
+		if gpu > maxGPUPerNode {
+			maxGPUPerNode = gpu
+		}
 		allocStats := inspectNodeAllocation(ctx, r.Client, node, isOnDemandPool)
 		allocated += allocStats.allocGPU
 		warming := nodealloc.NodeHasTaintKey(node, wellknown.TaintNodeWarming)
@@ -401,10 +312,14 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.ensureHardwareInstanceTypes(ctx, matchedNodes); err != nil {
 		return ctrl.Result{}, err
 	}
-	if pool.Spec.AutoAllocate != nil && len(matchedNodes) > 0 {
-		if err := r.syncAutoPoolInstanceTypes(ctx, &pool, matchedNodes, &base); err != nil {
-			return ctrl.Result{}, err
+
+	var hotSpareGPUs int32
+	if isOnDemandPool && totalGPU > 0 {
+		hotSpareNodes := r.DefaultHotSpareNodes
+		if pool.Spec.HotSpareNodes != nil {
+			hotSpareNodes = *pool.Spec.HotSpareNodes
 		}
+		hotSpareGPUs = hotSpareNodes * maxGPUPerNode
 	}
 
 	free := schedulableFreeGPU
@@ -421,32 +336,17 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	pool.Status.TotalNodes = total
 	pool.Status.HealthyNodes = healthy
 	pool.Status.TotalGPU = totalGPU
+	pool.Status.HotSpareGPU = hotSpareGPUs
 	pool.Status.AllocatedGPU = allocated
 	pool.Status.FreeGPU = free
 	pool.Status.ReclaimableSpotGPU = reclaimableSpotGPU
-	pool.Status.AllocatedNodes = allocatedNames
 	pool.Status.NodeSlots = nodeSlots
 	pool.Status.SchedulableNodes = schedulableNodes
 	pool.Status.SchedulableGPU = schedulableGPU
 	pool.Status.DrainingWorkloads = activeDrainingCount
 	pool.Status.ObservedGeneration = pool.Generation
 
-	var capErr *nodealloc.CapacityError
 	switch {
-	case errors.As(allocErr, &capErr):
-		pool.Status.Phase = wellknown.PhasePending
-		if total > 0 {
-			pool.Status.Phase = "Degraded"
-		}
-		pool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateOnline
-		pool.Status.NextTransitionAt = nil
-		kubeutil.SetCondition(&pool.Status.Conditions, &metav1.Condition{
-			Type:               condCapacity,
-			Status:             metav1.ConditionFalse,
-			Reason:             "InsufficientCapacity",
-			Message:            allocErr.Error(),
-			ObservedGeneration: pool.Generation,
-		})
 	case isTidal:
 		pool.Status.AvailabilityState = eval.State
 		if eval.NextTransitionAt != nil {
@@ -565,198 +465,11 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{}, nil
 }
 
-func (r *ResourcePoolReconciler) reconcileAutoAllocate(
-	ctx context.Context,
-	pool *workspacev1alpha1.ResourcePool,
-) (owned []string, invalidMsg string, err error) {
-	aa := pool.Spec.AutoAllocate
-	if aa.NodeCount < 1 {
-		return nil, "autoAllocate.nodeCount must be >= 1", nil
-	}
-	if strings.TrimSpace(aa.InstanceType) == "" {
-		return nil, "autoAllocate.instanceType is required", nil
-	}
-	var it workspacev1alpha1.InstanceType
-	if getErr := r.Get(ctx, client.ObjectKey{Name: aa.InstanceType}, &it); getErr != nil {
-		if apierrors.IsNotFound(getErr) {
-			return nil, fmt.Sprintf("autoAllocate instanceType %q not found", aa.InstanceType), nil
-		}
-		return nil, "", fmt.Errorf("get instancetype %s: %w", aa.InstanceType, getErr)
-	}
-
-	var nodes corev1.NodeList
-	if err := r.List(ctx, &nodes); err != nil {
-		return nil, "", fmt.Errorf("list nodes: %w", err)
-	}
-	var pods corev1.PodList
-	if err := r.List(ctx, &pods); err != nil {
-		return nil, "", fmt.Errorf("list pods: %w", err)
-	}
-	var pools workspacev1alpha1.ResourcePoolList
-	if err := r.List(ctx, &pools); err != nil {
-		return nil, "", fmt.Errorf("list pools: %w", err)
-	}
-
-	busy := nodealloc.BusyWorkloadNodes(pods.Items)
-	prevOrder := make(map[string]int, len(pool.Status.AllocatedNodes))
-	for i, n := range pool.Status.AllocatedNodes {
-		prevOrder[n] = i
-	}
-	var ownedNodes []*corev1.Node
-	for i := range nodes.Items {
-		n := &nodes.Items[i]
-		if n.Labels[wellknown.LabelNodePool] == pool.Name {
-			ownedNodes = append(ownedNodes, n)
-		}
-	}
-	// Keep busy nodes first so shrink releases idle nodes first; preserve prior ordering, then name.
-	sort.Slice(ownedNodes, func(i, j int) bool {
-		bi, bj := busy[ownedNodes[i].Name], busy[ownedNodes[j].Name]
-		if bi != bj {
-			return bi
-		}
-		pi, okI := prevOrder[ownedNodes[i].Name]
-		pj, okJ := prevOrder[ownedNodes[j].Name]
-		if okI != okJ {
-			return okI
-		}
-		if okI && pi != pj {
-			return pi < pj
-		}
-		return ownedNodes[i].Name < ownedNodes[j].Name
-	})
-
-	target := int(aa.NodeCount)
-	if len(ownedNodes) > target {
-		for _, rel := range ownedNodes[target:] {
-			if err := r.stripPoolTaintFromNode(ctx, rel, pool.Name); err != nil {
-				return nil, "", err
-			}
-			if err := r.stripPoolLabelFromNode(ctx, rel, pool.Name); err != nil {
-				return nil, "", err
-			}
-		}
-		ownedNodes = ownedNodes[:target]
-	}
-
-	for _, n := range ownedNodes {
-		owned = append(owned, n.Name)
-	}
-
-	need := aa.NodeCount - int32(len(ownedNodes))
-	if need > 0 {
-		picked, selErr := nodealloc.SelectIdleNodes(nodes.Items, pods.Items, pools.Items, &it, need)
-		if selErr != nil {
-			sort.Strings(owned)
-			return owned, "", selErr
-		}
-		pickedSet := make(map[string]bool, len(picked))
-		for _, name := range picked {
-			pickedSet[name] = true
-		}
-		for i := range nodes.Items {
-			n := &nodes.Items[i]
-			if !pickedSet[n.Name] {
-				continue
-			}
-			orig := n.DeepCopy()
-			if n.Labels == nil {
-				n.Labels = map[string]string{}
-			}
-			n.Labels[wellknown.LabelNodePool] = pool.Name
-			delete(n.Labels, wellknown.LabelAutoPool)
-			if !equality.Semantic.DeepEqual(orig, n) {
-				if err := r.Patch(ctx, n, client.MergeFrom(orig)); err != nil {
-					return nil, "", fmt.Errorf("claim node %s for pool %s: %w", n.Name, pool.Name, err)
-				}
-			}
-			owned = append(owned, n.Name)
-		}
-	}
-	sort.Strings(owned)
-	return owned, "", nil
-}
-
-func (r *ResourcePoolReconciler) syncAutoPoolInstanceTypes(
-	ctx context.Context,
-	pool *workspacev1alpha1.ResourcePool,
-	matchedNodes []*corev1.Node,
-	base **workspacev1alpha1.ResourcePool,
-) error {
-	want := make(map[string]struct{}, len(pool.Spec.InstanceTypes)+5)
-	for _, n := range pool.Spec.InstanceTypes {
-		if strings.TrimSpace(n) != "" {
-			want[n] = struct{}{}
-		}
-	}
-	if pool.Spec.AutoAllocate != nil && pool.Spec.AutoAllocate.InstanceType != "" {
-		want[pool.Spec.AutoAllocate.InstanceType] = struct{}{}
-	}
-	for _, it := range nodealloc.SynthesizeInstanceTypesFromNodes(matchedNodes) {
-		want[it.Name] = struct{}{}
-	}
-	merged := make([]string, 0, len(want))
-	for k := range want {
-		merged = append(merged, k)
-	}
-	sort.Strings(merged)
-	if slices.Equal(pool.Spec.InstanceTypes, merged) {
-		return nil
-	}
-	metaBase := pool.DeepCopy()
-	pool.Spec.InstanceTypes = merged
-	if err := r.Patch(ctx, pool, client.MergeFrom(metaBase)); err != nil {
-		return fmt.Errorf("sync auto-allocated instanceTypes on pool %s: %w", pool.Name, err)
-	}
-	*base = pool.DeepCopy()
-	return nil
-}
-
-func (r *ResourcePoolReconciler) stripPoolTaintFromNode(ctx context.Context, node *corev1.Node, poolName string) error {
-	managed := parseManagedPoolTaints(node.Annotations[wellknown.AnnotationManagedPoolTaints])
-	prev, had := managed[poolName]
-	orig := node.DeepCopy()
-	if had {
-		delete(managed, poolName)
-		node.Spec.Taints = reconcileNodeTaints(node.Spec.Taints, prev, nil, managed)
-		setManagedPoolTaints(node, managed)
-	} else {
-		// Defensive: remove the default dedicated taint even if annotation tracking was absent.
-		node.Spec.Taints = reconcileNodeTaints(
-			node.Spec.Taints,
-			[]workspacev1alpha1.ResourcePoolTaint{{Key: wellknown.TaintDedicatedPool, Value: poolName, Effect: string(corev1.TaintEffectNoSchedule)}},
-			nil,
-			managed,
-		)
-	}
-	if !equality.Semantic.DeepEqual(orig, node) {
-		if err := r.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
-			return fmt.Errorf("strip pool taints from node %s: %w", node.Name, err)
-		}
-	}
-	return nil
-}
-
-func (r *ResourcePoolReconciler) stripPoolLabelFromNode(ctx context.Context, node *corev1.Node, poolName string) error {
-	if node.Labels[wellknown.LabelNodePool] != poolName {
-		return nil
-	}
-	orig := node.DeepCopy()
-	delete(node.Labels, wellknown.LabelNodePool)
-	if err := r.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
-		return fmt.Errorf("strip pool label from node %s: %w", node.Name, err)
-	}
-	return nil
-}
-
 func (r *ResourcePoolReconciler) releasePoolOwnership(ctx context.Context, pool *workspacev1alpha1.ResourcePool, base **workspacev1alpha1.ResourcePool) error {
 	if kubeutil.HasFinalizer(pool, wellknown.FinalizerResourcePool) {
 		if err := r.cleanupPoolTaints(ctx, pool.Name); err != nil {
 			return err
 		}
-	}
-	if err := r.cleanupAutoAllocatedLabels(ctx, pool.Name); err != nil {
-		return err
 	}
 	if kubeutil.HasFinalizer(pool, wellknown.FinalizerResourcePool) {
 		kubeutil.RemoveFinalizer(pool, wellknown.FinalizerResourcePool)
@@ -772,29 +485,10 @@ func (r *ResourcePoolReconciler) cleanup(ctx context.Context, pool, base *worksp
 	if err := r.cleanupPoolTaints(ctx, pool.Name); err != nil {
 		return err
 	}
-	if pool.Spec.AutoAllocate != nil {
-		if err := r.cleanupAutoAllocatedLabels(ctx, pool.Name); err != nil {
-			return err
-		}
-	}
 	if kubeutil.HasFinalizer(pool, wellknown.FinalizerResourcePool) {
 		kubeutil.RemoveFinalizer(pool, wellknown.FinalizerResourcePool)
 		if err := r.Patch(ctx, pool, client.MergeFrom(base)); err != nil {
 			return fmt.Errorf("remove resourcepool finalizer: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *ResourcePoolReconciler) cleanupAutoAllocatedLabels(ctx context.Context, poolName string) error {
-	var nodes corev1.NodeList
-	if err := r.List(ctx, &nodes); err != nil {
-		return fmt.Errorf("list nodes for pool label cleanup: %w", err)
-	}
-	for i := range nodes.Items {
-		node := &nodes.Items[i]
-		if err := r.stripPoolLabelFromNode(ctx, node, poolName); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -1170,10 +864,10 @@ func clearInvalidPoolStatus(pool *workspacev1alpha1.ResourcePool, reason, msg st
 	pool.Status.TotalNodes = 0
 	pool.Status.HealthyNodes = 0
 	pool.Status.TotalGPU = 0
+	pool.Status.HotSpareGPU = 0
 	pool.Status.AllocatedGPU = 0
 	pool.Status.FreeGPU = 0
 	pool.Status.ReclaimableSpotGPU = 0
-	pool.Status.AllocatedNodes = nil
 	pool.Status.NodeSlots = nil
 	pool.Status.SchedulableNodes = 0
 	pool.Status.SchedulableGPU = 0

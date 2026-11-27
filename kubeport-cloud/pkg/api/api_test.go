@@ -42,15 +42,15 @@ type stubCluster struct {
 	expectedIssuer string
 	publicKey      ed25519.PublicKey
 
-	mu            sync.Mutex
-	sellable      int32
-	appliedPools  map[string]bool
-	lastSub       string
-	lastGroups    []string
-	proxiedPaths  []string
-	invQueries    []string
-	deletedPools  []string
-	fetchJWKSOnce sync.Once
+	mu              sync.Mutex
+	sellable        int32
+	wsComputeQuotas map[string][]map[string]any
+	wsAnnotations   map[string]map[string]string
+	lastSub         string
+	lastGroups      []string
+	proxiedPaths    []string
+	invQueries      []string
+	fetchJWKSOnce   sync.Once
 }
 
 func (sc *stubCluster) handler(t *testing.T) http.Handler {
@@ -85,17 +85,13 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 				"items": []map[string]any{
 					{
 						"metadata": map[string]any{"name": "shared-h800"},
-						"spec":     map[string]any{"mode": "Dedicated", "billingMode": "elastic"},
+						"spec":     map[string]any{"provisioning": "ondemand"},
 						"status":   map[string]any{"phase": "Running"},
 					},
 					{
-						"metadata": map[string]any{"name": "vip-other"},
-						"spec": map[string]any{
-							"mode":                  "Dedicated",
-							"billingMode":           "subscription",
-							"reservedForWorkspaces": []string{"ws-other"},
-						},
-						"status": map[string]any{"phase": "Running"},
+						"metadata": map[string]any{"name": "spot-h800"},
+						"spec":     map[string]any{"provisioning": "iaas-spot"},
+						"status":   map[string]any{"phase": "Running"},
 					},
 				},
 			})
@@ -139,48 +135,76 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"metadata": map[string]any{"name": "gpu-h800-8x"},
 				"spec": map[string]any{
-					"displayName":    "8x NVIDIA H800",
-					"isResourceSpec": true,
-					"gpu":            8,
-					"gpuType":        "NVIDIA-H800",
-					"cpu":            96,
-					"memory":         "1024Gi",
+					"displayName": "8x NVIDIA H800",
+					"gpu":         8,
+					"gpuType":     "NVIDIA-H800",
+					"cpu":         96,
+					"memory":      "1024Gi",
 				},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/apply":
-			var body struct {
-				Manifest string `json:"manifest"`
-			}
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/workspaces/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/"):
+			name := strings.TrimPrefix(r.URL.Path, "/v1/workspaces/")
+			sc.mu.Lock()
+			quotas := sc.wsComputeQuotas[name]
+			annos := sc.wsAnnotations[name]
+			sc.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": name, "annotations": annos},
+				"spec":     map[string]any{"computeQuotas": quotas},
+				"status":   map[string]any{"phase": "Running"},
+			})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1/workspaces/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/"):
+			name := strings.TrimPrefix(r.URL.Path, "/v1/workspaces/")
+			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			sc.mu.Lock()
-			if sc.appliedPools == nil {
-				sc.appliedPools = map[string]bool{}
-			}
-			for _, line := range strings.Split(body.Manifest, "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "name:") {
-					name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "name:"))
-					sc.appliedPools[name] = true
+			if md, ok := body["metadata"].(map[string]any); ok {
+				if annos, ok := md["annotations"].(map[string]any); ok {
+					if sc.wsAnnotations == nil {
+						sc.wsAnnotations = map[string]map[string]string{}
+					}
+					if sc.wsAnnotations[name] == nil {
+						sc.wsAnnotations[name] = map[string]string{}
+					}
+					for k, v := range annos {
+						if v == nil {
+							delete(sc.wsAnnotations[name], k)
+						} else if s, ok := v.(string); ok {
+							sc.wsAnnotations[name][k] = s
+						}
+					}
 				}
 			}
+			if spec, ok := body["spec"].(map[string]any); ok {
+				if rawQ, exists := spec["computeQuotas"]; exists {
+					var qs []map[string]any
+					b, _ := json.Marshal(rawQ)
+					_ = json.Unmarshal(b, &qs)
+					if sc.wsComputeQuotas == nil {
+						sc.wsComputeQuotas = map[string][]map[string]any{}
+					}
+					sc.wsComputeQuotas[name] = qs
+				}
+			}
+			quotas := sc.wsComputeQuotas[name]
+			annos := sc.wsAnnotations[name]
 			sc.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/resourcepools/vip-other":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": name, "annotations": annos},
+				"spec":     map[string]any{"computeQuotas": quotas},
+				"status":   map[string]any{"phase": "Running"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sharedvolumes/vip-other":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"metadata": map[string]any{"name": "vip-other"},
-				"spec":     map[string]any{"reservedForWorkspaces": []string{"ws-other"}},
+				"spec":     map[string]any{"allowedWorkspaces": []string{"ws-other"}},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/resourcepools/"):
 			name := strings.TrimPrefix(r.URL.Path, "/v1/resourcepools/")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"metadata": map[string]any{"name": name},
-				"status":   map[string]any{"phase": "Running", "allocatedNodes": []string{"gpu-node-01", "gpu-node-02"}},
+				"status":   map[string]any{"phase": "Running", "schedulableNodes": 2},
 			})
-		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/resourcepools/"):
-			name := strings.TrimPrefix(r.URL.Path, "/v1/resourcepools/")
-			sc.mu.Lock()
-			sc.deletedPools = append(sc.deletedPools, name)
-			sc.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"deleted": name})
 		case strings.HasPrefix(r.URL.Path, "/v1/workspaces/") && strings.HasSuffix(r.URL.Path, "/devboxes"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"items":   []any{},
@@ -286,7 +310,7 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 				"items": []map[string]any{
 					{
 						"metadata": map[string]any{"name": "gpu-h800-8x"},
-						"spec":     map[string]any{"gpu": 8, "cpu": 96, "memory": "1024Gi", "isResourceSpec": true},
+						"spec":     map[string]any{"gpu": 8, "cpu": 96, "memory": "1024Gi"},
 					},
 					{
 						"metadata": map[string]any{"name": "cpu-" + sc.name},
@@ -663,10 +687,10 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	rec.Step(ctx)
 
 	c1Stub.mu.Lock()
-	applied := c1Stub.appliedPools["ws-a-h800-ded"]
+	quotasAfterOrder := append([]map[string]any(nil), c1Stub.wsComputeQuotas["ws-a"]...)
 	c1Stub.mu.Unlock()
-	if !applied {
-		t.Fatalf("expected reconciler to apply AutoAllocate ResourcePool ws-a-h800-ded on bj-1")
+	if len(quotasAfterOrder) != 1 || quotasAfterOrder[0]["guaranteedGPUs"] != float64(16) {
+		t.Fatalf("expected reconciler to grant 16 guaranteedGPUs on ws-a in bj-1, got %+v", quotasAfterOrder)
 	}
 
 	code, cancelRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/resourcePoolOrders/"+created.ID+":cancel", map[string]any{
@@ -678,10 +702,10 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	rec.Step(ctx)
 
 	c1Stub.mu.Lock()
-	deleted := len(c1Stub.deletedPools)
+	quotasAfterCancel := append([]map[string]any(nil), c1Stub.wsComputeQuotas["ws-a"]...)
 	c1Stub.mu.Unlock()
-	if deleted != 1 {
-		t.Fatalf("expected reconciler to delete released ResourcePool on bj-1, got %v", c1Stub.deletedPools)
+	if len(quotasAfterCancel) != 0 {
+		t.Fatalf("expected reconciler to release guaranteedGPUs on ws-a after cancel, got %+v", quotasAfterCancel)
 	}
 
 	// 6. Verify PATCH /v1/users/{username}, /v1/overview, and /v1/workspaces/{ws}/metering responses.
@@ -752,17 +776,17 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/apply", map[string]any{"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: ResourcePool\nmetadata:\n  name: rogue\n"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
 		t.Fatalf("wutz POST /v1/apply ResourcePool = %d, want 403", cCode)
 	}
-	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/apply", map[string]any{"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: Queue\nmetadata:\n  name: rogue-q\n  namespace: ws-a\n"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
-		t.Fatalf("wutz POST /v1/apply Queue = %d, want 403", cCode)
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/apply", map[string]any{"manifest": "apiVersion: workspace.scclabs.dev/v1alpha1\nkind: InstanceType\nmetadata:\n  name: rogue-it\n"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz POST /v1/apply InstanceType = %d, want 403", cCode)
 	}
 	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/workspaces/ws-a/../ws-other/devboxes", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusBadRequest {
 		t.Fatalf("wutz traversal GET /v1/workspaces/ws-a/../ws-other/devboxes = %d, want 400", cCode)
 	}
-	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/resourcepools/vip-other", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
-		t.Fatalf("wutz GET /v1/resourcepools/vip-other = %d, want 403", cCode)
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/sharedvolumes/vip-other", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz GET /v1/sharedvolumes/vip-other = %d, want 403", cCode)
 	}
-	if cCode, _ := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodGet, "/v1/resourcepools/vip-other", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusOK {
-		t.Fatalf("admin GET /v1/resourcepools/vip-other = %d, want 200", cCode)
+	if cCode, _ := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodGet, "/v1/sharedvolumes/vip-other", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusOK {
+		t.Fatalf("admin GET /v1/sharedvolumes/vip-other = %d, want 200", cCode)
 	}
 	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/sts/token", map[string]any{"workspace": "ws-a"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusOK {
 		t.Fatalf("wutz POST /v1/sts/token ws-a = %d, want 200", cCode)
@@ -860,15 +884,15 @@ func TestFleetResourcePoolsAndClusterLifecycle(t *testing.T) {
 		t.Fatalf("expected 4 pools for admin across 2 clusters, got %+v", adminPools)
 	}
 
-	// 2. Non-admin user wutz (only ws-a) sees only shared-h800 across both clusters; vip-other is hidden.
+	// 2. Non-admin user wutz sees all shared physical pools across enabled clusters.
 	code, raw = doReq(t, cloudTS.URL, wutzTok, http.MethodGet, "/v1/fleet/resourcepools", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"})
 	if code != http.StatusOK {
 		t.Fatalf("wutz fleet resourcepools status=%d body=%s", code, string(raw))
 	}
 	var wutzPools fleetResp
 	_ = json.Unmarshal(raw, &wutzPools)
-	if wutzPools.Total != 2 || len(wutzPools.Items) != 2 {
-		t.Fatalf("expected 2 visible pools for wutz (ignoring X-Kubeport-Cluster header), got %s", string(raw))
+	if wutzPools.Total != 4 || len(wutzPools.Items) != 4 {
+		t.Fatalf("expected 4 physical pools for wutz (ignoring X-Kubeport-Cluster header), got %s", string(raw))
 	}
 
 	// 3. Explicit ?cluster=bj-1 narrows fan-out to bj-1 only.

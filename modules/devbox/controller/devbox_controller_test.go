@@ -121,8 +121,7 @@ func substrateObjects() []client.Object {
 			ObjectMeta: metav1.ObjectMeta{Name: "cpu-aux"},
 			Spec: workspacev1alpha1.ResourcePoolSpec{
 				DisplayName:   "CPU Aux",
-				Mode:          workspacev1alpha1.ResourcePoolModeSharedDevBox,
-				BillingMode:   wellknown.BillingFree,
+				Provisioning:  wellknown.ProvisioningSharedDevBox,
 				NodeSelector:  map[string]string{"pool": "cpu-aux"},
 				InstanceTypes: []string{"cpu-2c4g"},
 			},
@@ -131,8 +130,7 @@ func substrateObjects() []client.Object {
 			ObjectMeta: metav1.ObjectMeta{Name: "gpu-pool"},
 			Spec: workspacev1alpha1.ResourcePoolSpec{
 				DisplayName:   "GPU Pool",
-				Mode:          workspacev1alpha1.ResourcePoolModeDedicated,
-				BillingMode:   wellknown.BillingElastic,
+				Provisioning:  wellknown.ProvisioningOnDemand,
 				NodeSelector:  map[string]string{"pool": "gpu-pool"},
 				InstanceTypes: []string{"gpu-h800-1x"},
 			},
@@ -341,9 +339,9 @@ func TestReconcileLogicalQueueAndSpotRejection(t *testing.T) {
 	ctx := context.Background()
 	s := testScheme(t)
 
-	onDemandQ := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueOnDemand, Namespace: "acme"},
-		Spec:       workspacev1alpha1.QueueSpec{Workspace: "acme", QueueClass: "OnDemand"},
+	objs := substrateObjects()
+	objs[0].(*workspacev1alpha1.Workspace).Status.Queues = []workspacev1alpha1.WorkspaceQueueStatus{
+		{Name: wellknown.QueueOnDemand, QueueClass: "OnDemand", State: "Open"},
 	}
 	dbLogical := &devboxv1alpha1.DevBox{
 		ObjectMeta: metav1.ObjectMeta{Name: "logical-box", Namespace: "acme", Finalizers: []string{wellknown.FinalizerDevbox}},
@@ -354,7 +352,7 @@ func TestReconcileLogicalQueueAndSpotRejection(t *testing.T) {
 		Spec:       devboxv1alpha1.DevBoxSpec{Queue: wellknown.QueueSpot, InstanceType: "gpu-h800-1x"},
 	}
 
-	objs := append(substrateObjects(), onDemandQ, dbLogical, dbSpot)
+	objs = append(objs, dbLogical, dbSpot)
 	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&devboxv1alpha1.DevBox{}).WithObjects(objs...).Build()
 	r := &DevBoxReconciler{Client: c}
 

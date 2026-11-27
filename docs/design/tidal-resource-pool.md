@@ -1,8 +1,8 @@
 # 潮汐资源池（Tidal ResourcePool）与昼夜跨集群调度设计
 
 - **所属模块**：`apis/workspace` / `apis/train` / `apis/rl` / `apis/wellknown`（跨模块契约）、`pkg/kubeutil` / `pkg/nodealloc`（无状态调度与时间窗求值）、`modules/workspace`（池生命周期与 Kueue 投影）、`modules/train` / `modules/rl` / `modules/infer`（工作负载平滑让渡与恢复）、`apiserver/inventory`（实时库存过滤）、`kubeport-cloud`（包节点可售容量防护）
-- **统一逻辑保底联动说明**：结合 [统一 Kueue 逻辑保底资源池、Spot 瀑布流与潮汐调度设计](./kueue-logical-pool.md)，潮汐池实时可用容量已由 `ComputeCohort` 单点收口至根 `Cohort`，潮汐节点进入 `Draining` 时同步自动执行 `cordon`（`workspace.scclabs.dev/tidal-cordoned`）并支持多 Flavor `spot` 作业刷盘后回流跨池无缝续训。
-- **核心设计原则**：**将“物理节点基础设施生命周期（`Availability`: `AlwaysOn` vs `Tidal`）”与“资源计费属性（`BillingMode`）”及“池内任务可抢占性（`preemptible` / `PriorityClass`）”彻底解耦；单集群只提供确定性的排空/验收状态机与工作负载无损存盘挂起/自动续训原语，跨集群物理机切分由上层基础设施编排器基于 `PoolDrained` 握手信号驱动。**
+- **统一逻辑保底联动说明**：结合 [统一 Kueue 逻辑保底资源池、Spot 瀑布流与潮汐调度设计](./kueue-logical-pool.md)，潮汐池实时可用容量已由 `CohortProjectionReconciler` 单点收口至根 `Cohort`，潮汐节点进入 `Draining` 时同步自动执行 `cordon`（`workspace.scclabs.dev/tidal-cordoned`）并支持多 Flavor `spot` 作业刷盘后回流跨池无缝续训。
+- **核心设计原则**：**将“物理节点基础设施生命周期（`Availability`: `AlwaysOn` vs `Tidal`）”与“资源供给分层（`Provisioning`）”及“池内任务可抢占性（`preemptible` / `PriorityClass`）”彻底解耦；单集群只提供确定性的排空/验收状态机与工作负载无损存盘挂起/自动续训原语，跨集群物理机切分由上层基础设施编排器基于 `PoolDrained` 握手信号驱动。**
 
 ---
 
@@ -12,13 +12,13 @@
 
 如果将这类“早出晚归”的节点直接并入现有弹性池，会产生四类直接事故：
 1. **常驻弹性池污染**：`NodeHardwareProbeReconciler` 会自动将无独占隔离标签/污点的节点打标收编进 `elastic-<gpu>-rdma`，导致 `DevBox`（挂载 RWO 系统盘）或常驻 `InferService` 夜间落到潮汐节点上，清晨节点离群时发生掉盘、断流；
-2. **包节点误售风险**：`pkg/nodealloc` 的 `SelectIdleNodes` 与 `kubeport-cloud` 的 `CountSellableNodes` 会把公共弹性池整机计入可售库存并允许 `spec.autoAllocate` 认购；
+2. **包节点与逻辑配额误售风险**：`kubeport-cloud` 的 `CountSellableNodes` 与容量核算不得把潮汐或 Spot 池计入 24×7 常驻保底可售库存；
 3. **Kueue 静态配额“假准入”**：Kueue `ClusterQueue.spec.resourceGroups[].flavors[].resources[].nominalQuota` 默认静态配置，不感知物理节点归零，白天节点离群后 Kueue 仍会放行任务，导致大量 Pod 卡死在 `kube-scheduler` `Pending`；
 4. **训练/RL 误判坏机与失败耗尽**：清晨批量排空若触发 `MaxRetries` 耗尽或因 `SIGTERM`（退出码 143）被误写入 `status.suspectedBadNodes`，会造成多日训练失败或把所有健康潮汐节点拉黑。
 
 ### 与公有云随机 Spot VM 节点池的本质差异
 
-[资源组分级治理设计 §4.1](./resource-group.md#41-为什么原则上不单设抢占式物理资源组) 指出公有云 Spot VM 池是随机单机、随时 2 分钟抢占的低 SLA 节点；而**昼夜潮汐节点在夜间开放窗口（如 21:00–07:30）内具有整批稳定性、可提前 20–30 分钟预警优雅存盘（Checkpoint）、以及白天确定性整批归零**三大特征，因此必须引入独立于 `BillingMode` 的 `ResourcePool.spec.availability` 生命周期模型。
+[资源组分级治理设计](./resource-group.md) 指出公有云 Spot VM 池是随机单机、随时 2 分钟抢占的低 SLA 节点；而**昼夜潮汐节点在夜间开放窗口（如 21:00–07:30）内具有整批稳定性、可提前 20–30 分钟预警优雅存盘（Checkpoint）、以及白天确定性整批归零**三大特征，因此必须引入独立于负载可抢占性的 `ResourcePool.spec.availability` 生命周期模型。
 
 ---
 
@@ -40,16 +40,16 @@
 
 | 物理池 \ 任务 `preemptible` | `preemptible: false`（常规优先级 `kp-train` = 1000） | `preemptible: true`（低优 `kp-spot-opportunistic` = -1000） |
 | :--- | :--- | :--- |
-| **常驻基座池 (`AlwaysOn`)**<br/>`elastic-*` / 专属包节点池 | **① 24×7 稳定保障算力**<br/>不接受内部抢占，不受早晚抽离影响 | **② 常规池 Spot（闲时捡漏）**<br/>复用常驻池空闲卡；内部高优到来时即时抢占退让 |
+| **常驻基座池 (`AlwaysOn`)**<br/>`elastic-*` / 按需物理池 | **① 24×7 稳定保障算力**<br/>不接受内部抢占，不受早晚抽离影响 | **② 常规池 Spot（闲时捡漏）**<br/>复用常驻池空闲卡；内部高优到来时即时抢占退让 |
 | **潮汐计算池 (`Tidal`)**<br/>`tidal-*` | **③ 夜间保障训练算力**<br/>在夜间开放窗口内享有正常优先级，**可抢占 ④**；仅在早 `PreDrain`/`Draining` 统一优雅存盘暂停 | **④ 潮汐池内 Spot（双重可中断）**<br/>夜间仅消费潮汐池富余容量；既可被 ③ 池内抢占，又随早班时间窗统一排空 |
 
-### 2.2 避开 `ApplyWorkloadQoS` 的 `billingMode: spot` 优先级坍缩陷阱
+### 2.2 避开 `provisioning: iaas-spot` 优先级坍缩陷阱
 
-`pkg/kubeutil.ApplyWorkloadQoS` 对 `pool.BillingMode == "spot"` 会强制将未显式指定 `spec.priority` 的 Pod 降级为 `kp-spot-opportunistic`。若直接把潮汐池的 `billingMode` 设为 `spot`，会导致夜间核心训练（③）与低优扫盲（④）在池内丧失优先级区分。
+`pkg/kubeutil.ApplyWorkloadQoS` 对云 Spot（`ProvisioningIaaSSpot`）节点池会将未显式指定 `spec.priority` 的 Pod 降级为 `kp-spot-opportunistic`。若直接把潮汐池的 `provisioning` 设为 `iaas-spot`，会导致夜间核心训练（③）与低优扫盲（④）在池内丧失优先级区分。
 
 因此本方案确立**三维正交建模**：
-1. **节点生命周期与负载准入隔离**：由 `ResourcePool.spec.availability.kind: Tidal` 负责（拦截 `DevBox` 与未开 `allowPreemptible` 的 `InferService`）；
-2. **计费费率归属**：潮汐池可设为 `billingMode: elastic`（上层 `kubeport-cloud` 按 `resourcePool: "tidal-*"` 配置夜间折扣费率），仅在任务自身设置 `preemptible: true` 时在 Pod 标签覆写 `metering.scclabs.dev/billing-mode: spot`；
+1. **节点生命周期与负载准入隔离**：由 `ResourcePool.spec.availability.kind: Tidal`（及 `provisioning: tidal`）负责（拦截 `DevBox` 与未开 `allowPreemptible` 的 `InferService`）；
+2. **计费费率归属**：由上层 `kubeport-cloud` 按 `actualProvisioning=tidal` 或 `resourcePool: "tidal-*"` 配置夜间折扣费率，并在任务自身设置 `preemptible: true` 时写入 `metering.scclabs.dev/billing-mode: spot`；
 3. **池内调度抢占**：`preemptible` 专注控制是否进入 `kp-spot-opportunistic`（`-1000`, `Never`）。
 
 ---
@@ -57,7 +57,7 @@
 ## 3. 物理节点隔离与入群防竞态契约
 
 集群物理节点划分为两大阵营：
-- **常驻基座池（`AlwaysOn`）**：包含系统/控制面/Gateway/BuildKit/Sandbox 节点、`elastic-*` 公共弹性池与包节点 `subscription` 池，永不参与早晚抽离；
+- **常驻基座池（`AlwaysOn`）**：包含系统/控制面/Gateway/BuildKit/Sandbox 节点及 `elastic-*` 公共按需弹性池，永不参与早晚抽离；
 - **潮汐池（`Tidal`）**：按 `(GPU 型号, RDMA)` 独立建池（如 `tidal-h800-rdma`），显式配置非空 `spec.nodeSelector`。
 
 ### 入群原子打标与双污点保护
@@ -70,7 +70,7 @@
 ```
 
 - **防护 1（弹性自动池跳过）**：`NodeHardwareProbeReconciler` 识别 `kubeport.scclabs.dev/node-lifecycle=tidal`、`kubeport.scclabs.dev/pool` 与 `workspace.scclabs.dev/tidal` 标签，绝不将其拉入 `elastic-*`；
-- **防护 2（包节点与卖场屏蔽）**：`pkg/nodealloc.NodeIdleForAllocation` 与 `kubeport-cloud` `CountSellableNodes` 排除所有潮汐节点、潮汐池（`AllowAutoAllocate` 默认 `false`）及 `spot` 池；
+- **防护 2（可售按需配额屏蔽）**：`kubeport-cloud` `CountSellableNodes` 与容量核算排除所有潮汐节点、潮汐池（`availability.kind: Tidal`）及 `iaas-spot` 池；
 - **防护 3（预热验收放行）**：节点带着 `kubeport.scclabs.dev/node-warming:NoSchedule` 入群，`ResourcePoolReconciler` 验证节点 `Ready`、未 cordon、GPU 资源（以及当池声明 `rdmaEnabled: true` 时的 `rdma/hca`）均就绪后，自动摘除 `node-warming` 污点放开调度。
 
 ---
@@ -86,8 +86,8 @@ metadata:
   name: tidal-h800-rdma
 spec:
   displayName: "H800 夜间潮汐训练池"
-  mode: Dedicated
-  billingMode: elastic
+  provisioning: tidal
+  gpuModel: h800
   rdmaEnabled: true
   nodeSelector:
     kubeport.scclabs.dev/pool: tidal-h800-rdma
@@ -100,7 +100,6 @@ spec:
     offlineCron: "0 8 * * *"         # 08:00 截止离群时间
     preDrainSeconds: 600             # 前 10 分钟 PreDrain：停新任务、保旧任务冲刺
     gracePeriodSeconds: 900          # 15 分钟 SIGTERM 优雅存盘宽限期
-    allowAutoAllocate: false
     allowedWorkloads: ["train", "rl"]
 ```
 
@@ -132,22 +131,13 @@ stateDiagram-v2
 
 ## 5. Kueue 动态配额与多模式调度
 
-### 5.1 `ResourceFlavor` 与动态 `ClusterQueue` 投影
+### 5.1 `ResourceFlavor` 与内部 Root Cohort 动态投影
 
-`QueueReconciler` 与 `modules/workspace/pkg/tenancy/kueue.go` 将平台 `Queue` 投影为 Kueue 对象时提供三项潮汐关键能力：
-1. **`ResourceFlavor.spec.nodeTaints` 同步**：不仅投影 `spec.nodeLabels`，同时把 `EffectivePoolSpec(pool).Taints` 写入 `ResourceFlavor.spec.nodeTaints`，使 Kueue 准入与池隔离污点严格对齐；
-2. **`QueueSpec.quotaMode: DynamicPool`**：当 `quotaMode == DynamicPool` 时，`QueueReconciler` 监听 `ResourcePool` 变更，将 `ClusterQueue` 的 `nominalQuota` 动态钳位到池的 `status.schedulableGPU`（当 `spec.nominalQuota > 0` 时作为租户上限 `min(spec.nominalQuota, pool.status.schedulableGPU)`），避免节点只归还 60% 时造成假准入；
-3. **`ClusterQueue.spec.stopPolicy` 联动**：
-   - `Online`：`stopPolicy: None`；
-   - `PreDrain` / `Drained` / `Offline`（无可用池时）：`stopPolicy: Hold`，`nominalQuota: 0`（用户白天仍可照常提交作业并安全排队，晚上自动放行）；
-   - `Draining`：`stopPolicy: HoldAndDrain`，`nominalQuota: 0`。
-
-### 5.2 两种生产调度拓扑
-
-- **模式 A（独立潮汐池 + Cohort 夜间公平共享，主推）**：多团队在 `tidal-h800-rdma` 下建立各自 `DynamicPool` `Queue` 并设置相同 `Workspace.spec.cohort`。白天全部挂起排队；晚上 21:00 节点归还后按队列优先级与 `reclaimWithinCohort: Any` 公平共享并允许闲时借用。
-- **模式 B（常规 Spot 队列与潮汐溢出协同，`QueueSpec.fallbackPools`）**：可中断训练队列配置主池与 `fallbackPools`，按顺序生成 Kueue Multi-Flavor `resourceGroups[0].flavors`：
-  - **潮汐优先 + 常驻兜底**（`resourcePool: tidal-h800-rdma`, `fallbackPools: [elastic-h800-rdma]`）：夜间 Spot 任务优先填满潮汐池，不挤占常驻池资源；早上潮汐进入 `PreDrain`/`Draining` 时，潮汐 Flavor `nominalQuota` 归 `0` 但因常驻池仍可用，`stopPolicy` 保持 `None`，被排空回队的 Spot 任务若有常驻空闲卡可立即无缝回流续跑；
-  - **常驻优先 + 潮汐溢出**（`resourcePool: elastic-h800-rdma`, `fallbackPools: [tidal-h800-rdma]`）：优先占用常驻卡避免早班中断，常驻满载时在夜间自动向潮汐池弹性溢出。
+`CohortProjectionReconciler`、`WorkspaceReconciler` 与 `modules/workspace/pkg/capacity`、`pkg/tenancy/kueue.go` 在集群内部将潮汐池容量直接投影至 Kueue 对象：
+1. **`ResourceFlavor.spec.nodeTaints` 同步**：`CohortProjectionReconciler` 统一维护按 `(hardwareFamily, provisioning)` 划分的 `ResourceFlavor`（`*-tidal` 注入 `workspace.scclabs.dev/tidal=true:NoSchedule` 节点选择器与污点容忍）；
+2. **动态潮汐容量汇聚**：`CohortProjectionReconciler` 汇总所有 `Online` 潮汐 `ResourcePool` 的 `status.schedulableGPU`，单点写入根 Kueue `Cohort`（`root-gpu-pool`）下对应 `*-tidal` Flavor 的配额，进入 `PreDrain` / `Draining` / `Offline` 后立刻归 `0`，避免假准入；
+3. **Spot 瀑布流无缝回流**：`WorkspaceReconciler` 为每个 `Workspace` 维护内建 `spot` 队列（挂载 `ondemand → tidal → iaas-spot` 瀑布流 `resourceGroups[0].flavors`），清晨潮汐排空回队的 `Spot` 作业若白昼常驻池或 `iaas-spot` 有空余容量可自动无缝续跑；
+4. **`ClusterQueue.spec.stopPolicy` 联动**：所有工作空间均挂入统一根 `Cohort`（`root-gpu-pool`），按各自 `computeQuotas`/`spotQuota`/`subQueues` 及 `reclaimWithinCohort: Any` 公平共享并允许闲时借用。
 
 > **单 Flavor 不混拼不变量**：Kueue 对单个 `PodGroup` 仅从 `flavors[]` 中择一分配，绝不会把同一个多机训练作业劈成一半落常驻池、一半落潮汐池。
 

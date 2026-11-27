@@ -33,59 +33,51 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/workspace/pkg/capacity"
 	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
-// ComputeCohortReconciler enforces N+1 hot-spare safety invariants across
-// cluster nodes, pools, and Workspace guarantees, and projects Kueue
-// ResourceFlavors and Cohorts.
-type ComputeCohortReconciler struct {
+// CohortProjectionReconciler computes cluster-wide N+1 hot-spare capacity across
+// nodes, ResourcePools, and Workspaces, and projects Kueue ResourceFlavors and the
+// single cluster root Cohort ("root-gpu-pool") directly without an intermediate CRD.
+type CohortProjectionReconciler struct {
 	client.Client
-	RESTMapper meta.RESTMapper
+	RESTMapper           meta.RESTMapper
+	DefaultHotSpareNodes int32
 }
 
-const (
-	condInvariantHeld  = "CapacityInvariantHeld"
-	condCohortProjects = "CohortProjected"
-)
-
-// SetupWithManager registers the ComputeCohort controller.
-func (r *ComputeCohortReconciler) SetupWithManager(mgr ctrl.Manager) error {
+// SetupWithManager registers the internal cohort projection reconciler.
+func (r *CohortProjectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.RESTMapper == nil {
 		r.RESTMapper = mgr.GetRESTMapper()
 	}
+	mapToRoot := func(context.Context, client.Object) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: wellknown.DefaultComputeCohort}}}
+	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&workspacev1alpha1.ComputeCohort{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.allCohorts)).
-		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.allCohorts)).
-		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.allCohorts)).
-		Named("computecohort").
+		For(&workspacev1alpha1.ResourcePool{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(client.Object) bool { return false }))).
+		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(mapToRoot)).
+		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(mapToRoot)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(mapToRoot)).
+		Named("cohort-projection").
 		Complete(r)
 }
 
-func (r *ComputeCohortReconciler) allCohorts(ctx context.Context, _ client.Object) []reconcile.Request {
-	var list workspacev1alpha1.ComputeCohortList
-	if err := r.List(ctx, &list); err != nil {
-		return nil
+// Reconcile recomputes cluster capacity and projects Kueue ResourceFlavors and
+// the root Cohort ("root-gpu-pool") when Kueue is installed.
+func (r *CohortProjectionReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
+	mapper := r.RESTMapper
+	if mapper == nil && r.Client != nil {
+		mapper = r.Client.RESTMapper()
 	}
-	reqs := make([]reconcile.Request, 0, len(list.Items))
-	for i := range list.Items {
-		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	kv, kerr := tenancy.ResolveVersions(mapper)
+	if kerr != nil {
+		// Kueue is optional; skip projection quietly when CRDs are absent.
+		return ctrl.Result{}, nil //nolint:nilerr // Kueue CRDs absent should skip projection without requeue error
 	}
-	return reqs
-}
-
-// Reconcile recomputes cohort flavor capacities, updates status, and projects
-// Kueue ResourceFlavors and Cohort objects when Kueue is installed.
-func (r *ComputeCohortReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var cohort workspacev1alpha1.ComputeCohort
-	if err := r.Get(ctx, req.NamespacedName, &cohort); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	base := cohort.DeepCopy()
 
 	var (
 		nodes      corev1.NodeList
@@ -102,34 +94,8 @@ func (r *ComputeCohortReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, fmt.Errorf("list workspaces: %w", err)
 	}
 
-	res := capacity.ComputeCohortCapacity(&cohort, nodes.Items, pools.Items, workspaces.Items)
-	cohort.Status.Phase = res.Phase
-	cohort.Status.Flavors = res.Flavors
-	cohort.Status.ObservedGeneration = cohort.Generation
-
-	invStatus := metav1.ConditionFalse
-	if res.InvariantHeld {
-		invStatus = metav1.ConditionTrue
-	}
-	kubeutil.SetCondition(&cohort.Status.Conditions, &metav1.Condition{
-		Type:               condInvariantHeld,
-		Status:             invStatus,
-		Reason:             res.Reason,
-		Message:            res.Message,
-		ObservedGeneration: cohort.Generation,
-	})
-
-	kv, kerr := tenancy.ResolveVersions(r.RESTMapper)
-	if kerr != nil {
-		kubeutil.SetCondition(&cohort.Status.Conditions, &metav1.Condition{
-			Type:               condCohortProjects,
-			Status:             metav1.ConditionFalse,
-			Reason:             "KueueNotInstalled",
-			Message:            kerr.Error() + "; cohort capacity calculated without Kueue projection",
-			ObservedGeneration: cohort.Generation,
-		})
-		return ctrl.Result{}, r.writeStatus(ctx, &cohort, base)
-	}
+	opts := capacity.ClusterCapacityOptions{DefaultHotSpareNodes: r.DefaultHotSpareNodes}
+	res := capacity.ComputeClusterCapacity(opts, nodes.Items, pools.Items, workspaces.Items)
 
 	cohortFlavors := make([]tenancy.FlavorQuota, 0, len(res.Projections))
 	for _, proj := range res.Projections {
@@ -140,8 +106,6 @@ func (r *ComputeCohortReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		rf := tenancy.ResourceFlavorWithTaints(kv.ResourceFlavor, proj.Name, poolName, proj.NodeLabels, proj.Taints)
 		if proj.OwningPool != nil {
 			rf.SetOwnerReferences([]metav1.OwnerReference{kubeutil.OwnerRef(proj.OwningPool)})
-		} else {
-			rf.SetOwnerReferences([]metav1.OwnerReference{kubeutil.OwnerRef(&cohort)})
 		}
 		if err := applyUnstructuredObj(ctx, r.Client, rf); err != nil {
 			return ctrl.Result{}, err
@@ -153,39 +117,13 @@ func (r *ComputeCohortReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if kv.HasCohort {
-		kCohort := tenancy.Cohort(kv.Cohort, cohort.Name, cohort.Spec.ParentCohort, cohortFlavors)
-		kCohort.SetOwnerReferences([]metav1.OwnerReference{kubeutil.OwnerRef(&cohort)})
+		kCohort := tenancy.Cohort(kv.Cohort, wellknown.DefaultComputeCohort, "", cohortFlavors)
 		if err := applyUnstructuredObj(ctx, r.Client, kCohort); err != nil {
 			return ctrl.Result{}, err
 		}
-		kubeutil.SetCondition(&cohort.Status.Conditions, &metav1.Condition{
-			Type:               condCohortProjects,
-			Status:             metav1.ConditionTrue,
-			Reason:             "Applied",
-			Message:            fmt.Sprintf("Kueue Cohort %s and %d ResourceFlavor(s) are current", cohort.Name, len(cohortFlavors)),
-			ObservedGeneration: cohort.Generation,
-		})
-	} else {
-		kubeutil.SetCondition(&cohort.Status.Conditions, &metav1.Condition{
-			Type:               condCohortProjects,
-			Status:             metav1.ConditionFalse,
-			Reason:             "CohortCRDNotServed",
-			Message:            fmt.Sprintf("projected %d ResourceFlavor(s); Kueue Cohort CRD is not served", len(cohortFlavors)),
-			ObservedGeneration: cohort.Generation,
-		})
 	}
 
-	return ctrl.Result{}, r.writeStatus(ctx, &cohort, base)
-}
-
-func (r *ComputeCohortReconciler) writeStatus(ctx context.Context, cohort, base *workspacev1alpha1.ComputeCohort) error {
-	if apiequality.Semantic.DeepEqual(cohort.Status, base.Status) {
-		return nil
-	}
-	if err := r.Status().Patch(ctx, cohort, client.MergeFrom(base)); err != nil {
-		return fmt.Errorf("patch computecohort status: %w", err)
-	}
-	return nil
+	return ctrl.Result{}, nil
 }
 
 func applyUnstructuredObj(ctx context.Context, c client.Client, obj *unstructured.Unstructured) error {

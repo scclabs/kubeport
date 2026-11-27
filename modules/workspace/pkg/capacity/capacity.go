@@ -13,7 +13,8 @@
 // limitations under the License.
 
 // Package capacity implements pure, cluster-free N+1 hot-spare accounting,
-// capacity safety invariant evaluation, and managed ondemand/spot Queue derivation.
+// capacity safety invariant evaluation, and Kueue ClusterQueue/LocalQueue
+// derivation for Workspace computeQuotas, spotQuota, and subQueues.
 package capacity
 
 import (
@@ -22,17 +23,37 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 	"github.com/scclabs/kubeport/pkg/nodealloc"
 )
 
-// ManagedQueueAnnotation marks Queue objects owned and reconciled by WorkspaceReconciler.
-const ManagedQueueAnnotation = "workspace.scclabs.dev/managed-queue"
+// ClusterCapacityOptions configures N+1 hot-spare defaults for cluster-level
+// capacity projection onto the internal root Kueue Cohort ("root-gpu-pool").
+type ClusterCapacityOptions struct {
+	DefaultHotSpareNodes int32
+	FlavorHotSpareNodes  map[string]int32
+}
+
+// FlavorStatus summarizes the observed physical capacity, hot-spare buffer,
+// workspace reservations, and shared cohort headroom of one Kueue ResourceFlavor.
+type FlavorStatus struct {
+	Flavor                string
+	GPUModel              string
+	RDMA                  bool
+	Provisioning          string
+	HealthyNodes          int32
+	SchedulableGPUs       int32
+	HotSpareGPUs          int32
+	ReservedWorkspaceGPUs int32
+	EffectiveCohortGPUs   int32
+	SellableGuaranteeGPUs int32
+	DegradedShortfallGPUs int32
+}
 
 // FlavorProjection holds the Kueue ResourceFlavor metadata and Cohort quota derived
 // for one (gpuModel, rdma, provisioning) tuple.
@@ -48,14 +69,31 @@ type FlavorProjection struct {
 	OwningPool          *workspacev1alpha1.ResourcePool
 }
 
-// CohortResult is the deterministic capacity computation output for one ComputeCohort.
-type CohortResult struct {
+// ClusterCapacityResult is the deterministic capacity computation output for
+// the cluster's internal root Kueue Cohort ("root-gpu-pool").
+type ClusterCapacityResult struct {
 	Phase         string
 	InvariantHeld bool
 	Reason        string
 	Message       string
-	Flavors       []workspacev1alpha1.CohortFlavorStatus
+	Flavors       []FlavorStatus
 	Projections   []FlavorProjection
+}
+
+// WorkspaceQueueSpec describes one Kueue ClusterQueue + LocalQueue pair
+// projected for a Workspace.
+type WorkspaceQueueSpec struct {
+	Name                       string
+	DisplayName                string
+	QueueClass                 string // "OnDemand" | "Spot"
+	Cohort                     string
+	WithinClusterQueue         string
+	ReclaimWithinCohort        string
+	BorrowWithinCohortPolicy   string
+	BorrowMaxPriorityThreshold *int32
+	FlavorFungibility          *tenancy.FlavorFungibilitySpec
+	Flavors                    []tenancy.FlavorQuota
+	AdmissionChecks            []string
 }
 
 type familyKey struct {
@@ -89,49 +127,12 @@ type iaasSpotAcc struct {
 	owningPool     *workspacev1alpha1.ResourcePool
 }
 
-// EffectiveWorkspaceCohort returns the ComputeCohort name ws belongs to.
-func EffectiveWorkspaceCohort(ws *workspacev1alpha1.Workspace, hasDefaultRootCohort bool) string {
-	if ws == nil {
-		if hasDefaultRootCohort {
-			return wellknown.DefaultComputeCohort
-		}
-		return ""
-	}
-	if c := strings.TrimSpace(ws.Spec.Cohort); c != "" {
-		return c
-	}
-	if hasDefaultRootCohort {
-		return wellknown.DefaultComputeCohort
-	}
-	return ""
-}
-
-// EffectivePoolCohort returns the ComputeCohort name pool feeds capacity into.
-func EffectivePoolCohort(pool *workspacev1alpha1.ResourcePool) string {
-	if pool != nil && strings.TrimSpace(pool.Spec.Cohort) != "" {
-		return strings.TrimSpace(pool.Spec.Cohort)
-	}
-	return wellknown.DefaultComputeCohort
-}
-
 // EffectivePoolProvisioning resolves a ResourcePool's mutually exclusive provisioning tier.
 func EffectivePoolProvisioning(pool *workspacev1alpha1.ResourcePool) string {
 	if pool == nil {
 		return wellknown.ProvisioningOnDemand
 	}
-	if p := strings.TrimSpace(pool.Spec.Provisioning); p != "" {
-		return p
-	}
-	if kubeutil.IsTidalPool(pool) {
-		return wellknown.ProvisioningTidal
-	}
-	if pool.Spec.BillingMode == wellknown.BillingSpot {
-		return wellknown.ProvisioningIaaSSpot
-	}
-	if pool.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox {
-		return wellknown.ProvisioningSharedDevBox
-	}
-	return wellknown.ProvisioningOnDemand
+	return kubeutil.EffectivePoolProvisioning(&pool.Spec)
 }
 
 // PoolFlavorName returns the canonical Kueue ResourceFlavor name (e.g. "h800-rdma-tidal")
@@ -144,34 +145,14 @@ func PoolFlavorName(p *workspacev1alpha1.ResourcePool) string {
 	return wellknown.FlavorName(fk.gpuModel, fk.rdma, EffectivePoolProvisioning(p))
 }
 
-// ShouldManageWorkspaceQueues reports whether WorkspaceReconciler should
-// automatically materialize the workspace's managed "ondemand" and "spot" Queues.
-func ShouldManageWorkspaceQueues(ws *workspacev1alpha1.Workspace, cohorts []workspacev1alpha1.ComputeCohort) bool {
-	if ws == nil {
-		return false
-	}
-	if ws.Spec.ManagedQueues != nil {
-		return *ws.Spec.ManagedQueues
-	}
-	if len(ws.Spec.ComputeQuotas) > 0 || ws.Spec.SpotQuota != nil {
-		return true
-	}
-	return len(cohorts) > 0
-}
-
-// ComputeCohortCapacity evaluates N+1 hot spares, the capacity safety invariant,
-// shared elastic headroom, and live tidal/IaaS spot capacities for cohort.
-func ComputeCohortCapacity(
-	cohort *workspacev1alpha1.ComputeCohort,
+// ComputeClusterCapacity evaluates N+1 hot spares, the capacity safety invariant,
+// shared elastic headroom, and live tidal/IaaS spot capacities across the cluster.
+func ComputeClusterCapacity(
+	opts ClusterCapacityOptions,
 	nodes []corev1.Node,
 	pools []workspacev1alpha1.ResourcePool,
 	workspaces []workspacev1alpha1.Workspace,
-) CohortResult {
-	if cohort == nil {
-		return CohortResult{Phase: "Ready", InvariantHeld: true}
-	}
-	hasDefaultRoot := cohort.Name == wellknown.DefaultComputeCohort
-
+) ClusterCapacityResult {
 	onDemandByFam := map[familyKey]*onDemandAcc{}
 	getOD := func(k familyKey) *onDemandAcc {
 		if acc, ok := onDemandByFam[k]; ok {
@@ -184,14 +165,11 @@ func ComputeCohortCapacity(
 	tidalByFam := map[familyKey]*tidalAcc{}
 	iaasByFam := map[familyKey]*iaasSpotAcc{}
 
-	// 1. Index ResourcePools belonging to this cohort.
+	// 1. Index ResourcePools.
 	for i := range pools {
 		p := &pools[i]
-		if EffectivePoolCohort(p) != cohort.Name {
-			continue
-		}
 		prov := EffectivePoolProvisioning(p)
-		if prov == wellknown.ProvisioningSharedDevBox || len(p.Spec.ReservedForWorkspaces) > 0 {
+		if prov == wellknown.ProvisioningSharedDevBox {
 			continue
 		}
 		k, ok := poolFamilyKey(p, nodes)
@@ -246,24 +224,13 @@ func ComputeCohortCapacity(
 		}
 	}
 
-	// 2. Scan live healthy on-demand Nodes belonging to this cohort.
+	// 2. Scan live healthy on-demand Nodes.
 	for i := range nodes {
 		n := &nodes[i]
 		if !isHealthySchedulableNode(n) {
 			continue
 		}
 		matchedPool := matchingPoolForNode(n, pools)
-		if matchedPool != nil {
-			if EffectivePoolCohort(matchedPool) != cohort.Name {
-				continue
-			}
-			if len(matchedPool.Spec.ReservedForWorkspaces) > 0 {
-				continue
-			}
-		} else if cohort.Name != wellknown.DefaultComputeCohort {
-			continue
-		}
-
 		gpuModel, rdma, prov := nodeIdentity(n, matchedPool)
 		if prov != wellknown.ProvisioningOnDemand {
 			continue
@@ -281,13 +248,10 @@ func ComputeCohortCapacity(
 		}
 	}
 
-	// 3. Aggregate Workspace logical guaranteed GPUs in this cohort.
+	// 3. Aggregate Workspace logical guaranteed GPUs across active workspaces.
 	for i := range workspaces {
 		ws := &workspaces[i]
 		if !ws.DeletionTimestamp.IsZero() {
-			continue
-		}
-		if EffectiveWorkspaceCohort(ws, hasDefaultRoot) != cohort.Name {
 			continue
 		}
 		for _, cq := range ws.Spec.ComputeQuotas {
@@ -298,26 +262,9 @@ func ComputeCohortCapacity(
 		}
 	}
 
-	// 4. Include Cohort-level IaaSSpotCapGPUs overrides if configured directly on ComputeCohort.
-	for flavorName, capGPUs := range cohort.Spec.IaaSSpotCapGPUs {
-		if k, prov, ok := parseFlavorKey(flavorName); ok && prov == wellknown.ProvisioningIaaSSpot {
-			acc, exists := iaasByFam[k]
-			if !exists {
-				acc = &iaasSpotAcc{
-					nodeLabels: normalizedLabels(k.gpuModel, k.rdma, wellknown.ProvisioningIaaSSpot),
-					taints:     ensureIaaSSpotTaints(nil),
-				}
-				iaasByFam[k] = acc
-			}
-			if capGPUs > acc.capGPUs {
-				acc.capGPUs = capGPUs
-			}
-		}
-	}
-
-	// 5. Compute per-flavor status and safety invariants.
+	// 4. Compute per-flavor status and N+1 safety invariants.
 	var (
-		statuses      []workspacev1alpha1.CohortFlavorStatus
+		statuses      []FlavorStatus
 		projections   []FlavorProjection
 		invariantOK   = true
 		anyDegraded   = false
@@ -335,7 +282,7 @@ func ComputeCohortCapacity(
 		acc := onDemandByFam[k]
 		flavorName := wellknown.FlavorName(k.gpuModel, k.rdma, wellknown.ProvisioningOnDemand)
 
-		hotSpareNodes := resolveHotSpareNodes(cohort, flavorName, acc, k)
+		hotSpareNodes := resolveHotSpareNodes(opts, flavorName, acc, k)
 		hotSpareGPUs := hotSpareNodes * acc.maxGPUPerNode
 		if acc.maxGPUPerNode == 0 && k.gpuModel != wellknown.GPUModelCPU && acc.reservedGPUs > 0 {
 			hotSpareGPUs = 0
@@ -351,14 +298,12 @@ func ComputeCohortCapacity(
 			effectiveCohort = usable - acc.reservedGPUs
 			sellableGuarantee = effectiveCohort
 		case acc.schedGPUs >= acc.reservedGPUs:
-			// Hot-spare buffer absorbed node loss; throttle elastic headroom cleanly.
 			effectiveCohort = acc.schedGPUs - acc.reservedGPUs
 			sellableGuarantee = 0
 			shortfall = acc.reservedGPUs - usable
 			anyDegraded = true
 			degradedNames = append(degradedNames, flavorName)
 		default:
-			// Severe outage breached guaranteed sum.
 			effectiveCohort = 0
 			sellableGuarantee = 0
 			shortfall = acc.reservedGPUs - acc.schedGPUs
@@ -367,7 +312,7 @@ func ComputeCohortCapacity(
 			oversubNames = append(oversubNames, flavorName)
 		}
 
-		statuses = append(statuses, workspacev1alpha1.CohortFlavorStatus{
+		statuses = append(statuses, FlavorStatus{
 			Flavor:                flavorName,
 			GPUModel:              k.gpuModel,
 			RDMA:                  k.rdma,
@@ -399,7 +344,7 @@ func ComputeCohortCapacity(
 	for _, k := range tidalKeys {
 		acc := tidalByFam[k]
 		flavorName := wellknown.FlavorName(k.gpuModel, k.rdma, wellknown.ProvisioningTidal)
-		statuses = append(statuses, workspacev1alpha1.CohortFlavorStatus{
+		statuses = append(statuses, FlavorStatus{
 			Flavor:              flavorName,
 			GPUModel:            k.gpuModel,
 			RDMA:                k.rdma,
@@ -428,7 +373,7 @@ func ComputeCohortCapacity(
 	for _, k := range iaasKeys {
 		acc := iaasByFam[k]
 		flavorName := wellknown.FlavorName(k.gpuModel, k.rdma, wellknown.ProvisioningIaaSSpot)
-		statuses = append(statuses, workspacev1alpha1.CohortFlavorStatus{
+		statuses = append(statuses, FlavorStatus{
 			Flavor:              flavorName,
 			GPUModel:            k.gpuModel,
 			RDMA:                k.rdma,
@@ -462,7 +407,7 @@ func ComputeCohortCapacity(
 		msg = fmt.Sprintf("hot-spare reserve absorbed node loss; elastic headroom throttled on: %s", strings.Join(degradedNames, ", "))
 	}
 
-	return CohortResult{
+	return ClusterCapacityResult{
 		Phase:         phase,
 		InvariantHeld: invariantOK,
 		Reason:        reason,
@@ -472,35 +417,18 @@ func ComputeCohortCapacity(
 	}
 }
 
-// BuildManagedQueues constructs the desired managed "ondemand" and (unless
-// disabled) "spot" Queue objects for ws inside its tenant namespace.
-func BuildManagedQueues(
+// BuildWorkspaceQueues constructs the desired Kueue queue specifications
+// ("ondemand", optional "spot", and any custom ws.Spec.SubQueues) for ws.
+func BuildWorkspaceQueues(
 	ws *workspacev1alpha1.Workspace,
-	cohorts []workspacev1alpha1.ComputeCohort,
+	capRes *ClusterCapacityResult,
 	pools []workspacev1alpha1.ResourcePool,
-) []*workspacev1alpha1.Queue {
+) []WorkspaceQueueSpec {
 	if ws == nil || ws.Name == "" {
 		return nil
 	}
-	ns := wellknown.WorkspaceNamespace(ws.Name)
-	hasDefault := false
-	for i := range cohorts {
-		if cohorts[i].Name == wellknown.DefaultComputeCohort {
-			hasDefault = true
-			break
-		}
-	}
-	cohortName := EffectiveWorkspaceCohort(ws, hasDefault)
-	if cohortName == "" {
-		cohortName = wellknown.DefaultComputeCohort
-	}
-
-	var targetCohort *workspacev1alpha1.ComputeCohort
-	for i := range cohorts {
-		if cohorts[i].Name == cohortName {
-			targetCohort = &cohorts[i]
-			break
-		}
+	if capRes == nil {
+		capRes = &ClusterCapacityResult{}
 	}
 
 	families := map[familyKey]bool{}
@@ -508,33 +436,30 @@ func BuildManagedQueues(
 	iaasAvailable := map[familyKey]bool{}
 	iaasChecks := map[familyKey]string{}
 
-	if targetCohort != nil {
-		for _, fl := range targetCohort.Status.Flavors {
-			fk := familyKey{gpuModel: normalizeGPUModel(fl.GPUModel), rdma: fl.RDMA}
-			families[fk] = true
-			switch fl.Provisioning {
-			case wellknown.ProvisioningTidal:
-				tidalAvailable[fk] = true
-			case wellknown.ProvisioningIaaSSpot:
-				iaasAvailable[fk] = true
-			}
+	for _, fl := range capRes.Flavors {
+		fk := familyKey{gpuModel: normalizeGPUModel(fl.GPUModel), rdma: fl.RDMA}
+		families[fk] = true
+		switch fl.Provisioning {
+		case wellknown.ProvisioningTidal:
+			tidalAvailable[fk] = true
+		case wellknown.ProvisioningIaaSSpot:
+			iaasAvailable[fk] = true
 		}
-		for flName := range targetCohort.Spec.IaaSSpotCapGPUs {
-			if fk, prov, ok := parseFlavorKey(flName); ok && prov == wellknown.ProvisioningIaaSSpot {
-				families[fk] = true
-				iaasAvailable[fk] = true
+	}
+	for _, proj := range capRes.Projections {
+		if proj.Provisioning == wellknown.ProvisioningIaaSSpot && proj.AdmissionCheck != "" {
+			fk := familyKey{gpuModel: normalizeGPUModel(proj.GPUModel), rdma: proj.RDMA}
+			if iaasChecks[fk] == "" {
+				iaasChecks[fk] = proj.AdmissionCheck
 			}
 		}
 	}
 
-	hasCohortFlavors := targetCohort != nil && len(targetCohort.Status.Flavors) > 0
+	hasClusterFlavors := len(capRes.Flavors) > 0
 	for i := range pools {
 		p := &pools[i]
-		if EffectivePoolCohort(p) != cohortName {
-			continue
-		}
 		prov := EffectivePoolProvisioning(p)
-		if prov == wellknown.ProvisioningSharedDevBox || len(p.Spec.ReservedForWorkspaces) > 0 {
+		if prov == wellknown.ProvisioningSharedDevBox {
 			continue
 		}
 		fk, ok := poolFamilyKey(p, nil)
@@ -542,7 +467,7 @@ func BuildManagedQueues(
 			continue
 		}
 		if prov == wellknown.ProvisioningIaaSSpot && p.Spec.AdmissionCheck != "" {
-			if families[fk] || !hasCohortFlavors {
+			if families[fk] || !hasClusterFlavors {
 				if iaasChecks[fk] == "" {
 					iaasChecks[fk] = p.Spec.AdmissionCheck
 				}
@@ -554,7 +479,7 @@ func BuildManagedQueues(
 				}
 			}
 		}
-		if hasCohortFlavors && (prov == wellknown.ProvisioningOnDemand || p.Spec.GPUModel == "") {
+		if hasClusterFlavors && (prov == wellknown.ProvisioningOnDemand || p.Spec.GPUModel == "") {
 			continue
 		}
 		families[fk] = true
@@ -579,6 +504,13 @@ func BuildManagedQueues(
 			}
 		}
 	}
+	for _, sq := range ws.Spec.SubQueues {
+		for famStr := range sq.BorrowLimitByFlavor {
+			if fk, ok := parseFamilyKey(famStr); ok {
+				families[fk] = true
+			}
+		}
+	}
 
 	famKeys := make([]familyKey, 0, len(families))
 	for fk := range families {
@@ -586,93 +518,156 @@ func BuildManagedQueues(
 	}
 	sortFamilyKeys(famKeys)
 
-	onDemandFlavors := make([]workspacev1alpha1.QueueFlavorQuota, 0, len(famKeys))
-	for _, fk := range famKeys {
-		flName := wellknown.FlavorName(fk.gpuModel, fk.rdma, wellknown.ProvisioningOnDemand)
-		entry := workspacev1alpha1.QueueFlavorQuota{Name: flName}
-		if cq, ok := wsQuotaByFam[fk]; ok {
-			entry.NominalQuota = cq.GuaranteedGPUs
-			entry.BorrowLimit = cq.BorrowLimitGPUs
-			entry.LendingLimit = cq.LendingLimitGPUs
-		}
-		onDemandFlavors = append(onDemandFlavors, entry)
-	}
-	if len(onDemandFlavors) == 0 {
-		onDemandFlavors = append(onDemandFlavors, workspacev1alpha1.QueueFlavorQuota{
-			Name:         wellknown.FlavorName(wellknown.GPUModelCPU, false, wellknown.ProvisioningOnDemand),
-			NominalQuota: 0,
-		})
-	}
-
+	onDemandFlavors := buildOnDemandFlavors(famKeys, wsQuotaByFam, nil)
 	thresh := wellknown.DefaultBorrowMaxPriorityThreshold
-	qLabels := map[string]string{
-		wellknown.LabelWorkspace:       ws.Name,
-		"app.kubernetes.io/managed-by": "kubeport",
-	}
-	ann := map[string]string{
-		ManagedQueueAnnotation: "true",
-	}
 
-	out := []*workspacev1alpha1.Queue{
+	out := []WorkspaceQueueSpec{
 		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        wellknown.QueueOnDemand,
-				Namespace:   ns,
-				Labels:      kubeutil.CopyMap(qLabels),
-				Annotations: kubeutil.CopyMap(ann),
-			},
-			Spec: workspacev1alpha1.QueueSpec{
-				Workspace:                  ws.Name,
-				DisplayName:                "On-Demand (Guaranteed + Elastic)",
-				QueueClass:                 "OnDemand",
-				Cohort:                     cohortName,
-				PreemptionPolicy:           "LowerPriority",
-				BorrowMaxPriorityThreshold: &thresh,
-				Flavors:                    onDemandFlavors,
-			},
+			Name:                       wellknown.QueueOnDemand,
+			DisplayName:                "On-Demand (Guaranteed + Elastic)",
+			QueueClass:                 "OnDemand",
+			Cohort:                     wellknown.DefaultComputeCohort,
+			WithinClusterQueue:         "LowerPriority",
+			ReclaimWithinCohort:        "Any",
+			BorrowWithinCohortPolicy:   "LowerPriority",
+			BorrowMaxPriorityThreshold: &thresh,
+			Flavors:                    onDemandFlavors,
 		},
-	}
-
-	spotEnabled := ws.Spec.SpotQuota == nil || ws.Spec.SpotQuota.Enabled == nil || *ws.Spec.SpotQuota.Enabled
-	if !spotEnabled {
-		return out
 	}
 
 	allowTidal := ws.Spec.SpotQuota == nil || ws.Spec.SpotQuota.AllowTidal == nil || *ws.Spec.SpotQuota.AllowTidal
 	allowIaaS := ws.Spec.SpotQuota != nil && ws.Spec.SpotQuota.AllowIaaSSpot != nil && *ws.Spec.SpotQuota.AllowIaaSSpot
 
-	spotFlavors := make([]workspacev1alpha1.QueueFlavorQuota, 0, len(famKeys)*3)
+	spotEnabled := ws.Spec.SpotQuota == nil || ws.Spec.SpotQuota.Enabled == nil || *ws.Spec.SpotQuota.Enabled
+	if spotEnabled {
+		var borrowByFlavor map[string]int32
+		if ws.Spec.SpotQuota != nil {
+			borrowByFlavor = ws.Spec.SpotQuota.BorrowLimitByFlavor
+		}
+		spotFlavors, spotChecks := buildSpotWaterfallFlavors(famKeys, borrowByFlavor, allowTidal, allowIaaS, tidalAvailable, iaasAvailable, iaasChecks)
+		out = append(out, WorkspaceQueueSpec{
+			Name:                     wellknown.QueueSpot,
+			DisplayName:              "Spot & Tidal (Preemptible Waterfall)",
+			QueueClass:               "Spot",
+			Cohort:                   wellknown.DefaultComputeCohort,
+			WithinClusterQueue:       "Never",
+			ReclaimWithinCohort:      "Never",
+			BorrowWithinCohortPolicy: "Never",
+			FlavorFungibility: &tenancy.FlavorFungibilitySpec{
+				WhenCanBorrow:  "MayStopSearch",
+				WhenCanPreempt: "TryNextFlavor",
+			},
+			Flavors:         spotFlavors,
+			AdmissionChecks: spotChecks,
+		})
+	}
+
+	seenSub := map[string]bool{
+		wellknown.QueueOnDemand: true,
+		wellknown.QueueSpot:     true,
+	}
+	for _, sq := range ws.Spec.SubQueues {
+		name := strings.TrimSpace(sq.Name)
+		if name == "" || seenSub[name] {
+			continue
+		}
+		seenSub[name] = true
+		disp := strings.TrimSpace(sq.DisplayName)
+		if disp == "" {
+			disp = name
+		}
+		if strings.EqualFold(strings.TrimSpace(sq.QueueClass), "Spot") {
+			flavors, checks := buildSpotWaterfallFlavors(famKeys, sq.BorrowLimitByFlavor, allowTidal, allowIaaS, tidalAvailable, iaasAvailable, iaasChecks)
+			out = append(out, WorkspaceQueueSpec{
+				Name:                     name,
+				DisplayName:              disp,
+				QueueClass:               "Spot",
+				Cohort:                   wellknown.DefaultComputeCohort,
+				WithinClusterQueue:       "Never",
+				ReclaimWithinCohort:      "Never",
+				BorrowWithinCohortPolicy: "Never",
+				FlavorFungibility: &tenancy.FlavorFungibilitySpec{
+					WhenCanBorrow:  "MayStopSearch",
+					WhenCanPreempt: "TryNextFlavor",
+				},
+				Flavors:         flavors,
+				AdmissionChecks: checks,
+			})
+			continue
+		}
+		out = append(out, WorkspaceQueueSpec{
+			Name:                       name,
+			DisplayName:                disp,
+			QueueClass:                 "OnDemand",
+			Cohort:                     wellknown.DefaultComputeCohort,
+			WithinClusterQueue:         "LowerPriority",
+			ReclaimWithinCohort:        "Any",
+			BorrowWithinCohortPolicy:   "LowerPriority",
+			BorrowMaxPriorityThreshold: &thresh,
+			Flavors:                    buildOnDemandFlavors(famKeys, nil, sq.BorrowLimitByFlavor),
+		})
+	}
+
+	return out
+}
+
+func buildOnDemandFlavors(
+	famKeys []familyKey,
+	wsQuotaByFam map[familyKey]workspacev1alpha1.WorkspaceComputeQuota,
+	borrowOverrides map[string]int32,
+) []tenancy.FlavorQuota {
+	flavors := make([]tenancy.FlavorQuota, 0, len(famKeys))
+	for _, fk := range famKeys {
+		entry := tenancy.FlavorQuota{
+			Name: wellknown.FlavorName(fk.gpuModel, fk.rdma, wellknown.ProvisioningOnDemand),
+		}
+		if cq, ok := wsQuotaByFam[fk]; ok {
+			entry.NominalGPU = cq.GuaranteedGPUs
+			entry.BorrowLimitPtr = cq.BorrowLimitGPUs
+			entry.LendingLimit = cq.LendingLimitGPUs
+		} else if borrowOverrides != nil {
+			entry.BorrowLimitPtr = lookupFamilyLimit(borrowOverrides, fk)
+		}
+		flavors = append(flavors, entry)
+	}
+	if len(flavors) == 0 {
+		flavors = append(flavors, tenancy.FlavorQuota{
+			Name:       wellknown.FlavorName(wellknown.GPUModelCPU, false, wellknown.ProvisioningOnDemand),
+			NominalGPU: 0,
+		})
+	}
+	return flavors
+}
+
+func buildSpotWaterfallFlavors(
+	famKeys []familyKey,
+	borrowByFlavor map[string]int32,
+	allowTidal, allowIaaS bool,
+	tidalAvailable, iaasAvailable map[familyKey]bool,
+	iaasChecks map[familyKey]string,
+) (flavors []tenancy.FlavorQuota, checks []string) {
+	spotFlavors := make([]tenancy.FlavorQuota, 0, len(famKeys)*3)
 	var spotChecks []string
 	seenCheck := map[string]bool{}
 	for _, fk := range famKeys {
-		famStr := wellknown.HardwareFamilyKey(fk.gpuModel, fk.rdma)
-		var borrowLimit *int32
-		if ws.Spec.SpotQuota != nil {
-			if lim, ok := ws.Spec.SpotQuota.BorrowLimitByFlavor[famStr]; ok {
-				v := lim
-				borrowLimit = &v
-			} else if lim, ok := ws.Spec.SpotQuota.BorrowLimitByFlavor[fk.gpuModel]; ok {
-				v := lim
-				borrowLimit = &v
-			}
-		}
-		spotFlavors = append(spotFlavors, workspacev1alpha1.QueueFlavorQuota{
-			Name:         wellknown.FlavorName(fk.gpuModel, fk.rdma, wellknown.ProvisioningOnDemand),
-			NominalQuota: 0,
-			BorrowLimit:  borrowLimit,
+		borrowLimit := lookupFamilyLimit(borrowByFlavor, fk)
+		spotFlavors = append(spotFlavors, tenancy.FlavorQuota{
+			Name:           wellknown.FlavorName(fk.gpuModel, fk.rdma, wellknown.ProvisioningOnDemand),
+			NominalGPU:     0,
+			BorrowLimitPtr: borrowLimit,
 		})
 		if allowTidal && tidalAvailable[fk] {
-			spotFlavors = append(spotFlavors, workspacev1alpha1.QueueFlavorQuota{
-				Name:         wellknown.FlavorName(fk.gpuModel, fk.rdma, wellknown.ProvisioningTidal),
-				NominalQuota: 0,
-				BorrowLimit:  borrowLimit,
+			spotFlavors = append(spotFlavors, tenancy.FlavorQuota{
+				Name:           wellknown.FlavorName(fk.gpuModel, fk.rdma, wellknown.ProvisioningTidal),
+				NominalGPU:     0,
+				BorrowLimitPtr: borrowLimit,
 			})
 		}
 		if allowIaaS && iaasAvailable[fk] {
-			spotFlavors = append(spotFlavors, workspacev1alpha1.QueueFlavorQuota{
-				Name:         wellknown.FlavorName(fk.gpuModel, fk.rdma, wellknown.ProvisioningIaaSSpot),
-				NominalQuota: 0,
-				BorrowLimit:  borrowLimit,
+			spotFlavors = append(spotFlavors, tenancy.FlavorQuota{
+				Name:           wellknown.FlavorName(fk.gpuModel, fk.rdma, wellknown.ProvisioningIaaSSpot),
+				NominalGPU:     0,
+				BorrowLimitPtr: borrowLimit,
 			})
 			if ac := iaasChecks[fk]; ac != "" && !seenCheck[ac] {
 				seenCheck[ac] = true
@@ -681,51 +676,44 @@ func BuildManagedQueues(
 		}
 	}
 	if len(spotFlavors) == 0 {
-		spotFlavors = append(spotFlavors, workspacev1alpha1.QueueFlavorQuota{
-			Name:         wellknown.FlavorName(wellknown.GPUModelCPU, false, wellknown.ProvisioningOnDemand),
-			NominalQuota: 0,
+		spotFlavors = append(spotFlavors, tenancy.FlavorQuota{
+			Name:       wellknown.FlavorName(wellknown.GPUModelCPU, false, wellknown.ProvisioningOnDemand),
+			NominalGPU: 0,
 		})
 	}
 	sort.Strings(spotChecks)
-
-	out = append(out, &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        wellknown.QueueSpot,
-			Namespace:   ns,
-			Labels:      kubeutil.CopyMap(qLabels),
-			Annotations: kubeutil.CopyMap(ann),
-		},
-		Spec: workspacev1alpha1.QueueSpec{
-			Workspace:        ws.Name,
-			DisplayName:      "Spot & Tidal (Preemptible Waterfall)",
-			QueueClass:       "Spot",
-			Cohort:           cohortName,
-			PreemptionPolicy: "Never",
-			FlavorFungibility: &workspacev1alpha1.QueueFlavorFungibility{
-				WhenCanBorrow:  "MayStopSearch",
-				WhenCanPreempt: "TryNextFlavor",
-			},
-			Flavors:         spotFlavors,
-			AdmissionChecks: spotChecks,
-		},
-	})
-	return out
+	return spotFlavors, spotChecks
 }
 
-func resolveHotSpareNodes(cohort *workspacev1alpha1.ComputeCohort, flavorName string, acc *onDemandAcc, k familyKey) int32 {
+func lookupFamilyLimit(byFlavor map[string]int32, fk familyKey) *int32 {
+	if len(byFlavor) == 0 {
+		return nil
+	}
+	famStr := wellknown.HardwareFamilyKey(fk.gpuModel, fk.rdma)
+	if lim, ok := byFlavor[famStr]; ok {
+		v := lim
+		return &v
+	}
+	if lim, ok := byFlavor[fk.gpuModel]; ok {
+		v := lim
+		return &v
+	}
+	return nil
+}
+
+func resolveHotSpareNodes(opts ClusterCapacityOptions, flavorName string, acc *onDemandAcc, k familyKey) int32 {
 	if k.gpuModel == wellknown.GPUModelCPU {
 		return 0
 	}
 	if acc.hasHotSpare {
 		return acc.hotSpareNodes
 	}
-	if cohort.Spec.HotSpareDefaults != nil {
-		if n, ok := cohort.Spec.HotSpareDefaults.PerFlavorNodes[flavorName]; ok {
+	if opts.FlavorHotSpareNodes != nil {
+		if n, ok := opts.FlavorHotSpareNodes[flavorName]; ok {
 			return n
 		}
-		return cohort.Spec.HotSpareDefaults.DefaultNodes
 	}
-	return 0
+	return opts.DefaultHotSpareNodes
 }
 
 func isHealthySchedulableNode(node *corev1.Node) bool {
@@ -827,7 +815,7 @@ func poolFamilyKey(p *workspacev1alpha1.ResourcePool, nodes []corev1.Node) (fami
 		rdma := p.Spec.RDMAEnabled || p.Spec.NodeSelector[wellknown.LabelNetworkRDMA] == "true"
 		return familyKey{gpuModel: normalizeGPUModel(m), rdma: rdma}, true
 	}
-	if fk, _, ok := parseFlavorKey(p.Name); ok {
+	if fk, ok := parseFlavorKey(p.Name); ok {
 		if p.Spec.RDMAEnabled {
 			fk.rdma = true
 		}
@@ -870,13 +858,13 @@ func parseFamilyKey(s string) (familyKey, bool) {
 // FlavorFamilyKey converts a Kueue ResourceFlavor name (e.g. "h800-rdma-ondemand")
 // into its normalized hardware family key (e.g. "h800-rdma").
 func FlavorFamilyKey(flavorName string) (string, bool) {
-	if fk, _, ok := parseFlavorKey(flavorName); ok {
+	if fk, ok := parseFlavorKey(flavorName); ok {
 		return wellknown.HardwareFamilyKey(fk.gpuModel, fk.rdma), true
 	}
 	return "", false
 }
 
-func parseFlavorKey(flavorName string) (familyKey, string, bool) {
+func parseFlavorKey(flavorName string) (familyKey, bool) {
 	for _, prov := range []string{
 		wellknown.ProvisioningOnDemand,
 		wellknown.ProvisioningTidal,
@@ -887,11 +875,11 @@ func parseFlavorKey(flavorName string) (familyKey, string, bool) {
 		if strings.HasSuffix(flavorName, suffix) {
 			famPart := strings.TrimSuffix(flavorName, suffix)
 			if fk, ok := parseFamilyKey(famPart); ok {
-				return fk, prov, true
+				return fk, true
 			}
 		}
 	}
-	return familyKey{}, "", false
+	return familyKey{}, false
 }
 
 func normalizedLabels(gpuModel string, rdma bool, prov string) map[string]string {

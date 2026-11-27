@@ -4,8 +4,8 @@
 
 > **接口边界与单集群契约说明**：
 > - **唯一对外对接面**：`kp-apiserver`（随 `charts/kp-cluster` `api.enabled=true` 部署，零外部数据库、零反向隧道）对外暴露 **`/v1` HTTPS RESTful JSON API**（配套 OpenAPI 3.1 `GET /v1/openapi.json` 及零构建开发调试 `/` & `/docs` Inspector，不提供 gRPC / ConnectRPC）；
-> - 底层算力集群的 Kubernetes Operator、**32 个** CRD（11 个 `*.scclabs.dev/v1alpha1` API Group）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
-> - **开箱即用核心路由（以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`、`/.well-known/jwks.json`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET|POST /v1/auth/verify`（L7 网关转发鉴权）、`GET /v1/overview`、`GET /v1/inventory`、`/v1/workspaces*`（单一工作空间原语，含 `:suspend`/`:unsuspend`）、**纯物理用量汇总与游标 Outbox** `/v1/metering` & `/v1/workspaces/{workspace}/metering` & `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、32 个 CRD 集合 `/v1/{collection}` & `/v1/workspaces/{workspace}/{collection}`、声明式 `POST /v1/apply`（Server-Side Apply），以及卷文件转发 `/v1/workspaces/{workspace}/volumes/{volume}/fs/{ls,cat,put}`（及 `/v1/volumes/{volume}/fs/{ls,cat,put}`）。用户管理、商业钱包、定价与包节点订单见 [`kubeport-cloud/`](../../kubeport-cloud/docs/api-and-reconciliation.md)。
+> - 底层算力集群的 Kubernetes Operator、**31 个** CRD（11 个 `*.scclabs.dev/v1alpha1` API Group）与 `kube-apiserver` 仅作为内部执行引擎，**不向业务方或用户开放直连对接**；
+> - **开箱即用核心路由（以运行实例 `GET /v1/openapi.json` 为准）**：`GET /v1/version`、`/.well-known/jwks.json`、`POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`）、`GET /v1/whoami`、`GET|POST /v1/auth/verify`（L7 网关转发鉴权）、`GET /v1/overview`、`GET /v1/inventory`、`/v1/workspaces*`（单一工作空间原语，含 `:suspend`/`:unsuspend`）、**纯物理用量汇总与游标 Outbox** `/v1/metering` & `/v1/workspaces/{workspace}/metering` & `/v1/metering/records` & `/v1/workspaces/{workspace}/meteringRecords`、31 个 CRD 集合 `/v1/{collection}` & `/v1/workspaces/{workspace}/{collection}`、声明式 `POST /v1/apply`（Server-Side Apply），以及卷文件转发 `/v1/workspaces/{workspace}/volumes/{volume}/fs/{ls,cat,put}`（及 `/v1/volumes/{volume}/fs/{ls,cat,put}`）。用户管理、商业钱包、定价与保底配额订单见 [`kubeport-cloud/`](../../kubeport-cloud/README.md)。
 
 ---
 
@@ -16,7 +16,7 @@
 | 约定项 | 实际服务端行为与规范 |
 | :--- | :--- |
 | **传输协议与契约** | 仅提供标准 HTTP/HTTPS `application/json` REST 接口（不提供 gRPC / ConnectRPC），通过 `GET /v1/openapi.json` 暴露唯一机器可读的 **OpenAPI 3.1** 契约（由 `pkg/kinds` 与 `pkg/schema` 自动生成）。 |
-| **资源集合命名（32 个 CRD）** | 均使用小写复数集合名：`workspaces`、`instancetypes`、`resourcepools`、`sshkeys`、`queues`、`devboxes`、`clusterimages`、`imageregistries`、`imagerepositories`、`imagebuilds`、`sharedvolumes`、`publicdata`、`clouddisks`、`objectmounts`、`models`、`modelversions`、`datasets`、`datasetversions`、`trainjobs`、`trainjobgroups`、`benchmarksuites`、`inferservices`、`rljobs`、`sandboxpools`、`sandboxes`、`sandboxclaims`、`sshgateways`、`sshroutes`、`httpgateways`、`gatewayroutes`、`networkaccesspolicies`、`usagerecords`。 |
+| **资源集合命名（31 个 CRD）** | 均使用小写复数集合名：`workspaces`、`instancetypes`、`resourcepools`、`sshkeys`、`devboxes`、`clusterimages`、`imageregistries`、`imagerepositories`、`imagebuilds`、`sharedvolumes`、`publicdata`、`clouddisks`、`objectmounts`、`models`、`modelversions`、`datasets`、`datasetversions`、`trainjobs`、`trainjobgroups`、`benchmarksuites`、`inferservices`、`rljobs`、`sandboxpools`、`sandboxes`、`sandboxclaims`、`sshgateways`、`sshroutes`、`httpgateways`、`gatewayroutes`、`networkaccesspolicies`、`usagerecords`。 |
 | **HTTP 动词约束（声明式修改统一走 SSA）** | • 所有 CRD 集合 `/v1/{collection}`、`/v1/workspaces/{ws}/{collection}` **仅支持 `GET`、`POST`（创建或 `:action`）、`DELETE`**（对 CRD 路径发送 `PATCH` / `PUT` 返回 `405 METHOD_NOT_ALLOWED`）；<br>• 对已存在 CRD 对象执行字段更新、配额调整或网络配置变更时，统一通过 **`POST /v1/apply`** 提交 **Server-Side Apply** YAML/JSON（支持 `?dryRun=true`，服务端自动剥离只读 `status` 与受管 `metadata` 字段）。 |
 | **列表查询参数与跨空间列表** | • 通用 CRD 列表仅支持 **`?labelSelector=`**、**`?view=full`**（返回完整清单而非摘要投影）与 `clusterimages` 专用的 **`?scope=devbox|train|infer|rl|sandbox`**；<br>• 跨工作空间集群级查询使用 **`GET /v1/{collection}`**（由上层 `kubeport-cloud` 按租户视图过滤；暂不支持 `/v1/workspaces/-/{collection}` 通配路径或 AIP-160 `filter`/`pageSize`）；<br>• 游标分页目前仅用于计量 Outbox **`GET /v1/metering/records`** 与 **`GET /v1/workspaces/{ws}/meteringRecords`**（参数 `from`、`to`、`metric`、`page_size`、`page_token`）。 |
 | **幂等创建（Idempotency）** | `POST /v1/*` 识别标准请求头 **`Idempotency-Key`**（兼容 **`X-Kubeport-Idempotency-Key`**），在内存缓存 `24h` 内对相同方法/路径/Body 的超时重试原样返回首次响应（并发/同 Key 不同 Body 返回 `409 IDEMPOTENCY_CONFLICT`）；对象创建亦写入 `kubeport.scclabs.dev/idempotency-key` 注解。 |
@@ -66,7 +66,7 @@
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
 | `GET /v1/version` | 公开 | 返回构建版本与品牌信息。 |
-| `GET /v1/kinds` | 公开 / 已认证 | 返回已注册的 32 个 CRD 元数据列表（Group、Plural、Scope、Aliases）。 |
+| `GET /v1/kinds` | 公开 / 已认证 | 返回已注册的 31 个 CRD 元数据列表（Group、Plural、Scope、Aliases）。 |
 | `GET /v1/openapi.json` | 公开 | 获取基于 `pkg/kinds` 与 `pkg/schema` 自动生成的完整 OpenAPI 3.1 JSON 契约（`/docs` 提供离线调试页面）。 |
 | `GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`） | 公开 | 暴露 Ed25519 STS 公钥集（RFC 8037 OKP JWKS），供边缘网关离线验签。 |
 | `GET /v1/auth/methods` | 公开 | 返回支持的登录方式（`password` / `oidc` / `jwt`）。 |
@@ -85,19 +85,18 @@
 | :--- | :--- | :--- |
 | `GET /v1/overview` \| `GET /v1/workspaces/{ws}/overview` | 已认证主体 / 成员 | 查询当前集群概览或工作空间资源汇总。 |
 | `GET /v1/inventory` | 已认证主体（带 `?workspace=` 时校验租户权限） | **实时离散容量与规格可用性探测**：按单节点连续空卡槽位（含按需池内可抢占 Spot 槽位 `reclaimableSpotGPU`）计算 `availability[]`；同时输出逻辑池视角 `instanceTypes[]`，并在传入 `?workspace={ws}` 时与租户逻辑配额取交集返回 `available` / `queue_required` / `exceeds_quota` 三态可启动数 `startable`（支持 `?resourcePool=` 过滤）。 |
-| `GET /v1/workspaces/{ws}/capacity` | 工作空间成员 / 管理员 | **租户逻辑容量视图**：联表 `Workspace`（含 `allocatedGPUs` / `remainingGPUs`）、`ComputeCohort` 弹性/潮汐/IaaS Spot 余量以及该工作空间下各 `InstanceType` 的实时可启动台数。 |
-| `GET\|POST\|DELETE /v1/resourcepools` | 全员读（按权限过滤专属池）/ `PLATFORM_ADMIN` 写 | 管理物理资源池（`Dedicated` / `SharedDevBox`、手动 `nodeSelector` 或 **`autoAllocate: { instanceType, nodeCount }` 空闲整机自动纳管**、专属 Taint、`reservedForWorkspaces`、`rdmaEnabled`；含硬件探测自动生成的 `elastic-*` 池）。 |
-| `GET\|POST\|DELETE /v1/instancetypes` | 全员读 / `PLATFORM_ADMIN` 写 | 管理纯粹物理计算规格（`gpu`、`gpuType`、`cpu`、`memory`、`ephemeralStorage`、`cpuSetPinning`、`rdma`、`isResourceSpec`）。 |
+| `GET /v1/workspaces/{ws}/capacity` | 工作空间成员 / 管理员 | **租户逻辑容量视图**：联表 `Workspace`（含 `allocatedGPUs` / `remainingGPUs`）、Kueue 统一 Cohort 弹性/潮汐/IaaS Spot 余量以及该工作空间下各 `InstanceType` 的实时可启动台数。 |
+| `GET\|POST\|DELETE /v1/resourcepools` | 全员读 / `PLATFORM_ADMIN` 写 | 管理物理资源池（`provisioning`: `ondemand` / `tidal` / `iaas-spot` / `shared-devbox`、手动 `nodeSelector` / `taints`、`hotSpareNodes`、`rdmaEnabled`；含硬件探测自动生成的 `elastic-*` 池）。 |
+| `GET\|POST\|DELETE /v1/instancetypes` | 全员读 / `PLATFORM_ADMIN` 写 | 管理纯粹物理计算规格（`gpu`、`gpuType`、`cpu`、`memory`、`ephemeralStorage`、`cpuSetPinning`、`rdma`）。 |
 
 ---
 
-### 2.3 域三：单一工作空间（`Workspace`）、队列、SSH 公钥与纯物理计量
+### 2.3 域三：单一工作空间（`Workspace`）、SSH 公钥与纯物理计量
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
-| `POST\|GET\|PATCH\|DELETE /v1/workspaces`、`GET\|PATCH\|DELETE /v1/workspaces/{ws}` | 创建/改/删限 `PLATFORM_ADMIN`；查依成员过滤 | 管理单一隔离单元（`cohort`、`managedQueues`、`resourcePools`、`storagePools`、`computeQuotas`、`quota` 含 `maxPods`/`maxStorageGiB`/`maxDedicatedGateways`、`network`、`members`；创建默认补齐 `cohort`/`managedQueues`，`PATCH` 执行 Cohort N+1 余量校验，非空删除需 `?force=true`）。 |
+| `POST\|GET\|PATCH\|DELETE /v1/workspaces`、`GET\|PATCH\|DELETE /v1/workspaces/{ws}` | 创建/改/删限 `PLATFORM_ADMIN`；查依成员过滤 | 管理单一隔离单元（`resourcePools`、`storagePools`、`computeQuotas`、`spotQuota`、`subQueues`、`quota` 含 `maxPods`/`maxStorageGiB`/`maxDedicatedGateways`、`network`、`members`；`PATCH computeQuotas` 执行基于 `ResourcePool` N+1 热备的可售余量校验，非空删除需 `?force=true`）。 |
 | `POST /v1/workspaces/{ws}:suspend`（`:freeze`）/ `:unsuspend`（`:unfreeze`） | `PLATFORM_ADMIN` | **保盘冻结 / 恢复**：将工作空间 `ResourceQuota` `hard["pods"]` 置为 `"0"` 阻断计算 Pod 创建，保留存储 PVC 与元数据。 |
-| `POST\|GET\|DELETE /v1/workspaces/{ws}/queues` | `WORKSPACE_ADMIN+` 写 / `VIEWER+` 读 | 管理工作空间内映射 Kueue `ClusterQueue`/`LocalQueue` 的 `Queue` CRD。 |
 | `POST\|GET\|DELETE /v1/workspaces/{ws}/sshkeys` | `MEMBER+` 写 / `VIEWER+` 读 | 登记/删除成员 OpenSSH 公钥（非管理员由服务端锁定 `spec.owner == caller`），自动同步至开发机 `authorized_keys`。 |
 | `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | 已认证 / `WORKSPACE_VIEWER+` | **纯物理用量聚合统计**：基于 `UsageRecord`（`big.Rat` 十进制精确求和），返回物理量 `totals[]`、`byInstanceType[]` 与 `clusters[]`（零定价、不含金额）。 |
 | `GET /v1/metering/records`、`GET /v1/workspaces/{ws}/meteringRecords` | 已认证 / `WORKSPACE_VIEWER+` | **纯物理计量 Outbox**（`MeteringPage`，严格不含价格字段），支持 `?from=&to=&metric=&page_size=&page_token=`；覆盖 `gpu-hour`、`cpu-hour`、`storage-gib-hour`、`sandbox-second` 与 `gateway-hour`。 |

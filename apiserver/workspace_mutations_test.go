@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
 
-	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -69,22 +68,19 @@ func doJSONMethod(t *testing.T, method string, srv *httptest.Server, path string
 	return resp.StatusCode, respBody
 }
 
-func TestWorkspaceCreateDefaults(t *testing.T) {
-	rootCohort := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "workspace.scclabs.dev/v1alpha1",
-		"kind":       "ComputeCohort",
-		"metadata":   map[string]any{"name": wellknown.DefaultComputeCohort},
-	}}
-
-	// Case 1: with root-gpu-pool present, cohort defaults to root-gpu-pool and managedQueues=true.
-	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), allKindListMap(), rootCohort)
+func TestWorkspaceCreateDefaultsAndSubQueueValidation(t *testing.T) {
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), allKindListMap())
 	s := newStandaloneTestServer(t, "http://127.0.0.1:1")
 	s.localDyn = dyn
 	srv := newTestHTTPServer(t, s)
 
+	// Valid POST /v1/workspaces with custom subQueues creates cleanly without injecting deprecated fields.
 	st, body := doJSONMethod(t, http.MethodPost, srv, "/v1/workspaces", map[string]any{
 		"name":        "team-alpha",
 		"displayName": "Team Alpha",
+		"subQueues": []any{
+			map[string]any{"name": "eval", "queueClass": "OnDemand"},
+		},
 	})
 	if st != http.StatusCreated {
 		t.Fatalf("POST /v1/workspaces status = %d, want 201 (body=%s)", st, body)
@@ -94,73 +90,42 @@ func TestWorkspaceCreateDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := got["spec"].(map[string]any)
-	if spec["cohort"] != wellknown.DefaultComputeCohort {
-		t.Fatalf("spec.cohort = %v, want %q", spec["cohort"], wellknown.DefaultComputeCohort)
-	}
-	if spec["managedQueues"] != true {
-		t.Fatalf("spec.managedQueues = %v, want true", spec["managedQueues"])
-	}
-
-	// Case 2: explicit cohort and managedQueues=false are preserved.
-	st, body = doJSONMethod(t, http.MethodPost, srv, "/v1/workspaces", map[string]any{
-		"name":          "team-beta",
-		"displayName":   "Team Beta",
-		"cohort":        "custom-cohort",
-		"managedQueues": false,
-	})
-	if st != http.StatusCreated {
-		t.Fatalf("POST explicit status = %d, want 201 (body=%s)", st, body)
-	}
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatal(err)
-	}
-	spec = got["spec"].(map[string]any)
-	if spec["cohort"] != "custom-cohort" || spec["managedQueues"] != false {
-		t.Fatalf("explicit values overwritten: spec=%+v", spec)
-	}
-
-	// Case 3: without root-gpu-pool, cohort remains empty while managedQueues defaults to true.
-	dynNoRoot := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), allKindListMap())
-	sNoRoot := newStandaloneTestServer(t, "http://127.0.0.1:1")
-	sNoRoot.localDyn = dynNoRoot
-	srvNoRoot := newTestHTTPServer(t, sNoRoot)
-
-	st, body = doJSONMethod(t, http.MethodPost, srvNoRoot, "/v1/workspaces", map[string]any{
-		"name":        "team-gamma",
-		"displayName": "Team Gamma",
-	})
-	if st != http.StatusCreated {
-		t.Fatalf("POST without cohort status = %d, want 201 (body=%s)", st, body)
-	}
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatal(err)
-	}
-	spec = got["spec"].(map[string]any)
 	if _, hasCohort := spec["cohort"]; hasCohort {
-		t.Fatalf("expected cohort omitted when root-gpu-pool missing, got %v", spec["cohort"])
+		t.Fatalf("unexpected spec.cohort default: %v", spec["cohort"])
 	}
-	if spec["managedQueues"] != true {
-		t.Fatalf("spec.managedQueues = %v, want true", spec["managedQueues"])
+	if _, hasMQ := spec["managedQueues"]; hasMQ {
+		t.Fatalf("unexpected spec.managedQueues default: %v", spec["managedQueues"])
+	}
+
+	// Reserved subQueue names ("ondemand", "spot") are rejected with 400.
+	st, _ = doJSONMethod(t, http.MethodPost, srv, "/v1/workspaces", map[string]any{
+		"name":        "team-bad-sq",
+		"displayName": "Bad",
+		"subQueues":   []any{map[string]any{"name": "spot", "queueClass": "Spot"}},
+	})
+	if st != http.StatusBadRequest {
+		t.Fatalf("reserved subQueue name status = %d, want 400", st)
 	}
 }
 
 func TestWorkspacePatchAndQuotaAdmission(t *testing.T) {
-	cohort := &unstructured.Unstructured{Object: map[string]any{
+	odPool := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "workspace.scclabs.dev/v1alpha1",
-		"kind":       "ComputeCohort",
-		"metadata":   map[string]any{"name": wellknown.DefaultComputeCohort},
+		"kind":       "ResourcePool",
+		"metadata":   map[string]any{"name": "elastic-h800-rdma"},
+		"spec": map[string]any{
+			"displayName":  "Elastic H800 RDMA",
+			"gpuModel":     "h800",
+			"rdmaEnabled":  true,
+			"provisioning": "ondemand",
+		},
 		"status": map[string]any{
-			"phase": "Ready",
-			"flavors": []any{
-				map[string]any{
-					"flavor":          "h800-rdma-ondemand",
-					"gpuModel":        "h800",
-					"rdma":            true,
-					"provisioning":    "ondemand",
-					"schedulableGPUs": int64(16),
-					"hotSpareGPUs":    int64(4), // usable = 12
-				},
-			},
+			"phase":          "Running",
+			"totalNodes":     int64(2),
+			"healthyNodes":   int64(2),
+			"totalGPU":       int64(16),
+			"schedulableGPU": int64(16),
+			"hotSpareGPU":    int64(4), // usable = 12
 		},
 	}}
 	wsA := &unstructured.Unstructured{Object: map[string]any{
@@ -169,7 +134,6 @@ func TestWorkspacePatchAndQuotaAdmission(t *testing.T) {
 		"metadata":   map[string]any{"name": "ws-a"},
 		"spec": map[string]any{
 			"displayName":   "WS A",
-			"cohort":        wellknown.DefaultComputeCohort,
 			"computeQuotas": []any{map[string]any{"gpuModel": "h800", "rdma": true, "guaranteedGPUs": int64(8)}},
 			"quota":         map[string]any{"maxPods": int64(10)},
 		},
@@ -182,7 +146,7 @@ func TestWorkspacePatchAndQuotaAdmission(t *testing.T) {
 		"spec":       map[string]any{"workspace": "ws-a", "image": "ubuntu:24.04"},
 	}}
 
-	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), allKindListMap(), cohort, wsA)
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), allKindListMap(), odPool, wsA)
 	devboxGVR := kinds.GVR(&kinds.Kind{Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes"})
 	if _, err := dyn.Resource(devboxGVR).Namespace("ws-a").Create(t.Context(), devboxA, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
@@ -251,7 +215,6 @@ func TestWorkspacePatchAndQuotaAdmission(t *testing.T) {
 		"metadata":   map[string]any{"name": "ws-b"},
 		"spec": map[string]any{
 			"displayName":   "WS B",
-			"cohort":        wellknown.DefaultComputeCohort,
 			"computeQuotas": []any{map[string]any{"gpuModel": "h800", "rdma": true, "guaranteedGPUs": 6}},
 		},
 	}
@@ -261,18 +224,14 @@ func TestWorkspacePatchAndQuotaAdmission(t *testing.T) {
 		t.Fatalf("over-capacity /v1/apply status = %d, want 409", st)
 	}
 
-	// 6. Simulate cluster degradation (schedulableGPUs=0): decreasing ws-b 4 -> 2 and patching ws-a metadata succeed.
-	cohortObj, err := dyn.Resource(kinds.GVR(&kinds.Kind{Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "computecohorts"})).Get(t.Context(), wellknown.DefaultComputeCohort, metav1.GetOptions{})
+	// 6. Simulate cluster degradation (schedulableGPU=0): decreasing ws-b 4 -> 2 and patching ws-a metadata succeed.
+	poolObj, err := dyn.Resource(kinds.GVR(&kinds.Kind{Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools"})).Get(t.Context(), "elastic-h800-rdma", metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = unstructured.SetNestedSlice(cohortObj.Object, []any{
-		map[string]any{
-			"flavor": "h800-rdma-ondemand", "gpuModel": "h800", "rdma": true, "provisioning": "ondemand",
-			"schedulableGPUs": int64(0), "hotSpareGPUs": int64(0),
-		},
-	}, "status", "flavors")
-	if _, err := dyn.Resource(kinds.GVR(&kinds.Kind{Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "computecohorts"})).UpdateStatus(t.Context(), cohortObj, metav1.UpdateOptions{}); err != nil {
+	_ = unstructured.SetNestedField(poolObj.Object, int64(0), "status", "schedulableGPU")
+	_ = unstructured.SetNestedField(poolObj.Object, int64(0), "status", "hotSpareGPU")
+	if _, err := dyn.Resource(kinds.GVR(&kinds.Kind{Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools"})).UpdateStatus(t.Context(), poolObj, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -324,16 +283,7 @@ func TestWorkspaceDeleteProtection(t *testing.T) {
 		"metadata":   map[string]any{"name": "ws-empty"},
 		"spec":       map[string]any{"displayName": "Empty"},
 	}}
-	// Managed queue and historical usage record inside ws-empty should NOT block delete.
-	managedQ := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "workspace.scclabs.dev/v1alpha1",
-		"kind":       "Queue",
-		"metadata": map[string]any{
-			"name":        "on-demand",
-			"namespace":   "ws-empty",
-			"annotations": map[string]any{managedQueueAnnotation: "true"},
-		},
-	}}
+	// Historical usage record inside ws-empty should NOT block delete.
 	usageRec := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "metering.scclabs.dev/v1alpha1",
 		"kind":       "UsageRecord",
@@ -354,7 +304,7 @@ func TestWorkspaceDeleteProtection(t *testing.T) {
 
 	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(), allKindListMap(),
-		wsEmpty, managedQ, usageRec, wsBusy,
+		wsEmpty, usageRec, wsBusy,
 	)
 	devboxGVR := kinds.GVR(&kinds.Kind{Group: "devbox.scclabs.dev", Version: "v1alpha1", Plural: "devboxes"})
 	if _, err := dyn.Resource(devboxGVR).Namespace("ws-busy").Create(t.Context(), busyDevBox, metav1.CreateOptions{}); err != nil {
@@ -364,7 +314,7 @@ func TestWorkspaceDeleteProtection(t *testing.T) {
 	s.localDyn = dyn
 	srv := newTestHTTPServer(t, s)
 
-	// Workspace with only managed queue + usage record deletes cleanly without --force.
+	// Workspace with only usage record deletes cleanly without --force.
 	st, body := doJSONMethod(t, http.MethodDelete, srv, "/v1/workspaces/ws-empty", nil)
 	if st != http.StatusOK {
 		t.Fatalf("empty workspace DELETE status = %d, want 200 (body=%s)", st, body)

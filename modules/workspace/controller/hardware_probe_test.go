@@ -88,9 +88,6 @@ func TestSynthesizeInstanceTypesFromNodesMarksMaxAsResourceSpec(t *testing.T) {
 	if err := fc.Get(t.Context(), client.ObjectKey{Name: "gpu-h20-8x"}, &got8x); err != nil {
 		t.Fatal(err)
 	}
-	if !got8x.Spec.IsResourceSpec {
-		t.Fatal("expected max whole-node slice gpu-h20-8x to have IsResourceSpec=true")
-	}
 	if got8x.Spec.GPU == nil || *got8x.Spec.GPU != 8 || got8x.Spec.CPU != 64 {
 		t.Fatalf("unexpected 8x spec: %+v", got8x.Spec)
 	}
@@ -128,21 +125,14 @@ func TestNodeHardwareProbeReconcilerSynthesizesInstanceTypesWithoutPool(t *testi
 		if err := fc.Get(t.Context(), client.ObjectKey{Name: name}, &got); err != nil {
 			t.Fatalf("expected %s to be synthesized without ResourcePool: %v", name, err)
 		}
-		wantRS := name == "gpu-5090-8x"
-		if got.Spec.IsResourceSpec != wantRS {
-			t.Fatalf("%s IsResourceSpec = %v, want %v", name, got.Spec.IsResourceSpec, wantRS)
-		}
 	}
 
 	var pool workspacev1alpha1.ResourcePool
 	if err := fc.Get(t.Context(), client.ObjectKey{Name: "elastic-5090"}, &pool); err != nil {
 		t.Fatalf("expected auto elastic pool elastic-5090: %v", err)
 	}
-	if pool.Spec.BillingMode != wellknown.BillingElastic || pool.Annotations[wellknown.AnnotationAutoManaged] != "true" {
+	if pool.Spec.Provisioning != wellknown.ProvisioningOnDemand || pool.Annotations[wellknown.AnnotationAutoManaged] != "true" {
 		t.Fatalf("unexpected elastic-5090 pool: %+v", pool)
-	}
-	if len(pool.Spec.ReservedForWorkspaces) != 0 {
-		t.Fatalf("elastic pool must be shared across all workspaces, got %v", pool.Spec.ReservedForWorkspaces)
 	}
 }
 
@@ -378,16 +368,14 @@ func TestNodeHardwareProbeLabelsManualOnDemandPoolWithOverlappingSharedDevBox(t 
 	cpuShared := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "cpu-shared"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			Mode:         workspacev1alpha1.ResourcePoolModeSharedDevBox,
-			BillingMode:  wellknown.BillingElastic,
+			Provisioning: wellknown.ProvisioningSharedDevBox,
 			NodeSelector: map[string]string{"node-role.kubernetes.io/gpu": "true"},
 		},
 	}
 	manualGPU := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "rtx5090-gpu"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			Mode:         workspacev1alpha1.ResourcePoolModeDedicated,
-			BillingMode:  wellknown.BillingElastic,
+			Provisioning: wellknown.ProvisioningOnDemand,
 			NodeSelector: map[string]string{"nvidia.com/gpu.product": "NVIDIA-GeForce-RTX-5090"},
 		},
 	}

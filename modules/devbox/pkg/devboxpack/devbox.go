@@ -259,12 +259,6 @@ func SelectDefaultInstanceType(flavors []workspacev1alpha1.InstanceType, pool *w
 		if c := cmp.Compare(gpuA, gpuB); c != 0 {
 			return c
 		}
-		if a.Spec.IsResourceSpec != b.Spec.IsResourceSpec {
-			if !a.Spec.IsResourceSpec {
-				return -1
-			}
-			return 1
-		}
 		if c := cmp.Compare(a.Spec.CPU, b.Spec.CPU); c != 0 {
 			return c
 		}
@@ -316,16 +310,18 @@ func SelectCompatiblePool(ws *workspacev1alpha1.Workspace, pools []workspacev1al
 		}
 	}
 	slices.SortFunc(cands, func(a, b workspacev1alpha1.ResourcePool) int {
-		sharedA := a.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox
-		sharedB := b.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox
+		provA := kubeutil.EffectivePoolProvisioning(&a.Spec)
+		provB := kubeutil.EffectivePoolProvisioning(&b.Spec)
+		sharedA := provA == wellknown.ProvisioningSharedDevBox
+		sharedB := provB == wellknown.ProvisioningSharedDevBox
 		if sharedA != sharedB {
 			if sharedA {
 				return -1
 			}
 			return 1
 		}
-		spotA := a.Spec.BillingMode == wellknown.BillingSpot
-		spotB := b.Spec.BillingMode == wellknown.BillingSpot
+		spotA := provA == wellknown.ProvisioningIaaSSpot
+		spotB := provB == wellknown.ProvisioningIaaSSpot
 		if spotA != spotB {
 			if !spotA {
 				return -1
@@ -372,8 +368,12 @@ func PodLabels(db *devboxv1alpha1.DevBox, in *BuildInput) map[string]string {
 
 	out := make(map[string]string, 10)
 	maps.Copy(out, wellknown.WorkloadLabels(wsName, poolName, itName, wellknown.WorkloadDevBox))
-	if inVal.Pool != nil && inVal.Pool.BillingMode != "" {
-		out[wellknown.LabelBillingMode] = inVal.Pool.BillingMode
+	if inVal.Pool != nil {
+		if kubeutil.EffectivePoolProvisioning(inVal.Pool) == wellknown.ProvisioningIaaSSpot {
+			out[wellknown.LabelBillingMode] = wellknown.BillingSpot
+		} else {
+			out[wellknown.LabelBillingMode] = wellknown.BillingElastic
+		}
 	}
 	if queueName != "" {
 		out[wellknown.LabelQueue] = queueName

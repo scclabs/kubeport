@@ -360,22 +360,19 @@ func postJSONStatus(t *testing.T, srv *httptest.Server, path, secret string, pay
 func TestV1WorkspaceCapacityEndpoint(t *testing.T) {
 	s := newStandaloneTestServer(t, "http://127.0.0.1:1")
 
-	cohort := &unstructured.Unstructured{Object: map[string]any{
+	odPool := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "workspace.scclabs.dev/v1alpha1",
-		"kind":       "ComputeCohort",
-		"metadata":   map[string]any{"name": "root-gpu-pool"},
+		"kind":       "ResourcePool",
+		"metadata":   map[string]any{"name": "h800-rdma-ondemand"},
+		"spec": map[string]any{
+			"gpuModel":     "h800",
+			"rdmaEnabled":  true,
+			"provisioning": "ondemand",
+		},
 		"status": map[string]any{
-			"phase": "Ready",
-			"flavors": []any{
-				map[string]any{
-					"flavor":                "h800-rdma-ondemand",
-					"gpuModel":              "h800",
-					"rdma":                  true,
-					"provisioning":          "ondemand",
-					"effectiveCohortGPUs":   int64(16),
-					"sellableGuaranteeGPUs": int64(8),
-				},
-			},
+			"phase":          "Running",
+			"schedulableGPU": int64(32),
+			"hotSpareGPU":    int64(8), // usable = 24; 24 - 8 guaranteed = 16 elastic & sellable
 		},
 	}}
 	ws := &unstructured.Unstructured{Object: map[string]any{
@@ -388,12 +385,11 @@ func TestV1WorkspaceCapacityEndpoint(t *testing.T) {
 		},
 	}}
 	capListKinds := map[schema.GroupVersionResource]string{
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}:  "InstanceTypeList",
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}:  "ResourcePoolList",
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:     "WorkspaceList",
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "computecohorts"}: "ComputeCohortList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}: "InstanceTypeList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}: "ResourcePoolList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:    "WorkspaceList",
 	}
-	srvDyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), capListKinds, cohort, ws)
+	srvDyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), capListKinds, odPool, ws)
 	s.inv.Subscribe(s.cfg.ClusterName, 99, srvDyn)
 	if !s.inv.WaitForSync(t.Context(), s.cfg.ClusterName, 5*time.Second) {
 		t.Fatalf("inventory cache did not sync")
@@ -435,7 +431,7 @@ func TestV1WorkspaceCapacityEndpoint(t *testing.T) {
 	}
 	if out.Workspace != "alpha" || out.Cohort != "root-gpu-pool" || out.CohortPhase != "Ready" ||
 		len(out.Flavors) != 1 || out.Flavors[0].Flavor != "h800-rdma" ||
-		out.Flavors[0].GuaranteedGPUs != 8 || out.Flavors[0].CohortElasticGPUs != 16 || out.Flavors[0].SellableGuaranteeGPUs != 8 {
+		out.Flavors[0].GuaranteedGPUs != 8 || out.Flavors[0].CohortElasticGPUs != 16 || out.Flavors[0].SellableGuaranteeGPUs != 16 {
 		t.Fatalf("unexpected /v1/workspaces/alpha/capacity payload: %+v", out)
 	}
 

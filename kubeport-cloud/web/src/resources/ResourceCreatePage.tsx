@@ -1,6 +1,6 @@
 /**
  * Volcengine Machine Learning Platform (MLP) Unified Full-Page Creation View
- * for all KubePort resources (queues, storage, models, datasets, images,
+ * for all KubePort resources (storage, models, datasets, images,
  * gateways, sandboxes, RL jobs, benchmarks, etc.):
  *   - Top back-nav header (`‹ 创建{资源}` + `POST /v1/...` pill)
  *   - Clean white `.ve-create-section` cards with blue left-accent titles
@@ -44,7 +44,6 @@ const CLUSTER_LOCAL_ASSET_KINDS = new Set([
   "clouddisks",
   "sharedvolumes",
   "objectmounts",
-  "queues",
   "httpgateways",
   "sshgateways",
   "clusterimages",
@@ -150,7 +149,7 @@ export function ResourceCreatePage({
       neededLookups.map(async (src): Promise<[LookupSource, Array<Record<string, unknown>>]> => {
         try {
           const namespacedLookup =
-            src === "sandboxpools" || src === "models" || src === "datasets" || src === "queues";
+            src === "sandboxpools" || src === "models" || src === "datasets";
           const items = await listFull(
             src,
             namespacedLookup ? scope : undefined,

@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
 
@@ -34,21 +33,6 @@ func IsTidalPool(pool *workspacev1alpha1.ResourcePool) bool {
 // IsTidalPoolSpec reports whether spec declares Tidal availability.
 func IsTidalPoolSpec(spec *workspacev1alpha1.ResourcePoolSpec) bool {
 	return spec != nil && spec.Availability != nil && spec.Availability.Kind == workspacev1alpha1.ResourcePoolAvailabilityTidal
-}
-
-// PoolAllowsAutoAllocate reports whether a pool may supply whole idle nodes for
-// autoAllocate reservations (and commercial sellable node inventory).
-func PoolAllowsAutoAllocate(pool *workspacev1alpha1.ResourcePool) bool {
-	if pool == nil {
-		return false
-	}
-	if pool.Spec.Availability != nil && pool.Spec.Availability.AllowAutoAllocate != nil {
-		return *pool.Spec.Availability.AllowAutoAllocate
-	}
-	if IsTidalPool(pool) || pool.Spec.BillingMode == wellknown.BillingSpot {
-		return false
-	}
-	return true
 }
 
 // PoolAvailabilityState returns the effective operational state of pool.

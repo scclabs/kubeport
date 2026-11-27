@@ -1390,7 +1390,6 @@ var fleetAllowedKinds = map[string]bool{
 	"workspaces":            true,
 	"resourcepools":         true,
 	"instancetypes":         true,
-	"queues":                true,
 	"sshkeys":               true,
 	"devboxes":              true,
 	"trainjobs":             true,
@@ -1571,9 +1570,6 @@ func workspaceFilterAllows(kind, ws string, obj map[string]any) bool {
 		return true
 	}
 	switch kind {
-	case "resourcepools":
-		reserved := stringSliceField(spec, "reservedForWorkspaces")
-		return len(reserved) == 0 || slices.Contains(reserved, ws)
 	case "sharedvolumes":
 		allowed := stringSliceField(spec, "allowedWorkspaces")
 		return len(allowed) == 0 || slices.Contains(allowed, ws)

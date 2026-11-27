@@ -31,12 +31,11 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
-	"github.com/scclabs/kubeport/modules/workspace/pkg/capacity"
 	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
-func TestComputeCohortReconcilerProjectsKueueCohortAndManagedQueues(t *testing.T) {
+func TestCohortProjectionAndWorkspaceQueues(t *testing.T) {
 	s := workspaceTestScheme(t)
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
 	v := tenancy.VersionsFor("v1beta2")
@@ -45,13 +44,6 @@ func TestComputeCohortReconcilerProjectsKueueCohortAndManagedQueues(t *testing.T
 	mapper.Add(v.Cohort, meta.RESTScopeRoot)
 	mapper.Add(v.LocalQueue, meta.RESTScopeNamespace)
 
-	cohort := &workspacev1alpha1.ComputeCohort{
-		ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultComputeCohort, UID: types.UID("uid-cohort")},
-		Spec: workspacev1alpha1.ComputeCohortSpec{
-			DisplayName:      "Root Pool",
-			HotSpareDefaults: &workspacev1alpha1.ComputeCohortHotSpareSpec{DefaultNodes: 1},
-		},
-	}
 	mkNode := func(name string) *corev1.Node {
 		return &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
@@ -95,28 +87,28 @@ func TestComputeCohortReconcilerProjectsKueueCohortAndManagedQueues(t *testing.T
 			SpotQuota: &workspacev1alpha1.WorkspaceSpotQuota{
 				BorrowLimitByFlavor: map[string]int32{"h800-rdma": 24},
 			},
+			SubQueues: []workspacev1alpha1.WorkspaceSubQueue{
+				{
+					Name:                "eval",
+					DisplayName:         "Evaluation",
+					QueueClass:          "OnDemand",
+					BorrowLimitByFlavor: map[string]int32{"h800-rdma": 8},
+				},
+			},
 		},
 	}
 
 	c := fake.NewClientBuilder().
 		WithScheme(s).
-		WithStatusSubresource(cohort, tidalPool, wsAlpha, &workspacev1alpha1.Queue{}).
-		WithObjects(cohort, mkNode("n1"), mkNode("n2"), mkNode("n3"), mkNode("n4"), tidalPool, wsAlpha).
+		WithStatusSubresource(tidalPool, wsAlpha).
+		WithObjects(mkNode("n1"), mkNode("n2"), mkNode("n3"), mkNode("n4"), tidalPool, wsAlpha).
 		Build()
 
-	cr := &ComputeCohortReconciler{Client: c, RESTMapper: mapper}
-	if _, err := cr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cohort)}); err != nil {
-		t.Fatalf("ComputeCohort Reconcile: %v", err)
+	cr := &CohortProjectionReconciler{Client: c, RESTMapper: mapper, DefaultHotSpareNodes: 1}
+	if _, err := cr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: wellknown.DefaultComputeCohort}}); err != nil {
+		t.Fatalf("CohortProjection Reconcile: %v", err)
 	}
 
-	var gotCohort workspacev1alpha1.ComputeCohort
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(cohort), &gotCohort); err != nil {
-		t.Fatal(err)
-	}
-	// 4 nodes * 8 = 32 healthy; 1 hot-spare = 8; 16 guaranteed -> 8 elastic GPUs.
-	if gotCohort.Status.Phase != "Ready" || len(gotCohort.Status.Flavors) != 2 {
-		t.Fatalf("unexpected cohort status: %+v", gotCohort.Status)
-	}
 	var kCohort unstructured.Unstructured
 	kCohort.SetGroupVersionKind(v.Cohort)
 	if err := c.Get(t.Context(), client.ObjectKey{Name: wellknown.DefaultComputeCohort}, &kCohort); err != nil {
@@ -131,8 +123,8 @@ func TestComputeCohortReconcilerProjectsKueueCohortAndManagedQueues(t *testing.T
 		t.Fatalf("expected tidal ResourceFlavor to carry tolerations, got %+v", rfTidal.Object["spec"])
 	}
 
-	// Now reconcile WorkspaceReconciler and QueueReconciler to materialize ondemand + spot queues.
-	wr := &WorkspaceReconciler{Client: c}
+	// Reconcile WorkspaceReconciler: materializes ondemand, spot, and subQueue eval directly as ClusterQueue + LocalQueue.
+	wr := &WorkspaceReconciler{Client: c, RESTMapper: mapper, DefaultHotSpareNodes: 1}
 	if _, err := wr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wsAlpha)}); err != nil {
 		t.Fatalf("Workspace Reconcile: %v", err)
 	}
@@ -140,14 +132,11 @@ func TestComputeCohortReconcilerProjectsKueueCohortAndManagedQueues(t *testing.T
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(wsAlpha), &gotWS); err != nil {
 		t.Fatal(err)
 	}
-	if gotWS.Status.EffectiveCohort != wellknown.DefaultComputeCohort {
-		t.Fatalf("wsAlpha Status.EffectiveCohort = %q, want %s", gotWS.Status.EffectiveCohort, wellknown.DefaultComputeCohort)
+	if len(gotWS.Status.Queues) != 3 || gotWS.Status.Queues[0].Name != "eval" || gotWS.Status.Queues[1].Name != wellknown.QueueOnDemand || gotWS.Status.Queues[2].Name != wellknown.QueueSpot {
+		t.Fatalf("unexpected wsAlpha Status.Queues: %+v", gotWS.Status.Queues)
 	}
-	if len(gotWS.Status.ManagedQueues) != 2 || gotWS.Status.ManagedQueues[0].Name != wellknown.QueueOnDemand || gotWS.Status.ManagedQueues[1].Name != wellknown.QueueSpot {
-		t.Fatalf("unexpected wsAlpha Status.ManagedQueues: %+v", gotWS.Status.ManagedQueues)
-	}
-	if cond := kubeutil.IsConditionTrue(gotWS.Status.Conditions, condManagedQueues); !cond {
-		t.Fatalf("expected ManagedQueuesReady=True, got %+v", gotWS.Status.Conditions)
+	if cond := kubeutil.IsConditionTrue(gotWS.Status.Conditions, condQueues); !cond {
+		t.Fatalf("expected QueuesProjected=True, got %+v", gotWS.Status.Conditions)
 	}
 	for _, nsName := range []string{"ws-alpha", wellknown.BuildNamespace("ws-alpha")} {
 		var nsObj corev1.Namespace
@@ -158,16 +147,11 @@ func TestComputeCohortReconcilerProjectsKueueCohortAndManagedQueues(t *testing.T
 			t.Fatalf("namespace %s cohort label = %q, want %s", nsName, nsObj.Labels[wellknown.LabelCohort], wellknown.DefaultComputeCohort)
 		}
 	}
-	qr := &QueueReconciler{Client: c, RESTMapper: mapper}
-	for _, qName := range []string{wellknown.QueueOnDemand, wellknown.QueueSpot} {
-		if _, err := qr.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ws-alpha", Name: qName}}); err != nil {
-			t.Fatalf("Queue %s Reconcile: %v", qName, err)
-		}
-	}
 
-	var cqOD, cqSpot unstructured.Unstructured
+	var cqOD, cqSpot, cqEval unstructured.Unstructured
 	cqOD.SetGroupVersionKind(v.ClusterQueue)
 	cqSpot.SetGroupVersionKind(v.ClusterQueue)
+	cqEval.SetGroupVersionKind(v.ClusterQueue)
 	if err := c.Get(t.Context(), client.ObjectKey{Name: "ws-alpha-ondemand"}, &cqOD); err != nil {
 		t.Fatalf("expected ws-alpha-ondemand ClusterQueue: %v", err)
 	}
@@ -183,57 +167,62 @@ func TestComputeCohortReconcilerProjectsKueueCohortAndManagedQueues(t *testing.T
 	if bp, _, _ := unstructured.NestedString(cqSpot.Object, "spec", "preemption", "borrowWithinCohort", "policy"); bp != "Never" {
 		t.Fatalf("spot borrow policy = %q, want Never", bp)
 	}
+	if err := c.Get(t.Context(), client.ObjectKey{Name: "ws-alpha-eval"}, &cqEval); err != nil {
+		t.Fatalf("expected ws-alpha-eval ClusterQueue: %v", err)
+	}
 }
 
-func TestWorkspaceReconcilerPrunesManagedQueuesWhenDisabled(t *testing.T) {
+func TestWorkspaceReconcilerPrunesDisabledSpotAndRemovedSubQueues(t *testing.T) {
 	s := workspaceTestScheme(t)
-	cohort := &workspacev1alpha1.ComputeCohort{ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultComputeCohort}}
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
+	v := tenancy.VersionsFor("v1beta2")
+	mapper.Add(v.ResourceFlavor, meta.RESTScopeRoot)
+	mapper.Add(v.ClusterQueue, meta.RESTScopeRoot)
+	mapper.Add(v.Cohort, meta.RESTScopeRoot)
+	mapper.Add(v.LocalQueue, meta.RESTScopeNamespace)
+
 	disabled := false
 	ws := &workspacev1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws-beta"},
+		ObjectMeta: metav1.ObjectMeta{Name: "ws-beta", UID: types.UID("uid-ws-beta")},
 		Spec: workspacev1alpha1.WorkspaceSpec{
-			DisplayName:   "Beta",
-			ManagedQueues: &disabled,
+			DisplayName: "Beta",
+			SpotQuota:   &workspacev1alpha1.WorkspaceSpotQuota{Enabled: &disabled},
 		},
 	}
-	staleSpot := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        wellknown.QueueSpot,
-			Namespace:   "ws-beta",
-			Annotations: map[string]string{capacity.ManagedQueueAnnotation: "true"},
-		},
-		Spec: workspacev1alpha1.QueueSpec{Workspace: "ws-beta"},
-	}
-	manualQueue := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "custom", Namespace: "ws-beta"},
-		Spec:       workspacev1alpha1.QueueSpec{Workspace: "ws-beta"},
-	}
+	staleSpotCQ := tenancy.ClusterQueue(v.ClusterQueue, &tenancy.ClusterQueueSpecOptions{
+		Workspace: "ws-beta",
+		Namespace: "ws-beta",
+		QueueName: wellknown.QueueSpot,
+		Flavors:   []tenancy.FlavorQuota{{Name: "cpu-ondemand"}},
+	})
+	staleSpotLQ := tenancy.LocalQueue(v.LocalQueue, "ws-beta", "ws-beta", wellknown.QueueSpot)
 
 	c := fake.NewClientBuilder().WithScheme(s).
 		WithStatusSubresource(ws).
-		WithObjects(cohort, ws, staleSpot, manualQueue).
+		WithObjects(ws, staleSpotCQ, staleSpotLQ).
 		Build()
-	wr := &WorkspaceReconciler{Client: c}
+	wr := &WorkspaceReconciler{Client: c, RESTMapper: mapper}
 	if _, err := wr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)}); err != nil {
 		t.Fatalf("Workspace Reconcile: %v", err)
 	}
 
-	var list workspacev1alpha1.QueueList
-	if err := c.List(t.Context(), &list, client.InNamespace("ws-beta")); err != nil {
+	var lqList unstructured.UnstructuredList
+	lqList.SetGroupVersionKind(v.LocalQueue.GroupVersion().WithKind("LocalQueueList"))
+	if err := c.List(t.Context(), &lqList, client.InNamespace("ws-beta")); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Items) != 1 || list.Items[0].Name != "custom" {
-		t.Fatalf("expected only manual queue to survive, got %+v", list.Items)
+	if len(lqList.Items) != 1 || lqList.Items[0].GetName() != wellknown.QueueOnDemand {
+		t.Fatalf("expected only ondemand LocalQueue to survive, got %+v", lqList.Items)
 	}
 	var gotWS workspacev1alpha1.Workspace
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ws), &gotWS); err != nil {
 		t.Fatal(err)
 	}
-	if len(gotWS.Status.ManagedQueues) != 0 {
-		t.Fatalf("expected empty Status.ManagedQueues when disabled, got %+v", gotWS.Status.ManagedQueues)
+	if len(gotWS.Status.Queues) != 1 || gotWS.Status.Queues[0].Name != wellknown.QueueOnDemand {
+		t.Fatalf("expected only ondemand in Status.Queues, got %+v", gotWS.Status.Queues)
 	}
-	if !kubeutil.IsConditionTrue(gotWS.Status.Conditions, condManagedQueues) {
-		t.Fatalf("expected ManagedQueuesReady=True (Disabled), got %+v", gotWS.Status.Conditions)
+	if !kubeutil.IsConditionTrue(gotWS.Status.Conditions, condQueues) {
+		t.Fatalf("expected QueuesProjected=True, got %+v", gotWS.Status.Conditions)
 	}
 }
 
@@ -310,106 +299,5 @@ func TestResourcePoolTidalCordonPreservesManualCordon(t *testing.T) {
 	}
 	if !gotManual.Spec.Unschedulable {
 		t.Fatalf("manual admin cordon must be preserved on window reopen")
-	}
-}
-
-func TestQueueReconcilerSpotWaterfallWhenTidalDrains(t *testing.T) {
-	s := workspaceTestScheme(t)
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
-	v := tenancy.VersionsFor("v1beta2")
-	mapper.Add(v.ResourceFlavor, meta.RESTScopeRoot)
-	mapper.Add(v.ClusterQueue, meta.RESTScopeRoot)
-	mapper.Add(v.Cohort, meta.RESTScopeRoot)
-	mapper.Add(v.LocalQueue, meta.RESTScopeNamespace)
-
-	cohort := &workspacev1alpha1.ComputeCohort{ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultComputeCohort}}
-	tidalH800 := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800"},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			GPUModel:     "h800",
-			RDMAEnabled:  true,
-			Provisioning: wellknown.ProvisioningTidal,
-			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal},
-		},
-		Status: workspacev1alpha1.ResourcePoolStatus{
-			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateDraining,
-		},
-	}
-	// A different tidal family that is Online must NOT affect h800-rdma-tidal matching.
-	tidalA100 := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "tidal-a100"},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			GPUModel:     "a100",
-			Provisioning: wellknown.ProvisioningTidal,
-			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal},
-		},
-		Status: workspacev1alpha1.ResourcePoolStatus{
-			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateOnline,
-		},
-	}
-
-	ws := &workspacev1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws-spot"},
-		Spec:       workspacev1alpha1.WorkspaceSpec{DisplayName: "Spot"},
-	}
-	spotQ := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueSpot, Namespace: "ws-spot"},
-		Spec: workspacev1alpha1.QueueSpec{
-			Workspace:        "ws-spot",
-			QueueClass:       wellknown.QueueClassSpot,
-			PreemptionPolicy: "Never",
-			FlavorFungibility: &workspacev1alpha1.QueueFlavorFungibility{
-				WhenCanBorrow:  "MayStopSearch",
-				WhenCanPreempt: "TryNextFlavor",
-			},
-			Flavors: []workspacev1alpha1.QueueFlavorQuota{
-				{Name: "h800-rdma-ondemand", NominalQuota: 0},
-				{Name: "h800-rdma-tidal", NominalQuota: 0},
-			},
-		},
-	}
-	tidalOnlyQ := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "h800-tidal-only", Namespace: "ws-spot"},
-		Spec: workspacev1alpha1.QueueSpec{
-			Workspace:        "ws-spot",
-			QueueClass:       wellknown.QueueClassSpot,
-			PreemptionPolicy: "Never",
-			Flavors:          []workspacev1alpha1.QueueFlavorQuota{{Name: "h800-rdma-tidal", NominalQuota: 0}},
-		},
-	}
-
-	c := fake.NewClientBuilder().WithScheme(s).
-		WithStatusSubresource(spotQ, tidalOnlyQ).
-		WithObjects(cohort, tidalH800, tidalA100, ws, spotQ, tidalOnlyQ).
-		Build()
-	qr := &QueueReconciler{Client: c, RESTMapper: mapper}
-
-	if _, err := qr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(spotQ)}); err != nil {
-		t.Fatalf("spotQ Reconcile: %v", err)
-	}
-	if _, err := qr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tidalOnlyQ)}); err != nil {
-		t.Fatalf("tidalOnlyQ Reconcile: %v", err)
-	}
-
-	var cqSpot, cqTidalOnly unstructured.Unstructured
-	cqSpot.SetGroupVersionKind(v.ClusterQueue)
-	cqTidalOnly.SetGroupVersionKind(v.ClusterQueue)
-	_ = c.Get(t.Context(), client.ObjectKey{Name: "ws-spot-spot"}, &cqSpot)
-	_ = c.Get(t.Context(), client.ObjectKey{Name: "ws-spot-h800-tidal-only"}, &cqTidalOnly)
-
-	if sp, _, _ := unstructured.NestedString(cqSpot.Object, "spec", "stopPolicy"); sp != "None" {
-		t.Fatalf("spot waterfall stopPolicy = %q, want None while ondemand fallback stays active", sp)
-	}
-	if sp, _, _ := unstructured.NestedString(cqTidalOnly.Object, "spec", "stopPolicy"); sp != "HoldAndDrain" {
-		t.Fatalf("h800-tidal-only stopPolicy = %q, want HoldAndDrain when h800-rdma-tidal drains (a100 online must not leak)", sp)
-	}
-	if rw, _, _ := unstructured.NestedString(cqSpot.Object, "spec", "preemption", "reclaimWithinCohort"); rw != "Never" {
-		t.Fatalf("spot reclaimWithinCohort = %q, want Never", rw)
-	}
-	if bw, _, _ := unstructured.NestedString(cqSpot.Object, "spec", "preemption", "borrowWithinCohort", "policy"); bw != "Never" {
-		t.Fatalf("spot borrowWithinCohort.policy = %q, want Never", bw)
-	}
-	if wcp, _, _ := unstructured.NestedString(cqSpot.Object, "spec", "flavorFungibility", "whenCanPreempt"); wcp != "TryNextFlavor" {
-		t.Fatalf("spot whenCanPreempt = %q, want TryNextFlavor", wcp)
 	}
 }

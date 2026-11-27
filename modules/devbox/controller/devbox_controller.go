@@ -206,10 +206,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 	}
 
-	effectiveQueue, err := r.resolveEffectiveQueue(ctx, db.Namespace, db.Spec.Queue)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
+	effectiveQueue := r.resolveEffectiveQueue(wsPtr, db.Spec.Queue)
 	if err := kubeutil.ValidateQueueAdmission(wellknown.WorkloadDevBox, effectiveQueue, false); err != nil {
 		return r.failSpec(ctx, &db, base, condPod, "InvalidQueue", err.Error())
 	}
@@ -349,19 +346,8 @@ func (r *DevBoxReconciler) getWorkspace(ctx context.Context, wsName string) (*wo
 	return nil, err
 }
 
-func (r *DevBoxReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string) (string, error) {
-	if q := strings.TrimSpace(explicitQueue); q != "" {
-		return q, nil
-	}
-	var qObj workspacev1alpha1.Queue
-	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &qObj)
-	if err == nil {
-		return wellknown.QueueOnDemand, nil
-	}
-	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
-		return "", nil
-	}
-	return "", err
+func (r *DevBoxReconciler) resolveEffectiveQueue(ws *workspacev1alpha1.Workspace, explicitQueue string) string {
+	return kubeutil.ResolveWorkspaceQueue(ws, explicitQueue, false, true)
 }
 
 func (r *DevBoxReconciler) resolveImage(ctx context.Context, db *devboxv1alpha1.DevBox) (image, pendingMsg string, err error) {

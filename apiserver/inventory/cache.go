@@ -63,25 +63,22 @@ type Kind string
 
 // Cached kinds.
 const (
-	KindInstanceType  Kind = "InstanceType"
-	KindResourcePool  Kind = "ResourcePool"
-	KindWorkspace     Kind = "Workspace"
-	KindComputeCohort Kind = "ComputeCohort"
+	KindInstanceType Kind = "InstanceType"
+	KindResourcePool Kind = "ResourcePool"
+	KindWorkspace    Kind = "Workspace"
 )
 
-// coreKindOrder is the required set waited on by WaitForSync and Status;
-// ComputeCohort is cached opportunistically so clusters/fakes without it still sync.
+// coreKindOrder is the required set waited on by WaitForSync and Status.
 var coreKindOrder = []Kind{KindInstanceType, KindResourcePool, KindWorkspace}
 
 // kindOrder is the subscription order; List iterates the same order so output is
 // stable across calls.
-var kindOrder = []Kind{KindInstanceType, KindResourcePool, KindWorkspace, KindComputeCohort}
+var kindOrder = []Kind{KindInstanceType, KindResourcePool, KindWorkspace}
 
 var gvrByKind = map[Kind]schema.GroupVersionResource{
-	KindInstanceType:  {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"},
-	KindResourcePool:  {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"},
-	KindWorkspace:     {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"},
-	KindComputeCohort: {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "computecohorts"},
+	KindInstanceType: {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"},
+	KindResourcePool: {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"},
+	KindWorkspace:    {Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"},
 }
 
 // Cache stores the inventory kinds of every reachable cluster.
@@ -148,9 +145,6 @@ func (c *Cache) Subscribe(cluster string, gen uint64, client dynamic.Interface) 
 		// endpoint can say "stale" rather than "empty".
 		k := kind
 		_ = inf.SetWatchErrorHandler(func(_ *cache.Reflector, err error) {
-			if k == KindComputeCohort {
-				return
-			}
 			c.mu.Lock()
 			if cur, ok := c.clusters[cluster]; ok && cur == cc {
 				cur.err = err
@@ -169,7 +163,7 @@ func (c *Cache) Subscribe(cluster string, gen uint64, client dynamic.Interface) 
 				c.mu.Unlock()
 			}
 			close(done)
-		}(inf, done, k != KindComputeCohort)
+		}(inf, done, k != "")
 	}
 	c.clusters[cluster] = cc
 	factory.Start(ctx.Done())
@@ -428,13 +422,40 @@ func effectivePoolProvisioning(obj map[string]any) string {
 	if availKind, _, _ := unstructured.NestedString(obj, "spec", "availability", "kind"); availKind == "Tidal" {
 		return wellknown.ProvisioningTidal
 	}
-	if billing, _, _ := unstructured.NestedString(obj, "spec", "billingMode"); billing == wellknown.BillingSpot {
-		return wellknown.ProvisioningIaaSSpot
-	}
-	if mode, _, _ := unstructured.NestedString(obj, "spec", "mode"); mode == "SharedDevBox" {
-		return wellknown.ProvisioningSharedDevBox
-	}
 	return wellknown.ProvisioningOnDemand
+}
+
+func poolHardwareFamily(obj map[string]any, name string) (gpuModel string, rdma, ok bool) {
+	if m, _, _ := unstructured.NestedString(obj, "spec", "gpuModel"); strings.TrimSpace(m) != "" {
+		rdma, _, _ := unstructured.NestedBool(obj, "spec", "rdmaEnabled")
+		return strings.ToLower(strings.TrimSpace(m)), rdma, true
+	}
+	if m, _, _ := unstructured.NestedString(obj, "spec", "nodeSelector", wellknown.LabelGPUModel); strings.TrimSpace(m) != "" {
+		rdma, _, _ := unstructured.NestedBool(obj, "spec", "rdmaEnabled")
+		if rStr, _, _ := unstructured.NestedString(obj, "spec", "nodeSelector", wellknown.LabelNetworkRDMA); rStr == "true" {
+			rdma = true
+		}
+		return strings.ToLower(strings.TrimSpace(m)), rdma, true
+	}
+	for _, prefix := range []string{"elastic-", "tidal-", "spot-"} {
+		if strings.HasPrefix(name, prefix) {
+			model, rdma := parseFamilyHint(strings.TrimPrefix(name, prefix))
+			if rdmaSpec, _, _ := unstructured.NestedBool(obj, "spec", "rdmaEnabled"); rdmaSpec {
+				rdma = true
+			}
+			return model, rdma, true
+		}
+	}
+	for _, suffix := range []string{"-" + wellknown.ProvisioningOnDemand, "-" + wellknown.ProvisioningTidal, "-" + wellknown.ProvisioningIaaSSpot} {
+		if strings.HasSuffix(name, suffix) {
+			model, rdma := parseFamilyHint(strings.TrimSuffix(name, suffix))
+			if rdmaSpec, _, _ := unstructured.NestedBool(obj, "spec", "rdmaEnabled"); rdmaSpec {
+				rdma = true
+			}
+			return model, rdma, true
+		}
+	}
+	return "", false, false
 }
 
 // Availability joins resource-pool free capacity with instance-type shapes.
@@ -599,45 +620,104 @@ type WorkspaceCapacityView struct {
 }
 
 type workspaceQuotaContext struct {
-	wsEntry     *Entry
-	cohortEntry *Entry
-	cohortName  string
-	cohortPhase string
-	hasLogical  bool
-	byFam       map[string]*WorkspaceFlavorCapacity
-	wsAllowed   []string
+	wsEntry            *Entry
+	hasClusterCapacity bool
+	cohortName         string
+	cohortPhase        string
+	hasLogical         bool
+	byFam              map[string]*WorkspaceFlavorCapacity
+	wsAllowed          []string
+}
+
+type poolFamAggregate struct {
+	odSchedGPU    int32
+	odHotSpareGPU int32
+	hasOD         bool
+	tidalSchedGPU int32
+	iaasCapGPU    int32
 }
 
 func (c *Cache) buildWorkspaceQuotaContext(cluster, wsName string) (workspaceQuotaContext, bool) {
 	wsName = strings.TrimSpace(wsName)
+	allWorkspaces := c.List(cluster, KindWorkspace)
 	var wsEntry *Entry
-	if wsName != "" {
-		for _, e := range c.List(cluster, KindWorkspace) {
-			if e.Name == wsName {
-				ec := e
-				wsEntry = &ec
-				break
-			}
-		}
-		if wsEntry == nil {
-			return workspaceQuotaContext{}, false
-		}
-	}
-
-	cohortName := ""
-	if wsEntry != nil {
-		cohortName, _, _ = unstructured.NestedString(wsEntry.Object, "spec", "cohort")
-	}
-	if strings.TrimSpace(cohortName) == "" {
-		cohortName = wellknown.DefaultComputeCohort
-	}
-
-	var cohortEntry *Entry
-	for _, e := range c.List(cluster, KindComputeCohort) {
-		if e.Name == cohortName {
+	reservedByFam := map[string]int32{}
+	for i := range allWorkspaces {
+		e := allWorkspaces[i]
+		if e.Name == wsName && wsName != "" {
 			ec := e
-			cohortEntry = &ec
-			break
+			wsEntry = &ec
+		}
+		cqList, _, _ := unstructured.NestedSlice(e.Object, "spec", "computeQuotas")
+		for _, raw := range cqList {
+			qm, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			model, _ := qm["gpuModel"].(string)
+			rdma, _ := qm["rdma"].(bool)
+			m := strings.ToLower(strings.TrimSpace(model))
+			if m == "" {
+				m = wellknown.GPUModelCPU
+			}
+			reservedByFam[wellknown.HardwareFamilyKey(m, rdma)] += int32(nestedInt64Map(qm, "guaranteedGPUs"))
+		}
+	}
+	if wsName != "" && wsEntry == nil {
+		return workspaceQuotaContext{}, false
+	}
+
+	pools := c.List(cluster, KindResourcePool)
+	aggByFam := map[string]*poolFamAggregate{}
+	famInfo := map[string]struct {
+		model string
+		rdma  bool
+	}{}
+	for _, p := range pools {
+		prov := effectivePoolProvisioning(p.Object)
+		if prov == wellknown.ProvisioningSharedDevBox {
+			continue
+		}
+		model, rdma, ok := poolHardwareFamily(p.Object, p.Name)
+		if !ok {
+			continue
+		}
+		key := wellknown.HardwareFamilyKey(model, rdma)
+		famInfo[key] = struct {
+			model string
+			rdma  bool
+		}{model: model, rdma: rdma}
+		agg := aggByFam[key]
+		if agg == nil {
+			agg = &poolFamAggregate{}
+			aggByFam[key] = agg
+		}
+		switch prov {
+		case wellknown.ProvisioningOnDemand:
+			agg.hasOD = true
+			sched64, hasSched, _ := unstructured.NestedInt64(p.Object, "status", "schedulableGPU")
+			if !hasSched {
+				if total64, hasTotal, _ := unstructured.NestedInt64(p.Object, "status", "totalGPU"); hasTotal {
+					sched64 = total64
+				} else {
+					sched64, _, _ = unstructured.NestedInt64(p.Object, "status", "freeGPU")
+				}
+			}
+			hot64, _, _ := unstructured.NestedInt64(p.Object, "status", "hotSpareGPU")
+			agg.odSchedGPU += max(int32(sched64), 0)
+			agg.odHotSpareGPU += max(int32(hot64), 0)
+		case wellknown.ProvisioningTidal:
+			availState, _, _ := unstructured.NestedString(p.Object, "status", "availabilityState")
+			if availState == "" || availState == "Online" {
+				sched64, _, _ := unstructured.NestedInt64(p.Object, "status", "schedulableGPU")
+				agg.tidalSchedGPU += max(int32(sched64), 0)
+			}
+		case wellknown.ProvisioningIaaSSpot:
+			cap64, _, _ := unstructured.NestedInt64(p.Object, "spec", "iaasCapGPUs")
+			if cap64 <= 0 {
+				cap64, _, _ = unstructured.NestedInt64(p.Object, "status", "schedulableGPU")
+			}
+			agg.iaasCapGPU += max(int32(cap64), 0)
 		}
 	}
 
@@ -660,39 +740,51 @@ func (c *Cache) buildWorkspaceQuotaContext(cluster, wsName string) (workspaceQuo
 		return cur
 	}
 
-	var cohortPhase string
-	if cohortEntry != nil {
-		cohortPhase, _, _ = unstructured.NestedString(cohortEntry.Object, "status", "phase")
-		if flSlice, found, _ := unstructured.NestedSlice(cohortEntry.Object, "status", "flavors"); found {
-			for _, raw := range flSlice {
-				fm, ok := raw.(map[string]any)
-				if !ok {
-					continue
-				}
-				model, _ := fm["gpuModel"].(string)
-				rdma, _ := fm["rdma"].(bool)
-				prov, _ := fm["provisioning"].(string)
-				row := getFam(model, rdma)
-				switch prov {
-				case wellknown.ProvisioningOnDemand:
-					row.CohortElasticGPUs = int32(nestedInt64Map(fm, "effectiveCohortGPUs"))
-					row.SellableGuaranteeGPUs = int32(nestedInt64Map(fm, "sellableGuaranteeGPUs"))
-					row.DegradedShortfallGPUs = int32(nestedInt64Map(fm, "degradedShortfallGPUs"))
-				case wellknown.ProvisioningTidal:
-					row.TidalSchedulableGPUs += int32(nestedInt64Map(fm, "schedulableGPUs"))
-				case wellknown.ProvisioningIaaSSpot:
-					row.IaaSSpotCapGPUs += int32(nestedInt64Map(fm, "schedulableGPUs"))
-				}
+	anyDegraded := false
+	oversubscribed := false
+	for key, agg := range aggByFam {
+		info := famInfo[key]
+		row := getFam(info.model, info.rdma)
+		guar := reservedByFam[key]
+		if agg.hasOD {
+			usable := max(agg.odSchedGPU-agg.odHotSpareGPU, 0)
+			switch {
+			case guar <= usable:
+				row.CohortElasticGPUs = usable - guar
+				row.SellableGuaranteeGPUs = row.CohortElasticGPUs
+			case agg.odSchedGPU >= guar:
+				row.CohortElasticGPUs = agg.odSchedGPU - guar
+				row.SellableGuaranteeGPUs = 0
+				row.DegradedShortfallGPUs = guar - usable
+				anyDegraded = true
+			default:
+				row.CohortElasticGPUs = 0
+				row.SellableGuaranteeGPUs = 0
+				row.DegradedShortfallGPUs = guar - agg.odSchedGPU
+				oversubscribed = true
 			}
 		}
+		row.TidalSchedulableGPUs = agg.tidalSchedGPU
+		row.IaaSSpotCapGPUs = agg.iaasCapGPU
 	}
+
+	cohortPhase := ""
+	switch {
+	case oversubscribed:
+		cohortPhase = "Oversubscribed"
+	case anyDegraded:
+		cohortPhase = "Degraded"
+	case len(aggByFam) > 0:
+		cohortPhase = "Ready"
+	}
+	hasClusterCap := len(aggByFam) > 0
 
 	if wsEntry == nil {
 		return workspaceQuotaContext{
-			cohortEntry: cohortEntry,
-			cohortName:  cohortName,
-			cohortPhase: cohortPhase,
-			byFam:       byFam,
+			hasClusterCapacity: hasClusterCap,
+			cohortName:         wellknown.DefaultComputeCohort,
+			cohortPhase:        cohortPhase,
+			byFam:              byFam,
 		}, true
 	}
 
@@ -734,9 +826,9 @@ func (c *Cache) buildWorkspaceQuotaContext(cluster, wsName string) (workspaceQuo
 		}
 	}
 
-	managedQueues, hasMQ, _ := unstructured.NestedBool(wsEntry.Object, "spec", "managedQueues")
-	hasLogical := len(cqSlice) > 0 || (cohortEntry != nil && (!hasMQ || managedQueues))
+	statusQueues, _, _ := unstructured.NestedSlice(wsEntry.Object, "status", "queues")
 	wsAllowed, _, _ := unstructured.NestedStringSlice(wsEntry.Object, "spec", "resourcePools")
+	hasLogical := len(cqSlice) > 0 || len(statusQueues) > 0 || len(spotLimits) > 0 || (len(wsAllowed) == 0 && hasClusterCap)
 
 	for _, row := range byFam {
 		if len(spotLimits) > 0 && row.SpotBorrowLimitGPUs == nil {
@@ -746,8 +838,8 @@ func (c *Cache) buildWorkspaceQuotaContext(cluster, wsName string) (workspaceQuo
 				row.SpotBorrowLimitGPUs = v
 			}
 		}
-		if hasLogical && (cohortEntry != nil || row.BorrowLimitGPUs != nil || row.GuaranteedGPUs > 0) {
-			rem, _ := computeFamilyRemainingQuota(row, cohortEntry != nil)
+		if hasLogical && (hasClusterCap || row.BorrowLimitGPUs != nil || row.GuaranteedGPUs > 0) {
+			rem, _ := computeFamilyRemainingQuota(row, hasClusterCap)
 			if rem != nil {
 				row.RemainingGPUs = rem
 			}
@@ -755,13 +847,13 @@ func (c *Cache) buildWorkspaceQuotaContext(cluster, wsName string) (workspaceQuo
 	}
 
 	return workspaceQuotaContext{
-		wsEntry:     wsEntry,
-		cohortEntry: cohortEntry,
-		cohortName:  cohortName,
-		cohortPhase: cohortPhase,
-		hasLogical:  hasLogical,
-		byFam:       byFam,
-		wsAllowed:   wsAllowed,
+		wsEntry:            wsEntry,
+		hasClusterCapacity: hasClusterCap,
+		cohortName:         wellknown.DefaultComputeCohort,
+		cohortPhase:        cohortPhase,
+		hasLogical:         hasLogical,
+		byFam:              byFam,
+		wsAllowed:          wsAllowed,
 	}, true
 }
 
@@ -887,12 +979,12 @@ func (c *Cache) InstanceTypeAvailability(cluster, wsName, poolName string) []Ins
 
 		var quotaRem, quotaCeil *int32
 		var row *WorkspaceFlavorCapacity
-		if wsName != "" && wsCtx.wsEntry != nil && wsCtx.hasLogical && fi.gpus > 0 && !isDedicatedPhysicalPool(pools, poolName) {
+		if wsName != "" && wsCtx.wsEntry != nil && wsCtx.hasLogical && fi.gpus > 0 {
 			row = wsCtx.byFam[fi.famKey]
 			if row == nil {
 				row = &WorkspaceFlavorCapacity{Flavor: fi.famKey, GPUModel: fi.gpuModel, RDMA: fi.rdma}
 			}
-			quotaRem, quotaCeil = computeFamilyRemainingQuota(row, wsCtx.cohortEntry != nil)
+			quotaRem, quotaCeil = computeFamilyRemainingQuota(row, wsCtx.hasClusterCapacity)
 			item.QuotaRemainingGPUs = quotaRem
 			item.QuotaCeilingGPUs = quotaCeil
 		}
@@ -923,7 +1015,7 @@ func (c *Cache) InstanceTypeAvailability(cluster, wsName, poolName string) []Ins
 				}
 			} else {
 				item.State = "queue_required"
-				item.Reason = queueRequiredReason(&fi, matchedPools, freeGPU, reclaimGPU, totalPhys, quotaRem, row, wsCtx.cohortEntry != nil, poolName)
+				item.Reason = queueRequiredReason(&fi, matchedPools, freeGPU, reclaimGPU, totalPhys, quotaRem, row, wsCtx.hasClusterCapacity, poolName)
 			}
 		}
 		out = append(out, item)
@@ -934,11 +1026,7 @@ func (c *Cache) InstanceTypeAvailability(cluster, wsName, poolName string) []Ins
 	return out
 }
 
-func workspaceAllowsPool(wsEntry *Entry, wsName string, wsAllowed []string, p Entry) bool {
-	reserved, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "reservedForWorkspaces")
-	if len(reserved) > 0 {
-		return wsName != "" && slices.Contains(reserved, wsName)
-	}
+func workspaceAllowsPool(wsEntry *Entry, _ string, wsAllowed []string, p Entry) bool {
 	if wsEntry != nil && len(wsAllowed) > 0 && !slices.Contains(wsAllowed, p.Name) {
 		return false
 	}
@@ -971,19 +1059,6 @@ func poolEligibleForLogicalView(obj map[string]any, fi *flavorShape, explicitPoo
 		return false
 	}
 	return true
-}
-
-func isDedicatedPhysicalPool(pools []Entry, poolName string) bool {
-	if poolName == "" {
-		return false
-	}
-	for _, p := range pools {
-		if p.Name == poolName {
-			reserved, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "reservedForWorkspaces")
-			return len(reserved) > 0
-		}
-	}
-	return false
 }
 
 func queueRequiredReason(

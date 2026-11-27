@@ -17,7 +17,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -28,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -45,35 +45,50 @@ import (
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
-// WorkspaceReconciler materializes a tenant's physical isolation boundary.
+// WorkspaceReconciler materializes a tenant's physical isolation boundary and
+// projects its logical Kueue ClusterQueue / LocalQueue lanes.
 //
 // A Workspace is a promise about physical isolation: create it and the tenant
 // gets a namespace, an authorized_keys secret from its SSHKey objects, a
-// ResourceQuota, and a default east-west isolation NetworkPolicy. Deleting it
-// removes all of those namespaces and owned objects.
+// ResourceQuota, a default east-west isolation NetworkPolicy, and projected
+// Kueue ClusterQueues + LocalQueues ("ondemand", "spot", and any subQueues).
 type WorkspaceReconciler struct {
 	client.Client
+	RESTMapper           meta.RESTMapper
+	DefaultHotSpareNodes int32
 }
 
 // condition types this reconciler owns.
 const (
-	condNamespace     = "NamespaceReady"
-	condKeys          = "AuthorizedKeysReady"
-	condQuota         = "QuotaReady"
-	condNetPol        = "NetworkIsolationReady"
-	condManagedQueues = "ManagedQueuesReady"
+	condNamespace = "NamespaceReady"
+	condKeys      = "AuthorizedKeysReady"
+	condQuota     = "QuotaReady"
+	condNetPol    = "NetworkIsolationReady"
+	condQueues    = "QueuesProjected"
 )
+
+func (r *WorkspaceReconciler) restMapper() meta.RESTMapper {
+	if r.RESTMapper != nil {
+		return r.RESTMapper
+	}
+	if r.Client != nil {
+		return r.Client.RESTMapper()
+	}
+	return nil
+}
 
 // SetupWithManager registers the workspace controller.
 func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.RESTMapper == nil {
+		r.RESTMapper = mgr.GetRESTMapper()
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
-		Owns(&workspacev1alpha1.Queue{}).
 		Watches(&workspacev1alpha1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForSSHKey)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForGPUPod)).
-		Watches(&workspacev1alpha1.ComputeCohort{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
 		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
+		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
 		Named("workspace").
 		Complete(r)
 }
@@ -144,13 +159,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		base = ws.DeepCopy()
 	}
 
-	var cohorts workspacev1alpha1.ComputeCohortList
-	if err := r.List(ctx, &cohorts); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
-		return ctrl.Result{}, fmt.Errorf("list computecohorts: %w", err)
-	}
-	effectiveCohort := capacity.EffectiveWorkspaceCohort(&ws, hasDefaultRootCohort(cohorts.Items))
-	ws.Status.EffectiveCohort = effectiveCohort
-
 	ns := wellknown.WorkspaceNamespace(ws.Name)
 	created, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, ws.Name, &ws)
 	if err != nil {
@@ -161,7 +169,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if created {
 		log.Info("provisioned workspace namespace", "workspace", ws.Name, "namespace", ns)
 	}
-	if err := r.syncNamespaceCohortLabel(ctx, ns, effectiveCohort); err != nil {
+	if err := r.syncNamespaceCohortLabel(ctx, ns, wellknown.DefaultComputeCohort); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.setCondition(&ws, condNamespace, metav1.ConditionTrue, "Provisioned", "namespace "+ns+" is ready")
@@ -175,7 +183,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
-	if err := r.syncNamespaceCohortLabel(ctx, buildNS, effectiveCohort); err != nil {
+	if err := r.syncNamespaceCohortLabel(ctx, buildNS, wellknown.DefaultComputeCohort); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -215,7 +223,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Disabled", "cross-workspace isolation explicitly disabled via spec.network.isolateCrossWorkspace")
 	}
 
-	if err := r.ensureManagedQueues(ctx, &ws, ns, cohorts.Items); err != nil {
+	queues, err := r.ensureProjectedQueues(ctx, &ws, ns)
+	ws.Status.Queues = queues
+	if err != nil {
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
@@ -235,118 +245,165 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, nil
 }
 
-func hasDefaultRootCohort(cohorts []workspacev1alpha1.ComputeCohort) bool {
-	for i := range cohorts {
-		if cohorts[i].Name == wellknown.DefaultComputeCohort {
-			return true
-		}
+// ensureProjectedQueues projects Kueue ClusterQueue and LocalQueue pairs for
+// the workspace's "ondemand", optional "spot", and custom subQueues directly from
+// Workspace.spec and cluster capacity, without an intermediate Queue CRD.
+func (r *WorkspaceReconciler) ensureProjectedQueues(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) ([]workspacev1alpha1.WorkspaceQueueStatus, error) {
+	var (
+		nodes      corev1.NodeList
+		pools      workspacev1alpha1.ResourcePoolList
+		workspaces workspacev1alpha1.WorkspaceList
+	)
+	if err := r.List(ctx, &nodes); err != nil {
+		r.setCondition(ws, condQueues, metav1.ConditionFalse, "ListNodesFailed", err.Error())
+		return ws.Status.Queues, fmt.Errorf("list nodes: %w", err)
 	}
-	return false
-}
-
-// ensureManagedQueues reconciles the workspace's managed "ondemand" and "spot"
-// Queue objects when enabled (via explicit ManagedQueues, ComputeQuotas/SpotQuota,
-// or presence of a ComputeCohort).
-func (r *WorkspaceReconciler) ensureManagedQueues(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string, cohorts []workspacev1alpha1.ComputeCohort) error {
-	var pools workspacev1alpha1.ResourcePoolList
 	if err := r.List(ctx, &pools); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
-		r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ListPoolsFailed", err.Error())
-		return fmt.Errorf("list resourcepools: %w", err)
+		r.setCondition(ws, condQueues, metav1.ConditionFalse, "ListPoolsFailed", err.Error())
+		return ws.Status.Queues, fmt.Errorf("list resourcepools: %w", err)
+	}
+	if err := r.List(ctx, &workspaces); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		r.setCondition(ws, condQueues, metav1.ConditionFalse, "ListWorkspacesFailed", err.Error())
+		return ws.Status.Queues, fmt.Errorf("list workspaces: %w", err)
 	}
 
-	if !capacity.ShouldManageWorkspaceQueues(ws, cohorts) {
-		reason := "Inactive"
-		msg := "managed queues inactive (no ComputeCohort or ComputeQuotas configured)"
-		if ws.Spec.ManagedQueues != nil && !*ws.Spec.ManagedQueues {
-			if err := r.pruneManagedQueues(ctx, ns, map[string]*workspacev1alpha1.Queue{}); err != nil {
-				r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "PruneFailed", err.Error())
-				return err
-			}
-			reason = "Disabled"
-			msg = "managed queues explicitly disabled via spec.managedQueues"
+	capRes := capacity.ComputeClusterCapacity(
+		capacity.ClusterCapacityOptions{DefaultHotSpareNodes: r.DefaultHotSpareNodes},
+		nodes.Items,
+		pools.Items,
+		workspaces.Items,
+	)
+	desired := capacity.BuildWorkspaceQueues(ws, &capRes, pools.Items)
+
+	kv, kerr := tenancy.ResolveVersions(r.restMapper())
+	if kerr != nil {
+		statuses := make([]workspacev1alpha1.WorkspaceQueueStatus, 0, len(desired))
+		for i := range desired {
+			dq := &desired[i]
+			statuses = append(statuses, workspacev1alpha1.WorkspaceQueueStatus{
+				Name:       dq.Name,
+				QueueClass: dq.QueueClass,
+				State:      tenancy.QueueState(false, 0, 0),
+			})
 		}
-		ws.Status.ManagedQueues = nil
-		r.setCondition(ws, condManagedQueues, metav1.ConditionTrue, reason, msg)
-		return nil
+		sort.Slice(statuses, func(i, j int) bool { return statuses[i].Name < statuses[j].Name })
+		r.setCondition(ws, condQueues, metav1.ConditionFalse, "KueueNotInstalled", kerr.Error())
+		return statuses, nil
 	}
 
-	desired := capacity.BuildManagedQueues(ws, cohorts, pools.Items)
-	wantByName := make(map[string]*workspacev1alpha1.Queue, len(desired))
-	for _, q := range desired {
-		wantByName[q.Name] = q
-	}
-	if err := r.pruneManagedQueues(ctx, ns, wantByName); err != nil {
-		r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "PruneFailed", err.Error())
-		return err
-	}
-
+	keepCQs := make(map[string]bool, len(desired))
+	keepLQs := make(map[string]bool, len(desired))
 	liveQueues := make([]workspacev1alpha1.WorkspaceQueueStatus, 0, len(desired))
-	for _, q := range desired {
-		if err := controllerutil.SetControllerReference(ws, q, r.Scheme()); err != nil {
-			r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ApplyFailed", err.Error())
-			return fmt.Errorf("own managed queue %s/%s: %w", ns, q.Name, err)
+
+	var ownerRefs []metav1.OwnerReference
+	if ws.UID != "" {
+		ownerRefs = []metav1.OwnerReference{kubeutil.OwnerRef(ws)}
+	}
+
+	for i := range desired {
+		dq := &desired[i]
+		cq := tenancy.ClusterQueue(kv.ClusterQueue, &tenancy.ClusterQueueSpecOptions{
+			Workspace:                  ws.Name,
+			Namespace:                  ns,
+			QueueName:                  dq.Name,
+			Cohort:                     dq.Cohort,
+			QueueClass:                 dq.QueueClass,
+			WithinClusterQueue:         dq.WithinClusterQueue,
+			ReclaimWithinCohort:        dq.ReclaimWithinCohort,
+			BorrowWithinCohortPolicy:   dq.BorrowWithinCohortPolicy,
+			BorrowMaxPriorityThreshold: dq.BorrowMaxPriorityThreshold,
+			FlavorFungibility:          dq.FlavorFungibility,
+			Flavors:                    dq.Flavors,
+			AdmissionChecks:            dq.AdmissionChecks,
+		})
+		if len(ownerRefs) > 0 {
+			cq.SetOwnerReferences(ownerRefs)
 		}
-		var cur workspacev1alpha1.Queue
-		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: q.Name}, &cur)
-		liveQ := q
-		switch {
-		case apierrors.IsNotFound(err):
-			if err := r.Create(ctx, q); err != nil && !apierrors.IsAlreadyExists(err) {
-				r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ApplyFailed", err.Error())
-				return fmt.Errorf("create managed queue %s/%s: %w", ns, q.Name, err)
-			}
-			if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: q.Name}, &cur); getErr == nil {
-				liveQ = &cur
-			}
-		case err != nil:
-			r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ApplyFailed", err.Error())
-			return fmt.Errorf("get managed queue %s/%s: %w", ns, q.Name, err)
-		default:
-			liveQ = &cur
-			if !apiequality.Semantic.DeepEqual(cur.Spec, q.Spec) ||
-				!maps.Equal(cur.Labels, q.Labels) ||
-				!maps.Equal(cur.Annotations, q.Annotations) ||
-				!apiequality.Semantic.DeepEqual(cur.GetOwnerReferences(), q.GetOwnerReferences()) {
-				cur.Spec = q.Spec
-				cur.Labels = maps.Clone(q.Labels)
-				cur.Annotations = maps.Clone(q.Annotations)
-				cur.SetOwnerReferences(q.GetOwnerReferences())
-				if err := r.Update(ctx, &cur); err != nil {
-					r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ApplyFailed", err.Error())
-					return fmt.Errorf("update managed queue %s/%s: %w", ns, q.Name, err)
-				}
+		if err := applyUnstructuredObj(ctx, r.Client, cq); err != nil {
+			r.setCondition(ws, condQueues, metav1.ConditionFalse, "ProjectFailed", err.Error())
+			return ws.Status.Queues, err
+		}
+		keepCQs[cq.GetName()] = true
+
+		lq := tenancy.LocalQueue(kv.LocalQueue, ws.Name, ns, dq.Name)
+		if len(ownerRefs) > 0 {
+			lq.SetOwnerReferences(ownerRefs)
+		}
+		if err := applyUnstructuredObj(ctx, r.Client, lq); err != nil {
+			r.setCondition(ws, condQueues, metav1.ConditionFalse, "ProjectFailed", err.Error())
+			return ws.Status.Queues, err
+		}
+		keepLQs[lq.GetName()] = true
+
+		var liveCQ unstructured.Unstructured
+		liveCQ.SetGroupVersionKind(kv.ClusterQueue)
+		var runningJobs, pendingJobs, admittedGPU int32
+		var byFlavor map[string]int32
+		stopPolicy, _, _ := unstructured.NestedString(cq.Object, "spec", "stopPolicy")
+		if getErr := r.Get(ctx, client.ObjectKey{Name: cq.GetName()}, &liveCQ); getErr == nil {
+			runningJobs, pendingJobs, admittedGPU = tenancy.ExtractClusterQueueStatus(&liveCQ)
+			byFlavor = tenancy.ExtractClusterQueueFlavorUsage(&liveCQ)
+			if sp, found, _ := unstructured.NestedString(liveCQ.Object, "spec", "stopPolicy"); found {
+				stopPolicy = sp
 			}
 		}
+
 		liveQueues = append(liveQueues, workspacev1alpha1.WorkspaceQueueStatus{
-			Name:        liveQ.Name,
-			QueueClass:  liveQ.Spec.QueueClass,
-			State:       liveQ.Status.State,
-			RunningJobs: liveQ.Status.RunningJobs,
-			PendingJobs: liveQ.Status.PendingJobs,
-			AdmittedGPU: liveQ.Status.AdmittedGPU,
+			Name:             dq.Name,
+			QueueClass:       dq.QueueClass,
+			State:            tenancy.QueueStateWithStopPolicy(false, stopPolicy, admittedGPU, pendingJobs),
+			RunningJobs:      runningJobs,
+			PendingJobs:      pendingJobs,
+			AdmittedGPU:      admittedGPU,
+			AdmittedByFlavor: byFlavor,
 		})
 	}
+
+	if err := r.pruneWorkspaceKueueQueues(ctx, &kv, ws.Name, ns, keepCQs, keepLQs); err != nil {
+		r.setCondition(ws, condQueues, metav1.ConditionFalse, "PruneFailed", err.Error())
+		return liveQueues, err
+	}
+
 	sort.Slice(liveQueues, func(i, j int) bool { return liveQueues[i].Name < liveQueues[j].Name })
-	ws.Status.ManagedQueues = liveQueues
-	r.setCondition(ws, condManagedQueues, metav1.ConditionTrue, "Applied", fmt.Sprintf("reconciled %d managed queue(s)", len(liveQueues)))
-	return nil
+	r.setCondition(ws, condQueues, metav1.ConditionTrue, "Applied", fmt.Sprintf("projected %d Kueue queue(s)", len(liveQueues)))
+	return liveQueues, nil
 }
 
-func (r *WorkspaceReconciler) pruneManagedQueues(ctx context.Context, ns string, keep map[string]*workspacev1alpha1.Queue) error {
-	var existing workspacev1alpha1.QueueList
-	if err := r.List(ctx, &existing, client.InNamespace(ns)); err != nil {
-		return fmt.Errorf("list queues in %s: %w", ns, err)
+func (r *WorkspaceReconciler) pruneWorkspaceKueueQueues(
+	ctx context.Context,
+	kv *tenancy.Versions,
+	workspace, ns string,
+	keepCQs, keepLQs map[string]bool,
+) error {
+	var lqList unstructured.UnstructuredList
+	lqList.SetGroupVersionKind(kv.LocalQueue.GroupVersion().WithKind("LocalQueueList"))
+	if err := r.List(ctx, &lqList, client.InNamespace(ns), client.MatchingLabels{wellknown.LabelWorkspace: workspace}); err != nil &&
+		!meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return fmt.Errorf("list localqueues in %s: %w", ns, err)
 	}
-	for i := range existing.Items {
-		q := &existing.Items[i]
-		if q.Annotations[capacity.ManagedQueueAnnotation] != "true" {
+	for i := range lqList.Items {
+		item := &lqList.Items[i]
+		if keepLQs[item.GetName()] {
 			continue
 		}
-		if _, ok := keep[q.Name]; ok {
+		if err := r.Delete(ctx, item); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete stale localqueue %s/%s: %w", ns, item.GetName(), err)
+		}
+	}
+
+	var cqList unstructured.UnstructuredList
+	cqList.SetGroupVersionKind(kv.ClusterQueue.GroupVersion().WithKind("ClusterQueueList"))
+	if err := r.List(ctx, &cqList, client.MatchingLabels{wellknown.LabelWorkspace: workspace}); err != nil &&
+		!meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return fmt.Errorf("list clusterqueues for %s: %w", workspace, err)
+	}
+	for i := range cqList.Items {
+		item := &cqList.Items[i]
+		if keepCQs[item.GetName()] {
 			continue
 		}
-		if err := r.Delete(ctx, q); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete stale managed queue %s/%s: %w", ns, q.Name, err)
+		if err := r.Delete(ctx, item); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete stale clusterqueue %s: %w", item.GetName(), err)
 		}
 	}
 	return nil
@@ -489,10 +546,15 @@ func (r *WorkspaceReconciler) ensureQuota(ctx context.Context, ws *workspacev1al
 	return nil
 }
 
-// finalize removes the tenant namespaces once every owned object is gone.
+// finalize removes projected ClusterQueues and the tenant namespaces once every owned object is gone.
 func (r *WorkspaceReconciler) finalize(ctx context.Context, ws *workspacev1alpha1.Workspace) error {
 	if !kubeutil.HasFinalizer(ws, wellknown.FinalizerWorkspace) {
 		return nil
+	}
+	if kv, kerr := tenancy.ResolveVersions(r.restMapper()); kerr == nil {
+		if err := r.pruneWorkspaceKueueQueues(ctx, &kv, ws.Name, wellknown.WorkspaceNamespace(ws.Name), map[string]bool{}, map[string]bool{}); err != nil {
+			return err
+		}
 	}
 	for _, ns := range []string{wellknown.BuildNamespace(ws.Name), wellknown.WorkspaceNamespace(ws.Name)} {
 		if ns == wellknown.SystemNamespace {
@@ -584,19 +646,20 @@ func (r *WorkspaceReconciler) syncDevBoxSuspension(ctx context.Context, ws *work
 func (r *WorkspaceReconciler) computeWorkspaceAllocatedGPUs(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) (map[string]int32, error) {
 	byFam := map[string]int32{}
 
-	var ondemandQ workspacev1alpha1.Queue
-	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &ondemandQ)
-	if err == nil {
-		for flavorName, count := range ondemandQ.Status.AdmittedByFlavor {
-			if count <= 0 {
+	if ws != nil {
+		for _, q := range ws.Status.Queues {
+			if q.Name != wellknown.QueueOnDemand {
 				continue
 			}
-			if fam, ok := capacity.FlavorFamilyKey(flavorName); ok {
-				byFam[fam] += count
+			for flavorName, count := range q.AdmittedByFlavor {
+				if count <= 0 {
+					continue
+				}
+				if fam, ok := capacity.FlavorFamilyKey(flavorName); ok {
+					byFam[fam] += count
+				}
 			}
 		}
-	} else if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
-		return nil, fmt.Errorf("get queue %s/%s: %w", ns, wellknown.QueueOnDemand, err)
 	}
 
 	var pods corev1.PodList

@@ -29,11 +29,10 @@ func testWholeIT() *workspacev1alpha1.InstanceType {
 	return &workspacev1alpha1.InstanceType{
 		ObjectMeta: metav1.ObjectMeta{Name: "gpu-h800-8x"},
 		Spec: workspacev1alpha1.InstanceTypeSpec{
-			CPU:            64,
-			Memory:         "512Gi",
-			GPU:            &g,
-			GPUType:        "NVIDIA-H800",
-			IsResourceSpec: true,
+			CPU:     64,
+			Memory:  "512Gi",
+			GPU:     &g,
+			GPUType: "NVIDIA-H800",
 		},
 	}
 }
@@ -60,11 +59,11 @@ func TestQuoteForAndProratedRefund(t *testing.T) {
 	}
 }
 
-func TestQuoteRejectsSlicedFlavor(t *testing.T) {
+func TestQuoteRejectsMissingGPUForGPUHour(t *testing.T) {
 	it := testWholeIT()
-	it.Spec.IsResourceSpec = false
-	if _, err := QuoteFor(it, "gpu-hour", "1.00", "CNY", 1, 1); !errors.Is(err, ErrNotWholeNode) {
-		t.Fatalf("expected ErrNotWholeNode, got %v", err)
+	it.Spec.GPU = nil
+	if _, err := QuoteFor(it, "gpu-hour", "1.00", "CNY", 1, 1); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("expected ErrInvalidRequest, got %v", err)
 	}
 }
 

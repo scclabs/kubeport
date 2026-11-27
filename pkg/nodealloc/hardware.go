@@ -204,8 +204,7 @@ func CPUSliceCounts(maxCPU int32) []int32 {
 	return out
 }
 
-// InstanceTypesForNode derives standard sliced InstanceType specs for node,
-// marking the maximum whole-node flavor with IsResourceSpec=true.
+// InstanceTypesForNode derives standard sliced InstanceType specs for node.
 func InstanceTypesForNode(node *corev1.Node) []*workspacev1alpha1.InstanceType {
 	if node == nil {
 		return nil
@@ -242,13 +241,12 @@ func InstanceTypesForNode(node *corev1.Node) []*workspacev1alpha1.InstanceType {
 					},
 				},
 				Spec: workspacev1alpha1.InstanceTypeSpec{
-					DisplayName:    display,
-					CPU:            sliceCPU,
-					Memory:         fmt.Sprintf("%dGi", sliceMem),
-					GPU:            &g,
-					GPUType:        gpuModel,
-					RDMA:           rdma,
-					IsResourceSpec: n == gpuCount,
+					DisplayName: display,
+					CPU:         sliceCPU,
+					Memory:      fmt.Sprintf("%dGi", sliceMem),
+					GPU:         &g,
+					GPUType:     gpuModel,
+					RDMA:        rdma,
 				},
 			})
 		}
@@ -267,10 +265,9 @@ func InstanceTypesForNode(node *corev1.Node) []*workspacev1alpha1.InstanceType {
 				},
 			},
 			Spec: workspacev1alpha1.InstanceTypeSpec{
-				DisplayName:    fmt.Sprintf("CPU %dC / %dGi", c, sliceMem),
-				CPU:            c,
-				Memory:         fmt.Sprintf("%dGi", sliceMem),
-				IsResourceSpec: c == cpuSlices[len(cpuSlices)-1],
+				DisplayName: fmt.Sprintf("CPU %dC / %dGi", c, sliceMem),
+				CPU:         c,
+				Memory:      fmt.Sprintf("%dGi", sliceMem),
 			},
 		})
 	}

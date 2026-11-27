@@ -67,8 +67,6 @@ operator:
 
 # Unified Kueue logical quota & N+1 hot-spare scheduling defaults.
 scheduling:
-  defaultCohort: root-gpu-pool
-  createDefaultCohort: true
   hotSpareNodes: 1
 
 # Volume file transfer: `kpctl storage ls` and `kpctl storage cp`.

@@ -228,13 +228,10 @@ func poolBlocksAutoAllocate(pool *workspacev1alpha1.ResourcePool) bool {
 	if pool == nil {
 		return false
 	}
-	if pool.Spec.Availability != nil && pool.Spec.Availability.AllowAutoAllocate != nil {
-		return !*pool.Spec.Availability.AllowAutoAllocate
-	}
 	if pool.Spec.Availability != nil && pool.Spec.Availability.Kind == workspacev1alpha1.ResourcePoolAvailabilityTidal {
 		return true
 	}
-	return pool.Spec.BillingMode == wellknown.BillingSpot
+	return pool.Spec.Provisioning == wellknown.ProvisioningTidal || pool.Spec.Provisioning == wellknown.ProvisioningIaaSSpot
 }
 
 // NodeHasTaintKey reports whether node currently carries a taint with key.

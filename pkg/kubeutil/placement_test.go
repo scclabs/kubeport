@@ -49,19 +49,14 @@ func TestPlacementForMergesPoolAndInstanceType(t *testing.T) {
 func TestValidatePoolAccess(t *testing.T) {
 	ws := &workspacev1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
-		Spec:       workspacev1alpha1.WorkspaceSpec{ResourcePools: []string{"shared-a"}},
+		Spec:       workspacev1alpha1.WorkspaceSpec{ResourcePools: []string{"shared-a", "devbox-shared"}},
 	}
-	dedicatedPool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "dedicated-acme"},
+	sharedDevBoxPool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "devbox-shared"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			Mode:                  workspacev1alpha1.ResourcePoolModeSharedDevBox,
-			NodeSelector:          map[string]string{wellknown.LabelNodePool: "dedicated-acme"},
-			ReservedForWorkspaces: []string{"acme"},
+			Provisioning: wellknown.ProvisioningSharedDevBox,
+			NodeSelector: map[string]string{wellknown.LabelNodePool: "devbox-shared"},
 		},
-	}
-	otherDedicatedPool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "pool-b"},
-		Spec:       workspacev1alpha1.ResourcePoolSpec{ReservedForWorkspaces: []string{"other"}},
 	}
 	sharedAllowed := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "shared-a"},
@@ -71,21 +66,17 @@ func TestValidatePoolAccess(t *testing.T) {
 	}
 	spotPool := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "cloud-spot"},
-		Spec:       workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingSpot},
+		Spec:       workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningIaaSSpot},
 	}
 
-	// Dedicated pool authorizes listed workspaces even without listing it in Workspace.spec.resourcePools.
-	if err := ValidatePoolAccess(ws, dedicatedPool, wellknown.WorkloadDevBox); err != nil {
-		t.Fatalf("devbox on dedicated pool should pass via ReservedForWorkspaces: %v", err)
+	if err := ValidatePoolAccess(ws, sharedDevBoxPool, wellknown.WorkloadDevBox); err != nil {
+		t.Fatalf("devbox on shared-devbox pool should pass: %v", err)
 	}
-	if err := ValidatePoolAccess(ws, dedicatedPool, ""); err != nil {
-		t.Fatalf("queue access on dedicated SharedDevBox pool should pass when workloadKind is empty: %v", err)
+	if err := ValidatePoolAccess(ws, sharedDevBoxPool, ""); err != nil {
+		t.Fatalf("empty workloadKind on allowlisted pool should pass: %v", err)
 	}
-	if err := ValidatePoolAccess(ws, dedicatedPool, wellknown.WorkloadTrain); err == nil {
-		t.Fatal("train on SharedDevBox pool must be rejected")
-	}
-	if err := ValidatePoolAccess(ws, otherDedicatedPool, wellknown.WorkloadDevBox); err == nil {
-		t.Fatal("unauthorized dedicated workspace pool must be rejected")
+	if err := ValidatePoolAccess(ws, sharedDevBoxPool, wellknown.WorkloadTrain); err == nil {
+		t.Fatal("train on shared-devbox pool must be rejected")
 	}
 	if err := ValidatePoolAccess(ws, sharedAllowed, wellknown.WorkloadTrain); err != nil {
 		t.Fatalf("allowlisted shared pool should pass: %v", err)
@@ -101,20 +92,20 @@ func TestValidatePoolAccess(t *testing.T) {
 		t.Fatal("train workload without workspace must be rejected")
 	}
 	if err := ValidatePoolAccess(openWS, spotPool, wellknown.WorkloadInfer); err == nil {
-		t.Fatal("infer workload on spot-billed node pool must be rejected")
+		t.Fatal("infer workload on iaas-spot pool must be rejected")
 	}
 	if err := ValidatePoolAccessWithOptions(openWS, spotPool, wellknown.WorkloadInfer, true); err != nil {
-		t.Fatalf("infer workload with allowPreemptible=true on spot pool should be allowed: %v", err)
+		t.Fatalf("infer workload with allowPreemptible=true on iaas-spot pool should be allowed: %v", err)
 	}
 	if err := ValidatePoolAccess(openWS, spotPool, wellknown.WorkloadTrain); err != nil {
-		t.Fatalf("train workload on spot-billed node pool should be allowed: %v", err)
+		t.Fatalf("train workload on iaas-spot pool should be allowed: %v", err)
 	}
 
 	tidalPool := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800-rdma"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
 			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-h800-rdma"},
-			BillingMode:  wellknown.BillingElastic,
+			Provisioning: wellknown.ProvisioningTidal,
 			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
 			},
@@ -150,44 +141,7 @@ func TestValidatePoolAccess(t *testing.T) {
 	}
 }
 
-func TestEffectivePoolSpecAddsDedicatedTaintAndToleration(t *testing.T) {
-	pool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws-pro-h800"},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			NodeSelector:          map[string]string{wellknown.LabelNodePool: "ws-pro-h800"},
-			ReservedForWorkspaces: []string{"ws-pro"},
-		},
-	}
-	eff := EffectivePoolSpec(pool)
-	if len(eff.Taints) != 1 {
-		t.Fatalf("expected 1 dedicated taint, got %+v", eff.Taints)
-	}
-	if eff.Taints[0].Key != wellknown.TaintDedicatedPool || eff.Taints[0].Value != "ws-pro-h800" || eff.Taints[0].Effect != "NoSchedule" {
-		t.Fatalf("unexpected dedicated taint: %+v", eff.Taints[0])
-	}
-	if len(pool.Spec.Taints) != 0 {
-		t.Fatal("EffectivePoolSpec must not mutate original pool spec")
-	}
-	_, tols := PlacementFor(eff, nil)
-	if len(tols) != 1 || tols[0].Key != wellknown.TaintDedicatedPool || tols[0].Value != "ws-pro-h800" || tols[0].Effect != corev1.TaintEffectNoSchedule {
-		t.Fatalf("expected dedicated toleration from PlacementFor, got %+v", tols)
-	}
-
-	autoPool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "auto-pro-h800"},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			AutoAllocate:          &workspacev1alpha1.ResourcePoolAutoAllocate{InstanceType: "gpu-h800-8x", NodeCount: 2},
-			ReservedForWorkspaces: []string{"ws-pro"},
-		},
-	}
-	autoEff := EffectivePoolSpec(autoPool)
-	if autoEff.NodeSelector[wellknown.LabelNodePool] != "auto-pro-h800" {
-		t.Fatalf("expected synthesized nodeSelector on AutoAllocate pool, got %+v", autoEff.NodeSelector)
-	}
-	if len(autoEff.Taints) != 1 || autoEff.Taints[0].Key != wellknown.TaintDedicatedPool {
-		t.Fatalf("expected dedicated taint on AutoAllocate pool, got %+v", autoEff.Taints)
-	}
-
+func TestEffectivePoolSpecAddsTidalTaintAndToleration(t *testing.T) {
 	tidalPool := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800-rdma"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
@@ -201,6 +155,9 @@ func TestEffectivePoolSpecAddsDedicatedTaintAndToleration(t *testing.T) {
 	if len(tidalEff.Taints) != 1 || tidalEff.Taints[0].Key != wellknown.TaintTidalPool || tidalEff.Taints[0].Value != "tidal-h800-rdma" {
 		t.Fatalf("expected tidal taint on Tidal pool, got %+v", tidalEff.Taints)
 	}
+	if len(tidalPool.Spec.Taints) != 0 {
+		t.Fatal("EffectivePoolSpec must not mutate original pool spec")
+	}
 	_, tidalTols := PlacementFor(tidalEff, nil)
 	if len(tidalTols) != 1 || tidalTols[0].Key != wellknown.TaintTidalPool || tidalTols[0].Value != "tidal-h800-rdma" {
 		t.Fatalf("expected tidal toleration from PlacementFor, got %+v", tidalTols)
@@ -209,13 +166,13 @@ func TestEffectivePoolSpecAddsDedicatedTaintAndToleration(t *testing.T) {
 
 func TestApplyWorkloadQoSOrthogonalWithTidalPool(t *testing.T) {
 	residentPool := &workspacev1alpha1.ResourcePoolSpec{
-		BillingMode: wellknown.BillingElastic,
+		Provisioning: wellknown.ProvisioningOnDemand,
 		Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 			Kind: workspacev1alpha1.ResourcePoolAvailabilityAlwaysOn,
 		},
 	}
 	tidalPool := &workspacev1alpha1.ResourcePoolSpec{
-		BillingMode: wellknown.BillingElastic,
+		Provisioning: wellknown.ProvisioningTidal,
 		Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 			Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
 		},
@@ -251,26 +208,33 @@ func TestApplyWorkloadQoSOrthogonalWithTidalPool(t *testing.T) {
 }
 
 func TestApplyWorkloadQoS(t *testing.T) {
-	elasticPool := &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingElastic}
-	subPool := &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingSubscription}
+	ondemandPool := &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningOnDemand}
+	spotPool := &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningIaaSSpot}
 
-	// Regular workload inherits pool billingMode and leaves PriorityClassName empty when unspecified.
+	// On-demand workload inherits elastic billing mode and leaves PriorityClassName empty when unspecified.
 	p1 := &corev1.Pod{}
-	ApplyWorkloadQoS(p1, subPool, "", false)
-	if p1.Labels[wellknown.LabelBillingMode] != wellknown.BillingSubscription || p1.Spec.PriorityClassName != "" {
-		t.Fatalf("regular pod QoS = labels:%v priority:%q", p1.Labels, p1.Spec.PriorityClassName)
+	ApplyWorkloadQoS(p1, ondemandPool, "", false)
+	if p1.Labels[wellknown.LabelBillingMode] != wellknown.BillingElastic || p1.Spec.PriorityClassName != "" {
+		t.Fatalf("ondemand pod QoS = labels:%v priority:%q", p1.Labels, p1.Spec.PriorityClassName)
+	}
+
+	// IaaS-spot pool assigns spot billing mode and kp-spot-opportunistic priority.
+	p1s := &corev1.Pod{}
+	ApplyWorkloadQoS(p1s, spotPool, "", false)
+	if p1s.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot || p1s.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+		t.Fatalf("iaas-spot pod QoS = labels:%v priority:%q", p1s.Labels, p1s.Spec.PriorityClassName)
 	}
 
 	// Preemptible workload overrides billing-mode to spot and assigns kp-spot-opportunistic.
 	p2 := &corev1.Pod{}
-	ApplyWorkloadQoS(p2, elasticPool, "", true)
+	ApplyWorkloadQoS(p2, ondemandPool, "", true)
 	if p2.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot || p2.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
 		t.Fatalf("spot pod QoS = labels:%v priority:%q", p2.Labels, p2.Spec.PriorityClassName)
 	}
 
 	// Explicit priority overrides default spot class while preserving spot billing.
 	p3 := &corev1.Pod{}
-	ApplyWorkloadQoS(p3, elasticPool, "custom-prio", true)
+	ApplyWorkloadQoS(p3, ondemandPool, "custom-prio", true)
 	if p3.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot || p3.Spec.PriorityClassName != "custom-prio" {
 		t.Fatalf("explicit priority pod QoS = labels:%v priority:%q", p3.Labels, p3.Spec.PriorityClassName)
 	}
@@ -400,6 +364,20 @@ func TestResolveDefaultQueueAndValidateQueueAdmission(t *testing.T) {
 	}
 	if err := ValidateQueueAdmission(wellknown.WorkloadTrain, wellknown.QueueSpot, false); err != nil {
 		t.Fatalf("train should be allowed on spot queue: %v", err)
+	}
+
+	openWS := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "open-ws"}}
+	if got := ResolveWorkspaceQueue(openWS, "custom", true, true); got != "custom" {
+		t.Fatalf("explicit queue must win, got %q", got)
+	}
+	if got := ResolveWorkspaceQueue(openWS, "", false, true); got != wellknown.QueueOnDemand {
+		t.Fatalf("omitted pool non-preemptible must resolve to ondemand, got %q", got)
+	}
+	if got := ResolveWorkspaceQueue(openWS, "", true, true); got != wellknown.QueueSpot {
+		t.Fatalf("omitted pool preemptible must resolve to spot, got %q", got)
+	}
+	if got := ResolveWorkspaceQueue(openWS, "", false, false); got != "" {
+		t.Fatalf("explicit pool without queue should resolve empty, got %q", got)
 	}
 }
 

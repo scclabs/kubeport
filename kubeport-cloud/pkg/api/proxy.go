@@ -44,7 +44,6 @@ var clusterScopedCollectionPaths = map[string]struct{}{
 	"clusterimages":   {},
 	"sharedvolumes":   {},
 	"publicdata":      {},
-	"queues":          {},
 	"usagepolicies":   {},
 }
 
@@ -60,7 +59,6 @@ var adminOnlyManifestKinds = map[string]struct{}{
 	"PublicData":    {},
 	"UsagePolicy":   {},
 	"ClusterQueue":  {},
-	"Queue":         {},
 }
 
 var publicReadPaths = map[string]struct{}{
@@ -179,13 +177,6 @@ func authorizeProxyRequest(p *auth.Principal, req *http.Request) *APIError {
 				Status:  http.StatusForbidden,
 				Code:    "PERMISSION_DENIED",
 				Message: "only platform administrators can modify workspaces",
-			}
-		}
-		if isWorkspaceQueueSubresource(req.URL.Path) && !readOnly {
-			return &APIError{
-				Status:  http.StatusForbidden,
-				Code:    "PERMISSION_DENIED",
-				Message: "only platform administrators can modify workspace queues",
 			}
 		}
 		return nil
@@ -400,7 +391,7 @@ func authorizeApplyProxyBody(p *auth.Principal, req *http.Request, reqWS string)
 
 func interceptableTenantPath(reqPath string) (collection string, isSingleItem bool) {
 	clean := strings.TrimSuffix(reqPath, "/")
-	for _, base := range []string{"/v1/workspaces", "/v1/resourcepools", "/v1/sharedvolumes", "/v1/httpgateways", "/v1/sshgateways"} {
+	for _, base := range []string{"/v1/workspaces", "/v1/sharedvolumes", "/v1/httpgateways", "/v1/sshgateways"} {
 		if clean == base {
 			return base, false
 		}
@@ -493,8 +484,6 @@ func itemVisibleToPrincipal(p *auth.Principal, collectionPath string, item map[s
 		return true
 	}
 	switch collectionPath {
-	case "/v1/resourcepools":
-		return anyAllowedWorkspace(p, stringSliceField(spec, "reservedForWorkspaces"))
 	case "/v1/sharedvolumes":
 		return anyAllowedWorkspace(p, stringSliceField(spec, "allowedWorkspaces"))
 	case "/v1/httpgateways", "/v1/sshgateways":
@@ -553,20 +542,6 @@ func isWorkspaceSubresource(p string) bool {
 	}
 	rest := strings.TrimPrefix(p, prefix)
 	return strings.Contains(rest, "/")
-}
-
-func isWorkspaceQueueSubresource(p string) bool {
-	const prefix = "/v1/workspaces/"
-	if !strings.HasPrefix(p, prefix) {
-		return false
-	}
-	rest := strings.TrimPrefix(p, prefix)
-	idx := strings.IndexByte(rest, '/')
-	if idx < 0 {
-		return false
-	}
-	sub := strings.TrimPrefix(rest[idx:], "/")
-	return sub == "queues" || strings.HasPrefix(sub, "queues/") || strings.HasPrefix(sub, "queues:")
 }
 
 func isClusterScopedCollectionPath(p string) bool {

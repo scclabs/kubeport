@@ -133,60 +133,89 @@ func TestResourcePoolAllocatableAndSchedulableGPU(t *testing.T) {
 	}
 }
 
-func TestQueueRejectsCrossTenantWorkspace(t *testing.T) {
-	s := workspaceTestScheme(t)
-	q := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "q1", Namespace: "acme"},
-		Spec:       workspacev1alpha1.QueueSpec{Workspace: "other"},
-	}
-	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(q).WithObjects(q).Build()
-	r := &QueueReconciler{Client: c}
-
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	var got workspacev1alpha1.Queue
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(q), &got); err != nil {
-		t.Fatalf("Get queue: %v", err)
-	}
-	if got.Status.State != "Invalid" {
-		t.Fatalf("State = %q, want Invalid", got.Status.State)
-	}
-}
-
-func TestQueueFinalizerLifecycle(t *testing.T) {
+func TestWorkspaceFinalizerCleansProjectedQueuesAndStatusSync(t *testing.T) {
 	s := workspaceTestScheme(t)
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ResourceFlavor"}, meta.RESTScopeRoot)
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
+	v := tenancy.VersionsFor("v1beta2")
+	mapper.Add(v.ResourceFlavor, meta.RESTScopeRoot)
+	mapper.Add(v.ClusterQueue, meta.RESTScopeRoot)
+	mapper.Add(v.LocalQueue, meta.RESTScopeNamespace)
 
-	q := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "q1", Namespace: "acme"},
-		Spec:       workspacev1alpha1.QueueSpec{Workspace: "acme", ResourcePool: "h100"},
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme", UID: types.UID("ws-acme")},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "ACME",
+			ComputeQuotas: []workspacev1alpha1.WorkspaceComputeQuota{
+				{GPUModel: "h100", GuaranteedGPUs: 8},
+			},
+		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(q).WithObjects(q).Build()
-	r := &QueueReconciler{Client: c, RESTMapper: mapper}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(ws).WithObjects(ws).Build()
+	r := &WorkspaceReconciler{Client: c, RESTMapper: mapper}
 
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)}); err != nil {
 		t.Fatalf("Reconcile create: %v", err)
 	}
-	var got workspacev1alpha1.Queue
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(q), &got); err != nil {
+	var gotWS workspacev1alpha1.Workspace
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(ws), &gotWS); err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if !kubeutil.HasFinalizer(&got, finalizerQueue) {
-		t.Fatalf("expected finalizer %q on queue, got %v", finalizerQueue, got.Finalizers)
+	if !kubeutil.HasFinalizer(&gotWS, wellknown.FinalizerWorkspace) {
+		t.Fatalf("expected finalizer %q on workspace, got %v", wellknown.FinalizerWorkspace, gotWS.Finalizers)
 	}
 
-	if err := c.Delete(context.Background(), &got); err != nil {
+	// Simulate Kueue updating acme-ondemand ClusterQueue status and verify Workspace syncs it.
+	var cq unstructured.Unstructured
+	cq.SetGroupVersionKind(v.ClusterQueue)
+	if err := c.Get(t.Context(), client.ObjectKey{Name: "acme-ondemand"}, &cq); err != nil {
+		t.Fatalf("get ClusterQueue: %v", err)
+	}
+	cq.Object["status"] = map[string]any{
+		"admittedWorkloads": int64(2),
+		"pendingWorkloads":  int64(1),
+		"flavorsUsage": []any{map[string]any{
+			"name": "h100-ondemand",
+			"resources": []any{map[string]any{
+				"name":  kubeutil.ResourceNVIDIA,
+				"total": "8",
+			}},
+		}},
+	}
+	if err := c.Update(t.Context(), &cq); err != nil {
+		t.Fatalf("update ClusterQueue status: %v", err)
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)}); err != nil {
+		t.Fatalf("Reconcile sync: %v", err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ws), &gotWS); err != nil {
+		t.Fatal(err)
+	}
+	var odStatus *workspacev1alpha1.WorkspaceQueueStatus
+	for i := range gotWS.Status.Queues {
+		if gotWS.Status.Queues[i].Name == wellknown.QueueOnDemand {
+			odStatus = &gotWS.Status.Queues[i]
+		}
+	}
+	if odStatus == nil || odStatus.RunningJobs != 2 || odStatus.PendingJobs != 1 || odStatus.AdmittedGPU != 8 || odStatus.AdmittedByFlavor["h100-ondemand"] != 8 || odStatus.State != "Closed" {
+		t.Fatalf("ondemand queue status = %+v, want RunningJobs=2 PendingJobs=1 AdmittedGPU=8 State=Closed", odStatus)
+	}
+	if gotWS.Status.AllocatedGPUs["h100"] != 8 {
+		t.Fatalf("AllocatedGPUs = %+v, want map[h100:8]", gotWS.Status.AllocatedGPUs)
+	}
+
+	if err := c.Delete(context.Background(), &gotWS); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)}); err != nil {
 		t.Fatalf("Reconcile cleanup: %v", err)
 	}
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(q), &got); err == nil {
-		t.Fatalf("expected queue to be deleted after finalizer cleanup, finalizers=%v", got.Finalizers)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(ws), &gotWS); err == nil {
+		t.Fatalf("expected workspace to be deleted after finalizer cleanup, finalizers=%v", gotWS.Finalizers)
+	}
+	var staleCQ unstructured.Unstructured
+	staleCQ.SetGroupVersionKind(v.ClusterQueue)
+	if err := c.Get(t.Context(), client.ObjectKey{Name: "acme-ondemand"}, &staleCQ); err == nil {
+		t.Fatalf("expected ClusterQueue acme-ondemand to be deleted by workspace finalizer")
 	}
 }
 
@@ -203,38 +232,19 @@ func TestWorkspaceForSSHKeyMapsToWorkspace(t *testing.T) {
 	}
 }
 
-func TestDedicatedPoolRequiresNodeSelectorAndSyncsTaintsWithFinalizer(t *testing.T) {
+func TestResourcePoolSyncsManagedTaintsWithFinalizer(t *testing.T) {
 	s := workspaceTestScheme(t)
 
-	// 1. Dedicated pool with empty nodeSelector is rejected as Invalid.
-	badPool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "bad-dedicated"},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			DisplayName:           "Bad Dedicated",
-			ReservedForWorkspaces: []string{"ws-pro"},
-		},
-	}
-	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(badPool).WithObjects(badPool).Build()
-	r := &ResourcePoolReconciler{Client: c}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: badPool.Name}}); err != nil {
-		t.Fatalf("Reconcile bad pool: %v", err)
-	}
-	var gotBad workspacev1alpha1.ResourcePool
-	if err := c.Get(t.Context(), types.NamespacedName{Name: badPool.Name}, &gotBad); err != nil {
-		t.Fatal(err)
-	}
-	if gotBad.Status.Phase != "Invalid" {
-		t.Fatalf("Phase = %q, want Invalid", gotBad.Status.Phase)
-	}
-
-	// 2. Dedicated pool with nodeSelector applies dedicated taint, strips auto-pool label,
-	// preserves existing nvidia.com/gpu taint, and cleans up on node removal and deletion.
+	// Explicit pool taints are synced to matching nodes, strips auto-pool label,
+	// preserves existing nvidia.com/gpu taint, and cleans up on deletion.
 	pool := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "ws-pro-h800"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			DisplayName:           "Pro H800",
-			NodeSelector:          map[string]string{wellknown.LabelNodePool: "ws-pro-h800"},
-			ReservedForWorkspaces: []string{"ws-pro"},
+			DisplayName:  "Pro H800",
+			NodeSelector: map[string]string{wellknown.LabelNodePool: "ws-pro-h800"},
+			Taints: []workspacev1alpha1.ResourcePoolTaint{
+				{Key: wellknown.TaintDedicatedPool, Value: "ws-pro-h800", Effect: string(corev1.TaintEffectNoSchedule)},
+			},
 		},
 	}
 	node1 := &corev1.Node{
@@ -267,7 +277,7 @@ func TestDedicatedPoolRequiresNodeSelectorAndSyncsTaintsWithFinalizer(t *testing
 		Build()
 	r2 := &ResourcePoolReconciler{Client: c2}
 	if _, err := r2.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: pool.Name}}); err != nil {
-		t.Fatalf("Reconcile dedicated pool: %v", err)
+		t.Fatalf("Reconcile pool: %v", err)
 	}
 
 	var gotNode corev1.Node
@@ -318,105 +328,8 @@ func TestDedicatedPoolRequiresNodeSelectorAndSyncsTaintsWithFinalizer(t *testing
 	}
 }
 
-func TestQueueRejectsUnauthorizedDedicatedPool(t *testing.T) {
+func TestSSHKeyDefaultsAndValidation(t *testing.T) {
 	s := workspaceTestScheme(t)
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ResourceFlavor"}, meta.RESTScopeRoot)
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ClusterQueue"}, meta.RESTScopeRoot)
-	mapper.Add(schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "LocalQueue"}, meta.RESTScopeNamespace)
-
-	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
-	pool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "vip-h800"},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			NodeSelector:          map[string]string{wellknown.LabelNodePool: "vip-h800"},
-			ReservedForWorkspaces: []string{"other-ws"},
-		},
-	}
-	q := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "q-vip", Namespace: "acme"},
-		Spec:       workspacev1alpha1.QueueSpec{Workspace: "acme", ResourcePool: "vip-h800", NominalQuota: 4},
-	}
-	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(q).WithObjects(ws, pool, q).Build()
-	r := &QueueReconciler{Client: c, RESTMapper: mapper}
-
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	var got workspacev1alpha1.Queue
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(q), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.State != "Invalid" {
-		t.Fatalf("Queue status.state = %q, want Invalid", got.Status.State)
-	}
-}
-
-func TestQueueMaterializesResourceFlavorAndSyncsStatusAndSSHKeyDefaults(t *testing.T) {
-	s := workspaceTestScheme(t)
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
-	mapper.Add(tenancy.VersionsFor("v1beta2").ResourceFlavor, meta.RESTScopeRoot)
-	mapper.Add(tenancy.VersionsFor("v1beta2").ClusterQueue, meta.RESTScopeRoot)
-	mapper.Add(tenancy.VersionsFor("v1beta2").LocalQueue, meta.RESTScopeNamespace)
-
-	pool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "h100"},
-		Spec:       workspacev1alpha1.ResourcePoolSpec{NodeSelector: map[string]string{"pool": "h100"}},
-	}
-	q := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "q-train", Namespace: "acme"},
-		Spec:       workspacev1alpha1.QueueSpec{Workspace: "acme", ResourcePool: "h100", NominalQuota: 8},
-	}
-	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(q).WithObjects(pool, q).Build()
-	qr := &QueueReconciler{Client: c, RESTMapper: mapper}
-
-	if _, err := qr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
-		t.Fatalf("Queue Reconcile 1: %v", err)
-	}
-	var rf unstructured.Unstructured
-	rf.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ResourceFlavor)
-	if err := c.Get(t.Context(), client.ObjectKey{Name: "h100"}, &rf); err != nil {
-		t.Fatalf("expected ResourceFlavor h100: %v", err)
-	}
-	rfRV := rf.GetResourceVersion()
-
-	// Populate ClusterQueue status and re-reconcile: ResourceFlavor should not be updated,
-	// while Queue.Status reflects RunningJobs / PendingJobs / AdmittedGPU / State.
-	var cq unstructured.Unstructured
-	cq.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ClusterQueue)
-	if err := c.Get(t.Context(), client.ObjectKey{Name: "acme-q-train"}, &cq); err != nil {
-		t.Fatalf("get ClusterQueue: %v", err)
-	}
-	cq.Object["status"] = map[string]any{
-		"admittedWorkloads": int64(2),
-		"pendingWorkloads":  int64(1),
-		"flavorsUsage": []any{map[string]any{
-			"name": "h100",
-			"resources": []any{map[string]any{
-				"name":  kubeutil.ResourceNVIDIA,
-				"total": "8",
-			}},
-		}},
-	}
-	if err := c.Update(t.Context(), &cq); err != nil {
-		t.Fatalf("update ClusterQueue status: %v", err)
-	}
-	if _, err := qr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(q)}); err != nil {
-		t.Fatalf("Queue Reconcile 2: %v", err)
-	}
-	if err := c.Get(t.Context(), client.ObjectKey{Name: "h100"}, &rf); err != nil {
-		t.Fatal(err)
-	}
-	if rf.GetResourceVersion() != rfRV {
-		t.Fatalf("expected no-op ResourceFlavor update to be skipped (RV %s -> %s)", rfRV, rf.GetResourceVersion())
-	}
-	var gotQ workspacev1alpha1.Queue
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(q), &gotQ); err != nil {
-		t.Fatal(err)
-	}
-	if gotQ.Status.RunningJobs != 2 || gotQ.Status.PendingJobs != 1 || gotQ.Status.AdmittedGPU != 8 || gotQ.Status.State != "Closed" {
-		t.Fatalf("Queue status = %+v, want RunningJobs=2 PendingJobs=1 AdmittedGPU=8 State=Closed", gotQ.Status)
-	}
 
 	// Verify SSHKey InvalidSpec short-circuit and spec default persistence before status patch.
 	emptyOwner := &workspacev1alpha1.SSHKey{
@@ -450,32 +363,23 @@ func TestQueueMaterializesResourceFlavorAndSyncsStatusAndSSHKeyDefaults(t *testi
 	}
 }
 
-func TestAutoAllocateResourcePoolClaimsIdleNodesAndSlices(t *testing.T) {
+func TestResourcePoolHotSpareGPUAccounting(t *testing.T) {
 	s := workspaceTestScheme(t)
-	g8 := int32(8)
-	ws := &workspacev1alpha1.Workspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "ws-pro"},
-		Spec:       workspacev1alpha1.WorkspaceSpec{DisplayName: "Pro"},
-	}
-	wholeIT := &workspacev1alpha1.InstanceType{
-		ObjectMeta: metav1.ObjectMeta{Name: "gpu-h800-8x"},
-		Spec: workspacev1alpha1.InstanceTypeSpec{
-			DisplayName:    "8x H800",
-			CPU:            32,
-			Memory:         "256Gi",
-			GPU:            &g8,
-			GPUType:        "NVIDIA-H800",
-			IsResourceSpec: true,
+	hotSpare := int32(1)
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "od-h800"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:   "OnDemand H800",
+			Provisioning:  wellknown.ProvisioningOnDemand,
+			HotSpareNodes: &hotSpare,
+			NodeSelector:  map[string]string{wellknown.LabelAutoPool: "elastic-h800"},
 		},
 	}
 	mkNode := func(name string) *corev1.Node {
 		return &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: name,
-				Labels: map[string]string{
-					"nvidia.com/gpu.product": "NVIDIA-H800",
-					wellknown.LabelAutoPool:  "elastic-h800",
-				},
+				Name:   name,
+				Labels: map[string]string{"nvidia.com/gpu.product": "NVIDIA-H800", wellknown.LabelAutoPool: "elastic-h800"},
 			},
 			Status: corev1.NodeStatus{
 				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
@@ -487,30 +391,6 @@ func TestAutoAllocateResourcePoolClaimsIdleNodesAndSlices(t *testing.T) {
 			},
 		}
 	}
-	busyNode := mkNode("node-busy")
-	idleNode1 := mkNode("node-idle-1")
-	idleNode2 := mkNode("node-idle-2")
-	activePod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "running-devbox",
-			Namespace: "ws-other",
-			Labels:    map[string]string{wellknown.LabelWorkloadKind: wellknown.WorkloadDevBox},
-		},
-		Spec:   corev1.PodSpec{NodeName: "node-busy"},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
-	}
-	pool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "ded-h800"},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			DisplayName:           "Dedicated H800",
-			ReservedForWorkspaces: []string{"ws-pro"},
-			AutoAllocate: &workspacev1alpha1.ResourcePoolAutoAllocate{
-				InstanceType: "gpu-h800-8x",
-				NodeCount:    2,
-			},
-		},
-	}
-
 	c := fake.NewClientBuilder().
 		WithScheme(s).
 		WithStatusSubresource(pool, &storagev1.VolumeAttachment{}).
@@ -521,76 +401,18 @@ func TestAutoAllocateResourcePoolClaimsIdleNodesAndSlices(t *testing.T) {
 			}
 			return []string{p.Spec.NodeName}
 		}).
-		WithObjects(ws, wholeIT, busyNode, idleNode1, idleNode2, activePod, pool).
+		WithObjects(pool, mkNode("n1"), mkNode("n2")).
 		Build()
 	r := &ResourcePoolReconciler{Client: c}
-
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: pool.Name}}); err != nil {
-		t.Fatalf("reconcile AutoAllocate pool: %v", err)
+		t.Fatalf("reconcile pool: %v", err)
 	}
-
-	// P0-1: Workspace.Spec.ResourcePools must NOT be touched.
-	var gotWS workspacev1alpha1.Workspace
-	if err := c.Get(t.Context(), types.NamespacedName{Name: "ws-pro"}, &gotWS); err != nil {
-		t.Fatal(err)
-	}
-	if len(gotWS.Spec.ResourcePools) != 0 {
-		t.Fatalf("AutoAllocate mutated Workspace.Spec.ResourcePools: %v", gotWS.Spec.ResourcePools)
-	}
-
 	var gotPool workspacev1alpha1.ResourcePool
 	if err := c.Get(t.Context(), types.NamespacedName{Name: pool.Name}, &gotPool); err != nil {
 		t.Fatal(err)
 	}
-	if gotPool.Status.Phase != wellknown.PhaseRunning || len(gotPool.Status.AllocatedNodes) != 2 {
-		t.Fatalf("pool status = %+v, want Running with 2 AllocatedNodes", gotPool.Status)
-	}
-	for _, n := range gotPool.Status.AllocatedNodes {
-		if n == "node-busy" {
-			t.Fatalf("AutoAllocate selected busy node %q", n)
-		}
-	}
-
-	// P0-3: Sliced InstanceTypes (1x..8x) must be synthesized and attached to pool.Spec.InstanceTypes.
-	for _, wantIT := range []string{"gpu-h800-1x", "gpu-h800-2x", "gpu-h800-4x", "gpu-h800-8x"} {
-		found := false
-		for _, gotIT := range gotPool.Spec.InstanceTypes {
-			if gotIT == wantIT {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("expected sliced flavor %q in pool.Spec.InstanceTypes, got %v", wantIT, gotPool.Spec.InstanceTypes)
-		}
-	}
-
-	// Dedicated taint and LabelNodePool applied to idle-1; LabelAutoPool stripped.
-	var n1 corev1.Node
-	if err := c.Get(t.Context(), types.NamespacedName{Name: "node-idle-1"}, &n1); err != nil {
-		t.Fatal(err)
-	}
-	if n1.Labels[wellknown.LabelNodePool] != pool.Name || n1.Labels[wellknown.LabelAutoPool] != "" {
-		t.Fatalf("unexpected labels on claimed node: %v", n1.Labels)
-	}
-	if len(n1.Spec.Taints) != 1 || n1.Spec.Taints[0].Key != wellknown.TaintDedicatedPool {
-		t.Fatalf("expected dedicated taint on claimed node, got %+v", n1.Spec.Taints)
-	}
-
-	// Shrink to 1 node and verify node-idle-2 has both taint and LabelNodePool stripped cleanly.
-	gotPool.Spec.AutoAllocate.NodeCount = 1
-	if err := c.Update(t.Context(), &gotPool); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: pool.Name}}); err != nil {
-		t.Fatalf("reconcile shrink pool: %v", err)
-	}
-	var n2 corev1.Node
-	if err := c.Get(t.Context(), types.NamespacedName{Name: "node-idle-2"}, &n2); err != nil {
-		t.Fatal(err)
-	}
-	if n2.Labels[wellknown.LabelNodePool] != "" || len(n2.Spec.Taints) != 0 {
-		t.Fatalf("released node still has pool label or taint: labels=%v taints=%+v", n2.Labels, n2.Spec.Taints)
+	if gotPool.Status.Phase != wellknown.PhaseRunning || gotPool.Status.TotalGPU != 16 || gotPool.Status.HotSpareGPU != 8 {
+		t.Fatalf("pool status = %+v, want Running TotalGPU=16 HotSpareGPU=8", gotPool.Status)
 	}
 }
 
@@ -657,7 +479,7 @@ func TestTidalResourcePoolDailyLifecycleWarmingAndVolumeAttachment(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// 1. Validation: missing nodeSelector or disallowed autoAllocate are rejected as Invalid.
+	// 1. Validation: missing nodeSelector is rejected as Invalid.
 	badNoSel := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "tidal-bad-sel"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
@@ -667,38 +489,19 @@ func TestTidalResourcePoolDailyLifecycleWarmingAndVolumeAttachment(t *testing.T)
 			},
 		},
 	}
-	badAutoAlloc := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "tidal-bad-alloc"},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			DisplayName:  "Bad AutoAlloc Tidal",
-			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-bad-alloc"},
-			AutoAllocate: &workspacev1alpha1.ResourcePoolAutoAllocate{InstanceType: "gpu-h800-8x", NodeCount: 1},
-			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
-				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
-			},
-		},
-	}
-	cVal := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(badNoSel, badAutoAlloc).WithObjects(badNoSel, badAutoAlloc).Build()
+	cVal := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(badNoSel).WithObjects(badNoSel).Build()
 	rVal := &ResourcePoolReconciler{Client: cVal}
-	for _, tc := range []struct {
-		name   string
-		reason string
-	}{
-		{badNoSel.Name, "SelectorRequired"},
-		{badAutoAlloc.Name, "AutoAllocateDisallowed"},
-	} {
-		if _, err := rVal.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: tc.name}}); err != nil {
-			t.Fatalf("Reconcile %s: %v", tc.name, err)
-		}
-		var got workspacev1alpha1.ResourcePool
-		_ = cVal.Get(t.Context(), client.ObjectKey{Name: tc.name}, &got)
-		if got.Status.Phase != "Invalid" {
-			t.Fatalf("%s phase = %q, want Invalid", tc.name, got.Status.Phase)
-		}
-		cond := meta.FindStatusCondition(got.Status.Conditions, condCapacity)
-		if cond == nil || cond.Reason != tc.reason {
-			t.Fatalf("%s cond = %+v, want reason %s", tc.name, cond, tc.reason)
-		}
+	if _, err := rVal.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: badNoSel.Name}}); err != nil {
+		t.Fatalf("Reconcile %s: %v", badNoSel.Name, err)
+	}
+	var gotBad workspacev1alpha1.ResourcePool
+	_ = cVal.Get(t.Context(), client.ObjectKey{Name: badNoSel.Name}, &gotBad)
+	if gotBad.Status.Phase != "Invalid" {
+		t.Fatalf("%s phase = %q, want Invalid", badNoSel.Name, gotBad.Status.Phase)
+	}
+	cond := meta.FindStatusCondition(gotBad.Status.Conditions, condCapacity)
+	if cond == nil || cond.Reason != "SelectorRequired" {
+		t.Fatalf("%s cond = %+v, want reason SelectorRequired", badNoSel.Name, cond)
 	}
 
 	// 2. Full day-night lifecycle.
@@ -707,7 +510,7 @@ func TestTidalResourcePoolDailyLifecycleWarmingAndVolumeAttachment(t *testing.T)
 		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800-rdma"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
 			DisplayName:  "Tidal H800 RDMA",
-			BillingMode:  wellknown.BillingElastic,
+			Provisioning: wellknown.ProvisioningTidal,
 			RDMAEnabled:  true,
 			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-h800-rdma"},
 			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
@@ -913,129 +716,6 @@ func nodeHasTaint(taints []corev1.Taint, key string) bool {
 		}
 	}
 	return false
-}
-
-func TestQueueDynamicPoolAndMultiFlavorTidalSync(t *testing.T) {
-	s := workspaceTestScheme(t)
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "kueue.x-k8s.io", Version: "v1beta2"}})
-	mapper.Add(tenancy.VersionsFor("v1beta2").ResourceFlavor, meta.RESTScopeRoot)
-	mapper.Add(tenancy.VersionsFor("v1beta2").ClusterQueue, meta.RESTScopeRoot)
-	mapper.Add(tenancy.VersionsFor("v1beta2").LocalQueue, meta.RESTScopeNamespace)
-
-	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
-	tidalPool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "tidal-h800", UID: types.UID("uid-tidal")},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-h800"},
-			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
-				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
-			},
-		},
-		Status: workspacev1alpha1.ResourcePoolStatus{
-			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateOnline,
-			SchedulableGPU:    16,
-		},
-	}
-	residentPool := &workspacev1alpha1.ResourcePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "elastic-h800", UID: types.UID("uid-elastic")},
-		Spec: workspacev1alpha1.ResourcePoolSpec{
-			NodeSelector: map[string]string{wellknown.LabelAutoPool: "elastic-h800"},
-			BillingMode:  wellknown.BillingElastic,
-		},
-		Status: workspacev1alpha1.ResourcePoolStatus{
-			AvailabilityState: workspacev1alpha1.ResourcePoolAvailabilityStateOnline,
-			SchedulableGPU:    8,
-		},
-	}
-	qDyn := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "q-tidal", Namespace: "acme"},
-		Spec: workspacev1alpha1.QueueSpec{
-			Workspace:    "acme",
-			ResourcePool: "tidal-h800",
-			NominalQuota: 0,
-			QuotaMode:    workspacev1alpha1.QueueQuotaModeDynamicPool,
-		},
-	}
-	qMulti := &workspacev1alpha1.Queue{
-		ObjectMeta: metav1.ObjectMeta{Name: "q-overflow", Namespace: "acme"},
-		Spec: workspacev1alpha1.QueueSpec{
-			Workspace:     "acme",
-			ResourcePool:  "tidal-h800",
-			FallbackPools: []string{"elastic-h800"},
-			NominalQuota:  12,
-			QuotaMode:     workspacev1alpha1.QueueQuotaModeDynamicPool,
-		},
-	}
-
-	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(qDyn, qMulti, tidalPool, residentPool).
-		WithObjects(ws, tidalPool, residentPool, qDyn, qMulti).Build()
-	r := &QueueReconciler{Client: c, RESTMapper: mapper}
-
-	// Online: qDyn gets 16 GPUs, stopPolicy=None; ResourceFlavor carries TaintTidalPool.
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(qDyn)}); err != nil {
-		t.Fatalf("Reconcile qDyn online: %v", err)
-	}
-	var rf unstructured.Unstructured
-	rf.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ResourceFlavor)
-	if err := c.Get(t.Context(), client.ObjectKey{Name: "tidal-h800"}, &rf); err != nil {
-		t.Fatalf("get ResourceFlavor: %v", err)
-	}
-	taints, found, _ := unstructured.NestedSlice(rf.Object, "spec", "nodeTaints")
-	if !found || len(taints) != 1 {
-		t.Fatalf("expected tidal nodeTaints on ResourceFlavor, got %+v", rf.Object["spec"])
-	}
-	var cqDyn unstructured.Unstructured
-	cqDyn.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ClusterQueue)
-	_ = c.Get(t.Context(), client.ObjectKey{Name: "acme-q-tidal"}, &cqDyn)
-	if sp, _, _ := unstructured.NestedString(cqDyn.Object, "spec", "stopPolicy"); sp != "None" {
-		t.Fatalf("online stopPolicy = %q, want None", sp)
-	}
-	groups, _, _ := unstructured.NestedSlice(cqDyn.Object, "spec", "resourceGroups")
-	flavors, _, _ := unstructured.NestedSlice(groups[0].(map[string]any), "flavors")
-	nomQuota := flavors[0].(map[string]any)["resources"].([]any)[0].(map[string]any)["nominalQuota"]
-	if nomQuota != int64(16) {
-		t.Fatalf("qDyn online nominalQuota = %v, want 16", nomQuota)
-	}
-
-	// Transition tidalPool to Draining: qDyn gets nominalQuota=0 and stopPolicy=HoldAndDrain;
-	// qMulti gets tidal=0, elastic=8, stopPolicy=None so overflow jobs still run on resident pool.
-	tidalPool.Status.AvailabilityState = workspacev1alpha1.ResourcePoolAvailabilityStateDraining
-	tidalPool.Status.SchedulableGPU = 0
-	_ = c.Status().Update(t.Context(), tidalPool)
-
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(qDyn)}); err != nil {
-		t.Fatalf("Reconcile qDyn draining: %v", err)
-	}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(qMulti)}); err != nil {
-		t.Fatalf("Reconcile qMulti draining: %v", err)
-	}
-
-	_ = c.Get(t.Context(), client.ObjectKey{Name: "acme-q-tidal"}, &cqDyn)
-	if sp, _, _ := unstructured.NestedString(cqDyn.Object, "spec", "stopPolicy"); sp != "HoldAndDrain" {
-		t.Fatalf("draining stopPolicy = %q, want HoldAndDrain", sp)
-	}
-	var gotQDyn workspacev1alpha1.Queue
-	_ = c.Get(t.Context(), client.ObjectKeyFromObject(qDyn), &gotQDyn)
-	if gotQDyn.Status.State != "Suspended" {
-		t.Fatalf("draining qDyn state = %q, want Suspended", gotQDyn.Status.State)
-	}
-
-	var cqMulti unstructured.Unstructured
-	cqMulti.SetGroupVersionKind(tenancy.VersionsFor("v1beta2").ClusterQueue)
-	_ = c.Get(t.Context(), client.ObjectKey{Name: "acme-q-overflow"}, &cqMulti)
-	if sp, _, _ := unstructured.NestedString(cqMulti.Object, "spec", "stopPolicy"); sp != "None" {
-		t.Fatalf("multi-flavor stopPolicy with active fallback = %q, want None", sp)
-	}
-	mGroups, _, _ := unstructured.NestedSlice(cqMulti.Object, "spec", "resourceGroups")
-	mFlavors, _, _ := unstructured.NestedSlice(mGroups[0].(map[string]any), "flavors")
-	if len(mFlavors) != 2 {
-		t.Fatalf("multi-flavor len = %d, want 2", len(mFlavors))
-	}
-	tQuota := mFlavors[0].(map[string]any)["resources"].([]any)[0].(map[string]any)["nominalQuota"]
-	eQuota := mFlavors[1].(map[string]any)["resources"].([]any)[0].(map[string]any)["nominalQuota"]
-	if tQuota != int64(0) || eQuota != int64(8) {
-		t.Fatalf("multi-flavor quotas = (%v, %v), want (0, 8)", tQuota, eQuota)
-	}
 }
 
 func TestResourcePoolNodeSlotsAndReclaimableSpot(t *testing.T) {

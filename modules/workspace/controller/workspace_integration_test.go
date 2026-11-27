@@ -314,7 +314,7 @@ func TestTidalResourcePoolLifecycleEnvtest(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "tidal-envtest"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
 			DisplayName:  "Envtest Tidal H800",
-			BillingMode:  wellknown.BillingElastic,
+			Provisioning: wellknown.ProvisioningTidal,
 			RDMAEnabled:  true,
 			NodeSelector: map[string]string{wellknown.LabelNodePool: "tidal-envtest"},
 			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
@@ -387,21 +387,26 @@ func TestTidalResourcePoolLifecycleEnvtest(t *testing.T) {
 	})
 }
 
-// TestComputeCohortAndManagedQueuesIntegration verifies ComputeCohort N+1 capacity
-// accounting and WorkspaceReconciler automatic managed queue creation in envtest.
-func TestComputeCohortAndManagedQueuesIntegration(t *testing.T) {
+// TestWorkspaceQueuesAndPoolHotSpareIntegration verifies ResourcePool hotSpareGPU
+// status reporting and WorkspaceReconciler projected queue status population in envtest.
+func TestWorkspaceQueuesAndPoolHotSpareIntegration(t *testing.T) {
 	env := testenv.Start(t)
 	startManager(t, env)
 	ctx := context.Background()
 
-	cohort := &workspacev1alpha1.ComputeCohort{
-		ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultComputeCohort},
-		Spec: workspacev1alpha1.ComputeCohortSpec{
-			DisplayName:      "Root GPU Pool",
-			HotSpareDefaults: &workspacev1alpha1.ComputeCohortHotSpareSpec{DefaultNodes: 1},
+	hotSpare := int32(1)
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "ondemand-h800"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:   "OnDemand H800",
+			GPUModel:      "h800",
+			RDMAEnabled:   true,
+			Provisioning:  wellknown.ProvisioningOnDemand,
+			HotSpareNodes: &hotSpare,
+			NodeSelector:  map[string]string{wellknown.LabelGPUModel: "h800"},
 		},
 	}
-	if err := env.Client.Create(ctx, cohort); err != nil {
+	if err := env.Client.Create(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 
@@ -440,6 +445,9 @@ func TestComputeCohortAndManagedQueuesIntegration(t *testing.T) {
 			ComputeQuotas: []workspacev1alpha1.WorkspaceComputeQuota{
 				{GPUModel: "h800", RDMA: true, GuaranteedGPUs: 8, BorrowLimitGPUs: &borrow},
 			},
+			SubQueues: []workspacev1alpha1.WorkspaceSubQueue{
+				{Name: "eval", QueueClass: "OnDemand"},
+			},
 		},
 	}
 	if err := env.Client.Create(ctx, ws); err != nil {
@@ -447,42 +455,19 @@ func TestComputeCohortAndManagedQueuesIntegration(t *testing.T) {
 	}
 
 	eventually(t, 30*time.Second, func() error {
-		var got workspacev1alpha1.ComputeCohort
-		if err := env.Client.Get(ctx, types.NamespacedName{Name: wellknown.DefaultComputeCohort}, &got); err != nil {
+		var gotPool workspacev1alpha1.ResourcePool
+		if err := env.Client.Get(ctx, types.NamespacedName{Name: "ondemand-h800"}, &gotPool); err != nil {
 			return err
 		}
-		if got.Status.Phase != "Ready" || len(got.Status.Flavors) == 0 {
-			return &statusError{msg: fmt.Sprintf("cohort status not ready yet: %+v", got.Status)}
-		}
-		var foundH800 bool
-		for _, fl := range got.Status.Flavors {
-			if fl.Flavor == "h800-rdma-ondemand" {
-				foundH800 = true
-				// 24 GPUs across 3 nodes - 8 hot-spare = 16 usable; 8 guaranteed -> 8 additional sellable / elastic.
-				if fl.SellableGuaranteeGPUs != 8 || fl.EffectiveCohortGPUs != 8 {
-					return &statusError{msg: fmt.Sprintf("unexpected h800-rdma-ondemand accounting: %+v", fl)}
-				}
-			}
-		}
-		if !foundH800 {
-			return &statusError{msg: "h800-rdma-ondemand flavor missing in status"}
-		}
-		var qOD, qSpot workspacev1alpha1.Queue
-		if err := env.Client.Get(ctx, types.NamespacedName{Namespace: "cohort-ws", Name: wellknown.QueueOnDemand}, &qOD); err != nil {
-			return err
-		}
-		if err := env.Client.Get(ctx, types.NamespacedName{Namespace: "cohort-ws", Name: wellknown.QueueSpot}, &qSpot); err != nil {
-			return err
+		if gotPool.Status.TotalGPU != 24 || gotPool.Status.HotSpareGPU != 8 {
+			return &statusError{msg: fmt.Sprintf("pool status unexpected: %+v", gotPool.Status)}
 		}
 		var gotWS workspacev1alpha1.Workspace
 		if err := env.Client.Get(ctx, types.NamespacedName{Name: "cohort-ws"}, &gotWS); err != nil {
 			return err
 		}
-		if gotWS.Status.EffectiveCohort != wellknown.DefaultComputeCohort {
-			return &statusError{msg: fmt.Sprintf("workspace EffectiveCohort = %q", gotWS.Status.EffectiveCohort)}
-		}
-		if len(gotWS.Status.ManagedQueues) != 2 || gotWS.Status.ManagedQueues[0].State == "" {
-			return &statusError{msg: fmt.Sprintf("workspace ManagedQueues status not populated: %+v", gotWS.Status.ManagedQueues)}
+		if len(gotWS.Status.Queues) != 3 || gotWS.Status.Queues[0].State == "" {
+			return &statusError{msg: fmt.Sprintf("workspace Queues status not populated: %+v", gotWS.Status.Queues)}
 		}
 		var nsObj corev1.Namespace
 		if err := env.Client.Get(ctx, types.NamespacedName{Name: "cohort-ws"}, &nsObj); err != nil {

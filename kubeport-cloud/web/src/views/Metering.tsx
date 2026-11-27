@@ -3,7 +3,7 @@
  *   - Sub-tab 1 (`usage`): Cluster usage statistics & estimated cost
  *     broken down by InstanceType / ResourcePool / Metric (`byInstanceType`).
  *   - Sub-tab 2 (`pricing`, Platform Admin only): Unified `InstanceType` +
- *     `spec.isResourceSpec` + `spec.referencePrice` management backed directly
+ *     `spec.referencePrice` management backed directly
  *     by Kubernetes `InstanceType` CRDs, with one-click hardware probing &
  *     Volcengine reference rate seeding (`POST /api/v1/pricing?action=sync`).
  *     Raw physical metering outbox (`/v1/metering/records`) remains pricing-free.
@@ -102,7 +102,6 @@ interface ParsedInstanceSpec {
   memory: string;
   gpu: number;
   gpuType: string;
-  isResourceSpec: boolean;
   autoManaged: boolean;
   refMetric: string;
   refUnitPrice: string;
@@ -124,7 +123,6 @@ function parseInstanceSpec(
   const gpuRaw = getPath(obj, "spec.gpu");
   const gpu = typeof gpuRaw === "number" ? gpuRaw : Number(gpuRaw ?? 0) || 0;
   const gpuType = String(getPath(obj, "spec.gpuType") ?? "");
-  const isResourceSpec = getPath(obj, "spec.isResourceSpec") === true;
   const autoManaged =
     getPath(obj, "metadata.annotations.kubeport.scclabs.dev/auto-managed") === "true" ||
     String(
@@ -149,7 +147,6 @@ function parseInstanceSpec(
     memory,
     gpu,
     gpuType,
-    isResourceSpec,
     autoManaged,
     refMetric,
     refUnitPrice,
@@ -757,9 +754,6 @@ function InstanceSpecsPricingTab({
                         <span className="mono" style={{ fontWeight: 600 }}>
                           {spec.name}
                         </span>
-                        {spec.isResourceSpec ? (
-                          <Pill label={t("pricing.resourceSpecBadge")} tone="live" />
-                        ) : null}
                         {spec.autoManaged ? (
                           <Pill label={t("pricing.autoProbedBadge")} />
                         ) : null}
@@ -1081,7 +1075,6 @@ function InstanceSpecDrawer({
   const [memory, setMemory] = useState(initial?.memory ?? "32Gi");
   const [gpu, setGpu] = useState(String(initial?.gpu ?? 0));
   const [gpuType, setGpuType] = useState(initial?.gpuType ?? "");
-  const [isResourceSpec, setIsResourceSpec] = useState(initial?.isResourceSpec ?? false);
 
   const [metric, setMetric] = useState(
     initial?.refMetric ?? ((initial?.gpu ?? 0) > 0 ? "gpu-hour" : "cpu-hour"),
@@ -1124,7 +1117,7 @@ function InstanceSpecDrawer({
       } else {
         delete baseSpec.gpuType;
       }
-      baseSpec.isResourceSpec = isResourceSpec;
+      delete baseSpec.isResourceSpec;
       delete baseSpec.referencePrice;
 
       const manifest: Record<string, unknown> = initial
@@ -1273,20 +1266,6 @@ function InstanceSpecDrawer({
                 value={gpuType}
                 onChange={(ev) => setGpuType(ev.target.value)}
               />
-            </div>
-          </div>
-
-          <div className="field">
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={isResourceSpec}
-                onChange={(ev) => setIsResourceSpec(ev.target.checked)}
-              />
-              <span>{t("pricing.isResourceSpecLabel")}</span>
-            </label>
-            <div className="field-hint">
-              {t("pricing.isResourceSpecHelp")}
             </div>
           </div>
 

@@ -826,13 +826,12 @@ func hasAlnumToken(up, token string) bool {
 }
 
 type existingInstanceSpec struct {
-	InstanceType   string `json:"instanceType"`
-	DisplayName    string `json:"displayName,omitempty"`
-	GPUType        string `json:"gpuType,omitempty"`
-	GPUCount       int64  `json:"gpuCount,omitempty"`
-	CPUCores       int64  `json:"cpuCores,omitempty"`
-	Memory         string `json:"memory,omitempty"`
-	IsResourceSpec bool   `json:"isResourceSpec,omitempty"`
+	InstanceType string `json:"instanceType"`
+	DisplayName  string `json:"displayName,omitempty"`
+	GPUType      string `json:"gpuType,omitempty"`
+	GPUCount     int64  `json:"gpuCount,omitempty"`
+	CPUCores     int64  `json:"cpuCores,omitempty"`
+	Memory       string `json:"memory,omitempty"`
 }
 
 type resolvedRefPrice struct {

@@ -2189,7 +2189,6 @@ function PurchasePoolOrderDrawer({
   const wholeNodeFlavors = useMemo(
     () =>
       drawerFlavors
-        .filter((f) => getPath(f, "spec.isResourceSpec") === true)
         .map((f) => {
           const fname = String(getPath(f, "metadata.name") ?? "");
           const matching = drawerPrices.filter(
@@ -2263,7 +2262,7 @@ function PurchasePoolOrderDrawer({
   const buyMut = useMutation(
     (payload: PoolOrderRequest) => createPoolOrder(workspace, payload, newIdempotencyKey()),
     () => {
-      notify(zh ? "已购买资源组，控制面正在自动纳管空闲节点" : "Order created; provisioning AutoAllocate pool", "success");
+      notify(zh ? "已下单保底算力配额，控制面正在同步到目标工作空间" : "Order created; provisioning guaranteed Workspace quota", "success");
       onDone();
     },
   );
@@ -2279,8 +2278,8 @@ function PurchasePoolOrderDrawer({
       <div className="drawer" role="dialog" aria-modal="true" onClick={(ev) => ev.stopPropagation()}>
         <div className="drawer-head">
           <div>
-            <div className="eyebrow">{zh ? `购买独占资源组 · ${workspace}` : `Purchase Resource Group · ${workspace}`}</div>
-            <h2>{zh ? "按天包节点购买资源组" : "Reserve Whole-Node Resource Group"}</h2>
+            <div className="eyebrow">{zh ? `购买保底 GPU 配额 · ${workspace}` : `Purchase Guaranteed Quota · ${workspace}`}</div>
+            <h2>{zh ? "按天购买保底 GPU 配额" : "Reserve Guaranteed GPU Capacity"}</h2>
           </div>
           <button type="button" className="icon-btn ghost" onClick={onClose}>
             ×
@@ -2301,16 +2300,16 @@ function PurchasePoolOrderDrawer({
           ) : null}
 
           <label className="field">
-            <span>{zh ? "资源组模式" : "Pool Mode"}</span>
+            <span>{zh ? "预留类型" : "Reservation Type"}</span>
             <select value={mode} onChange={(e) => setMode(e.target.value as "Dedicated" | "SharedDevBox")}>
-              <option value="Dedicated">{zh ? "Dedicated（全负载独占：DevBox + Train + Infer + RL）" : "Dedicated (all workloads)"}</option>
-              <option value="SharedDevBox">{zh ? "SharedDevBox（高密度交互开发机共享池）" : "SharedDevBox (dense interactive DevBoxes)"}</option>
+              <option value="Dedicated">{zh ? "Dedicated（工作空间保底 GPU 配额）" : "Dedicated (guaranteed workspace GPU quota)"}</option>
+              <option value="SharedDevBox">{zh ? "SharedDevBox（开发机优先保底配额）" : "SharedDevBox (interactive DevBox quota)"}</option>
             </select>
           </label>
 
           <label className="field">
             <span>
-              {zh ? "整机资源规格 (isResourceSpec=true)" : "Whole-Node Flavor"}
+              {zh ? "实例规格" : "Instance Type"}
               {loadingFlavors ? (zh ? " · 加载中…" : " · loading…") : ""}
             </span>
             <select

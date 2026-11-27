@@ -106,7 +106,6 @@ const BASE_ZH: Record<string, string> = {
   "License": "许可证",
   "Listen port": "监听端口",
   "LoadBalancer source ranges": "LB 外层源网段",
-  "Managed queues": "托管队列",
   "Max dedicated gateways": "独占网关数量上限",
   "Max GPUs": "GPU 数量上限",
   "Max parallelism": "最大并行成员数",
@@ -150,6 +149,7 @@ const BASE_ZH: Record<string, string> = {
   "Priority class": "优先级",
   "Project path": "项目路径",
   "Protocol": "协议",
+  "Provisioning tier": "供给分层",
   "Public data": "公共数据",
   "Public key": "公钥",
   "Public port": "公网端口",
@@ -261,9 +261,8 @@ export function translateFieldLabel(locale: "zh" | "en", label: string): string 
 
 const DESC_ZH: Record<string, string> = {
   workspaces: "统一租户与项目隔离边界：命名空间、RBAC 成员、资源组、Kueue Cohort 与配额上限。",
-  resourcepools: "按调度模式、实例规格和 RDMA 标记对 CPU / GPU 容量分组的节点池。",
+  resourcepools: "按节点供给分层、实例规格和 RDMA 标记对 CPU / GPU 容量分组的节点池。",
   instancetypes: "定义 CPU、内存、GPU 数量与型号、磁盘大小及 RDMA 要求的计算规格。",
-  queues: "工作空间级调度队列，由资源组提供保证配额与可借用的 GPU 配额。",
   sshkeys: "成员 SSH 公钥，同步到工作空间开发机和网关 authorized_keys。",
   devboxes: "带持久系统盘、SSH 访问和镜像提交能力的交互式 GPU / CPU 开发容器。",
   trainjobs: "支持 DDP、Torchrun、MPI、Ray 的分布式训练任务，含检查点、RDMA 与 Kueue 调度。",
@@ -301,12 +300,13 @@ export function translateDescription(locale: "zh" | "en", id: string, fallback: 
 
 const COLUMN_ZH: Record<string, string> = {
   "Display": "显示名称",
-  "Allocated": "已分配节点",
-  "Cohort": "配额共享组",
+  "Queues": "队列",
+  "Provisioning": "供给分层",
+  "HotSpare GPU": "热备预留 GPU",
+  "Mode": "模式",
   "Pools": "关联资源组",
   "Members": "成员数",
   "Suspended": "已冻结",
-  "Mode": "模式",
   "GPUs (free/total)": "GPU（空闲/总量）",
   "RDMA": "RDMA 网络",
   "CPU / Memory": "CPU / 内存",

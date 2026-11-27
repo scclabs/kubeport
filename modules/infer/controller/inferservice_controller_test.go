@@ -584,7 +584,7 @@ func TestInferServiceTidalPoolAccessAndScaleDown(t *testing.T) {
 	pool := &workspacev1alpha1.ResourcePool{
 		ObjectMeta: metav1.ObjectMeta{Name: "tidal-infer"},
 		Spec: workspacev1alpha1.ResourcePoolSpec{
-			BillingMode: wellknown.BillingElastic,
+			Provisioning: wellknown.ProvisioningTidal,
 			Availability: &workspacev1alpha1.ResourcePoolAvailabilitySpec{
 				Kind: workspacev1alpha1.ResourcePoolAvailabilityTidal,
 			},
@@ -699,8 +699,6 @@ func TestInferServiceQueueAdmissionAndDefaultQueue(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
 		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi", GPU: &gpus, GPUType: "NVIDIA H800", RDMA: true},
 	}
-	qOD := &workspacev1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueOnDemand, Namespace: "acme"}}
-	qSpot := &workspacev1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueSpot, Namespace: "acme"}}
 
 	strictSpot := &inferv1alpha1.InferService{
 		ObjectMeta: metav1.ObjectMeta{Name: "strict-spot", Namespace: "acme", UID: types.UID("uid-ss")},
@@ -723,7 +721,7 @@ func TestInferServiceQueueAdmissionAndDefaultQueue(t *testing.T) {
 	}
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).
-		WithObjects(ws, it, qOD, qSpot, strictSpot, autoOD).
+		WithObjects(ws, it, strictSpot, autoOD).
 		WithStatusSubresource(strictSpot, autoOD, &corev1.Pod{}).Build()
 	r := &InferServiceReconciler{Client: c, RESTMapper: mapper}
 

@@ -1037,3 +1037,175 @@ func TestQueueDynamicPoolAndMultiFlavorTidalSync(t *testing.T) {
 		t.Fatalf("multi-flavor quotas = (%v, %v), want (0, 8)", tQuota, eQuota)
 	}
 }
+
+func TestResourcePoolNodeSlotsAndReclaimableSpot(t *testing.T) {
+	s := workspaceTestScheme(t)
+	pool := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "elastic-h800-rdma"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:  "Elastic H800",
+			RDMAEnabled:  true,
+			GPUModel:     "h800",
+			Provisioning: wellknown.ProvisioningOnDemand,
+			NodeSelector: map[string]string{"pool": "h800"},
+		},
+	}
+	n1 := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-1", Labels: map[string]string{"pool": "h800"}},
+		Status: corev1.NodeStatus{
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:                           resource.MustParse("64"),
+				corev1.ResourceMemory:                        resource.MustParse("512Gi"),
+				corev1.ResourceName(kubeutil.ResourceNVIDIA): resource.MustParse("4"),
+			},
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	n2 := n1.DeepCopy()
+	n2.Name = "node-2"
+
+	onDemandPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "od-1", Namespace: "ws-a",
+			Labels: map[string]string{wellknown.LabelQueueClass: wellknown.QueueClassOnDemand},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:          "node-1",
+			PriorityClassName: wellknown.PriorityDevBox,
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+					corev1.ResourceCPU:                           resource.MustParse("16"),
+					corev1.ResourceMemory:                        resource.MustParse("128Gi"),
+					corev1.ResourceName(kubeutil.ResourceNVIDIA): resource.MustParse("3"),
+				}},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	spotPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "spot-1", Namespace: "ws-b",
+			Labels: map[string]string{wellknown.LabelQueueClass: wellknown.QueueClassSpot},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:          "node-2",
+			PriorityClassName: wellknown.PrioritySpotOpportunistic,
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+					corev1.ResourceCPU:                           resource.MustParse("32"),
+					corev1.ResourceMemory:                        resource.MustParse("256Gi"),
+					corev1.ResourceName(kubeutil.ResourceNVIDIA): resource.MustParse("3"),
+				}},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(pool).
+		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string {
+			p := obj.(*corev1.Pod)
+			if p.Spec.NodeName == "" {
+				return nil
+			}
+			return []string{p.Spec.NodeName}
+		}).
+		WithObjects(pool, n1, n2, onDemandPod, spotPod).
+		Build()
+	r := &ResourcePoolReconciler{Client: c}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pool)}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	var got workspacev1alpha1.ResourcePool
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(pool), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.FreeGPU != 2 || got.Status.ReclaimableSpotGPU != 3 {
+		t.Fatalf("FreeGPU=%d ReclaimableSpotGPU=%d, want 2 and 3", got.Status.FreeGPU, got.Status.ReclaimableSpotGPU)
+	}
+	if len(got.Status.NodeSlots) != 2 {
+		t.Fatalf("len(NodeSlots) = %d, want 2", len(got.Status.NodeSlots))
+	}
+	if got.Status.NodeSlots[0].Node != "node-1" || got.Status.NodeSlots[0].FreeGPU != 1 || got.Status.NodeSlots[0].ReclaimableSpotGPU != 0 || got.Status.NodeSlots[0].FreeCPU != 48 {
+		t.Fatalf("node-1 slot = %+v", got.Status.NodeSlots[0])
+	}
+	if got.Status.NodeSlots[1].Node != "node-2" || got.Status.NodeSlots[1].FreeGPU != 1 || got.Status.NodeSlots[1].ReclaimableSpotGPU != 3 || got.Status.NodeSlots[1].ReclaimableSpotCPU != 32 {
+		t.Fatalf("node-2 slot = %+v", got.Status.NodeSlots[1])
+	}
+}
+
+func TestWorkspaceAllocatedGPUsTracksOnDemandAndIgnoresSpot(t *testing.T) {
+	s := workspaceTestScheme(t)
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Alpha",
+			ComputeQuotas: []workspacev1alpha1.WorkspaceComputeQuota{
+				{GPUModel: "h800", RDMA: true, GuaranteedGPUs: 8},
+			},
+		},
+	}
+	ns := wellknown.WorkspaceNamespace("alpha")
+	odDevbox := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "box-1", Namespace: ns,
+			Labels: map[string]string{wellknown.LabelQueueClass: wellknown.QueueClassOnDemand},
+		},
+		Spec: corev1.PodSpec{
+			PriorityClassName: wellknown.PriorityDevBox,
+			NodeSelector: map[string]string{
+				wellknown.LabelGPUModel:    "h800",
+				wellknown.LabelNetworkRDMA: "true",
+			},
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+					corev1.ResourceName(kubeutil.ResourceNVIDIA): resource.MustParse("2"),
+				}},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	spotTrain := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "spot-job", Namespace: ns,
+			Labels: map[string]string{wellknown.LabelQueueClass: wellknown.QueueClassSpot},
+		},
+		Spec: corev1.PodSpec{
+			PriorityClassName: wellknown.PrioritySpotOpportunistic,
+			NodeSelector: map[string]string{
+				wellknown.LabelGPUModel:    "h800",
+				wellknown.LabelNetworkRDMA: "true",
+			},
+			Containers: []corev1.Container{{
+				Name: "c",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+					corev1.ResourceName(kubeutil.ResourceNVIDIA): resource.MustParse("4"),
+				}},
+			}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(ws).
+		WithObjects(ws, odDevbox, spotTrain).
+		Build()
+	r := &WorkspaceReconciler{Client: c}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ws)}); err != nil {
+		t.Fatalf("Reconcile workspace: %v", err)
+	}
+
+	var got workspacev1alpha1.Workspace
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ws), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.AllocatedGPUs["h800-rdma"] != 2 || len(got.Status.AllocatedGPUs) != 1 {
+		t.Fatalf("AllocatedGPUs = %+v, want map[h800-rdma:2]", got.Status.AllocatedGPUs)
+	}
+}

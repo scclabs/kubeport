@@ -26,14 +26,27 @@ $ kpctl --workspace team-nlp devbox stop mybox
 
 ---
 
-## 2. 显式指定镜像、规格与统一挂载存储卷（`-v`）
+## 2. 创建前查看工作空间配额与规格剩余可启动数量
 
-需要明确指定 GPU 规格、目标资源池或挂载并行存储 / 云盘 / 公共数据时，可组合短参数：
+创建开发机前，可查看当前工作空间各 `InstanceType` 与自身配额取交集后的真实可启动数量（按单节点连续空卡 + 可抢占 Spot 计算，避免碎片误导）：
 
 ```console
-# 指定资源池 (-p)、规格 (-t)、基础镜像、系统盘容量及多类存储卷挂载
+# 1. 查看工作空间逻辑配额余量及各规格可启动台数（state: available / queue_required / exceeds_quota）
+$ kpctl --workspace team-nlp workspace capacity
+
+# 2. 按工作空间视角列出各规格实时可启动台数、碎片/排队原因与剩余 GPU 配额
+$ kpctl cluster capacity -w team-nlp
+```
+
+---
+
+## 3. 按规格创建（逻辑池自动路由）与统一挂载存储卷（`-v`）
+
+日常使用只需指定 `-t <instanceType>`，无需关心底层物理资源池名称（默认自动接入工作空间的 `ondemand` 逻辑队列）；仅在使用专属独占池或自定义子队列时，才需额外指定 `-p` / `--queue`：
+
+```console
+# 推荐：仅指定规格 (-t)、基础镜像、系统盘容量及存储卷，由逻辑池自动路由物理资源
 $ kpctl --workspace team-nlp devbox create qwen-dev \
-    -p h800-rdma \
     -t gpu-h800-1x \
     --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
     --system-disk-gib 100 \
@@ -42,6 +55,12 @@ $ kpctl --workspace team-nlp devbox create qwen-dev \
     -v scratch-disk:/mnt/scratch \
     -v imagenet-1k:/data/imagenet:ro \
     --wait
+
+# 可选逃生舱：当租户包了独占资源池或使用自定义按需子队列时，可显式追加 -p / --queue
+$ kpctl --workspace team-nlp devbox create qwen-vip \
+    -p team-nlp-h800-ded \
+    --queue ondemand \
+    -t gpu-h800-8x
 ```
 
 ### 卷参数说明
@@ -58,20 +77,23 @@ $ kpctl --workspace team-nlp devbox create qwen-dev \
 支持工作空间路径 `POST /v1/workspaces/{ws}/devboxes`（或带工作空间头的 `POST /v1/devboxes`）：
 
 ```bash
+# 查询当前工作空间各规格真实剩余可启动台数（Web 控制台与 CLI 同源接口）
+curl -H "Authorization: Bearer ${KP_TOKEN}" \
+  "https://api.kubeport.internal/v1/inventory?workspace=team-nlp"
+
 # 极简创建请求（其余字段全部由控制器按策略自动填充）
 curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
   -H "Authorization: Bearer ${KP_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{ "name": "mybox" }'
 
-# 显式指定规格、队列与挂载卷（省略 volume.kind 时自动识别卷类型）
+# 按规格创建并挂载存储卷（不传 resourcePool，走默认逻辑池与按需队列；volumes 省略 kind 时自动识别）
 curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
   -H "Authorization: Bearer ${KP_TOKEN}" \
   -H "Idempotency-Key: devbox-qwen-dev-001" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "qwen-dev",
-    "resourcePool": "h800-rdma",
     "instanceType": "gpu-h800-1x",
     "image": "harbor.kubeport.internal/public/pytorch:2.5-cuda12.4",
     "systemDiskGiB": 100,
@@ -87,7 +109,7 @@ curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
 
 ---
 
-## 3. CPU ↔ GPU 跨池无损改配（`resize`）
+## 4. CPU ↔ GPU 跨池无损改配（`resize`）
 
 平时使用轻量 CPU 规格编写、Lint 或预处理代码；需要跑单卡/多卡调测时原地切换至 GPU 规格，再切回 CPU 释放显卡：
 
@@ -112,7 +134,7 @@ curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes/mybo
 
 ---
 
-## 4. 增量系统盘固化为 OCI 镜像（免 Dockerfile）
+## 5. 增量系统盘固化为 OCI 镜像（免 Dockerfile）
 
 调试环境配置完毕后，无需手写 `Dockerfile` 或重传基础镜像，直接将系统盘 `upper/` 增量层追加至当前运行镜像并推送至仓库：
 

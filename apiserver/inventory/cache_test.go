@@ -374,3 +374,109 @@ func TestWorkspaceCapacityJoinsWorkspaceAndCohort(t *testing.T) {
 		t.Fatalf("unexpected flavor capacity row: %+v", fl)
 	}
 }
+
+func TestInstanceTypeAvailabilityFragmentationReclaimAndWorkspaceQuota(t *testing.T) {
+	c := New()
+	defer c.Close()
+
+	it1x := flavor("gpu-h800-rdma-1x", 1, "H800")
+	_ = unstructured.SetNestedField(it1x.Object, int64(16), "spec", "cpu")
+	_ = unstructured.SetNestedField(it1x.Object, "128Gi", "spec", "memory")
+	_ = unstructured.SetNestedField(it1x.Object, true, "spec", "rdma")
+
+	it4x := flavor("gpu-h800-rdma-4x", 4, "H800")
+	_ = unstructured.SetNestedField(it4x.Object, int64(64), "spec", "cpu")
+	_ = unstructured.SetNestedField(it4x.Object, "512Gi", "spec", "memory")
+	_ = unstructured.SetNestedField(it4x.Object, true, "spec", "rdma")
+
+	// Pool A has 4 free GPUs fragmented 1+1+1+1 across 4 nodes, and 2 reclaimable spot GPUs on n4 (1 free + 2 reclaim = 3, still < 4).
+	fragPool := pool("elastic-h800-rdma", 4, 4, "gpu-h800-rdma-1x", "gpu-h800-rdma-4x")
+	_ = unstructured.SetNestedField(fragPool.Object, true, "spec", "rdmaEnabled")
+	_ = unstructured.SetNestedField(fragPool.Object, int64(2), "status", "reclaimableSpotGPU")
+	_ = unstructured.SetNestedSlice(fragPool.Object, []any{
+		map[string]any{"node": "n1", "totalCPU": int64(64), "freeCPU": int64(16), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(128), "freeGPU": int64(1)},
+		map[string]any{"node": "n2", "totalCPU": int64(64), "freeCPU": int64(16), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(128), "freeGPU": int64(1)},
+		map[string]any{"node": "n3", "totalCPU": int64(64), "freeCPU": int64(16), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(128), "freeGPU": int64(1)},
+		map[string]any{"node": "n4", "totalCPU": int64(64), "freeCPU": int64(16), "reclaimableSpotCPU": int64(32), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(128), "reclaimableSpotMemoryGiB": int64(256), "freeGPU": int64(1), "reclaimableSpotGPU": int64(2)},
+	}, "status", "nodeSlots")
+
+	cohort := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "ComputeCohort",
+		"metadata":   map[string]any{"name": "root-gpu-pool"},
+		"status": map[string]any{
+			"phase": "Ready",
+			"flavors": []any{
+				map[string]any{
+					"flavor":              "h800-rdma-ondemand",
+					"gpuModel":            "h800",
+					"rdma":                true,
+					"provisioning":        "ondemand",
+					"effectiveCohortGPUs": int64(8),
+				},
+			},
+		},
+	}}
+
+	wsSmall := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "Workspace",
+		"metadata":   map[string]any{"name": "ws-small"},
+		"spec": map[string]any{
+			"computeQuotas": []any{
+				map[string]any{"gpuModel": "h800", "rdma": true, "guaranteedGPUs": int64(2), "borrowLimitGPUs": int64(0)},
+			},
+		},
+		"status": map[string]any{
+			"allocatedGPUs": map[string]any{"h800-rdma": int64(1)},
+		},
+	}}
+
+	subscribeAndWait(t, c, "east", it1x, it4x, fragPool, cohort, wsSmall)
+
+	// Cluster-wide physical view: 1x has 4 free + 2 reclaim = 6; 4x has 0 (fragmented despite 6 total GPUs!).
+	physByFlavor := map[string]InstanceTypeAvailability{}
+	for _, item := range c.InstanceTypeAvailability("east", "", "") {
+		physByFlavor[item.Flavor] = item
+	}
+	if got := physByFlavor["gpu-h800-rdma-1x"]; got.Startable != 6 || got.PhysicalStartable != 4 || got.ReclaimableStartable != 2 || got.State != "available" {
+		t.Fatalf("cluster 1x availability = %+v, want startable=6 (4+2)", got)
+	}
+	if got := physByFlavor["gpu-h800-rdma-4x"]; got.Startable != 0 || got.State != "queue_required" || got.Reason != "fragmented_nodes" {
+		t.Fatalf("cluster 4x availability = %+v, want queue_required/fragmented_nodes", got)
+	}
+
+	// Workspace-intersected view for ws-small: ceiling=2, used=1 => 1 remaining GPU.
+	// 1x gets capped from 6 -> 1; 4x exceeds ceiling (4 > 2) => exceeds_quota.
+	wsByFlavor := map[string]InstanceTypeAvailability{}
+	for _, item := range c.InstanceTypeAvailability("east", "ws-small", "") {
+		wsByFlavor[item.Flavor] = item
+	}
+	if got := wsByFlavor["gpu-h800-rdma-1x"]; got.Startable != 1 || got.State != "available" || got.QuotaRemainingGPUs == nil || *got.QuotaRemainingGPUs != 1 {
+		t.Fatalf("ws-small 1x availability = %+v, want startable=1 quotaRem=1", got)
+	}
+	if got := wsByFlavor["gpu-h800-rdma-4x"]; got.Startable != 0 || got.State != "exceeds_quota" || got.Reason != "exceeds_workspace_ceiling" {
+		t.Fatalf("ws-small 4x availability = %+v, want exceeds_quota", got)
+	}
+}
+
+func TestInstanceTypeAvailabilityPureReclaimableSpotReason(t *testing.T) {
+	c := New()
+	defer c.Close()
+
+	it1x := flavor("gpu-h800-1x", 1, "H800")
+	_ = unstructured.SetNestedField(it1x.Object, int64(16), "spec", "cpu")
+	_ = unstructured.SetNestedField(it1x.Object, "128Gi", "spec", "memory")
+
+	p := pool("elastic-h800", 0, 1, "gpu-h800-1x")
+	_ = unstructured.SetNestedField(p.Object, int64(3), "status", "reclaimableSpotGPU")
+	_ = unstructured.SetNestedSlice(p.Object, []any{
+		map[string]any{"node": "n1", "totalCPU": int64(64), "freeCPU": int64(0), "reclaimableSpotCPU": int64(48), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(0), "reclaimableSpotMemoryGiB": int64(384), "freeGPU": int64(0), "reclaimableSpotGPU": int64(3)},
+	}, "status", "nodeSlots")
+
+	subscribeAndWait(t, c, "east", it1x, p)
+	got := c.InstanceTypeAvailability("east", "", "")
+	if len(got) != 1 || got[0].Startable != 3 || got[0].PhysicalStartable != 0 || got[0].ReclaimableStartable != 3 || got[0].State != "available" || got[0].Reason != "reclaimable_spot" {
+		t.Fatalf("reclaimable spot availability = %+v", got)
+	}
+}

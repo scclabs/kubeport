@@ -466,6 +466,67 @@ func QueueStateWithStopPolicy(suspended bool, stopPolicy string, admitted, pendi
 	return QueueState(suspended, admitted, pending)
 }
 
+func parseUnstructuredGPUQty(raw any) int32 {
+	switch v := raw.(type) {
+	case int64:
+		return int32(v)
+	case float64:
+		return int32(v)
+	case string:
+		if q, err := resource.ParseQuantity(v); err == nil {
+			return int32(q.Value())
+		}
+	default:
+		if q, err := resource.ParseQuantity(fmt.Sprint(v)); err == nil {
+			return int32(q.Value())
+		}
+	}
+	return 0
+}
+
+// ExtractClusterQueueFlavorUsage returns active GPU allocations or reservations keyed
+// by Kueue ResourceFlavor name from a live ClusterQueue unstructured status map.
+func ExtractClusterQueueFlavorUsage(cq *unstructured.Unstructured) map[string]int32 {
+	if cq == nil {
+		return nil
+	}
+	for _, field := range []string{"flavorsUsage", "flavorsReservation"} {
+		flavors, found, _ := unstructured.NestedSlice(cq.Object, "status", field)
+		if !found || len(flavors) == 0 {
+			continue
+		}
+		byFlavor := map[string]int32{}
+		var total int32
+		for _, f := range flavors {
+			fm, ok := f.(map[string]any)
+			if !ok {
+				continue
+			}
+			flavorName, _ := fm["name"].(string)
+			flavorName = strings.TrimSpace(flavorName)
+			resources, _, _ := unstructured.NestedSlice(fm, "resources")
+			var fSum int32
+			for _, r := range resources {
+				rm, ok := r.(map[string]any)
+				if !ok || rm["name"] != kubeutil.ResourceNVIDIA {
+					continue
+				}
+				fSum += parseUnstructuredGPUQty(rm["total"])
+			}
+			if fSum > 0 {
+				total += fSum
+				if flavorName != "" {
+					byFlavor[flavorName] += fSum
+				}
+			}
+		}
+		if total > 0 {
+			return byFlavor
+		}
+	}
+	return nil
+}
+
 // ExtractClusterQueueStatus reads admitted/pending workloads and allocated GPUs
 // from a live Kueue ClusterQueue unstructured status map.
 func ExtractClusterQueueStatus(cq *unstructured.Unstructured) (runningJobs, pendingJobs, admittedGPU int32) {
@@ -478,43 +539,8 @@ func ExtractClusterQueueStatus(cq *unstructured.Unstructured) (runningJobs, pend
 	if pending, ok, _ := unstructured.NestedInt64(cq.Object, "status", "pendingWorkloads"); ok && pending > 0 {
 		pendingJobs = int32(pending)
 	}
-	for _, field := range []string{"flavorsUsage", "flavorsReservation"} {
-		flavors, found, _ := unstructured.NestedSlice(cq.Object, "status", field)
-		if !found || len(flavors) == 0 {
-			continue
-		}
-		var sum int32
-		for _, f := range flavors {
-			fm, ok := f.(map[string]any)
-			if !ok {
-				continue
-			}
-			resources, _, _ := unstructured.NestedSlice(fm, "resources")
-			for _, r := range resources {
-				rm, ok := r.(map[string]any)
-				if !ok || rm["name"] != kubeutil.ResourceNVIDIA {
-					continue
-				}
-				switch v := rm["total"].(type) {
-				case int64:
-					sum += int32(v)
-				case float64:
-					sum += int32(v)
-				case string:
-					if q, err := resource.ParseQuantity(v); err == nil {
-						sum += int32(q.Value())
-					}
-				default:
-					if q, err := resource.ParseQuantity(fmt.Sprint(v)); err == nil {
-						sum += int32(q.Value())
-					}
-				}
-			}
-		}
-		if sum > 0 {
-			admittedGPU = sum
-			break
-		}
+	for _, count := range ExtractClusterQueueFlavorUsage(cq) {
+		admittedGPU += count
 	}
 	return runningJobs, pendingJobs, admittedGPU
 }

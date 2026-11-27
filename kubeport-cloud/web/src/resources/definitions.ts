@@ -2174,3 +2174,101 @@ export function buildManifest(
     },
   };
 }
+
+export interface FormattedFlavorAvailability {
+  tone: "ok" | "zero" | "muted";
+  badge: string;
+  disabled: boolean;
+  hint?: string;
+}
+
+/**
+ * Formats discrete InstanceType / ResourcePool startable capacity into
+ * consistent three-state UI badges, disabled guards, and explanatory hints.
+ */
+export function formatFlavorAvailability(
+  instAvail:
+    | {
+        startable: number;
+        state?: string;
+        reason?: string;
+        reclaimableStartable?: number;
+        quotaRemainingGPUs?: number;
+        quotaCeilingGPUs?: number;
+        freeGPU?: number;
+      }
+    | undefined,
+  poolAvail: { startable: number; freeGPU?: number } | undefined,
+  gpuCount: number,
+  zh: boolean,
+): FormattedFlavorAvailability | undefined {
+  if (instAvail) {
+    if (instAvail.state === "exceeds_quota") {
+      const ceilingHint =
+        instAvail.quotaCeilingGPUs !== undefined
+          ? zh
+            ? `单实例需 ${gpuCount} GPU，超出当前工作空间配额上限 (${instAvail.quotaCeilingGPUs} GPU)`
+            : `Requires ${gpuCount} GPUs, above workspace ceiling (${instAvail.quotaCeilingGPUs} GPUs)`
+          : instAvail.reason;
+      return {
+        tone: "muted",
+        badge: zh ? "超出配额上限" : "Exceeds quota",
+        disabled: true,
+        hint: ceilingHint,
+      };
+    }
+    if (instAvail.startable > 0) {
+      const reclaim = instAvail.reclaimableStartable ?? 0;
+      return {
+        tone: "ok",
+        badge: zh ? `可启动 ${instAvail.startable}` : `${instAvail.startable} startable`,
+        disabled: false,
+        hint:
+          reclaim > 0
+            ? zh
+              ? `含 ${reclaim} 台可通过抢占低优 Spot 任务立即释放`
+              : `Includes ${reclaim} via Spot preemption`
+            : undefined,
+      };
+    }
+    let hint = instAvail.reason;
+    if (
+      gpuCount > 0 &&
+      instAvail.quotaRemainingGPUs !== undefined &&
+      instAvail.quotaRemainingGPUs < gpuCount
+    ) {
+      hint = zh
+        ? `工作空间当前剩余配额 ${instAvail.quotaRemainingGPUs} GPU，提交后将在队列等待配额释放`
+        : `Workspace has ${instAvail.quotaRemainingGPUs} remaining GPUs; will queue`;
+    } else if (gpuCount > 1 && (instAvail.freeGPU ?? 0) >= gpuCount) {
+      hint = zh
+        ? `集群共空闲 ${instAvail.freeGPU} GPU，但分散在不同节点，无单机连续 ${gpuCount} 卡槽位；提交后将在队列等待`
+        : `${instAvail.freeGPU} free GPUs fragmented across nodes; will queue`;
+    } else if (!hint) {
+      hint = zh
+        ? "当前无空闲槽位，提交后将在队列中排队等待"
+        : "Cluster busy; workload will wait in queue";
+    }
+    return {
+      tone: "zero",
+      badge: zh ? "需排队" : "Queue required",
+      disabled: false,
+      hint,
+    };
+  }
+  if (!poolAvail) {
+    return undefined;
+  }
+  if (poolAvail.startable > 0) {
+    return {
+      tone: "ok",
+      badge: zh ? `可启动 ${poolAvail.startable}` : `${poolAvail.startable} startable`,
+      disabled: false,
+    };
+  }
+  return {
+    tone: "zero",
+    badge: zh ? "需排队" : "Queue required",
+    disabled: false,
+  };
+}

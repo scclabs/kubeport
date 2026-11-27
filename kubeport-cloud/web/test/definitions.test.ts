@@ -638,3 +638,83 @@ describe("TrainJob checkpoint payload", () => {
     expect(buildCheckpointSpec("  ", "/mnt/shared/x", "1800")).toBeUndefined();
   });
 });
+
+describe("formatFlavorAvailability", () => {
+  it("renders three-state instance type capacity, spot reclamation hint, fragmentation, and quota ceiling", async () => {
+    const { formatFlavorAvailability } = await import("../src/resources/definitions");
+
+    expect(
+      formatFlavorAvailability(
+        {
+          startable: 3,
+          state: "available",
+          reclaimableStartable: 1,
+        },
+        undefined,
+        1,
+        true,
+      ),
+    ).toEqual({
+      tone: "ok",
+      badge: "可启动 3",
+      disabled: false,
+      hint: "含 1 台可通过抢占低优 Spot 任务立即释放",
+    });
+
+    expect(
+      formatFlavorAvailability(
+        {
+          startable: 0,
+          state: "queue_required",
+          freeGPU: 8,
+          quotaRemainingGPUs: 16,
+        },
+        undefined,
+        8,
+        true,
+      ),
+    ).toEqual({
+      tone: "zero",
+      badge: "需排队",
+      disabled: false,
+      hint: "集群共空闲 8 GPU，但分散在不同节点，无单机连续 8 卡槽位；提交后将在队列等待",
+    });
+
+    expect(
+      formatFlavorAvailability(
+        {
+          startable: 0,
+          state: "queue_required",
+          freeGPU: 8,
+          quotaRemainingGPUs: 2,
+        },
+        undefined,
+        4,
+        false,
+      ),
+    ).toEqual({
+      tone: "zero",
+      badge: "Queue required",
+      disabled: false,
+      hint: "Workspace has 2 remaining GPUs; will queue",
+    });
+
+    expect(
+      formatFlavorAvailability(
+        {
+          startable: 0,
+          state: "exceeds_quota",
+          quotaCeilingGPUs: 4,
+        },
+        undefined,
+        8,
+        true,
+      ),
+    ).toEqual({
+      tone: "muted",
+      badge: "超出配额上限",
+      disabled: true,
+      hint: "单实例需 8 GPU，超出当前工作空间配额上限 (4 GPU)",
+    });
+  });
+});

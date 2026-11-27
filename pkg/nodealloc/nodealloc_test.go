@@ -192,3 +192,29 @@ func TestNodeWarmingReadyChecksGPUAndRDMA(t *testing.T) {
 		t.Fatal("expected NodeWarmingReady=false while GPU device plugin reports 0 GPUs")
 	}
 }
+
+func TestInstanceTypesForNodeRDMAAwareNamingAndFlag(t *testing.T) {
+	rdmaNode := h800Node("gn-rdma", map[string]string{"kubeport.scclabs.dev/rdma": "true"})
+	rdmaITs := InstanceTypesForNode(&rdmaNode)
+	if len(rdmaITs) != 4 {
+		t.Fatalf("expected 4 RDMA slices (1,2,4,8), got %d", len(rdmaITs))
+	}
+	if rdmaITs[0].Name != "gpu-h800-rdma-1x" || !rdmaITs[0].Spec.RDMA || rdmaITs[0].Spec.IsResourceSpec {
+		t.Fatalf("unexpected RDMA 1x slice: %+v %+v", rdmaITs[0].Name, rdmaITs[0].Spec)
+	}
+	if rdmaITs[3].Name != "gpu-h800-rdma-8x" || !rdmaITs[3].Spec.RDMA || !rdmaITs[3].Spec.IsResourceSpec {
+		t.Fatalf("unexpected RDMA 8x slice: %+v %+v", rdmaITs[3].Name, rdmaITs[3].Spec)
+	}
+
+	plainNode := h800Node("gn-plain", nil)
+	plainITs := InstanceTypesForNode(&plainNode)
+	if len(plainITs) != 4 {
+		t.Fatalf("expected 4 non-RDMA slices, got %d", len(plainITs))
+	}
+	if plainITs[0].Name != "gpu-h800-1x" || plainITs[0].Spec.RDMA {
+		t.Fatalf("unexpected non-RDMA 1x slice: %+v %+v", plainITs[0].Name, plainITs[0].Spec)
+	}
+	if plainITs[3].Name != "gpu-h800-8x" || plainITs[3].Spec.RDMA || !plainITs[3].Spec.IsResourceSpec {
+		t.Fatalf("unexpected non-RDMA 8x slice: %+v %+v", plainITs[3].Name, plainITs[3].Spec)
+	}
+}

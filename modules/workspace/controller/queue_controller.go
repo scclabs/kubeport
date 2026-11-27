@@ -445,6 +445,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	q.Status.RunningJobs = runningJobs
 	q.Status.PendingJobs = pendingJobs
 	q.Status.AdmittedGPU = admittedGPU
+	q.Status.AdmittedByFlavor = tenancy.ExtractClusterQueueFlavorUsage(liveCQ)
 	q.Status.State = tenancy.QueueStateWithStopPolicy(suspended, stopPolicy, admittedGPU, pendingJobs)
 	q.Status.ObservedGeneration = q.Generation
 	condReason := "Applied"

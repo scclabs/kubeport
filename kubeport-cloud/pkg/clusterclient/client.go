@@ -53,24 +53,24 @@ func (e *APIError) Error() string {
 
 // MeteringRecord mirrors kp-apiserver's /v1/metering/records item.
 type MeteringRecord struct {
-	ID             string            `json:"id"`
-	Workspace      string            `json:"workspace"`
-	Cluster        string            `json:"cluster"`
-	WorkloadUID    string            `json:"workloadUid,omitempty"`
-	WorkloadKind   string            `json:"workloadKind,omitempty"`
-	WorkloadName   string            `json:"workloadName,omitempty"`
-	InstanceType   string            `json:"instanceType,omitempty"`
+	ID                 string            `json:"id"`
+	Workspace          string            `json:"workspace"`
+	Cluster            string            `json:"cluster"`
+	WorkloadUID        string            `json:"workloadUid,omitempty"`
+	WorkloadKind       string            `json:"workloadKind,omitempty"`
+	WorkloadName       string            `json:"workloadName,omitempty"`
+	InstanceType       string            `json:"instanceType,omitempty"`
 	ResourcePool       string            `json:"resourcePool,omitempty"`
 	ResourceType       string            `json:"resourceType,omitempty"`
 	BillingMode        string            `json:"billingMode,omitempty"`
 	QueueClass         string            `json:"queueClass,omitempty"`
 	ActualProvisioning string            `json:"actualProvisioning,omitempty"`
 	Metric             string            `json:"metric"`
-	Quantity       string            `json:"quantity"`
-	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
-	WindowStart    time.Time         `json:"windowStart"`
-	WindowEnd      *time.Time        `json:"windowEnd,omitempty"`
-	CreatedAt      time.Time         `json:"createdAt,omitempty"`
+	Quantity           string            `json:"quantity"`
+	ExternalLabels     map[string]string `json:"externalLabels,omitempty"`
+	WindowStart        time.Time         `json:"windowStart"`
+	WindowEnd          *time.Time        `json:"windowEnd,omitempty"`
+	CreatedAt          time.Time         `json:"createdAt,omitempty"`
 }
 
 // MeteringPage mirrors kp-apiserver's cursor-paginated /v1/metering/records response.
@@ -91,6 +91,34 @@ type InventoryAvailability struct {
 	AvailabilityKind  string `json:"availabilityKind,omitempty"`
 	AvailabilityState string `json:"availabilityState,omitempty"`
 	NextTransitionAt  string `json:"nextTransitionAt,omitempty"`
+}
+
+// InstanceTypeAvailability mirrors one item in kp-apiserver's /v1/inventory instanceTypes list.
+type InstanceTypeAvailability struct {
+	Cluster              string `json:"cluster,omitempty"`
+	Flavor               string `json:"flavor"`
+	HardwareFamily       string `json:"hardwareFamily"`
+	GPUs                 int32  `json:"gpus,omitempty"`
+	GPUType              string `json:"gpuType,omitempty"`
+	RDMA                 bool   `json:"rdma,omitempty"`
+	FreeGPU              int32  `json:"freeGPU"`
+	ReclaimableSpotGPU   int32  `json:"reclaimableSpotGPU,omitempty"`
+	PhysicalStartable    int32  `json:"physicalStartable"`
+	ReclaimableStartable int32  `json:"reclaimableStartable,omitempty"`
+	QuotaRemainingGPUs   *int32 `json:"quotaRemainingGPUs,omitempty"`
+	QuotaCeilingGPUs     *int32 `json:"quotaCeilingGPUs,omitempty"`
+	Startable            int32  `json:"startable"`
+	State                string `json:"state"`
+	Reason               string `json:"reason,omitempty"`
+}
+
+// InventoryResponse mirrors kp-apiserver's GET /v1/inventory response.
+type InventoryResponse struct {
+	Cluster       string                     `json:"cluster,omitempty"`
+	Synced        bool                       `json:"synced"`
+	Error         string                     `json:"error,omitempty"`
+	Availability  []InventoryAvailability    `json:"availability"`
+	InstanceTypes []InstanceTypeAvailability `json:"instanceTypes,omitempty"`
 }
 
 // Client talks to single-cluster kp-apiserver endpoints with delegated JWTs.
@@ -287,17 +315,31 @@ func (c *Client) GetWorkspaceOverview(ctx context.Context, cluster *store.Cluste
 // GetInventory reads per-flavor startable capacity from cluster's /v1/inventory,
 // optionally filtered to a single ResourcePool.
 func (c *Client) GetInventory(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, resourcePool ...string) ([]InventoryAvailability, error) {
-	path := "/v1/inventory"
+	pool := ""
 	if len(resourcePool) > 0 {
-		if pool := strings.TrimSpace(resourcePool[0]); pool != "" {
-			path += "?resourcePool=" + url.QueryEscape(pool)
-		}
+		pool = strings.TrimSpace(resourcePool[0])
 	}
-	var resp struct {
-		Availability []InventoryAvailability `json:"availability"`
-	}
-	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, path, nil, "", &resp)
+	resp, err := c.GetInventoryView(ctx, cluster, p, "", pool)
 	return resp.Availability, err
+}
+
+// GetInventoryView reads the full /v1/inventory payload from cluster, optionally
+// filtered by workspace quota headroom and/or resourcePool.
+func (c *Client) GetInventoryView(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, workspace, resourcePool string) (InventoryResponse, error) {
+	path := "/v1/inventory"
+	params := url.Values{}
+	if pool := strings.TrimSpace(resourcePool); pool != "" {
+		params.Set("resourcePool", pool)
+	}
+	if ws := strings.TrimSpace(workspace); ws != "" {
+		params.Set("workspace", ws)
+	}
+	if encoded := params.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var resp InventoryResponse
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, path, nil, "", &resp)
+	return resp, err
 }
 
 func (c *Client) GetInstanceType(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, name string) (*workspacev1alpha1.InstanceType, error) {
@@ -466,6 +508,8 @@ type WorkspaceFlavorCapacity struct {
 	GPUModel              string `json:"gpuModel"`
 	RDMA                  bool   `json:"rdma,omitempty"`
 	GuaranteedGPUs        int32  `json:"guaranteedGPUs"`
+	AllocatedGPUs         int32  `json:"allocatedGPUs,omitempty"`
+	RemainingGPUs         *int32 `json:"remainingGPUs,omitempty"`
 	BorrowLimitGPUs       *int32 `json:"borrowLimitGPUs,omitempty"`
 	LendingLimitGPUs      *int32 `json:"lendingLimitGPUs,omitempty"`
 	CohortElasticGPUs     int32  `json:"cohortElasticGPUs"`
@@ -478,12 +522,13 @@ type WorkspaceFlavorCapacity struct {
 
 // WorkspaceCapacity mirrors kp-apiserver's GET /v1/workspaces/{workspace}/capacity response.
 type WorkspaceCapacity struct {
-	Cluster     string                    `json:"cluster"`
-	Workspace   string                    `json:"workspace"`
-	Cohort      string                    `json:"cohort"`
-	CohortPhase string                    `json:"cohortPhase,omitempty"`
-	Synced      bool                      `json:"synced"`
-	Flavors     []WorkspaceFlavorCapacity `json:"flavors"`
+	Cluster       string                     `json:"cluster"`
+	Workspace     string                     `json:"workspace"`
+	Cohort        string                     `json:"cohort"`
+	CohortPhase   string                     `json:"cohortPhase,omitempty"`
+	Synced        bool                       `json:"synced"`
+	Flavors       []WorkspaceFlavorCapacity  `json:"flavors"`
+	InstanceTypes []InstanceTypeAvailability `json:"instanceTypes,omitempty"`
 }
 
 // GetComputeCohort fetches one ComputeCohort resource from cluster.

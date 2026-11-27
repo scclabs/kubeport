@@ -157,11 +157,20 @@ Pod 在使用逻辑队列（未指定物理独占池，或投递至 `spot` 多 F
 
 ---
 
-## 7. 计量归因、逻辑容量视图与 `kubeport-cloud` 衔接
+## 7. 计量归因、防碎片剩余可启动容量与 `kubeport-cloud` 衔接
 
 1. **物理计量双维度（`apis/metering` + `modules/metering`）**：`UsageRecordSpec` 扩展 `queueClass`（`ondemand | spot`）与 `actualProvisioning`（从落点 Node 实时采集 `ondemand | tidal | iaas-spot`），既保证对客户按队列契约结算，又支持平台精细核算沉没闲置毛利与云 IaaS 成本。
-2. **租户逻辑容量视图（`GET /v1/workspaces/{workspace}/capacity`）**：联表 `Workspace` 与 `ComputeCohort`，返回各 `(gpuModel, rdma)` 的保底额度、可借用弹性余量、潮汐与 IaaS Spot 可用容量、热备及可售保底卡数。
-3. **`kubeport-cloud` 按卡购买逻辑保底**：支持按卡起购/续费/退订（通过 `ComputeCohort.status.flavors[].sellableGuaranteeGPUs` 校验余量，幂等 `PATCH Workspace.spec.computeQuotas`），并在账单核销中区分保底内核销与超额弹性计费。
+2. **RDMA 感知的规格自动推导（`pkg/nodealloc` + `modules/workspace`）**：节点探测在普通规格（`gpu-{slug}-{n}x`）基础上，当节点启用 RDMA（`network.scclabs.dev/rdma=true`）时同步合成带高速互联标识的规格（`gpu-{slug}-rdma-{n}x`，`spec.rdma: true`），确保租户保底/借用配额的 `(gpuModel, rdma)` 维度与实例规格 `InstanceType` 一一对齐。
+3. **防碎片按节点离散槽位与 Spot 可抢占核算（`modules/workspace` + `apiserver/inventory`）**：
+   - `ResourcePoolReconciler` 维护 `ResourcePool.status.nodeSlots`（各节点空闲 CPU/内存/GPU，与按稳态按需语义剥离出 `reclaimableSpotGPU`——仅统计普通按需节点上可被按需/保底工作负载抢占的 `kp-spot-opportunistic` / Spot-Tidal Pod）；
+   - `WorkspaceReconciler` 持续汇总工作空间内活跃的非 Spot GPU Pod 用量写入 `Workspace.status.allocatedGPUs[familyKey]`，与 `ComputeQuota`（`guaranteedGPUs + borrowLimitGPUs`）计算逻辑配额余量 `remainingGPUs`；
+   - 对于任意 `InstanceType`（单实例需 `g` 卡），结合工作空间允许访问的资源池节点槽位执行离散装箱与逻辑配额交集：
+     $$\text{Startable}(w, t) = \min\Big(\lfloor \frac{\text{WorkspaceQuotaRemaining}(w, t)}{g} \rfloor,\ \sum_{n \in \text{allowed}(w)} \text{DiscreteFit}(n, t) + \text{ReclaimableSpotSlots}(w, t)\Big)$$
+   - `GET /v1/inventory?workspace={ws}` 与 `GET /v1/workspaces/{workspace}/capacity` 对每个规格输出三态可用性（`instanceTypes[]`）：
+     - `available`：`startable > 0`，可立即调度启动；
+     - `queue_required`：`startable == 0` 且单实例规格未超过工作空间最大配额上限（集群忙碌、多卡跨节点碎片化或工作空间当前配额暂满），提交后进入 Kueue `LocalQueue` 排队等待；
+     - `exceeds_quota`：`g > ceilingGPUs`（工作空间逻辑配额上限为 0 或小于单实例所需卡数），前端直接禁选。
+4. **`kubeport-cloud` 按卡购买逻辑保底**：支持按卡起购/续费/退订（通过 `ComputeCohort.status.flavors[].sellableGuaranteeGPUs` 校验余量，幂等 `PATCH Workspace.spec.computeQuotas`），并在账单核销中区分保底内核销与超额弹性计费。
 
 ---
 

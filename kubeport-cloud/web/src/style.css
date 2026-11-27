@@ -4135,7 +4135,7 @@ textarea:focus-visible {
   transition: border-color 0.14s, background 0.14s;
 }
 
-.ve-flavor-card:hover {
+.ve-flavor-card:hover:not(:disabled):not(.disabled) {
   border-color: var(--ve-blue);
 }
 
@@ -4143,6 +4143,14 @@ textarea:focus-visible {
   border-color: var(--ve-blue);
   background: var(--ve-blue-surface);
   box-shadow: 0 0 0 1px var(--ve-blue);
+}
+
+.ve-flavor-card.disabled,
+.ve-flavor-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background: var(--control-bg);
+  border-color: var(--hairline);
 }
 
 .ve-flavor-head {
@@ -4179,6 +4187,12 @@ textarea:focus-visible {
 .ve-avail-badge.zero {
   background: var(--ve-orange-soft);
   color: var(--ve-orange-deep);
+}
+
+.ve-avail-badge.muted {
+  background: var(--control-bg);
+  color: var(--mute);
+  border: 1px solid var(--hairline);
 }
 
 .ve-chip-btn {

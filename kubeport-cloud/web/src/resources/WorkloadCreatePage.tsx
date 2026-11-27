@@ -28,6 +28,7 @@ import {
   listFull,
   v1CollectionPath,
   type FlavorAvailability,
+  type InstanceTypeAvailability,
   type ProjectedObject,
 } from "../api";
 import { useI18n } from "../i18n";
@@ -37,6 +38,7 @@ import { errorLine, useMutation } from "../useMutation";
 import type { Fleet } from "../viewprops";
 import {
   buildCheckpointSpec,
+  formatFlavorAvailability,
   getPath,
   metaOf,
   parseArgv,
@@ -118,6 +120,25 @@ function asNumber(v: unknown, fallback = 0): number {
 
 function asStringArray(v: unknown): string[] {
   return Array.isArray(v) ? v.map((x) => String(x)).filter(Boolean) : [];
+}
+
+function pickDefaultFlavor(
+  candidates: FlavorItem[],
+  availMap: Map<string, InstanceTypeAvailability>,
+  isDevBox: boolean,
+): string {
+  const allowed = candidates.filter((f) => availMap.get(f.name)?.state !== "exceeds_quota");
+  const list = allowed.length > 0 ? allowed : candidates;
+  if (isDevBox) {
+    const cpuStartable = list.find(
+      (f) => f.gpuCount === 0 && (availMap.get(f.name)?.startable ?? 1) > 0,
+    );
+    if (cpuStartable) return cpuStartable.name;
+    const cpuAny = list.find((f) => f.gpuCount === 0);
+    if (cpuAny) return cpuAny.name;
+  }
+  const startable = list.find((f) => (availMap.get(f.name)?.startable ?? 1) > 0);
+  return startable?.name || list[0]?.name || "";
 }
 
 function defaultScopeFor(kindId: WorkloadKindId): string {
@@ -286,6 +307,7 @@ export function WorkloadCreatePage({
   const [wsAllowedPools, setWsAllowedPools] = useState<string[]>([]);
   const [flavors, setFlavors] = useState<FlavorItem[]>([]);
   const [inventory, setInventory] = useState<FlavorAvailability[]>([]);
+  const [instanceInventory, setInstanceInventory] = useState<InstanceTypeAvailability[]>([]);
   const [queues, setQueues] = useState<string[]>([]);
   const [presetImages, setPresetImages] = useState<PresetImageItem[]>([]);
   const [customImages, setCustomImages] = useState<CustomImageItem[]>([]);
@@ -382,7 +404,25 @@ export function WorkloadCreatePage({
   }, [rawFleetPools, scope, targetCluster, wsAllowedPools, kindId, zh]);
 
   useEffect(() => {
+    if (!targetCluster && (defaultCluster || pools[0]?.cluster)) {
+      setTargetCluster(defaultCluster || pools[0]?.cluster || "");
+    }
     if (pools.length === 0) return;
+    if (kindId === "devboxes") {
+      // DevBox defaults to Kueue logical pool routing (resourcePool omitted);
+      // only clear an explicit pool pin if it no longer exists under the current scope/cluster.
+      if (
+        resourcePool &&
+        !pools.some(
+          (p) =>
+            p.name === resourcePool &&
+            (!targetCluster || !p.cluster || p.cluster === targetCluster),
+        )
+      ) {
+        setResourcePool("");
+      }
+      return;
+    }
     const match = pools.find(
       (p) => p.name === resourcePool && (!targetCluster || !p.cluster || p.cluster === targetCluster),
     );
@@ -394,7 +434,7 @@ export function WorkloadCreatePage({
         setTargetCluster(picked.cluster);
       }
     }
-  }, [pools, resourcePool, targetCluster]);
+  }, [kindId, pools, resourcePool, targetCluster, defaultCluster]);
 
   const distinctPoolClusters = useMemo(() => {
     const s = new Set<string>();
@@ -416,7 +456,6 @@ export function WorkloadCreatePage({
       scope ? safe(getKind("workspaces", scope, cl), null) : Promise.resolve(null),
       safe(listFull("imageregistries", undefined, undefined, cl), []),
       safe(listFull("instancetypes", undefined, undefined, cl), []),
-      safe(getInventory({ cluster: cl }), { cluster: "", synced: false, availability: [] }),
       safe(listFull("queues", scope, undefined, cl), []),
       safe(listFull("clusterimages", undefined, { scope: imgScope }, cl), []),
       safe(listFull("imagerepositories", scope, undefined, cl), []),
@@ -432,7 +471,6 @@ export function WorkloadCreatePage({
         wsObj,
         rawRegistries,
         rawFlavors,
-        invResp,
         rawQueues,
         rawClusterImgs,
         rawRepos,
@@ -505,9 +543,10 @@ export function WorkloadCreatePage({
           };
         });
 
-        const nextQueues = rawQueues.map((q) => metaOf(q).name).filter(Boolean);
+        const nextQueues = rawQueues
+          .map((q) => metaOf(q).name)
+          .filter((q) => Boolean(q) && (kindId !== "devboxes" || q !== "spot"));
         setFlavors(parsedFlavors);
-        setInventory(invResp.availability ?? []);
         setQueues(nextQueues);
         setQueue((prev) => (prev && nextQueues.includes(prev) ? prev : ""));
         setPresetImages(parsedPresets);
@@ -528,9 +567,6 @@ export function WorkloadCreatePage({
           datasetversions: rawDatasetVers.map((x) => metaOf(x).name).filter(Boolean),
         });
 
-        setInstanceType((prev) =>
-          prev && parsedFlavors.some((f) => f.name === prev) ? prev : parsedFlavors[0]?.name || "",
-        );
         setImage((prev) => prev || parsedPresets[0]?.image || "");
         setCkptVolume((prev) => prev || metaOf(rawShared[0] ?? {}).name || "");
         setLoadingLookups(false);
@@ -542,6 +578,22 @@ export function WorkloadCreatePage({
     };
   }, [kindId, scope, targetCluster]);
 
+  useEffect(() => {
+    let live = true;
+    const cl = targetCluster.trim() || undefined;
+    const pool = resourcePool.trim() || undefined;
+    getInventory({ cluster: cl, workspace: scope, resourcePool: pool })
+      .catch(() => ({ cluster: "", synced: false, availability: [], instanceTypes: [] }))
+      .then((invResp) => {
+        if (!live) return;
+        setInventory(invResp.availability ?? []);
+        setInstanceInventory(invResp.instanceTypes ?? []);
+      });
+    return () => {
+      live = false;
+    };
+  }, [scope, targetCluster, resourcePool]);
+
   // Inventory lookup map keyed by `${pool}:${flavor}`
   const inventoryMap = useMemo(() => {
     const m = new Map<string, FlavorAvailability>();
@@ -550,6 +602,14 @@ export function WorkloadCreatePage({
     }
     return m;
   }, [inventory]);
+
+  const instanceAvailabilityMap = useMemo(() => {
+    const m = new Map<string, InstanceTypeAvailability>();
+    for (const item of instanceInventory) {
+      m.set(item.flavor, item);
+    }
+    return m;
+  }, [instanceInventory]);
 
   // Filter flavors compatible with selected pool (if constraints declared)
   const visibleFlavors = useMemo(() => {
@@ -567,12 +627,22 @@ export function WorkloadCreatePage({
     return filtered.length > 0 ? filtered : flavors;
   }, [flavors, pools, resourcePool]);
 
-  // Ensure instanceType stays valid when pool changes
+  // Keep instanceType valid when pool or quota headroom changes
   useEffect(() => {
-    if (visibleFlavors.length > 0 && !visibleFlavors.some((f) => f.name === instanceType)) {
-      setInstanceType(visibleFlavors[0]?.name ?? "");
+    if (visibleFlavors.length === 0) return;
+    const hasAllowed = visibleFlavors.some(
+      (f) => instanceAvailabilityMap.get(f.name)?.state !== "exceeds_quota",
+    );
+    const currentInPool = visibleFlavors.some((f) => f.name === instanceType);
+    const currentBlocked =
+      hasAllowed && instanceAvailabilityMap.get(instanceType)?.state === "exceeds_quota";
+    if (!currentInPool || currentBlocked) {
+      const next = pickDefaultFlavor(visibleFlavors, instanceAvailabilityMap, kindId === "devboxes");
+      if (next !== instanceType) {
+        setInstanceType(next);
+      }
     }
-  }, [visibleFlavors, instanceType]);
+  }, [visibleFlavors, instanceType, instanceAvailabilityMap, kindId]);
 
   // Filter model versions by selected model
   const filteredModelVersions = useMemo(() => {
@@ -601,6 +671,16 @@ export function WorkloadCreatePage({
       if (!instanceType.trim()) {
         return { error: zh ? "请选择计算规格。" : "Select an instance type." };
       }
+    }
+    if (
+      instanceType.trim() &&
+      instanceAvailabilityMap.get(instanceType.trim())?.state === "exceeds_quota"
+    ) {
+      return {
+        error: zh
+          ? "所选计算规格超出当前工作空间配额上限，请更换较小规格。"
+          : "Selected instance type exceeds workspace quota ceiling.",
+      };
     }
 
     const payload: Record<string, unknown> = {
@@ -985,16 +1065,28 @@ export function WorkloadCreatePage({
     </div>
   );
 
-  const renderComputeSelector = () => (
+  const renderPoolAndQueueSelector = () => (
     <>
       <div className="ve-form-row">
         <div className="ve-form-label">
-          {zh ? "资源来源" : "Resource Pool"}
+          {zh ? "资源池" : "Resource Pool"}
           {kindId !== "devboxes" ? <span className="req-star">*</span> : null}
         </div>
         <div className="ve-form-control">
           {pools.length > 0 ? (
             <div className="ve-pill-group">
+              {kindId === "devboxes" ? (
+                <button
+                  type="button"
+                  className={`ve-pill-btn ${resourcePool === "" ? "active" : ""}`.trim()}
+                  onClick={() => setResourcePool("")}
+                >
+                  <span>{zh ? "自动路由（Kueue 逻辑池）" : "Auto (Kueue Logical Pool)"}</span>
+                  <span className="ve-pill-meta">
+                    {zh ? "推荐 · 按规格匹配物理资源" : "Recommended · routed by flavor"}
+                  </span>
+                </button>
+              ) : null}
               {pools.map((p) => {
                 const isSelected =
                   resourcePool === p.name &&
@@ -1031,7 +1123,13 @@ export function WorkloadCreatePage({
               className="ve-input-wide"
               value={resourcePool}
               disabled={submitMutation.pending}
-              placeholder="gpu-h100"
+              placeholder={
+                kindId === "devboxes"
+                  ? zh
+                    ? "留空由 Kueue 逻辑池自动调度"
+                    : "Leave empty for Kueue logical pool routing"
+                  : "gpu-h100"
+              }
               onChange={(e) => setResourcePool(e.target.value)}
             />
           )}
@@ -1043,8 +1141,8 @@ export function WorkloadCreatePage({
           {kindId === "devboxes" ? (
             <div className="field-hint">
               {zh
-                ? "支持创建后在 CPU 与 GPU 资源池间无损改配（:resize），保留持久化系统盘与代码。"
-                : "Supports lossless resize across CPU and GPU pools while preserving the system disk."}
+                ? "仅在需要固定调度到独占包机池时填写；留空则通过工作空间逻辑队列自动匹配兼容物理池。"
+                : "Optional escape hatch to pin a dedicated pool; leave unset for Kueue logical pool routing."}
             </div>
           ) : null}
         </div>
@@ -1060,7 +1158,7 @@ export function WorkloadCreatePage({
               disabled={submitMutation.pending}
               onChange={(e) => setQueue(e.target.value)}
             >
-              <option value="">{zh ? "默认队列（不指定）" : "Default (unspecified)"}</option>
+              <option value="">{zh ? "默认按需队列（ondemand）" : "Default (ondemand)"}</option>
               {queues.map((q) => (
                 <option key={q} value={q}>
                   {q}
@@ -1077,35 +1175,80 @@ export function WorkloadCreatePage({
               onChange={(e) => setQueue(e.target.value)}
             />
           )}
+          {kindId === "devboxes" ? (
+            <div className="field-hint">
+              {zh
+                ? "交互式开发机默认运行在 ondemand 队列（屏蔽 spot 抢占队列），仅在使用自定义子队列时调整。"
+                : "DevBoxes use the non-preemptible ondemand queue (spot is disallowed)."}
+            </div>
+          ) : null}
         </div>
       </div>
+    </>
+  );
+
+  const enabledClusters = (fleet.clusters ?? []).filter((c) => c.enabled !== false);
+  const selectedFlavorAvail = instanceAvailabilityMap.get(instanceType.trim());
+  const selectedPoolAvail = resourcePool
+    ? inventoryMap.get(`${resourcePool}:${instanceType.trim()}`)
+    : undefined;
+  const selectedFlavorFmt = formatFlavorAvailability(
+    selectedFlavorAvail,
+    selectedPoolAvail,
+    selectedFlavorObj?.gpuCount ?? 0,
+    zh,
+  );
+
+  const renderInstanceTypeSelector = () => (
+    <>
+      {kindId === "devboxes" && enabledClusters.length > 1 ? (
+        <div className="ve-form-row">
+          <div className="ve-form-label">{zh ? "目标集群" : "Target Cluster"}</div>
+          <div className="ve-form-control">
+            <div className="ve-pill-group">
+              {enabledClusters.map((cl) => (
+                <button
+                  key={cl.name}
+                  type="button"
+                  className={`ve-pill-btn ${targetCluster === cl.name ? "active" : ""}`.trim()}
+                  onClick={() => setTargetCluster(cl.name)}
+                >
+                  <span>{cl.displayName || cl.name}</span>
+                  {cl.region ? <span className="ve-pill-meta">{cl.region}</span> : null}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="ve-form-row">
         <div className="ve-form-label">
-          {zh ? "计算资源" : "Instance Type"}
+          {zh ? "计算规格" : "Instance Type"}
           {kindId !== "devboxes" ? <span className="req-star">*</span> : null}
         </div>
         <div className="ve-form-control">
           {visibleFlavors.length > 0 ? (
             <div className="ve-flavor-grid">
               {visibleFlavors.map((f) => {
-                const avail = inventoryMap.get(`${resourcePool}:${f.name}`);
+                const instAvail = instanceAvailabilityMap.get(f.name);
+                const poolAvail = resourcePool ? inventoryMap.get(`${resourcePool}:${f.name}`) : undefined;
+                const fmt = formatFlavorAvailability(instAvail, poolAvail, f.gpuCount, zh);
                 const selected = instanceType === f.name;
                 return (
                   <button
                     key={f.name}
                     type="button"
-                    className={`ve-flavor-card ${selected ? "active" : ""}`.trim()}
-                    onClick={() => setInstanceType(f.name)}
+                    disabled={fmt?.disabled}
+                    className={`ve-flavor-card ${selected ? "active" : ""} ${fmt?.disabled ? "disabled" : ""}`.trim()}
+                    onClick={() => {
+                      if (!fmt?.disabled) setInstanceType(f.name);
+                    }}
                   >
                     <div className="ve-flavor-head">
                       <span className="ve-flavor-name mono">{f.name}</span>
-                      {avail ? (
-                        <span
-                          className={`ve-avail-badge ${avail.startable > 0 ? "ok" : "zero"}`.trim()}
-                        >
-                          {zh ? `可启动 ${avail.startable}` : `${avail.startable} startable`}
-                        </span>
+                      {fmt ? (
+                        <span className={`ve-avail-badge ${fmt.tone}`.trim()}>{fmt.badge}</span>
                       ) : null}
                     </div>
                     <div className="ve-flavor-spec">
@@ -1132,8 +1275,25 @@ export function WorkloadCreatePage({
               onChange={(e) => setInstanceType(e.target.value)}
             />
           )}
+          {selectedFlavorFmt?.hint ? (
+            <div className="field-hint">{selectedFlavorFmt.hint}</div>
+          ) : null}
+          {kindId === "devboxes" ? (
+            <div className="field-hint">
+              {zh
+                ? "默认按 Kueue 逻辑池自动匹配兼容资源并结合工作空间配额展示可启动台数；创建后仍支持 CPU/GPU 无损改配（:resize）。"
+                : "Routed via Kueue logical pool with workspace-aware startable counts; supports lossless CPU/GPU :resize after creation."}
+            </div>
+          ) : null}
         </div>
       </div>
+    </>
+  );
+
+  const renderComputeSelector = () => (
+    <>
+      {renderPoolAndQueueSelector()}
+      {renderInstanceTypeSelector()}
     </>
   );
 
@@ -1510,7 +1670,7 @@ export function WorkloadCreatePage({
               <section className="ve-create-section">
                 <h3 className="ve-create-section-title">{zh ? "环境与算力配置" : "Environment & Compute"}</h3>
                 {renderImagePicker()}
-                {renderComputeSelector()}
+                {renderInstanceTypeSelector()}
                 <div className="ve-form-row">
                   <div className="ve-form-label">
                     {zh ? "系统盘容量" : "System Disk"}
@@ -1643,6 +1803,7 @@ export function WorkloadCreatePage({
                 </div>
                 {showAdvanced ? (
                   <>
+                    {renderPoolAndQueueSelector()}
                     {renderEnvEditor()}
                     <div className="ve-form-row">
                       <div className="ve-form-label">{zh ? "调度优先级" : "Priority Class"}</div>

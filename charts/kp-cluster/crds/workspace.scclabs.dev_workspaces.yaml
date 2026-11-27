@@ -272,6 +272,14 @@ spec:
           status:
             description: WorkspaceStatus reports the observed state of a tenant project.
             properties:
+              allocatedGPUs:
+                additionalProperties:
+                  format: int32
+                  type: integer
+                description: |-
+                  AllocatedGPUs tracks currently admitted or running active non-Spot GPUs per
+                  hardware family key (e.g. "h800-rdma", "h100").
+                type: object
               conditions:
                 description: Conditions describe readiness of the namespace, quota
                   and RBAC objects.

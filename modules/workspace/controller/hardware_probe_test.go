@@ -256,6 +256,15 @@ func TestNodeHardwareProbeCreatesHomogeneousPoolsPriorityClassesAndSkipsDedicate
 	if !h800Pool.Spec.RDMAEnabled {
 		t.Fatal("expected RDMAEnabled=true on elastic-h800-rdma")
 	}
+	for _, wantIT := range []string{"gpu-h800-rdma-1x", "gpu-h800-rdma-2x", "gpu-h800-rdma-4x", "gpu-h800-rdma-8x"} {
+		var it workspacev1alpha1.InstanceType
+		if err := fc.Get(t.Context(), client.ObjectKey{Name: wantIT}, &it); err != nil {
+			t.Fatalf("expected RDMA InstanceType %s: %v", wantIT, err)
+		}
+		if !it.Spec.RDMA {
+			t.Fatalf("expected %s Spec.RDMA=true", wantIT)
+		}
+	}
 	var cpuPool workspacev1alpha1.ResourcePool
 	if err := fc.Get(t.Context(), client.ObjectKey{Name: "elastic-cpu"}, &cpuPool); err != nil {
 		t.Fatalf("expected elastic-cpu: %v", err)

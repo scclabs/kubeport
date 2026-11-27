@@ -42,6 +42,7 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/workspace/pkg/capacity"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 	"github.com/scclabs/kubeport/pkg/nodealloc"
 )
@@ -347,7 +348,9 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	var total, healthy, totalGPU, schedulableNodes, schedulableGPU, schedulableFreeGPU, allocated int32
+	isOnDemandPool := capacity.EffectivePoolProvisioning(&pool) == wellknown.ProvisioningOnDemand
+	var total, healthy, totalGPU, schedulableNodes, schedulableGPU, schedulableFreeGPU, reclaimableSpotGPU, allocated int32
+	var nodeSlots []workspacev1alpha1.ResourcePoolNodeSlot
 	var hasWarmingNodes bool
 	for _, node := range matchedNodes {
 		total++
@@ -357,8 +360,8 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 		gpu := nodealloc.NodeGPUCount(node)
 		totalGPU += gpu
-		nodeAllocated := allocatedGPUOnNode(ctx, r.Client, node)
-		allocated += nodeAllocated
+		allocStats := inspectNodeAllocation(ctx, r.Client, node, isOnDemandPool)
+		allocated += allocStats.allocGPU
 		warming := nodealloc.NodeHasTaintKey(node, wellknown.TaintNodeWarming)
 		draining := nodealloc.NodeHasTaintKey(node, wellknown.TaintTidalDraining)
 		if warming {
@@ -367,11 +370,33 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if ready && !node.Spec.Unschedulable && !warming && !draining {
 			schedulableNodes++
 			schedulableGPU += gpu
-			if avail := gpu - nodeAllocated; avail > 0 {
-				schedulableFreeGPU += avail
+			availGPU := max(gpu-allocStats.allocGPU, 0)
+			schedulableFreeGPU += availGPU
+			reclaimableSpotGPU += allocStats.reclaimGPU
+
+			totalCPU := int32(nodealloc.NodeResource(node, corev1.ResourceCPU))
+			totalMemGiB := int32(nodealloc.NodeResource(node, corev1.ResourceMemory) / (1 << 30))
+			slot := workspacev1alpha1.ResourcePoolNodeSlot{
+				Node:               node.Name,
+				TotalCPU:           totalCPU,
+				TotalMemoryGiB:     totalMemGiB,
+				FreeGPU:            availGPU,
+				ReclaimableSpotGPU: allocStats.reclaimGPU,
 			}
+			if totalCPU > 0 {
+				slot.FreeCPU = max(totalCPU-allocStats.usedCPU, 0)
+				slot.ReclaimableSpotCPU = allocStats.reclaimCPU
+			}
+			if totalMemGiB > 0 {
+				slot.FreeMemoryGiB = max(totalMemGiB-allocStats.usedMemGiB, 0)
+				slot.ReclaimableSpotMemoryGiB = allocStats.reclaimMemGiB
+			}
+			nodeSlots = append(nodeSlots, slot)
 		}
 	}
+	sort.Slice(nodeSlots, func(i, j int) bool {
+		return nodeSlots[i].Node < nodeSlots[j].Node
+	})
 
 	if err := r.ensureHardwareInstanceTypes(ctx, matchedNodes); err != nil {
 		return ctrl.Result{}, err
@@ -390,13 +415,17 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		schedulableNodes = 0
 		schedulableGPU = 0
 		free = 0
+		reclaimableSpotGPU = 0
+		nodeSlots = nil
 	}
 	pool.Status.TotalNodes = total
 	pool.Status.HealthyNodes = healthy
 	pool.Status.TotalGPU = totalGPU
 	pool.Status.AllocatedGPU = allocated
 	pool.Status.FreeGPU = free
+	pool.Status.ReclaimableSpotGPU = reclaimableSpotGPU
 	pool.Status.AllocatedNodes = allocatedNames
+	pool.Status.NodeSlots = nodeSlots
 	pool.Status.SchedulableNodes = schedulableNodes
 	pool.Status.SchedulableGPU = schedulableGPU
 	pool.Status.DrainingWorkloads = activeDrainingCount
@@ -968,14 +997,47 @@ func (r *ResourcePoolReconciler) setTidalCordonOnNode(ctx context.Context, node 
 	return nil
 }
 
-func allocatedGPUOnNode(ctx context.Context, c client.Client, node *corev1.Node) int32 {
+type nodeAllocationStats struct {
+	allocGPU      int32
+	reclaimGPU    int32
+	usedCPU       int32
+	reclaimCPU    int32
+	usedMemGiB    int32
+	reclaimMemGiB int32
+}
+
+func isReclaimableSpotPod(p *corev1.Pod) bool {
+	if p == nil {
+		return false
+	}
+	if p.Labels[wellknown.LabelQueueClass] == wellknown.QueueClassSpot ||
+		p.Labels[wellknown.LabelBillingMode] == wellknown.BillingSpot {
+		return true
+	}
+	if p.Spec.PriorityClassName == wellknown.PrioritySpotOpportunistic ||
+		p.Spec.PriorityClassName == wellknown.PriorityTidalBatch {
+		return true
+	}
+	if p.Spec.Priority != nil && *p.Spec.Priority <= wellknown.DefaultBorrowMaxPriorityThreshold {
+		return true
+	}
+	return false
+}
+
+func inspectNodeAllocation(ctx context.Context, c client.Client, node *corev1.Node, isOnDemandPool bool) nodeAllocationStats {
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods, client.MatchingFields{"spec.nodeName": node.Name}); err != nil {
 		if listErr := c.List(ctx, &pods); listErr != nil {
-			return 0
+			return nodeAllocationStats{}
 		}
 	}
-	var sum int32
+	var (
+		stats           nodeAllocationStats
+		usedMilliCPU    int64
+		reclaimMilliCPU int64
+		usedMemBytes    int64
+		reclaimMemBytes int64
+	)
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		if p.Spec.NodeName != node.Name {
@@ -984,25 +1046,65 @@ func allocatedGPUOnNode(ctx context.Context, c client.Client, node *corev1.Node)
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		sum += podGPURequests(p)
+		gpuReq, milliCPU, memBytes := podEffectiveRequests(p)
+		stats.allocGPU += gpuReq
+		usedMilliCPU += milliCPU
+		usedMemBytes += memBytes
+		if isOnDemandPool && isReclaimableSpotPod(p) {
+			stats.reclaimGPU += gpuReq
+			reclaimMilliCPU += milliCPU
+			reclaimMemBytes += memBytes
+		}
 	}
-	return sum
+	if usedMilliCPU > 0 {
+		stats.usedCPU = int32((usedMilliCPU + 999) / 1000)
+	}
+	if reclaimMilliCPU > 0 {
+		stats.reclaimCPU = int32((reclaimMilliCPU + 999) / 1000)
+	}
+	if usedMemBytes > 0 {
+		stats.usedMemGiB = int32((usedMemBytes + (1 << 30) - 1) >> 30)
+	}
+	if reclaimMemBytes > 0 {
+		stats.reclaimMemGiB = int32((reclaimMemBytes + (1 << 30) - 1) >> 30)
+	}
+	return stats
+}
+
+func podEffectiveRequests(p *corev1.Pod) (gpu int32, milliCPU, memBytes int64) {
+	gpuKey := corev1.ResourceName(kubeutil.ResourceNVIDIA)
+	for j := range p.Spec.Containers {
+		reqs := p.Spec.Containers[j].Resources.Requests
+		if q, ok := reqs[gpuKey]; ok {
+			gpu += int32(q.Value())
+		}
+		if q, ok := reqs[corev1.ResourceCPU]; ok {
+			milliCPU += q.MilliValue()
+		}
+		if q, ok := reqs[corev1.ResourceMemory]; ok {
+			memBytes += q.Value()
+		}
+	}
+	for j := range p.Spec.InitContainers {
+		reqs := p.Spec.InitContainers[j].Resources.Requests
+		if q, ok := reqs[gpuKey]; ok {
+			if v := int32(q.Value()); v > gpu {
+				gpu = v
+			}
+		}
+		if q, ok := reqs[corev1.ResourceCPU]; ok && q.MilliValue() > milliCPU {
+			milliCPU = q.MilliValue()
+		}
+		if q, ok := reqs[corev1.ResourceMemory]; ok && q.Value() > memBytes {
+			memBytes = q.Value()
+		}
+	}
+	return gpu, milliCPU, memBytes
 }
 
 func podGPURequests(p *corev1.Pod) int32 {
-	key := corev1.ResourceName(kubeutil.ResourceNVIDIA)
-	var podReq int32
-	for j := range p.Spec.Containers {
-		q := p.Spec.Containers[j].Resources.Requests[key]
-		podReq += int32(q.Value())
-	}
-	for j := range p.Spec.InitContainers {
-		q := p.Spec.InitContainers[j].Resources.Requests[key]
-		if v := int32(q.Value()); v > podReq {
-			podReq = v
-		}
-	}
-	return podReq
+	gpu, _, _ := podEffectiveRequests(p)
+	return gpu
 }
 
 func (r *ResourcePoolReconciler) countDrainingWorkloads(ctx context.Context, matchedNodes map[string]bool) (int32, error) {
@@ -1070,7 +1172,9 @@ func clearInvalidPoolStatus(pool *workspacev1alpha1.ResourcePool, reason, msg st
 	pool.Status.TotalGPU = 0
 	pool.Status.AllocatedGPU = 0
 	pool.Status.FreeGPU = 0
+	pool.Status.ReclaimableSpotGPU = 0
 	pool.Status.AllocatedNodes = nil
+	pool.Status.NodeSlots = nil
 	pool.Status.SchedulableNodes = 0
 	pool.Status.SchedulableGPU = 0
 	pool.Status.DrainingWorkloads = 0

@@ -104,7 +104,9 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 			s := sc.sellable
 			sc.invQueries = append(sc.invQueries, r.URL.RawQuery)
 			sc.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
+			pool := strings.TrimSpace(r.URL.Query().Get("resourcePool"))
+			resp := map[string]any{
 				"availability": []map[string]any{{
 					"pool":      "shared-h800",
 					"flavor":    "gpu-h800-8x",
@@ -113,7 +115,26 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 					"freeGPU":   s * 8,
 					"startable": s,
 				}},
-			})
+			}
+			if ws != "" && pool != "nonexistent" {
+				startable := s
+				if startable > 1 {
+					startable = 1
+				}
+				resp["instanceTypes"] = []map[string]any{{
+					"flavor":             "gpu-h800-8x",
+					"hardwareFamily":     "h800",
+					"gpus":               8,
+					"gpuType":            "NVIDIA-H800",
+					"freeGPU":            s * 8,
+					"physicalStartable":  s,
+					"quotaRemainingGPUs": 8,
+					"quotaCeilingGPUs":   8,
+					"startable":          startable,
+					"state":              "available",
+				}}
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/instancetypes/gpu-h800-8x":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"metadata": map[string]any{"name": "gpu-h800-8x"},
@@ -165,6 +186,45 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 				"items":   []any{},
 				"cluster": sc.name,
 				"caller":  sub,
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/workspaces/") && strings.HasSuffix(r.URL.Path, "/capacity"):
+			ws := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/capacity")
+			sc.mu.Lock()
+			s := sc.sellable
+			sc.mu.Unlock()
+			startable := s
+			if startable > 1 {
+				startable = 1
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cluster":     sc.name,
+				"workspace":   ws,
+				"cohort":      "default",
+				"cohortPhase": "Ready",
+				"synced":      true,
+				"flavors": []map[string]any{{
+					"flavor":                "h800",
+					"gpuModel":              "h800",
+					"guaranteedGPUs":        8,
+					"allocatedGPUs":         0,
+					"remainingGPUs":         8,
+					"cohortElasticGPUs":     s * 8,
+					"tidalSchedulableGPUs":  0,
+					"iaasSpotCapGPUs":       s * 8,
+					"sellableGuaranteeGPUs": 8,
+				}},
+				"instanceTypes": []map[string]any{{
+					"flavor":             "gpu-h800-8x",
+					"hardwareFamily":     "h800",
+					"gpus":               8,
+					"gpuType":            "NVIDIA-H800",
+					"freeGPU":            s * 8,
+					"physicalStartable":  s,
+					"quotaRemainingGPUs": 8,
+					"quotaCeilingGPUs":   8,
+					"startable":          startable,
+					"state":              "available",
+				}},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/workspaces/") && strings.HasSuffix(r.URL.Path, "/overview"):
 			ws := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/overview")
@@ -487,6 +547,41 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	c1Stub.mu.Unlock()
 	if len(invQ1) < 4 || invQ1[1] != "resourcePool=shared-h800" || invQ1[2] != "resourcePool=shared-h800" || invQ1[3] != "resourcePool=nonexistent" {
 		t.Fatalf("expected upstream cluster to receive resourcePool query params, got %v", invQ1)
+	}
+
+	// Verify workspace-aware /v1/inventory?workspace=... and /v1/workspaces/{ws}/capacity RBAC + payloads.
+	code, wsInvRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/inventory?workspace=ws-a", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("inventory?workspace=ws-a status=%d body=%s", code, string(wsInvRaw))
+	}
+	var wsInv struct {
+		InstanceTypes []clusterclient.InstanceTypeAvailability `json:"instanceTypes"`
+	}
+	_ = json.Unmarshal(wsInvRaw, &wsInv)
+	if len(wsInv.InstanceTypes) != 2 || wsInv.InstanceTypes[0].State != "available" || wsInv.InstanceTypes[0].QuotaRemainingGPUs == nil || *wsInv.InstanceTypes[0].QuotaRemainingGPUs != 8 {
+		t.Fatalf("expected 2 workspace instanceTypes from 2 clusters, got %s", string(wsInvRaw))
+	}
+	if denyInvCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/inventory?workspace=ws-other", nil, nil); denyInvCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for inventory?workspace=ws-other, got %d", denyInvCode)
+	}
+
+	code, wsCapRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/workspaces/ws-a/capacity", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("workspaces/ws-a/capacity status=%d body=%s", code, string(wsCapRaw))
+	}
+	var wsCap struct {
+		Workspace     string                                   `json:"workspace"`
+		Synced        bool                                     `json:"synced"`
+		Flavors       []clusterclient.WorkspaceFlavorCapacity  `json:"flavors"`
+		InstanceTypes []clusterclient.InstanceTypeAvailability `json:"instanceTypes"`
+		Clusters      []workspaceCapacityCluster               `json:"clusters"`
+	}
+	_ = json.Unmarshal(wsCapRaw, &wsCap)
+	if wsCap.Workspace != "ws-a" || !wsCap.Synced || len(wsCap.Clusters) != 2 || len(wsCap.Flavors) != 2 || len(wsCap.InstanceTypes) != 2 {
+		t.Fatalf("unexpected workspace capacity response: %s", string(wsCapRaw))
+	}
+	if denyCapCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodGet, "/v1/workspaces/ws-other/capacity", nil, nil); denyCapCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for /v1/workspaces/ws-other/capacity, got %d", denyCapCode)
 	}
 
 	// 4. Reverse proxy via /api/v1/workspaces/ws-a/devboxes targeting sh-1 via header,

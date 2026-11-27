@@ -118,7 +118,7 @@ func subscribeCluster(t *testing.T, s *Server, cluster, flavor string) {
 	}
 }
 
-func onlyFlavor(t *testing.T, view inventoryView) string {
+func onlyFlavor(t *testing.T, view *inventoryView) string {
 	t.Helper()
 	if len(view.Availability) != 1 {
 		t.Fatalf("availability = %+v, want 1 flavor", view.Availability)
@@ -426,7 +426,7 @@ func TestSingleClusterEndpoints(t *testing.T) {
 	// 5. Inventory and metering work directly against single-cluster /v1/inventory routes.
 	var v1Inv inventoryView
 	getJSON(t, srv, "/v1/inventory", testSecret, &v1Inv)
-	if !v1Inv.Synced || onlyFlavor(t, v1Inv) != "h100-8" {
+	if !v1Inv.Synced || onlyFlavor(t, &v1Inv) != "h100-8" {
 		t.Fatalf("v1 inventory = %+v", v1Inv)
 	}
 	var meter usageTotals

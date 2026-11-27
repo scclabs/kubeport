@@ -38,8 +38,8 @@ apis/image, apis/devbox (commit source); pkg/harbor; BuildKit
   (`BuildPodNamespace`): they read a tenant PVC, and Kubernetes can only mount a
   claim from a pod in its own namespace. They are also pinned to the node
   holding that volume, since a ReadWriteOnce disk cannot be attached twice.
-- Emits `DevBoxDockerConfigSecret` for dev boxes, and the prewarm DaemonSet on
-  the nodes whose labels select an image.
+- Emits registry pull secrets (`wellknown.ImagePullSecretName`) in workspace and build
+  namespaces, and the prewarm DaemonSet on the nodes whose labels select an image.
 - Reads outside its own kinds: Nodes (prewarm placement), pods (build progress),
   Secrets (registry credentials it provisions).
 

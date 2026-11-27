@@ -227,6 +227,20 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 			t.Errorf("Principal schema must not advertise stale field %q", stale)
 		}
 	}
+
+	mrProps := schemas["MeteringRecord"].(map[string]any)["properties"].(map[string]any)
+	for _, field := range []string{"workloadName", "resourcePool", "billingMode", "queueClass", "actualProvisioning"} {
+		if _, ok := mrProps[field]; !ok {
+			t.Errorf("MeteringRecord missing %q property", field)
+		}
+	}
+	if _, hasOld := mrProps["workloadUid"]; hasOld {
+		t.Errorf("MeteringRecord must not advertise stale field workloadUid")
+	}
+	clusterProps := schemas["SystemOverview"].(map[string]any)["properties"].(map[string]any)["cluster"].(map[string]any)["properties"].(map[string]any)
+	if _, hasCaps := clusterProps["enabledCapabilities"]; hasCaps {
+		t.Errorf("SystemOverview.cluster must not advertise removed enabledCapabilities")
+	}
 }
 
 func TestOpenAPITagGroupsAndExamples(t *testing.T) {

@@ -100,12 +100,6 @@ func served(mapper meta.RESTMapper, gvk schema.GroupVersionKind) bool {
 	return err == nil
 }
 
-// ResourceFlavor projects a ResourcePool (or the default flavor) onto a Kueue
-// ResourceFlavor so ClusterQueue flavors always resolve to a backing object.
-func ResourceFlavor(gvk schema.GroupVersionKind, flavor, poolName string, nodeLabels map[string]string) *unstructured.Unstructured {
-	return ResourceFlavorWithTaints(gvk, flavor, poolName, nodeLabels, nil)
-}
-
 // ResourceFlavorWithTaints projects a ResourcePool onto a Kueue ResourceFlavor,
 // including both spec.nodeLabels and spec.nodeTaints so Kueue admission matches
 // physical pool taints (dedicated / tidal).
@@ -166,7 +160,6 @@ func ResourceFlavorWithTaints(gvk schema.GroupVersionKind, flavor, poolName stri
 type FlavorQuota struct {
 	Name           string
 	NominalGPU     int32
-	BorrowLimit    int32
 	BorrowLimitPtr *int32
 	LendingLimit   *int32
 }
@@ -185,7 +178,6 @@ type ClusterQueueSpecOptions struct {
 	QueueName                  string
 	ResourcePool               string
 	Cohort                     string
-	CohortLabel                string
 	QueueClass                 string
 	Flavors                    []FlavorQuota
 	StopPolicy                 string
@@ -235,11 +227,8 @@ func buildFlavorObjects(flavors []FlavorQuota, includeLimits bool) []any {
 			"nominalQuota": int64(nom),
 		}
 		if includeLimits {
-			switch {
-			case fq.BorrowLimitPtr != nil && *fq.BorrowLimitPtr >= 0:
+			if fq.BorrowLimitPtr != nil && *fq.BorrowLimitPtr >= 0 {
 				gpuQuota["borrowingLimit"] = int64(*fq.BorrowLimitPtr)
-			case fq.BorrowLimit > 0:
-				gpuQuota["borrowingLimit"] = int64(fq.BorrowLimit)
 			}
 			if fq.LendingLimit != nil && *fq.LendingLimit >= 0 {
 				gpuQuota["lendingLimit"] = int64(*fq.LendingLimit)
@@ -296,9 +285,6 @@ func ClusterQueue(gvk schema.GroupVersionKind, opts *ClusterQueueSpecOptions) *u
 	}
 	if opts.ResourcePool != "" {
 		labels[wellknown.LabelResourcePool] = opts.ResourcePool
-	}
-	if opts.CohortLabel != "" {
-		labels[wellknown.LabelCohort] = opts.CohortLabel
 	}
 	if opts.QueueClass != "" {
 		labels[wellknown.LabelQueueClass] = opts.QueueClass
@@ -407,24 +393,20 @@ func kueuePreemption(policy string) string {
 }
 
 // QueueState projects ClusterQueue admission status onto the platform phase.
-func QueueState(suspended bool, admitted, pending int32) string {
-	switch {
-	case suspended:
-		return "Suspended"
-	case pending > 0:
+func QueueState(admitted, pending int32) string {
+	if pending > 0 {
 		return "Closed"
-	default:
-		_ = admitted
-		return "Open"
 	}
+	_ = admitted
+	return "Open"
 }
 
 // QueueStateWithStopPolicy projects ClusterQueue admission and tidal hold state onto Queue.status.state.
-func QueueStateWithStopPolicy(suspended bool, stopPolicy string, admitted, pending int32) string {
+func QueueStateWithStopPolicy(stopPolicy string, admitted, pending int32) string {
 	if stopPolicy == "Hold" || stopPolicy == "HoldAndDrain" {
 		return "Suspended"
 	}
-	return QueueState(suspended, admitted, pending)
+	return QueueState(admitted, pending)
 }
 
 func parseUnstructuredGPUQty(raw any) int32 {

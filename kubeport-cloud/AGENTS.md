@@ -14,8 +14,9 @@ Module path: `github.com/scclabs/kubeport/kubeport-cloud` (nested Go module unde
 2. **Never mirror Kubernetes workload state into PostgreSQL.**
    Only commercial and federated state lives in PG (`clusters`, `users`, `api_keys`, `wallets`,
    `wallet_transactions`, `pricing_rules`, `pool_orders`, `outbox_events`, `metering_cursors`,
-   `raw_usage_records`, `billing_charges`, `workspace_suspensions`). Live `DevBox`, `TrainJob`,
-   `InferService`, `ResourcePool`, and `Queue` objects remain SSOT inside each cluster's Kubernetes API
+   `raw_usage_records`, `billing_charges`, `workspace_suspensions`, `ai_models`, `ai_api_keys`,
+   `ai_token_usage`, `ai_token_settlements`). Live `DevBox`, `TrainJob`, `InferService`,
+   `ResourcePool`, and `Workspace` objects remain SSOT inside each cluster's Kubernetes API
    server and are served through `pkg/api`'s pass-through reverse proxy (`proxyHandler`).
 
 ## Technology & Coding Conventions
@@ -35,11 +36,11 @@ Module path: `github.com/scclabs/kubeport/kubeport-cloud` (nested Go module unde
   - **Wallet inside Workspace**: Manage main wallet balances, credit/debit/set actions, member sub-wallet
     transfers (`:transfer`), and ledgers inside `Workspace` (`views/Workspace.tsx`); do not resurrect a
     standalone `#/billing` top-level sidebar entry.
-  - **Independent Resource Groups**: `ResourcePools` (`#/resourcepools`) is visible to all roles so
-    members can inspect pools, view live `sellableNodes`, purchase `Dedicated`/`SharedDevBox` reservations,
-    and manage `:renew` / `:cancel`. Raw Kubernetes `ResourcePool` creation/mutation remains restricted to
-    `platform_admin`.
-  - Keep `web/test/definitions.test.ts` green (all 32 CRD schemas translated in `fieldLabels.ts`).
+  - **Resource Pools & GPU Quota Orders**: `ResourcePools` (`#/resourcepools`) is visible to all roles so
+    members can inspect pools, view live `sellableNodes`/capacity, purchase GPU-only logical quota
+    reservations (`spec.gpu > 0`, patched onto `Workspace.spec.computeQuotas`), and manage `:renew` /
+    `:cancel`. Raw Kubernetes `ResourcePool` creation/mutation remains restricted to `platform_admin`.
+  - Keep `web/test/definitions.test.ts` green (all 31 CRD schemas translated in `fieldLabels.ts`).
 
 ## Daily Verification Commands
 

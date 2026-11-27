@@ -160,9 +160,12 @@ type RLTrainerRoleSpec struct {
 
 // RLJobStatus tracks the synchronized role lifecycle.
 type RLJobStatus struct {
-	// Phase is Pending | Running | Succeeded | Failed | Paused | Suspended.
+	// Phase is Pending | Starting | Running | Succeeded | Failed | Paused.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// Attempt counts non-preempted failure retries consumed against Spec.MaxRetries.
+	// +optional
+	Attempt int32 `json:"attempt,omitempty"`
 	// PreemptionCount tracks quota-preemption restarts separately from failure retries.
 	// +optional
 	PreemptionCount int32 `json:"preemptionCount,omitempty"`
@@ -175,12 +178,6 @@ type RLJobStatus struct {
 	// ActiveWindowStart marks the start of the current uninterrupted Running window.
 	// +optional
 	ActiveWindowStart *metav1.Time `json:"activeWindowStart,omitempty"`
-	// Step is the current optimization step.
-	// +optional
-	Step int64 `json:"step,omitempty"`
-	// TotalSteps is the planned step count.
-	// +optional
-	TotalSteps int64 `json:"totalSteps,omitempty"`
 	// RolloutReady / TrainerReady / EnvReady report role readiness.
 	// +optional
 	RolloutReady bool `json:"rolloutReady,omitempty"`
@@ -188,15 +185,6 @@ type RLJobStatus struct {
 	TrainerReady bool `json:"trainerReady,omitempty"`
 	// +optional
 	EnvReady bool `json:"envReady,omitempty"`
-	// LastWeightSyncTime records the most recent rollout weight refresh.
-	// +optional
-	LastWeightSyncTime *metav1.Time `json:"lastWeightSyncTime,omitempty"`
-	// LatestCheckpoint is the newest persisted policy checkpoint.
-	// +optional
-	LatestCheckpoint string `json:"latestCheckpoint,omitempty"`
-	// Metrics are the latest reward / KL / throughput values surfaced to the console.
-	// +optional
-	Metrics map[string]string `json:"metrics,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -209,7 +197,6 @@ type RLJobStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=rlj,categories=kubeport
 // +kubebuilder:printcolumn:name="Algorithm",type=string,JSONPath=`.spec.algorithm`
-// +kubebuilder:printcolumn:name="Step",type=integer,JSONPath=`.status.step`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 

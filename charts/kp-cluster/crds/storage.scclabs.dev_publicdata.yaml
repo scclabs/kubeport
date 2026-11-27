@@ -25,9 +25,6 @@ spec:
     - jsonPath: .spec.source
       name: Source
       type: string
-    - jsonPath: .status.size
-      name: Size
-      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -79,9 +76,6 @@ spec:
                 type: string
               storageClassName:
                 description: StorageClassName backs the read-only volume.
-                type: string
-              syncCron:
-                description: SyncCron re-pulls upstream content on a schedule.
                 type: string
             required:
             - displayName
@@ -157,8 +151,6 @@ spec:
                 format: int64
                 type: integer
               phase:
-                type: string
-              size:
                 type: string
             type: object
         type: object

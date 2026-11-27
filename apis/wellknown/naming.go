@@ -16,8 +16,6 @@ package wellknown
 
 import (
 	"strings"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // BuildNamespace returns the per-tenant controlled image build namespace.
@@ -50,16 +48,6 @@ func DevBoxSystemDiskClaim(devbox string) string {
 	return SanitizeName(devbox) + "-system"
 }
 
-// SSHPrincipal formats the user@tenant identifier for an SSH user.
-func SSHPrincipal(user, tenant string) string {
-	return user + "@" + tenant
-}
-
-// CohortName returns the Kueue Cohort name derived from a workspace's cohort label.
-func CohortName(cohort string) string {
-	return "kp-cohort-" + SanitizeName(cohort)
-}
-
 // HardwareFamilyKey returns the normalized hardware family identifier for
 // (gpuSlug, rdma), e.g. "h800-rdma", "5090", or "cpu".
 func HardwareFamilyKey(gpuSlug string, rdma bool) string {
@@ -84,11 +72,6 @@ func FlavorName(gpuSlug string, rdma bool, provisioning string) string {
 	return fam + "-" + prov
 }
 
-// RegistryHost returns the in-cluster image reference prefix of a registry.
-func RegistryHost(registry string) string {
-	return registry
-}
-
 // WorkloadLabels returns the standard label set attached to every workload
 // object created on behalf of a tenant.
 func WorkloadLabels(workspace, pool, instanceType, workloadKind string) map[string]string {
@@ -97,13 +80,6 @@ func WorkloadLabels(workspace, pool, instanceType, workloadKind string) map[stri
 		LabelResourcePool: pool,
 		LabelInstanceType: instanceType,
 		LabelWorkloadKind: workloadKind,
-	}
-}
-
-// SelectorForWorkspace returns a label selector matching every object of a tenant.
-func SelectorForWorkspace(workspace string) metav1.LabelSelector {
-	return metav1.LabelSelector{
-		MatchLabels: map[string]string{LabelWorkspace: workspace},
 	}
 }
 

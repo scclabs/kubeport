@@ -176,6 +176,7 @@ function ManagedUsersPanel({
     return (
       <UserCreatePage
         initial={editing}
+        availableWorkspaces={fleet.allWorkspaces.map((w) => w.name)}
         onCancel={() => {
           setCreating(false);
           setEditing(null);
@@ -312,18 +313,15 @@ function ManagedUsersPanel({
                               <Pill label={t("common.all")} tone="live" />
                             ) : u.workspaces && u.workspaces.length > 0 ? (
                               <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                                {u.workspaces.map((ws) => {
-                                  const wsRole = u.workspaceRoles?.[ws];
-                                  return (
-                                    <a
-                                      key={ws}
-                                      className="ve-table-link mono"
-                                      href={href({ view: "workspace", workspace: ws })}
-                                    >
-                                      {wsRole ? `${ws} (${wsRole})` : ws}
-                                    </a>
-                                  );
-                                })}
+                                {u.workspaces.map((ws) => (
+                                  <a
+                                    key={ws}
+                                    className="ve-table-link mono"
+                                    href={href({ view: "workspace", workspace: ws })}
+                                  >
+                                    {ws}
+                                  </a>
+                                ))}
                               </div>
                             ) : (
                               <span className="mono muted">-</span>
@@ -417,10 +415,12 @@ function ManagedUsersPanel({
  */
 function UserCreatePage({
   initial,
+  availableWorkspaces = [],
   onCancel,
   onSaved,
 }: {
   initial: ManagedUser | null;
+  availableWorkspaces?: string[];
   onCancel: () => void;
   onSaved: () => void;
 }) {
@@ -432,8 +432,29 @@ function UserCreatePage({
   const [role, setRole] = useState<ManagedUserRole>(
     initial?.role === "platform_admin" ? "platform_admin" : "user",
   );
+  const [workspacesInput, setWorkspacesInput] = useState((initial?.workspaces ?? []).join(", "));
   const [password, setPassword] = useState("");
   const [formError, setFormError] = useState("");
+
+  const parsedWorkspaces = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          workspacesInput
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      ),
+    [workspacesInput],
+  );
+
+  const toggleWorkspace = (ws: string) => {
+    const next = parsedWorkspaces.includes(ws)
+      ? parsedWorkspaces.filter((x) => x !== ws)
+      : [...parsedWorkspaces, ws];
+    setWorkspacesInput(next.join(", "));
+  };
 
   const saveMut = useMutation(
     async () => {
@@ -447,11 +468,13 @@ function UserCreatePage({
       if (initial && password && password.length < 8) {
         throw new Error(t("users.errPasswordMin"));
       }
+      const workspacesPayload = role === "user" ? parsedWorkspaces : [];
       if (initial) {
         return updateUser(initial.username, {
           displayName: displayName.trim(),
           email: email.trim(),
           role,
+          workspaces: workspacesPayload,
           password: password || undefined,
         });
       }
@@ -460,6 +483,7 @@ function UserCreatePage({
         displayName: displayName.trim() || undefined,
         email: email.trim() || undefined,
         role,
+        workspaces: workspacesPayload,
         password,
       });
     },
@@ -591,6 +615,44 @@ function UserCreatePage({
                     ) : null}
                   </div>
                 </div>
+
+                {role === "user" ? (
+                  <div className="ve-form-row">
+                    <div className="ve-form-label">{zh ? "授权工作空间" : "Workspaces"}</div>
+                    <div className="ve-form-control">
+                      <input
+                        type="text"
+                        className="ve-input-md mono"
+                        placeholder="team-a, team-b"
+                        spellCheck={false}
+                        value={workspacesInput}
+                        onChange={(ev) => setWorkspacesInput(ev.target.value)}
+                      />
+                      {availableWorkspaces.length > 0 ? (
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                          {availableWorkspaces.map((ws) => {
+                            const active = parsedWorkspaces.includes(ws);
+                            return (
+                              <button
+                                key={ws}
+                                type="button"
+                                className={`ve-pill-btn ${active ? "active" : ""}`.trim()}
+                                onClick={() => toggleWorkspace(ws)}
+                              >
+                                <span className="mono">{ws}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      <span className="field-hint">
+                        {zh
+                          ? "以逗号分隔授权访问的工作空间名称（仅普通用户需要分配，平台管理员默认拥有全部权限）。"
+                          : "Comma-separated workspace names this user may access (Platform Admins automatically access all workspaces)."}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
               </section>
 
               <section className="ve-create-section">

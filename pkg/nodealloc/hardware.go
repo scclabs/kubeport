@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package nodealloc implements pure, cluster-free idle-node eligibility checks
-// and hardware flavor derivation for ResourcePool auto-allocation.
+// Package nodealloc derives Node-level GPU/CPU/RDMA capabilities and sliced
+// InstanceType flavors for hardware probing and warmup checks.
 package nodealloc
 
 import (

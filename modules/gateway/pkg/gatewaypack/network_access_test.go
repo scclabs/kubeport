@@ -126,7 +126,7 @@ func TestCompileAllowlistAndSandboxesExcluded(t *testing.T) {
 		},
 	}
 
-	egress, ingress := CompileWorkspaceNetworkPolicies("acme", "acme", policies)
+	egress, ingress := CompileWorkspaceNetworkPoliciesWithOptions("acme", "acme", policies, WorkspaceCompileOptions{ProtectCloudMetadata: true})
 	if ingress != nil {
 		t.Fatalf("expected nil ingress policy, got %+v", ingress)
 	}
@@ -170,7 +170,7 @@ func TestCompileBlocklistIncludesMetadataGuardAndDefaultRouteHandling(t *testing
 		},
 	}
 
-	egress, ingress := CompileWorkspaceNetworkPolicies("acme", "acme", policies)
+	egress, ingress := CompileWorkspaceNetworkPoliciesWithOptions("acme", "acme", policies, WorkspaceCompileOptions{ProtectCloudMetadata: true})
 	if egress == nil || ingress == nil {
 		t.Fatalf("expected both egress and ingress policies, got egress=%v ingress=%v", egress != nil, ingress != nil)
 	}
@@ -198,7 +198,7 @@ func TestCompileBlocklistIncludesMetadataGuardAndDefaultRouteHandling(t *testing
 			},
 		},
 	}
-	eg2, _ := CompileWorkspaceNetworkPolicies("acme", "acme", fullV4Block)
+	eg2, _ := CompileWorkspaceNetworkPoliciesWithOptions("acme", "acme", fullV4Block, WorkspaceCompileOptions{ProtectCloudMetadata: true})
 	if eg2 == nil || len(eg2.Spec.Egress) != 3 || len(eg2.Spec.Egress[2].To) != 1 || eg2.Spec.Egress[2].To[0].IPBlock.CIDR != "::/0" {
 		t.Fatalf("unexpected egress rules for v4 full block: %+v", eg2)
 	}
@@ -215,7 +215,7 @@ func TestCompileBlocklistIncludesMetadataGuardAndDefaultRouteHandling(t *testing
 			},
 		},
 	}
-	eg3, _ := CompileWorkspaceNetworkPolicies("acme", "acme", fullBothBlock)
+	eg3, _ := CompileWorkspaceNetworkPoliciesWithOptions("acme", "acme", fullBothBlock, WorkspaceCompileOptions{ProtectCloudMetadata: true})
 	if eg3 == nil || len(eg3.Spec.Egress) != 2 {
 		t.Fatalf("expected 2 baseline rules when all external IPv4/IPv6 blocked, got %+v", eg3)
 	}
@@ -244,7 +244,7 @@ func TestCompileBlocklistOverridesAllowlist(t *testing.T) {
 		},
 	}
 
-	egress, _ := CompileWorkspaceNetworkPolicies("acme", "acme", policies)
+	egress, _ := CompileWorkspaceNetworkPoliciesWithOptions("acme", "acme", policies, WorkspaceCompileOptions{ProtectCloudMetadata: true})
 	if egress == nil || len(egress.Spec.Egress) != 3 {
 		t.Fatalf("expected 3 egress rules, got %+v", egress)
 	}
@@ -254,7 +254,7 @@ func TestCompileBlocklistOverridesAllowlist(t *testing.T) {
 	}
 
 	policies[1].Spec.CIDRs = []string{"10.0.0.0/8", "192.168.0.0/16"}
-	eg2, _ := CompileWorkspaceNetworkPolicies("acme", "acme", policies)
+	eg2, _ := CompileWorkspaceNetworkPoliciesWithOptions("acme", "acme", policies, WorkspaceCompileOptions{ProtectCloudMetadata: true})
 	if eg2 == nil || len(eg2.Spec.Egress) != 2 {
 		t.Fatalf("expected baseline-only egress policy when blocklist covers full allowlist, got %+v", eg2)
 	}
@@ -274,7 +274,7 @@ func TestCompileIngressPreservesGatewayPeersAndHonorsScope(t *testing.T) {
 		},
 	}
 	// Scope=Gateway does not emit a pod NetworkPolicy, but DOES apply to gateway client-IP ACLs.
-	eg, ig := CompileWorkspaceNetworkPolicies("acme", "acme", gwOnly)
+	eg, ig := CompileWorkspaceNetworkPoliciesWithOptions("acme", "acme", gwOnly, WorkspaceCompileOptions{ProtectCloudMetadata: true})
 	if eg != nil || ig != nil {
 		t.Fatalf("Scope=Gateway should not emit pod NetworkPolicies, got eg=%v ig=%v", eg != nil, ig != nil)
 	}
@@ -289,7 +289,7 @@ func TestCompileIngressPreservesGatewayPeersAndHonorsScope(t *testing.T) {
 		Namespace:   "envoy-gateway-system",
 		PodSelector: map[string]string{"app.kubernetes.io/name": "envoy"},
 	}
-	_, ig = CompileWorkspaceNetworkPolicies("acme", "acme", gwOnly, gwPeer)
+	_, ig = CompileWorkspaceNetworkPoliciesWithOptions("acme", "acme", gwOnly, WorkspaceCompileOptions{ProtectCloudMetadata: true}, gwPeer)
 	if ig == nil {
 		t.Fatal("expected ingress NetworkPolicy")
 	}
@@ -341,7 +341,7 @@ func TestCompileWorkspaceCiliumPoliciesFQDNAndPortDeny(t *testing.T) {
 	}
 
 	gwPeer := GatewayPeer{Namespace: "envoy-gateway-system", PodSelector: map[string]string{"gateway": "default"}}
-	egCNP, igCNP := CompileWorkspaceCiliumPolicies("acme", "acme", policies, gwPeer)
+	egCNP, igCNP := CompileWorkspaceCiliumPoliciesWithOptions("acme", "acme", policies, WorkspaceCompileOptions{ProtectCloudMetadata: true}, gwPeer)
 	if egCNP == nil || igCNP == nil {
 		t.Fatalf("expected both Cilium egress and ingress policies, got eg=%v ig=%v", egCNP != nil, igCNP != nil)
 	}

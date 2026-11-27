@@ -20,7 +20,8 @@
 //
 //   - External callers talk exclusively to kp-apiserver over REST (never
 //     directly to the Kubernetes API server or operators). Writes execute
-//     directly against the local cluster under per-caller RBAC impersonation.
+//     against the local cluster using kp-apiserver's ServiceAccount after
+//     verifying the caller's bearer token or delegated JWT.
 //   - The API server never holds a workload module's business logic. It
 //     translates REST requests into declarative CRDs; the cluster reconcilers
 //     decide what happens. That is why `apiserver/` imports `apis/`, `pkg/`
@@ -119,7 +120,7 @@ type Server struct {
 	localVer       string
 	localVerProbed bool
 
-	// inv is the in-memory inventory cache for ResourcePools and InstanceTypes.
+	// inv is the in-memory inventory cache for ResourcePools, InstanceTypes, and Workspaces.
 	invMu  sync.Mutex
 	inv    *inventory.Cache
 	invGen map[string]uint64

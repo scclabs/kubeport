@@ -368,6 +368,9 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if err := r.ensureEndpoint(ctx, &svc, ns, decLWS); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.ensurePrefillService(ctx, &svc, ns, disaggStatus.prefillLWS); err != nil {
+			return ctrl.Result{}, err
+		}
 		lwsManaged = decLWS
 		svc.Status.TotalReplicas = disaggStatus.decodeTotal
 		svc.Status.ReadyReplicas = disaggStatus.decodeReady
@@ -1012,7 +1015,7 @@ func (r *InferServiceReconciler) applyCoreService(ctx context.Context, desired *
 	if err != nil {
 		return fmt.Errorf("get service %s: %w", desired.Name, err)
 	}
-	if !labelsEqual(cur.Spec.Selector, desired.Spec.Selector) || !servicePortsEqual(cur.Spec.Ports, desired.Spec.Ports) {
+	if !maps.Equal(cur.Spec.Selector, desired.Spec.Selector) || !servicePortsEqual(cur.Spec.Ports, desired.Spec.Ports) {
 		cur.Spec.Selector = desired.Spec.Selector
 		cur.Spec.Ports = desired.Spec.Ports
 		if err := r.Update(ctx, &cur); err != nil {
@@ -1028,6 +1031,17 @@ func (r *InferServiceReconciler) ensureEndpoint(ctx context.Context, svc *inferv
 	desired.Namespace = ns
 	if err := controllerutil.SetControllerReference(svc, desired, r.Scheme()); err != nil {
 		return fmt.Errorf("own service: %w", err)
+	}
+	return r.applyCoreService(ctx, desired)
+}
+
+// ensurePrefillService creates or updates the headless prefill discovery service
+// in disaggregated P/D serving mode.
+func (r *InferServiceReconciler) ensurePrefillService(ctx context.Context, svc *inferv1alpha1.InferService, ns string, lwsManaged bool) error {
+	desired := inferpack.PrefillServiceFor(svc, lwsManaged)
+	desired.Namespace = ns
+	if err := controllerutil.SetControllerReference(svc, desired, r.Scheme()); err != nil {
+		return fmt.Errorf("own prefill service: %w", err)
 	}
 	return r.applyCoreService(ctx, desired)
 }
@@ -1049,20 +1063,25 @@ func (r *InferServiceReconciler) ensureCanaryDualServices(ctx context.Context, s
 	return r.applyCoreService(ctx, canarySvc)
 }
 
+func (r *InferServiceReconciler) deleteOwnedServiceIfExists(ctx context.Context, svc *inferv1alpha1.InferService, ns, name string) error {
+	var cur corev1.Service
+	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &cur)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if metav1.IsControlledBy(&cur, svc) {
+		return kubeutil.DeleteIfExists(ctx, r.Client, &cur)
+	}
+	return nil
+}
+
 func (r *InferServiceReconciler) deleteCanaryDualServices(ctx context.Context, svc *inferv1alpha1.InferService, ns string) error {
 	for _, name := range []string{inferpack.StableServiceName(svc), inferpack.CanaryServiceName(svc)} {
-		var cur corev1.Service
-		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &cur)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
+		if err := r.deleteOwnedServiceIfExists(ctx, svc, ns, name); err != nil {
 			return err
-		}
-		if metav1.IsControlledBy(&cur, svc) {
-			if err := kubeutil.DeleteIfExists(ctx, r.Client, &cur); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -1594,6 +1613,7 @@ type disaggRolloutResult struct {
 	disaggCounts
 	prefillDesired int32
 	decodeDesired  int32
+	prefillLWS     bool
 	decodeLWS      bool
 	rolling        bool
 }
@@ -1659,7 +1679,9 @@ func (r *InferServiceReconciler) reconcileDisaggregated(
 		}
 
 		if entry.spec != nil && entry.spec.Workers > 0 && r.lwsInstalled() {
-			if entry.role == "decode" {
+			if entry.role == "prefill" {
+				res.prefillLWS = true
+			} else {
 				res.decodeLWS = true
 			}
 			lws := inferpack.DisaggregatedLWS(svc, entry.role, entry.spec, roleOpts, desired)
@@ -1855,6 +1877,9 @@ func (r *InferServiceReconciler) cleanupNonDisaggWorkload(ctx context.Context, s
 }
 
 func (r *InferServiceReconciler) cleanupDisaggWorkload(ctx context.Context, svc *inferv1alpha1.InferService, ns string) error {
+	if err := r.deleteOwnedServiceIfExists(ctx, svc, ns, inferpack.PrefillServiceName(svc)); err != nil {
+		return err
+	}
 	for _, role := range []string{"prefill", "decode"} {
 		if err := r.deleteNamedLWSIfExists(ctx, svc, ns, svc.Name+"-"+role); err != nil {
 			return err
@@ -2101,10 +2126,6 @@ func boolCond(ok bool) metav1.ConditionStatus {
 		return metav1.ConditionTrue
 	}
 	return metav1.ConditionFalse
-}
-
-func labelsEqual(a, b map[string]string) bool {
-	return maps.Equal(a, b)
 }
 
 func servicePortsEqual(a, b []corev1.ServicePort) bool {

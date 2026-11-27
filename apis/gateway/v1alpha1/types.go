@@ -186,40 +186,15 @@ type SSHGatewaySpec struct {
 	// +kubebuilder:default="30000-40000"
 	// +optional
 	PortRange string `json:"portRange,omitempty"`
-	// HostKeySecretRef names the gateway host key.
-	// +optional
-	HostKeySecretRef string `json:"hostKeySecretRef,omitempty"`
-	// AuthorizedKeysSecretRef names the workspace-key broker secret.
-	// +optional
-	AuthorizedKeysSecretRef string `json:"authorizedKeysSecretRef,omitempty"`
-	// FileTransfer configures the web upload/download service.
-	// +optional
-	FileTransfer *FileTransferSpec `json:"fileTransfer,omitempty"`
 	// ExternalLabels carries opaque upstream billing/order metadata echoed into UsageRecords.
 	// +optional
 	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
-}
-
-// FileTransferSpec configures the browser file channel.
-type FileTransferSpec struct {
-	// Enabled serves the web file manager.
-	// +kubebuilder:default=true
-	Enabled bool `json:"enabled,omitempty"`
-	// MaxUploadSizeMiB caps a single upload.
-	// +kubebuilder:default=10240
-	// +optional
-	MaxUploadSizeMiB int32 `json:"maxUploadSizeMiB,omitempty"`
-	// RouteAnnotations are applied to the file-transfer Gateway API HTTPRoute.
-	// +optional
-	RouteAnnotations map[string]string `json:"routeAnnotations,omitempty"`
 }
 
 // SSHGatewayStatus reports gateway health.
 type SSHGatewayStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
-	// +optional
-	ActiveConnections int32 `json:"activeConnections,omitempty"`
 	// +optional
 	AllocatedPorts int32 `json:"allocatedPorts,omitempty"`
 	// ServiceName names the materialized SSH entry Service (namespace/name).
@@ -538,9 +513,6 @@ type GatewayRouteSpec struct {
 	// GatewayRef names the cluster HTTPGateway to bind against (defaults to "default").
 	// +optional
 	GatewayRef string `json:"gatewayRef,omitempty"`
-	// GatewayNamespace overrides the parent Gateway namespace for the materialized HTTPRoute.
-	// +optional
-	GatewayNamespace string `json:"gatewayNamespace,omitempty"`
 	// SectionName optionally binds this HTTPRoute to a specific Gateway listener (e.g. "https" or "http").
 	// +optional
 	SectionName string `json:"sectionName,omitempty"`

@@ -39,7 +39,7 @@ func NewTrainCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		newTrainSubmit(a),
-		simpleList(a, "trainjobs", "", "List training jobs with workers and phase"),
+		simpleList(a, "trainjobs", "List training jobs with workers and phase"),
 		newWorkloadAction(a, "trainjobs", "get"),
 		newLogsCommand(a, "trainjobs", "Stream training job logs"),
 		newTrainExec(a),
@@ -113,7 +113,7 @@ func newTrainGroupCommand(a *ui.Attributes) *cobra.Command {
 	submit.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
 	c.AddCommand(
 		submit,
-		simpleList(a, "trainjobgroups", "", "List training job groups"),
+		simpleList(a, "trainjobgroups", "List training job groups"),
 		newWorkloadAction(a, "trainjobgroups", "get"),
 		newKindDeleteCommand(a, "trainjobgroups", "Delete a training job group"),
 	)
@@ -209,7 +209,7 @@ func newBenchmark(a *ui.Attributes) *cobra.Command {
 	}
 	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
 	c.AddCommand(
-		simpleList(a, "benchmarksuites", "", "List benchmark suites"),
+		simpleList(a, "benchmarksuites", "List benchmark suites"),
 		newWorkloadAction(a, "benchmarksuites", "get"),
 		newKindDeleteCommand(a, "benchmarksuites", "Delete a benchmark suite"),
 	)
@@ -224,7 +224,7 @@ func NewInferCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		newInferDeploy(a),
-		simpleList(a, "inferservices", "", "List inference services with replicas and URL"),
+		simpleList(a, "inferservices", "List inference services with replicas and URL"),
 		newWorkloadAction(a, "inferservices", "get"),
 		newInferInstances(a),
 		newInferScale(a),
@@ -480,15 +480,7 @@ func newInferLogs(a *ui.Attributes) *cobra.Command {
 			if encoded := q.Encode(); encoded != "" {
 				path += "?" + encoded
 			}
-			resp, err := cl.Stream(cmd.Context(), "GET", path, nil, "")
-			if err != nil {
-				return err
-			}
-			defer func() { _ = resp.Body.Close() }()
-			if _, copyErr := io.Copy(cmd.OutOrStdout(), resp.Body); copyErr != nil {
-				return &ui.Error{Code: "READ_FAILED", Message: copyErr.Error(), Retryable: true}
-			}
-			return nil
+			return streamLogs(a, cmd, cl, path, args[0], follow)
 		}),
 	}
 	c.Flags().BoolVarP(&follow, "follow", "f", false, "follow the stream")
@@ -581,7 +573,7 @@ func NewRLCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		newManifestSubmit(a, "rl", "RLJob", "Submit a multi-role RL job"),
-		simpleList(a, "rljobs", "", "List RL jobs with step progress and role readiness"),
+		simpleList(a, "rljobs", "List RL jobs with step progress and role readiness"),
 		newWorkloadAction(a, "rljobs", "get"),
 		newWorkloadAction(a, "rljobs", "status"),
 		newLogsCommand(a, "rljobs", "Stream RL job logs"),
@@ -596,15 +588,15 @@ func NewSandboxCommand(a *ui.Attributes) *cobra.Command {
 		Use:   "sandbox",
 		Short: "Claim isolated sandboxes for agent execution and RL evaluation",
 	}
-	claimsList := simpleList(a, "sandboxclaims", "", "List claimed sandboxes")
+	claimsList := simpleList(a, "sandboxclaims", "List claimed sandboxes")
 	claimsList.Use = "claims"
 	claimsList.Aliases = []string{"claim-list"}
 	c.AddCommand(
 		newSandboxClaim(a),
-		simpleList(a, "sandboxpools", "", "List sandbox pools with warm and claimed counts"),
+		simpleList(a, "sandboxpools", "List sandbox pools with warm and claimed counts"),
 		claimsList,
 		newWorkloadAction(a, "sandboxclaims", "get"),
-		newLogsCommand(a, "sandboxes", "Stream sandbox pod logs"),
+		newLogsCommand(a, "sandboxclaims", "Stream claimed sandbox pod logs"),
 		newSandboxExec(a),
 		newSandboxTransfer(a, "upload"),
 		newSandboxTransfer(a, "download"),

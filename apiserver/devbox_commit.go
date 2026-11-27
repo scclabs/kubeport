@@ -40,7 +40,6 @@ type commitImageRequest struct {
 	Repository  string   `json:"repository,omitempty"`
 	Tag         string   `json:"tag,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
-	Registry    string   `json:"registry,omitempty"`
 	BaseImage   string   `json:"baseImage,omitempty"`
 }
 
@@ -151,9 +150,6 @@ func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *s
 	}
 	if baseImage != "" {
 		spec["baseImage"] = baseImage
-	}
-	if reg := strings.TrimSpace(req.Registry); reg != "" {
-		spec["registry"] = reg
 	}
 
 	obj := &unstructured.Unstructured{

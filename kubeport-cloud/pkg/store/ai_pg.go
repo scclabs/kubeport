@@ -174,12 +174,6 @@ func (p *PGStore) LookupAIAPIKeyByHash(ctx context.Context, tokenHash string) (*
   FROM ai_api_keys WHERE token_hash = $1`, tokenHash))
 }
 
-func (p *PGStore) GetAIAPIKey(ctx context.Context, workspace, keyID string) (*AIAPIKeyRecord, error) {
-	return p.scanAIKey(p.pool.QueryRow(ctx, `SELECT key_id, name, prefix, token_hash, workspace, wallet_owner, created_by,
-  allowed_models_json, rpm_limit, tpm_limit, COALESCE(monthly_budget::text,''), expires_at, revoked, created_at, updated_at
-  FROM ai_api_keys WHERE key_id = $1 AND ($2 = '' OR workspace = $2)`, keyID, workspace))
-}
-
 func (p *PGStore) scanAIKey(row pgx.Row) (*AIAPIKeyRecord, error) {
 	var k AIAPIKeyRecord
 	var rawModels []byte

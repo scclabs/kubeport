@@ -37,7 +37,6 @@ var (
 
 const (
 	EventProvisionPool = "provision_pool"
-	EventRenewPool     = "resize_or_renew_pool"
 	EventReleasePool   = "release_pool"
 
 	OutboxPending = "pending"
@@ -107,11 +106,10 @@ type ApplyWalletInput struct {
 
 // CreateOrderInput captures parameters needed to atomically debit and enqueue a pool order.
 type CreateOrderInput struct {
-	Order         order.Record
-	EntryID       string
-	Operator      string
-	Reason        string
-	CheckLowLimit bool
+	Order    order.Record
+	EntryID  string
+	Operator string
+	Reason   string
 }
 
 // OutboxEvent represents one durable work item delivering commercial intent to a cluster.
@@ -226,7 +224,7 @@ type Store interface {
 	ListPoolOrders(ctx context.Context, workspace string) ([]order.Record, error)
 	RenewPoolOrderWithDebit(ctx context.Context, workspace, id string, addDays int32, addAmount, entryID, operator string) (*order.Record, error)
 	CancelPoolOrderWithRefund(ctx context.Context, workspace, id, operator, reason string, now time.Time) (*order.Record, error)
-	MarkPoolOrderActive(ctx context.Context, id string, allocatedNodes []string, startsAt, expiresAt time.Time) error
+	MarkPoolOrderActive(ctx context.Context, id string, startsAt, expiresAt time.Time) error
 	MarkPoolOrderFailedAndRefund(ctx context.Context, id, reason string) error
 	MarkPoolOrderExpired(ctx context.Context, id string) error
 	ListActiveOrPendingOrders(ctx context.Context) ([]order.Record, error)
@@ -243,7 +241,6 @@ type Store interface {
 	ListUsageRecords(ctx context.Context, workspace, metric string, from, to *time.Time, limit int) ([]RawUsageRecord, error)
 	ListBillingCharges(ctx context.Context, workspace string, from, to *time.Time, limit int) ([]BillingCharge, error)
 	ListPendingSuspensions(ctx context.Context) ([]WorkspaceSuspension, error)
-	ListWorkspaceSuspensions(ctx context.Context, workspace string) ([]WorkspaceSuspension, error)
 	UpsertWorkspaceSuspension(ctx context.Context, s WorkspaceSuspension) error
 	MarkSuspensionSynced(ctx context.Context, workspace, cluster string, suspended bool) error
 	MarkSuspensionError(ctx context.Context, workspace, cluster, errMsg string) error
@@ -256,7 +253,6 @@ type Store interface {
 
 	CreateAIAPIKey(ctx context.Context, k AIAPIKeyRecord) error
 	LookupAIAPIKeyByHash(ctx context.Context, tokenHash string) (*AIAPIKeyRecord, error)
-	GetAIAPIKey(ctx context.Context, workspace, keyID string) (*AIAPIKeyRecord, error)
 	ListAIAPIKeys(ctx context.Context, workspace string) ([]AIAPIKeyRecord, error)
 	RevokeAIAPIKey(ctx context.Context, workspace, keyID string) error
 

@@ -36,7 +36,6 @@ import (
 // capacity projection onto the internal root Kueue Cohort ("root-gpu-pool").
 type ClusterCapacityOptions struct {
 	DefaultHotSpareNodes int32
-	FlavorHotSpareNodes  map[string]int32
 }
 
 // FlavorStatus summarizes the observed physical capacity, hot-spare buffer,
@@ -701,17 +700,12 @@ func lookupFamilyLimit(byFlavor map[string]int32, fk familyKey) *int32 {
 	return nil
 }
 
-func resolveHotSpareNodes(opts ClusterCapacityOptions, flavorName string, acc *onDemandAcc, k familyKey) int32 {
+func resolveHotSpareNodes(opts ClusterCapacityOptions, _ string, acc *onDemandAcc, k familyKey) int32 {
 	if k.gpuModel == wellknown.GPUModelCPU {
 		return 0
 	}
 	if acc.hasHotSpare {
 		return acc.hotSpareNodes
-	}
-	if opts.FlavorHotSpareNodes != nil {
-		if n, ok := opts.FlavorHotSpareNodes[flavorName]; ok {
-			return n
-		}
 	}
 	return opts.DefaultHotSpareNodes
 }

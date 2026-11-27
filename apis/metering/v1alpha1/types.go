@@ -18,7 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// +kubebuilder:validation:Enum=gpu-hour;cpu-hour;storage-gib-hour;registry-gib;object-gib;sandbox-second;gateway-hour
+// +kubebuilder:validation:Enum=gpu-hour;cpu-hour;storage-gib-hour;sandbox-second;gateway-hour
 type UsageMetric string
 
 const (
@@ -28,10 +28,6 @@ const (
 	MetricCPUHour UsageMetric = "cpu-hour"
 	// MetricStorageGiBHour records persistent and parallel storage capacity.
 	MetricStorageGiBHour UsageMetric = "storage-gib-hour"
-	// MetricRegistryGiB records Harbor over-quota capacity.
-	MetricRegistryGiB UsageMetric = "registry-gib"
-	// MetricObjectGiB records object store capacity.
-	MetricObjectGiB UsageMetric = "object-gib"
 	// MetricSandboxSecond records sandbox claim seconds.
 	MetricSandboxSecond UsageMetric = "sandbox-second"
 	// MetricGatewayHour records dedicated HTTP/SSH gateway instance-hours.

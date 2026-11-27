@@ -1,128 +1,129 @@
-# 租户工作空间与算力池化模块详细架构设计（`modules/workspace`）
+# 工作空间与统一算力调度模块架构设计（`modules/workspace`）
 
-- **API Group / Version**：`workspace.scclabs.dev/v1alpha1`
-- **统一逻辑保底总体演进**：面向零物理节点硬绑定、内建 `CohortProjectionReconciler` 统一 Cohort、三元互斥节点标签及工作空间 `ondemand`/`spot`/`subQueues` 队列的总体架构，请参见 [统一 Kueue 逻辑保底资源池、Spot 瀑布流与潮汐调度设计](./kueue-logical-pool.md)。
-- **前身子项目与原始设计来源**：合并 `wutz/workspace` 节点规格推导与实时可启动数思想、二维权限配置与两层算力资源模型，并在资源组分级治理方面协同 [资源组分级治理设计](./resource-group.md)
-- **底层生态协同**：Kubernetes Namespace / RBAC / `ResourceQuota` / `NetworkPolicy`、[Cilium](https://docs.cilium.io/en/stable/)（`modules/gateway`）、[Kueue (`kueue.x-k8s.io/v1beta2`)](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（统一覆盖 `DevBox`/`InferService`/`TrainJob` 与多机 `PodGroup` 成组准入）、原生 `kube-scheduler`
-- **模块定位**：核心配套底座模块（随 `kp-operator-core` 或 `kp-all-in-one` 运行），统一定义租户隔离边界、网络策略基线、两层算力供给池化（专属池 / 共享开发机池 / 弹性与 Spot 池）、离散硬件规格探测与实时可启动槽位计算以及公平共享队列。
+- **API Group / Version**：`workspace.scclabs.dev/v1alpha1`（4 个 CRD：`Workspace`、`ResourcePool`、`InstanceType`、`SSHKey`）
+- **核心设计第一性原理**：**集群层专注确定性物理与 Kueue 逻辑资源投影（零用户账号/定价/包节点物理绑定）；以单一 `Workspace` 为唯一租户隔离边界，以 `ResourcePool` 表达物理节点归属、供给分层与昼夜潮汐生命周期，以 `InstanceType` 表达离散硬件规格向量与单节点可启动槽位（`Startable`），并通过内建 `CohortProjectionReconciler` 自动投影集群唯一根 Kueue `Cohort`（`root-gpu-pool`）实现保底配额承诺、N+1 热备扣减与跨空间弹性借用。**
+- **底层生态协同**：Kubernetes Namespace / `ResourceQuota` / `NetworkPolicy`、[Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/)（`ClusterQueue` / `LocalQueue` / `ResourceFlavor` / `Cohort`，支持 `v1beta1` 与 `v1beta2` 运行时协商）、Node Taints & Labels、OpenSSH AuthorizedKeys Secret
 
-## 1. 原始架构继承与两层算力资源模型
+---
 
-完全承接原 `wutz/workspace` 的五大核心子域（**租户间网络隔离、实例规格、资源池化、资源配额、资源队列**），解耦“租户拥有哪些池的多少配额”与“单个容器启动什么硬件规格”：
-
-```mermaid
-graph TD
-    subgraph "第一层：多形态物理供给池化 (ResourcePool)"
-        DedPool["专属/保障资源池 (Dedicated)<br/>独占物理卡 · 支持全负载类型 · 支持跨池空闲借用"]
-        SharedPool["共享开发机池 (SharedDevBox)<br/>仅允许 devbox · 单 8 卡节点最多复用 16 台<br/>可选开启 HAMi 显存硬限额保护"]
-        SpotPool["弹性 / Spot 潮汐池 (Spot)<br/>空闲算力低优承载 · 被抢占支持自动重排队"]
-    end
-
-    subgraph "第二层：离散硬件规格与节点槽位引擎 (pkg/instancetype)"
-        AutoClass["GPU Class 自动发现<br/>按 GPU 型号聚合节点: (Allocatable - Reserved) / GPUs"]
-        IT["InstanceType (0卡 / 1卡 / 2卡 / 4卡 / 8卡整机RDMA)<br/>多代 NVIDIA 及国产/AMD 异构加速卡统一抽象"]
-        FitCalc["Compute() 节点分布感知实时可启动数<br/>逐节点扣除 PodRequests 后向下取整求和"]
-        AutoClass --> IT --> FitCalc
-    end
-
-    subgraph "租户空间与访问控制 (Workspace & Queue)"
-        WS["Workspace (Cluster-Scoped)<br/>Namespace + RBAC + spec.network + spec.quota (含 maxDedicatedGateways) + SSH 公钥"]
-        Queue["Queue -> Kueue v1beta2<br/>ClusterQueue (cohort / reclaimWithinCohort: Any) + LocalQueue"]
-    end
-
-    DedPool & SharedPool & SpotPool --> FitCalc
-    DedPool & SharedPool & SpotPool --> Queue
-    WS --> Queue
-```
-
-### 1.1 单一 `Workspace` 隔离与可选 Kueue `Cohort` 模型
-
-KubePort 将传统平台中重叠的 `Tenant` 与 `Workspace` 合并为**单一集群级原语 `Workspace`（`workspace.scclabs.dev/v1alpha1`）**，以最小心智模型覆盖隔离、权限、配额与错峰借用：
-
-```text
-Platform Admin (集群管理员：管理 Node / ResourcePool / InstanceType / Workspace 及总配额)
-  └── Workspace (Cluster-Scoped: 命名空间、RBAC 成员、资源池/存储池白名单、物理配额、computeQuotas、内建双队列+subQueues、冻结)
-        ├── Namespace {ws} + {ws}-build (携带 workspace.scclabs.dev/name 标签)
-        └── Kueue ClusterQueue / LocalQueue (由 WorkspaceReconciler 自动投影并接入 root-gpu-pool Cohort，实现跨空间空闲借用)
-```
-
-核心治理能力：
-- **物理隔离与商业控制面解耦**：`kubeport` 集群侧的 `Workspace` 聚焦**纯物理与调度边界**（独立命名空间、资源池/存储池准入白名单、`ResourceQuota`、Kueue `Cohort`/`ClusterQueue`/`LocalQueue` 投影、基线入站网络隔离及聚合 `SSHKey` 密钥注入）；统一用户角色（`platform_admin`/`user`）、工作空间权限控制与商业钱包已全部收敛至独立控制面 [`kubeport-cloud/`](../../kubeport-cloud/README.md)；
-- **Kueue 统一 Cohort 与工作空间逻辑队列（`computeQuotas` / `subQueues`）**：创建工作空间后，`WorkspaceReconciler` 自动在 `{ws}` Namespace 投影托管队列 `ondemand` 与 `spot`（以及可选的 `spec.subQueues`），并接入集群统一 Cohort（`root-gpu-pool`），状态反映在 `status.queues` 与 `QueuesReady` 条件；多个 `Workspace` 在同一集群下直接共享空闲 GPU 容量；
-- **保盘冻结（`spec.suspend`）与配额准入守卫**：调用 `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）置 `spec.suspend: true` 时，`ResourceQuota` 自动强制 `pods=0`、`Phase=Suspended` 同时保留全部存储 PVC 数据，解冻后无损恢复；通过 `PATCH /v1/workspaces/{ws}` 调整 `computeQuotas` 时，`kp-apiserver` 在写入前执行基于 `ResourcePool`（扣减 `hotSpareGPU`）的 N+1 可用容量校验。
-
-## 2. 源码包结构与纯函数分层
+## 1. 源码目录布局与控制器职责
 
 ```text
 apis/workspace/v1alpha1/
-  types.go                        # Workspace, WorkspaceSubQueue, WorkspaceNetworkSpec, WorkspaceQuota, ResourcePool, InstanceType, SSHKey
+  types.go                        # Workspace, ResourcePool, InstanceType, SSHKey 及 Embedded Quotas / Network / Availability Spec
 modules/workspace/
-  AGENTS.md
+  AGENTS.md                       # 模块契约与依赖边界
   pkg/
+    capacity/capacity.go          # N+1 热备安全不变量校验、离散可启动数 Startable 计算、Cohort / Workspace 队列规格推导
     tenancy/
-      tenancy.go                  # 纯函数渲染: Namespace、ResourceQuota、kp-ws-baseline-ingress NetworkPolicy
-      kueue.go                    # 纯函数渲染: kueue.x-k8s.io/v1beta2 ClusterQueue (含 reclaimWithinCohort: Any) + LocalQueue
-      sshkeys.go                  # 纯函数: OpenSSH 公钥解析 (ParseSSHKey) 与 authorized_keys 聚合 (KeyLines)
-    capacity/
-      capacity.go                 # 纯函数: 从 Node + ResourcePool + Workspace 汇总 Cohort 物理/热备/可售保证配额与潮汐配额
+      tenancy.go                  # Namespace / ResourceQuota / kp-ws-baseline-ingress NetworkPolicy / AuthorizedKeys 渲染
+      kueue.go                    # Kueue API 版本探测与 ResourceFlavor / Cohort / ClusterQueue / LocalQueue 投影
+      sshkey.go                   # OpenSSH 公钥解析、指纹计算与格式校验
   controller/
-    register.go                   # 注册所有控制面 Reconciler
-    workspace_controller.go       # 调谐主空间 {ws}、配额、基准入站网络隔离、DevBoxAuthorizedKeysSecret 与 Kueue 队列投影
-    cohort_controller.go          # CohortProjectionReconciler: 内部合成 root-gpu-pool Cohort 与 ResourceFlavor
-    resourcepool_controller.go    # 节点标签/污点同步、潮汐窗口管理、N+1 hotSpareGPU 与空闲槽位状态回写
-    instancetype_controller.go    # 规格校验与协调
-    hardware_probe.go             # NodeHardwareProbeReconciler: 探测节点硬件合成 elastic-* 资源池、InstanceType 与四级 PriorityClass
-    sshkey_controller.go          # OpenSSH 公钥 SHA256 指纹计算与 Parsed 条件写回
+    register.go                   # 注册五个 Reconciler，维持五级标准 PriorityClass
+    workspace_controller.go       # WorkspaceReconciler: 隔离命名空间、配额、基线策略、SSHKey、ondemand/spot/subQueues 投影
+    cohort_controller.go          # CohortProjectionReconciler: 聚合并投影唯一根 Kueue Cohort (root-gpu-pool) 与 ResourceFlavor
+    resourcepool_controller.go    # ResourcePoolReconciler: 物理节点纳管、独占 Taint 同步、N+1 热备与 Tidal 潮汐状态机
+    instancetype_controller.go    # InstanceTypeReconciler: 硬件规格校验与状态发布
+    hardware_probe.go             # NodeHardwareProbeReconciler: 自动探测同构节点合成 elastic-* ResourcePool 与 InstanceType
+    sshkey_controller.go          # SSHKeyReconciler: 校验公钥指纹并通知 WorkspaceReconciler 热更新 Secret
 ```
 
-### 离散硬件自动探测与可用槽位引擎
+---
 
-- **`NodeHardwareProbeReconciler`（`controller/hardware_probe.go`）**：监听集群节点硬件标签，自动合成同构共享 `elastic-*` `ResourcePool` 与切分 `InstanceType`，并确保四级平台 `PriorityClass` 就绪；详情见 [资源组分级治理与抢占式混部设计](./resource-group.md)。
-- **实时离散库存引擎（`apiserver/inventory`）**：基于 `InstanceType` 与 `ResourcePool` 计算单节点剩余槽位并汇总各规格实时 `startable` 实例数，直观解决碎片化盲区（如 2 台 8 卡机各剩 4 卡时，精确输出 **`4卡可启动: 2`，`8卡可启动: 0`**）。
+## 2. 单一 `Workspace` 物理隔离边界
 
-## 3. 完整 CRD Schema 与多策略治理契约
+`Workspace`（Cluster-Scoped）是 KubePort 唯一的租户与项目隔离边界（多租户用户、角色与成员授权由上层 [`kubeport-cloud/`](../../kubeport-cloud/README.md) 统一管理，单集群底座仅专注物理隔离与配额边界）：
 
-### 3.1 `ResourcePool` 池供给分层与物理治理（`apis/workspace/v1alpha1/types.go`）
+1. **运行时与构建命名空间投影**：`WorkspaceReconciler` 1:1 物化工作空间命名空间 `{name}`（携带 `workspace.scclabs.dev/name` 标签，通过 `wellknown.WorkspaceNamespace` 解析）并附加 finalizer，确保命名空间下托管对象全部清理后才放行删除。
+2. **物理配额上限与保盘冻结（`:suspend` / `:unsuspend`）**：
+   - 创建并持续调谐命名空间级 `ResourceQuota`，约束 `pods`（`spec.quota.maxPods`）与 `requests.storage`（`spec.quota.maxStorageGiB`）；专属网关数量上限 `spec.quota.maxDedicatedGateways` 由 `modules/gateway` 读取强制执行；
+   - 当上层平台因欠费/风控设置 `spec.suspend: true`（或调用 `POST /v1/workspaces/{ws}:suspend`）时，将 `ResourceQuota.spec.hard["pods"]` 收紧为 `"0"` 阻断算力 Pod 调度并级联休眠运行中 `DevBox`，同时**完整保留全部 PVC 与持久化数据盘**。
+3. **基准入站隔离与出站网络策略（`spec.network`）**：
+   - 默认生成 `kp-ws-baseline-ingress` Kubernetes `NetworkPolicy` 阻断跨工作空间 Pod 东西向互访（除非显式设置 `spec.network.isolateCrossWorkspace: false`），同时放行同空间通信、`kubeport-system` 控制面与授权网关；
+   - `spec.network` 声明出站模式（`AllowAll` / `Allowlist` / `Blocklist` / `DenyAll`）、CIDR/域名黑白名单及网关访问模式（`Shared` / `Dedicated`），由 `modules/gateway` 联合编译为 Cilium / NetworkPolicy 规则与网关 ACL。
+4. **工作空间 SSH 公钥聚合（`SSHKey`）**：
+   - 团队成员在 `{workspace}` 下提交 `SSHKey` 对象后，`SSHKeyReconciler` 计算并写入 SHA-256 指纹，`WorkspaceReconciler` 将其汇总写入工作空间 Secret `kubeport-ssh-authorized-keys`（`wellknown.DevBoxAuthorizedKeysSecret`），供所有 `DevBox` 热重载免密登录。
 
-| 字段路径 | 类型 | 约束 / 默认值 | 设计语义与准入行为 |
-| :--- | :--- | :--- | :--- |
-| `spec.displayName` | `string` | 必填 | 资源池展示名，如 `"H800 训练池"`、`"A10 共享开发机池"` |
-| `spec.provisioning` | `string` | `Enum=ondemand;tidal;iaas-spot;shared-devbox` | **核心供给分层**：区分按需、潮汐、云竞价与高密开发机共享物理池，决定投影的 Kueue `ResourceFlavor` 维度 |
-| `spec.nodeSelector` / `spec.taints[]` | `map` / `[]Taint` | 可选 | 物理节点选择器与污点（`tidal`/`iaas-spot` 自动与调度队列保持隔离） |
-| `spec.instanceTypes[]` | `[]string` | 可选 | 该池开放调度的 `InstanceType` 列表 |
-| `spec.rdmaEnabled` / `spec.hotSpareNodes` | `bool` / `*int32` | `false` / 可选 | 是否开启 RDMA 设备支持；覆盖该池的 N+1 热备节点扣减数 |
-| `status.phase` / `schedulableNodes` / `hotSpareGPU` / `freeGPU` | 状态字段 | 控制器实时回填 | 池健康状态、可调度节点、热备预留卡数与空闲卡数 |
+---
 
-### 3.2 `Workspace` 物理配额、网络策略与公钥聚合（`spec.network` / `spec.quota`）
+## 3. 100% Kueue 逻辑保底配额、统一 Cohort 与 Spot 瀑布流
 
-- **空间物理配额与硬边界**：**严禁外部主体直接创建原生 `Pod`、`PV`、`ResourceQuota`、`NetworkPolicy` 或 `CiliumNetworkPolicy`**；多租户授权与空间归属校验由 `kubeport-cloud` 在代理层执行。
-- **硬配额控制（`spec.quota`）**：包含 `maxPods`、`maxStorageGiB` 以及 **`maxDedicatedGateways`**（控制该空间可创建的 billable `Dedicated` `SSHGateway`/`HTTPGateway` 数量上限，负数如 `-1` 表示禁止创建，由 `modules/gateway` 在集群侧强制校验）。Kubernetes `ResourceQuota` 物化 `pods` 与 `requests.storage`（挂起空间时 `pods` 强制置 `"0"`，存储容量不变）；逻辑 GPU 保障与借出/借入上限由 `spec.computeQuotas[]` 声明并经 `kp-apiserver` N+1 准入守卫校验。
-- **工作空间网络配置（`spec.network: WorkspaceNetworkSpec`）**：
-  - `egressMode`（`AllowAll` 默认 \| `Allowlist` \| `Blocklist` \| `DenyAll`）：定义本空间出站访问基线；
-  - `isolateCrossWorkspace`（默认 `true`）：是否阻断跨工作空间 Pod 东西向互访（入站与出站双向封堵）；
-  - `gatewayAccessMode`（`Shared` 默认 \| `Dedicated`）：限定工作空间路由仅绑定共享网关或强制绑定专属网关；
-  - `ingressAllowCIDRs` / `ingressDenyCIDRs`、`egressAllowCIDRs` / `egressAllowDomains` / `egressDenyCIDRs`：声明式下发工作空间出入口黑白名单，由 `modules/gateway` 统一编译至 `CiliumNetworkPolicy` / `NetworkPolicy` 及 HTTP/SSH 网关 ACL。
-- **全局 SSH 公钥一次登记处处生效**：工作空间内所有有效 `SSHKey` CR 由 `tenancy.KeyLines` 合并去重写入 `{workspace}/kubeport-ssh-authorized-keys` Secret；删除 `SSHKey` 时下一轮调谐自动从聚合公钥 Secret 中剔除。
+KubePort 采用全 Kueue 逻辑保底配额模型：通过 **`Workspace` 声明逻辑配额与队列 + `CohortProjectionReconciler` 单点投影统一根 Cohort** 同时实现保底确定性与跨空间高利用率（物理服务器仅由 `ResourcePool` 描述硬件拓扑与供给分层，不与单个租户硬绑定）：
 
-### 3.3 基线入站网络隔离（`kp-ws-baseline-ingress`）与多平面协同
+```mermaid
+graph TB
+    Nodes["物理节点 (Label: gpu.scclabs.dev/model × network.scclabs.dev/rdma × capacity.scclabs.dev/provisioning)"]
+    Pools["ResourcePool (ondemand / tidal / iaas-spot / shared-devbox)<br/>统计 HealthyNodes / HotSpareGPU / NodeSlots"]
+    RootCohort["Kueue 根 Cohort: root-gpu-pool (CohortProjectionReconciler)<br/>按各 ResourceFlavor 聚合扣除 N+1 热备后的有效共享弹性与潮汐总配额"]
 
-1. **主空间基准入站策略（`tenancy.BaselineIngressNetworkPolicy`）**：除非 `spec.network.isolateCrossWorkspace == false`，`WorkspaceReconciler` 在每个工作空间维护 `kp-ws-baseline-ingress` `NetworkPolicy`，仅放行同空间内部 Pod、带 `app.kubernetes.io/part-of=kubeport` 标签的控制面组件、绑定该空间的独占网关及（非 `Dedicated` 模式下）共享网关数据面。
-2. **出站与跨空间双向兜底隔离（`modules/gateway`）**：工作空间出站策略（`egressMode`、跨工作空间 `egressDeny`、`169.254.169.254/32` 元数据 SSRF 防护与域名 `toFQDNs` 规则）由 `modules/gateway` 的 `NetworkAccessPolicyReconciler` 统一渲染 `CiliumNetworkPolicy` / `NetworkPolicy` 执行。
-3. **构建空间隔离**：`ImageBuild` 构建任务在独立 `{workspace}-build` 命名空间运行并受构建网络隔离策略约束，杜绝访问工作空间持久化存储。
+    subgraph "Workspace A (如 team-nlp)"
+        OD_A["ondemand ClusterQueue / LocalQueue<br/>nominalQuota = spec.computeQuotas[] (guaranteedGPUs)<br/>borrowLimitGPUs · maxPriorityThreshold = -100"]
+        Spot_A["spot ClusterQueue / LocalQueue<br/>零保底 · allowTidal / allowIaaSSpot 瀑布流借用"]
+        Sub_A["可选 spec.subQueues[] (如 eval)"]
+    end
 
-### 3.4 工作守恒队列与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `v1beta2` 投影（`pkg/tenancy/kueue.go`）
+    Nodes --> Pools --> RootCohort
+    RootCohort <-->|"闲时借用 / 仅向下抢占 (<= -100)"| OD_A
+    RootCohort -->|"机会式瀑布流填谷"| Spot_A
+    RootCohort <--> Sub_A
+```
 
-通过 `unstructured.Unstructured` 零第三方 API 强依赖直接映射 `kueue.x-k8s.io/v1beta2` 的 **`ClusterQueue`** 与 **`LocalQueue`**（当前不主动生成独立 `ResourceFlavor` CR）：
-- 每个租户 `Queue` 投影为一对全局 `ClusterQueue`（配置 `nominalQuota` 保底卡数、`borrowingLimit` 同 `cohort` 空闲借用上限、当 `Workspace.spec.cohort` 非空时绑定 `kp-cohort-{cohort}`，配置 `reclaimWithinCohort: Any` / `withinClusterQueue: LowerPriority` 优雅抢占）及工作空间命名空间内的 `LocalQueue`；
-- **优雅降级**：若集群未安装 Kueue CRD，`QueueReconciler` 上报状态条件而非崩溃，常规队列下工作负载直接交由原生 `kube-scheduler` 调度。
+### 3.1 统一根 Cohort、四维互斥供给标签与 N+1 热备保护
 
-## 4. 状态机与异常恢复矩阵
+1. **供给分层标签与 `ResourceFlavor`**：节点依据 `gpu.scclabs.dev/model`、`network.scclabs.dev/rdma` 与四态互斥标签 `capacity.scclabs.dev/provisioning`（`ondemand` | `tidal` | `iaas-spot` | `shared-devbox`）映射到对应的 Kueue `ResourceFlavor`。
+2. **N+1 硬件热备安全不变量（`pkg/capacity`）**：
+   - 每个 `ResourcePool` 可通过 `spec.hotSpareNodes` 声明整机热备余量，控制器统计健康节点并计算 `status.hotSpareGPU`；
+   - `CohortProjectionReconciler` 计算 `EffectiveCohortGPUs = max(0, (schedulableGPUs - hotSpareGPU) - totalReservedByWorkspaces)` 与可售卖保底上限 `SellableGuaranteeGPUs`——既保证 `Workspace.spec.computeQuotas` 保底承诺不被单机硬件故障击穿，也为上层 `kubeport-cloud` 的 GPU 保底订单 `:quote` 与入账校验提供真实集群库存基线。
+3. **Kueue 多版本运行时自适应（`tenancy.ResolveVersions`）**：
+   - 自动探测集群实际注册的 `kueue.x-k8s.io/v1beta2` 或 `v1beta1` API（并按需区分 `v1beta2` 的 `ClusterQueue.spec.cohortName` 与 `v1beta1` 的 `spec.cohort`）；若集群未安装 Kueue CRD，`WorkspaceReconciler` 与 `CohortProjectionReconciler` 均优雅降级并在 Condition 如实上报，工作负载直接走默认 `kube-scheduler` 调度。
 
-| 场景 | 触发条件 | 控制面动作与状态收敛 |
-| :--- | :--- | :--- |
-| 租户冻结（`spec.suspend: true`） | 管理员冻结空间 | 保留全部 PVC 与元数据，将 `ResourceQuota` `hard["pods"]` 收紧为 `"0"`，`Phase=Suspended` |
-| 并发提交工作负载早于 `Workspace` 就绪 | 命名空间尚未创建完成 | 下游控制器等待命名空间就绪（`RequeueAfter`）而非锁死 `Failed` |
-| 节点发生硬件故障被打上 `NotReady` / 隔离污点 | 节点失联或报障 | `apiserver/inventory` 扣减可启动容量，`NodeHardwareProbeReconciler` 动态更新 `elastic-*` 池状态 |
-| 集群未安装 Kueue CRD（极简演示环境） | `RESTMapper` 返回 `NoMatchError` | `QueueReconciler` 优雅降级写入条件说明，主调谐不崩溃 |
+### 3.2 内建托管队列（`ondemand` / `spot` / `subQueues`）与单向抢占铁律
 
-- **验证闭环**：(1) **L0 纯函数单测**（验证 `tenancy` Namespace/RBAC/Quota/`kp-ws-baseline-ingress`/`kueue.go` `v1beta2` 对象渲染、SSH 公钥校验）；(2) **L1 EnvTest 集成测试**（验证跨池越权拦截、`Workspace.spec.network`、`NodeHardwareProbeReconciler` 自动合成 `elastic-*` 池与 4 级 `PriorityClass`）。
+- **默认队列化与 `ondemand` 安全借用**：
+  - `WorkspaceReconciler` 为每个工作空间投影一对核心队列 **`ondemand`**（按 `spec.computeQuotas[]` 配置各卡型 `nominalQuota` 保底、借用上限与出借上限）和 **`spot`**（当 `spotQuota.enabled != false` 时生成，零保底，按顺序从同代弹性空余、`tidal` 潮汐池、`iaas-spot` 云抢占池接入瀑布流闲时算力），以及可选自定义 `spec.subQueues[]`（全部实时状态写回 `Workspace.status.queues[]`）；
+  - `ondemand` 队列配置 `withinClusterQueue: LowerPriority`、`reclaimWithinCohort: Any` 与 `borrowWithinCohort: {policy: LowerPriority, maxPriorityThreshold: -100}`：**只有优先级 `<= -100` 的 `tidal` / `spot` 任务可被其他团队归还算力或低优先级让路时抢占**，任何团队的全价 `ondemand` 在运行作业（`>= 1000`）之间绝不互相强杀。
+- **平台五级标准 `PriorityClass`（`charts/kp-cluster/templates/priorityclasses.yaml`）**：
+
+| `PriorityClass` 名称 | 优先级数值 | Preemption Policy | 典型工作负载定位 |
+| :--- | :---: | :--- | :--- |
+| **`kp-infer-high`** | `10000` | `PreemptLowerPriority` | 在线 `InferService` 推理服务（最高 SLA，禁止低优抢占） |
+| **`kp-devbox`** | `5000` | `PreemptLowerPriority` | 交互式 `DevBox` 开发机（禁止提交到 `spot` 队列） |
+| **`kp-train`** | `1000` | `PreemptLowerPriority` | 常规 `TrainJob` / `TrainJobGroup` / `RLJob` |
+| **`kp-tidal-batch`** | `-500` | `PreemptLowerPriority` | 夜间潮汐池批处理任务（可优先使用潮汐池并让位给全价按需任务） |
+| **`kp-spot-opportunistic`** | `-1000` | `Never` | 开启 `preemptible: true` 的低优抢占式训练/压测任务（零抢占他者能力） |
+
+---
+
+## 4. `ResourcePool` 物理池治理、昼夜潮汐状态机与硬件自动探测
+
+### 4.1 物理节点归属、离散槽位（`Startable`）与同构硬件探测
+
+1. **物理池划分与独占隔离**：`ResourcePool` 描述一组具备确定物理特征的节点集合（`spec.nodeSelector`、`spec.gpuModel`、`spec.rdmaEnabled`、`spec.provisioning`、`spec.taints`）：
+   - 独占池（携带 `taints` 或独立池标签 `kubeport.scclabs.dev/pool`）由 `ResourcePoolReconciler` 自动将池污点同步到匹配 `Node` 并通过 finalizer 在删除时安全摘除；
+   - `ResourcePoolReconciler` 实时扫描匹配节点上已调度 Pod，按每个物理节点分别计算精确剩余资源与可用 Spot 抢占余量（`nodeSlots[]`：`freeGPU` / `reclaimableSpotGPU` / `freeCPU` / `freeMemoryGiB`），确保 `apiserver` 与 `kpctl` 计算 `InstanceType` 的**离散整机可启动数（`Startable`）**绝不被跨机零碎空卡总数误导。
+2. **零配置硬件自动探测（`NodeHardwareProbeReconciler`）**：
+   - 自动发现未归属显式独占/潮汐池的工作节点（标注 `kubeport.scclabs.dev/auto-pool`），按同构 `(GPU 型号, RDMA 能力)` 合成共享 `elastic-*` `ResourcePool` 与切分标准 `InstanceType` 规格（如 0/1/2/4/8 卡）。
+
+### 4.2 昼夜潮汐资源池状态机（`spec.availability.kind: Tidal`）
+
+面向白天对外提供独立算力/推理、夜间窗口（如 21:00–07:30）释放用于大模型异步训练的昼夜复用物理集群，`ResourcePool.spec.availability` 提供完整声明式排空闭环：
+
+```mermaid
+stateDiagram-v2
+    [*] --> Online: 进入 OnlineCron / desiredState=Online<br/>移除潮汐隔离污点并纳入 Cohort 潮汐配额
+    Online --> PreDrain: 到达 DrainStartCron 预警窗口<br/>通知新任务停止进入 · 注入 tidal-draining 污点
+    PreDrain --> Draining: 执行潮汐 Cordon (setTidalCordonOnNode)<br/>触发运行中 TrainJob/RLJob 优雅 Checkpoint (TIDAL_RECLAIMED)
+    Draining --> Offline: drainingWorkloads == 0 或到达 GracePeriod / OfflineCron<br/>全部训练 Pod 清零归还物理整机
+    Offline --> Online: 次日夜间窗口开启，节点健康探活通过后自动并网续训
+```
+
+- 与普通 `iaas-spot` 的核心正交特性：潮汐池节点处于夜间窗口期时整批稳定运行，但在 `DrainStartCron` 前 `PreDrainSeconds` 发出确定性预警窗口；受影响 `TrainJob` 因 `TIDAL_RECLAIMED` 优雅释放时**不消耗 `spec.maxRetries` 故障重试预算**且不污染 `suspectedBadNodes`，并在下一可用窗口由控制器重新拉起从 `KP_CHECKPOINT_PATH` 自动续训。
+
+---
+
+## 5. 分层验证矩阵
+
+- **L0 纯函数单测（`pkg/capacity`、`pkg/tenancy`）**：验证 N+1 热备安全不变量、`SellableGuaranteeGPUs`、单节点离散空卡及 Spot 可抢占槽位聚合、`tenancy.ResolveVersions`（`v1beta2` `cohortName` vs `v1beta1` `cohort` 渲染）、`ondemand` `maxPriorityThreshold: -100` 单向抢占配置、`kp-ws-baseline-ingress` 策略及 OpenSSH 公钥指纹校验。
+- **L1 EnvTest 集成测试（`controller/`，`//go:build integration`）**：验证 `Workspace` 命名空间/配额/`suspend` 级联冻结、Kueue `ClusterQueue`/`LocalQueue`/根 `Cohort` 动态投影与清理、`ResourcePool` 独占污点管理与 Tidal 排空状态机、`NodeHardwareProbeReconciler` 合成 `elastic-*` 池与 5 级 `PriorityClass`。
+- **L2 Kind 端到端闭环测试（`test/e2e`）**：在真实 kubelet + RBAC 下验证 `Workspace` 创建、`DevBox` 调度就绪与 `:suspend`/清理全链路。

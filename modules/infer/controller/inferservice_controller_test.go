@@ -183,7 +183,7 @@ func TestInferServiceLWSOwnershipSelectorAndReplicaCounting(t *testing.T) {
 	}
 
 	// Create one ready LWS leader pod + one worker pod (not directly owned by InferService).
-	rev := inferpack.PodRevisionHash(svc, nil, &it.Spec)
+	rev := inferpack.PodRevisionHashWithQueue(svc, "", nil, &it.Spec, nil, nil, "")
 	leader := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "qwen-dist-0",
@@ -565,9 +565,41 @@ func TestInferAutoscalerLLMRoutingModelObjectMountIsolationAndDisagg(t *testing.
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc-prefill-0"}, &corev1.Pod{}); err != nil {
 		t.Fatalf("expected prefill pod: %v", err)
 	}
+	var prefillSvc corev1.Service
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc-prefill"}, &prefillSvc); err != nil {
+		t.Fatalf("expected prefill headless Service: %v", err)
+	}
+	if prefillSvc.Spec.ClusterIP != corev1.ClusterIPNone || prefillSvc.Spec.Selector[wellknown.LabelInferRole] != "prefill" {
+		t.Fatalf("unexpected prefill headless Service: %+v", prefillSvc.Spec)
+	}
 	var decodePod corev1.Pod
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc-decode-0"}, &decodePod); err != nil {
 		t.Fatalf("expected decode pod: %v", err)
+	}
+	if len(decodePod.Spec.Containers[0].Ports) == 0 || decodePod.Spec.Containers[0].Ports[0].ContainerPort != 8200 {
+		t.Fatalf("expected decode main container port 8200, got %+v", decodePod.Spec.Containers[0].Ports)
+	}
+	var sidecarFound bool
+	for _, ic := range decodePod.Spec.InitContainers {
+		if ic.Name == "routing-sidecar" {
+			sidecarFound = true
+			if len(ic.Ports) == 0 || ic.Ports[0].ContainerPort != 8000 {
+				t.Fatalf("expected routing-sidecar port 8000, got %+v", ic.Ports)
+			}
+		}
+	}
+	if !sidecarFound {
+		t.Fatalf("expected routing-sidecar init container, got %+v", decodePod.Spec.InitContainers)
+	}
+	// Switching back to standard mode cleans up the prefill headless Service.
+	_ = c.Get(ctx, client.ObjectKeyFromObject(svc), &got)
+	got.Spec.Distributed = nil
+	_ = c.Update(ctx, &got)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(svc)}); err != nil {
+		t.Fatalf("Reconcile standard after disaggregated: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "qwen-svc-prefill"}, &corev1.Service{}); err == nil {
+		t.Fatalf("expected prefill headless Service to be cleaned up when leaving disaggregated mode")
 	}
 }
 

@@ -56,7 +56,6 @@ type MeteringRecord struct {
 	ID                 string            `json:"id"`
 	Workspace          string            `json:"workspace"`
 	Cluster            string            `json:"cluster"`
-	WorkloadUID        string            `json:"workloadUid,omitempty"`
 	WorkloadKind       string            `json:"workloadKind,omitempty"`
 	WorkloadName       string            `json:"workloadName,omitempty"`
 	InstanceType       string            `json:"instanceType,omitempty"`
@@ -615,19 +614,6 @@ func adjustComputeQuota(quotas []workspacev1alpha1.WorkspaceComputeQuota, gpuMod
 	return quotas
 }
 
-func (c *Client) GetResourcePool(ctx context.Context, cluster *store.ClusterRecord, name string) (*workspacev1alpha1.ResourcePool, int, error) {
-	var out workspacev1alpha1.ResourcePool
-	st, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodGet, "/v1/resourcepools/"+url.PathEscape(name), nil, "", &out)
-	if err != nil {
-		return nil, st, err
-	}
-	return &out, st, nil
-}
-
-func (c *Client) DeleteResourcePool(ctx context.Context, cluster *store.ClusterRecord, name, idemKey string) (int, error) {
-	return c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodDelete, "/v1/resourcepools/"+url.PathEscape(name), nil, idemKey, nil)
-}
-
 func (c *Client) SuspendWorkspace(ctx context.Context, cluster *store.ClusterRecord, workspace string, suspend bool, idemKey string) error {
 	action := ":suspend"
 	if !suspend {
@@ -688,16 +674,4 @@ func (c *Client) GetWorkspaceCapacity(ctx context.Context, cluster *store.Cluste
 	var out WorkspaceCapacity
 	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/workspaces/"+url.PathEscape(workspace)+"/capacity", nil, "", &out)
 	return out, err
-}
-
-// PatchWorkspaceComputeQuotas applies updated Workspace.spec.computeQuotas via
-// kp-apiserver's PATCH /v1/workspaces/{workspace} endpoint.
-func (c *Client) PatchWorkspaceComputeQuotas(ctx context.Context, cluster *store.ClusterRecord, workspace string, quotas []workspacev1alpha1.WorkspaceComputeQuota, idemKey string) error {
-	patch := map[string]any{
-		"spec": map[string]any{
-			"computeQuotas": quotas,
-		},
-	}
-	_, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPatch, "/v1/workspaces/"+url.PathEscape(workspace), patch, idemKey, nil)
-	return err
 }

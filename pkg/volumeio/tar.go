@@ -72,7 +72,12 @@ func WriteTarAs(w io.Writer, root, src, as string) error {
 	tw := tar.NewWriter(w)
 	prefix := path.Clean("/" + strings.ReplaceAll(src, "\\", "/"))
 	if as != "" {
-		prefix = "/" + strings.Trim(as, "/")
+		cleanAs := path.Clean("/" + strings.ReplaceAll(as, "\\", "/"))
+		trimmed := strings.TrimPrefix(cleanAs, "/")
+		if trimmed == "" || trimmed == "." || strings.Contains(as, "..") {
+			return fmt.Errorf("invalid archive prefix %q", as)
+		}
+		prefix = cleanAs
 	}
 
 	walk := func(p string, fi os.FileInfo) error {
@@ -103,6 +108,9 @@ func WriteTarAs(w io.Writer, root, src, as string) error {
 			return fmt.Errorf("%s is %d bytes, over the %d-byte single-file limit", name, fi.Size(), MaxEntryBytes)
 		}
 		h.Name = name
+		if fi.IsDir() && h.Name != "." && !strings.HasSuffix(h.Name, "/") {
+			h.Name += "/"
+		}
 		// The archive is content, not a restore: it carries permissions so an
 		// executable stays executable, but not the owner, because the UID on
 		// the source node means nothing on the destination and a root-owned

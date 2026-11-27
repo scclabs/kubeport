@@ -18,7 +18,6 @@ import {
   listFleetKind,
   login,
   logout,
-  ssoURL,
   storeKey,
   storedKey,
   subscribeKey,
@@ -28,7 +27,6 @@ import {
 } from "../api";
 import { getPath, metaOf } from "../resources/definitions";
 import { navigate } from "../router";
-import { ssoFailure } from "../document";
 import type { ViewProps } from "../viewprops";
 import { Empty, Notice, PageHeader, Pill, SegmentedControl } from "../ui";
 import { detectSystemTheme, useTheme, type ThemeMode } from "../theme";
@@ -101,8 +99,7 @@ export function LoginPanel({
   initialUser?: string;
   noticeMessage?: string;
 }) {
-  const { t, tRole, locale } = useI18n();
-  const zh = locale === "zh";
+  const { t, tRole } = useI18n();
   const savedAccounts = useSavedAccounts();
   const [mode, setMode] = useState<"account" | "apikey">("account");
   const [user, setUser] = useState(initialUser ?? "");
@@ -113,7 +110,6 @@ export function LoginPanel({
   const [busy, setBusy] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [methods, setMethods] = useState<AuthMethods | null>(null);
-  const [ssoErr] = useState(() => ssoFailure() ?? "");
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -136,7 +132,7 @@ export function LoginPanel({
     void authMethods().then((m) => {
       if (live) {
         setMethods(m);
-        if (m && !m.password && !m.oidc) {
+        if (m && !m.password) {
           setMode("apikey");
         }
       }
@@ -266,12 +262,6 @@ export function LoginPanel({
       </div>
 
       <div className="login-card-body stack" style={{ gap: 14 }}>
-        {ssoErr ? (
-          <Notice
-            kind="error"
-            message={(zh ? "单点登录失败：" : "Single sign-on failed: ") + ssoErr}
-          />
-        ) : null}
         {infoNote ? <Notice kind="warning" message={infoNote} /> : null}
         {error ? <Notice kind="error" message={error} /> : null}
 
@@ -318,18 +308,6 @@ export function LoginPanel({
                 </button>
               </div>
             )}
-
-            {methods?.oidc ? (
-              <button
-                type="button"
-                className="btn login-submit"
-                onClick={() => {
-                  window.location.href = ssoURL;
-                }}
-              >
-                {t("auth.ssoBtn")}
-              </button>
-            ) : null}
 
             <p className="muted settings-help" style={{ margin: 0 }}>
               {t("settings.signInHelp")}
@@ -715,7 +693,6 @@ function SignInCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [methods, setMethods] = useState<AuthMethods | null>(null);
-  const [ssoErr] = useState(() => ssoFailure() ?? "");
 
   useEffect(() => {
     let live = true;
@@ -787,26 +764,10 @@ function SignInCard({ id, fleet }: { id: string; fleet: ViewProps["fleet"] }) {
                 {t("auth.openConsole")}
               </button>
             </>
-          ) : methods?.oidc ? (
-            <button
-              className="btn primary btn-sm"
-              onClick={() => {
-                window.location.href = ssoURL;
-              }}
-            >
-              {t("auth.ssoBtn")}
-            </button>
           ) : null
         }
       />
       <div className="ve-config-card-body stack" style={{ gap: 12 }}>
-        {ssoErr ? (
-          <Notice
-            kind="error"
-            message={(zh ? "单点登录失败：" : "Single sign-on failed: ") + ssoErr}
-          />
-        ) : null}
-
         {methods && !methods.password ? null : (
           <div className="form-grid" style={{ maxWidth: 680 }}>
             <div className="field">
@@ -982,9 +943,8 @@ function SSHKeyCard({
   const zh = locale === "zh";
   const clusterOptions = useMemo(() => fleet.clusters ?? [], [fleet.clusters]);
   const clusterReady = Boolean(fleet.cluster && workspace);
-  const wsRole = workspace ? fleet.whoami?.workspaceRoles?.[workspace]?.toLowerCase() : undefined;
   const canEditRemote =
-    !clusterReady || fleet.capabilities.isPlatformAdmin || (wsRole !== "viewer" && Boolean(workspace));
+    !clusterReady || fleet.capabilities.isPlatformAdmin || Boolean(workspace);
 
   const [keys, setKeys] = useState<string[]>(() => storedSSHKeys());
   const [remoteKeys, setRemoteKeys] = useState<RemoteSSHKey[]>([]);
@@ -1077,8 +1037,7 @@ function SSHKeyCard({
           .slice(0, 40) || "key";
       const suffix = Date.now().toString(36);
       const crName = `ssh-${cleanPrefix}-${suffix}`.slice(0, 63).replace(/-+$/g, "");
-      const needsExplicitOwner =
-        fleet.capabilities.isPlatformAdmin || wsRole === "admin" || wsRole === "owner";
+      const needsExplicitOwner = fleet.capabilities.isPlatformAdmin;
       const payload: Record<string, unknown> = {
         name: crName,
         publicKey: key,
@@ -1158,7 +1117,15 @@ function SSHKeyCard({
   };
 
   const stanza = JSON.stringify(
-    { spec: { members: [{ name: "<username>", role: "member", sshPublicKeys: keys }] } },
+    {
+      apiVersion: "workspace.scclabs.dev/v1alpha1",
+      kind: "SSHKey",
+      spec: {
+        workspace: workspace || "<workspace>",
+        owner: fleet.whoami?.user || "<username>",
+        publicKey: keys[0] ?? "ssh-ed25519 AAAA...",
+      },
+    },
     null,
     2,
   );

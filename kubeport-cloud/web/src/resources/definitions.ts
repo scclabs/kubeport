@@ -334,7 +334,7 @@ export function poolMetrics(obj: unknown): {
   return { totalGPU, freeGPU, allocatedGPU, totalNodes };
 }
 
-// ---- all 30 KubePort resources ---------------------------------------------
+// ---- all 31 KubePort resources ---------------------------------------------
 
 export const RESOURCES: ResourceDef[] = [
   // ==================== 1. Tenancy & Capacity ====================
@@ -346,7 +346,7 @@ export const RESOURCES: ResourceDef[] = [
     label: "Workspaces",
     category: "resources",
     namespaced: false,
-    description: "Tenant & project isolation boundary: namespace, RBAC members, managed queues, compute quotas, network policy, and quota ceilings.",
+    description: "Tenant & project isolation boundary: namespace, managed queues, compute quotas, network policy, and quota ceilings.",
     columns: [
       { label: "Display", value: (o) => str(o, "spec.displayName") },
       {
@@ -366,14 +366,6 @@ export const RESOURCES: ResourceDef[] = [
         label: "Pools",
         mono: true,
         value: (o) => str(o, "spec.resourcePools"),
-      },
-      {
-        label: "Members",
-        mono: true,
-        value: (o) => {
-          const members = getPath(o, "spec.members");
-          return Array.isArray(members) ? String(members.length) : "0";
-        },
       },
       {
         label: "Suspended",
@@ -475,7 +467,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "ephemeralStorage", label: "Ephemeral storage", type: "text", placeholder: "100Gi" },
       { path: "systemDiskGiB", label: "System disk GiB", type: "number", placeholder: "50" },
       { path: "rdma", label: "Require RDMA", type: "boolean", defaultValue: false },
-      { path: "cpuSetPinning", label: "CPU set pinning", type: "boolean", defaultValue: false },
     ],
   },
   {
@@ -797,7 +788,7 @@ export const RESOURCES: ResourceDef[] = [
         mono: true,
         value: (o) => `${numVal(o, "spec.rollout.replicas") || 1}× / ${numVal(o, "spec.trainer.nodes") || 1}×`,
       },
-      { label: "Step", mono: true, value: (o) => `${numVal(o, "status.step")}/${numVal(o, "status.totalSteps") || "—"}` },
+      { label: "Attempt", mono: true, value: (o) => String(numVal(o, "status.attempt")) },
       { label: "QoS", mono: true, value: (o) => (boolVal(o, "spec.preemptible") ? "Spot" : "Standard") },
     ],
     fields: [
@@ -968,7 +959,6 @@ export const RESOURCES: ResourceDef[] = [
         options: ["none", "egress-allowlist", "egress-open"],
       },
       { path: "egressAllowlist", label: "Egress allowlist (CSV)", type: "csv", placeholder: "pypi.org, github.com" },
-      { path: "idleSnapshot", label: "Idle snapshot", type: "boolean", defaultValue: false },
     ],
   },
   {
@@ -1055,7 +1045,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "scopes", label: "Scopes (CSV)", type: "csv", placeholder: "devbox, train, infer, rl, sandbox" },
       { path: "category", label: "Category", type: "text", placeholder: "pytorch" },
       { path: "description", label: "Description", type: "text", placeholder: "Preinstalled flash-attn & vllm" },
-      { path: "recommendedInstanceTypes", label: "Recommended flavors (CSV)", type: "csv", placeholder: "rtx5090-1x" },
       { path: "warmup.enabled", label: "Pre-pull warmup", type: "boolean", defaultValue: false },
     ],
   },
@@ -1089,7 +1078,7 @@ export const RESOURCES: ResourceDef[] = [
     category: "assets",
     namespaced: true,
     specWorkspace: true,
-    description: "Tenant image repository projects with storage quota and tag retention policies.",
+    description: "Tenant image repository projects with storage quota.",
     columns: [
       { label: "Registry", mono: true, value: (o) => str(o, "spec.registry") },
       { label: "Project", mono: true, value: (o) => str(o, "spec.project") },
@@ -1099,8 +1088,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "registry", label: "Image registry", type: "lookup", lookup: "imageregistries", required: true },
       { path: "project", label: "Project path", type: "text", required: true, placeholder: "demo-models" },
       { path: "quotaGiB", label: "Quota GiB", type: "number", defaultValue: 100 },
-      { path: "retentionDays", label: "Retention days", type: "number", defaultValue: 90 },
-      { path: "public", label: "Public pull access", type: "boolean", defaultValue: false },
     ],
   },
   {
@@ -1129,7 +1116,6 @@ export const RESOURCES: ResourceDef[] = [
         options: ["BuildKit", "Snapshot", "Import", "Commit", "BaseImageScript"],
       },
       { path: "targetImage", label: "Target image", type: "text", required: true, placeholder: "harbor.local/team/app:v1" },
-      { path: "registry", label: "Registry (optional)", type: "lookup", lookup: "imageregistries" },
       {
         path: "buildContext.gitURL",
         label: "Context Git URL",
@@ -1213,16 +1199,13 @@ export const RESOURCES: ResourceDef[] = [
     specWorkspace: true,
     description: "Per-workspace persistent block/PVC disks attachable to DevBoxes, training, and serving.",
     columns: [
-      { label: "Size / Type", mono: true, value: (o) => `${str(o, "spec.size")} · ${str(o, "spec.type")}` },
+      { label: "Size", mono: true, value: (o) => str(o, "spec.size") },
       { label: "StorageClass", mono: true, value: (o) => str(o, "spec.storageClassName") },
-      { label: "Mount path", mono: true, value: (o) => str(o, "spec.mountPath") },
+      { label: "PVC", mono: true, value: (o) => str(o, "status.pvcName") },
     ],
     fields: [
       { path: "size", label: "Disk size", type: "text", required: true, defaultValue: "100Gi", placeholder: "100Gi" },
-      { path: "type", label: "Disk type", type: "select", defaultValue: "pvc", options: ["pvc", "hostpath"] },
       { path: "storageClassName", label: "StorageClass (optional)", type: "text", placeholder: "local-path" },
-      { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/disk" },
-      { path: "owner", label: "Owner (optional)", type: "text", placeholder: "admin@paratera" },
       { path: "deleteWithOwner", label: "Delete with owner", type: "boolean", defaultValue: false },
     ],
   },
@@ -1280,7 +1263,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "sharedVolume", label: "Shared volume (optional)", type: "lookup", lookup: "sharedvolumes" },
       { path: "storageClassName", label: "StorageClass (optional)", type: "text" },
       { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/public" },
-      { path: "syncCron", label: "Sync cron (optional)", type: "text", placeholder: "0 3 * * *" },
     ],
   },
   {
@@ -1338,7 +1320,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "revision", label: "Revision", type: "text", placeholder: "main" },
       { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/models" },
       { path: "sharedVolume", label: "Shared volume (optional)", type: "lookup", lookup: "sharedvolumes" },
-      { path: "format", label: "Format", type: "text", placeholder: "safetensors" },
       { path: "pullPolicy", label: "Pull policy", type: "select", defaultValue: "IfNotPresent", options: ["IfNotPresent", "Always"] },
     ],
   },
@@ -1401,7 +1382,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "revision", label: "Revision", type: "text", placeholder: "main" },
       { path: "mountPath", label: "Mount path", type: "text", defaultValue: "/mnt/datasets" },
       { path: "sharedVolume", label: "Shared volume (optional)", type: "lookup", lookup: "sharedvolumes" },
-      { path: "format", label: "Format", type: "text", placeholder: "parquet" },
     ],
   },
 
@@ -1479,8 +1459,6 @@ export const RESOURCES: ResourceDef[] = [
       { path: "proxyProtocol", label: "PROXY protocol v2", type: "boolean", defaultValue: false },
       { path: "listenPort", label: "Listen port", type: "number", defaultValue: 22 },
       { path: "portRange", label: "Public port range", type: "text", defaultValue: "30000-40000" },
-      { path: "hostKeySecretRef", label: "Host key secret ref", type: "text" },
-      { path: "authorizedKeysSecretRef", label: "Authorized keys secret ref", type: "text" },
     ],
   },
   {
@@ -1877,7 +1855,7 @@ export const RESOURCES: ResourceDef[] = [
         type: "select",
         required: true,
         defaultValue: "gpu-hour",
-        options: ["gpu-hour", "cpu-hour", "storage-gib-hour", "registry-gib", "object-gib", "sandbox-second", "gateway-hour"],
+        options: ["gpu-hour", "cpu-hour", "storage-gib-hour", "sandbox-second", "gateway-hour"],
       },
       { path: "quantity", label: "Quantity", type: "text", required: true, defaultValue: "1.0" },
       { path: "workloadKind", label: "Workload kind", type: "text", placeholder: "DevBox" },

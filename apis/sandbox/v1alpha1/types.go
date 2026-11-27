@@ -65,9 +65,6 @@ type SandboxPoolSpec struct {
 	// ResourcePool is the scheduling pool.
 	// +optional
 	ResourcePool string `json:"resourcePool,omitempty"`
-	// IdleSnapshot snapshots a released sandbox's state for fast resume.
-	// +optional
-	IdleSnapshot bool `json:"idleSnapshot,omitempty"`
 	// Env is the default sandbox environment.
 	// +optional
 	Env map[string]string `json:"env,omitempty"`
@@ -86,9 +83,6 @@ type SandboxPoolStatus struct {
 	// Total is warm + claimed.
 	// +optional
 	Total int32 `json:"total,omitempty"`
-	// ClaimsPerSecond is the recent claim throughput.
-	// +optional
-	ClaimsPerSecond string `json:"claimsPerSecond,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -150,7 +144,7 @@ type SandboxSpec struct {
 
 // SandboxStatus is the sandbox lifecycle projection.
 type SandboxStatus struct {
-	// Phase is Warm | Claimed | Running | Releasing | Failed.
+	// Phase is Warm | Starting | Claimed | Releasing | Failed.
 	// +optional
 	Phase string `json:"phase,omitempty"`
 	// ClaimRef is the SandboxClaim that currently holds it (empty when warm).
@@ -167,9 +161,6 @@ type SandboxStatus struct {
 	ClaimedAt *metav1.Time `json:"claimedAt,omitempty"`
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
-	// SnapshotImage is the saved state image used for resume.
-	// +optional
-	SnapshotImage string `json:"snapshotImage,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -206,9 +197,6 @@ type SandboxClaimSpec struct {
 	// +kubebuilder:default=WaitForWarm
 	// +optional
 	WaitPolicy string `json:"waitPolicy,omitempty"`
-	// BootstrapFiles are written into the sandbox before the claim is Ready.
-	// +optional
-	BootstrapFiles map[string]string `json:"bootstrapFiles,omitempty"`
 	// Command overrides the sandbox entrypoint.
 	// +optional
 	Command []string `json:"command,omitempty"`
@@ -221,13 +209,13 @@ type SandboxClaimSpec struct {
 
 // SandboxClaimStatus is the claim lifecycle and the handle agents use.
 type SandboxClaimStatus struct {
-	// Phase is Pending | Bound | Running | Released | Failed.
+	// Phase is Pending | Bound | Released | Failed.
 	// +optional
 	Phase string `json:"phase,omitempty"`
 	// SandboxName is the bound Sandbox object.
 	// +optional
 	SandboxName string `json:"sandboxName,omitempty"`
-	// ExecEndpoint is the WebSocket exec URL kpctl / MCP use to run commands.
+	// ExecEndpoint is the HTTP POST exec endpoint kpctl / MCP use to run commands.
 	// +optional
 	ExecEndpoint string `json:"execEndpoint,omitempty"`
 	// UploadEndpoint is the HTTP file upload/download URL.

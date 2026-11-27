@@ -122,11 +122,10 @@ const requeueShort = 15 * time.Second
 
 // Conditions this reconciler owns.
 const (
-	condWorkers    = "WorkersReady"
-	condGang       = "GangAdmitted"
-	condComplete   = "Completed"
-	condSuspended  = "Suspended"
-	fieldNodeIndex = "metadata.name"
+	condWorkers   = "WorkersReady"
+	condGang      = "GangAdmitted"
+	condComplete  = "Completed"
+	condSuspended = "Suspended"
 )
 
 // SetupWithManager registers the training controller.

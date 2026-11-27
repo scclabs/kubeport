@@ -138,14 +138,6 @@ func PullSecret(repo *imagev1alpha1.ImageRepository, namespace, host, username, 
 	}
 }
 
-// PullSecretFromStatus mirrors the pull secret into the devbox docker config
-// secret, which devboxes mount so `docker push` works without a login.
-func PullSecretFromStatus(repo *imagev1alpha1.ImageRepository, namespace, host, username, password string) *corev1.Secret {
-	sec := PullSecret(repo, namespace, host, username, password)
-	sec.Name = wellknown.DevBoxDockerConfigSecret
-	return sec
-}
-
 // WarmDaemonSet pre-pulls an image onto selected nodes.
 //
 // It is a DaemonSet of tiny sleep pods rather than a scheduled job because the
@@ -183,16 +175,6 @@ func (d DaemonSetSpec) Selector() map[string]string {
 // BuildPodName names one build attempt.
 func BuildPodName(build *imagev1alpha1.ImageBuild) string {
 	return "kp-build-" + wellknown.SanitizeName(build.Name)
-}
-
-// BuildNamespace is the tenant build namespace, which isolates rootless
-// BuildKit privileges and build-log RBAC from the tenant's workload namespace.
-func BuildNamespace(build *imagev1alpha1.ImageBuild) string {
-	ws := build.Spec.Workspace
-	if ws == "" {
-		ws = build.Namespace
-	}
-	return wellknown.BuildNamespace(ws)
 }
 
 // BuildContextConfigMapName names the ConfigMap holding inline or script

@@ -135,7 +135,7 @@ func Fingerprint(blob []byte) string {
 // from all registered SSHKey objects in its namespace.
 //
 // Invalid, weak, or option-bearing keys are dropped before reaching authorized_keys.
-func KeyLines(_ *workspacev1alpha1.Workspace, keys []workspacev1alpha1.SSHKey) []string {
+func KeyLines(keys []workspacev1alpha1.SSHKey) []string {
 	var out []string
 	for i := range keys {
 		k := &keys[i]

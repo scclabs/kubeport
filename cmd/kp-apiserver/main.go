@@ -29,21 +29,21 @@ import (
 
 func main() {
 	var (
-		clusterName        = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "KP_HUB_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
-		clusterDisplayName = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", "KP_HUB_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
-		clusterRegion      = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", "KP_HUB_CLUSTER_REGION", ""), "optional cluster region label")
-		enableConsole      = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", "KP_HUB_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
-		listenAddr         = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", "KP_HUB_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
-		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", "KP_HUB_CONSOLE_DIR", ""), "built web/ directory (empty uses embedded console unless --enable-console=false)")
-		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", "", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
-		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", "KP_HUB_KEYS_FILE", ""), "API key store (YAML)")
-		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", "KP_HUB_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
-		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", "KP_HUB_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
-		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", "KP_HUB_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
-		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "KP_HUB_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
-		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "KP_HUB_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
-		trustedJWKSURL     = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", "", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs (e.g. kubeport-cloud)")
-		trustedJWTIssuer   = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", "", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
+		clusterName        = flag.String("cluster-name", envOr("KP_APISERVER_CLUSTER_NAME", "local"), "logical cluster name advertised by this API server")
+		clusterDisplayName = flag.String("cluster-display-name", envOr("KP_APISERVER_CLUSTER_DISPLAY_NAME", ""), "human-readable cluster display name shown in the console")
+		clusterRegion      = flag.String("cluster-region", envOr("KP_APISERVER_CLUSTER_REGION", ""), "optional cluster region label")
+		enableConsole      = flag.Bool("enable-console", envBoolOr("KP_APISERVER_ENABLE_CONSOLE", true), "serve the web console (set false for headless API-only mode)")
+		listenAddr         = flag.String("listen-addr", envOr("KP_APISERVER_LISTEN_ADDR", ":8080"), "HTTP API and console listen address")
+		consoleDir         = flag.String("console-dir", envOr("KP_APISERVER_CONSOLE_DIR", ""), "built web/ directory (empty uses embedded console unless --enable-console=false)")
+		inspectorFile      = flag.String("inspector-file", envOr("KP_APISERVER_INSPECTOR_FILE", ""), "path to inspector.html on disk for hot-reloading / and /docs without rebuilding (dev only; empty uses embedded HTML)")
+		keysFile           = flag.String("keys-file", envOr("KP_APISERVER_KEYS_FILE", ""), "API key store (YAML)")
+		externalURL        = flag.String("external-url", envOr("KP_APISERVER_EXTERNAL_URL", ""), "public base URL of this API server (used as STS JWT issuer)")
+		anon               = flag.Bool("allow-anonymous", envBoolOr("KP_APISERVER_ALLOW_ANONYMOUS", false), "accept requests without an API key (private networks only)")
+		stsKey             = flag.String("sts-signing-key", envOr("KP_APISERVER_STS_SIGNING_KEY", ""), "Ed25519 PKCS#8 PEM private key (file path or inline PEM) for STS JWT issuance")
+		brandName          = flag.String("brand-name", envOr("KP_APISERVER_BRAND_NAME", "kubeport"), "platform brand name advertised by /v1/version")
+		cliBinary          = flag.String("cli-binary", envOr("KP_APISERVER_CLI_BINARY", "kpctl"), "CLI binary name referenced in API error hints")
+		trustedJWKSURL     = flag.String("trusted-jwks-url", envOr("KP_APISERVER_TRUSTED_JWKS_URL", ""), "JWKS endpoint URL used to verify upstream delegated Bearer JWTs (e.g. kubeport-cloud)")
+		trustedJWTIssuer   = flag.String("trusted-jwt-issuer", envOr("KP_APISERVER_TRUSTED_JWT_ISSUER", ""), "expected JWT iss claim when verifying delegated Bearer JWTs")
 		debug              = flag.Bool("debug", false, "enable debug logging")
 	)
 	flag.Parse()
@@ -104,33 +104,23 @@ func main() {
 	}
 }
 
-func envOr(key, legacyKey, fallback string) string {
+func envOr(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
 		return v
-	}
-	if legacyKey != "" {
-		if v, ok := os.LookupEnv(legacyKey); ok && v != "" {
-			return v
-		}
 	}
 	return fallback
 }
 
-func envBoolOr(key, legacyKey string, fallback bool) bool {
-	for _, k := range []string{key, legacyKey} {
-		if k == "" {
-			continue
-		}
-		v, ok := os.LookupEnv(k)
-		if !ok || strings.TrimSpace(v) == "" {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "1", "true", "yes", "on":
-			return true
-		case "0", "false", "no", "off":
-			return false
-		}
+func envBoolOr(key string, fallback bool) bool {
+	v, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return fallback
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
 	}
 	return fallback
 }

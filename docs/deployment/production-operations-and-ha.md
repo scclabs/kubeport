@@ -31,7 +31,7 @@ $ helm upgrade kubeport ./charts/kp-cluster -n kubeport-system -f values-prod.ya
 ```mermaid
 graph LR
     Detect["1. 节点硬件异常检测<br/>DCGM Exporter / NPD 捕获<br/>Xid 48/79/94 · DBE ECC · IB Down"] --> Taint["2. 自动封锁与隔离污点<br/>Cordon 节点并打上<br/>scclabs.dev/gpu-unhealthy:NoSchedule"]
-    Taint --> Attribute["3. 故障归因记录<br/>kp-o11y-gateway 关联受影响负载<br/>生成 NODE_GPU_HARDWARE_FAULT 事件"]
+    Taint --> Attribute["3. 故障归因与状态反馈<br/>标注节点与受影响负载诊断状态"]
     Attribute --> Heal["4. 工作负载分级自愈<br/>• TrainJob: 全组止损 + 避开疑似坏节点整组重拉（训练代码从 checkpoint 续训）<br/>• InferService: 自动剔除异常副本补新卡"]
 ```
 
@@ -46,7 +46,7 @@ graph LR
    - 批处理任务（`TrainJob`、`ImageBuild`）的完整日志建议归档至独立可观测栈（如 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/)），并定期清理已终结的历史批处理 CR；
    - 集群 Kubernetes `etcd` 必须开启定期快照备份（推荐每小时快照 + 异地对象存储归档），以便极端故障下快速恢复 CRD 声明态。
 2. **共享并行存储与镜像仓库灾备**：
-   - 核心资产集中在并行文件系统（`SharedVolume`）与 [Harbor](https://goharbor.io/) 镜像仓库：建议启用 Harbor 跨可用区异步镜像复制（映射于 `ImageRegistry.spec.replicas[]`），并对关键 `ModelVersion` / `DatasetVersion` 启用对象存储冷备归档。
+   - 核心资产集中在并行文件系统（`SharedVolume`）与 [Harbor](https://goharbor.io/) 镜像仓库：建议在 Harbor 侧启用跨可用区镜像复制策略，并对关键 `ModelVersion` / `DatasetVersion` 启用对象存储冷备归档。
 
 ## 4. 平台控制面自身可观测性黄金指标
 
@@ -55,6 +55,6 @@ graph LR
 | 监控对象 | 关键指标 / 状态信号 | 推荐告警阈值 |
 | :--- | :--- | :--- |
 | **Operator 调谐环健康度** | `controller_runtime_reconcile_errors_total`、`workqueue_depth` | 连续 `5m` 错误率大于 `1%` 或队列积压持续增长不收敛 |
-| **集群计量采集存活自检** | `Workspace.status.conditions[type="MeteringCollecting"]` | 采集状态超过 `15m` 未刷新或出现持续错误 |
+| **集群计量流水与校验健康度** | `UsageRecord` 整点生成时延与 `status.phase == Invalid` 数量 | 最近 `1h` 窗口未产生预期记录或存在持续 `Invalid` 记录 |
 | **安全沙箱热池枯竭** | `SandboxPool` 当前空闲 `Warm` 实例数 `/ warmPoolSize` | 空闲水位连续 `3m` 低于 `20%`（热池扩容跟不上突发申领速率） |
 | **API Server 存活探测** | `kp-apiserver` `/healthz` 与 `/readyz` | 任一副本就绪探测连续失败超过 `30s` |

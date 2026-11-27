@@ -15,7 +15,6 @@
 package initroot
 
 import (
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -112,33 +111,5 @@ func TestWriteOpaqueIndexRoundTrip(t *testing.T) {
 	}
 	if !slices.Equal(dirs, []string{testOpaqueDir}) {
 		t.Errorf("WriteOpaqueIndex() = %v, want [opt/conda]", dirs)
-	}
-
-	got, err := ReadOpaqueIndex(root)
-	if err != nil {
-		t.Fatalf("ReadOpaqueIndex() error = %v", err)
-	}
-	if !slices.Equal(got, []string{testOpaqueDir}) {
-		t.Errorf("ReadOpaqueIndex() = %v, want [opt/conda]", got)
-	}
-}
-
-func TestReadOpaqueIndexMissingIsEmpty(t *testing.T) {
-	got, err := ReadOpaqueIndex(t.TempDir())
-	if err != nil {
-		t.Fatalf("ReadOpaqueIndex() error = %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("ReadOpaqueIndex() = %v, want nil", got)
-	}
-}
-
-func TestReadOpaqueIndexRejectsCorruptFile(t *testing.T) {
-	root := buildUpper(t)
-	if err := os.WriteFile(filepath.Join(root, MetaDir, OpaqueIndexFile), []byte("{"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadOpaqueIndex(root); err == nil || errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("ReadOpaqueIndex() error = %v, want a parse error", err)
 	}
 }

@@ -57,12 +57,6 @@ spec:
             description: SandboxClaimSpec is an AI agent's request for an isolated
               sandbox.
             properties:
-              bootstrapFiles:
-                additionalProperties:
-                  type: string
-                description: BootstrapFiles are written into the sandbox before the
-                  claim is Ready.
-                type: object
               command:
                 description: Command overrides the sandbox entrypoint.
                 items:
@@ -169,8 +163,8 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               execEndpoint:
-                description: ExecEndpoint is the WebSocket exec URL kpctl / MCP use
-                  to run commands.
+                description: ExecEndpoint is the HTTP POST exec endpoint kpctl / MCP
+                  use to run commands.
                 type: string
               expiresAt:
                 description: ExpiresAt is the enforced release deadline.
@@ -181,7 +175,7 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Phase is Pending | Bound | Running | Released | Failed.
+                description: Phase is Pending | Bound | Released | Failed.
                 type: string
               sandboxName:
                 description: SandboxName is the bound Sandbox object.

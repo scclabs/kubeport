@@ -653,9 +653,7 @@ func (m *MemoryStore) CreatePoolOrderWithDebit(_ context.Context, in CreateOrder
 	m.enqueueOutboxLocked(EventProvisionPool, ord.Cluster, ord.ID, "provision:"+ord.ID, map[string]any{
 		"orderId":      ord.ID,
 		"workspace":    ord.Workspace,
-		"poolName":     ord.PoolName,
 		"displayName":  ord.DisplayName,
-		"mode":         ord.Mode,
 		"instanceType": ord.InstanceType,
 		"nodeCount":    ord.NodeCount,
 	})
@@ -671,7 +669,6 @@ func (m *MemoryStore) GetPoolOrder(_ context.Context, workspace, id string) (*or
 		return nil, ErrNotFound
 	}
 	cp := o
-	cp.AllocatedNodes = append([]string(nil), o.AllocatedNodes...)
 	return &cp, nil
 }
 
@@ -683,7 +680,6 @@ func (m *MemoryStore) ListPoolOrders(_ context.Context, workspace string) ([]ord
 		if workspace != "" && o.Workspace != workspace {
 			continue
 		}
-		o.AllocatedNodes = append([]string(nil), o.AllocatedNodes...)
 		out = append(out, o)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
@@ -696,7 +692,6 @@ func (m *MemoryStore) ListActiveOrPendingOrders(_ context.Context) ([]order.Reco
 	var out []order.Record
 	for _, o := range m.orders {
 		if o.Phase == order.PhasePending || o.Phase == order.PhaseProvisioning || o.Phase == order.PhaseActive {
-			o.AllocatedNodes = append([]string(nil), o.AllocatedNodes...)
 			out = append(out, o)
 		}
 	}
@@ -793,13 +788,12 @@ func (m *MemoryStore) CancelPoolOrderWithRefund(_ context.Context, workspace, id
 	m.enqueueOutboxLocked(EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":cancel", map[string]any{
 		"orderId":   o.ID,
 		"workspace": o.Workspace,
-		"poolName":  o.PoolName,
 	})
 	cp := o
 	return &cp, nil
 }
 
-func (m *MemoryStore) MarkPoolOrderActive(_ context.Context, id string, allocatedNodes []string, startsAt, expiresAt time.Time) error {
+func (m *MemoryStore) MarkPoolOrderActive(_ context.Context, id string, startsAt, expiresAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	o, ok := m.orders[id]
@@ -810,7 +804,6 @@ func (m *MemoryStore) MarkPoolOrderActive(_ context.Context, id string, allocate
 		return nil
 	}
 	o.Phase = order.PhaseActive
-	o.AllocatedNodes = append([]string(nil), allocatedNodes...)
 	o.StartsAt = &startsAt
 	o.ExpiresAt = &expiresAt
 	o.Reason = ""
@@ -856,7 +849,6 @@ func (m *MemoryStore) MarkPoolOrderFailedAndRefund(_ context.Context, id, reason
 	m.enqueueOutboxLocked(EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":fail", map[string]any{
 		"orderId":   o.ID,
 		"workspace": o.Workspace,
-		"poolName":  o.PoolName,
 	})
 	return nil
 }
@@ -878,7 +870,6 @@ func (m *MemoryStore) MarkPoolOrderExpired(_ context.Context, id string) error {
 	m.enqueueOutboxLocked(EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":expire", map[string]any{
 		"orderId":   o.ID,
 		"workspace": o.Workspace,
-		"poolName":  o.PoolName,
 	})
 	return nil
 }
@@ -1115,19 +1106,6 @@ func (m *MemoryStore) ListPendingSuspensions(_ context.Context) ([]WorkspaceSusp
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Workspace < out[j].Workspace })
-	return out, nil
-}
-
-func (m *MemoryStore) ListWorkspaceSuspensions(_ context.Context, workspace string) ([]WorkspaceSuspension, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var out []WorkspaceSuspension
-	for _, s := range m.suspensions {
-		if workspace != "" && s.Workspace != workspace {
-			continue
-		}
-		out = append(out, s)
-	}
 	return out, nil
 }
 

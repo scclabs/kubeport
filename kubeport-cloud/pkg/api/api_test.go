@@ -142,6 +142,15 @@ func (sc *stubCluster) handler(t *testing.T) http.Handler {
 					"memory":      "1024Gi",
 				},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/instancetypes/cpu-8c":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": "cpu-8c"},
+				"spec": map[string]any{
+					"displayName": "8c CPU",
+					"cpu":         8,
+					"memory":      "32Gi",
+				},
+			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/workspaces/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/"):
 			name := strings.TrimPrefix(r.URL.Path, "/v1/workspaces/")
 			sc.mu.Lock()
@@ -645,7 +654,6 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 		"instanceType": "gpu-h800-8x",
 		"nodeCount":    2,
 		"durationDays": 1,
-		"mode":         order.ModeDedicated,
 	}, nil)
 	if code != http.StatusOK {
 		t.Fatalf("quote status=%d body=%s", code, string(qRaw))
@@ -654,6 +662,17 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	_ = json.Unmarshal(qRaw, &quote)
 	if quote.TotalPrice != "22272.00" || quote.SellableNodes != 4 || quote.WalletBalance != "48000.00" {
 		t.Fatalf("unexpected quote: %+v", quote)
+	}
+
+	// CPU-only InstanceTypes cannot be reserved as GPU quota orders.
+	code, cpuQRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/resourcePoolOrders:quote", map[string]any{
+		"cluster":      "bj-1",
+		"instanceType": "cpu-8c",
+		"nodeCount":    1,
+		"durationDays": 1,
+	}, nil)
+	if code != http.StatusBadRequest || !strings.Contains(string(cpuQRaw), `"code":"INVALID_ARGUMENT"`) {
+		t.Fatalf("expected 400 INVALID_ARGUMENT for cpu-only quote, got %d %s", code, string(cpuQRaw))
 	}
 
 	// Asking for 10 nodes (> sellableNodes=4) is rejected cleanly with 409 CONFLICT.
@@ -670,11 +689,9 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	// Purchase 2 nodes -> debits 22272.00 -> remaining 25728.00, status Pending -> reconciler provisions on bj-1 -> Active.
 	code, ordRaw := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/workspaces/ws-a/resourcePoolOrders", map[string]any{
 		"cluster":      "bj-1",
-		"poolName":     "ws-a-h800-ded",
 		"instanceType": "gpu-h800-8x",
 		"nodeCount":    2,
 		"durationDays": 1,
-		"mode":         order.ModeSharedDevBox,
 		"entryId":      "buy-1",
 	}, nil)
 	if code != http.StatusOK {

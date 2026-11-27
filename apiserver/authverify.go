@@ -64,6 +64,10 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, api.Forbidden("STS token has no workspace scope", ""))
 			return
 		}
+		if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, ws); err != nil {
+			writeErr(w, err)
+			return
+		}
 		w.Header().Set("X-Kubeport-User", claims.Subject)
 		w.Header().Set("X-Kubeport-Workspace", ws)
 		w.Header().Set("X-Kubeport-Role", "sts")
@@ -88,6 +92,12 @@ func (s *Server) authVerify(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, api.Unauthenticated(err.Error(), "supply a valid API key, trusted JWT, or STS JWT"))
 		return
+	}
+	if reqWS != "" {
+		if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, reqWS); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	w.Header().Set("X-Kubeport-User", p.QualifiedUser())
 	// Always explicitly set (or clear) X-Kubeport-Workspace so an upstream edge proxy

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 // Package harbor is a dependency-free Harbor v2 API client used by
-// modules/image for project quotas, robot accounts, repository listing and
-// tag garbage collection. It performs no Kubernetes I/O.
+// modules/image for project quotas, robot accounts, and repository listing.
+// It performs no Kubernetes I/O.
 package harbor
 
 import (

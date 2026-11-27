@@ -22,9 +22,6 @@ spec:
     - jsonPath: .spec.dataset
       name: Dataset
       type: string
-    - jsonPath: .status.samples
-      name: Samples
-      type: integer
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -54,20 +51,8 @@ spec:
             description: DatasetVersionSpec pins a dataset snapshot to a source and
               mount location.
             properties:
-              checksum:
-                description: Checksum is the sha256 of the manifest, enabling dedup
-                  across regions.
-                type: string
               dataset:
                 description: Dataset is the owning Dataset object name.
-                type: string
-              format:
-                description: Format is parquet | jsonl | webdataset | arrow.
-                enum:
-                - parquet
-                - jsonl
-                - webdataset
-                - arrow
                 type: string
               mountPath:
                 default: /mnt/datasets
@@ -172,12 +157,6 @@ spec:
                 type: integer
               phase:
                 type: string
-              samples:
-                format: int64
-                type: integer
-              sizeBytes:
-                format: int64
-                type: integer
             type: object
         type: object
     served: true

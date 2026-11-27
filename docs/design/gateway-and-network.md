@@ -51,7 +51,7 @@ graph TD
 
 | Kind | 作用域 | 核心 Spec 字段（对齐 `apis/gateway/v1alpha1/types.go`） | 核心 Status 与控制机制 |
 | :--- | :--- | :--- | :--- |
-| `SSHGateway` | **Cluster** | `tenancyMode`（`Shared\|Dedicated`）、`workspace`、`tier`、`billingMode`、`host`、`namespace`、`serviceType`（`LoadBalancer\|NodePort\|ClusterIP`）、`externalTrafficPolicy`（`Local\|Cluster`）、`loadBalancerSourceRanges[]`、`proxyProtocol`、`listenPort`、`portRange`、`hostKeySecretRef`、`authorizedKeysSecretRef` | `phase`（`Pending\|Running\|Failed`）、`allocatedPorts`、`conditions`；专属网关配额由 `Workspace.spec.quota.maxDedicatedGateways` 限制，数据面同步渲染 `acl.json` ConfigMap |
+| `SSHGateway` | **Cluster** | `tenancyMode`（`Shared\|Dedicated`）、`workspace`、`tier`、`billingMode`、`host`、`namespace`、`serviceType`（`LoadBalancer\|NodePort\|ClusterIP`）、`externalTrafficPolicy`（`Local\|Cluster`）、`loadBalancerSourceRanges[]`、`proxyProtocol`、`listenPort`、`portRange`、`externalLabels` | `phase`（`Pending\|Running\|Failed`）、`allocatedPorts`、`serviceName`、`aclConfigMap`、`effectiveSourceRanges`、`conditions`；专属网关配额由 `Workspace.spec.quota.maxDedicatedGateways` 限制，数据面同步渲染 `acl.json` ConfigMap |
 | `SSHRoute` | **Namespaced** (`{workspace}`) | `workspace`、`gatewayRef`（可选；留空自动选择空间专属网关或回落共享网关）、`targetKind`（`devbox\|infer\|train\|pod\|service`）、`targetName`、`targetPort`、`protocol`（`tcp\|http\|https`）、`hostname`、`publicPort`、`authMode`（`public-key\|token\|none`）、`allowedCIDRs[]`、`deniedCIDRs[]` | `phase`、`gatewayName`、`url`、`host`、`port`、`resolvedTarget`、`effectiveClientAllowCIDRs`、`effectiveClientDenyCIDRs` |
 
 - **源 IP 保护与 Fail-Closed ACL（`pkg/sshacl`）**：`SSHGateway` 支持配置 `externalTrafficPolicy: Local` 或 `PROXY protocol v1/v2`（防私网 SNAT 丢失源 IP），在握手阶段加载 `acl.json` 并按工作空间策略与路由级 `allowedCIDRs`/`deniedCIDRs` 执行核验（白名单无交集时默认失败关闭 Fail-Closed 拒绝放行）。
@@ -67,7 +67,7 @@ KubePort 全面放弃传统 Kubernetes `networking.k8s.io/v1` `Ingress`，统一
 | **推理服务账号保护 Web UI** (`InferService`) | `https://ui-{svc}-{ws}.{inferDomain}/*` | 边缘通过 `SecurityPolicy`（`extAuth`）调用 `kp-apiserver` 的 `GET/POST /v1/auth/verify?workspace={ws}`（支持 API Key、会话令牌与 STS JWT 校验及工作空间成员权限验证），仅具备该 `Workspace` 成员角色的用户可访问 |
 | **开发机交互式端口预览与 Web 终端** (`DevBox.spec.extraPorts`) | `https://{port}-{devbox}-{ws}.{previewDomain}/*` | 通过 `GatewayRoute`（`authMode: sts-jwt|api-key`）配合 `SecurityPolicy` 实现客户端 IP ACL + 身份认证（`api-key` 模式经 `/v1/auth/verify` 兼容 API Key、会话令牌与 STS JWT），并支持 WebSocket 升级（支撑 JupyterLab、TensorBoard、Gradio、Code-Server 零公网裸奔预览） |
 
-> **边缘数据面离线验签与解耦原则**：集群内 Edge SSH Gateway、Envoy/Gateway API 推理网关与 `kp-o11y-gateway` 均通过定期同步缓存 `kp-apiserver` 的 `GET /.well-known/jwks.json` 在边缘完成 Ed25519 离线验签（会话/API Key 场景可按需调用轻量无状态 `/v1/auth/verify`），大带宽数据流量直达边缘不经过控制面 API Server；控制面维护重启均不影响线上推理与开发机交互。
+> **边缘数据面离线验签与解耦原则**：集群内 Edge SSH Gateway 与 Envoy/Gateway API 推理网关均通过定期同步缓存 `kp-apiserver` 的 `GET /.well-known/jwks.json` 在边缘完成 Ed25519 离线验签（会话/API Key 场景可按需调用轻量无状态 `/v1/auth/verify`），大带宽数据流量直达边缘不经过控制面 API Server；控制面维护重启均不影响线上推理与开发机交互。
 
 ### 3.1 共享 / 独占双模式网关与计费模型
 

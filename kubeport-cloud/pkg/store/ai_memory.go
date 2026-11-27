@@ -167,21 +167,6 @@ func (m *MemoryStore) LookupAIAPIKeyByHash(_ context.Context, tokenHash string) 
 	return &cp, nil
 }
 
-func (m *MemoryStore) GetAIAPIKey(_ context.Context, workspace, keyID string) (*AIAPIKeyRecord, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	th, ok := m.aiKeysByID[keyID]
-	if !ok {
-		return nil, ErrNotFound
-	}
-	k := m.aiKeys[th]
-	if workspace != "" && k.Workspace != workspace {
-		return nil, ErrNotFound
-	}
-	cp := cloneAIKey(k)
-	return &cp, nil
-}
-
 func (m *MemoryStore) ListAIAPIKeys(_ context.Context, workspace string) ([]AIAPIKeyRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -85,6 +85,12 @@ func (s *Server) stsToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if body.Workspace != "" {
+		if err := s.requireWorkspaceExists(r.Context(), body.Cluster, body.Workspace); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 
 	var ttl time.Duration
 	if body.TTLSeconds > 0 {
@@ -206,6 +212,11 @@ func (c *responseCapture) Write(p []byte) (int, error) {
 	return c.body.Write(p)
 }
 
+func isDryRun(r *http.Request) bool {
+	v := strings.TrimSpace(r.URL.Query().Get("dryRun"))
+	return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "all")
+}
+
 // withIdempotency enforces 24-hour Idempotency-Key replay and conflict
 // detection on mutating /v1 REST requests.
 func (s *Server) withIdempotency(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
@@ -213,7 +224,7 @@ func (s *Server) withIdempotency(w http.ResponseWriter, r *http.Request, next ht
 	if idemKey == "" {
 		idemKey = strings.TrimSpace(r.Header.Get(headerIdemKey))
 	}
-	if idemKey == "" || (r.Method != http.MethodPost && r.Method != http.MethodPatch && r.Method != http.MethodPut) {
+	if idemKey == "" || isDryRun(r) || (r.Method != http.MethodPost && r.Method != http.MethodPatch && r.Method != http.MethodPut) {
 		next(w, r)
 		return
 	}

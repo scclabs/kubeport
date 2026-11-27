@@ -32,7 +32,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Workspace is the cluster's single tenancy and isolation unit: quota, RBAC,
+          Workspace is the cluster's single tenancy and isolation unit: quota,
           storage, network, and metering boundary.
         properties:
           apiVersion:

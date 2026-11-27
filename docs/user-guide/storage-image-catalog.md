@@ -17,11 +17,10 @@ metadata:
   namespace: team-nlp
 spec:
   workspace: team-nlp
-  owner: alice@acme
   size: 500Gi
   deleteWithOwner: false
 ---
-# 2. 声明外部对象存储桶供 DevBox GeeseFS Native Sidecar 直接挂载
+# 2. 声明外部对象存储桶供 InferService GeeseFS Native Sidecar 直接挂载
 apiVersion: storage.scclabs.dev/v1alpha1
 kind: ObjectMount
 metadata:
@@ -99,7 +98,6 @@ spec:
   version: v2
   sourceType: SharedVolume
   source: datasets/math-sft-v2
-  format: parquet
   sharedVolume: shared-lustre
 ```
 

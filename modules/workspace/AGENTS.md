@@ -44,8 +44,8 @@ apis/workspace, apis/devbox (optional cascade of Workspace.spec.suspend to DevBo
 
 ## Contract
 
-- Owns `Workspace`, `ResourcePool`, `InstanceType` (and its taint and
-  toleration types), `SSHKey`, `WorkspaceQuota`.
+- Owns `Workspace`, `ResourcePool`, `InstanceType` (and its `WorkspaceQuota`,
+  `WorkspaceNetworkSpec`, taint and toleration structs), `SSHKey`.
 - `Workspace` is the single physical isolation unit:
   it carries `computeQuotas`, `spotQuota`, and optional custom `subQueues` which
   `WorkspaceReconciler` projects directly into Kueue `ClusterQueue` / `LocalQueue`
@@ -58,8 +58,7 @@ apis/workspace, apis/devbox (optional cascade of Workspace.spec.suspend to DevBo
   caps dedicated `SSHGateway`/`HTTPGateway` resources and is enforced by `modules/gateway`
   since gateways are cluster-scoped), a default cross-workspace east-west isolation
   `NetworkPolicy` (`kp-ws-baseline-ingress`, unless `spec.network.isolateCrossWorkspace=false`),
-  and the `workspace.scclabs.dev/name` and `workspace.scclabs.dev/cohort` labels that
-  metering and the console select on.
+  and the `workspace.scclabs.dev/name` label that metering and the console select on.
 - `Workspace.spec.network` declares workspace-level outbound egress mode (`AllowAll` default,
   `Allowlist`, `Blocklist`, `DenyAll`), gateway client-IP CIDRs, and `gatewayAccessMode`
   (`Shared` | `Dedicated`), which `modules/gateway` watches and compiles onto Cilium /

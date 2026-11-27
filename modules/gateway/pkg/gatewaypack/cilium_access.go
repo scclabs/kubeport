@@ -34,28 +34,6 @@ var CiliumNetworkPolicyGVK = schema.GroupVersionKind{
 	Kind:    "CiliumNetworkPolicy",
 }
 
-// CompileWorkspaceCiliumPolicies compiles all valid, enabled NetworkAccessPolicy
-// objects in a workspace into up to two cilium.io/v2 CiliumNetworkPolicy objects
-// (egress and ingress).
-//
-// Unlike standard Kubernetes NetworkPolicy, Cilium natively enforces:
-//   - Outbound FQDN allowlists (toFQDNs with DNS proxy interception on port 53)
-//   - Port-scoped Blocklists via egressDeny / ingressDeny
-//   - Default cloud instance metadata protection (169.254.169.254/32 in egressDeny)
-func CompileWorkspaceCiliumPolicies(
-	workspace, namespace string,
-	policies []gatewayv1alpha1.NetworkAccessPolicy,
-	gatewayPeers ...GatewayPeer,
-) (egressCNP, ingressCNP *unstructured.Unstructured) {
-	return CompileWorkspaceCiliumPoliciesWithOptions(
-		workspace,
-		namespace,
-		policies,
-		WorkspaceCompileOptions{ProtectCloudMetadata: true},
-		gatewayPeers...,
-	)
-}
-
 // CompileWorkspaceCiliumPoliciesWithOptions compiles CiliumNetworkPolicies while
 // enforcing Workspace.spec.network options (AllowAll with cross-workspace & cloud
 // metadata egressDeny baseline, DenyAll air-gapped egress, and Dedicated gateway isolation).

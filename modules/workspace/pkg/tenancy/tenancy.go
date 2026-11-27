@@ -32,7 +32,6 @@ import (
 func NamespaceLabels(ws *workspacev1alpha1.Workspace) map[string]string {
 	return map[string]string{
 		wellknown.LabelWorkspace:       ws.Name,
-		wellknown.LabelCohort:          wellknown.DefaultComputeCohort,
 		"app.kubernetes.io/part-of":    "kubeport",
 		"app.kubernetes.io/managed-by": "kubeport",
 	}
@@ -41,7 +40,7 @@ func NamespaceLabels(ws *workspacev1alpha1.Workspace) map[string]string {
 // AuthorizedKeysSecret builds the workspace key secret in the tenant namespace
 // from all registered SSHKey objects in that namespace.
 func AuthorizedKeysSecret(ws *workspacev1alpha1.Workspace, namespace string, registered []workspacev1alpha1.SSHKey) *corev1.Secret {
-	keys := KeyLines(ws, registered)
+	keys := KeyLines(registered)
 	body := ""
 	for _, k := range keys {
 		body += k + "\n"

@@ -72,19 +72,6 @@ func TestSharedVolumeAllowList(t *testing.T) {
 	}
 }
 
-func TestTenantSubPathExpandsTemplate(t *testing.T) {
-	sv := &storagev1alpha1.SharedVolume{Spec: storagev1alpha1.SharedVolumeSpec{
-		SubPathTemplate: "/tenants/{workspace}/data",
-	}}
-	if got := TenantSubPath(sv, "Acme ML"); got != "tenants/acme-ml/data" {
-		t.Fatalf("subPath = %q", got)
-	}
-	sv.Spec.SubPathTemplate = ""
-	if got := TenantSubPath(sv, "acme"); got != "" {
-		t.Fatalf("empty template subPath = %q", got)
-	}
-}
-
 func TestValidateSharedVolume(t *testing.T) {
 	sv := &storagev1alpha1.SharedVolume{Spec: storagev1alpha1.SharedVolumeSpec{
 		Backend: storagev1alpha1.BackendLustre, StorageClassName: "lustre",
@@ -100,22 +87,6 @@ func TestValidateSharedVolume(t *testing.T) {
 	sv.Spec.StorageClassName = ""
 	if err := ValidateSharedVolume(sv); err == nil {
 		t.Fatal("a volume without a storage class must be rejected")
-	}
-}
-
-func TestObjectMountEnv(t *testing.T) {
-	env := ObjectMountEnv(&storagev1alpha1.ObjectMount{Spec: storagev1alpha1.ObjectMountSpec{
-		Type: storagev1alpha1.ObjectStoreType("S3"), Endpoint: "s3.example.com",
-		Bucket: "data", Prefix: "raw/", Region: "cn-north-1", CacheSizeGiB: 200, MemoryLimitMB: 2048,
-	}})
-	if env["KP_OBJECT_BUCKET"] != "data" || env["KP_OBJECT_PREFIX"] != "raw/" {
-		t.Fatalf("env = %v", env)
-	}
-	if env["KP_OBJECT_CACHE_GIB"] != "200" {
-		t.Fatalf("cache = %q", env["KP_OBJECT_CACHE_GIB"])
-	}
-	if env["KP_OBJECT_MEMORY_LIMIT_MB"] != "2048" {
-		t.Fatalf("memory limit = %q", env["KP_OBJECT_MEMORY_LIMIT_MB"])
 	}
 }
 

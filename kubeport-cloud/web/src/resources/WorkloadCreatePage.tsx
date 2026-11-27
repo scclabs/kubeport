@@ -509,9 +509,7 @@ export function WorkloadCreatePage({
               displayName: asString(getPath(ci, "spec.displayName")) || m.name,
               image: img || m.name,
               category: asString(getPath(ci, "spec.category")),
-              recommended:
-                getPath(ci, "spec.recommended") === true ||
-                asStringArray(getPath(ci, "spec.recommendedInstanceTypes")).length > 0,
+              recommended: getPath(ci, "spec.recommended") === true,
             };
           })
           .sort((a, b) => Number(b.recommended) - Number(a.recommended));

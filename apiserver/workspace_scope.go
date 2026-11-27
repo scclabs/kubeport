@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/scclabs/kubeport/apiserver/api"
+	"github.com/scclabs/kubeport/apiserver/inventory"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
 
@@ -47,6 +48,13 @@ import (
 func (s *Server) requireWorkspaceExists(ctx context.Context, cluster, ws string) error {
 	if ws == "" {
 		return nil
+	}
+	if s.inv != nil && s.inv.Synced(cluster) {
+		for _, e := range s.inv.List(cluster, inventory.KindWorkspace) {
+			if e.Name == ws {
+				return nil
+			}
+		}
 	}
 	getErr := s.workspaceGet(ctx, cluster, ws)
 	switch {

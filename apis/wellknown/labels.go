@@ -21,32 +21,13 @@ const (
 
 	// SystemNamespace hosts kubeport control-plane components in a cluster.
 	SystemNamespace = "kubeport-system"
-	// HubNamespace is kept for backward compatibility.
-	//
-	// Deprecated: use SystemNamespace.
-	HubNamespace = SystemNamespace
 	// BuildNamespacePrefix is the suffix used by BuildNamespace.
 	BuildNamespacePrefix = "-build"
-
-	// Core group names, exposed for RBAC and API discovery clients.
-	GroupWorkspace = "workspace." + Domain
-	GroupImage     = "image." + Domain
-	GroupStorage   = "storage." + Domain
-	GroupCatalog   = "catalog." + Domain
-	GroupDevbox    = "devbox." + Domain
-	GroupTrain     = "train." + Domain
-	GroupInfer     = "infer." + Domain
-	GroupRL        = "rl." + Domain
-	GroupSandbox   = "sandbox." + Domain
-	GroupGateway   = "gateway." + Domain
-	GroupMetering  = "metering." + Domain
 )
 
 const (
 	// LabelWorkspace marks the owning workspace (the primary Namespace name).
 	LabelWorkspace = "workspace.scclabs.dev/name"
-	// LabelCohort marks the optional Kueue borrowing cohort for peer workspaces.
-	LabelCohort = "workspace.scclabs.dev/cohort"
 	// LabelCluster marks the logical compute cluster name attached to metering records.
 	LabelCluster = "cluster.scclabs.dev/name"
 	// LabelResourcePool selects the target resource pool.
@@ -84,7 +65,7 @@ const (
 	TaintIaaSSpotPool = "capacity.scclabs.dev/iaas-spot"
 	// TaintNodeWarming holds newly returned tidal nodes until readiness and hardware probes pass.
 	TaintNodeWarming = "kubeport.scclabs.dev/node-warming"
-	// LabelQueue selects the target queue inside a resource pool.
+	// LabelQueue selects the target queue inside a Workspace.
 	LabelQueue = "workspace.scclabs.dev/queue"
 	// LabelInstanceType records the selected compute instance type.
 	LabelInstanceType = "workspace.scclabs.dev/instance-type"
@@ -155,8 +136,6 @@ const (
 )
 
 const (
-	// AnnotationDisplayName is the human display name shown in the console.
-	AnnotationDisplayName = "kubeport.scclabs.dev/display-name"
 	// AnnotationCreatedBy records the principal ("user@tenant") that created the object.
 	AnnotationCreatedBy = "kubeport.scclabs.dev/created-by"
 	// AnnotationIdempotencyKey carries the client-supplied idempotency key so
@@ -170,13 +149,9 @@ const (
 	AnnotationManagedPoolTaints = "workspace.scclabs.dev/managed-pool-taints"
 	// AnnotationSuspendReason records why a devbox / service was auto-suspended.
 	AnnotationSuspendReason = "kubeport.scclabs.dev/suspend-reason"
-	// AnnotationTTLExpiresAt holds the RFC3339 deadline enforced by the sandbox TTL reaper.
-	AnnotationTTLExpiresAt = "sandbox.scclabs.dev/ttl-expires-at"
 	// AnnotationLastActiveAt holds the RFC3339 timestamp of the last user activity,
 	// used by idle auto-shutdown on devboxes and warm-pool scaling.
 	AnnotationLastActiveAt = "devbox.scclabs.dev/last-active-at"
-	// AnnotationClaimedBy records the principal or agent that claimed a sandbox.
-	AnnotationClaimedBy = "sandbox.scclabs.dev/claimed-by"
 	// AnnotationClaimRef names the SandboxClaim a sandbox was spawned for.
 	//
 	// It duplicates status.claimRef on purpose. status is a subresource, so it
@@ -229,18 +204,9 @@ const (
 
 // Standard workload diagnosis codes surfaced across the KubePort APIs.
 const (
-	DiagOK                         = "OK"
-	DiagOOMKilled                  = "OOM_KILLED"
-	DiagImageAuthFailed            = "IMAGE_AUTH_FAILED"
-	DiagImagePullBackOff           = "IMAGE_PULL_BACKOFF"
-	DiagNCCLTimeout                = "NCCL_TIMEOUT"
-	DiagRDMADeviceError            = "RDMA_DEVICE_ERROR"
-	DiagQuotaPreempted             = "QUOTA_PREEMPTED"
-	DiagTidalReclaimed             = "TIDAL_RECLAIMED"
-	DiagNodeGPUFault               = "NODE_GPU_HARDWARE_FAULT"
-	DiagWorkspaceSuspended         = "WORKSPACE_SUSPENDED"
-	DiagLiveCommitRequiresSnapshot = "LIVE_COMMIT_REQUIRES_SNAPSHOT"
-	DiagDiffSizeExceeded           = "DIFF_SIZE_EXCEEDED"
+	DiagQuotaPreempted     = "QUOTA_PREEMPTED"
+	DiagTidalReclaimed     = "TIDAL_RECLAIMED"
+	DiagWorkspaceSuspended = "WORKSPACE_SUSPENDED"
 )
 
 const (
@@ -258,10 +224,10 @@ const (
 	FinalizerResourcePool = "workspace.scclabs.dev/resourcepool-cleanup"
 	// FinalizerImageBuild guards remote build execution until the image is committed.
 	FinalizerImageBuild = "image.scclabs.dev/finalizer"
+	// FinalizerClusterImage guards warm DaemonSet cleanup when ClusterImage is deleted.
+	FinalizerClusterImage = "image.scclabs.dev/cleanup"
 	// FinalizerStorage guards volume release / snapshot-taking on deletion.
 	FinalizerStorage = "storage.scclabs.dev/finalizer"
-	// FinalizerDevbox guards upper-dir snapshotting before a devbox disappears.
-	FinalizerDevbox = "devbox.scclabs.dev/finalizer"
 	// FinalizerTrainJob guards gang cleanup before a training job disappears.
 	FinalizerTrainJob = "train.scclabs.dev/finalizer"
 	// FinalizerRL guards RL role cleanup before a job disappears; a trainer
@@ -269,6 +235,12 @@ const (
 	FinalizerRL = "rl.scclabs.dev/finalizer"
 	// FinalizerSandbox guards sandbox pool capacity accounting on deletion.
 	FinalizerSandbox = "sandbox.scclabs.dev/finalizer"
+	// FinalizerSSHGateway guards SSH gateway Service & ACL ConfigMap cleanup.
+	FinalizerSSHGateway = "gateway.scclabs.dev/sshgateway-cleanup"
+	// FinalizerHTTPGateway guards HTTP gateway cleanup.
+	FinalizerHTTPGateway = "gateway.scclabs.dev/httpgateway-cleanup"
+	// FinalizerGatewayRoute guards GatewayRoute HTTPRoute/SecurityPolicy cleanup.
+	FinalizerGatewayRoute = "gateway.scclabs.dev/gatewayroute-cleanup"
 	// FinalizerMetering guards flushing the final usage window before an object is gone.
 	FinalizerMetering = "metering.scclabs.dev/finalizer"
 )
@@ -282,9 +254,6 @@ const (
 	// ImagePullSecretName is the per-workspace secret holding registry
 	// credentials so workloads pull tenant images without interactive login.
 	ImagePullSecretName = "kubeport-registry-pull"
-	// DevBoxDockerConfigSecret is the docker config secret mounted into devboxes
-	// so `docker push` / `crane` inside the box authenticate out of the box.
-	DevBoxDockerConfigSecret = "kubeport-docker-config"
 	// DevBoxUpperDirSubPath is the subPath of the persistent system disk that
 	// holds the writable overlay upper directory.
 	DevBoxUpperDirSubPath = "upper"
@@ -341,7 +310,7 @@ const (
 
 // Default scheduling, cohort, and queue-class contract constants.
 const (
-	// DefaultComputeCohort is the cluster-wide default ComputeCohort name.
+	// DefaultComputeCohort is the single cluster-wide Kueue Cohort name.
 	DefaultComputeCohort = "root-gpu-pool"
 	// DefaultBorrowMaxPriorityThreshold isolates full-price elastic workloads (> -100)
 	// from cross-tenant borrowing preemption while allowing preemptible Spot/Tidal (<= -100) eviction.
@@ -363,11 +332,10 @@ const (
 	PhaseStarting  Phase = "Starting"
 	PhaseRunning   Phase = "Running"
 	PhasePaused    Phase = "Paused"
-	PhaseStopping  Phase = "Stopping"
 	PhaseStopped   Phase = "Stopped"
 	PhaseSucceeded Phase = "Succeeded"
 	PhaseFailed    Phase = "Failed"
-	PhaseDeleting  Phase = "Deleting"
 	PhaseDraining  Phase = "Draining"
 	PhaseOffline   Phase = "Offline"
+	PhaseInvalid   Phase = "Invalid"
 )

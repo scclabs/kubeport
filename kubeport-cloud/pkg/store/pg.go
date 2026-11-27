@@ -646,23 +646,20 @@ func (p *PGStore) CreatePoolOrderWithDebit(ctx context.Context, in CreateOrderIn
 		return nil, err
 	}
 
-	nodesJSON, _ := json.Marshal(ord.AllocatedNodes)
-	const q = `INSERT INTO pool_orders (id, workspace, cluster, pool_name, display_name, mode, instance_type, node_count, duration_days, payer, payer_name, wallet_id, currency, unit_price, total_price, charged_amount, phase, allocated_nodes_json)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::numeric,$15::numeric,$15::numeric,$16,$17::jsonb)
+	const q = `INSERT INTO pool_orders (id, workspace, cluster, display_name, instance_type, node_count, duration_days, payer, payer_name, wallet_id, currency, unit_price, total_price, charged_amount, phase)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::numeric,$13::numeric,$13::numeric,$14)
 RETURNING created_at, updated_at`
 	ord.WalletID = w.ID
 	ord.ChargedAmount = ord.TotalPrice
 	ord.Phase = order.PhaseProvisioning
-	if err := tx.QueryRow(ctx, q, ord.ID, ord.Workspace, ord.Cluster, ord.PoolName, ord.DisplayName, ord.Mode, ord.InstanceType, ord.NodeCount, ord.DurationDays, ord.Payer, ord.PayerName, ord.WalletID, ord.Currency, ord.UnitPrice, ord.TotalPrice, ord.Phase, string(nodesJSON)).
+	if err := tx.QueryRow(ctx, q, ord.ID, ord.Workspace, ord.Cluster, ord.DisplayName, ord.InstanceType, ord.NodeCount, ord.DurationDays, ord.Payer, ord.PayerName, ord.WalletID, ord.Currency, ord.UnitPrice, ord.TotalPrice, ord.Phase).
 		Scan(&ord.CreatedAt, &ord.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if err := enqueueOutboxTx(ctx, tx, EventProvisionPool, ord.Cluster, ord.ID, "provision:"+ord.ID, map[string]any{
 		"orderId":      ord.ID,
 		"workspace":    ord.Workspace,
-		"poolName":     ord.PoolName,
 		"displayName":  ord.DisplayName,
-		"mode":         ord.Mode,
 		"instanceType": ord.InstanceType,
 		"nodeCount":    ord.NodeCount,
 	}); err != nil {
@@ -673,16 +670,14 @@ RETURNING created_at, updated_at`
 
 func (p *PGStore) getPoolOrderTx(ctx context.Context, tx pgx.Tx, workspace, id string) (*order.Record, error) {
 	var o order.Record
-	var rawNodes []byte
-	err := tx.QueryRow(ctx, `SELECT id, workspace, cluster, pool_name, display_name, mode, instance_type, node_count, duration_days, payer, payer_name, wallet_id, currency, unit_price::text, total_price::text, charged_amount::text, refunded_amount::text, phase, allocated_nodes_json, reason, starts_at, expires_at, cancel_requested, created_at, updated_at FROM pool_orders WHERE id = $1 AND ($2 = '' OR workspace = $2)`, id, workspace).
-		Scan(&o.ID, &o.Workspace, &o.Cluster, &o.PoolName, &o.DisplayName, &o.Mode, &o.InstanceType, &o.NodeCount, &o.DurationDays, &o.Payer, &o.PayerName, &o.WalletID, &o.Currency, &o.UnitPrice, &o.TotalPrice, &o.ChargedAmount, &o.RefundedAmount, &o.Phase, &rawNodes, &o.Reason, &o.StartsAt, &o.ExpiresAt, &o.CancelRequested, &o.CreatedAt, &o.UpdatedAt)
+	err := tx.QueryRow(ctx, `SELECT id, workspace, cluster, display_name, instance_type, node_count, duration_days, payer, payer_name, wallet_id, currency, unit_price::text, total_price::text, charged_amount::text, refunded_amount::text, phase, reason, starts_at, expires_at, cancel_requested, created_at, updated_at FROM pool_orders WHERE id = $1 AND ($2 = '' OR workspace = $2)`, id, workspace).
+		Scan(&o.ID, &o.Workspace, &o.Cluster, &o.DisplayName, &o.InstanceType, &o.NodeCount, &o.DurationDays, &o.Payer, &o.PayerName, &o.WalletID, &o.Currency, &o.UnitPrice, &o.TotalPrice, &o.ChargedAmount, &o.RefundedAmount, &o.Phase, &o.Reason, &o.StartsAt, &o.ExpiresAt, &o.CancelRequested, &o.CreatedAt, &o.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	_ = json.Unmarshal(rawNodes, &o.AllocatedNodes)
 	return &o, nil
 }
 
@@ -696,7 +691,7 @@ func (p *PGStore) GetPoolOrder(ctx context.Context, workspace, id string) (*orde
 }
 
 func (p *PGStore) ListPoolOrders(ctx context.Context, workspace string) ([]order.Record, error) {
-	rows, err := p.pool.Query(ctx, `SELECT id, workspace, cluster, pool_name, display_name, mode, instance_type, node_count, duration_days, payer, payer_name, wallet_id, currency, unit_price::text, total_price::text, charged_amount::text, refunded_amount::text, phase, allocated_nodes_json, reason, starts_at, expires_at, cancel_requested, created_at, updated_at FROM pool_orders WHERE ($1 = '' OR workspace = $1) ORDER BY created_at DESC`, workspace)
+	rows, err := p.pool.Query(ctx, `SELECT id, workspace, cluster, display_name, instance_type, node_count, duration_days, payer, payer_name, wallet_id, currency, unit_price::text, total_price::text, charged_amount::text, refunded_amount::text, phase, reason, starts_at, expires_at, cancel_requested, created_at, updated_at FROM pool_orders WHERE ($1 = '' OR workspace = $1) ORDER BY created_at DESC`, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -704,11 +699,9 @@ func (p *PGStore) ListPoolOrders(ctx context.Context, workspace string) ([]order
 	var out []order.Record
 	for rows.Next() {
 		var o order.Record
-		var rawNodes []byte
-		if err := rows.Scan(&o.ID, &o.Workspace, &o.Cluster, &o.PoolName, &o.DisplayName, &o.Mode, &o.InstanceType, &o.NodeCount, &o.DurationDays, &o.Payer, &o.PayerName, &o.WalletID, &o.Currency, &o.UnitPrice, &o.TotalPrice, &o.ChargedAmount, &o.RefundedAmount, &o.Phase, &rawNodes, &o.Reason, &o.StartsAt, &o.ExpiresAt, &o.CancelRequested, &o.CreatedAt, &o.UpdatedAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.Workspace, &o.Cluster, &o.DisplayName, &o.InstanceType, &o.NodeCount, &o.DurationDays, &o.Payer, &o.PayerName, &o.WalletID, &o.Currency, &o.UnitPrice, &o.TotalPrice, &o.ChargedAmount, &o.RefundedAmount, &o.Phase, &o.Reason, &o.StartsAt, &o.ExpiresAt, &o.CancelRequested, &o.CreatedAt, &o.UpdatedAt); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal(rawNodes, &o.AllocatedNodes)
 		out = append(out, o)
 	}
 	return out, rows.Err()
@@ -809,17 +802,15 @@ func (p *PGStore) CancelPoolOrderWithRefund(ctx context.Context, workspace, id, 
 	if err := enqueueOutboxTx(ctx, tx, EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":cancel", map[string]any{
 		"orderId":   o.ID,
 		"workspace": o.Workspace,
-		"poolName":  o.PoolName,
 	}); err != nil {
 		return nil, err
 	}
 	return o, tx.Commit(ctx)
 }
 
-func (p *PGStore) MarkPoolOrderActive(ctx context.Context, id string, allocatedNodes []string, startsAt, expiresAt time.Time) error {
-	rawNodes, _ := json.Marshal(allocatedNodes)
-	_, err := p.pool.Exec(ctx, `UPDATE pool_orders SET phase=$2, allocated_nodes_json=$3::jsonb, starts_at=$4, expires_at=$5, reason='', updated_at=NOW() WHERE id=$1 AND phase IN ('Pending','Provisioning','Active')`,
-		id, order.PhaseActive, string(rawNodes), startsAt, expiresAt)
+func (p *PGStore) MarkPoolOrderActive(ctx context.Context, id string, startsAt, expiresAt time.Time) error {
+	_, err := p.pool.Exec(ctx, `UPDATE pool_orders SET phase=$2, starts_at=$3, expires_at=$4, reason='', updated_at=NOW() WHERE id=$1 AND phase IN ('Pending','Provisioning','Active')`,
+		id, order.PhaseActive, startsAt, expiresAt)
 	return err
 }
 
@@ -854,7 +845,6 @@ func (p *PGStore) MarkPoolOrderFailedAndRefund(ctx context.Context, id, reason s
 	if err := enqueueOutboxTx(ctx, tx, EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":fail", map[string]any{
 		"orderId":   o.ID,
 		"workspace": o.Workspace,
-		"poolName":  o.PoolName,
 	}); err != nil {
 		return err
 	}
@@ -877,7 +867,6 @@ func (p *PGStore) MarkPoolOrderExpired(ctx context.Context, id string) error {
 	if err := enqueueOutboxTx(ctx, tx, EventReleasePool, o.Cluster, o.ID, "release:"+o.ID+":expire", map[string]any{
 		"orderId":   o.ID,
 		"workspace": o.Workspace,
-		"poolName":  o.PoolName,
 	}); err != nil {
 		return err
 	}
@@ -1071,23 +1060,6 @@ func (p *PGStore) ListBillingCharges(ctx context.Context, workspace string, from
 
 func (p *PGStore) ListPendingSuspensions(ctx context.Context) ([]WorkspaceSuspension, error) {
 	rows, err := p.pool.Query(ctx, `SELECT workspace, cluster, suspended, reason, synced, last_error, updated_at FROM workspace_suspensions WHERE synced = FALSE ORDER BY workspace, cluster`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []WorkspaceSuspension
-	for rows.Next() {
-		var s WorkspaceSuspension
-		if err := rows.Scan(&s.Workspace, &s.Cluster, &s.Suspended, &s.Reason, &s.Synced, &s.LastError, &s.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
-func (p *PGStore) ListWorkspaceSuspensions(ctx context.Context, workspace string) ([]WorkspaceSuspension, error) {
-	rows, err := p.pool.Query(ctx, `SELECT workspace, cluster, suspended, reason, synced, last_error, updated_at FROM workspace_suspensions WHERE ($1='' OR workspace=$1) ORDER BY workspace, cluster`, workspace)
 	if err != nil {
 		return nil, err
 	}

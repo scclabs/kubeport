@@ -117,6 +117,10 @@ func (s *Server) proxyVolumeFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, api.BadRequest("invalid workspace name "+c.workspace, "workspace must be a Kubernetes resource name without path segments"))
 		return
 	}
+	if err := s.requireWorkspaceExists(r.Context(), c.cluster, c.workspace); err != nil {
+		writeErr(w, err)
+		return
+	}
 
 	// If a SharedVolume CRD exists for this volume, enforce allowedWorkspaces and readOnly.
 	if svKind, kErr := kinds.LookupKind("SharedVolume"); kErr == nil {

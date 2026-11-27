@@ -225,7 +225,7 @@ type WorkspaceStatus struct {
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// Workspace is the cluster's single tenancy and isolation unit: quota, RBAC,
+// Workspace is the cluster's single tenancy and isolation unit: quota,
 // storage, network, and metering boundary.
 type Workspace struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -480,7 +480,7 @@ type ResourcePoolList struct {
 
 // InstanceType is the platform-wide instance specification used by devbox,
 // train, infer, rl and sandbox alike. Conversion to corev1.ResourceList lives
-// in modules/workspace/pkg/instancetype and stays a pure function.
+// in pkg/kubeutil/resources.go and stays a pure function.
 type InstanceType struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -536,9 +536,6 @@ type InstanceTypeSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	SystemDiskGiB int32 `json:"systemDiskGiB,omitempty"`
-	// CPUSetPinning asks the kubelet for exclusive (static) CPU allocation.
-	// +optional
-	CPUSetPinning bool `json:"cpuSetPinning,omitempty"`
 	// RDMA requests one RDMA device via the rdma/hca extended resource.
 	// +optional
 	RDMA bool `json:"rdma,omitempty"`

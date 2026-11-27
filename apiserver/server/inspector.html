@@ -2365,7 +2365,7 @@ function exampleFromSchema(schema, seen = new Set()) {
 function actionsForTag(tag) {
   switch (tag) {
     case 'DevBox': return ['stop', 'start', 'suspend', 'resume', 'resize', 'commitImage'];
-    case 'InferService': return ['scale', 'rollout', 'pause', 'unpause', 'stop', 'start'];
+    case 'InferService': return ['scale', 'rollout', 'pause', 'unpause', 'promote', 'rollback', 'exec', 'recreateInstance', 'isolateInstance', 'unisolateInstance'];
     case 'SandboxClaim': return ['exec', 'release', 'download', 'upload'];
     case 'TrainJob': return ['stop', 'start', 'suspend', 'resume', 'exec', 'dumpStacks'];
     case 'TrainJobGroup': case 'RLJob': return ['stop', 'start', 'suspend', 'resume'];
@@ -2377,8 +2377,7 @@ function actionsForTag(tag) {
 
 function isPublicEndpoint(path) {
   return path === '/healthz' || path === '/readyz' || path.endsWith('/.well-known/jwks.json')
-    || path.endsWith('/version') || path.endsWith('/auth/methods')
-    || path.endsWith('/auth/login') || path.includes('/auth/oidc/');
+    || path.endsWith('/version') || path.endsWith('/openapi.json');
 }
 
 function defaultParamValue(p, tag) {
@@ -2535,8 +2534,11 @@ function renderDetailSubtab() {
       } else if (p.name === 'scope' && ep.tag === 'ClusterImage') {
         inputHtml = `<select class="ep-param-in" data-p-idx="${idx}" onchange="updateResolvedPreview()">
           <option value="">All scopes</option>
-          <option value="Public">Public</option>
-          <option value="Workspace">Workspace</option>
+          <option value="devbox">devbox</option>
+          <option value="train">train</option>
+          <option value="infer">infer</option>
+          <option value="rl">rl</option>
+          <option value="sandbox">sandbox</option>
         </select>`;
       } else {
         inputHtml = `<div class="row" style="gap:6px">
@@ -2710,22 +2712,34 @@ function renderSchemaTable(rawSchema) {
 function buildKpctlSnippet(ep) {
   const meta = state.tagMeta[ep.tag] || {};
   const kindSingular = (meta['x-plural'] || ep.tag.toLowerCase()).replace(/s$/, '');
-  const wsFlag = meta['x-scope'] === 'Workspace-scoped' ? ` -w ${store.ws || 'default'}` : '';
+  const plural = meta['x-plural'] || kindSingular;
+  const wsFlag = meta['x-scope'] === 'Workspace-scoped' ? ` --workspace ${store.ws || 'default'}` : '';
   if (ep.tag === 'System') {
-    if (ep.path.includes('inventory')) return 'kpctl cluster capacity';
-    if (ep.path.includes('overview')) return 'kpctl status';
+    if (ep.path.includes('inventory')) return 'kpctl cluster capacity' + (store.ws ? ` --workspace ${store.ws}` : '');
+    if (ep.path.includes('workspaces/{workspace}/overview')) return 'kpctl workspace overview' + (store.ws ? ` ${store.ws}` : ' default');
+    if (ep.path.includes('workspaces/{workspace}/capacity')) return 'kpctl workspace capacity' + (store.ws ? ` ${store.ws}` : ' default');
+    if (ep.path.includes('overview')) return 'kpctl cluster status';
     if (ep.path.includes('apply')) return 'kpctl apply -f manifest.yaml';
     if (ep.path.includes('kinds')) return 'kpctl schema --list';
     return 'kpctl version';
   }
+  if (ep.tag === 'STS') return `kpctl auth sts --audience ssh-gateway --scope ssh:connect${wsFlag}`;
   if (ep.tag === 'Auth' || ep.tag === 'Identity') return 'kpctl auth whoami';
-  if (ep.tag === 'Metering') return 'kpctl metering' + wsFlag;
-  if (ep.path.endsWith('/logs')) return `kpctl logs ${kindSingular} <name>${wsFlag} -f`;
-  if (ep.path.endsWith(':{action}')) return `kpctl ${kindSingular} <action> <name>${wsFlag}`;
+  if (ep.tag === 'Metering') return (ep.path.includes('records') ? 'kpctl metering records' : 'kpctl metering summary') + wsFlag;
+  if (ep.tag === 'Volumes') return `kpctl storage ls <volume>:/${wsFlag}`;
+  const modCmd = {
+    DevBox: 'kpctl devbox', TrainJob: 'kpctl train', TrainJobGroup: 'kpctl train group', BenchmarkSuite: 'kpctl train benchmark',
+    InferService: 'kpctl infer', RLJob: 'kpctl rl', SandboxClaim: 'kpctl sandbox', SandboxPool: 'kpctl sandbox',
+    Workspace: 'kpctl workspace', SSHKey: 'kpctl sshkey', ImageBuild: 'kpctl image builds', ClusterImage: 'kpctl image',
+    GatewayRoute: 'kpctl gateway route', SSHRoute: 'kpctl gateway ssh-route', NetworkAccessPolicy: 'kpctl gateway policy'
+  }[ep.tag];
+  if (ep.path.endsWith('/instances')) return `kpctl infer instances <name>${wsFlag}`;
+  if (ep.path.endsWith('/logs')) return modCmd ? `${modCmd} logs <name>${wsFlag} -f` : `kpctl get ${plural} <name>${wsFlag}`;
+  if (ep.path.endsWith(':{action}')) return modCmd ? `${modCmd} <action> <name>${wsFlag}` : `kpctl apply -f ${kindSingular}.yaml${wsFlag}`;
   if (ep.method === 'POST') return `kpctl apply -f ${kindSingular}.yaml${wsFlag}\n# inspect schema:\nkpctl schema ${kindSingular} --example`;
-  if (ep.method === 'DELETE') return `kpctl delete ${kindSingular} <name>${wsFlag}`;
-  if (ep.path.endsWith('/{name}')) return `kpctl get ${kindSingular} <name>${wsFlag} -o yaml`;
-  return `kpctl get ${meta['x-plural'] || kindSingular}${wsFlag}`;
+  if (ep.method === 'DELETE') return (modCmd && !modCmd.includes('cluster')) ? `${modCmd} delete <name>${wsFlag}` : `kpctl apply -f ${kindSingular}.yaml${wsFlag}`;
+  if (ep.path.endsWith('/{name}')) return `kpctl get ${plural} <name>${wsFlag} -o yaml`;
+  return `kpctl get ${plural}${wsFlag}`;
 }
 
 function fillParamUUID(idx) {
@@ -3157,7 +3171,7 @@ async function loadMetering(pageToken = '') {
         const lbls = Object.entries(it.externalLabels || {}).map(([k, v]) => `<span class="scope-mini">${esc(k)}=${esc(v)}</span>`).join(' ');
         return `<tr>
           <td>${esc(it.workspace)}</td>
-          <td>${esc(it.workloadKind || '-')} <code class="inline">${esc((it.workloadUid || it.id || '').slice(0, 12))}</code></td>
+          <td>${esc(it.workloadKind || '-')} <code class="inline">${esc((it.workloadName || it.id || '').slice(0, 24))}</code></td>
           <td><code class="inline">${esc(it.instanceType || '-')}</code></td>
           <td>${esc(it.metric)}</td>
           <td><b>${esc(it.quantity)}</b></td>
@@ -3380,7 +3394,7 @@ function renderGuide() {
             <tr><td>${zh ? '动作调用' : 'Custom Action'}</td><td><code class="inline">POST /v1/.../{name}:{action}</code></td></tr>
             <tr><td>${zh ? 'Pod 日志流' : 'Log Stream'}</td><td><code class="inline">GET /v1/.../{name}/logs?follow=true</code></td></tr>
             <tr><td>${zh ? '共享卷文件代理' : 'Volume Files'}</td><td><code class="inline">/v1/volumes/{vol}/fs/{ls,cat,put}</code> · <code class="inline">/v1/workspaces/{ws}/volumes/{vol}/fs/{action}</code></td></tr>
-            <tr><td>${zh ? '列表过滤参数' : 'Query Params'}</td><td><code class="inline">view=summary|full</code> · <code class="inline">labelSelector=k=v</code> · <code class="inline">scope=Public|Workspace</code></td></tr>
+            <tr><td>${zh ? '列表过滤参数' : 'Query Params'}</td><td><code class="inline">view=summary|full</code> · <code class="inline">labelSelector=k=v</code> · <code class="inline">scope=devbox|train|infer|rl|sandbox</code></td></tr>
           </tbody>
         </table>
       </div>
@@ -3394,9 +3408,10 @@ function renderGuide() {
           <tbody>
             <tr><td><code class="inline">:stop / :suspend / :freeze</code></td><td>DevBox, TrainJob, TrainJobGroup, RLJob, Workspace</td><td><code class="inline">{"reason":"maintenance"}</code></td><td class="soft">${zh ? '设置 spec.suspend=true 并记录暂停原因，释放算力但保留持久化数据。' : 'Sets spec.suspend=true and records suspend reason; preserves persistent disks.'}</td></tr>
             <tr><td><code class="inline">:start / :resume / :unsuspend</code></td><td>DevBox, TrainJob, TrainJobGroup, RLJob, Workspace</td><td><code class="inline">{}</code></td><td class="soft">${zh ? '清除暂停原因并恢复 spec.suspend=false。' : 'Clears suspend reason and sets spec.suspend=false.'}</td></tr>
+            <tr><td><code class="inline">:exec / :dumpStacks</code></td><td>TrainJob</td><td><code class="inline">{"rank":0,"command":["nvidia-smi"]}</code></td><td class="soft">${zh ? '在指定 worker rank 执行非交互诊断命令，或聚合全部 rank 堆栈定位卡死。' : 'Runs non-interactive exec on a TrainJob rank or dumps all rank stacks.'}</td></tr>
             <tr><td><code class="inline">:resize</code></td><td>DevBox</td><td><code class="inline">{"instanceType":"a100-1"}</code></td><td class="soft">${zh ? '调整开发机计算规格或资源配置。' : 'Resizes DevBox instanceType, resources, or scheduling.'}</td></tr>
             <tr><td><code class="inline">:commitImage / :commit</code></td><td>DevBox</td><td><code class="inline">{"targetImage":"reg/ns/img:v1"}</code></td><td class="soft">${zh ? '创建 Snapshot ImageBuild，将容器根文件系统固化为新镜像。' : 'Creates a Snapshot ImageBuild CRD from the running DevBox.'}</td></tr>
-            <tr><td><code class="inline">:scale / :rollout / :pause / :unpause</code></td><td>InferService</td><td><code class="inline">{"replicas":3} / {"image":"..."}</code></td><td class="soft">${zh ? '扩缩容副本数、触发镜像滚动发布或暂停服务。' : 'Scales replicas, rolls out a new image, or toggles spec.paused.'}</td></tr>
+            <tr><td><code class="inline">:scale / :rollout / :pause / :unpause / :promote / :rollback / :exec</code></td><td>InferService</td><td><code class="inline">{"replicas":3} / {"image":"..."}</code></td><td class="soft">${zh ? '扩缩容、灰度发布/晋升/回滚、暂停、实例级 exec/隔离/重建。' : 'Scales replicas, rolls out/promotes/rolls back, pauses, or runs instance ops.'}</td></tr>
             <tr><td><code class="inline">:exec / :upload / :download / :release</code></td><td>SandboxClaim</td><td><code class="inline">{"command":["python3","-V"]}</code></td><td class="soft">${zh ? '沙箱内命令执行、tar 文件上传下载与归还沙箱池。' : 'Runs pod exec, streams tar upload/download (?path=), or releases sandbox.'}</td></tr>
             <tr><td><code class="inline">:enable / :disable</code></td><td>Gateways, Routes, NetworkAccessPolicy</td><td><code class="inline">{}</code></td><td class="soft">${zh ? '切换 spec.disabled 开关控制网关与路由放行。' : 'Toggles spec.disabled on gateway and network policy resources.'}</td></tr>
           </tbody>

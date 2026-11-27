@@ -58,10 +58,6 @@ spec:
             description: SSHGatewaySpec declares a shared or workspace-dedicated SSH
               and file-transfer gateway.
             properties:
-              authorizedKeysSecretRef:
-                description: AuthorizedKeysSecretRef names the workspace-key broker
-                  secret.
-                type: string
               billingMode:
                 default: subscription
                 description: BillingMode records how a Dedicated gateway is billed
@@ -85,30 +81,8 @@ spec:
                 - Local
                 - Cluster
                 type: string
-              fileTransfer:
-                description: FileTransfer configures the web upload/download service.
-                properties:
-                  enabled:
-                    default: true
-                    description: Enabled serves the web file manager.
-                    type: boolean
-                  maxUploadSizeMiB:
-                    default: 10240
-                    description: MaxUploadSizeMiB caps a single upload.
-                    format: int32
-                    type: integer
-                  routeAnnotations:
-                    additionalProperties:
-                      type: string
-                    description: RouteAnnotations are applied to the file-transfer
-                      Gateway API HTTPRoute.
-                    type: object
-                type: object
               host:
                 description: Host is the externally advertised gateway host.
-                type: string
-              hostKeySecretRef:
-                description: HostKeySecretRef names the gateway host key.
                 type: string
               listenPort:
                 default: 22
@@ -181,9 +155,6 @@ spec:
                 description: ACLConfigMap names the materialized per-workspace client-IP
                   ACL ConfigMap.
                 type: string
-              activeConnections:
-                format: int32
-                type: integer
               allocatedPorts:
                 format: int32
                 type: integer

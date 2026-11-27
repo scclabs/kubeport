@@ -15,7 +15,6 @@
 package initroot
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -162,14 +161,4 @@ func reportFlush(cfg ShutdownConfig, err error) {
 		return
 	}
 	cfg.logf("Flushed root disk")
-}
-
-// RunContext runs the supervisor until ctx is cancelled, then treats the
-// cancellation as SIGTERM.
-func RunContext(ctx context.Context, cmd Command, start Starter, cfg ShutdownConfig) (int, error) {
-	go func() {
-		<-ctx.Done()
-		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
-	}()
-	return Run(cmd, start, cfg)
 }

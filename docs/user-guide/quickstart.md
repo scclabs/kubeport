@@ -8,7 +8,7 @@
 
 ```mermaid
 graph LR
-    Step1["1. 初始化工作空间 & 登记公钥<br/>(Workspace + Queue + SSHKey)"] --> Step2["2. 交互调试与持久化环境<br/>(DevBox + SharedVolume)"]
+    Step1["1. 初始化工作空间 & 登记公钥<br/>(Workspace + SSHKey)"] --> Step2["2. 交互调试与持久化环境<br/>(DevBox + SharedVolume)"]
     Step2 --> Step3["3. 系统盘 upper/ 增量转镜像<br/>(DevBox :commitImage)"]
     Step3 --> Step4["4. 多机 RDMA 训练刷盘权重<br/>(TrainJob -> SharedVolume)"]
     Step4 --> Step5["5. 原地只读挂载权重提供服务<br/>(InferService + GatewayRoute)"]
@@ -20,7 +20,7 @@ graph LR
 
 - **使用 `kpctl` CLI**：
   ```console
-  $ kpctl auth login --server https://api.kubeport.internal --user alice@acme
+  $ kpctl auth login --server https://api.kubeport.internal --api-key kp_sk_example
   # 如管理多个独立集群，可通过 kpctl config use-context 切换目标集群
   $ kpctl cluster capacity
   $ kpctl apply -f workspace.yaml
@@ -36,7 +36,7 @@ graph LR
       "displayName": "大模型研发空间"
     }'
   ```
-  控制面创建 `Workspace` 后，自动在集群内完成命名空间、RBAC、网络隔离与 `kubeport-ssh-authorized-keys` 同步。
+  控制面创建 `Workspace` 后，自动在集群内完成命名空间、物理配额、`ondemand` 队列、网络隔离与 `kubeport-ssh-authorized-keys` 同步。
 
 ## 3. 第二步：上传代码并拉起持久化开发机（`DevBox`）
 

@@ -1418,7 +1418,6 @@ var fleetAllowedKinds = map[string]bool{
 	"gatewayroutes":         true,
 	"networkaccesspolicies": true,
 	"usagerecords":          true,
-	"usagepolicies":         true,
 }
 
 var fleetClusterScopedKinds = map[string]bool{
@@ -1431,7 +1430,6 @@ var fleetClusterScopedKinds = map[string]bool{
 	"clusterimages":   true,
 	"sharedvolumes":   true,
 	"publicdata":      true,
-	"usagepolicies":   true,
 }
 
 func (s *Server) listFleetKind(ctx context.Context, p *auth.Principal, kind, clusterFilter, workspace, scope string) (*fleetListOutput, error) {

@@ -551,6 +551,22 @@ func TestInferExtendedLifecycleCLICommands(t *testing.T) {
 		}
 	}
 
+	// Verify sandbox logs addresses sandboxclaims and apply --dry-run sends ?dryRun=true.
+	sbCmd := NewSandboxCommand(runAttr)
+	sbCmd.SetArgs([]string{"logs", "claim-1", "--tail", "10"})
+	if err := sbCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("sandbox logs: %v", err)
+	}
+	tmpManifest := filepath.Join(t.TempDir(), "m.yaml")
+	if err := os.WriteFile(tmpManifest, []byte("kind: DevBox\nmetadata:\n  name: b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	apCmd := NewApplyCommand(runAttr)
+	apCmd.SetArgs([]string{"-f", tmpManifest, "--dry-run"})
+	if err := apCmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("apply --dry-run: %v", err)
+	}
+
 	want := []string{
 		"GET /v1/inferservices/qwen/instances",
 		"POST /v1/inferservices/qwen:promote",
@@ -560,6 +576,8 @@ func TestInferExtendedLifecycleCLICommands(t *testing.T) {
 		"POST /v1/inferservices/qwen:isolateInstance",
 		"POST /v1/inferservices/qwen:unisolateInstance",
 		"GET /v1/inferservices/qwen/logs?canary=true&tailLines=50",
+		"GET /v1/sandboxclaims/claim-1/logs?tailLines=10",
+		"POST /v1/apply?dryRun=true",
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("calls = %+v, want %+v", calls, want)

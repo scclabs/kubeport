@@ -15,7 +15,7 @@ zero reverse tunnels:
    issues short-lived Ed25519 STS tokens, passes opaque `externalLabels`
    through, and exposes cursor-paginated physical usage outbox endpoints
    (`/v1/metering/records`, `/v1/workspaces/{ws}/meteringRecords`). Users,
-   wallets, pricing rules, paid pool orders, and multi-cluster fan-out live
+   wallets, pricing rules, paid GPU quota orders (`Workspace.spec.computeQuotas`), and multi-cluster fan-out live
    in `./kubeport-cloud/`.
 
 ## Boundary

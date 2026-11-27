@@ -1,7 +1,7 @@
 /**
  * Spotlight / Raycast-style Global Command Palette (`⌘K` / `Ctrl+K`).
  *
- * Lets operators jump instantly to any of the 30 KubePort resource
+ * Lets operators jump instantly to any of the 31 KubePort resource
  * kinds, switch cluster or workspace scopes, change appearance theme, open
  * the Web Terminal, or toggle live polling without touching the mouse.
  */

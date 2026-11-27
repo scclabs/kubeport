@@ -92,8 +92,6 @@ spec:
                 - gpu-hour
                 - cpu-hour
                 - storage-gib-hour
-                - registry-gib
-                - object-gib
                 - sandbox-second
                 - gateway-hour
                 type: string

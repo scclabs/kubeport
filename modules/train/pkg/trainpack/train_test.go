@@ -86,7 +86,7 @@ func TestWorkerLabelsAndRank(t *testing.T) {
 	pool := &workspacev1alpha1.ResourcePoolSpec{
 		NodeSelector: map[string]string{"pool": "h800"},
 	}
-	pod := WorkerWithPool(job, pool, testFlavor(), 3)
+	pod := WorkerWithVolumes(job, pool, testFlavor(), 3, nil)
 	if pod.Name != "llama-3" {
 		t.Fatalf("pod name = %q", pod.Name)
 	}
@@ -128,7 +128,7 @@ func TestWorkerLabelsAndRank(t *testing.T) {
 func TestSingleWorkerHasNoHostNetwork(t *testing.T) {
 	job := testJob()
 	job.Spec.Workers = 1
-	if Worker(job, testFlavor(), 0).Spec.HostNetwork {
+	if WorkerWithVolumes(job, nil, testFlavor(), 0, nil).Spec.HostNetwork {
 		t.Fatal("a single-node job must not take the host network")
 	}
 }
@@ -146,7 +146,7 @@ func TestMasterServiceIsHeadless(t *testing.T) {
 func TestMultiNodeJobEmitsKueuePodGroupOnDefaultScheduler(t *testing.T) {
 	job := testJob()
 	job.Spec.Priority = "kp-train-low"
-	pod := Worker(job, testFlavor(), 0)
+	pod := WorkerWithVolumes(job, nil, testFlavor(), 0, nil)
 	if pod.Spec.SchedulerName != "" {
 		t.Fatalf("SchedulerName = %q, want empty (default kube-scheduler)", pod.Spec.SchedulerName)
 	}
@@ -169,7 +169,7 @@ func TestMultiNodeJobEmitsKueuePodGroupOnDefaultScheduler(t *testing.T) {
 
 	single := testJob()
 	single.Spec.Workers = 1
-	singlePod := Worker(single, testFlavor(), 0)
+	singlePod := WorkerWithVolumes(single, nil, testFlavor(), 0, nil)
 	if _, ok := singlePod.Labels[wellknown.LabelKueuePodGroupName]; ok {
 		t.Fatalf("single-node job should not emit a pod-group label: %v", singlePod.Labels)
 	}
@@ -322,7 +322,7 @@ func TestPreemptibleWorkerSetsSpotPriorityAndBillingMode(t *testing.T) {
 	job := testJob()
 	job.Spec.Preemptible = true
 	pool := &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningOnDemand}
-	pod := WorkerWithPool(job, pool, testFlavor(), 0)
+	pod := WorkerWithVolumes(job, pool, testFlavor(), 0, nil)
 	if pod.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
 		t.Fatalf("PriorityClassName = %q, want %q", pod.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
 	}
@@ -349,13 +349,13 @@ func TestPreemptibleWorkerSetsSpotPriorityAndBillingMode(t *testing.T) {
 // marked unretriable; otherwise a failed gang keeps its quota forever.
 func TestMultiNodeGroupPodsAreUnretriableInGroup(t *testing.T) {
 	job := testJob()
-	pod := Worker(job, testFlavor(), 0)
+	pod := WorkerWithVolumes(job, nil, testFlavor(), 0, nil)
 	if got := pod.Annotations["kueue.x-k8s.io/retriable-in-group"]; got != "false" {
 		t.Fatalf("retriable-in-group = %q, want false", got)
 	}
 	single := testJob()
 	single.Spec.Workers = 1
-	if _, ok := Worker(single, testFlavor(), 0).Annotations["kueue.x-k8s.io/retriable-in-group"]; ok {
+	if _, ok := WorkerWithVolumes(single, nil, testFlavor(), 0, nil).Annotations["kueue.x-k8s.io/retriable-in-group"]; ok {
 		t.Fatal("single-node pod must not be marked unretriable in group")
 	}
 }
@@ -462,7 +462,7 @@ func TestTidalWorkerPreservesAlwaysOnPriorityAndDefaultGrace(t *testing.T) {
 
 	job := testJob()
 	job.Spec.Preemptible = false
-	pod := WorkerWithPool(job, tidalPool, testFlavor(), 0)
+	pod := WorkerWithVolumes(job, tidalPool, testFlavor(), 0, nil)
 	if pod.Spec.PriorityClassName != wellknown.PriorityTrain {
 		t.Fatalf("tidal non-preemptible PriorityClassName = %q, want %q", pod.Spec.PriorityClassName, wellknown.PriorityTrain)
 	}
@@ -485,7 +485,7 @@ func TestTidalWorkerPreservesAlwaysOnPriorityAndDefaultGrace(t *testing.T) {
 	// Explicit grace override applies and updates env var.
 	explicitGrace := int64(300)
 	job.Spec.TerminationGracePeriodSeconds = &explicitGrace
-	podOverride := WorkerWithPool(job, tidalPool, testFlavor(), 0)
+	podOverride := WorkerWithVolumes(job, tidalPool, testFlavor(), 0, nil)
 	if podOverride.Spec.TerminationGracePeriodSeconds == nil || *podOverride.Spec.TerminationGracePeriodSeconds != 300 {
 		t.Fatalf("override TerminationGracePeriodSeconds = %v, want 300", podOverride.Spec.TerminationGracePeriodSeconds)
 	}
@@ -500,9 +500,9 @@ func TestTidalWorkerPreservesAlwaysOnPriorityAndDefaultGrace(t *testing.T) {
 	}
 
 	// Preemptible (Spot) job inside a Tidal pool still gets spot priority & keeps default tidal grace.
-	jobSpot := testJob()
-	jobSpot.Spec.Preemptible = true
-	podSpot := WorkerWithPool(jobSpot, tidalPool, testFlavor(), 0)
+	job = testJob()
+	job.Spec.Preemptible = true
+	podSpot := WorkerWithVolumes(job, tidalPool, testFlavor(), 0, nil)
 	if podSpot.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
 		t.Fatalf("spot-in-tidal PriorityClassName = %q, want %q", podSpot.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
 	}

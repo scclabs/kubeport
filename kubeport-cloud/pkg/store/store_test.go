@@ -37,8 +37,8 @@ func TestMemoryStoreTransactionalWalletOrderAndMetering(t *testing.T) {
 	// Order debit + outbox enqueue is atomic and idempotent.
 	ord, err := st.CreatePoolOrderWithDebit(ctx, CreateOrderInput{
 		Order: order.Record{
-			ID: "ord-1", Workspace: "team-a", Cluster: "bj1", PoolName: "kp-ord-1",
-			Mode: order.ModeDedicated, InstanceType: "gpu-h800-8x", NodeCount: 1, DurationDays: 1,
+			ID: "ord-1", Workspace: "team-a", Cluster: "bj1",
+			InstanceType: "gpu-h800-8x", NodeCount: 1, DurationDays: 1,
 			Payer: order.PayerWorkspace, Currency: "CNY", UnitPrice: "1.00", TotalPrice: "192.00",
 		},
 		EntryID: "debit:ord-1", Operator: "alice", Reason: "order",
@@ -78,6 +78,26 @@ func TestMemoryStoreTransactionalWalletOrderAndMetering(t *testing.T) {
 	w, _ = st.GetWallet(ctx, "team-a", "")
 	if w.Balance != "728.00" {
 		t.Fatalf("wallet after metering = %s, want 728.00", w.Balance)
+	}
+
+	// Free / subscription billing modes never charge the wallet.
+	chFree, err := st.IngestAndRateUsage(ctx, RawUsageRecord{
+		Cluster: "bj1", RecordID: "ur-free", Workspace: "team-a", Metric: "gpu-hour",
+		Quantity: "4", BillingMode: "free", WindowStart: time.Now().UTC(),
+	}, rules)
+	if err != nil || chFree != nil {
+		t.Fatalf("free billingMode must charge nothing, got %+v err=%v", chFree, err)
+	}
+	chSub, err := st.IngestAndRateUsage(ctx, RawUsageRecord{
+		Cluster: "bj1", RecordID: "ur-sub", Workspace: "team-a", Metric: "gpu-hour",
+		Quantity: "6", BillingMode: "subscription", WindowStart: time.Now().UTC(),
+	}, rules)
+	if err != nil || chSub != nil {
+		t.Fatalf("subscription billingMode must charge nothing, got %+v err=%v", chSub, err)
+	}
+	w, _ = st.GetWallet(ctx, "team-a", "")
+	if w.Balance != "728.00" {
+		t.Fatalf("wallet after free/subscription metering = %s, want 728.00", w.Balance)
 	}
 }
 

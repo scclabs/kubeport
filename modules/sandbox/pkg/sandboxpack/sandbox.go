@@ -23,10 +23,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -63,35 +61,13 @@ const (
 	ClaimPhaseReleased = "Released"
 )
 
-// ExecPort is the port the in-sandbox platform agent listens on for exec,
-// upload and download. kp-apiserver proxies to it; nothing else reaches it.
-const ExecPort int32 = 8080
-
 // WorkDir is the sandbox working directory: the platform-managed scratch
 // space, and where bootstrap files land.
 const WorkDir = "/workspace"
 
-// RuntimeImage is the image holding /kubeport/bin/sandbox-agent. It defaults to
-// the published ghcr.io image and can be overridden via KP_SANDBOX_RUNTIME_IMAGE.
-var RuntimeImage = defaultRuntimeImage()
-
-func defaultRuntimeImage() string {
-	if v := strings.TrimSpace(os.Getenv("KP_SANDBOX_RUNTIME_IMAGE")); v != "" {
-		return v
-	}
-	return "ghcr.io/scclabs/kubeport/sandbox-runtime:latest"
-}
-
-// AgentEnvPrefix is the prefix for environment variables passed to the agent.
-const AgentEnvPrefix = "KP_SANDBOX_"
-
-var (
-	// DefaultCommand keeps a sandbox alive when the image has no long-running
-	// entrypoint. It is also what makes "warm" mean "ready for exec".
-	DefaultCommand = []string{"/bin/sh", "-c", "sleep infinity"}
-	// ShellCommand is used when a claim did not supply one.
-	ShellCommand = []string{"/bin/sh"}
-)
+// DefaultCommand keeps a sandbox alive when the image has no long-running
+// entrypoint. It is also what makes "warm" mean "ready for exec".
+var DefaultCommand = []string{"/bin/sh", "-c", "sleep infinity"}
 
 // SandboxName is the deterministic name of the n-th sandbox in a pool.
 //
@@ -243,18 +219,11 @@ func TemplateHash(pool *sandboxv1alpha1.SandboxPool) string {
 // filling the node's root disk.
 const DefaultWorkDirSizeLimit = "10Gi"
 
-// Pod builds the sandbox pod without ResourcePool placement overrides.
-func Pod(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, it *workspacev1alpha1.InstanceTypeSpec, spec *PodShape) *corev1.Pod {
-	return PodWithPool(sbx, pool, nil, it, spec)
-}
-
 // PodWithPool builds the sandbox pod with ResourcePool placement.
 //
 // The shape is deliberately minimal — one container, no service account
-// token, dropped capabilities, no privilege escalation — because everything in
-// it is untrusted code. Two things are platform-owned and can never be
-// overridden by the image: the emptyDir at /workspace (bootstrap files land
-// there) and the read-only agent install directory, mounted first in PATH.
+// token, dropped capabilities, no privilege escalation, and an emptyDir
+// /workspace — because everything in it is untrusted code.
 func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool, rp *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, spec *PodShape) *corev1.Pod {
 	if spec == nil {
 		spec = &PodShape{}
@@ -277,18 +246,6 @@ func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool
 		},
 	}
 
-	// The agent install runs before the user image starts. `cp` is the only
-	// assumption made about the runtime image; it is a distroless static
-	// image we publish, so that assumption is ours to keep.
-	install := corev1.Container{
-		Name:            "install-agent",
-		Image:           RuntimeImage,
-		Command:         []string{"/bin/sh", "-c", "mkdir -p /opt/kubeport/bin && cp /kubeport/bin/* /opt/kubeport/bin/ && chmod 0755 /opt/kubeport/bin/*"},
-		ImagePullPolicy: corev1.PullIfNotPresent,
-		VolumeMounts:    []corev1.VolumeMount{{Name: "agent-bin", MountPath: "/opt/kubeport/bin"}},
-		SecurityContext: containerSecCtx.DeepCopy(),
-	}
-
 	command := spec.Command
 	if len(command) == 0 {
 		command = DefaultCommand
@@ -302,21 +259,15 @@ func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool
 		Command:   command,
 		Env:       env,
 		Resources: resources,
-		Ports:     []corev1.ContainerPort{kubeutil.HTTPPort("exec", ExecPort)},
 		Volumes: []corev1.Volume{
-			{Name: "agent-bin", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 			{Name: "workdir", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: sizeLimit(spec.SizeLimit)}}},
 		},
 		Mounts: []corev1.VolumeMount{
-			{Name: "agent-bin", MountPath: "/opt/kubeport/bin", ReadOnly: true},
 			{Name: "workdir", MountPath: WorkDir},
 		},
-		InitContainers:    []corev1.Container{install},
-		ServiceAccount:    spec.ServiceAccount,
-		NodeSelector:      nodeSelector,
-		Tolerations:       tolerations,
-		RuntimeClassName:  RuntimeClassName(pool.Spec.RuntimeClassName),
-		PriorityClassName: spec.PriorityClassName,
+		NodeSelector:     nodeSelector,
+		Tolerations:      tolerations,
+		RuntimeClassName: RuntimeClassName(pool.Spec.RuntimeClassName),
 		// A sandbox must never share the host's process or network view; the
 		// runtime class is the only relaxation this module allows.
 		RestartPolicy:                 corev1.RestartPolicyAlways,
@@ -325,7 +276,7 @@ func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool
 	}
 	pod := kubeutil.Pod(opts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(sbx.Spec.Workspace)
-	kubeutil.ApplyWorkloadQoS(pod, rp, spec.PriorityClassName, false)
+	kubeutil.ApplyWorkloadQoS(pod, rp, "", false)
 	pod.Spec.SecurityContext = &corev1.PodSecurityContext{
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
@@ -339,39 +290,15 @@ func PodWithPool(sbx *sandboxv1alpha1.Sandbox, pool *sandboxv1alpha1.SandboxPool
 	no := false
 	pod.Spec.AutomountServiceAccountToken = &no
 	pod.Spec.EnableServiceLinks = &no
-
-	// Put the platform tools first in PATH while preserving any explicit PATH
-	// provided by the pool or claim env.
-	addPath(pod, "/opt/kubeport/bin")
 	return pod
 }
 
 // PodShape holds the per-sandbox decisions that come from the claim rather
 // than the pool.
 type PodShape struct {
-	Command           []string
-	Env               map[string]string
-	SizeLimit         string
-	ServiceAccount    string
-	PriorityClassName string
-}
-
-// addPath prepends dir to the container's PATH without clobbering a caller's
-// custom PATH (e.g. virtualenv or conda bin directories).
-func addPath(pod *corev1.Pod, dir string) {
-	if len(pod.Spec.Containers) == 0 {
-		return
-	}
-	c := &pod.Spec.Containers[0]
-	for i := range c.Env {
-		if c.Env[i].Name == "PATH" {
-			if !strings.HasPrefix(c.Env[i].Value, dir+":") && c.Env[i].Value != dir {
-				c.Env[i].Value = dir + ":" + c.Env[i].Value
-			}
-			return
-		}
-	}
-	c.Env = append([]corev1.EnvVar{{Name: "PATH", Value: dir + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}, c.Env...)
+	Command   []string
+	Env       map[string]string
+	SizeLimit string
 }
 
 // sizeLimit parses a PodShape size limit, falling back to DefaultWorkDirSizeLimit
@@ -384,12 +311,4 @@ func sizeLimit(q string) *resource.Quantity {
 	}
 	def := resource.MustParse(DefaultWorkDirSizeLimit)
 	return &def
-}
-
-// SizeLimitQuantity is a convenience for callers building a PodShape.
-func SizeLimitQuantity(giB int64) string {
-	if giB <= 0 {
-		return ""
-	}
-	return strconv.FormatInt(giB, 10) + "Gi"
 }

@@ -106,11 +106,12 @@ func TestMeteringNonAdminScopingKeysetPaginationAndMultiCurrency(t *testing.T) {
 						},
 						"spec": map[string]any{
 							"workspace":    "team-a",
+							"workloadName": "job-1",
+							"workloadKind": "TrainJob",
+							"resourcePool": "h800-pool",
+							"billingMode":  "subscription",
 							"metric":       "gpu-hour",
 							"quantity":     "1",
-							"unitPrice":    "10",
-							"amount":       "10",
-							"currency":     "CNY",
 							"instanceType": "gpu-cny",
 							"windowStart":  "2026-11-20T09:00:00Z",
 							"windowEnd":    "2026-11-20T10:00:00Z",
@@ -148,12 +149,8 @@ func TestMeteringNonAdminScopingKeysetPaginationAndMultiCurrency(t *testing.T) {
 							"workspace":    "team-a",
 							"metric":       "gpu-hour",
 							"quantity":     "1",
-							"unitPrice":    "5",
-							"amount":       "5",
-							"currency":     "CNY",
 							"instanceType": "gpu-cny",
 							"windowStart":  "2026-11-20T11:00:00Z",
-							"windowEnd":    "2026-11-20T12:00:00Z",
 						},
 					},
 				},
@@ -197,16 +194,22 @@ func TestMeteringNonAdminScopingKeysetPaginationAndMultiCurrency(t *testing.T) {
 		t.Fatalf("malformed page_token status = %d, want 400", stBadTok)
 	}
 
-	// Keyset cursor pagination returns distinct slices across pages.
+	// Keyset cursor pagination returns distinct slices across pages and exposes wire contract fields.
 	var page1 MeteringPage
 	getJSON(t, srv, "/v1/workspaces/team-a/meteringRecords?metric=gpu-hour&page_size=2", multiTok, &page1)
 	if len(page1.Items) != 2 || page1.NextPageToken == "" {
 		t.Fatalf("unexpected page1: %+v", page1)
 	}
+	if page1.Items[0].WorkloadName != "job-1" || page1.Items[0].ResourcePool != "h800-pool" || page1.Items[0].BillingMode != "subscription" || page1.Items[0].WindowEnd == nil {
+		t.Fatalf("unexpected page1[0] metadata: %+v", page1.Items[0])
+	}
 	var page2 MeteringPage
 	getJSON(t, srv, "/v1/workspaces/team-a/meteringRecords?metric=gpu-hour&page_size=2&page_token="+page1.NextPageToken, multiTok, &page2)
 	if len(page2.Items) != 1 || page2.Items[0].ID != "team-a/u3" {
 		t.Fatalf("unexpected page2: %+v", page2)
+	}
+	if page2.Items[0].WindowEnd != nil {
+		t.Fatalf("open usage window u3 expected nil WindowEnd, got %v", page2.Items[0].WindowEnd)
 	}
 }
 

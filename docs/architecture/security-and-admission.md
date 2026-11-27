@@ -39,7 +39,7 @@ graph TB
 | **2. 物理资源池与规格准入白名单** | 普通用户指定未授权的独占 `ResourcePool` 或不兼容 `InstanceType` | 控制器调用 `kubeutil.ValidatePoolAccess` 校验 `spec.resourcePool ∈ Workspace.spec.resourcePools` 且 `InstanceType` 属于该池，违规立即置为 `Invalid` 并拒绝创建 Pod；网关读取时过滤未授权独占/共享池 |
 | **3. 专有标签、计量与服务端只读字段防护** | 用户伪造 `status`、`UsageRecord` 或篡改专属构建命名空间/网关配额 | SSA 写入入口（`apiserver/apply.go`）在服务端强制剥离 `status` 与只读 `metadata` 字段；`UsageRecord` 仅限系统/管理员；`modules/gateway` 独立核验 `Workspace.spec.quota.maxDedicatedGateways`；控制器强制覆写标准 `WorkloadLabels` |
 | **4. 独占网关访问与硬件拓扑隔离** | 未启用独占能力的工作空间访问共享网关之外的独占网关，或在非独占池混部高风险任务 | `Workspace.spec.network.gatewayAccessMode` 约束路由绑定与网关可见性（`gatewaySharePolicy`）；独占 `ResourcePool` 自动同步节点 Taint 并强制注入 `nodeSelector` 与 `Toleration` |
-| **5. 跨空间构建、挂载与压缩包路径穿越** | 在 `SharedVolume`、`DevBoxVolume`、`kp-fileagent` 或 `:upload` 中构造 `../` 或符号链接逃逸 | `storagepack` / `devboxpack.ValidateVolumes` / `pkg/volumeio` 对 `subPath`、挂载路径（`DevBox` 亦拒绝不支持的 `cloudDisk`）、归档路径、绝对符号链接与体积上限执行严格校验与拒绝 |
+| **5. 跨空间构建、挂载与压缩包路径穿越** | 在 `SharedVolume`、`DevBoxVolume`、`kp-fileagent` 或 `:upload` 中构造 `../` 或符号链接逃逸 | `storagepack` / `devboxpack.ValidateVolumes` / `pkg/volumeio` 对 `subPath`、挂载路径（`DevBox` 亦禁止通过 `kind: "pvc"` 绕过受管 `kp-sharedvolume-*` / `kp-publicdata-*` 存储隔离）、归档路径、绝对符号链接与体积上限执行严格校验与拒绝 |
 | **6. 工作空间冻结与物理配额拦截** | `Workspace.spec.suspend == true` 或达到并发/GPU 配额上限后继续提交算力任务 | `modules/workspace` 将挂起空间的 Kubernetes `ResourceQuota` `hard["pods"]` 置为 `"0"` 阻断算力 Pod 调度同时保留持久化 PVC；Kueue `ClusterQueue`/`LocalQueue` 拦截超额并发 |
 
 ## 4. 第三道防线：容器运行时与存储物理边界加固
@@ -60,4 +60,3 @@ graph TB
 2. **SSH 与 L7 网关细粒度访问控制**：
    - `SSHGateway` & `SSHRoute` 通过 `pkg/sshacl`（`acl.json`）在启用 `externalTrafficPolicy: Local` / `PROXY protocol v2` 保留真实源 IP 的前提下执行 `allowedCIDRs`/`deniedCIDRs` 白黑名单核验（全局规则与路由规则无交集时默认失败关闭 Fail-Closed），专属 `SSHGateway` 还将允许的源网段同步至 Service `loadBalancerSourceRanges`；
    - `HTTPGateway` & `GatewayRoute` 统一由 Gateway API（可选 Envoy Gateway `SecurityPolicy` / `ClientTrafficPolicy` `trustedProxyHops`）执行源 IP CIDR 过滤与 `/v1/auth/verify` 成员态转发鉴权；
-   - *(规划扩展)* 针对可观测查询的 `kp-o11y-gateway`（PromQL/LogsQL AST `namespace="{ws}"` 强制改写）设计规划详见 [可观测性架构设计](../design/observability.md)。

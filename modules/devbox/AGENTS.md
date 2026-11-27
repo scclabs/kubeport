@@ -36,7 +36,7 @@ modules/devbox/
   - `resourcePool` defaults via `devboxpack.SelectCompatiblePool` using workspace allowlists;
   - `queue` defaults to `wellknown.QueueOnDemand` (`"ondemand"`); `wellknown.QueueSpot` (`"spot"`) is rejected via `kubeutil.ValidateQueueAdmission`.
 - **Unified volume resolution (`volumes[]`):** Supports `sharedVolume`, `cloudDisk`, `publicData`, and `pvc`. When `kind` is omitted, the controller auto-detects in order: `SharedVolume` → `CloudDisk` → `PublicData` → user `PVC`. Explicit `kind: "pvc"` rejects `kp-sharedvolume-*` and `kp-publicdata-*` claims so physical isolation rules in `pkg/kubeutil` cannot be bypassed.
-- **Persistent system disk (`<devbox>-system` PVC, default `50GiB`):** ReadWriteOnce PVC (grow-only; resize strictly monotonically increasing) mounted at `/mnt/.kp-rootdisk`:
+- **Persistent system disk (`<devbox>-system` PVC, default `100GiB`, or `InstanceType.spec.systemDiskGiB`):** ReadWriteOnce PVC (grow-only; resize strictly monotonically increasing) mounted at `/mnt/.kp-rootdisk`:
   - `upper/` — writable OverlayFS upperdir exported on `ImageBuild` `Snapshot` (`:commitImage`);
   - `work/` — OverlayFS workdir;
   - `etc-ssh/` — host keys persisted across container restarts;

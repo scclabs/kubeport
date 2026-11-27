@@ -107,7 +107,7 @@ $ kpctl --workspace team-nlp train exec llama3-70b-pretrain --rank 3 -- ib_write
 - **只认作业名 + rank**，`--rank` 是 0 基的、默认 `0`；Pod 由服务端按 `kubeport.scclabs.dev/job` 与 `kubeport.scclabs.dev/rank` 标签解析，所以不存在「指定 Pod」这种用法。
 - **rank 越界 / 未就绪 / 作业已结束的回答是不同的**：超出 `spec.workers` 是 400（这个 rank 不存在），Pod 在但没 Running 是 409，作业还没起来或已经结束是 404 并在提示里说明原因。
 - **命令自身的失败不是调用失败**：远端 `exitCode` 非 0 时 HTTP 仍是 200，退出码在结果里；每路输出超过 4 MiB 会被截断并把 `truncated` 置真。
-- 权限上没有任何放宽：`:exec` 以你的工作区身份执行，需要 `pods/exec`（工作区 `MEMBER` 及以上按策略已获授权）。
+- 权限上通过上层 `kubeport-cloud` 校验工作空间授权，并由 `kp-apiserver` 以最小权限 ServiceAccount 对所属作业对应的 Worker 容器发起 `:exec`。
 
 一次进一个 rank 能回答「rank 7 卡在哪」，但回答不了「谁在等谁」。整组一起看要用 `train dumpstacks`：它一次调用取回**每个** rank 的栈，并把栈相同的 rank 折叠成一组 —— 128 rank 的 Hang 于是退化成一两个组加几个落单的 rank：
 

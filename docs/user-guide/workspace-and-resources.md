@@ -14,7 +14,7 @@ KubePort 将物理基础设施的**“节点分区与隔离属性”**同工作�
    - **潮汐混部池（`provisioning: tidal` / `availability.kind: Tidal`）**：昼出夜归节点池，定时排空或恢复并网；
    - **抢占式算力（Co-located Spot）与云 Spot 节点池（`provisioning: iaas-spot`）**：常规抢占式训练/RL 任务**无需独立资源组**，提交时勾选 `preemptible: true` 即可自动路由至工作空间内建 `spot` 队列，复用按需/潮汐池闲时算力（自动绑定 `kp-spot-opportunistic` 优先级与 `spot` 计费标签，被高优任务抢占后输出 `QUOTA_PREEMPTED` 并基于 Checkpoint 自动重排）；仅当底层物理节点本身为公有云 Spot 虚拟机时才建立 `provisioning: iaas-spot` 节点池。
 2. **实例规格（`InstanceType` — 单个 Pod 申请的离散硬件向量）**：
-   - 精确声明加速卡型号（`gpuType`）、卡数（`0`、`1`、`2`、`4`、`8`）、CPU 核数、内存、本地 NVMe 临时盘（`ephemeralStorage`）、`cpuSetPinning` 独占绑核与 `rdma` 开关。
+   - 精确声明加速卡型号（`gpuType`）、卡数（`0`、`1`、`2`、`4`、`8`）、CPU 核数、内存、本地 NVMe 临时盘（`ephemeralStorage`）、默认系统盘（`systemDiskGiB`）与 `rdma` 开关。
 
 ### 离散节点边界与「实时可启动数」原理
 
@@ -25,16 +25,9 @@ $ kpctl cluster capacity
 $ kpctl --workspace team-nlp workspace pools
 ```
 
-## 2. 管理租户工作空间、角色权限与物理配额（`Workspace`）
+## 2. 管理租户工作空间与物理配额（`Workspace`）
 
-每个 `Workspace` 是 KubePort 唯一的租户与项目隔离边界，自动在集群内物化独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build`、RBAC 成员权限、硬配额（`spec.quota` 含 `maxPods`、`maxStorageGiB` 与专属网关上限 `maxDedicatedGateways`）、逻辑算力保障与队列配额（`spec.computeQuotas`、`spec.spotQuota` 与可选自定义 `spec.subQueues`，实时队列状态反映于 `status.queues`）、网络出入站与网关访问策略（`spec.network`：`egressMode`、`isolateCrossWorkspace`、`gatewayAccessMode`、`ingressAllowCIDRs`/`egressAllowCIDRs`/`egressAllowDomains`/`egressDenyCIDRs`）；细粒度工作空间出入口规则亦可通过 `NetworkAccessPolicy` CR 下发：
-
-| 角色枚举 | `kp-apiserver` 权限边界 | 适用职责 |
-| :--- | :--- | :--- |
-| `owner` | 管理工作空间成员角色及空间内全部计算、存储、镜像与目录资源 | 租户负责人 / 空间所有者 |
-| `admin` | 创建、更新、删除及批量清理空间内各类工作负载与数据资产 | 团队技术负责人 / 运维接口人 |
-| `member` | 日常创建与操作开发机、训练作业、推理服务及镜像构建 | 算法与系统研发工程师 |
-| `viewer` | 仅具备空间内资源状态、事件与计量流水的只读查看权限 | 只读观察员 / 审计角色 |
+每个 `Workspace` 是 KubePort 唯一的租户与项目隔离边界，自动在集群内物化独立的运行时命名空间 `{name}`、硬配额（`spec.quota` 含 `maxPods`、`maxStorageGiB` 与专属网关上限 `maxDedicatedGateways`）、逻辑算力保障与队列配额（`spec.computeQuotas`、`spec.spotQuota` 与可选自定义 `spec.subQueues`，实时队列状态反映于 `status.queues`）、网络出入站与网关访问策略（`spec.network`：`egressMode`、`isolateCrossWorkspace`、`gatewayAccessMode`、`ingressAllowCIDRs`/`egressAllowCIDRs`/`egressAllowDomains`/`egressDenyCIDRs`）；细粒度工作空间出入口规则亦可通过 `NetworkAccessPolicy` CR 下发。用户账号、角色（`platform_admin` / `user`）与可访问的工作空间范围（`workspaces[]`）统一由上层 `kubeport-cloud` 强制鉴权。
 
 `Workspace` 支持配置显式授予该租户的**逻辑 GPU 保底/借用配额（`computeQuotas`/`spotQuota`/`subQueues`）与物理资源硬上限**（最大存储容量与最大并发 Pod/网关数；平台仅做精确计量，不内置隐式计价逻辑）。
 
@@ -49,7 +42,7 @@ $ kpctl --workspace team-nlp get usagerecords
 
 ## 3. 内建托管队列与自定义子队列（`Workspace.spec.computeQuotas` / `subQueues`）
 
-每个 `Workspace` 自动由 `WorkspaceReconciler` 在本集群内投影两条核心 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 队列（`ondemand` 与 `spot`）以及可选的团队内部自定义子队列 `spec.subQueues[]`，全部接入集群统一 Cohort（`root-gpu-pool`），同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**（平台内置 `PriorityClass` 为 `kp-infer-high` / `kp-devbox` / `kp-train` / `kp-spot-opportunistic`；以下为通过 `kpctl apply -f` 提交的 `Workspace` 配置片段示例）：
+每个 `Workspace` 自动由 `WorkspaceReconciler` 在本集群内投影两条核心 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) 队列（`ondemand` 与 `spot`）以及可选的团队内部自定义子队列 `spec.subQueues[]`，全部接入集群统一 Cohort（`root-gpu-pool`），同时实现**保底配额承诺**与**空闲算力跨团队弹性借用**（平台内置 5 级 `PriorityClass` 为 `kp-infer-high` / `kp-devbox` / `kp-train` / `kp-tidal-batch` / `kp-spot-opportunistic`；以下为通过 `kpctl apply -f` 提交的 `Workspace` 配置片段示例）：
 
 ```yaml
 apiVersion: workspace.scclabs.dev/v1alpha1

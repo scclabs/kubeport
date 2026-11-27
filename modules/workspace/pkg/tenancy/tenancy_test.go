@@ -48,7 +48,7 @@ func TestNormalizeAuthorizedKeyRejectsUnsafeInputs(t *testing.T) {
 	if _, err := NormalizeAuthorizedKey(testEd25519PubKey + "\n" + testEd25519PubKey); err == nil {
 		t.Fatal("must reject multi-line keys")
 	}
-	got := KeyLines(testWorkspace(), []workspacev1alpha1.SSHKey{
+	got := KeyLines([]workspacev1alpha1.SSHKey{
 		{Spec: workspacev1alpha1.SSHKeySpec{Owner: "zhangsan", PublicKey: testEd25519PubKey + " zhangsan@laptop"}},
 		{Spec: workspacev1alpha1.SSHKeySpec{Owner: "zhangsan", PublicKey: `command="/bin/id" ` + testEd25519PubKey}},
 	})
@@ -106,6 +106,7 @@ func TestResourceQuotaOnlyEmitsConfiguredCaps(t *testing.T) {
 }
 
 func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
+	borrow4 := int32(4)
 	cq := ClusterQueue(VersionsFor("v1beta2").ClusterQueue, &ClusterQueueSpecOptions{
 		Workspace:          "acme",
 		Namespace:          "acme",
@@ -113,9 +114,9 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 		ResourcePool:       "h800",
 		WithinClusterQueue: "Never",
 		Flavors: []FlavorQuota{{
-			Name:        "h800",
-			NominalGPU:  8,
-			BorrowLimit: 4,
+			Name:           "h800",
+			NominalGPU:     8,
+			BorrowLimitPtr: &borrow4,
 		}},
 	})
 	if cq.GetName() != "acme-train" {
@@ -158,12 +159,11 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 		Namespace:    "acme",
 		QueueName:    "train",
 		ResourcePool: "h800",
-		Cohort:       wellknown.CohortName("org-a"),
-		CohortLabel:  "org-a",
+		Cohort:       "kp-cohort-org-a",
 		Flavors: []FlavorQuota{{
-			Name:        "h800",
-			NominalGPU:  8,
-			BorrowLimit: 4,
+			Name:           "h800",
+			NominalGPU:     8,
+			BorrowLimitPtr: &borrow4,
 		}},
 	})
 	if got, _, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohortName"); got != "kp-cohort-org-a" {
@@ -172,20 +172,16 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	if _, found, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohort"); found {
 		t.Fatalf("v1beta2 ClusterQueue must not emit spec.cohort")
 	}
-	if got := cohortCQ.GetLabels()[wellknown.LabelCohort]; got != "org-a" {
-		t.Fatalf("cohort label = %q, want org-a", got)
-	}
 	v1b1CQ := ClusterQueue(VersionsFor("v1beta1").ClusterQueue, &ClusterQueueSpecOptions{
 		Workspace:    "acme",
 		Namespace:    "acme",
 		QueueName:    "train",
 		ResourcePool: "h800",
-		Cohort:       wellknown.CohortName("org-a"),
-		CohortLabel:  "org-a",
+		Cohort:       "kp-cohort-org-a",
 		Flavors: []FlavorQuota{{
-			Name:        "h800",
-			NominalGPU:  8,
-			BorrowLimit: 4,
+			Name:           "h800",
+			NominalGPU:     8,
+			BorrowLimitPtr: &borrow4,
 		}},
 	})
 	if got, _, _ := unstructured.NestedString(v1b1CQ.Object, "spec", "cohort"); got != "kp-cohort-org-a" {
@@ -263,16 +259,16 @@ func TestResourceFlavorWithTaintsAndClusterQueueMultiFlavorStopPolicy(t *testing
 		t.Fatalf("unexpected toleration entry: %+v", tol0)
 	}
 
+	borrow16 := int32(16)
 	cq := ClusterQueue(v.ClusterQueue, &ClusterQueueSpecOptions{
 		Workspace:    "acme",
 		Namespace:    "acme",
 		QueueName:    "spot-overflow",
 		ResourcePool: "tidal-h800",
 		Cohort:       "kp-cohort-org",
-		CohortLabel:  "org",
 		Flavors: []FlavorQuota{
-			{Name: "tidal-h800", NominalGPU: 0, BorrowLimit: 16},
-			{Name: "elastic-h800", NominalGPU: 8, BorrowLimit: 16},
+			{Name: "tidal-h800", NominalGPU: 0, BorrowLimitPtr: &borrow16},
+			{Name: "elastic-h800", NominalGPU: 8, BorrowLimitPtr: &borrow16},
 		},
 		StopPolicy: "None",
 	})

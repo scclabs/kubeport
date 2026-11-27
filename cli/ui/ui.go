@@ -217,7 +217,7 @@ func renderTable(w io.Writer, v any) error {
 	hasName, hasWS, hasPhase := false, false, false
 	skipExtra := map[string]bool{
 		"kind": true, "apiVersion": true, "metadata": true, "spec": true, "status": true,
-		"selfURL": true, "externalLabels": true, "conditions": true, "createdAt": true, "updatedAt": true,
+		"externalLabels": true, "conditions": true, "createdAt": true, "updatedAt": true,
 		"name": true, "username": true, "id": true, "workspace": true, "namespace": true, "phase": true, "state": true,
 	}
 	for _, item := range items {

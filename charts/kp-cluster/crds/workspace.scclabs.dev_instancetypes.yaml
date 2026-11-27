@@ -37,7 +37,7 @@ spec:
         description: |-
           InstanceType is the platform-wide instance specification used by devbox,
           train, infer, rl and sandbox alike. Conversion to corev1.ResourceList lives
-          in modules/workspace/pkg/instancetype and stays a pure function.
+          in pkg/kubeutil/resources.go and stays a pure function.
         properties:
           apiVersion:
             description: |-
@@ -65,10 +65,6 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
-              cpuSetPinning:
-                description: CPUSetPinning asks the kubelet for exclusive (static)
-                  CPU allocation.
-                type: boolean
               displayName:
                 description: DisplayName is the console label, e.g. "8×H800 + 2TB
                   NVMe".

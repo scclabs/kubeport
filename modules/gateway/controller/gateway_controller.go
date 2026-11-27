@@ -47,9 +47,6 @@ const (
 	condGateway = "GatewayReady"
 )
 
-// phaseInvalid is the status of an object whose spec cannot be honored.
-const phaseInvalid = "Invalid"
-
 type sshPortKey struct {
 	gateway string
 	port    int32
@@ -147,7 +144,7 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		r.allocMu.Lock()
 		r.releaseReservationLocked(req.NamespacedName)
 		r.allocMu.Unlock()
-		route.Status.Phase = phaseInvalid
+		route.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: err.Error(), ObservedGeneration: route.Generation,
@@ -171,7 +168,7 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	clientIP, err := gatewaypack.CompileWorkspaceClientIPPolicy(wsPtr, wsPolicies.Items, route.Spec.AllowedCIDRs, route.Spec.DeniedCIDRs)
 	if err != nil {
-		route.Status.Phase = phaseInvalid
+		route.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: err.Error(), ObservedGeneration: route.Generation,
@@ -186,7 +183,7 @@ func (r *SSHRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		r.allocMu.Lock()
 		r.releaseReservationLocked(req.NamespacedName)
 		r.allocMu.Unlock()
-		route.Status.Phase = phaseInvalid
+		route.Status.Phase = wellknown.PhaseInvalid
 		route.Status.GatewayName = ""
 		kubeutil.SetCondition(&route.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "GatewayUnavailable",
@@ -371,7 +368,6 @@ type SSHGatewayReconciler struct {
 func (r *SSHGatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gatewayv1alpha1.SSHGateway{}).
-		Owns(&corev1.Pod{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
 		Watches(&gatewayv1alpha1.SSHRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForAny)).
@@ -393,8 +389,6 @@ func (r *SSHGatewayReconciler) gatewaysForAny(ctx context.Context, _ client.Obje
 	return reqs
 }
 
-const finalizerSSHGateway = "gateway.scclabs.dev/sshgateway-cleanup"
-
 // Reconcile validates the SSHGateway, enforces dedicated-gateway quota, ensures its entry Service
 // (pushing workspace ingress allowlists into LoadBalancerSourceRanges on Dedicated gateways) and
 // hot-reloaded client-IP ACL ConfigMap exist, and reports allocation status.
@@ -412,7 +406,7 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
 			return ctrl.Result{}, dErr
 		}
-		gw.Status.Phase = phaseInvalid
+		gw.Status.Phase = wellknown.PhaseInvalid
 		gw.Status.ServiceName = ""
 		gw.Status.ACLConfigMap = ""
 		gw.Status.AllocatedPorts = 0
@@ -442,7 +436,7 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
 					return ctrl.Result{}, dErr
 				}
-				gw.Status.Phase = phaseInvalid
+				gw.Status.Phase = wellknown.PhaseInvalid
 				gw.Status.ServiceName = ""
 				gw.Status.ACLConfigMap = ""
 				gw.Status.AllocatedPorts = 0
@@ -466,7 +460,7 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
 					return ctrl.Result{}, dErr
 				}
-				gw.Status.Phase = phaseInvalid
+				gw.Status.Phase = wellknown.PhaseInvalid
 				gw.Status.ServiceName = ""
 				gw.Status.ACLConfigMap = ""
 				gw.Status.AllocatedPorts = 0
@@ -485,7 +479,7 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	if kubeutil.AddFinalizer(&gw, finalizerSSHGateway) {
+	if kubeutil.AddFinalizer(&gw, wellknown.FinalizerSSHGateway) {
 		if err := r.Patch(ctx, &gw, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add sshgateway finalizer: %w", err)
 		}
@@ -691,9 +685,9 @@ func (r *SSHGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1.
 	if err := r.deleteMaterialized(ctx, gw); err != nil {
 		return err
 	}
-	if kubeutil.HasFinalizer(gw, finalizerSSHGateway) {
+	if kubeutil.HasFinalizer(gw, wellknown.FinalizerSSHGateway) {
 		base := gw.DeepCopy()
-		kubeutil.RemoveFinalizer(gw, finalizerSSHGateway)
+		kubeutil.RemoveFinalizer(gw, wellknown.FinalizerSSHGateway)
 		if err := r.Patch(ctx, gw, client.MergeFrom(base)); err != nil {
 			return fmt.Errorf("remove sshgateway finalizer: %w", err)
 		}

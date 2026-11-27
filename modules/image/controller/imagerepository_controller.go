@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -40,12 +41,8 @@ const (
 	condBuild      = "BuildSucceeded"
 )
 
-// Statuses that are not in the platform-wide phase vocabulary but are the
-// honest answer for a catalogue entry or a build.
-const (
-	phaseInvalid  = "Invalid"
-	phaseBuilding = "Building"
-)
+// phaseBuilding is the in-progress status reported by ImageBuild.
+const phaseBuilding = "Building"
 
 // ImageRegistryReconciler verifies registry connectivity.
 //
@@ -83,7 +80,7 @@ func (r *ImageRegistryReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	base := reg.DeepCopy()
 
 	if reg.Spec.Host == "" {
-		reg.Status.Phase = phaseInvalid
+		reg.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&reg.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: "spec.host is required", ObservedGeneration: reg.Generation,
@@ -182,7 +179,7 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	base := repo.DeepCopy()
 
 	if repo.Spec.Workspace != "" && wellknown.WorkspaceNamespace(repo.Spec.Workspace) != repo.Namespace {
-		repo.Status.Phase = phaseInvalid
+		repo.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&repo.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", repo.Spec.Workspace, repo.Namespace),
@@ -194,7 +191,7 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	var reg imagev1alpha1.ImageRegistry
 	regName := repo.Spec.Registry
 	if regName == "" {
-		regName = wellknown.DefaultImageRegistryName
+		regName = r.defaultRegistryName(ctx)
 	}
 	if err := r.Get(ctx, client.ObjectKey{Name: regName}, &reg); err != nil {
 		msg := "registry " + regName + " does not exist"
@@ -253,35 +250,27 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 	repo.Status.RobotAccount = username
 	repo.Status.PullSecretName = wellknown.ImagePullSecretName
-	desiredSecrets := []*corev1.Secret{
-		imagebuild.PullSecret(&repoProj, ns, reg.Spec.Host, username, password),
-		imagebuild.PullSecretFromStatus(&repoProj, ns, reg.Spec.Host, username, password),
-	}
+	pullSec := imagebuild.PullSecret(&repoProj, ns, reg.Spec.Host, username, password)
 	if password == "" {
 		// Harbor only returns the robot secret on initial creation; preserve
 		// existing pull secrets rather than clobbering them with an empty token.
-		var pullDockerCfg []byte
-		for _, sec := range desiredSecrets {
-			var cur corev1.Secret
-			if err := r.Get(ctx, client.ObjectKey{Namespace: sec.Namespace, Name: sec.Name}, &cur); err != nil {
-				if apierrors.IsNotFound(err) {
-					repo.Status.Phase = wellknown.PhaseFailed
-					kubeutil.SetCondition(&repo.Status.Conditions, &metav1.Condition{
-						Type: condCredential, Status: metav1.ConditionFalse, Reason: "SecretMissingForExistingRobot",
-						Message:            fmt.Sprintf("pull secret %s/%s is missing while Harbor robot %q already exists; rotate or delete the robot in Harbor to re-mint credentials", sec.Namespace, sec.Name, username),
-						ObservedGeneration: repo.Generation,
-					})
-					if werr := r.writeStatus(ctx, &repo, base); werr != nil {
-						return ctrl.Result{}, werr
-					}
-					return ctrl.Result{RequeueAfter: requeueRegistry}, nil
+		var cur corev1.Secret
+		if err := r.Get(ctx, client.ObjectKey{Namespace: pullSec.Namespace, Name: pullSec.Name}, &cur); err != nil {
+			if apierrors.IsNotFound(err) {
+				repo.Status.Phase = wellknown.PhaseFailed
+				kubeutil.SetCondition(&repo.Status.Conditions, &metav1.Condition{
+					Type: condCredential, Status: metav1.ConditionFalse, Reason: "SecretMissingForExistingRobot",
+					Message:            fmt.Sprintf("pull secret %s/%s is missing while Harbor robot %q already exists; rotate or delete the robot in Harbor to re-mint credentials", pullSec.Namespace, pullSec.Name, username),
+					ObservedGeneration: repo.Generation,
+				})
+				if werr := r.writeStatus(ctx, &repo, base); werr != nil {
+					return ctrl.Result{}, werr
 				}
-				return r.fail(ctx, &repo, base, condCredential, fmt.Errorf("get existing secret %s: %w", sec.Name, err))
+				return ctrl.Result{RequeueAfter: requeueRegistry}, nil
 			}
-			if sec.Name == wellknown.ImagePullSecretName {
-				pullDockerCfg = cur.Data[corev1.DockerConfigJsonKey]
-			}
+			return r.fail(ctx, &repo, base, condCredential, fmt.Errorf("get existing secret %s: %w", pullSec.Name, err))
 		}
+		pullDockerCfg := cur.Data[corev1.DockerConfigJsonKey]
 		if len(pullDockerCfg) > 0 && buildNS != "" && buildNS != ns {
 			if _, err := kubeutil.EnsureNamespace(ctx, r.Client, buildNS, ws, nil); err != nil {
 				return r.fail(ctx, &repo, base, condCredential, err)
@@ -293,10 +282,8 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			}
 		}
 	} else {
-		for _, sec := range desiredSecrets {
-			if err := r.ensureSecret(ctx, sec); err != nil {
-				return r.fail(ctx, &repo, base, condCredential, err)
-			}
+		if err := r.ensureSecret(ctx, pullSec); err != nil {
+			return r.fail(ctx, &repo, base, condCredential, err)
 		}
 		if buildNS != "" && buildNS != ns {
 			if _, err := kubeutil.EnsureNamespace(ctx, r.Client, buildNS, ws, nil); err != nil {
@@ -318,6 +305,22 @@ func (r *ImageRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 	repo.Status.Phase = wellknown.PhaseRunning
 	return ctrl.Result{RequeueAfter: requeueRegistry}, r.writeStatus(ctx, &repo, base)
+}
+
+// defaultRegistryName resolves an explicitly flagged spec.default ImageRegistry
+// in deterministic name order before falling back to wellknown.DefaultImageRegistryName.
+func (r *ImageRepositoryReconciler) defaultRegistryName(ctx context.Context) string {
+	var list imagev1alpha1.ImageRegistryList
+	if err := r.List(ctx, &list); err != nil {
+		return wellknown.DefaultImageRegistryName
+	}
+	sort.Slice(list.Items, func(i, j int) bool { return list.Items[i].Name < list.Items[j].Name })
+	for i := range list.Items {
+		if list.Items[i].Spec.Default {
+			return list.Items[i].Name
+		}
+	}
+	return wellknown.DefaultImageRegistryName
 }
 
 // adminSecret reads the registry credential, treating absence as anonymous.

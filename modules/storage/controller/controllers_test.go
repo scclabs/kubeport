@@ -221,7 +221,7 @@ func TestCloudDiskStoragePoolAndPublicDataRunningGate(t *testing.T) {
 	}
 	var gotDisk storagev1alpha1.CloudDisk
 	_ = c.Get(context.Background(), client.ObjectKeyFromObject(disk), &gotDisk)
-	if gotDisk.Status.Phase != phaseInvalid {
+	if gotDisk.Status.Phase != wellknown.PhaseInvalid {
 		t.Fatalf("CloudDisk phase = %q, want Invalid for disallowed storagePool", gotDisk.Status.Phase)
 	}
 

@@ -61,16 +61,6 @@ spec:
                 description: Category groups the entry in the catalogue, e.g. "PyTorch"
                   or "vLLM".
                 type: string
-              defaultCommand:
-                items:
-                  type: string
-                type: array
-              defaultEntrypoint:
-                description: DefaultEntrypoint / DefaultCommand are applied when a
-                  workload omits them.
-                items:
-                  type: string
-                type: array
               description:
                 description: Description is the markdown summary shown in the catalogue.
                 type: string
@@ -81,18 +71,6 @@ spec:
                 description: Image is the fully qualified reference, digest-pinned
                   when possible.
                 type: string
-              recommendedInstanceTypes:
-                description: RecommendedInstanceTypes helps the console preselect
-                  a flavor.
-                items:
-                  type: string
-                type: array
-              registries:
-                description: Registry points at the ImageRegistry objects that mirror
-                  this image.
-                items:
-                  type: string
-                type: array
               scopes:
                 description: |-
                   Scopes lists the workloads allowed to use it: devbox | train |
@@ -104,10 +82,6 @@ spec:
                 description: Warmup keeps a node-local cache so first-start latency
                   stays flat.
                 properties:
-                  cron:
-                    description: Cron re-syncs the cache on a schedule expressed in
-                      standard 5-field cron.
-                    type: string
                   enabled:
                     default: false
                     description: Enabled turns node pre-warming on.
@@ -192,10 +166,6 @@ spec:
                 type: integer
               phase:
                 type: string
-              sizeBytes:
-                description: SizeBytes is the compressed image size.
-                format: int64
-                type: integer
               totalNodes:
                 format: int32
                 type: integer

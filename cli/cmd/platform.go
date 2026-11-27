@@ -52,25 +52,25 @@ func NewGatewayCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		nouns("ssh-gateway", "sshgateways", "SSH gateways (Shared/Dedicated)",
-			simpleList(a, "sshgateways", "", "List SSH gateways"),
+			simpleList(a, "sshgateways", "List SSH gateways"),
 			newWorkloadAction(a, "sshgateways", "get")),
 		nouns("http-gateway", "httpgateways", "HTTP gateways (Shared/Dedicated)",
-			simpleList(a, "httpgateways", "", "List HTTP gateways"),
+			simpleList(a, "httpgateways", "List HTTP gateways"),
 			newWorkloadAction(a, "httpgateways", "get")),
 		nouns("ssh-route", "sshroutes", "SSH routes to DevBoxes",
-			simpleList(a, "sshroutes", "", "List SSH routes"),
+			simpleList(a, "sshroutes", "List SSH routes"),
 			newWorkloadAction(a, "sshroutes", "get"),
 			newWorkloadAction(a, "sshroutes", "enable"),
 			newWorkloadAction(a, "sshroutes", "disable"),
 			newKindDeleteCommand(a, "sshroutes", "Delete an SSH route")),
 		nouns("route", "gatewayroutes", "HTTP GatewayRoutes",
-			simpleList(a, "gatewayroutes", "", "List HTTP gateway routes"),
+			simpleList(a, "gatewayroutes", "List HTTP gateway routes"),
 			newWorkloadAction(a, "gatewayroutes", "get"),
 			newWorkloadAction(a, "gatewayroutes", "enable"),
 			newWorkloadAction(a, "gatewayroutes", "disable"),
 			newKindDeleteCommand(a, "gatewayroutes", "Delete an HTTP gateway route")),
 		nouns("policy", "networkaccesspolicies", "workspace NetworkAccessPolicies",
-			simpleList(a, "networkaccesspolicies", "", "List network access policies"),
+			simpleList(a, "networkaccesspolicies", "List network access policies"),
 			newWorkloadAction(a, "networkaccesspolicies", "get"),
 			newWorkloadAction(a, "networkaccesspolicies", "enable"),
 			newWorkloadAction(a, "networkaccesspolicies", "disable"),
@@ -88,7 +88,7 @@ func NewMeteringCommand(a *ui.Attributes) *cobra.Command {
 	var from, to string
 	summary := &cobra.Command{
 		Use:   "summary",
-		Short: "Summarize usage totals and reference cost estimates for the workspace",
+		Short: "Summarize physical usage totals for the workspace",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)

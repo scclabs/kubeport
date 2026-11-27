@@ -117,12 +117,9 @@ func newManifestSubmit(a *ui.Attributes, command, kind, short string) *cobra.Com
 }
 
 // NewApplyCommand builds `kpctl apply`.
-//
-// The cluster comes from the global --cluster (resolved by apiclient.Client), not
-// from a private flag: two spellings for the same thing meant `kpctl apply
-// --cluster bj` silently applied to the active cluster instead.
 func NewApplyCommand(a *ui.Attributes) *cobra.Command {
 	var file string
+	var dryRun bool
 	c := &cobra.Command{
 		Use:   "apply [-f FILE]",
 		Short: "Declaratively apply kubeport resources",
@@ -137,15 +134,20 @@ func NewApplyCommand(a *ui.Attributes) *cobra.Command {
 				return readErr
 			}
 			var out any
-			// Idempotency-Key is sent via X-Kubeport-Idempotency-Key by apiclient.Client.
+			// Idempotency-Key is sent by apiclient.Client when configured.
 			body := map[string]any{"manifest": string(raw)}
-			if err := cl.Post(cmd.Context(), "/v1/apply", body, &out); err != nil {
+			path := "/v1/apply"
+			if dryRun {
+				path += "?dryRun=true"
+			}
+			if err := cl.Post(cmd.Context(), path, body, &out); err != nil {
 				return err
 			}
 			return emit(a, out)
 		}),
 	}
 	c.Flags().StringVarP(&file, "file", "f", "-", "manifest path (- for stdin)")
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "validate and server-side dry-run without persisting changes")
 	return c
 }
 

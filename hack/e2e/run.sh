@@ -149,10 +149,8 @@ mkdir -p .e2e/bin
 CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" go build -trimpath \
   -o .e2e/bin/kp-all-in-one ./cmd/kp-all-in-one
 
-# Hand-rolled image instead of the repo Dockerfile: that one also runs a bun
-# build of the console, which only kp-apiserver embeds. The runnable artifact for
-# this binary is the static executable on the same distroless base the release
-# images use.
+# Hand-rolled image for the static binary on the same distroless base the
+# release images use, avoiding copying the full Go source tree into Docker.
 phase "packaging image ${IMAGE_REPO}:${IMAGE_TAG}"
 TMPCTX="$(mktemp -d)"
 cp .e2e/bin/kp-all-in-one "$TMPCTX/kp-all-in-one"
@@ -513,7 +511,7 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kp_sandbox_claim","arguments":{"pool":"kp-agent","ttlSeconds":300,"name":"agent-claim"}}}' \
   "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kp_rl_submit\",\"arguments\":{\"spec\":{\"framework\":\"verl\",\"algorithm\":\"grpo\",\"rollout\":{\"image\":\"${FIXTURE_IMAGE}\",\"resourcePool\":\"e2e\",\"instanceType\":\"e2e-small\",\"replicas\":1},\"trainer\":{\"image\":\"${FIXTURE_IMAGE}\",\"resourcePool\":\"e2e\",\"instanceType\":\"e2e-small\",\"nodes\":1}}}}}" \
   | .e2e/bin/kpctl --server "http://127.0.0.1:${APISERVER_PORT}" --api-key "$AGENT_KEY" \
-      --cluster e2e --workspace e2e --no-color \
+      --workspace e2e --no-color \
       mcp serve >.e2e/mcp.out 2>.e2e/mcp.err \
   || { cat .e2e/mcp.err; die "kpctl mcp serve exited non-zero"; }
 

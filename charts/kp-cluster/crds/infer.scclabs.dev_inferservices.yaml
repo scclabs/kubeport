@@ -645,8 +645,10 @@ spec:
                     minimum: 0
                     type: integer
                   canaryTrafficPercent:
-                    description: CanaryTrafficPercent routes a share of traffic to
-                      the canary step.
+                    description: |-
+                      CanaryTrafficPercent records the declarative canary traffic weight exposed
+                      in status (traffic splitting on a shared Service stays equal by pod count
+                      unless an L7 HTTPRoute / GatewayRoute splits weights).
                     format: int32
                     maximum: 100
                     minimum: 0
@@ -702,11 +704,6 @@ spec:
                 default: /health
                 description: ServePath is the default HTTP health/ready path.
                 type: string
-              sshPublicKeys:
-                description: SSHPublicKeys injects debugging access into the leader.
-                items:
-                  type: string
-                type: array
               volumes:
                 description: Volumes mounts model versions, shared volumes or object
                   stores.
@@ -724,7 +721,10 @@ spec:
                       - objectMount
                       type: string
                     mountPath:
-                      description: MountPath overrides the conventional mount path.
+                      description: |-
+                        MountPath overrides the conventional mount path. For kind=objectMount,
+                        KP_OBJECT_MOUNT_<NAME> always exposes the mounted staging path, while
+                        creating the mountPath symlink inside the container requires spec.command.
                       type: string
                     name:
                       description: Name is the referenced object.

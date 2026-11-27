@@ -147,10 +147,6 @@ type ModelVersionSpec struct {
 	// SizeGiB is the weight size.
 	// +optional
 	SizeGiB int32 `json:"sizeGiB,omitempty"`
-	// Format is safetensors | gguf | onnx | huggingface.
-	// +kubebuilder:validation:Enum=safetensors;gguf;onnx;huggingface
-	// +optional
-	Format string `json:"format,omitempty"`
 	// PullPolicy is Always | IfNotPresent.
 	// +kubebuilder:validation:Enum=Always;IfNotPresent
 	// +kubebuilder:default=IfNotPresent
@@ -162,10 +158,6 @@ type ModelVersionSpec struct {
 type ModelVersionStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
-	// +optional
-	ResolvedRevision string `json:"resolvedRevision,omitempty"`
-	// +optional
-	SizeBytes int64 `json:"sizeBytes,omitempty"`
 	// +optional
 	MaterializedPath string `json:"materializedPath,omitempty"`
 	// +listType=map
@@ -248,7 +240,6 @@ type DatasetList struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=dsv,categories=kubeport
 // +kubebuilder:printcolumn:name="Dataset",type=string,JSONPath=`.spec.dataset`
-// +kubebuilder:printcolumn:name="Samples",type=integer,JSONPath=`.status.samples`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 type DatasetVersion struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -278,26 +269,15 @@ type DatasetVersionSpec struct {
 	// SharedVolume places the content on this SharedVolume.
 	// +optional
 	SharedVolume string `json:"sharedVolume,omitempty"`
-	// Format is parquet | jsonl | webdataset | arrow.
-	// +kubebuilder:validation:Enum=parquet;jsonl;webdataset;arrow
-	// +optional
-	Format string `json:"format,omitempty"`
 	// SizeGiB is the snapshot size.
 	// +optional
 	SizeGiB int32 `json:"sizeGiB,omitempty"`
-	// Checksum is the sha256 of the manifest, enabling dedup across regions.
-	// +optional
-	Checksum string `json:"checksum,omitempty"`
 }
 
 // DatasetVersionStatus reports materialization.
 type DatasetVersionStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
-	// +optional
-	Samples int64 `json:"samples,omitempty"`
-	// +optional
-	SizeBytes int64 `json:"sizeBytes,omitempty"`
 	// +optional
 	MaterializedPath string `json:"materializedPath,omitempty"`
 	// +listType=map

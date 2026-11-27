@@ -143,9 +143,6 @@ func TestCohortProjectionAndWorkspaceQueues(t *testing.T) {
 		if err := c.Get(t.Context(), client.ObjectKey{Name: nsName}, &nsObj); err != nil {
 			t.Fatalf("expected namespace %s: %v", nsName, err)
 		}
-		if nsObj.Labels[wellknown.LabelCohort] != wellknown.DefaultComputeCohort {
-			t.Fatalf("namespace %s cohort label = %q, want %s", nsName, nsObj.Labels[wellknown.LabelCohort], wellknown.DefaultComputeCohort)
-		}
 	}
 
 	var cqOD, cqSpot, cqEval unstructured.Unstructured

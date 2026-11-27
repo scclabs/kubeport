@@ -441,16 +441,15 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
 
     const adminCaps = getRoleCapabilities({ platformAdmin: true });
     const userCaps = getRoleCapabilities({ platformAdmin: false, workspaces: ["team-a"] });
-    const roles = { "team-a": "admin" };
     expect(isResourceTabVisible("httpgateways", adminCaps)).toBe(true);
     expect(isResourceTabVisible("httpgateways", userCaps)).toBe(true);
     expect(isResourceTabVisible("sshgateways", userCaps)).toBe(true);
     expect(isResourceTabVisible("gatewayroutes", userCaps)).toBe(true);
     expect(isResourceTabVisible("resourcepools", userCaps)).toBe(true);
     expect(isResourceTabVisible("resourcepools", adminCaps)).toBe(true);
-    expect(canMutateResource(RESOURCES.find((r) => r.id === "resourcepools")!, userCaps, "team-a", roles)).toBe(false);
-    expect(canMutateResource(RESOURCES.find((r) => r.id === "httpgateways")!, userCaps, "team-a", roles)).toBe(false);
-    expect(canMutateResource(RESOURCES.find((r) => r.id === "sshgateways")!, userCaps, "team-a", roles)).toBe(false);
+    expect(canMutateResource(RESOURCES.find((r) => r.id === "resourcepools")!, userCaps, "team-a")).toBe(false);
+    expect(canMutateResource(RESOURCES.find((r) => r.id === "httpgateways")!, userCaps, "team-a")).toBe(false);
+    expect(canMutateResource(RESOURCES.find((r) => r.id === "sshgateways")!, userCaps, "team-a")).toBe(false);
   });
 
   it("builds HTTPGateway and SSHGateway Shared vs Dedicated payloads with showWhen & numeric bounds", () => {
@@ -536,30 +535,25 @@ describe("network category, SSH gateway placement, and NetworkAccessPolicy RBAC"
     });
   });
 
-  it("enforces fine-grained RBAC across viewer, member, workspace admin, and platform admin", () => {
+  it("enforces two-tier RBAC across workspace user and platform admin", () => {
     const netDef = RESOURCES.find((r) => r.id === "networkaccesspolicies")!;
     const devboxDef = RESOURCES.find((r) => r.id === "devboxes")!;
     const usageDef = RESOURCES.find((r) => r.id === "usagerecords")!;
     const poolDef = RESOURCES.find((r) => r.id === "resourcepools")!;
     const adminCaps = getRoleCapabilities({ platformAdmin: true });
     const userCaps = getRoleCapabilities({ platformAdmin: false, workspaces: ["team-a", "team-b"] });
-    const roles = { "team-a": "admin", "team-b": "member", "team-c": "owner", "team-d": "viewer" };
 
     expect(canMutateResource(netDef, adminCaps)).toBe(true);
-    expect(canMutateResource(netDef, userCaps, "team-a", roles)).toBe(true);
-    expect(canMutateResource(netDef, userCaps, "team-c", roles)).toBe(true);
-    expect(canMutateResource(netDef, userCaps, "team-b", roles)).toBe(false);
-    expect(canMutateResource(netDef, userCaps, "team-d", roles)).toBe(false);
-    expect(canMutateResource(netDef, userCaps, "", roles)).toBe(false);
+    expect(canMutateResource(netDef, userCaps, "team-a")).toBe(true);
+    expect(canMutateResource(netDef, userCaps, "")).toBe(false);
 
-    expect(canMutateResource(devboxDef, userCaps, "team-b", roles)).toBe(true);
-    expect(canMutateResource(devboxDef, userCaps, "team-d", roles)).toBe(false);
-    expect(canMutateResource(devboxDef, userCaps, "", roles)).toBe(false);
+    expect(canMutateResource(devboxDef, userCaps, "team-b")).toBe(true);
+    expect(canMutateResource(devboxDef, userCaps, "")).toBe(false);
 
-    expect(canMutateResource(usageDef, adminCaps, "team-a", roles)).toBe(true);
-    expect(canMutateResource(usageDef, userCaps, "team-a", roles)).toBe(false);
+    expect(canMutateResource(usageDef, adminCaps, "team-a")).toBe(true);
+    expect(canMutateResource(usageDef, userCaps, "team-a")).toBe(false);
     expect(canMutateResource(poolDef, adminCaps)).toBe(true);
-    expect(canMutateResource(poolDef, userCaps, "team-a", roles)).toBe(false);
+    expect(canMutateResource(poolDef, userCaps, "team-a")).toBe(false);
   });
 
   it("strips server-managed status and metadata fields for SSA writes", () => {

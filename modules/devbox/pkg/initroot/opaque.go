@@ -96,16 +96,3 @@ func WriteOpaqueIndex(root string, reader XattrReader) ([]string, error) {
 	}
 	return dirs, nil
 }
-
-// ReadOpaqueIndex loads the snapshot written by kp-devbox-init.
-func ReadOpaqueIndex(root string) ([]string, error) {
-	var dirs []string
-	err := readJSON(filepath.Join(root, MetaDir, OpaqueIndexFile), &dirs)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return dirs, nil
-}

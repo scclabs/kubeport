@@ -448,7 +448,7 @@ func newWorkspaceOverview(a *ui.Attributes) *cobra.Command {
 	return newWorkspaceSubresourceCmd(
 		a,
 		"overview [WORKSPACE]",
-		"Show a tenant's quota, running workloads and live free capacity",
+		"Show a workspace's namespace and per-kind object counts",
 		"/overview",
 	)
 }
@@ -563,8 +563,11 @@ func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 				rows := make([]map[string]any, 0, len(items))
 				for _, raw := range items {
 					wm, _ := raw.(map[string]any)
-					metaMap, _ := wm["metadata"].(map[string]any)
-					name, _ := metaMap["name"].(string)
+					name, _ := wm["name"].(string)
+					if name == "" {
+						metaMap, _ := wm["metadata"].(map[string]any)
+						name, _ = metaMap["name"].(string)
+					}
 					statusMap, _ := wm["status"].(map[string]any)
 					rows = append(rows, map[string]any{
 						"workspace": name,
@@ -596,7 +599,7 @@ func newPoolList(a *ui.Attributes, which string) *cobra.Command {
 func newInstanceTypeList(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
 		Use:   "instancetypes",
-		Short: "List instance types with startable counts",
+		Short: "List cluster instance types (flavors)",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)

@@ -13,12 +13,10 @@
 // limitations under the License.
 
 // Package order implements validation, pricing quotes, renewal, and prorated
-// refund arithmetic for multi-cluster dedicated/shared ResourcePoolOrders.
+// refund arithmetic for multi-cluster guaranteed GPU quota reservations.
 package order
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -26,17 +24,12 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/resource"
-
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/wallet"
 )
 
 const (
 	HoursPerDay int64 = 24
-
-	ModeDedicated    = "Dedicated"
-	ModeSharedDevBox = "SharedDevBox"
 
 	PayerWorkspace = "workspace"
 	PayerMember    = "member"
@@ -70,14 +63,12 @@ type Quote struct {
 	WalletBalance string `json:"walletBalance,omitempty"`
 }
 
-// Record persists one commercial ResourcePoolOrder in kubeport-cloud.
+// Record persists one commercial GPU quota reservation order in kubeport-cloud.
 type Record struct {
 	ID              string     `json:"id"`
 	Workspace       string     `json:"workspace"`
 	Cluster         string     `json:"cluster"`
-	PoolName        string     `json:"poolName"`
 	DisplayName     string     `json:"displayName,omitempty"`
-	Mode            string     `json:"mode"`
 	InstanceType    string     `json:"instanceType"`
 	NodeCount       int32      `json:"nodeCount"`
 	DurationDays    int32      `json:"durationDays"`
@@ -90,7 +81,6 @@ type Record struct {
 	ChargedAmount   string     `json:"chargedAmount"`
 	RefundedAmount  string     `json:"refundedAmount,omitempty"`
 	Phase           string     `json:"phase"`
-	AllocatedNodes  []string   `json:"allocatedNodes,omitempty"`
 	Reason          string     `json:"reason,omitempty"`
 	StartsAt        *time.Time `json:"startsAt,omitempty"`
 	ExpiresAt       *time.Time `json:"expiresAt,omitempty"`
@@ -99,16 +89,13 @@ type Record struct {
 	UpdatedAt       time.Time  `json:"updatedAt"`
 }
 
-// ValidateRequest enforces commercial bounds and pool mode values.
-func ValidateRequest(nodeCount, durationDays int32, mode string) error {
+// ValidateRequest enforces commercial bounds on reservation requests.
+func ValidateRequest(nodeCount, durationDays int32) error {
 	if nodeCount < 1 || nodeCount > 64 {
 		return fmt.Errorf("%w: nodeCount must be between 1 and 64, got %d", ErrInvalidRequest, nodeCount)
 	}
 	if durationDays < 1 || durationDays > 365 {
 		return fmt.Errorf("%w: durationDays must be between 1 and 365, got %d", ErrInvalidRequest, durationDays)
-	}
-	if mode != "" && mode != ModeDedicated && mode != ModeSharedDevBox {
-		return fmt.Errorf("%w: mode must be %q or %q, got %q", ErrInvalidRequest, ModeDedicated, ModeSharedDevBox, mode)
 	}
 	return nil
 }
@@ -116,7 +103,7 @@ func ValidateRequest(nodeCount, durationDays int32, mode string) error {
 // QuoteFor computes total price for nodeCount whole nodes of flavor it over durationDays.
 func QuoteFor(it *workspacev1alpha1.InstanceType, metric, unitPrice, currency string, nodeCount, durationDays int32) (Quote, error) {
 	var q Quote
-	if err := ValidateRequest(nodeCount, durationDays, ""); err != nil {
+	if err := ValidateRequest(nodeCount, durationDays); err != nil {
 		return q, err
 	}
 	if it == nil {
@@ -142,13 +129,6 @@ func QuoteFor(it *workspacev1alpha1.InstanceType, metric, unitPrice, currency st
 			return q, fmt.Errorf("%w: metric gpu-hour needs spec.gpu > 0", ErrInvalidRequest)
 		}
 		units = int64(*it.Spec.GPU)
-	case "cpu-hour", "cpu-core-hour":
-		units = int64(it.Spec.CPU)
-	case "memory-gib-hour":
-		units, err = MemoryGiB(it.Spec.Memory)
-		if err != nil {
-			return q, fmt.Errorf("instance type %s memory: %w", it.Name, err)
-		}
 	case "":
 		return q, fmt.Errorf("%w: metric is empty", ErrMissingPrice)
 	default:
@@ -234,133 +214,4 @@ func RemainingWholeHours(startsAt, expiresAt *time.Time, totalHours int64, now t
 		return totalHours
 	}
 	return hours
-}
-
-// MemoryGiB parses a Kubernetes quantity string into whole GiB rounded up.
-func MemoryGiB(spec string) (int64, error) {
-	spec = strings.TrimSpace(spec)
-	if spec == "" {
-		return 0, fmt.Errorf("%w: memory is empty", ErrInvalidRequest)
-	}
-	q, err := resource.ParseQuantity(spec)
-	if err != nil {
-		return 0, fmt.Errorf("parse memory %q: %w", spec, err)
-	}
-	if q.Sign() <= 0 {
-		return 0, fmt.Errorf("%w: memory %q must be positive", ErrInvalidRequest, spec)
-	}
-	const gi = int64(1024 * 1024 * 1024)
-	bytes := q.Value()
-	return (bytes + gi - 1) / gi, nil
-}
-
-// OrderPoolName returns a deterministic DNS-label-safe ResourcePool name (<= 63 chars).
-func OrderPoolName(orderID string) string {
-	slug := wallet.Slug(orderID)
-	if slug == "" {
-		slug = "order"
-	}
-	name := "kp-" + slug
-	if len(name) <= 63 {
-		return name
-	}
-	sum := sha256.Sum256([]byte(orderID))
-	suffix := hex.EncodeToString(sum[:4])
-	cut := 63 - len(suffix) - 1
-	if cut < 1 {
-		cut = 1
-	}
-	return strings.Trim(name[:cut], "-") + "-" + suffix
-}
-
-// LogicalQuotaQuote is the price breakdown for a guaranteed GPU commitment in the Kueue cohort.
-type LogicalQuotaQuote struct {
-	Currency       string `json:"currency"`
-	GPUModel       string `json:"gpuModel"`
-	RDMA           bool   `json:"rdma,omitempty"`
-	GuaranteedGPUs int32  `json:"guaranteedGPUs"`
-	UnitPrice      string `json:"unitPrice"`
-	HoursPerDay    int32  `json:"hoursPerDay"`
-	DurationDays   int32  `json:"durationDays"`
-	TotalHours     int64  `json:"totalHours"`
-	TotalPrice     string `json:"totalPrice"`
-}
-
-// QuoteLogicalQuota prices a guaranteed GPU reservation in the logical cohort
-// pool: unitPrice (per GPU-hour) * guaranteedGPUs * 24h * durationDays.
-func QuoteLogicalQuota(gpuModel string, rdma bool, guaranteedGPUs, durationDays int32, unitPrice, currency string) (LogicalQuotaQuote, error) {
-	var out LogicalQuotaQuote
-	model := strings.TrimSpace(gpuModel)
-	if model == "" {
-		return out, fmt.Errorf("%w: gpuModel is required", ErrInvalidRequest)
-	}
-	if guaranteedGPUs < 1 {
-		return out, fmt.Errorf("%w: guaranteedGPUs must be >= 1, got %d", ErrInvalidRequest, guaranteedGPUs)
-	}
-	if durationDays < 1 || durationDays > 365 {
-		return out, fmt.Errorf("%w: durationDays must be between 1 and 365, got %d", ErrInvalidRequest, durationDays)
-	}
-	price := strings.TrimSpace(unitPrice)
-	if price == "" {
-		return out, fmt.Errorf("%w: %s", ErrMissingPrice, model)
-	}
-	unit, err := wallet.Parse(price)
-	if err != nil {
-		return out, fmt.Errorf("unit price %q: %w", price, err)
-	}
-	if unit.Sign() <= 0 {
-		return out, fmt.Errorf("%w: unit price %s must be positive", ErrMissingPrice, price)
-	}
-	cur := strings.ToUpper(strings.TrimSpace(currency))
-	if cur == "" {
-		cur = "CNY"
-	}
-
-	total := new(big.Rat).Set(unit)
-	total.Mul(total, new(big.Rat).SetInt64(int64(guaranteedGPUs)))
-	total.Mul(total, new(big.Rat).SetInt64(HoursPerDay))
-	total.Mul(total, new(big.Rat).SetInt64(int64(durationDays)))
-
-	return LogicalQuotaQuote{
-		Currency:       cur,
-		GPUModel:       model,
-		RDMA:           rdma,
-		GuaranteedGPUs: guaranteedGPUs,
-		UnitPrice:      price,
-		HoursPerDay:    int32(HoursPerDay),
-		DurationDays:   durationDays,
-		TotalHours:     HoursPerDay * int64(durationDays),
-		TotalPrice:     wallet.Format(total),
-	}, nil
-}
-
-// ComputeOverageGPUHours calculates pay-as-you-go elastic overage above a
-// workspace's prepaid logical guarantee over windowHours:
-//
-//	overage = max(0, usedGPUHours - guaranteedGPUs * windowHours)
-func ComputeOverageGPUHours(usedGPUHours string, guaranteedGPUs int32, windowHours string) (string, error) {
-	if guaranteedGPUs < 0 {
-		return "", fmt.Errorf("%w: guaranteedGPUs must be >= 0, got %d", ErrInvalidRequest, guaranteedGPUs)
-	}
-	used, ok := new(big.Rat).SetString(strings.TrimSpace(usedGPUHours))
-	if !ok || used.Sign() < 0 {
-		return "", fmt.Errorf("%w: invalid usedGPUHours %q", ErrInvalidRequest, usedGPUHours)
-	}
-	win, ok := new(big.Rat).SetString(strings.TrimSpace(windowHours))
-	if !ok || win.Sign() < 0 {
-		return "", fmt.Errorf("%w: invalid windowHours %q", ErrInvalidRequest, windowHours)
-	}
-	included := new(big.Rat).Mul(new(big.Rat).SetInt64(int64(guaranteedGPUs)), win)
-	over := new(big.Rat).Sub(used, included)
-	if over.Sign() <= 0 {
-		return "0", nil
-	}
-	out := over.FloatString(4)
-	for len(out) > 1 && out[len(out)-1] == '0' {
-		out = out[:len(out)-1]
-	}
-	if out[len(out)-1] == '.' {
-		out = out[:len(out)-1]
-	}
-	return out, nil
 }

@@ -473,9 +473,6 @@ func TestWorkspaceQueuesAndPoolHotSpareIntegration(t *testing.T) {
 		if err := env.Client.Get(ctx, types.NamespacedName{Name: "cohort-ws"}, &nsObj); err != nil {
 			return err
 		}
-		if nsObj.Labels[wellknown.LabelCohort] != wellknown.DefaultComputeCohort {
-			return &statusError{msg: fmt.Sprintf("workspace namespace missing cohort label: %v", nsObj.Labels)}
-		}
 		return nil
 	})
 }

@@ -78,7 +78,6 @@ export function canMutateResource(
   def: ResourceDef,
   caps: RoleCapabilities,
   workspace?: string,
-  workspaceRoles?: Record<string, string>,
 ): boolean {
   if (def.id === "workspaces") {
     return caps.canManageWorkspaces;
@@ -92,17 +91,7 @@ export function canMutateResource(
   if (caps.isPlatformAdmin) {
     return true;
   }
-  if (!workspace) {
-    return false;
-  }
-  const wsRole = workspaceRoles?.[workspace]?.toLowerCase();
-  if (wsRole === "viewer") {
-    return false;
-  }
-  if (def.id === "networkaccesspolicies") {
-    return wsRole === "owner" || wsRole === "admin";
-  }
-  return true;
+  return Boolean(workspace);
 }
 
 /**

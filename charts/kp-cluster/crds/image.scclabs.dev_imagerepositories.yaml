@@ -58,9 +58,6 @@ spec:
                 description: Project is the Harbor project name; defaults to the workspace
                   name.
                 type: string
-              public:
-                description: Public makes the project anonymously readable.
-                type: boolean
               quotaGiB:
                 description: QuotaGiB caps storage usage (0 means the registry default).
                 format: int32
@@ -69,12 +66,6 @@ spec:
               registry:
                 description: Registry is the ImageRegistry object name.
                 type: string
-              retentionDays:
-                description: RetentionDays purges tags older than this many days (0
-                  keeps everything).
-                format: int32
-                minimum: 0
-                type: integer
               workspace:
                 description: Workspace is the owning tenant.
                 type: string

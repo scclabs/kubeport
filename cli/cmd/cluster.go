@@ -29,7 +29,7 @@ import (
 func NewClusterCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:     "cluster",
-		Aliases: []string{"clusters", "cl"},
+		Aliases: []string{"cl"},
 		Short:   "Inspect the compute cluster and startable capacity",
 	}
 	c.AddCommand(newClusterList(a), newClusterStatus(a), newClusterCapacity(a))
@@ -58,7 +58,7 @@ func newClusterList(a *ui.Attributes) *cobra.Command {
 func newClusterStatus(a *ui.Attributes) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show the cluster's connection health, inventory and free capacity",
+		Short: "Show the local cluster's health, Kubernetes version, and pod counts",
 		Args:  noArgs,
 		RunE: newRunE(a, func(cmd *cobra.Command) error {
 			cl, err := apiclient.NewClient(a)

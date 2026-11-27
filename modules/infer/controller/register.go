@@ -34,12 +34,3 @@ func Register(mgr ctrl.Manager) error {
 	}
 	return nil
 }
-
-// KindList describes the module for kpctl schema and the console.
-func KindList() []string {
-	out := make([]string, 0, len(Kinds))
-	for _, k := range Kinds {
-		out = append(out, fmt.Sprintf("infer.scclabs.dev/v1alpha1/%s", k))
-	}
-	return out
-}

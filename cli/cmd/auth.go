@@ -34,21 +34,16 @@ func NewAuthCommand(a *ui.Attributes) *cobra.Command {
 }
 
 func newAuthLogin(a *ui.Attributes) *cobra.Command {
-	var server, key, user, password string
+	var server, key string
 	c := &cobra.Command{
 		Use:   "login",
-		Short: "Store the API server endpoint and a credential",
-		Long: `Store the API server endpoint and a credential.
+		Short: "Store the API server endpoint and API key",
+		Long: `Store the API server endpoint and bearer credential into ~/.kubeport/config.yaml.
 
-Two credentials work:
-
-  --api-key kp_sk_...        a long-lived machine key, written to the config file
-  --user NAME --password ... a person's login; kp-apiserver returns
-                             a short-lived session token, still stored in the config
-
-The second is what a human uses; the first is what CI uses.`,
+Example:
+  kpctl auth login --server https://api.example.com --api-key kp_sk_...`,
 		Args: noArgs,
-		RunE: newRunE(a, func(c *cobra.Command) error {
+		RunE: newRunE(a, func(_ *cobra.Command) error {
 			if server == "" {
 				server = a.ServerURL
 			}
@@ -58,10 +53,7 @@ The second is what a human uses; the first is what CI uses.`,
 			if server == "" {
 				server = os.Getenv("KP_API_URL")
 			}
-			if password == "" {
-				password = os.Getenv("KP_PASSWORD")
-			}
-			if key == "" && user == "" && password == "" {
+			if key == "" {
 				key = a.APIKey
 				if key == "" {
 					key = os.Getenv(ui.EnvAPIKey)
@@ -74,27 +66,12 @@ The second is what a human uses; the first is what CI uses.`,
 					Hint:    "run `kpctl auth login --server https://api.example --api-key kp_sk_...`",
 				}
 			}
-			token := key
-			var expires any
-			switch {
-			case key != "" && (user != "" || password != ""):
-				return &ui.Error{
-					Code:    "CONFLICTING_CREDENTIALS",
-					Message: "--api-key and --user are mutually exclusive",
-					Hint:    "pass one: an API key for automation, or user+password for a person",
-				}
-			case key == "" && (user == "" || password == ""):
+			if key == "" {
 				return &ui.Error{
 					Code:    "MISSING_CREDENTIALS",
-					Message: "either --api-key, or both --user and --password, are required",
-					Hint:    "pass --user and --password, or an API key starting with kp_sk_",
+					Message: "--api-key (or " + ui.EnvAPIKey + ") is required",
+					Hint:    "pass an API key starting with kp_sk_ or a bearer JWT via --api-key",
 				}
-			case key == "":
-				sess, err := apiclient.Login(c.Context(), server, user, password)
-				if err != nil {
-					return err
-				}
-				token, expires = sess.Token, sess.ExpiresAt
 			}
 
 			cfg, err := ui.LoadConfig()
@@ -114,12 +91,12 @@ The second is what a human uses; the first is what CI uses.`,
 					entry = &ui.Context{}
 					cfg.Contexts[targetCtx] = entry
 				}
-				entry.ServerURL, entry.APIKey = server, token
+				entry.ServerURL, entry.APIKey = server, key
 				if cfg.CurrentContext == "" || a.RequestedContext() != "" {
 					cfg.CurrentContext = targetCtx
 				}
 			} else {
-				cfg.ServerURL, cfg.APIKey = server, token
+				cfg.ServerURL, cfg.APIKey = server, key
 			}
 			if err := ui.SaveConfig(cfg); err != nil {
 				return &ui.Error{Code: "CONFIG_WRITE_FAILED", Message: err.Error()}
@@ -128,19 +105,11 @@ The second is what a human uses; the first is what CI uses.`,
 			if targetCtx != "" {
 				out["context"] = targetCtx
 			}
-			if expires != nil {
-				out["expiresAt"] = expires
-			}
-			if user != "" {
-				out["principal"] = user
-			}
 			return emit(a, out)
 		}),
 	}
 	c.Flags().StringVar(&server, "server", "", "kp-apiserver base URL")
-	c.Flags().StringVar(&key, "api-key", "", "API key (kp_sk_...)")
-	c.Flags().StringVar(&user, "user", "", "account username")
-	c.Flags().StringVar(&password, "password", "", "account password (prefer KP_PASSWORD in a shell history)")
+	c.Flags().StringVar(&key, "api-key", "", "API key (kp_sk_...) or bearer JWT")
 	return c
 }
 
@@ -149,7 +118,7 @@ func newAuthLogout(a *ui.Attributes) *cobra.Command {
 		Use:   "logout",
 		Short: "Remove the stored API key",
 		Args:  noArgs,
-		RunE: newRunE(a, func(c *cobra.Command) error {
+		RunE: newRunE(a, func(_ *cobra.Command) error {
 			cfg, err := ui.LoadConfig()
 			if err != nil {
 				return err
@@ -158,19 +127,9 @@ func newAuthLogout(a *ui.Attributes) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// End the server-side session too, so a copied config is dead even
-			// before it is cleared locally. A key cannot be revoked this way;
-			// an operator rotates it in the key file.
 			if entry != nil {
-				if ep := entry.Endpoint(); ep != "" && entry.APIKey != "" {
-					_ = apiclient.Logout(c.Context(), ep, entry.APIKey)
-				}
 				entry.APIKey = ""
 			} else {
-				ep := cfg.ServerURL
-				if ep != "" && cfg.APIKey != "" {
-					_ = apiclient.Logout(c.Context(), ep, cfg.APIKey)
-				}
 				cfg.APIKey = ""
 			}
 			if err := ui.SaveConfig(cfg); err != nil {
@@ -217,9 +176,8 @@ func newAuthWhoami(a *ui.Attributes) *cobra.Command {
 				cl, err := apiclient.NewClient(a)
 				if err == nil {
 					var me struct {
-						User       string   `json:"user"`
-						Principal  string   `json:"principal"`
-						Workspaces []string `json:"workspaces"`
+						User      string `json:"user"`
+						Principal string `json:"principal"`
 					}
 					if err := cl.Get(c.Context(), "/v1/whoami", &me); err == nil {
 						out["principal"] = me.Principal

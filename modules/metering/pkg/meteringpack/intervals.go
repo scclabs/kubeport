@@ -60,13 +60,6 @@ type Observation struct {
 	Metric meteringv1alpha1.UsageMetric
 	// Intervals are the spans the subject existed, each with its unit count.
 	Intervals []Interval
-	// Leftover is usage the intervals cannot express: storage capacity held
-	// by something we never observed starting (a PVC that was already bound
-	// before the collector was ever deployed). It is billed at this size for
-	// every window until observation catches up. It stays separate from the
-	// intervals so a later, better observation can supersede it instead of
-	// being added on top of a guess.
-	Leftover int64
 }
 
 // EarliestStart is the first moment the subject is known to have existed.
@@ -120,7 +113,6 @@ func Merge(obs []Observation) []Observation {
 			}
 		}
 		out[i].Intervals = append(out[i].Intervals, o.Intervals...)
-		out[i].Leftover += o.Leftover
 	}
 	return out
 }
@@ -184,17 +176,13 @@ func groupByResource(obs []Observation) [][]Interval {
 // Rate metrics (card-hours, core-hours, GiB-hours, claim-seconds) integrate
 // Units over the part of the window each interval covers, so a window that
 // samples a pod for 20 minutes bills 20 minutes and one that sees it for the
-// whole hour bills the hour. Gauge metrics (the GiB dimensions, which are
-// priced per unit held rather than per unit held per hour) take the largest
-// simultaneous holding inside the window, never a sum across stale entries.
+// whole hour bills the hour.
 func QuantityInWindow(metric meteringv1alpha1.UsageMetric, obs []Observation, windowStart, windowEnd time.Time) (string, error) {
 	if !windowEnd.After(windowStart) {
 		return "", nil
 	}
 
 	switch metric {
-	case meteringv1alpha1.MetricRegistryGiB, meteringv1alpha1.MetricObjectGiB:
-		return formatRat(new(big.Rat).SetInt64(GaugeInWindow(obs, windowStart, windowEnd))), nil
 	case meteringv1alpha1.MetricGPUHour, meteringv1alpha1.MetricCPUHour,
 		meteringv1alpha1.MetricStorageGiBHour, meteringv1alpha1.MetricSandboxSecond,
 		meteringv1alpha1.MetricGatewayHour:
@@ -215,14 +203,6 @@ func QuantityInWindow(metric meteringv1alpha1.UsageMetric, obs []Observation, wi
 			}
 			part := new(big.Rat).Mul(rateUnits(metric, u[i].Units), inTimeUnit(metric, overlap))
 			total.Add(total, part)
-		}
-	}
-	for i := range obs {
-		if obs[i].Leftover > 0 {
-			total.Add(total, new(big.Rat).Mul(
-				rateUnits(metric, obs[i].Leftover),
-				inTimeUnit(metric, windowEnd.Sub(windowStart)),
-			))
 		}
 	}
 	return formatRat(total), nil
@@ -271,47 +251,6 @@ func overlapOf(i Interval, start, end time.Time) time.Duration {
 		return 0
 	}
 	return to.Sub(from)
-}
-
-// GaugeInWindow is the peak holding for a gauge metric inside a window.
-func GaugeInWindow(obs []Observation, windowStart, windowEnd time.Time) int64 {
-	type edge struct {
-		at    time.Time
-		delta int64
-	}
-	var edges []edge
-	for _, group := range groupByResource(obs) {
-		spans := Union(group)
-		for j := range spans {
-			if overlapOf(spans[j], windowStart, windowEnd) <= 0 {
-				continue
-			}
-			edges = append(edges, edge{at: spans[j].Start, delta: spans[j].Units},
-				edge{at: spans[j].End, delta: -spans[j].Units})
-		}
-	}
-	sort.SliceStable(edges, func(a, b int) bool {
-		if edges[a].at.Equal(edges[b].at) {
-			return edges[a].delta < edges[b].delta
-		}
-		return edges[a].at.Before(edges[b].at)
-	})
-
-	var (
-		live, peak int64
-	)
-	for _, e := range edges {
-		live += e.delta
-		if live > peak {
-			peak = live
-		}
-	}
-	for i := range obs {
-		if obs[i].Leftover > peak {
-			peak = obs[i].Leftover
-		}
-	}
-	return peak
 }
 
 // PeriodStart floors t to the start of the metering period that contains it.

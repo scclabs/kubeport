@@ -276,10 +276,6 @@ spec:
                 description: DisplayName is an optional human-readable label shown
                   in the console.
                 type: string
-              gatewayNamespace:
-                description: GatewayNamespace overrides the parent Gateway namespace
-                  for the materialized HTTPRoute.
-                type: string
               gatewayRef:
                 description: GatewayRef names the cluster HTTPGateway to bind against
                   (defaults to "default").

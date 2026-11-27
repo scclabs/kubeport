@@ -61,9 +61,6 @@ type SharedVolumeSpec struct {
 	// Capacity is the advertised total capacity, e.g. "500Ti".
 	// +optional
 	Capacity string `json:"capacity,omitempty"`
-	// Endpoints are the filesystem servers / MGS endpoints.
-	// +optional
-	Endpoints []string `json:"endpoints,omitempty"`
 	// ReadOnly mounts the volume for every consumer.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
@@ -81,8 +78,6 @@ type SharedVolumeStatus struct {
 	Phase string `json:"phase,omitempty"`
 	// +optional
 	Capacity string `json:"capacity,omitempty"`
-	// +optional
-	Used string `json:"used,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -98,16 +93,12 @@ type SharedVolumeList struct {
 	Items           []SharedVolume `json:"items"`
 }
 
-// +kubebuilder:validation:Enum=pvc;hostpath
-type CloudDiskType string
-
 // CloudDisk is a personal persistent disk attached to devboxes and workloads.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=disk,categories=kubeport
 // +kubebuilder:printcolumn:name="Size",type=string,JSONPath=`.spec.size`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-// +kubebuilder:printcolumn:name="Bound",type=string,JSONPath=`.status.boundTo`
 type CloudDisk struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -120,23 +111,12 @@ type CloudDisk struct {
 type CloudDiskSpec struct {
 	// Workspace is the owning tenant.
 	Workspace string `json:"workspace"`
-	// Owner is the human account the disk belongs to.
-	// +optional
-	Owner string `json:"owner,omitempty"`
 	// Size is the requested capacity, e.g. "1Ti".
 	Size string `json:"size"`
 	// StorageClassName is the backing class; empty means the platform default.
 	// +optional
 	StorageClassName string `json:"storageClassName,omitempty"`
-	// Type is pvc | hostpath.
-	// +kubebuilder:default=pvc
-	// +optional
-	Type CloudDiskType `json:"type,omitempty"`
-	// MountPath is the conventional in-pod mount path.
-	// +kubebuilder:default=/mnt/disk
-	// +optional
-	MountPath string `json:"mountPath,omitempty"`
-	// DeleteWithOwner removes the disk when the owning devbox is deleted.
+	// DeleteWithOwner removes the backing PVC when this CloudDisk is deleted.
 	// +optional
 	DeleteWithOwner bool `json:"deleteWithOwner,omitempty"`
 }
@@ -146,11 +126,7 @@ type CloudDiskStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
 	// +optional
-	BoundTo string `json:"boundTo,omitempty"`
-	// +optional
 	PVCName string `json:"pvcName,omitempty"`
-	// +optional
-	UsedBytes int64 `json:"usedBytes,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -249,7 +225,6 @@ type ObjectMountList struct {
 // +kubebuilder:resource:scope=Cluster,shortName=pd,categories=kubeport
 // +kubebuilder:printcolumn:name="Kind",type=string,JSONPath=`.spec.kind`
 // +kubebuilder:printcolumn:name="Source",type=string,JSONPath=`.spec.source`
-// +kubebuilder:printcolumn:name="Size",type=string,JSONPath=`.status.size`
 type PublicData struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -273,9 +248,6 @@ type PublicDataSpec struct {
 	// +kubebuilder:default=/mnt/public
 	// +optional
 	MountPath string `json:"mountPath,omitempty"`
-	// SyncCron re-pulls upstream content on a schedule.
-	// +optional
-	SyncCron string `json:"syncCron,omitempty"`
 	// SharedVolume mounts the content inside an existing SharedVolume instead
 	// of a dedicated PVC.
 	// +optional
@@ -286,8 +258,6 @@ type PublicDataSpec struct {
 type PublicDataStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
-	// +optional
-	Size string `json:"size,omitempty"`
 	// +optional
 	LastSyncTime *metav1.Time `json:"lastSyncTime,omitempty"`
 	// +listType=map

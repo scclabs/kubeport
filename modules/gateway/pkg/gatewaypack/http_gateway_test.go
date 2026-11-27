@@ -101,7 +101,7 @@ func TestResolveGatewayRouteAndBuilders(t *testing.T) {
 		},
 	}
 
-	res, err := ResolveGatewayRoute(route, gw, wsPolicies)
+	res, err := ResolveGatewayRouteWithInfer(route, gw, nil, wsPolicies, nil)
 	if err != nil {
 		t.Fatalf("ResolveGatewayRoute failed: %v", err)
 	}
@@ -185,15 +185,15 @@ func TestResolveGatewayRouteAndBuilders(t *testing.T) {
 	blockedRoute := route.DeepCopy()
 	blockedRoute.Namespace = "team-b"
 	blockedRoute.Spec.Workspace = "team-b"
-	if _, err := ResolveGatewayRoute(blockedRoute, gw, nil); err == nil {
+	if _, err := ResolveGatewayRouteWithInfer(blockedRoute, gw, nil, nil, nil); err == nil {
 		t.Fatal("expected workspace allowlist error")
 	}
 
 	// Missing host without BaseDomain
-	if _, err := ResolveGatewayRoute(&gatewayv1alpha1.GatewayRoute{
+	if _, err := ResolveGatewayRouteWithInfer(&gatewayv1alpha1.GatewayRoute{
 		ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "team-a"},
 		Spec:       gatewayv1alpha1.GatewayRouteSpec{Workspace: "team-a", TargetName: "svc"},
-	}, nil, nil); err == nil {
+	}, nil, nil, nil, nil); err == nil {
 		t.Fatal("expected missing host error when no BaseDomain")
 	}
 }
@@ -270,10 +270,10 @@ func TestDedicatedHTTPGatewayAndClientTrafficPolicy(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "team-a"},
 		Spec:       gatewayv1alpha1.GatewayRouteSpec{Workspace: "team-a", TargetName: "svc"},
 	}
-	if _, err := ResolveGatewayRouteForWorkspace(route, sharedGW, wsDed, nil); err == nil {
+	if _, err := ResolveGatewayRouteWithInfer(route, sharedGW, wsDed, nil, nil); err == nil {
 		t.Fatal("expected Dedicated-only workspace to reject Shared HTTPGateway")
 	}
-	res, err := ResolveGatewayRouteForWorkspace(route, dedGW, wsDed, nil)
+	res, err := ResolveGatewayRouteWithInfer(route, dedGW, wsDed, nil, nil)
 	if err != nil {
 		t.Fatalf("ResolveGatewayRouteForWorkspace dedicated: %v", err)
 	}
@@ -302,23 +302,22 @@ func TestHTTPGatewayHardening(t *testing.T) {
 		t.Fatalf("expected Shared HTTPGateway with AllowedWorkspaces to use Selector, got %+v", allowedNS)
 	}
 
-	// Resolved GatewayRoute ignores attacker-controlled spec.gatewayNamespace when gw is present.
+	// Resolved GatewayRoute binds to the resolved HTTPGateway's authoritative namespace.
 	route := &gatewayv1alpha1.GatewayRoute{
 		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "team-a"},
 		Spec: gatewayv1alpha1.GatewayRouteSpec{
-			Workspace:        "team-a",
-			GatewayRef:       "shared-gw",
-			GatewayNamespace: "kube-system",
-			TargetName:       "svc",
-			AuthMode:         "sts-jwt",
+			Workspace:  "team-a",
+			GatewayRef: "shared-gw",
+			TargetName: "svc",
+			AuthMode:   "sts-jwt",
 		},
 	}
-	res, err := ResolveGatewayRoute(route, sharedGW, nil)
+	res, err := ResolveGatewayRouteWithInfer(route, sharedGW, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("ResolveGatewayRoute: %v", err)
 	}
 	if res.GatewayNamespace != wellknown.SystemNamespace {
-		t.Fatalf("expected GatewayNamespace %q ignoring spoofed override, got %q", wellknown.SystemNamespace, res.GatewayNamespace)
+		t.Fatalf("expected GatewayNamespace %q, got %q", wellknown.SystemNamespace, res.GatewayNamespace)
 	}
 
 	// sts-jwt without IP ACL still generates workspace claim authorization + honors KP_APISERVER_URL.

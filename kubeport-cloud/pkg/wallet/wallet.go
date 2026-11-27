@@ -25,7 +25,6 @@ package wallet
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -159,41 +158,6 @@ func Apply(balance string, applied map[string]string, e Entry) (ApplyResult, map
 	}
 	out[e.ID] = res.Balance
 	return res, out, nil
-}
-
-// DecodeApplied parses the applied-entry annotation. A missing or malformed
-// value yields an empty map instead of an error: the annotation and the
-// balance are written together, so a corrupt annotation is already the worse
-// problem, and treating it as "nothing applied" would be the unsafe direction.
-// Callers that must fail closed (a refund) should verify the ledger entry
-// exists as well.
-func DecodeApplied(raw string) map[string]string {
-	out := map[string]string{}
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "null" {
-		return out
-	}
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return map[string]string{}
-	}
-	if out == nil {
-		return map[string]string{}
-	}
-	return out
-}
-
-// EncodeApplied renders the applied-entry map for storage on the wallet.
-// encoding/json sorts map keys, so the same state always produces the same
-// bytes and an unchanged map never looks like a spec change.
-func EncodeApplied(applied map[string]string) string {
-	if len(applied) == 0 {
-		return "{}"
-	}
-	b, err := json.Marshal(applied)
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
 }
 
 // WalletName returns the deterministic object name for a workspace or member

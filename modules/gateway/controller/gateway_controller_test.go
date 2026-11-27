@@ -230,7 +230,7 @@ func TestDedicatedSSHGatewaySourceRangesAndQuota(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(dedGW2), &gotGW2); err != nil {
 		t.Fatal(err)
 	}
-	if gotGW2.Status.Phase != phaseInvalid {
+	if gotGW2.Status.Phase != wellknown.PhaseInvalid {
 		t.Fatalf("expected dedGW2 to fail QuotaExceeded, got %+v", gotGW2.Status)
 	}
 
@@ -251,7 +251,7 @@ func TestDedicatedSSHGatewaySourceRangesAndQuota(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(badSharedRt), &gotBad); err != nil {
 		t.Fatal(err)
 	}
-	if gotBad.Status.Phase != phaseInvalid {
+	if gotBad.Status.Phase != wellknown.PhaseInvalid {
 		t.Fatalf("expected Dedicated-only workspace route to reject Shared SSHGateway, got %+v", gotBad.Status)
 	}
 
@@ -285,7 +285,7 @@ func TestDedicatedSSHGatewaySourceRangesAndQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	cond := meta.FindStatusCondition(gotDisabled.Status.Conditions, condValid)
-	if gotDisabled.Status.Phase != phaseInvalid || cond == nil || cond.Reason != "QuotaDisabled" {
+	if gotDisabled.Status.Phase != wellknown.PhaseInvalid || cond == nil || cond.Reason != "QuotaDisabled" {
 		t.Fatalf("expected QuotaDisabled Invalid when maxDedicatedGateways=-1, got phase=%s cond=%+v", gotDisabled.Status.Phase, cond)
 	}
 }

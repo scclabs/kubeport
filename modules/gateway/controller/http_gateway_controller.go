@@ -44,10 +44,8 @@ import (
 )
 
 const (
-	condProgrammed        = "Programmed"
-	condAIGatewayReady    = "AIGatewayReady"
-	finalizerHTTPGateway  = "gateway.scclabs.dev/httpgateway-cleanup"
-	finalizerGatewayRoute = "gateway.scclabs.dev/gatewayroute-cleanup"
+	condProgrammed     = "Programmed"
+	condAIGatewayReady = "AIGatewayReady"
 )
 
 // HTTPGatewayReconciler manages cluster-wide L7 Kubernetes Gateway API entry points.
@@ -97,7 +95,7 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
 			return ctrl.Result{}, dErr
 		}
-		gw.Status.Phase = phaseInvalid
+		gw.Status.Phase = wellknown.PhaseInvalid
 		gw.Status.MaterializedObject = ""
 		gw.Status.ClientTrafficPolicyObject = ""
 		gw.Status.EffectiveSourceRanges = nil
@@ -124,7 +122,7 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 					if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
 						return ctrl.Result{}, dErr
 					}
-					gw.Status.Phase = phaseInvalid
+					gw.Status.Phase = wellknown.PhaseInvalid
 					gw.Status.MaterializedObject = ""
 					gw.Status.ClientTrafficPolicyObject = ""
 					gw.Status.EffectiveSourceRanges = nil
@@ -147,7 +145,7 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 					if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
 						return ctrl.Result{}, dErr
 					}
-					gw.Status.Phase = phaseInvalid
+					gw.Status.Phase = wellknown.PhaseInvalid
 					gw.Status.MaterializedObject = ""
 					gw.Status.ClientTrafficPolicyObject = ""
 					gw.Status.EffectiveSourceRanges = nil
@@ -206,7 +204,7 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
 	}
 
-	if kubeutil.AddFinalizer(&gw, finalizerHTTPGateway) {
+	if kubeutil.AddFinalizer(&gw, wellknown.FinalizerHTTPGateway) {
 		if err := r.Patch(ctx, &gw, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add httpgateway finalizer: %w", err)
 		}
@@ -334,9 +332,9 @@ func (r *HTTPGatewayReconciler) cleanup(ctx context.Context, gw *gatewayv1alpha1
 	if err := r.deleteMaterialized(ctx, gw); err != nil {
 		return err
 	}
-	if kubeutil.HasFinalizer(gw, finalizerHTTPGateway) {
+	if kubeutil.HasFinalizer(gw, wellknown.FinalizerHTTPGateway) {
 		base := gw.DeepCopy()
-		kubeutil.RemoveFinalizer(gw, finalizerHTTPGateway)
+		kubeutil.RemoveFinalizer(gw, wellknown.FinalizerHTTPGateway)
 		if err := r.Patch(ctx, gw, client.MergeFrom(base)); err != nil {
 			return fmt.Errorf("remove httpgateway finalizer: %w", err)
 		}
@@ -450,7 +448,7 @@ func (r *GatewayRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	base := route.DeepCopy()
-	if kubeutil.AddFinalizer(&route, finalizerGatewayRoute) {
+	if kubeutil.AddFinalizer(&route, wellknown.FinalizerGatewayRoute) {
 		if err := r.Patch(ctx, &route, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add gatewayroute finalizer: %w", err)
 		}
@@ -954,9 +952,9 @@ func (r *GatewayRouteReconciler) cleanup(ctx context.Context, route *gatewayv1al
 	if err := r.deleteMaterialized(ctx, route); err != nil {
 		return err
 	}
-	if kubeutil.HasFinalizer(route, finalizerGatewayRoute) {
+	if kubeutil.HasFinalizer(route, wellknown.FinalizerGatewayRoute) {
 		base := route.DeepCopy()
-		kubeutil.RemoveFinalizer(route, finalizerGatewayRoute)
+		kubeutil.RemoveFinalizer(route, wellknown.FinalizerGatewayRoute)
 		if err := r.Patch(ctx, route, client.MergeFrom(base)); err != nil {
 			return fmt.Errorf("remove gatewayroute finalizer: %w", err)
 		}
@@ -965,7 +963,7 @@ func (r *GatewayRouteReconciler) cleanup(ctx context.Context, route *gatewayv1al
 }
 
 func (r *GatewayRouteReconciler) setInvalid(route *gatewayv1alpha1.GatewayRoute, reason, msg string) {
-	route.Status.Phase = phaseInvalid
+	route.Status.Phase = wellknown.PhaseInvalid
 	route.Status.ResolvedHost = ""
 	route.Status.URL = ""
 	route.Status.MaterializedObject = ""

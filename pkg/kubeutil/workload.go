@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -234,12 +233,7 @@ func OwnerRef(owner metav1.Object) metav1.OwnerReference {
 	return ref
 }
 
-// GVKOf resolves the group/version/kind of a typed platform object.
-func GVKOf(obj runtime.Object) (schema.GroupVersionKind, error) {
-	return apiutil.GVKForObject(obj, platformScheme())
-}
-
-// platformScheme is the scheme OwnerRef and GVKOf resolve against.
+// platformScheme is the scheme OwnerRef resolves against.
 //
 // It cannot be client-go's global scheme: the owners these helpers receive are
 // kubeport kinds (*workspacev1alpha1.Workspace, *devboxv1alpha1.DevBox, ...)
@@ -272,26 +266,6 @@ func platformScheme() *runtime.Scheme {
 	return platformSchemeCache
 }
 
-// EnvFromSecret turns a secret name into an envFrom source.
-func EnvFromSecret(name string) corev1.EnvFromSource {
-	return corev1.EnvFromSource{
-		SecretRef: &corev1.SecretEnvSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: name},
-		},
-	}
-}
-
-// SecretVolume mounts a secret at path.
-func SecretVolume(name, secretName, mountPath string) (corev1.Volume, corev1.VolumeMount) {
-	vol := corev1.Volume{
-		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{SecretName: secretName},
-		},
-	}
-	return vol, corev1.VolumeMount{Name: name, MountPath: mountPath, ReadOnly: true}
-}
-
 // HTTPPort builds a named TCP container port.
 func HTTPPort(name string, port int32) corev1.ContainerPort {
 	return corev1.ContainerPort{Name: name, ContainerPort: port, Protocol: corev1.ProtocolTCP}
@@ -322,50 +296,12 @@ func ServicePort(name string, port int32) corev1.ServicePort {
 	}
 }
 
-// SSHKeyVolume mounts the workspace authorized_keys secret read-only.
-func SSHKeyVolume(secretName string) (corev1.Volume, corev1.VolumeMount) {
-	vol := corev1.Volume{
-		Name: "authorized-keys",
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName: secretName,
-				Optional:   ptrTo(true),
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      "authorized-keys",
-		MountPath: "/etc/kubeport/ssh",
-		ReadOnly:  true,
-	}
-	return vol, mount
-}
-
 // ImagePullSecrets returns the tenant pull secret reference for a workspace.
 func ImagePullSecrets(workspace string) []corev1.LocalObjectReference {
 	if workspace == "" {
 		return nil
 	}
 	return []corev1.LocalObjectReference{{Name: wellknown.ImagePullSecretRef(workspace)}}
-}
-
-// PodPhase maps a pod phase onto the platform lifecycle vocabulary.
-func PodPhase(p *corev1.Pod) string {
-	if p == nil {
-		return wellknown.PhasePending
-	}
-	switch p.Status.Phase {
-	case corev1.PodRunning:
-		return wellknown.PhaseRunning
-	case corev1.PodPending:
-		return wellknown.PhaseStarting
-	case corev1.PodSucceeded:
-		return wellknown.PhaseSucceeded
-	case corev1.PodFailed:
-		return wellknown.PhaseFailed
-	default:
-		return wellknown.PhasePending
-	}
 }
 
 // PodReady reports whether every container in the pod is ready.
@@ -404,21 +340,6 @@ func IsPodPreempted(p *corev1.Pod) bool {
 	return false
 }
 
-// ContainerExitCode returns the exit code of the "main" container.
-func ContainerExitCode(p *corev1.Pod) int32 {
-	if p == nil {
-		return 0
-	}
-	for i := range p.Status.ContainerStatuses {
-		cs := &p.Status.ContainerStatuses[i]
-		if cs.Name != "main" || cs.State.Terminated == nil {
-			continue
-		}
-		return cs.State.Terminated.ExitCode
-	}
-	return 0
-}
-
 // RequireName fails fast on an empty required identifier.
 func RequireName(kind, field, value string) error {
 	if value == "" {
@@ -430,6 +351,3 @@ func RequireName(kind, field, value string) error {
 // PtrTo returns a pointer to v; controllers need addresses for optional
 // kubebuilder fields and there is no generic helper in the stdlib.
 func PtrTo[T any](v T) *T { return &v }
-
-// ptrTo is the unexported alias used inside this package.
-func ptrTo[T any](v T) *T { return &v }

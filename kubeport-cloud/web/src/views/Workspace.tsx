@@ -15,14 +15,12 @@ import {
   deleteKind,
   getWorkspaceWallet,
   listFleetKind,
-  listUsers,
   listWallets,
   listWalletTransactions,
   mutateWallet,
   newIdempotencyKey,
   transferWallet,
   workspaceOverview,
-  type ManagedUser,
   type Money,
   type WalletRecord,
   type WalletTransaction,
@@ -51,8 +49,6 @@ import { ResourceDetailPage } from "../resources/ResourceDetailPage";
 import { PlusIcon } from "../icons";
 import { useI18n } from "../i18n";
 
-const ROLES = ["owner", "admin", "member", "viewer"] as const;
-type Role = (typeof ROLES)[number];
 type WsFilter = "all" | "active" | "suspended";
 
 export function WorkspaceView({
@@ -422,7 +418,6 @@ function WorkspaceIndex({
                     <th>{locale === "zh" ? "钱包余额" : "Wallet"}</th>
                     <th>{t("ws.colTenant")}</th>
                     <th>{t("ws.colPools")}</th>
-                    <th>{t("ws.colMembers")}</th>
                     <th>{t("common.age")}</th>
                     <th className="ve-col-actions">{t("common.actions")}</th>
                   </tr>
@@ -430,7 +425,7 @@ function WorkspaceIndex({
                 <tbody>
                   {list.pending && !list.data ? (
                     <tr>
-                      <td colSpan={showClusterCol ? 9 : 8} style={{ padding: "28px 24px" }}>
+                      <td colSpan={showClusterCol ? 8 : 7} style={{ padding: "28px 24px" }}>
                         <div className="stack">
                           <div className="skeleton" style={{ width: "35%" }} />
                           <div className="skeleton" style={{ width: "60%" }} />
@@ -439,7 +434,7 @@ function WorkspaceIndex({
                     </tr>
                   ) : pagedItems.length === 0 ? (
                     <tr className="ve-empty-row">
-                      <td colSpan={showClusterCol ? 9 : 8} className="ve-empty-cell">
+                      <td colSpan={showClusterCol ? 8 : 7} className="ve-empty-cell">
                         <Empty
                           flat
                           title={t("empty.noData")}
@@ -489,8 +484,6 @@ function WorkspaceIndex({
                             .join(", ")
                         : "";
                       const pools = getPath(w, "spec.resourcePools");
-                      const members = getPath(w, "spec.members");
-                      const memberCount = Array.isArray(members) ? members.length : 0;
                       const suspended = getPath(w, "spec.suspend") === true;
                       const wsWallet = walletByWs.get(m.name);
                       return (
@@ -546,9 +539,6 @@ function WorkspaceIndex({
                           <td className={`mono ${Array.isArray(pools) && pools.length > 0 ? "" : "cell-zero"}`.trim()}>
                             {Array.isArray(pools) && pools.length > 0 ? pools.join(", ") : "-"}
                           </td>
-                          <td className={`mono ${memberCount === 0 ? "cell-zero" : ""}`.trim()}>
-                            {memberCount}
-                          </td>
                           <td className="mono muted">{timeAgo(m.creationTimestamp)}</td>
                           <td className="ve-col-actions" onClick={(ev) => ev.stopPropagation()}>
                             <div className="ve-op-links">
@@ -597,12 +587,6 @@ function WorkspaceIndex({
   );
 }
 
-interface WorkspaceMember {
-  name: string;
-  role: string;
-  sshPublicKeys?: string[];
-}
-
 interface WorkspaceNetworkSpec {
   egressMode?: "AllowAll" | "Allowlist" | "Blocklist" | "DenyAll";
   egressAllowCIDRs?: string[];
@@ -634,7 +618,6 @@ interface WorkspaceStatus {
 interface WorkspaceSpec {
   displayName?: string;
   subQueues?: WorkspaceSubQueue[];
-  members?: WorkspaceMember[];
   resourcePools?: string[];
   storagePools?: string[];
   suspend?: boolean;
@@ -651,31 +634,6 @@ interface WorkspaceDoc {
   manifest: Record<string, unknown>;
   spec: WorkspaceSpec;
   status: WorkspaceStatus;
-}
-
-const MANUAL_USER_SENTINEL = "__manual__";
-
-function resolveCallerMemberRole(
-  members: WorkspaceMember[],
-  fleet: Fleet,
-  workspace: string,
-): Role | undefined {
-  const fromWhoami = fleet.whoami?.workspaceRoles?.[workspace]?.toLowerCase();
-  if (fromWhoami === "owner" || fromWhoami === "admin" || fromWhoami === "member" || fromWhoami === "viewer") {
-    return fromWhoami;
-  }
-  const cands = [fleet.whoami?.user, fleet.whoami?.principal]
-    .map((v) => (v ?? "").trim().toLowerCase())
-    .filter(Boolean);
-  for (const m of members) {
-    if (cands.includes(m.name.trim().toLowerCase())) {
-      const r = m.role.trim().toLowerCase();
-      if (r === "owner" || r === "admin" || r === "member" || r === "viewer") {
-        return r;
-      }
-    }
-  }
-  return undefined;
 }
 
 function WorkspaceDetail({
@@ -730,37 +688,12 @@ function WorkspaceDetail({
     error: fleetDocs.error,
   };
 
-  const [detailTab, setDetailTab] = useState<"members" | "wallet">("members");
+  const [detailTab, setDetailTab] = useState<"policy" | "wallet">("policy");
   const wsWallet = useAsync(() => getWorkspaceWallet(workspace), [workspace, version]);
   const wsWallets = useAsync(() => listWallets(workspace), [workspace, version]);
 
-  const members = useMemo(() => doc.data?.spec.members ?? [], [doc.data]);
-  const myRole = useMemo(
-    () => resolveCallerMemberRole(members, fleet, workspace),
-    [members, fleet, workspace],
-  );
   const canEditPlatformPolicy = caps.canManageWorkspaces;
-  const canManageMembers =
-    canEditPlatformPolicy || myRole === "owner" || myRole === "admin";
-  const canEditOwners = canEditPlatformPolicy || myRole === "owner";
 
-  // Fetch existing system users so platform & workspace admins can pick from a dropdown.
-  const systemUsers = useAsync<ManagedUser[]>(
-    async () => {
-      if (!canManageMembers) return [];
-      try {
-        const res = await listUsers();
-        return res.items ?? [];
-      } catch {
-        return [];
-      }
-    },
-    [canManageMembers, workspace],
-  );
-
-  const [selectedUser, setSelectedUser] = useState("");
-  const [manualName, setManualName] = useState("");
-  const [role, setRole] = useState<Role>("member");
   const [formError, setFormError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -797,19 +730,6 @@ function WorkspaceDetail({
     setIngressAllowCIDRs((s.network?.ingressAllowCIDRs ?? []).join(", "));
     setIngressDenyCIDRs((s.network?.ingressDenyCIDRs ?? []).join(", "));
   }, [doc.data]);
-
-  const owners = members.filter((m) => m.role === "owner").length;
-  const memberNamesLower = useMemo(
-    () => new Set(members.map((m) => m.name.trim().toLowerCase())),
-    [members],
-  );
-  const candidateUsers = useMemo(
-    () =>
-      (systemUsers.data ?? []).filter(
-        (u) => !u.disabled && !memberNamesLower.has(u.username.trim().toLowerCase()),
-      ),
-    [systemUsers.data, memberNamesLower],
-  );
 
   const save = useMutation(
     async (manifest: Record<string, unknown>) =>
@@ -854,105 +774,8 @@ function WorkspaceDetail({
     save.run(label, updated);
   };
 
-  const roleLabel = (r: string) => {
-    switch (r) {
-      case "owner":
-        return t("ws.roleOwner");
-      case "admin":
-        return t("ws.roleAdmin");
-      case "member":
-        return t("ws.roleMember");
-      case "viewer":
-        return t("ws.roleViewer");
-      default:
-        return r;
-    }
-  };
-
   const spec = doc.data?.spec;
   const busy = save.pending || toggleSuspend.pending || delWs.pending;
-
-  const isManualMode = selectedUser === MANUAL_USER_SENTINEL || candidateUsers.length === 0;
-  const effectiveInviteName = isManualMode ? manualName.trim() : selectedUser.trim();
-
-  const invite = () => {
-    const who = effectiveInviteName;
-    if (!who) {
-      setFormError(
-        zh ? "请选择系统已有用户或输入成员登录账号" : "Select an existing user or enter a username",
-      );
-      return;
-    }
-    if (!/^[a-z0-9][a-z0-9._@-]*$/i.test(who)) {
-      setFormError(
-        zh
-          ? "账号仅支持字母、数字及 . _ @ -"
-          : "Username may only contain letters, digits, and . _ @ -",
-      );
-      return;
-    }
-    if (memberNamesLower.has(who.toLowerCase())) {
-      setFormError(
-        zh
-          ? `${who} 已是当前工作空间成员，可在上方调整角色`
-          : `${who} is already a member; change their role above`,
-      );
-      return;
-    }
-    if (role === "owner" && !canEditOwners) {
-      setFormError(
-        zh
-          ? "仅工作空间所有者或平台管理员可授予 owner 角色"
-          : "Only workspace owners or platform admins can grant the owner role",
-      );
-      return;
-    }
-    setFormError("");
-    setSelectedUser("");
-    setManualName("");
-    applySpecPatch({ members: [...members, { name: who, role }] }, `added ${who} as ${role}`);
-  };
-
-  const changeRole = (member: WorkspaceMember, next: Role) => {
-    if (member.role === next) return;
-    if ((member.role === "owner" || next === "owner") && !canEditOwners) {
-      setFormError(
-        zh
-          ? "仅工作空间所有者或平台管理员可修改 owner 权限"
-          : "Only workspace owners or platform admins can modify owner permissions",
-      );
-      return;
-    }
-    setFormError("");
-    applySpecPatch(
-      { members: members.map((m) => (m.name === member.name ? { ...m, role: next } : m)) },
-      `set ${member.name} to ${next}`,
-    );
-  };
-
-  const remove = (member: WorkspaceMember) => {
-    if (member.role === "owner" && owners <= 1) {
-      setFormError(
-        zh
-          ? "不能移除最后一位所有者，请先将其他成员设为 owner"
-          : "Cannot remove the last owner: promote another member first",
-      );
-      return;
-    }
-    if (member.role === "owner" && !canEditOwners) {
-      setFormError(
-        zh
-          ? "仅工作空间所有者或平台管理员可移除 owner"
-          : "Only workspace owners or platform admins can remove an owner",
-      );
-      return;
-    }
-    setFormError("");
-    applySpecPatch(
-      { members: members.filter((m) => m.name !== member.name) },
-      `removed ${member.name}`,
-    );
-  };
 
   const saveLimits = () => {
     setFormError("");
@@ -1051,9 +874,14 @@ function WorkspaceDetail({
     return { objectEntries: entries, totalObjects: sum };
   }, [overview.data]);
   const poolCount = spec?.resourcePools?.length ?? 0;
-  const adminCount = members.filter((m) => m.role === "owner" || m.role === "admin").length;
   const activeQueues = doc.data?.status?.queues ?? [];
   const subQueues = spec?.subQueues ?? [];
+  const queueNamesSummary =
+    activeQueues.length > 0
+      ? activeQueues.map((q) => q.name).join(", ")
+      : subQueues.length > 0
+        ? ["ondemand", "spot", ...subQueues.map((q) => q.name)].join(", ")
+        : "ondemand, spot";
   const quotaSummary = [
     spec?.quota?.maxPods ? `${spec.quota.maxPods} pods` : "",
     spec?.quota?.maxStorageGiB ? `${spec.quota.maxStorageGiB} GiB` : "",
@@ -1062,12 +890,9 @@ function WorkspaceDetail({
     .filter(Boolean)
     .join(" · ");
 
-  const availableRolesForInvite = canEditOwners ? ROLES : (["admin", "member", "viewer"] as const);
   const headerSubtitle = canEditPlatformPolicy
     ? t("ws.detailSub")
-    : canManageMembers
-      ? t("ws.detailSubAdmin")
-      : t("ws.detailSubReadonly");
+    : t("ws.detailSubReadonly");
 
   return (
     <div className="pane-scroll">
@@ -1093,7 +918,6 @@ function WorkspaceDetail({
                 tone={e.cluster === activeClusterName ? "live" : ""}
               />
             ))}
-            {myRole ? <Pill label={roleLabel(myRole)} tone={myRole === "owner" || myRole === "admin" ? "live" : ""} /> : null}
           </>
         }
         extra={
@@ -1184,13 +1008,9 @@ function WorkspaceDetail({
           />
           <Metric
             accent="blue"
-            label={t("ws.kpiMembers")}
-            value={String(members.length)}
-            foot={
-              zh
-                ? `含 ${adminCount} 位管理员 / 所有者`
-                : `${adminCount} owner/admin${adminCount === 1 ? "" : "s"}`
-            }
+            label={t("ws.colTenant")}
+            value={String(activeQueues.length || 2 + subQueues.length)}
+            foot={queueNamesSummary}
           />
           <Metric
             accent="indigo"
@@ -1210,17 +1030,17 @@ function WorkspaceDetail({
           />
         </div>
 
-        <InlineFilterTabs<"members" | "wallet">
+        <InlineFilterTabs<"policy" | "wallet">
           value={detailTab}
           onChange={setDetailTab}
           ariaLabel={workspace}
           options={[
-            { id: "members", label: zh ? "成员、资源与配额策略" : "Members & Policy" },
+            { id: "policy", label: zh ? "队列、资源与配额策略" : "Queues, Resources & Policy" },
             { id: "wallet", label: zh ? "空间钱包与账目流水" : "Wallet & Ledger" },
           ]}
         />
 
-        {detailTab === "members" && clusterEntries.length > 1 ? (
+        {detailTab === "policy" && clusterEntries.length > 1 ? (
           <div className="card" style={{ padding: "10px 14px" }}>
             <div className="row" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
               <span className="muted" style={{ fontSize: 13 }}>
@@ -1247,10 +1067,9 @@ function WorkspaceDetail({
         {detailTab === "wallet" ? (
           <WorkspaceWalletSection
             workspace={workspace}
-            members={members}
             wallets={wsWallets}
             canFund={caps.canFundWallets}
-            canTransfer={canManageMembers}
+            canTransfer={Boolean(workspace)}
             zh={zh}
             onChanged={() => {
               setVersion((v) => v + 1);
@@ -1260,199 +1079,30 @@ function WorkspaceDetail({
           />
         ) : (
         <div className="ws-detail-grid">
-          {/* Left Column: Members + Namespace Resources */}
+          {/* Left Column: Queues + Namespace Resources */}
           <div className="stack" style={{ gap: 16 }}>
             <section className="card">
               <div className="spread" style={{ marginBottom: 12 }}>
-                <div className="row" style={{ gap: 8 }}>
-                  <div className="card-section-title" style={{ marginBottom: 0 }}>
-                    {t("ws.membersCard")}
-                  </div>
-                  <Pill label={String(members.length)} />
+                <div className="card-section-title" style={{ marginBottom: 0 }}>
+                  {zh ? "Kueue 调度队列与访问控制" : "Kueue Queues & Access"}
                 </div>
-                {busy ? <Pill label={t("drawer.submitting")} tone="degraded" /> : null}
+                <Pill label={queueNamesSummary} tone="live" />
               </div>
-
-              {doc.pending && !doc.data ? (
-                <div className="stack">
-                  <div className="skeleton" style={{ width: "45%" }} />
-                  <div className="skeleton" style={{ width: "70%" }} />
-                </div>
-              ) : members.length === 0 ? (
-                <p className="muted" style={{ margin: "0 0 12px" }}>
-                  {t("empty.noData")}
-                </p>
-              ) : (
-                <div className="ve-table-box">
-                  <table className="mac-table">
-                    <thead>
-                      <tr>
-                        <th>{t("auth.account")}</th>
-                        <th>{t("ws.memberRole")}</th>
-                        <th>SSH</th>
-                        {canManageMembers ? (
-                          <th className="ve-col-actions">{t("common.actions")}</th>
-                        ) : null}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {members.map((m) => {
-                        const ownerLocked =
-                          (m.role === "owner" && owners <= 1) ||
-                          (m.role === "owner" && !canEditOwners);
-                        return (
-                          <tr key={m.name}>
-                            <td>
-                              <div className="ws-member-cell">
-                                <span className="avatar-circle" aria-hidden="true">
-                                  {(m.name.charAt(0) || "U").toUpperCase()}
-                                </span>
-                                <span className="mono">{m.name}</span>
-                              </div>
-                            </td>
-                            <td>
-                              {canManageMembers ? (
-                                <select
-                                  aria-label={`Role for ${m.name}`}
-                                  value={m.role}
-                                  disabled={busy || ownerLocked}
-                                  onChange={(ev) => changeRole(m, ev.target.value as Role)}
-                                >
-                                  {ROLES.map((r) => (
-                                    <option
-                                      key={r}
-                                      value={r}
-                                      disabled={r === "owner" && !canEditOwners}
-                                    >
-                                      {roleLabel(r)}
-                                    </option>
-                                  ))}
-                                </select>
-                              ) : (
-                                <Pill
-                                  label={roleLabel(m.role)}
-                                  tone={m.role === "owner" || m.role === "admin" ? "live" : ""}
-                                />
-                              )}
-                            </td>
-                            <td className="mono muted">{(m.sshPublicKeys ?? []).length || "-"}</td>
-                            {canManageMembers ? (
-                              <td className="ve-col-actions">
-                                <button
-                                  type="button"
-                                  className="ve-link-action danger"
-                                  disabled={busy || ownerLocked}
-                                  onClick={() => remove(m)}
-                                >
-                                  {t("common.remove")}
-                                </button>
-                              </td>
-                            ) : null}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {canManageMembers && doc.data ? (
-                <div className="ws-invite-bar">
-                  <div className="field">
-                    <label htmlFor="member-name">{t("ws.addMember")}</label>
-                    {candidateUsers.length > 0 ? (
-                      <div className="stack" style={{ gap: 6 }}>
-                        <select
-                          id="member-name"
-                          value={selectedUser}
-                          disabled={busy}
-                          onChange={(ev) => {
-                            setSelectedUser(ev.target.value);
-                            setFormError("");
-                          }}
-                        >
-                          <option value="">{t("ws.pickUserOption")}</option>
-                          {candidateUsers.map((u) => (
-                            <option key={u.username} value={u.username}>
-                              {u.displayName ? `${u.displayName} (${u.username})` : u.username}
-                            </option>
-                          ))}
-                          <option value={MANUAL_USER_SENTINEL}>{t("ws.manualUserOption")}</option>
-                        </select>
-                        {selectedUser === MANUAL_USER_SENTINEL ? (
-                          <input
-                            type="text"
-                            placeholder="alice"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={manualName}
-                            disabled={busy}
-                            onChange={(ev) => setManualName(ev.target.value)}
-                            onKeyDown={(ev) => {
-                              if (ev.key === "Enter") invite();
-                            }}
-                          />
-                        ) : null}
-                      </div>
-                    ) : (
-                      <input
-                        id="member-name"
-                        type="text"
-                        placeholder="alice"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={manualName}
-                        disabled={busy}
-                        onChange={(ev) => setManualName(ev.target.value)}
-                        onKeyDown={(ev) => {
-                          if (ev.key === "Enter") invite();
-                        }}
-                      />
-                    )}
-                  </div>
-
-                  <div className="field">
-                    <label htmlFor="member-role">{t("ws.memberRole")}</label>
-                    <select
-                      id="member-role"
-                      value={role}
-                      disabled={busy}
-                      onChange={(ev) => setRole(ev.target.value as Role)}
-                    >
-                      {availableRolesForInvite.map((r) => (
-                        <option key={r} value={r}>
-                          {roleLabel(r)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={busy || !effectiveInviteName}
-                    onClick={invite}
-                  >
-                    {busy ? t("drawer.submitting") : t("ws.inviteBtn")}
-                  </button>
-                </div>
-              ) : null}
-
-              {formError ? (
-                <div className="field-hint error" style={{ marginTop: 10 }}>
-                  {formError}
-                </div>
-              ) : null}
-              {save.error ? (
-                <div style={{ marginTop: 12 }}>
-                  <Notice kind="error" message={errorLine(save.error)} />
-                </div>
-              ) : null}
-              {save.success ? (
-                <div className="mutation-ok mono" style={{ marginTop: 10 }}>
-                  {save.success}
-                </div>
-              ) : null}
+              <p className="muted settings-help" style={{ marginTop: 0, marginBottom: 12 }}>
+                {zh
+                  ? "成员授权归属平台 IAM 用户管理（users.workspaces），免密 SSH 公钥通过各工作空间下的 SSHKey 资源动态聚合。"
+                  : "Workspace access is managed through Cloud IAM Users, and DevBox/gateway SSH keys are aggregated from workspace SSHKey resources."}
+              </p>
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                {caps.canManageUsers ? (
+                  <a className="btn btn-sm" href={href({ view: "users" })}>
+                    {zh ? "管理用户权限" : "Manage IAM Users"}
+                  </a>
+                ) : null}
+                <a className="btn btn-sm" href={href({ view: "settings" })}>
+                  {zh ? "管理 SSH 公钥" : "Manage SSH Keys"}
+                </a>
+              </div>
             </section>
 
             {/* Namespace Resources Card */}
@@ -1503,12 +1153,6 @@ function WorkspaceDetail({
               <StatusBadge phase={spec?.suspend ? "Suspended" : "Active"} />
             </div>
 
-            {!canEditPlatformPolicy && canManageMembers ? (
-              <p className="muted settings-help" style={{ marginTop: 0, marginBottom: 12 }}>
-                {t("ws.quotaPlatformNote")}
-              </p>
-            ) : null}
-
             <div className="form-grid">
               <div className="field">
                 <label htmlFor="ws-disp">{t("common.displayName")}</label>
@@ -1516,7 +1160,7 @@ function WorkspaceDetail({
                   id="ws-disp"
                   type="text"
                   value={displayName}
-                  disabled={busy || !canManageMembers}
+                  disabled={busy || !canEditPlatformPolicy}
                   onChange={(ev) => setDisplayName(ev.target.value)}
                 />
               </div>
@@ -1589,7 +1233,7 @@ function WorkspaceDetail({
                   <select
                     id="ws-egress-mode"
                     value={egressMode}
-                    disabled={busy || !canManageMembers}
+                    disabled={busy || !canEditPlatformPolicy}
                     onChange={(ev) => setEgressMode(ev.target.value as "AllowAll" | "Allowlist" | "Blocklist" | "DenyAll")}
                   >
                     <option value="AllowAll">{zh ? "AllowAll（缺省允许所有外部访问）" : "AllowAll (default allow external)"}</option>
@@ -1618,7 +1262,7 @@ function WorkspaceDetail({
                         id="ws-egress-allow-cidrs"
                         type="text"
                         value={egressAllowCIDRs}
-                        disabled={busy || !canManageMembers}
+                        disabled={busy || !canEditPlatformPolicy}
                         spellCheck={false}
                         placeholder="10.0.0.0/8, 203.0.113.0/24"
                         onChange={(ev) => setEgressAllowCIDRs(ev.target.value)}
@@ -1630,7 +1274,7 @@ function WorkspaceDetail({
                         id="ws-egress-allow-domains"
                         type="text"
                         value={egressAllowDomains}
-                        disabled={busy || !canManageMembers}
+                        disabled={busy || !canEditPlatformPolicy}
                         spellCheck={false}
                         placeholder="pypi.org, *.huggingface.co"
                         onChange={(ev) => setEgressAllowDomains(ev.target.value)}
@@ -1645,7 +1289,7 @@ function WorkspaceDetail({
                       id="ws-egress-deny-cidrs"
                       type="text"
                       value={egressDenyCIDRs}
-                      disabled={busy || !canManageMembers}
+                      disabled={busy || !canEditPlatformPolicy}
                       spellCheck={false}
                       placeholder="198.51.100.0/24"
                       onChange={(ev) => setEgressDenyCIDRs(ev.target.value)}
@@ -1658,7 +1302,7 @@ function WorkspaceDetail({
                     id="ws-ingress-allow-cidrs"
                     type="text"
                     value={ingressAllowCIDRs}
-                    disabled={busy || !canManageMembers}
+                    disabled={busy || !canEditPlatformPolicy}
                     spellCheck={false}
                     placeholder="203.0.113.0/24"
                     onChange={(ev) => setIngressAllowCIDRs(ev.target.value)}
@@ -1670,7 +1314,7 @@ function WorkspaceDetail({
                     id="ws-ingress-deny-cidrs"
                     type="text"
                     value={ingressDenyCIDRs}
-                    disabled={busy || !canManageMembers}
+                    disabled={busy || !canEditPlatformPolicy}
                     spellCheck={false}
                     placeholder="203.0.113.99/32"
                     onChange={(ev) => setIngressDenyCIDRs(ev.target.value)}
@@ -1690,14 +1334,26 @@ function WorkspaceDetail({
               </div>
             </div>
 
-            {canManageMembers && doc.data ? (
+            {formError ? (
+              <div className="field-hint error" style={{ marginTop: 10 }}>
+                {formError}
+              </div>
+            ) : null}
+            {save.error ? (
+              <div style={{ marginTop: 12 }}>
+                <Notice kind="error" message={errorLine(save.error)} />
+              </div>
+            ) : null}
+            {save.success ? (
+              <div className="mutation-ok mono" style={{ marginTop: 10 }}>
+                {save.success}
+              </div>
+            ) : null}
+
+            {canEditPlatformPolicy && doc.data ? (
               <div style={{ marginTop: 14 }}>
                 <button type="button" className="btn primary" disabled={busy} onClick={saveLimits}>
-                  {busy
-                    ? t("drawer.submitting")
-                    : canEditPlatformPolicy
-                      ? t("ws.saveQuotasBtn")
-                      : t("ws.saveProfileBtn")}
+                  {busy ? t("drawer.submitting") : t("ws.saveQuotasBtn")}
                 </button>
               </div>
             ) : null}
@@ -1711,7 +1367,6 @@ function WorkspaceDetail({
 
 function WorkspaceWalletSection({
   workspace,
-  members,
   wallets,
   canFund,
   canTransfer,
@@ -1719,7 +1374,6 @@ function WorkspaceWalletSection({
   onChanged,
 }: {
   workspace: string;
-  members: WorkspaceMember[];
   wallets: AsyncState<import("../api").ListResponse<WalletRecord>>;
   canFund: boolean;
   canTransfer: boolean;
@@ -1736,7 +1390,7 @@ function WorkspaceWalletSection({
   const [fundAmount, setFundAmount] = useState<Money>("1000.00");
   const [fundReason, setFundReason] = useState("");
 
-  const [toOwner, setToOwner] = useState(members[0]?.name ?? "");
+  const [toOwner, setToOwner] = useState("");
   const [xferAmount, setXferAmount] = useState("200.00");
   const [xferReason, setXferReason] = useState("");
 
@@ -1825,17 +1479,7 @@ function WorkspaceWalletSection({
           <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
             <div className="field" style={{ minWidth: 160 }}>
               <label>{zh ? "目标成员账号" : "Member Username"}</label>
-              {members.length > 0 ? (
-                <select value={toOwner} onChange={(e) => setToOwner(e.target.value)}>
-                  {members.map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {m.name} ({m.role})
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input type="text" value={toOwner} onChange={(e) => setToOwner(e.target.value)} placeholder="wutz" />
-              )}
+              <input type="text" value={toOwner} onChange={(e) => setToOwner(e.target.value)} placeholder="wutz" />
             </div>
             <div className="field" style={{ width: 140 }}>
               <label>{zh ? `划拨金额 (${mainWallet.currency})` : `Amount (${mainWallet.currency})`}</label>

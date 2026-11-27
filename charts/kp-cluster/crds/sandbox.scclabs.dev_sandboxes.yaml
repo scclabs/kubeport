@@ -145,13 +145,10 @@ spec:
                 format: int64
                 type: integer
               phase:
-                description: Phase is Warm | Claimed | Running | Releasing | Failed.
+                description: Phase is Warm | Starting | Claimed | Releasing | Failed.
                 type: string
               podName:
                 description: PodName is the backing pod.
-                type: string
-              snapshotImage:
-                description: SnapshotImage is the saved state image used for resume.
                 type: string
             type: object
         type: object

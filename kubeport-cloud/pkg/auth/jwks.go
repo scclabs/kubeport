@@ -94,7 +94,7 @@ func (p *Principal) Authorize(workspace string) error {
 	return fmt.Errorf("principal %q is not authorized for workspace %q", p.Username, workspace)
 }
 
-// DeriveGroups computes Kubernetes impersonation groups for a user role.
+// DeriveGroups computes standard JWT groups for a user role.
 func DeriveGroups(role string, extra []string) []string {
 	out := make([]string, 0, len(extra)+1)
 	if strings.EqualFold(strings.TrimSpace(role), "platform_admin") {

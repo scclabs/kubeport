@@ -124,23 +124,9 @@ func TestQuantityInWindowSandboxSeconds(t *testing.T) {
 	}
 }
 
-func TestQuantityInWindowGaugeTakesThePeak(t *testing.T) {
-	// A registry holds 10 GiB from :00 to :30, then 30 GiB from :30. The
-	// gauge metric bills the capacity held, so the answer is the peak, not
-	// the average and not the sum.
-	obs := []Observation{{Metric: meteringv1alpha1.MetricRegistryGiB, Intervals: []Interval{
-		{Start: t0, End: t0.Add(30 * time.Minute), Units: 10},
-		{Start: t0.Add(30 * time.Minute), End: t0.Add(time.Hour), Units: 30},
-	}}}
-	got, err := QuantityInWindow(meteringv1alpha1.MetricRegistryGiB, obs, t0, t0.Add(time.Hour))
-	if err != nil || got != "30" {
-		t.Fatalf("registry-gib = %q, %v", got, err)
-	}
-}
-
 func TestQuantityInWindowRejectsUnknownMetric(t *testing.T) {
 	if _, err := QuantityInWindow("flops-hour", nil, t0, t0.Add(time.Hour)); err == nil {
-		t.Fatal("an unpriceable metric must be an error, not a zero bill")
+		t.Fatal("an unknown metric must be an error, not a zero record")
 	}
 }
 
@@ -186,7 +172,7 @@ func TestRecordNameIsStablePerPeriod(t *testing.T) {
 		Workspace: "acme", WorkloadKind: "DevBox", WorkloadName: "box",
 		Metric: meteringv1alpha1.MetricCPUHour, WindowStart: metav1.NewTime(t0),
 	}
-	if a, b := RecordName(&spec), RecordNameForCluster(&spec, ""); a != b {
+	if a, b := RecordNameFor("", spec.WorkloadKind, spec.WorkloadName, spec.Metric, t0), RecordNameForCluster(&spec, ""); a != b {
 		t.Fatalf("an empty cluster must not change the name: %q vs %q", a, b)
 	}
 	if c := RecordNameForCluster(&spec, "cluster-a"); !strings.HasPrefix(c, "cluster-a-devbox-box-cpu-hour-") {
@@ -246,9 +232,6 @@ func TestRecordNameSeparatesInstanceTypeAndResourcePool(t *testing.T) {
 	}
 	if len(nameA) > MaxNameLength || len(nameB) > MaxNameLength {
 		t.Fatalf("record names exceed %d chars: %q / %q", MaxNameLength, nameA, nameB)
-	}
-	if a, b := RecordName(&specA), RecordNameForCluster(&specA, ""); a != b {
-		t.Fatalf("RecordName (%q) must equal RecordNameForCluster with empty cluster (%q)", a, b)
 	}
 }
 
@@ -346,20 +329,6 @@ func TestQuantityInWindowSumsDistinctResourcesAndDeduplicatesSameResource(t *tes
 	got, err := QuantityInWindow(meteringv1alpha1.MetricGPUHour, obs, t0, t0.Add(time.Hour))
 	if err != nil || got != "8" {
 		t.Fatalf("multi-pod quantity = %q, %v; want 8", got, err)
-	}
-}
-
-func TestGaugeInWindowDeduplicatesSameResourceAndIsOrderIndependent(t *testing.T) {
-	// Reversed adjacent intervals must not transiently sum at the boundary, and
-	// duplicate observations of the same resource must not double the peak.
-	obs := []Observation{{Metric: meteringv1alpha1.MetricRegistryGiB, Intervals: []Interval{
-		{Start: t0.Add(30 * time.Minute), End: t0.Add(time.Hour), Units: 30, ResourceID: "reg-a"},
-		{Start: t0, End: t0.Add(30 * time.Minute), Units: 10, ResourceID: "reg-a"},
-		{Start: t0.Add(30 * time.Minute), End: t0.Add(time.Hour), Units: 30, ResourceID: "reg-a"},
-		{Start: t0.Add(30 * time.Minute), End: t0.Add(time.Hour), Units: 5, ResourceID: "reg-b"},
-	}}}
-	if got := GaugeInWindow(obs, t0, t0.Add(time.Hour)); got != 35 {
-		t.Fatalf("GaugeInWindow = %d, want 35", got)
 	}
 }
 

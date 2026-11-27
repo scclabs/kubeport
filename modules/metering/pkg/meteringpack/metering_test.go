@@ -23,31 +23,40 @@ import (
 	meteringv1alpha1 "github.com/scclabs/kubeport/apis/metering/v1alpha1"
 )
 
-func TestQuantityForScalesByWindow(t *testing.T) {
-	got, err := QuantityFor(meteringv1alpha1.MetricGPUHour, 90*time.Minute, 8)
+func TestQuantityInWindowScalesByWindow(t *testing.T) {
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	gpuObs := []Observation{{
+		Metric:    meteringv1alpha1.MetricGPUHour,
+		Intervals: []Interval{{Start: start, End: start.Add(2 * time.Hour), Units: 8}},
+	}}
+	got, err := QuantityInWindow(meteringv1alpha1.MetricGPUHour, gpuObs, start, start.Add(90*time.Minute))
 	if err != nil || got != "12" {
 		t.Fatalf("gpu-hour = %q, %v", got, err)
 	}
-	got, err = QuantityFor(meteringv1alpha1.MetricSandboxSecond, 30*time.Second, 1)
+	sbxObs := []Observation{{
+		Metric:    meteringv1alpha1.MetricSandboxSecond,
+		Intervals: []Interval{{Start: start, End: start.Add(30 * time.Second), Units: 1}},
+	}}
+	got, err = QuantityInWindow(meteringv1alpha1.MetricSandboxSecond, sbxObs, start, start.Add(time.Hour))
 	if err != nil || got != "30" {
 		t.Fatalf("sandbox-second = %q, %v", got, err)
 	}
 }
 
-func TestRecordNameIsStable(t *testing.T) {
+func TestRecordNameForClusterIsStable(t *testing.T) {
 	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	spec := meteringv1alpha1.UsageRecordSpec{
 		WorkloadKind: "TrainJob", WorkloadName: "llama", Metric: meteringv1alpha1.MetricGPUHour,
 		WindowStart: metav1.NewTime(start),
 	}
-	first := RecordName(&spec)
+	first := RecordNameForCluster(&spec, "")
 	if first != "trainjob-llama-gpu-hour-20260301t100000" {
-		t.Fatalf("RecordName = %q", first)
+		t.Fatalf("RecordNameForCluster = %q", first)
 	}
 	// The same fact in a different (but equivalent) spec value must produce
 	// the same name: a retry cannot double-bill.
 	again := spec
-	if RecordName(&again) != first {
+	if RecordNameForCluster(&again, "") != first {
 		t.Fatal("record naming is not deterministic")
 	}
 
@@ -58,7 +67,7 @@ func TestRecordNameIsStable(t *testing.T) {
 	specOD.ActualProvisioning = "ondemand"
 	specTidal := specOD
 	specTidal.ActualProvisioning = "tidal"
-	if RecordName(&specOD) == RecordName(&specTidal) {
-		t.Fatalf("expected distinct record names across provisioning tiers, both %q", RecordName(&specOD))
+	if RecordNameForCluster(&specOD, "") == RecordNameForCluster(&specTidal, "") {
+		t.Fatalf("expected distinct record names across provisioning tiers, both %q", RecordNameForCluster(&specOD, ""))
 	}
 }

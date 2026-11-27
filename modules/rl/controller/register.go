@@ -26,7 +26,7 @@ var Kinds = []string{"RLJob"}
 
 // Register installs the rl controllers on mgr.
 //
-// It is deliberately the module's only entry point: pkg/install calls it, and
+// It is deliberately the module's only entry point: cmd/ calls it, and
 // nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
@@ -37,13 +37,4 @@ func Register(mgr ctrl.Manager) error {
 		return fmt.Errorf("rl job controller: %w", err)
 	}
 	return nil
-}
-
-// KindList describes the module for kpctl schema and the console.
-func KindList() []string {
-	out := make([]string, 0, len(Kinds))
-	for _, k := range Kinds {
-		out = append(out, fmt.Sprintf("rl.scclabs.dev/v1alpha1/%s", k))
-	}
-	return out
 }

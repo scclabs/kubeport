@@ -22,14 +22,6 @@ import (
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/wallet"
 )
 
-// AI Gateway Token metering metric constants (per 1M tokens).
-const (
-	MetricAIInputToken1M       = "ai-input-1m-tokens"
-	MetricAICachedInputToken1M = "ai-cached-input-1m-tokens"
-	MetricAIOutputToken1M      = "ai-output-1m-tokens"
-	MetricAIReasoningToken1M   = "ai-reasoning-1m-tokens"
-)
-
 var oneMillion = big.NewRat(1_000_000, 1)
 
 // TokenUsage captures normalized LLM request token counts.

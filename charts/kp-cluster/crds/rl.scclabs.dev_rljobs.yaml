@@ -22,9 +22,6 @@ spec:
     - jsonPath: .spec.algorithm
       name: Algorithm
       type: string
-    - jsonPath: .status.step
-      name: Step
-      type: integer
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -244,6 +241,11 @@ spec:
                   Running window.
                 format: date-time
                 type: string
+              attempt:
+                description: Attempt counts non-preempted failure retries consumed
+                  against Spec.MaxRetries.
+                format: int32
+                type: integer
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -305,26 +307,12 @@ spec:
                 x-kubernetes-list-type: map
               envReady:
                 type: boolean
-              lastWeightSyncTime:
-                description: LastWeightSyncTime records the most recent rollout weight
-                  refresh.
-                format: date-time
-                type: string
-              latestCheckpoint:
-                description: LatestCheckpoint is the newest persisted policy checkpoint.
-                type: string
-              metrics:
-                additionalProperties:
-                  type: string
-                description: Metrics are the latest reward / KL / throughput values
-                  surfaced to the console.
-                type: object
               observedGeneration:
                 format: int64
                 type: integer
               phase:
-                description: Phase is Pending | Running | Succeeded | Failed | Paused
-                  | Suspended.
+                description: Phase is Pending | Starting | Running | Succeeded | Failed
+                  | Paused.
                 type: string
               preemptionCount:
                 description: PreemptionCount tracks quota-preemption restarts separately
@@ -334,18 +322,10 @@ spec:
               rolloutReady:
                 description: RolloutReady / TrainerReady / EnvReady report role readiness.
                 type: boolean
-              step:
-                description: Step is the current optimization step.
-                format: int64
-                type: integer
               tidalPauseCount:
                 description: TidalPauseCount tracks graceful day-night tidal pool
                   pause cycles separately from failure retries.
                 format: int32
-                type: integer
-              totalSteps:
-                description: TotalSteps is the planned step count.
-                format: int64
                 type: integer
               trainerReady:
                 type: boolean

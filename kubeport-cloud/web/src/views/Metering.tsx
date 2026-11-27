@@ -52,12 +52,6 @@ const PRICING_RULE_METRICS = [
   "cpu-hour",
   "storage-gib-hour",
   "sandbox-second",
-  "registry-gib",
-  "object-gib",
-  "ai-input-token-1m",
-  "ai-cached-input-token-1m",
-  "ai-output-token-1m",
-  "ai-reasoning-token-1m",
 ] as const;
 
 function metricDisplayLabel(locale: Locale, metric: string): string {
@@ -73,20 +67,6 @@ function metricDisplayLabel(locale: Locale, metric: string): string {
       return zh ? "独占网关·时 (gateway-hour)" : "Dedicated Gateway Hours (gateway-hour)";
     case "sandbox-second":
       return zh ? "沙箱·秒 (sandbox-second)" : "Sandbox Seconds (sandbox-second)";
-    case "registry-gib":
-      return zh ? "镜像仓库空间 (registry-gib)" : "Registry GiB (registry-gib)";
-    case "object-gib":
-      return zh ? "对象存储空间 (object-gib)" : "Object Storage GiB (object-gib)";
-    case "ai-input-token-1m":
-      return zh ? "AI 输入 Token / 百万 (ai-input-token-1m)" : "AI Input / 1M Tokens (ai-input-token-1m)";
-    case "ai-cached-input-token-1m":
-      return zh
-        ? "AI 缓存命中输入 / 百万 (ai-cached-input-token-1m)"
-        : "AI Cached Input / 1M Tokens (ai-cached-input-token-1m)";
-    case "ai-output-token-1m":
-      return zh ? "AI 输出 Token / 百万 (ai-output-token-1m)" : "AI Output / 1M Tokens (ai-output-token-1m)";
-    case "ai-reasoning-token-1m":
-      return zh ? "AI 推理 Token / 百万 (ai-reasoning-token-1m)" : "AI Reasoning / 1M Tokens (ai-reasoning-token-1m)";
     default:
       return metric;
   }
@@ -474,7 +454,6 @@ function InstanceSpecsPricingTab({
 
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<ParsedInstanceSpec | null>(null);
-  const [overwrite, setOverwrite] = useState(false);
   const [syncResult, setSyncResult] = useState<SyncSpecPricesResult | null>(null);
   const [ruleMetric, setRuleMetric] = useState<string>("gateway-hour");
   const [ruleSpec, setRuleSpec] = useState("dedicated-http");
@@ -519,7 +498,7 @@ function InstanceSpecsPricingTab({
   );
 
   const syncMut = useMutation(
-    async (ow: boolean) => syncSpecPrices({ overwrite: ow, currency: "CNY", refresh: true }),
+    async () => syncSpecPrices({ currency: "CNY", refresh: true }),
     (res) => {
       setSyncResult(res);
       const errCount = res.errors ?? (res.synced ?? []).filter((it) => it.action === "error").length;
@@ -627,20 +606,11 @@ function InstanceSpecsPricingTab({
               type="button"
               className="btn outline-primary"
               disabled={syncMut.pending || !clusterReady}
-              onClick={() => syncMut.run("sync", overwrite)}
+              onClick={() => syncMut.run("sync", undefined)}
             >
               <RefreshIcon spin={syncMut.pending} />
               <span>{syncMut.pending ? t("pricing.syncing") : t("pricing.syncBtn")}</span>
             </button>
-            <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: "pointer", userSelect: "none" }}>
-              <input
-                type="checkbox"
-                checked={overwrite}
-                disabled={syncMut.pending || !clusterReady}
-                onChange={(ev) => setOverwrite(ev.target.checked)}
-              />
-              <span>{t("pricing.overwriteLabel")}</span>
-            </label>
           </div>
         }
         right={

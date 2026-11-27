@@ -1,16 +1,12 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// kp-apiserver serves this bundle from its own origin, under `/`, and serves
-// `/api/v1` from the same process. Nothing here needs a base path or an asset
-// CDN: the whole point is that kp-apiserver is one image with the console inside it.
+// kp-cloud serves this bundle under `/` and serves `/api/v1` and `/ai/v1` from the same origin.
 export default defineConfig({
   plugins: [react()],
   build: {
     outDir: "dist",
-    // Vite copies files in web/console/dist? No — the Go build copies
-    // web/dist -> web/console/dist itself (see the Dockerfile and the
-    // `console` build tag), so this stays the single source of truth.
+    // The Go `console` build embeds `web/dist` via `go:embed`, so `dist` stays the single source of truth.
     emptyOutDir: true,
     target: "es2020",
     assetsInlineLimit: 4096,
@@ -28,13 +24,13 @@ export default defineConfig({
     },
   },
   server: {
-    // `make web-dev` with `make run-apiserver` in another shell: forward the
-    // canonical `/v1`, legacy `/api`, and `/.well-known` routes instead of
-    // asking the developer to fight CORS.
+    // `make web-dev` with local `kp-cloud`: forward `/v1`, `/api`, `/ai`, `/docs`, and `/.well-known`.
     proxy: {
-      "/v1": { target: "http://127.0.0.1:8080", changeOrigin: true, ws: true },
-      "/api": { target: "http://127.0.0.1:8080", changeOrigin: true, ws: true },
-      "/.well-known": { target: "http://127.0.0.1:8080", changeOrigin: true },
+      "/v1": { target: "http://127.0.0.1:8090", changeOrigin: true, ws: true },
+      "/api": { target: "http://127.0.0.1:8090", changeOrigin: true, ws: true },
+      "/ai": { target: "http://127.0.0.1:8090", changeOrigin: true },
+      "/docs": { target: "http://127.0.0.1:8090", changeOrigin: true },
+      "/.well-known": { target: "http://127.0.0.1:8090", changeOrigin: true },
     },
   },
 });

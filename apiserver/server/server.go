@@ -122,10 +122,9 @@ func (s *Server) Handler() http.Handler {
 
 // Serve answers requests on addr until the process stops.
 //
-// ReadHeaderTimeout is set and nothing else: a log follow or a watch is one
-// response held open for hours, so a write deadline here would truncate the
-// very streams this layer exists to proxy. Their liveness is the caller's
-// context and the tunnel's heartbeat, not a server timeout.
+// ReadHeaderTimeout is set and nothing else: a log follow is one response held
+// open for hours, so a write deadline here would truncate streams. Stream
+// cancellation comes from the client's request context, not a server write timeout.
 func (s *Server) Serve(addr string) error {
 	s.mount()
 	s.http = &http.Server{
@@ -165,8 +164,7 @@ func (s *Server) mount() {
 func (s *Server) router() http.Handler {
 	rt := s.routes
 	r := chi.NewRouter()
-	// Do not install chi's unconditional RealIP middleware: trusting spoofable
-	// X-Forwarded-For headers lets unauthenticated callers bypass login IP rate limits.
+	// Avoid chi's unconditional RealIP middleware so spoofable X-Forwarded-For headers are ignored.
 	r.Use(middleware.RequestID, middleware.Recoverer, s.securityHeaders, s.accessLog)
 
 	r.Get("/healthz", rt.Health)

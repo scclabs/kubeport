@@ -86,20 +86,6 @@ func TestURLSchemeFollowsProtocol(t *testing.T) {
 	}
 }
 
-func TestTargetDefaults(t *testing.T) {
-	r := &gatewayv1alpha1.SSHRoute{Spec: gatewayv1alpha1.SSHRouteSpec{Workspace: "acme", TargetName: "box"}}
-	if TargetPort(r) != DefaultTargetPort {
-		t.Fatalf("target port = %d", TargetPort(r))
-	}
-	if TargetNamespace(r) != "acme" {
-		t.Fatalf("namespace = %q", TargetNamespace(r))
-	}
-	r.Spec.TargetNamespace = "acme-build"
-	if TargetNamespace(r) != "acme-build" {
-		t.Fatalf("explicit namespace = %q", TargetNamespace(r))
-	}
-}
-
 func TestValidateRouteTenantIsolation(t *testing.T) {
 	crossWS := &gatewayv1alpha1.SSHRoute{
 		Spec: gatewayv1alpha1.SSHRouteSpec{
@@ -129,31 +115,6 @@ func TestValidateRouteTenantIsolation(t *testing.T) {
 	buildNS.Namespace = "acme"
 	if err := ValidateRoute(buildNS); err != nil {
 		t.Fatalf("build namespace target should be allowed: %v", err)
-	}
-}
-
-func TestBuildSSHPiperUpstreamSanitizesKeys(t *testing.T) {
-	r := &gatewayv1alpha1.SSHRoute{
-		Spec: gatewayv1alpha1.SSHRouteSpec{
-			Workspace: "acme", TargetKind: "devbox", TargetName: "box-1",
-		},
-	}
-	keys := []string{
-		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@host",
-		`command="/bin/sh" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBad`,
-		"ssh-ed25519 AAAAC3Nza\nssh-ed25519 AAAAC3Inject",
-	}
-	up := BuildSSHPiperUpstream(r, "alice", keys, "ssh-ed25519 AAAAC3HostKey\ninjected")
-	if len(up.AuthorizedKeys) != 1 || up.AuthorizedKeys[0] != "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest" {
-		t.Fatalf("AuthorizedKeys = %v, want only sanitized valid key", up.AuthorizedKeys)
-	}
-	if up.KnownHostsData != "" {
-		t.Fatalf("injected host key must be rejected, got %q", up.KnownHostsData)
-	}
-
-	valid := BuildSSHPiperUpstream(r, "alice", keys[:1], "ssh-ed25519 AAAAC3HostKey comment")
-	if valid.KnownHostsData != "box-1.acme.svc ssh-ed25519 AAAAC3HostKey\n" || valid.IgnoreHostKey {
-		t.Fatalf("valid upstream = %+v", valid)
 	}
 }
 

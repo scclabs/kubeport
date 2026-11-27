@@ -216,6 +216,22 @@ func TestActionPatchEnableDisable(t *testing.T) {
 			t.Errorf("action %s spec.disabled = %v, want %v", tc.action, spec["disabled"], tc.want)
 		}
 	}
+
+	// :start must clear AnnotationSuspendReason just like :resume/:unsuspend/:unfreeze.
+	reqStart := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/devboxes/box-1:start", http.NoBody)
+	startPatch, err := actionPatchForKind(reqStart, "DevBox", "start")
+	if err != nil {
+		t.Fatalf("actionPatchForKind(start) failed: %v", err)
+	}
+	if !strings.Contains(string(startPatch), `"kubeport.scclabs.dev/suspend-reason":null`) {
+		t.Fatalf(":start patch missing suspend-reason clear: %s", startPatch)
+	}
+
+	// InferService must reject invalid :stop/:start actions.
+	reqStop := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/inferservices/svc:stop", http.NoBody)
+	if _, err := actionPatchForKind(reqStop, "InferService", "stop"); err == nil {
+		t.Fatal("expected error for :stop on InferService")
+	}
 }
 
 func TestDevBoxCommitImageCreatesSnapshotBuild(t *testing.T) {

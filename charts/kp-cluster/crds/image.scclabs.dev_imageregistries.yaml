@@ -55,9 +55,8 @@ spec:
                   secret.
                 type: string
               default:
-                description: |-
-                  Default marks the registry used when a workload names none. Exactly one
-                  registry should be default; kubeport defaults to the registry named "default".
+                description: Default marks the registry used when a workload names
+                  none.
                 type: boolean
               host:
                 description: Host is the registry endpoint, e.g. harbor.example.com.
@@ -66,22 +65,6 @@ spec:
                 description: Insecure skips TLS verification (on-prem Harbor without
                   a CA).
                 type: boolean
-              replicas:
-                description: Replicas lists peer registries this one syncs to.
-                items:
-                  description: ImageRegistryPeer is a replication target.
-                  properties:
-                    host:
-                      type: string
-                    name:
-                      type: string
-                    secretRef:
-                      type: string
-                  required:
-                  - host
-                  - name
-                  type: object
-                type: array
             required:
             - host
             type: object

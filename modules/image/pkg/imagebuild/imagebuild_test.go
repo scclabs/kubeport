@@ -83,9 +83,6 @@ func TestPullSecretIsDockerConfigJSON(t *testing.T) {
 	if !strings.Contains(body, "harbor.example.com") || !strings.Contains(body, `"auth":`) {
 		t.Fatalf("config = %s", body)
 	}
-	if twin := PullSecretFromStatus(repo, "acme", "h", "u", "p"); twin.Name != wellknown.DevBoxDockerConfigSecret {
-		t.Fatalf("devbox twin = %q", twin.Name)
-	}
 }
 
 func TestBuildPodPerMode(t *testing.T) {

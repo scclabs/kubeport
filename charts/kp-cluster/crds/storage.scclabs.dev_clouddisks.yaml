@@ -25,9 +25,6 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
-    - jsonPath: .status.boundTo
-      name: Bound
-      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -55,29 +52,15 @@ spec:
             description: CloudDiskSpec declares a persistent personal disk.
             properties:
               deleteWithOwner:
-                description: DeleteWithOwner removes the disk when the owning devbox
+                description: DeleteWithOwner removes the backing PVC when this CloudDisk
                   is deleted.
                 type: boolean
-              mountPath:
-                default: /mnt/disk
-                description: MountPath is the conventional in-pod mount path.
-                type: string
-              owner:
-                description: Owner is the human account the disk belongs to.
-                type: string
               size:
                 description: Size is the requested capacity, e.g. "1Ti".
                 type: string
               storageClassName:
                 description: StorageClassName is the backing class; empty means the
                   platform default.
-                type: string
-              type:
-                default: pvc
-                description: Type is pvc | hostpath.
-                enum:
-                - pvc
-                - hostpath
                 type: string
               workspace:
                 description: Workspace is the owning tenant.
@@ -89,8 +72,6 @@ spec:
           status:
             description: CloudDiskStatus reports binding state.
             properties:
-              boundTo:
-                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -157,9 +138,6 @@ spec:
                 type: string
               pvcName:
                 type: string
-              usedBytes:
-                format: int64
-                type: integer
             type: object
         type: object
     served: true

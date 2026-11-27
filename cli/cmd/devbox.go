@@ -42,7 +42,7 @@ func NewDevboxCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		newDevboxCreate(a),
-		simpleList(a, "devboxes", "", "List devboxes with phase, node and SSH coordinates"),
+		simpleList(a, "devboxes", "List devboxes with phase, node and SSH coordinates"),
 		newDevboxLifecycle(a, "start"),
 		newDevboxLifecycle(a, "stop"),
 		newDevboxLifecycle(a, "delete"),
@@ -119,12 +119,12 @@ func newDevboxCreate(a *ui.Attributes) *cobra.Command {
 			return createAndMaybeWait(a, cmd, cl, "/v1/devboxes", body, "devbox")
 		}),
 	}
-	c.Flags().StringVar(&image, "image", "", "image reference (optional; defaults to recommended ClusterImage)")
-	c.Flags().StringVarP(&instanceType, "instance-type", "t", "", "compute flavor (optional; defaults to smallest flavor in pool)")
+	c.Flags().StringVar(&image, "image", "", "image reference (optional; defaults to cluster default devbox ClusterImage)")
+	c.Flags().StringVarP(&instanceType, "instance-type", "t", "", "compute flavor (optional; defaults to smallest compatible flavor)")
 	c.Flags().StringVarP(&pool, "pool", "p", "", "resource pool (optional; auto-selected when omitted)")
 	c.Flags().StringVar(&queue, "queue", "", "workload queue (optional; defaults to ondemand, spot is rejected)")
 	c.Flags().StringVarP(&workspace, "workspace", "w", "", "tenant workspace")
-	c.Flags().Int32Var(&systemDisk, "system-disk-gib", 0, "persistent system disk size in GiB (optional; defaults to 50)")
+	c.Flags().Int32Var(&systemDisk, "system-disk-gib", 0, "persistent system disk size in GiB (optional; defaults to 100)")
 	c.Flags().Int32Var(&idleMinutes, "idle-shutdown", 30, "auto-suspend after this many idle minutes (0 = never)")
 	c.Flags().BoolVar(&suspend, "suspended", false, "create without starting")
 	c.Flags().StringArrayVarP(&volumeFlags, "volume", "v", nil, "mount a volume (kind auto-detected): NAME[:MOUNT_PATH[:ro]] (repeatable)")
@@ -411,43 +411,47 @@ func newLogsCommand(a *ui.Attributes, plural, short string) *cobra.Command {
 			if encoded := q.Encode(); encoded != "" {
 				path += "?" + encoded
 			}
-			resp, err := cl.Stream(cmd.Context(), http.MethodGet, path, nil, "")
-			if err != nil {
-				return err
-			}
-			defer func() { _ = resp.Body.Close() }()
-			isStructured := a.Agent || (a.Output != "" && a.Output != "table")
-			if !follow && isStructured {
-				raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-				if readErr != nil {
-					return &ui.Error{Code: "READ_FAILED", Message: readErr.Error(), Retryable: true}
-				}
-				return emit(a, map[string]any{"name": args[0], "logs": string(raw)})
-			}
-			if follow && isStructured {
-				outFmt := a.Output
-				if outFmt == "" || outFmt == "table" || outFmt == "json" {
-					outFmt = "jsonl"
-				}
-				sc := bufio.NewScanner(resp.Body)
-				sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
-				for sc.Scan() {
-					if err := ui.Render(cmd.OutOrStdout(), outFmt, map[string]any{"name": args[0], "line": sc.Text()}); err != nil {
-						return err
-					}
-				}
-				if scanErr := sc.Err(); scanErr != nil {
-					return &ui.Error{Code: "READ_FAILED", Message: scanErr.Error(), Retryable: true}
-				}
-				return nil
-			}
-			if _, err := io.Copy(cmd.OutOrStdout(), resp.Body); err != nil {
-				return &ui.Error{Code: "READ_FAILED", Message: err.Error(), Retryable: true}
-			}
-			return nil
+			return streamLogs(a, cmd, cl, path, args[0], follow)
 		}),
 	}
 	c.Flags().BoolVarP(&follow, "follow", "f", false, "follow the stream")
 	c.Flags().Int64Var(&tailLines, "tail", 200, "number of recent log lines to show")
 	return c
+}
+
+func streamLogs(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, path, name string, follow bool) error {
+	resp, err := cl.Stream(cmd.Context(), http.MethodGet, path, nil, "")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	isStructured := a.Agent || (a.Output != "" && a.Output != "table")
+	if !follow && isStructured {
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		if readErr != nil {
+			return &ui.Error{Code: "READ_FAILED", Message: readErr.Error(), Retryable: true}
+		}
+		return emit(a, map[string]any{"name": name, "logs": string(raw)})
+	}
+	if follow && isStructured {
+		outFmt := a.Output
+		if outFmt == "" || outFmt == "table" || outFmt == "json" {
+			outFmt = "jsonl"
+		}
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+		for sc.Scan() {
+			if err := ui.Render(cmd.OutOrStdout(), outFmt, map[string]any{"name": name, "line": sc.Text()}); err != nil {
+				return err
+			}
+		}
+		if scanErr := sc.Err(); scanErr != nil {
+			return &ui.Error{Code: "READ_FAILED", Message: scanErr.Error(), Retryable: true}
+		}
+		return nil
+	}
+	if _, err := io.Copy(cmd.OutOrStdout(), resp.Body); err != nil {
+		return &ui.Error{Code: "READ_FAILED", Message: err.Error(), Retryable: true}
+	}
+	return nil
 }

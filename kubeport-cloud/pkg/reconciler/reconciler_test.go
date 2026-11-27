@@ -95,8 +95,8 @@ func TestOutboxNetworkRetryIdempotencyAndSuccess(t *testing.T) {
 	})
 	_, err := st.CreatePoolOrderWithDebit(ctx, store.CreateOrderInput{
 		Order: order.Record{
-			ID: "ord-net", Workspace: "team-a", Cluster: "bj1", PoolName: "kp-ord-net",
-			Mode: order.ModeDedicated, InstanceType: "gpu-h800-8x", NodeCount: 1, DurationDays: 1,
+			ID: "ord-net", Workspace: "team-a", Cluster: "bj1",
+			InstanceType: "gpu-h800-8x", NodeCount: 1, DurationDays: 1,
 			Payer: order.PayerWorkspace, Currency: "CNY", UnitPrice: "1.00", TotalPrice: "192.00",
 		},
 		EntryID: "debit:ord-net", Operator: "alice",
@@ -135,21 +135,14 @@ func TestOutboxNetworkRetryIdempotencyAndSuccess(t *testing.T) {
 	}
 }
 
-func TestInsufficientCapacityRefundsAndReleasesPool(t *testing.T) {
+func TestPermanentProvisionErrorAndExpiryRefundAndRelease(t *testing.T) {
 	released := false
 	gpus := int32(8)
 	wsObj := workspacev1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "team-a"},
-		Status: workspacev1alpha1.WorkspaceStatus{
-			Phase: "Pending",
-			Conditions: []metav1.Condition{{
-				Type:    "QuotaReady",
-				Status:  metav1.ConditionFalse,
-				Reason:  "InsufficientCapacity",
-				Message: "only 0 idle GPUs available, need 16",
-			}},
-		},
+		Status:     workspacev1alpha1.WorkspaceStatus{Phase: "Running"},
 	}
+	rejectPatch := false
 	clusterSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -161,6 +154,10 @@ func TestInsufficientCapacityRefundsAndReleasesPool(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/team-a":
 			_ = json.NewEncoder(w).Encode(wsObj)
 		case r.Method == http.MethodPatch && r.URL.Path == "/v1/workspaces/team-a":
+			if rejectPatch {
+				http.Error(w, `{"code":"INVALID_ARGUMENT","message":"cluster rejected workspace patch"}`, http.StatusBadRequest)
+				return
+			}
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if md, ok := body["metadata"].(map[string]any); ok {
@@ -195,30 +192,60 @@ func TestInsufficientCapacityRefundsAndReleasesPool(t *testing.T) {
 	_, _, _, _ = st.ApplyWalletEntry(ctx, store.ApplyWalletInput{
 		Workspace: "team-a", Currency: "CNY", Type: "credit", Amount: "400.00", EntryID: "topup-cap",
 	})
-	_, _ = st.CreatePoolOrderWithDebit(ctx, store.CreateOrderInput{
+
+	// 1. Permanent 4xx during provision outbox delivery fails the order and refunds automatically.
+	rejectPatch = true
+	_, err := st.CreatePoolOrderWithDebit(ctx, store.CreateOrderInput{
 		Order: order.Record{
-			ID: "ord-cap", Workspace: "team-a", Cluster: "bj1", PoolName: "kp-ord-cap",
-			Mode: order.ModeDedicated, InstanceType: "gpu-h800-8x", NodeCount: 2, DurationDays: 1,
+			ID: "ord-fail", Workspace: "team-a", Cluster: "bj1",
+			InstanceType: "gpu-h800-8x", NodeCount: 2, DurationDays: 1,
 			Payer: order.PayerWorkspace, Currency: "CNY", UnitPrice: "1.00", TotalPrice: "384.00",
 		},
-		EntryID: "debit:ord-cap", Operator: "alice",
+		EntryID: "debit:ord-fail", Operator: "alice",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	signer, _ := auth.NewSigner("https://cloud.example", nil)
-	rec := &Reconciler{Store: st, Client: clusterclient.New(signer)}
-	rec.Step(ctx) // provision + detect InsufficientCapacity -> refund + enqueue release
-	rec.Step(ctx) // flush release outbox
+	now := time.Now().UTC()
+	rec := &Reconciler{Store: st, Client: clusterclient.New(signer), Now: func() time.Time { return now }}
+	rec.Step(ctx)
 
-	ord, _ := st.GetPoolOrder(ctx, "team-a", "ord-cap")
+	ord, _ := st.GetPoolOrder(ctx, "team-a", "ord-fail")
 	if ord.Phase != order.PhaseFailed || ord.RefundedAmount != "384.00" {
-		t.Fatalf("order after capacity failure = %+v", ord)
+		t.Fatalf("order after permanent failure = %+v", ord)
 	}
 	w, _ := st.GetWallet(ctx, "team-a", "")
 	if w.Balance != "400.00" {
 		t.Fatalf("wallet balance after auto-refund = %s, want 400.00", w.Balance)
 	}
+
+	// 2. An Active order past ExpiresAt expires and releases workspace computeQuotas via outbox.
+	rejectPatch = false
+	_, err = st.CreatePoolOrderWithDebit(ctx, store.CreateOrderInput{
+		Order: order.Record{
+			ID: "ord-exp", Workspace: "team-a", Cluster: "bj1",
+			InstanceType: "gpu-h800-8x", NodeCount: 1, DurationDays: 1,
+			Payer: order.PayerWorkspace, Currency: "CNY", UnitPrice: "1.00", TotalPrice: "192.00",
+		},
+		EntryID: "debit:ord-exp", Operator: "alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = time.Now().UTC().Add(time.Second)
+	rec.Step(ctx) // provision + converge to Active
+	now = now.Add(25 * time.Hour)
+	rec.Step(ctx) // detect expiry -> enqueue release
+	rec.Step(ctx) // flush release outbox
+
+	expOrd, _ := st.GetPoolOrder(ctx, "team-a", "ord-exp")
+	if expOrd.Phase != order.PhaseExpired {
+		t.Fatalf("expired order phase = %s, want Expired", expOrd.Phase)
+	}
 	if !released || len(wsObj.Spec.ComputeQuotas) != 0 {
-		t.Fatalf("expected release outbox event to roll back workspace computeQuotas, got %+v (released=%v)", wsObj.Spec.ComputeQuotas, released)
+		t.Fatalf("expected release outbox event to clear workspace computeQuotas, got %+v (released=%v)", wsObj.Spec.ComputeQuotas, released)
 	}
 }
 

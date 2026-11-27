@@ -292,11 +292,8 @@ func MCPTools() []Tool {
 					"buildScript":    map[string]any{"type": "string", "description": "shell script to layer onto baseImage in BaseImageScript mode"},
 					"buildContext":   map[string]any{"type": "object", "description": "ImageBuild buildContext ({type, gitURL, gitRef, dockerfile, inlineFiles})"},
 					"sourceRef":      map[string]any{"type": "string", "description": "source DevBox name for Snapshot mode"},
-					"registry":       map[string]any{"type": "string", "description": "destination ImageRegistry name"},
-					"instanceType":   map[string]any{"type": "string", "description": "builder InstanceType"},
 					"platform":       map[string]any{"type": "string", "description": "target OCI platform (e.g. linux/amd64)"},
 					"timeoutSeconds": map[string]any{"type": "integer", "description": "build timeout in seconds"},
-					"replicateTo":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "secondary registry names for replication"},
 					"workspace":      map[string]any{"type": "string"},
 				},
 				"required": []string{"targetImage"},
@@ -643,7 +640,7 @@ func callTool(cmd *cobra.Command, a *ui.Attributes, name string, raw json.RawMes
 		err = client.Post(ctx, "/v1/devboxes", createBody("devbox", body, client.Workspace), &out)
 	case "kp_image_build":
 		body := map[string]any{}
-		for _, k := range []string{"name", "mode", "targetImage", "baseImage", "buildScript", "buildContext", "sourceRef", "registry", "instanceType", "platform", "timeoutSeconds", "replicateTo"} {
+		for _, k := range []string{"name", "mode", "targetImage", "baseImage", "buildScript", "buildContext", "sourceRef", "platform", "timeoutSeconds"} {
 			if v := obj(k); v != nil {
 				body[k] = v
 			}

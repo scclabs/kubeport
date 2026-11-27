@@ -14,11 +14,11 @@
 
 // Package auth handles caller authentication for the API server.
 //
-// It turns a bearer credential into an *identity.Principal (an account, its
-// tenant and its scopes) and from there into a Kubernetes Impersonation that
-// the cluster's own RBAC evaluates. Nothing here decides whether a caller may
-// use a workload kind: that is the cluster authorizer's job, and duplicating it
-// here would be the first step toward a second, divergent policy.
+// It turns a bearer credential into an *identity.Principal (user + keyID)
+// used for auditing (annotation createdBy), idempotency scoping, and STS token
+// issuance. Upstream Kubernetes reads and writes run under kp-apiserver's own
+// ServiceAccount rather than per-caller RBAC impersonation; commercial multi-user
+// authorization belongs to the upstream control plane (kubeport-cloud).
 //
 // Two credentials resolve here: a static API key (kp_sk_...) from the
 // operator's key file, and a short-lived delegated Bearer JWT verified against

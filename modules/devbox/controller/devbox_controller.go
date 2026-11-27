@@ -160,18 +160,6 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	base := db.DeepCopy()
 
 	if !db.DeletionTimestamp.IsZero() {
-		if kubeutil.RemoveFinalizer(&db, wellknown.FinalizerDevbox) {
-			if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{}, nil
-	}
-
-	if kubeutil.AddFinalizer(&db, wellknown.FinalizerDevbox) {
-		if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, err
-		}
 		return ctrl.Result{}, nil
 	}
 
@@ -900,7 +888,7 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.
 		db.Status.ActiveImageDigest = digest
 	}
 	if devboxpack.SSHEnabled(db) {
-		db.Status.SSHPort = devboxpack.SSHPort(db)
+		db.Status.SSHPort = devboxpack.SSHPort()
 		db.Status.SSHHost = fmt.Sprintf("%s.%s.svc.cluster.local", db.Name, db.Namespace)
 	} else {
 		db.Status.SSHPort = 0

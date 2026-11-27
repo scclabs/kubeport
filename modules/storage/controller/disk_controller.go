@@ -87,7 +87,7 @@ func (r *SharedVolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	base := sv.DeepCopy()
 
 	if err := storagepack.ValidateSharedVolume(&sv); err != nil {
-		sv.Status.Phase = phaseInvalid
+		sv.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&sv.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: err.Error(), ObservedGeneration: sv.Generation,
@@ -213,7 +213,7 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 			return ctrl.Result{}, nil
 		}
-		disk.Status.Phase = phaseInvalid
+		disk.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", disk.Spec.Workspace, disk.Namespace),
@@ -234,7 +234,7 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		var ws workspacev1alpha1.Workspace
 		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &ws); err == nil {
 			if len(ws.Spec.StoragePools) > 0 && !slices.Contains(ws.Spec.StoragePools, disk.Spec.StorageClassName) {
-				disk.Status.Phase = phaseInvalid
+				disk.Status.Phase = wellknown.PhaseInvalid
 				kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
 					Type: condValid, Status: metav1.ConditionFalse, Reason: "StoragePoolDenied",
 					Message:            fmt.Sprintf("storage class %q is not in workspace %q storagePools", disk.Spec.StorageClassName, ws.Name),
@@ -264,7 +264,7 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	want, err := storagepack.DiskClaim(&disk)
 	if err != nil {
-		disk.Status.Phase = phaseInvalid
+		disk.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&disk.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: err.Error(), ObservedGeneration: disk.Generation,
@@ -309,9 +309,6 @@ func (r *CloudDiskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		Reason: "Observed", Message: "claim " + cur.Name + " is " + string(cur.Status.Phase),
 		ObservedGeneration: disk.Generation,
 	})
-	if capacity, ok := cur.Status.Capacity[corev1.ResourceStorage]; ok {
-		disk.Status.UsedBytes = capacity.Value()
-	}
 	return ctrl.Result{RequeueAfter: requeueStorage}, r.writeStatus(ctx, &disk, base)
 }
 

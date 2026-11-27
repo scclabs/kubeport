@@ -10,26 +10,26 @@
 flowchart TB
     User["终端用户 / 企业管理员 / CLI & OpenAPI 客户端"]
     subgraph Cloud["kubeport-cloud (多集群商业与治理控制面 · Huma v2 + chi/v5)"]
-        UI["React 管理控制台 (web/)<br/>工作空间内钱包 · 资源组按天包节点 · 多集群切换"]
-        APISrv["Huma v2 REST & OpenAPI 3.1 服务<br/>• 中央 IAM (/v1/users, /v1/keys, /v1/auth/login)<br/>• Ed25519 JWKS 签发 (/.well-known/jwks.json)<br/>• 商业 API (Wallet / Pricing / PoolOrders / Metering)<br/>• 透传代理 (/v1/* & /api/v1/* → 目标集群)"]
-        Rec["后台协调器 (pkg/reconciler)<br/>• Transactional Outbox 下发与退避重试<br/>• 订单状态收敛、失败自动退款与到期释放<br/>• 增量游标物理计量拉取与扣费<br/>• 余额 <=0 自动触发跨集群 Workspace :suspend"]
-        PG[("PostgreSQL (PGStore)<br/>用户 · 集群清单 · 钱包账本 · 订单<br/>Outbox · 定价规则 · 计量游标与扣费流水")]
+        UI["React 管理控制台 (web/)<br/>工作空间内钱包 · GPU 保底配额订购 · AI Gateway"]
+        APISrv["Huma v2 REST & OpenAPI 3.1 服务<br/>• 中央 IAM (/v1/users, /v1/keys, /v1/auth/login)<br/>• Ed25519 JWKS 签发 (/.well-known/jwks.json)<br/>• 商业 & AI API (Wallet / Pricing / PoolOrders / Metering / AI)<br/>• 透传代理 (/v1/* & /api/v1/* → 目标集群)"]
+        Rec["后台协调器 (pkg/reconciler)<br/>• Transactional Outbox 下发与退避重试<br/>• 订单状态收敛、失败自动退款与到期释放<br/>• 增量游标物理计量拉取与扣费 / AI Token 批结算<br/>• 余额 <=0 自动触发跨集群 Workspace :suspend"]
+        PG[("PostgreSQL (PGStore · 16 张表)<br/>用户 · 集群 · 钱包账本 · 订单 · Outbox · 定价<br/>计量游标与扣费 · AI 模型/密钥/Token 结算")]
         UI --> APISrv
         APISrv <--> PG
         Rec <--> PG
     end
 
     subgraph ClusterA["单集群 A: kp-apiserver (零外部 DB · --trusted-jwks-url)"]
-        KPA["无状态 API + RBAC Impersonation<br/>(DevBox / TrainJob / InferService / ResourcePool.autoAllocate / UsageRecord)"]
+        KPA["无状态 API + ServiceAccount 代理<br/>(DevBox / TrainJob / InferService / Workspace.computeQuotas / UsageRecord)"]
     end
 
     subgraph ClusterB["单集群 B: kp-apiserver (零外部 DB · --trusted-jwks-url)"]
-        KPB["无状态 API + RBAC Impersonation<br/>(DevBox / TrainJob / InferService / ResourcePool.autoAllocate / UsageRecord)"]
+        KPB["无状态 API + ServiceAccount 代理<br/>(DevBox / TrainJob / InferService / Workspace.computeQuotas / UsageRecord)"]
     end
 
     User -->|"1. Bearer kp_sess_* / kp_sk_*"| APISrv
-    APISrv -->|"2. 注入 60s Ed25519 JWT (iss/sub/groups/workspaces)"| ClusterA & ClusterB
-    Rec -->|"3. Admin JWT + Idempotency-Key (建池/冻结/拉取计量)"| ClusterA & ClusterB
+    APISrv -->|"2. 注入 60s Ed25519 JWT (iss/sub/workspaces)"| ClusterA & ClusterB
+    Rec -->|"3. Admin JWT + Idempotency-Key (调谐配额/冻结/拉取计量)"| ClusterA & ClusterB
     ClusterA -. "4. 启动时与定期缓存公钥 (/.well-known/jwks.json)" .-> APISrv
     ClusterB -. "4. 启动时与定期缓存公钥 (/.well-known/jwks.json)" .-> APISrv
 ```
@@ -47,8 +47,9 @@ flowchart TB
 | **用户、API Key、多集群注册清单** | `kubeport-cloud` PG | ✅ **是** | 主控直接写入 PG；通过 60 秒 JWT 动态投射至下游集群，不在集群内创建冗余 Secret。 |
 | **钱包余额、划拨流水、定价规则、资源组订单** | `kubeport-cloud` PG | ✅ **是** | 本地 ACID 事务 + `EntryID` 幂等键 + **Transactional Outbox** 异步交付下游集群。 |
 | **物理用量增量游标与计费流水 (`billing_charges`)** | 单集群 `UsageRecord` → PG 增量归档 | ✅ **部分归档** | 按 `(cluster, record_id)` 持续对齐并记录已扣费快照 `billed_quantity`，保证崩溃恢复永不重扣/漏扣。 |
-| **工作负载与计算资源（`DevBox`、`TrainJob`、`InferService`、`Queue`、`SharedVolume` 等 32 个 CRD）** | **各单集群 `kube-apiserver`** | ❌ **绝不落库** | 列表/详情/生命周期动作由 `pkg/api/proxy.go` 携带 60s Delegated JWT 直连实时透传，仅 `/v1/overview` 与 `/v1/inventory` 并行扇出内存聚合。 |
-| **专属资源组与空闲物理节点纳管结果 (`status.allocatedNodes`)** | 单集群 `ResourcePool` 控制面 | ⚠️ **结果投影** | 订单目标态与费用在 PG，实际选中并加污点的节点列表通过 `ReconcileOrders` 反写回订单的 `allocatedNodes`。 |
+| **工作负载与计算资源（`DevBox`、`TrainJob`、`InferService`、`Workspace`、`SharedVolume` 等 31 个 CRD）** | **各单集群 `kube-apiserver`** | ❌ **绝不落库** | 列表/详情/生命周期动作由 `pkg/api/proxy.go` 携带 60s Delegated JWT 直连实时透传，仅 `/v1/overview` 与 `/v1/inventory` 并行扇出内存聚合。 |
+| **工作空间逻辑保底配额订单（`Workspace.spec.computeQuotas`）** | `kubeport-cloud` PG（订单账本）→ 单集群 `Workspace` | ⚠️ **幂等投影** | 订单交易态与费用在 PG，生效后通过 Outbox 以 `POST /v1/apply` 幂等增减单集群 `Workspace.spec.computeQuotas` 保底 GPU 数并对齐健康检查。 |
+| **AI Gateway 模型目录、访问密钥与 Token 流水** | `kubeport-cloud` PG（`ai_*` 表） | ✅ **是** | 高频 `/ai/v1/*` 请求账本与 `kp_ai_*` 配额预算留在 PG 异步批结算，绝不写入 etcd `UsageRecord`。 |
 
 ---
 
@@ -63,7 +64,7 @@ flowchart TB
    --trusted-jwks-url https://cloud.example.com/.well-known/jwks.json
    --trusted-jwt-issuer https://cloud.example.com
    ```
-   下游通过 `apiserver/auth/jwt.go` 本地缓存 JWK 公钥集离线验证签名，并在审计与 STS 主体映射中使用 `sub`；多租户 RBAC 授权已在 `kubeport-cloud` 代理层完成，不再依赖单集群 Kubernetes `Impersonate-User` / `Impersonate-Group`。
+   下游通过 `apiserver/auth/jwt.go` 本地缓存 JWK 公钥集离线验证签名，并在审计与 STS 主体映射中使用 `sub`；多租户 RBAC 授权统一由 `kubeport-cloud` 代理层裁决，下层 `kp-apiserver` 直接以最小权限 ServiceAccount 执行集群请求。
 
 ---
 
@@ -76,8 +77,8 @@ flowchart TB
   - 空间所有者或管理员可通过 `POST /v1/workspaces/{ws}/wallet:transfer` 将主钱包资金划拨至**成员子钱包**（`owner == "<username>"`），便于在共享集群中为团队成员核定独立消费预算。
 - 所有金融操作使用 `math/big.Rat` 精确十进制运算与 PostgreSQL `FOR UPDATE` 行锁事务，通过 `wallet_transactions` 只追加账本保障审计可追溯。
 
-### 4.2 资源组独立管理与包节点闭环（`ResourcePool` & `ResourcePoolOrder`）
+### 4.2 资源组库存可观测与工作空间 GPU 保底配额采购（`ResourcePool` & `ResourcePoolOrder`）
 
 - 资源组（`ResourcePool`）在导航与视野上保持**独立与全员可见**，而非隐藏在独立“计费”菜单或仅限管理员可见：
-  - 平台管理员可通过手动 `nodeSelector` 或声明式 `spec.autoAllocate` 在 `kubeport-cloud` 控制台直接编排共享/专属物理资源池；
-  - 工作空间成员在资源组页面即可直接查看集群**实时空闲整机可售数量（`sellableNodes`）** 与当前钱包余额（`:quote`），发起 `Dedicated`（全负载）或 `SharedDevBox`（高密度开发机）包节点购买，并在订单到期前续费（`:renew`）或提前退订释放（`:cancel`，按剩余整小时向下取整原路退款）。
+  - 平台管理员可通过 `nodeSelector` 与 `taints` 在 `kubeport-cloud` 控制台直接编排共享/独占物理资源池（`Workspace` 与 `ResourcePool` 解耦为纯逻辑保底配额 + Kueue 根 `Cohort` 调度）；
+  - 工作空间成员可在资源组页面查看集群**实时可售保底节点/卡容量（`sellableNodes`）** 与当前钱包余额（`:quote`），仅针对 **GPU 实例规格（`spec.gpu > 0`）** 发起按天逻辑保底配额订购，并在订单到期前续费（`:renew`）或提前退订释放（`:cancel`，按剩余整小时向下取整原路退款并扣减 `Workspace.spec.computeQuotas`）。

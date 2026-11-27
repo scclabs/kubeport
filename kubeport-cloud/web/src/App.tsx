@@ -277,7 +277,6 @@ export function App({ route }: { route: Route }) {
             {
               name: string;
               displayName?: string;
-              cohort?: string;
               allSuspended: boolean;
               clusters: Set<string>;
             }
@@ -287,23 +286,18 @@ export function App({ route }: { route: Route }) {
             const name = String(getPath(obj, "metadata.name") ?? "");
             if (!name) continue;
             const displayName = getPath(obj, "spec.displayName");
-            const cohort = getPath(obj, "spec.cohort");
             const suspended = Boolean(getPath(obj, "spec.suspend"));
             const cur = byName.get(name);
             if (!cur) {
               byName.set(name, {
                 name,
                 displayName: typeof displayName === "string" ? displayName : undefined,
-                cohort: typeof cohort === "string" ? cohort : undefined,
                 allSuspended: suspended,
                 clusters: new Set(entry.cluster ? [entry.cluster] : []),
               });
             } else {
               if (!cur.displayName && typeof displayName === "string") {
                 cur.displayName = displayName;
-              }
-              if (!cur.cohort && typeof cohort === "string") {
-                cur.cohort = cohort;
               }
               cur.allSuspended = cur.allSuspended && suspended;
               if (entry.cluster) {
@@ -315,7 +309,6 @@ export function App({ route }: { route: Route }) {
             .map((w) => ({
               name: w.name,
               displayName: w.displayName,
-              cohort: w.cohort,
               suspended: w.allSuspended,
               clusters: [...w.clusters].sort(),
             }))

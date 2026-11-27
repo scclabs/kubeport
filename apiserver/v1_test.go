@@ -293,6 +293,50 @@ func TestApplyNamespaceIsolationAndBareJSON(t *testing.T) {
 			t.Fatalf("expected metadata.%s stripped from SSA patch body, got %v", k, metaMap[k])
 		}
 	}
+
+	// Verify ?dryRun=true bypasses idempotency cache, sends dryRun=All, and ?workspace= resolves namespace.
+	var lastDryRun []string
+	drySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
+		if r.Method == http.MethodPatch {
+			lastDryRun = r.URL.Query()["dryRun"]
+			appliedNS = r.URL.Path
+			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-dry","namespace":"team-q"}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer drySrv.Close()
+	sDry := newStandaloneTestServer(t, drySrv.URL, func(cfg *Config) { cfg.KeysFile = keysPath })
+	srvDry := newTestHTTPServer(t, sDry)
+	for i := range 2 {
+		reqDry, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srvDry.URL+"/v1/apply?dryRun=true&workspace=team-q",
+			strings.NewReader(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-dry"}}`))
+		reqDry.Header.Set("Authorization", "Bearer "+westSecret)
+		reqDry.Header.Set("Idempotency-Key", "dry-same-key")
+		respDry, err := http.DefaultClient.Do(reqDry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawDry, _ := io.ReadAll(respDry.Body)
+		_ = respDry.Body.Close()
+		if respDry.StatusCode != http.StatusOK {
+			t.Fatalf("dry-run apply #%d = %d %s", i, respDry.StatusCode, rawDry)
+		}
+		if respDry.Header.Get("X-Idempotency-Replayed") != "" {
+			t.Fatalf("dry-run apply #%d must not replay idempotency cache", i)
+		}
+		var out applyResult
+		if err := json.Unmarshal(rawDry, &out); err != nil || !out.DryRun {
+			t.Fatalf("expected dryRun=true in response, got %s", rawDry)
+		}
+		if len(lastDryRun) != 1 || lastDryRun[0] != "All" || !strings.Contains(appliedNS, "/namespaces/team-q/") {
+			t.Fatalf("expected dryRun=All and namespace=team-q, got dryRun=%v path=%s", lastDryRun, appliedNS)
+		}
+	}
 }
 
 func TestValidVolumeNameAndBoundedBuffer(t *testing.T) {

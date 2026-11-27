@@ -30,8 +30,6 @@ const (
 	ResourceNVIDIA = "nvidia.com/gpu"
 	// ResourceRDMA is the RDMA device plugin resource.
 	ResourceRDMA = "rdma/hca"
-	// ResourceGPU is the platform-wide alias workloads may request.
-	ResourceGPU = "gpu"
 )
 
 // GPUResourceName returns the extended resource key for a GPU type.

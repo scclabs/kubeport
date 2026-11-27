@@ -170,7 +170,7 @@ func TestCatalogSecurityAndStalePullerCleanupAndVersionsCondition(t *testing.T) 
 	}
 	var gotMV catalogv1alpha1.ModelVersion
 	_ = c.Get(context.Background(), client.ObjectKeyFromObject(tenantVer), &gotMV)
-	if gotMV.Status.Phase != phaseInvalid {
+	if gotMV.Status.Phase != wellknown.PhaseInvalid {
 		t.Fatalf("cross-namespace system materialization phase = %q, want Invalid", gotMV.Status.Phase)
 	}
 	var pods corev1.PodList

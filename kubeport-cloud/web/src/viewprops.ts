@@ -13,7 +13,6 @@ import type { RoleCapabilities } from "./rbac";
 export interface WorkspaceSummary {
   name: string;
   displayName?: string;
-  cohort?: string;
   suspended?: boolean;
   clusters?: string[];
 }

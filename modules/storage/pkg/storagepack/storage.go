@@ -92,42 +92,6 @@ func DiskClaim(disk *storagev1alpha1.CloudDisk) (*corev1.PersistentVolumeClaim, 
 	}, nil
 }
 
-// SharedMount builds the volume + mount for a shared filesystem.
-//
-// A shared volume is not a PVC of its own: it is a StorageClass plus an
-// accepted-workspace list, and each consumer gets a claim from that class. The
-// per-tenant sub path is applied here so two tenants never collide on the same
-// directory inside the export.
-func SharedMount(sv *storagev1alpha1.SharedVolume, workspace, claimName string) (corev1.Volume, corev1.VolumeMount) {
-	path := sv.Spec.MountPath
-	if path == "" {
-		path = "/mnt/shared"
-	}
-	return corev1.Volume{
-		Name: claimName,
-		VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-				ClaimName: claimName,
-				ReadOnly:  sv.Spec.ReadOnly,
-			},
-		},
-	}, corev1.VolumeMount{
-		Name:      claimName,
-		MountPath: path,
-		SubPath:   TenantSubPath(sv, workspace),
-		ReadOnly:  sv.Spec.ReadOnly,
-	}
-}
-
-// TenantSubPath expands the per-tenant sub directory template.
-func TenantSubPath(sv *storagev1alpha1.SharedVolume, workspace string) string {
-	if sv.Spec.SubPathTemplate == "" {
-		return ""
-	}
-	out := strings.ReplaceAll(sv.Spec.SubPathTemplate, "{workspace}", wellknown.SanitizeName(workspace))
-	return strings.TrimPrefix(out, "/")
-}
-
 // AllowsWorkspace reports whether a tenant may mount a shared volume.
 //
 // An empty allow-list means everyone: a cluster's first parallel filesystem is
@@ -274,28 +238,6 @@ func SyncPod(pd *storagev1alpha1.PublicData) *corev1.Pod {
 			Volumes: []corev1.Volume{vol},
 		},
 	}
-}
-
-// ObjectMountEnv is the environment a FUSE cache layer needs.
-func ObjectMountEnv(om *storagev1alpha1.ObjectMount) map[string]string {
-	env := map[string]string{
-		"KP_OBJECT_ENDPOINT": om.Spec.Endpoint,
-		"KP_OBJECT_BUCKET":   om.Spec.Bucket,
-		"KP_OBJECT_TYPE":     string(om.Spec.Type),
-	}
-	if om.Spec.Prefix != "" {
-		env["KP_OBJECT_PREFIX"] = om.Spec.Prefix
-	}
-	if om.Spec.Region != "" {
-		env["KP_OBJECT_REGION"] = om.Spec.Region
-	}
-	if om.Spec.CacheSizeGiB > 0 {
-		env["KP_OBJECT_CACHE_GIB"] = fmt.Sprint(om.Spec.CacheSizeGiB)
-	}
-	if om.Spec.MemoryLimitMB > 0 {
-		env["KP_OBJECT_MEMORY_LIMIT_MB"] = fmt.Sprint(om.Spec.MemoryLimitMB)
-	}
-	return env
 }
 
 // ValidateObjectMount checks the bucket contract.

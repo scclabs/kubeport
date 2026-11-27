@@ -58,6 +58,12 @@ spec:
               value: {{ include "kp-cluster.helperImage" (dict "Values" .Values "Chart" .Chart) | quote }}
             - name: KP_DEVBOX_INIT_IMAGE
               value: {{ include "kp-cluster.devboxInitImage" (dict "Values" .Values "Chart" .Chart) | quote }}
+            {{- with .Values.image.geesefsImage }}
+            - name: KP_GEESEFS_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: KP_DEFAULT_HOT_SPARE_NODES
+              value: {{ .Values.scheduling.hotSpareNodes | default 1 | quote }}
             {{- with .Values.image.plaintextRegistries }}
             - name: KP_PLAINTEXT_REGISTRIES
               value: {{ join "," . | quote }}
@@ -163,12 +169,18 @@ spec:
             {{- if eq $name "workload" }}
             - name: KP_DEVBOX_INIT_IMAGE
               value: {{ include "kp-cluster.devboxInitImage" (dict "Values" $.Values "Chart" $.Chart) | quote }}
+            {{- with $.Values.image.geesefsImage }}
+            - name: KP_GEESEFS_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- with $.Values.image.plaintextRegistries }}
             - name: KP_PLAINTEXT_REGISTRIES
               value: {{ join "," . | quote }}
             {{- end }}
             {{- if eq $name "core" }}
+            - name: KP_DEFAULT_HOT_SPARE_NODES
+              value: {{ $.Values.scheduling.hotSpareNodes | default 1 | quote }}
             {{- with (include "kp-cluster.apiserverURL" $) }}
             - name: KP_APISERVER_URL
               value: {{ . | quote }}

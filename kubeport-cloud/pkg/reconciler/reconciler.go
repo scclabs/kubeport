@@ -23,8 +23,6 @@ import (
 	"log/slog"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/clusterclient"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/order"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/store"
@@ -139,7 +137,7 @@ func retryBackoff(attempts int, now time.Time) time.Time {
 
 func (r *Reconciler) deliverOutboxEvent(ctx context.Context, cluster *store.ClusterRecord, ev *store.OutboxEvent) error {
 	switch ev.EventType {
-	case store.EventProvisionPool, store.EventRenewPool:
+	case store.EventProvisionPool:
 		ord, err := r.Store.GetPoolOrder(ctx, "", ev.AggregateID)
 		if err != nil {
 			return err
@@ -195,26 +193,10 @@ func (r *Reconciler) ReconcileOrders(ctx context.Context) error {
 			}
 			continue
 		}
-		failed := false
-		for _, cond := range ws.Status.Conditions {
-			if cond.Status == metav1.ConditionFalse &&
-				(cond.Reason == "InsufficientCapacity" || cond.Reason == "InvalidQuota") {
-				_ = r.Store.MarkPoolOrderFailedAndRefund(ctx, ord.ID, cond.Message)
-				failed = true
-				break
-			}
-		}
-		if failed {
-			continue
-		}
-		if ws.Status.Phase == "Invalid" {
-			_ = r.Store.MarkPoolOrderFailedAndRefund(ctx, ord.ID, "cluster rejected workspace quota configuration")
-			continue
-		}
 		grants := clusterclient.ParseCloudOrderGrants(ws)
 		if _, granted := grants[ord.ID]; granted && (ws.Status.Phase == "Running" || ws.Status.Phase == "") {
 			exp := now.Add(time.Duration(ord.DurationDays) * 24 * time.Hour)
-			_ = r.Store.MarkPoolOrderActive(ctx, ord.ID, nil, now, exp)
+			_ = r.Store.MarkPoolOrderActive(ctx, ord.ID, now, exp)
 		}
 	}
 	return nil
@@ -272,6 +254,10 @@ func (r *Reconciler) ReconcileMetering(ctx context.Context) error {
 			}
 			for j := range page.Items {
 				it := &page.Items[j]
+				pool := it.ResourcePool
+				if pool == "" {
+					pool = it.ResourceType
+				}
 				rec := store.RawUsageRecord{
 					Cluster:        c.Name,
 					RecordID:       it.ID,
@@ -282,7 +268,7 @@ func (r *Reconciler) ReconcileMetering(ctx context.Context) error {
 					Quantity:       it.Quantity,
 					BillingMode:    it.BillingMode,
 					InstanceType:   it.InstanceType,
-					ResourcePool:   it.ResourcePool,
+					ResourcePool:   pool,
 					ExternalLabels: it.ExternalLabels,
 					WindowStart:    it.WindowStart,
 					WindowEnd:      it.WindowEnd,

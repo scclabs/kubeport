@@ -45,7 +45,6 @@ export interface Cluster {
   region: string;
   phase: string;
   kubernetesVersion?: string;
-  enabledCapabilities?: string[];
   ready: boolean;
 }
 
@@ -74,8 +73,6 @@ export interface WorkspaceOverview {
     error?: string;
   }>;
 }
-
-export type SystemOverview = ClusterOverview;
 
 export interface ClusterOverviewItem {
   cluster: string;
@@ -188,7 +185,6 @@ export interface ManagedUser {
   email?: string;
   role: ManagedUserRole | string;
   workspaces?: string[];
-  workspaceRoles?: Record<string, string>;
   groups?: string[];
   disabled?: boolean;
   createdAt?: string;
@@ -200,6 +196,7 @@ export interface ManagedUserInput {
   displayName?: string;
   email?: string;
   role?: ManagedUserRole;
+  workspaces?: string[];
   password?: string;
   disabled?: boolean;
 }
@@ -236,7 +233,6 @@ export interface Whoami {
   platformAdmin?: boolean;
   groups?: string[];
   workspaces?: string[];
-  workspaceRoles?: Record<string, string>;
 }
 
 /** MetricTotal is one metered usage metric, summed across the cluster. */
@@ -348,11 +344,7 @@ async function requestJSON<T>(
     headers["X-Kubeport-Workspace"] = workspace;
   }
   if (init.idempotencyKey) {
-    // The API server honours Idempotency-Key (and legacy X-Kubeport-Idempotency-Key)
-    // on create, so a retry after a timeout converges on the object the first
-    // attempt made instead of failing ALREADY_EXISTS.
     headers["Idempotency-Key"] = init.idempotencyKey;
-    headers["X-Kubeport-Idempotency-Key"] = init.idempotencyKey;
   }
   if (init.body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -798,70 +790,24 @@ export function isSession(key: string = storedKey()): boolean {
   return key.startsWith("kp_sess_");
 }
 
-/** AuthMethods is which sign-in routes kp-apiserver offers. */
+/** AuthMethods is which sign-in routes kp-cloud offers. */
 export interface AuthMethods {
   password: boolean;
-  oidc: boolean;
 }
 
 /**
- * authMethods asks kp-apiserver what it can sign people in with.
- *
- * Public by design: a login page cannot need a login to know whether to show
- * one. Failing it must not break the page, so an unreachable server reads as
- * "password only" and the form still offers to paste a key.
+ * authMethods asks kp-cloud what sign-in routes it supports.
  */
 export async function authMethods(): Promise<AuthMethods> {
   const res = await fetch("/api/v1/auth/methods", { headers: { Accept: "application/json" } });
   if (!res.ok) {
-    return { password: false, oidc: false };
+    return { password: false };
   }
   const body = (await res.json()) as Partial<AuthMethods>;
-  return { password: body.password === true, oidc: body.oidc === true };
+  return { password: body.password === true };
 }
 
-/**
- * ssoURL is where the browser goes to start single sign-on.
- *
- * A full navigation, not fetch: kp-apiserver answers 302 to the identity provider
- * and the provider needs the browser, its cookies and its own login page.
- */
-export const ssoURL = "/api/v1/auth/oidc/start";
-
-/**
- * takeSSOToken consumes the credential an SSO callback left in the fragment.
- *
- * kp-apiserver redirects to `#/settings?token=kp_sess_…` — the fragment because a
- * browser never sends it to a server, so it stays out of access logs. Reading
- * it here, once, and rewriting the URL without it means a reload or a copied
- * link does not carry the credential.
- */
-export function takeSSOToken(): { token?: string; error?: string } {
-  const hash = window.location.hash;
-  const q = hash.indexOf("?");
-  if (q < 0) {
-    return {};
-  }
-  const params = new URLSearchParams(hash.slice(q + 1));
-  const token = params.get("token") ?? undefined;
-  const error = params.get("error") ?? undefined;
-  if (!token && !error) {
-    return {};
-  }
-  params.delete("token");
-  params.delete("error");
-  const rest = params.toString();
-  const baseHash = hash.slice(0, q);
-  const target = token && baseHash === "#/settings" ? "#/" : baseHash;
-  const clean = target + (rest ? `?${rest}` : "");
-  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${clean || "#/"}`);
-  if (token) {
-    storeKey(token);
-  }
-  return { token, error };
-}
-
-/** serverVersion reports the kp-apiserver build and cluster metadata. */
+/** serverVersion reports the kp-cloud build and cluster metadata. */
 export function serverVersion(): Promise<VersionInfo> {
   return request<VersionInfo>("/api/v1/version");
 }
@@ -879,22 +825,6 @@ export function getOverview(): Promise<ClusterOverview> {
 /** getFleetOverview fans out `/api/v1/overview` across all enabled clusters regardless of active sidebar cluster. */
 export function getFleetOverview(): Promise<ClusterOverview> {
   return requestJSON<ClusterOverview>("/api/v1/overview", undefined, { cluster: "" });
-}
-
-/**
- * listKind reads one kind projection.
- * When `workspace` is set the server also accepts `?workspace=`, which is what
- * makes a copied console URL reproducible outside the browser.
- */
-export function listKind(
-  kind: string,
-  workspace?: string,
-): Promise<ListResponse<ProjectedObject>> {
-  const path = kindPath(kind);
-  return request<ListResponse<ProjectedObject>>(
-    workspace ? `${path}?workspace=${encodeURIComponent(workspace)}` : path,
-    workspace,
-  );
 }
 
 /** workspaceOverview is the object counts for one workspace across clusters (or one cluster). */
@@ -1200,16 +1130,12 @@ export interface SyncSpecPricesResult {
 
 /** syncSpecPrices fetches live public cloud GPU/CPU market rates and updates InstanceType reference prices (Platform Admin only). */
 export function syncSpecPrices(
-  opts: { overwrite?: boolean; currency?: "CNY" | "USD"; refresh?: boolean } | boolean = false,
+  opts: { currency?: "CNY" | "USD"; refresh?: boolean } = {},
 ): Promise<SyncSpecPricesResult> {
-  const body =
-    typeof opts === "boolean"
-      ? { overwrite: opts, currency: "CNY", refresh: true }
-      : {
-          overwrite: Boolean(opts.overwrite),
-          currency: opts.currency ?? "CNY",
-          refresh: opts.refresh ?? true,
-        };
+  const body = {
+    currency: opts.currency ?? "CNY",
+    refresh: opts.refresh ?? true,
+  };
   return requestJSON("/api/v1/pricing?action=sync", undefined, {
     method: "POST",
     body,
@@ -1297,9 +1223,7 @@ export interface ResourcePoolOrder {
   id: string;
   workspace: string;
   cluster: string;
-  poolName: string;
   displayName?: string;
-  mode: "Dedicated" | "SharedDevBox" | string;
   instanceType: string;
   nodeCount: number;
   durationDays: number;
@@ -1312,7 +1236,6 @@ export interface ResourcePoolOrder {
   chargedAmount: Money;
   refundedAmount?: Money;
   phase: string;
-  allocatedNodes?: string[];
   reason?: string;
   startsAt?: string;
   expiresAt?: string;
@@ -1323,9 +1246,7 @@ export interface ResourcePoolOrder {
 
 export interface PoolOrderRequest {
   cluster?: string;
-  poolName?: string;
   displayName?: string;
-  mode?: "Dedicated" | "SharedDevBox";
   instanceType: string;
   nodeCount: number;
   durationDays: number;

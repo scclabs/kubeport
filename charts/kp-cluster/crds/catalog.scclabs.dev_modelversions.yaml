@@ -53,14 +53,6 @@ spec:
           spec:
             description: ModelVersionSpec pins weights to a source and a mount location.
             properties:
-              format:
-                description: Format is safetensors | gguf | onnx | huggingface.
-                enum:
-                - safetensors
-                - gguf
-                - onnx
-                - huggingface
-                type: string
               model:
                 description: Model is the owning Model object name.
                 type: string
@@ -175,11 +167,6 @@ spec:
                 type: integer
               phase:
                 type: string
-              resolvedRevision:
-                type: string
-              sizeBytes:
-                format: int64
-                type: integer
             type: object
         type: object
     served: true

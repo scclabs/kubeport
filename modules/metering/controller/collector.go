@@ -77,7 +77,7 @@ const (
 //
 // It is the one thing in the platform that turns running workloads into
 // billable facts. Everything else in metering is downstream of it: the
-// UsageRecordReconciler prices what the collector writes, and kp-apiserver
+// UsageRecordReconciler validates what the collector writes, and kp-apiserver
 // aggregates usage summaries over those records.
 type Collector struct {
 	// Client reads workloads and writes records.
@@ -310,7 +310,7 @@ func (c *Collector) settle(
 	windowAdvanced := live.Spec.WindowEnd == nil || end.After(live.Spec.WindowEnd.Time)
 	if !windowAdvanced && !quantityIncreased {
 		// No new time and no new usage: the common case, and it must not
-		// touch the API, because every write wakes the pricing reconciler.
+		// touch the API, because every write wakes UsageRecordReconciler.
 		return nil
 	}
 

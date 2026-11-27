@@ -1,17 +1,11 @@
 /**
- * Image center writes: submit a build, and mirror a result to another registry.
+ * Image center writes: submit an ImageBuild.
  *
  * There is one write primitive here — create an ImageBuild — because that is
  * how the image module models every image-producing operation. The mode is
  * what differs: `BuildKit` builds from a context, `Commit` snapshots a devbox,
- * `Import` mirrors an external reference, `Snapshot` exports a system disk.
- *
- * Cross-cluster sync is `spec.replicateTo`: the build pushes to its target
- * registry, then mirrors the result to the named peer registries after it
- * succeeds. Sync is therefore a second ImageBuild in `Import` mode pointed at a
- * peer, not a separate endpoint — the hub has no image-specific route, and
- * inventing a console-only one would be a second contract the CLI does not
- * share.
+ * `Import` mirrors an external reference, `Snapshot` exports a system disk,
+ * `BaseImageScript` customizes a base image with a shell script.
  *
  * Names are generated here rather than server-side: the kind API requires a
  * name on create and the image controller does not generate one, so a person
@@ -19,56 +13,14 @@
  */
 
 import { useEffect, useState } from "react";
-import { createKind, type FleetItem, type ListResponse, type ManagedCluster, type ProjectedObject } from "../api";
+import { createKind, type ListResponse, type ManagedCluster, type ProjectedObject } from "../api";
 import { errorLine, useMutation } from "../useMutation";
-import { Notice, Pill } from "../ui";
+import { Notice } from "../ui";
 import { useI18n } from "../i18n";
 import { notify } from "../toast";
 
 const MODES = ["BuildKit", "Commit", "Import", "Snapshot", "BaseImageScript"] as const;
 type Mode = (typeof MODES)[number];
-
-/** Peer registries a build can mirror to, read from the ImageRegistry list. */
-export interface RegistryPeer {
-  /** Docker reference prefix, e.g. `harbor-shanghai.example.com`. */
-  target: string;
-  /** The name shown in the picker. */
-  label: string;
-}
-
-/** peerReplicas is the shape ImageRegistry.spec.replicas has on the wire. */
-interface RegistryReplica {
-  name?: string;
-  host?: string;
-}
-
-/**
- * peersOf walks the ImageRegistry objects on the cluster and returns every peer
- * the federation knows about, so the sync picker offers what the platform
- * actually configured instead of asking for a free-text cluster name.
- *
- * It reads the full objects, not the list projection: `replicas` lives in the
- * spec, and the list view drops spec.
- */
-export function peersOf(registries: Array<Record<string, unknown>> | undefined): RegistryPeer[] {
-  if (!registries) {
-    return [];
-  }
-  const seen = new Set<string>();
-  const peers: RegistryPeer[] = [];
-  for (const item of registries) {
-    const spec = item.spec as { replicas?: RegistryReplica[] } | undefined;
-    for (const peer of spec?.replicas ?? []) {
-      const host = (peer.host ?? "").trim();
-      if (!host || seen.has(host)) {
-        continue;
-      }
-      seen.add(host);
-      peers.push({ target: host, label: peer.name ? `${peer.name} · ${host}` : host });
-    }
-  }
-  return peers;
-}
 
 /** buildName derives a DNS-1123 name from a target reference plus a stamp. */
 function buildName(targetImage: string): string {
@@ -92,17 +44,12 @@ export function Builds({
   workspace,
   clusters,
   initialCluster,
-  fleetRegistries,
-  registries,
   list,
   onChanged,
 }: {
   workspace: string;
   clusters?: ManagedCluster[];
   initialCluster?: string;
-  fleetRegistries?: FleetItem[];
-  /** Full ImageRegistry objects, for the mirror-to picker. */
-  registries?: Array<Record<string, unknown>>;
   list: ListResponse<ProjectedObject> | undefined;
   onChanged: () => void;
 }) {
@@ -127,15 +74,7 @@ export function Builds({
   const [sourceRef, setSourceRef] = useState("");
   const [buildScript, setBuildScript] = useState("");
   const [platform, setPlatform] = useState("");
-  const [replicate, setReplicate] = useState<string[]>([]);
   const [formError, setFormError] = useState("");
-
-  const scopedRegistries = fleetRegistries
-    ? fleetRegistries
-        .filter((it) => !targetCluster || it.cluster === targetCluster)
-        .map((it) => it.object)
-    : registries;
-  const peers = peersOf(scopedRegistries);
 
   const create = useMutation(
     (body: Record<string, unknown>) =>
@@ -151,7 +90,6 @@ export function Builds({
       setSourceRef("");
       setBuildScript("");
       setPlatform("");
-      setReplicate([]);
       onChanged();
     },
   );
@@ -230,9 +168,6 @@ export function Builds({
     if (platform.trim()) {
       spec.platform = platform.trim();
     }
-    if (replicate.length > 0) {
-      spec.replicateTo = replicate;
-    }
     create.run(`submitted ${mode} build for ${target.trim()}`, {
       metadata: { name: buildName(target.trim()) },
       spec,
@@ -263,7 +198,6 @@ export function Builds({
               disabled={busy}
               onChange={(ev) => {
                 setTargetCluster(ev.target.value);
-                setReplicate([]);
               }}
             >
               {clusterOptions.map((c) => (
@@ -396,34 +330,6 @@ export function Builds({
             onChange={(ev) => setPlatform(ev.target.value)}
           />
         </div>
-        <div className="field">
-          <label htmlFor="ib-replicate">{zh ? "同步复制到对端仓库" : "Also mirror to"}</label>
-          {peers.length === 0 ? (
-            <p className="mono muted" style={{ margin: 0, fontSize: 12 }}>
-              {zh
-                ? "当前集群暂无对端仓库配置；配置后也可在下方列表中发起同步"
-                : "No peer registries configured; a sync can still be run from the table below"}
-            </p>
-          ) : (
-            <select
-              id="ib-replicate"
-              multiple
-              value={replicate}
-              disabled={busy}
-              size={Math.min(4, peers.length)}
-              onChange={(ev) => {
-                const chosen = Array.from(ev.target.selectedOptions, (o) => o.value);
-                setReplicate(chosen);
-              }}
-            >
-              {peers.map((p) => (
-                <option key={p.target} value={p.target}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
         <div className="form-action">
           <button className="btn primary" disabled={busy} onClick={submit}>
             {busy ? (zh ? "提交中…" : "Submitting…") : zh ? "提交构建" : "Submit build"}
@@ -453,87 +359,6 @@ export function Builds({
         </p>
       ) : null}
     </div>
-  );
-}
-
-/**
- * SyncAction mirrors one finished image into a peer registry.
- *
- * It is `Import` with the source already in this registry and `replicateTo`
- * naming the peer, which is the description `kpctl image import` sends. The
- * target reference keeps the path and tag and swaps the host.
- */
-export function SyncAction({
-  workspace,
-  cluster,
-  targetImage,
-  peers,
-  onChanged,
-}: {
-  workspace: string;
-  cluster?: string;
-  /** The built image reference to copy. */
-  targetImage: string;
-  peers: RegistryPeer[];
-  onChanged: () => void;
-}) {
-  const { locale } = useI18n();
-  const zh = locale === "zh";
-  const [peer, setPeer] = useState(peers[0]?.target ?? "");
-  const effectivePeer = peer && peers.some((p) => p.target === peer) ? peer : (peers[0]?.target ?? "");
-  const sync = useMutation(
-    (dest: string) => {
-      const path = targetImage.replace(/^[^/]*\//, "");
-      const name = buildName(`sync-${path}`);
-      return createKind(
-        "imagebuilds",
-        {
-          metadata: { name },
-          spec: {
-            workspace,
-            mode: "Import",
-            baseImage: targetImage,
-            targetImage: `${dest}/${path}`,
-            replicateTo: [dest],
-          },
-        },
-        workspace,
-        cluster,
-      );
-    },
-    () => onChanged(),
-  );
-
-  if (peers.length === 0) {
-    return null;
-  }
-  return (
-    <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
-      <select
-        aria-label={`Sync ${targetImage} to`}
-        value={effectivePeer}
-        disabled={sync.pending}
-        style={{ height: 24, fontSize: 12, padding: "0 20px 0 6px" }}
-        onChange={(ev) => setPeer(ev.target.value)}
-      >
-        {peers.map((p) => (
-          <option key={p.target} value={p.target}>
-            {p.label}
-          </option>
-        ))}
-      </select>
-      <button
-        type="button"
-        className="ve-link-action"
-        disabled={sync.pending || !effectivePeer}
-        onClick={() => sync.run(`synced ${targetImage} to ${effectivePeer}`, effectivePeer)}
-        title={`Mirror ${targetImage} to ${effectivePeer}`}
-      >
-        {sync.pending ? (zh ? "同步中…" : "Syncing…") : zh ? "同步" : "Sync"}
-      </button>
-      {sync.error ? <Pill label={sync.error.code} tone="failed" /> : null}
-      {sync.success ? <Pill label={zh ? "已提交" : "submitted"} tone="ready" /> : null}
-    </span>
   );
 }
 

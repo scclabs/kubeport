@@ -63,11 +63,11 @@ func fakeClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 
 // subscribeAndWait is the common setup; it fails the test rather than returning
 // an error because every caller needs a synced cache to assert anything.
-func subscribeAndWait(t *testing.T, c *Cache, cluster string, objs ...runtime.Object) {
+func subscribeAndWait(t *testing.T, c *Cache, objs ...runtime.Object) {
 	t.Helper()
-	c.Subscribe(cluster, 1, fakeClient(objs...))
-	if !c.WaitForSync(t.Context(), cluster, 5*time.Second) {
-		t.Fatalf("cache for %s did not sync", cluster)
+	c.Subscribe("east", 1, fakeClient(objs...))
+	if !c.WaitForSync(t.Context(), "east", 5*time.Second) {
+		t.Fatalf("cache for east did not sync")
 	}
 }
 
@@ -76,7 +76,7 @@ func subscribeAndWait(t *testing.T, c *Cache, cluster string, objs ...runtime.Ob
 func TestListIsPerKind(t *testing.T) {
 	c := New()
 	defer c.Close()
-	subscribeAndWait(t, c, "east",
+	subscribeAndWait(t, c,
 		flavor("a100", 8, "nvidia"),
 		flavor("2c4g", 0, ""),
 		pool("gpu-pool", 16, 4, "a100"),
@@ -98,7 +98,7 @@ func TestListIsPerKind(t *testing.T) {
 func TestAvailabilityDividesFreeGPUByFlavorShape(t *testing.T) {
 	c := New()
 	defer c.Close()
-	subscribeAndWait(t, c, "east",
+	subscribeAndWait(t, c,
 		flavor("a100", 8, "nvidia"),
 		flavor("2c4g", 0, ""),
 		pool("gpu-pool", 16, 4, "a100", "2c4g"),
@@ -130,7 +130,7 @@ func TestAvailabilityDividesFreeGPUByFlavorShape(t *testing.T) {
 func TestAvailabilityForPool(t *testing.T) {
 	c := New()
 	defer c.Close()
-	subscribeAndWait(t, c, "east",
+	subscribeAndWait(t, c,
 		flavor("a100", 8, "nvidia"),
 		flavor("2c4g", 0, ""),
 		pool("pool-a", 16, 2, "a100"),
@@ -163,7 +163,7 @@ func TestAvailabilityIgnoresUnknownFlavor(t *testing.T) {
 	defer c.Close()
 	// The pool references a flavor that does not exist yet. That is a real
 	// state during bootstrap; it must not panic or invent capacity.
-	subscribeAndWait(t, c, "east", pool("gpu-pool", -4, 2, "ghost"))
+	subscribeAndWait(t, c, pool("gpu-pool", -4, 2, "ghost"))
 
 	got := c.Availability("east")
 	if len(got) != 1 || got[0].Flavor != "ghost" || got[0].Startable != 0 || got[0].FreeGPU != 0 {
@@ -174,7 +174,7 @@ func TestAvailabilityIgnoresUnknownFlavor(t *testing.T) {
 func TestResubscribeReplacesAndSameGenerationIsNoop(t *testing.T) {
 	c := New()
 	defer c.Close()
-	subscribeAndWait(t, c, "east", flavor("old", 8, "nvidia"))
+	subscribeAndWait(t, c, flavor("old", 8, "nvidia"))
 
 	// Same generation: the existing informer is kept, so the new content must
 	// not appear. This is what makes subscribing on every dial cheap.
@@ -196,38 +196,24 @@ func TestResubscribeReplacesAndSameGenerationIsNoop(t *testing.T) {
 	t.Fatalf("generation 2 never replaced generation 1: %v", namesOf(c.List("east", KindInstanceType)))
 }
 
-func TestUnsubscribeAndStatus(t *testing.T) {
+func TestCacheStatusAndClose(t *testing.T) {
 	c := New()
 	defer c.Close()
 	if synced, err := c.Status("nowhere"); synced || err == nil {
 		t.Fatal("an unwatched cluster must report not-synced with a reason")
 	}
 
-	subscribeAndWait(t, c, "east", flavor("a100", 8, "nvidia"))
+	subscribeAndWait(t, c, flavor("a100", 8, "nvidia"))
 	if !c.Synced("east") {
 		t.Fatal("cluster should be synced")
 	}
 
-	c.Unsubscribe("east")
+	c.Close()
 	if c.Synced("east") {
-		t.Fatal("an unsubscribed cluster must not report synced")
+		t.Fatal("a closed cache must not report synced")
 	}
 	if got := c.List("east", KindInstanceType); got != nil {
-		t.Fatalf("unsubscribed cluster still has entries: %v", got)
-	}
-	if got := c.Clusters(); len(got) != 0 {
-		t.Fatalf("clusters after unsubscribe = %v", got)
-	}
-}
-
-func TestClustersSorted(t *testing.T) {
-	c := New()
-	defer c.Close()
-	subscribeAndWait(t, c, "west")
-	subscribeAndWait(t, c, "east")
-	got := c.Clusters()
-	if len(got) != 2 || got[0] != "east" || got[1] != "west" {
-		t.Fatalf("clusters = %v, want sorted [east west]", got)
+		t.Fatalf("closed cache still has entries: %v", got)
 	}
 }
 
@@ -252,7 +238,7 @@ func TestAvailabilityRespectsTidalStateAndSchedulableNodes(t *testing.T) {
 		return u
 	}
 
-	subscribeAndWait(t, c, "east",
+	subscribeAndWait(t, c,
 		flavor("h800", 8, "nvidia"),
 		flavor("2c4g", 0, ""),
 		// Online: 4 healthy nodes total, only 1 warmed & schedulable (8 GPUs free).
@@ -359,7 +345,7 @@ func TestWorkspaceCapacityJoinsWorkspaceAndPools(t *testing.T) {
 		},
 	}}
 
-	subscribeAndWait(t, c, "east", odPool, tidalPool, iaasPool, ws)
+	subscribeAndWait(t, c, odPool, tidalPool, iaasPool, ws)
 
 	if _, found := c.WorkspaceCapacity("east", "missing"); found {
 		t.Fatal("expected false for unknown workspace")
@@ -425,7 +411,7 @@ func TestInstanceTypeAvailabilityFragmentationReclaimAndWorkspaceQuota(t *testin
 		},
 	}}
 
-	subscribeAndWait(t, c, "east", it1x, it4x, fragPool, wsSmall)
+	subscribeAndWait(t, c, it1x, it4x, fragPool, wsSmall)
 
 	// Cluster-wide physical view: 1x has 4 free + 2 reclaim = 6; 4x has 0 (fragmented despite 6 total GPUs!).
 	physByFlavor := map[string]InstanceTypeAvailability{}
@@ -467,7 +453,7 @@ func TestInstanceTypeAvailabilityPureReclaimableSpotReason(t *testing.T) {
 		map[string]any{"node": "n1", "totalCPU": int64(64), "freeCPU": int64(0), "reclaimableSpotCPU": int64(48), "totalMemoryGiB": int64(512), "freeMemoryGiB": int64(0), "reclaimableSpotMemoryGiB": int64(384), "freeGPU": int64(0), "reclaimableSpotGPU": int64(3)},
 	}, "status", "nodeSlots")
 
-	subscribeAndWait(t, c, "east", it1x, p)
+	subscribeAndWait(t, c, it1x, p)
 	got := c.InstanceTypeAvailability("east", "", "")
 	if len(got) != 1 || got[0].Startable != 3 || got[0].PhysicalStartable != 0 || got[0].ReclaimableStartable != 3 || got[0].State != "available" || got[0].Reason != "reclaimable_spot" {
 		t.Fatalf("reclaimable spot availability = %+v", got)

@@ -80,10 +80,6 @@ spec:
                   type: string
                 description: Env is the default sandbox environment.
                 type: object
-              idleSnapshot:
-                description: IdleSnapshot snapshots a released sandbox's state for
-                  fast resume.
-                type: boolean
               image:
                 description: |-
                   Image is the sandbox base image; a warmup-enabled ClusterImage keeps
@@ -144,9 +140,6 @@ spec:
                 description: Claimed is the number of claimed sandboxes.
                 format: int32
                 type: integer
-              claimsPerSecond:
-                description: ClaimsPerSecond is the recent claim throughput.
-                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current

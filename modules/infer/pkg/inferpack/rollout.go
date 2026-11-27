@@ -60,7 +60,6 @@ type RevisionSnapshot struct {
 	ServePath        string                                  `json:"servePath,omitempty"`
 	Probes           *inferv1alpha1.InferProbesSpec          `json:"probes,omitempty"`
 	Volumes          []inferv1alpha1.InferVolume             `json:"volumes,omitempty"`
-	SSHPublicKeys    []string                                `json:"sshPublicKeys,omitempty"`
 }
 
 // SnapshotFromSpec extracts a rollbackable snapshot from svc.
@@ -91,7 +90,6 @@ func SnapshotFromSpec(svc *inferv1alpha1.InferService) RevisionSnapshot {
 		ServePath:        svc.Spec.ServePath,
 		Probes:           probes,
 		Volumes:          slices.Clone(svc.Spec.Volumes),
-		SSHPublicKeys:    slices.Clone(svc.Spec.SSHPublicKeys),
 	}
 }
 
@@ -170,7 +168,6 @@ func ApplyRevisionSnapshot(svc *inferv1alpha1.InferService, snap *RevisionSnapsh
 		svc.Spec.Probes = snap.Probes.DeepCopy()
 	}
 	svc.Spec.Volumes = slices.Clone(snap.Volumes)
-	svc.Spec.SSHPublicKeys = slices.Clone(snap.SSHPublicKeys)
 }
 
 // RevisionSummaries converts ControllerRevisions sorted newest-first into status summaries.

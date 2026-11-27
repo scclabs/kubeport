@@ -177,7 +177,7 @@ func TestPodIsIsolatedAndExecReady(t *testing.T) {
 	pool := testPool()
 	sbx := testSandbox()
 	sbx.Status.ClaimRef = "claim-1"
-	pod := Pod(sbx, pool, testFlavor(), &PodShape{
+	pod := PodWithPool(sbx, pool, nil, testFlavor(), &PodShape{
 		Command:   []string{"/bin/bash"},
 		Env:       map[string]string{"CLAIM": "1"},
 		SizeLimit: "5Gi",
@@ -203,11 +203,8 @@ func TestPodIsIsolatedAndExecReady(t *testing.T) {
 	if env["POOL"] != "1" || env["CLAIM"] != "1" {
 		t.Fatalf("pool + claim env not merged: %v", env)
 	}
-	if env["PATH"] == "" || env["PATH"][:len("/opt/kubeport/bin")] != "/opt/kubeport/bin" {
-		t.Fatalf("agent bin must come first in PATH: %q", env["PATH"])
-	}
-	if len(pod.Spec.InitContainers) != 1 || pod.Spec.InitContainers[0].Name != "install-agent" {
-		t.Fatalf("init containers = %+v", pod.Spec.InitContainers)
+	if len(pod.Spec.InitContainers) != 0 {
+		t.Fatalf("unexpected init containers = %+v", pod.Spec.InitContainers)
 	}
 
 	// The scratch dir must be bounded when the flavor declares ephemeral
@@ -223,7 +220,7 @@ func TestPodIsIsolatedAndExecReady(t *testing.T) {
 }
 
 func TestPodDefaultsToSleep(t *testing.T) {
-	pod := Pod(testSandbox(), testPool(), testFlavor(), nil)
+	pod := PodWithPool(testSandbox(), testPool(), nil, testFlavor(), nil)
 	if len(pod.Spec.Containers[0].Command) != 3 || pod.Spec.Containers[0].Command[2] != "sleep infinity" {
 		t.Fatalf("default command = %v", pod.Spec.Containers[0].Command)
 	}
@@ -261,8 +258,8 @@ func TestTemplateHashChangesOnSpecUpdate(t *testing.T) {
 	}
 }
 
-func TestAddPathPreservesCustomPath(t *testing.T) {
-	pod := Pod(testSandbox(), testPool(), testFlavor(), &PodShape{
+func TestCustomPathEnvPreserved(t *testing.T) {
+	pod := PodWithPool(testSandbox(), testPool(), nil, testFlavor(), &PodShape{
 		Env: map[string]string{"PATH": "/opt/venv/bin:/usr/bin"},
 	})
 	var pathVal string
@@ -271,7 +268,7 @@ func TestAddPathPreservesCustomPath(t *testing.T) {
 			pathVal = e.Value
 		}
 	}
-	if pathVal != "/opt/kubeport/bin:/opt/venv/bin:/usr/bin" {
+	if pathVal != "/opt/venv/bin:/usr/bin" {
 		t.Fatalf("custom PATH was not preserved: %q", pathVal)
 	}
 }

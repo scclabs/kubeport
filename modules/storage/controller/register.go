@@ -21,9 +21,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-// phaseInvalid is the status of an object whose spec cannot be honored.
-const phaseInvalid = "Invalid"
-
 // Kinds reconciled by this module, in registration order.
 var Kinds = []string{"SharedVolume", "CloudDisk", "ObjectMount", "PublicData"}
 
@@ -42,13 +39,4 @@ func Register(mgr ctrl.Manager) error {
 		return fmt.Errorf("publicdata controller: %w", err)
 	}
 	return nil
-}
-
-// KindList describes the module for kpctl schema and the console.
-func KindList() []string {
-	out := make([]string, 0, len(Kinds))
-	for _, k := range Kinds {
-		out = append(out, fmt.Sprintf("storage.scclabs.dev/v1alpha1/%s", k))
-	}
-	return out
 }

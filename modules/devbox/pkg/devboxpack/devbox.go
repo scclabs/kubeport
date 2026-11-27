@@ -27,7 +27,6 @@ import (
 	"math"
 	"path"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -177,7 +176,7 @@ func SSHEnabled(db *devboxv1alpha1.DevBox) bool {
 }
 
 // SSHPort returns the configured built-in SSH listening port (always DefaultSSHPort).
-func SSHPort(_ *devboxv1alpha1.DevBox) int32 {
+func SSHPort() int32 {
 	return DefaultSSHPort
 }
 
@@ -635,7 +634,7 @@ func Service(db *devboxv1alpha1.DevBox, in *BuildInput) *corev1.Service {
 	var ports []corev1.ServicePort
 	seen := map[int32]struct{}{}
 	if SSHEnabled(db) {
-		p := SSHPort(db)
+		p := SSHPort()
 		seen[p] = struct{}{}
 		ports = append(ports, kubeutil.ServicePort("ssh", p))
 	}
@@ -680,7 +679,7 @@ func initArgs(db *devboxv1alpha1.DevBox, imageRef string, rebase bool) []string 
 	}
 	if SSHEnabled(db) {
 		args = append(args,
-			fmt.Sprintf("--ssh-listen=:%d", SSHPort(db)),
+			fmt.Sprintf("--ssh-listen=:%d", SSHPort()),
 			"--ssh-host-key="+SSHMountPath+"/"+SSHHostKeyDataKey,
 			"--ssh-authorized-keys="+SSHMountPath+"/"+SSHAuthorizedKeysDataKey,
 		)
@@ -823,7 +822,7 @@ func Pod(db *devboxv1alpha1.DevBox, in *BuildInput) (*corev1.Pod, error) {
 	seenPorts := map[int32]struct{}{}
 	var readiness *corev1.Probe
 	if SSHEnabled(db) {
-		p := SSHPort(db)
+		p := SSHPort()
 		seenPorts[p] = struct{}{}
 		ports = append(ports, kubeutil.HTTPPort("ssh", p))
 		readiness = &corev1.Probe{
@@ -969,14 +968,4 @@ func RequireSuspended(db *devboxv1alpha1.DevBox, now time.Time) bool {
 	}
 	expired, _ := IdleDeadline(db, now)
 	return expired
-}
-
-// SortedEnvKeys returns map keys in deterministic lexicographical order.
-func SortedEnvKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

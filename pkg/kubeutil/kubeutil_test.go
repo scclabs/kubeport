@@ -15,44 +15,12 @@
 package kubeutil
 
 import (
-	"context"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 )
-
-func TestMergeFromPatchesDelta(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme: %v", err)
-	}
-	orig := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "cm", Namespace: "default"},
-		Data:       map[string]string{"a": "1"},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(orig).Build()
-
-	base := orig.DeepCopy()
-	desired := orig.DeepCopy()
-	desired.Data["b"] = "2"
-
-	if err := MergeFrom(context.Background(), c, base, desired); err != nil {
-		t.Fatalf("MergeFrom: %v", err)
-	}
-	var got corev1.ConfigMap
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "cm"}, &got); err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if got.Data["b"] != "2" {
-		t.Fatalf("patched data = %v, want b=2", got.Data)
-	}
-}
 
 func TestTolerationDefaultOperator(t *testing.T) {
 	withValue := Toleration(&workspacev1alpha1.InstanceTypeToleration{

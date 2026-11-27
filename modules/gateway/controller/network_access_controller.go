@@ -336,7 +336,7 @@ func updatePolicyStatus(p *gatewayv1alpha1.NetworkAccessPolicy, useCilium, hasEg
 
 	norm, valErr := gatewaypack.ValidateNetworkAccessPolicy(p)
 	if valErr != nil {
-		p.Status.Phase = phaseInvalid
+		p.Status.Phase = wellknown.PhaseInvalid
 		p.Status.EffectiveCIDRCount = 0
 		p.Status.EffectiveDomainCount = 0
 		p.Status.UnenforcedDomainCount = 0

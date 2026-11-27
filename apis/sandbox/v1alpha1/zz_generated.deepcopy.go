@@ -119,13 +119,6 @@ func (in *SandboxClaimSpec) DeepCopyInto(out *SandboxClaimSpec) {
 			(*out)[key] = val
 		}
 	}
-	if in.BootstrapFiles != nil {
-		in, out := &in.BootstrapFiles, &out.BootstrapFiles
-		*out = make(map[string]string, len(*in))
-		for key, val := range *in {
-			(*out)[key] = val
-		}
-	}
 	if in.Command != nil {
 		in, out := &in.Command, &out.Command
 		*out = make([]string, len(*in))

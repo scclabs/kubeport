@@ -169,9 +169,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if created {
 		log.Info("provisioned workspace namespace", "workspace", ws.Name, "namespace", ns)
 	}
-	if err := r.syncNamespaceCohortLabel(ctx, ns, wellknown.DefaultComputeCohort); err != nil {
-		return ctrl.Result{}, err
-	}
 	r.setCondition(&ws, condNamespace, metav1.ConditionTrue, "Provisioned", "namespace "+ns+" is ready")
 	ws.Status.Namespace = ns
 
@@ -181,9 +178,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if _, err := kubeutil.EnsureNamespace(ctx, r.Client, buildNS, ws.Name, &ws); err != nil {
 		r.setCondition(&ws, condNamespace, metav1.ConditionFalse, "BuildNamespaceFailed", err.Error())
 		_ = r.writeStatus(ctx, &ws, base)
-		return ctrl.Result{}, err
-	}
-	if err := r.syncNamespaceCohortLabel(ctx, buildNS, wellknown.DefaultComputeCohort); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -283,7 +277,7 @@ func (r *WorkspaceReconciler) ensureProjectedQueues(ctx context.Context, ws *wor
 			statuses = append(statuses, workspacev1alpha1.WorkspaceQueueStatus{
 				Name:       dq.Name,
 				QueueClass: dq.QueueClass,
-				State:      tenancy.QueueState(false, 0, 0),
+				State:      tenancy.QueueState(0, 0),
 			})
 		}
 		sort.Slice(statuses, func(i, j int) bool { return statuses[i].Name < statuses[j].Name })
@@ -351,7 +345,7 @@ func (r *WorkspaceReconciler) ensureProjectedQueues(ctx context.Context, ws *wor
 		liveQueues = append(liveQueues, workspacev1alpha1.WorkspaceQueueStatus{
 			Name:             dq.Name,
 			QueueClass:       dq.QueueClass,
-			State:            tenancy.QueueStateWithStopPolicy(false, stopPolicy, admittedGPU, pendingJobs),
+			State:            tenancy.QueueStateWithStopPolicy(stopPolicy, admittedGPU, pendingJobs),
 			RunningJobs:      runningJobs,
 			PendingJobs:      pendingJobs,
 			AdmittedGPU:      admittedGPU,
@@ -449,29 +443,6 @@ func (r *WorkspaceReconciler) ensureBaselineNetworkPolicy(ctx context.Context, w
 		}
 	}
 	return true, nil
-}
-
-// syncNamespaceCohortLabel keeps workspace.scclabs.dev/cohort aligned on the
-// workspace's managed namespaces without overwriting other labels.
-func (r *WorkspaceReconciler) syncNamespaceCohortLabel(ctx context.Context, nsName, cohort string) error {
-	var ns corev1.Namespace
-	if err := r.Get(ctx, client.ObjectKey{Name: nsName}, &ns); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	cur := ns.Labels[wellknown.LabelCohort]
-	if cur == cohort {
-		return nil
-	}
-	base := ns.DeepCopy()
-	if ns.Labels == nil {
-		ns.Labels = map[string]string{}
-	}
-	if cohort == "" {
-		delete(ns.Labels, wellknown.LabelCohort)
-	} else {
-		ns.Labels[wellknown.LabelCohort] = cohort
-	}
-	return r.Patch(ctx, &ns, client.MergeFrom(base))
 }
 
 // ensureAuthorizedKeys keeps the tenant key secret in step with all registered

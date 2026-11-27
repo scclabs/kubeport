@@ -132,3 +132,14 @@ func TestValidateObjectMountsRejectsBadInputs(t *testing.T) {
 		t.Fatal("expected extraArg without leading '-' to be rejected")
 	}
 }
+
+func TestGeeseFSImageEnvOverride(t *testing.T) {
+	t.Setenv("KP_GEESEFS_IMAGE", "")
+	if got := GeeseFSImage(); got != DefaultGeeseFSImage {
+		t.Fatalf("default GeeseFSImage() = %q, want %q", got, DefaultGeeseFSImage)
+	}
+	t.Setenv("KP_GEESEFS_IMAGE", "  harbor.example.com/custom/geesefs:v2  ")
+	if got := GeeseFSImage(); got != "harbor.example.com/custom/geesefs:v2" {
+		t.Fatalf("override GeeseFSImage() = %q", got)
+	}
+}

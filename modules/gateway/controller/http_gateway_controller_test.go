@@ -187,7 +187,7 @@ func TestGatewayAPIOnlyLifecycleAndSecurityPolicyProjection(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(deniedRoute), &gotDenied); err != nil {
 		t.Fatal(err)
 	}
-	if gotDenied.Status.Phase != phaseInvalid {
+	if gotDenied.Status.Phase != wellknown.PhaseInvalid {
 		t.Fatalf("expected denied workspace route to be Invalid, got %+v", gotDenied.Status)
 	}
 
@@ -289,7 +289,7 @@ func TestDedicatedHTTPGatewayClientTrafficPolicyAndQuota(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(gw2), &got2); err != nil {
 		t.Fatal(err)
 	}
-	if got2.Status.Phase != phaseInvalid {
+	if got2.Status.Phase != wellknown.PhaseInvalid {
 		t.Fatalf("expected gw2 QuotaExceeded Invalid, got %+v", got2.Status)
 	}
 
@@ -324,7 +324,7 @@ func TestDedicatedHTTPGatewayClientTrafficPolicyAndQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	cond := meta.FindStatusCondition(gotDisabled.Status.Conditions, condValid)
-	if gotDisabled.Status.Phase != phaseInvalid || cond == nil || cond.Reason != "QuotaDisabled" {
+	if gotDisabled.Status.Phase != wellknown.PhaseInvalid || cond == nil || cond.Reason != "QuotaDisabled" {
 		t.Fatalf("expected QuotaDisabled Invalid when maxDedicatedGateways=-1, got phase=%s cond=%+v", gotDisabled.Status.Phase, cond)
 	}
 }

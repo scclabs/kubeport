@@ -35,8 +35,8 @@ type Client struct {
 	ServerURL string
 	APIKey    string
 	Workspace string
-	// IdempotencyKey is sent as X-Kubeport-Idempotency-Key, which kp-apiserver
-	// records as an annotation so a retried create does not double-book.
+	// IdempotencyKey is sent as Idempotency-Key, which kp-apiserver honors for
+	// 24h replay protection and records as an annotation on creates/applies.
 	IdempotencyKey string
 
 	http *http.Client
@@ -199,6 +199,6 @@ func (c *Client) decorate(req *http.Request) {
 		req.Header.Set("X-Kubeport-Workspace", c.Workspace)
 	}
 	if c.IdempotencyKey != "" {
-		req.Header.Set("X-Kubeport-Idempotency-Key", c.IdempotencyKey)
+		req.Header.Set("Idempotency-Key", c.IdempotencyKey)
 	}
 }

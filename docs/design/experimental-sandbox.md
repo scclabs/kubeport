@@ -13,7 +13,7 @@
 stateDiagram-v2
     [*] --> Warm: SandboxPool 维持 warmPoolSize 个就绪 Pod
     Warm --> Claimed: SandboxClaim 乐观锁 CAS 绑定<br/>(校验 status.claimRef 为空且 template-hash 为最新)
-    Claimed --> Running: 写入 bootstrapFiles，执行命令 / 文件传输
+    Claimed --> Running: 按申请参数就绪，执行命令 / 文件传输
     Running --> Releasing: 主动标记 spec.released=true 或到达 TTL (status.expiresAt)
     Releasing --> [*]: 强制销毁 Sandbox CR 与底层脏 Pod<br/>(绝不回收复用；Pool 异步补充全新干净实例)
 ```

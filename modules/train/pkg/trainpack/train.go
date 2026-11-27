@@ -151,17 +151,6 @@ func Ports() []corev1.ContainerPort {
 	return []corev1.ContainerPort{kubeutil.HTTPPort("master", MasterPort)}
 }
 
-// Worker builds one rank's pod without ResourcePool placement overrides.
-func Worker(job *trainv1alpha1.TrainJob, it *workspacev1alpha1.InstanceTypeSpec, rank int32) *corev1.Pod {
-	return WorkerWithPool(job, nil, it, rank)
-}
-
-// WorkerWithPool builds one rank's pod with ResourcePool placement, headless
-// DNS hostname/subdomain, /dev/shm backing, and SuspectedBadNodes exclusion.
-func WorkerWithPool(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, rank int32) *corev1.Pod {
-	return WorkerWithVolumes(job, pool, it, rank, nil)
-}
-
 // WorkerWithVolumes builds one rank's pod with ResourcePool placement and
 // validated SharedVolume policies merged onto mounts.
 func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, rank int32, sharedVolumes map[string]*storagev1alpha1.SharedVolume) *corev1.Pod {
@@ -308,9 +297,6 @@ func MasterService(job *trainv1alpha1.TrainJob) *corev1.Service {
 	return svc
 }
 
-// SuspendAnnotation is set on worker pods while a job is suspended.
-const SuspendAnnotation = "kubeport.scclabs.dev/suspend-reason"
-
 // ShouldRun reports whether the job's worker pods should exist.
 func ShouldRun(job *trainv1alpha1.TrainJob) bool {
 	return !job.Spec.Suspend
@@ -384,9 +370,6 @@ func allGated(workers []corev1.Pod) bool {
 	}
 	return true
 }
-
-// SortedVolumes returns the volumes in declaration order (already stable).
-func SortedVolumes(v []trainv1alpha1.TrainVolume) []trainv1alpha1.TrainVolume { return v }
 
 // volume maps a declarative mount onto a claim the storage module created.
 func volume(name string, v trainv1alpha1.TrainVolume, workspace string, sharedVolumes map[string]*storagev1alpha1.SharedVolume) (*corev1.Volume, corev1.VolumeMount) {

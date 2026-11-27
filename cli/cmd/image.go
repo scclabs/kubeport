@@ -29,7 +29,7 @@ import (
 func NewImageCommand(a *ui.Attributes) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "image",
-		Short: "Image catalogue, controlled builds, snapshots and cross-region sync",
+		Short: "Image catalogue, controlled builds, and DevBox snapshots",
 	}
 	c.AddCommand(
 		newImageList(a),
@@ -38,13 +38,13 @@ func NewImageCommand(a *ui.Attributes) *cobra.Command {
 		newImageImport(a),
 		newImageInspect(a),
 		nouns("registry", "registries", "cluster container registries",
-			simpleList(a, "imageregistries", "", "List container registries"),
+			simpleList(a, "imageregistries", "List container registries"),
 			newWorkloadAction(a, "imageregistries", "get")),
 		nouns("repository", "repositories", "workspace image repositories",
-			simpleList(a, "imagerepositories", "", "List workspace image repositories"),
+			simpleList(a, "imagerepositories", "List workspace image repositories"),
 			newWorkloadAction(a, "imagerepositories", "get")),
 		nouns("builds", "imagebuilds", "container image builds",
-			simpleList(a, "imagebuilds", "", "List image builds"),
+			simpleList(a, "imagebuilds", "List image builds"),
 			newWorkloadAction(a, "imagebuilds", "get"),
 			newLogsCommand(a, "imagebuilds", "Stream image build logs"),
 			newKindDeleteCommand(a, "imagebuilds", "Delete an image build")),
@@ -117,9 +117,8 @@ func newImageBuild(a *ui.Attributes) *cobra.Command {
 
 func newImageCommit(a *ui.Attributes) *cobra.Command {
 	var (
-		name     string
-		target   string
-		registry string
+		name   string
+		target string
 	)
 	c := &cobra.Command{
 		Use:   "commit DEVBOX",
@@ -146,24 +145,17 @@ func newImageCommit(a *ui.Attributes) *cobra.Command {
 			} else if strings.TrimSpace(a.IdempotencyKey) != "" {
 				body["name"] = resourceNameOrGenerated("", "commit", a.IdempotencyKey)
 			}
-			if reg := strings.TrimSpace(registry); reg != "" {
-				body["registry"] = reg
-			}
 			path := "/v1/devboxes/" + url.PathEscape(args0(cmd)) + ":commitImage"
 			return createAndMaybeWait(a, cmd, cl, path, body, "snapshot export")
 		}),
 	}
 	c.Flags().StringVar(&name, "name", "", "ImageBuild object name (auto-generated when omitted)")
 	c.Flags().StringVar(&target, "target", "", "destination image reference (required)")
-	c.Flags().StringVar(&registry, "registry", "", "destination ImageRegistry")
 	return c
 }
 
 func newImageImport(a *ui.Attributes) *cobra.Command {
-	var (
-		name     string
-		registry string
-	)
+	var name string
 	c := &cobra.Command{
 		Use:   "import SOURCE_IMAGE",
 		Short: "Mirror an external image into the cluster registry",
@@ -179,7 +171,6 @@ func newImageImport(a *ui.Attributes) *cobra.Command {
 				"mode":        "Import",
 				"baseImage":   args0(cmd),
 				"targetImage": args0(cmd),
-				"registry":    registry,
 			}
 			if cl.Workspace != "" {
 				body["workspace"] = cl.Workspace
@@ -188,7 +179,6 @@ func newImageImport(a *ui.Attributes) *cobra.Command {
 		}),
 	}
 	c.Flags().StringVar(&name, "name", "", "ImageBuild object name (auto-generated when omitted)")
-	c.Flags().StringVar(&registry, "registry", "", "destination ImageRegistry")
 	return c
 }
 
@@ -230,9 +220,9 @@ func createAndMaybeWait(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Clie
 		return emit(a, created)
 	}
 	name := objectName(created)
-	self, _ := created["selfURL"].(string)
 	isCommit := strings.Contains(path, ":commit")
-	if self == "" && name != "" {
+	var self string
+	if name != "" {
 		basePath := path
 		if isCommit {
 			basePath = "/v1/imagebuilds"

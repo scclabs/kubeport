@@ -70,7 +70,7 @@ func TestReplicaPodMountsModelAndPublishesPorts(t *testing.T) {
 	pool := &workspacev1alpha1.ResourcePoolSpec{
 		NodeSelector: map[string]string{"pool": "h800"},
 	}
-	pod := PodWithPool(svc, pool, testFlavor(), 1, "3")
+	pod := PodWithOptions(svc, &PodBuildOptions{Pool: pool, InstanceType: testFlavor(), Replica: 1, Revision: "3"})
 	if pod.Name != "qwen-1" || pod.Namespace != "acme" {
 		t.Fatalf("pod = %s/%s", pod.Namespace, pod.Name)
 	}
@@ -127,7 +127,7 @@ func TestServerEnvCarriesModelAndParallelism(t *testing.T) {
 	svc.Spec.Distributed = &inferv1alpha1.DistributedInferenceSpec{
 		Workers: 4, Parallelism: "tensor", TensorParallelSize: 4,
 	}
-	env := ServerEnv(svc)
+	env := serverEnvWithOptions(svc, svc.Spec.ModelVersion, "", nil)
 	if env["KP_MODEL"] != "qwen-72b" || env["KP_MODEL_VERSION"] != "qwen-72b/v1" {
 		t.Fatalf("model env = %v", env)
 	}
@@ -140,7 +140,7 @@ func TestServerEnvCarriesModelAndParallelism(t *testing.T) {
 }
 
 func TestServiceSelectsReplicas(t *testing.T) {
-	svc := Service(testService())
+	svc := ServiceFor(testService(), false)
 	if svc.Name != "qwen" || svc.Namespace != "acme" {
 		t.Fatalf("service = %s/%s", svc.Namespace, svc.Name)
 	}
@@ -153,12 +153,12 @@ func TestServiceSelectsReplicas(t *testing.T) {
 }
 
 func TestLeaderWorkerSetNeedsDistributed(t *testing.T) {
-	if LeaderWorkerSet(testService()) != nil {
+	if LeaderWorkerSetWithOptions(testService(), &PodBuildOptions{}, false) != nil {
 		t.Fatal("a single-node service must not create an LWS")
 	}
 	svc := testService()
 	svc.Spec.Distributed = &inferv1alpha1.DistributedInferenceSpec{Workers: 3, Parallelism: "pipeline"}
-	lws := LeaderWorkerSet(svc)
+	lws := LeaderWorkerSetWithOptions(svc, &PodBuildOptions{}, false)
 	if lws == nil {
 		t.Fatal("distributed service needs an LWS")
 	}
@@ -207,7 +207,7 @@ func TestInferPodAndLWSWireKueueQueueAndPriorityOnDefaultScheduler(t *testing.T)
 	svc.Spec.Priority = "kp-infer-high"
 	svc.Spec.Distributed = &inferv1alpha1.DistributedInferenceSpec{Workers: 1, Parallelism: "tensor", TensorParallelSize: 8}
 
-	pod := PodWithPool(svc, nil, testFlavor(), 0, "1")
+	pod := PodWithOptions(svc, &PodBuildOptions{InstanceType: testFlavor(), Revision: "1"})
 	if pod.Spec.SchedulerName != "" {
 		t.Fatalf("SchedulerName = %q, want empty (default kube-scheduler)", pod.Spec.SchedulerName)
 	}
@@ -218,7 +218,7 @@ func TestInferPodAndLWSWireKueueQueueAndPriorityOnDefaultScheduler(t *testing.T)
 		t.Fatalf("pod PriorityClassName = %q, want kp-infer-high", pod.Spec.PriorityClassName)
 	}
 
-	lws := LeaderWorkerSetWithPool(svc, nil, testFlavor(), false, "1")
+	lws := LeaderWorkerSetWithOptions(svc, &PodBuildOptions{InstanceType: testFlavor(), Revision: "1"}, false)
 	if lws.GetLabels()[wellknown.LabelKueueQueueName] != "acme-shared" {
 		t.Fatalf("LWS queue label = %v", lws.GetLabels())
 	}
@@ -240,13 +240,21 @@ func TestInferPodAndLWSWireKueueQueueAndPriorityOnDefaultScheduler(t *testing.T)
 		}
 	}
 
-	// Verify 5-field cron ShouldScaleDown window evaluation.
+	// Verify 5-field cron ShouldScaleDown window evaluation (explicit UTC and default Asia/Shanghai).
 	sched := &inferv1alpha1.InferScheduleSpec{ScaleDownCron: "0 20 * * *", ScaleUpCron: "0 8 * * *", Timezone: "UTC"}
 	if !ShouldScaleDown(sched, time.Date(2026, 6, 1, 22, 0, 0, 0, time.UTC)) {
 		t.Fatal("expected ShouldScaleDown=true at 22:00 UTC inside 20:00..08:00 window")
 	}
 	if ShouldScaleDown(sched, time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)) {
 		t.Fatal("expected ShouldScaleDown=false at 10:00 UTC outside 20:00..08:00 window")
+	}
+	schedDefault := &inferv1alpha1.InferScheduleSpec{ScaleDownCron: "0 20 * * *", ScaleUpCron: "0 8 * * *"}
+	// 14:00 UTC = 22:00 Asia/Shanghai (inside 20:00..08:00); 02:00 UTC = 10:00 Asia/Shanghai (outside).
+	if !ShouldScaleDown(schedDefault, time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)) {
+		t.Fatal("expected ShouldScaleDown=true at 22:00 Asia/Shanghai (14:00 UTC) with empty timezone")
+	}
+	if ShouldScaleDown(schedDefault, time.Date(2026, 6, 1, 2, 0, 0, 0, time.UTC)) {
+		t.Fatal("expected ShouldScaleDown=false at 10:00 Asia/Shanghai (02:00 UTC) with empty timezone")
 	}
 }
 
@@ -263,9 +271,9 @@ func TestContainerParityPortsProbesPreemptibleAndRevisionStability(t *testing.T)
 	svc.Spec.AllowPreemptible = true
 
 	pool := &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningIaaSSpot}
-	h1 := PodRevisionHash(svc, pool, testFlavor())
+	h1 := PodRevisionHashWithQueue(svc, "", pool, testFlavor(), nil, nil, "")
 
-	pod := PodWithPool(svc, pool, testFlavor(), 0, h1)
+	pod := PodWithOptions(svc, &PodBuildOptions{Pool: pool, InstanceType: testFlavor(), Revision: h1})
 	if !slices.Equal(pod.Spec.Containers[0].Command, svc.Spec.Command) {
 		t.Fatalf("command = %v", pod.Spec.Containers[0].Command)
 	}
@@ -289,7 +297,7 @@ func TestContainerParityPortsProbesPreemptibleAndRevisionStability(t *testing.T)
 	svc2.Spec.IsolatedPods = []string{"qwen-0"}
 	svc2.Spec.LLMRouting = &inferv1alpha1.InferLLMRoutingSpec{Enabled: true}
 	svc2.Spec.Autoscaling = &inferv1alpha1.InferAutoscalingSpec{MinReplicas: 1, MaxReplicas: 5}
-	h2 := PodRevisionHash(svc2, pool, testFlavor())
+	h2 := PodRevisionHashWithQueue(svc2, "", pool, testFlavor(), nil, nil, "")
 	if h1 != h2 {
 		t.Fatalf("non-pod spec changes mutated revision hash: %q != %q", h1, h2)
 	}
@@ -311,7 +319,7 @@ func TestInferPodLogicalQueuePlacementAndPriority(t *testing.T) {
 	svcOD.Spec.Queue = wellknown.QueueOnDemand
 	fl := testFlavor()
 	fl.RDMA = true
-	podOD := PodWithPool(svcOD, nil, fl, 0, "rev1")
+	podOD := PodWithOptions(svcOD, &PodBuildOptions{InstanceType: fl, Revision: "rev1"})
 	if podOD.Spec.PriorityClassName != wellknown.PriorityInferHigh {
 		t.Fatalf("ondemand infer priority = %q, want %s", podOD.Spec.PriorityClassName, wellknown.PriorityInferHigh)
 	}
@@ -332,11 +340,60 @@ func TestInferPodLogicalQueuePlacementAndPriority(t *testing.T) {
 	svcSpot.Spec.Queue = wellknown.QueueSpot
 	svcSpot.Spec.AllowPreemptible = true
 	svcSpot.Spec.Priority = wellknown.PriorityInferHigh
-	podSpot := PodWithPool(svcSpot, nil, fl, 0, "rev2")
+	podSpot := PodWithOptions(svcSpot, &PodBuildOptions{InstanceType: fl, Revision: "rev2"})
 	if podSpot.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
 		t.Fatalf("spot infer priority = %q, want clamped %s", podSpot.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
 	}
 	if podSpot.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassSpot || podSpot.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
 		t.Fatalf("unexpected spot infer labels: %+v", podSpot.Labels)
+	}
+}
+
+func TestDisaggregatedDecodePortsEnvAndPrefillService(t *testing.T) {
+	svc := testService()
+	svc.Spec.Distributed = &inferv1alpha1.DistributedInferenceSpec{
+		Mode:    "disaggregated",
+		Prefill: &inferv1alpha1.InferDisaggRoleSpec{Replicas: 1},
+		Decode:  &inferv1alpha1.InferDisaggRoleSpec{Replicas: 1},
+	}
+	if got := DecodeEnginePort(svc); got != DefaultDecodeEnginePort {
+		t.Fatalf("DecodeEnginePort default = %d, want %d", got, DefaultDecodeEnginePort)
+	}
+	pod := PodWithOptions(svc, &PodBuildOptions{InstanceType: testFlavor(), Role: "decode", RoleSpec: svc.Spec.Distributed.Decode})
+	if len(pod.Spec.Containers[0].Ports) == 0 || pod.Spec.Containers[0].Ports[0].ContainerPort != DefaultDecodeEnginePort {
+		t.Fatalf("decode main container port = %+v, want %d", pod.Spec.Containers[0].Ports, DefaultDecodeEnginePort)
+	}
+	if pod.Spec.Containers[0].ReadinessProbe.HTTPGet.Port.IntVal != DefaultDecodeEnginePort {
+		t.Fatalf("decode probe port = %d, want %d", pod.Spec.Containers[0].ReadinessProbe.HTTPGet.Port.IntVal, DefaultDecodeEnginePort)
+	}
+	envMap := map[string]string{}
+	for _, e := range pod.Spec.Containers[0].Env {
+		envMap[e.Name] = e.Value
+	}
+	if envMap["KP_PORT"] != "8200" || envMap["KP_PREFILL_SERVICE"] != "qwen-prefill" {
+		t.Fatalf("unexpected decode env: KP_PORT=%q KP_PREFILL_SERVICE=%q", envMap["KP_PORT"], envMap["KP_PREFILL_SERVICE"])
+	}
+	if len(pod.Spec.InitContainers) != 1 || pod.Spec.InitContainers[0].Name != "routing-sidecar" {
+		t.Fatalf("expected routing-sidecar init container, got %+v", pod.Spec.InitContainers)
+	}
+	sidecar := pod.Spec.InitContainers[0]
+	if len(sidecar.Ports) != 1 || sidecar.Ports[0].ContainerPort != DefaultPort {
+		t.Fatalf("sidecar ports = %+v, want %d", sidecar.Ports, DefaultPort)
+	}
+	if sidecar.ReadinessProbe == nil || sidecar.ReadinessProbe.TCPSocket == nil || sidecar.ReadinessProbe.TCPSocket.Port.IntVal != DefaultPort {
+		t.Fatalf("sidecar readinessProbe = %+v, want TCP:%d", sidecar.ReadinessProbe, DefaultPort)
+	}
+
+	svc.Spec.Distributed.KVTransfer = &inferv1alpha1.InferKVTransferSpec{EnginePort: 8300}
+	if got := DecodeEnginePort(svc); got != 8300 {
+		t.Fatalf("DecodeEnginePort override = %d, want 8300", got)
+	}
+
+	pSvc := PrefillServiceFor(svc, true)
+	if pSvc.Name != "qwen-prefill" || pSvc.Spec.ClusterIP != "None" {
+		t.Fatalf("prefill service = %s ClusterIP=%s", pSvc.Name, pSvc.Spec.ClusterIP)
+	}
+	if pSvc.Spec.Selector[wellknown.LabelInferRole] != "prefill" || pSvc.Spec.Selector[LabelLWSWorkerIndex] != "0" {
+		t.Fatalf("unexpected prefill selector: %+v", pSvc.Spec.Selector)
 	}
 }

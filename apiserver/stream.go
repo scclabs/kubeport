@@ -260,7 +260,7 @@ func workloadKindLabel(kind *kinds.Kind) string {
 	switch kind.Kind {
 	case "DevBox":
 		return "devbox"
-	case "TrainJob", "TrainJobGroup", "BenchmarkSuite", "TrainSweep":
+	case "TrainJob", "TrainJobGroup", "BenchmarkSuite":
 		return "train"
 	case "InferService":
 		return "infer"

@@ -237,13 +237,6 @@ func MergeWorkspacePolicies(ws *workspacev1alpha1.Workspace, policies []gatewayv
 	return merged
 }
 
-// DefaultGatewayPeers extracts deduplicated, sorted GatewayPeer entries from
-// active cluster-shared HTTPGateway and SSHGateway objects (Dedicated gateways
-// are excluded when no workspace context is supplied).
-func DefaultGatewayPeers(httpGateways []gatewayv1alpha1.HTTPGateway, sshGateways []gatewayv1alpha1.SSHGateway) []GatewayPeer {
-	return GatewayPeersForWorkspace(nil, httpGateways, sshGateways)
-}
-
 // GatewayPeersForWorkspace extracts the exact GatewayPeer set authorized to reach
 // a workspace's pods:
 //   - Dedicated gateways are included ONLY for their single owning workspace.
@@ -706,22 +699,6 @@ func IntersectCIDRLists(a, b []string) ([]string, error) {
 	default:
 		return nil, nil
 	}
-}
-
-// CompileWorkspaceNetworkPolicies compiles all valid, enabled NetworkAccessPolicy
-// objects in a workspace into up to two deterministic Kubernetes NetworkPolicy
-// objects (egress and ingress) with deny-overrides-allow semantics.
-//
-// GatewayPeers are added to the ingress baseline so enabling workspace ingress
-// allowlists never severs HTTP Gateway API or SSHGateway traffic.
-func CompileWorkspaceNetworkPolicies(workspace, namespace string, policies []gatewayv1alpha1.NetworkAccessPolicy, gatewayPeers ...GatewayPeer) (egressNP, ingressNP *networkingv1.NetworkPolicy) {
-	return CompileWorkspaceNetworkPoliciesWithOptions(
-		workspace,
-		namespace,
-		policies,
-		WorkspaceCompileOptions{ProtectCloudMetadata: true},
-		gatewayPeers...,
-	)
 }
 
 // CompileWorkspaceNetworkPoliciesWithOptions compiles workspace NetworkPolicies

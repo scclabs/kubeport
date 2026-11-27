@@ -131,17 +131,6 @@ func (in *RLJobStatus) DeepCopyInto(out *RLJobStatus) {
 		in, out := &in.ActiveWindowStart, &out.ActiveWindowStart
 		*out = (*in).DeepCopy()
 	}
-	if in.LastWeightSyncTime != nil {
-		in, out := &in.LastWeightSyncTime, &out.LastWeightSyncTime
-		*out = (*in).DeepCopy()
-	}
-	if in.Metrics != nil {
-		in, out := &in.Metrics, &out.Metrics
-		*out = make(map[string]string, len(*in))
-		for key, val := range *in {
-			(*out)[key] = val
-		}
-	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

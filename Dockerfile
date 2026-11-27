@@ -1,5 +1,5 @@
 # Multi-stage pure-Go build for kubeport single-cluster binaries:
-#   kpctl | kp-apiserver | kp-fileagent | kp-all-in-one | kp-operator-core | kp-operator-workload
+#   kpctl | kp-apiserver | kp-fileagent | kp-all-in-one | kp-operator-core | kp-operator-workload | kp-devbox-init
 # Example: docker build --build-arg BIN=kp-apiserver -t ghcr.io/scclabs/kubeport/kp-apiserver:latest .
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 ARG TARGETOS=linux

@@ -17,11 +17,9 @@
 // of hitting the local Kubernetes API server on every request.
 //
 // The cache is deliberately narrow. It holds the *inventory* kinds — instance
-// types and resource pools — and nothing that changes per request. The design
-// asks for "各规格实时可启动数" to be fast; that is a read of two
-// cluster-scoped kinds, which is exactly the shape a SharedInformer serves
-// well. Task and service listings stay on the live path, because a stale pod
-// count is worse than a slow one.
+// types, resource pools, and workspaces — and nothing that changes per request. The design
+// asks for "各规格实时可启动数" and workspace capacity headroom to be fast; that is a read
+// of three cluster-scoped kinds, which is what SharedInformers serve well.
 //
 // A cache for a cluster that cannot be reached is not an error, it is a
 // capability the API server does not currently have. If a cluster watch is
@@ -167,16 +165,6 @@ func (c *Cache) Subscribe(cluster string, gen uint64, client dynamic.Interface) 
 	}
 	c.clusters[cluster] = cc
 	factory.Start(ctx.Done())
-}
-
-// Unsubscribe drops a cluster's cache, e.g. when it is deregistered.
-func (c *Cache) Unsubscribe(cluster string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cc, ok := c.clusters[cluster]; ok {
-		cc.cancel()
-		delete(c.clusters, cluster)
-	}
 }
 
 // Close stops every informer.
@@ -547,18 +535,6 @@ func (c *Cache) AvailabilityForPool(cluster, poolName string) []FlavorAvailabili
 	return out
 }
 
-// Clusters lists the clusters currently cached, sorted.
-func (c *Cache) Clusters() []string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	out := make([]string, 0, len(c.clusters))
-	for name := range c.clusters {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // Synced reports whether every cached kind of a cluster has completed its
 // first list. An unsubscribed cluster is not synced.
 func (c *Cache) Synced(cluster string) bool {
@@ -589,7 +565,7 @@ func (c *Cache) Status(cluster string) (synced bool, err error) {
 }
 
 // WorkspaceFlavorCapacity joins a workspace's logical guarantee/borrow limits
-// with the backing ComputeCohort's live headroom per accelerator family.
+// with the cluster's aggregated on-demand/tidal/spot ResourcePool headroom per accelerator family.
 type WorkspaceFlavorCapacity struct {
 	Flavor                string `json:"flavor"`
 	GPUModel              string `json:"gpuModel"`
@@ -1094,7 +1070,7 @@ func queueRequiredReason(
 }
 
 // WorkspaceCapacity computes WorkspaceCapacityView by joining cached Workspace
-// and ComputeCohort objects on cluster. Returns false if wsName is not found.
+// and ResourcePool objects on cluster. Returns false if wsName is not found.
 func (c *Cache) WorkspaceCapacity(cluster, wsName string) (WorkspaceCapacityView, bool) {
 	wsName = strings.TrimSpace(wsName)
 	if wsName == "" {

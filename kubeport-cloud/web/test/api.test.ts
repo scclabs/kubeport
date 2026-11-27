@@ -85,6 +85,8 @@ describe("multi-cluster API routing without global sidebar cluster state", () =>
     expect(calls[0].method).toBe("POST");
     expect(calls[0].url).toBe("/v1/workspaces/team-a/clouddisks");
     expect(calls[0].headers["X-Kubeport-Cluster"]).toBe("sh-1");
+    expect(calls[0].headers["Idempotency-Key"]).toBeTruthy();
+    expect(calls[0].headers["X-Kubeport-Idempotency-Key"]).toBeUndefined();
     expect(calls[1].url).toBe("/api/v1/devboxes/dev-1:logs?workspace=team-a&tailLines=50");
     expect(calls[1].headers["X-Kubeport-Cluster"]).toBe("bj-1");
 

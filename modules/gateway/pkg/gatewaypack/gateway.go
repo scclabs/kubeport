@@ -39,14 +39,8 @@ const (
 	DefaultPortHigh int32 = 40000
 )
 
-// DefaultTargetPort is the SSH port inside a devbox.
-const DefaultTargetPort int32 = 22
-
 // GatewayServiceName is the fixed service name of the SSH gateway itself.
 const GatewayServiceName = "kp-ssh-gateway"
-
-// GatewayPodName is the fixed pod name of the SSH gateway.
-const GatewayPodName = "kp-ssh-gateway"
 
 // GatewayACLConfigMapName is the ConfigMap holding per-workspace/per-route SSH client-IP ACLs.
 const GatewayACLConfigMapName = "kp-ssh-gateway-acl"
@@ -196,12 +190,6 @@ func ValidateSSHGateway(gw *gatewayv1alpha1.SSHGateway) error {
 	return nil
 }
 
-// BuildSSHGatewayService renders the SSH gateway entry Service with client source-IP
-// preservation (ExternalTrafficPolicy: Local by default) and optional LoadBalancerSourceRanges.
-func BuildSSHGatewayService(gw *gatewayv1alpha1.SSHGateway) *corev1.Service {
-	return BuildSSHGatewayServiceWithSourceRanges(gw, gw.Spec.LoadBalancerSourceRanges)
-}
-
 // BuildSSHGatewayServiceWithSourceRanges renders the SSH gateway entry Service with
 // explicit effective LoadBalancerSourceRanges (e.g. merged with a Dedicated workspace's
 // ingress allowlist).
@@ -271,16 +259,6 @@ type SSHGatewayACLDocument struct {
 	ProxyProtocol bool                       `json:"proxyProtocol"`
 	Workspaces    map[string]*ClientIPPolicy `json:"workspaces,omitempty"`
 	Routes        map[string]*ClientIPPolicy `json:"routes,omitempty"`
-}
-
-// BuildSSHGatewayACLConfigMap compiles workspace and per-route Ingress client-IP ACLs
-// into a deterministic ConfigMap consumed by the SSH gateway data plane.
-func BuildSSHGatewayACLConfigMap(
-	gw *gatewayv1alpha1.SSHGateway,
-	routes []gatewayv1alpha1.SSHRoute,
-	policiesByWorkspace map[string][]gatewayv1alpha1.NetworkAccessPolicy,
-) *corev1.ConfigMap {
-	return BuildSSHGatewayACLConfigMapForWorkspaces(gw, routes, nil, policiesByWorkspace)
 }
 
 // BuildSSHGatewayACLConfigMapForWorkspaces compiles Workspace.spec.network ingress CIDRs,
@@ -398,32 +376,6 @@ func BuildSSHGatewayACLConfigMapForWorkspaces(
 	}
 }
 
-// TargetPort is the effective container port of a route.
-func TargetPort(r *gatewayv1alpha1.SSHRoute) int32 {
-	if r.Spec.TargetPort > 0 {
-		return r.Spec.TargetPort
-	}
-	return DefaultTargetPort
-}
-
-// TargetNamespace resolves the namespace a route points at.
-func TargetNamespace(r *gatewayv1alpha1.SSHRoute) string {
-	if r.Spec.TargetNamespace != "" {
-		return r.Spec.TargetNamespace
-	}
-	return wellknown.WorkspaceNamespace(r.Spec.Workspace)
-}
-
-// TargetService is the Kubernetes service a route forwards to.
-func TargetService(r *gatewayv1alpha1.SSHRoute) string {
-	switch r.Spec.TargetKind {
-	case "pod":
-		return r.Spec.TargetName
-	default:
-		return r.Spec.TargetName
-	}
-}
-
 // AllocatePort picks the first free port in the range.
 func AllocatePort(taken map[int32]bool, low, high, requested int32) (int32, error) {
 	if requested > 0 {
@@ -492,107 +444,4 @@ func ValidateRoute(r *gatewayv1alpha1.SSHRoute) error {
 		return fmt.Errorf("spec.deniedCIDRs: %w", err)
 	}
 	return nil
-}
-
-// HostKeySecretName returns the Secret storing an upstream workload's pinned
-// SSH host public key for sshpiperd verification (avoiding ignore_hostkey MITM).
-func HostKeySecretName(r *gatewayv1alpha1.SSHRoute) string {
-	return TargetService(r) + "-hostkey"
-}
-
-// SSHPiperUpstream describes one sshpiperd pipe entry with pinned known_hosts
-// and optional per-route client-IP allowlist/blocklist rules.
-type SSHPiperUpstream struct {
-	Username       string
-	Host           string
-	AuthorizedKeys []string
-	KnownHostsData string
-	IgnoreHostKey  bool
-	AllowedCIDRs   []string
-	DeniedCIDRs    []string
-}
-
-var allowedSSHKeyTypes = map[string]bool{
-	"ssh-ed25519":                        true,
-	"ssh-rsa":                            true,
-	"ecdsa-sha2-nistp256":                true,
-	"ecdsa-sha2-nistp384":                true,
-	"ecdsa-sha2-nistp521":                true,
-	"sk-ssh-ed25519@openssh.com":         true,
-	"sk-ecdsa-sha2-nistp256@openssh.com": true,
-}
-
-// sanitizeSSHKeyLine accepts a single-line OpenSSH public key without leading
-// authorized_keys options (e.g. command="...") or embedded newlines.
-func sanitizeSSHKeyLine(raw string) (string, bool) {
-	if strings.ContainsAny(raw, "\r\n\x00") {
-		return "", false
-	}
-	trimmed := strings.TrimSpace(raw)
-	fields := strings.Fields(trimmed)
-	if len(fields) < 2 || !allowedSSHKeyTypes[fields[0]] {
-		return "", false
-	}
-	return fields[0] + " " + fields[1], true
-}
-
-// BuildSSHPiperUpstream constructs a secure sshpiperd upstream config.
-// When hostPublicKey is provided, KnownHostsData is populated and IgnoreHostKey
-// is false, closing the internal MITM window.
-func BuildSSHPiperUpstream(r *gatewayv1alpha1.SSHRoute, username string, authorizedKeys []string, hostPublicKey string) SSHPiperUpstream {
-	host := fmt.Sprintf("%s.%s.svc:%d", TargetService(r), TargetNamespace(r), TargetPort(r))
-	cleanKeys := make([]string, 0, len(authorizedKeys))
-	for _, k := range authorizedKeys {
-		if clean, ok := sanitizeSSHKeyLine(k); ok {
-			cleanKeys = append(cleanKeys, clean)
-		}
-	}
-	up := SSHPiperUpstream{
-		Username:       username,
-		Host:           host,
-		AuthorizedKeys: cleanKeys,
-	}
-	if cleanHostKey, ok := sanitizeSSHKeyLine(hostPublicKey); ok {
-		up.KnownHostsData = fmt.Sprintf("%s %s\n", TargetService(r)+"."+TargetNamespace(r)+".svc", cleanHostKey)
-		up.IgnoreHostKey = false
-	}
-	if pol, err := CompileGatewayClientIPPolicy(nil, r.Spec.AllowedCIDRs, r.Spec.DeniedCIDRs); err == nil && pol != nil {
-		up.AllowedCIDRs = pol.AllowCIDRs
-		up.DeniedCIDRs = pol.DenyCIDRs
-	}
-	return up
-}
-
-// DetectUsernameConflicts returns the set of route keys ("ns/name") that lose
-// a username collision under deterministic earliest-CreationTimestamp ordering.
-func DetectUsernameConflicts(routes []gatewayv1alpha1.SSHRoute, usernameFn func(*gatewayv1alpha1.SSHRoute) string) map[string]string {
-	type winner struct {
-		key string
-		ts  int64
-	}
-	owners := make(map[string]winner, len(routes))
-	conflicts := map[string]string{}
-	for i := range routes {
-		r := &routes[i]
-		if r.DeletionTimestamp != nil {
-			continue
-		}
-		user := usernameFn(r)
-		if user == "" {
-			continue
-		}
-		key := r.Namespace + "/" + r.Name
-		ts := r.CreationTimestamp.UnixNano()
-		if cur, exists := owners[user]; exists {
-			if ts < cur.ts || (ts == cur.ts && key < cur.key) {
-				conflicts[cur.key] = fmt.Sprintf("username %q claimed by earlier route %s", user, key)
-				owners[user] = winner{key: key, ts: ts}
-			} else {
-				conflicts[key] = fmt.Sprintf("username %q claimed by earlier route %s", user, cur.key)
-			}
-		} else {
-			owners[user] = winner{key: key, ts: ts}
-		}
-	}
-	return conflicts
 }

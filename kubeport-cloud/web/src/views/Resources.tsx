@@ -66,7 +66,7 @@ import { ResourceCreatePage } from "../resources/ResourceCreatePage";
 import { ResourceDetailPage } from "../resources/ResourceDetailPage";
 import { ResourcePoolCreatePage } from "../resources/ResourcePoolCreatePage";
 import { isFullPageWorkload, WorkloadCreatePage } from "../resources/WorkloadCreatePage";
-import { Builds, SyncAction, buildTarget, peersOf, type RegistryPeer } from "./ImageCenter";
+import { Builds } from "./ImageCenter";
 import { CloseIcon, CopyIcon, DocBookIcon, PlusIcon, SortArrowsIcon } from "../icons";
 import { copyText, notify } from "../toast";
 import { canMutateResource, defaultClusterTab, isResourceTabVisible } from "../rbac";
@@ -135,7 +135,7 @@ function ResourceManager({
   const { t, tRes, locale } = useI18n();
   const zh = locale === "zh";
   const isPoolView = def.id === "resourcepools";
-  const canMutate = canMutateResource(def, fleet.capabilities, workspace, fleet.whoami?.workspaceRoles);
+  const canMutate = canMutateResource(def, fleet.capabilities, workspace);
   const needsWorkspace = def.namespaced && !workspace && !fleet.capabilities.canViewAllScopes;
   const scope = def.namespaced ? workspace || undefined : undefined;
 
@@ -155,10 +155,6 @@ function ResourceManager({
               workspace: scope,
             }),
     [def.id, isPoolView, clusterFilter, scope, needsWorkspace],
-  );
-  const registries = useAsync(
-    () => (def.id === "imagebuilds" ? listFleetKind("imageregistries") : Promise.resolve(null)),
-    [def.id],
   );
   const poolOrders = useAsync(
     () =>
@@ -208,9 +204,6 @@ function ResourceManager({
     if (isPoolView) {
       poolOrders.reload();
     }
-    if (def.id === "imagebuilds") {
-      registries.reload();
-    }
     if (def.id === "workspaces" || isPoolView) {
       fleet.reload();
     }
@@ -255,28 +248,6 @@ function ResourceManager({
     fleetList.data,
     fleetList.pending,
   ]);
-
-  const peersByCluster = useMemo(() => {
-    const grouped = new Map<string, Array<Record<string, unknown>>>();
-    for (const item of registries.data?.items ?? []) {
-      const list = grouped.get(item.cluster) ?? [];
-      list.push(item.object);
-      grouped.set(item.cluster, list);
-    }
-    const out = new Map<string, RegistryPeer[]>();
-    for (const [cl, objs] of grouped.entries()) {
-      out.set(cl, peersOf(objs));
-    }
-    return out;
-  }, [registries.data]);
-
-  const allPeers = useMemo(
-    () =>
-      def.id === "imagebuilds"
-        ? peersOf((registries.data?.items ?? []).map((x) => x.object))
-        : [],
-    [def.id, registries.data],
-  );
 
   const clusterLookup = useMemo(() => {
     const m = new WeakMap<Record<string, unknown>, RowClusterMeta>();
@@ -564,7 +535,6 @@ function ResourceManager({
       def,
       fleet.capabilities,
       inspectNs,
-      fleet.whoami?.workspaceRoles,
     );
     return (
       <>
@@ -685,7 +655,6 @@ function ResourceManager({
                       workspace={workspace}
                       clusters={fleet.clusters ?? []}
                       initialCluster={clusterFilter || routeCluster}
-                      fleetRegistries={registries.data?.items ?? []}
                       list={
                         fleetList.data
                           ? {
@@ -730,7 +699,7 @@ function ResourceManager({
                         onClick={() => setPurchaseOpen(true)}
                       >
                         <PlusIcon />
-                        <span>{locale === "zh" ? "购买独占资源组" : "Purchase Resource Group"}</span>
+                        <span>{locale === "zh" ? "购买保底 GPU 配额" : "Reserve GPU Quota"}</span>
                       </button>
                     ) : null}
                     {isPoolView && fleet.capabilities.canManageClusters ? (
@@ -789,7 +758,6 @@ function ResourceManager({
                 workspace={workspace}
                 canMutate={canMutate}
                 capabilities={fleet.capabilities}
-                workspaceRoles={fleet.whoami?.workspaceRoles}
                 showClusterColumn={showClusterColumn}
                 clusterMetaOf={(o) => clusterLookup.get(o)}
                 onFilterCluster={
@@ -804,8 +772,6 @@ function ResourceManager({
                 pageSize={pageSize}
                 onPageChange={setPage}
                 onPageSizeChange={setPageSize}
-                peersByCluster={peersByCluster}
-                fallbackPeers={allPeers}
                 selectedKey={selectedKey}
                 sortCol={sortCol}
                 sortDir={sortDir}
@@ -902,7 +868,6 @@ function ResourceTable({
   workspace,
   canMutate,
   capabilities,
-  workspaceRoles,
   showClusterColumn = false,
   clusterMetaOf,
   onFilterCluster,
@@ -915,8 +880,6 @@ function ResourceTable({
   pageSize,
   onPageChange,
   onPageSizeChange,
-  peersByCluster,
-  fallbackPeers,
   selectedKey,
   sortCol,
   sortDir,
@@ -932,7 +895,6 @@ function ResourceTable({
   workspace: string;
   canMutate: boolean;
   capabilities: Fleet["capabilities"];
-  workspaceRoles?: Record<string, string>;
   showClusterColumn?: boolean;
   clusterMetaOf?: (obj: Record<string, unknown>) => RowClusterMeta | undefined;
   onFilterCluster?: (cluster: string) => void;
@@ -945,8 +907,6 @@ function ResourceTable({
   pageSize: number;
   onPageChange: (next: number) => void;
   onPageSizeChange: (next: number) => void;
-  peersByCluster: Map<string, RegistryPeer[]>;
-  fallbackPeers: RegistryPeer[];
   selectedKey: string;
   sortCol: string;
   sortDir: SortDir;
@@ -1097,14 +1057,7 @@ function ResourceTable({
                   def,
                   capabilities,
                   objNs,
-                  workspaceRoles,
                 );
-                const targetImg =
-                  def.id === "imagebuilds"
-                    ? buildTarget({ ...o, kind: "ImageBuild", name: m.name } as ProjectedObject)
-                    : "";
-                const rowPeers =
-                  (cm?.cluster ? peersByCluster.get(cm.cluster) : undefined) ?? fallbackPeers;
                 const isSelected = selectedKey === rowKey;
                 return (
                   <tr
@@ -1217,15 +1170,6 @@ function ResourceTable({
                           >
                             {t("common.logs")}
                           </button>
-                        ) : null}
-                        {def.id === "imagebuilds" && rowCanMutate && targetImg && rowPeers.length > 0 ? (
-                          <SyncAction
-                            workspace={objNs}
-                            cluster={cm?.cluster}
-                            targetImage={targetImg}
-                            peers={rowPeers}
-                            onChanged={onChanged}
-                          />
                         ) : null}
                         {rowCanMutate && (def.id === "networkaccesspolicies" || def.id === "gatewayroutes") ? (
                           <DisabledToggleAction
@@ -1357,7 +1301,7 @@ function PoolPanel({
   const pools = (full ?? []) as Array<
     Record<string, unknown> & {
       metadata?: { name?: string; namespace?: string };
-      status?: { phase?: string; warm?: number; claimed?: number; total?: number; claimsPerSecond?: string };
+      status?: { phase?: string; warm?: number; claimed?: number; total?: number };
     }
   >;
   if (pools.length === 0) {
@@ -1380,7 +1324,6 @@ function PoolPanel({
               </div>
               <span className="mono muted" style={{ fontSize: 11 }}>
                 {st.phase ?? "—"}
-                {st.claimsPerSecond ? ` · ${st.claimsPerSecond}/s` : ""}
               </span>
             </div>
             <Meter label={zh ? "预热 / 总量" : "warm / total"} used={warm} total={total} />
@@ -2016,11 +1959,9 @@ function ResourcePoolOrdersSection({
         <table className="mac-table">
           <thead>
             <tr>
-              <th>{zh ? "资源组 / 订单" : "Pool / Order"}</th>
+              <th>{zh ? "订单" : "Order"}</th>
               <th>{zh ? "集群" : "Cluster"}</th>
-              <th>{zh ? "模式" : "Mode"}</th>
-              <th>{zh ? "整机规格 × 节点" : "Flavor × Nodes"}</th>
-              <th>{zh ? "已分配节点" : "Allocated Nodes"}</th>
+              <th>{zh ? "GPU 规格 × 节点" : "GPU Flavor × Nodes"}</th>
               <th>{zh ? "金额" : "Amount"}</th>
               <th>{zh ? "状态" : "Phase"}</th>
               <th>{zh ? "到期" : "Expires"}</th>
@@ -2030,15 +1971,15 @@ function ResourcePoolOrdersSection({
           <tbody>
             {pending && orders.length === 0 ? (
               <tr>
-                <td colSpan={9} className="ve-empty-cell">
+                <td colSpan={7} className="ve-empty-cell">
                   <div className="skeleton" style={{ width: "50%" }} />
                 </td>
               </tr>
             ) : orders.length === 0 ? (
               <tr>
-                <td colSpan={9} className="ve-empty-cell">
+                <td colSpan={7} className="ve-empty-cell">
                   <div className="ve-empty-row">
-                    {zh ? "当前工作空间暂无资源组包节点订单。" : "No pool reservations in this workspace yet."}
+                    {zh ? "当前工作空间暂无保底 GPU 配额订单。" : "No guaranteed GPU quota reservations in this workspace yet."}
                   </div>
                 </td>
               </tr>
@@ -2084,21 +2025,13 @@ function PoolOrderRow({
     <tr>
       <td>
         <div className="mono" style={{ fontWeight: 500 }}>
-          {order.displayName || order.poolName}
+          {order.displayName || order.instanceType}
         </div>
-        <div className="ve-cell-sub mono">
-          {order.poolName} · {order.id}
-        </div>
+        <div className="ve-cell-sub mono">{order.id}</div>
       </td>
       <td className="mono">{order.cluster}</td>
-      <td>
-        <Pill label={order.mode} tone={order.mode === "Dedicated" ? "live" : ""} />
-      </td>
       <td className="mono">
         {order.instanceType} × {order.nodeCount} ({order.durationDays}d)
-      </td>
-      <td className="mono muted">
-        {order.allocatedNodes && order.allocatedNodes.length > 0 ? order.allocatedNodes.join(", ") : "—"}
       </td>
       <td className="mono">
         {order.totalPrice} {order.currency}
@@ -2161,7 +2094,6 @@ function PurchasePoolOrderDrawer({
   const [cluster, setCluster] = useState(
     initialCluster || clusterOptions[0]?.name || fleet.cluster?.name || "",
   );
-  const [mode, setMode] = useState<"Dedicated" | "SharedDevBox">("Dedicated");
   const [drawerFlavors, setDrawerFlavors] = useState<Array<Record<string, unknown>>>(flavors);
   const [drawerPrices, setDrawerPrices] = useState<SpecPrice[]>(prices);
   const [loadingFlavors, setLoadingFlavors] = useState(false);
@@ -2186,26 +2118,28 @@ function PurchasePoolOrderDrawer({
     };
   }, [cluster]);
 
-  const wholeNodeFlavors = useMemo(
+  const gpuFlavors = useMemo(
     () =>
       drawerFlavors
         .map((f) => {
           const fname = String(getPath(f, "metadata.name") ?? "");
+          const gpus = Number(getPath(f, "spec.gpu") ?? 0);
           const matching = drawerPrices.filter(
             (p) => p.instanceType === fname && (!p.cluster || !cluster || p.cluster === cluster),
           );
           const picked = matching.find((p) => p.cluster && p.cluster === cluster) ?? matching[0];
           return {
             name: fname,
+            gpus,
             displayName: String(getPath(f, "spec.displayName") ?? fname),
             price: picked,
           };
         })
-        .filter((x) => Boolean(x.name))
+        .filter((x) => Boolean(x.name) && Number.isFinite(x.gpus) && x.gpus > 0)
         .sort((a, b) => a.name.localeCompare(b.name)),
     [drawerFlavors, drawerPrices, cluster],
   );
-  const [instanceType, setInstanceType] = useState(wholeNodeFlavors[0]?.name ?? "");
+  const [instanceType, setInstanceType] = useState(gpuFlavors[0]?.name ?? "");
   const [nodeCount, setNodeCount] = useState(1);
   const [durationDays, setDurationDays] = useState(7);
   const [payer, setPayer] = useState<"workspace" | "member">("workspace");
@@ -2214,25 +2148,24 @@ function PurchasePoolOrderDrawer({
   const [quoting, setQuoting] = useState(false);
 
   useEffect(() => {
-    if (wholeNodeFlavors.length === 0) {
+    if (gpuFlavors.length === 0) {
       if (instanceType) setInstanceType("");
       return;
     }
-    if (!instanceType || !wholeNodeFlavors.some((x) => x.name === instanceType)) {
-      setInstanceType(wholeNodeFlavors[0].name);
+    if (!instanceType || !gpuFlavors.some((x) => x.name === instanceType)) {
+      setInstanceType(gpuFlavors[0].name);
     }
-  }, [instanceType, wholeNodeFlavors]);
+  }, [instanceType, gpuFlavors]);
 
   const reqPayload: PoolOrderRequest = useMemo(
     () => ({
       cluster: cluster || undefined,
-      mode,
       instanceType,
       nodeCount,
       durationDays,
       payer,
     }),
-    [cluster, mode, instanceType, nodeCount, durationDays, payer],
+    [cluster, instanceType, nodeCount, durationDays, payer],
   );
 
   useEffect(() => {
@@ -2300,29 +2233,21 @@ function PurchasePoolOrderDrawer({
           ) : null}
 
           <label className="field">
-            <span>{zh ? "预留类型" : "Reservation Type"}</span>
-            <select value={mode} onChange={(e) => setMode(e.target.value as "Dedicated" | "SharedDevBox")}>
-              <option value="Dedicated">{zh ? "Dedicated（工作空间保底 GPU 配额）" : "Dedicated (guaranteed workspace GPU quota)"}</option>
-              <option value="SharedDevBox">{zh ? "SharedDevBox（开发机优先保底配额）" : "SharedDevBox (interactive DevBox quota)"}</option>
-            </select>
-          </label>
-
-          <label className="field">
             <span>
-              {zh ? "实例规格" : "Instance Type"}
+              {zh ? "GPU 实例规格" : "GPU Instance Type"}
               {loadingFlavors ? (zh ? " · 加载中…" : " · loading…") : ""}
             </span>
             <select
               value={instanceType}
-              disabled={loadingFlavors || wholeNodeFlavors.length === 0}
+              disabled={loadingFlavors || gpuFlavors.length === 0}
               onChange={(e) => setInstanceType(e.target.value)}
             >
-              {wholeNodeFlavors.length === 0 ? (
+              {gpuFlavors.length === 0 ? (
                 <option value="">
-                  {zh ? "该集群暂无整机规格" : "No whole-node flavors on cluster"}
+                  {zh ? "该集群暂无 GPU 规格" : "No GPU flavors on cluster"}
                 </option>
               ) : (
-                wholeNodeFlavors.map((o) => (
+                gpuFlavors.map((o) => (
                   <option key={o.name} value={o.name}>
                     {o.displayName} ({o.name}) {o.price ? `· ${o.price.unitPrice} ${o.price.currency}` : ""}
                   </option>

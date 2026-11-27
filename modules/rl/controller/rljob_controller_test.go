@@ -77,11 +77,11 @@ func TestRLServicesMatchPodsAndTrainerIsHeadlessWithGPUTypeAndPullSecrets(t *tes
 
 	rolloutSvc := rlpack.RolloutService(job)
 	trainerSvc := rlpack.TrainerService(job)
-	rolloutPod, err := rlpack.RolloutPod(job, it, 0)
+	rolloutPod, err := rlpack.RolloutPodWithVolumes(job, nil, it, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	trainerPod, err := rlpack.TrainerPod(job, it, 0)
+	trainerPod, err := rlpack.TrainerPodWithVolumes(job, nil, it, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

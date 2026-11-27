@@ -532,20 +532,20 @@ const MESSAGES = {
   // Workspaces View
   "ws.title": { zh: "工作空间列表", en: "Workspaces" },
   "ws.subtitle": {
-    zh: "共 {n} 个工作空间 · 隔离命名空间、成员权限、配额与资源组",
-    en: "{n} workspaces · isolate namespaces, members, quotas, and resource groups",
+    zh: "共 {n} 个工作空间 · 隔离命名空间、配额与资源组",
+    en: "{n} workspaces · isolate namespaces, quotas, and resource groups",
   },
   "ws.subtitleTenant": {
-    zh: "租户 {tenant} 下共 {n} 个工作空间 · 管理成员、配额与资源组",
-    en: "{n} workspaces in tenant {tenant} · manage members, quotas, and resource groups",
+    zh: "租户 {tenant} 下共 {n} 个工作空间 · 管理配额与资源组",
+    en: "{n} workspaces in tenant {tenant} · manage quotas and resource groups",
   },
   "ws.detailSub": {
-    zh: "命名空间资源概览、成员权限与配额策略管理",
-    en: "Namespace resource overview, member permissions, and quota policy",
+    zh: "命名空间资源概览与配额策略管理",
+    en: "Namespace resource overview and quota policy",
   },
   "ws.detailSubAdmin": {
-    zh: "工作空间管理员视图 · 可管理空间成员、角色与基础信息",
-    en: "Workspace admin view · manage members, roles, and workspace profile",
+    zh: "工作空间视图 · 管理基础信息与网络策略",
+    en: "Workspace view · manage workspace profile and network policy",
   },
   "ws.detailSubReadonly": {
     zh: "当前工作空间实时对象统计与只读配置摘要",
@@ -576,13 +576,13 @@ const MESSAGES = {
   "ws.allBtn": { zh: "工作空间列表", en: "Workspaces" },
   "ws.newBtn": { zh: "创建工作空间", en: "Create Workspace" },
   "ws.search": { zh: "输入工作空间名称以搜索", en: "Enter workspace name to search" },
-  "ws.colTenant": { zh: "配额共享组", en: "Cohort" },
+  "ws.colTenant": { zh: "调度队列", en: "Queues" },
   "ws.colPools": { zh: "授权资源组", en: "Resource Groups" },
   "ws.colMembers": { zh: "成员数", en: "Members" },
   "ws.emptyTitle": { zh: "暂无数据", en: "No data" },
   "ws.emptyMatch": { zh: "暂无匹配工作空间", en: "No matching workspaces" },
   "ws.emptyBodyAdmin": {
-    zh: "点击左上角「创建工作空间」隔离命名空间、成员角色与算力配额。",
+    zh: "点击左上角「创建工作空间」隔离命名空间与算力配额。",
     en: "Create a workspace to isolate namespaces, quotas, and workloads.",
   },
   "ws.emptyBodyUser": {
@@ -702,7 +702,6 @@ const MESSAGES = {
   "pricing.newBtn": { zh: "新增实例规格", en: "Add Instance Spec" },
   "pricing.syncBtn": { zh: "同步主流云参考价", en: "Sync Market Reference Prices" },
   "pricing.syncing": { zh: "正在拉取公开云市场定价…", en: "Fetching public cloud market pricing…" },
-  "pricing.overwriteLabel": { zh: "覆盖已有定价", en: "Overwrite existing" },
   "pricing.syncedToast": {
     zh: "已同步参考价（{source}）：更新 {updated} 项，保留 {skipped} 项",
     en: "Synced reference pricing ({source}): {updated} updated, {skipped} kept",
@@ -814,10 +813,10 @@ const MESSAGES = {
   "settings.capRow4": { zh: "实时容器日志 (:logs) 与离散可启动库存 (/v1/inventory)", en: "Live Pod Logs (:logs) & Startable Inventory" },
   "settings.capRow5": { zh: "高级监控 Prometheus/VM 与高带宽 SSH/推理数据面", en: "Edge Prometheus/VM & High-BW SSH/Inference Data Plane" },
   "settings.capRow6": { zh: "无头 REST API 与原始物理计量流水（/v1/metering/records）供 Layer 3 公有云对接", en: "Headless REST API & Pure Physical Metering Outbox for Layer 3 Public Cloud" },
-  "settings.signInCard": { zh: "账号会话与单点登录 (OIDC)", en: "Account Session & SSO (OIDC)" },
+  "settings.signInCard": { zh: "账号会话登录", en: "Account Session Sign-In" },
   "settings.signInHelp": {
-    zh: "账号登录需 kp-apiserver 启用 --accounts-file（或 --oidc-issuer 单点登录）。会话令牌会定期过期，API Key 不会自动过期。",
-    en: "Sign-in requires kp-apiserver started with --accounts-file (or --oidc-issuer for SSO). Sessions expire; API keys do not.",
+    zh: "使用 kubeport-cloud 账号密码登录获取短期会话令牌（Sessions 会定期过期）；也可在下方粘贴长期有效的 kp_sk_... API Key。",
+    en: "Sign in with a kubeport-cloud account password for a short-lived session token, or paste a kp_sk_... API key below.",
   },
   "settings.apiKeyCard": { zh: "API 访问密钥 (Bearer Token)", en: "API Access Key (Bearer Token)" },
   "settings.apiKeyLabel": { zh: "API Key 令牌", en: "API key" },

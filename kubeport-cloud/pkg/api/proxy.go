@@ -44,7 +44,6 @@ var clusterScopedCollectionPaths = map[string]struct{}{
 	"clusterimages":   {},
 	"sharedvolumes":   {},
 	"publicdata":      {},
-	"usagepolicies":   {},
 }
 
 var adminOnlyManifestKinds = map[string]struct{}{
@@ -57,8 +56,6 @@ var adminOnlyManifestKinds = map[string]struct{}{
 	"ClusterImage":  {},
 	"SharedVolume":  {},
 	"PublicData":    {},
-	"UsagePolicy":   {},
-	"ClusterQueue":  {},
 }
 
 var publicReadPaths = map[string]struct{}{

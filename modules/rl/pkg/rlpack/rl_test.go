@@ -82,11 +82,11 @@ func TestWeightSyncRejectsUnknownMode(t *testing.T) {
 
 func TestWeightSyncContractIsSharedByEveryRole(t *testing.T) {
 	job := testJob()
-	rollout, err := RolloutPod(job, testFlavor(false), 0)
+	rollout, err := RolloutPodWithVolumes(job, nil, testFlavor(false), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	trainer, err := TrainerPod(job, testFlavor(false), 0)
+	trainer, err := TrainerPodWithVolumes(job, nil, testFlavor(false), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +106,8 @@ func TestWeightSyncContractIsSharedByEveryRole(t *testing.T) {
 
 func TestSharedVolumeMountedInBothRoles(t *testing.T) {
 	job := testJob()
-	rollout, _ := RolloutPod(job, testFlavor(false), 0)
-	trainer, _ := TrainerPod(job, testFlavor(false), 0)
+	rollout, _ := RolloutPodWithVolumes(job, nil, testFlavor(false), 0, nil)
+	trainer, _ := TrainerPodWithVolumes(job, nil, testFlavor(false), 0, nil)
 	for name, pod := range map[string]*corev1.Pod{"rollout": rollout, "trainer": trainer} {
 		var foundPVC, foundShm bool
 		for _, v := range pod.Spec.Volumes {
@@ -145,7 +145,7 @@ func TestSharedVolumeMountedInBothRoles(t *testing.T) {
 func TestRolloutReplicaGPUsOverrideFlavor(t *testing.T) {
 	job := testJob()
 	job.Spec.Rollout.GPUsPerReplica = 4
-	pod, _ := RolloutPod(job, testFlavor(false), 0)
+	pod, _ := RolloutPodWithVolumes(job, nil, testFlavor(false), 0, nil)
 	req := pod.Spec.Containers[0].Resources.Requests
 	if got := req[corev1.ResourceName("nvidia.com/gpu")]; got.Value() != 4 {
 		t.Fatalf("gpu request = %s, want 4", got.String())
@@ -154,12 +154,12 @@ func TestRolloutReplicaGPUsOverrideFlavor(t *testing.T) {
 
 func TestOnlyMultiNodeTrainerUsesHostNetwork(t *testing.T) {
 	job := testJob()
-	pod, _ := TrainerPod(job, testFlavor(true), 0)
+	pod, _ := TrainerPodWithVolumes(job, nil, testFlavor(true), 0, nil)
 	if pod.Spec.HostNetwork {
 		t.Fatal("a single-node trainer must not take the host network")
 	}
 	job.Spec.Trainer.Nodes = 2
-	pod, _ = TrainerPod(job, testFlavor(true), 1)
+	pod, _ = TrainerPodWithVolumes(job, nil, testFlavor(true), 1, nil)
 	if !pod.Spec.HostNetwork {
 		t.Fatal("a multi-node trainer needs the host network for NCCL")
 	}
@@ -218,11 +218,11 @@ func TestPreemptibleRLJobSetsSpotPriorityAndBillingMode(t *testing.T) {
 	job := testJob()
 	job.Spec.Preemptible = true
 	pool := &workspacev1alpha1.ResourcePoolSpec{Provisioning: wellknown.ProvisioningOnDemand}
-	rollout, err := RolloutPodWithPool(job, pool, testFlavor(false), 0)
+	rollout, err := RolloutPodWithVolumes(job, pool, testFlavor(false), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	trainer, err := TrainerPodWithPool(job, pool, testFlavor(false), 0)
+	trainer, err := TrainerPodWithVolumes(job, pool, testFlavor(false), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,11 +246,11 @@ func TestRLPodsPropagateQueueAndTidalGracePeriod(t *testing.T) {
 		},
 	}
 
-	rollout, err := RolloutPodWithPool(job, tidalPool, testFlavor(false), 0)
+	rollout, err := RolloutPodWithVolumes(job, tidalPool, testFlavor(false), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	trainer, err := TrainerPodWithPool(job, tidalPool, testFlavor(false), 0)
+	trainer, err := TrainerPodWithVolumes(job, tidalPool, testFlavor(false), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestRLPodsPropagateQueueAndTidalGracePeriod(t *testing.T) {
 
 	explicit := int64(240)
 	job.Spec.TerminationGracePeriodSeconds = &explicit
-	trainerOverride, err := TrainerPodWithPool(job, tidalPool, testFlavor(false), 0)
+	trainerOverride, err := TrainerPodWithVolumes(job, tidalPool, testFlavor(false), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,11 +291,11 @@ func TestRLPodsLogicalQueuePlacementAndSpotClamping(t *testing.T) {
 	job.Spec.MaxRuntimeSeconds = 7200
 
 	flavor := testFlavor(true)
-	rollout, err := RolloutPodWithPool(job, nil, flavor, 0)
+	rollout, err := RolloutPodWithVolumes(job, nil, flavor, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	trainer, err := TrainerPodWithPool(job, nil, flavor, 0)
+	trainer, err := TrainerPodWithVolumes(job, nil, flavor, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +313,40 @@ func TestRLPodsLogicalQueuePlacementAndSpotClamping(t *testing.T) {
 		}
 		if _, hasProv := pod.Spec.NodeSelector[wellknown.LabelCapacityProvisioning]; hasProv {
 			t.Fatalf("%s must omit capacity.scclabs.dev/provisioning: %+v", name, pod.Spec.NodeSelector)
+		}
+	}
+}
+
+func TestDatasetAndModelVersionPVCMounts(t *testing.T) {
+	job := testJob()
+	job.Spec.ModelVersion = "qwen/v1"
+	job.Spec.DatasetVersion = "gsm8k/v2"
+	rollout, err := RolloutPodWithVolumes(job, nil, testFlavor(false), 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trainer, err := TrainerPodWithVolumes(job, nil, testFlavor(false), 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, pod := range map[string]*corev1.Pod{"rollout": rollout, "trainer": trainer} {
+		vols := map[string]string{}
+		for _, v := range pod.Spec.Volumes {
+			if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ReadOnly {
+				vols[v.Name] = v.PersistentVolumeClaim.ClaimName
+			}
+		}
+		if vols["model"] != "kp-modelversion-qwen-v1" || vols["dataset"] != "kp-datasetversion-gsm8k-v2" {
+			t.Fatalf("%s missing catalog readonly PVCs: %+v", name, vols)
+		}
+		mounts := map[string]string{}
+		for _, m := range pod.Spec.Containers[0].VolumeMounts {
+			if m.ReadOnly {
+				mounts[m.Name] = m.MountPath
+			}
+		}
+		if mounts["model"] != "/mnt/models" || mounts["dataset"] != "/mnt/datasets" {
+			t.Fatalf("%s missing catalog readonly mounts: %+v", name, mounts)
 		}
 	}
 }

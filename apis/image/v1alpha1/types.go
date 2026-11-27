@@ -53,17 +53,6 @@ type ClusterImageSpec struct {
 	// Warmup keeps a node-local cache so first-start latency stays flat.
 	// +optional
 	Warmup ImageWarmupSpec `json:"warmup,omitempty"`
-	// Registry points at the ImageRegistry objects that mirror this image.
-	// +optional
-	Registries []string `json:"registries,omitempty"`
-	// DefaultEntrypoint / DefaultCommand are applied when a workload omits them.
-	// +optional
-	DefaultEntrypoint []string `json:"defaultEntrypoint,omitempty"`
-	// +optional
-	DefaultCommand []string `json:"defaultCommand,omitempty"`
-	// RecommendedInstanceTypes helps the console preselect a flavor.
-	// +optional
-	RecommendedInstanceTypes []string `json:"recommendedInstanceTypes,omitempty"`
 }
 
 // ImageWarmupSpec requests agentless node pre-warming of an image.
@@ -74,9 +63,6 @@ type ImageWarmupSpec struct {
 	// NodeSelector restricts which nodes receive the pre-pull.
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-	// Cron re-syncs the cache on a schedule expressed in standard 5-field cron.
-	// +optional
-	Cron string `json:"cron,omitempty"`
 }
 
 // ClusterImageStatus reports digests and warm coverage.
@@ -86,9 +72,6 @@ type ClusterImageStatus struct {
 	// Digest is the resolved image digest.
 	// +optional
 	Digest string `json:"digest,omitempty"`
-	// SizeBytes is the compressed image size.
-	// +optional
-	SizeBytes int64 `json:"sizeBytes,omitempty"`
 	// WarmNodes / TotalNodes report pre-pull coverage.
 	// +optional
 	WarmNodes int32 `json:"warmNodes,omitempty"`
@@ -133,20 +116,9 @@ type ImageRegistrySpec struct {
 	// AdminSecretRef references the service-account credential secret.
 	// +optional
 	AdminSecretRef string `json:"adminSecretRef,omitempty"`
-	// Default marks the registry used when a workload names none. Exactly one
-	// registry should be default; kubeport defaults to the registry named "default".
+	// Default marks the registry used when a workload names none.
 	// +optional
 	Default bool `json:"default,omitempty"`
-	// Replicas lists peer registries this one syncs to.
-	// +optional
-	Replicas []ImageRegistryPeer `json:"replicas,omitempty"`
-}
-
-// ImageRegistryPeer is a replication target.
-type ImageRegistryPeer struct {
-	Name      string `json:"name"`
-	Host      string `json:"host"`
-	SecretRef string `json:"secretRef,omitempty"`
 }
 
 // ImageRegistryStatus reports reachability and capacity.
@@ -195,13 +167,6 @@ type ImageRepositorySpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	QuotaGiB int32 `json:"quotaGiB,omitempty"`
-	// RetentionDays purges tags older than this many days (0 keeps everything).
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	RetentionDays int32 `json:"retentionDays,omitempty"`
-	// Public makes the project anonymously readable.
-	// +optional
-	Public bool `json:"public,omitempty"`
 }
 
 // ImageRepositoryStatus reports quota usage and the generated credentials.
@@ -271,9 +236,6 @@ type ImageBuildSpec struct {
 	Mode ImageBuildMode `json:"mode"`
 	// TargetImage is the destination reference, e.g. harbor.example.com/acme/train:v3.
 	TargetImage string `json:"targetImage"`
-	// Registry is the ImageRegistry used to push the result.
-	// +optional
-	Registry string `json:"registry,omitempty"`
 	// BaseImage is the starting image (BuildKit / Import / BaseImageScript modes).
 	// +optional
 	BaseImage string `json:"baseImage,omitempty"`
@@ -286,12 +248,6 @@ type ImageBuildSpec struct {
 	// SourceRef names the devbox / workload being snapshotted (Snapshot / Commit).
 	// +optional
 	SourceRef string `json:"sourceRef,omitempty"`
-	// InstanceType is the build instance flavor.
-	// +optional
-	InstanceType string `json:"instanceType,omitempty"`
-	// ReplicateTo mirrors the result to these registries after success.
-	// +optional
-	ReplicateTo []string `json:"replicateTo,omitempty"`
 	// Platform is the target platform, e.g. linux/amd64.
 	// +optional
 	Platform string `json:"platform,omitempty"`

@@ -15,10 +15,8 @@
 package cmd
 
 import (
-	"archive/tar"
 	"encoding/json"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -47,13 +45,13 @@ func NewStorageCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		nouns("volume", "volumes", "shared parallel volumes",
-			simpleList(a, "sharedvolumes", "", "List shared parallel volumes with capacity")),
+			simpleList(a, "sharedvolumes", "List shared parallel volumes with capacity")),
 		nouns("disk", "disks", "cloud disks",
-			simpleList(a, "clouddisks", "", "List cloud disks and their bindings")),
+			simpleList(a, "clouddisks", "List cloud disks and their bindings")),
 		nouns("objectmount", "objectmounts", "object store mounts",
-			simpleList(a, "objectmounts", "", "List object store mounts and cache sizes")),
+			simpleList(a, "objectmounts", "List object store mounts and cache sizes")),
 		nouns("publicdata", "publicdatas", "read-only public data",
-			simpleList(a, "publicdata", "", "List read-only public data pools")),
+			simpleList(a, "publicdata", "List read-only public data pools")),
 		fileTransfer(a),
 		volumeList(a),
 	)
@@ -115,7 +113,7 @@ func nouns(use, alias, short string, subs ...*cobra.Command) *cobra.Command {
 }
 
 // simpleList is the shared shape for read-only inventory commands.
-func simpleList(a *ui.Attributes, noun, _, desc string) *cobra.Command {
+func simpleList(a *ui.Attributes, noun, desc string) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
 		Short: desc,
@@ -334,74 +332,18 @@ func uploadFile(a *ui.Attributes, cmd *cobra.Command, cl *apiclient.Client, loca
 	})
 }
 
-// writeLocalTar streams a local file or directory tree as tar rooted at name.
+// writeLocalTar streams a local file or directory tree as tar rooted at name
+// using the shared volumeio tar writer.
 func writeLocalTar(w io.Writer, local, name string) error {
-	tw := tar.NewWriter(w)
-	st, err := os.Stat(local)
+	resolved, err := filepath.EvalSymlinks(local)
 	if err != nil {
 		return err
 	}
-	if !st.IsDir() {
-		if err := writeTarEntry(tw, local, name, st); err != nil {
-			return err
-		}
-		return tw.Close()
-	}
-	err = filepath.WalkDir(local, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, err := filepath.Rel(local, p)
-		if err != nil {
-			return err
-		}
-		arcPath := name
-		if rel != "." {
-			arcPath = path.Join(name, filepath.ToSlash(rel))
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		return writeTarEntry(tw, p, arcPath, info)
-	})
+	abs, err := filepath.Abs(resolved)
 	if err != nil {
 		return err
 	}
-	return tw.Close()
-}
-
-func writeTarEntry(tw *tar.Writer, srcPath, arcPath string, info os.FileInfo) error {
-	linkTarget := ""
-	if info.Mode()&os.ModeSymlink != 0 {
-		var err error
-		linkTarget, err = os.Readlink(srcPath)
-		if err != nil {
-			return err
-		}
-	}
-	h, err := tar.FileInfoHeader(info, linkTarget)
-	if err != nil {
-		return err
-	}
-	h.Name = arcPath
-	if info.IsDir() && !strings.HasSuffix(h.Name, "/") {
-		h.Name += "/"
-	}
-	h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "", ""
-	if err := tw.WriteHeader(h); err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return nil
-	}
-	f, err := os.Open(srcPath) // #nosec G304 -- user-supplied local upload path
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	_, err = io.Copy(tw, f)
-	return err
+	return volumeio.WriteTarAs(w, filepath.Dir(abs), filepath.Base(abs), name)
 }
 
 // destDir is the directory an upload extracts into.
@@ -425,16 +367,16 @@ func NewCatalogCommand(a *ui.Attributes) *cobra.Command {
 	}
 	c.AddCommand(
 		nouns("model", "models", "model families",
-			simpleList(a, "models", "", "List model families"),
+			simpleList(a, "models", "List model families"),
 			newWorkloadAction(a, "models", "get")),
 		nouns("modelversion", "modelversions", "model version artifacts",
-			simpleList(a, "modelversions", "", "List model versions"),
+			simpleList(a, "modelversions", "List model versions"),
 			newWorkloadAction(a, "modelversions", "get")),
 		nouns("dataset", "datasets", "datasets and trajectory corpora",
-			simpleList(a, "datasets", "", "List datasets and RL trajectory corpora"),
+			simpleList(a, "datasets", "List datasets and RL trajectory corpora"),
 			newWorkloadAction(a, "datasets", "get")),
 		nouns("datasetversion", "datasetversions", "dataset version snapshots",
-			simpleList(a, "datasetversions", "", "List dataset versions"),
+			simpleList(a, "datasetversions", "List dataset versions"),
 			newWorkloadAction(a, "datasetversions", "get")),
 	)
 	return c

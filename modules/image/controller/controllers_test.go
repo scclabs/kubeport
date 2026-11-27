@@ -78,12 +78,7 @@ func TestImageRepositoryPreservesExistingSecretWhenRobotExists(t *testing.T) {
 		Type:       corev1.SecretTypeDockerConfigJson,
 		Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"harbor.example.com":{"auth":"c2VjcmV0"}}}`)},
 	}
-	existingDockerConfig := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: wellknown.DevBoxDockerConfigSecret, Namespace: "acme"},
-		Type:       corev1.SecretTypeDockerConfigJson,
-		Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"harbor.example.com":{"auth":"c2VjcmV0"}}}`)},
-	}
-	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(repo).WithObjects(reg, repo, existingSecret, existingDockerConfig).Build()
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(repo).WithObjects(reg, repo, existingSecret).Build()
 	r := &ImageRepositoryReconciler{
 		Client: c,
 		Harbor: &fakeHarbor{user: "robot$acme+puller", pass: ""},
@@ -171,8 +166,8 @@ func TestClusterImageWarmDaemonSetAndNodeSelector(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Name: "pytorch"}, &gotImg); err != nil {
 		t.Fatalf("Get img: %v", err)
 	}
-	if !kubeutil.HasFinalizer(&gotImg, finalizerClusterImage) {
-		t.Fatalf("expected finalizer %q, got %v", finalizerClusterImage, gotImg.Finalizers)
+	if !kubeutil.HasFinalizer(&gotImg, wellknown.FinalizerClusterImage) {
+		t.Fatalf("expected finalizer %q, got %v", wellknown.FinalizerClusterImage, gotImg.Finalizers)
 	}
 	if gotImg.Status.TotalNodes != 1 || gotImg.Status.WarmNodes != 1 {
 		t.Fatalf("coverage = %d/%d, want 1/1 (filtered by NodeSelector)", gotImg.Status.WarmNodes, gotImg.Status.TotalNodes)
@@ -267,5 +262,32 @@ func TestImageRepositoryMirrorsPullSecretToBuildNamespaceAndClusterImageDaemonSe
 	_ = c.Get(context.Background(), client.ObjectKeyFromObject(img), &gotImg)
 	if gotImg.Status.Phase != wellknown.PhaseRunning || gotImg.Status.WarmNodes != 3 || gotImg.Status.TotalNodes != 3 {
 		t.Fatalf("ClusterImage status = %+v, want Running 3/3 from DaemonSet status", gotImg.Status)
+	}
+}
+
+func TestImageRepositoryHonorsSpecDefaultRegistry(t *testing.T) {
+	s := imageTestScheme(t)
+	reg := &imagev1alpha1.ImageRegistry{
+		ObjectMeta: metav1.ObjectMeta{Name: "corp-harbor"},
+		Spec:       imagev1alpha1.ImageRegistrySpec{Host: "harbor.corp.local", Default: true},
+	}
+	repo := &imagev1alpha1.ImageRepository{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme-repo", Namespace: "acme"},
+		Spec:       imagev1alpha1.ImageRepositorySpec{Workspace: "acme", QuotaGiB: 10},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(repo).WithObjects(reg, repo).Build()
+	r := &ImageRepositoryReconciler{
+		Client: c,
+		Harbor: &fakeHarbor{user: "robot$acme+puller", pass: "tok-123"},
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	var got imagev1alpha1.ImageRepository
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(repo), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseRunning {
+		t.Fatalf("phase = %q, want Running from spec.default registry", got.Status.Phase)
 	}
 }

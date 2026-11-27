@@ -24,12 +24,14 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sandboxv1alpha1 "github.com/scclabs/kubeport/apis/sandbox/v1alpha1"
 	apischeme "github.com/scclabs/kubeport/apis/scheme"
@@ -60,7 +62,7 @@ func TestSandboxPackHardeningAndDefaultSizeLimit(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "p-0001", Namespace: "acme"},
 		Spec:       sandboxv1alpha1.SandboxSpec{Pool: "p", Workspace: "acme"},
 	}
-	pod := sandboxpack.Pod(sbx, pool, &workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"}, nil)
+	pod := sandboxpack.PodWithPool(sbx, pool, nil, &workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"}, nil)
 
 	if pod.Spec.SecurityContext == nil || pod.Spec.SecurityContext.SeccompProfile == nil ||
 		pod.Spec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
@@ -476,5 +478,83 @@ func TestSandboxPoolResourcePoolValidationNumericPruneAndClaimAdoption(t *testin
 	_ = c.Get(context.Background(), client.ObjectKeyFromObject(recoverClaim), recoverClaim)
 	if recoverClaim.Status.SandboxName != "eval-0002" {
 		t.Fatalf("recoverClaim failed to adopt eval-0002: %q", recoverClaim.Status.SandboxName)
+	}
+}
+
+func TestClaimWithCustomRuntimeSkipsWarmReuseAndSpawnExhaustionFails(t *testing.T) {
+	scheme := testScheme(t)
+	it := &workspacev1alpha1.InstanceType{ObjectMeta: metav1.ObjectMeta{Name: "cpu-s"}, Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"}}
+	pool := &sandboxv1alpha1.SandboxPool{
+		ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "acme"},
+		Spec: sandboxv1alpha1.SandboxPoolSpec{
+			Workspace:    "acme",
+			ResourcePool: "rp",
+			InstanceType: "cpu-s",
+			Image:        "python:3.12",
+			WarmPoolSize: 1,
+			MaxPoolSize:  4,
+		},
+	}
+	warm := &sandboxv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "p-0001",
+			Namespace:   "acme",
+			Labels:      sandboxpack.PoolLabels("p"),
+			Annotations: map[string]string{wellknown.AnnotationTemplateHash: sandboxpack.TemplateHash(pool)},
+		},
+		Spec:   sandboxv1alpha1.SandboxSpec{Pool: "p", Workspace: "acme"},
+		Status: sandboxv1alpha1.SandboxStatus{Phase: sandboxpack.PhaseWarm},
+	}
+	cmdClaim := &sandboxv1alpha1.SandboxClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "cmd-claim", Namespace: "acme"},
+		Spec:       sandboxv1alpha1.SandboxClaimSpec{Workspace: "acme", Pool: "p", Command: []string{"python3", "-m", "http.server"}},
+	}
+	envClaim := &sandboxv1alpha1.SandboxClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "env-claim", Namespace: "acme"},
+		Spec:       sandboxv1alpha1.SandboxClaimSpec{Workspace: "acme", Pool: "p", Env: map[string]string{"FOO": "bar"}},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(it, pool, warm, cmdClaim, envClaim).
+		WithStatusSubresource(pool, warm, cmdClaim, envClaim).
+		Build()
+	cr := &ClaimReconciler{Client: c, Now: func() time.Time { return time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC) }}
+
+	if _, err := cr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cmdClaim)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(cmdClaim), cmdClaim)
+	if cmdClaim.Status.SandboxName == "p-0001" || cmdClaim.Status.SandboxName == "" {
+		t.Fatalf("custom Command claim must spawn new sandbox instead of reusing warm p-0001, got %q", cmdClaim.Status.SandboxName)
+	}
+
+	if _, err := cr.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(envClaim)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(envClaim), envClaim)
+	if envClaim.Status.SandboxName == "p-0001" || envClaim.Status.SandboxName == "" {
+		t.Fatalf("custom Env claim must spawn new sandbox instead of reusing warm p-0001, got %q", envClaim.Status.SandboxName)
+	}
+
+	// Verify spawn returns an error rather than claiming a nonexistent object when all Create attempts collide.
+	exhaustClaim := &sandboxv1alpha1.SandboxClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "exhaust-claim", Namespace: "acme"},
+		Spec:       sandboxv1alpha1.SandboxClaimSpec{Workspace: "acme", Pool: "p"},
+	}
+	collideClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(it, pool, exhaustClaim).
+		WithStatusSubresource(pool, exhaustClaim).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*sandboxv1alpha1.Sandbox); ok {
+					return apierrors.NewAlreadyExists(schema.GroupResource{Group: "sandbox.scclabs.dev", Resource: "sandboxes"}, obj.GetName())
+				}
+				return cl.Create(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	crCollide := &ClaimReconciler{Client: collideClient, Now: cr.Now}
+	if _, err := crCollide.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(exhaustClaim)}); err == nil {
+		t.Fatal("expected error when spawn exhausts maxSeqAttempts on AlreadyExists")
 	}
 }

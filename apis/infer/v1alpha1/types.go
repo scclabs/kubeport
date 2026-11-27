@@ -104,9 +104,6 @@ type InferServiceSpec struct {
 	// Volumes mounts model versions, shared volumes or object stores.
 	// +optional
 	Volumes []InferVolume `json:"volumes,omitempty"`
-	// SSHPublicKeys injects debugging access into the leader.
-	// +optional
-	SSHPublicKeys []string `json:"sshPublicKeys,omitempty"`
 }
 
 // InferPort declares an additional serving or metrics port on the container and Service.
@@ -386,7 +383,9 @@ type InferRolloutSpec struct {
 	// +kubebuilder:default=1
 	// +optional
 	CanaryReplicas int32 `json:"canaryReplicas,omitempty"`
-	// CanaryTrafficPercent routes a share of traffic to the canary step.
+	// CanaryTrafficPercent records the declarative canary traffic weight exposed
+	// in status (traffic splitting on a shared Service stays equal by pod count
+	// unless an L7 HTTPRoute / GatewayRoute splits weights).
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
 	// +optional
@@ -408,7 +407,9 @@ type InferVolume struct {
 	Kind string `json:"kind"`
 	// Name is the referenced object.
 	Name string `json:"name"`
-	// MountPath overrides the conventional mount path.
+	// MountPath overrides the conventional mount path. For kind=objectMount,
+	// KP_OBJECT_MOUNT_<NAME> always exposes the mounted staging path, while
+	// creating the mountPath symlink inside the container requires spec.command.
 	// +optional
 	MountPath string `json:"mountPath,omitempty"`
 	// +optional

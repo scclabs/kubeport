@@ -9,8 +9,7 @@ It is namespaced deliberately. The API server has no filesystem and a shared
 parallel volume is a namespaced PVC, so the process that can read one must run
 beside it. One Deployment per workspace namespace, mounting that workspace's
 claims at /volumes/<volume-name>; kp-apiserver reaches it through the cluster's
-service proxy, so the caller still arrives impersonated and cluster RBAC decides
-access.
+service proxy after authorizing the caller against workspace policies.
 */ -}}
 {{- if .Values.fileagent.enabled }}
 {{- range .Values.fileagent.namespaces }}
@@ -74,8 +73,10 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          {{- with $.Values.fileagent.resources }}
           resources:
-            {{- toYaml $.Values.fileagent.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- if .volumes }}
           volumeMounts:
             {{- range .volumes }}

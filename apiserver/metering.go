@@ -39,18 +39,20 @@ type MeteringRecord struct {
 	ID                 string            `json:"id"`
 	Workspace          string            `json:"workspace"`
 	Cluster            string            `json:"cluster"`
-	WorkloadUID        string            `json:"workloadUid,omitempty"`
+	WorkloadName       string            `json:"workloadName,omitempty"`
 	WorkloadKind       string            `json:"workloadKind,omitempty"`
 	InstanceType       string            `json:"instanceType,omitempty"`
 	ResourceType       string            `json:"resourceType,omitempty"`
+	ResourcePool       string            `json:"resourcePool,omitempty"`
 	QueueClass         string            `json:"queueClass,omitempty"`
 	ActualProvisioning string            `json:"actualProvisioning,omitempty"`
+	BillingMode        string            `json:"billingMode,omitempty"`
 	Metric             string            `json:"metric"`
 	Quantity           string            `json:"quantity"`
 	UsageSeconds       int64             `json:"usageSeconds,omitempty"`
 	ExternalLabels     map[string]string `json:"externalLabels,omitempty"`
 	WindowStart        time.Time         `json:"windowStart"`
-	WindowEnd          time.Time         `json:"windowEnd"`
+	WindowEnd          *time.Time        `json:"windowEnd,omitempty"`
 	CreatedAt          time.Time         `json:"createdAt"`
 }
 
@@ -462,15 +464,19 @@ func (s *Server) localMeteringRecords(
 		if wlKind == "" {
 			wlKind = asString(spec["workloadType"])
 		}
+		pool := asString(spec["resourcePool"])
 		rec := MeteringRecord{
 			ID:                 u.GetNamespace() + "/" + u.GetName(),
 			Workspace:          recWS,
 			Cluster:            s.cfg.ClusterName,
+			WorkloadName:       asString(spec["workloadName"]),
 			WorkloadKind:       wlKind,
 			InstanceType:       asString(spec["instanceType"]),
-			ResourceType:       asString(spec["resourcePool"]),
+			ResourceType:       pool,
+			ResourcePool:       pool,
 			QueueClass:         asString(spec["queueClass"]),
 			ActualProvisioning: asString(spec["actualProvisioning"]),
+			BillingMode:        asString(spec["billingMode"]),
 			Metric:             recMetric,
 			Quantity:           asString(spec["quantity"]),
 			ExternalLabels:     extractSpecExternalLabels(spec, u.GetAnnotations()),
@@ -480,7 +486,8 @@ func (s *Server) localMeteringRecords(
 			rec.WindowStart = start.UTC()
 		}
 		if end != nil {
-			rec.WindowEnd = end.UTC()
+			endUTC := end.UTC()
+			rec.WindowEnd = &endUTC
 			if start != nil && end.After(*start) {
 				rec.UsageSeconds = int64(end.Sub(*start).Seconds())
 			}

@@ -27,8 +27,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/auth"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/clusterclient"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/order"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/pricing"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/store"
@@ -190,7 +190,6 @@ type orderQuoteInput struct {
 		InstanceType string `json:"instanceType" minLength:"1"`
 		NodeCount    int32  `json:"nodeCount" minimum:"1"`
 		DurationDays int32  `json:"durationDays" minimum:"1"`
-		Mode         string `json:"mode,omitempty"`
 		Payer        string `json:"payer,omitempty"`
 		Owner        string `json:"owner,omitempty"`
 	}
@@ -205,9 +204,7 @@ type createOrderInput struct {
 	IdemKey   string `header:"Idempotency-Key"`
 	Body      struct {
 		Cluster      string `json:"cluster,omitempty"`
-		PoolName     string `json:"poolName,omitempty"`
 		DisplayName  string `json:"displayName,omitempty"`
-		Mode         string `json:"mode,omitempty"`
 		InstanceType string `json:"instanceType" minLength:"1"`
 		NodeCount    int32  `json:"nodeCount" minimum:"1"`
 		DurationDays int32  `json:"durationDays" minimum:"1"`
@@ -628,7 +625,7 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		q, _, _, err := s.computeOrderQuote(ctx, p, in.Workspace, in.Body.Cluster, in.Body.InstanceType, in.Body.Mode, in.Body.Payer, in.Body.Owner, in.Body.NodeCount, in.Body.DurationDays)
+		q, _, _, err := s.computeOrderQuote(ctx, p, in.Workspace, in.Body.Cluster, in.Body.InstanceType, in.Body.Payer, in.Body.Owner, in.Body.NodeCount, in.Body.DurationDays)
 		if err != nil {
 			return nil, err
 		}
@@ -646,7 +643,7 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		q, cl, owner, err := s.computeOrderQuote(ctx, p, in.Workspace, in.Body.Cluster, in.Body.InstanceType, in.Body.Mode, in.Body.Payer, in.Body.Owner, in.Body.NodeCount, in.Body.DurationDays)
+		q, cl, owner, err := s.computeOrderQuote(ctx, p, in.Workspace, in.Body.Cluster, in.Body.InstanceType, in.Body.Payer, in.Body.Owner, in.Body.NodeCount, in.Body.DurationDays)
 		if err != nil {
 			return nil, err
 		}
@@ -662,10 +659,8 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 		if strings.EqualFold(in.Body.Payer, order.PayerMember) {
 			payer = order.PayerMember
 		}
-		mode := firstNonEmpty(in.Body.Mode, order.ModeDedicated)
 		entryID := firstNonEmpty(in.Body.EntryID, in.IdemKey, randomEntryID("order"))
 		ordID := "ord-" + shortHash(in.Workspace+"-"+cl.Name+"-"+entryID)
-		poolName := firstNonEmpty(in.Body.PoolName, order.OrderPoolName(ordID))
 		w, err := s.Store.EnsureWallet(ctx, in.Workspace, owner, q.Currency)
 		if err != nil {
 			return nil, mapStoreError(err)
@@ -676,9 +671,7 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 				ID:           ordID,
 				Workspace:    in.Workspace,
 				Cluster:      cl.Name,
-				PoolName:     poolName,
 				DisplayName:  in.Body.DisplayName,
-				Mode:         mode,
 				InstanceType: in.Body.InstanceType,
 				NodeCount:    in.Body.NodeCount,
 				DurationDays: in.Body.DurationDays,
@@ -689,10 +682,9 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 				UnitPrice:    q.UnitPrice,
 				TotalPrice:   q.TotalPrice,
 			},
-			EntryID:       entryID,
-			Operator:      p.Username,
-			Reason:        fmt.Sprintf("reserve %dx %s for %dd on %s", in.Body.NodeCount, in.Body.InstanceType, in.Body.DurationDays, cl.Name),
-			CheckLowLimit: true,
+			EntryID:  entryID,
+			Operator: p.Username,
+			Reason:   fmt.Sprintf("reserve %dx %s for %dd on %s", in.Body.NodeCount, in.Body.InstanceType, in.Body.DurationDays, cl.Name),
 		})
 		if err != nil {
 			return nil, mapStoreError(err)
@@ -740,8 +732,10 @@ func (s *Server) registerBillingRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapStoreError(err)
 		}
-		metric := inferMetricFromInstance(it)
-		addAmount, err := order.RenewAmount(it, metric, ord.UnitPrice, ord.NodeCount, in.Body.AddDays)
+		if it.Spec.GPU == nil || *it.Spec.GPU <= 0 {
+			return nil, newAPIError(http.StatusBadRequest, "INVALID_ARGUMENT", fmt.Sprintf("instance type %s has no GPUs; quota reservations only apply to GPU flavors", it.Name), "choose a GPU InstanceType")
+		}
+		addAmount, err := order.RenewAmount(it, "gpu-hour", ord.UnitPrice, ord.NodeCount, in.Body.AddDays)
 		if err != nil {
 			return nil, newAPIError(http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), "")
 		}
@@ -1043,10 +1037,10 @@ func (s *Server) queryMetering(ctx context.Context, ws, metric, fromStr, toStr s
 func (s *Server) computeOrderQuote(
 	ctx context.Context,
 	p *auth.Principal,
-	ws, clusterName, instType, mode, payer, owner string,
+	ws, clusterName, instType, payer, owner string,
 	nodeCount, durationDays int32,
 ) (order.Quote, *store.ClusterRecord, string, error) {
-	if err := order.ValidateRequest(nodeCount, durationDays, mode); err != nil {
+	if err := order.ValidateRequest(nodeCount, durationDays); err != nil {
 		return order.Quote{}, nil, "", newAPIError(http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), "")
 	}
 	cl, err := s.resolveSingleCluster(ctx, clusterName)
@@ -1057,7 +1051,15 @@ func (s *Server) computeOrderQuote(
 	if err != nil {
 		return order.Quote{}, nil, "", mapStoreError(err)
 	}
-	metric := inferMetricFromInstance(it)
+	if it.Spec.GPU == nil || *it.Spec.GPU <= 0 {
+		return order.Quote{}, nil, "", newAPIError(
+			http.StatusBadRequest,
+			"INVALID_ARGUMENT",
+			fmt.Sprintf("instance type %s has no GPUs; quota reservations only apply to GPU flavors", it.Name),
+			"choose a GPU InstanceType",
+		)
+	}
+	const metric = "gpu-hour"
 	rules, err := s.Store.ListPricingRules(ctx, metric, "", "", "")
 	if err != nil {
 		return order.Quote{}, nil, "", mapStoreError(err)
@@ -1115,7 +1117,7 @@ func (s *Server) syncMarketPricing(ctx context.Context, currency string, refresh
 	var synced []pricing.Rule
 	for i := range clusters {
 		cl := &clusters[i]
-		its, err := s.Client.ListInstanceTypes(ctx, cl, authAdmin())
+		its, err := s.Client.ListInstanceTypes(ctx, cl, clusterclient.AdminPrincipal())
 		if err != nil {
 			continue
 		}
@@ -1194,13 +1196,6 @@ func (s *Server) syncWorkspaceWalletSuspension(ctx context.Context, ws string, w
 	}
 }
 
-func inferMetricFromInstance(it *workspacev1alpha1.InstanceType) string {
-	if it != nil && it.Spec.GPU != nil && *it.Spec.GPU > 0 {
-		return "gpu-hour"
-	}
-	return "cpu-hour"
-}
-
 func parseOptionalTime(raw string) (*time.Time, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -1234,13 +1229,4 @@ func randomEntryID(prefix string) string {
 		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 	}
 	return prefix + "-" + h[:16]
-}
-
-func authAdmin() *auth.Principal {
-	return &auth.Principal{
-		Username:      "system:kubeport-cloud",
-		Role:          "platform_admin",
-		Groups:        []string{auth.GroupPlatformAdmins},
-		PlatformAdmin: true,
-	}
 }

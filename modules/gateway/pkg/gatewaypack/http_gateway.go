@@ -253,28 +253,6 @@ func ValidateHTTPGateway(gw *gatewayv1alpha1.HTTPGateway) error {
 	return nil
 }
 
-// ResolveGatewayRoute validates a GatewayRoute against its optional parent HTTPGateway
-// and workspace NetworkAccessPolicies, resolving hostname, ports, client-IP ACLs,
-// annotations, and external URL.
-func ResolveGatewayRoute(
-	route *gatewayv1alpha1.GatewayRoute,
-	gw *gatewayv1alpha1.HTTPGateway,
-	wsPolicies []gatewayv1alpha1.NetworkAccessPolicy,
-) (*ResolvedGatewayRoute, error) {
-	return ResolveGatewayRouteForWorkspace(route, gw, nil, wsPolicies)
-}
-
-// ResolveGatewayRouteForWorkspace validates a GatewayRoute against its parent HTTPGateway,
-// owning Workspace, and workspace NetworkAccessPolicies.
-func ResolveGatewayRouteForWorkspace(
-	route *gatewayv1alpha1.GatewayRoute,
-	gw *gatewayv1alpha1.HTTPGateway,
-	wsObj *workspacev1alpha1.Workspace,
-	wsPolicies []gatewayv1alpha1.NetworkAccessPolicy,
-) (*ResolvedGatewayRoute, error) {
-	return ResolveGatewayRouteWithInfer(route, gw, wsObj, wsPolicies, nil)
-}
-
 // ResolveGatewayRouteWithInfer validates a GatewayRoute against its parent HTTPGateway,
 // owning Workspace, workspace NetworkAccessPolicies, and optional InferService
 // canary/GAIE routing metadata.
@@ -402,16 +380,7 @@ func ResolveGatewayRouteWithInfer(
 		}
 	}
 
-	var gatewayNamespace string
-	if gw != nil {
-		// Always bind to the resolved HTTPGateway's authoritative namespace; ignore user-supplied overrides.
-		gatewayNamespace = HTTPGatewayNamespace(gw)
-	} else {
-		gatewayNamespace = strings.TrimSpace(route.Spec.GatewayNamespace)
-		if gatewayNamespace == "" {
-			gatewayNamespace = HTTPGatewayNamespace(nil)
-		}
-	}
+	gatewayNamespace := HTTPGatewayNamespace(gw)
 
 	tlsEnabled := route.Spec.TLSEnabled
 	sectionName := strings.TrimSpace(route.Spec.SectionName)

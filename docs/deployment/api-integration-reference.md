@@ -69,9 +69,6 @@
 | `GET /v1/kinds` | 公开 / 已认证 | 返回已注册的 31 个 CRD 元数据列表（Group、Plural、Scope、Aliases）。 |
 | `GET /v1/openapi.json` | 公开 | 获取基于 `pkg/kinds` 与 `pkg/schema` 自动生成的完整 OpenAPI 3.1 JSON 契约（`/docs` 提供离线调试页面）。 |
 | `GET /.well-known/jwks.json`（别名 `/v1/.well-known/jwks.json`） | 公开 | 暴露 Ed25519 STS 公钥集（RFC 8037 OKP JWKS），供边缘网关离线验签。 |
-| `GET /v1/auth/methods` | 公开 | 返回支持的登录方式（`password` / `oidc` / `jwt`）。 |
-| `POST /v1/auth/login` \| `POST /v1/auth/logout` | 公开 / 已认证 | 口令认证换取 12h 会话令牌或注销会话。 |
-| `GET /v1/auth/oidc/start` \| `GET /v1/auth/oidc/callback` | 公开 | OIDC Authorization Code + PKCE 单点登录跳转与回调。 |
 | `GET\|POST /v1/auth/verify` | 已认证主体 | 边缘网关（如 Envoy `SecurityPolicy`）转发鉴权端点：校验凭证及可选 `workspace` 成员资格（通过返回 `200`，附带身份响应头）。 |
 | `POST /v1/sts/token`（别名 `/v1/iam:mintScopedToken`） | 已认证主体 | 签发 15 分钟短效 Ed25519 STS JWT（参数 `workspace`、`kind`、`name`、`uid`、`scope`、`audience`、`ttl_seconds`）。 |
 | `GET /v1/whoami` | 已认证主体 | 查询当前调用主体的身份信息（`principal`/`user`/`keyID`）。 |
@@ -87,7 +84,7 @@
 | `GET /v1/inventory` | 已认证主体（带 `?workspace=` 时校验租户权限） | **实时离散容量与规格可用性探测**：按单节点连续空卡槽位（含按需池内可抢占 Spot 槽位 `reclaimableSpotGPU`）计算 `availability[]`；同时输出逻辑池视角 `instanceTypes[]`，并在传入 `?workspace={ws}` 时与租户逻辑配额取交集返回 `available` / `queue_required` / `exceeds_quota` 三态可启动数 `startable`（支持 `?resourcePool=` 过滤）。 |
 | `GET /v1/workspaces/{ws}/capacity` | 工作空间成员 / 管理员 | **租户逻辑容量视图**：联表 `Workspace`（含 `allocatedGPUs` / `remainingGPUs`）、Kueue 统一 Cohort 弹性/潮汐/IaaS Spot 余量以及该工作空间下各 `InstanceType` 的实时可启动台数。 |
 | `GET\|POST\|DELETE /v1/resourcepools` | 全员读 / `PLATFORM_ADMIN` 写 | 管理物理资源池（`provisioning`: `ondemand` / `tidal` / `iaas-spot` / `shared-devbox`、手动 `nodeSelector` / `taints`、`hotSpareNodes`、`rdmaEnabled`；含硬件探测自动生成的 `elastic-*` 池）。 |
-| `GET\|POST\|DELETE /v1/instancetypes` | 全员读 / `PLATFORM_ADMIN` 写 | 管理纯粹物理计算规格（`gpu`、`gpuType`、`cpu`、`memory`、`ephemeralStorage`、`cpuSetPinning`、`rdma`）。 |
+| `GET\|POST\|DELETE /v1/instancetypes` | 全员读 / `PLATFORM_ADMIN` 写 | 管理纯粹物理计算规格（`gpu`、`gpuType`、`cpu`、`memory`、`ephemeralStorage`、`systemDiskGiB`、`rdma`）。 |
 
 ---
 
@@ -95,7 +92,7 @@
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
-| `POST\|GET\|PATCH\|DELETE /v1/workspaces`、`GET\|PATCH\|DELETE /v1/workspaces/{ws}` | 创建/改/删限 `PLATFORM_ADMIN`；查依成员过滤 | 管理单一隔离单元（`resourcePools`、`storagePools`、`computeQuotas`、`spotQuota`、`subQueues`、`quota` 含 `maxPods`/`maxStorageGiB`/`maxDedicatedGateways`、`network`、`members`；`PATCH computeQuotas` 执行基于 `ResourcePool` N+1 热备的可售余量校验，非空删除需 `?force=true`）。 |
+| `POST\|GET\|DELETE /v1/workspaces`、`GET\|DELETE /v1/workspaces/{ws}`（更新走 `POST /v1/apply`） | 创建/改/删限 `PLATFORM_ADMIN`；查依成员过滤 | 管理单一隔离单元（`resourcePools`、`storagePools`、`computeQuotas`、`spotQuota`、`subQueues`、`quota` 含 `maxPods`/`maxStorageGiB`/`maxDedicatedGateways`、`network`、`externalLabels`；非空删除需 `?force=true`）。 |
 | `POST /v1/workspaces/{ws}:suspend`（`:freeze`）/ `:unsuspend`（`:unfreeze`） | `PLATFORM_ADMIN` | **保盘冻结 / 恢复**：将工作空间 `ResourceQuota` `hard["pods"]` 置为 `"0"` 阻断计算 Pod 创建，保留存储 PVC 与元数据。 |
 | `POST\|GET\|DELETE /v1/workspaces/{ws}/sshkeys` | `MEMBER+` 写 / `VIEWER+` 读 | 登记/删除成员 OpenSSH 公钥（非管理员由服务端锁定 `spec.owner == caller`），自动同步至开发机 `authorized_keys`。 |
 | `GET /v1/metering`、`GET /v1/workspaces/{ws}/metering` | 已认证 / `WORKSPACE_VIEWER+` | **纯物理用量聚合统计**：基于 `UsageRecord`（`big.Rat` 十进制精确求和），返回物理量 `totals[]`、`byInstanceType[]` 与 `clusters[]`（零定价、不含金额）。 |
@@ -135,8 +132,8 @@
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
 | `GET\|POST\|DELETE /v1/clusterimages` | 全员读（支持 `?scope=`）/ `PLATFORM_ADMIN` 写 | 管理集群公共基础镜像目录及 DaemonSet 节点预热配置（`warmup.enabled`、`warmup.nodeSelector`）。 |
-| `GET\|POST\|DELETE /v1/imageregistries` | 全员读 / `PLATFORM_ADMIN` 写 | **集群级** Harbor/OCI 仓库源配置（`host`、`insecure`、`adminSecretRef`、`default`、`replicas[]`）。 |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/imagerepositories` | `MEMBER+` 写 / `VIEWER+` 读 | **工作空间级** Harbor 项目与配额配置（`registry`、`project`、`quotaGiB`、`retentionDays`、`public`）。 |
+| `GET\|POST\|DELETE /v1/imageregistries` | 全员读 / `PLATFORM_ADMIN` 写 | **集群级** Harbor/OCI 仓库源配置（`host`、`insecure`、`adminSecretRef`、`default`）。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/imagerepositories` | `MEMBER+` 写 / `VIEWER+` 读 | **工作空间级** Harbor 项目与配额配置（`workspace`、`registry`、`project`、`quotaGiB`）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/imagebuilds`（`:logs`） | `MEMBER+` 写 / `VIEWER+` 读 | 提交与跟踪 **5 种构建模式**（`spec.mode`: `BuildKit` \| `Snapshot` \| `Import` \| `Commit` \| `BaseImageScript`）镜像构建任务（支持 `:logs` 拉取构建日志）。 |
 
 ---
@@ -146,9 +143,9 @@
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/models` | `MEMBER+` 写 / `VIEWER+` 读 | 管理模型家族（`visibility`: `workspace|public`、`family`、`parameterCount`、`modalities[]`、`license`）。 |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/modelversions` | `MEMBER+` 写 / `VIEWER+` 读 | 管理不可变模型版本（`model`、`version`、`sourceType`: `HF|S3|OCI|SharedVolume`、`source`、`revision`、`format`、`sharedVolume`）。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/modelversions` | `MEMBER+` 写 / `VIEWER+` 读 | 管理不可变模型版本（`model`、`version`、`sourceType`: `HF|S3|OCI|SharedVolume`、`source`、`revision`、`sharedVolume`）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/datasets` | `MEMBER+` 写 / `VIEWER+` 读 | 管理数据集家族（`kind`: `pretrain|sft|rl-trajectory|eval|raw`、`visibility`、`task`）。 |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/datasetversions` | `MEMBER+` 写 / `VIEWER+` 读 | 管理数据集版本（`dataset`、`version`、`sourceType`、`source`、`checksum`、`format`、`sharedVolume`）。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/datasetversions` | `MEMBER+` 写 / `VIEWER+` 读 | 管理数据集版本（`dataset`、`version`、`sourceType`、`source`、`revision`、`sharedVolume`）。 |
 
 ---
 
@@ -182,19 +179,18 @@ Content-Type: application/json
 {
   "name": "team-nlp",
   "displayName": "NLP 大模型研发组",
-  "cohort": "acme-org",
   "resourcePools": ["h800-rdma", "elastic-cpu"],
+  "computeQuotas": [
+    { "gpuModel": "h800", "rdma": true, "guaranteedGPUs": 16 }
+  ],
   "quota": {
-    "maxGPUs": 64,
+    "maxPods": 200,
     "maxDedicatedGateways": 2
   },
   "network": {
     "egressMode": "AllowAll",
     "isolateCrossWorkspace": true,
     "gatewayAccessMode": "Shared"
-  },
-  "externalLabels": {
-    "customerId": "cust_88"
   }
 }
 ```
@@ -397,4 +393,3 @@ Content-Type: application/json
 | **L7 HTTP/HTTPS 网关（`HTTPGateway` + `GatewayRoute`）** | Kubernetes Gateway API（`Gateway` / `HTTPRoute`）+ 可选 Envoy Gateway `SecurityPolicy`/`ClientTrafficPolicy` | 支持 `authMode: none \| workspace-member \| sts-jwt`（经 `/v1/auth/verify` 或离线 JWKS）、源 IP CIDR ACL 与 `trustedProxyHops`。 |
 | **文件代理（`kp-fileagent`）** | 常驻静态 Deployment（`replicas: 1`，`charts/kp-cluster/templates/fileagent.yaml`），经 `/v1/workspaces/{ws}/volumes/{vol}/fs/{ls,cat,put}`（及 `/v1/volumes/{vol}/fs/{ls,cat,put}`）代理 | 内部暴露 `/volumes/{volume}/{ls,cat,put}`（`POST` / `PUT`），由 `pkg/volumeio` 实施路径穿越、符号链接逃逸与大小上限检查。 |
 | **安全沙箱执行（`SandboxClaim`）** | `POST .../sandboxclaims/{claim}:exec\|:upload`、`GET ...:download` | CAS 领用温池内 gVisor/Kata 容器执行不可信命令与文件传输，用完即销毁。 |
-| **可观测边缘网关（`kp-o11y-gateway` · *规划中*）** | 独立设计规范，参见 [可观测性子模块设计](../design/observability.md) | 规划以 15m Ed25519 STS JWT 直连 Prometheus/VictoriaLogs，AST 注入 `namespace="ws"` 隔离（当前日志由 `GET .../{name}:logs` 提供实时 Kubelet 流）。 |

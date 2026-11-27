@@ -21,10 +21,29 @@ import (
 	"github.com/go-chi/chi/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/scclabs/kubeport/apis/wellknown"
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
 )
+
+// health answers the liveness probe.
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"cluster": s.cfg.ClusterName,
+	})
+}
+
+// ready answers the readiness probe.
+//
+// Readiness is process-level on purpose: the API server is a stateless gateway,
+// and an instance whose upstream Kubernetes API server is temporarily busy is
+// still running. Making a cluster blip fail readiness would pull every replica
+// out of service at once.
+func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+}
 
 // version reports the API server build so `kpctl version` can compare client
 // and server without a second call.
@@ -110,7 +129,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
-		podNS = ws
+		podNS = wellknown.WorkspaceNamespace(ws)
 	}
 	if sc, err := s.scope(r.Context(), s.cfg.ClusterName); err == nil {
 		if ns, err := listPodsFor(r.Context(), sc.cfg, podNS); err == nil {
@@ -142,13 +161,12 @@ func (s *Server) workspaceOverview(w http.ResponseWriter, r *http.Request) {
 
 // ListItem describes the cluster served by this gateway.
 type ListItem struct {
-	Name                string   `json:"name"`
-	DisplayName         string   `json:"displayName"`
-	Region              string   `json:"region"`
-	Phase               string   `json:"phase"`
-	KubernetesVersion   string   `json:"kubernetesVersion,omitempty"`
-	EnabledCapabilities []string `json:"enabledCapabilities,omitempty"`
-	Ready               bool     `json:"ready"`
+	Name              string `json:"name"`
+	DisplayName       string `json:"displayName"`
+	Region            string `json:"region"`
+	Phase             string `json:"phase"`
+	KubernetesVersion string `json:"kubernetesVersion,omitempty"`
+	Ready             bool   `json:"ready"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) { api.WriteJSON(w, status, v) }

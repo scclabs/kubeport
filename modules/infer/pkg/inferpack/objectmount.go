@@ -17,6 +17,7 @@ package inferpack
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -50,15 +51,15 @@ const (
 	SecretKeySecretKey = "secret-key"
 )
 
-// GeeseFSImage is the sidecar image carrying geesefs and fusermount.
-// Overridable via KP_GEESEFS_IMAGE (SetGeeseFSImage).
-var GeeseFSImage = "ghcr.io/scclabs/kubeport/geesefs:latest"
+// DefaultGeeseFSImage is the sidecar image carrying geesefs and fusermount.
+const DefaultGeeseFSImage = "ghcr.io/scclabs/kubeport/geesefs:latest"
 
-// SetGeeseFSImage pins the GeeseFS sidecar image ref (e.g. from KP_GEESEFS_IMAGE).
-func SetGeeseFSImage(ref string) {
-	if strings.TrimSpace(ref) != "" {
-		GeeseFSImage = strings.TrimSpace(ref)
+// GeeseFSImage returns the sidecar image ref (overridable via KP_GEESEFS_IMAGE).
+func GeeseFSImage() string {
+	if v := strings.TrimSpace(os.Getenv("KP_GEESEFS_IMAGE")); v != "" {
+		return v
 	}
+	return DefaultGeeseFSImage
 }
 
 // ErrUnsupportedVolumeKind is returned when an InferService requests an unknown volume kind.
@@ -288,7 +289,7 @@ func GeeseFSSidecar(m *ResolvedObjectMount) (corev1.Container, *corev1.Volume) {
 
 	c := corev1.Container{
 		Name:            geesefsContainerName(m.Index, m.Name),
-		Image:           GeeseFSImage,
+		Image:           GeeseFSImage(),
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		RestartPolicy:   &restartAlways,
 		Command: []string{
@@ -335,8 +336,8 @@ func GeeseFSSidecar(m *ResolvedObjectMount) (corev1.Container, *corev1.Volume) {
 }
 
 // ApplyObjectMounts wires GeeseFS native sidecars, the shared HostToContainer
-// propagation volume, environment hints, and (only when spec.command is set)
-// symlink creation onto pod.
+// propagation volume, KP_OBJECT_MOUNT_<NAME> staging path env vars, and (when
+// spec.command is set) symlink creation at mountPath onto pod.
 func ApplyObjectMounts(pod *corev1.Pod, mounts []ResolvedObjectMount) {
 	if pod == nil || len(mounts) == 0 || len(pod.Spec.Containers) == 0 {
 		return

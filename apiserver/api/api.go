@@ -63,8 +63,6 @@ const (
 	CodeBadRequest       = "BAD_REQUEST"
 	CodeInvalid          = "INVALID"
 	CodeMethodNotAllowed = "METHOD_NOT_ALLOWED"
-	CodeClusterRequired  = "CLUSTER_REQUIRED"
-	CodeNoCluster        = "NO_CLUSTER"
 	CodeClusterBusy      = "CLUSTER_BUSY"
 	CodeClusterError     = "CLUSTER_ERROR"
 )

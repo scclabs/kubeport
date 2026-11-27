@@ -110,8 +110,8 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 ## Conventions
 
 - **Single `Workspace` isolation unit.** `Workspace` is cluster-scoped and is the sole
-  tenancy/project boundary: it owns a namespace, RBAC members, resource/storage pool
-  allowlists, quota ceilings (`maxStorageGiB`, `maxPods`, `maxDedicatedGateways`), workspace
+  tenancy/project boundary: it owns a namespace, resource/storage pool allowlists
+  (multi-tenant users and RBAC live upstream in `kubeport-cloud/`), quota ceilings (`maxStorageGiB`, `maxPods`, `maxDedicatedGateways`), workspace
   network policy (`spec.network`: `egressMode`, `isolateCrossWorkspace`, `gatewayAccessMode`),
   logical GPU quotas (`spec.computeQuotas`, `spec.spotQuota`), and Kueue-projected queues
   (`"ondemand"`, `"spot"`, plus optional `spec.subQueues`, reflected in `status.queues`).
@@ -126,7 +126,7 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 - **Idempotency.** Create paths honour the `kubeport.scclabs.dev/idempotency-key`
   annotation and `Idempotency-Key` HTTP header (24h in-memory cache in `kp-apiserver`),
   so an agent may retry a `kpctl` call after a timeout.
-- **Fixed secret names** (`ImagePullSecretName`, `DevBoxDockerConfigSecret`, …) live
+- **Fixed secret names** (`ImagePullSecretName`, `DevBoxAuthorizedKeysSecret`, …) live
   in `apis/wellknown`. Read the constant; never retype the string.
 - **Never prompt in agent mode.** `KP_AGENT=1` means no y/N, no colour, JSON output,
   structured errors on stderr: `{"code","message","hint","retryable"}`.

@@ -85,7 +85,7 @@ func Build() map[string]any {
 			queryParam("view", `response view: "summary" (default) or "full"`),
 		)
 		if k.Kind == "ClusterImage" {
-			v1ListParams = append(v1ListParams, queryParam("scope", `filter visibility scope ("Public" or "Workspace")`))
+			v1ListParams = append(v1ListParams, queryParam("scope", `filter compatible workload scope ("devbox" | "train" | "infer" | "rl" | "sandbox")`))
 		}
 		v1ItemParams = append(v1ItemParams, nameParam())
 		v1PostParams = append(v1PostParams, idempotencyKeyParam())
@@ -206,7 +206,7 @@ func Build() map[string]any {
 	stsTokenBody := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"audience":    map[string]any{"type": "string", "description": "intended edge service audience, e.g. ssh-gateway, infer-gateway, o11y-gateway"},
+			"audience":    map[string]any{"type": "string", "description": "intended edge service audience, e.g. ssh-gateway, infer-gateway"},
 			"cluster":     map[string]any{"type": "string", "description": "optional cluster name (must match this server's cluster if provided)"},
 			"workspace":   map[string]any{"type": "string", "description": "target workspace to bind into the STS token"},
 			"scope":       map[string]any{"type": "string", "description": "space-delimited data-plane capabilities, e.g. ssh:connect or infer:read"},
@@ -264,8 +264,8 @@ func Build() map[string]any {
 		},
 	}
 	applyOp := operationWithDesc("System", "server-side apply", "Server-side apply one YAML or JSON resource manifest.",
-		"Strips status and server-managed metadata fields, enforces workspace spec binding and pool/volume physical isolation, and submits a Kubernetes Server-Side Apply patch (also accepts raw YAML/JSON body directly).",
-		[]any{queryParam("workspace", "optional workspace override"), idempotencyKeyParam()},
+		"Strips status and server-managed metadata fields, enforces workspace spec binding and pool/volume physical isolation, and submits a Kubernetes Server-Side Apply patch (also accepts raw YAML/JSON body directly). Pass ?dryRun=true to validate without persisting.",
+		[]any{queryParam("workspace", "optional workspace override"), queryParam("dryRun", `"true" to run server-side dry-run validation without persisting`), idempotencyKeyParam()},
 		map[string]any{
 			"200": jsonResponse("Apply result (created or configured).", map[string]any{"type": "object"}),
 			"400": errorResponse("Invalid manifest."),
@@ -288,7 +288,7 @@ func Build() map[string]any {
 	paths["/v1/workspaces/{workspace}/capacity"] = map[string]any{"get": wsCapacityOp}
 
 	stsOp := operationWithDesc("STS", "issue sts token", "Mint a short-lived Ed25519 JWT bounded to the caller's workspace.",
-		"Issues an EdDSA (Ed25519) JWT scoped to one workspace/cluster and audience for direct data-plane connections (SSH gateway, inference UI, observability gateway).",
+		"Issues an EdDSA (Ed25519) JWT scoped to one workspace/cluster and audience for direct data-plane connections (SSH gateway, inference gateway, volume/sandbox endpoints).",
 		nil,
 		map[string]any{
 			"200": jsonResponse("Signed STS JWT and expiry.", map[string]any{"type": "object"}),
@@ -457,7 +457,7 @@ var domainTagGroups = []tagGroupSpec{
 	},
 	{
 		Name:        "Workspace & Tenancy",
-		Description: "Multi-tenant Workspace boundaries, compute InstanceTypes, ResourcePools, SSHKeys, and Kueue Queues.",
+		Description: "Multi-tenant Workspace boundaries, compute InstanceTypes, ResourcePools, SSHKeys, and Kueue-projected workspace queues.",
 		Modules:     []string{"workspace"},
 	},
 	{
@@ -604,7 +604,7 @@ func actionParamForKind(kind string) map[string]any {
 	case "SandboxClaim":
 		desc = "SandboxClaim action: exec, upload, download, release"
 	case "InferService":
-		desc = "InferService action: scale, rollout, pause, unpause, promote, rollback, exec, recreateInstance, isolateInstance, unisolateInstance, stop, start, suspend, resume"
+		desc = "InferService action: scale, rollout, pause, unpause, promote, rollback, exec, recreateInstance, isolateInstance, unisolateInstance"
 	case "TrainJob":
 		desc = "TrainJob action: stop, suspend, freeze, start, resume, unsuspend, unfreeze, exec, dumpStacks"
 	}
@@ -691,13 +691,12 @@ func componentSchemas() map[string]any {
 					"type":     "object",
 					"required": []string{"name", "displayName", "region", "phase", "ready"},
 					"properties": map[string]any{
-						"name":                map[string]any{"type": "string"},
-						"displayName":         map[string]any{"type": "string"},
-						"region":              map[string]any{"type": "string"},
-						"phase":               map[string]any{"type": "string"},
-						"kubernetesVersion":   map[string]any{"type": "string"},
-						"enabledCapabilities": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"ready":               map[string]any{"type": "boolean"},
+						"name":              map[string]any{"type": "string"},
+						"displayName":       map[string]any{"type": "string"},
+						"region":            map[string]any{"type": "string"},
+						"phase":             map[string]any{"type": "string"},
+						"kubernetesVersion": map[string]any{"type": "string"},
+						"ready":             map[string]any{"type": "boolean"},
 					},
 				},
 				"pods": map[string]any{
@@ -721,6 +720,7 @@ func componentSchemas() map[string]any {
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
+							"cluster":              map[string]any{"type": "string"},
 							"pool":                 map[string]any{"type": "string"},
 							"flavor":               map[string]any{"type": "string"},
 							"gpus":                 map[string]any{"type": "integer"},
@@ -729,6 +729,9 @@ func componentSchemas() map[string]any {
 							"startable":            map[string]any{"type": "integer"},
 							"reclaimableStartable": map[string]any{"type": "integer"},
 							"fragmented":           map[string]any{"type": "boolean"},
+							"availabilityKind":     map[string]any{"type": "string"},
+							"availabilityState":    map[string]any{"type": "string"},
+							"nextTransitionAt":     map[string]any{"type": "string"},
 						},
 					},
 				},
@@ -761,20 +764,24 @@ func componentSchemas() map[string]any {
 			"type":     "object",
 			"required": []string{"id", "workspace", "cluster", "metric", "quantity"},
 			"properties": map[string]any{
-				"id":             map[string]any{"type": "string"},
-				"workspace":      map[string]any{"type": "string"},
-				"cluster":        map[string]any{"type": "string"},
-				"workloadUid":    map[string]any{"type": "string"},
-				"workloadKind":   map[string]any{"type": "string"},
-				"instanceType":   map[string]any{"type": "string"},
-				"resourceType":   map[string]any{"type": "string"},
-				"metric":         map[string]any{"type": "string"},
-				"quantity":       map[string]any{"type": "string", "description": "exact decimal physical usage quantity (pricing-free for Layer 3 outbox)"},
-				"usageSeconds":   map[string]any{"type": "integer"},
-				"externalLabels": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
-				"windowStart":    map[string]any{"type": "string", "format": "date-time"},
-				"windowEnd":      map[string]any{"type": "string", "format": "date-time"},
-				"createdAt":      map[string]any{"type": "string", "format": "date-time"},
+				"id":                 map[string]any{"type": "string"},
+				"workspace":          map[string]any{"type": "string"},
+				"cluster":            map[string]any{"type": "string"},
+				"workloadName":       map[string]any{"type": "string"},
+				"workloadKind":       map[string]any{"type": "string"},
+				"instanceType":       map[string]any{"type": "string"},
+				"resourceType":       map[string]any{"type": "string"},
+				"resourcePool":       map[string]any{"type": "string"},
+				"queueClass":         map[string]any{"type": "string"},
+				"actualProvisioning": map[string]any{"type": "string"},
+				"billingMode":        map[string]any{"type": "string"},
+				"metric":             map[string]any{"type": "string"},
+				"quantity":           map[string]any{"type": "string", "description": "exact decimal physical usage quantity (pricing-free for Layer 3 outbox)"},
+				"usageSeconds":       map[string]any{"type": "integer"},
+				"externalLabels":     map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+				"windowStart":        map[string]any{"type": "string", "format": "date-time"},
+				"windowEnd":          map[string]any{"type": "string", "format": "date-time"},
+				"createdAt":          map[string]any{"type": "string", "format": "date-time"},
 			},
 		},
 		"MeteringPage": map[string]any{

@@ -549,6 +549,10 @@ func actionPatchForKind(r *http.Request, kindName, action string) ([]byte, error
 	var annotations map[string]any
 	switch action {
 	case "stop", "suspend", "freeze":
+		if kindName == "InferService" {
+			return nil, api.BadRequest(":"+action+" is not supported on InferService",
+				`use :pause or :scale {"replicas":0} instead`)
+		}
 		spec["suspend"] = true
 		if reason, ok := body["reason"].(string); ok && strings.TrimSpace(reason) != "" {
 			annotations = map[string]any{
@@ -556,11 +560,13 @@ func actionPatchForKind(r *http.Request, kindName, action string) ([]byte, error
 			}
 		}
 	case "start", "resume", "unsuspend", "unfreeze":
+		if kindName == "InferService" {
+			return nil, api.BadRequest(":"+action+" is not supported on InferService",
+				`use :unpause or :scale {"replicas":1} instead`)
+		}
 		spec["suspend"] = false
-		if action == "unsuspend" || action == "unfreeze" || action == "resume" {
-			annotations = map[string]any{
-				wellknown.AnnotationSuspendReason: nil,
-			}
+		annotations = map[string]any{
+			wellknown.AnnotationSuspendReason: nil,
 		}
 	case "pause":
 		spec["paused"] = true
@@ -926,7 +932,7 @@ func FromAPI(err error) *api.Error {
 	case apierrors.IsNotFound(err):
 		return api.NotFound(err.Error(), "")
 	case apierrors.IsForbidden(err):
-		return api.Forbidden(err.Error(), "the API key is valid but its identity lacks RBAC for this resource in the target cluster")
+		return api.Forbidden(err.Error(), "kp-apiserver's ServiceAccount lacks Kubernetes RBAC permission for this resource")
 	case apierrors.IsConflict(err):
 		return &api.Error{Status: http.StatusConflict, Code: "CONFLICT", Message: err.Error(), Retryable: true}
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):

@@ -70,7 +70,7 @@ apiserver/
 | `instanceType` | `string` | 计算规格 `InstanceType`；留空时自动选择当前兼容的最小 CPU 规格。 |
 | `queue` | `string` | Kueue `LocalQueue`；留空时自动注入托管默认队列 `ondemand`（**明确拒绝 `spot` 队列**）。 |
 | `priority` | `string` | 可选调度优先级 `PriorityClassName`（默认为平台 `kp-devbox`）。 |
-| `systemDiskGiB` | `int32` | 持久系统盘容量（GiB）；默认按规格或 `50GiB` 下限创建，仅支持单向在线扩容。 |
+| `systemDiskGiB` | `int32` | 持久系统盘容量（GiB）；默认继承 `InstanceType.spec.systemDiskGiB` 或 `100GiB` 下限创建，仅支持单向在线扩容。 |
 | `storageClassName` | `string` | 系统盘 PVC 使用的 `StorageClass`（可选，默认使用集群默认类）。 |
 | `persistWorkspace` | `*bool` | 是否将系统盘 `workspace/` 子目录持久化挂载至 `/workspace`（默认 `true`）。 |
 | `shmRatio` | `string` | `/dev/shm` 占节点申请内存比例（默认 `0.5`，下限 `64Mi`）。 |

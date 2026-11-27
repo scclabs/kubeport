@@ -27,7 +27,7 @@ apis/infer, apis/catalog, apis/storage, apis/workspace; optional CRDs via `RESTM
 
 ## Contract
 
-- Owns `InferService`, `InferVolume`.
+- Owns `InferService` (`InferVolume` is an embedded spec struct).
 - Emits serving pods (`Pod` or `LeaderWorkerSet`), `ControllerRevision` snapshots, `Service` (plus `{svc}-stable` / `{svc}-canary` during active Canary rollouts), optional KEDA `ScaledObject` or `autoscaling/v2` `HorizontalPodAutoscaler`, and optional GAIE `InferencePool` + EPP `Deployment`/`Service`.
 - Supports `/scale` subresource, `command`, multi-`ports` (with Prometheus scrape annotations), customizable `probes`, `allowPreemptible` (Spot opt-in), `spec.model` auto-resolution to `Model.status.latestVersion`, GeeseFS sidecars (`objectMount`), and declarative `spec.isolatedPods` (`kubeport.scclabs.dev/serving=false`).
 - Evaluates `spec.schedule` (`scaleDownCron` / `scaleUpCron` / `timezone`) via `inferpack.ShouldScaleDown` (or via KEDA `cron` trigger when KEDA owns autoscaling).

@@ -15,6 +15,8 @@
 package apiserver
 
 import (
+	"net/http"
+
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/apiserver/server"
 )
@@ -32,29 +34,31 @@ import (
 // running server.
 func (s *Server) Routes() server.Routes {
 	return server.Routes{
-		Health:     s.HealthHandler,
-		Ready:      s.ReadyHandler,
-		JWKS:       s.JWKSHandler,
-		STSToken:   s.STSTokenHandler,
-		Version:    s.VersionHandler,
-		ListKinds:  s.ListKindsHandler,
+		Health:     s.health,
+		Ready:      s.ready,
+		JWKS:       s.jwks,
+		STSToken:   s.stsToken,
+		Version:    s.version,
+		ListKinds:  s.listKinds,
 		OpenAPI:    api.Handler(),
-		Whoami:     s.WhoamiHandler,
-		AuthVerify: s.AuthVerifyHandler,
-		Apply:      s.ApplyHandler,
-		Overview:   s.OverviewHandler,
-		Inventory:  s.InventoryHandler,
+		Whoami:     s.whoami,
+		AuthVerify: s.authVerify,
+		Apply: func(w http.ResponseWriter, r *http.Request) {
+			s.withIdempotency(w, r, s.apply)
+		},
+		Overview:  s.overview,
+		Inventory: s.inventoryList,
 
-		WorkspaceOverview:   s.WorkspaceOverviewHandler,
-		V1WorkspaceCapacity: s.V1WorkspaceCapacityHandler,
-		ProxyVolumeFile:     s.ProxyVolumeFileHandler,
-		Metering:            s.MeteringHandler,
+		WorkspaceOverview:   s.workspaceOverview,
+		V1WorkspaceCapacity: s.workspaceCapacity,
+		ProxyVolumeFile:     s.proxyVolumeFile,
+		Metering:            s.metering,
 
-		V1MeteringRecords:     s.V1MeteringRecordsHandler,
-		V1WorkspaceMetering:   s.V1WorkspaceMeteringHandler,
-		V1WorkspaceVolumeFile: s.V1WorkspaceVolumeFileHandler,
-		V1WorkspaceCollection: s.V1WorkspaceCollectionHandler,
-		V1Collection:          s.V1CollectionHandler,
+		V1MeteringRecords:     s.meteringRecords,
+		V1WorkspaceMetering:   s.v1WorkspaceMetering,
+		V1WorkspaceVolumeFile: s.v1WorkspaceVolumeFile,
+		V1WorkspaceCollection: s.v1WorkspaceCollection,
+		V1Collection:          s.v1Collection,
 
 		ConsoleDir:     s.cfg.ConsoleDir,
 		InspectorFile:  s.cfg.InspectorFile,

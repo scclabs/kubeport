@@ -44,12 +44,14 @@ type applyResult struct {
 	Name    string `json:"name"`
 	Action  string `json:"action"` // created | configured
 	Cluster string `json:"cluster"`
+	DryRun  bool   `json:"dryRun,omitempty"`
 }
 
 // apply implements server-side apply.
 //
 // The manifest is decoded to its GVK, resolved against the API server's kind table and
-// written with a Server-Side Apply patch.
+// written with a Server-Side Apply patch. Honors ?dryRun=true to validate
+// without persisting changes.
 func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.caller(w, r)
 	if !ok {
@@ -69,11 +71,16 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	if cluster == "" {
 		cluster = r.Header.Get(api.HeaderCluster)
 	}
-	c, err := s.resolveScope(r.Context(), p, cluster, r.Header.Get(api.HeaderWorkspace))
+	ws := r.Header.Get(api.HeaderWorkspace)
+	if ws == "" {
+		ws = r.URL.Query().Get("workspace")
+	}
+	c, err := s.resolveScope(r.Context(), p, cluster, ws)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	dryRun := isDryRun(r)
 
 	jsonRaw, err := yaml.YAMLToJSON([]byte(req.Manifest))
 	if err != nil {
@@ -189,12 +196,15 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := metav1.PatchOptions{FieldManager: "kpctl", Force: ptr(true)}
+	if dryRun {
+		opts.DryRun = []string{metav1.DryRunAll}
+	}
 	if _, err := target.Patch(r.Context(), obj.GetName(), types.ApplyPatchType, payload, opts); err != nil {
 		writeErr(w, FromAPI(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, applyResult{
-		Kind: kind.Kind, Name: obj.GetName(), Action: action, Cluster: c.cluster,
+		Kind: kind.Kind, Name: obj.GetName(), Action: action, Cluster: c.cluster, DryRun: dryRun,
 	})
 }
 

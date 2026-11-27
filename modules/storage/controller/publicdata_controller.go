@@ -58,7 +58,7 @@ func (r *ObjectMountReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	base := om.DeepCopy()
 
 	if om.Spec.Workspace != "" && wellknown.WorkspaceNamespace(om.Spec.Workspace) != om.Namespace {
-		om.Status.Phase = phaseInvalid
+		om.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&om.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message:            fmt.Sprintf("spec.workspace %q does not match namespace %q", om.Spec.Workspace, om.Namespace),
@@ -68,7 +68,7 @@ func (r *ObjectMountReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	if err := storagepack.ValidateObjectMount(&om); err != nil {
-		om.Status.Phase = phaseInvalid
+		om.Status.Phase = wellknown.PhaseInvalid
 		kubeutil.SetCondition(&om.Status.Conditions, &metav1.Condition{
 			Type: condValid, Status: metav1.ConditionFalse, Reason: "InvalidSpec",
 			Message: err.Error(), ObservedGeneration: om.Generation,

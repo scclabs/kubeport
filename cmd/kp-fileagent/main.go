@@ -135,7 +135,7 @@ type agent struct {
 }
 
 // sharedVolumeGVR is read with the pod's own service account, which the
-// gateway chart grants get/list on SharedVolumes and nothing else.
+// kp-cluster chart grants get/list on SharedVolumes and nothing else.
 var sharedVolumeGVR = schema.GroupVersionResource{
 	Group: "storage.scclabs.dev", Version: "v1alpha1", Resource: "sharedvolumes",
 }

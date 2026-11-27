@@ -17,6 +17,9 @@ package controller
 
 import (
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -32,13 +35,14 @@ var Kinds = []string{
 // it, and nothing else may, so a binary composes modules without knowing their
 // internals.
 func Register(mgr ctrl.Manager) error {
-	if err := (&WorkspaceReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
+	hotSpare := defaultHotSpareNodes()
+	if err := (&WorkspaceReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper(), DefaultHotSpareNodes: hotSpare}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("workspace controller: %w", err)
 	}
-	if err := (&CohortProjectionReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
+	if err := (&CohortProjectionReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper(), DefaultHotSpareNodes: hotSpare}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("cohort projection controller: %w", err)
 	}
-	if err := (&ResourcePoolReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&ResourcePoolReconciler{Client: mgr.GetClient(), DefaultHotSpareNodes: hotSpare}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("resourcepool controller: %w", err)
 	}
 	if err := (&InstanceTypeReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
@@ -53,11 +57,14 @@ func Register(mgr ctrl.Manager) error {
 	return nil
 }
 
-// KindList describes the module for kpctl schema and the console.
-func KindList() []string {
-	out := make([]string, 0, len(Kinds))
-	for _, k := range Kinds {
-		out = append(out, fmt.Sprintf("workspace.scclabs.dev/v1alpha1/%s", k))
+func defaultHotSpareNodes() int32 {
+	raw := strings.TrimSpace(os.Getenv("KP_DEFAULT_HOT_SPARE_NODES"))
+	if raw == "" {
+		return 0
 	}
-	return out
+	v, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return int32(v)
 }

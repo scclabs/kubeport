@@ -37,11 +37,10 @@ import (
 
 // Conditions the sandbox module owns.
 const (
-	condPoolReady     = "PoolReady"
-	condPoolFull      = "PoolFull"
-	condSandboxReady  = "SandboxReady"
-	condClaimBound    = "Bound"
-	condClaimExpiring = "ExpiresSoon"
+	condPoolReady    = "PoolReady"
+	condPoolFull     = "PoolFull"
+	condSandboxReady = "SandboxReady"
+	condClaimBound   = "Bound"
 )
 
 // RequeuePool re-examines a pool periodically so warm capacity is restored

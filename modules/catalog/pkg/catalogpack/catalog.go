@@ -27,6 +27,7 @@ import (
 
 	catalogv1alpha1 "github.com/scclabs/kubeport/apis/catalog/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
 // MaterializerImage pulls weights or datasets from an upstream source into a
@@ -139,7 +140,7 @@ func MaterializePod(name, namespace, claim, sourceType, source, revision, dest s
 			Containers: []corev1.Container{{
 				Name:  "puller",
 				Image: MaterializerImage,
-				Env:   envSlice(env),
+				Env:   kubeutil.EnvVars(env),
 				VolumeMounts: []corev1.VolumeMount{
 					{Name: "artifact", MountPath: dest},
 				},
@@ -258,18 +259,4 @@ func strPtr(s string) *string {
 		return nil
 	}
 	return &s
-}
-
-// envSlice converts a map to deterministic env vars.
-func envSlice(env map[string]string) []corev1.EnvVar {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]corev1.EnvVar, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, corev1.EnvVar{Name: k, Value: env[k]})
-	}
-	return out
 }

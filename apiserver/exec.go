@@ -78,10 +78,8 @@ type execResponse struct {
 
 // execSandbox runs a command inside a claimed sandbox and returns its output.
 //
-// The pod is resolved from the claim's status, so the caller never has to know
-// which pool node the sandbox landed on. Everything runs as the caller's
-// impersonated identity against the local cluster, exactly like every other
-// request: the API server cannot exec into anything the caller's workspace RBAC forbids.
+// The pod is resolved from the claim's status under the claimed workspace
+// namespace, so the caller never addresses arbitrary pods or nodes directly.
 func (s *Server) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, claim, ns string) {
 	req, ok := readExecBody(w, r)
 	if !ok {
@@ -114,10 +112,8 @@ func (s *Server) execSandbox(w http.ResponseWriter, r *http.Request, sc *scoped,
 // an agent can drive it and a hang cannot hold a session open forever.
 //
 // The caller names a job and a rank and the server finds the pod from the job's
-// own worker labels. A pod name is never accepted, because a pod name is a way
-// around the job: the workspace RBAC grid grants pods/exec through a workload's
-// tenancy, and resolving the pod here keeps the action on that grid instead of
-// letting the API surface address arbitrary pods.
+// own worker labels within the workspace namespace. A pod name is never accepted,
+// keeping exec strictly scoped to the job's own worker pods rather than arbitrary pods.
 func (s *Server) execTrainJob(w http.ResponseWriter, r *http.Request, sc *scoped, kind *kinds.Kind, job, ns string) {
 	req, ok := readExecBody(w, r)
 	if !ok {

@@ -74,7 +74,6 @@ func TestParseSSHKeyRejectsBadInput(t *testing.T) {
 }
 
 func TestKeyLinesCollectsAllValidNamespaceSSHKeys(t *testing.T) {
-	ws := testWorkspace()
 	canonED := "ssh-ed25519 " + wire("ssh-ed25519")
 	canonAlice := "ssh-ed25519 " + base64.StdEncoding.EncodeToString(func() []byte {
 		kt := "ssh-ed25519"
@@ -94,7 +93,7 @@ func TestKeyLinesCollectsAllValidNamespaceSSHKeys(t *testing.T) {
 		// Invalid keys are dropped silently.
 		{ObjectMeta: metav1.ObjectMeta{Name: "bad"}, Spec: workspacev1alpha1.SSHKeySpec{Owner: "bad", PublicKey: `command="/bin/id" ` + canonED}},
 	}
-	got := KeyLines(ws, keys)
+	got := KeyLines(keys)
 	if len(got) != 2 {
 		t.Fatalf("KeyLines() = %v, want 2 deduplicated valid keys", got)
 	}

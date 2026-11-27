@@ -14,7 +14,8 @@
 
 // kp-cloud is the commercial multi-cluster control plane & console server for
 // kubeport: IAM + JWKS identity delegation, multi-cluster reverse proxy,
-// workspace wallets, whole-node reservations, pricing sync, and metering rating.
+// workspace wallets, guaranteed GPU quota reservations, pricing sync, AI Gateway,
+// and metering rating.
 package main
 
 import (
@@ -37,6 +38,9 @@ import (
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/store"
 )
 
+// Version is injected via ldflags (`-X main.Version=...`).
+var Version = "dev"
+
 func main() {
 	var (
 		listenAddr        = flag.String("listen-addr", envOr("KP_CLOUD_LISTEN_ADDR", ":8090"), "HTTP listen address")
@@ -51,7 +55,7 @@ func main() {
 		pricingFeedURL    = flag.String("pricing-feed-url", os.Getenv("KP_CLOUD_PRICING_FEED_URL"), "Optional custom market pricing JSON/CSV URL")
 		consoleDir        = flag.String("console-dir", envOr("KP_CLOUD_CONSOLE_DIR", "web/dist"), "Path to built Web Console static assets")
 		reconcileInterval = flag.Duration("reconcile-interval", 15*time.Second, "Background reconciliation interval (outbox, expiry, suspensions, metering pull)")
-		version           = flag.String("version", "dev", "Reported service version")
+		version           = flag.String("version", Version, "Reported service version")
 	)
 	flag.Parse()
 

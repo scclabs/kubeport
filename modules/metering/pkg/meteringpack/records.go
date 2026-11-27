@@ -47,9 +47,7 @@ const stampLayout = "20060102T150405"
 // its kind ("Workspace") and the cluster are what identify it.
 //
 // The result is a DNS-1123 label: lower case, dot-separated groups of
-// alphanumerics and dashes, at most 63 characters. WindowKey — the format
-// this module has always emitted — defines the stamp, so the two stay mutually
-// recognizable.
+// alphanumerics and dashes, at most 63 characters.
 func RecordNameFor(cluster, kind, name string, metric meteringv1alpha1.UsageMetric, start time.Time) string {
 	parts := []string{cluster, kind, name, string(metric)}
 	if name == "" {

@@ -18,7 +18,6 @@ package apiserver
 
 import (
 	"context"
-	"sort"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -114,65 +113,18 @@ func (s *Server) usage(ctx context.Context, ws, from, to string) (*usageTotals, 
 		return nil, badRequest(err.Error(), "use RFC3339, e.g. 2026-11-01T00:00:00Z")
 	}
 
-	views := []clusterMeters{s.clusterMeters(ctx, s.cfg.ClusterName, ws, start, end)}
-
+	cm := s.clusterMeters(ctx, s.cfg.ClusterName, ws, start, end)
 	out := &usageTotals{
 		Workspace:      ws,
 		From:           formatTime(start),
 		To:             formatTime(end),
-		Totals:         []metricTotal{},
-		ByInstanceType: []specUsageTotal{},
-		Clusters:       views,
+		Totals:         cm.Totals,
+		ByInstanceType: cm.ByInstanceType,
+		Clusters:       []clusterMeters{cm},
 	}
-	sum := map[string]*metricTotal{}
-	bySpec := map[string]*specUsageTotal{}
-	for i := range views {
-		if views[i].Error != "" {
-			out.Errors = append(out.Errors, views[i].Cluster+": "+views[i].Error)
-			continue
-		}
-		for _, t := range views[i].Totals {
-			acc, ok := sum[t.Metric]
-			if !ok {
-				acc = &metricTotal{Metric: t.Metric}
-				sum[t.Metric] = acc
-			}
-			acc.Quantity = addDecimal(acc.Quantity, t.Quantity)
-			acc.Records += t.Records
-		}
-		for _, sp := range views[i].ByInstanceType {
-			key := sp.InstanceType + "|" + sp.ResourcePool + "|" + sp.Metric
-			acc, ok := bySpec[key]
-			if !ok {
-				acc = &specUsageTotal{
-					InstanceType: sp.InstanceType,
-					ResourcePool: sp.ResourcePool,
-					Metric:       sp.Metric,
-				}
-				bySpec[key] = acc
-			}
-			acc.Quantity = addDecimal(acc.Quantity, sp.Quantity)
-			acc.Records += sp.Records
-		}
+	if cm.Error != "" {
+		out.Errors = []string{cm.Cluster + ": " + cm.Error}
 	}
-	for _, t := range sum {
-		out.Totals = append(out.Totals, *t)
-	}
-	sort.Slice(out.Totals, func(i, j int) bool {
-		return out.Totals[i].Metric < out.Totals[j].Metric
-	})
-	for _, sp := range bySpec {
-		out.ByInstanceType = append(out.ByInstanceType, *sp)
-	}
-	sort.Slice(out.ByInstanceType, func(i, j int) bool {
-		if out.ByInstanceType[i].InstanceType != out.ByInstanceType[j].InstanceType {
-			return out.ByInstanceType[i].InstanceType < out.ByInstanceType[j].InstanceType
-		}
-		if out.ByInstanceType[i].ResourcePool != out.ByInstanceType[j].ResourcePool {
-			return out.ByInstanceType[i].ResourcePool < out.ByInstanceType[j].ResourcePool
-		}
-		return out.ByInstanceType[i].Metric < out.ByInstanceType[j].Metric
-	})
 	return out, nil
 }
 

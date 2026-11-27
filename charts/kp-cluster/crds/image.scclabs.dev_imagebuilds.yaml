@@ -99,9 +99,6 @@ spec:
                 description: BuildScript is the shell script executed on top of BaseImage
                   in BaseImageScript mode.
                 type: string
-              instanceType:
-                description: InstanceType is the build instance flavor.
-                type: string
               mode:
                 description: Mode selects the production path.
                 enum:
@@ -114,15 +111,6 @@ spec:
               platform:
                 description: Platform is the target platform, e.g. linux/amd64.
                 type: string
-              registry:
-                description: Registry is the ImageRegistry used to push the result.
-                type: string
-              replicateTo:
-                description: ReplicateTo mirrors the result to these registries after
-                  success.
-                items:
-                  type: string
-                type: array
               sourceRef:
                 description: SourceRef names the devbox / workload being snapshotted
                   (Snapshot / Commit).

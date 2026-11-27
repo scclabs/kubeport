@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- |
 | **公共预置镜像目录与可用范围过滤** | `imagedock` (`ClusterImage`) | `controller/clusterimage_controller.go` | 管理官方基础镜像（CUDA、PyTorch、vLLM、SGLang、Megatron、verl 等）及 `devbox` / `train` / `inference` 可用范围（`Scopes`） |
 | **租户私有 Harbor 项目、双凭据与显式物理配额** | [wutz/workspace/pkg/harbor](https://pkg.go.dev/github.com/wutz/workspace/pkg/harbor) + `imagedock` | `pkg/harbor` + `imageregistry_controller.go` | 幂等创建租户 Harbor Project、下发 `SetStorageQuota` 硬配额，签发 Kubelet 拉取与开发机免密推送双格式 Robot Secret |
-| **悬空无标签制品（Untagged Artifact）原子清理** | `imagedock` (`RemoveTagOrArtifact`) | `pkg/harbor` + `imagerepository_controller.go` | 解决 `DeleteTag` 删除末位标签后残留 Untagged 制品吞噬配额的痛点，末位标签自动升级为 `DeleteArtifact` 并支持 Harbor Retention 保留策略 |
+| **悬空无标签制品（Untagged Artifact）原子清理** | `imagedock` (`RemoveTagOrArtifact`) | `pkg/harbor` + `imagerepository_controller.go` | 解决 `DeleteTag` 删除末位标签后残留 Untagged 制品吞噬配额的痛点，末位标签自动升级为 `DeleteArtifact` 并由工作空间级 `quotaGiB` 限制总用量 |
 | **Dockerfile 构建与零 Dockerfile 脚本构建** | [wutz/imagebuild/pkg/imagebuild](https://pkg.go.dev/github.com/wutz/imagebuild/pkg/imagebuild) + `imagedock` | `pkg/builder` + `{workspace}-build` 隔离空间 | 纯函数渲染 `DockerfileConfigMap` 与 Rootless BuildKit 任务，绑定 `operator/imagebuild.json` Localhost Seccomp、仓库加速镜像源与 GPU 节点反亲和 |
 | **开发机保存为镜像（免运行时 Socket 增量导出）** | `imagedock` (`pkg/committer`) | `cmd/image-helper` + `pkg/committer` | 读取开发机持久化系统盘增量目录（优先走 CSI `VolumeSnapshot` 一致性克隆），转换 OverlayFS 删除标记为标准 OCI `.wh.` 层并流式追加至基础镜像 Manifest |
 | **外部镜像导入与跨可用区（Cross-AZ）流式迁移** | `imagedock` (`pkg/importer`) | `pkg/importer` | 控制器内置有界协程池或轻量辅助任务执行免落盘 Blob 分块流式拷贝，公共基础层自动跳过重复传输 |
@@ -41,7 +41,7 @@ modules/image/
     register.go                   # 注册控制器
     clusterimage_controller.go    # 同步公共镜像状态并编排 DaemonSet 节点预热
     harbor.go                     # Harbor 凭据与仓库治理辅助
-    imagerepository_controller.go # 同步工作空间 Harbor Project、配额与 kubeport-registry-pull / kubeport-docker-config Secret
+    imagerepository_controller.go # 同步工作空间 Harbor Project、配额与 kubeport-registry-pull Secret
     imagebuild_controller.go      # 统一调谐五模式构建生命周期与 {workspace}-build / 工作空间双路径清理
 cmd/image-helper/
   main.go                         # 无特权一次性辅助容器入口（snapshot / import / commit）
@@ -56,22 +56,21 @@ cmd/image-helper/
 | `spec.displayName` / `image` | `string` | 必填 | 展示名称与集群内完整镜像引用 |
 | `spec.scopes[]` | `[]string` | 可选（空表示全范围） | 允许使用范围：`devbox` \| `train` \| `infer` \| `rl` \| `sandbox` |
 | `spec.category` / `description` | `string` | 可选 | 目录分类与描述说明 |
-| `spec.warmup` | `ImageWarmupSpec` | 可选 | 节点预热结构：`enabled`（`bool`）、`nodeSelector`（`map[string]string`）、`cron`（可选 5 段定期刷新） |
-| `spec.registries[]` / `recommendedInstanceTypes[]` | `[]string` | 可选 | 关联 `ImageRegistry` 与控制台推荐规格 |
-| `status.phase` / `digest` / `sizeBytes` | 状态字段 | 控制器回填 | 就绪状态、镜像 Digest 与大小 |
+| `spec.warmup` | `ImageWarmupSpec` | 可选 | 节点预热结构：`enabled`（`bool`）、`nodeSelector`（`map[string]string`） |
+| `status.phase` / `digest` | 状态字段 | 控制器回填 | 就绪状态与镜像 Digest |
 | `status.warmNodes` / `totalNodes` | `int32` | 控制器回填 | 已预热节点数与目标节点总数 |
 
 ### 3.2 `ImageRegistry`（Cluster-Scoped，短名 `reg`）
 
 由平台管理员配置一个或多个共享 Harbor/OCI 仓库源（默认取 `spec.default: true` 或名为 `default` 的实例）：
-- **Spec**：`host`（必填仓库域名）、`insecure`（`bool`）、`adminSecretRef`（管理账号 Secret）、`default`（`bool`）、`replicas[]`（异地/跨区对等同步节点 `{name, host, secretRef}`）；
+- **Spec**：`host`（必填仓库域名）、`insecure`（`bool`）、`adminSecretRef`（管理账号 Secret）、`default`（`bool`）；
 - **Status**：`phase`、`conditions`、`observedGeneration`。
 
 ### 3.3 `ImageRepository`（Namespace-Scoped，短名 `irepo`）
 
 按工作空间声明专属 Harbor 项目、配额与推送/拉取凭据投影（如 `cr.kubeport.internal/{workspace}/...`）：
-- **Spec**：`workspace`、`registry`（引用集群级 `ImageRegistry`）、`project`（Harbor 项目名）、`quotaGiB`、`retentionDays`（Schema 预留）、`public`（Schema 预留）；
-- **Status**：生成 `kubeport-registry-pull`（`ImagePullSecretName`）与 `kubeport-docker-config`（`DevBoxDockerConfigSecret`），记录 `phase`、`usedBytes`、`conditions`。
+- **Spec**：`workspace`、`registry`（引用集群级 `ImageRegistry`）、`project`（Harbor 项目名）、`quotaGiB`；
+- **Status**：在工作空间与构建命名空间生成 `kubeport-registry-pull`（`ImagePullSecretName`），记录 `phase`、`usedGiB`、`pullSecretName`、`robotAccount`、`conditions`。
 
 ### 3.4 `ImageBuild`（Namespace-Scoped，短名 `ib`）
 
@@ -79,14 +78,14 @@ cmd/image-helper/
 
 | `spec.mode` 枚举值 | 核心关联 Spec 字段 | 执行位置与底层机制 |
 | :--- | :--- | :--- |
-| **`BuildKit`** | `dockerfile`（内联）或 `buildContext{type, gitURL, gitBranch, gitSecretRef, dockerfile, pvcName, subPath}`、`targetImage` | 隔离构建空间 `{workspace}-build`（`BuildNamespace`）运行无特权 Rootless BuildKit |
+| **`BuildKit`** | `dockerfile`（内联）或 `buildContext{type, gitURL, gitRef, dockerfile, pvcName, subPath, inlineFiles}`、`targetImage` | 隔离构建空间 `{workspace}-build`（`BuildNamespace`）运行无特权 Rootless BuildKit |
 | **`BaseImageScript`** | `baseImage` + `buildScript`（纯命令脚本）、`targetImage` | 隔离构建空间 `{workspace}-build` 转译生成并由 BuildKit 执行推送 |
 | **`Snapshot`** | `sourceRef`（DevBox 名，将 `upper/` 增量层追加至基础层）、`targetImage` | 在工作空间 `{workspace}` 运行无特权 `image-helper` 并锚定系统盘所在节点只读读取 |
-| **`Import`** | `sourceRef`（外部公网镜像地址）、`targetImage`、`registry` | 隔离空间将外部/跨区镜像同步导入内网 Harbor |
+| **`Import`** | `sourceRef`（外部镜像地址）、`targetImage` | 隔离空间将外部/跨区镜像同步导入目标仓库 |
 | **`Commit`** | `sourceRef`（负载 PVC/快照源）、`targetImage` | 在工作空间导出持久化容器文件系统为新 OCI 镜像 |
 
-- **通用控制字段**：`workspace`、`targetImage`（必填）、`registry`、`baseImage`、`buildScript`、`buildContext`、`dockerfile`、`sourceRef`、`env`、`timeoutSeconds`、`noCache`；
-- **Status**：`phase`（`Pending` \| `Running` \| `Succeeded` \| `Failed`）、`builderPod`、`builderNamespace`、`digest`、`sizeBytes`、`message`、`conditions`。
+- **通用控制字段**：`workspace`、`mode`、`targetImage`（必填）、`baseImage`、`buildScript`、`buildContext`、`sourceRef`、`platform`、`timeoutSeconds`；
+- **Status**：`phase`（`Pending` \| `Running` \| `Succeeded` \| `Failed`）、`image`、`digest`、`sizeBytes`、`startTime`、`completionTime`、`logTail`、`conditions`、`observedGeneration`。
 
 ## 4. 核心安全与隔离机制
 

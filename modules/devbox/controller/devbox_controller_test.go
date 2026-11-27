@@ -272,10 +272,9 @@ func TestReconcileZeroConfigDefaultsAndCrossPoolResize(t *testing.T) {
 	// Zero-config DevBox: omits image, instanceType, resourcePool, workspace.
 	db := &devboxv1alpha1.DevBox{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:       "zero-box",
-			Namespace:  "acme",
-			UID:        "uid-zero",
-			Finalizers: []string{wellknown.FinalizerDevbox},
+			Name:      "zero-box",
+			Namespace: "acme",
+			UID:       "uid-zero",
 		},
 	}
 	objs := append(substrateObjects(), db)
@@ -344,11 +343,11 @@ func TestReconcileLogicalQueueAndSpotRejection(t *testing.T) {
 		{Name: wellknown.QueueOnDemand, QueueClass: "OnDemand", State: "Open"},
 	}
 	dbLogical := &devboxv1alpha1.DevBox{
-		ObjectMeta: metav1.ObjectMeta{Name: "logical-box", Namespace: "acme", Finalizers: []string{wellknown.FinalizerDevbox}},
+		ObjectMeta: metav1.ObjectMeta{Name: "logical-box", Namespace: "acme"},
 		Spec:       devboxv1alpha1.DevBoxSpec{InstanceType: "gpu-h800-1x"},
 	}
 	dbSpot := &devboxv1alpha1.DevBox{
-		ObjectMeta: metav1.ObjectMeta{Name: "spot-box", Namespace: "acme", Finalizers: []string{wellknown.FinalizerDevbox}},
+		ObjectMeta: metav1.ObjectMeta{Name: "spot-box", Namespace: "acme"},
 		Spec:       devboxv1alpha1.DevBoxSpec{Queue: wellknown.QueueSpot, InstanceType: "gpu-h800-1x"},
 	}
 
@@ -401,14 +400,12 @@ func TestReconcileUnifiedVolumesAndInvalidRejection(t *testing.T) {
 		Spec:       storagev1alpha1.PublicDataSpec{DisplayName: "ImageNet", Kind: "raw", Source: "s3://imagenet", MountPath: "/mnt/public/imagenet"},
 	}
 	dbGood := newPlatformDevBox()
-	dbGood.Finalizers = []string{wellknown.FinalizerDevbox}
 	dbGood.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{
 		{Name: "team-fs"},
 		{Kind: "publicData", Name: "imagenet"},
 	}
 	dbBad := newPlatformDevBox()
 	dbBad.Name = "box-bad"
-	dbBad.Finalizers = []string{wellknown.FinalizerDevbox}
 	dbBad.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{
 		{Kind: "pvc", Name: "kp-sharedvolume-team-fs"},
 	}
@@ -453,7 +450,6 @@ func TestReconcileWaitsForVolumeDetachBeforePodRecreate(t *testing.T) {
 	ctx := context.Background()
 	s := testScheme(t)
 	db := newPlatformDevBox()
-	db.Finalizers = []string{wellknown.FinalizerDevbox}
 
 	pvc := devboxpack.SystemDiskPVC(db, &devboxpack.BuildInput{Workspace: "acme", PoolName: "cpu-aux", InstanceType: "cpu-2c4g"})
 	pvc.Spec.VolumeName = "pv-sys-1"

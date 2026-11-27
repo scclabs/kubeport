@@ -70,6 +70,10 @@ func TestWorkspaceLifecycleAndQuotaCommands(t *testing.T) {
 		}
 		calls = append(calls, reqLog{method: r.Method, uri: r.URL.RequestURI(), body: body})
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces" {
+			_, _ = io.WriteString(w, `{"items":[{"name":"acme","status":{"queues":[{"name":"ondemand","queueClass":"OnDemand","state":"Open"}]}}]}`)
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/acme" {
 			_, _ = io.WriteString(w, `{
 				"metadata":{"name":"acme"},
@@ -166,5 +170,27 @@ func TestWorkspaceLifecycleAndQuotaCommands(t *testing.T) {
 	}
 	if calls[8].method != http.MethodDelete || calls[8].uri != "/v1/workspaces/team-new?force=true" {
 		t.Fatalf("call[8] forced delete = %+v", calls[8])
+	}
+
+	// Verify `kpctl workspace queues` with no workspace falls back to summary view's `name`.
+	aNoWS := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Output: "json"}
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := os.Stdout
+	os.Stdout = wPipe
+	qCmd := NewWorkspaceCommand(aNoWS)
+	qCmd.SetArgs([]string{"queues"})
+	execErr := qCmd.ExecuteContext(t.Context())
+	os.Stdout = prev
+	_ = wPipe.Close()
+	qAllBytes, _ := io.ReadAll(rPipe)
+	_ = rPipe.Close()
+	if execErr != nil {
+		t.Fatalf("workspace queues (no ws) failed: %v", execErr)
+	}
+	if s := string(qAllBytes); !strings.Contains(s, `"workspace": "acme"`) && !strings.Contains(s, `"workspace":"acme"`) {
+		t.Fatalf("workspace queues list (summary view) missing workspace name: %s", s)
 	}
 }

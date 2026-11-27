@@ -25,7 +25,6 @@ package rlpack
 import (
 	"fmt"
 	"path"
-	"sort"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
@@ -71,8 +70,6 @@ const (
 	RolloutPort int32 = 8000
 	// TrainerPort is the metric / control port of the trainer.
 	TrainerPort int32 = 9090
-	// EnvPort is the sandbox runtime's service port.
-	EnvPort int32 = 8080
 )
 
 // Replicas is the rollout pool size the controller enforces.
@@ -214,54 +211,52 @@ func SharedVolumeClaimName(name string) string {
 	return "kp-sharedvolume-" + wellknown.SanitizeName(name)
 }
 
-// SharedVolumes returns the volume + mount for the job's shared volume.
-//
-// The volume is provisioned into the workspace namespace by the storage module
-// as kp-sharedvolume-<name>; a job that names one that does not exist fails to
-// start rather than silently falling back to an emptyDir.
-func SharedVolumes(job *rlv1alpha1.RLJob) ([]corev1.Volume, []corev1.VolumeMount) {
-	if job.Spec.SharedVolumeName == "" {
-		return nil, nil
-	}
-	vol := corev1.Volume{
-		Name: "shared",
-		VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SharedVolumeClaimName(job.Spec.SharedVolumeName)},
-		},
-	}
-	mount := corev1.VolumeMount{Name: "shared", MountPath: SharedVolumeMount}
-	return []corev1.Volume{vol}, []corev1.VolumeMount{mount}
-}
-
-// SharedVolumesWithPolicy returns the volume + mount for the job's shared
-// volume with SharedVolume cluster constraints (ReadOnly, SubPathTemplate, MountPath).
+// SharedVolumesWithPolicy returns the shared volume, model version, and dataset
+// version volumes/mounts with SharedVolume cluster constraints applied.
 func SharedVolumesWithPolicy(job *rlv1alpha1.RLJob, sharedVolumes map[string]*storagev1alpha1.SharedVolume) ([]corev1.Volume, []corev1.VolumeMount) {
-	if job.Spec.SharedVolumeName == "" {
-		return nil, nil
+	var (
+		vols   []corev1.Volume
+		mounts []corev1.VolumeMount
+	)
+	if job.Spec.SharedVolumeName != "" {
+		var sv *storagev1alpha1.SharedVolume
+		if sharedVolumes != nil {
+			sv = sharedVolumes[job.Spec.SharedVolumeName]
+		}
+		mountPath, subPath, readOnly := kubeutil.EffectiveSharedVolumeMount(sv, job.Spec.Workspace, job.Spec.SharedVolumeName, SharedVolumeMount, "", false)
+		vols = append(vols, corev1.Volume{
+			Name: "shared",
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SharedVolumeClaimName(job.Spec.SharedVolumeName), ReadOnly: readOnly},
+			},
+		})
+		mounts = append(mounts, corev1.VolumeMount{Name: "shared", MountPath: mountPath, SubPath: subPath, ReadOnly: readOnly})
 	}
-	var sv *storagev1alpha1.SharedVolume
-	if sharedVolumes != nil {
-		sv = sharedVolumes[job.Spec.SharedVolumeName]
+	if job.Spec.ModelVersion != "" {
+		vols = append(vols, corev1.Volume{
+			Name: "model",
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+					ClaimName: "kp-modelversion-" + wellknown.SanitizeName(job.Spec.ModelVersion),
+					ReadOnly:  true,
+				},
+			},
+		})
+		mounts = append(mounts, corev1.VolumeMount{Name: "model", MountPath: "/mnt/models", ReadOnly: true})
 	}
-	mountPath, subPath, readOnly := kubeutil.EffectiveSharedVolumeMount(sv, job.Spec.Workspace, job.Spec.SharedVolumeName, SharedVolumeMount, "", false)
-	vol := corev1.Volume{
-		Name: "shared",
-		VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: SharedVolumeClaimName(job.Spec.SharedVolumeName), ReadOnly: readOnly},
-		},
+	if job.Spec.DatasetVersion != "" {
+		vols = append(vols, corev1.Volume{
+			Name: "dataset",
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+					ClaimName: "kp-datasetversion-" + wellknown.SanitizeName(job.Spec.DatasetVersion),
+					ReadOnly:  true,
+				},
+			},
+		})
+		mounts = append(mounts, corev1.VolumeMount{Name: "dataset", MountPath: "/mnt/datasets", ReadOnly: true})
 	}
-	mount := corev1.VolumeMount{Name: "shared", MountPath: mountPath, SubPath: subPath, ReadOnly: readOnly}
-	return []corev1.Volume{vol}, []corev1.VolumeMount{mount}
-}
-
-// RolloutPod builds generation replica i without ResourcePool overrides.
-func RolloutPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
-	return RolloutPodWithPool(job, nil, it, i)
-}
-
-// RolloutPodWithPool builds generation replica i with ResourcePool placement.
-func RolloutPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
-	return RolloutPodWithVolumes(job, pool, it, i, nil)
+	return vols, mounts
 }
 
 // RolloutPodWithVolumes builds generation replica i with ResourcePool placement
@@ -323,17 +318,6 @@ func RolloutPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
 	kubeutil.EnforceQueueQoS(pod, pool, job.Spec.Queue, "", wellknown.PriorityTrain, job.Spec.Preemptible)
 	return pod, nil
-}
-
-// TrainerPod builds trainer node i without ResourcePool overrides.
-func TrainerPod(job *rlv1alpha1.RLJob, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
-	return TrainerPodWithPool(job, nil, it, i)
-}
-
-// TrainerPodWithPool builds trainer node i with ResourcePool placement and
-// headless-service DNS for multi-node rendezvous.
-func TrainerPodWithPool(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, i int32) (*corev1.Pod, error) {
-	return TrainerPodWithVolumes(job, pool, it, i, nil)
 }
 
 // TrainerPodWithVolumes builds trainer node i with ResourcePool placement and
@@ -497,12 +481,4 @@ func RolePhase(pods []corev1.Pod, want int32) (ready int32, phase string) {
 	default:
 		return ready, wellknown.PhaseStarting
 	}
-}
-
-// SortedPods is a stable ordering for status messages and tests.
-func SortedPods(pods []corev1.Pod) []corev1.Pod {
-	out := make([]corev1.Pod, len(pods))
-	copy(out, pods)
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
 }

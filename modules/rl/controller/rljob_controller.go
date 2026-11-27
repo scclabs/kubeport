@@ -17,7 +17,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -44,7 +43,6 @@ const (
 	condRollout   = "RolloutReady"
 	condTrainer   = "TrainerReady"
 	condEnv       = "EnvironmentReady"
-	condWeights   = "WeightsSynced"
 	condSuspended = "Suspended"
 )
 
@@ -161,7 +159,7 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// would train against stale weights must not start at all.
 	env, err := rlpack.WeightSyncEnv(&job)
 	if err != nil {
-		r.setCondition(&job, condWeights, metav1.ConditionFalse, "UnsupportedWeightSync", err.Error())
+		r.setCondition(&job, condTrainer, metav1.ConditionFalse, "UnsupportedWeightSync", err.Error())
 		job.Status.Phase = wellknown.PhaseFailed
 		return ctrl.Result{}, r.writeStatus(ctx, &job, base)
 	}
@@ -273,11 +271,11 @@ func (r *RLJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		sv, svErr := kubeutil.ResolveSharedVolume(ctx, r.Client, job.Spec.SharedVolumeName, job.Spec.Workspace)
 		if svErr != nil {
 			if strings.Contains(svErr.Error(), "not allowed") {
-				r.setCondition(&job, condWeights, metav1.ConditionFalse, "SharedVolumeDenied", svErr.Error())
+				r.setCondition(&job, condTrainer, metav1.ConditionFalse, "SharedVolumeDenied", svErr.Error())
 				job.Status.Phase = wellknown.PhaseFailed
 				return ctrl.Result{}, r.writeStatus(ctx, &job, base)
 			}
-			return r.reportError(ctx, &job, base, condWeights, svErr)
+			return r.reportError(ctx, &job, base, condTrainer, svErr)
 		}
 		sharedVolumes = map[string]*storagev1alpha1.SharedVolume{job.Spec.SharedVolumeName: sv}
 	}
@@ -520,10 +518,6 @@ func (r *RLJobReconciler) ensureEnvironment(ctx context.Context, job *rlv1alpha1
 		return false, "could not read the sandbox claim: " + err.Error()
 	}
 
-	job.Status.Metrics = kubeutil.MergeMaps(job.Status.Metrics, map[string]string{
-		"sandboxClaim": cur.Name,
-		"sandboxPhase": cur.Status.Phase,
-	})
 	if cur.Status.Phase == "Bound" || cur.Status.Phase == "Running" {
 		return true, "sandbox claim is bound"
 	}
@@ -564,43 +558,7 @@ func (r *RLJobReconciler) project(ctx context.Context, job *rlv1alpha1.RLJob, ns
 	if job.Spec.Environment != nil && job.Spec.Environment.SandboxPool != "" {
 		r.setCondition(job, condEnv, boolCond(envReady), "Observed", envReason)
 	}
-
-	// Weight sync is observed only when a SharedVolume actually bridges rollout
-	// and trainer pods.
-	if job.Status.TrainerReady && job.Spec.SharedVolumeName != "" {
-		if synced := r.syncedAt(ctx, job, ns); !synced.IsZero() {
-			t := metav1.NewTime(synced)
-			job.Status.LastWeightSyncTime = &t
-			job.Status.LatestCheckpoint = rlpack.CheckpointDir()
-			r.setCondition(job, condWeights, metav1.ConditionTrue, "Observed", "rollout weights match the latest checkpoint")
-		} else {
-			r.setCondition(job, condWeights, metav1.ConditionFalse, "AwaitingFirstCheckpoint", "the trainer has not published a checkpoint yet")
-		}
-	}
 	return nil
-}
-
-// syncedAt reads the trainer's published sync marker.
-//
-// It is the only cross-pod signal available without inventing an API: the
-// marker lives on the shared volume both the trainer and the rollout pool see.
-func (r *RLJobReconciler) syncedAt(ctx context.Context, job *rlv1alpha1.RLJob, ns string) time.Time {
-	pods, err := r.rolePods(ctx, job, ns, rlpack.RoleTrainer)
-	if err != nil {
-		return time.Time{}
-	}
-	for i := range pods {
-		if !kubeutil.PodReady(&pods[i]) {
-			continue
-		}
-		// A live trainer pod that is ready is our best available signal: the
-		// reconciler cannot mount the volume, and a false "not synced" after a
-		// restart would be worse than reporting the readiness it can see.
-		if pods[i].Status.StartTime != nil {
-			return pods[i].Status.StartTime.Time
-		}
-	}
-	return time.Time{}
 }
 
 // rolePods lists one role's pods.
@@ -724,13 +682,7 @@ func (r *RLJobReconciler) handleRoleFailure(ctx context.Context, job, base *rlv1
 		}
 	}
 	preemptedOnly := preempted && !nonPreemptedFailure
-	failureRetries := 0
-	if job.Status.Metrics != nil && job.Status.Metrics["failureRetries"] != "" {
-		if n, convErr := strconv.Atoi(job.Status.Metrics["failureRetries"]); convErr == nil {
-			failureRetries = n
-		}
-	}
-	if !preemptedOnly && (!nonPreemptedFailure || int32(failureRetries) >= job.Spec.MaxRetries) {
+	if !preemptedOnly && (!nonPreemptedFailure || job.Status.Attempt >= job.Spec.MaxRetries) {
 		return false, nil
 	}
 	if preemptedOnly {
@@ -753,11 +705,8 @@ func (r *RLJobReconciler) handleRoleFailure(ctx context.Context, job, base *rlv1
 		reason = wellknown.DiagQuotaPreempted
 		msg = fmt.Sprintf("role pod preempted; restarting without consuming failure budget (preemptions=%d)", job.Status.PreemptionCount)
 	} else {
-		failureRetries++
-		job.Status.Metrics = kubeutil.MergeMaps(job.Status.Metrics, map[string]string{
-			"failureRetries": strconv.Itoa(failureRetries),
-		})
-		msg = fmt.Sprintf("role failed; retrying attempt %d/%d", failureRetries, job.Spec.MaxRetries)
+		job.Status.Attempt++
+		msg = fmt.Sprintf("role failed; retrying attempt %d/%d", job.Status.Attempt, job.Spec.MaxRetries)
 	}
 	r.setCondition(job, condTrainer, metav1.ConditionFalse, reason, msg)
 	return true, r.writeStatus(ctx, job, base)

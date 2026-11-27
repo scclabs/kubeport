@@ -277,6 +277,9 @@ func (r *ClaimReconciler) bind(ctx context.Context, sc *sandboxv1alpha1.SandboxC
 	}
 
 	activeCount := 0
+	// Claims overriding command or env cannot reuse an already-running warm pod
+	// because Pod commands and container env are immutable once created.
+	customRuntime := len(sc.Spec.Command) > 0 || len(sc.Spec.Env) > 0
 	// Claim a warm sandbox with an optimistic-locked compare-and-set on status.claimRef.
 	for i := range list {
 		sbx := &list[i]
@@ -284,7 +287,7 @@ func (r *ClaimReconciler) bind(ctx context.Context, sc *sandboxv1alpha1.SandboxC
 			continue
 		}
 		activeCount++
-		if sbx.Status.Phase == wellknown.PhaseFailed {
+		if customRuntime || sbx.Status.Phase == wellknown.PhaseFailed {
 			continue
 		}
 		// An annotation is enough to disqualify a candidate: a sandbox another
@@ -364,6 +367,7 @@ func (r *ClaimReconciler) tryClaim(ctx context.Context, sc *sandboxv1alpha1.Sand
 func (r *ClaimReconciler) spawn(ctx context.Context, sc *sandboxv1alpha1.SandboxClaim, pool *sandboxv1alpha1.SandboxPool, ns string, list []sandboxv1alpha1.Sandbox, now time.Time) (bool, error) {
 	var sbx *sandboxv1alpha1.Sandbox
 	const maxSeqAttempts = 3
+	created := false
 	for attempt := 0; attempt < maxSeqAttempts; attempt++ {
 		sbx = &sandboxv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{
 			Name:      sandboxpack.SandboxName(pool.Name, nextSequence(pool, list)),
@@ -391,7 +395,11 @@ func (r *ClaimReconciler) spawn(ctx context.Context, sc *sandboxv1alpha1.Sandbox
 			}
 			return false, fmt.Errorf("create sandbox %s/%s: %w", ns, sbx.Name, err)
 		}
+		created = true
 		break
+	}
+	if !created {
+		return false, fmt.Errorf("exhausted %d sequence attempts spawning sandbox for claim %s/%s", maxSeqAttempts, ns, sc.Name)
 	}
 
 	// Status is a subresource, so anything staged on the object before Create

@@ -35,7 +35,7 @@ spec:
   # fit would fail that phase as "exceeded quota", which reads like an operator
   # bug and is a fixture one.
   quota:
-    maxConcurrentJobs: 8
+    maxPods: 8
 ---
 apiVersion: workspace.scclabs.dev/v1alpha1
 kind: InstanceType

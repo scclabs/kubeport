@@ -41,15 +41,15 @@ KubePort 将传统平台中重叠的 `Tenant` 与 `Workspace` 合并为**单一�
 
 ```text
 Platform Admin (集群管理员：管理 Node / ResourcePool / InstanceType / Workspace 及总配额)
-  └── Workspace (Cluster-Scoped: 命名空间、RBAC 成员、资源池/存储池白名单、物理配额、冻结、externalLabels)
-        ├── Namespace {ws} + {ws}-build (携带 workspace.scclabs.dev/name 与可选 workspace.scclabs.dev/cohort 标签)
-        └── Queue ──► Kueue ClusterQueue (当 spec.cohort 非空时加入 kp-cohort-{cohort}，实现跨空间空闲借用)
+  └── Workspace (Cluster-Scoped: 命名空间、RBAC 成员、资源池/存储池白名单、物理配额、Cohort、托管队列、冻结)
+        ├── Namespace {ws} + {ws}-build (携带 workspace.scclabs.dev/name 与解析后的 workspace.scclabs.dev/cohort 标签)
+        └── Queue ──► Kueue ClusterQueue (通过 status.effectiveCohort 加入 kp-cohort-{cohort}，实现跨空间空闲借用)
 ```
 
 核心治理能力：
-- **物理隔离与商业控制面解耦**：`kubeport` 集群侧的 `Workspace` 聚焦**纯物理与调度边界**（独立命名空间、资源池准入白名单、`ResourceQuota`、Kueue `Cohort`、基线入站网络隔离及聚合 `SSHKey` 密钥注入）；统一用户角色（`platform_admin`/`user`）、工作空间权限控制与商业钱包已全部收敛至独立控制面 [`kubeport-cloud/`](../../kubeport-cloud/README.md)；
-- **可选 Kueue `Cohort` 错峰借用（`spec.cohort`）**：多个同组织或同部门的 `Workspace` 只需配置相同的 `spec.cohort`（如 `"acme-org"`），`QueueReconciler` 便自动将各自投影出的 Kueue `ClusterQueue` 加入 `kp-cohort-{cohort}`，实现跨工作空间空闲 GPU 借用而无需引入额外的父级 CRD；
-- **上层元数据透传（`spec.externalLabels`）与保盘冻结（`spec.suspend`）**：支持通过 `spec.externalLabels` 挂载上层业务系统的客户/部门/订单标识（由计量和列表接口原样透传）；调用 `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）置 `spec.suspend: true` 时，`ResourceQuota` 自动强制 `pods=0`、`Phase=Suspended` 同时保留全部存储 PVC 数据，解冻后无损恢复。
+- **物理隔离与商业控制面解耦**：`kubeport` 集群侧的 `Workspace` 聚焦**纯物理与调度边界**（独立命名空间、资源池/存储池准入白名单、`ResourceQuota`、Kueue `Cohort`、托管 `Queue`、基线入站网络隔离及聚合 `SSHKey` 密钥注入）；统一用户角色（`platform_admin`/`user`）、工作空间权限控制与商业钱包已全部收敛至独立控制面 [`kubeport-cloud/`](../../kubeport-cloud/README.md)；
+- **Kueue `Cohort` 错峰借用与托管队列（`spec.cohort` / `spec.managedQueues`）**：创建工作空间时 `kp-apiserver` 在集群存在 `root-gpu-pool` 时默认填充 `spec.cohort: root-gpu-pool` 并启用 `spec.managedQueues: true`，控制器解析 `status.effectiveCohort` 并同步 `status.managedQueues` 与 `ManagedQueuesReady` 条件；多个 `Workspace` 只需归属同一 cohort 即可跨工作空间共享空闲 GPU 容量；
+- **保盘冻结（`spec.suspend`）与配额准入守卫**：调用 `POST /v1/workspaces/{ws}:suspend`（别名 `:freeze`）置 `spec.suspend: true` 时，`ResourceQuota` 自动强制 `pods=0`、`Phase=Suspended` 同时保留全部存储 PVC 数据，解冻后无损恢复；通过 `PATCH /v1/workspaces/{ws}` 调整 `computeQuotas` 时，`kp-apiserver` 在写入前执行 N+1 `ComputeCohort` 可用容量校验。
 
 ## 2. 源码包结构与纯函数分层
 
@@ -96,7 +96,7 @@ modules/workspace/
 ### 3.2 `Workspace` 物理配额、网络策略与公钥聚合（`spec.network` / `spec.quota`）
 
 - **空间物理配额与硬边界**：**严禁外部主体直接创建原生 `Pod`、`PV`、`ResourceQuota`、`NetworkPolicy` 或 `CiliumNetworkPolicy`**；多租户授权与空间归属校验由 `kubeport-cloud` 在代理层执行。
-- **硬配额控制（`spec.quota`）**：除基础 `maxGPUs`、`maxCPUs`、`maxMemoryGiB`、`maxStorageGiB`、`maxConcurrentJobs`、`monthlyGPUHours` 外，还包含 **`maxDedicatedGateways`**（控制该空间可创建的 billable `Dedicated` `SSHGateway`/`HTTPGateway` 数量上限，由 `modules/gateway` 在集群侧强制校验）。Kubernetes `ResourceQuota` 物化 `pods` 与 `requests.storage`（挂起空间时 `pods` 强制置 `"0"`，存储容量不变）。
+- **硬配额控制（`spec.quota`）**：包含 `maxPods`、`maxStorageGiB` 以及 **`maxDedicatedGateways`**（控制该空间可创建的 billable `Dedicated` `SSHGateway`/`HTTPGateway` 数量上限，负数如 `-1` 表示禁止创建，由 `modules/gateway` 在集群侧强制校验）。Kubernetes `ResourceQuota` 物化 `pods` 与 `requests.storage`（挂起空间时 `pods` 强制置 `"0"`，存储容量不变）；逻辑 GPU 保障与借出/借入上限由 `spec.computeQuotas[]` 声明并经 `kp-apiserver` N+1 准入守卫校验。
 - **工作空间网络配置（`spec.network: WorkspaceNetworkSpec`）**：
   - `egressMode`（`AllowAll` 默认 \| `Allowlist` \| `Blocklist` \| `DenyAll`）：定义本空间出站访问基线；
   - `isolateCrossWorkspace`（默认 `true`）：是否阻断跨工作空间 Pod 东西向互访（入站与出站双向封堵）；

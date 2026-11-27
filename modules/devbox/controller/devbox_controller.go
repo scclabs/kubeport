@@ -193,6 +193,10 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return r.reconcileWorkspaceSuspended(ctx, &db, base)
 	}
+	if sc := strings.TrimSpace(db.Spec.StorageClassName); sc != "" && wsPtr != nil && len(wsPtr.Spec.StoragePools) > 0 && !slices.Contains(wsPtr.Spec.StoragePools, sc) {
+		return r.failSpec(ctx, &db, base, condDisk, "StoragePoolDenied",
+			fmt.Sprintf("storage class %q is not in workspace %q storagePools", sc, wsPtr.Name))
+	}
 	if db.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagWorkspaceSuspended {
 		if kubeutil.RemoveAnnotation(&db, wellknown.AnnotationDiagnosisCode) {
 			if pErr := r.Patch(ctx, &db, client.MergeFrom(base)); pErr != nil {

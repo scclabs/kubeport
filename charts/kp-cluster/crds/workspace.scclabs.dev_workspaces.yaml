@@ -22,7 +22,7 @@ spec:
     - jsonPath: .spec.displayName
       name: Display
       type: string
-    - jsonPath: .spec.cohort
+    - jsonPath: .status.effectiveCohort
       name: Cohort
       type: string
     - jsonPath: .status.phase
@@ -62,9 +62,9 @@ spec:
             properties:
               cohort:
                 description: |-
-                  Cohort optionally groups multiple Workspaces into one Kueue Cohort so
-                  peer queues can borrow idle GPUs within the same organization or group
-                  without leaking across unrelated Workspaces.
+                  Cohort names the ComputeCohort / Kueue cohort this workspace belongs to
+                  (defaults at runtime and API create time to "root-gpu-pool" when present)
+                  so peer queues can share elastic GPUs cleanly.
                 type: string
               computeQuotas:
                 description: |-
@@ -110,21 +110,11 @@ spec:
                 description: DisplayName is the human readable workspace name shown
                   in the console.
                 type: string
-              externalLabels:
-                additionalProperties:
-                  type: string
-                description: |-
-                  ExternalLabels carries opaque upstream CRM / billing / org metadata
-                  echoed verbatim in API and metering responses.
-                type: object
-              imageRegistry:
-                description: ImageRegistry selects the workspace Harbor project used
-                  for private images.
-                type: string
               managedQueues:
                 description: |-
                   ManagedQueues automatically materializes and reconciles the workspace's
-                  managed "ondemand" and "spot" Queues against its ComputeQuotas and SpotQuota.
+                  managed "ondemand" and "spot" Queues against its ComputeQuotas and SpotQuota
+                  (defaults to true when ComputeCohorts, ComputeQuotas, or SpotQuota are active).
                 type: boolean
               network:
                 description: |-
@@ -194,39 +184,30 @@ spec:
                 description: Quota is the workspace-level hard ceiling enforced on
                   top of every queue.
                 properties:
-                  maxConcurrentJobs:
-                    description: MaxConcurrentJobs caps simultaneously running workloads.
-                    format: int32
-                    minimum: 0
-                    type: integer
                   maxDedicatedGateways:
                     description: MaxDedicatedGateways caps dedicated HTTP and SSH
                       gateways billed to this workspace (0 means unlimited, -1 disables).
                     format: int32
                     minimum: -1
                     type: integer
-                  maxGPUHoursPerMonth:
-                    description: MaxGPUHoursPerMonth is the monthly GPU-hour ceiling
-                      (0 means unlimited).
-                    format: int32
-                    minimum: 0
-                    type: integer
-                  maxSandboxConcurrency:
-                    description: MaxSandboxConcurrency caps simultaneously claimed
-                      sandboxes.
+                  maxPods:
+                    description: MaxPods caps simultaneously running pods in the workspace
+                      namespace (0 means unlimited).
                     format: int32
                     minimum: 0
                     type: integer
                   maxStorageGiB:
                     description: MaxStorageGiB caps persistent and shared storage
-                      combined.
+                      combined (0 means unlimited).
                     format: int32
                     minimum: 0
                     type: integer
                 type: object
               resourcePools:
-                description: ResourcePools lists the resource pools this workspace
-                  may draw from.
+                description: |-
+                  ResourcePools is the shared physical pool allowlist evaluated when a workload
+                  explicitly specifies spec.resourcePool or targets SharedDevBox pools (empty =
+                  all shared pools). Managed "ondemand"/"spot" queues draw directly from Cohort.
                 items:
                   type: string
                 type: array
@@ -256,8 +237,9 @@ spec:
                     type: boolean
                 type: object
               storagePools:
-                description: StoragePools declares which shared storage classes the
-                  workspace may mount.
+                description: |-
+                  StoragePools declares which Kubernetes StorageClassNames the workspace may
+                  use across CloudDisk, SharedVolume, and DevBox.spec.storageClassName (empty = all).
                 items:
                   type: string
                 type: array
@@ -281,8 +263,8 @@ spec:
                   hardware family key (e.g. "h800-rdma", "h100").
                 type: object
               conditions:
-                description: Conditions describe readiness of the namespace, quota
-                  and RBAC objects.
+                description: Conditions describe readiness of the namespace, authorized_keys,
+                  quota, network isolation, and managed queues.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -341,6 +323,45 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              effectiveCohort:
+                description: EffectiveCohort is the resolved ComputeCohort backing
+                  this workspace.
+                type: string
+              managedQueues:
+                description: ManagedQueues reports the state and admission counters
+                  of managed queues ("ondemand", "spot").
+                items:
+                  description: WorkspaceQueueStatus summarizes one managed Queue materialized
+                    for a Workspace.
+                  properties:
+                    admittedGPU:
+                      description: AdmittedGPU is the total GPU count reserved by
+                        admitted workloads.
+                      format: int32
+                      type: integer
+                    name:
+                      description: Name is the managed Queue name ("ondemand" or "spot").
+                      type: string
+                    pendingJobs:
+                      description: PendingJobs counts waiting workloads on this queue.
+                      format: int32
+                      type: integer
+                    queueClass:
+                      description: QueueClass distinguishes "OnDemand" from "Spot".
+                      type: string
+                    runningJobs:
+                      description: RunningJobs counts currently admitted workloads
+                        on this queue.
+                      format: int32
+                      type: integer
+                    state:
+                      description: State is Open | Closed | Suspended as projected
+                        by QueueReconciler.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
               namespace:
                 description: Namespace is the materialized tenant namespace.
                 type: string
@@ -351,10 +372,6 @@ spec:
               phase:
                 description: Phase is Pending | Running | Suspended | Failed.
                 type: string
-              usedGPUHoursThisMonth:
-                description: UsedGPUHoursThisMonth is the current billing-period consumption.
-                format: int32
-                type: integer
             type: object
         type: object
     served: true

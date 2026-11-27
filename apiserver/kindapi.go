@@ -168,8 +168,28 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 	case r.Method == http.MethodPost && action != "":
 		s.actKind(w, r, kind, target, name, action)
 	case r.Method == http.MethodPost:
-		s.createKind(w, r, c, kind, res, ns)
+		s.createKind(w, r, c, kind, sc, res, ns)
+	case r.Method == http.MethodPatch && name != "" && action == "":
+		s.patchKind(w, r, c, kind, sc, target, name, ws, ns)
+	case r.Method == http.MethodPatch:
+		writeErr(w, api.BadRequest("PATCH requires a resource name and no :action suffix", "PATCH /v1/{collection}/{name}"))
+	case r.Method == http.MethodDelete && name == "":
+		writeErr(w, api.MethodNotAllowed(r.Method))
 	case r.Method == http.MethodDelete:
+		if kind.Kind == "Workspace" {
+			_, getErr := target.Get(r.Context(), name, metav1.GetOptions{})
+			if apierrors.IsNotFound(getErr) {
+				writeJSON(w, http.StatusOK, map[string]any{"deleted": false, "name": name, "reason": "NotFound"})
+				return
+			}
+			force := strings.EqualFold(r.URL.Query().Get("force"), "true") || r.URL.Query().Get("force") == "1"
+			if !force {
+				if delErr := checkWorkspaceDeletable(r.Context(), sc.dyn, name, s.cliBinary()); delErr != nil {
+					writeErr(w, delErr)
+					return
+				}
+			}
+		}
 		err := target.Delete(r.Context(), name, metav1.DeleteOptions{})
 		if apierrors.IsNotFound(err) {
 			writeJSON(w, http.StatusOK, map[string]any{"deleted": false, "name": name, "reason": "NotFound"})
@@ -240,7 +260,7 @@ func workspaceAllowedForSharedVolume(u *unstructured.Unstructured, ws string) bo
 	return ws != "" && slices.Contains(allowed, ws)
 }
 
-func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, res dynamic.NamespaceableResourceInterface, ns string) {
+func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kind *kinds.Kind, sc *scoped, res dynamic.NamespaceableResourceInterface, ns string) {
 	body, err := readBody(w, r)
 	if err != nil {
 		writeErr(w, err)
@@ -273,6 +293,13 @@ func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kin
 		writeErr(w, err)
 		return
 	}
+	if kind.Kind == "Workspace" {
+		applyWorkspaceCreateDefaults(r.Context(), sc.dyn, obj)
+		if err := validateWorkspaceComputeQuotas(r.Context(), sc.dyn, obj, nil); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 	if createdBy := callerActor(c.principal); createdBy != "" {
 		ann := obj.GetAnnotations()
 		if ann == nil {
@@ -296,6 +323,181 @@ func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kin
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) patchKind(w http.ResponseWriter, r *http.Request, _ *call, kind *kinds.Kind, sc *scoped, target dynamic.ResourceInterface, name, ws, ns string) {
+	raw, err := readBody(w, r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	jsonRaw := raw
+	if !json.Valid(raw) {
+		converted, err := yaml.YAMLToJSON(raw)
+		if err != nil {
+			writeErr(w, api.BadRequest("patch body is neither JSON nor YAML: "+err.Error(), ""))
+			return
+		}
+		jsonRaw = converted
+	}
+	var patchDoc map[string]any
+	if err := json.Unmarshal(jsonRaw, &patchDoc); err != nil {
+		writeErr(w, api.BadRequest("decode patch body: "+err.Error(), ""))
+		return
+	}
+	if len(patchDoc) == 0 {
+		writeErr(w, api.BadRequest("patch body cannot be empty", `provide at least one field, e.g. {"spec":{"displayName":"New Name"}}`))
+		return
+	}
+
+	if extLabels := extractExternalLabelsField(patchDoc["externalLabels"]); len(extLabels) > 0 {
+		if err := validateExternalLabels(extLabels); err != nil {
+			writeErr(w, err)
+			return
+		}
+		meta, _ := patchDoc["metadata"].(map[string]any)
+		if meta == nil {
+			meta = map[string]any{}
+			patchDoc["metadata"] = meta
+		}
+		existingAnn := map[string]string{}
+		if rawAnn, ok := meta["annotations"].(map[string]any); ok {
+			for k, v := range rawAnn {
+				if sv, ok := v.(string); ok {
+					existingAnn[k] = sv
+				}
+			}
+		}
+		annMap := map[string]any{}
+		if rawAnn, ok := meta["annotations"].(map[string]any); ok {
+			for k, v := range rawAnn {
+				annMap[k] = v
+			}
+		}
+		for k, v := range wellknown.ApplyExternalLabels(existingAnn, extLabels) {
+			annMap[k] = v
+		}
+		meta["annotations"] = annMap
+	}
+	delete(patchDoc, "externalLabels")
+	delete(patchDoc, "status")
+	delete(patchDoc, "apiVersion")
+	delete(patchDoc, "kind")
+
+	if meta, ok := patchDoc["metadata"].(map[string]any); ok {
+		if metaName, ok := meta["name"].(string); ok && metaName != "" && metaName != name {
+			writeErr(w, api.BadRequest(
+				fmt.Sprintf("metadata.name %q does not match path name %q", metaName, name),
+				"omit metadata.name or match "+name,
+			))
+			return
+		}
+		if kind.Namespaced && ns != "" {
+			if metaNS, ok := meta["namespace"].(string); ok && metaNS != "" && metaNS != ns {
+				writeErr(w, api.BadRequest(
+					fmt.Sprintf("metadata.namespace %q does not match workspace namespace %q", metaNS, ns),
+					"omit metadata.namespace or match "+ns,
+				))
+				return
+			}
+		}
+		delete(meta, "managedFields")
+		delete(meta, "uid")
+		delete(meta, "creationTimestamp")
+		delete(meta, "generation")
+		delete(meta, "selfLink")
+		delete(meta, "finalizers")
+		delete(meta, "ownerReferences")
+		delete(meta, "resourceVersion")
+		if len(meta) == 0 {
+			delete(patchDoc, "metadata")
+		}
+	}
+
+	if spec, _ := patchDoc["spec"].(map[string]any); spec != nil {
+		if kind.Namespaced && ws != "" {
+			if rawWS, ok := spec["workspace"].(string); ok && strings.TrimSpace(rawWS) != "" && strings.TrimSpace(rawWS) != ws {
+				writeErr(w, api.BadRequest(
+					fmt.Sprintf("spec.workspace %q does not match target workspace %q", rawWS, ws),
+					"omit spec.workspace or set it to "+ws,
+				))
+				return
+			}
+		}
+		if kind.Kind == "DevBox" {
+			if enableBuild, _ := spec["enableContainerBuild"].(bool); enableBuild {
+				writeErr(w, api.BadRequest(
+					"spec.enableContainerBuild is not supported; use image commit to snapshot the DevBox root disk",
+					"remove spec.enableContainerBuild and use `kpctl image commit <devbox> --target <image>` instead",
+				))
+				return
+			}
+			if q, _ := spec["queue"].(string); strings.TrimSpace(q) != "" {
+				if err := kubeutil.ValidateQueueAdmission(wellknown.WorkloadDevBox, strings.TrimSpace(q), false); err != nil {
+					writeErr(w, api.BadRequest(err.Error(), fmt.Sprintf("use queue %q for DevBox workloads", wellknown.QueueOnDemand)))
+					return
+				}
+			}
+		}
+	}
+
+	if len(patchDoc) == 0 {
+		writeErr(w, api.BadRequest("patch body contains no mutable fields", "provide at least one field under spec or metadata.labels/annotations"))
+		return
+	}
+
+	if kind.Kind == "Workspace" {
+		existingObj, getErr := target.Get(r.Context(), name, metav1.GetOptions{})
+		if getErr != nil {
+			if apierrors.IsNotFound(getErr) {
+				writeErr(w, api.NotFound(fmt.Sprintf("%s %q does not exist", kind.Kind, name), "run `"+s.cliBinary()+" "+kind.Name+" list` to see what exists"))
+				return
+			}
+			writeErr(w, FromAPI(getErr))
+			return
+		}
+		mergedObj := existingObj.DeepCopy()
+		mergedObj.Object = mergePatchMap(mergedObj.Object, patchDoc)
+		if err := validateWorkspaceComputeQuotas(r.Context(), sc.dyn, mergedObj, existingObj); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+
+	patchBytes, err := json.Marshal(patchDoc)
+	if err != nil {
+		writeErr(w, api.BadRequest("encode patch: "+err.Error(), ""))
+		return
+	}
+	patched, err := target.Patch(r.Context(), name, types.MergePatchType, patchBytes, metav1.PatchOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			writeErr(w, api.NotFound(fmt.Sprintf("%s %q does not exist", kind.Kind, name), "run `"+s.cliBinary()+" "+kind.Name+" list` to see what exists"))
+			return
+		}
+		writeErr(w, FromAPI(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, patched)
+}
+
+func mergePatchMap(dst, patch map[string]any) map[string]any {
+	if dst == nil {
+		dst = map[string]any{}
+	}
+	for k, v := range patch {
+		if v == nil {
+			delete(dst, k)
+			continue
+		}
+		if subPatch, ok := v.(map[string]any); ok {
+			subDst, _ := dst[k].(map[string]any)
+			dst[k] = mergePatchMap(subDst, subPatch)
+			continue
+		}
+		dst[k] = v
+	}
+	return dst
 }
 
 // actKind applies a verb to one object.

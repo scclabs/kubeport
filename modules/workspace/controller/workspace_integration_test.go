@@ -104,7 +104,7 @@ func TestWorkspaceMaterializesTenant(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
 		Spec: workspacev1alpha1.WorkspaceSpec{
 			DisplayName: "ACME",
-			Quota:       workspacev1alpha1.WorkspaceQuota{MaxConcurrentJobs: 4},
+			Quota:       workspacev1alpha1.WorkspaceQuota{MaxPods: 4},
 		},
 	}
 	if err := env.Client.Create(ctx, ws); err != nil {
@@ -473,6 +473,23 @@ func TestComputeCohortAndManagedQueuesIntegration(t *testing.T) {
 		}
 		if err := env.Client.Get(ctx, types.NamespacedName{Namespace: "cohort-ws", Name: wellknown.QueueSpot}, &qSpot); err != nil {
 			return err
+		}
+		var gotWS workspacev1alpha1.Workspace
+		if err := env.Client.Get(ctx, types.NamespacedName{Name: "cohort-ws"}, &gotWS); err != nil {
+			return err
+		}
+		if gotWS.Status.EffectiveCohort != wellknown.DefaultComputeCohort {
+			return &statusError{msg: fmt.Sprintf("workspace EffectiveCohort = %q", gotWS.Status.EffectiveCohort)}
+		}
+		if len(gotWS.Status.ManagedQueues) != 2 || gotWS.Status.ManagedQueues[0].State == "" {
+			return &statusError{msg: fmt.Sprintf("workspace ManagedQueues status not populated: %+v", gotWS.Status.ManagedQueues)}
+		}
+		var nsObj corev1.Namespace
+		if err := env.Client.Get(ctx, types.NamespacedName{Name: "cohort-ws"}, &nsObj); err != nil {
+			return err
+		}
+		if nsObj.Labels[wellknown.LabelCohort] != wellknown.DefaultComputeCohort {
+			return &statusError{msg: fmt.Sprintf("workspace namespace missing cohort label: %v", nsObj.Labels)}
 		}
 		return nil
 	})

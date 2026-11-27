@@ -199,3 +199,78 @@ func TestComputeCohortCapacityTidalAndManagedQueues(t *testing.T) {
 		t.Fatalf("spot waterfall order = %s", gotOrder)
 	}
 }
+
+func makeRTX5090RDMANode(name string) corev1.Node {
+	return corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name,
+			Labels: map[string]string{
+				"node-role.kubernetes.io/gpu": "true",
+				"nvidia.com/gpu.product":      "NVIDIA-GeForce-RTX-5090",
+			},
+		},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceName("nvidia.com/gpu"): *resource.NewQuantity(8, resource.DecimalSI),
+				corev1.ResourceName("rdma/hca"):       *resource.NewQuantity(100, resource.DecimalSI),
+			},
+		},
+	}
+}
+
+func TestOverlappingSharedDevBoxAndManualGPUPools(t *testing.T) {
+	cohort := &workspacev1alpha1.ComputeCohort{
+		ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultComputeCohort},
+		Spec: workspacev1alpha1.ComputeCohortSpec{
+			HotSpareDefaults: &workspacev1alpha1.ComputeCohortHotSpareSpec{DefaultNodes: 1},
+		},
+	}
+	pools := []workspacev1alpha1.ResourcePool{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "cpu-shared"},
+			Spec: workspacev1alpha1.ResourcePoolSpec{
+				Mode:         workspacev1alpha1.ResourcePoolModeSharedDevBox,
+				BillingMode:  wellknown.BillingElastic,
+				NodeSelector: map[string]string{"node-role.kubernetes.io/gpu": "true"},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "rtx5090-gpu"},
+			Spec: workspacev1alpha1.ResourcePoolSpec{
+				Mode:         workspacev1alpha1.ResourcePoolModeDedicated,
+				BillingMode:  wellknown.BillingElastic,
+				NodeSelector: map[string]string{"nvidia.com/gpu.product": "NVIDIA-GeForce-RTX-5090"},
+			},
+		},
+	}
+	nodes := []corev1.Node{
+		makeRTX5090RDMANode("gn-103"),
+		makeRTX5090RDMANode("gn-105"),
+		makeRTX5090RDMANode("gn-106"),
+	}
+
+	res := ComputeCohortCapacity(cohort, nodes, pools, nil)
+	if res.Phase != "Ready" || !res.InvariantHeld {
+		t.Fatalf("unexpected cohort result: %+v", res)
+	}
+	if len(res.Flavors) != 1 || res.Flavors[0].Flavor != "5090-rdma-ondemand" {
+		t.Fatalf("expected single 5090-rdma-ondemand flavor, got %+v", res.Flavors)
+	}
+	fl := res.Flavors[0]
+	if fl.HealthyNodes != 3 || fl.SchedulableGPUs != 24 || fl.HotSpareGPUs != 8 || fl.EffectiveCohortGPUs != 16 {
+		t.Fatalf("unexpected 5090-rdma-ondemand capacity: %+v", fl)
+	}
+
+	cohort.Status.Flavors = res.Flavors
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "demo"}}
+	qs := BuildManagedQueues(ws, []workspacev1alpha1.ComputeCohort{*cohort}, pools)
+	if len(qs) != 2 {
+		t.Fatalf("expected 2 managed queues, got %d", len(qs))
+	}
+	for _, q := range qs {
+		if len(q.Spec.Flavors) != 1 || q.Spec.Flavors[0].Name != "5090-rdma-ondemand" {
+			t.Fatalf("queue %s expected only 5090-rdma-ondemand flavor, got %+v", q.Name, q.Spec.Flavors)
+		}
+	}
+}

@@ -483,7 +483,9 @@ function WorkspaceIndex({
                       const phase = phaseOf(w) || "Active";
                       const dispRaw = String(getPath(w, "spec.displayName") ?? "");
                       const disp = dispRaw && dispRaw !== m.name ? dispRaw : "";
-                      const cohortName = String(getPath(w, "spec.cohort") ?? "");
+                      const cohortName = String(
+                        getPath(w, "status.effectiveCohort") || getPath(w, "spec.cohort") || "",
+                      );
                       const pools = getPath(w, "spec.resourcePools");
                       const members = getPath(w, "spec.members");
                       const memberCount = Array.isArray(members) ? members.length : 0;
@@ -610,20 +612,30 @@ interface WorkspaceNetworkSpec {
   gatewayAccessMode?: "Shared" | "Dedicated";
 }
 
+interface WorkspaceQueueStatus {
+  name: string;
+  provisioning?: string;
+  phase?: string;
+}
+
+interface WorkspaceStatus {
+  phase?: string;
+  effectiveCohort?: string;
+  managedQueues?: WorkspaceQueueStatus[];
+}
+
 interface WorkspaceSpec {
   displayName?: string;
   cohort?: string;
+  managedQueues?: boolean;
   members?: WorkspaceMember[];
   resourcePools?: string[];
   storagePools?: string[];
-  imageRegistry?: string;
   suspend?: boolean;
   network?: WorkspaceNetworkSpec;
   quota?: {
-    maxGPUHoursPerMonth?: number;
     maxStorageGiB?: number;
-    maxConcurrentJobs?: number;
-    maxSandboxConcurrency?: number;
+    maxPods?: number;
     maxDedicatedGateways?: number;
   };
 }
@@ -632,6 +644,7 @@ interface WorkspaceDoc {
   cluster: string;
   manifest: Record<string, unknown>;
   spec: WorkspaceSpec;
+  status: WorkspaceStatus;
 }
 
 const MANUAL_USER_SENTINEL = "__manual__";
@@ -702,6 +715,7 @@ function WorkspaceDetail({
       cluster: activeEntry.cluster,
       manifest: activeEntry.object,
       spec: (activeEntry.object.spec ?? {}) as WorkspaceSpec,
+      status: (activeEntry.object.status ?? {}) as WorkspaceStatus,
     };
   }, [activeEntry]);
   const doc = {
@@ -747,11 +761,8 @@ function WorkspaceDetail({
   const [displayName, setDisplayName] = useState("");
   const [resourcePools, setResourcePools] = useState("");
   const [storagePools, setStoragePools] = useState("");
-  const [imageRegistry, setImageRegistry] = useState("");
-  const [maxGPUHours, setMaxGPUHours] = useState("");
   const [maxStorage, setMaxStorage] = useState("");
-  const [maxJobs, setMaxJobs] = useState("");
-  const [maxSandboxes, setMaxSandboxes] = useState("");
+  const [maxPods, setMaxPods] = useState("");
   const [maxDedicatedGateways, setMaxDedicatedGateways] = useState("");
   const [egressMode, setEgressMode] = useState<"AllowAll" | "Allowlist" | "Blocklist" | "DenyAll">("AllowAll");
   const [egressAllowCIDRs, setEgressAllowCIDRs] = useState("");
@@ -768,11 +779,8 @@ function WorkspaceDetail({
     setDisplayName(s.displayName ?? "");
     setResourcePools((s.resourcePools ?? []).join(", "));
     setStoragePools((s.storagePools ?? []).join(", "));
-    setImageRegistry(s.imageRegistry ?? "");
-    setMaxGPUHours(s.quota?.maxGPUHoursPerMonth ? String(s.quota.maxGPUHoursPerMonth) : "");
     setMaxStorage(s.quota?.maxStorageGiB ? String(s.quota.maxStorageGiB) : "");
-    setMaxJobs(s.quota?.maxConcurrentJobs ? String(s.quota.maxConcurrentJobs) : "");
-    setMaxSandboxes(s.quota?.maxSandboxConcurrency ? String(s.quota.maxSandboxConcurrency) : "");
+    setMaxPods(s.quota?.maxPods ? String(s.quota.maxPods) : "");
     setMaxDedicatedGateways(s.quota?.maxDedicatedGateways ? String(s.quota.maxDedicatedGateways) : "");
     setEgressMode(s.network?.egressMode ?? "AllowAll");
     setEgressAllowCIDRs((s.network?.egressAllowCIDRs ?? []).join(", "));
@@ -979,14 +987,10 @@ function WorkspaceDetail({
       ingressDenyCIDRs: parseCSV(ingressDenyCIDRs),
     };
 
-    const nextReg = imageRegistry.trim();
-    const regPatch = nextReg ? nextReg : spec?.imageRegistry ? null : undefined;
-
     if (!canEditPlatformPolicy) {
       applySpecPatch(
         {
           displayName: displayName.trim() || workspace,
-          ...(regPatch !== undefined ? { imageRegistry: regPatch } : {}),
           network,
         },
         `updated profile and network policy for ${workspace}`,
@@ -994,12 +998,10 @@ function WorkspaceDetail({
       return;
     }
 
-    const gpuHRes = parseIntQuota(maxGPUHours, "月度 GPU 时长上限", "Max GPU hours / mo", 0);
     const storRes = parseIntQuota(maxStorage, "存储容量上限 (GiB)", "Max storage GiB", 0);
-    const jobsRes = parseIntQuota(maxJobs, "最大并发任务数", "Max concurrent jobs", 0);
-    const sbxRes = parseIntQuota(maxSandboxes, "最大沙箱并发数", "Max sandboxes", 0);
+    const podsRes = parseIntQuota(maxPods, "最大 Pod 数", "Max pods", 0);
     const dedGwRes = parseIntQuota(maxDedicatedGateways, "独占网关数量上限", "Max dedicated gateways", -1);
-    const firstErr = gpuHRes.err || storRes.err || jobsRes.err || sbxRes.err || dedGwRes.err;
+    const firstErr = storRes.err || podsRes.err || dedGwRes.err;
     if (firstErr) {
       setFormError(firstErr);
       return;
@@ -1015,10 +1017,8 @@ function WorkspaceDetail({
         quota[key] = null;
       }
     };
-    setQuotaField("maxGPUHoursPerMonth", gpuHRes.val);
     setQuotaField("maxStorageGiB", storRes.val);
-    setQuotaField("maxConcurrentJobs", jobsRes.val);
-    setQuotaField("maxSandboxConcurrency", sbxRes.val);
+    setQuotaField("maxPods", podsRes.val);
     setQuotaField("maxDedicatedGateways", dedGwRes.val);
 
     applySpecPatch(
@@ -1026,7 +1026,6 @@ function WorkspaceDetail({
         displayName: displayName.trim() || workspace,
         resourcePools: parseCSV(resourcePools),
         storagePools: parseCSV(storagePools),
-        ...(regPatch !== undefined ? { imageRegistry: regPatch } : {}),
         network,
         quota,
       },
@@ -1047,11 +1046,11 @@ function WorkspaceDetail({
   }, [overview.data]);
   const poolCount = spec?.resourcePools?.length ?? 0;
   const adminCount = members.filter((m) => m.role === "owner" || m.role === "admin").length;
+  const effectiveCohort = doc.data?.status?.effectiveCohort || spec?.cohort || "";
+  const managedQueues = doc.data?.status?.managedQueues ?? [];
   const quotaSummary = [
-    spec?.quota?.maxGPUHoursPerMonth ? `${spec.quota.maxGPUHoursPerMonth} GPU·h` : "",
-    spec?.quota?.maxConcurrentJobs ? `${spec.quota.maxConcurrentJobs} jobs` : "",
+    spec?.quota?.maxPods ? `${spec.quota.maxPods} pods` : "",
     spec?.quota?.maxStorageGiB ? `${spec.quota.maxStorageGiB} GiB` : "",
-    spec?.quota?.maxSandboxConcurrency ? `${spec.quota.maxSandboxConcurrency} sbx` : "",
     spec?.quota?.maxDedicatedGateways ? `${spec.quota.maxDedicatedGateways} gw` : "",
   ]
     .filter(Boolean)
@@ -1074,6 +1073,12 @@ function WorkspaceDetail({
           <>
             <Pill label={workspace} />
             <StatusBadge phase={spec?.suspend ? "Suspended" : "Active"} />
+            {effectiveCohort ? <Pill label={`cohort: ${effectiveCohort}`} /> : null}
+            {managedQueues.length > 0 ? (
+              <Pill label={`queues: ${managedQueues.map((q) => q.name).join(",")}`} />
+            ) : spec?.managedQueues === false ? (
+              <Pill label="queues: manual" />
+            ) : null}
             {clusterEntries.map((e) => (
               <Pill
                 key={e.cluster}
@@ -1509,18 +1514,6 @@ function WorkspaceDetail({
                 />
               </div>
               <div className="field">
-                <label htmlFor="ws-reg">{t("ws.colImageRegistry")}</label>
-                <input
-                  id="ws-reg"
-                  type="text"
-                  value={imageRegistry}
-                  disabled={busy || !canManageMembers}
-                  spellCheck={false}
-                  placeholder="default"
-                  onChange={(ev) => setImageRegistry(ev.target.value)}
-                />
-              </div>
-              <div className="field">
                 <label htmlFor="ws-pools">{t("ws.colPools")}</label>
                 <input
                   id="ws-pools"
@@ -1545,17 +1538,6 @@ function WorkspaceDetail({
                 />
               </div>
               <div className="field">
-                <label htmlFor="ws-gpu-h">{t("ws.colMaxGPUHours")}</label>
-                <input
-                  id="ws-gpu-h"
-                  type="number"
-                  value={maxGPUHours}
-                  disabled={busy || !canEditPlatformPolicy}
-                  placeholder={t("ws.unlimited")}
-                  onChange={(ev) => setMaxGPUHours(ev.target.value)}
-                />
-              </div>
-              <div className="field">
                 <label htmlFor="ws-storage">{t("ws.colMaxStorage")}</label>
                 <input
                   id="ws-storage"
@@ -1567,25 +1549,14 @@ function WorkspaceDetail({
                 />
               </div>
               <div className="field">
-                <label htmlFor="ws-jobs">{t("ws.colMaxJobs")}</label>
+                <label htmlFor="ws-pods">{t("ws.colMaxPods")}</label>
                 <input
-                  id="ws-jobs"
+                  id="ws-pods"
                   type="number"
-                  value={maxJobs}
+                  value={maxPods}
                   disabled={busy || !canEditPlatformPolicy}
                   placeholder={t("ws.unlimited")}
-                  onChange={(ev) => setMaxJobs(ev.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="ws-sbx">{t("ws.colMaxSandboxes")}</label>
-                <input
-                  id="ws-sbx"
-                  type="number"
-                  value={maxSandboxes}
-                  disabled={busy || !canEditPlatformPolicy}
-                  placeholder={t("ws.unlimited")}
-                  onChange={(ev) => setMaxSandboxes(ev.target.value)}
+                  onChange={(ev) => setMaxPods(ev.target.value)}
                 />
               </div>
               <div className="field">

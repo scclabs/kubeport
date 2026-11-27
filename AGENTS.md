@@ -111,10 +111,11 @@ DevBox → snapshot into an in-cluster registry → TrainJob → InferService �
 
 - **Single `Workspace` isolation unit.** `Workspace` is cluster-scoped and is the sole
   tenancy/project boundary: it owns a namespace, RBAC members, resource/storage pool
-  allowlists, quota ceilings (including `spec.quota.maxDedicatedGateways`), workspace
+  allowlists, quota ceilings (`maxStorageGiB`, `maxPods`, `maxDedicatedGateways`), workspace
   network policy (`spec.network`: `egressMode`, `isolateCrossWorkspace`, `gatewayAccessMode`),
-  optional Kueue borrowing cohort (`spec.cohort`), and optional upstream metadata
-  (`spec.externalLabels`). Every namespaced object lives in its namespace. Use
+  optional Kueue borrowing cohort (`spec.cohort`, defaulting to `root-gpu-pool`), and
+  cohort-managed queues (`spec.managedQueues`, `status.effectiveCohort`, `status.managedQueues`).
+  Every namespaced object lives in its namespace. Use
   `apis/wellknown` helpers (`WorkspaceNamespace`, `WorkloadLabels`) rather than
   formatting names by hand.
 - **API groups**: `{module}.scclabs.dev/v1alpha1`. One group per module, owned by

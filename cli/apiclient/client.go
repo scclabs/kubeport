@@ -136,6 +136,11 @@ func (c *Client) Post(ctx context.Context, path string, body, out any) error {
 	return c.Do(ctx, http.MethodPost, path, body, out)
 }
 
+// Patch is a convenience wrapper for PATCH requests.
+func (c *Client) Patch(ctx context.Context, path string, body, out any) error {
+	return c.Do(ctx, http.MethodPatch, path, body, out)
+}
+
 // Delete is a convenience wrapper for DELETE requests.
 func (c *Client) Delete(ctx context.Context, path string, out any) error {
 	return c.Do(ctx, http.MethodDelete, path, nil, out)

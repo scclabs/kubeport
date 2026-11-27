@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -56,10 +57,11 @@ type WorkspaceReconciler struct {
 
 // condition types this reconciler owns.
 const (
-	condNamespace = "NamespaceReady"
-	condKeys      = "AuthorizedKeysReady"
-	condQuota     = "QuotaReady"
-	condNetPol    = "NetworkIsolationReady"
+	condNamespace     = "NamespaceReady"
+	condKeys          = "AuthorizedKeysReady"
+	condQuota         = "QuotaReady"
+	condNetPol        = "NetworkIsolationReady"
+	condManagedQueues = "ManagedQueuesReady"
 )
 
 // SetupWithManager registers the workspace controller.
@@ -142,6 +144,13 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		base = ws.DeepCopy()
 	}
 
+	var cohorts workspacev1alpha1.ComputeCohortList
+	if err := r.List(ctx, &cohorts); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return ctrl.Result{}, fmt.Errorf("list computecohorts: %w", err)
+	}
+	effectiveCohort := capacity.EffectiveWorkspaceCohort(&ws, hasDefaultRootCohort(cohorts.Items))
+	ws.Status.EffectiveCohort = effectiveCohort
+
 	ns := wellknown.WorkspaceNamespace(ws.Name)
 	created, err := kubeutil.EnsureNamespace(ctx, r.Client, ns, ws.Name, &ws)
 	if err != nil {
@@ -152,7 +161,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if created {
 		log.Info("provisioned workspace namespace", "workspace", ws.Name, "namespace", ns)
 	}
-	if err := r.syncNamespaceCohortLabel(ctx, ns, ws.Spec.Cohort); err != nil {
+	if err := r.syncNamespaceCohortLabel(ctx, ns, effectiveCohort); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.setCondition(&ws, condNamespace, metav1.ConditionTrue, "Provisioned", "namespace "+ns+" is ready")
@@ -166,7 +175,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
-	if err := r.syncNamespaceCohortLabel(ctx, buildNS, ws.Spec.Cohort); err != nil {
+	if err := r.syncNamespaceCohortLabel(ctx, buildNS, effectiveCohort); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -200,7 +209,14 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureManagedQueues(ctx, &ws, ns); err != nil {
+	if isolated && buildIsolated {
+		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Applied", "default cross-workspace east-west isolation is active")
+	} else {
+		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Disabled", "cross-workspace isolation explicitly disabled via spec.network.isolateCrossWorkspace")
+	}
+
+	if err := r.ensureManagedQueues(ctx, &ws, ns, cohorts.Items); err != nil {
+		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
 	allocatedGPUs, err := r.computeWorkspaceAllocatedGPUs(ctx, &ws, ns)
@@ -208,12 +224,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	ws.Status.AllocatedGPUs = allocatedGPUs
-
-	if isolated && buildIsolated {
-		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Applied", "default cross-workspace east-west isolation is active")
-	} else {
-		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Disabled", "cross-workspace isolation explicitly disabled via spec.network.isolateCrossWorkspace")
-	}
 
 	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace)
 	ws.Status.Phase = tenancy.Phase(&ws, ready)
@@ -225,64 +235,100 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, nil
 }
 
+func hasDefaultRootCohort(cohorts []workspacev1alpha1.ComputeCohort) bool {
+	for i := range cohorts {
+		if cohorts[i].Name == wellknown.DefaultComputeCohort {
+			return true
+		}
+	}
+	return false
+}
+
 // ensureManagedQueues reconciles the workspace's managed "ondemand" and "spot"
 // Queue objects when enabled (via explicit ManagedQueues, ComputeQuotas/SpotQuota,
 // or presence of a ComputeCohort).
-func (r *WorkspaceReconciler) ensureManagedQueues(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
-	var cohorts workspacev1alpha1.ComputeCohortList
-	if err := r.List(ctx, &cohorts); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
-		return fmt.Errorf("list computecohorts: %w", err)
-	}
+func (r *WorkspaceReconciler) ensureManagedQueues(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string, cohorts []workspacev1alpha1.ComputeCohort) error {
 	var pools workspacev1alpha1.ResourcePoolList
 	if err := r.List(ctx, &pools); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ListPoolsFailed", err.Error())
 		return fmt.Errorf("list resourcepools: %w", err)
 	}
 
-	if !capacity.ShouldManageWorkspaceQueues(ws, cohorts.Items) {
+	if !capacity.ShouldManageWorkspaceQueues(ws, cohorts) {
+		reason := "Inactive"
+		msg := "managed queues inactive (no ComputeCohort or ComputeQuotas configured)"
 		if ws.Spec.ManagedQueues != nil && !*ws.Spec.ManagedQueues {
-			return r.pruneManagedQueues(ctx, ns, map[string]*workspacev1alpha1.Queue{})
+			if err := r.pruneManagedQueues(ctx, ns, map[string]*workspacev1alpha1.Queue{}); err != nil {
+				r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "PruneFailed", err.Error())
+				return err
+			}
+			reason = "Disabled"
+			msg = "managed queues explicitly disabled via spec.managedQueues"
 		}
+		ws.Status.ManagedQueues = nil
+		r.setCondition(ws, condManagedQueues, metav1.ConditionTrue, reason, msg)
 		return nil
 	}
 
-	desired := capacity.BuildManagedQueues(ws, cohorts.Items, pools.Items)
+	desired := capacity.BuildManagedQueues(ws, cohorts, pools.Items)
 	wantByName := make(map[string]*workspacev1alpha1.Queue, len(desired))
 	for _, q := range desired {
 		wantByName[q.Name] = q
 	}
 	if err := r.pruneManagedQueues(ctx, ns, wantByName); err != nil {
+		r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "PruneFailed", err.Error())
 		return err
 	}
 
+	liveQueues := make([]workspacev1alpha1.WorkspaceQueueStatus, 0, len(desired))
 	for _, q := range desired {
 		if err := controllerutil.SetControllerReference(ws, q, r.Scheme()); err != nil {
+			r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ApplyFailed", err.Error())
 			return fmt.Errorf("own managed queue %s/%s: %w", ns, q.Name, err)
 		}
 		var cur workspacev1alpha1.Queue
 		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: q.Name}, &cur)
+		liveQ := q
 		switch {
 		case apierrors.IsNotFound(err):
 			if err := r.Create(ctx, q); err != nil && !apierrors.IsAlreadyExists(err) {
+				r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ApplyFailed", err.Error())
 				return fmt.Errorf("create managed queue %s/%s: %w", ns, q.Name, err)
 			}
+			if getErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: q.Name}, &cur); getErr == nil {
+				liveQ = &cur
+			}
 		case err != nil:
+			r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ApplyFailed", err.Error())
 			return fmt.Errorf("get managed queue %s/%s: %w", ns, q.Name, err)
 		default:
-			if apiequality.Semantic.DeepEqual(cur.Spec, q.Spec) &&
-				maps.Equal(cur.Labels, q.Labels) &&
-				maps.Equal(cur.Annotations, q.Annotations) &&
-				apiequality.Semantic.DeepEqual(cur.GetOwnerReferences(), q.GetOwnerReferences()) {
-				continue
-			}
-			cur.Spec = q.Spec
-			cur.Labels = maps.Clone(q.Labels)
-			cur.Annotations = maps.Clone(q.Annotations)
-			cur.SetOwnerReferences(q.GetOwnerReferences())
-			if err := r.Update(ctx, &cur); err != nil {
-				return fmt.Errorf("update managed queue %s/%s: %w", ns, q.Name, err)
+			liveQ = &cur
+			if !apiequality.Semantic.DeepEqual(cur.Spec, q.Spec) ||
+				!maps.Equal(cur.Labels, q.Labels) ||
+				!maps.Equal(cur.Annotations, q.Annotations) ||
+				!apiequality.Semantic.DeepEqual(cur.GetOwnerReferences(), q.GetOwnerReferences()) {
+				cur.Spec = q.Spec
+				cur.Labels = maps.Clone(q.Labels)
+				cur.Annotations = maps.Clone(q.Annotations)
+				cur.SetOwnerReferences(q.GetOwnerReferences())
+				if err := r.Update(ctx, &cur); err != nil {
+					r.setCondition(ws, condManagedQueues, metav1.ConditionFalse, "ApplyFailed", err.Error())
+					return fmt.Errorf("update managed queue %s/%s: %w", ns, q.Name, err)
+				}
 			}
 		}
+		liveQueues = append(liveQueues, workspacev1alpha1.WorkspaceQueueStatus{
+			Name:        liveQ.Name,
+			QueueClass:  liveQ.Spec.QueueClass,
+			State:       liveQ.Status.State,
+			RunningJobs: liveQ.Status.RunningJobs,
+			PendingJobs: liveQ.Status.PendingJobs,
+			AdmittedGPU: liveQ.Status.AdmittedGPU,
+		})
 	}
+	sort.Slice(liveQueues, func(i, j int) bool { return liveQueues[i].Name < liveQueues[j].Name })
+	ws.Status.ManagedQueues = liveQueues
+	r.setCondition(ws, condManagedQueues, metav1.ConditionTrue, "Applied", fmt.Sprintf("reconciled %d managed queue(s)", len(liveQueues)))
 	return nil
 }
 
@@ -487,6 +533,9 @@ func (r *WorkspaceReconciler) setCondition(ws *workspacev1alpha1.Workspace, cond
 
 func (r *WorkspaceReconciler) writeStatus(ctx context.Context, ws, base *workspacev1alpha1.Workspace) error {
 	ws.Status.ObservedGeneration = ws.Generation
+	if apiequality.Semantic.DeepEqual(ws.Status, base.Status) {
+		return nil
+	}
 	if err := r.Status().Patch(ctx, ws, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("patch workspace status: %w", err)
 	}

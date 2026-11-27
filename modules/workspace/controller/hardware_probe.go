@@ -163,7 +163,14 @@ func ensureNormalizedNodeLabels(ctx context.Context, c client.Client, node *core
 				return rp != nil && rp.Spec.BillingMode == wellknown.BillingSpot
 			}):
 			prov = wellknown.ProvisioningIaaSSpot
-		case isNodeEligibleForAutoPool(node, pools.Items):
+		case nodeMatchesPoolKind(node, pools.Items, func(rp *workspacev1alpha1.ResourcePool) bool {
+			return rp != nil &&
+				len(rp.Spec.ReservedForWorkspaces) == 0 &&
+				rp.Spec.Mode != workspacev1alpha1.ResourcePoolModeSharedDevBox &&
+				!kubeutil.IsTidalPool(rp) &&
+				rp.Spec.BillingMode != wellknown.BillingSpot &&
+				(rp.Spec.Provisioning == "" || rp.Spec.Provisioning == wellknown.ProvisioningOnDemand)
+		}) || isNodeEligibleForAutoPool(node, pools.Items):
 			prov = wellknown.ProvisioningOnDemand
 		}
 	}

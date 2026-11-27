@@ -136,6 +136,28 @@ func TestComputeCohortReconcilerProjectsKueueCohortAndManagedQueues(t *testing.T
 	if _, err := wr.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wsAlpha)}); err != nil {
 		t.Fatalf("Workspace Reconcile: %v", err)
 	}
+	var gotWS workspacev1alpha1.Workspace
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(wsAlpha), &gotWS); err != nil {
+		t.Fatal(err)
+	}
+	if gotWS.Status.EffectiveCohort != wellknown.DefaultComputeCohort {
+		t.Fatalf("wsAlpha Status.EffectiveCohort = %q, want %s", gotWS.Status.EffectiveCohort, wellknown.DefaultComputeCohort)
+	}
+	if len(gotWS.Status.ManagedQueues) != 2 || gotWS.Status.ManagedQueues[0].Name != wellknown.QueueOnDemand || gotWS.Status.ManagedQueues[1].Name != wellknown.QueueSpot {
+		t.Fatalf("unexpected wsAlpha Status.ManagedQueues: %+v", gotWS.Status.ManagedQueues)
+	}
+	if cond := kubeutil.IsConditionTrue(gotWS.Status.Conditions, condManagedQueues); !cond {
+		t.Fatalf("expected ManagedQueuesReady=True, got %+v", gotWS.Status.Conditions)
+	}
+	for _, nsName := range []string{"ws-alpha", wellknown.BuildNamespace("ws-alpha")} {
+		var nsObj corev1.Namespace
+		if err := c.Get(t.Context(), client.ObjectKey{Name: nsName}, &nsObj); err != nil {
+			t.Fatalf("expected namespace %s: %v", nsName, err)
+		}
+		if nsObj.Labels[wellknown.LabelCohort] != wellknown.DefaultComputeCohort {
+			t.Fatalf("namespace %s cohort label = %q, want %s", nsName, nsObj.Labels[wellknown.LabelCohort], wellknown.DefaultComputeCohort)
+		}
+	}
 	qr := &QueueReconciler{Client: c, RESTMapper: mapper}
 	for _, qName := range []string{wellknown.QueueOnDemand, wellknown.QueueSpot} {
 		if _, err := qr.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ws-alpha", Name: qName}}); err != nil {
@@ -202,6 +224,16 @@ func TestWorkspaceReconcilerPrunesManagedQueuesWhenDisabled(t *testing.T) {
 	}
 	if len(list.Items) != 1 || list.Items[0].Name != "custom" {
 		t.Fatalf("expected only manual queue to survive, got %+v", list.Items)
+	}
+	var gotWS workspacev1alpha1.Workspace
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ws), &gotWS); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotWS.Status.ManagedQueues) != 0 {
+		t.Fatalf("expected empty Status.ManagedQueues when disabled, got %+v", gotWS.Status.ManagedQueues)
+	}
+	if !kubeutil.IsConditionTrue(gotWS.Status.Conditions, condManagedQueues) {
+		t.Fatalf("expected ManagedQueuesReady=True (Disabled), got %+v", gotWS.Status.Conditions)
 	}
 }
 

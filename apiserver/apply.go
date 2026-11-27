@@ -145,9 +145,18 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		target = res.Namespace(ns)
 	}
 
+	var existing *unstructured.Unstructured
 	action := "configured"
-	if _, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(getErr) {
+	if cur, getErr := target.Get(r.Context(), obj.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(getErr) {
 		action = "created"
+	} else if getErr == nil {
+		existing = cur
+	}
+	if kind.Kind == "Workspace" {
+		if err := validateWorkspaceComputeQuotas(r.Context(), sc.dyn, &obj, existing); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get(headerIdemKey))

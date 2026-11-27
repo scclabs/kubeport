@@ -23,23 +23,23 @@ import (
 type WorkspaceSpec struct {
 	// DisplayName is the human readable workspace name shown in the console.
 	DisplayName string `json:"displayName"`
-	// Cohort optionally groups multiple Workspaces into one Kueue Cohort so
-	// peer queues can borrow idle GPUs within the same organization or group
-	// without leaking across unrelated Workspaces.
+	// Cohort names the ComputeCohort / Kueue cohort this workspace belongs to
+	// (defaults at runtime and API create time to "root-gpu-pool" when present)
+	// so peer queues can share elastic GPUs cleanly.
 	// +optional
 	Cohort string `json:"cohort,omitempty"`
-	// ResourcePools lists the resource pools this workspace may draw from.
+	// ResourcePools is the shared physical pool allowlist evaluated when a workload
+	// explicitly specifies spec.resourcePool or targets SharedDevBox pools (empty =
+	// all shared pools). Managed "ondemand"/"spot" queues draw directly from Cohort.
 	// +optional
 	ResourcePools []string `json:"resourcePools,omitempty"`
 	// Quota is the workspace-level hard ceiling enforced on top of every queue.
 	// +optional
 	Quota WorkspaceQuota `json:"quota,omitempty"`
-	// StoragePools declares which shared storage classes the workspace may mount.
+	// StoragePools declares which Kubernetes StorageClassNames the workspace may
+	// use across CloudDisk, SharedVolume, and DevBox.spec.storageClassName (empty = all).
 	// +optional
 	StoragePools []string `json:"storagePools,omitempty"`
-	// ImageRegistry selects the workspace Harbor project used for private images.
-	// +optional
-	ImageRegistry string `json:"imageRegistry,omitempty"`
 	// Suspend freezes every workload in the workspace (pods=0) without deleting
 	// persistent storage or metadata.
 	// +optional
@@ -48,12 +48,9 @@ type WorkspaceSpec struct {
 	// cross-workspace isolation, and gateway client-IP / tenancy mode.
 	// +optional
 	Network *WorkspaceNetworkSpec `json:"network,omitempty"`
-	// ExternalLabels carries opaque upstream CRM / billing / org metadata
-	// echoed verbatim in API and metering responses.
-	// +optional
-	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
 	// ManagedQueues automatically materializes and reconciles the workspace's
-	// managed "ondemand" and "spot" Queues against its ComputeQuotas and SpotQuota.
+	// managed "ondemand" and "spot" Queues against its ComputeQuotas and SpotQuota
+	// (defaults to true when ComputeCohorts, ComputeQuotas, or SpotQuota are active).
 	// +optional
 	ManagedQueues *bool `json:"managedQueues,omitempty"`
 	// ComputeQuotas declares per-accelerator logical guaranteed GPUs, borrowing
@@ -145,26 +142,39 @@ type WorkspaceNetworkSpec struct {
 
 // WorkspaceQuota caps tenant consumption across every pool.
 type WorkspaceQuota struct {
-	// MaxGPUHoursPerMonth is the monthly GPU-hour ceiling (0 means unlimited).
+	// MaxPods caps simultaneously running pods in the workspace namespace (0 means unlimited).
 	// +kubebuilder:validation:Minimum=0
 	// +optional
-	MaxGPUHoursPerMonth int32 `json:"maxGPUHoursPerMonth,omitempty"`
-	// MaxStorageGiB caps persistent and shared storage combined.
+	MaxPods int32 `json:"maxPods,omitempty"`
+	// MaxStorageGiB caps persistent and shared storage combined (0 means unlimited).
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	MaxStorageGiB int32 `json:"maxStorageGiB,omitempty"`
-	// MaxConcurrentJobs caps simultaneously running workloads.
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	MaxConcurrentJobs int32 `json:"maxConcurrentJobs,omitempty"`
-	// MaxSandboxConcurrency caps simultaneously claimed sandboxes.
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	MaxSandboxConcurrency int32 `json:"maxSandboxConcurrency,omitempty"`
 	// MaxDedicatedGateways caps dedicated HTTP and SSH gateways billed to this workspace (0 means unlimited, -1 disables).
 	// +kubebuilder:validation:Minimum=-1
 	// +optional
 	MaxDedicatedGateways int32 `json:"maxDedicatedGateways,omitempty"`
+}
+
+// WorkspaceQueueStatus summarizes one managed Queue materialized for a Workspace.
+type WorkspaceQueueStatus struct {
+	// Name is the managed Queue name ("ondemand" or "spot").
+	Name string `json:"name"`
+	// QueueClass distinguishes "OnDemand" from "Spot".
+	// +optional
+	QueueClass string `json:"queueClass,omitempty"`
+	// State is Open | Closed | Suspended as projected by QueueReconciler.
+	// +optional
+	State string `json:"state,omitempty"`
+	// RunningJobs counts currently admitted workloads on this queue.
+	// +optional
+	RunningJobs int32 `json:"runningJobs,omitempty"`
+	// PendingJobs counts waiting workloads on this queue.
+	// +optional
+	PendingJobs int32 `json:"pendingJobs,omitempty"`
+	// AdmittedGPU is the total GPU count reserved by admitted workloads.
+	// +optional
+	AdmittedGPU int32 `json:"admittedGPU,omitempty"`
 }
 
 // WorkspaceStatus reports the observed state of a tenant project.
@@ -175,14 +185,17 @@ type WorkspaceStatus struct {
 	// Namespace is the materialized tenant namespace.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
-	// UsedGPUHoursThisMonth is the current billing-period consumption.
+	// EffectiveCohort is the resolved ComputeCohort backing this workspace.
 	// +optional
-	UsedGPUHoursThisMonth int32 `json:"usedGPUHoursThisMonth,omitempty"`
+	EffectiveCohort string `json:"effectiveCohort,omitempty"`
+	// ManagedQueues reports the state and admission counters of managed queues ("ondemand", "spot").
+	// +optional
+	ManagedQueues []WorkspaceQueueStatus `json:"managedQueues,omitempty"`
 	// AllocatedGPUs tracks currently admitted or running active non-Spot GPUs per
 	// hardware family key (e.g. "h800-rdma", "h100").
 	// +optional
 	AllocatedGPUs map[string]int32 `json:"allocatedGPUs,omitempty"`
-	// Conditions describe readiness of the namespace, quota and RBAC objects.
+	// Conditions describe readiness of the namespace, authorized_keys, quota, network isolation, and managed queues.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -196,7 +209,7 @@ type WorkspaceStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=ws,categories=kubeport
 // +kubebuilder:printcolumn:name="Display",type=string,JSONPath=`.spec.displayName`
-// +kubebuilder:printcolumn:name="Cohort",type=string,JSONPath=`.spec.cohort`
+// +kubebuilder:printcolumn:name="Cohort",type=string,JSONPath=`.status.effectiveCohort`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 

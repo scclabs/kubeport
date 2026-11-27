@@ -552,20 +552,13 @@ func (c *Client) GetWorkspaceCapacity(ctx context.Context, cluster *store.Cluste
 }
 
 // PatchWorkspaceComputeQuotas applies updated Workspace.spec.computeQuotas via
-// kp-apiserver's idempotent /v1/apply SSA endpoint.
+// kp-apiserver's PATCH /v1/workspaces/{workspace} endpoint.
 func (c *Client) PatchWorkspaceComputeQuotas(ctx context.Context, cluster *store.ClusterRecord, workspace string, quotas []workspacev1alpha1.WorkspaceComputeQuota, idemKey string) error {
-	doc := map[string]any{
-		"apiVersion": "workspace.scclabs.dev/v1alpha1",
-		"kind":       "Workspace",
-		"metadata":   map[string]any{"name": workspace},
-		"spec":       map[string]any{"computeQuotas": quotas},
+	patch := map[string]any{
+		"spec": map[string]any{
+			"computeQuotas": quotas,
+		},
 	}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("marshal workspace quotas: %w", err)
-	}
-	_, err = c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPost, "/v1/apply", map[string]any{
-		"manifest": string(raw),
-	}, idemKey, nil)
+	_, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPatch, "/v1/workspaces/"+url.PathEscape(workspace), patch, idemKey, nil)
 	return err
 }

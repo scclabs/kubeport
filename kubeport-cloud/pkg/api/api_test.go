@@ -737,6 +737,12 @@ func TestCloudAPIJWKSProxyWalletAndPoolOrders(t *testing.T) {
 	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodDelete, "/v1/workspaces/ws-a", nil, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
 		t.Fatalf("wutz DELETE /v1/workspaces/ws-a = %d, want 403", cCode)
 	}
+	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPatch, "/v1/workspaces/ws-a", map[string]any{"spec": map[string]any{"displayName": "x"}}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
+		t.Fatalf("wutz PATCH /v1/workspaces/ws-a = %d, want 403", cCode)
+	}
+	if cCode, cRaw := doReq(t, cloudTS.URL, adminLogin.Token, http.MethodPatch, "/v1/workspaces/ws-a", map[string]any{"spec": map[string]any{"displayName": "WS A"}}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusOK {
+		t.Fatalf("admin PATCH /v1/workspaces/ws-a = %d body=%s, want 200", cCode, string(cRaw))
+	}
 	if cCode, _ := doReq(t, cloudTS.URL, wutzLogin.Token, http.MethodPost, "/v1/sts/token", map[string]any{"workspace": "ws-other"}, map[string]string{"X-Kubeport-Cluster": "bj-1"}); cCode != http.StatusForbidden {
 		t.Fatalf("wutz POST /v1/sts/token ws-other = %d, want 403", cCode)
 	}

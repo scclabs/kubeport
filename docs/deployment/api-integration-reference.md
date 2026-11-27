@@ -95,7 +95,7 @@
 
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
-| `POST\|GET\|DELETE /v1/workspaces`、`GET /v1/workspaces/{ws}` | 创建/删限 `PLATFORM_ADMIN`；查依成员过滤 | 管理单一隔离单元（`cohort`、`resourcePools`、`storagePools`、`quota` 含 `maxDedicatedGateways`、`network`、`members`、`externalLabels`）。 |
+| `POST\|GET\|PATCH\|DELETE /v1/workspaces`、`GET\|PATCH\|DELETE /v1/workspaces/{ws}` | 创建/改/删限 `PLATFORM_ADMIN`；查依成员过滤 | 管理单一隔离单元（`cohort`、`managedQueues`、`resourcePools`、`storagePools`、`computeQuotas`、`quota` 含 `maxPods`/`maxStorageGiB`/`maxDedicatedGateways`、`network`、`members`；创建默认补齐 `cohort`/`managedQueues`，`PATCH` 执行 Cohort N+1 余量校验，非空删除需 `?force=true`）。 |
 | `POST /v1/workspaces/{ws}:suspend`（`:freeze`）/ `:unsuspend`（`:unfreeze`） | `PLATFORM_ADMIN` | **保盘冻结 / 恢复**：将工作空间 `ResourceQuota` `hard["pods"]` 置为 `"0"` 阻断计算 Pod 创建，保留存储 PVC 与元数据。 |
 | `POST\|GET\|DELETE /v1/workspaces/{ws}/queues` | `WORKSPACE_ADMIN+` 写 / `VIEWER+` 读 | 管理工作空间内映射 Kueue `ClusterQueue`/`LocalQueue` 的 `Queue` CRD。 |
 | `POST\|GET\|DELETE /v1/workspaces/{ws}/sshkeys` | `MEMBER+` 写 / `VIEWER+` 读 | 登记/删除成员 OpenSSH 公钥（非管理员由服务端锁定 `spec.owner == caller`），自动同步至开发机 `authorized_keys`。 |

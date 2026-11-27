@@ -527,6 +527,7 @@ func BuildManagedQueues(
 		}
 	}
 
+	hasCohortFlavors := targetCohort != nil && len(targetCohort.Status.Flavors) > 0
 	for i := range pools {
 		p := &pools[i]
 		if EffectivePoolCohort(p) != cohortName {
@@ -540,15 +541,28 @@ func BuildManagedQueues(
 		if !ok {
 			continue
 		}
+		if prov == wellknown.ProvisioningIaaSSpot && p.Spec.AdmissionCheck != "" {
+			if families[fk] || !hasCohortFlavors {
+				if iaasChecks[fk] == "" {
+					iaasChecks[fk] = p.Spec.AdmissionCheck
+				}
+			} else {
+				for existingFK := range families {
+					if existingFK.gpuModel == fk.gpuModel && iaasChecks[existingFK] == "" {
+						iaasChecks[existingFK] = p.Spec.AdmissionCheck
+					}
+				}
+			}
+		}
+		if hasCohortFlavors && (prov == wellknown.ProvisioningOnDemand || p.Spec.GPUModel == "") {
+			continue
+		}
 		families[fk] = true
 		switch prov {
 		case wellknown.ProvisioningTidal:
 			tidalAvailable[fk] = true
 		case wellknown.ProvisioningIaaSSpot:
 			iaasAvailable[fk] = true
-			if p.Spec.AdmissionCheck != "" && iaasChecks[fk] == "" {
-				iaasChecks[fk] = p.Spec.AdmissionCheck
-			}
 		}
 	}
 
@@ -734,16 +748,24 @@ func isHealthySchedulableNode(node *corev1.Node) bool {
 }
 
 func matchingPoolForNode(node *corev1.Node, pools []workspacev1alpha1.ResourcePool) *workspacev1alpha1.ResourcePool {
+	var fallback *workspacev1alpha1.ResourcePool
 	for i := range pools {
 		p := &pools[i]
-		if len(p.Spec.NodeSelector) > 0 && labels.SelectorFromSet(p.Spec.NodeSelector).Matches(labels.Set(node.Labels)) {
-			return p
+		matched := (len(p.Spec.NodeSelector) > 0 && labels.SelectorFromSet(p.Spec.NodeSelector).Matches(labels.Set(node.Labels))) ||
+			node.Labels[wellknown.LabelNodePool] == p.Name ||
+			node.Labels[wellknown.LabelAutoPool] == p.Name
+		if !matched {
+			continue
 		}
-		if node.Labels[wellknown.LabelNodePool] == p.Name || node.Labels[wellknown.LabelAutoPool] == p.Name {
-			return p
+		if EffectivePoolProvisioning(p) == wellknown.ProvisioningSharedDevBox {
+			if fallback == nil {
+				fallback = p
+			}
+			continue
 		}
+		return p
 	}
-	return nil
+	return fallback
 }
 
 func nodeIdentity(node *corev1.Node, pool *workspacev1alpha1.ResourcePool) (gpuModel string, rdma bool, prov string) {
@@ -801,6 +823,10 @@ func poolFamilyKey(p *workspacev1alpha1.ResourcePool, nodes []corev1.Node) (fami
 			}
 		}
 	}
+	if m := nodealloc.FirstNodeLabel(p.Spec.NodeSelector, "nvidia.com/gpu.product", "gpu.nvidia.com/model", "accelerator", "kubeport.scclabs.dev/gpu-type"); m != "" {
+		rdma := p.Spec.RDMAEnabled || p.Spec.NodeSelector[wellknown.LabelNetworkRDMA] == "true"
+		return familyKey{gpuModel: normalizeGPUModel(m), rdma: rdma}, true
+	}
 	if fk, _, ok := parseFlavorKey(p.Name); ok {
 		if p.Spec.RDMAEnabled {
 			fk.rdma = true
@@ -835,10 +861,10 @@ func parseFamilyKey(s string) (familyKey, bool) {
 	if strings.HasSuffix(s, "-rdma") {
 		base := strings.TrimSuffix(s, "-rdma")
 		if base != "" {
-			return familyKey{gpuModel: base, rdma: true}, true
+			return familyKey{gpuModel: normalizeGPUModel(base), rdma: true}, true
 		}
 	}
-	return familyKey{gpuModel: s, rdma: false}, true
+	return familyKey{gpuModel: normalizeGPUModel(s), rdma: false}, true
 }
 
 // FlavorFamilyKey converts a Kueue ResourceFlavor name (e.g. "h800-rdma-ondemand")

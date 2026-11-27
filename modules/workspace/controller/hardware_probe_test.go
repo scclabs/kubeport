@@ -369,3 +369,69 @@ func TestNodeHardwareProbeSkipsTidalNodes(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeHardwareProbeLabelsManualOnDemandPoolWithOverlappingSharedDevBox(t *testing.T) {
+	s := workspaceTestScheme(t)
+	if err := schedulingv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	cpuShared := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-shared"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			Mode:         workspacev1alpha1.ResourcePoolModeSharedDevBox,
+			BillingMode:  wellknown.BillingElastic,
+			NodeSelector: map[string]string{"node-role.kubernetes.io/gpu": "true"},
+		},
+	}
+	manualGPU := &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "rtx5090-gpu"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			Mode:         workspacev1alpha1.ResourcePoolModeDedicated,
+			BillingMode:  wellknown.BillingElastic,
+			NodeSelector: map[string]string{"nvidia.com/gpu.product": "NVIDIA-GeForce-RTX-5090"},
+		},
+	}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "gn-10-243-145-103",
+			Labels: map[string]string{
+				"node-role.kubernetes.io/gpu": "true",
+				"nvidia.com/gpu.product":      "NVIDIA-GeForce-RTX-5090",
+			},
+		},
+		Spec: corev1.NodeSpec{
+			Taints: []corev1.Taint{{Key: "scclabs.dev/vgpu", Effect: corev1.TaintEffectNoSchedule}},
+		},
+		Status: corev1.NodeStatus{
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("128"),
+				corev1.ResourceMemory:                 resource.MustParse("1007Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+				corev1.ResourceName("rdma/hca"):       resource.MustParse("100"),
+			},
+		},
+	}
+
+	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(cpuShared, manualGPU, node).Build()
+	r := &NodeHardwareProbeReconciler{Client: fc}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: node.Name}}); err != nil {
+		t.Fatalf("Reconcile %s: %v", node.Name, err)
+	}
+
+	var got corev1.Node
+	if err := fc.Get(t.Context(), client.ObjectKey{Name: node.Name}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Labels[wellknown.LabelGPUModel] != "5090" {
+		t.Fatalf("%s = %q, want 5090", wellknown.LabelGPUModel, got.Labels[wellknown.LabelGPUModel])
+	}
+	if got.Labels[wellknown.LabelNetworkRDMA] != "true" {
+		t.Fatalf("%s = %q, want true", wellknown.LabelNetworkRDMA, got.Labels[wellknown.LabelNetworkRDMA])
+	}
+	if got.Labels[wellknown.LabelCapacityProvisioning] != wellknown.ProvisioningOnDemand {
+		t.Fatalf("%s = %q, want %s", wellknown.LabelCapacityProvisioning, got.Labels[wellknown.LabelCapacityProvisioning], wellknown.ProvisioningOnDemand)
+	}
+	if got.Labels[wellknown.LabelAutoPool] != "" {
+		t.Fatalf("manual pool node must not receive auto-pool label, got %v", got.Labels)
+	}
+}

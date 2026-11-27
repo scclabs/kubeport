@@ -119,6 +119,9 @@ func TestDumpStacksCollectsEveryRankAtOnce(t *testing.T) {
 	pods[3]["status"] = map[string]any{"phase": "Pending"}
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		switch r.URL.Path {
 		case "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
@@ -305,6 +308,9 @@ func TestDumpStacksRejectionsHappenBeforeTheCluster(t *testing.T) {
 	var lists int
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		switch r.URL.Path {
 		case "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
@@ -445,6 +451,9 @@ func stackFixtureServer(t *testing.T, workers, running int) *httptest.Server {
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		switch {
 		case r.URL.Path == "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))

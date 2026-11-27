@@ -115,6 +115,10 @@ func (s *Server) metering(w http.ResponseWriter, r *http.Request) {
 	if ws == "" {
 		ws = r.Header.Get(api.HeaderWorkspace)
 	}
+	if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, ws); err != nil {
+		writeErr(w, err)
+		return
+	}
 
 	out, err := s.usage(r.Context(), ws, q.Get("from"), q.Get("to"))
 	if err != nil {
@@ -375,6 +379,10 @@ func (s *Server) meteringRecords(w http.ResponseWriter, r *http.Request) {
 
 	if cluster != "" && cluster != s.cfg.ClusterName {
 		writeErr(w, api.NotFound("cluster "+cluster+" not found", "this gateway serves cluster "+s.cfg.ClusterName))
+		return
+	}
+	if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, ws); err != nil {
+		writeErr(w, err)
 		return
 	}
 	page, err := s.localMeteringRecords(r.Context(), ws, metric, from, to, pageSize, pageToken)

@@ -276,3 +276,95 @@ func OrderPoolName(orderID string) string {
 	}
 	return strings.Trim(name[:cut], "-") + "-" + suffix
 }
+
+// LogicalQuotaQuote is the price breakdown for a guaranteed GPU commitment in a ComputeCohort.
+type LogicalQuotaQuote struct {
+	Currency       string `json:"currency"`
+	GPUModel       string `json:"gpuModel"`
+	RDMA           bool   `json:"rdma,omitempty"`
+	GuaranteedGPUs int32  `json:"guaranteedGPUs"`
+	UnitPrice      string `json:"unitPrice"`
+	HoursPerDay    int32  `json:"hoursPerDay"`
+	DurationDays   int32  `json:"durationDays"`
+	TotalHours     int64  `json:"totalHours"`
+	TotalPrice     string `json:"totalPrice"`
+}
+
+// QuoteLogicalQuota prices a guaranteed GPU reservation in the logical cohort
+// pool: unitPrice (per GPU-hour) * guaranteedGPUs * 24h * durationDays.
+func QuoteLogicalQuota(gpuModel string, rdma bool, guaranteedGPUs, durationDays int32, unitPrice, currency string) (LogicalQuotaQuote, error) {
+	var out LogicalQuotaQuote
+	model := strings.TrimSpace(gpuModel)
+	if model == "" {
+		return out, fmt.Errorf("%w: gpuModel is required", ErrInvalidRequest)
+	}
+	if guaranteedGPUs < 1 {
+		return out, fmt.Errorf("%w: guaranteedGPUs must be >= 1, got %d", ErrInvalidRequest, guaranteedGPUs)
+	}
+	if durationDays < 1 || durationDays > 365 {
+		return out, fmt.Errorf("%w: durationDays must be between 1 and 365, got %d", ErrInvalidRequest, durationDays)
+	}
+	price := strings.TrimSpace(unitPrice)
+	if price == "" {
+		return out, fmt.Errorf("%w: %s", ErrMissingPrice, model)
+	}
+	unit, err := wallet.Parse(price)
+	if err != nil {
+		return out, fmt.Errorf("unit price %q: %w", price, err)
+	}
+	if unit.Sign() <= 0 {
+		return out, fmt.Errorf("%w: unit price %s must be positive", ErrMissingPrice, price)
+	}
+	cur := strings.ToUpper(strings.TrimSpace(currency))
+	if cur == "" {
+		cur = "CNY"
+	}
+
+	total := new(big.Rat).Set(unit)
+	total.Mul(total, new(big.Rat).SetInt64(int64(guaranteedGPUs)))
+	total.Mul(total, new(big.Rat).SetInt64(HoursPerDay))
+	total.Mul(total, new(big.Rat).SetInt64(int64(durationDays)))
+
+	return LogicalQuotaQuote{
+		Currency:       cur,
+		GPUModel:       model,
+		RDMA:           rdma,
+		GuaranteedGPUs: guaranteedGPUs,
+		UnitPrice:      price,
+		HoursPerDay:    int32(HoursPerDay),
+		DurationDays:   durationDays,
+		TotalHours:     HoursPerDay * int64(durationDays),
+		TotalPrice:     wallet.Format(total),
+	}, nil
+}
+
+// ComputeOverageGPUHours calculates pay-as-you-go elastic overage above a
+// workspace's prepaid logical guarantee over windowHours:
+//
+//	overage = max(0, usedGPUHours - guaranteedGPUs * windowHours)
+func ComputeOverageGPUHours(usedGPUHours string, guaranteedGPUs int32, windowHours string) (string, error) {
+	if guaranteedGPUs < 0 {
+		return "", fmt.Errorf("%w: guaranteedGPUs must be >= 0, got %d", ErrInvalidRequest, guaranteedGPUs)
+	}
+	used, ok := new(big.Rat).SetString(strings.TrimSpace(usedGPUHours))
+	if !ok || used.Sign() < 0 {
+		return "", fmt.Errorf("%w: invalid usedGPUHours %q", ErrInvalidRequest, usedGPUHours)
+	}
+	win, ok := new(big.Rat).SetString(strings.TrimSpace(windowHours))
+	if !ok || win.Sign() < 0 {
+		return "", fmt.Errorf("%w: invalid windowHours %q", ErrInvalidRequest, windowHours)
+	}
+	included := new(big.Rat).Mul(new(big.Rat).SetInt64(int64(guaranteedGPUs)), win)
+	over := new(big.Rat).Sub(used, included)
+	if over.Sign() <= 0 {
+		return "0", nil
+	}
+	out := over.FloatString(4)
+	for len(out) > 1 && out[len(out)-1] == '0' {
+		out = out[:len(out)-1]
+	}
+	if out[len(out)-1] == '.' {
+		out = out[:len(out)-1]
+	}
+	return out, nil
+}

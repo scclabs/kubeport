@@ -25,9 +25,10 @@ import (
 )
 
 var listKinds = map[schema.GroupVersionResource]string{
-	gvrByKind[KindInstanceType]: "InstanceTypeList",
-	gvrByKind[KindResourcePool]: "ResourcePoolList",
-	gvrByKind[KindWorkspace]:    "WorkspaceList",
+	gvrByKind[KindInstanceType]:  "InstanceTypeList",
+	gvrByKind[KindResourcePool]:  "ResourcePoolList",
+	gvrByKind[KindWorkspace]:     "WorkspaceList",
+	gvrByKind[KindComputeCohort]: "ComputeCohortList",
 }
 
 func flavor(name string, gpus int64, gpuType string) *unstructured.Unstructured {
@@ -287,5 +288,89 @@ func TestAvailabilityRespectsTidalStateAndSchedulableNodes(t *testing.T) {
 				t.Fatalf("%s (%s) leaked non-zero capacity: %+v", closedPool, r.AvailabilityState, r)
 			}
 		}
+	}
+}
+
+func TestWorkspaceCapacityJoinsWorkspaceAndCohort(t *testing.T) {
+	c := New()
+	defer c.Close()
+
+	cohort := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "ComputeCohort",
+		"metadata":   map[string]any{"name": "root-gpu-pool"},
+		"status": map[string]any{
+			"phase": "Ready",
+			"flavors": []any{
+				map[string]any{
+					"flavor":                "h800-rdma-ondemand",
+					"gpuModel":              "h800",
+					"rdma":                  true,
+					"provisioning":          "ondemand",
+					"effectiveCohortGPUs":   int64(16),
+					"sellableGuaranteeGPUs": int64(8),
+				},
+				map[string]any{
+					"flavor":          "h800-rdma-tidal",
+					"gpuModel":        "h800",
+					"rdma":            true,
+					"provisioning":    "tidal",
+					"schedulableGPUs": int64(24),
+				},
+				map[string]any{
+					"flavor":          "h800-rdma-iaas-spot",
+					"gpuModel":        "h800",
+					"rdma":            true,
+					"provisioning":    "iaas-spot",
+					"schedulableGPUs": int64(64),
+				},
+			},
+		},
+	}}
+
+	ws := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "Workspace",
+		"metadata":   map[string]any{"name": "alpha"},
+		"spec": map[string]any{
+			"displayName": "Alpha",
+			"computeQuotas": []any{
+				map[string]any{
+					"gpuModel":         "h800",
+					"rdma":             true,
+					"guaranteedGPUs":   int64(16),
+					"borrowLimitGPUs":  int64(32),
+					"lendingLimitGPUs": int64(0),
+				},
+			},
+			"spotQuota": map[string]any{
+				"borrowLimitByFlavor": map[string]any{"h800-rdma": int64(48)},
+			},
+		},
+	}}
+
+	subscribeAndWait(t, c, "east", cohort, ws)
+
+	if _, found := c.WorkspaceCapacity("east", "missing"); found {
+		t.Fatal("expected false for unknown workspace")
+	}
+	view, found := c.WorkspaceCapacity("east", "alpha")
+	if !found {
+		t.Fatal("expected workspace capacity view for alpha")
+	}
+	if view.Cohort != "root-gpu-pool" || view.CohortPhase != "Ready" || len(view.Flavors) != 1 {
+		t.Fatalf("unexpected view: %+v", view)
+	}
+	fl := view.Flavors[0]
+	if fl.Flavor != "h800-rdma" ||
+		fl.GuaranteedGPUs != 16 ||
+		fl.BorrowLimitGPUs == nil || *fl.BorrowLimitGPUs != 32 ||
+		fl.LendingLimitGPUs == nil || *fl.LendingLimitGPUs != 0 ||
+		fl.CohortElasticGPUs != 16 ||
+		fl.TidalSchedulableGPUs != 24 ||
+		fl.IaaSSpotCapGPUs != 64 ||
+		fl.SellableGuaranteeGPUs != 8 ||
+		fl.SpotBorrowLimitGPUs == nil || *fl.SpotBorrowLimitGPUs != 48 {
+		t.Fatalf("unexpected flavor capacity row: %+v", fl)
 	}
 }

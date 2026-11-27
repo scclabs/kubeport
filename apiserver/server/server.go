@@ -66,9 +66,10 @@ type Routes struct {
 	Inventory http.HandlerFunc
 
 	// Workspace and volume views.
-	WorkspaceOverview http.HandlerFunc
-	ProxyVolumeFile   http.HandlerFunc
-	Metering          http.HandlerFunc
+	WorkspaceOverview   http.HandlerFunc
+	V1WorkspaceCapacity http.HandlerFunc
+	ProxyVolumeFile     http.HandlerFunc
+	Metering            http.HandlerFunc
 
 	// Canonical Google AIP /v1 REST routes.
 	V1MeteringRecords     http.HandlerFunc
@@ -209,6 +210,9 @@ func (s *Server) router() http.Handler {
 
 		// Workspace-scoped AIP collections and views.
 		r.Get("/workspaces/{workspace}/overview", rt.WorkspaceOverview)
+		if rt.V1WorkspaceCapacity != nil {
+			r.Get("/workspaces/{workspace}/capacity", rt.V1WorkspaceCapacity)
+		}
 		if rt.V1WorkspaceMetering != nil {
 			r.Get("/workspaces/{workspace}/metering", rt.V1WorkspaceMetering)
 		}

@@ -67,3 +67,31 @@ func TestQuoteRejectsSlicedFlavor(t *testing.T) {
 		t.Fatalf("expected ErrNotWholeNode, got %v", err)
 	}
 }
+
+func TestQuoteLogicalQuotaAndOverageGPUHours(t *testing.T) {
+	q, err := QuoteLogicalQuota("h800", true, 16, 2, "2.50", "CNY")
+	if err != nil {
+		t.Fatalf("QuoteLogicalQuota: %v", err)
+	}
+	// 16 GPUs * 24h * 2d * 2.50 = 1920.00
+	if q.TotalPrice != "1920.00" || q.TotalHours != 48 || !q.RDMA {
+		t.Fatalf("unexpected LogicalQuotaQuote: %+v", q)
+	}
+
+	if _, err := QuoteLogicalQuota("", false, 8, 1, "1.00", "CNY"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("expected ErrInvalidRequest for empty gpuModel, got %v", err)
+	}
+
+	overZero, err := ComputeOverageGPUHours("12", 16, "1")
+	if err != nil || overZero != "0" {
+		t.Fatalf("under-quota overage = %q, %v (want 0)", overZero, err)
+	}
+	overExact, err := ComputeOverageGPUHours("16.0000", 16, "1")
+	if err != nil || overExact != "0" {
+		t.Fatalf("exact-quota overage = %q, %v (want 0)", overExact, err)
+	}
+	overPos, err := ComputeOverageGPUHours("22.5", 16, "1")
+	if err != nil || overPos != "6.5" {
+		t.Fatalf("positive overage = %q, %v (want 6.5)", overPos, err)
+	}
+}

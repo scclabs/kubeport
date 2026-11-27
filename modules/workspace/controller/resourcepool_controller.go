@@ -295,8 +295,23 @@ func (r *ResourcePoolReconciler) Reconcile(ctx context.Context, req ctrl.Request
 					return ctrl.Result{}, err
 				}
 			}
-			if nodealloc.NodeHasTaintKey(node, wellknown.TaintNodeWarming) && nodealloc.NodeWarmingReady(node, &pool) {
+			warmingReady := !nodealloc.NodeHasTaintKey(node, wellknown.TaintNodeWarming) || nodealloc.NodeWarmingReady(node, &pool)
+			if nodealloc.NodeHasTaintKey(node, wellknown.TaintNodeWarming) && warmingReady {
 				if err := r.stripTaintKeyFromNode(ctx, node, wellknown.TaintNodeWarming); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			if warmingReady && node.Spec.Unschedulable && node.Annotations[wellknown.AnnotationTidalCordoned] == pool.Name {
+				if err := r.setTidalCordonOnNode(ctx, node, pool.Name, false); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+		}
+	} else if isTidal && (eval.State == workspacev1alpha1.ResourcePoolAvailabilityStateDraining ||
+		eval.State == workspacev1alpha1.ResourcePoolAvailabilityStateDrained) {
+		for _, node := range matchedNodes {
+			if !node.Spec.Unschedulable {
+				if err := r.setTidalCordonOnNode(ctx, node, pool.Name, true); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
@@ -924,6 +939,33 @@ func sameTaint(a corev1.Taint, b workspacev1alpha1.ResourcePoolTaint) bool {
 		eff = string(corev1.TaintEffectNoSchedule)
 	}
 	return a.Key == b.Key && a.Value == b.Value && string(a.Effect) == eff
+}
+
+// setTidalCordonOnNode cordons a tidal node during draining (tagging AnnotationTidalCordoned
+// with poolName) and only uncordons nodes carrying that same pool tag when reopening, so manual
+// administrator cordons are never cleared automatically.
+func (r *ResourcePoolReconciler) setTidalCordonOnNode(ctx context.Context, node *corev1.Node, poolName string, cordon bool) error {
+	orig := node.DeepCopy()
+	if cordon {
+		if node.Spec.Unschedulable {
+			return nil
+		}
+		node.Spec.Unschedulable = true
+		if node.Annotations == nil {
+			node.Annotations = map[string]string{}
+		}
+		node.Annotations[wellknown.AnnotationTidalCordoned] = poolName
+	} else {
+		if !node.Spec.Unschedulable || node.Annotations[wellknown.AnnotationTidalCordoned] != poolName {
+			return nil
+		}
+		node.Spec.Unschedulable = false
+		delete(node.Annotations, wellknown.AnnotationTidalCordoned)
+	}
+	if err := r.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
+		return fmt.Errorf("tidal cordon=%v node %s: %w", cordon, node.Name, err)
+	}
+	return nil
 }
 
 func allocatedGPUOnNode(ctx context.Context, c client.Client, node *corev1.Node) int32 {

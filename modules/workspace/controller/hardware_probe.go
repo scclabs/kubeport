@@ -59,6 +59,7 @@ func (r *NodeHardwareProbeReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 	err := errors.Join(
 		ensurePlatformPriorityClasses(ctx, r.Client),
+		ensureNormalizedNodeLabels(ctx, r.Client, &node),
 		ensureHardwareInstanceTypes(ctx, r.Client, []*corev1.Node{&node}),
 		ensureAutoElasticPoolForNode(ctx, r.Client, &node),
 	)
@@ -94,6 +95,12 @@ func ensurePlatformPriorityClasses(ctx context.Context, c client.Client) error {
 			Description:      "Standard priority for regular TrainJob workloads.",
 		},
 		{
+			ObjectMeta:       metav1.ObjectMeta{Name: wellknown.PriorityTidalBatch},
+			Value:            -500,
+			PreemptionPolicy: &lower,
+			Description:      "Nighttime tidal batch priority; preempts opportunistic Spot (-1000) while yielding to full-price on-demand workloads.",
+		},
+		{
 			ObjectMeta:       metav1.ObjectMeta{Name: wellknown.PrioritySpotOpportunistic},
 			Value:            -1000,
 			PreemptionPolicy: &never,
@@ -118,6 +125,94 @@ func ensurePlatformPriorityClasses(ctx context.Context, c client.Client) error {
 	return errors.Join(errs...)
 }
 
+// ensureNormalizedNodeLabels stamps the three mutually exclusive Kueue flavor
+// label keys (gpu.scclabs.dev/model, network.scclabs.dev/rdma, and
+// capacity.scclabs.dev/provisioning) onto eligible compute nodes.
+func ensureNormalizedNodeLabels(ctx context.Context, c client.Client, node *corev1.Node) error {
+	if node == nil || !node.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	if _, ok := node.Labels["node-role.kubernetes.io/control-plane"]; ok {
+		return nil
+	}
+	if _, ok := node.Labels["node-role.kubernetes.io/master"]; ok {
+		return nil
+	}
+
+	gpuModel, _, rdma := resolvedNodeHardware(node)
+	rdmaVal := "false"
+	if rdma {
+		rdmaVal = "true"
+	}
+
+	prov := strings.TrimSpace(node.Labels[wellknown.LabelCapacityProvisioning])
+	if prov == "" {
+		var pools workspacev1alpha1.ResourcePoolList
+		if err := c.List(ctx, &pools); err != nil {
+			return fmt.Errorf("list resourcepools for node labeling: %w", err)
+		}
+		switch {
+		case node.Labels[wellknown.LabelNodeLifecycle] == wellknown.NodeLifecycleTidal ||
+			nodealloc.NodeHasTaintKey(node, wellknown.TaintTidalPool) ||
+			node.Labels[wellknown.TaintTidalPool] != "" ||
+			strings.HasPrefix(node.Labels[wellknown.LabelNodePool], "tidal-") ||
+			nodeMatchesPoolKind(node, pools.Items, kubeutil.IsTidalPool):
+			prov = wellknown.ProvisioningTidal
+		case nodealloc.NodeHasTaintKey(node, wellknown.TaintIaaSSpotPool) ||
+			nodeMatchesPoolKind(node, pools.Items, func(rp *workspacev1alpha1.ResourcePool) bool {
+				return rp != nil && rp.Spec.BillingMode == wellknown.BillingSpot
+			}):
+			prov = wellknown.ProvisioningIaaSSpot
+		case isNodeEligibleForAutoPool(node, pools.Items):
+			prov = wellknown.ProvisioningOnDemand
+		}
+	}
+
+	orig := node.DeepCopy()
+	if node.Labels == nil {
+		node.Labels = map[string]string{}
+	}
+	changed := false
+	if node.Labels[wellknown.LabelGPUModel] != gpuModel {
+		node.Labels[wellknown.LabelGPUModel] = gpuModel
+		changed = true
+	}
+	if node.Labels[wellknown.LabelNetworkRDMA] != rdmaVal {
+		node.Labels[wellknown.LabelNetworkRDMA] = rdmaVal
+		changed = true
+	}
+	if prov != "" && node.Labels[wellknown.LabelCapacityProvisioning] != prov {
+		node.Labels[wellknown.LabelCapacityProvisioning] = prov
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if err := c.Patch(ctx, node, client.MergeFrom(orig)); err != nil {
+		return fmt.Errorf("normalize flavor labels on node %s: %w", node.Name, err)
+	}
+	return nil
+}
+
+func nodeMatchesPoolKind(node *corev1.Node, pools []workspacev1alpha1.ResourcePool, pred func(*workspacev1alpha1.ResourcePool) bool) bool {
+	if node == nil {
+		return false
+	}
+	for i := range pools {
+		rp := &pools[i]
+		if !pred(rp) {
+			continue
+		}
+		if len(rp.Spec.NodeSelector) > 0 && labels.SelectorFromSet(rp.Spec.NodeSelector).Matches(labels.Set(node.Labels)) {
+			return true
+		}
+		if node.Labels[wellknown.LabelNodePool] == rp.Name {
+			return true
+		}
+	}
+	return false
+}
+
 func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *corev1.Node) error {
 	if node == nil {
 		return nil
@@ -137,7 +232,7 @@ func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *co
 		return nil
 	}
 
-	poolName, displayName, rdma := autoElasticPoolIdentity(node)
+	poolName, displayName, gpuModel, rdma := autoElasticPoolIdentity(node)
 	if node.Labels[wellknown.LabelAutoPool] != poolName {
 		orig := node.DeepCopy()
 		if node.Labels == nil {
@@ -170,6 +265,9 @@ func ensureAutoElasticPoolForNode(ctx context.Context, c client.Client, node *co
 				Mode:          workspacev1alpha1.ResourcePoolModeDedicated,
 				BillingMode:   wellknown.BillingElastic,
 				RDMAEnabled:   rdma,
+				Cohort:        wellknown.DefaultComputeCohort,
+				GPUModel:      gpuModel,
+				Provisioning:  wellknown.ProvisioningOnDemand,
 				NodeSelector:  map[string]string{wellknown.LabelAutoPool: poolName},
 				InstanceTypes: sliceNames,
 			},
@@ -239,22 +337,49 @@ func isNodeEligibleForAutoPool(node *corev1.Node, pools []workspacev1alpha1.Reso
 	return true
 }
 
-func autoElasticPoolIdentity(node *corev1.Node) (poolName, displayName string, rdma bool) {
-	rdma = nodealloc.NodeHasRDMA(node)
-	gpuCount := nodealloc.NodeGPUCount(node)
-	if gpuCount <= 0 {
-		return "elastic-cpu", "公共弹性池 (CPU)", false
+// resolvedNodeHardware derives the canonical (gpuSlug, displayModel, rdma)
+// hardware tuple from raw node discovery labels and capacity, falling back to
+// existing normalized labels when raw GFD labels are absent.
+func resolvedNodeHardware(node *corev1.Node) (gpuSlug, displayModel string, rdma bool) {
+	rdma = nodealloc.NodeHasRDMA(node) || (node != nil && node.Labels[wellknown.LabelNetworkRDMA] == "true")
+	if node == nil {
+		return wellknown.GPUModelCPU, "", rdma
 	}
-	gpuModel := nodealloc.NodeGPUModel(node)
-	slug := nodealloc.GPUSlug(gpuModel)
-	displayModel := gpuModel
+	rawModel := nodealloc.NodeGPUModel(node)
+	gpuCount := nodealloc.NodeGPUCount(node)
+	switch {
+	case rawModel != "":
+		return nodealloc.GPUSlug(rawModel), rawModel, rdma
+	case gpuCount > 0:
+		if cur := strings.TrimSpace(node.Labels[wellknown.LabelGPUModel]); cur != "" && !strings.EqualFold(cur, wellknown.GPUModelCPU) {
+			return nodealloc.GPUSlug(cur), strings.ToUpper(nodealloc.GPUSlug(cur)), rdma
+		}
+		slug := nodealloc.GPUSlug("")
+		return slug, strings.ToUpper(slug), rdma
+	default:
+		if cur := strings.TrimSpace(node.Labels[wellknown.LabelGPUModel]); cur != "" {
+			slug := nodealloc.GPUSlug(cur)
+			if slug == wellknown.GPUModelCPU {
+				return wellknown.GPUModelCPU, "", rdma
+			}
+			return slug, strings.ToUpper(slug), rdma
+		}
+		return wellknown.GPUModelCPU, "", rdma
+	}
+}
+
+func autoElasticPoolIdentity(node *corev1.Node) (poolName, displayName, gpuSlug string, rdma bool) {
+	slug, displayModel, rdma := resolvedNodeHardware(node)
+	if nodealloc.NodeGPUCount(node) <= 0 && slug == wellknown.GPUModelCPU {
+		return "elastic-cpu", "公共弹性池 (CPU)", wellknown.GPUModelCPU, false
+	}
 	if displayModel == "" {
 		displayModel = strings.ToUpper(slug)
 	}
 	if rdma {
-		return "elastic-" + slug + "-rdma", fmt.Sprintf("公共弹性池 (%s RDMA)", displayModel), true
+		return "elastic-" + slug + "-rdma", fmt.Sprintf("公共弹性池 (%s RDMA)", displayModel), slug, true
 	}
-	return "elastic-" + slug, fmt.Sprintf("公共弹性池 (%s)", displayModel), false
+	return "elastic-" + slug, fmt.Sprintf("公共弹性池 (%s)", displayModel), slug, false
 }
 
 // ensureHardwareInstanceTypes probes the given nodes' physical hardware and

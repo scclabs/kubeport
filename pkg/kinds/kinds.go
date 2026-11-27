@@ -62,6 +62,7 @@ func (k *Kind) GVKString() string { return k.Group + "/" + k.Version + "/" + k.K
 var Kinds = []Kind{
 	// Workspace tenancy.
 	{Name: "workspace", Kind: "Workspace", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "workspaces", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"ws"}},
+	{Name: "computecohort", Kind: "ComputeCohort", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "computecohorts", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"cohort", "cc"}},
 	{Name: "instancetype", Kind: "InstanceType", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "instancetypes", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"flavor", "it"}},
 	{Name: "resourcepool", Kind: "ResourcePool", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "resourcepools", Module: "workspace", Categories: []string{"kubeport"}, ClusterScoped: true, Aliases: []string{"pool", "rp"}},
 	{Name: "sshkey", Kind: "SSHKey", Group: "workspace.scclabs.dev", Version: "v1alpha1", Plural: "sshkeys", Module: "workspace", Categories: []string{"kubeport"}, Namespaced: true, Aliases: []string{"key", "sk"}},

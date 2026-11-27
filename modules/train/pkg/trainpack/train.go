@@ -216,7 +216,7 @@ func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Reso
 		}
 	}
 
-	nodeSelector, tolerations := kubeutil.PlacementFor(pool, it)
+	nodeSelector, tolerations := kubeutil.PlacementForQueue(pool, it, job.Spec.Queue)
 	affinity := kubeutil.ExcludeNodesAffinity(nil, job.Status.SuspectedBadNodes)
 
 	labels := Labels(job)
@@ -269,6 +269,9 @@ func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Reso
 		// (all-or-nothing) without introducing a second pod scheduler.
 		pod.Labels[wellknown.LabelQueue] = job.Spec.Queue
 		pod.Labels[wellknown.LabelKueueQueueName] = job.Spec.Queue
+		if job.Spec.MaxRuntimeSeconds > 0 {
+			pod.Labels[wellknown.LabelKueueMaxExecTimeSeconds] = strconv.FormatInt(job.Spec.MaxRuntimeSeconds, 10)
+		}
 		if job.Spec.Workers > 1 {
 			if pod.Annotations == nil {
 				pod.Annotations = map[string]string{}
@@ -281,7 +284,7 @@ func WorkerWithVolumes(job *trainv1alpha1.TrainJob, pool *workspacev1alpha1.Reso
 			pod.Annotations[wellknown.AnnotationKueueRetriableInGroup] = wellknown.KueueUnretriable
 		}
 	}
-	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, job.Spec.Priority, wellknown.PriorityTrain, job.Spec.Preemptible)
+	kubeutil.EnforceQueueQoS(pod, pool, job.Spec.Queue, job.Spec.Priority, wellknown.PriorityTrain, job.Spec.Preemptible)
 	return pod
 }
 

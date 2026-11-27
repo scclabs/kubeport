@@ -22,6 +22,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/scclabs/kubeport/apiserver/sts"
 	"github.com/scclabs/kubeport/pkg/identity"
@@ -349,4 +355,87 @@ func postJSONStatus(t *testing.T, srv *httptest.Server, path, secret string, pay
 		t.Fatalf("POST %s read: %v", path, err)
 	}
 	return resp.StatusCode, body
+}
+
+func TestV1WorkspaceCapacityEndpoint(t *testing.T) {
+	s := newStandaloneTestServer(t, "http://127.0.0.1:1")
+
+	cohort := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "ComputeCohort",
+		"metadata":   map[string]any{"name": "root-gpu-pool"},
+		"status": map[string]any{
+			"phase": "Ready",
+			"flavors": []any{
+				map[string]any{
+					"flavor":                "h800-rdma-ondemand",
+					"gpuModel":              "h800",
+					"rdma":                  true,
+					"provisioning":          "ondemand",
+					"effectiveCohortGPUs":   int64(16),
+					"sellableGuaranteeGPUs": int64(8),
+				},
+			},
+		},
+	}}
+	ws := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "Workspace",
+		"metadata":   map[string]any{"name": "alpha"},
+		"spec": map[string]any{
+			"displayName":   "Alpha",
+			"computeQuotas": []any{map[string]any{"gpuModel": "h800", "rdma": true, "guaranteedGPUs": int64(8)}},
+		},
+	}}
+	capListKinds := map[schema.GroupVersionResource]string{
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}:  "InstanceTypeList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}:  "ResourcePoolList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:     "WorkspaceList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "computecohorts"}: "ComputeCohortList",
+	}
+	srvDyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), capListKinds, cohort, ws)
+	s.inv.Subscribe(s.cfg.ClusterName, 99, srvDyn)
+	if !s.inv.WaitForSync(t.Context(), s.cfg.ClusterName, 5*time.Second) {
+		t.Fatalf("inventory cache did not sync")
+	}
+
+	srv := newTestHTTPServer(t, s)
+
+	st404, _ := getStatus(t, srv, "/v1/workspaces/nonexistent/capacity", westSecret)
+	if st404 != http.StatusNotFound {
+		t.Fatalf("missing workspace capacity status = %d, want 404", st404)
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/workspaces/alpha/capacity", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+westSecret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/workspaces/alpha/capacity status = %d, want 200", resp.StatusCode)
+	}
+	var out struct {
+		Workspace   string `json:"workspace"`
+		Cohort      string `json:"cohort"`
+		CohortPhase string `json:"cohortPhase"`
+		Flavors     []struct {
+			Flavor                string `json:"flavor"`
+			GuaranteedGPUs        int32  `json:"guaranteedGPUs"`
+			CohortElasticGPUs     int32  `json:"cohortElasticGPUs"`
+			SellableGuaranteeGPUs int32  `json:"sellableGuaranteeGPUs"`
+		} `json:"flavors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode capacity: %v", err)
+	}
+	if out.Workspace != "alpha" || out.Cohort != "root-gpu-pool" || out.CohortPhase != "Ready" ||
+		len(out.Flavors) != 1 || out.Flavors[0].Flavor != "h800-rdma" ||
+		out.Flavors[0].GuaranteedGPUs != 8 || out.Flavors[0].CohortElasticGPUs != 16 || out.Flavors[0].SellableGuaranteeGPUs != 8 {
+		t.Fatalf("unexpected /v1/workspaces/alpha/capacity payload: %+v", out)
+	}
 }

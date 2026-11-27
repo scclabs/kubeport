@@ -275,6 +275,7 @@ type PodBuildOptions struct {
 	SharedVolumes        map[string]*storagev1alpha1.SharedVolume
 	ObjectMounts         []ResolvedObjectMount
 	ResolvedModelVersion string
+	EffectiveQueue       string
 }
 
 // Pod builds one serving replica pod without ResourcePool placement overrides.
@@ -384,7 +385,11 @@ func PodWithOptions(svc *inferv1alpha1.InferService, opts *PodBuildOptions) *cor
 		resources[corev1.ResourceName(kubeutil.ResourceRDMA)] = kubeutil.MustQuantity("1")
 	}
 
-	nodeSelector, tolerations := kubeutil.PlacementFor(opts.Pool, opts.InstanceType)
+	queueName := svc.Spec.Queue
+	if opts.EffectiveQueue != "" {
+		queueName = opts.EffectiveQueue
+	}
+	nodeSelector, tolerations := kubeutil.PlacementForQueue(opts.Pool, opts.InstanceType, queueName)
 
 	podName := opts.PodName
 	if podName == "" {
@@ -424,11 +429,11 @@ func PodWithOptions(svc *inferv1alpha1.InferService, opts *PodBuildOptions) *cor
 	}
 	pod := kubeutil.Pod(podOpts)
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(svc.Spec.Workspace)
-	if svc.Spec.Queue != "" {
-		pod.Labels[wellknown.LabelQueue] = svc.Spec.Queue
-		pod.Labels[wellknown.LabelKueueQueueName] = svc.Spec.Queue
+	if queueName != "" {
+		pod.Labels[wellknown.LabelQueue] = queueName
+		pod.Labels[wellknown.LabelKueueQueueName] = queueName
 	}
-	kubeutil.ApplyWorkloadQoSWithDefault(pod, opts.Pool, svc.Spec.Priority, wellknown.PriorityInferHigh, svc.Spec.AllowPreemptible)
+	kubeutil.EnforceQueueQoS(pod, opts.Pool, queueName, svc.Spec.Priority, wellknown.PriorityInferHigh, svc.Spec.AllowPreemptible)
 	applyProbes(pod, svc)
 
 	drain := DrainSeconds(svc)
@@ -590,6 +595,20 @@ func PodRevisionHashWithOptions(
 	objectMounts []ResolvedObjectMount,
 	resolvedModelVersion string,
 ) string {
+	return PodRevisionHashWithQueue(svc, "", pool, it, sharedVolumes, objectMounts, resolvedModelVersion)
+}
+
+// PodRevisionHashWithQueue computes the template revision digest including an
+// explicit effective queue override from the InferService reconciler.
+func PodRevisionHashWithQueue(
+	svc *inferv1alpha1.InferService,
+	effectiveQueue string,
+	pool *workspacev1alpha1.ResourcePoolSpec,
+	it *workspacev1alpha1.InstanceTypeSpec,
+	sharedVolumes map[string]*storagev1alpha1.SharedVolume,
+	objectMounts []ResolvedObjectMount,
+	resolvedModelVersion string,
+) string {
 	norm := svc.DeepCopy()
 	norm.Spec.Replicas = 1
 	norm.Spec.Autoscaling = nil
@@ -607,6 +626,7 @@ func PodRevisionHashWithOptions(
 		SharedVolumes:        sharedVolumes,
 		ObjectMounts:         objectMounts,
 		ResolvedModelVersion: resolvedModelVersion,
+		EffectiveQueue:       effectiveQueue,
 	})
 	payload := struct {
 		Queue        string            `json:"queue,omitempty"`
@@ -763,9 +783,13 @@ func buildLWSObject(svc *inferv1alpha1.InferService, lwsName string, workers, re
 	if opts.Role != "" {
 		lwsLabels[wellknown.LabelInferRole] = opts.Role
 	}
-	if svc.Spec.Queue != "" {
-		lwsLabels[wellknown.LabelQueue] = svc.Spec.Queue
-		lwsLabels[wellknown.LabelKueueQueueName] = svc.Spec.Queue
+	queueName := svc.Spec.Queue
+	if opts != nil && opts.EffectiveQueue != "" {
+		queueName = opts.EffectiveQueue
+	}
+	if queueName != "" {
+		lwsLabels[wellknown.LabelQueue] = queueName
+		lwsLabels[wellknown.LabelKueueQueueName] = queueName
 	}
 
 	obj := &unstructured.Unstructured{Object: map[string]any{}}

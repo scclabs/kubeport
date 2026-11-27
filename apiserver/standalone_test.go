@@ -88,9 +88,10 @@ func subscribeCluster(t *testing.T, s *Server, cluster, flavor string) {
 	t.Helper()
 	sch := runtime.NewScheme()
 	listKinds := map[schema.GroupVersionResource]string{
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}: "ResourcePoolList",
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}: "InstanceTypeList",
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:    "WorkspaceList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}:  "ResourcePoolList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}:  "InstanceTypeList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:     "WorkspaceList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "computecohorts"}: "ComputeCohortList",
 	}
 	pool := &unstructured.Unstructured{
 		Object: map[string]any{
@@ -518,9 +519,10 @@ func TestInventoryResourcePoolFilter(t *testing.T) {
 
 	sch := runtime.NewScheme()
 	listKinds := map[schema.GroupVersionResource]string{
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}: "ResourcePoolList",
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}: "InstanceTypeList",
-		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:    "WorkspaceList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "resourcepools"}:  "ResourcePoolList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "instancetypes"}:  "InstanceTypeList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "workspaces"}:     "WorkspaceList",
+		{Group: "workspace.scclabs.dev", Version: "v1alpha1", Resource: "computecohorts"}: "ComputeCohortList",
 	}
 	poolGPU := &unstructured.Unstructured{
 		Object: map[string]any{

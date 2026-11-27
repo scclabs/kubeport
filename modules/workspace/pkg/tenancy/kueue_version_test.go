@@ -87,4 +87,16 @@ func TestResolveVersionsPrefersNewestWhenBothServed(t *testing.T) {
 	if got.ClusterQueue.Version != "v1beta2" {
 		t.Fatalf("resolved %s, want v1beta2", got.ClusterQueue.Version)
 	}
+	if got.HasCohort {
+		t.Fatalf("expected HasCohort=false when Cohort CRD is not registered")
+	}
+
+	m.Add(vs2.Cohort, meta.RESTScopeRoot)
+	got, err = ResolveVersions(m)
+	if err != nil {
+		t.Fatalf("ResolveVersions with Cohort: %v", err)
+	}
+	if !got.HasCohort || got.Cohort.Version != "v1beta2" {
+		t.Fatalf("expected HasCohort=true v1beta2, got %+v", got)
+	}
 }

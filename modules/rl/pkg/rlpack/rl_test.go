@@ -282,3 +282,37 @@ func TestRLPodsPropagateQueueAndTidalGracePeriod(t *testing.T) {
 		t.Fatalf("override KP_PREEMPTION_GRACE_SECONDS = %q, want 240", envOf(trainerOverride)["KP_PREEMPTION_GRACE_SECONDS"])
 	}
 }
+
+func TestRLPodsLogicalQueuePlacementAndSpotClamping(t *testing.T) {
+	job := testJob()
+	job.Spec.Queue = wellknown.QueueSpot
+	job.Spec.Rollout.ResourcePool = ""
+	job.Spec.Trainer.ResourcePool = ""
+	job.Spec.MaxRuntimeSeconds = 7200
+
+	flavor := testFlavor(true)
+	rollout, err := RolloutPodWithPool(job, nil, flavor, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trainer, err := TrainerPodWithPool(job, nil, flavor, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, pod := range map[string]*corev1.Pod{"rollout": rollout, "trainer": trainer} {
+		if pod.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+			t.Fatalf("%s PriorityClassName = %q, want %s", name, pod.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
+		}
+		if pod.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassSpot ||
+			pod.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot ||
+			pod.Labels[wellknown.LabelKueueMaxExecTimeSeconds] != "7200" {
+			t.Fatalf("%s unexpected spot labels: %+v", name, pod.Labels)
+		}
+		if pod.Spec.NodeSelector[wellknown.LabelGPUModel] != "nvidia" || pod.Spec.NodeSelector[wellknown.LabelNetworkRDMA] != "true" {
+			t.Fatalf("%s unexpected logical hardware nodeSelector: %+v", name, pod.Spec.NodeSelector)
+		}
+		if _, hasProv := pod.Spec.NodeSelector[wellknown.LabelCapacityProvisioning]; hasProv {
+			t.Fatalf("%s must omit capacity.scclabs.dev/provisioning: %+v", name, pod.Spec.NodeSelector)
+		}
+	}
+}

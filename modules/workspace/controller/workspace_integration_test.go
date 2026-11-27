@@ -25,6 +25,7 @@ package controller_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -381,6 +382,97 @@ func TestTidalResourcePoolLifecycleEnvtest(t *testing.T) {
 		}
 		if got.Status.Phase != wellknown.PhaseOffline || got.Status.AvailabilityState != workspacev1alpha1.ResourcePoolAvailabilityStateOffline {
 			return &statusError{msg: "pool phase/state not Offline yet: " + got.Status.Phase}
+		}
+		return nil
+	})
+}
+
+// TestComputeCohortAndManagedQueuesIntegration verifies ComputeCohort N+1 capacity
+// accounting and WorkspaceReconciler automatic managed queue creation in envtest.
+func TestComputeCohortAndManagedQueuesIntegration(t *testing.T) {
+	env := testenv.Start(t)
+	startManager(t, env)
+	ctx := context.Background()
+
+	cohort := &workspacev1alpha1.ComputeCohort{
+		ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultComputeCohort},
+		Spec: workspacev1alpha1.ComputeCohortSpec{
+			DisplayName:      "Root GPU Pool",
+			HotSpareDefaults: &workspacev1alpha1.ComputeCohortHotSpareSpec{DefaultNodes: 1},
+		},
+	}
+	if err := env.Client.Create(ctx, cohort); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"cohort-n1", "cohort-n2", "cohort-n3"} {
+		n := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name,
+				Labels: map[string]string{
+					wellknown.LabelGPUModel:             "h800",
+					wellknown.LabelNetworkRDMA:          "true",
+					wellknown.LabelCapacityProvisioning: wellknown.ProvisioningOnDemand,
+				},
+			},
+		}
+		if err := env.Client.Create(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		n.Status = corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:                    resource.MustParse("64"),
+				corev1.ResourceMemory:                 resource.MustParse("512Gi"),
+				corev1.ResourceName("nvidia.com/gpu"): resource.MustParse("8"),
+			},
+		}
+		if err := env.Client.Status().Update(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	borrow := int32(16)
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "cohort-ws"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Cohort Workspace",
+			ComputeQuotas: []workspacev1alpha1.WorkspaceComputeQuota{
+				{GPUModel: "h800", RDMA: true, GuaranteedGPUs: 8, BorrowLimitGPUs: &borrow},
+			},
+		},
+	}
+	if err := env.Client.Create(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+
+	eventually(t, 30*time.Second, func() error {
+		var got workspacev1alpha1.ComputeCohort
+		if err := env.Client.Get(ctx, types.NamespacedName{Name: wellknown.DefaultComputeCohort}, &got); err != nil {
+			return err
+		}
+		if got.Status.Phase != "Ready" || len(got.Status.Flavors) == 0 {
+			return &statusError{msg: fmt.Sprintf("cohort status not ready yet: %+v", got.Status)}
+		}
+		var foundH800 bool
+		for _, fl := range got.Status.Flavors {
+			if fl.Flavor == "h800-rdma-ondemand" {
+				foundH800 = true
+				// 24 GPUs across 3 nodes - 8 hot-spare = 16 usable; 8 guaranteed -> 8 additional sellable / elastic.
+				if fl.SellableGuaranteeGPUs != 8 || fl.EffectiveCohortGPUs != 8 {
+					return &statusError{msg: fmt.Sprintf("unexpected h800-rdma-ondemand accounting: %+v", fl)}
+				}
+			}
+		}
+		if !foundH800 {
+			return &statusError{msg: "h800-rdma-ondemand flavor missing in status"}
+		}
+		var qOD, qSpot workspacev1alpha1.Queue
+		if err := env.Client.Get(ctx, types.NamespacedName{Namespace: "cohort-ws", Name: wellknown.QueueOnDemand}, &qOD); err != nil {
+			return err
+		}
+		if err := env.Client.Get(ctx, types.NamespacedName{Namespace: "cohort-ws", Name: wellknown.QueueSpot}, &qSpot); err != nil {
+			return err
 		}
 		return nil
 	})

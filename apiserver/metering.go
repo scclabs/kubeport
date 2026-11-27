@@ -36,20 +36,22 @@ import (
 // MeteringRecord is one pure physical usage slice projected from a UsageRecord
 // CRD (strictly without pricing, currency, or account balances).
 type MeteringRecord struct {
-	ID             string            `json:"id"`
-	Workspace      string            `json:"workspace"`
-	Cluster        string            `json:"cluster"`
-	WorkloadUID    string            `json:"workloadUid,omitempty"`
-	WorkloadKind   string            `json:"workloadKind,omitempty"`
-	InstanceType   string            `json:"instanceType,omitempty"`
-	ResourceType   string            `json:"resourceType,omitempty"`
-	Metric         string            `json:"metric"`
-	Quantity       string            `json:"quantity"`
-	UsageSeconds   int64             `json:"usageSeconds,omitempty"`
-	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
-	WindowStart    time.Time         `json:"windowStart"`
-	WindowEnd      time.Time         `json:"windowEnd"`
-	CreatedAt      time.Time         `json:"createdAt"`
+	ID                 string            `json:"id"`
+	Workspace          string            `json:"workspace"`
+	Cluster            string            `json:"cluster"`
+	WorkloadUID        string            `json:"workloadUid,omitempty"`
+	WorkloadKind       string            `json:"workloadKind,omitempty"`
+	InstanceType       string            `json:"instanceType,omitempty"`
+	ResourceType       string            `json:"resourceType,omitempty"`
+	QueueClass         string            `json:"queueClass,omitempty"`
+	ActualProvisioning string            `json:"actualProvisioning,omitempty"`
+	Metric             string            `json:"metric"`
+	Quantity           string            `json:"quantity"`
+	UsageSeconds       int64             `json:"usageSeconds,omitempty"`
+	ExternalLabels     map[string]string `json:"externalLabels,omitempty"`
+	WindowStart        time.Time         `json:"windowStart"`
+	WindowEnd          time.Time         `json:"windowEnd"`
+	CreatedAt          time.Time         `json:"createdAt"`
 }
 
 // MeteringPage is a cursor-paginated list of physical metering records.
@@ -461,16 +463,18 @@ func (s *Server) localMeteringRecords(
 			wlKind = asString(spec["workloadType"])
 		}
 		rec := MeteringRecord{
-			ID:             u.GetNamespace() + "/" + u.GetName(),
-			Workspace:      recWS,
-			Cluster:        s.cfg.ClusterName,
-			WorkloadKind:   wlKind,
-			InstanceType:   asString(spec["instanceType"]),
-			ResourceType:   asString(spec["resourcePool"]),
-			Metric:         recMetric,
-			Quantity:       asString(spec["quantity"]),
-			ExternalLabels: extractSpecExternalLabels(spec, u.GetAnnotations()),
-			CreatedAt:      u.GetCreationTimestamp().UTC(),
+			ID:                 u.GetNamespace() + "/" + u.GetName(),
+			Workspace:          recWS,
+			Cluster:            s.cfg.ClusterName,
+			WorkloadKind:       wlKind,
+			InstanceType:       asString(spec["instanceType"]),
+			ResourceType:       asString(spec["resourcePool"]),
+			QueueClass:         asString(spec["queueClass"]),
+			ActualProvisioning: asString(spec["actualProvisioning"]),
+			Metric:             recMetric,
+			Quantity:           asString(spec["quantity"]),
+			ExternalLabels:     extractSpecExternalLabels(spec, u.GetAnnotations()),
+			CreatedAt:          u.GetCreationTimestamp().UTC(),
 		}
 		if start != nil {
 			rec.WindowStart = start.UTC()

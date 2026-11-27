@@ -65,6 +65,12 @@ operator:
   metricsAddr: ":8081"
   healthAddr: ":8082"
 
+# Unified Kueue logical quota & N+1 hot-spare scheduling defaults.
+scheduling:
+  defaultCohort: root-gpu-pool
+  createDefaultCohort: true
+  hotSpareNodes: 1
+
 # Volume file transfer: `kpctl storage ls` and `kpctl storage cp`.
 #
 # One agent per workspace namespace, holding that workspace's storage claims.

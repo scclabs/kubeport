@@ -139,6 +139,18 @@ func (s *Server) translateDevBoxManifest(ctx context.Context, targetWS string, o
 		effPool *workspacev1alpha1.ResourcePoolSpec
 		itSpec  *workspacev1alpha1.InstanceTypeSpec
 	)
+	if queueName == "" && poolName == "" && wsName != "" {
+		if d, dErr := needDyn(); dErr == nil {
+			var qObj workspacev1alpha1.Queue
+			if gErr := fetchTyped(ctx, d, "Queue", wellknown.WorkspaceNamespace(wsName), wellknown.QueueOnDemand, &qObj); gErr == nil {
+				queueName = wellknown.QueueOnDemand
+			}
+		}
+	}
+	if err := kubeutil.ValidateQueueAdmission(wellknown.WorkloadDevBox, queueName, false); err != nil {
+		return api.BadRequest(err.Error(), fmt.Sprintf("use queue %q for DevBox workloads", wellknown.QueueOnDemand))
+	}
+
 	if poolName != "" || itName != "" {
 		d, err := needDyn()
 		if err != nil {
@@ -185,7 +197,7 @@ func (s *Server) translateDevBoxManifest(ctx context.Context, targetWS string, o
 		}
 
 		sched := ensureSubMap(spec, "scheduling")
-		nsSel, tols := kubeutil.PlacementFor(effPool, itSpec)
+		nsSel, tols := kubeutil.PlacementForQueue(effPool, itSpec, queueName)
 		mergeStringMapField(sched, "nodeSelector", nsSel)
 		appendTolerationsField(sched, tols)
 
@@ -263,6 +275,12 @@ func (s *Server) translateDevBoxManifest(ctx context.Context, targetWS string, o
 	if queueName != "" {
 		platformLabels[wellknown.LabelQueue] = queueName
 		platformLabels[wellknown.LabelKueueQueueName] = queueName
+		if queueName == wellknown.QueueOnDemand {
+			platformLabels[wellknown.LabelQueueClass] = wellknown.QueueClassOnDemand
+			if platformLabels[wellknown.LabelBillingMode] == "" {
+				platformLabels[wellknown.LabelBillingMode] = wellknown.BillingElastic
+			}
+		}
 	}
 	if len(platformLabels) > 0 {
 		applyDevBoxLabels(obj, spec, platformLabels)

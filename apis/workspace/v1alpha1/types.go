@@ -52,6 +52,57 @@ type WorkspaceSpec struct {
 	// echoed verbatim in API and metering responses.
 	// +optional
 	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
+	// ManagedQueues automatically materializes and reconciles the workspace's
+	// managed "ondemand" and "spot" Queues against its ComputeQuotas and SpotQuota.
+	// +optional
+	ManagedQueues *bool `json:"managedQueues,omitempty"`
+	// ComputeQuotas declares per-accelerator logical guaranteed GPUs, borrowing
+	// limits, and lending limits without binding physical nodes to this workspace.
+	// +optional
+	ComputeQuotas []WorkspaceComputeQuota `json:"computeQuotas,omitempty"`
+	// SpotQuota configures the workspace's opportunistic Spot queue caps and
+	// overflow tiers (ondemand idle -> tidal -> iaas-spot).
+	// +optional
+	SpotQuota *WorkspaceSpotQuota `json:"spotQuota,omitempty"`
+}
+
+// WorkspaceComputeQuota declares logical guaranteed and elastic limits for one
+// accelerator family inside a ComputeCohort.
+type WorkspaceComputeQuota struct {
+	// GPUModel is the normalized accelerator family slug (e.g. "h800", "a100", "cpu").
+	// +kubebuilder:validation:MinLength=1
+	GPUModel string `json:"gpuModel"`
+	// RDMA distinguishes RDMA-capable fabric nodes from non-RDMA nodes.
+	// +optional
+	RDMA bool `json:"rdma,omitempty"`
+	// GuaranteedGPUs is the logical nominalQuota protected from eviction (0 = pure elastic).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	GuaranteedGPUs int32 `json:"guaranteedGPUs,omitempty"`
+	// BorrowLimitGPUs caps additional GPUs borrowed from the shared cohort (nil = unlimited, 0 = forbid borrowing).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	BorrowLimitGPUs *int32 `json:"borrowLimitGPUs,omitempty"`
+	// LendingLimitGPUs caps how many idle guaranteed GPUs may be lent out (nil = full lending, 0 = zero-wait exclusive).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	LendingLimitGPUs *int32 `json:"lendingLimitGPUs,omitempty"`
+}
+
+// WorkspaceSpotQuota bounds opportunistic Spot queue consumption for one workspace.
+type WorkspaceSpotQuota struct {
+	// Enabled controls whether the workspace receives a managed "spot" Queue (defaults to true).
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+	// AllowTidal includes *-tidal ResourceFlavors in the Spot waterfall (defaults to true).
+	// +optional
+	AllowTidal *bool `json:"allowTidal,omitempty"`
+	// AllowIaaSSpot includes *-iaas-spot cloud spot ResourceFlavors at the tail of the waterfall.
+	// +optional
+	AllowIaaSSpot *bool `json:"allowIaaSSpot,omitempty"`
+	// BorrowLimitByFlavor caps simultaneous Spot GPUs per hardware family key (e.g. "h800-rdma": 32).
+	// +optional
+	BorrowLimitByFlavor map[string]int32 `json:"borrowLimitByFlavor,omitempty"`
 }
 
 // WorkspaceNetworkSpec configures workspace-level outbound access control,
@@ -213,6 +264,9 @@ type ResourcePoolSpec struct {
 	// +optional
 	InstanceTypes []string `json:"instanceTypes,omitempty"`
 	// ReservedForWorkspaces restricts the pool to these tenants (empty = shared).
+	//
+	// Legacy physical-pinning option: prefer logical Workspace.spec.computeQuotas
+	// inside a ComputeCohort instead of physically pinning nodes to workspaces.
 	// +optional
 	ReservedForWorkspaces []string `json:"reservedForWorkspaces,omitempty"`
 	// RDMAEnabled marks the pool as having high-speed RDMA fabric for
@@ -222,12 +276,40 @@ type ResourcePoolSpec struct {
 	// AutoAllocate asks the ResourcePoolReconciler to automatically select and
 	// claim idle whole nodes matching an InstanceType rather than relying solely
 	// on a manual nodeSelector.
+	//
+	// Legacy physical-pinning option: prefer logical Workspace.spec.computeQuotas
+	// for N+1 self-healing without binding physical servers to tenants.
 	// +optional
 	AutoAllocate *ResourcePoolAutoAllocate `json:"autoAllocate,omitempty"`
 	// Availability declares node lifecycle and day-night tidal scheduling windows
 	// independently from billingMode and workload preemptibility.
 	// +optional
 	Availability *ResourcePoolAvailabilitySpec `json:"availability,omitempty"`
+	// Cohort names the ComputeCohort that aggregates this pool's live capacity.
+	// +optional
+	Cohort string `json:"cohort,omitempty"`
+	// GPUModel records the normalized accelerator family slug (e.g. "h800", "cpu").
+	// +optional
+	GPUModel string `json:"gpuModel,omitempty"`
+	// Provisioning declares the mutually exclusive physical provisioning tier
+	// ("ondemand" | "tidal" | "iaas-spot" | "shared-devbox").
+	// +kubebuilder:validation:Enum=ondemand;tidal;iaas-spot;shared-devbox
+	// +optional
+	Provisioning string `json:"provisioning,omitempty"`
+	// HotSpareNodes overrides the N+1 hot-spare node reserve deducted from sellable
+	// elastic capacity for this pool.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	HotSpareNodes *int32 `json:"hotSpareNodes,omitempty"`
+	// AdmissionCheck names a Kueue AdmissionCheck (e.g. ProvisioningRequest)
+	// attached to queues consuming this pool's flavor.
+	// +optional
+	AdmissionCheck string `json:"admissionCheck,omitempty"`
+	// IaaSCapGPUs caps cloud autoscaler spot capacity advertised to the Cohort
+	// when Provisioning is "iaas-spot".
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	IaaSCapGPUs int32 `json:"iaasCapGPUs,omitempty"`
 }
 
 // ResourcePoolAvailabilityKind classifies the physical node lifecycle SLA of a ResourcePool.
@@ -405,21 +487,22 @@ const (
 	QueueQuotaModeDynamicPool QueueQuotaMode = "DynamicPool"
 )
 
-// QueueSpec declares a queue's owning tenant, pool and nominal quota.
+// QueueSpec declares a queue's owning tenant, pool/flavors, and nominal quota.
 type QueueSpec struct {
 	// Workspace is the owning tenant (namespace mirror).
 	// +kubebuilder:validation:MinLength=1
 	Workspace string `json:"workspace"`
-	// ResourcePool is the pool this queue borrows from.
-	// +kubebuilder:validation:MinLength=1
-	ResourcePool string `json:"resourcePool"`
+	// ResourcePool is the legacy single pool this queue draws from (optional when Flavors is set).
+	// +optional
+	ResourcePool string `json:"resourcePool,omitempty"`
 	// DisplayName is the console label.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
 	// NominalQuota is the guaranteed GPU-card count for this tenant's queue.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=8
-	NominalQuota int32 `json:"nominalQuota"`
+	// +optional
+	NominalQuota int32 `json:"nominalQuota,omitempty"`
 	// BorrowLimit allows bursting into the pool's free capacity.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
@@ -430,6 +513,7 @@ type QueueSpec struct {
 	// PreemptionPolicy is one of Never | LowerPriority | LowerOrEqualPriority.
 	// +kubebuilder:validation:Enum=Never;LowerPriority;LowerOrEqualPriority
 	// +kubebuilder:default=LowerPriority
+	// +optional
 	PreemptionPolicy string `json:"preemptionPolicy,omitempty"`
 	// QuotaMode selects Static (default) or DynamicPool (syncs live schedulableGPU from the pool).
 	// +kubebuilder:validation:Enum=Static;DynamicPool
@@ -439,6 +523,58 @@ type QueueSpec struct {
 	// FallbackPools lists ordered secondary ResourcePools for multi-flavor overflow scheduling.
 	// +optional
 	FallbackPools []string `json:"fallbackPools,omitempty"`
+	// QueueClass selects the scheduling profile ("OnDemand" | "Spot" | "Tidal" | "Custom").
+	// +kubebuilder:validation:Enum=OnDemand;Spot;Tidal;Custom
+	// +kubebuilder:default=Custom
+	// +optional
+	QueueClass string `json:"queueClass,omitempty"`
+	// Cohort overrides the Kueue Cohort name this queue joins (defaults to Workspace.spec.cohort).
+	// +optional
+	Cohort string `json:"cohort,omitempty"`
+	// Flavors declares explicit per-ResourceFlavor nominal, borrow, and lending quotas
+	// (supports nominalQuota: 0 and multi-flavor waterfalls inside one ClusterQueue).
+	// +optional
+	Flavors []QueueFlavorQuota `json:"flavors,omitempty"`
+	// BorrowMaxPriorityThreshold bounds which peer workloads may be preempted while
+	// borrowing cohort quota (e.g. -100 protects full-price workloads while evicting Spot/Tidal).
+	// +optional
+	BorrowMaxPriorityThreshold *int32 `json:"borrowMaxPriorityThreshold,omitempty"`
+	// FlavorFungibility configures Kueue multi-flavor search behavior when borrowing/preempting.
+	// +optional
+	FlavorFungibility *QueueFlavorFungibility `json:"flavorFungibility,omitempty"`
+	// AdmissionChecks names Kueue AdmissionChecks applied to this ClusterQueue.
+	// +optional
+	AdmissionChecks []string `json:"admissionChecks,omitempty"`
+}
+
+// QueueFlavorQuota declares per-flavor quota bounds in a Queue.
+type QueueFlavorQuota struct {
+	// Name is the Kueue ResourceFlavor name (e.g. "h800-rdma-ondemand").
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// NominalQuota is the guaranteed GPU count for this flavor (0 for pure elastic or Spot).
+	// +kubebuilder:validation:Minimum=0
+	NominalQuota int32 `json:"nominalQuota,omitempty"`
+	// BorrowLimit caps additional GPUs borrowed from the Cohort for this flavor (nil = unlimited).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	BorrowLimit *int32 `json:"borrowLimit,omitempty"`
+	// LendingLimit caps idle guaranteed GPUs lent out to the Cohort (nil = unlimited, 0 = exclusive).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	LendingLimit *int32 `json:"lendingLimit,omitempty"`
+}
+
+// QueueFlavorFungibility controls Kueue flavorFungibility search order.
+type QueueFlavorFungibility struct {
+	// WhenCanBorrow controls whether Kueue stops searching or tries the next flavor when borrowing.
+	// +kubebuilder:validation:Enum=MayStopSearch;TryNextFlavor
+	// +optional
+	WhenCanBorrow string `json:"whenCanBorrow,omitempty"`
+	// WhenCanPreempt controls whether Kueue stops searching or tries the next flavor when preempting.
+	// +kubebuilder:validation:Enum=MayStopSearch;TryNextFlavor
+	// +optional
+	WhenCanPreempt string `json:"whenCanPreempt,omitempty"`
 }
 
 // QueueStatus reflects the underlying Kueue ClusterQueue state.
@@ -574,6 +710,93 @@ type InstanceTypeList struct {
 	Items           []InstanceType `json:"items"`
 }
 
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster,shortName=cc,categories=kubeport
+// +kubebuilder:printcolumn:name="Display",type=string,JSONPath=`.spec.displayName`
+// +kubebuilder:printcolumn:name="Parent",type=string,JSONPath=`.spec.parentCohort`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// ComputeCohort aggregates cluster-wide unallocated elastic GPU capacity, N+1
+// hot-spare reserves, and dynamic tidal capacity into a single Kueue Cohort.
+type ComputeCohort struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ComputeCohortSpec   `json:"spec,omitempty"`
+	Status ComputeCohortStatus `json:"status,omitempty"`
+}
+
+// ComputeCohortSpec declares cohort topology, hot-spare defaults, and IaaS spot caps.
+type ComputeCohortSpec struct {
+	// DisplayName is the console label for this shared compute pool.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// ParentCohort optionally links this cohort under a parent ComputeCohort tree.
+	// +optional
+	ParentCohort string `json:"parentCohort,omitempty"`
+	// HotSpareDefaults sets N+1 physical node reserve counts per on-demand flavor.
+	// +optional
+	HotSpareDefaults *ComputeCohortHotSpareSpec `json:"hotSpareDefaults,omitempty"`
+	// IaaSSpotCapGPUs sets default cloud spot autoscaler GPU caps by flavor name when no ResourcePool overrides it.
+	// +optional
+	IaaSSpotCapGPUs map[string]int32 `json:"iaasSpotCapGPUs,omitempty"`
+}
+
+// ComputeCohortHotSpareSpec configures N+1 physical redundancy reserves.
+type ComputeCohortHotSpareSpec struct {
+	// DefaultNodes is the default number of whole nodes held back per on-demand GPU family (0 disables).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	DefaultNodes int32 `json:"defaultNodes,omitempty"`
+	// PerFlavorNodes overrides DefaultNodes for specific ResourceFlavor names.
+	// +optional
+	PerFlavorNodes map[string]int32 `json:"perFlavorNodes,omitempty"`
+}
+
+// ComputeCohortStatus publishes reconciled capacity, hot-spare buffers, and invariant health.
+type ComputeCohortStatus struct {
+	// Phase is Ready | Degraded | Oversubscribed.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// Flavors reports per-ResourceFlavor live capacity, guarantees, and cohort pool headroom.
+	// +optional
+	Flavors []CohortFlavorStatus `json:"flavors,omitempty"`
+	// Conditions summarize capacity safety invariants and Kueue Cohort projection health.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// ObservedGeneration is the last reconciled generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// CohortFlavorStatus reports reconciled capacity accounting for one ResourceFlavor.
+type CohortFlavorStatus struct {
+	Flavor                string `json:"flavor"`
+	GPUModel              string `json:"gpuModel"`
+	RDMA                  bool   `json:"rdma,omitempty"`
+	Provisioning          string `json:"provisioning"`
+	HealthyNodes          int32  `json:"healthyNodes,omitempty"`
+	SchedulableGPUs       int32  `json:"schedulableGPUs,omitempty"`
+	HotSpareGPUs          int32  `json:"hotSpareGPUs,omitempty"`
+	ReservedWorkspaceGPUs int32  `json:"reservedWorkspaceGPUs,omitempty"`
+	EffectiveCohortGPUs   int32  `json:"effectiveCohortGPUs,omitempty"`
+	SellableGuaranteeGPUs int32  `json:"sellableGuaranteeGPUs,omitempty"`
+	DegradedShortfallGPUs int32  `json:"degradedShortfallGPUs,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// ComputeCohortList contains a list of ComputeCohort.
+type ComputeCohortList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []ComputeCohort `json:"items"`
+}
+
 func init() {
 	SchemeBuilder.Register(
 		&Workspace{}, &WorkspaceList{},
@@ -581,6 +804,7 @@ func init() {
 		&Queue{}, &QueueList{},
 		&InstanceType{}, &InstanceTypeList{},
 		&SSHKey{}, &SSHKeyList{},
+		&ComputeCohort{}, &ComputeCohortList{},
 	)
 }
 

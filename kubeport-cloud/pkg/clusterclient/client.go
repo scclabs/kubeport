@@ -60,10 +60,12 @@ type MeteringRecord struct {
 	WorkloadKind   string            `json:"workloadKind,omitempty"`
 	WorkloadName   string            `json:"workloadName,omitempty"`
 	InstanceType   string            `json:"instanceType,omitempty"`
-	ResourcePool   string            `json:"resourcePool,omitempty"`
-	ResourceType   string            `json:"resourceType,omitempty"`
-	BillingMode    string            `json:"billingMode,omitempty"`
-	Metric         string            `json:"metric"`
+	ResourcePool       string            `json:"resourcePool,omitempty"`
+	ResourceType       string            `json:"resourceType,omitempty"`
+	BillingMode        string            `json:"billingMode,omitempty"`
+	QueueClass         string            `json:"queueClass,omitempty"`
+	ActualProvisioning string            `json:"actualProvisioning,omitempty"`
+	Metric             string            `json:"metric"`
 	Quantity       string            `json:"quantity"`
 	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
 	WindowStart    time.Time         `json:"windowStart"`
@@ -456,4 +458,69 @@ func (c *Client) FetchMeteringRecords(ctx context.Context, cluster *store.Cluste
 	var out MeteringPage
 	_, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodGet, "/v1/metering/records?"+q.Encode(), nil, "", &out)
 	return out, err
+}
+
+// WorkspaceFlavorCapacity mirrors kp-apiserver's /v1/workspaces/{workspace}/capacity item.
+type WorkspaceFlavorCapacity struct {
+	Flavor                string `json:"flavor"`
+	GPUModel              string `json:"gpuModel"`
+	RDMA                  bool   `json:"rdma,omitempty"`
+	GuaranteedGPUs        int32  `json:"guaranteedGPUs"`
+	BorrowLimitGPUs       *int32 `json:"borrowLimitGPUs,omitempty"`
+	LendingLimitGPUs      *int32 `json:"lendingLimitGPUs,omitempty"`
+	CohortElasticGPUs     int32  `json:"cohortElasticGPUs"`
+	TidalSchedulableGPUs  int32  `json:"tidalSchedulableGPUs"`
+	IaaSSpotCapGPUs       int32  `json:"iaasSpotCapGPUs"`
+	SellableGuaranteeGPUs int32  `json:"sellableGuaranteeGPUs"`
+	DegradedShortfallGPUs int32  `json:"degradedShortfallGPUs,omitempty"`
+	SpotBorrowLimitGPUs   *int32 `json:"spotBorrowLimitGPUs,omitempty"`
+}
+
+// WorkspaceCapacity mirrors kp-apiserver's GET /v1/workspaces/{workspace}/capacity response.
+type WorkspaceCapacity struct {
+	Cluster     string                    `json:"cluster"`
+	Workspace   string                    `json:"workspace"`
+	Cohort      string                    `json:"cohort"`
+	CohortPhase string                    `json:"cohortPhase,omitempty"`
+	Synced      bool                      `json:"synced"`
+	Flavors     []WorkspaceFlavorCapacity `json:"flavors"`
+}
+
+// GetComputeCohort fetches one ComputeCohort resource from cluster.
+func (c *Client) GetComputeCohort(ctx context.Context, cluster *store.ClusterRecord, name string) (*workspacev1alpha1.ComputeCohort, int, error) {
+	var out workspacev1alpha1.ComputeCohort
+	st, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodGet, "/v1/computecohorts/"+url.PathEscape(name), nil, "", &out)
+	if err != nil {
+		return nil, st, err
+	}
+	return &out, st, nil
+}
+
+// GetWorkspaceCapacity fetches joined logical quota and cohort headroom for workspace.
+func (c *Client) GetWorkspaceCapacity(ctx context.Context, cluster *store.ClusterRecord, p *auth.Principal, workspace string) (WorkspaceCapacity, error) {
+	if p == nil {
+		p = AdminPrincipal()
+	}
+	var out WorkspaceCapacity
+	_, err := c.DoJSON(ctx, cluster, p, http.MethodGet, "/v1/workspaces/"+url.PathEscape(workspace)+"/capacity", nil, "", &out)
+	return out, err
+}
+
+// PatchWorkspaceComputeQuotas applies updated Workspace.spec.computeQuotas via
+// kp-apiserver's idempotent /v1/apply SSA endpoint.
+func (c *Client) PatchWorkspaceComputeQuotas(ctx context.Context, cluster *store.ClusterRecord, workspace string, quotas []workspacev1alpha1.WorkspaceComputeQuota, idemKey string) error {
+	doc := map[string]any{
+		"apiVersion": "workspace.scclabs.dev/v1alpha1",
+		"kind":       "Workspace",
+		"metadata":   map[string]any{"name": workspace},
+		"spec":       map[string]any{"computeQuotas": quotas},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("marshal workspace quotas: %w", err)
+	}
+	_, err = c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPost, "/v1/apply", map[string]any{
+		"manifest": string(raw),
+	}, idemKey, nil)
+	return err
 }

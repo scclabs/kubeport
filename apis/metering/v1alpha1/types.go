@@ -99,6 +99,13 @@ type UsageRecordSpec struct {
 	InstanceType string `json:"instanceType,omitempty"`
 	// +optional
 	ResourcePool string `json:"resourcePool,omitempty"`
+	// QueueClass records the logical queue tier ("ondemand" | "spot") the workload ran in.
+	// +optional
+	QueueClass string `json:"queueClass,omitempty"`
+	// ActualProvisioning records the physical node tier ("ondemand" | "tidal" | "iaas-spot" | "shared-devbox")
+	// observed from node label capacity.scclabs.dev/provisioning.
+	// +optional
+	ActualProvisioning string `json:"actualProvisioning,omitempty"`
 	// ExternalLabels carries opaque upstream product metadata (such as order_id,
 	// end_user_id, cost_center) verbatim without interpretation by the cluster.
 	// +optional

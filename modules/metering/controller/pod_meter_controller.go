@@ -109,7 +109,24 @@ func (r *PodMeterReconciler) settlePod(ctx context.Context, pod *corev1.Pod) err
 	}
 	now := c.now()
 	cluster := c.cluster()
-	subject := podSubject(pod)
+	nodeProv := map[string]string{}
+	provForPod := func(p *corev1.Pod) string {
+		if p == nil || p.Spec.NodeName == "" {
+			return ""
+		}
+		if prov, ok := nodeProv[p.Spec.NodeName]; ok {
+			return prov
+		}
+		var node corev1.Node
+		if err := r.Get(ctx, client.ObjectKey{Name: p.Spec.NodeName}, &node); err == nil {
+			nodeProv[p.Spec.NodeName] = node.Labels[wellknown.LabelCapacityProvisioning]
+		} else {
+			nodeProv[p.Spec.NodeName] = ""
+		}
+		return nodeProv[p.Spec.NodeName]
+	}
+
+	subject := podSubjectWithNode(pod, provForPod(pod))
 	if subject.Empty() {
 		return nil
 	}
@@ -138,7 +155,7 @@ func (r *PodMeterReconciler) settlePod(ctx context.Context, pod *corev1.Pod) err
 	subjectKey := subject.Key()
 	for i := range siblings.Items {
 		s := &siblings.Items[i]
-		sub := podSubject(s)
+		sub := podSubjectWithNode(s, provForPod(s))
 		if sub.Key() != subjectKey {
 			continue
 		}
@@ -162,7 +179,7 @@ func (r *PodMeterReconciler) settlePod(ctx context.Context, pod *corev1.Pod) err
 	} {
 		var matching []meteringpack.Observation
 		for _, p := range podsForSubject {
-			o := podObservation(p, metric, now)
+			o := podObservationWithNode(p, provForPod(p), metric, now)
 			if !o.Subject.Empty() && len(o.Intervals) > 0 {
 				matching = append(matching, o)
 			}

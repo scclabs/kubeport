@@ -163,3 +163,80 @@ func TestCountSellableNodesExcludesTidalAndSpotPools(t *testing.T) {
 		t.Fatalf("CountSellableNodes = %d, want 3 (must exclude tidal-h800 and spot-h800)", got)
 	}
 }
+
+func TestLogicalPoolClusterClientEndpoints(t *testing.T) {
+	var appliedManifest string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/computecohorts/root-gpu-pool":
+			_ = json.NewEncoder(w).Encode(workspacev1alpha1.ComputeCohort{
+				ObjectMeta: metav1.ObjectMeta{Name: wellknown.DefaultComputeCohort},
+				Status: workspacev1alpha1.ComputeCohortStatus{
+					Phase: "Ready",
+					Flavors: []workspacev1alpha1.CohortFlavorStatus{{
+						Flavor:                "h800-rdma-ondemand",
+						GPUModel:              "h800",
+						RDMA:                  true,
+						Provisioning:          wellknown.ProvisioningOnDemand,
+						EffectiveCohortGPUs:   16,
+						SellableGuaranteeGPUs: 8,
+					}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/alpha/capacity":
+			_ = json.NewEncoder(w).Encode(WorkspaceCapacity{
+				Cluster:     "east",
+				Workspace:   "alpha",
+				Cohort:      wellknown.DefaultComputeCohort,
+				CohortPhase: "Ready",
+				Synced:      true,
+				Flavors: []WorkspaceFlavorCapacity{{
+					Flavor:                "h800-rdma",
+					GPUModel:              "h800",
+					RDMA:                  true,
+					GuaranteedGPUs:        16,
+					CohortElasticGPUs:     16,
+					SellableGuaranteeGPUs: 8,
+				}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apply":
+			var body struct {
+				Manifest string `json:"manifest"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			appliedManifest = body.Manifest
+			_, _ = w.Write([]byte(`{"status":"configured"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(nil)
+	cluster := &store.ClusterRecord{Name: "east", APIURL: srv.URL}
+
+	cohort, st, err := cl.GetComputeCohort(context.Background(), cluster, wellknown.DefaultComputeCohort)
+	if err != nil || st != http.StatusOK || cohort.Status.Phase != "Ready" || len(cohort.Status.Flavors) != 1 {
+		t.Fatalf("GetComputeCohort = (%+v, %d, %v)", cohort, st, err)
+	}
+
+	wsCap, err := cl.GetWorkspaceCapacity(context.Background(), cluster, AdminPrincipal(), "alpha")
+	if err != nil || wsCap.Workspace != "alpha" || len(wsCap.Flavors) != 1 || wsCap.Flavors[0].SellableGuaranteeGPUs != 8 {
+		t.Fatalf("GetWorkspaceCapacity = (%+v, %v)", wsCap, err)
+	}
+
+	err = cl.PatchWorkspaceComputeQuotas(context.Background(), cluster, "alpha", []workspacev1alpha1.WorkspaceComputeQuota{
+		{GPUModel: "h800", RDMA: true, GuaranteedGPUs: 24},
+	}, "idem-quota-1")
+	if err != nil {
+		t.Fatalf("PatchWorkspaceComputeQuotas: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(appliedManifest), &parsed); err != nil {
+		t.Fatalf("unmarshal applied manifest: %v", err)
+	}
+	if parsed["kind"] != "Workspace" {
+		t.Fatalf("expected Workspace apply manifest, got %v", parsed)
+	}
+}

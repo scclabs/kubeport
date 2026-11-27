@@ -218,15 +218,34 @@ func TestNodeHardwareProbeCreatesHomogeneousPoolsPriorityClassesAndSkipsDedicate
 		wellknown.PriorityInferHigh,
 		wellknown.PriorityDevBox,
 		wellknown.PriorityTrain,
+		wellknown.PriorityTidalBatch,
 		wellknown.PrioritySpotOpportunistic,
 	} {
 		var pc schedulingv1.PriorityClass
 		if err := fc.Get(t.Context(), client.ObjectKey{Name: pcName}, &pc); err != nil {
 			t.Fatalf("expected PriorityClass %s: %v", pcName, err)
 		}
+		if pcName == wellknown.PriorityTidalBatch && (pc.Value != -500 || pc.PreemptionPolicy == nil || *pc.PreemptionPolicy != corev1.PreemptLowerPriority) {
+			t.Fatalf("unexpected tidal PriorityClass: %+v", pc)
+		}
 		if pcName == wellknown.PrioritySpotOpportunistic && (pc.Value != -1000 || pc.PreemptionPolicy == nil || *pc.PreemptionPolicy != corev1.PreemptNever) {
 			t.Fatalf("unexpected spot PriorityClass: %+v", pc)
 		}
+	}
+
+	// Verify normalized mutually-exclusive flavor labels on GPU RDMA and CPU nodes.
+	var gotH800, gotCPU corev1.Node
+	_ = fc.Get(t.Context(), client.ObjectKey{Name: "gn-h800-01"}, &gotH800)
+	if gotH800.Labels[wellknown.LabelGPUModel] != "h800" ||
+		gotH800.Labels[wellknown.LabelNetworkRDMA] != "true" ||
+		gotH800.Labels[wellknown.LabelCapacityProvisioning] != wellknown.ProvisioningOnDemand {
+		t.Fatalf("unexpected normalized labels on h800 node: %v", gotH800.Labels)
+	}
+	_ = fc.Get(t.Context(), client.ObjectKey{Name: "cpu-01"}, &gotCPU)
+	if gotCPU.Labels[wellknown.LabelGPUModel] != wellknown.GPUModelCPU ||
+		gotCPU.Labels[wellknown.LabelNetworkRDMA] != "false" ||
+		gotCPU.Labels[wellknown.LabelCapacityProvisioning] != wellknown.ProvisioningOnDemand {
+		t.Fatalf("unexpected normalized labels on cpu node: %v", gotCPU.Labels)
 	}
 
 	// Verify homogeneous pools created: elastic-h800-rdma and elastic-cpu.
@@ -335,6 +354,9 @@ func TestNodeHardwareProbeSkipsTidalNodes(t *testing.T) {
 		_ = fc.Get(t.Context(), client.ObjectKey{Name: name}, &got)
 		if got.Labels[wellknown.LabelAutoPool] != "" {
 			t.Fatalf("tidal node %s must not receive auto-pool label, got %v", name, got.Labels)
+		}
+		if got.Labels[wellknown.LabelCapacityProvisioning] != wellknown.ProvisioningTidal || got.Labels[wellknown.LabelGPUModel] != "h800" {
+			t.Fatalf("tidal node %s missing normalized tidal labels: %v", name, got.Labels)
 		}
 	}
 }

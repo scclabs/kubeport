@@ -19,12 +19,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,6 +35,7 @@ import (
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/workspace/pkg/capacity"
 	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -63,6 +66,7 @@ func (r *QueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&workspacev1alpha1.Queue{}).
 		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.queuesForWorkspace)).
 		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.queuesForPool)).
+		Watches(&workspacev1alpha1.ComputeCohort{}, handler.EnqueueRequestsFromMapFunc(r.queuesForCohort)).
 		Named("queue").
 		Complete(r)
 }
@@ -76,7 +80,23 @@ func (r *QueueReconciler) queuesForPool(ctx context.Context, obj client.Object) 
 	reqs := make([]reconcile.Request, 0)
 	for i := range list.Items {
 		q := &list.Items[i]
-		if q.Spec.ResourcePool == name || slices.Contains(q.Spec.FallbackPools, name) {
+		if q.Spec.ResourcePool == name || slices.Contains(q.Spec.FallbackPools, name) || len(q.Spec.Flavors) > 0 {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(q)})
+		}
+	}
+	return reqs
+}
+
+func (r *QueueReconciler) queuesForCohort(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list workspacev1alpha1.QueueList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	name := obj.GetName()
+	reqs := make([]reconcile.Request, 0)
+	for i := range list.Items {
+		q := &list.Items[i]
+		if q.Spec.Cohort == name || (q.Spec.Cohort == "" && (name == wellknown.DefaultComputeCohort || len(q.Spec.Flavors) > 0)) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(q)})
 		}
 	}
@@ -145,7 +165,20 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		base = q.DeepCopy()
 	}
 
-	var cohortLabel, cohort string
+	var cohorts workspacev1alpha1.ComputeCohortList
+	if err := r.List(ctx, &cohorts); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return ctrl.Result{}, fmt.Errorf("list computecohorts: %w", err)
+	}
+	cohortExists := func(name string) bool {
+		for i := range cohorts.Items {
+			if cohorts.Items[i].Name == name {
+				return true
+			}
+		}
+		return false
+	}
+
+	var rawCohort, cohortLabel, cohort string
 	var suspended bool
 	var wsPtr *workspacev1alpha1.Workspace
 	wsName := q.Spec.Workspace
@@ -157,12 +190,22 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &ws); err == nil {
 			wsPtr = &ws
 			suspended = ws.Spec.Suspend
-			if ws.Spec.Cohort != "" {
-				cohortLabel = ws.Spec.Cohort
-				cohort = wellknown.CohortName(ws.Spec.Cohort)
-			}
+			rawCohort = ws.Spec.Cohort
 		} else {
 			wsPtr = &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: wsName}}
+		}
+	}
+	if q.Spec.Cohort != "" {
+		rawCohort = q.Spec.Cohort
+	} else if rawCohort == "" && len(q.Spec.Flavors) > 0 && cohortExists(wellknown.DefaultComputeCohort) {
+		rawCohort = wellknown.DefaultComputeCohort
+	}
+	if rawCohort != "" {
+		cohortLabel = rawCohort
+		if cohortExists(rawCohort) {
+			cohort = rawCohort
+		} else {
+			cohort = wellknown.CohortName(rawCohort)
 		}
 	}
 
@@ -174,13 +217,63 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		anyDraining  bool
 	)
 
-	if q.Spec.ResourcePool == "" {
+	switch {
+	case len(q.Spec.Flavors) > 0:
+		var pools workspacev1alpha1.ResourcePoolList
+		if err := r.List(ctx, &pools); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+			return ctrl.Result{}, fmt.Errorf("list resourcepools: %w", err)
+		}
+		for _, fq := range q.Spec.Flavors {
+			flavors = append(flavors, tenancy.FlavorQuota{
+				Name:           fq.Name,
+				NominalGPU:     fq.NominalQuota,
+				BorrowLimitPtr: fq.BorrowLimit,
+				LendingLimit:   fq.LendingLimit,
+			})
+
+			// Ensure a ResourceFlavor exists if neither ComputeCohort nor an existing RF has projected it yet.
+			var curRF unstructured.Unstructured
+			curRF.SetGroupVersionKind(kv.ResourceFlavor)
+			if err := r.Get(ctx, client.ObjectKey{Name: fq.Name}, &curRF); apierrors.IsNotFound(err) && rawCohort == "" {
+				rf := tenancy.ResourceFlavor(kv.ResourceFlavor, fq.Name, "", nil)
+				if _, applyErr := r.applyUnstructured(ctx, rf); applyErr != nil {
+					return ctrl.Result{}, applyErr
+				}
+			}
+
+			isTidalFlavor := strings.HasSuffix(fq.Name, "-"+wellknown.ProvisioningTidal)
+			matchedTidalPool := false
+			for i := range pools.Items {
+				p := &pools.Items[i]
+				if rawCohort != "" && capacity.EffectivePoolCohort(p) != rawCohort {
+					continue
+				}
+				prov := capacity.EffectivePoolProvisioning(p)
+				if p.Name != fq.Name && capacity.PoolFlavorName(p) != fq.Name {
+					continue
+				}
+				if kubeutil.IsTidalPool(p) && prov == wellknown.ProvisioningTidal {
+					matchedTidalPool = true
+					hasTidal = true
+					if kubeutil.IsPoolAcceptingNewWorkloads(p) {
+						anyAccepting = true
+					}
+					if kubeutil.PoolAvailabilityState(p) == workspacev1alpha1.ResourcePoolAvailabilityStateDraining {
+						anyDraining = true
+					}
+				}
+			}
+			if !isTidalFlavor && !matchedTidalPool {
+				anyAccepting = true
+			}
+		}
+	case q.Spec.ResourcePool == "":
 		rf := tenancy.ResourceFlavor(kv.ResourceFlavor, "default", "", nil)
 		if _, err := r.applyUnstructured(ctx, rf); err != nil {
 			return ctrl.Result{}, err
 		}
 		nom := q.Spec.NominalQuota
-		if nom <= 0 {
+		if nom <= 0 && !strings.EqualFold(q.Spec.QueueClass, wellknown.QueueClassSpot) {
 			nom = 1
 		}
 		flavors = append(flavors, tenancy.FlavorQuota{
@@ -189,7 +282,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			BorrowLimit: q.Spec.BorrowLimit,
 		})
 		anyAccepting = true
-	} else {
+	default:
 		for _, poolName := range poolNames {
 			var pool workspacev1alpha1.ResourcePool
 			err := r.Get(ctx, client.ObjectKey{Name: poolName}, &pool)
@@ -200,7 +293,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 					// referencing poolName when no fallback pools exist.
 					if poolName == q.Spec.ResourcePool && len(q.Spec.FallbackPools) == 0 {
 						nom := q.Spec.NominalQuota
-						if nom <= 0 {
+						if nom <= 0 && !strings.EqualFold(q.Spec.QueueClass, wellknown.QueueClassSpot) {
 							nom = 1
 						}
 						flavors = append(flavors, tenancy.FlavorQuota{
@@ -262,7 +355,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 				}
 			default:
 				nom = q.Spec.NominalQuota
-				if nom <= 0 && !isTidal {
+				if nom <= 0 && !isTidal && !strings.EqualFold(q.Spec.QueueClass, wellknown.QueueClassSpot) {
 					nom = 1
 				}
 			}
@@ -278,7 +371,7 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// All named pools are currently missing; keep a placeholder primary flavor without
 		// creating an unowned ResourceFlavor until a backing pool exists.
 		nom := q.Spec.NominalQuota
-		if nom <= 0 {
+		if nom <= 0 && !strings.EqualFold(q.Spec.QueueClass, wellknown.QueueClassSpot) {
 			nom = 1
 		}
 		flavors = append(flavors, tenancy.FlavorQuota{
@@ -304,7 +397,40 @@ func (r *QueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if qProj.Spec.Workspace == "" {
 		qProj.Spec.Workspace = wsName
 	}
-	cq := tenancy.ClusterQueueWithOptions(kv.ClusterQueue, &qProj, q.Name, cohort, cohortLabel, flavors, stopPolicy)
+	specOpts := tenancy.ClusterQueueSpecOptions{
+		QueueName:                  q.Name,
+		Cohort:                     cohort,
+		CohortLabel:                cohortLabel,
+		QueueClass:                 q.Spec.QueueClass,
+		Flavors:                    flavors,
+		StopPolicy:                 stopPolicy,
+		WithinClusterQueue:         q.Spec.PreemptionPolicy,
+		BorrowMaxPriorityThreshold: q.Spec.BorrowMaxPriorityThreshold,
+		AdmissionChecks:            q.Spec.AdmissionChecks,
+	}
+	if strings.EqualFold(q.Spec.QueueClass, wellknown.QueueClassSpot) {
+		if specOpts.WithinClusterQueue == "" {
+			specOpts.WithinClusterQueue = "Never"
+		}
+		specOpts.ReclaimWithinCohort = "Never"
+		specOpts.BorrowWithinCohortPolicy = "Never"
+	} else if len(q.Spec.Flavors) > 0 {
+		if specOpts.WithinClusterQueue == "" {
+			specOpts.WithinClusterQueue = "LowerPriority"
+		}
+		specOpts.ReclaimWithinCohort = "Any"
+		specOpts.BorrowWithinCohortPolicy = "LowerPriority"
+		if specOpts.BorrowMaxPriorityThreshold == nil {
+			specOpts.BorrowMaxPriorityThreshold = kubeutil.PtrTo(wellknown.DefaultBorrowMaxPriorityThreshold)
+		}
+	}
+	if q.Spec.FlavorFungibility != nil {
+		specOpts.FlavorFungibility = &tenancy.FlavorFungibilitySpec{
+			WhenCanBorrow:  q.Spec.FlavorFungibility.WhenCanBorrow,
+			WhenCanPreempt: q.Spec.FlavorFungibility.WhenCanPreempt,
+		}
+	}
+	cq := tenancy.ClusterQueueWithSpec(kv.ClusterQueue, &qProj, &specOpts)
 	liveCQ, err := r.applyUnstructured(ctx, cq)
 	if err != nil {
 		return ctrl.Result{}, err

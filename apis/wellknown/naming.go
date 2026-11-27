@@ -60,6 +60,30 @@ func CohortName(cohort string) string {
 	return "kp-cohort-" + SanitizeName(cohort)
 }
 
+// HardwareFamilyKey returns the normalized hardware family identifier for
+// (gpuSlug, rdma), e.g. "h800-rdma", "5090", or "cpu".
+func HardwareFamilyKey(gpuSlug string, rdma bool) string {
+	slug := SanitizeName(gpuSlug)
+	if slug == "" || slug == GPUModelCPU {
+		return GPUModelCPU
+	}
+	if rdma {
+		return slug + "-rdma"
+	}
+	return slug
+}
+
+// FlavorName returns the canonical ResourceFlavor / ResourcePool name for
+// (gpuSlug, rdma, provisioning), e.g. "h800-rdma-ondemand" or "cpu-ondemand".
+func FlavorName(gpuSlug string, rdma bool, provisioning string) string {
+	fam := HardwareFamilyKey(gpuSlug, rdma)
+	prov := SanitizeName(provisioning)
+	if prov == "" {
+		prov = ProvisioningOnDemand
+	}
+	return fam + "-" + prov
+}
+
 // RegistryHost returns the in-cluster image reference prefix of a registry.
 func RegistryHost(registry string) string {
 	return registry

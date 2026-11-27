@@ -16,6 +16,7 @@ package apiserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -162,12 +163,61 @@ func TestAPIServerConfigValidation(t *testing.T) {
 	}
 }
 
+// workspaceAPIPath is the collection path the fake Kubernetes API servers below
+// serve Workspace objects from.
+const workspaceAPIPath = "/apis/workspace.scclabs.dev/v1alpha1/workspaces"
+
+// fakeWorkspaces is the workspace inventory newFakeLocalAPIServer answers for,
+// matching the single Workspace its WorkspaceList returns.
+var fakeWorkspaces = map[string]bool{"team-a": true}
+
+// serveWorkspaceGet answers a per-name Workspace GET on a fake Kubernetes API
+// server, and reports whether it handled the request.
+//
+// kp-apiserver reads the cluster-scoped Workspace to tell a real workspace from a
+// typo, so any fake that serves a workspace-scoped request has to answer for one.
+// A nil inventory means the test has no opinion about workspaces and every name
+// the request mentions is taken to exist. A test that does care passes the names
+// that exist; every other name answers 404 with a Kubernetes Status, which is what
+// the workspace guard reads as "no such workspace".
+func serveWorkspaceGet(w http.ResponseWriter, r *http.Request, existing map[string]bool) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	name, ok := strings.CutPrefix(r.URL.Path, workspaceAPIPath+"/")
+	if !ok || name == "" || strings.Contains(name, "/") {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if existing != nil && !existing[name] {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure",`+
+			`"message":"workspaces.workspace.scclabs.dev %q not found","reason":"NotFound",`+
+			`"details":{"name":%q,"group":"workspace.scclabs.dev","kind":"workspaces"},"code":404}`,
+			name, name)
+		return true
+	}
+	_, _ = fmt.Fprintf(w, `{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Workspace","metadata":{"name":%q}}`, name)
+	return true
+}
+
 func newFakeLocalAPIServer(t *testing.T) (*httptest.Server, *impersonationSpy) {
 	t.Helper()
 	spy := &impersonationSpy{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		spy.record(r)
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, fakeWorkspaces) {
+			return
+		}
+		// Kubernetes answers a LIST against a namespace that does not exist with
+		// 200 and no items, and only a GET or CREATE against one with 404. The
+		// asymmetry is worth reproducing here: it is why naming a workspace the
+		// cluster does not have used to read as an empty workspace.
+		if ns, ok := namespacedCollectionNamespace(r.URL.Path, r.Method); ok && ns != "team-a" {
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
+			return
+		}
 		switch r.URL.Path {
 		case "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
@@ -185,6 +235,23 @@ func newFakeLocalAPIServer(t *testing.T) (*httptest.Server, *impersonationSpy) {
 	}))
 	t.Cleanup(srv.Close)
 	return srv, spy
+}
+
+// namespacedCollectionNamespace reports the namespace of a listable collection
+// path, such as /apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes.
+// Paths that name a single object, or that are not namespaced, do not qualify.
+func namespacedCollectionNamespace(path, method string) (string, bool) {
+	if method != http.MethodGet && method != http.MethodDelete {
+		return "", false
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, part := range parts {
+		if part != "namespaces" || i+2 != len(parts)-1 {
+			continue
+		}
+		return parts[i+1], true
+	}
+	return "", false
 }
 
 type impersonationSpy struct {

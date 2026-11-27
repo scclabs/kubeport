@@ -132,12 +132,6 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if kind.Kind == "DevBox" {
-		if err := s.translateDevBoxManifest(r.Context(), targetWS, &obj); err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
 
 	sc, err := s.scope(r.Context(), c.cluster)
 	if err != nil {

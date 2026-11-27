@@ -35,8 +35,12 @@ export function ActionForm({
   const [image, setImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));
   const [strategy, setStrategy] = useState("RollingUpdate");
   const [canaryPct, setCanaryPct] = useState("20");
-  const [instanceType, setInstanceType] = useState(() => String(getPath(obj, "spec.instanceType") ?? ""));
-  const [resourcePool, setResourcePool] = useState(() => String(getPath(obj, "spec.resourcePool") ?? ""));
+  const [instanceType, setInstanceType] = useState(
+    () => String(getPath(obj, "spec.instanceType") ?? getPath(obj, "status.instanceType") ?? ""),
+  );
+  const [resourcePool, setResourcePool] = useState(
+    () => String(getPath(obj, "spec.resourcePool") ?? getPath(obj, "status.resourcePool") ?? ""),
+  );
   const [targetImage, setTargetImage] = useState("");
   const [registry, setRegistry] = useState("");
   const [baseImage, setBaseImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));

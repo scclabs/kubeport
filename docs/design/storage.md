@@ -10,7 +10,7 @@
 | 存储维度 | KubePort 承载资源 | 作用域 | 访问模式与介质 | 相比原生 K8s PVC 补齐的核心机制 |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. 开发机系统盘** | `{devbox}-system` PVC（由 `devbox` 管理） | Namespaced | `ReadWriteOnce` 全闪网络块盘 | 独立于计算 Pod 保留软件环境，支持单向扩容及系统盘增量层导出为镜像 |
-| **2. 个人专属云盘** | `CloudDisk` (`disk`) | Namespaced | `ReadWriteOnce` 全闪网络块盘 | 独立于单个工作负载生命周期，追踪当前独占绑定实例 `status.boundTo`（注：`DevBox` 已移除 `cloudDisk` 挂载支持，统一使用系统盘、共享存储与 GeeseFS 对象存储直挂） |
+| **2. 个人专属云盘** | `CloudDisk` (`disk`) | Namespaced | `ReadWriteOnce` 全闪网络块盘 | 独立于单个工作负载生命周期，追踪当前独占绑定实例 `status.boundTo`（支持 `DevBox` / `TrainJob` / `InferService` 挂载） |
 | **3. 租户共享高性能存储** | `SharedVolume` (`sv`) | Cluster（按工作空间白名单投影） | `ReadWriteMany` Lustre / GPFS / NFS / Local | 基于目标 `storageClassName` 创建动态 PVC，并通过 `VolumeMount.SubPath = TenantSubPath(sv, ws)` 实现租户子目录切分（静态 CSI PV 根锚定列入后续安全硬化规划） |
 | **4. 平台公共数据只读池** | `PublicData` (`pdata`) | Cluster（向工作空间按需挂载） | `ReadOnlyMany` 并行存储公共区 | 全局基座权重与公开数据集以内核级 `readOnly: true` 挂载至作业，防误删 |
 | **5. 对象存储直挂** | `ObjectMount` (`omount`) | Namespaced | `ReadWriteMany` / `ReadOnlyMany`（[GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar） | 租户 AK/SK 留在本空间 Secret 不外泄（公有只读桶可省略 Secret 匿名挂载）、业务主容器零 `SYS_ADMIN` FUSE 特权、支持可选本地磁盘缓存（`cacheSizeGiB`）、内存上限（`memoryLimitMB`）与透传参数（`extraArgs`） |
@@ -41,14 +41,14 @@ modules/storage/
 2. **授权校验与防穿越**：`kubeutil.ValidateWorkspaceNamespace` 与工作空间白名单 `allowedWorkspaces` 拦截未授权空间的挂载，并拒绝包含 `..` 的越权 `subPath` 构造；
 3. **长期纵深演进规划**：后续可配合目录配额初始化 Job 与 `Retain` 回收策略将租户隔离从 Pod `SubPath` 进一步下沉为集群静态 `PV` CSI 挂载根属性。
 
-### 3.2 `ObjectMount` 挂载模式（`DevBox` GeeseFS Native Sidecar）
+### 3.2 `ObjectMount` 挂载模式（GeeseFS Native Sidecar）
 
-- **`ObjectMount`（S3 / TOS / OSS / MinIO）声明校验与直挂**：`ObjectMount` 在 `storage.scclabs.dev/v1alpha1` 中维护连接器元数据与凭据引用 `credentialSecretRef`；`DevBox` 通过 `kind: objectMount` 引用同空间 `ObjectMount` CR 时，由 Native Sidecar（`initContainers` + `restartPolicy: Always`）运行 `geesefs`，经由共享 `EmptyDir` 的 `Bidirectional` → `HostToContainer` 挂载传播直接暴露至无特权业务主容器，主容器不持有 `CAP_SYS_ADMIN` 且不暴露 AK/SK 环境变量。
+- **`ObjectMount`（S3 / TOS / OSS / MinIO）声明校验与直挂**：`ObjectMount` 在 `storage.scclabs.dev/v1alpha1` 中维护连接器元数据与凭据引用 `credentialSecretRef`；工作负载（如 `InferService`）通过 `kind: objectMount` 引用同空间 `ObjectMount` CR 时，由 Native Sidecar（`initContainers` + `restartPolicy: Always`）运行 `geesefs`，经由共享 `EmptyDir` 的 `Bidirectional` → `HostToContainer` 挂载传播直接暴露至无特权业务主容器，主容器不持有 `CAP_SYS_ADMIN` 且不暴露 AK/SK 环境变量。
 
 ### 3.3 `CloudDisk` 生命周期与字段契约
 
 1. **单实例独占与防误删保护**：
-   - `DevBox` 已移除 `cloudDisk` 卷挂载支持（改由持久系统盘、共享存储与 GeeseFS 对象存储直挂承接）；`CloudDisk` 仍保留用于需要 RWO 块盘的其他存储/作业场景；
+   - `CloudDisk` 支持作为独占 RWO 块盘挂载到 `DevBox`、`TrainJob` 与 `InferService`；
    - `CloudDiskReconciler` 实时追踪 `kp-clouddisk-{name}` 关联 PVC 与当前绑定工作负载 `status.boundTo`，并在存在挂载绑定时阻断误删。
 2. **容量声明与单向扩容契约**：
    - `CloudDiskSpec.size` 采用 Kubernetes 资源数量字符串（如 `"500Gi"`、`"1Ti"`）；`CloudDiskStatus` 暴露 `phase`、`boundTo`、`pvcName` 与 `usedBytes`（仅允许单向调大 `spec.size` 在线扩容，缩容请求在调谐层拒绝并写入拒绝条件）。
@@ -56,11 +56,11 @@ modules/storage/
 ### 3.4 卷挂载契约
 
 - `sharedVolume: {name}` → 挂载同空间投影 PVC（默认挂载点 `/mnt/{name}` 或显式 `mountPath`）；
-- `cloudDisk: {name}` → 挂载同空间 `CloudDisk` 底层 PVC（`DevBox` 不支持）；
-- `objectMount: {name}` → `DevBox` 通过 GeeseFS Native Sidecar 直接挂载同空间 `ObjectMount` CR 声明的对象存储桶（支持只读/读写、可选本地磁盘缓存、内存上限与匿名公开桶）；
+- `cloudDisk: {name}` → 挂载同空间 `CloudDisk` 底层 PVC（支持 `DevBox` / `TrainJob` / `InferService`）；
+- `objectMount: {name}` → `InferService` 通过 GeeseFS Native Sidecar 直接挂载同空间 `ObjectMount` CR 声明的对象存储桶（支持只读/读写、可选本地磁盘缓存、内存上限与匿名公开桶）；
 - `publicData: {name}` → 强制以 `readOnly: true` 挂载公共只读数据；
 - `modelVersion` / `datasetVersion` → 解析对应版本 CR 挂载路径，强制 `readOnly: true` 挂载；
-- `pvc` → 兼容挂载同空间用户已有标准 PVC。
+- `pvc` → 兼容挂载同空间用户已有标准 PVC（统一由 `pkg/kubeutil` 拦截受管平台 PVC 前缀绕过）。
 
 ## 4. 异常故障模式与验证矩阵
 

@@ -562,17 +562,27 @@ export const RESOURCES: ResourceDef[] = [
         mono: true,
         value: (o) => {
           const labels = metaOf(o).labels ?? {};
-          const pool = labels["workspace.scclabs.dev/resource-pool"] || str(o, "spec.resourcePool");
-          const it = labels["workspace.scclabs.dev/instance-type"] || str(o, "spec.instanceType");
-          if (pool !== "—" || it !== "—") {
-            return `${pool} · ${it}`;
-          }
-          const cpu = str(o, "spec.resources.cpu");
-          const mem = str(o, "spec.resources.memory");
-          return cpu !== "—" || mem !== "—" ? `${cpu}c · ${mem}` : "—";
+          const statusPool = str(o, "status.resourcePool");
+          const pool =
+            statusPool !== "—"
+              ? statusPool
+              : labels["workspace.scclabs.dev/resource-pool"] || str(o, "spec.resourcePool");
+          const statusIt = str(o, "status.instanceType");
+          const it =
+            statusIt !== "—"
+              ? statusIt
+              : labels["workspace.scclabs.dev/instance-type"] || str(o, "spec.instanceType");
+          return pool !== "—" || it !== "—" ? `${pool} · ${it}` : "—";
         },
       },
-      { label: "Image", mono: true, value: (o) => str(o, "spec.image") },
+      {
+        label: "Image",
+        mono: true,
+        value: (o) => {
+          const active = str(o, "status.activeImage");
+          return active !== "—" ? active : str(o, "spec.image");
+        },
+      },
       {
         label: "State",
         mono: true,
@@ -592,23 +602,21 @@ export const RESOURCES: ResourceDef[] = [
     ],
     fields: [
       { path: "displayName", label: "Display name", type: "text", placeholder: "PyTorch Dev" },
-      { path: "owner", label: "Owner", type: "text", placeholder: "admin@paratera" },
       {
         path: "image",
         label: "Container image",
         type: "lookup",
         lookup: "clusterimages",
         lookupValueField: "image",
-        required: true,
-        placeholder: "nvcr.io/nvidia/pytorch:24.10-py3",
+        placeholder: "Auto-select recommended cluster image",
       },
-      { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools", required: true },
-      { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes", required: true },
+      { path: "resourcePool", label: "Resource pool", type: "lookup", lookup: "resourcepools" },
+      { path: "instanceType", label: "Instance type", type: "lookup", lookup: "instancetypes" },
       { path: "systemDiskGiB", label: "System disk GiB", type: "number", defaultValue: 50 },
       { path: "idleShutdownMinutes", label: "Idle shutdown (min)", type: "number", defaultValue: 30 },
       { path: "storageClassName", label: "Storage class (optional)", type: "text", placeholder: "default" },
       { path: "sshEnabled", label: "Enable SSH", type: "boolean", defaultValue: true },
-      { path: "startSuspended", label: "Start suspended", type: "boolean", defaultValue: false },
+      { path: "suspend", label: "Start suspended", type: "boolean", defaultValue: false },
     ],
     actions: [
       { id: "stop", label: "Stop", verb: "stop", show: (o) => !boolVal(o, "spec.suspend") },

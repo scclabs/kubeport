@@ -35,6 +35,7 @@ import (
 	"github.com/scclabs/kubeport/apiserver/api"
 	"github.com/scclabs/kubeport/pkg/identity"
 	"github.com/scclabs/kubeport/pkg/kinds"
+	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
 // headerIdemKey carries the idempotency key kpctl sets. The routing headers
@@ -164,8 +165,6 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 		s.downloadSandbox(w, r, sc, kind, name, ns)
 	case r.Method == http.MethodPost && (action == "commitImage" || action == "commit") && kind.Kind == "DevBox":
 		s.commitDevBoxImage(w, r, sc, target, name, ns, c.workspace)
-	case r.Method == http.MethodPost && action == "resize" && kind.Kind == "DevBox":
-		s.resizeDevBox(w, r, c, target, name, c.workspace)
 	case r.Method == http.MethodPost && action != "":
 		s.actKind(w, r, kind, target, name, action)
 	case r.Method == http.MethodPost:
@@ -274,12 +273,6 @@ func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kin
 		writeErr(w, err)
 		return
 	}
-	if kind.Kind == "DevBox" {
-		if err := s.translateDevBoxManifest(r.Context(), targetWS, obj); err != nil {
-			writeErr(w, err)
-			return
-		}
-	}
 	if createdBy := callerActor(c.principal); createdBy != "" {
 		ann := obj.GetAnnotations()
 		if ann == nil {
@@ -307,7 +300,7 @@ func (s *Server) createKind(w http.ResponseWriter, r *http.Request, c *call, kin
 
 // actKind applies a verb to one object.
 func (s *Server) actKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kind, res dynamic.ResourceInterface, name, action string) {
-	patch, err := actionPatch(r, action)
+	patch, err := actionPatchForKind(r, kind.Kind, action)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -324,13 +317,17 @@ func (s *Server) actKind(w http.ResponseWriter, r *http.Request, kind *kinds.Kin
 	writeJSON(w, http.StatusOK, obj)
 }
 
-// actionPatch maps a verb onto a merge patch.
+func actionPatch(r *http.Request, action string) ([]byte, error) {
+	return actionPatchForKind(r, "", action)
+}
+
+// actionPatchForKind maps a verb onto a merge patch.
 //
-// Every action is a spec or status change so the cluster's reconciler remains
+// Every action is a spec or annotation change so the cluster's reconciler remains
 // the only party that mutates real resources: `stop`/`freeze`/`suspend` sets
 // spec.suspend, not "delete the pod", and a developer reading the CRD sees
 // exactly what they asked for.
-func actionPatch(r *http.Request, action string) ([]byte, error) {
+func actionPatchForKind(r *http.Request, kindName, action string) ([]byte, error) {
 	body := map[string]any{}
 	if r.Body != nil {
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10+1))
@@ -390,10 +387,24 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 			spec["rollout"] = rollout
 		}
 	case "resize":
-		// DevBox :resize is handled by s.resizeDevBox in serveKind.
-		return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
-			Message: ":resize is only available on a devbox",
-			Hint:    "use `kpctl devbox resize <name> --instance-type <type>` or POST /v1/workspaces/{ws}/devboxes/{box}:resize"}
+		if kindName != "DevBox" {
+			return nil, &api.Error{Status: http.StatusNotImplemented, Code: "NOT_A_PATCH",
+				Message: ":resize is only available on a devbox",
+				Hint:    "use `kpctl devbox resize <name> --instance-type <type>` or POST /v1/workspaces/{ws}/devboxes/{box}:resize"}
+		}
+		instanceType, _ := body["instanceType"].(string)
+		instanceType = strings.TrimSpace(instanceType)
+		if instanceType == "" {
+			return nil, api.BadRequest("resize needs instanceType", `{"instanceType":"gpu-h800-1x"}`)
+		}
+		spec["instanceType"] = instanceType
+		if pool, _ := body["resourcePool"].(string); strings.TrimSpace(pool) != "" {
+			spec["resourcePool"] = strings.TrimSpace(pool)
+		} else {
+			// Clear spec.resourcePool so the operator keeps the current pool if
+			// compatible or auto-selects a matching pool (e.g. CPU -> GPU switch).
+			spec["resourcePool"] = nil
+		}
 	case "release":
 		// Releasing a sandbox claim returns the box to its pool; the claim
 		// object stays for audit, so this is a status-field patch, not a
@@ -567,6 +578,29 @@ func sanitizeAndBindManifest(obj *unstructured.Unstructured, kind *kinds.Kind, t
 					fmt.Sprintf("spec.workspace %q does not match target workspace %q", rawWS, targetWS),
 					"omit spec.workspace or set it to "+targetWS,
 				)
+			}
+		}
+	}
+	if kind.Kind == "DevBox" {
+		spec, _ := obj.Object["spec"].(map[string]any)
+		if spec == nil {
+			spec = map[string]any{}
+			obj.Object["spec"] = spec
+		}
+		if targetWS != "" {
+			if rawWS, _ := spec["workspace"].(string); strings.TrimSpace(rawWS) == "" {
+				spec["workspace"] = targetWS
+			}
+		}
+		if enableBuild, _ := spec["enableContainerBuild"].(bool); enableBuild {
+			return api.BadRequest(
+				"spec.enableContainerBuild is not supported; use image commit to snapshot the DevBox root disk",
+				"remove spec.enableContainerBuild and use `kpctl image commit <devbox> --target <image>` instead",
+			)
+		}
+		if q, _ := spec["queue"].(string); strings.TrimSpace(q) != "" {
+			if err := kubeutil.ValidateQueueAdmission(wellknown.WorkloadDevBox, strings.TrimSpace(q), false); err != nil {
+				return api.BadRequest(err.Error(), fmt.Sprintf("use queue %q for DevBox workloads", wellknown.QueueOnDemand))
 			}
 		}
 	}

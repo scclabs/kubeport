@@ -137,11 +137,10 @@ func TestEveryModuleReconciles(t *testing.T) {
 		&devboxv1alpha1.DevBox{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "box"},
 			Spec: devboxv1alpha1.DevBoxSpec{
-				Image: "pytorch/pytorch:2.4",
-				Resources: devboxv1alpha1.DevBoxResources{
-					CPU:    "2",
-					Memory: "4Gi",
-				},
+				Workspace:    "tenant-comp",
+				ResourcePool: "default",
+				InstanceType: "2c4g",
+				Image:        "pytorch/pytorch:2.4",
 			},
 		},
 		&trainv1alpha1.TrainJob{

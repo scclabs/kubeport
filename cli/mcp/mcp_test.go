@@ -540,6 +540,36 @@ func TestMCPDevBoxCreateStandardFields(t *testing.T) {
 	}
 }
 
+func TestMCPDevBoxCreateZeroConfig(t *testing.T) {
+	var seen []recorded
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, recorded{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kp_devbox_create","arguments":{"workspace":"acme","name":"box-zero"}}}` + "\n"
+	var out bytes.Buffer
+	a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test"}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if err := Serve(cmd, a, strings.NewReader(in), &out); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if len(seen) != 1 || seen[0].Path != "/v1/devboxes" {
+		t.Fatalf("unexpected calls: %+v", seen)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(seen[0].Body, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if payload["name"] != "box-zero" || payload["workspace"] != "acme" {
+		t.Fatalf("unexpected zero-config MCP payload: %s", seen[0].Body)
+	}
+}
+
 func TestMCPNewToolsAndCallToolErrorResult(t *testing.T) {
 	var seen []recorded
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

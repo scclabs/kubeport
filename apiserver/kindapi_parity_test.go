@@ -278,3 +278,103 @@ func TestDevBoxCommitImageCreatesSnapshotBuild(t *testing.T) {
 		t.Fatalf("missing devbox :commitImage = %d, want 404, body=%s", rec404.Code, rec404.Body.String())
 	}
 }
+
+func TestDevBoxDirectCreateResizeAndQueueValidation(t *testing.T) {
+	var created map[string]any
+	var patchBody map[string]any
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/workspaces/team-a" {
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Workspace","metadata":{"name":"team-a"}}`))
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
+			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+				t.Errorf("decode created devbox: %v", err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(created)
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/zero-box":
+			if err := json.NewDecoder(r.Body).Decode(&patchBody); err != nil {
+				t.Errorf("decode resize patch: %v", err)
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"zero-box","namespace":"team-a"},"spec":{"workspace":"team-a","instanceType":"gpu-h800-1x"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/zero-box":
+			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"zero-box","namespace":"team-a"},"status":{"activeImage":"harbor.internal/public/pytorch:2.5"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/image.scclabs.dev/v1alpha1/namespaces/team-a/imagebuilds":
+			var ib map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&ib)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(ib)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer kube.Close()
+
+	s := newStandaloneTestServer(t, kube.URL)
+	handler := server.New(s.Routes(), s.log).Handler()
+
+	// 1. Zero-arg DevBox create passes through cleanly and fills spec.workspace.
+	reqCreate := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/devboxes",
+		strings.NewReader(`{"name":"zero-box"}`))
+	reqCreate.Header.Set("Authorization", "Bearer "+testSecret)
+	reqCreate.Header.Set("Content-Type", "application/json")
+	recCreate := httptest.NewRecorder()
+	handler.ServeHTTP(recCreate, reqCreate)
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("POST devbox = %d, body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	spec, _ := created["spec"].(map[string]any)
+	if spec["workspace"] != "team-a" {
+		t.Fatalf("expected spec.workspace=team-a, got %+v", spec)
+	}
+
+	// 2. Spot queue is rejected at create.
+	reqSpot := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/devboxes",
+		strings.NewReader(`{"name":"spot-box","queue":"spot"}`))
+	reqSpot.Header.Set("Authorization", "Bearer "+testSecret)
+	reqSpot.Header.Set("Content-Type", "application/json")
+	recSpot := httptest.NewRecorder()
+	handler.ServeHTTP(recSpot, reqSpot)
+	if recSpot.Code != http.StatusBadRequest {
+		t.Fatalf("POST devbox with queue=spot = %d, want 400", recSpot.Code)
+	}
+
+	// 3. :resize without resourcePool emits spec.resourcePool=null to clear prior pool pin.
+	reqResize := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/devboxes/zero-box:resize",
+		strings.NewReader(`{"instanceType":"gpu-h800-1x"}`))
+	reqResize.Header.Set("Authorization", "Bearer "+testSecret)
+	reqResize.Header.Set("Content-Type", "application/json")
+	recResize := httptest.NewRecorder()
+	handler.ServeHTTP(recResize, reqResize)
+	if recResize.Code != http.StatusOK {
+		t.Fatalf("POST :resize = %d, body=%s", recResize.Code, recResize.Body.String())
+	}
+	patchSpec, _ := patchBody["spec"].(map[string]any)
+	if patchSpec["instanceType"] != "gpu-h800-1x" {
+		t.Fatalf("patch spec.instanceType = %v, want gpu-h800-1x", patchSpec["instanceType"])
+	}
+	if val, exists := patchSpec["resourcePool"]; !exists || val != nil {
+		t.Fatalf("expected patch spec.resourcePool=nil when omitted, got exists=%v val=%v", exists, val)
+	}
+
+	// 4. :commitImage falls back to status.activeImage when spec.image is empty.
+	reqCommit := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces/team-a/devboxes/zero-box:commitImage",
+		strings.NewReader(`{"targetImage":"harbor.internal/team-a/zero:v1"}`))
+	reqCommit.Header.Set("Authorization", "Bearer "+testSecret)
+	reqCommit.Header.Set("Content-Type", "application/json")
+	recCommit := httptest.NewRecorder()
+	handler.ServeHTTP(recCommit, reqCommit)
+	if recCommit.Code != http.StatusCreated {
+		t.Fatalf("POST :commitImage = %d, body=%s", recCommit.Code, recCommit.Body.String())
+	}
+	var ibResp map[string]any
+	_ = json.Unmarshal(recCommit.Body.Bytes(), &ibResp)
+	ibSpec, _ := ibResp["spec"].(map[string]any)
+	if ibSpec["baseImage"] != "harbor.internal/public/pytorch:2.5" {
+		t.Fatalf("expected commitImage to inherit status.activeImage, got %v", ibSpec["baseImage"])
+	}
+}

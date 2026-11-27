@@ -122,8 +122,8 @@
 | :--- | :--- | :--- |
 | `GET\|POST\|DELETE /v1/sharedvolumes` | 集群读（按 `allowedWorkspaces` 过滤）/ `PLATFORM_ADMIN` 写 | 管理集群共享并行文件系统声明（`backend`: `Lustre|GPFS|NFS|Local`、`storageClassName`、`allowedWorkspaces`、`subPathTemplate`）。 |
 | `GET\|POST\|DELETE /v1/publicdata` | 集群读 / `PLATFORM_ADMIN` 写 | 管理全局只读公共数据集。 |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/clouddisks` | `MEMBER+` 写 / `VIEWER+` 读 | 管理独占 RWO 块盘（`spec.size`、`storageClassName`、`deleteWithOwner`；非 `DevBox` 负载挂载使用）。 |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/objectmounts` | `MEMBER+` 写 / `VIEWER+` 读 | 管理对象存储声明（`type`、`endpoint`、`bucket`、`prefix`、`region`、`credentialSecretRef`、`cacheSizeGiB`、`memoryLimitMB`），由 `DevBox` 通过无特权 GeeseFS Native Sidecar 直接挂载。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/clouddisks` | `MEMBER+` 写 / `VIEWER+` 读 | 管理独占 RWO 块盘（`spec.size`、`storageClassName`、`deleteWithOwner`；支持 `DevBox` / `TrainJob` / `InferService` 挂载）。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/objectmounts` | `MEMBER+` 写 / `VIEWER+` 读 | 管理对象存储声明（`type`、`endpoint`、`bucket`、`prefix`、`region`、`credentialSecretRef`、`cacheSizeGiB`、`memoryLimitMB`），由 `InferService` 通过无特权 GeeseFS Native Sidecar 直接挂载。 |
 | `GET /v1/workspaces/{ws}/volumes/{volume}/fs/ls`（或 `/v1/volumes/{volume}/fs/ls`） | `WORKSPACE_VIEWER+` | 通过工作空间 `kp-fileagent` 浏览共享卷/云盘目录（`?path=/...`，平面路径需 `?workspace={ws}` 或 `X-Kubeport-Workspace`）。 |
 | `GET /v1/workspaces/{ws}/volumes/{volume}/fs/cat`（或 `/v1/volumes/{volume}/fs/cat`） | `WORKSPACE_VIEWER+` | 从 `kp-fileagent` 流式读取单文件或打包 Tar 下载（`?path=/...`）。 |
 | `PUT\|POST /v1/workspaces/{ws}/volumes/{volume}/fs/put`（或 `/v1/volumes/{volume}/fs/put`） | `WORKSPACE_MEMBER+` | 向 `kp-fileagent` 流式上传文件或在线解压（`?path=/...&overwrite=true`），受 `pkg/volumeio` 路径穿越与压缩炸弹防护约束。 |
@@ -156,7 +156,7 @@
 
 | 方法与路由 | 权限级别 | 功能说明与专用 `:action` |
 | :--- | :--- | :--- |
-| `GET\|POST\|DELETE /v1/workspaces/{ws}/devboxes` | `MEMBER+` 写 / `VIEWER+` 读 | 管理交互式 `DevBox`（支持 CPU/GPU、系统盘与 GeeseFS 对象挂载，**不支持 `cloudDisk`**）；<br>动作：`:logs`、`:stop` / `:suspend`、`:start` / `:resume`、`:resize`、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）。 |
+| `GET\|POST\|DELETE /v1/workspaces/{ws}/devboxes` | `MEMBER+` 写 / `VIEWER+` 读 | 管理交互式 `DevBox`（支持 CPU/GPU、零配置自动推导默认镜像/规格/资源池、`ondemand` 默认队列、系统盘及 `sharedVolume`/`cloudDisk`/`publicData`/`pvc` 统一卷挂载且 `kind` 可省略自动探测）；<br>动作：`:logs`、`:stop` / `:suspend`、`:start` / `:resume`、`:resize`（省略 `resourcePool` 时清空原池限制由控制器跨池自动匹配）、`POST .../devboxes/{name}:commitImage`（别名 `:commit`）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobs` | `MEMBER+` 写 / `VIEWER+` 读 | 管理分布式 `TrainJob`（`DDP`/`Torchrun`/`MPI`/`Ray`、`preemptible` Spot、`maxRetries` 坏节点排除）；<br>动作：`:logs`、`POST .../{name}:exec`（进指定 rank 执行一条命令，`{"command":[...],"rank":N}` → `{stdout,stderr,exitCode,truncated}`，无 TTY/stdin）、`:stop`、`:suspend`、`:start`、`:resume`。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/trainjobgroups` | `MEMBER+` 写 / `VIEWER+` 读 | 管理批量超参实验组 `TrainJobGroup`（`Sequential|Parallel` 失败策略、`maxParallelism` 成员滑窗、`sweep` 笛卡尔积）。 |
 | `GET\|POST\|DELETE /v1/workspaces/{ws}/benchmarksuites` | `MEMBER+` 写 / `VIEWER+` 读 | 管理千卡压测套件 `BenchmarkSuite`（`all-reduce`/`nccl-test`/`llama-pretrain`/`resnet`/`custom`、`ladder[]`、`preemptible`）；`custom` 的启动器由调用方以 `command`/`args` 提供（argv，不经 shell），缺失或与具名 pattern 混用时套件在创建子作业之前即以 `MissingCommand`/`CommandNotAllowed` 置 `Failed`。 |
@@ -203,6 +203,8 @@ Content-Type: application/json
 
 ### 3.2 创建 `DevBox` 与固化镜像（`:commitImage`）
 
+> 极简创建只需 `{ "name": "qwen-dev-01" }`；`image`、`resourcePool`、`instanceType`、`queue` 与 `volumes[].kind` 均可按需省略，由控制器自动解析并在 `status` 中写回实际生效值。
+
 ```http
 POST /v1/workspaces/team-nlp/devboxes
 Authorization: Bearer <access_token>
@@ -218,11 +220,9 @@ Content-Type: application/json
   "image": "harbor.kubeport.internal/public/pytorch:2.5-cuda12.4",
   "systemDiskGiB": 100,
   "idleShutdownMinutes": 60,
-  "enableContainerBuild": true,
   "extraPorts": [8888, 6006],
   "volumes": [
     {
-      "kind": "sharedVolume",
       "name": "shared-lustre",
       "mountPath": "/workspace/shared",
       "readOnly": false

@@ -19,7 +19,13 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.image
+    - jsonPath: .status.resourcePool
+      name: Pool
+      type: string
+    - jsonPath: .status.instanceType
+      name: Flavor
+      type: string
+    - jsonPath: .status.activeImage
       name: Image
       type: string
     - jsonPath: .status.phase
@@ -56,7 +62,7 @@ spec:
             type: object
           spec:
             description: |-
-              DevBoxSpec declares a standalone interactive development machine.
+              DevBoxSpec declares an interactive AI development machine.
 
               The persistent system disk is mounted as a real Linux OverlayFS root via
               kp-devbox-init (immutable image lower layer + persistent PVC upper/ layer),
@@ -97,192 +103,102 @@ spec:
                 minimum: 0
                 type: integer
               image:
-                description: Image is the container image reference.
-                minLength: 1
+                description: Image is the container image reference (optional; defaults
+                  to the cluster default devbox ClusterImage).
                 type: string
-              podLabels:
-                additionalProperties:
+              instanceType:
+                description: InstanceType names the compute flavor (optional; defaults
+                  to the smallest compatible CPU flavor).
+                type: string
+              persistWorkspace:
+                description: |-
+                  PersistWorkspace mounts subPath "workspace" at /workspace outside upper/
+                  (defaults to true unless a user volume targets /workspace).
+                type: boolean
+              priority:
+                description: Priority overrides the pod PriorityClassName (defaults
+                  to kp-devbox).
+                type: string
+              queue:
+                description: Queue binds the DevBox to a Kueue LocalQueue (defaults
+                  to workspace "ondemand" queue when present; "spot" is rejected).
+                type: string
+              resourcePool:
+                description: ResourcePool names the target resource pool (optional;
+                  auto-selected or routed via Queue).
+                type: string
+              shmRatio:
+                description: ShmRatio is the fraction of Memory given to /dev/shm
+                  (defaults to "0.5", floor 64Mi).
+                pattern: ^(0(\.[0-9]+)?|1(\.0+)?)$
+                type: string
+              sshEnabled:
+                description: SSHEnabled turns the built-in SSH server on or off (defaults
+                  to true on port 22).
+                type: boolean
+              sshPublicKeys:
+                description: |-
+                  SSHPublicKeys lists additional inline OpenSSH public keys permitted to log in
+                  alongside the workspace's synchronized kubeport-ssh-authorized-keys Secret.
+                items:
                   type: string
-                description: PodLabels are propagated onto the materialized Pod and
-                  Service metadata.
-                type: object
-              resources:
-                description: Resources declares CPU, memory, GPU, and ephemeral/shm
-                  sizing.
-                properties:
-                  cpu:
-                    description: CPU is the requested/limited CPU cores (e.g. "4",
-                      "500m"; defaults to "2").
-                    type: string
-                  ephemeralStorage:
-                    description: EphemeralStorage is the requested/limited local ephemeral
-                      storage (e.g. "100Gi").
-                    type: string
-                  extra:
-                    additionalProperties:
-                      type: string
-                    description: 'Extra holds additional extended resource requests/limits
-                      (e.g. {"rdma/hca": "1"}).'
-                    type: object
-                  gpu:
-                    description: GPU is the accelerator count (0 means CPU-only with
-                      NVIDIA_VISIBLE_DEVICES=void).
-                    format: int32
-                    minimum: 0
-                    type: integer
-                  gpuResourceName:
-                    description: GPUResourceName is the extended resource key for
-                      GPU (defaults to "nvidia.com/gpu").
-                    type: string
-                  memory:
-                    description: Memory is the requested/limited memory (e.g. "8Gi";
-                      defaults to "4Gi").
-                    type: string
-                  shmRatio:
-                    description: ShmRatio is the fraction of Memory given to /dev/shm
-                      (defaults to "0.5", floor 64Mi).
-                    pattern: ^(0(\.[0-9]+)?|1(\.0+)?)$
-                    type: string
-                  tmpSizeLimit:
-                    description: TmpSizeLimit bounds the emptyDir volumes mounted
-                      at /tmp and /var/tmp.
-                    type: string
-                type: object
-              rootDisk:
-                description: RootDisk configures the persistent OverlayFS system disk
-                  PVC.
-                properties:
-                  persistWorkspace:
-                    description: |-
-                      PersistWorkspace mounts subPath "workspace" at /workspace outside upper/
-                      (defaults to true unless a user volume targets /workspace).
-                    type: boolean
-                  sizeGiB:
-                    description: SizeGiB is the system disk capacity in GiB (defaults
-                      to 100). It may only grow.
-                    format: int32
-                    minimum: 0
-                    type: integer
-                  storageClassName:
-                    description: StorageClassName backs the persistent system disk
-                      PVC.
-                    type: string
-                  volumeSnapshotClassName:
-                    description: VolumeSnapshotClassName optionally names the CSI
-                      VolumeSnapshotClass for online snapshots.
-                    type: string
-                type: object
-              scheduling:
-                description: Scheduling configures Kubernetes-native pod placement,
-                  priority, queue, and pull secrets.
-                properties:
-                  imagePullSecrets:
-                    description: ImagePullSecrets lists Secret names used to pull
-                      the container image.
-                    items:
-                      type: string
-                    type: array
-                  nodeSelector:
-                    additionalProperties:
-                      type: string
-                    description: NodeSelector constrains which nodes the pod may schedule
-                      on.
-                    type: object
-                  priorityClassName:
-                    description: PriorityClassName sets pod PriorityClassName.
-                    type: string
-                  queueName:
-                    description: QueueName sets the standard Kueue queue label (kueue.x-k8s.io/queue-name).
-                    type: string
-                  runtimeClassName:
-                    description: RuntimeClassName selects the container runtime class
-                      (e.g. nvidia, kata).
-                    type: string
-                  tolerations:
-                    description: Tolerations allow scheduling onto tainted nodes.
-                    items:
-                      description: DevBoxToleration mirrors corev1.Toleration without
-                        pulling k8s.io/api into apis/.
-                      properties:
-                        effect:
-                          enum:
-                          - NoSchedule
-                          - PreferNoSchedule
-                          - NoExecute
-                          type: string
-                        key:
-                          type: string
-                        operator:
-                          enum:
-                          - Equal
-                          - Exists
-                          type: string
-                        value:
-                          type: string
-                      type: object
-                    type: array
-                type: object
-              ssh:
-                description: SSH configures built-in SSH server access (enabled by
-                  default on port 22).
-                properties:
-                  authorizedKeys:
-                    description: AuthorizedKeys are additional inline OpenSSH public
-                      keys permitted to log in.
-                    items:
-                      type: string
-                    type: array
-                  authorizedKeysSecretRef:
-                    description: |-
-                      AuthorizedKeysSecretRef names a Secret in the same namespace containing an
-                      "authorized_keys" entry. Updates hot-reload without restarting the pod.
-                    type: string
-                  enabled:
-                    description: Enabled turns SSH access on (defaults to true).
-                    type: boolean
-                  port:
-                    description: Port is the SSH listening port (defaults to 22).
-                    format: int32
-                    maximum: 65535
-                    minimum: 0
-                    type: integer
-                  shell:
-                    description: Shell overrides the default login shell for SSH sessions
-                      (e.g. /bin/bash).
-                    type: string
-                type: object
+                type: array
+              storageClassName:
+                description: StorageClassName backs the persistent system disk PVC.
+                type: string
               suspend:
                 description: Suspend controls the runtime state of the box (true =
                   pod deleted, disk retained).
                 type: boolean
+              systemDiskGiB:
+                description: |-
+                  SystemDiskGiB sets the persistent OverlayFS system disk capacity in GiB
+                  (0 inherits InstanceType.spec.systemDiskGiB or defaults to 100GiB). It may only grow.
+                format: int32
+                minimum: 0
+                type: integer
               volumes:
-                description: Volumes mounts standard Kubernetes PersistentVolumeClaims
-                  into the devbox.
+                description: Volumes mounts workspace storage (sharedVolume, publicData,
+                  cloudDisk, pvc, or auto-resolved).
                 items:
-                  description: DevBoxVolume mounts one standard Kubernetes PersistentVolumeClaim
-                    into a devbox.
+                  description: DevBoxVolume mounts one workspace or cluster storage
+                    asset into a DevBox.
                   properties:
-                    claimName:
-                      description: ClaimName is the PersistentVolumeClaim name in
-                        the same namespace.
-                      minLength: 1
+                    kind:
+                      description: Kind selects sharedVolume | publicData | cloudDisk
+                        | pvc; empty auto-resolves by name.
+                      enum:
+                      - ""
+                      - sharedVolume
+                      - publicData
+                      - cloudDisk
+                      - pvc
                       type: string
                     mountPath:
                       description: MountPath is the absolute path inside the devbox
-                        (defaults to /mnt/<claimName>).
+                        (defaults to asset default or /mnt/<name>).
+                      type: string
+                    name:
+                      description: Name identifies the SharedVolume, PublicData, CloudDisk,
+                        or PVC.
+                      minLength: 1
                       type: string
                     readOnly:
-                      description: ReadOnly mounts the PVC read-only.
+                      description: ReadOnly mounts the volume read-only (PublicData
+                        is always read-only).
                       type: boolean
                     subPath:
-                      description: SubPath mounts a sub directory of the PVC.
+                      description: SubPath mounts a relative sub directory inside
+                        the volume.
                       type: string
                   required:
-                  - claimName
+                  - name
                   type: object
                 type: array
-            required:
-            - image
+              workspace:
+                description: Workspace is the owning tenant workspace (defaults to
+                  metadata.namespace).
+                type: string
             type: object
           status:
             description: DevBoxStatus is the observed devbox lifecycle.
@@ -356,6 +272,10 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              instanceType:
+                description: InstanceType is the effective compute flavor resolved
+                  by the controller.
+                type: string
               lastActiveAt:
                 description: LastActiveAt drives idle auto-shutdown.
                 format: date-time
@@ -377,13 +297,21 @@ spec:
                 description: PodSpecHash is the digest of the currently materialized
                   pod specification.
                 type: string
+              queue:
+                description: Queue is the effective Kueue LocalQueue bound to this
+                  DevBox.
+                type: string
+              resourcePool:
+                description: ResourcePool is the effective resource pool resolved
+                  by the controller.
+                type: string
               rootDiskPVC:
                 description: RootDiskPVC is the generated persistent system disk PVC
                   name.
                 type: string
               sshHost:
-                description: SSHHost / SSHPort are the gateway/service coordinates
-                  for `kpctl devbox ssh`.
+                description: SSHHost / SSHPort are the service coordinates for `kpctl
+                  devbox ssh`.
                 type: string
               sshPort:
                 format: int32

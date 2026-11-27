@@ -1,36 +1,47 @@
 # devbox module
 
-**Owner scope:** Interactive development containers (`DevBox`) with persistent OverlayFS root disks (`kp-devbox-init`), built-in SSH access (`sshhost`), and standard Kubernetes PVC mounts.
+**Owner scope:** Interactive development containers (`DevBox`) with flat platform-native scheduling/placement, zero-config smart defaults, persistent OverlayFS root disks (`kp-devbox-init`), built-in SSH access (`sshhost`), and unified platform/PVC volume mounts.
 
 ## Boundary rules
 
-- This module is **standalone Control Plane / Runtime agnostic**: it may ONLY import `apis/devbox`, `apis/wellknown`, `pkg/*`, `k8s.io/...`, `sigs.k8s.io/controller-runtime/...`, and Go stdlib.
-- It must **never** import `apis/workspace`, `apis/storage`, `apis/gateway`, `apis/image`, another `modules/*`, or `apiserver/`.
-- Platform abstractions (ResourcePool, InstanceType, Workspace pool access, SharedVolume, PublicData, Kueue labels, workspace authorized_keys & imagePullSecrets) are compiled down into standalone `DevBoxSpec` + `metadata.labels`/`spec.podLabels` by `apiserver/devbox_translate.go` or supplied directly by standalone Kubernetes users.
+- This module may import `apis/`, `pkg/`, `k8s.io/...`, `sigs.k8s.io/controller-runtime/...`, and Go stdlib. It may **not** import another `modules/*` package or `apiserver/`; `make lint` (`depguard`) and `go test ./test/boundary/...` enforce this and fail the build on violations.
+- Anything shared across modules belongs in `apis/` (typed contract / `wellknown` constants) or `pkg/` (stateless helpers such as `pkg/kubeutil`), never in a sibling module.
+- Owns the API group `devbox.scclabs.dev/v1alpha1`, kind: `DevBox`.
+- Deepcopy code and CRD manifests are generated: never hand-edit `zz_generated.deepcopy.go` or generated CRDs under `charts/kp-cluster/crds/`.
 
 ## Layout
 
-```
+```text
 modules/devbox/
-  controller/   DevBoxReconciler (Pod, Service, HostKey Secret, SystemDisk PVC)
+  controller/
+    register.go               manager registration + RBAC/watches (Workspace, Secret, ResourcePool, InstanceType)
+    devbox_controller.go      reconciler: smart defaults, queue/volume validation, PVC/Pod/Service sync, idle suspend
   pkg/
-    devboxpack/ pure builders (Pod, Service, SystemDiskPVC, AuthorizedKeysData, PodSpecHash)
-    initroot/   PID-1 OverlayFS assembly, submount migration, pivot_root, opaque xattr snapshot, supervisor
-    sshhost/    built-in ed25519 SSH server with per-login authorized_keys reload
-  AGENTS.md     this file
+    devboxpack/               pure builders (SelectDefaultImage, SelectCompatiblePool, SelectDefaultInstanceType, ResolveVolumeMount, Pod, Service, SystemDiskPVC, PodSpecHash)
+    initroot/                 kp-devbox-init PID-1 wrapper: OverlayFS rootfs over system disk + bind-mount fallback
+    sshhost/                  built-in Go SSH server (:22) + activity heartbeat (/run/kubeport/ssh-activity) + authorized_keys hot-reload
+  AGENTS.md                   this file
 ```
-
-## Storage & RootFS layout
-
-- `<devbox>-system` PVC (`ReadWriteOnce`, default `100Gi`) is mounted at `/mnt/.kp-rootdisk` and holds:
-  - `upper/` — writable OverlayFS delta (packages, `/root`, `/home`, `/etc`, etc.; snapshotted on commit).
-  - `work/` — OverlayFS kernel workdir.
-  - `merged/` — live OverlayFS root swapped to `/` via `pivot_root`.
-  - `.meta/` — `base-image.json`, `generation.json`, `opaque-dirs.json` (mounted read-only by `image-helper` on snapshot).
-  - `workspace/` — mounted directly at `/workspace` (when `rootDisk.persistWorkspace != false` and no user PVC overrides `/workspace`) so user code stays out of `upper/` and survives image rebases.
-- `/tmp` and `/var/tmp` use ephemeral `emptyDir`s; `/dev/shm` uses a memory-backed `emptyDir` sized via `resources.shmRatio` (default `0.5`, floor `64Mi`).
-- `volumes[]` mounts standard Kubernetes PVCs only (`claimName`, `mountPath`, `subPath`, `readOnly`).
 
 ## Dependencies
 
-`apis/devbox`, `apis/wellknown`, `pkg/kubeutil`, Kubernetes core Pod/Service/Secret/PVC + optional `storage.k8s.io/v1` `VolumeAttachment`.
+`apis/devbox`, `apis/image`, `apis/storage`, `apis/workspace`, `apis/wellknown`, `pkg/kubeutil`, Kubernetes core `Pod`/`Service`/`Secret`/`PersistentVolumeClaim` + `storage.k8s.io/v1` `VolumeAttachment`.
+
+## Contract
+
+- **Direct platform-native spec (no translation layer):** `DevBoxSpec` shares the same flat placement contract as `TrainJob` and `InferService` (`workspace`, `image`, `resourcePool`, `instanceType`, `queue`, `priority`, `volumes[]`). Resolved effective values are always surfaced in `status.activeImage`, `status.resourcePool`, `status.instanceType`, and `status.queue`, alongside placement labels (`workspace.scclabs.dev/{name,resource-pool,instance-type}`) and Kueue queue labels on owned `Pod`s.
+- **Smart zero-config defaults:** When optional fields are omitted at creation time:
+  - `image` defaults to the cluster default/recommended `ClusterImage`;
+  - `instanceType` defaults via `devboxpack.SelectDefaultInstanceType` (smallest compatible CPU flavor);
+  - `resourcePool` defaults via `devboxpack.SelectCompatiblePool` using workspace allowlists;
+  - `queue` defaults to `wellknown.QueueOnDemand` (`"ondemand"`); `wellknown.QueueSpot` (`"spot"`) is rejected via `kubeutil.ValidateQueueAdmission`.
+- **Unified volume resolution (`volumes[]`):** Supports `sharedVolume`, `cloudDisk`, `publicData`, and `pvc`. When `kind` is omitted, the controller auto-detects in order: `SharedVolume` → `CloudDisk` → `PublicData` → user `PVC`. Explicit `kind: "pvc"` rejects `kp-sharedvolume-*` and `kp-publicdata-*` claims so physical isolation rules in `pkg/kubeutil` cannot be bypassed.
+- **Persistent system disk (`<devbox>-system` PVC, default `50GiB`):** ReadWriteOnce PVC (grow-only; resize strictly monotonically increasing) mounted at `/mnt/.kp-rootdisk`:
+  - `upper/` — writable OverlayFS upperdir exported on `ImageBuild` `Snapshot` (`:commitImage`);
+  - `work/` — OverlayFS workdir;
+  - `etc-ssh/` — host keys persisted across container restarts;
+  - `workspace/` — mounted directly at `/workspace` (unless `persistWorkspace: false` or a user volume mounts `/workspace`) so user code stays out of `upper/` and survives image changes.
+- **Data plane & lifecycle:**
+  - `kp-devbox-init` attempts real OverlayFS + `chroot` when `CAP_SYS_ADMIN` succeeds and falls back to bind mounts on restricted runtimes.
+  - Embedded `sshhost` serves SFTP/shell/exec on port `22`, watching workspace secret `wellknown.DevBoxAuthorizedKeysSecret` (`kubeport-ssh-authorized-keys`) + `spec.sshPublicKeys` for hot-reloaded logins without restarting the pod, and recording `/run/kubeport/ssh-activity` for `idleShutdownMinutes` (default `30`, `0` disables).
+  - Node switches or cross-pool `:resize` mutations wait for conflicting RWO `VolumeAttachment` objects to detach before scheduling the replacement pod; omitting `resourcePool` in `:resize` clears `spec.resourcePool` (`null` merge patch) so the reconciler auto-selects a compatible pool for the new flavor.

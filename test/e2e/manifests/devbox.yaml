@@ -27,12 +27,8 @@ metadata:
     workspace.scclabs.dev/resource-pool: e2e
     workspace.scclabs.dev/instance-type: e2e-small
 spec:
+  workspace: e2e
   image: kp-e2e/fixture:1
-  resources:
-    cpu: "1"
-    memory: 1Gi
-  scheduling:
-    nodeSelector:
-      scclabs.dev/tenant-pool: "true"
-  ssh:
-    enabled: false
+  resourcePool: e2e
+  instanceType: e2e-small
+  sshEnabled: false

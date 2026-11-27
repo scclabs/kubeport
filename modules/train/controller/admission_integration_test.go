@@ -69,11 +69,11 @@ func TestTrainJobQueuedGroupWaitsOnItsGatesThenStarts(t *testing.T) {
 		if err := env.Client.Get(ctx, key, &live); err != nil {
 			return false, err
 		}
-		gc := condition(live.Status.Conditions, "GangAdmitted")
+		gc := gangAdmissionCond(live.Status.Conditions)
 		return live.Status.Phase == wellknown.PhasePending && gc != nil &&
 			gc.Status == metav1.ConditionFalse && gc.Reason == "WaitingForAdmission", nil
 	})
-	if msg := condition(live.Status.Conditions, "GangAdmitted").Message; msg == "" {
+	if msg := gangAdmissionCond(live.Status.Conditions).Message; msg == "" {
 		t.Fatal("GangAdmitted=False carries no message to tell the user what it waits for")
 	}
 
@@ -84,15 +84,16 @@ func TestTrainJobQueuedGroupWaitsOnItsGatesThenStarts(t *testing.T) {
 		if err := env.Client.Get(ctx, key, &live); err != nil {
 			return false, err
 		}
-		gc := condition(live.Status.Conditions, "GangAdmitted")
+		gc := gangAdmissionCond(live.Status.Conditions)
 		return live.Status.Phase == wellknown.PhaseStarting && gc != nil &&
 			gc.Status == metav1.ConditionTrue && gc.Reason == "Admitted", nil
 	})
 }
 
-func condition(conds []metav1.Condition, typ string) *metav1.Condition {
+// gangAdmissionCond returns the GangAdmitted condition, or nil if it is absent.
+func gangAdmissionCond(conds []metav1.Condition) *metav1.Condition {
 	for i := range conds {
-		if conds[i].Type == typ {
+		if conds[i].Type == "GangAdmitted" {
 			return &conds[i]
 		}
 	}

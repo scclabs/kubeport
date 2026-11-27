@@ -102,17 +102,34 @@ func Build() map[string]any {
 					"409": errorResponse("Conflict or Idempotency-Key payload mismatch."),
 				}, bodyRef(&k.Kind)),
 		}
+		v1DeleteParams := append([]any(nil), v1ItemParams...)
+		deleteResponses := map[string]any{
+			"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
+			"404": errorResponse("No such object."),
+		}
+		if k.Kind == "Workspace" {
+			v1DeleteParams = append(v1DeleteParams, queryParam("force", `"true" to bypass non-empty workspace protection and delete even when resources exist`))
+			deleteResponses["409"] = errorResponse("Workspace still contains active resources (pass ?force=true to override).")
+		}
 		paths[v1Base+"/{name}"] = map[string]any{
 			"get": operationWithDesc(k.Kind, "v1 get "+k.Plural, "Read one "+k.Kind+" via the canonical /v1 REST API.",
 				"Fetch one "+k.Kind+" object by metadata.name via the canonical /v1 AIP endpoint.",
 				v1ItemParams,
 				map[string]any{"200": jsonResponse("The object.", map[string]any{"$ref": ref}),
 					"404": errorResponse("No such object.")}),
+			"patch": operationWithDesc(k.Kind, "v1 patch "+k.Plural, "Patch one "+k.Kind+" via the canonical /v1 REST API.",
+				"Apply an RFC 7396 JSON/YAML merge patch to one "+k.Kind+" object by metadata.name. Server-managed metadata and status fields are stripped; Workspace patches enforce N+1 ComputeCohort capacity headroom before persisting.",
+				append(append([]any(nil), v1ItemParams...), idempotencyKeyParam()),
+				map[string]any{
+					"200": jsonResponse("The patched object.", map[string]any{"$ref": ref}),
+					"400": errorResponse("Invalid merge patch payload."),
+					"404": errorResponse("No such object."),
+					"409": errorResponse("Capacity, quota, or Idempotency-Key conflict."),
+				}, bodyRef(&k.Kind)),
 			"delete": operationWithDesc(k.Kind, "v1 delete "+k.Plural, "Delete one "+k.Kind+" via the canonical /v1 REST API.",
 				"Delete one "+k.Kind+" object by metadata.name via the canonical /v1 AIP endpoint. Returns deleted=false with reason=NotFound when already absent.",
-				v1ItemParams,
-				map[string]any{"200": jsonResponse("Deletion status.", map[string]any{"type": "object"}),
-					"404": errorResponse("No such object.")}),
+				v1DeleteParams,
+				deleteResponses),
 		}
 		v1ActionParams := append(append([]any(nil), v1ItemParams...), actionParamForKind(k.Kind), idempotencyKeyParam())
 		v1ActionOps := map[string]any{

@@ -119,7 +119,26 @@ func (r *HTTPGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		var wsPtr *workspacev1alpha1.Workspace
 		if err := r.Get(ctx, client.ObjectKey{Name: wsName}, &wsObj); err == nil {
 			wsPtr = &wsObj
-			if limit := wsObj.Spec.Quota.MaxDedicatedGateways; limit > 0 {
+			if limit := wsObj.Spec.Quota.MaxDedicatedGateways; limit != 0 {
+				if limit < 0 {
+					if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
+						return ctrl.Result{}, dErr
+					}
+					gw.Status.Phase = phaseInvalid
+					gw.Status.MaterializedObject = ""
+					gw.Status.ClientTrafficPolicyObject = ""
+					gw.Status.EffectiveSourceRanges = nil
+					msg := fmt.Sprintf("workspace %q disables dedicated gateways (maxDedicatedGateways=%d)", wsName, limit)
+					kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+						Type: condValid, Status: metav1.ConditionFalse, Reason: "QuotaDisabled",
+						Message: msg, ObservedGeneration: gw.Generation,
+					})
+					kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+						Type: condProgrammed, Status: metav1.ConditionFalse, Reason: "QuotaDisabled",
+						Message: msg, ObservedGeneration: gw.Generation,
+					})
+					return ctrl.Result{}, r.writeStatusIfChanged(ctx, &gw, base)
+				}
 				exceeded, count, qErr := checkDedicatedGatewayQuota(ctx, r.Client, wsName, "HTTPGateway", gw.Name, limit)
 				if qErr != nil {
 					return ctrl.Result{}, qErr

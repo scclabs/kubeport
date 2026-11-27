@@ -47,9 +47,10 @@ apis/workspace, apis/devbox (optional cascade of Workspace.spec.suspend to DevBo
 - Owns `Workspace`, `ResourcePool`, `Queue`, `InstanceType` (and its taint and
   toleration types), `SSHKey`, `WorkspaceQuota`.
 - `Workspace` is the single physical isolation unit:
-  it carries optional `spec.cohort` (materialized into Kueue `ClusterQueue.spec.cohort`
-  as `kp-cohort-<cohort>` for cross-workspace idle GPU borrowing) and optional
-  `spec.externalLabels` for upstream platform metadata.
+  it carries optional `spec.cohort` (resolved to `status.effectiveCohort` and materialized
+  into Kueue `ClusterQueue.spec.cohort` as `kp-cohort-<cohort>` for cross-workspace idle
+  GPU borrowing) and `spec.managedQueues` (default `true`, reflected in
+  `status.managedQueues`).
 - Emits the workspace namespace, `WorkspaceNamespace(workspace)`. Every namespaced
   object in the platform lives there, and the rest of the tree addresses it
   through that function rather than formatting a name.

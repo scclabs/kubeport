@@ -105,10 +105,10 @@ func TestOpenAPIValidJSONSchemaTypesAndParity(t *testing.T) {
 			v1Base = "/v1/workspaces/{workspace}/" + k.Plural
 		}
 
-		// Item path must NOT advertise unimplemented PATCH.
+		// Item path must advertise GET, PATCH, and DELETE.
 		itemOps := paths[v1Base+"/{name}"].(map[string]any)
-		if _, hasPatch := itemOps["patch"]; hasPatch {
-			t.Errorf("%s/{name} advertises unimplemented patch operation", v1Base)
+		if _, hasPatch := itemOps["patch"]; !hasPatch {
+			t.Errorf("%s/{name} is missing patch operation", v1Base)
 		}
 
 		// List path must advertise labelSelector and view (not fieldSelector).

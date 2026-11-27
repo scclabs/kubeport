@@ -53,24 +53,24 @@ func (e *APIError) Error() string {
 
 // MeteringRecord mirrors kp-apiserver's /v1/metering/records item.
 type MeteringRecord struct {
-	ID             string            `json:"id"`
-	Workspace      string            `json:"workspace"`
-	Cluster        string            `json:"cluster"`
-	WorkloadUID    string            `json:"workloadUid,omitempty"`
-	WorkloadKind   string            `json:"workloadKind,omitempty"`
-	WorkloadName   string            `json:"workloadName,omitempty"`
-	InstanceType   string            `json:"instanceType,omitempty"`
+	ID                 string            `json:"id"`
+	Workspace          string            `json:"workspace"`
+	Cluster            string            `json:"cluster"`
+	WorkloadUID        string            `json:"workloadUid,omitempty"`
+	WorkloadKind       string            `json:"workloadKind,omitempty"`
+	WorkloadName       string            `json:"workloadName,omitempty"`
+	InstanceType       string            `json:"instanceType,omitempty"`
 	ResourcePool       string            `json:"resourcePool,omitempty"`
 	ResourceType       string            `json:"resourceType,omitempty"`
 	BillingMode        string            `json:"billingMode,omitempty"`
 	QueueClass         string            `json:"queueClass,omitempty"`
 	ActualProvisioning string            `json:"actualProvisioning,omitempty"`
 	Metric             string            `json:"metric"`
-	Quantity       string            `json:"quantity"`
-	ExternalLabels map[string]string `json:"externalLabels,omitempty"`
-	WindowStart    time.Time         `json:"windowStart"`
-	WindowEnd      *time.Time        `json:"windowEnd,omitempty"`
-	CreatedAt      time.Time         `json:"createdAt,omitempty"`
+	Quantity           string            `json:"quantity"`
+	ExternalLabels     map[string]string `json:"externalLabels,omitempty"`
+	WindowStart        time.Time         `json:"windowStart"`
+	WindowEnd          *time.Time        `json:"windowEnd,omitempty"`
+	CreatedAt          time.Time         `json:"createdAt,omitempty"`
 }
 
 // MeteringPage mirrors kp-apiserver's cursor-paginated /v1/metering/records response.
@@ -507,20 +507,13 @@ func (c *Client) GetWorkspaceCapacity(ctx context.Context, cluster *store.Cluste
 }
 
 // PatchWorkspaceComputeQuotas applies updated Workspace.spec.computeQuotas via
-// kp-apiserver's idempotent /v1/apply SSA endpoint.
+// kp-apiserver's PATCH /v1/workspaces/{workspace} endpoint.
 func (c *Client) PatchWorkspaceComputeQuotas(ctx context.Context, cluster *store.ClusterRecord, workspace string, quotas []workspacev1alpha1.WorkspaceComputeQuota, idemKey string) error {
-	doc := map[string]any{
-		"apiVersion": "workspace.scclabs.dev/v1alpha1",
-		"kind":       "Workspace",
-		"metadata":   map[string]any{"name": workspace},
-		"spec":       map[string]any{"computeQuotas": quotas},
+	patch := map[string]any{
+		"spec": map[string]any{
+			"computeQuotas": quotas,
+		},
 	}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("marshal workspace quotas: %w", err)
-	}
-	_, err = c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPost, "/v1/apply", map[string]any{
-		"manifest": string(raw),
-	}, idemKey, nil)
+	_, err := c.DoJSON(ctx, cluster, AdminPrincipal(), http.MethodPatch, "/v1/workspaces/"+url.PathEscape(workspace), patch, idemKey, nil)
 	return err
 }

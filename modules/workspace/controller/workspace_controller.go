@@ -18,7 +18,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -69,6 +71,7 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Namespace{}).
 		Owns(&workspacev1alpha1.Queue{}).
 		Watches(&workspacev1alpha1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForSSHKey)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForGPUPod)).
 		Watches(&workspacev1alpha1.ComputeCohort{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
 		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
 		Named("workspace").
@@ -90,7 +93,21 @@ func (r *WorkspaceReconciler) allWorkspaces(ctx context.Context, _ client.Object
 // workspaceForSSHKey maps an SSHKey change to the owning Workspace so the
 // tenant authorized_keys secret is rebuilt immediately.
 func (r *WorkspaceReconciler) workspaceForSSHKey(ctx context.Context, obj client.Object) []reconcile.Request {
-	ns := obj.GetNamespace()
+	return r.workspaceForNamespace(ctx, obj.GetNamespace())
+}
+
+func (r *WorkspaceReconciler) workspaceForGPUPod(ctx context.Context, obj client.Object) []reconcile.Request {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || podGPURequests(pod) <= 0 {
+		return nil
+	}
+	if ws := strings.TrimSpace(pod.Labels[wellknown.LabelWorkspace]); ws != "" {
+		return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: ws}}}
+	}
+	return r.workspaceForNamespace(ctx, pod.Namespace)
+}
+
+func (r *WorkspaceReconciler) workspaceForNamespace(ctx context.Context, ns string) []reconcile.Request {
 	if ns == "" {
 		return nil
 	}
@@ -202,6 +219,11 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
+	allocatedGPUs, err := r.computeWorkspaceAllocatedGPUs(ctx, &ws, ns)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	ws.Status.AllocatedGPUs = allocatedGPUs
 
 	ready := kubeutil.IsConditionTrue(ws.Status.Conditions, condNamespace)
 	ws.Status.Phase = tenancy.Phase(&ws, ready)
@@ -557,4 +579,73 @@ func (r *WorkspaceReconciler) syncDevBoxSuspension(ctx context.Context, ws *work
 		}
 	}
 	return nil
+}
+
+func (r *WorkspaceReconciler) computeWorkspaceAllocatedGPUs(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) (map[string]int32, error) {
+	byFam := map[string]int32{}
+
+	var ondemandQ workspacev1alpha1.Queue
+	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &ondemandQ)
+	if err == nil {
+		for flavorName, count := range ondemandQ.Status.AdmittedByFlavor {
+			if count <= 0 {
+				continue
+			}
+			if fam, ok := capacity.FlavorFamilyKey(flavorName); ok {
+				byFam[fam] += count
+			}
+		}
+	} else if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return nil, fmt.Errorf("get queue %s/%s: %w", ns, wellknown.QueueOnDemand, err)
+	}
+
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(ns)); err != nil {
+		return nil, fmt.Errorf("list pods in %s: %w", ns, err)
+	}
+	podByFam := map[string]int32{}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if isReclaimableSpotPod(p) {
+			continue
+		}
+		gpuReq := podGPURequests(p)
+		if gpuReq <= 0 {
+			continue
+		}
+		fam := r.podHardwareFamily(ctx, ws, p)
+		podByFam[fam] += gpuReq
+	}
+	for fam, count := range podByFam {
+		if count > byFam[fam] {
+			byFam[fam] = count
+		}
+	}
+	if len(byFam) == 0 {
+		return nil, nil
+	}
+	return byFam, nil
+}
+
+func (r *WorkspaceReconciler) podHardwareFamily(ctx context.Context, ws *workspacev1alpha1.Workspace, p *corev1.Pod) string {
+	if model := strings.TrimSpace(p.Spec.NodeSelector[wellknown.LabelGPUModel]); model != "" {
+		rdma := p.Spec.NodeSelector[wellknown.LabelNetworkRDMA] == "true"
+		return wellknown.HardwareFamilyKey(model, rdma)
+	}
+	if poolName := strings.TrimSpace(p.Labels[wellknown.LabelResourcePool]); poolName != "" {
+		var rp workspacev1alpha1.ResourcePool
+		if err := r.Get(ctx, client.ObjectKey{Name: poolName}, &rp); err == nil && strings.TrimSpace(rp.Spec.GPUModel) != "" {
+			return wellknown.HardwareFamilyKey(rp.Spec.GPUModel, rp.Spec.RDMAEnabled)
+		}
+	}
+	if ws != nil && len(ws.Spec.ComputeQuotas) == 1 {
+		q := ws.Spec.ComputeQuotas[0]
+		if !slices.Contains([]string{"", wellknown.GPUModelCPU}, strings.ToLower(strings.TrimSpace(q.GPUModel))) {
+			return wellknown.HardwareFamilyKey(q.GPUModel, q.RDMA)
+		}
+	}
+	return "generic"
 }

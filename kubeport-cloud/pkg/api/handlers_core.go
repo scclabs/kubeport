@@ -27,6 +27,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/auth"
+	"github.com/scclabs/kubeport/kubeport-cloud/pkg/clusterclient"
 	"github.com/scclabs/kubeport/kubeport-cloud/pkg/store"
 )
 
@@ -309,13 +310,15 @@ type inventoryInput struct {
 	Header       string `header:"X-Kubeport-Cluster"`
 	ResourcePool string `query:"resourcePool" doc:"Optional ResourcePool name filter"`
 	Pool         string `query:"pool" doc:"Alias for resourcePool"`
+	Workspace    string `query:"workspace" doc:"Optional Workspace filter to intersect startable capacity with quota headroom"`
 }
 
 type inventoryOutput struct {
 	Body struct {
-		Cluster      string          `json:"cluster,omitempty"`
-		Items        []inventoryItem `json:"items"`
-		Availability []inventoryItem `json:"availability"`
+		Cluster       string                                   `json:"cluster,omitempty"`
+		Items         []inventoryItem                          `json:"items"`
+		Availability  []inventoryItem                          `json:"availability"`
+		InstanceTypes []clusterclient.InstanceTypeAvailability `json:"instanceTypes,omitempty"`
 	}
 }
 
@@ -363,6 +366,35 @@ type workspaceOverviewOutput struct {
 		Workspace string                     `json:"workspace"`
 		Namespace string                     `json:"namespace"`
 		Clusters  []workspaceOverviewCluster `json:"clusters"`
+	}
+}
+
+type workspaceCapacityInput struct {
+	Workspace string `path:"workspace" doc:"Workspace name"`
+	Cluster   string `query:"cluster" doc:"Optional cluster filter"`
+	Header    string `header:"X-Kubeport-Cluster"`
+}
+
+type workspaceCapacityCluster struct {
+	Cluster       string                                   `json:"cluster"`
+	Cohort        string                                   `json:"cohort,omitempty"`
+	CohortPhase   string                                   `json:"cohortPhase,omitempty"`
+	Synced        bool                                     `json:"synced"`
+	Flavors       []clusterclient.WorkspaceFlavorCapacity  `json:"flavors"`
+	InstanceTypes []clusterclient.InstanceTypeAvailability `json:"instanceTypes,omitempty"`
+	Error         string                                   `json:"error,omitempty"`
+}
+
+type workspaceCapacityOutput struct {
+	Body struct {
+		Cluster       string                                   `json:"cluster,omitempty"`
+		Workspace     string                                   `json:"workspace"`
+		Cohort        string                                   `json:"cohort,omitempty"`
+		CohortPhase   string                                   `json:"cohortPhase,omitempty"`
+		Synced        bool                                     `json:"synced"`
+		Flavors       []clusterclient.WorkspaceFlavorCapacity  `json:"flavors"`
+		InstanceTypes []clusterclient.InstanceTypeAvailability `json:"instanceTypes,omitempty"`
+		Clusters      []workspaceCapacityCluster               `json:"clusters"`
 	}
 }
 
@@ -1064,23 +1096,33 @@ func (s *Server) registerCoreRoutes(api huma.API) {
 		if pool == "" {
 			pool = poolAlias
 		}
+		ws := strings.TrimSpace(in.Workspace)
+		if ws != "" {
+			if strings.Contains(ws, "..") || strings.Contains(ws, "/") {
+				return nil, newAPIError(http.StatusBadRequest, "INVALID_ARGUMENT", "invalid workspace name", "")
+			}
+			if err := p.Authorize(ws); err != nil {
+				return nil, newAPIError(http.StatusForbidden, "PERMISSION_DENIED", err.Error(), "")
+			}
+		}
 		clusters, err := s.selectClusters(ctx, target)
 		if err != nil {
 			return nil, err
 		}
 		perCluster := make([][]inventoryItem, len(clusters))
+		perClusterInstances := make([][]clusterclient.InstanceTypeAvailability, len(clusters))
 		var wg sync.WaitGroup
 		for i := range clusters {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
 				cl := clusters[idx]
-				avail, invErr := s.Client.GetInventory(ctx, &cl, p, pool)
+				invResp, invErr := s.Client.GetInventoryView(ctx, &cl, p, ws, pool)
 				if invErr != nil {
 					return
 				}
-				rows := make([]inventoryItem, 0, len(avail))
-				for _, a := range avail {
+				rows := make([]inventoryItem, 0, len(invResp.Availability))
+				for _, a := range invResp.Availability {
 					if pool != "" && a.Pool != pool {
 						continue
 					}
@@ -1095,18 +1137,35 @@ func (s *Server) registerCoreRoutes(api huma.API) {
 					})
 				}
 				perCluster[idx] = rows
+				if len(invResp.InstanceTypes) > 0 {
+					instRows := make([]clusterclient.InstanceTypeAvailability, len(invResp.InstanceTypes))
+					for j := range invResp.InstanceTypes {
+						it := invResp.InstanceTypes[j]
+						it.Cluster = cl.Name
+						instRows[j] = it
+					}
+					perClusterInstances[idx] = instRows
+				}
 			}(i)
 		}
 		wg.Wait()
 
 		merged := []inventoryItem{}
-		for _, rows := range perCluster {
-			merged = append(merged, rows...)
+		var mergedInstances []clusterclient.InstanceTypeAvailability
+		for i := range clusters {
+			merged = append(merged, perCluster[i]...)
+			mergedInstances = append(mergedInstances, perClusterInstances[i]...)
 		}
 		out := &inventoryOutput{}
 		out.Body.Cluster = target
 		out.Body.Items = merged
 		out.Body.Availability = merged
+		if len(mergedInstances) > 0 || ws != "" {
+			if mergedInstances == nil {
+				mergedInstances = []clusterclient.InstanceTypeAvailability{}
+			}
+			out.Body.InstanceTypes = mergedInstances
+		}
 		return out, nil
 	})
 
@@ -1228,6 +1287,101 @@ func (s *Server) registerCoreRoutes(api huma.API) {
 			return strings.Compare(a.Cluster, b.Cluster)
 		})
 		out.Body.Clusters = views
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "multiClusterWorkspaceCapacity",
+		Method:      http.MethodGet,
+		Path:        "/v1/workspaces/{workspace}/capacity",
+		Summary:     "Fetch workspace logical quota and live InstanceType headroom across clusters",
+		Tags:        []string{"Clusters"},
+	}, func(ctx context.Context, in *workspaceCapacityInput) (*workspaceCapacityOutput, error) {
+		p, err := requireAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ws := strings.TrimSpace(in.Workspace)
+		if ws == "" || strings.Contains(ws, "..") || strings.Contains(ws, "/") {
+			return nil, newAPIError(http.StatusBadRequest, "INVALID_ARGUMENT", "invalid workspace name", "")
+		}
+		if err := p.Authorize(ws); err != nil {
+			return nil, newAPIError(http.StatusForbidden, "PERMISSION_DENIED", err.Error(), "")
+		}
+		target := strings.TrimSpace(in.Cluster)
+		if target == "" {
+			target = strings.TrimSpace(in.Header)
+		}
+		clusters, err := s.selectClusters(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+
+		results := make([]workspaceCapacityCluster, len(clusters))
+		var wg sync.WaitGroup
+		for i := range clusters {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				cl := clusters[idx]
+				capView, capErr := s.Client.GetWorkspaceCapacity(ctx, &cl, p, ws)
+				if capErr != nil {
+					results[idx] = workspaceCapacityCluster{
+						Cluster: cl.Name,
+						Flavors: []clusterclient.WorkspaceFlavorCapacity{},
+						Error:   capErr.Error(),
+					}
+					return
+				}
+				flavors := capView.Flavors
+				if flavors == nil {
+					flavors = []clusterclient.WorkspaceFlavorCapacity{}
+				}
+				instances := make([]clusterclient.InstanceTypeAvailability, len(capView.InstanceTypes))
+				for j := range capView.InstanceTypes {
+					it := capView.InstanceTypes[j]
+					it.Cluster = cl.Name
+					instances[j] = it
+				}
+				results[idx] = workspaceCapacityCluster{
+					Cluster:       cl.Name,
+					Cohort:        capView.Cohort,
+					CohortPhase:   capView.CohortPhase,
+					Synced:        capView.Synced,
+					Flavors:       flavors,
+					InstanceTypes: instances,
+				}
+			}(i)
+		}
+		wg.Wait()
+
+		slices.SortFunc(results, func(a, b workspaceCapacityCluster) int {
+			return strings.Compare(a.Cluster, b.Cluster)
+		})
+		out := &workspaceCapacityOutput{}
+		out.Body.Cluster = target
+		out.Body.Workspace = ws
+		out.Body.Flavors = []clusterclient.WorkspaceFlavorCapacity{}
+		out.Body.Clusters = results
+		for _, r := range results {
+			if r.Error != "" {
+				continue
+			}
+			if out.Body.Cohort == "" {
+				out.Body.Cohort = r.Cohort
+			}
+			if out.Body.CohortPhase == "" {
+				out.Body.CohortPhase = r.CohortPhase
+			}
+			if out.Body.Cluster == "" && len(results) == 1 {
+				out.Body.Cluster = r.Cluster
+			}
+			if r.Synced {
+				out.Body.Synced = true
+			}
+			out.Body.Flavors = append(out.Body.Flavors, r.Flavors...)
+			out.Body.InstanceTypes = append(out.Body.InstanceTypes, r.InstanceTypes...)
+		}
 		return out, nil
 	})
 }

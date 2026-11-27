@@ -47,14 +47,15 @@ func (s *Server) watchCluster(cluster string, cfg *rest.Config) {
 
 // inventoryView reports per-flavor startable capacity for this cluster.
 type inventoryView struct {
-	Cluster      string                         `json:"cluster"`
-	Synced       bool                           `json:"synced"`
-	Error        string                         `json:"error,omitempty"`
-	Availability []inventory.FlavorAvailability `json:"availability"`
+	Cluster       string                               `json:"cluster"`
+	Synced        bool                                 `json:"synced"`
+	Error         string                               `json:"error,omitempty"`
+	Availability  []inventory.FlavorAvailability       `json:"availability"`
+	InstanceTypes []inventory.InstanceTypeAvailability `json:"instanceTypes,omitempty"`
 }
 
 // inventoryList returns the cached startable capacity of this cluster,
-// optionally filtered by ?resourcePool= (or alias ?pool=).
+// optionally filtered by ?resourcePool= (or alias ?pool=) and ?workspace=.
 func (s *Server) inventoryList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.caller(w, r); !ok {
 		return
@@ -72,12 +73,18 @@ func (s *Server) inventoryList(w http.ResponseWriter, r *http.Request) {
 	if pool == "" {
 		pool = alias
 	}
-	writeJSON(w, http.StatusOK, s.inventoryFor(r.Context(), s.cfg.ClusterName, pool))
+	ws := strings.TrimSpace(q.Get("workspace"))
+	writeJSON(w, http.StatusOK, s.inventoryFor(r.Context(), s.cfg.ClusterName, ws, pool))
 }
 
-func (s *Server) inventoryOf(name, pool string) inventoryView {
+func (s *Server) inventoryOf(name, ws, pool string) inventoryView {
 	synced, err := s.inv.Status(name)
-	view := inventoryView{Cluster: name, Synced: synced, Availability: s.inv.AvailabilityForPool(name, pool)}
+	view := inventoryView{
+		Cluster:       name,
+		Synced:        synced,
+		Availability:  s.inv.AvailabilityForPool(name, pool),
+		InstanceTypes: s.inv.InstanceTypeAvailability(name, ws, pool),
+	}
 	if view.Availability == nil {
 		view.Availability = []inventory.FlavorAvailability{}
 	}

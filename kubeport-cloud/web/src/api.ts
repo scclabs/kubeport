@@ -114,11 +114,68 @@ export interface FlavorAvailability {
   startable: number;
 }
 
+export type InstanceTypeAvailabilityState = "available" | "queue_required" | "exceeds_quota";
+
+export interface InstanceTypeAvailability {
+  cluster?: string;
+  flavor: string;
+  hardwareFamily: string;
+  gpus?: number;
+  gpuType?: string;
+  rdma?: boolean;
+  freeGPU: number;
+  reclaimableSpotGPU?: number;
+  physicalStartable: number;
+  reclaimableStartable?: number;
+  quotaRemainingGPUs?: number;
+  quotaCeilingGPUs?: number;
+  startable: number;
+  state: InstanceTypeAvailabilityState | string;
+  reason?: string;
+}
+
+export interface WorkspaceFlavorCapacity {
+  flavor: string;
+  gpuModel: string;
+  rdma?: boolean;
+  guaranteedGPUs: number;
+  allocatedGPUs?: number;
+  remainingGPUs?: number;
+  borrowLimitGPUs?: number;
+  lendingLimitGPUs?: number;
+  cohortElasticGPUs: number;
+  tidalSchedulableGPUs: number;
+  iaasSpotCapGPUs: number;
+  sellableGuaranteeGPUs: number;
+  degradedShortfallGPUs?: number;
+  spotBorrowLimitGPUs?: number;
+}
+
+export interface WorkspaceCapacityView {
+  cluster?: string;
+  workspace: string;
+  cohort?: string;
+  cohortPhase?: string;
+  synced: boolean;
+  flavors: WorkspaceFlavorCapacity[];
+  instanceTypes?: InstanceTypeAvailability[];
+  clusters?: Array<{
+    cluster: string;
+    cohort?: string;
+    cohortPhase?: string;
+    synced: boolean;
+    flavors: WorkspaceFlavorCapacity[];
+    instanceTypes?: InstanceTypeAvailability[];
+    error?: string;
+  }>;
+}
+
 export interface ClusterInventoryView {
   cluster: string;
   synced: boolean;
   error?: string;
   availability: FlavorAvailability[];
+  instanceTypes?: InstanceTypeAvailability[];
 }
 
 export type ManagedUserRole = "platform_admin" | "user";
@@ -905,12 +962,15 @@ export function sandboxExecURL(claim: string, workspace?: string, cluster?: stri
   return `${scheme}//${window.location.host}${path}${query ? `?${query}` : ""}`;
 }
 
-/** getInventory reads per-flavor startable capacity for the cluster, optionally filtered by resourcePool or cluster. */
+/** getInventory reads per-flavor startable capacity for the cluster, optionally filtered by workspace, resourcePool, or cluster. */
 export function getInventory(params?: {
+  workspace?: string;
   resourcePool?: string;
   cluster?: string;
 }): Promise<ClusterInventoryView> {
   const q = new URLSearchParams();
+  const ws = params?.workspace?.trim();
+  if (ws) q.set("workspace", ws);
   const pool = params?.resourcePool?.trim();
   if (pool) q.set("resourcePool", pool);
   const cl = params?.cluster?.trim();
@@ -920,6 +980,20 @@ export function getInventory(params?: {
     `/api/v1/inventory${query ? `?${query}` : ""}`,
     undefined,
     params?.cluster !== undefined ? { cluster: params.cluster } : {},
+  );
+}
+
+/** getWorkspaceCapacity fetches workspace logical quota headroom joined with startable InstanceType counts. */
+export function getWorkspaceCapacity(
+  workspace: string,
+  cluster?: string,
+): Promise<WorkspaceCapacityView> {
+  const cl = cluster?.trim();
+  const qs = cl ? `?cluster=${encodeURIComponent(cl)}` : "";
+  return requestJSON<WorkspaceCapacityView>(
+    `/api/v1/workspaces/${encodeURIComponent(workspace)}/capacity${qs}`,
+    undefined,
+    cluster !== undefined ? { cluster } : {},
   );
 }
 

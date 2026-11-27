@@ -867,6 +867,15 @@ func parseFamilyKey(s string) (familyKey, bool) {
 	return familyKey{gpuModel: normalizeGPUModel(s), rdma: false}, true
 }
 
+// FlavorFamilyKey converts a Kueue ResourceFlavor name (e.g. "h800-rdma-ondemand")
+// into its normalized hardware family key (e.g. "h800-rdma").
+func FlavorFamilyKey(flavorName string) (string, bool) {
+	if fk, _, ok := parseFlavorKey(flavorName); ok {
+		return wellknown.HardwareFamilyKey(fk.gpuModel, fk.rdma), true
+	}
+	return "", false
+}
+
 func parseFlavorKey(flavorName string) (familyKey, string, bool) {
 	for _, prov := range []string{
 		wellknown.ProvisioningOnDemand,

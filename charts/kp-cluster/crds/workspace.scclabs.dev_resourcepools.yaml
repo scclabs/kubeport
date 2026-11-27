@@ -357,11 +357,71 @@ spec:
                   transition timestamp.
                 format: date-time
                 type: string
+              nodeSlots:
+                description: NodeSlots records per-node remaining and reclaimable
+                  capacity for discrete startable slot calculation.
+                items:
+                  description: |-
+                    ResourcePoolNodeSlot summarizes remaining schedulable and reclaimable capacity
+                    on one Ready, uncordoned node so multi-GPU availability avoids fragmentation overcounts.
+                  properties:
+                    freeCPU:
+                      description: FreeCPU is unrequested allocatable CPU cores on
+                        this node.
+                      format: int32
+                      type: integer
+                    freeGPU:
+                      description: FreeGPU is unrequested allocatable GPUs on this
+                        node.
+                      format: int32
+                      type: integer
+                    freeMemoryGiB:
+                      description: FreeMemoryGiB is unrequested allocatable memory
+                        in GiB on this node.
+                      format: int32
+                      type: integer
+                    node:
+                      description: Node is the Kubernetes Node name.
+                      type: string
+                    reclaimableSpotCPU:
+                      description: ReclaimableSpotCPU is CPU requested by reclaimable
+                        Spot/Tidal pods on this node.
+                      format: int32
+                      type: integer
+                    reclaimableSpotGPU:
+                      description: ReclaimableSpotGPU is GPUs requested by reclaimable
+                        low-priority Spot/Tidal pods.
+                      format: int32
+                      type: integer
+                    reclaimableSpotMemoryGiB:
+                      description: ReclaimableSpotMemoryGiB is memory requested by
+                        reclaimable Spot/Tidal pods in GiB.
+                      format: int32
+                      type: integer
+                    totalCPU:
+                      description: TotalCPU is whole allocatable CPU cores reported
+                        for this node.
+                      format: int32
+                      type: integer
+                    totalMemoryGiB:
+                      description: TotalMemoryGiB is allocatable memory in GiB on
+                        this node.
+                      format: int32
+                      type: integer
+                  required:
+                  - node
+                  type: object
+                type: array
               observedGeneration:
                 format: int64
                 type: integer
               phase:
                 type: string
+              reclaimableSpotGPU:
+                description: ReclaimableSpotGPU counts GPUs held by reclaimable Spot/Tidal
+                  pods on this pool's nodes.
+                format: int32
+                type: integer
               schedulableGPU:
                 description: SchedulableGPU counts allocatable GPUs on currently schedulable
                   nodes.

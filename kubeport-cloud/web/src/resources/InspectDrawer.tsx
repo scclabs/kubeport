@@ -4,14 +4,14 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { fetchLogs, listFull, type LogsResult } from "../api";
+import { fetchLogs, getInventory, listFull, type LogsResult } from "../api";
 import { useAsync } from "../useAsync";
 import { errorLine } from "../useMutation";
 import { Notice } from "../ui";
 import { copyText } from "../toast";
 import { CopyIcon, RefreshIcon } from "../icons";
 import { useI18n } from "../i18n";
-import { getPath, metaOf, type ActionModalKind } from "./definitions";
+import { formatFlavorAvailability, getPath, metaOf, type ActionModalKind } from "./definitions";
 
 /** Parameterized action form for scale / rollout / resize / commitImage. */
 export function ActionForm({
@@ -39,13 +39,16 @@ export function ActionForm({
     () => String(getPath(obj, "spec.instanceType") ?? getPath(obj, "status.instanceType") ?? ""),
   );
   const [resourcePool, setResourcePool] = useState(
-    () => String(getPath(obj, "spec.resourcePool") ?? getPath(obj, "status.resourcePool") ?? ""),
+    () => String(getPath(obj, "spec.resourcePool") ?? ""),
   );
   const [targetImage, setTargetImage] = useState("");
   const [registry, setRegistry] = useState("");
   const [baseImage, setBaseImage] = useState(() => String(getPath(obj, "spec.image") ?? ""));
   const [err, setErr] = useState("");
 
+  const resizeWorkspace = String(
+    getPath(obj, "spec.workspace") ?? metaOf(obj).namespace ?? "",
+  );
   const flavors = useAsync(
     () => (modal === "resize" ? listFull("instancetypes", undefined, undefined, cluster) : Promise.resolve([])),
     [modal, cluster],
@@ -53,6 +56,21 @@ export function ActionForm({
   const pools = useAsync(
     () => (modal === "resize" ? listFull("resourcepools", undefined, undefined, cluster) : Promise.resolve([])),
     [modal, cluster],
+  );
+  const resizeInventory = useAsync(
+    () =>
+      modal === "resize"
+        ? getInventory({
+            workspace: resizeWorkspace || undefined,
+            resourcePool: resourcePool.trim() || undefined,
+            cluster,
+          })
+        : Promise.resolve({ cluster: "", synced: false, availability: [], instanceTypes: [] }),
+    [modal, resizeWorkspace, resourcePool, cluster],
+  );
+
+  const selectedResizeInst = resizeInventory.data?.instanceTypes?.find(
+    (it) => it.flavor === instanceType.trim(),
   );
 
   const submit = () => {
@@ -81,6 +99,14 @@ export function ActionForm({
     if (modal === "resize") {
       if (!instanceType.trim()) {
         setErr(zh ? "请选择或输入目标实例规格。" : "Instance type is required.");
+        return;
+      }
+      if (selectedResizeInst?.state === "exceeds_quota") {
+        setErr(
+          zh
+            ? "目标规格超出当前工作空间配额上限，请更换较小规格。"
+            : "Selected instance type exceeds workspace quota ceiling.",
+        );
         return;
       }
       const body: Record<string, unknown> = { instanceType: instanceType.trim() };
@@ -176,9 +202,17 @@ export function ActionForm({
                 <option value="">{zh ? "— 请选择规格 —" : "— select flavor —"}</option>
                 {flavors.data.map((f) => {
                   const n = metaOf(f).name;
+                  const gpusRaw = getPath(f, "spec.gpuCount") ?? getPath(f, "spec.gpu") ?? 0;
+                  const gpuCount = typeof gpusRaw === "number" ? gpusRaw : Number(gpusRaw) || 0;
+                  const instAvail = resizeInventory.data?.instanceTypes?.find((it) => it.flavor === n);
+                  const poolAvail = resizeInventory.data?.availability?.find(
+                    (av) => av.flavor === n && (!resourcePool.trim() || av.pool === resourcePool.trim()),
+                  );
+                  const fmt = formatFlavorAvailability(instAvail, poolAvail, gpuCount, zh);
+                  const isDisabled = Boolean(fmt?.disabled && n !== instanceType);
                   return (
-                    <option key={n} value={n}>
-                      {n}
+                    <option key={n} value={n} disabled={isDisabled}>
+                      {fmt ? `${n} (${fmt.badge})` : n}
                     </option>
                   );
                 })}
@@ -193,6 +227,17 @@ export function ActionForm({
                 onChange={(ev) => setInstanceType(ev.target.value)}
               />
             )}
+            {selectedResizeInst
+              ? (() => {
+                  const selFlavor = flavors.data?.find((f) => metaOf(f).name === instanceType.trim());
+                  const gpusRaw = selFlavor
+                    ? (getPath(selFlavor, "spec.gpuCount") ?? getPath(selFlavor, "spec.gpu") ?? 0)
+                    : (selectedResizeInst.gpus ?? 0);
+                  const gpuCount = typeof gpusRaw === "number" ? gpusRaw : Number(gpusRaw) || 0;
+                  const fmt = formatFlavorAvailability(selectedResizeInst, undefined, gpuCount, zh);
+                  return fmt?.hint ? <div className="field-hint">{fmt.hint}</div> : null;
+                })()
+              : null}
           </div>
           <div className="field">
             <label htmlFor="act-pool">{zh ? "目标资源组（可选）" : "Resource pool (optional)"}</label>
@@ -203,7 +248,7 @@ export function ActionForm({
                 disabled={busy}
                 onChange={(ev) => setResourcePool(ev.target.value)}
               >
-                <option value="">{zh ? "— 保持当前资源组 —" : "— keep current —"}</option>
+                <option value="">{zh ? "— 自动匹配（Kueue 逻辑池）—" : "— auto (Kueue logical pool) —"}</option>
                 {pools.data.map((p) => {
                   const n = metaOf(p).name;
                   return (

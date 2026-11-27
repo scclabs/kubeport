@@ -100,17 +100,22 @@ apiserver/
 
 ## 3. 核心调度、存储与生命周期机制
 
-### 3.1 智能默认推导与队列/规格隔离
+### 3.1 逻辑池优先（Logical-Pool-First）与队列/规格隔离
 
-1. **默认镜像与规格推导**：
+1. **逻辑池优先（默认不绑定物理资源池）**：
+   - 在基于 `ComputeCohort` 的统一逻辑资源架构下，日常用户创建/改配 `DevBox` 时只需关注 **镜像 + 计算规格（`instanceType`）+ 持久系统盘**；Web 控制台默认不自动选中任何物理 `ResourcePool`（保持 `spec.resourcePool` 留空），直接通过工作空间托管按需队列 `ondemand`（由 `InstanceType` 注入芯片/RDMA 选择器，由 Kueue 在同 Cohort 空闲节点上自动路由）。
+   - `spec.resourcePool` 与 `spec.queue` 作为**高级可选逃生舱**保留在 API 与控制台「高级选项」中：前者用于绑定用户包节点的独占池或指定物理节点组，后者用于选择租户自定义按需子队列；Kueue 准入与控制台选择列表均强制屏蔽 `spot` 队列。
+2. **工作空间感知的剩余可启动数量展示**：
+   - 控制台创建页与 `:resize` 弹窗统一请求 `GET /v1/inventory?workspace={ws}`，为每个 `InstanceType` 展示与当前工作空间 `ComputeQuota` 取交集后的三态余量：`可启动 N`（含可抢占 Spot 槽位）、`需排队`（提示集群忙碌、多卡碎片化或配额暂满）及 `超出配额上限`（禁选）。
+3. **默认镜像与规格推导**：
    - 未指定 `spec.image` 时，控制器从缓存的 `ClusterImage` 列表中优先选取推荐/默认 DevBox 基础镜像（`devboxpack.SelectDefaultImage`）。
-   - 未指定 `spec.instanceType` 时，基于工作空间允许的资源池挑选最小可用 CPU 规格（`devboxpack.SelectDefaultInstanceType`）；未指定 `spec.resourcePool` 时，由 `devboxpack.SelectCompatiblePool` 自动匹配工作空间内兼容该规格的在线资源池。
-2. **Kueue 队列守卫（禁用 Spot）**：
+   - 未指定 `spec.instanceType` 时，基于工作空间允许的资源池挑选最小可用 CPU 规格（`devboxpack.SelectDefaultInstanceType`）；未指定 `spec.resourcePool` 时，由 `devboxpack.SelectCompatiblePool`（或托管队列与芯片选择器）自动匹配兼容资源。
+4. **Kueue 队列守卫（禁用 Spot）**：
    - 默认入队 `wellknown.QueueOnDemand`（`"ondemand"`）；交互式开发机不允许落入抢占式队列，无论在 `kp-apiserver` 准入还是控制器调谐阶段，均通过 `kubeutil.ValidateQueueAdmission` 显式拒绝 `wellknown.QueueSpot`（`"spot"`）。
-3. **跨池无损改配（`:resize`）**：
+5. **跨池无损改配（`:resize`）**：
    - 调用 `POST .../devboxes/{name}:resize` 时可指定 `{ "instanceType": "...", "resourcePool": "..." }`：
-     - 若显式传入 `resourcePool`，直接更新 `spec.instanceType` 与 `spec.resourcePool`；
-     - 若省略 `resourcePool`，`kp-apiserver` 以 MergePatch 将 `spec.resourcePool` 置为 `null`（清空原池限制），由控制器自动按新规格匹配目标池（例如从 `elastic-cpu` 自动切换至 `gpu-h800-1x` 所在的 GPU 池，且 `<devbox>-system` 持久盘与 `/workspace` 完整保留）。
+     - 默认保持 `resourcePool` 为空（推荐），`kp-apiserver` 以 MergePatch 将 `spec.resourcePool` 置为 `null`（清空原池限制），由控制器与逻辑队列按新规格自动路由目标节点（例如从 CPU 规格无缝切换至 `gpu-h800-1x`，且 `<devbox>-system` 持久盘与 `/workspace` 完整保留）；
+     - 若在高级选项显式传入 `resourcePool`，则直接更新 `spec.instanceType` 与 `spec.resourcePool`。
 
 ### 3.2 统一卷挂载模型（`volumes[]`）
 

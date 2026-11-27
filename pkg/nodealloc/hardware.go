@@ -217,6 +217,7 @@ func InstanceTypesForNode(node *corev1.Node) []*workspacev1alpha1.InstanceType {
 	if gpuCount > 0 {
 		gpuModel := NodeGPUModel(node)
 		slug := GPUSlug(gpuModel)
+		rdma := NodeHasRDMA(node) || node.Labels[wellknown.LabelNetworkRDMA] == "true"
 		gpuSlices := GPUSliceCounts(gpuCount)
 		out := make([]*workspacev1alpha1.InstanceType, 0, len(gpuSlices))
 		for _, n := range gpuSlices {
@@ -227,19 +228,26 @@ func InstanceTypesForNode(node *corev1.Node) []*workspacev1alpha1.InstanceType {
 			if displayModel == "" {
 				displayModel = strings.ToUpper(slug)
 			}
+			name := fmt.Sprintf("gpu-%s-%dx", slug, n)
+			display := fmt.Sprintf("%d×%s (%dC / %dGi)", n, displayModel, sliceCPU, sliceMem)
+			if rdma {
+				name = fmt.Sprintf("gpu-%s-rdma-%dx", slug, n)
+				display = fmt.Sprintf("%d×%s RDMA (%dC / %dGi)", n, displayModel, sliceCPU, sliceMem)
+			}
 			out = append(out, &workspacev1alpha1.InstanceType{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: fmt.Sprintf("gpu-%s-%dx", slug, n),
+					Name: name,
 					Annotations: map[string]string{
 						wellknown.AnnotationAutoManaged: "true",
 					},
 				},
 				Spec: workspacev1alpha1.InstanceTypeSpec{
-					DisplayName:    fmt.Sprintf("%d×%s (%dC / %dGi)", n, displayModel, sliceCPU, sliceMem),
+					DisplayName:    display,
 					CPU:            sliceCPU,
 					Memory:         fmt.Sprintf("%dGi", sliceMem),
 					GPU:            &g,
 					GPUType:        gpuModel,
+					RDMA:           rdma,
 					IsResourceSpec: n == gpuCount,
 				},
 			})

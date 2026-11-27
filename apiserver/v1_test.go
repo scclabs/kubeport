@@ -438,4 +438,19 @@ func TestV1WorkspaceCapacityEndpoint(t *testing.T) {
 		out.Flavors[0].GuaranteedGPUs != 8 || out.Flavors[0].CohortElasticGPUs != 16 || out.Flavors[0].SellableGuaranteeGPUs != 8 {
 		t.Fatalf("unexpected /v1/workspaces/alpha/capacity payload: %+v", out)
 	}
+
+	// Verify GET /v1/inventory?workspace=alpha succeeds cleanly too.
+	invReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/inventory?workspace=alpha", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invReq.Header.Set("Authorization", "Bearer "+westSecret)
+	invResp, err := http.DefaultClient.Do(invReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = invResp.Body.Close() }()
+	if invResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/inventory?workspace=alpha status = %d, want 200", invResp.StatusCode)
+	}
 }

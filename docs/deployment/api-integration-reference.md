@@ -84,7 +84,8 @@
 | 方法与路由 | 权限级别 | 功能说明 |
 | :--- | :--- | :--- |
 | `GET /v1/overview` \| `GET /v1/workspaces/{ws}/overview` | 已认证主体 / 成员 | 查询当前集群概览或工作空间资源汇总。 |
-| `GET /v1/inventory` | 已认证主体 | **实时离散容量探测**：按物理节点剩余空闲槽位精确计算各 `resourcePool × instanceType` 的真实可启动实例数（`startable`）。 |
+| `GET /v1/inventory` | 已认证主体（带 `?workspace=` 时校验租户权限） | **实时离散容量与规格可用性探测**：按单节点连续空卡槽位（含按需池内可抢占 Spot 槽位 `reclaimableSpotGPU`）计算 `availability[]`；同时输出逻辑池视角 `instanceTypes[]`，并在传入 `?workspace={ws}` 时与租户逻辑配额取交集返回 `available` / `queue_required` / `exceeds_quota` 三态可启动数 `startable`（支持 `?resourcePool=` 过滤）。 |
+| `GET /v1/workspaces/{ws}/capacity` | 工作空间成员 / 管理员 | **租户逻辑容量视图**：联表 `Workspace`（含 `allocatedGPUs` / `remainingGPUs`）、`ComputeCohort` 弹性/潮汐/IaaS Spot 余量以及该工作空间下各 `InstanceType` 的实时可启动台数。 |
 | `GET\|POST\|DELETE /v1/resourcepools` | 全员读（按权限过滤专属池）/ `PLATFORM_ADMIN` 写 | 管理物理资源池（`Dedicated` / `SharedDevBox`、手动 `nodeSelector` 或 **`autoAllocate: { instanceType, nodeCount }` 空闲整机自动纳管**、专属 Taint、`reservedForWorkspaces`、`rdmaEnabled`；含硬件探测自动生成的 `elastic-*` 池）。 |
 | `GET\|POST\|DELETE /v1/instancetypes` | 全员读 / `PLATFORM_ADMIN` 写 | 管理纯粹物理计算规格（`gpu`、`gpuType`、`cpu`、`memory`、`ephemeralStorage`、`cpuSetPinning`、`rdma`、`isResourceSpec`）。 |
 

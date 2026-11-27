@@ -197,6 +197,13 @@ spec:
           status:
             description: QueueStatus reflects the underlying Kueue ClusterQueue state.
             properties:
+              admittedByFlavor:
+                additionalProperties:
+                  format: int32
+                  type: integer
+                description: AdmittedByFlavor reports active GPU reservations per
+                  Kueue ResourceFlavor name.
+                type: object
               admittedGPU:
                 format: int32
                 type: integer

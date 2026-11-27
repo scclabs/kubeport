@@ -4,6 +4,8 @@ import { join } from "node:path";
 import {
   createKind,
   fetchLogs,
+  getInventory,
+  getWorkspaceCapacity,
   listFleetKind,
   sandboxExecURL,
   workspaceOverview,
@@ -89,6 +91,17 @@ describe("multi-cluster API routing without global sidebar cluster state", () =>
     expect(sandboxExecURL("sbx-1", "team-a", "sh-1")).toBe(
       "ws://127.0.0.1:8090/api/v1/sandboxclaims/sbx-1:exec?workspace=team-a&cluster=sh-1",
     );
+  });
+
+  it("getInventory forwards workspace & resourcePool filters and getWorkspaceCapacity targets /capacity", async () => {
+    await getInventory({ workspace: "team-a", resourcePool: "h800", cluster: "sh-1" });
+    await getWorkspaceCapacity("team-a", "sh-1");
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe("/api/v1/inventory?workspace=team-a&resourcePool=h800&cluster=sh-1");
+    expect(calls[0].headers["X-Kubeport-Cluster"]).toBe("sh-1");
+    expect(calls[1].url).toBe("/api/v1/workspaces/team-a/capacity?cluster=sh-1");
+    expect(calls[1].headers["X-Kubeport-Cluster"]).toBe("sh-1");
   });
 
   it("contains zero legacy sidebar cluster switcher references in web/src", () => {

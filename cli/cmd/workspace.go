@@ -237,29 +237,6 @@ func newWorkspaceResume(a *ui.Attributes) *cobra.Command {
 	}
 }
 
-func newWorkspaceCapacity(a *ui.Attributes) *cobra.Command {
-	return &cobra.Command{
-		Use:   "capacity [WORKSPACE]",
-		Short: "Show logical GPU guarantees joined with backing ComputeCohort headroom",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
-			cl, err := apiclient.NewClient(a)
-			if err != nil {
-				return err
-			}
-			ws, err := resolveWorkspaceArgOrSelected(cl, args)
-			if err != nil {
-				return err
-			}
-			var out any
-			if err := cl.Get(cmd.Context(), "/v1/workspaces/"+url.PathEscape(ws)+"/capacity", &out); err != nil {
-				return err
-			}
-			return emit(a, out)
-		}),
-	}
-}
-
 func newWorkspaceSetQuota(a *ui.Attributes) *cobra.Command {
 	var (
 		cohort               string
@@ -492,24 +469,39 @@ func newWorkspaceList(a *ui.Attributes) *cobra.Command {
 }
 
 func newWorkspaceOverview(a *ui.Attributes) *cobra.Command {
+	return newWorkspaceSubresourceCmd(
+		a,
+		"overview [WORKSPACE]",
+		"Show a tenant's quota, running workloads and live free capacity",
+		"/overview",
+	)
+}
+
+func newWorkspaceCapacity(a *ui.Attributes) *cobra.Command {
+	return newWorkspaceSubresourceCmd(
+		a,
+		"capacity [WORKSPACE]",
+		"Show a workspace's logical GPU quota headroom and startable InstanceType capacity",
+		"/capacity",
+	)
+}
+
+func newWorkspaceSubresourceCmd(a *ui.Attributes, use, short, suffix string) *cobra.Command {
 	return &cobra.Command{
-		Use:   "overview [WORKSPACE]",
-		Short: "Show a tenant's quota, running workloads and live free capacity",
+		Use:   use,
+		Short: short,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: newRunEArgs(a, func(cmd *cobra.Command, args []string) error {
 			cl, err := apiclient.NewClient(a)
 			if err != nil {
 				return err
 			}
-			ws := cl.Workspace
-			if len(args) == 1 {
-				ws = args[0]
-			}
-			if ws == "" {
-				return &ui.Error{Code: "NO_WORKSPACE", Message: "no workspace selected", Hint: "pass WORKSPACE, use --workspace, or set KP_WORKSPACE"}
+			ws, err := resolveWorkspaceArgOrSelected(cl, args)
+			if err != nil {
+				return err
 			}
 			var out any
-			if err := cl.Get(cmd.Context(), "/v1/workspaces/"+url.PathEscape(ws)+"/overview", &out); err != nil {
+			if err := cl.Get(cmd.Context(), "/v1/workspaces/"+url.PathEscape(ws)+suffix, &out); err != nil {
 				return err
 			}
 			return emit(a, out)

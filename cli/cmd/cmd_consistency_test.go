@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/scclabs/kubeport/cli/ui"
 )
 
@@ -607,5 +609,58 @@ func TestClusterCapacityPoolFlag(t *testing.T) {
 	}
 	if strings.Contains(outStr, "cpu-aux") {
 		t.Fatalf("unexpected cpu-aux in filtered output: %s", outStr)
+	}
+}
+
+func TestClusterCapacityWithWorkspaceAndWorkspaceCapacity(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/inventory":
+			_, _ = io.WriteString(w, `{"cluster":"local","synced":true,"availability":[],"instanceTypes":[{"cluster":"local","flavor":"gpu-h800-8x","hardwareFamily":"h800","gpus":8,"gpuType":"NVIDIA-H800","freeGPU":8,"physicalStartable":1,"quotaRemainingGPUs":8,"startable":1,"state":"available"},{"cluster":"local","flavor":"gpu-h800-1x","hardwareFamily":"h800","gpus":1,"gpuType":"NVIDIA-H800","freeGPU":0,"physicalStartable":0,"quotaRemainingGPUs":8,"startable":0,"state":"queue_required","reason":"cluster busy, can queue"}]}`)
+		case "/v1/workspaces/acme/capacity":
+			_, _ = io.WriteString(w, `{"cluster":"local","workspace":"acme","cohort":"default","synced":true,"flavors":[{"flavor":"h800","gpuModel":"h800","guaranteedGPUs":8,"allocatedGPUs":0,"remainingGPUs":8,"cohortElasticGPUs":8,"tidalSchedulableGPUs":0,"iaasSpotCapGPUs":8,"sellableGuaranteeGPUs":8}],"instanceTypes":[{"cluster":"local","flavor":"gpu-h800-8x","hardwareFamily":"h800","gpus":8,"gpuType":"NVIDIA-H800","freeGPU":8,"physicalStartable":1,"quotaRemainingGPUs":8,"startable":1,"state":"available"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	runCmd := func(build func(a *ui.Attributes) *cobra.Command, args ...string) string {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		prevStdout := os.Stdout
+		os.Stdout = w
+		a := &ui.Attributes{ServerURL: srv.URL, APIKey: "kp_test", Workspace: "acme", Output: "json"}
+		cmd := build(a)
+		cmd.SetArgs(args)
+		execErr := cmd.ExecuteContext(t.Context())
+		os.Stdout = prevStdout
+		_ = w.Close()
+		outBytes, readErr := io.ReadAll(r)
+		_ = r.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if execErr != nil {
+			t.Fatalf("%v: %v", args, execErr)
+		}
+		return string(outBytes)
+	}
+
+	clOut := runCmd(NewClusterCommand, "capacity", "-w", "acme")
+	wsOut := runCmd(NewWorkspaceCommand, "capacity")
+	if len(seen) != 2 || seen[0] != "GET /v1/inventory?workspace=acme" || seen[1] != "GET /v1/workspaces/acme/capacity" {
+		t.Fatalf("calls = %+v", seen)
+	}
+	if !strings.Contains(clOut, `"queue_required"`) || !strings.Contains(clOut, `"workspace": "acme"`) && !strings.Contains(clOut, `"workspace":"acme"`) {
+		t.Fatalf("expected workspace instanceType availability in cluster capacity -w output: %s", clOut)
+	}
+	if !strings.Contains(wsOut, `"guaranteedGPUs"`) || !strings.Contains(wsOut, `"instanceTypes"`) {
+		t.Fatalf("expected workspace capacity payload, got %s", wsOut)
 	}
 }

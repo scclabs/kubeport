@@ -191,6 +191,10 @@ type WorkspaceStatus struct {
 	// ManagedQueues reports the state and admission counters of managed queues ("ondemand", "spot").
 	// +optional
 	ManagedQueues []WorkspaceQueueStatus `json:"managedQueues,omitempty"`
+	// AllocatedGPUs tracks currently admitted or running active non-Spot GPUs per
+	// hardware family key (e.g. "h800-rdma", "h100").
+	// +optional
+	AllocatedGPUs map[string]int32 `json:"allocatedGPUs,omitempty"`
 	// Conditions describe readiness of the namespace, authorized_keys, quota, network isolation, and managed queues.
 	// +listType=map
 	// +listMapKey=type
@@ -421,6 +425,37 @@ type ResourcePoolTaint struct {
 	Effect string `json:"effect"`
 }
 
+// ResourcePoolNodeSlot summarizes remaining schedulable and reclaimable capacity
+// on one Ready, uncordoned node so multi-GPU availability avoids fragmentation overcounts.
+type ResourcePoolNodeSlot struct {
+	// Node is the Kubernetes Node name.
+	Node string `json:"node"`
+	// TotalCPU is whole allocatable CPU cores reported for this node.
+	// +optional
+	TotalCPU int32 `json:"totalCPU,omitempty"`
+	// FreeCPU is unrequested allocatable CPU cores on this node.
+	// +optional
+	FreeCPU int32 `json:"freeCPU,omitempty"`
+	// ReclaimableSpotCPU is CPU requested by reclaimable Spot/Tidal pods on this node.
+	// +optional
+	ReclaimableSpotCPU int32 `json:"reclaimableSpotCPU,omitempty"`
+	// TotalMemoryGiB is allocatable memory in GiB on this node.
+	// +optional
+	TotalMemoryGiB int32 `json:"totalMemoryGiB,omitempty"`
+	// FreeMemoryGiB is unrequested allocatable memory in GiB on this node.
+	// +optional
+	FreeMemoryGiB int32 `json:"freeMemoryGiB,omitempty"`
+	// ReclaimableSpotMemoryGiB is memory requested by reclaimable Spot/Tidal pods in GiB.
+	// +optional
+	ReclaimableSpotMemoryGiB int32 `json:"reclaimableSpotMemoryGiB,omitempty"`
+	// FreeGPU is unrequested allocatable GPUs on this node.
+	// +optional
+	FreeGPU int32 `json:"freeGPU,omitempty"`
+	// ReclaimableSpotGPU is GPUs requested by reclaimable low-priority Spot/Tidal pods.
+	// +optional
+	ReclaimableSpotGPU int32 `json:"reclaimableSpotGPU,omitempty"`
+}
+
 // ResourcePoolStatus is the observed capacity of a pool.
 type ResourcePoolStatus struct {
 	// +optional
@@ -431,6 +466,9 @@ type ResourcePoolStatus struct {
 	AllocatedGPU int32 `json:"allocatedGPU,omitempty"`
 	// +optional
 	FreeGPU int32 `json:"freeGPU,omitempty"`
+	// ReclaimableSpotGPU counts GPUs held by reclaimable Spot/Tidal pods on this pool's nodes.
+	// +optional
+	ReclaimableSpotGPU int32 `json:"reclaimableSpotGPU,omitempty"`
 	// HealthyNodes and TotalNodes report node readiness.
 	// +optional
 	HealthyNodes int32 `json:"healthyNodes,omitempty"`
@@ -439,6 +477,9 @@ type ResourcePoolStatus struct {
 	// AllocatedNodes lists the node names claimed for this pool via spec.autoAllocate.
 	// +optional
 	AllocatedNodes []string `json:"allocatedNodes,omitempty"`
+	// NodeSlots records per-node remaining and reclaimable capacity for discrete startable slot calculation.
+	// +optional
+	NodeSlots []ResourcePoolNodeSlot `json:"nodeSlots,omitempty"`
 	// AvailabilityState reports Online | PreDrain | Draining | Drained | Offline.
 	// +optional
 	AvailabilityState ResourcePoolAvailabilityState `json:"availabilityState,omitempty"`
@@ -601,6 +642,9 @@ type QueueStatus struct {
 	PendingJobs int32 `json:"pendingJobs,omitempty"`
 	// +optional
 	AdmittedGPU int32 `json:"admittedGPU,omitempty"`
+	// AdmittedByFlavor reports active GPU reservations per Kueue ResourceFlavor name.
+	// +optional
+	AdmittedByFlavor map[string]int32 `json:"admittedByFlavor,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional

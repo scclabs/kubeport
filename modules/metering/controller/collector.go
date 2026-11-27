@@ -261,17 +261,19 @@ func (c *Collector) settle(
 	}
 
 	spec := meteringv1alpha1.UsageRecordSpec{
-		Workspace:      obs.Subject.Workspace,
-		Cluster:        cluster,
-		WorkloadKind:   obs.Subject.Kind,
-		WorkloadName:   obs.Subject.Name,
-		Metric:         obs.Metric,
-		InstanceType:   obs.Subject.InstanceType,
-		ResourcePool:   obs.Subject.ResourcePool,
-		BillingMode:    obs.Subject.BillingMode,
-		ExternalLabels: wellknown.CloneStringMap(obs.Subject.ExternalLabels),
-		WindowStart:    metav1.NewTime(period),
-		WindowEnd:      ptrTime(end),
+		Workspace:          obs.Subject.Workspace,
+		Cluster:            cluster,
+		WorkloadKind:       obs.Subject.Kind,
+		WorkloadName:       obs.Subject.Name,
+		Metric:             obs.Metric,
+		InstanceType:       obs.Subject.InstanceType,
+		ResourcePool:       obs.Subject.ResourcePool,
+		BillingMode:        obs.Subject.BillingMode,
+		QueueClass:         obs.Subject.QueueClass,
+		ActualProvisioning: obs.Subject.ActualProvisioning,
+		ExternalLabels:     wellknown.CloneStringMap(obs.Subject.ExternalLabels),
+		WindowStart:        metav1.NewTime(period),
+		WindowEnd:          ptrTime(end),
 	}
 	quantity, err := meteringpack.QuantityInWindow(obs.Metric, []meteringpack.Observation{*obs}, period, end)
 	if err != nil {
@@ -403,15 +405,27 @@ func (c *Collector) observe(ctx context.Context, now time.Time) ([]meteringpack.
 		return nil, nil, fmt.Errorf("list ssh gateways: %w", err)
 	}
 
+	nodeProv := map[string]string{}
+	var nodes corev1.NodeList
+	if err := c.Client.List(ctx, &nodes); err == nil {
+		for i := range nodes.Items {
+			n := &nodes.Items[i]
+			if prov := n.Labels[wellknown.LabelCapacityProvisioning]; prov != "" {
+				nodeProv[n.Name] = prov
+			}
+		}
+	}
+
 	touched := map[string]struct{}{}
 	obs := make([]meteringpack.Observation, 0, len(pods.Items)*2+len(claims.Items)+len(sandboxes.Items)+len(httpGateways.Items)+len(sshGateways.Items))
 	for i := range pods.Items {
 		pod := &pods.Items[i]
+		prov := nodeProv[pod.Spec.NodeName]
 		for _, metric := range []meteringv1alpha1.UsageMetric{
 			meteringv1alpha1.MetricGPUHour,
 			meteringv1alpha1.MetricCPUHour,
 		} {
-			o := podObservation(pod, metric, now)
+			o := podObservationWithNode(pod, prov, metric, now)
 			if o.Subject.Empty() {
 				continue
 			}

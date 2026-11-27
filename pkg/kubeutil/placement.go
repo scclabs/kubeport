@@ -17,11 +17,13 @@ package kubeutil
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/pkg/nodealloc"
 )
 
 // EffectivePoolSpec returns a copy of pool.Spec with platform-managed defaults
@@ -102,6 +104,87 @@ func PlacementFor(pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha
 		}
 	}
 	return selector, tolerations
+}
+
+// HardwareNodeSelector derives the mutually exclusive hardware nodeSelector
+// (gpu.scclabs.dev/model and network.scclabs.dev/rdma) for logical-pool
+// scheduling from an InstanceTypeSpec, intentionally leaving
+// capacity.scclabs.dev/provisioning unset so Kueue ResourceFlavor injection picks it.
+func HardwareNodeSelector(it *workspacev1alpha1.InstanceTypeSpec) map[string]string {
+	if it == nil {
+		return nil
+	}
+	sel := map[string]string{}
+	if it.GPU != nil && *it.GPU > 0 {
+		if m := strings.TrimSpace(it.GPUType); m != "" {
+			sel[wellknown.LabelGPUModel] = nodealloc.GPUSlug(m)
+		}
+	} else {
+		sel[wellknown.LabelGPUModel] = wellknown.GPUModelCPU
+	}
+	if it.RDMA {
+		sel[wellknown.LabelNetworkRDMA] = "true"
+	} else {
+		sel[wellknown.LabelNetworkRDMA] = "false"
+	}
+	return sel
+}
+
+// PlacementForQueue returns pod nodeSelector and tolerations for queue-routed
+// or physical-pool workloads. When pool != nil or queueName == "", it delegates
+// identically to PlacementFor(pool, it). When pool == nil and queueName != "",
+// it derives hardware node labels from HardwareNodeSelector(it), overlays
+// it.NodeSelector, and preserves it.Toleration while omitting provisioning tier labels.
+func PlacementForQueue(pool *workspacev1alpha1.ResourcePoolSpec, it *workspacev1alpha1.InstanceTypeSpec, queueName string) (map[string]string, []corev1.Toleration) {
+	if pool != nil || strings.TrimSpace(queueName) == "" {
+		return PlacementFor(pool, it)
+	}
+	var selector map[string]string
+	if hw := HardwareNodeSelector(it); len(hw) > 0 {
+		selector = MergeMaps(selector, hw)
+	}
+	if it != nil && len(it.NodeSelector) > 0 {
+		selector = MergeMaps(selector, it.NodeSelector)
+	}
+	var tolerations []corev1.Toleration
+	if it != nil {
+		if t := Toleration(it.Toleration); t != nil {
+			tolerations = append(tolerations, *t)
+		}
+	}
+	return selector, tolerations
+}
+
+// ResolveDefaultQueue chooses the managed logical queue ("ondemand" or "spot")
+// when explicitQueue is empty and the workspace has matching managed queues.
+func ResolveDefaultQueue(explicitQueue string, preemptible, hasOnDemand, hasSpot bool) string {
+	if q := strings.TrimSpace(explicitQueue); q != "" {
+		return q
+	}
+	if preemptible && hasSpot {
+		return wellknown.QueueSpot
+	}
+	if !preemptible && hasOnDemand {
+		return wellknown.QueueOnDemand
+	}
+	return ""
+}
+
+// ValidateQueueAdmission enforces workload-class compatibility against the
+// logical queue tier ("spot" rejects DevBox and non-preemptible InferService).
+func ValidateQueueAdmission(workloadKind, queueName string, allowPreemptible bool) error {
+	if strings.TrimSpace(queueName) != wellknown.QueueSpot {
+		return nil
+	}
+	switch workloadKind {
+	case wellknown.WorkloadDevBox:
+		return fmt.Errorf("devbox workloads cannot use the %q queue; use %q", wellknown.QueueSpot, wellknown.QueueOnDemand)
+	case wellknown.WorkloadInfer:
+		if !allowPreemptible {
+			return fmt.Errorf("infer workloads on the %q queue require allowPreemptible=true", wellknown.QueueSpot)
+		}
+	}
+	return nil
 }
 
 // ValidatePoolAccess enforces workspace-to-pool allowlists and pool mode
@@ -199,6 +282,34 @@ func ApplyWorkloadQoSWithDefault(pod *corev1.Pod, pool *workspacev1alpha1.Resour
 	ApplyWorkloadQoS(pod, pool, explicitPriority, preemptible)
 	if pod != nil && pod.Spec.PriorityClassName == "" && defaultPriority != "" {
 		pod.Spec.PriorityClassName = defaultPriority
+	}
+}
+
+// EnforceQueueQoS applies pool/workload QoS defaults and enforces logical queue
+// labels and priority clamping: "spot" forces queue-class=Spot, billing-mode=spot,
+// and clamps PriorityClassName to PrioritySpotOpportunistic unless already
+// PriorityTidalBatch; "ondemand" sets queue-class=OnDemand and defaults
+// billing-mode=ondemand if unset.
+func EnforceQueueQoS(pod *corev1.Pod, pool *workspacev1alpha1.ResourcePoolSpec, queueName, explicitPriority, defaultPriority string, preemptible bool) {
+	ApplyWorkloadQoSWithDefault(pod, pool, explicitPriority, defaultPriority, preemptible)
+	if pod == nil {
+		return
+	}
+	if pod.Labels == nil {
+		pod.Labels = map[string]string{}
+	}
+	switch strings.TrimSpace(queueName) {
+	case wellknown.QueueSpot:
+		pod.Labels[wellknown.LabelQueueClass] = wellknown.QueueClassSpot
+		pod.Labels[wellknown.LabelBillingMode] = wellknown.BillingSpot
+		if pod.Spec.PriorityClassName != wellknown.PriorityTidalBatch {
+			pod.Spec.PriorityClassName = wellknown.PrioritySpotOpportunistic
+		}
+	case wellknown.QueueOnDemand:
+		pod.Labels[wellknown.LabelQueueClass] = wellknown.QueueClassOnDemand
+		if pod.Labels[wellknown.LabelBillingMode] == "" {
+			pod.Labels[wellknown.LabelBillingMode] = wellknown.BillingElastic
+		}
 	}
 }
 

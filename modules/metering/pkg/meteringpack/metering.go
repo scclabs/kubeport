@@ -80,11 +80,15 @@ func recordNameWithVariant(cluster string, spec *meteringv1alpha1.UsageRecordSpe
 	if spec == nil {
 		return RecordNameFor(cluster, "", "", "", time.Time{})
 	}
-	if spec.InstanceType == "" && spec.ResourcePool == "" && spec.BillingMode == "" {
+	if spec.InstanceType == "" && spec.ResourcePool == "" && spec.BillingMode == "" &&
+		spec.QueueClass == "" && spec.ActualProvisioning == "" {
 		return RecordNameFor(cluster, spec.WorkloadKind, spec.WorkloadName, spec.Metric, spec.WindowStart.Time)
 	}
 	h := fnv.New32a()
 	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s", spec.InstanceType, spec.ResourcePool, spec.BillingMode)
+	if spec.QueueClass != "" || spec.ActualProvisioning != "" {
+		_, _ = fmt.Fprintf(h, "\x00%s\x00%s", spec.QueueClass, spec.ActualProvisioning)
+	}
 	variant := fmt.Sprintf("%08x", h.Sum32())
 	parts := []string{cluster, spec.WorkloadKind, spec.WorkloadName, string(spec.Metric), variant}
 	if spec.WorkloadName == "" {

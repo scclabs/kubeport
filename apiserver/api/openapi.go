@@ -261,6 +261,15 @@ func Build() map[string]any {
 		map[string]any{"200": jsonResponse("Workspace overview.", map[string]any{"type": "object"})})
 	paths["/v1/workspaces/{workspace}/overview"] = map[string]any{"get": wsOverviewOp}
 
+	wsCapacityOp := operationWithDesc("System", "workspace capacity", "Read a workspace's logical GPU guarantees and backing ComputeCohort headroom.",
+		"Joins the cached Workspace computeQuotas/spotQuota with the backing ComputeCohort flavor status (sellable guarantee, elastic headroom, tidal capacity, IaaS spot cap).",
+		[]any{workspacePathParam()},
+		map[string]any{
+			"200": jsonResponse("Workspace capacity view.", map[string]any{"type": "object"}),
+			"404": errorResponse("Workspace not found in cluster inventory."),
+		})
+	paths["/v1/workspaces/{workspace}/capacity"] = map[string]any{"get": wsCapacityOp}
+
 	stsOp := operationWithDesc("STS", "issue sts token", "Mint a short-lived Ed25519 JWT bounded to the caller's workspace.",
 		"Issues an EdDSA (Ed25519) JWT scoped to one workspace/cluster and audience for direct data-plane connections (SSH gateway, inference UI, observability gateway).",
 		nil,
@@ -802,6 +811,8 @@ func fieldSchema(d schema.FieldDoc) map[string]any {
 		s = map[string]any{"type": "array", "items": map[string]any{"type": "object"}}
 	case "map[string]string":
 		s = map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}
+	case "map[string]integer":
+		s = map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}}
 	default:
 		s = map[string]any{"type": d.Type}
 		if len(d.Enum) > 0 {

@@ -281,6 +281,9 @@ func RolloutPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	if job.Spec.Queue != "" {
 		labels[wellknown.LabelQueue] = job.Spec.Queue
 		labels[wellknown.LabelKueueQueueName] = job.Spec.Queue
+		if job.Spec.MaxRuntimeSeconds > 0 {
+			labels[wellknown.LabelKueueMaxExecTimeSeconds] = strconv.FormatInt(job.Spec.MaxRuntimeSeconds, 10)
+		}
 	}
 	if job.Spec.Rollout.ResourcePool != "" {
 		labels[wellknown.LabelResourcePool] = job.Spec.Rollout.ResourcePool
@@ -288,7 +291,7 @@ func RolloutPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	if job.Spec.Rollout.InstanceType != "" {
 		labels[wellknown.LabelInstanceType] = job.Spec.Rollout.InstanceType
 	}
-	selector, tols := kubeutil.PlacementFor(pool, it)
+	selector, tols := kubeutil.PlacementForQueue(pool, it, job.Spec.Queue)
 	var shmLimit *resource.Quantity
 	if it != nil && it.Memory != "" {
 		if q, err := kubeutil.Quantity(it.Memory); err == nil {
@@ -318,7 +321,7 @@ func RolloutPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 		Owner:         job,
 	})
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
-	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, "", wellknown.PriorityTrain, job.Spec.Preemptible)
+	kubeutil.EnforceQueueQoS(pod, pool, job.Spec.Queue, "", wellknown.PriorityTrain, job.Spec.Preemptible)
 	return pod, nil
 }
 
@@ -365,6 +368,9 @@ func TrainerPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	if job.Spec.Queue != "" {
 		labels[wellknown.LabelQueue] = job.Spec.Queue
 		labels[wellknown.LabelKueueQueueName] = job.Spec.Queue
+		if job.Spec.MaxRuntimeSeconds > 0 {
+			labels[wellknown.LabelKueueMaxExecTimeSeconds] = strconv.FormatInt(job.Spec.MaxRuntimeSeconds, 10)
+		}
 	}
 	if job.Spec.Trainer.ResourcePool != "" {
 		labels[wellknown.LabelResourcePool] = job.Spec.Trainer.ResourcePool
@@ -372,7 +378,7 @@ func TrainerPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 	if job.Spec.Trainer.InstanceType != "" {
 		labels[wellknown.LabelInstanceType] = job.Spec.Trainer.InstanceType
 	}
-	selector, tols := kubeutil.PlacementFor(pool, it)
+	selector, tols := kubeutil.PlacementForQueue(pool, it, job.Spec.Queue)
 	var shmLimit *resource.Quantity
 	if it != nil && it.Memory != "" {
 		if q, err := kubeutil.Quantity(it.Memory); err == nil {
@@ -406,7 +412,7 @@ func TrainerPodWithVolumes(job *rlv1alpha1.RLJob, pool *workspacev1alpha1.Resour
 		Owner:         job,
 	})
 	pod.Spec.ImagePullSecrets = kubeutil.ImagePullSecrets(job.Spec.Workspace)
-	kubeutil.ApplyWorkloadQoSWithDefault(pod, pool, "", wellknown.PriorityTrain, job.Spec.Preemptible)
+	kubeutil.EnforceQueueQoS(pod, pool, job.Spec.Queue, "", wellknown.PriorityTrain, job.Spec.Preemptible)
 	return pod, nil
 }
 

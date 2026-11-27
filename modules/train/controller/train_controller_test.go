@@ -914,3 +914,70 @@ func TestTrainJobFailedTerminalKeepsPreemptionDiagnosis(t *testing.T) {
 		t.Fatalf("failed terminal job diagnosis = %q, want %q", got.Annotations[wellknown.AnnotationDiagnosisCode], wellknown.DiagQuotaPreempted)
 	}
 }
+
+func TestTrainJobDefaultQueueResolutionAndSpotPreemptionRequeue(t *testing.T) {
+	scheme := testScheme(t)
+	gpus := int32(8)
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "8xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 64, Memory: "512Gi", GPU: &gpus, GPUType: "NVIDIA H800", RDMA: true},
+	}
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	qOD := &workspacev1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueOnDemand, Namespace: "acme"}}
+	qSpot := &workspacev1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueSpot, Namespace: "acme"}}
+
+	job := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "auto-spot",
+			Namespace:  "acme",
+			UID:        types.UID("uid-auto-spot"),
+			Finalizers: []string{wellknown.FinalizerTrainJob},
+		},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:    "acme",
+			Framework:    trainv1alpha1.FrameworkTorch,
+			Image:        "pytorch:latest",
+			InstanceType: "8xh800",
+			Workers:      1,
+			Preemptible:  true,
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(it, ws, qOD, qSpot, job).WithStatusSubresource(job, &corev1.Pod{}).Build()
+	r := &TrainJobReconciler{Client: c}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}); err != nil {
+		t.Fatalf("Reconcile initial: %v", err)
+	}
+	var pod corev1.Pod
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "acme", Name: "auto-spot-0"}, &pod); err != nil {
+		t.Fatalf("expected worker pod: %v", err)
+	}
+	if pod.Labels[wellknown.LabelKueueQueueName] != wellknown.QueueSpot ||
+		pod.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassSpot ||
+		pod.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+		t.Fatalf("expected auto-routed spot pod, got labels=%+v priority=%q", pod.Labels, pod.Spec.PriorityClassName)
+	}
+
+	// Simulate Kueue reclaim/preemption of worker -> TrainJob requeues in Pending (not Paused) without excluding node.
+	pod.Status.Phase = corev1.PodFailed
+	pod.Status.Reason = "Preempting"
+	if err := c.Status().Update(context.Background(), &pod); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)})
+	if err != nil {
+		t.Fatalf("Reconcile preempted: %v", err)
+	}
+	if res.RequeueAfter == 0 {
+		t.Fatal("expected RequeueAfter for preempted spot job")
+	}
+	var got trainv1alpha1.TrainJob
+	_ = c.Get(context.Background(), client.ObjectKeyFromObject(job), &got)
+	if got.Status.Phase != wellknown.PhasePending || got.Status.PreemptionCount != 1 || got.Status.Attempt != 1 {
+		t.Fatalf("expected Pending retry after spot preemption, got %+v", got.Status)
+	}
+	if len(got.Status.SuspectedBadNodes) != 0 {
+		t.Fatalf("preempted node must not be marked bad: %v", got.Status.SuspectedBadNodes)
+	}
+}

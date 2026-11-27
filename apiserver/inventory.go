@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
@@ -84,4 +85,22 @@ func (s *Server) inventoryOf(name, pool string) inventoryView {
 		view.Error = err.Error()
 	}
 	return view
+}
+
+// workspaceCapacity serves GET /v1/workspaces/{workspace}/capacity, joining
+// the workspace's logical ComputeQuotas with live ComputeCohort flavor headroom.
+func (s *Server) workspaceCapacity(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.caller(w, r); !ok {
+		return
+	}
+	ws := strings.TrimSpace(chi.URLParam(r, "workspace"))
+	if !s.inv.Synced(s.cfg.ClusterName) {
+		s.inv.WaitForSync(r.Context(), s.cfg.ClusterName, inventory.WaitTimeout)
+	}
+	view, found := s.inv.WorkspaceCapacity(s.cfg.ClusterName, ws)
+	if !found {
+		writeErr(w, api.NotFound("workspace "+ws+" not found in cluster inventory", "check GET /v1/workspaces"))
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }

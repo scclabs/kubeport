@@ -303,3 +303,40 @@ func TestContainerParityPortsProbesPreemptibleAndRevisionStability(t *testing.T)
 		t.Fatalf("canary service selectors invalid: stable=%v canary=%v", stableSvc.Spec.Selector, canarySvc.Spec.Selector)
 	}
 }
+
+func TestInferPodLogicalQueuePlacementAndPriority(t *testing.T) {
+	// 1. OnDemand logical queue gets PriorityInferHigh + normalized hardware nodeSelector without provisioning label.
+	svcOD := testService()
+	svcOD.Spec.ResourcePool = ""
+	svcOD.Spec.Queue = wellknown.QueueOnDemand
+	fl := testFlavor()
+	fl.RDMA = true
+	podOD := PodWithPool(svcOD, nil, fl, 0, "rev1")
+	if podOD.Spec.PriorityClassName != wellknown.PriorityInferHigh {
+		t.Fatalf("ondemand infer priority = %q, want %s", podOD.Spec.PriorityClassName, wellknown.PriorityInferHigh)
+	}
+	if podOD.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassOnDemand ||
+		podOD.Labels[wellknown.LabelKueueQueueName] != wellknown.QueueOnDemand {
+		t.Fatalf("unexpected ondemand infer labels: %+v", podOD.Labels)
+	}
+	if podOD.Spec.NodeSelector[wellknown.LabelGPUModel] != "h800" || podOD.Spec.NodeSelector[wellknown.LabelNetworkRDMA] != "true" {
+		t.Fatalf("unexpected logical hardware nodeSelector: %+v", podOD.Spec.NodeSelector)
+	}
+	if _, hasProv := podOD.Spec.NodeSelector[wellknown.LabelCapacityProvisioning]; hasProv {
+		t.Fatalf("InferService logical queue pod must omit provisioning label: %+v", podOD.Spec.NodeSelector)
+	}
+
+	// 2. Spot queue with allowPreemptible=true clamps priority to kp-spot-opportunistic.
+	svcSpot := testService()
+	svcSpot.Spec.ResourcePool = ""
+	svcSpot.Spec.Queue = wellknown.QueueSpot
+	svcSpot.Spec.AllowPreemptible = true
+	svcSpot.Spec.Priority = wellknown.PriorityInferHigh
+	podSpot := PodWithPool(svcSpot, nil, fl, 0, "rev2")
+	if podSpot.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+		t.Fatalf("spot infer priority = %q, want clamped %s", podSpot.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
+	}
+	if podSpot.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassSpot || podSpot.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
+		t.Fatalf("unexpected spot infer labels: %+v", podSpot.Labels)
+	}
+}

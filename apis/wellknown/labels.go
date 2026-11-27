@@ -59,12 +59,29 @@ const (
 	LabelNodeLifecycle = "kubeport.scclabs.dev/node-lifecycle"
 	// NodeLifecycleTidal marks nodes managed by a day-night tidal ResourcePool.
 	NodeLifecycleTidal = "tidal"
+	// LabelGPUModel is the canonical normalized GPU accelerator family on a Node (or "cpu").
+	LabelGPUModel = "gpu.scclabs.dev/model"
+	// LabelNetworkRDMA records whether a Node has RDMA fabric ("true" | "false").
+	LabelNetworkRDMA = "network.scclabs.dev/rdma"
+	// LabelCapacityProvisioning is the mutually exclusive physical provisioning key across all Kueue ResourceFlavors.
+	LabelCapacityProvisioning = "capacity.scclabs.dev/provisioning"
+	// LabelQueueClass distinguishes logical workspace queues ("ondemand" | "spot").
+	LabelQueueClass = "workspace.scclabs.dev/queue-class"
+	// Provisioning values carried by LabelCapacityProvisioning.
+	ProvisioningOnDemand     = "ondemand"
+	ProvisioningTidal        = "tidal"
+	ProvisioningIaaSSpot     = "iaas-spot"
+	ProvisioningSharedDevBox = "shared-devbox"
+	// GPUModelCPU marks CPU-only nodes on LabelGPUModel.
+	GPUModelCPU = "cpu"
 	// TaintDedicatedPool is the node taint key enforced on workspace-dedicated ResourcePools.
 	TaintDedicatedPool = "workspace.scclabs.dev/dedicated"
 	// TaintTidalPool is the node taint key isolating tidal ResourcePool nodes from non-tidal workloads.
 	TaintTidalPool = "workspace.scclabs.dev/tidal"
 	// TaintTidalDraining marks tidal nodes entering PreDrain/Draining to block new scheduling.
 	TaintTidalDraining = "workspace.scclabs.dev/tidal-draining"
+	// TaintIaaSSpotPool is the node taint key isolating cloud provider spot VM nodes.
+	TaintIaaSSpotPool = "capacity.scclabs.dev/iaas-spot"
 	// TaintNodeWarming holds newly returned tidal nodes until readiness and hardware probes pass.
 	TaintNodeWarming = "kubeport.scclabs.dev/node-warming"
 	// LabelQueue selects the target queue inside a resource pool.
@@ -115,6 +132,10 @@ const (
 
 	// LabelKueueQueueName binds a workload or pod to a Kueue LocalQueue.
 	LabelKueueQueueName = "kueue.x-k8s.io/queue-name"
+	// LabelKueueMaxExecTimeSeconds caps a workload's active execution window in Kueue v1beta2+.
+	LabelKueueMaxExecTimeSeconds = "kueue.x-k8s.io/max-exec-time-seconds"
+	// AnnotationTidalCordoned marks nodes cordoned by ResourcePoolReconciler during tidal drain so only those nodes are uncordoned when returning online.
+	AnnotationTidalCordoned = "workspace.scclabs.dev/tidal-cordoned"
 	// LabelKueuePodGroupName groups multi-node pods into one atomic Kueue
 	// PodGroup workload so all workers are admitted together without a second
 	// pod scheduler. Kueue reads it from labels, not annotations.
@@ -314,7 +335,22 @@ const (
 	PriorityInferHigh         = "kp-infer-high"
 	PriorityDevBox            = "kp-devbox"
 	PriorityTrain             = "kp-train"
+	PriorityTidalBatch        = "kp-tidal-batch"
 	PrioritySpotOpportunistic = "kp-spot-opportunistic"
+)
+
+// Default scheduling, cohort, and queue-class contract constants.
+const (
+	// DefaultComputeCohort is the cluster-wide default ComputeCohort name.
+	DefaultComputeCohort = "root-gpu-pool"
+	// DefaultBorrowMaxPriorityThreshold isolates full-price elastic workloads (> -100)
+	// from cross-tenant borrowing preemption while allowing preemptible Spot/Tidal (<= -100) eviction.
+	DefaultBorrowMaxPriorityThreshold int32 = -100
+	// QueueOnDemand and QueueSpot are the two managed Workspace LocalQueue names.
+	QueueOnDemand      = "ondemand"
+	QueueSpot          = "spot"
+	QueueClassOnDemand = "ondemand"
+	QueueClassSpot     = "spot"
 )
 
 // Phase is the platform-wide lifecycle vocabulary. Every CRD status.phase

@@ -203,7 +203,7 @@ var catalog = map[string]SchemaEntry{
 		Kind: "Workspace", APIVersion: "workspace.scclabs.dev/v1alpha1", Scope: "Cluster",
 		Spec: map[string]FieldDoc{
 			"displayName":    {Type: "string", Required: true},
-			"cohort":         {Type: "string", Note: "optional Kueue cohort name shared by peer workspaces for idle GPU borrowing"},
+			"cohort":         {Type: "string", Note: "optional ComputeCohort / Kueue cohort name shared across workspaces (defaults to root-gpu-pool)"},
 			"resourcePools":  {Type: "[]string"},
 			"quota":          {Type: "object", Note: "{maxGPUHoursPerMonth, maxStorageGiB, maxConcurrentJobs, maxSandboxConcurrency, maxDedicatedGateways}"},
 			"storagePools":   {Type: "[]string"},
@@ -211,6 +211,9 @@ var catalog = map[string]SchemaEntry{
 			"suspend":        {Type: "boolean", Note: "freezes all workloads (pods=0) while preserving storage"},
 			"network":        {Type: "object", Note: "{egressMode (AllowAll|Allowlist|Blocklist|DenyAll), egressAllowCIDRs, egressAllowDomains, egressDenyCIDRs, isolateCrossWorkspace (default true), ingressAllowCIDRs, ingressDenyCIDRs, gatewayAccessMode (Shared|Dedicated)}"},
 			"externalLabels": {Type: "map[string]string", Note: "opaque upstream org / CRM / billing metadata echoed verbatim"},
+			"managedQueues":  {Type: "boolean", Note: "automatically materializes managed ondemand and spot Queues for the workspace"},
+			"computeQuotas":  {Type: "[]object", Note: "logical GPU guarantees, borrowingLimit, and lendingLimit per (gpuModel, rdma)"},
+			"spotQuota":      {Type: "object", Note: "{enabled, allowTidal, allowIaaSSpot, borrowLimitByFlavor}"},
 		},
 	},
 	"instancetype": {
@@ -362,6 +365,8 @@ func exampleValue(field string, doc FieldDoc) any {
 		return map[string]any{}
 	case "map[string]string":
 		return map[string]string{"key": "value"}
+	case "map[string]integer":
+		return map[string]int{"key": 1}
 	default:
 		switch field {
 		case "workspace":
@@ -392,17 +397,18 @@ func exampleValue(field string, doc FieldDoc) any {
 // API types can be checked against each other in one place. The boundary test
 // asserts every key here has a schema entry; keep the two in step.
 var SpecTypes = map[string]string{
-	"devbox":       "DevBoxSpec",
-	"trainjob":     "TrainJobSpec",
-	"inferservice": "InferServiceSpec",
-	"rljob":        "RLJobSpec",
-	"sandboxpool":  "SandboxPoolSpec",
-	"sandboxclaim": "SandboxClaimSpec",
-	"workspace":    "WorkspaceSpec",
-	"instancetype": "InstanceTypeSpec",
-	"sshkey":       "SSHKeySpec",
-	"clusterimage": "ClusterImageSpec",
-	"imagebuild":   "ImageBuildSpec",
+	"devbox":        "DevBoxSpec",
+	"trainjob":      "TrainJobSpec",
+	"inferservice":  "InferServiceSpec",
+	"rljob":         "RLJobSpec",
+	"sandboxpool":   "SandboxPoolSpec",
+	"sandboxclaim":  "SandboxClaimSpec",
+	"workspace":     "WorkspaceSpec",
+	"computecohort": "ComputeCohortSpec",
+	"instancetype":  "InstanceTypeSpec",
+	"sshkey":        "SSHKeySpec",
+	"clusterimage":  "ClusterImageSpec",
+	"imagebuild":    "ImageBuildSpec",
 
 	"benchmarksuite":      "BenchmarkSuiteSpec",
 	"clouddisk":           "CloudDiskSpec",

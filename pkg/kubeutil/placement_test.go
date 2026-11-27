@@ -328,3 +328,106 @@ func TestExcludeNodesAffinity(t *testing.T) {
 		t.Fatalf("unexpected expr: %+v", expr)
 	}
 }
+
+func TestHardwareNodeSelectorAndPlacementForQueue(t *testing.T) {
+	gpus := int32(8)
+	itGPU := &workspacev1alpha1.InstanceTypeSpec{
+		GPUType:      "NVIDIA H800",
+		GPU:          &gpus,
+		RDMA:         true,
+		NodeSelector: map[string]string{"topology.kubernetes.io/zone": "az1"},
+		Toleration:   &workspacev1alpha1.InstanceTypeToleration{Key: "nvidia.com/gpu", Operator: "Exists", Effect: "NoSchedule"},
+	}
+
+	hw := HardwareNodeSelector(itGPU)
+	if hw[wellknown.LabelGPUModel] != "h800" || hw[wellknown.LabelNetworkRDMA] != "true" {
+		t.Fatalf("unexpected HardwareNodeSelector: %v", hw)
+	}
+	if _, hasProv := hw[wellknown.LabelCapacityProvisioning]; hasProv {
+		t.Fatalf("HardwareNodeSelector must never set capacity.scclabs.dev/provisioning: %v", hw)
+	}
+
+	sel, tols := PlacementForQueue(nil, itGPU, wellknown.QueueOnDemand)
+	if sel[wellknown.LabelGPUModel] != "h800" || sel[wellknown.LabelNetworkRDMA] != "true" || sel["topology.kubernetes.io/zone"] != "az1" {
+		t.Fatalf("unexpected PlacementForQueue selector: %v", sel)
+	}
+	if _, hasProv := sel[wellknown.LabelCapacityProvisioning]; hasProv {
+		t.Fatalf("PlacementForQueue must omit provisioning label: %v", sel)
+	}
+	if len(tols) != 1 || tols[0].Key != "nvidia.com/gpu" {
+		t.Fatalf("expected instance type toleration preserved, got %+v", tols)
+	}
+
+	itCPU := &workspacev1alpha1.InstanceTypeSpec{CPU: 8}
+	hwCPU := HardwareNodeSelector(itCPU)
+	if hwCPU[wellknown.LabelGPUModel] != wellknown.GPUModelCPU || hwCPU[wellknown.LabelNetworkRDMA] != "false" {
+		t.Fatalf("unexpected CPU HardwareNodeSelector: %v", hwCPU)
+	}
+
+	// Legacy pass-through when pool != nil or queueName == "".
+	pool := &workspacev1alpha1.ResourcePoolSpec{NodeSelector: map[string]string{"pool": "legacy"}}
+	selLegacy, _ := PlacementForQueue(pool, itGPU, wellknown.QueueOnDemand)
+	if selLegacy["pool"] != "legacy" {
+		t.Fatalf("expected pool pass-through when pool != nil, got %v", selLegacy)
+	}
+	if _, hasModel := selLegacy[wellknown.LabelGPUModel]; hasModel {
+		t.Fatalf("did not expect synthesized hardware selector when explicit pool is set: %v", selLegacy)
+	}
+}
+
+func TestResolveDefaultQueueAndValidateQueueAdmission(t *testing.T) {
+	if got := ResolveDefaultQueue("custom", true, true, true); got != "custom" {
+		t.Fatalf("explicit queue must win, got %q", got)
+	}
+	if got := ResolveDefaultQueue("", true, true, true); got != wellknown.QueueSpot {
+		t.Fatalf("preemptible should default to spot, got %q", got)
+	}
+	if got := ResolveDefaultQueue("", false, true, true); got != wellknown.QueueOnDemand {
+		t.Fatalf("non-preemptible should default to ondemand, got %q", got)
+	}
+	if got := ResolveDefaultQueue("", false, false, true); got != "" {
+		t.Fatalf("expected empty when workspace has no ondemand queue, got %q", got)
+	}
+
+	if err := ValidateQueueAdmission(wellknown.WorkloadDevBox, wellknown.QueueSpot, true); err == nil {
+		t.Fatal("devbox must be rejected on spot queue")
+	}
+	if err := ValidateQueueAdmission(wellknown.WorkloadInfer, wellknown.QueueSpot, false); err == nil {
+		t.Fatal("non-preemptible infer must be rejected on spot queue")
+	}
+	if err := ValidateQueueAdmission(wellknown.WorkloadInfer, wellknown.QueueSpot, true); err != nil {
+		t.Fatalf("preemptible infer should be allowed on spot queue: %v", err)
+	}
+	if err := ValidateQueueAdmission(wellknown.WorkloadTrain, wellknown.QueueSpot, false); err != nil {
+		t.Fatalf("train should be allowed on spot queue: %v", err)
+	}
+}
+
+func TestEnforceQueueQoS(t *testing.T) {
+	// Spot clamps high priority to PrioritySpotOpportunistic.
+	p1 := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "w1"}}
+	EnforceQueueQoS(p1, nil, wellknown.QueueSpot, wellknown.PriorityInferHigh, wellknown.PriorityTrain, false)
+	if p1.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+		t.Fatalf("spot priority = %q, want %s", p1.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
+	}
+	if p1.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassSpot || p1.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot {
+		t.Fatalf("unexpected spot labels: %v", p1.Labels)
+	}
+
+	// Spot preserves PriorityTidalBatch (-500).
+	p2 := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "w2"}}
+	EnforceQueueQoS(p2, nil, wellknown.QueueSpot, wellknown.PriorityTidalBatch, wellknown.PriorityTrain, true)
+	if p2.Spec.PriorityClassName != wellknown.PriorityTidalBatch {
+		t.Fatalf("spot should allow PriorityTidalBatch, got %q", p2.Spec.PriorityClassName)
+	}
+
+	// OnDemand preserves defaultPriority and sets OnDemand labels.
+	p3 := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "w3"}}
+	EnforceQueueQoS(p3, nil, wellknown.QueueOnDemand, "", wellknown.PriorityTrain, false)
+	if p3.Spec.PriorityClassName != wellknown.PriorityTrain {
+		t.Fatalf("ondemand priority = %q, want %s", p3.Spec.PriorityClassName, wellknown.PriorityTrain)
+	}
+	if p3.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassOnDemand || p3.Labels[wellknown.LabelBillingMode] != wellknown.BillingElastic {
+		t.Fatalf("unexpected ondemand labels: %v", p3.Labels)
+	}
+}

@@ -45,9 +45,10 @@ func (s *Server) Routes() server.Routes {
 		Overview:   s.OverviewHandler,
 		Inventory:  s.InventoryHandler,
 
-		WorkspaceOverview: s.WorkspaceOverviewHandler,
-		ProxyVolumeFile:   s.ProxyVolumeFileHandler,
-		Metering:          s.MeteringHandler,
+		WorkspaceOverview:   s.WorkspaceOverviewHandler,
+		V1WorkspaceCapacity: s.V1WorkspaceCapacityHandler,
+		ProxyVolumeFile:     s.ProxyVolumeFileHandler,
+		Metering:            s.MeteringHandler,
 
 		V1MeteringRecords:     s.V1MeteringRecordsHandler,
 		V1WorkspaceMetering:   s.V1WorkspaceMeteringHandler,

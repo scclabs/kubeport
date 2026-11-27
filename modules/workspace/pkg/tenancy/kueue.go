@@ -54,6 +54,8 @@ type Versions struct {
 	ResourceFlavor schema.GroupVersionKind
 	ClusterQueue   schema.GroupVersionKind
 	LocalQueue     schema.GroupVersionKind
+	Cohort         schema.GroupVersionKind
+	HasCohort      bool
 }
 
 // VersionsFor builds the kinds for one Kueue API version.
@@ -62,12 +64,13 @@ func VersionsFor(version string) Versions {
 		ResourceFlavor: schema.GroupVersionKind{Group: kueueGroup, Version: version, Kind: "ResourceFlavor"},
 		ClusterQueue:   schema.GroupVersionKind{Group: kueueGroup, Version: version, Kind: "ClusterQueue"},
 		LocalQueue:     schema.GroupVersionKind{Group: kueueGroup, Version: version, Kind: "LocalQueue"},
+		Cohort:         schema.GroupVersionKind{Group: kueueGroup, Version: version, Kind: "Cohort"},
 	}
 }
 
 // ResolveVersions returns the newest supported Kueue version that the cluster
-// serves for all three kinds. It returns ErrKueueNotServed, wrapped with the
-// versions it tried, when none matches.
+// serves for all three core kinds, plus optional Cohort availability. It returns
+// ErrKueueNotServed, wrapped with the versions it tried, when none matches.
 func ResolveVersions(mapper meta.RESTMapper) (Versions, error) {
 	if mapper == nil {
 		return Versions{}, fmt.Errorf("%w: no RESTMapper", ErrKueueNotServed)
@@ -75,6 +78,15 @@ func ResolveVersions(mapper meta.RESTMapper) (Versions, error) {
 	for _, v := range SupportedKueueVersions {
 		vs := VersionsFor(v)
 		if served(mapper, vs.ResourceFlavor) && served(mapper, vs.ClusterQueue) && served(mapper, vs.LocalQueue) {
+			if served(mapper, vs.Cohort) {
+				vs.HasCohort = true
+			} else if v == "v1beta2" {
+				v1alpha1Cohort := schema.GroupVersionKind{Group: kueueGroup, Version: "v1alpha1", Kind: "Cohort"}
+				if served(mapper, v1alpha1Cohort) {
+					vs.Cohort = v1alpha1Cohort
+					vs.HasCohort = true
+				}
+			}
 			return vs, nil
 		}
 	}
@@ -118,6 +130,7 @@ func ResourceFlavorWithTaints(gvk schema.GroupVersionKind, flavor, poolName stri
 	}
 	if len(taints) > 0 {
 		nt := make([]any, 0, len(taints))
+		tols := make([]any, 0, len(taints))
 		for _, t := range taints {
 			eff := t.Effect
 			if eff == "" {
@@ -127,22 +140,58 @@ func ResourceFlavorWithTaints(gvk schema.GroupVersionKind, flavor, poolName stri
 				"key":    t.Key,
 				"effect": eff,
 			}
+			tol := map[string]any{
+				"key":    t.Key,
+				"effect": eff,
+			}
 			if t.Value != "" {
 				entry["value"] = t.Value
+				tol["operator"] = "Equal"
+				tol["value"] = t.Value
+			} else {
+				tol["operator"] = "Exists"
 			}
 			nt = append(nt, entry)
+			tols = append(tols, tol)
 		}
 		spec["nodeTaints"] = nt
+		spec["tolerations"] = tols
 	}
 	obj.Object["spec"] = spec
 	return obj
 }
 
-// FlavorQuota declares one ordered ResourceFlavor quota entry inside a projected ClusterQueue.
+// FlavorQuota declares one ordered ResourceFlavor quota entry inside a projected
+// ClusterQueue or Cohort.
 type FlavorQuota struct {
-	Name        string
-	NominalGPU  int32
-	BorrowLimit int32
+	Name           string
+	NominalGPU     int32
+	BorrowLimit    int32
+	BorrowLimitPtr *int32
+	LendingLimit   *int32
+}
+
+// FlavorFungibilitySpec mirrors Kueue ClusterQueue.spec.flavorFungibility.
+type FlavorFungibilitySpec struct {
+	WhenCanBorrow  string
+	WhenCanPreempt string
+}
+
+// ClusterQueueSpecOptions controls detailed ClusterQueue preemption, cohort,
+// flavor fungibility, and admission-check projection.
+type ClusterQueueSpecOptions struct {
+	QueueName                  string
+	Cohort                     string
+	CohortLabel                string
+	QueueClass                 string
+	Flavors                    []FlavorQuota
+	StopPolicy                 string
+	WithinClusterQueue         string
+	ReclaimWithinCohort        string
+	BorrowWithinCohortPolicy   string
+	BorrowMaxPriorityThreshold *int32
+	FlavorFungibility          *FlavorFungibilitySpec
+	AdmissionChecks            []string
 }
 
 // ClusterQueueName is the cluster-scoped queue name derived from a tenant queue.
@@ -150,34 +199,92 @@ func ClusterQueueName(namespace, name string) string {
 	return namespace + "-" + name
 }
 
-// uncappedResources are the non-GPU resources every ClusterQueue covers so
-// that workloads requesting them are not rejected as uncovered by Kueue.
-//
-// Kueue has no "unlimited" quota, so each value is a ceiling far above any
-// real node capacity. Kueue admission only gates GPUs (the scarce resource
-// fair-sharing is about); actual CPU, memory and storage are enforced by
-// kube-scheduler against node allocatable.
+// uncappedResources are the non-GPU resources every ClusterQueue and Cohort
+// covers so workloads requesting them are not rejected as uncovered by Kueue.
 var uncappedResources = []struct {
 	name  string
 	quota string
 }{
+	{kubeutil.ResourceRDMA, "1000000"},
 	{"cpu", "1000000"},
 	{"memory", "1Ei"},
 	{"ephemeral-storage", "1Ei"},
 }
 
+func coveredResourcesList() []any {
+	covered := make([]any, 0, 1+len(uncappedResources))
+	covered = append(covered, kubeutil.ResourceNVIDIA)
+	for _, u := range uncappedResources {
+		covered = append(covered, u.name)
+	}
+	return covered
+}
+
+func buildFlavorObjects(flavors []FlavorQuota, includeLimits bool) []any {
+	flavorObjs := make([]any, 0, len(flavors))
+	for _, fq := range flavors {
+		nom := fq.NominalGPU
+		if nom < 0 {
+			nom = 0
+		}
+		gpuQuota := map[string]any{
+			"name":         kubeutil.ResourceNVIDIA,
+			"nominalQuota": int64(nom),
+		}
+		if includeLimits {
+			switch {
+			case fq.BorrowLimitPtr != nil && *fq.BorrowLimitPtr >= 0:
+				gpuQuota["borrowingLimit"] = int64(*fq.BorrowLimitPtr)
+			case fq.BorrowLimit > 0:
+				gpuQuota["borrowingLimit"] = int64(fq.BorrowLimit)
+			}
+			if fq.LendingLimit != nil && *fq.LendingLimit >= 0 {
+				gpuQuota["lendingLimit"] = int64(*fq.LendingLimit)
+			}
+		}
+		resources := make([]any, 0, 1+len(uncappedResources))
+		resources = append(resources, gpuQuota)
+		for _, u := range uncappedResources {
+			resources = append(resources, map[string]any{"name": u.name, "nominalQuota": u.quota})
+		}
+		flavorObjs = append(flavorObjs, map[string]any{
+			"name":      fq.Name,
+			"resources": resources,
+		})
+	}
+	return flavorObjs
+}
+
+// Cohort projects a ComputeCohort onto a Kueue Cohort (v1beta2/v1alpha1) carrying
+// shared cluster elastic capacity and live tidal capacity in a single resourceGroup.
+func Cohort(gvk schema.GroupVersionKind, name, parentCohort string, flavors []FlavorQuota) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetGroupVersionKind(gvk)
+	obj.SetName(name)
+	obj.SetLabels(map[string]string{
+		"app.kubernetes.io/managed-by": "kubeport",
+	})
+	spec := map[string]any{}
+	if parentCohort != "" {
+		spec["parentName"] = parentCohort
+	}
+	if len(flavors) > 0 {
+		spec["resourceGroups"] = []any{map[string]any{
+			"coveredResources": coveredResourcesList(),
+			"flavors":          buildFlavorObjects(flavors, false),
+		}}
+	}
+	obj.Object["spec"] = spec
+	return obj
+}
+
 // ClusterQueue projects a Queue onto a Kueue ClusterQueue.
-//
-// The nominal quota is expressed in GPUs because every kubeport pool is
-// GPU-shaped. CPU, memory and ephemeral storage are covered with uncapped
-// quotas (see uncappedResources), so Kueue does not gate them.
 func ClusterQueue(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, queueName, flavor string) *unstructured.Unstructured {
 	return ClusterQueueWithCohort(gvk, q, queueName, flavor, "", "")
 }
 
 // ClusterQueueWithCohort projects a Queue onto a Kueue ClusterQueue optionally
-// attached to a borrowing Cohort so peer Workspaces sharing a cohort can borrow
-// idle GPUs without leaking across unrelated Workspaces.
+// attached to a borrowing Cohort.
 func ClusterQueueWithCohort(gvk schema.GroupVersionKind, q *workspacev1alpha1.Queue, queueName, flavor, cohort, cohortLabel string) *unstructured.Unstructured {
 	nominal := q.Spec.NominalQuota
 	if nominal <= 0 {
@@ -200,71 +307,113 @@ func ClusterQueueWithOptions(
 	flavors []FlavorQuota,
 	stopPolicy string,
 ) *unstructured.Unstructured {
-	covered := []any{kubeutil.ResourceNVIDIA}
-	for _, u := range uncappedResources {
-		covered = append(covered, u.name)
-	}
-	flavorObjs := make([]any, 0, len(flavors))
-	for _, fq := range flavors {
-		nom := fq.NominalGPU
-		if nom < 0 {
-			nom = 0
-		}
-		gpuQuota := map[string]any{
-			"name":         kubeutil.ResourceNVIDIA,
-			"nominalQuota": int64(nom),
-		}
-		if fq.BorrowLimit > 0 {
-			gpuQuota["borrowingLimit"] = int64(fq.BorrowLimit)
-		}
-		resources := []any{gpuQuota}
-		for _, u := range uncappedResources {
-			resources = append(resources, map[string]any{"name": u.name, "nominalQuota": u.quota})
-		}
-		flavorObjs = append(flavorObjs, map[string]any{
-			"name":      fq.Name,
-			"resources": resources,
-		})
-	}
+	return ClusterQueueWithSpec(gvk, q, &ClusterQueueSpecOptions{
+		QueueName:   queueName,
+		Cohort:      cohort,
+		CohortLabel: cohortLabel,
+		Flavors:     flavors,
+		StopPolicy:  stopPolicy,
+	})
+}
 
+// ClusterQueueWithSpec projects a Queue onto a Kueue ClusterQueue using full
+// v1beta2/v1beta1 cohort, preemption threshold, lendingLimit, and flavorFungibility controls.
+func ClusterQueueWithSpec(
+	gvk schema.GroupVersionKind,
+	q *workspacev1alpha1.Queue,
+	opts *ClusterQueueSpecOptions,
+) *unstructured.Unstructured {
+	if opts == nil {
+		opts = &ClusterQueueSpecOptions{}
+	}
 	labels := map[string]string{
 		wellknown.LabelWorkspace:       q.Spec.Workspace,
-		wellknown.LabelResourcePool:    q.Spec.ResourcePool,
 		"app.kubernetes.io/managed-by": "kubeport",
 	}
-	if cohortLabel != "" {
-		labels[wellknown.LabelCohort] = cohortLabel
+	if q.Spec.ResourcePool != "" {
+		labels[wellknown.LabelResourcePool] = q.Spec.ResourcePool
+	}
+	if opts.CohortLabel != "" {
+		labels[wellknown.LabelCohort] = opts.CohortLabel
+	}
+	if opts.QueueClass != "" {
+		labels[wellknown.LabelQueueClass] = opts.QueueClass
+	}
+
+	withinCQ := opts.WithinClusterQueue
+	if withinCQ == "" {
+		withinCQ = kueuePreemption(q.Spec.PreemptionPolicy)
+	}
+	reclaim := opts.ReclaimWithinCohort
+	if reclaim == "" {
+		reclaim = "Any"
+	}
+	borrowPolicy := opts.BorrowWithinCohortPolicy
+	if borrowPolicy == "" {
+		borrowPolicy = "LowerPriority"
+	}
+	borrowObj := map[string]any{
+		"policy": borrowPolicy,
+	}
+	if opts.BorrowMaxPriorityThreshold != nil && borrowPolicy != "Never" {
+		borrowObj["maxPriorityThreshold"] = int64(*opts.BorrowMaxPriorityThreshold)
 	}
 
 	obj := &unstructured.Unstructured{Object: map[string]any{}}
 	obj.SetGroupVersionKind(gvk)
 	obj.SetName(ClusterQueueName(q.Namespace, q.Name))
 	obj.SetLabels(labels)
-	if queueName != "" {
-		obj.SetAnnotations(map[string]string{"kubeport.scclabs.dev/queue": queueName})
+	if opts.QueueName != "" {
+		obj.SetAnnotations(map[string]string{"kubeport.scclabs.dev/queue": opts.QueueName})
 	}
 	spec := map[string]any{
 		"namespaceSelector": map[string]any{
 			"matchLabels": map[string]any{wellknown.LabelWorkspace: q.Spec.Workspace},
 		},
 		"resourceGroups": []any{map[string]any{
-			"coveredResources": covered,
-			"flavors":          flavorObjs,
+			"coveredResources": coveredResourcesList(),
+			"flavors":          buildFlavorObjects(opts.Flavors, true),
 		}},
 		"queueingStrategy": "BestEffortFIFO",
 		"preemption": map[string]any{
-			"withinClusterQueue":  kueuePreemption(q.Spec.PreemptionPolicy),
-			"reclaimWithinCohort": "Any",
-			"borrowWithinCohort": map[string]any{
-				"policy": "LowerPriority",
-			},
+			"withinClusterQueue":  withinCQ,
+			"reclaimWithinCohort": reclaim,
+			"borrowWithinCohort":  borrowObj,
 		},
 	}
-	if cohort != "" {
-		spec["cohort"] = cohort
+	if opts.FlavorFungibility != nil {
+		ff := map[string]any{}
+		if opts.FlavorFungibility.WhenCanBorrow != "" {
+			ff["whenCanBorrow"] = opts.FlavorFungibility.WhenCanBorrow
+		}
+		if opts.FlavorFungibility.WhenCanPreempt != "" {
+			ff["whenCanPreempt"] = opts.FlavorFungibility.WhenCanPreempt
+		}
+		if len(ff) > 0 {
+			spec["flavorFungibility"] = ff
+		}
 	}
-	if stopPolicy != "" {
-		spec["stopPolicy"] = stopPolicy
+	if len(opts.AdmissionChecks) > 0 {
+		checks := make([]any, 0, len(opts.AdmissionChecks))
+		for _, ac := range opts.AdmissionChecks {
+			if ac != "" {
+				checks = append(checks, ac)
+			}
+		}
+		if len(checks) > 0 {
+			spec["admissionChecks"] = checks
+		}
+	}
+	if opts.Cohort != "" {
+		// Kueue v1beta2 renamed ClusterQueue.spec.cohort -> spec.cohortName.
+		if gvk.Version == "v1beta1" {
+			spec["cohort"] = opts.Cohort
+		} else {
+			spec["cohortName"] = opts.Cohort
+		}
+	}
+	if opts.StopPolicy != "" {
+		spec["stopPolicy"] = opts.StopPolicy
 	}
 	obj.Object["spec"] = spec
 	return obj

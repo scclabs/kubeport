@@ -236,6 +236,16 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		poolSpec = kubeutil.EffectivePoolSpec(&pool)
 	}
 
+	effectiveQueue := r.resolveEffectiveQueue(ctx, ns, svc.Spec.Queue, svc.Spec.AllowPreemptible)
+	if qErr := kubeutil.ValidateQueueAdmission(wellknown.WorkloadInfer, effectiveQueue, svc.Spec.AllowPreemptible); qErr != nil {
+		svc.Status.Phase = wellknown.PhasePending
+		kubeutil.SetCondition(&svc.Status.Conditions, &metav1.Condition{
+			Type: condReplicas, Status: metav1.ConditionFalse, Reason: "QueueDenied",
+			Message: qErr.Error(), ObservedGeneration: svc.Generation,
+		})
+		return ctrl.Result{RequeueAfter: requeueInfer}, r.writeStatus(ctx, &svc, base)
+	}
+
 	resolvedModelVersion, err := r.resolveModelVersion(ctx, &svc, ns)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -312,7 +322,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		scaledDown = inferpack.ShouldScaleDown(svc.Spec.Schedule, time.Now())
 	}
 	desired := inferpack.Replicas(&svc, scaledDown)
-	targetRevision := inferpack.PodRevisionHashWithOptions(&svc, poolSpec, &it.Spec, sharedVolumes, objectMounts, resolvedModelVersion)
+	targetRevision := inferpack.PodRevisionHashWithQueue(&svc, effectiveQueue, poolSpec, &it.Spec, sharedVolumes, objectMounts, resolvedModelVersion)
 
 	if err := r.syncRevisions(ctx, &svc, targetRevision, resolvedModelVersion); err != nil {
 		return ctrl.Result{}, err
@@ -333,6 +343,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		SharedVolumes:        sharedVolumes,
 		ObjectMounts:         objectMounts,
 		ResolvedModelVersion: resolvedModelVersion,
+		EffectiveQueue:       effectiveQueue,
 	}
 
 	svc.Status.Selector = fmt.Sprintf("%s=%s,%s=%s", wellknown.LabelInferService, svc.Name, wellknown.LabelWorkloadKind, wellknown.WorkloadInfer)
@@ -348,7 +359,7 @@ func (r *InferServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if err := r.deleteCanaryDualServices(ctx, &svc, ns); err != nil {
 			return ctrl.Result{}, err
 		}
-		disaggStatus, err = r.reconcileDisaggregated(ctx, &svc, wsPtr, poolSpec, &it.Spec, sharedVolumes, objectMounts, resolvedModelVersion, ns, scaledDown, targetRevision)
+		disaggStatus, err = r.reconcileDisaggregated(ctx, &svc, wsPtr, poolSpec, &it.Spec, sharedVolumes, objectMounts, resolvedModelVersion, ns, scaledDown, targetRevision, effectiveQueue)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1587,6 +1598,16 @@ type disaggRolloutResult struct {
 	rolling        bool
 }
 
+func (r *InferServiceReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string, allowPreemptible bool) string {
+	if q := strings.TrimSpace(explicitQueue); q != "" {
+		return q
+	}
+	var qOD, qSpot workspacev1alpha1.Queue
+	hasOD := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &qOD) == nil
+	hasSpot := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueSpot}, &qSpot) == nil
+	return kubeutil.ResolveDefaultQueue(explicitQueue, allowPreemptible, hasOD, hasSpot)
+}
+
 func (r *InferServiceReconciler) reconcileDisaggregated(
 	ctx context.Context,
 	svc *inferv1alpha1.InferService,
@@ -1598,6 +1619,7 @@ func (r *InferServiceReconciler) reconcileDisaggregated(
 	resolvedModelVersion, ns string,
 	scaledDown bool,
 	revision string,
+	effectiveQueue string,
 ) (*disaggRolloutResult, error) {
 	d := svc.Spec.Distributed
 	res := &disaggRolloutResult{}
@@ -1632,6 +1654,7 @@ func (r *InferServiceReconciler) reconcileDisaggregated(
 			SharedVolumes:        sharedVolumes,
 			ObjectMounts:         objectMounts,
 			ResolvedModelVersion: resolvedModelVersion,
+			EffectiveQueue:       effectiveQueue,
 		}
 
 		if entry.spec != nil && entry.spec.Workers > 0 && r.lwsInstalled() {

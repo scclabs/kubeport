@@ -653,3 +653,43 @@ func TestDuplicateSweepKeyFindsARepeatedKey(t *testing.T) {
 		t.Fatal("DuplicateSweepKey reported a repeat for no sweep")
 	}
 }
+
+func TestWorkerWithLogicalQueuePlacementAndSpotClamping(t *testing.T) {
+	gpus := int32(8)
+	it := &workspacev1alpha1.InstanceTypeSpec{
+		GPU:     &gpus,
+		GPUType: "NVIDIA H800",
+		RDMA:    true,
+	}
+	job := &trainv1alpha1.TrainJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "spot-train", Namespace: "ws-a"},
+		Spec: trainv1alpha1.TrainJobSpec{
+			Workspace:         "ws-a",
+			Framework:         trainv1alpha1.FrameworkTorch,
+			Image:             "pytorch:2.4",
+			InstanceType:      "gpu-h800-8x",
+			Workers:           2,
+			Queue:             wellknown.QueueSpot,
+			Priority:          wellknown.PriorityInferHigh, // attempted privilege escalation
+			MaxRuntimeSeconds: 3600,
+		},
+	}
+
+	pod := WorkerWithVolumes(job, nil, it, 0, nil)
+	if pod.Spec.PriorityClassName != wellknown.PrioritySpotOpportunistic {
+		t.Fatalf("spot priority = %q, want clamped %s", pod.Spec.PriorityClassName, wellknown.PrioritySpotOpportunistic)
+	}
+	if pod.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassSpot ||
+		pod.Labels[wellknown.LabelBillingMode] != wellknown.BillingSpot ||
+		pod.Labels[wellknown.LabelKueueQueueName] != wellknown.QueueSpot ||
+		pod.Labels[wellknown.LabelKueueMaxExecTimeSeconds] != "3600" {
+		t.Fatalf("unexpected worker labels: %+v", pod.Labels)
+	}
+	if pod.Spec.NodeSelector[wellknown.LabelGPUModel] != "h800" ||
+		pod.Spec.NodeSelector[wellknown.LabelNetworkRDMA] != "true" {
+		t.Fatalf("unexpected logical hardware nodeSelector: %+v", pod.Spec.NodeSelector)
+	}
+	if _, hasProv := pod.Spec.NodeSelector[wellknown.LabelCapacityProvisioning]; hasProv {
+		t.Fatalf("TrainJob worker in logical queue must omit capacity.scclabs.dev/provisioning: %+v", pod.Spec.NodeSelector)
+	}
+}

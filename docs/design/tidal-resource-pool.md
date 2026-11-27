@@ -1,6 +1,7 @@
 # 潮汐资源池（Tidal ResourcePool）与昼夜跨集群调度设计
 
 - **所属模块**：`apis/workspace` / `apis/train` / `apis/rl` / `apis/wellknown`（跨模块契约）、`pkg/kubeutil` / `pkg/nodealloc`（无状态调度与时间窗求值）、`modules/workspace`（池生命周期与 Kueue 投影）、`modules/train` / `modules/rl` / `modules/infer`（工作负载平滑让渡与恢复）、`apiserver/inventory`（实时库存过滤）、`kubeport-cloud`（包节点可售容量防护）
+- **统一逻辑保底联动说明**：结合 [统一 Kueue 逻辑保底资源池、Spot 瀑布流与潮汐调度设计](./kueue-logical-pool.md)，潮汐池实时可用容量已由 `ComputeCohort` 单点收口至根 `Cohort`，潮汐节点进入 `Draining` 时同步自动执行 `cordon`（`workspace.scclabs.dev/tidal-cordoned`）并支持多 Flavor `spot` 作业刷盘后回流跨池无缝续训。
 - **核心设计原则**：**将“物理节点基础设施生命周期（`Availability`: `AlwaysOn` vs `Tidal`）”与“资源计费属性（`BillingMode`）”及“池内任务可抢占性（`preemptible` / `PriorityClass`）”彻底解耦；单集群只提供确定性的排空/验收状态机与工作负载无损存盘挂起/自动续训原语，跨集群物理机切分由上层基础设施编排器基于 `PoolDrained` 握手信号驱动。**
 
 ---

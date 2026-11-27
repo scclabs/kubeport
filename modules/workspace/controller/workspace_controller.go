@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -36,6 +37,7 @@ import (
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
 	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
+	"github.com/scclabs/kubeport/modules/workspace/pkg/capacity"
 	"github.com/scclabs/kubeport/modules/workspace/pkg/tenancy"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
@@ -63,9 +65,24 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
+		Owns(&workspacev1alpha1.Queue{}).
 		Watches(&workspacev1alpha1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.workspaceForSSHKey)).
+		Watches(&workspacev1alpha1.ComputeCohort{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
+		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
 		Named("workspace").
 		Complete(r)
+}
+
+func (r *WorkspaceReconciler) allWorkspaces(ctx context.Context, _ client.Object) []reconcile.Request {
+	var list workspacev1alpha1.WorkspaceList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
 }
 
 // workspaceForSSHKey maps an SSHKey change to the owning Workspace so the
@@ -166,6 +183,10 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		_ = r.writeStatus(ctx, &ws, base)
 		return ctrl.Result{}, err
 	}
+	if err := r.ensureManagedQueues(ctx, &ws, ns); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	if isolated && buildIsolated {
 		r.setCondition(&ws, condNetPol, metav1.ConditionTrue, "Applied", "default cross-workspace east-west isolation is active")
 	} else {
@@ -180,6 +201,87 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// ensureManagedQueues reconciles the workspace's managed "ondemand" and "spot"
+// Queue objects when enabled (via explicit ManagedQueues, ComputeQuotas/SpotQuota,
+// or presence of a ComputeCohort).
+func (r *WorkspaceReconciler) ensureManagedQueues(ctx context.Context, ws *workspacev1alpha1.Workspace, ns string) error {
+	var cohorts workspacev1alpha1.ComputeCohortList
+	if err := r.List(ctx, &cohorts); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return fmt.Errorf("list computecohorts: %w", err)
+	}
+	var pools workspacev1alpha1.ResourcePoolList
+	if err := r.List(ctx, &pools); err != nil && !meta.IsNoMatchError(err) && !runtime.IsNotRegisteredError(err) {
+		return fmt.Errorf("list resourcepools: %w", err)
+	}
+
+	if !capacity.ShouldManageWorkspaceQueues(ws, cohorts.Items) {
+		if ws.Spec.ManagedQueues != nil && !*ws.Spec.ManagedQueues {
+			return r.pruneManagedQueues(ctx, ns, map[string]*workspacev1alpha1.Queue{})
+		}
+		return nil
+	}
+
+	desired := capacity.BuildManagedQueues(ws, cohorts.Items, pools.Items)
+	wantByName := make(map[string]*workspacev1alpha1.Queue, len(desired))
+	for _, q := range desired {
+		wantByName[q.Name] = q
+	}
+	if err := r.pruneManagedQueues(ctx, ns, wantByName); err != nil {
+		return err
+	}
+
+	for _, q := range desired {
+		if err := controllerutil.SetControllerReference(ws, q, r.Scheme()); err != nil {
+			return fmt.Errorf("own managed queue %s/%s: %w", ns, q.Name, err)
+		}
+		var cur workspacev1alpha1.Queue
+		err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: q.Name}, &cur)
+		switch {
+		case apierrors.IsNotFound(err):
+			if err := r.Create(ctx, q); err != nil && !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("create managed queue %s/%s: %w", ns, q.Name, err)
+			}
+		case err != nil:
+			return fmt.Errorf("get managed queue %s/%s: %w", ns, q.Name, err)
+		default:
+			if apiequality.Semantic.DeepEqual(cur.Spec, q.Spec) &&
+				maps.Equal(cur.Labels, q.Labels) &&
+				maps.Equal(cur.Annotations, q.Annotations) &&
+				apiequality.Semantic.DeepEqual(cur.GetOwnerReferences(), q.GetOwnerReferences()) {
+				continue
+			}
+			cur.Spec = q.Spec
+			cur.Labels = maps.Clone(q.Labels)
+			cur.Annotations = maps.Clone(q.Annotations)
+			cur.SetOwnerReferences(q.GetOwnerReferences())
+			if err := r.Update(ctx, &cur); err != nil {
+				return fmt.Errorf("update managed queue %s/%s: %w", ns, q.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (r *WorkspaceReconciler) pruneManagedQueues(ctx context.Context, ns string, keep map[string]*workspacev1alpha1.Queue) error {
+	var existing workspacev1alpha1.QueueList
+	if err := r.List(ctx, &existing, client.InNamespace(ns)); err != nil {
+		return fmt.Errorf("list queues in %s: %w", ns, err)
+	}
+	for i := range existing.Items {
+		q := &existing.Items[i]
+		if q.Annotations[capacity.ManagedQueueAnnotation] != "true" {
+			continue
+		}
+		if _, ok := keep[q.Name]; ok {
+			continue
+		}
+		if err := r.Delete(ctx, q); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete stale managed queue %s/%s: %w", ns, q.Name, err)
+		}
+	}
+	return nil
 }
 
 // ensureBaselineNetworkPolicy maintains the default east-west ingress isolation

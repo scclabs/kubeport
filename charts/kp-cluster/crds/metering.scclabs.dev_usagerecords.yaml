@@ -60,6 +60,11 @@ spec:
           spec:
             description: UsageRecordSpec is the immutable physical metering fact.
             properties:
+              actualProvisioning:
+                description: |-
+                  ActualProvisioning records the physical node tier ("ondemand" | "tidal" | "iaas-spot" | "shared-devbox")
+                  observed from node label capacity.scclabs.dev/provisioning.
+                type: string
               billingMode:
                 description: BillingMode echoes the workload billing mode.
                 enum:
@@ -96,6 +101,10 @@ spec:
                 description: Quantity is the metric amount as a decimal string, e.g.
                   "12.5".
                 pattern: ^\d+(\.\d+)?$
+                type: string
+              queueClass:
+                description: QueueClass records the logical queue tier ("ondemand"
+                  | "spot") the workload ran in.
                 type: string
               resourcePool:
                 type: string

@@ -257,3 +257,81 @@ func TestDevBoxResizePlatformAndNative(t *testing.T) {
 		t.Fatalf("unexpected native resized resources: %+v", res2)
 	}
 }
+
+func TestDevBoxLogicalQueueTranslationAndSpotRejection(t *testing.T) {
+	capture := &translateCapture{}
+	baseSrv := newTranslateMockCluster(t, capture)
+	// Wrap base mock cluster to also serve a managed "ondemand" Queue in team-a.
+	srvMux := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/namespaces/team-a/queues/ondemand" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Queue","metadata":{"name":"ondemand","namespace":"team-a"},"spec":{"workspace":"team-a","queueClass":"OnDemand"}}`))
+			return
+		}
+		http.DefaultServeMux.ServeHTTP(w, r)
+	}))
+	srvMux.Close()
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/version":
+			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/namespaces/team-a/queues/ondemand":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"Queue","metadata":{"name":"ondemand","namespace":"team-a"},"spec":{"workspace":"team-a","queueClass":"OnDemand"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/workspace.scclabs.dev/v1alpha1/instancetypes/h800-pure":
+			_, _ = w.Write([]byte(`{"apiVersion":"workspace.scclabs.dev/v1alpha1","kind":"InstanceType","metadata":{"name":"h800-pure"},"spec":{"cpu":8,"memory":"64Gi","gpu":1,"gpuType":"NVIDIA H800","rdma":true}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes":
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &capture.created)
+			_, _ = w.Write(raw)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockSrv.Close)
+	_ = baseSrv
+
+	s := newStandaloneTestServer(t, mockSrv.URL)
+	srv := newTestHTTPServer(t, s)
+
+	// 1. DevBox with queue=spot must be rejected with 400 BadRequest.
+	code, respBody := postAuthedJSON(t, srv, "/v1/workspaces/team-a/devboxes", `{
+		"name": "box-spot",
+		"image": "pytorch:2.4",
+		"queue": "spot",
+		"instanceType": "h800-pure"
+	}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting spot queue for devbox, got %d (%s)", code, respBody)
+	}
+
+	// 2. DevBox without explicit resourcePool/queue auto-defaults to "ondemand" and uses normalized hardware selectors.
+	code2, respBody2 := postAuthedJSON(t, srv, "/v1/workspaces/team-a/devboxes", `{
+		"name": "box-logical",
+		"image": "pytorch:2.4",
+		"instanceType": "h800-pure"
+	}`)
+	if code2 != http.StatusCreated {
+		t.Fatalf("logical queue devbox = %d (%s), want 201", code2, respBody2)
+	}
+	meta, _ := capture.created["metadata"].(map[string]any)
+	labels, _ := meta["labels"].(map[string]any)
+	if labels[wellknown.LabelKueueQueueName] != wellknown.QueueOnDemand ||
+		labels[wellknown.LabelQueueClass] != wellknown.QueueClassOnDemand ||
+		labels[wellknown.LabelBillingMode] != wellknown.BillingElastic {
+		t.Fatalf("unexpected logical devbox labels: %+v", labels)
+	}
+	spec, _ := capture.created["spec"].(map[string]any)
+	sched, _ := spec["scheduling"].(map[string]any)
+	if sched["queueName"] != wellknown.QueueOnDemand || sched["priorityClassName"] != wellknown.PriorityDevBox {
+		t.Fatalf("unexpected logical scheduling: %+v", sched)
+	}
+	nsSel, _ := sched["nodeSelector"].(map[string]any)
+	if nsSel[wellknown.LabelGPUModel] != "h800" || nsSel[wellknown.LabelNetworkRDMA] != "true" {
+		t.Fatalf("unexpected normalized nodeSelector: %+v", nsSel)
+	}
+	if _, hasProv := nsSel[wellknown.LabelCapacityProvisioning]; hasProv {
+		t.Fatalf("DevBox logical placement must omit capacity.scclabs.dev/provisioning: %+v", nsSel)
+	}
+}

@@ -9,7 +9,7 @@
   `depguard` and will fail the build.
 - Anything two modules both need belongs in `apis/` (typed contract) or `pkg/`
   (stateless helper), never in a sibling module.
-- Owns the API group `workspace.scclabs.dev/v1alpha1`, kinds: Workspace, ResourcePool, Queue, InstanceType, SSHKey.
+- Owns the API group `workspace.scclabs.dev/v1alpha1`, kinds: Workspace, ComputeCohort, ResourcePool, Queue, InstanceType, SSHKey.
 - Deepcopy code is generated: never hand-edit `zz_generated.deepcopy.go`.
 
 ## Layout

@@ -380,3 +380,29 @@ func TestStorageAndGatewayObservationHardening(t *testing.T) {
 		t.Fatalf("expected gateway billing start at %s, got %+v", readyAt, ho.Intervals)
 	}
 }
+
+func TestPodSubjectWithNodeCapturesQueueClassAndActualProvisioning(t *testing.T) {
+	pod := runningPod(wellknown.WorkloadTrain, map[string]string{
+		wellknown.LabelQueue:       wellknown.QueueSpot,
+		wellknown.LabelQueueClass:  wellknown.QueueClassSpot,
+		wellknown.LabelBillingMode: wellknown.BillingSpot,
+	})
+	sub := podSubjectWithNode(pod, wellknown.ProvisioningTidal)
+	if sub.QueueClass != wellknown.QueueClassSpot || sub.ActualProvisioning != wellknown.ProvisioningTidal {
+		t.Fatalf("unexpected queue/provisioning subject fields: %+v", sub)
+	}
+
+	obs := podObservationWithNode(pod, wellknown.ProvisioningOnDemand, meteringv1alpha1.MetricGPUHour, sampleTime)
+	if obs.Subject.QueueClass != wellknown.QueueClassSpot || obs.Subject.ActualProvisioning != wellknown.ProvisioningOnDemand {
+		t.Fatalf("unexpected observation subject: %+v", obs.Subject)
+	}
+
+	// Fallback queueClass inference when LabelQueueClass is omitted on legacy/manual spot pod.
+	podFallback := runningPod(wellknown.WorkloadTrain, map[string]string{
+		wellknown.LabelQueue: wellknown.QueueSpot,
+	})
+	subFB := podSubjectWithNode(podFallback, wellknown.ProvisioningIaaSSpot)
+	if subFB.QueueClass != wellknown.QueueClassSpot || subFB.ActualProvisioning != wellknown.ProvisioningIaaSSpot {
+		t.Fatalf("expected fallback queueClass spot + iaas-spot provisioning, got %+v", subFB)
+	}
+}

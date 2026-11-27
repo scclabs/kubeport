@@ -122,7 +122,7 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	}
 	groups, _, _ := unstructured.NestedSlice(cq.Object, "spec", "resourceGroups")
 	covered, _, _ := unstructured.NestedStringSlice(groups[0].(map[string]any), "coveredResources")
-	if !slices.Equal(covered, []string{"nvidia.com/gpu", "cpu", "memory", "ephemeral-storage"}) {
+	if !slices.Equal(covered, []string{"nvidia.com/gpu", "rdma/hca", "cpu", "memory", "ephemeral-storage"}) {
 		t.Fatalf("coveredResources = %v", covered)
 	}
 	flavors, _, _ := unstructured.NestedSlice(groups[0].(map[string]any), "flavors")
@@ -155,11 +155,18 @@ func TestClusterQueueProjectsNominalAndBorrow(t *testing.T) {
 	_ = nsSel
 
 	cohortCQ := ClusterQueueWithCohort(VersionsFor("v1beta2").ClusterQueue, q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
-	if got, _, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohort"); got != "kp-cohort-org-a" {
-		t.Fatalf("cohort = %q, want kp-cohort-org-a", got)
+	if got, _, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohortName"); got != "kp-cohort-org-a" {
+		t.Fatalf("v1beta2 cohortName = %q, want kp-cohort-org-a", got)
+	}
+	if _, found, _ := unstructured.NestedString(cohortCQ.Object, "spec", "cohort"); found {
+		t.Fatalf("v1beta2 ClusterQueue must not emit spec.cohort")
 	}
 	if got := cohortCQ.GetLabels()[wellknown.LabelCohort]; got != "org-a" {
 		t.Fatalf("cohort label = %q, want org-a", got)
+	}
+	v1b1CQ := ClusterQueueWithCohort(VersionsFor("v1beta1").ClusterQueue, q, "train", "h800", wellknown.CohortName("org-a"), "org-a")
+	if got, _, _ := unstructured.NestedString(v1b1CQ.Object, "spec", "cohort"); got != "kp-cohort-org-a" {
+		t.Fatalf("v1beta1 cohort = %q, want kp-cohort-org-a", got)
 	}
 }
 
@@ -224,6 +231,14 @@ func TestResourceFlavorWithTaintsAndClusterQueueMultiFlavorStopPolicy(t *testing
 	if t0["key"] != wellknown.TaintTidalPool || t0["value"] != "tidal-h800" || t0["effect"] != "NoSchedule" {
 		t.Fatalf("unexpected nodeTaint entry: %+v", t0)
 	}
+	tols, foundTol, _ := unstructured.NestedSlice(rf.Object, "spec", "tolerations")
+	if !foundTol || len(tols) != 1 {
+		t.Fatalf("expected symmetric spec.tolerations on ResourceFlavor, got %+v", rf.Object["spec"])
+	}
+	tol0 := tols[0].(map[string]any)
+	if tol0["key"] != wellknown.TaintTidalPool || tol0["operator"] != "Equal" || tol0["value"] != "tidal-h800" {
+		t.Fatalf("unexpected toleration entry: %+v", tol0)
+	}
 
 	q := &workspacev1alpha1.Queue{
 		ObjectMeta: metav1.ObjectMeta{Name: "spot-overflow", Namespace: "acme"},
@@ -255,5 +270,83 @@ func TestResourceFlavorWithTaintsAndClusterQueueMultiFlavorStopPolicy(t *testing
 	f0Res := f0["resources"].([]any)[0].(map[string]any)
 	if f0Res["nominalQuota"] != int64(0) {
 		t.Fatalf("drained tidal nominalQuota = %v, want 0", f0Res["nominalQuota"])
+	}
+}
+
+func TestCohortAndLogicalOnDemandAndSpotClusterQueues(t *testing.T) {
+	v := VersionsFor("v1beta2")
+	cohort := Cohort(v.Cohort, "root-gpu-pool", "group-root", []FlavorQuota{
+		{Name: "h800-rdma-ondemand", NominalGPU: 40},
+		{Name: "h800-rdma-tidal", NominalGPU: 0},
+	})
+	if parent, _, _ := unstructured.NestedString(cohort.Object, "spec", "parentName"); parent != "group-root" {
+		t.Fatalf("parentName = %q, want group-root", parent)
+	}
+	cGroups, _, _ := unstructured.NestedSlice(cohort.Object, "spec", "resourceGroups")
+	cFlavors, _, _ := unstructured.NestedSlice(cGroups[0].(map[string]any), "flavors")
+	if len(cFlavors) != 2 {
+		t.Fatalf("cohort flavors = %d, want 2", len(cFlavors))
+	}
+
+	zero := int32(0)
+	borrow32 := int32(32)
+	thresh := wellknown.DefaultBorrowMaxPriorityThreshold
+	q := &workspacev1alpha1.Queue{
+		ObjectMeta: metav1.ObjectMeta{Name: "ondemand", Namespace: "ws-alpha"},
+		Spec:       workspacev1alpha1.QueueSpec{Workspace: "ws-alpha"},
+	}
+	cqOnDemand := ClusterQueueWithSpec(v.ClusterQueue, q, &ClusterQueueSpecOptions{
+		QueueName:                  "ondemand",
+		Cohort:                     "root-gpu-pool",
+		QueueClass:                 wellknown.QueueClassOnDemand,
+		WithinClusterQueue:         "LowerPriority",
+		ReclaimWithinCohort:        "Any",
+		BorrowWithinCohortPolicy:   "LowerPriority",
+		BorrowMaxPriorityThreshold: &thresh,
+		Flavors: []FlavorQuota{
+			{Name: "h800-rdma-ondemand", NominalGPU: 16, BorrowLimitPtr: &borrow32, LendingLimit: &zero},
+		},
+	})
+	if cn, _, _ := unstructured.NestedString(cqOnDemand.Object, "spec", "cohortName"); cn != "root-gpu-pool" {
+		t.Fatalf("cohortName = %q, want root-gpu-pool", cn)
+	}
+	if maxPrio, _, _ := unstructured.NestedInt64(cqOnDemand.Object, "spec", "preemption", "borrowWithinCohort", "maxPriorityThreshold"); maxPrio != -100 {
+		t.Fatalf("maxPriorityThreshold = %d, want -100", maxPrio)
+	}
+	odGroups, _, _ := unstructured.NestedSlice(cqOnDemand.Object, "spec", "resourceGroups")
+	odFlavors, _, _ := unstructured.NestedSlice(odGroups[0].(map[string]any), "flavors")
+	gpuEntry := odFlavors[0].(map[string]any)["resources"].([]any)[0].(map[string]any)
+	if gpuEntry["nominalQuota"] != int64(16) || gpuEntry["borrowingLimit"] != int64(32) || gpuEntry["lendingLimit"] != int64(0) {
+		t.Fatalf("unexpected ondemand gpu quota entry: %+v", gpuEntry)
+	}
+
+	qSpot := &workspacev1alpha1.Queue{
+		ObjectMeta: metav1.ObjectMeta{Name: "spot", Namespace: "ws-alpha"},
+		Spec:       workspacev1alpha1.QueueSpec{Workspace: "ws-alpha"},
+	}
+	cqSpot := ClusterQueueWithSpec(v.ClusterQueue, qSpot, &ClusterQueueSpecOptions{
+		QueueName:                "spot",
+		Cohort:                   "root-gpu-pool",
+		QueueClass:               wellknown.QueueClassSpot,
+		WithinClusterQueue:       "Never",
+		ReclaimWithinCohort:      "Never",
+		BorrowWithinCohortPolicy: "Never",
+		FlavorFungibility: &FlavorFungibilitySpec{
+			WhenCanBorrow:  "MayStopSearch",
+			WhenCanPreempt: "TryNextFlavor",
+		},
+		Flavors: []FlavorQuota{
+			{Name: "h800-rdma-ondemand", NominalGPU: 0, BorrowLimitPtr: &borrow32},
+			{Name: "h800-rdma-tidal", NominalGPU: 0, BorrowLimitPtr: &borrow32},
+		},
+	})
+	if wcb, _, _ := unstructured.NestedString(cqSpot.Object, "spec", "flavorFungibility", "whenCanBorrow"); wcb != "MayStopSearch" {
+		t.Fatalf("whenCanBorrow = %q, want MayStopSearch", wcb)
+	}
+	if wcp, _, _ := unstructured.NestedString(cqSpot.Object, "spec", "flavorFungibility", "whenCanPreempt"); wcp != "TryNextFlavor" {
+		t.Fatalf("whenCanPreempt = %q, want TryNextFlavor", wcp)
+	}
+	if bp, _, _ := unstructured.NestedString(cqSpot.Object, "spec", "preemption", "borrowWithinCohort", "policy"); bp != "Never" {
+		t.Fatalf("spot borrow policy = %q, want Never", bp)
 	}
 }

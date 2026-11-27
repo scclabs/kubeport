@@ -270,8 +270,12 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		poolSpec = kubeutil.EffectivePoolSpec(&pool)
 	}
 
+	effectiveQueue := r.resolveEffectiveQueue(ctx, ns, job.Spec.Queue, job.Spec.Preemptible)
+	jobForPack := job
+	jobForPack.Spec.Queue = effectiveQueue
+
 	if !trainpack.ShouldRun(&job) {
-		return ctrl.Result{}, r.suspend(ctx, &job, base, ns)
+		return ctrl.Result{}, r.suspend(ctx, &jobForPack, base, ns)
 	}
 	kubeutil.RemoveCondition(&job.Status.Conditions, condSuspended)
 
@@ -325,7 +329,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{RequeueAfter: requeueShort}, r.writeStatus(ctx, &job, base)
 	}
 
-	if err := r.ensureTopology(ctx, &job, poolSpec, &it.Spec, sharedVolumes, ns); err != nil {
+	if err := r.ensureTopology(ctx, &jobForPack, poolSpec, &it.Spec, sharedVolumes, ns); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -385,7 +389,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		preemptedOnly := preempted && !nonPreemptedFailure
 		failureAttempts := max(job.Status.Attempt-job.Status.PreemptionCount-job.Status.TidalPauseCount, 0)
 		if preemptedOnly || failureAttempts < job.Spec.MaxRetries {
-			if err := r.deleteGroupWorkloads(ctx, &job, ns, job.Status.Attempt); err != nil {
+			if err := r.deleteGroupWorkloads(ctx, &jobForPack, ns, job.Status.Attempt); err != nil {
 				return ctrl.Result{}, err
 			}
 			if err := r.deleteWorkers(ctx, &job, ns); err != nil {
@@ -469,7 +473,7 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		job.Status.LatestCheckpoint = trainpack.CheckpointPath(&job)
 	}
 
-	if gang := r.gangCondition(ctx, &job, workers); gang != nil {
+	if gang := r.gangCondition(ctx, &jobForPack, workers); gang != nil {
 		r.noteGang(ctx, &job, base, gang)
 		kubeutil.SetCondition(&job.Status.Conditions, gang)
 	}
@@ -572,6 +576,18 @@ func (r *TrainJobReconciler) ensureTopology(ctx context.Context, job *trainv1alp
 		}
 	}
 	return nil
+}
+
+// resolveEffectiveQueue returns explicitQueue if set, or defaults to the
+// workspace's managed "ondemand"/"spot" Queue when present in ns.
+func (r *TrainJobReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string, preemptible bool) string {
+	if q := strings.TrimSpace(explicitQueue); q != "" {
+		return q
+	}
+	var qOD, qSpot workspacev1alpha1.Queue
+	hasOD := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &qOD) == nil
+	hasSpot := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueSpot}, &qSpot) == nil
+	return kubeutil.ResolveDefaultQueue(explicitQueue, preemptible, hasOD, hasSpot)
 }
 
 func appendUnique(items []string, val string) []string {

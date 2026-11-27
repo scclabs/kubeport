@@ -1,6 +1,7 @@
 # 资源组分级治理、弹性自动建池与抢占式混部设计
 
 - **所属模块**：`modules/workspace`（物理供给与排队层）、`pkg/kubeutil`（调度注入与准入契约）、`modules/train` / `modules/rl` / `modules/devbox` / `modules/infer`（工作负载执行层）、`apiserver/`（API 鉴权与租户视图隔离）
+- **总体架构演进（重要）**：KubePort 已进一步将租户保底全面收敛至**零物理节点硬绑定的 Kueue 逻辑保底与 `ComputeCohort` 架构**（详见 [统一 Kueue 逻辑保底资源池、Spot 瀑布流与潮汐调度设计](./kueue-logical-pool.md)）；下文中的 `ResourcePool.spec.autoAllocate` 与 `reservedForWorkspaces` 保留为兼容过渡期能力（Deprecated）。
 - **核心设计原则**：**用资源组（`ResourcePool`）表达物理节点的归属、硬件同构边界与基础设施生命周期（`AlwaysOn` vs `Tidal`，详见[潮汐资源池设计](./tidal-resource-pool.md)），用队列（`Queue` + Kueue `Cohort` + `QuotaMode`）表达配额保障与闲时借用，用工作负载 QoS 选项（`preemptible` + `PriorityClass` + `BillingMode`）表达调度优先级与计费模式。** 绝不把“物理节点归属/生命周期”和“任务可抢占性”正交维度揉进同一个概念。
 
 ---

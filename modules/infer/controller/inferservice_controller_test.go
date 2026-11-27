@@ -687,3 +687,69 @@ func TestInferServiceTidalPoolAccessAndScaleDown(t *testing.T) {
 		t.Fatalf("expected tidal InferService replica pod restored on Online: %v", err)
 	}
 }
+
+func TestInferServiceQueueAdmissionAndDefaultQueue(t *testing.T) {
+	scheme := testScheme(t)
+	mapper := meta.NewDefaultRESTMapper(nil)
+	ctx := context.Background()
+
+	gpus := int32(1)
+	ws := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	it := &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "1xh800"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "32Gi", GPU: &gpus, GPUType: "NVIDIA H800", RDMA: true},
+	}
+	qOD := &workspacev1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueOnDemand, Namespace: "acme"}}
+	qSpot := &workspacev1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: wellknown.QueueSpot, Namespace: "acme"}}
+
+	strictSpot := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "strict-spot", Namespace: "acme", UID: types.UID("uid-ss")},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:    "acme",
+			Image:        "vllm:latest",
+			InstanceType: "1xh800",
+			Queue:        wellknown.QueueSpot,
+			Replicas:     1,
+		},
+	}
+	autoOD := &inferv1alpha1.InferService{
+		ObjectMeta: metav1.ObjectMeta{Name: "auto-od", Namespace: "acme", UID: types.UID("uid-ao")},
+		Spec: inferv1alpha1.InferServiceSpec{
+			Workspace:    "acme",
+			Image:        "vllm:latest",
+			InstanceType: "1xh800",
+			Replicas:     1,
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).
+		WithObjects(ws, it, qOD, qSpot, strictSpot, autoOD).
+		WithStatusSubresource(strictSpot, autoOD, &corev1.Pod{}).Build()
+	r := &InferServiceReconciler{Client: c, RESTMapper: mapper}
+
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(strictSpot)}); err != nil {
+		t.Fatal(err)
+	}
+	var gotStrict inferv1alpha1.InferService
+	_ = c.Get(ctx, client.ObjectKeyFromObject(strictSpot), &gotStrict)
+	if gotStrict.Status.Phase != wellknown.PhasePending || len(gotStrict.Status.Conditions) == 0 ||
+		gotStrict.Status.Conditions[0].Reason != "QueueDenied" {
+		t.Fatalf("non-preemptible InferService on spot queue should be QueueDenied, got status=%+v", gotStrict.Status)
+	}
+
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(autoOD)}); err != nil {
+		t.Fatal(err)
+	}
+	var pod corev1.Pod
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "auto-od-0"}, &pod); err != nil {
+		t.Fatalf("expected auto-od-0 pod: %v", err)
+	}
+	if pod.Labels[wellknown.LabelKueueQueueName] != wellknown.QueueOnDemand ||
+		pod.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassOnDemand ||
+		pod.Spec.PriorityClassName != wellknown.PriorityInferHigh {
+		t.Fatalf("expected defaulted ondemand infer pod, got labels=%+v priority=%q", pod.Labels, pod.Spec.PriorityClassName)
+	}
+	if pod.Spec.NodeSelector[wellknown.LabelGPUModel] != "h800" || pod.Spec.NodeSelector[wellknown.LabelNetworkRDMA] != "true" {
+		t.Fatalf("unexpected logical hardware selector: %+v", pod.Spec.NodeSelector)
+	}
+}

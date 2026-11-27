@@ -56,14 +56,30 @@ spec:
           metadata:
             type: object
           spec:
-            description: QueueSpec declares a queue's owning tenant, pool and nominal
-              quota.
+            description: QueueSpec declares a queue's owning tenant, pool/flavors,
+              and nominal quota.
             properties:
+              admissionChecks:
+                description: AdmissionChecks names Kueue AdmissionChecks applied to
+                  this ClusterQueue.
+                items:
+                  type: string
+                type: array
               borrowLimit:
                 description: BorrowLimit allows bursting into the pool's free capacity.
                 format: int32
                 minimum: 0
                 type: integer
+              borrowMaxPriorityThreshold:
+                description: |-
+                  BorrowMaxPriorityThreshold bounds which peer workloads may be preempted while
+                  borrowing cohort quota (e.g. -100 protects full-price workloads while evicting Spot/Tidal).
+                format: int32
+                type: integer
+              cohort:
+                description: Cohort overrides the Kueue Cohort name this queue joins
+                  (defaults to Workspace.spec.cohort).
+                type: string
               displayName:
                 description: DisplayName is the console label.
                 type: string
@@ -72,6 +88,59 @@ spec:
                   multi-flavor overflow scheduling.
                 items:
                   type: string
+                type: array
+              flavorFungibility:
+                description: FlavorFungibility configures Kueue multi-flavor search
+                  behavior when borrowing/preempting.
+                properties:
+                  whenCanBorrow:
+                    description: WhenCanBorrow controls whether Kueue stops searching
+                      or tries the next flavor when borrowing.
+                    enum:
+                    - MayStopSearch
+                    - TryNextFlavor
+                    type: string
+                  whenCanPreempt:
+                    description: WhenCanPreempt controls whether Kueue stops searching
+                      or tries the next flavor when preempting.
+                    enum:
+                    - MayStopSearch
+                    - TryNextFlavor
+                    type: string
+                type: object
+              flavors:
+                description: |-
+                  Flavors declares explicit per-ResourceFlavor nominal, borrow, and lending quotas
+                  (supports nominalQuota: 0 and multi-flavor waterfalls inside one ClusterQueue).
+                items:
+                  description: QueueFlavorQuota declares per-flavor quota bounds in
+                    a Queue.
+                  properties:
+                    borrowLimit:
+                      description: BorrowLimit caps additional GPUs borrowed from
+                        the Cohort for this flavor (nil = unlimited).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    lendingLimit:
+                      description: LendingLimit caps idle guaranteed GPUs lent out
+                        to the Cohort (nil = unlimited, 0 = exclusive).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    name:
+                      description: Name is the Kueue ResourceFlavor name (e.g. "h800-rdma-ondemand").
+                      minLength: 1
+                      type: string
+                    nominalQuota:
+                      description: NominalQuota is the guaranteed GPU count for this
+                        flavor (0 for pure elastic or Spot).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                  required:
+                  - name
+                  type: object
                 type: array
               nominalQuota:
                 default: 8
@@ -92,6 +161,16 @@ spec:
                 description: PriorityClass maps to the Kueue WorkloadPriorityClass
                   name.
                 type: string
+              queueClass:
+                default: Custom
+                description: QueueClass selects the scheduling profile ("OnDemand"
+                  | "Spot" | "Tidal" | "Custom").
+                enum:
+                - OnDemand
+                - Spot
+                - Tidal
+                - Custom
+                type: string
               quotaMode:
                 allOf:
                 - enum:
@@ -105,16 +184,14 @@ spec:
                   live schedulableGPU from the pool).
                 type: string
               resourcePool:
-                description: ResourcePool is the pool this queue borrows from.
-                minLength: 1
+                description: ResourcePool is the legacy single pool this queue draws
+                  from (optional when Flavors is set).
                 type: string
               workspace:
                 description: Workspace is the owning tenant (namespace mirror).
                 minLength: 1
                 type: string
             required:
-            - nominalQuota
-            - resourcePool
             - workspace
             type: object
           status:

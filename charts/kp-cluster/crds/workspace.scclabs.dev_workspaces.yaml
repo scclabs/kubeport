@@ -66,6 +66,46 @@ spec:
                   peer queues can borrow idle GPUs within the same organization or group
                   without leaking across unrelated Workspaces.
                 type: string
+              computeQuotas:
+                description: |-
+                  ComputeQuotas declares per-accelerator logical guaranteed GPUs, borrowing
+                  limits, and lending limits without binding physical nodes to this workspace.
+                items:
+                  description: |-
+                    WorkspaceComputeQuota declares logical guaranteed and elastic limits for one
+                    accelerator family inside a ComputeCohort.
+                  properties:
+                    borrowLimitGPUs:
+                      description: BorrowLimitGPUs caps additional GPUs borrowed from
+                        the shared cohort (nil = unlimited, 0 = forbid borrowing).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    gpuModel:
+                      description: GPUModel is the normalized accelerator family slug
+                        (e.g. "h800", "a100", "cpu").
+                      minLength: 1
+                      type: string
+                    guaranteedGPUs:
+                      description: GuaranteedGPUs is the logical nominalQuota protected
+                        from eviction (0 = pure elastic).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    lendingLimitGPUs:
+                      description: LendingLimitGPUs caps how many idle guaranteed
+                        GPUs may be lent out (nil = full lending, 0 = zero-wait exclusive).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    rdma:
+                      description: RDMA distinguishes RDMA-capable fabric nodes from
+                        non-RDMA nodes.
+                      type: boolean
+                  required:
+                  - gpuModel
+                  type: object
+                type: array
               displayName:
                 description: DisplayName is the human readable workspace name shown
                   in the console.
@@ -81,6 +121,11 @@ spec:
                 description: ImageRegistry selects the workspace Harbor project used
                   for private images.
                 type: string
+              managedQueues:
+                description: |-
+                  ManagedQueues automatically materializes and reconciles the workspace's
+                  managed "ondemand" and "spot" Queues against its ComputeQuotas and SpotQuota.
+                type: boolean
               network:
                 description: |-
                   Network configures workspace-level outbound traffic limits, default
@@ -185,6 +230,31 @@ spec:
                 items:
                   type: string
                 type: array
+              spotQuota:
+                description: |-
+                  SpotQuota configures the workspace's opportunistic Spot queue caps and
+                  overflow tiers (ondemand idle -> tidal -> iaas-spot).
+                properties:
+                  allowIaaSSpot:
+                    description: AllowIaaSSpot includes *-iaas-spot cloud spot ResourceFlavors
+                      at the tail of the waterfall.
+                    type: boolean
+                  allowTidal:
+                    description: AllowTidal includes *-tidal ResourceFlavors in the
+                      Spot waterfall (defaults to true).
+                    type: boolean
+                  borrowLimitByFlavor:
+                    additionalProperties:
+                      format: int32
+                      type: integer
+                    description: 'BorrowLimitByFlavor caps simultaneous Spot GPUs
+                      per hardware family key (e.g. "h800-rdma": 32).'
+                    type: object
+                  enabled:
+                    description: Enabled controls whether the workspace receives a
+                      managed "spot" Queue (defaults to true).
+                    type: boolean
+                type: object
               storagePools:
                 description: StoragePools declares which shared storage classes the
                   workspace may mount.

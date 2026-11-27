@@ -80,6 +80,10 @@ func canonicalKind(workloadKind string) (string, bool) {
 // under its name is uglier than billing it under its job, but it is the only
 // fallback that is not under-billing.
 func podSubject(pod *corev1.Pod) meteringpack.Subject {
+	return podSubjectWithNode(pod, "")
+}
+
+func podSubjectWithNode(pod *corev1.Pod, nodeProvisioning string) meteringpack.Subject {
 	workspace := pod.Labels[wellknown.LabelWorkspace]
 	kind, ok := canonicalKind(pod.Labels[wellknown.LabelWorkloadKind])
 	if workspace == "" || !ok {
@@ -97,14 +101,26 @@ func podSubject(pod *corev1.Pod) meteringpack.Subject {
 		name = pod.Name
 	}
 
+	queueClass := pod.Labels[wellknown.LabelQueueClass]
+	if queueClass == "" {
+		switch {
+		case pod.Labels[wellknown.LabelQueue] == wellknown.QueueSpot || pod.Labels[wellknown.LabelBillingMode] == wellknown.BillingSpot:
+			queueClass = wellknown.QueueClassSpot
+		case pod.Labels[wellknown.LabelQueue] == wellknown.QueueOnDemand:
+			queueClass = wellknown.QueueClassOnDemand
+		}
+	}
+
 	return meteringpack.Subject{
-		Workspace:      workspace,
-		Kind:           kind,
-		Name:           name,
-		InstanceType:   pod.Labels[wellknown.LabelInstanceType],
-		ResourcePool:   pod.Labels[wellknown.LabelResourcePool],
-		BillingMode:    pod.Labels[wellknown.LabelBillingMode],
-		ExternalLabels: wellknown.ExtractExternalLabels(pod.Annotations),
+		Workspace:          workspace,
+		Kind:               kind,
+		Name:               name,
+		InstanceType:       pod.Labels[wellknown.LabelInstanceType],
+		ResourcePool:       pod.Labels[wellknown.LabelResourcePool],
+		BillingMode:        pod.Labels[wellknown.LabelBillingMode],
+		QueueClass:         queueClass,
+		ActualProvisioning: nodeProvisioning,
+		ExternalLabels:     wellknown.ExtractExternalLabels(pod.Annotations),
 	}
 }
 
@@ -246,7 +262,11 @@ func resourceID(uid, namespace, name string) string {
 // from the pod's own timestamps, which makes restarts and duplicate samples
 // idempotent.
 func podObservation(pod *corev1.Pod, metric meteringv1alpha1.UsageMetric, now time.Time) meteringpack.Observation {
-	subject := podSubject(pod)
+	return podObservationWithNode(pod, "", metric, now)
+}
+
+func podObservationWithNode(pod *corev1.Pod, nodeProvisioning string, metric meteringv1alpha1.UsageMetric, now time.Time) meteringpack.Observation {
+	subject := podSubjectWithNode(pod, nodeProvisioning)
 	if subject.Empty() {
 		return meteringpack.Observation{}
 	}

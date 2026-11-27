@@ -77,6 +77,11 @@ func (s *Server) WorkspaceOverviewHandler(w http.ResponseWriter, r *http.Request
 	s.workspaceOverview(w, r)
 }
 
+// V1WorkspaceCapacityHandler serves GET /v1/workspaces/{workspace}/capacity.
+func (s *Server) V1WorkspaceCapacityHandler(w http.ResponseWriter, r *http.Request) {
+	s.workspaceCapacity(w, r)
+}
+
 // ProxyVolumeFileHandler relays a volume file operation to the per-workspace
 // kp-fileagent, because the API server has no mount of the tenant's storage.
 func (s *Server) ProxyVolumeFileHandler(w http.ResponseWriter, r *http.Request) {

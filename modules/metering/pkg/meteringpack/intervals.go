@@ -354,11 +354,13 @@ type Subject struct {
 	// empty.
 	Kind string
 	Name string
-	// InstanceType, ResourcePool and BillingMode are dimension labels attached to
-	// the physical UsageRecord for downstream rating.
-	InstanceType string
-	ResourcePool string
-	BillingMode  string
+	// InstanceType, ResourcePool, BillingMode, QueueClass and ActualProvisioning
+	// are dimension labels attached to the physical UsageRecord for downstream rating.
+	InstanceType       string
+	ResourcePool       string
+	BillingMode        string
+	QueueClass         string
+	ActualProvisioning string
 	// ExternalLabels carries opaque upstream product metadata passed through
 	// from workload/storage annotations into UsageRecord.Spec.ExternalLabels.
 	ExternalLabels map[string]string
@@ -367,7 +369,8 @@ type Subject struct {
 // Key is a stable join key for observations of one subject.
 func (s *Subject) Key() string {
 	return s.Workspace + "\x00" + s.Kind + "\x00" + s.Name +
-		"\x00" + s.InstanceType + "\x00" + s.ResourcePool + "\x00" + s.BillingMode
+		"\x00" + s.InstanceType + "\x00" + s.ResourcePool + "\x00" + s.BillingMode +
+		"\x00" + s.QueueClass + "\x00" + s.ActualProvisioning
 }
 
 // Empty reports whether the subject names no billable object at all.

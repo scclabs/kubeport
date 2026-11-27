@@ -23,7 +23,7 @@ import (
 
 // Kinds reconciled by this module, in registration order.
 var Kinds = []string{
-	"Workspace", "ResourcePool", "Queue", "InstanceType", "SSHKey",
+	"Workspace", "ComputeCohort", "ResourcePool", "Queue", "InstanceType", "SSHKey",
 }
 
 // Register installs the workspace controllers on mgr.
@@ -34,6 +34,9 @@ var Kinds = []string{
 func Register(mgr ctrl.Manager) error {
 	if err := (&WorkspaceReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("workspace controller: %w", err)
+	}
+	if err := (&ComputeCohortReconciler{Client: mgr.GetClient(), RESTMapper: mgr.GetRESTMapper()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("computecohort controller: %w", err)
 	}
 	if err := (&ResourcePoolReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("resourcepool controller: %w", err)

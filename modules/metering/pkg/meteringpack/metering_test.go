@@ -50,4 +50,15 @@ func TestRecordNameIsStable(t *testing.T) {
 	if RecordName(&again) != first {
 		t.Fatal("record naming is not deterministic")
 	}
+
+	// QueueClass and ActualProvisioning distinguish spot waterfall records on different node tiers.
+	specOD := spec
+	specOD.InstanceType = "8xh800"
+	specOD.QueueClass = "spot"
+	specOD.ActualProvisioning = "ondemand"
+	specTidal := specOD
+	specTidal.ActualProvisioning = "tidal"
+	if RecordName(&specOD) == RecordName(&specTidal) {
+		t.Fatalf("expected distinct record names across provisioning tiers, both %q", RecordName(&specOD))
+	}
 }

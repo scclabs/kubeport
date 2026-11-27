@@ -15,6 +15,11 @@ COPY go.mod go.sum ./
 RUN cd apis && go mod download && cd .. && go mod download
 
 COPY . .
+# Keep this list identical to LDFLAGS in the Makefile. A -X entry is dropped,
+# silently, unless the binary reads the variable it names: kpctl, image-helper
+# and (through pkg/operators.Run's startup log) the three operators read
+# pkg/version, so they carry the stamp; apiserver.Version only reaches
+# kp-apiserver, which reads it in cmd/kp-apiserver/main.go.
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w \
       -X github.com/scclabs/kubeport/pkg/version.Version=${VERSION} \

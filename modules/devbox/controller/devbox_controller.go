@@ -27,21 +27,27 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/devboxpack"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/sshhost"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
-// DevBoxReconciler turns a standalone DevBox into a persistent OverlayFS
-// development pod with an optional built-in SSH server and ClusterIP Service.
+// DevBoxReconciler turns a DevBox CR into a persistent OverlayFS development
+// pod with a built-in SSH server, ClusterIP Service, and RWO system disk PVC.
 type DevBoxReconciler struct {
 	client.Client
 	// Now is injectable so idle-shutdown tests do not sleep.
@@ -56,11 +62,15 @@ const (
 	condVolumes   = "VolumesReady"
 )
 
-// RequeueWhileRunning re-checks a running box periodically so idle shutdown
-// triggers promptly without external events.
-const RequeueWhileRunning = 5 * time.Minute
+const (
+	// RequeueWhileRunning re-checks a running box periodically so idle shutdown
+	// triggers promptly without external events.
+	RequeueWhileRunning = 5 * time.Minute
+	// RequeuePending retries when referenced cluster objects (images, flavors, pools, volumes) are not ready yet.
+	RequeuePending = 15 * time.Second
+)
 
-// SetupWithManager registers the standalone DevBox controller.
+// SetupWithManager registers the DevBox controller.
 func (r *DevBoxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Now == nil {
 		r.Now = time.Now
@@ -71,20 +81,63 @@ func (r *DevBoxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForSecret)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForAuthSecret)).
+		Watches(&workspacev1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForWorkspace)).
+		Watches(&workspacev1alpha1.ResourcePool{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForResourcePool)).
+		Watches(&workspacev1alpha1.InstanceType{}, handler.EnqueueRequestsFromMapFunc(r.devBoxesForInstanceType)).
 		Named("devbox").
 		Complete(r)
 }
 
-func (r *DevBoxReconciler) devBoxesForSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+func (r *DevBoxReconciler) devBoxesForAuthSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj.GetName() != wellknown.DevBoxAuthorizedKeysSecret {
+		return nil
+	}
+	return r.devBoxesInNamespace(ctx, obj.GetNamespace())
+}
+
+func (r *DevBoxReconciler) devBoxesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	return r.devBoxesInNamespace(ctx, wellknown.WorkspaceNamespace(obj.GetName()))
+}
+
+func (r *DevBoxReconciler) devBoxesInNamespace(ctx context.Context, ns string) []reconcile.Request {
 	var list devboxv1alpha1.DevBoxList
-	if err := r.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
+	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil
 	}
 	reqs := make([]reconcile.Request, 0, len(list.Items))
 	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+func (r *DevBoxReconciler) devBoxesForResourcePool(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list devboxv1alpha1.DevBoxList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	name := obj.GetName()
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
 		db := &list.Items[i]
-		if db.Spec.SSH != nil && db.Spec.SSH.AuthorizedKeysSecretRef == obj.GetName() {
+		if db.Spec.ResourcePool == name || db.Status.ResourcePool == name || (db.Spec.ResourcePool == "" && db.Status.ResourcePool == "") {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+		}
+	}
+	return reqs
+}
+
+func (r *DevBoxReconciler) devBoxesForInstanceType(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list devboxv1alpha1.DevBoxList
+	if err := r.List(ctx, &list); err != nil {
+		return nil
+	}
+	name := obj.GetName()
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		db := &list.Items[i]
+		if db.Spec.InstanceType == name || db.Status.InstanceType == name || db.Spec.InstanceType == "" {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
 		}
 	}
@@ -108,7 +161,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	if !db.DeletionTimestamp.IsZero() {
 		if kubeutil.RemoveFinalizer(&db, wellknown.FinalizerDevbox) {
-			if err := r.Update(ctx, &db); err != nil {
+			if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -116,23 +169,83 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if kubeutil.AddFinalizer(&db, wellknown.FinalizerDevbox) {
-		if err := r.Update(ctx, &db); err != nil {
+		if err := r.Patch(ctx, &db, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
 
-	// Validate image, volumes, and resources before materializing cluster state.
-	if err := kubeutil.RequireName("DevBox", "image", db.Spec.Image); err != nil {
-		return r.failSpec(ctx, &db, base, condPod, "InvalidImage", err.Error())
+	if err := kubeutil.ValidateWorkspaceNamespace(&db, strings.TrimSpace(db.Spec.Workspace)); err != nil {
+		return r.failSpec(ctx, &db, base, condPod, "WorkspaceMismatch", err.Error())
 	}
-	vols, err := devboxpack.ValidateVolumes(&db)
+	wsName := devboxpack.WorkspaceName(&db)
+
+	wsPtr, err := r.getWorkspace(ctx, wsName)
 	if err != nil {
-		return r.failSpec(ctx, &db, base, condVolumes, "InvalidVolumes", err.Error())
+		return ctrl.Result{}, err
 	}
-	if _, _, _, err := devboxpack.ComputeResources(&db.Spec.Resources); err != nil {
+	if wsPtr != nil && wsPtr.Spec.Suspend {
+		if kubeutil.ApplyAnnotation(&db, wellknown.AnnotationDiagnosisCode, wellknown.DiagWorkspaceSuspended) {
+			if pErr := r.Patch(ctx, &db, client.MergeFrom(base)); pErr != nil {
+				return ctrl.Result{}, pErr
+			}
+			base = db.DeepCopy()
+		}
+		return r.reconcileWorkspaceSuspended(ctx, &db, base)
+	}
+	if db.Annotations[wellknown.AnnotationDiagnosisCode] == wellknown.DiagWorkspaceSuspended {
+		if kubeutil.RemoveAnnotation(&db, wellknown.AnnotationDiagnosisCode) {
+			if pErr := r.Patch(ctx, &db, client.MergeFrom(base)); pErr != nil {
+				return ctrl.Result{}, pErr
+			}
+			base = db.DeepCopy()
+		}
+	}
+
+	effectiveQueue, err := r.resolveEffectiveQueue(ctx, db.Namespace, db.Spec.Queue)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := kubeutil.ValidateQueueAdmission(wellknown.WorkloadDevBox, effectiveQueue, false); err != nil {
+		return r.failSpec(ctx, &db, base, condPod, "InvalidQueue", err.Error())
+	}
+
+	image, pendingMsg, err := r.resolveImage(ctx, &db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if pendingMsg != "" {
+		return r.pendingSpec(ctx, &db, base, condPod, "DefaultImageNotFound", pendingMsg)
+	}
+
+	placed, err := r.resolvePlacement(ctx, &db, wsPtr, effectiveQueue)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if placed.failed != nil {
+		return r.failSpec(ctx, &db, base, condPod, placed.failed.reason, placed.failed.message)
+	}
+	if placed.pending != nil {
+		return r.pendingSpec(ctx, &db, base, condPod, placed.pending.reason, placed.pending.message)
+	}
+	poolName, poolSpec, itName, itSpec := placed.poolName, placed.poolSpec, placed.itName, placed.itSpec
+
+	db.Status.ResourcePool = poolName
+	db.Status.InstanceType = itName
+	db.Status.Queue = effectiveQueue
+	db.Status.ActiveImage = image
+
+	vols, volPending, volErr := r.resolveVolumes(ctx, &db, wsName)
+	if volErr != nil {
+		return r.failSpec(ctx, &db, base, condVolumes, "InvalidVolumes", volErr.Error())
+	}
+	if volPending != "" {
+		return r.pendingSpec(ctx, &db, base, condVolumes, "VolumeNotFound", volPending)
+	}
+	if _, _, _, err := devboxpack.ComputeResources(&db, itSpec); err != nil {
 		return r.failSpec(ctx, &db, base, condPod, "InvalidResources", err.Error())
 	}
+
 	wsMsg := "ephemeral /workspace (persistWorkspace=false)"
 	if devboxpack.PersistWorkspace(&db, vols) {
 		wsMsg = "persistent /workspace subPath on system disk"
@@ -141,16 +254,28 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		Type:               condVolumes,
 		Status:             metav1.ConditionTrue,
 		Reason:             "Validated",
-		Message:            fmt.Sprintf("validated %d PVC mount(s); %s", len(vols), wsMsg),
+		Message:            fmt.Sprintf("validated %d volume mount(s); %s", len(vols), wsMsg),
 		ObservedGeneration: db.Generation,
 	})
 
-	pvc, err := r.ensureSystemDiskPVC(ctx, &db)
+	buildIn := &devboxpack.BuildInput{
+		Workspace:      wsName,
+		Image:          image,
+		PoolName:       poolName,
+		Pool:           poolSpec,
+		InstanceType:   itName,
+		Flavor:         itSpec,
+		EffectiveQueue: effectiveQueue,
+		Volumes:        vols,
+		Rebase:         strings.EqualFold(db.Annotations[devboxpack.AnnotationRebase], "true"),
+	}
+
+	pvc, err := r.ensureSystemDiskPVC(ctx, &db, buildIn)
 	if err != nil {
 		return r.failSpec(ctx, &db, base, condDisk, "DiskError", err.Error())
 	}
 	db.Status.RootDiskPVC = pvc.Name
-	db.Status.SystemDiskUsedGiB = devboxpack.SystemDiskGiB(&db)
+	db.Status.SystemDiskUsedGiB = devboxpack.SystemDiskGiB(&db, buildIn.Flavor)
 	if pvc.Status.Phase == corev1.ClaimBound {
 		kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 			Type:               condDisk,
@@ -169,7 +294,7 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		})
 	}
 
-	if err := r.ensureSSHHostKeySecret(ctx, &db); err != nil {
+	if err := r.ensureSSHHostKeySecret(ctx, &db, buildIn); err != nil {
 		return r.failSpec(ctx, &db, base, condSSHConfig, "SSHKeyError", err.Error())
 	}
 
@@ -186,11 +311,11 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		ObservedGeneration: db.Generation,
 	})
 
-	if err := r.ensureService(ctx, &db); err != nil {
+	if err := r.ensureService(ctx, &db, buildIn); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	res, err := r.reconcilePod(ctx, &db, base, pvc, now)
+	res, err := r.reconcilePod(ctx, &db, buildIn, pvc, now)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -198,6 +323,258 @@ func (r *DevBoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, err
 	}
 	return res, nil
+}
+
+type statusProblem struct {
+	reason  string
+	message string
+}
+
+func (r *DevBoxReconciler) getWorkspace(ctx context.Context, wsName string) (*workspacev1alpha1.Workspace, error) {
+	if wsName == "" {
+		return nil, nil
+	}
+	var ws workspacev1alpha1.Workspace
+	err := r.Get(ctx, client.ObjectKey{Name: wsName}, &ws)
+	if err == nil {
+		return &ws, nil
+	}
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
+		return nil, nil
+	}
+	return nil, err
+}
+
+func (r *DevBoxReconciler) resolveEffectiveQueue(ctx context.Context, ns, explicitQueue string) (string, error) {
+	if q := strings.TrimSpace(explicitQueue); q != "" {
+		return q, nil
+	}
+	var qObj workspacev1alpha1.Queue
+	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: wellknown.QueueOnDemand}, &qObj)
+	if err == nil {
+		return wellknown.QueueOnDemand, nil
+	}
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
+		return "", nil
+	}
+	return "", err
+}
+
+func (r *DevBoxReconciler) resolveImage(ctx context.Context, db *devboxv1alpha1.DevBox) (image, pendingMsg string, err error) {
+	if img := strings.TrimSpace(db.Spec.Image); img != "" {
+		return img, "", nil
+	}
+	var list imagev1alpha1.ClusterImageList
+	if lErr := r.List(ctx, &list); lErr != nil {
+		if meta.IsNoMatchError(lErr) || runtime.IsNotRegisteredError(lErr) {
+			return "", "no default ClusterImage with scope devbox found; specify spec.image", nil
+		}
+		return "", "", fmt.Errorf("list ClusterImages: %w", lErr)
+	}
+	if img, ok := devboxpack.SelectDefaultImage(list.Items); ok {
+		return img, "", nil
+	}
+	return "", "no default ClusterImage with scope devbox found; specify spec.image or create a ClusterImage", nil
+}
+
+type placementResult struct {
+	poolName string
+	poolSpec *workspacev1alpha1.ResourcePoolSpec
+	itName   string
+	itSpec   *workspacev1alpha1.InstanceTypeSpec
+	pending  *statusProblem
+	failed   *statusProblem
+}
+
+func (r *DevBoxReconciler) resolvePlacement(
+	ctx context.Context,
+	db *devboxv1alpha1.DevBox,
+	ws *workspacev1alpha1.Workspace,
+	effectiveQueue string,
+) (placementResult, error) {
+	var res placementResult
+
+	if explicitPool := strings.TrimSpace(db.Spec.ResourcePool); explicitPool != "" {
+		var pool workspacev1alpha1.ResourcePool
+		if gErr := r.Get(ctx, client.ObjectKey{Name: explicitPool}, &pool); gErr != nil {
+			if apierrors.IsNotFound(gErr) {
+				res.pending = &statusProblem{
+					reason:  "ResourcePoolNotFound",
+					message: fmt.Sprintf("resourcePool %q does not exist", explicitPool),
+				}
+				return res, nil
+			}
+			return res, fmt.Errorf("get ResourcePool %s: %w", explicitPool, gErr)
+		}
+		if vErr := kubeutil.ValidatePoolAccess(ws, &pool, wellknown.WorkloadDevBox); vErr != nil {
+			res.pending = &statusProblem{reason: "ResourcePoolDenied", message: vErr.Error()}
+		} else if !kubeutil.IsPoolAcceptingNewWorkloads(&pool) {
+			res.pending = &statusProblem{
+				reason:  "PoolUnavailable",
+				message: fmt.Sprintf("resourcePool %q is %s", pool.Name, kubeutil.PoolAvailabilityState(&pool)),
+			}
+		}
+		if res.pending != nil {
+			return res, nil
+		}
+		res.poolName = pool.Name
+		res.poolSpec = kubeutil.EffectivePoolSpec(&pool)
+	}
+
+	if explicitIT := strings.TrimSpace(db.Spec.InstanceType); explicitIT != "" {
+		var it workspacev1alpha1.InstanceType
+		if gErr := r.Get(ctx, client.ObjectKey{Name: explicitIT}, &it); gErr != nil {
+			if apierrors.IsNotFound(gErr) {
+				res.pending = &statusProblem{
+					reason:  "InstanceTypeNotFound",
+					message: fmt.Sprintf("instanceType %q does not exist", explicitIT),
+				}
+				return res, nil
+			}
+			return res, fmt.Errorf("get InstanceType %s: %w", explicitIT, gErr)
+		}
+		if res.poolSpec != nil && len(res.poolSpec.InstanceTypes) > 0 && !slices.Contains(res.poolSpec.InstanceTypes, it.Name) {
+			res.failed = &statusProblem{
+				reason:  "InstanceTypeNotAllowed",
+				message: fmt.Sprintf("instanceType %q is not offered by resourcePool %q", it.Name, res.poolName),
+			}
+			return res, nil
+		}
+		res.itName = it.Name
+		res.itSpec = &it.Spec
+	} else {
+		var itList workspacev1alpha1.InstanceTypeList
+		if lErr := r.List(ctx, &itList); lErr != nil {
+			if !meta.IsNoMatchError(lErr) && !runtime.IsNotRegisteredError(lErr) {
+				return res, fmt.Errorf("list InstanceTypes: %w", lErr)
+			}
+		} else if len(itList.Items) > 0 {
+			picked, ok := devboxpack.SelectDefaultInstanceType(itList.Items, res.poolSpec)
+			if !ok {
+				res.pending = &statusProblem{
+					reason:  "DefaultInstanceTypeNotFound",
+					message: fmt.Sprintf("no compatible InstanceType available in resourcePool %q", res.poolName),
+				}
+				return res, nil
+			}
+			res.itName = picked.Name
+			res.itSpec = &picked.Spec
+		}
+	}
+
+	if res.poolName == "" && effectiveQueue == "" {
+		var poolList workspacev1alpha1.ResourcePoolList
+		if lErr := r.List(ctx, &poolList); lErr != nil {
+			if !meta.IsNoMatchError(lErr) && !runtime.IsNotRegisteredError(lErr) {
+				return res, fmt.Errorf("list ResourcePools: %w", lErr)
+			}
+		} else if len(poolList.Items) > 0 {
+			pickedPool, selErr := devboxpack.SelectCompatiblePool(ws, poolList.Items, res.itName, db.Status.ResourcePool)
+			if selErr != nil {
+				res.pending = &statusProblem{reason: "NoCompatibleResourcePool", message: selErr.Error()}
+			} else if pickedPool != nil {
+				res.poolName = pickedPool.Name
+				res.poolSpec = kubeutil.EffectivePoolSpec(pickedPool)
+			}
+		}
+	}
+
+	return res, nil
+}
+
+func (r *DevBoxReconciler) resolveVolumes(ctx context.Context, db *devboxv1alpha1.DevBox, wsName string) ([]devboxpack.ResolvedVolume, string, error) {
+	out := make([]devboxpack.ResolvedVolume, 0, len(db.Spec.Volumes))
+	for i, v := range db.Spec.Volumes {
+		effKind := strings.TrimSpace(v.Kind)
+		var (
+			sv *storagev1alpha1.SharedVolume
+			pd *storagev1alpha1.PublicData
+		)
+		if effKind == "" {
+			detectedKind, detSV, detPD, pendingMsg, err := r.autoDetectVolume(ctx, db.Namespace, wsName, v.Name)
+			if err != nil {
+				return nil, "", err
+			}
+			if pendingMsg != "" {
+				return nil, pendingMsg, nil
+			}
+			effKind = detectedKind
+			sv = detSV
+			pd = detPD
+		} else {
+			switch effKind {
+			case "sharedVolume":
+				resolvedSV, err := kubeutil.ResolveSharedVolume(ctx, r.Client, v.Name, wsName)
+				if err != nil {
+					if strings.Contains(err.Error(), "not found") {
+						return nil, err.Error(), nil
+					}
+					return nil, "", err
+				}
+				sv = resolvedSV
+			case "publicData":
+				var fetchedPD storagev1alpha1.PublicData
+				if err := r.Get(ctx, client.ObjectKey{Name: v.Name}, &fetchedPD); err != nil {
+					if apierrors.IsNotFound(err) {
+						return nil, fmt.Sprintf("publicData %q not found", v.Name), nil
+					}
+					return nil, "", fmt.Errorf("get publicData %q: %w", v.Name, err)
+				}
+				pd = &fetchedPD
+			}
+		}
+
+		rv, err := devboxpack.ResolveVolumeMount(i, v, effKind, wsName, sv, pd)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, rv)
+	}
+	if err := devboxpack.ValidateResolvedVolumes(out); err != nil {
+		return nil, "", err
+	}
+	return out, "", nil
+}
+
+func (r *DevBoxReconciler) autoDetectVolume(ctx context.Context, ns, wsName, name string) (
+	kind string,
+	sv *storagev1alpha1.SharedVolume,
+	pd *storagev1alpha1.PublicData,
+	pendingMsg string,
+	err error,
+) {
+	var disk storagev1alpha1.CloudDisk
+	if gErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &disk); gErr == nil {
+		return "cloudDisk", nil, nil, "", nil
+	} else if !apierrors.IsNotFound(gErr) && !meta.IsNoMatchError(gErr) && !runtime.IsNotRegisteredError(gErr) {
+		return "", nil, nil, "", fmt.Errorf("get cloudDisk %q: %w", name, gErr)
+	}
+
+	var pvc corev1.PersistentVolumeClaim
+	if gErr := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &pvc); gErr == nil {
+		return "pvc", nil, nil, "", nil
+	} else if !apierrors.IsNotFound(gErr) {
+		return "", nil, nil, "", fmt.Errorf("get PVC %q: %w", name, gErr)
+	}
+
+	var fetchedSV storagev1alpha1.SharedVolume
+	if gErr := r.Get(ctx, client.ObjectKey{Name: name}, &fetchedSV); gErr == nil {
+		if len(fetchedSV.Spec.AllowedWorkspaces) > 0 && !slices.Contains(fetchedSV.Spec.AllowedWorkspaces, wsName) {
+			return "", nil, nil, "", fmt.Errorf("workspace %q is not allowed to mount sharedVolume %q", wsName, name)
+		}
+		return "sharedVolume", &fetchedSV, nil, "", nil
+	} else if !apierrors.IsNotFound(gErr) && !meta.IsNoMatchError(gErr) && !runtime.IsNotRegisteredError(gErr) {
+		return "", nil, nil, "", fmt.Errorf("get sharedVolume %q: %w", name, gErr)
+	}
+
+	var fetchedPD storagev1alpha1.PublicData
+	if gErr := r.Get(ctx, client.ObjectKey{Name: name}, &fetchedPD); gErr == nil {
+		return "publicData", nil, &fetchedPD, "", nil
+	} else if !apierrors.IsNotFound(gErr) && !meta.IsNoMatchError(gErr) && !runtime.IsNotRegisteredError(gErr) {
+		return "", nil, nil, "", fmt.Errorf("get publicData %q: %w", name, gErr)
+	}
+
+	return "", nil, nil, fmt.Sprintf("volume %q not found as CloudDisk, PVC, SharedVolume, or PublicData", name), nil
 }
 
 func (r *DevBoxReconciler) failSpec(ctx context.Context, db, base *devboxv1alpha1.DevBox, condType, reason, message string) (ctrl.Result, error) {
@@ -215,8 +592,23 @@ func (r *DevBoxReconciler) failSpec(ctx context.Context, db, base *devboxv1alpha
 	return ctrl.Result{}, nil
 }
 
-func (r *DevBoxReconciler) ensureSystemDiskPVC(ctx context.Context, db *devboxv1alpha1.DevBox) (*corev1.PersistentVolumeClaim, error) {
-	desired := devboxpack.SystemDiskPVC(db)
+func (r *DevBoxReconciler) pendingSpec(ctx context.Context, db, base *devboxv1alpha1.DevBox, condType, reason, message string) (ctrl.Result, error) {
+	db.Status.Phase = wellknown.PhasePending
+	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
+		Type:               condType,
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: db.Generation,
+	})
+	if err := r.writeStatus(ctx, db, base); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: RequeuePending}, nil
+}
+
+func (r *DevBoxReconciler) ensureSystemDiskPVC(ctx context.Context, db *devboxv1alpha1.DevBox, in *devboxpack.BuildInput) (*corev1.PersistentVolumeClaim, error) {
+	desired := devboxpack.SystemDiskPVC(db, in)
 	var cur corev1.PersistentVolumeClaim
 	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
 	if apierrors.IsNotFound(err) {
@@ -235,7 +627,7 @@ func (r *DevBoxReconciler) ensureSystemDiskPVC(ctx context.Context, db *devboxv1
 		return nil, fmt.Errorf("get system disk PVC %s: %w", desired.Name, err)
 	}
 
-	if wantedSC := strings.TrimSpace(db.Spec.RootDisk.StorageClassName); wantedSC != "" &&
+	if wantedSC := strings.TrimSpace(db.Spec.StorageClassName); wantedSC != "" &&
 		cur.Spec.StorageClassName != nil && *cur.Spec.StorageClassName != wantedSC {
 		return nil, fmt.Errorf("system disk PVC %s has storageClassName %q, cannot switch in place to %q",
 			cur.Name, *cur.Spec.StorageClassName, wantedSC)
@@ -255,7 +647,7 @@ func (r *DevBoxReconciler) ensureSystemDiskPVC(ctx context.Context, db *devboxv1
 	return &cur, nil
 }
 
-func (r *DevBoxReconciler) ensureSSHHostKeySecret(ctx context.Context, db *devboxv1alpha1.DevBox) error {
+func (r *DevBoxReconciler) ensureSSHHostKeySecret(ctx context.Context, db *devboxv1alpha1.DevBox, in *devboxpack.BuildInput) error {
 	if !devboxpack.SSHEnabled(db) {
 		kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 			Type:               condSSHConfig,
@@ -268,29 +660,15 @@ func (r *DevBoxReconciler) ensureSSHHostKeySecret(ctx context.Context, db *devbo
 	}
 
 	var refData []byte
-	refMissing := false
-	refName := ""
-	if db.Spec.SSH != nil {
-		refName = strings.TrimSpace(db.Spec.SSH.AuthorizedKeysSecretRef)
-	}
-	if refName != "" {
-		var authSecret corev1.Secret
-		err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: refName}, &authSecret)
-		if err != nil {
-			if !apierrors.IsNotFound(err) {
-				return fmt.Errorf("get authorized_keys Secret %s: %w", refName, err)
-			}
-			refMissing = true
-		} else {
-			refData = authSecret.Data[devboxpack.SSHAuthorizedKeysDataKey]
-		}
+	var authSecret corev1.Secret
+	err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: wellknown.DevBoxAuthorizedKeysSecret}, &authSecret)
+	if err == nil {
+		refData = authSecret.Data[devboxpack.SSHAuthorizedKeysDataKey]
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get authorized_keys Secret %s: %w", wellknown.DevBoxAuthorizedKeysSecret, err)
 	}
 
-	var inline []string
-	if db.Spec.SSH != nil {
-		inline = db.Spec.SSH.AuthorizedKeys
-	}
-	authBytes, err := devboxpack.AuthorizedKeysData(refData, inline)
+	authBytes, err := devboxpack.AuthorizedKeysData(refData, db.Spec.SSHPublicKeys)
 	if err != nil {
 		return err
 	}
@@ -308,7 +686,7 @@ func (r *DevBoxReconciler) ensureSSHHostKeySecret(ctx context.Context, db *devbo
 			ObjectMeta: metav1.ObjectMeta{
 				Name:            secretName,
 				Namespace:       db.Namespace,
-				Labels:          devboxpack.PodLabels(db),
+				Labels:          devboxpack.PodLabels(db, in),
 				OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(db)},
 			},
 			Type: corev1.SecretTypeOpaque,
@@ -339,35 +717,57 @@ func (r *DevBoxReconciler) ensureSSHHostKeySecret(ctx context.Context, db *devbo
 		}
 	}
 
-	if refMissing {
-		kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
-			Type:               condSSHConfig,
-			Status:             metav1.ConditionFalse,
-			Reason:             "AuthorizedKeysSecretNotFound",
-			Message:            fmt.Sprintf("referenced Secret %s/%s does not exist yet", db.Namespace, refName),
-			ObservedGeneration: db.Generation,
-		})
-		return nil
+	msg := fmt.Sprintf("host key Secret %s synchronized", secretName)
+	if len(authBytes) == 0 {
+		msg = fmt.Sprintf("host key Secret %s synchronized (no authorized keys yet)", secretName)
 	}
-
 	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
 		Type:               condSSHConfig,
 		Status:             metav1.ConditionTrue,
 		Reason:             "Synced",
-		Message:            fmt.Sprintf("host key Secret %s synchronized", secretName),
+		Message:            msg,
 		ObservedGeneration: db.Generation,
 	})
 	return nil
 }
 
+func (r *DevBoxReconciler) reconcileWorkspaceSuspended(ctx context.Context, db, base *devboxv1alpha1.DevBox) (ctrl.Result, error) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: db.Name, Namespace: db.Namespace}}
+	if err := kubeutil.DeleteIfExists(ctx, r.Client, pod); err != nil {
+		return ctrl.Result{}, fmt.Errorf("delete workspace-suspended pod: %w", err)
+	}
+	db.Status.Phase = wellknown.PhasePaused
+	db.Status.PodName = ""
+	db.Status.NodeName = ""
+	db.Status.SSHHost = ""
+	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
+		Type:               condPaused,
+		Status:             metav1.ConditionTrue,
+		Reason:             "WorkspaceSuspended",
+		Message:            "workspace is suspended; pod removed and system disk retained",
+		ObservedGeneration: db.Generation,
+	})
+	kubeutil.SetCondition(&db.Status.Conditions, &metav1.Condition{
+		Type:               condPod,
+		Status:             metav1.ConditionFalse,
+		Reason:             "WorkspaceSuspended",
+		Message:            "pod removed while workspace is suspended",
+		ObservedGeneration: db.Generation,
+	})
+	if err := r.writeStatus(ctx, db, base); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
+}
+
 func (r *DevBoxReconciler) reconcileSuspended(ctx context.Context, db, base *devboxv1alpha1.DevBox, now time.Time) (ctrl.Result, error) {
 	if !devboxpack.IsSuspended(db) {
 		if expired, _ := devboxpack.IdleDeadline(db, now); expired {
-			db.Spec.Suspend = kubeutil.PtrTo(true)
-			kubeutil.ApplyAnnotation(db, wellknown.AnnotationSuspendReason, "IdleTimeout")
-			if err := r.Update(ctx, db); err != nil {
+			patchRaw := []byte(`{"spec":{"suspend":true},"metadata":{"annotations":{"` + wellknown.AnnotationSuspendReason + `":"IdleTimeout"}}}`)
+			if err := r.Patch(ctx, db, client.RawPatch(types.MergePatchType, patchRaw)); err != nil {
 				return ctrl.Result{}, fmt.Errorf("persist idle suspend: %w", err)
 			}
+			base = db.DeepCopy()
 		}
 	}
 
@@ -400,8 +800,8 @@ func (r *DevBoxReconciler) reconcileSuspended(ctx context.Context, db, base *dev
 	return ctrl.Result{}, nil
 }
 
-func (r *DevBoxReconciler) ensureService(ctx context.Context, db *devboxv1alpha1.DevBox) error {
-	desired := devboxpack.Service(db)
+func (r *DevBoxReconciler) ensureService(ctx context.Context, db *devboxv1alpha1.DevBox, in *devboxpack.BuildInput) error {
+	desired := devboxpack.Service(db, in)
 	var cur corev1.Service
 	err := r.Get(ctx, client.ObjectKeyFromObject(desired), &cur)
 	if apierrors.IsNotFound(err) {
@@ -424,9 +824,8 @@ func (r *DevBoxReconciler) ensureService(ctx context.Context, db *devboxv1alpha1
 	return nil
 }
 
-func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db, _ *devboxv1alpha1.DevBox, pvc *corev1.PersistentVolumeClaim, now time.Time) (ctrl.Result, error) {
-	rebase := strings.EqualFold(db.Annotations[devboxpack.AnnotationRebase], "true")
-	desired, err := devboxpack.Pod(db, rebase)
+func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db *devboxv1alpha1.DevBox, in *devboxpack.BuildInput, pvc *corev1.PersistentVolumeClaim, now time.Time) (ctrl.Result, error) {
+	desired, err := devboxpack.Pod(db, in)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -451,11 +850,12 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db, _ *devboxv1alph
 		if cErr := r.Create(ctx, desired); cErr != nil && !apierrors.IsAlreadyExists(cErr) {
 			return ctrl.Result{}, fmt.Errorf("create pod %s: %w", desired.Name, cErr)
 		}
-		if rebase {
-			if kubeutil.RemoveAnnotation(db, devboxpack.AnnotationRebase) {
-				if uErr := r.Update(ctx, db); uErr != nil && !apierrors.IsConflict(uErr) {
-					return ctrl.Result{}, uErr
-				}
+		if in != nil && in.Rebase {
+			patchRaw := []byte(`{"metadata":{"annotations":{"` + devboxpack.AnnotationRebase + `":null}}}`)
+			if uErr := r.Patch(ctx, &devboxv1alpha1.DevBox{
+				ObjectMeta: metav1.ObjectMeta{Name: db.Name, Namespace: db.Namespace},
+			}, client.RawPatch(types.MergePatchType, patchRaw)); uErr != nil && !apierrors.IsConflict(uErr) {
+				return ctrl.Result{}, uErr
 			}
 		}
 		db.Status.Phase = wellknown.PhaseStarting
@@ -506,7 +906,6 @@ func (r *DevBoxReconciler) reconcilePod(ctx context.Context, db, _ *devboxv1alph
 	db.Status.PodName = cur.Name
 	db.Status.PodSpecHash = wantHash
 	db.Status.NodeName = cur.Spec.NodeName
-	db.Status.ActiveImage = db.Spec.Image
 	if digest := extractContainerDigest(&cur); digest != "" {
 		db.Status.ActiveImageDigest = digest
 	}

@@ -117,6 +117,9 @@ func (s *Server) commitDevBoxImage(w http.ResponseWriter, r *http.Request, sc *s
 	if baseImage == "" {
 		baseImage, _, _ = unstructured.NestedString(box.Object, "spec", "image")
 	}
+	if baseImage == "" {
+		baseImage, _, _ = unstructured.NestedString(box.Object, "status", "activeImage")
+	}
 
 	ibKind, err := kinds.LookupKind("imagebuild")
 	if err != nil {

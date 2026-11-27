@@ -47,16 +47,21 @@ $ kpctl --workspace team-nlp storage cp ./finetune.py shared-lustre:/code/finetu
 $ kpctl --workspace team-nlp storage ls shared-lustre:/code
 ```
 
-接着在目标资源池创建一台开发机：
+接着即可直接零配置拉起开发机（自动匹配工作空间默认镜像、CPU 规格与资源池），或显式指定 GPU 资源池、规格及存储卷：
 
-- **使用 `kpctl` CLI 创建并直连 SSH**（如需挂载额外存储卷，可使用 `kpctl apply -f devbox.yaml`）：
+- **使用 `kpctl` CLI 创建并直连 SSH**（`ssh` 支持自动唤醒休眠状态的开发机，除非显式传入 `--no-wake`）：
   ```console
+  # 最简零配置一键拉起：
+  $ kpctl --workspace team-nlp devbox create qwen-dev --wait
+
+  # 或显式指定资源池 (-p)、规格 (-t)、镜像及共享存储卷 (-v)：
   $ kpctl --workspace team-nlp devbox create qwen-dev \
-      --pool h800-rdma \
-      --instance-type gpu-h800-1x \
+      -p h800-rdma \
+      -t gpu-h800-1x \
       --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
       --system-disk-gib 100 \
       --idle-shutdown 60 \
+      -v shared-lustre:/workspace/shared \
       --wait
   $ kpctl --workspace team-nlp devbox ssh qwen-dev
   ```
@@ -75,12 +80,12 @@ $ kpctl --workspace team-nlp storage ls shared-lustre:/code
       "systemDiskGiB": 100,
       "idleShutdownMinutes": 60,
       "volumes": [
-        { "kind": "sharedVolume", "name": "shared-lustre", "mountPath": "/workspace/shared" }
+        { "name": "shared-lustre", "mountPath": "/workspace/shared" }
       ]
     }'
   ```
 
-在容器内安装的 Python 包与编译产物均持久保存在开发机系统盘的增量层中。当仅需整理代码而无需加速卡时，可执行 `kpctl --workspace team-nlp devbox resize qwen-dev --pool elastic-cpu --instance-type cpu-0gpu-8c32g` 无损跨池切换至 **0-GPU 纯 CPU 规格**释放显卡槽位。
+在容器内安装的 Python 包与编译产物均持久保存在开发机系统盘的增量层中。当仅需整理代码而无需加速卡时，可执行 `kpctl --workspace team-nlp devbox resize qwen-dev -t cpu-0gpu-8c32g`（可选 `-p elastic-cpu`）无损切换至 **0-GPU 纯 CPU 规格**释放显卡槽位。
 
 ## 4. 第三步：免 Dockerfile 将开发机增量层固化为镜像
 

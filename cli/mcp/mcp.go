@@ -224,17 +224,20 @@ func MCPTools() []Tool {
 		},
 		{
 			Name:        "kp_devbox_create",
-			Description: "Create an interactive GPU or CPU development machine with a persistent system disk.",
+			Description: "Create an interactive GPU or CPU development machine with a persistent system disk. Only name is required; image, instanceType, resourcePool, queue (ondemand), and volumes default automatically.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"workspace":    map[string]any{"type": "string"},
-					"name":         map[string]any{"type": "string"},
-					"image":        map[string]any{"type": "string"},
-					"instanceType": map[string]any{"type": "string"},
-					"resourcePool": map[string]any{"type": "string"},
+					"workspace":     map[string]any{"type": "string"},
+					"name":          map[string]any{"type": "string"},
+					"image":         map[string]any{"type": "string"},
+					"instanceType":  map[string]any{"type": "string"},
+					"resourcePool":  map[string]any{"type": "string"},
+					"queue":         map[string]any{"type": "string"},
+					"systemDiskGiB": map[string]any{"type": "integer"},
+					"volumes":       map[string]any{"type": "array"},
 				},
-				"required": []string{"name", "image", "instanceType", "resourcePool"},
+				"required": []string{"name"},
 			},
 		},
 		{
@@ -517,7 +520,7 @@ func MCPTools() []Tool {
 // devboxCreateFields is the devbox create payload kp-apiserver accepts, mirroring
 // the kp_devbox_create schema. Listing it once keeps the schema and the body
 // from drifting apart.
-var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool"}
+var devboxCreateFields = []string{"name", "image", "instanceType", "resourcePool", "queue", "systemDiskGiB", "volumes"}
 
 // createBody completes a create payload with the two fields kp-apiserver's route
 // requires and an agent should not have to supply.

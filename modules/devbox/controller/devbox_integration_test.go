@@ -22,18 +22,21 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	devboxcontroller "github.com/scclabs/kubeport/modules/devbox/controller"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/devboxpack"
 	"github.com/scclabs/kubeport/pkg/testenv"
 )
 
-func TestDevBoxIntegrationStandaloneLifecycle(t *testing.T) {
+func TestDevBoxIntegrationLifecycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -44,17 +47,52 @@ func TestDevBoxIntegrationStandaloneLifecycle(t *testing.T) {
 	if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
+	if err := env.Client.Create(ctx, &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: ns},
+		Spec:       workspacev1alpha1.WorkspaceSpec{DisplayName: "DevBox Int"},
+	}); err != nil {
+		t.Fatalf("create Workspace: %v", err)
+	}
+	pc := &schedulingv1.PriorityClass{
+		ObjectMeta: metav1.ObjectMeta{Name: wellknown.PriorityDevBox},
+		Value:      5000,
+	}
+	if err := env.Client.Create(ctx, pc); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("create PriorityClass: %v", err)
+	}
+	if err := env.Client.Create(ctx, &workspacev1alpha1.InstanceType{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-2c4g-int"},
+		Spec:       workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"},
+	}); err != nil {
+		t.Fatalf("create InstanceType: %v", err)
+	}
+	if err := env.Client.Create(ctx, &workspacev1alpha1.ResourcePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "cpu-pool-int"},
+		Spec: workspacev1alpha1.ResourcePoolSpec{
+			DisplayName:   "Int CPU Pool",
+			InstanceTypes: []string{"cpu-2c4g-int"},
+		},
+	}); err != nil {
+		t.Fatalf("create ResourcePool: %v", err)
+	}
+	if err := env.Client.Create(ctx, &imagev1alpha1.ClusterImage{
+		ObjectMeta: metav1.ObjectMeta{Name: "ubuntu-int"},
+		Spec: imagev1alpha1.ClusterImageSpec{
+			DisplayName: "Ubuntu",
+			Image:       "ubuntu:24.04",
+			Scopes:      []string{"devbox"},
+		},
+	}); err != nil {
+		t.Fatalf("create ClusterImage: %v", err)
+	}
 
 	db := &devboxv1alpha1.DevBox{
 		ObjectMeta: metav1.ObjectMeta{Name: "int-box", Namespace: ns},
 		Spec: devboxv1alpha1.DevBoxSpec{
-			Image: "ubuntu:24.04",
-			Resources: devboxv1alpha1.DevBoxResources{
-				CPU:    "2",
-				Memory: "4Gi",
-			},
+			Workspace: ns,
 			Volumes: []devboxv1alpha1.DevBoxVolume{{
-				ClaimName: "team-data",
+				Kind:      "pvc",
+				Name:      "team-data",
 				MountPath: "/data",
 				SubPath:   "datasets",
 				ReadOnly:  true,

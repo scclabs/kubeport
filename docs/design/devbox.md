@@ -1,156 +1,141 @@
-# 交互式开发机模块详细架构设计（`modules/devbox`）
+# 交互式开发机模块设计（`modules/devbox`）
 
-- **API Group / Version**：`devbox.scclabs.dev/v1alpha1`
-- **前身子项目与原始设计来源**：导入并深度扩充自 `wutz/devpilot` 原始架构规范、平台 PRD v3.0 开发机设计矩阵，以及面向 Agent 的五层数据面验证体系
-- **底层生态协同**：网络全闪块存储 CSI（RWO + `VolumeSnapshot`）、Linux 用户空间目录持久化 / Containerd Overlay Snapshotter、POSIX 内存共享卷（`dshm`）、Kubelet `static` CPU Manager、[HAMi](https://project-hami.io/zh/docs)（共享开发机池显存隔离）、`modules/gateway`（`SSHRoute` / `HTTPRoute`）
-- **模块定位**：当前核心交付计算模块之一（随 `kp-operator-workload` 或 `kp-all-in-one` 运行），围绕**计算槽位瞬态化与开发环境持久化正交分离**，通过单一 `DevBox` CRD 统一提供 GPU 交互式开发机与纯 CPU 轻量工作台（不再单独拆分 `AICoder` CRD，直接通过纯 CPU `ResourcePool` + CPU `InstanceType` 实现，并支持 CPU 池 ↔ GPU 池无损跨池 `resize`）。
+- **API Group / Version**：`devbox.scclabs.dev/v1alpha1`（Kind：`DevBox`）
+- **核心定位**：面向 AI 研发的交互式持久化容器工作台——**零配置开箱即用、算力按需跨池热切换、系统盘增量固化为标准 OCI 镜像、单命名空间多租户物理隔离**。
+- **架构原则**：与 `TrainJob`、`InferService` 共用一套扁平、平台原生的工作负载模型（`workspace`、`image`、`resourcePool`、`instanceType`、`queue`、`volumes[]`），由 `modules/devbox` 控制器通过 `pkg/kubeutil` 直接完成智能默认推导、校验与 `Pod`/`PVC`/`Service` 编排；`kp-apiserver` 不再维护独立的 `DevBox` 翻译层。
 
-## 1. 第一性原理推导与系统全景拓扑
+---
 
-交互式算法研发的本质矛盾是**“软件环境状态需连续保留数周，而昂贵 GPU 算力的有效活跃占比往往不足 20%”**。`modules/devbox` 从物理原语上拆解为四个独立子平面：
+## 1. 简化后的平台原生架构与源码布局
 
-1. **算力生命周期平面**：开机拉起瞬态 Pod 占用节点槽位，关机（`suspend: true`）立即彻底删除 Pod 100% 释放 GPU/CPU/内存槽位，支持在**纯 CPU 资源池 + CPU 规格**（装环境/改代码/数据同步）与 **GPU 资源池 + 1/2/4/8 卡规格**（上卡调试）之间跨池、跨节点无损热切换。
-2. **多层次持久化存储平面**：系统盘 `{devbox}-system` RWO 网络块盘持久化保存用户主目录、Conda/uv/pip 包与 IDE 插件；**对象存储直挂（基于 [GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar）**统一通过 `kind: objectMount` 引用租户 `ObjectMount` CR（支持 S3/TOS/OSS/MinIO、可选本地磁盘缓存、内存缓存上限、自定义 GeeseFS 参数与匿名公开桶），业务主容器保持无特权且不暴露 AK/SK；共享并行存储 `SharedVolume` 与只读 `PublicData`/`Catalog` 实现与下游分布式训练、推理服务的零拷贝数据贯通（`DevBox` 不再支持挂载个人云盘 `CloudDisk`）。
-3. **多协议接入与容器构建平面**：内置 `sshd (:2222)` 联动 `SSHGateway` 单端口用户名路由（兼容 [Cilium BGP](https://docs.cilium.io/en/stable/network/bgp-control-plane/bgp-control-plane/) 三层直连与 Overlay 反向隧道），内置 Web Terminal / VS Code Remote-SSH / TensorBoard / Web 端口安全预览（`extraPorts`），并支持按需开启安全容器内构建能力（Rootless BuildKit / `nerdctl` + 免密仓库凭据自动注入）。
-4. **纯 CPU 辅助池分流与零 GPU 隔离平面**：统一复用 `DevBox`（不再维护独立 `AICoder` CRD/控制器），在纯 CPU 辅助资源池（如 `cpu-aux` / `billingMode: free`）配合 CPU `InstanceType`（`gpu` 为 `0` 或省略）与轻量工具箱镜像承接代码同步、公网模型拉取、跨可用区 `rsync` 传输与 `crane` 镜像检查；同时对所有 `gpu == 0` 的 Pod 自动注入 `NVIDIA_VISIBLE_DEVICES=void` 防御性隔离，防止在共享 GPU 节点上误暴露宿主机显卡。
+### 1.1 为什么采用扁平平台原生模型
+
+1. **零配置默认 + 显式可观测**：用户既可以用一行 `kpctl devbox create mybox`（仅传名称和工作空间）零门槛拉起开发机，也可以显式指定镜像、资源池、计算规格或挂载卷；控制器解析出的最终生效值统一写入 `status.activeImage`、`status.resourcePool`、`status.instanceType`、`status.queue`，API/CLI/Web 无需做反向关联推导。
+2. **三类核心负载契约对齐**：`DevBox`、`TrainJob`、`InferService` 在创建、列表展示、Kueue 队列准入和卷挂载上使用一致的字段语义，降低研发与 Agent 的认知成本。
+3. **无翻译层漂移**：删除原有的 `apiserver/devbox_translate.go`，`kpctl apply`、`kp-apiserver /v1/devboxes` 和 K8s 原生 CR 遵循完全一致的校验与默认值规则。
 
 ```mermaid
-graph TD
-    User["开发者 / VS Code / kpctl"] -->|SSH 单端口路由| SSHGW["SSHGateway (:22/:2222)<br/>双跳认证 + HostKey 钉死"]
-    User -->|Web Terminal / Jupyter / TensorBoard| HTTPGW["七层 Gateway + kp-apiserver 鉴权"]
-
-    subgraph "租户主命名空间 ({workspace})"
-        CR["DevBox CR<br/>(GPU 规格 或 纯 CPU 规格)"] --> Ctrl["DevBoxReconciler<br/>(纯函数包 devboxpack)"]
-        Ctrl --> Pod["开发机瞬态 Pod<br/>Native Sidecar: GeeseFS FUSE (Bidirectional)<br/>Main: sshd (:2222, 无特权, HostToContainer)"]
-        Ctrl --> Svc["Headless Service ({box})"]
-        Ctrl --> BuildCM["容器构建 ConfigMap ({box}-container-build，按需)"]
-        Ctrl --> SysPVC["系统盘 RWO PVC: {box}-system<br/>(upper/ 持久化增量层)"]
-        Pod --> SysPVC
-        Pod --> Shm["内存共享卷 dshm (50% RAM)"]
-        Pod --> DataVols["SharedVolume / ObjectMount (GeeseFS) / PublicData / PVC"]
-    end
-
-    SSHGW -.由独立 SSHRoute 关联.-> Svc --> Pod
-    HTTPGW -.由独立 GatewayRoute 关联.-> Svc
-    SysPVC -.upper/ 增量层导出.-> ImgCommit["ImageBuild (Snapshot)"]
+flowchart LR
+    Client["kpctl / Web / REST API<br/>(name + optional image/pool/flavor/volumes)"] --> API["kp-apiserver<br/>(workspace bind + queue guard + SSA/Patch)"]
+    API --> CR["DevBox CR<br/>(devbox.scclabs.dev/v1alpha1)"]
+    CR --> Ctrl["DevBoxReconciler<br/>(modules/devbox/controller)"]
+    Ctrl --> |"1. 智能默认值 & 队列校验"| Resolve["ClusterImage / Workspace / ResourcePool / InstanceType / pkg/kubeutil"]
+    Ctrl --> |"2. 持久系统盘 (upper, work, etc-ssh, workspace)"| PVC["PVC: {name}-system (RWO)"]
+    Ctrl --> |"3. 统一挂载解析 (自动识别 SharedVolume/CloudDisk/PublicData/PVC)"| Pod["Pod (kp-devbox-init + sshhost :22)"]
+    Ctrl --> |"4. 同步SSH连接坐标"| Svc["Service + status.sshHost/sshPort"]
+    PVC --> |"upper/ 增量快照"| Img["ImageBuild (mode: Snapshot via :commitImage)"]
 ```
 
-## 2. 源码目录布局与纯函数分层契约
+### 1.2 源码目录布局
 
 ```text
 apis/devbox/v1alpha1/
-  types.go                        # DevBox, DevBoxVolume
+  types.go                        # DevBox, DevBoxSpec, DevBoxVolume, DevBoxStatus
+  groupversion_info.go            # SchemaBuilder 注册与 CRD 清单注解
+charts/kp-cluster/crds/
+  devbox.scclabs.dev_devboxes.yaml
+pkg/schema/
+  schema.go                       # "devbox" CLI/MCP/OpenAPI 字段自省契约
+pkg/kubeutil/
+  placement.go / resources.go / sharedvolume.go / workload.go   # 跨模块无状态校验与调度助手
 modules/devbox/
-  AGENTS.md
-  pkg/devboxpack/
-    devbox.go                     # 纯函数: PodWithObjectMounts/PodWithPool、PodSpecHash(含 pool/flavor/mounts)、SystemDiskClaim、Service、IdleDeadline 与 CPU-only NVIDIA_VISIBLE_DEVICES=void 保护
-    objectmount.go                # 纯函数: GeeseFS 参数生成、Native Sidecar 渲染、MountPropagation 传播目录符号链接与卷校验（拦截 cloudDisk）
+  AGENTS.md                       # 模块防火墙与契约说明
   controller/
-    devbox_controller.go          # 生命周期调谐、命名空间等待、ObjectMount/Secret 解析与 Watch、RWO 安全解绑跨池/跨规格改配、Finalizer 级联清理与闲置自动关机
+    register.go                   # 注册 Controller 与 Secret/Workspace/ResourcePool/InstanceType Watches
+    devbox_controller.go          # DevBoxReconciler 主调谐循环
+  pkg/
+    devboxpack/
+      devbox.go                   # 纯函数：SelectDefaultImage/Pool/InstanceType、ResolveVolumeMount、Pod/Service/PVC 构建
+    initroot/
+      initroot.go                 # kp-devbox-init：OverlayFS rootfs 构建与降级 bind-mount、/workspace 持久化挂载
+    sshhost/
+      server.go                   # 内置 Go SSH/SFTP 服务端（:22）、公钥热重载、/run/kubeport/ssh-activity 活跃上报
+apiserver/
+  kindapi.go                      # 统一 /v1/devboxes CRUD + :stop/:start/:resize 动作
+  devbox_commit.go                # POST .../devboxes/{name}:commitImage -> 创建 ImageBuild Snapshot 任务
 ```
 
-## 3. 完整 CRD Schema 字典契约（`devbox.scclabs.dev/v1alpha1`）
+---
 
-### 3.1 `DevBoxSpec`（统一启停契约与全功能参数）
+## 2. CRD Spec 与 Status 字段契约（`apis/devbox/v1alpha1`）
 
-> **契约统一修正**：早期代码中 `cli`/`apiserver` 的 `:stop`/`:start` 动作写入 `spec.suspend`，而 `DevBoxSpec` 仅定义了 `startSuspended`。现正式以 **`spec.suspend`** 作为运行期与创建期统一的挂起开关（与 `WorkspaceSpec.Suspend`、`TrainJobSpec.Suspend` 100% 对齐），保留 `startSuspended` 作为创建期向后兼容别名（准入或默认化阶段自动归一至 `spec.suspend`）。
+### 2.1 `DevBoxSpec` 扁平字段定义
 
-| 字段路径 | 类型 | 默认值 / 校验规则 | 语义与调谐契约 |
-| :--- | :--- | :--- | :--- |
-| `spec.workspace` | `string` | 必填，不可变 | 所属租户标识，准入强制校验等于 `metadata.namespace` |
-| `spec.resourcePool` | `string` | 必填 | 目标专属池、共享开发机池（`SharedDevBox`）、纯 CPU 辅助池（`cpu-aux`/`free`）或弹性/Spot 池；支持随 `resize` 跨池切换 |
-| `spec.instanceType` | `string` | 必填 | 算力规格名；支持与 `resourcePool` 协同在线热改配（含 CPU 规格 ↔ GPU 规格无损迁移） |
-| `spec.image` | `string` | 必填 | 容器镜像（需通过 `Scopes` 含 `devbox` 校验）；支持在线更换基础镜像 |
-| `spec.suspend` | `*bool` | `false` | **`true` 立即优雅终止计算 Pod 释放全部算力槽位，仅保留系统盘 PVC；`false` 唤醒拉起（优先级高于 `startSuspended`）** |
-| `spec.startSuspended` | `bool` | `false` | 兼容创建期初始挂起标记；写入 `spec.suspend` 后以其为准 |
-| `spec.systemDiskGiB` | `int32` | 默认 `100` | 持久化系统盘容量（支持单向扩容；`storageClassName` 可选指定存储类） |
-| `spec.volumes[]` | `[]DevBoxVolume` | `kind` 枚举为 `sharedVolume \| objectMount \| publicData \| pvc`（不支持 `cloudDisk`） | 统一挂载并行存储 `sharedVolume`、只读 `publicData`、普通 `pvc`，以及通过 `objectMount` 引用租户 `ObjectMount` CR 的 [GeeseFS](https://github.com/yandex-cloud/geesefs) 对象存储直挂 |
-| `spec.sshEnabled` | `bool` | `true` | 是否启用 SSH 服务与容器内 sshd 入口（公钥来自 `modules/workspace` 生成的 `kubeport-ssh-authorized-keys`；外部入口需搭配 `SSHRoute`） |
-| `spec.extraPorts[]` | `[]int32` | 可选 | 声明容器需开放的调试服务端口（如 `8888` Jupyter、`6006` TensorBoard、`7860` Gradio），可搭配 `GatewayRoute` 对外预览 |
-| `spec.cpuSet` | `bool` | `false` | 是否请求独占绑核与注入相关环境上下文 |
-| `spec.enableContainerBuild` | `bool` | `false` | 是否启用开发机内安全容器构建能力（注入 Rootless BuildKit / `nerdctl` 配置 `{box}-container-build` 与 `kubeport-docker-config` 免密推送凭据） |
-| `spec.idleShutdownMinutes` | `int32` | `30` | 无活跃度超时后自动关机阈值（`0` 表示禁用） |
-| `spec.queue` / `spec.priority` | `string` | 可选 | 绑定工作空间 Kueue `LocalQueue` 队列及混部优先级类名（如 `kp-devbox`） |
-| `spec.env` / `command[]` / `args[]` / `sshPublicKeys[]` | 映射 / 数组 | 可选 | 自定义环境变量、覆盖入口命令/参数及附加内联 SSH 公钥 |
-
-### 3.2 `DevBoxStatus`（核心生命周期输出）
-
-> **实现注记**：当前控制器实际写回 `apis/devbox/v1alpha1/types.go` 定义的精简状态字段，`PodSpecHash` 用于在线改配变更检测，`SystemDiskUsedGiB` 当前直接映射自 `spec.systemDiskGiB`。
-
-| 字段路径 | 类型 | 取值范围 / 说明 |
+| 字段 | 类型 | 默认值 / 说明 |
 | :--- | :--- | :--- |
-| `status.phase` | `string` | `Pending` \| `Starting` \| `Running` \| `Paused` \| `Failed` |
-| `status.podSpecHash` | `string` | 当前物化 Pod 模板的摘要哈希（驱动无死锁在线跨池/跨规格 `resize`） |
-| `status.podName` / `nodeName` | `string` | 当前绑定计算 Pod 名与宿主机节点名 |
-| `status.systemDiskUsedGiB` | `int32` | 系统盘配额/用量视图（当前等于 `spec.systemDiskGiB`） |
-| `status.sshHost` / `sshPort` | `string` / `int32` | 经由 `kpctl devbox ssh` 或控制台使用的 SSH 网关坐标（来自关联 `SSHRoute`/`SSHGateway`） |
-| `status.accessURLs` | `map[string]string` | 按端口/用途记录的 HTTP 接入地址 |
-| `status.lastActiveAt` | `*metav1.Time` | 最近活跃时间戳 |
-| `status.conditions` / `observedGeneration` | `[]metav1.Condition` / `int64` | 细粒度条件及最新调谐代数 |
+| `workspace` | `string` | 所属租户工作空间；为空时回退为 `metadata.namespace` 对应工作空间。 |
+| `displayName` | `string` | 展示名称（可选）。 |
+| `image` | `string` | 基础容器镜像；留空时由控制器选择推荐/默认 `ClusterImage`。 |
+| `resourcePool` | `string` | 目标 `ResourcePool`；留空时由控制器按工作空间白名单与规格自动匹配兼容资源池。 |
+| `instanceType` | `string` | 计算规格 `InstanceType`；留空时自动选择当前兼容的最小 CPU 规格。 |
+| `queue` | `string` | Kueue `LocalQueue`；留空时自动注入托管默认队列 `ondemand`（**明确拒绝 `spot` 队列**）。 |
+| `priority` | `string` | 可选调度优先级 `PriorityClassName`（默认为平台 `kp-devbox`）。 |
+| `systemDiskGiB` | `int32` | 持久系统盘容量（GiB）；默认按规格或 `50GiB` 下限创建，仅支持单向在线扩容。 |
+| `storageClassName` | `string` | 系统盘 PVC 使用的 `StorageClass`（可选，默认使用集群默认类）。 |
+| `persistWorkspace` | `*bool` | 是否将系统盘 `workspace/` 子目录持久化挂载至 `/workspace`（默认 `true`）。 |
+| `shmRatio` | `string` | `/dev/shm` 占节点申请内存比例（默认 `0.5`，下限 `64Mi`）。 |
+| `volumes` | `[]DevBoxVolume` | 挂载卷列表：`{kind?, name, mountPath?, subPath?, readOnly?}`；`kind` 可省略自动探测。 |
+| `command` / `args` | `[]string` | 容器启动命令与参数覆盖（默认运行持久化休眠与内置 SSH 守护）。 |
+| `env` | `map[string]string` | 自定义环境变量；同时会过滤敏感系统变量前缀。 |
+| `extraPorts` | `[]int32` | 额外通过工作空间 `Service` 暴露的调试端口（如 `8888` Jupyter、`6006` TensorBoard）。 |
+| `sshEnabled` | `*bool` | 是否启用内置 SSH 服务端（端口 `22`，默认 `true`）。 |
+| `sshPublicKeys` | `[]string` | 实例级追加的 OpenSSH 公钥列表，与工作空间统一密钥 Secret 合并生效。 |
+| `suspend` | `*bool` | 休眠开关；设为 `true` 时销毁计算 Pod 并保留 `<devbox>-system` PVC。 |
+| `idleShutdownMinutes` | `*int32` | 无 SSH/活跃连接超时自动休眠分钟数（默认 `30`，设为 `0` 关闭自动休眠）。 |
 
-### 3.3 为什么不单独设计 `AICoder` CRD：CPU 规格 vs. `gpu: 0` 与跨池 `resize` 规范
+### 2.2 `DevBoxStatus` 可观测状态字段
 
-1. **规格模型完全等价**：在 `InstanceTypeSpec` 与 `kubeutil.ResourceList` 中，`gpu` 省略与 `gpu: 0` 语义完全一致（均不申请 `nvidia.com/gpu`），因此统一归口为 **CPU `InstanceType`**（如 `cpu-2c4g`、`cpu-8c32g`），不再将 `AICoder` 拆分为独立 CRD，消除控制面双轨维护与功能漂移。
-2. **调度落点由 `ResourcePool` 决定（推荐纯 CPU 池 + 跨池 `resize`）**：
-   - 将非 GPU 阶段留在 GPU 池内开 `0` 卡容器会占用 GPU 宿主机 CPU/内存，易造成多卡训练作业的资源碎片；
-   - 因此推荐为纯 CPU 规格配置独立纯 CPU 辅助资源池（如 `cpu-aux` / `free`），并在 `POST /v1/devboxes/{name}:resize`（`kpctl devbox resize --pool <pool> --instance-type <flavor>`）中支持**同步变更 `spec.resourcePool` 与 `spec.instanceType`**。只要系统盘网络块存储在同可用区跨 CPU/GPU 节点互通，即可实现 CPU 轻量工作台 ↔ GPU 开发机的一键无损迁移。
-3. **零 GPU 显式隔离兜底**：当 `kubeutil.GPUs(it) == 0` 时，`devboxpack.PodWithPool` 自动注入 `NVIDIA_VISIBLE_DEVICES=void`（除非用户在 `spec.env` 中显式覆盖），确保即便在共享 GPU 节点池允许运行 0 卡实例时也绝不误暴露宿主机 GPU。
-4. **轻量工具箱与快捷入口上移至预设层**：原 `AICoder` 所需的工具箱镜像（预装 `rsync`/`huggingface-cli`/`modelscope`/`crane`/`kpctl`）作为标准 `ClusterImage`（`scopes: [devbox]`）提供；Web IDE/终端端口经 `extraPorts` 暴露；控制台顶栏快捷终端与免费池单人数量限制作为 Console 预设与池级配额策略实现，无需独立 CRD。
+| 字段 | 说明 |
+| :--- | :--- |
+| `phase` | 生命周期阶段：`Pending` / `Starting` / `Running` / `Paused` / `Failed`。 |
+| `activeImage` / `activeImageDigest` | 当前实际运行容器镜像引用与不可变 OCI Digest。 |
+| `resourcePool` / `instanceType` / `queue` | 控制器实际解析并落盘的资源池、规格与队列（便于零配置创建或跨池改配后直观查询）。 |
+| `podName` / `nodeName` / `podSpecHash` | 当前受管 `Pod`、调度节点名与 `PodSpec` 哈希摘要。 |
+| `rootDiskPVC` / `systemDiskUsedGiB` | 系统盘 PVC 名称及已分配容量。 |
+| `sshHost` / `sshPort` | `kpctl devbox ssh` 与 Web 控制台展示的 SSH 连接入口坐标。 |
+| `lastActiveAt` | 最近一次检测到的 SSH 活跃时间（用于闲置自动关机判断）。 |
+| `conditions` / `observedGeneration` | 标准 K8s Conditions（如 `Ready`、`VolumeReady`、`InvalidVolume`、`SpotQueueRejected` 等）与最新已调谐代数。 |
 
-## 4. 全状态生命周期迁移表与在线改配（`resize`）时序
+---
 
-| 当前状态 (`Phase`) | 触发事件 / 守卫条件 | 控制面执行动作 (`Actions`) | 下一状态 |
-| :--- | :--- | :--- | :--- |
-| `(新建)` | 租户 Namespace 尚未就绪 | `RequeueAfter: 2s` 等待租户 Namespace 创建（绝不误锁死 `Failed`） | `Pending` |
-| `Pending` | `spec.suspend == true`（或 `startSuspended == true`） | 仅确保 `{box}-system` PVC 创建完成，不创建 Pod | `Paused` |
-| `Pending` | `spec.suspend == false` | 同步 `{box}-system` PVC、Headless `Service`、按需 `{box}-container-build` ConfigMap 并创建 Pod | `Pending` → `Starting` |
-| `Pending` / `Starting` | Pod 拉取镜像与初始化中 | Pod 容器启动并在 `ReadinessProbe` 就绪后同步状态 | `Starting` → `Running` 或 `Failed` |
-| `Running` | 用户设置 `spec.suspend = true` **或** 空闲超时 `idleShutdownMinutes` | 删除计算 Pod（保留 `{box}-system` PVC 与远端对象存储数据） | `Paused` |
-| `Running` | 用户在线修改 `resourcePool`/`instanceType`（如 `cpu-aux/cpu-2c4g ↔ h800-rdma/gpu-h800-4x`）、`image` 或 `volumes` 导致 `podSpecHash` 变化 | 删除旧 Pod 并等待 RWO `VolumeAttachment` 卸载完成（彻底规避跨节点 `Multi-Attach error`）→ 创建新规格 Pod | `Starting` → `Running` |
-| `Paused` | `:start` 将 `spec.suspend = false` | 按最新 `Spec` 拉起新 Pod 并挂载原 `{box}-system` PVC | `Starting` → `Running` |
-| `任意状态` | 删除 `DevBox` | 通过 Controller OwnerReference 自动级联回收关联 Pod、Headless `Service`、ConfigMap 与 `{box}-system` PVC（**绝不删除独立的 `SharedVolume`、`ObjectMount` 与桶数据**） | `(已销毁)` |
+## 3. 核心调度、存储与生命周期机制
 
-## 5. 数据面深水区工程机制（完整还原 `devpilot` 设计细节）
+### 3.1 智能默认推导与队列/规格隔离
 
-### 5.1 双档无特权系统盘持久化与防锁死应急保护
+1. **默认镜像与规格推导**：
+   - 未指定 `spec.image` 时，控制器从缓存的 `ClusterImage` 列表中优先选取推荐/默认 DevBox 基础镜像（`devboxpack.SelectDefaultImage`）。
+   - 未指定 `spec.instanceType` 时，基于工作空间允许的资源池挑选最小可用 CPU 规格（`devboxpack.SelectDefaultInstanceType`）；未指定 `spec.resourcePool` 时，由 `devboxpack.SelectCompatiblePool` 自动匹配工作空间内兼容该规格的在线资源池。
+2. **Kueue 队列守卫（禁用 Spot）**：
+   - 默认入队 `wellknown.QueueOnDemand`（`"ondemand"`）；交互式开发机不允许落入抢占式队列，无论在 `kp-apiserver` 准入还是控制器调谐阶段，均通过 `kubeutil.ValidateQueueAdmission` 显式拒绝 `wellknown.QueueSpot`（`"spot"`）。
+3. **跨池无损改配（`:resize`）**：
+   - 调用 `POST .../devboxes/{name}:resize` 时可指定 `{ "instanceType": "...", "resourcePool": "..." }`：
+     - 若显式传入 `resourcePool`，直接更新 `spec.instanceType` 与 `spec.resourcePool`；
+     - 若省略 `resourcePool`，`kp-apiserver` 以 MergePatch 将 `spec.resourcePool` 置为 `null`（清空原池限制），由控制器自动按新规格匹配目标池（例如从 `elastic-cpu` 自动切换至 `gpu-h800-1x` 所在的 GPU 池，且 `<devbox>-system` 持久盘与 `/workspace` 完整保留）。
 
-1. **默认零特权目录树Overlay映射（User-Space Persistence）**：
-   - 无需赋予容器高危 `CAP_SYS_ADMIN`：InitContainer `kp-init-env` 挂载 `{box}-system` PVC，首次启动时若不存在 `.kp-seeded-base` 标记（或更换了新 `spec.image` Digest），使用 `rsync -a --ignore-existing` 将基础镜像原始用户主目录与 `/opt/conda`、`/usr/local` 种子同步至 `upper/{root,home,opt-conda,usr-local}`（保留用户已有虚拟环境与配置不被新镜像覆盖！）；
-   - 主容器通过 `SubPath` 将上述目录挂载回对应标准路径，并自动注入 `CONDA_ENVS_PATH`、`CONDA_PKGS_DIRS`、`PIP_CACHE_DIR`、`UV_CACHE_DIR`、`HF_HOME`（默认引导大缓存至共享盘或持久化层），使 VS Code Server 插件、SSH KnownHosts、Git 配置与 Python 包跨关机/改配 100% 留存。
-2. **整根持久化可选增强（Containerd Snapshotter 模式）**：在专属池节点可启用基于块盘 PVC 的外部 Snapshotter RuntimeClass，在宿主机侧完备支持 `apt-get install` 系统包持久化。
-3. **系统盘 100% 写满或 Inode 耗尽时的 SSH 应急登录保护**：
-   - 真实生产中用户常因日志或缓存写满系统盘导致 `sshd` 无法创建会话锁/临时文件而被锁死在门外无法登录删文件；
-   - `devboxpack.Pod` 强制将 `sshd` 运行态目录（`/run/sshd` 与 `/tmp` 应急区）挂载为独立小容量内存 `emptyDir`（`64Mi`），且初始化 ext4/xfs 系统盘时保留 `2%` root 预留块，确保**即便磁盘使用率达到 100%，用户依然能正常 SSH 登录清理磁盘**！
-4. **子进程 `OOMKilled` 防连坐守护（`sshd` `oom_score_adj` 分级保护）**：
-   - 容器入口由轻量守护进程作为 PID 1 收割僵尸进程并启动 `sshd -D -e -p 2222`；启动脚本保护主 `sshd` 优先存活，并在用户 Shell Profile 中通过 `choom` / 子进程优先级策略让编译或 Python 训练子进程在触发容器内存上限时优先被内核 OOM Killer 终止回收，保持 SSH 会话不断连并在平台事件栏精准提示 `ContainerSubprocessOOMKilled`。
+### 3.2 统一卷挂载模型（`volumes[]`）
 
-### 5.2 SSH 公钥毫秒级热同步与欢迎横幅（MOTD）
+`DevBoxVolume` 统一使用 `{kind, name, mountPath, subPath, readOnly}`：
+- **支持类型**：`sharedVolume`、`cloudDisk`、`publicData`、`pvc`；默认挂载点为 `/mnt/<name>`（显式 `mountPath` 优先）。
+- **自动类型识别**：当省略 `kind` 时，控制器依次查询同工作空间/集群是否存在同名 `SharedVolume` → `CloudDisk` → `PublicData` → 用户 `PVC`，实现 `kpctl devbox create box -v my-data:/data` 的单参体验。
+- **物理与租户隔离守卫**：`devboxpack.ResolveVolumeMount` 与控制器联合校验 `Workspace` 边界；若显式传入 `kind: "pvc"` 尝试直接挂载平台受管前缀 `kp-sharedvolume-*` 或 `kp-publicdata-*` 的底层 PVC，将被立刻拒绝并写入失败 Condition。
 
-- **免重启热生效**：租户级 `kubeport-ssh-authorized-keys` Secret 以普通目录方式（**不使用 `subPath`**，从而保留 Kubelet 周期原子符号链接更新能力）只读挂载于容器内受控路径；`sshd_config` 配置 `AuthorizedKeysCommand` 直接按 `0600` 规范输出最新公钥集合，团队新成员添加 SSH 公钥后无需重启运行中的开发机即可秒级登录。
-- **结构化登录横幅（MOTD）**：容器启动时动态生成登录提示，清晰列出：(1) 当前实例规格、分配物理 CPU 核集与加速卡信息；(2) 各挂载点用途提醒（明确提示哪些路径关机保留、哪些路径与训练互通、切勿将百 GB 数据集放入系统盘）；(3) 本租户内网免流量镜像仓库推拉示例命令 `cr.kubeport.internal/{workspace}/{repo}:{tag}`。
+### 3.3 `<devbox>-system` 持久化系统盘与 OverlayFS（`kp-devbox-init`）
 
-### 5.3 `CPUSet` 物理核与 NUMA 拓扑环境变量自动透传
+控制器为每个 `DevBox` 维护 `<devbox>-system` RWO PVC（仅允许单向扩容），并挂载于 `/mnt/.kp-rootdisk`，目录划分如下：
+- `upper/`：容器根文件系统可写增量层（`apt`/`pip`/`conda` 等环境安装均落在此处）；
+- `work/`：Linux OverlayFS 内核工作目录；
+- `etc-ssh/`：持久化 SSH Host Keys，跨重建保持主机指纹不变；
+- `workspace/`：当 `spec.persistWorkspace != false` 且用户未显式覆盖 `/workspace` 时，作为 `/workspace` 挂载进主容器，将个人代码仓库与操作系统包安装目录分离——升级/更换 `spec.image` 时保留代码目录，同时便于增量层保持干净。
 
-在 Kubernetes 容器内直接执行 `nproc` 或 `lscpu` 会读到宿主机全部物理核（如 128 核），导致用户盲目设置 `OMP_NUM_THREADS=128` 引发严重上下文切换退化。当 `spec.cpuSet: true` 时，容器入口脚本自动解析当前容器 cgroup v2 `cpuset.cpus.effective` 及对应 PCIe/NUMA 亲和节点，向全局环境文件写入：
-- `KP_CPUSET`（兼容别名 `MLP_CPUSET`，如 `"0-15,64-79"`）与 `KP_CPU_COUNT`（精确整数核数，同步设置默认 `OMP_NUM_THREADS`）；
-- `KP_CPUSET_NUMA_0`、`KP_CPUSET_NUMA_1` 及每张可见加速卡对应的近端 NUMA CPU 列表 `KP_CPUSET_GPUS`，辅助高性能数据预处理精准 `taskset` 绑核。
+容器启动时由镜像预置或注入的 `kp-devbox-init` 挂载 `overlay`（优先完整 `chroot`，若运行时无 `CAP_SYS_ADMIN` 权限则安全降级为关键目录 bind-mount 策略），确保单容器重启、跨节点重建、停机再起和跨池改配后运行环境一致。
 
-### 5.4 多维活跃度联合探测与闲时自动关机倒计时豁免
+### 3.4 内置 SSH 网关（`sshhost`）、公钥热更新与 RWO 迁移防护
 
-1. **三信号取或判定活跃态（防误杀后台任务）**：只有当以下三个指标在连续采样周期内**同时空闲**时，实例才计入闲置累积时长：
-   - 四层 `SSHGateway` 与七层 Web Terminal / IDE 代理当前活跃连接数 `== 0`；
-   - 容器内非守护进程 CPU 平均利用率 `< 5%`（防止误杀断开终端后仍在后台执行的源码编译或数据解压）；
-   - 分配加速卡的 GPU SM 计算活跃度（DCGM `GR_ENGINE_ACTIVE` / `GPU_UTIL`）`< 5%`。
-2. **闲置自动挂起**：基于 `status.lastActiveAt` 与 `spec.idleShutdownMinutes` 超时后自动触发挂起（`Phase=Paused`），保留系统盘等待按需 `:start` 唤醒。
+1. **内置 Golang SSH 服务端（`:22`）**：不依赖基础镜像内置 `sshd` 即可工作；支持标准 Shell、PTY、Port Forwarding、SFTP（供 VS Code / Cursor Remote-SSH 直连）。
+2. **公钥热更新（Zero-Restart Sync）**：控制器合并渲染工作空间密钥 Secret `kubeport-ssh-authorized-keys` 与实例 `spec.sshPublicKeys` 到实例级 AuthorizedKeys Secret 挂载目录；`sshhost` 实时读取更新，工作空间成员新登记公钥后无需重启开发机即可生效。
+3. **跨节点重建 RWO `VolumeAttachment` 等待**：停机/改配或节点驱逐后重新调度 Pod 时，控制器检查集群中是否仍残留旧节点的 `VolumeAttachment`（防止 CSI 多节点同时挂载同一块盘卡死 `Multi-Attach error`），待底层块存储解绑完成后再放行创建新 Pod。
+4. **空闲自动休眠**：`sshhost` 将活跃连接心跳写入 `/run/kubeport/ssh-activity`；控制器依据 Pod 状态与活跃时间戳更新 `status.lastActiveAt`，超时超过 `spec.idleShutdownMinutes`（默认 30 分钟）后自动设置 `spec.suspend: true` 释放 GPU/CPU 算力与配额。
 
-## 6. 面向 Agent 与 CI 的五层全场景验证金字塔
+### 3.5 免 Dockerfile 增量层镜像固化（`:commitImage`）
 
-完整承接开发机专项分层验证体系，确保从控制面状态机到真实外部 SSH 数据面零盲区覆盖：
-
-| 验证层级 | 工具栈 | 目标耗时 | 核心断言与覆盖边界 |
-| :--- | :--- | :--- | :--- |
-| **L0 静态与契约层** | `make lint` + OpenAPI/CRD Schema 校验 | `< 5s` | `depguard` 零跨模块引用、`spec.suspend` Schema 对齐、`devboxpack` 纯函数 100% 单测覆盖 |
-| **L1 控制面状态机层** | [Kubebuilder EnvTest](https://book.kubebuilder.io/reference/envtest.html) + 轻量伪 Kubelet 状态驱动器 | `5–15s` | 免容器遍历：命名空间未就绪等待、`0卡 ↔ 4卡` 改配 RWO 解绑重挂顺序、闲置倒计时与单次豁免、`ErrImagePull` 透传、Finalizer 级联清理 |
-| **L2 声明式集群编排层** | [kind](https://kind.sigs.k8s.io/) + [Kyverno Chainsaw](https://kyverno.github.io/chainsaw/main/) | `30–90s` | 纯声明式 YAML 断言 Pod 调度、7 类卷与 `50%` 内存卷挂载、Cilium/K8s 跨租户东西向网络阻断、`catch` 钩子自动转储 Events 与日志 |
-| **L3 外部客户端黑盒探针层** | 集群外独立容器 + [Bats-core](https://bats-core.readthedocs.io/) + [Playwright](https://playwright.dev/) | `1–3m` | 穿透 `SSHGateway` 真实执行 `ssh` 登录、`scp`、端口转发、写入文件后关机重开校验 SHA-256 完整性、VS Code/Web 预览鉴权握手 |
-| **L4 异常与混沌注入层** | [Chaos Mesh](https://chaos-mesh.org/docs/) | 准入 / 夜间回归 | 注入系统盘 100% 写满验证 SSH 应急登录、子进程内存超限触发 OOM 验证 `sshd` 存活、宿主机 `Node Drain` 驱逐验证跨节点卷重挂恢复 |
+通过 `POST /v1/workspaces/{ws}/devboxes/{name}:commitImage`（或 `kpctl image commit <devbox> --target <image>`），`kp-apiserver` 会读取当前 `DevBox` 的 `spec.image`（若留空则自动回退读取 `status.activeImage`）与系统盘信息，在同工作空间提交一个 `mode: Snapshot` 的 `ImageBuild` 任务，由 `modules/image` 的无特权快照助手直接读取 `<devbox>-system/upper/` 追加为新 OCI 镜像层，避免基础镜像重复上传，产物可直接用于 `TrainJob` 与 `InferService`。

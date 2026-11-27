@@ -1,119 +1,134 @@
-# 用户使用指南（三）：交互式开发机（`DevBox`）与纯 CPU 实例规格
+# 用户使用指南：交互式开发机（`DevBox`）
 
-本指南介绍如何基于 KubePort 的**算存状态解耦机制**使用统一的交互式开发机（`DevBox`）：在数据准备、代码同步与环境编译阶段选择**纯 CPU 资源池 + CPU 实例规格**，需要上卡调试时通过**跨池无损改配（`resize`）**一键切换至 GPU 资源池，在完整保留软件环境的前提下最大化集群加速卡周转效率。
+`DevBox` 为 AI 工程师提供支持**零配置一键拉起、持久化系统盘与代码空间、CPU/GPU 跨池无损改配、SSH 自动唤醒直连，以及增量系统盘一键固化为训练/推理镜像**的交互式开发环境。
 
-> **接口边界提示**：KubePort 统一通过集群内置的无状态 `kp-apiserver`（REST API、`kpctl` CLI 与 Web 控制台）对外提供对接，底层 Kubernetes Operator 与 CRD 不对外裸露。下文命令均通过 `kpctl` 或 `kp-apiserver` `/v1` API 提交并由控制面自动编排。
+---
 
-## 1. 使用纯 CPU 规格 `DevBox` 处理非 GPU 前置工作
+## 1. 最简使用流：零配置创建与 SSH 自动唤醒连接
 
-在进行 Git 仓库整理、小规模数据清洗脚本验证、外部权重同步（`huggingface-cli` / `modelscope` / `rsync`）或镜像检查（`crane`）时，无需申请宝贵的 GPU 节点槽位，直接在集群纯 CPU 辅助资源池（如 `cpu-aux`）上选择 CPU `InstanceType`（`gpu` 为 `0` 或省略，如 `cpu-2c4g`）启动 `DevBox` 即可：
+当管理员已为集群配置默认 `ClusterImage`、工作空间已绑定 `ResourcePool` 与 SSH 公钥时，只需指定开发机名称即可创建：
 
 ```console
-# 在纯 CPU 辅助池创建轻量工作台开发机（0 GPU，挂载共享存储与工具箱镜像）
-$ kpctl --workspace team-nlp devbox create alice-workbench \
-    --pool cpu-aux \
-    --instance-type cpu-2c4g \
-    --image harbor.kubeport.internal/public/devbox-cpu-toolbox:latest \
-    --system-disk-gib 50 \
-    --idle-shutdown 15 \
-    --wait
+# 1. 仅传名称即可创建并等待就绪（自动选择推荐基础镜像、最小兼容规格与资源池）
+$ kpctl --workspace team-nlp devbox create mybox --wait
+
+# 2. 直接建立 SSH 连接（若开发机处于休眠 Paused 状态，将自动调用开机并等待端口就绪后直连）
+$ kpctl --workspace team-nlp devbox ssh mybox
+
+# 3. 暂不希望自动开机时可加上 --no-wake（仅在 Running 时连接）
+$ kpctl --workspace team-nlp devbox ssh mybox --no-wake
+
+# 4. 手动休眠释放 GPU/CPU 算力（系统盘与 /workspace 代码完整保留）
+$ kpctl --workspace team-nlp devbox stop mybox
 ```
 
-- **物理隔离与防挤占**：通过选择纯 CPU 资源池（而非停留在 GPU 池内开 `0` 卡容器），Pod 直接调度至通用 CPU 节点，彻底避免挤占 GPU 节点的 CPU/内存配额导致多卡训练作业产生碎片。
-- **GPU 不可见兜底**：对于所有 CPU 实例规格（`gpu: 0` 或未设置 `gpu`），控制面会自动向容器注入 `NVIDIA_VISIBLE_DEVICES=void`（除非用户显式覆盖），即使个别集群允许在共享 GPU 节点池上运行无卡开发机，也不会暴露宿主机 GPU 设备。
-- **随时原地升配上卡**：由于采用统一的 `DevBox` 资源模型与持久化系统盘，当数据与代码准备就绪后，既可以新开 GPU `DevBox`，也可以直接对当前实例执行跨池 `resize` 切到 GPU 池，零重建软件环境。
+- 默认未主动使用（无活跃 SSH 会话）超过 **30 分钟** 时，平台会自动将开发机置为 `Paused` 并释放显卡配额；下次执行 `kpctl devbox ssh mybox` 会自动唤醒。可通过 `--idle-shutdown 0` 关闭自动休眠。
 
-## 2. 开发机全生命周期管理（创建、挂起唤醒、跨池/跨规格无损迁移）
+---
 
-### 2.1 创建与远程接入开发机
+## 2. 显式指定镜像、规格与统一挂载存储卷（`-v`）
+
+需要明确指定 GPU 规格、目标资源池或挂载并行存储 / 云盘 / 公共数据时，可组合短参数：
 
 ```console
-# 创建 GPU 开发机并同步等待 Pod 与 SSH 路由就绪
-$ kpctl --workspace team-nlp devbox create llm-lab \
-    --pool h800-rdma \
-    --instance-type gpu-h800-1x \
+# 指定资源池 (-p)、规格 (-t)、基础镜像、系统盘容量及多类存储卷挂载
+$ kpctl --workspace team-nlp devbox create qwen-dev \
+    -p h800-rdma \
+    -t gpu-h800-1x \
     --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
     --system-disk-gib 100 \
-    --idle-shutdown 30 \
+    --idle-shutdown 60 \
+    -v shared-lustre:/workspace/shared \
+    -v scratch-disk:/mnt/scratch \
+    -v imagenet-1k:/data/imagenet:ro \
     --wait
-
-# 查看开发机运行阶段、调度节点与 SSH 网关入口坐标
-$ kpctl --workspace team-nlp devbox list
-
-# 通过集群 SSH 网关一键进入终端或远程执行单条诊断命令
-$ kpctl --workspace team-nlp devbox ssh llm-lab
-$ kpctl --workspace team-nlp devbox ssh llm-lab -- nvidia-smi
 ```
 
-使用 **VS Code / Cursor Remote-SSH** 时，只需将 `kpctl devbox list` 返回的 `SSHHost` 与 `SSHPort` 配置进本地 SSH Host 条目即可直接远程挂载项目目录断点调试。
+### 卷参数说明
 
-### 2.2 三层存储职责分工规范
+| 参数 | 语义与格式 | 说明 |
+| :--- | :--- | :--- |
+| `-v`, `--volume` | `NAME[:MOUNT_PATH[:ro]]` | **自动识别卷类型**：控制器按 `SharedVolume → CloudDisk → PublicData → PVC` 顺序自动匹配；省略挂载路径时默认挂在 `/mnt/<NAME>`。 |
+| `--shared-volume` | `NAME[:MOUNT_PATH[:ro]]` | 显式声明挂载工作空间授权的共享并行存储（RWX）。 |
+| `--cloud-disk` | `NAME[:MOUNT_PATH[:ro]]` | 显式声明挂载独占块云盘 `CloudDisk`（RWO）。 |
+| `--pvc` | `NAME[:MOUNT_PATH[:ro]]` | 显式声明挂载工作空间内标准 `PersistentVolumeClaim`。 |
 
-根据底层存储介质的随机 IOPS 与多机并发读写特征，请按数据属性分层存放：
+### 等价 `kp-apiserver` REST API 调用
 
-| 存储层级 | 底层物理介质与生命周期 | 推荐存放内容 | 工程边界约束 |
-| :--- | :--- | :--- | :--- |
-| **持久化系统盘** | 独立块存储 PVC `{devbox}-system`（`upper/` 增量层，默认 `100GiB`），**挂起、唤醒、跨池/跨规格迁移均完整保留**，随 `DevBox` 删除而回收 | Conda / uv 虚拟环境、编译算子库、Shell/IDE 配置、轻量调试源码 | **切勿向系统盘写入数十 GB 权重或大型语料**，保持增量层精简以便秒级快照导出为训练镜像 |
-| **共享并行存储 (`SharedVolume`)** | Lustre / GPFS 全闪并行文件系统，同租户跨开发机、训练、推理多节点并发互通 | 基础与微调权重、训练语料、Checkpoint 归档、多机共享工程目录 | 手动挂起开发机前请确认无未刷盘的后台写操作 |
-| **对象存储直挂 (`ObjectMount`, GeeseFS)** | 基于 [GeeseFS](https://github.com/yandex-cloud/geesefs) Native Sidecar 直挂同租户 `ObjectMount` 声明的 S3/TOS/OSS/MinIO Bucket；支持可选本地磁盘缓存（`cacheSizeGiB`）、内存缓存上限（`memoryLimitMB`）与自定义 GeeseFS 参数（`extraArgs`），主容器保持无特权且不暴露 AK/SK | 海量原始数据集、远程模型权重、跨集群/跨可用区共享归档文件 | 适合高吞吐顺序读与中大文件读写；高随机小文件写入场景建议使用系统盘或共享并行存储 |
+支持工作空间路径 `POST /v1/workspaces/{ws}/devboxes`（或带工作空间头的 `POST /v1/devboxes`）：
 
-> **说明**：`DevBox` 不再支持挂载个人云盘 `CloudDisk`；如需长期保存或跨实例共享实验数据，请先在租户空间创建 `ObjectMount` 并通过 `kind: objectMount` 直接挂载，或使用 `SharedVolume`。
+```bash
+# 极简创建请求（其余字段全部由控制器按策略自动填充）
+curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
+  -H "Authorization: Bearer ${KP_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{ "name": "mybox" }'
 
-#### 通过 `ObjectMount` 直接挂载对象存储
-
-```yaml
-# 1. 在租户空间声明 ObjectMount（凭据 Secret 需包含 access-key 和 secret-key；公开匿名桶可省略 credentialSecretRef）
-apiVersion: storage.scclabs.dev/v1alpha1
-kind: ObjectMount
-metadata:
-  name: training-bucket
-  namespace: team-nlp
-spec:
-  workspace: team-nlp
-  type: S3
-  endpoint: https://s3.amazonaws.com
-  bucket: my-datasets
-  prefix: nlp/v1
-  region: us-east-1
-  credentialSecretRef: s3-creds
-  mountPath: /mnt/datasets
-  readOnly: true
-  cacheSizeGiB: 20
-  memoryLimitMB: 2048
+# 显式指定规格、队列与挂载卷（省略 volume.kind 时自动识别卷类型）
+curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes" \
+  -H "Authorization: Bearer ${KP_TOKEN}" \
+  -H "Idempotency-Key: devbox-qwen-dev-001" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "qwen-dev",
+    "resourcePool": "h800-rdma",
+    "instanceType": "gpu-h800-1x",
+    "image": "harbor.kubeport.internal/public/pytorch:2.5-cuda12.4",
+    "systemDiskGiB": 100,
+    "idleShutdownMinutes": 60,
+    "volumes": [
+      { "name": "shared-lustre", "mountPath": "/workspace/shared" },
+      { "kind": "cloudDisk", "name": "scratch-disk", "mountPath": "/mnt/scratch" }
+    ]
+  }'
 ```
+
+> **提示**：查询详情（`kpctl devbox get mybox` / `GET /v1/devboxes/mybox`）时，控制器已解析出的实际镜像、资源池、规格和队列会直接体现在 `status.activeImage`、`status.resourcePool`、`status.instanceType` 与 `status.queue` 中；`DevBox` 默认运行在按需 `ondemand` 队列，不允许使用可被随时抢占的 `spot` 队列。
+
+---
+
+## 3. CPU ↔ GPU 跨池无损改配（`resize`）
+
+平时使用轻量 CPU 规格编写、Lint 或预处理代码；需要跑单卡/多卡调测时原地切换至 GPU 规格，再切回 CPU 释放显卡：
 
 ```console
-# 2. 创建开发机时通过 --object-mount 挂载（格式：NAME[:MOUNT_PATH[:ro]]）
-$ kpctl --workspace team-nlp devbox create llm-lab \
-    --pool h800-rdma \
-    --instance-type gpu-h800-1x \
-    --image harbor.kubeport.internal/public/pytorch:2.5-cuda12.4 \
-    --object-mount training-bucket:/mnt/s3-data:ro
+# 仅传目标规格 -t：未传 -p 时自动匹配支持该 GPU 规格的兼容资源池
+$ kpctl --workspace team-nlp devbox resize mybox -t gpu-h800-1x
+
+# 或显式指定目标资源池与规格
+$ kpctl --workspace team-nlp devbox resize mybox -p elastic-cpu -t cpu-0gpu-8c32g
 ```
 
-### 2.3 挂起释放算力与 CPU ↔ GPU 跨池无损热切换
+等价 REST API：
 
-- **挂起（`stop`）与唤醒（`start`）**：暂停工作时运行 `kpctl --workspace team-nlp devbox stop llm-lab`，控制器立即销毁计算 Pod 将 100% 的 GPU/CPU/内存归还资源池，仅保留 `{devbox}-system` 系统盘；执行 `kpctl --workspace team-nlp devbox start llm-lab` 即可基于同一系统盘原样拉起。
-- **跨资源池与硬件规格无损热迁移（`resize`）**：在阅读代码、编译 C++/CUDA 扩展或分析实验日志阶段，可将实例直接切换至纯 CPU 资源池与 CPU 规格（释放整台 GPU 节点的显卡、CPU 与内存槽位）；待需要上卡验证时再一键切回 GPU 资源池与单卡/多卡规格（要求系统盘网络块存储在同可用区跨 CPU/GPU 节点互通）：
-  ```console
-  # 切换至纯 CPU 资源池与 CPU 规格，彻底释放 GPU 节点算力，保留全部已安装环境
-  $ kpctl --workspace team-nlp devbox resize llm-lab \
-      --pool cpu-aux \
-      --instance-type cpu-8c32g
+```bash
+curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes/mybox:resize" \
+  -H "Authorization: Bearer ${KP_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{ "instanceType": "gpu-h800-1x" }'
+```
 
-  # 进入模型显存验证阶段，无损切回 GPU 资源池双卡规格
-  $ kpctl --workspace team-nlp devbox resize llm-lab \
-      --pool h800-rdma \
-      --instance-type gpu-h800-2x
-  ```
-  > 若在同一资源池内升降规格（如 `gpu-h800-1x` ↔ `gpu-h800-2x`），可省略 `--pool` 参数。
-- **空闲自动挂起保护**：`idleShutdownMinutes`（默认 `30` 分钟）在检测到连续无活跃连接超时后自动将实例置为 `Paused`；如需执行无人值守长任务可显式设为 `0`。
+改配会平滑重建 Pod 并等待旧节点 RWO 块盘卸载完成后再挂载新节点，`upper/` 中的系统软件包与 `/workspace` 代码目录完整保留。
 
-## 3. 网关路由暴露（SSHRoute / GatewayRoute）、`CPUSet` 物理核亲和与仓库免密推送
+---
 
-1. **SSH 路由与 L7 调试端口（Jupyter / TensorBoard / Gradio）暴露**：
-   - 如需绑定特定共享/专属 `SSHGateway` 或限制客户端来源网段（`allowedCIDRs`/`deniedCIDRs`），可声明 `SSHRoute`（`targetKind: devbox`、`spec.gatewayRef`、`authMode: public-key`）；
-   - 在 `DevBox.spec.extraPorts` 中声明目标端口（如 `[6006, 7860, 8888]`），容器内服务绑定监听 `0.0.0.0` 后，通过 `GatewayRoute`（引用 `HTTPGateway`，可选开启 `authMode: workspace-member` 经 `/v1/auth/verify` 鉴权）对外暴露 HTTPS 预览入口。
-2. **容器内有效物理核绑定（`KP_CPUSET`）**：开启 `spec.cpuSet: true` 后，请依据容器内注入的 `KP_CPUSET` 环境变量（解析自 cgroup v2 有效分配核集与 NUMA 亲和拓扑）设置 `OMP_NUM_THREADS` 与 DataLoader `num_workers`，避免误按宿主机总核数创建过多线程引发调度争用。
-3. **按需开启容器内安全构建（`--enable-container-build`）**：当需要在开发机终端内手工运行 Rootless BuildKit / `nerdctl` / `crane` 构建并免登录推送镜像至本租户 Harbor 仓库时，创建开发机时传入 `--enable-container-build`（对应 `spec.enableContainerBuild: true`，默认 `false`）。控制面会自动注入 `kubeport-docker-config` 推送凭据（挂载至 `/root/.docker/config.json`）、只读 Rootless BuildKit/`nerdctl` 配置及独立临时构建缓存卷（避免污染持久化系统盘）。
-4. **开发机一键固化镜像（`kpctl image commit` / `:commitImage`）**：将开发机系统盘 `upper/` 增量层直接导出为新镜像由独立无特权 `image-helper` Pod 完成，**与 `enableContainerBuild` 正交且互不依赖**——即使未开启 `--enable-container-build` 或开发机已挂起（`Paused`），仍可直接执行 `kpctl image commit <devbox> --target <image>` 或调用 `POST /v1/workspaces/{ws}/devboxes/{box}:commitImage`。
+## 4. 增量系统盘固化为 OCI 镜像（免 Dockerfile）
+
+调试环境配置完毕后，无需手写 `Dockerfile` 或重传基础镜像，直接将系统盘 `upper/` 增量层追加至当前运行镜像并推送至仓库：
+
+```console
+$ kpctl --workspace team-nlp image commit mybox \
+    --target harbor.kubeport.internal/team-nlp/qwen-train:v1 \
+    --wait
+```
+
+等价 REST API：
+
+```bash
+curl -X POST "https://api.kubeport.internal/v1/workspaces/team-nlp/devboxes/mybox:commitImage" \
+  -H "Authorization: Bearer ${KP_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{ "targetImage": "harbor.kubeport.internal/team-nlp/qwen-train:v1" }'
+```
+
+固化完成后即可将 `harbor.kubeport.internal/team-nlp/qwen-train:v1` 直接用于 `TrainJob` 分布式训练或 `InferService` 在线推理。

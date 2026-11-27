@@ -132,6 +132,7 @@ const VOLUME_KINDS_BY_WORKLOAD: Record<
 > = {
   devboxes: [
     { kind: "sharedVolume", zh: "并行共享存储 (SharedVolume)", en: "SharedVolume", lookupKey: "sharedvolumes" },
+    { kind: "cloudDisk", zh: "云盘 (CloudDisk)", en: "CloudDisk", lookupKey: "clouddisks" },
     { kind: "publicData", zh: "公共数据 (PublicData)", en: "PublicData", lookupKey: "publicdata" },
     { kind: "pvc", zh: "自定义 PVC", en: "PVC", lookupKey: "" },
   ],
@@ -233,8 +234,7 @@ export function WorkloadCreatePage({
   const [idleShutdownMinutes, setIdleShutdownMinutes] = useState("60");
   const [sshEnabled, setSshEnabled] = useState(true);
   const [extraPortsText, setExtraPortsText] = useState("8888");
-  const [cpuSet, setCpuSet] = useState(false);
-  const [startSuspended, setStartSuspended] = useState(false);
+  const [suspend, setSuspend] = useState(false);
 
   // TrainJob specific
   const [framework, setFramework] = useState<"Torchrun" | "DDP" | "MPI" | "Ray">("Torchrun");
@@ -591,24 +591,26 @@ export function WorkloadCreatePage({
     if (nErr) return { error: nErr };
     const ws = targetWs.trim();
     if (!ws) return { error: zh ? "请选择工作空间。" : "Select a workspace." };
-    if (!image.trim()) {
-      return { error: zh ? "请选择或输入容器镜像。" : "Select or enter a container image." };
-    }
-    if (!resourcePool.trim()) {
-      return { error: zh ? "请选择资源池。" : "Select a resource pool." };
-    }
-    if (!instanceType.trim()) {
-      return { error: zh ? "请选择计算规格。" : "Select an instance type." };
+    if (kindId !== "devboxes") {
+      if (!image.trim()) {
+        return { error: zh ? "请选择或输入容器镜像。" : "Select or enter a container image." };
+      }
+      if (!resourcePool.trim()) {
+        return { error: zh ? "请选择资源池。" : "Select a resource pool." };
+      }
+      if (!instanceType.trim()) {
+        return { error: zh ? "请选择计算规格。" : "Select an instance type." };
+      }
     }
 
     const payload: Record<string, unknown> = {
       name: trimmedName,
       workspace: ws,
       ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
-      image: image.trim(),
-      resourcePool: resourcePool.trim(),
+      ...(image.trim() ? { image: image.trim() } : {}),
+      ...(resourcePool.trim() ? { resourcePool: resourcePool.trim() } : {}),
       ...(queue.trim() ? { queue: queue.trim() } : {}),
-      instanceType: instanceType.trim(),
+      ...(instanceType.trim() ? { instanceType: instanceType.trim() } : {}),
       ...(priority.trim() ? { priority: priority.trim() } : {}),
     };
 
@@ -636,14 +638,12 @@ export function WorkloadCreatePage({
     }
 
     if (kindId === "devboxes") {
-      if (owner.trim()) payload.owner = owner.trim();
       const disk = Number(systemDiskGiB);
       if (Number.isFinite(disk) && disk > 0) payload.systemDiskGiB = disk;
       const idle = Number(idleShutdownMinutes);
       if (Number.isFinite(idle) && idle >= 0) payload.idleShutdownMinutes = idle;
       payload.sshEnabled = sshEnabled;
-      if (cpuSet) payload.cpuSet = true;
-      if (startSuspended) payload.startSuspended = true;
+      if (suspend) payload.suspend = true;
       const ports = extraPortsText
         .split(",")
         .map((s) => Number(s.trim()))
@@ -865,7 +865,7 @@ export function WorkloadCreatePage({
     <div className="ve-form-row">
       <div className="ve-form-label">
         {zh ? "容器镜像" : "Container Image"}
-        <span className="req-star">*</span>
+        {kindId !== "devboxes" ? <span className="req-star">*</span> : null}
       </div>
       <div className="ve-form-control">
         <div className="ve-pill-group">
@@ -990,7 +990,7 @@ export function WorkloadCreatePage({
       <div className="ve-form-row">
         <div className="ve-form-label">
           {zh ? "资源来源" : "Resource Pool"}
-          <span className="req-star">*</span>
+          {kindId !== "devboxes" ? <span className="req-star">*</span> : null}
         </div>
         <div className="ve-form-control">
           {pools.length > 0 ? (
@@ -1083,7 +1083,7 @@ export function WorkloadCreatePage({
       <div className="ve-form-row">
         <div className="ve-form-label">
           {zh ? "计算资源" : "Instance Type"}
-          <span className="req-star">*</span>
+          {kindId !== "devboxes" ? <span className="req-star">*</span> : null}
         </div>
         <div className="ve-form-control">
           {visibleFlavors.length > 0 ? (
@@ -1446,7 +1446,7 @@ export function WorkloadCreatePage({
         </div>
       </div>
 
-      {kindId !== "inferservices" ? (
+      {kindId === "trainjobs" ? (
         <div className="ve-form-row">
           <div className="ve-form-label">{zh ? "归属人" : "Owner"}</div>
           <div className="ve-form-control">
@@ -1619,29 +1619,11 @@ export function WorkloadCreatePage({
                       <option value="240">{zh ? "240 分钟无活跃自动关机" : "240 minutes idle"}</option>
                       <option value="0">{zh ? "不自动关机" : "Never auto-shutdown"}</option>
                     </select>
-                    <div className="field-hint">
+                      <div className="field-hint">
                       {zh
                         ? "超时自动关机释放 GPU/CPU 算力与队列配额，系统盘与挂载卷数据完整保留。"
                         : "Releases compute quota on idle timeout while preserving disk and volume data."}
                     </div>
-                  </div>
-                </div>
-
-                <div className="ve-form-row">
-                  <div className="ve-form-label">{zh ? "开发增强能力" : "Capabilities"}</div>
-                  <div className="ve-form-control stack" style={{ gap: 8 }}>
-                    <label className="ve-check-label">
-                      <input
-                        type="checkbox"
-                        checked={cpuSet}
-                        onChange={(e) => setCpuSet(e.target.checked)}
-                      />
-                      <span>
-                        {zh
-                          ? "开启独占 CPU 绑核（CPUSet，适合延迟敏感型算子调试）"
-                          : "Request exclusive static CPU pinning (CPUSet)"}
-                      </span>
-                    </label>
                   </div>
                 </div>
               </section>
@@ -1680,8 +1662,8 @@ export function WorkloadCreatePage({
                         <label className="ve-check-label">
                           <input
                             type="checkbox"
-                            checked={startSuspended}
-                            onChange={(e) => setStartSuspended(e.target.checked)}
+                            checked={suspend}
+                            onChange={(e) => setSuspend(e.target.checked)}
                           />
                           <span>
                             {zh ? "仅创建开发机对象，稍后手动开机" : "Create in suspended state"}

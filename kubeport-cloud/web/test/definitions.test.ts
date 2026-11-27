@@ -139,12 +139,12 @@ describe("buildManifest", () => {
     values.resourcePool = "gpu-a100";
     values.instanceType = "a100-1";
     values.sshEnabled = true;
-    values.startSuspended = false;
+    values.suspend = false;
     const { manifest } = buildManifest(devboxes, "my-box", WORKSPACE, values);
     const spec = (manifest as { spec: Record<string, unknown> }).spec;
     expect(spec.sshEnabled).toBe(true);
     // Not sent, so the CRD default decides — false must not be spelled out.
-    expect(spec.startSuspended).toBeUndefined();
+    expect(spec.suspend).toBeUndefined();
   });
 
   it("writes an explicit false when the field defaults to true", () => {

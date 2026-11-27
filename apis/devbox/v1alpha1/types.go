@@ -18,19 +18,53 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// DevBoxSpec declares a standalone interactive development machine.
+// DevBoxSpec declares an interactive AI development machine.
 //
 // The persistent system disk is mounted as a real Linux OverlayFS root via
 // kp-devbox-init (immutable image lower layer + persistent PVC upper/ layer),
 // while /workspace is mounted as a separate PVC subPath so code survives image
 // rebases and never bloats snapshot layers.
 type DevBoxSpec struct {
+	// Workspace is the owning tenant workspace (defaults to metadata.namespace).
+	// +optional
+	Workspace string `json:"workspace,omitempty"`
 	// DisplayName is the console label.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
-	// Image is the container image reference.
-	// +kubebuilder:validation:MinLength=1
-	Image string `json:"image"`
+	// Image is the container image reference (optional; defaults to the cluster default devbox ClusterImage).
+	// +optional
+	Image string `json:"image,omitempty"`
+	// InstanceType names the compute flavor (optional; defaults to the smallest compatible CPU flavor).
+	// +optional
+	InstanceType string `json:"instanceType,omitempty"`
+	// ResourcePool names the target resource pool (optional; auto-selected or routed via Queue).
+	// +optional
+	ResourcePool string `json:"resourcePool,omitempty"`
+	// Queue binds the DevBox to a Kueue LocalQueue (defaults to workspace "ondemand" queue when present; "spot" is rejected).
+	// +optional
+	Queue string `json:"queue,omitempty"`
+	// Priority overrides the pod PriorityClassName (defaults to kp-devbox).
+	// +optional
+	Priority string `json:"priority,omitempty"`
+	// SystemDiskGiB sets the persistent OverlayFS system disk capacity in GiB
+	// (0 inherits InstanceType.spec.systemDiskGiB or defaults to 100GiB). It may only grow.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	SystemDiskGiB int32 `json:"systemDiskGiB,omitempty"`
+	// StorageClassName backs the persistent system disk PVC.
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+	// PersistWorkspace mounts subPath "workspace" at /workspace outside upper/
+	// (defaults to true unless a user volume targets /workspace).
+	// +optional
+	PersistWorkspace *bool `json:"persistWorkspace,omitempty"`
+	// ShmRatio is the fraction of Memory given to /dev/shm (defaults to "0.5", floor 64Mi).
+	// +kubebuilder:validation:Pattern=`^(0(\.[0-9]+)?|1(\.0+)?)$`
+	// +optional
+	ShmRatio string `json:"shmRatio,omitempty"`
+	// Volumes mounts workspace storage (sharedVolume, publicData, cloudDisk, pvc, or auto-resolved).
+	// +optional
+	Volumes []DevBoxVolume `json:"volumes,omitempty"`
 	// Command overrides the image entrypoint.
 	// +optional
 	Command []string `json:"command,omitempty"`
@@ -40,15 +74,16 @@ type DevBoxSpec struct {
 	// Env is the environment for the container entrypoint and SSH sessions.
 	// +optional
 	Env map[string]string `json:"env,omitempty"`
-	// Resources declares CPU, memory, GPU, and ephemeral/shm sizing.
+	// ExtraPorts exposes additional TCP ports through the devbox Service (Jupyter, TensorBoard...).
 	// +optional
-	Resources DevBoxResources `json:"resources,omitempty"`
-	// RootDisk configures the persistent OverlayFS system disk PVC.
+	ExtraPorts []int32 `json:"extraPorts,omitempty"`
+	// SSHEnabled turns the built-in SSH server on or off (defaults to true on port 22).
 	// +optional
-	RootDisk RootDiskSpec `json:"rootDisk,omitempty"`
-	// Volumes mounts standard Kubernetes PersistentVolumeClaims into the devbox.
+	SSHEnabled *bool `json:"sshEnabled,omitempty"`
+	// SSHPublicKeys lists additional inline OpenSSH public keys permitted to log in
+	// alongside the workspace's synchronized kubeport-ssh-authorized-keys Secret.
 	// +optional
-	Volumes []DevBoxVolume `json:"volumes,omitempty"`
+	SSHPublicKeys []string `json:"sshPublicKeys,omitempty"`
 	// Suspend controls the runtime state of the box (true = pod deleted, disk retained).
 	// +optional
 	Suspend *bool `json:"suspend,omitempty"`
@@ -57,140 +92,26 @@ type DevBoxSpec struct {
 	// +kubebuilder:default=30
 	// +optional
 	IdleShutdownMinutes int32 `json:"idleShutdownMinutes,omitempty"`
-	// SSH configures built-in SSH server access (enabled by default on port 22).
-	// +optional
-	SSH *DevBoxSSH `json:"ssh,omitempty"`
-	// ExtraPorts exposes additional TCP ports through the devbox Service (Jupyter, TensorBoard...).
-	// +optional
-	ExtraPorts []int32 `json:"extraPorts,omitempty"`
-	// Scheduling configures Kubernetes-native pod placement, priority, queue, and pull secrets.
-	// +optional
-	Scheduling DevBoxScheduling `json:"scheduling,omitempty"`
-	// PodLabels are propagated onto the materialized Pod and Service metadata.
-	// +optional
-	PodLabels map[string]string `json:"podLabels,omitempty"`
 }
 
-// DevBoxResources declares compute and temporary-storage sizing using Kubernetes quantities.
-type DevBoxResources struct {
-	// CPU is the requested/limited CPU cores (e.g. "4", "500m"; defaults to "2").
-	// +optional
-	CPU string `json:"cpu,omitempty"`
-	// Memory is the requested/limited memory (e.g. "8Gi"; defaults to "4Gi").
-	// +optional
-	Memory string `json:"memory,omitempty"`
-	// GPU is the accelerator count (0 means CPU-only with NVIDIA_VISIBLE_DEVICES=void).
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	GPU int32 `json:"gpu,omitempty"`
-	// GPUResourceName is the extended resource key for GPU (defaults to "nvidia.com/gpu").
-	// +optional
-	GPUResourceName string `json:"gpuResourceName,omitempty"`
-	// EphemeralStorage is the requested/limited local ephemeral storage (e.g. "100Gi").
-	// +optional
-	EphemeralStorage string `json:"ephemeralStorage,omitempty"`
-	// ShmRatio is the fraction of Memory given to /dev/shm (defaults to "0.5", floor 64Mi).
-	// +kubebuilder:validation:Pattern=`^(0(\.[0-9]+)?|1(\.0+)?)$`
-	// +optional
-	ShmRatio string `json:"shmRatio,omitempty"`
-	// TmpSizeLimit bounds the emptyDir volumes mounted at /tmp and /var/tmp.
-	// +optional
-	TmpSizeLimit string `json:"tmpSizeLimit,omitempty"`
-	// Extra holds additional extended resource requests/limits (e.g. {"rdma/hca": "1"}).
-	// +optional
-	Extra map[string]string `json:"extra,omitempty"`
-}
-
-// RootDiskSpec configures the persistent OverlayFS system disk PVC.
-type RootDiskSpec struct {
-	// SizeGiB is the system disk capacity in GiB (defaults to 100). It may only grow.
-	// +kubebuilder:validation:Minimum=0
-	// +optional
-	SizeGiB int32 `json:"sizeGiB,omitempty"`
-	// StorageClassName backs the persistent system disk PVC.
-	// +optional
-	StorageClassName string `json:"storageClassName,omitempty"`
-	// PersistWorkspace mounts subPath "workspace" at /workspace outside upper/
-	// (defaults to true unless a user volume targets /workspace).
-	// +optional
-	PersistWorkspace *bool `json:"persistWorkspace,omitempty"`
-	// VolumeSnapshotClassName optionally names the CSI VolumeSnapshotClass for online snapshots.
-	// +optional
-	VolumeSnapshotClassName string `json:"volumeSnapshotClassName,omitempty"`
-}
-
-// DevBoxVolume mounts one standard Kubernetes PersistentVolumeClaim into a devbox.
+// DevBoxVolume mounts one workspace or cluster storage asset into a DevBox.
 type DevBoxVolume struct {
-	// ClaimName is the PersistentVolumeClaim name in the same namespace.
+	// Kind selects sharedVolume | publicData | cloudDisk | pvc; empty auto-resolves by name.
+	// +kubebuilder:validation:Enum="";sharedVolume;publicData;cloudDisk;pvc
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// Name identifies the SharedVolume, PublicData, CloudDisk, or PVC.
 	// +kubebuilder:validation:MinLength=1
-	ClaimName string `json:"claimName"`
-	// MountPath is the absolute path inside the devbox (defaults to /mnt/<claimName>).
+	Name string `json:"name"`
+	// MountPath is the absolute path inside the devbox (defaults to asset default or /mnt/<name>).
 	// +optional
 	MountPath string `json:"mountPath,omitempty"`
-	// SubPath mounts a sub directory of the PVC.
+	// SubPath mounts a relative sub directory inside the volume.
 	// +optional
 	SubPath string `json:"subPath,omitempty"`
-	// ReadOnly mounts the PVC read-only.
+	// ReadOnly mounts the volume read-only (PublicData is always read-only).
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
-}
-
-// DevBoxSSH configures the built-in SSH server inside the devbox.
-type DevBoxSSH struct {
-	// Enabled turns SSH access on (defaults to true).
-	// +optional
-	Enabled *bool `json:"enabled,omitempty"`
-	// Port is the SSH listening port (defaults to 22).
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:validation:Maximum=65535
-	// +optional
-	Port int32 `json:"port,omitempty"`
-	// AuthorizedKeysSecretRef names a Secret in the same namespace containing an
-	// "authorized_keys" entry. Updates hot-reload without restarting the pod.
-	// +optional
-	AuthorizedKeysSecretRef string `json:"authorizedKeysSecretRef,omitempty"`
-	// AuthorizedKeys are additional inline OpenSSH public keys permitted to log in.
-	// +optional
-	AuthorizedKeys []string `json:"authorizedKeys,omitempty"`
-	// Shell overrides the default login shell for SSH sessions (e.g. /bin/bash).
-	// +optional
-	Shell string `json:"shell,omitempty"`
-}
-
-// DevBoxScheduling holds Kubernetes-native scheduling and pull settings.
-type DevBoxScheduling struct {
-	// NodeSelector constrains which nodes the pod may schedule on.
-	// +optional
-	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
-	// Tolerations allow scheduling onto tainted nodes.
-	// +optional
-	Tolerations []DevBoxToleration `json:"tolerations,omitempty"`
-	// PriorityClassName sets pod PriorityClassName.
-	// +optional
-	PriorityClassName string `json:"priorityClassName,omitempty"`
-	// RuntimeClassName selects the container runtime class (e.g. nvidia, kata).
-	// +optional
-	RuntimeClassName string `json:"runtimeClassName,omitempty"`
-	// QueueName sets the standard Kueue queue label (kueue.x-k8s.io/queue-name).
-	// +optional
-	QueueName string `json:"queueName,omitempty"`
-	// ImagePullSecrets lists Secret names used to pull the container image.
-	// +optional
-	ImagePullSecrets []string `json:"imagePullSecrets,omitempty"`
-}
-
-// DevBoxToleration mirrors corev1.Toleration without pulling k8s.io/api into apis/.
-type DevBoxToleration struct {
-	// +optional
-	Key string `json:"key,omitempty"`
-	// +kubebuilder:validation:Enum=Equal;Exists
-	// +optional
-	Operator string `json:"operator,omitempty"`
-	// +optional
-	Value string `json:"value,omitempty"`
-	// +kubebuilder:validation:Enum=NoSchedule;PreferNoSchedule;NoExecute
-	// +optional
-	Effect string `json:"effect,omitempty"`
 }
 
 // DevBoxStatus is the observed devbox lifecycle.
@@ -198,6 +119,15 @@ type DevBoxStatus struct {
 	// Phase is Pending | Starting | Running | Paused | Failed.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// ResourcePool is the effective resource pool resolved by the controller.
+	// +optional
+	ResourcePool string `json:"resourcePool,omitempty"`
+	// InstanceType is the effective compute flavor resolved by the controller.
+	// +optional
+	InstanceType string `json:"instanceType,omitempty"`
+	// Queue is the effective Kueue LocalQueue bound to this DevBox.
+	// +optional
+	Queue string `json:"queue,omitempty"`
 	// PodName is the running pod.
 	// +optional
 	PodName string `json:"podName,omitempty"`
@@ -216,7 +146,7 @@ type DevBoxStatus struct {
 	// ActiveImageDigest is the observed immutable image digest of the running container.
 	// +optional
 	ActiveImageDigest string `json:"activeImageDigest,omitempty"`
-	// SSHHost / SSHPort are the gateway/service coordinates for `kpctl devbox ssh`.
+	// SSHHost / SSHPort are the service coordinates for `kpctl devbox ssh`.
 	// +optional
 	SSHHost string `json:"sshHost,omitempty"`
 	// +optional
@@ -240,7 +170,9 @@ type DevBoxStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=db,categories=kubeport
-// +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.image`
+// +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.status.resourcePool`
+// +kubebuilder:printcolumn:name="Flavor",type=string,JSONPath=`.status.instanceType`
+// +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.status.activeImage`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="SSH",type=string,JSONPath=`.status.sshHost`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

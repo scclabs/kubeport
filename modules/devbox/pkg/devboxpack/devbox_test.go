@@ -26,7 +26,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
 )
 
@@ -38,12 +41,20 @@ func baseDevBox() *devboxv1alpha1.DevBox {
 			UID:       "uid-1",
 		},
 		Spec: devboxv1alpha1.DevBoxSpec{
-			Image: "pytorch/pytorch:2.4.0@sha256:0123456789abcdef",
-			Resources: devboxv1alpha1.DevBoxResources{
-				CPU:    "4",
-				Memory: "16Gi",
-			},
+			Workspace: "acme",
+			Image:     "pytorch/pytorch:2.4.0@sha256:0123456789abcdef",
 		},
+	}
+}
+
+func baseInput() *BuildInput {
+	return &BuildInput{
+		Workspace:    "acme",
+		Image:        "pytorch/pytorch:2.4.0@sha256:0123456789abcdef",
+		PoolName:     "cpu-aux",
+		Pool:         &workspacev1alpha1.ResourcePoolSpec{BillingMode: wellknown.BillingFree},
+		InstanceType: "cpu-4c8g",
+		Flavor:       &workspacev1alpha1.InstanceTypeSpec{CPU: 4, Memory: "16Gi"},
 	}
 }
 
@@ -57,7 +68,7 @@ func mountPaths(pod *corev1.Pod) map[string]corev1.VolumeMount {
 
 func TestPodOverlayAndDefaultMounts(t *testing.T) {
 	db := baseDevBox()
-	pod, err := Pod(db, false)
+	pod, err := Pod(db, baseInput())
 	if err != nil {
 		t.Fatalf("Pod: %v", err)
 	}
@@ -93,7 +104,6 @@ func TestPodOverlayAndDefaultMounts(t *testing.T) {
 			t.Fatalf("%s must stay inside OverlayFS upper/, not mounted separately", forbidden)
 		}
 	}
-	// Default SSH port is 22 and NVRM is hidden when GPU=0.
 	if len(main.Ports) != 1 || main.Ports[0].ContainerPort != 22 {
 		t.Fatalf("main ports = %+v, want [22]", main.Ports)
 	}
@@ -106,16 +116,66 @@ func TestPodOverlayAndDefaultMounts(t *testing.T) {
 	if !foundVoidGPU {
 		t.Fatal("expected NVIDIA_VISIBLE_DEVICES=void when GPU == 0")
 	}
+	if len(pod.Spec.ImagePullSecrets) != 1 || pod.Spec.ImagePullSecrets[0].Name != wellknown.ImagePullSecretName {
+		t.Fatalf("expected workspace imagePullSecret, got %+v", pod.Spec.ImagePullSecrets)
+	}
+}
+
+func TestPodGPUAndRDMAAndQueueQoS(t *testing.T) {
+	db := baseDevBox()
+	db.Spec.Queue = wellknown.QueueOnDemand
+	in := &BuildInput{
+		Workspace:      "acme",
+		Image:          "pytorch:2.5",
+		InstanceType:   "h800-1x",
+		EffectiveQueue: wellknown.QueueOnDemand,
+		Flavor: &workspacev1alpha1.InstanceTypeSpec{
+			CPU:     8,
+			Memory:  "64Gi",
+			GPU:     kubeutil.PtrTo(int32(1)),
+			GPUType: "NVIDIA H800",
+			RDMA:    true,
+		},
+	}
+	pod, err := Pod(db, in)
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+	main := pod.Spec.Containers[0]
+	for _, e := range main.Env {
+		if e.Name == "NVIDIA_VISIBLE_DEVICES" {
+			t.Fatalf("GPU pod should not force NVIDIA_VISIBLE_DEVICES=void, got %q", e.Value)
+		}
+	}
+	if q := main.Resources.Limits[corev1.ResourceName(kubeutil.ResourceNVIDIA)]; q.Value() != 1 {
+		t.Fatalf("expected 1 GPU limit, got %v", q)
+	}
+	if q := main.Resources.Limits[corev1.ResourceName(kubeutil.ResourceRDMA)]; q.Value() != 1 {
+		t.Fatalf("expected 1 RDMA limit, got %v", q)
+	}
+	if pod.Spec.NodeSelector[wellknown.LabelGPUModel] != "h800" || pod.Spec.NodeSelector[wellknown.LabelNetworkRDMA] != "true" {
+		t.Fatalf("unexpected logical queue nodeSelector: %+v", pod.Spec.NodeSelector)
+	}
+	if pod.Labels[wellknown.LabelKueueQueueName] != wellknown.QueueOnDemand ||
+		pod.Labels[wellknown.LabelQueueClass] != wellknown.QueueClassOnDemand ||
+		pod.Labels[wellknown.LabelBillingMode] != wellknown.BillingElastic {
+		t.Fatalf("unexpected queue labels: %+v", pod.Labels)
+	}
+	if pod.Spec.PriorityClassName != wellknown.PriorityDevBox {
+		t.Fatalf("PriorityClassName = %q, want %q", pod.Spec.PriorityClassName, wellknown.PriorityDevBox)
+	}
 }
 
 func TestWorkspaceMountOverrideAndDisable(t *testing.T) {
 	db := baseDevBox()
-	db.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{{
+	in := baseInput()
+	in.Volumes = []ResolvedVolume{{
+		Name:      "vol-0",
 		ClaimName: "team-code",
 		MountPath: "/workspace",
 		SubPath:   "alice/project",
 	}}
-	pod, err := Pod(db, false)
+	pod, err := Pod(db, in)
 	if err != nil {
 		t.Fatalf("Pod with /workspace PVC override: %v", err)
 	}
@@ -128,8 +188,8 @@ func TestWorkspaceMountOverrideAndDisable(t *testing.T) {
 	}
 
 	db2 := baseDevBox()
-	db2.Spec.RootDisk.PersistWorkspace = kubeutil.PtrTo(false)
-	pod2, err := Pod(db2, false)
+	db2.Spec.PersistWorkspace = kubeutil.PtrTo(false)
+	pod2, err := Pod(db2, baseInput())
 	if err != nil {
 		t.Fatalf("Pod with PersistWorkspace=false: %v", err)
 	}
@@ -141,11 +201,15 @@ func TestWorkspaceMountOverrideAndDisable(t *testing.T) {
 func TestPodHashIgnoresTransientRebaseAndStatusDigest(t *testing.T) {
 	db := baseDevBox()
 	db.Spec.Image = "ubuntu:24.04"
-	podNormal, err := Pod(db, false)
+	in := baseInput()
+	in.Image = "ubuntu:24.04"
+	podNormal, err := Pod(db, in)
 	if err != nil {
 		t.Fatalf("Pod(false): %v", err)
 	}
-	podRebase, err := Pod(db, true)
+	inRebase := *in
+	inRebase.Rebase = true
+	podRebase, err := Pod(db, &inRebase)
 	if err != nil {
 		t.Fatalf("Pod(true): %v", err)
 	}
@@ -153,9 +217,8 @@ func TestPodHashIgnoresTransientRebaseAndStatusDigest(t *testing.T) {
 		t.Fatal("PodSpecHash must ignore transient --rebase flag")
 	}
 
-	// Observed status digest updates must not shift pod spec hash either.
 	db.Status.ActiveImageDigest = "sha256:observed"
-	podWithStatus, err := Pod(db, false)
+	podWithStatus, err := Pod(db, in)
 	if err != nil {
 		t.Fatalf("Pod with status digest: %v", err)
 	}
@@ -164,37 +227,117 @@ func TestPodHashIgnoresTransientRebaseAndStatusDigest(t *testing.T) {
 	}
 	for _, a := range podWithStatus.Spec.Containers[0].Args {
 		if strings.HasPrefix(a, "--image-digest=") {
-			t.Fatalf("tag-only spec.image should not inject --image-digest, got %q", a)
+			t.Fatalf("tag-only image should not inject --image-digest, got %q", a)
 		}
 	}
 }
 
-func TestValidateVolumesRejectsInvalidSpecs(t *testing.T) {
-	bad := []devboxv1alpha1.DevBoxVolume{
-		{ClaimName: ""},
-		{ClaimName: "pvc-1", SubPath: "../escape"},
-		{ClaimName: "pvc-1", SubPath: "/abs"},
-		{ClaimName: "pvc-1", MountPath: "relative"},
-		{ClaimName: "pvc-1", MountPath: "/"},
-		{ClaimName: "pvc-1", MountPath: "/mnt/.kp-rootdisk/foo"},
-		{ClaimName: "pvc-1", MountPath: "/tmp"},
+func TestResolveVolumeMountAndSecurityGuards(t *testing.T) {
+	bad := []struct {
+		vol  devboxv1alpha1.DevBoxVolume
+		kind string
+	}{
+		{devboxv1alpha1.DevBoxVolume{Name: ""}, "pvc"},
+		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", SubPath: "../escape"}, "pvc"},
+		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", SubPath: "/abs"}, "pvc"},
+		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", MountPath: "relative"}, "pvc"},
+		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", MountPath: "/"}, "pvc"},
+		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", MountPath: "/mnt/.kp-rootdisk/foo"}, "pvc"},
+		{devboxv1alpha1.DevBoxVolume{Name: "pvc-1", MountPath: "/tmp"}, "pvc"},
+		{devboxv1alpha1.DevBoxVolume{Name: "kp-sharedvolume-team-fs"}, "pvc"},
+		{devboxv1alpha1.DevBoxVolume{Name: "kp-publicdata-imagenet"}, "pvc"},
 	}
-	for i, v := range bad {
-		db := baseDevBox()
-		db.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{v}
-		if _, err := ValidateVolumes(db); err == nil {
-			t.Errorf("case %d (%+v): expected validation error", i, v)
+	for i, tc := range bad {
+		if _, err := ResolveVolumeMount(0, tc.vol, tc.kind, "acme", nil, nil); err == nil {
+			t.Errorf("case %d (%+v): expected validation error", i, tc.vol)
 		}
 	}
 
-	// Duplicate resolved mountPath.
-	dbDup := baseDevBox()
-	dbDup.Spec.Volumes = []devboxv1alpha1.DevBoxVolume{
-		{ClaimName: "a", MountPath: "/data"},
-		{ClaimName: "b", MountPath: "/data/"},
+	sv := &storagev1alpha1.SharedVolume{
+		Spec: storagev1alpha1.SharedVolumeSpec{
+			MountPath:       "/mnt/shared",
+			SubPathTemplate: "tenants/{workspace}",
+			ReadOnly:        true,
+		},
 	}
-	if _, err := ValidateVolumes(dbDup); err == nil {
+	rvSV, err := ResolveVolumeMount(0, devboxv1alpha1.DevBoxVolume{Kind: "sharedVolume", Name: "team-fs"}, "sharedVolume", "acme", sv, nil)
+	if err != nil {
+		t.Fatalf("ResolveVolumeMount sharedVolume: %v", err)
+	}
+	if rvSV.ClaimName != "kp-sharedvolume-team-fs" || rvSV.MountPath != "/mnt/shared" || rvSV.SubPath != "tenants/acme" || !rvSV.ReadOnly {
+		t.Fatalf("unexpected sharedVolume mount: %+v", rvSV)
+	}
+
+	pd := &storagev1alpha1.PublicData{Spec: storagev1alpha1.PublicDataSpec{MountPath: "/mnt/public/imagenet"}}
+	rvPD, err := ResolveVolumeMount(1, devboxv1alpha1.DevBoxVolume{Kind: "publicData", Name: "imagenet"}, "publicData", "acme", nil, pd)
+	if err != nil {
+		t.Fatalf("ResolveVolumeMount publicData: %v", err)
+	}
+	if rvPD.ClaimName != "kp-publicdata-imagenet" || rvPD.MountPath != "/mnt/public/imagenet" || !rvPD.ReadOnly {
+		t.Fatalf("unexpected publicData mount: %+v", rvPD)
+	}
+
+	rvCD, err := ResolveVolumeMount(2, devboxv1alpha1.DevBoxVolume{Kind: "cloudDisk", Name: "scratch", MountPath: "/scratch"}, "cloudDisk", "acme", nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveVolumeMount cloudDisk: %v", err)
+	}
+	if rvCD.ClaimName != "kp-clouddisk-scratch" || rvCD.MountPath != "/scratch" || rvCD.ReadOnly {
+		t.Fatalf("unexpected cloudDisk mount: %+v", rvCD)
+	}
+
+	if err := ValidateResolvedVolumes([]ResolvedVolume{
+		{ClaimName: "a", MountPath: "/data"},
+		{ClaimName: "b", MountPath: "/data"},
+	}); err == nil {
 		t.Fatal("expected duplicate mountPath error")
+	}
+}
+
+func TestSelectDefaultImageInstanceTypeAndPool(t *testing.T) {
+	imgs := []imagev1alpha1.ClusterImage{
+		{ObjectMeta: metav1.ObjectMeta{Name: "a-generic"}, Spec: imagev1alpha1.ClusterImageSpec{Image: "ubuntu:24.04"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "z-pytorch"}, Spec: imagev1alpha1.ClusterImageSpec{Image: "pytorch:2.5", Scopes: []string{"devbox"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "b-infer"}, Spec: imagev1alpha1.ClusterImageSpec{Image: "vllm:latest", Scopes: []string{"infer"}}},
+	}
+	pickedImg, ok := SelectDefaultImage(imgs)
+	if !ok || pickedImg != "pytorch:2.5" {
+		t.Fatalf("SelectDefaultImage = (%q, %v), want (pytorch:2.5, true)", pickedImg, ok)
+	}
+
+	flavors := []workspacev1alpha1.InstanceType{
+		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-a100"}, Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "64Gi", GPU: kubeutil.PtrTo(int32(1))}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "cpu-8c16g"}, Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 8, Memory: "16Gi"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "cpu-2c4g"}, Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "4Gi"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "cpu-2c8g"}, Spec: workspacev1alpha1.InstanceTypeSpec{CPU: 2, Memory: "8Gi"}},
+	}
+	pickedIT, ok := SelectDefaultInstanceType(flavors, nil)
+	if !ok || pickedIT.Name != "cpu-2c4g" {
+		t.Fatalf("SelectDefaultInstanceType = (%+v, %v), want cpu-2c4g", pickedIT, ok)
+	}
+
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
+		Spec:       workspacev1alpha1.WorkspaceSpec{ResourcePools: []string{"cpu-aux", "gpu-ded", "gpu-shared"}},
+	}
+	pools := []workspacev1alpha1.ResourcePool{
+		{ObjectMeta: metav1.ObjectMeta{Name: "cpu-aux"}, Spec: workspacev1alpha1.ResourcePoolSpec{Mode: workspacev1alpha1.ResourcePoolModeSharedDevBox, InstanceTypes: []string{"cpu-2c4g", "cpu-8c16g"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-ded"}, Spec: workspacev1alpha1.ResourcePoolSpec{Mode: workspacev1alpha1.ResourcePoolModeDedicated, InstanceTypes: []string{"gpu-a100"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-shared"}, Spec: workspacev1alpha1.ResourcePoolSpec{Mode: workspacev1alpha1.ResourcePoolModeSharedDevBox, InstanceTypes: []string{"gpu-a100"}}},
+	}
+	// Auto-picks SharedDevBox pool for gpu-a100 when no preference.
+	p1, err := SelectCompatiblePool(ws, pools, "gpu-a100", "")
+	if err != nil || p1 == nil || p1.Name != "gpu-shared" {
+		t.Fatalf("SelectCompatiblePool = (%+v, %v), want gpu-shared", p1, err)
+	}
+	// Sticky preferred pool stays when compatible.
+	p2, err := SelectCompatiblePool(ws, pools, "gpu-a100", "gpu-ded")
+	if err != nil || p2 == nil || p2.Name != "gpu-ded" {
+		t.Fatalf("SelectCompatiblePool sticky = (%+v, %v), want gpu-ded", p2, err)
+	}
+	// Cross-pool switch when preferredPool does not support new flavor.
+	p3, err := SelectCompatiblePool(ws, pools, "cpu-2c4g", "gpu-ded")
+	if err != nil || p3 == nil || p3.Name != "cpu-aux" {
+		t.Fatalf("SelectCompatiblePool cross-pool = (%+v, %v), want cpu-aux", p3, err)
 	}
 }
 
@@ -221,25 +364,25 @@ func TestAuthorizedKeysDataMergesDedupesAndValidates(t *testing.T) {
 	}
 }
 
-func TestPodLabelsPropagatePlatformAndQueueLabels(t *testing.T) {
+func TestPodLabelsAndServicePorts(t *testing.T) {
 	db := baseDevBox()
-	db.Labels = map[string]string{wellknown.LabelWorkspace: "acme"}
-	db.Spec.PodLabels = map[string]string{"custom": "v1"}
-	db.Spec.Scheduling.QueueName = "default-q"
 	db.Spec.ExtraPorts = []int32{8888, 22, 8888}
+	in := baseInput()
+	in.EffectiveQueue = "dev-q"
 
-	pod, err := Pod(db, false)
+	pod, err := Pod(db, in)
 	if err != nil {
 		t.Fatalf("Pod: %v", err)
 	}
 	if pod.Labels[wellknown.LabelWorkspace] != "acme" ||
-		pod.Labels[wellknown.LabelKueueQueueName] != "default-q" ||
+		pod.Labels[wellknown.LabelResourcePool] != "cpu-aux" ||
+		pod.Labels[wellknown.LabelInstanceType] != "cpu-4c8g" ||
+		pod.Labels[wellknown.LabelKueueQueueName] != "dev-q" ||
 		pod.Labels[wellknown.LabelWorkloadKind] != wellknown.WorkloadDevBox ||
-		pod.Labels[labelDevBoxClaim] != "box-1" ||
-		pod.Labels["custom"] != "v1" {
+		pod.Labels[labelDevBoxClaim] != "box-1" {
 		t.Fatalf("unexpected pod labels: %+v", pod.Labels)
 	}
-	svc := Service(db)
+	svc := Service(db, in)
 	if len(svc.Spec.Ports) != 2 || svc.Spec.Ports[0].Port != 22 || svc.Spec.Ports[1].Port != 8888 {
 		t.Fatalf("unexpected service ports: %+v", svc.Spec.Ports)
 	}

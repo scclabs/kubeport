@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package devboxpack turns standalone DevBox CRs into Kubernetes Pods, Services,
-// SSH host-key Secrets, and OverlayFS persistent system disk PVCs.
+// Package devboxpack turns DevBox CRs and resolved platform objects into
+// Kubernetes Pods, Services, SSH host-key Secrets, and OverlayFS persistent
+// system disk PVCs.
 package devboxpack
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,7 +38,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	devboxv1alpha1 "github.com/scclabs/kubeport/apis/devbox/v1alpha1"
+	imagev1alpha1 "github.com/scclabs/kubeport/apis/image/v1alpha1"
+	storagev1alpha1 "github.com/scclabs/kubeport/apis/storage/v1alpha1"
 	"github.com/scclabs/kubeport/apis/wellknown"
+	workspacev1alpha1 "github.com/scclabs/kubeport/apis/workspace/v1alpha1"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/initroot"
 	"github.com/scclabs/kubeport/modules/devbox/pkg/sshhost"
 	"github.com/scclabs/kubeport/pkg/kubeutil"
@@ -52,12 +57,10 @@ const (
 	DefaultSSHPort int32 = 22
 	// DefaultIdleShutdownMinutes is the default idle timeout.
 	DefaultIdleShutdownMinutes int32 = 30
-	// DefaultCPU is used when spec.resources.cpu is omitted.
+	// DefaultCPU is used when no InstanceType is available.
 	DefaultCPU = "2"
-	// DefaultMemory is used when spec.resources.memory is omitted.
+	// DefaultMemory is used when no InstanceType is available.
 	DefaultMemory = "4Gi"
-	// DefaultGPUResourceName is used when spec.resources.gpuResourceName is omitted.
-	DefaultGPUResourceName = "nvidia.com/gpu"
 	// DefaultShmRatio is the default /dev/shm fraction of container memory.
 	DefaultShmRatio = "0.5"
 
@@ -117,6 +120,19 @@ func SetInitImage(ref string) {
 	}
 }
 
+// BuildInput bundles the platform objects and defaults resolved by DevBoxReconciler.
+type BuildInput struct {
+	Workspace      string
+	Image          string
+	PoolName       string
+	Pool           *workspacev1alpha1.ResourcePoolSpec
+	InstanceType   string
+	Flavor         *workspacev1alpha1.InstanceTypeSpec
+	EffectiveQueue string
+	Volumes        []ResolvedVolume
+	Rebase         bool
+}
+
 // ResolvedVolume is one validated user PVC mount for a DevBox Pod.
 type ResolvedVolume struct {
 	Name      string
@@ -124,6 +140,20 @@ type ResolvedVolume struct {
 	MountPath string
 	SubPath   string
 	ReadOnly  bool
+}
+
+// WorkspaceName returns the effective workspace name for db.
+func WorkspaceName(db *devboxv1alpha1.DevBox) string {
+	if db == nil {
+		return ""
+	}
+	if ws := strings.TrimSpace(db.Spec.Workspace); ws != "" {
+		return ws
+	}
+	if ws := strings.TrimSpace(db.Labels[wellknown.LabelWorkspace]); ws != "" {
+		return ws
+	}
+	return strings.TrimSpace(db.Namespace)
 }
 
 // SystemDiskClaimName returns the deterministic PVC name for db's persistent root disk.
@@ -143,14 +173,11 @@ func IsSuspended(db *devboxv1alpha1.DevBox) bool {
 
 // SSHEnabled reports whether built-in SSH access should be enabled (true by default).
 func SSHEnabled(db *devboxv1alpha1.DevBox) bool {
-	return db.Spec.SSH == nil || db.Spec.SSH.Enabled == nil || *db.Spec.SSH.Enabled
+	return db.Spec.SSHEnabled == nil || *db.Spec.SSHEnabled
 }
 
-// SSHPort returns the configured SSH listening port, defaulting to DefaultSSHPort (22).
-func SSHPort(db *devboxv1alpha1.DevBox) int32 {
-	if db.Spec.SSH != nil && db.Spec.SSH.Port > 0 {
-		return db.Spec.SSH.Port
-	}
+// SSHPort returns the configured built-in SSH listening port (always DefaultSSHPort).
+func SSHPort(_ *devboxv1alpha1.DevBox) int32 {
 	return DefaultSSHPort
 }
 
@@ -164,6 +191,153 @@ func ParseImageDigest(image string) string {
 	return strings.TrimSpace(image[idx+1:])
 }
 
+// SelectDefaultImage picks the default ClusterImage usable for devbox workloads.
+// Images that explicitly list "devbox" in spec.scopes rank ahead of wildcard images.
+func SelectDefaultImage(images []imagev1alpha1.ClusterImage) (string, bool) {
+	type candidate struct {
+		name     string
+		image    string
+		explicit bool
+	}
+	var cands []candidate
+	for i := range images {
+		ci := &images[i]
+		img := strings.TrimSpace(ci.Spec.Image)
+		if img == "" {
+			continue
+		}
+		explicit := false
+		allowed := len(ci.Spec.Scopes) == 0
+		for _, s := range ci.Spec.Scopes {
+			if strings.EqualFold(strings.TrimSpace(s), wellknown.WorkloadDevBox) {
+				allowed = true
+				explicit = true
+				break
+			}
+		}
+		if allowed {
+			cands = append(cands, candidate{name: ci.Name, image: img, explicit: explicit})
+		}
+	}
+	if len(cands) == 0 {
+		return "", false
+	}
+	slices.SortFunc(cands, func(a, b candidate) int {
+		if a.explicit != b.explicit {
+			if a.explicit {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.name, b.name)
+	})
+	return cands[0].image, true
+}
+
+// SelectDefaultInstanceType chooses the smallest compatible CPU InstanceType (falling
+// back to the smallest GPU flavor only when no CPU flavor exists).
+func SelectDefaultInstanceType(flavors []workspacev1alpha1.InstanceType, pool *workspacev1alpha1.ResourcePoolSpec) (*workspacev1alpha1.InstanceType, bool) {
+	var cands []workspacev1alpha1.InstanceType
+	for i := range flavors {
+		f := &flavors[i]
+		if pool != nil && len(pool.InstanceTypes) > 0 && !slices.Contains(pool.InstanceTypes, f.Name) {
+			continue
+		}
+		cands = append(cands, *f)
+	}
+	if len(cands) == 0 {
+		return nil, false
+	}
+	slices.SortFunc(cands, func(a, b workspacev1alpha1.InstanceType) int {
+		gpuA, gpuB := kubeutil.GPUs(&a.Spec), kubeutil.GPUs(&b.Spec)
+		if (gpuA == 0) != (gpuB == 0) {
+			if gpuA == 0 {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(gpuA, gpuB); c != 0 {
+			return c
+		}
+		if a.Spec.IsResourceSpec != b.Spec.IsResourceSpec {
+			if !a.Spec.IsResourceSpec {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(a.Spec.CPU, b.Spec.CPU); c != 0 {
+			return c
+		}
+		memA := kubeutil.MustQuantity(a.Spec.Memory)
+		memB := kubeutil.MustQuantity(b.Spec.Memory)
+		if c := memA.Cmp(memB); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	picked := cands[0]
+	return &picked, true
+}
+
+// SelectCompatiblePool chooses an accessible, online ResourcePool matching ws and flavorName.
+// When preferredPool is non-empty and still compatible, it is preserved so same-family resizes
+// stay on the current pool. Returns (nil, nil) only when the cluster has zero ResourcePools.
+func SelectCompatiblePool(ws *workspacev1alpha1.Workspace, pools []workspacev1alpha1.ResourcePool, flavorName, preferredPool string) (*workspacev1alpha1.ResourcePool, error) {
+	if len(pools) == 0 {
+		return nil, nil
+	}
+	var cands []workspacev1alpha1.ResourcePool
+	for i := range pools {
+		p := &pools[i]
+		if err := kubeutil.ValidatePoolAccess(ws, p, wellknown.WorkloadDevBox); err != nil {
+			continue
+		}
+		if !kubeutil.IsPoolAcceptingNewWorkloads(p) {
+			continue
+		}
+		if flavorName != "" && len(p.Spec.InstanceTypes) > 0 && !slices.Contains(p.Spec.InstanceTypes, flavorName) {
+			continue
+		}
+		cands = append(cands, *p)
+	}
+	if len(cands) == 0 {
+		wsName := ""
+		if ws != nil {
+			wsName = ws.Name
+		}
+		return nil, fmt.Errorf("no accessible resourcePool matches workspace %q and instanceType %q", wsName, flavorName)
+	}
+	if preferredPool != "" {
+		for i := range cands {
+			if cands[i].Name == preferredPool {
+				picked := cands[i]
+				return &picked, nil
+			}
+		}
+	}
+	slices.SortFunc(cands, func(a, b workspacev1alpha1.ResourcePool) int {
+		sharedA := a.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox
+		sharedB := b.Spec.Mode == workspacev1alpha1.ResourcePoolModeSharedDevBox
+		if sharedA != sharedB {
+			if sharedA {
+				return -1
+			}
+			return 1
+		}
+		spotA := a.Spec.BillingMode == wellknown.BillingSpot
+		spotB := b.Spec.BillingMode == wellknown.BillingSpot
+		if spotA != spotB {
+			if !spotA {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	picked := cands[0]
+	return &picked, nil
+}
+
 // SelectorLabels returns the canonical selector labels stamped on a DevBox's Pod and Service.
 func SelectorLabels(db *devboxv1alpha1.DevBox) map[string]string {
 	return map[string]string{
@@ -173,39 +347,108 @@ func SelectorLabels(db *devboxv1alpha1.DevBox) map[string]string {
 	}
 }
 
-// PodLabels merges user/platform PodLabels and propagated metadata labels with SelectorLabels.
-func PodLabels(db *devboxv1alpha1.DevBox) map[string]string {
-	out := make(map[string]string, len(db.Spec.PodLabels)+6)
-	maps.Copy(out, db.Spec.PodLabels)
-	for _, k := range []string{
-		wellknown.LabelWorkspace,
-		wellknown.LabelResourcePool,
-		wellknown.LabelInstanceType,
-		wellknown.LabelBillingMode,
-		wellknown.LabelQueue,
-		wellknown.LabelKueueQueueName,
-	} {
-		if v := strings.TrimSpace(db.Labels[k]); v != "" {
-			if _, exists := out[k]; !exists {
-				out[k] = v
-			}
-		}
+// PodLabels returns the canonical workload, queue, billing, and selector labels for a DevBox.
+func PodLabels(db *devboxv1alpha1.DevBox, in *BuildInput) map[string]string {
+	var inVal BuildInput
+	if in != nil {
+		inVal = *in
 	}
-	if q := strings.TrimSpace(db.Spec.Scheduling.QueueName); q != "" {
-		out[wellknown.LabelKueueQueueName] = q
+	wsName := strings.TrimSpace(inVal.Workspace)
+	if wsName == "" {
+		wsName = WorkspaceName(db)
+	}
+	poolName := strings.TrimSpace(inVal.PoolName)
+	if poolName == "" {
+		poolName = strings.TrimSpace(db.Spec.ResourcePool)
+	}
+	itName := strings.TrimSpace(inVal.InstanceType)
+	if itName == "" {
+		itName = strings.TrimSpace(db.Spec.InstanceType)
+	}
+	queueName := strings.TrimSpace(inVal.EffectiveQueue)
+	if queueName == "" {
+		queueName = strings.TrimSpace(db.Spec.Queue)
+	}
+
+	out := make(map[string]string, 10)
+	maps.Copy(out, wellknown.WorkloadLabels(wsName, poolName, itName, wellknown.WorkloadDevBox))
+	if inVal.Pool != nil && inVal.Pool.BillingMode != "" {
+		out[wellknown.LabelBillingMode] = inVal.Pool.BillingMode
+	}
+	if queueName != "" {
+		out[wellknown.LabelQueue] = queueName
+		out[wellknown.LabelKueueQueueName] = queueName
 	}
 	maps.Copy(out, SelectorLabels(db))
 	return out
 }
 
-// ValidateVolumes validates db.Spec.Volumes and resolves defaults and mount conflicts.
-func ValidateVolumes(db *devboxv1alpha1.DevBox) ([]ResolvedVolume, error) {
-	if db == nil {
-		return nil, fmt.Errorf("devbox is nil")
+// ResolveVolumeMount validates and converts one DevBoxVolume into a concrete PVC mount.
+func ResolveVolumeMount(
+	idx int,
+	v devboxv1alpha1.DevBoxVolume,
+	effectiveKind, workspace string,
+	sv *storagev1alpha1.SharedVolume,
+	pd *storagev1alpha1.PublicData,
+) (ResolvedVolume, error) {
+	if err := kubeutil.RequireName("DevBox", fmt.Sprintf("volumes[%d].name", idx), v.Name); err != nil {
+		return ResolvedVolume{}, err
 	}
-	seenPaths := make(map[string]struct{}, len(db.Spec.Volumes))
-	out := make([]ResolvedVolume, 0, len(db.Spec.Volumes))
-	reservedPrefixes := []string{
+	sub, err := cleanSubPath(v.SubPath)
+	if err != nil {
+		return ResolvedVolume{}, fmt.Errorf("volumes[%d].subPath: %w", idx, err)
+	}
+	kind := effectiveKind
+	if kind == "" {
+		kind = v.Kind
+	}
+
+	var claim, mp string
+	ro := v.ReadOnly
+	switch kind {
+	case "pvc":
+		if strings.HasPrefix(v.Name, "kp-sharedvolume-") || strings.HasPrefix(v.Name, "kp-publicdata-") {
+			return ResolvedVolume{}, fmt.Errorf(
+				"volumes[%d]: reserved platform PVC %q cannot be mounted with kind \"pvc\"; use kind \"sharedVolume\" or \"publicData\"",
+				idx, v.Name,
+			)
+		}
+		claim = v.Name
+		mp = strings.TrimSpace(v.MountPath)
+		if mp == "" {
+			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
+		}
+	case "cloudDisk":
+		claim = "kp-clouddisk-" + wellknown.SanitizeName(v.Name)
+		mp = strings.TrimSpace(v.MountPath)
+		if mp == "" {
+			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
+		}
+	case "sharedVolume":
+		claim = "kp-sharedvolume-" + wellknown.SanitizeName(v.Name)
+		mp, sub, ro = kubeutil.EffectiveSharedVolumeMount(sv, workspace, v.Name, strings.TrimSpace(v.MountPath), sub, v.ReadOnly)
+	case "publicData":
+		claim = "kp-publicdata-" + wellknown.SanitizeName(v.Name)
+		mp = strings.TrimSpace(v.MountPath)
+		if mp == "" && pd != nil {
+			mp = strings.TrimSpace(pd.Spec.MountPath)
+		}
+		if mp == "" {
+			mp = "/mnt/" + wellknown.SanitizeName(v.Name)
+		}
+		ro = true
+	default:
+		return ResolvedVolume{}, fmt.Errorf("volumes[%d].kind %q is unsupported (use sharedVolume, publicData, cloudDisk, or pvc)", idx, kind)
+	}
+
+	if !strings.HasPrefix(mp, "/") {
+		return ResolvedVolume{}, fmt.Errorf("volumes[%d].mountPath %q must be absolute", idx, mp)
+	}
+	cleanMP := path.Clean(mp)
+	if cleanMP == "/" {
+		return ResolvedVolume{}, fmt.Errorf("volumes[%d].mountPath cannot be %q", idx, "/")
+	}
+	for _, prefix := range []string{
 		SystemDiskMountPath,
 		InitMountPath,
 		SSHMountPath,
@@ -215,45 +458,31 @@ func ValidateVolumes(db *devboxv1alpha1.DevBox) ([]ResolvedVolume, error) {
 		"/dev",
 		"/tmp",
 		"/var/tmp",
+	} {
+		if cleanMP == prefix || strings.HasPrefix(cleanMP, prefix+"/") {
+			return ResolvedVolume{}, fmt.Errorf("volumes[%d].mountPath %q conflicts with reserved system path %q", idx, cleanMP, prefix)
+		}
 	}
 
-	for i, v := range db.Spec.Volumes {
-		if err := kubeutil.RequireName("DevBox", "volumes.claimName", v.ClaimName); err != nil {
-			return nil, err
+	return ResolvedVolume{
+		Name:      fmt.Sprintf("vol-%d", idx),
+		ClaimName: claim,
+		MountPath: cleanMP,
+		SubPath:   sub,
+		ReadOnly:  ro,
+	}, nil
+}
+
+// ValidateResolvedVolumes checks for duplicate mount paths across resolved volumes.
+func ValidateResolvedVolumes(vols []ResolvedVolume) error {
+	seen := make(map[string]struct{}, len(vols))
+	for i, v := range vols {
+		if _, dup := seen[v.MountPath]; dup {
+			return fmt.Errorf("volumes[%d].mountPath %q is mounted more than once", i, v.MountPath)
 		}
-		sub, err := cleanSubPath(v.SubPath)
-		if err != nil {
-			return nil, fmt.Errorf("volumes[%d].subPath: %w", i, err)
-		}
-		mp := strings.TrimSpace(v.MountPath)
-		if mp == "" {
-			mp = "/mnt/" + wellknown.SanitizeName(v.ClaimName)
-		}
-		if !strings.HasPrefix(mp, "/") {
-			return nil, fmt.Errorf("volumes[%d].mountPath %q must be absolute", i, mp)
-		}
-		cleanMP := path.Clean(mp)
-		if cleanMP == "/" {
-			return nil, fmt.Errorf("volumes[%d].mountPath cannot be %q", i, "/")
-		}
-		for _, prefix := range reservedPrefixes {
-			if cleanMP == prefix || strings.HasPrefix(cleanMP, prefix+"/") {
-				return nil, fmt.Errorf("volumes[%d].mountPath %q conflicts with reserved system path %q", i, cleanMP, prefix)
-			}
-		}
-		if _, dup := seenPaths[cleanMP]; dup {
-			return nil, fmt.Errorf("volumes[%d].mountPath %q is mounted more than once", i, cleanMP)
-		}
-		seenPaths[cleanMP] = struct{}{}
-		out = append(out, ResolvedVolume{
-			Name:      fmt.Sprintf("vol-%d", i),
-			ClaimName: v.ClaimName,
-			MountPath: cleanMP,
-			SubPath:   sub,
-			ReadOnly:  v.ReadOnly,
-		})
+		seen[v.MountPath] = struct{}{}
 	}
-	return out, nil
+	return nil
 }
 
 func cleanSubPath(raw string) (string, error) {
@@ -281,7 +510,7 @@ func cleanSubPath(raw string) (string, error) {
 // PersistWorkspace reports whether subPath "workspace" from the system disk should
 // be mounted at /workspace outside OverlayFS upper/.
 func PersistWorkspace(db *devboxv1alpha1.DevBox, vols []ResolvedVolume) bool {
-	if db.Spec.RootDisk.PersistWorkspace != nil && !*db.Spec.RootDisk.PersistWorkspace {
+	if db.Spec.PersistWorkspace != nil && !*db.Spec.PersistWorkspace {
 		return false
 	}
 	for _, v := range vols {
@@ -292,82 +521,33 @@ func PersistWorkspace(db *devboxv1alpha1.DevBox, vols []ResolvedVolume) bool {
 	return true
 }
 
-// ComputeResources translates DevBoxResources into container resource limits/requests
-// and sizing for /dev/shm and optional /tmp emptyDir limits.
-func ComputeResources(res *devboxv1alpha1.DevBoxResources) (limits corev1.ResourceList, shmSize, tmpLimit *resource.Quantity, err error) {
-	cpuStr := strings.TrimSpace(res.CPU)
-	if cpuStr == "" {
-		cpuStr = DefaultCPU
-	}
-	cpuQ, err := kubeutil.Quantity(cpuStr)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resources.cpu: %w", err)
-	}
-	if cpuQ.Sign() <= 0 {
-		return nil, nil, nil, fmt.Errorf("resources.cpu %q must be positive", cpuStr)
+// ComputeResources converts an optional InstanceTypeSpec and DevBox.spec.shmRatio
+// into container resource limits/requests, /dev/shm size, and whether GPU is attached.
+func ComputeResources(db *devboxv1alpha1.DevBox, flavor *workspacev1alpha1.InstanceTypeSpec) (limits corev1.ResourceList, shmSize *resource.Quantity, isGPU bool, err error) {
+	if flavor != nil {
+		limits = kubeutil.ResourceList(flavor)
+		if _, ok := limits[corev1.ResourceCPU]; !ok {
+			limits[corev1.ResourceCPU] = kubeutil.MustQuantity(DefaultCPU)
+		}
+		if _, ok := limits[corev1.ResourceMemory]; !ok {
+			limits[corev1.ResourceMemory] = kubeutil.MustQuantity(DefaultMemory)
+		}
+		isGPU = kubeutil.GPUs(flavor) > 0
+	} else {
+		limits = corev1.ResourceList{
+			corev1.ResourceCPU:    kubeutil.MustQuantity(DefaultCPU),
+			corev1.ResourceMemory: kubeutil.MustQuantity(DefaultMemory),
+		}
 	}
 
-	memStr := strings.TrimSpace(res.Memory)
-	if memStr == "" {
-		memStr = DefaultMemory
-	}
-	memQ, err := kubeutil.Quantity(memStr)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resources.memory: %w", err)
-	}
-	if memQ.Sign() <= 0 {
-		return nil, nil, nil, fmt.Errorf("resources.memory %q must be positive", memStr)
-	}
-
-	limits = corev1.ResourceList{
-		corev1.ResourceCPU:    cpuQ,
-		corev1.ResourceMemory: memQ,
-	}
-
-	if ephStr := strings.TrimSpace(res.EphemeralStorage); ephStr != "" {
-		ephQ, qErr := kubeutil.Quantity(ephStr)
-		if qErr != nil {
-			return nil, nil, nil, fmt.Errorf("resources.ephemeralStorage: %w", qErr)
-		}
-		if ephQ.Sign() <= 0 {
-			return nil, nil, nil, fmt.Errorf("resources.ephemeralStorage %q must be positive", ephStr)
-		}
-		limits[corev1.ResourceEphemeralStorage] = ephQ
-	}
-
-	if res.GPU < 0 {
-		return nil, nil, nil, fmt.Errorf("resources.gpu must be non-negative")
-	}
-	if res.GPU > 0 {
-		gpuRes := strings.TrimSpace(res.GPUResourceName)
-		if gpuRes == "" {
-			gpuRes = DefaultGPUResourceName
-		}
-		limits[corev1.ResourceName(gpuRes)] = *resource.NewQuantity(int64(res.GPU), resource.DecimalSI)
-	}
-
-	for k, v := range res.Extra {
-		name := strings.TrimSpace(k)
-		if name == "" {
-			return nil, nil, nil, fmt.Errorf("resources.extra key must not be empty")
-		}
-		q, qErr := kubeutil.Quantity(strings.TrimSpace(v))
-		if qErr != nil {
-			return nil, nil, nil, fmt.Errorf("resources.extra[%q]: %w", k, qErr)
-		}
-		if q.Sign() <= 0 {
-			return nil, nil, nil, fmt.Errorf("resources.extra[%q] = %q must be positive", k, v)
-		}
-		limits[corev1.ResourceName(name)] = q
-	}
-
-	ratioStr := strings.TrimSpace(res.ShmRatio)
+	memQ := limits[corev1.ResourceMemory]
+	ratioStr := strings.TrimSpace(db.Spec.ShmRatio)
 	if ratioStr == "" {
 		ratioStr = DefaultShmRatio
 	}
 	ratio, pErr := strconv.ParseFloat(ratioStr, 64)
 	if pErr != nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > 1 {
-		return nil, nil, nil, fmt.Errorf("resources.shmRatio %q must be between 0 and 1", ratioStr)
+		return nil, nil, false, fmt.Errorf("shmRatio %q must be between 0 and 1", ratioStr)
 	}
 	if ratioStr == DefaultShmRatio {
 		shmSize = kubeutil.ShmSizeForMemory(memQ)
@@ -378,23 +558,11 @@ func ComputeResources(res *devboxv1alpha1.DevBoxResources) (limits corev1.Resour
 		}
 		shmSize = resource.NewQuantity(bytes, resource.BinarySI)
 	}
-
-	if tmpStr := strings.TrimSpace(res.TmpSizeLimit); tmpStr != "" {
-		tmpQ, qErr := kubeutil.Quantity(tmpStr)
-		if qErr != nil {
-			return nil, nil, nil, fmt.Errorf("resources.tmpSizeLimit: %w", qErr)
-		}
-		if tmpQ.Sign() <= 0 {
-			return nil, nil, nil, fmt.Errorf("resources.tmpSizeLimit %q must be positive", tmpStr)
-		}
-		tmpLimit = &tmpQ
-	}
-
-	return limits, shmSize, tmpLimit, nil
+	return limits, shmSize, isGPU, nil
 }
 
 // AuthorizedKeysData merges, deduplicates, and validates OpenSSH public key lines
-// from an optional workspace/user Secret and inline spec.ssh.authorizedKeys.
+// from an optional workspace Secret and inline spec.sshPublicKeys.
 func AuthorizedKeysData(secretData []byte, inline []string) ([]byte, error) {
 	rawLines := make([]string, 0, len(inline)+4)
 	if len(secretData) > 0 {
@@ -425,21 +593,28 @@ func AuthorizedKeysData(secretData []byte, inline []string) ([]byte, error) {
 }
 
 // SystemDiskGiB returns the effective persistent root disk size in GiB.
-func SystemDiskGiB(db *devboxv1alpha1.DevBox) int32 {
-	if db.Spec.RootDisk.SizeGiB > 0 {
-		return db.Spec.RootDisk.SizeGiB
+func SystemDiskGiB(db *devboxv1alpha1.DevBox, flavor *workspacev1alpha1.InstanceTypeSpec) int32 {
+	if db.Spec.SystemDiskGiB > 0 {
+		return db.Spec.SystemDiskGiB
+	}
+	if flavor != nil && flavor.SystemDiskGiB > 0 {
+		return flavor.SystemDiskGiB
 	}
 	return DefaultSystemDiskGiB
 }
 
 // SystemDiskPVC returns the RWO PersistentVolumeClaim backing db's OverlayFS root disk.
-func SystemDiskPVC(db *devboxv1alpha1.DevBox) *corev1.PersistentVolumeClaim {
-	qty := *resource.NewQuantity(int64(SystemDiskGiB(db))<<30, resource.BinarySI)
+func SystemDiskPVC(db *devboxv1alpha1.DevBox, in *BuildInput) *corev1.PersistentVolumeClaim {
+	var flavor *workspacev1alpha1.InstanceTypeSpec
+	if in != nil {
+		flavor = in.Flavor
+	}
+	qty := *resource.NewQuantity(int64(SystemDiskGiB(db, flavor))<<30, resource.BinarySI)
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            SystemDiskClaimName(db),
 			Namespace:       db.Namespace,
-			Labels:          PodLabels(db),
+			Labels:          PodLabels(db, in),
 			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(db)},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -449,14 +624,14 @@ func SystemDiskPVC(db *devboxv1alpha1.DevBox) *corev1.PersistentVolumeClaim {
 			},
 		},
 	}
-	if sc := strings.TrimSpace(db.Spec.RootDisk.StorageClassName); sc != "" {
+	if sc := strings.TrimSpace(db.Spec.StorageClassName); sc != "" {
 		pvc.Spec.StorageClassName = kubeutil.PtrTo(sc)
 	}
 	return pvc
 }
 
 // Service returns the ClusterIP Service fronting db's SSH and extra ports.
-func Service(db *devboxv1alpha1.DevBox) *corev1.Service {
+func Service(db *devboxv1alpha1.DevBox, in *BuildInput) *corev1.Service {
 	var ports []corev1.ServicePort
 	seen := map[int32]struct{}{}
 	if SSHEnabled(db) {
@@ -475,7 +650,7 @@ func Service(db *devboxv1alpha1.DevBox) *corev1.Service {
 		ports = append(ports, kubeutil.ServicePort(fmt.Sprintf("port-%d", p), p))
 	}
 	svc := kubeutil.ServiceFor(db.Name, db.Namespace, SelectorLabels(db), ports, db)
-	svc.Labels = PodLabels(db)
+	svc.Labels = PodLabels(db, in)
 	return svc
 }
 
@@ -490,14 +665,14 @@ func StartCommand(db *devboxv1alpha1.DevBox) []string {
 	return slices.Clone(initroot.DefaultCommand)
 }
 
-func initArgs(db *devboxv1alpha1.DevBox, rebase bool) []string {
+func initArgs(db *devboxv1alpha1.DevBox, imageRef string, rebase bool) []string {
 	userCmd := StartCommand(db)
 	args := make([]string, 0, 10+len(userCmd))
 	args = append(args,
 		"--root="+SystemDiskMountPath,
-		"--image-ref="+db.Spec.Image,
+		"--image-ref="+imageRef,
 	)
-	if digest := ParseImageDigest(db.Spec.Image); digest != "" {
+	if digest := ParseImageDigest(imageRef); digest != "" {
 		args = append(args, "--image-digest="+digest)
 	}
 	if rebase {
@@ -509,9 +684,6 @@ func initArgs(db *devboxv1alpha1.DevBox, rebase bool) []string {
 			"--ssh-host-key="+SSHMountPath+"/"+SSHHostKeyDataKey,
 			"--ssh-authorized-keys="+SSHMountPath+"/"+SSHAuthorizedKeysDataKey,
 		)
-		if db.Spec.SSH != nil && strings.TrimSpace(db.Spec.SSH.Shell) != "" {
-			args = append(args, "--ssh-shell="+strings.TrimSpace(db.Spec.SSH.Shell))
-		}
 	}
 	args = append(args, "--")
 	args = append(args, userCmd...)
@@ -519,27 +691,43 @@ func initArgs(db *devboxv1alpha1.DevBox, rebase bool) []string {
 }
 
 // Pod builds the DevBox Pod running kp-devbox-init as PID 1 over an OverlayFS root disk.
-func Pod(db *devboxv1alpha1.DevBox, rebase bool) (*corev1.Pod, error) {
-	if err := kubeutil.RequireName("DevBox", "image", db.Spec.Image); err != nil {
+func Pod(db *devboxv1alpha1.DevBox, in *BuildInput) (*corev1.Pod, error) {
+	var inVal BuildInput
+	if in != nil {
+		inVal = *in
+	}
+	image := strings.TrimSpace(inVal.Image)
+	if image == "" {
+		image = strings.TrimSpace(db.Spec.Image)
+	}
+	if err := kubeutil.RequireName("DevBox", "image", image); err != nil {
 		return nil, err
 	}
-	vols, err := ValidateVolumes(db)
-	if err != nil {
+	if err := ValidateResolvedVolumes(inVal.Volumes); err != nil {
 		return nil, err
 	}
-	limits, shmSize, tmpLimit, err := ComputeResources(&db.Spec.Resources)
+	limits, shmSize, isGPU, err := ComputeResources(db, inVal.Flavor)
 	if err != nil {
 		return nil, err
 	}
 
+	wsName := strings.TrimSpace(inVal.Workspace)
+	if wsName == "" {
+		wsName = WorkspaceName(db)
+	}
+	effQueue := strings.TrimSpace(inVal.EffectiveQueue)
+	if effQueue == "" {
+		effQueue = strings.TrimSpace(db.Spec.Queue)
+	}
+
 	envMap := make(map[string]string, len(db.Spec.Env)+4)
 	envMap["HOME"] = "/root"
-	if db.Spec.Resources.GPU == 0 {
+	if !isGPU {
 		envMap["NVIDIA_VISIBLE_DEVICES"] = "void"
 	}
 	maps.Copy(envMap, db.Spec.Env)
-	envMap["KP_DEVBOX_BASE_IMAGE"] = db.Spec.Image
-	if digest := ParseImageDigest(db.Spec.Image); digest != "" {
+	envMap["KP_DEVBOX_BASE_IMAGE"] = image
+	if digest := ParseImageDigest(image); digest != "" {
 		envMap["KP_DEVBOX_BASE_IMAGE_DIGEST"] = digest
 	} else {
 		delete(envMap, "KP_DEVBOX_BASE_IMAGE_DIGEST")
@@ -549,7 +737,7 @@ func Pod(db *devboxv1alpha1.DevBox, rebase bool) (*corev1.Pod, error) {
 		{Name: InitVolumeName, MountPath: InitMountPath},
 		{Name: SystemDiskVolumeName, MountPath: SystemDiskMountPath},
 	}
-	if PersistWorkspace(db, vols) {
+	if PersistWorkspace(db, inVal.Volumes) {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      SystemDiskVolumeName,
 			MountPath: WorkspaceMountPath,
@@ -576,13 +764,13 @@ func Pod(db *devboxv1alpha1.DevBox, rebase bool) (*corev1.Pod, error) {
 		{
 			Name: TmpVolumeName,
 			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: tmpLimit},
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		},
 		{
 			Name: VarTmpVolumeName,
 			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: tmpLimit},
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		},
 		{
@@ -613,7 +801,7 @@ func Pod(db *devboxv1alpha1.DevBox, rebase bool) (*corev1.Pod, error) {
 		})
 	}
 
-	for _, rv := range vols {
+	for _, rv := range inVal.Volumes {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      rv.Name,
 			MountPath: rv.MountPath,
@@ -658,33 +846,10 @@ func Pod(db *devboxv1alpha1.DevBox, rebase bool) (*corev1.Pod, error) {
 		ports = append(ports, kubeutil.HTTPPort(fmt.Sprintf("port-%d", p), p))
 	}
 
-	tolerations := make([]corev1.Toleration, 0, len(db.Spec.Scheduling.Tolerations))
-	for _, t := range db.Spec.Scheduling.Tolerations {
-		tolerations = append(tolerations, corev1.Toleration{
-			Key:      t.Key,
-			Operator: corev1.TolerationOperator(t.Operator),
-			Value:    t.Value,
-			Effect:   corev1.TaintEffect(t.Effect),
-		})
-	}
-
+	nodeSelector, tolerations := kubeutil.PlacementForQueue(inVal.Pool, inVal.Flavor, effQueue)
 	var pullSecrets []corev1.LocalObjectReference
-	seenPull := map[string]struct{}{}
-	for _, s := range db.Spec.Scheduling.ImagePullSecrets {
-		name := strings.TrimSpace(s)
-		if name == "" {
-			continue
-		}
-		if _, dup := seenPull[name]; dup {
-			continue
-		}
-		seenPull[name] = struct{}{}
-		pullSecrets = append(pullSecrets, corev1.LocalObjectReference{Name: name})
-	}
-
-	var runtimeClass *string
-	if rc := strings.TrimSpace(db.Spec.Scheduling.RuntimeClassName); rc != "" {
-		runtimeClass = kubeutil.PtrTo(rc)
+	if wsName != "" {
+		pullSecrets = kubeutil.ImagePullSecrets(wsName)
 	}
 
 	initContainer := corev1.Container{
@@ -705,10 +870,10 @@ func Pod(db *devboxv1alpha1.DevBox, rebase bool) (*corev1.Pod, error) {
 
 	mainContainer := corev1.Container{
 		Name:            "main",
-		Image:           db.Spec.Image,
+		Image:           image,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         []string{InitBinaryPath},
-		Args:            initArgs(db, rebase),
+		Args:            initArgs(db, image, inVal.Rebase),
 		Env:             kubeutil.EnvVars(envMap),
 		Resources: corev1.ResourceRequirements{
 			Limits:   limits,
@@ -735,7 +900,7 @@ func Pod(db *devboxv1alpha1.DevBox, rebase bool) (*corev1.Pod, error) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            db.Name,
 			Namespace:       db.Namespace,
-			Labels:          PodLabels(db),
+			Labels:          PodLabels(db, in),
 			OwnerReferences: []metav1.OwnerReference{kubeutil.OwnerRef(db)},
 		},
 		Spec: corev1.PodSpec{
@@ -743,20 +908,19 @@ func Pod(db *devboxv1alpha1.DevBox, rebase bool) (*corev1.Pod, error) {
 			AutomountServiceAccountToken:  kubeutil.PtrTo(false),
 			EnableServiceLinks:            kubeutil.PtrTo(false),
 			ShareProcessNamespace:         kubeutil.PtrTo(false),
-			TerminationGracePeriodSeconds: kubeutil.PtrTo(int64(35)),
+			TerminationGracePeriodSeconds: kubeutil.EffectiveTerminationGracePeriod(kubeutil.PtrTo(int64(35)), inVal.Pool),
 			SecurityContext: &corev1.PodSecurityContext{
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
 			},
-			InitContainers:    []corev1.Container{initContainer},
-			Containers:        []corev1.Container{mainContainer},
-			Volumes:           podVols,
-			NodeSelector:      kubeutil.CopyMap(db.Spec.Scheduling.NodeSelector),
-			Tolerations:       tolerations,
-			PriorityClassName: strings.TrimSpace(db.Spec.Scheduling.PriorityClassName),
-			RuntimeClassName:  runtimeClass,
-			ImagePullSecrets:  pullSecrets,
+			InitContainers:   []corev1.Container{initContainer},
+			Containers:       []corev1.Container{mainContainer},
+			Volumes:          podVols,
+			NodeSelector:     nodeSelector,
+			Tolerations:      tolerations,
+			ImagePullSecrets: pullSecrets,
 		},
 	}
+	kubeutil.EnforceQueueQoS(pod, inVal.Pool, effQueue, strings.TrimSpace(db.Spec.Priority), wellknown.PriorityDevBox, false)
 	return pod, nil
 }
 

@@ -73,7 +73,7 @@ func ResourceQuota(ws *workspacev1alpha1.Workspace, namespace string) *corev1.Re
 	hard := corev1.ResourceList{}
 	if ws.Spec.Suspend {
 		hard["pods"] = *resource.NewQuantity(0, resource.DecimalSI)
-	} else if n := ws.Spec.Quota.MaxConcurrentJobs; n > 0 {
+	} else if n := ws.Spec.Quota.MaxPods; n > 0 {
 		hard["pods"] = *resource.NewQuantity(int64(n), resource.DecimalSI)
 	}
 	if g := ws.Spec.Quota.MaxStorageGiB; g > 0 {

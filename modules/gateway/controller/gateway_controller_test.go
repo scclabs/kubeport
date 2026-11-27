@@ -22,6 +22,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -252,6 +253,40 @@ func TestDedicatedSSHGatewaySourceRangesAndQuota(t *testing.T) {
 	}
 	if gotBad.Status.Phase != phaseInvalid {
 		t.Fatalf("expected Dedicated-only workspace route to reject Shared SSHGateway, got %+v", gotBad.Status)
+	}
+
+	// MaxDedicatedGateways == -1 disables dedicated SSH gateways altogether.
+	wsDisabled := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ssh-disabled"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "SSH Disabled",
+			Quota:       workspacev1alpha1.WorkspaceQuota{MaxDedicatedGateways: -1},
+		},
+	}
+	gwDisabled := &gatewayv1alpha1.SSHGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "ssh-disabled-gw"},
+		Spec: gatewayv1alpha1.SSHGatewaySpec{
+			TenancyMode: gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:   "ssh-disabled",
+			Host:        "disabled.example.com",
+		},
+	}
+	cDisabled := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(wsDisabled, gwDisabled).
+		WithStatusSubresource(gwDisabled).
+		Build()
+	recDisabled := &SSHGatewayReconciler{Client: cDisabled}
+	if _, err := recDisabled.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gwDisabled)}); err != nil {
+		t.Fatalf("reconcile gwDisabled: %v", err)
+	}
+	var gotDisabled gatewayv1alpha1.SSHGateway
+	if err := cDisabled.Get(ctx, client.ObjectKeyFromObject(gwDisabled), &gotDisabled); err != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(gotDisabled.Status.Conditions, condValid)
+	if gotDisabled.Status.Phase != phaseInvalid || cond == nil || cond.Reason != "QuotaDisabled" {
+		t.Fatalf("expected QuotaDisabled Invalid when maxDedicatedGateways=-1, got phase=%s cond=%+v", gotDisabled.Status.Phase, cond)
 	}
 }
 

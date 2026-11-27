@@ -12,7 +12,7 @@
    - **状态归属清晰**：Kubernetes APIServer + `*.scclabs.dev/v1alpha1` CRD 是单集群内唯一事实源（SSOT）；`kp-apiserver` 通过 API Key / OIDC / `--accounts-file` 及可选 **Trusted JWKS Bearer JWT**（`--trusted-jwks-url` / `--trusted-jwt-issuer`）无状态验签并发起 K8s RBAC 模拟，仅保留内存离散容量缓存与 24h 幂等缓存；默认内嵌零构建单页 **Cluster & OpenAPI Inspector**（`/` & `/docs`）方便单集群开发与排障。
    - **大带宽数据面直连边缘（旁路 API 网关）**：SSH 终端流、在线推理流量与边缘数据通道由客户端直连集群边缘网关（L7 推理 / `ExtraPorts` 预览可通过 `HTTPGateway` + `GatewayRoute` `/v1/auth/verify` 或 15 分钟 Ed25519 STS JWT + `/.well-known/jwks.json` 鉴权）。
 3. **单一 `Workspace` 隔离原语与物理硬件拓扑保真**
-   - **合并原 Tenant/Workspace 为单一 `Workspace`**：`Workspace` 是唯一的租户/项目隔离边界，1:1 映射一个 Kubernetes Namespace、RBAC 成员权限、`spec.network` 网络策略、资源池/存储池白名单与物理配额上限（含 `spec.quota.maxDedicatedGateways`）；同组织跨空间闲置 GPU 借用通过可选字段 `spec.cohort`（映射至 Kueue `ClusterQueue.spec.cohort`）表达，上层商业组织/项目元数据通过 `spec.externalLabels` 透传；
+   - **合并原 Tenant/Workspace 为单一 `Workspace`**：`Workspace` 是唯一的租户/项目隔离边界，1:1 映射一个 Kubernetes Namespace、RBAC 成员权限、`spec.network` 网络策略、资源池/存储池白名单与物理配额上限（`maxPods`、`maxStorageGiB`、`spec.quota.maxDedicatedGateways`）；同组织跨空间闲置 GPU 借用通过可选字段 `spec.cohort`（默认 `root-gpu-pool`，映射至 Kueue `ClusterQueue.spec.cohort`）与 `spec.managedQueues` 表达，工作负载/计量层可通过注解透传 `externalLabels`；
    - **算存状态正交解耦与硬件拓扑保真**：计算 Pod 是瞬态载体，持久化锚点为系统盘 PVC、并行共享卷（`SharedVolume`）与目录版本资产（`Catalog`）；精确建模节点离散可启动槽位（`Startable`）、同构节点自动合成 `elastic-*` 弹性池、`ResourcePool.spec.autoAllocate` 整机独占纳管、四级 `PriorityClass`（含 `kp-spot-opportunistic` 抢占式混部）、大容量 `/dev/shm`、cgroup v2 `CPUSet` 绑核、统一 `kube-scheduler` 单调度器与 [Kueue](https://kueue.sigs.k8s.io/docs/tasks/manage/enforce_job_management/opt_in_namespace_management/) `Cohort` 借用 / `PodGroup` 成组准入、[LeaderWorkerSet](https://lws.sigs.k8s.io/stable/docs/concepts/leaderworkerset/) 多机显存分片。
 4. **单仓零横向耦合与清晰的上下层边界**
    - 源码层通过 `depguard` 与 `test/boundary` 严禁 `modules/*` 间横向 `import`，每个领域仅通过 `apis/` CRD 契约解耦；
@@ -91,7 +91,7 @@ graph TB
 | **核心计算目标** | `modules/devbox` | `devbox.scclabs.dev` | `DevBox`（统一覆盖 GPU 与纯 CPU 规格） | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/train` | `train.scclabs.dev` | `TrainJob`、`TrainJobGroup`、`BenchmarkSuite` | **Core（当前主力交付）** |
 | **核心计算目标** | `modules/infer` | `infer.scclabs.dev` | `InferService` | **Core（当前主力交付）** |
-| **配套底座服务** | `modules/workspace` | `workspace.scclabs.dev` | `Workspace`（含 `spec.cohort` / `spec.externalLabels`）、`ResourcePool`、`InstanceType`、`Queue`、`SSHKey` | **Core（配套底座）** |
+| **配套底座服务** | `modules/workspace` | `workspace.scclabs.dev` | `Workspace`（含 `spec.cohort` / `spec.managedQueues` / `status.effectiveCohort`）、`ResourcePool`、`InstanceType`、`Queue`、`SSHKey` | **Core（配套底座）** |
 | **配套底座服务** | `modules/storage` | `storage.scclabs.dev` | `SharedVolume`、`CloudDisk`、`ObjectMount`、`PublicData` | **Core（配套底座）** |
 | **配套底座服务** | `modules/image` | `image.scclabs.dev` | `ClusterImage`、`ImageRegistry`、`ImageRepository`、`ImageBuild` | **Core（配套底座）** |
 | **配套底座服务** | `modules/catalog` | `catalog.scclabs.dev` | `Model`、`ModelVersion`、`Dataset`、`DatasetVersion` | **Core（配套底座）** |

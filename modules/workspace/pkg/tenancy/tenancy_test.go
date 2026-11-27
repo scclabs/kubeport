@@ -33,7 +33,7 @@ func testWorkspace() *workspacev1alpha1.Workspace {
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
 		Spec: workspacev1alpha1.WorkspaceSpec{
 			DisplayName: "ACME",
-			Quota:       workspacev1alpha1.WorkspaceQuota{MaxConcurrentJobs: 10, MaxStorageGiB: 2},
+			Quota:       workspacev1alpha1.WorkspaceQuota{MaxPods: 10, MaxStorageGiB: 2},
 		},
 	}
 }
@@ -79,7 +79,7 @@ func TestResourceQuotaOnlyEmitsConfiguredCaps(t *testing.T) {
 	}
 
 	// Suspending a workspace acts as a cluster-level freeze primitive: pods are
-	// hard-capped at 0 even when MaxConcurrentJobs is unset, while storage caps
+	// hard-capped at 0 even when MaxPods is unset, while storage caps
 	// remain preserved so persistent volumes stay intact.
 	frozen := testWorkspace()
 	frozen.Spec.Suspend = true

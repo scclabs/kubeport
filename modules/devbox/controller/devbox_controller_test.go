@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -481,5 +482,68 @@ func TestReconcileWaitsForVolumeDetachBeforePodRecreate(t *testing.T) {
 	var pod corev1.Pod
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "box-1"}, &pod); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected no Pod created until VolumeAttachment detaches, got err=%v", err)
+	}
+}
+
+func TestReconcileStoragePoolsEnforcement(t *testing.T) {
+	ctx := context.Background()
+	s := testScheme(t)
+
+	objs := substrateObjects()
+	ws := objs[0].(*workspacev1alpha1.Workspace)
+	ws.Spec.StoragePools = []string{"fast-nvme"}
+
+	db := newPlatformDevBox()
+	db.Spec.StorageClassName = "slow-nfs"
+	objs = append(objs, db)
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&devboxv1alpha1.DevBox{}).
+		WithObjects(objs...).
+		Build()
+	r := &DevBoxReconciler{Client: c}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)}
+
+	// Pass 1: finalizer addition.
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile 1: %v", err)
+	}
+	// Pass 2: rejected because slow-nfs is not in workspace storagePools.
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile 2: %v", err)
+	}
+	var got devboxv1alpha1.DevBox
+	if err := c.Get(ctx, req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != wellknown.PhaseFailed {
+		t.Fatalf("Phase = %q, want %q", got.Status.Phase, wellknown.PhaseFailed)
+	}
+	diskCond := meta.FindStatusCondition(got.Status.Conditions, condDisk)
+	if diskCond == nil || diskCond.Status != metav1.ConditionFalse || diskCond.Reason != "StoragePoolDenied" {
+		t.Fatalf("Disk condition = %+v, want False/StoragePoolDenied", diskCond)
+	}
+
+	// Switching storageClassName to an allowed pool unblocks reconciliation.
+	got.Spec.StorageClassName = "fast-nvme"
+	if err := c.Update(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile allowed: %v", err)
+	}
+	if err := c.Get(ctx, req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase == wellknown.PhaseFailed {
+		t.Fatalf("expected DevBox to recover after switching to allowed storagePool, got Failed (%+v)", got.Status.Conditions)
+	}
+	var pvcs corev1.PersistentVolumeClaimList
+	if err := c.List(ctx, &pvcs, client.InNamespace("acme")); err != nil {
+		t.Fatal(err)
+	}
+	if len(pvcs.Items) != 1 || pvcs.Items[0].Spec.StorageClassName == nil || *pvcs.Items[0].Spec.StorageClassName != "fast-nvme" {
+		t.Fatalf("expected PVC with storageClassName=fast-nvme, got %+v", pvcs.Items)
 	}
 }

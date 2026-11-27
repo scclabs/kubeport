@@ -292,6 +292,41 @@ func TestDedicatedHTTPGatewayClientTrafficPolicyAndQuota(t *testing.T) {
 	if got2.Status.Phase != phaseInvalid {
 		t.Fatalf("expected gw2 QuotaExceeded Invalid, got %+v", got2.Status)
 	}
+
+	// MaxDedicatedGateways == -1 disables dedicated HTTP gateways altogether.
+	wsDisabled := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-disabled"},
+		Spec: workspacev1alpha1.WorkspaceSpec{
+			DisplayName: "Team Disabled",
+			Quota:       workspacev1alpha1.WorkspaceQuota{MaxDedicatedGateways: -1},
+		},
+	}
+	gwDisabled := &gatewayv1alpha1.HTTPGateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-disabled-http"},
+		Spec: gatewayv1alpha1.HTTPGatewaySpec{
+			TenancyMode:      gatewayv1alpha1.TenancyModeDedicated,
+			Workspace:        "team-disabled",
+			GatewayClassName: "eg",
+		},
+	}
+	cDisabled := fake.NewClientBuilder().
+		WithScheme(s).
+		WithRESTMapper(mapper).
+		WithObjects(wsDisabled, gwDisabled).
+		WithStatusSubresource(gwDisabled).
+		Build()
+	recDisabled := &HTTPGatewayReconciler{Client: cDisabled, RESTMapper: mapper}
+	if _, err := recDisabled.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gwDisabled)}); err != nil {
+		t.Fatalf("reconcile gwDisabled: %v", err)
+	}
+	var gotDisabled gatewayv1alpha1.HTTPGateway
+	if err := cDisabled.Get(ctx, client.ObjectKeyFromObject(gwDisabled), &gotDisabled); err != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(gotDisabled.Status.Conditions, condValid)
+	if gotDisabled.Status.Phase != phaseInvalid || cond == nil || cond.Reason != "QuotaDisabled" {
+		t.Fatalf("expected QuotaDisabled Invalid when maxDedicatedGateways=-1, got phase=%s cond=%+v", gotDisabled.Status.Phase, cond)
+	}
 }
 
 func TestGatewayRoutePendingWithoutGatewayAndGatewayTeardown(t *testing.T) {

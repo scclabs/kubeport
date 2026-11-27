@@ -200,13 +200,12 @@ func TestLogicalPoolClusterClientEndpoints(t *testing.T) {
 					SellableGuaranteeGPUs: 8,
 				}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/apply":
-			var body struct {
-				Manifest string `json:"manifest"`
-			}
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/workspaces/alpha":
+			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			appliedManifest = body.Manifest
-			_, _ = w.Write([]byte(`{"status":"configured"}`))
+			raw, _ := json.Marshal(body)
+			appliedManifest = string(raw)
+			_, _ = w.Write([]byte(`{"metadata":{"name":"alpha"}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -232,11 +231,15 @@ func TestLogicalPoolClusterClientEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PatchWorkspaceComputeQuotas: %v", err)
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(appliedManifest), &parsed); err != nil {
-		t.Fatalf("unmarshal applied manifest: %v", err)
+	var parsed struct {
+		Spec struct {
+			ComputeQuotas []workspacev1alpha1.WorkspaceComputeQuota `json:"computeQuotas"`
+		} `json:"spec"`
 	}
-	if parsed["kind"] != "Workspace" {
-		t.Fatalf("expected Workspace apply manifest, got %v", parsed)
+	if err := json.Unmarshal([]byte(appliedManifest), &parsed); err != nil {
+		t.Fatalf("unmarshal patched body: %v", err)
+	}
+	if len(parsed.Spec.ComputeQuotas) != 1 || parsed.Spec.ComputeQuotas[0].GuaranteedGPUs != 24 {
+		t.Fatalf("expected Workspace computeQuotas patch with 24 GPUs, got %+v", parsed)
 	}
 }

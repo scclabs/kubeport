@@ -436,8 +436,29 @@ func (r *SSHGatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	if gatewaypack.IsDedicatedSSHGateway(&gw) {
 		wsName := strings.TrimSpace(gw.Spec.Workspace)
-		if wsObj := workspacesMap[wsName]; wsObj != nil && wsObj.Spec.Quota.MaxDedicatedGateways > 0 {
-			exceeded, count, qErr := checkDedicatedGatewayQuota(ctx, r.Client, wsName, "SSHGateway", gw.Name, wsObj.Spec.Quota.MaxDedicatedGateways)
+		if wsObj := workspacesMap[wsName]; wsObj != nil && wsObj.Spec.Quota.MaxDedicatedGateways != 0 {
+			limit := wsObj.Spec.Quota.MaxDedicatedGateways
+			if limit < 0 {
+				if dErr := r.deleteMaterialized(ctx, &gw); dErr != nil {
+					return ctrl.Result{}, dErr
+				}
+				gw.Status.Phase = phaseInvalid
+				gw.Status.ServiceName = ""
+				gw.Status.ACLConfigMap = ""
+				gw.Status.AllocatedPorts = 0
+				gw.Status.EffectiveSourceRanges = nil
+				msg := fmt.Sprintf("workspace %q disables dedicated gateways (maxDedicatedGateways=%d)", wsName, limit)
+				kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+					Type: condValid, Status: metav1.ConditionFalse, Reason: "QuotaDisabled",
+					Message: msg, ObservedGeneration: gw.Generation,
+				})
+				kubeutil.SetCondition(&gw.Status.Conditions, &metav1.Condition{
+					Type: condGateway, Status: metav1.ConditionFalse, Reason: "QuotaDisabled",
+					Message: msg, ObservedGeneration: gw.Generation,
+				})
+				return ctrl.Result{}, r.writeStatus(ctx, &gw, base)
+			}
+			exceeded, count, qErr := checkDedicatedGatewayQuota(ctx, r.Client, wsName, "SSHGateway", gw.Name, limit)
 			if qErr != nil {
 				return ctrl.Result{}, qErr
 			}

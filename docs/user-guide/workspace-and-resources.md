@@ -27,7 +27,7 @@ $ kpctl --workspace team-nlp workspace pools
 
 ## 2. 管理租户工作空间、角色权限与物理配额（`Workspace`）
 
-每个 `Workspace` 是 KubePort 唯一的租户与项目隔离边界，自动在集群内物化独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build`、RBAC 成员权限、硬配额（`spec.quota` 含 `maxGPUs`、`maxConcurrentJobs` 与专属网关上限 `maxDedicatedGateways`）、网络出入站与网关访问策略（`spec.network`：`egressMode`、`isolateCrossWorkspace`、`gatewayAccessMode`、`ingressAllowCIDRs`/`egressAllowCIDRs`/`egressAllowDomains`/`egressDenyCIDRs`）；并可通过可选字段 `spec.cohort` 将同一组织下的多个工作空间编入同一个 Kueue 借用组（`kp-cohort-<cohort>`），以及通过 `spec.externalLabels` 透传上层业务元数据（细粒度工作空间出入口规则亦可通过 `NetworkAccessPolicy` CR 下发）：
+每个 `Workspace` 是 KubePort 唯一的租户与项目隔离边界，自动在集群内物化独立的运行时命名空间 `{name}`、构建命名空间 `{name}-build`、RBAC 成员权限、硬配额（`spec.quota` 含 `maxPods`、`maxStorageGiB` 与专属网关上限 `maxDedicatedGateways`）、逻辑算力保障（`spec.computeQuotas` / `spec.spotQuota`）、托管队列（`spec.managedQueues` 默认 `true`，状态反映于 `status.effectiveCohort` 与 `status.managedQueues`）、网络出入站与网关访问策略（`spec.network`：`egressMode`、`isolateCrossWorkspace`、`gatewayAccessMode`、`ingressAllowCIDRs`/`egressAllowCIDRs`/`egressAllowDomains`/`egressDenyCIDRs`）；并可通过可选字段 `spec.cohort`（默认接入 `root-gpu-pool`）将同一组织下的多个工作空间编入同一个 Kueue 借用组（`kp-cohort-<cohort>`），细粒度工作空间出入口规则亦可通过 `NetworkAccessPolicy` CR 下发：
 
 | 角色枚举 | `kp-apiserver` 权限边界 | 适用职责 |
 | :--- | :--- | :--- |

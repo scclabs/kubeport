@@ -95,6 +95,7 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 	if i := strings.LastIndex(name, ":"); i >= 0 {
 		name, action = name[:i], name[i+1:]
 	}
+	ws := workspaceFor(kind, c, r)
 	ns := namespaceFor(kind, c, r)
 	if kind.Namespaced && ns == "" && (name != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead)) {
 		writeErr(w, &api.Error{
@@ -103,6 +104,12 @@ func (s *Server) serveKind(w http.ResponseWriter, r *http.Request, c *call, kind
 			Message: "workspace is required for a namespaced resource",
 			Hint:    "pass --workspace, set KP_WORKSPACE, or set X-Kubeport-Workspace",
 		})
+		return
+	}
+	// A selected workspace must exist. Without this the request would list an
+	// empty nonexistent namespace and report success.
+	if err := s.requireWorkspaceExists(r.Context(), c.cluster, ws); err != nil {
+		writeErr(w, err)
 		return
 	}
 
@@ -426,12 +433,10 @@ func actionPatch(r *http.Request, action string) ([]byte, error) {
 	return json.Marshal(patch)
 }
 
-// namespaceFor resolves the tenant namespace a call should act in.
-//
-// An empty result means cluster-scoped: either the kind is cluster-scoped or
-// no workspace was selected, and createKind turns the latter into an explicit
-// error where a namespace is genuinely required.
-func namespaceFor(kind *kinds.Kind, c *call, r *http.Request) string {
+// workspaceFor resolves the tenant workspace a call acts in, or "" when the
+// call is cluster-scoped: either the kind is cluster-scoped or no workspace was
+// selected.
+func workspaceFor(kind *kinds.Kind, c *call, r *http.Request) string {
 	if !kind.Namespaced || kind.ClusterScoped {
 		return ""
 	}
@@ -442,6 +447,16 @@ func namespaceFor(kind *kinds.Kind, c *call, r *http.Request) string {
 	if ws == "" {
 		ws = r.URL.Query().Get("workspace")
 	}
+	return ws
+}
+
+// namespaceFor resolves the tenant namespace a call should act in.
+//
+// An empty result means cluster-scoped: either the kind is cluster-scoped or
+// no workspace was selected, and createKind turns the latter into an explicit
+// error where a namespace is genuinely required.
+func namespaceFor(kind *kinds.Kind, c *call, r *http.Request) string {
+	ws := workspaceFor(kind, c, r)
 	if ws == "" {
 		return ""
 	}

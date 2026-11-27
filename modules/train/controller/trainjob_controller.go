@@ -473,8 +473,14 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		job.Status.LatestCheckpoint = trainpack.CheckpointPath(&job)
 	}
 
+	// The admission transition is decided from the state the APIReader holds
+	// now, but its Event is emitted only after the status write lands. If the
+	// patch conflicts, the next reconcile still sees the old condition and must
+	// be able to decide the transition again; an Event emitted before the write
+	// would be repeated on every such retry.
+	var gangEvt *gangEvent
 	if gang := r.gangCondition(ctx, &jobForPack, workers); gang != nil {
-		r.noteGang(ctx, &job, base, gang)
+		gangEvt = r.gangTransition(ctx, &job, base, gang)
 		kubeutil.SetCondition(&job.Status.Conditions, gang)
 	}
 	kubeutil.SetCondition(&job.Status.Conditions, &metav1.Condition{
@@ -494,6 +500,9 @@ func (r *TrainJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	if err := r.writeStatus(ctx, &job, base); err != nil {
 		return ctrl.Result{}, err
+	}
+	if gangEvt != nil {
+		r.emit(&job, corev1.EventTypeNormal, gangEvt.reason, gangEvt.msg)
 	}
 
 	if isTerminal(job.Status.Phase) {
@@ -1013,9 +1022,13 @@ func (r *TrainJobReconciler) setState(job *trainv1alpha1.TrainJob, phase, reason
 	})
 }
 
-// noteGang emits an Event when the admission state changes. A change in the
-// message alone is not a transition and emits nothing.
-func (r *TrainJobReconciler) noteGang(ctx context.Context, job, base *trainv1alpha1.TrainJob, gang *metav1.Condition) {
+// gangEvent is an admission Event waiting for its status write to succeed.
+type gangEvent struct{ reason, msg string }
+
+// gangTransition reports the Event for an admission state change, or nil when
+// the state did not change. A change in the message alone is not a transition
+// and reports nothing. It does not emit: the caller emits after writeStatus.
+func (r *TrainJobReconciler) gangTransition(ctx context.Context, job, base *trainv1alpha1.TrainJob, gang *metav1.Condition) *gangEvent {
 	prevConds := base.Status.Conditions
 	if r.APIReader != nil {
 		var fresh trainv1alpha1.TrainJob
@@ -1025,14 +1038,15 @@ func (r *TrainJobReconciler) noteGang(ctx context.Context, job, base *trainv1alp
 	}
 	prev := meta.FindStatusCondition(prevConds, condGang)
 	if prev != nil && prev.Status == gang.Status && prev.Reason == gang.Reason {
-		return
+		return nil
 	}
 	switch gang.Reason {
 	case "WaitingForAdmission":
-		r.emit(job, corev1.EventTypeNormal, EventWaitingForAdmission, gang.Message)
+		return &gangEvent{EventWaitingForAdmission, gang.Message}
 	case "Admitted":
-		r.emit(job, corev1.EventTypeNormal, EventAdmitted, gang.Message)
+		return &gangEvent{EventAdmitted, gang.Message}
 	}
+	return nil
 }
 
 // emit records an Event on the job if a recorder was injected.

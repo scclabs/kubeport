@@ -37,6 +37,9 @@ func TestInferServiceOpsInstancesIsolateRecreatePromoteRollbackAndLogs(t *testin
 	)
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		switch {
 		case r.URL.Path == "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))

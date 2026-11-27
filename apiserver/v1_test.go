@@ -207,6 +207,9 @@ func TestApplyNamespaceIsolationAndBareJSON(t *testing.T) {
 	var appliedNS string
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		if r.Method == http.MethodPatch {
 			appliedBody, _ = io.ReadAll(r.Body)
 			appliedNS = r.URL.Path

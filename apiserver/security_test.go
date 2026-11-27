@@ -267,6 +267,9 @@ func TestPhysicalSharedVolumeAndSpecWorkspaceIsolation(t *testing.T) {
 func TestStreamLogsAndSandboxPodResolution(t *testing.T) {
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		switch r.URL.Path {
 		case "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))

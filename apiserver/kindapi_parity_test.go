@@ -222,6 +222,9 @@ func TestDevBoxCommitImageCreatesSnapshotBuild(t *testing.T) {
 	var createdBuild map[string]any
 	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/devbox.scclabs.dev/v1alpha1/namespaces/team-a/devboxes/box-1":
 			_, _ = w.Write([]byte(`{"apiVersion":"devbox.scclabs.dev/v1alpha1","kind":"DevBox","metadata":{"name":"box-1","namespace":"team-a"},"spec":{"workspace":"team-a","image":"harbor.internal/public/pytorch:2.5"}}`))

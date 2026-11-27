@@ -31,6 +31,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	apis "github.com/scclabs/kubeport/apis/scheme"
+	"github.com/scclabs/kubeport/pkg/version"
 )
 
 // Installer wires one module's controllers onto a manager.
@@ -76,6 +77,19 @@ func ParseFlags(defaultLease string) *Options {
 // schemeAddons lets a wrapper register additional non-kubeport groups.
 func Run(opts *Options, installers []Installer, schemeAddons ...func(*runtime.Scheme) error) error {
 	ctrl.SetLogger(zap.New(zap.UseDevMode(opts.Debug)))
+
+	// Say which build this is before anything else can fail, so a crash loop
+	// still leaves the commit in the pod log — the first question about a
+	// misbehaving operator is whether it is the revision you think it is.
+	//
+	// This line is also what puts the stamp in the image. pkg/version is
+	// nothing but three variables, so a binary that never reads them does not
+	// link the package at all and the linker discards the -X the Makefile and
+	// Dockerfile pass *without a warning*: the build stays green and the image
+	// ships with no build identity. kpctl read them and reported a commit, the
+	// operators did not. Reading them here is the whole fix; delete this call
+	// and every operator image silently loses its commit again.
+	ctrl.Log.WithName("kubeport").Info("starting kubeport operator", buildIdentityFields()...)
 
 	// apis.Scheme() registers kubeport's own groups and nothing else — it is a
 	// nested module that may not depend on client-go. The manager's scheme also
@@ -145,6 +159,20 @@ func Run(opts *Options, installers []Installer, schemeAddons ...func(*runtime.Sc
 		}
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+// buildIdentityFields returns the build stamp as logr key/value pairs.
+//
+// It exists as a separate function so a unit test can pin the startup log to
+// pkg/version's variables instead of to copies of their values — the
+// distinction is the whole point, because -X writes those variables and
+// nothing else.
+func buildIdentityFields() []any {
+	return []any{
+		"version", version.Version,
+		"commit", version.Commit,
+		"buildDate", version.BuildDate,
+	}
 }
 
 // enabledModules reads KP_MODULES, the comma-separated list the Helm chart

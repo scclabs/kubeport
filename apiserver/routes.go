@@ -104,6 +104,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	podNS := metav1.NamespaceAll
 	if ws != "" {
+		// A workspace filter that names no workspace would count zero pods and
+		// report them as this cluster's reality.
+		if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, ws); err != nil {
+			writeErr(w, err)
+			return
+		}
 		podNS = ws
 	}
 	if sc, err := s.scope(r.Context(), s.cfg.ClusterName); err == nil {
@@ -125,7 +131,12 @@ func (s *Server) workspaceOverview(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.caller(w, r); !ok {
 		return
 	}
-	out := s.workspaceSummaryOf(r.Context(), chi.URLParam(r, "workspace"))
+	ws := chi.URLParam(r, "workspace")
+	if err := s.requireWorkspaceExists(r.Context(), s.cfg.ClusterName, ws); err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := s.workspaceSummaryOf(r.Context(), ws)
 	writeJSON(w, http.StatusOK, out)
 }
 

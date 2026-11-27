@@ -46,6 +46,17 @@ BOILERPLATE := $(CURDIR)/hack/boilerplate.go.txt
 
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+# One list for every BINARIES entry, so the two stanzas below must stay in step
+# with the same list in the Dockerfile.
+#
+# A -X entry is discarded, silently, unless the binary actually reads the
+# variable: pkg/version and apiserver are plain variables, so a binary that
+# never mentions them does not link the package and the link flag has no symbol
+# to write. The three pkg/version stamps are read by kpctl, image-helper and —
+# for the operators — pkg/operators.Run, which logs them at startup; that call
+# is why kp-all-in-one and the two operator bundles carry a commit.
+# apiserver.Version is read by cmd/kp-apiserver alone, so the other binaries
+# discard that one entry, which is harmless.
 LDFLAGS  := -s -w \
 	-X $(MODULE)/pkg/version.Version=$(TAG) \
 	-X $(MODULE)/pkg/version.Commit=$(COMMIT) \

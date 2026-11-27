@@ -79,6 +79,9 @@ func TestMeteringNonAdminScopingKeysetPaginationAndMultiCurrency(t *testing.T) {
 	var sawClusterScoped atomicInt32ForTest
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		if r.URL.Path == "/apis/metering.scclabs.dev/v1alpha1/usagerecords" {
 			sawClusterScoped.Inc()
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -215,6 +218,9 @@ func (a *atomicInt32ForTest) Load() int32 { return a.n }
 func TestClusterMetersScopesNonAdminWorkspaces(t *testing.T) {
 	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveWorkspaceGet(w, r, nil) {
+			return
+		}
 		switch r.URL.Path {
 		case "/version":
 			_, _ = w.Write([]byte(`{"major":"1","minor":"31","gitVersion":"v1.31.2"}`))
